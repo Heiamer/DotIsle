@@ -689,6 +689,12 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
         store.settings().unreadInbox = UnreadInboxSettings::fromJson(*inbox, store.settings().unreadInbox);
         store.syncToRaw();
     }
+
+    if (const auto* cal = statePayload.find("calendarSync"); cal && cal->isObject()) {
+        live.calendarSync = CalendarSyncLiveState::fromJson(*cal);
+        store.settings().calendarSync = CalendarSyncSettings::fromJson(*cal, store.settings().calendarSync);
+        store.syncToRaw();
+    }
 }
 
 std::string encodeSetMultiMonitorConfigRequest(const MultiMonitorSettings& cfg) {
@@ -832,6 +838,49 @@ std::string encodeInboxMarkAllReadRequest() {
 
 std::string encodeInboxClearReadRequest() {
     return encodeV1Request("inboxClearRead", JsonValue(nullptr));
+}
+
+std::string encodeGetCalendarStateRequest() {
+    return encodeV1Request("getCalendarState", JsonValue(nullptr));
+}
+
+std::string encodeSetCalendarConfigRequest(const CalendarSyncSettings& cfg) {
+    return encodeV1Request("setCalendarConfig", cfg.toJson());
+}
+
+std::string encodeAddCalendarSourceRequest(const CalendarSourceItem& src) {
+    return encodeV1Request("addCalendarSource", src.toConfigJson());
+}
+
+std::string encodeRemoveCalendarSourceRequest(std::string_view sourceId) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(sourceId));
+    return encodeV1Request("removeCalendarSource", val);
+}
+
+std::string encodeSetCalendarSourceEnabledRequest(std::string_view sourceId, bool enabled) {
+    JsonValue val = JsonValue::object();
+    val.set("id", std::string(sourceId));
+    val.set("enabled", enabled);
+    return encodeV1Request("setCalendarSourceEnabled", val);
+}
+
+std::string encodeSyncCalendarNowRequest() {
+    return encodeV1Request("syncCalendarNow", JsonValue(nullptr));
+}
+
+std::string encodeDismissCalendarReminderRequest(std::string_view eventId, int snoozeSeconds) {
+    JsonValue val = JsonValue::object();
+    val.set("eventId", std::string(eventId));
+    val.set("snoozeSeconds", snoozeSeconds);
+    return encodeV1Request("dismissCalendarReminder", val);
+}
+
+std::string encodeJoinCalendarMeetingRequest(std::string_view eventId, std::string_view url) {
+    JsonValue val = JsonValue::object();
+    if (!eventId.empty()) val.set("eventId", std::string(eventId));
+    if (!url.empty()) val.set("url", std::string(url));
+    return encodeV1Request("joinCalendarMeeting", val);
 }
 
 IpcClient::IpcClient(std::string pipeName) : pipeName_(resolvePipeName(pipeName)) {}

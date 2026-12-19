@@ -177,6 +177,7 @@ void SettingsStore::clampSettings() {
     settings_.fileShelf.clamp();
     settings_.unreadInbox.clamp();
     cleanAppList(settings_.unreadInbox.mutedSources);
+    settings_.calendarSync.clamp();
 }
 
 void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
@@ -349,6 +350,9 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     }
     if (const auto* inboxObj = raw_.find("UnreadInbox"); inboxObj && inboxObj->isObject()) {
         settings_.unreadInbox = UnreadInboxSettings::fromJson(*inboxObj, settings_.unreadInbox);
+    }
+    if (const auto* calObj = raw_.find("CalendarSync"); calObj && calObj->isObject()) {
+        settings_.calendarSync = CalendarSyncSettings::fromJson(*calObj, settings_.calendarSync);
     }
 
     clampSettings();
@@ -572,6 +576,18 @@ void SettingsStore::syncToRaw() {
             inboxObj.set(k, v);
         }
         raw_.set("UnreadInbox", std::move(inboxObj));
+    }
+
+    {
+        JsonValue calObj = JsonValue::object();
+        if (const auto* existing = raw_.find("CalendarSync"); existing && existing->isObject()) {
+            calObj = *existing;
+        }
+        const JsonValue fresh = settings_.calendarSync.toJson();
+        for (const auto& [k, v] : fresh.asObject()) {
+            calObj.set(k, v);
+        }
+        raw_.set("CalendarSync", std::move(calObj));
     }
 
     raw_.set("AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);

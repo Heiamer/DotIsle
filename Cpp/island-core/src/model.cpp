@@ -1,5 +1,6 @@
 #include "model.h"
 #include "ai_window_focus.h"
+#include "calendar_fetch_win32.h"
 #include "center_launch.h"
 #include "i18n.h"
 #include "display_link.h"
@@ -476,13 +477,14 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     loadImAggregatorConfig();
     loadUnreadInboxConfig();
     unreadInbox.syncFromImAggregator(imAggregator);
+    loadCalendarSyncConfig();
     if (server.media && !testPipe()) {
         imUiaCapturer.start(imAggregator.config());
     }
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
     cachedCapabilities = Object::Parse(
-        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true,"aiSessions":true,"imAggregator":true})");
+        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true})");
     lastTasksRev = tasks.revision();
     lastRulesRev = automation.revision();
     lastFocusRev = focus.revision();
@@ -504,6 +506,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
 }
 
 Model::~Model() {
+    if (calendarSyncWorker.joinable()) calendarSyncWorker.join();
     imUiaCapturer.stop();
     telemetry.stop();
 }
@@ -1316,6 +1319,16 @@ void Model::publish(bool animate) {
     for (const auto& cardItem : pluginCards.activeCards()) {
         components.push_back(L"pcard:" + utf8ToWide(cardItem.pluginId) + L":" + utf8ToWide(cardItem.cardId));
     }
+    {
+        TIME_ZONE_INFORMATION tzi{};
+        const DWORD tzRes = GetTimeZoneInformation(&tzi);
+        const int tzOffsetSec =
+            -(tzi.Bias + (tzRes == TIME_ZONE_ID_DAYLIGHT ? tzi.DaylightBias : tzi.StandardBias)) * 60;
+        const auto calSnap = calendarSync.buildSnapshot(nowUnixSec, tzOffsetSec);
+        if (calendarSync.config().enabled && (calSnap.activeReminder.has_value() || selected == L"calendar:reminder")) {
+            components.push_back(L"calendar:reminder");
+        }
+    }
     if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
                                              config.GetNamedBoolean(L"IslandResidentShowSystem") ||
@@ -1637,7 +1650,8 @@ void Model::publish(bool animate) {
     const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
     extensionFeedbackTimer.setPaused(publishNow, alertPausedNow);
     const bool presentedExt =
-        !practice.active && (extensions.present(selected, next) || presentPluginCard(selected, next));
+        !practice.active && (extensions.present(selected, next) || presentPluginCard(selected, next) ||
+                             presentCalendarCard(selected, next));
     if (presentedExt && selected == extensionFeedbackId && extensionFeedbackTimer.active() &&
         !extensionFeedbackTimer.expired(publishNow))
         next.extensionFeedback = extensionFeedback;
@@ -2249,6 +2263,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"clipboardPaused", flag(clipboard.policy().paused));
     state.SetNamedValue(L"clipboard", clipboardSnapshot());
     state.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
+    state.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
     if (testPipe()) state.SetNamedValue(L"mutedCueCount", num(mutedCues));
     state.SetNamedValue(L"displays", monitors);
     state.SetNamedValue(L"multiMonitor", multiMonitorSnapshot());
@@ -4266,6 +4281,121 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         notifications.clear(L"");
         response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
         response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
+    } else if (command == L"getCalendarState") {
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"setCalendarConfig") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        calendar_sync::CalendarSyncConfig nextCfg = calendarSync.config();
+        if (value.HasKey(L"enabled") && value.Lookup(L"enabled").ValueType() == JsonValueType::Boolean)
+            nextCfg.enabled = value.GetNamedBoolean(L"enabled");
+        if (value.HasKey(L"reminderLeadMinutes") &&
+            value.Lookup(L"reminderLeadMinutes").ValueType() == JsonValueType::Number)
+            nextCfg.reminderLeadMinutes = static_cast<int>(std::lround(value.GetNamedNumber(L"reminderLeadMinutes")));
+        if (value.HasKey(L"syncIntervalMinutes") &&
+            value.Lookup(L"syncIntervalMinutes").ValueType() == JsonValueType::Number)
+            nextCfg.syncIntervalMinutes = static_cast<int>(std::lround(value.GetNamedNumber(L"syncIntervalMinutes")));
+        if (value.HasKey(L"todayOnly") && value.Lookup(L"todayOnly").ValueType() == JsonValueType::Boolean)
+            nextCfg.todayOnly = value.GetNamedBoolean(L"todayOnly");
+        if (value.HasKey(L"showTodos") && value.Lookup(L"showTodos").ValueType() == JsonValueType::Boolean)
+            nextCfg.showTodos = value.GetNamedBoolean(L"showTodos");
+        if (value.HasKey(L"oneClickJoinEnabled") &&
+            value.Lookup(L"oneClickJoinEnabled").ValueType() == JsonValueType::Boolean)
+            nextCfg.oneClickJoinEnabled = value.GetNamedBoolean(L"oneClickJoinEnabled");
+        nextCfg.clamp();
+        calendarSync.setConfig(nextCfg);
+        auto next = Object::Parse(config.Stringify());
+        saveCalendarSyncConfigToObject(next);
+        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        config = next;
+        markSettingsChanged();
+        publish(false);
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"addCalendarSource") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        calendar_sync::CalendarSource src;
+        src.id = wideToUtf8(field(value, L"id"));
+        src.name = wideToUtf8(field(value, L"name"));
+        src.type = calendar_sync::sourceTypeFromString(wideToUtf8(field(value, L"type", L"IcsUrl")));
+        src.url = wideToUtf8(field(value, L"url"));
+        src.enabled = value.GetNamedBoolean(L"enabled", true);
+        src.colorHex = wideToUtf8(field(value, L"colorHex", L"#2563EB"));
+        src.refreshIntervalMinutes =
+            static_cast<int>(std::lround(value.GetNamedNumber(L"refreshIntervalMinutes", 30.0)));
+        src.username = wideToUtf8(field(value, L"username"));
+        src.credentialRef = wideToUtf8(field(value, L"credentialRef"));
+        std::string errMsg;
+        const bool added = calendarSync.addOrUpdateSource(std::move(src), &errMsg);
+        const std::wstring wErr = utf8ToWide(errMsg.empty() ? "无效的日历订阅源" : errMsg);
+        require(added, wErr.c_str());
+        auto next = Object::Parse(config.Stringify());
+        saveCalendarSyncConfigToObject(next);
+        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        config = next;
+        markSettingsChanged();
+        startCalendarSyncAsync(server.media && !testPipe());
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"removeCalendarSource") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        const auto id = wideToUtf8(field(value, L"id"));
+        require(!id.empty(), L"缺少日历订阅源 ID");
+        calendarSync.removeSource(id);
+        auto next = Object::Parse(config.Stringify());
+        saveCalendarSyncConfigToObject(next);
+        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        config = next;
+        markSettingsChanged();
+        publish(false);
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"setCalendarSourceEnabled") {
+        require(!invalidSettings, L"设置文件异常，原文件已保留");
+        const auto id = wideToUtf8(field(value, L"id"));
+        require(!id.empty(), L"缺少日历订阅源 ID");
+        const bool en = value.GetNamedBoolean(L"enabled", true);
+        require(calendarSync.setSourceEnabled(id, en), L"未找到指定的日历订阅源");
+        auto next = Object::Parse(config.Stringify());
+        saveCalendarSyncConfigToObject(next);
+        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        config = next;
+        markSettingsChanged();
+        publish(false);
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"syncCalendarNow") {
+        startCalendarSyncAsync(server.media && !testPipe());
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"dismissCalendarReminder") {
+        const auto eventKey = wideToUtf8(field(value, L"eventId", field(value, L"occurrenceId", field(value, L"uid"))));
+        require(!eventKey.empty(), L"缺少日程提醒标识");
+        const int64_t snoozeSec = static_cast<int64_t>(std::lround(value.GetNamedNumber(L"snoozeSeconds", 0.0)));
+        const int64_t nowUtc =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        calendarSync.dismissReminder(eventKey, snoozeSec, nowUtc);
+        if (selected == L"calendar:reminder") selected = L"music";
+        markStateChanged();
+        publish(false);
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"joinCalendarMeeting") {
+        const auto eventKey = wideToUtf8(field(value, L"eventId", field(value, L"occurrenceId", field(value, L"uid"))));
+        std::string targetUrl = wideToUtf8(field(value, L"url"));
+        if (targetUrl.empty() && !eventKey.empty()) {
+            if (auto found = calendarSync.findSafeMeetingUrl(eventKey)) {
+                targetUrl = *found;
+            }
+        }
+        require(calendar_sync::isSafeMeetingUrl(targetUrl), L"仅允许打开安全的 HTTPS 会议链接");
+        if (!testPipe()) {
+            const std::wstring wUrl = utf8ToWide(targetUrl);
+            ShellExecuteW(window, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        response.SetNamedValue(L"openedUrl", str(utf8ToWide(targetUrl)));
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
+    } else if (command == L"toggleCalendarTodo") {
+        const auto uid = wideToUtf8(field(value, L"uid", field(value, L"id")));
+        require(!uid.empty(), L"缺少待办 UID");
+        const bool done = value.GetNamedBoolean(L"completed", true);
+        calendarSync.toggleTodoCompleted(uid, done);
+        markStateChanged();
+        response.SetNamedValue(L"calendarSync", calendarSyncSnapshot());
     } else if (command == L"focusResume")
         session(false, value, response);
     else if (command == L"focusResumeDismiss")
@@ -4468,6 +4598,43 @@ void Model::input() {
                     if (auto live = server.live.load()) favoriteNeteaseTrack(live->title, live->source, true);
                 }
             } else if (event.command == L"pluginCardClick") {
+                if (selected == L"calendar:reminder") {
+                    const auto slash = event.id.find(L'/');
+                    const auto actionId = (slash != Text::npos) ? event.id.substr(slash + 1) : event.id;
+                    const int64_t nowUtc = std::chrono::duration_cast<std::chrono::seconds>(
+                                               std::chrono::system_clock::now().time_since_epoch())
+                                               .count();
+                    TIME_ZONE_INFORMATION tzi{};
+                    const DWORD tzRes = GetTimeZoneInformation(&tzi);
+                    const int tzOffsetSec =
+                        -(tzi.Bias + (tzRes == TIME_ZONE_ID_DAYLIGHT ? tzi.DaylightBias : tzi.StandardBias)) * 60;
+                    const auto calSnap = calendarSync.buildSnapshot(nowUtc, tzOffsetSec);
+                    if (calSnap.activeReminder.has_value()) {
+                        const auto& rem = *calSnap.activeReminder;
+                        if (actionId == L"join" && calendar_sync::isSafeMeetingUrl(rem.meetingUrl)) {
+                            if (!testPipe()) {
+                                const std::wstring wUrl = utf8ToWide(rem.meetingUrl);
+                                ShellExecuteW(window, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                            }
+                            extensionFeedback = L"正在打开会议链接…";
+                        } else if (actionId == L"snooze") {
+                            calendarSync.dismissReminder(rem.occurrenceId, 300, nowUtc);
+                            selected = L"music";
+                            extensionFeedback = L"已延后 5 分钟提醒";
+                        } else if (actionId == L"dismiss") {
+                            calendarSync.dismissReminder(rem.occurrenceId, 0, nowUtc);
+                            selected = L"music";
+                            extensionFeedback = L"已忽略本次会前提醒";
+                        }
+                        extensionFeedbackId = L"calendar:reminder";
+                        extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
+                                                     server.alertPaused.load(std::memory_order_acquire));
+                        markStateChanged();
+                        publish(false);
+                        SetEvent(server.wake.get());
+                    }
+                    continue;
+                }
                 if (selected.starts_with(L"pcard:")) {
                     auto rest = selected.substr(6);
                     auto colon = rest.find(L':');
@@ -5196,6 +5363,280 @@ bool Model::presentPluginCard(View component, Activity& card) const {
     return true;
 }
 
+void Model::loadCalendarSyncConfig() {
+    calendar_sync::CalendarSyncConfig cfg;
+    if (!directory.empty()) {
+        (void)calendar_sync::loadConfigFromSettingsJson(directory / L"settings.json", cfg);
+    }
+    cfg.clamp();
+    calendarSync.setConfig(cfg);
+}
+
+void Model::saveCalendarSyncConfigToObject(Object& target) const {
+    const auto& cfg = calendarSync.config();
+    Object calObj;
+    calObj.SetNamedValue(L"enabled", flag(cfg.enabled));
+    calObj.SetNamedValue(L"reminderLeadMinutes", num(static_cast<double>(cfg.reminderLeadMinutes)));
+    calObj.SetNamedValue(L"syncIntervalMinutes", num(static_cast<double>(cfg.syncIntervalMinutes)));
+    calObj.SetNamedValue(L"todayOnly", flag(cfg.todayOnly));
+    calObj.SetNamedValue(L"showTodos", flag(cfg.showTodos));
+    calObj.SetNamedValue(L"oneClickJoinEnabled", flag(cfg.oneClickJoinEnabled));
+    Array srcArr;
+    for (const auto& s : cfg.sources) {
+        Object so;
+        so.SetNamedValue(L"id", str(utf8ToWide(s.id)));
+        so.SetNamedValue(L"name", str(utf8ToWide(s.name)));
+        so.SetNamedValue(L"type", str(utf8ToWide(calendar_sync::sourceTypeToString(s.type))));
+        so.SetNamedValue(L"url", str(utf8ToWide(s.url)));
+        so.SetNamedValue(L"enabled", flag(s.enabled));
+        so.SetNamedValue(L"colorHex", str(utf8ToWide(s.colorHex)));
+        so.SetNamedValue(L"refreshIntervalMinutes", num(static_cast<double>(s.refreshIntervalMinutes)));
+        if (!s.username.empty()) so.SetNamedValue(L"username", str(utf8ToWide(s.username)));
+        if (!s.credentialRef.empty()) so.SetNamedValue(L"credentialRef", str(utf8ToWide(s.credentialRef)));
+        srcArr.Append(so);
+    }
+    calObj.SetNamedValue(L"sources", srcArr);
+    target.SetNamedValue(L"CalendarSync", calObj);
+}
+
+void Model::startCalendarSyncAsync(bool allowNetwork) {
+    if (calendarSync.syncing()) return;
+    std::vector<calendar_sync::CalendarSource> sources;
+    for (const auto& s : calendarSync.config().sources) {
+        if (!s.enabled) continue;
+        if (!allowNetwork && s.type != calendar_sync::SourceType::LocalIcsFile) continue;
+        sources.push_back(s);
+    }
+    if (sources.empty()) return;
+
+    calendarSync.setSyncing(true);
+    if (calendarSyncWorker.joinable()) calendarSyncWorker.join();
+    calendarSyncWorker = std::jthread([this, srcs = std::move(sources)]() {
+        calendar_sync::WinHttpCalendarFetchAdapter adapter;
+        std::vector<calendar_sync::CalendarSyncEngine::SourceFetchPayload> payloads;
+        payloads.reserve(srcs.size());
+        for (const auto& s : srcs) {
+            calendar_sync::CalendarSyncEngine::SourceFetchPayload p;
+            p.sourceId = s.id;
+            auto fetched = adapter.fetch(s, calendar_sync::kMaxFetchResponseBytes);
+            p.ok = fetched.ok;
+            p.icsBody = std::move(fetched.body);
+            p.error = calendar_sync::redactSensitiveText(fetched.error);
+            payloads.push_back(std::move(p));
+        }
+        const int64_t doneUtc =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        {
+            std::lock_guard<std::mutex> lock(calendarSyncLock);
+            calendarSyncResult.payloads = std::move(payloads);
+            calendarSyncResult.completedUtcSec = doneUtc;
+            calendarSyncResult.ready = true;
+        }
+        SetEvent(server.wake.get());
+    });
+}
+
+bool Model::pollCalendarSync() {
+    bool changed = false;
+    CalendarSyncJobResult done;
+    {
+        std::lock_guard<std::mutex> lock(calendarSyncLock);
+        if (calendarSyncResult.ready) {
+            done = std::move(calendarSyncResult);
+            calendarSyncResult = CalendarSyncJobResult{};
+        }
+    }
+
+    TIME_ZONE_INFORMATION tzi{};
+    const DWORD tzRes = GetTimeZoneInformation(&tzi);
+    const int tzOffsetSec = -(tzi.Bias + (tzRes == TIME_ZONE_ID_DAYLIGHT ? tzi.DaylightBias : tzi.StandardBias)) * 60;
+    const int64_t nowUtc =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+
+    if (done.ready) {
+        calendarSync.applyFetchedPayloads(done.payloads, done.completedUtcSec > 0 ? done.completedUtcSec : nowUtc,
+                                          tzOffsetSec);
+        markStateChanged();
+        changed = true;
+    }
+
+    const ULONGLONG nowTick = GetTickCount64();
+    if (nowTick >= nextCalendarPollTick) {
+        const auto snap = calendarSync.buildSnapshot(nowUtc, tzOffsetSec);
+        if (snap.activeReminder.has_value()) {
+            // Tick countdown every 1s while a pre-meeting reminder is active
+            nextCalendarPollTick = nowTick + 1000;
+            changed = true;
+            const auto& rem = *snap.activeReminder;
+            if (lastNotifiedCalendarOccId != rem.occurrenceId) {
+                lastNotifiedCalendarOccId = rem.occurrenceId;
+                unread_inbox::InboxItemInput in;
+                in.source = unread_inbox::InboxSource::System;
+                in.appName = "日历提醒";
+                in.title = rem.summary;
+                in.body = rem.timeRangeText + (rem.meetingPlatform.empty() ? "" : (" · " + rem.meetingPlatform)) +
+                          " · 即将开始 (" + rem.countdownText + ")";
+                in.dedupeKey = "calendar:" + rem.occurrenceId;
+                in.timestampSec = nowUtc;
+                in.unread = true;
+                (void)unreadInbox.ingest(in, !allowAlerts());
+                if (selected != L"calendar:reminder" && !practice.active) {
+                    selected = L"calendar:reminder";
+                }
+            }
+        } else {
+            nextCalendarPollTick = nowTick + 10000;
+        }
+        if (calendarSync.shouldSync(nowUtc)) {
+            startCalendarSyncAsync(server.media && !testPipe());
+        }
+    }
+    return changed;
+}
+
+bool Model::presentCalendarCard(View component, Activity& card) const {
+    if (component != L"calendar:reminder") return false;
+    const int64_t nowUtc =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    TIME_ZONE_INFORMATION tzi{};
+    const DWORD tzRes = GetTimeZoneInformation(&tzi);
+    const int tzOffsetSec = -(tzi.Bias + (tzRes == TIME_ZONE_ID_DAYLIGHT ? tzi.DaylightBias : tzi.StandardBias)) * 60;
+    const auto snap = calendarSync.buildSnapshot(nowUtc, tzOffsetSec);
+    if (!snap.activeReminder.has_value()) return false;
+
+    const auto& rem = *snap.activeReminder;
+    card.id = L"calendar:reminder";
+    card.card = Card::extension;
+    card.displayIcon = L"calendar_today";
+    card.title = utf8ToWide(rem.summary);
+    card.value = utf8ToWide(rem.countdownText);
+    std::string detail = rem.timeRangeText;
+    if (!rem.meetingPlatform.empty()) {
+        detail += " · " + rem.meetingPlatform;
+    } else if (!rem.location.empty()) {
+        detail += " · " + rem.location;
+    }
+    card.detail = utf8ToWide(detail);
+    card.secondary = L"会前 " + utf8ToWide(rem.countdownText);
+    const int64_t leadSec = std::max<int64_t>(60, static_cast<int64_t>(calendarSync.config().reminderLeadMinutes) * 60);
+    card.displayProgress =
+        std::clamp(1.0f - static_cast<float>(rem.secondsUntilStart) / static_cast<float>(leadSec), 0.0f, 1.0f);
+    card.displayIndeterminate = false;
+    card.buttons.clear();
+    if (calendarSync.config().oneClickJoinEnabled && calendar_sync::isSafeMeetingUrl(rem.meetingUrl)) {
+        card.buttons.push_back({L"calendar/join", L"立即入会", true});
+    }
+    card.buttons.push_back({L"calendar/snooze", L"5 分钟后提醒", true});
+    card.buttons.push_back({L"calendar/dismiss", L"知道了", true});
+    return true;
+}
+
+Object Model::calendarSyncSnapshot() const {
+    const int64_t nowUtc =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    TIME_ZONE_INFORMATION tzi{};
+    const DWORD tzRes = GetTimeZoneInformation(&tzi);
+    const int tzOffsetSec = -(tzi.Bias + (tzRes == TIME_ZONE_ID_DAYLIGHT ? tzi.DaylightBias : tzi.StandardBias)) * 60;
+    const auto snap = calendarSync.buildSnapshot(nowUtc, tzOffsetSec);
+
+    Object out;
+    out.SetNamedValue(L"enabled", flag(snap.config.enabled));
+    out.SetNamedValue(L"reminderLeadMinutes", num(static_cast<double>(snap.config.reminderLeadMinutes)));
+    out.SetNamedValue(L"syncIntervalMinutes", num(static_cast<double>(snap.config.syncIntervalMinutes)));
+    out.SetNamedValue(L"todayOnly", flag(snap.config.todayOnly));
+    out.SetNamedValue(L"showTodos", flag(snap.config.showTodos));
+    out.SetNamedValue(L"oneClickJoinEnabled", flag(snap.config.oneClickJoinEnabled));
+    out.SetNamedValue(L"lastGlobalSyncTime", num(static_cast<double>(snap.lastGlobalSyncTime)));
+    out.SetNamedValue(L"syncing", flag(snap.syncing));
+    out.SetNamedValue(L"enabledSourceCount", num(static_cast<double>(snap.enabledSourceCount)));
+    out.SetNamedValue(L"totalEventCount", num(static_cast<double>(snap.totalEventCount)));
+    out.SetNamedValue(L"pendingTodoCount", num(static_cast<double>(snap.pendingTodoCount)));
+
+    Array sourcesArr;
+    for (const auto& s : snap.config.sources) {
+        Object so;
+        so.SetNamedValue(L"id", str(utf8ToWide(s.id)));
+        so.SetNamedValue(L"name", str(utf8ToWide(s.name)));
+        so.SetNamedValue(L"type", str(utf8ToWide(calendar_sync::sourceTypeToString(s.type))));
+        so.SetNamedValue(L"url", str(utf8ToWide(s.url)));
+        so.SetNamedValue(L"enabled", flag(s.enabled));
+        so.SetNamedValue(L"colorHex", str(utf8ToWide(s.colorHex)));
+        so.SetNamedValue(L"refreshIntervalMinutes", num(static_cast<double>(s.refreshIntervalMinutes)));
+        so.SetNamedValue(L"username", str(utf8ToWide(s.username)));
+        so.SetNamedValue(L"credentialRef", str(utf8ToWide(s.credentialRef)));
+        so.SetNamedValue(L"lastSyncTime", num(static_cast<double>(s.lastSyncTime)));
+        so.SetNamedValue(L"lastError", str(utf8ToWide(s.lastError)));
+        so.SetNamedValue(L"eventCount", num(static_cast<double>(s.eventCount)));
+        so.SetNamedValue(L"todoCount", num(static_cast<double>(s.todoCount)));
+        sourcesArr.Append(so);
+    }
+    out.SetNamedValue(L"sources", sourcesArr);
+
+    if (snap.activeReminder.has_value()) {
+        const auto& r = *snap.activeReminder;
+        Object ro;
+        ro.SetNamedValue(L"uid", str(utf8ToWide(r.uid)));
+        ro.SetNamedValue(L"occurrenceId", str(utf8ToWide(r.occurrenceId)));
+        ro.SetNamedValue(L"sourceId", str(utf8ToWide(r.sourceId)));
+        ro.SetNamedValue(L"sourceName", str(utf8ToWide(r.sourceName)));
+        ro.SetNamedValue(L"colorHex", str(utf8ToWide(r.colorHex)));
+        ro.SetNamedValue(L"summary", str(utf8ToWide(r.summary)));
+        ro.SetNamedValue(L"location", str(utf8ToWide(r.location)));
+        ro.SetNamedValue(L"meetingUrl", str(utf8ToWide(r.meetingUrl)));
+        ro.SetNamedValue(L"meetingPlatform", str(utf8ToWide(r.meetingPlatform)));
+        ro.SetNamedValue(L"startUtcSec", num(static_cast<double>(r.startUtcSec)));
+        ro.SetNamedValue(L"endUtcSec", num(static_cast<double>(r.endUtcSec)));
+        ro.SetNamedValue(L"secondsUntilStart", num(static_cast<double>(r.secondsUntilStart)));
+        ro.SetNamedValue(L"countdownText", str(utf8ToWide(r.countdownText)));
+        ro.SetNamedValue(L"timeRangeText", str(utf8ToWide(r.timeRangeText)));
+        out.SetNamedValue(L"activeReminder", ro);
+    } else {
+        out.SetNamedValue(L"activeReminder", nil());
+    }
+
+    Array eventsArr;
+    for (size_t i = 0; i < snap.upcomingEvents.size() && i < 12; ++i) {
+        const auto& ev = snap.upcomingEvents[i];
+        Object eo;
+        eo.SetNamedValue(L"uid", str(utf8ToWide(ev.uid)));
+        eo.SetNamedValue(L"occurrenceId", str(utf8ToWide(ev.occurrenceId)));
+        eo.SetNamedValue(L"sourceId", str(utf8ToWide(ev.sourceId)));
+        eo.SetNamedValue(L"sourceName", str(utf8ToWide(ev.sourceName)));
+        eo.SetNamedValue(L"colorHex", str(utf8ToWide(ev.colorHex)));
+        eo.SetNamedValue(L"summary", str(utf8ToWide(ev.summary)));
+        eo.SetNamedValue(L"location", str(utf8ToWide(ev.location)));
+        eo.SetNamedValue(L"meetingUrl", str(utf8ToWide(ev.meetingUrl)));
+        eo.SetNamedValue(L"meetingPlatform", str(utf8ToWide(ev.meetingPlatform)));
+        eo.SetNamedValue(L"startUtcSec", num(static_cast<double>(ev.startUtcSec)));
+        eo.SetNamedValue(L"endUtcSec", num(static_cast<double>(ev.endUtcSec)));
+        eo.SetNamedValue(L"allDay", flag(ev.allDay));
+        eo.SetNamedValue(L"timeRangeText",
+                         str(utf8ToWide(calendar_sync::formatLocalHm(ev.startUtcSec, tzOffsetSec) + " - " +
+                                        calendar_sync::formatLocalHm(ev.endUtcSec, tzOffsetSec))));
+        eventsArr.Append(eo);
+    }
+    out.SetNamedValue(L"upcomingEvents", eventsArr);
+
+    Array todosArr;
+    for (size_t i = 0; i < snap.pendingTodos.size() && i < 12; ++i) {
+        const auto& td = snap.pendingTodos[i];
+        Object to;
+        to.SetNamedValue(L"uid", str(utf8ToWide(td.uid)));
+        to.SetNamedValue(L"sourceId", str(utf8ToWide(td.sourceId)));
+        to.SetNamedValue(L"sourceName", str(utf8ToWide(td.sourceName)));
+        to.SetNamedValue(L"summary", str(utf8ToWide(td.summary)));
+        to.SetNamedValue(L"status", str(utf8ToWide(td.status)));
+        to.SetNamedValue(L"dueUtcSec", num(static_cast<double>(td.dueUtcSec)));
+        to.SetNamedValue(L"hasDue", flag(td.hasDue));
+        to.SetNamedValue(L"completed", flag(td.completed));
+        to.SetNamedValue(L"priority", num(static_cast<double>(td.priority)));
+        todosArr.Append(to);
+    }
+    out.SetNamedValue(L"pendingTodos", todosArr);
+    return out;
+}
+
 bool Model::reloadSettingsFromDisk() {
     Object next = defaults();
     if (!directory.empty()) {
@@ -5327,6 +5768,7 @@ bool Model::reloadSettingsFromDisk() {
     loadImAggregatorConfig();
     loadUnreadInboxConfig();
     unreadInbox.syncFromImAggregator(imAggregator);
+    loadCalendarSyncConfig();
     loadMultiMonitorAndPluginConfig();
     refreshDisplays();
     hydrationDate = field(config, L"WaterDate");
@@ -5453,6 +5895,7 @@ void Model::tick() {
     }
     auto tickTime = GetTickCount64();
     const bool aiSessionsChanged = pollAiSessions(tickTime, false);
+    const bool calendarChanged = pollCalendarSync();
     const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
     const bool feedbackExpired = extensionFeedbackTimer.tick(tickTime, alertPausedNow);
     if (feedbackExpired) extensionFeedback.clear();
@@ -5466,7 +5909,7 @@ void Model::tick() {
     if (!telemetryEvents.pluginUpdates.empty()) {
         extensionsChanged |= extensions.applyPollResults(telemetryEvents.pluginUpdates);
     }
-    if (extensionsChanged || feedbackExpired || aiSessionsChanged) {
+    if (extensionsChanged || feedbackExpired || aiSessionsChanged || calendarChanged) {
         publish(false);
         SetEvent(server.wake.get());
     }

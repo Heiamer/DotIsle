@@ -13,6 +13,15 @@ Controller::Controller(ControlCenterState& state, ControllerCallbacks callbacks)
 Controller::LayoutSignature Controller::currentLayoutSignature() const {
     const auto& s = state_.store.settings();
     const float clampedTextScale = std::clamp(state_.textScaleFactor, 1.0f, 2.0f);
+    int calEnabledSources = 0;
+    std::string calSourcesDigest;
+    for (const auto& src : s.calendarSync.sources) {
+        if (src.enabled) ++calEnabledSources;
+        calSourcesDigest += src.id;
+        calSourcesDigest.push_back(src.enabled ? '1' : '0');
+        calSourcesDigest += src.type;
+        calSourcesDigest.push_back(';');
+    }
     return LayoutSignature{
         .viewportWidthQ = static_cast<std::int32_t>(std::lround(state_.viewportWidth * 100.0f)),
         .viewportHeightQ = static_cast<std::int32_t>(std::lround(state_.viewportHeight * 100.0f)),
@@ -56,6 +65,21 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .unreadInboxSystemUnread = state_.live.unreadInbox.systemUnread,
         .unreadInboxMailUnread = state_.live.unreadInbox.mailUnread,
         .unreadInboxPluginUnread = state_.live.unreadInbox.pluginUnread,
+        .calendarEnabled = s.calendarSync.enabled,
+        .calendarShowTodos = s.calendarSync.showTodos,
+        .calendarOneClickJoin = s.calendarSync.oneClickJoinEnabled,
+        .calendarReminderLeadMinutes = s.calendarSync.reminderLeadMinutes,
+        .calendarSyncIntervalMinutes = s.calendarSync.syncIntervalMinutes,
+        .calendarSourceCount = s.calendarSync.sources.size(),
+        .calendarEnabledSourceCount = calEnabledSources,
+        .calendarUpcomingCount = state_.live.calendarSync.totalEventCount,
+        .calendarPendingTodoCount = state_.live.calendarSync.pendingTodoCount,
+        .calendarSyncing = state_.live.calendarSync.syncing,
+        .calendarHasActiveReminder = state_.live.calendarSync.activeReminder.has_value(),
+        .calendarActiveReminderCountdown = state_.live.calendarSync.activeReminder
+                                               ? state_.live.calendarSync.activeReminder->countdownText
+                                               : std::string{},
+        .calendarSourcesDigest = std::move(calSourcesDigest),
     };
 }
 
@@ -1333,6 +1357,98 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "btn_unread_inbox_clear_read") {
         std::erase_if(state_.live.unreadInbox.items, [](const UnreadInboxItemSummary& entry) { return !entry.unread; });
         emitExtensionCommand("inboxClearRead", JsonValue::object());
+        return true;
+    }
+
+    // Step 7: External Calendar & Todo Sync (ICS / CalDAV) controls
+    if (item.id == "sw_calendar_sync_enabled") {
+        s.calendarSync.enabled = !s.calendarSync.enabled;
+        emitExtensionCommand("setCalendarConfig", s.calendarSync.toJson());
+        return true;
+    }
+    if (item.id == "sw_calendar_show_todos") {
+        s.calendarSync.showTodos = !s.calendarSync.showTodos;
+        emitExtensionCommand("setCalendarConfig", s.calendarSync.toJson());
+        return true;
+    }
+    if (item.id == "cal_lead_5" || item.id == "cal_lead_10" || item.id == "cal_lead_15" || item.id == "cal_lead_30") {
+        if (item.id == "cal_lead_5")
+            s.calendarSync.reminderLeadMinutes = 5;
+        else if (item.id == "cal_lead_10")
+            s.calendarSync.reminderLeadMinutes = 10;
+        else if (item.id == "cal_lead_15")
+            s.calendarSync.reminderLeadMinutes = 15;
+        else
+            s.calendarSync.reminderLeadMinutes = 30;
+        emitExtensionCommand("setCalendarConfig", s.calendarSync.toJson());
+        return true;
+    }
+    if (item.id == "cal_interval_15" || item.id == "cal_interval_30" || item.id == "cal_interval_60") {
+        if (item.id == "cal_interval_15")
+            s.calendarSync.syncIntervalMinutes = 15;
+        else if (item.id == "cal_interval_30")
+            s.calendarSync.syncIntervalMinutes = 30;
+        else
+            s.calendarSync.syncIntervalMinutes = 60;
+        emitExtensionCommand("setCalendarConfig", s.calendarSync.toJson());
+        return true;
+    }
+    if (item.id == "btn_calendar_sync_now") {
+        emitExtensionCommand("syncCalendarNow", JsonValue::object());
+        return true;
+    }
+    if (item.id == "btn_calendar_add_sample") {
+        const std::size_t idx = s.calendarSync.sources.size() + 1;
+        CalendarSourceItem src;
+        src.id = "sample-ics-" + std::to_string(idx);
+        src.name = "示例本地日历 #" + std::to_string(idx);
+        src.type = "LocalIcsFile";
+        src.url = "Data/calendar-sample-" + std::to_string(idx) + ".ics";
+        src.enabled = true;
+        src.colorHex = (idx % 2 == 1) ? "#2563EB" : "#10B981";
+        src.refreshIntervalMinutes = s.calendarSync.syncIntervalMinutes;
+        s.calendarSync.sources.push_back(src);
+        emitExtensionCommand("addCalendarSource", src.toConfigJson());
+        return true;
+    }
+    if (item.id.starts_with("cal_src_toggle:")) {
+        const std::string srcId = item.id.substr(15);
+        for (auto& src : s.calendarSync.sources) {
+            if (src.id == srcId) {
+                src.enabled = !src.enabled;
+                JsonValue payload = JsonValue::object();
+                payload.set("id", srcId);
+                payload.set("enabled", src.enabled);
+                emitExtensionCommand("setCalendarSourceEnabled", payload);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (item.id.starts_with("cal_src_remove:")) {
+        const std::string srcId = item.id.substr(15);
+        std::erase_if(s.calendarSync.sources, [&](const CalendarSourceItem& src) { return src.id == srcId; });
+        std::erase_if(state_.live.calendarSync.sources, [&](const CalendarSourceItem& src) { return src.id == srcId; });
+        JsonValue payload = JsonValue::object();
+        payload.set("id", srcId);
+        emitExtensionCommand("removeCalendarSource", payload);
+        return true;
+    }
+    if (item.id == "btn_calendar_join_meeting" && state_.live.calendarSync.activeReminder.has_value()) {
+        const auto& rem = *state_.live.calendarSync.activeReminder;
+        JsonValue payload = JsonValue::object();
+        payload.set("eventId", rem.occurrenceId);
+        payload.set("url", rem.meetingUrl);
+        emitExtensionCommand("joinCalendarMeeting", payload);
+        return true;
+    }
+    if (item.id == "btn_calendar_dismiss_reminder" && state_.live.calendarSync.activeReminder.has_value()) {
+        const std::string occId = state_.live.calendarSync.activeReminder->occurrenceId;
+        state_.live.calendarSync.activeReminder.reset();
+        JsonValue payload = JsonValue::object();
+        payload.set("eventId", occId);
+        payload.set("snoozeSeconds", 0);
+        emitExtensionCommand("dismissCalendarReminder", payload);
         return true;
     }
 
