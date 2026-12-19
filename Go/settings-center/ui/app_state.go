@@ -56,16 +56,6 @@ func timerClock(timer map[string]any) string {
 	return twoDigits(m) + ":" + twoDigits(s)
 }
 
-// timerProgress is the elapsed share of the current stage.
-func timerProgress(timer map[string]any) float64 {
-	elapsed, eok := stateFloat(timer, "elapsedMs")
-	total, tok := stateFloat(timer, "stageMs")
-	if !eok || !tok || total <= 0 {
-		return 0
-	}
-	return clampF64(elapsed/total, 0, 1)
-}
-
 // timerPrimaryAction ports timers.rs primary_action: pause while running, resume
 // while paused, next at a stage boundary, restart when finished.
 func timerPrimaryAction(timer map[string]any) string {
@@ -88,17 +78,6 @@ func timerSubtitle(timer map[string]any) string {
 	return "按自己的节奏，专心做完这一段。"
 }
 
-func timerStatusLine(timer map[string]any) string {
-	switch {
-	case stateBool(timer, "finished"):
-		return "这一段，已经完成。"
-	case stateBool(timer, "running"):
-		return "正在专注，按自己的节奏来。"
-	default:
-		return "已经暂停，准备好时再继续。"
-	}
-}
-
 // quickFocusValue builds the timerCreate payload for the focus card (model.rs:
 // mode pomodoro, duration minutes*60, default rest and rounds).
 func (a *App) quickFocusValue() map[string]any {
@@ -112,25 +91,6 @@ func (a *App) quickFocusValue() map[string]any {
 	}
 }
 
-// sortTodos orders by date then time, both as ISO-like strings.
-func sortTodos(items []map[string]any) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0; j-- {
-			a, _ := items[j-1]["date"].(string)
-			b, _ := items[j]["date"].(string)
-			if a > b {
-				items[j-1], items[j] = items[j], items[j-1]
-				continue
-			}
-			ta, _ := items[j-1]["time"].(string)
-			tb, _ := items[j]["time"].(string)
-			if a == b && ta > tb {
-				items[j-1], items[j] = items[j], items[j-1]
-			}
-		}
-	}
-}
-
 func (a *App) widgetCount() int {
 	if a.State == nil {
 		return 0
@@ -139,34 +99,8 @@ func (a *App) widgetCount() int {
 	return len(list)
 }
 
-// homeWidgetKind maps the six deck entries to Kind variant names.
-func homeWidgetKind(index int) string {
-	kinds := [6]string{"Clock", "Calendar", "Todos", "Focus", "Music", "System"}
-	return kinds[index]
-}
-
-// homeWidgetDefaultSize mirrors Kind::default_size (clock/calendar small).
-func homeWidgetDefaultSize(index int) string {
-	if index <= 1 {
-		return "small"
-	}
-	return "medium"
-}
-
 func twoDigits(v int) string {
 	return string([]byte{byte('0' + (v/10)%10), byte('0' + v%10)})
-}
-
-func math8Round(v float64) float64 { return math.Round(v) }
-
-func clampF32(v, lo, hi float32) float32 {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }
 
 func (a *App) pendingTodos() int { return len(a.todoItems()) - a.doneTodoCount() }
@@ -182,6 +116,3 @@ func (a *App) doneTodoCount() int {
 	}
 	return n
 }
-
-// packetFreshness reports seconds since the last island snapshot arrived.
-func (a *App) packetFreshness() time.Duration { return time.Since(a.packetAt) }
