@@ -1,5 +1,6 @@
 #include "host.h"
 #include "a11y_policy.h"
+#include "i18n.h"
 #include "accessible_palette.h"
 #include <utility>
 #include "handles.h"
@@ -13,6 +14,8 @@
 #include "sidedock.h"
 #include "single_pointer.h"
 #include "loop_cache.h"
+#include "ole_dnd.h"
+#include <ole2.h>
 #include "render_recovery.h"
 #include "uia_focus.h"
 #include <dbt.h>
@@ -576,6 +579,11 @@ struct Host {
     Clock::time_point candidateSince{};
     bool manual = false, dirty = true, reset = false, closing = false, opening = true, alertFocused = false;
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
+    bool dropRegistered = false;
+    unsigned shelfPreDragTier = 0;
+    bool shelfDragOutPending = false;
+    int pressedShelfChip = -1;
+    bool pressedShelfRemove = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
     float textScale = 1.f;
@@ -1187,7 +1195,7 @@ struct Host {
                 settings.seconds = static_cast<int>(std::round(frame.progress * frame.duration));
             }
             dirty = true;
-            SetEvent(settings.wake.value);
+            SetEvent(settings.wake.get());
             return true;
         }
         if (id == L"audio") {
@@ -1537,6 +1545,87 @@ struct Host {
         taskbarSpaceHidden = false;
     }
 
+    int hitShelfChip(const Activity& card, float xpos, float ypos, bool* onRemove = nullptr) const {
+        if (onRemove) *onRemove = false;
+        if (card.card != Card::shelf || settings.tier != 2 || card.shelfRows.empty()) return -1;
+        const unsigned visible = std::min<unsigned>(static_cast<unsigned>(card.shelfRows.size()), 4u);
+        for (unsigned i = 0; i < visible; ++i) {
+            const Box chip = ActivityLayout::shelfChipBox(frame.width, frame.height, i, visible);
+            if (chip.contains(xpos, ypos)) {
+                if (onRemove) *onRemove = ActivityLayout::shelfChipRemoveBox(chip).contains(xpos, ypos);
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    void beginShelfDragOut(int chipIndex) {
+        const auto& card = *frame.activity;
+        if (card.card != Card::shelf || card.shelfRows.empty()) return;
+        std::vector<std::wstring> paths;
+        std::wstring singleId;
+        if (chipIndex >= 0 && static_cast<size_t>(chipIndex) < card.shelfRows.size()) {
+            const auto& row = card.shelfRows[static_cast<size_t>(chipIndex)];
+            std::error_code ec;
+            if (!row.missing && std::filesystem::exists(std::filesystem::path(row.path), ec) && !ec) {
+                paths.push_back(row.path);
+                singleId = row.id;
+            }
+        } else if (chipIndex == -2) {
+            for (const auto& row : card.shelfRows) {
+                std::error_code ec;
+                if (!row.missing && std::filesystem::exists(std::filesystem::path(row.path), ec) && !ec) {
+                    paths.push_back(row.path);
+                }
+            }
+        }
+        if (paths.empty()) {
+            settings.send(L"shelfValidate");
+            return;
+        }
+        const auto mode = shelf::modeFromString(card.shelfMode);
+        DWORD performed = DROPEFFECT_NONE;
+        if (dnd::startFileDragOut(paths, mode, performed) && (performed & DROPEFFECT_MOVE) != 0) {
+            if (!singleId.empty())
+                settings.send(L"shelfRemove", singleId);
+            else
+                settings.send(L"shelfValidate");
+        }
+    }
+
+    void showShelfMenu(POINT screenPt, int chipIndex) {
+        const auto& card = *frame.activity;
+        if (card.card != Card::shelf) return;
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        struct Guard {
+            HMENU h;
+            ~Guard() { DestroyMenu(h); }
+        } guard{menu};
+        const bool hasChip = chipIndex >= 0 && static_cast<size_t>(chipIndex) < card.shelfRows.size();
+        if (hasChip) {
+            const auto& row = card.shelfRows[static_cast<size_t>(chipIndex)];
+            AppendMenuW(menu, MF_STRING | (row.missing ? MF_GRAYED : 0), 1, L"打开文件");
+            AppendMenuW(menu, MF_STRING | (row.missing ? MF_GRAYED : 0), 2, L"在资源管理器中显示");
+            AppendMenuW(menu, MF_STRING, 3, L"从暂存台移除");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
+        const bool isMove = (card.shelfMode == L"move");
+        AppendMenuW(menu, MF_STRING, 4, isMove ? L"切换为复制模式" : L"切换为移动模式");
+        AppendMenuW(menu, MF_STRING | (card.shelfRows.empty() ? MF_GRAYED : 0), 5, L"清空暂存台");
+        UINT choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, window, nullptr);
+        if (choice == 1 && hasChip)
+            settings.send(L"shelfOpenItem", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+        else if (choice == 2 && hasChip)
+            settings.send(L"shelfRevealItem", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+        else if (choice == 3 && hasChip)
+            settings.send(L"shelfRemove", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+        else if (choice == 4)
+            settings.send(L"shelfToggleMode");
+        else if (choice == 5)
+            settings.send(L"shelfClear");
+    }
+
     void preview() {
         auto request = settings.preview.exchange(nullptr);
         if (!request) return;
@@ -1625,17 +1714,25 @@ struct Host {
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
         const auto& card = *frame.activity;
-        AppendMenuW(menu, MF_STRING, 1, L"展开灵动岛");
-        AppendMenuW(menu, MF_STRING, 2, L"显示 / 隐藏灵动岛");
-        AppendMenuW(menu, MF_STRING, 3, L"设置");
-        AppendMenuW(menu, MF_STRING | (card.autoStart ? MF_CHECKED : MF_UNCHECKED), 7, L"开机启动");
+        const bool en = i18n::isEnglish();
+        AppendMenuW(menu, MF_STRING, 1, i18n::tr("tray.expand", en ? L"Expand Dynamic Island" : L"展开灵动岛").c_str());
+        AppendMenuW(
+            menu, MF_STRING, 2,
+            i18n::tr("tray.toggle_visibility", en ? L"Show / Hide Dynamic Island" : L"显示 / 隐藏灵动岛").c_str());
+        AppendMenuW(menu, MF_STRING, 3, i18n::tr("tray.settings", en ? L"Settings" : L"设置").c_str());
+        AppendMenuW(menu, MF_STRING | (card.autoStart ? MF_CHECKED : MF_UNCHECKED), 7,
+                    i18n::tr("tray.auto_start", en ? L"Launch at Startup" : L"开机启动").c_str());
         const bool notifActive = card.notificationsEnabled && !card.pauseNotifications;
-        const wchar_t* notifLabel = !card.notificationsEnabled
-                                        ? L"开启通知"
-                                        : (card.pauseNotifications ? L"恢复通知（已暂停）" : L"暂停通知（已开启）");
-        AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel);
-        AppendMenuW(menu, MF_STRING, 5, L"重启点屿");
-        AppendMenuW(menu, MF_STRING, 4, L"退出");
+        std::wstring notifLabel =
+            !card.notificationsEnabled
+                ? i18n::tr("tray.enable_notifications", en ? L"Enable Notifications" : L"开启通知")
+                : (card.pauseNotifications ? i18n::tr("tray.resume_notifications",
+                                                      en ? L"Resume Notifications (Paused)" : L"恢复通知（已暂停）")
+                                           : i18n::tr("tray.pause_notifications",
+                                                      en ? L"Pause Notifications (Active)" : L"暂停通知（已开启）"));
+        AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel.c_str());
+        AppendMenuW(menu, MF_STRING, 5, i18n::tr("tray.restart", en ? L"Restart DotIsle" : L"重启点屿").c_str());
+        AppendMenuW(menu, MF_STRING, 4, i18n::tr("tray.exit", en ? L"Exit" : L"退出").c_str());
         SetForegroundWindow(window);
         auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
         DestroyMenu(menu);
@@ -1920,7 +2017,7 @@ struct Host {
         if (!media) return;
         auto current = media->latest.load();
         if (!current || current == frame.live) {
-            SetEvent(settings.wake.value);
+            SetEvent(settings.wake.get());
             return;
         }
         const auto& old = *frame.live;
@@ -1952,7 +2049,7 @@ struct Host {
         if (frame.activity->card == Card::music &&
             (content || (tick && settings.tier != 0) || tbStrokeTick || highlighting))
             dirty = true;
-        if (content || tick) SetEvent(settings.wake.value);
+        if (content || tick) SetEvent(settings.wake.get());
     }
 
     void action(int id) {
@@ -2005,7 +2102,7 @@ struct Host {
         }
         dirty = true;
         activity = Clock::now();
-        SetEvent(settings.wake.value);
+        SetEvent(settings.wake.get());
     }
 
     std::wstring pressedPluginAction;
@@ -2111,6 +2208,21 @@ struct Host {
                                 single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos);
             pressedStripTile.clear();
             pressedStripExpandable = false;
+            shelfDragOutPending = false;
+            pressedShelfChip = -1;
+            pressedShelfRemove = false;
+            if (card.card == Card::shelf && settings.tier == 2) {
+                bool onRemove = false;
+                int chipIdx = hitShelfChip(card, xpos, ypos, &onRemove);
+                if (chipIdx >= 0) {
+                    pressedShelfChip = chipIdx;
+                    pressedShelfRemove = onRemove;
+                    shelfDragOutPending = !onRemove;
+                } else if (hit == Control::shelfDragAll && !card.shelfRows.empty()) {
+                    pressedShelfChip = -2;
+                    shelfDragOutPending = true;
+                }
+            }
             if (frame.persistentShape == persistent::Shape::TierS_Strip && !frame.stripTiles.empty()) {
                 for (const auto& t : frame.stripTiles) {
                     if (xpos >= t.x - 4.f && xpos <= t.x + t.width + 4.f && ypos >= 0.f && ypos <= frame.height) {
@@ -2159,6 +2271,11 @@ struct Host {
             frame.todoHoverRow = todoRowHit;
             dirty = true;
         }
+        int shelfChipHit = hitShelfChip(card, xpos, ypos);
+        if (frame.shelfHoverChip != shelfChipHit) {
+            frame.shelfHoverChip = shelfChipHit;
+            dirty = true;
+        }
         int inboxRowHit = -1;
         bool inboxDismissHit = false;
         if (settings.tier == 2 && frame.height > 154 && card.card == Card::inbox && !card.inboxRows.empty() &&
@@ -2202,8 +2319,27 @@ struct Host {
             frame.clipboardHoverAction = clipActionHit;
             dirty = true;
         }
-        if (frame.pressed == Control::surface && GetCapture() == window && message != WM_LBUTTONDOWN &&
-            card.card != Card::notice) {
+        if (shelfDragOutPending && GetCapture() == window && message == WM_MOUSEMOVE) {
+            POINT cursor{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
+            ClientToScreen(window, &cursor);
+            int dx = std::abs(cursor.x - down.x);
+            int dy = std::abs(cursor.y - down.y);
+            int cxDrag = std::max(4, GetSystemMetrics(SM_CXDRAG));
+            int cyDrag = std::max(4, GetSystemMetrics(SM_CYDRAG));
+            if (dx >= cxDrag || dy >= cyDrag) {
+                int targetChip = pressedShelfChip;
+                shelfDragOutPending = false;
+                pressedShelfChip = -1;
+                pressedShelfRemove = false;
+                frame.pressed = Control::none;
+                ReleaseCapture();
+                beginShelfDragOut(targetChip);
+                dirty = true;
+                return;
+            }
+        }
+        if (frame.pressed == Control::surface && !shelfDragOutPending && GetCapture() == window &&
+            message != WM_LBUTTONDOWN && card.card != Card::notice) {
             POINT cursor{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
             ClientToScreen(window, &cursor);
             float horizontal = (cursor.x - down.x) / scale, vertical = (cursor.y - down.y) / scale;
@@ -2300,10 +2436,26 @@ struct Host {
         if (message != WM_LBUTTONUP) return;
         auto pressed = frame.pressed;
         auto pressedAction = std::exchange(pressedPluginAction, std::wstring{});
+        const bool wasShelfRemove = std::exchange(pressedShelfRemove, false);
+        const int wasShelfChip = std::exchange(pressedShelfChip, -1);
+        shelfDragOutPending = false;
         const bool wasActionMenu = std::exchange(pressedActionMenu, false);
         frame.pressed = Control::none;
         ReleaseCapture();
         dirty = true;
+        if (card.card == Card::shelf && settings.tier == 2 && wasShelfChip >= 0 &&
+            static_cast<size_t>(wasShelfChip) < card.shelfRows.size()) {
+            bool onRemove = false;
+            int releaseChip = hitShelfChip(card, xpos, ypos, &onRemove);
+            if (releaseChip == wasShelfChip) {
+                if (wasShelfRemove && onRemove) {
+                    settings.send(L"shelfRemove", card.shelfRows[static_cast<size_t>(wasShelfChip)].id);
+                } else if (!wasShelfRemove && !onRemove) {
+                    settings.send(L"shelfOpenItem", card.shelfRows[static_cast<size_t>(wasShelfChip)].id);
+                }
+            }
+            return;
+        }
         if (wasActionMenu && pressed == Control::surface && hit == Control::surface && settings.tier == 2 &&
             frame.height > 154 && card.card != Card::notice &&
             single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos)) {
@@ -2328,7 +2480,7 @@ struct Host {
         pressedStripExpandable = false;
         if (pressed == Control::seek) {
             if (media) media->enqueue(pressed, *frame.live, frame.progress * frame.duration);
-            SetEvent(settings.wake.value);
+            SetEvent(settings.wake.get());
             return;
         }
         if (pressed != hit) return;
@@ -2365,6 +2517,14 @@ struct Host {
                 exitClipboardSearch(frame.clipboardSearchActive, true);
             else
                 action(1);
+            break;
+        case Control::shelfModeToggle:
+            settings.send(L"shelfToggleMode");
+            break;
+        case Control::shelfClear:
+            settings.send(L"shelfClear");
+            break;
+        case Control::shelfDragAll:
             break;
         case Control::clipboardSearch:
             if (settings.tier == 2 && card.card == Card::clipboard) enterClipboardSearch(true);
@@ -2685,7 +2845,7 @@ struct Host {
                 }
                 host->refreshHighContrast();
                 host->settings.send(L"refresh");
-                if (host->settings.wake.value) SetEvent(host->settings.wake.value);
+                if (host->settings.wake) SetEvent(host->settings.wake.get());
                 host->dirty = true;
                 break;
             case WM_SYSCOLORCHANGE:
@@ -2741,6 +2901,16 @@ struct Host {
                 host->scroll(GET_WHEEL_DELTA_WPARAM(key));
                 return 0;
             case WM_RBUTTONUP:
+                if (host->frame.activity && host->frame.activity->card == Card::shelf && host->settings.tier == 2) {
+                    POINT pt{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
+                    const float scale = host->dpi / 96.f;
+                    const float xpos = pt.x / scale - (canvasWidth - host->frame.width) / 2.f;
+                    const float ypos = pt.y / scale - host->frame.posY;
+                    int chipIdx = host->hitShelfChip(*host->frame.activity, xpos, ypos);
+                    ClientToScreen(hwnd, &pt);
+                    host->showShelfMenu(pt, chipIdx);
+                    return 0;
+                }
                 // 原版行为：右键灵动岛直接隐藏成蓝条/迷你条或恢复显示（带弹簧动画，非弹出菜单）
                 if (host->frame.hiddenStrip || host->hiddenMini) {
                     host->opening = true;
@@ -2762,6 +2932,7 @@ struct Host {
                 host->frame.hover = Control::none;
                 host->frame.hasCursor = false;
                 host->frame.todoHoverRow = -1;
+                host->frame.shelfHoverChip = -1;
                 host->frame.inboxHoverRow = -1;
                 host->frame.inboxHoverDismiss = false;
                 host->frame.clipboardHoverRow = -1;
@@ -2785,6 +2956,9 @@ struct Host {
                     host->dragging = false;
                     host->position(false);
                 }
+                host->shelfDragOutPending = false;
+                host->pressedShelfChip = -1;
+                host->pressedShelfRemove = false;
                 host->pressedStripTile.clear();
                 host->pressedStripExpandable = false;
                 host->pressedPluginAction.clear();
@@ -2872,6 +3046,43 @@ struct Host {
                                  static_cast<int>(canvasHeight), nullptr, nullptr, wc.hInstance, nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        {
+            dnd::FileDropCallbacks cb;
+            cb.onDragEnter = [this](POINTL, DWORD keyState, DWORD allowed) -> DWORD {
+                shelfPreDragTier = settings.tier.load();
+                frame.shelfDragHover = true;
+                opening = true;
+                activity = Clock::now();
+                settings.tier = 2;
+                settings.send(L"shelfDragEnter");
+                dirty = true;
+                return shelf::resolveDropEffect(
+                    shelf::modeFromString(frame.activity ? frame.activity->shelfMode : L"copy"), keyState, allowed);
+            };
+            cb.onDragOver = [this](POINTL, DWORD keyState, DWORD allowed) -> DWORD {
+                frame.shelfDragHover = true;
+                return shelf::resolveDropEffect(
+                    shelf::modeFromString(frame.activity ? frame.activity->shelfMode : L"copy"), keyState, allowed);
+            };
+            cb.onDragLeave = [this]() {
+                frame.shelfDragHover = false;
+                if (!frame.activity || frame.activity->shelfRows.empty()) {
+                    settings.tier = shelfPreDragTier;
+                    opening = (shelfPreDragTier == 2);
+                }
+                settings.send(L"shelfDragLeave");
+                dirty = true;
+            };
+            cb.onDrop = [this](std::vector<std::wstring> paths, DWORD, DWORD) {
+                frame.shelfDragHover = false;
+                opening = true;
+                activity = Clock::now();
+                settings.tier = 2;
+                settings.sendPaths(L"shelfDropPaths", std::move(paths));
+                dirty = true;
+            };
+            dropRegistered = SUCCEEDED(dnd::registerFileDropTarget(window, std::move(cb)));
+        }
         textScale = textScaleSub.start(window, textScaleChanged);
         frame.textScale = textScale;
         position();
@@ -2932,12 +3143,16 @@ struct Host {
         taskbar.clear(true);
         sideDock.clear(true);
         if (settings.worker.joinable()) {
-            SetEvent(settings.stop.value);
+            SetEvent(settings.stop.get());
             settings.worker.join();
         }
         media.reset();
         renderer.SuspendRenderer();
         if (window) {
+            if (dropRegistered) {
+                dnd::revokeFileDropTarget(window);
+                dropRegistered = false;
+            }
             if (clipboardListenerActive) {
                 RemoveClipboardFormatListener(window);
                 clipboardListenerActive = false;
@@ -2951,9 +3166,10 @@ struct Host {
     }
 
     void loop() {
-        Handle timer(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS));
-        if (!timer.value) timer.value = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-        if (!timer.value) throw HRESULT_FROM_WIN32(GetLastError());
+        UniqueHandle timer(
+            CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS));
+        if (!timer) timer.reset(CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS));
+        if (!timer) throw HRESULT_FROM_WIN32(GetLastError());
         auto last = Clock::now(), sample = last, probe = last, next = last;
         auto tbNext = last, sdNext = last, tbLast = last, sdLast = last;
         float cpu = 0, total = 0;
@@ -3052,7 +3268,7 @@ struct Host {
                 if (settings.fullscreen.exchange(full) != full) {
                     std::fprintf(stderr, "Fullscreen: %d\n", static_cast<int>(full));
                     settings.send(L"refresh");
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                 }
                 bool monitor = media && !settings.name.starts_with(L"LyricIsland.Settings.test.") &&
                                frame.activity->enabled && settings.osdEnabled && !manual && !settings.locked && !full;
@@ -3097,15 +3313,15 @@ struct Host {
                 }
             }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
-            if (settings.bottomVisible.exchange(bottomShown) != bottomShown) SetEvent(settings.wake.value);
+            if (settings.bottomVisible.exchange(bottomShown) != bottomShown) SetEvent(settings.wake.get());
             {
                 const bool mainAlertActive = (card.card == Card::notice) || !card.extensionFeedback.empty();
                 const bool mainAlertPaused = mainAlertActive && (frame.hasCursor || frame.hover != Control::none ||
                                                                  alertFocused || GetFocus() == window);
                 const bool pauseAlerts = mainAlertPaused || (bottomShown && bottom.hovered);
                 if (settings.alertPaused.exchange(pauseAlerts, std::memory_order_acq_rel) != pauseAlerts &&
-                    settings.wake.value) {
-                    SetEvent(settings.wake.value);
+                    settings.wake) {
+                    SetEvent(settings.wake.get());
                 }
             }
 
@@ -3235,7 +3451,7 @@ struct Host {
                 taskbarSpaceHidden = false;
             }
             bool tbShown = taskbar.window && IsWindowVisible(taskbar.window);
-            if (settings.taskbarVisible.exchange(tbShown) != tbShown) SetEvent(settings.wake.value);
+            if (settings.taskbarVisible.exchange(tbShown) != tbShown) SetEvent(settings.wake.get());
             settings.taskbarSuppressed = tbSuppressed;
             settings.taskbarTopDock = taskbar.topDocked;
 
@@ -3609,7 +3825,7 @@ struct Host {
                     }
                     if (!reset) renderer.PauseRenderer();
                     settings.visible = false;
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                 }
                 if (reset) {
                     renderer.ResetRenderer();
@@ -3895,7 +4111,7 @@ struct Host {
                     }
                     if (presented && !settings.visible.exchange(true)) {
                         ShowWindow(window, SW_SHOWNOACTIVATE);
-                        SetEvent(settings.wake.value);
+                        SetEvent(settings.wake.get());
                     }
                     if (presented && card.delivery && delivered != card.delivery && !settings.fullscreen &&
                         !settings.locked) {
@@ -4040,14 +4256,15 @@ struct Host {
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::max<INT64>(
                     1, std::chrono::duration_cast<std::chrono::nanoseconds>(waitDeadline - Clock::now()).count() / 100);
-                if (!SetWaitableTimer(timer.value, &due, 0, nullptr, nullptr, FALSE))
+                if (!SetWaitableTimer(timer.get(), &due, 0, nullptr, nullptr, FALSE))
                     throw HRESULT_FROM_WIN32(GetLastError());
                 timerArmed = true;
             } else if (timerArmed) {
-                CancelWaitableTimer(timer.value);
+                CancelWaitableTimer(timer.get());
                 timerArmed = false;
             }
-            if (MsgWaitForMultipleObjectsEx(paced ? 1 : 0, &timer.value, 200, QS_ALLINPUT, MWMO_INPUTAVAILABLE) ==
+            HANDLE timerHandle = timer.get();
+            if (MsgWaitForMultipleObjectsEx(paced ? 1 : 0, &timerHandle, 200, QS_ALLINPUT, MWMO_INPUTAVAILABLE) ==
                 WAIT_FAILED)
                 throw HRESULT_FROM_WIN32(GetLastError());
         }
@@ -4195,7 +4412,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         host.dirty = true;
         if (down == Control::seek) {
             if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
+            SetEvent(host.settings.wake.get());
             return 0;
         }
         if (down != hit) return 0;
@@ -4537,7 +4754,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         }
         if (down == Control::seek) {
             if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
+            SetEvent(host.settings.wake.get());
             return 0;
         }
         if (down != hit) return 0;
@@ -4625,7 +4842,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
 int run(bool standalone) noexcept {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    HRESULT init = OleInitialize(nullptr);
     HRESULT error = S_OK;
     try {
         check(init);
@@ -4639,7 +4856,7 @@ int run(bool standalone) noexcept {
     } catch (...) {
         error = E_FAIL;
     }
-    if (SUCCEEDED(init)) CoUninitialize();
+    if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
     if (FAILED(error)) {
         const auto line = std::format("DotIsle POC failed: 0x{:08X}\n", static_cast<unsigned long>(error));

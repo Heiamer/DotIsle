@@ -41,6 +41,7 @@ type Preferences struct {
 	LocalFolders       []string     `json:"localFolders"`
 	ControlCenterTheme string       `json:"controlCenterTheme"`
 	FontScope          string       `json:"fontScope"`
+	Language           string       `json:"language,omitempty"`
 }
 
 func Default() Preferences {
@@ -56,6 +57,7 @@ func Default() Preferences {
 		ReminderSound:      true,
 		ControlCenterTheme: "Original",
 		FontScope:          "Both",
+		Language:           "auto",
 	}
 }
 
@@ -106,6 +108,11 @@ func Load(path string) (Preferences, error) {
 		p.OffsetMs = 10000
 	}
 	p.Seed &= 0xffffff
+	switch p.Language {
+	case "auto", "zh-CN", "en-US":
+	default:
+		p.Language = "auto"
+	}
 	return p, nil
 }
 

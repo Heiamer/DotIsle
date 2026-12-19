@@ -1,0 +1,24 @@
+DotIsle Terms of Use and Disclaimer
+
+Please read this disclaimer in full and scroll to the bottom before choosing "Agree & Continue" or "Decline & Exit".
+
+1. Software Nature and Purpose
+DotIsle is a free, open-source Windows desktop companion providing music lyrics, message and verification-code alerts, device battery status, weather, timers, to-do lists, desktop widgets, plugins, and automatic updates. The software is provided "as is" for everyday convenience only and does not constitute professional advice. Do not rely on DotIsle for safety-critical, medical, financial, or other important decisions; always consult qualified professionals and authoritative sources.
+
+2. Local Data and WeChat Alerts
+Your settings, city or coordinates, to-do items, timers, usage statistics, caches, and enabled notification history are stored locally on your device. Notification history may include message content; you can disable logging or clear stored history at any time in Settings. WeChat alerts only detect Windows taskbar flashing and display a generic "New WeChat message" notice—DotIsle does not read WeChat configuration files, chat databases, message bodies, or senders, and does not write them to notification history.
+
+3. Network Features and Third-Party Services
+DotIsle does not upload local notification bodies, WeChat messages, or to-do items as telemetry to the developer. However, certain features require network access: weather queries submit the necessary city or coordinates to weather providers; music, lyrics, and artwork lookups submit necessary track metadata; update checks and downloads connect to GitHub or mirror servers. Third-party services may receive network metadata such as your IP address, and their data practices are outside the developer's control. Please review their policies and decide whether to enable those features.
+
+4. Plugins and Usage Boundaries
+Plugins and third-party programs that you install or run are outside the scope of this disclaimer; you are solely responsible for evaluating and assuming any associated risks. Use DotIsle only on devices, accounts, and data that you are authorized to access, respect the privacy of others, and do not use the software for unlawful purposes. You are responsible for consequences resulting from improper operation, configuration, or authorization.
+
+5. Risk Notice and Disclaimer of Liability
+DotIsle is provided free of charge "as is" by its developer, maintainers, and contributors without any express or implied warranties, including continuous availability, accuracy, or fitness for a particular purpose. The software may miss alerts, report false positives, malfunction, or fail to update; changes in third-party APIs, Windows, hardware, or client apps may cause features to stop working partially or completely; automatic updates replace application files. Please use the software at your own discretion, safeguard your accounts, verification codes, and sensitive data, and maintain backups of important files. The developer, maintainers, and contributors are not liable for any direct or indirect damages arising from the use or inability to use this software, including data loss or corruption, missed messages or verification codes, or business interruption.
+
+6. Open Source and Licensing
+DotIsle is free and open-source software hosted at https://github.com/Heiamer/DotIsle. License terms for DotIsle and third-party components are bundled with each release—please comply with them when using or redistributing the software. Public availability of source code does not imply any additional warranty of functionality, quality, or ongoing maintenance. Any third-party modifications, forks, repackaging, redistributions, plugins, or add-ons—and any resulting losses, privacy or data issues, security risks, or compatibility failures—are solely the responsibility of their modifiers, publishers, or users, not the original developer, maintainers, or contributors. Third-party forks do not imply endorsement or any commitment of support or maintenance by the original author.
+
+7. Reading, Agreement, and Exit
+You must read this disclaimer in full and scroll to the bottom to enable "Agree & Continue". Clicking "Decline & Exit" or closing the window exits without starting normal features. Your consent is stored locally once on this computer and is never uploaded; future upgrades or text revisions will not prompt you again. If you do not agree to these terms, please stop using DotIsle.

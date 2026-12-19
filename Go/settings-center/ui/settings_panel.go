@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/i18n"
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -218,12 +220,6 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 	}
 	p := a.Palette
 	t := theme60(&p)
-	s := &p.Scheme
-	if !p.HighContrast {
-		s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
-		s.OnSurface, s.OnSurfaceVariant, s.OutlineVariant = t.text, t.secondary, t.border
-		s.Primary, s.OnPrimary, s.PrimaryContainer = t.blue, t.onBlue, t.rowActive
-	}
 	state := &a.settingsPanel
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
@@ -306,9 +302,10 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	icon60(c, "search", 20, searchY+(searchH-16)/2, 16, t.secondary).IgnoreInput(true)
 	old := state.query
 	inputH := max(float32(19), LineHeight(13*ts))
+	searchPh := i18n.Tr("搜索设置")
 	MinHitTarget(ui.TextInputBase(c, &state.query).Absolute().Left(42).Top(searchY).Width(max(float32(56), w-56)).Height(searchH).FixedLineHeight(inputH).
-		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13*ts).TextColor(Col(t.text)).Background(ui.Transparent).
-		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
+		Placeholder(searchPh).Font(textFamily60(searchPh)).FontSize(13*ts).TextColor(Col(t.text)).Background(ui.Transparent).
+		Border(0, ui.Transparent).Label(searchPh).OnTextKey(func(k ui.TextKey) bool {
 		if k.Mods != 0 || k.Key != ui.KeyEnter {
 			return false
 		}
@@ -446,39 +443,42 @@ func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32
 }
 
 func settingCard(c *ui.Context, x, y, w, h float32, ink uint32) ui.Element {
-	border := AlphaCol(0, .08)
-	if c.Theme().Dark {
-		border = AlphaCol(0xFFFFFF, .08)
-	}
+	spec := themes.Tokens60(c.Theme().Dark)
+	border := AlphaCol(spec.BorderSurface.RGB, spec.BorderSurface.Alpha)
 	if c.Preferences().HighContrast {
 		border = c.Theme().Border
 	}
-	return ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).
+	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).
 		Background(Col(ink)).Border(1, border)
+	if !spec.Dark && spec.HasSurfaceShadow && !c.Preferences().HighContrast {
+		card.Shadow(0, 1, 2, 0, AlphaCol(spec.ShadowSurface.RGB, spec.ShadowSurface.Alpha))
+	}
+	return card
 }
 
 func settingSeparator(c *ui.Context, p *Palette, x, y, w float32) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(1).Background(AlphaCol(p.Scheme.OnSurface, .09)).IgnoreInput(true)
+	t := theme60(p)
+	rule60(c, &t, x, y, w)
 }
 
 const settingToggleH float32 = 58
 
 func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x, y, w float32, on bool, toggle func()) {
+	t := theme60(p)
 	ts := textScale(c)
 	rowH := settingToggleH
 	if ts > 1.01 {
 		rowH = max(settingToggleH, 10+LineHeight(14*ts)+4+LineHeight(12*ts)+10)
 	}
 	if detail == "" {
-		Label(c, title, x, y+(rowH-LineHeight(14*ts))/2, 14, p.Scheme.OnSurface, false, max(80, w-66))
+		label60(c, title, x, y+(rowH-LineHeight(14*ts))/2, 14, t.text, 400, max(80, w-66))
 	} else {
 		detailY := y + 31
 		if ts > 1.01 {
 			detailY = y + 10 + LineHeight(14*ts) + 4
 		}
-		Label(c, title, x, y+10, 14, p.Scheme.OnSurface, false, max(80, w-66))
-		Label(c, detail, x, detailY, 12, p.Scheme.OnSurfaceVariant, false, max(80, w-66))
+		label60(c, title, x, y+10, 14, t.text, 400, max(80, w-66))
+		label60(c, detail, x, detailY, 12, t.secondary, 400, max(80, w-66))
 	}
-	t := theme60(p)
 	toggle60(c, &t, label, x+w-51, y+(rowH-24)/2, on, toggle)
 }

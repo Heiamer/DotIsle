@@ -1,5 +1,6 @@
 #include "model.h"
 #include "center_launch.h"
+#include "i18n.h"
 #include "display_link.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -8,6 +9,7 @@
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
+#include "ole_dnd.h"
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <cstring>
@@ -227,7 +229,7 @@ static Object defaults() {
         "MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
         "StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
         "AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
-        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
+        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","Language":"auto","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
         "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
@@ -258,15 +260,39 @@ static Object defaults() {
         {"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
         {"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}]
     })");
+    result.SetNamedValue(L"UpdateSource", str(i18n::defaultUpdateSource()));
+    if (auto wf = result.GetNamedArray(L"WorkflowModules", Array{}); wf.Size() > 0) {
+        for (unsigned i = 0; i < wf.Size(); ++i) {
+            auto item = wf.GetObjectAt(i);
+            auto id = field(item, L"id");
+            auto name = field(item, L"name");
+            item.SetNamedValue(L"name", str(i18n::resolveBuiltinWorkflowName(id, name)));
+        }
+    }
     result.SetNamedValue(L"MusicCustomLayout", defaultLayout());
     Sounds::defaults(result);
     return result;
+}
+
+static void localizeBuiltinWorkflows(const Object& cfg) {
+    if (!cfg.HasKey(L"WorkflowModules")) return;
+    try {
+        auto wf = cfg.GetNamedArray(L"WorkflowModules");
+        for (unsigned i = 0; i < wf.Size(); ++i) {
+            auto item = wf.GetObjectAt(i);
+            auto id = field(item, L"id");
+            auto name = field(item, L"name");
+            auto resolved = i18n::resolveBuiltinWorkflowName(id, name);
+            if (resolved != name) item.SetNamedValue(L"name", str(resolved));
+        }
+    } catch (...) {}
 }
 
 Model::Model(Settings& settings, HWND host) : server(settings), window(host), config(defaults()) {
     wchar_t exe[32768]{};
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
     const auto baseDir = Path(exe).parent_path();
+    i18n::init(baseDir, "auto");
     const auto launchPlan =
         dotisle::launch::resolveControlCenterExecutable(baseDir, environment(L"DOTISLE_LEGACY_CENTER"));
     center = launchPlan.executable;
@@ -365,6 +391,8 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
             error = L"settings.json 读取失败，原文件已保留";
         }
     }
+    i18n::setLanguage(i18n::wideToUtf8(field(config, L"Language", L"auto")));
+    localizeBuiltinWorkflows(config);
     server.mediaPolicy.store(policyOf(config));
     struct HotkeySpec {
         HotkeySlot slot;
@@ -420,15 +448,16 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
         directory,
         [settings = &server]() {
             settings->send(L"refresh");
-            SetEvent(settings->wake.value);
+            SetEvent(settings->wake.get());
         },
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_ENDPOINT") : Text{},
         testPipe() ? environment(L"DOTISLE_TEST_UPDATE_PUBKEY") : Text{});
     refreshWidgetSources();
+    loadShelf();
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
     cachedCapabilities = Object::Parse(
-        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
+        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true})");
     lastTasksRev = tasks.revision();
     lastRulesRev = automation.revision();
     lastFocusRev = focus.revision();
@@ -436,7 +465,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     const auto startupTick = GetTickCount64();
     resolveCenterFrontend(startupTick, true);
     resolveSettingsDark(startupTick, true);
-    telemetry.start(window, server.stop.value, server.telemetryReady.value, buildTelemetryConfig());
+    telemetry.start(window, server.stop.get(), server.telemetryReady.get(), buildTelemetryConfig());
     publish();
     refreshStateRevision();
     // 首次启动直接展示灵动岛，控制中心以 warm 模式驻留后台，不再强行弹出新手教程拦截用户
@@ -513,7 +542,7 @@ void Model::advancePractice(View step) {
     ++practice.index;
     practice.until = GetTickCount64() + 180000;
     publish(false);
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::stopPractice() {
@@ -526,7 +555,7 @@ void Model::stopPractice() {
     practice.steps.clear();
     practice.index = 0;
     publish(false);
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::refreshDisplays() {
@@ -541,7 +570,7 @@ void Model::refreshDisplays() {
         monitors.Append(item);
     }
     markStateChanged();
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::rememberPosition() {
@@ -839,6 +868,9 @@ bool Model::configure(View command, const Object& value) {
         } else if (key == L"SettingsTheme") {
             auto theme = field(value, L"value");
             require(theme == L"Light" || theme == L"Dark" || theme == L"System", L"主题无效");
+        } else if (key == L"Language") {
+            auto lang = field(value, L"value");
+            require(lang == L"auto" || lang == L"zh-CN" || lang == L"en-US", L"语言设置无效");
         } else if (key == L"WorkflowModules") {
             auto modules = data.GetArray();
             require(modules.Size() <= 24, L"最多保存 24 个模块");
@@ -895,6 +927,10 @@ bool Model::configure(View command, const Object& value) {
         next.GetNamedBoolean(L"PauseNotifications") != config.GetNamedBoolean(L"PauseNotifications");
     if (resetRules) automation.flush();
     if (!directory.empty()) saveJson(directory / L"settings.json", next);
+    if (field(value, L"key") == L"Language") {
+        i18n::setLanguage(i18n::wideToUtf8(field(next, L"Language", L"auto")));
+        localizeBuiltinWorkflows(next);
+    }
     if (noticeKind == L"osdPreview" &&
         field(config, L"SystemStateHintPlacement") != field(next, L"SystemStateHintPlacement"))
         noticeTimer.cancel();
@@ -998,7 +1034,7 @@ void Model::showCenter(const Object& target) {
 }
 
 void Model::startCenter(bool warm) {
-    if (!child.value || WaitForSingleObject(child.value, 0) != WAIT_TIMEOUT) {
+    if (!child || WaitForSingleObject(child.get(), 0) != WAIT_TIMEOUT) {
         if (!std::filesystem::is_regular_file(center)) {
             const auto fallback = center.parent_path() / dotisle::launch::kLegacyControlCenterExeW;
             if (std::filesystem::is_regular_file(fallback)) {
@@ -1007,10 +1043,7 @@ void Model::startCenter(bool warm) {
         }
         require(std::filesystem::is_regular_file(center),
                 L"缺少控制中心程序（DotIsle.Center.Native.exe / LyricIsland.Center.exe）");
-        if (child.value) {
-            CloseHandle(child.value);
-            child.value = nullptr;
-        }
+        child.reset();
         STARTUPINFOW startup{sizeof(startup)};
         PROCESS_INFORMATION info{};
         auto command = L"\"" + center.wstring() + L"\"";
@@ -1021,7 +1054,7 @@ void Model::startCenter(bool warm) {
                                center.parent_path().c_str(), &startup, &info) != FALSE,
                 L"无法打开控制中心");
         CloseHandle(info.hThread);
-        child.value = info.hProcess;
+        child.reset(info.hProcess);
     }
 }
 
@@ -1148,7 +1181,7 @@ void Model::drainClipboardCaptured() {
     }
     if (recorded) {
         publish(false);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 }
 
@@ -1205,6 +1238,7 @@ void Model::publish(bool animate) {
     if (showQuota) components.push_back(L"quota");
     if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
     extensions.appendComponents(components);
+    if (shelfDragActive || !shelfStore.empty()) components.push_back(L"shelf");
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
                                              config.GetNamedBoolean(L"IslandResidentShowSystem") ||
                                              config.GetNamedBoolean(L"IslandResidentShowDevices"));
@@ -1323,6 +1357,12 @@ void Model::publish(bool animate) {
         if (next.quotaRows.empty()) {
             next.value = snap.GetNamedBoolean(L"pending", false) ? L"读取中" : L"待检测";
         }
+    } else if (selected == L"shelf") {
+        next.card = Card::shelf;
+        next.id = L"shelf";
+        next.title = L"文件暂存台";
+        next.value = std::to_wstring(shelfStore.size()) + L" 项";
+        next.detail = shelfStore.config().mode == shelf::TransferMode::Move ? L"移动模式" : L"复制模式";
     } else if (selected == L"clipboard") {
         next.card = Card::clipboard;
         next.id = L"clipboard";
@@ -1437,6 +1477,25 @@ void Model::publish(bool animate) {
             next.delivery = presenting;
         else
             presenting = 0;
+    }
+    next.shelfMode = shelf::modeToString(shelfStore.config().mode);
+    next.shelfMaxItems = shelfStore.config().maxItems;
+    next.shelfPersist = shelfStore.config().persistOnExit;
+    next.shelfStatus = shelfStore.status().error.empty() ? shelfStore.status().message : shelfStore.status().error;
+    next.shelfRows.clear();
+    next.shelfRows.reserve(shelfStore.size());
+    for (const auto& item : shelfStore.items()) {
+        ShelfRow row;
+        row.id = item.id;
+        row.path = item.path;
+        row.displayName = item.displayName;
+        row.sizeText = item.isDirectory
+                           ? (std::to_wstring(item.fileCount) + L" 项 · " + shelf::formatByteSize(item.sizeBytes))
+                           : shelf::formatByteSize(item.sizeBytes);
+        row.fileCount = item.fileCount;
+        row.isDirectory = item.isDirectory;
+        row.missing = item.missing;
+        next.shelfRows.push_back(std::move(row));
     }
     next.topmost = config.GetNamedBoolean(L"AlwaysOnTop");
     next.display = field(config, L"Display");
@@ -1727,7 +1786,7 @@ void Model::publish(bool animate) {
     if (!previous || *previous != next || animate) {
         server.activity.store(std::make_shared<Activity>(std::move(next)));
         PostMessageW(window, Settings::changed, animate, 0);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 }
 
@@ -1859,7 +1918,7 @@ uint64_t Model::computeStateFingerprint() const {
     mixDouble(pendingId);
     mix(pendingAction ? 1 : 0);
     mixStr(noticeKind);
-    mix(noticeUntil != 0 ? 1 : 0);
+    mix(noticeTimer.active() ? 1 : 0);
     mix(mutedCues);
     mix(static_cast<uint64_t>(hydrationDrankMl));
     mixStr(hydrationDate);
@@ -2223,7 +2282,9 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"bundleVersion", str(kActiveBuildVersion));
     state.SetNamedValue(L"processId", num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel", str(field(config, L"UpdateChannel", L"stable")));
-    state.SetNamedValue(L"updateSource", str(field(config, L"UpdateSource", L"gitcode")));
+    state.SetNamedValue(L"updateSource", str(field(config, L"UpdateSource", i18n::defaultUpdateSource())));
+    state.SetNamedValue(L"language", str(field(config, L"Language", L"auto")));
+    state.SetNamedValue(L"resolvedLanguage", str(i18n::currentLocaleW()));
     state.SetNamedValue(L"softwareUpdate", updater.snapshot());
     state.SetNamedValue(L"updateGlowActive", flag(activity->updateGlow));
     if (practice.active) {
@@ -2231,9 +2292,10 @@ void Model::snapshot(const Object& state) {
     }
     if (!cachedCapabilities) {
         cachedCapabilities = Object::Parse(
-            LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
+            LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false,"fileShelf":true})");
     }
     state.SetNamedValue(L"capabilities", cachedCapabilities);
+    state.SetNamedValue(L"shelf", shelfSnapshot());
     state.SetNamedValue(L"deviceMonitoring", flag(deviceMonitoring));
     state.SetNamedValue(L"deviceVisible",
                         flag(notice.device != DeviceKind::none && !noticeKind.empty() && server.visible));
@@ -2342,7 +2404,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         else
             dispatch(field(action, L"command"), args, response);
         response.SetNamedValue(L"message", str(L"插件操作已提交"));
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"media") {
@@ -2371,7 +2433,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         }
         if (refreshed || command != L"apiDisplayStatus") {
             publish(false);
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
         }
         response.SetNamedValue(L"selectedComponent", str(selected));
         response.SetNamedValue(L"islandVisible", flag(server.visible.load()));
@@ -2380,14 +2442,14 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
     if (command == L"apiDisplayChoice") {
         extensions.chooseDisplay(value, response);
         response.SetNamedValue(L"message", str(L"已记录选项"));
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"pluginInstall" || command == L"pluginEnable" || command == L"pluginRemove") {
         extensions.change(command, value, response);
         telemetry.updateConfig(buildTelemetryConfig());
         publish(false);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"overviewWidgetSet" && field(value, L"kind") == L"weather") {
@@ -2484,7 +2546,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"message", str(L"已清除通知历史"));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"historyMarkRead") {
@@ -2496,7 +2558,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"historyMarkAllRead") {
@@ -2505,7 +2567,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"historyDismiss") {
@@ -2517,7 +2579,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
         publish(false);
         refreshStateRevision();
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"notificationRecheck") {
@@ -2528,7 +2590,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         }
         publish();
         response.SetNamedValue(L"notificationState", notifications.status());
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     }
     if (command == L"foregroundInfo") {
@@ -2657,7 +2719,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         refreshWidgetSources();
         if (!repaint) {
             refreshStateRevision();
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
             return;
         }
     } else if (command == L"settings")
@@ -2682,7 +2744,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
         if (window) PostMessageW(window, Settings::renderReset, 0, 0);
         response.SetNamedValue(L"retrying", flag(true));
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
         return;
     } else if (command == L"dismissNotice") {
         noticeTimer.cancel();
@@ -2738,7 +2800,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             notifications.markRead(id);
             publish(false);
             refreshStateRevision();
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
         }
         require(!source.empty(), L"未找到可打开的来源应用");
         response.SetNamedValue(L"unreadCount", num(notifications.unreadCount()));
@@ -3086,7 +3148,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
                command == L"updateDownload" || command == L"updateCancel" || command == L"updateInstall" ||
                command == L"updateReview") {
         auto curCh = field(config, L"UpdateChannel", L"stable");
-        auto curSrc = field(config, L"UpdateSource", L"gitcode");
+        auto curSrc = field(config, L"UpdateSource", i18n::defaultUpdateSource());
         if (command == L"updateChannel") {
             require(!invalidSettings, L"设置文件异常，原文件已保留");
             auto ch = payload && payload.ValueType() == JsonValueType::String ? Text(payload.GetString())
@@ -3204,6 +3266,90 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         if (mic.toggleMicMute()) metrics.micMuted = mic.micMuted;
         telemetry.requestImmediateMetrics();
         response.SetNamedValue(L"micMuted", flag(metrics.micMuted));
+    } else if (command == L"shelfAdd") {
+        std::vector<std::wstring> paths;
+        if (value.HasKey(L"paths") && value.Lookup(L"paths").ValueType() == JsonValueType::Array) {
+            auto arr = value.GetNamedArray(L"paths");
+            for (unsigned i = 0; i < arr.Size(); ++i) {
+                if (arr.GetAt(i).ValueType() == JsonValueType::String) {
+                    auto p = Text(arr.GetStringAt(i));
+                    if (!p.empty()) paths.push_back(std::move(p));
+                }
+            }
+        }
+        if (auto single = field(value, L"path"); !single.empty()) {
+            paths.push_back(std::move(single));
+        }
+        require(!paths.empty(), L"请提供至少一个有效文件路径");
+        auto targetFolder = field(value, L"targetFolder");
+        auto action = shelf::dropActionFromString(field(value, L"dropAction", L"stage"));
+        if (!targetFolder.empty() && action != shelf::DropAction::Stage && !testPipe()) {
+            startShelfTransfer(paths, targetFolder, action);
+        } else {
+            shelfStore.addPaths(paths, !testPipe());
+            shelfStore.setTransferStatus({});
+        }
+        if (value.GetNamedBoolean(L"activate", false)) {
+            selected = L"shelf";
+            enabled = true;
+            server.tier = 2;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command == L"shelfRemove") {
+        auto id = field(value, L"id");
+        auto path = field(value, L"path");
+        bool removed = false;
+        if (!id.empty())
+            removed = shelfStore.removeById(id);
+        else if (!path.empty())
+            removed = shelfStore.removeByPath(path);
+        else
+            require(false, L"请提供要移除的暂存项 ID 或路径");
+        require(removed, L"未找到指定的暂存项");
+        if (shelfStore.empty() && selected == L"shelf" && !shelfDragActive) {
+            selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command == L"shelfClear") {
+        shelfStore.clear();
+        shelfStore.setTransferStatus({});
+        if (selected == L"shelf" && !shelfDragActive) {
+            selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
+    } else if (command == L"shelfSetMode") {
+        auto modeStr =
+            payload && payload.ValueType() == JsonValueType::String ? Text(payload.GetString()) : field(value, L"mode");
+        if (!modeStr.empty()) {
+            require(modeStr == L"copy" || modeStr == L"move" || modeStr == L"Copy" || modeStr == L"Move",
+                    L"传输模式仅支持 copy 或 move");
+            shelfStore.setMode(shelf::modeFromString(modeStr));
+        }
+        if (value.HasKey(L"maxItems") && value.Lookup(L"maxItems").ValueType() == JsonValueType::Number) {
+            double lim = value.GetNamedNumber(L"maxItems");
+            require(lim >= static_cast<double>(shelf::kMinMaxItems) && lim <= static_cast<double>(shelf::kMaxMaxItems),
+                    L"暂存上限范围为 1-100");
+            shelfStore.setMaxItems(static_cast<size_t>(lim));
+        }
+        if (value.HasKey(L"persist") && value.Lookup(L"persist").ValueType() == JsonValueType::Boolean) {
+            shelfStore.setPersistOnExit(value.GetNamedBoolean(L"persist"));
+        }
+        if (!invalidSettings) {
+            auto next = Object::Parse(config.Stringify());
+            Object scfg;
+            scfg.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
+            scfg.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
+            scfg.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
+            next.SetNamedValue(L"FileShelf", scfg);
+            if (!directory.empty()) saveJson(directory / L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+        }
+        if (shelfStore.config().persistOnExit) saveShelf();
+        response.SetNamedValue(L"shelf", shelfSnapshot());
     } else if (command == L"clipboardClearUnpinned") {
         auto cleared = clipboard.clearUnpinned();
         response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
@@ -3255,7 +3401,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         throw L"当前原生版不支持该命令";
     publish(command != L"pageSeen" && command != L"settings");
     refreshStateRevision();
-    SetEvent(server.wake.value);
+    SetEvent(server.wake.get());
 }
 
 void Model::hotkey() {
@@ -3267,7 +3413,7 @@ void Model::hotkey() {
             enabled = true;
             if (practice.active) advancePractice(L"recover");
             publish(true);
-            SetEvent(server.wake.value);
+            SetEvent(server.wake.get());
         }
         if (wasEnabled || server.manual) {
             PostMessageW(window, WM_HOTKEY, 3, 0);
@@ -3289,7 +3435,7 @@ void Model::hotkey() {
         server.tier = 2;
         publish(true);
         PostMessageW(window, Settings::clipboardSummon, 0, 0);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 }
 
@@ -3350,7 +3496,7 @@ void Model::input() {
                         if (isActiveNotice) activeNoticeHistoryId = std::move(recordedId);
                         publish(false);
                     }
-                    SetEvent(server.wake.value);
+                    SetEvent(server.wake.get());
                 }
             } else if (event.command == L"lock" || event.command == L"unlock") {
                 if (event.command == L"lock" && config.GetNamedBoolean(L"FocusPauseOnLock"))
@@ -3382,13 +3528,13 @@ void Model::input() {
                 renderFaultReason = event.id;
                 renderFaultCount = static_cast<unsigned>(event.revision);
                 error = L"灵动岛渲染已暂停：" + (event.id.empty() ? Text(L"连续渲染失败") : event.id);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"renderRecovered") {
                 renderFaulted = false;
                 renderFaultReason.clear();
                 renderFaultCount = 0;
                 if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"dismissNotice") {
                 if (event.id == L"interacted") {
                     activeNoticeInteracted = true;
@@ -3464,7 +3610,7 @@ void Model::input() {
                 extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
                                              server.alertPaused.load(std::memory_order_acquire));
                 publish(false);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"islandCycle")
                 dispatch(event.command, num(event.revision), response);
             else if (event.command == L"stripExpand") {
@@ -3483,7 +3629,7 @@ void Model::input() {
                 enabled = true;
                 server.tier = 2;
                 publish(false);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"apiDisplayChoice") {
                 auto separator = event.id.rfind(L'/');
                 if (separator == Text::npos || separator == 0) continue;
@@ -3503,12 +3649,79 @@ void Model::input() {
                 extensionFeedbackTimer.start(GetTickCount64(), 2600, timingConfig(),
                                              server.alertPaused.load(std::memory_order_acquire));
                 publish(false);
-                SetEvent(server.wake.value);
+                SetEvent(server.wake.get());
             } else if (event.command == L"apiDisplayOpen") {
                 if (!testPipe()) {
                     auto link = extensions.displayLink(event.id);
                     if (!link.empty()) openSafeDisplayLink(link);
                 }
+            } else if (event.command == L"shelfDragEnter") {
+                if (!shelfDragActive) {
+                    if (selected != L"shelf") shelfPrevSelected = selected;
+                    shelfDragActive = true;
+                }
+                selected = L"shelf";
+                enabled = true;
+                server.tier = 2;
+                publish(true);
+                SetEvent(server.wake.get());
+            } else if (event.command == L"shelfDragLeave") {
+                shelfDragActive = false;
+                if (shelfStore.empty() && selected == L"shelf") {
+                    selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                }
+                publish(false);
+                SetEvent(server.wake.get());
+            } else if (event.command == L"shelfDropPaths") {
+                shelfDragActive = false;
+                if (!event.paths.empty()) {
+                    shelfStore.addPaths(event.paths, !testPipe());
+                    shelfStore.setTransferStatus({});
+                    selected = L"shelf";
+                    enabled = true;
+                    server.tier = 2;
+                    if (shelfStore.config().persistOnExit) saveShelf();
+                } else if (shelfStore.empty() && selected == L"shelf") {
+                    selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                }
+                publish(true);
+                SetEvent(server.wake.get());
+            } else if (event.command == L"shelfToggleMode") {
+                auto nextMode = (shelfStore.config().mode == shelf::TransferMode::Copy) ? shelf::TransferMode::Move
+                                                                                        : shelf::TransferMode::Copy;
+                value.SetNamedValue(L"mode", str(shelf::modeToString(nextMode)));
+                dispatch(L"shelfSetMode", value, response);
+            } else if (event.command == L"shelfRemove") {
+                value.SetNamedValue(L"id", str(event.id));
+                dispatch(L"shelfRemove", value, response);
+            } else if (event.command == L"shelfClear") {
+                dispatch(L"shelfClear", value, response);
+            } else if (event.command == L"shelfOpenItem") {
+                if (!testPipe()) {
+                    if (const auto* item = shelfStore.findById(event.id)) {
+                        if (!dnd::openPathInShell(window, item->path)) {
+                            shelfStore.validateAll();
+                            publish(false);
+                        }
+                    }
+                }
+            } else if (event.command == L"shelfRevealItem") {
+                if (!testPipe()) {
+                    if (const auto* item = shelfStore.findById(event.id)) {
+                        if (!dnd::revealPathInExplorer(item->path)) {
+                            shelfStore.validateAll();
+                            publish(false);
+                        }
+                    }
+                }
+            } else if (event.command == L"shelfValidate") {
+                shelfStore.validateAll();
+                shelfStore.pruneMissing();
+                if (shelfStore.empty() && selected == L"shelf" && !shelfDragActive) {
+                    selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                }
+                publish(false);
+                SetEvent(server.wake.get());
             } else if (event.command == L"clipboardCaptured") {
                 drainClipboardCaptured();
             } else if (event.command == L"clipboardCopy" || event.command == L"clipboardCopyPaste") {
@@ -3552,6 +3765,17 @@ void Model::input() {
 }
 
 void Model::flush() {
+    if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
+    pollShelfTransfer();
+    if (shelfStore.config().persistOnExit) {
+        saveShelf();
+    } else {
+        shelfStore.clear();
+        if (!directory.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(directory / L"shelf.json", ec);
+        }
+    }
     if (dirtyTimers && focus.timers.error.empty()) {
         focus.timers.commit(focus.timers.items);
         dirtyTimers = false;
@@ -3563,6 +3787,122 @@ void Model::flush() {
     automation.flush();
 }
 
+Object Model::shelfSnapshot() const {
+    Object out;
+    out.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
+    out.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
+    out.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
+    out.SetNamedValue(L"count", num(static_cast<double>(shelfStore.size())));
+    out.SetNamedValue(L"revision", num(static_cast<double>(shelfStore.revision())));
+    out.SetNamedValue(L"busy", flag(shelfStore.status().busy));
+    out.SetNamedValue(L"status", str(shelfStore.status().message));
+    out.SetNamedValue(L"error", str(shelfStore.status().error));
+    Array items;
+    for (const auto& item : shelfStore.items()) {
+        Object row;
+        row.SetNamedValue(L"id", str(item.id));
+        row.SetNamedValue(L"path", str(item.path));
+        row.SetNamedValue(L"name", str(item.displayName));
+        row.SetNamedValue(L"size", num(static_cast<double>(item.sizeBytes)));
+        row.SetNamedValue(L"sizeText", str(item.isDirectory ? (std::to_wstring(item.fileCount) + L" 项 · " +
+                                                               shelf::formatByteSize(item.sizeBytes))
+                                                            : shelf::formatByteSize(item.sizeBytes)));
+        row.SetNamedValue(L"fileCount", num(static_cast<double>(item.fileCount)));
+        row.SetNamedValue(L"isDirectory", flag(item.isDirectory));
+        row.SetNamedValue(L"missing", flag(item.missing));
+        items.Append(row);
+    }
+    out.SetNamedValue(L"items", items);
+    return out;
+}
+
+void Model::loadShelf() {
+    if (config.HasKey(L"FileShelf") && config.Lookup(L"FileShelf").ValueType() == JsonValueType::Object) {
+        auto scfg = config.GetNamedObject(L"FileShelf");
+        shelfStore.setMode(shelf::modeFromString(field(scfg, L"mode", L"copy")));
+        shelfStore.setMaxItems(static_cast<size_t>(
+            std::clamp(scfg.GetNamedNumber(L"maxItems", static_cast<double>(shelf::kDefaultMaxItems)),
+                       static_cast<double>(shelf::kMinMaxItems), static_cast<double>(shelf::kMaxMaxItems))));
+        shelfStore.setPersistOnExit(scfg.GetNamedBoolean(L"persist", false));
+    }
+    if (!shelfStore.config().persistOnExit || directory.empty()) return;
+    try {
+        auto stored = loadJson(directory / L"shelf.json");
+        if (stored && stored.ValueType() == JsonValueType::Object) {
+            auto obj = stored.GetObject();
+            if (obj.HasKey(L"paths") && obj.Lookup(L"paths").ValueType() == JsonValueType::Array) {
+                auto arr = obj.GetNamedArray(L"paths");
+                std::vector<std::wstring> paths;
+                for (unsigned i = arr.Size(); i > 0; --i) {
+                    if (arr.GetAt(i - 1).ValueType() == JsonValueType::String) {
+                        paths.push_back(Text(arr.GetStringAt(i - 1)));
+                    }
+                }
+                if (!paths.empty()) shelfStore.addPaths(paths, !testPipe());
+            }
+        }
+    } catch (...) {}
+}
+
+void Model::saveShelf() {
+    if (directory.empty()) return;
+    try {
+        Object out;
+        Array arr;
+        for (const auto& item : shelfStore.items())
+            arr.Append(str(item.path));
+        out.SetNamedValue(L"paths", arr);
+        saveJson(directory / L"shelf.json", out);
+    } catch (...) {}
+}
+
+void Model::pollShelfTransfer() {
+    ShelfTransferResult done;
+    {
+        std::scoped_lock lock(shelfTransferLock);
+        if (!shelfTransferResult.ready) return;
+        done = std::move(shelfTransferResult);
+        shelfTransferResult = {};
+    }
+    if (!done.paths.empty()) {
+        shelfStore.addPaths(done.paths, !testPipe());
+    }
+    shelf::TransferStatus st;
+    st.busy = false;
+    st.message = std::move(done.message);
+    st.error = std::move(done.error);
+    shelfStore.setTransferStatus(std::move(st));
+    if (shelfStore.config().persistOnExit) saveShelf();
+    publish(false);
+    SetEvent(server.wake.get());
+}
+
+void Model::startShelfTransfer(std::vector<std::wstring> paths, Text targetFolder, shelf::DropAction action) {
+    if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
+    shelf::TransferStatus busy;
+    busy.busy = true;
+    busy.total = paths.size();
+    busy.message = (action == shelf::DropAction::MoveToFolder) ? L"正在移动文件…" : L"正在复制文件…";
+    shelfStore.setTransferStatus(busy);
+    shelfTransferWorker =
+        std::jthread([this, paths = std::move(paths), targetFolder = std::move(targetFolder), action]() {
+            std::vector<std::wstring> routed;
+            std::wstring err;
+            bool ok = dnd::transferPathsToFolder(paths, targetFolder, action, routed, err);
+            {
+                std::scoped_lock lock(shelfTransferLock);
+                shelfTransferResult.ready = true;
+                shelfTransferResult.ok = ok;
+                shelfTransferResult.paths = std::move(routed);
+                shelfTransferResult.error = std::move(err);
+                shelfTransferResult.message =
+                    ok ? (action == shelf::DropAction::MoveToFolder ? L"已移动到目标目录" : L"已复制到目标目录") : L"";
+            }
+            server.send(L"refresh");
+            SetEvent(server.wake.get());
+        });
+}
+
 DWORD Model::delay() const {
     const bool activeCountdown = (noticeTimer.active() && noticeTimer.autoDismissEnabled() && !noticeTimer.paused()) ||
                                  (extensionFeedbackTimer.active() && extensionFeedbackTimer.autoDismissEnabled() &&
@@ -3571,6 +3911,7 @@ DWORD Model::delay() const {
 }
 
 void Model::tick() {
+    pollShelfTransfer();
     auto tickTime = GetTickCount64();
     const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
     const bool feedbackExpired = extensionFeedbackTimer.tick(tickTime, alertPausedNow);
@@ -3584,7 +3925,7 @@ void Model::tick() {
     }
     if (extensionsChanged || feedbackExpired) {
         publish(false);
-        SetEvent(server.wake.value);
+        SetEvent(server.wake.get());
     }
 
     bool allow = allowAlerts();
@@ -3605,7 +3946,8 @@ void Model::tick() {
     bool production = server.media && !testPipe();
     if (production && !updateChecked && config.GetNamedBoolean(L"AutoCheckUpdatesEnabled", false)) {
         updateChecked = true;
-        updater.checkAsync(field(config, L"UpdateChannel", L"stable"), field(config, L"UpdateSource", L"gitcode"));
+        updater.checkAsync(field(config, L"UpdateChannel", L"stable"),
+                           field(config, L"UpdateSource", i18n::defaultUpdateSource()));
     }
     if (weather.poll(now, production)) changed = true;
     for (auto& [city, source] : otherCities)
@@ -3757,7 +4099,7 @@ void Model::tick() {
     if (changed || minute || noticeExpired || (running && now - lastPaint >= 1000)) {
         lastPaint = now;
         publish(changed);
-        if (running || phase) SetEvent(server.wake.value);
+        if (running || phase) SetEvent(server.wake.get());
     }
     refreshStateRevision();
 }

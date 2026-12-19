@@ -71,6 +71,8 @@ REQUIRED_RUNTIME_PATHS = [
     "Assets/UpdateSources.json",
     "Assets/DotIsle-Tray.ico",
     "Assets/Fonts/NotoSansSC.ttf",
+    "Assets/Locales/zh-CN.json",
+    "Assets/Locales/en-US.json",
     "licenses",
 ]
 
@@ -121,6 +123,15 @@ def check_source_gate(repo: Path, version: str) -> dict[str, Any]:
         if digest != CRYSTAL_HLSL_SHA256:
             res["ok"] = False
             res["errors"].append(f"crystal.hlsl 哈希不匹配: 实际 {digest} != 锁定 {CRYSTAL_HLSL_SHA256}")
+
+    checker = repo / "tools" / "check_locales.py"
+    if checker.is_file():
+        proc = subprocess.run([sys.executable, str(checker)], cwd=repo, capture_output=True, text=True)
+        res["locale_check_ok"] = proc.returncode == 0
+        if proc.returncode != 0:
+            res["ok"] = False
+            detail = (proc.stderr or proc.stdout).strip()
+            res["errors"].append(f"本地化语言包校验失败: {detail}")
 
     try:
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()

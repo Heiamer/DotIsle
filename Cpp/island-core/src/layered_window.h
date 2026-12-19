@@ -1,4 +1,5 @@
 #pragma once
+#include "handles.h"
 #include <windows.h>
 #include <cstddef>
 #include <cstdint>
@@ -35,18 +36,12 @@ inline void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::v
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    UniqueGdiObj<HBITMAP> dib(CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
     if (!dib) return;
-    struct DibGuard {
-        HBITMAP bmp;
-        ~DibGuard() {
-            if (bmp) DeleteObject(bmp);
-        }
-    } dibGuard{dib};
 
     if (bits) {
         std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
+        HGDIOBJ old = SelectObject(memDc, dib.get());
         POINT ptDst{x, y};
         SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
         POINT ptSrc{0, 0};

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"dotisle/settings/i18n"
 	"golang.org/x/sys/windows"
 )
 
@@ -22,6 +23,16 @@ const Revision = "2026-11-17.1"
 
 //go:embed disclaimer.zh-CN.txt
 var Text string
+
+//go:embed disclaimer.en-US.txt
+var TextEnUS string
+
+func activeText() string {
+	if i18n.IsEnglish() && TextEnUS != "" {
+		return TextEnUS
+	}
+	return Text
+}
 
 func appVersion() string {
 	path, err := os.Executable()
@@ -49,7 +60,7 @@ type record struct {
 }
 
 func digest() string {
-	sum := sha256.Sum256([]byte(strings.ReplaceAll(Text, "\r\n", "\n")))
+	sum := sha256.Sum256([]byte(strings.ReplaceAll(activeText(), "\r\n", "\n")))
 	return hex.EncodeToString(sum[:])
 }
 func accepted(data string) bool {
@@ -124,7 +135,23 @@ func Ensure(data string) bool {
 		return false
 	}
 	if err := save(data); err != nil {
-		message("无法保存本机同意记录，软件不会启动。请检查数据目录是否可写后重试。", "点屿 · 无法保存确认", 0x10010)
+		msg := i18n.T("consent.save_error")
+		if msg == "consent.save_error" {
+			if i18n.IsEnglish() {
+				msg = "Unable to save local consent record; DotIsle will not start. Please verify the data directory is writable and try again."
+			} else {
+				msg = "无法保存本机同意记录，软件不会启动。请检查数据目录是否可写后重试。"
+			}
+		}
+		title := i18n.T("consent.save_error_title")
+		if title == "consent.save_error_title" {
+			if i18n.IsEnglish() {
+				title = "DotIsle · Unable to Save Consent"
+			} else {
+				title = "点屿 · 无法保存确认"
+			}
+		}
+		message(msg, title, 0x10010)
 		return false
 	}
 	return true

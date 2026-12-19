@@ -56,7 +56,11 @@ enum class Control {
     extensionFirst,
     extensionSecond,
     extensionThird,
-    extensionFourth
+    extensionFourth,
+    shelfModeToggle,
+    shelfClear,
+    shelfDragAll,
+    shelfItemRemove
 };
 inline constexpr float kMinHitTargetDip = 24.f;
 
@@ -260,6 +264,34 @@ struct ActivityLayout {
                  {Control::residentCenter, {thirdX, y, w - 18.f - thirdX, 34.f}}}};
     }
 
+    static std::array<std::pair<Control, Box>, 3> shelfButtons(float w, float h) {
+        float gap = 8.f;
+        float bw = std::floor((w - 36.f - gap * 2.f) / 3.f);
+        float y = h - 14.f - 32.f;
+        float thirdX = 18.f + (bw + gap) * 2.f;
+        return {{{Control::shelfModeToggle, {18.f, y, bw, 32.f}},
+                 {Control::shelfDragAll, {18.f + bw + gap, y, bw, 32.f}},
+                 {Control::shelfClear, {thirdX, y, w - 18.f - thirdX, 32.f}}}};
+    }
+
+    static Box shelfChipBox(float w, float h, unsigned index, unsigned count) {
+        if (count == 0 || index >= count || index >= 4) return {};
+        const unsigned cols = (count == 1) ? 1u : 2u;
+        const float padX = 18.f, gapX = 8.f, gapY = 8.f, topY = 40.f;
+        const float chipW = (w - padX * 2.f - gapX * static_cast<float>(cols - 1u)) / static_cast<float>(cols);
+        const float availH = std::max(34.f, (h - 54.f) - topY);
+        const float chipH = std::min(34.f, (availH - gapY) * 0.5f);
+        const unsigned col = index % cols;
+        const unsigned row = index / cols;
+        return {padX + static_cast<float>(col) * (chipW + gapX), topY + static_cast<float>(row) * (chipH + gapY), chipW,
+                chipH};
+    }
+
+    static Box shelfChipRemoveBox(const Box& chip) {
+        if (chip.width < 36.f || chip.height < 18.f) return {};
+        return {chip.left + chip.width - 24.f, chip.top + (chip.height - 18.f) * 0.5f, 18.f, 18.f};
+    }
+
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {
         if (closeHitBox(w).contains(xpos, ypos)) return Control::close;
         if (card == Card::timer) {
@@ -297,6 +329,12 @@ struct ActivityLayout {
             if (clipboardPauseBox(w).contains(xpos, ypos)) return Control::clipboardPause;
             if (clipboardClearBox(w).contains(xpos, ypos)) return Control::clipboardClear;
             if (clipboardSearchBox(w).contains(xpos, ypos)) return Control::clipboardSearch;
+            return Control::surface;
+        }
+        if (card == Card::shelf) {
+            for (const auto& [ctrl, box] : shelfButtons(w, h)) {
+                if (box.contains(xpos, ypos)) return ctrl;
+            }
             return Control::surface;
         }
         return Control::surface;

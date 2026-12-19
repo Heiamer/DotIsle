@@ -1,4 +1,5 @@
 #include "consent.h"
+#include "i18n.h"
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -203,6 +204,7 @@ void checkEscapeCancelsWithoutReceipt() {
 
 int main() {
     winrt::init_apartment();
+    island::i18n::setSystemLocaleOverrideForTest("zh-CN");
     try {
         checkLineEndingNormalization();
         checkDialogTabOrderAndEnterAcceptance();

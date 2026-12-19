@@ -1,7 +1,9 @@
 #include "consent.h"
+#include "i18n.h"
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "text_scale.h"
 #include "accessible_palette.h"
+#include "tokens60.h"
 #include <bcrypt.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -75,11 +77,11 @@ void applyConsentDialogScale(HWND hwnd, ConsentDialogState* state, const RECT* s
     const float ts = clampTextScale(state->textScale);
 
     LOGFONTW lf{};
-    lf.lfHeight = -static_cast<LONG>(std::lround(13.f * dpi * ts));
+    lf.lfHeight = -static_cast<LONG>(std::lround(dotisle::tokens60::clampFontSize(13.f) * dpi * ts));
     lf.lfWeight = FW_NORMAL;
     lf.lfCharSet = DEFAULT_CHARSET;
     lf.lfQuality = CLEARTYPE_QUALITY;
-    wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
+    wcscpy_s(lf.lfFaceName, i18n::uiFontFamily());
     HFONT nextFont = CreateFontIndirectW(&lf);
 
     constexpr int kControlIds[] = {kConsentSummaryId, kConsentEditId, kConsentStatusId, IDCANCEL, IDOK};
@@ -133,10 +135,24 @@ void applyConsentDialogScale(HWND hwnd, ConsentDialogState* state, const RECT* s
     const int contentW = std::max(160, cw - pad * 2);
 
     HDC hdc = GetDC(hwnd);
-    const int summaryH = measureWrappedTextHeight(hdc, state->scaledFont, kConsentSummaryText, contentW) +
+    const std::wstring summaryText =
+        i18n::isEnglish()
+            ? i18n::tr("consent.summary",
+                       L"Summary: DotIsle is free and open-source. Settings and records are stored locally; weather, "
+                       L"lyrics, and updates connect on demand. Scroll below to read the full terms.")
+            : std::wstring(kConsentSummaryText);
+    const std::wstring declineText =
+        i18n::isEnglish() ? i18n::tr("consent.decline", L"Decline & Exit") : std::wstring(L"不同意并退出");
+    const std::wstring agreeText =
+        i18n::isEnglish() ? i18n::tr("consent.agree", L"Agree & Continue") : std::wstring(L"同意并继续");
+    const std::wstring statusHintText =
+        i18n::isEnglish()
+            ? i18n::tr("consent.status_hint", L"Scroll to read the full terms; acceptance is saved locally once.")
+            : std::wstring(kConsentStatusHint);
+    const int summaryH = measureWrappedTextHeight(hdc, state->scaledFont, summaryText.c_str(), contentW) +
                          static_cast<int>(std::lround(6.f * dpi));
-    const SIZE noSz = measureSingleLineText(hdc, state->scaledFont, L"不同意并退出");
-    const SIZE yesSz = measureSingleLineText(hdc, state->scaledFont, L"同意并继续");
+    const SIZE noSz = measureSingleLineText(hdc, state->scaledFont, declineText.c_str());
+    const SIZE yesSz = measureSingleLineText(hdc, state->scaledFont, agreeText.c_str());
     const int btnH = std::max(static_cast<int>(std::lround(32.f * dpi)), static_cast<int>(std::max(noSz.cy, yesSz.cy)) +
                                                                              static_cast<int>(std::lround(14.f * dpi)));
     const int reqBtnW = static_cast<int>(std::max(noSz.cx, yesSz.cx)) + static_cast<int>(std::lround(28.f * dpi));
@@ -146,7 +162,7 @@ void applyConsentDialogScale(HWND hwnd, ConsentDialogState* state, const RECT* s
     const int buttonsTotalW = btnW * 2 + gap;
     const bool stackFooter = (contentW - buttonsTotalW - gap) < static_cast<int>(std::lround(140.f * dpi));
     const int statusAvailW = stackFooter ? contentW : (contentW - buttonsTotalW - gap);
-    const int statusH = measureWrappedTextHeight(hdc, state->scaledFont, kConsentStatusHint, statusAvailW) +
+    const int statusH = measureWrappedTextHeight(hdc, state->scaledFont, statusHintText.c_str(), statusAvailW) +
                         static_cast<int>(std::lround(4.f * dpi));
     if (hdc) ReleaseDC(hwnd, hdc);
 
@@ -191,8 +207,24 @@ INT_PTR CALLBACK consentDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
         applyConsentDialogTheme(hwnd);
 
-        SetDlgItemTextW(hwnd, kConsentSummaryId, kConsentSummaryText);
-        SetDlgItemTextW(hwnd, kConsentStatusId, kConsentStatusHint);
+        if (i18n::isEnglish()) {
+            SetWindowTextW(hwnd, i18n::tr("consent.title", L"DotIsle · Terms of Use & Disclaimer").c_str());
+            SetDlgItemTextW(
+                hwnd, kConsentSummaryId,
+                i18n::tr("consent.summary",
+                         L"Summary: DotIsle is free and open-source. Settings and records are stored locally; weather, "
+                         L"lyrics, and updates connect on demand. Scroll below to read the full terms.")
+                    .c_str());
+            SetDlgItemTextW(
+                hwnd, kConsentStatusId,
+                i18n::tr("consent.status_hint", L"Scroll to read the full terms; acceptance is saved locally once.")
+                    .c_str());
+            SetDlgItemTextW(hwnd, IDOK, i18n::tr("consent.agree", L"Agree & Continue").c_str());
+            SetDlgItemTextW(hwnd, IDCANCEL, i18n::tr("consent.decline", L"Decline & Exit").c_str());
+        } else {
+            SetDlgItemTextW(hwnd, kConsentSummaryId, kConsentSummaryText);
+            SetDlgItemTextW(hwnd, kConsentStatusId, kConsentStatusHint);
+        }
         HWND edit = GetDlgItem(hwnd, kConsentEditId);
         if (state && state->text) {
             SetDlgItemTextW(hwnd, kConsentEditId, state->text->c_str());
@@ -301,14 +333,14 @@ bool consent(const Path& data) {
     std::ranges::replace(name, L'/', L'\\');
     CharLowerBuffW(name.data(), static_cast<DWORD>(name.size()));
     auto identity = L"Local.DotIsle.Consent." + digest(winrt::to_string(name));
-    Handle mutex(CreateMutexW(nullptr, FALSE, identity.c_str()));
-    require(mutex.value != nullptr, L"无法锁定本机协议记录");
-    auto result = WaitForSingleObject(mutex.value, INFINITE);
+    UniqueHandle mutex(CreateMutexW(nullptr, FALSE, identity.c_str()));
+    require(static_cast<bool>(mutex), L"无法锁定本机协议记录");
+    auto result = WaitForSingleObject(mutex.get(), INFINITE);
     require(result == WAIT_OBJECT_0 || result == WAIT_ABANDONED, L"无法锁定本机协议记录");
     struct Unlock {
         HANDLE handle;
         ~Unlock() { ReleaseMutex(handle); }
-    } guard{mutex.value};
+    } guard{mutex.get()};
 
     auto file = data / L"consent.json";
     auto isAccepted = [](const Path& p) -> bool {
@@ -325,11 +357,29 @@ bool consent(const Path& data) {
         return true;
     }
 
+    // Initialize i18n before showing consent dialog (respecting saved Language in settings.json if present).
+    std::string langSetting = "auto";
+    if (!data.empty()) {
+        auto settingsPath = data / L"settings.json";
+        if (std::filesystem::exists(settingsPath)) {
+            try {
+                auto stored = Object::Parse(readJson(settingsPath));
+                auto savedLang = field(stored, L"Language");
+                if (!savedLang.empty()) langSetting = i18n::wideToUtf8(savedLang);
+            } catch (...) {}
+        }
+    }
+    i18n::init({}, langSetting);
+
     HMODULE module{};
     require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(&isSystemLightTheme), &module) != FALSE,
             L"无法定位协议");
-    auto resource = FindResourceW(module, MAKEINTRESOURCEW(kConsentResourceId), RT_RCDATA);
+    const WORD resId = i18n::isEnglish() ? 105 : static_cast<WORD>(kConsentResourceId);
+    auto resource = FindResourceW(module, MAKEINTRESOURCEW(resId), RT_RCDATA);
+    if (!resource && resId != static_cast<WORD>(kConsentResourceId)) {
+        resource = FindResourceW(module, MAKEINTRESOURCEW(kConsentResourceId), RT_RCDATA);
+    }
     require(resource != nullptr, L"缺少使用声明");
     auto bytes = static_cast<const char*>(LockResource(LoadResource(module, resource)));
     require(bytes != nullptr, L"缺少使用声明");

@@ -162,27 +162,28 @@ func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[strin
 	return Palette{Scheme: s, Dark: dark, HighContrast: high, DynamicColor: dynamic, ReducedMotion: reduced, BackgroundProminent: s}
 }
 
-// Effective neutral palette with WCAG 2.2 AA text and UI control contrast.
+// fallbackScheme maps the authoritative themes.Tokens60 palette into themes.Scheme.
 func fallbackScheme(dark bool) themes.Scheme {
-	if dark {
-		return themes.Scheme{
-			Primary: 0x52a8ff, OnPrimary: 0x0b0f17,
-			PrimaryContainer: 0x181818, OnPrimaryContainer: 0xfcfcfc,
-			SecondaryContainer: 0x282828, OnSecondaryContainer: 0xfcfcfc,
-			TertiaryContainer: 0x272727, OnTertiaryContainer: 0xfcfcfc,
-			Surface: 0x060606, Container: 0x181818, High: 0x232323,
-			OnSurface: 0xfcfcfc, OnSurfaceVariant: 0xa8a8a8,
-			Outline: 0x828282, OutlineVariant: 0x7a7a7a, Error: 0xff7b73,
-		}
-	}
+	spec := themes.Tokens60(dark)
+	outline := mix(spec.BgSurface, spec.BorderSurface.RGB, spec.BorderSurface.Alpha)
+	primaryContainer := mix(spec.BgSurface, spec.BgRowActive.RGB, spec.BgRowActive.Alpha)
 	return themes.Scheme{
-		Primary: 0x0060cc, OnPrimary: 0xffffff,
-		PrimaryContainer: 0xffffff, OnPrimaryContainer: 0x181818,
-		SecondaryContainer: 0xebebeb, OnSecondaryContainer: 0x181818,
-		TertiaryContainer: 0xeaeaea, OnTertiaryContainer: 0x181818,
-		Surface: 0xf5f5f5, Container: 0xffffff, High: 0xefefef,
-		OnSurface: 0x181818, OnSurfaceVariant: 0x595959,
-		Outline: 0x707070, OutlineVariant: 0x767676, Error: 0xc61a22,
+		Primary:              spec.Accent,
+		OnPrimary:            spec.AccentTextOn,
+		PrimaryContainer:     primaryContainer,
+		OnPrimaryContainer:   spec.TextPrimary,
+		SecondaryContainer:   spec.BgControl,
+		OnSecondaryContainer: spec.TextPrimary,
+		TertiaryContainer:    spec.BgInset,
+		OnTertiaryContainer:  spec.TextPrimary,
+		Surface:              spec.BgCanvas,
+		Container:            spec.BgSurface,
+		High:                 spec.BgInset,
+		OnSurface:            spec.TextPrimary,
+		OnSurfaceVariant:     spec.TextSecondary,
+		Outline:              spec.SwitchTrackOff,
+		OutlineVariant:       outline,
+		Error:                spec.SemCritical,
 	}
 }
 

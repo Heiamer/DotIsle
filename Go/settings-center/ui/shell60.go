@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 	"fmt"
 	"math"
@@ -76,14 +77,9 @@ type tokens60 struct {
 
 func theme60(p *Palette) tokens60 {
 	spec := themes.Tokens60(p.Dark)
-	border := uint32(0x737780)
-	hover := uint32(0xE6E8EC)
-	rowActive := uint32(0xE8F1FC)
-	if spec.Dark {
-		border = 0x828691
-		hover = 0x26282E
-		rowActive = 0x1D2D44
-	}
+	border := mix(spec.BgSurface, spec.BorderSurface.RGB, spec.BorderSurface.Alpha)
+	hover := mix(spec.BgSurface, spec.BgRowHover.RGB, spec.BgRowHover.Alpha)
+	rowActive := mix(spec.BgSurface, spec.BgRowActive.RGB, spec.BgRowActive.Alpha)
 	if p.HighContrast {
 		spec = themes.HighContrastTokens60(p.Dark)
 		border = spec.BorderSurface.RGB
@@ -353,12 +349,12 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 				badgeBg = dotColor
 				badgeInk = 0xFFFFFF
 			}
-			badgeH := max(float32(18), LineHeight(11*ts)+2)
-			badgeW := max(float32(26), textWidth60(badgeText, 11*ts)+12)
+			badgeH := max(float32(18), LineHeight(12*ts)+2)
+			badgeW := max(float32(26), textWidth60(badgeText, 12*ts)+12)
 			badgeX := itemW - badgeW - 8
 			badgeY := (statusH - badgeH) / 2
 			ui.Box(c).Absolute().Left(badgeX).Top(badgeY).Width(badgeW).Height(badgeH).Radius(badgeH / 2).Background(Col(badgeBg)).IgnoreInput(true)
-			centered60(c, badgeText, badgeX, badgeY, badgeW, badgeH, 11, badgeInk, 600).IgnoreInput(true)
+			centered60(c, badgeText, badgeX, badgeY, badgeW, badgeH, 12, badgeInk, 600).IgnoreInput(true)
 		}
 	})
 }
@@ -825,6 +821,7 @@ func centered60(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32
 
 // labelWeight60 places 1.0 shell text at an explicit weight (clamped <= 600, min size 12).
 func labelWeight60(c *ui.Context, text string, x, y, size float32, rgb uint32, weight int, maxw float32) *ui.Element {
+	text = i18n.Tr(text)
 	ts := textScale(c)
 	size = clampSize60(size) * ts
 	weight = clampWeight60(weight)
@@ -844,6 +841,7 @@ func heading60(c *ui.Context, text string, x, y, size float32, rgb uint32, maxw 
 }
 
 func centeredWeight60(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, weight int) *ui.Element {
+	text = i18n.Tr(text)
 	ts := textScale(c)
 	size = clampSize60(size) * ts
 	weight = clampWeight60(weight)
@@ -866,6 +864,7 @@ func centeredWeight60(c *ui.Context, text string, x, y, w, h, size float32, rgb 
 }
 
 func textWidth60(text string, size float32) float32 {
+	text = i18n.Tr(text)
 	n := 0
 	for _, r := range text {
 		if r > 0x2E80 {
@@ -973,6 +972,8 @@ func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Elem
 // kind 0 = 主按钮 (accent r=10 13/500), kind 1 = 次按钮 (bg.control r=10 text.primary),
 // kind 2 = 文字按钮 (无底 accent 字), kind 3 = 软嵌槽按钮 (bg.inset).
 func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
+	text = i18n.Tr(text)
+	label = i18n.Tr(label)
 	var bg ui.Color = ui.Transparent
 	ink := t.blue
 	radius := themes.RadiusControl60
@@ -1058,6 +1059,61 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	return &btn
 }
 
+// iconButton60 renders an icon-only shell60 control with RadiusControl60 and token hover feedback.
+func iconButton60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, iconName string, filled, enabled bool, onClick func()) *ui.Element {
+	var bg ui.Color = ui.Transparent
+	ink := t.secondary
+	if filled && enabled {
+		bg = Col(t.blue)
+		ink = t.onBlue
+	} else if !enabled {
+		bg = Col(t.inset)
+		ink = t.muted
+	}
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).
+		Justify(ui.Center).AlignItems(ui.Center).Background(bg).Label(label).Cursor(ui.CursorPointer)
+	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
+	if !enabled {
+		btn.Disabled(true).DimDisabled(false)
+	} else if btn.Hovered() {
+		if filled {
+			btn.Background(Col(mix(t.blue, 0x000000, .12)))
+		} else {
+			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+			ink = t.text
+		}
+	}
+	if enabled && onClick != nil && btn.Clicked() {
+		onClick()
+	}
+	btn.Children(func() {
+		if svg := Symbol(iconName); svg != nil {
+			ui.Icon(c, svg).FontSize(18).TextColor(Col(ink))
+		}
+	})
+	return &btn
+}
+
+// slider60Visual paints the shell60 slim 4px track + accent fill + 18px white knob.
+func slider60Visual(c *ui.Context, t *tokens60, w, h float32, frac float64, enabled bool) {
+	f := clamp01(frac)
+	trackY := (h - 4) / 2
+	trackCol := Col(t.inset)
+	fillCol := Col(t.blue)
+	if !enabled {
+		trackCol = AlphaCol(t.inset, 0.5)
+		fillCol = AlphaCol(t.blue, 0.45)
+	}
+	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(trackCol).IgnoreInput(true)
+	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w * float32(f)).Height(4).Radius(2).Background(fillCol).IgnoreInput(true)
+	kx := float32(f) * max(float32(0), w-18)
+	knobDot := ui.Box(c).Absolute().Left(kx).Top((h - 18) / 2).Width(18).Height(18).Radius(9).Background(Col(0xFFFFFF)).IgnoreInput(true)
+	knobDot.Border(1, AlphaCol(t.spec.BorderSurface.RGB, max(t.spec.BorderSurface.Alpha, 0.12)))
+	if !t.dark && t.spec.HasSurfaceShadow {
+		knobDot.Shadow(0, 1, 4, 0, AlphaCol(t.spec.ShadowSurface.RGB, 0.18))
+	}
+}
+
 func toggle60(c *ui.Context, t *tokens60, label string, x, y float32, on bool, onClick func()) *ui.Element {
 	return toggle60Enabled(c, t, label, x, y, on, true, onClick)
 }
@@ -1112,6 +1168,9 @@ func switchRow60(c *ui.Context, t *tokens60, label string, x, y, w float32, on b
 }
 
 func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
+	if len(labels) == 0 {
+		return
+	}
 	ts := textScale(c)
 	if ts > 1.01 {
 		h = max(h, LineHeight(13*ts)+10)
@@ -1119,12 +1178,14 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 	group := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).
 		Background(Col(t.control)).Role(ui.RoleRadioGroup)
 	segW := (w - 4) / float32(len(labels))
-	position := appSpringValue(c, group, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
 	group.Children(func() {
-		selectedBack := ui.Box(c).Absolute().Left(2 + position*segW).Top(2).Width(segW).Height(h - 4).
-			Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
-		if t.spec.HasSelectedShadow {
-			selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
+		if selected >= 0 && selected < len(labels) {
+			position := appSpringValue(c, group, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+			selectedBack := ui.Box(c).Absolute().Left(2 + position*segW).Top(2).Width(segW).Height(h - 4).
+				Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
+			if t.spec.HasSelectedShadow {
+				selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
+			}
 		}
 		for i, label := range labels {
 			left := 2 + float32(i)*segW

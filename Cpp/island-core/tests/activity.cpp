@@ -99,8 +99,8 @@ static void checkHotkey() {
 
     Settings server;
     server.name = L"LyricIsland.Settings.test.dialog";
-    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     auto host =
         CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     expect(host != nullptr, "quick reminder host");
@@ -780,8 +780,8 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.defaults";
         server.data = root / L"fresh";
-        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         Model model(server, host);
         Object state;
         model.snapshot(state);
@@ -808,8 +808,8 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.upgrade";
         server.data = upgradeDir;
-        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         Model model(server, host);
         Object state;
         model.snapshot(state);
@@ -970,8 +970,8 @@ static void checkAiQuotaSourceRemove() {
     Settings server;
     server.name = L"LyricIsland.Settings.test.cpp.aiquota";
     server.data = root.wstring();
-    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     auto host =
         CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     expect(host != nullptr, "ai quota test host");
@@ -1032,8 +1032,8 @@ static void checkAiQuotaSourceRemove() {
     SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr);
     Settings emptyDirServer;
     emptyDirServer.name = L"LyricIsland.Settings.test.aiquota.empty";
-    emptyDirServer.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    emptyDirServer.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    emptyDirServer.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    emptyDirServer.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     {
         std::error_code ec;
         std::filesystem::current_path(root, ec);

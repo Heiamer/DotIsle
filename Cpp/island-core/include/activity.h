@@ -4,12 +4,20 @@
 #include "clipboard.h"
 #include <string>
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard };
+enum class Card { music, timer, todo, clock, notice, quota, extension, inbox, clipboard, shelf };
+struct ShelfRow {
+    std::wstring id, path, displayName, sizeText;
+    uint32_t fileCount = 1;
+    bool isDirectory = false;
+    bool missing = false;
+    bool operator==(const ShelfRow&) const = default;
+};
 struct ExtensionButton {
     std::wstring id, label;
     bool enabled = true;
@@ -146,6 +154,11 @@ struct Activity {
     bool clipboardPaused = false, clipboardAutoPaste = false;
     unsigned clipboardTotalCount = 0, clipboardPinnedCount = 0;
     std::wstring clipboardHotkey = L"Ctrl+Shift+V", clipboardStatus;
+    std::vector<ShelfRow> shelfRows;
+    std::wstring shelfMode = L"copy";
+    size_t shelfMaxItems = 20;
+    bool shelfPersist = false;
+    std::wstring shelfStatus;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
     unsigned residentPage = 0;

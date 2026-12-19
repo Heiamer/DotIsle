@@ -1,5 +1,6 @@
 #include "renderer.h"
 #include "a11y_policy.h"
+#include "i18n.h"
 #include "display_link.h"
 #include "uia_focus.h"
 #include "accessible_palette.h"
@@ -214,6 +215,7 @@ struct Renderer::Resources {
     std::unordered_map<std::wstring, ComPtr<ID2D1SvgDocument>> builtinSvgCache;
     std::array<ComPtr<IDWriteTextLayout>, 96> labels;
     std::array<std::wstring, 96> cached;
+    std::string cachedLocale;
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     bool lyricSwapping = false;
@@ -267,13 +269,17 @@ struct Renderer::Resources {
     }
 
     // 热路径缓存的等宽 UI 文本绘制（顶部常驻与侧边常驻共用，静止帧 0 次 COM 创建）
-    void drawCachedUiText(std::wstring_view s, float x, float y, float w, float h, float sz, DWRITE_FONT_WEIGHT wt,
-                          unsigned rgb, float alpha, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
-        if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
+    void drawCachedUiText(std::wstring_view rawText, float x, float y, float w, float h, float sz,
+                          DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
+                          DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
+        if (!write || !dc || rawText.empty() || w <= 0.f || h <= 0.f) return;
+        std::wstring translated = i18n::trText(rawText);
+        std::wstring_view s = translated;
         const float ts = clampTextScale(activeTextScale);
         const float scaledSz = sz * ts;
         const uint64_t scaleKey = static_cast<uint64_t>(std::lround(ts * 100.f));
-        const uint64_t fmtKey = (scaleKey << 40) | (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20) |
+        const uint64_t fmtKey = (static_cast<uint64_t>(i18n::isEnglish() ? 1 : 0) << 56) | (scaleKey << 40) |
+                                (static_cast<uint64_t>(std::lround(scaledSz * 10.f)) << 20) |
                                 (static_cast<uint64_t>(wt) << 8) | static_cast<uint64_t>(align);
         IDWriteTextFormat* fmtPtr = nullptr;
         if (auto it = uiFmtCache.find(fmtKey); it != uiFmtCache.end()) {
@@ -281,8 +287,8 @@ struct Renderer::Resources {
         } else {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
-            if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, scaledSz, L"zh-CN", &fmt)))
+            if (FAILED(write->CreateTextFormat(i18n::uiFontFamily(), nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
+                                               DWRITE_FONT_STRETCH_NORMAL, scaledSz, i18n::dwriteLocale(), &fmt)))
                 return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -408,6 +414,7 @@ struct Renderer::Resources {
             write = retained->write;
             collection = retained->collection;
         }
+        cachedLocale = i18n::currentLocale();
         seedLabels();
         demoCover = assets / L"DemoCover.png";
         props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
@@ -781,11 +788,33 @@ struct Renderer::Resources {
         }
     }
 
-    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
+    void invalidateLocaleCacheIfNeeded() {
+        std::string loc = i18n::currentLocale();
+        if (cachedLocale == loc) return;
+        cachedLocale = std::move(loc);
+        for (auto& c : cached)
+            c.clear();
+        for (size_t i = 0; i < labels.size(); ++i) {
+            if (i >= 7 && i <= 17) continue;
+            labels[i].Reset();
+        }
+        primary.clear();
+        lastTitle.clear();
+        lastArtist.clear();
+        lastTranslation.clear();
+        liveLabels = false;
+        cachedPanel.reset();
+        seedLabels();
+    }
+
+    void label(size_t index, std::wstring_view rawText, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
                float width = 230) {
+        std::wstring translated = i18n::trText(rawText);
+        std::wstring_view text = translated;
+        const wchar_t* resolvedFamily = (translated != rawText) ? familyOf(text) : family;
         ComPtr<IDWriteTextFormat> format;
-        check(write->CreateTextFormat(family, collection.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
-                                      DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &format));
+        check(write->CreateTextFormat(resolvedFamily, collection.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
+                                      DWRITE_FONT_STRETCH_NORMAL, size, i18n::dwriteLocale(), &format));
         check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         if (index <= 6 || index >= 18) {
             ComPtr<IDWriteInlineObject> ellipsis;
@@ -887,6 +916,7 @@ struct Renderer::Resources {
     }
 
     float compactWidth(const Frame& frame) {
+        invalidateLocaleCacheIfNeeded();
         const auto& card = *frame.activity;
         float limit = frame.dual ? 376.f : 476.f;
         float baseWidth = std::min(limit, std::clamp(card.compactWidth, 140.f, 480.f));
@@ -1530,8 +1560,10 @@ struct Renderer::Resources {
                         float y, float w, float h, DWRITE_TEXT_ALIGNMENT align, unsigned rgb, float alpha,
                         bool monoDigits = false) {
         if (content.empty() || alpha <= 0.01f) return;
+        invalidateLocaleCacheIfNeeded();
         std::wstring key = std::wstring(content) + L"|" + std::to_wstring(static_cast<int>(size * 10)) + L"|" +
-                           std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align));
+                           std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align)) +
+                           L"|" + i18n::currentLocaleW();
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
             const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
@@ -1907,6 +1939,21 @@ struct Renderer::Resources {
                                        14.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ca, true);
                     }
                 }
+            } else if (card.card == Card::shelf) {
+                const bool hoverDrop = frame.shelfDragHover;
+                const unsigned accent = hoverDrop ? 0x38bdf8u : 0xa9e6cdu;
+                ink->SetColor(ColorF(accent));
+                ink->SetOpacity(ca);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 26.f, cy + 6.f), 2.5f, 2.5f), ink.Get(),
+                                         1.6f);
+                dc->DrawLine(Point2F(17.f, cy), Point2F(23.f, cy), ink.Get(), 1.4f);
+                std::wstring titleText =
+                    hoverDrop ? L"松开以暂存文件" : (card.title.empty() ? L"文件暂存台" : card.title);
+                drawCachedText(18, titleText, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 34.f, 0.f, std::max(20.f, w - 106.f), h,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
+                drawCachedText(21, countText, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 68.f, 0.f, 54.f, h,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, accent, ca, true);
             }
         }
         if (medium <= 0.01f) return;
@@ -2377,7 +2424,88 @@ struct Renderer::Resources {
             return;
         }
 
-        // ============ 6. 剪贴板历史活动岛展开卡（搜索、置顶、单条删除与一键清空） ============
+        // ============ 6. 文件暂存台展开卡（OLE 双向拖拽暂存） ============
+        if (card.card == Card::shelf && ea > 0.05f) {
+            const bool isMove = (card.shelfMode == L"move");
+            const bool dragHover = frame.shelfDragHover;
+            std::wstring header =
+                L"文件暂存台 · " + std::to_wstring(card.shelfRows.size()) + L"/" + std::to_wstring(card.shelfMaxItems);
+            if (!card.shelfStatus.empty()) header += L" · " + card.shelfStatus;
+            drawCachedText(65, header, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, w - 66.f, 20.f,
+                           DWRITE_TEXT_ALIGNMENT_LEADING, dragHover ? 0x38bdf8u : 0x9aa4b2u, ea);
+            drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
+                            ea, origin);
+
+            if (dragHover || card.shelfRows.empty()) {
+                const RectF dropRect(18.f, 40.f, w - 18.f, h - 54.f);
+                ink->SetColor(ColorF(dragHover ? 0x38bdf8u : 0xffffffu));
+                ink->SetOpacity((dragHover ? 0.16f : 0.05f) * ea);
+                dc->FillRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get());
+                ink->SetColor(ColorF(dragHover ? 0x38bdf8u : 0x9aa4b2u));
+                ink->SetOpacity((dragHover ? 0.92f : 0.38f) * ea);
+                dc->DrawRoundedRectangle(RoundedRect(dropRect, 14.f, 14.f), ink.Get(), dragHover ? 2.0f : 1.25f);
+                std::wstring prompt = dragHover ? (isMove ? L"松开鼠标以暂存文件（当前默认：移动）"
+                                                          : L"松开鼠标以暂存文件（当前默认：复制）")
+                                                : L"拖入任意文件到此暂存，支持拖出到其他应用";
+                drawCachedText(67, prompt, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM, 26.f,
+                               dropRect.top + (dropRect.bottom - dropRect.top) * 0.5f - 10.f, w - 52.f, 22.f,
+                               DWRITE_TEXT_ALIGNMENT_CENTER, dragHover ? 0xffffffu : 0xb8c2d0u, ea);
+            } else {
+                const unsigned total = static_cast<unsigned>(card.shelfRows.size());
+                const unsigned visible = std::min<unsigned>(total, 4u);
+                for (unsigned i = 0; i < visible; ++i) {
+                    const auto& row = card.shelfRows[i];
+                    const Box chip = ActivityLayout::shelfChipBox(w, h, i, visible);
+                    const bool hovered = (frame.shelfHoverChip == static_cast<int>(i));
+                    ink->SetColor(ColorF(row.missing ? 0xff453au : 0xffffffu));
+                    ink->SetOpacity((row.missing ? 0.16f : (hovered ? 0.14f : 0.085f)) * ea);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(chip.left, chip.top, chip.left + chip.width, chip.top + chip.height), 10.f,
+                                    10.f),
+                        ink.Get());
+
+                    const unsigned dotCol = row.missing ? 0xff453au : (row.isDirectory ? 0x38bdf8u : 0xa9e6cdu);
+                    ink->SetColor(ColorF(dotCol));
+                    ink->SetOpacity(0.95f * ea);
+                    dc->FillEllipse(Ellipse(Point2F(chip.left + 12.f, chip.top + chip.height * 0.5f), 3.5f, 3.5f),
+                                    ink.Get());
+
+                    const float textW = std::max(24.f, chip.width - 48.f);
+                    drawCachedText(68u + i * 2u, row.displayName, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, chip.left + 22.f,
+                                   chip.top + 3.f, textW, 15.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   row.missing ? 0xff8a80u : 0xffffffu, ea);
+                    std::wstring sub = row.missing ? L"文件已缺失" : row.sizeText;
+                    drawCachedText(69u + i * 2u, sub, 9.5f, DWRITE_FONT_WEIGHT_NORMAL, chip.left + 22.f,
+                                   chip.top + 18.f, textW, 13.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   row.missing ? 0xff8a80u : 0x9aa4b2u, ea);
+
+                    const Box rm = ActivityLayout::shelfChipRemoveBox(chip);
+                    ink->SetColor(ColorF(0xffffffu));
+                    ink->SetOpacity((hovered ? 0.72f : 0.35f) * ea);
+                    const float cx = rm.left + rm.width * 0.5f, cy = rm.top + rm.height * 0.5f;
+                    dc->DrawLine(Point2F(cx - 3.5f, cy - 3.5f), Point2F(cx + 3.5f, cy + 3.5f), ink.Get(), 1.3f);
+                    dc->DrawLine(Point2F(cx + 3.5f, cy - 3.5f), Point2F(cx - 3.5f, cy + 3.5f), ink.Get(), 1.3f);
+                }
+            }
+
+            if (large > 0.05f) {
+                auto btns = ActivityLayout::shelfButtons(w, h);
+                drawPillButton(btns[0].second, false, frame.hover == Control::shelfModeToggle,
+                               frame.pressed == Control::shelfModeToggle, isMove ? L"模式 · 移动" : L"模式 · 复制", 82,
+                               large, origin);
+                drawPillButton(btns[1].second, !card.shelfRows.empty(), frame.hover == Control::shelfDragAll,
+                               frame.pressed == Control::shelfDragAll,
+                               card.shelfRows.size() > 4
+                                   ? (L"拖出全部(" + std::to_wstring(card.shelfRows.size()) + L")")
+                                   : L"拖出全部",
+                               83, large, origin);
+                drawPillButton(btns[2].second, false, frame.hover == Control::shelfClear,
+                               frame.pressed == Control::shelfClear, L"清空", 84, large, origin);
+            }
+            return;
+        }
+
+        // ============ 7. 剪贴板历史活动岛展开卡（搜索、置顶、单条删除与一键清空） ============
         if (card.card == Card::clipboard && ea > 0.05f) {
             // Header row
             drawCachedText(49, L"剪贴板", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, 62.f, 22.f,
@@ -4332,6 +4460,7 @@ struct Renderer::Resources {
     }
 
     void render(const Frame& frame) {
+        invalidateLocaleCacheIfNeeded();
         activeTextScale = clampTextScale(frame.textScale);
         syncHighContrast(frame);
         prepareActivity(frame);
