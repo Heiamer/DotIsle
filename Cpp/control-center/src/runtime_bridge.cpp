@@ -604,7 +604,7 @@ bool RuntimeBridge::refreshFromServer() {
     return applyPolledResponse(ipcSend_("state", JsonValue(nullptr)));
 }
 
-void RuntimeBridge::bootstrap() {
+void RuntimeBridge::bootstrap(bool queryServerSync) {
     // 1. Load local Data/settings.json first so offline startup has real persisted state.
     if (!dataDir_.empty()) {
         const auto localFile = dataDir_ / "settings.json";
@@ -617,8 +617,8 @@ void RuntimeBridge::bootstrap() {
         }
     }
 
-    // 2. Query live island-core snapshot over Named Pipe.
-    const bool online = refreshFromServer();
+    // 2. Optionally query live island-core snapshot over Named Pipe.
+    const bool online = queryServerSync ? refreshFromServer() : false;
 
     // 3. When offline, reconcile real Windows Run registry state and local plugins directory if available.
     if (!online) {
