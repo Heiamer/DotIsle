@@ -664,7 +664,6 @@ struct Host {
             refreshActivity(false);
             if (settings.tier==0) opening = frame.dual;
             break;
-        case 5: closing = true; break;
         case 6: settings.playing = frame.playing = !frame.playing; break;
         case 7: settings.liked = frame.liked = !frame.liked; break;
         case 8: settings.muted = frame.muted = !frame.muted; break;
@@ -1270,12 +1269,7 @@ struct Host {
             frame.progress = frame.duration = 0;
             media->start(window,settings);
         }
-        for (int id=1; id<=5; ++id) {
-            if (media && id==2) continue;
-            if (!RegisterHotKey(window,id,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F6+id))
-                std::fprintf(stderr,"Hotkey Ctrl+Alt+F%d unavailable\n",id+6);
-        }
-        std::printf("pipe=%ls Ctrl+Alt+F7 tier, %sF9 suspend, F10 dual, F11 exit\n",settings.name.c_str(),media ? "live media, " : "F8 track, ");
+        std::printf("pipe=%ls %s\n",settings.name.c_str(),media ? "live media" : "demo");
         std::fflush(stdout);
     }
 
@@ -1295,7 +1289,6 @@ struct Host {
         if (window) {
             trayIcon.reset();
             WTSUnRegisterSessionNotification(window);
-            for (int id=1; id<=5; ++id) UnregisterHotKey(window,id);
             DestroyWindow(window);
             UnregisterClassW(L"DotIsle.Core.Poc",GetModuleHandleW(nullptr));
         }

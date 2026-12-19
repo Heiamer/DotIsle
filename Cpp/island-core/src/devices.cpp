@@ -18,6 +18,17 @@ static constexpr struct { DeviceKind kind; View key, title, setting; } kinds[]{
     {keyboard,L"keyboard",L"键盘",L"KeyboardConnectionRemindersEnabled"},
     {phone,L"phone",L"手机 / 便携设备",{}},{volume,L"volume",L"移动磁盘",{}},{usb,L"usb",L"USB 设备",{}}};
 
+DeviceConfig DeviceConfig::fromSettings(const Object& settings, bool active) {
+    DeviceConfig cfg;
+    cfg.active = active;
+    cfg.remindersEnabled = settings.GetNamedBoolean(L"DeviceRemindersEnabled");
+    cfg.disconnectEnabled = settings.GetNamedBoolean(L"DeviceDisconnectRemindersEnabled");
+    for (auto item : kinds) {
+        cfg.kinds[static_cast<unsigned>(item.kind)] = item.setting.empty() || settings.GetNamedBoolean(item.setting);
+    }
+    return cfg;
+}
+
 DeviceKind previewKind(View key) {
     for (auto item : kinds) if (item.key==key) return item.kind;
     return usb;
@@ -112,8 +123,9 @@ struct DeviceWatch::Listener {
     std::array<bool,9> enabled{};
     bool inputs{};
 
-    Listener(HWND window,const Object& config) {
-        for (auto item : kinds) enabled[static_cast<unsigned>(item.kind)] = item.setting.empty() || config.GetNamedBoolean(item.setting);
+    Listener(HWND window,const DeviceConfig& config) : enabled(config.kinds) {
+        inputs = allows(gamepad) || allows(mouse) || allows(keyboard);
+        if (!window) return;
         auto watch = [&](size_t index,const GUID& category) {
             DEV_BROADCAST_DEVICEINTERFACE_W filter{};
             filter.dbcc_size = sizeof(filter);
@@ -122,7 +134,6 @@ struct DeviceWatch::Listener {
             handles[index] = RegisterDeviceNotificationW(window,&filter,DEVICE_NOTIFY_WINDOW_HANDLE);
         };
         watch(0,portable);
-        inputs = allows(gamepad) || allows(mouse) || allows(keyboard);
         if (inputs) watch(1,hid);
         if (allows(headphones) || allows(speaker)) {
             watch(2,render);
@@ -238,12 +249,8 @@ struct DeviceWatch::Listener {
         }
         return true;
     }
-    bool matchesConfig(const Object& config) const {
-        for (auto item : kinds) {
-            bool want = item.setting.empty() || config.GetNamedBoolean(item.setting);
-            if (enabled[static_cast<unsigned>(item.kind)] != want) return false;
-        }
-        return true;
+    bool matchesConfig(const DeviceConfig& config) const {
+        return enabled == config.kinds;
     }
 };
 
@@ -253,29 +260,38 @@ void DeviceWatch::stop() {
     listener.reset();
     queue.baseline.clear();
     queue.alerts.clear();
-    due = 0;
+    due.reset();
 }
-void DeviceWatch::dirty() { if (listener) due = GetTickCount64()+600; }
-void DeviceWatch::poll(HWND window,const Object& settings,bool active,ULONGLONG now) {
-    if (!active || !settings.GetNamedBoolean(L"DeviceRemindersEnabled")) {
+void DeviceWatch::dirty(ULONGLONG now) { if (listener) due = now+600; }
+void DeviceWatch::poll(HWND window,const DeviceConfig& config,ULONGLONG now) {
+    if (!config.active || !config.remindersEnabled) {
         if (listener || due) stop();
         return;
     }
-    if (listener && !listener->matchesConfig(settings)) {
+    if (listener && !listener->matchesConfig(config)) {
         // 设备分类开关变更时热重建监听器与基线
         stop();
     }
-    if (now<due) return;
+    if (listener) {
+        if (!due || now < *due) return;
+    } else if (due && now < *due) {
+        return;
+    }
     bool initial = !listener;
-    if (initial) listener = std::make_unique<Listener>(window,settings);
+    if (initial) listener = std::make_unique<Listener>(window,config);
     Devices devices;
-    if (!listener->scan(devices)) {
+    ++scans;
+    const bool ok = customScanner ? customScanner(devices) : listener->scan(devices);
+    if (!ok) {
         stop();
         due = now+30000;
         return;
     }
-    due = now + 3000;
+    due.reset();
     if (initial) queue.baseline = std::move(devices);
-    else queue.reconcile(std::move(devices),settings.GetNamedBoolean(L"DeviceDisconnectRemindersEnabled"));
+    else queue.reconcile(std::move(devices),config.disconnectEnabled);
+}
+void DeviceWatch::poll(HWND window,const Object& settings,bool active,ULONGLONG now) {
+    poll(window,DeviceConfig::fromSettings(settings,active),now);
 }
 }

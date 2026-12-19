@@ -9,6 +9,7 @@ struct WirelessBattery {
     std::wstring id;
     std::wstring name;
     int percent = -1; // 0..100
+    bool operator==(const WirelessBattery&) const = default;
 };
 
 /// 枚举当前已连接且系统上报了 DEVPKEY_Bluetooth_Battery 的无线设备电量。
