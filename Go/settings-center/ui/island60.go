@@ -410,12 +410,15 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 }
 
 func (a *App) island60Workspace(c *ui.Context, t *tokens60, w, h float32) {
-	const (
-		previewH float32 = 196
-		tabTop   float32 = previewH + 14
-		tabH     float32 = 36
-		bodyTop  float32 = tabTop + tabH + 14
-	)
+	ts := textScale(c)
+	previewH := float32(196)
+	tabH := float32(36)
+	if ts > 1.01 {
+		previewH *= 1 + (ts-1)*0.25
+		tabH = max(tabH, LineHeight(13*ts)+14)
+	}
+	tabTop := previewH + 14
+	bodyTop := tabTop + tabH + 14
 	a.islandPreviewCard60(c, t, 0, 0, w, previewH)
 	a.islandSectionTabs60(c, t, 0, tabTop, w, tabH)
 
@@ -424,19 +427,47 @@ func (a *App) island60Workspace(c *ui.Context, t *tokens60, w, h float32) {
 		sec = 0
 	}
 	scrollH := max(float32(0), h-bodyTop)
+	state := &a.settingsPanel
 	scroller := ui.Scroll(c).Key(fmt.Sprintf("island60-section-%d", sec)).Absolute().
-		Left(0).Top(bodyTop).Width(w).Height(scrollH).Scrollbars(false).TrackScroll(&a.islandSectionScroll60[sec])
+		Left(0).Top(bodyTop).Width(w).Height(scrollH).Scrollbars(true).TrackScroll(&a.islandSectionScroll60[sec])
 	scroller.Children(func() {
 		page := ui.Box(c).FillWidth().Height(a.islandSectionH60[sec])
 		page.Children(func() {
+			clear(state.targetY)
+			clear(state.targetH)
 			measured := a.island60SectionBody(c, t, 0, 0, w) + 20
 			if measured != a.islandSectionH60[sec] {
 				a.islandSectionH60[sec] = measured
 				c.AnimationFrame()
 			}
+			a.applyPendingIslandScroll(c, scrollH, sec)
 		})
 	})
+	a.contentH[PageIsland60] = bodyTop + a.islandSectionH60[sec]
+	a.Scroll[PageIsland60] = a.islandSectionScroll60[sec]
 	scrollEdges60(c, t, &a.islandSectionScroll60[sec], w, scrollH)
+}
+
+func (a *App) applyPendingIslandScroll(c *ui.Context, viewportH float32, sec int) {
+	state := &a.settingsPanel
+	if state.pendingTarget == "" {
+		return
+	}
+	targetY, ok := state.targetY[state.pendingTarget]
+	if !ok {
+		return
+	}
+	desired := max(float32(0), targetY-24)
+	maxScroll := max(float32(0), a.islandSectionH60[sec]-viewportH)
+	if a.islandSectionScroll60[sec].MaxY > 0 && a.islandSectionScroll60[sec].MaxY < maxScroll {
+		maxScroll = a.islandSectionScroll60[sec].MaxY
+	}
+	if desired > maxScroll {
+		desired = maxScroll
+	}
+	a.islandSectionScroll60[sec].Y = desired
+	state.pendingTarget = ""
+	c.AnimationFrame()
 }
 
 func (a *App) islandSectionTabs60(c *ui.Context, t *tokens60, x, y, w, h float32) {
@@ -476,11 +507,17 @@ func (a *App) islandSectionTabs60(c *ui.Context, t *tokens60, x, y, w, h float32
 // island60Page renders the full PageIsland60 body in non-workspace contexts (e.g., legacy fallback).
 func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 	t := theme60(&a.Palette)
-	const previewH float32 = 196
+	ts := textScale(c)
+	previewH := float32(196)
+	tabH := float32(36)
+	if ts > 1.01 {
+		previewH *= 1 + (ts-1)*0.25
+		tabH = max(tabH, LineHeight(13*ts)+14)
+	}
 	a.islandPreviewCard60(c, &t, x, y, w, previewH)
 	tabY := y + previewH + 14
-	a.islandSectionTabs60(c, &t, x, tabY, w, 36)
-	return a.island60SectionBody(c, &t, x, tabY+50, w)
+	a.islandSectionTabs60(c, &t, x, tabY, w, tabH)
+	return a.island60SectionBody(c, &t, x, tabY+tabH+14, w)
 }
 
 func (a *App) island60SectionBody(c *ui.Context, t *tokens60, x, y, w float32) float32 {
@@ -490,19 +527,30 @@ func (a *App) island60SectionBody(c *ui.Context, t *tokens60, x, y, w float32) f
 		curY := a.islandTabSize(c, &p, x, y, w)
 		curY = a.islandTabMaterial(c, &p, x, curY, w)
 		curY = a.islandHeading(c, &p, "音乐卡片布局编辑器", x, curY, w)
+		a.markSettingControl(c, &p, "MusicLayoutEditor", x, curY, w, 64)
 		return a.musicLayoutEditor(c, &p, x, curY, w)
 	case islandSectionInteraction:
 		return a.islandTabGestures(c, &p, x, y, w)
 	case islandSectionMotion:
 		return a.islandTabMotion(c, &p, x, y, w)
 	default:
+		ts := textScale(c)
 		const columnGap float32 = 16
 		const verticalGap float32 = 16
+		appearanceH := float32(414)
+		if ts > 1.01 {
+			appearanceH *= 1 + (ts-1)*0.35
+		}
+		if w/ts < 760 {
+			curY := a.islandPersistent60(c, t, x, y, w) + verticalGap
+			a.islandAppearance60(c, t, x, curY, w, appearanceH)
+			curY += appearanceH + verticalGap
+			return a.islandModules60(c, t, x, curY, w)
+		}
 		leftW := (w - columnGap) * 530 / 1000
 		rightW := w - columnGap - leftW
 		leftBottom := a.islandPersistent60(c, t, x, y, leftW)
 		appearanceY := leftBottom + verticalGap
-		const appearanceH float32 = 414
 		a.islandAppearance60(c, t, x, appearanceY, leftW, appearanceH)
 		leftBottom = appearanceY + appearanceH
 		rightBottom := a.islandModules60(c, t, x+leftW+columnGap, y, rightW)
@@ -601,12 +649,12 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 		}
 		a.applyAsync(func() {
 			state.pending = false
-			if a.Page != PageIsland60 || !a.Connected {
+			if (a.Page != PageIsland60 && !(a.Page == PageSettings && a.SettingsTab == tabIslandOverview)) || !a.Connected {
 				return
 			}
 			state.mode, state.key = mode, key
 			if err != nil {
-				state.frame, state.err = nil, err.Error()
+				state.frame, state.err = nil, a.inlineMappedError("灵动岛预览", "预览加载", err)
 				return
 			}
 			frame.Bitmap = ui.NewBitmap(img)
@@ -632,6 +680,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 
 	curY := y + 48
 	// 行 1：顶部悬空距滑块（高 72，拖动防抖 + 松手即时提交）
+	a.markSettingControl(c, &a.Palette, "IslandTopGap", x+12, curY, w-24, 72)
 	label60(c, "顶部悬空距", x+22, curY+14, 13, t.text, 500, 160)
 	rightLabel60(c, fmt.Sprintf("%.0f px", native.topGap), x+w-22-72, curY+14, 72, 13, t.blue, false)
 	slider60Live(c, t, "island-top-gap", x+22, curY+38, w-44, 24, native.topGap, 0, 24,
@@ -642,6 +691,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	rule60(c, t, x+22, curY, w-44)
 
 	// 行 2：展开圆角滑块（高 72）
+	a.markSettingControl(c, &a.Palette, "MotionRadius", x+12, curY, w-24, 72)
 	label60(c, "展开圆角", x+22, curY+14, 13, t.text, 500, 160)
 	rightLabel60(c, fmt.Sprintf("%.0f px", native.cornerRadius), x+w-22-72, curY+14, 72, 13, t.blue, false)
 	slider60Live(c, t, "island-corner", x+22, curY+38, w-44, 24, native.cornerRadius, 8, 48,
@@ -652,6 +702,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	rule60(c, t, x+22, curY, w-44)
 
 	// 行 3：双活分离卫星岛开关（高 56）
+	a.markSettingControl(c, &a.Palette, "IslandDualSatellite", x+12, curY, w-24, 56)
 	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
 	toggle60(c, t, x+w-22-40, curY+16, native.dualSatellite, func() {
@@ -661,6 +712,7 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	rule60(c, t, x+22, curY, w-44)
 
 	// 行 4：全屏自动隐藏开关（高 56，唯一入口）
+	a.markSettingControl(c, &a.Palette, "HideIslandWhenFullscreen", x+12, curY, w-24, 56)
 	label60(c, "全屏自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
 	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
 	toggle60(c, t, x+w-22-40, curY+16, native.hideFullscreen, func() {
@@ -693,33 +745,19 @@ func slider60Live(c *ui.Context, t *tokens60, label string, x, y, w, h float32, 
 		}
 		return clamp01((v - minV) / (maxV - minV))
 	}
-	knob := ui.SliderBase(c, &st.frac, 0, 1).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Label(label).FocusRing(false)
-	btn, down := knob.PressedButton()
-	pressed := down && btn == 0
-	if pressed {
-		st.held = true
-		st.commit = fracOf(value)
-		st.saw = true
-		if onDrag != nil && (!st.hadPrev || math.Abs(st.frac-st.prev) > 1e-6) {
-			onDrag(minV + clamp01(st.frac)*(maxV-minV))
-		}
-	} else if st.held {
-		st.held = false
-		if onCommit != nil {
-			onCommit(minV + clamp01(st.frac)*(maxV-minV))
-		}
-		st.commit = clamp01(st.frac)
-		st.saw = true
-	} else {
-		if !st.saw || st.commit != fracOf(value) {
-			st.commit = fracOf(value)
-			st.saw = true
-			st.frac = fracOf(value)
-		}
+	knob := accessibleSliderBase(c, &st.frac, 0, 1, x, y, w, h, label, tokens60FocusRingColor(t))
+	if maxV > minV {
+		knob.Step(1.0 / (maxV - minV))
 	}
-	st.prev = st.frac
-	st.hadPrev = true
+	prevFrac, hadPrev := st.frac, st.hadPrev
+	pressed := accessibleSliderSync(st, knob, fracOf(value), func(frac float64, _ sliderCommitKind) {
+		if onCommit != nil {
+			onCommit(minV + clamp01(frac)*(maxV-minV))
+		}
+	})
+	if pressed && onDrag != nil && (!hadPrev || math.Abs(st.frac-prevFrac) > 1e-6) {
+		onDrag(minV + clamp01(st.frac)*(maxV-minV))
+	}
 	knob.Children(func() {
 		trackY := (h - 4) / 2
 		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(Col(t.inset)).IgnoreInput(true)
@@ -741,18 +779,28 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w float32) float
 	const rowH float32 = 64
 	cardH := float32(72) + float32(len(native.order))*rowH + 14
 	card60(c, t, x, y, w, cardH, themes.RadiusCard60)
+	a.markSettingControl(c, &a.Palette, "IslandModuleOrder", x, y, w, cardH)
 	heading60(c, "上岛模块与排序", x+22, y+18, 15, t.text, w-44)
 	label60(c, "拖拽调整优先级，开启后将实时响应系统事件", x+22, y+40, 12, t.secondary, 400, w-44)
 
 	drag := &a.islandModuleDrag60
+	count := len(native.order)
 	for i, key := range native.order {
+		idx := i
 		key := key
 		label := islandModuleLabels60[key]
 		cursor := y + 68 + float32(i)*rowH
 		handle := ui.ButtonBase(c.Key("island-module-handle-" + key)).Absolute().Left(x + 16).Top(cursor + 14).Width(24).Height(36).Radius(6).Label("拖动调整" + label[0] + "顺序").Cursor(ui.CursorGrab)
+		applyFocusRing(&handle, tokens60FocusRingColor(t), 2)
 		handle.HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Kind == ui.InputPointerUp && ev.Canceled && drag.key == key {
 				*drag = islandModuleDrag60{}
+			}
+			if handleVerticalReorderKeys(ev, idx, count, func(from, to int) {
+				a.moveIslandModule60(from, to)
+				c.AnimationFrame()
+			}) {
+				return true
 			}
 			return false
 		})
@@ -785,8 +833,12 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w float32) float
 				}
 			}
 		})
-		label60(c, label[0], x+46, cursor+12, 13, t.text, 500, w-126)
-		label60(c, label[1], x+46, cursor+33, 12, t.secondary, 400, w-126)
+		label60(c, label[0], x+46, cursor+12, 13, t.text, 500, max(float32(80), w-196))
+		label60(c, label[1], x+46, cursor+33, 12, t.secondary, 400, max(float32(80), w-196))
+		reorderActionButtons60(c, t, "island-module-"+key, label[0], x+w-142, cursor+19, idx, count, func(from, to int) {
+			a.moveIslandModule60(from, to)
+			c.AnimationFrame()
+		})
 
 		switch key {
 		case "devices":

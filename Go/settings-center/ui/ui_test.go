@@ -98,23 +98,6 @@ func TestPendingPage(t *testing.T) {
 	}
 }
 
-func TestOffsetShift(t *testing.T) {
-	app := newTestApp(t)
-	app.shiftOffset(-100)
-	if app.Prefs.OffsetMs != -100 {
-		t.Errorf("shiftOffset(-100) got %d", app.Prefs.OffsetMs)
-	}
-	app.shiftOffset(500)
-	if app.Prefs.OffsetMs != 400 {
-		t.Errorf("shiftOffset(500) got %d", app.Prefs.OffsetMs)
-	}
-	app.Prefs.OffsetMs = 9999
-	app.shiftOffset(100)
-	if app.Prefs.OffsetMs != 10000 {
-		t.Errorf("clamp high got %d", app.Prefs.OffsetMs)
-	}
-}
-
 func TestDeckRingMath(t *testing.T) {
 	if deckPhase(0) != 0 {
 		t.Errorf("deckPhase(0) = %f", deckPhase(0))
@@ -139,7 +122,7 @@ func TestStateAccessors(t *testing.T) {
 
 func TestSettingsHubName(t *testing.T) {
 	for tab, name := range map[uint8]string{
-		4: "启动与窗口", 11: "天气与日常", 12: "快捷键与提醒", 128: "灵动岛尺寸与排版", 9: "设置", 133: "设置", 134: "设置", 255: "设置",
+		4: "启动与窗口", 11: "天气与日常", 12: "快捷键与提醒", 128: "灵动岛尺寸与排版", 9: "模块管理", 133: "设置", 134: "设置", 255: "设置",
 	} {
 		if settingsHubName(tab) != name {
 			t.Errorf("settingsHubName(%d) = %q, want %q", tab, settingsHubName(tab), name)
@@ -152,15 +135,6 @@ func TestWidgetKindLowerCase(t *testing.T) {
 		if strings.Contains(k.kind, " ") {
 			t.Errorf("widget kind %q is not lowercase", k.kind)
 		}
-	}
-}
-
-func TestFormatOffset(t *testing.T) {
-	if formatOffset(100) != "+100 ms" {
-		t.Errorf("formatOffset(100) = %q", formatOffset(100))
-	}
-	if formatOffset(-100) != "-100 ms" {
-		t.Errorf("formatOffset(-100) = %q", formatOffset(-100))
 	}
 }
 

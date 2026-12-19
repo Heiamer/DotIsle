@@ -2,6 +2,10 @@ package ui
 
 func settingsHubName(tab uint8) string {
 	switch tab {
+	case 9:
+		return "模块管理"
+	case tabIslandOverview:
+		return "灵动岛外观与模块"
 	case 135:
 		return "灵动岛布局编辑器"
 	case 0:

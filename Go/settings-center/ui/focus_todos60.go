@@ -44,10 +44,19 @@ func (a *App) focusTodosHeader60(c *ui.Context, t *tokens60, right float32) {
 
 func (a *App) focusTodos60Page(c *ui.Context, x, y, w float32) float32 {
 	t := theme60(&a.Palette)
+	ts := textScale(c)
 	gap := float32(16)
+	cardH := float32(670)
+	if ts > 1.01 {
+		cardH *= 1 + (ts-1)*0.35
+	}
+	if w/ts < 700 {
+		a.focusSessionCard60(c, &t, x, y, w, cardH)
+		a.todoListCard60(c, &t, x, y+cardH+gap, w, cardH)
+		return y + cardH*2 + gap
+	}
 	leftW := (w - gap) * 380 / 950
 	rightW := w - leftW - gap
-	const cardH = 670
 	a.focusSessionCard60(c, &t, x, y, leftW, cardH)
 	a.todoListCard60(c, &t, x+leftW+gap, y, rightW, cardH)
 	return y + cardH
