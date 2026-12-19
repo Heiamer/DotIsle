@@ -1,4 +1,5 @@
 #include "model.h"
+#include "i18n.h"
 #include <shellapi.h>
 #include "renderer.h"
 #include "media.h"
@@ -150,7 +151,7 @@ static Object defaults() {
         "MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
         "StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
         "AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
-        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
+        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","Language":"auto","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
         "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
@@ -178,15 +179,40 @@ static Object defaults() {
         {"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
         {"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}]
     })");
+    result.SetNamedValue(L"UpdateSource",str(i18n::defaultUpdateSource()));
+    if (auto wf = result.GetNamedArray(L"WorkflowModules", Array{}); wf.Size() > 0) {
+        for (unsigned i = 0; i < wf.Size(); ++i) {
+            auto item = wf.GetObjectAt(i);
+            auto id = field(item, L"id");
+            auto name = field(item, L"name");
+            item.SetNamedValue(L"name", str(i18n::resolveBuiltinWorkflowName(id, name)));
+        }
+    }
     result.SetNamedValue(L"MusicCustomLayout",defaultLayout());
     Sounds::defaults(result);
     return result;
 }
 
+static void localizeBuiltinWorkflows(const Object& cfg) {
+    if (!cfg.HasKey(L"WorkflowModules")) return;
+    try {
+        auto wf = cfg.GetNamedArray(L"WorkflowModules");
+        for (unsigned i = 0; i < wf.Size(); ++i) {
+            auto item = wf.GetObjectAt(i);
+            auto id = field(item, L"id");
+            auto name = field(item, L"name");
+            auto resolved = i18n::resolveBuiltinWorkflowName(id, name);
+            if (resolved != name) item.SetNamedValue(L"name", str(resolved));
+        }
+    } catch (...) {}
+}
+
 Model::Model(Settings& settings,HWND host) : server(settings),window(host),config(defaults()) {
     wchar_t exe[32768]{};
     GetModuleFileNameW(nullptr,exe,ARRAYSIZE(exe));
-    center = Path(exe).parent_path()/L"LyricIsland.Center.exe";
+    auto appDir = Path(exe).parent_path();
+    i18n::init(appDir, "auto");
+    center = appDir/L"LyricIsland.Center.exe";
     if (server.media || (server.name.starts_with(L"LyricIsland.Settings.test.cpp.") && !environment(L"DOTISLE_TEST_STORE").empty())) directory = server.data;
     if (!directory.empty()) {
         try {
@@ -233,6 +259,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             error = L"settings.json 读取失败，原文件已保留";
         }
     }
+    i18n::setLanguage(i18n::wideToUtf8(field(config,L"Language",L"auto")));
+    localizeBuiltinWorkflows(config);
     server.mediaPolicy.store(policyOf(config));
     if (server.media && !testPipe()) {
         try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
@@ -498,6 +526,9 @@ bool Model::configure(View command,const Object& value) {
         } else if (key==L"SettingsTheme") {
             auto theme = field(value,L"value");
             require(theme==L"Light" || theme==L"Dark" || theme==L"System",L"主题无效");
+        } else if (key==L"Language") {
+            auto lang = field(value,L"value");
+            require(lang==L"auto" || lang==L"zh-CN" || lang==L"en-US",L"语言设置无效");
         } else if (key==L"WorkflowModules") {
             auto modules = data.GetArray();
             require(modules.Size()<=24,L"最多保存 24 个模块");
@@ -533,6 +564,10 @@ bool Model::configure(View command,const Object& value) {
         next.GetNamedBoolean(L"PauseNotifications")!=config.GetNamedBoolean(L"PauseNotifications");
     if (resetRules) automation.flush();
     if (!directory.empty()) saveJson(directory/L"settings.json",next);
+    if (field(value,L"key")==L"Language") {
+        i18n::setLanguage(i18n::wideToUtf8(field(next,L"Language",L"auto")));
+        localizeBuiltinWorkflows(next);
+    }
     if (noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")!=field(next,L"SystemStateHintPlacement")) noticeUntil = 0;
     auto setting = field(value,L"key");
     if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory")) || next.GetNamedBoolean(L"NotificationsEnabled")!=config.GetNamedBoolean(L"NotificationsEnabled") ||
@@ -1378,7 +1413,9 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"bundleVersion",str(L"5.6.2"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
-    state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
+    state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",i18n::defaultUpdateSource())));
+    state.SetNamedValue(L"language",str(field(config,L"Language",L"auto")));
+    state.SetNamedValue(L"resolvedLanguage",str(i18n::currentLocaleW()));
     state.SetNamedValue(L"softwareUpdate",updater.snapshot());
     state.SetNamedValue(L"updateGlowActive",flag(activity->updateGlow));
     if (practice.active) {
@@ -2079,7 +2116,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     } else if (command==L"updateChannel" || command==L"updateSource" || command==L"updateCheck" ||
                command==L"updateDownload" || command==L"updateCancel" || command==L"updateInstall" || command==L"updateReview") {
         auto curCh = field(config,L"UpdateChannel",L"stable");
-        auto curSrc = field(config,L"UpdateSource",L"gitcode");
+        auto curSrc = field(config,L"UpdateSource",i18n::defaultUpdateSource());
         if (command==L"updateChannel") {
             require(!invalidSettings,L"设置文件异常，原文件已保留");
             auto ch = payload && payload.ValueType()==JsonValueType::String ? Text(payload.GetString()) : field(value,L"channel",L"stable");
@@ -2419,7 +2456,7 @@ void Model::tick() {
     bool production = server.media && !testPipe();
     if (production && !updateChecked && config.GetNamedBoolean(L"AutoCheckUpdatesEnabled",false)) {
         updateChecked = true;
-        updater.checkAsync(field(config,L"UpdateChannel",L"stable"),field(config,L"UpdateSource",L"gitcode"));
+        updater.checkAsync(field(config,L"UpdateChannel",L"stable"),field(config,L"UpdateSource",i18n::defaultUpdateSource()));
     }
     if (weather.poll(now,production)) changed = true;
     for (auto& [city,source] : otherCities) if (source.poll(now,production)) changed = true;

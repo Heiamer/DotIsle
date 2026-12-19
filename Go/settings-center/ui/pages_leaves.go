@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
@@ -721,6 +722,19 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 			a.savePrefs()
 		}
 		a.pushNative("SettingsTheme", value)
+	})
+	currentLang := i18n.NormalizeLanguageSetting(a.leafString("Language", a.Prefs.Language))
+	y = leafChoices(c, p, x, y, w, i18n.T("center.settings.language"), [][2]string{
+		{i18n.T("center.settings.language_auto"), i18n.LangAuto},
+		{"English (en-US)", i18n.LangEnUS},
+		{"简体中文 (zh-CN)", i18n.LangZhCN},
+	}, currentLang, func(value string) {
+		norm := i18n.NormalizeLanguageSetting(value)
+		a.Prefs.Language = norm
+		a.savePrefs()
+		i18n.SetLanguage(norm)
+		a.pushNative("Language", norm)
+		a.Refresh()
 	})
 	y = leafHeading(c, p, "快速提醒", x, y, w)
 	// TODO: Action::QuickReminder opens the 一句话快速提醒 dialog (field, preview and

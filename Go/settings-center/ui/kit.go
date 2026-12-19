@@ -8,6 +8,7 @@ import (
 	"math"
 	"unicode"
 
+	"dotisle/settings/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,6 +41,7 @@ func LineHeight(size float32) float32 { return size * 1.35 }
 
 // textLine uses the embedded Noto Sans SC family for Latin and Chinese content.
 func textLine(c *ui.Context, text string, size float32, rgb uint32, bold bool) ui.Element {
+	text = i18n.Tr(text)
 	t := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).TextColor(Col(rgb))
 	if bold {
 		t = t.FontWeight(500)
@@ -50,6 +52,7 @@ func textLine(c *ui.Context, text string, size float32, rgb uint32, bold bool) u
 // Label places one text line at (x, y) with the Vello label semantics; maxw cuts the
 // line with an ellipsis like the Vello clip.
 func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool, maxw float32) *ui.Element {
+	text = i18n.Tr(text)
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(maxw)
 	e.Children(func() {
 		line := ui.Text(c, text).Font(textFamily(text)).FontSize(size).FixedLineHeight(LineHeight(size)).
@@ -63,6 +66,7 @@ func Label(c *ui.Context, text string, x, y, size float32, rgb uint32, bold bool
 
 // CenteredText centers one line in a rect (widgets::Ui::center).
 func CenteredText(c *ui.Context, text string, x, y, w, h, size float32, rgb uint32, bold bool) *ui.Element {
+	text = i18n.Tr(text)
 	e := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center)
 	e.Children(func() {
@@ -154,6 +158,8 @@ func FieldOutline(c *ui.Context, x, y, w, h, radius float32, focused bool, rgb u
 // Button is the minimalist monochrome pill button: obsidian black in light mode,
 // pure ivory white in dark mode; tonal secondary uses frosted glass.
 func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, iconName string, tonal, enabled bool, onClick func()) *ui.Element {
+	text = i18n.Tr(text)
+	label = i18n.Tr(label)
 	s := &p.Scheme
 	var bgRGB, fgRGB uint32 = s.SecondaryContainer, s.OnSurface
 	if enabled {
@@ -281,6 +287,8 @@ func IconButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, ico
 
 // Chip is the selection pill: minimalist muted unselected, pure white floating when selected.
 func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text string, selected bool, onClick func()) *ui.Element {
+	text = i18n.Tr(text)
+	label = i18n.Tr(label)
 	s := &p.Scheme
 	radius, bg, fg := float32(24), Col(s.SecondaryContainer), Col(s.OnSurfaceVariant)
 	if !p.HighContrast {

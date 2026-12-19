@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "i18n.h"
 #include "handles.h"
 #include "sidedock.h"
 #include <initguid.h>
@@ -143,11 +144,14 @@ struct Renderer::Resources {
     }
 
     // 热路径缓存的等宽 UI 文本绘制（顶部常驻与侧边常驻共用，静止帧 0 次 COM 创建）
-    void drawCachedUiText(std::wstring_view s, float x, float y, float w, float h, float sz,
+    void drawCachedUiText(std::wstring_view rawText, float x, float y, float w, float h, float sz,
                           DWRITE_FONT_WEIGHT wt, unsigned rgb, float alpha,
                           DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER) {
-        if (!write || !dc || s.empty() || w <= 0.f || h <= 0.f) return;
-        const uint64_t fmtKey = (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
+        if (!write || !dc || rawText.empty() || w <= 0.f || h <= 0.f) return;
+        std::wstring translated = i18n::trText(rawText);
+        std::wstring_view s = translated;
+        const uint64_t fmtKey = (static_cast<uint64_t>(i18n::isEnglish() ? 1 : 0) << 40)
+                              | (static_cast<uint64_t>(std::lround(sz * 10.f)) << 24)
                               | (static_cast<uint64_t>(wt) << 8)
                               | static_cast<uint64_t>(align);
         IDWriteTextFormat* fmtPtr = nullptr;
@@ -156,8 +160,8 @@ struct Renderer::Resources {
         } else {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
-            if (FAILED(write->CreateTextFormat(L"Microsoft YaHei UI", nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &fmt))) return;
+            if (FAILED(write->CreateTextFormat(i18n::uiFontFamily(), nullptr, wt, DWRITE_FONT_STYLE_NORMAL,
+                                               DWRITE_FONT_STRETCH_NORMAL, sz, i18n::dwriteLocale(), &fmt))) return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -544,10 +548,12 @@ struct Renderer::Resources {
         }
     }
 
-    void label(size_t index, std::wstring_view text, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float width = 230) {
+    void label(size_t index, std::wstring_view rawText, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float width = 230) {
+        std::wstring translated = i18n::trText(rawText);
+        std::wstring_view text = translated;
         ComPtr<IDWriteTextFormat> format;
         check(write->CreateTextFormat(family,collection.Get(),weight,DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,size,L"zh-CN",&format));
+            DWRITE_FONT_STRETCH_NORMAL,size,i18n::dwriteLocale(),&format));
         check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         if (index<=6 || index>=18) {
             ComPtr<IDWriteInlineObject> ellipsis;

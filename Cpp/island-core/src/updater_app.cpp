@@ -2,6 +2,7 @@
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
+#include "i18n.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -42,8 +43,8 @@ constexpr float kCardR = 28.f;
 constexpr float kPi = 3.14159265358979323846f;
 
 struct UiState {
-    std::wstring title = L"正在准备更新";
-    std::wstring subtitle = L"请保持点屿运行，完成后将自动重启";
+    std::wstring title;
+    std::wstring subtitle;
     std::wstring value;
     float progress = -1.f; // <0 表示不确定往复彗星，0..1 表示确定进度
     bool done = false;
@@ -173,7 +174,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     rt->CreateSolidColorBrush(D2D1::ColorF(0xffffffu, 1.f), &brush);
     auto makeFmt = [&](float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al = DWRITE_TEXT_ALIGNMENT_LEADING, bool wrap = false) {
         ComPtr<IDWriteTextFormat> f;
-        dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"zh-CN", &f);
+        dw->CreateTextFormat(island::i18n::uiFontFamily(), nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, island::i18n::dwriteLocale(), &f);
         if (f) {
             f->SetTextAlignment(al);
             f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -236,10 +237,11 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     // 两级标题与副标题（完全对齐 Rust update_card.rs 像素坐标）
     const float textX = tx + tile + 14.f;
     const float rightEdge = card.right - pad;
+    const bool en = island::i18n::isEnglish();
     if (fLabel) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.95f));
-        static constexpr std::wstring_view kHdr = L"软件更新";
-        rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
+        auto hdr = island::i18n::tr("updater.header", en ? L"Software Update" : L"软件更新");
+        rt->DrawText(hdr.data(), static_cast<UINT32>(hdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
     }
     if (fTitle) {
         brush->SetColor(D2D1::ColorF(s.failed ? 0xff6961u : 0xffffffu, 0.98f));
@@ -304,13 +306,17 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     // 底部状态栏
     if (fFoot) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
-        static constexpr std::wstring_view kSvc = L"点屿更新服务";
-        rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
+        auto svc = island::i18n::tr("updater.service_name", en ? L"DotIsle Updater" : L"点屿更新服务");
+        rt->DrawText(svc.data(), static_cast<UINT32>(svc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
     }
     if (fFootR) {
         brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
-        std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
-        rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
+        auto hint = s.failed
+            ? island::i18n::tr("updater.footer_preserved", en ? L"Original app preserved" : L"原程序已保留")
+            : (s.progress >= 1.f
+                ? island::i18n::tr("updater.footer_done", en ? L"Done — ready to use" : L"已完成，可继续使用")
+                : island::i18n::tr("updater.footer_keep_running", en ? L"Keep DotIsle running" : L"请保持点屿运行"));
+        rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 190.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
     }
 
     // 卡片 1px 外缘微光学边
@@ -879,7 +885,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool applyMode = false;
     DWORD parentPid = 0;
     fs::path targetDir, packageFile;
-    std::wstring version = L"5.6.2", expectedSha;
+    std::wstring version = L"5.6.2", expectedSha, langArg;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
@@ -890,12 +896,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         else if (a == L"--package" && i + 1 < argc) packageFile = argv[++i];
         else if (a == L"--version" && i + 1 < argc) version = argv[++i];
         else if (a == L"--sha256" && i + 1 < argc) expectedSha = argv[++i];
+        else if (a == L"--lang" && i + 1 < argc) langArg = argv[++i];
     }
     if (argv) LocalFree(argv);
 
     if (!applyMode && !previewMode) previewMode = true;
 
+    island::i18n::init(targetDir, langArg.empty() ? std::string("auto") : island::i18n::wideToUtf8(langArg));
+    const bool en = island::i18n::isEnglish();
+    auto trU = [&](const char* key, const wchar_t* enFb, const wchar_t* zhFb) {
+        return island::i18n::tr(key, en ? enFb : zhFb);
+    };
+
     AppCtx ctx;
+    ctx.state.title = trU("updater.preparing", L"Preparing update", L"正在准备更新");
+    ctx.state.subtitle = trU("updater.preparing_sub", L"Please keep DotIsle running; it will restart automatically", L"请保持点屿运行，完成后将自动重启");
     ctx.startMs = GetTickCount64();
     ctx.dpiScale = std::max(1.f, static_cast<float>(GetDpiForSystem()) / 96.f);
     ctx.pxW = static_cast<UINT>(std::lround(kWinW * ctx.dpiScale));
@@ -911,9 +926,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
 
+    auto svcTitle = trU("updater.service_name", L"DotIsle Updater", L"点屿更新服务");
     ctx.hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE,
+        wc.lpszClassName, svcTitle.c_str(), WS_POPUP | WS_VISIBLE,
         ctx.winX, ctx.winY, static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH),
         nullptr, nullptr, inst, nullptr);
     if (!ctx.hwnd) {
@@ -932,11 +948,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     std::thread worker([&]() {
         if (previewMode) {
-            setUi(L"正在下载更新 v" + version, L"已下载 14.2 MB / 24.8 MB · 来源 GitCode", L"57%", 0.57f);
+            setUi(trU("updater.downloading_prefix", L"Downloading update v", L"正在下载更新 v") + version,
+                  trU("updater.preview_download_sub", L"Downloaded 14.2 MB / 24.8 MB · GitHub", L"已下载 14.2 MB / 24.8 MB · 来源 GitCode"),
+                  L"57%", 0.57f);
             Sleep(1800);
-            setUi(L"正在安装更新 v" + version, L"正在校验并替换文件，请勿关闭…", L"", -1.f);
+            setUi(trU("updater.installing_prefix", L"Installing update v", L"正在安装更新 v") + version,
+                  trU("updater.preview_install_sub", L"Verifying and replacing files, please do not close…", L"正在校验并替换文件，请勿关闭…"),
+                  L"", -1.f);
             Sleep(1800);
-            setUi(L"更新已完成 v" + version, L"点屿已就绪，即将重新启动", L"100%", 1.f);
+            setUi(trU("updater.completed_prefix", L"Update complete v", L"更新已完成 v") + version,
+                  trU("updater.completed_sub", L"DotIsle is ready and will restart shortly", L"点屿已就绪，即将重新启动"),
+                  L"100%", 1.f);
             Sleep(1200);
             ctx.quit.store(true, std::memory_order_release);
             return;
@@ -954,7 +976,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
         try {
             // 1. 等待原主进程退出释放文件锁
-            setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
+            setUi(trU("updater.preparing_install_prefix", L"Preparing installation v", L"正在准备安装 v") + version,
+                  trU("updater.waiting_exit_sub", L"Waiting for DotIsle to save data and exit…", L"等待点屿主程序保存数据并退出…"),
+                  L"", -1.f);
             if (parentPid != 0) {
                 if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
                     if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
@@ -964,28 +988,40 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             Sleep(300);
 
             // 2. SHA-256 校验
-            setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
+            setUi(trU("updater.verifying_prefix", L"Verifying package v", L"正在校验更新包 v") + version,
+                  trU("updater.verifying_sub", L"Checking package integrity for a safe update", L"校验下载文件完整性，确保安全替换"),
+                  L"20%", 0.20f);
             if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-                fail(L"校验失败", L"缺少有效的更新包摘要，原程序保持不变", L"更新包摘要格式无效", 3000);
+                fail(trU("updater.err_verify_title", L"Verification Failed", L"校验失败"),
+                     trU("updater.err_missing_sha", L"Missing valid package checksum; original app preserved", L"缺少有效的更新包摘要，原程序保持不变"),
+                     L"更新包摘要格式无效", 3000);
                 return;
             }
             const std::wstring actualSha = sha256File(packageFile);
             if (actualSha.empty() || _wcsicmp(actualSha.c_str(), expectedSha.c_str()) != 0) {
-                fail(L"校验失败", L"更新包摘要不匹配，原程序保持不变", L"更新包 SHA-256 校验失败", 3000);
+                fail(trU("updater.err_verify_title", L"Verification Failed", L"校验失败"),
+                     trU("updater.err_sha_mismatch", L"Package checksum mismatch; original app preserved", L"更新包摘要不匹配，原程序保持不变"),
+                     L"更新包 SHA-256 校验失败", 3000);
                 return;
             }
             log.write(L"更新包 SHA-256 校验通过");
 
             // 3. 关闭同安装目录下的点屿进程（不影响其他目录的便携副本）
-            setUi(L"正在准备安装 v" + version, L"正在关闭同目录的点屿进程…", L"", -1.f);
+            setUi(trU("updater.preparing_install_prefix", L"Preparing installation v", L"正在准备安装 v") + version,
+                  trU("updater.closing_procs_sub", L"Closing DotIsle processes in the target folder…", L"正在关闭同目录的点屿进程…"),
+                  L"", -1.f);
             std::wstring stopError;
             if (!stopDirectoryProcesses(targetDir, log, stopError)) {
-                fail(L"无法关闭占用程序", L"请手动退出点屿后重试，原程序保持不变", stopError, 3500);
+                fail(trU("updater.err_close_title", L"Unable to Close Running App", L"无法关闭占用程序"),
+                     trU("updater.err_close_sub", L"Please close DotIsle manually and retry; original app preserved", L"请手动退出点屿后重试，原程序保持不变"),
+                     stopError, 3500);
                 return;
             }
 
             // 4. 解压更新包到临时目录
-            setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
+            setUi(trU("updater.extracting_prefix", L"Extracting update v", L"正在解压更新 v") + version,
+                  trU("updater.extracting_sub", L"Unpacking new runtime files…", L"正在展开新版运行文件…"),
+                  L"48%", 0.48f);
             const fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
             std::error_code ec;
             fs::remove_all(stageDir, ec);
@@ -993,7 +1029,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
             if (!runCommandWait(extractCmd)) {
                 fs::remove_all(stageDir, ec);
-                fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
+                fail(trU("updater.err_extract_title", L"Extraction Failed", L"解压更新包失败"),
+                     trU("updater.err_extract_sub", L"Could not extract update archive; original app preserved", L"无法展开更新归档，原程序保持不变"),
+                     L"解压更新包失败", 3500);
                 return;
             }
             const fs::path srcRoot = resolvePayloadRoot(stageDir);
@@ -1001,7 +1039,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             std::wstring validateError;
             if (!validatePayload(srcRoot, version, newFiles, validateError)) {
                 fs::remove_all(stageDir, ec);
-                fail(L"更新包校验失败", L"更新包内容不完整或与版本不符，原程序保持不变", validateError, 3500);
+                fail(trU("updater.err_payload_title", L"Invalid Update Package", L"更新包校验失败"),
+                     trU("updater.err_payload_sub", L"Package contents are incomplete or mismatched; original app preserved", L"更新包内容不完整或与版本不符，原程序保持不变"),
+                     validateError, 3500);
                 return;
             }
             log.write(L"更新包内容校验通过，共 " + std::to_wstring(newFiles.size()) + L" 个文件");
@@ -1016,7 +1056,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             }
 
             // 5. 备份并替换文件（保留用户 Data/ 目录）
-            setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
+            setUi(trU("updater.installing_prefix", L"Installing update v", L"正在安装更新 v") + version,
+                  trU("updater.replacing_sub", L"Replacing application files, please do not power off or close…", L"正在替换程序文件，请勿断电或关闭…"),
+                  L"78%", 0.78f);
             const fs::path backupDir = packageFile.parent_path() / (L"backup-" + version);
             fs::remove_all(backupDir, ec);
             fs::create_directories(backupDir, ec);
@@ -1026,19 +1068,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 log.write(L"文件替换失败：" + copyError);
                 rollbackFiles(targetDir, backupDir, changed, log);
                 fs::remove_all(stageDir, ec);
-                fail(L"文件替换失败", L"已恢复到原版本，诊断日志已保留", copyError, 3500);
+                fail(trU("updater.err_replace_title", L"File Replacement Failed", L"文件替换失败"),
+                     trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved", L"已恢复到原版本，诊断日志已保留"),
+                     copyError, 3500);
                 return;
             }
 
             // 6. 启动并确认新版，失败则回滚
-            setUi(L"正在启动新版点屿 v" + version, L"正在启动并确认新版运行…", L"88%", 0.88f);
+            setUi(trU("updater.launching_prefix", L"Starting DotIsle v", L"正在启动新版点屿 v") + version,
+                  trU("updater.launching_sub", L"Launching and verifying the new version…", L"正在启动并确认新版运行…"),
+                  L"88%", 0.88f);
             std::wstring launchError;
             if (!launchApp(targetDir / L"LyricIsland.exe", targetDir, log, true, launchError)) {
                 rollbackFiles(targetDir, backupDir, changed, log);
                 std::wstring restartError;
                 launchApp(targetDir / L"LyricIsland.exe", targetDir, log, false, restartError);
                 fs::remove_all(stageDir, ec);
-                fail(L"新版启动失败", L"已恢复到原版本，诊断日志已保留", L"新版启动失败：" + launchError, 3500);
+                fail(trU("updater.err_launch_title", L"Launch Failed", L"新版启动失败"),
+                     trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved", L"已恢复到原版本，诊断日志已保留"),
+                     L"新版启动失败：" + launchError, 3500);
                 return;
             }
 
@@ -1049,13 +1097,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 8. 完成
             log.write(L"更新完成 v" + version);
-            setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
+            setUi(trU("updater.completed_prefix", L"Update complete v", L"更新已完成 v") + version,
+                  trU("updater.restarting_sub", L"DotIsle is ready and restarting now", L"点屿已就绪，正在重新启动"),
+                  L"100%", 1.f);
             Sleep(1400);
             ctx.quit.store(true, std::memory_order_release);
         } catch (const std::exception& error) {
-            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新异常：" + fromUtf8(error.what()), 3500);
+            fail(trU("updater.err_failed_title", L"Update Failed", L"更新失败"),
+                 trU("updater.err_exception_sub", L"An error occurred during update; original app preserved", L"更新过程出现异常，原程序保持不变"),
+                 L"更新异常：" + fromUtf8(error.what()), 3500);
         } catch (...) {
-            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新过程发生未知异常", 3500);
+            fail(trU("updater.err_failed_title", L"Update Failed", L"更新失败"),
+                 trU("updater.err_exception_sub", L"An error occurred during update; original app preserved", L"更新过程出现异常，原程序保持不变"),
+                 L"更新过程发生未知异常", 3500);
         }
     });
 

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"dotisle/settings/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,7 +25,7 @@ const tabExtensions = 10
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动行为、所在城市、快捷键和字体加载。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体"},
+		{4, "启动与窗口", "启动行为、语言、所在城市、快捷键和字体加载。", "开机 开机启动 语言 language english 中文 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体"},
 	}},
 	{"控制中心外观", "light_mode", []settingSection{
 		{0, "主题与背景", "选择明暗主题、动态取色与窗口背景。", "颜色 深色 壁纸 背景 莫奈"},
@@ -90,8 +91,13 @@ func settingLocation(tab uint8) (int, settingSection) {
 
 func searchSettings(query string, matches []uint8) []uint8 {
 	for _, category := range settingsCategories {
+		catLocal := i18n.Tr(category.name)
 		for _, section := range category.sections {
-			haystack := category.name + " " + section.name + " " + section.detail + " " + section.tags
+			secLocal := i18n.Tr(section.name)
+			detLocal := i18n.Tr(section.detail)
+			tagsLocal := i18n.Tr(section.tags)
+			haystack := category.name + " " + catLocal + " " + section.name + " " + secLocal + " " +
+				section.detail + " " + detLocal + " " + section.tags + " " + tagsLocal
 			if containsFold(haystack, query) {
 				matches = append(matches, section.tab)
 			}
@@ -197,8 +203,8 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	icon60(c, "search", 23, 62, 16, t.secondary).IgnoreInput(true)
 	old := state.query
 	ui.TextInputBase(c, &state.query).Absolute().Left(45).Top(61).Width(w-62).Height(19).FixedLineHeight(19).
-		Placeholder("搜索设置").Font(textFamily60("搜索设置")).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).
-		Border(0, ui.Transparent).Label("搜索设置").OnTextKey(func(k ui.TextKey) bool {
+		Placeholder(i18n.Tr("搜索设置")).Font(textFamily60(i18n.Tr("搜索设置"))).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).
+		Border(0, ui.Transparent).Label(i18n.Tr("搜索设置")).OnTextKey(func(k ui.TextKey) bool {
 		if k.Mods != 0 || k.Key != ui.KeyEnter {
 			return false
 		}

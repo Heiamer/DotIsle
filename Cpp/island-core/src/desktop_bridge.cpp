@@ -6,6 +6,7 @@
 // - Rule 5: 6 大空间原型（Corner-Anchored / Perimeter-Framed / Split Hero + Micro-Grid / Equal-Slot Rings / Split-Art Media / Full-Bleed Clipped Fill）
 // - Rule 6: 零杂音微可视化（Squircle 60 刻度周长表盘 / 28° 缺口进度环 / 双裁切地平线波 / 行内面积 Sparkline / 比例范围条）
 #include "store.h"
+#include "i18n.h"
 #include <d2d1_1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
@@ -871,7 +872,7 @@ struct TextKit {
                                    bool wrap = false, bool numericHero = false) const {
         ComPtr<IDWriteTextFormat> fmt;
         const auto adjusted = std::min(weight,DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        if (customFonts && numericHero && hasGoogleSans) {
+        if (customFonts && (numericHero || i18n::isEnglish()) && hasGoogleSans) {
             dw->CreateTextFormat(L"Google Sans Flex",customFonts.Get(),adjusted,DWRITE_FONT_STYLE_NORMAL,
                                  DWRITE_FONT_STRETCH_NORMAL,size,L"en-US",&fmt);
         } else if (customFonts && hasNotoSC) {
@@ -879,13 +880,13 @@ struct TextKit {
             ComPtr<IDWriteTextFormat3> variable;
             DWRITE_FONT_AXIS_VALUE axis{DWRITE_FONT_AXIS_TAG_WEIGHT,weight>=500 ? 560.f : 420.f};
             if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&factory))) &&
-                SUCCEEDED(factory->CreateTextFormat(L"Noto Sans SC",customFonts.Get(),&axis,1,size,L"zh-CN",&variable))) {
+                SUCCEEDED(factory->CreateTextFormat(L"Noto Sans SC",customFonts.Get(),&axis,1,size,i18n::dwriteLocale(),&variable))) {
                 fmt=variable;
             }
         }
         if (!fmt) {
-            dw->CreateTextFormat(numericHero ? L"Segoe UI" : L"Microsoft YaHei UI",nullptr,adjusted,
-                                 DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"zh-CN",&fmt);
+            dw->CreateTextFormat(numericHero ? L"Segoe UI" : i18n::uiFontFamily(),nullptr,adjusted,
+                                 DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,i18n::dwriteLocale(),&fmt);
         }
         if (fmt) {
             fmt->SetTextAlignment(align);
@@ -906,8 +907,10 @@ struct TextKit {
 };
 
 void drawText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, IDWriteTextFormat* fmt,
-              std::wstring_view text, D2D1_RECT_F rc, uint32_t rgb, float alpha = 1.f) {
-    if (!fmt || text.empty() || rc.right<=rc.left) return;
+              std::wstring_view rawText, D2D1_RECT_F rc, uint32_t rgb, float alpha = 1.f) {
+    if (!fmt || rawText.empty() || rc.right<=rc.left) return;
+    std::wstring translated = i18n::trText(rawText);
+    std::wstring_view text = translated;
     // Single-line boxes specify the visual center. Leave room for the complete
     // ascent and descent of CJK fonts, even at fractional desktop scale.
     if (fmt->GetWordWrapping()==DWRITE_WORD_WRAPPING_NO_WRAP) {

@@ -8,8 +8,19 @@ import (
 	"strings"
 	"unsafe"
 
+	"dotisle/settings/i18n"
 	"golang.org/x/sys/windows"
 )
+
+func consentText(key, enFallback, zhFallback string) string {
+	if v := i18n.T(key); v != key && v != "" {
+		return v
+	}
+	if i18n.IsEnglish() {
+		return enFallback
+	}
+	return zhFallback
+}
 
 // A fixed-size modal dialog keeps the full document scrollable on small screens.
 // Its default decision is rejection; closing it never records acceptance.
@@ -29,9 +40,9 @@ func documentDialog() bool {
 	for _, v := range []uint16{0, 0, 450, 280, 0, 0} {
 		word(v)
 	}
-	wide("点屿 · 使用声明与免责条款")
+	wide(consentText("consent.title", "DotIsle · Terms of Use & Disclaimer", "点屿 · 使用声明与免责条款"))
 	word(10)
-	wide("Microsoft YaHei UI")
+	wide(i18n.FontFamily())
 	control := func(style uint32, x, y, w, h, id, class uint16, title string) {
 		for len(template)%4 != 0 {
 			template = append(template, 0)
@@ -45,9 +56,9 @@ func documentDialog() bool {
 		word(0)
 	}
 	control(0x50a10844, 10, 10, 430, 218, 1001, 0x81, "")
-	control(0x50000000, 10, 234, 430, 12, 1002, 0x82, "请阅读全文，滚动至文末后才能同意。")
-	control(0x58010000, 210, 252, 110, 18, 6, 0x80, "同意并继续")
-	control(0x50010001, 330, 252, 110, 18, 7, 0x80, "不同意并退出")
+	control(0x50000000, 10, 234, 430, 12, 1002, 0x82, consentText("consent.hint_scroll_modal", "Please read the full disclaimer and scroll to the bottom to agree.", "请阅读全文，滚动至文末后才能同意。"))
+	control(0x58010000, 190, 252, 120, 18, 6, 0x80, consentText("consent.agree", "Agree & Continue", "同意并继续"))
+	control(0x50010001, 320, 252, 120, 18, 7, 0x80, consentText("consent.decline", "Decline & Exit", "不同意并退出"))
 	user := windows.NewLazySystemDLL("user32.dll")
 	end := user.NewProc("EndDialog")
 	type scrollInfo struct {
@@ -72,7 +83,7 @@ func documentDialog() bool {
 			if ok != 0 && int64(info.Pos)+int64(info.Page) > int64(info.Max) {
 				button, _, _ := user.NewProc("GetDlgItem").Call(hwnd, 6)
 				user.NewProc("EnableWindow").Call(button, 1)
-				text, _ := windows.UTF16PtrFromString("已到文末，请决定是否同意。")
+				text, _ := windows.UTF16PtrFromString(consentText("consent.hint_ready_modal", "Reached the bottom — please choose whether to agree.", "已到文末，请决定是否同意。"))
 				user.NewProc("SetDlgItemTextW").Call(hwnd, 1002, uintptr(unsafe.Pointer(text)))
 				user.NewProc("KillTimer").Call(hwnd, 1)
 			}
@@ -95,7 +106,7 @@ func documentDialog() bool {
 		}
 		return 0
 	})
-	text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(strings.ReplaceAll(Text, "\r\n", "\n"), "\n", "\r\n"))
+	text, _ := windows.UTF16PtrFromString(strings.ReplaceAll(strings.ReplaceAll(activeText(), "\r\n", "\n"), "\n", "\r\n"))
 	result, _, _ := user.NewProc("DialogBoxIndirectParamW").Call(0, uintptr(unsafe.Pointer(&template[0])), 0, callback, uintptr(unsafe.Pointer(text)))
 	runtime.KeepAlive(template)
 	runtime.KeepAlive(text)

@@ -25,11 +25,12 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/crystal.h"
     /Fh "${CMAKE_CURRENT_BINARY_DIR}/crystal.h" /Vn crystalShader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/crystal.hlsl"
   DEPENDS shaders/crystal.hlsl VERBATIM)
 
-add_library(island_render STATIC src/renderer.cpp src/progress.cpp src/transport.cpp src/crystal.cpp src/persistent.cpp src/idle_fallback.cpp "${CMAKE_CURRENT_BINARY_DIR}/crystal.h")
+add_library(island_render STATIC src/renderer.cpp src/progress.cpp src/transport.cpp src/crystal.cpp src/persistent.cpp src/idle_fallback.cpp src/i18n.cpp "${CMAKE_CURRENT_BINARY_DIR}/crystal.h")
 target_include_directories(island_render PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(island_render PUBLIC d3d11 d2d1 dxgi dcomp dwrite windowscodecs ole32 crypt32 shlwapi shell32 gdi32)
 set(assets "${CMAKE_CURRENT_SOURCE_DIR}/../../Assets")
-set(disclaimer "${CMAKE_CURRENT_SOURCE_DIR}/../../Go/settings-center/consent/disclaimer.zh-CN.txt")
+set(disclaimer_zh "${CMAKE_CURRENT_SOURCE_DIR}/../../Go/settings-center/consent/disclaimer.zh-CN.txt")
+set(disclaimer_en "${CMAKE_CURRENT_SOURCE_DIR}/../../Go/settings-center/consent/disclaimer.en-US.txt")
 configure_file(src/consent.rc.in consent.rc @ONLY)
 configure_file(src/version.rc.in version.rc @ONLY)
 set(resources "${CMAKE_CURRENT_BINARY_DIR}/consent.rc")
@@ -43,7 +44,7 @@ target_link_libraries(island_poc PRIVATE island_host)
 add_executable(LyricIsland WIN32 src/launcher.cpp "${resources}")
 target_link_libraries(LyricIsland PRIVATE shell32 user32)
 add_dependencies(LyricIsland dotisle_core)
-add_executable(DotIsle.Updater WIN32 src/updater_app.cpp)
+add_executable(DotIsle.Updater WIN32 src/updater_app.cpp src/i18n.cpp)
 target_link_libraries(DotIsle.Updater PRIVATE d2d1 dwrite windowscodecs ole32 shell32 user32 gdi32 bcrypt)
 include(CTest)
 if(BUILD_TESTING)
@@ -65,6 +66,9 @@ if(BUILD_TESTING)
   target_include_directories(idle_and_taskbar_test PRIVATE include src)
   target_link_libraries(idle_and_taskbar_test PRIVATE dwmapi shell32 user32 gdi32 psapi)
   add_test(NAME idle_and_taskbar COMMAND idle_and_taskbar_test)
+  add_executable(i18n_test tests/i18n_test.cpp src/i18n.cpp)
+  target_include_directories(i18n_test PRIVATE src)
+  add_test(NAME i18n COMMAND i18n_test)
 endif()
 
 file(GLOB fonts CONFIGURE_DEPENDS "${assets}/Fonts/GoogleSansFlex-*.ttf")
@@ -75,6 +79,7 @@ add_custom_target(island_assets
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/TransportIcons" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/TransportIcons"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/DeviceIcons" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/DeviceIcons"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Sounds" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Sounds"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Locales" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Locales"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${symbols} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/UpdateSources.json" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/" VERBATIM)
@@ -90,6 +95,7 @@ install(FILES ${fonts} "${assets}/Fonts/NotoSansSC.ttf" "${assets}/Fonts/NotoSan
 install(DIRECTORY "${assets}/TransportIcons" DESTINATION Assets)
 install(DIRECTORY "${assets}/DeviceIcons" DESTINATION Assets FILES_MATCHING PATTERN "*.png")
 install(DIRECTORY "${assets}/Sounds" DESTINATION Assets FILES_MATCHING PATTERN "*.wav")
+install(DIRECTORY "${assets}/Locales" DESTINATION Assets FILES_MATCHING PATTERN "*.json")
 install(FILES ${symbols} DESTINATION Assets/MaterialSymbols)
 install(FILES "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/LyricIsland-v3.png" "${assets}/LyricIsland-v3.ico" "${assets}/UpdateSources.json" DESTINATION Assets)
 install(FILES Portable.json README.md ../../LICENSE ../../FONT-NOTICE.md ../../THIRD-PARTY-NOTICES.md DESTINATION .)

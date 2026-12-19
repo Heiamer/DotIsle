@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
@@ -37,11 +38,15 @@ func (a *App) widgetLibraryState() *widgetLibraryState {
 	return a.widgetLibrary
 }
 
-// widgetKindLabel returns the Chinese display name for a kind key.
+// widgetKindLabel returns the localized display name for a kind key.
 func widgetKindLabel(kind string) string {
+	key := "widgets.kind." + kind
+	if v := i18n.T(key); v != key && v != "" {
+		return v
+	}
 	for _, entry := range widgetKindLabels {
 		if entry.kind == kind {
-			return entry.label
+			return i18n.Tr(entry.label)
 		}
 	}
 	return kind
@@ -87,8 +92,14 @@ func normalizeWidgetMaterial(key string, dark bool) string {
 func widgetMaterialLabel(key string) string {
 	for _, m := range widgetMaterials {
 		if m.key == key {
+			if i18n.IsEnglish() {
+				return m.en
+			}
 			return m.label
 		}
+	}
+	if i18n.IsEnglish() {
+		return "Solid Dark"
 	}
 	return "纯黑曜石"
 }

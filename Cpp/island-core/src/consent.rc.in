@@ -1,7 +1,8 @@
 #pragma code_page(65001)
 #include <windows.h>
 101 ICON "@assets@/LyricIsland-v3.ico"
-102 RCDATA "@disclaimer@"
+102 RCDATA "@disclaimer_zh@"
+105 RCDATA "@disclaimer_en@"
 103 DIALOGEX 0, 0, 378, 310
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "点屿 · 使用声明与免责条款"
