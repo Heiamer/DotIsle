@@ -1,7 +1,11 @@
-// Compact page search, anchored below the header's search entry.
+// Compact page and settings search, anchored below the header's search entry.
 package ui
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strconv"
+
+	"github.com/egoist/mygo/ui"
+)
 
 func (a *App) togglePalette() {
 	a.paletteOpen = !a.paletteOpen
@@ -9,17 +13,38 @@ func (a *App) togglePalette() {
 	a.paletteSelected = 0
 }
 
-func (a *App) paletteMatches() []int {
-	var matches []int
+func (a *App) paletteMatches() []paletteMatch {
+	if a.Shell60 {
+		return a.searchPaletteMatches(a.paletteQuery)
+	}
+	var matches []paletteMatch
 	for i := range Pages {
 		if !a.extensionEnabled(i) {
 			continue
 		}
-		if containsFold(a.palettePageName(i), a.paletteQuery) || containsFold(pageDescription(i), a.paletteQuery) {
-			matches = append(matches, i)
+		name := a.palettePageName(i)
+		if containsFold(name, a.paletteQuery) || containsFold(pageDescription(i), a.paletteQuery) {
+			matches = append(matches, paletteMatch{
+				kind:  paletteMatchPage,
+				page:  i,
+				title: name,
+				icon:  navIcon(i),
+			})
 		}
 	}
 	return matches
+}
+
+func (a *App) activatePaletteMatch(m paletteMatch) {
+	a.paletteOpen = false
+	switch m.kind {
+	case paletteMatchPage:
+		a.navigate(m.page)
+	case paletteMatchSection:
+		a.openSettings(m.tab)
+	case paletteMatchControl:
+		a.openSettingsTarget(m.tab, m.targetID)
+	}
 }
 
 func (a *App) palettePageName(page int) string {
@@ -50,12 +75,22 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 			s := &a.Palette.Scheme
 			pw := float32(320)
 			px := w - pw - 32
-			if a.Page == PageTodos {
+			py := float32(TodoActionY)
+			rowPitch := float32(40)
+			rowH := float32(38)
+			maxVisible := 5
+			if a.Shell60 {
+				pw = 380
+				px = min(w-pw-24, max(sidebarW60+16, w-108-pw))
+				py = 56
+				rowPitch = 44
+				rowH = 42
+				maxVisible = 6
+			} else if a.Page == PageTodos {
 				px -= 178
 			}
-			py := float32(TodoActionY)
 			matches := a.paletteMatches()
-			ph := float32(68 + max(1, min(5, len(matches)))*40)
+			ph := float32(68) + float32(max(1, min(maxVisible, len(matches))))*rowPitch
 			panel := ui.Box(c).Key("search-card").Absolute().Left(px).Top(py).Width(pw).Height(ph).Label("搜索卡片")
 			opticalOverlayStyle(c, &panel, &a.Palette, 20, false, a.opticalFlowAngle(315))
 			elevationStyle(&panel, &a.Palette, elevationPopover)
@@ -66,7 +101,7 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 				previous := a.paletteQuery
 				ui.TextInput(c, &a.paletteQuery).Absolute().Left(48).Top(10).
 					Width(pw-64).Height(36).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).
-					Placeholder("搜索页面或设置").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).AutoFocus().Label("搜索内容").
+					Placeholder("搜索页面、分组或具体设置").Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).AutoFocus().Label("搜索内容").
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Mods != 0 {
 							return false
@@ -82,8 +117,7 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 						case ui.KeyUp:
 							a.paletteSelected = (a.paletteSelected + len(current) - 1) % len(current)
 						case ui.KeyEnter:
-							a.paletteOpen = false
-							a.navigate(current[min(a.paletteSelected, len(current)-1)])
+							a.activatePaletteMatch(current[min(a.paletteSelected, len(current)-1)])
 						default:
 							return false
 						}
@@ -92,24 +126,24 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 				if previous != a.paletteQuery {
 					a.paletteSelected = 0
 					matches = a.paletteMatches()
-					panel.Height(float32(68 + max(1, min(5, len(matches)))*40))
+					panel.Height(float32(68) + float32(max(1, min(maxVisible, len(matches))))*rowPitch)
 				}
 				if len(matches) > 0 {
 					a.paletteSelected = min(a.paletteSelected, len(matches)-1)
 					if back.OverlayShortcut(0, ui.KeyEnter) {
-						a.paletteOpen = false
-						a.navigate(matches[a.paletteSelected])
+						a.activatePaletteMatch(matches[a.paletteSelected])
 						return
 					}
 				}
 				ui.Box(c).Absolute().Left(16).Top(54).Width(pw - 32).Height(1).
 					Background(AlphaCol(s.OnSurface, .07)).IgnoreInput(true)
-				start := max(0, a.paletteSelected-4)
-				end := min(len(matches), start+5)
-				for index, page := range matches[start:end] {
-					name := a.palettePageName(page)
-					row := ui.ButtonBase(c).Key("search-" + name).Absolute().Left(8).Top(60 + float32(index)*40).
-						Width(pw - 16).Height(38).Radius(12).Label("搜索结果 " + name).Cursor(ui.CursorPointer)
+				start := max(0, a.paletteSelected-(maxVisible-1))
+				end := min(len(matches), start+maxVisible)
+				for index, match := range matches[start:end] {
+					match := match
+					rowKey := "search-" + strconv.Itoa(int(match.kind)) + "-" + match.title + "-" + match.targetID
+					row := ui.ButtonBase(c).Key(rowKey).Absolute().Left(8).Top(60 + float32(index)*rowPitch).
+						Width(pw - 16).Height(rowH).Radius(12).Label("搜索结果 " + match.title).Cursor(ui.CursorPointer)
 					base := ui.Transparent
 					if index+start == a.paletteSelected {
 						if a.Palette.HighContrast {
@@ -130,16 +164,25 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 					}
 					hoverLayer(&row, base, s.OnSurface, true)
 					if row.Clicked() {
-						a.paletteOpen = false
-						a.navigate(page)
+						a.activatePaletteMatch(match)
 					}
 					row.Children(func() {
-						Icon(c, navIcon(page), 12, 9, 20, s.OnSurfaceVariant)
-						Label(c, name, 46, 9, 14, s.OnSurface, false, pw-80)
+						iconY := (rowH - 20) / 2
+						if a.Shell60 {
+							icon60(c, match.icon, 12, iconY+2, 16, s.OnSurfaceVariant)
+						} else {
+							Icon(c, match.icon, 12, iconY, 20, s.OnSurfaceVariant)
+						}
+						if a.Shell60 && match.subtitle != "" {
+							Label(c, match.title, 42, 4, 13, s.OnSurface, false, pw-72)
+							Label(c, match.subtitle, 42, 22, 11, s.OnSurfaceVariant, false, pw-72)
+						} else {
+							Label(c, match.title, 46, 9, 14, s.OnSurface, false, pw-80)
+						}
 					})
 				}
 				if len(matches) == 0 {
-					Label(c, "未找到相关页面", 18, 70, 13, s.OnSurfaceVariant, false, pw-36)
+					Label(c, "未找到相关页面或设置", 18, 70, 13, s.OnSurfaceVariant, false, pw-36)
 				}
 			})
 		})

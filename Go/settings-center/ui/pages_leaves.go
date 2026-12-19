@@ -73,6 +73,7 @@ func (a *App) leafToggles(c *ui.Context, p *Palette, x, y, w float32, rows []lea
 			}
 			a.pushNative(row.key, !on)
 		})
+		a.markSettingControl(c, p, row.key, x, top, w, settingToggleH)
 	}
 	return y + float32(len(rows))*settingToggleH + 16
 }
@@ -118,6 +119,7 @@ func (a *App) leafRange(c *ui.Context, p *Palette, x, y, w float32, title, key s
 	Label(c, title, x+24, y+14, 15, s.OnSurface, false, w-160)
 	leafTrailingLabel(c, fmt.Sprintf("%.1f %s", value, unit), x+w-24, y+14, 13, s.Primary, true, 108)
 	leafSettingsSlider(c, p, title, key, x+24, y+52, w-48, min, max, committed, onCommit)
+	a.markSettingControl(c, p, key, x, y, w, 96)
 	return y + 112
 }
 
@@ -320,9 +322,11 @@ func (a *App) leafCommitEdit(key, text string) {
 // (the Rust dialog equivalent) and Enter or 保存 commits the native edit.
 func (a *App) leafEditRow(c *ui.Context, p *Palette, x, y, w float32, key, title, detail, button, hint string) float32 {
 	s := &p.Scheme
+	startY := y
 	y = leafAction(c, p, x, y, w, title, detail, button, func() {
 		leafEditOpen[key] = !leafEditOpen[key]
 	})
+	a.markSettingControl(c, p, key, x, startY, w, 70)
 	if !leafEditOpen[key] {
 		return y
 	}
@@ -415,6 +419,7 @@ func (a *App) backgroundSettingsBody(c *ui.Context, p *Palette, x, y, w float32)
 		height = 132
 	}
 	settingCard(c, x, y, w, height, s.Container)
+	a.markSettingControl(c, p, "BackgroundImage", x, y, w, height)
 	Label(c, "自定义图片背景", x+24, y+16, 14, s.OnSurface, true, w-380)
 	Label(c, "仅用于「默认」 · 支持 PNG / JPEG / BMP", x+24, y+46, 12, s.OnSurfaceVariant, false, w-380)
 	// Action::BackgroundPick: native file dialog, then the Rust import flow
@@ -563,6 +568,7 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 			a.savePrefs()
 			a.pushNative(key, !on)
 		})
+		a.markSettingControl(c, p, key, x, y+8+float32(i)*80, w, 76)
 		if i+1 < len(rows) {
 			ui.Box(c).Absolute().Left(x + 24).Top(y + 88 + float32(i)*80).Width(w - 48).Height(1).
 				Background(AlphaCol(s.Outline, 0.5))
@@ -572,6 +578,7 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	// 本地歌词 folder panel.
 	folders := a.localLyricFolders()
 	settingCard(c, x, y, w, 88, s.Container)
+	a.markSettingControl(c, p, "LocalFolders", x, y, w, 88)
 	Label(c, "本地歌词", x+24, y+16, 17, s.OnSurface, true, w-220)
 	Label(c, fmt.Sprintf("%d 个文件夹 · 支持本地歌词优先匹配", len(folders)),
 		x+24, y+48, 12, s.OnSurfaceVariant, false, w-220)
@@ -712,30 +719,25 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	})
 	y = leafHeading(c, p, "天气与日常", x, y, w)
+	cityY := y
 	y = leafAction(c, p, x, y, w, "所在城市", "定位后确认，或手动设置天气和降水提醒的城市。", "设置城市", func() {
 		a.cityPromptAsked = true
 		a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
 		a.Refresh()
 	})
+	a.markSettingControl(c, p, "WeatherCity", x, cityY, w, 70)
 	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
 		{"降水与降雪提醒", "提前约两小时提醒预计降水时段，精度随小时或三小时来源而定。", "WeatherAlertsEnabled", true},
 	})
 	y = leafAction(c, p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(PageHome) })
+	startPageY := y
 	y = leafChoices(c, p, x, y, w, "控制中心打开页面", [][2]string{
 		{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"},
 		{"待办", "todos"}, {"设置", "settings"},
 	}, a.leafString("ControlCenterStartPage", "overview"), func(value string) {
 		a.pushNative("ControlCenterStartPage", value)
 	})
-	y = leafChoices(c, p, x, y, w, "界面主题", [][2]string{
-		{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"},
-	}, a.leafString("SettingsTheme", "System"), func(value string) {
-		if value == "Light" || value == "Dark" {
-			a.Prefs.Dark = value == "Dark"
-			a.savePrefs()
-		}
-		a.pushNative("SettingsTheme", value)
-	})
+	a.markSettingControl(c, p, "ControlCenterStartPage", x, startPageY, w, 108)
 	y = leafHeading(c, p, "快速提醒", x, y, w)
 	// TODO: Action::QuickReminder opens the 一句话快速提醒 dialog (field, preview and
 	// quickReminderCommit); the dialog flow lands before this button can work.
@@ -756,14 +758,21 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		a.command("resetAppearance", nil)
 	})
 	y = leafHeading(c, p, "字体", x, y, w)
-	// The font scope panel (132): scope chips write the local FontScope preference.
+	// The font scope panel (132): canonical owner of IslandFontFamily and FontScope.
 	family := a.leafString("IslandFontFamily", "")
-	if family == "" {
-		family = "默认字体"
+	familyLabel := family
+	if familyLabel == "" || familyLabel == defaultIslandFont {
+		familyLabel = "默认字体"
 	}
 	settingCard(c, x, y, w, 132, s.Container)
-	Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
-	Label(c, fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
+	a.markSettingControl(c, p, "IslandFontFamily", x, y, w, 132)
+	Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-250)
+	Label(c, fmt.Sprintf("当前字体：%s", familyLabel), x+24, y+40, 12, s.OnSurfaceVariant, false, w-250)
+	if family != "" && family != defaultIslandFont {
+		Button(c, p, "恢复默认字体", x+w-232, y+16, 100, 34, "恢复默认", "", true, a.Connected, func() {
+			a.pushNative("IslandFontFamily", defaultIslandFont)
+		})
+	}
 	Button(c, p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
 		a.openFontPicker()
 	})
@@ -776,7 +785,7 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 				a.savePrefs()
 			})
 	}
-	Label(c, "换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
+	Label(c, "更换字体后，界面文字位置会自动保持对齐，不会错位。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
 	y += 148
 	return y
 }
@@ -789,7 +798,7 @@ func (a *App) devicesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		{"设备连接提醒", "识别设备接入和移除。", "DeviceRemindersEnabled", true},
 		{"耳机连接", "有线与蓝牙耳机接入时提醒。", "HeadphoneConnectionRemindersEnabled", true},
 		{"音响连接", "音响或扬声器接入时提醒。", "SpeakerConnectionRemindersEnabled", true},
-		{"手柄连接", "XInput 与 HID 手柄接入时提醒。", "GamepadConnectionRemindersEnabled", true},
+		{"手柄连接", "有线与无线游戏手柄接入时提醒。", "GamepadConnectionRemindersEnabled", true},
 		{"鼠标连接", "休眠唤醒可能重复连接，原版默认关闭。", "MouseConnectionRemindersEnabled", false},
 		{"键盘连接", "休眠唤醒可能重复连接，原版默认关闭。", "KeyboardConnectionRemindersEnabled", false},
 		{"设备断开", "移除设备时也显示提醒。", "DeviceDisconnectRemindersEnabled", true},
@@ -904,6 +913,7 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 		}
 		return s.Container
 	}())
+	a.markSettingControl(c, p, kind, x, y, w, 76)
 	headerHit := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w - 100).Height(76).
 		Label("切换" + title).Cursor(ui.CursorPointer)
 	hoverLayer(&headerHit, ui.Transparent, ink, true)
@@ -986,9 +996,9 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 	// 自定义 WAV editor (Action::EditSetting on the path key).
 	wavDetail := customPath
 	if wavDetail == "" {
-		wavDetail = "本地 PCM WAV · 可选"
+		wavDetail = "本地 WAV 音频文件 · 可选"
 	}
-	y = a.leafEditRow(c, p, x, y, w, path, "自定义 WAV", wavDetail, "设置文件", "PCM WAV 完整路径 · 留空使用内置音色")
+	y = a.leafEditRow(c, p, x, y, w, path, "自定义提示音", wavDetail, "设置文件", "本地 WAV 音频完整路径 · 留空使用内置音色")
 	if customPath != "" {
 		Button(c, p, "使用自定义音效"+title, x, y, leafMinF(w, 220), 40, "使用已保存的自定义文件", "", true, true, func() {
 			a.command("soundSelect", map[string]any{"category": prefix, "source": "Custom"})
@@ -1066,6 +1076,7 @@ func (a *App) focusPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32
 	// 新待办默认颜色 row with the current color swatch; the full palette picker
 	// (Action::PickColor("TodoDefaultColor", …)) lands separately.
 	settingCard(c, x, y, w, 96, s.Container)
+	a.markSettingControl(c, p, "TodoDefaultColor", x, y, w, 96)
 	Label(c, "新待办默认颜色", x+24, y+16, 14, s.OnSurface, true, w-222)
 	Label(c, "单个待办仍保留各自颜色。", x+24, y+48, 12, s.OnSurfaceVariant, false, w-222)
 	if rgb, ok := parseHexColor(a.leafString("TodoDefaultColor", "#F3D79B")); ok {
@@ -1115,7 +1126,7 @@ func (a *App) focusPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32
 
 // The 15 internal modules (dotisle_module_api::MODULES): id, label.
 var leafModules = [15][2]string{
-	{"core", "CORE 核心"}, {"desktop", "桌面组件渲染"}, {"focus", "计时与流程"},
+	{"core", "核心引擎"}, {"desktop", "桌面组件渲染"}, {"focus", "计时与流程"},
 	{"todos", "待办与快捷提醒"}, {"music", "音乐与播放器"}, {"lyrics", "歌词检索与同步"},
 	{"notifications", "通知接收"}, {"history", "通知历史"}, {"automation", "应用提醒规则"},
 	{"devices", "设备连接提醒"}, {"osd", "系统状态提示"}, {"sound", "音效"},
@@ -1153,11 +1164,12 @@ func (a *App) moduleManagerBody(c *ui.Context, p *Palette, x, y, w float32) floa
 	phase := leafStr(state["phase"], "idle")
 	busy := phase == "checking" || phase == "applying"
 	staged := phase == "staged"
-	Label(c, "每个功能独立更新，CORE 也可以替换", x, y, 19, s.OnSurface, true, w)
+	Label(c, "各功能组件支持独立更新与替换", x, y, 19, s.OnSurface, true, w)
 	y += 34
-	Label(c, "只选择可信的内部 DLL。校验通过后重启安装，启动失败会恢复原模块。", x, y, 12, s.OnSurfaceVariant, false, w)
+	Label(c, "请仅选择官方或可信来源的组件文件。校验通过后将重启安装，若启动失败会自动恢复原版本。", x, y, 12, s.OnSurfaceVariant, false, w)
 	y += 32
 	settingCard(c, x, y, w, 132, s.Container)
+	a.markSettingControl(c, p, "ModuleManager", x, y, w, 132)
 	Label(c, leafStr(state["message"], "连接主程序后可以查看模块版本"), x+20, y+16, 13, s.OnSurface, true, w-40)
 	Button(c, p, "刷新模块", x+20, y+66, 142, 42, "刷新模块", "", !busy, !busy, func() {
 		a.command("moduleRefresh", nil)
@@ -1173,10 +1185,10 @@ func (a *App) moduleManagerBody(c *ui.Context, p *Palette, x, y, w float32) floa
 		id := mod[0]
 		settingCard(c, x, y, w, 112, s.Container)
 		Label(c, mod[1], x+20, y+15, 17, s.OnSurface, true, w-365)
-		Label(c, fmt.Sprintf("dotisle_%s.dll · %s · API 1", id, a.leafModuleVersion(id)),
+		Label(c, fmt.Sprintf("版本 %s · 组件文件 dotisle_%s.dll", a.leafModuleVersion(id), id),
 			x+20, y+55, 12, s.OnSurfaceVariant, false, w-365)
 		// platform::choose_module: native file dialog, then moduleStage {"id","path"}.
-		Button(c, p, "选择替换"+id, x+w-324, y+34, 142, 42, "选择替换 DLL", "", !busy, !busy, func() {
+		Button(c, p, "选择替换"+id, x+w-324, y+34, 142, 42, "选择组件文件", "", !busy, !busy, func() {
 			a.pickModuleDLL(id)
 		})
 		Button(c, p, "恢复上一版本"+id, x+w-166, y+34, 146, 42, "恢复上一版本", "", !busy, !busy, func() {

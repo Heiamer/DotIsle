@@ -1,18 +1,22 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/ui"
 	"image"
+	"sync/atomic"
+
+	"github.com/egoist/mygo/ui"
 )
 
+var frostComputeCount atomic.Int64
+
 // Keep the 3.5.1 album material: frosted artwork, diagonal charcoal veil,
-// and a second lower veil behind transport. Frost is prepared once per cover,
+// and a second lower veil behind transport. Frost is prepared lazily on demand
 // from the already decoded and capped pixels the cover bitmap uses.
-func frostPixels(src *image.NRGBA) (*ui.Bitmap, uint32) {
+func frostPixels(src *image.NRGBA) *ui.Bitmap {
+	frostComputeCount.Add(1)
 	w, h := fitWithin(src.Rect.Dx(), src.Rect.Dy(), 512, 512)
 	pixels := scaleNRGBA(src, w, h)
-	seed := albumSeed(pixels)
-	return ui.NewBitmap(frosted(pixels, 10, 1)), seed
+	return ui.NewBitmap(frosted(pixels, 10, 1))
 }
 
 // Use the strongest hue cluster rather than averaging complementary colors
@@ -48,14 +52,73 @@ func albumSeed(pixels *image.NRGBA) uint32 {
 	return uint32(colors[best][0]/weights[best])<<16 | uint32(colors[best][1]/weights[best])<<8 | uint32(colors[best][2]/weights[best])
 }
 
+// coverFrost returns the lazily computed frosted cover bitmap for legacy music
+// surfaces. When a loaded cover has not been frosted yet, it computes frost on
+// a background goroutine, commits via applyAsync, and releases coverCache.pixels.
+func (a *App) coverFrost() *ui.Bitmap {
+	if a.coverBitmap() == nil {
+		return nil
+	}
+	coverCacheMu.Lock()
+	if coverCache.frost != nil {
+		bmp := coverCache.frost
+		coverCacheMu.Unlock()
+		return bmp
+	}
+	pixels := coverCache.pixels
+	if pixels == nil {
+		coverCacheMu.Unlock()
+		return nil
+	}
+	key := makeCoverLoadKey(coverCache.path, coverCache.mtime)
+	if coverCache.frostLoading == key {
+		coverCacheMu.Unlock()
+		return nil
+	}
+	coverCache.frostLoading = key
+	coverCacheMu.Unlock()
+
+	hasWin := a.Win != nil
+	a.startAsync(func() {
+		coverCacheMu.Lock()
+		stale := coverCache.frostLoading != key || makeCoverLoadKey(coverCache.path, coverCache.mtime) != key
+		coverCacheMu.Unlock()
+		if stale {
+			return
+		}
+		frost := frostPixels(pixels)
+		trimDecodedImageMemory()
+		commit := func() {
+			coverCacheMu.Lock()
+			defer coverCacheMu.Unlock()
+			if coverCache.frostLoading != key || makeCoverLoadKey(coverCache.path, coverCache.mtime) != key {
+				return
+			}
+			coverCache.frost = frost
+			coverCache.pixels = nil
+			coverCache.frostLoading = coverLoadKey{}
+		}
+		if hasWin {
+			a.applyAsync(commit)
+		} else {
+			commit()
+		}
+	})
+	return nil
+}
+
 func (a *App) overviewCardSurface(c *ui.Context, r overviewRect) {
-	if r.key != "music" || a.coverBitmap() == nil || coverCache.frost == nil {
+	if r.key != "music" {
+		appleWidgetSurface(c, &a.Palette, r)
+		return
+	}
+	bmp := a.coverFrost()
+	if bmp == nil {
 		appleWidgetSurface(c, &a.Palette, r)
 		return
 	}
 	// The material owns the surface. A white card beneath a circular clip
 	// exposes four white crescents because continuous corners have a different path.
-	bmp := coverCache.frost
 	card := ui.Box(c).Absolute().Left(r.x).Top(r.y).Width(r.w).Height(r.h).
 		Radius(CardRadius).Background(ui.Transparent).IgnoreInput(true)
 	elevationStyle(&card, &a.Palette, elevationCard)
@@ -73,7 +136,7 @@ func (a *App) overviewCardSurface(c *ui.Context, r overviewRect) {
 
 func (a *App) musicCardPalette() Palette {
 	p := a.Palette
-	if a.coverBitmap() != nil && coverCache.frost != nil {
+	if a.coverFrost() != nil {
 		p.Dark = true
 		p.Scheme = fallbackScheme(true)
 		p.Scheme.OnSurface, p.Scheme.OnSurfaceVariant = 0xf5f5f7, 0xd4d6dd
