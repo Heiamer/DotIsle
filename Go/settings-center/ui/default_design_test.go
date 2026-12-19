@@ -194,16 +194,10 @@ func TestProgressThumbChipsUseNativeKeys(t *testing.T) {
 	}
 }
 
-// Module management is an internal surface and must not appear in the settings sidebar.
-func TestModuleManagementIsNotInSettingsSidebar(t *testing.T) {
-	for _, category := range settingsCategories {
-		if category.name == "模块管理" {
-			t.Fatal("module management category must stay hidden")
-		}
-		for _, section := range category.sections {
-			if section.tab == 9 {
-				t.Fatal("module management section must stay hidden")
-			}
-		}
+// Module management (tab 9) is registered in the unified settings registry under 关于与更新.
+func TestModuleManagementIsRegisteredInSettings(t *testing.T) {
+	catIdx, section := settingLocation(9)
+	if section.tab != 9 || settingsCategories[catIdx].name != "关于与更新" {
+		t.Fatalf("expected tab 9 under 关于与更新, got cat=%q tab=%d", settingsCategories[catIdx].name, section.tab)
 	}
 }
