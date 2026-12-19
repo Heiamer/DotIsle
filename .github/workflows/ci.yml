@@ -67,6 +67,17 @@ jobs:
           ctest --test-dir $bld -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'CTest suite failed' }
 
+      - name: Configure and build Native C++23 Control Center and run CTest
+        run: |
+          $cc = Join-Path $env:GITHUB_WORKSPACE 'Cpp/control-center'
+          $ccBld = Join-Path $env:RUNNER_TEMP 'cc-build'
+          cmake -S $cc -B $ccBld -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Control Center CMake configure failed' }
+          cmake --build $ccBld --config Release --target DotIsle.Center.Native control_center_preview squircle_test theme_test layout_test settings_store_test ipc_protocol_test controller_test
+          if ($LASTEXITCODE -ne 0) { throw 'Control Center Release build failed' }
+          ctest --test-dir $ccBld -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Control Center CTest suite failed' }
+
   go-center-test:
     runs-on: windows-latest
     timeout-minutes: 25
