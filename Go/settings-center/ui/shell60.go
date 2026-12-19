@@ -174,8 +174,9 @@ func (a *App) view60(c *ui.Context) {
 				bannerOffset := float32(0)
 				if st, showBanner := a.healthBannerVisible60(); showBanner {
 					bannerW := max(float32(120), w-contentLeft-contentEnd60)
-					a.healthBanner60(c, &t, contentLeft, contentTop, bannerW, st)
-					bannerOffset = healthBannerHeight60 + healthBannerGap60
+					bannerH := healthBannerHeight60For(st)
+					a.healthBanner60(c, &t, contentLeft, contentTop, bannerW, bannerH, st)
+					bannerOffset = bannerH + healthBannerGap60
 				}
 				a.content60(c, &t, contentLeft, contentTop, w, h, bannerOffset)
 			})
@@ -332,7 +333,9 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	statusBtn.Children(func() {
 		ui.Box(c).Absolute().Left(9).Top((statusH - 7) / 2).Width(7).Height(7).Radius(3.5).Background(Col(dotColor)).IgnoreInput(true)
 		labelInk := t.secondary
-		if st.level != healthHealthy {
+		if st.level == healthDisconnected {
+			labelInk = t.red
+		} else if st.level != healthHealthy {
 			labelInk = t.text
 		}
 		labelY := max(float32(2), (statusH-LineHeight(12*ts))/2)
@@ -989,12 +992,17 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
-	btn.Background(bg)
 	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
 	if !enabled {
-		btn.Disabled(true).DimDisabled(false)
+		btn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
 		ink = t.muted
+		if kind == 2 {
+			bg = ui.Transparent
+		} else {
+			bg = Col(t.inset)
+		}
 	}
+	btn.Background(bg)
 	if enabled && btn.Hovered() {
 		switch kind {
 		case 0:
@@ -1101,14 +1109,30 @@ func slider60Visual(c *ui.Context, t *tokens60, w, h float32, frac float64, enab
 }
 
 func toggle60(c *ui.Context, t *tokens60, label string, x, y float32, on bool, onClick func()) *ui.Element {
+	return toggle60Enabled(c, t, label, x, y, on, true, onClick)
+}
+
+func toggle60Enabled(c *ui.Context, t *tokens60, label string, x, y float32, on, enabled bool, onClick func()) *ui.Element {
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).
-		Role(ui.RoleSwitch).Checked(on).Label(label).Cursor(ui.CursorPointer)
-	track := t.switchOff
-	if on {
-		track = t.blue
+		Role(ui.RoleSwitch).Checked(on).Label(label)
+	var track ui.Color
+	if enabled {
+		btn.Cursor(ui.CursorPointer)
+		if on {
+			track = Col(t.blue)
+		} else {
+			track = Col(t.switchOff)
+		}
+	} else {
+		btn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
+		if on {
+			track = AlphaCol(t.muted, .42)
+		} else {
+			track = AlphaCol(t.muted, .26)
+		}
 	}
-	btn.Background(Col(track))
-	if btn.Clicked() && onClick != nil {
+	btn.Background(track)
+	if enabled && btn.Clicked() && onClick != nil {
 		onClick()
 	}
 	btn.Children(func() {
@@ -1117,10 +1141,16 @@ func toggle60(c *ui.Context, t *tokens60, label string, x, y float32, on bool, o
 			knobX = 18
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+		knobBg := Col(t.onBlue)
+		shadowAlpha := .20
+		if !enabled {
+			knobBg = AlphaCol(t.onBlue, .72)
+			shadowAlpha = .08
+		}
 		knob := ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
-			Background(Col(t.onBlue)).IgnoreInput(true)
+			Background(knobBg).IgnoreInput(true)
 		if t.spec.HasSurfaceShadow {
-			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20))
+			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, shadowAlpha))
 		}
 	})
 	return &btn

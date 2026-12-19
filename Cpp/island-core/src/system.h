@@ -57,7 +57,8 @@ struct SystemMetrics {
     SystemMetrics(const SystemMetrics&) = delete;
     SystemMetrics& operator=(const SystemMetrics&) = delete;
     void releaseAudioCache();
-    void sample(ULONGLONG now, bool collectGpu = false, bool collectNet = false, bool collectDisk = false, bool collectMic = false);
+    void sample(ULONGLONG now, bool collectGpu = false, bool collectNet = false, bool collectDisk = false,
+                bool collectMic = false);
     bool toggleMicMute();
 };
 
@@ -67,4 +68,4 @@ struct Volume {
     void apply(int delta = 0, bool toggle = false);
     void sample(void*& cachedEnumerator);
 };
-}
+} // namespace island

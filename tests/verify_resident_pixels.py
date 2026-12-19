@@ -1,7 +1,9 @@
 """Validate production-renderer PNGs from --resident-preview (requires Pillow)."""
+
 import argparse
 import json
 from pathlib import Path
+
 from PIL import Image
 
 

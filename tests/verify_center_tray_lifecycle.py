@@ -1,4 +1,5 @@
 """Exercise the packaged window lifecycle without the live user's processes."""
+
 import argparse
 import ctypes as c
 import json
@@ -39,8 +40,13 @@ def verify(runtime, report):
         app.write_settings()
         path = app.data / 'settings.json'
         settings = json.loads(path.read_text(encoding='utf-8'))
-        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False, WeatherCity='Shanghai',
-                        WeatherAlertsEnabled=False, AllowedSources=['LyricIsland.Verify13'])
+        settings.update(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            WeatherCity='Shanghai',
+            WeatherAlertsEnabled=False,
+            AllowedSources=['LyricIsland.Verify13'],
+        )
         path.write_text(json.dumps(settings), encoding='utf-8')
         manifest = app.runtime / 'Assets/RuntimeFiles.json'
         version = json.loads(manifest.read_text(encoding='utf-8'))['version']
@@ -59,7 +65,7 @@ def verify(runtime, report):
         assert surface
         for message in (0x100, 0x101):
             assert user.PostMessageW(w.HWND(surface), message, 0x1B, 0), c.WinError()
-        time.sleep(.3)
+        time.sleep(0.3)
         timer = app.create({'mode': 'countdown', 'duration': 60, 'title': 'Tray test'})
         close_center(new_pid, new_window)
         wait(lambda: not center_pid(), 'draft dismissed and no widget host required', seconds=8)

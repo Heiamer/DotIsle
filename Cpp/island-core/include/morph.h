@@ -109,9 +109,12 @@ public:
     void transition(MorphRect fromRect, double fromRadius, double fromStrip, double fromMini, double fromCard,
                     MorphMode toMode, MorphRect toRect, double toRadius, double now, bool animate, double durationMs) {
         double toStrip = 0., toMini = 0., toCard = 0.;
-        if (toMode == MorphMode::Strip) toStrip = 1.;
-        else if (toMode == MorphMode::Mini) toMini = 1.;
-        else if (toMode == MorphMode::Card) toCard = 1.;
+        if (toMode == MorphMode::Strip)
+            toStrip = 1.;
+        else if (toMode == MorphMode::Mini)
+            toMini = 1.;
+        else if (toMode == MorphMode::Card)
+            toCard = 1.;
 
         if (!animate) {
             cx.snap(toRect.x + toRect.w * 0.5, now);
@@ -137,10 +140,14 @@ public:
             stripMix.snap(std::clamp(fromStrip, 0., 1.), now);
             miniMix.snap(std::clamp(fromMini, 0., 1.), now);
             cardMix.snap(std::clamp(fromCard, 0., 1.), now);
-            if (fromStrip > 0.5) fromMode = MorphMode::Strip;
-            else if (fromMini > 0.5) fromMode = MorphMode::Mini;
-            else if (fromCard > 0.5) fromMode = MorphMode::Card;
-            else fromMode = MorphMode::Normal;
+            if (fromStrip > 0.5)
+                fromMode = MorphMode::Strip;
+            else if (fromMini > 0.5)
+                fromMode = MorphMode::Mini;
+            else if (fromCard > 0.5)
+                fromMode = MorphMode::Card;
+            else
+                fromMode = MorphMode::Normal;
         } else {
             fromMode = curMode;
         }
@@ -149,29 +156,61 @@ public:
         isActive = true;
         const double k = std::clamp(480. / std::clamp(durationMs, 150., 1200.), 0.65, 1.45);
 
-        struct Param { double w, z; };
+        struct Param {
+            double w, z;
+        };
         Param pCx, pY, pW, pH, pRad, pStrip, pMini, pCard;
 
         if (toMode == MorphMode::Strip) {
             // 1. 灵动岛 / Mini 岛 / 大卡片 -> 蓝条：沉稳流畅凝聚成顶部状态条
-            pCx = {15.5, 0.94}; pY = {15.5, 0.92}; pW = {14.5, 0.88}; pH = {13.5, 0.86};
-            pRad = {15.0, 0.95}; pStrip = {14.0, 1.00}; pMini = {18.0, 1.00}; pCard = {18.0, 1.00};
+            pCx = {15.5, 0.94};
+            pY = {15.5, 0.92};
+            pW = {14.5, 0.88};
+            pH = {13.5, 0.86};
+            pRad = {15.0, 0.95};
+            pStrip = {14.0, 1.00};
+            pMini = {18.0, 1.00};
+            pCard = {18.0, 1.00};
         } else if (fromMode == MorphMode::Strip && toMode == MorphMode::Card) {
             // 2. 蓝条 -> 大卡片：一气呵成直接展开为大卡片
-            pCx = {16.0, 0.92}; pY = {16.0, 0.90}; pW = {14.5, 0.82}; pH = {16.0, 0.82};
-            pRad = {15.5, 0.92}; pStrip = {24.0, 1.00}; pMini = {20.0, 1.00}; pCard = {16.0, 0.94};
+            pCx = {16.0, 0.92};
+            pY = {16.0, 0.90};
+            pW = {14.5, 0.82};
+            pH = {16.0, 0.82};
+            pRad = {15.5, 0.92};
+            pStrip = {24.0, 1.00};
+            pMini = {20.0, 1.00};
+            pCard = {16.0, 0.94};
         } else if (fromMode == MorphMode::Strip && toMode == MorphMode::Normal) {
             // 3. 蓝条 -> 灵动岛：高度领先弹起，宽度带轻量果冻微过冲回吸
-            pCx = {16.5, 0.92}; pY = {16.5, 0.90}; pW = {15.0, 0.78}; pH = {17.5, 0.80};
-            pRad = {16.0, 0.92}; pStrip = {19.0, 1.00}; pMini = {18.0, 1.00}; pCard = {20.0, 1.00};
+            pCx = {16.5, 0.92};
+            pY = {16.5, 0.90};
+            pW = {15.0, 0.78};
+            pH = {17.5, 0.80};
+            pRad = {16.0, 0.92};
+            pStrip = {19.0, 1.00};
+            pMini = {18.0, 1.00};
+            pCard = {20.0, 1.00};
         } else if (fromMode == MorphMode::Normal && toMode == MorphMode::Mini) {
             // 4. 灵动岛 -> Mini 岛：柔顺收束为细巧胶囊
-            pCx = {15.5, 0.94}; pY = {15.5, 0.92}; pW = {14.5, 0.86}; pH = {15.0, 0.85};
-            pRad = {15.5, 0.95}; pStrip = {20.0, 1.00}; pMini = {14.0, 1.00}; pCard = {20.0, 1.00};
+            pCx = {15.5, 0.94};
+            pY = {15.5, 0.92};
+            pW = {14.5, 0.86};
+            pH = {15.0, 0.85};
+            pRad = {15.5, 0.95};
+            pStrip = {20.0, 1.00};
+            pMini = {14.0, 1.00};
+            pCard = {20.0, 1.00};
         } else {
             // 5. Mini -> Normal / Normal -> Card 等其余路径
-            pCx = {16.5, 0.92}; pY = {16.5, 0.90}; pW = {15.2, 0.78}; pH = {17.2, 0.79};
-            pRad = {16.0, 0.92}; pStrip = {20.0, 1.00}; pMini = {16.5, 1.00}; pCard = {15.0, 0.96};
+            pCx = {16.5, 0.92};
+            pY = {16.5, 0.90};
+            pW = {15.2, 0.78};
+            pH = {17.2, 0.79};
+            pRad = {16.0, 0.92};
+            pStrip = {20.0, 1.00};
+            pMini = {16.5, 1.00};
+            pCard = {15.0, 0.96};
         }
 
         cx.retarget(toRect.x + toRect.w * 0.5, now, pCx.w * k, pCx.z);
@@ -197,11 +236,9 @@ public:
 
     bool tick(double now) {
         if (!isActive) return false;
-        const bool geomDone = cx.settled(now, 0.08, 0.5) && y.settled(now, 0.08, 0.5) &&
-                              w.settled(now, 0.08, 0.5) && h.settled(now, 0.08, 0.5) &&
-                              radius.settled(now, 0.08, 0.5);
-        const bool mixDone = stripMix.settled(now, 0.002, 0.01) &&
-                             miniMix.settled(now, 0.002, 0.01) &&
+        const bool geomDone = cx.settled(now, 0.08, 0.5) && y.settled(now, 0.08, 0.5) && w.settled(now, 0.08, 0.5) &&
+                              h.settled(now, 0.08, 0.5) && radius.settled(now, 0.08, 0.5);
+        const bool mixDone = stripMix.settled(now, 0.002, 0.01) && miniMix.settled(now, 0.002, 0.01) &&
                              cardMix.settled(now, 0.002, 0.01);
         if (geomDone && mixDone) {
             cx.snap(cx.to, now);
@@ -244,9 +281,7 @@ public:
         const double shadowMul = std::clamp(baseShadow * (1. - sm), 0., 1.);
 
         return MorphPresentation{
-            true, MorphRect{curX, curY, curW, curH}, curRad, sm, mm, cm,
-            classicAlpha, miniAlpha, cardAlpha, shadowMul
-        };
+            true, MorphRect{curX, curY, curW, curH}, curRad, sm, mm, cm, classicAlpha, miniAlpha, cardAlpha, shadowMul};
     }
 
 private:

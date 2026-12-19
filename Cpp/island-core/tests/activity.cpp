@@ -25,17 +25,19 @@
 
 using namespace island;
 
-static void expect(bool condition,const char* message) {
+static void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
 static void checkHotkey() {
-    expect(Shortcut::parse(L" shift + control + F03").label==L"Ctrl+Shift+F3","hotkey normalization");
-    expect(Shortcut::parse(L"meta+alt+R").label==L"Alt+Win+R","hotkey aliases");
-    expect(!Shortcut::parse(L"").key,"disable hotkey");
-    for (auto invalid : {L"Q",L"Shift+Ctrl",L"Ctrl++A",L"Win+F25",L"Alt+1+2",L"Shift+F0"}) {
-        try { Shortcut::parse(invalid); throw std::runtime_error("accepted invalid hotkey"); }
-        catch (const wchar_t*) {}
+    expect(Shortcut::parse(L" shift + control + F03").label == L"Ctrl+Shift+F3", "hotkey normalization");
+    expect(Shortcut::parse(L"meta+alt+R").label == L"Alt+Win+R", "hotkey aliases");
+    expect(!Shortcut::parse(L"").key, "disable hotkey");
+    for (auto invalid : {L"Q", L"Shift+Ctrl", L"Ctrl++A", L"Win+F25", L"Alt+1+2", L"Shift+F0"}) {
+        try {
+            Shortcut::parse(invalid);
+            throw std::runtime_error("accepted invalid hotkey");
+        } catch (const wchar_t*) {}
     }
     QuickBinding binding;
     auto key = Shortcut::parse(L"Ctrl+Shift+Alt+F23");
@@ -43,34 +45,43 @@ static void checkHotkey() {
     auto toggleKey = Shortcut::parse(L"Ctrl+Shift+Alt+F21");
     auto cycleKey = Shortcut::parse(L"Ctrl+Shift+Alt+F20");
     binding.change(key);
-    expect(binding.active(),"hotkey not registered");
-    expect(PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,80,MAKELPARAM(key.modifiers,key.key)) && binding.pressed(),"hotkey routing");
+    expect(binding.active(), "hotkey not registered");
+    expect(PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, 80, MAKELPARAM(key.modifiers, key.key)) &&
+               binding.pressed(),
+           "hotkey routing");
 
     // Multi-slot registration with distinct IDs and duplicate rejection
     binding.change(HotkeySlot::islandExpand, expandKey);
     binding.change(HotkeySlot::islandToggleVisible, toggleKey);
     binding.change(HotkeySlot::islandCycle, cycleKey);
     expect(binding.active(HotkeySlot::quickReminder) && binding.active(HotkeySlot::islandExpand) &&
-        binding.active(HotkeySlot::islandToggleVisible) && binding.active(HotkeySlot::islandCycle),"multi-slot registration");
-    expect(binding.id(HotkeySlot::quickReminder)!=binding.id(HotkeySlot::islandExpand) &&
-        binding.id(HotkeySlot::islandExpand)!=binding.id(HotkeySlot::islandToggleVisible) &&
-        binding.id(HotkeySlot::islandToggleVisible)!=binding.id(HotkeySlot::islandCycle),"distinct hotkey ids");
+               binding.active(HotkeySlot::islandToggleVisible) && binding.active(HotkeySlot::islandCycle),
+           "multi-slot registration");
+    expect(binding.id(HotkeySlot::quickReminder) != binding.id(HotkeySlot::islandExpand) &&
+               binding.id(HotkeySlot::islandExpand) != binding.id(HotkeySlot::islandToggleVisible) &&
+               binding.id(HotkeySlot::islandToggleVisible) != binding.id(HotkeySlot::islandCycle),
+           "distinct hotkey ids");
     try {
         binding.change(HotkeySlot::islandCycle, expandKey);
         throw std::runtime_error("accepted duplicate hotkey across slots");
     } catch (const wchar_t*) {}
-    expect(binding.active(HotkeySlot::islandCycle),"duplicate rejection cleared existing slot");
+    expect(binding.active(HotkeySlot::islandCycle), "duplicate rejection cleared existing slot");
 
     // Single-pass WM_HOTKEY draining across multiple slots
-    expect(PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandExpand),MAKELPARAM(expandKey.modifiers,expandKey.key)) &&
-        PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandToggleVisible),MAKELPARAM(toggleKey.modifiers,toggleKey.key)) &&
-        PostThreadMessageW(GetCurrentThreadId(),WM_HOTKEY,binding.id(HotkeySlot::islandCycle),MAKELPARAM(cycleKey.modifiers,cycleKey.key)),"queue multi-slot hotkeys");
+    expect(PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, binding.id(HotkeySlot::islandExpand),
+                              MAKELPARAM(expandKey.modifiers, expandKey.key)) &&
+               PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, binding.id(HotkeySlot::islandToggleVisible),
+                                  MAKELPARAM(toggleKey.modifiers, toggleKey.key)) &&
+               PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, binding.id(HotkeySlot::islandCycle),
+                                  MAKELPARAM(cycleKey.modifiers, cycleKey.key)),
+           "queue multi-slot hotkeys");
     unsigned hits = binding.poll();
-    expect((hits & QuickBinding::bit(HotkeySlot::islandExpand))!=0 &&
-        (hits & QuickBinding::bit(HotkeySlot::islandToggleVisible))!=0 &&
-        (hits & QuickBinding::bit(HotkeySlot::islandCycle))!=0 &&
-        (hits & QuickBinding::bit(HotkeySlot::quickReminder))==0,"single-pass multi-slot routing");
-    expect(binding.poll()==0,"hotkey queue not drained in single pass");
+    expect((hits & QuickBinding::bit(HotkeySlot::islandExpand)) != 0 &&
+               (hits & QuickBinding::bit(HotkeySlot::islandToggleVisible)) != 0 &&
+               (hits & QuickBinding::bit(HotkeySlot::islandCycle)) != 0 &&
+               (hits & QuickBinding::bit(HotkeySlot::quickReminder)) == 0,
+           "single-pass multi-slot routing");
+    expect(binding.poll() == 0, "hotkey queue not drained in single pass");
 
     // Clean unregister of all slots
     binding.change(HotkeySlot::quickReminder, {});
@@ -78,135 +89,153 @@ static void checkHotkey() {
     binding.change(HotkeySlot::islandToggleVisible, {});
     binding.change(HotkeySlot::islandCycle, {});
     expect(!binding.active() && !binding.active(HotkeySlot::islandExpand) &&
-        !binding.active(HotkeySlot::islandToggleVisible) && !binding.active(HotkeySlot::islandCycle) &&
-        !binding.pressed(),"hotkey teardown");
+               !binding.active(HotkeySlot::islandToggleVisible) && !binding.active(HotkeySlot::islandCycle) &&
+               !binding.pressed(),
+           "hotkey teardown");
     for (const auto& released : {key, expandKey, toggleKey, cycleKey}) {
-        expect(RegisterHotKey(nullptr,89,released.modifiers,released.key)!=FALSE,"hotkey not released");
-        UnregisterHotKey(nullptr,89);
+        expect(RegisterHotKey(nullptr, 89, released.modifiers, released.key) != FALSE, "hotkey not released");
+        UnregisterHotKey(nullptr, 89);
     }
 
     Settings server;
     server.name = L"LyricIsland.Settings.test.dialog";
-    server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
-    expect(host!=nullptr,"quick reminder host");
-    Model model(server,host);
+    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "quick reminder host");
+    Model model(server, host);
     QuickDialog quick(server);
     auto dialog = quick.open(false);
-    expect(dialog && !IsWindowVisible(dialog),"hidden native reminder dialog");
+    expect(dialog && !IsWindowVisible(dialog), "hidden native reminder dialog");
     auto submit = [&] {
-        SendMessageW(dialog,WM_COMMAND,IDOK,0);
+        SendMessageW(dialog, WM_COMMAND, IDOK, 0);
         model.input();
         quick.receive();
     };
-    SetDlgItemTextW(dialog,111,L"20分钟后喝水");
+    SetDlgItemTextW(dialog, 111, L"20分钟后喝水");
     submit();
-    SetDlgItemTextW(dialog,111,L"明天8:00出门");
+    SetDlgItemTextW(dialog, 111, L"明天8:00出门");
     submit();
-    expect(IsWindow(dialog) && GetWindowTextLengthW(GetDlgItem(dialog,112))>0,"edited preview committed stale draft");
+    expect(IsWindow(dialog) && GetWindowTextLengthW(GetDlgItem(dialog, 112)) > 0,
+           "edited preview committed stale draft");
     submit();
     Object state;
     model.snapshot(state);
-    expect(!IsWindow(dialog) && state.GetNamedArray(L"todos").Size()==1 &&
-        field(state.GetNamedArray(L"todos").GetObjectAt(0),L"title")==L"出门","native reminder confirmation");
+    expect(!IsWindow(dialog) && state.GetNamedArray(L"todos").Size() == 1 &&
+               field(state.GetNamedArray(L"todos").GetObjectAt(0), L"title") == L"出门",
+           "native reminder confirmation");
     DestroyWindow(host);
 }
 
 static void checkSources() {
     MediaPolicy policy;
-    policy.ignored = {L"Browser",L"Netease"};
-    expect(policy.allows(L"unknown.exe",{}) && !policy.allows(L"explorer.exe",{}),"default player selection");
-    expect(!policy.allows(L"CloudMusic.exe",{}) && !policy.allows(L"Chrome.exe",{}),"player exclusions");
+    policy.ignored = {L"Browser", L"Netease"};
+    expect(policy.allows(L"unknown.exe", {}) && !policy.allows(L"explorer.exe", {}), "default player selection");
+    expect(!policy.allows(L"CloudMusic.exe", {}) && !policy.allows(L"Chrome.exe", {}), "player exclusions");
     policy.browser = true;
     policy.selectedOnly = true;
-    policy.selected = {L"QQMusic",L"Spotify",L"Foobar2000",L"player"};
-    expect(!policy.allows(L"unknown.exe",{}) && policy.allows(L"MSedge.exe",{}),"independent browser option");
-    expect(policy.allows(L"C:\\Apps\\QQMusic.exe",{}) && policy.allows(L"SpotifyAB.SpotifyMusic!App",{}),"player alias");
-    expect(policy.allows(L"foobar2000.exe",{}) && policy.allows(L"Company.Player!App",{}),"player components");
-    expect(!policy.allows(L"QQMusic.exe",L"island_media_fixture"),"escaped session pin");
+    policy.selected = {L"QQMusic", L"Spotify", L"Foobar2000", L"player"};
+    expect(!policy.allows(L"unknown.exe", {}) && policy.allows(L"MSedge.exe", {}), "independent browser option");
+    expect(policy.allows(L"C:\\Apps\\QQMusic.exe", {}) && policy.allows(L"SpotifyAB.SpotifyMusic!App", {}),
+           "player alias");
+    expect(policy.allows(L"foobar2000.exe", {}) && policy.allows(L"Company.Player!App", {}), "player components");
+    expect(!policy.allows(L"QQMusic.exe", L"island_media_fixture"), "escaped session pin");
     Text title = L" Artist – Track ", artist;
-    normalizeMetadata(L"kwmusic.exe",title,artist);
-    expect(title==L"Track" && artist==L"Artist","player metadata split");
+    normalizeMetadata(L"kwmusic.exe", title, artist);
+    expect(title == L"Track" && artist == L"Artist", "player metadata split");
     title = L"Artist - Track";
     artist.clear();
-    normalizeMetadata(L"other.exe",title,artist);
-    expect(artist.empty() && title==L"Artist - Track","unknown player title modified");
+    normalizeMetadata(L"other.exe", title, artist);
+    expect(artist.empty() && title == L"Artist - Track", "unknown player title modified");
 }
 
 static void checkSounds() {
-    for (auto kind : {L"Soft",L"Glass",L"Bell",L"Connect",L"Bubble",L"Bloom",L"Ripple",L"Breeze",L"Wood",L"Rise",L"Drop",L"Finish"}) {
-        auto full = Chime::builtin(kind,100), half = Chime::builtin(kind,50), silent = Chime::builtin(kind,0);
-        expect(full.channels==1 && full.rate==44100 && full.samples.size()>=7056 && full.samples.size()<=17640,"cue format");
-        expect(full.samples.size()==half.samples.size() && full.samples.size()==silent.samples.size(),"cue length");
-        expect(std::ranges::max(full.samples)>1000,"silent source");
-        for (size_t index=0; index<full.samples.size(); ++index)
-            expect(!silent.samples[index] && half.samples[index]==full.samples[index]/2,"PCM gain");
+    for (auto kind : {L"Soft", L"Glass", L"Bell", L"Connect", L"Bubble", L"Bloom", L"Ripple", L"Breeze", L"Wood",
+                      L"Rise", L"Drop", L"Finish"}) {
+        auto full = Chime::builtin(kind, 100), half = Chime::builtin(kind, 50), silent = Chime::builtin(kind, 0);
+        expect(full.channels == 1 && full.rate == 44100 && full.samples.size() >= 7056 && full.samples.size() <= 17640,
+               "cue format");
+        expect(full.samples.size() == half.samples.size() && full.samples.size() == silent.samples.size(),
+               "cue length");
+        expect(std::ranges::max(full.samples) > 1000, "silent source");
+        for (size_t index = 0; index < full.samples.size(); ++index)
+            expect(!silent.samples[index] && half.samples[index] == full.samples[index] / 2, "PCM gain");
     }
-    std::vector<uint8_t> wave{'R','I','F','F',50,0,0,0,'W','A','V','E','J','U','N','K',1,0,0,0,1,0,
-        'f','m','t',' ',16,0,0,0,1,0,2,0,0x40,0x1f,0,0,0,0x7d,0,0,4,0,16,0,'d','a','t','a',4,0,0,0,0,128,255,127};
-    expect(Chime::decode(wave,50).samples==std::vector<int16_t>{-16384,16383},"stereo and odd padding");
-    for (auto index : {0,4,16,26,30,32,34,38,42,44,50,53}) {
+    std::vector<uint8_t> wave{'R', 'I', 'F', 'F', 50,   0,    0, 0,   'W', 'A',  'V', 'E', 'J', 'U', 'N',
+                              'K', 1,   0,   0,   0,    1,    0, 'f', 'm', 't',  ' ', 16,  0,   0,   0,
+                              1,   0,   2,   0,   0x40, 0x1f, 0, 0,   0,   0x7d, 0,   0,   4,   0,   16,
+                              0,   'd', 'a', 't', 'a',  4,    0, 0,   0,   0,    128, 255, 127};
+    expect(Chime::decode(wave, 50).samples == std::vector<int16_t>{-16384, 16383}, "stereo and odd padding");
+    for (auto index : {0, 4, 16, 26, 30, 32, 34, 38, 42, 44, 50, 53}) {
         auto invalid = wave;
         invalid[index] = 255;
-        try { Chime::decode(invalid,100); throw std::runtime_error("accepted malformed wave"); }
-        catch (const wchar_t*) {}
+        try {
+            Chime::decode(invalid, 100);
+            throw std::runtime_error("accepted malformed wave");
+        } catch (const wchar_t*) {}
     }
     Sounds output;
     Object settings;
     Sounds::defaults(settings);
-    settings.SetNamedValue(L"TodoSoundEnabled",flag(false));
-    settings.SetNamedValue(L"TodoSound",str(L"missing"));
-    output.play(settings,L"Todo",true);
-    output.play(settings,L"Notification",true);
-    expect(!output.active(),"muted or disabled cue opened an output");
+    settings.SetNamedValue(L"TodoSoundEnabled", flag(false));
+    settings.SetNamedValue(L"TodoSound", str(L"missing"));
+    output.play(settings, L"Todo", true);
+    output.play(settings, L"Notification", true);
+    expect(!output.active(), "muted or disabled cue opened an output");
 }
 
 static void checkDisplays() {
     auto list = displays();
-    expect(!list.empty() && list.front().primary,"primary display not found");
+    expect(!list.empty() && list.front().primary, "primary display not found");
     for (const auto& screen : list) {
-        expect(resolveDisplay(list,screen.id)==&screen && resolveDisplay(list,screen.device)==&screen,"display identity");
+        expect(resolveDisplay(list, screen.id) == &screen && resolveDisplay(list, screen.device) == &screen,
+               "display identity");
     }
-    expect(resolveDisplay(list,L"unplugged")==&list.front(),"missing display fallback");
-    auto bounds = placement({-1920,0,0,1040},144,true,0,1,0);
-    expect(bounds.left==-1920 && bounds.bottom==1040 && bounds.right==-1920 + std::lround(canvasWidth * 1.5),"negative monitor clamping");
-    bounds = placement({0,60,1280,1024},120,false,0.8,0.4,6);
-    expect(bounds.left==std::lround(640.0 - canvasWidth * 1.25 / 2.0) && bounds.top==50,"fixed placement should ignore saved drag");
+    expect(resolveDisplay(list, L"unplugged") == &list.front(), "missing display fallback");
+    auto bounds = placement({-1920, 0, 0, 1040}, 144, true, 0, 1, 0);
+    expect(bounds.left == -1920 && bounds.bottom == 1040 && bounds.right == -1920 + std::lround(canvasWidth * 1.5),
+           "negative monitor clamping");
+    bounds = placement({0, 60, 1280, 1024}, 120, false, 0.8, 0.4, 6);
+    expect(bounds.left == std::lround(640.0 - canvasWidth * 1.25 / 2.0) && bounds.top == 50,
+           "fixed placement should ignore saved drag");
 }
 
 static void checkDevices() {
     DeviceQueue queue;
-    Devices existing{{L"audio:A",{DeviceKind::headphones,L"Stereo"}}};
+    Devices existing{{L"audio:A", {DeviceKind::headphones, L"Stereo"}}};
     queue.baseline = existing;
     existing.begin()->second.label = L"Hands-free";
-    queue.reconcile(existing,true);
-    expect(queue.alerts.empty(),"profile change announced");
-    existing.emplace(L"pad:B",DeviceEntry{DeviceKind::gamepad,L""});
-    queue.reconcile(existing,true);
-    queue.reconcile(existing,true);
-    expect(queue.alerts.size()==1 && queue.alerts.front().device==DeviceKind::gamepad,"duplicate or missing arrival");
+    queue.reconcile(existing, true);
+    expect(queue.alerts.empty(), "profile change announced");
+    existing.emplace(L"pad:B", DeviceEntry{DeviceKind::gamepad, L""});
+    queue.reconcile(existing, true);
+    queue.reconcile(existing, true);
+    expect(queue.alerts.size() == 1 && queue.alerts.front().device == DeviceKind::gamepad,
+           "duplicate or missing arrival");
     existing.erase(L"pad:B");
-    queue.reconcile(existing,false);
-    queue.reconcile({},true);
-    expect(queue.alerts.size()==2 && !queue.alerts.back().running && queue.alerts.back().detail==L"Hands-free","removal filter");
-    auto window = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
-    expect(window!=nullptr,"message-only device window");
+    queue.reconcile(existing, false);
+    queue.reconcile({}, true);
+    expect(queue.alerts.size() == 2 && !queue.alerts.back().running && queue.alerts.back().detail == L"Hands-free",
+           "removal filter");
+    auto window =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(window != nullptr, "message-only device window");
     auto config = Object::Parse(LR"({"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
         "HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,
         "MouseConnectionRemindersEnabled":true,"KeyboardConnectionRemindersEnabled":true})");
     DeviceWatch watch;
-    for (int pass=0; pass<2; ++pass) {
-        watch.poll(window,config,true,GetTickCount64());
-        expect(watch.active() && watch.queue.alerts.empty(),"device baseline should be silent");
+    for (int pass = 0; pass < 2; ++pass) {
+        watch.poll(window, config, true, GetTickCount64());
+        expect(watch.active() && watch.queue.alerts.empty(), "device baseline should be silent");
         watch.dirty();
-        watch.poll(window,config,false,GetTickCount64());
-        expect(!watch.active() && watch.queue.baseline.empty() && watch.queue.alerts.empty(),"device teardown");
+        watch.poll(window, config, false, GetTickCount64());
+        expect(!watch.active() && watch.queue.baseline.empty() && watch.queue.alerts.empty(), "device teardown");
     }
     // Verify 3-second fallback timer is removed and 600 ms dirty() debounce drives rescans
     {
         DeviceWatch eventWatch;
-        Devices simulated{{L"audio:A",{DeviceKind::headphones,L"Headset"}}};
+        Devices simulated{{L"audio:A", {DeviceKind::headphones, L"Headset"}}};
         bool shouldFail = false;
         eventWatch.setScanner([&](Devices& out) {
             if (shouldFail) return false;
@@ -214,74 +243,88 @@ static void checkDevices() {
             return true;
         });
         const ULONGLONG t0 = 100000;
-        eventWatch.poll(window,config,true,t0);
-        expect(eventWatch.active() && eventWatch.scanCount()==1 && !eventWatch.nextDue(),"initial device scan once");
+        eventWatch.poll(window, config, true, t0);
+        expect(eventWatch.active() && eventWatch.scanCount() == 1 && !eventWatch.nextDue(), "initial device scan once");
         for (ULONGLONG dt = 1000; dt <= 60000; dt += 3000) {
-            eventWatch.poll(window,config,true,t0 + dt);
+            eventWatch.poll(window, config, true, t0 + dt);
         }
-        expect(eventWatch.scanCount()==1,"device watch must not rescan on 3-second timer when idle");
-        simulated.emplace(L"usb:B",DeviceEntry{DeviceKind::usb,L"Flash Drive"});
+        expect(eventWatch.scanCount() == 1, "device watch must not rescan on 3-second timer when idle");
+        simulated.emplace(L"usb:B", DeviceEntry{DeviceKind::usb, L"Flash Drive"});
         eventWatch.dirty(t0 + 60000);
-        expect(eventWatch.nextDue().has_value() && *eventWatch.nextDue()==t0 + 60600,"dirty schedules 600ms debounce");
-        eventWatch.poll(window,config,true,t0 + 60599);
-        expect(eventWatch.scanCount()==1,"debounce prevented early scan");
+        expect(eventWatch.nextDue().has_value() && *eventWatch.nextDue() == t0 + 60600,
+               "dirty schedules 600ms debounce");
+        eventWatch.poll(window, config, true, t0 + 60599);
+        expect(eventWatch.scanCount() == 1, "debounce prevented early scan");
         eventWatch.dirty(t0 + 60300);
-        eventWatch.poll(window,config,true,t0 + 60899);
-        expect(eventWatch.scanCount()==1,"coalesced debounce extended window");
-        eventWatch.poll(window,config,true,t0 + 60900);
-        expect(eventWatch.scanCount()==2 && !eventWatch.nextDue() && eventWatch.queue.alerts.size()==1,"devicesChanged triggered single debounced scan");
+        eventWatch.poll(window, config, true, t0 + 60899);
+        expect(eventWatch.scanCount() == 1, "coalesced debounce extended window");
+        eventWatch.poll(window, config, true, t0 + 60900);
+        expect(eventWatch.scanCount() == 2 && !eventWatch.nextDue() && eventWatch.queue.alerts.size() == 1,
+               "devicesChanged triggered single debounced scan");
         shouldFail = true;
         eventWatch.dirty(t0 + 61000);
-        eventWatch.poll(window,config,true,t0 + 61600);
-        expect(!eventWatch.active() && eventWatch.nextDue().has_value() && *eventWatch.nextDue()==t0 + 91600,"failed scan schedules 30s retry");
+        eventWatch.poll(window, config, true, t0 + 61600);
+        expect(!eventWatch.active() && eventWatch.nextDue().has_value() && *eventWatch.nextDue() == t0 + 91600,
+               "failed scan schedules 30s retry");
     }
     DestroyWindow(window);
 }
 
 static void checkLayout() {
     auto draft = defaultLayout();
-    draft.SetNamedValue(L"enabled",flag(true));
-    draft.SetNamedValue(L"elements",Array::Parse(LR"([{"element":6,"x":40,"y":84,"width":300},{"element":36,"x":220,"y":300}])"));
-    auto layout = layoutGeometry(draft,14);
-    expect(panelHit(layout,44,86)==Control::seek && panelHit(layout,348,86)==Control::surface,"seek geometry");
-    expect(panelHit(layout,245,124)==Control::play && panelHit(layout,202,128)!=Control::play,"moved button geometry");
-    draft.GetNamedArray(L"modules").GetObjectAt(4).SetNamedValue(L"visible",flag(false));
-    for (unsigned alignment : {0u,1u,2u}) {
-        draft.SetNamedValue(L"alignment",num(alignment));
-        layout = layoutGeometry(draft,20);
-        expect(!layout.boxes[6].width && !layout.boxes[7].height,"hidden progress came back");
-        expect(layout.boxes[38].width && layout.boxes[39].width,"missing controls");
-        for (auto box : layout.boxes) expect(box.left>=0 && box.top>=0 && box.left+box.width<=404 && box.top+box.height<=168,"layout exceeds panel");
+    draft.SetNamedValue(L"enabled", flag(true));
+    draft.SetNamedValue(L"elements",
+                        Array::Parse(LR"([{"element":6,"x":40,"y":84,"width":300},{"element":36,"x":220,"y":300}])"));
+    auto layout = layoutGeometry(draft, 14);
+    expect(panelHit(layout, 44, 86) == Control::seek && panelHit(layout, 348, 86) == Control::surface, "seek geometry");
+    expect(panelHit(layout, 245, 124) == Control::play && panelHit(layout, 202, 128) != Control::play,
+           "moved button geometry");
+    draft.GetNamedArray(L"modules").GetObjectAt(4).SetNamedValue(L"visible", flag(false));
+    for (unsigned alignment : {0u, 1u, 2u}) {
+        draft.SetNamedValue(L"alignment", num(alignment));
+        layout = layoutGeometry(draft, 20);
+        expect(!layout.boxes[6].width && !layout.boxes[7].height, "hidden progress came back");
+        expect(layout.boxes[38].width && layout.boxes[39].width, "missing controls");
+        for (auto box : layout.boxes)
+            expect(box.left >= 0 && box.top >= 0 && box.left + box.width <= 404 && box.top + box.height <= 168,
+                   "layout exceeds panel");
     }
 }
 
 static void checkTimers() {
     Focus focus;
     Object reply;
-    focus.operate(L"timerCreate",Object::Parse(LR"({"mode":"pomodoro","focus":2,"rest":1,"rounds":2})"),reply);
-    focus.operate(L"timerCreate",Object::Parse(LR"({"mode":"countdown","duration":3})"),reply);
-    focus.operate(L"timerCreate",Object::Parse(LR"({"mode":"stopwatch"})"),reply);
-    focus.operate(L"timerCreate",Object::Parse(LR"({"mode":"workflow","stages":[{"seconds":60},{"seconds":120}]})"),reply);
-    expect(focus.focused(70000)==62000,"focus measurement crossed a phase boundary");
-    expect(!focus.advance(1999),"early completion");
-    expect(focus.advance(3600000),"sleep gap did not advance clocks");
+    focus.operate(L"timerCreate", Object::Parse(LR"({"mode":"pomodoro","focus":2,"rest":1,"rounds":2})"), reply);
+    focus.operate(L"timerCreate", Object::Parse(LR"({"mode":"countdown","duration":3})"), reply);
+    focus.operate(L"timerCreate", Object::Parse(LR"({"mode":"stopwatch"})"), reply);
+    focus.operate(L"timerCreate", Object::Parse(LR"({"mode":"workflow","stages":[{"seconds":60},{"seconds":120}]})"),
+                  reply);
+    expect(focus.focused(70000) == 62000, "focus measurement crossed a phase boundary");
+    expect(!focus.advance(1999), "early completion");
+    expect(focus.advance(3600000), "sleep gap did not advance clocks");
     auto items = focus.list();
     auto timer = items.GetObjectAt(0);
-    expect(field(timer,L"phase")==L"rest" && field(timer,L"clock")==L"00:01" && timer.GetNamedNumber(L"elapsedMs")==0,"sleep consumed unseen rest");
-    expect(items.GetObjectAt(1).GetNamedBoolean(L"finished"),"countdown did not finish");
-    expect(field(items.GetObjectAt(2),L"clock")==L"01:00:01","stopwatch drifted");
+    expect(field(timer, L"phase") == L"rest" && field(timer, L"clock") == L"00:01" &&
+               timer.GetNamedNumber(L"elapsedMs") == 0,
+           "sleep consumed unseen rest");
+    expect(items.GetObjectAt(1).GetNamedBoolean(L"finished"), "countdown did not finish");
+    expect(field(items.GetObjectAt(2), L"clock") == L"01:00:01", "stopwatch drifted");
     auto flow = items.GetObjectAt(3);
-    expect(workflowOf(flow).GetNamedBoolean(L"waiting") && !flow.GetNamedBoolean(L"running"),"workflow should wait");
-    expect(!focus.advance(999) && focus.advance(1),"rest duration");
-    expect(focus.list().GetObjectAt(0).GetNamedNumber(L"round")==2,"wrong focus round");
-    expect(focus.advance(2000) && !focus.advance(2000),"final phase fired twice");
+    expect(workflowOf(flow).GetNamedBoolean(L"waiting") && !flow.GetNamedBoolean(L"running"), "workflow should wait");
+    expect(!focus.advance(999) && focus.advance(1), "rest duration");
+    expect(focus.list().GetObjectAt(0).GetNamedNumber(L"round") == 2, "wrong focus round");
+    expect(focus.advance(2000) && !focus.advance(2000), "final phase fired twice");
     auto action = Object::Parse(LR"({"action":"next","revision":2})");
-    action.SetNamedValue(L"id",flow.Lookup(L"id"));
-    focus.operate(L"timerAction",action,reply);
-    expect(field(focus.list().GetObjectAt(3),L"clock")==L"02:00","next stage missing");
+    action.SetNamedValue(L"id", flow.Lookup(L"id"));
+    focus.operate(L"timerAction", action, reply);
+    expect(field(focus.list().GetObjectAt(3), L"clock") == L"02:00", "next stage missing");
     bool stale = false;
-    try { focus.operate(L"timerAction",action,reply); } catch (const wchar_t*) { stale=true; }
-    expect(stale,"stale action accepted");
+    try {
+        focus.operate(L"timerAction", action, reply);
+    } catch (const wchar_t*) {
+        stale = true;
+    }
+    expect(stale, "stale action accepted");
 }
 
 static void checkTasks() {
@@ -290,121 +333,149 @@ static void checkTasks() {
     tasks.now = L"23:55";
     Object result;
     auto item = Object::Parse(LR"({"title":"喝水","date":"2028-02-28","time":"23:55","daily":true})");
-    tasks.operate(L"todoSave",item,result);
-    auto id = field(result,L"id");
-    expect(tasks.poll()==id && tasks.poll().empty(),"daily delivery repeated");
-    item.SetNamedValue(L"id",str(id));
-    item.SetNamedValue(L"minutes",num(10));
-    tasks.operate(L"todoSnooze",item,result);
+    tasks.operate(L"todoSave", item, result);
+    auto id = field(result, L"id");
+    expect(tasks.poll() == id && tasks.poll().empty(), "daily delivery repeated");
+    item.SetNamedValue(L"id", str(id));
+    item.SetNamedValue(L"minutes", num(10));
+    tasks.operate(L"todoSnooze", item, result);
     tasks.today = L"2028-02-29";
     tasks.now = L"00:05";
-    expect(tasks.poll()==id && tasks.poll().empty(),"snooze repeated");
+    expect(tasks.poll() == id && tasks.poll().empty(), "snooze repeated");
     tasks.now = L"23:55";
-    expect(tasks.poll()==id,"snooze consumed next day");
-    tasks.operate(L"todoComplete",item,result);
-    expect(tasks.list().GetObjectAt(0).GetNamedBoolean(L"completed"),"completion");
+    expect(tasks.poll() == id, "snooze consumed next day");
+    tasks.operate(L"todoComplete", item, result);
+    expect(tasks.list().GetObjectAt(0).GetNamedBoolean(L"completed"), "completion");
     tasks.today = L"2028-03-01";
-    expect(!tasks.list().GetObjectAt(0).GetNamedBoolean(L"completed"),"daily reset");
-    tasks.quick(L"quickReminderPreview",Object::Parse(LR"({"text":"20分钟后喝水"})"),result);
-    expect(field(result,L"date")==L"2028-03-02" && field(result,L"time")==L"00:15","relative reminder");
+    expect(!tasks.list().GetObjectAt(0).GetNamedBoolean(L"completed"), "daily reset");
+    tasks.quick(L"quickReminderPreview", Object::Parse(LR"({"text":"20分钟后喝水"})"), result);
+    expect(field(result, L"date") == L"2028-03-02" && field(result, L"time") == L"00:15", "relative reminder");
 }
 
 static void checkTracking() {
     Statistics stats;
     Object state;
-    stats.load({},L"2028-02-28");
-    stats.record(L"2028-02-29",1000,2000,true,4000);
-    stats.record(L"2028-02-29",2000,1000,false,0);
+    stats.load({}, L"2028-02-28");
+    stats.record(L"2028-02-29", 1000, 2000, true, 4000);
+    stats.record(L"2028-02-29", 2000, 1000, false, 0);
     stats.snapshot(state);
     auto screen = state.GetNamedObject(L"screenTime");
-    expect(screen.GetNamedNumber(L"todayMs")==1000 && screen.GetNamedNumber(L"yesterdayMs")==1000 && screen.GetNamedNumber(L"todayObservedMs")==2000,"midnight split");
-    expect(state.GetNamedObject(L"focusStats").GetNamedArray(L"week").GetNumberAt(6)==4000,"focus day");
+    expect(screen.GetNamedNumber(L"todayMs") == 1000 && screen.GetNamedNumber(L"yesterdayMs") == 1000 &&
+               screen.GetNamedNumber(L"todayObservedMs") == 2000,
+           "midnight split");
+    expect(state.GetNamedObject(L"focusStats").GetNamedArray(L"week").GetNumberAt(6) == 4000, "focus day");
     Tasks clock;
     clock.today = L"2028-02-29";
     clock.now = L"09:00";
     Rules rules;
-    rules.load({},clock.today);
-    auto draft = Object::Parse(LR"({"name":"editor","message":"take a break","executablePath":"C:/Apps/Editor.exe","thresholdMinutes":10})");
-    rules.operate(L"appRuleSave",draft,state);
-    draft.SetNamedValue(L"trigger",str(L"foregroundDaily"));
-    rules.operate(L"appRuleSave",draft,state);
+    rules.load({}, clock.today);
+    auto draft = Object::Parse(
+        LR"({"name":"editor","message":"take a break","executablePath":"C:/Apps/Editor.exe","thresholdMinutes":10})");
+    rules.operate(L"appRuleSave", draft, state);
+    draft.SetNamedValue(L"trigger", str(L"foregroundDaily"));
+    rules.operate(L"appRuleSave", draft, state);
     Text editor = L"c:\\apps\\editor.EXE";
-    auto step = [&](Text path,double ms,bool allow=true) { rules.sample(clock,path,ms,true,true,allow); };
-    step(editor,0);
-    step(L"",0);
-    step(editor,0,false);
-    step(editor,0);
-    expect(rules.alerts.empty(),"startup or paused enter replayed");
-    step(L"",0);
-    step(editor,0);
-    step(L"",0);
-    step(editor,0);
-    expect(rules.alerts.size()==1,"enter cooldown");
-    step(editor,599999);
-    expect(rules.alerts.size()==1,"daily fired early");
-    step(editor,1);
-    step(editor,20000);
-    expect(rules.alerts.size()==2,"daily fired twice");
-    draft.SetNamedValue(L"id",state.Lookup(L"id"));
-    draft.SetNamedValue(L"action",str(L"snoozeForeground10"));
-    rules.operate(L"appRuleAction",draft,state);
-    step(editor,599999);
-    expect(rules.alerts.size()==1,"snooze fired early");
-    step(editor,1);
-    expect(rules.alerts.size()==2,"snooze lost");
+    auto step = [&](Text path, double ms, bool allow = true) { rules.sample(clock, path, ms, true, true, allow); };
+    step(editor, 0);
+    step(L"", 0);
+    step(editor, 0, false);
+    step(editor, 0);
+    expect(rules.alerts.empty(), "startup or paused enter replayed");
+    step(L"", 0);
+    step(editor, 0);
+    step(L"", 0);
+    step(editor, 0);
+    expect(rules.alerts.size() == 1, "enter cooldown");
+    step(editor, 599999);
+    expect(rules.alerts.size() == 1, "daily fired early");
+    step(editor, 1);
+    step(editor, 20000);
+    expect(rules.alerts.size() == 2, "daily fired twice");
+    draft.SetNamedValue(L"id", state.Lookup(L"id"));
+    draft.SetNamedValue(L"action", str(L"snoozeForeground10"));
+    rules.operate(L"appRuleAction", draft, state);
+    step(editor, 599999);
+    expect(rules.alerts.size() == 1, "snooze fired early");
+    step(editor, 1);
+    expect(rules.alerts.size() == 2, "snooze lost");
     rules.stop();
-    expect(!rules.monitoring && rules.current.empty() && rules.alerts.empty(),"disabled rule still active");
+    expect(!rules.monitoring && rules.current.empty() && rules.alerts.empty(), "disabled rule still active");
 }
 
 static void checkNotifications() {
-    expect(Notifications::extractVerificationCode(L"【DotIsle】您的验证码是 482910，5分钟内有效") == L"482910", "chinese otp extraction");
+    expect(Notifications::extractVerificationCode(L"【DotIsle】您的验证码是 482910，5分钟内有效") == L"482910",
+           "chinese otp extraction");
     expect(Notifications::extractVerificationCode(L"Your login code is 7391.") == L"7391", "english otp extraction");
     expect(Notifications::extractVerificationCode(L"今天共走了 12345 步").empty(), "non-otp number ignored");
     SystemMetrics metrics;
     metrics.sample(GetTickCount64() + 5000);
     expect(metrics.memPercent >= 0 && metrics.memPercent <= 100, "system memory percent");
-    expect(metrics.memTotalGib > 0 && metrics.memUsedGib >= 0 && metrics.memUsedGib <= metrics.memTotalGib, "system memory capacity");
-    auto weather = Weather::parse(L"哈尔滨", Object::Parse(LR"({"current_condition":[{"temp_C":"-7","weatherCode":"326"}],"weather":[{"maxtempC":"0","mintempC":"-15"}]})"));
+    expect(metrics.memTotalGib > 0 && metrics.memUsedGib >= 0 && metrics.memUsedGib <= metrics.memTotalGib,
+           "system memory capacity");
+    auto weather = Weather::parse(
+        L"哈尔滨",
+        Object::Parse(
+            LR"({"current_condition":[{"temp_C":"-7","weatherCode":"326"}],"weather":[{"maxtempC":"0","mintempC":"-15"}]})"));
     expect(weather.GetNamedNumber(L"temperature") == -7 && weather.GetNamedNumber(L"high") == 0 &&
-           weather.GetNamedNumber(L"low") == -15 && weather.GetNamedNumber(L"code") == 71, "weather temperature and snow");
+               weather.GetNamedNumber(L"low") == -15 && weather.GetNamedNumber(L"code") == 71,
+           "weather temperature and snow");
     for (const auto& bat : queryWirelessBatteries()) {
         expect(bat.percent >= 0 && bat.percent <= 100 && !bat.name.empty(), "wireless battery range");
     }
     QqTransport qq;
     expect(!qq.acceptMessage(R"({"reply":"login","code":1})", 1000), "qq rejected non-zero login");
     expect(qq.acceptMessage(R"({"reply":"login","code":0})", 1000), "qq login accepted");
-    expect(qq.acceptMessage(R"({"notify":"song","data":{"title":"Song","singer":"Artist","album":"Album","mid":"abc12345"}})", 1010), "qq song");
+    expect(qq.acceptMessage(
+               R"({"notify":"song","data":{"title":"Song","singer":"Artist","album":"Album","mid":"abc12345"}})", 1010),
+           "qq song");
     expect(qq.acceptMessage(R"({"notify":"status","data":{"value":3}})", 1020), "qq playing");
-    expect(qq.acceptMessage(R"({"notify":"progress","data":{"duration":180000,"playtime":45000}})", 1030), "qq progress");
+    expect(qq.acceptMessage(R"({"notify":"progress","data":{"duration":180000,"playtime":45000}})", 1030),
+           "qq progress");
     expect(qq.acceptMessage(R"({"notify":"lyric","data":{"text":"Hello QQ"}})", 1040), "qq lyric");
     auto q = qq.current();
-    expect(q && q->title == L"Song" && q->artist == L"Artist" && q->songId == L"qq:abc12345" && q->playing && q->duration == 180. && q->position == 45. && q->lyric == L"Hello QQ", "qq snapshot");
+    expect(q && q->title == L"Song" && q->artist == L"Artist" && q->songId == L"qq:abc12345" && q->playing &&
+               q->duration == 180. && q->position == 45. && q->lyric == L"Hello QQ",
+           "qq snapshot");
     expect(qq.acceptMessage(R"({"notify":"status","data":{"value":4}})", 1050), "qq paused");
     auto qp = qq.current();
     expect(qp && !qp->playing && qp->hasProgress && qp->position == 45., "qq pause keeps progress");
-    expect(qq.acceptMessage(R"({"notify":"song","data":{"title":"Next","singer":"Artist2","album":"B","id":999}})", 1060), "qq song switch");
+    expect(
+        qq.acceptMessage(R"({"notify":"song","data":{"title":"Next","singer":"Artist2","album":"B","id":999}})", 1060),
+        "qq song switch");
     auto qn = qq.current();
-    expect(qn && qn->title == L"Next" && !qn->hasProgress && qn->lyric.empty() && qn->songId == L"qqid:999", "qq switch resets progress and lyric");
+    expect(qn && qn->title == L"Next" && !qn->hasProgress && qn->lyric.empty() && qn->songId == L"qqid:999",
+           "qq switch resets progress and lyric");
     expect(OnlineLyrics::urlEncodeUtf8(L"A B+测试") == L"A%20B%2B%E6%B5%8B%E8%AF%95", "online lyrics url encode");
     Lyrics mergedLrc;
     mergedLrc.parse(OnlineLyrics::mergeTranslatedLrc("[00:05.00]Hello world", "[00:05.00]你好世界"));
     auto mergedCue = mergedLrc.at(6.0);
     expect(mergedCue.text == L"Hello world" && mergedCue.translation == L"你好世界", "merged online translation lrc");
     std::string wsPath;
-    expect(NeteaseCdp::validWebSocketPath("ws://127.0.0.1:9223/devtools/page/ABC-123", 9223, wsPath) && wsPath == "/devtools/page/ABC-123", "cdp valid ws path");
-    expect(!NeteaseCdp::validWebSocketPath("ws://192.168.1.2:9223/devtools/page/ABC", 9223, wsPath), "cdp rejected remote host");
+    expect(NeteaseCdp::validWebSocketPath("ws://127.0.0.1:9223/devtools/page/ABC-123", 9223, wsPath) &&
+               wsPath == "/devtools/page/ABC-123",
+           "cdp valid ws path");
+    expect(!NeteaseCdp::validWebSocketPath("ws://192.168.1.2:9223/devtools/page/ABC", 9223, wsPath),
+           "cdp rejected remote host");
     expect(NeteaseCdp::validSongId(L"2680959706") && !NeteaseCdp::validSongId(L"abc"), "cdp song id validation");
     expect(!favoriteNeteaseTrack(L"Afterglow", L"Spotify", false).success, "non-netease favorite rejected");
-    auto policy = Object::Parse(LR"({"NotificationWhitelistEnabled":true,"NotificationBlacklistEnabled":true,"NotificationAllowedApps":["Example","Blocked"],"NotificationBlockedApps":["blocked"]})");
-    expect(Notifications::allows(policy,L"example",L"Test"),"allowed source lost");
-    expect(!Notifications::allows(policy,L"app",L"Blocked"),"blocked source shown");
-    expect(!Notifications::allows(policy,L"example2",L"Test"),"partial source match");
-    auto imPolicy = Object::Parse(LR"({"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"WeChatMessageHintsEnabled":false,"FeishuMessageHintsEnabled":true})");
-    expect(!Notifications::allows(imPolicy,L"Tencent.WeChat",L"微信"),"wechat toggle ignored");
-    expect(Notifications::allows(imPolicy,L"Lark.Feishu",L"飞书"),"feishu toggle blocked");
+    auto policy = Object::Parse(
+        LR"({"NotificationWhitelistEnabled":true,"NotificationBlacklistEnabled":true,"NotificationAllowedApps":["Example","Blocked"],"NotificationBlockedApps":["blocked"]})");
+    expect(Notifications::allows(policy, L"example", L"Test"), "allowed source lost");
+    expect(!Notifications::allows(policy, L"app", L"Blocked"), "blocked source shown");
+    expect(!Notifications::allows(policy, L"example2", L"Test"), "partial source match");
+    auto imPolicy = Object::Parse(
+        LR"({"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,"WeChatMessageHintsEnabled":false,"FeishuMessageHintsEnabled":true})");
+    expect(!Notifications::allows(imPolicy, L"Tencent.WeChat", L"微信"), "wechat toggle ignored");
+    expect(Notifications::allows(imPolicy, L"Lark.Feishu", L"飞书"), "feishu toggle blocked");
     {
-        auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-inbox-test-");
-        struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+        auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-inbox-test-");
+        struct Cleanup {
+            Path path;
+            ~Cleanup() {
+                std::error_code ec;
+                std::filesystem::remove_all(path, ec);
+            }
+        } cleanup{root};
         Notifications inbox;
         inbox.load(root, 7);
         Tasks clock;
@@ -412,77 +483,97 @@ static void checkNotifications() {
         clock.now = L"19:30";
         Activity a1, a2, a3;
         a1.card = a2.card = a3.card = Card::notice;
-        a1.id = L"WeChat"; a1.title = L"微信"; a1.detail = L"第一条未读";
-        a2.id = L"Feishu"; a2.title = L"飞书"; a2.detail = L"第二条未读";
-        a3.id = L"Mail"; a3.title = L"邮件"; a3.detail = L"已读通知";
+        a1.id = L"WeChat";
+        a1.title = L"微信";
+        a1.detail = L"第一条未读";
+        a2.id = L"Feishu";
+        a2.title = L"飞书";
+        a2.detail = L"第二条未读";
+        a3.id = L"Mail";
+        a3.title = L"邮件";
+        a3.detail = L"已读通知";
         auto id1 = inbox.record(L"notice", a1, clock, true);
         auto id2 = inbox.record(L"notice", a2, clock, true);
         auto id3 = inbox.record(L"notice", a3, clock, false);
-        expect(!id1.empty() && !id2.empty() && !id3.empty() && inbox.unreadCount() == 2, "unread notification count after record");
+        expect(!id1.empty() && !id2.empty() && !id3.empty() && inbox.unreadCount() == 2,
+               "unread notification count after record");
         Notifications reloaded;
         reloaded.load(root, 7);
         expect(reloaded.unreadCount() == 2, "unread count survives restart");
         expect(reloaded.markRead(id1) && reloaded.unreadCount() == 1, "markRead decrements unread count");
-        expect(reloaded.dismiss(id2) && reloaded.unreadCount() == 0 && reloaded.list().Size() == 2, "dismiss removes entry and updates unread count");
+        expect(reloaded.dismiss(id2) && reloaded.unreadCount() == 0 && reloaded.list().Size() == 2,
+               "dismiss removes entry and updates unread count");
         auto id4 = reloaded.record(L"notice", a1, clock, true);
-        expect(!id4.empty() && reloaded.unreadCount() == 1 && reloaded.markAllRead() && reloaded.unreadCount() == 0, "markAllRead resets unread count");
+        expect(!id4.empty() && reloaded.unreadCount() == 1 && reloaded.markAllRead() && reloaded.unreadCount() == 0,
+               "markAllRead resets unread count");
         auto markBox = ActivityLayout::inboxMarkAllBox(404.f);
         auto footBox = ActivityLayout::inboxFooterBox(404.f, 168.f);
-        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, markBox.left + 2.f, markBox.top + 2.f, false) == Control::inboxMarkAllRead, "inbox mark-all-read hit");
-        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, footBox.left + 2.f, footBox.top + 2.f, false) == Control::inboxSettings, "inbox footer settings hit");
+        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, markBox.left + 2.f, markBox.top + 2.f, false) ==
+                   Control::inboxMarkAllRead,
+               "inbox mark-all-read hit");
+        expect(ActivityLayout::hit(Card::inbox, 404.f, 168.f, footBox.left + 2.f, footBox.top + 2.f, false) ==
+                   Control::inboxSettings,
+               "inbox footer settings hit");
     }
     Notifications hub;
     Tasks clock;
     clock.today = L"2028-02-29";
     clock.now = L"12:00";
     Activity card;
-    for (int index=0; index<205; ++index) {
+    for (int index = 0; index < 205; ++index) {
         card.title = std::to_wstring(index);
-        hub.record(L"todo",card,clock);
+        hub.record(L"todo", card, clock);
     }
     auto stored = hub.list();
-    expect(stored.Size()==200 && field(stored.GetObjectAt(199),L"title")==L"5" && field(stored.GetObjectAt(0),L"title")==L"204","history order and limit");
-    hub.history.items.GetObjectAt(0).SetNamedValue(L"t",num(0));
+    expect(stored.Size() == 200 && field(stored.GetObjectAt(199), L"title") == L"5" &&
+               field(stored.GetObjectAt(0), L"title") == L"204",
+           "history order and limit");
+    hub.history.items.GetObjectAt(0).SetNamedValue(L"t", num(0));
     hub.prune(1);
-    expect(hub.list().Size()==199,"expiry");
+    expect(hub.list().Size() == 199, "expiry");
     hub.queue.push_back(card);
     hub.stop();
-    expect(hub.queue.empty() && !hub.status().GetNamedBoolean(L"listening"),"notification stop");
+    expect(hub.queue.empty() && !hub.status().GetNamedBoolean(L"listening"), "notification stop");
 }
 
 static void checkMotion() {
     Motion options;
-    options.curve = {0.,0.,1.,1.};
+    options.curve = {0., 0., 1., 1.};
     Spring width{250};
-    expect(width.step(404,0.24,true,options) && std::abs(width.position-327)<1e-4,"linear curve midpoint");
-    expect(!width.step(404,0.24,true,options) && width.position==404,"linear curve end");
+    expect(width.step(404, 0.24, true, options) && std::abs(width.position - 327) < 1e-4, "linear curve midpoint");
+    expect(!width.step(404, 0.24, true, options) && width.position == 404, "linear curve end");
     options.curve.reset();
-    for (int frame=0; frame<180; ++frame) width.step(250,1./120,false,options);
-    expect(width.position==250 && !width.velocity,"spring settle");
+    for (int frame = 0; frame < 180; ++frame)
+        width.step(250, 1. / 120, false, options);
+    expect(width.position == 250 && !width.velocity, "spring settle");
 }
 
 static void checkAbi() {
-    struct Buffer { uint8_t* ptr; size_t len; };
-    using Call = Buffer(__cdecl*)(const uint8_t*,size_t);
+    struct Buffer {
+        uint8_t* ptr;
+        size_t len;
+    };
+    using Call = Buffer(__cdecl*)(const uint8_t*, size_t);
     using Free = void(__cdecl*)(Buffer);
     wchar_t path[32768]{};
-    GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
-    auto file = Path(path).parent_path()/L"dotisle_core.dll";
-    auto library = LoadLibraryExW(file.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-    expect(library!=nullptr,"module load failed");
-    auto call = std::bit_cast<Call>(GetProcAddress(library,"dotisle_service_call"));
-    auto release = std::bit_cast<Free>(GetProcAddress(library,"dotisle_service_free"));
-    expect(call && release,"service exports missing");
+    GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    auto file = Path(path).parent_path() / L"dotisle_core.dll";
+    auto library =
+        LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    expect(library != nullptr, "module load failed");
+    auto call = std::bit_cast<Call>(GetProcAddress(library, "dotisle_service_call"));
+    auto release = std::bit_cast<Free>(GetProcAddress(library, "dotisle_service_free"));
+    expect(call && release, "service exports missing");
     auto invoke = [&](std::string_view line) {
-        auto bytes = call(reinterpret_cast<const uint8_t*>(line.data()),line.size());
-        std::string json(reinterpret_cast<char*>(bytes.ptr),bytes.len);
+        auto bytes = call(reinterpret_cast<const uint8_t*>(line.data()), line.size());
+        std::string json(reinterpret_cast<char*>(bytes.ptr), bytes.len);
         release(bytes);
         return Object::Parse(winrt::to_hstring(json));
     };
     auto meta = invoke(R"({"method":"describe"})").GetNamedObject(L"value");
-    expect(field(meta,L"id")==L"core" && meta.GetNamedNumber(L"abi")==1,"wrong module");
-    expect(invoke(R"({"method":"health"})").GetNamedObject(L"value").GetNamedBoolean(L"success"),"health");
-    expect(!invoke("{").GetNamedBoolean(L"ok"),"malformed service request");
+    expect(field(meta, L"id") == L"core" && meta.GetNamedNumber(L"abi") == 1, "wrong module");
+    expect(invoke(R"({"method":"health"})").GetNamedObject(L"value").GetNamedBoolean(L"success"), "health");
+    expect(!invoke("{").GetNamedBoolean(L"ok"), "malformed service request");
     FreeLibrary(library);
 }
 
@@ -490,7 +581,8 @@ static void checkTaskbar() {
     TaskbarProbe centered{nullptr, RECT{0, 1032, 1920, 1080}, RECT{1680, 1032, 1920, 1080}, true};
     auto p1 = computeDockPlacement(centered, L"Auto", 18., 560., 340., 400., 1.0);
     expect(p1.winBottom == 1080 && p1.taskbarHeightDp == 48., "taskbar auto centered baseline");
-    expect(p1.winX + p1.cardCenterDp - 200. >= 7.5 && p1.capsuleCenterDp < 240., "taskbar centered docks left without clipping");
+    expect(p1.winX + p1.cardCenterDp - 200. >= 7.5 && p1.capsuleCenterDp < 240.,
+           "taskbar centered docks left without clipping");
 
     TaskbarProbe leftAlign{nullptr, RECT{0, 1032, 1920, 1080}, RECT{1650, 1032, 1920, 1080}, false};
     auto p2 = computeDockPlacement(leftAlign, L"Auto", 18., 560., 340., 400., 1.0);
@@ -501,7 +593,8 @@ static void checkTaskbar() {
     auto mid = computeDockPlacement(centered, L"Free", 50., 560., 340., 400., 1.0);
     auto right = computeDockPlacement(centered, L"Free", 100., 560., 340., 400., 1.0);
     expect(left.winX + left.capsuleCenterDp < mid.winX + mid.capsuleCenterDp &&
-           mid.winX + mid.capsuleCenterDp < right.winX + right.capsuleCenterDp, "taskbar free mode monotonic");
+               mid.winX + mid.capsuleCenterDp < right.winX + right.capsuleCenterDp,
+           "taskbar free mode monotonic");
 
     RECT monitor{-1920, 0, 0, 1080};
     expect(revealStrip(RECT{-1920, -46, 0, 2}, monitor), "top reveal strip");
@@ -513,29 +606,38 @@ static void checkTaskbar() {
     expect(!fullscreenFrame(monitor, monitor, true), "maximized captioned window is not fullscreen");
 
     auto gBottom = computeTaskbarGeometry(p1, false, 640.f);
-    expect(gBottom.capsule.width == 640.f && gBottom.card.top + gBottom.card.height < gBottom.capsule.top, "bottom taskbar expands upward at 640dp");
+    expect(gBottom.capsule.width == 640.f && gBottom.card.top + gBottom.card.height < gBottom.capsule.top,
+           "bottom taskbar expands upward at 640dp");
     auto gTop = computeTaskbarGeometry(p1, true, 640.f);
-    expect(gTop.capsule.width == 640.f && gTop.card.top > gTop.capsule.top + gTop.capsule.height, "top taskbar expands downward at 640dp");
+    expect(gTop.capsule.width == 640.f && gTop.card.top > gTop.capsule.top + gTop.capsule.height,
+           "top taskbar expands downward at 640dp");
 
     auto btns = taskbarWidgetButtons(Box{12.f, 200.f, 256.f, 38.f});
     for (size_t i = 0; i < btns.size(); ++i) {
         const auto& b = btns[i].second;
-        expect(b.left >= 12.f && b.left + b.width <= 268.f && b.top >= 200.f && b.top + b.height <= 238.f, "taskbar widget button bounds");
+        expect(b.left >= 12.f && b.left + b.width <= 268.f && b.top >= 200.f && b.top + b.height <= 238.f,
+               "taskbar widget button bounds");
         if (i + 1 < btns.size()) expect(b.left + b.width <= btns[i + 1].second.left, "taskbar widget buttons disjoint");
     }
 }
 
 static void checkDisplayLinks() {
-    auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-link-test-");
-    struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
-    auto folder = root/L"demo-folder";
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-link-test-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    auto folder = root / L"demo-folder";
     std::filesystem::create_directories(folder);
     auto writeFile = [](const Path& p) {
         std::ofstream out(p, std::ios::binary);
         out << "test";
     };
-    auto safeTxt = folder/L"readme.txt";
-    auto safePdf = folder/L"report.pdf";
+    auto safeTxt = folder / L"readme.txt";
+    auto safePdf = folder / L"report.pdf";
     writeFile(safeTxt);
     writeFile(safePdf);
 
@@ -546,17 +648,21 @@ static void checkDisplayLinks() {
     }
 
     // Existing directory and allowed non-executable files
-    expect(classifyDisplayLink(folder.wstring()).kind == DisplayLinkKind::LocalDirectory, "existing directory should classify as LocalDirectory");
-    expect(classifyDisplayLink(safeTxt.wstring()).kind == DisplayLinkKind::LocalFile, "allowed .txt file should classify as LocalFile");
-    expect(classifyDisplayLink(safePdf.wstring()).kind == DisplayLinkKind::LocalFile, "allowed .pdf file should classify as LocalFile");
+    expect(classifyDisplayLink(folder.wstring()).kind == DisplayLinkKind::LocalDirectory,
+           "existing directory should classify as LocalDirectory");
+    expect(classifyDisplayLink(safeTxt.wstring()).kind == DisplayLinkKind::LocalFile,
+           "allowed .txt file should classify as LocalFile");
+    expect(classifyDisplayLink(safePdf.wstring()).kind == DisplayLinkKind::LocalFile,
+           "allowed .pdf file should classify as LocalFile");
 
     // Blocked executable and script extensions (even when files exist on disk)
-    for (auto ext : {L".exe", L".bat", L".cmd", L".com", L".ps1", L".vbs", L".hta", L".lnk",
-                     L".scr", L".msi", L".js", L".wsf", L".msc", L".cpl", L".reg"}) {
-        auto badFile = folder/(Text(L"payload") + ext);
+    for (auto ext : {L".exe", L".bat", L".cmd", L".com", L".ps1", L".vbs", L".hta", L".lnk", L".scr", L".msi", L".js",
+                     L".wsf", L".msc", L".cpl", L".reg"}) {
+        auto badFile = folder / (Text(L"payload") + ext);
         writeFile(badFile);
         expect(!displayLinkValid(badFile.wstring()), "executable/script local file must be rejected");
-        expect(classifyDisplayLink(badFile.wstring()).kind == DisplayLinkKind::Invalid, "executable/script must classify as Invalid");
+        expect(classifyDisplayLink(badFile.wstring()).kind == DisplayLinkKind::Invalid,
+               "executable/script must classify as Invalid");
     }
 
     // Alternate data streams, traversal, non-letter drive prefixes, UNC paths, and control characters
@@ -581,96 +687,120 @@ static void checkDisplayLinks() {
     trySet(L"link.dir", folder.wstring());
     expect(extensions.displayLink(L"link.dir") == folder.wstring(), "stored directory link");
     try {
-        trySet(L"link.bad", (folder/L"payload.exe").wstring());
+        trySet(L"link.bad", (folder / L"payload.exe").wstring());
         throw std::runtime_error("apiDisplaySet accepted executable link");
     } catch (const wchar_t*) {}
 
     // Simulate TOCTOU: remove directory after apiDisplaySet, then re-validate before apiDisplayOpen
     std::filesystem::remove_all(folder);
     expect(classifyDisplayLink(extensions.displayLink(L"link.dir")).kind == DisplayLinkKind::Invalid,
-        "deleted directory must fail TOCTOU re-validation");
+           "deleted directory must fail TOCTOU re-validation");
 
     // Destination hints
     expect(displayLinkHint(L"https://github.com/Heiamer/DotIsle") == L"github.com", "https host hint");
-    expect(displayLinkHint(L"http://user:pass@localhost:8080/a") == L"localhost:8080", "http authority strips credentials");
+    expect(displayLinkHint(L"http://user:pass@localhost:8080/a") == L"localhost:8080",
+           "http authority strips credentials");
     expect(displayLinkHint(L"mailto:dev@example.com?subject=hi") == L"dev@example.com", "mailto recipient hint");
     expect(displayLinkHint(L"C:\\Projects\\demo\\") == L"demo", "folder name hint");
     expect(displayLinkHint(L"C:\\") == L"C:\\", "drive root hint");
 }
 
 static void checkPluginButtons() {
-    auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-button-test-");
-    struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
-    auto plugin = root/L"demo";
-    saveJson(plugin/L"manifest.json",Object::Parse(LR"({"apiVersion":1,"id":"example.buttons","name":"Buttons","version":"1","views":{"island":[
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-button-test-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    auto plugin = root / L"demo";
+    saveJson(plugin / L"manifest.json",
+             Object::Parse(LR"({"apiVersion":1,"id":"example.buttons","name":"Buttons","version":"1","views":{"island":[
         {"kind":"button","id":"start","label":"Start","action":{"type":"command","command":"timerCreate","value":{"duration":120}}},
         {"kind":"button","id":"refresh","label":"Refresh","enabledBind":"ready","action":{"type":"event"}}
     ]}})"));
-    saveJson(plugin/L"state.json",Object::Parse(LR"({"ready":true})"));
+    saveJson(plugin / L"state.json", Object::Parse(LR"({"ready":true})"));
     Extensions extensions;
     extensions.load(root);
     Object args, reply;
-    args.SetNamedValue(L"path",str(plugin.wstring()));
-    extensions.change(L"pluginInstall",args,reply);
-    expect(field(reply,L"pluginId")==L"example.buttons","plugin button install");
+    args.SetNamedValue(L"path", str(plugin.wstring()));
+    extensions.change(L"pluginInstall", args, reply);
+    expect(field(reply, L"pluginId") == L"example.buttons", "plugin button install");
     Activity card;
-    expect(extensions.present(L"plugin:example.buttons",card) && card.buttons.size()==2,"plugin button display");
-    auto box=extensionButtonBox(404,168,0,2);
-    auto hit=ActivityLayout::hit(card,404,168,box.left+1,box.top+1);
-    expect(hit==Control::extensionFirst && pluginActionKey(card,hit)==L"example.buttons/start","native button hit");
-    auto action=extensions.action(L"example.buttons",L"island",L"start");
-    expect(field(action,L"command")==L"timerCreate","plugin action lookup");
-    extensions.recordAction(L"example.buttons",L"island",L"refresh",nil());
+    expect(extensions.present(L"plugin:example.buttons", card) && card.buttons.size() == 2, "plugin button display");
+    auto box = extensionButtonBox(404, 168, 0, 2);
+    auto hit = ActivityLayout::hit(card, 404, 168, box.left + 1, box.top + 1);
+    expect(hit == Control::extensionFirst && pluginActionKey(card, hit) == L"example.buttons/start",
+           "native button hit");
+    auto action = extensions.action(L"example.buttons", L"island", L"start");
+    expect(field(action, L"command") == L"timerCreate", "plugin action lookup");
+    extensions.recordAction(L"example.buttons", L"island", L"refresh", nil());
     Object snapshot;
     extensions.snapshot(snapshot);
-    expect(snapshot.GetNamedArray(L"pluginActions").Size()==1,"plugin event delivery");
-    saveJson(plugin/L"state.json",Object::Parse(LR"({"ready":false})"));
+    expect(snapshot.GetNamedArray(L"pluginActions").Size() == 1, "plugin event delivery");
+    saveJson(plugin / L"state.json", Object::Parse(LR"({"ready":false})"));
     const auto baseNow = GetTickCount64();
-    expect(extensions.refresh(baseNow),"plugin button conditional refresh");
+    expect(extensions.refresh(baseNow), "plugin button conditional refresh");
     const auto readsAfterChange = extensions.readCount();
-    expect(!extensions.refresh(baseNow + 2000),"unchanged plugin should not report change");
-    expect(!extensions.refresh(baseNow + 4000),"unchanged plugin should stay idle");
-    expect(extensions.readCount()==readsAfterChange,"unchanged plugin must skip file reads and parsing");
+    expect(!extensions.refresh(baseNow + 2000), "unchanged plugin should not report change");
+    expect(!extensions.refresh(baseNow + 4000), "unchanged plugin should stay idle");
+    expect(extensions.readCount() == readsAfterChange, "unchanged plugin must skip file reads and parsing");
     Activity disabled;
-    extensions.present(L"plugin:example.buttons",disabled);
-    box=extensionButtonBox(404,168,1,2);
-    expect(ActivityLayout::hit(disabled,404,168,box.left+1,box.top+1)==Control::none,"disabled button never activates");
+    extensions.present(L"plugin:example.buttons", disabled);
+    box = extensionButtonBox(404, 168, 1, 2);
+    expect(ActivityLayout::hit(disabled, 404, 168, box.left + 1, box.top + 1) == Control::none,
+           "disabled button never activates");
 }
 
 static void checkSmartDefaultsAndUpgradePreservation() {
-    auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-defaults-test-");
-    struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-defaults-test-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
     std::filesystem::create_directories(root);
-    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",L"1");
-    struct EnvReset { ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE",nullptr); } } envReset;
-    auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
-    expect(host!=nullptr,"defaults test host");
-    struct HostCleanup { HWND hwnd; ~HostCleanup() { DestroyWindow(hwnd); } } hostCleanup{host};
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+    } envReset;
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "defaults test host");
+    struct HostCleanup {
+        HWND hwnd;
+        ~HostCleanup() { DestroyWindow(hwnd); }
+    } hostCleanup{host};
 
     // 1. Fresh install: IslandKeepVisibleEnabled, IslandResidentShowTime, BrowserMediaEnabled enabled; IgnoredSources empty.
     {
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.defaults";
-        server.data = root/L"fresh";
-        server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-        Model model(server,host);
+        server.data = root / L"fresh";
+        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        Model model(server, host);
         Object state;
         model.snapshot(state);
         auto cfg = state.GetNamedObject(L"settings");
-        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled",false),"fresh install keeps island visible");
-        expect(cfg.GetNamedBoolean(L"IslandResidentShowTime",false),"fresh install shows resident time");
-        expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled",false),"fresh install enables browser media");
-        expect(cfg.GetNamedArray(L"IgnoredSources").Size()==0,"fresh install does not ignore Browser");
+        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", false), "fresh install keeps island visible");
+        expect(cfg.GetNamedBoolean(L"IslandResidentShowTime", false), "fresh install shows resident time");
+        expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled", false), "fresh install enables browser media");
+        expect(cfg.GetNamedArray(L"IgnoredSources").Size() == 0, "fresh install does not ignore Browser");
         auto policy = server.mediaPolicy.load();
-        expect(policy && policy->browser && policy->allows(L"chrome.exe",{}) && policy->allows(L"msedge.exe",{}) && policy->allows(L"firefox.exe",{}),"fresh install allows browser media");
+        expect(policy && policy->browser && policy->allows(L"chrome.exe", {}) && policy->allows(L"msedge.exe", {}) &&
+                   policy->allows(L"firefox.exe", {}),
+               "fresh install allows browser media");
     }
 
     // 2. Existing settings.json: custom visibility and browser media choices are preserved on upgrade.
     {
-        auto upgradeDir = root/L"upgrade";
+        auto upgradeDir = root / L"upgrade";
         std::filesystem::create_directories(upgradeDir);
-        saveJson(upgradeDir/L"settings.json",Object::Parse(LR"({
+        saveJson(upgradeDir / L"settings.json", Object::Parse(LR"({
             "IslandKeepVisibleEnabled":false,
             "BrowserMediaEnabled":false,
             "IgnoredSources":["Browser"]
@@ -678,26 +808,27 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.upgrade";
         server.data = upgradeDir;
-        server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-        server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-        Model model(server,host);
+        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        Model model(server, host);
         Object state;
         model.snapshot(state);
         auto cfg = state.GetNamedObject(L"settings");
-        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled",true),"upgrade preserves IslandKeepVisibleEnabled=false");
-        expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled",true),"upgrade preserves BrowserMediaEnabled=false");
+        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", true),
+               "upgrade preserves IslandKeepVisibleEnabled=false");
+        expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled", true), "upgrade preserves BrowserMediaEnabled=false");
         auto ignored = cfg.GetNamedArray(L"IgnoredSources");
-        expect(ignored.Size()==1 && ignored.GetStringAt(0)==L"Browser","upgrade preserves IgnoredSources Browser");
+        expect(ignored.Size() == 1 && ignored.GetStringAt(0) == L"Browser", "upgrade preserves IgnoredSources Browser");
         auto policy = server.mediaPolicy.load();
-        expect(policy && !policy->browser && !policy->allows(L"chrome.exe",{}),"upgrade preserves browser exclusion");
+        expect(policy && !policy->browser && !policy->allows(L"chrome.exe", {}), "upgrade preserves browser exclusion");
     }
 }
 
 static void checkTelemetryWorker() {
     // 1. Verify background worker reacts to devicesChanged without 3s timer and signals wakeup only on change
     {
-        UniqueHandle stopEvent(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-        UniqueHandle notifyEvent(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+        UniqueHandle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        UniqueHandle notifyEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         std::atomic<int> scans{0};
         std::atomic<bool> addDevice{false};
         TelemetryConfig cfg;
@@ -710,31 +841,32 @@ static void checkTelemetryWorker() {
         TelemetryWorker::Hooks hooks;
         hooks.deviceScanner = [&](Devices& out) {
             ++scans;
-            out.emplace(L"audio:base",DeviceEntry{DeviceKind::headphones,L"Headset"});
-            if (addDevice.load()) out.emplace(L"usb:new",DeviceEntry{DeviceKind::usb,L"Drive"});
+            out.emplace(L"audio:base", DeviceEntry{DeviceKind::headphones, L"Headset"});
+            if (addDevice.load()) out.emplace(L"usb:new", DeviceEntry{DeviceKind::usb, L"Drive"});
             return true;
         };
 
         TelemetryWorker worker;
-        worker.start(nullptr,stopEvent.get(),notifyEvent.get(),cfg,std::move(hooks));
-        expect(WaitForSingleObject(notifyEvent.get(),2000)==WAIT_OBJECT_0,"initial telemetry snapshot wakeup");
-        expect(scans.load()==1,"worker ran exactly one startup device scan");
-        expect(worker.snapshot()->deviceMonitoring,"worker reported active device monitoring");
+        worker.start(nullptr, stopEvent.get(), notifyEvent.get(), cfg, std::move(hooks));
+        expect(WaitForSingleObject(notifyEvent.get(), 2000) == WAIT_OBJECT_0, "initial telemetry snapshot wakeup");
+        expect(scans.load() == 1, "worker ran exactly one startup device scan");
+        expect(worker.snapshot()->deviceMonitoring, "worker reported active device monitoring");
 
         addDevice.store(true);
         worker.notifyDevicesChanged();
-        expect(WaitForSingleObject(notifyEvent.get(),2000)==WAIT_OBJECT_0,"devicesChanged debounced wakeup");
-        expect(scans.load()==2,"devicesChanged triggered exactly one rescan");
+        expect(WaitForSingleObject(notifyEvent.get(), 2000) == WAIT_OBJECT_0, "devicesChanged debounced wakeup");
+        expect(scans.load() == 2, "devicesChanged triggered exactly one rescan");
         auto events = worker.drainEvents();
-        expect(events.deviceAlerts.size()==1 && events.deviceAlerts.front().device==DeviceKind::usb,"device arrival alert delivered");
+        expect(events.deviceAlerts.size() == 1 && events.deviceAlerts.front().device == DeviceKind::usb,
+               "device arrival alert delivered");
         worker.stop();
     }
 
     // 2. Verify clean shutdown within 1 second when server.stop is signaled during an active poll cycle
     {
-        UniqueHandle stopEvent(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-        UniqueHandle notifyEvent(CreateEventW(nullptr,FALSE,FALSE,nullptr));
-        UniqueHandle pollStarted(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        UniqueHandle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        UniqueHandle notifyEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        UniqueHandle pollStarted(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         TelemetryConfig cfg;
         cfg.production = true;
         cfg.sampleBatteries = true;
@@ -744,17 +876,17 @@ static void checkTelemetryWorker() {
         hooks.batterySampler = [&]() {
             SetEvent(pollStarted.get());
             Sleep(150);
-            return std::vector<WirelessBattery>{{L"bt-1",L"Buds",85}};
+            return std::vector<WirelessBattery>{{L"bt-1", L"Buds", 85}};
         };
 
         TelemetryWorker worker;
-        worker.start(nullptr,stopEvent.get(),notifyEvent.get(),cfg,std::move(hooks));
-        expect(WaitForSingleObject(pollStarted.get(),2000)==WAIT_OBJECT_0,"active poll cycle started");
+        worker.start(nullptr, stopEvent.get(), notifyEvent.get(), cfg, std::move(hooks));
+        expect(WaitForSingleObject(pollStarted.get(), 2000) == WAIT_OBJECT_0, "active poll cycle started");
         const ULONGLONG t0 = GetTickCount64();
         SetEvent(stopEvent.get());
         worker.stop();
         const ULONGLONG elapsed = GetTickCount64() - t0;
-        expect(elapsed < 1000,"telemetry worker must exit within 1 second on server.stop");
+        expect(elapsed < 1000, "telemetry worker must exit within 1 second on server.stop");
     }
 }
 
@@ -765,15 +897,12 @@ static void checkAiQuotaSourceRemove() {
     // 1. Direct validator checks
     expect(AiQuotaMonitor::isValidProfileId(validId), "valid 32-char lowercase hex profile id");
     expect(AiQuotaMonitor::isValidProfileId(missingId), "second valid 32-char lowercase hex profile id");
-    for (std::wstring_view bad : {
-            std::wstring_view{L""},
-            std::wstring_view{L"0123456789abcdef0123456789abcde"},
-            std::wstring_view{L"0123456789abcdef0123456789abcdef0"},
-            std::wstring_view{L"0123456789ABCDEF0123456789abcdef"},
-            std::wstring_view{L"0123456789abcdef0123456789abcdeg"},
-            std::wstring_view{L"..\\mail-account"},
-            std::wstring_view{L"../mail-account"},
-            std::wstring_view{L"C:\\tmp\\target"}}) {
+    for (std::wstring_view bad :
+         {std::wstring_view{L""}, std::wstring_view{L"0123456789abcdef0123456789abcde"},
+          std::wstring_view{L"0123456789abcdef0123456789abcdef0"},
+          std::wstring_view{L"0123456789ABCDEF0123456789abcdef"},
+          std::wstring_view{L"0123456789abcdef0123456789abcdeg"}, std::wstring_view{L"..\\mail-account"},
+          std::wstring_view{L"../mail-account"}, std::wstring_view{L"C:\\tmp\\target"}}) {
         expect(!AiQuotaMonitor::isValidProfileId(bad), "invalid profile id must be rejected");
     }
 
@@ -843,9 +972,15 @@ static void checkAiQuotaSourceRemove() {
     server.data = root.wstring();
     server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     expect(host != nullptr, "ai quota test host");
-    struct HostGuard { HWND h; ~HostGuard() { if (h) DestroyWindow(h); } } hostGuard{host};
+    struct HostGuard {
+        HWND h;
+        ~HostGuard() {
+            if (h) DestroyWindow(h);
+        }
+    } hostGuard{host};
 
     {
         Model model(server, host);
@@ -855,15 +990,13 @@ static void checkAiQuotaSourceRemove() {
         addPayload.SetNamedValue(L"site", str(L""));
         addPayload.SetNamedValue(L"name", str(L"DeepSeek"));
         model.dispatch(L"aiQuotaSourceAdd", addPayload, addResp);
-        expect(addResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 1, "added valid ai quota source");
+        expect(addResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 1,
+               "added valid ai quota source");
 
-        for (const std::wstring& bad : {
-                std::wstring{L"..\\mail-account"},
-                rootedBase.wstring(),
-                std::wstring{L"C:\\tmp\\target"},
-                std::wstring{L""},
-                std::wstring{L"not-a-valid-hex-id"},
-                std::wstring{L"0123456789ABCDEF0123456789abcdef"}}) {
+        for (const std::wstring& bad :
+             {std::wstring{L"..\\mail-account"}, rootedBase.wstring(), std::wstring{L"C:\\tmp\\target"},
+              std::wstring{L""}, std::wstring{L"not-a-valid-hex-id"},
+              std::wstring{L"0123456789ABCDEF0123456789abcdef"}}) {
             Object badPayload, badResp;
             badPayload.SetNamedValue(L"id", str(bad));
             bool rejected = false;
@@ -881,7 +1014,8 @@ static void checkAiQuotaSourceRemove() {
         Object validPayload, validResp;
         validPayload.SetNamedValue(L"id", str(validId));
         model.dispatch(L"aiQuotaSourceRemove", validPayload, validResp);
-        expect(validResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 0, "valid aiQuotaSourceRemove removed profile");
+        expect(validResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 0,
+               "valid aiQuotaSourceRemove removed profile");
         expect(!std::filesystem::exists(validDpapi), "valid aiQuotaSourceRemove deleted dataDir/ai-quota/<id>.dpapi");
         expect(std::filesystem::exists(mailDpapi), "valid aiQuotaSourceRemove kept mail-account.dpapi");
         expect(std::filesystem::exists(rootedDpapi), "valid aiQuotaSourceRemove kept rooted .dpapi");
@@ -889,7 +1023,8 @@ static void checkAiQuotaSourceRemove() {
         // Removing a valid ID with no .dpapi file on disk succeeds cleanly
         Object repeatResp;
         model.dispatch(L"aiQuotaSourceRemove", validPayload, repeatResp);
-        expect(repeatResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 0, "repeat remove of missing .dpapi succeeds");
+        expect(repeatResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 0,
+               "repeat remove of missing .dpapi succeeds");
     }
 
     // 4. Model::dispatch with empty directory must not delete relative ai-quota/<id>.dpapi
@@ -907,7 +1042,8 @@ static void checkAiQuotaSourceRemove() {
         Object payload, resp;
         payload.SetNamedValue(L"id", str(validId));
         emptyModel.dispatch(L"aiQuotaSourceRemove", payload, resp);
-        expect(std::filesystem::exists(validDpapi), "empty directory aiQuotaSourceRemove must not delete relative .dpapi");
+        expect(std::filesystem::exists(validDpapi),
+               "empty directory aiQuotaSourceRemove must not delete relative .dpapi");
         std::filesystem::current_path(cleanup.prevCwd, ec);
     }
 }
@@ -933,8 +1069,15 @@ int main() {
         checkTracking();
         checkNotifications();
         checkMotion();
-    } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
-      catch (const winrt::hresult_error& error) { std::fprintf(stderr,"%s\n",winrt::to_string(error.message()).c_str()); return 1; }
-      catch (const wchar_t* error) { std::fwprintf(stderr,L"%ls\n",error); return 1; }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    } catch (const winrt::hresult_error& error) {
+        std::fprintf(stderr, "%s\n", winrt::to_string(error.message()).c_str());
+        return 1;
+    } catch (const wchar_t* error) {
+        std::fwprintf(stderr, L"%ls\n", error);
+        return 1;
+    }
     winrt::uninit_apartment();
 }

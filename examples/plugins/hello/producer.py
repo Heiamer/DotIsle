@@ -1,8 +1,9 @@
 """Public plugin example; standard Python only, no network or host commands."""
+
 import json
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 folder = Path(__file__).resolve().parent
 started = time.monotonic()

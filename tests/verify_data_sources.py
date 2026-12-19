@@ -3,14 +3,16 @@
 No player controls, notification content, device pairing or installed settings are
 changed. Network weather reads are opt-in; normal regression tests remain offline.
 """
+
 import argparse
 import ctypes
 import json
 import os
-from pathlib import Path
+import shutil
 import time
 import traceback
-import shutil
+from pathlib import Path
+
 from verify_pomodoro import Runtime
 
 
@@ -47,9 +49,23 @@ def run(args):
     initialized = combase.RoInitialize(1) >= 0
     report = dict(success=False, checks={}, limitations=[])
     try:
-        names = ('core', 'desktop', 'focus', 'todos', 'music', 'lyrics',
-                 'notifications', 'history', 'automation', 'devices', 'osd',
-                 'sound', 'widgets', 'themes', 'glow')
+        names = (
+            'core',
+            'desktop',
+            'focus',
+            'todos',
+            'music',
+            'lyrics',
+            'notifications',
+            'history',
+            'automation',
+            'devices',
+            'osd',
+            'sound',
+            'widgets',
+            'themes',
+            'glow',
+        )
         modules = {name: Module(directory, name) for name in names}
         for name, module in modules.items():
             metadata = module.call('describe')
@@ -66,7 +82,7 @@ def run(args):
             value = widgets.call('metrics.poll', handle=handle)
             if value.get('cpuPercent') is not None and value.get('wirelessUpdatedAt', 0):
                 break
-            time.sleep(.1)
+            time.sleep(0.1)
         assert 0 <= value['cpuPercent'] <= 100, value
         assert 0 <= value['memoryPercent'] <= 100, value
         assert 0 < value['memoryUsedGib'] <= value['memoryTotalGib'], value
@@ -83,11 +99,15 @@ def run(args):
         report['checks']['systemMetrics'] = value
         widgets.call('metrics.drop', handle=handle)
 
-        placements = [dict(id='disk', kind='storage', config={'drive': 'C:'}, x=0, y=0),
-                      dict(id='clock', kind='worldClock', config={'city': '纽约'}, x=0, y=0)]
+        placements = [
+            dict(id='disk', kind='storage', config={'drive': 'C:'}, x=0, y=0),
+            dict(id='clock', kind='worldClock', config={'city': '纽约'}, x=0, y=0),
+        ]
         if args.network:
-            placements += [dict(id=f'weather-{i}', kind='weather', config={'city': city}, x=0, y=0)
-                           for i, city in enumerate(('上海', '北京', 'Beijing'))]
+            placements += [
+                dict(id=f'weather-{i}', kind='weather', config={'city': city}, x=0, y=0)
+                for i, city in enumerate(('上海', '北京', 'Beijing'))
+            ]
         handle = widgets.call('data.new', path='')['handle']
         value = widgets.call('data.poll', handle=handle, placements=placements)['value']
         assert value['disk']['total'] > value['disk']['free'] >= 0, value
@@ -97,16 +117,26 @@ def run(args):
             deadline = time.monotonic() + 40
             while time.monotonic() < deadline:
                 value = widgets.call('data.poll', handle=handle, placements=placements)['value']
-                if all(value[p['id']].get('temperature') is not None or value[p['id']].get('error')
-                       for p in placements if p['kind'] == 'weather'):
+                if all(
+                    value[p['id']].get('temperature') is not None or value[p['id']].get('error')
+                    for p in placements
+                    if p['kind'] == 'weather'
+                ):
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             weather = {p['config']['city']: value[p['id']] for p in placements if p['kind'] == 'weather'}
             report['checks']['weather'] = weather
             for city, data in weather.items():
                 assert isinstance(data.get('temperature'), (int, float)), (city, data)
-                assert data['source'] in ('QQ 天气', '今日头条天气', 'Open-Meteo', 'MET Norway',
-                                          'DWD / Bright Sky', 'wttr.in', '7Timer'), (city, data)
+                assert data['source'] in (
+                    'QQ 天气',
+                    '今日头条天气',
+                    'Open-Meteo',
+                    'MET Norway',
+                    'DWD / Bright Sky',
+                    'wttr.in',
+                    '7Timer',
+                ), (city, data)
                 assert isinstance(data['time'], int)
                 assert not data['stale'] and isinstance(data['precipitation'], list)
                 assert data['precipitationForecastAvailable'] is True, (city, data)
@@ -140,27 +170,37 @@ def run(args):
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 state = app.request('state')
-                if state['notificationState'].get('access') == 'compatible' and state['notificationState'].get('paused'):
+                if state['notificationState'].get('access') == 'compatible' and state['notificationState'].get(
+                    'paused'
+                ):
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             notification = state['notificationState']
             assert notification['access'] == 'compatible' and notification['paused'], notification
             report['checks']['notificationDatabase'] = {
-                'access': notification['access'], 'source': notification['source'], 'paused': notification['paused']}
+                'access': notification['access'],
+                'source': notification['source'],
+                'paused': notification['paused'],
+            }
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 state = app.request('state')
                 if state['screenTime']['todayObservedMs'] > 0:
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             assert state['screenTime']['todayObservedMs'] > 0, state['screenTime']
             assert 0 <= state['screenTime']['todayMs'] <= state['screenTime']['todayObservedMs'], state['screenTime']
             observed = state['screenTime']['todayObservedMs']
             report['checks']['nativeState'] = {
-                'moduleReady': state['moduleReady'], 'foregroundReadable': not state['foreground']['unreadable'],
-                'screenTime': state['screenTime'], 'lockWatch': state['lockWatch']}
-            todo = app.request('todoSave', {'title': '数据回归待办', 'content': '重启保留',
-                                           'date': '2030-01-01', 'time': '09:00', 'daily': False})
+                'moduleReady': state['moduleReady'],
+                'foregroundReadable': not state['foreground']['unreadable'],
+                'screenTime': state['screenTime'],
+                'lockWatch': state['lockWatch'],
+            }
+            todo = app.request(
+                'todoSave',
+                {'title': '数据回归待办', 'content': '重启保留', 'date': '2030-01-01', 'time': '09:00', 'daily': False},
+            )
             assert todo['success'], todo
             todo_id = todo['id']
             assert app.request('todoComplete', {'id': todo_id})['success']
@@ -171,13 +211,24 @@ def run(args):
             before_count = len(app.request('state')['todos'])
             assert app.request('quickReminderCommit', commit)['success']
             assert len(app.request('state')['todos']) == before_count
-            rule = app.request('appRuleSave', {'name': '数据回归规则', 'executablePath': r'C:\Windows\System32\notepad.exe',
-                                             'message': '休息一下', 'cooldownMinutes': 30, 'thresholdMinutes': 60,
-                                             'trigger': 'foregroundDaily', 'enabled': False})
+            rule = app.request(
+                'appRuleSave',
+                {
+                    'name': '数据回归规则',
+                    'executablePath': r'C:\Windows\System32\notepad.exe',
+                    'message': '休息一下',
+                    'cooldownMinutes': 30,
+                    'thresholdMinutes': 60,
+                    'trigger': 'foregroundDaily',
+                    'enabled': False,
+                },
+            )
             assert rule['success'], rule
             rule_id = rule['id']
-            template = app.request('workflowTemplateSave', {'name': '数据回归流程',
-                                  'stages': [{'name': '学习', 'seconds': 60}, {'name': '休息', 'seconds': 60}]})
+            template = app.request(
+                'workflowTemplateSave',
+                {'name': '数据回归流程', 'stages': [{'name': '学习', 'seconds': 60}, {'name': '休息', 'seconds': 60}]},
+            )
             assert template['success'], template
             template_id = template['id']
             assert app.request('overviewWidgetSet', {'kind': 'note', 'config': {'text': '便签数据回归'}})['success']
@@ -191,7 +242,7 @@ def run(args):
                         state = app.request('state')
                         if state['softwareUpdate']['phase'] != 'checking':
                             break
-                        time.sleep(.1)
+                        time.sleep(0.1)
                     update = state['softwareUpdate']
                     assert state['updateChannel'] == channel, state['updateChannel']
                     assert update['phase'] in ('idle', 'available'), update
@@ -210,7 +261,7 @@ def run(args):
                 text = json.dumps(state['plugins'], ensure_ascii=False)
                 if '17' in text:
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             assert '17' in text, state['plugins']
             (plugin / 'state.json').write_text('{"counter":23,"progress":0.75}', encoding='utf-8')
             deadline = time.monotonic() + 5
@@ -219,7 +270,7 @@ def run(args):
                 text = json.dumps(state['plugins'], ensure_ascii=False)
                 if '23' in text:
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             assert '23' in text, state['plugins']
             report['checks']['pluginFileData'] = {'initial': 17, 'updated': 23, 'liveRefresh': True}
             assert app.request('pluginRemove', {'id': 'example.hello'})['success']
@@ -230,18 +281,29 @@ def run(args):
             if args.network or args.updates:
                 assert state['updateChannel'] == 'beta'
             assert state['screenTime']['todayObservedMs'] >= observed, state['screenTime']
-            report['checks']['screenTimePersistence'] = {'beforeMs': observed, 'restartedMs': state['screenTime']['todayObservedMs']}
+            report['checks']['screenTimePersistence'] = {
+                'beforeMs': observed,
+                'restartedMs': state['screenTime']['todayObservedMs'],
+            }
             assert next(t for t in state['todos'] if t['id'] == todo_id)['completed']
             assert next(r for r in state['appRules'] if r['id'] == rule_id)['enabled'] is False
             assert len(next(t for t in state['templates'] if t['id'] == template_id)['stages']) == 2
             assert next(w for w in state['overviewWidgets'] if w['kind'] == 'note')['config']['text'] == '便签数据回归'
             assert app.request('todoDelete', {'id': todo_id})['success']
             rule = next(r for r in state['appRules'] if r['id'] == rule_id)
-            assert app.request('appRuleAction', {'id': rule_id, 'action': 'delete', 'revision': rule['revision']})['success']
+            assert app.request('appRuleAction', {'id': rule_id, 'action': 'delete', 'revision': rule['revision']})[
+                'success'
+            ]
             assert app.request('workflowTemplateDelete', template_id)['success']
             assert app.request('overviewWidgetRemove', {'kind': 'note'})['success']
-            report['checks']['localFeatureData'] = {'todoCompletedAndPersisted': True, 'quickReminderIdempotent': True,
-                'appRulePersisted': True, 'workflowTemplatePersisted': True, 'notePersisted': True, 'deletions': True}
+            report['checks']['localFeatureData'] = {
+                'todoCompletedAndPersisted': True,
+                'quickReminderIdempotent': True,
+                'appRulePersisted': True,
+                'workflowTemplatePersisted': True,
+                'notePersisted': True,
+                'deletions': True,
+            }
             assert app.request('prepareUpdateExit')['success']
             app.process.wait(timeout=20)
         finally:

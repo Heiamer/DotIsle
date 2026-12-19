@@ -7,11 +7,9 @@ namespace island {
 
 /// UI-thread cache for enumerated monitors, invalidated on WM_DISPLAYCHANGE,
 /// WM_DPICHANGED, and WM_SETTINGCHANGE (SPI_SETWORKAREA).
-template <typename DisplayT>
-class DisplayCache {
+template <typename DisplayT> class DisplayCache {
 public:
-    template <typename FetchFn>
-    const std::vector<DisplayT>& get(FetchFn&& fetch) {
+    template <typename FetchFn> const std::vector<DisplayT>& get(FetchFn&& fetch) {
         if (dirty_) {
             displays_ = fetch();
             dirty_ = false;
@@ -38,16 +36,14 @@ private:
 /// invalidated on WM_SETTINGCHANGE and TaskbarCreated.
 class TaskbarSystemCache {
 public:
-    template <typename FetchFn>
-    bool lightTheme(FetchFn&& fetch) {
+    template <typename FetchFn> bool lightTheme(FetchFn&& fetch) {
         if (!lightTheme_.has_value()) {
             lightTheme_ = static_cast<bool>(fetch());
         }
         return *lightTheme_;
     }
 
-    template <typename FetchFn>
-    bool centered(FetchFn&& fetch) {
+    template <typename FetchFn> bool centered(FetchFn&& fetch) {
         if (!centered_.has_value()) {
             centered_ = static_cast<bool>(fetch());
         }
@@ -69,8 +65,7 @@ private:
 
 /// Throttles taskbar window probing and suppression checks to the 200 ms shell
 /// probe cadence (or explicit cache invalidation / monitor change).
-template <typename MonitorHandle, typename ProbeT>
-class TaskbarProbeThrottle {
+template <typename MonitorHandle, typename ProbeT> class TaskbarProbeThrottle {
 public:
     template <typename ProbeFn, typename SuppressFn>
     bool refreshIfNeeded(bool shellProbeTick, MonitorHandle monitor, ProbeFn&& probeFn, SuppressFn&& suppressFn) {
@@ -95,9 +90,7 @@ public:
     bool suppressed() const noexcept { return suppressed_; }
     bool isValid() const noexcept { return valid_; }
 
-    void invalidate() noexcept {
-        valid_ = false;
-    }
+    void invalidate() noexcept { valid_ = false; }
 
     void reset() noexcept {
         valid_ = false;
@@ -172,8 +165,8 @@ struct SideDockSpringGate {
     double tExpand = 0.0;
     double tHide = 0.0;
 
-    bool needsStep(float x, float y, float w, float h, double r, double expand, double hide,
-                   bool seeded, bool forceSnap) const noexcept {
+    bool needsStep(float x, float y, float w, float h, double r, double expand, double hide, bool seeded,
+                   bool forceSnap) const noexcept {
         if (!seeded || forceSnap || !hasTarget || !settled) {
             return true;
         }
@@ -198,9 +191,7 @@ struct SideDockSpringGate {
         settled = false;
     }
 
-    bool isMoving() const noexcept {
-        return hasTarget && !settled;
-    }
+    bool isMoving() const noexcept { return hasTarget && !settled; }
 };
 
 } // namespace island
