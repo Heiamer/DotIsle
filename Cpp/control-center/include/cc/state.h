@@ -3,6 +3,7 @@
 #include "cc/ipc_client.h"
 #include "cc/settings_store.h"
 #include "cc/theme.h"
+#include "cc/widget_catalog.h"
 
 #include <string>
 
@@ -22,6 +23,11 @@ struct ControlCenterState {
     ThemeMode themeMode = ThemeMode::Light;
     SettingsStore store{};
     IslandLiveSnapshot live{};
+
+    // Desktop Widgets page state (Phase 2)
+    WidgetCategory widgetCategory = WidgetCategory::All;
+    std::string selectedWidgetId;
+    int widgetIdCounter = 1;
 
     // Interactive UI state
     std::string hoveredId;

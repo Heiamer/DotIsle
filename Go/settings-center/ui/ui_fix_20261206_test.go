@@ -69,7 +69,14 @@ func TestUIFixOverviewVisibility(t *testing.T) {
 func TestUIFixIslandModuleDrag(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60, a.Page = true, PageIsland60
-	a.onRequest = func(_ string, _ any) (map[string]any, error) { return map[string]any{"success": true}, nil }
+	var committedOrder []string
+	a.onCommand = func(name string, value any) {
+		if name == "update" {
+			if payload, ok := value.(map[string]any); ok && payload["key"] == "IslandModuleOrder" {
+				committedOrder, _ = payload["value"].([]string)
+			}
+		}
+	}
 	tester := ui.NewTester(a.View, 1200, 860)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	tester.Frame()
@@ -88,15 +95,12 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	recordUIFixFrame(t, "03-module-drag-target", tester)
 	tester.Release(x, y+120)
 	tester.Frame()
-	if a.islandDraft.order[2] != "music" || a.islandDraft.order[0] != "devices" {
-		t.Fatal(a.islandDraft.order)
+	order := a.readIslandNative60().order
+	if order[2] != "music" || order[0] != "devices" {
+		t.Fatal(order)
 	}
-	clickUIFix(t, tester, "应用更改")
-	fresh := newTestApp(t)
-	fresh.Data = a.Data
-	fresh.ensureIslandDraft60()
-	if !slices.Equal(fresh.islandDraft.order, a.islandDraft.order) {
-		t.Fatal("order did not restore")
+	if !slices.Equal(committedOrder, order) {
+		t.Fatalf("drag did not commit immediately: got %v, want %v", committedOrder, order)
 	}
 }
 

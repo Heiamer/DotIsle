@@ -139,6 +139,7 @@ func TestCitySaveNeedsExplicitAcknowledgementAndKeepsFailedDraft(t *testing.T) {
 
 func TestCityPromptRendersAndDismisses(t *testing.T) {
 	a := cityTestApp(t)
+	a.maybePromptCity()
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 	if _, ok := tt.Find("保存城市"); !ok {
@@ -152,5 +153,13 @@ func TestCityPromptRendersAndDismisses(t *testing.T) {
 	tt.Frame()
 	if a.cityPrompt != nil {
 		t.Fatal("defer did not dismiss")
+	}
+	if !a.layout.WeatherCityPromptDismissed {
+		t.Fatal("dismissal was not persisted in layout state")
+	}
+	a.BeginCenterVisit()
+	a.maybePromptCity()
+	if a.cityPrompt != nil {
+		t.Fatal("dismissed weather city prompt re-opened on next visit")
 	}
 }

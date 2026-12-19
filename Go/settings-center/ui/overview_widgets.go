@@ -253,10 +253,59 @@ func (a *App) overviewWidget(c *ui.Context, r overviewRect) {
 				}
 				Label(c, label, x, y+115, 11, s.OnSurfaceVariant, false, w)
 			}
-		} else if msg := stateString(data, "", "error"); msg != "" {
-			empty("天气暂不可用", msg, "修改城市")
 		} else {
-			empty("等待天气数据", "点击右上角设置城市后同步", "设置城市")
+			draft := &a.inlineWeather
+			if draft.text == "" {
+				if configured := a.configuredWeatherCity(); configured != "" {
+					draft.text = configured
+				}
+			}
+			Label(c, "设置所在城市", x, y-2, 13, s.OnSurface, true, w-96)
+			Label(c, "等待天气数据", x+w-88, y, 11, s.OnSurfaceVariant, false, 88)
+			saveW := float32(64)
+			inputW := max(float32(100), w-saveW-8)
+			const inputH float32 = 34
+			inputY := y + 24
+			ui.Box(c).Absolute().Left(x).Top(inputY).Width(inputW).Height(inputH).Radius(8).
+				Background(Col(s.High)).Border(1, Col(s.OutlineVariant)).IgnoreInput(true)
+			input := ui.TextInputBase(c, &draft.text).Key("inline-weather-city-input").Absolute().
+				Left(x+10).Top(inputY+6).Width(inputW-20).Height(22).FixedLineHeight(22).
+				Font(textFamily("城市")).FontSize(13).Placeholder("例如 上海 / Beijing").
+				TextColor(Col(s.OnSurface)).Background(ui.Transparent).Border(0, ui.Transparent).
+				MaxLength(64).Label("天气城市 · 例如 上海 / Beijing").Disabled(draft.saving)
+			FieldOutline(c, x, inputY, inputW, inputH, 8, input.Focused() && !draft.saving, s.Primary)
+
+			saveLabel := "保存"
+			if draft.saving {
+				saveLabel = "保存中…"
+			}
+			Button(c, p, "保存天气城市", x+inputW+8, inputY, saveW, inputH, saveLabel, "", false, !draft.saving && a.Connected, func() {
+				a.saveCityDraft(draft)
+			})
+
+			locY := inputY + inputH + 10
+			locLabel := "定位当前城市"
+			if draft.locating {
+				locLabel = "正在定位…"
+			}
+			Button(c, p, "定位天气城市", x, locY, 114, 30, locLabel, "", true, !draft.locating && !draft.saving, func() {
+				a.requestWeatherLocation(draft)
+			})
+
+			hint := "按网络 IP 估算，不上传 GPS"
+			hintCol := s.OnSurfaceVariant
+			if msg := stateString(data, "", "error"); msg != "" && draft.error == "" {
+				hint = msg
+				hintCol = s.Error
+			}
+			if draft.location != "" {
+				hint = "已定位：" + draft.location
+			}
+			if draft.error != "" {
+				hint = draft.error
+				hintCol = s.Error
+			}
+			Label(c, hint, x, locY+36, 11, hintCol, false, w)
 		}
 	case "storage":
 		free, fok := stateFloat(data, "free")
