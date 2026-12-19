@@ -1,5 +1,6 @@
 #include "media.h"
 #include "media_fallback.h"
+#include <winhttp.h>
 #include "handles.h"
 #include "lyrics.h"
 #include "online_lyrics.h"
@@ -8,7 +9,6 @@
 #include "netease_native.h"
 #include "netease_window.h"
 #include "sources.h"
-#include <winhttp.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <winrt/Windows.Foundation.Collections.h>
