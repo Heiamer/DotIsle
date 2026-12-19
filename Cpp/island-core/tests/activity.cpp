@@ -15,10 +15,12 @@
 #include "sound.h"
 #include "sources.h"
 #include "model.h"
+#include "display_link.h"
 #include "telemetry.h"
 #include <atomic>
 #include <bit>
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
 
 using namespace island;
@@ -494,6 +496,79 @@ static void checkTaskbar() {
     }
 }
 
+static void checkDisplayLinks() {
+    auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-link-test-");
+    struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
+    auto folder = root/L"demo-folder";
+    std::filesystem::create_directories(folder);
+    auto writeFile = [](const Path& p) {
+        std::ofstream out(p, std::ios::binary);
+        out << "test";
+    };
+    auto safeTxt = folder/L"readme.txt";
+    auto safePdf = folder/L"report.pdf";
+    writeFile(safeTxt);
+    writeFile(safePdf);
+
+    // Web and mail URLs
+    for (auto validUrl : {L"https://example.com/build", L"http://localhost:8080/status", L"mailto:dev@example.com"}) {
+        auto info = classifyDisplayLink(validUrl);
+        expect(info.kind == DisplayLinkKind::WebUrl && displayLinkValid(validUrl), "safe external URL should pass");
+    }
+
+    // Existing directory and allowed non-executable files
+    expect(classifyDisplayLink(folder.wstring()).kind == DisplayLinkKind::LocalDirectory, "existing directory should classify as LocalDirectory");
+    expect(classifyDisplayLink(safeTxt.wstring()).kind == DisplayLinkKind::LocalFile, "allowed .txt file should classify as LocalFile");
+    expect(classifyDisplayLink(safePdf.wstring()).kind == DisplayLinkKind::LocalFile, "allowed .pdf file should classify as LocalFile");
+
+    // Blocked executable and script extensions (even when files exist on disk)
+    for (auto ext : {L".exe", L".bat", L".cmd", L".com", L".ps1", L".vbs", L".hta", L".lnk",
+                     L".scr", L".msi", L".js", L".wsf", L".msc", L".cpl", L".reg"}) {
+        auto badFile = folder/(Text(L"payload") + ext);
+        writeFile(badFile);
+        expect(!displayLinkValid(badFile.wstring()), "executable/script local file must be rejected");
+        expect(classifyDisplayLink(badFile.wstring()).kind == DisplayLinkKind::Invalid, "executable/script must classify as Invalid");
+    }
+
+    // Alternate data streams, traversal, non-letter drive prefixes, UNC paths, and control characters
+    auto adsPath = safeTxt.wstring() + L":evil";
+    auto traversalPath = folder.wstring() + L"\\..\\demo-folder\\readme.txt";
+    for (auto rejected : {adsPath.c_str(), traversalPath.c_str(), L"1:\\Windows\\System32", L"\\\\server\\share\\dir",
+                          L"https://example.com\n", L"https://", L"mailto:"}) {
+        expect(!displayLinkValid(rejected), "unsafe link syntax must be rejected");
+    }
+
+    // Extensions::display integration & TOCTOU re-validation when folder is deleted after apiDisplaySet
+    Extensions extensions;
+    auto trySet = [&](const Text& id, const Text& link) {
+        Object args, reply;
+        args.SetNamedValue(L"id", str(id));
+        args.SetNamedValue(L"title", str(L"Build"));
+        args.SetNamedValue(L"link", str(link));
+        extensions.display(L"apiDisplaySet", args, reply);
+    };
+    trySet(L"link.web", L"https://github.com/Heiamer/DotIsle");
+    expect(extensions.displayLink(L"link.web") == L"https://github.com/Heiamer/DotIsle", "stored web link");
+    trySet(L"link.dir", folder.wstring());
+    expect(extensions.displayLink(L"link.dir") == folder.wstring(), "stored directory link");
+    try {
+        trySet(L"link.bad", (folder/L"payload.exe").wstring());
+        throw std::runtime_error("apiDisplaySet accepted executable link");
+    } catch (const wchar_t*) {}
+
+    // Simulate TOCTOU: remove directory after apiDisplaySet, then re-validate before apiDisplayOpen
+    std::filesystem::remove_all(folder);
+    expect(classifyDisplayLink(extensions.displayLink(L"link.dir")).kind == DisplayLinkKind::Invalid,
+        "deleted directory must fail TOCTOU re-validation");
+
+    // Destination hints
+    expect(displayLinkHint(L"https://github.com/Heiamer/DotIsle") == L"github.com", "https host hint");
+    expect(displayLinkHint(L"http://user:pass@localhost:8080/a") == L"localhost:8080", "http authority strips credentials");
+    expect(displayLinkHint(L"mailto:dev@example.com?subject=hi") == L"dev@example.com", "mailto recipient hint");
+    expect(displayLinkHint(L"C:\\Projects\\demo\\") == L"demo", "folder name hint");
+    expect(displayLinkHint(L"C:\\") == L"C:\\", "drive root hint");
+}
+
 static void checkPluginButtons() {
     auto root = std::filesystem::temp_directory_path()/uniqueId(L"dotisle-button-test-");
     struct Cleanup { Path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); } } cleanup{root};
@@ -602,6 +677,7 @@ int main() {
     winrt::init_apartment();
     try {
         checkAbi();
+        checkDisplayLinks();
         checkPluginButtons();
         checkSounds();
         checkSources();
