@@ -105,7 +105,7 @@ func (a *App) applyCitySaveReply(draft *cityPromptState, reply map[string]any, e
 	}
 	draft.saving = false
 	if err != nil {
-		draft.error = "保存失败：" + err.Error()
+		draft.error = a.inlineMappedError("天气城市", "保存城市", err)
 		a.Refresh()
 		return
 	}

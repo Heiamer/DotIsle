@@ -23,6 +23,7 @@ type ErrorEntry struct {
 	Timestamp time.Time `json:"timestamp"`
 	Source    string    `json:"source"`
 	Message   string    `json:"message"`
+	Detail    string    `json:"detail,omitempty"`
 }
 
 // BundleInput carries everything needed to assemble a local diagnostics archive.
