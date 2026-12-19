@@ -8,12 +8,12 @@ using namespace island::shelf;
 namespace fs = std::filesystem;
 
 static int g_failures = 0;
-#define CHECK(cond, msg)                                                           \
-    do {                                                                           \
-        if (!(cond)) {                                                             \
-            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);           \
-            ++g_failures;                                                          \
-        }                                                                          \
+#define CHECK(cond, msg)                                                                                               \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(stderr, "[FAIL] Line %d: %s\n", __LINE__, msg);                                               \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 int main() {
@@ -109,10 +109,14 @@ int main() {
         const uint32_t both = kDropEffectCopy | kDropEffectMove;
         CHECK(resolveDropEffect(TransferMode::Copy, 0, both) == kDropEffectCopy, "Copy default");
         CHECK(resolveDropEffect(TransferMode::Move, 0, both) == kDropEffectMove, "Move default");
-        CHECK(resolveDropEffect(TransferMode::Move, kKeyStateControl, both) == kDropEffectCopy, "Ctrl overrides Move -> Copy");
-        CHECK(resolveDropEffect(TransferMode::Copy, kKeyStateShift, both) == kDropEffectMove, "Shift overrides Copy -> Move");
-        CHECK(resolveDropEffect(TransferMode::Move, 0, kDropEffectCopy) == kDropEffectCopy, "Fallback when target only allows Copy");
-        CHECK(resolveDropEffect(TransferMode::Copy, 0, kDropEffectNone) == kDropEffectNone, "None when target disallows all");
+        CHECK(resolveDropEffect(TransferMode::Move, kKeyStateControl, both) == kDropEffectCopy,
+              "Ctrl overrides Move -> Copy");
+        CHECK(resolveDropEffect(TransferMode::Copy, kKeyStateShift, both) == kDropEffectMove,
+              "Shift overrides Copy -> Move");
+        CHECK(resolveDropEffect(TransferMode::Move, 0, kDropEffectCopy) == kDropEffectCopy,
+              "Fallback when target only allows Copy");
+        CHECK(resolveDropEffect(TransferMode::Copy, 0, kDropEffectNone) == kDropEffectNone,
+              "None when target disallows all");
     }
 
     // 5. Formatting and DropAction parsing

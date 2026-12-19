@@ -29,15 +29,22 @@ bool hasClass(HWND hwnd, const wchar_t* expected) {
 }
 
 HWND findChildByClass(HWND parent, DWORD pid, const wchar_t* cls) {
-    struct Ctx { DWORD pid; const wchar_t* cls; HWND found = nullptr; } ctx{pid, cls, nullptr};
-    EnumChildWindows(parent, [](HWND child, LPARAM lp) -> BOOL {
-        auto* c = reinterpret_cast<Ctx*>(lp);
-        if (isOwnedBy(child, c->pid) && hasClass(child, c->cls)) {
-            c->found = child;
-            return FALSE;
-        }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&ctx));
+    struct Ctx {
+        DWORD pid;
+        const wchar_t* cls;
+        HWND found = nullptr;
+    } ctx{pid, cls, nullptr};
+    EnumChildWindows(
+        parent,
+        [](HWND child, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            if (isOwnedBy(child, c->pid) && hasClass(child, c->cls)) {
+                c->found = child;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
     return ctx.found;
 }
 
@@ -49,15 +56,20 @@ struct WindowTree {
 };
 
 std::optional<WindowTree> findWindowTree(DWORD pid) {
-    struct Ctx { DWORD pid; HWND root = nullptr; } ctx{pid, nullptr};
-    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
-        auto* c = reinterpret_cast<Ctx*>(lp);
-        if (isOwnedBy(hwnd, c->pid) && hasClass(hwnd, L"OrpheusBrowserHost")) {
-            c->root = hwnd;
-            return FALSE;
-        }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&ctx));
+    struct Ctx {
+        DWORD pid;
+        HWND root = nullptr;
+    } ctx{pid, nullptr};
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            if (isOwnedBy(hwnd, c->pid) && hasClass(hwnd, L"OrpheusBrowserHost")) {
+                c->root = hwnd;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
     if (!ctx.root) return std::nullopt;
     HWND host = findChildByClass(ctx.root, pid, L"CefBrowserWindow");
     if (!host) return std::nullopt;
@@ -91,8 +103,8 @@ LRESULT CALLBACK attentionWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const intptr_t expRoot = s.root.load(std::memory_order_acquire);
         const DWORD expPid = s.pid.load(std::memory_order_acquire);
         const ULONGLONG until = s.untilMs.load(std::memory_order_acquire);
-        if (expRoot != 0 && reinterpret_cast<intptr_t>(target) == expRoot &&
-            expPid != 0 && owner == expPid && GetTickCount64() <= until) {
+        if (expRoot != 0 && reinterpret_cast<intptr_t>(target) == expRoot && expPid != 0 && owner == expPid &&
+            GetTickCount64() <= until) {
             FLASHWINFO fi{};
             fi.cbSize = sizeof(fi);
             fi.hwnd = target;
@@ -112,7 +124,8 @@ void armAttentionGuard(HWND root, DWORD pid) {
             wc.hInstance = GetModuleHandleW(nullptr);
             wc.lpszClassName = L"DotIsle.NetEase.SeekAttention.v1";
             if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
-            HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
+            HWND hwnd =
+                CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
             if (!hwnd) return;
             UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
             if (shell != 0 && RegisterShellHookWindow(hwnd)) {
@@ -170,7 +183,7 @@ struct HostResizeGuard {
     ~HostResizeGuard() {
         if (active && isOwnedBy(host, pid)) {
             SetWindowPos(host, nullptr, 0, 0, origW, origH,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
             while (std::chrono::steady_clock::now() < until) {
                 RECT r{};
@@ -186,7 +199,9 @@ struct HostResizeGuard {
 struct DpiGuard {
     DPI_AWARENESS_CONTEXT prev = nullptr;
     DpiGuard() { prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }
-    ~DpiGuard() { if (prev) SetThreadDpiAwarenessContext(prev); }
+    ~DpiGuard() {
+        if (prev) SetThreadDpiAwarenessContext(prev);
+    }
 };
 
 bool validSize(int w, int h, UINT dpi) {
@@ -222,12 +237,15 @@ std::optional<TrackRect> resolveSliderFromHandle(IUIAutomation* uia, HWND search
     if (FAILED(found->GetElement(0, &current)) || !current) return std::nullopt;
 
     RECT play{};
-    if (FAILED(current->get_CurrentBoundingRectangle(&play)) || play.right <= play.left || play.bottom <= play.top) return std::nullopt;
+    if (FAILED(current->get_CurrentBoundingRectangle(&play)) || play.right <= play.left || play.bottom <= play.top)
+        return std::nullopt;
 
     ComPtr<IUIAutomationElement> rendererEl;
     if (FAILED(uia->ElementFromHandle(renderer, &rendererEl)) || !rendererEl) return std::nullopt;
     RECT client{};
-    if (FAILED(rendererEl->get_CurrentBoundingRectangle(&client)) || client.right <= client.left || client.bottom <= client.top) return std::nullopt;
+    if (FAILED(rendererEl->get_CurrentBoundingRectangle(&client)) || client.right <= client.left ||
+        client.bottom <= client.top)
+        return std::nullopt;
 
     ComPtr<IUIAutomationTreeWalker> walker;
     if (FAILED(uia->get_RawViewWalker(&walker)) || !walker) return std::nullopt;
@@ -237,12 +255,9 @@ std::optional<TrackRect> resolveSliderFromHandle(IUIAutomation* uia, HWND search
     auto isRow = [&](const RECT& r) -> bool {
         const LONG w = r.right - r.left;
         const LONG h = r.bottom - r.top;
-        return static_cast<double>(w) >= 160.0 * scale &&
-               h > 0 && static_cast<double>(h) <= 24.0 * scale &&
-               r.left <= center && r.right >= center &&
-               r.left >= client.left - 2 && r.right <= client.right + 2 &&
-               r.top >= client.bottom - static_cast<LONG>(180.0 * scale) &&
-               r.bottom <= client.bottom + 2;
+        return static_cast<double>(w) >= 160.0 * scale && h > 0 && static_cast<double>(h) <= 24.0 * scale &&
+               r.left <= center && r.right >= center && r.left >= client.left - 2 && r.right <= client.right + 2 &&
+               r.top >= client.bottom - static_cast<LONG>(180.0 * scale) && r.bottom <= client.bottom + 2;
     };
 
     std::vector<RECT> rows;
@@ -272,8 +287,8 @@ std::optional<TrackRect> resolveSliderFromHandle(IUIAutomation* uia, HWND search
                             RECT r{};
                             CONTROLTYPEID ct = 0;
                             if (SUCCEEDED(inner->get_CurrentBoundingRectangle(&r)) &&
-                                SUCCEEDED(inner->get_CurrentControlType(&ct)) &&
-                                ct == UIA_GroupControlTypeId && isRow(r)) {
+                                SUCCEEDED(inner->get_CurrentControlType(&ct)) && ct == UIA_GroupControlTypeId &&
+                                isRow(r)) {
                                 groups.push_back(r);
                             }
                             ComPtr<IUIAutomationElement> nextInner;
@@ -284,7 +299,8 @@ std::optional<TrackRect> resolveSliderFromHandle(IUIAutomation* uia, HWND search
                     if (groups.size() == 1) actual = groups[0];
                     bool dup = false;
                     for (const auto& ex : rows) {
-                        if (ex.left == actual.left && ex.right == actual.right && ex.top == actual.top && ex.bottom == actual.bottom) {
+                        if (ex.left == actual.left && ex.right == actual.right && ex.top == actual.top &&
+                            ex.bottom == actual.bottom) {
                             dup = true;
                             break;
                         }
@@ -307,11 +323,8 @@ std::optional<TrackRect> resolveSliderFromHandle(IUIAutomation* uia, HWND search
 
     if (rows.size() != 1) return std::nullopt;
     const RECT r = rows[0];
-    return TrackRect{
-        static_cast<double>(r.left - client.left),
-        static_cast<double>(r.right - client.left),
-        (static_cast<double>(r.top - client.top) + static_cast<double>(r.bottom - client.top)) * 0.5
-    };
+    return TrackRect{static_cast<double>(r.left - client.left), static_cast<double>(r.right - client.left),
+                     (static_cast<double>(r.top - client.top) + static_cast<double>(r.bottom - client.top)) * 0.5};
 }
 
 std::optional<TrackRect> findSliderViaUia(HWND root, HWND renderer, int /*width*/, int /*height*/, UINT dpi) {
@@ -413,7 +426,8 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
 
     // 主动向 Chromium renderer 发送 WM_GETOBJECT 唤醒无障碍树，并最多等待 1000ms 直到 UIA 暴露进度条行
     DWORD_PTR uiaWakeRes = 0;
-    SendMessageTimeoutW(renderer, WM_GETOBJECT, 0, static_cast<LPARAM>(OBJID_CLIENT), SMTO_ABORTIFHUNG, 200, &uiaWakeRes);
+    SendMessageTimeoutW(renderer, WM_GETOBJECT, 0, static_cast<LPARAM>(OBJID_CLIENT), SMTO_ABORTIFHUNG, 200,
+                        &uiaWakeRes);
 
     std::optional<TrackRect> track;
     const auto uiaUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
@@ -431,7 +445,8 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
     const double left = std::clamp(track->left, 0.0, static_cast<double>(rect.right - 2));
     const double right = std::clamp(track->right, left + 2.0, static_cast<double>(rect.right - 1));
     const int y = std::clamp<int>(static_cast<int>(std::lround(track->y)), 1, static_cast<int>(rect.bottom - 2));
-    const int x = std::clamp<int>(static_cast<int>(std::lround(left + fraction * (right - left))), 1, static_cast<int>(rect.right - 2));
+    const int x = std::clamp<int>(static_cast<int>(std::lround(left + fraction * (right - left))), 1,
+                                  static_cast<int>(rect.right - 2));
 
     // 避开进度条圆角边缘：在条内缩进 16 DIP 处按下并拖至目标 x
     const int safeLeft = static_cast<int>(std::ceil(left + 16.0 * scale));

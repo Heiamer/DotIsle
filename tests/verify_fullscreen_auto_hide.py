@@ -3,13 +3,14 @@
 Run in an interactive desktop session: the fixture briefly takes foreground focus.
 Never moves or constrains the mouse and never closes another application's window.
 """
+
 import argparse
 import ctypes as c
-from ctypes import wintypes as w
 import json
-from pathlib import Path
 import time
 import uuid
+from ctypes import wintypes as w
+from pathlib import Path
 
 from _harness import poll_until
 from verify_pomodoro import Runtime
@@ -24,8 +25,20 @@ user.MonitorFromPoint.argtypes = [w.POINT, w.DWORD]
 user.MonitorFromPoint.restype = w.HANDLE
 user.GetMonitorInfoW.argtypes = [w.HANDLE, c.POINTER(MonitorInfo)]
 user.GetMonitorInfoW.restype = w.BOOL
-user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, c.c_int, c.c_int,
-                                 c.c_int, c.c_int, w.HWND, w.HMENU, w.HINSTANCE, c.c_void_p]
+user.CreateWindowExW.argtypes = [
+    w.DWORD,
+    w.LPCWSTR,
+    w.LPCWSTR,
+    w.DWORD,
+    c.c_int,
+    c.c_int,
+    c.c_int,
+    c.c_int,
+    w.HWND,
+    w.HMENU,
+    w.HINSTANCE,
+    c.c_void_p,
+]
 user.CreateWindowExW.restype = w.HWND
 user.GetForegroundWindow.restype = w.HWND
 user.SetForegroundWindow.argtypes = [w.HWND]
@@ -67,8 +80,20 @@ def verify(runtime, report):
     info = MonitorInfo(size=c.sizeof(MonitorInfo))
     assert user.GetMonitorInfoW(user.MonitorFromPoint(w.POINT(0, 0), 1), c.byref(info))
     rect = info.monitor
-    fixture = user.CreateWindowExW(0, 'STATIC', 'DotIsle fullscreen verification', 0x80000000,
-                                   rect.left, rect.top, 520, 360, None, None, None, None)
+    fixture = user.CreateWindowExW(
+        0,
+        'STATIC',
+        'DotIsle fullscreen verification',
+        0x80000000,
+        rect.left,
+        rect.top,
+        520,
+        360,
+        None,
+        None,
+        None,
+        None,
+    )
     if not fixture:
         raise c.WinError(c.get_last_error())
     checks = []
@@ -99,9 +124,12 @@ def verify(runtime, report):
             flags = {key: bool(user.IsWindowVisible(hwnd)) for key, hwnd in handles.items()}
             last = (state['islandVisible'], state['fullscreenSuppressed'], state['islandEnabled'], flags)
             assert user.GetForegroundWindow() == fixture, f'{label}: DotIsle must not activate itself'
-            if (last[:3] == (visible, suppressed, enabled) and flags.keys() == ISLAND_WINDOWS
-                    and (all(flags.values()) if visible else not flags['LyricIsland.Native.Visual.v1'])
-                    and (not suppressed or not any(flags.values()))):
+            if (
+                last[:3] == (visible, suppressed, enabled)
+                and flags.keys() == ISLAND_WINDOWS
+                and (all(flags.values()) if visible else not flags['LyricIsland.Native.Visual.v1'])
+                and (not suppressed or not any(flags.values()))
+            ):
                 checks.append(label)
                 return state
             return None
@@ -109,7 +137,7 @@ def verify(runtime, report):
         return poll_until(
             check,
             timeout=timeout,
-            interval=.04,
+            interval=0.04,
             on_timeout=lambda _: AssertionError(f'{label}: {last}'),
         )
 
@@ -118,9 +146,16 @@ def verify(runtime, report):
         app.write_settings()
         path = app.data / 'settings.json'
         settings = json.loads(path.read_text(encoding='utf-8'))
-        settings.update(IslandKeepVisibleEnabled=True, HiddenDisplay='None', Animation=False,
-                        StartupSignatureEnabled=False, StartupGreetingEnabled=False,
-                        WeatherAlertsEnabled=False, GestureTutorialSeen=True, GesturePracticeSeen=True)
+        settings.update(
+            IslandKeepVisibleEnabled=True,
+            HiddenDisplay='None',
+            Animation=False,
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            WeatherAlertsEnabled=False,
+            GestureTutorialSeen=True,
+            GesturePracticeSeen=True,
+        )
         path.write_text(json.dumps(settings), encoding='utf-8')
         prior = user.GetForegroundWindow()
         place(True)
@@ -138,13 +173,13 @@ def verify(runtime, report):
             pump()
             state = expect('state')
             assert state['fullscreenSuppressed'] and state['renderFrames'] == hidden['renderFrames']
-            time.sleep(.04)
+            time.sleep(0.04)
         assert app.timer(timer)['elapsedMs'] >= 1000
         checks.append('Frequent state requests do not present hidden frames or pause the timer')
         while state['rendererGeneration'] == hidden['rendererGeneration']:
             assert time.monotonic() - started < 12, 'Hidden GPU renderer was not released'
             pump()
-            time.sleep(.2)
+            time.sleep(0.2)
             state = expect('state')
             assert state['fullscreenSuppressed'] and state['renderFrames'] == hidden['renderFrames']
         checks.append('Long fullscreen playback releases the idle GPU renderer')

@@ -1,11 +1,12 @@
 """Measure a packaged island and control center in one isolated Windows session."""
+
 import argparse
 import ctypes as c
-from ctypes import wintypes as w
 import json
 import statistics
 import time
 import uuid
+from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ from benchmark_idle_reminders import sample
 from verify_pomodoro import Runtime
 from verify_unified_center import children, stop, user, wait
 
-MIB = 1024 ** 2
+MIB = 1024**2
 PAGES = ('overview', 'plugins', 'island', 'about', 'widgets', 'timers', 'about', 'overview')
 kernel = c.WinDLL('kernel32', use_last_error=True)
 kernel.OpenProcess.restype = w.HANDLE
@@ -28,12 +29,14 @@ def measure(process, seconds):
     rows = []
     while time.monotonic() - start < seconds:
         rows.append(sample(process))
-        time.sleep(.1)
-    return dict(workingMiB=round(statistics.median(r[2] for r in rows) / MIB, 2),
-                privateMiB=round(statistics.median(r[1] for r in rows) / MIB, 2),
-                maxSampleWorkingMiB=round(max(r[2] for r in rows) / MIB, 2),
-                maxSamplePrivateMiB=round(max(r[1] for r in rows) / MIB, 2),
-                cpuMsPerSecond=round((rows[-1][0] - cpu) / (time.monotonic() - start), 2))
+        time.sleep(0.1)
+    return dict(
+        workingMiB=round(statistics.median(r[2] for r in rows) / MIB, 2),
+        privateMiB=round(statistics.median(r[1] for r in rows) / MIB, 2),
+        maxSampleWorkingMiB=round(max(r[2] for r in rows) / MIB, 2),
+        maxSamplePrivateMiB=round(max(r[1] for r in rows) / MIB, 2),
+        cpuMsPerSecond=round((rows[-1][0] - cpu) / (time.monotonic() - start), 2),
+    )
 
 
 def verify(runtime, scratch, captures):
@@ -45,9 +48,13 @@ def verify(runtime, scratch, captures):
         app.write_settings()
         config = app.data / 'settings.json'
         settings = json.loads(config.read_text(encoding='utf-8'))
-        settings.update(StartupSignatureEnabled=False, StartupGreetingEnabled=False,
-                        IslandKeepVisibleEnabled=False, WeatherAlertsEnabled=False,
-                        AllowedSources=['LyricIsland.Verify13'])
+        settings.update(
+            StartupSignatureEnabled=False,
+            StartupGreetingEnabled=False,
+            IslandKeepVisibleEnabled=False,
+            WeatherAlertsEnabled=False,
+            AllowedSources=['LyricIsland.Verify13'],
+        )
         config.write_text(json.dumps(settings), encoding='utf-8')
         version = json.loads((app.runtime / 'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))['version']
         (app.data / 'center-release-notes.json').write_text(json.dumps({'version': version}), encoding='utf-8')
@@ -109,15 +116,22 @@ if __name__ == '__main__':
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--captures', action='store_true')
-    parser.add_argument('--enforce', action='store_true', help='require the optimized budgets (island about 100 MiB; center under 200 MiB)')
+    parser.add_argument(
+        '--enforce',
+        action='store_true',
+        help='require the optimized budgets (island about 100 MiB; center under 200 MiB)',
+    )
     args = parser.parse_args()
     args.report.parent.mkdir(parents=True, exist_ok=True)
     report = verify(args.runtime.resolve(), args.report.resolve().parent / 'budget-data', args.captures)
     island_phases = [report[p] for p in ('resident', 'expanded')]
-    report['meetsBudget'] = (max(p['workingMiB'] for p in island_phases) <= 110
-                             and max(p['maxSampleWorkingMiB'] for p in island_phases) <= 120
-                             and max(p['maxSamplePrivateMiB'] for p in report['center'].values()) <= 200
-                             and not report['rendererAfter10Seconds'] and report['closedCenterExited'])
+    report['meetsBudget'] = (
+        max(p['workingMiB'] for p in island_phases) <= 110
+        and max(p['maxSampleWorkingMiB'] for p in island_phases) <= 120
+        and max(p['maxSamplePrivateMiB'] for p in report['center'].values()) <= 200
+        and not report['rendererAfter10Seconds']
+        and report['closedCenterExited']
+    )
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False), flush=True)
     if args.enforce and not report['meetsBudget']:

@@ -81,8 +81,8 @@ const SourceTypeInfo* findProvider(std::wstring_view id) {
 }
 
 int64_t unixNowSec() {
-    return std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
 }
 
 std::wstring envVar(const wchar_t* name) {
@@ -178,8 +178,7 @@ std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
 
 std::optional<std::string> httpRequest(const std::wstring& url, const std::wstring& method,
                                        const std::vector<std::pair<std::wstring, std::wstring>>& headers,
-                                       const std::string& body, bool ignoreSelfSigned = false,
-                                       int timeoutMs = 2500) {
+                                       const std::string& body, bool ignoreSelfSigned = false, int timeoutMs = 2500) {
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -190,8 +189,8 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     uc.dwUrlPathLength = ARRAYSIZE(path);
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
 
-    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                       WINHTTP_NO_PROXY_BYPASS, 0));
     if (!hSession) return std::nullopt;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
 
@@ -199,8 +198,8 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     if (!hConnect) return std::nullopt;
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr,
-                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+    UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr, WINHTTP_NO_REFERER,
+                                          WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!hReq) return std::nullopt;
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
@@ -213,7 +212,8 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
 
     for (const auto& [k, v] : headers) {
         std::wstring hdr = k + L": " + v + L"\r\n";
-        WinHttpAddRequestHeaders(hReq.get(), hdr.c_str(), static_cast<DWORD>(hdr.size()), WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        WinHttpAddRequestHeaders(hReq.get(), hdr.c_str(), static_cast<DWORD>(hdr.size()),
+                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
     }
 
     BOOL ok = WinHttpSendRequest(hReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
@@ -253,8 +253,7 @@ struct DecryptedCred {
     std::wstring token;
 };
 
-std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& dataDir,
-                                                 const std::wstring& id,
+std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& dataDir, const std::wstring& id,
                                                  const std::wstring& expectedProvider,
                                                  const std::wstring& expectedSite) {
     if (dataDir.empty() || !AiQuotaMonitor::isValidProfileId(id)) return std::nullopt;
@@ -289,7 +288,12 @@ struct LocalReading {
     std::wstring id, provider, name, status, plan;
     double fiveHour = -1.0, weekly = -1.0;
     int64_t sampledAt = 0;
-    struct M { std::wstring label, value; int64_t resetAt = 0; uint64_t window = 0; double remaining = -1.0; };
+    struct M {
+        std::wstring label, value;
+        int64_t resetAt = 0;
+        uint64_t window = 0;
+        double remaining = -1.0;
+    };
     std::vector<M> metrics;
 };
 
@@ -346,7 +350,10 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
                 auto p = entry.path() / L"codex.exe";
                 if (std::filesystem::is_regular_file(p, ec)) {
                     auto wt = std::filesystem::last_write_time(p, ec);
-                    if (!ec && (exe.empty() || wt > bestTime)) { bestTime = wt; exe = p; }
+                    if (!ec && (exe.empty() || wt > bestTime)) {
+                        bestTime = wt;
+                        exe = p;
+                    }
                 }
             }
         }
@@ -371,7 +378,8 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
     si.hStdOutput = outW.get();
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + exe.wstring() + L"\" app-server --listen stdio://";
-    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    BOOL ok =
+        CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     inR.reset();
     outW.reset();
     if (!ok) return std::nullopt;
@@ -393,7 +401,10 @@ std::optional<LocalReading> readCodexAppServer(std::stop_token stop, int64_t now
         while (!stop.stop_requested() && GetTickCount64() < deadline) {
             DWORD avail = 0;
             if (!PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr)) break;
-            if (avail == 0) { Sleep(30); continue; }
+            if (avail == 0) {
+                Sleep(30);
+                continue;
+            }
             char chunk[4096];
             DWORD got = 0;
             if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
@@ -462,7 +473,8 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
             if (!f) continue;
             auto sz = f.tellg();
             if (sz <= 0) continue;
-            uint64_t start = (static_cast<uint64_t>(sz) > kMaxReadBytes) ? (static_cast<uint64_t>(sz) - kMaxReadBytes) : 0;
+            uint64_t start =
+                (static_cast<uint64_t>(sz) > kMaxReadBytes) ? (static_cast<uint64_t>(sz) - kMaxReadBytes) : 0;
             size_t toRead = static_cast<size_t>(static_cast<uint64_t>(sz) - start);
             f.seekg(static_cast<std::streamoff>(start));
             std::string buf(toRead, '\0');
@@ -470,7 +482,8 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
             size_t pos = (start != 0) ? (buf.find('\n') + 1) : 0;
             while (pos < buf.size() && pos != std::string::npos) {
                 auto nl = buf.find('\n', pos);
-                std::string_view line = (nl == std::string::npos) ? std::string_view(buf).substr(pos) : std::string_view(buf).substr(pos, nl - pos);
+                std::string_view line = (nl == std::string::npos) ? std::string_view(buf).substr(pos)
+                                                                  : std::string_view(buf).substr(pos, nl - pos);
                 pos = (nl == std::string::npos) ? buf.size() : nl + 1;
                 if (line.find("rate_limits") == std::string_view::npos) continue;
                 JsonObject ev{nullptr};
@@ -509,7 +522,8 @@ LocalReading sampleClaude(int64_t nowSec) {
         auto cd = std::filesystem::path(lp) / L"Claude-Data";
         if (std::filesystem::is_directory(cd, ec)) {
             for (const auto& e : std::filesystem::directory_iterator(cd, ec)) {
-                if (e.is_directory(ec) && std::filesystem::is_regular_file(e.path() / L"config.json", ec)) dirs.push_back(e.path());
+                if (e.is_directory(ec) && std::filesystem::is_regular_file(e.path() / L"config.json", ec))
+                    dirs.push_back(e.path());
             }
         }
         auto pkgs = std::filesystem::path(lp) / L"Packages";
@@ -581,15 +595,18 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
     // 优先解析新版 groups / buckets 结构（对应 ai_quota_antigravity.rs）
     JsonArray groupsArr{nullptr};
     if (auto rv = root.TryLookup(L"response"); rv && rv.ValueType() == JsonValueType::Object) {
-        if (auto gv = rv.GetObject().TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array) groupsArr = gv.GetArray();
+        if (auto gv = rv.GetObject().TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array)
+            groupsArr = gv.GetArray();
     }
     if (!groupsArr) {
-        if (auto gv = root.TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array) groupsArr = gv.GetArray();
+        if (auto gv = root.TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array)
+            groupsArr = gv.GetArray();
     }
     if (!groupsArr) {
         if (auto cv = root.TryLookup(L"command"); cv && cv.ValueType() == JsonValueType::Object) {
             if (auto dv = cv.GetObject().TryLookup(L"data"); dv && dv.ValueType() == JsonValueType::Object) {
-                if (auto gv = dv.GetObject().TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array) groupsArr = gv.GetArray();
+                if (auto gv = dv.GetObject().TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array)
+                    groupsArr = gv.GetArray();
             }
         }
     }
@@ -614,14 +631,23 @@ bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
                 auto win = jsonStr(bk, L"window");
                 uint64_t wm = 0;
                 std::wstring period = jsonStr(bk, L"displayName");
-                if (win == L"5h" || bid.ends_with(L"-5h")) { period = L"5 小时"; wm = 300; }
-                else if (win == L"weekly" || win == L"7d" || bid.ends_with(L"-weekly")) { period = L"每周"; wm = 10080; }
-                else if (win == L"daily" || win == L"1d" || bid.ends_with(L"-daily")) { period = L"每日"; wm = 1440; }
+                if (win == L"5h" || bid.ends_with(L"-5h")) {
+                    period = L"5 小时";
+                    wm = 300;
+                } else if (win == L"weekly" || win == L"7d" || bid.ends_with(L"-weekly")) {
+                    period = L"每周";
+                    wm = 10080;
+                } else if (win == L"daily" || win == L"1d" || bid.ends_with(L"-daily")) {
+                    period = L"每日";
+                    wm = 1440;
+                }
                 if (period.empty()) period = bid.empty() ? L"额度" : bid;
                 std::wstring label = gName.empty() ? period : (gName + L" · " + period);
                 int64_t reset = 0;
-                if (auto ts = parseStampSec(bk.TryLookup(L"resetTime"))) reset = *ts;
-                else if (auto ts2 = parseStampSec(bk.TryLookup(L"reset_time"))) reset = *ts2;
+                if (auto ts = parseStampSec(bk.TryLookup(L"resetTime")))
+                    reset = *ts;
+                else if (auto ts2 = parseStampSec(bk.TryLookup(L"reset_time")))
+                    reset = *ts2;
                 r.metrics.push_back({label, formatPercentLeft(left), reset, wm, left});
                 if (wm == 300 && (r.fiveHour < 0.0 || left < r.fiveHour)) r.fiveHour = left;
                 if (wm == 10080 && (r.weekly < 0.0 || left < r.weekly)) r.weekly = left;
@@ -679,7 +705,8 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     si.hStdError = outW.get();
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + exe.wstring() + L"\" usage --json";
-    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    BOOL ok =
+        CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     outW.reset();
     if (!ok) return std::nullopt;
     UniqueHandle proc(pi.hProcess);
@@ -694,15 +721,18 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
         if (avail == 0) {
             if (WaitForSingleObject(proc.get(), 40) == WAIT_OBJECT_0) {
                 while (PeekNamedPipe(outR.get(), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-                    char chunk[4096]; DWORD got = 0;
-                    if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
+                    char chunk[4096];
+                    DWORD got = 0;
+                    if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0)
+                        break;
                     out.append(chunk, got);
                 }
                 break;
             }
             continue;
         }
-        char chunk[4096]; DWORD got = 0;
+        char chunk[4096];
+        DWORD got = 0;
         if (!ReadFile(outR.get(), chunk, std::min<DWORD>(avail, sizeof(chunk)), &got, nullptr) || got == 0) break;
         out.append(chunk, got);
         if (out.size() > 512 * 1024) break;
@@ -714,13 +744,15 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     if (start == std::string::npos) return std::nullopt;
     JsonObject root{nullptr};
     if (!JsonObject::TryParse(utf8ToWide(out.substr(start)), root) || !root) return std::nullopt;
-    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"已连接", L"Antigravity CLI", -1.0, -1.0, nowSec, {}};
+    LocalReading r{
+        L"antigravity-local", L"antigravity", L"Antigravity", L"已连接", L"Antigravity CLI", -1.0, -1.0, nowSec, {}};
     if (parseAntigravityJson(root, r)) return r;
     return std::nullopt;
 }
 
 LocalReading sampleAntigravity(int64_t nowSec) {
-    LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"等待 Antigravity 启动", L"", -1.0, -1.0, nowSec, {}};
+    LocalReading blank{
+        L"antigravity-local", L"antigravity", L"Antigravity", L"等待 Antigravity 启动", L"", -1.0, -1.0, nowSec, {}};
     auto up = envVar(L"USERPROFILE");
     if (!up.empty()) {
         std::error_code ec;
@@ -765,15 +797,23 @@ LocalReading sampleAntigravity(int64_t nowSec) {
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
                 for (const auto& u : urls) {
-                    auto resp = httpRequest(u, L"POST", {
-                        {L"Content-Type", L"application/json"},
-                        {L"Connect-Protocol-Version", L"1"},
-                        {L"X-Codeium-Csrf-Token", token}
-                    }, "{}", true, 1200);
+                    auto resp = httpRequest(u, L"POST",
+                                            {{L"Content-Type", L"application/json"},
+                                             {L"Connect-Protocol-Version", L"1"},
+                                             {L"X-Codeium-Csrf-Token", token}},
+                                            "{}", true, 1200);
                     if (!resp) continue;
                     JsonObject root{nullptr};
                     if (!JsonObject::TryParse(utf8ToWide(*resp), root) || !root) continue;
-                    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"已连接", L"本机守护进程", -1.0, -1.0, nowSec, {}};
+                    LocalReading r{L"antigravity-local",
+                                   L"antigravity",
+                                   L"Antigravity",
+                                   L"已连接",
+                                   L"本机守护进程",
+                                   -1.0,
+                                   -1.0,
+                                   nowSec,
+                                   {}};
                     if (parseAntigravityJson(root, r)) return r;
                 }
             }
@@ -799,9 +839,8 @@ LocalReading sampleCursor(int64_t nowSec) {
 
 // ---------- 4. 外部 API Key / 中转站采样 ----------
 
-LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider,
-                                   const std::wstring& site, const std::wstring& name,
-                                   const std::filesystem::path& dataDir, int64_t nowSec) {
+LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider, const std::wstring& site,
+                                   const std::wstring& name, const std::filesystem::path& dataDir, int64_t nowSec) {
     auto* info = findProvider(provider);
     std::wstring displayName = !name.empty() ? name : (info ? std::wstring(info->name) : provider);
     LocalReading r{id, provider, displayName, L"等待检测", L"", -1.0, -1.0, nowSec, {}};
@@ -815,7 +854,10 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     auto bearer = L"Bearer " + cred->token;
     if (provider == L"deepseek") {
         auto resp = httpRequest(L"https://api.deepseek.com/user/balance", L"GET", {{L"Authorization", bearer}}, "");
-        if (!resp) { r.status = L"请求失败"; return r; }
+        if (!resp) {
+            r.status = L"请求失败";
+            return r;
+        }
         JsonObject doc{nullptr};
         if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
             auto arrVal = doc.TryLookup(L"balance_infos");
@@ -824,9 +866,12 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
                     if (iv.ValueType() != JsonValueType::Object) continue;
                     auto obj = iv.GetObject();
                     auto cur = jsonStr(obj, L"currency");
-                    if (auto v = jsonNum(obj, L"total_balance")) r.metrics.push_back({L"账户余额", formatMoney(*v, cur), 0, 0, -1.0});
-                    if (auto v = jsonNum(obj, L"granted_balance")) r.metrics.push_back({L"赠送余额", formatMoney(*v, cur), 0, 0, -1.0});
-                    if (auto v = jsonNum(obj, L"topped_up_balance")) r.metrics.push_back({L"充值余额", formatMoney(*v, cur), 0, 0, -1.0});
+                    if (auto v = jsonNum(obj, L"total_balance"))
+                        r.metrics.push_back({L"账户余额", formatMoney(*v, cur), 0, 0, -1.0});
+                    if (auto v = jsonNum(obj, L"granted_balance"))
+                        r.metrics.push_back({L"赠送余额", formatMoney(*v, cur), 0, 0, -1.0});
+                    if (auto v = jsonNum(obj, L"topped_up_balance"))
+                        r.metrics.push_back({L"充值余额", formatMoney(*v, cur), 0, 0, -1.0});
                 }
             }
         }
@@ -844,7 +889,8 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
                     auto total = jsonNum(dv.GetObject(), L"total_credits");
                     auto usage = jsonNum(dv.GetObject(), L"total_usage");
                     if (total && usage) {
-                        r.metrics.push_back({L"账户余额", formatMoney(std::max(0.0, *total - *usage), L"USD"), 0, 0, -1.0});
+                        r.metrics.push_back(
+                            {L"账户余额", formatMoney(std::max(0.0, *total - *usage), L"USD"), 0, 0, -1.0});
                     }
                 }
             }
@@ -854,14 +900,17 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"kimi-platform") {
-        auto resp = httpRequest(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp =
+            httpRequest(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "");
         if (resp) {
             JsonObject doc{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
                 auto dv = doc.TryLookup(L"data");
                 if (dv && dv.ValueType() == JsonValueType::Object) {
-                    if (auto v = jsonNum(dv.GetObject(), L"available_balance")) r.metrics.push_back({L"账户余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
-                    if (auto v = jsonNum(dv.GetObject(), L"voucher_balance")) r.metrics.push_back({L"赠送余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
+                    if (auto v = jsonNum(dv.GetObject(), L"available_balance"))
+                        r.metrics.push_back({L"账户余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
+                    if (auto v = jsonNum(dv.GetObject(), L"voucher_balance"))
+                        r.metrics.push_back({L"赠送余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
                 }
             }
         }
@@ -871,7 +920,8 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
 
     if (provider == L"newapi" || provider == L"sub2api") {
         std::wstring base = site;
-        while (!base.empty() && base.back() == L'/') base.pop_back();
+        while (!base.empty() && base.back() == L'/')
+            base.pop_back();
         if (base.ends_with(L"/v1")) base.resize(base.size() - 3);
         auto sub = httpRequest(base + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "");
         auto usg = httpRequest(base + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "");
@@ -919,20 +969,23 @@ AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
         row.SetNamedValue(L"id", JsonValue::CreateStringValue(item.id));
         row.SetNamedValue(L"name", JsonValue::CreateStringValue(item.name));
         row.SetNamedValue(L"mode", JsonValue::CreateStringValue(item.mode));
-        if (item.suggestedAgent) row.SetNamedValue(L"suggestedAgent", JsonValue::CreateStringValue(item.suggestedAgent));
+        if (item.suggestedAgent)
+            row.SetNamedValue(L"suggestedAgent", JsonValue::CreateStringValue(item.suggestedAgent));
         arr.Append(row);
     }
     return arr;
 }
 
 bool AiQuotaMonitor::isValidProfileId(std::wstring_view id) {
-    return id.size() == 32 && std::ranges::all_of(id, [](wchar_t c) {
-        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f');
-    });
+    return id.size() == 32 &&
+           std::ranges::all_of(id, [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); });
 }
 
 bool AiQuotaMonitor::validateProfile(const Object& profile, std::wstring* errorOut) {
-    if (!profile) { if (errorOut) *errorOut = L"参数为空"; return false; }
+    if (!profile) {
+        if (errorOut) *errorOut = L"参数为空";
+        return false;
+    }
     auto id = jsonStr(profile, L"id");
     auto prov = jsonStr(profile, L"provider");
     auto site = jsonStr(profile, L"site");
@@ -1018,7 +1071,8 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
         for (const auto& item : profilesArr) {
             if (item.ValueType() != JsonValueType::Object) continue;
             auto o = item.GetObject();
-            job.profiles.emplace_back(jsonStr(o, L"id"), jsonStr(o, L"provider"), jsonStr(o, L"site"), jsonStr(o, L"name"));
+            job.profiles.emplace_back(jsonStr(o, L"id"), jsonStr(o, L"provider"), jsonStr(o, L"site"),
+                                      jsonStr(o, L"name"));
         }
     }
 
@@ -1054,7 +1108,8 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             int64_t nowSec = unixNowSec();
             auto convert = [](const LocalReading& lr) {
                 Reading r{lr.id, lr.provider, lr.name, lr.status, lr.plan, lr.fiveHour, lr.weekly, lr.sampledAt, {}};
-                for (const auto& m : lr.metrics) r.metrics.push_back({m.label, m.value, m.resetAt, m.window, m.remaining});
+                for (const auto& m : lr.metrics)
+                    r.metrics.push_back({m.label, m.value, m.resetAt, m.window, m.remaining});
                 return r;
             };
             if (job.codex && !stop.stop_requested()) fresh.push_back(convert(sampleCodex(stop, nowSec)));
@@ -1069,8 +1124,8 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
         {
             std::lock_guard lock(mutex);
             if (job.gen == latestGen) {
-                const bool configured = job.enabled &&
-                    (job.codex || job.claude || job.antigravity || job.cursor || !job.profiles.empty());
+                const bool configured =
+                    job.enabled && (job.codex || job.claude || job.antigravity || job.cursor || !job.profiles.empty());
                 lastConfigured = configured;
                 // 提取首个有效读数并更新连续失败计数（PRD §3.3）
                 PrimarySummary picked{};
@@ -1080,7 +1135,10 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                     double pct = r.fiveHour >= 0.0 ? r.fiveHour : r.weekly;
                     if (pct < 0.0) {
                         for (const auto& m : r.metrics) {
-                            if (m.remaining >= 0.0) { pct = m.remaining; break; }
+                            if (m.remaining >= 0.0) {
+                                pct = m.remaining;
+                                break;
+                            }
                         }
                     }
                     if (pct >= 0.0) {
@@ -1093,9 +1151,9 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                                 int64_t diff = m.resetAt - nowSec;
                                 int64_t hours = diff / 3600;
                                 int64_t mins = (diff % 3600) / 60;
-                                picked.resetLabel = hours > 0
-                                    ? (std::to_wstring(hours) + L"h " + std::to_wstring(mins) + L"m 后重置")
-                                    : (std::to_wstring(std::max<int64_t>(1, mins)) + L"m 后重置");
+                                picked.resetLabel =
+                                    hours > 0 ? (std::to_wstring(hours) + L"h " + std::to_wstring(mins) + L"m 后重置")
+                                              : (std::to_wstring(std::max<int64_t>(1, mins)) + L"m 后重置");
                                 break;
                             }
                         }
@@ -1125,14 +1183,22 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
                                                 const std::filesystem::path& dataDir) {
     // 归一化 settings 缺省字段
     Object s;
-    s.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"enabled", false)));
-    s.SetNamedValue(L"codex", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"codex", false)));
-    s.SetNamedValue(L"claude", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"claude", false)));
-    s.SetNamedValue(L"antigravity", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"antigravity", false)));
-    s.SetNamedValue(L"cursor", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"cursor", false)));
-    s.SetNamedValue(L"codexQuestions", JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"codexQuestions", false)));
-    s.SetNamedValue(L"fiveHour", JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"fiveHour", 20) : 20));
-    s.SetNamedValue(L"weekly", JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"weekly", 10) : 10));
+    s.SetNamedValue(L"enabled",
+                    JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"enabled", false)));
+    s.SetNamedValue(L"codex",
+                    JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"codex", false)));
+    s.SetNamedValue(L"claude",
+                    JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"claude", false)));
+    s.SetNamedValue(L"antigravity",
+                    JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"antigravity", false)));
+    s.SetNamedValue(L"cursor",
+                    JsonValue::CreateBooleanValue(settingsObj && settingsObj.GetNamedBoolean(L"cursor", false)));
+    s.SetNamedValue(L"codexQuestions", JsonValue::CreateBooleanValue(
+                                           settingsObj && settingsObj.GetNamedBoolean(L"codexQuestions", false)));
+    s.SetNamedValue(L"fiveHour",
+                    JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"fiveHour", 20) : 20));
+    s.SetNamedValue(L"weekly",
+                    JsonValue::CreateNumberValue(settingsObj ? settingsObj.GetNamedNumber(L"weekly", 10) : 10));
     auto cur = settingsObj ? jsonStr(settingsObj, L"relayCurrency") : L"";
     if (cur != L"USD" && cur != L"CNY" && cur != L"POINTS") cur = L"USD";
     s.SetNamedValue(L"relayCurrency", JsonValue::CreateStringValue(cur));
@@ -1147,12 +1213,15 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     Array rArr;
     {
         std::lock_guard lock(mutex);
-        for (const auto& r : readings) rArr.Append(readingToJson(r));
+        for (const auto& r : readings)
+            rArr.Append(readingToJson(r));
     }
     const bool isPending = pending.load(std::memory_order_acquire);
     out.SetNamedValue(L"readings", rArr);
     out.SetNamedValue(L"pending", JsonValue::CreateBooleanValue(isPending));
-    out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false) ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
+    out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false)
+                                                                  ? L"未启用"
+                                                                  : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     out.SetNamedValue(L"catalog", catalog());
     out.SetNamedValue(L"profiles", profilesArr ? profilesArr : Array{});

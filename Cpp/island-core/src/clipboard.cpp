@@ -25,13 +25,11 @@ std::wstring utf8ToWide(std::string_view input) {
             cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(input[i + 1]) & 0x3F);
             i += 2;
         } else if ((c & 0xF0) == 0xE0 && i + 2 < input.size()) {
-            cp = ((c & 0x0F) << 12) |
-                 ((static_cast<unsigned char>(input[i + 1]) & 0x3F) << 6) |
+            cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(input[i + 1]) & 0x3F) << 6) |
                  (static_cast<unsigned char>(input[i + 2]) & 0x3F);
             i += 3;
         } else if ((c & 0xF8) == 0xF0 && i + 3 < input.size()) {
-            cp = ((c & 0x07) << 18) |
-                 ((static_cast<unsigned char>(input[i + 1]) & 0x3F) << 12) |
+            cp = ((c & 0x07) << 18) | ((static_cast<unsigned char>(input[i + 1]) & 0x3F) << 12) |
                  ((static_cast<unsigned char>(input[i + 2]) & 0x3F) << 6) |
                  (static_cast<unsigned char>(input[i + 3]) & 0x3F);
             i += 4;
@@ -92,13 +90,27 @@ void appendJsonString(std::string& out, std::wstring_view wide) {
     out.push_back('"');
     for (unsigned char c : utf8) {
         switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\b':
+            out += "\\b";
+            break;
+        case '\f':
+            out += "\\f";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
         default:
             if (c < 0x20) {
                 static constexpr char hex[] = "0123456789abcdef";
@@ -145,26 +157,47 @@ struct JsonCursor {
                 if (pos >= src.size()) return false;
                 char esc = src[pos++];
                 switch (esc) {
-                case '"': out.push_back('"'); break;
-                case '\\': out.push_back('\\'); break;
-                case '/': out.push_back('/'); break;
-                case 'b': out.push_back('\b'); break;
-                case 'f': out.push_back('\f'); break;
-                case 'n': out.push_back('\n'); break;
-                case 'r': out.push_back('\r'); break;
-                case 't': out.push_back('\t'); break;
+                case '"':
+                    out.push_back('"');
+                    break;
+                case '\\':
+                    out.push_back('\\');
+                    break;
+                case '/':
+                    out.push_back('/');
+                    break;
+                case 'b':
+                    out.push_back('\b');
+                    break;
+                case 'f':
+                    out.push_back('\f');
+                    break;
+                case 'n':
+                    out.push_back('\n');
+                    break;
+                case 'r':
+                    out.push_back('\r');
+                    break;
+                case 't':
+                    out.push_back('\t');
+                    break;
                 case 'u': {
                     if (pos + 4 > src.size()) return false;
                     uint32_t code = 0;
                     for (int k = 0; k < 4; ++k) {
                         char h = src[pos++];
                         code <<= 4;
-                        if (h >= '0' && h <= '9') code |= static_cast<uint32_t>(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= static_cast<uint32_t>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= static_cast<uint32_t>(h - 'A' + 10);
-                        else return false;
+                        if (h >= '0' && h <= '9')
+                            code |= static_cast<uint32_t>(h - '0');
+                        else if (h >= 'a' && h <= 'f')
+                            code |= static_cast<uint32_t>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F')
+                            code |= static_cast<uint32_t>(h - 'A' + 10);
+                        else
+                            return false;
                     }
-                    if (code < 0x80) out.push_back(static_cast<char>(code));
+                    if (code < 0x80)
+                        out.push_back(static_cast<char>(code));
                     else if (code < 0x800) {
                         out.push_back(static_cast<char>(0xC0 | (code >> 6)));
                         out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
@@ -175,7 +208,8 @@ struct JsonCursor {
                     }
                     break;
                 }
-                default: return false;
+                default:
+                    return false;
                 }
             } else {
                 out.push_back(c);
@@ -238,12 +272,22 @@ struct JsonCursor {
                 if (!consume(',')) return false;
             }
         }
-        if (src.substr(pos).starts_with("true")) { pos += 4; return true; }
-        if (src.substr(pos).starts_with("false")) { pos += 5; return true; }
-        if (src.substr(pos).starts_with("null")) { pos += 4; return true; }
+        if (src.substr(pos).starts_with("true")) {
+            pos += 4;
+            return true;
+        }
+        if (src.substr(pos).starts_with("false")) {
+            pos += 5;
+            return true;
+        }
+        if (src.substr(pos).starts_with("null")) {
+            pos += 4;
+            return true;
+        }
         if (c == '-' || (c >= '0' && c <= '9')) {
             ++pos;
-            while (pos < src.size() && ((src[pos] >= '0' && src[pos] <= '9') || src[pos] == '.' || src[pos] == 'e' || src[pos] == 'E' || src[pos] == '+' || src[pos] == '-')) {
+            while (pos < src.size() && ((src[pos] >= '0' && src[pos] <= '9') || src[pos] == '.' || src[pos] == 'e' ||
+                                        src[pos] == 'E' || src[pos] == '+' || src[pos] == '-')) {
                 ++pos;
             }
             return true;
@@ -307,13 +351,16 @@ uint64_t clipboardFingerprintImage(uint32_t width, uint32_t height, const uint8_
 }
 
 std::wstring clipboardNormalizeAppName(std::wstring_view raw) {
-    while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t' || raw.front() == L'"')) raw.remove_prefix(1);
-    while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t' || raw.back() == L'"')) raw.remove_suffix(1);
+    while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t' || raw.front() == L'"'))
+        raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t' || raw.back() == L'"'))
+        raw.remove_suffix(1);
     auto sep = raw.find_last_of(L"\\/");
     if (sep != std::wstring_view::npos) raw.remove_prefix(sep + 1);
     std::wstring out;
     out.reserve(raw.size());
-    for (wchar_t c : raw) out.push_back(asciiLower(c));
+    for (wchar_t c : raw)
+        out.push_back(asciiLower(c));
     if (out.ends_with(L".exe")) out.resize(out.size() - 4);
     return out;
 }
@@ -338,7 +385,8 @@ std::wstring clipboardMakeTextPreview(std::wstring_view text, size_t maxChars) {
         out.push_back(c);
         lastSpace = false;
     }
-    while (!out.empty() && out.back() == L' ') out.pop_back();
+    while (!out.empty() && out.back() == L' ')
+        out.pop_back();
     return out;
 }
 
@@ -366,9 +414,12 @@ std::wstring clipboardMakeImagePreview(uint32_t width, uint32_t height, uint64_t
 
 std::wstring clipboardKindBadge(ClipboardKind kind) {
     switch (kind) {
-    case ClipboardKind::text: return L"文本";
-    case ClipboardKind::image: return L"图片";
-    case ClipboardKind::files: return L"文件";
+    case ClipboardKind::text:
+        return L"文本";
+    case ClipboardKind::image:
+        return L"图片";
+    case ClipboardKind::files:
+        return L"文件";
     }
     return L"文本";
 }
@@ -376,16 +427,16 @@ std::wstring clipboardKindBadge(ClipboardKind kind) {
 bool clipboardContainsInsensitive(std::wstring_view haystack, std::wstring_view needle) {
     if (needle.empty()) return true;
     if (haystack.size() < needle.size()) return false;
-    auto it = std::search(
-        haystack.begin(), haystack.end(),
-        needle.begin(), needle.end(),
-        [](wchar_t a, wchar_t b) { return asciiLower(a) == asciiLower(b); });
+    auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+                          [](wchar_t a, wchar_t b) { return asciiLower(a) == asciiLower(b); });
     return it != haystack.end();
 }
 
 bool clipboardMatchesQuery(const ClipboardEntry& entry, std::wstring_view query) {
-    while (!query.empty() && (query.front() == L' ' || query.front() == L'\t')) query.remove_prefix(1);
-    while (!query.empty() && (query.back() == L' ' || query.back() == L'\t')) query.remove_suffix(1);
+    while (!query.empty() && (query.front() == L' ' || query.front() == L'\t'))
+        query.remove_prefix(1);
+    while (!query.empty() && (query.back() == L' ' || query.back() == L'\t'))
+        query.remove_suffix(1);
     if (query.empty()) return true;
     if (clipboardContainsInsensitive(entry.preview, query)) return true;
     if (!entry.fullText.empty() && clipboardContainsInsensitive(entry.fullText, query)) return true;
@@ -427,16 +478,12 @@ std::wstring ClipboardHistory::nextId() {
     return L"clip-" + std::to_wstring(nextSeq_++);
 }
 
-const ClipboardEntry* ClipboardHistory::recordText(
-    std::wstring_view text,
-    const ClipboardPrivacyFlags& privacy,
-    uint64_t timestampMs,
-    std::wstring_view timeLabel) {
+const ClipboardEntry* ClipboardHistory::recordText(std::wstring_view text, const ClipboardPrivacyFlags& privacy,
+                                                   uint64_t timestampMs, std::wstring_view timeLabel) {
     if (shouldIgnore(privacy)) return nullptr;
     if (text.empty()) return nullptr;
-    bool allSpace = std::all_of(text.begin(), text.end(), [](wchar_t c) {
-        return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
-    });
+    bool allSpace = std::all_of(text.begin(), text.end(),
+                                [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; });
     if (allSpace) return nullptr;
 
     ClipboardEntry entry;
@@ -457,11 +504,9 @@ const ClipboardEntry* ClipboardHistory::recordText(
     return insertOrBump(std::move(entry));
 }
 
-const ClipboardEntry* ClipboardHistory::recordFiles(
-    const std::vector<std::wstring>& files,
-    const ClipboardPrivacyFlags& privacy,
-    uint64_t timestampMs,
-    std::wstring_view timeLabel) {
+const ClipboardEntry* ClipboardHistory::recordFiles(const std::vector<std::wstring>& files,
+                                                    const ClipboardPrivacyFlags& privacy, uint64_t timestampMs,
+                                                    std::wstring_view timeLabel) {
     if (shouldIgnore(privacy)) return nullptr;
     if (files.empty()) return nullptr;
 
@@ -487,17 +532,12 @@ const ClipboardEntry* ClipboardHistory::recordFiles(
     return insertOrBump(std::move(entry));
 }
 
-const ClipboardEntry* ClipboardHistory::recordImage(
-    uint32_t width,
-    uint32_t height,
-    uint64_t byteSize,
-    uint32_t thumbW,
-    uint32_t thumbH,
-    std::shared_ptr<const std::vector<uint8_t>> thumbBgra,
-    std::shared_ptr<const std::vector<uint8_t>> dibBytes,
-    const ClipboardPrivacyFlags& privacy,
-    uint64_t timestampMs,
-    std::wstring_view timeLabel) {
+const ClipboardEntry* ClipboardHistory::recordImage(uint32_t width, uint32_t height, uint64_t byteSize, uint32_t thumbW,
+                                                    uint32_t thumbH,
+                                                    std::shared_ptr<const std::vector<uint8_t>> thumbBgra,
+                                                    std::shared_ptr<const std::vector<uint8_t>> dibBytes,
+                                                    const ClipboardPrivacyFlags& privacy, uint64_t timestampMs,
+                                                    std::wstring_view timeLabel) {
     if (shouldIgnore(privacy)) return nullptr;
     if (width == 0 && height == 0 && (!dibBytes || dibBytes->empty())) return nullptr;
 
@@ -518,12 +558,13 @@ const ClipboardEntry* ClipboardHistory::recordImage(
     entry.sourceApp = privacy.sourceProcess;
     entry.timestampMs = timestampMs;
     entry.timeLabel.assign(timeLabel);
-    const uint8_t* fpData = entry.dibBytes && !entry.dibBytes->empty()
-        ? entry.dibBytes->data()
-        : (entry.thumbnailBgra && !entry.thumbnailBgra->empty() ? entry.thumbnailBgra->data() : nullptr);
+    const uint8_t* fpData =
+        entry.dibBytes && !entry.dibBytes->empty()
+            ? entry.dibBytes->data()
+            : (entry.thumbnailBgra && !entry.thumbnailBgra->empty() ? entry.thumbnailBgra->data() : nullptr);
     const size_t fpSize = entry.dibBytes && !entry.dibBytes->empty()
-        ? entry.dibBytes->size()
-        : (entry.thumbnailBgra ? entry.thumbnailBgra->size() : 0);
+                              ? entry.dibBytes->size()
+                              : (entry.thumbnailBgra ? entry.thumbnailBgra->size() : 0);
     entry.fingerprint = clipboardFingerprintImage(width, height, fpData, fpSize);
     return insertOrBump(std::move(entry));
 }
@@ -534,9 +575,12 @@ const ClipboardEntry* ClipboardHistory::insertOrBump(ClipboardEntry entry) {
         auto& existing = entries_[i];
         if (existing.kind == entry.kind && existing.fingerprint == entry.fingerprint) {
             bool same = false;
-            if (entry.kind == ClipboardKind::text) same = (existing.fullText == entry.fullText);
-            else if (entry.kind == ClipboardKind::files) same = (existing.files == entry.files);
-            else same = (existing.imageWidth == entry.imageWidth && existing.imageHeight == entry.imageHeight);
+            if (entry.kind == ClipboardKind::text)
+                same = (existing.fullText == entry.fullText);
+            else if (entry.kind == ClipboardKind::files)
+                same = (existing.files == entry.files);
+            else
+                same = (existing.imageWidth == entry.imageWidth && existing.imageHeight == entry.imageHeight);
             if (same) {
                 existing.timestampMs = entry.timestampMs;
                 if (!entry.timeLabel.empty()) existing.timeLabel = entry.timeLabel;
@@ -554,7 +598,8 @@ const ClipboardEntry* ClipboardHistory::insertOrBump(ClipboardEntry entry) {
                     ClipboardEntry moved = std::move(existing);
                     entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(i));
                     size_t firstUnpinned = pinnedCount();
-                    auto it = entries_.insert(entries_.begin() + static_cast<ptrdiff_t>(firstUnpinned), std::move(moved));
+                    auto it =
+                        entries_.insert(entries_.begin() + static_cast<ptrdiff_t>(firstUnpinned), std::move(moved));
                     return &(*it);
                 }
                 return &entries_[i];
@@ -574,18 +619,15 @@ const ClipboardEntry* ClipboardHistory::insertOrBump(ClipboardEntry entry) {
 }
 
 void ClipboardHistory::sortPinnedFirst() {
-    std::stable_partition(entries_.begin(), entries_.end(), [](const ClipboardEntry& e) {
-        return e.pinned;
-    });
+    std::stable_partition(entries_.begin(), entries_.end(), [](const ClipboardEntry& e) { return e.pinned; });
 }
 
 void ClipboardHistory::enforceLimits() {
     sortPinnedFirst();
     size_t pinned = pinnedCount();
     if (pinned > policy_.maxPinned) {
-        entries_.erase(
-            entries_.begin() + static_cast<ptrdiff_t>(policy_.maxPinned),
-            entries_.begin() + static_cast<ptrdiff_t>(pinned));
+        entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(policy_.maxPinned),
+                       entries_.begin() + static_cast<ptrdiff_t>(pinned));
         pinned = policy_.maxPinned;
     }
     size_t unpinned = entries_.size() - pinned;
@@ -595,9 +637,7 @@ void ClipboardHistory::enforceLimits() {
 }
 
 bool ClipboardHistory::togglePin(std::wstring_view id) {
-    auto it = std::find_if(entries_.begin(), entries_.end(), [&](const ClipboardEntry& e) {
-        return e.id == id;
-    });
+    auto it = std::find_if(entries_.begin(), entries_.end(), [&](const ClipboardEntry& e) { return e.id == id; });
     if (it == entries_.end()) return false;
     bool nextPinned = !it->pinned;
     if (nextPinned && pinnedCount() >= policy_.maxPinned) {
@@ -617,9 +657,7 @@ bool ClipboardHistory::togglePin(std::wstring_view id) {
 }
 
 bool ClipboardHistory::remove(std::wstring_view id) {
-    auto it = std::find_if(entries_.begin(), entries_.end(), [&](const ClipboardEntry& e) {
-        return e.id == id;
-    });
+    auto it = std::find_if(entries_.begin(), entries_.end(), [&](const ClipboardEntry& e) { return e.id == id; });
     if (it == entries_.end()) return false;
     entries_.erase(it);
     return true;
@@ -654,9 +692,8 @@ std::optional<ClipboardEntry> ClipboardHistory::find(std::wstring_view id) const
 }
 
 size_t ClipboardHistory::pinnedCount() const {
-    return static_cast<size_t>(std::count_if(entries_.begin(), entries_.end(), [](const ClipboardEntry& e) {
-        return e.pinned;
-    }));
+    return static_cast<size_t>(
+        std::count_if(entries_.begin(), entries_.end(), [](const ClipboardEntry& e) { return e.pinned; }));
 }
 
 std::string ClipboardHistory::serializePinnedJson() const {
@@ -669,8 +706,8 @@ std::string ClipboardHistory::serializePinnedJson() const {
         out += "{\"id\":";
         appendJsonString(out, entry.id);
         out += ",\"kind\":";
-        const wchar_t* kindStr = entry.kind == ClipboardKind::files ? L"files"
-            : (entry.kind == ClipboardKind::image ? L"image" : L"text");
+        const wchar_t* kindStr =
+            entry.kind == ClipboardKind::files ? L"files" : (entry.kind == ClipboardKind::image ? L"image" : L"text");
         appendJsonString(out, kindStr);
         out += ",\"preview\":";
         appendJsonString(out, entry.preview);
@@ -725,9 +762,12 @@ bool ClipboardHistory::loadPinnedJson(std::string_view utf8Json) {
                                 } else if (fkey == "kind") {
                                     std::string v;
                                     if (!cur.parseString(v)) return false;
-                                    if (v == "files") entry.kind = ClipboardKind::files;
-                                    else if (v == "image") entry.kind = ClipboardKind::image;
-                                    else entry.kind = ClipboardKind::text;
+                                    if (v == "files")
+                                        entry.kind = ClipboardKind::files;
+                                    else if (v == "image")
+                                        entry.kind = ClipboardKind::image;
+                                    else
+                                        entry.kind = ClipboardKind::text;
                                 } else if (fkey == "preview") {
                                     std::string v;
                                     if (!cur.parseString(v)) return false;
@@ -796,8 +836,11 @@ bool ClipboardHistory::loadPinnedJson(std::string_view utf8Json) {
                             if (entry.preview.empty()) entry.preview = clipboardMakeFilesPreview(entry.files);
                             entry.fingerprint = clipboardFingerprintFiles(entry.files);
                         } else {
-                            if (entry.preview.empty()) entry.preview = clipboardMakeImagePreview(entry.imageWidth, entry.imageHeight, entry.byteSize);
-                            entry.fingerprint = clipboardFingerprintImage(entry.imageWidth, entry.imageHeight, nullptr, 0);
+                            if (entry.preview.empty())
+                                entry.preview =
+                                    clipboardMakeImagePreview(entry.imageWidth, entry.imageHeight, entry.byteSize);
+                            entry.fingerprint =
+                                clipboardFingerprintImage(entry.imageWidth, entry.imageHeight, nullptr, 0);
                         }
                         if (!entry.preview.empty() && loaded.size() < policy_.maxPinned) {
                             loaded.push_back(std::move(entry));
@@ -823,7 +866,10 @@ bool ClipboardHistory::loadPinnedJson(std::string_view utf8Json) {
             uint64_t num = 0;
             bool ok = true;
             for (size_t k = 5; k < e.id.size(); ++k) {
-                if (e.id[k] < L'0' || e.id[k] > L'9') { ok = false; break; }
+                if (e.id[k] < L'0' || e.id[k] > L'9') {
+                    ok = false;
+                    break;
+                }
                 num = num * 10 + static_cast<uint64_t>(e.id[k] - L'0');
             }
             if (ok && num >= nextSeq_) nextSeq_ = num + 1;

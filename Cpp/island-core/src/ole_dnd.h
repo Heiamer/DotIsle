@@ -28,7 +28,8 @@ void revokeFileDropTarget(HWND hwnd) noexcept;
 // Starts an outbound OLE DoDragDrop session with CF_HDROP and CFSTR_PREFERREDDROPEFFECT.
 // Honors Ctrl (force Copy) and Shift (force Move) overrides.
 // Returns true if the drop completed (DRAGDROP_S_DROP).
-bool startFileDragOut(const std::vector<std::wstring>& paths, shelf::TransferMode mode, DWORD& performedEffect) noexcept;
+bool startFileDragOut(const std::vector<std::wstring>& paths, shelf::TransferMode mode,
+                      DWORD& performedEffect) noexcept;
 
 // Opens a staged file or folder with the default Windows shell association.
 bool openPathInShell(HWND owner, const std::wstring& path) noexcept;
@@ -38,12 +39,9 @@ bool revealPathInExplorer(const std::wstring& path) noexcept;
 
 // Copies or moves paths into targetFolder. Intended to run on a background worker thread.
 // Populates routedPaths with resulting destination paths (or original paths on stage).
-bool transferPathsToFolder(
-    const std::vector<std::wstring>& paths,
-    const std::wstring& targetFolder,
-    shelf::DropAction action,
-    std::vector<std::wstring>& routedPaths,
-    std::wstring& errorOut) noexcept;
+bool transferPathsToFolder(const std::vector<std::wstring>& paths, const std::wstring& targetFolder,
+                           shelf::DropAction action, std::vector<std::wstring>& routedPaths,
+                           std::wstring& errorOut) noexcept;
 
 // Deterministic HICON cache keyed by shelf::computeIconCacheKey.
 class IconCache {

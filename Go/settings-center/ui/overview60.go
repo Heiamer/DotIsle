@@ -402,8 +402,12 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		fraction = clamp01(position / duration)
 	}
 	canSeek := a.Connected && hasTrack && duration > 0 && stateBool(a.State, "canSeek")
-	label60(c, clock60(position), rightX, y+148, 12, t.secondary, 400, 42)
-	rightLabel60(c, clock60(duration), rightX+rightW-42, y+148, 42, 12, t.secondary, false)
+	timeInk := t.secondary
+	if !a.Connected {
+		timeInk = t.muted
+	}
+	label60(c, clock60(position), rightX, y+148, 12, timeInk, 400, 42)
+	rightLabel60(c, clock60(duration), rightX+rightW-42, y+148, 42, 12, timeInk, false)
 	a.overviewSeekbar60(c, t, rightX+38, y+147, rightW-80, 20, fraction, canSeek, func(f float64) {
 		a.seekTo(f, duration)
 	})
@@ -430,7 +434,7 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		bx := startX + float32(i)*54
 		ink := t.text
 		if !control.enabled {
-			ink = t.muted
+			ink = mix(t.muted, t.surface, .32)
 		}
 		if control.enabled {
 			btn := ui.ButtonBase(c).Absolute().Left(bx).Top(y + 178).Width(36).Height(36).Radius(18).Label(control.label).Cursor(ui.CursorPointer)
@@ -442,20 +446,29 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			}
 			btn.Children(func() { drawMusicControl60(c, control.slot, ink, playing) })
 		} else {
-			box := ui.Box(c).Absolute().Left(bx).Top(y + 178).Width(36).Height(36).Label(control.label).IgnoreInput(true)
+			box := ui.Box(c).Absolute().Left(bx).Top(y + 178).Width(36).Height(36).Radius(18).Label(control.label).IgnoreInput(true)
+			if control.slot == 2 {
+				box.Background(AlphaCol(t.muted, .14))
+			}
 			box.Children(func() { drawMusicControl60(c, control.slot, ink, playing) })
 		}
 	}
 	// 右下角改为可点击“展开到岛”图标按钮（带 tooltip）
 	expandBtn := ui.ButtonBase(c).Absolute().Left(rightX + rightW - 32).Top(y + 180).Width(32).Height(32).Radius(8).
-		Label("展开到岛").Cursor(ui.CursorPointer)
+		Label("展开到岛")
 	expandInk := t.secondary
-	if expandBtn.Hovered() {
-		expandBtn.Background(Col(t.hover))
-		expandInk = t.text
-	}
-	if expandBtn.Clicked() {
-		a.command("toggleVisibility", nil)
+	if a.Connected {
+		expandBtn.Cursor(ui.CursorPointer)
+		if expandBtn.Hovered() {
+			expandBtn.Background(Col(t.hover))
+			expandInk = t.text
+		}
+		if expandBtn.Clicked() {
+			a.command("toggleVisibility", nil)
+		}
+	} else {
+		expandBtn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
+		expandInk = mix(t.muted, t.surface, .32)
 	}
 	expandBtn.Children(func() {
 		ui.Box(c).Absolute().Left(6).Top(6).Width(20).Height(20).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
@@ -474,7 +487,7 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			pc.StrokePath(&p, 1.5, Col(expandInk))
 		})
 	})
-	if expandBtn.Hovered() {
+	if a.Connected && expandBtn.Hovered() {
 		tipW := float32(72)
 		ui.Box(c).Absolute().Left(rightX + rightW - tipW).Top(y + 148).Width(tipW).Height(24).Radius(6).
 			Background(Col(t.control)).IgnoreInput(true)
@@ -1183,12 +1196,21 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 		city := stateString(weather, "", "city")
 		temp, tok := stateFloat(weather, "temperature")
 		edit := ui.ButtonBase(c).Key("overview-weather-city").Absolute().Left(x).Top(y).Width(w).Height(h).
-			Label("设置天气城市").Cursor(ui.CursorPointer).Disabled(!a.Connected)
-		if edit.Clicked() {
-			a.cityPromptAsked = true
-			a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
+			Label("设置天气城市")
+		if a.Connected {
+			edit.Cursor(ui.CursorPointer)
+			if edit.Clicked() {
+				a.cityPromptAsked = true
+				a.cityPrompt = &cityPromptState{text: a.configuredWeatherCity()}
+			}
+		} else {
+			edit.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
 		}
-		icon60(c, "light_mode", x+16, iconTop, 16, t.orange)
+		weatherIconInk := t.orange
+		if !a.Connected {
+			weatherIconInk = t.muted
+		}
+		icon60(c, "light_mode", x+16, iconTop, 16, weatherIconInk)
 		if city == "" || !tok {
 			label, action := "当地天气", "设置城市"
 			if configured := a.configuredWeatherCity(); configured != "" {
@@ -1197,11 +1219,20 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 					label, action = "天气获取失败", "重新设置"
 				}
 			}
-			label60(c, label, x+44, textTop, 13, t.secondary, 400, w-122).IgnoreInput(true)
-			rightLabel60(c, action, x+w-100, textTop, 84, 12, t.blue, false).IgnoreInput(true)
+			labelInk, actionInk := t.secondary, t.blue
+			if !a.Connected {
+				labelInk, actionInk = t.muted, t.muted
+				action = "需连接灵动岛"
+			}
+			label60(c, label, x+44, textTop, 13, labelInk, 400, w-132).IgnoreInput(true)
+			rightLabel60(c, action, x+w-108, textTop, 92, 12, actionInk, false).IgnoreInput(true)
 			return
 		}
-		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, t.text, 400, w-122).IgnoreInput(true)
+		cityInk, rightInk := t.text, t.secondary
+		if !a.Connected {
+			cityInk, rightInk = t.muted, t.muted
+		}
+		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, cityInk, 400, w-122).IgnoreInput(true)
 		high, hok := stateFloat(weather, "high")
 		low, lok := stateFloat(weather, "low")
 		right := "实时"
@@ -1211,7 +1242,7 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 		if stateBool(weather, "stale") {
 			right = "待更新"
 		}
-		rightLabel60(c, right, x+w-92, textTop+1, 76, 12, t.secondary, false).IgnoreInput(true)
+		rightLabel60(c, right, x+w-92, textTop+1, 76, 12, rightInk, false).IgnoreInput(true)
 	case "device":
 		devices := a.wirelessBatteries()
 		icon := "headphones"

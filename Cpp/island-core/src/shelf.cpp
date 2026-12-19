@@ -37,10 +37,13 @@ TransferMode modeFromString(std::wstring_view text, TransferMode fallback) {
 
 std::wstring dropActionToString(DropAction action) {
     switch (action) {
-    case DropAction::CopyToFolder: return L"copy";
-    case DropAction::MoveToFolder: return L"move";
+    case DropAction::CopyToFolder:
+        return L"copy";
+    case DropAction::MoveToFolder:
+        return L"move";
     case DropAction::Stage:
-    default: return L"stage";
+    default:
+        return L"stage";
     }
 }
 
@@ -54,8 +57,11 @@ DropAction dropActionFromString(std::wstring_view text, DropAction fallback) {
 std::wstring normalizePath(std::wstring_view raw) {
     size_t start = 0;
     size_t end = raw.size();
-    while (start < end && (raw[start] == L' ' || raw[start] == L'\t' || raw[start] == L'\r' || raw[start] == L'\n')) ++start;
-    while (end > start && (raw[end - 1] == L' ' || raw[end - 1] == L'\t' || raw[end - 1] == L'\r' || raw[end - 1] == L'\n')) --end;
+    while (start < end && (raw[start] == L' ' || raw[start] == L'\t' || raw[start] == L'\r' || raw[start] == L'\n'))
+        ++start;
+    while (end > start &&
+           (raw[end - 1] == L' ' || raw[end - 1] == L'\t' || raw[end - 1] == L'\r' || raw[end - 1] == L'\n'))
+        --end;
     if (end - start >= 2 && raw[start] == L'"' && raw[end - 1] == L'"') {
         ++start;
         --end;
@@ -104,7 +110,8 @@ uint64_t computeIconCacheKey(std::wstring_view normalizedPath, bool isDirectory)
     if (ext.empty()) return fnv1a64(L"<file>");
     // Executables, shortcuts, and icons have per-file icons.
     std::wstring lower = ext;
-    for (auto& ch : lower) ch = static_cast<wchar_t>(std::towlower(static_cast<wint_t>(ch)));
+    for (auto& ch : lower)
+        ch = static_cast<wchar_t>(std::towlower(static_cast<wint_t>(ch)));
     if (lower == L".exe" || lower == L".lnk" || lower == L".ico" || lower == L".cur") {
         return fnv1a64(normalizedPath);
     }
@@ -115,8 +122,10 @@ uint32_t resolveDropEffect(TransferMode mode, uint32_t keyState, uint32_t allowe
     const bool ctrl = (keyState & kKeyStateControl) != 0;
     const bool shift = (keyState & kKeyStateShift) != 0;
     uint32_t desired = (mode == TransferMode::Move) ? kDropEffectMove : kDropEffectCopy;
-    if (ctrl && !shift) desired = kDropEffectCopy;
-    else if (shift && !ctrl) desired = kDropEffectMove;
+    if (ctrl && !shift)
+        desired = kDropEffectCopy;
+    else if (shift && !ctrl)
+        desired = kDropEffectMove;
 
     if ((allowedEffects & desired) != 0) return desired;
     if ((allowedEffects & kDropEffectCopy) != 0) return kDropEffectCopy;
@@ -164,7 +173,8 @@ void ShelfStore::populateMetadata(ShelfItem& item, bool checkFilesystem) {
         item.sizeBytes = 0;
         uint32_t count = 0;
         constexpr uint32_t kScanCap = 512;
-        for (const auto& entry : fs::directory_iterator(fs::path(item.path), fs::directory_options::skip_permission_denied, ec)) {
+        for (const auto& entry :
+             fs::directory_iterator(fs::path(item.path), fs::directory_options::skip_permission_denied, ec)) {
             if (ec) break;
             ++count;
             std::error_code szEc;
@@ -190,9 +200,8 @@ size_t ShelfStore::addPaths(const std::vector<std::wstring>& rawPaths, bool chec
         if (norm.empty()) continue;
         auto folded = foldCase(norm);
 
-        auto it = std::find_if(items_.begin(), items_.end(), [&](const ShelfItem& existing) {
-            return foldCase(existing.path) == folded;
-        });
+        auto it = std::find_if(items_.begin(), items_.end(),
+                               [&](const ShelfItem& existing) { return foldCase(existing.path) == folded; });
         if (it != items_.end()) {
             ShelfItem updated = std::move(*it);
             items_.erase(it);
@@ -218,9 +227,7 @@ size_t ShelfStore::addPaths(const std::vector<std::wstring>& rawPaths, bool chec
 }
 
 bool ShelfStore::removeById(std::wstring_view id) {
-    auto it = std::find_if(items_.begin(), items_.end(), [&](const ShelfItem& item) {
-        return item.id == id;
-    });
+    auto it = std::find_if(items_.begin(), items_.end(), [&](const ShelfItem& item) { return item.id == id; });
     if (it == items_.end()) return false;
     items_.erase(it);
     ++revision_;
@@ -231,9 +238,8 @@ bool ShelfStore::removeByPath(std::wstring_view rawPath) {
     auto norm = normalizePath(rawPath);
     if (norm.empty()) return false;
     auto folded = foldCase(norm);
-    auto it = std::find_if(items_.begin(), items_.end(), [&](const ShelfItem& item) {
-        return foldCase(item.path) == folded;
-    });
+    auto it = std::find_if(items_.begin(), items_.end(),
+                           [&](const ShelfItem& item) { return foldCase(item.path) == folded; });
     if (it == items_.end()) return false;
     items_.erase(it);
     ++revision_;
@@ -293,9 +299,8 @@ size_t ShelfStore::validateAll() {
 
 size_t ShelfStore::pruneMissing() {
     size_t before = items_.size();
-    items_.erase(std::remove_if(items_.begin(), items_.end(), [](const ShelfItem& item) {
-        return item.missing;
-    }), items_.end());
+    items_.erase(std::remove_if(items_.begin(), items_.end(), [](const ShelfItem& item) { return item.missing; }),
+                 items_.end());
     size_t removed = before - items_.size();
     if (removed > 0) ++revision_;
     return removed;

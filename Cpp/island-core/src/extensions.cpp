@@ -9,10 +9,10 @@ constexpr unsigned maxPlugins = 32, maxDisplays = 16;
 
 bool builtinIcon(View name) {
     static constexpr std::wstring_view names[]{
-        L"check", L"success", L"info", L"warning", L"error", L"fail", L"download", L"upload", L"music", L"bell",
-        L"star", L"heart", L"folder", L"file", L"link", L"play", L"pause", L"stop", L"refresh", L"sync",
-        L"loading", L"settings", L"weather", L"battery", L"calendar", L"lock", L"mail", L"chat", L"rocket", L"code",
-        L"timer", L"home"};
+        L"check",    L"success", L"info",    L"warning", L"error",   L"fail",     L"download", L"upload",
+        L"music",    L"bell",    L"star",    L"heart",   L"folder",  L"file",     L"link",     L"play",
+        L"pause",    L"stop",    L"refresh", L"sync",    L"loading", L"settings", L"weather",  L"battery",
+        L"calendar", L"lock",    L"mail",    L"chat",    L"rocket",  L"code",     L"timer",    L"home"};
     return std::ranges::find(names, name) != std::end(names);
 }
 
@@ -25,21 +25,25 @@ bool iconSpecValid(const Text& icon) {
         auto header = View(icon).substr(5, comma - 5);
         if (!header.starts_with(L"image/") || !header.ends_with(L";base64") || header.size() <= 13) return false;
         auto mime = header.substr(6, header.size() - 13);
-        if (mime != L"png" && mime != L"jpeg" && mime != L"jpg" && mime != L"bmp" && mime != L"gif" && mime != L"ico" && mime != L"x-icon") return false;
+        if (mime != L"png" && mime != L"jpeg" && mime != L"jpg" && mime != L"bmp" && mime != L"gif" && mime != L"ico" &&
+            mime != L"x-icon")
+            return false;
         auto payload = View(icon).substr(comma + 1);
         if (payload.empty() || payload.size() > 40000) return false;
         return std::ranges::all_of(payload, [](wchar_t ch) {
             return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') ||
-                ch == L'+' || ch == L'/' || ch == L'=' || ch == L'\r' || ch == L'\n';
+                   ch == L'+' || ch == L'/' || ch == L'=' || ch == L'\r' || ch == L'\n';
         });
     }
     if (icon.starts_with(L"builtin:")) return builtinIcon(View(icon).substr(8));
     if (builtinIcon(icon)) return true;
     // 本地图片文件路径（绝对路径，限定常见位图扩展名且文件必须存在）
-    if (icon.size() < 3 || icon[1] != L':' || (icon[2] != L'\\' && icon[2] != L'/') || icon.find(L'\0') != Text::npos) return false;
+    if (icon.size() < 3 || icon[1] != L':' || (icon[2] != L'\\' && icon[2] != L'/') || icon.find(L'\0') != Text::npos)
+        return false;
     auto ext = Path(icon).extension().wstring();
     std::ranges::transform(ext, ext.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
-    if (ext != L".png" && ext != L".jpg" && ext != L".jpeg" && ext != L".bmp" && ext != L".gif" && ext != L".ico") return false;
+    if (ext != L".png" && ext != L".jpg" && ext != L".jpeg" && ext != L".bmp" && ext != L".gif" && ext != L".ico")
+        return false;
     std::error_code ec;
     return std::filesystem::is_regular_file(Path(icon), ec);
 }
@@ -50,7 +54,8 @@ bool linkSpecValid(const Text& link) {
 
 bool identifier(View text) {
     return !text.empty() && text.size() <= 64 && text.front() != L'.' && text.back() != L'.' &&
-        text.find(L"..") == View::npos && text.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789.-") == View::npos;
+           text.find(L"..") == View::npos &&
+           text.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789.-") == View::npos;
 }
 
 Extensions::FileStamp statFile(const Path& path) {
@@ -78,7 +83,8 @@ Object readObject(const Path& path, size_t limit, bool optional = false) {
 
 bool bindingValid(View path) {
     return !path.empty() && path.size() <= 128 && path.front() != L'.' && path.back() != L'.' &&
-        path.find(L"..") == View::npos && path.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") == View::npos;
+           path.find(L"..") == View::npos &&
+           path.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") == View::npos;
 }
 
 IJsonValue boundValue(const Object& state, View path) {
@@ -88,7 +94,7 @@ IJsonValue boundValue(const Object& state, View path) {
         auto dot = path.find(L'.');
         auto parent = value.GetObject();
         // WinRT requires a null-terminated string, even when the key is a path segment.
-        Text key(path.substr(0,dot));
+        Text key(path.substr(0, dot));
         value = parent.HasKey(key) ? parent.Lookup(key) : IJsonValue{nullptr};
         if (dot == View::npos) break;
         path.remove_prefix(dot + 1);
@@ -123,42 +129,45 @@ Object resolveViews(const Object& manifest, const Object& state) {
             Object resolved;
             resolved.SetNamedValue(L"kind", str(kind));
             if (kind == L"button") {
-                auto id = field(block,L"id"), label = clean(field(block,L"label"),24);
+                auto id = field(block, L"id"), label = clean(field(block, L"label"), 24);
                 require(++buttons <= 2 && identifier(id) && !label.empty() &&
-                    std::ranges::find(buttonIDs,id) == buttonIDs.end(),L"按钮需要唯一 ID 和标签，每个视图最多两个按钮");
+                            std::ranges::find(buttonIDs, id) == buttonIDs.end(),
+                        L"按钮需要唯一 ID 和标签，每个视图最多两个按钮");
                 buttonIDs.push_back(id);
                 if (buttons == 1) height += 43;
-                bool enabled = block.GetNamedBoolean(L"enabled",true);
+                bool enabled = block.GetNamedBoolean(L"enabled", true);
                 if (block.HasKey(L"enabledBind")) {
-                    auto binding = field(block,L"enabledBind");
-                    require(bindingValid(binding),L"按钮启用条件路径无效");
-                    auto bound = boundValue(state,binding);
+                    auto binding = field(block, L"enabledBind");
+                    require(bindingValid(binding), L"按钮启用条件路径无效");
+                    auto bound = boundValue(state, binding);
                     enabled = enabled && bound && bound.ValueType() == JsonValueType::Boolean && bound.GetBoolean();
                 }
                 auto action = block.GetNamedObject(L"action");
-                auto type = field(action,L"type"), command = field(action,L"command");
+                auto type = field(action, L"type"), command = field(action, L"command");
                 IJsonValue value = action.HasKey(L"value") ? action.Lookup(L"value") : IJsonValue{nullptr};
                 if (!value) value = nil();
-                require(action.Stringify().size() <= 4096,L"按钮动作参数过长");
-                require(type == L"event" || (type == L"command" &&
-                    (command == L"timerCreate" || command == L"timerAction" || command == L"todoComplete" ||
-                     command == L"todoSave" || command == L"hydrationRecord" || command == L"media" ||
-                     command == L"expand" || command == L"collapse" || command == L"islandSelect")),L"不支持此按钮动作");
+                require(action.Stringify().size() <= 4096, L"按钮动作参数过长");
+                require(type == L"event" ||
+                            (type == L"command" &&
+                             (command == L"timerCreate" || command == L"timerAction" || command == L"todoComplete" ||
+                              command == L"todoSave" || command == L"hydrationRecord" || command == L"media" ||
+                              command == L"expand" || command == L"collapse" || command == L"islandSelect")),
+                        L"不支持此按钮动作");
                 auto stored = Object::Parse(action.Stringify());
                 if (action.HasKey(L"valueBind")) {
-                    auto binding = field(action,L"valueBind");
-                    require(type == L"command" && bindingValid(binding),L"按钮参数绑定路径无效");
-                    value = boundValue(state,binding);
+                    auto binding = field(action, L"valueBind");
+                    require(type == L"command" && bindingValid(binding), L"按钮参数绑定路径无效");
+                    value = boundValue(state, binding);
                     if (!value || value.ValueType() == JsonValueType::Null || value.Stringify().size() > 4096) {
                         enabled = false;
                         value = nil();
                     }
                 }
-                stored.SetNamedValue(L"value",value);
-                resolved.SetNamedValue(L"id",str(id));
-                resolved.SetNamedValue(L"label",str(label));
-                resolved.SetNamedValue(L"enabled",flag(enabled));
-                resolved.SetNamedValue(L"action",stored);
+                stored.SetNamedValue(L"value", value);
+                resolved.SetNamedValue(L"id", str(id));
+                resolved.SetNamedValue(L"label", str(label));
+                resolved.SetNamedValue(L"enabled", flag(enabled));
+                resolved.SetNamedValue(L"action", stored);
             } else if (kind == L"divider") {
                 height += 12;
             } else {
@@ -168,7 +177,9 @@ Object resolveViews(const Object& manifest, const Object& state) {
                 auto label = clean(field(block, L"label"), 40);
                 if (kind == L"progress") {
                     height += 40;
-                    double progress = data && data.ValueType() == JsonValueType::Number ? data.GetNumber() : block.GetNamedNumber(L"value", 0);
+                    double progress = data && data.ValueType() == JsonValueType::Number
+                                          ? data.GetNumber()
+                                          : block.GetNamedNumber(L"value", 0);
                     resolved.SetNamedValue(L"value", num(std::clamp(progress, 0., 1.)));
                 } else {
                     require(kind == L"metric" || kind == L"text", L"未知插件积木类型");
@@ -176,8 +187,11 @@ Object resolveViews(const Object& manifest, const Object& state) {
                     auto message = clean(field(block, L"text"), 160);
                     if (!binding.empty()) {
                         message = L"—";
-                        if (data && data.ValueType() == JsonValueType::String) message = shortText(Text(data.GetString()), 160);
-                        else if (data && (data.ValueType() == JsonValueType::Boolean || data.ValueType() == JsonValueType::Number)) message = data.Stringify();
+                        if (data && data.ValueType() == JsonValueType::String)
+                            message = shortText(Text(data.GetString()), 160);
+                        else if (data && (data.ValueType() == JsonValueType::Boolean ||
+                                          data.ValueType() == JsonValueType::Number))
+                            message = data.Stringify();
                     }
                     resolved.SetNamedValue(L"text", str(message));
                 }
@@ -196,13 +210,15 @@ Object resolveViews(const Object& manifest, const Object& state) {
 Text pathInput(const Object& value) {
     auto raw = field(value, L"path");
     // Accept local drive paths, including long paths represented through fs::path.
-    require(raw.size() >= 3 && raw.size() < 32767 && raw[1] == L':' &&
-        (raw[2] == L'\\' || raw[2] == L'/') && raw.find(L'\0') == Text::npos, L"请选择本地插件文件夹");
+    require(raw.size() >= 3 && raw.size() < 32767 && raw[1] == L':' && (raw[2] == L'\\' || raw[2] == L'/') &&
+                raw.find(L'\0') == Text::npos,
+            L"请选择本地插件文件夹");
     wchar_t root[] = {raw[0], L':', L'\\', 0};
-    require(GetDriveTypeW(root) == DRIVE_FIXED || GetDriveTypeW(root) == DRIVE_REMOVABLE,L"请选择本地驱动器上的文件夹");
+    require(GetDriveTypeW(root) == DRIVE_FIXED || GetDriveTypeW(root) == DRIVE_REMOVABLE,
+            L"请选择本地驱动器上的文件夹");
     return raw;
 }
-}
+} // namespace
 
 bool Extensions::Plugin::read(bool force, uint64_t* counter) {
     auto curManifest = statFile(path / L"manifest.json");
@@ -230,9 +246,13 @@ bool Extensions::Plugin::read(bool force, uint64_t* counter) {
         description = std::move(newDescription);
         views = resolved;
         error.clear();
-    } catch (const wchar_t* message) { error = message; }
-    catch (...) { error = L"无法读取插件清单或数据，请检查 JSON 格式"; }
-    return oldName != name || oldVersion != version || oldDescription != description || oldError != error || oldViews != views.Stringify();
+    } catch (const wchar_t* message) {
+        error = message;
+    } catch (...) {
+        error = L"无法读取插件清单或数据，请检查 JSON 格式";
+    }
+    return oldName != name || oldVersion != version || oldDescription != description || oldError != error ||
+           oldViews != views.Stringify();
 }
 
 void Extensions::load(const Path& directory) {
@@ -297,7 +317,8 @@ void Extensions::change(View command, const Object& value, const Object& respons
         if (command == L"pluginEnable") {
             found->second.enabled = value.GetNamedBoolean(L"enabled");
             if (found->second.enabled) found->second.read(true, &fileReads);
-        } else candidate.erase(found);
+        } else
+            candidate.erase(found);
     }
     Array entries;
     for (const auto& [id, plugin] : candidate) {
@@ -327,7 +348,8 @@ bool Extensions::refresh(ULONGLONG now) {
     if (now >= nextRead) {
         nextRead = now + 1000;
         bool pluginsChanged = false;
-        for (auto& [id, plugin] : plugins) if (plugin.enabled) pluginsChanged |= plugin.read(false, &fileReads);
+        for (auto& [id, plugin] : plugins)
+            if (plugin.enabled) pluginsChanged |= plugin.read(false, &fileReads);
         if (pluginsChanged) rebuildPlugins();
         changed |= pluginsChanged;
     }
@@ -344,7 +366,8 @@ std::vector<Extensions::PluginTarget> Extensions::enabledTargets() const {
     return result;
 }
 
-bool Extensions::pollPlugin(const PluginTarget& target, FileStamp& manifestStamp, FileStamp& stateStamp, bool& hasStamp, PluginPollResult& out) {
+bool Extensions::pollPlugin(const PluginTarget& target, FileStamp& manifestStamp, FileStamp& stateStamp, bool& hasStamp,
+                            PluginPollResult& out) {
     auto curManifest = statFile(target.path / L"manifest.json");
     auto curState = statFile(target.path / L"state.json");
     if (hasStamp && curManifest == manifestStamp && curState == stateStamp) return false;
@@ -371,8 +394,11 @@ bool Extensions::pollPlugin(const PluginTarget& target, FileStamp& manifestStamp
         out.version = std::move(newVersion);
         out.description = std::move(newDescription);
         out.viewsJson = Text(resolved.Stringify());
-    } catch (const wchar_t* message) { out.error = message; }
-    catch (...) { out.error = L"无法读取插件清单或数据，请检查 JSON 格式"; }
+    } catch (const wchar_t* message) {
+        out.error = message;
+    } catch (...) {
+        out.error = L"无法读取插件清单或数据，请检查 JSON 格式";
+    }
     return true;
 }
 
@@ -388,7 +414,7 @@ bool Extensions::applyPollResults(const std::vector<PluginPollResult>& results) 
         auto oldViews = Text(plugin.views.Stringify());
         if (res.error.empty()) {
             bool diff = plugin.name != res.name || plugin.version != res.version ||
-                plugin.description != res.description || !plugin.error.empty() || oldViews != res.viewsJson;
+                        plugin.description != res.description || !plugin.error.empty() || oldViews != res.viewsJson;
             if (diff) {
                 plugin.name = res.name;
                 plugin.version = res.version;
@@ -419,7 +445,8 @@ void Extensions::rebuildDisplays(ULONGLONG now) {
         row.SetNamedValue(L"progress", item.progress >= 0.f ? num(static_cast<double>(item.progress)) : nil());
         row.SetNamedValue(L"indeterminate", flag(item.indeterminate));
         Array options;
-        for (const auto& option : item.options) options.Append(str(option));
+        for (const auto& option : item.options)
+            options.Append(str(option));
         row.SetNamedValue(L"options", options);
         row.SetNamedValue(L"expiresInMs", num(static_cast<double>(item.expires > now ? item.expires - now : 0)));
         result.Append(row);
@@ -447,15 +474,18 @@ void Extensions::display(View command, const Object& value, const Object& respon
             next.link = field(value, L"link");
             if (next.link.empty()) next.link = field(value, L"url");
             if (next.link.empty()) next.link = field(value, L"path");
-            require(linkSpecValid(next.link), L"link/url/path 仅支持 http(s)、mailto 链接、已存在的本地目录或允许的非可执行文件");
+            require(linkSpecValid(next.link),
+                    L"link/url/path 仅支持 http(s)、mailto 链接、已存在的本地目录或允许的非可执行文件");
             next.indeterminate = value.GetNamedBoolean(L"indeterminate", false);
-            if (!next.indeterminate && value.HasKey(L"progress") && value.Lookup(L"progress").ValueType() == JsonValueType::Number) {
+            if (!next.indeterminate && value.HasKey(L"progress") &&
+                value.Lookup(L"progress").ValueType() == JsonValueType::Number) {
                 auto p = value.GetNamedNumber(L"progress");
                 require(std::isfinite(p) && p >= 0.0 && p <= 1.0, L"progress 需要 0 到 1 之间的数字");
                 next.progress = static_cast<float>(p);
             }
             if (value.HasKey(L"options") || value.HasKey(L"buttons")) {
-                auto list = value.HasKey(L"options") ? value.GetNamedArray(L"options", Array{}) : value.GetNamedArray(L"buttons", Array{});
+                auto list = value.HasKey(L"options") ? value.GetNamedArray(L"options", Array{})
+                                                     : value.GetNamedArray(L"buttons", Array{});
                 require(list.Size() >= 1 && list.Size() <= 4, L"options 需要 1 到 4 个选项");
                 for (auto entry : list) {
                     require(entry.ValueType() == JsonValueType::String, L"options 每项必须是字符串");
@@ -466,7 +496,8 @@ void Extensions::display(View command, const Object& value, const Object& respon
             }
             require(items.contains(id) || items.size() < maxDisplays, L"最多同时展示 16 条内容");
             items.insert_or_assign(id, std::move(next));
-        } else items.erase(id);
+        } else
+            items.erase(id);
     }
     rebuildDisplays(now);
     response.SetNamedValue(L"items", displaySnapshot);
@@ -482,19 +513,21 @@ void Extensions::snapshot(const Object& state) const {
 
 void Extensions::appendComponents(std::vector<Text>& result) const {
     for (const auto& [id, plugin] : plugins) {
-        if (plugin.enabled && plugin.error.empty() && plugin.views.GetNamedArray(L"island", Array{}).Size()) result.push_back(L"plugin:" + id);
+        if (plugin.enabled && plugin.error.empty() && plugin.views.GetNamedArray(L"island", Array{}).Size())
+            result.push_back(L"plugin:" + id);
     }
-    for (const auto& [id, item] : items) result.push_back(L"api:" + id);
+    for (const auto& [id, item] : items)
+        result.push_back(L"api:" + id);
 }
 
 Object Extensions::action(View pluginId, View surface, View actionId) const {
     auto found = plugins.find(Text(pluginId));
-    require(found != plugins.end() && found->second.enabled && found->second.error.empty(),L"插件当前不可用");
-    require(surface == L"island" || surface == L"overview" || surface == L"desktop",L"未知按钮位置");
-    for (auto entry : found->second.views.GetNamedArray(surface,Array{})) {
+    require(found != plugins.end() && found->second.enabled && found->second.error.empty(), L"插件当前不可用");
+    require(surface == L"island" || surface == L"overview" || surface == L"desktop", L"未知按钮位置");
+    for (auto entry : found->second.views.GetNamedArray(surface, Array{})) {
         auto item = entry.GetObject();
-        if (field(item,L"kind") == L"button" && field(item,L"id") == actionId) {
-            require(item.GetNamedBoolean(L"enabled"),L"按钮当前不可用");
+        if (field(item, L"kind") == L"button" && field(item, L"id") == actionId) {
+            require(item.GetNamedBoolean(L"enabled"), L"按钮当前不可用");
             return item.GetNamedObject(L"action");
         }
     }
@@ -506,11 +539,11 @@ void Extensions::recordAction(View pluginId, View surface, View actionId, const 
     for (unsigned index = actionEvents.Size() < 16 ? 0 : 1; index < actionEvents.Size(); ++index)
         next.Append(actionEvents.GetAt(index));
     Object event;
-    event.SetNamedValue(L"sequence",num(++actionSequence));
-    event.SetNamedValue(L"pluginId",str(pluginId));
-    event.SetNamedValue(L"surface",str(surface));
-    event.SetNamedValue(L"actionId",str(actionId));
-    event.SetNamedValue(L"value",value);
+    event.SetNamedValue(L"sequence", num(++actionSequence));
+    event.SetNamedValue(L"pluginId", str(pluginId));
+    event.SetNamedValue(L"surface", str(surface));
+    event.SetNamedValue(L"actionId", str(actionId));
+    event.SetNamedValue(L"value", value);
     next.Append(event);
     actionEvents = next;
 }
@@ -533,10 +566,15 @@ bool Extensions::present(View component, Activity& card) const {
         for (auto item : plugin.views.GetNamedArray(L"island")) {
             auto block = item.GetObject();
             auto kind = field(block, L"kind");
-            if (kind == L"button") card.buttons.push_back({field(block,L"id"),field(block,L"label"),block.GetNamedBoolean(L"enabled")});
-            else card.blocks.push_back({kind, field(block, L"text"), field(block, L"label"), static_cast<float>(block.GetNamedNumber(L"value", 0))});
+            if (kind == L"button")
+                card.buttons.push_back(
+                    {field(block, L"id"), field(block, L"label"), block.GetNamedBoolean(L"enabled")});
+            else
+                card.blocks.push_back({kind, field(block, L"text"), field(block, L"label"),
+                                       static_cast<float>(block.GetNamedNumber(L"value", 0))});
         }
-    } else return false;
+    } else
+        return false;
     card.id = component;
     card.card = Card::extension;
     return true;
@@ -570,4 +608,4 @@ void Extensions::chooseDisplay(const Object& value, const Object& response) {
     response.SetNamedValue(L"index", num(static_cast<double>(index)));
     response.SetNamedValue(L"option", str(label));
 }
-}
+} // namespace island

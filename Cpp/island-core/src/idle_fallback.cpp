@@ -215,10 +215,13 @@ Decision Engine::evaluate(const Config& cfg, const Inputs& in) {
 
 std::wstring modeToString(IdleMode m) {
     switch (m) {
-    case IdleMode::AutoHide: return L"AutoHide";
-    case IdleMode::WakeIconOnly: return L"WakeIconOnly";
+    case IdleMode::AutoHide:
+        return L"AutoHide";
+    case IdleMode::WakeIconOnly:
+        return L"WakeIconOnly";
     case IdleMode::FallbackChain:
-    default: return L"FallbackChain";
+    default:
+        return L"FallbackChain";
     }
 }
 

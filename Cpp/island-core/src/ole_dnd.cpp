@@ -79,9 +79,7 @@ public:
         return E_NOINTERFACE;
     }
 
-    IFACEMETHODIMP_(ULONG) AddRef() override {
-        return refCount_.fetch_add(1, std::memory_order_relaxed) + 1;
-    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return refCount_.fetch_add(1, std::memory_order_relaxed) + 1; }
 
     IFACEMETHODIMP_(ULONG) Release() override {
         ULONG remaining = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
@@ -191,9 +189,7 @@ public:
         return E_NOINTERFACE;
     }
 
-    IFACEMETHODIMP_(ULONG) AddRef() override {
-        return refCount_.fetch_add(1, std::memory_order_relaxed) + 1;
-    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return refCount_.fetch_add(1, std::memory_order_relaxed) + 1; }
 
     IFACEMETHODIMP_(ULONG) Release() override {
         ULONG remaining = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
@@ -232,9 +228,7 @@ public:
         return E_NOINTERFACE;
     }
 
-    IFACEMETHODIMP_(ULONG) AddRef() override {
-        return refCount_.fetch_add(1, std::memory_order_relaxed) + 1;
-    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return refCount_.fetch_add(1, std::memory_order_relaxed) + 1; }
 
     IFACEMETHODIMP_(ULONG) Release() override {
         ULONG remaining = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
@@ -295,7 +289,8 @@ public:
 
     IFACEMETHODIMP SetData(FORMATETC* pformatetc, STGMEDIUM* pmedium, BOOL fRelease) override {
         if (!pformatetc || !pmedium) return E_INVALIDARG;
-        if (pformatetc->cfFormat == preferredDropEffectFormat() && pmedium->tymed == TYMED_HGLOBAL && pmedium->hGlobal) {
+        if (pformatetc->cfFormat == preferredDropEffectFormat() && pmedium->tymed == TYMED_HGLOBAL &&
+            pmedium->hGlobal) {
             if (auto* val = static_cast<const DWORD*>(GlobalLock(pmedium->hGlobal))) {
                 preferredEffect_ = *val;
                 GlobalUnlock(pmedium->hGlobal);
@@ -394,7 +389,8 @@ void revokeFileDropTarget(HWND hwnd) noexcept {
     RevokeDragDrop(hwnd);
 }
 
-bool startFileDragOut(const std::vector<std::wstring>& paths, shelf::TransferMode mode, DWORD& performedEffect) noexcept {
+bool startFileDragOut(const std::vector<std::wstring>& paths, shelf::TransferMode mode,
+                      DWORD& performedEffect) noexcept {
     performedEffect = DROPEFFECT_NONE;
     if (paths.empty()) return false;
     try {
@@ -437,12 +433,9 @@ bool revealPathInExplorer(const std::wstring& path) noexcept {
     return SUCCEEDED(hr);
 }
 
-bool transferPathsToFolder(
-    const std::vector<std::wstring>& paths,
-    const std::wstring& targetFolder,
-    shelf::DropAction action,
-    std::vector<std::wstring>& routedPaths,
-    std::wstring& errorOut) noexcept {
+bool transferPathsToFolder(const std::vector<std::wstring>& paths, const std::wstring& targetFolder,
+                           shelf::DropAction action, std::vector<std::wstring>& routedPaths,
+                           std::wstring& errorOut) noexcept {
     routedPaths.clear();
     errorOut.clear();
     if (action == shelf::DropAction::Stage || targetFolder.empty()) {

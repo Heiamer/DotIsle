@@ -30,7 +30,7 @@ struct ExtensionBlock {
 };
 enum class DeviceKind { none, headphones, speaker, gamepad, mouse, keyboard, phone, volume, usb };
 struct Motion {
-    std::optional<std::array<double,4>> curve;
+    std::optional<std::array<double, 4>> curve;
     double duration = 480, collapse = 440, stiffness = 380, damping = 28, mass = 0.8;
     bool operator==(const Motion&) const = default;
 };
@@ -47,12 +47,12 @@ struct ProgressPreview {
 struct Box {
     float left = 0, top = 0, width = 0, height = 0;
     bool operator==(const Box&) const = default;
-    bool contains(float xpos,float ypos) const {
-        return xpos>=left && xpos<left+width && ypos>=top && ypos<top+height;
+    bool contains(float xpos, float ypos) const {
+        return xpos >= left && xpos < left + width && ypos >= top && ypos < top + height;
     }
 };
 struct PanelGeometry {
-    std::array<Box,49> boxes{};
+    std::array<Box, 49> boxes{};
     unsigned alignment = 0;
     bool preset = false;
     bool operator==(const PanelGeometry&) const = default;
@@ -81,7 +81,7 @@ struct ClipboardRow {
     bool operator==(const ClipboardRow&) const = default;
 };
 struct NoLyricDisplayConfig {
-    std::wstring searching = L"Title";     // Title / Artist / Custom / Empty
+    std::wstring searching = L"Title"; // Title / Artist / Custom / Empty
     std::wstring instrumental = L"Title";
     std::wstring notFound = L"Title";
     std::wstring customText;
@@ -89,10 +89,10 @@ struct NoLyricDisplayConfig {
     bool operator==(const NoLyricDisplayConfig&) const = default;
 };
 struct SideDockConfig {
-    std::wstring edge = L"Left";                // Left / Right
-    double yRatio = 0.45;                       // 0.0..1.0
-    std::wstring expandTrigger = L"Click";      // Click / Hover
-    std::wstring coverProgressStyle = L"Stroke";// Stroke / Wave / Off
+    std::wstring edge = L"Left";                 // Left / Right
+    double yRatio = 0.45;                        // 0.0..1.0
+    std::wstring expandTrigger = L"Click";       // Click / Hover
+    std::wstring coverProgressStyle = L"Stroke"; // Stroke / Wave / Off
     bool englishRotate90 = true;
     bool operator==(const SideDockConfig&) const = default;
 };
@@ -104,9 +104,9 @@ struct TaskbarConfig {
     std::wstring align = L"Auto";
     float position = 0.f;
     float width = 340.f;
-    std::wstring expandTrigger = L"Click";      // Click / Hover
+    std::wstring expandTrigger = L"Click"; // Click / Hover
     bool showPlayerBadge = true;
-    std::wstring coverProgressStyle = L"Stroke";// Stroke / Wave / Off
+    std::wstring coverProgressStyle = L"Stroke"; // Stroke / Wave / Off
     NoLyricDisplayConfig noLyricDisplay;
     bool operator==(const TaskbarConfig&) const = default;
 };
@@ -198,4 +198,4 @@ struct Activity {
     bool hasSatellite() const { return satelliteEnabled && !mini && !secondary.empty(); }
     bool operator==(const Activity&) const = default;
 };
-}
+} // namespace island

@@ -67,33 +67,41 @@ static void runUnitTests(Settings& server, Model& model) {
     }
     const auto statsAfterUnchanged = model.cacheStats();
     expect(statsAfterUnchanged.todosRebuilds == stats0.todosRebuilds, "Tasks::list rebuilt on unchanged snapshot");
-    expect(statsAfterUnchanged.appRulesRebuilds == stats0.appRulesRebuilds, "Rules::list rebuilt on unchanged snapshot");
+    expect(statsAfterUnchanged.appRulesRebuilds == stats0.appRulesRebuilds,
+           "Rules::list rebuilt on unchanged snapshot");
     expect(statsAfterUnchanged.timersRebuilds == stats0.timersRebuilds, "Focus::list rebuilt on unchanged snapshot");
-    expect(statsAfterUnchanged.notificationsRebuilds == stats0.notificationsRebuilds, "Notifications::list rebuilt on unchanged snapshot");
+    expect(statsAfterUnchanged.notificationsRebuilds == stats0.notificationsRebuilds,
+           "Notifications::list rebuilt on unchanged snapshot");
     expect(statsAfterUnchanged.themeQueries == stats0.themeQueries, "RegGetValueW called on unchanged snapshot");
-    expect(statsAfterUnchanged.centerStatChecks == stats0.centerStatChecks, "centerFrontend stat called on unchanged snapshot");
+    expect(statsAfterUnchanged.centerStatChecks == stats0.centerStatChecks,
+           "centerFrontend stat called on unchanged snapshot");
     expect(model.stateRevision() == rev0.state, "stateRevision changed on unchanged snapshots");
 
     // renderFrames must NEVER increment stateRevision or trigger a full reply.
     server.frames.fetch_add(123);
     expect(model.refreshStateRevision() == rev0.state, "renderFrames incremented stateRevision");
     bool exitRequested = false;
-    const std::string unchangedReq = "{\"version\":1,\"command\":\"state\",\"value\":{\"sinceRevision\":" + std::to_string(rev0.state) + "}}";
+    const std::string unchangedReq =
+        "{\"version\":1,\"command\":\"state\",\"value\":{\"sinceRevision\":" + std::to_string(rev0.state) + "}}";
     const std::string unchangedReply = handleSettingsRequest(server, model, unchangedReq, exitRequested);
     expect(!exitRequested, "state request should not request exit");
     auto parsedUnchanged = Object::Parse(winrt::to_hstring(unchangedReply));
     expect(parsedUnchanged.GetNamedBoolean(L"success", false), "unchanged reply success=false");
     expect(parsedUnchanged.GetNamedBoolean(L"unchanged", false), "expected unchanged:true when sinceRevision matches");
-    expect(static_cast<uint64_t>(parsedUnchanged.GetNamedNumber(L"stateRevision", 0)) == rev0.state, "unchanged reply stateRevision mismatch");
+    expect(static_cast<uint64_t>(parsedUnchanged.GetNamedNumber(L"stateRevision", 0)) == rev0.state,
+           "unchanged reply stateRevision mismatch");
 
     // Legacy clients omitting sinceRevision still get the full snapshot shape.
-    const std::string fullReply = handleSettingsRequest(server, model, "{\"version\":1,\"command\":\"state\",\"value\":null}", exitRequested);
+    const std::string fullReply =
+        handleSettingsRequest(server, model, "{\"version\":1,\"command\":\"state\",\"value\":null}", exitRequested);
     auto parsedFull = Object::Parse(winrt::to_hstring(fullReply));
     expect(parsedFull.GetNamedBoolean(L"success", false), "full reply success=false");
     expect(!parsedFull.HasKey(L"unchanged"), "legacy request without sinceRevision should return full state");
-    expect(parsedFull.HasKey(L"todos") && parsedFull.HasKey(L"appRules") && parsedFull.HasKey(L"timers") && parsedFull.HasKey(L"notificationHistory"),
-        "full reply missing expected domain arrays");
-    expect(static_cast<uint64_t>(parsedFull.GetNamedNumber(L"stateRevision", 0)) == rev0.state, "full reply stateRevision mismatch");
+    expect(parsedFull.HasKey(L"todos") && parsedFull.HasKey(L"appRules") && parsedFull.HasKey(L"timers") &&
+               parsedFull.HasKey(L"notificationHistory"),
+           "full reply missing expected domain arrays");
+    expect(static_cast<uint64_t>(parsedFull.GetNamedNumber(L"stateRevision", 0)) == rev0.state,
+           "full reply stateRevision mismatch");
 
     // 1. todoSave invalidates only todos and advances stateRevision.
     {
@@ -111,16 +119,19 @@ static void runUnitTests(Settings& server, Model& model) {
         model.snapshot(nextState);
         const auto afterStats = model.cacheStats();
         expect(afterStats.todosRebuilds == beforeStats.todosRebuilds + 1, "todoSave should rebuild todos cache once");
-        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds, "todoSave unexpectedly rebuilt appRules cache");
+        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds,
+               "todoSave unexpectedly rebuilt appRules cache");
         expect(afterStats.timersRebuilds == beforeStats.timersRebuilds, "todoSave unexpectedly rebuilt timers cache");
-        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds, "todoSave unexpectedly rebuilt notifications cache");
+        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds,
+               "todoSave unexpectedly rebuilt notifications cache");
         expect(nextState.GetNamedArray(L"todos").Size() == 13, "todoSave not reflected in snapshot");
 
         // Old sinceRevision must now receive full state, not unchanged.
         const std::string staleReply = handleSettingsRequest(server, model, unchangedReq, exitRequested);
         auto parsedStale = Object::Parse(winrt::to_hstring(staleReply));
         expect(!parsedStale.HasKey(L"unchanged"), "stale sinceRevision should return full state after todoSave");
-        expect(static_cast<uint64_t>(parsedStale.GetNamedNumber(L"stateRevision", 0)) == afterRev.state, "updated stateRevision not returned");
+        expect(static_cast<uint64_t>(parsedStale.GetNamedNumber(L"stateRevision", 0)) == afterRev.state,
+               "updated stateRevision not returned");
     }
 
     // 2. appRuleSave invalidates only appRules and advances stateRevision.
@@ -142,10 +153,13 @@ static void runUnitTests(Settings& server, Model& model) {
         Object nextState;
         model.snapshot(nextState);
         const auto afterStats = model.cacheStats();
-        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds + 1, "appRuleSave should rebuild appRules cache once");
+        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds + 1,
+               "appRuleSave should rebuild appRules cache once");
         expect(afterStats.todosRebuilds == beforeStats.todosRebuilds, "appRuleSave unexpectedly rebuilt todos cache");
-        expect(afterStats.timersRebuilds == beforeStats.timersRebuilds, "appRuleSave unexpectedly rebuilt timers cache");
-        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds, "appRuleSave unexpectedly rebuilt notifications cache");
+        expect(afterStats.timersRebuilds == beforeStats.timersRebuilds,
+               "appRuleSave unexpectedly rebuilt timers cache");
+        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds,
+               "appRuleSave unexpectedly rebuilt notifications cache");
         expect(nextState.GetNamedArray(L"appRules").Size() == 7, "appRuleSave not reflected in snapshot");
     }
 
@@ -170,10 +184,13 @@ static void runUnitTests(Settings& server, Model& model) {
         Object nextState;
         model.snapshot(nextState);
         const auto afterStats = model.cacheStats();
-        expect(afterStats.timersRebuilds == beforeStats.timersRebuilds + 1, "timer tick should rebuild timers cache once");
+        expect(afterStats.timersRebuilds == beforeStats.timersRebuilds + 1,
+               "timer tick should rebuild timers cache once");
         expect(afterStats.todosRebuilds == beforeStats.todosRebuilds, "timer tick unexpectedly rebuilt todos cache");
-        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds, "timer tick unexpectedly rebuilt appRules cache");
-        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds, "timer tick unexpectedly rebuilt notifications cache");
+        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds,
+               "timer tick unexpectedly rebuilt appRules cache");
+        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds,
+               "timer tick unexpectedly rebuilt notifications cache");
     }
 
     // 4. Notifications::record() invalidates only notifications and advances stateRevision.
@@ -187,17 +204,23 @@ static void runUnitTests(Settings& server, Model& model) {
         card.detail = L"缓存失效验证";
         model.recordNotification(L"notice", card);
         const auto afterRev = model.domainRevisions();
-        expect(afterRev.notifications > beforeRev.notifications, "Notifications::record failed to advance notifications revision");
+        expect(afterRev.notifications > beforeRev.notifications,
+               "Notifications::record failed to advance notifications revision");
         expect(afterRev.state > beforeRev.state, "Notifications::record failed to advance stateRevision");
         Object nextState;
         model.snapshot(nextState);
         const auto afterStats = model.cacheStats();
-        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds + 1, "Notifications::record should rebuild notifications cache once");
-        expect(afterStats.todosRebuilds == beforeStats.todosRebuilds, "Notifications::record unexpectedly rebuilt todos cache");
-        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds, "Notifications::record unexpectedly rebuilt appRules cache");
-        expect(afterStats.timersRebuilds == beforeStats.timersRebuilds, "Notifications::record unexpectedly rebuilt timers cache");
+        expect(afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds + 1,
+               "Notifications::record should rebuild notifications cache once");
+        expect(afterStats.todosRebuilds == beforeStats.todosRebuilds,
+               "Notifications::record unexpectedly rebuilt todos cache");
+        expect(afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds,
+               "Notifications::record unexpectedly rebuilt appRules cache");
+        expect(afterStats.timersRebuilds == beforeStats.timersRebuilds,
+               "Notifications::record unexpectedly rebuilt timers cache");
         auto hist = nextState.GetNamedArray(L"notificationHistory");
-        expect(hist.Size() == 200 && field(hist.GetObjectAt(0), L"title") == L"最新通知", "latest notification missing at index 0");
+        expect(hist.Size() == 200 && field(hist.GetObjectAt(0), L"title") == L"最新通知",
+               "latest notification missing at index 0");
 
         // historyDismiss must also invalidate notifications cache and advance stateRevision.
         const auto dismissedId = field(hist.GetObjectAt(0), L"id");
@@ -208,13 +231,16 @@ static void runUnitTests(Settings& server, Model& model) {
         dismissPayload.SetNamedValue(L"id", str(dismissedId));
         model.dispatch(L"historyDismiss", dismissPayload, dismissResponse);
         const auto afterDismissRev = model.domainRevisions();
-        expect(afterDismissRev.notifications > beforeDismissRev.notifications, "historyDismiss failed to advance notifications revision");
+        expect(afterDismissRev.notifications > beforeDismissRev.notifications,
+               "historyDismiss failed to advance notifications revision");
         expect(afterDismissRev.state > beforeDismissRev.state, "historyDismiss failed to advance stateRevision");
         Object afterDismissState;
         model.snapshot(afterDismissState);
         const auto afterDismissStats = model.cacheStats();
-        expect(afterDismissStats.notificationsRebuilds == beforeDismissStats.notificationsRebuilds + 1, "historyDismiss should rebuild notifications cache once");
-        expect(afterDismissState.GetNamedArray(L"notificationHistory").Size() == 199, "historyDismiss not reflected in snapshot");
+        expect(afterDismissStats.notificationsRebuilds == beforeDismissStats.notificationsRebuilds + 1,
+               "historyDismiss should rebuild notifications cache once");
+        expect(afterDismissState.GetNamedArray(L"notificationHistory").Size() == 199,
+               "historyDismiss not reflected in snapshot");
     }
 
     // 5. Settings and widgets mutations advance their respective revisions and stateRevision.
@@ -261,13 +287,14 @@ static void runBenchmark(Model& model) {
         Object s;
         model.snapshot(s);
     }
-    const auto cachedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cachedStart).count();
+    const auto cachedMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cachedStart).count();
     const auto afterStats = model.cacheStats();
     expect(afterStats.todosRebuilds == beforeStats.todosRebuilds &&
-           afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds &&
-           afterStats.timersRebuilds == beforeStats.timersRebuilds &&
-           afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds,
-        "cached benchmark performed unexpected domain rebuilds");
+               afterStats.appRulesRebuilds == beforeStats.appRulesRebuilds &&
+               afterStats.timersRebuilds == beforeStats.timersRebuilds &&
+               afterStats.notificationsRebuilds == beforeStats.notificationsRebuilds,
+           "cached benchmark performed unexpected domain rebuilds");
 
     std::printf("Model::snapshot() x%d benchmark:\n", iterations);
     std::printf("  baseline (uncached rebuilds): %.2f ms (%.3f ms/op)\n", baseMs, baseMs / iterations);
@@ -289,7 +316,8 @@ int main(int argc, char** argv) {
         server.name = L"LyricIsland.Settings.test.snapshot_cache";
         server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+        auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr),
+                                    nullptr);
         expect(host != nullptr, "snapshot_cache host window");
         Model model(server, host);
         populateModel(model);

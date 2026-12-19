@@ -9,8 +9,8 @@
 namespace island {
 
 struct CapturedClipboard {
-    bool locked = false;      // OpenClipboard failed due to transient contention; caller should retry with backoff.
-    bool valid = false;       // True when a supported payload was read.
+    bool locked = false; // OpenClipboard failed due to transient contention; caller should retry with backoff.
+    bool valid = false;  // True when a supported payload was read.
     ClipboardKind kind = ClipboardKind::text;
     ClipboardPrivacyFlags privacy;
     std::wstring text;
@@ -27,11 +27,7 @@ struct CapturedClipboard {
 };
 
 // Non-blocking Win32 clipboard read. Never sleeps on the calling thread; returns locked=true on contention.
-CapturedClipboard captureWin32Clipboard(
-    HWND ownerWindow,
-    size_t maxTextChars,
-    size_t maxFiles,
-    size_t maxImageBytes);
+CapturedClipboard captureWin32Clipboard(HWND ownerWindow, size_t maxTextChars, size_t maxFiles, size_t maxImageBytes);
 
 // Writes a ClipboardEntry back to the Win32 clipboard. Records the resulting clipboard sequence number
 // in outSequence so the WM_CLIPBOARDUPDATE listener can ignore self-writes.

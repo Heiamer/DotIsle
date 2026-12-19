@@ -1,9 +1,10 @@
 """Reproducible original Light-Field & Glass physical-modeled UI cues (G major)."""
-from pathlib import Path
+
 import json
 import math
 import struct
 import wave
+from pathlib import Path
 
 RATE = 44100
 ROOT = Path(__file__).resolve().parents[1]

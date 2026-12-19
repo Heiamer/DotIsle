@@ -9,16 +9,17 @@ Cpp/island-core/src/updater_security.h.
 Uses Python's `cryptography` package when available and falls back to the
 `openssl` CLI so it works on stock Python 3.12 installations (Windows and Linux).
 """
+
 from __future__ import annotations
 
 import argparse
 import base64
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 SIG_FORMAT_HEADER = "dotisle-sig-v1"
 SIG_ALGORITHM = "ecdsa-p256-sha256"
@@ -36,7 +37,7 @@ def _read_der_length(data: bytes, offset: int) -> tuple[int, int]:
     count = first & 0x7F
     if count == 0 or offset + count > len(data):
         raise ValueError("Invalid DER length")
-    length = int.from_bytes(data[offset:offset + count], "big")
+    length = int.from_bytes(data[offset : offset + count], "big")
     return length, offset + count
 
 
@@ -55,7 +56,7 @@ def der_signature_to_p1363(der: bytes) -> bytes:
         int_len, pos = _read_der_length(der, pos + 1)
         if pos + int_len > len(der) or int_len == 0:
             raise ValueError("Invalid DER INTEGER length")
-        raw = der[pos:pos + int_len]
+        raw = der[pos : pos + int_len]
         pos += int_len
         raw = raw.lstrip(b"\x00")
         if len(raw) > P256_FIELD_BYTES:
@@ -111,12 +112,10 @@ def _spki_pem_from_uncompressed_xy(xy: bytes) -> bytes:
     if len(xy) != 64:
         raise ValueError(f"Expected 64-byte uncompressed P-256 X||Y, got {len(xy)} bytes")
     # ASN.1 DER prefix for id-ecPublicKey + prime256v1 + BIT STRING(65 bytes, 0 unused bits) + 0x04
-    spki_prefix = bytes.fromhex(
-        "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
-    )
+    spki_prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
     der = spki_prefix + xy
     b64 = base64.b64encode(der).decode("ascii")
-    wrapped = "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+    wrapped = "\n".join(b64[i : i + 64] for i in range(0, len(b64), 64))
     return f"-----BEGIN PUBLIC KEY-----\n{wrapped}\n-----END PUBLIC KEY-----\n".encode("ascii")
 
 
@@ -150,11 +149,13 @@ def generate_keypair_pem() -> tuple[bytes, bytes, str]:
             pub_path = Path(tmp) / "pub.pem"
             subprocess.run(
                 [openssl, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(priv_path)],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
             subprocess.run(
                 [openssl, "pkey", "-in", str(priv_path), "-pubout", "-out", str(pub_path)],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
             priv_pem = priv_path.read_bytes()
             pub_pem = pub_path.read_bytes()
@@ -181,7 +182,8 @@ def public_key_xy_hex_from_private_pem(priv_pem: bytes) -> str:
             priv_path.write_bytes(priv_pem)
             subprocess.run(
                 [openssl, "pkey", "-in", str(priv_path), "-pubout", "-out", str(pub_path)],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
             return _extract_uncompressed_xy_from_spki_pem(pub_path.read_bytes()).hex()
 
@@ -212,7 +214,8 @@ def sign_bytes_p1363(data: bytes, priv_pem: bytes) -> bytes:
             msg_path.write_bytes(data)
             subprocess.run(
                 [openssl, "dgst", "-sha256", "-sign", str(priv_path), "-out", str(sig_path), str(msg_path)],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
             )
             return der_signature_to_p1363(sig_path.read_bytes())
 
@@ -265,12 +268,7 @@ def format_detached_signature(raw_sig: bytes, key_id: str = DEFAULT_KEY_ID) -> s
     if not key_id or any(ch.isspace() for ch in key_id):
         raise ValueError(f"Invalid key_id: {key_id!r}")
     b64 = base64.b64encode(raw_sig).decode("ascii")
-    return (
-        f"{SIG_FORMAT_HEADER}\n"
-        f"alg={SIG_ALGORITHM}\n"
-        f"key={key_id}\n"
-        f"sig={b64}\n"
-    )
+    return f"{SIG_FORMAT_HEADER}\nalg={SIG_ALGORITHM}\nkey={key_id}\nsig={b64}\n"
 
 
 def parse_detached_signature(text: str) -> tuple[str, bytes]:
