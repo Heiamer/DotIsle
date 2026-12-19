@@ -1,6 +1,8 @@
 // 现代化 Direct2D + DirectWrite 自绘免责声明弹窗：
 // 自适应系统深浅色、DWM 原生圆角、平滑滚动与分段排版，彻底取代传统 Win32 灰框文本框。
 #include "store.h"
+#include <winrt/Windows.UI.ViewManagement.h>
+#include "text_scale.h"
 #include <bcrypt.h>
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -44,9 +46,12 @@ struct ConsentDialog {
     static constexpr float kHeaderH = 84.f;
     static constexpr float kFooterH = 78.f;
     static constexpr float kPad = 24.f;
+    static constexpr UINT kMsgTextScaleChanged = WM_APP + 41;
 
     HWND hwnd = nullptr;
     float dpiScale = 1.f;
+    float textScale = 1.f;
+    TextScaleSubscription textScaleSub;
     bool light = true;
     std::wstring content;
     ComPtr<IWICImagingFactory> wic;
@@ -58,7 +63,18 @@ struct ConsentDialog {
     UINT bmpW = 0, bmpH = 0;
     std::vector<uint8_t> pixels;
     ComPtr<IDWriteTextFormat> titleFmt, subFmt, bodyFmt, btnFmt, hintFmt;
-    ComPtr<IDWriteTextLayout> bodyLayout;
+    ComPtr<IDWriteTextLayout> titleLayout, subLayout, bodyLayout;
+
+    // Measured dynamic layout geometry in DIPs (updated from DirectWrite GetMetrics).
+    float winW = kWidth;
+    float winH = kHeight;
+    float headerH = kHeaderH;
+    float footerH = kFooterH;
+    float titleTop = 20.f;
+    float subTop = 46.f;
+    float btnW = 134.f;
+    float btnH = 36.f;
+    float closeSize = 30.f;
 
     float contentHeight = 0.f;
     float scrollY = 0.f;
@@ -72,16 +88,21 @@ struct ConsentDialog {
     bool done = false;
 
     D2D1_RECT_F bodyBox() const {
-        return D2D1::RectF(kPad, kHeaderH, kWidth - kPad, kHeight - kFooterH);
+        return D2D1::RectF(kPad, headerH, winW - kPad, winH - footerH);
     }
     D2D1_RECT_F closeRect() const {
-        return D2D1::RectF(kWidth - 48.f, 18.f, kWidth - 18.f, 48.f);
+        return D2D1::RectF(winW - 18.f - closeSize, 18.f, winW - 18.f, 18.f + closeSize);
     }
     D2D1_RECT_F cancelRect() const {
-        return D2D1::RectF(kWidth - kPad - 134.f - 12.f - 134.f, kHeight - 56.f, kWidth - kPad - 134.f - 12.f, kHeight - 20.f);
+        const float bottom = winH - 20.f;
+        const float top = bottom - btnH;
+        const float right = winW - kPad - btnW - 12.f;
+        return D2D1::RectF(right - btnW, top, right, bottom);
     }
     D2D1_RECT_F acceptRect() const {
-        return D2D1::RectF(kWidth - kPad - 134.f, kHeight - 56.f, kWidth - kPad, kHeight - 20.f);
+        const float bottom = winH - 20.f;
+        const float top = bottom - btnH;
+        return D2D1::RectF(winW - kPad - btnW, top, winW - kPad, bottom);
     }
     D2D1_RECT_F thumbRect() const {
         auto box = bodyBox();
@@ -104,15 +125,178 @@ struct ConsentDialog {
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
+    void resetRenderTarget() {
+        brush.Reset();
+        rt.Reset();
+        wicBmp.Reset();
+        bmpW = 0;
+        bmpH = 0;
+    }
+
+    void resetTypography() {
+        titleFmt.Reset();
+        subFmt.Reset();
+        bodyFmt.Reset();
+        btnFmt.Reset();
+        hintFmt.Reset();
+        titleLayout.Reset();
+        subLayout.Reset();
+        bodyLayout.Reset();
+    }
+
+    void measureLayoutMetrics() {
+        const float ts = clampTextScale(textScale);
+        const RECT wa = currentMonitorWorkArea(hwnd);
+        const float maxWorkW = std::max(420.f, static_cast<float>(wa.right - wa.left) / std::max(1.f, dpiScale) - 32.f);
+        const float maxWorkH = std::max(380.f, static_cast<float>(wa.bottom - wa.top) / std::max(1.f, dpiScale) - 32.f);
+
+        // Expand window proportionally with text scale, clamped to current monitor work area.
+        winW = std::clamp(kWidth * (1.f + (ts - 1.f) * 0.45f), 420.f, maxWorkW);
+        winH = std::clamp(kHeight * (1.f + (ts - 1.f) * 0.35f), 380.f, maxWorkH);
+        closeSize = std::max(30.f, 30.f * (1.f + (ts - 1.f) * 0.35f));
+
+        auto measureText = [&](IDWriteTextFormat* fmt, std::wstring_view text, float maxW, float maxH) -> DWRITE_TEXT_METRICS {
+            DWRITE_TEXT_METRICS tm{};
+            if (!dw || !fmt || text.empty()) return tm;
+            ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(dw->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), fmt, std::max(1.f, maxW), std::max(1.f, maxH), &layout))) {
+                layout->GetMetrics(&tm);
+            }
+            return tm;
+        };
+
+        // Measure header title + subtitle
+        const float headerTextW = std::max(160.f, (winW - 18.f - closeSize - 12.f) - (kPad + 52.f));
+        titleTop = 20.f;
+        float titleH = 24.f * ts;
+        if (dw && titleFmt) {
+            static constexpr std::wstring_view kTitle = L"点屿 · 使用声明与免责条款";
+            titleLayout.Reset();
+            if (SUCCEEDED(dw->CreateTextLayout(kTitle.data(), static_cast<UINT32>(kTitle.size()), titleFmt.Get(), headerTextW, 200.f, &titleLayout))) {
+                DWRITE_TEXT_METRICS tm{};
+                titleLayout->GetMetrics(&tm);
+                titleH = std::max(24.f, std::ceil(tm.height));
+            }
+        }
+        subTop = titleTop + titleH + 4.f;
+        float subH = 20.f * ts;
+        if (dw && subFmt) {
+            static constexpr std::wstring_view kSub = L"请完整阅读以下条款并滚动至末尾，再选择是否继续使用";
+            subLayout.Reset();
+            if (SUCCEEDED(dw->CreateTextLayout(kSub.data(), static_cast<UINT32>(kSub.size()), subFmt.Get(), headerTextW, 200.f, &subLayout))) {
+                DWRITE_TEXT_METRICS tm{};
+                subLayout->GetMetrics(&tm);
+                subH = std::max(20.f, std::ceil(tm.height));
+            }
+        }
+        headerH = std::max(kHeaderH, subTop + subH + 14.f);
+
+        // Measure action buttons
+        btnW = 134.f;
+        btnH = 36.f;
+        if (dw && btnFmt) {
+            auto mNo = measureText(btnFmt.Get(), L"不同意并退出", 400.f, 120.f);
+            auto mYes = measureText(btnFmt.Get(), L"同意并继续", 400.f, 120.f);
+            const float reqW = std::max(mNo.widthIncludingTrailingWhitespace, mYes.widthIncludingTrailingWhitespace) + 28.f;
+            const float reqH = std::max(mNo.height, mYes.height) + 16.f;
+            const float maxBtnW = std::max(110.f, (winW - kPad * 2.f - 12.f) * 0.44f);
+            btnW = std::clamp(std::max(134.f, std::ceil(reqW)), 110.f, maxBtnW);
+            btnH = std::max(36.f, std::ceil(reqH));
+        }
+
+        // Measure footer hint so it never clips or overlaps buttons
+        float hintH = btnH;
+        const float hintAvailW = std::max(100.f, (winW - kPad * 2.f) - btnW * 2.f - 24.f);
+        if (dw && hintFmt) {
+            auto mHint1 = measureText(hintFmt.Get(), L"✓ 已阅读至底部，可以继续", hintAvailW, 200.f);
+            auto mHint2 = measureText(hintFmt.Get(), L"请向下滚动阅读至底部", hintAvailW, 200.f);
+            hintH = std::max({btnH, std::ceil(mHint1.height), std::ceil(mHint2.height)});
+        }
+        footerH = std::max(kFooterH, std::max(btnH, hintH) + 36.f);
+        // Ensure body viewport remains usable even on small monitors
+        if (winH - headerH - footerH < 140.f) {
+            winH = std::min(maxWorkH, headerH + footerH + 140.f);
+        }
+    }
+
+    void syncWindowBounds(const RECT* suggestedRect) {
+        if (!hwnd) return;
+        int pxW = static_cast<int>(std::lround(winW * dpiScale));
+        int pxH = static_cast<int>(std::lround(winH * dpiScale));
+        int x = 0, y = 0;
+        if (suggestedRect) {
+            x = suggestedRect->left;
+            y = suggestedRect->top;
+        } else {
+            RECT cur{};
+            if (GetWindowRect(hwnd, &cur)) {
+                x = cur.left + ((cur.right - cur.left) - pxW) / 2;
+                y = cur.top + ((cur.bottom - cur.top) - pxH) / 2;
+            } else {
+                const RECT wa = currentMonitorWorkArea(hwnd);
+                x = wa.left + ((wa.right - wa.left) - pxW) / 2;
+                y = wa.top + ((wa.bottom - wa.top) - pxH) / 2;
+            }
+        }
+        clampWindowToWorkArea(hwnd, x, y, pxW, pxH);
+        winW = static_cast<float>(pxW) / std::max(1.f, dpiScale);
+        winH = static_cast<float>(pxH) / std::max(1.f, dpiScale);
+        SetWindowPos(hwnd, nullptr, x, y, pxW, pxH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void rebuildForScaleOrDpi(const RECT* suggestedRect) {
+        resetRenderTarget();
+        resetTypography();
+        initResources();
+        syncWindowBounds(suggestedRect);
+        resetRenderTarget();
+        bodyLayout.Reset();
+        initResources();
+        scrollY = std::clamp(scrollY, 0.f, maxScroll);
+        if (maxScroll <= 1.f || scrollY >= maxScroll - 6.f) reachedBottom = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
     void initResources() {
         if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
         if (!d2d) D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf());
         if (!dw) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
-        if (!rt && wic && d2d && hwnd) {
+        if (hwnd) {
             UINT wdpi = GetDpiForWindow(hwnd);
             if (wdpi >= 96) dpiScale = static_cast<float>(wdpi) / 96.f;
-            bmpW = static_cast<UINT>(std::lround(kWidth * dpiScale));
-            bmpH = static_cast<UINT>(std::lround(kHeight * dpiScale));
+        }
+        const float ts = clampTextScale(textScale);
+        if (dw && !titleFmt) {
+            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, 17.5f * ts, L"zh-CN", &titleFmt);
+            if (titleFmt) titleFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, 12.f * ts, L"zh-CN", &subFmt);
+            if (subFmt) subFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, 13.f * ts, L"zh-CN", &bodyFmt);
+            if (bodyFmt) {
+                bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                bodyFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 21.f * ts, 16.5f * ts);
+            }
+            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, 13.f * ts, L"zh-CN", &btnFmt);
+            if (btnFmt) {
+                btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                btnFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            }
+            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, 11.5f * ts, L"zh-CN", &hintFmt);
+            if (hintFmt) {
+                hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                hintFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            }
+            measureLayoutMetrics();
+        }
+        if (!rt && wic && d2d && hwnd) {
+            bmpW = static_cast<UINT>(std::max<long>(1, std::lround(winW * dpiScale)));
+            bmpH = static_cast<UINT>(std::max<long>(1, std::lround(winH * dpiScale)));
             if (SUCCEEDED(wic->CreateBitmap(bmpW, bmpH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &wicBmp))) {
                 auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f * dpiScale, 96.f * dpiScale);
@@ -123,31 +307,10 @@ struct ConsentDialog {
                 }
             }
         }
-        if (dw && !titleFmt) {
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 17.5f, L"zh-CN", &titleFmt);
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 12.f, L"zh-CN", &subFmt);
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", &bodyFmt);
-            if (bodyFmt) {
-                bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                bodyFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 21.f, 16.5f);
-            }
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 13.f, L"zh-CN", &btnFmt);
-            if (btnFmt) {
-                btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-            dw->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 11.5f, L"zh-CN", &hintFmt);
-            if (hintFmt) hintFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        }
         if (dw && bodyFmt && !bodyLayout) {
             auto box = bodyBox();
-            float textW = (box.right - box.left) - 42.f;
-            dw->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()), bodyFmt.Get(), textW, 10000.f, &bodyLayout);
+            float textW = std::max(80.f, (box.right - box.left) - 42.f);
+            dw->CreateTextLayout(content.c_str(), static_cast<UINT32>(content.size()), bodyFmt.Get(), textW, 20000.f, &bodyLayout);
             if (bodyLayout) {
                 // 对以“一、”“二、”等开头的章节标题行加粗突出显示
                 size_t pos = 0;
@@ -159,7 +322,7 @@ struct ConsentDialog {
                         line.starts_with(L"四、") || line.starts_with(L"五、") || line.starts_with(L"六、") || line.starts_with(L"七、")) {
                         DWRITE_TEXT_RANGE rng{static_cast<UINT32>(pos), static_cast<UINT32>(end - pos)};
                         bodyLayout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, rng);
-                        if (pos == 0) bodyLayout->SetFontSize(15.f, rng);
+                        if (pos == 0) bodyLayout->SetFontSize(15.f * ts, rng);
                     }
                     if (nl == std::wstring::npos) break;
                     pos = nl + 1;
@@ -167,7 +330,7 @@ struct ConsentDialog {
                 DWRITE_TEXT_METRICS tm{};
                 bodyLayout->GetMetrics(&tm);
                 contentHeight = tm.height + 16.f;
-                float viewH = (box.bottom - box.top) - 32.f;
+                float viewH = std::max(40.f, (box.bottom - box.top) - 32.f);
                 maxScroll = std::max(0.f, contentHeight - viewH);
                 if (maxScroll <= 1.f) reachedBottom = true;
             }
@@ -192,18 +355,14 @@ struct ConsentDialog {
         brush->SetColor(D2D1::ColorF(0x007affu, 0.96f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(kPad + 8.f, 36.f, kPad + 32.f, 48.f), 6.f, 6.f), brush.Get());
 
-        // 标题与副标题
-        if (titleFmt) {
+        // 标题与副标题（使用 DirectWrite 实测布局，避免高字号裁切）
+        if (titleLayout) {
             brush->SetColor(D2D1::ColorF(fg, 0.98f));
-            static constexpr std::wstring_view kTitle = L"点屿 · 使用声明与免责条款";
-            rt->DrawText(kTitle.data(), static_cast<UINT32>(kTitle.size()), titleFmt.Get(),
-                         D2D1::RectF(kPad + 52.f, 20.f, kWidth - 60.f, 44.f), brush.Get());
+            rt->DrawTextLayout(D2D1::Point2F(kPad + 52.f, titleTop), titleLayout.Get(), brush.Get());
         }
-        if (subFmt) {
+        if (subLayout) {
             brush->SetColor(D2D1::ColorF(muted, 0.92f));
-            static constexpr std::wstring_view kSub = L"请完整阅读以下条款并滚动至末尾，再选择是否继续使用";
-            rt->DrawText(kSub.data(), static_cast<UINT32>(kSub.size()), subFmt.Get(),
-                         D2D1::RectF(kPad + 52.f, 46.f, kWidth - 60.f, 66.f), brush.Get());
+            rt->DrawTextLayout(D2D1::Point2F(kPad + 52.f, subTop), subLayout.Get(), brush.Get());
         }
 
         // 右上角关闭按钮
@@ -242,16 +401,19 @@ struct ConsentDialog {
         if (hintFmt) {
             std::wstring_view tip = reachedBottom ? L"✓ 已阅读至底部，可以继续" : L"请向下滚动阅读至底部";
             brush->SetColor(D2D1::ColorF(reachedBottom ? 0x16a34au : muted, 0.95f));
+            auto canR = cancelRect();
+            const float footerTop = winH - footerH + 8.f;
             rt->DrawText(tip.data(), static_cast<UINT32>(tip.size()), hintFmt.Get(),
-                         D2D1::RectF(kPad, kHeight - 56.f, cancelRect().left - 12.f, kHeight - 20.f), brush.Get());
+                         D2D1::RectF(kPad, footerTop, std::max(kPad + 40.f, canR.left - 12.f), winH - 12.f), brush.Get());
         }
 
         // 「不同意并退出」胶囊按钮
         auto canR = cancelRect();
+        const float btnRad = btnH * 0.5f;
         brush->SetColor(D2D1::ColorF(light ? 0xeef1f6u : 0x262934u, hoverBtn == 2 ? 1.f : 0.88f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(canR, btnRad, btnRad), brush.Get());
         brush->SetColor(D2D1::ColorF(borderCol, 1.f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, 18.f, 18.f), brush.Get(), 1.f);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(canR, btnRad, btnRad), brush.Get(), 1.f);
         if (btnFmt) {
             brush->SetColor(D2D1::ColorF(fg, 0.92f));
             static constexpr std::wstring_view kNo = L"不同意并退出";
@@ -262,7 +424,7 @@ struct ConsentDialog {
         auto accR = acceptRect();
         uint32_t accBg = reachedBottom ? (hoverBtn == 3 ? 0x0066d6u : 0x007affu) : (light ? 0xdbe2eeu : 0x2b303cu);
         brush->SetColor(D2D1::ColorF(accBg, 1.f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(accR, 18.f, 18.f), brush.Get());
+        rt->FillRoundedRectangle(D2D1::RoundedRect(accR, btnRad, btnRad), brush.Get());
         if (btnFmt) {
             brush->SetColor(D2D1::ColorF(reachedBottom ? 0xffffffu : muted, reachedBottom ? 1.f : 0.72f));
             static constexpr std::wstring_view kYes = L"同意并继续";
@@ -271,7 +433,7 @@ struct ConsentDialog {
 
         // 窗口外框微描边
         brush->SetColor(D2D1::ColorF(borderCol, 0.9f));
-        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), brush.Get(), 1.f);
+        rt->DrawRectangle(D2D1::RectF(0.5f, 0.5f, winW - 0.5f, winH - 0.5f), brush.Get(), 1.f);
 
         if (SUCCEEDED(rt->EndDraw())) {
             pixels.resize(static_cast<size_t>(bmpW) * bmpH * 4);
@@ -373,10 +535,27 @@ struct ConsentDialog {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
-            if (y < kHeaderH) {
+            if (y < self->headerH) {
                 ReleaseCapture();
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
                 return 0;
+            }
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            const UINT newDpi = HIWORD(wp);
+            if (newDpi >= 96) {
+                self->dpiScale = static_cast<float>(newDpi) / 96.f;
+            }
+            self->rebuildForScaleOrDpi(reinterpret_cast<const RECT*>(lp));
+            return 0;
+        }
+        case WM_SETTINGCHANGE:
+        case kMsgTextScaleChanged: {
+            const float nextScale = self->textScaleSub.current();
+            if (std::abs(nextScale - self->textScale) > 0.01f) {
+                self->textScale = nextScale;
+                self->rebuildForScaleOrDpi(nullptr);
             }
             return 0;
         }
@@ -401,6 +580,7 @@ struct ConsentDialog {
         light = isSystemLightTheme();
         UINT dpi = GetDpiForSystem();
         dpiScale = std::max(1.f, static_cast<float>(dpi) / 96.f);
+        textScale = querySystemTextScale();
         WNDCLASSW wc{};
         wc.lpfnWndProc = wndProc;
         wc.hInstance = inst;
@@ -408,16 +588,23 @@ struct ConsentDialog {
         wc.lpszClassName = L"DotIsle.ConsentDialog.v2";
         RegisterClassW(&wc);
 
-        int pxW = static_cast<int>(std::lround(kWidth * dpiScale));
-        int pxH = static_cast<int>(std::lround(kHeight * dpiScale));
+        int pxW = static_cast<int>(std::lround(winW * dpiScale));
+        int pxH = static_cast<int>(std::lround(winH * dpiScale));
         RECT wa{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         int x = wa.left + ((wa.right - wa.left) - pxW) / 2;
         int y = wa.top + ((wa.bottom - wa.top) - pxH) / 2;
+        clampWindowToWorkArea(nullptr, x, y, pxW, pxH);
 
         hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"点屿 · 使用声明与免责条款",
                                WS_POPUP | WS_VISIBLE, x, y, pxW, pxH, nullptr, nullptr, inst, this);
         if (!hwnd) return -1;
+        textScale = textScaleSub.start(hwnd, kMsgTextScaleChanged);
+        initResources();
+        syncWindowBounds(nullptr);
+        resetRenderTarget();
+        bodyLayout.Reset();
+        initResources();
         DWORD corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
         BOOL dark = light ? FALSE : TRUE;
@@ -431,9 +618,12 @@ struct ConsentDialog {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        textScaleSub.stop();
         // 退出前主动释放离屏位图与像素缓冲，避免主进程残留数 MB 一次性冷内存
         pixels.clear();
         pixels.shrink_to_fit();
+        titleLayout.Reset();
+        subLayout.Reset();
         bodyLayout.Reset();
         brush.Reset();
         rt.Reset();

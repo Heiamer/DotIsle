@@ -60,6 +60,7 @@ struct Frame {
     int pagerIndex = 0, pagerTotal = 0;
     float pagerDotsAlpha = 0.f;
     bool edgePeekHovered = false;
+    float textScale = 1.f;
     Control hover = Control::none, pressed = Control::none;
 };
 

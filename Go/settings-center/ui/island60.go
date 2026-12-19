@@ -366,16 +366,27 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 	a.ensureIslandDraft60()
 	t := theme60(&a.Palette)
+	ts := textScale(c)
 	previewH := float32(208)
 	verticalGap := float32(16)
 	columnGap := float32(16)
 	lowerH := float32(450)
-	leftW := (w - columnGap) * 570 / 950
-	rightW := w - columnGap - leftW
+	if ts > 1.01 {
+		previewH *= 1 + (ts-1)*0.25
+		lowerH *= 1 + (ts-1)*0.45
+	}
 	a.islandPreviewCard60(c, &t, x, y, w, previewH)
 	// 屏幕小条紧跟预览，打开灵动岛页就能看到，不用往下翻才知道还有设置。
 	persistentY := y + previewH + verticalGap
 	lowerY := a.islandPersistent60(c, &t, x, persistentY, w) + verticalGap
+	if w/ts < 760 {
+		a.islandAppearance60(c, &t, x, lowerY, w, lowerH)
+		secondY := lowerY + lowerH + verticalGap
+		a.islandModules60(c, &t, x, secondY, w, lowerH)
+		return secondY + lowerH
+	}
+	leftW := (w - columnGap) * 570 / 950
+	rightW := w - columnGap - leftW
 	a.islandAppearance60(c, &t, x, lowerY, leftW, lowerH)
 	a.islandModules60(c, &t, x+leftW+columnGap, lowerY, rightW, lowerH)
 	return lowerY + lowerH
