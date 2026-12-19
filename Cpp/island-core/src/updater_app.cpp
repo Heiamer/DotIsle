@@ -3,13 +3,16 @@
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
 #include "handles.h"
+#include "accessible_palette.h"
 #include <bcrypt.h>
+#include "updater_security.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "squircle.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -53,6 +56,7 @@ struct UiState {
 struct AppCtx {
     std::mutex mu;
     UiState state;
+    island::accessible::HighContrastPalette hc{};
     std::atomic<bool> quit{false};
     ULONGLONG startMs = 0;
     float dpiScale = 1.f;
@@ -61,29 +65,25 @@ struct AppCtx {
     UINT pxW = 448, pxH = 252;
 };
 
+LRESULT CALLBACK updaterWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (msg == WM_SETTINGCHANGE || msg == WM_SYSCOLORCHANGE) {
+        if (auto* ctx = reinterpret_cast<AppCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
+            auto nextHc = island::accessible::queryHighContrast();
+            std::scoped_lock lock(ctx->mu);
+            ctx->hc = nextHc;
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
-    const float w = std::max(1.f, rect.right - rect.left);
-    const float h = std::max(1.f, rect.bottom - rect.top);
-    const float r = std::clamp(radius, 0.f, std::min(w, h) * 0.5f);
-    const float extX = std::min(w * 0.5f, r * 1.28f);
-    const float extY = std::min(h * 0.5f, r * 1.28f);
-    const float cX = extX * 0.36f, cY = extY * 0.36f;
-    ComPtr<ID2D1PathGeometry> geo;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-    const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
-    sink->BeginFigure(D2D1::Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(ri - extX, t));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
-    sink->AddLine(D2D1::Point2F(ri, b - extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
-    sink->AddLine(D2D1::Point2F(l + extX, b));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
-    sink->AddLine(D2D1::Point2F(l, t + extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) return nullptr;
-    return geo;
+    return dotisle::geometry::createD2DSquircle<ComPtr<ID2D1PathGeometry>>(d2d, rect, radius);
 }
 
 float cometTravel(float phase) {
@@ -154,10 +154,13 @@ void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<u
 
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx, std::vector<uint8_t>& pixels) {
     UiState s;
+    island::accessible::HighContrastPalette hc{};
     {
         std::scoped_lock lock(ctx.mu);
         s = ctx.state;
+        hc = ctx.hc;
     }
+    const auto pal = island::accessible::updaterTokens(hc);
     const float timeMs = static_cast<float>(GetTickCount64() - ctx.startMs);
     ComPtr<IWICBitmap> bmp;
     if (FAILED(wic->CreateBitmap(ctx.pxW, ctx.pxH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) return;
@@ -192,71 +195,78 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const D2D1_RECT_F card{kCardX, kCardY, kCardX + kCardW, kCardY + kCardH};
     auto squircle = makeSquircle(d2d, card, kCardR);
 
-    // 外缘柔和投影
-    for (int i = 0; i < 4; ++i) {
-        float expand = 2.f + i * 3.5f;
-        if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f)) {
-            brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
-            rt->FillGeometry(sh.Get(), brush.Get());
+    if (pal.highContrast) {
+        if (squircle) {
+            brush->SetColor(D2D1::ColorF(pal.cardBg, 1.f));
+            rt->FillGeometry(squircle.Get(), brush.Get());
         }
-    }
-
-    // ColorOS 17 玄墨水晶深色四段垂直渐变底
-    {
-        ComPtr<ID2D1GradientStopCollection> stops;
-        D2D1_GRADIENT_STOP gs[] = {
-            {0.00f, D2D1::ColorF(0x06070au, 0.98f)},
-            {0.35f, D2D1::ColorF(0x0c0e13u, 0.98f)},
-            {0.72f, D2D1::ColorF(0x161922u, 0.98f)},
-            {1.00f, D2D1::ColorF(0x232630u, 0.98f)},
-        };
-        if (squircle && SUCCEEDED(rt->CreateGradientStopCollection(gs, ARRAYSIZE(gs), &stops))) {
-            ComPtr<ID2D1LinearGradientBrush> grad;
-            if (SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, card.top), D2D1::Point2F(0, card.bottom)), stops.Get(), &grad))) {
-                rt->FillGeometry(squircle.Get(), grad.Get());
+    } else {
+        // 外缘柔和投影
+        for (int i = 0; i < 4; ++i) {
+            float expand = 2.f + i * 3.5f;
+            if (auto sh = makeSquircle(d2d, D2D1::RectF(card.left - expand, card.top - expand * 0.4f + 4.f, card.right + expand, card.bottom + expand + 4.f), kCardR + expand * 0.5f)) {
+                brush->SetColor(D2D1::ColorF(0x000000u, 0.10f * (4 - i) / 4.f));
+                rt->FillGeometry(sh.Get(), brush.Get());
             }
         }
-    }
 
-    // 顶部 1px 中性细玻璃丝光（仿 Rust update_card.rs top_filament）
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.24f));
-    rt->DrawLine(D2D1::Point2F(card.left + 28.f, card.top + 1.2f), D2D1::Point2F(card.right - 28.f, card.top + 1.2f), brush.Get(), 1.f);
+        // ColorOS 17 玄墨水晶深色四段垂直渐变底
+        {
+            ComPtr<ID2D1GradientStopCollection> stops;
+            D2D1_GRADIENT_STOP gs[] = {
+                {0.00f, D2D1::ColorF(0x06070au, 0.98f)},
+                {0.35f, D2D1::ColorF(0x0c0e13u, 0.98f)},
+                {0.72f, D2D1::ColorF(0x161922u, 0.98f)},
+                {1.00f, D2D1::ColorF(0x232630u, 0.98f)},
+            };
+            if (squircle && SUCCEEDED(rt->CreateGradientStopCollection(gs, ARRAYSIZE(gs), &stops))) {
+                ComPtr<ID2D1LinearGradientBrush> grad;
+                if (SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, card.top), D2D1::Point2F(0, card.bottom)), stops.Get(), &grad))) {
+                    rt->FillGeometry(squircle.Get(), grad.Get());
+                }
+            }
+        }
+
+        // 顶部 1px 中性细玻璃丝光（仿 Rust update_card.rs top_filament）
+        brush->SetColor(D2D1::ColorF(0xffffffu, 0.24f));
+        rt->DrawLine(D2D1::Point2F(card.left + 28.f, card.top + 1.2f), D2D1::Point2F(card.right - 28.f, card.top + 1.2f), brush.Get(), 1.f);
+    }
 
     // 左侧 44x44 圆角 14px 中性玻璃图标座 + 灵动岛胶囊微标
     const float pad = 24.f;
     const float tx = card.left + pad, ty = card.top + 20.f, tile = 44.f;
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.10f));
+    brush->SetColor(D2D1::ColorF(pal.tileBg, pal.tileBgAlpha));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, ty, tx + tile, ty + tile), 14.f, 14.f), brush.Get());
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.12f));
-    rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 0.5f, ty + 0.5f, tx + tile - 0.5f, ty + tile - 0.5f), 13.5f, 13.5f), brush.Get(), 1.f);
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+    brush->SetColor(D2D1::ColorF(pal.tileBorder, pal.tileBorderAlpha));
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 0.5f, ty + 0.5f, tx + tile - 0.5f, ty + tile - 0.5f), 13.5f, 13.5f), brush.Get(), pal.highContrast ? 1.5f : 1.f);
+    brush->SetColor(D2D1::ColorF(pal.tileGlyph, pal.highContrast ? 1.f : 0.96f));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx + 10.f, ty + 16.f, tx + 34.f, ty + 28.f), 6.f, 6.f), brush.Get());
 
     // 两级标题与副标题（完全对齐 Rust update_card.rs 像素坐标）
     const float textX = tx + tile + 14.f;
     const float rightEdge = card.right - pad;
     if (fLabel) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.95f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         static constexpr std::wstring_view kHdr = L"软件更新";
         rt->DrawText(kHdr.data(), static_cast<UINT32>(kHdr.size()), fLabel.Get(), D2D1::RectF(textX, ty + 1.f, rightEdge - 64.f, ty + 18.f), brush.Get());
     }
     if (fTitle) {
-        brush->SetColor(D2D1::ColorF(s.failed ? 0xff6961u : 0xffffffu, 0.98f));
+        brush->SetColor(D2D1::ColorF(s.failed ? pal.titleError : pal.title, 1.f));
         rt->DrawText(s.title.data(), static_cast<UINT32>(s.title.size()), fTitle.Get(), D2D1::RectF(textX, ty + 18.f, rightEdge - 40.f, ty + 40.f), brush.Get());
     }
     if (fSub) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.92f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         rt->DrawText(s.subtitle.data(), static_cast<UINT32>(s.subtitle.size()), fSub.Get(), D2D1::RectF(textX, ty + 44.f, rightEdge, ty + 82.f), brush.Get());
     }
     if (!s.value.empty() && fRight) {
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+        brush->SetColor(D2D1::ColorF(pal.title, 1.f));
         rt->DrawText(s.value.data(), static_cast<UINT32>(s.value.size()), fRight.Get(), D2D1::RectF(rightEdge - 72.f, ty + 2.f, rightEdge, ty + 20.f), brush.Get());
     }
     if (s.progress >= 1.f) {
         float cx = rightEdge - 14.f, cy = ty + tile * 0.5f;
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
+        brush->SetColor(D2D1::ColorF(pal.tileBg, pal.highContrast ? 1.f : 0.24f));
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 14.f, 14.f), brush.Get());
-        brush->SetColor(D2D1::ColorF(0x30d158u, 0.98f));
+        brush->SetColor(D2D1::ColorF(pal.success, 1.f));
         rt->DrawLine(D2D1::Point2F(cx - 5.f, cy), D2D1::Point2F(cx - 1.f, cy + 4.f), brush.Get(), 2.2f);
         rt->DrawLine(D2D1::Point2F(cx - 1.f, cy + 4.f), D2D1::Point2F(cx + 6.f, cy - 4.f), brush.Get(), 2.2f);
     }
@@ -266,10 +276,11 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     const float barY = card.bottom - 64.f;
     const float barW = kCardW - pad * 2.f;
     const float barH = 4.f;
-    brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
+    brush->SetColor(D2D1::ColorF(pal.trackUnfilled, pal.trackUnfilledAlpha));
     rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barW, barY + barH), 2.f, 2.f), brush.Get());
 
     auto drawFlare = [&](float hx, float cy, float rx, float ry) {
+        if (pal.highContrast) return;
         D2D1_GRADIENT_STOP fs[] = {
             {0.0f, D2D1::ColorF(0xffffffu, 0.85f)},
             {0.5f, D2D1::ColorF(0x90c8ffu, 0.30f)},
@@ -287,7 +298,7 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         float frac = std::clamp(s.progress, 0.f, 1.f);
         if (frac > 0.005f) {
             float fw = barW * frac;
-            brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+            brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
             rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + fw, barY + barH), 2.f, 2.f), brush.Get());
             drawFlare(barX + fw - 4.f, barY + barH * 0.5f, 22.f, 8.f);
         }
@@ -296,26 +307,26 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
         float ease = cometTravel(timeMs / 1400.f);
         float hx = barX + (barW - headW) * ease;
         drawFlare(hx + headW * 0.5f, barY + barH * 0.5f, headW * 0.72f, 10.f);
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.96f));
+        brush->SetColor(D2D1::ColorF(pal.trackFilled, 1.f));
         rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(hx, barY, hx + headW, barY + barH), 2.f, 2.f), brush.Get());
     }
 
     // 底部状态栏
     if (fFoot) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         static constexpr std::wstring_view kSvc = L"点屿更新服务";
         rt->DrawText(kSvc.data(), static_cast<UINT32>(kSvc.size()), fFoot.Get(), D2D1::RectF(barX, card.bottom - 34.f, barX + 160.f, card.bottom - 14.f), brush.Get());
     }
     if (fFootR) {
-        brush->SetColor(D2D1::ColorF(0xa8aab0u, 0.85f));
+        brush->SetColor(D2D1::ColorF(pal.muted, pal.mutedAlpha));
         std::wstring_view hint = s.failed ? L"原程序已保留" : (s.progress >= 1.f ? L"已完成，可继续使用" : L"请保持点屿运行");
         rt->DrawText(hint.data(), static_cast<UINT32>(hint.size()), fFootR.Get(), D2D1::RectF(rightEdge - 180.f, card.bottom - 34.f, rightEdge, card.bottom - 14.f), brush.Get());
     }
 
     // 卡片 1px 外缘微光学边
     if (squircle) {
-        brush->SetColor(D2D1::ColorF(0xffffffu, 0.16f));
-        rt->DrawGeometry(squircle.Get(), brush.Get(), 1.f);
+        brush->SetColor(D2D1::ColorF(pal.border, pal.borderAlpha));
+        rt->DrawGeometry(squircle.Get(), brush.Get(), pal.highContrast ? 2.f : 1.f);
     }
 
     if (FAILED(rt->EndDraw())) return;
@@ -591,38 +602,68 @@ bool collectFiles(const fs::path& root, std::vector<fs::path>& files, std::wstri
     return true;
 }
 
-bool validatePayload(const fs::path& root, const std::wstring& version, std::vector<fs::path>& files, std::wstring& err) {
+bool validatePayload(const fs::path& root, const std::wstring& version, UpdateLog& log, std::vector<fs::path>& files, std::wstring& err) {
     std::error_code ec;
-    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) { err = L"更新包缺少 LyricIsland.exe"; return false; }
-    if (!collectFiles(root, files, err)) return false;
+    if (!fs::is_regular_file(root / L"LyricIsland.exe", ec)) {
+        log.write(L"更新包校验失败：缺少主程序文件 LyricIsland.exe");
+        err = L"更新包缺少主程序文件，请重新下载更新包。";
+        return false;
+    }
+    if (!collectFiles(root, files, err)) {
+        log.write(L"更新包文件遍历失败：" + err);
+        return false;
+    }
     std::ifstream ifs(root / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
-    if (!ifs) { err = L"更新包缺少 Assets/RuntimeFiles.json 校验清单"; return false; }
+    if (!ifs) {
+        log.write(L"更新包校验失败：缺少校验清单 Assets/RuntimeFiles.json");
+        err = L"更新包缺少完整性校验清单，请重新下载更新包。";
+        return false;
+    }
     const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
     const RuntimeInventory inv = parseInventory(raw);
     if (!inv.present || inv.schema != 1 || inv.product != L"DotIsle" || inv.version != version) {
-        err = L"更新包文件清单与目标版本不符";
+        log.write(L"更新包校验失败：清单版本或产品标识与目标版本不符");
+        err = L"更新包文件清单与目标版本不符，请重新下载更新包。";
         return false;
     }
     std::map<std::wstring, std::wstring> declared;
     for (const auto& [name, hash] : inv.files) {
         if (hash.size() != 64 || hash.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-            err = L"更新包清单包含无效摘要";
+            log.write(L"更新包校验失败：清单包含无效摘要：" + name);
+            err = L"更新包校验信息已损坏，请重新下载更新包。";
             return false;
         }
         const fs::path rel(name);
-        if (!safeRelative(rel)) { err = L"更新包清单包含无效路径"; return false; }
+        if (!safeRelative(rel)) {
+            log.write(L"更新包校验失败：清单包含无效路径：" + name);
+            err = L"更新包内容异常，请重新下载更新包。";
+            return false;
+        }
         declared[lowerCopy(normalizeRelative(name))] = hash;
     }
-    if (declared.find(L"lyricisland.exe") == declared.end()) { err = L"更新包清单缺少 LyricIsland.exe"; return false; }
-    if (declared.size() + 1 != files.size()) { err = L"更新包文件与清单不符"; return false; }
+    if (declared.find(L"lyricisland.exe") == declared.end()) {
+        log.write(L"更新包校验失败：清单缺少主程序条目 LyricIsland.exe");
+        err = L"更新包校验清单不完整，请重新下载更新包。";
+        return false;
+    }
+    if (declared.size() + 1 != files.size()) {
+        log.write(L"更新包校验失败：文件数量与清单不一致");
+        err = L"更新包内容不完整，请重新下载更新包。";
+        return false;
+    }
     for (const auto& rel : files) {
         const std::wstring key = lowerCopy(rel.wstring());
         if (key == L"assets\\runtimefiles.json") continue;
         const auto it = declared.find(key);
-        if (it == declared.end()) { err = L"更新包包含清单外文件：" + rel.wstring(); return false; }
+        if (it == declared.end()) {
+            log.write(L"更新包校验失败：包含清单外文件：" + rel.wstring());
+            err = L"更新包内容异常，请重新下载更新包。";
+            return false;
+        }
         const std::wstring actual = sha256File(root / rel);
         if (actual.empty() || _wcsicmp(actual.c_str(), it->second.c_str()) != 0) {
-            err = L"更新文件摘要不符：" + rel.wstring();
+            log.write(L"更新包校验失败：文件摘要不符：" + rel.wstring());
+            err = L"更新包部分文件已损坏，请重新下载更新包。";
             return false;
         }
     }
@@ -837,6 +878,32 @@ std::wstring systemTarPath() {
     return L"tar.exe";
 }
 
+bool readSmallFile(const fs::path& file, size_t maxBytes, std::string& out) {
+    out.clear();
+    if (file.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) return false;
+    const auto sz = fs::file_size(file, ec);
+    if (ec || sz == 0 || sz > maxBytes) return false;
+    std::ifstream ifs(file, std::ios::binary);
+    if (!ifs) return false;
+    out.resize(static_cast<size_t>(sz));
+    ifs.read(out.data(), static_cast<std::streamsize>(out.size()));
+    return static_cast<size_t>(ifs.gcount()) == out.size();
+}
+
+std::string testPublicKeyFromEnv() {
+    wchar_t pipeBuf[256]{};
+    const DWORD pipeLen = GetEnvironmentVariableW(L"LYRICISLAND_TEST_PIPE", pipeBuf, ARRAYSIZE(pipeBuf));
+    if (pipeLen == 0 || pipeLen >= ARRAYSIZE(pipeBuf)) return {};
+    const std::wstring_view pipeName(pipeBuf, pipeLen);
+    if (!pipeName.starts_with(L"LyricIsland.Settings.test.")) return {};
+    wchar_t keyBuf[256]{};
+    const DWORD keyLen = GetEnvironmentVariableW(L"DOTISLE_TEST_UPDATE_PUBKEY", keyBuf, ARRAYSIZE(keyBuf));
+    if (keyLen == 0 || keyLen >= ARRAYSIZE(keyBuf)) return {};
+    return island::updater_sec::wideToAscii(std::wstring_view(keyBuf, keyLen));
+}
+
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
     std::error_code ec;
     if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
@@ -847,8 +914,9 @@ bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool co
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), buffer.data(), nullptr, nullptr, FALSE, 0, nullptr, cwd.c_str(), &si, &pi)) {
-        err = L"无法启动程序：" + std::to_wstring(GetLastError());
-        log.write(err);
+        const DWORD lastErr = GetLastError();
+        log.write(L"无法启动程序 (" + exe.wstring() + L")，Win32 错误码：" + std::to_wstring(lastErr));
+        err = L"无法启动新版点屿，请检查安全软件拦截设置或手动重新启动。";
         return false;
     }
     bool ok = true;
@@ -876,7 +944,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool previewMode = false;
     bool applyMode = false;
     DWORD parentPid = 0;
-    fs::path targetDir, packageFile;
+    fs::path targetDir, packageFile, manifestFile, manifestSigFile;
     std::wstring version = L"5.6.2", expectedSha;
 
     for (int i = 1; i < argc; ++i) {
@@ -888,12 +956,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         else if (a == L"--package" && i + 1 < argc) packageFile = argv[++i];
         else if (a == L"--version" && i + 1 < argc) version = argv[++i];
         else if (a == L"--sha256" && i + 1 < argc) expectedSha = argv[++i];
+        else if (a == L"--manifest" && i + 1 < argc) manifestFile = argv[++i];
+        else if (a == L"--manifest-sig" && i + 1 < argc) manifestSigFile = argv[++i];
     }
     if (argv) LocalFree(argv);
 
     if (!applyMode && !previewMode) previewMode = true;
 
     AppCtx ctx;
+    ctx.hc = island::accessible::queryHighContrast();
     ctx.startMs = GetTickCount64();
     ctx.dpiScale = std::max(1.f, static_cast<float>(GetDpiForSystem()) / 96.f);
     ctx.pxW = static_cast<UINT>(std::lround(kWinW * ctx.dpiScale));
@@ -904,7 +975,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ctx.winY = wa.top - static_cast<int>(std::lround(12.f * ctx.dpiScale));
 
     WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = updaterWndProc;
     wc.hInstance = inst;
     wc.lpszClassName = L"DotIsle.UpdaterOverlay.v1";
     RegisterClassW(&wc);
@@ -913,7 +984,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         wc.lpszClassName, L"点屿更新服务", WS_POPUP | WS_VISIBLE,
         ctx.winX, ctx.winY, static_cast<int>(ctx.pxW), static_cast<int>(ctx.pxH),
-        nullptr, nullptr, inst, nullptr);
+        nullptr, nullptr, inst, &ctx);
     if (!ctx.hwnd) {
         CoUninitialize();
         return 1;
@@ -961,14 +1032,33 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             }
             Sleep(300);
 
-            // 2. SHA-256 校验
-            setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
-            if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-                fail(L"校验失败", L"缺少有效的更新包摘要，原程序保持不变", L"更新包摘要格式无效", 3000);
+            // 2. 校验已签名清单与更新包 SHA-256
+            setUi(L"正在校验更新包 v" + version, L"校验签名清单与下载文件完整性，确保安全替换", L"20%", 0.20f);
+            std::string manifestData;
+            std::string manifestSigData;
+            if (!readSmallFile(manifestFile, 256 * 1024, manifestData) ||
+                !readSmallFile(manifestSigFile, 4 * 1024, manifestSigData)) {
+                fail(L"校验失败", L"缺少已签名的更新清单文件，原程序保持不变", L"更新清单或签名文件缺失", 3000);
+                return;
+            }
+            if (!island::updater_sec::verifyManifestSignature(manifestData, manifestSigData, testPublicKeyFromEnv())) {
+                fail(L"校验失败", L"更新清单签名校验失败，原程序保持不变", L"更新清单签名校验失败", 3000);
+                return;
+            }
+            log.write(L"更新清单签名校验通过");
+
+            const std::string expectedAssetName = "LyricIsland-" + toUtf8(version) + "-Portable.zip";
+            const std::wstring manifestSha = island::updater_sec::asciiToWide(
+                island::updater_sec::extractShaForAssetUtf8(manifestData, expectedAssetName));
+            if (manifestSha.size() != 64 ||
+                expectedSha.size() != 64 ||
+                expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos ||
+                _wcsicmp(manifestSha.c_str(), expectedSha.c_str()) != 0) {
+                fail(L"校验失败", L"更新包摘要与已签名清单不符，原程序保持不变", L"更新包摘要与签名清单不符", 3000);
                 return;
             }
             const std::wstring actualSha = sha256File(packageFile);
-            if (actualSha.empty() || _wcsicmp(actualSha.c_str(), expectedSha.c_str()) != 0) {
+            if (actualSha.empty() || _wcsicmp(actualSha.c_str(), manifestSha.c_str()) != 0) {
                 fail(L"校验失败", L"更新包摘要不匹配，原程序保持不变", L"更新包 SHA-256 校验失败", 3000);
                 return;
             }
@@ -997,9 +1087,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             const fs::path srcRoot = resolvePayloadRoot(stageDir);
             std::vector<fs::path> newFiles;
             std::wstring validateError;
-            if (!validatePayload(srcRoot, version, newFiles, validateError)) {
+            if (!validatePayload(srcRoot, version, log, newFiles, validateError)) {
                 fs::remove_all(stageDir, ec);
-                fail(L"更新包校验失败", L"更新包内容不完整或与版本不符，原程序保持不变", validateError, 3500);
+                fail(L"更新包校验失败", validateError, L"更新包校验未通过：" + validateError, 3500);
                 return;
             }
             log.write(L"更新包内容校验通过，共 " + std::to_wstring(newFiles.size()) + L" 个文件");
@@ -1036,7 +1126,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 std::wstring restartError;
                 launchApp(targetDir / L"LyricIsland.exe", targetDir, log, false, restartError);
                 fs::remove_all(stageDir, ec);
-                fail(L"新版启动失败", L"已恢复到原版本，诊断日志已保留", L"新版启动失败：" + launchError, 3500);
+                fail(L"新版启动失败", launchError + L" 已自动恢复到原版本。", L"新版启动失败：" + launchError, 3500);
                 return;
             }
 

@@ -38,7 +38,7 @@ func (a *App) saveWorkflow60() {
 	edit := &a.workflowEdit60
 	stages, err := wfStagePayload(workflowUI.stages)
 	if err != nil {
-		edit.message = err.Error()
+		edit.message = a.inlineMappedError("专注流程", "校验流程阶段", err)
 		return
 	}
 	if edit.timer == nil && workflowUI.templateID == "" {
@@ -60,7 +60,7 @@ func (a *App) saveWorkflow60() {
 	finish := func(err error, reply map[string]any) {
 		edit.pending = false
 		if err != nil {
-			edit.message = err.Error()
+			edit.message = a.inlineMappedError("专注流程", "保存流程模板", err)
 			return
 		}
 		if reply["success"] != true {

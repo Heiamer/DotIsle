@@ -1,5 +1,6 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
+#include "updater_security.h"
 #include <bcrypt.h>
 #include <roapi.h>
 #include <winhttp.h>
@@ -20,7 +21,12 @@ struct WorkerDone {
     ~WorkerDone() { running.store(false,std::memory_order_release); }
 };
 
-bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, std::wstring& path, bool& isHttps) {
+bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, std::wstring& path, bool& isHttps, bool allowLocalTestHttp) {
+    updater_sec::ParsedUpdateUrl parsed;
+    if (!updater_sec::isAllowedUpdateUrl(url, allowLocalTestHttp, &parsed)) {
+        updater_sec::logRejectedUpdateUrl(L"policy", url);
+        return false;
+    }
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t hostBuf[256]{};
@@ -29,24 +35,40 @@ bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, 
     uc.dwHostNameLength = ARRAYSIZE(hostBuf);
     uc.lpszUrlPath = pathBuf;
     uc.dwUrlPathLength = ARRAYSIZE(pathBuf);
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return false;
-    host = hostBuf;
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) {
+        updater_sec::logRejectedUpdateUrl(L"crack-failed", url);
+        return false;
+    }
+    const bool winhttpHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    const bool winhttpHttp = (uc.nScheme == INTERNET_SCHEME_HTTP);
+    if (!winhttpHttps && !(allowLocalTestHttp && winhttpHttp)) {
+        updater_sec::logRejectedUpdateUrl(L"scheme-rejected", url);
+        return false;
+    }
+    const std::wstring winhttpHost = updater_sec::normalizeAsciiHost(hostBuf);
+    if (winhttpHost.empty() || winhttpHost != parsed.host || winhttpHttps != parsed.isHttps ||
+        !updater_sec::isAllowedUpdateHost(winhttpHost, allowLocalTestHttp)) {
+        updater_sec::logRejectedUpdateUrl(L"host-mismatch", url);
+        return false;
+    }
+    host = winhttpHost;
     port = uc.nPort;
     path = pathBuf;
-    isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    isHttps = winhttpHttps;
     return !host.empty();
 }
 
 bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, std::wstring& err,
                   const std::atomic<bool>* cancel = nullptr,
                   const std::function<void(uint64_t, uint64_t)>& progress = nullptr,
-                  const Path* saveToFile = nullptr, std::wstring* resolvedUrl = nullptr) {
+                  const Path* saveToFile = nullptr, std::wstring* resolvedUrl = nullptr,
+                  bool allowLocalTestHttp = false) {
     if (cancel && cancel->load(std::memory_order_acquire)) { err = L"更新已取消"; return false; }
     std::wstring host, path;
     INTERNET_PORT port = 0;
     bool isHttps = true;
-    if (!parseUrl(url, host, port, path, isHttps)) {
-        err = L"更新地址无效";
+    if (!parseUrl(url, host, port, path, isHttps, allowLocalTestHttp)) {
+        err = L"更新地址不受信任或无效";
         return false;
     }
     UniqueWinHttp session(WinHttpOpen(L"DotIsle-Updater/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -59,12 +81,24 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     UniqueWinHttp req(WinHttpOpenRequest(connect.get(), resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req) { err = L"无法创建网络请求"; return false; }
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
     const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.2\r\n";
     if (!WinHttpSendRequest(req.get(), hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr)) {
         err = L"连接更新源超时或失败";
+        return false;
+    }
+    wchar_t finalUrlBuf[2048]{};
+    DWORD finalUrlBytes = sizeof(finalUrlBuf);
+    if (!WinHttpQueryOption(req.get(), WINHTTP_OPTION_URL, finalUrlBuf, &finalUrlBytes)) {
+        err = L"无法校验更新重定向地址";
+        return false;
+    }
+    const std::wstring finalUrl(finalUrlBuf);
+    if (!updater_sec::isAllowedRedirect(url, finalUrl, allowLocalTestHttp)) {
+        updater_sec::logRejectedUpdateUrl(L"redirect-policy", finalUrl);
+        err = L"更新重定向地址不受信任";
         return false;
     }
     DWORD status = 0, statusSize = sizeof(status);
@@ -74,9 +108,6 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         return false;
     }
     if (resolvedUrl) {
-        wchar_t finalUrl[2048]{};
-        DWORD bytes = sizeof(finalUrl);
-        if (!WinHttpQueryOption(req.get(), WINHTTP_OPTION_URL, finalUrl, &bytes)) return false;
         *resolvedUrl = finalUrl;
         return true;
     }
@@ -190,25 +221,7 @@ bool isNewerVersion(const std::wstring& remote, const std::wstring& local) {
 }
 
 std::wstring extractShaForAsset(const std::string& manifest, const std::wstring& assetName) {
-    std::string target = winrt::to_string(assetName);
-    std::istringstream iss(manifest);
-    std::string line;
-    while (std::getline(iss, line)) {
-        if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
-            static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
-            line.erase(0, 3);
-        }
-        std::istringstream ls(line);
-        std::string hash, name;
-        if (ls >> hash >> name) {
-            if (!name.empty() && name[0] == '*') name.erase(0, 1);
-            if (name == target && hash.size() == 64) {
-                std::transform(hash.begin(), hash.end(), hash.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                return std::wstring(winrt::to_hstring(hash));
-            }
-        }
-    }
-    return {};
+    return updater_sec::asciiToWide(updater_sec::extractShaForAssetUtf8(manifest, winrt::to_string(assetName)));
 }
 
 constexpr std::wstring_view githubApi = L"https://api.github.com/repos/";
@@ -261,10 +274,15 @@ UpdaterService::~UpdaterService() {
     if (worker.joinable()) worker.join();
 }
 
-void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged, std::wstring endpoint) {
+void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged, std::wstring endpoint, std::wstring pubKeyHex) {
     std::scoped_lock lock(mu);
     dataDir = dir;
-    if (endpoint.starts_with(L"http://127.0.0.1:")) testEndpoint = std::move(endpoint);
+    testEndpoint.clear();
+    testPublicKeyHex.clear();
+    if (endpoint.starts_with(L"http://127.0.0.1:") && updater_sec::isAllowedUpdateUrl(endpoint, true)) {
+        testEndpoint = std::move(endpoint);
+        if (!pubKeyHex.empty()) testPublicKeyHex = std::move(pubKeyHex);
+    }
     onChanged = std::move(onStateChanged);
 }
 
@@ -311,15 +329,16 @@ Object UpdaterService::releaseNotesReply() const {
 
 bool UpdaterService::querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out, std::wstring& err) const {
     std::string body;
-    auto endpoint = testEndpoint.empty() ? repoEndpointFor(source,executableDir()) : testEndpoint;
-    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag)) {
+    const bool allowLocalTestHttp = !testEndpoint.empty();
+    auto endpoint = allowLocalTestHttp ? testEndpoint : repoEndpointFor(source,executableDir());
+    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr, allowLocalTestHttp)) {
         // GitHub's anonymous API quota is shared across a public IP. The public
         // stable release permalink redirects to the published tag independently.
-        if (!testEndpoint.empty() || source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
+        if (allowLocalTestHttp || source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
         const auto repo = L"https://github.com/" + endpoint.substr(githubApi.size(), endpoint.rfind(L"/releases") - githubApi.size());
         const auto prefix = repo + L"/releases/tag/v";
         std::wstring resolved;
-        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved) ||
+        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved, false) ||
             !resolved.starts_with(prefix)) return false;
         auto version = resolved.substr(prefix.size());
         if (version.empty() || version.size()>24 || version.find_first_not_of(L"0123456789.")!=std::wstring::npos ||
@@ -327,7 +346,16 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
         auto base = repo + L"/releases/download/v" + version + L"/";
         auto stem = L"LyricIsland-" + version;
         auto package = stem + L"-Portable.zip";
-        out = {version, L"正式版更新说明\n" + resolved, source, base + package, base + stem + L"-SHA256.txt", package};
+        const std::wstring pkgUrl = base + package;
+        const std::wstring shaUrl = base + stem + L"-SHA256.txt";
+        const std::wstring shaSigUrl = shaUrl + L".sig";
+        if (!updater_sec::isAllowedUpdateUrl(pkgUrl, false) ||
+            !updater_sec::isAllowedUpdateUrl(shaUrl, false) ||
+            !updater_sec::isAllowedUpdateUrl(shaSigUrl, false)) {
+            err = L"更新下载地址不受信任";
+            return false;
+        }
+        out = {version, L"正式版更新说明\n" + resolved, source, pkgUrl, shaUrl, shaSigUrl, package};
         return true;
     }
 
@@ -361,15 +389,25 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
                 auto name = field(a, L"name");
                 auto url = field(a, L"browser_download_url");
                 if (url.empty()) continue;
-                if (name == L"LyricIsland-" + tag + L"-SHA256.txt") {
+                const bool isSha = (name == L"LyricIsland-" + tag + L"-SHA256.txt");
+                const bool isShaSig = (name == L"LyricIsland-" + tag + L"-SHA256.txt.sig");
+                const bool isPkg = (name == L"LyricIsland-" + tag + L"-Portable.zip");
+                if (!isSha && !isShaSig && !isPkg) continue;
+                if (!updater_sec::isAllowedUpdateUrl(url, allowLocalTestHttp)) {
+                    updater_sec::logRejectedUpdateUrl(L"asset-url", url);
+                    continue;
+                }
+                if (isSha) {
                     info.shaUrl = url;
-                } else if (name == L"LyricIsland-" + tag + L"-Portable.zip") {
+                } else if (isShaSig) {
+                    info.shaSigUrl = url;
+                } else if (isPkg) {
                     info.packageUrl = url;
                     info.packageName = name;
                 }
             }
         }
-        if (info.packageUrl.empty() || info.shaUrl.empty()) continue;
+        if (info.packageUrl.empty() || info.shaUrl.empty() || info.shaSigUrl.empty()) continue;
         if (out.version.empty() || isNewerVersion(info.version, out.version)) out = std::move(info);
     }
     if (!out.version.empty()) return true;
@@ -448,6 +486,7 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
                 st.releaseNotes = found.notes;
                 st.packageUrl = found.packageUrl;
                 st.shaUrl = found.shaUrl;
+                st.shaSigUrl = found.shaSigUrl;
                 st.packageName = found.packageName;
                 st.message = L"发现新版本 v" + found.version + L"（来源：" + found.source + L"）";
             }
@@ -458,15 +497,22 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
 
 void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     if (workerRunning.load(std::memory_order_acquire)) return;
-    std::wstring pkgUrl, shaUrl, pkgName, ver;
+    std::wstring pkgUrl, shaUrl, shaSigUrl, pkgName, ver;
+    std::string testPubKeyAscii;
+    bool allowLocalTestHttp = false;
     Path cacheDir;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"applying") return;
         pkgUrl = st.packageUrl;
         shaUrl = st.shaUrl;
+        shaSigUrl = st.shaSigUrl;
         pkgName = st.packageName;
         ver = st.version;
+        allowLocalTestHttp = !testEndpoint.empty();
+        if (allowLocalTestHttp && !testPublicKeyHex.empty()) {
+            testPubKeyAscii = updater_sec::wideToAscii(testPublicKeyHex);
+        }
         cacheDir = dataDir.empty() ? (executableDir() / L"Data" / L"UpdateCache") : (dataDir / L"Cache" / L"Updates");
     }
     if (pkgUrl.empty()) {
@@ -489,15 +535,35 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     notify();
 
     workerRunning.store(true,std::memory_order_release);
-    worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen]() {
+    worker = std::thread([this, pkgUrl, shaUrl, shaSigUrl, pkgName, ver, cacheDir, gen, allowLocalTestHttp, testPubKeyAscii]() {
         WorkerDone finished{workerRunning};
-        std::wstring err;
-        std::wstring expectedHash;
-        if (!shaUrl.empty()) {
-            std::string manifest;
-            if (httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag)) {
-                expectedHash = extractShaForAsset(manifest, pkgName);
+        auto failDownload = [&](const std::wstring& msg) {
+            {
+                std::scoped_lock lock(mu);
+                if (generation.load(std::memory_order_acquire) != gen) return;
+                st.phase = cancelFlag.load(std::memory_order_acquire) ? L"idle" : L"failed";
+                st.message = cancelFlag.load(std::memory_order_acquire) ? L"更新已取消，原程序保持不变" : msg;
             }
+            notify();
+        };
+
+        std::wstring err;
+        std::string manifest;
+        std::string manifestSig;
+        if (shaUrl.empty() || shaSigUrl.empty() ||
+            !httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr, allowLocalTestHttp) ||
+            !httpGetBytes(shaSigUrl, manifestSig, 4 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr, allowLocalTestHttp)) {
+            failDownload(L"无法获取已签名的更新校验清单：" + err);
+            return;
+        }
+        if (!updater_sec::verifyManifestSignature(manifest, manifestSig, testPubKeyAscii)) {
+            failDownload(L"更新清单签名校验失败，原程序保持不变");
+            return;
+        }
+        const std::wstring expectedHash = extractShaForAsset(manifest, pkgName);
+        if (expectedHash.empty()) {
+            failDownload(L"更新清单缺少目标安装包摘要，原程序保持不变");
+            return;
         }
 
         Path dest = cacheDir / (L"DotIsle-" + ver + L"-update.zip");
@@ -516,18 +582,12 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                     }
                     notify();
                 }
-            }, &dest);
+            }, &dest, nullptr, allowLocalTestHttp);
 
         if (!dlOk) {
             std::error_code ec;
             std::filesystem::remove(dest, ec);
-            {
-                std::scoped_lock lock(mu);
-                if (generation.load(std::memory_order_acquire) != gen) return;
-                st.phase = cancelFlag.load(std::memory_order_acquire) ? L"idle" : L"failed";
-                st.message = cancelFlag.load(std::memory_order_acquire) ? L"更新已取消，原程序保持不变" : (L"下载失败：" + err);
-            }
-            notify();
+            failDownload(L"下载失败：" + err);
             return;
         }
 
@@ -553,11 +613,31 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
             return;
         }
 
+        const Path destManifest = cacheDir / (L"DotIsle-" + ver + L"-SHA256.txt");
+        const Path destManifestSig = cacheDir / (L"DotIsle-" + ver + L"-SHA256.txt.sig");
+        auto writeFileBytes = [](const Path& p, const std::string& content) -> bool {
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            if (!ofs) return false;
+            ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+            ofs.close();
+            return static_cast<bool>(ofs);
+        };
+        if (!writeFileBytes(destManifest, manifest) || !writeFileBytes(destManifestSig, manifestSig)) {
+            std::error_code ec;
+            std::filesystem::remove(dest, ec);
+            std::filesystem::remove(destManifest, ec);
+            std::filesystem::remove(destManifestSig, ec);
+            failDownload(L"无法保存已校验的更新清单与签名");
+            return;
+        }
+
         {
             std::scoped_lock lock(mu);
             if (generation.load(std::memory_order_acquire) != gen) return;
             st.phase = L"ready";
             st.stagedFile = dest.wstring();
+            st.stagedManifestFile = destManifest.wstring();
+            st.stagedManifestSigFile = destManifestSig.wstring();
             st.expectedSha256 = actual;
             st.message = L"v" + ver + L" 已下载并校验完成，点击立即安装并重启";
         }
@@ -579,14 +659,17 @@ void UpdaterService::cancel() {
 }
 
 bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage) {
-    std::wstring staged, ver, sha;
+    std::wstring staged, stagedManifest, stagedManifestSig, ver, sha;
     {
         std::scoped_lock lock(mu);
-        if (st.phase != L"ready" || st.stagedFile.empty()) {
+        if (st.phase != L"ready" || st.stagedFile.empty() ||
+            st.stagedManifestFile.empty() || st.stagedManifestSigFile.empty()) {
             outMessage = L"尚无已就绪的更新包";
             return false;
         }
         staged = st.stagedFile;
+        stagedManifest = st.stagedManifestFile;
+        stagedManifestSig = st.stagedManifestSigFile;
         ver = st.version;
         sha = st.expectedSha256;
     }
@@ -601,8 +684,8 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage)
     std::filesystem::copy_file(updaterExe, tempExe, std::filesystem::copy_options::overwrite_existing, ec);
     const Path& runExe = ec ? updaterExe : tempExe;
 
-    std::wstring cmd = std::format(L"\"{}\" --apply --pid {} --target \"{}\" --package \"{}\" --version \"{}\" --sha256 \"{}\"",
-                                   runExe.wstring(), GetCurrentProcessId(), appDir.wstring(), staged, ver, sha);
+    std::wstring cmd = std::format(L"\"{}\" --apply --pid {} --target \"{}\" --package \"{}\" --version \"{}\" --sha256 \"{}\" --manifest \"{}\" --manifest-sig \"{}\"",
+                                   runExe.wstring(), GetCurrentProcessId(), appDir.wstring(), staged, ver, sha, stagedManifest, stagedManifestSig);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};

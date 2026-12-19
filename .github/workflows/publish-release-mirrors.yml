@@ -61,6 +61,7 @@ jobs:
             --clobber \
             --pattern "LyricIsland-${VERSION}-Portable.zip" \
             --pattern "LyricIsland-${VERSION}-SHA256.txt" \
+            --pattern "LyricIsland-${VERSION}-SHA256.txt.sig" \
             --pattern "DotIsle-${VERSION}-Notes.md"
 
       - name: Publish to Gitee and GitCode mirrors

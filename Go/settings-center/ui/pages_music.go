@@ -5,6 +5,8 @@ import (
 	"dotisle/settings/island"
 	"image"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -16,22 +18,93 @@ import (
 // pixels and halved levels.
 const coverCacheMax = 1024
 
-var coverCache = struct {
-	path  string
-	bmp   *ui.Bitmap
-	frost *ui.Bitmap
-	seed  uint32
-	at    time.Time
-}{}
-
-// clearCoverCache drops the decoded cover and its frost, for when no cover
-// should show: the island reports no track, or the file cannot be read.
-func clearCoverCache() {
-	coverCache.path, coverCache.bmp, coverCache.frost = "", nil, nil
-	coverCache.seed = 0
+type coverLoadKey struct {
+	path      string
+	mtimeNano int64
 }
 
-// coverBitmap loads the island's cover preview, refreshed when the path changes.
+func makeCoverLoadKey(path string, mtime time.Time) coverLoadKey {
+	if mtime.IsZero() {
+		return coverLoadKey{path: path}
+	}
+	return coverLoadKey{path: path, mtimeNano: mtime.UTC().UnixNano()}
+}
+
+// coverCacheMu guards coverCache while keeping the struct itself copyable for
+// tests that snapshot and restore coverCache directly.
+var coverCacheMu sync.Mutex
+
+var coverCache = struct {
+	path         string
+	mtime        time.Time
+	bmp          *ui.Bitmap
+	pixels       *image.NRGBA
+	frost        *ui.Bitmap
+	seed         uint32
+	failed       bool
+	loadingKey   coverLoadKey
+	frostLoading coverLoadKey
+	at           time.Time
+}{}
+
+var coverLoadAttempts atomic.Int64
+
+// clearCoverCache drops the decoded cover and its frost, for when no cover
+// should show: the island reports no track or an empty cover path.
+func clearCoverCache() {
+	coverCacheMu.Lock()
+	defer coverCacheMu.Unlock()
+	coverCache.path = ""
+	coverCache.mtime = time.Time{}
+	coverCache.bmp = nil
+	coverCache.pixels = nil
+	coverCache.frost = nil
+	coverCache.seed = 0
+	coverCache.failed = false
+	coverCache.loadingKey = coverLoadKey{}
+	coverCache.frostLoading = coverLoadKey{}
+	coverCache.at = time.Time{}
+}
+
+func coverSeed() uint32 {
+	coverCacheMu.Lock()
+	defer coverCacheMu.Unlock()
+	return coverCache.seed
+}
+
+func coverModTime(path string) time.Time {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
+func decodeCoverFile(path string) (mtime time.Time, bmp *ui.Bitmap, pixels *image.NRGBA, seed uint32, ok bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, nil, nil, 0, false
+	}
+	mtime = info.ModTime()
+	file, err := os.Open(path)
+	if err != nil {
+		return mtime, nil, nil, 0, false
+	}
+	src, _, err := image.Decode(file)
+	file.Close()
+	if err != nil {
+		return mtime, nil, nil, 0, false
+	}
+	w, h := fitWithin(src.Bounds().Dx(), src.Bounds().Dy(), coverCacheMax, coverCacheMax)
+	pixels = scaledImage(src, w, h)
+	seed = albumSeed(pixels)
+	bmp = ui.NewBitmap(pixels)
+	trimDecodedImageMemory()
+	return mtime, bmp, pixels, seed, true
+}
+
+// coverBitmap loads the island's cover preview asynchronously, caching hits
+// and failures by (path, mtime) so playback polling never blocks the UI thread.
 func (a *App) coverBitmap() *ui.Bitmap {
 	if a.State == nil {
 		return nil
@@ -46,26 +119,72 @@ func (a *App) coverBitmap() *ui.Bitmap {
 		clearCoverCache()
 		return nil
 	}
-	if coverCache.path == path && coverCache.bmp != nil {
-		return coverCache.bmp
+
+	// Preserve direct coverCache fixture hits in headless tests when mtime is unset.
+	coverCacheMu.Lock()
+	if coverCache.path == path && coverCache.bmp != nil && coverCache.mtime.IsZero() {
+		bmp := coverCache.bmp
+		coverCacheMu.Unlock()
+		return bmp
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		clearCoverCache()
+	coverCacheMu.Unlock()
+
+	mtime := coverModTime(path)
+	key := makeCoverLoadKey(path, mtime)
+
+	coverCacheMu.Lock()
+	if coverCache.path == path && coverCache.mtime.Equal(mtime) {
+		if coverCache.bmp != nil {
+			bmp := coverCache.bmp
+			coverCacheMu.Unlock()
+			return bmp
+		}
+		if coverCache.failed {
+			coverCacheMu.Unlock()
+			return nil
+		}
+	}
+	if coverCache.loadingKey == key {
+		coverCacheMu.Unlock()
 		return nil
 	}
-	defer file.Close()
-	src, _, err := image.Decode(file)
-	if err != nil {
-		clearCoverCache()
-		return nil
-	}
-	w, h := fitWithin(src.Bounds().Dx(), src.Bounds().Dy(), coverCacheMax, coverCacheMax)
-	pixels := scaledImage(src, w, h)
-	coverCache.path, coverCache.bmp, coverCache.at = path, ui.NewBitmap(pixels), time.Now()
-	coverCache.frost, coverCache.seed = frostPixels(pixels)
-	trimDecodedImageMemory()
-	return coverCache.bmp
+	coverCache.loadingKey = key
+	coverCacheMu.Unlock()
+
+	hasWin := a.Win != nil
+	a.startAsync(func() {
+		coverCacheMu.Lock()
+		stale := coverCache.loadingKey != key
+		coverCacheMu.Unlock()
+		if stale {
+			return
+		}
+		coverLoadAttempts.Add(1)
+		loadedMtime, bmp, pixels, seed, ok := decodeCoverFile(path)
+		commit := func() {
+			coverCacheMu.Lock()
+			defer coverCacheMu.Unlock()
+			if coverCache.loadingKey != key {
+				return
+			}
+			coverCache.loadingKey = coverLoadKey{}
+			coverCache.frostLoading = coverLoadKey{}
+			coverCache.path = path
+			coverCache.mtime = loadedMtime
+			coverCache.bmp = bmp
+			coverCache.pixels = pixels
+			coverCache.frost = nil
+			coverCache.seed = seed
+			coverCache.failed = !ok
+			coverCache.at = time.Now()
+		}
+		if hasWin {
+			a.applyAsync(commit)
+		} else {
+			commit()
+		}
+	})
+	return nil
 }
 
 // stateFloat reads a nested numeric snapshot field.
