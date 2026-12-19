@@ -270,7 +270,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	}
 	ui.Scroll(c).Key("sidebar60-nav-scroll").Absolute().Left(0).Top(16).Width(sideW - 1).Height(navClipH).
 		Scrollbars(false).Children(func() {
-		ui.Box(c).Width(sideW - 1).Height(navContentH).Children(func() {
+		ui.Box(c).Width(sideW - 1).Height(navContentH).Role(ui.RoleNavigation).Label("侧边导航").Children(func() {
 			a.navItems60(c, t, items, 0, itemW, itemH, pitch)
 			if len(ext) > 0 {
 				y := float32(len(items))*pitch + 10
@@ -368,7 +368,10 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW
 		top := y + float32(i)*pitch
 		selected := a.navSelected60(item.page)
 		btn := ui.ButtonBase(c).Absolute().Left(13).Top(top).Width(itemW).Height(itemH).
-			Radius(8).Label(item.label).Cursor(ui.CursorPointer)
+			Radius(8).Role(ui.RoleTab).AccessSelected(selected).Label(item.label).Cursor(ui.CursorPointer)
+		if selected {
+			btn.Current(ui.CurrentPage)
+		}
 		if selected {
 			if t.dark {
 				btn.Background(Col(t.control))
@@ -586,7 +589,23 @@ func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
 	})
 }
 
+func captionLabel60(kind string) string {
+	switch kind {
+	case "minimize":
+		return "最小化"
+	case "maximize":
+		return "最大化"
+	case "close":
+		return "关闭"
+	default:
+		return kind
+	}
+}
+
 func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, close bool, onClick func()) {
+	if label == "" {
+		label = captionLabel60(kind)
+	}
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(22).Height(28).Radius(7).Label(label)
 	if close && btn.Hovered() {
 		btn.Background(AlphaCol(0xE11D48, .9))
@@ -1031,8 +1050,9 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	return &btn
 }
 
-func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
+func toggle60(c *ui.Context, t *tokens60, label string, x, y float32, on bool, onClick func()) *ui.Element {
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).
+		Role(ui.RoleSwitch).Checked(on).Label(label).Cursor(ui.CursorPointer)
 	track := t.switchOff
 	if on {
 		track = t.blue
@@ -1058,7 +1078,7 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 
 func switchRow60(c *ui.Context, t *tokens60, label string, x, y, w float32, on bool, onClick func()) {
 	label60(c, label, x, y+2, 13, t.text, 400, w-56)
-	toggle60(c, t, x+w-40, y, on, onClick)
+	toggle60(c, t, label, x+w-40, y, on, onClick)
 }
 
 func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
@@ -1066,32 +1086,37 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 	if ts > 1.01 {
 		h = max(h, LineHeight(13*ts)+10)
 	}
-	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).Background(Col(t.control)).IgnoreInput(true)
+	group := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).
+		Background(Col(t.control)).Role(ui.RoleRadioGroup)
 	segW := (w - 4) / float32(len(labels))
-	position := appSpringValue(c, track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-	selectedBack := ui.Box(c).Absolute().Left(x + 2 + position*segW).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
-	if t.spec.HasSelectedShadow {
-		selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
-	}
-	for i, label := range labels {
-		left := x + 2 + float32(i)*segW
-		btn := ui.ButtonBase(c).Absolute().Left(left).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Label(label).Cursor(ui.CursorPointer)
-		if i != selected && btn.Hovered() {
-			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	position := appSpringValue(c, group, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
+	group.Children(func() {
+		selectedBack := ui.Box(c).Absolute().Left(2 + position*segW).Top(2).Width(segW).Height(h - 4).
+			Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
+		if t.spec.HasSelectedShadow {
+			selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
 		}
-		if btn.Clicked() && onSelect != nil {
-			onSelect(i)
-		}
-		btn.Children(func() {
-			ink := t.secondary
-			weight := 400
-			if i == selected {
-				ink = t.text
-				weight = 500
+		for i, label := range labels {
+			left := 2 + float32(i)*segW
+			btn := ui.ButtonBase(c).Absolute().Left(left).Top(2).Width(segW).Height(h - 4).
+				Radius(themes.RadiusSegment60).Role(ui.RoleRadio).Checked(i == selected).Label(label).Cursor(ui.CursorPointer)
+			if i != selected && btn.Hovered() {
+				btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 			}
-			centered60(c, label, 0, 0, segW, h-4, 13, ink, weight)
-		})
-	}
+			if btn.Clicked() && onSelect != nil {
+				onSelect(i)
+			}
+			btn.Children(func() {
+				ink := t.secondary
+				weight := 400
+				if i == selected {
+					ink = t.text
+					weight = 500
+				}
+				centered60(c, label, 0, 0, segW, h-4, 13, ink, weight)
+			})
+		}
+	})
 }
 
 func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color uint32, fill bool) {

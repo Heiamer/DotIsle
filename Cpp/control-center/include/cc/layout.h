@@ -45,6 +45,10 @@ enum class LayoutItemKind {
     WidgetIconButton,
     FilterChip,
     WidgetGalleryCard,
+    AppearanceHeroCard,
+    ColorSwatch,
+    FontOptionCard,
+    TypographyPreviewCard,
 };
 
 struct LayoutItem {
@@ -72,6 +76,8 @@ struct LayoutItem {
     std::string widgetId;
     std::string widgetKind;
     WidgetPreviewArchetype archetype = WidgetPreviewArchetype::QuickMatrix;
+    std::string colorHex;
+    std::string fontFamily;
 };
 
 struct LayoutTree {

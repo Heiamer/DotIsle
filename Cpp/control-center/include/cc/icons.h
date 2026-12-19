@@ -37,6 +37,10 @@ enum class IconId {
     Monitor,
     Lock,
     EyeOff,
+    Droplet,
+    Layers,
+    TypeFont,
+    Contrast,
 };
 
 enum class VectorCmdType {

@@ -1,4 +1,5 @@
 #include "cc/settings_store.h"
+#include "cc/appearance_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +29,13 @@ std::string readStr(const JsonValue& obj, std::string_view key, std::string fall
     return fallback;
 }
 
+std::string readStrAllowEmpty(const JsonValue& obj, std::string_view key, std::string fallback) {
+    if (const auto* v = obj.find(key); v && v->isString()) {
+        return v->asString();
+    }
+    return fallback;
+}
+
 } // namespace
 
 SettingsStore::SettingsStore() : raw_(JsonValue::object()) {
@@ -38,7 +46,12 @@ void SettingsStore::clampSettings() {
     settings_.islandOpacity = std::clamp(settings_.islandOpacity, 30, 100);
     settings_.compactWidth = std::clamp(settings_.compactWidth, 180, 420);
     settings_.capsuleCornerRadius = std::clamp(settings_.capsuleCornerRadius, 8, 32);
-    settings_.fontSize = std::clamp(settings_.fontSize, 12, 22);
+    settings_.fontSize = std::clamp(settings_.fontSize, 11, 20);
+    settings_.acrylicCardFrost = std::clamp(settings_.acrylicCardFrost, 0, 100);
+    settings_.acrylicCardOpacity = std::clamp(settings_.acrylicCardOpacity, 0, 100);
+    settings_.acrylicCapsuleFrost = std::clamp(settings_.acrylicCapsuleFrost, 0, 100);
+    settings_.acrylicCapsuleOpacity = std::clamp(settings_.acrylicCapsuleOpacity, 0, 100);
+    settings_.expandedCornerRadius = std::clamp(settings_.expandedCornerRadius, 8, 48);
 
     if (settings_.dockMode != "Top" && settings_.dockMode != "Side" && settings_.dockMode != "Taskbar") {
         settings_.dockMode = "Top";
@@ -53,6 +66,22 @@ void SettingsStore::clampSettings() {
         settings_.settingsTheme != "System") {
         settings_.settingsTheme = "Light";
     }
+    if (settings_.islandColorSource != "Content" &&
+        settings_.islandColorSource != "System" &&
+        settings_.islandColorSource != "Custom") {
+        settings_.islandColorSource = "Content";
+    }
+    settings_.islandDynamicSeedColor = normalizeHexColor(settings_.islandDynamicSeedColor, "#A9E6CD");
+    settings_.controlCenterCustomColor = normalizeHexColor(settings_.controlCenterCustomColor, "#9ABFE8");
+    settings_.settingsLightAccentColor = normalizeHexColor(settings_.settingsLightAccentColor, "#2563EB");
+    settings_.settingsDarkAccentColor = normalizeHexColor(settings_.settingsDarkAccentColor, "#6EA8FF");
+    settings_.expandedTextColor = normalizeHexColor(settings_.expandedTextColor, "#FFFFFF");
+    settings_.expandedComponentColor = normalizeHexColor(settings_.expandedComponentColor, "#A9E6CD");
+    settings_.lyricProgressColor = normalizeHexColor(settings_.lyricProgressColor, "#DDF6FF");
+    if (settings_.islandFontFamily.size() > 128) {
+        settings_.islandFontFamily.resize(128);
+    }
+
     if (settings_.desktopWidgets.size() > kMaxDesktopWidgets) {
         settings_.desktopWidgets.resize(kMaxDesktopWidgets);
     }
@@ -87,10 +116,40 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
 
     settings_.islandMaterial = readStr(raw_, "IslandMaterial", settings_.islandMaterial);
     settings_.translation = readBool(raw_, "Translation", settings_.translation);
+    settings_.compactTranslation = readBool(raw_, "CompactTranslation", settings_.compactTranslation);
     settings_.wordHighlight = readBool(raw_, "WordHighlight", settings_.wordHighlight);
     settings_.chineseTwoLine = readBool(raw_, "ChineseTwoLine", settings_.chineseTwoLine);
+    settings_.timerMonoDigits = readBool(raw_, "TimerMonoDigits", settings_.timerMonoDigits);
     settings_.reduceMotion = readBool(raw_, "ReduceMotionEnabled", settings_.reduceMotion);
     settings_.settingsTheme = readStr(raw_, "SettingsTheme", settings_.settingsTheme);
+
+    // Phase 3: Appearance, Monet, Frost & Typography
+    settings_.islandColorSource = readStr(raw_, "IslandColorSource", settings_.islandColorSource);
+    settings_.islandDynamicSeedColor = readStr(raw_, "IslandDynamicSeedColor", settings_.islandDynamicSeedColor);
+    settings_.controlCenterMonetEnabled = readBool(raw_, "ControlCenterMonetEnabled", settings_.controlCenterMonetEnabled);
+    settings_.controlCenterCustomColor = readStr(raw_, "ControlCenterCustomColor", settings_.controlCenterCustomColor);
+    settings_.settingsLightAccentColor = readStr(raw_, "SettingsLightAccentColor", settings_.settingsLightAccentColor);
+    settings_.settingsDarkAccentColor = readStr(raw_, "SettingsDarkAccentColor", settings_.settingsDarkAccentColor);
+    settings_.dynamicColorHighContrast = readBool(raw_, "DynamicColorHighContrast", settings_.dynamicColorHighContrast);
+    settings_.coverBackground = readBool(raw_, "CoverBackground", settings_.coverBackground);
+    settings_.expandedMonetEnabled = readBool(raw_, "ExpandedMonetEnabled", settings_.expandedMonetEnabled);
+    settings_.lyricColorFromCover = readBool(raw_, "LyricColorFromCover", settings_.lyricColorFromCover);
+    settings_.expandedCoverOverlay = readBool(raw_, "ExpandedCoverOverlay", settings_.expandedCoverOverlay);
+    settings_.expandedTextColor = readStr(raw_, "ExpandedTextColor", settings_.expandedTextColor);
+    settings_.expandedComponentColor = readStr(raw_, "ExpandedComponentColor", settings_.expandedComponentColor);
+    settings_.lyricProgressColor = readStr(raw_, "LyricProgressColor", settings_.lyricProgressColor);
+
+    settings_.acrylicCardFrost = readInt(raw_, "AcrylicCardFrost", settings_.acrylicCardFrost);
+    settings_.acrylicCardOpacity = readInt(raw_, "AcrylicCardOpacity", settings_.acrylicCardOpacity);
+    settings_.acrylicCapsuleFrost = readInt(raw_, "AcrylicCapsuleFrost", settings_.acrylicCapsuleFrost);
+    settings_.acrylicCapsuleOpacity = readInt(raw_, "AcrylicCapsuleOpacity", settings_.acrylicCapsuleOpacity);
+    if (const auto* motion = raw_.find("Motion"); motion && motion->isObject()) {
+        settings_.expandedCornerRadius = readInt(*motion, "Radius", settings_.expandedCornerRadius);
+    }
+    settings_.musicGlowEnabled = readBool(raw_, "MusicGlowEnabled", settings_.musicGlowEnabled);
+    settings_.musicLyricGlow = readBool(raw_, "MusicLyricGlow", settings_.musicLyricGlow);
+    settings_.islandFontFamily = readStrAllowEmpty(raw_, "IslandFontFamily", settings_.islandFontFamily);
+
     settings_.widgetSystemEnabled = readBool(raw_, "WidgetSystemEnabled", settings_.widgetSystemEnabled);
 
     if (const auto* arr = obj.find("DesktopWidgets"); arr && arr->isArray()) {
@@ -141,10 +200,45 @@ void SettingsStore::syncToRaw() {
     raw_.set("IslandMaterial", settings_.islandMaterial);
     raw_.set("ClassicCapsuleMaterial", settings_.islandMaterial);
     raw_.set("Translation", settings_.translation);
+    raw_.set("CompactTranslation", settings_.compactTranslation);
     raw_.set("WordHighlight", settings_.wordHighlight);
     raw_.set("ChineseTwoLine", settings_.chineseTwoLine);
+    raw_.set("TimerMonoDigits", settings_.timerMonoDigits);
     raw_.set("ReduceMotionEnabled", settings_.reduceMotion);
     raw_.set("SettingsTheme", settings_.settingsTheme);
+
+    // Phase 3: Appearance, Monet, Frost & Typography
+    raw_.set("IslandColorSource", settings_.islandColorSource);
+    raw_.set("IslandDynamicSeedColor", settings_.islandDynamicSeedColor);
+    raw_.set("ControlCenterMonetEnabled", settings_.controlCenterMonetEnabled);
+    raw_.set("ControlCenterCustomColor", settings_.controlCenterCustomColor);
+    raw_.set("SettingsLightAccentColor", settings_.settingsLightAccentColor);
+    raw_.set("SettingsDarkAccentColor", settings_.settingsDarkAccentColor);
+    raw_.set("DynamicColorHighContrast", settings_.dynamicColorHighContrast);
+    raw_.set("CoverBackground", settings_.coverBackground);
+    raw_.set("ExpandedMonetEnabled", settings_.expandedMonetEnabled);
+    raw_.set("LyricColorFromCover", settings_.lyricColorFromCover);
+    raw_.set("ExpandedCoverOverlay", settings_.expandedCoverOverlay);
+    raw_.set("ExpandedTextColor", settings_.expandedTextColor);
+    raw_.set("ExpandedComponentColor", settings_.expandedComponentColor);
+    raw_.set("LyricProgressColor", settings_.lyricProgressColor);
+
+    raw_.set("AcrylicCardFrost", settings_.acrylicCardFrost);
+    raw_.set("AcrylicCardOpacity", settings_.acrylicCardOpacity);
+    raw_.set("AcrylicCapsuleFrost", settings_.acrylicCapsuleFrost);
+    raw_.set("AcrylicCapsuleOpacity", settings_.acrylicCapsuleOpacity);
+    {
+        JsonValue motionObj = JsonValue::object();
+        if (const auto* existing = raw_.find("Motion"); existing && existing->isObject()) {
+            motionObj = *existing;
+        }
+        motionObj.set("Radius", settings_.expandedCornerRadius);
+        raw_.set("Motion", std::move(motionObj));
+    }
+    raw_.set("MusicGlowEnabled", settings_.musicGlowEnabled);
+    raw_.set("MusicLyricGlow", settings_.musicLyricGlow);
+    raw_.set("IslandFontFamily", settings_.islandFontFamily);
+
     raw_.set("WidgetSystemEnabled", settings_.widgetSystemEnabled);
 
     JsonArray widgetsArr;

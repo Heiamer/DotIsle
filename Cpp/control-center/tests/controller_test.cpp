@@ -166,6 +166,59 @@ int main() {
     }
     CC_CHECK(state.store.settings().desktopWidgets.size() == kMaxDesktopWidgets);
 
+    // 9. Appearance & Themes page (Phase 3): theme, Monet swatches, HSL sliders, frost, fonts, reset
+    ctrl.setViewport(1200.0f, 1600.0f);
+    clickCenter("nav_appearance");
+    CC_CHECK(state.activePage == PageId::Appearance);
+
+    // Switch theme to Light via seg_settings_theme (left third)
+    clickCenter("seg_settings_theme", 0.16f);
+    CC_CHECK(state.themeMode == ThemeMode::Light);
+    CC_CHECK(state.store.settings().settingsTheme == "Light");
+
+    // Click Emerald swatch -> updates seed color, custom color, and switches color source to Custom
+    clickCenter("swatch_emerald");
+    CC_CHECK(state.store.settings().islandDynamicSeedColor == "#10B981");
+    CC_CHECK(state.store.settings().controlCenterCustomColor == "#10B981");
+    CC_CHECK(state.store.settings().islandColorSource == "Custom");
+
+    // Drag frost slider to 50% -> AcrylicCardFrost == 50
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_card_frost");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().acrylicCardFrost == 50);
+    }
+
+    // Drag expanded radius slider to 50% (8..48 -> 28)
+    {
+        const auto tree = ctrl.layout();
+        const auto* sl = tree.findById("slider_expanded_radius");
+        CC_CHECK(sl != nullptr);
+        const float cy = sl->rect.y + sl->rect.h * 0.5f;
+        ctrl.onPointerDown(sl->rect.x + sl->rect.w * 0.5f, cy);
+        ctrl.onPointerUp(sl->rect.x + sl->rect.w * 0.5f, cy);
+        CC_CHECK(state.store.settings().expandedCornerRadius == 28);
+        CC_CHECK(!changedKeys.empty() && changedKeys.back() == "MotionRadius");
+    }
+
+    // Select font preset Space Mono & toggle music glow + high contrast
+    clickCenter("font_mono");
+    CC_CHECK(state.store.settings().islandFontFamily == "Space Mono");
+    clickCenter("sw_music_glow");
+    CC_CHECK(state.store.settings().musicGlowEnabled);
+    clickCenter("sw_high_contrast");
+    CC_CHECK(state.store.settings().dynamicColorHighContrast);
+
+    // Reset colors emits resetSettingsColors and restores default seed
+    clickCenter("appearance_reset_colors");
+    CC_CHECK(state.store.settings().islandColorSource == "Content");
+    CC_CHECK(state.store.settings().islandDynamicSeedColor == "#A9E6CD");
+    CC_CHECK(!actions.empty() && actions.back() == "resetSettingsColors");
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }

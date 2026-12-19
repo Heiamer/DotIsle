@@ -135,16 +135,19 @@ type App struct {
 	contentMounted  bool
 
 	// Persistent error history drawer, live health banner, and diagnostics export.
-	errorHistory             []diagnostics.ErrorEntry
-	errorNextID              int
-	errorDrawerOpen          bool
-	errorDrawerScroll        ui.ScrollState
-	errorExpanded            map[int]bool
-	springAdvancedOpen       bool
-	healthBannerDismissedKey string
-	lastRecordedConnErr      string
-	lastRecordedBackendErr   string
-	diagnosticsExporting     bool
+	errorHistory               []diagnostics.ErrorEntry
+	errorNextID                int
+	errorDrawerOpen            bool
+	errorDrawerScroll          ui.ScrollState
+	errorExpanded              map[int]bool
+	springAdvancedOpen         bool
+	healthBannerDismissedKey   string
+	lastRecordedConnErr        string
+	lastRecordedBackendErr     string
+	diagnosticsExporting       bool
+	DesktopHostHealth          HostHealth
+	OnRetryDesktopHost         func()
+	lastRecordedDesktopTripped bool
 
 	// Dialog switches owned by the page layer.
 	showQuickReminder   bool

@@ -89,7 +89,7 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 	label60(c, statusSub, x+84, y+49, 12, t.secondary, 400, w-290)
 
 	label60(c, "提取开关", x+w-156, y+38, 13, t.secondary, 500, 72)
-	toggle60(c, &t, x+w-70, y+36, otpEnabled, func() {
+	toggle60(c, &t, "邮箱验证码自动提取", x+w-70, y+36, otpEnabled, func() {
 		a.pushNative("VerificationCodeEnabled", !otpEnabled)
 	})
 	curY := y + topH + 16
@@ -322,7 +322,7 @@ func (a *App) hydration60Page(c *ui.Context, x, y, w float32) float32 {
 		a.command("hydrationRecord", nil)
 	})
 	label60(c, "定时提醒", x+w-142, y+30, 13, t.text, 500, 72)
-	toggle60(c, &t, x+w-62, y+28, on, func() {
+	toggle60(c, &t, "喝水定时提醒", x+w-62, y+28, on, func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "enabled": !on})
 	})
 
@@ -445,7 +445,7 @@ func (a *App) sedentary60Page(c *ui.Context, x, y, w float32) float32 {
 		stateText = fmt.Sprintf("守护运行中 · 每连续用机 %.0f 分钟温和弹出灵动岛提醒", mins)
 	}
 	label60(c, stateText, x+84, y+54, 13, t.secondary, 400, w-220)
-	toggle60(c, &t, x+w-64, y+42, on, func() {
+	toggle60(c, &t, "久坐起身提醒", x+w-64, y+42, on, func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "enabled": !on})
 	})
 

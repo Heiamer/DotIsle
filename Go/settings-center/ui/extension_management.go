@@ -105,11 +105,11 @@ func (a *App) extensionSettings(c *ui.Context, p *Palette, x, y, w float32) floa
 		if enabled {
 			status = "已启用"
 		}
-		toggle60(c, &t, x+w-56, rowY+22, enabled, func() {
+		toggle60(c, &t, extension.name+" · "+status, x+w-56, rowY+22, enabled, func() {
 			if available {
 				a.toggleExtension(extension.id, !enabled)
 			}
-		}).Label(extension.name + " · " + status).Disabled(!available)
+		}).Disabled(!available)
 		a.markSettingControl(c, p, "ext:"+extension.id, x, rowY, w, rowH)
 	}
 	return a.extensionPluginRows(c, &t, x, y+rowH*float32(len(extensions60)), w)

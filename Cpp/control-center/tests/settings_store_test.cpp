@@ -73,9 +73,74 @@ int main() {
     // Verify out-of-range clamping
     store.settings().islandOpacity = 5;
     store.settings().compactWidth = 9999;
+    store.settings().acrylicCardFrost = 180;
+    store.settings().expandedCornerRadius = 99;
+    store.settings().fontSize = 30;
+    store.settings().islandDynamicSeedColor = "not-a-color";
     store.syncToRaw();
     CC_CHECK(store.settings().islandOpacity == 30);
     CC_CHECK(store.settings().compactWidth == 420);
+    CC_CHECK(store.settings().acrylicCardFrost == 100);
+    CC_CHECK(store.settings().expandedCornerRadius == 48);
+    CC_CHECK(store.settings().fontSize == 20);
+    CC_CHECK(store.settings().islandDynamicSeedColor == "#A9E6CD");
+
+    // Phase 3: Lossless round-trip of Monet, Frost, Typography, and nested Motion object
+    const std::string phase3Input = R"({
+        "SettingsTheme": "Dark",
+        "IslandColorSource": "Custom",
+        "IslandDynamicSeedColor": "#10b981",
+        "ControlCenterMonetEnabled": true,
+        "ControlCenterCustomColor": "#10B981",
+        "DynamicColorHighContrast": true,
+        "CoverBackground": true,
+        "ExpandedMonetEnabled": true,
+        "LyricColorFromCover": false,
+        "ExpandedCoverOverlay": true,
+        "AcrylicCardFrost": 55,
+        "AcrylicCardOpacity": 72,
+        "MusicGlowEnabled": true,
+        "IslandFontFamily": "LXGW WenKai",
+        "FontSize": 16,
+        "CompactTranslation": false,
+        "TimerMonoDigits": false,
+        "Motion": {
+            "Radius": 34,
+            "Duration": 520,
+            "CollapseDuration": 440,
+            "Spring": { "Stiffness": 380, "Damping": 28, "Mass": 0.8 }
+        },
+        "FutureUnknownKey": "preserve-me"
+    })";
+    SettingsStore p3Store;
+    CC_CHECK(p3Store.loadFromJson(phase3Input));
+    CC_CHECK(p3Store.settings().settingsTheme == "Dark");
+    CC_CHECK(p3Store.settings().islandColorSource == "Custom");
+    CC_CHECK(p3Store.settings().islandDynamicSeedColor == "#10B981");
+    CC_CHECK(p3Store.settings().dynamicColorHighContrast);
+    CC_CHECK(p3Store.settings().coverBackground);
+    CC_CHECK(!p3Store.settings().lyricColorFromCover);
+    CC_CHECK(p3Store.settings().expandedCoverOverlay);
+    CC_CHECK(p3Store.settings().acrylicCardFrost == 55);
+    CC_CHECK(p3Store.settings().acrylicCardOpacity == 72);
+    CC_CHECK(p3Store.settings().expandedCornerRadius == 34);
+    CC_CHECK(p3Store.settings().musicGlowEnabled);
+    CC_CHECK(p3Store.settings().islandFontFamily == "LXGW WenKai");
+    CC_CHECK(p3Store.settings().fontSize == 16);
+    CC_CHECK(!p3Store.settings().compactTranslation);
+    CC_CHECK(!p3Store.settings().timerMonoDigits);
+
+    p3Store.settings().expandedCornerRadius = 38;
+    const auto p3Out = p3Store.toJsonString(false);
+    SettingsStore p3Reloaded;
+    CC_CHECK(p3Reloaded.loadFromJson(p3Out));
+    CC_CHECK(p3Reloaded.settings().expandedCornerRadius == 38);
+    // Sibling Motion keys and unknown top-level keys must be preserved losslessly!
+    const auto* motion = p3Reloaded.raw().find("Motion");
+    CC_CHECK(motion && motion->isObject());
+    CC_CHECK(motion->find("Duration") && motion->find("Duration")->asNumber() == 520.0);
+    CC_CHECK(motion->find("Spring") && motion->find("Spring")->isObject());
+    CC_CHECK(p3Reloaded.raw().find("FutureUnknownKey")->asString() == "preserve-me");
 
     std::cout << "settings_store_test PASSED\n";
     return 0;

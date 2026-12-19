@@ -160,7 +160,7 @@ func (a *App) quickReminderDialog(c *ui.Context, w, h float32) {
 					a.sendQuickCommit)
 			}
 			if dialogUI.quickErr != "" {
-				Label(c, dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
+				ErrorAlert(c, dialogUI.quickErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
 			Button(c, p, "取消快速提醒", dw-248, dh-70, 96, 44, "取消", "", true, true, func() {
 				open = false
@@ -287,14 +287,14 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 			Chip(c, p, "按前台累计时长触发", 28, 470, 232, 38, "按前台累计时长触发",
 				dialogUI.ruleDaily, func() {
 					dialogUI.ruleDaily = !dialogUI.ruleDaily
-				})
+				}).Role(ui.RoleCheckBox)
 			way := "当前方式：进入应用时提醒"
 			if dialogUI.ruleDaily {
 				way = "当前方式：每天累计前台使用时长"
 			}
 			Label(c, way, 280, 480, 12, s.OnSurfaceVariant, false, dw-308)
 			if dialogUI.ruleErr != "" {
-				Label(c, dialogUI.ruleErr, 28, dh-104, 12, s.Error, true, dw-56)
+				ErrorAlert(c, dialogUI.ruleErr, 28, dh-104, 12, s.Error, true, dw-56)
 			}
 			if editID != "" {
 				// The delete entry: appRuleAction "delete" (lyric-native main.rs
