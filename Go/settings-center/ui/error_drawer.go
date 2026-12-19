@@ -49,9 +49,11 @@ func (a *App) healthStatus60() healthStatus {
 	lastErr := a.backendLastError()
 
 	if !a.Connected {
-		detail := connErr
-		if detail == "" {
-			detail = lastErr
+		detail := ""
+		if connErr != "" {
+			detail = mapBackendError("连接", connErr).Summary
+		} else if lastErr != "" {
+			detail = mapBackendError("运行", lastErr).Summary
 		}
 		if detail == "" {
 			detail = "等待连接到灵动岛核心服务"
@@ -66,10 +68,11 @@ func (a *App) healthStatus60() healthStatus {
 		}
 	}
 	if connErr != "" || lastErr != "" {
-		detail := lastErr
-		if detail == "" {
-			detail = connErr
+		raw := lastErr
+		if raw == "" {
+			raw = connErr
 		}
+		detail := mapBackendError("运行", raw).Summary
 		return healthStatus{
 			level:     healthDegraded,
 			label:     "运行异常",
@@ -119,7 +122,15 @@ func (a *App) dismissOrClearHealthBanner() {
 
 // recordError appends an entry to the bounded error history buffer (newest first).
 func (a *App) recordError(source, message string) {
+	ue := mapBackendError(source, message)
+	a.recordErrorDetail(source, ue.Summary, ue.Raw)
+}
+
+// recordErrorDetail stores both the plain Chinese user summary and the raw
+// technical detail in the bounded error history buffer (newest first).
+func (a *App) recordErrorDetail(source, message, detail string) {
 	msg := strings.TrimSpace(message)
+	det := strings.TrimSpace(detail)
 	if msg == "" {
 		return
 	}
@@ -133,6 +144,7 @@ func (a *App) recordError(source, message string) {
 		Timestamp: time.Now(),
 		Source:    src,
 		Message:   msg,
+		Detail:    det,
 	}
 	next := make([]diagnostics.ErrorEntry, 0, min(len(a.errorHistory)+1, maxErrorHistory))
 	next = append(next, entry)
@@ -146,10 +158,19 @@ func (a *App) recordError(source, message string) {
 
 func (a *App) clearErrorHistory() {
 	a.errorHistory = nil
+	a.errorExpanded = nil
 	a.errorDrawerScroll = ui.ScrollState{}
 	if a.backendLastError() != "" {
 		a.command("clearError", nil)
 	}
+	a.Refresh()
+}
+
+func (a *App) toggleErrorDetail(id int) {
+	if a.errorExpanded == nil {
+		a.errorExpanded = map[int]bool{}
+	}
+	a.errorExpanded[id] = !a.errorExpanded[id]
 	a.Refresh()
 }
 
@@ -165,12 +186,18 @@ func (a *App) closeErrorDrawer() {
 }
 
 func formatErrorEntry(e diagnostics.ErrorEntry) string {
-	return fmt.Sprintf("[%s] [%s] %s", e.Timestamp.Format("2006-01-02 15:04:05"), e.Source, e.Message)
+	base := fmt.Sprintf("[%s] [%s] %s", e.Timestamp.Format("2006-01-02 15:04:05"), e.Source, e.Message)
+	if e.Detail != "" && e.Detail != e.Message {
+		return fmt.Sprintf("%s (技术详情: %s)", base, e.Detail)
+	}
+	return base
 }
 
 func (a *App) copyErrorEntry(e diagnostics.ErrorEntry) {
 	if err := copyClipboardFn(formatErrorEntry(e)); err != nil {
-		a.pushToast("复制失败：" + err.Error())
+		ue := mapUIError("复制", err)
+		logMappedError("剪贴板", ue)
+		a.pushToast(ue.Summary)
 		return
 	}
 	a.pushToast("已复制错误信息")
@@ -186,7 +213,9 @@ func (a *App) copyAllErrors() {
 		lines = append(lines, formatErrorEntry(e))
 	}
 	if err := copyClipboardFn(strings.Join(lines, "\n")); err != nil {
-		a.pushToast("复制失败：" + err.Error())
+		ue := mapUIError("复制", err)
+		logMappedError("剪贴板", ue)
+		a.pushToast(ue.Summary)
 		return
 	}
 	a.pushToast(fmt.Sprintf("已复制 %d 条错误记录", len(lines)))
@@ -202,23 +231,17 @@ func (a *App) resolvedDataDir() string {
 func (a *App) openDataFolder() {
 	dir := a.resolvedDataDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		msg := "无法创建数据目录：" + err.Error()
-		a.recordError("数据目录", msg)
-		a.pushToast(msg)
+		a.reportMappedError("数据目录", "打开目录", err)
 		return
 	}
 	if err := openExternalFn(dir); err != nil {
-		msg := "无法打开数据目录：" + err.Error()
-		a.recordError("数据目录", msg)
-		a.pushToast(msg)
+		a.reportMappedError("数据目录", "打开目录", err)
 	}
 }
 
 func (a *App) openSupportLink(source, target string) {
 	if err := openExternalFn(target); err != nil {
-		msg := "无法打开链接：" + err.Error()
-		a.recordError(source, msg)
-		a.pushToast(msg)
+		a.reportMappedError(source, "打开链接", err)
 	}
 }
 
@@ -249,14 +272,14 @@ func (a *App) exportDiagnosticsBundle() {
 	finish := func(zipPath string, err error) {
 		a.diagnosticsExporting = false
 		if err != nil {
-			msg := "导出诊断包失败：" + err.Error()
-			a.recordError("诊断导出", msg)
-			a.pushToast(msg)
+			a.reportMappedError("诊断导出", "导出诊断包", err)
 			return
 		}
 		if revealErr := revealExplorerFn(zipPath); revealErr != nil {
-			msg := fmt.Sprintf("诊断包已导出至 %s，但无法打开资源管理器：%v", zipPath, revealErr)
-			a.recordError("诊断导出", msg)
+			ue := mapUIError("打开目录", revealErr)
+			logMappedError("诊断导出", ue)
+			msg := fmt.Sprintf("诊断包已导出至 %s，但无法自动打开所在文件夹，请手动前往查看。", filepath.Base(zipPath))
+			a.recordErrorDetail("诊断导出", msg, ue.Raw)
 			a.pushToast(msg)
 			return
 		}
@@ -306,7 +329,7 @@ func (a *App) healthBanner60(c *ui.Context, t *tokens60, x, y, w float32, st hea
 	banner := ui.Box(c).Key("health-banner-60").Absolute().Left(x).Top(y).Width(w).Height(healthBannerHeight60).
 		Radius(12).Background(AlphaCol(sem, bgAlpha)).Border(1, AlphaCol(sem, borderAlpha)).Label("连接与运行状态横幅")
 	banner.Children(func() {
-		ui.Box(c).Absolute().Left(14).Top((healthBannerHeight60-8)/2).Width(8).Height(8).Radius(4).
+		ui.Box(c).Absolute().Left(14).Top((healthBannerHeight60 - 8) / 2).Width(8).Height(8).Radius(4).
 			Background(Col(sem)).IgnoreInput(true)
 
 		actionLabel := "忽略"
@@ -375,7 +398,7 @@ func (a *App) errorDrawerView(c *ui.Context, w, h float32) {
 				statusCardH := float32(58)
 				ui.Box(c).Absolute().Left(20).Top(statusCardY).Width(drawerW-40).Height(statusCardH).
 					Radius(12).Background(AlphaCol(sem, 0.11)).Border(1, AlphaCol(sem, 0.30)).IgnoreInput(true)
-				ui.Box(c).Absolute().Left(34).Top(statusCardY+16).Width(8).Height(8).Radius(4).
+				ui.Box(c).Absolute().Left(34).Top(statusCardY + 16).Width(8).Height(8).Radius(4).
 					Background(Col(sem)).IgnoreInput(true)
 				label60(c, st.label, 50, statusCardY+11, 13, t.text, 600, drawerW-90)
 				detailText := st.detail
@@ -413,7 +436,15 @@ func (a *App) errorDrawerView(c *ui.Context, w, h float32) {
 					if lines > 5 {
 						lines = 5
 					}
-					heights[i] = float32(46 + lines*18)
+					extra := float32(0)
+					if entry.Detail != "" && entry.Detail != entry.Message && a.errorExpanded[entry.ID] {
+						detLines := max(1, (len([]rune(entry.Detail))+34)/35)
+						if detLines > 4 {
+							detLines = 4
+						}
+						extra = float32(14 + detLines*16)
+					}
+					heights[i] = float32(46+lines*18) + extra
 					totalH += heights[i] + itemGap
 				}
 
@@ -425,21 +456,53 @@ func (a *App) errorDrawerView(c *ui.Context, w, h float32) {
 						for i, entry := range a.errorHistory {
 							cardH := heights[i]
 							e := entry
+							hasDetail := e.Detail != "" && e.Detail != e.Message
+							expanded := hasDetail && a.errorExpanded[e.ID]
 							card := ui.Box(c).Key(fmt.Sprintf("err-entry-%d", e.ID)).Absolute().
 								Left(0).Top(curY).Width(itemW).Height(cardH).Radius(12).
 								Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 							card.Children(func() {
-								label60(c, e.Source, 12, 10, 12, t.orange, 600, itemW-150).Clip()
-								label60(c, e.Timestamp.Format("15:04:05"), itemW-132, 10, 11, t.muted, 400, 62)
+								headerRight := float32(150)
+								if hasDetail {
+									headerRight = 224
+								}
+								label60(c, e.Source, 12, 10, 12, t.orange, 600, max(60, itemW-headerRight)).Clip()
+								timeX := itemW - 132
+								if hasDetail {
+									timeX = itemW - 208
+									toggleText := "技术详情"
+									if expanded {
+										toggleText = "收起详情"
+									}
+									Button60(c, &t, fmt.Sprintf("技术详情 %d", e.ID), itemW-140, 7, 70, 24, toggleText, "", 3, true, func() {
+										a.toggleErrorDetail(e.ID)
+									}).Radius(6).Label(toggleText)
+								}
+								label60(c, e.Timestamp.Format("15:04:05"), timeX, 10, 11, t.muted, 400, 62)
 								Button60(c, &t, fmt.Sprintf("复制错误 %d", e.ID), itemW-64, 7, 52, 24, "复制", "", 1, true, func() {
 									a.copyErrorEntry(e)
 								}).Radius(6).Label("复制")
 
-								msgBox := ui.Box(c).Absolute().Left(12).Top(34).Width(itemW - 24).Height(cardH - 42).Clip()
+								msgLines := max(1, (len([]rune(e.Message))+24)/25)
+								if msgLines > 5 {
+									msgLines = 5
+								}
+								msgH := float32(msgLines*18 + 4)
+								msgBox := ui.Box(c).Absolute().Left(12).Top(34).Width(itemW - 24).Height(msgH).Clip()
 								msgBox.Children(func() {
 									ui.Text(c, e.Message).Font(UIFont).FontSize(12).FixedLineHeight(17).
 										TextColor(Col(t.text)).FillWidth()
 								})
+								if expanded {
+									detY := 34 + msgH + 4
+									detH := max(float32(20), cardH-detY-8)
+									detBox := ui.Box(c).Absolute().Left(12).Top(detY).Width(itemW - 24).Height(detH).
+										Radius(8).Background(AlphaCol(t.muted, 0.12)).Clip()
+									detBox.Children(func() {
+										ui.Text(c, e.Detail).Font(UIFont).FontSize(11).FixedLineHeight(15).
+											TextColor(Col(t.secondary)).FillWidth()
+									})
+								}
 							})
 							curY += cardH + itemGap
 						}
