@@ -1325,7 +1325,7 @@ void SurfaceUiaHost::announce(std::wstring_view text, bool assertive, std::wstri
     BSTR activity = SysAllocString(activityId.empty() ? L"DotIsleStatus" : std::wstring(activityId).c_str());
     if (display && activity) {
         UiaRaiseNotificationEvent(
-            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()), NotificationKind_StatusUpdate,
+            static_cast<IRawElementProviderSimple*>(impl_->provider.Get()), NotificationKind_Other,
             assertive ? NotificationProcessing_ImportantMostRecent : NotificationProcessing_MostRecent, display,
             activity);
     }
