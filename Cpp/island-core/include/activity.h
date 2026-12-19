@@ -124,6 +124,7 @@ struct Activity {
     float displayProgress = -1.f;
     bool displayIndeterminate = false;
     std::vector<QuotaRow> quotaRows;
+    size_t quotaFocus = 0;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
     unsigned residentPage = 0;
@@ -137,12 +138,20 @@ struct Activity {
     int residentHostBattery = -1;
     bool residentHostCharging = false;
     bool residentMicMuted = false, residentMicInUse = false;
-    std::vector<int> residentQuotaPcts;
+    struct QuotaGauge {
+        std::wstring provider;
+        int percent;
+        bool operator==(const QuotaGauge&) const = default;
+    };
+    std::vector<QuotaGauge> residentGauges;
+    std::wstring residentQuotaProvider;
     int residentWeatherTemp = -999, residentQuotaPct = -1;
     bool residentBatteryCharging = false;
     persistent::Config persistent = persistent::Config::defaults();
     bool satelliteEnabled = true;
-    unsigned secondarySecond = 0;
+    std::wstring satelliteLabel;
+    int satellitePercent = -1;
+    bool satellitePaused = false;
     double revision = 0;
     unsigned delivery = 0;
     float progress = 0;

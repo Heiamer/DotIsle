@@ -776,6 +776,7 @@ void Model::publish(bool animate) {
                 row.detail = buf;
                 if (row.percent < lowestPct) {
                     lowestPct = row.percent;
+                    next.quotaFocus = next.quotaRows.size();
                     next.title = row.name;
                     next.value = row.detail;
                     next.progress = row.percent / 100.f;
@@ -1060,15 +1061,19 @@ void Model::publish(bool animate) {
             next.residentDeviceBattery = batteries.front().percent;
         }
         next.residentBatteryCharging = metrics.hostBatteryCharging;
-        next.residentQuotaPcts.clear();
-        if (!next.quotaRows.empty()) {
-            int minPct = 100;
-            for (const auto& q : next.quotaRows) {
-                int p = std::clamp(static_cast<int>(std::lround(std::min(q.hourPct, q.weekPct))), 0, 100);
-                minPct = std::min(minPct, p);
-                if (next.residentQuotaPcts.size() < 3) next.residentQuotaPcts.push_back(p);
+        auto addGauge = [&](std::wstring provider, int percent) {
+            if (percent < 0 || percent > 100) return;
+            if (next.residentQuotaPct < 0 || percent < next.residentQuotaPct) {
+                next.residentQuotaPct = percent;
+                next.residentQuotaProvider = provider;
             }
-            next.residentQuotaPct = std::clamp(minPct, 0, 100);
+            if (next.residentGauges.size() < 3) next.residentGauges.push_back({std::move(provider), percent});
+        };
+        if (!next.quotaRows.empty()) {
+            for (const auto& q : next.quotaRows) {
+                const float pct = q.hourPct < 0 ? q.weekPct : q.weekPct < 0 ? q.hourPct : std::min(q.hourPct, q.weekPct);
+                addGauge(q.provider, static_cast<int>(std::lround(pct)));
+            }
         } else if (!testPipe()) {
             auto qSnap = quotaMonitor.snapshot(
                 config.GetNamedObject(L"AiQuotaMonitor", Object{}),
@@ -1076,7 +1081,6 @@ void Model::publish(bool animate) {
                 directory);
             if (qSnap && qSnap.HasKey(L"readings") && qSnap.Lookup(L"readings").ValueType() == JsonValueType::Array) {
                 auto readings = qSnap.GetNamedArray(L"readings");
-                int minPct = 101;
                 for (uint32_t i = 0; i < readings.Size(); ++i) {
                     if (readings.GetAt(i).ValueType() != JsonValueType::Object) continue;
                     auto r = readings.GetObjectAt(i);
@@ -1087,13 +1091,8 @@ void Model::publish(bool animate) {
                     if (r.HasKey(L"weekly") && r.Lookup(L"weekly").ValueType() == JsonValueType::Number) {
                         rowMin = std::min(rowMin, static_cast<int>(std::lround(r.GetNamedNumber(L"weekly"))));
                     }
-                    if (rowMin <= 100) {
-                        int clamped = std::clamp(rowMin, 0, 100);
-                        minPct = std::min(minPct, clamped);
-                        if (next.residentQuotaPcts.size() < 3) next.residentQuotaPcts.push_back(clamped);
-                    }
+                    addGauge(field(r, L"provider", L""), rowMin);
                 }
-                if (minPct <= 100) next.residentQuotaPct = std::clamp(minPct, 0, 100);
             }
         }
     }
@@ -1112,10 +1111,31 @@ void Model::publish(bool animate) {
     if (noticeKind.empty() && components.size()>1) {
         auto index = std::ranges::find(components,selected)-components.begin();
         next.secondary = components[(index+1)%components.size()];
-        if (next.satelliteEnabled && !next.mini && next.secondary.starts_with(L"timer:")) {
-            auto timer = focus.timers.items.GetObjectAt(locate(focus.timers.items,next.secondary.substr(6)));
-            if (timer.GetNamedBoolean(L"running") && next.animation)
-                next.secondarySecond = static_cast<unsigned>(std::fmod(timer.GetNamedNumber(L"elapsedMs")/1000.,60.));
+        if (next.hasSatellite() && next.secondary.starts_with(L"timer:")) {
+            Activity timer;
+            focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,next.secondary.substr(6))),timer);
+            next.satelliteLabel = timer.value;
+            if (!timer.timerIndefinite) next.satellitePercent = static_cast<int>(std::lround(timer.progress*100));
+            next.satellitePaused = !timer.running && timer.primary==L"resume";
+        } else if (next.hasSatellite() && next.secondary==L"todos") {
+            const unsigned done = std::min(todo.todoTotalCount,todo.todoDoneCount);
+            const auto left = todo.todoTotalCount-done;
+            next.satelliteLabel = left>99 ? L"99+" : std::to_wstring(left);
+            if (todo.todoTotalCount) next.satellitePercent = static_cast<int>(100.*done/todo.todoTotalCount);
+        } else if (next.hasSatellite() && next.secondary.starts_with(L"practice:")) {
+            next.satelliteLabel = next.secondary==L"practice:first" ? L"A" : L"B";
+        } else if (next.hasSatellite() && (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:"))) {
+            Activity extra;
+            if (extensions.present(next.secondary,extra)) {
+                next.satelliteLabel = next.secondary.starts_with(L"plugin:") ? L"插件" : L"API";
+                if (!extra.title.empty() && extra.title.front()>=0x4e00 && extra.title.front()<=0x9fff)
+                    next.satelliteLabel = extra.title.substr(0,1);
+                float progress = extra.displayIndeterminate ? -1.f : extra.displayProgress;
+                for (const auto& block : extra.blocks) {
+                    if (block.kind == L"progress") { progress = block.value; break; }
+                }
+                if (progress>=0) next.satellitePercent = static_cast<int>(std::lround(std::min(1.f,progress)*100));
+            }
         }
     }
     server.osdEnabled = config.GetNamedBoolean(L"SystemStateHintsEnabled") && !config.GetNamedBoolean(L"PauseNotifications");
@@ -1252,7 +1272,8 @@ void Model::snapshot(const Object& state) {
     bool measured = music && (live || !activity->autoCompact);
     state.SetNamedValue(L"compactTargetWidth",num(measured ? server.compactTarget.load() : nominal));
     state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
-    state.SetNamedValue(L"compactSecondary",str(music && live && !live->line.empty() && activity->compactTranslation && !activity->mini ? View(live->translation) : View{}));
+    state.SetNamedValue(L"compactSecondary",str(music && live && !activity->mini ?
+        live->secondaryLyric(activity->compactTranslation, activity->chineseTwoLine) : View{}));
     state.SetNamedValue(L"compactHeight",num(activity->mini ? 14 : 42));
     Array list;
     for (auto& component : components) list.Append(str(component));
@@ -1374,8 +1395,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.2"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.2"));
+    state.SetNamedValue(L"version",str(L"5.6.3"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.6.3"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1733,7 +1754,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"synchronized",flag(true));
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.2"));
+        diag.SetNamedValue(L"version",str(L"5.6.3"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);

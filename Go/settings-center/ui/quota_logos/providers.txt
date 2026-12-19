@@ -1,0 +1,28 @@
+codex
+claude
+antigravity
+cursor
+grokbot
+zcode
+deepseek dsh
+kimi kimi-api kimi-platform
+opencode opencode-go
+codeagent
+commandcode commandcode-api
+workbuddy workbuddy-ai
+mimo mimo-api mimo-linked mimo-token-plan
+qoder qoder-cn
+qianwen qwen qwenwork qwenwork-cn qwencloud
+trae trae-cn
+doubao
+dola
+glm-cn zhipu
+glm-global zai
+openrouter
+newapi
+sub2api
+volcengine-ark
+byteplus-ark
+aliyun-bss
+gemini
+custom

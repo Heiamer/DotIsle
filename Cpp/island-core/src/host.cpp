@@ -440,6 +440,7 @@ struct Host {
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
+    Clock::time_point clockTick{};
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
     Clock::time_point missing = activity;
@@ -493,6 +494,13 @@ struct Host {
                 frame.switchOffset = static_cast<float>(switchSlide.position);
             }
             animate = true;
+        }
+        if (!old || old->card != Card::timer || next->card != Card::timer || old->id != next->id ||
+            !old->running || !next->running || !next->animation || next->persistent.reducedMotion) {
+            frame.previousClock.clear();
+        } else if (old->value != next->value) {
+            frame.previousClock = old->value;
+            clockTick = Clock::now();
         }
         frame.activity = next;
         frame.dual = next->hasSatellite() || (demoDual && next->satelliteEnabled && !next->mini && next->card==Card::music);
@@ -684,8 +692,11 @@ struct Host {
         bool inSat = settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos);
         if (!inMain && !inSat && frame.pressed == Control::none && !dragging && !frame.hiddenStrip) return;
         auto hit = Control::surface;
+        const float fit = ActivityLayout::fitScale(frame.width, frame.height);
+        const float cardX = (xpos - frame.switchOffset - frame.width / 2) / fit + ActivityLayout::width / 2;
+        const float cardY = (ypos + top - frame.posY - frame.height / 2) / fit + ActivityLayout::height / 2;
         if (settings.tier==2 && frame.height>154) {
-            if (!music) hit = ActivityLayout::hit(card, frame.width, frame.height, xpos, ypos);
+            if (!music) hit = ActivityLayout::hit(card, ActivityLayout::width, ActivityLayout::height, cardX, cardY);
             else hit = card.panel ? panelHit(*card.panel,xpos,ypos) : layout.hit(xpos,ypos);
         }
         if (settings.tier==0 && frame.dual && frame.height>=33.f && frame.height<=44.f && Satellite::contains(frame.width,xpos,ypos)) hit = Control::cycle;
@@ -791,8 +802,8 @@ struct Host {
         }
         int todoRowHit = -1;
         if (settings.tier==2 && frame.height>154 && card.card==Card::todo && !card.todoRows.empty() &&
-            xpos>=18 && xpos<=frame.width-18 && ypos>=40 && ypos<136) {
-            int row = static_cast<int>((ypos - 40.f) / 32.f);
+            cardX>=18 && cardX<=ActivityLayout::width-18 && cardY>=40 && cardY<136) {
+            int row = static_cast<int>((cardY - 40.f) / 32.f);
             int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
             int start = std::clamp(frame.todoScroll, 0, maxScroll);
             if (row >= 0 && row < 3 && start + row < static_cast<int>(card.todoRows.size())) todoRowHit = row;
@@ -960,7 +971,7 @@ struct Host {
                 int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
                 int start = std::clamp(frame.todoScroll, 0, maxScroll);
                 if (start + todoRowHit < static_cast<int>(card.todoRows.size())) {
-                    settings.send(xpos >= frame.width - 96.f ? L"todoSnooze" : L"todoComplete", card.todoRows[start + todoRowHit].id);
+                    settings.send(cardX >= ActivityLayout::width - 96.f ? L"todoSnooze" : L"todoComplete", card.todoRows[start + todoRowHit].id);
                     break;
                 }
             }
@@ -1365,6 +1376,9 @@ struct Host {
                 } else settings.locks = -1;
                 probe = now+std::chrono::milliseconds(200);
             }
+            frame.tickMix = frame.previousClock.empty() ? 1.f : std::min(1.f,elapsed(clockTick)/.21f);
+            const bool ticking = frame.tickMix < 1.f;
+            if (!ticking) frame.previousClock.clear();
             auto snapshot = frame.activity;
             const auto& card = *snapshot;
             const bool isSideMode = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating);
@@ -1506,7 +1520,7 @@ struct Host {
                     if (!w.enabled) continue;
                     if (w.id == L"mic" || w.id == L"pin") w.enabled = false;
                     else if (w.id == L"weather" && src.residentWeatherTemp <= -900) w.enabled = false;
-                    else if (w.id == L"ai_quota" && src.residentQuotaPct < 0 && src.residentQuotaPcts.empty()) w.enabled = false;
+                    else if (w.id == L"ai_quota" && src.residentQuotaPct < 0 && src.residentGauges.empty()) w.enabled = false;
                     else if (w.id == L"battery" && src.residentHostBattery < 0) w.enabled = false;
                     else if (w.id == L"devices" && src.residentDeviceBattery < 0) w.enabled = false;
                     else if (w.id == L"system_load" && src.residentCpu < 0 && src.residentMem < 0) w.enabled = false;
@@ -1528,7 +1542,6 @@ struct Host {
                         (card.card == Card::music && (!sideMediaPlaying || card.idleState.phase == idle::Phase::Idle))
                     );
                     const bool noLyric = !sideStripMode && !isIdle && card.card == Card::music && frame.live && frame.live->line.empty() && !frame.live->key.empty();
-                    const bool hasBilingual = !sideStripMode && !isIdle && card.card == Card::music && !noLyric && card.compactTranslation && frame.live && !frame.live->translation.empty();
 
                     // 侧边常驻 100% 复用顶部常驻用户启用的微件列表与排序，没数据的自动跳过不占坑
                     std::vector<persistent::StripTile> sideIdleTiles;
@@ -1542,7 +1555,7 @@ struct Host {
                         const double sScale = std::max(1.0, static_cast<double>(screen->dpi ? screen->dpi : 96) / 96.0);
                         const float workHDp = static_cast<float>((sWork.bottom - sWork.top) / sScale);
                         const float maxSideH = std::min(sidedock::kCanvasHeight - 24.f, std::max(168.f, workHDp - 40.f));
-                        const float satReserve = card.hasSatellite() ? 16.f : 0.f;
+                        const float satReserve = card.hasSatellite() ? 20.f : 0.f;
                         const float topPad = 8.f;
                         const float botPad = 8.f + satReserve;
                         const float tileGap = 4.f;
@@ -1584,7 +1597,7 @@ struct Host {
                         idleCapH = std::clamp(curY + botPad, 76.f, maxSideH);
                     }
 
-                    float capW = isIdle ? sidedock::kCapsuleWidthIdle : (hasBilingual ? sidedock::kCapsuleWidthBilingual : sidedock::kCapsuleWidth);
+                    const float capW = isIdle ? sidedock::kCapsuleWidthIdle : sidedock::kCapsuleWidth;
                     float capH = sidePreviewActive
                         ? sidedock::kCapsuleHeightMedia
                         : (isIdle ? idleCapH : (noLyric ? sidedock::kCapsuleHeightInstrumental : sidedock::kCapsuleHeightMedia));
@@ -1610,7 +1623,8 @@ struct Host {
 
                         const double targetExpand = (!sideStripMode && sideDock.expanded) ? 1.0 : 0.0;
                         const double targetHide = sideStripMode ? 1.0 : 0.0;
-                        if (!sideDock.springsSeeded || !card.animation || sidePreviewActive || sideDock.dragging) {
+                        const bool reduceSideMotion = card.card != Card::music && card.persistent.reducedMotion;
+                        if (!sideDock.springsSeeded || !card.animation || reduceSideMotion || sidePreviewActive || sideDock.dragging) {
                             sideDock.springX = Spring{targetBox.left};
                             sideDock.springY = Spring{targetBox.top};
                             sideDock.springW = Spring{targetBox.width};
@@ -1693,10 +1707,10 @@ struct Host {
             if (snapPreviewTop) frame.dual = false; // 顶部预定位蓝框绝不渲染卫星岛轮廓
             if (mainHiddenForSide && sideShown) {
                 bool sdPlayingAnim = !sideStripMode && !card.idleState.stopMediaAnimation && frame.playing && card.card == Card::music && card.animation;
-                animate = sideMorphMoving || (sideDock.expanded && elapsed(activity) < 8.f) || sdPlayingAnim || frame.rippleAge < 0.82f;
+                animate = ticking || sideMorphMoving || (sideDock.expanded && elapsed(activity) < 8.f) || sdPlayingAnim || frame.rippleAge < 0.82f;
                 if (sideMorphMoving || frame.rippleAge < 0.82f) {
                     next = now + std::chrono::nanoseconds(8333333); // 120Hz 丝滑弹簧 Morph
-                } else if (sdPlayingAnim) {
+                } else if (sdPlayingAnim || ticking) {
                     next = now + std::chrono::nanoseconds(16666667); // 60Hz 平滑歌词滚动与波浪
                 }
             }
@@ -1705,7 +1719,8 @@ struct Host {
                 bool tbKaraoke = tbPlayingAnim && frame.live && card.wordHighlight &&
                     frame.live->wordDuration > 0 && frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
                 bool tbWaveAnim = tbPlayingAnim && card.taskbar.coverProgressStyle == L"Wave";
-                animate = (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim;
+                if (ticking) next = now + std::chrono::nanoseconds(16666667);
+                animate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim;
             }
             if (media && mediaPaused!=suspended) {
                 mediaPaused = suspended;
@@ -1813,8 +1828,11 @@ struct Host {
                         }
                     } else {
                         frame.persistentShape = tier == 2 ? persistent::Shape::TierL : (frame.dual ? persistent::Shape::TierS_Dual : persistent::Shape::TierS_Single);
-                        frame.stripTiles.clear();
-                        frame.stripOverflowCount = 0;
+                        // Retain the outgoing strip while the resident card opens.
+                        if (tier != 2 || card.card != Card::clock) {
+                            frame.stripTiles.clear();
+                            frame.stripOverflowCount = 0;
+                        }
                     }
                     // 更新 compact_pager 底部 3px 页码圆点透明度（停滚 1200ms 后 300ms 淡出）
                     if (frame.pagerTotal > 1) {
@@ -1836,12 +1854,13 @@ struct Host {
 
                     MorphMode targetMode = MorphMode::Normal;
                     if (frame.hiddenStrip) targetMode = MorphMode::Strip;
+                    else if (tier == 2 && card.card != Card::music) targetMode = MorphMode::Card;
                     else if (hiddenMini || card.mini) targetMode = MorphMode::Mini;
                     else if (tier == 2) targetMode = MorphMode::Card;
 
                     const double nowSec = std::chrono::duration<double>(now - morphOrigin).count();
                     const MorphRect toRect{(canvasWidth - destination) * 0.5, targetY, destination, depth};
-                    if (card.card == Card::notice) {
+                    if (card.card == Card::notice || (!effectiveAnim && card.card != Card::music)) {
                         morph.cancel();
                         lastMorphMode = targetMode;
                     } else if (targetMode != lastMorphMode) {
@@ -1850,7 +1869,8 @@ struct Host {
                         const double fromMini = lastMorphMode == MorphMode::Mini ? 1. : 0.;
                         const double fromCard = lastMorphMode == MorphMode::Card ? 1. : 0.;
                         morph.transition(fromRect, frame.radius, fromStrip, fromMini, fromCard,
-                            targetMode, toRect, corner, nowSec, effectiveAnim, 480.);
+                            targetMode, toRect, corner, nowSec, effectiveAnim,
+                            card.card == Card::music ? 480. : tier == 2 ? card.motion.duration : card.motion.collapse);
                         lastMorphMode = targetMode;
                     } else if (morph.active()) {
                         morph.updateTarget(toRect, corner, nowSec);
@@ -1965,7 +1985,7 @@ struct Host {
                         (frame.dual && card.secondary==L"music" && frame.playing && tier==0) ||
                         (card.card==Card::timer && card.timerIndefinite && card.running)
                     );
-                    bool fastAnim = moving || pending || karaoke || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
+                    bool fastAnim = ticking || moving || pending || karaoke || frame.rippleAge<0.820f || frame.pagerDotsAlpha > 0.01f;
                     // §7.1 四档帧率状态机：P3 静态待机态（非 120Hz 动效）降频至 Event1Hz 或 EventDriven（0% 轮询）
                     bool needs1Hz = (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||

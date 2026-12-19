@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"dotisle/settings/desktop"
 	"dotisle/settings/themes"
 	"fmt"
 	"math"
@@ -461,17 +462,18 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool
 
 func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
 	base := a.centerPage()
-	clipTop, clipBottom := contentTop60, h-22
+	clipTop := contentTop60
 	if base == PageIsland60 || base == PageQuota60 {
 		clipTop = 63
 	}
-	clipH = float64(clipBottom - clipTop)
-	bodyW := w - contentX60 - contentEnd60
+	frame := desktop.Grid{Width: w, Height: h, Left: contentX60, Right: contentEnd60, Top: clipTop, Bottom: 22}.Resolve()
+	clipH = float64(frame.Height)
+	bodyW := frame.Width
 	route := fmt.Sprintf("content60-%d", base)
 	if base == PageHome || base == PageOverview60 {
 		route += fmt.Sprintf("-%d", a.homeView60)
 	}
-	body := ui.Box(c).Key(route).Absolute().Left(contentX60).Top(clipTop).Width(bodyW).Height(clipBottom - clipTop)
+	body := ui.Box(c).Key(route).Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
 	initial := float32(1)
 	if a.contentMounted {
 		initial = 0
@@ -491,7 +493,7 @@ func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
 				}
 			})
 		})
-		scrollEdges60(c, t, &a.Scroll[base], bodyW, clipBottom-clipTop)
+		scrollEdges60(c, t, &a.Scroll[base], bodyW, frame.Height)
 	})
 }
 

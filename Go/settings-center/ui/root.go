@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dotisle/settings/desktop"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
@@ -771,16 +772,15 @@ func islandToggleText(p *prefs.Preferences) string {
 
 // content reserves the sidebar and gives every page a bounded scroll viewport.
 func (a *App) content(c *ui.Context, w, h float32) {
-	clipTop, clipBottom := float32(ContentTop), h-24
-	clipH = float64(clipBottom - clipTop)
-	side := a.sidebarWidth(w)
-	bodyW := w - side - 56
+	frame := desktop.Grid{Width: w, Height: h, Left: a.sidebarWidth(w) + 28, Right: 28, Top: ContentTop, Bottom: 24}.Resolve()
+	clipH = float64(frame.Height)
+	bodyW := frame.Width
 	base := a.centerPage()
 	route := fmt.Sprintf("content-%d", base)
 	if base == PageHome {
 		route += "-" + a.overview.config.View
 	}
-	body := ui.Box(c).Key(route).Absolute().Left(side + 28).Top(clipTop).Width(bodyW).Height(clipBottom - clipTop)
+	body := ui.Box(c).Key(route).Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
 	initial := float32(1)
 	if a.contentMounted {
 		initial = 0
