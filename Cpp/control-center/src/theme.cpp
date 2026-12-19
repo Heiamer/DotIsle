@@ -111,6 +111,7 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.warning = Color::fromHex(0x6B3200);
             t.warningSoftBg = Color::fromHex(0xFFF3DB);
             t.danger = Color::fromHex(0x7F0000);
+            t.onDanger = Color::fromHex(0xFFFFFF);
             t.dangerSoftBg = Color::fromHex(0xFFF0F0);
             t.indigo = Color::fromHex(0x2B0F8F);
             t.indigoSoftBg = Color::fromHex(0xEDE9FE);
@@ -182,6 +183,7 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.warning = Color::fromHex(0xFDE047);
             t.warningSoftBg = Color::fromHex(0x2E2200);
             t.danger = Color::fromHex(0xFF9E9E);
+            t.onDanger = Color::fromHex(0x000000);
             t.dangerSoftBg = Color::fromHex(0x290000);
             t.indigo = Color::fromHex(0xC4B5FD);
             t.indigoSoftBg = Color::fromHex(0x1E1B4B);
@@ -259,6 +261,7 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.warning = Color::fromHex(0x8A4300);
         t.warningSoftBg = Color::fromHex(0xFFEDD5);
         t.danger = Color::fromHex(0xBA1A1A);
+        t.onDanger = Color::fromHex(0xFFFFFF);
         t.dangerSoftBg = Color::fromHex(0xFFDAD6);
         t.indigo = Color::fromHex(0x3B2FD1);
         t.indigoSoftBg = Color::fromHex(0xE4E2FF);
@@ -331,6 +334,7 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.warning = Color::fromHex(0xFCD34D);
         t.warningSoftBg = Color::fromHex(0x3D2A06);
         t.danger = Color::fromHex(0xFFB4AB);
+        t.onDanger = Color::fromHex(0x410002);
         t.dangerSoftBg = Color::fromHex(0x4D1714);
         t.indigo = Color::fromHex(0xC7D2FE);
         t.indigoSoftBg = Color::fromHex(0x282759);
