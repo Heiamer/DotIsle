@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cc/icons.h"
+#include "cc/layout.h"
 #include "cc/theme.h"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <functional>
 #include <list>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -75,6 +77,56 @@ inline TextFormatKey makeTextFormatKey(float fontSize, std::uint16_t fontWeight,
         .paragraphAlignment = paragraphAlignment,
         .fontFamilyHash = fnv1aHash64(fontFamily),
         .localeHash = fnv1aHash64(locale),
+    };
+}
+
+// Viewport visibility helper with conservative padding for focus rings, strokes, and press/popup scale effects.
+inline bool isItemVisibleInViewport(const Rect& itemRect, const Rect& viewportRect, float offsetX = 0.0f,
+                                    float offsetY = 0.0f, float margin = 12.0f) noexcept {
+    if (viewportRect.w <= 0.0f || viewportRect.h <= 0.0f) {
+        return true;
+    }
+    const float pad = std::max(0.0f, margin);
+    const float left = itemRect.x + offsetX;
+    const float right = itemRect.right() + offsetX;
+    const float top = itemRect.y + offsetY;
+    const float bottom = itemRect.bottom() + offsetY;
+    return right >= (viewportRect.x - pad) && left <= (viewportRect.right() + pad) &&
+           bottom >= (viewportRect.y - pad) && top <= (viewportRect.bottom() + pad);
+}
+
+struct TextLayoutKey {
+    std::string text;
+    TextFormatKey format{};
+    std::int32_t maxWidthQuarterPx = 4;
+    std::int32_t maxHeightQuarterPx = 4;
+    bool tabularNumerals = false;
+
+    bool operator==(const TextLayoutKey&) const noexcept = default;
+};
+
+struct TextLayoutKeyHash {
+    std::size_t operator()(const TextLayoutKey& k) const noexcept {
+        std::size_t h = 0;
+        h = combineHash(h, fnv1aHash64(k.text));
+        h = combineHash(h, static_cast<std::uint64_t>(TextFormatKeyHash{}(k.format)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.maxWidthQuarterPx)));
+        h = combineHash(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.maxHeightQuarterPx)));
+        h = combineHash(h, k.tabularNumerals ? 1ULL : 0ULL);
+        return h;
+    }
+};
+
+inline TextLayoutKey makeTextLayoutKey(std::string_view text, const TextFormatKey& format, float maxWidth,
+                                       float maxHeight, bool tabularNumerals = false) {
+    return TextLayoutKey{
+        .text = std::string(text),
+        .format = format,
+        .maxWidthQuarterPx =
+            std::max<std::int32_t>(4, static_cast<std::int32_t>(std::lround(std::max(1.0f, maxWidth) * 4.0f))),
+        .maxHeightQuarterPx =
+            std::max<std::int32_t>(4, static_cast<std::int32_t>(std::lround(std::max(1.0f, maxHeight) * 4.0f))),
+        .tabularNumerals = tabularNumerals,
     };
 }
 

@@ -1427,9 +1427,24 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
         sponsor.sponsorNames = {"💖 爱发电用户_cd84b"};
         sponsor.icon = IconId::Heart;
         sponsor.radius = theme.radii.bentoCard;
+        const float textScale = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+        const bool stackedQr = (state.viewportWidth < 780.0f) || (textScale >= 1.5f && state.viewportWidth < 960.0f);
+        const float headerH = std::max(46.0f, std::ceil(46.0f * textScale));
+        const float noteH = std::max(38.0f, std::ceil(38.0f * textScale * (textScale > 1.35f ? 1.35f : 1.0f)));
+        const float qrHeaderH = std::max(54.0f, std::ceil(54.0f * textScale));
+        const float qrFrameH = stackedQr ? 178.0f : 192.0f;
+        const float qrCardH = qrHeaderH + qrFrameH;
+        const float qrSectionH = stackedQr ? (qrCardH * 2.0f + 12.0f) : qrCardH;
+        const std::size_t donorRows = std::max<std::size_t>(1, (sponsor.sponsorNames.size() + 1) / 2);
+        const float wallHeaderH =
+            (stackedQr || textScale > 1.15f) ? std::ceil(52.0f * textScale) : std::ceil(30.0f * textScale);
+        const float chipH = std::max(28.0f, std::ceil(28.0f * textScale));
+        const float wallH =
+            std::max(78.0f, wallHeaderH + 10.0f + static_cast<float>(donorRows) * (chipH + 8.0f) + 12.0f);
+        const float targetSponsorH = 18.0f + headerH + 10.0f + noteH + 12.0f + qrSectionH + 12.0f + wallH + 16.0f;
+        const float preScaleH = (textScale > 1.001f) ? (targetSponsorH / textScale) : targetSponsorH;
         YGNodeRef n = yb.addBoundChild(contentCol, std::move(sponsor));
-        const bool stackedQr = (state.viewportWidth < 780.0f);
-        YGNodeStyleSetHeight(n, stackedQr ? 716.0f : 476.0f);
+        YGNodeStyleSetHeight(n, preScaleH);
     }
 }
 

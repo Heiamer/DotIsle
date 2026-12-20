@@ -213,6 +213,7 @@ void D2DRenderer::clearFactoryCaches() {
     roundStroke_.Reset();
     tabularTypography_.Reset();
     textFormatCache_.clear();
+    textLayoutCache_.clear();
     squircleCache_.clear();
     asymmetricRectCache_.clear();
     arcGaugeCache_.clear();
@@ -418,16 +419,15 @@ ID2D1LinearGradientBrush* D2DRenderer::cachedGradientBrush(const Gradient& grad,
     return ptr;
 }
 
-IDWriteTextFormat* D2DRenderer::cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight,
-                                                 DWRITE_TEXT_ALIGNMENT align) {
+IDWriteTextFormat* D2DRenderer::cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align,
+                                                 DWRITE_WORD_WRAPPING wrap) {
     if (!dwrite_) return nullptr;
     const std::string_view cacheFamily = hasBundledNotoSC_ ? "Noto Sans SC (Bundled)" : "Noto Sans SC (SystemFallback)";
     const std::string_view localeUtf8 =
         activeLocale_.empty() ? std::string_view("zh-CN") : std::string_view(activeLocale_);
-    const TextFormatKey key =
-        makeTextFormatKey(fontSize, static_cast<std::uint16_t>(weight), static_cast<std::uint8_t>(align),
-                          static_cast<std::uint8_t>(DWRITE_WORD_WRAPPING_NO_WRAP),
-                          static_cast<std::uint8_t>(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), cacheFamily, localeUtf8);
+    const TextFormatKey key = makeTextFormatKey(
+        fontSize, static_cast<std::uint16_t>(weight), static_cast<std::uint8_t>(align), static_cast<std::uint8_t>(wrap),
+        static_cast<std::uint8_t>(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), cacheFamily, localeUtf8);
     if (auto* cached = textFormatCache_.find(key)) {
         return cached->Get();
     }
@@ -465,9 +465,43 @@ IDWriteTextFormat* D2DRenderer::cachedTextFormat(float fontSize, DWRITE_FONT_WEI
 
     fmt->SetTextAlignment(align);
     fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    fmt->SetWordWrapping(wrap);
     IDWriteTextFormat* ptr = fmt.Get();
     textFormatCache_.put(key, std::move(fmt));
+    return ptr;
+}
+
+IDWriteTextLayout* D2DRenderer::cachedTextLayout(std::string_view utf8, float fontSize, DWRITE_FONT_WEIGHT weight,
+                                                 DWRITE_TEXT_ALIGNMENT align, float maxWidth, float maxHeight,
+                                                 bool tabularNumerals, DWRITE_WORD_WRAPPING wrap) {
+    if (!dwrite_ || utf8.empty()) return nullptr;
+    const std::string_view cacheFamily = hasBundledNotoSC_ ? "Noto Sans SC (Bundled)" : "Noto Sans SC (SystemFallback)";
+    const std::string_view localeUtf8 =
+        activeLocale_.empty() ? std::string_view("zh-CN") : std::string_view(activeLocale_);
+    const TextFormatKey fmtKey = makeTextFormatKey(
+        fontSize, static_cast<std::uint16_t>(weight), static_cast<std::uint8_t>(align), static_cast<std::uint8_t>(wrap),
+        static_cast<std::uint8_t>(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), cacheFamily, localeUtf8);
+    const float clampedW = std::max(1.0f, maxWidth);
+    const float clampedH = std::max(1.0f, maxHeight);
+    const TextLayoutKey key = makeTextLayoutKey(utf8, fmtKey, clampedW, clampedH, tabularNumerals);
+    if (auto* cached = textLayoutCache_.find(key)) {
+        return cached->Get();
+    }
+    auto* fmt = cachedTextFormat(fontSize, weight, align, wrap);
+    if (!fmt) return nullptr;
+    const std::wstring wide = utf8ToWide(utf8);
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(dwrite_->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, clampedW, clampedH,
+                                         &layout)) ||
+        !layout) {
+        return nullptr;
+    }
+    if (tabularNumerals && tabularTypography_) {
+        const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(wide.size())};
+        layout->SetTypography(tabularTypography_.Get(), range);
+    }
+    IDWriteTextLayout* ptr = layout.Get();
+    textLayoutCache_.put(key, std::move(layout));
     return ptr;
 }
 
@@ -493,7 +527,11 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
     if (!swapChain_ || !dc_) return false;
     width_ = std::max<UINT>(1, width);
     height_ = std::max<UINT>(1, height);
-    dpi_ = std::max(96.0f, dpi);
+    const float nextDpi = std::max(96.0f, dpi);
+    if (std::abs(nextDpi - dpi_) > 0.1f) {
+        textLayoutCache_.clear();
+    }
+    dpi_ = nextDpi;
     dc_->SetTarget(nullptr);
     targetBitmap_.Reset();
     if (FAILED(swapChain_->ResizeBuffers(0, width_, height_, DXGI_FORMAT_UNKNOWN, 0))) {
@@ -1027,24 +1065,22 @@ void D2DRenderer::drawIcon(IconId id, float x, float y, float size, const Color&
 }
 
 void D2DRenderer::drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight,
-                           const Color& color, DWRITE_TEXT_ALIGNMENT align, bool tabularNumerals) {
+                           const Color& color, DWRITE_TEXT_ALIGNMENT align, bool tabularNumerals, bool wrap) {
     if (!dwrite_ || utf8.empty()) return;
     const float scaledFontSize = fontSize * std::clamp(currentTextScale_, 1.0f, 2.0f);
-    auto* fmt = cachedTextFormat(scaledFontSize, weight, align);
-    auto* brush = fmt ? useSolidBrush(color) : nullptr;
-    if (!fmt || !brush) return;
-    const std::wstring wide = utf8ToWide(utf8);
+    const DWRITE_WORD_WRAPPING wrapMode = wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP;
+    auto* brush = useSolidBrush(color);
+    if (!brush) return;
     if (tabularNumerals && tabularTypography_) {
-        ComPtr<IDWriteTextLayout> layout;
-        if (SUCCEEDED(dwrite_->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), fmt,
-                                                std::max(1.0f, r.w), std::max(1.0f, r.h), &layout)) &&
-            layout) {
-            const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(wide.size())};
-            layout->SetTypography(tabularTypography_.Get(), range);
-            dc_->DrawTextLayout(D2D1::Point2F(r.x, r.y), layout.Get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        if (auto* layout = cachedTextLayout(utf8, scaledFontSize, weight, align, std::max(1.0f, r.w),
+                                            std::max(1.0f, r.h), true, wrapMode)) {
+            dc_->DrawTextLayout(D2D1::Point2F(r.x, r.y), layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             return;
         }
     }
+    auto* fmt = cachedTextFormat(scaledFontSize, weight, align, wrapMode);
+    if (!fmt) return;
+    const std::wstring wide = utf8ToWide(utf8);
     dc_->DrawText(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, toD2DRect(r), brush,
                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
@@ -1305,8 +1341,17 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                          const CouiMotionEngine* motion) {
     if (!dc_ || !swapChain_) return;
 
-    currentTextScale_ = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
-    activeLocale_ = i18n::resolveLocale(state.store.settings().language);
+    const float nextTextScale = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+    const std::string nextLocale = i18n::resolveLocale(state.store.settings().language);
+    if (std::abs(nextTextScale - currentTextScale_) > 0.005f || nextLocale != activeLocale_ ||
+        (hasRenderedTheme_ && (theme.mode != lastThemeMode_ || theme.highContrast != lastHighContrast_))) {
+        textLayoutCache_.clear();
+    }
+    currentTextScale_ = nextTextScale;
+    activeLocale_ = nextLocale;
+    lastThemeMode_ = theme.mode;
+    lastHighContrast_ = theme.highContrast;
+    hasRenderedTheme_ = true;
 
     dc_->BeginDraw();
     dc_->Clear(toD2D(theme.canvasBg));
@@ -2041,85 +2086,110 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             drawCardShell(r, item.radius, theme, false);
 
             const bool isDark = (theme.mode == ThemeMode::Dark);
-            const Color roseAccent = Color::fromHex(0xFF4F7Bu);
-            const Color roseSoft = Color::fromHex(0xFF4F7Bu, isDark ? 0.18f : 0.11f);
-            const Color wechatBrand = Color::fromHex(0x07C160u);
-            const Color alipayBrand = Color::fromHex(0x1677FFu);
+            const Color roseAccent = theme.sponsorRose;
+            const Color roseSoft = theme.sponsorRoseSoftBg;
+            const Color wechatBrand = theme.success;
+            const Color wechatSoft = theme.successSoftBg;
+            const Color alipayBrand = theme.sponsorAlipay;
+            const Color alipaySoft = theme.sponsorAlipaySoftBg;
+            const Color roseBorder =
+                theme.highContrast ? theme.borderStrong : roseAccent.withAlpha(isDark ? 0.36f : 0.24f);
 
             // Header: Heart icon badge + Title + Subtitle + Pill badge
             const Rect ib{r.x + 18.0f, r.y + 18.0f, 38.0f, 38.0f};
             drawSquircleFilled(ib, 11.0f, roseSoft);
+            if (theme.highContrast) {
+                drawSquircleStroke(ib, 11.0f, theme.borderStrong, 1.0f);
+            }
             drawIcon(item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f, roseAccent);
 
+            const float bw = std::min(r.w * 0.36f, std::ceil(78.0f * ts));
+            const float bh = std::max(24.0f, std::ceil(24.0f * ts));
             if (!item.badge.empty()) {
-                const float bw = 78.0f;
-                const float bh = 24.0f;
                 const float bx = r.right() - bw - 18.0f;
-                const float by = r.y + 20.0f;
-                drawSquircleFilled(Rect{bx, by, bw, bh}, 12.0f, roseSoft);
-                drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, roseAccent,
-                         DWRITE_TEXT_ALIGNMENT_CENTER);
+                const float by = r.y + 18.0f;
+                drawSquircleFilled(Rect{bx, by, bw, bh}, bh * 0.5f, roseSoft);
+                if (theme.highContrast) {
+                    drawSquircleStroke(Rect{bx, by, bw, bh}, bh * 0.5f, theme.borderStrong, 1.0f);
+                }
+                drawText(item.badge, Rect{bx + 6.0f, by, std::max(16.0f, bw - 12.0f), bh}, 10.5f,
+                         DWRITE_FONT_WEIGHT_SEMI_BOLD, roseAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
 
             const float tx = ib.right() + 12.0f;
-            const float maxHeaderW = std::max(100.0f, r.right() - 108.0f - tx);
-            drawText(item.title, Rect{tx, r.y + 17.0f, maxHeaderW, 22.0f}, 15.0f, DWRITE_FONT_WEIGHT_BOLD,
-                     theme.inkPrimary);
-            drawText(item.subtitle, Rect{tx, r.y + 40.0f, std::max(100.0f, r.right() - 20.0f - tx), 18.0f}, 11.5f,
-                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+            const float headerH = std::max(46.0f, std::ceil(46.0f * ts));
+            const float titleH = std::ceil(22.0f * ts);
+            const float subH = std::max(18.0f, headerH - titleH);
+            const float maxHeaderW = std::max(100.0f, r.right() - (item.badge.empty() ? 20.0f : (bw + 30.0f)) - tx);
+            drawText(item.title, Rect{tx, r.y + 17.0f, maxHeaderW, titleH}, 15.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
+            drawText(item.subtitle, Rect{tx, r.y + 17.0f + titleH, std::max(100.0f, r.right() - 20.0f - tx), subH},
+                     11.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
 
             // Prominent transfer-note highlight banner
             const float innerX = r.x + 18.0f;
             const float innerW = std::max(180.0f, r.w - 36.0f);
-            const Rect noteRect{innerX, r.y + 68.0f, innerW, 38.0f};
-            const Color noteBg = isDark ? Color::fromHex(0xFF4F7Bu, 0.14f) : Color::fromHex(0xFFF1F5u, 1.0f);
-            const Color noteBorder = Color::fromHex(0xFF4F7Bu, isDark ? 0.34f : 0.24f);
-            drawSquircleFilled(noteRect, 12.0f, noteBg);
-            drawSquircleStroke(noteRect, 12.0f, noteBorder, 1.0f);
-            drawText(item.valueText, Rect{noteRect.x + 14.0f, noteRect.y + 2.0f, noteRect.w - 28.0f, noteRect.h - 4.0f},
-                     12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                     isDark ? Color::fromHex(0xFFBDD0u) : Color::fromHex(0xBE123Cu), DWRITE_TEXT_ALIGNMENT_CENTER);
+            const float noteY = r.y + 18.0f + headerH + 10.0f;
+            const float noteH = std::max(38.0f, std::ceil(38.0f * ts * (ts > 1.35f ? 1.35f : 1.0f)));
+            const Rect noteRect{innerX, noteY, innerW, noteH};
+            drawSquircleFilled(noteRect, 12.0f, roseSoft);
+            drawSquircleStroke(noteRect, 12.0f, roseBorder, theme.highContrast ? 1.5f : 1.0f);
+            drawText(item.valueText, Rect{noteRect.x + 14.0f, noteRect.y + 4.0f, noteRect.w - 28.0f, noteRect.h - 8.0f},
+                     12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, roseAccent, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
 
             auto optAt = [&](std::size_t idx, std::string_view fallback) -> std::string_view {
                 return (idx < item.options.size() && !item.options[idx].empty()) ? std::string_view(item.options[idx])
                                                                                  : fallback;
             };
 
-            const bool stacked = (r.w < 500.0f);
+            const bool stacked = (r.w < 500.0f) || (ts >= 1.5f && r.w < 680.0f);
             const float qrStartY = noteRect.bottom() + 12.0f;
             const float qrGap = 14.0f;
-            const float qrCardH = stacked ? 232.0f : 246.0f;
+            const float qrHeaderH = std::max(54.0f, std::ceil(54.0f * ts));
+            const float qrCardH = qrHeaderH + (stacked ? 178.0f : 192.0f);
             const float qrCardW = stacked ? innerW : (innerW - qrGap) * 0.5f;
 
             auto drawQrSubCard = [&](const Rect& cr, std::string_view title, std::string_view subtitle,
-                                     const Color& brandColor, bool alipay) {
+                                     const Color& brandColor, const Color& brandSoft, bool alipay) {
                 const Color subBg = isDark ? theme.cardElevatedBg : theme.surfaceContainerLow;
-                const Color brandSoft = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.18f : 0.10f};
-                const Color brandBorder = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.36f : 0.22f};
+                const Color brandBorder =
+                    theme.highContrast ? theme.borderStrong : brandColor.withAlpha(isDark ? 0.36f : 0.22f);
                 drawSquircleFilled(cr, 16.0f, subBg);
-                drawSquircleStroke(cr, 16.0f, brandBorder, 1.0f);
+                drawSquircleStroke(cr, 16.0f, brandBorder, theme.highContrast ? 1.5f : 1.0f);
+
+                // Top-right subtle brand chip (scaled with ts)
+                const float chipW = std::min(cr.w * 0.36f, std::ceil(52.0f * ts));
+                const float chipH = std::max(20.0f, std::ceil(20.0f * ts));
+                const Rect chip{cr.right() - chipW - 14.0f, cr.y + 12.0f, chipW, chipH};
+                drawSquircleFilled(chip, chipH * 0.5f, brandSoft);
+                if (theme.highContrast) {
+                    drawSquircleStroke(chip, chipH * 0.5f, theme.borderStrong, 1.0f);
+                }
+                drawText(alipay ? "Alipay" : "WeChat", chip, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, brandColor,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
 
                 // Brand accent pill dot + header text
                 const Rect dotRect{cr.x + 14.0f, cr.y + 16.0f, 10.0f, 10.0f};
                 drawSquircleFilled(dotRect, 5.0f, brandColor);
-                drawText(title, Rect{cr.x + 30.0f, cr.y + 11.0f, cr.w - 44.0f, 20.0f}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
-                         theme.inkPrimary);
-                drawText(subtitle, Rect{cr.x + 30.0f, cr.y + 31.0f, cr.w - 44.0f, 16.0f}, 10.5f,
-                         DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
-
-                // Top-right subtle brand chip
-                const Rect chip{cr.right() - 64.0f, cr.y + 12.0f, 50.0f, 20.0f};
-                drawSquircleFilled(chip, 10.0f, brandSoft);
-                drawText(alipay ? "Alipay" : "WeChat", chip, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, brandColor,
-                         DWRITE_TEXT_ALIGNMENT_CENTER);
+                const float qrTitleH = std::ceil(20.0f * ts);
+                const float qrSubH = std::max(16.0f, qrHeaderH - qrTitleH - 12.0f);
+                const float qrTitleW = std::max(64.0f, chip.x - (cr.x + 30.0f) - 8.0f);
+                drawText(title, Rect{cr.x + 30.0f, cr.y + 10.0f, qrTitleW, qrTitleH}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
+                         theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
+                drawText(subtitle, Rect{cr.x + 30.0f, cr.y + 10.0f + qrTitleH, std::max(64.0f, cr.w - 44.0f), qrSubH},
+                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_LEADING, false,
+                         true);
 
                 // Pure white QR backing frame (always #FFFFFF in both light & dark modes)
-                const float frameY = cr.y + 54.0f;
+                const float frameY = cr.y + qrHeaderH;
                 const float frameH = std::max(80.0f, cr.bottom() - frameY - 14.0f);
                 const Rect qrFrame{cr.x + 14.0f, frameY, cr.w - 28.0f, frameH};
                 drawSquircleFilled(qrFrame, 14.0f, Color::fromHex(0xFFFFFFu));
                 drawSquircleStroke(qrFrame, 14.0f,
-                                   isDark ? Color::fromHex(0xFFFFFFu, 0.90f) : Color::fromHex(0xE2E8F0u), 1.0f);
+                                   theme.highContrast
+                                       ? theme.borderStrong
+                                       : (isDark ? Color::fromHex(0xFFFFFFu, 0.90f) : Color::fromHex(0xE2E8F0u)),
+                                   1.0f);
 
                 if (ID2D1Bitmap1* bmp = loadSponsorQrBitmap(alipay); bmp != nullptr) {
                     const D2D1_SIZE_F sz = bmp->GetSize();
@@ -2142,33 +2212,58 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             const Rect alipayRect = stacked ? Rect{innerX, wechatRect.bottom() + 12.0f, qrCardW, qrCardH}
                                             : Rect{wechatRect.right() + qrGap, qrStartY, qrCardW, qrCardH};
 
-            drawQrSubCard(wechatRect, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), wechatBrand, false);
-            drawQrSubCard(alipayRect, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), alipayBrand, true);
+            drawQrSubCard(wechatRect, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), wechatBrand, wechatSoft,
+                          false);
+            drawQrSubCard(alipayRect, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), alipayBrand, alipaySoft,
+                          true);
 
-            // Donor Wall / 捐赠名单 · 致谢墙
+            // Donor Wall / 捐赠名单 · 致谢墙 (stack header title & subtitle when scaled or narrow to prevent overlap)
             const float wallY = alipayRect.bottom() + 12.0f;
-            const float wallH = std::max(64.0f, r.bottom() - wallY - 16.0f);
+            const float wallH = std::max(78.0f, r.bottom() - wallY - 16.0f);
             const Rect wallRect{innerX, wallY, innerW, wallH};
             drawSquircleFilled(wallRect, 14.0f, isDark ? theme.cardElevatedBg : theme.surfaceContainerLow);
-            drawSquircleStroke(wallRect, 14.0f, theme.cardBorder, 1.0f);
+            drawSquircleStroke(wallRect, 14.0f, theme.highContrast ? theme.borderStrong : theme.cardBorder,
+                               theme.highContrast ? 1.5f : 1.0f);
 
-            drawText(optAt(4, "捐赠名单 · 致谢墙"), Rect{wallRect.x + 14.0f, wallRect.y + 10.0f, 200.0f, 20.0f}, 12.5f,
-                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-            drawText(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"),
-                     Rect{wallRect.x + 160.0f, wallRect.y + 11.0f, std::max(80.0f, wallRect.w - 174.0f), 18.0f}, 10.5f,
-                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            const bool stackWallHeader = stacked || ts > 1.15f || wallRect.w < 640.0f;
+            const float wallTitleH = std::ceil(20.0f * ts);
+            float chipY = wallRect.y + 10.0f + wallTitleH + 8.0f;
+            if (stackWallHeader) {
+                const float wallSubH = std::ceil(28.0f * ts);
+                drawText(optAt(4, "捐赠名单 · 致谢墙"),
+                         Rect{wallRect.x + 14.0f, wallRect.y + 10.0f, std::max(80.0f, wallRect.w - 28.0f), wallTitleH},
+                         12.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
+                drawText(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"),
+                         Rect{wallRect.x + 14.0f, wallRect.y + 10.0f + wallTitleH + 2.0f,
+                              std::max(80.0f, wallRect.w - 28.0f), wallSubH},
+                         10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_LEADING, false,
+                         true);
+                chipY = wallRect.y + 10.0f + wallTitleH + wallSubH + 8.0f;
+            } else {
+                drawText(optAt(4, "捐赠名单 · 致谢墙"),
+                         Rect{wallRect.x + 14.0f, wallRect.y + 10.0f, 200.0f, wallTitleH}, 12.5f,
+                         DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+                drawText(
+                    optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"),
+                    Rect{wallRect.x + 176.0f, wallRect.y + 10.0f, std::max(80.0f, wallRect.w - 190.0f), wallTitleH},
+                    10.5f, DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
+            }
 
             float chipX = wallRect.x + 14.0f;
-            const float chipY = wallRect.y + 38.0f;
+            const float chipH = std::max(28.0f, std::ceil(28.0f * ts));
+            const float chipBaseW = std::min(wallRect.w - 28.0f, std::ceil(196.0f * ts));
             for (const auto& sponsorName : item.sponsorNames) {
-                const float chipW = std::min(wallRect.w - 28.0f, 196.0f);
-                const Rect chipRect{chipX, chipY, chipW, 28.0f};
-                drawSquircleFilled(chipRect, 14.0f, roseSoft);
-                drawSquircleStroke(chipRect, 14.0f, noteBorder, 1.0f);
+                if (chipX + chipBaseW > wallRect.right() - 12.0f && chipX > wallRect.x + 14.5f) {
+                    chipX = wallRect.x + 14.0f;
+                    chipY += chipH + 8.0f;
+                }
+                if (chipY + chipH > wallRect.bottom() - 8.0f) break;
+                const Rect chipRect{chipX, chipY, chipBaseW, chipH};
+                drawSquircleFilled(chipRect, chipH * 0.5f, roseSoft);
+                drawSquircleStroke(chipRect, chipH * 0.5f, roseBorder, 1.0f);
                 drawText(sponsorName, Rect{chipRect.x + 10.0f, chipRect.y, chipRect.w - 20.0f, chipRect.h}, 11.5f,
                          DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
-                chipX += chipW + 8.0f;
-                if (chipX + 120.0f > wallRect.right()) break;
+                chipX += chipBaseW + 8.0f;
             }
             break;
         }
@@ -2273,17 +2368,12 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                     } else {
                         prefixDisplay = item.title.substr(0, prefixBytes);
                     }
-                    if (auto* fmt = cachedTextFormat(scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR,
-                                                     DWRITE_TEXT_ALIGNMENT_LEADING)) {
-                        const std::wstring wPrefix = utf8ToWide(prefixDisplay);
-                        ComPtr<IDWriteTextLayout> layout;
-                        if (SUCCEEDED(dwrite_->CreateTextLayout(wPrefix.c_str(), static_cast<UINT32>(wPrefix.size()),
-                                                                fmt, 4096.0f, r.h, &layout)) &&
-                            layout) {
-                            DWRITE_TEXT_METRICS metrics{};
-                            if (SUCCEEDED(layout->GetMetrics(&metrics))) {
-                                caretOffset = metrics.widthIncludingTrailingWhitespace;
-                            }
+                    if (auto* layout =
+                            cachedTextLayout(prefixDisplay, scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR,
+                                             DWRITE_TEXT_ALIGNMENT_LEADING, 4096.0f, std::max(16.0f, r.h), false)) {
+                        DWRITE_TEXT_METRICS metrics{};
+                        if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                            caretOffset = metrics.widthIncludingTrailingWhitespace;
                         }
                     }
                 }
@@ -2354,6 +2444,12 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             ++cardOrder;
         }
         const float parallaxY = motion ? motion->pageTransition().parallaxOffsetY(cardOrder) : 0.0f;
+        const CouiScaleVisibility* popup = motion ? motion->popupMotionFor(item.id) : nullptr;
+        const float popupOffsetY = popup ? popup->offsetY.value : 0.0f;
+        if (!isItemVisibleInViewport(item.rect, tree.contentViewportRect, pageOffX,
+                                     pageOffY + overscrollY + parallaxY + popupOffsetY, 12.0f)) {
+            continue;
+        }
         renderItem(item, parallaxY);
     }
 
@@ -2423,16 +2519,9 @@ std::size_t D2DRenderer::hitTestTextInputCaret(const LayoutItem& item, float cli
     }
 
     const float scaledFontSize = 12.5f * std::clamp(textScaleFactor, 1.0f, 2.0f);
-    auto* fmt = cachedTextFormat(scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_TEXT_ALIGNMENT_LEADING);
-    if (!fmt) {
-        return item.title.size();
-    }
-
-    const std::wstring wText = utf8ToWide(displayText);
-    ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(dwrite_->CreateTextLayout(wText.c_str(), static_cast<UINT32>(wText.size()), fmt, 4096.0f,
-                                         std::max(16.0f, item.rect.h), &layout)) ||
-        !layout) {
+    auto* layout = cachedTextLayout(displayText, scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR,
+                                    DWRITE_TEXT_ALIGNMENT_LEADING, 4096.0f, std::max(16.0f, item.rect.h), false);
+    if (!layout) {
         return item.title.size();
     }
 
@@ -2488,16 +2577,11 @@ std::optional<Rect> D2DRenderer::activeCaretRect(const ControlCenterState& state
             prefixDisplay = item->title.substr(0, prefixBytes);
         }
         const float scaledFontSize = 12.5f * std::clamp(state.textScaleFactor, 1.0f, 2.0f);
-        if (auto* fmt = cachedTextFormat(scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_TEXT_ALIGNMENT_LEADING)) {
-            const std::wstring wPrefix = utf8ToWide(prefixDisplay);
-            ComPtr<IDWriteTextLayout> layout;
-            if (SUCCEEDED(dwrite_->CreateTextLayout(wPrefix.c_str(), static_cast<UINT32>(wPrefix.size()), fmt, 4096.0f,
-                                                    r.h, &layout)) &&
-                layout) {
-                DWRITE_TEXT_METRICS metrics{};
-                if (SUCCEEDED(layout->GetMetrics(&metrics))) {
-                    caretOffset = metrics.widthIncludingTrailingWhitespace;
-                }
+        if (auto* layout = cachedTextLayout(prefixDisplay, scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR,
+                                            DWRITE_TEXT_ALIGNMENT_LEADING, 4096.0f, std::max(16.0f, r.h), false)) {
+            DWRITE_TEXT_METRICS metrics{};
+            if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                caretOffset = metrics.widthIncludingTrailingWhitespace;
             }
         }
     }

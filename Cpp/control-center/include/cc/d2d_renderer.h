@@ -98,6 +98,7 @@ private:
 
     // Factory-level resource caches (bounded LRU, cleared when factories are released).
     BoundedLruCache<TextFormatKey, Microsoft::WRL::ComPtr<IDWriteTextFormat>, TextFormatKeyHash> textFormatCache_{64};
+    BoundedLruCache<TextLayoutKey, Microsoft::WRL::ComPtr<IDWriteTextLayout>, TextLayoutKeyHash> textLayoutCache_{128};
     BoundedLruCache<SquircleKey, Microsoft::WRL::ComPtr<ID2D1PathGeometry>, SquircleKeyHash> squircleCache_{256};
     BoundedLruCache<AsymmetricRectKey, Microsoft::WRL::ComPtr<ID2D1PathGeometry>, AsymmetricRectKeyHash>
         asymmetricRectCache_{256};
@@ -111,6 +112,9 @@ private:
     float currentTextScale_ = 1.0f;
     bool hasBundledNotoSC_ = false;
     std::string activeLocale_ = "zh-CN";
+    ThemeMode lastThemeMode_ = ThemeMode::Light;
+    bool lastHighContrast_ = false;
+    bool hasRenderedTheme_ = false;
 
     void discardDeviceResources();
     void clearFactoryCaches();
@@ -119,7 +123,12 @@ private:
     bool bindSwapChainBitmap();
     ID2D1SolidColorBrush* useSolidBrush(const Color& color);
     ID2D1LinearGradientBrush* cachedGradientBrush(const Gradient& grad, float width, float height);
-    IDWriteTextFormat* cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align);
+    IDWriteTextFormat* cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align,
+                                        DWRITE_WORD_WRAPPING wrap = DWRITE_WORD_WRAPPING_NO_WRAP);
+    IDWriteTextLayout* cachedTextLayout(std::string_view utf8, float fontSize, DWRITE_FONT_WEIGHT weight,
+                                        DWRITE_TEXT_ALIGNMENT align, float maxWidth, float maxHeight,
+                                        bool tabularNumerals = false,
+                                        DWRITE_WORD_WRAPPING wrap = DWRITE_WORD_WRAPPING_NO_WRAP);
     ID2D1PathGeometry* cachedSquircle(float width, float height, float radius);
     ID2D1PathGeometry* cachedAsymmetricRect(float width, float height, const CornerRadii& corners);
     ID2D1PathGeometry* cachedArcGauge(float radius, float sweepDeg);
@@ -143,7 +152,8 @@ private:
     void drawCardShell(const Rect& r, float radius, const ThemeTokens& theme, bool elevated);
     void drawIcon(IconId id, float x, float y, float size, const Color& color);
     void drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight, const Color& color,
-                  DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING, bool tabularNumerals = false);
+                  DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING, bool tabularNumerals = false,
+                  bool wrap = false);
     ID2D1Bitmap1* loadSponsorQrBitmap(bool alipay);
     void drawLiveIsland(const Rect& stage, const ControlCenterState& state, const ThemeTokens& theme, bool compact);
 };

@@ -28,7 +28,6 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
     return LayoutSignature{
         .viewportWidthQ = static_cast<std::int32_t>(std::lround(state_.viewportWidth * 100.0f)),
         .viewportHeightQ = static_cast<std::int32_t>(std::lround(state_.viewportHeight * 100.0f)),
-        .scrollOffsetYQ = static_cast<std::int32_t>(std::lround(state_.scrollOffsetY * 100.0f)),
         .textScaleFactorQ = static_cast<std::int32_t>(std::lround(clampedTextScale * 100.0f)),
         .activePage = state_.activePage,
         .themeMode = state_.themeMode,
@@ -130,9 +129,29 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
     };
 }
 
+void Controller::applyScrollTranslation() const noexcept {
+    if (cachedLayout_.items.empty() || cachedItemBaseY_.size() != cachedLayout_.items.size()) {
+        return;
+    }
+    const float visibleH = (cachedLayout_.contentViewportRect.h > 1.0f) ? cachedLayout_.contentViewportRect.h
+                                                                        : cachedLayout_.viewportHeight;
+    const float maxScroll = std::max(0.0f, cachedLayout_.contentTotalHeight - visibleH);
+    const float clampedScroll = std::clamp(state_.scrollOffsetY, 0.0f, maxScroll);
+    if (std::abs(clampedScroll - appliedScrollOffsetY_) <= 0.0001f) {
+        return;
+    }
+    for (std::size_t i = 0; i < cachedLayout_.items.size(); ++i) {
+        if (cachedLayout_.items[i].scrollable) {
+            cachedLayout_.items[i].rect.y = cachedItemBaseY_[i] - clampedScroll;
+        }
+    }
+    appliedScrollOffsetY_ = clampedScroll;
+}
+
 void Controller::ensureLayout() const {
     const LayoutSignature sig = currentLayoutSignature();
     if (!layoutDirty_ && !cachedLayout_.items.empty() && sig == cachedSignature_) {
+        applyScrollTranslation();
         return;
     }
     const auto& s = state_.store.settings();
@@ -145,6 +164,16 @@ void Controller::ensureLayout() const {
         cachedTheme_ = makeTheme(state_.themeMode, false);
     }
     cachedLayout_ = computeLayout(state_, cachedTheme_);
+    const float visibleH = (cachedLayout_.contentViewportRect.h > 1.0f) ? cachedLayout_.contentViewportRect.h
+                                                                        : cachedLayout_.viewportHeight;
+    const float maxScroll = std::max(0.0f, cachedLayout_.contentTotalHeight - visibleH);
+    const float clampedScroll = std::clamp(state_.scrollOffsetY, 0.0f, maxScroll);
+    cachedItemBaseY_.resize(cachedLayout_.items.size());
+    for (std::size_t i = 0; i < cachedLayout_.items.size(); ++i) {
+        cachedItemBaseY_[i] = cachedLayout_.items[i].scrollable ? (cachedLayout_.items[i].rect.y + clampedScroll)
+                                                                : cachedLayout_.items[i].rect.y;
+    }
+    appliedScrollOffsetY_ = clampedScroll;
     cachedSignature_ = sig;
     layoutDirty_ = false;
     ++layoutBuildCount_;
@@ -187,7 +216,7 @@ void Controller::setViewport(float width, float height) {
     const float prevScroll = state_.scrollOffsetY;
     clampScroll(cachedLayout());
     if (std::abs(state_.scrollOffsetY - prevScroll) > 0.01f) {
-        layoutDirty_ = true;
+        applyScrollTranslation();
     }
 }
 
@@ -204,6 +233,7 @@ bool Controller::setTextScaleFactor(float scale) {
     state_.textScaleFactor = clamped;
     layoutDirty_ = true;
     clampScroll(cachedLayout());
+    applyScrollTranslation();
     return true;
 }
 
@@ -607,7 +637,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
                         if (card->scrollable && card->rect.y > tree.contentViewportRect.y + 24.0f) {
                             state_.scrollOffsetY = std::max(0.0f, card->rect.y - tree.contentViewportRect.y - 16.0f);
                             clampScroll(tree);
-                            layoutDirty_ = true;
+                            applyScrollTranslation();
                         }
                     }
                 }
@@ -2335,8 +2365,7 @@ bool Controller::onPointerMove(float x, float y) {
             motion_.resetOverscroll();
             motion_.notifyScrollActivity();
             if (changed) {
-                layoutDirty_ = true;
-                (void)cachedLayout();
+                applyScrollTranslation();
             }
             return changed;
         }
@@ -2400,8 +2429,7 @@ bool Controller::onPointerDown(float x, float y) {
                 state_.scrollOffsetY = ratio * state_.maxScrollY;
                 clampScroll(tree);
                 scrollbarDragGrabOffset_ = sb.thumbRect.h * 0.5f;
-                layoutDirty_ = true;
-                (void)cachedLayout();
+                applyScrollTranslation();
             }
             return true;
         }
@@ -2560,7 +2588,7 @@ bool Controller::onWheel(float deltaY) {
         motion_.notifyScrollActivity();
     }
     if (changed) {
-        layoutDirty_ = true;
+        applyScrollTranslation();
     }
     return changed || (std::abs(residual) > 0.01f);
 }
@@ -2932,7 +2960,7 @@ bool Controller::submitSearchJump() {
             if (card->scrollable && card->rect.y > tree.contentViewportRect.y + 24.0f) {
                 state_.scrollOffsetY = std::max(0.0f, card->rect.y - tree.contentViewportRect.y - 16.0f);
                 clampScroll(tree);
-                layoutDirty_ = true;
+                applyScrollTranslation();
             }
         }
     }
@@ -3077,7 +3105,7 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
         }
         clampScroll(tree);
         if (std::abs(state_.scrollOffsetY - prevScroll) > 0.01f) {
-            layoutDirty_ = true;
+            applyScrollTranslation();
         }
     };
 

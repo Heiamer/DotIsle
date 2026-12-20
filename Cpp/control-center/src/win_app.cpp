@@ -301,8 +301,9 @@ void WinApp::wireAccessibilityCallbacks() {
     uiaHost_.setCallbacks(std::move(cbs));
 }
 
-void WinApp::syncAccessibility() {
+void WinApp::syncAccessibility(bool force) {
     if (!hwnd_ || !IsWindow(hwnd_)) return;
+    if (!shouldSyncUiaSnapshot(force, uiaHost_.hasActiveClient())) return;
     const auto& tree = controller_->cachedLayout();
     const auto snapshot = buildUiaTreeSnapshot(tree, state_);
     uiaHost_.syncSnapshot(snapshot, dpi_);
@@ -801,6 +802,9 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_GETOBJECT: {
+        if (ControlCenterUiaHost::isRootObjectRequest(lParam)) {
+            syncAccessibility(true);
+        }
         LRESULT uiaResult = 0;
         if (uiaHost_.handleGetObject(hwnd_, wParam, lParam, uiaResult)) {
             return uiaResult;

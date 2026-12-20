@@ -120,6 +120,10 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.dangerSoftBg = Color::fromHex(0xFFF0F0);
             t.indigo = Color::fromHex(0x2B0F8F);
             t.indigoSoftBg = Color::fromHex(0xEDE9FE);
+            t.sponsorRose = Color::fromHex(0x7F0024);
+            t.sponsorRoseSoftBg = Color::fromHex(0xFFF0F4);
+            t.sponsorAlipay = Color::fromHex(0x002B80);
+            t.sponsorAlipaySoftBg = Color::fromHex(0xE0EBFF);
 
             t.inkPrimary = Color::fromHex(0x000000);
             t.inkSecondary = Color::fromHex(0x1F2937);
@@ -195,6 +199,10 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
             t.dangerSoftBg = Color::fromHex(0x290000);
             t.indigo = Color::fromHex(0xC4B5FD);
             t.indigoSoftBg = Color::fromHex(0x1E1B4B);
+            t.sponsorRose = Color::fromHex(0xFFB3C6);
+            t.sponsorRoseSoftBg = Color::fromHex(0x2B0010);
+            t.sponsorAlipay = Color::fromHex(0x7AD7FF);
+            t.sponsorAlipaySoftBg = Color::fromHex(0x002238);
 
             t.inkPrimary = Color::fromHex(0xFFFFFF);
             t.inkSecondary = Color::fromHex(0xE5E7EB);
@@ -276,6 +284,10 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.dangerSoftBg = Color::fromHex(0xFEECEB);
         t.indigo = Color::fromHex(0x4338CA);
         t.indigoSoftBg = Color::fromHex(0xECEBFF);
+        t.sponsorRose = Color::fromHex(0xBE123C);
+        t.sponsorRoseSoftBg = Color::fromHex(0xFFF1F5);
+        t.sponsorAlipay = Color::fromHex(0x0052CC);
+        t.sponsorAlipaySoftBg = Color::fromHex(0xEAF2FF);
 
         t.inkPrimary = t.onSurface;
         t.inkSecondary = t.onSurfaceVariant;
@@ -353,6 +365,10 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.dangerSoftBg = Color::fromHex(0x3B1214);
         t.indigo = Color::fromHex(0xA5B4FC);
         t.indigoSoftBg = Color::fromHex(0x1E1F47);
+        t.sponsorRose = Color::fromHex(0xFF9EB5);
+        t.sponsorRoseSoftBg = Color::fromHex(0x3B1220);
+        t.sponsorAlipay = Color::fromHex(0x7CC0FF);
+        t.sponsorAlipaySoftBg = Color::fromHex(0x0C223D);
 
         t.inkPrimary = t.onSurface;
         t.inkSecondary = t.onSurfaceVariant;

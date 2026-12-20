@@ -2173,89 +2173,117 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             emitCardShell(out, r, item.radius, theme, false);
 
             const bool isDark = (theme.mode == ThemeMode::Dark);
-            const Color roseAccent = Color::fromHex(0xFF4F7Bu);
-            const Color roseSoft = Color::fromHex(0xFF4F7Bu, isDark ? 0.18f : 0.11f);
-            const Color wechatBrand = Color::fromHex(0x07C160u);
-            const Color alipayBrand = Color::fromHex(0x1677FFu);
+            const float ts = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+            const Color roseAccent = theme.sponsorRose;
+            const Color roseSoft = theme.sponsorRoseSoftBg;
+            const Color wechatBrand = theme.success;
+            const Color wechatSoft = theme.successSoftBg;
+            const Color alipayBrand = theme.sponsorAlipay;
+            const Color alipaySoft = theme.sponsorAlipaySoftBg;
+            const Color roseBorder =
+                theme.highContrast ? theme.borderStrong : roseAccent.withAlpha(isDark ? 0.36f : 0.24f);
 
             // Header: Heart icon badge + Title + Subtitle + Pill badge
             const Rect ib{r.x + 18.0f, r.y + 18.0f, 38.0f, 38.0f};
             out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 11.0f) << "\" fill=\""
-                << roseSoft.toCssRgba() << "\"/>\n";
+                << roseSoft.toCssRgba() << "\"";
+            if (theme.highContrast) {
+                out << " stroke=\"" << theme.borderStrong.toCssRgba() << "\" stroke-width=\"1\"";
+            }
+            out << "/>\n";
             emitIcon(out, item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f, roseAccent);
 
+            const float bw = std::min(r.w * 0.36f, std::ceil(78.0f * ts));
+            const float bh = std::max(24.0f, std::ceil(24.0f * ts));
             if (!item.badge.empty()) {
-                const float bw = 78.0f;
-                const float bh = 24.0f;
                 const float bx = r.right() - bw - 18.0f;
-                const float by = r.y + 20.0f;
-                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 12.0f) << "\" fill=\"" << roseSoft.toCssRgba()
-                    << "\"/>\n";
-                out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 15.5f)
-                    << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                const float by = r.y + 18.0f;
+                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, bh * 0.5f) << "\" fill=\""
+                    << roseSoft.toCssRgba() << "\"";
+                if (theme.highContrast) {
+                    out << " stroke=\"" << theme.borderStrong.toCssRgba() << "\" stroke-width=\"1\"";
+                }
+                out << "/>\n";
+                out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + bh * 0.5f + 3.5f * ts)
+                    << "\" text-anchor=\"middle\" font-size=\"" << fmtF(10.5f * ts) << "\" font-weight=\"600\" fill=\""
                     << roseAccent.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
             }
 
             const float tx = ib.right() + 12.0f;
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 33.0f)
-                << "\" font-size=\"15\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            const float headerH = std::max(46.0f, std::ceil(46.0f * ts));
+            const float titleH = std::ceil(22.0f * ts);
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 17.0f + 15.0f * ts) << "\" font-size=\""
+                << fmtF(15.0f * ts) << "\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 53.0f) << "\" font-size=\"11.5\" fill=\""
-                << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 17.0f + titleH + 12.5f * ts) << "\" font-size=\""
+                << fmtF(11.5f * ts) << "\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                << xmlEscape(item.subtitle) << "</text>\n";
 
             // Prominent transfer-note highlight banner
             const float innerX = r.x + 18.0f;
             const float innerW = std::max(180.0f, r.w - 36.0f);
-            const Rect noteRect{innerX, r.y + 68.0f, innerW, 38.0f};
-            const Color noteBg = isDark ? Color::fromHex(0xFF4F7Bu, 0.14f) : Color::fromHex(0xFFF1F5u, 1.0f);
-            const Color noteBorder = Color::fromHex(0xFF4F7Bu, isDark ? 0.34f : 0.24f);
-            const Color noteInk = isDark ? Color::fromHex(0xFFBDD0u) : Color::fromHex(0xBE123Cu);
+            const float noteY = r.y + 18.0f + headerH + 10.0f;
+            const float noteH = std::max(38.0f, std::ceil(38.0f * ts * (ts > 1.35f ? 1.35f : 1.0f)));
+            const Rect noteRect{innerX, noteY, innerW, noteH};
             out << "<path d=\"" << squircleSvgPath(noteRect.x, noteRect.y, noteRect.w, noteRect.h, 12.0f)
-                << "\" fill=\"" << noteBg.toCssRgba() << "\" stroke=\"" << noteBorder.toCssRgba()
-                << "\" stroke-width=\"1\"/>\n";
-            out << "<text x=\"" << fmtF(noteRect.x + noteRect.w * 0.5f) << "\" y=\"" << fmtF(noteRect.y + 23.0f)
-                << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"600\" fill=\"" << noteInk.toCssRgba()
-                << "\">" << xmlEscape(item.valueText) << "</text>\n";
+                << "\" fill=\"" << roseSoft.toCssRgba() << "\" stroke=\"" << roseBorder.toCssRgba()
+                << "\" stroke-width=\"" << (theme.highContrast ? "1.5" : "1") << "\"/>\n";
+            out << "<text x=\"" << fmtF(noteRect.x + noteRect.w * 0.5f) << "\" y=\""
+                << fmtF(noteRect.y + noteRect.h * 0.5f + 4.0f * ts) << "\" text-anchor=\"middle\" font-size=\""
+                << fmtF(12.0f * ts) << "\" font-weight=\"600\" fill=\"" << roseAccent.toCssRgba() << "\">"
+                << xmlEscape(item.valueText) << "</text>\n";
 
             auto optAt = [&](std::size_t idx, std::string_view fallback) -> std::string_view {
                 return (idx < item.options.size() && !item.options[idx].empty()) ? std::string_view(item.options[idx])
                                                                                  : fallback;
             };
 
-            const bool stacked = (r.w < 500.0f);
+            const bool stacked = (r.w < 500.0f) || (ts >= 1.5f && r.w < 680.0f);
             const float qrStartY = noteRect.bottom() + 12.0f;
             const float qrGap = 14.0f;
-            const float qrCardH = stacked ? 232.0f : 246.0f;
+            const float qrHeaderH = std::max(54.0f, std::ceil(54.0f * ts));
+            const float qrCardH = qrHeaderH + (stacked ? 178.0f : 192.0f);
             const float qrCardW = stacked ? innerW : (innerW - qrGap) * 0.5f;
 
             auto emitQrSubCard = [&](const Rect& cr, std::string_view title, std::string_view subtitle,
-                                     const Color& brandColor, bool alipay) {
+                                     const Color& brandColor, const Color& brandSoft, bool alipay) {
                 const Color subBg = isDark ? theme.cardElevatedBg : theme.surfaceContainerLow;
-                const Color brandSoft = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.18f : 0.10f};
-                const Color brandBorder = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.36f : 0.22f};
+                const Color brandBorder =
+                    theme.highContrast ? theme.borderStrong : brandColor.withAlpha(isDark ? 0.36f : 0.22f);
                 out << "<path d=\"" << squircleSvgPath(cr.x, cr.y, cr.w, cr.h, 16.0f) << "\" fill=\""
-                    << subBg.toCssRgba() << "\" stroke=\"" << brandBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                    << subBg.toCssRgba() << "\" stroke=\"" << brandBorder.toCssRgba() << "\" stroke-width=\""
+                    << (theme.highContrast ? "1.5" : "1") << "\"/>\n";
 
+                const float chipW = std::min(cr.w * 0.36f, std::ceil(52.0f * ts));
+                const float chipH = std::max(20.0f, std::ceil(20.0f * ts));
+                const Rect chip{cr.right() - chipW - 14.0f, cr.y + 12.0f, chipW, chipH};
+                out << "<path d=\"" << squircleSvgPath(chip.x, chip.y, chip.w, chip.h, chipH * 0.5f) << "\" fill=\""
+                    << brandSoft.toCssRgba() << "\"";
+                if (theme.highContrast) {
+                    out << " stroke=\"" << theme.borderStrong.toCssRgba() << "\" stroke-width=\"1\"";
+                }
+                out << "/>\n";
+                out << "<text x=\"" << fmtF(chip.x + chip.w * 0.5f) << "\" y=\""
+                    << fmtF(chip.y + chip.h * 0.5f + 3.2f * ts) << "\" text-anchor=\"middle\" font-size=\""
+                    << fmtF(9.5f * ts) << "\" font-weight=\"600\" fill=\"" << brandColor.toCssRgba() << "\">"
+                    << (alipay ? "Alipay" : "WeChat") << "</text>\n";
+
+                const float qrTitleH = std::ceil(20.0f * ts);
                 out << "<circle cx=\"" << fmtF(cr.x + 19.0f) << "\" cy=\"" << fmtF(cr.y + 21.0f) << "\" r=\"5\" fill=\""
                     << brandColor.toCssRgba() << "\"/>\n";
-                out << "<text x=\"" << fmtF(cr.x + 30.0f) << "\" y=\"" << fmtF(cr.y + 25.0f)
-                    << "\" font-size=\"13\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
-                    << xmlEscape(title) << "</text>\n";
-                out << "<text x=\"" << fmtF(cr.x + 30.0f) << "\" y=\"" << fmtF(cr.y + 42.0f)
-                    << "\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(subtitle)
-                    << "</text>\n";
+                out << "<text x=\"" << fmtF(cr.x + 30.0f) << "\" y=\"" << fmtF(cr.y + 10.0f + 13.5f * ts)
+                    << "\" font-size=\"" << fmtF(13.0f * ts) << "\" font-weight=\"700\" fill=\""
+                    << theme.inkPrimary.toCssRgba() << "\">" << xmlEscape(title) << "</text>\n";
+                out << "<text x=\"" << fmtF(cr.x + 30.0f) << "\" y=\"" << fmtF(cr.y + 10.0f + qrTitleH + 11.5f * ts)
+                    << "\" font-size=\"" << fmtF(10.5f * ts) << "\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(subtitle) << "</text>\n";
 
-                const Rect chip{cr.right() - 64.0f, cr.y + 12.0f, 50.0f, 20.0f};
-                out << "<path d=\"" << squircleSvgPath(chip.x, chip.y, chip.w, chip.h, 10.0f) << "\" fill=\""
-                    << brandSoft.toCssRgba() << "\"/>\n";
-                out << "<text x=\"" << fmtF(chip.x + chip.w * 0.5f) << "\" y=\"" << fmtF(chip.y + 13.5f)
-                    << "\" text-anchor=\"middle\" font-size=\"9.5\" font-weight=\"600\" fill=\""
-                    << brandColor.toCssRgba() << "\">" << (alipay ? "Alipay" : "WeChat") << "</text>\n";
-
-                const float frameY = cr.y + 54.0f;
+                const float frameY = cr.y + qrHeaderH;
                 const float frameH = std::max(80.0f, cr.bottom() - frameY - 14.0f);
                 const Rect qrFrame{cr.x + 14.0f, frameY, cr.w - 28.0f, frameH};
-                const Color frameStroke = isDark ? Color::fromHex(0xFFFFFFu, 0.90f) : Color::fromHex(0xE2E8F0u);
+                const Color frameStroke = theme.highContrast
+                                              ? theme.borderStrong
+                                              : (isDark ? Color::fromHex(0xFFFFFFu, 0.90f) : Color::fromHex(0xE2E8F0u));
                 out << "<path d=\"" << squircleSvgPath(qrFrame.x, qrFrame.y, qrFrame.w, qrFrame.h, 14.0f)
                     << "\" fill=\"#FFFFFF\" stroke=\"" << frameStroke.toCssRgba() << "\" stroke-width=\"1\"/>\n";
 
@@ -2276,39 +2304,58 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             const Rect alipayRect = stacked ? Rect{innerX, wechatRect.bottom() + 12.0f, qrCardW, qrCardH}
                                             : Rect{wechatRect.right() + qrGap, qrStartY, qrCardW, qrCardH};
 
-            emitQrSubCard(wechatRect, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), wechatBrand, false);
-            emitQrSubCard(alipayRect, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), alipayBrand, true);
+            emitQrSubCard(wechatRect, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), wechatBrand, wechatSoft,
+                          false);
+            emitQrSubCard(alipayRect, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), alipayBrand, alipaySoft,
+                          true);
 
             // Donor Wall / 捐赠名单 · 致谢墙
             const float wallY = alipayRect.bottom() + 12.0f;
-            const float wallH = std::max(64.0f, r.bottom() - wallY - 16.0f);
+            const float wallH = std::max(78.0f, r.bottom() - wallY - 16.0f);
             const Rect wallRect{innerX, wallY, innerW, wallH};
             out << "<path d=\"" << squircleSvgPath(wallRect.x, wallRect.y, wallRect.w, wallRect.h, 14.0f)
                 << "\" fill=\"" << (isDark ? theme.cardElevatedBg : theme.surfaceContainerLow).toCssRgba()
-                << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+                << "\" stroke=\"" << (theme.highContrast ? theme.borderStrong : theme.cardBorder).toCssRgba()
+                << "\" stroke-width=\"" << (theme.highContrast ? "1.5" : "1") << "\"/>\n";
 
-            out << "<text x=\"" << fmtF(wallRect.x + 14.0f) << "\" y=\"" << fmtF(wallRect.y + 24.0f)
-                << "\" font-size=\"12.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
-                << xmlEscape(optAt(4, "捐赠名单 · 致谢墙")) << "</text>\n";
-            if (!stacked) {
-                out << "<text x=\"" << fmtF(wallRect.right() - 14.0f) << "\" y=\"" << fmtF(wallRect.y + 23.0f)
-                    << "\" text-anchor=\"end\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+            const bool stackWallHeader = stacked || ts > 1.15f || wallRect.w < 640.0f;
+            const float wallTitleH = std::ceil(20.0f * ts);
+            float chipY = wallRect.y + 10.0f + wallTitleH + 8.0f;
+            out << "<text x=\"" << fmtF(wallRect.x + 14.0f) << "\" y=\"" << fmtF(wallRect.y + 10.0f + 13.0f * ts)
+                << "\" font-size=\"" << fmtF(12.5f * ts) << "\" font-weight=\"700\" fill=\""
+                << theme.inkPrimary.toCssRgba() << "\">" << xmlEscape(optAt(4, "捐赠名单 · 致谢墙")) << "</text>\n";
+            if (stackWallHeader) {
+                const float wallSubH = std::ceil(28.0f * ts);
+                out << "<text x=\"" << fmtF(wallRect.x + 14.0f) << "\" y=\""
+                    << fmtF(wallRect.y + 10.0f + wallTitleH + 12.5f * ts) << "\" font-size=\"" << fmtF(10.5f * ts)
+                    << "\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力")) << "</text>\n";
+                chipY = wallRect.y + 10.0f + wallTitleH + wallSubH + 8.0f;
+            } else {
+                out << "<text x=\"" << fmtF(wallRect.right() - 14.0f) << "\" y=\""
+                    << fmtF(wallRect.y + 10.0f + 12.5f * ts) << "\" text-anchor=\"end\" font-size=\""
+                    << fmtF(10.5f * ts) << "\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
                     << xmlEscape(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力")) << "</text>\n";
             }
 
             float chipX = wallRect.x + 14.0f;
-            const float chipY = wallRect.y + 38.0f;
+            const float chipH = std::max(28.0f, std::ceil(28.0f * ts));
+            const float chipBaseW = std::min(wallRect.w - 28.0f, std::ceil(196.0f * ts));
             for (const auto& sponsorName : item.sponsorNames) {
-                const float chipW = std::min(wallRect.w - 28.0f, 196.0f);
-                const Rect chipRect{chipX, chipY, chipW, 28.0f};
-                out << "<path d=\"" << squircleSvgPath(chipRect.x, chipRect.y, chipRect.w, chipRect.h, 14.0f)
-                    << "\" fill=\"" << roseSoft.toCssRgba() << "\" stroke=\"" << noteBorder.toCssRgba()
+                if (chipX + chipBaseW > wallRect.right() - 12.0f && chipX > wallRect.x + 14.5f) {
+                    chipX = wallRect.x + 14.0f;
+                    chipY += chipH + 8.0f;
+                }
+                if (chipY + chipH > wallRect.bottom() - 8.0f) break;
+                const Rect chipRect{chipX, chipY, chipBaseW, chipH};
+                out << "<path d=\"" << squircleSvgPath(chipRect.x, chipRect.y, chipRect.w, chipRect.h, chipH * 0.5f)
+                    << "\" fill=\"" << roseSoft.toCssRgba() << "\" stroke=\"" << roseBorder.toCssRgba()
                     << "\" stroke-width=\"1\"/>\n";
-                out << "<text x=\"" << fmtF(chipRect.x + chipRect.w * 0.5f) << "\" y=\"" << fmtF(chipRect.y + 18.0f)
-                    << "\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"600\" fill=\""
-                    << theme.inkPrimary.toCssRgba() << "\">" << xmlEscape(sponsorName) << "</text>\n";
-                chipX += chipW + 8.0f;
-                if (chipX + 120.0f > wallRect.right()) break;
+                out << "<text x=\"" << fmtF(chipRect.x + chipRect.w * 0.5f) << "\" y=\""
+                    << fmtF(chipRect.y + chipRect.h * 0.5f + 4.0f * ts) << "\" text-anchor=\"middle\" font-size=\""
+                    << fmtF(11.5f * ts) << "\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(sponsorName) << "</text>\n";
+                chipX += chipBaseW + 8.0f;
             }
             break;
         }

@@ -35,6 +35,8 @@ public:
 
     void attach(HWND hwnd);
     void setCallbacks(ControlCenterUiaCallbacks callbacks);
+    [[nodiscard]] bool hasActiveClient() const noexcept;
+    [[nodiscard]] static bool isRootObjectRequest(LPARAM lParam) noexcept;
     void syncSnapshot(const UiaTreeSnapshot& snapshot, float dpi);
     bool handleGetObject(HWND hwnd, WPARAM wParam, LPARAM lParam, LRESULT& outResult);
     void disconnect();

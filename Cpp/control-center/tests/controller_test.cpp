@@ -1217,6 +1217,75 @@ int main() {
         CC_CHECK(calState.systemStatusBannerSeverity == StatusBannerSeverity::Info);
     }
 
+    // 18. Scroll offset decoupled from LayoutSignature: wheel, scrollbar drag/track click, and direct scrollOffsetY
+    //     mutation translate scrollable items in-place without rebuilding Yoga layout, while structural invalidations
+    //     recompute baseY cleanly.
+    {
+        ControlCenterState scrollState{};
+        scrollState.viewportWidth = 1040.0f;
+        scrollState.viewportHeight = 620.0f;
+        scrollState.activePage = PageId::System;
+        Controller scrollCtrl(scrollState);
+
+        const auto& initialTree = scrollCtrl.cachedLayout();
+        CC_CHECK(initialTree.contentTotalHeight > initialTree.contentViewportRect.h + 200.0f);
+        const std::uint64_t baselineBuilds = scrollCtrl.layoutBuildCount();
+
+        auto assertMatchesFreshLayout = [&]() {
+            const auto& cached = scrollCtrl.cachedLayout();
+            const auto fresh = computeLayout(scrollState, scrollCtrl.cachedTheme());
+            CC_CHECK(cached.items.size() == fresh.items.size());
+            for (std::size_t i = 0; i < cached.items.size(); ++i) {
+                CC_CHECK(cached.items[i].id == fresh.items[i].id);
+                CC_CHECK(std::abs(cached.items[i].rect.x - fresh.items[i].rect.x) <= 0.01f);
+                CC_CHECK(std::abs(cached.items[i].rect.y - fresh.items[i].rect.y) <= 0.01f);
+                CC_CHECK(std::abs(cached.items[i].rect.w - fresh.items[i].rect.w) <= 0.01f);
+                CC_CHECK(std::abs(cached.items[i].rect.h - fresh.items[i].rect.h) <= 0.01f);
+            }
+        };
+
+        // 18a. Mouse wheel ticks must NOT trigger full Yoga rebuilds.
+        for (int i = 0; i < 6; ++i) {
+            CC_CHECK(scrollCtrl.onWheel(120.0f));
+        }
+        CC_CHECK(scrollState.scrollOffsetY > 100.0f);
+        CC_CHECK(scrollCtrl.layoutBuildCount() == baselineBuilds);
+        assertMatchesFreshLayout();
+
+        // 18b. Direct scrollOffsetY mutation + cachedLayout() translates in-place without rebuilding.
+        scrollState.scrollOffsetY = 240.0f;
+        assertMatchesFreshLayout();
+        CC_CHECK(scrollCtrl.layoutBuildCount() == baselineBuilds);
+
+        // 18c. Scrollbar track click & thumb drag must NOT trigger full Yoga rebuilds.
+        const auto sb = computeScrollbarGeometry(scrollCtrl.cachedLayout(), scrollState, 0.0f, 7.0f);
+        CC_CHECK(sb.visible);
+        const float trackClickX = sb.hitTrackRect.x + sb.hitTrackRect.w * 0.5f;
+        const float trackClickY = sb.trackRect.bottom() - 12.0f;
+        CC_CHECK(scrollCtrl.onPointerDown(trackClickX, trackClickY));
+        CC_CHECK(scrollState.draggingScrollbar);
+        CC_CHECK(scrollCtrl.layoutBuildCount() == baselineBuilds);
+        assertMatchesFreshLayout();
+
+        scrollCtrl.onPointerMove(trackClickX, sb.trackRect.y + sb.trackRect.h * 0.35f);
+        scrollCtrl.onPointerUp(trackClickX, sb.trackRect.y + sb.trackRect.h * 0.35f);
+        CC_CHECK(!scrollState.draggingScrollbar);
+        CC_CHECK(scrollCtrl.layoutBuildCount() == baselineBuilds);
+        assertMatchesFreshLayout();
+
+        // 18d. Structural change (textScaleFactor / viewport resize) MUST rebuild and recompute baseY accurately.
+        CC_CHECK(scrollCtrl.setTextScaleFactor(1.5f));
+        (void)scrollCtrl.cachedLayout();
+        const std::uint64_t afterScaleBuilds = scrollCtrl.layoutBuildCount();
+        CC_CHECK(afterScaleBuilds > baselineBuilds);
+        assertMatchesFreshLayout();
+
+        // Scrolling again after structural rebuild uses the new baseY with zero additional builds.
+        CC_CHECK(scrollCtrl.onWheel(180.0f));
+        CC_CHECK(scrollCtrl.layoutBuildCount() == afterScaleBuilds);
+        assertMatchesFreshLayout();
+    }
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }
