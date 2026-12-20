@@ -86,7 +86,7 @@ func TestAiSessionMonitorWiringAndIPC(t *testing.T) {
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	tt := ui.NewTester(func(c *ui.Context) {
 		app.aiSessionMonitorBody(c, &app.Palette, 0, 0, 760)
-	}, 760, 680)
+	}, 760, 1200)
 	if err := tt.Click(i18n.T("center.ai_session.approve")); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}

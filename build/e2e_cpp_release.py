@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-点屿 DotIsle v3.0（纯 C++23 原生内核与原生控制中心 + Go 歌词工作进程/转发垫片）全链路发布 E2E 验收脚本。
+点屿 DotIsle（C++23 原生内核 + MyGo 控制中心 LyricIsland.Center.exe）全链路发布 E2E 验收脚本。
 
 验收覆盖：
 1. 源码与着色器锁：核对 CMakeLists.txt 版本、git HEAD、crystal.hlsl 锁定 SHA-256；
-2. 运行时包内零污染：严格校验仅含 5 个正式二进制，无 island_poc.exe / 旧 Rust DLL / 私有用户数据；
-3. 原生模块与 ABI 实加载：运行 LyricIsland.exe --module-check，ctypes 实加载 dotisle_desktop.dll 核验 7 个导出符号；
+2. 运行时包内零污染：严格校验仅含 6 个正式二进制（含默认 MyGo 控制中心 LyricIsland.Center.exe），无 island_poc.exe / 旧 Rust DLL / 私有用户数据；
+3. 原生模块与控制中心实加载：运行 LyricIsland.exe --module-check、LyricIsland.Center.exe --check-renderer-build 与无头 --lyrics-worker JSON-RPC 探针，ctypes 实加载 dotisle_desktop.dll 核验 7 个导出符号；
 4. 隔离便携实跑探针（--live-smoke）：复制到独立临时目录冷启动，验证进程存活且无崩溃后优雅退出；
 5. 归档与 SHA-256 清单核对：校验 DotIsle-<v>-SHA256.txt / LyricIsland-<v>-SHA256.txt 与本地产物字节级一致；
 6. 三源镜像匿名回验（--public github gitcode gitee）：匿名查询各平台 Release API 并验证附件下载哈希。
@@ -40,7 +40,7 @@ import sign_manifest  # noqa: E402
 # 锁定的 crystal.hlsl SHA-256（严禁修改）
 CRYSTAL_HLSL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
 
-# 正式交付包允许且必需的 6 个二进制文件（原生 C++23 控制中心 + 无头歌词工作进程/转发垫片）
+# 正式交付包允许且必需的 6 个二进制文件（默认 MyGo 控制中心 + --lyrics-worker；旧 C++ 控制中心保留至 PR 2 清理）
 REQUIRED_BINARIES = {
     "LyricIsland.exe",
     "DotIsle.Center.Native.exe",
@@ -152,6 +152,89 @@ def check_source_gate(repo: Path, version: str) -> dict[str, Any]:
     return res
 
 
+def check_center_lyrics_worker(center_exe: Path, *, timeout: float = 10.0) -> dict[str, Any]:
+    """校验 LyricIsland.Center.exe --lyrics-worker 无头 JSON-RPC 协议（ping + taskbar-plan + EOF 优雅退出）。"""
+    res: dict[str, Any] = {"ok": True, "errors": [], "replies": []}
+    payload = (
+        json.dumps({"ID": 1, "Version": 1, "Op": "ping", "TimeoutMS": 2000})
+        + "\n"
+        + json.dumps(
+            {"ID": 2, "Version": 1, "Op": "taskbar-plan", "Title": "Afterglow", "Artist": "DotIsle", "TimeoutMS": 2000}
+        )
+        + "\n"
+    )
+    try:
+        proc = subprocess.run(
+            [str(center_exe), "--lyrics-worker"],
+            input=payload,
+            cwd=center_exe.parent,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+        )
+    except Exception as exc:
+        return {"ok": False, "errors": [f"执行 --lyrics-worker 失败: {exc}"], "replies": []}
+
+    res["exit_code"] = proc.returncode
+    if proc.returncode != 0:
+        res["ok"] = False
+        res["errors"].append(
+            f"LyricIsland.Center.exe --lyrics-worker 退出码非零 ({proc.returncode}): {proc.stderr.strip()}"
+        )
+
+    by_id: dict[int, dict[str, Any]] = {}
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            res["ok"] = False
+            res["errors"].append(f"--lyrics-worker 返回非 JSON 行: {line!r} ({exc})")
+            continue
+        res["replies"].append(obj)
+        if isinstance(obj, dict) and isinstance(obj.get("ID"), int):
+            by_id[obj["ID"]] = obj
+
+    for expected_id in (1, 2):
+        reply = by_id.get(expected_id)
+        if reply is None:
+            res["ok"] = False
+            res["errors"].append(f"--lyrics-worker 缺少 ID={expected_id} 的响应")
+        elif reply.get("Error"):
+            res["ok"] = False
+            res["errors"].append(f"--lyrics-worker ID={expected_id} 返回错误: {reply['Error']}")
+    if 2 in by_id and not by_id[2].get("Hits"):
+        res["ok"] = False
+        res["errors"].append("--lyrics-worker taskbar-plan 未返回任何搜索变体")
+    return res
+
+
+def check_center_renderer_build(center_exe: Path, *, timeout: float = 10.0) -> dict[str, Any]:
+    """校验 LyricIsland.Center.exe --check-renderer-build 确认已内置 MyGo 硬件渲染补丁。"""
+    try:
+        proc = subprocess.run(
+            [str(center_exe), "--check-renderer-build"],
+            cwd=center_exe.parent,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+        )
+    except Exception as exc:
+        return {"ok": False, "errors": [f"执行 --check-renderer-build 失败: {exc}"]}
+
+    ok = proc.returncode == 0 and "DOTISLE_HARDWARE_RENDERER=1" in proc.stdout
+    errors: list[str] = []
+    if not ok:
+        errors.append(
+            f"LyricIsland.Center.exe --check-renderer-build 失败 (exit={proc.returncode}, stdout={proc.stdout.strip()!r}, stderr={proc.stderr.strip()!r})"
+        )
+    return {"ok": ok, "exit_code": proc.returncode, "errors": errors}
+
+
 def check_runtime_gate(runtime: Path) -> dict[str, Any]:
     res: dict[str, Any] = {"ok": True, "errors": [], "binaries": {}}
     if not runtime.is_dir():
@@ -208,6 +291,21 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
         if proc.returncode != 0:
             res["ok"] = False
             res["errors"].append(f"LyricIsland.exe --module-check 失败 (exit={proc.returncode}): {proc.stderr.strip()}")
+
+    # 校验恢复后的 MyGo 控制中心（--check-renderer-build 与无头 --lyrics-worker）
+    center_exe = runtime / "LyricIsland.Center.exe"
+    if center_exe.is_file() and os.name == "nt":
+        renderer_res = check_center_renderer_build(center_exe)
+        res["center_renderer_check"] = renderer_res
+        if not renderer_res["ok"]:
+            res["ok"] = False
+            res["errors"].extend(renderer_res["errors"])
+
+        worker_res = check_center_lyrics_worker(center_exe)
+        res["center_lyrics_worker"] = worker_res
+        if not worker_res["ok"]:
+            res["ok"] = False
+            res["errors"].extend(worker_res["errors"])
 
     # 校验 dotisle_desktop.dll 导出全部 7 个 ABI 符号
     desktop_dll = runtime / "dotisle_desktop.dll"
@@ -595,7 +693,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="DotIsle C++ 3.0 发布全链路 E2E 验收脚本")
     ap.add_argument("--repo", required=True, help="仓库根目录")
     ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 5.5.7）")
-    ap.add_argument("--runtime", help="已组装的运行时目录（含 5 个正式二进制）")
+    ap.add_argument("--runtime", help="已组装的运行时目录（含 6 个正式二进制）")
     ap.add_argument("--assets", help="发布归档输出目录（含 Portable/Setup/SHA256）")
     ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际冷启动 LyricIsland.exe 验证不崩溃")
     ap.add_argument(

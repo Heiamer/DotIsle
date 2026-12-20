@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"dotisle/settings/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -117,12 +118,20 @@ func TestWidgetLibraryDefaultsAndOpacityClamp(t *testing.T) {
 		t.Errorf("widgetMaterials = %v/%v/%v/%v, want solidDark/solidLight/couiLight/couiDark",
 			widgetMaterials[0].key, widgetMaterials[1].key, widgetMaterials[2].key, widgetMaterials[3].key)
 	}
+	prevLang := i18n.Locale()
+	i18n.SetLanguage(i18n.LangZhCN)
+	defer i18n.SetLanguage(prevLang)
 	if widgetMaterialLabel("") != "纯黑曜石" || widgetMaterialLabel("lumen") != "纯黑曜石" || widgetMaterialLabel("unknown") != "纯黑曜石" {
 		t.Error("empty/lumen/unknown material labels should fall back to 纯黑曜石")
 	}
-	if widgetMaterialLabel("couiLight") != "光语纯白" || widgetMaterialLabel("couiDark") != "光语玄墨" {
+	if widgetMaterialLabel("couiLight") != "ColorOS 浅色" || widgetMaterialLabel("couiDark") != "ColorOS 深色" {
 		t.Errorf("coui material labels = %q / %q", widgetMaterialLabel("couiLight"), widgetMaterialLabel("couiDark"))
 	}
+	i18n.SetLanguage(i18n.LangEnUS)
+	if widgetMaterialLabel("couiLight") != "ColorOS Light" || widgetMaterialLabel("couiDark") != "ColorOS Dark" {
+		t.Errorf("coui en-US material labels = %q / %q", widgetMaterialLabel("couiLight"), widgetMaterialLabel("couiDark"))
+	}
+	i18n.SetLanguage(i18n.LangZhCN)
 	// 旧持久化值兼容：lumen / acrylic 及未知键按系统深浅色回落到两档，m3eLight/m3eDark 映射到 couiLight/couiDark。
 	for _, tc := range []struct {
 		raw  string
