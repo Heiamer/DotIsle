@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <vector>
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -28,9 +29,36 @@ TaskbarEdge detectTaskbarEdge(RECT taskbar, RECT monitor) noexcept {
     return (distTop < distBottom) ? TaskbarEdge::Top : TaskbarEdge::Bottom;
 }
 
+bool isVerticalTaskbar(RECT taskbar) noexcept {
+    return (taskbar.bottom - taskbar.top) > (taskbar.right - taskbar.left);
+}
+
 bool isVerticalTaskbar(RECT taskbar, RECT monitor) noexcept {
     const TaskbarEdge edge = detectTaskbarEdge(taskbar, monitor);
     return edge == TaskbarEdge::Left || edge == TaskbarEdge::Right;
+}
+
+int64_t rectIntersectionArea(RECT a, RECT b) noexcept {
+    const int64_t left = std::max<int64_t>(a.left, b.left);
+    const int64_t top = std::max<int64_t>(a.top, b.top);
+    const int64_t right = std::min<int64_t>(a.right, b.right);
+    const int64_t bottom = std::min<int64_t>(a.bottom, b.bottom);
+    if (right <= left || bottom <= top) return 0;
+    return (right - left) * (bottom - top);
+}
+
+int selectMonitorByIntersectionArea(RECT taskbar, const RECT* monitors, size_t count) noexcept {
+    if (!monitors || count == 0) return -1;
+    int bestIndex = -1;
+    int64_t bestArea = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t area = rectIntersectionArea(taskbar, monitors[i]);
+        if (area > bestArea) {
+            bestArea = area;
+            bestIndex = static_cast<int>(i);
+        }
+    }
+    return bestIndex;
 }
 
 bool topDock(RECT taskbar, RECT monitor) {
@@ -57,6 +85,15 @@ DockPlacement computeDockPlacement(const TaskbarProbe& probe, std::wstring_view 
                                    bool autoAvoidIcons) {
     scale = std::max(1.0, scale);
     const auto& tb = probe.taskbar;
+    if (isVerticalTaskbar(tb)) {
+        DockPlacement hidden{};
+        hidden.winX = static_cast<int>(tb.left);
+        hidden.winBottom = static_cast<int>(tb.bottom);
+        hidden.availableWidthDp = 0.0;
+        hidden.spaceTier = TaskbarSpaceTier::Hidden;
+        hidden.effectiveCapsuleWidthDp = 0.0;
+        return hidden;
+    }
     double tbW = static_cast<double>(std::max<long>(320, tb.right - tb.left));
     // 适配 Win11 小任务栏（下限放宽至 32dp）
     double tbHDp = std::clamp(static_cast<double>(tb.bottom - tb.top) / scale, 32.0, 76.0);
@@ -243,6 +280,35 @@ bool isSystemLightTaskbar() {
 }
 
 namespace {
+struct MonitorEntry {
+    HMONITOR handle{};
+    RECT rect{};
+};
+
+BOOL CALLBACK collectMonitorsCallback(HMONITOR monitor, HDC, LPRECT rect, LPARAM param) {
+    auto* list = reinterpret_cast<std::vector<MonitorEntry>*>(param);
+    if (list && rect) {
+        list->push_back(MonitorEntry{monitor, *rect});
+    }
+    return TRUE;
+}
+
+HMONITOR resolveTaskbarMonitor(HWND hwnd, const RECT& tbRect) {
+    std::vector<MonitorEntry> monitors;
+    EnumDisplayMonitors(nullptr, nullptr, collectMonitorsCallback, reinterpret_cast<LPARAM>(&monitors));
+    if (!monitors.empty()) {
+        std::vector<RECT> rects;
+        rects.reserve(monitors.size());
+        for (const auto& m : monitors)
+            rects.push_back(m.rect);
+        const int bestIdx = selectMonitorByIntersectionArea(tbRect, rects.data(), rects.size());
+        if (bestIdx >= 0) {
+            return monitors[static_cast<size_t>(bestIdx)].handle;
+        }
+    }
+    return MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+}
+
 struct SecondarySearch {
     HMONITOR target{};
     HWND hwnd{};
@@ -258,7 +324,7 @@ BOOL CALLBACK findSecondaryCallback(HWND hwnd, LPARAM param) {
     if (n > 0 && wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
         RECT r{};
         if (GetWindowRect(hwnd, &r)) {
-            if (MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) == state->target) {
+            if (resolveTaskbarMonitor(hwnd, r) == state->target) {
                 state->hwnd = hwnd;
                 state->rect = r;
                 state->found = true;
@@ -310,7 +376,7 @@ std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor, std::option
         if (IsWindowVisible(primary)) {
             RECT tbRect{};
             if (GetWindowRect(primary, &tbRect)) {
-                HMONITOR tbMon = MonitorFromRect(&tbRect, MONITOR_DEFAULTTONEAREST);
+                HMONITOR tbMon = resolveTaskbarMonitor(primary, tbRect);
                 if (tbMon == monitor || !monitor) {
                     std::optional<RECT> tray;
                     if (HWND trayWnd = FindWindowExW(primary, nullptr, L"TrayNotifyWnd", nullptr)) {
@@ -335,6 +401,7 @@ std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor, std::option
 bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& probe, HWND selfWindow) {
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return false;
+    if (probe && isVerticalTaskbar(probe->taskbar, info.rcMonitor)) return true;
     APPBARDATA data{};
     data.cbSize = sizeof(data);
     bool autoHide = (SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE) != 0;
@@ -347,8 +414,10 @@ bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& 
         !wcscmp(cls, L"Shell_SecondaryTrayWnd")) {
         return false;
     }
+    const LONG_PTR style = GetWindowLongPtrW(foreground, GWL_STYLE);
+    const bool captionedMaximized = (IsZoomed(foreground) != FALSE) && ((style & WS_CAPTION) == WS_CAPTION);
     auto bounds = extendedFrameBounds(foreground);
-    return bounds && coversMonitor(*bounds, info.rcMonitor);
+    return bounds && fullscreenFrame(*bounds, info.rcMonitor, captionedMaximized);
 }
 
 bool isBehindTaskbar(HWND win, HWND tbHwnd) {

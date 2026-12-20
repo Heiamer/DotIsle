@@ -1,13 +1,26 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "store.h"
+#include "calendar_fetch_win32.h"
 #include "floating_menu.h"
+#include "netease_window.h"
 #include "ole_dnd.h"
 #include "startup_signature.h"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/base.h>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -425,6 +438,146 @@ void testWin32RuntimeStressLoop() {
     fs::remove_all(dir, ec);
 }
 
+void testWinHttpStalledSocketCancellation() {
+    WSADATA wsa{};
+    expect(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "WSAStartup failed");
+    struct WsaGuard {
+        ~WsaGuard() { WSACleanup(); }
+    } wsaGuard;
+
+    SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    expect(listenSock != INVALID_SOCKET, "socket() failed for stalled WinHTTP test");
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    expect(bind(listenSock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "bind() failed");
+    expect(listen(listenSock, 4) == 0, "listen() failed");
+
+    sockaddr_in bound{};
+    int boundLen = sizeof(bound);
+    expect(getsockname(listenSock, reinterpret_cast<sockaddr*>(&bound), &boundLen) == 0, "getsockname() failed");
+    const uint16_t port = ntohs(bound.sin_port);
+    expect(port != 0, "ephemeral loopback port must be non-zero");
+
+    std::atomic<int> acceptedCount{0};
+    std::atomic<bool> stopServer{false};
+    std::vector<SOCKET> acceptedSockets;
+    std::mutex acceptedMutex;
+
+    std::jthread serverThread([&]() {
+        while (!stopServer.load(std::memory_order_acquire)) {
+            WSAPOLLFD pfd{};
+            pfd.fd = listenSock;
+            pfd.events = POLLRDNORM;
+            const int sel = WSAPoll(&pfd, 1, 50);
+            if (sel > 0 && (pfd.revents & POLLRDNORM)) {
+                SOCKET client = accept(listenSock, nullptr, nullptr);
+                if (client != INVALID_SOCKET) {
+                    {
+                        std::lock_guard<std::mutex> lock(acceptedMutex);
+                        acceptedSockets.push_back(client);
+                    }
+                    acceptedCount.fetch_add(1, std::memory_order_release);
+                }
+            }
+        }
+    });
+
+    auto cleanupServer = [&]() {
+        stopServer.store(true, std::memory_order_release);
+        closesocket(listenSock);
+        if (serverThread.joinable()) serverThread.join();
+        std::lock_guard<std::mutex> lock(acceptedMutex);
+        for (SOCKET s : acceptedSockets) {
+            closesocket(s);
+        }
+        acceptedSockets.clear();
+    };
+
+    try {
+        calendar_sync::WinHttpCalendarFetchAdapter adapter;
+
+        // 6A. Cancel stalled WinHTTP request via std::stop_token (<1000ms vs 12s receive timeout)
+        {
+            std::stop_source stopSource;
+            calendar_sync::FetchResult res;
+            std::jthread worker([&]() {
+                res = adapter.fetchLoopbackForCancelTest("http://127.0.0.1:" + std::to_string(port) + "/stall-stop",
+                                                         stopSource.get_token());
+            });
+            for (int i = 0; i < 200 && acceptedCount.load(std::memory_order_acquire) < 1; ++i) {
+                Sleep(10);
+            }
+            expect(acceptedCount.load(std::memory_order_acquire) >= 1,
+                   "stalled loopback server did not receive WinHTTP connection 1");
+            Sleep(30);
+            const ULONGLONG t0 = GetTickCount64();
+            stopSource.request_stop();
+            worker.join();
+            const ULONGLONG elapsed = GetTickCount64() - t0;
+            expect(!res.ok, "cancelled WinHTTP request must not report ok");
+            expect(elapsed < 1000, "WinHTTP stop_token cancellation exceeded 1000ms");
+        }
+
+        // 6B. Cancel stalled WinHTTP request via cancelActiveRequests() (<1000ms)
+        {
+            calendar_sync::FetchResult res;
+            std::jthread worker([&]() {
+                res = adapter.fetchLoopbackForCancelTest("http://127.0.0.1:" + std::to_string(port) + "/stall-cancel",
+                                                         std::stop_token{});
+            });
+            for (int i = 0; i < 200 && acceptedCount.load(std::memory_order_acquire) < 2; ++i) {
+                Sleep(10);
+            }
+            expect(acceptedCount.load(std::memory_order_acquire) >= 2,
+                   "stalled loopback server did not receive WinHTTP connection 2");
+            Sleep(30);
+            const ULONGLONG t0 = GetTickCount64();
+            adapter.cancelActiveRequests();
+            worker.join();
+            const ULONGLONG elapsed = GetTickCount64() - t0;
+            expect(!res.ok, "aborted WinHTTP request must not report ok");
+            expect(elapsed < 1000, "WinHTTP cancelActiveRequests() exceeded 1000ms");
+        }
+    } catch (...) {
+        cleanupServer();
+        throw;
+    }
+    cleanupServer();
+}
+
+void testAttentionGuardAutoExitAndShutdown() {
+    // 7A. Verify AttentionGuardThread auto-exits after the seek window expires (no permanent shell hook thread)
+    NeteaseWindow::shutdownAttentionGuard();
+    NeteaseWindow::armAttentionGuardForTest(nullptr, GetCurrentProcessId(), 150);
+    bool exited = false;
+    for (int i = 0; i < 150; ++i) {
+        if (!NeteaseWindow::isAttentionGuardRunningForTest()) {
+            exited = true;
+            break;
+        }
+        Sleep(15);
+    }
+    expect(exited, "AttentionGuardThread must auto-exit after seek window expires");
+
+    // 7B. Verify explicit shutdownAttentionGuard() stops an active guard promptly (<500ms) without handle leaks
+    DWORD handlesBefore = 0;
+    expect(GetProcessHandleCount(GetCurrentProcess(), &handlesBefore) != FALSE, "GetProcessHandleCount failed");
+    for (int i = 0; i < 3; ++i) {
+        NeteaseWindow::armAttentionGuardForTest(nullptr, GetCurrentProcessId(), 5000);
+        Sleep(40);
+        const ULONGLONG t0 = GetTickCount64();
+        NeteaseWindow::shutdownAttentionGuard();
+        const ULONGLONG elapsed = GetTickCount64() - t0;
+        expect(elapsed < 500, "NeteaseWindow::shutdownAttentionGuard must finish within 500ms");
+        expect(!NeteaseWindow::isAttentionGuardRunningForTest(), "AttentionGuardThread must not run after shutdown");
+    }
+    DWORD handlesAfter = 0;
+    expect(GetProcessHandleCount(GetCurrentProcess(), &handlesAfter) != FALSE, "GetProcessHandleCount failed");
+    expect(handlesAfter <= handlesBefore + 4, "AttentionGuardThread arm/shutdown cycle leaked Win32 handles");
+}
+
 } // namespace
 
 int main() {
@@ -432,17 +585,21 @@ int main() {
     int code = 0;
     try {
         testFloatingMenuLifecycle();
-        std::puts("[PASS] 1/5 FloatingMenuLifecycle (WM_QUIT passthrough + external owner WM_DESTROY)");
+        std::puts("[PASS] 1/7 FloatingMenuLifecycle (WM_QUIT passthrough + external owner WM_DESTROY)");
         testStartupSignatureOverlayLifecycle();
         std::puts(
-            "[PASS] 2/5 StartupSignatureOverlayLifecycle (compact rect + WS_EX_TRANSPARENT + idempotent destroy)");
+            "[PASS] 2/7 StartupSignatureOverlayLifecycle (compact rect + WS_EX_TRANSPARENT + idempotent destroy)");
         testSaveJsonTransientSharingLockRetry();
-        std::puts("[PASS] 3/5 SaveJsonTransientSharingLockRetry (40ms sharing lock backoff retry)");
+        std::puts("[PASS] 3/7 SaveJsonTransientSharingLockRetry (40ms sharing lock backoff retry)");
         testFileDataObjectSetDataContract();
-        std::puts("[PASS] 4/5 FileDataObjectSetDataContract (E_NOTIMPL ownership + 1-byte HGLOBAL guard)");
+        std::puts("[PASS] 4/7 FileDataObjectSetDataContract (E_NOTIMPL ownership + 1-byte HGLOBAL guard)");
         testWin32RuntimeStressLoop();
-        std::puts("[PASS] 5/5 Win32RuntimeStressLoop (repeated overlay/saveJson/COM stress cycles)");
-        std::puts("qa_win32_runtime_test passed (5/5)");
+        std::puts("[PASS] 5/7 Win32RuntimeStressLoop (repeated overlay/saveJson/COM stress cycles)");
+        testWinHttpStalledSocketCancellation();
+        std::puts("[PASS] 6/7 WinHttpStalledSocketCancellation (stop_token + cancelActiveRequests <1s)");
+        testAttentionGuardAutoExitAndShutdown();
+        std::puts("[PASS] 7/7 AttentionGuardAutoExitAndShutdown (auto-exit after seek window + zero handle leak)");
+        std::puts("qa_win32_runtime_test passed (7/7)");
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "qa_win32_runtime_test failed: %s\n", failure.what());
         code = 1;

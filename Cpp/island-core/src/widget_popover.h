@@ -32,6 +32,29 @@ inline constexpr float kPopoverMaxHeightDip = 540.f;
 inline constexpr float kActionRowHeightDip = 32.f;
 inline constexpr float kActionRowGapDip = 2.f;
 inline constexpr float kSeparatorHeightDip = 9.f;
+inline constexpr float kClassicPopoverOuterRadiusDip = 16.f;
+inline constexpr float kClassicPopoverQuickEditRadiusDip = 12.f;
+
+// ColorOS 17 (COUI) floating popover geometry & surface helpers aligned to suqi8/coui:
+// 24dp outer radius, 16dp nested container radius, #FFFFFF (light) / #1E1E1E (dark) floating surface,
+// and subtle 1px hairline border without modifying classic solidLight / solidDark popovers.
+inline constexpr float popoverOuterRadius(accessible::WidgetTheme theme) noexcept {
+    return accessible::isCouiWidgetTheme(theme) ? accessible::CouiWidgetMetrics::kOuterRadius
+                                                : kClassicPopoverOuterRadiusDip;
+}
+
+inline constexpr float popoverQuickEditRadius(bool coui) noexcept {
+    return coui ? accessible::CouiWidgetMetrics::kInnerRadius : kClassicPopoverQuickEditRadiusDip;
+}
+
+inline constexpr uint32_t popoverSurfaceBg(const accessible::WidgetTokens& tk) noexcept {
+    return tk.coui ? tk.floatingBg : tk.cardBg;
+}
+
+inline constexpr float popoverBorderAlpha(const accessible::WidgetTokens& tk) noexcept {
+    if (tk.highContrast) return 1.0f;
+    return tk.coui ? tk.borderAlpha : std::max(tk.borderAlpha, 0.22f);
+}
 
 inline PointI clampPopoverToWorkArea(PointI anchor, long widthPx, long heightPx, WorkAreaI work,
                                      long marginPx = 8) noexcept {

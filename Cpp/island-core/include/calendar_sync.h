@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -159,6 +160,11 @@ public:
         (void)validators;
         return fetch(source, maxBytes);
     }
+    [[nodiscard]] virtual FetchResult fetch(const CalendarSource& source, size_t maxBytes,
+                                            const FetchCacheValidators& validators, std::stop_token stopToken) {
+        (void)stopToken;
+        return fetch(source, maxBytes, validators);
+    }
 };
 
 /// Cross-platform bounded local `.ics` file reader (rejects non-local or unsafe paths).
@@ -302,6 +308,6 @@ private:
 fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
                                const std::unordered_map<std::string, FetchCacheValidators>& validatorsBySource,
                                ICalendarFetchAdapter& adapter, int64_t nowUtcSec, int localUtcOffsetSec = 8 * 3600,
-                               size_t maxConcurrency = kMaxConcurrentFetches);
+                               size_t maxConcurrency = kMaxConcurrentFetches, std::stop_token stopToken = {});
 
 } // namespace island::calendar_sync

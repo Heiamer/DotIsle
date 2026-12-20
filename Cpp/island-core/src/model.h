@@ -65,6 +65,13 @@ public:
     CacheStats cacheStats() const;
     void recordNotification(View kind, const Activity& card);
     bool advanceTimersForTest(double milliseconds);
+    TelemetryConfig buildTelemetryConfigForTest() const { return buildTelemetryConfig(); }
+    void setDesktopTelemetryFlagsForTest(bool gpu, bool net, bool disk, bool audio) noexcept {
+        desktopGpu = gpu;
+        desktopNet = net;
+        desktopDisk = disk;
+        desktopAudio = audio;
+    }
     void invalidateDomainCaches();
 
 private:

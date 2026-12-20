@@ -61,6 +61,22 @@ inline constexpr RgbF compositeOver(uint32_t fgHex, float alpha, RgbF bg) noexce
     };
 }
 
+// Composites a 32-bit ARGB color (0xAARRGGBB) over an opaque 24-bit RGB background (0xRRGGBB).
+inline constexpr uint32_t compositeArgbOver(uint32_t argb, uint32_t bgRgb) noexcept {
+    const uint32_t a = (argb >> 24) & 0xffu;
+    const uint32_t inv = 255u - a;
+    const uint32_t fr = (argb >> 16) & 0xffu;
+    const uint32_t fg = (argb >> 8) & 0xffu;
+    const uint32_t fb = argb & 0xffu;
+    const uint32_t br = (bgRgb >> 16) & 0xffu;
+    const uint32_t bg = (bgRgb >> 8) & 0xffu;
+    const uint32_t bb = bgRgb & 0xffu;
+    const uint32_t r = (fr * a + br * inv + 127u) / 255u;
+    const uint32_t g = (fg * a + bg * inv + 127u) / 255u;
+    const uint32_t b = (fb * a + bb * inv + 127u) / 255u;
+    return (r << 16) | (g << 8) | b;
+}
+
 inline double srgbChannelToLinear(float c) noexcept {
     const double v = std::clamp(static_cast<double>(c), 0.0, 1.0);
     return v <= 0.04045 ? (v / 12.92) : std::pow((v + 0.055) / 1.055, 2.4);
@@ -336,10 +352,12 @@ inline constexpr std::string_view widgetThemeKey(WidgetTheme theme) noexcept {
     }
 }
 
-// ColorOS 17 (COUI) desktop widget structural metrics shared by renderer and unit tests.
+// ColorOS 17 (COUI) desktop widget structural metrics aligned to suqi8/coui (com.android.settings 17.0.0).
 struct CouiWidgetMetrics {
-    static constexpr float kOuterRadius = 20.0f;
-    static constexpr float kInnerRadius = 14.0f;
+    // Radii: coui_round_corner_xl_radius_normal_16_1 (24dp outer) -> 16dp nested sub-block -> 12dp compact inner tile.
+    static constexpr float kOuterRadius = 24.0f;
+    static constexpr float kInnerRadius = 16.0f;
+    static constexpr float kSubInnerRadius = 12.0f;
     static constexpr float kDividerInset = 16.0f;
     static constexpr float kDividerThickness = 1.0f;
     static constexpr float kProgressHeight = 18.0f;
@@ -347,6 +365,27 @@ struct CouiWidgetMetrics {
     static constexpr float kPadSmall = 16.0f;
     static constexpr float kPadMedium = 16.0f;
     static constexpr float kPadLarge = 18.0f;
+    static constexpr float kCompactScaleRefDip = 140.0f;
+    static constexpr float kPadMinCompact = 10.0f;
+
+    // COUI 17 typography scale (suqi8/coui TextStyles.kt).
+    static constexpr float kFontHeadlineL = 28.0f;
+    static constexpr float kFontHeadlineM = 20.0f;
+    static constexpr float kFontHeadlineS = 18.0f;
+    static constexpr int kWeightHeadlineS = 550;
+    static constexpr float kFontHeadlineXS = 16.0f;
+    static constexpr float kFontBodyXL = 16.0f;
+    static constexpr float kFontBodyL = 15.0f;
+    static constexpr float kFontBodyM = 14.0f;
+    static constexpr float kFontBodyS = 13.0f;
+    static constexpr float kFontBodyXS = 12.0f;
+
+    // Adaptive card padding: 16dp baseline, scaled proportionally below 140dp to prevent clipping on compact widgets.
+    static constexpr float adaptivePadding(float minSideDip) noexcept {
+        if (minSideDip <= 0.0f) return kPadMinCompact;
+        if (minSideDip >= kCompactScaleRefDip) return kPadSmall;
+        return std::clamp(kPadSmall * (minSideDip / kCompactScaleRefDip), kPadMinCompact, kPadSmall);
+    }
 
     static constexpr bool shouldDrawListDivider(int index, int count) noexcept { return index > 0 && index < count; }
 
@@ -400,8 +439,12 @@ struct WidgetTokens {
     float cardAlpha = 1.0f;
     uint32_t canvasBg = 0x1c1c1eu;
     uint32_t cardBg = 0x1c1c1eu;
+    uint32_t cardBgArgb = 0xff1c1c1eu;
+    uint32_t floatingBg = 0x1c1c1eu;
     uint32_t surfaceContainer = 0x2c2c2eu;
+    uint32_t surfaceContainerArgb = 0xff2c2c2eu;
     uint32_t primaryContainer = 0x3a3a3cu;
+    uint32_t primaryContainerArgb = 0xff3a3a3cu;
     uint32_t onPrimaryContainer = 0xffffffu;
     uint32_t accent = 0x4da3ffu;
     uint32_t accentSolid = 0x2b59ffu;
@@ -410,10 +453,20 @@ struct WidgetTokens {
     uint32_t border = 0xffffffu;
     float borderAlpha = 0.24f;
     uint32_t textPrimary = 0xffffffu;
+    float textPrimaryAlpha = 1.0f;
+    uint32_t textPrimaryArgb = 0xffffffffu;
     uint32_t textSecondary = 0xebebf5u;
     float textSecondaryAlpha = 0.78f;
+    uint32_t textSecondaryArgb = 0xc7ebebf5u;
     uint32_t textTertiary = 0xebebf5u;
     float textTertiaryAlpha = 0.72f; // Replaces 0.30f (7.99:1 on #1c1c1e)
+    uint32_t textTertiaryArgb = 0xb8ebebf5u;
+    uint32_t hoverOverlay = 0xffffffu;
+    float hoverOverlayAlpha = 0.08f;
+    uint32_t hoverOverlayArgb = 0x14ffffffu;
+    uint32_t pressOverlay = 0xffffffu;
+    float pressOverlayAlpha = 0.14f;
+    uint32_t pressOverlayArgb = 0x24ffffffu;
     uint32_t divider = 0x767680u;
     float dividerAlpha = 0.65f;
     uint32_t trackBg = 0x9898a2u;
@@ -443,6 +496,7 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
         t.cardAlpha = 1.0f;
         t.canvasBg = hc.windowBg;
         t.cardBg = hc.windowBg;
+        t.floatingBg = hc.windowBg;
         t.surfaceContainer = hc.buttonBg;
         t.primaryContainer = hc.highlightBg;
         t.onPrimaryContainer = hc.highlightText;
@@ -528,44 +582,60 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
     if (hc.active) {
         WidgetTokens t = widgetTokens(theme == WidgetTheme::CouiLight, requestedOpacity, hc);
         t.coui = true;
-        t.outerRadius = 20.0f;
+        t.outerRadius = CouiWidgetMetrics::kOuterRadius;
         return t;
     }
 
     WidgetTokens t{};
     t.coui = true;
-    t.outerRadius = 20.0f;
+    t.outerRadius = CouiWidgetMetrics::kOuterRadius;
     t.cardAlpha = std::clamp(requestedOpacity, 0.05f, 1.0f);
 
     if (theme == WidgetTheme::CouiLight) {
-        // ColorOS 17 (COUI) Light: pure white #FFFFFF card + cool gray #F0F1F3 sub-surface, 1px #14000000 hairline
+        // ColorOS 17 (COUI) Light aligned to suqi8/coui (com.android.settings 17.0.0):
+        // Pure white #FFFFFF card, #F0F1F2 canvas/nested groove, #0080FF primary, #260080FF tertiaryContainer,
+        // #E6/#8A/#42 black label hierarchy, #14000000 hover / #1F000000 press.
         t.light = true;
-        t.canvasBg = 0xf0f1f3u;
+        t.canvasBg = 0xf0f1f2u;
         t.cardBg = 0xffffffu;
-        t.surfaceContainer = 0xf0f1f3u;
-        t.primaryContainer = 0xeaf3ffu;
-        t.onPrimaryContainer = 0x0052b4u; // 6.55:1 on #EAF3FF
-        t.accent = 0x0066dbu;             // 5.35:1 on #FFFFFF and 4.74:1 on #F0F1F3
-        t.accentSolid = 0x0066dbu;        // 5.35:1 with #FFFFFF
+        t.cardBgArgb = 0xffffffffu;
+        t.floatingBg = 0xffffffu;
+        t.surfaceContainer = 0xf0f1f2u;
+        t.surfaceContainerArgb = 0xfff0f1f2u;
+        t.primaryContainerArgb = 0x260080ffu;
+        t.primaryContainer = compositeArgbOver(t.primaryContainerArgb, t.cardBg); // #D9ECFF
+        t.onPrimaryContainer = 0x0052b4u;                                         // 6.07:1 on #D9ECFF
+        t.accent = 0x0080ffu;                                                     // suqi8/coui primary #0080FF
+        t.accentSolid = 0x0080ffu;                                                // suqi8/coui primary #0080FF
         t.onAccent = 0xffffffu;
-        t.stopIndicator = 0x007affu;
+        t.stopIndicator = 0x0080ffu;
         t.border = 0x000000u;
-        t.borderAlpha = 20.0f / 255.0f; // #14000000 subtle 1px border
-        t.textPrimary = 0x111317u;      // 18.59:1 on #FFFFFF
-        t.textSecondary = 0x4b5160u;    // 7.94:1 on #FFFFFF
-        t.textSecondaryAlpha = 1.0f;
-        t.textTertiary = 0x5e6473u; // 5.92:1 on #FFFFFF
-        t.textTertiaryAlpha = 1.0f;
+        t.borderAlpha = 20.0f / 255.0f; // #14000000 subtle 1px hairline border
+        t.textPrimaryArgb = 0xe6000000u;
+        t.textPrimary = compositeArgbOver(t.textPrimaryArgb, t.cardBg); // #191919 (17.58:1 on #FFFFFF)
+        t.textPrimaryAlpha = 230.0f / 255.0f;
+        t.textSecondaryArgb = 0x8a000000u;
+        t.textSecondary = compositeArgbOver(t.textSecondaryArgb, t.cardBg); // #757575 (4.61:1 on #FFFFFF)
+        t.textSecondaryAlpha = 138.0f / 255.0f;
+        t.textTertiaryArgb = 0x42000000u;
+        t.textTertiary = compositeArgbOver(t.textTertiaryArgb, t.cardBg); // #BDBDBD (suqi8/coui labelTertiary)
+        t.textTertiaryAlpha = 66.0f / 255.0f;
+        t.hoverOverlay = 0x000000u;
+        t.hoverOverlayAlpha = 20.0f / 255.0f; // #14000000
+        t.hoverOverlayArgb = 0x14000000u;
+        t.pressOverlay = 0x000000u;
+        t.pressOverlayAlpha = 31.0f / 255.0f; // #1F000000
+        t.pressOverlayArgb = 0x1f000000u;
         t.divider = 0x000000u;
         t.dividerAlpha = 20.0f / 255.0f; // #14000000 subtle 1px divider
         t.trackBg = 0x868c9au;           // 3.37:1 on #FFFFFF (WCAG 1.4.11)
         t.trackBgAlpha = 1.0f;
-        t.pillBg = 0xf0f1f3u;
+        t.pillBg = 0xf0f1f2u;
         t.pillBgAlpha = 1.0f;
         t.sliderTrack = 0xe5e6eau; // COUI 17 18px capsule track
-        t.sliderFill = 0x007affu;  // ColorOS 17 blue (3.22:1 on #E5E6EA, 4.02:1 on #FFFFFF)
+        t.sliderFill = 0x0080ffu;  // suqi8/coui primary #0080FF (3.04:1 on #E5E6EA, 3.80:1 on #FFFFFF)
         t.red = 0xc92a2au;
-        t.blue = 0x0066dbu;
+        t.blue = 0x0080ffu;
         t.green = 0x006b48u;
         t.cyan = 0x0369a1u;
         t.pink = 0xbe123cu;
@@ -573,37 +643,54 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
         t.orange = 0xc2410cu;
         t.purple = 0x4338cau;
         t.yellow = 0xa16207u;
-        t.badgeFill = 0x0066dbu;
+        t.badgeFill = 0x0080ffu;
         t.badgeText = 0xffffffu;
         return t;
     }
 
-    // WidgetTheme::CouiDark (ColorOS 17 AMOLED: #1C1C1E matte card, #000000 canvas / #242426 sub-surface, 1px #22FFFFFF)
+    // WidgetTheme::CouiDark aligned to suqi8/coui (com.android.settings 17.0.0):
+    // #000000 OLED canvas, #1AFFFFFF card (#1A1A1A on black), #1E1E1E floating surface, #14FFFFFF groove (#141414),
+    // #1A8CFF primary, #5C9DFF dark primary text, #401A8CFF tertiaryContainer (#1A3753 on card),
+    // #E6/#8A/#4D white label hierarchy, #26FFFFFF hover / #33FFFFFF press.
     t.light = false;
     t.canvasBg = 0x000000u;
-    t.cardBg = 0x1c1c1eu;
-    t.surfaceContainer = 0x242426u;
-    t.primaryContainer = 0x091a2eu;
-    t.onPrimaryContainer = 0x8ac4ffu; // 9.53:1 on #091A2E
-    t.accent = 0x1a8cffu;             // 5.06:1 on #1C1C1E and 4.60:1 on #242426
-    t.accentSolid = 0x0a84ffu;        // 5.02:1 with #001433
+    t.cardBgArgb = 0x1affffffu;
+    t.cardBg = compositeArgbOver(t.cardBgArgb, t.canvasBg); // #1A1A1A
+    t.floatingBg = 0x1e1e1eu;
+    t.surfaceContainerArgb = 0x14ffffffu;
+    t.surfaceContainer = compositeArgbOver(t.surfaceContainerArgb, t.canvasBg); // #141414
+    t.primaryContainerArgb = 0x401a8cffu;
+    t.primaryContainer = compositeArgbOver(t.primaryContainerArgb, t.cardBg); // #1A3753
+    t.onPrimaryContainer = 0x5c9dffu;                                         // 4.52:1 on #1A3753
+    t.accent = 0x5c9dffu;                                                     // 6.40:1 on #1A1A1A, 6.77:1 on #141414
+    t.accentSolid = 0x1a8cffu;                                                // 5.44:1 with #001433
     t.onAccent = 0x001433u;
     t.stopIndicator = 0x1a8cffu;
     t.border = 0xffffffu;
-    t.borderAlpha = 34.0f / 255.0f; // #22FFFFFF (within #1EFFFFFF-#24FFFFFF), zero specular highlight
-    t.textPrimary = 0xf5f6f8u;      // 15.73:1 on #1C1C1E
-    t.textSecondary = 0xb8bdc9u;    // 9.04:1 on #1C1C1E
-    t.textSecondaryAlpha = 1.0f;
-    t.textTertiary = 0x8c8c8cu; // 5.06:1 on #1C1C1E and 4.66:1 on #242426 (COUI 17 restrained subtitle)
-    t.textTertiaryAlpha = 1.0f;
+    t.borderAlpha = 34.0f / 255.0f; // #22FFFFFF subtle 1px inner hairline border
+    t.textPrimaryArgb = 0xe6ffffffu;
+    t.textPrimary = compositeArgbOver(t.textPrimaryArgb, t.cardBg); // #E9E9E9 (14.28:1 on #1A1A1A)
+    t.textPrimaryAlpha = 230.0f / 255.0f;
+    t.textSecondaryArgb = 0x8affffffu;
+    t.textSecondary = compositeArgbOver(t.textSecondaryArgb, t.cardBg); // #969696 (5.88:1 on #1A1A1A)
+    t.textSecondaryAlpha = 138.0f / 255.0f;
+    t.textTertiaryArgb = 0x4dffffffu;
+    t.textTertiary = compositeArgbOver(t.textTertiaryArgb, t.cardBg); // #5F5F5F (suqi8/coui labelTertiary)
+    t.textTertiaryAlpha = 77.0f / 255.0f;
+    t.hoverOverlay = 0xffffffu;
+    t.hoverOverlayAlpha = 38.0f / 255.0f; // #26FFFFFF
+    t.hoverOverlayArgb = 0x26ffffffu;
+    t.pressOverlay = 0xffffffu;
+    t.pressOverlayAlpha = 51.0f / 255.0f; // #33FFFFFF
+    t.pressOverlayArgb = 0x33ffffffu;
     t.divider = 0xffffffu;
     t.dividerAlpha = 36.0f / 255.0f; // #24FFFFFF subtle 1px divider
-    t.trackBg = 0x727885u;           // 3.84:1 on #1C1C1E (WCAG 1.4.11)
+    t.trackBg = 0x727885u;           // 3.93:1 on #1A1A1A (WCAG 1.4.11)
     t.trackBgAlpha = 1.0f;
-    t.pillBg = 0x242426u;
+    t.pillBg = t.surfaceContainer;
     t.pillBgAlpha = 1.0f;
     t.sliderTrack = 0x2c2c2eu; // COUI 17 18px capsule track
-    t.sliderFill = 0x1a8cffu;  // ColorOS 17 brightened blue (4.14:1 on #2C2C2E, 5.06:1 on #1C1C1E)
+    t.sliderFill = 0x1a8cffu;  // suqi8/coui dark primary #1A8CFF (4.14:1 on #2C2C2E, 5.17:1 on #1A1A1A)
     t.red = 0xff7b73u;
     t.blue = 0x1a8cffu;
     t.green = 0x4ade80u;
@@ -613,7 +700,7 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
     t.orange = 0xffa447u;
     t.purple = 0xc494ffu;
     t.yellow = 0xffd93du;
-    t.badgeFill = 0x0a84ffu;
+    t.badgeFill = 0x1a8cffu;
     t.badgeText = 0x001433u;
     return t;
 }

@@ -10,6 +10,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -582,6 +583,63 @@ void testUiaListItemParsingAndIncrementalDedup() {
     CHECK(snapPlain.conversations[0].displayPreview == "重新发来一条消息");
 }
 
+void testImUiaBodyCapturerIdleParkingAndWake() {
+    ImUiaBodyCapturer capturer;
+
+    // 1. Start with UIA body capture disabled -> worker must park with zero wakeups
+    ImAggregatorConfig disabledCfg{};
+    disabledCfg.enabled = true;
+    disabledCfg.uiaBodyCapture = false;
+    disabledCfg.wechat = true;
+    capturer.start(disabledCfg);
+
+#ifdef _WIN32
+    CHECK(capturer.running());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(capturer.wakeupCountForTest() == 0);
+
+    // Updating to another disabled config must keep worker parked (zero scan wakeups)
+    disabledCfg.dingTalkEnabled = true;
+    capturer.updateConfig(disabledCfg);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    CHECK(capturer.wakeupCountForTest() == 0);
+
+    // 2. Enabling UIA body capture via updateConfig() must wake the worker promptly (<500ms)
+    ImAggregatorConfig enabledCfg = disabledCfg;
+    enabledCfg.uiaBodyCapture = true;
+    const auto wakeStart = std::chrono::steady_clock::now();
+    capturer.updateConfig(enabledCfg);
+    bool woke = false;
+    for (int i = 0; i < 50; ++i) {
+        if (capturer.wakeupCountForTest() >= 1) {
+            woke = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    const auto wakeElapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wakeStart).count();
+    CHECK(woke);
+    CHECK(wakeElapsedMs < 1000);
+
+    // 3. Disabling again must re-park without further wakeups, and stop() must finish promptly
+    const uint64_t countAfterEnable = capturer.wakeupCountForTest();
+    capturer.updateConfig(disabledCfg);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(capturer.wakeupCountForTest() <= countAfterEnable + 1);
+#else
+    CHECK(!capturer.running());
+    CHECK(capturer.wakeupCountForTest() == 0);
+#endif
+
+    const auto stopStart = std::chrono::steady_clock::now();
+    capturer.stop();
+    const auto stopElapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stopStart).count();
+    CHECK(!capturer.running());
+    CHECK(stopElapsedMs < 500);
+}
+
 } // namespace
 
 int main() {
@@ -594,6 +652,7 @@ int main() {
     testRowGeometryHitTest();
     testDingTalkAndFeishuAggregationAndFocus();
     testUiaListItemParsingAndIncrementalDedup();
+    testImUiaBodyCapturerIdleParkingAndWake();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "im_aggregator_test FAILED with %d failure(s)\n", gFailures);

@@ -71,6 +71,7 @@ struct Settings {
     std::atomic<float> compactTarget{250}, compactWidth{250};
     std::atomic<unsigned> generation{}, tier{};
     std::atomic<bool> fullscreen{}, visible{}, playing{true};
+    std::atomic<HMONITOR> fullscreenMonitor{nullptr};
     std::atomic<bool> locked{}, osdEnabled{true};
     std::atomic<bool> alertAutoDismiss{true}, alertPaused{};
     std::atomic<double> alertTimingMultiplier{1.0};

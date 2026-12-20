@@ -1,0 +1,1 @@
+{"sessions":[{"id":"s1","source":"cursor","model":"claude-sonnet-4-5","status":"running","progress":42.5,"inputTokens":1200,"outputTokens":340,"title":"Refactor parser","stage":"testing","updatedAt":1780272000}]}
