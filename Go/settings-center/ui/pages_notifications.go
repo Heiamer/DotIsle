@@ -5,6 +5,7 @@ package ui
 import (
 	"time"
 
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -75,22 +76,22 @@ func (a *App) notificationsPaused() bool {
 	return false
 }
 
-// notificationsPage mirrors notification_center.rs render().
+// notificationsPage renders the COUI 17 notification center.
 func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 	p := &a.Palette
-	s := &p.Scheme
+	t := theme60(p)
 	paused := a.notificationsPaused()
 	events := a.historyEvents()
 	errorText, _ := a.State["historyError"].(string)
 
-	// Local geometry pass (Rust mutates y through the same steps).
+	// Local geometry pass.
 	ly := float32(0)
 	access := stateString(a.State, "", "notificationState", "access")
 	denied := access == "denied"
 	banner := access != "granted" && access != "allowed"
 	bannerH := float32(72)
 	if denied {
-		bannerH = 112
+		bannerH = 114
 	}
 	kind := [5]string{"", "notice", "todo", "timer", "device"}[min8(noticeFilter, 4)]
 	count := 0
@@ -101,12 +102,12 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 	}
 	bottom := float32(56 + 56)
 	if banner {
-		bottom += bannerH + 18
+		bottom += bannerH + 16
 	}
 	if count > 0 {
-		bottom += float32(count) * 120
+		bottom += float32(count) * 116
 	} else {
-		bottom += 232
+		bottom += 224
 	}
 	if errorText != "" {
 		bottom += 44
@@ -117,23 +118,27 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 		// pause(): 暂停/恢复通知 → update PauseNotifications (Action::NativeEdit).
 		pauseLabel := "暂停通知"
 		pauseIcon := "pause"
+		pauseVariant := 1
 		if paused {
 			pauseLabel = "恢复通知"
 			pauseIcon = "play_arrow"
+			pauseVariant = 0
 		}
-		Button(c, p, pauseLabel, 0, 0, 132, 40, pauseLabel, pauseIcon, true, true, func() {
+		Button60(c, &t, "notice-pause", 0, 0, 132, 40, pauseLabel, pauseIcon, pauseVariant, true, func() {
 			a.pushNative("PauseNotifications", !paused)
-		})
+		}).Label(pauseLabel)
 		// Action::SettingsTab(242): the 通知与提醒 group in settings_hub.
-		Button(c, p, "通知设置", 144, 0, 132, 40, "通知设置", "settings", true, true, func() {
+		Button60(c, &t, "notice-settings", 144, 0, 132, 40, "通知设置", "settings", 1, true, func() {
 			a.openSettings(242)
-		})
+		}).Label("通知设置")
 		confirmClear := time.Since(noticeClearArmAt) < 4*time.Second
 		clearLabel := "清理记录"
+		clearVariant := 1
 		if confirmClear {
 			clearLabel = "确认清理？"
+			clearVariant = 0
 		}
-		Button(c, p, "清理记录", w-144, 0, 144, 40, clearLabel, "delete", !confirmClear, len(events) > 0, func() {
+		Button60(c, &t, "notice-clear", w-144, 0, 144, 40, clearLabel, "delete", clearVariant, len(events) > 0, func() {
 			if time.Since(noticeClearArmAt) < 4*time.Second {
 				noticeClearArmAt = time.Time{}
 				a.command("historyClear", nil)
@@ -141,29 +146,31 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 				noticeClearArmAt = time.Now()
 				a.pushToast("再次点击“确认清理？”以清空全部通知记录")
 			}
-		})
+		}).Label("清理记录")
 		ly = 56
-		Segmented(c, p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })
+		segmented60(c, &t, []string{"全部", "应用通知", "待办", "计时", "设备"}, 0, ly, w, 40, int(noticeFilter), func(index int) {
+			noticeFilter = uint8(index)
+		})
 		ly += 56
 		if banner {
 			detail := stateString(a.State, "连接后显示 Windows 通知访问状态", "notificationState", "message")
-			Panel(c, p, 0, ly, w, bannerH, s.High)
+			card60(c, &t, 0, ly, w, bannerH, themes.RadiusCard60)
 			if denied {
-				Label(c, "需要开启 Windows 通知访问权限", 22, ly+14, 14, s.OnSurface, true, w-44)
-				Label(c, detail+" · 在系统设置中授权后可点击“重新检查”立即生效。", 22, ly+38, 12, s.OnSurfaceVariant, false, w-44)
-				Button(c, p, "打开系统通知设置", 22, ly+64, 176, 36, "打开系统通知设置", "settings", true, true, func() {
+				label60(c, "需要开启 Windows 通知访问权限", 20, ly+14, 15, t.text, 600, w-40)
+				label60(c, detail+" · 在系统设置中授权后可点击“重新检查”立即生效。", 20, ly+38, 12, t.secondary, 400, w-40)
+				Button60(c, &t, "notice-open-sys", 20, ly+64, 176, 36, "打开系统通知设置", "settings", 0, true, func() {
 					if err := a.openExternalTarget("ms-settings:privacy-notifications"); err != nil {
 						a.pushToast("无法打开 Windows 通知设置")
 					}
-				})
-				Button(c, p, "重新检查通知权限", 210, ly+64, 112, 36, "重新检查", "", false, a.Connected || a.onCommand != nil, func() {
+				}).Label("打开系统通知设置")
+				Button60(c, &t, "notice-recheck", 208, ly+64, 112, 36, "重新检查", "", 1, a.Connected || a.onCommand != nil, func() {
 					a.command("notificationRecheck", nil)
 					a.pushToast("正在重新检查 Windows 通知权限…")
-				})
+				}).Label("重新检查通知权限")
 			} else {
-				Label(c, detail, 22, ly+23, 13, s.OnSurfaceVariant, false, w-44)
+				label60(c, detail, 20, ly+25, 13, t.secondary, 400, w-40)
 			}
-			ly += bannerH + 18
+			ly += bannerH + 16
 		}
 		shown := 0
 		for _, e := range events {
@@ -172,47 +179,49 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 			}
 			// Retain only visible rows, with identities independent of the viewport.
 			if y+ly+104 >= a.scrollY() && y+ly <= a.scrollY()+float32(clipH) {
-				ui.Box(c).Key("history-" + e.ID).Absolute().Left(0).Top(ly).Width(w).Height(104).Children(func() {
-					a.historyRow(c, p, e, 0, 0, w)
+				ui.Box(c.Key("history-" + e.ID)).Absolute().Left(0).Top(ly).Width(w).Height(104).Children(func() {
+					a.historyRow(c, &t, e, 0, 0, w)
 				})
 			}
-			ly += 120
+			ly += 116
 			shown++
 		}
 		if shown == 0 {
-			Panel(c, p, 0, ly, w, 212, s.Container)
-			if svg := Symbol("volume_up"); svg != nil {
-				ui.Icon(c, svg).FontSize(30).TextColor(Col(s.Primary)).Absolute().Left(26).Top(ly + 28)
-			}
-			Label(c, "暂时没有这类通知", 26, ly+88, 16, s.OnSurface, true, w-52)
-			Label(c, "新收到的通知会自动出现在这里。", 26, ly+140, 13, s.OnSurfaceVariant, false, w-52)
-			ly += 232
+			card60(c, &t, 0, ly, w, 208, themes.RadiusCard60)
+			ui.Box(c).Absolute().Left(24).Top(ly + 26).Width(48).Height(48).Radius(24).
+				Background(Col(t.inset)).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+				if svg := Symbol("volume_up"); svg != nil {
+					ui.Icon(c, svg).FontSize(24).TextColor(Col(t.blue))
+				}
+			})
+			label60(c, "暂时没有这类通知", 24, ly+92, 16, t.text, 600, w-48)
+			label60(c, "新收到的通知会自动出现在这里。", 24, ly+122, 13, t.secondary, 400, w-48)
+			ly += 224
 		}
 		if errorText != "" {
-			Label(c, errorText, 4, ly, 13, s.Error, false, w-8)
+			label60(c, errorText, 4, ly, 13, t.red, 400, w-8)
 		}
 	})
 	return y + bottom
 }
 
-// historyRow is notification_center.rs row() with panel=true.
-func (a *App) historyRow(c *ui.Context, p *Palette, e goHistoryEvent, x, y, w float32) {
-	s := &p.Scheme
-	Panel(c, p, x, y, w, 104, s.Container)
+// historyRow renders a single COUI 17 notification history card.
+func (a *App) historyRow(c *ui.Context, t *tokens60, e goHistoryEvent, x, y, w float32) {
+	card60(c, t, x, y, w, 104, themes.RadiusCard60)
 	title := e.Title
 	if title == "" {
 		title = "通知"
 	}
-	textX, textW := x+24, w-204
+	textX, textW := x+22, w-196
 	if e.Kind == "notice" {
-		a.notificationRowIcon(c, e, x+24, y+33, 32, s.OnSurfaceVariant)
+		a.notificationRowIcon(c, e, x+22, y+34, 34, t.secondary)
 		textX, textW = textX+46, textW-46
 	}
 	if e.Unread {
-		ui.Box(c).Absolute().Left(x + 10).Top(y + 18).Width(7).Height(7).Radius(3.5).Background(Col(s.Primary)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(x + 9).Top(y + 18).Width(7).Height(7).Radius(3.5).Background(Col(t.blue)).IgnoreInput(true)
 	}
-	Label(c, title, textX, y+9, 16, s.OnSurface, true, textW)
-	Label(c, e.Body, textX, y+38, 12, s.OnSurfaceVariant, false, textW)
+	label60(c, title, textX, y+13, 15, t.text, 600, textW)
+	label60(c, e.Body, textX, y+41, 12, t.secondary, 400, textW)
 	app := e.AppName
 	if app == "" {
 		app = "点屿"
@@ -220,17 +229,17 @@ func (a *App) historyRow(c *ui.Context, p *Palette, e goHistoryEvent, x, y, w fl
 			app = "未知来源"
 		}
 	}
-	Label(c, app+" · "+e.Date+" "+e.Clock, textX, y+65, 11, s.OnSurfaceVariant, false, textW)
+	label60(c, app+" · "+e.Date+" "+e.Clock, textX, y+68, 11, t.muted, 400, textW)
 	if e.Kind == "notice" {
-		Button(c, p, "打开来源", x+w-156, y+25, 132, 40, "打开来源", "arrow_forward", true, e.AppID != "", func() {
+		Button60(c, t, "history-open-"+e.ID, x+w-148, y+33, 128, 38, "打开来源", "arrow_forward", 1, e.AppID != "", func() {
 			// Action::NativeCommand("historyOpen", event.id).
 			a.command("historyOpen", e.ID)
-		})
+		}).Label("打开来源")
 	} else if e.TodoID != "" {
-		Button(c, p, "查看待办", x+w-156, y+25, 132, 40, "查看待办", "", true, true, func() {
+		Button60(c, t, "history-todo-"+e.ID, x+w-148, y+33, 128, 38, "查看待办", "", 1, true, func() {
 			// Action::EditTodo(Some(id)): the shared Todo dialog, prefilled.
 			a.openTodoDialog(e.TodoID)
-		})
+		}).Label("查看待办")
 	}
 }
 

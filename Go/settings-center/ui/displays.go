@@ -43,7 +43,8 @@ func displaySelection(choices []displayChoice, saved string) (id, label string) 
 func (a *App) islandDisplayPicker(c *ui.Context, x, y, w, h float32) {
 	choices := displayChoices(a.State)
 	selected, label := displaySelection(choices, a.islandString("Display", ""))
-	ui.PopoverMenuButton(c, label, func(m *ui.Menu) {
+	t := theme60(&a.Palette)
+	btn := ui.PopoverMenuButton(c, label+" ›", func(m *ui.Menu) {
 		if m.Item("主显示器（默认）").Checked(selected == "").Chosen() {
 			a.pushNative("Display", "")
 		}
@@ -52,7 +53,15 @@ func (a *App) islandDisplayPicker(c *ui.Context, x, y, w, h float32) {
 				a.pushNative("Display", display.id)
 			}
 		}
-	}).Label("显示器 · " + label).Absolute().Left(x).Top(y).Width(w).Height(h)
+	}).Label("显示器 · "+label).Absolute().Left(x).Top(y).Width(w).Height(h).
+		Radius(10).Background(ui.Transparent).Border(0, ui.Transparent).TextColor(Col(t.secondary))
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+		btn.Border(1, Col(t.border))
+	}
+	if btn.Hovered() {
+		btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	}
+	couiPressMotion(c, t.reducedMotion, &btn, true, true, w*h)
 }
 
 func widgetDisplayLabel(choices []displayChoice, widget map[string]any) string {

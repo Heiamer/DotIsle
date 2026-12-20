@@ -232,7 +232,9 @@ func leafSettingsSlider(c *ui.Context, p *Palette, label, key string, x, y, w fl
 	if !st.held && !knob.Focused() && st.lastValue != committed {
 		st.lastValue = committed
 	}
-	knob.Children(func() { slider60Visual(c, &t, w, 28, st.frac, true) })
+	knob.Children(func() {
+		slider60VisualMotion(c, &t, knob, "coui-seekbar-"+key, w, 28, st.frac, true, st.held, knob.Hovered())
+	})
 }
 
 // ---- inline edit rows (Action::EditSetting dialogs become inline fields) -------------
@@ -329,16 +331,22 @@ func (a *App) leafEditRow(c *ui.Context, p *Palette, x, y, w float32, key, title
 		st.seeded = true
 	}
 	card60(c, &t, x, y, w, 96, themes.RadiusCard60)
-	input := ui.TextInput(c, &st.text).Absolute().Left(x+24).Top(y+16).Width(w-184).Height(48).
+	input := ui.TextInput(c.Key("leaf-edit-"+key), &st.text).Absolute().Left(x+24).Top(y+24).Width(w-184).Height(44).
 		FontSize(14).TextColor(Col(t.text)).Placeholder(hint).
-		Radius(themes.RadiusControl60).Background(Col(t.inset)).Border(1, Col(t.border)).Padding(0, 12, 0, 12)
+		Radius(22).Background(Col(t.inset)).Padding(0, 16, 0, 16)
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+		input.Border(1, Col(t.border))
+	}
 	st.focused = input.Focused()
+	if st.focused {
+		input.Border(1.5, Col(t.blue))
+	}
 	if input.Submitted() {
 		a.leafCommitEdit(key, st.text)
 		leafEditOpen[key] = false
 		return y + 112
 	}
-	Button60(c, &t, "保存"+key, x+w-152, y+18, 128, 44, "保存", "check", 1, true, func() {
+	Button60(c, &t, "保存"+key, x+w-152, y+24, 128, 44, "保存", "check", 0, true, func() {
 		a.leafCommitEdit(key, st.text)
 		leafEditOpen[key] = false
 	}).Label("保存" + key)
@@ -585,8 +593,11 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		card60(c, &t, x, y, w, h, themes.RadiusCard60)
 		for i, folder := range folders {
 			rowY := y + 8 + float32(i)*56
+			if i > 0 {
+				rule60(c, &t, x+16, rowY-2, w-32)
+			}
 			inner := ui.Box(c).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
-				Radius(themes.RadiusControl60).Background(Col(t.surface))
+				Radius(14).Background(Col(t.surface))
 			inner.Children(func() {
 				label60(c, folder, 16, 15, 13, t.text, 400, w-150)
 			})
@@ -889,16 +900,20 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 	ink := t.text
 	subInk := t.secondary
 	if open {
-		ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(76).
-			Radius(14).Background(Col(t.rowActive)).Border(1, Col(t.border))
+		box := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(76).
+			Radius(themes.RadiusCard60).Background(Col(t.rowActive))
+		if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+			box.Border(1, Col(t.border))
+		}
 		subInk = t.text
 	} else {
 		card60(c, &t, x, y, w, 76, themes.RadiusCard60)
 	}
 	a.markSettingControl(c, p, kind, x, y, w, 76)
-	headerHit := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w - 100).Height(76).
-		Label("切换" + title).Cursor(ui.CursorPointer)
+	headerHit := ui.ButtonBase(c.Key("sound-hdr-" + prefix)).Absolute().Left(x).Top(y).Width(w - 100).Height(76).
+		Radius(themes.RadiusCard60).Label("切换" + title).Cursor(ui.CursorPointer)
 	hoverLayer(&headerHit, ui.Transparent, ink, true)
+	couiPressMotion(c, t.reducedMotion, &headerHit, true, false, (w-100)*76)
 	if headerHit.Clicked() {
 		leafSoundOpen[index] = !leafSoundOpen[index]
 	}
@@ -937,14 +952,15 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 		if selected {
 			rowMuted = t.text
 			ui.Box(c).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
-				Radius(themes.RadiusControl60).Background(Col(t.rowActive))
+				Radius(14).Background(Col(t.rowActive))
 		}
 		cueID := cue[0]
 		// The hit layer spans the row like the selected background; the 试听 button
 		// is built after it, so it stays on top and keeps its own click target.
-		rowHit := ui.ButtonBase(c).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
-			Radius(themes.RadiusControl60).Label("选择音色" + cue[1]).Cursor(ui.CursorPointer)
+		rowHit := ui.ButtonBase(c.Key("sound-cue-" + prefix + "-" + cueID)).Absolute().Left(x + 8).Top(rowY).Width(w - 16).Height(52).
+			Radius(14).Label("选择音色" + cue[1]).Cursor(ui.CursorPointer)
 		hoverLayer(&rowHit, ui.Transparent, rowInk, true)
+		couiPressMotion(c, t.reducedMotion, &rowHit, true, false, (w-16)*52)
 		if rowHit.Clicked() {
 			a.command("soundSelect", map[string]any{"category": prefix, "source": "Builtin", "kind": cueID})
 		}

@@ -219,7 +219,7 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	}
 
 	infoY := y + h - 168
-	ui.Box(c).Absolute().Left(x + 20).Top(infoY).Width(w - 40).Height(54).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+	ui.Box(c).Absolute().Left(x + 20).Top(infoY).Width(w - 40).Height(54).Radius(14).Background(Col(t.inset)).IgnoreInput(true)
 	label60(c, "当前任务", x+34, infoY+8, 12, t.muted, 400, w-68)
 	if hasTask {
 		label60(c, task.Title, x+34, infoY+27, 13, t.text, 500, w-68)
@@ -574,10 +574,15 @@ func (a *App) todoListCard60(c *ui.Context, t *tokens60, x, y, w, maxH float32) 
 	})
 
 	inputY := y + 58
-	field := ui.Box(c).Absolute().Left(x + 20).Top(inputY).Width(w - 40).Height(40).Radius(10).Background(Col(t.inset))
+	field := ui.Box(c).Absolute().Left(x + 20).Top(inputY).Width(w - 40).Height(40).Radius(20).Background(Col(t.inset))
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 {
+		field.Border(1, Col(t.border))
+	} else if t.dark {
+		field.Border(1, AlphaCol(0xFFFFFF, 0.10))
+	}
 	field.Children(func() {
-		icon60(c, "plus", 14, 12, 16, t.blue)
-		input := MinHitTarget(ui.TextInputBase(c, &a.todoDraft60).Absolute().Left(36).Top(0).Width(w-64).Height(40).FixedLineHeight(18).
+		icon60(c, "plus", 15, 12, 16, t.blue)
+		input := MinHitTarget(ui.TextInputBase(c, &a.todoDraft60).Absolute().Left(38).Top(0).Width(w-66).Height(40).FixedLineHeight(18).
 			Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
 			Placeholder("添加新待办…").Label("添加新待办"))
 		if input.Submitted() {
@@ -751,12 +756,13 @@ func (a *App) todoListRow60(c *ui.Context, t *tokens60, item todoRowModel60, x, 
 	todo := item.todo
 	done := item.done
 	active := item.active
-	row := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(10).Label("待办：" + todo.Title).Cursor(ui.CursorPointer)
+	row := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).Label("待办：" + todo.Title).Cursor(ui.CursorPointer)
 	if active {
 		row.Background(AlphaCol(t.spec.BgRowActive.RGB, t.spec.BgRowActive.Alpha))
 	} else if row.Hovered() {
 		row.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 	}
+	couiPressMotion(c, t.reducedMotion, &row, true, false, w*h)
 	if row.Clicked() {
 		if !done {
 			a.focusTaskID60 = todo.ID
@@ -842,7 +848,7 @@ func (a *App) todoListRow60(c *ui.Context, t *tokens60, item todoRowModel60, x, 
 			if rightW > 0 {
 				chipX = rightEnd - rightW - 10 - chipW
 			}
-			ui.Box(c).Absolute().Left(chipX).Top((h - 22) / 2).Width(chipW).Height(22).Radius(6).Background(tagBg).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(chipX).Top((h - 22) / 2).Width(chipW).Height(22).Radius(11).Background(tagBg).IgnoreInput(true)
 			centered60(c, tag, chipX, (h-22)/2, chipW, 22, 12, tagColor, 500).IgnoreInput(true)
 		}
 		// 保持子节点数量稳定，仅悬停时展示图钉与跳转箭头

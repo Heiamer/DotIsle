@@ -78,7 +78,14 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	}
 	cw := desktop.Grid{Width: w, Gap: 20, Columns: uint32(columns)}.Resolve().Width
 	cardH := float32(266)
+	couiPreview := widgetThemePreviewForMaterial(a.widgetLibraryMaterial())
 	accent, stageColor := t.blue, t.inset
+	stageRadius := themes.RadiusControl60
+	if couiPreview.isCoui && !c.Preferences().HighContrast && t.spec.BorderSurface.Alpha < 0.99 {
+		accent = couiPreview.accentRGB
+		stageColor = couiPreview.stageBg
+		stageRadius = 16
+	}
 	if len(entries) == 0 {
 		// Empty search/category state: no card and no add target, never a hidden kind.
 		heading60(c, title, x, y, 14, t.text, w)
@@ -138,8 +145,8 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		if v := float32(176) / float32(dims[1]); v < scale {
 			scale = v
 		}
-		stage := ui.ButtonBase(c).Key("select-" + entry.kind + ":" + size).Absolute().Left(xx + 12).Top(yy + 12).
-			Width(cw - 24).Height(184).Radius(themes.RadiusControl60).Background(Col(stageColor)).Cursor(ui.CursorPointer)
+		stage := ui.ButtonBase(c.Key("select-" + entry.kind + ":" + size)).Absolute().Left(xx + 12).Top(yy + 12).
+			Width(cw - 24).Height(184).Radius(stageRadius).Background(Col(stageColor)).Cursor(ui.CursorPointer)
 		if selected {
 			stage.Border(2, Col(accent))
 		}

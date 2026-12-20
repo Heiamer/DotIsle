@@ -20,6 +20,7 @@ FMT_DIRS = (
     "applog",
     "cmd",
     "consent",
+    "couimotion",
     "desktop",
     "diagnostics",
     "docs",

@@ -66,13 +66,13 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 			matches := a.paletteMatches()
 			ph := float32(68) + float32(max(1, min(maxVisible, len(matches))))*rowPitch
 			panel := ui.Box(c).Key("search-card").Absolute().Left(px).Top(py).Width(pw).Height(ph).Label("搜索卡片")
-			opticalOverlayStyle(c, &panel, &a.Palette, 20, false, a.opticalFlowAngle(315))
+			opticalOverlayStyle(c, &panel, &a.Palette, 24, false, a.opticalFlowAngle(315))
 			elevationStyle(&panel, &a.Palette, elevationPopover)
 			popoverMotion(c, &a.Palette, &panel)
 			_ = panel.Clicked()
 			panel.Children(func() {
 				searchShell := ui.Box(c).Key("search-input-shell").Absolute().Left(10).Top(8).
-					Width(pw - 20).Height(40).Radius(12).IgnoreInput(true)
+					Width(pw - 20).Height(40).Radius(20).Background(Col(s.High)).IgnoreInput(true)
 				Icon(c, "search", 18, 17, 20, s.OnSurfaceVariant)
 				previous := a.paletteQuery
 				searchInput := ui.TextInput(c, &a.paletteQuery).Absolute().Left(48).Top(10).

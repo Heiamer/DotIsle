@@ -12,6 +12,7 @@ import (
 	"dotisle/settings/desktop"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
+	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -167,8 +168,11 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 		fillAlpha = 0.16
 		borderAlpha = 0.28
 	}
-	box := ui.Box(c).Key("overview-quick-start-banner").Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).Clip().
-		Background(AlphaCol(t.blue, fillAlpha)).Border(1, AlphaCol(t.blue, borderAlpha))
+	box := ui.Box(c.Key("overview-quick-start-banner")).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusCard60).Clip().
+		Background(AlphaCol(t.blue, fillAlpha))
+	if t.dark || c.Preferences().HighContrast {
+		box.Border(1, AlphaCol(t.blue, borderAlpha))
+	}
 	box.Children(func() {
 		// Accent dot + title
 		ui.Box(c).Absolute().Left(18).Top(22).Width(8).Height(8).Radius(4).Background(Col(t.blue)).IgnoreInput(true)
@@ -176,8 +180,9 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 
 		// Action controls on the right
 		closeX := max(float32(0), w-36)
-		closeBtn := ui.ButtonBase(c).Key("quick-start-close").Absolute().Left(closeX).Top(16).Width(26).Height(26).
-			Radius(6).Label("关闭快速上手").Cursor(ui.CursorPointer)
+		closeBtn := ui.ButtonBase(c.Key("quick-start-close")).Absolute().Left(closeX).Top(16).Width(26).Height(26).
+			Radius(13).Label("关闭快速上手").Cursor(ui.CursorPointer)
+		couiPressMotion(c, t.reducedMotion, &closeBtn, true, true, 26*26)
 		if closeBtn.Hovered() {
 			closeBtn.Background(AlphaCol(t.text, 0.08))
 		}
@@ -257,6 +262,96 @@ func overview60Columns(w, ts float32, preferred int) int {
 	return cols
 }
 
+func (a *App) overviewStatusBar60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	ts := textScale(c)
+	settingsW := min(float32(108)*ts, max(float32(84), textWidth60("全部设置", 13*ts)+28))
+	islandW := min(float32(118)*ts, max(float32(92), textWidth60("灵动岛配置", 13*ts)+28))
+	themeLabel := "浅色外观"
+	if a.Palette.Dark {
+		themeLabel = "深色外观"
+	}
+	themeW := min(float32(104)*ts, max(float32(84), textWidth60(themeLabel, 13*ts)+26))
+	stripLabel := "常驻小条"
+	stripW := min(float32(104)*ts, max(float32(84), textWidth60(stripLabel, 13*ts)+26))
+	totalBtnW := settingsW + islandW + themeW + stripW + 24
+
+	compact := w < totalBtnW+240
+	btnH := max(float32(30), LineHeight(13*ts)+10)
+	h := max(float32(52), btnH+20)
+	if compact {
+		h = max(float32(92), LineHeight(themes.FontBodyM*ts)+btnH+36)
+	}
+	card60(c, t, x, y, w, h, themes.RadiusCard60)
+
+	st := a.healthStatus60()
+	dotColor := st.semanticColor(t)
+	cfg := a.persistentConfigSnapshot()
+	stripOn := persistentStr(cfg, "mode", "active_only") != "active_only"
+
+	// Left: live status summary
+	statusLineH := LineHeight(themes.FontBodyM * ts)
+	statusY := y + (h-statusLineH)/2
+	if compact {
+		statusY = y + 14
+	}
+	dotY := statusY + max(float32(4), (statusLineH-8)/2)
+	ui.Box(c).Absolute().Left(x + 20).Top(dotY).Width(8).Height(8).Radius(4).Background(Col(dotColor)).IgnoreInput(true)
+	statusText := st.label
+	if a.Connected && st.level == healthHealthy {
+		if stripOn {
+			statusText = "灵动岛运行中 · 屏幕小条已开启"
+		} else {
+			statusText = "灵动岛运行中 · 随时待命"
+		}
+	}
+	statusMaxW := max(float32(80), (x+w-16-totalBtnW-12)-(x+36))
+	if compact {
+		statusMaxW = max(float32(120), w-52)
+	}
+	label60(c, statusText, x+36, statusY, themes.FontBodyM, t.text, 500, statusMaxW)
+
+	// Right / Second row: quick toggles + direct navigation pills
+	btnY := y + (h-btnH)/2
+	if compact {
+		btnY = y + h - btnH - 12
+	}
+
+	curRight := x + w - 16
+	if curRight-settingsW >= x+16 {
+		Button60(c, t, "全部设置", curRight-settingsW, btnY, settingsW, btnH, "全部设置", "", 1, true, func() {
+			a.openSettings(TabRoot)
+		})
+		curRight -= settingsW + 8
+	}
+	if curRight-islandW >= x+16 {
+		Button60(c, t, "灵动岛配置", curRight-islandW, btnY, islandW, btnH, "灵动岛配置", "", 1, true, func() {
+			a.navigate(PageIsland60)
+		})
+		curRight -= islandW + 8
+	}
+	if curRight-themeW >= x+16 {
+		Button60(c, t, "快速切换外观", curRight-themeW, btnY, themeW, btnH, themeLabel, "", 3, true, func() {
+			a.toggleDark()
+		})
+		curRight -= themeW + 8
+	}
+	if curRight-stripW >= x+16 {
+		kind := 3
+		if stripOn {
+			kind = 0
+		}
+		Button60(c, t, "快速开关常驻小条", curRight-stripW, btnY, stripW, btnH, stripLabel, "", kind, true, func() {
+			if stripOn {
+				cfg["mode"] = "active_only"
+			} else {
+				cfg["mode"] = "always_on"
+			}
+			a.commitPersistentConfig(cfg)
+		})
+	}
+	return h
+}
+
 func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
@@ -268,6 +363,9 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	}
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
+		if a.layout.QuickStartDismissed {
+			cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
+		}
 		label60(c, "没有显示的概览卡片", x, cursor+18, 14, t.secondary, 400, w)
 		return cursor + 54*ts
 	}
@@ -287,9 +385,12 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 			a.overviewItem60(c, &t, key, x, cursor, w, height)
 			cursor += height + gap
 		}
+		if a.layout.QuickStartDismissed {
+			cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
+		}
 		return cursor - gap
 	}
-	for _, group := range []struct {
+	for groupIdx, group := range []struct {
 		keys    []string
 		columns int
 		height  float32
@@ -315,12 +416,15 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 			}
 			cursor += rowH + gap
 		}
+		if groupIdx == 1 && a.layout.QuickStartDismissed {
+			cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
+		}
 	}
 	return cursor - gap
 }
 
 func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h float32) {
-	ui.Box(c).Key("overview-card-" + key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).Clip().Children(func() {
+	ui.Box(c.Key("overview-card-" + key)).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusCard60).Clip().Children(func() {
 		switch key {
 		case "music":
 			a.musicCard60(c, t, 0, 0, w, h)
@@ -331,10 +435,10 @@ func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h 
 		case "focus":
 			a.focusCard60(c, t, 0, 0, w, h)
 		case "calendar":
-			card60(c, t, 0, 0, w, h, 14)
+			card60(c, t, 0, 0, w, h, themes.RadiusCard60)
 			a.calendarBody60(c, t, 0, 0, w, 236)
 			statusY := h - 164
-			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(14).Background(Col(t.inset)).IgnoreInput(true)
 			a.statusBody60(c, t, 20, statusY, w-40, 144)
 		default:
 			a.renderOverviewCard(c, overviewRect{key, 0, 0, w, h})
@@ -577,11 +681,8 @@ func (a *App) overviewSeekbar60(c *ui.Context, t *tokens60, x, y, w, h float32, 
 			}
 			if enabled {
 				knob := ui.Box(c).Absolute().Left(railX + float32(clamp01(frac))*(railW-10)).Top((h - 10) / 2).
-					Width(10).Height(10).Radius(5).Background(Col(0xFFFFFF)).IgnoreInput(true)
-				knob.Border(1, AlphaCol(0x0F172A, .16))
-				if !t.dark {
-					knob.Shadow(0, 1, 3, 0, AlphaCol(0x0F172A, .18))
-				}
+					Width(10).Height(10).Radius(5).Background(Col(0xFFFFFF)).NoShadow().IgnoreInput(true)
+				knob.Border(1.5, Col(t.blue))
 			}
 		})
 	if enabled {
@@ -1250,7 +1351,7 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 		weather, _ := a.State["weather"].(map[string]any)
 		city := stateString(weather, "", "city")
 		temp, tok := stateFloat(weather, "temperature")
-		edit := ui.ButtonBase(c).Key("overview-weather-city").Absolute().Left(x).Top(y).Width(w).Height(h).
+		edit := ui.ButtonBase(c.Key("overview-weather-city")).Absolute().Left(x).Top(y).Width(w).Height(h).
 			Label("设置天气城市")
 		if a.Connected {
 			edit.Cursor(ui.CursorPointer)
@@ -1393,7 +1494,7 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 			heading60(c, "自定义概览布局", 26, 22, 20, t.text, 300)
 			label60(c, "选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
 			options := a.overviewOptions60()
-			ui.Scroll(c).Key("overview-visibility-list").Absolute().Left(24).Top(80).Width(width - 48).Height(listH).Children(func() {
+			ui.Scroll(c.Key("overview-visibility-list")).Absolute().Left(24).Top(80).Width(width - 48).Height(listH).Children(func() {
 				ui.Box(c).FillWidth().Height(float32(len(options)) * 42).Children(func() {
 					for i, key := range options {
 						rowY := float32(i) * 42

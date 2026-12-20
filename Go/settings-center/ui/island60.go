@@ -434,7 +434,7 @@ func (a *App) island60Workspace(c *ui.Context, t *tokens60, w, h float32) {
 	if prevH > 0 {
 		a.applyPendingIslandScroll(c, scrollH, sec)
 	}
-	scroller := ui.Scroll(c).Key(fmt.Sprintf("island60-section-%d", sec)).Absolute().
+	scroller := ui.Scroll(c.Key(fmt.Sprintf("island60-section-%d", sec))).Absolute().
 		Left(0).Top(bodyTop).Width(w).Height(scrollH).Scrollbars(true).TrackScroll(&a.islandSectionScroll60[sec])
 	scroller.Children(func() {
 		page := ui.Box(c).FillWidth().Height(prevH)
@@ -479,15 +479,27 @@ func (a *App) applyPendingIslandScroll(c *ui.Context, viewportH float32, sec int
 }
 
 func (a *App) islandSectionTabs60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	rule60(c, t, x, y+h-1, w)
+	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 	left := x
+	pillH := max(float32(30), h-4)
+	pillY := y + (h-pillH)/2
 	for i, name := range islandSectionNames60 {
 		idx := i
 		active := a.islandSection60 == idx
-		tw := textWidth60(name, 13) + 16
-		btn := ui.ButtonBase(c).Key(fmt.Sprintf("island-tab-%d", idx)).Absolute().
-			Left(left).Top(y).Width(tw).Height(h).Label("灵动岛分组 " + name).
-			AccessSelected(active).Cursor(ui.CursorPointer)
+		tw := textWidth60(name, 13) + 22
+		btn := ui.ButtonBase(c.Key(fmt.Sprintf("island-tab-%d", idx))).Absolute().
+			Left(left).Top(pillY).Width(tw).Height(pillH).Radius(pillH / 2).
+			Label("灵动岛分组 " + name).AccessSelected(active).Cursor(ui.CursorPointer)
+		if active {
+			if hc {
+				btn.Background(Col(t.controlSelected)).Border(1, Col(t.border))
+			} else {
+				btn.Background(AlphaCol(t.blue, 0.14))
+			}
+		} else if btn.Hovered() {
+			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		}
+		couiPressMotion(c, t.reducedMotion, &btn, true, true, tw*pillH)
 		if btn.Clicked() && !active {
 			a.islandSection60 = idx
 			a.islandSectionScroll60[idx] = ui.ScrollState{}
@@ -502,13 +514,9 @@ func (a *App) islandSectionTabs60(c *ui.Context, t *tokens60, x, y, w, h float32
 			ink = t.text
 		}
 		btn.Children(func() {
-			centered60(c, name, 0, 0, tw, h-2, 13, ink, weight).IgnoreInput(true)
-			if active {
-				ui.Box(c).Absolute().Left(0).Top(h - 2).Width(tw).Height(2).Radius(1).
-					Background(Col(t.blue)).IgnoreInput(true)
-			}
+			centered60(c, name, 0, 0, tw, pillH, 13, ink, weight).IgnoreInput(true)
 		})
-		left += tw + 16
+		left += tw + 8
 	}
 }
 
@@ -721,9 +729,9 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 
 	// 行 3：双活分离卫星岛开关（高 56）
 	a.markSettingControl(c, &a.Palette, "IslandDualSatellite", x+12, curY, w-24, 56)
-	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
-	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, "双活分离卫星岛", x+w-22-40, curY+16, native.dualSatellite, func() {
+	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-108)
+	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-108)
+	toggle60(c, t, "双活分离卫星岛", x+w-22-44, curY+16, native.dualSatellite, func() {
 		a.commitIslandSetting60("IslandDualSatellite", !native.dualSatellite)
 	})
 	curY += 56
@@ -731,9 +739,9 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 
 	// 行 4：全屏自动隐藏开关（高 56，唯一入口）
 	a.markSettingControl(c, &a.Palette, "HideIslandWhenFullscreen", x+12, curY, w-24, 56)
-	label60(c, "全屏自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
-	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, "全屏应用自动隐藏", x+w-22-40, curY+16, native.hideFullscreen, func() {
+	label60(c, "全屏自动隐藏", x+22, curY+9, 13, t.text, 500, w-108)
+	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-108)
+	toggle60(c, t, "全屏应用自动隐藏", x+w-22-44, curY+16, native.hideFullscreen, func() {
 		a.commitIslandSetting60("HideIslandWhenFullscreen", !native.hideFullscreen)
 	})
 	curY += 56
@@ -777,7 +785,7 @@ func slider60Live(c *ui.Context, t *tokens60, label string, x, y, w, h float32, 
 		onDrag(minV + clamp01(st.frac)*(maxV-minV))
 	}
 	knob.Children(func() {
-		slider60Visual(c, t, w, h, st.frac, true)
+		slider60VisualMotion(c, t, knob, "coui-seekbar-"+label, w, h, st.frac, true, pressed, knob.Hovered())
 	})
 }
 
@@ -827,9 +835,9 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w float32) float
 			c.AnimationFrame()
 		}
 		if drag.key != "" && drag.target == i {
-			ui.Box(c).Absolute().Left(x + 44).Top(cursor + 2).Width(w - 66).Height(rowH - 4).Radius(8).Background(Col(t.rowActive)).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(x + 44).Top(cursor + 2).Width(w - 66).Height(rowH - 4).Radius(14).Background(Col(t.rowActive)).IgnoreInput(true)
 		} else if i > 0 {
-			rule60(c, t, x+22, cursor, w-44)
+			rule60(c, t, x+16, cursor, w-32)
 		}
 		dotColor := t.muted
 		if drag.key == key || handle.Hovered() {

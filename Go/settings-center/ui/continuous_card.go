@@ -37,19 +37,14 @@ func continuousCardPath(r ui.Rect, radius float32) *ui.Path {
 // per-card backdrop capture or blurred intermediate surface.
 func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) {
 	e.Background(ui.Transparent).Radius(radius).Border(0, ui.Transparent).NoShadow()
-	elevationStyle(e, p, elevationCard)
 	highContrast := p != nil && p.HighContrast
 	dark := p != nil && p.Dark
 
-	fill := AlphaCol(0xFFFFFF, 0.68)
-	border := AlphaCol(0x1E293B, 0.13)
-	sheenFrom := AlphaCol(0xFFFFFF, 0.34)
-	spot := AlphaCol(0xFFFFFF, 0.38)
+	fill := Col(0xFFFFFF)
+	border := AlphaCol(0x000000, 0.04)
 	if dark {
-		fill = AlphaCol(0x161921, 0.82)
-		border = ui.Transparent
-		sheenFrom = ui.Transparent
-		spot = AlphaCol(0xFFFFFF, 0.025)
+		fill = Col(0x1A1A1A)
+		border = AlphaCol(0xFFFFFF, 0.13)
 	}
 	if highContrast {
 		hcFill := Col(rgb)
@@ -60,28 +55,15 @@ func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) 
 		return
 	}
 
-	px, py, over := e.PointerPosition()
 	e.Draw(func(pc *ui.Painter, r ui.Rect) {
 		if r.W <= 4 || r.H <= 4 {
 			return
 		}
 		if pc.Preferences().ReduceTransparency {
-			paintContinuousCard(pc, r, radius, Col(rgb), AlphaCol(p.Scheme.Outline, 0.65))
+			paintContinuousCard(pc, r, radius, Col(rgb), border)
 			return
 		}
 		paintContinuousCard(pc, r, radius, fill, border)
-		// A rounded, inset sheen stays inside the continuous outline without a
-		// full-card path clip. These fills use the D3D rounded rectangle shader.
-		inner := ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
-		ir := max(float32(0), radius-1)
-		pc.FillGradient(inner, ui.LinearGradient{From: sheenFrom, To: ui.Transparent, Angle: 150}, ir)
-		if over {
-			pc.FillRadialGradient(inner, ui.RadialGradient{
-				Center: ui.Point{X: clamp01F(px / r.W), Y: clamp01F(py / r.H)},
-				Radius: min(max(r.W, r.H)*0.44, float32(185)),
-				Stops:  []ui.GradientStop{{Color: spot, At: 0}, {Color: ui.Transparent, At: 1}},
-			}, ir)
-		}
 	})
 }
 

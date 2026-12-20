@@ -177,10 +177,28 @@ const (
 	RowHeight44  float32 = 44
 	RowHeight56  float32 = 56
 
-	RadiusCard60    float32 = 16
+	RadiusCard60    float32 = 24
 	RadiusControl60 float32 = 10
 	RadiusSegment60 float32 = 8
 	RadiusTag60     float32 = 6
+
+	// ColorOS 17 (suqi8/coui) 空间节奏与分组标题常量（单位 DIP）。
+	CardMarginH60        float32 = 16
+	CardMarginBottom60   float32 = 16
+	PrefCategoryTop60    float32 = 8 // 紧接上一张卡片 16dp 底边距，合计 24dp
+	PrefCategoryBottom60 float32 = 8
+	SearchCapsuleH60     float32 = 40
+
+	// ColorOS 17 (suqi8/coui TextStyles.kt) 字号梯度（单位 SP/DIP）。
+	FontHeadlineL  float32 = 28
+	FontHeadlineM  float32 = 20
+	FontHeadlineS  float32 = 18
+	FontHeadlineXS float32 = 16
+	FontBodyXL     float32 = 16
+	FontBodyL      float32 = 15
+	FontBodyM      float32 = 14
+	FontBodyS      float32 = 13
+	FontBodyXS     float32 = 12
 
 	MinFontSize60  float32 = 12
 	CJKMaxWeight60 int     = 600

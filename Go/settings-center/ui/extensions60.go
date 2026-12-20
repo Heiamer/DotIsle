@@ -10,26 +10,31 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// chipSelectRow60 绘制一行 6.0 风格的快捷筛选/时长胶囊选项，选中态采用点屿蓝描边与浅蓝高亮底。
+// chipSelectRow60 绘制一行 ColorOS 17 全圆角胶囊选项，集成 CouiPressMotion。
 func chipSelectRow60(c *ui.Context, t *tokens60, prefix string, labels []string, selected int, x, y, w, h float32, gap float32, onPick func(int)) {
 	if len(labels) == 0 {
 		return
 	}
+	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 	cw := (w - gap*float32(len(labels)-1)) / float32(len(labels))
 	for i, lbl := range labels {
 		i := i
 		bx := x + float32(i)*(cw+gap)
 		on := i == selected
-		btn := ui.ButtonBase(c).Key(prefix + "-" + strconv.Itoa(i)).Absolute().Left(bx).Top(y).Width(cw).Height(h).
-			Radius(themesRadiusTagSafe()).Label(lbl).Cursor(ui.CursorPointer)
+		btn := ui.ButtonBase(c.Key(prefix + "-" + strconv.Itoa(i))).Absolute().Left(bx).Top(y).Width(cw).Height(h).
+			Radius(h / 2).Label(lbl).Cursor(ui.CursorPointer)
 		if on {
-			btn.Background(AlphaCol(t.blue, 0.14)).Border(1, Col(t.blue))
+			btn.Background(AlphaCol(t.blue, 0.14))
+			if hc {
+				btn.Border(1, Col(t.blue))
+			}
 		} else {
 			btn.Background(Col(t.inset))
 			if btn.Hovered() {
 				btn.Background(Col(mix(t.inset, t.text, 0.05)))
 			}
 		}
+		couiPressMotion(c, t.reducedMotion, &btn, true, true, cw*h)
 		if btn.Clicked() && onPick != nil {
 			onPick(i)
 		}
@@ -44,8 +49,6 @@ func chipSelectRow60(c *ui.Context, t *tokens60, prefix string, labels []string,
 		})
 	}
 }
-
-func themesRadiusTagSafe() float32 { return 8 }
 
 // ---------------------------------------------------------------------------
 // 邮箱验证码登录与管理（PageMail60）
@@ -175,13 +178,17 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 			pv := pv
 			px := x + 22 + float32(i)*(pw+gap)
 			py := curY + 76
-			box := ui.ButtonBase(c).Absolute().Left(px).Top(py).Width(pw).Height(136).Radius(12).
+			box := ui.ButtonBase(c).Absolute().Left(px).Top(py).Width(pw).Height(136).Radius(16).
 				Background(Col(t.inset)).Cursor(ui.CursorPointer).Label("登录 " + pv.name)
 			if box.Hovered() {
-				box.Border(1, Col(t.blue)).Background(AlphaCol(t.blue, 0.06))
-			} else {
-				box.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+				box.Background(AlphaCol(t.blue, 0.08))
 			}
+			if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 {
+				box.Border(1, Col(t.border))
+			} else if t.dark {
+				box.Border(1, AlphaCol(0xFFFFFF, 0.10))
+			}
+			couiPressMotion(c, t.reducedMotion, &box, true, false, pw*136)
 			if box.Clicked() {
 				m.clearForm()
 				m.server = pv.domain
@@ -233,7 +240,7 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 		entry := entry
 		ry := curY + 60 + float32(i)*58
 		active := entry == m.active()
-		row := ui.Box(c).Absolute().Left(x + 20).Top(ry).Width(w - 40).Height(48).Radius(10)
+		row := ui.Box(c).Absolute().Left(x + 20).Top(ry).Width(w - 40).Height(48).Radius(14)
 		if active {
 			row.Background(AlphaCol(t.blue, 0.08)).Border(1, AlphaCol(t.blue, 0.25))
 		} else {
@@ -297,11 +304,12 @@ func (a *App) mail60Page(c *ui.Context, x, y, w float32) float32 {
 			msg := active.messages[i]
 			my := curY + 58 + float32(i)*46
 			subject := mailSubject(msg)
-			btn := ui.ButtonBase(c).Absolute().Left(x + 16).Top(my).Width(w - 32).Height(40).Radius(9).
+			btn := ui.ButtonBase(c).Absolute().Left(x + 16).Top(my).Width(w - 32).Height(40).Radius(14).
 				Label("预览邮件 " + subject).Cursor(ui.CursorPointer)
 			if btn.Hovered() {
 				btn.Background(Col(t.hover))
 			}
+			couiPressMotion(c, t.reducedMotion, &btn, true, false, (w-32)*40)
 			if btn.Clicked() {
 				m.selectAccount(active.account.ID())
 				a.readMail(active, msg)
@@ -441,16 +449,19 @@ func (a *App) hydration60Page(c *ui.Context, x, y, w float32) float32 {
 		fMins.text = valStr
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "minutes": minOpts[i]})
 	})
-	ui.Box(c).Absolute().Left(rowInputX).Top(r1+2).Width(rowInputW).Height(32).Radius(8).
-		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = MinHitTarget(ui.TextInputBase(c, &fMins.text).Absolute().Left(rowInputX+8).Top(r1+2).Width(rowInputW-16).Height(32).FixedLineHeight(18).
+	minsBox := ui.Box(c).Absolute().Left(rowInputX).Top(r1 + 2).Width(rowInputW).Height(32).Radius(16).
+		Background(Col(t.inset)).IgnoreInput(true)
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+		minsBox.Border(1, Col(t.border))
+	}
+	_ = MinHitTarget(ui.TextInputBase(c, &fMins.text).Absolute().Left(rowInputX+12).Top(r1+2).Width(rowInputW-24).Height(32).FixedLineHeight(18).
 		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(4).Label("喝水间隔分钟"))
 	vMin, okMin := reminderMinutes(fMins.text)
 	Button60(c, &t, "应用间隔", rowSaveX, r1+2, rowSaveW, 32, "保存", "", 1, okMin && (available || !a.Connected), func() {
 		a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "minutes": vMin})
 	})
 
-	rule60(c, &t, x+24, r1+52, w-48)
+	rule60(c, &t, x+16, r1+52, w-32)
 
 	// 行 2：每日目标
 	r2 := r1 + 70
@@ -468,12 +479,15 @@ func (a *App) hydration60Page(c *ui.Context, x, y, w float32) float32 {
 			a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "goalMl": goalOpts[i], "servingMl": sv})
 		}
 	})
-	ui.Box(c).Absolute().Left(rowInputX).Top(r2+2).Width(rowInputW).Height(32).Radius(8).
-		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = MinHitTarget(ui.TextInputBase(c, &fGoal.text).Absolute().Left(rowInputX+8).Top(r2+2).Width(rowInputW-16).Height(32).FixedLineHeight(18).
+	goalBox := ui.Box(c).Absolute().Left(rowInputX).Top(r2 + 2).Width(rowInputW).Height(32).Radius(16).
+		Background(Col(t.inset)).IgnoreInput(true)
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+		goalBox.Border(1, Col(t.border))
+	}
+	_ = MinHitTarget(ui.TextInputBase(c, &fGoal.text).Absolute().Left(rowInputX+12).Top(r2+2).Width(rowInputW-24).Height(32).FixedLineHeight(18).
 		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(5).Label("每日喝水目标"))
 
-	rule60(c, &t, x+24, r2+52, w-48)
+	rule60(c, &t, x+16, r2+52, w-32)
 
 	// 行 3：单杯容量
 	r3 := r2 + 70
@@ -491,9 +505,12 @@ func (a *App) hydration60Page(c *ui.Context, x, y, w float32) float32 {
 			a.command("reminderPluginConfigure", map[string]any{"id": "hydration", "goalMl": gl, "servingMl": servOpts[i]})
 		}
 	})
-	ui.Box(c).Absolute().Left(rowInputX).Top(r3+2).Width(rowInputW).Height(32).Radius(8).
-		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = MinHitTarget(ui.TextInputBase(c, &fServ.text).Absolute().Left(rowInputX+8).Top(r3+2).Width(rowInputW-16).Height(32).FixedLineHeight(18).
+	servBox := ui.Box(c).Absolute().Left(rowInputX).Top(r3 + 2).Width(rowInputW).Height(32).Radius(16).
+		Background(Col(t.inset)).IgnoreInput(true)
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+		servBox.Border(1, Col(t.border))
+	}
+	_ = MinHitTarget(ui.TextInputBase(c, &fServ.text).Absolute().Left(rowInputX+12).Top(r3+2).Width(rowInputW-24).Height(32).FixedLineHeight(18).
 		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(5).Label("单杯容量"))
 
 	gVal, sVal, okAmount := hydrationAmounts(fGoal.text, fServ.text)
@@ -577,9 +594,12 @@ func (a *App) sedentary60Page(c *ui.Context, x, y, w float32) float32 {
 		f.text = strconv.Itoa(opts[i])
 		a.command("reminderPluginConfigure", map[string]any{"id": "sedentary", "minutes": opts[i]})
 	})
-	ui.Box(c).Absolute().Left(sedInputX).Top(cfgY+86).Width(sedInputW).Height(36).Radius(8).
-		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
-	_ = MinHitTarget(ui.TextInputBase(c, &f.text).Absolute().Left(sedInputX+10).Top(cfgY+86).Width(sedInputW-20).Height(36).FixedLineHeight(18).
+	sedBox := ui.Box(c).Absolute().Left(sedInputX).Top(cfgY + 86).Width(sedInputW).Height(36).Radius(18).
+		Background(Col(t.inset)).IgnoreInput(true)
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+		sedBox.Border(1, Col(t.border))
+	}
+	_ = MinHitTarget(ui.TextInputBase(c, &f.text).Absolute().Left(sedInputX+14).Top(cfgY+86).Width(sedInputW-28).Height(36).FixedLineHeight(18).
 		Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(4).Label("久坐分钟"))
 	v, okMin := reminderMinutes(f.text)
 	Button60(c, &t, "保存久坐间隔", sedSaveX, cfgY+86, sedSaveW, 36, "保存设置", "", 0, okMin && (available || !a.Connected), func() {
