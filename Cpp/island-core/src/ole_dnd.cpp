@@ -1,4 +1,5 @@
 #include "ole_dnd.h"
+#include "i18n.h"
 #include "widget_target_security.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -462,7 +463,7 @@ bool transferPathsToFolder(const std::vector<std::wstring>& paths, const std::ws
         fs::path destRoot(shelf::normalizePath(targetFolder));
         std::error_code ec;
         if (!fs::exists(destRoot, ec) || !fs::is_directory(destRoot, ec)) {
-            errorOut = L"目标目录不可用";
+            errorOut = i18n::tr("island.shelf.err.targetUnavailable", L"目标目录不可用");
             routedPaths = paths;
             return false;
         }
@@ -471,7 +472,7 @@ bool transferPathsToFolder(const std::vector<std::wstring>& paths, const std::ws
             fs::path src(shelf::normalizePath(raw));
             if (src.empty() || !fs::exists(src, ec)) {
                 allOk = false;
-                errorOut = L"部分源文件不存在";
+                errorOut = i18n::tr("island.shelf.err.sourceMissing", L"部分源文件不存在");
                 continue;
             }
             fs::path dst = uniqueDestination(destRoot, src.filename());
@@ -494,7 +495,7 @@ bool transferPathsToFolder(const std::vector<std::wstring>& paths, const std::ws
             }
             if (ec) {
                 allOk = false;
-                errorOut = L"部分文件传输失败";
+                errorOut = i18n::tr("island.shelf.err.transferPartialFailed", L"部分文件传输失败");
                 routedPaths.push_back(src.wstring());
             } else {
                 routedPaths.push_back(dst.wstring());
@@ -502,7 +503,7 @@ bool transferPathsToFolder(const std::vector<std::wstring>& paths, const std::ws
         }
         return allOk;
     } catch (...) {
-        errorOut = L"文件传输异常";
+        errorOut = i18n::tr("island.shelf.err.transferException", L"文件传输异常");
         routedPaths = paths;
         return false;
     }

@@ -5284,9 +5284,11 @@ Object Model::shelfSnapshot() const {
         row.SetNamedValue(L"name", str(item.displayName));
         row.SetNamedValue(L"fileType", str(item.fileType));
         row.SetNamedValue(L"size", num(static_cast<double>(item.sizeBytes)));
-        row.SetNamedValue(L"sizeText", str(item.isDirectory ? (std::to_wstring(item.fileCount) + L" 项 · " +
-                                                               shelf::formatByteSize(item.sizeBytes))
-                                                            : shelf::formatByteSize(item.sizeBytes)));
+        row.SetNamedValue(L"sizeText",
+                          str(item.isDirectory ? i18n::trFormat("island.shelf.dirSizeText", L"{count} 项 · {size}",
+                                                                {{L"count", std::to_wstring(item.fileCount)},
+                                                                 {L"size", shelf::formatByteSize(item.sizeBytes)}})
+                                               : shelf::formatByteSize(item.sizeBytes)));
         row.SetNamedValue(L"stagedAtSec", num(static_cast<double>(item.stagedAtSec)));
         row.SetNamedValue(L"oversized", flag(shelfStore.exceedsSingleFileLimit(item)));
         row.SetNamedValue(L"fileCount", num(static_cast<double>(item.fileCount)));
@@ -5375,7 +5377,9 @@ void Model::startShelfTransfer(std::vector<std::wstring> paths, Text targetFolde
     shelf::TransferStatus busy;
     busy.busy = true;
     busy.total = paths.size();
-    busy.message = (action == shelf::DropAction::MoveToFolder) ? L"正在移动文件…" : L"正在复制文件…";
+    busy.message = (action == shelf::DropAction::MoveToFolder)
+                       ? i18n::tr("island.shelf.status.moving", L"正在移动文件…")
+                       : i18n::tr("island.shelf.status.copying", L"正在复制文件…");
     shelfStore.setTransferStatus(busy);
     shelfTransferWorker =
         std::jthread([this, paths = std::move(paths), targetFolder = std::move(targetFolder), action]() {
@@ -5388,8 +5392,10 @@ void Model::startShelfTransfer(std::vector<std::wstring> paths, Text targetFolde
                 shelfTransferResult.ok = ok;
                 shelfTransferResult.paths = std::move(routed);
                 shelfTransferResult.error = std::move(err);
-                shelfTransferResult.message =
-                    ok ? (action == shelf::DropAction::MoveToFolder ? L"已移动到目标目录" : L"已复制到目标目录") : L"";
+                shelfTransferResult.message = ok ? (action == shelf::DropAction::MoveToFolder
+                                                        ? i18n::tr("island.shelf.status.moved", L"已移动到目标目录")
+                                                        : i18n::tr("island.shelf.status.copied", L"已复制到目标目录"))
+                                                 : L"";
             }
             server.send(L"refresh");
             SetEvent(server.wake.get());

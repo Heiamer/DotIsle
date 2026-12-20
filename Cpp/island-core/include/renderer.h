@@ -46,6 +46,9 @@ struct Frame {
     int clipboardScroll = 0, clipboardHoverRow = -1, clipboardSelectedRow = -1;
     bool clipboardSearchActive = false;
     std::wstring clipboardQuery;
+    std::wstring clipboardComposition;
+    size_t clipboardCaret = 0;
+    bool clipboardSelectAll = false;
     Control clipboardHoverAction = Control::none;
     bool taskbar = false, taskbarLight = false, taskbarHovered = false, taskbarExpanded = false;
     bool taskbarShowControls = true;
@@ -98,6 +101,7 @@ public:
     void ResetRenderer();
     bool draw(const Frame& frame);
     float compactWidth(const Frame& frame);
+    float measureTextWidthDip(std::wstring_view text, float fontSize = 11.5f) const;
     std::wstring preview(const Frame& frame, const std::optional<ProgressPreview>& progress);
     bool active() const { return resources != nullptr; }
     bool hasActiveButtonSprings() const noexcept;

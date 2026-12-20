@@ -17,8 +17,10 @@
 #include "taskbar.h"
 #include "sidedock.h"
 #include "single_pointer.h"
+#include "single_line_input.h"
 #include "loop_cache.h"
 #include "ole_dnd.h"
+#include <imm.h>
 #include <ole2.h>
 #include "render_recovery.h"
 #include "uia_focus.h"
@@ -36,6 +38,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <winrt/base.h>
 #include <winrt/Windows.UI.ViewManagement.h>
@@ -803,6 +806,8 @@ struct Host {
     bool clipboardListenerActive = false;
     int clipboardRetryAttempt = 0;
     HWND clipboardPrevForeground = nullptr;
+    SingleLineInputState clipboardInput{{}, {}, 0, false, 96u};
+    bool clipboardImeComposing = false;
     HWINEVENTHOOK foregroundHook = nullptr;
     HWINEVENTHOOK moveSizeHook = nullptr;
     HWINEVENTHOOK locationHook = nullptr;
@@ -993,6 +998,52 @@ struct Host {
         return indices;
     }
 
+    void syncClipboardInputToFrame(bool resetSelection) {
+        frame.clipboardQuery = clipboardInput.inputText;
+        frame.clipboardComposition = clipboardInput.compositionText;
+        frame.clipboardCaret = clipboardInput.caret;
+        frame.clipboardSelectAll = clipboardInput.selectAll;
+        if (resetSelection) {
+            frame.clipboardScroll = 0;
+            auto filtered = filteredClipboardIndices();
+            frame.clipboardSelectedRow = filtered.empty() ? -1 : 0;
+        }
+        dirty = true;
+    }
+
+    void updateClipboardImePosition() {
+        if (!window || !frame.clipboardSearchActive) return;
+        HIMC imc = ImmGetContext(window);
+        if (!imc) return;
+        const float scale = static_cast<float>(dpi) / 96.f;
+        const float originX = (canvasWidth - frame.width) * 0.5f;
+        const float originY = frame.posY;
+        const auto sb = ActivityLayout::clipboardSearchBox(frame.width);
+        const size_t caretPos = std::min(clipboardInput.caret, clipboardInput.inputText.size());
+        const float prefixW =
+            renderer.measureTextWidthDip(std::wstring_view(clipboardInput.inputText).substr(0, caretPos), 11.5f);
+        const float compW = renderer.measureTextWidthDip(clipboardInput.compositionText, 11.5f);
+        const float caretDipX = std::clamp(originX + sb.left + 25.f + prefixW + compW, originX + sb.left + 25.f,
+                                           originX + sb.left + sb.width - 9.f);
+        COMPOSITIONFORM cf{};
+        cf.dwStyle = CFS_POINT;
+        cf.ptCurrentPos.x = static_cast<LONG>(std::lround(caretDipX * scale));
+        cf.ptCurrentPos.y = static_cast<LONG>(std::lround((originY + sb.top + sb.height + 2.f) * scale));
+        ImmSetCompositionWindow(imc, &cf);
+        ImmReleaseContext(window, imc);
+    }
+
+    void cancelClipboardImeComposition() {
+        clipboardImeComposing = false;
+        clipboardInput.clearComposition();
+        if (window) {
+            if (HIMC imc = ImmGetContext(window)) {
+                ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                ImmReleaseContext(window, imc);
+            }
+        }
+    }
+
     void enterClipboardSearch(bool saveForeground) {
         if (!window) return;
         if (saveForeground || !clipboardPrevForeground) {
@@ -1003,19 +1054,27 @@ struct Host {
         if (ex & WS_EX_NOACTIVATE) {
             SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
         }
+        cancelClipboardImeComposition();
         frame.clipboardSearchActive = true;
+        syncClipboardInputToFrame(false);
         auto filtered = filteredClipboardIndices();
         if (!filtered.empty() && frame.clipboardSelectedRow < 0) frame.clipboardSelectedRow = 0;
         SetForegroundWindow(window);
         SetFocus(window);
+        updateClipboardImePosition();
         dirty = true;
     }
 
     void exitClipboardSearch(bool restoreFocus, bool collapse) {
         HWND prev = clipboardPrevForeground;
         if (frame.clipboardSearchActive) {
+            cancelClipboardImeComposition();
+            clipboardInput.reset();
             frame.clipboardSearchActive = false;
             frame.clipboardQuery.clear();
+            frame.clipboardComposition.clear();
+            frame.clipboardCaret = 0;
+            frame.clipboardSelectAll = false;
             frame.clipboardSelectedRow = -1;
             frame.clipboardScroll = 0;
             if (window) {
@@ -1097,34 +1156,29 @@ struct Host {
 
     void handleClipboardChar(WPARAM ch) {
         if (!frame.clipboardSearchActive || !frame.activity || frame.activity->card != Card::clipboard) return;
-        if (ch == L'\r' || ch == L'\n' || ch == 0x1B) return; // handled in WM_KEYDOWN
-        if (ch == L'\b') {
-            if (!frame.clipboardQuery.empty()) {
-                frame.clipboardQuery.pop_back();
-                frame.clipboardScroll = 0;
-                auto filtered = filteredClipboardIndices();
-                frame.clipboardSelectedRow = filtered.empty() ? -1 : 0;
-                dirty = true;
-            }
-            return;
-        }
-        if (ch >= 0x20 && frame.clipboardQuery.size() < 96) {
-            frame.clipboardQuery.push_back(static_cast<wchar_t>(ch));
-            frame.clipboardScroll = 0;
-            auto filtered = filteredClipboardIndices();
-            frame.clipboardSelectedRow = filtered.empty() ? -1 : 0;
-            dirty = true;
+        if (ch < 0x20 || ch == L'\r' || ch == L'\n' || ch == L'\b' || ch == 0x1B) return; // handled in WM_KEYDOWN
+        const wchar_t wch = static_cast<wchar_t>(ch);
+        if (clipboardInput.insertText(std::wstring_view(&wch, 1))) {
+            syncClipboardInputToFrame(true);
+            updateClipboardImePosition();
         }
     }
 
     void handleClipboardKeyDown(WPARAM vk) {
         if (!frame.clipboardSearchActive || !frame.activity || frame.activity->card != Card::clipboard) return;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool imeActive = clipboardImeComposing || clipboardInput.hasComposition();
         auto filtered = filteredClipboardIndices();
-        if (vk == VK_ESCAPE) {
+        const auto action = resolveClipboardSearchKeyDown(static_cast<uint32_t>(vk), ctrl, imeActive, filtered.size());
+
+        switch (action) {
+        case ClipboardSearchKeyAction::Ignore:
+        case ClipboardSearchKeyAction::StayOpen:
+            return;
+        case ClipboardSearchKeyAction::ExitSearch:
             exitClipboardSearch(true, true);
             return;
-        }
-        if (vk == VK_DOWN) {
+        case ClipboardSearchKeyAction::MoveSelectionDown:
             if (!filtered.empty()) {
                 int next =
                     std::min<int>(static_cast<int>(filtered.size()) - 1, std::max(0, frame.clipboardSelectedRow + 1));
@@ -1135,8 +1189,7 @@ struct Host {
                 dirty = true;
             }
             return;
-        }
-        if (vk == VK_UP) {
+        case ClipboardSearchKeyAction::MoveSelectionUp:
             if (!filtered.empty()) {
                 int next = std::max(0, frame.clipboardSelectedRow - 1);
                 frame.clipboardSelectedRow = next;
@@ -1144,8 +1197,7 @@ struct Host {
                 dirty = true;
             }
             return;
-        }
-        if (vk == VK_RETURN) {
+        case ClipboardSearchKeyAction::ActivateSelected:
             if (!filtered.empty()) {
                 int idx = std::clamp(frame.clipboardSelectedRow < 0 ? 0 : frame.clipboardSelectedRow, 0,
                                      static_cast<int>(filtered.size()) - 1);
@@ -1158,9 +1210,96 @@ struct Host {
                     settings.send(L"clipboardCopy", row.id);
                     exitClipboardSearch(true, true);
                 }
-            } else {
-                exitClipboardSearch(true, true);
             }
+            return;
+        case ClipboardSearchKeyAction::SelectAll:
+            if (clipboardInput.selectAllText()) {
+                syncClipboardInputToFrame(false);
+                updateClipboardImePosition();
+            }
+            return;
+        case ClipboardSearchKeyAction::Copy:
+        case ClipboardSearchKeyAction::Cut:
+            if (!clipboardInput.inputText.empty() && window && OpenClipboard(window)) {
+                EmptyClipboard();
+                const size_t bytes = (clipboardInput.inputText.size() + 1) * sizeof(wchar_t);
+                if (HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+                    if (void* p = GlobalLock(hMem)) {
+                        std::memcpy(p, clipboardInput.inputText.c_str(), bytes);
+                        GlobalUnlock(hMem);
+                        if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+                            GlobalFree(hMem);
+                        }
+                    } else {
+                        GlobalFree(hMem);
+                    }
+                }
+                CloseClipboard();
+                const DWORD seq = GetClipboardSequenceNumber();
+                if (seq != 0) settings.clipboardIgnoreSeq.store(seq);
+                if (action == ClipboardSearchKeyAction::Cut && clipboardInput.setInputText(L"")) {
+                    syncClipboardInputToFrame(true);
+                    updateClipboardImePosition();
+                }
+            }
+            return;
+        case ClipboardSearchKeyAction::Paste:
+            if (window && OpenClipboard(window)) {
+                if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+                    if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                        std::wstring pasted(raw);
+                        GlobalUnlock(hData);
+                        if (clipboardInput.insertText(pasted)) {
+                            syncClipboardInputToFrame(true);
+                            updateClipboardImePosition();
+                        }
+                    }
+                }
+                CloseClipboard();
+            }
+            return;
+        case ClipboardSearchKeyAction::Backspace:
+            if (clipboardInput.backspace()) {
+                syncClipboardInputToFrame(true);
+                updateClipboardImePosition();
+            }
+            return;
+        case ClipboardSearchKeyAction::DeleteWordBackward:
+            if (clipboardInput.deleteWordBackward()) {
+                syncClipboardInputToFrame(true);
+                updateClipboardImePosition();
+            }
+            return;
+        case ClipboardSearchKeyAction::DeleteForward:
+            if (clipboardInput.deleteForward()) {
+                syncClipboardInputToFrame(true);
+                updateClipboardImePosition();
+            }
+            return;
+        case ClipboardSearchKeyAction::MoveCaretLeft:
+            if (clipboardInput.moveCaretLeft()) {
+                syncClipboardInputToFrame(false);
+                updateClipboardImePosition();
+            }
+            return;
+        case ClipboardSearchKeyAction::MoveCaretRight:
+            if (clipboardInput.moveCaretRight()) {
+                syncClipboardInputToFrame(false);
+                updateClipboardImePosition();
+            }
+            return;
+        case ClipboardSearchKeyAction::MoveCaretHome:
+            if (clipboardInput.moveCaretHome()) {
+                syncClipboardInputToFrame(false);
+                updateClipboardImePosition();
+            }
+            return;
+        case ClipboardSearchKeyAction::MoveCaretEnd:
+            if (clipboardInput.moveCaretEnd()) {
+                syncClipboardInputToFrame(false);
+                updateClipboardImePosition();
+            }
+            return;
         }
     }
 
@@ -3486,7 +3625,8 @@ struct Host {
                 if (!host->settings.locked && !host->settings.fullscreen && !host->manual) {
                     host->opening = true;
                     host->activity = Clock::now();
-                    host->frame.clipboardQuery.clear();
+                    host->clipboardInput.reset();
+                    host->syncClipboardInputToFrame(true);
                     host->frame.clipboardScroll = 0;
                     host->frame.clipboardSelectedRow = 0;
                     host->enterClipboardSearch(true);
@@ -3502,6 +3642,54 @@ struct Host {
                 if (key == kClipboardRetryTimerId) {
                     KillTimer(hwnd, kClipboardRetryTimerId);
                     host->tryCaptureClipboard(host->clipboardRetryAttempt);
+                    return 0;
+                }
+                break;
+            case WM_IME_STARTCOMPOSITION:
+                if (host->frame.clipboardSearchActive && host->frame.activity &&
+                    host->frame.activity->card == Card::clipboard) {
+                    host->clipboardImeComposing = true;
+                    host->updateClipboardImePosition();
+                    return 0;
+                }
+                break;
+            case WM_IME_COMPOSITION:
+                if (host->frame.clipboardSearchActive && host->frame.activity &&
+                    host->frame.activity->card == Card::clipboard) {
+                    if (HIMC imc = ImmGetContext(hwnd)) {
+                        bool textChanged = false;
+                        if (param & GCS_RESULTSTR) {
+                            const LONG bytes = ImmGetCompositionStringW(imc, GCS_RESULTSTR, nullptr, 0);
+                            if (bytes > 0) {
+                                std::wstring committed(static_cast<size_t>(bytes) / sizeof(wchar_t), L'\0');
+                                ImmGetCompositionStringW(imc, GCS_RESULTSTR, committed.data(),
+                                                         static_cast<DWORD>(bytes));
+                                textChanged = host->clipboardInput.commitComposition(committed) || textChanged;
+                            }
+                        }
+                        if (param & GCS_COMPSTR) {
+                            const LONG bytes = ImmGetCompositionStringW(imc, GCS_COMPSTR, nullptr, 0);
+                            if (bytes > 0) {
+                                std::wstring comp(static_cast<size_t>(bytes) / sizeof(wchar_t), L'\0');
+                                ImmGetCompositionStringW(imc, GCS_COMPSTR, comp.data(), static_cast<DWORD>(bytes));
+                                host->clipboardInput.setComposition(comp);
+                            } else {
+                                host->clipboardInput.clearComposition();
+                            }
+                        }
+                        ImmReleaseContext(hwnd, imc);
+                        host->syncClipboardInputToFrame(textChanged);
+                        host->updateClipboardImePosition();
+                    }
+                    return 0;
+                }
+                break;
+            case WM_IME_ENDCOMPOSITION:
+                if (host->frame.clipboardSearchActive && host->frame.activity &&
+                    host->frame.activity->card == Card::clipboard) {
+                    host->clipboardImeComposing = false;
+                    host->clipboardInput.clearComposition();
+                    host->syncClipboardInputToFrame(false);
                     return 0;
                 }
                 break;

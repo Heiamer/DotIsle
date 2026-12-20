@@ -3,6 +3,7 @@
 #include "a11y_policy.h"
 #include "i18n.h"
 #include "morph.h"
+#include "single_line_input.h"
 #include "tokens60.h"
 
 #include <algorithm>
@@ -200,24 +201,18 @@ struct QuickBarLayout {
     }
 };
 
-struct QuickBarState {
-    std::wstring inputText;
-    std::wstring compositionText;
+struct QuickBarState : island::SingleLineInputState {
     std::wstring token;
     std::wstring statusMessage;
-    size_t caret = 0;
-    bool selectAll = false;
     bool busy = false;
     bool hasError = false;
     unsigned request = 0;
 
     void reset() {
-        inputText.clear();
-        compositionText.clear();
+        SingleLineInputState::reset();
+        maxUnits = kMaxInputChars;
         token.clear();
         statusMessage.clear();
-        caret = 0;
-        selectAll = false;
         busy = false;
         hasError = false;
     }
@@ -231,95 +226,58 @@ struct QuickBarState {
     }
 
     void setInputText(std::wstring_view text) {
-        std::wstring cleaned(text);
-        std::erase_if(cleaned, [](wchar_t ch) { return ch == L'\r' || ch == L'\n'; });
-        if (cleaned.size() > kMaxInputChars) cleaned.resize(kMaxInputChars);
-        inputText = std::move(cleaned);
-        caret = inputText.size();
-        selectAll = false;
-        compositionText.clear();
+        maxUnits = kMaxInputChars;
+        SingleLineInputState::setInputText(text);
         invalidateParsedToken();
     }
 
     bool deleteSelection() {
-        if (!selectAll) return false;
-        inputText.clear();
-        caret = 0;
-        selectAll = false;
+        if (!SingleLineInputState::deleteSelection()) return false;
         invalidateParsedToken();
         return true;
     }
 
     void insertText(std::wstring_view text) {
         if (busy || text.empty()) return;
-        std::wstring cleaned(text);
-        std::erase_if(cleaned, [](wchar_t ch) { return ch == L'\r' || ch == L'\n'; });
-        if (cleaned.empty()) return;
-        deleteSelection();
-        const size_t room = (inputText.size() < kMaxInputChars) ? (kMaxInputChars - inputText.size()) : 0u;
-        if (cleaned.size() > room) cleaned.resize(room);
-        if (cleaned.empty()) return;
-        caret = std::min(caret, inputText.size());
-        inputText.insert(caret, cleaned);
-        caret += cleaned.size();
-        invalidateParsedToken();
+        maxUnits = kMaxInputChars;
+        if (SingleLineInputState::insertText(text)) {
+            invalidateParsedToken();
+        }
     }
 
     void backspace() {
         if (busy) return;
-        if (deleteSelection()) return;
-        if (caret > 0 && caret <= inputText.size()) {
-            inputText.erase(caret - 1, 1);
-            --caret;
+        if (SingleLineInputState::backspace()) {
             invalidateParsedToken();
         }
     }
 
     void delForward() {
         if (busy) return;
-        if (deleteSelection()) return;
-        if (caret < inputText.size()) {
-            inputText.erase(caret, 1);
+        if (SingleLineInputState::deleteForward()) {
             invalidateParsedToken();
         }
     }
 
-    void moveCaretLeft() {
-        selectAll = false;
-        if (caret > 0) --caret;
+    void deleteWordBackward() {
+        if (busy) return;
+        if (SingleLineInputState::deleteWordBackward()) {
+            invalidateParsedToken();
+        }
     }
-
-    void moveCaretRight() {
-        selectAll = false;
-        if (caret < inputText.size()) ++caret;
-    }
-
-    void moveCaretHome() {
-        selectAll = false;
-        caret = 0;
-    }
-
-    void moveCaretEnd() {
-        selectAll = false;
-        caret = inputText.size();
-    }
-
-    void setComposition(std::wstring_view comp) { compositionText = std::wstring(comp); }
 
     void commitComposition(std::wstring_view committed) {
-        compositionText.clear();
-        if (!committed.empty()) insertText(committed);
-    }
-
-    std::wstring displayInputText() const {
-        if (compositionText.empty()) return inputText;
-        const size_t pos = std::min(caret, inputText.size());
-        std::wstring out;
-        out.reserve(inputText.size() + compositionText.size());
-        out.append(inputText, 0, pos);
-        out.append(compositionText);
-        out.append(inputText, pos, std::wstring::npos);
-        return out;
+        if (busy) {
+            SingleLineInputState::clearComposition();
+            return;
+        }
+        maxUnits = kMaxInputChars;
+        const size_t prevLen = inputText.size();
+        const std::wstring prevText = inputText;
+        SingleLineInputState::commitComposition(committed);
+        if (inputText.size() != prevLen || inputText != prevText) {
+            invalidateParsedToken();
+        }
     }
 
     std::wstring primaryButtonLabel() const {

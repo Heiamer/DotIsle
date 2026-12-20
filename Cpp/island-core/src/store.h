@@ -105,12 +105,14 @@ struct Focus {
     void invalidate() {
         ++revision_;
         cachedList_ = nullptr;
+        cachedLocaleGen_ = UINT64_MAX;
     }
 
 private:
     uint64_t revision_ = 0;
     mutable Array cachedList_{nullptr};
     mutable uint64_t cachedRevision_ = UINT64_MAX;
+    mutable uint64_t cachedLocaleGen_ = UINT64_MAX;
     mutable uint64_t listRebuilds_ = 0;
 };
 struct Tasks {
