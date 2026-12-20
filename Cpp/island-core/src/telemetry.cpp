@@ -46,6 +46,8 @@ DWORD clampWait(DWORD current, ULONGLONG now, ULONGLONG due) {
     return current == INFINITE ? remaining : std::min(current, remaining);
 }
 
+constexpr ULONGLONG kMinBatteryIntervalMs = 1000ULL;
+
 struct PluginStampState {
     Path path;
     Extensions::FileStamp manifest;
@@ -62,10 +64,10 @@ TelemetryWorker::~TelemetryWorker() {
 void TelemetryWorker::start(HWND hostWindow, HANDLE externalStop, HANDLE notifyEvent, TelemetryConfig initialConfig,
                             Hooks hooks) {
     stop();
-    localStop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    wakeEvent.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     {
         std::scoped_lock lock(configLock);
+        localStop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        wakeEvent.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         config = std::move(initialConfig);
         pendingDevicesDirty = false;
         pendingDevicesReset = false;
@@ -85,61 +87,54 @@ void TelemetryWorker::start(HWND hostWindow, HANDLE externalStop, HANDLE notifyE
 }
 
 void TelemetryWorker::stop() {
-    if (localStop) SetEvent(localStop.get());
+    {
+        std::scoped_lock lock(configLock);
+        if (localStop) SetEvent(localStop.get());
+    }
     if (thread.joinable()) {
         thread.request_stop();
         thread.join();
     }
-    localStop.reset();
-    wakeEvent.reset();
+    {
+        std::scoped_lock lock(configLock);
+        localStop.reset();
+        wakeEvent.reset();
+    }
 }
 
 void TelemetryWorker::updateConfig(TelemetryConfig nextConfig) {
-    bool changed = false;
-    {
-        std::scoped_lock lock(configLock);
-        if (config != nextConfig) {
-            config = std::move(nextConfig);
-            changed = true;
-        }
+    std::scoped_lock lock(configLock);
+    if (config != nextConfig) {
+        config = std::move(nextConfig);
+        if (wakeEvent) SetEvent(wakeEvent.get());
     }
-    if (changed && wakeEvent) SetEvent(wakeEvent.get());
 }
 
 void TelemetryWorker::notifyDevicesChanged() {
-    {
-        std::scoped_lock lock(configLock);
-        pendingDevicesDirty = true;
-    }
+    std::scoped_lock lock(configLock);
+    pendingDevicesDirty = true;
     if (wakeEvent) SetEvent(wakeEvent.get());
 }
 
 void TelemetryWorker::notifyDevicesReset() {
-    {
-        std::scoped_lock lock(configLock);
-        pendingDevicesReset = true;
-    }
+    std::scoped_lock lock(configLock);
+    pendingDevicesReset = true;
     if (wakeEvent) SetEvent(wakeEvent.get());
 }
 
 void TelemetryWorker::requestMetricsRefresh(ULONGLONG durationMs) {
     const ULONGLONG target = GetTickCount64() + durationMs;
-    bool wake = false;
-    {
-        std::scoped_lock lock(configLock);
-        if (metricsDemandUntil == 0 || target > metricsDemandUntil + 500) {
-            wake = metricsDemandUntil == 0;
-            metricsDemandUntil = target;
-        }
+    std::scoped_lock lock(configLock);
+    if (metricsDemandUntil == 0 || target > metricsDemandUntil + 500) {
+        const bool wake = metricsDemandUntil == 0;
+        metricsDemandUntil = target;
+        if (wake && wakeEvent) SetEvent(wakeEvent.get());
     }
-    if (wake && wakeEvent) SetEvent(wakeEvent.get());
 }
 
 void TelemetryWorker::requestImmediateMetrics() {
-    {
-        std::scoped_lock lock(configLock);
-        pendingImmediateMetrics = true;
-    }
+    std::scoped_lock lock(configLock);
+    pendingImmediateMetrics = true;
     if (wakeEvent) SetEvent(wakeEvent.get());
 }
 
@@ -157,8 +152,14 @@ TelemetryEvents TelemetryWorker::drainEvents() {
 }
 
 bool TelemetryWorker::stopRequested(HANDLE externalStop) const {
-    if (localStop && WaitForSingleObject(localStop.get(), 0) == WAIT_OBJECT_0) return true;
-    if (externalStop && WaitForSingleObject(externalStop, 0) == WAIT_OBJECT_0) return true;
+    if (localStop) {
+        const DWORD res = WaitForSingleObject(localStop.get(), 0);
+        if (res == WAIT_OBJECT_0 || res == WAIT_FAILED) return true;
+    }
+    if (externalStop) {
+        const DWORD res = WaitForSingleObject(externalStop, 0);
+        if (res == WAIT_OBJECT_0 || res == WAIT_FAILED) return true;
+    }
     return false;
 }
 
@@ -235,7 +236,8 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
 
         // 3. Wireless batteries (PnP + Bluetooth enumeration on worker thread)
         if (cfg.production && cfg.sampleBatteries && now >= nextBattery) {
-            nextBattery = now + cfg.batteryIntervalMs;
+            const ULONGLONG batteryInterval = std::max<ULONGLONG>(cfg.batteryIntervalMs, kMinBatteryIntervalMs);
+            nextBattery = now + batteryInterval;
             curBatteries = hooks.batterySampler ? hooks.batterySampler() : queryWirelessBatteries();
         }
         if (stopRequested(externalStop)) break;
@@ -331,10 +333,28 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
         if (cfg.pollSystemState) waitMs = clampWait(waitMs, after, sysState.next);
         if (!cfg.plugins.empty()) waitMs = clampWait(waitMs, after, nextPlugins);
 
-        HANDLE handles[3]{localStop.get(), wakeEvent.get(), externalStop};
-        DWORD count = externalStop ? 3 : 2;
+        HANDLE handles[3]{};
+        DWORD count = 0;
+        DWORD localStopIdx = WAIT_FAILED;
+        DWORD externalStopIdx = WAIT_FAILED;
+        if (localStop) {
+            localStopIdx = count;
+            handles[count++] = localStop.get();
+        }
+        if (wakeEvent) {
+            handles[count++] = wakeEvent.get();
+        }
+        if (externalStop) {
+            externalStopIdx = count;
+            handles[count++] = externalStop;
+        }
+        if (count == 0) break;
         DWORD waited = WaitForMultipleObjects(count, handles, FALSE, waitMs);
-        if (waited == WAIT_OBJECT_0 || (externalStop && waited == WAIT_OBJECT_0 + 2)) break;
+        if (waited == WAIT_FAILED) break;
+        if ((localStopIdx != WAIT_FAILED && waited == WAIT_OBJECT_0 + localStopIdx) ||
+            (externalStopIdx != WAIT_FAILED && waited == WAIT_OBJECT_0 + externalStopIdx)) {
+            break;
+        }
     }
 
     devWatch.stop();
