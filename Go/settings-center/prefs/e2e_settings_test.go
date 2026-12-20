@@ -187,3 +187,114 @@ func TestSettingsJsonFullSchemaBackupRestoreResetE2E(t *testing.T) {
 		t.Fatalf("expected automatic pre-reset backup at %s: %v", resetRes.AutoBackupPath, err)
 	}
 }
+
+// TestThreeStateSettingsMigrationAndFallback covers the three startup config
+// states required by the Phase 1 release gate:
+//  1. Fresh zero-config (Data/settings.json absent)
+//  2. Legacy migration (m3eLight/m3eDark -> couiLight/couiDark + lossless fields)
+//  3. Corrupted config (illegal JSON safely rejected without clobbering or panic)
+func TestThreeStateSettingsMigrationAndFallback(t *testing.T) {
+	t.Run("FreshZeroConfig", func(t *testing.T) {
+		dataDir := t.TempDir()
+		migrated, err := MigrateLegacySettingsFile(dataDir)
+		if err != nil || migrated {
+			t.Fatalf("MigrateLegacySettingsFile(empty) = (%v, %v), want (false, nil)", migrated, err)
+		}
+		prefsPath, _, _ := Paths(dataDir)
+		p, err := Load(prefsPath)
+		if err != nil {
+			t.Fatalf("Load(missing preferences.json) returned error: %v", err)
+		}
+		if p.ControlCenterTheme != "Original" || p.Schema != 3 {
+			t.Fatalf("unexpected default prefs: %+v", p)
+		}
+	})
+
+	t.Run("LegacyM3EMigrationLossless", func(t *testing.T) {
+		dataDir := t.TempDir()
+		settingsPath := filepath.Join(dataDir, "settings.json")
+		legacy := map[string]any{
+			"SettingsTheme":           "Dark",
+			"StartupSignatureEnabled": false,
+			"DesktopWidgetMaterial":   "m3eLight",
+			"DesktopWidgets": []any{
+				map[string]any{"id": "clock-1", "material": "m3eDark"},
+				map[string]any{"id": "weather-1", "Material": "m3eLight"},
+			},
+			"LegacyUnknownKey": map[string]any{"preserved": true},
+		}
+		raw, _ := json.MarshalIndent(legacy, "", "  ")
+		if err := os.WriteFile(settingsPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		migrated, err := MigrateLegacySettingsFile(dataDir)
+		if err != nil || !migrated {
+			t.Fatalf("MigrateLegacySettingsFile(legacy) = (%v, %v), want (true, nil)", migrated, err)
+		}
+
+		afterBytes, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var after map[string]any
+		if err := json.Unmarshal(afterBytes, &after); err != nil {
+			t.Fatal(err)
+		}
+		if after["DesktopWidgetMaterial"] != "couiLight" {
+			t.Fatalf("DesktopWidgetMaterial = %v, want couiLight", after["DesktopWidgetMaterial"])
+		}
+		if after["StartupSignatureEnabled"] != false {
+			t.Fatalf("StartupSignatureEnabled was not preserved: %v", after["StartupSignatureEnabled"])
+		}
+		if unknown, ok := after["LegacyUnknownKey"].(map[string]any); !ok || unknown["preserved"] != true {
+			t.Fatalf("LegacyUnknownKey was not preserved losslessly: %#v", after["LegacyUnknownKey"])
+		}
+		widgets, _ := after["DesktopWidgets"].([]any)
+		if len(widgets) != 2 {
+			t.Fatalf("DesktopWidgets len = %d, want 2", len(widgets))
+		}
+		if w0, _ := widgets[0].(map[string]any); w0["material"] != "couiDark" {
+			t.Fatalf("DesktopWidgets[0].material = %v, want couiDark", w0["material"])
+		}
+		if w1, _ := widgets[1].(map[string]any); w1["Material"] != "couiLight" {
+			t.Fatalf("DesktopWidgets[1].Material = %v, want couiLight", w1["Material"])
+		}
+
+		// Second call must be an idempotent no-op.
+		migrated2, err := MigrateLegacySettingsFile(dataDir)
+		if err != nil || migrated2 {
+			t.Fatalf("second MigrateLegacySettingsFile = (%v, %v), want (false, nil)", migrated2, err)
+		}
+	})
+
+	t.Run("CorruptedJsonSafeFallback", func(t *testing.T) {
+		dataDir := t.TempDir()
+		corrupt := []byte("{corrupted json payload!!!")
+		settingsPath := filepath.Join(dataDir, "settings.json")
+		prefsPath, _, _ := Paths(dataDir)
+		if err := os.WriteFile(settingsPath, corrupt, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(prefsPath, corrupt, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		migrated, err := MigrateLegacySettingsFile(dataDir)
+		if err == nil || migrated {
+			t.Fatalf("MigrateLegacySettingsFile(corrupt) = (%v, %v), want (false, error)", migrated, err)
+		}
+		// Original corrupted settings.json must remain untouched for forensics/recovery.
+		kept, _ := os.ReadFile(settingsPath)
+		if string(kept) != string(corrupt) {
+			t.Fatalf("corrupted settings.json was unexpectedly modified: %q", string(kept))
+		}
+		p, err := Load(prefsPath)
+		if err == nil {
+			t.Fatal("Load(corrupt preferences.json) expected error")
+		}
+		if p.ControlCenterTheme != "Original" || p.Schema != 3 {
+			t.Fatalf("Load(corrupt) did not fall back to defaults: %+v", p)
+		}
+	})
+}

@@ -123,6 +123,9 @@ func main() {
 	}
 	i18n.SetLanguage(p.Language)
 
+	if _, err := prefs.MigrateLegacySettingsFile(data); err != nil {
+		log.Printf("settings migration: %v", err)
+	}
 	app := &ui.App{Prefs: p, Data: data, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
 	if initialRoute != "" {
 		app.NavigateRoute(initialRoute)
@@ -286,6 +289,7 @@ func main() {
 					if st.Exited {
 						closeAPI()
 						host.Stop()
+						time.AfterFunc(1500*time.Millisecond, func() { os.Exit(0) })
 						mygo.App.Quit()
 						return
 					}

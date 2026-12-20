@@ -738,6 +738,72 @@ func NormalizeWidgetMaterial(key string, dark bool) string {
 	return "solidLight"
 }
 
+func migrateLegacyMaterialValue(raw any) (string, bool) {
+	s, ok := raw.(string)
+	if !ok {
+		return "", false
+	}
+	switch s {
+	case "m3eLight":
+		return "couiLight", true
+	case "m3eDark":
+		return "couiDark", true
+	default:
+		return s, false
+	}
+}
+
+// MigrateLegacySettingsFile performs an in-place, lossless migration of legacy
+// m3eLight/m3eDark widget material keys in <dataDir>/settings.json to
+// couiLight/couiDark. Missing files are a no-op (migrated=false, err=nil);
+// corrupted JSON files are left untouched and return an error so startup can
+// safely fall back to defaults without crashing.
+func MigrateLegacySettingsFile(dataDir string) (bool, error) {
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(raw) > 2*1024*1024 {
+		return false, ErrPrefs("settings.json 超过大小上限，原文件已保留")
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return false, err
+	}
+	migrated := false
+	for _, key := range []string{"DesktopWidgetMaterial", "WidgetMaterial"} {
+		if next, ok := migrateLegacyMaterialValue(root[key]); ok {
+			root[key] = next
+			migrated = true
+		}
+	}
+	if items, ok := root["DesktopWidgets"].([]any); ok {
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, field := range []string{"material", "Material"} {
+				if next, changed := migrateLegacyMaterialValue(m[field]); changed {
+					m[field] = next
+					migrated = true
+				}
+			}
+		}
+	}
+	if !migrated {
+		return false, nil
+	}
+	if err := atomicSave(settingsPath, root); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ---- internal map helpers ---------------------------------------------------
 
 func readMapBool(m map[string]any, key string, def bool) bool {
