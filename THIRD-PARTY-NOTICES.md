@@ -137,3 +137,10 @@ QQ 音乐的本机媒体订阅及消息解析移植自同一提交的 `src/BrimD
 ## QuotaView Windows 快捷问答（历史 MIT 版本）
 
 `Duoasa/QuotaView` 的 `v0.8.3-win.13`（提交 `7c163500afb7a75ce6fe48e54664abe83d038870`）。将 `Windows/windows/src/core/codex-desktop.cjs`、`codex-desktop-state.cjs` 中跟随会话和结构化问答的部分逻辑，以及 `Windows/webview2/native/CodexDesktopPipe.cs` 的连接校验移植到 Rust `agent_desktop.rs`。保留上游署名和 MIT 许可全文（`licenses/QuotaView-Windows-MIT.txt`）。圆环 UI 由点屿原生绘制；没有引入 QuotaView 资源、运行时或现行 GPL-3.0-only 分支的实现。BrimDeck 部分仍按原 Apache-2.0 条目处理。
+
+## suqi8/coui（ColorOS 17 / COUI 17 设计规范与动效参考）
+
+- **项目与仓库**：`suqi8/coui`（https://github.com/suqi8/coui ，默认分支 `coui17`）
+- **开源协议**：Apache License 2.0
+- **引用范围**：参考其 ColorOS 17（COUI 17）色彩层级、圆角、间距节奏、字阶规范及物理动效参数，用于 `Go/settings-center/` 控制中心 2.0 与 `Cpp/island-core/` 可选 `couiLight`/`couiDark` 桌面小组件主题；相关界面、设计令牌与弹簧动效求解器均由点屿以 Go/C++ 原生实现，不打包或分发上游源码及二进制产物。
+- **完整许可**：`licenses/suqi8-coui-Apache-2.0.txt`
