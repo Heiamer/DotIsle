@@ -993,6 +993,7 @@ struct Host {
         if (locationHook) {
             locationHookPid = target.pid;
             locationHookTid = target.tid;
+            shellProbeRequested = true;
         }
     }
 
@@ -2575,6 +2576,10 @@ struct Host {
         } else if (old->value != next->value) {
             frame.previousClock = old->value;
             clockTick = Clock::now();
+        }
+        if (!old || shouldRequestShellProbeOnActivityChange(old->hideFullscreen, old->persistent.avoidMaximized,
+                                                            next->hideFullscreen, next->persistent.avoidMaximized)) {
+            shellProbeRequested = true;
         }
         frame.activity = next;
         const int shelfMaxScroll = next->shelfRows.size() > 4u ? static_cast<int>(next->shelfRows.size() - 4u) : 0;

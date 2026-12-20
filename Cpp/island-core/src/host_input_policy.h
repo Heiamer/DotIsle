@@ -62,4 +62,12 @@ struct RawKeyboardPolicyInputs {
            !in.fullscreen;
 }
 
+/// Returns true when fullscreen-hide or maximized-avoidance settings change on an activity update,
+/// requiring an immediate one-shot shell fullscreen probe to clear any stale fullscreen state.
+[[nodiscard]] constexpr bool shouldRequestShellProbeOnActivityChange(bool oldHideFullscreen, bool oldAvoidMaximized,
+                                                                     bool newHideFullscreen,
+                                                                     bool newAvoidMaximized) noexcept {
+    return (oldHideFullscreen != newHideFullscreen) || (oldAvoidMaximized != newAvoidMaximized);
+}
+
 } // namespace island
