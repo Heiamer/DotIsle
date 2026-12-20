@@ -46,18 +46,6 @@ var geometryMatrixPages60 = []layoutPageCase{
 	{name: "sedentary", page: PageSedentary60},
 }
 
-var diagMatrixErrors int
-
-func matrixErrorf(t *testing.T, format string, args ...any) {
-	t.Helper()
-	msg := fmt.Sprintf(format, args...)
-	if diagMatrixErrors < 8 {
-		diagMatrixErrors++
-		fmt.Printf("::error::[layout_matrix] %s\n", msg)
-	}
-	t.Error(msg)
-}
-
 func assertInteractiveGeometryInvariants(t *testing.T, contextLabel string, nodes []ui.AccessInfo, vpW, vpH float32) int {
 	t.Helper()
 	const boundsTol float32 = 0.5
@@ -73,21 +61,21 @@ func assertInteractiveGeometryInvariants(t *testing.T, contextLabel string, node
 			continue
 		}
 		if !isFiniteRect(r) {
-			matrixErrorf(t, "%s: non-finite bounds for role=%v name=%q: %+v", contextLabel, n.Role, n.Name, r)
+			t.Errorf("%s: non-finite bounds for role=%v name=%q: %+v", contextLabel, n.Role, n.Name, r)
 			continue
 		}
 		if !isInteractiveControlRole(n.Role) {
 			continue
 		}
 		if r.X < -boundsTol || r.Y < -boundsTol || r.X+r.W > vpW+boundsTol || r.Y+r.H > vpH+boundsTol {
-			matrixErrorf(t, "%s: interactive control out of viewport [0..%.0f, 0..%.0f]: role=%v name=%q rect=%+v",
+			t.Errorf("%s: interactive control out of viewport [0..%.0f, 0..%.0f]: role=%v name=%q rect=%+v",
 				contextLabel, vpW, vpH, n.Role, n.Name, r)
 		}
 		interactive = append(interactive, n)
 	}
 
 	if len(interactive) == 0 {
-		matrixErrorf(t, "%s: no visible interactive controls rendered", contextLabel)
+		t.Errorf("%s: no visible interactive controls rendered", contextLabel)
 		return 0
 	}
 
@@ -100,14 +88,14 @@ func assertInteractiveGeometryInvariants(t *testing.T, contextLabel string, node
 				continue
 			}
 			if rectApproxEqual(aNode.Bounds, bNode.Bounds, 1.5) {
-				matrixErrorf(t, "%s: coincident interactive controls overlap (area=%.1f): [%v %q %+v] vs [%v %q %+v]",
+				t.Errorf("%s: coincident interactive controls overlap (area=%.1f): [%v %q %+v] vs [%v %q %+v]",
 					contextLabel, area, aNode.Role, aNode.Name, aNode.Bounds, bNode.Role, bNode.Name, bNode.Bounds)
 				continue
 			}
 			if rectContains(aNode.Bounds, bNode.Bounds, 1.5) || rectContains(bNode.Bounds, aNode.Bounds, 1.5) {
 				continue
 			}
-			matrixErrorf(t, "%s: sibling interactive controls overlap (area=%.1f): [%v %q %+v] vs [%v %q %+v]",
+			t.Errorf("%s: sibling interactive controls overlap (area=%.1f): [%v %q %+v] vs [%v %q %+v]",
 				contextLabel, area, aNode.Role, aNode.Name, aNode.Bounds, bNode.Role, bNode.Name, bNode.Bounds)
 		}
 	}
@@ -166,26 +154,26 @@ func TestLayoutGeometryMatrixPages(t *testing.T) {
 
 							if pg.isSettings {
 								if a.settingsPanel.scroll.MaxX > boundsTol {
-									matrixErrorf(t, "%s: settings panel horizontal overflow MaxX=%.2f", ctxLabel, a.settingsPanel.scroll.MaxX)
+									t.Errorf("%s: settings panel horizontal overflow MaxX=%.2f", ctxLabel, a.settingsPanel.scroll.MaxX)
 								}
 								if a.settingsPanel.bodyHeight <= 0 {
-									matrixErrorf(t, "%s: settings panel non-positive bodyHeight=%.2f", ctxLabel, a.settingsPanel.bodyHeight)
+									t.Errorf("%s: settings panel non-positive bodyHeight=%.2f", ctxLabel, a.settingsPanel.bodyHeight)
 								}
 							} else if pg.page == PageIsland60 {
 								sec := pg.islandSection
 								if a.islandSectionScroll60[sec].MaxX > boundsTol {
-									matrixErrorf(t, "%s: island section %d horizontal overflow MaxX=%.2f", ctxLabel, sec, a.islandSectionScroll60[sec].MaxX)
+									t.Errorf("%s: island section %d horizontal overflow MaxX=%.2f", ctxLabel, sec, a.islandSectionScroll60[sec].MaxX)
 								}
 								if a.contentH[PageIsland60] <= 0 {
-									matrixErrorf(t, "%s: non-positive contentH=%.2f", ctxLabel, a.contentH[PageIsland60])
+									t.Errorf("%s: non-positive contentH=%.2f", ctxLabel, a.contentH[PageIsland60])
 								}
 							} else {
 								base := a.centerPage()
 								if a.Scroll[base].MaxX > boundsTol {
-									matrixErrorf(t, "%s: horizontal overflow MaxX=%.2f", ctxLabel, a.Scroll[base].MaxX)
+									t.Errorf("%s: horizontal overflow MaxX=%.2f", ctxLabel, a.Scroll[base].MaxX)
 								}
 								if a.contentH[base] <= 0 {
-									matrixErrorf(t, "%s: non-positive contentH=%.2f", ctxLabel, a.contentH[base])
+									t.Errorf("%s: non-positive contentH=%.2f", ctxLabel, a.contentH[base])
 								}
 							}
 
@@ -201,7 +189,7 @@ func TestLayoutGeometryMatrixPages(t *testing.T) {
 							closeLabel := i18n.Tr("关闭")
 							if rect, ok := tt.Find(closeLabel); ok {
 								if !isFiniteRect(rect) || rect.X < -boundsTol || rect.Y < -boundsTol || rect.X+rect.W > vpW+boundsTol || rect.Y+rect.H > vpH+boundsTol {
-									matrixErrorf(t, "%s: tt.Find(%q) out of bounds: %+v", ctxLabel, closeLabel, rect)
+									t.Errorf("%s: tt.Find(%q) out of bounds: %+v", ctxLabel, closeLabel, rect)
 								}
 							}
 						})
@@ -421,11 +409,11 @@ func TestLayoutGeometryMatrixModals(t *testing.T) {
 								probe := mc.findProbe()
 								rect, ok := tt.Find(probe)
 								if !ok {
-									matrixErrorf(t, "%s: expected control %q not found via tt.Find", ctxLabel, probe)
+									t.Errorf("%s: expected control %q not found via tt.Find", ctxLabel, probe)
 								} else if !isFiniteRect(rect) || rect.W <= 0 || rect.H <= 0 ||
 									rect.X < -boundsTol || rect.Y < -boundsTol ||
 									rect.X+rect.W > vpW+boundsTol || rect.Y+rect.H > vpH+boundsTol {
-									matrixErrorf(t, "%s: tt.Find(%q) invalid/out-of-bounds rect=%+v", ctxLabel, probe, rect)
+									t.Errorf("%s: tt.Find(%q) invalid/out-of-bounds rect=%+v", ctxLabel, probe, rect)
 								}
 							}
 						})
