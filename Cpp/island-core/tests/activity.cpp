@@ -1086,6 +1086,116 @@ static void checkTelemetryWorker() {
         const ULONGLONG elapsed = GetTickCount64() - t0;
         expect(elapsed < 1000, "telemetry worker must exit within 1 second on server.stop");
     }
+
+    // 3. Verify repeated requestMetricsRefresh wakes the worker immediately after prior demand expires
+    {
+        UniqueHandle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        UniqueHandle notifyEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        TelemetryConfig cfg;
+        cfg.production = true;
+
+        TelemetryWorker worker;
+        worker.start(nullptr, stopEvent.get(), notifyEvent.get(), cfg);
+        expect(WaitForSingleObject(notifyEvent.get(), 2000) == WAIT_OBJECT_0,
+               "initial telemetry snapshot wakeup for refresh test");
+        Sleep(40);
+        const uint64_t baselineWakes = worker.wakeCountForTest();
+
+        // First demand window (60ms) must wake the parked worker immediately
+        worker.requestMetricsRefresh(60);
+        bool wokeFirst = false;
+        for (int i = 0; i < 40; ++i) {
+            if (worker.wakeCountForTest() > baselineWakes) {
+                wokeFirst = true;
+                break;
+            }
+            Sleep(10);
+        }
+        expect(wokeFirst, "first requestMetricsRefresh must wake parked telemetry worker");
+
+        // Wait for the 60ms demand window to expire and worker to settle back to sleep
+        Sleep(140);
+        const uint64_t afterFirstExpiry = worker.wakeCountForTest();
+
+        // Second demand after expiry must ALSO wake the worker immediately (regression for metricsDemandUntil == 0 bug)
+        worker.requestMetricsRefresh(60);
+        bool wokeSecond = false;
+        for (int i = 0; i < 40; ++i) {
+            if (worker.wakeCountForTest() > afterFirstExpiry) {
+                wokeSecond = true;
+                break;
+            }
+            Sleep(10);
+        }
+        expect(wokeSecond, "expired requestMetricsRefresh must wake telemetry worker again");
+        worker.stop();
+    }
+
+    // 4. Verify Model::buildTelemetryConfig gates taskbar/widget/audio/battery polling on lock and fullscreen
+    {
+        auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-telemetry-gate-test-");
+        struct Cleanup {
+            Path path;
+            ~Cleanup() {
+                std::error_code ec;
+                std::filesystem::remove_all(path, ec);
+            }
+        } cleanup{root};
+        std::filesystem::create_directories(root);
+        SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+        struct EnvReset {
+            ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+        } envReset;
+
+        auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr),
+                                    nullptr);
+        expect(host != nullptr, "telemetry gate test host");
+        struct HostCleanup {
+            HWND hwnd;
+            ~HostCleanup() { DestroyWindow(hwnd); }
+        } hostCleanup{host};
+
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.cpp.telemetry_gate";
+        server.data = root / L"fresh";
+        server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        server.osdEnabled = true;
+
+        Model model(server, host);
+        model.config.SetNamedValue(L"dockMode", str(L"Taskbar"));
+        model.config.SetNamedValue(L"IslandResidentShowSystem", flag(true));
+        model.config.SetNamedValue(L"IslandResidentShowDevices", flag(true));
+        model.desktopGpu = true;
+        model.desktopNet = true;
+        model.desktopDisk = true;
+        model.desktopAudio = true;
+
+        // Unlocked & non-fullscreen: desktop widget metrics & audio are active
+        server.locked = false;
+        server.fullscreen = false;
+        const auto visibleCfg = model.buildTelemetryConfig();
+        expect(visibleCfg.sampleMetrics && visibleCfg.collectGpu && visibleCfg.collectNet && visibleCfg.collectDisk &&
+                   visibleCfg.collectAudio,
+               "unlocked desktop must enable widget telemetry flags");
+
+        // Locked: all surface-dependent telemetry flags must be gated off
+        server.locked = true;
+        const auto lockedCfg = model.buildTelemetryConfig();
+        expect(!lockedCfg.taskbarOrSide && !lockedCfg.sampleMetrics && !lockedCfg.collectGpu && !lockedCfg.collectNet &&
+                   !lockedCfg.collectDisk && !lockedCfg.collectAudio && !lockedCfg.sampleBatteries &&
+                   !lockedCfg.pollSystemState,
+               "locked screen must gate off all surface-dependent telemetry polling");
+
+        // Fullscreen: all surface-dependent telemetry flags must be gated off
+        server.locked = false;
+        server.fullscreen = true;
+        const auto fullCfg = model.buildTelemetryConfig();
+        expect(!fullCfg.taskbarOrSide && !fullCfg.sampleMetrics && !fullCfg.collectGpu && !fullCfg.collectNet &&
+                   !fullCfg.collectDisk && !fullCfg.collectAudio && !fullCfg.sampleBatteries &&
+                   !fullCfg.pollSystemState,
+               "fullscreen mode must gate off all surface-dependent telemetry polling");
+    }
 }
 
 static void checkAiQuotaSourceRemove() {

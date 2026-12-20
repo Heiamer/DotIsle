@@ -11,6 +11,7 @@
 #include "renderer.h"
 #include "media.h"
 #include "media_fallback.h"
+#include "netease_window.h"
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
@@ -529,8 +530,13 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
 }
 
 Model::~Model() {
+    if (calendarSyncWorker.joinable()) {
+        calendarSyncWorker.request_stop();
+        if (calendarFetchAdapter) calendarFetchAdapter->cancelActiveRequests();
+        calendarSyncWorker.join();
+    }
     if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
-    if (calendarSyncWorker.joinable()) calendarSyncWorker.join();
+    NeteaseWindow::shutdownAttentionGuard();
     imUiaCapturer.stop();
     aiSessionWorker.stop();
     telemetry.stop();
@@ -544,7 +550,8 @@ TelemetryConfig Model::buildTelemetryConfig() const {
     TelemetryConfig cfg;
     const bool production = server.media && !testPipe();
     const bool allow = allowAlerts();
-    const bool islandVisible = enabled && !server.manual && !server.fullscreen && !server.locked;
+    const bool surfaceVisible = !server.locked && !server.fullscreen;
+    const bool islandVisible = enabled && !server.manual && surfaceVisible;
     bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false;
     bool wantMetrics =
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
@@ -573,22 +580,21 @@ TelemetryConfig Model::buildTelemetryConfig() const {
         }
     }
     auto dm = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
-    const bool taskbarOrSide = production && (dm == L"Taskbar" || dm == L"Side");
+    const bool taskbarOrSide = production && surfaceVisible && (dm == L"Taskbar" || dm == L"Side");
     const bool residentDevices =
         config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
 
     cfg.production = production;
-    cfg.sampleMetrics = (islandVisible && wantMetrics) || desktopGpu || desktopNet || desktopDisk;
-    cfg.collectGpu = wantGpu || desktopGpu;
-    cfg.collectNet = wantNet || desktopNet;
-    cfg.collectDisk = wantDisk || desktopDisk;
+    cfg.sampleMetrics = (islandVisible && wantMetrics) || (surfaceVisible && (desktopGpu || desktopNet || desktopDisk));
+    cfg.collectGpu = wantGpu || (surfaceVisible && desktopGpu);
+    cfg.collectNet = wantNet || (surfaceVisible && desktopNet);
+    cfg.collectDisk = wantDisk || (surfaceVisible && desktopDisk);
     cfg.collectMic = wantMic;
-    cfg.collectAudio = desktopAudio;
+    cfg.collectAudio = surfaceVisible && desktopAudio;
     cfg.taskbarOrSide = taskbarOrSide;
-    cfg.sampleBatteries = production && (residentDevices || taskbarOrSide);
+    cfg.sampleBatteries = production && surfaceVisible && (residentDevices || taskbarOrSide);
     cfg.batteryIntervalMs = taskbarOrSide ? 10000ULL : 30000ULL;
-    cfg.pollSystemState =
-        production && enabled && !server.manual && server.osdEnabled && !server.locked && !server.fullscreen;
+    cfg.pollSystemState = production && enabled && !server.manual && server.osdEnabled && surfaceVisible;
     cfg.devices = DeviceConfig::fromSettings(config, allow && production);
     cfg.plugins = extensions.enabledTargets();
     return cfg;
@@ -5846,10 +5852,11 @@ void Model::startCalendarSyncAsync(bool allowNetwork) {
 
     calendarSync.setSyncing(true);
     if (calendarSyncWorker.joinable()) calendarSyncWorker.join();
-    calendarSyncWorker =
-        std::jthread([this, srcs = std::move(sources), vals = std::move(validators), startUtc, tzOffsetSec]() {
+    calendarSyncWorker = std::jthread(
+        [this, srcs = std::move(sources), vals = std::move(validators), startUtc, tzOffsetSec](std::stop_token st) {
             auto payloads = calendar_sync::fetchAndParseSourcesConcurrent(
-                srcs, vals, *calendarFetchAdapter, startUtc, tzOffsetSec, calendar_sync::kMaxConcurrentFetches);
+                srcs, vals, *calendarFetchAdapter, startUtc, tzOffsetSec, calendar_sync::kMaxConcurrentFetches, st);
+            if (st.stop_requested()) return;
             const int64_t doneUtc =
                 std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
                     .count();

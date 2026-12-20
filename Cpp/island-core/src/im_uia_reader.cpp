@@ -668,12 +668,14 @@ void ImUiaBodyCapturer::start(const ImAggregatorConfig& initialConfig) {
     {
         std::scoped_lock lock(configMutex_);
         config_ = initialConfig;
+        ++configGeneration_;
     }
 #ifdef _WIN32
     if (worker_.joinable()) {
         wakeCv_.notify_all();
         return;
     }
+    wakeupCount_.store(0, std::memory_order_release);
     running_.store(true, std::memory_order_release);
     worker_ = std::jthread([this](std::stop_token st) { workerLoop(st); });
 #else
@@ -694,6 +696,7 @@ void ImUiaBodyCapturer::updateConfig(const ImAggregatorConfig& config) {
     {
         std::scoped_lock lock(configMutex_);
         config_ = config;
+        ++configGeneration_;
     }
     wakeCv_.notify_all();
 }
@@ -713,6 +716,10 @@ bool ImUiaBodyCapturer::running() const noexcept {
     return running_.load(std::memory_order_acquire);
 }
 
+uint64_t ImUiaBodyCapturer::wakeupCountForTest() const noexcept {
+    return wakeupCount_.load(std::memory_order_acquire);
+}
+
 void ImUiaBodyCapturer::workerLoop(std::stop_token stopToken) {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -727,6 +734,11 @@ void ImUiaBodyCapturer::workerLoop(std::stop_token stopToken) {
         if (uia && walker && cacheReq) return true;
         if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) || !uia) {
             return false;
+        }
+        ComPtr<IUIAutomation2> uia2;
+        if (SUCCEEDED(uia.As(&uia2)) && uia2) {
+            (void)uia2->put_ConnectionTimeout(1500);
+            (void)uia2->put_TransactionTimeout(2500);
         }
         if (FAILED(uia->get_ControlViewWalker(&walker)) || !walker) {
             uia.Reset();
@@ -744,22 +756,38 @@ void ImUiaBodyCapturer::workerLoop(std::stop_token stopToken) {
         return true;
     };
 
+    auto isUiaTargetEnabled = [](const ImAggregatorConfig& c) noexcept {
+        return c.enabled && c.uiaBodyCapture && (c.wechat || c.dingTalkEnabled || c.feishuEnabled);
+    };
+
     UiaConversationTracker tracker;
+    uint64_t observedGen = 0;
 
     while (!stopToken.stop_requested()) {
         ImAggregatorConfig cfg{};
         {
             std::unique_lock lock(configMutex_);
-            wakeCv_.wait_for(lock, stopToken, std::chrono::milliseconds(kDefaultPollIntervalMs), [] { return false; });
-            if (stopToken.stop_requested()) break;
-            cfg = config_;
+            if (!isUiaTargetEnabled(config_)) {
+                wakeCv_.wait(lock, stopToken,
+                             [&] { return configGeneration_ != observedGen && isUiaTargetEnabled(config_); });
+                if (stopToken.stop_requested()) break;
+                observedGen = configGeneration_;
+                cfg = config_;
+            } else {
+                if (observedGen == configGeneration_) {
+                    wakeCv_.wait_for(lock, stopToken, std::chrono::milliseconds(kDefaultPollIntervalMs),
+                                     [&] { return configGeneration_ != observedGen; });
+                    if (stopToken.stop_requested()) break;
+                }
+                observedGen = configGeneration_;
+                cfg = config_;
+                if (!isUiaTargetEnabled(cfg)) {
+                    continue;
+                }
+            }
         }
 
-        const bool anyUiaTargetEnabled =
-            cfg.enabled && cfg.uiaBodyCapture && (cfg.wechat || cfg.dingTalkEnabled || cfg.feishuEnabled);
-        if (!anyUiaTargetEnabled) {
-            continue;
-        }
+        wakeupCount_.fetch_add(1, std::memory_order_relaxed);
         if (!ensureUiaReady()) {
             continue;
         }

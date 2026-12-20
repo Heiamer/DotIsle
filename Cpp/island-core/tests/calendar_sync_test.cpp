@@ -952,6 +952,80 @@ void testCalDavXmlParsingAndDegradation() {
     }
 }
 
+void testConcurrentFetchStopTokenCancellation() {
+    struct CancellableMockAdapter final : public ICalendarFetchAdapter {
+        std::atomic<int> started{0};
+        std::atomic<int> cancelled{0};
+
+        FetchResult fetch(const CalendarSource&, size_t) override { return {}; }
+
+        FetchResult fetch(const CalendarSource& source, size_t, const FetchCacheValidators&,
+                          std::stop_token stopToken) override {
+            started.fetch_add(1, std::memory_order_relaxed);
+            if (stopToken.stop_requested()) {
+                cancelled.fetch_add(1, std::memory_order_relaxed);
+                return FetchResult{false, {}, "cancelled"};
+            }
+            if (source.id == "slow-1") {
+                for (int i = 0; i < 200; ++i) {
+                    if (stopToken.stop_requested()) {
+                        cancelled.fetch_add(1, std::memory_order_relaxed);
+                        return FetchResult{false, {}, "cancelled"};
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            return FetchResult{true,
+                               "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:" + source.id +
+                                   "\r\nSUMMARY:Event\r\nDTSTART:20261219T100500Z\r\nEND:VEVENT\r\nEND:VCALENDAR",
+                               {}};
+        }
+    };
+
+    std::vector<CalendarSource> sources;
+    for (int i = 1; i <= 6; ++i) {
+        CalendarSource s;
+        s.id = (i == 1) ? "slow-1" : ("src-" + std::to_string(i));
+        s.name = s.id;
+        s.type = SourceType::IcsUrl;
+        s.url = "https://calendar.example.com/" + s.id + ".ics";
+        sources.push_back(std::move(s));
+    }
+
+    // 1. Pre-cancelled stop_token must perform zero adapter fetches
+    {
+        CancellableMockAdapter adapter;
+        std::stop_source preStopped;
+        preStopped.request_stop();
+        const auto res =
+            fetchAndParseSourcesConcurrent(sources, {}, adapter, kBaseUtc, 8 * 3600, 3, preStopped.get_token());
+        CHECK(res.size() == sources.size());
+        CHECK(adapter.started.load() == 0);
+    }
+
+    // 2. Cancelling mid-flight must abort slow source and skip remaining queued sources promptly
+    {
+        CancellableMockAdapter adapter;
+        std::stop_source stopSource;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::jthread canceller([&]() {
+            for (int i = 0; i < 100 && adapter.started.load(std::memory_order_relaxed) == 0; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            stopSource.request_stop();
+        });
+        const auto res =
+            fetchAndParseSourcesConcurrent(sources, {}, adapter, kBaseUtc, 8 * 3600, 1, stopSource.get_token());
+        canceller.join();
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(res.size() == sources.size());
+        CHECK(adapter.started.load() == 1);
+        CHECK(adapter.cancelled.load() >= 1);
+        CHECK(elapsedMs < 500);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -964,6 +1038,7 @@ int main() {
     testConcurrentFetchAndHttp304Caching();
     testValarmAndMalformedIcsStability();
     testCalDavXmlParsingAndDegradation();
+    testConcurrentFetchStopTokenCancellation();
 
     if (gFailures == 0) {
         std::cout << "calendar_sync_test: ALL PASSED\n";

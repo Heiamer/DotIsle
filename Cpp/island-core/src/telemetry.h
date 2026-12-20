@@ -97,6 +97,7 @@ public:
     std::shared_ptr<const TelemetrySnapshot> snapshot() const;
     TelemetryEvents drainEvents();
     bool running() const { return thread.joinable(); }
+    uint64_t wakeCountForTest() const noexcept { return loopWakeCount.load(std::memory_order_acquire); }
 
 private:
     void run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEvent, Hooks hooks);
@@ -112,6 +113,7 @@ private:
     ULONGLONG metricsDemandUntil = 0;
 
     std::atomic<std::shared_ptr<const TelemetrySnapshot>> latest;
+    std::atomic<uint64_t> loopWakeCount{0};
     std::mutex eventsLock;
     TelemetryEvents pendingEvents;
     std::jthread thread;

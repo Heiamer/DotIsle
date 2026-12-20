@@ -20,6 +20,13 @@ public:
 
     /// 通过 UI Automation InvokePattern 触发网易云底栏播放控制（play / previous / next）。
     static bool invokeControl(const NeteaseTarget& target, std::wstring_view action);
+
+    /// 显式关闭并确定性回收任务栏闪烁抑制器后台线程（供 Model::~Model 调用）。
+    static void shutdownAttentionGuard();
+
+    /// 仅测试用：按指定持续时长激活任务栏闪烁抑制器并查询其后台线程运行状态。
+    static void armAttentionGuardForTest(HWND root, DWORD pid, ULONGLONG durationMs = 600);
+    static bool isAttentionGuardRunningForTest();
 };
 
 } // namespace island

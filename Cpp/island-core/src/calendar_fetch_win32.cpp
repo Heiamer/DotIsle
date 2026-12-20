@@ -152,12 +152,115 @@ std::string queryWinHttpHeaderUtf8(HINTERNET request, DWORD queryFlag) {
 
 } // namespace
 
+#ifdef _WIN32
+class ScopedActiveWinHttpHandle {
+public:
+    ScopedActiveWinHttpHandle(WinHttpCalendarFetchAdapter& owner, HINTERNET h) noexcept : owner_(&owner), handle_(h) {
+        if (handle_) {
+            owner_->registerHandleSlot(&handle_);
+        }
+    }
+
+    ~ScopedActiveWinHttpHandle() { reset(); }
+
+    ScopedActiveWinHttpHandle(const ScopedActiveWinHttpHandle&) = delete;
+    ScopedActiveWinHttpHandle& operator=(const ScopedActiveWinHttpHandle&) = delete;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return handle_ != nullptr; }
+    [[nodiscard]] HINTERNET get() const noexcept { return handle_; }
+
+    void abort() noexcept {
+        if (owner_) owner_->closeHandleSlot(&handle_);
+    }
+
+    void reset() noexcept {
+        if (owner_) {
+            owner_->unregisterAndCloseHandleSlot(&handle_);
+            owner_ = nullptr;
+        }
+    }
+
+private:
+    WinHttpCalendarFetchAdapter* owner_ = nullptr;
+    HINTERNET handle_ = nullptr;
+};
+#endif
+
 WinHttpCalendarFetchAdapter::~WinHttpCalendarFetchAdapter() {
+    cancelActiveRequests();
 #ifdef _WIN32
     std::lock_guard<std::mutex> lock(sessionMutex_);
     if (session_) {
         WinHttpCloseHandle(static_cast<HINTERNET>(session_));
         session_ = nullptr;
+    }
+#endif
+}
+
+void WinHttpCalendarFetchAdapter::registerHandleSlot(void* slot) {
+    std::lock_guard<std::mutex> lock(activeHandlesMutex_);
+    activeHandleSlots_.push_back(slot);
+}
+
+void WinHttpCalendarFetchAdapter::closeHandleSlot(void* slot) {
+#ifdef _WIN32
+    HINTERNET toClose = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(activeHandlesMutex_);
+        if (slot) {
+            auto* hp = static_cast<HINTERNET*>(slot);
+            toClose = *hp;
+            *hp = nullptr;
+        }
+    }
+    if (toClose) {
+        WinHttpCloseHandle(toClose);
+    }
+#else
+    (void)slot;
+#endif
+}
+
+void WinHttpCalendarFetchAdapter::unregisterAndCloseHandleSlot(void* slot) {
+#ifdef _WIN32
+    HINTERNET toClose = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(activeHandlesMutex_);
+        auto it = std::find(activeHandleSlots_.begin(), activeHandleSlots_.end(), slot);
+        if (it != activeHandleSlots_.end()) {
+            activeHandleSlots_.erase(it);
+        }
+        if (slot) {
+            auto* hp = static_cast<HINTERNET*>(slot);
+            toClose = *hp;
+            *hp = nullptr;
+        }
+    }
+    if (toClose) {
+        WinHttpCloseHandle(toClose);
+    }
+#else
+    (void)slot;
+#endif
+}
+
+void WinHttpCalendarFetchAdapter::cancelActiveRequests() {
+#ifdef _WIN32
+    std::vector<HINTERNET> toClose;
+    {
+        std::lock_guard<std::mutex> lock(activeHandlesMutex_);
+        toClose.reserve(activeHandleSlots_.size());
+        for (void* slot : activeHandleSlots_) {
+            if (!slot) continue;
+            auto* hp = static_cast<HINTERNET*>(slot);
+            if (*hp) {
+                toClose.push_back(*hp);
+                *hp = nullptr;
+            }
+        }
+    }
+    for (HINTERNET h : toClose) {
+        WinHttpCloseHandle(h);
     }
 #endif
 }
@@ -180,11 +283,22 @@ void* WinHttpCalendarFetchAdapter::ensureSession() {
 }
 
 FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, size_t maxBytes) {
-    return fetch(source, maxBytes, FetchCacheValidators{});
+    return fetch(source, maxBytes, FetchCacheValidators{}, std::stop_token{});
 }
 
 FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, size_t maxBytes,
                                                const FetchCacheValidators& validators) {
+    return fetch(source, maxBytes, validators, std::stop_token{});
+}
+
+FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, size_t maxBytes,
+                                               const FetchCacheValidators& validators, std::stop_token stopToken) {
+    if (stopToken.stop_requested()) {
+        FetchResult cancelled;
+        cancelled.error = "日历同步已取消";
+        return cancelled;
+    }
+
     if (source.type == SourceType::LocalIcsFile) {
         LocalFileCalendarFetchAdapter localAdapter;
         return localAdapter.fetch(source, maxBytes);
@@ -213,6 +327,10 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
     std::string currentUrl = source.url;
 
     for (int hop = 0; hop <= kMaxRedirects; ++hop) {
+        if (stopToken.stop_requested()) {
+            res.error = "日历同步已取消";
+            return res;
+        }
         if (!isValidSourceUrl(source.type, currentUrl)) {
             res.error = "非法的日历订阅 URL（仅允许公网 HTTPS）";
             return res;
@@ -237,17 +355,27 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
             return res;
         }
 
-        ::island::UniqueWinHttp connect(WinHttpConnect(session, hostBuf, uc.nPort, 0));
+        ScopedActiveWinHttpHandle connect(*this, WinHttpConnect(session, hostBuf, uc.nPort, 0));
         if (!connect) {
             res.error = "无法连接到日历服务器";
             return res;
         }
 
         const wchar_t* pathStr = (uc.dwUrlPathLength > 0) ? pathBuf : L"/";
-        ::island::UniqueWinHttp request(WinHttpOpenRequest(connect.get(), L"GET", pathStr, nullptr, WINHTTP_NO_REFERER,
-                                                           WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+        ScopedActiveWinHttpHandle request(*this, WinHttpOpenRequest(connect.get(), L"GET", pathStr, nullptr,
+                                                                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                                    WINHTTP_FLAG_SECURE));
         if (!request) {
             res.error = "创建日历 HTTP 请求失败";
+            return res;
+        }
+
+        std::stop_callback stopCb(stopToken, [&]() noexcept {
+            request.abort();
+            connect.abort();
+        });
+        if (stopToken.stop_requested()) {
+            res.error = "日历同步已取消";
             return res;
         }
 
@@ -309,7 +437,7 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
             headers.value.clear();
         }
         if (!sendOk) {
-            res.error = "日历订阅请求失败或超时";
+            res.error = stopToken.stop_requested() ? "日历同步已取消" : "日历订阅请求失败或超时";
             return res;
         }
 
@@ -357,9 +485,13 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
 
         std::string body;
         for (;;) {
+            if (stopToken.stop_requested()) {
+                res.error = "日历同步已取消";
+                return res;
+            }
             DWORD available = 0;
             if (!WinHttpQueryDataAvailable(request.get(), &available)) {
-                res.error = "查询日历响应数据失败";
+                res.error = stopToken.stop_requested() ? "日历同步已取消" : "查询日历响应数据失败";
                 return res;
             }
             if (available == 0) break;
@@ -371,7 +503,7 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
             body.resize(prevSize + available);
             DWORD downloaded = 0;
             if (!WinHttpReadData(request.get(), body.data() + prevSize, available, &downloaded)) {
-                res.error = "读取日历响应数据失败";
+                res.error = stopToken.stop_requested() ? "日历同步已取消" : "读取日历响应数据失败";
                 return res;
             }
             body.resize(prevSize + downloaded);
@@ -384,6 +516,70 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
     }
 
     res.error = "日历订阅重定向次数过多";
+    return res;
+#endif
+}
+
+FetchResult WinHttpCalendarFetchAdapter::fetchLoopbackForCancelTest(std::string_view url, std::stop_token stopToken) {
+    FetchResult res;
+    if (!url.starts_with("http://127.0.0.1:")) {
+        res.error = "loopback test URL must start with http://127.0.0.1:";
+        return res;
+    }
+    if (stopToken.stop_requested()) {
+        res.error = "日历同步已取消";
+        return res;
+    }
+#ifndef _WIN32
+    res.error = "非 Windows 平台不支持 WinHTTP 远程抓取";
+    return res;
+#else
+    HINTERNET session = static_cast<HINTERNET>(ensureSession());
+    if (!session) {
+        res.error = "初始化 WinHTTP 会话失败";
+        return res;
+    }
+    const std::wstring wUrl = utf8ToWideLocal(url);
+    URL_COMPONENTSW uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[256]{};
+    wchar_t pathBuf[2048]{};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = static_cast<DWORD>(std::size(hostBuf));
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = static_cast<DWORD>(std::size(pathBuf));
+    if (!WinHttpCrackUrl(wUrl.c_str(), static_cast<DWORD>(wUrl.size()), 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTP) {
+        res.error = "invalid loopback test URL";
+        return res;
+    }
+    ScopedActiveWinHttpHandle connect(*this, WinHttpConnect(session, hostBuf, uc.nPort, 0));
+    if (!connect) {
+        res.error = "WinHttpConnect failed";
+        return res;
+    }
+    const wchar_t* pathStr = (uc.dwUrlPathLength > 0) ? pathBuf : L"/";
+    ScopedActiveWinHttpHandle request(*this, WinHttpOpenRequest(connect.get(), L"GET", pathStr, nullptr,
+                                                                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0));
+    if (!request) {
+        res.error = "WinHttpOpenRequest failed";
+        return res;
+    }
+    std::stop_callback stopCb(stopToken, [&]() noexcept {
+        request.abort();
+        connect.abort();
+    });
+    if (stopToken.stop_requested()) {
+        res.error = "日历同步已取消";
+        return res;
+    }
+    const bool ok =
+        WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(request.get(), nullptr);
+    if (!ok) {
+        res.error = stopToken.stop_requested() ? "日历同步已取消" : "WinHTTP request aborted or timed out";
+        return res;
+    }
+    res.ok = true;
     return res;
 #endif
 }
