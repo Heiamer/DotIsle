@@ -122,7 +122,7 @@ python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIs
 
 | WeChat Appreciation | Alipay |
 | :---: | :---: |
-| <img src="Assets/Sponsor/wechat-qr.png" alt="WeChat Appreciation QR" width="220" /> | <img src="Assets/Sponsor/alipay-qr.png" alt="Alipay QR" width="220" /> |
+| <img src="docs/sponsor/wechat.jpg" alt="WeChat Appreciation QR" width="240" /> | <img src="docs/sponsor/alipay.jpg" alt="Alipay QR" width="240" /> |
 
 ### 🏆 Sponsors
 
