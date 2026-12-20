@@ -484,7 +484,7 @@ def _run_island_and_center_pipe_smoke(runtime: Path) -> dict[str, Any]:
         shutil.copytree(runtime, isolated)
         data_dir = isolated / "Data"
         _seed_isolated_consent(data_dir)
-        pipe_short = f"LyricIsland.Settings.test.coproc.{os.getpid()}"
+        pipe_short = f"LyricIsland.Settings.test.cpp.coproc.{os.getpid()}"
         env = os.environ.copy()
         env["DOTISLE_POC_MEDIA"] = "0"
         env["DOTISLE_TEST_STORE"] = "1"
