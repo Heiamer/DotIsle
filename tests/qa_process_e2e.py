@@ -1234,13 +1234,33 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport) -> None:
     report.add_check("IPC 桌面微件增/改/删生命周期", wd_ok, detail)
 
     # 7. 音频/音效选择与应答型命令
-    r_sound = client.request("soundSelect", {"category": "notification", "source": "Builtin", "kind": "SoftChime"})
-    r_sound_upd = client.request("update", {"key": "NotificationSound", "value": "SoftChime"})
-    sound_ok = isinstance(r_sound, dict) and isinstance(r_sound_upd, dict) and r_sound_upd.get("success") is True
+    # 对齐 Cpp/island-core/src/sound.cpp: categories=("Notification","Todo","Device")，
+    # 内置 cues=("Soft","Glass","Bell","Connect","Bubble","Bloom","Ripple","Breeze","Wood","Rise","Drop","Finish")
+    r_sound = client.request("soundSelect", {"category": "Notification", "source": "Builtin", "kind": "Glass"})
+    st = wait_state(0.1)
+    st_settings = st.get("settings") or {}
+    sound_selected = (
+        st_settings.get("NotificationSound") == "Glass" and st_settings.get("NotificationSoundSource") == "Builtin"
+    )
+    r_sound_upd = client.request("update", {"key": "NotificationSound", "value": "Soft"})
+    st = wait_state(0.1)
+    sound_updated = (st.get("settings") or {}).get("NotificationSound") == "Soft"
+    sound_ok = (
+        isinstance(r_sound, dict)
+        and r_sound.get("success") is True
+        and sound_selected
+        and isinstance(r_sound_upd, dict)
+        and r_sound_upd.get("success") is True
+        and sound_updated
+    )
     report.add_check(
         "IPC 音效选择 (soundSelect + NotificationSound)",
         sound_ok,
-        f"soundSelect={r_sound!r}, update={r_sound_upd.get('success') if isinstance(r_sound_upd, dict) else r_sound_upd}",
+        (
+            f"soundSelect={r_sound!r}, selected={sound_selected}, "
+            f"update={r_sound_upd.get('success') if isinstance(r_sound_upd, dict) else r_sound_upd}, "
+            f"updated={sound_updated}"
+        ),
     )
 
 
