@@ -87,12 +87,15 @@ func TestAiSessionMonitorWiringAndIPC(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		app.aiSessionMonitorBody(c, &app.Palette, 0, 0, 760)
 	}, 760, 1200)
+	tt.Frame()
 	if err := tt.Click(i18n.T("center.ai_session.approve")); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
+	tt.Frame()
 	if err := tt.Click(i18n.T("center.ai_session.focus_window")); err != nil {
 		t.Fatalf("click focus_window: %v", err)
 	}
+	tt.Frame()
 
 	seenApproval, seenFocus := false, false
 	for _, c := range cmds {
@@ -244,9 +247,11 @@ func TestMultiMonitorAndLightweightPluginsWiring(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		app.lightweightPluginsSection(c, &app.Palette, 0, 0, 760)
 	}, 760, 480)
+	tt.Frame()
 	if err := tt.Click(i18n.T("center.plugin_cards.reload")); err != nil {
 		t.Fatalf("click reload plugins: %v", err)
 	}
+	tt.Frame()
 
 	seenMM, seenPol, seenReload := false, false, false
 	for _, c := range cmds {

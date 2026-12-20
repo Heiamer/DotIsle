@@ -302,7 +302,11 @@ func (a *App) NavigateRoute(page string) {
 		a.navigate(PagePlugins)
 	case "extensions":
 		a.openSettings(tabExtensions)
-	case "quota", "ai_quota", "aiquota", "ai_session", "aisession":
+	case "quota", "ai_quota", "aiquota":
+		a.quotaTab60 = 0
+		a.navigate(PageQuota60)
+	case "ai_session", "aisession":
+		a.quotaTab60 = quotaTabAiSession
 		a.navigate(PageQuota60)
 	case "mail", "mailverify":
 		a.navigate(PageMail60)
@@ -316,9 +320,9 @@ func (a *App) NavigateRoute(page string) {
 		a.navigate(PageNotifications)
 	case "im", "im_aggregator":
 		a.openSettings(2)
-	case "calendar", "calendarsync":
+	case "calendar", "calendar_sync", "calendarsync":
 		a.openSettings(tabCalendarSync)
-	case "backup", "config_backup":
+	case "backup", "config_backup", "configbackup":
 		a.openSettings(tabConfigBackup)
 	case "multi_monitor", "multimonitor":
 		a.openIslandSection60(islandSectionMotion)

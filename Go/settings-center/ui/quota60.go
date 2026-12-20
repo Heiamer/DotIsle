@@ -205,6 +205,8 @@ func (a *App) quotaHeader60(c *ui.Context, t *tokens60, right float32) {
 	}).Radius(15)
 }
 
+const quotaTabAiSession = 4
+
 func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	t := theme60(&a.Palette)
 	state, settings := a.quotaState60()
@@ -217,9 +219,10 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 		"本机 Agent",
 		"聚合中转",
 		"官方 API",
+		"AI 会话监控",
 	}
 	ts := textScale(c)
-	segW := min(w, float32(317)*ts)
+	segW := min(w, float32(416)*ts)
 	segH := float32(32)
 	if ts > 1.01 {
 		segH = max(segH, LineHeight(13*ts)+10)
@@ -229,6 +232,9 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	})
 	all := cache.allRaw
 	tableY := y + segH + 14
+	if a.quotaTab60 == quotaTabAiSession {
+		return a.aiSessionMonitorBody(c, &a.Palette, x, tableY, w)
+	}
 	if cache.needsAuth > 0 {
 		if w-segW >= 188*ts {
 			rightLabel60(c, fmt.Sprintf("%d 个来源需重新授权", cache.needsAuth), x+w-176*ts, y+8, 176*ts, 12, t.red, false)
@@ -242,13 +248,12 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	tableH := max(float32(628), float32(115)*ts+float32(len(readings))*rowH)
 	showAgentCards := w/ts >= 840
 	if showAgentCards {
-		origX, origW := x, w
 		leftW := (w - 16) * 320 / 950
 		a.quotaAgents60(c, &t, x, tableY, leftW, settings, all)
 		a.quotaRules60(c, &t, x, tableY+299, leftW, settings)
 		x, w = x+leftW+16, w-leftW-16
 		a.quotaSourcesCard60(c, &t, x, tableY, w, tableH, state, total, settings, readings, false)
-		return a.aiSessionMonitorBody(c, &a.Palette, origX, tableY+tableH+16, origW)
+		return tableY + tableH
 	}
 	// Narrow or zoomed viewport: stack cards in a single vertical scroll flow.
 	a.quotaAgents60(c, &t, x, tableY, w, settings, all)
@@ -256,7 +261,7 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	a.quotaRules60(c, &t, x, rulesY, w, settings)
 	sourcesY := rulesY + 264
 	a.quotaSourcesCard60(c, &t, x, sourcesY, w, tableH, state, total, settings, readings, true)
-	return a.aiSessionMonitorBody(c, &a.Palette, x, sourcesY+tableH+16, w)
+	return sourcesY + tableH
 }
 
 func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, settings map[string]any, readings []map[string]any) {

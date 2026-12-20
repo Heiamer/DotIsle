@@ -4,7 +4,7 @@
 
 验收覆盖：
 1. 源码与着色器锁：核对 CMakeLists.txt 版本、git HEAD、crystal.hlsl 锁定 SHA-256；
-2. 运行时包内零污染：严格校验仅含 5 个正式二进制（含默认 MyGo 控制中心 LyricIsland.Center.exe），显式拒绝 DotIsle.Center.Native.exe / island_poc.exe / 旧 Rust DLL / 私有用户数据；
+2. 运行时包内零污染：严格校验仅含 5 个正式二进制（含默认 MyGo 控制中心 LyricIsland.Center.exe），显式拒绝已废弃旧控制中心 / island_poc.exe / 旧 Rust DLL / 私有用户数据；
 3. 原生模块与控制中心实加载：运行 LyricIsland.exe --module-check、LyricIsland.Center.exe --check-renderer-build 与无头 --lyrics-worker JSON-RPC 探针，ctypes 实加载 dotisle_desktop.dll 核验 7 个导出符号；
 4. 隔离便携实跑探针（--live-smoke / --process-e2e-only）：在独立临时目录覆盖全新零配置 / 旧配置迁移 / 损坏配置三态拉起 LyricIsland.exe（并校验 LyricIsland.Center.exe --lyrics-worker 退出码），验证进程存活且无崩溃后优雅退出；
 5. 归档与 SHA-256 清单核对：校验 DotIsle-<v>-SHA256.txt / LyricIsland-<v>-SHA256.txt 与本地产物字节级一致；

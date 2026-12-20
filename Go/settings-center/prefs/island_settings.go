@@ -548,7 +548,7 @@ func isSafePluginDirName(name string) bool {
 }
 
 // DiscoverLocalPlugins scans <dataDir>/plugins/<id>/manifest.json with strict
-// path traversal protection, mirroring Cpp/control-center/src/multi_monitor_plugin_model.cpp.
+// path traversal protection, mirroring the native multi-monitor plugin manifest model.
 func DiscoverLocalPlugins(dataDir string, settings PluginCardSettings) []LocalPluginManifest {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil
