@@ -1981,7 +1981,6 @@ void Model::publish(bool animate) {
         next.residentHostBattery = metrics.hostBatteryPercent;
         next.residentHostCharging = metrics.hostBatteryCharging;
         next.residentMicMuted = metrics.micMuted;
-        next.residentMicInUse = metrics.micInUse;
         if (!batteries.empty()) {
             next.residentDeviceBattery = batteries.front().percent;
         }
@@ -2640,7 +2639,6 @@ void Model::snapshot(const Object& state) {
         state.SetNamedValue(L"residentNetRxKbps", num(activity->residentNetRxKbps));
         state.SetNamedValue(L"residentWeatherTemp", num(activity->residentWeatherTemp));
         state.SetNamedValue(L"residentMicMuted", flag(activity->residentMicMuted));
-        state.SetNamedValue(L"residentMicInUse", flag(activity->residentMicInUse));
         Array wa;
         for (const auto& w : pc.widgets) {
             Object wi;

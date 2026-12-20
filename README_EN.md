@@ -54,7 +54,7 @@
 | Module | Highlights |
 | :--- | :--- |
 | **🎵 Music & Live Lyrics** | Album artwork, synced original & translated lyrics, real playback source app icon, smooth marquee scrolling, word-level highlight, cover-based Monet tinting, local LRC & multi-source lyrics, comet-glow seek bar, and audio output switching. |
-| **📊 Persistent Status Strip** | Customizable dual-row telemetry strip with on-demand sampling: CPU usage & frequency, GPU usage & VRAM, RAM usage & GiB, upload/download speed, on-demand disk R/W, host battery (auto-hidden on desktops), live connected Bluetooth batteries, microphone activity & one-click mute, AI quota rings, and pin button. |
+| **📊 Persistent Status Strip** | Customizable dual-row telemetry strip with on-demand sampling: CPU usage & frequency, GPU usage & VRAM, RAM usage & GiB, upload/download speed, on-demand disk R/W, host battery (auto-hidden on desktops), live connected Bluetooth batteries, one-click microphone mute, AI quota rings, and pin button. |
 | **⏱️ Focus & Timers** | Built-in Pomodoro, countdown, stopwatch, and multi-stage routines with concurrent tracking across the island and satellite. |
 | **✅ Todos & Daily Reminders** | Quick create, complete, snooze, and schedule todos from the island or control center, plus optional hydration and posture reminders. |
 | **🔔 Devices & System Notifications** | Unified compact capsules for wireless device connections, low-battery alerts, one-click OTP copy, volume/mic/touchpad OSD, and desktop notifications — with strict live Bluetooth connectivity checks to eliminate stale offline devices. |

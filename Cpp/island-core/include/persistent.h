@@ -259,7 +259,6 @@ struct PillBarMetrics {
     std::wstring mediaText; // 曲名/实时歌词
     bool hasWeather = false;
     bool micMuted = false;
-    bool micInUse = false;
     bool pinned = false;
 };
 

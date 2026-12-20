@@ -200,7 +200,7 @@ struct Activity {
     double residentDiskReadKbps = -1.0, residentDiskWriteKbps = -1.0;
     int residentHostBattery = -1;
     bool residentHostCharging = false;
-    bool residentMicMuted = false, residentMicInUse = false;
+    bool residentMicMuted = false;
     struct QuotaGauge {
         std::wstring provider;
         int percent;

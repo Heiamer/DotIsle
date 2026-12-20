@@ -727,7 +727,6 @@ int main() {
         CC_CHECK(live.residentMem == 71.0);
         CC_CHECK(live.residentWeatherTemp == 26.0);
         CC_CHECK(live.residentMicMuted);
-        CC_CHECK(live.residentMicInUse);
         CC_CHECK(store.settings().persistent.pillTheme == "light");
         CC_CHECK(store.settings().persistent.groupOrder[0] == "env");
     }

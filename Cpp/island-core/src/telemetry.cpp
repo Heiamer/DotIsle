@@ -11,7 +11,7 @@ bool metricsChanged(const MetricsSnapshot& prev, const MetricsSnapshot& next) {
     return prev.cpuPercent != next.cpuPercent || prev.memPercent != next.memPercent ||
            prev.gpuPercent != next.gpuPercent || prev.diskPercent != next.diskPercent ||
            prev.hostBatteryPercent != next.hostBatteryPercent || prev.hostBatteryCharging != next.hostBatteryCharging ||
-           prev.micMuted != next.micMuted || prev.micInUse != next.micInUse || prev.volumeLevel != next.volumeLevel ||
+           prev.micMuted != next.micMuted || prev.volumeLevel != next.volumeLevel ||
            prev.volumeMuted != next.volumeMuted || std::abs(prev.netRxKbps - next.netRxKbps) > 0.2 ||
            std::abs(prev.netTxKbps - next.netTxKbps) > 0.2 || std::abs(prev.diskReadKbps - next.diskReadKbps) > 0.2 ||
            std::abs(prev.diskWriteKbps - next.diskWriteKbps) > 0.2;
@@ -34,7 +34,6 @@ MetricsSnapshot captureMetrics(const SystemMetrics& m, const Volume& v, bool inc
     out.hostBatteryPercent = m.hostBatteryPercent;
     out.hostBatteryCharging = m.hostBatteryCharging;
     out.micMuted = m.micMuted;
-    out.micInUse = m.micInUse;
     if (includeVolume) {
         out.volumeLevel = v.level;
         out.volumeMuted = v.muted;

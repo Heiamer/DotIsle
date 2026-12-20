@@ -31,7 +31,6 @@ struct MetricsSnapshot {
     int hostBatteryPercent = -1;
     bool hostBatteryCharging = false;
     bool micMuted = false;
-    bool micInUse = false;
     int volumeLevel = -1;
     bool volumeMuted = false;
 };

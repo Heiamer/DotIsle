@@ -3,7 +3,6 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include "system.h"
-#include "handles.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <powerbase.h>
@@ -79,37 +78,6 @@ ComPtr<IAudioEndpointVolume> endpoint(EDataFlow flow, std::wstring* identifier =
                                 reinterpret_cast<void**>(volume.GetAddressOf()))))
         return {};
     return volume;
-}
-
-bool readCapStoreInUse(HKEY root, const wchar_t* subkey) {
-    UniqueRegKey hKey;
-    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, hKey.put()) != ERROR_SUCCESS) return false;
-    bool inUse = false;
-    wchar_t name[256]{};
-    for (DWORD idx = 0; !inUse; ++idx) {
-        DWORD nameLen = ARRAYSIZE(name);
-        if (RegEnumKeyExW(hKey.get(), idx, name, &nameLen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-        std::wstring child(name, nameLen);
-        if (child == L"NonPackaged") {
-            std::wstring sub = std::wstring(subkey) + L"\\NonPackaged";
-            if (readCapStoreInUse(root, sub.c_str())) inUse = true;
-            continue;
-        }
-        // 排除点屿自身
-        if (child.contains(L"LyricIsland") || child.contains(L"DotIsle")) continue;
-        UniqueRegKey hChild;
-        if (RegOpenKeyExW(hKey.get(), name, 0, KEY_READ, hChild.put()) == ERROR_SUCCESS) {
-            ULONGLONG start = 0, stop = 0;
-            DWORD sz = sizeof(start), type = 0;
-            bool hasStart = RegQueryValueExW(hChild.get(), L"LastUsedTimeStart", nullptr, &type,
-                                             reinterpret_cast<LPBYTE>(&start), &sz) == ERROR_SUCCESS;
-            sz = sizeof(stop);
-            bool hasStop = RegQueryValueExW(hChild.get(), L"LastUsedTimeStop", nullptr, &type,
-                                            reinterpret_cast<LPBYTE>(&stop), &sz) == ERROR_SUCCESS;
-            if (hasStart && start != 0 && (!hasStop || stop == 0)) inUse = true;
-        }
-    }
-    return inUse;
 }
 
 double sampleCpuFreqGhz() {
@@ -395,16 +363,13 @@ void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool
         }
     }
 
-    // 6. 麦克风静音状态与使用状态（每 2s 轮询，仅启用 mic 模块时）
+    // 6. 麦克风静音状态（每 2s 轮询，仅启用 mic 模块时）
     if (collectMic && now >= nextMicCheck) {
         nextMicCheck = now + 2000;
         if (auto capture = endpoint(eCapture, nullptr, &audioEnumerator)) {
             BOOL muted = FALSE;
             if (SUCCEEDED(capture->GetMute(&muted))) micMuted = muted != FALSE;
         }
-        micInUse = readCapStoreInUse(
-            HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
     }
 }
 } // namespace island
