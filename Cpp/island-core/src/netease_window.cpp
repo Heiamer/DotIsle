@@ -130,6 +130,16 @@ LRESULT CALLBACK attentionWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+void signalAttentionReady(AttentionState& state) noexcept {
+    try {
+        {
+            std::lock_guard lock(state.readyMutex);
+            state.ready = true;
+        }
+        state.readyCv.notify_all();
+    } catch (...) {}
+}
+
 class AttentionGuardThread {
 public:
     static AttentionGuardThread& instance() {
@@ -147,54 +157,57 @@ public:
 private:
     AttentionGuardThread() : state_(std::make_shared<AttentionState>()) {
         worker_ = std::thread([state = state_] {
-            state->workerThreadId.store(GetCurrentThreadId(), std::memory_order_release);
-            auto signalReady = [&] {
-                {
-                    std::lock_guard lock(state->readyMutex);
-                    state->ready = true;
+            HWND hwnd = nullptr;
+            bool hooked = false;
+            try {
+                state->workerThreadId.store(GetCurrentThreadId(), std::memory_order_release);
+
+                if (state->stopRequested.load(std::memory_order_acquire)) {
+                    signalAttentionReady(*state);
+                    return;
                 }
-                state->readyCv.notify_all();
-            };
 
-            if (state->stopRequested.load(std::memory_order_acquire)) {
-                signalReady();
-                return;
-            }
-
-            WNDCLASSW wc{};
-            wc.lpfnWndProc = attentionWndProc;
-            wc.hInstance = GetModuleHandleW(nullptr);
-            wc.lpszClassName = L"DotIsle.NetEase.SeekAttention.v1";
-            if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-                signalReady();
-                return;
-            }
-            HWND hwnd =
-                CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, state.get());
-            if (!hwnd) {
-                signalReady();
-                return;
-            }
-            state->guardHwnd.store(hwnd, std::memory_order_release);
-            UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
-            const bool hooked = (shell != 0 && RegisterShellHookWindow(hwnd));
-            if (hooked) {
-                state->shellMsg.store(shell, std::memory_order_release);
-            }
-            signalReady();
-
-            if (hooked) {
-                MSG msg{};
-                while (!state->stopRequested.load(std::memory_order_acquire)) {
-                    const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
-                    if (gm <= 0) break;
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                WNDCLASSW wc{};
+                wc.lpfnWndProc = attentionWndProc;
+                wc.hInstance = GetModuleHandleW(nullptr);
+                wc.lpszClassName = L"DotIsle.NetEase.SeekAttention.v1";
+                if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+                    signalAttentionReady(*state);
+                    return;
                 }
+                hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance,
+                                       state.get());
+                if (!hwnd) {
+                    signalAttentionReady(*state);
+                    return;
+                }
+                state->guardHwnd.store(hwnd, std::memory_order_release);
+                UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
+                hooked = (shell != 0 && RegisterShellHookWindow(hwnd));
+                if (hooked) {
+                    state->shellMsg.store(shell, std::memory_order_release);
+                }
+                signalAttentionReady(*state);
+
+                if (hooked) {
+                    MSG msg{};
+                    while (!state->stopRequested.load(std::memory_order_acquire)) {
+                        const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+                        if (gm <= 0) break;
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            } catch (...) {
+                signalAttentionReady(*state);
+            }
+            if (hooked && hwnd) {
                 DeregisterShellHookWindow(hwnd);
             }
-            state->guardHwnd.store(nullptr, std::memory_order_release);
-            DestroyWindow(hwnd);
+            if (hwnd) {
+                state->guardHwnd.store(nullptr, std::memory_order_release);
+                DestroyWindow(hwnd);
+            }
         });
     }
 
