@@ -27,24 +27,32 @@ func TestSnapshotFilteringKeepsNavigationAndLyrics(t *testing.T) {
 }
 
 func TestAdaptivePollingKeepsPlaybackAndTimerCadence(t *testing.T) {
+	visible := PollActivity{WindowVisible: true}
+	hidden := PollActivity{}
 	state := map[string]any{}
-	if pollInterval(state) != 600*time.Millisecond {
-		t.Fatal("idle cadence")
+	if got := pollInterval(state, visible); got != 5*time.Second {
+		t.Fatalf("visible idle cadence: got %v, want 5s", got)
+	}
+	if got := pollInterval(state, hidden); got != 30*time.Second {
+		t.Fatalf("hidden idle cadence: got %v, want 30s", got)
 	}
 	state["timers"] = []any{map[string]any{"running": true}}
-	if pollInterval(state) != 150*time.Millisecond {
-		t.Fatal("timer cadence")
+	if got := pollInterval(state, visible); got != 150*time.Millisecond {
+		t.Fatalf("timer cadence: got %v, want 150ms", got)
 	}
 	state["isPlaying"] = true
-	if pollInterval(state) != 90*time.Millisecond {
-		t.Fatal("playback lost original cadence")
+	if got := pollInterval(state, visible); got != 90*time.Millisecond {
+		t.Fatalf("playback lost original cadence: got %v, want 90ms", got)
 	}
 	state["foregroundFullscreen"] = true
-	if pollInterval(state) != 500*time.Millisecond {
-		t.Fatal("fullscreen playback still wakes the center at the lyric rate")
+	if got := pollInterval(state, visible); got != 5*time.Second {
+		t.Fatalf("visible fullscreen cadence: got %v, want 5s", got)
+	}
+	if got := pollInterval(state, hidden); got != 30*time.Second {
+		t.Fatalf("hidden fullscreen cadence: got %v, want 30s", got)
 	}
 	state["foregroundFullscreen"] = false
-	if pollInterval(state) != 90*time.Millisecond {
-		t.Fatal("playback did not resume after fullscreen")
+	if got := pollInterval(state, visible); got != 90*time.Millisecond {
+		t.Fatalf("playback did not resume after fullscreen: got %v, want 90ms", got)
 	}
 }

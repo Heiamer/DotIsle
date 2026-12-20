@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dotisle/settings/island"
 )
 
 const maxBody = 48 << 10
@@ -303,5 +305,6 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, name string, value
 		fail(w, 422, message)
 		return
 	}
+	island.NotifyActivity()
 	send(w, 200, reply)
 }
