@@ -152,8 +152,8 @@ func (a *App) focusSessionCard60(c *ui.Context, t *tokens60, x, y, w, h float32)
 	ringX := x + (w-size)/2
 	ringY := y + 92
 	a.focusRing60(c, t, ringX, ringY, size, fraction)
-	centeredWeight60(c, clock, ringX, ringY+size/2-49, size, 70, 52, t.text, 600)
-	centered60(c, subtitle, ringX, ringY+size/2+16, size, 22, 13, t.secondary, 400)
+	centeredWeight60(c, clock, ringX, ringY+size/2-54, size, 70, 52, t.text, 600)
+	centered60(c, subtitle, ringX, ringY+size/2+24, size, 22, 13, t.secondary, 400)
 
 	// 模式专属快捷时长/阶段预览与自定义弹层入口
 	barY := ringY + size + 24
