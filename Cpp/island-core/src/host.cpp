@@ -3521,17 +3521,17 @@ struct Host {
                 POINT cursor{};
                 if (GetCursorPos(&cursor)) {
                     HMONITOR cursorMon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-                    for (const auto& candidate : list) {
-                        if (candidate.handle == cursorMon) {
-                            screen = &candidate;
+                    for (const auto& display : list) {
+                        if (display.handle == cursorMon) {
+                            screen = &display;
                             break;
                         }
                     }
                 }
             } else if (plan->mode == multi_monitor::MultiMonitorMode::PrimaryOnly) {
-                for (const auto& candidate : list) {
-                    if (candidate.primary) {
-                        screen = &candidate;
+                for (const auto& display : list) {
+                    if (display.primary) {
+                        screen = &display;
                         break;
                     }
                 }
