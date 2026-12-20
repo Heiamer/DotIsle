@@ -890,6 +890,10 @@ func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
 	panel.Radius(themes.RadiusCard60).Background(Col(t.surface))
+	if t.spec.BorderSurface.Alpha >= 0.99 {
+		panel.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).NoShadow()
+		return
+	}
 	if t.dark {
 		panel.Border(1, AlphaCol(0xFFFFFF, 0.14)).Shadow(0, 12, 32, 0, AlphaCol(0, .36))
 	} else {
@@ -1314,9 +1318,13 @@ func toggle60Enabled(c *ui.Context, t *tokens60, label string, x, y float32, on,
 		thumbW := min(switchW-2*pad, knobD*widthScale)
 		maxTravel := switchW - 2*pad - thumbW
 		knobX := pad + clamp01F(progress)*maxTravel
-		knobBg := Col(0xFFFFFF)
+		knobRGB := uint32(0xFFFFFF)
+		if hc || (on && t.dark) {
+			knobRGB = t.onBlue
+		}
+		knobBg := Col(knobRGB)
 		if !enabled {
-			knobBg = AlphaCol(0xFFFFFF, .72)
+			knobBg = AlphaCol(knobRGB, .72)
 		}
 		ui.Box(c).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).Radius(knobD / 2).
 			Background(knobBg).IgnoreInput(true)

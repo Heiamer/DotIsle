@@ -72,7 +72,11 @@ func couiPressMotion(c *ui.Context, reduced bool, e *ui.Element, enabled, capsul
 	if area <= 0 {
 		area = 4800
 	}
+	wasActive := st.m.IsActive()
 	st.m.SetPressed(e.Pressed(), capsule, float64(area))
+	if !wasActive && st.m.IsActive() {
+		st.lastAt = now
+	}
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
 		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
@@ -106,7 +110,11 @@ func couiSwitchSample(c *ui.Context, e ui.Element, key string, on, reduced bool)
 		return couiSwitchLocal{m: m, lastAt: now}
 	})
 	animate := !reduced && !c.Preferences().ReduceMotion
+	wasActive := st.m.IsActive()
 	st.m.SyncChecked(on, animate)
+	if !wasActive && st.m.IsActive() {
+		st.lastAt = now
+	}
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
 		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
@@ -136,7 +144,11 @@ func couiSeekBarSample(c *ui.Context, e ui.Element, key string, norm float64, dr
 		return couiSeekBarLocal{m: m, lastAt: now}
 	})
 	animate := !reduced && !c.Preferences().ReduceMotion
+	wasActive := st.m.IsActive()
 	st.m.SyncTarget(clamped, dragging, hovered, animate)
+	if !wasActive && st.m.IsActive() {
+		st.lastAt = now
+	}
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
 		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
@@ -165,7 +177,11 @@ func couiNavPillSample(c *ui.Context, e ui.Element, key string, target couimotio
 		return couiNavPillLocal{m: m, lastAt: now}
 	})
 	animate := !reduced && !c.Preferences().ReduceMotion
+	wasActive := st.m.IsActive()
 	st.m.SetTargetRect(target, animate)
+	if !wasActive && st.m.IsActive() {
+		st.lastAt = now
+	}
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
 		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
@@ -245,6 +261,7 @@ func couiOverscrollSample(c *ui.Context, e ui.Element, key string, scroll *ui.Sc
 	st := ui.Local(e, key, func() couiOverscrollLocal {
 		return couiOverscrollLocal{m: couimotion.NewCouiOverscroll(), lastY: scroll.Y, hasLast: true, lastAt: now}
 	})
+	wasActive := st.m.IsActive()
 	if st.hasLast {
 		delta := scroll.Y - st.lastY
 		if scroll.Y <= 0 && delta < -0.5 {
@@ -252,6 +269,9 @@ func couiOverscrollSample(c *ui.Context, e ui.Element, key string, scroll *ui.Sc
 		} else if scroll.MaxY > 0 && scroll.Y >= scroll.MaxY && delta > 0.5 {
 			st.m.ApplyOverscrollDelta(float64(-delta), float64(viewportH))
 		}
+	}
+	if !wasActive && st.m.IsActive() {
+		st.lastAt = now
 	}
 	st.lastY = scroll.Y
 	st.hasLast = true

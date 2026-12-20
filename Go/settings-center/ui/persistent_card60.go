@@ -114,8 +114,12 @@ func persistentSwitchRow60(c *ui.Context, t *tokens60, key, title string, x, y, 
 		thumbW := min(switchW-2*pad, knobD*widthScale)
 		maxTravel := switchW - 2*pad - thumbW
 		knobX := pad + clamp01F(progress)*maxTravel
+		knobRGB := uint32(0xFFFFFF)
+		if hc || (on && t.dark) {
+			knobRGB = t.onBlue
+		}
 		ui.Box(c).Absolute().Left(trackX + knobX).Top(trackY + pad).Width(thumbW).Height(knobD).Radius(knobD / 2).
-			Background(Col(0xFFFFFF)).NoShadow().IgnoreInput(true)
+			Background(Col(knobRGB)).NoShadow().IgnoreInput(true)
 	})
 }
 

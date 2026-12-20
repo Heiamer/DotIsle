@@ -65,6 +65,15 @@ func TestStepCouiDtSubStepsAndCaps(t *testing.T) {
 			m.IsActive(), m.Scale.Value, m.Opacity.Value, m.OffsetY.Value)
 	}
 
+	// CouiPageTransition must also converge within 400ms via stepCouiDt(0.40).
+	pt := couimotion.NewCouiPageTransition()
+	pt.Start(0, 1)
+	stepCouiDt(0.40, pt.Step)
+	if pt.Active || pt.CurrentOffsetX != 0 || pt.CurrentOffsetY != 0 || pt.CurrentOpacity != 1.0 {
+		t.Fatalf("page transition did not settle via stepCouiDt(0.40): active=%v ox=%v oy=%v op=%v",
+			pt.Active, pt.CurrentOffsetX, pt.CurrentOffsetY, pt.CurrentOpacity)
+	}
+
 	// Extreme clock jumps must be capped at couiMaxTotalDtSec.
 	total := 0.0
 	stepCouiDt(100.0, func(sub float64) bool {

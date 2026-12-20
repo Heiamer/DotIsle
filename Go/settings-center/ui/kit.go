@@ -416,8 +416,12 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 			thumbW := min(switchW-2*pad, knobD*widthScale)
 			maxTravel := switchW - 2*pad - thumbW
 			knobX := pad + clamp01F(progress)*maxTravel
+			thumbRGB := uint32(0xFFFFFF)
+			if p.HighContrast || (on && p.Dark) {
+				thumbRGB = s.OnPrimary
+			}
 			ui.Box(c.Key("switch-thumb-" + keyBase)).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).
-				Radius(knobD / 2).Background(Col(0xFFFFFF)).IgnoreInput(true)
+				Radius(knobD / 2).Background(Col(thumbRGB)).IgnoreInput(true)
 		})
 	})
 	return &e
