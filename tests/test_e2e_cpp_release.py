@@ -248,6 +248,69 @@ class CheckPublicMirrorsTests(unittest.TestCase):
         self.assertTrue(any("签名校验失败" in e for e in res_bad["platforms"]["gitee"]["errors"]))
 
 
+class CheckCenterProbesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def _make_fake_center(self, script_body: str) -> Path:
+        script = self.root / "fake_center.py"
+        script.write_text("#!/usr/bin/env python3\n" + script_body, encoding="utf-8")
+        script.chmod(0o755)
+        return script
+
+    def test_lyrics_worker_probe_passes_on_valid_json_rpc(self):
+        fake = self._make_fake_center(
+            "import json, sys\n"
+            "assert sys.argv[1:] == ['--lyrics-worker']\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if req['Op'] == 'ping':\n"
+            "        print(json.dumps({'ID': req['ID']}), flush=True)\n"
+            "    elif req['Op'] == 'taskbar-plan':\n"
+            "        print(json.dumps({'ID': req['ID'], 'Hits': [{'Title': req['Title']}]}), flush=True)\n"
+        )
+        res = e2e.check_center_lyrics_worker(fake)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(res["replies"]), 2)
+
+    def test_lyrics_worker_probe_fails_on_error_or_empty_hits(self):
+        fake = self._make_fake_center(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    print(json.dumps({'ID': req['ID'], 'Error': 'boom'}), flush=True)\n"
+        )
+        res = e2e.check_center_lyrics_worker(fake)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("boom" in err for err in res["errors"]))
+
+    def test_renderer_build_probe_checks_marker(self):
+        ok_fake = self._make_fake_center("import sys\nprint('DOTISLE_HARDWARE_RENDERER=1')\n")
+        self.assertTrue(e2e.check_center_renderer_build(ok_fake)["ok"])
+
+        bad_fake = self._make_fake_center("import sys\nsys.exit(1)\n")
+        self.assertFalse(e2e.check_center_renderer_build(bad_fake)["ok"])
+
+    def test_e2e_service_cases_declare_mygo_center_coverage(self):
+        src = (REPO_ROOT / "e2e" / "service_cases.py").read_text(encoding="utf-8")
+        for needle in (
+            "'center-lyrics-worker'",
+            "'center-restored-features-ipc'",
+            "--lyrics-worker",
+            "--page=calendar-sync",
+            "--page=config-backup",
+            "aiSessionConfigure",
+            "imAggregatorConfigure",
+            "setCalendarConfig",
+            "setMultiMonitorConfig",
+            "setShelfConfig",
+            "reloadSettings",
+        ):
+            self.assertIn(needle, src, f"Missing E2E coverage token: {needle}")
+
+
 class CheckRuntimeGateAndResidualTests(unittest.TestCase):
     def _populate_valid_runtime(self, runtime: Path) -> None:
         runtime.mkdir(parents=True, exist_ok=True)
