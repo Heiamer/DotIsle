@@ -27,12 +27,14 @@ class FakeProcess:
         early_exit_code: int | None = None,
         ignore_terminate: bool = False,
         on_start: Any = None,
+        stderr_text: str = "",
     ) -> None:
         self.pid = pid
         self._returncode: int | None = early_exit_code
         self._ignore_terminate = ignore_terminate
         self.terminated = False
         self.killed = False
+        self.stderr_text = stderr_text
         if on_start is not None:
             on_start()
 
@@ -383,6 +385,128 @@ class QaFullE2eGateTests(unittest.TestCase):
                 sleep_fn=lambda _s: None,
             )
             self.assertTrue(all(r.status == "PASS" for r in gui_pass_results), gui_pass_results)
+
+    def test_center_shim_diagnostic_exit_code_1_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            shim_diag = (
+                "LyricIsland.Center.exe: interactive GUI is not enabled in this build; "
+                "pass --lyrics-worker for headless lyrics mode\n"
+            )
+            pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+
+            def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                if command == "state":
+                    return {"success": True, "settings": dict(pipe_state)}
+                if command == "update":
+                    pipe_state[value["key"]] = value["value"]
+                    return {"success": True}
+                return {"success": False}
+
+            def diag_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(center_exe):
+                    if "--lyrics-worker" in cmd:
+                        return FakeProcess(pid=5101, early_exit_code=0)
+                    return FakeProcess(pid=5102, early_exit_code=1, stderr_text=shim_diag)
+                return FakeProcess(pid=5100)
+
+            # 1) expect_center_gui=False 且 stderr 明确命中无 GUI 垫片诊断 -> 全部 PASS
+            shim_cfg = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=False,
+                center_routes=("general",),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            pass_results = e2e.run_dual_process_checks(
+                shim_cfg,
+                tmp_dir / "work_diag_pass",
+                launcher=diag_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(all(r.status == "PASS" for r in pass_results), pass_results)
+
+            # 2) expect_center_gui=True 时即便是垫片诊断退出也必须 FAIL
+            gui_cfg = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                center_routes=("general",),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            gui_fail = e2e.run_dual_process_checks(
+                gui_cfg,
+                tmp_dir / "work_diag_gui_fail",
+                launcher=diag_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            by_id = {r.case_id: r for r in gui_fail}
+            self.assertEqual(by_id["center-lyrics-worker"].status, "PASS")
+            self.assertEqual(by_id["center-page-general"].status, "FAIL")
+            self.assertEqual(by_id["dual-process-named-pipe-sync"].status, "FAIL")
+
+            # 3) expect_center_gui=False 但 exit=1 未输出垫片诊断文本（普通故障退出）-> 必须 FAIL
+            def generic_err_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(center_exe):
+                    if "--lyrics-worker" in cmd:
+                        return FakeProcess(pid=5103, early_exit_code=0)
+                    return FakeProcess(pid=5104, early_exit_code=1, stderr_text="fatal: unexpected panic\n")
+                return FakeProcess(pid=5100)
+
+            generic_fail = e2e.run_dual_process_checks(
+                shim_cfg,
+                tmp_dir / "work_generic_fail",
+                launcher=generic_err_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            generic_by_id = {r.case_id: r for r in generic_fail}
+            self.assertEqual(generic_by_id["center-page-general"].status, "FAIL")
+            self.assertEqual(generic_by_id["dual-process-named-pipe-sync"].status, "FAIL")
+
+            # 4) 真实子进程验证：_run_process_lifecycle 捕获 stderr 识别垫片诊断 exit=1
+            ok_real_shim, detail_real_shim = e2e._run_process_lifecycle(
+                cmd=[
+                    sys.executable,
+                    "-c",
+                    f"import sys; sys.stderr.write({shim_diag!r}); sys.exit(1)",
+                ],
+                env=dict(os.environ),
+                cwd=tmp_dir,
+                hold_s=0.1,
+                shutdown_timeout_s=2.0,
+                launcher=e2e.default_process_launcher,
+                allow_clean_early_exit=True,
+                allow_shim_diagnostic_exit=True,
+            )
+            self.assertTrue(ok_real_shim, detail_real_shim)
+
+            ok_real_strict, detail_real_strict = e2e._run_process_lifecycle(
+                cmd=[
+                    sys.executable,
+                    "-c",
+                    f"import sys; sys.stderr.write({shim_diag!r}); sys.exit(1)",
+                ],
+                env=dict(os.environ),
+                cwd=tmp_dir,
+                hold_s=0.1,
+                shutdown_timeout_s=2.0,
+                launcher=e2e.default_process_launcher,
+                allow_clean_early_exit=False,
+                allow_shim_diagnostic_exit=False,
+            )
+            self.assertFalse(ok_real_strict, detail_real_strict)
 
     def test_artifact_integrity_and_zero_residue_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

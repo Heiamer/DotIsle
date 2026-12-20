@@ -70,6 +70,7 @@ REQUIRED_CORE_BINARIES: tuple[str, ...] = (
 )
 
 CENTER_BINARY_NAME = "LyricIsland.Center.exe"
+CENTER_SHIM_GUI_DISABLED_MARKER = "interactive GUI is not enabled in this build"
 
 OFFICIAL_RELEASE_BINARIES: tuple[str, ...] = (
     "LyricIsland.exe",
@@ -312,6 +313,53 @@ def _is_crash_exit_code(code: int | None) -> bool:
     return code != 0
 
 
+def _is_center_shim_disabled_exit(code: int | None, stderr_text: str) -> bool:
+    """识别当前 main 无 GUI 垫片模式（PR #182 合入前）的预期诊断退出（exit=1 + 明确诊断文本）。"""
+    return code == 1 and CENTER_SHIM_GUI_DISABLED_MARKER in stderr_text
+
+
+def _read_stderr_text(proc: Any, stderr_file: Any | None) -> str:
+    if stderr_file is not None:
+        try:
+            stderr_file.flush()
+            stderr_file.seek(0)
+            return stderr_file.read(4096).decode("utf-8", "replace")
+        except OSError:
+            return ""
+    text = getattr(proc, "stderr_text", None)
+    if isinstance(text, str):
+        return text
+    stderr_stream = getattr(proc, "stderr", None)
+    if stderr_stream is not None and not getattr(stderr_stream, "closed", False):
+        try:
+            raw = stderr_stream.read()
+            if isinstance(raw, bytes):
+                return raw.decode("utf-8", "replace")
+            if isinstance(raw, str):
+                return raw
+        except OSError:
+            return ""
+    return ""
+
+
+def _launch_with_captured_stderr(cmd: list[str], env: dict[str, str], cwd: Path | None) -> tuple[ManagedProcess, Any]:
+    stderr_file = tempfile.TemporaryFile(mode="w+b")
+    kwargs: dict[str, Any] = {
+        "env": env,
+        "cwd": str(cwd) if cwd else None,
+        "stdout": subprocess.DEVNULL,
+        "stderr": stderr_file,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    except Exception:
+        stderr_file.close()
+        raise
+    return proc, stderr_file
+
+
 def _graceful_stop(proc: ManagedProcess, timeout_s: float) -> tuple[bool, int | None, str]:
     """优雅终止进程并确认无僵尸残留。"""
     if proc.poll() is not None:
@@ -344,14 +392,23 @@ def _run_process_lifecycle(
     launcher: ProcessLauncher,
     sleep_fn: Callable[[float], None] = time.sleep,
     allow_clean_early_exit: bool = False,
+    allow_shim_diagnostic_exit: bool = False,
 ) -> tuple[bool, str]:
-    proc = launcher(cmd, env, cwd)
+    stderr_file: Any | None = None
+    if allow_shim_diagnostic_exit and launcher is default_process_launcher:
+        proc, stderr_file = _launch_with_captured_stderr(cmd, env, cwd)
+    else:
+        proc = launcher(cmd, env, cwd)
     try:
         deadline = time.monotonic() + max(0.0, hold_s)
         step = min(0.1, max(0.01, hold_s / 5.0)) if hold_s > 0 else 0.0
         while True:
             early_rc = proc.poll()
             if early_rc is not None:
+                if allow_shim_diagnostic_exit and _is_center_shim_disabled_exit(
+                    early_rc, _read_stderr_text(proc, stderr_file)
+                ):
+                    return True, f"进程在无 GUI 垫片模式下返回预期诊断并退出（pid={proc.pid}, rc=1）"
                 if _is_crash_exit_code(early_rc):
                     return False, f"进程启动后异常提前退出（exit={early_rc}）"
                 if allow_clean_early_exit:
@@ -373,6 +430,11 @@ def _run_process_lifecycle(
                 proc.kill()
                 proc.wait(timeout=2.0)
             except Exception:
+                pass
+        if stderr_file is not None:
+            try:
+                stderr_file.close()
+            except OSError:
                 pass
 
 
@@ -791,6 +853,7 @@ def run_dual_process_checks(
             launcher=launcher,
             sleep_fn=sleep_fn,
             allow_clean_early_exit=not config.expect_center_gui,
+            allow_shim_diagnostic_exit=not config.expect_center_gui,
         )
         results.append(
             CaseResult(
@@ -824,6 +887,7 @@ def run_dual_process_checks(
 
     island_proc: ManagedProcess | None = None
     center_proc: ManagedProcess | None = None
+    center_stderr_file: Any | None = None
     try:
         island_proc = launcher([str(config.island_exe), "--startup"], dual_env, config.island_exe.parent)
         sleep_fn(min(1.0, config.startup_hold_s))
@@ -839,11 +903,19 @@ def run_dual_process_checks(
             )
             return results
 
-        center_proc = launcher([str(center_exe), "--page=general"], dual_env, center_cwd)
+        if not config.expect_center_gui and launcher is default_process_launcher:
+            center_proc, center_stderr_file = _launch_with_captured_stderr(
+                [str(center_exe), "--page=general"], dual_env, center_cwd
+            )
+        else:
+            center_proc = launcher([str(center_exe), "--page=general"], dual_env, center_cwd)
         sleep_fn(min(1.0, config.startup_hold_s))
         center_early_rc = center_proc.poll()
         if center_early_rc is not None:
-            if _is_crash_exit_code(center_early_rc):
+            is_shim_diag = not config.expect_center_gui and _is_center_shim_disabled_exit(
+                center_early_rc, _read_stderr_text(center_proc, center_stderr_file)
+            )
+            if not is_shim_diag and _is_crash_exit_code(center_early_rc):
                 results.append(
                     CaseResult(
                         case_id="dual-process-named-pipe-sync",
@@ -930,6 +1002,11 @@ def run_dual_process_checks(
                     proc.wait(timeout=2.0)
                 except Exception:
                     pass
+        if center_stderr_file is not None:
+            try:
+                center_stderr_file.close()
+            except OSError:
+                pass
 
     return results
 
