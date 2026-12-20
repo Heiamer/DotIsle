@@ -2,6 +2,7 @@
 #include "persistent.h"
 #include "idle_fallback.h"
 #include "clipboard.h"
+#include "satellite_policy.h"
 #include <string>
 #include <array>
 #include <cstdint>
@@ -234,14 +235,10 @@ struct Activity {
     unsigned expandedComponentColor = 0xa9e6cd;
     float fontSize = 14;
     float opacity = 1, center = 0.5f, radius = 30, gap = 3, capsuleRadius = 21;
-    bool hasRenderableSatelliteContent() const {
-        if (secondary.empty() || secondary == L"resident") return false;
-        if (secondary == L"music" || secondary.starts_with(L"timer:") || secondary.starts_with(L"practice:")) {
-            return true;
-        }
-        return !satelliteLabel.empty() || satellitePercent >= 0;
+    bool hasSatellite() const {
+        return satelliteEnabled && !mini &&
+               hasValidSatelliteContent(secondary, satelliteLabel, satellitePercent, residentQuotaPct);
     }
-    bool hasSatellite() const { return satelliteEnabled && !mini && hasRenderableSatelliteContent(); }
     bool operator==(const Activity&) const = default;
 };
 } // namespace island

@@ -313,29 +313,10 @@ void D2DRenderer::loadBundledFonts() {
     hasBundledNotoSC_ = true;
 }
 
-bool D2DRenderer::createDeviceAndFactories() {
-    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    D3D_FEATURE_LEVEL levels[] = {
-        D3D_FEATURE_LEVEL_11_1,
-        D3D_FEATURE_LEVEL_11_0,
-        D3D_FEATURE_LEVEL_10_1,
-        D3D_FEATURE_LEVEL_10_0,
-    };
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, ARRAYSIZE(levels),
-                                   D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
-    if (FAILED(hr)) {
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, ARRAYSIZE(levels),
-                               D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
-    }
-    if (FAILED(hr)) return false;
-
-    if (FAILED(d3dDevice_.As(&dxgiDevice_))) return false;
-
+bool D2DRenderer::createFactories() {
     D2D1_FACTORY_OPTIONS opts{};
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
-                                 reinterpret_cast<void**>(d2dFactory_.GetAddressOf()))) ||
-        FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), &d2dDevice_)) ||
-        FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
+                                 reinterpret_cast<void**>(d2dFactory_.GetAddressOf())))) {
         return false;
     }
 
@@ -352,19 +333,22 @@ bool D2DRenderer::createDeviceAndFactories() {
     const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
                                                                         D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
     d2dFactory_->CreateStrokeStyle(sp, nullptr, 0, &roundStroke_);
-    dc_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &solidBrush_);
     return true;
 }
 
-bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
-    releaseDeviceResources();
-    offscreenMode_ = false;
-    hwnd_ = hwnd;
-    width_ = std::max<UINT>(1, width);
-    height_ = std::max<UINT>(1, height);
-    dpi_ = std::max(96.0f, dpi);
+bool D2DRenderer::initializeWithDriver(HWND hwnd, D3D_DRIVER_TYPE driverType) {
+    discardDeviceResources();
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    const D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_1,
+    };
+    if (FAILED(D3D11CreateDevice(nullptr, driverType, nullptr, flags, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+                                 &d3dDevice_, nullptr, nullptr))) {
+        return false;
+    }
 
-    if (!createDeviceAndFactories()) return false;
+    if (FAILED(d3dDevice_.As(&dxgiDevice_))) return false;
 
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<IDXGIFactory2> dxgiFactory;
@@ -393,7 +377,59 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     }
     (void)dxgiFactory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
+    if (FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), &d2dDevice_)) ||
+        FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
+        return false;
+    }
+
+    dc_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &solidBrush_);
     return bindSwapChainBitmap();
+}
+
+bool D2DRenderer::initializeOffscreenWithDriver(D3D_DRIVER_TYPE driverType) {
+    discardDeviceResources();
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    const D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_1,
+    };
+    if (FAILED(D3D11CreateDevice(nullptr, driverType, nullptr, flags, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+                                 &d3dDevice_, nullptr, nullptr))) {
+        return false;
+    }
+
+    if (FAILED(d3dDevice_.As(&dxgiDevice_))) return false;
+
+    if (FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), &d2dDevice_)) ||
+        FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
+        return false;
+    }
+
+    dc_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &solidBrush_);
+    return bindOffscreenBitmap();
+}
+
+bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
+    releaseDeviceResources();
+    offscreenMode_ = false;
+    hwnd_ = hwnd;
+    width_ = std::max<UINT>(1, width);
+    height_ = std::max<UINT>(1, height);
+    dpi_ = std::max(96.0f, dpi);
+
+    if (!createFactories()) {
+        releaseDeviceResources();
+        return false;
+    }
+
+    if (initializeWithDriver(hwnd, D3D_DRIVER_TYPE_HARDWARE)) {
+        return true;
+    }
+    if (initializeWithDriver(hwnd, D3D_DRIVER_TYPE_WARP)) {
+        return true;
+    }
+    releaseDeviceResources();
+    return false;
 }
 
 bool D2DRenderer::initializeOffscreen(UINT width, UINT height, float dpi) {
@@ -404,8 +440,19 @@ bool D2DRenderer::initializeOffscreen(UINT width, UINT height, float dpi) {
     height_ = std::max<UINT>(1, height);
     dpi_ = std::max(96.0f, dpi);
 
-    if (!createDeviceAndFactories()) return false;
-    return bindOffscreenBitmap();
+    if (!createFactories()) {
+        releaseDeviceResources();
+        return false;
+    }
+
+    if (initializeOffscreenWithDriver(D3D_DRIVER_TYPE_HARDWARE)) {
+        return true;
+    }
+    if (initializeOffscreenWithDriver(D3D_DRIVER_TYPE_WARP)) {
+        return true;
+    }
+    releaseDeviceResources();
+    return false;
 }
 
 ID2D1SolidColorBrush* D2DRenderer::useSolidBrush(const Color& color) {

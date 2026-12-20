@@ -42,6 +42,7 @@ private:
     static constexpr UINT_PTR kCaretTimerId = 3;
 
     HWND hwnd_ = nullptr;
+    HANDLE singleInstanceMutex_ = nullptr;
     std::atomic<HWND> atomicHwnd_{nullptr};
     float dpi_ = 96.0f;
     bool warmStart_ = false;

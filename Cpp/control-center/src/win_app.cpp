@@ -199,8 +199,8 @@ WinApp::WinApp() {
     IpcClient bgIpc{};
     asyncWorker_ = std::make_unique<AsyncBridgeWorker>(
         [bgIpc = std::move(bgIpc)](std::string_view command, const JsonValue& value) {
-            const int waitMs = (command == "state") ? 50 : 80;
-            return bgIpc.sendCommandWithOptions(command, value, 1, waitMs);
+            const int waitMs = (command == "state") ? 150 : 200;
+            return bgIpc.sendCommandWithOptions(command, value, 2, waitMs);
         },
         std::move(workerCbs), workerCfg);
 
@@ -218,6 +218,10 @@ WinApp::~WinApp() {
     }
     if (asyncWorker_) {
         asyncWorker_->stop();
+    }
+    if (singleInstanceMutex_) {
+        CloseHandle(singleInstanceMutex_);
+        singleInstanceMutex_ = nullptr;
     }
 }
 
@@ -241,6 +245,7 @@ void WinApp::updateWindowTitle() {
 
 void WinApp::showAndActivateWindow() {
     if (!hwnd_) return;
+    warmStart_ = false;
     if (IsIconic(hwnd_)) {
         ShowWindow(hwnd_, SW_RESTORE);
     } else {
@@ -400,6 +405,27 @@ void WinApp::redraw() {
 
 int WinApp::run(HINSTANCE instance, int showCmd) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    // Per-pipe single-instance guard: if a warm or visible instance is already running for this pipe,
+    // wake and focus it on non-warm launches instead of spawning a duplicate process.
+    const std::wstring mutexName = L"Local\\DotIsle.ControlCenter.Native." + island::utf8ToWide(ipc_.pipeName());
+    singleInstanceMutex_ = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+    if (singleInstanceMutex_ && GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (warmStart_) {
+            return 0;
+        }
+        HWND existing = FindWindowW(L"DotIsleNativeControlCenterWindow", nullptr);
+        if (existing && IsWindow(existing)) {
+            DWORD existingPid = 0;
+            GetWindowThreadProcessId(existing, &existingPid);
+            if (existingPid != 0) {
+                AllowSetForegroundWindow(existingPid);
+            }
+            PostMessageW(existing, kMsgWakePoll, 0, 0);
+            return 0;
+        }
+    }
+
     // Load local settings.json without blocking startup on synchronous Named Pipe IPC.
     bridge_->bootstrap(false, initialPage_);
 
@@ -823,6 +849,7 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case kMsgWakePoll: {
+        showAndActivateWindow();
         if (asyncWorker_) {
             asyncWorker_->requestPoll(true);
         }

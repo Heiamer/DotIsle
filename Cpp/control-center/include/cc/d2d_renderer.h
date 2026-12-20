@@ -117,11 +117,13 @@ private:
     bool isRecovering_ = false;
     bool offscreenMode_ = false;
 
+    bool createFactories();
+    bool initializeWithDriver(HWND hwnd, D3D_DRIVER_TYPE driverType);
+    bool initializeOffscreenWithDriver(D3D_DRIVER_TYPE driverType);
     void discardDeviceResources();
     void clearFactoryCaches();
     void releaseDeviceResources();
     void loadBundledFonts();
-    bool createDeviceAndFactories();
     bool bindSwapChainBitmap();
     bool bindOffscreenBitmap();
     ID2D1SolidColorBrush* useSolidBrush(const Color& color);

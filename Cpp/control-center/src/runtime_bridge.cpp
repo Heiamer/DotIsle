@@ -850,18 +850,21 @@ bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp, bool* outChange
         if (prevTheme != state_.themeMode) {
             changed = true;
         }
-        if (state_.live.pendingPage.empty()) {
+        const std::uint64_t reqId = state_.live.pendingRequestId;
+        const bool hasNewPendingId = (reqId != 0 && reqId != lastConsumedPendingRequestId_);
+        if (state_.live.pendingPage.empty() && !hasNewPendingId) {
             lastConsumedPendingPage_.clear();
         } else {
-            const std::uint64_t reqId = state_.live.pendingRequestId;
-            const bool isNewPending = (reqId != 0) ? (reqId != lastConsumedPendingRequestId_)
-                                                   : (state_.live.pendingPage != lastConsumedPendingPage_);
+            const bool isNewPending =
+                (reqId != 0) ? hasNewPendingId : (state_.live.pendingPage != lastConsumedPendingPage_);
             if (isNewPending) {
-                const auto route = resolvePendingPageRoute(state_.live.pendingPage);
-                state_.activePage = route.page;
-                state_.scrollOffsetY = 0.0f;
-                if (route.inboxFilter.has_value()) {
-                    state_.inboxFilter = *route.inboxFilter;
+                if (!state_.live.pendingPage.empty()) {
+                    const auto route = resolvePendingPageRoute(state_.live.pendingPage);
+                    state_.activePage = route.page;
+                    state_.scrollOffsetY = 0.0f;
+                    if (route.inboxFilter.has_value()) {
+                        state_.inboxFilter = *route.inboxFilter;
+                    }
                 }
                 lastConsumedPendingRequestId_ = reqId;
                 lastConsumedPendingPage_ = state_.live.pendingPage;
