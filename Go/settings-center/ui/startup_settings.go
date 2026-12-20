@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"dotisle/settings/prefs"
 )
 
 // LoadStartupSettings reads the persisted opening switch once, before the first
@@ -25,7 +27,7 @@ func (a *App) LoadStartupSettings() {
 		return
 	}
 	var settings map[string]any
-	if json.Unmarshal(raw, &settings) != nil {
+	if json.Unmarshal(prefs.StripUTF8BOM(raw), &settings) != nil {
 		return
 	}
 	if enabled, ok := settings["StartupSignatureEnabled"].(bool); ok {

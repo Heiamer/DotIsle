@@ -300,11 +300,21 @@ void runCleanInstallCase(const fs::path& exePath) {
 
 void runUpgradeCase(const fs::path& exePath) {
     TempDirGuard tmp(L"upgrade");
-    writeUtf8File(tmp.dir / L"settings.json", R"({
+    const fs::path settingsPath = tmp.dir / L"settings.json";
+    writeUtf8File(settingsPath, R"({
         "IslandKeepVisibleEnabled": true,
         "BrowserMediaEnabled": false,
         "IgnoredSources": ["Browser"],
-        "LegacyRemovedKey": "v5.5-sentinel"
+        "LegacyRemovedKey": "v5.5-sentinel",
+        "DesktopWidgetMaterial": "m3eLight",
+        "WidgetMaterial": "m3eDark",
+        "DesktopWidgets": [{"id":"dw-1","material":"m3eDark"}],
+        "OverviewWidgets": [{"id":"ov-1","material":"m3eLight"}],
+        "TaskbarDockAlign": "InvalidAlign",
+        "HiddenDisplay": "InvalidHidden",
+        "Motion": {"Radius": 24, "Spring": null},
+        "MusicCustomLayout": {"barStyle": "Segmented"},
+        "FileShelf": {"transferMode": "move", "autoExpireMinutes": 45, "showPreviewBadge": false}
     })");
 
     const std::wstring pipeName =
@@ -342,11 +352,88 @@ void runUpgradeCase(const fs::path& exePath) {
             const JsonValue* browserMedia = settings->find("BrowserMediaEnabled");
             check(browserMedia && browserMedia->isBool() && !browserMedia->asBool(),
                   "upgrade: explicit BrowserMediaEnabled == false preserved");
+
+            const JsonValue* dwMat = settings->find("DesktopWidgetMaterial");
+            check(dwMat && dwMat->isString() && dwMat->asString() == "couiLight",
+                  "upgrade: DesktopWidgetMaterial migrated m3eLight -> couiLight");
+
+            const JsonValue* wMat = settings->find("WidgetMaterial");
+            check(wMat && wMat->isString() && wMat->asString() == "couiDark",
+                  "upgrade: WidgetMaterial migrated m3eDark -> couiDark");
+
+            const JsonValue* dockAlign = settings->find("TaskbarDockAlign");
+            check(dockAlign && dockAlign->isString() && dockAlign->asString() == "Auto",
+                  "upgrade: invalid TaskbarDockAlign falls back to Auto");
+
+            const JsonValue* hiddenDisp = settings->find("HiddenDisplay");
+            check(hiddenDisp && hiddenDisp->isString() && hiddenDisp->asString() == "Strip",
+                  "upgrade: invalid HiddenDisplay falls back to Strip");
+
+            const JsonValue* motion = settings->find("Motion");
+            if (check(motion && motion->isObject(), "upgrade: Motion object deep-merged")) {
+                const JsonValue* radius = motion->find("Radius");
+                const JsonValue* duration = motion->find("Duration");
+                check(radius && radius->isNumber() && radius->asNumber() == 24.0,
+                      "upgrade: Motion.Radius override preserved");
+                check(duration && duration->isNumber() && duration->asNumber() == 480.0,
+                      "upgrade: Motion.Duration default preserved by deep merge");
+            }
+
+            const JsonValue* layout = settings->find("MusicCustomLayout");
+            if (check(layout && layout->isObject(), "upgrade: partial MusicCustomLayout deep-merged")) {
+                const JsonValue* barStyle = layout->find("barStyle");
+                check(barStyle && barStyle->isString() && barStyle->asString() == "Segmented",
+                      "upgrade: partial MusicCustomLayout.barStyle preserved");
+            }
         }
 
         const JsonValue* lastErr = parsed->find("lastError");
-        check(!lastErr || lastErr->isNull(), "upgrade: lastError is null with legacy keys");
+        check(!lastErr || lastErr->isNull(), "upgrade: lastError is null with legacy keys and Motion.Spring=null");
     }
+
+    // Verify shelfSetMode preserves all FileShelf fields (including showPreviewBadge=false and ttlMinutes=45).
+    auto modeResp = sendPipeCommand(pipeName, R"({"version":1,"command":"shelfSetMode","payload":{"mode":"copy"}})",
+                                    proc.pi.hProcess, 3000);
+    if (check(modeResp.has_value(), "upgrade: shelfSetMode responded")) {
+        auto mp = island::json_util::parseJson(*modeResp);
+        const JsonValue* shelf = mp ? mp->find("shelf") : nullptr;
+        if (check(shelf && shelf->isObject(), "upgrade: shelfSetMode returned shelf snapshot")) {
+            const JsonValue* mode = shelf->find("mode");
+            const JsonValue* ttl = shelf->find("ttlMinutes");
+            const JsonValue* badge = shelf->find("showPreviewBadge");
+            check(mode && mode->isString() && mode->asString() == "copy", "upgrade: shelfSetMode updated mode to copy");
+            check(ttl && ttl->isNumber() && ttl->asNumber() == 45.0,
+                  "upgrade: shelfSetMode preserved legacy-migrated ttlMinutes=45");
+            check(badge && badge->isBool() && !badge->asBool(),
+                  "upgrade: shelfSetMode preserved showPreviewBadge=false");
+        }
+    }
+
+    // Verify setUnreadInboxConfig persists autoMarkReadOnClick and filter flags.
+    auto inboxResp = sendPipeCommand(
+        pipeName,
+        R"({"version":1,"command":"setUnreadInboxConfig","payload":{"maxItems":150,"autoMarkReadOnClick":false,"includeIm":false}})",
+        proc.pi.hProcess, 3000);
+    if (check(inboxResp.has_value(), "upgrade: setUnreadInboxConfig responded")) {
+        auto ip = island::json_util::parseJson(*inboxResp);
+        const JsonValue* inbox = ip ? ip->find("unreadInbox") : nullptr;
+        if (check(inbox && inbox->isObject(), "upgrade: setUnreadInboxConfig returned unreadInbox snapshot")) {
+            const JsonValue* autoMark = inbox->find("autoMarkReadOnClick");
+            const JsonValue* includeIm = inbox->find("includeIm");
+            check(autoMark && autoMark->isBool() && !autoMark->asBool(),
+                  "upgrade: setUnreadInboxConfig persisted autoMarkReadOnClick=false");
+            check(includeIm && includeIm->isBool() && !includeIm->asBool(),
+                  "upgrade: setUnreadInboxConfig persisted includeIm=false");
+        }
+    }
+
+    // Verify disk settings.json kept migrated couiLight/couiDark after C++ writes.
+    const std::string diskSettings = readUtf8File(settingsPath);
+    check(diskSettings.find("\"couiLight\"") != std::string::npos &&
+              diskSettings.find("\"couiDark\"") != std::string::npos &&
+              diskSettings.find("\"m3eLight\"") == std::string::npos &&
+              diskSettings.find("\"m3eDark\"") == std::string::npos,
+          "upgrade: disk settings.json persists couiLight/couiDark with zero m3e leftovers");
 
     shutdownGracefullyOrTerminate(pipeName, proc);
 }

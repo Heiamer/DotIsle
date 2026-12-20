@@ -12,25 +12,25 @@ func TestIslandNullSettingFallsBackToItsDefault(t *testing.T) {
 		"CapsuleCornerRadius": nil,
 		"IslandSizeMode":      "Classic",
 		"Motion": map[string]any{
-			"Radius": float64(24),
-			"Gap":    nil,
+			"Radius":   float64(24),
+			"Duration": nil,
 		},
 	}
-	if got := a.islandFloat("CapsuleCornerRadius", 20); got != 20 {
-		t.Fatalf("CapsuleCornerRadius = %v, want the automatic default 20 (null must not read as 0)", got)
+	if got := a.islandFloat("CapsuleCornerRadius", 21); got != 21 {
+		t.Fatalf("CapsuleCornerRadius = %v, want the automatic default 21 (null must not read as 0)", got)
 	}
 	if got := a.islandFloat("MotionRadius", 30); got != 24 {
 		t.Fatalf("MotionRadius = %v, want stored 24", got)
 	}
-	if got := a.islandFloat("MotionGap", 8); got != 8 {
-		t.Fatalf("MotionGap = %v, want default 8 for a nested null", got)
+	if got := a.islandFloat("MotionDuration", 480); got != 480 {
+		t.Fatalf("MotionDuration = %v, want default 480 for a nested null", got)
 	}
-	if got := a.islandFloat("CapsuleCornerRadius", 20); got <= 0 {
+	if got := a.islandFloat("CapsuleCornerRadius", 21); got <= 0 {
 		t.Fatalf("a zero capsule radius would paint the square island: %v", got)
 	}
 	// An explicit in-range value still wins over the default.
 	a.State["settings"].(map[string]any)["CapsuleCornerRadius"] = float64(8)
-	if got := a.islandFloat("CapsuleCornerRadius", 20); got != 8 {
+	if got := a.islandFloat("CapsuleCornerRadius", 21); got != 8 {
 		t.Fatalf("CapsuleCornerRadius = %v, want explicit 8", got)
 	}
 }

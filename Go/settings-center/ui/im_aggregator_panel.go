@@ -165,6 +165,7 @@ func (a *App) fileShelfConfig() prefs.FileShelfSettings {
 }
 
 func (a *App) saveFileShelfConfig(cfg prefs.FileShelfSettings) {
+	cfg.ClearOnExit = !cfg.Persist
 	cfg.Clamp()
 	m := cfg.ToMap()
 	if a.State == nil {
@@ -226,9 +227,9 @@ func (a *App) fileShelfSettingsBody(c *ui.Context, p *Palette, x, y, w float32) 
 	y = leafChoices(c, p, x, y, w, i18n.T("center.file_shelf.transfer_mode"), [][2]string{
 		{i18n.T("center.file_shelf.mode_copy"), "copy"},
 		{i18n.T("center.file_shelf.mode_move"), "move"},
-	}, cfg.TransferMode, func(val string) {
+	}, cfg.Mode, func(val string) {
 		next := a.fileShelfConfig()
-		next.TransferMode = val
+		next.Mode = val
 		a.saveFileShelfConfig(next)
 	})
 	return y

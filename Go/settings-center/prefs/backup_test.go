@@ -1,11 +1,14 @@
 package prefs
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"dotisle/settings/i18n"
 )
 
 func TestExportImportBackupAndChecksumValidation(t *testing.T) {
@@ -136,5 +139,131 @@ func TestResetToFactoryDefaultsCreatesAutoBackup(t *testing.T) {
 	}
 	if obj["SettingsTheme"] != "System" || obj["StartupSignatureEnabled"] != true {
 		t.Fatalf("expected factory default SettingsTheme=System, got %v", obj["SettingsTheme"])
+	}
+}
+
+func TestBackupBOMCorruptedRawAutoBackupAndLegacyImportMigration(t *testing.T) {
+	t.Run("UTF8BOMValidationAndExport", func(t *testing.T) {
+		dataDir := t.TempDir()
+		bom := []byte{0xEF, 0xBB, 0xBF}
+		if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), append(append([]byte{}, bom...), []byte(`{"DesktopWidgetMaterial":"m3eLight","HoverExpand":false}`)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "widgets.json"), append(append([]byte{}, bom...), []byte(`[{"id":"w1"}]`)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "desktop_widgets.json"), append(append([]byte{}, bom...), []byte(`[{"id":"dw1"}]`)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		exportPath := filepath.Join(t.TempDir(), "bom-export.json")
+		exp := ExportConfigBackup(dataDir, exportPath, nil, "manual")
+		if !exp.Success {
+			t.Fatalf("ExportConfigBackup on BOM files failed: %+v", exp)
+		}
+		exportedBytes, err := os.ReadFile(exportPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Validate with leading UTF-8 BOM as well.
+		val := ValidateBackupJSON(append(append([]byte{}, bom...), exportedBytes...))
+		if !val.Valid {
+			t.Fatalf("ValidateBackupJSON with BOM failed: %+v", val)
+		}
+		if _, ok := val.Files["widgets.json"]; !ok {
+			t.Fatalf("expected widgets.json in exported backup")
+		}
+		if _, ok := val.Files["desktop_widgets.json"]; !ok {
+			t.Fatalf("expected desktop_widgets.json in exported backup")
+		}
+	})
+
+	t.Run("CorruptedSettingsPreservesRawBytesInAutoBackup", func(t *testing.T) {
+		dataDir := t.TempDir()
+		corruptRaw := []byte("{broken json user edits /* keep me */")
+		settingsPath := filepath.Join(dataDir, "settings.json")
+		if err := os.WriteFile(settingsPath, corruptRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		resetRes := ResetToFactoryDefaults(dataDir)
+		if !resetRes.Success || resetRes.AutoBackupPath == "" {
+			t.Fatalf("ResetToFactoryDefaults failed: %+v", resetRes)
+		}
+		backupBytes, err := os.ReadFile(resetRes.AutoBackupPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(backupBytes, corruptRaw) {
+			t.Fatalf("auto-backup did not preserve exact raw corrupted bytes: got %q, want %q", backupBytes, corruptRaw)
+		}
+	})
+
+	t.Run("MinimalLegacyRawImportMigratesMaterials", func(t *testing.T) {
+		dataDir := t.TempDir()
+		srcPath := filepath.Join(t.TempDir(), "legacy-raw.json")
+		legacyRaw := []byte(`{"DesktopWidgetMaterial":"m3eLight","WidgetMaterial":"m3eDark","OverviewWidgets":[{"id":"o1","material":"m3eDark"}]}`)
+		if err := os.WriteFile(srcPath, legacyRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		imp := ImportConfigBackup(dataDir, srcPath)
+		if !imp.Success {
+			t.Fatalf("ImportConfigBackup minimal legacy failed: %+v", imp)
+		}
+		restored, err := readJSONFileObject(filepath.Join(dataDir, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restored["DesktopWidgetMaterial"] != "couiLight" || restored["WidgetMaterial"] != "couiDark" {
+			t.Fatalf("imported legacy materials not migrated: %#v", restored)
+		}
+		ov, _ := restored["OverviewWidgets"].([]any)
+		if len(ov) != 1 || ov[0].(map[string]any)["material"] != "couiDark" {
+			t.Fatalf("imported OverviewWidgets not migrated: %#v", ov)
+		}
+	})
+}
+
+func TestDefaultIslandSettingsMapParityWithCppDefaults(t *testing.T) {
+	t.Cleanup(func() {
+		i18n.SetSystemLocaleOverrideForTest("")
+	})
+
+	i18n.SetSystemLocaleOverrideForTest("zh-CN")
+	zhDefaults := DefaultIslandSettingsMap()
+	if zhDefaults["HoverExpand"] != false {
+		t.Errorf("HoverExpand = %v, want false", zhDefaults["HoverExpand"])
+	}
+	if zhDefaults["ClickAnywhereExpand"] != true {
+		t.Errorf("ClickAnywhereExpand = %v, want true", zhDefaults["ClickAnywhereExpand"])
+	}
+	if zhDefaults["HideWhenPaused"] != true {
+		t.Errorf("HideWhenPaused = %v, want true", zhDefaults["HideWhenPaused"])
+	}
+	if zhDefaults["CompactTranslation"] != true {
+		t.Errorf("CompactTranslation = %v, want true", zhDefaults["CompactTranslation"])
+	}
+	if zhDefaults["IslandOpacity"] != 100 {
+		t.Errorf("IslandOpacity = %v, want 100", zhDefaults["IslandOpacity"])
+	}
+	if zhDefaults["CapsuleCornerRadius"] != 21 {
+		t.Errorf("CapsuleCornerRadius = %v, want 21", zhDefaults["CapsuleCornerRadius"])
+	}
+	if zhDefaults["UpdateSource"] != "gitcode" {
+		t.Errorf("zh-CN UpdateSource = %v, want gitcode", zhDefaults["UpdateSource"])
+	}
+
+	i18n.SetSystemLocaleOverrideForTest("en-US")
+	enDefaults := DefaultIslandSettingsMap()
+	if enDefaults["UpdateSource"] != "github" {
+		t.Errorf("en-US UpdateSource = %v, want github", enDefaults["UpdateSource"])
+	}
+
+	inbox, _ := enDefaults["UnreadInbox"].(map[string]any)
+	if inbox["maxItems"] != 100 || inbox["includeIm"] != true || inbox["autoMarkReadOnClick"] != true {
+		t.Errorf("UnreadInbox defaults mismatch: %#v", inbox)
+	}
+	shelf, _ := enDefaults["FileShelf"].(map[string]any)
+	if shelf["mode"] != "copy" || shelf["ttlMinutes"] != 0 || shelf["maxItems"] != 20 || shelf["showPreviewBadge"] != true {
+		t.Errorf("FileShelf defaults mismatch: %#v", shelf)
 	}
 }

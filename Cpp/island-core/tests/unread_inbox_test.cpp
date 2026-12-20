@@ -173,6 +173,7 @@ int main() {
         UnreadInboxConfig cfg{};
         cfg.enabled = true;
         cfg.maxItems = 80;
+        cfg.autoMarkReadOnClick = false;
         cfg.includeIm = true;
         cfg.includeSystem = false;
         cfg.includeMail = true;
@@ -229,6 +230,45 @@ int main() {
         CHECK(loaded == cfg, "5. round-trip config matches on BOM + CJK path");
 
         fs::remove_all(unicodeDir, ec);
+    }
+
+    // 6. Corrupted / empty settings.json immutability + fresh file creation
+    {
+        const fs::path tmpDir = fs::temp_directory_path() / "dotisle_unread_inbox_corrupt_test";
+        std::error_code ec;
+        fs::remove_all(tmpDir, ec);
+        fs::create_directories(tmpDir, ec);
+
+        UnreadInboxConfig cfg{};
+        cfg.enabled = true;
+        cfg.maxItems = 120;
+        cfg.autoMarkReadOnClick = false;
+
+        const fs::path corruptPath = tmpDir / "corrupt.json";
+        const std::string broken = "{broken unread json";
+        {
+            std::ofstream ofs(corruptPath, std::ios::binary);
+            ofs << broken;
+        }
+        CHECK(!saveConfigToSettingsJson(corruptPath, cfg), "6. saveConfigToSettingsJson aborts on corrupted file");
+        {
+            std::ifstream ifs(corruptPath, std::ios::binary);
+            std::string after((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            CHECK(after == broken, "6. corrupted settings.json preserved byte-identically");
+        }
+
+        const fs::path emptyPath = tmpDir / "empty.json";
+        { std::ofstream ofs(emptyPath, std::ios::binary); }
+        CHECK(!saveConfigToSettingsJson(emptyPath, cfg), "6. saveConfigToSettingsJson aborts on empty file");
+        CHECK(fs::file_size(emptyPath, ec) == 0, "6. empty settings.json remains untouched");
+
+        const fs::path freshPath = tmpDir / "fresh.json";
+        CHECK(saveConfigToSettingsJson(freshPath, cfg), "6. saveConfigToSettingsJson creates new file when absent");
+        UnreadInboxConfig loaded{};
+        CHECK(loadConfigFromSettingsJson(freshPath, loaded) && loaded == cfg,
+              "6. fresh file round-trips autoMarkReadOnClick");
+
+        fs::remove_all(tmpDir, ec);
     }
 
     if (g_failures == 0) {

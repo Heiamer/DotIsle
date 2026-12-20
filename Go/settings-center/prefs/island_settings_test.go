@@ -208,6 +208,7 @@ func TestMultiMonitorAndLocalPluginDiscovery(t *testing.T) {
 }
 
 func TestFileShelfAndWidgetMaterialNormalization(t *testing.T) {
+	// Legacy aliases transferMode / autoExpireMinutes still decode cleanly.
 	fs := ParseFileShelf(map[string]any{
 		"enabled":           true,
 		"transferMode":      "InvalidMode",
@@ -215,8 +216,43 @@ func TestFileShelfAndWidgetMaterialNormalization(t *testing.T) {
 		"autoExpireMinutes": -5,
 		"showPreviewBadge":  false,
 	})
-	if fs.TransferMode != "copy" || fs.MaxItems != 100 || fs.AutoExpireMinutes != 0 || fs.ShowPreviewBadge {
+	if fs.Mode != "copy" || fs.MaxItems != 100 || fs.TtlMinutes != 0 || fs.ShowPreviewBadge || !fs.ClearOnExit || fs.Persist {
 		t.Fatalf("unexpected FileShelf: %+v", fs)
+	}
+
+	// Legacy alias mapping to canonical fields and canonical serialization.
+	legacyFS := ParseFileShelf(map[string]any{
+		"transferMode":      "move",
+		"autoExpireMinutes": 90,
+		"persist":           true,
+	})
+	if legacyFS.Mode != "move" || legacyFS.TtlMinutes != 90 || !legacyFS.Persist || legacyFS.ClearOnExit {
+		t.Fatalf("legacy alias FileShelf mismatch: %+v", legacyFS)
+	}
+	mapped := legacyFS.ToMap()
+	if mapped["mode"] != "move" || mapped["ttlMinutes"] != 90 || mapped["persist"] != true || mapped["clearOnExit"] != false || mapped["showPreviewBadge"] != true {
+		t.Fatalf("canonical FileShelf ToMap mismatch: %#v", mapped)
+	}
+	if _, hasLegacy := mapped["transferMode"]; hasLegacy {
+		t.Fatalf("ToMap must serialize canonical keys, not transferMode: %#v", mapped)
+	}
+	if _, hasLegacy := mapped["autoExpireMinutes"]; hasLegacy {
+		t.Fatalf("ToMap must serialize canonical keys, not autoExpireMinutes: %#v", mapped)
+	}
+
+	// Canonical UnreadInbox defaults, clamp [10, 500], and 5 filter booleans.
+	defInbox := DefaultUnreadInbox()
+	if defInbox.MaxItems != 100 || !defInbox.AutoMarkReadOnClick || !defInbox.IncludeIm || !defInbox.IncludeSystem ||
+		!defInbox.IncludeMail || !defInbox.IncludePlugin || !defInbox.CollectDuringDnd {
+		t.Fatalf("unexpected DefaultUnreadInbox: %+v", defInbox)
+	}
+	clampedLow := ParseUnreadInbox(map[string]any{"maxItems": 2, "includeIm": false, "autoMarkReadOnClick": false})
+	if clampedLow.MaxItems != 10 || clampedLow.IncludeIm || clampedLow.AutoMarkReadOnClick || !clampedLow.IncludeMail {
+		t.Fatalf("clampedLow UnreadInbox mismatch: %+v", clampedLow)
+	}
+	clampedHigh := ParseUnreadInbox(map[string]any{"maxItems": 999, "collectDuringDnd": false})
+	if clampedHigh.MaxItems != 500 || clampedHigh.CollectDuringDnd {
+		t.Fatalf("clampedHigh UnreadInbox mismatch: %+v", clampedHigh)
 	}
 
 	cases := []struct {
@@ -239,4 +275,55 @@ func TestFileShelfAndWidgetMaterialNormalization(t *testing.T) {
 			t.Errorf("NormalizeWidgetMaterial(%q, dark=%v) = %q, want %q", tc.key, tc.dark, got, tc.want)
 		}
 	}
+}
+
+func TestMigrateLegacySettingsFileBOMNullAndOverviewWidgets(t *testing.T) {
+	t.Run("UTF8BOMAndOverviewWidgets", func(t *testing.T) {
+		dir := t.TempDir()
+		settingsPath := filepath.Join(dir, "settings.json")
+		raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{
+			"DesktopWidgetMaterial":"m3eLight",
+			"WidgetMaterial":"m3eDark",
+			"DesktopWidgets":[{"id":"w1","material":"m3eDark"}],
+			"OverviewWidgets":[{"id":"o1","material":"m3eLight"},{"id":"o2","Material":"m3eDark"}]
+		}`)...)
+		if err := os.WriteFile(settingsPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		migrated, err := MigrateLegacySettingsFile(dir)
+		if err != nil || !migrated {
+			t.Fatalf("MigrateLegacySettingsFile = (%v, %v), want (true, nil)", migrated, err)
+		}
+		after, err := readJSONFileObject(settingsPath)
+		if err != nil {
+			t.Fatalf("readJSONFileObject after migration: %v", err)
+		}
+		if after["DesktopWidgetMaterial"] != "couiLight" || after["WidgetMaterial"] != "couiDark" {
+			t.Fatalf("top-level materials not migrated: %#v", after)
+		}
+		ov, _ := after["OverviewWidgets"].([]any)
+		if len(ov) != 2 || ov[0].(map[string]any)["material"] != "couiLight" || ov[1].(map[string]any)["Material"] != "couiDark" {
+			t.Fatalf("OverviewWidgets not migrated: %#v", ov)
+		}
+	})
+
+	t.Run("LiteralNullRootPreserved", func(t *testing.T) {
+		dir := t.TempDir()
+		settingsPath := filepath.Join(dir, "settings.json")
+		orig := []byte("null\n")
+		if err := os.WriteFile(settingsPath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		migrated, err := MigrateLegacySettingsFile(dir)
+		if err == nil || migrated {
+			t.Fatalf("MigrateLegacySettingsFile(null) = (%v, %v), want (false, non-nil err)", migrated, err)
+		}
+		got, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(orig) {
+			t.Fatalf("null settings.json was modified: got %q, want %q", got, orig)
+		}
+	})
 }

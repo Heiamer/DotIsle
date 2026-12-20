@@ -2047,20 +2047,24 @@ bool loadConfigFromSettingsJson(const std::filesystem::path& settingsPath, Calen
 }
 
 bool saveConfigToSettingsJson(const std::filesystem::path& settingsPath, const CalendarSyncConfig& config) {
+    std::error_code existsEc;
+    const bool fileExists = std::filesystem::exists(settingsPath, existsEc);
+    if (existsEc) return false;
+
     std::string content;
-    {
+    if (fileExists) {
         std::ifstream ifs(settingsPath, std::ios::binary);
-        if (ifs) {
-            std::ostringstream oss;
-            oss << ifs.rdbuf();
-            content = oss.str();
-        }
+        if (!ifs) return false;
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        content = oss.str();
+        if (content.empty()) return false;
     }
 
     const std::string serialized = serializeCalendarConfigJson(config);
     std::string updated;
 
-    if (content.empty()) {
+    if (!fileExists) {
         updated = "{\n  \"CalendarSync\": " + serialized + "\n}\n";
     } else {
         JsonScan sc{content, 0};

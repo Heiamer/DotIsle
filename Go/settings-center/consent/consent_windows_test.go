@@ -51,3 +51,14 @@ func TestAcceptanceSurvivesApplicationAndDocumentUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestAcceptedWithUTF8BOM(t *testing.T) {
+	data := t.TempDir()
+	raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"appVersion":"5.6.3","revision":"2026-11-17.1","sha256":"abc","accepted":true,"acceptedAtUnix":1700000000}`)...)
+	if err := os.WriteFile(filepath.Join(data, "consent.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !accepted(data) {
+		t.Fatal("UTF-8 BOM consent.json should be accepted")
+	}
+}

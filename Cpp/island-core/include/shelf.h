@@ -48,6 +48,7 @@ struct ShelfConfig {
     uint32_t ttlMinutes = 0; // 0 = no time-based auto-expiry, max 1440 (24h)
     bool persistOnExit = false;
     bool clearOnExit = true; // Kept in sync with !persistOnExit
+    bool showPreviewBadge = true;
     uint64_t maxSingleFileBytes = kDefaultMaxSingleFileBytes;
     uint64_t maxTotalBytes = kDefaultMaxTotalBytes;
 

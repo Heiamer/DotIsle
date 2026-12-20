@@ -401,18 +401,20 @@ bool saveConfigToSettingsJson(const std::filesystem::path& settingsPath, const I
     clamped.clamp();
 
     MiniJson root = MiniJson::makeObject();
-    if (std::filesystem::exists(settingsPath)) {
+    std::error_code existsEc;
+    const bool fileExists = std::filesystem::exists(settingsPath, existsEc);
+    if (existsEc) return false;
+    if (fileExists) {
         std::ifstream in(settingsPath, std::ios::binary);
-        if (in.is_open()) {
-            std::ostringstream ss;
-            ss << in.rdbuf();
-            if (auto parsed = island::json_util::parseJson(
-                    ss.str(),
-                    {.maxDepth = 64, .stripBom = true, .requireEof = true, .allowControlCharsInString = true});
-                parsed && parsed->kind == MiniJson::Kind::Object) {
-                root = std::move(*parsed);
-            }
-        }
+        if (!in.is_open()) return false;
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        const std::string raw = ss.str();
+        if (raw.empty()) return false;
+        auto parsed = island::json_util::parseJson(
+            raw, {.maxDepth = 64, .stripBom = true, .requireEof = true, .allowControlCharsInString = true});
+        if (!parsed || parsed->kind != MiniJson::Kind::Object) return false;
+        root = std::move(*parsed);
     }
 
     MiniJson imObj = MiniJson::makeObject();

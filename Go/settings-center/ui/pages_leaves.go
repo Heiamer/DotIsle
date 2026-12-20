@@ -713,7 +713,7 @@ func leafUpdateStatus(phase string) string {
 func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafHeading(c, p, "启动与窗口", x, y, w)
 	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
-		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", true},
+		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", false},
 		{"设置开场动画", "启动时播放点屿品牌落墨入场动画，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
 		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	})
