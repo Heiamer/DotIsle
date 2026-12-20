@@ -138,6 +138,10 @@ struct ThemeTokens {
     Color dangerSoftBg;
     Color indigo;
     Color indigoSoftBg;
+    Color sponsorRose;
+    Color sponsorRoseSoftBg;
+    Color sponsorAlipay;
+    Color sponsorAlipaySoftBg;
 
     // Ink hierarchy & keyboard focus ring
     Color inkPrimary;

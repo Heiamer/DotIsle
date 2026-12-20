@@ -95,6 +95,11 @@ struct UiaLiveAnnouncement {
 // Formats a concise live-region summary for the software updater state (empty when idle).
 [[nodiscard]] std::string formatUpdateLiveSummary(const SoftwareUpdateState& update);
 
+// Returns true when UIA snapshot construction/sync should run (active client or forced initial WM_GETOBJECT sync).
+[[nodiscard]] inline constexpr bool shouldSyncUiaSnapshot(bool force, bool hasActiveClient) noexcept {
+    return force || hasActiveClient;
+}
+
 // Extracts an accessible UIA snapshot from the current Yoga LayoutTree and ControlCenterState.
 [[nodiscard]] UiaTreeSnapshot buildUiaTreeSnapshot(const LayoutTree& layout, const ControlCenterState& state);
 

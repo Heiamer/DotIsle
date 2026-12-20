@@ -46,7 +46,7 @@ std::int32_t allocateUniqueRuntimeId(std::string_view id, std::unordered_set<std
 }
 
 UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterState& state, const LayoutItem& item,
-                                 std::unordered_set<std::int32_t>& usedIds) {
+                                 std::string_view loc, std::unordered_set<std::int32_t>& usedIds) {
     UiaControlNode node{};
     node.runtimeId = allocateUniqueRuntimeId(item.id, usedIds);
     node.id = item.id;
@@ -57,7 +57,6 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
     node.isOffscreen = isOffscreenItem(layout, item);
     node.isFocused = !state.focusedId.empty() && (state.focusedId == item.id);
 
-    const std::string loc = i18n::resolveLocale(state.store.settings().language);
     switch (item.kind) {
     case LayoutItemKind::NavItem:
         node.role = UiaRole::TabItem;
@@ -239,6 +238,84 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
     return node;
 }
 
+void appendSponsorCardUiaChildren(const LayoutTree& layout, const ControlCenterState& state, const LayoutItem& item,
+                                  std::string_view loc, std::unordered_set<std::int32_t>& usedIds,
+                                  std::vector<UiaControlNode>& outNodes) {
+    const Rect& r = item.rect;
+    const float ts = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+    const bool offscreen = isOffscreenItem(layout, item);
+    const float innerX = r.x + 18.0f;
+    const float innerW = std::max(180.0f, r.w - 36.0f);
+
+    auto optAt = [&](std::size_t idx, std::string_view fallback) -> std::string {
+        if (idx < item.options.size() && !item.options[idx].empty()) {
+            return item.options[idx];
+        }
+        return std::string(fallback);
+    };
+
+    auto clampToCard = [&](Rect sub) -> Rect {
+        const float clampedY = std::clamp(sub.y, r.y, r.bottom());
+        const float maxH = std::max(0.0f, r.bottom() - clampedY);
+        const float clampedX = std::clamp(sub.x, r.x, r.right());
+        const float maxW = std::max(0.0f, r.right() - clampedX);
+        return Rect{clampedX, clampedY, std::min(std::max(0.0f, sub.w), maxW), std::min(std::max(0.0f, sub.h), maxH)};
+    };
+
+    auto pushChild = [&](std::string suffix, UiaRole role, std::string name, std::string helpText, std::string value,
+                         const Rect& bounds) {
+        UiaControlNode child{};
+        child.id = item.id + suffix;
+        child.runtimeId = allocateUniqueRuntimeId(child.id, usedIds);
+        child.role = role;
+        child.name = name.empty() ? child.id : std::move(name);
+        child.helpText = std::move(helpText);
+        child.value = std::move(value);
+        child.isEnabled = true;
+        child.isFocusable = false;
+        child.scrollable = item.scrollable;
+        child.isOffscreen = offscreen;
+        child.patterns = child.value.empty() ? kUiaPatternNone : kUiaPatternValue;
+        child.bounds = clampToCard(bounds);
+        outNodes.push_back(std::move(child));
+    };
+
+    const float headerH = std::ceil(46.0f * ts);
+    const Rect headerRect{innerX, r.y + 16.0f, innerW, headerH};
+    pushChild("_header", UiaRole::Text, item.title, item.subtitle, item.badge, headerRect);
+
+    const float noteH = std::ceil(38.0f * ts);
+    const Rect noteRect{innerX, headerRect.bottom() + 8.0f, innerW, noteH};
+    if (!item.valueText.empty()) {
+        pushChild("_note", UiaRole::Text, i18n::trFor(loc, "cc.sponsor.note_label", "转账备注提示"), {}, item.valueText,
+                  noteRect);
+    }
+
+    const bool stacked = (r.w < 500.0f) || (ts >= 1.5f && r.w < 680.0f);
+    const float qrStartY = noteRect.bottom() + 12.0f;
+    const float qrGap = 14.0f;
+    const float qrHeaderH = std::ceil(54.0f * ts);
+    const float qrCardH = qrHeaderH + (stacked ? 178.0f : 192.0f);
+    const float qrCardW = stacked ? innerW : (innerW - qrGap) * 0.5f;
+    const Rect wechatRect{innerX, qrStartY, qrCardW, qrCardH};
+    const Rect alipayRect = stacked ? Rect{innerX, wechatRect.bottom() + 12.0f, qrCardW, qrCardH}
+                                    : Rect{wechatRect.right() + qrGap, qrStartY, qrCardW, qrCardH};
+
+    pushChild("_wechat", UiaRole::Group, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), "WeChat", wechatRect);
+    pushChild("_alipay", UiaRole::Group, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), "Alipay", alipayRect);
+
+    const float wallY = alipayRect.bottom() + 12.0f;
+    const float wallH = std::max(64.0f, r.bottom() - wallY - 16.0f);
+    const Rect wallRect{innerX, wallY, innerW, wallH};
+    std::string donorList;
+    for (std::size_t i = 0; i < item.sponsorNames.size(); ++i) {
+        if (i > 0) donorList += " · ";
+        donorList += item.sponsorNames[i];
+    }
+    pushChild("_wall", UiaRole::Group, optAt(4, "捐赠名单 · 致谢墙"),
+              optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"), std::move(donorList), wallRect);
+}
+
 } // namespace
 
 std::string_view uiaRoleName(UiaRole role) noexcept {
@@ -316,7 +393,10 @@ UiaTreeSnapshot buildUiaTreeSnapshot(const LayoutTree& layout, const ControlCent
 
     for (const auto& item : layout.items) {
         if (item.id.empty()) continue;
-        snapshot.nodes.push_back(buildNodeFromItem(layout, state, item, usedIds));
+        snapshot.nodes.push_back(buildNodeFromItem(layout, state, item, loc, usedIds));
+        if (item.kind == LayoutItemKind::SponsorCard) {
+            appendSponsorCardUiaChildren(layout, state, item, loc, usedIds, snapshot.nodes);
+        }
     }
 
     if (!state.systemStatusBanner.empty()) {

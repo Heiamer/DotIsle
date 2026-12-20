@@ -32,6 +32,13 @@ int main() {
         CC_CHECK(contrastRatio(t.onDanger, t.danger) >= minText);
         CC_CHECK(contrastRatioOnSurface(t.onDanger, t.danger.withAlpha(0.88f), t.cardBg) >= minText);
         CC_CHECK(contrastRatioOnSurface(t.indigo, t.indigoSoftBg, t.cardBg) >= minText);
+        CC_CHECK(contrastRatioOnSurface(t.sponsorRose, t.sponsorRoseSoftBg, t.cardBg) >= minText);
+        CC_CHECK(contrastRatio(t.sponsorRose, t.sponsorRoseSoftBg) >= minText);
+        CC_CHECK(contrastRatio(t.sponsorRose, t.cardBg) >= minText);
+        CC_CHECK(contrastRatio(t.inkPrimary, t.sponsorRoseSoftBg) >= minText);
+        CC_CHECK(contrastRatioOnSurface(t.sponsorAlipay, t.sponsorAlipaySoftBg, t.cardBg) >= minText);
+        CC_CHECK(contrastRatio(t.sponsorAlipay, t.sponsorAlipaySoftBg) >= minText);
+        CC_CHECK(contrastRatio(t.sponsorAlipay, t.cardBg) >= minText);
 
         // Non-text UI component & state pairs (SC 1.4.11: >= 3.0:1)
         CC_CHECK(contrastRatio(t.switchTrackOn, t.cardBg) >= 3.0f);
@@ -45,6 +52,10 @@ int main() {
             CC_CHECK(contrastRatio(t.cardBorder, t.canvasBg) >= 3.0f);
             CC_CHECK(contrastRatio(t.tileOffBorder, t.tileOffBg) >= 3.0f);
             CC_CHECK(contrastRatio(t.navRailBorder, navBg) >= 3.0f);
+            CC_CHECK(t.sponsorRose.a >= 0.999f);
+            CC_CHECK(t.sponsorRoseSoftBg.a >= 0.999f);
+            CC_CHECK(t.sponsorAlipay.a >= 0.999f);
+            CC_CHECK(t.sponsorAlipaySoftBg.a >= 0.999f);
         }
         CC_CHECK(contrastRatio(t.borderStrong, t.cardBg) >= 4.5f);
         CC_CHECK(contrastRatio(t.accentBorder, t.cardBg) >= 3.0f);

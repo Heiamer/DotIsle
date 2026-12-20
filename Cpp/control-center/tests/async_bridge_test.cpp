@@ -213,7 +213,8 @@ int main() {
 
         // Second identical online poll -> must NOT trigger redundant onStateReady
         CC_CHECK(worker.requestPoll(true));
-        CC_CHECK(waitUntil([&]() { return pollCalls.load() == 2; }));
+        CC_CHECK(waitUntil([&]() { return worker.stats().pollAttempts == 2; }));
+        CC_CHECK(pollCalls.load() == 2);
         std::this_thread::sleep_for(30ms);
         CC_CHECK(stateReadyCalls.load() == 1);
         CC_CHECK(!worker.takeLatestStateResponse().has_value());
@@ -239,7 +240,8 @@ int main() {
         CC_CHECK(offlineResp.has_value() && offlineResp->offline);
 
         CC_CHECK(worker.requestPoll(true));
-        CC_CHECK(waitUntil([&]() { return pollCalls.load() == 5; }));
+        CC_CHECK(waitUntil([&]() { return worker.stats().pollAttempts == 5; }));
+        CC_CHECK(pollCalls.load() == 5);
         std::this_thread::sleep_for(30ms);
         CC_CHECK(stateReadyCalls.load() == 3);
         CC_CHECK(!worker.takeLatestStateResponse().has_value());
@@ -281,7 +283,8 @@ int main() {
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         CC_CHECK(reqMs < 15);
 
-        CC_CHECK(waitUntil([&]() { return pollCalls.load() == 1; }));
+        CC_CHECK(waitUntil([&]() { return worker.stats().pollAttempts == 1; }));
+        CC_CHECK(pollCalls.load() == 1);
         CC_CHECK(worker.consecutiveOfflineCount() == 1);
         CC_CHECK(worker.currentPollBackoff() == 60ms);
 
@@ -290,26 +293,30 @@ int main() {
 
         // Second offline failure doubles backoff to 120ms.
         CC_CHECK(worker.requestPoll(true));
-        CC_CHECK(waitUntil([&]() { return pollCalls.load() == 2; }));
+        CC_CHECK(waitUntil([&]() { return worker.stats().pollAttempts == 2; }));
+        CC_CHECK(pollCalls.load() == 2);
         CC_CHECK(worker.consecutiveOfflineCount() == 2);
         CC_CHECK(worker.currentPollBackoff() == 120ms);
 
         // Third offline failure doubles backoff to 240ms (cap).
         CC_CHECK(worker.requestPoll(true));
-        CC_CHECK(waitUntil([&]() { return pollCalls.load() == 3; }));
+        CC_CHECK(waitUntil([&]() { return worker.stats().pollAttempts == 3; }));
+        CC_CHECK(pollCalls.load() == 3);
         CC_CHECK(worker.consecutiveOfflineCount() == 3);
         CC_CHECK(worker.currentPollBackoff() == 240ms);
 
         // Fourth offline failure stays capped at 240ms.
         CC_CHECK(worker.requestPoll(true));
-        CC_CHECK(waitUntil([&]() { return pollCalls.load() == 4; }));
+        CC_CHECK(waitUntil([&]() { return worker.stats().pollAttempts == 4; }));
+        CC_CHECK(pollCalls.load() == 4);
         CC_CHECK(worker.consecutiveOfflineCount() == 4);
         CC_CHECK(worker.currentPollBackoff() == 240ms);
 
         // Server comes back online -> backoff resets immediately to pollInterval (40ms).
         online.store(true, std::memory_order_release);
         CC_CHECK(worker.requestPoll(true));
-        CC_CHECK(waitUntil([&]() { return pollCalls.load() == 5; }));
+        CC_CHECK(waitUntil([&]() { return worker.stats().pollAttempts == 5; }));
+        CC_CHECK(pollCalls.load() == 5);
         CC_CHECK(worker.consecutiveOfflineCount() == 0);
         CC_CHECK(worker.currentPollBackoff() == 40ms);
     }

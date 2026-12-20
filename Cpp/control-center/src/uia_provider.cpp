@@ -853,6 +853,15 @@ void ControlCenterUiaHost::setCallbacks(ControlCenterUiaCallbacks callbacks) {
     impl_->state->setCallbacks(std::move(callbacks));
 }
 
+bool ControlCenterUiaHost::hasActiveClient() const noexcept {
+    if (!impl_) return false;
+    return impl_->provider != nullptr || ::UiaClientsAreListening() != FALSE;
+}
+
+bool ControlCenterUiaHost::isRootObjectRequest(LPARAM lParam) noexcept {
+    return static_cast<LONG>(lParam) == UiaRootObjectId;
+}
+
 void ControlCenterUiaHost::syncSnapshot(const UiaTreeSnapshot& snapshot, float dpi) {
     if (!impl_->hwnd || !::IsWindow(impl_->hwnd)) return;
 

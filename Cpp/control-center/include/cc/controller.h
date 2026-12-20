@@ -95,7 +95,6 @@ private:
     struct LayoutSignature {
         std::int32_t viewportWidthQ = 0;
         std::int32_t viewportHeightQ = 0;
-        std::int32_t scrollOffsetYQ = 0;
         std::int32_t textScaleFactorQ = 100;
         PageId activePage = PageId::Island;
         ThemeMode themeMode = ThemeMode::Light;
@@ -191,6 +190,8 @@ private:
 
     mutable ThemeTokens cachedTheme_{};
     mutable LayoutTree cachedLayout_{};
+    mutable std::vector<float> cachedItemBaseY_{};
+    mutable float appliedScrollOffsetY_ = 0.0f;
     mutable LayoutSignature cachedSignature_{};
     mutable bool layoutDirty_ = true;
     mutable std::uint64_t layoutBuildCount_ = 0;
@@ -206,6 +207,7 @@ private:
     std::optional<std::pair<std::string, JsonValue>> pendingDragExtensionCmd_{};
 
     [[nodiscard]] LayoutSignature currentLayoutSignature() const;
+    void applyScrollTranslation() const noexcept;
     void ensureLayout() const;
     void flushPendingDragEmissions(bool force);
     [[nodiscard]] const LayoutItem* hitTest(const LayoutTree& tree, float x, float y) const;

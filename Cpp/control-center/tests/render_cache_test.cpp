@@ -242,6 +242,81 @@ int main() {
         CC_CHECK(arcCache.find(g1) == nullptr);
     }
 
+    // 9. isItemVisibleInViewport: visible, offscreen, margin overlap, overscroll/parallax, degenerate viewport.
+    {
+        const Rect vp{224.0f, 0.0f, 976.0f, 760.0f};
+        CC_CHECK(isItemVisibleInViewport(Rect{252.0f, 100.0f, 920.0f, 120.0f}, vp));
+        CC_CHECK(!isItemVisibleInViewport(Rect{252.0f, -200.0f, 920.0f, 120.0f}, vp));
+        CC_CHECK(!isItemVisibleInViewport(Rect{252.0f, 800.0f, 920.0f, 120.0f}, vp));
+        CC_CHECK(!isItemVisibleInViewport(Rect{1300.0f, 100.0f, 200.0f, 120.0f}, vp));
+
+        // Within conservative 12px margin above/below viewport must remain visible (focus ring / scale safety).
+        CC_CHECK(isItemVisibleInViewport(Rect{252.0f, -60.0f, 920.0f, 52.0f}, vp, 0.0f, 0.0f, 12.0f));
+        CC_CHECK(isItemVisibleInViewport(Rect{252.0f, 770.0f, 920.0f, 40.0f}, vp, 0.0f, 0.0f, 12.0f));
+        CC_CHECK(!isItemVisibleInViewport(Rect{252.0f, 775.0f, 920.0f, 40.0f}, vp, 0.0f, 0.0f, 12.0f));
+
+        // Overscroll / parallax Y offset shifts an off-screen item into view and an in-view item out of view.
+        CC_CHECK(isItemVisibleInViewport(Rect{252.0f, 820.0f, 920.0f, 100.0f}, vp, 0.0f, -80.0f, 12.0f));
+        CC_CHECK(!isItemVisibleInViewport(Rect{252.0f, 100.0f, 920.0f, 100.0f}, vp, 0.0f, -250.0f, 12.0f));
+
+        // Degenerate viewport must never cull.
+        CC_CHECK(isItemVisibleInViewport(Rect{252.0f, 5000.0f, 920.0f, 100.0f}, Rect{0.0f, 0.0f, 0.0f, 760.0f}));
+        CC_CHECK(isItemVisibleInViewport(Rect{252.0f, 5000.0f, 920.0f, 100.0f}, Rect{0.0f, 0.0f, 976.0f, 0.0f}));
+    }
+
+    // 10. TextLayoutKey equality, hashing, LRU hit/eviction/clear, and simulated multi-frame scroll culling.
+    {
+        const TextFormatKey fmt = makeTextFormatKey(12.5f, 400, 0, 0, 2, "Noto Sans SC (Bundled)", "zh-CN");
+        const TextFormatKey fmtWrap = makeTextFormatKey(12.5f, 400, 0, 1, 2, "Noto Sans SC (Bundled)", "zh-CN");
+        const TextLayoutKey k1 = makeTextLayoutKey("85%", fmt, 120.0f, 24.0f, true);
+        const TextLayoutKey k1Near = makeTextLayoutKey("85%", fmt, 120.05f, 23.96f, true);
+        const TextLayoutKey kDiffText = makeTextLayoutKey("86%", fmt, 120.0f, 24.0f, true);
+        const TextLayoutKey kDiffTab = makeTextLayoutKey("85%", fmt, 120.0f, 24.0f, false);
+        const TextLayoutKey kDiffWrap = makeTextLayoutKey("85%", fmtWrap, 120.0f, 24.0f, true);
+        const TextLayoutKey kDiffW = makeTextLayoutKey("85%", fmt, 160.0f, 24.0f, true);
+
+        TextLayoutKeyHash hasher{};
+        CC_CHECK(k1 == k1Near);
+        CC_CHECK(hasher(k1) == hasher(k1Near));
+        CC_CHECK(!(k1 == kDiffText));
+        CC_CHECK(!(k1 == kDiffTab));
+        CC_CHECK(!(k1 == kDiffWrap));
+        CC_CHECK(!(k1 == kDiffW));
+
+        BoundedLruCache<TextLayoutKey, int, TextLayoutKeyHash> layoutCache(128);
+        int createdLayouts = 0;
+        const Rect vp{224.0f, 0.0f, 976.0f, 600.0f};
+        int renderedItems = 0;
+        constexpr int kTotalItems = 60;
+        constexpr int kFrames = 10;
+        for (int frame = 0; frame < kFrames; ++frame) {
+            const float scrollY = static_cast<float>(frame * 40);
+            for (int i = 0; i < kTotalItems; ++i) {
+                const Rect r{252.0f, static_cast<float>(i * 70) - scrollY, 920.0f, 56.0f};
+                if (!isItemVisibleInViewport(r, vp, 0.0f, 0.0f, 12.0f)) {
+                    continue;
+                }
+                ++renderedItems;
+                const TextLayoutKey lk = makeTextLayoutKey("val_" + std::to_string(i), fmt, 120.0f, 24.0f, true);
+                auto* entry = layoutCache.getOrCreate(lk, [&]() -> std::optional<int> {
+                    ++createdLayouts;
+                    return i;
+                });
+                CC_CHECK(entry != nullptr && *entry == i);
+            }
+        }
+        // Culling must skip the majority of off-screen items across the 10-frame scroll.
+        CC_CHECK(renderedItems < kTotalItems * kFrames / 3);
+        // Layout cache must reuse layouts across frames rather than recreating every visible item per frame.
+        CC_CHECK(createdLayouts < renderedItems / 3);
+        CC_CHECK(layoutCache.hits() > 0);
+
+        // Simulated DPI / scale / device rebuild invalidation clears cache.
+        layoutCache.clear();
+        CC_CHECK(layoutCache.empty());
+        CC_CHECK(layoutCache.find(k1) == nullptr);
+    }
+
     std::cout << "render_cache_test PASSED\n";
     return 0;
 }

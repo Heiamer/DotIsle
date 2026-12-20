@@ -62,7 +62,7 @@ private:
     void updateWindowTitle();
     void showAndActivateWindow();
     void wireAccessibilityCallbacks();
-    void syncAccessibility();
+    void syncAccessibility(bool force = false);
     bool syncSystemAccessibility();
     UINT queryRefreshIntervalMs() const;
     void syncAnimationLoop();

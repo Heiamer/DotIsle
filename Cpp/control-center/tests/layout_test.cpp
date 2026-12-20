@@ -381,6 +381,21 @@ int main() {
         CC_CHECK(toggles20 && dims20 && hero20);
         CC_CHECK(!rectsOverlap(hero20->rect, toggles20->rect));
         CC_CHECK(!rectsOverlap(toggles20->rect, dims20->rect));
+
+        // SponsorCard dynamically grows with TextScaleFactor (1.0x -> 1.5x -> 2.0x) to prevent text clipping
+        st.activePage = PageId::System;
+        st.textScaleFactor = 1.0f;
+        const auto sys10 = computeLayout(st, theme);
+        st.textScaleFactor = 1.5f;
+        const auto sys15 = computeLayout(st, theme);
+        st.textScaleFactor = 2.0f;
+        const auto sys20 = computeLayout(st, theme);
+        const auto* sp10 = sys10.findById("card_system_sponsor");
+        const auto* sp15 = sys15.findById("card_system_sponsor");
+        const auto* sp20 = sys20.findById("card_system_sponsor");
+        CC_CHECK(sp10 && sp15 && sp20);
+        CC_CHECK(sp15->rect.h > sp10->rect.h + 80.0f);
+        CC_CHECK(sp20->rect.h > sp15->rect.h + 80.0f);
     }
 
     // 9. WCAG 2.2 SC 1.4.10: Narrow viewport reflow (320px / 360px / 480px) across all 9 pages with zero overflow

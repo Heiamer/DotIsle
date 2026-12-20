@@ -393,6 +393,73 @@ void testStatusBannerSeverityLiveSettingAndAnnouncements() {
     CC_CHECK(sawAssertive);
 }
 
+void testUiaSyncGatingAndLocaleParity() {
+    // 1. On-demand gating: skip when no active client unless force == true (first WM_GETOBJECT).
+    CC_CHECK(!shouldSyncUiaSnapshot(false, false));
+    CC_CHECK(shouldSyncUiaSnapshot(false, true));
+    CC_CHECK(shouldSyncUiaSnapshot(true, false));
+    CC_CHECK(shouldSyncUiaSnapshot(true, true));
+
+    // 2. Single-resolved locale parity across zh-CN, en-US, and auto.
+    const ThemeTokens theme = makeTheme(ThemeMode::Light);
+    for (const char* lang : {"zh-CN", "en-US", "auto"}) {
+        ControlCenterState st{};
+        st.store.settings().language = lang;
+        st.activePage = PageId::Island;
+        st.store.settings().alwaysOnTop = true;
+        st.store.settings().hideWhenFullscreen = false;
+        const LayoutTree layout = computeLayout(st, theme);
+        const UiaTreeSnapshot snap = buildUiaTreeSnapshot(layout, st);
+        CC_CHECK(!snap.rootName.empty());
+        const auto* navIsland = findUiaNodeById(snap, "nav_island");
+        const auto* tileTop = findUiaNodeById(snap, "tile_always_on_top");
+        const auto* tileFull = findUiaNodeById(snap, "tile_hide_fullscreen");
+        CC_CHECK(navIsland != nullptr && !navIsland->value.empty());
+        CC_CHECK(tileTop != nullptr && !tileTop->value.empty());
+        CC_CHECK(tileFull != nullptr && !tileFull->value.empty());
+        CC_CHECK(tileTop->value != tileFull->value);
+    }
+}
+
+void testSponsorCardStructuredUiaNodes() {
+    ControlCenterState state{};
+    state.store.settings().language = "zh-CN";
+    state.viewportWidth = 1200.0f;
+    state.viewportHeight = 820.0f;
+    state.activePage = PageId::System;
+    state.textScaleFactor = 2.0f;
+
+    const ThemeTokens theme = makeTheme(ThemeMode::Light);
+    const LayoutTree layout = computeLayout(state, theme);
+    const UiaTreeSnapshot snapshot = buildUiaTreeSnapshot(layout, state);
+
+    const auto* card = findUiaNodeById(snapshot, "card_system_sponsor");
+    const auto* header = findUiaNodeById(snapshot, "card_system_sponsor_header");
+    const auto* note = findUiaNodeById(snapshot, "card_system_sponsor_note");
+    const auto* wechat = findUiaNodeById(snapshot, "card_system_sponsor_wechat");
+    const auto* alipay = findUiaNodeById(snapshot, "card_system_sponsor_alipay");
+    const auto* wall = findUiaNodeById(snapshot, "card_system_sponsor_wall");
+
+    CC_CHECK(card != nullptr && card->role == UiaRole::Group);
+    CC_CHECK(header != nullptr && header->role == UiaRole::Text && header->name == "支持与赞助");
+    CC_CHECK(note != nullptr && note->role == UiaRole::Text && !note->value.empty());
+    CC_CHECK(wechat != nullptr && wechat->role == UiaRole::Group && wechat->value == "WeChat");
+    CC_CHECK(alipay != nullptr && alipay->role == UiaRole::Group && alipay->value == "Alipay");
+    CC_CHECK(wall != nullptr && wall->role == UiaRole::Group &&
+             wall->value.find("爱发电用户_cd84b") != std::string::npos);
+
+    // Every structured child node must have a unique runtime ID and bounds contained within the parent SponsorCard.
+    std::unordered_set<std::int32_t> ids;
+    for (const auto* n : {card, header, note, wechat, alipay, wall}) {
+        CC_CHECK(ids.insert(n->runtimeId).second);
+        CC_CHECK(n->bounds.w > 0.0f && n->bounds.h > 0.0f);
+        CC_CHECK(n->bounds.x >= card->bounds.x - 0.5f);
+        CC_CHECK(n->bounds.right() <= card->bounds.right() + 0.5f);
+        CC_CHECK(n->bounds.y >= card->bounds.y - 0.5f);
+        CC_CHECK(n->bounds.bottom() <= card->bounds.bottom() + 0.5f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -403,6 +470,8 @@ int main() {
     testGlobalStatusBannerRoleAndLiveSetting();
     testTextInputRoleValueAndPasswordMasking();
     testStatusBannerSeverityLiveSettingAndAnnouncements();
+    testUiaSyncGatingAndLocaleParity();
+    testSponsorCardStructuredUiaNodes();
     std::cout << "uia_tree_test: all checks passed\n";
     return 0;
 }
