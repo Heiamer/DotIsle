@@ -231,43 +231,59 @@ int main() {
         std::filesystem::remove_all(fakeDir, ec);
         std::filesystem::create_directories(fakeDir, ec);
 
-        // Case A: Native exe missing -> auto fallback to LyricIsland.Center.exe
+        // Case A: Both missing -> default target points to LyricIsland.Center.exe
         {
             const auto plan = resolveControlCenterExecutable(fakeDir, L"");
             CC_CHECK(!plan.usingNative);
-            CC_CHECK(plan.reason == CenterSelectionReason::LegacyFallbackMissingNative);
-            CC_CHECK(plan.executable.filename() == kLegacyControlCenterExe);
+            CC_CHECK(plan.reason == CenterSelectionReason::MyGoDefault);
+            CC_CHECK(plan.executable.filename() == kMyGoControlCenterExe);
         }
 
-        // Create dummy DotIsle.Center.Native.exe
+        // Create dummy DotIsle.Center.Native.exe only -> fallback to deprecated native center
         {
             std::ofstream ofs(fakeDir / kNativeControlCenterExe);
             ofs << "native-stub";
         }
-
-        // Case B: Native exe present & no legacy flag -> default to DotIsle.Center.Native.exe
         {
             const auto plan = resolveControlCenterExecutable(fakeDir, L"");
             CC_CHECK(plan.usingNative);
-            CC_CHECK(plan.reason == CenterSelectionReason::NativeDefault);
+            CC_CHECK(plan.reason == CenterSelectionReason::NativeFallbackMissingMyGo);
             CC_CHECK(plan.executable.filename() == kNativeControlCenterExe);
         }
 
-        // Case C: Native exe present & DOTISLE_LEGACY_CENTER=1 -> explicit legacy fallback
+        // Create dummy LyricIsland.Center.exe -> default to MyGo Control Center
+        {
+            std::ofstream ofs(fakeDir / kMyGoControlCenterExe);
+            ofs << "mygo-stub";
+        }
+
+        // Case B: Both present & no native flag -> default to LyricIsland.Center.exe
+        {
+            const auto plan = resolveControlCenterExecutable(fakeDir, L"");
+            CC_CHECK(!plan.usingNative);
+            CC_CHECK(plan.reason == CenterSelectionReason::MyGoDefault);
+            CC_CHECK(plan.executable.filename() == kMyGoControlCenterExe);
+        }
+
+        // Case C: Both present & DOTISLE_NATIVE_CENTER=1 -> explicit opt-in to deprecated native center
         {
             const auto plan = resolveControlCenterExecutable(fakeDir, L"1");
-            CC_CHECK(!plan.usingNative);
-            CC_CHECK(plan.reason == CenterSelectionReason::LegacyExplicitFlag);
-            CC_CHECK(plan.executable.filename() == kLegacyControlCenterExe);
-        }
-
-        // Case D: DOTISLE_LEGACY_CENTER=0 -> native default
-        {
-            const auto plan = resolveControlCenterExecutable(fakeDir, L"0");
             CC_CHECK(plan.usingNative);
-            CC_CHECK(plan.reason == CenterSelectionReason::NativeDefault);
+            CC_CHECK(plan.reason == CenterSelectionReason::NativeExplicitFlag);
             CC_CHECK(plan.executable.filename() == kNativeControlCenterExe);
         }
+
+        // Case D: DOTISLE_NATIVE_CENTER=0 -> MyGo default
+        {
+            const auto plan = resolveControlCenterExecutable(fakeDir, L"0");
+            CC_CHECK(!plan.usingNative);
+            CC_CHECK(plan.reason == CenterSelectionReason::MyGoDefault);
+            CC_CHECK(plan.executable.filename() == kMyGoControlCenterExe);
+        }
+
+        // Case E: Mutex key / show event name parity with Go singleinstance_windows.go
+        CC_CHECK(sanitizeCenterMutexKey(L"C:\\Users\\Alice\\DotIsle\\Data") == L"c--users-alice-dotisle-data");
+        CC_CHECK(centerShowEventName(L"C:\\Data") == L"Local.DotIsle.Center.Show.c--data");
 
         std::filesystem::remove_all(fakeDir, ec);
     }

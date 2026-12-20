@@ -32,11 +32,14 @@ Check 'native center build'
 ctest --test-dir $nativeCenterBuild -C Release --output-on-failure
 Check 'native center tests'
 Copy-Item (Join-Path $nativeCenterBuild 'Release\DotIsle.Center.Native.exe') (Join-Path $runtime 'DotIsle.Center.Native.exe') -Force
-go -C $center vet ./...
+$centerMod = Join-Path $stage 'center.mod'
+go -C $center run ./cmd/mygo-patch -out $centerMod
+Check 'Go mygo-patch'
+go -C $center vet -modfile=$centerMod -tags=dotisle_mygo_fontfile ./...
 Check 'Go vet'
-go -C $center test -count=1 -timeout=90s ./...
+go -C $center test -modfile=$centerMod -tags=dotisle_mygo_fontfile -count=1 -timeout=90s ./...
 Check 'Go tests'
-go -C $center build -trimpath -ldflags '-s -w -H=windowsgui' -o "$runtime\LyricIsland.Center.exe" .
+go -C $center build -modfile=$centerMod -tags=dotisle_mygo_fontfile -trimpath -ldflags '-s -w -H=windowsgui' -o "$runtime\LyricIsland.Center.exe" .
 Check 'Go center build'
 $expected = 'LyricIsland.exe','DotIsle.Updater.exe','dotisle_core.dll','dotisle_desktop.dll','DotIsle.Center.Native.exe','LyricIsland.Center.exe'
 $images = Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object Extension -In '.exe','.dll'

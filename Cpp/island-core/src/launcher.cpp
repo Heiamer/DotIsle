@@ -13,7 +13,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::wstring_view option(args.get()[index]);
         if (option == L"--module-check") check = true;
         if (option == L"--demo") SetEnvironmentVariableW(L"DOTISLE_POC_MEDIA", L"0");
-        if (option == L"--legacy-center") SetEnvironmentVariableW(L"DOTISLE_LEGACY_CENTER", L"1");
+        if (option == L"--legacy-center") {
+            SetEnvironmentVariableW(L"DOTISLE_LEGACY_CENTER", L"1");
+            SetEnvironmentVariableW(L"DOTISLE_NATIVE_CENTER", L"0");
+        }
         if (option == L"--native-center") {
             SetEnvironmentVariableW(L"DOTISLE_LEGACY_CENTER", L"0");
             SetEnvironmentVariableW(L"DOTISLE_NATIVE_CENTER", L"1");

@@ -305,7 +305,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     const auto baseDir = Path(exe).parent_path();
     i18n::init(baseDir, "auto");
     const auto launchPlan =
-        dotisle::launch::resolveControlCenterExecutable(baseDir, environment(L"DOTISLE_LEGACY_CENTER"));
+        dotisle::launch::resolveControlCenterExecutable(baseDir, environment(L"DOTISLE_NATIVE_CENTER"));
     center = launchPlan.executable;
     if (server.media ||
         (server.name.starts_with(L"LyricIsland.Settings.test.cpp.") && !environment(L"DOTISLE_TEST_STORE").empty()))
@@ -1122,18 +1122,51 @@ void Model::startCenter(bool warm, View page) {
                     PostMessageW(ctx.found, WM_APP + 4, 0, 0);
                 }
             }
+            if (!directory.empty()) {
+                if (!page.empty()) {
+                    bool safeToken = true;
+                    for (wchar_t ch : page) {
+                        if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') ||
+                              ch == L'_' || ch == L'-')) {
+                            safeToken = false;
+                            break;
+                        }
+                    }
+                    if (safeToken) {
+                        std::string utf8Page;
+                        utf8Page.reserve(page.size());
+                        for (wchar_t ch : page)
+                            utf8Page.push_back(static_cast<char>(ch));
+                        const auto pageFile = directory / L"center.page";
+                        HANDLE hf = CreateFileW(pageFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        if (hf != INVALID_HANDLE_VALUE) {
+                            DWORD written = 0;
+                            WriteFile(hf, utf8Page.data(), static_cast<DWORD>(utf8Page.size()), &written, nullptr);
+                            CloseHandle(hf);
+                        }
+                    }
+                }
+                const auto eventName = dotisle::launch::centerShowEventName(directory.wstring());
+                if (HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, eventName.c_str())) {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+            }
         }
         return;
     }
 
     if (!std::filesystem::is_regular_file(center)) {
-        const auto fallback = center.parent_path() / dotisle::launch::kLegacyControlCenterExeW;
+        const auto fallback = center.parent_path() / (center.filename() == dotisle::launch::kMyGoControlCenterExeW
+                                                          ? dotisle::launch::kNativeControlCenterExeW
+                                                          : dotisle::launch::kMyGoControlCenterExeW);
         if (std::filesystem::is_regular_file(fallback)) {
             center = fallback;
         }
     }
     require(std::filesystem::is_regular_file(center),
-            L"缺少控制中心程序（DotIsle.Center.Native.exe / LyricIsland.Center.exe）");
+            L"缺少控制中心程序（LyricIsland.Center.exe / DotIsle.Center.Native.exe）");
     child.reset();
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION info{};
