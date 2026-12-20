@@ -598,6 +598,387 @@ class QaWindowsUiaE2eTests(unittest.TestCase):
             self.assertFalse(fail_report.passed)
             self.assertGreaterEqual(fail_report.failed_count, 3)
 
+    def test_uia_geometry_invariants_detect_zero_size_oob_and_overlap(self) -> None:
+        def _build_probe(nodes: list[dict[str, Any]]) -> uia_e2e.ProcessUiaProbeResult:
+            return uia_e2e.parse_uia_probe_json(
+                json.dumps(
+                    {
+                        "pid": 8001,
+                        "probe_error": "",
+                        "windows": [_make_center_window_payload(pid=8001, uia_nodes=nodes)],
+                    },
+                    ensure_ascii=False,
+                ),
+                pid=8001,
+            )
+
+        # 1) 合法布局（含 2px 边框容差与非交互容器重叠）-> PASS
+        valid_nodes = [
+            {
+                "name": "外层分组容器",
+                "control_type": "ControlType.Group",
+                "automation_id": "group-root",
+                "bounding_rect": {"left": 100, "top": 80, "right": 1060, "bottom": 760, "width": 960, "height": 680},
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 1,
+                "parent_index": -1,
+            },
+            {
+                "name": "按钮A",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-a",
+                # left=119 在窗口 left=120 左侧 1px，处于 2px 边框容差内
+                "bounding_rect": {"left": 119, "top": 120, "right": 260, "bottom": 160, "width": 141, "height": 40},
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+            {
+                "name": "按钮B",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-b",
+                "bounding_rect": {"left": 270, "top": 120, "right": 430, "bottom": 160, "width": 160, "height": 40},
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+        ]
+        ok_valid, detail_valid = uia_e2e.evaluate_center_uia_probe("home", _build_probe(valid_nodes))
+        self.assertTrue(ok_valid, detail_valid)
+        self.assertIn("几何不变量通过", detail_valid)
+
+        # 2) 零尺寸崩塌控件（width=0, empty=False）-> FAIL
+        zero_size_nodes = [
+            {
+                "name": "崩塌按钮",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-zero",
+                "bounding_rect": {
+                    "left": 150,
+                    "top": 150,
+                    "right": 150,
+                    "bottom": 190,
+                    "width": 0,
+                    "height": 40,
+                    "empty": False,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 1,
+                "parent_index": -1,
+            }
+        ]
+        ok_zero, detail_zero = uia_e2e.evaluate_center_uia_probe("home", _build_probe(zero_size_nodes))
+        self.assertFalse(ok_zero)
+        self.assertIn("宽高非正", detail_zero)
+
+        # 3) 越出顶层窗口边界（超出 2px 容差）-> FAIL
+        oob_nodes = [
+            {
+                "name": "越界滑块",
+                "control_type": "ControlType.Slider",
+                "automation_id": "slider-oob",
+                "bounding_rect": {
+                    "left": 1200,
+                    "top": 150,
+                    "right": 1420,
+                    "bottom": 180,
+                    "width": 220,
+                    "height": 30,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 1,
+                "parent_index": -1,
+            }
+        ]
+        ok_oob, detail_oob = uia_e2e.evaluate_center_uia_probe("home", _build_probe(oob_nodes))
+        self.assertFalse(ok_oob)
+        self.assertIn("越出顶层窗口边界", detail_oob)
+
+        # 4) 同级可交互控件交集面积 > 0（按钮重叠）-> FAIL
+        overlap_nodes = [
+            {
+                "name": "确定",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-ok",
+                "bounding_rect": {"left": 200, "top": 200, "right": 340, "bottom": 240, "width": 140, "height": 40},
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 1,
+                "parent_index": -1,
+            },
+            {
+                "name": "取消",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-cancel",
+                "bounding_rect": {"left": 300, "top": 210, "right": 440, "bottom": 250, "width": 140, "height": 40},
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 1,
+                "parent_index": -1,
+            },
+        ]
+        ok_ov, detail_ov = uia_e2e.evaluate_center_uia_probe("home", _build_probe(overlap_nodes))
+        self.assertFalse(ok_ov)
+        self.assertIn("同级重叠", detail_ov)
+
+    def test_uia_geometry_invariants_vertical_scroll_fold_clipping_and_strict_oob(self) -> None:
+        def _build_widgets_probe(nodes: list[dict[str, Any]]) -> uia_e2e.ProcessUiaProbeResult:
+            return uia_e2e.parse_uia_probe_json(
+                json.dumps(
+                    {
+                        "pid": 8010,
+                        "probe_error": "",
+                        "windows": [
+                            _make_center_window_payload(
+                                pid=8010,
+                                left=-98,
+                                top=-20,
+                                width=1044,
+                                height=760,
+                                uia_nodes=nodes,
+                            )
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                pid=8010,
+            )
+
+        # 1) 垂直滚动折叠处底部/顶部部分裁剪节点（水平完全在窗口内且垂直有效重叠）-> PASS
+        # 复现实机 widgets 页面窗口 1044x760@(-98,-20)（bottom=740）中 742x184@(153,601) 卡片按钮
+        scroll_fold_nodes = [
+            {
+                "name": "顶部滚动裁剪卡片",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-top-fold",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": -60,
+                    "right": 895,
+                    "bottom": 80,
+                    "width": 742,
+                    "height": 140,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+            {
+                "name": "",
+                "control_type": "ControlType.Button",
+                "automation_id": "",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": 601,
+                    "right": 895,
+                    "bottom": 785,
+                    "width": 742,
+                    "height": 184,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+        ]
+        ok_fold, detail_fold = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(scroll_fold_nodes))
+        self.assertTrue(ok_fold, detail_fold)
+        self.assertIn("几何不变量通过", detail_fold)
+        self.assertIn("垂直滚动折叠裁剪", detail_fold)
+
+        # 2) 水平越界节点（即便垂直在滚动折叠处）仍必须 FAIL
+        horiz_oob_nodes = [
+            {
+                "name": "水平越界卡片",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-horiz-oob",
+                "bounding_rect": {
+                    "left": 300,
+                    "top": 601,
+                    "right": 960,  # right=960 > bounds.right(946) + 2
+                    "bottom": 785,
+                    "width": 660,
+                    "height": 184,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            }
+        ]
+        ok_hoob, detail_hoob = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(horiz_oob_nodes))
+        self.assertFalse(ok_hoob)
+        self.assertIn("水平越出顶层窗口边界", detail_hoob)
+
+        # 3) is_offscreen=False 但垂直完全在窗口下方外（top >= bounds.bottom - tol）仍必须 FAIL
+        below_window_nodes = [
+            {
+                "name": "窗外下方按钮",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-below",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": 740,
+                    "right": 895,
+                    "bottom": 900,
+                    "width": 742,
+                    "height": 160,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            }
+        ]
+        ok_below, detail_below = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(below_window_nodes))
+        self.assertFalse(ok_below)
+        self.assertIn("垂直完全越出顶层窗口边界", detail_below)
+
+        # 4) is_offscreen=False 但垂直完全在窗口上方外（bottom <= bounds.top + tol）仍必须 FAIL
+        above_window_nodes = [
+            {
+                "name": "窗外上方按钮",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-above",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": -180,
+                    "right": 895,
+                    "bottom": -20,
+                    "width": 742,
+                    "height": 160,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            }
+        ]
+        ok_above, detail_above = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(above_window_nodes))
+        self.assertFalse(ok_above)
+        self.assertIn("垂直完全越出顶层窗口边界", detail_above)
+
+        # 5) 垂直滚动折叠处部分裁剪节点若与同级节点重叠仍必须 FAIL
+        fold_overlap_nodes = [
+            {
+                "name": "折叠卡片A",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-a",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": 601,
+                    "right": 895,
+                    "bottom": 785,
+                    "width": 742,
+                    "height": 184,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+            {
+                "name": "折叠卡片B",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-b",
+                "bounding_rect": {
+                    "left": 200,
+                    "top": 650,
+                    "right": 800,
+                    "bottom": 820,
+                    "width": 600,
+                    "height": 170,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+        ]
+        ok_fov, detail_fov = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(fold_overlap_nodes))
+        self.assertFalse(ok_fov)
+        self.assertIn("同级重叠", detail_fov)
+
+    def test_png_screenshot_analysis_and_anomaly_detection(self) -> None:
+        import struct
+        import zlib
+
+        def _encode_rgba_png(width: int, height: int, pixel_fn: Any) -> bytes:
+            raw = bytearray()
+            for y in range(height):
+                raw.append(0)  # filter type 0 (None)
+                for x in range(width):
+                    r, g, b, a = pixel_fn(x, y)
+                    raw.extend((r, g, b, a))
+
+            def _chunk(tag: bytes, payload: bytes) -> bytes:
+                crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+                return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+            return (
+                b"\x89PNG\r\n\x1a\n"
+                + _chunk(b"IHDR", ihdr)
+                + _chunk(b"IDAT", zlib.compress(bytes(raw)))
+                + _chunk(b"IEND", b"")
+            )
+
+        # 1) 正常多彩控制中心 UI PNG -> PASS
+        normal_png = _encode_rgba_png(
+            32,
+            24,
+            lambda x, y: (30 + (x * 6) % 180, 40 + (y * 8) % 170, 90 + ((x + y) * 5) % 150, 255),
+        )
+        normal_metrics = uia_e2e.analyze_png_bytes(normal_png, path="center-home.png")
+        ok_norm, detail_norm = uia_e2e.evaluate_screenshot_metrics(normal_metrics, mode="center")
+        self.assertTrue(ok_norm, detail_norm)
+        self.assertEqual(len(normal_metrics.perceptual_hash), 16)
+        self.assertIn("dHash=", detail_norm)
+
+        # 2) 全黑屏 PNG -> FAIL
+        black_png = _encode_rgba_png(24, 24, lambda _x, _y: (0, 0, 0, 255))
+        black_metrics = uia_e2e.analyze_png_bytes(black_png, path="black.png")
+        ok_black, detail_black = uia_e2e.evaluate_screenshot_metrics(black_metrics, mode="center")
+        self.assertFalse(ok_black)
+        self.assertIn("黑屏", detail_black)
+
+        # 3) 全白屏 PNG -> FAIL
+        white_png = _encode_rgba_png(24, 24, lambda _x, _y: (255, 255, 255, 255))
+        white_metrics = uia_e2e.analyze_png_bytes(white_png, path="white.png")
+        ok_white, detail_white = uia_e2e.evaluate_screenshot_metrics(white_metrics, mode="center")
+        self.assertFalse(ok_white)
+        self.assertIn("全白屏", detail_white)
+
+        # 4) 全透明 PNG -> FAIL
+        trans_png = _encode_rgba_png(24, 24, lambda _x, _y: (120, 120, 120, 0))
+        trans_metrics = uia_e2e.analyze_png_bytes(trans_png, path="transparent.png")
+        ok_trans, detail_trans = uia_e2e.evaluate_screenshot_metrics(trans_metrics, mode="center")
+        self.assertFalse(ok_trans)
+        self.assertIn("全透明", detail_trans)
+
+        # 5) 单色纯灰死屏 PNG -> FAIL
+        solid_png = _encode_rgba_png(24, 24, lambda _x, _y: (128, 128, 128, 255))
+        solid_metrics = uia_e2e.analyze_png_bytes(solid_png, path="solid.png")
+        ok_solid, detail_solid = uia_e2e.evaluate_screenshot_metrics(solid_metrics, mode="center")
+        self.assertFalse(ok_solid)
+        self.assertIn("单色", detail_solid)
+
+        # 6) 灵动岛深色药丸（带高亮文字与边框）-> island 角色 PASS
+        island_png = _encode_rgba_png(
+            32,
+            16,
+            lambda x, y: (240, 245, 255, 255) if (10 <= x <= 22 and 6 <= y <= 10) else (18, 22, 28, 255),
+        )
+        island_metrics = uia_e2e.analyze_png_bytes(island_png, path="island.png")
+        ok_island, detail_island = uia_e2e.evaluate_screenshot_metrics(island_metrics, mode="island")
+        self.assertTrue(ok_island, detail_island)
+
     def test_parse_and_evaluate_uia_toggle_selection_and_invoke_patterns(self) -> None:
         cases = [
             (
@@ -809,6 +1190,15 @@ class QaWindowsUiaE2eTests(unittest.TestCase):
             "win32_click_key_fallback",
         ):
             self.assertIn(marker, uia_e2e._POWERSHELL_UIA_PROBE_SCRIPT)
+
+    def test_powershell_probe_script_is_ps51_compatible(self) -> None:
+        script = uia_e2e._POWERSHELL_UIA_PROBE_SCRIPT
+        # Windows PowerShell 5.1 中 Split-Path 的 -LiteralPath 与 -Parent 属于互斥参数集
+        self.assertNotIn("Split-Path -LiteralPath", script)
+        self.assertIn("[System.IO.Path]::GetDirectoryName($OutPath)", script)
+        # Windows PowerShell 5.1 中 [uint64] 位移在最高位置 1 时会因有符号 int64 溢出报错
+        self.assertNotIn("[uint64]$hashBits", script)
+        self.assertIn('[int]$rowByte = 0', script)
 
 
 if __name__ == "__main__":

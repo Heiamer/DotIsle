@@ -25,11 +25,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
@@ -66,6 +69,54 @@ AUXILIARY_SYSTEM_WINDOW_CLASSES: frozenset[str] = frozenset(
 )
 
 WS_EX_TRANSPARENT = 0x00000020
+DEFAULT_BORDER_TOLERANCE_PX = 2.0
+
+# UIA 容器类控件类型（用于几何不变量校验时排除容器外框，聚焦可见非容器可交互子节点）
+CONTAINER_CONTROL_TYPES: frozenset[str] = frozenset(
+    {
+        "ControlType.Window",
+        "ControlType.Pane",
+        "ControlType.Group",
+        "ControlType.Document",
+        "ControlType.Custom",
+        "ControlType.List",
+        "ControlType.Table",
+        "ControlType.Tree",
+        "ControlType.MenuBar",
+        "ControlType.Menu",
+        "ControlType.ToolBar",
+        "ControlType.StatusBar",
+        "ControlType.TitleBar",
+        "ControlType.ScrollBar",
+        "ControlType.Tab",
+        "ControlType.Header",
+        "ControlType.DataGrid",
+        "ControlType.Calendar",
+        "ControlType.ToolTip",
+        "ControlType.Separator",
+    }
+)
+
+# UIA 可交互子控件类型（必须满足宽高 > 0、不越界、同级零重叠）
+INTERACTIVE_CONTROL_TYPES: frozenset[str] = frozenset(
+    {
+        "ControlType.Button",
+        "ControlType.CheckBox",
+        "ControlType.ComboBox",
+        "ControlType.Edit",
+        "ControlType.Hyperlink",
+        "ControlType.ListItem",
+        "ControlType.MenuItem",
+        "ControlType.RadioButton",
+        "ControlType.Slider",
+        "ControlType.Spinner",
+        "ControlType.SplitButton",
+        "ControlType.TabItem",
+        "ControlType.TreeItem",
+        "ControlType.Thumb",
+        "ControlType.DataItem",
+    }
+)
 
 
 class ManagedProcess(Protocol):
@@ -109,7 +160,42 @@ class UiaNodeInfo:
     is_enabled: bool = True
     is_offscreen: bool = False
     depth: int = 0
+    parent_index: int = -1
     supported_patterns: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ScreenshotMetrics:
+    path: str = ""
+    captured: bool = False
+    capture_method: str = ""
+    width: int = 0
+    height: int = 0
+    file_size_bytes: int = 0
+    mean_r: float = 0.0
+    mean_g: float = 0.0
+    mean_b: float = 0.0
+    mean_luma: float = 0.0
+    std_r: float = 0.0
+    std_g: float = 0.0
+    std_b: float = 0.0
+    std_luma: float = 0.0
+    non_black_ratio: float = 0.0
+    non_white_ratio: float = 0.0
+    non_transparent_ratio: float = 0.0
+    unique_colors: int = 0
+    edge_non_blank_ratio: float = 0.0
+    perceptual_hash: str = ""
+    error: str = ""
+
+    def format_brief(self) -> str:
+        name = Path(self.path).name if self.path else "(in-memory)"
+        return (
+            f"{name}({self.width}x{self.height}, {self.capture_method or 'unknown'}, "
+            f"mean={self.mean_luma:.1f}, std={self.std_luma:.1f}, "
+            f"non_black={self.non_black_ratio * 100:.1f}%, colors={self.unique_colors}, "
+            f"dHash={self.perceptual_hash or 'n/a'})"
+        )
 
 
 UIA_CONTROL_ACTION_KINDS: frozenset[str] = frozenset(
@@ -175,6 +261,7 @@ class Win32WindowSnapshot:
     uia_max_depth: int = 0
     uia_error: str = ""
     interaction: InteractionReport = field(default_factory=InteractionReport)
+    screenshot: ScreenshotMetrics | None = None
 
     @property
     def is_auxiliary_system_window(self) -> bool:
@@ -260,7 +347,36 @@ def _parse_node(raw: Any) -> UiaNodeInfo | None:
         is_enabled=bool(raw.get("is_enabled", True)),
         is_offscreen=bool(raw.get("is_offscreen", False)),
         depth=_coerce_int(raw.get("depth", 0)),
+        parent_index=_coerce_int(raw.get("parent_index", -1), -1),
         supported_patterns=patterns,
+    )
+
+
+def _parse_screenshot(raw: Any) -> ScreenshotMetrics | None:
+    if not isinstance(raw, dict):
+        return None
+    return ScreenshotMetrics(
+        path=str(raw.get("path", "") or ""),
+        captured=bool(raw.get("captured", False)),
+        capture_method=str(raw.get("capture_method", "") or ""),
+        width=_coerce_int(raw.get("width", 0)),
+        height=_coerce_int(raw.get("height", 0)),
+        file_size_bytes=_coerce_int(raw.get("file_size_bytes", 0)),
+        mean_r=_coerce_float(raw.get("mean_r", 0.0)),
+        mean_g=_coerce_float(raw.get("mean_g", 0.0)),
+        mean_b=_coerce_float(raw.get("mean_b", 0.0)),
+        mean_luma=_coerce_float(raw.get("mean_luma", 0.0)),
+        std_r=_coerce_float(raw.get("std_r", 0.0)),
+        std_g=_coerce_float(raw.get("std_g", 0.0)),
+        std_b=_coerce_float(raw.get("std_b", 0.0)),
+        std_luma=_coerce_float(raw.get("std_luma", 0.0)),
+        non_black_ratio=_coerce_float(raw.get("non_black_ratio", 0.0)),
+        non_white_ratio=_coerce_float(raw.get("non_white_ratio", 0.0)),
+        non_transparent_ratio=_coerce_float(raw.get("non_transparent_ratio", 1.0), 1.0),
+        unique_colors=_coerce_int(raw.get("unique_colors", 0)),
+        edge_non_blank_ratio=_coerce_float(raw.get("edge_non_blank_ratio", 0.0)),
+        perceptual_hash=str(raw.get("perceptual_hash", "") or ""),
+        error=str(raw.get("error", "") or ""),
     )
 
 
@@ -341,6 +457,7 @@ def _parse_window(raw: Any, default_pid: int) -> Win32WindowSnapshot:
         uia_max_depth=max_depth,
         uia_error=str(raw.get("uia_error", "") or ""),
         interaction=_parse_interaction(raw.get("interaction")),
+        screenshot=_parse_screenshot(raw.get("screenshot")),
     )
 
 
@@ -425,7 +542,8 @@ param(
     [int]$MinHeight = 300,
     [int]$MaxNodes = 120,
     [int]$MaxDepth = 8,
-    [switch]$Interact
+    [switch]$Interact,
+    [string]$ScreenshotPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -434,11 +552,12 @@ $ErrorActionPreference = "Stop"
 try {
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
+    Add-Type -AssemblyName System.Drawing
 } catch {
     $errObj = [ordered]@{
         pid = $TargetPid
         windows = @()
-        probe_error = "Failed to load UIAutomationClient/UIAutomationTypes: $($_.Exception.Message)"
+        probe_error = "Failed to load UIAutomationClient/UIAutomationTypes/System.Drawing: $($_.Exception.Message)"
     }
     Write-Output ($errObj | ConvertTo-Json -Depth 6 -Compress)
     exit 0
@@ -473,6 +592,10 @@ public static class DotIsleUiaWin32 {
     public const int VK_TAB = 0x09;
     public const int VK_SPACE = 0x20;
     public const int MK_LBUTTON = 0x0001;
+    public const uint PW_RENDERFULLCONTENT = 0x00000002;
+
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -632,7 +755,8 @@ function Test-IsUnsafeWindowChromeControl {
 function Get-UiaNodeInfo {
     param(
         [System.Windows.Automation.AutomationElement]$El,
-        [int]$Depth
+        [int]$Depth,
+        [int]$ParentIndex = -1
     )
     $cur = $El.Current
     $ctName = ""
@@ -649,7 +773,191 @@ function Get-UiaNodeInfo {
         is_enabled = [bool]$cur.IsEnabled
         is_offscreen = [bool]$cur.IsOffscreen
         depth = $Depth
+        parent_index = $ParentIndex
         supported_patterns = @($supportedPatterns)
+    }
+}
+
+function Analyze-BitmapMetrics {
+    param(
+        [System.Drawing.Bitmap]$Bitmap,
+        [string]$OutPath,
+        [string]$Method
+    )
+    $w = [int]$Bitmap.Width
+    $h = [int]$Bitmap.Height
+    $cols = [math]::Min($w, 64)
+    $rows = [math]::Min($h, 64)
+    $total = 0
+    $sumR = 0.0; $sumG = 0.0; $sumB = 0.0; $sumL = 0.0
+    $sumR2 = 0.0; $sumG2 = 0.0; $sumB2 = 0.0; $sumL2 = 0.0
+    $nonBlack = 0
+    $nonWhite = 0
+    $nonTrans = 0
+    $edgeTotal = 0
+    $edgeNonBlank = 0
+    $colorSet = New-Object 'System.Collections.Generic.HashSet[int]'
+
+    for ($ry = 0; $ry -lt $rows; $ry++) {
+        $py = [int][math]::Min($h - 1, [math]::Floor(($ry + 0.5) * $h / $rows))
+        $isEdgeY = ($ry -lt [math]::Max(1, [int]($rows * 0.15))) -or ($ry -ge ($rows - [math]::Max(1, [int]($rows * 0.15))))
+        for ($rx = 0; $rx -lt $cols; $rx++) {
+            $px = [int][math]::Min($w - 1, [math]::Floor(($rx + 0.5) * $w / $cols))
+            $c = $Bitmap.GetPixel($px, $py)
+            $r = [double]$c.R
+            $g = [double]$c.G
+            $b = [double]$c.B
+            $a = [int]$c.A
+            $luma = 0.299 * $r + 0.587 * $g + 0.114 * $b
+            $total++
+            $sumR += $r; $sumG += $g; $sumB += $b; $sumL += $luma
+            $sumR2 += $r * $r; $sumG2 += $g * $g; $sumB2 += $b * $b; $sumL2 += $luma * $luma
+            if ($a -gt 0) { $nonTrans++ }
+            if ($c.R -gt 8 -or $c.G -gt 8 -or $c.B -gt 8) { $nonBlack++ }
+            if ($c.R -lt 247 -or $c.G -lt 247 -or $c.B -lt 247) { $nonWhite++ }
+            $qKey = (([int]($c.R -shr 3)) -shl 10) -bor (([int]($c.G -shr 3)) -shl 5) -bor ([int]($c.B -shr 3))
+            [void]$colorSet.Add($qKey)
+            $isEdgeX = ($rx -lt [math]::Max(1, [int]($cols * 0.15))) -or ($rx -ge ($cols - [math]::Max(1, [int]($cols * 0.15))))
+            if ($isEdgeX -or $isEdgeY) {
+                $edgeTotal++
+                if ($a -gt 0 -and ($c.R -gt 8 -or $c.G -gt 8 -or $c.B -gt 8) -and ($c.R -lt 247 -or $c.G -lt 247 -or $c.B -lt 247)) {
+                    $edgeNonBlank++
+                }
+            }
+        }
+    }
+
+    $meanR = if ($total -gt 0) { $sumR / $total } else { 0.0 }
+    $meanG = if ($total -gt 0) { $sumG / $total } else { 0.0 }
+    $meanB = if ($total -gt 0) { $sumB / $total } else { 0.0 }
+    $meanL = if ($total -gt 0) { $sumL / $total } else { 0.0 }
+    $stdR = if ($total -gt 0) { [math]::Sqrt([math]::Max(0.0, ($sumR2 / $total) - ($meanR * $meanR))) } else { 0.0 }
+    $stdG = if ($total -gt 0) { [math]::Sqrt([math]::Max(0.0, ($sumG2 / $total) - ($meanG * $meanG))) } else { 0.0 }
+    $stdB = if ($total -gt 0) { [math]::Sqrt([math]::Max(0.0, ($sumB2 / $total) - ($meanB * $meanB))) } else { 0.0 }
+    $stdL = if ($total -gt 0) { [math]::Sqrt([math]::Max(0.0, ($sumL2 / $total) - ($meanL * $meanL))) } else { 0.0 }
+
+    # 64-bit dHash (9x8 grayscale grid horizontal gradient; per-row byte avoids PS 5.1 uint64 shift overflow)
+    $dHashHex = ""
+    for ($hy = 0; $hy -lt 8; $hy++) {
+        $py = [int][math]::Min($h - 1, [math]::Floor(($hy + 0.5) * $h / 8.0))
+        $rowLumas = New-Object 'double[]' 9
+        for ($hx = 0; $hx -lt 9; $hx++) {
+            $px = [int][math]::Min($w - 1, [math]::Floor(($hx + 0.5) * $w / 9.0))
+            $c = $Bitmap.GetPixel($px, $py)
+            $rowLumas[$hx] = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+        }
+        [int]$rowByte = 0
+        for ($hx = 0; $hx -lt 8; $hx++) {
+            $rowByte = ($rowByte -shl 1)
+            if ($rowLumas[$hx] -gt $rowLumas[$hx + 1]) {
+                $rowByte = ($rowByte -bor 1)
+            }
+        }
+        $dHashHex += ("{0:x2}" -f $rowByte)
+    }
+
+    $fileSize = 0
+    if ($OutPath -and (Test-Path -LiteralPath $OutPath)) {
+        $fileSize = [int](Get-Item -LiteralPath $OutPath).Length
+    }
+
+    return [ordered]@{
+        path = $OutPath
+        captured = $true
+        capture_method = $Method
+        width = $w
+        height = $h
+        file_size_bytes = $fileSize
+        mean_r = [math]::Round($meanR, 2)
+        mean_g = [math]::Round($meanG, 2)
+        mean_b = [math]::Round($meanB, 2)
+        mean_luma = [math]::Round($meanL, 2)
+        std_r = [math]::Round($stdR, 2)
+        std_g = [math]::Round($stdG, 2)
+        std_b = [math]::Round($stdB, 2)
+        std_luma = [math]::Round($stdL, 2)
+        non_black_ratio = if ($total -gt 0) { [math]::Round($nonBlack / $total, 4) } else { 0.0 }
+        non_white_ratio = if ($total -gt 0) { [math]::Round($nonWhite / $total, 4) } else { 0.0 }
+        non_transparent_ratio = if ($total -gt 0) { [math]::Round($nonTrans / $total, 4) } else { 0.0 }
+        unique_colors = [int]$colorSet.Count
+        edge_non_blank_ratio = if ($edgeTotal -gt 0) { [math]::Round($edgeNonBlank / $edgeTotal, 4) } else { 0.0 }
+        perceptual_hash = $dHashHex
+        error = ""
+    }
+}
+
+function Capture-WindowScreenshot {
+    param(
+        [IntPtr]$Hwnd,
+        [DotIsleUiaWin32+RECT]$Rect,
+        [string]$OutPath
+    )
+    $w = [math]::Max(0, $Rect.Right - $Rect.Left)
+    $h = [math]::Max(0, $Rect.Bottom - $Rect.Top)
+    if ($w -le 0 -or $h -le 0 -or $w -gt 4096 -or $h -gt 4096) {
+        return [ordered]@{
+            path = $OutPath
+            captured = $false
+            capture_method = "none"
+            width = $w
+            height = $h
+            file_size_bytes = 0
+            error = "Invalid window dimensions for screenshot: ${w}x${h}"
+        }
+    }
+    $bmp = $null
+    $g = $null
+    try {
+        $outDir = [System.IO.Path]::GetDirectoryName($OutPath)
+        if ($outDir -and (-not (Test-Path -LiteralPath $outDir))) {
+            [void][System.IO.Directory]::CreateDirectory($outDir)
+        }
+        $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $method = "PrintWindow"
+        $pwOk = $false
+        $hdc = [IntPtr]::Zero
+        try {
+            $hdc = $g.GetHdc()
+            $pwOk = [DotIsleUiaWin32]::PrintWindow($Hwnd, $hdc, [DotIsleUiaWin32]::PW_RENDERFULLCONTENT)
+        } finally {
+            if ($hdc -ne [IntPtr]::Zero) {
+                $g.ReleaseHdc($hdc)
+            }
+        }
+        $needFallback = (-not $pwOk)
+        if (-not $needFallback) {
+            $probeMetrics = Analyze-BitmapMetrics -Bitmap $bmp -OutPath "" -Method "PrintWindow"
+            if ($probeMetrics.non_transparent_ratio -le 0.01 -or ($probeMetrics.non_black_ratio -le 0.005 -and $probeMetrics.std_luma -lt 0.2)) {
+                $needFallback = $true
+            }
+        }
+        if ($needFallback) {
+            try {
+                $g.Clear([System.Drawing.Color]::Transparent)
+                $g.CopyFromScreen($Rect.Left, $Rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)), [System.Drawing.CopyPixelOperation]::SourceCopy)
+                $method = "CopyFromScreen"
+            } catch {
+                if (-not $pwOk) {
+                    throw
+                }
+            }
+        }
+        $bmp.Save($OutPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        return Analyze-BitmapMetrics -Bitmap $bmp -OutPath $OutPath -Method $method
+    } catch {
+        return [ordered]@{
+            path = $OutPath
+            captured = $false
+            capture_method = "error"
+            width = $w
+            height = $h
+            file_size_bytes = 0
+            error = "Screenshot capture failed: $($_.Exception.Message)"
+        }
+    } finally {
+        if ($null -ne $g) { $g.Dispose() }
+        if ($null -ne $bmp) { $bmp.Dispose() }
     }
 }
 
@@ -711,6 +1019,29 @@ while ($true) {
 $hwnds = [DotIsleUiaWin32]::ListProcessTopWindows([uint32]$TargetPid)
 $winResults = New-Object System.Collections.ArrayList
 $interactedPrimary = $false
+$capturedScreenshot = $false
+
+# 预选最佳截屏目标句柄（优先可见非辅助非弹窗且面积最大的主窗口）
+$bestShotHwnd = [IntPtr]::Zero
+$bestShotArea = -1
+foreach ($cand in $hwnds) {
+    $cCls = [DotIsleUiaWin32]::GetClassName($cand)
+    if ($auxClasses -contains $cCls -or $cCls -eq "#32770") { continue }
+    $cVis = [DotIsleUiaWin32]::IsWindowVisible($cand)
+    $cIconic = [DotIsleUiaWin32]::IsIconic($cand)
+    $cr = New-Object DotIsleUiaWin32+RECT
+    [void][DotIsleUiaWin32]::GetWindowRect($cand, [ref]$cr)
+    $cw = [math]::Max(0, $cr.Right - $cr.Left)
+    $ch = [math]::Max(0, $cr.Bottom - $cr.Top)
+    $area = $cw * $ch
+    if ($area -le 0 -or $cIconic -or $cr.Left -le -10000 -or $cr.Top -le -10000) { continue }
+    if ($Mode -eq "center" -and (-not $cVis)) { continue }
+    $score = if ($cVis) { $area + 100000000 } else { $area }
+    if ($score -gt $bestShotArea) {
+        $bestShotArea = $score
+        $bestShotHwnd = $cand
+    }
+}
 
 foreach ($h in $hwnds) {
     $cls = [DotIsleUiaWin32]::GetClassName($h)
@@ -738,14 +1069,15 @@ foreach ($h in $hwnds) {
         try {
             $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($h)
             if ($null -ne $rootEl) {
-                $uiaRoot = Get-UiaNodeInfo -El $rootEl -Depth 0
+                $uiaRoot = Get-UiaNodeInfo -El $rootEl -Depth 0 -ParentIndex -1
                 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
                 $queue = New-Object System.Collections.Queue
-                $queue.Enqueue(@($rootEl, 0))
+                $queue.Enqueue(@($rootEl, 0, -1))
                 while ($queue.Count -gt 0 -and $uiaNodes.Count -lt $MaxNodes) {
                     $pair = $queue.Dequeue()
                     $nodeEl = $pair[0]
                     $depth = [int]$pair[1]
+                    $parentIdx = [int]$pair[2]
                     if ($depth -ge $MaxDepth) {
                         continue
                     }
@@ -756,7 +1088,8 @@ foreach ($h in $hwnds) {
                     }
                     while ($null -ne $child -and $uiaNodes.Count -lt $MaxNodes) {
                         try {
-                            $childInfo = Get-UiaNodeInfo -El $child -Depth ($depth + 1)
+                            $childIdx = $uiaNodes.Count
+                            $childInfo = Get-UiaNodeInfo -El $child -Depth ($depth + 1) -ParentIndex $parentIdx
                             [void]$uiaNodes.Add($childInfo)
                             if (($depth + 1) -gt $uiaMaxDepth) {
                                 $uiaMaxDepth = $depth + 1
@@ -766,7 +1099,7 @@ foreach ($h in $hwnds) {
                                     [void]$interactiveCandidates.Add(@($child, $childInfo))
                                 }
                             }
-                            $queue.Enqueue(@($child, $depth + 1))
+                            $queue.Enqueue(@($child, $depth + 1, $childIdx))
                         } catch {
                             # Ignore transient child elements that disappear mid-walk
                         }
@@ -949,6 +1282,12 @@ foreach ($h in $hwnds) {
         $interactionObj.notes = "foreground=$fgOk, cursor=($safeX,$safeY), tab_nav=$($interactionObj.key_nav_posted), control_probe=$($controlActionObj.probe_kind), pattern=$($controlActionObj.pattern), fallback=$($controlActionObj.fallback_used), wm_null_after=$respAfter"
     }
 
+    $screenshotObj = $null
+    if ($ScreenshotPath -and (-not $capturedScreenshot) -and ($h -eq $bestShotHwnd)) {
+        $capturedScreenshot = $true
+        $screenshotObj = Capture-WindowScreenshot -Hwnd $h -Rect $r -OutPath $ScreenshotPath
+    }
+
     $winEntry = [ordered]@{
         hwnd = $h.ToInt64()
         hwnd_hex = ("0x{0:X}" -f $h.ToInt64())
@@ -976,6 +1315,7 @@ foreach ($h in $hwnds) {
         uia_max_depth = $uiaMaxDepth
         uia_error = $uiaError
         interaction = $interactionObj
+        screenshot = $screenshotObj
     }
     [void]$winResults.Add($winEntry)
 }
@@ -1000,6 +1340,7 @@ def default_windows_uia_probe(
     max_nodes: int = 120,
     max_depth: int = 8,
     interact: bool = True,
+    screenshot_path: Path | None = None,
 ) -> ProcessUiaProbeResult:
     """在 Windows 上调用原生 PowerShell 5.1 UIAutomationClient 对指定 PID 执行窗口与 UIA 遍历。"""
     t0 = time.monotonic()
@@ -1049,6 +1390,8 @@ def default_windows_uia_probe(
         ]
         if interact:
             cmd.append("-Interact")
+        if screenshot_path is not None:
+            cmd.extend(["-ScreenshotPath", str(screenshot_path)])
 
         completed = subprocess.run(
             cmd,
@@ -1197,6 +1540,371 @@ def _summarize_uia_nodes(win: Win32WindowSnapshot) -> str:
     return f"UIA根={root_desc}, 树深={win.uia_max_depth}, 子节点={len(win.uia_nodes)} [{', '.join(sample_names)}]"
 
 
+def _is_interactive_leaf_node(node: UiaNodeInfo) -> bool:
+    """判断 UIA 子节点是否属于可见、非容器的可交互控件。"""
+    if node.is_offscreen or node.depth <= 0:
+        return False
+    ct = node.control_type.strip()
+    if not ct or ct in CONTAINER_CONTROL_TYPES:
+        return False
+    return ct in INTERACTIVE_CONTROL_TYPES
+
+
+def _rect_intersection_area(a: UiaRect, b: UiaRect) -> float:
+    if a.empty or b.empty:
+        return 0.0
+    ix = min(a.right, b.right) - max(a.left, b.left)
+    iy = min(a.bottom, b.bottom) - max(a.top, b.top)
+    if ix <= 0.0 or iy <= 0.0:
+        return 0.0
+    return ix * iy
+
+
+def validate_uia_geometry_invariants(
+    win: Win32WindowSnapshot,
+    *,
+    border_tolerance_px: float = DEFAULT_BORDER_TOLERANCE_PX,
+) -> tuple[bool, str]:
+    """校验 UIA 可见非容器可交互子节点的 BoundingRectangle 几何不变量：
+
+    1. 宽高严格 > 0（且非 empty）；
+    2. 水平方向必须完全落在顶层窗口边界内（允许 border_tolerance_px 边框容差，默认 2px）；
+    3. 垂直方向：若 is_offscreen=False 的节点完全落于顶层窗口之外必须失败；若节点水平在窗内且与窗口存在垂直有效重叠，
+       仅顶部或底部因垂直滚动容器（ui.Scroll）折叠边缘被自然裁剪，视为合法滚动折叠裁剪并继续参与同级零重叠校验；
+    4. 同级可交互节点两两矩形交集面积为 0（零重叠）。
+    """
+    interactive = [n for n in win.uia_nodes if _is_interactive_leaf_node(n)]
+    if not interactive:
+        return True, "几何不变量=0个可见可交互子节点"
+
+    bounds = win.rect
+    violations: list[str] = []
+    siblings: dict[tuple[int, int], list[UiaNodeInfo]] = {}
+    scroll_clipped_count = 0
+
+    for node in interactive:
+        r = node.bounding_rect
+        if r.empty:
+            # Windows UIA Rect.Empty 表示节点未暴露几何边界（如虚拟化/未布局节点），不与零尺寸崩塌混淆
+            continue
+        label = f"{node.control_type.split('.')[-1]}({node.name or node.automation_id or node.class_name or 'unnamed'})"
+        if r.width <= 0.0 or r.height <= 0.0:
+            violations.append(f"{label} 宽高非正({r.format_brief()})")
+            continue
+        horizontal_oob = r.left < bounds.left - border_tolerance_px or r.right > bounds.right + border_tolerance_px
+        vertical_completely_outside = (
+            r.bottom <= bounds.top + border_tolerance_px or r.top >= bounds.bottom - border_tolerance_px
+        )
+        if horizontal_oob:
+            violations.append(
+                f"{label} 水平越出顶层窗口边界({r.format_brief()} vs 窗口{bounds.format_brief()}, 容差={border_tolerance_px:.0f}px)"
+            )
+        elif vertical_completely_outside:
+            violations.append(
+                f"{label} 垂直完全越出顶层窗口边界({r.format_brief()} vs 窗口{bounds.format_brief()}, 容差={border_tolerance_px:.0f}px)"
+            )
+        elif r.top < bounds.top - border_tolerance_px or r.bottom > bounds.bottom + border_tolerance_px:
+            # 水平完全在窗口内且垂直方向与窗口存在有效重叠：垂直滚动容器折叠边缘的合法部分裁剪
+            scroll_clipped_count += 1
+        group_key = (node.parent_index, node.depth)
+        siblings.setdefault(group_key, []).append(node)
+
+    for group_nodes in siblings.values():
+        count = len(group_nodes)
+        for i in range(count):
+            for j in range(i + 1, count):
+                n1 = group_nodes[i]
+                n2 = group_nodes[j]
+                area = _rect_intersection_area(n1.bounding_rect, n2.bounding_rect)
+                if area > 0.0:
+                    l1 = n1.name or n1.automation_id or n1.control_type.split(".")[-1]
+                    l2 = n2.name or n2.automation_id or n2.control_type.split(".")[-1]
+                    violations.append(
+                        f"同级重叠 {l1!r}({n1.bounding_rect.format_brief()}) 与 "
+                        f"{l2!r}({n2.bounding_rect.format_brief()}) 交集面积={area:.1f}px²"
+                    )
+
+    if violations:
+        return False, "UIA 几何不变量失败：" + "; ".join(violations[:5])
+    clip_suffix = f", 含{scroll_clipped_count}个垂直滚动折叠裁剪节点" if scroll_clipped_count else ""
+    return True, f"几何不变量通过({len(interactive)}个可交互子节点, 零越界/零重叠{clip_suffix})"
+
+
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def analyze_png_bytes(data: bytes, *, path: str = "", capture_method: str = "png") -> ScreenshotMetrics:
+    """纯 Python 标准库解析 8-bit RGB/RGBA/Grayscale PNG 字节并计算像素统计与 64-bit dHash。"""
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return ScreenshotMetrics(
+            path=path,
+            captured=False,
+            capture_method=capture_method,
+            file_size_bytes=len(data),
+            error="无效 PNG 文件头",
+        )
+
+    pos = 8
+    width = 0
+    height = 0
+    bit_depth = 0
+    color_type = 0
+    idat_chunks: list[bytes] = []
+    while pos + 8 <= len(data):
+        chunk_len, chunk_type = struct.unpack(">I4s", data[pos : pos + 8])
+        pos += 8
+        if pos + chunk_len + 4 > len(data):
+            break
+        chunk_data = data[pos : pos + chunk_len]
+        pos += chunk_len + 4
+        if chunk_type == b"IHDR" and len(chunk_data) >= 13:
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk_data[:13])
+            if comp != 0 or filt != 0 or interlace != 0:
+                return ScreenshotMetrics(
+                    path=path,
+                    captured=False,
+                    capture_method=capture_method,
+                    width=width,
+                    height=height,
+                    file_size_bytes=len(data),
+                    error="不支持非标准或交错 PNG 格式",
+                )
+        elif chunk_type == b"IDAT":
+            idat_chunks.append(chunk_data)
+        elif chunk_type == b"IEND":
+            break
+
+    if width <= 0 or height <= 0 or bit_depth != 8 or color_type not in (0, 2, 4, 6):
+        return ScreenshotMetrics(
+            path=path,
+            captured=False,
+            capture_method=capture_method,
+            width=width,
+            height=height,
+            file_size_bytes=len(data),
+            error=f"不支持的 PNG 像素规格(size={width}x{height}, depth={bit_depth}, color_type={color_type})",
+        )
+
+    bpp_map = {0: 1, 2: 3, 4: 2, 6: 4}
+    bpp = bpp_map[color_type]
+    stride = width * bpp
+    try:
+        raw = zlib.decompress(b"".join(idat_chunks))
+    except zlib.error as exc:
+        return ScreenshotMetrics(
+            path=path,
+            captured=False,
+            capture_method=capture_method,
+            width=width,
+            height=height,
+            file_size_bytes=len(data),
+            error=f"PNG IDAT 解压失败：{exc}",
+        )
+
+    expected_len = height * (1 + stride)
+    if len(raw) < expected_len:
+        return ScreenshotMetrics(
+            path=path,
+            captured=False,
+            capture_method=capture_method,
+            width=width,
+            height=height,
+            file_size_bytes=len(data),
+            error="PNG 像素数据长度不足",
+        )
+
+    # 逐行反滤波还原扫描线
+    rows_buf: list[bytearray] = []
+    prev_row = bytearray(stride)
+    offset = 0
+    for _ in range(height):
+        filt_type = raw[offset]
+        offset += 1
+        cur = bytearray(raw[offset : offset + stride])
+        offset += stride
+        if filt_type == 1:
+            for i in range(bpp, stride):
+                cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+        elif filt_type == 2:
+            for i in range(stride):
+                cur[i] = (cur[i] + prev_row[i]) & 0xFF
+        elif filt_type == 3:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + ((left + prev_row[i]) >> 1)) & 0xFF
+        elif filt_type == 4:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                up = prev_row[i]
+                up_left = prev_row[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + _paeth_predictor(left, up, up_left)) & 0xFF
+        elif filt_type != 0:
+            return ScreenshotMetrics(
+                path=path,
+                captured=False,
+                capture_method=capture_method,
+                width=width,
+                height=height,
+                file_size_bytes=len(data),
+                error=f"未知 PNG 行滤波类型：{filt_type}",
+            )
+        rows_buf.append(cur)
+        prev_row = cur
+
+    def _get_rgba(px: int, py: int) -> tuple[int, int, int, int]:
+        row = rows_buf[py]
+        idx = px * bpp
+        if color_type == 6:
+            return row[idx], row[idx + 1], row[idx + 2], row[idx + 3]
+        if color_type == 2:
+            return row[idx], row[idx + 1], row[idx + 2], 255
+        if color_type == 4:
+            v = row[idx]
+            return v, v, v, row[idx + 1]
+        v = row[idx]
+        return v, v, v, 255
+
+    cols = min(width, 64)
+    rows_n = min(height, 64)
+    total = 0
+    sum_r = sum_g = sum_b = sum_l = 0.0
+    sum_r2 = sum_g2 = sum_b2 = sum_l2 = 0.0
+    non_black = non_white = non_trans = 0
+    edge_total = edge_non_blank = 0
+    colors: set[int] = set()
+    edge_y_band = max(1, int(rows_n * 0.15))
+    edge_x_band = max(1, int(cols * 0.15))
+
+    for ry in range(rows_n):
+        py = min(height - 1, int((ry + 0.5) * height / rows_n))
+        is_edge_y = ry < edge_y_band or ry >= (rows_n - edge_y_band)
+        for rx in range(cols):
+            px = min(width - 1, int((rx + 0.5) * width / cols))
+            r, g, b, a = _get_rgba(px, py)
+            luma = 0.299 * r + 0.587 * g + 0.114 * b
+            total += 1
+            sum_r += r
+            sum_g += g
+            sum_b += b
+            sum_l += luma
+            sum_r2 += r * r
+            sum_g2 += g * g
+            sum_b2 += b * b
+            sum_l2 += luma * luma
+            if a > 0:
+                non_trans += 1
+            if r > 8 or g > 8 or b > 8:
+                non_black += 1
+            if r < 247 or g < 247 or b < 247:
+                non_white += 1
+            colors.add(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3))
+            if is_edge_y or rx < edge_x_band or rx >= (cols - edge_x_band):
+                edge_total += 1
+                if a > 0 and (r > 8 or g > 8 or b > 8) and (r < 247 or g < 247 or b < 247):
+                    edge_non_blank += 1
+
+    mean_r = sum_r / total if total else 0.0
+    mean_g = sum_g / total if total else 0.0
+    mean_b = sum_b / total if total else 0.0
+    mean_l = sum_l / total if total else 0.0
+    std_r = math.sqrt(max(0.0, (sum_r2 / total) - mean_r * mean_r)) if total else 0.0
+    std_g = math.sqrt(max(0.0, (sum_g2 / total) - mean_g * mean_g)) if total else 0.0
+    std_b = math.sqrt(max(0.0, (sum_b2 / total) - mean_b * mean_b)) if total else 0.0
+    std_l = math.sqrt(max(0.0, (sum_l2 / total) - mean_l * mean_l)) if total else 0.0
+
+    hash_bits = 0
+    for hy in range(8):
+        py = min(height - 1, int((hy + 0.5) * height / 8.0))
+        row_lumas: list[float] = []
+        for hx in range(9):
+            px = min(width - 1, int((hx + 0.5) * width / 9.0))
+            r, g, b, _ = _get_rgba(px, py)
+            row_lumas.append(0.299 * r + 0.587 * g + 0.114 * b)
+        for hx in range(8):
+            hash_bits = (hash_bits << 1) | (1 if row_lumas[hx] > row_lumas[hx + 1] else 0)
+
+    return ScreenshotMetrics(
+        path=path,
+        captured=True,
+        capture_method=capture_method,
+        width=width,
+        height=height,
+        file_size_bytes=len(data),
+        mean_r=round(mean_r, 2),
+        mean_g=round(mean_g, 2),
+        mean_b=round(mean_b, 2),
+        mean_luma=round(mean_l, 2),
+        std_r=round(std_r, 2),
+        std_g=round(std_g, 2),
+        std_b=round(std_b, 2),
+        std_luma=round(std_l, 2),
+        non_black_ratio=round(non_black / total, 4) if total else 0.0,
+        non_white_ratio=round(non_white / total, 4) if total else 0.0,
+        non_transparent_ratio=round(non_trans / total, 4) if total else 0.0,
+        unique_colors=len(colors),
+        edge_non_blank_ratio=round(edge_non_blank / edge_total, 4) if edge_total else 0.0,
+        perceptual_hash=f"{hash_bits:016x}",
+        error="",
+    )
+
+
+def analyze_png_file(path: Path, *, capture_method: str = "png") -> ScreenshotMetrics:
+    try:
+        return analyze_png_bytes(path.read_bytes(), path=str(path), capture_method=capture_method)
+    except OSError as exc:
+        return ScreenshotMetrics(path=str(path), captured=False, capture_method=capture_method, error=str(exc))
+
+
+def evaluate_screenshot_metrics(
+    metrics: ScreenshotMetrics | None,
+    *,
+    mode: str = "center",
+    require_screenshot: bool = False,
+) -> tuple[bool, str]:
+    """对真实窗口截图执行死窗/黑屏/白屏/透明屏/极端单色异常检测。"""
+    if metrics is None:
+        if require_screenshot:
+            return False, "未采集到窗口截图（screenshot 缺失）"
+        return True, ""
+
+    if metrics.error or not metrics.captured:
+        return False, f"窗口截图采集失败：{metrics.error or 'captured=False'}"
+
+    if metrics.width <= 0 or metrics.height <= 0:
+        return False, f"窗口截图尺寸非法：{metrics.width}x{metrics.height}"
+
+    if metrics.non_transparent_ratio <= 0.01:
+        return False, f"检测到全透明屏/空透明缓冲（{metrics.format_brief()}）"
+
+    if mode == "island":
+        # LyricIsland.exe 空闲态可能呈现极简深色药丸，允许更低非黑/色数下限，但严禁全黑零信息或完全纯色死窗
+        if metrics.non_black_ratio <= 0.0 and metrics.unique_colors <= 1 and metrics.std_luma <= 0.0:
+            return False, f"检测到全黑/零内容死窗（{metrics.format_brief()}）"
+        if metrics.non_white_ratio <= 0.01 or (metrics.mean_luma >= 253.0 and metrics.std_luma <= 1.0):
+            return False, f"检测到全白屏/白窗异常（{metrics.format_brief()}）"
+        if metrics.unique_colors <= 1 and metrics.std_luma < 0.2:
+            return False, f"检测到极端单色无内容画面（{metrics.format_brief()}）"
+        return True, f"截图={metrics.format_brief()}"
+
+    # 控制中心 GUI 必须具备真实渲染内容，严格拦截黑屏、白屏与极端单色死窗
+    if metrics.non_black_ratio <= 0.01 or (metrics.mean_luma <= 2.0 and metrics.std_luma <= 1.0):
+        return False, f"检测到黑屏/死窗异常（{metrics.format_brief()}）"
+    if metrics.non_white_ratio <= 0.01 or (metrics.mean_luma >= 253.0 and metrics.std_luma <= 1.0):
+        return False, f"检测到全白屏/白窗异常（{metrics.format_brief()}）"
+    if metrics.unique_colors <= 2 and metrics.std_luma < 1.5:
+        return False, f"检测到极端单色死窗无有效 UI 内容（{metrics.format_brief()}）"
+    return True, f"截图={metrics.format_brief()}"
+
+
 def format_control_action_summary(action: ControlActionResult) -> str:
     """格式化真实控件交互或回退点击探针摘要，严禁掩盖实际探针类型。"""
     if not action.attempted:
@@ -1260,9 +1968,10 @@ def evaluate_center_uia_probe(
     min_width: int = CENTER_MIN_WIDTH,
     min_height: int = CENTER_MIN_HEIGHT,
     process_exit_code: int | None = None,
+    require_screenshot: bool = False,
     require_interaction: bool = True,
 ) -> tuple[bool, str]:
-    """针对控制中心单路由 UIA 探测结果执行硬失败断言。"""
+    """针对控制中心单路由 UIA 探测结果执行硬失败断言（含几何不变量与实机截图检测）。"""
     if process_exit_code is not None:
         return False, f"--page={route} 进程在 UIA 校验期间非预期退出（pid={probe.pid}, exit={process_exit_code}）"
 
@@ -1340,7 +2049,22 @@ def evaluate_center_uia_probe(
         if not primary.responsive_after or not primary.interaction.post_wm_null_responsive:
             return False, f"--page={route} 真实 GUI 交互后主窗口 WM_NULL 超时无响应（hwnd={primary.hwnd_hex}）"
 
+    geom_ok, geom_note = validate_uia_geometry_invariants(primary)
+    if not geom_ok:
+        return False, f"--page={route} {geom_note}"
+
+    shot_ok, shot_note = evaluate_screenshot_metrics(
+        primary.screenshot,
+        mode="center",
+        require_screenshot=require_screenshot,
+    )
+    if not shot_ok:
+        return False, f"--page={route} {shot_note}"
+
     uia_summary = _summarize_uia_nodes(primary)
+    extra_parts = [geom_note]
+    if shot_note:
+        extra_parts.append(shot_note)
     interaction_part = (
         f"交互=({primary.interaction.notes}){control_summary}" if require_interaction else "交互=仅窗口发现校验"
     )
@@ -1348,7 +2072,7 @@ def evaluate_center_uia_probe(
         True,
         f"--page={route} 通过：hwnd={primary.hwnd_hex}, title={primary.title!r}, "
         f"rect={primary.rect.format_brief()}, WM_NULL=活跃, "
-        f"{interaction_part}, {uia_summary}, 零 #32770 弹窗",
+        f"{interaction_part}, {uia_summary}, {', '.join(extra_parts)}, 零 #32770 弹窗",
     )
 
 
@@ -1356,8 +2080,9 @@ def evaluate_island_uia_probe(
     probe: ProcessUiaProbeResult,
     *,
     process_exit_code: int | None = None,
+    require_screenshot: bool = False,
 ) -> tuple[bool, str]:
-    """针对 LyricIsland.exe 顶层窗口与 UIA 探测结果执行硬失败断言。"""
+    """针对 LyricIsland.exe 顶层窗口与 UIA 探测结果执行硬失败断言（含几何不变量与实机截图检测）。"""
     if process_exit_code is not None:
         return False, f"LyricIsland.exe 在 UIA 校验期间非预期退出（pid={probe.pid}, exit={process_exit_code}）"
 
@@ -1390,14 +2115,37 @@ def evaluate_island_uia_probe(
     if not uia_roots:
         return False, f"LyricIsland.exe 所有业务顶层窗口均未能返回 UIA 根节点（窗口数={len(non_aux)}）"
 
+    geom_notes: list[str] = []
+    for win in non_aux:
+        if win.uia_nodes:
+            geom_ok, geom_note = validate_uia_geometry_invariants(win)
+            if not geom_ok:
+                return False, f"LyricIsland.exe 窗口 {win.hwnd_hex} {geom_note}"
+            geom_notes.append(geom_note)
+
+    shot_metrics = next((w.screenshot for w in non_aux if w.screenshot is not None), None)
+    shot_ok, shot_note = evaluate_screenshot_metrics(
+        shot_metrics,
+        mode="island",
+        require_screenshot=require_screenshot,
+    )
+    if not shot_ok:
+        return False, f"LyricIsland.exe {shot_note}"
+
     total_descendants = sum(len(w.uia_nodes) for w in non_aux)
     max_depth = max((w.uia_max_depth for w in non_aux), default=0)
     win_briefs = ", ".join(f"{w.hwnd_hex}[{w.class_name},{w.rect.format_brief()},vis={w.visible}]" for w in non_aux[:4])
+    extras: list[str] = []
+    if geom_notes:
+        extras.append(geom_notes[0])
+    if shot_note:
+        extras.append(shot_note)
+    extra_suffix = (", " + ", ".join(extras)) if extras else ""
     return (
         True,
         f"LyricIsland.exe 通过：顶层窗口={len(probe.windows)}（业务窗口={len(non_aux)}）, "
         f"全部 WM_NULL=活跃, 零 #32770 弹窗, UIA根节点={len(uia_roots)}, "
-        f"最大树深={max_depth}, 子节点总数={total_descendants}, 窗口明细=[{win_briefs}]",
+        f"最大树深={max_depth}, 子节点总数={total_descendants}, 窗口明细=[{win_briefs}]{extra_suffix}",
     )
 
 
@@ -1411,29 +2159,34 @@ def verify_center_route_uia(
     shutdown_timeout_s: float = 6.0,
     launcher: ProcessLauncher = _default_gui_process_launcher,
     probe_runner: UiaProbeRunner = default_windows_uia_probe,
+    screenshots_dir: Path | None = None,
 ) -> UiaCheckOutcome:
-    """在隔离沙盒中拉起 LyricIsland.Center.exe --page=<route> 并执行真实 UIA 交互校验。"""
+    """在隔离沙盒中拉起 LyricIsland.Center.exe --page=<route> 并执行真实 UIA 交互与截屏校验。"""
     t0 = time.monotonic()
     case_id = f"uia-center-page-{route}"
     route_dir = work_dir / f"uia_center_{route}"
     env = build_uia_sandbox_env(route_dir, pipe_name)
     proc = launcher([str(center_exe), f"--page={route}"], env, center_exe.parent)
     probe: ProcessUiaProbeResult | None = None
+    shot_path = (screenshots_dir / f"{case_id}.png") if screenshots_dir is not None else None
     try:
-        probe = probe_runner(
-            proc.pid,
-            mode="center",
-            wait_timeout_s=window_wait_timeout_s,
-            min_width=CENTER_MIN_WIDTH,
-            min_height=CENTER_MIN_HEIGHT,
-            interact=True,
-        )
+        probe_kwargs: dict[str, Any] = {
+            "mode": "center",
+            "wait_timeout_s": window_wait_timeout_s,
+            "min_width": CENTER_MIN_WIDTH,
+            "min_height": CENTER_MIN_HEIGHT,
+            "interact": True,
+        }
+        if shot_path is not None:
+            probe_kwargs["screenshot_path"] = shot_path
+        probe = probe_runner(proc.pid, **probe_kwargs)
         ok, detail = evaluate_center_uia_probe(
             route,
             probe,
             min_width=CENTER_MIN_WIDTH,
             min_height=CENTER_MIN_HEIGHT,
             process_exit_code=proc.poll(),
+            require_screenshot=(shot_path is not None and probe_runner is default_windows_uia_probe),
         )
         stopped_ok, stop_rc, stop_note = _stop_process_tree(proc, timeout_s=shutdown_timeout_s)
         if not stopped_ok:
@@ -1472,22 +2225,30 @@ def verify_island_uia(
     shutdown_timeout_s: float = 6.0,
     launcher: ProcessLauncher = _default_gui_process_launcher,
     probe_runner: UiaProbeRunner = default_windows_uia_probe,
+    screenshots_dir: Path | None = None,
 ) -> UiaCheckOutcome:
-    """在隔离沙盒中拉起 LyricIsland.exe --startup 并执行顶层窗口与 UIA 树校验。"""
+    """在隔离沙盒中拉起 LyricIsland.exe --startup 并执行顶层窗口、UIA 树与截屏校验。"""
     t0 = time.monotonic()
     case_id = "uia-island-window-and-tree"
     island_dir = work_dir / "uia_island_main"
     env = build_uia_sandbox_env(island_dir, pipe_name)
     proc = launcher([str(island_exe), "--startup"], env, island_exe.parent)
     probe: ProcessUiaProbeResult | None = None
+    shot_path = (screenshots_dir / f"{case_id}.png") if screenshots_dir is not None else None
     try:
-        probe = probe_runner(
-            proc.pid,
-            mode="island",
-            wait_timeout_s=window_wait_timeout_s,
-            interact=False,
+        probe_kwargs: dict[str, Any] = {
+            "mode": "island",
+            "wait_timeout_s": window_wait_timeout_s,
+            "interact": False,
+        }
+        if shot_path is not None:
+            probe_kwargs["screenshot_path"] = shot_path
+        probe = probe_runner(proc.pid, **probe_kwargs)
+        ok, detail = evaluate_island_uia_probe(
+            probe,
+            process_exit_code=proc.poll(),
+            require_screenshot=(shot_path is not None and probe_runner is default_windows_uia_probe),
         )
-        ok, detail = evaluate_island_uia_probe(probe, process_exit_code=proc.poll())
         stopped_ok, stop_rc, stop_note = _stop_process_tree(proc, timeout_s=shutdown_timeout_s)
         if not stopped_ok:
             ok = False
@@ -1527,8 +2288,11 @@ def run_windows_uia_suite(
     shutdown_timeout_s: float = 6.0,
     launcher: ProcessLauncher = _default_gui_process_launcher,
     probe_runner: UiaProbeRunner = default_windows_uia_probe,
+    screenshots_dir: Path | None = None,
 ) -> list[UiaCheckOutcome]:
-    """执行完整 Windows UIA 真实 GUI 交互遍历套件（控制中心多路由 + 灵动岛主窗口）。"""
+    """执行完整 Windows UIA 真实 GUI 交互遍历与实机截屏套件（控制中心多路由 + 灵动岛主窗口）。"""
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
     outcomes: list[UiaCheckOutcome] = []
     if center_exe is not None and center_exe.is_file():
         for route in center_routes:
@@ -1542,6 +2306,7 @@ def run_windows_uia_suite(
                     shutdown_timeout_s=shutdown_timeout_s,
                     launcher=launcher,
                     probe_runner=probe_runner,
+                    screenshots_dir=screenshots_dir,
                 )
             )
     if island_exe is not None and island_exe.is_file():
@@ -1554,6 +2319,7 @@ def run_windows_uia_suite(
                 shutdown_timeout_s=shutdown_timeout_s,
                 launcher=launcher,
                 probe_runner=probe_runner,
+                screenshots_dir=screenshots_dir,
             )
         )
     return outcomes
