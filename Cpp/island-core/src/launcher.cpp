@@ -1,3 +1,4 @@
+#include "singleton_retry.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <bit>
@@ -33,5 +34,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!abi || !kind || !run || abi() != 1 || kind() != 1)
         return fail(L"灵动岛核心不兼容，请使用同一版本的完整目录。");
     if (check) return 0;
-    return run() == 0 ? 0 : fail(L"灵动岛未能正常运行，请检查是否已有点屿在运行或缺少资源文件。");
+    const int32_t status = run();
+    if (island::isNonErrorRunStatus(status)) return 0;
+    return fail(L"灵动岛未能正常运行，请检查是否已有点屿在运行或缺少资源文件。");
 }

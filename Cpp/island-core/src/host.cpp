@@ -1,4 +1,5 @@
 #include "host.h"
+#include "singleton_retry.h"
 #include "startup_signature_win32.h"
 #include "a11y_policy.h"
 #include "island_interaction.h"
@@ -2439,17 +2440,7 @@ struct Host {
                 Shell_NotifyIconW(NIM_DELETE, &icon);
                 icon.hWnd = nullptr;
             }
-            wchar_t exe[32768]{};
-            if (GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe)) > 0) {
-                STARTUPINFOW si{sizeof(si)};
-                PROCESS_INFORMATION pi{};
-                std::wstring cmd =
-                    L"\"" + std::wstring(exe) + L"\" --wait-pid=" + std::to_wstring(GetCurrentProcessId());
-                if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-                    CloseHandle(pi.hThread);
-                    CloseHandle(pi.hProcess);
-                }
-            }
+            settings.restartRequested.store(true, std::memory_order_release);
             closing = true;
             break;
         }
@@ -6165,11 +6156,15 @@ int run(bool standalone) noexcept {
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT init = OleInitialize(nullptr);
     HRESULT error = S_OK;
+    bool shouldRestart = false;
+    bool alreadyRunningWoken = false;
     try {
         check(init);
         Host host;
         host.open(standalone);
         host.loop();
+        shouldRestart = host.settings.restartRequested.load(std::memory_order_acquire);
+        alreadyRunningWoken = host.settings.alreadyRunningWoken.load(std::memory_order_acquire);
     } catch (HRESULT result) {
         error = result;
     } catch (const winrt::hresult_error& exception) {
@@ -6183,8 +6178,33 @@ int run(bool standalone) noexcept {
         const auto line = std::format("DotIsle POC failed: 0x{:08X}\n", static_cast<unsigned long>(error));
         OutputDebugStringA(line.c_str());
         std::fputs(line.c_str(), stderr);
-        return 1;
+        return kRunStatusFailed;
     }
-    return 0;
+    if (alreadyRunningWoken) {
+        return kRunStatusAlreadyRunningWoken;
+    }
+    if (shouldRestart) {
+        wchar_t exe[32768]{};
+        const DWORD len = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+        if (len == 0 || len >= ARRAYSIZE(exe)) {
+            std::fputs("DotIsle restart failed: unable to resolve module path\n", stderr);
+            return kRunStatusFailed;
+        }
+        std::wstring cmd = buildRestartCommandLine(std::wstring_view(exe, len), GetCurrentProcessId());
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, /*bInheritHandles=*/FALSE, DETACHED_PROCESS, nullptr,
+                            nullptr, &si, &pi)) {
+            const DWORD spawnErr = GetLastError();
+            const auto line =
+                std::format("DotIsle restart CreateProcessW failed: {}\n", static_cast<unsigned long>(spawnErr));
+            OutputDebugStringA(line.c_str());
+            std::fputs(line.c_str(), stderr);
+            return kRunStatusFailed;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return kRunStatusOk;
 }
 } // namespace island

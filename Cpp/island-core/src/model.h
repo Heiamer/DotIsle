@@ -265,5 +265,5 @@ private:
     void markStateChanged() { ++mutationEpoch; }
 };
 
-std::string handleSettingsRequest(const Settings& server, Model& model, std::string_view line, bool& exitRequested);
+std::string handleSettingsRequest(Settings& server, Model& model, std::string_view line, bool& exitRequested);
 } // namespace island
