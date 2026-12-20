@@ -468,3 +468,34 @@ func TestPersistentNamedPipeReuseAndReconnect(t *testing.T) {
 		t.Fatalf("expected 2 pipe connections total, got %d", len(connects))
 	}
 }
+
+func TestStartIslandReleasesProcessHandle(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	origRelease := releaseProcessFn
+	t.Cleanup(func() { releaseProcessFn = origRelease })
+
+	var released *os.Process
+	var releaseCalls int
+	releaseProcessFn = func(p *os.Process) error {
+		releaseCalls++
+		released = p
+		return origRelease(p)
+	}
+
+	if err := startIsland(exe, t.TempDir()); err != nil {
+		t.Fatalf("startIsland(%q) failed: %v", exe, err)
+	}
+	if releaseCalls != 1 {
+		t.Fatalf("expected releaseProcessFn to be called once, got %d", releaseCalls)
+	}
+	if released == nil || released.Pid <= 0 {
+		t.Fatalf("expected valid started process, got %+v", released)
+	}
+	if err := released.Release(); err == nil {
+		t.Fatal("expected second Release() to fail because process handle was already released")
+	}
+}

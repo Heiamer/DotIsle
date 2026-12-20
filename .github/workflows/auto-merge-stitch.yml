@@ -40,7 +40,16 @@ jobs:
             const SELF_WORKFLOW_PATH = '.github/workflows/auto-merge-stitch.yml';
             const SELF_JOB_NAME = 'Auto-merge Stitch PR';
             const REQUIRED_WORKFLOW_NAMES = ['CI', 'Lint and Format Checks', 'PR Gate'];
-            const ALLOWED_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
+            const ALLOWED_CONCLUSIONS = new Set(['success']);
+            const PROTECTED_EXACT_PATHS = new Set([
+              'GATE.md',
+              'tools/pr_gate.py',
+              'tools/gate.py',
+              'scripts/gate.ps1',
+            ]);
+            const isProtectedPath = (filename) =>
+              typeof filename === 'string' &&
+              (filename.startsWith('.github/') || PROTECTED_EXACT_PATHS.has(filename));
             const MERGEABLE_RETRY_ATTEMPTS = 3;
             const MERGEABLE_RETRY_DELAY_MS = 5000;
 
@@ -189,6 +198,26 @@ jobs:
                   `PR #${pullNumber} head SHA (${pr.head ? pr.head.sha : 'unknown'}) ` +
                     `has moved past workflow_run SHA (${headSha}); skipping.`
                 );
+                continue;
+              }
+
+              // 0. Strict protected-file guard: never auto-merge PRs touching gate/CI/workflow files.
+              const prChangedFiles = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: pullNumber,
+                per_page: 100,
+              });
+              const touchedProtected = prChangedFiles
+                .map((f) => f && f.filename)
+                .filter((name) => isProtectedPath(name));
+              if (touchedProtected.length > 0) {
+                const listText = touchedProtected.map((p) => `\`${p}\``).join(', ');
+                const reason = `触及受保护门禁文件，必须人工审批合入（${listText}）。`;
+                core.warning(
+                  `PR #${pullNumber}: 触及受保护门禁文件，必须人工审批合入 — ${touchedProtected.join(', ')}`
+                );
+                recordSummary(`#${pullNumber}`, 'BLOCKED (受保护门禁文件需人工审批)', reason);
                 continue;
               }
 

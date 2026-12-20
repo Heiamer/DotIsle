@@ -357,19 +357,56 @@ class CheckRuntimeGateAndResidualTests(unittest.TestCase):
             self._populate_valid_runtime(runtime)
 
             fake_run = mock.Mock(returncode=0, stdout="", stderr="")
+            pipe_calls: list[str] = []
+            active_data_dir: list[Path] = []
+
+            def fake_popen(args, *a, **kw):
+                if "--data-dir" in args:
+                    idx = args.index("--data-dir")
+                    active_data_dir.append(Path(args[idx + 1]))
+                return self._make_alive_proc()
+
+            def fake_pipe(pipe_short, command, value=None, **kwargs):
+                pipe_calls.append(command)
+                if command == "state":
+                    return {"success": True, "settings": {"SettingsTheme": "Light"}}
+                if command == "update" and active_data_dir:
+                    if pipe_short.endswith(".corrupted_config"):
+                        return {"success": False, "message": "设置文件异常，原文件已保留"}
+                    (active_data_dir[-1] / "settings.json").write_text(
+                        json.dumps({value["key"]: value["value"]}), encoding="utf-8"
+                    )
+                return {"success": True}
 
             with (
                 mock.patch.object(e2e, "_is_windows", return_value=True),
                 mock.patch.object(e2e.time, "sleep", return_value=None),
                 mock.patch.object(e2e.subprocess, "run", return_value=fake_run),
-                mock.patch.object(e2e.subprocess, "Popen", side_effect=lambda *a, **kw: self._make_alive_proc()),
+                mock.patch.object(e2e.subprocess, "Popen", side_effect=fake_popen),
+                mock.patch.object(e2e, "_named_pipe_request", side_effect=fake_pipe),
+                mock.patch.object(e2e, "check_center_renderer_build", return_value={"ok": True, "errors": []}),
+                mock.patch.object(
+                    e2e,
+                    "check_center_lyrics_worker",
+                    return_value={"ok": True, "exit_code": 0, "replies": [{}, {}], "errors": []},
+                ),
+                mock.patch.object(
+                    e2e,
+                    "_run_island_and_center_pipe_smoke",
+                    return_value={"ok": True, "center_api_state_ok": True, "center_exit_code": 0, "errors": []},
+                ),
             ):
                 res = e2e.run_live_smoke(runtime)
 
             self.assertTrue(res["ok"], res)
             self.assertEqual(set(res["states"].keys()), {"fresh", "legacy_migration", "corrupted_config"})
+            self.assertTrue(res["states"]["corrupted_config"]["corrupted_write_protected"])
             self.assertEqual(res["module_check_exit"], 0)
             self.assertEqual(res["center_lyrics_worker_exit"], 0)
+            self.assertTrue(res["center_island_coproc"]["ok"])
+            self.assertIn("state", pipe_calls)
+            self.assertIn("update", pipe_calls)
+            self.assertIn("prepareUpdateExit", pipe_calls)
 
             # Injecting deprecated DotIsle.Center.Native.exe must fail live smoke before launching
             (runtime / "DotIsle.Center.Native.exe").write_bytes(b"forbidden")
@@ -377,6 +414,76 @@ class CheckRuntimeGateAndResidualTests(unittest.TestCase):
                 res_bad = e2e.run_live_smoke(runtime)
             self.assertFalse(res_bad["ok"])
             self.assertTrue(any("DotIsle.Center.Native.exe" in err for err in res_bad["errors"]), res_bad)
+
+    def test_corrupted_config_fails_if_update_overwrites_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "DotIsle-5.6.3"
+            self._populate_valid_runtime(runtime)
+            active_data_dir: list[Path] = []
+
+            def fake_popen(args, *a, **kw):
+                if "--data-dir" in args:
+                    active_data_dir.append(Path(args[args.index("--data-dir") + 1]))
+                return self._make_alive_proc()
+
+            def bad_pipe(pipe_short, command, value=None, **kwargs):
+                if command == "update" and active_data_dir:
+                    (active_data_dir[-1] / "settings.json").write_text('{"SettingsTheme":"Dark"}', encoding="utf-8")
+                return {"success": True}
+
+            with (
+                mock.patch.object(e2e.time, "sleep", return_value=None),
+                mock.patch.object(e2e.subprocess, "Popen", side_effect=fake_popen),
+                mock.patch.object(e2e, "_named_pipe_request", side_effect=bad_pipe),
+            ):
+                st = e2e._run_island_state_smoke(
+                    runtime, "corrupted_config", e2e.THREE_STATE_CONFIGS["corrupted_config"]
+                )
+
+            self.assertFalse(st["ok"])
+            self.assertFalse(st["corrupted_write_protected"])
+            self.assertTrue(any("应被拒绝保护原文件" in err for err in st["errors"]), st)
+            self.assertTrue(any("未被原样保留" in err for err in st["errors"]), st)
+
+    def test_main_outputs_chinese_report_safely_on_cp1252_stdout(self):
+        import io
+
+        # Case 1: reconfigurable cp1252 TextIOWrapper (mirrors Windows Python 3.12 default stdout)
+        raw_buf = io.BytesIO()
+        cp1252_stdout = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+        fake_source = {"ok": False, "errors": ["本地化校验失败：包含中文字符测试"]}
+
+        with (
+            mock.patch.object(e2e.sys, "argv", ["e2e_cpp_release.py", "--repo", str(REPO_ROOT), "--version", "5.6.3"]),
+            mock.patch.object(e2e.sys, "stdout", cp1252_stdout),
+            mock.patch.object(e2e, "check_source_gate", return_value=fake_source),
+        ):
+            rc = e2e.main()
+
+        cp1252_stdout.flush()
+        output_text = raw_buf.getvalue().decode("utf-8")
+        self.assertEqual(rc, 1)
+        parsed = json.loads(output_text)
+        self.assertEqual(parsed["gates"]["source"]["errors"], fake_source["errors"])
+
+        # Case 2: non-reconfigurable strict cp1252 stream falls back to ensure_ascii=True without raising
+        class _StrictCp1252Stream:
+            def __init__(self):
+                self.chunks: list[str] = []
+
+            def write(self, text: str) -> int:
+                text.encode("cp1252", errors="strict")
+                self.chunks.append(text)
+                return len(text)
+
+            def flush(self) -> None:
+                pass
+
+        strict_stream = _StrictCp1252Stream()
+        with mock.patch.object(e2e.sys, "stdout", strict_stream):
+            e2e._print_json_report({"ok": False, "errors": ["中文错误回退测试"]})
+        parsed_fallback = json.loads("".join(strict_stream.chunks))
+        self.assertEqual(parsed_fallback["errors"], ["中文错误回退测试"])
 
     @staticmethod
     def _make_alive_proc():

@@ -111,7 +111,7 @@ void buildDibThumbnail(const uint8_t* dib, size_t dibSize, uint32_t& outW, uint3
         }
     }
 
-    auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(tw) * th * 4, 255);
+    auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(tw) * th * 4, uint8_t{255});
     const uint8_t* srcPixels = dib + pixelOffset;
     for (uint32_t y = 0; y < th; ++y) {
         uint32_t sy = static_cast<uint32_t>((static_cast<uint64_t>(y) * srcH) / th);

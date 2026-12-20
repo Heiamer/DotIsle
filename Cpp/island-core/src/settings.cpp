@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <sddl.h>
 #include <roapi.h>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -264,28 +265,46 @@ static bool buildOwnerOnlyPipeSecurity(OwnerOnlySecurityAttributes& out) {
 }
 
 static void serve(Settings& server, HWND window, std::promise<void>& started) {
+    constexpr size_t kMaxPipeInstances = 8;
+    struct PipeSlot {
+        enum class Phase { Connecting, Reading };
+        UniqueHandle pipe;
+        UniqueHandle event;
+        OVERLAPPED overlapped{};
+        Phase phase = Phase::Connecting;
+        bool pendingIo = false;
+        char buffer[4096]{};
+        std::string pending;
+    };
+
     const auto path = L"\\\\.\\pipe\\" + server.name;
     OwnerOnlySecurityAttributes pipeSecurity;
     if (!buildOwnerOnlyPipeSecurity(pipeSecurity)) winrt::throw_last_error();
     const DWORD waitPid = parseWaitPidArg();
     const ULONGLONG pipeDeadline = GetTickCount64() + (waitPid != 0 ? 3000ull : 250ull);
-    UniqueHandle pipe;
-    while (true) {
-        pipe.reset(CreateNamedPipeW(path.c_str(),
-                                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
-                                    65536, 65536, 0, pipeSecurity.get()));
-        if (pipe) break;
-        const DWORD pipeErr = GetLastError();
-        if (pipeErr == ERROR_ACCESS_DENIED && GetTickCount64() < pipeDeadline) {
-            Sleep(50);
-            continue;
+
+    std::array<PipeSlot, kMaxPipeInstances> slots;
+    for (size_t i = 0; i < kMaxPipeInstances; ++i) {
+        const DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (i == 0 ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
+        while (true) {
+            slots[i].pipe.reset(CreateNamedPipeW(
+                path.c_str(), openMode, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                static_cast<DWORD>(kMaxPipeInstances), 65536, 65536, 0, pipeSecurity.get()));
+            if (slots[i].pipe) break;
+            const DWORD pipeErr = GetLastError();
+            if (i == 0 && pipeErr == ERROR_ACCESS_DENIED && GetTickCount64() < pipeDeadline) {
+                Sleep(50);
+                continue;
+            }
+            SetLastError(pipeErr);
+            winrt::throw_last_error();
         }
-        SetLastError(pipeErr);
-        winrt::throw_last_error();
+        slots[i].event.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!slots[i].event) winrt::throw_last_error();
     }
-    UniqueHandle ready(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    if (!ready) winrt::throw_last_error();
+    UniqueHandle writeEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!writeEvent) winrt::throw_last_error();
+
     Model model(server, window);
     constexpr unsigned kMaxConsecutiveServiceFailures = 16;
     unsigned consecutiveFailures = 0;
@@ -312,85 +331,183 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                          kMaxConsecutiveServiceFailures);
         }
     };
-    HANDLE events[]{server.stop.get(), ready.get(), server.inputReady.get(), server.telemetryReady.get(),
-                    server.aiSessionReady.get()};
-    auto io = [&](auto operation, DWORD timeout, DWORD& bytes) {
-        OVERLAPPED async{};
-        async.hEvent = ready.get();
-        ResetEvent(ready.get());
-        if (!operation(&async)) {
-            if (GetLastError() != ERROR_IO_PENDING) return false;
-            const auto end = GetTickCount64() + timeout;
-            while (true) {
-                auto now = GetTickCount64();
-                auto interval = timeout == INFINITE
-                                    ? model.delay()
-                                    : static_cast<DWORD>(std::min<ULONGLONG>(model.delay(), end > now ? end - now : 0));
-                auto result = MsgWaitForMultipleObjectsEx(5, events, interval, QS_HOTKEY, MWMO_INPUTAVAILABLE);
-                if (result == WAIT_OBJECT_0 + 1) break;
-                if (result == WAIT_TIMEOUT || result == WAIT_OBJECT_0 + 2 || result == WAIT_OBJECT_0 + 3 ||
-                    result == WAIT_OBJECT_0 + 4 || result == WAIT_OBJECT_0 + 5) {
-                    runIsolated("tick", [&] { model.tick(); });
-                    if (result == WAIT_OBJECT_0 + 2) runIsolated("input", [&] { model.input(); });
-                    if (result == WAIT_OBJECT_0 + 5) runIsolated("hotkey", [&] { model.hotkey(); });
-                    if (consecutiveFailures >= kMaxConsecutiveServiceFailures) {
-                        std::fprintf(stderr, "DotIsle: settings service hit %u consecutive failures; backing off\n",
-                                     consecutiveFailures);
-                        consecutiveFailures = 0;
-                        Sleep(50);
-                    }
-                    if (timeout == INFINITE || GetTickCount64() < end) continue;
+    struct SlotGuard {
+        std::array<PipeSlot, kMaxPipeInstances>& slots;
+        ~SlotGuard() {
+            for (auto& slot : slots) {
+                if (slot.pipe && slot.pendingIo) {
+                    CancelIoEx(slot.pipe.get(), &slot.overlapped);
+                    DWORD ignored = 0;
+                    GetOverlappedResult(slot.pipe.get(), &slot.overlapped, &ignored, TRUE);
+                    slot.pendingIo = false;
                 }
-                CancelIoEx(pipe.get(), &async);
-                GetOverlappedResult(pipe.get(), &async, &bytes, TRUE);
-                return false;
+                if (slot.pipe) DisconnectNamedPipe(slot.pipe.get());
             }
         }
-        return GetOverlappedResult(pipe.get(), &async, &bytes, FALSE) != FALSE;
-    };
-    started.set_value();
-    while (WaitForSingleObject(server.stop.get(), 0) == WAIT_TIMEOUT) {
-        DWORD bytes{};
-        bool connected = io([&](OVERLAPPED* async) { return ConnectNamedPipe(pipe.get(), async); }, INFINITE, bytes);
-        if (!connected && GetLastError() != ERROR_PIPE_CONNECTED) {
-            DisconnectNamedPipe(pipe.get());
-            continue;
-        }
-        char buffer[4096];
-        auto read = [&](DWORD timeout) {
-            return io([&](OVERLAPPED* async) { return ReadFile(pipe.get(), buffer, sizeof(buffer), nullptr, async); },
-                      timeout, bytes) &&
-                   bytes;
-        };
-        auto writeAll = [&](const std::string& response) {
-            size_t offset = 0;
-            while (offset < response.size()) {
-                DWORD chunk = static_cast<DWORD>(std::min<size_t>(response.size() - offset, 65536));
-                if (!io(
-                        [&](OVERLAPPED* async) {
-                            return WriteFile(pipe.get(), response.data() + offset, chunk, nullptr, async);
-                        },
-                        2000, bytes) ||
-                    bytes == 0) {
-                    return false;
-                }
-                offset += bytes;
-            }
+    } slotGuard{slots};
+
+    auto beginRead = [](PipeSlot& slot) -> bool {
+        slot.phase = PipeSlot::Phase::Reading;
+        slot.overlapped = {};
+        slot.overlapped.hEvent = slot.event.get();
+        ResetEvent(slot.event.get());
+        if (ReadFile(slot.pipe.get(), slot.buffer, sizeof(slot.buffer), nullptr, &slot.overlapped)) {
+            slot.pendingIo = true;
             return true;
-        };
-        std::string pending;
-        bool exitRequested = false;
-        while (WaitForSingleObject(server.stop.get(), 0) == WAIT_TIMEOUT && !exitRequested) {
-            auto newline = pending.find('\n');
-            if (newline == std::string::npos) {
-                if (pending.size() >= 65536) break;
-                const DWORD timeout = pending.empty() ? INFINITE : 2000;
-                if (!read(timeout)) break;
-                pending.append(buffer, bytes);
+        }
+        if (GetLastError() == ERROR_IO_PENDING) {
+            slot.pendingIo = true;
+            return true;
+        }
+        slot.pendingIo = false;
+        return false;
+    };
+
+    auto beginConnect = [&](PipeSlot& slot) {
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            slot.pending.clear();
+            slot.phase = PipeSlot::Phase::Connecting;
+            slot.pendingIo = false;
+            slot.overlapped = {};
+            slot.overlapped.hEvent = slot.event.get();
+            ResetEvent(slot.event.get());
+            if (ConnectNamedPipe(slot.pipe.get(), &slot.overlapped)) {
+                if (beginRead(slot)) return;
+                DisconnectNamedPipe(slot.pipe.get());
                 continue;
             }
-            std::string line = pending.substr(0, newline);
-            pending.erase(0, newline + 1);
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                slot.pendingIo = true;
+                return;
+            }
+            if (err == ERROR_PIPE_CONNECTED) {
+                if (beginRead(slot)) return;
+                DisconnectNamedPipe(slot.pipe.get());
+                continue;
+            }
+            DisconnectNamedPipe(slot.pipe.get());
+        }
+    };
+
+    auto resetAndConnect = [&](PipeSlot& slot) {
+        if (slot.pendingIo) {
+            CancelIoEx(slot.pipe.get(), &slot.overlapped);
+            DWORD ignored = 0;
+            GetOverlappedResult(slot.pipe.get(), &slot.overlapped, &ignored, TRUE);
+            slot.pendingIo = false;
+        }
+        DisconnectNamedPipe(slot.pipe.get());
+        beginConnect(slot);
+    };
+
+    HANDLE writeEvents[]{server.stop.get(), writeEvent.get(), server.inputReady.get(), server.telemetryReady.get(),
+                         server.aiSessionReady.get()};
+    auto writeAll = [&](PipeSlot& slot, const std::string& response) -> bool {
+        size_t offset = 0;
+        while (offset < response.size()) {
+            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(response.size() - offset, 65536));
+            OVERLAPPED async{};
+            async.hEvent = writeEvent.get();
+            ResetEvent(writeEvent.get());
+            DWORD bytes = 0;
+            if (!WriteFile(slot.pipe.get(), response.data() + offset, chunk, nullptr, &async)) {
+                if (GetLastError() != ERROR_IO_PENDING) return false;
+                const auto end = GetTickCount64() + 2000;
+                while (true) {
+                    const auto now = GetTickCount64();
+                    const auto interval =
+                        static_cast<DWORD>(std::min<ULONGLONG>(model.delay(), end > now ? end - now : 0));
+                    const auto res =
+                        MsgWaitForMultipleObjectsEx(5, writeEvents, interval, QS_HOTKEY, MWMO_INPUTAVAILABLE);
+                    if (res == WAIT_OBJECT_0 + 1) break;
+                    if (res == WAIT_TIMEOUT || res == WAIT_OBJECT_0 + 2 || res == WAIT_OBJECT_0 + 3 ||
+                        res == WAIT_OBJECT_0 + 4 || res == WAIT_OBJECT_0 + 5) {
+                        runIsolated("tick", [&] { model.tick(); });
+                        if (res == WAIT_OBJECT_0 + 2) runIsolated("input", [&] { model.input(); });
+                        if (res == WAIT_OBJECT_0 + 5) runIsolated("hotkey", [&] { model.hotkey(); });
+                        if (consecutiveFailures >= kMaxConsecutiveServiceFailures) {
+                            std::fprintf(stderr, "DotIsle: settings service hit %u consecutive failures; backing off\n",
+                                         consecutiveFailures);
+                            consecutiveFailures = 0;
+                            Sleep(50);
+                        }
+                        if (GetTickCount64() < end) continue;
+                    }
+                    CancelIoEx(slot.pipe.get(), &async);
+                    GetOverlappedResult(slot.pipe.get(), &async, &bytes, TRUE);
+                    return false;
+                }
+            }
+            if (!GetOverlappedResult(slot.pipe.get(), &async, &bytes, FALSE) || bytes == 0) return false;
+            offset += bytes;
+        }
+        return true;
+    };
+
+    for (auto& slot : slots)
+        beginConnect(slot);
+    started.set_value();
+
+    constexpr DWORD kFixedEvents = 4;
+    constexpr DWORD kTotalEvents = kFixedEvents + static_cast<DWORD>(kMaxPipeInstances);
+    std::array<HANDLE, kTotalEvents> events{};
+    events[0] = server.stop.get();
+    events[1] = server.inputReady.get();
+    events[2] = server.telemetryReady.get();
+    events[3] = server.aiSessionReady.get();
+    for (size_t i = 0; i < kMaxPipeInstances; ++i)
+        events[kFixedEvents + i] = slots[i].event.get();
+
+    bool exitRequested = false;
+    while (WaitForSingleObject(server.stop.get(), 0) == WAIT_TIMEOUT && !exitRequested) {
+        const auto result =
+            MsgWaitForMultipleObjectsEx(kTotalEvents, events.data(), model.delay(), QS_HOTKEY, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_OBJECT_0) break;
+        if (result == WAIT_TIMEOUT || result == WAIT_OBJECT_0 + 1 || result == WAIT_OBJECT_0 + 2 ||
+            result == WAIT_OBJECT_0 + 3 || result == WAIT_OBJECT_0 + kTotalEvents) {
+            runIsolated("tick", [&] { model.tick(); });
+            if (result == WAIT_OBJECT_0 + 1) runIsolated("input", [&] { model.input(); });
+            if (result == WAIT_OBJECT_0 + kTotalEvents) runIsolated("hotkey", [&] { model.hotkey(); });
+            if (consecutiveFailures >= kMaxConsecutiveServiceFailures) {
+                std::fprintf(stderr, "DotIsle: settings service hit %u consecutive failures; backing off\n",
+                             consecutiveFailures);
+                consecutiveFailures = 0;
+                Sleep(50);
+            }
+            continue;
+        }
+        if (result < WAIT_OBJECT_0 + kFixedEvents || result >= WAIT_OBJECT_0 + kTotalEvents) break;
+
+        auto& slot = slots[static_cast<size_t>(result - (WAIT_OBJECT_0 + kFixedEvents))];
+        DWORD bytes = 0;
+        const BOOL ok = GetOverlappedResult(slot.pipe.get(), &slot.overlapped, &bytes, FALSE);
+        slot.pendingIo = false;
+
+        if (slot.phase == PipeSlot::Phase::Connecting) {
+            if (!ok) {
+                resetAndConnect(slot);
+                continue;
+            }
+            if (!beginRead(slot)) resetAndConnect(slot);
+            continue;
+        }
+
+        if (!ok || bytes == 0) {
+            resetAndConnect(slot);
+            continue;
+        }
+        slot.pending.append(slot.buffer, bytes);
+
+        bool disconnect = false;
+        while (!exitRequested) {
+            const auto newline = slot.pending.find('\n');
+            if (newline == std::string::npos) {
+                if (slot.pending.size() >= 65536) disconnect = true;
+                break;
+            }
+            std::string line = slot.pending.substr(0, newline);
+            slot.pending.erase(0, newline + 1);
             std::string response;
             try {
                 model.tick();
@@ -409,13 +526,17 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             } catch (...) {
                 response = "{\"success\":false,\"message\":\"invalid request or storage failure\"}\n";
             }
-            if (!writeAll(response)) break;
+            if (!writeAll(slot, response)) {
+                disconnect = true;
+                break;
+            }
         }
-        DisconnectNamedPipe(pipe.get());
+
         if (exitRequested) {
             PostMessageW(window, WM_CLOSE, 0, 0);
             break;
         }
+        if (disconnect || !beginRead(slot)) resetAndConnect(slot);
     }
     model.tick();
     model.flush();

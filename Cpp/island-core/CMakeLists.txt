@@ -8,7 +8,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 string(REGEX REPLACE "/RTC[1csu]+" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
-add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/EHsc;/permissive->" $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:/fsanitize=address>)
+add_compile_options(
+  "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/WX;/EHsc;/permissive->"
+  "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/external:anglebrackets;/external:W0>"
+  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:/fsanitize=address>
+)
 add_link_options($<$<CONFIG:Debug>:/INCREMENTAL:NO>)
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00 DOTISLE_VERSION_STR="${PROJECT_VERSION}")
 option(DOTISLE_ENABLE_TEST_HOOKS "Enable compile-time OTA test hooks (for test/E2E builds only)" OFF)

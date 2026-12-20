@@ -347,6 +347,116 @@ THREE_STATE_CONFIGS: dict[str, str | None] = {
 }
 
 
+_PIPE_KERNEL: Any = None
+
+
+def _get_pipe_kernel() -> Any:
+    """Lazily load Win32 kernel32 WaitNamedPipeW / PeekNamedPipe on Windows."""
+    global _PIPE_KERNEL
+    if _PIPE_KERNEL is None and os.name == "nt":
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        kernel.WaitNamedPipeW.restype = wintypes.BOOL
+        kernel.PeekNamedPipe.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
+        kernel.PeekNamedPipe.restype = wintypes.BOOL
+        _PIPE_KERNEL = kernel
+    return _PIPE_KERNEL
+
+
+def _named_pipe_request(
+    pipe_short: str,
+    command: str,
+    value: Any = None,
+    *,
+    connect_timeout: float = 8.0,
+    read_timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Send a version-1 JSON request over a Windows Named Pipe and return the parsed reply."""
+    pipe_path = rf"\\.\pipe\{pipe_short}"
+    payload = (json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False) + "\n").encode(
+        "utf-8"
+    )
+    kernel = _get_pipe_kernel()
+    deadline = time.monotonic() + connect_timeout
+    last_exc: Exception | None = None
+    stream = None
+    while time.monotonic() < deadline:
+        if kernel is not None and not kernel.WaitNamedPipeW(pipe_path, 100):
+            time.sleep(0.05)
+            continue
+        try:
+            stream = open(pipe_path, "r+b", buffering=0)
+            break
+        except OSError as exc:
+            last_exc = exc
+            time.sleep(0.05)
+
+    if stream is None:
+        raise TimeoutError(f"连接 Named Pipe {pipe_short} 超时 ({command}): {last_exc}")
+
+    # Retry only connection establishment; never replay a mutation after write.
+    with stream:
+        stream.write(payload)
+        buf = bytearray()
+        read_deadline = time.monotonic() + read_timeout
+        if kernel is not None:
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(stream.fileno())
+            while time.monotonic() < read_deadline:
+                available = ctypes.c_ulong()
+                if not kernel.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
+                    err = ctypes.get_last_error()
+                    if err in (109, 232, 233):
+                        break
+                    raise OSError(err, f"PeekNamedPipe 失败 ({pipe_short}, {command}): winerr={err}")
+                if available.value:
+                    chunk = stream.read(min(available.value, 65536))
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if b"\n" in buf:
+                        break
+                else:
+                    time.sleep(0.005)
+            else:
+                if b"\n" not in buf:
+                    raise TimeoutError(f"等待 Named Pipe {pipe_short} 响应超时 ({command})")
+        else:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if b"\n" in buf:
+                    break
+        line = bytes(buf).split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
+        if not line:
+            raise RuntimeError(f"Named Pipe {pipe_short} 返回空响应 ({command})")
+        return json.loads(line)
+
+
+def _seed_isolated_consent(data_dir: Path, version: str = "5.6.3") -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    consent = {
+        "appVersion": version,
+        "revision": "2026-11-17.1",
+        "sha256": "e2e",
+        "accepted": True,
+        "acceptedAtUnix": int(time.time()),
+    }
+    (data_dir / "consent.json").write_text(json.dumps(consent, indent=2) + "\n", encoding="utf-8")
+
+
 def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: str | None) -> dict[str, Any]:
     state_res: dict[str, Any] = {"ok": True, "state": state_name, "errors": []}
     with tempfile.TemporaryDirectory(prefix=f"dotisle-e2e-{state_name}-") as tmp:
@@ -356,20 +466,25 @@ def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: st
         if not portable_marker.exists():
             portable_marker.write_text('{"portable": true}\n', encoding="utf-8")
         data_dir = isolated / "Data"
-        data_dir.mkdir(parents=True, exist_ok=True)
+        _seed_isolated_consent(data_dir)
+        original_settings_bytes: bytes | None = None
         if settings_payload is not None:
-            (data_dir / "settings.json").write_text(settings_payload, encoding="utf-8")
+            original_settings_bytes = settings_payload.encode("utf-8")
+            (data_dir / "settings.json").write_bytes(original_settings_bytes)
 
         launcher = isolated / "LyricIsland.exe"
         if not launcher.is_file():
             return {"ok": False, "state": state_name, "errors": [f"缺少启动器: {launcher}"]}
 
+        pipe_short = f"LyricIsland.Settings.test.cpp.e2e.{os.getpid()}.{state_name}"
         env = os.environ.copy()
         env["DOTISLE_POC_MEDIA"] = "0"
         env["DOTISLE_TEST_STORE"] = "1"
-        env["LYRICISLAND_TEST_PIPE"] = f"LyricIsland.Settings.test.cpp.e2e.{os.getpid()}.{state_name}"
+        env["DOTISLE_SKIP_STARTUP"] = "1"
+        env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
+        env["LYRICISLAND_TEST_PIPE"] = pipe_short
 
-        proc = subprocess.Popen([str(launcher)], cwd=isolated, env=env)
+        proc = subprocess.Popen([str(launcher), "--startup", "--data-dir", str(data_dir)], cwd=isolated, env=env)
         try:
             time.sleep(2.0)
             code = proc.poll()
@@ -379,6 +494,65 @@ def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: st
             else:
                 state_res["pid"] = proc.pid
                 state_res["alive_after_sec"] = 2.0
+                # Verify real Named Pipe IPC state + config write (or write-protection on corrupted config) + clean shutdown
+                try:
+                    state_reply = _named_pipe_request(pipe_short, "state", connect_timeout=8.0)
+                    state_res["pipe_state_ok"] = bool(state_reply.get("success"))
+                    if not state_reply.get("success"):
+                        state_res["ok"] = False
+                        state_res["errors"].append(f"[{state_name}] Named Pipe state 失败: {state_reply}")
+                    else:
+                        upd_reply = _named_pipe_request(
+                            pipe_short,
+                            "update",
+                            {"key": "SettingsTheme", "value": "Dark"},
+                            connect_timeout=5.0,
+                        )
+                        state_res["pipe_update_ok"] = bool(upd_reply.get("success"))
+                        settings_file = data_dir / "settings.json"
+                        if state_name == "corrupted_config":
+                            # C++ Model::configure intentionally rejects writes when invalidSettings=true
+                            # and preserves the corrupted settings.json byte-for-byte on disk.
+                            write_rejected = not bool(upd_reply.get("success"))
+                            bytes_preserved = (
+                                settings_file.is_file()
+                                and original_settings_bytes is not None
+                                and settings_file.read_bytes() == original_settings_bytes
+                            )
+                            state_res["corrupted_write_protected"] = write_rejected and bytes_preserved
+                            if not write_rejected:
+                                state_res["ok"] = False
+                                state_res["errors"].append(
+                                    f"[{state_name}] 损坏配置状态下 Named Pipe update 应被拒绝保护原文件，实际返回: {upd_reply}"
+                                )
+                            if not bytes_preserved:
+                                state_res["ok"] = False
+                                state_res["errors"].append(
+                                    f"[{state_name}] 损坏的 settings.json 未被原样保留（疑似被覆盖或删除）"
+                                )
+                        else:
+                            if not upd_reply.get("success"):
+                                state_res["ok"] = False
+                                state_res["errors"].append(f"[{state_name}] Named Pipe update 失败: {upd_reply}")
+                            elif not settings_file.is_file():
+                                state_res["ok"] = False
+                                state_res["errors"].append(f"[{state_name}] Named Pipe update 后未生成 settings.json")
+                            else:
+                                saved = json.loads(settings_file.read_text(encoding="utf-8-sig"))
+                                if saved.get("SettingsTheme") != "Dark":
+                                    state_res["ok"] = False
+                                    state_res["errors"].append(
+                                        f"[{state_name}] settings.json 未持久化 SettingsTheme=Dark: {saved.get('SettingsTheme')!r}"
+                                    )
+                        try:
+                            _named_pipe_request(pipe_short, "prepareUpdateExit", connect_timeout=3.0)
+                            proc.wait(timeout=8)
+                            state_res["graceful_exit_code"] = proc.returncode
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    state_res["ok"] = False
+                    state_res["errors"].append(f"[{state_name}] Named Pipe 通信校验失败: {exc}")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -389,6 +563,111 @@ def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: st
                     proc.wait(timeout=5)
             state_res["exit_code_after_stop"] = proc.returncode
     return state_res
+
+
+def _run_island_and_center_pipe_smoke(runtime: Path) -> dict[str, Any]:
+    """Co-launch real LyricIsland.exe + LyricIsland.Center.exe over a shared Named Pipe and verify round-trip + clean exit."""
+    res: dict[str, Any] = {"ok": True, "errors": []}
+    with tempfile.TemporaryDirectory(prefix="dotisle-e2e-coproc-") as tmp:
+        isolated = Path(tmp) / "DotIsle"
+        shutil.copytree(runtime, isolated)
+        portable_marker = isolated / "Portable.json"
+        if not portable_marker.exists():
+            portable_marker.write_text('{"portable": true}\n', encoding="utf-8")
+        data_dir = isolated / "Data"
+        _seed_isolated_consent(data_dir)
+        pipe_short = f"LyricIsland.Settings.test.cpp.coproc.{os.getpid()}"
+        env = os.environ.copy()
+        env["DOTISLE_POC_MEDIA"] = "0"
+        env["DOTISLE_TEST_STORE"] = "1"
+        env["DOTISLE_SKIP_STARTUP"] = "1"
+        env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
+        env["LYRICISLAND_TEST_PIPE"] = pipe_short
+
+        island_proc = subprocess.Popen(
+            [str(isolated / "LyricIsland.exe"), "--startup", "--data-dir", str(data_dir)],
+            cwd=isolated,
+            env=env,
+        )
+        center_proc: subprocess.Popen[Any] | None = None
+        try:
+            state_reply = _named_pipe_request(pipe_short, "state", connect_timeout=10.0)
+            if not state_reply.get("success"):
+                return {"ok": False, "errors": [f"co-proc LyricIsland.exe state 失败: {state_reply}"]}
+
+            center_proc = subprocess.Popen(
+                [
+                    str(isolated / "LyricIsland.Center.exe"),
+                    "--warm",
+                    "--data-dir",
+                    str(data_dir),
+                    "--page=calendar-sync",
+                ],
+                cwd=isolated,
+                env=env,
+            )
+            ep_path = data_dir / "api-endpoint.json"
+            ep: dict[str, Any] = {}
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                if center_proc.poll() is not None:
+                    res["ok"] = False
+                    res["errors"].append(f"LyricIsland.Center.exe 提前退出 (exit={center_proc.returncode})")
+                    break
+                if ep_path.is_file():
+                    try:
+                        parsed = json.loads(ep_path.read_text(encoding="utf-8"))
+                        if parsed.get("baseUrl") and parsed.get("token"):
+                            ep = parsed
+                            break
+                    except Exception:
+                        pass
+                time.sleep(0.1)
+
+            if res["ok"] and not ep:
+                res["ok"] = False
+                res["errors"].append("等待 LyricIsland.Center.exe 发布 api-endpoint.json 超时")
+            elif res["ok"]:
+                req = urllib.request.Request(
+                    f"{ep['baseUrl']}/api/v1/state",
+                    headers={"Authorization": f"Bearer {ep['token']}"},
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    if resp.status != 200:
+                        res["ok"] = False
+                        res["errors"].append(f"GET /api/v1/state HTTP {resp.status}")
+                    else:
+                        body = json.loads(resp.read().decode("utf-8"))
+                        res["center_api_state_ok"] = bool(body.get("success", True))
+
+            try:
+                _named_pipe_request(pipe_short, "prepareUpdateExit", connect_timeout=3.0)
+                island_proc.wait(timeout=8)
+            except Exception:
+                pass
+            if center_proc is not None:
+                try:
+                    center_proc.wait(timeout=10)
+                    res["center_exit_code"] = center_proc.returncode
+                    if center_proc.returncode != 0:
+                        res["ok"] = False
+                        res["errors"].append(f"LyricIsland.Center.exe 退出码非零 ({center_proc.returncode})")
+                except subprocess.TimeoutExpired:
+                    res["ok"] = False
+                    res["errors"].append("LyricIsland.Center.exe 未随 LyricIsland.exe 优雅退出")
+        except Exception as exc:
+            res["ok"] = False
+            res["errors"].append(f"LyricIsland.exe + LyricIsland.Center.exe 联调失败: {exc}")
+        finally:
+            for proc in (center_proc, island_proc):
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+    return res
 
 
 def _is_windows() -> bool:
@@ -429,21 +708,28 @@ def run_live_smoke(runtime: Path) -> dict[str, Any]:
             res["ok"] = False
             res["errors"].extend(st["errors"])
 
-    # 4. If LyricIsland.Center.exe is present, verify real --lyrics-worker clean exit
+    # 4. If LyricIsland.Center.exe is present, verify renderer build, real --lyrics-worker JSON-RPC,
+    #    and real LyricIsland.exe + LyricIsland.Center.exe Named Pipe co-process round-trip.
     center_exe = runtime / "LyricIsland.Center.exe"
     if center_exe.is_file():
-        worker_proc = subprocess.run(
-            [str(center_exe), "--lyrics-worker"],
-            cwd=runtime,
-            input="",
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        res["center_lyrics_worker_exit"] = worker_proc.returncode
-        if worker_proc.returncode != 0:
+        renderer_res = check_center_renderer_build(center_exe)
+        res["center_renderer_check"] = renderer_res
+        if not renderer_res["ok"]:
             res["ok"] = False
-            res["errors"].append(f"LyricIsland.Center.exe --lyrics-worker 异常退出 (exit={worker_proc.returncode})")
+            res["errors"].extend(renderer_res["errors"])
+
+        worker_res = check_center_lyrics_worker(center_exe)
+        res["center_lyrics_worker"] = worker_res
+        res["center_lyrics_worker_exit"] = worker_res.get("exit_code", 0 if worker_res["ok"] else 1)
+        if not worker_res["ok"]:
+            res["ok"] = False
+            res["errors"].extend(worker_res["errors"])
+
+        coproc_res = _run_island_and_center_pipe_smoke(runtime)
+        res["center_island_coproc"] = coproc_res
+        if not coproc_res["ok"]:
+            res["ok"] = False
+            res["errors"].extend(coproc_res["errors"])
 
     return res
 
@@ -783,7 +1069,26 @@ def check_public_mirrors(
     return res
 
 
+def _configure_utf8_stdio() -> None:
+    """Ensure stdout/stderr can emit UTF-8 JSON reports on Windows cp1252 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _print_json_report(report: dict[str, Any]) -> None:
+    rendered = json.dumps(report, ensure_ascii=False, indent=2)
+    try:
+        print(rendered)
+    except UnicodeEncodeError:
+        print(json.dumps(report, ensure_ascii=True, indent=2))
+
+
 def main() -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="DotIsle C++ 3.0 发布全链路 E2E 验收脚本")
     ap.add_argument("--repo", required=True, help="仓库根目录")
     ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 5.5.7）")
@@ -854,7 +1159,7 @@ def main() -> int:
         rp.parent.mkdir(parents=True, exist_ok=True)
         rp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    _print_json_report(report)
     return 0 if report["ok"] else 1
 
 

@@ -4,15 +4,18 @@
 package desktop
 
 import (
+	"bufio"
 	"bytes"
 	"dotisle/settings/applog"
 	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"golang.org/x/sys/windows"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,17 +130,45 @@ func Preview(value any) (image.Image, error) {
 }
 
 type Host struct {
+	mu             sync.Mutex
 	data           string
 	worker         *hostProcess
 	supervisor     *Supervisor
 	OnCommandError func(command, detail string)
 }
 
+const hostCommandQueueSize = 64
+
+type hostCommand struct {
+	Command string
+	Value   map[string]any
+}
+
 type hostProcess struct {
-	process *os.Process
-	input   *os.File
-	updates chan []byte
-	done    chan error
+	process   *os.Process
+	input     *os.File
+	updates   chan []byte
+	commands  chan hostCommand
+	stop      chan struct{}
+	done      chan error
+	closeOnce sync.Once
+}
+
+func (w *hostProcess) closeInput() {
+	if w == nil {
+		return
+	}
+	w.closeOnce.Do(func() {
+		if w.stop != nil {
+			close(w.stop)
+		}
+		if w.updates != nil {
+			close(w.updates)
+		}
+		if w.input != nil {
+			_ = w.input.Close()
+		}
+	})
 }
 
 const HostFlag = "desktop-widget-host"
@@ -149,11 +180,17 @@ func New(data string) *Host {
 	}
 }
 
-func (h *Host) sup() *Supervisor {
+func (h *Host) supLocked() *Supervisor {
 	if h.supervisor == nil {
 		h.supervisor = NewSupervisor(h.data)
 	}
 	return h.supervisor
+}
+
+func (h *Host) sup() *Supervisor {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.supLocked()
 }
 
 // Status returns the current health, backoff, and circuit-breaker state of the
@@ -180,11 +217,13 @@ func (h *Host) Apply(state map[string]any) error {
 		return nil
 	}
 	now := time.Now()
-	sup := h.sup()
+	h.mu.Lock()
+	sup := h.supLocked()
 	if h.worker != nil {
 		select {
 		case err := <-h.worker.done:
-			h.closeWorker()
+			h.closeWorkerLocked()
+			h.mu.Unlock()
 			exitErr := diagnostics.WrapKeyError("err.desktop.host_exited", err)
 			tripped, _ := sup.OnFailure(now, exitErr.Raw())
 			if tripped {
@@ -196,9 +235,11 @@ func (h *Host) Apply(state map[string]any) error {
 		}
 	} else {
 		if sup.ShouldWait(now) {
+			h.mu.Unlock()
 			return nil
 		}
-		if err := h.start(); err != nil {
+		if err := h.startLocked(); err != nil {
+			h.mu.Unlock()
 			tripped, _ := sup.OnFailure(now, err.Error())
 			if tripped {
 				return diagnostics.WrapKeyError("err.desktop.host_start_paused", err)
@@ -213,6 +254,7 @@ func (h *Host) Apply(state map[string]any) error {
 	snapshot := ProjectSnapshot(state)
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
+		h.mu.Unlock()
 		return err
 	}
 	raw = append(raw, '\n')
@@ -224,12 +266,97 @@ func (h *Host) Apply(state map[string]any) error {
 		case <-updates:
 		default:
 		}
-		updates <- raw
+		select {
+		case updates <- raw:
+		default:
+		}
 	}
+	h.mu.Unlock()
 	return nil
 }
 
-func (h *Host) start() error {
+func consumeHostOutput(
+	output io.Reader,
+	commands chan<- hostCommand,
+	stop <-chan struct{},
+	stderrOut io.Writer,
+) {
+	if output == nil {
+		return
+	}
+	reader := bufio.NewReader(output)
+	for {
+		line, err := reader.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			var request hostCommand
+			if unmarshalErr := json.Unmarshal(trimmed, &request); unmarshalErr != nil {
+				if stderrOut != nil {
+					fmt.Fprintf(stderrOut, "桌面组件宿主输出 JSON 解析失败: %v\n", unmarshalErr)
+				}
+			} else if commands != nil {
+				select {
+				case <-stop:
+				case commands <- request:
+				default:
+					if stderrOut != nil {
+						fmt.Fprintf(stderrOut, "桌面组件命令队列已满，丢弃命令: %s\n", request.Command)
+					}
+				}
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) && stderrOut != nil {
+				fmt.Fprintf(stderrOut, "桌面组件宿主输出读取结束: %v\n", err)
+			}
+			return
+		}
+	}
+}
+
+func dispatchHostCommands(
+	commands <-chan hostCommand,
+	stop <-chan struct{},
+	invoke func(string, map[string]any) (map[string]any, error),
+	stderrOut io.Writer,
+	onError func(command, detail string),
+) {
+	var wrappedOnError func(command, detail string)
+	if onError != nil {
+		wrappedOnError = func(command, detail string) {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			onError(command, detail)
+		}
+	}
+	for {
+		select {
+		case <-stop:
+			return
+		case req, ok := <-commands:
+			if !ok {
+				return
+			}
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			RouteWidgetCommandWithCallback(
+				req.Command,
+				req.Value,
+				invoke,
+				stderrOut,
+				wrappedOnError,
+			)
+		}
+	}
+}
+
+func (h *Host) startLocked() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -258,30 +385,30 @@ func (h *Host) start() error {
 		write.Close()
 		return diagnostics.WrapKeyError("err.desktop.host_start_failed", err)
 	}
-	worker := &hostProcess{process: cmd.Process, input: write, updates: make(chan []byte, 1), done: make(chan error, 1)}
+	worker := &hostProcess{
+		process:  cmd.Process,
+		input:    write,
+		updates:  make(chan []byte, 1),
+		commands: make(chan hostCommand, hostCommandQueueSize),
+		stop:     make(chan struct{}),
+		done:     make(chan error, 1),
+	}
 	h.worker = worker
+	onCommandError := h.OnCommandError
 	go func() {
-		decoder := json.NewDecoder(output)
-		for {
-			var request struct {
-				Command string
-				Value   map[string]any
-			}
-			if decoder.Decode(&request) != nil {
-				break
-			}
-			RouteWidgetCommandWithCallback(
-				request.Command,
-				request.Value,
-				func(command string, value map[string]any) (map[string]any, error) {
-					return island.Request(command, value)
-				},
-				os.Stderr,
-				h.OnCommandError,
-			)
-		}
+		consumeHostOutput(output, worker.commands, worker.stop, os.Stderr)
+		close(worker.commands)
 		worker.done <- cmd.Wait()
 	}()
+	go dispatchHostCommands(
+		worker.commands,
+		worker.stop,
+		func(command string, value map[string]any) (map[string]any, error) {
+			return island.Request(command, value)
+		},
+		os.Stderr,
+		onCommandError,
+	)
 	go func() {
 		defer write.Close()
 		for raw := range worker.updates {
@@ -293,21 +420,34 @@ func (h *Host) start() error {
 	return nil
 }
 
-func (h *Host) closeWorker() {
-	close(h.worker.updates)
-	h.worker.input.Close()
+func (h *Host) closeWorkerLocked() {
+	if h.worker == nil {
+		return
+	}
+	h.worker.closeInput()
 	h.worker = nil
 }
 
 func (h *Host) Stop() {
-	if worker := h.worker; worker != nil {
+	h.mu.Lock()
+	worker := h.worker
+	h.worker = nil
+	if worker != nil {
+		worker.closeInput()
+	}
+	h.supLocked().OnStopped()
+	h.mu.Unlock()
+
+	if worker != nil {
 		// Termination and join release the dedicated renderer even if a frame
 		// is in progress. Placement writes are owned by the native main process.
-		_ = worker.process.Kill()
-		h.closeWorker()
-		<-worker.done
+		if worker.process != nil {
+			_ = worker.process.Kill()
+		}
+		if worker.done != nil {
+			<-worker.done
+		}
 	}
-	h.sup().OnStopped()
 }
 
 // RunHost runs in the dedicated child. EOF also stops it if its center exits
@@ -369,6 +509,9 @@ func RunHost(data string) error {
 }
 
 func pushSnapshot(raw []byte) error {
+	if len(raw) == 0 || library.snapshot == nil {
+		return diagnostics.NewKeyError("err.desktop.snapshot_sync_failed", 0)
+	}
 	code, _, _ := library.snapshot.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)))
 	runtime.KeepAlive(raw)
 	if code != 0 {

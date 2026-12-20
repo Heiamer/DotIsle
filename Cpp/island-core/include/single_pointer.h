@@ -63,9 +63,9 @@ constexpr HitBox sideCapsuleActionBox(float capLeft, float capTop, float capWidt
                                       bool hasSatellite) noexcept {
     if (capWidth <= 0.f || capHeight < 48.f) return {};
     constexpr float zoneH = 22.f;
-    const float top = hasSatellite ? std::max(capTop, capTop + capHeight - zoneH * 2.f)
-                                   : std::max(capTop, capTop + capHeight - zoneH);
-    return {capLeft, top, capWidth, zoneH};
+    const float zoneTop = hasSatellite ? std::max(capTop, capTop + capHeight - zoneH * 2.f)
+                                       : std::max(capTop, capTop + capHeight - zoneH);
+    return {capLeft, zoneTop, capWidth, zoneH};
 }
 
 /// Single-pointer 24x24 DIP action menu button in the top-right corner of desktop widgets.

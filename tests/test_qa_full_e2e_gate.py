@@ -27,12 +27,14 @@ class FakeProcess:
         early_exit_code: int | None = None,
         ignore_terminate: bool = False,
         on_start: Any = None,
+        stderr_text: str = "",
     ) -> None:
         self.pid = pid
         self._returncode: int | None = early_exit_code
         self._ignore_terminate = ignore_terminate
         self.terminated = False
         self.killed = False
+        self.stderr_text = stderr_text
         if on_start is not None:
             on_start()
 
@@ -384,6 +386,128 @@ class QaFullE2eGateTests(unittest.TestCase):
             )
             self.assertTrue(all(r.status == "PASS" for r in gui_pass_results), gui_pass_results)
 
+    def test_center_shim_diagnostic_exit_code_1_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            shim_diag = (
+                "LyricIsland.Center.exe: interactive GUI is not enabled in this build; "
+                "pass --lyrics-worker for headless lyrics mode\n"
+            )
+            pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+
+            def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                if command == "state":
+                    return {"success": True, "settings": dict(pipe_state)}
+                if command == "update":
+                    pipe_state[value["key"]] = value["value"]
+                    return {"success": True}
+                return {"success": False}
+
+            def diag_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(center_exe):
+                    if "--lyrics-worker" in cmd:
+                        return FakeProcess(pid=5101, early_exit_code=0)
+                    return FakeProcess(pid=5102, early_exit_code=1, stderr_text=shim_diag)
+                return FakeProcess(pid=5100)
+
+            # 1) expect_center_gui=False 且 stderr 明确命中无 GUI 垫片诊断 -> 全部 PASS
+            shim_cfg = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=False,
+                center_routes=("general",),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            pass_results = e2e.run_dual_process_checks(
+                shim_cfg,
+                tmp_dir / "work_diag_pass",
+                launcher=diag_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(all(r.status == "PASS" for r in pass_results), pass_results)
+
+            # 2) expect_center_gui=True 时即便是垫片诊断退出也必须 FAIL
+            gui_cfg = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                center_routes=("general",),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            gui_fail = e2e.run_dual_process_checks(
+                gui_cfg,
+                tmp_dir / "work_diag_gui_fail",
+                launcher=diag_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            by_id = {r.case_id: r for r in gui_fail}
+            self.assertEqual(by_id["center-lyrics-worker"].status, "PASS")
+            self.assertEqual(by_id["center-page-general"].status, "FAIL")
+            self.assertEqual(by_id["dual-process-named-pipe-sync"].status, "FAIL")
+
+            # 3) expect_center_gui=False 但 exit=1 未输出垫片诊断文本（普通故障退出）-> 必须 FAIL
+            def generic_err_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(center_exe):
+                    if "--lyrics-worker" in cmd:
+                        return FakeProcess(pid=5103, early_exit_code=0)
+                    return FakeProcess(pid=5104, early_exit_code=1, stderr_text="fatal: unexpected panic\n")
+                return FakeProcess(pid=5100)
+
+            generic_fail = e2e.run_dual_process_checks(
+                shim_cfg,
+                tmp_dir / "work_generic_fail",
+                launcher=generic_err_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            generic_by_id = {r.case_id: r for r in generic_fail}
+            self.assertEqual(generic_by_id["center-page-general"].status, "FAIL")
+            self.assertEqual(generic_by_id["dual-process-named-pipe-sync"].status, "FAIL")
+
+            # 4) 真实子进程验证：_run_process_lifecycle 捕获 stderr 识别垫片诊断 exit=1
+            ok_real_shim, detail_real_shim = e2e._run_process_lifecycle(
+                cmd=[
+                    sys.executable,
+                    "-c",
+                    f"import sys; sys.stderr.write({shim_diag!r}); sys.exit(1)",
+                ],
+                env=dict(os.environ),
+                cwd=tmp_dir,
+                hold_s=0.1,
+                shutdown_timeout_s=2.0,
+                launcher=e2e.default_process_launcher,
+                allow_clean_early_exit=True,
+                allow_shim_diagnostic_exit=True,
+            )
+            self.assertTrue(ok_real_shim, detail_real_shim)
+
+            ok_real_strict, detail_real_strict = e2e._run_process_lifecycle(
+                cmd=[
+                    sys.executable,
+                    "-c",
+                    f"import sys; sys.stderr.write({shim_diag!r}); sys.exit(1)",
+                ],
+                env=dict(os.environ),
+                cwd=tmp_dir,
+                hold_s=0.1,
+                shutdown_timeout_s=2.0,
+                launcher=e2e.default_process_launcher,
+                allow_clean_early_exit=False,
+                allow_shim_diagnostic_exit=False,
+            )
+            self.assertFalse(ok_real_strict, detail_real_strict)
+
     def test_artifact_integrity_and_zero_residue_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -513,6 +637,230 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             md = summary_out.read_text(encoding="utf-8")
             self.assertIn("PASSED", md)
+
+    def test_kill_process_tree_and_graceful_stop_on_windows_invoke_taskkill_tree(self) -> None:
+        taskkill_cmds: list[list[str]] = []
+
+        class TreeAwareFakeProcess(FakeProcess):
+            def __init__(self, *, pid: int, ignore_terminate: bool = False) -> None:
+                super().__init__(pid=pid, ignore_terminate=ignore_terminate)
+                self.wait_called = False
+
+            def wait(self, timeout: float | None = None) -> int:
+                self.wait_called = True
+                return super().wait(timeout=timeout)
+
+        # 1) _kill_process_tree 在 Windows 上必须调用 taskkill /PID <pid> /T /F 并 wait()
+        proc1 = TreeAwareFakeProcess(pid=7788, ignore_terminate=True)
+
+        def fake_taskkill_ok(cmd: list[str]) -> int:
+            taskkill_cmds.append(cmd)
+            proc1._returncode = 1
+            return 0
+
+        rc = e2e._kill_process_tree(proc1, wait_timeout_s=2.0, is_windows=True, taskkill_runner=fake_taskkill_ok)
+        self.assertEqual(rc, 1)
+        self.assertTrue(proc1.wait_called)
+        self.assertEqual(taskkill_cmds, [["taskkill", "/PID", "7788", "/T", "/F"]])
+
+        # 2) _graceful_stop 在 Windows 上直接通过 taskkill /PID <pid> /T /F 回收整棵进程树并 wait()
+        taskkill_cmds.clear()
+        proc2 = TreeAwareFakeProcess(pid=8899)
+
+        def fake_taskkill_proc2(cmd: list[str]) -> int:
+            taskkill_cmds.append(cmd)
+            proc2._returncode = 1
+            return 0
+
+        ok_stop, stop_rc, note = e2e._graceful_stop(proc2, 2.0, is_windows=True, taskkill_runner=fake_taskkill_proc2)
+        self.assertTrue(ok_stop, note)
+        self.assertEqual(stop_rc, 1)
+        self.assertTrue(proc2.wait_called)
+        self.assertEqual(taskkill_cmds, [["taskkill", "/PID", "8899", "/T", "/F"]])
+
+        # 3) 非 Windows 上 terminate 超时时，fallback 调用 _kill_process_tree 并返回 False
+        proc3 = TreeAwareFakeProcess(pid=9900, ignore_terminate=True)
+        ok_timeout, timeout_rc, timeout_note = e2e._graceful_stop(proc3, 0.1, is_windows=False)
+        self.assertFalse(ok_timeout)
+        self.assertEqual(timeout_rc, -9)
+        self.assertTrue(proc3.killed)
+        self.assertIn("强制 kill", timeout_note)
+
+    def test_dual_process_finally_kills_process_tree_when_pipe_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            created: list[FakeProcess] = []
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                p = FakeProcess(pid=6100 + len(created))
+                created.append(p)
+                return p
+
+            pipe_calls = 0
+
+            def failing_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                nonlocal pipe_calls
+                pipe_calls += 1
+                if pipe_calls == 1:
+                    return {"success": True, "settings": {"SettingsTheme": "System"}}
+                raise TimeoutError("simulated pipe failure")
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                center_routes=(),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_dual_process_checks(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                pipe_requester=failing_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            dual_res = next(r for r in results if r.case_id == "dual-process-named-pipe-sync")
+            self.assertEqual(dual_res.status, "FAIL")
+            # 最后两个进程为 dual_process_ipc 的 island_proc 和 center_proc，均必须在 finally 中被彻底回收
+            self.assertGreaterEqual(len(created), 2)
+            for p in created[-2:]:
+                self.assertIsNotNone(p.poll(), f"进程 pid={p.pid} 在 finally 回收后仍未退出")
+                self.assertTrue(p.killed, f"进程 pid={p.pid} 必须在异常 finally 中被强制终止")
+
+    def test_wait_for_dir_unlocked_handles_files_without_swallowing_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp) / "logs"
+            log_dir.mkdir(parents=True)
+            log_file = log_dir / "settings-center.log"
+            log_file.write_text("ok\n", encoding="utf-8")
+            sleeps: list[float] = []
+            # 未锁定文件在 Windows 检查模式下应立即返回，无需等待
+            e2e._wait_for_dir_unlocked(Path(tmp), timeout_s=1.0, is_windows=True, sleep_fn=sleeps.append)
+            self.assertEqual(sleeps, [])
+
+    def test_dual_process_waits_for_island_pipe_before_launching_center_and_uses_isolated_pipe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            timeline: list[str] = []
+            seen_pipes: list[str] = []
+            pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+            dual_dir = tmp_dir / "work" / "dual_process_ipc"
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(island_exe):
+                    timeline.append("launch:island")
+                    seen_pipes.append(env["LYRICISLAND_TEST_PIPE"])
+                elif "--lyrics-worker" in cmd:
+                    timeline.append("launch:worker")
+                else:
+                    timeline.append("launch:center:" + cmd[1])
+                    seen_pipes.append(env["LYRICISLAND_TEST_PIPE"])
+                return FakeProcess(pid=7100 + len(timeline))
+
+            def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                timeline.append(f"pipe:{command}")
+                self.assertIn(".Dual.", pipe_path)
+                if command == "state":
+                    return {"success": True, "settings": dict(pipe_state)}
+                if command == "update":
+                    pipe_state[value["key"]] = value["value"]
+                    (dual_dir / "settings.json").write_text(json.dumps(pipe_state), encoding="utf-8")
+                    return {"success": True}
+                return {"success": False}
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                pipe_name="LyricIsland.Settings.test.unit",
+                center_routes=(),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_dual_process_checks(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            dual_res = next(r for r in results if r.case_id == "dual-process-named-pipe-sync")
+            self.assertEqual(dual_res.status, "PASS", dual_res.detail)
+            # 必须先启动 island -> 首次 pipe:state 就绪 -> 再启动 center -> 双进程共存下 state/update/state
+            self.assertEqual(
+                timeline[1:],
+                [
+                    "launch:island",
+                    "pipe:state",
+                    "launch:center:--page=appearance",
+                    "pipe:state",
+                    "pipe:update",
+                    "pipe:state",
+                ],
+            )
+            self.assertEqual(len(seen_pipes), 2)
+            self.assertEqual(seen_pipes[0], seen_pipes[1])
+            self.assertTrue(seen_pipes[0].startswith("LyricIsland.Settings.test.unit.Dual."))
+
+    def test_dual_process_failure_detail_includes_poll_codes_and_stderr_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            call_count = 0
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(island_exe):
+                    return FakeProcess(pid=7201, stderr_text="island-err-trace")
+                if "--lyrics-worker" in cmd:
+                    return FakeProcess(pid=7200, early_exit_code=0)
+                return FakeProcess(pid=7202, stderr_text="center-err-trace")
+
+            def flaky_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                nonlocal call_count
+                call_count += 1
+                if call_count == 1:
+                    return {"success": True, "settings": {"SettingsTheme": "System"}}
+                raise TimeoutError("simulated coexistence pipe timeout")
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                center_routes=(),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_dual_process_checks(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                pipe_requester=flaky_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            dual_res = next(r for r in results if r.case_id == "dual-process-named-pipe-sync")
+            self.assertEqual(dual_res.status, "FAIL")
+            self.assertIn("island_rc=None", dual_res.detail)
+            self.assertIn("center_rc=None", dual_res.detail)
+            self.assertIn("island-err-trace", dual_res.detail)
+            self.assertIn("center-err-trace", dual_res.detail)
 
 
 if __name__ == "__main__":
