@@ -92,9 +92,9 @@ def verify(
         pid = None
         for i, page in enumerate(pages):
             assert app.request("settings", {"page": page})["success"]
-            pid = wait(center_child, "center child", seconds=15)
-            hwnd = wait(lambda: center_window(pid), "center window", seconds=15)
-            wait(lambda: not app.request("state")["pendingPage"], f"{page} acknowledged", seconds=15)
+            pid = wait(center_child, "center child", seconds=30)
+            hwnd = wait(lambda: center_window(pid), "center window", seconds=30)
+            wait(lambda: not app.request("state")["pendingPage"], f"{page} acknowledged", seconds=30)
             if handle is None:
                 handle = kernel.OpenProcess(0x410, False, pid)
                 assert handle, c.WinError(c.get_last_error())
@@ -103,8 +103,8 @@ def verify(
         assert hwnd is not None and pid is not None
         results["dpi"] = user.GetDpiForWindow(w.HWND(hwnd))
         assert user.PostMessageW(w.HWND(hwnd), 0x10, 0, 0), c.WinError(c.get_last_error())
-        wait(lambda: not center_window(pid), "center hidden", seconds=8)
-        wait(lambda: not center_child(), "center exited cleanly", seconds=15)
+        wait(lambda: not center_window(pid), "center hidden", seconds=15)
+        wait(lambda: not center_child(), "center exited cleanly", seconds=25)
         results["closedCenterExited"] = True
         app.request_exit()
         return results

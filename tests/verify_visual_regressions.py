@@ -4,13 +4,37 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
+import struct
 import uuid
+import zlib
 from pathlib import Path
 
 from verify_pomodoro import Runtime
 from verify_progress_preview import parse_png_ihdr
+
+
+def png_top_scanlines(blob: bytes, ratio: float = 0.6) -> bytes:
+    """Decode raw PNG scanlines via stdlib zlib and return the top `ratio` rows."""
+    width, height, bit_depth, color_type = parse_png_ihdr(blob)
+    assert bit_depth == 8 and color_type in (2, 6), (bit_depth, color_type)
+    channels = 4 if color_type == 6 else 3
+    stride = 1 + width * channels
+    idat_parts: list[bytes] = []
+    offset = 8
+    while offset + 8 <= len(blob):
+        length, chunk_type = struct.unpack(">I4s", blob[offset : offset + 8])
+        data_start = offset + 8
+        data_end = data_start + length
+        if chunk_type == b"IDAT":
+            idat_parts.append(blob[data_start:data_end])
+        elif chunk_type == b"IEND":
+            break
+        offset = data_end + 4
+    raw = zlib.decompress(b"".join(idat_parts))
+    assert len(raw) >= stride * height, (len(raw), stride * height)
+    top_rows = max(1, int(height * ratio))
+    return raw[: top_rows * stride]
 
 
 def run(runtime: Path, scratch: Path) -> dict:
@@ -49,27 +73,28 @@ def run(runtime: Path, scratch: Path) -> dict:
         state = app.launch(args=["--demo"])
         assert app.request("expand")["success"]
 
-        # 1. Enabling the untouched custom layout must keep geometry & preview identical.
+        # 1. Enabling the untouched custom layout must keep geometry & top-60% preview identical
+        # (bottom 40% contains the ticking demo progress bar).
         draft = state["settings"]["MusicCustomLayout"]
         off, off_png = preview(dict(draft, enabled=False))
         on, on_png = preview(dict(draft, enabled=True))
         assert on["elements"] == off["elements"], "custom layout reflowed its elements"
         assert (on["width"], on["height"]) == (off["width"], off["height"])
-        assert hashlib.sha256(off_png).hexdigest() == hashlib.sha256(on_png).hexdigest(), (
-            "untouched custom layout changed rendered preview bytes"
+        assert png_top_scanlines(off_png, 0.6) == png_top_scanlines(on_png, 0.6), (
+            "untouched custom layout changed top-60% rendered preview pixels"
         )
 
-        # 2. Custom placement inside musicLayoutPreview produces valid PNG & updated element coordinates.
+        # 2. Custom layout parameters inside musicLayoutPreview produce valid PNG & updated element coordinates.
         custom_draft = dict(
             draft,
             enabled=True,
-            elements=[
-                {"element": 1, "x": 100, "y": 110, "width": 180},
-                {"element": 6, "x": 24, "y": 140, "width": 340},
-            ],
+            alignment=1,
+            gap=12,
+            coverSize=64,
         )
         custom_meta, custom_png = preview(custom_draft)
         assert (custom_meta["width"], custom_meta["height"]) == (off["width"], off["height"])
+        assert custom_meta["elements"] != off["elements"], "custom layout parameters did not update elements"
         assert len(custom_png) > 0
 
         # 3. Every valid thumb key must be accepted and retired 'Dot' key rejected.

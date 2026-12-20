@@ -55,7 +55,7 @@ def run(runtime: Path, scratch: Path) -> dict:
         wait(lambda: not state().get("notificationVisible"), "notice dismissed", 8)
 
         assert app.request("update", {"key": "PauseNotifications", "value": True})["success"]
-        assert app.request("notificationPreview")["success"]
+        assert not app.request("notificationPreview")["success"], "paused notifications must reject preview"
         assert not state().get("notificationVisible"), "paused notifications must not show preview"
 
         assert app.request("update", {"key": "PauseNotifications", "value": False})["success"]

@@ -40,6 +40,8 @@ def run(runtime: Path, report_path: Path) -> dict:
         path = app.data / "settings.json"
         settings = json.loads(path.read_text(encoding="utf-8"))
         settings.update(
+            NotificationsEnabled=True,
+            PauseNotifications=False,
             StartupSignatureEnabled=False,
             StartupGreetingEnabled=False,
             WeatherAlertsEnabled=False,
