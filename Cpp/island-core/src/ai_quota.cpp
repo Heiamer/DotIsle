@@ -159,9 +159,10 @@ std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
 
 // ---------- WinHTTP 轻量请求（用于外部 API 与 Antigravity 本机守护进程） ----------
 
-std::optional<std::string> httpRequest(const std::wstring& url, const std::wstring& method,
+std::optional<std::string> httpRequest(HINTERNET hSession, const std::wstring& url, const std::wstring& method,
                                        const std::vector<std::pair<std::wstring, std::wstring>>& headers,
                                        const std::string& body, bool ignoreSelfSigned = false, int timeoutMs = 2500) {
+    if (!hSession) return std::nullopt;
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -172,18 +173,15 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     uc.dwUrlPathLength = ARRAYSIZE(path);
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
 
-    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                       WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!hSession) return std::nullopt;
-    WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
-
-    UniqueWinHttp hConnect(WinHttpConnect(hSession.get(), host, uc.nPort, 0));
+    UniqueWinHttp hConnect(WinHttpConnect(hSession, host, uc.nPort, 0));
     if (!hConnect) return std::nullopt;
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr, WINHTTP_NO_REFERER,
                                           WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!hReq) return std::nullopt;
+
+    WinHttpSetTimeouts(hReq.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(hReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
@@ -733,7 +731,17 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
     return std::nullopt;
 }
 
-LocalReading sampleAntigravity(int64_t nowSec) {
+std::optional<std::string> invokeHttp(HINTERNET hSession, const AiQuotaMonitor::HttpHook& hook, const std::wstring& url,
+                                      const std::wstring& method,
+                                      const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                                      const std::string& body, bool ignoreSelfSigned = false, int timeoutMs = 2500) {
+    if (hook) {
+        return hook(hSession, url, method, headers, body, ignoreSelfSigned, timeoutMs);
+    }
+    return httpRequest(hSession, url, method, headers, body, ignoreSelfSigned, timeoutMs);
+}
+
+LocalReading sampleAntigravity(HINTERNET hSession, const AiQuotaMonitor::HttpHook& hook, int64_t nowSec) {
     LocalReading blank{
         L"antigravity-local", L"antigravity", L"Antigravity", L"等待 Antigravity 启动", L"", -1.0, -1.0, nowSec, {}};
     auto up = envVar(L"USERPROFILE");
@@ -780,11 +788,11 @@ LocalReading sampleAntigravity(int64_t nowSec) {
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
                 for (const auto& u : urls) {
-                    auto resp = httpRequest(u, L"POST",
-                                            {{L"Content-Type", L"application/json"},
-                                             {L"Connect-Protocol-Version", L"1"},
-                                             {L"X-Codeium-Csrf-Token", token}},
-                                            "{}", true, 1200);
+                    auto resp = invokeHttp(hSession, hook, u, L"POST",
+                                           {{L"Content-Type", L"application/json"},
+                                            {L"Connect-Protocol-Version", L"1"},
+                                            {L"X-Codeium-Csrf-Token", token}},
+                                           "{}", true, 1200);
                     if (!resp) continue;
                     JsonObject root{nullptr};
                     if (!JsonObject::TryParse(utf8ToWide(*resp), root) || !root) continue;
@@ -822,8 +830,9 @@ LocalReading sampleCursor(int64_t nowSec) {
 
 // ---------- 4. 外部 API Key / 中转站采样 ----------
 
-LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider, const std::wstring& site,
-                                   const std::wstring& name, const std::filesystem::path& dataDir, int64_t nowSec) {
+LocalReading sampleExternalProfile(HINTERNET hSession, const AiQuotaMonitor::HttpHook& hook, const std::wstring& id,
+                                   const std::wstring& provider, const std::wstring& site, const std::wstring& name,
+                                   const std::filesystem::path& dataDir, int64_t nowSec) {
     auto* info = findProvider(provider);
     std::wstring displayName = !name.empty() ? name : (info ? std::wstring(info->name) : provider);
     LocalReading r{id, provider, displayName, L"等待检测", L"", -1.0, -1.0, nowSec, {}};
@@ -836,7 +845,8 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
 
     auto bearer = L"Bearer " + cred->token;
     if (provider == L"deepseek") {
-        auto resp = httpRequest(L"https://api.deepseek.com/user/balance", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = invokeHttp(hSession, hook, L"https://api.deepseek.com/user/balance", L"GET",
+                               {{L"Authorization", bearer}}, "");
         if (!resp) {
             r.status = L"请求失败";
             return r;
@@ -863,7 +873,8 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"openrouter") {
-        auto resp = httpRequest(L"https://openrouter.ai/api/v1/credits", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = invokeHttp(hSession, hook, L"https://openrouter.ai/api/v1/credits", L"GET",
+                               {{L"Authorization", bearer}}, "");
         if (resp) {
             JsonObject doc{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -883,8 +894,8 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"kimi-platform") {
-        auto resp =
-            httpRequest(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = invokeHttp(hSession, hook, L"https://api.moonshot.cn/v1/users/me/balance", L"GET",
+                               {{L"Authorization", bearer}}, "");
         if (resp) {
             JsonObject doc{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -906,8 +917,13 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
         while (!base.empty() && base.back() == L'/')
             base.pop_back();
         if (base.ends_with(L"/v1")) base.resize(base.size() - 3);
-        auto sub = httpRequest(base + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "");
-        auto usg = httpRequest(base + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "");
+        const std::wstring subUrl = base + L"/v1/dashboard/billing/subscription";
+        const std::wstring usgUrl = base + L"/v1/dashboard/billing/usage";
+        std::optional<std::string> usg;
+        std::jthread usageThread(
+            [&]() { usg = invokeHttp(hSession, hook, usgUrl, L"GET", {{L"Authorization", bearer}}, ""); });
+        auto sub = invokeHttp(hSession, hook, subUrl, L"GET", {{L"Authorization", bearer}}, "");
+        usageThread.join();
         if (sub && usg) {
             JsonObject sd{nullptr}, ud{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*sub), sd) && JsonObject::TryParse(utf8ToWide(*usg), ud)) {
@@ -943,6 +959,27 @@ void AiQuotaMonitor::stop() {
         worker.request_stop();
         worker.join();
     }
+    {
+        std::lock_guard sessionLock(sessionMutex);
+        if (httpSession) {
+            WinHttpCloseHandle(static_cast<HINTERNET>(httpSession));
+            httpSession = nullptr;
+        }
+    }
+}
+
+void AiQuotaMonitor::setHttpHookForTest(HttpHook hook) {
+    std::lock_guard lock(mutex);
+    httpHook = std::move(hook);
+}
+
+void* AiQuotaMonitor::ensureHttpSession() {
+    std::lock_guard sessionLock(sessionMutex);
+    if (!httpSession) {
+        httpSession = WinHttpOpen(L"DotIsle/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                  WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    return httpSession;
 }
 
 AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
@@ -1023,6 +1060,7 @@ void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem:
     if (!isValidProfileId(id)) return;
     {
         std::lock_guard lock(mutex);
+        removedAtGen[id] = latestGen;
         std::erase_if(readings, [&](const Reading& r) { return r.id == id; });
     }
     if (dataDir.empty()) return;
@@ -1064,6 +1102,7 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
         std::lock_guard lock(mutex);
         lastPollSec = nowSec;
         job.gen = ++latestGen;
+        latestGenAtomic.store(job.gen, std::memory_order_release);
         nextJob = std::move(job);
         pending.store(true, std::memory_order_release);
         if (!worker.joinable()) {
@@ -1074,75 +1113,190 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
     cv.notify_one();
 }
 
+AiQuotaMonitor::PrimarySummary AiQuotaMonitor::computePrimarySummary(const std::vector<Reading>& list, bool configured,
+                                                                     int64_t nowSec) {
+    PrimarySummary picked{};
+    picked.configured = configured;
+    for (const auto& r : list) {
+        double pct = r.fiveHour >= 0.0 ? r.fiveHour : r.weekly;
+        if (pct < 0.0) {
+            for (const auto& m : r.metrics) {
+                if (m.remaining >= 0.0) {
+                    pct = m.remaining;
+                    break;
+                }
+            }
+        }
+        if (pct >= 0.0) {
+            picked.available = true;
+            picked.provider = r.provider;
+            picked.name = r.name.empty() ? r.provider : r.name;
+            picked.remainingPct = static_cast<int>(std::clamp(std::lround(pct), 0l, 100l));
+            for (const auto& m : r.metrics) {
+                if (m.resetAt > nowSec) {
+                    int64_t diff = m.resetAt - nowSec;
+                    int64_t hours = diff / 3600;
+                    int64_t mins = (diff % 3600) / 60;
+                    picked.resetLabel = hours > 0
+                                            ? (std::to_wstring(hours) + L"h " + std::to_wstring(mins) + L"m 后重置")
+                                            : (std::to_wstring(std::max<int64_t>(1, mins)) + L"m 后重置");
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    return picked;
+}
+
 void AiQuotaMonitor::workerLoop(std::stop_token stop) {
     const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
     uint64_t doneGen = 0;
     while (!stop.stop_requested()) {
         Job job;
+        HttpHook activeHook;
         {
             std::unique_lock lock(mutex);
             cv.wait(lock, [&] { return stopping || stop.stop_requested() || nextJob.gen != doneGen; });
             if (stopping || stop.stop_requested()) break;
             job = nextJob;
+            activeHook = httpHook;
             doneGen = job.gen;
         }
-        std::vector<Reading> fresh;
+
+        const bool configured =
+            job.enabled && (job.codex || job.claude || job.antigravity || job.cursor || !job.profiles.empty());
+
+        struct ProbeTask {
+            enum class Kind { Codex, Claude, Antigravity, Cursor, External };
+            Kind kind = Kind::External;
+            std::wstring id;
+            std::wstring provider;
+            std::wstring site;
+            std::wstring name;
+        };
+
+        std::vector<ProbeTask> tasks;
         if (job.enabled && !stop.stop_requested()) {
-            int64_t nowSec = unixNowSec();
-            auto convert = [](const LocalReading& lr) {
-                Reading r{lr.id, lr.provider, lr.name, lr.status, lr.plan, lr.fiveHour, lr.weekly, lr.sampledAt, {}};
-                for (const auto& m : lr.metrics)
-                    r.metrics.push_back({m.label, m.value, m.resetAt, m.window, m.remaining});
-                return r;
-            };
-            if (job.codex && !stop.stop_requested()) fresh.push_back(convert(sampleCodex(stop, nowSec)));
-            if (job.claude && !stop.stop_requested()) fresh.push_back(convert(sampleClaude(nowSec)));
-            if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec)));
-            if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec)));
+            if (job.codex) tasks.push_back({ProbeTask::Kind::Codex, L"codex-local", L"codex", L"", L"Codex"});
+            if (job.claude) tasks.push_back({ProbeTask::Kind::Claude, L"claude-local", L"claude", L"", L"Claude"});
+            if (job.antigravity)
+                tasks.push_back(
+                    {ProbeTask::Kind::Antigravity, L"antigravity-local", L"antigravity", L"", L"Antigravity"});
+            if (job.cursor) tasks.push_back({ProbeTask::Kind::Cursor, L"cursor-local", L"cursor", L"", L"Cursor"});
             for (const auto& [id, prov, site, name] : job.profiles) {
-                if (stop.stop_requested()) break;
-                fresh.push_back(convert(sampleExternalProfile(id, prov, site, name, job.dataDir, nowSec)));
+                tasks.push_back({ProbeTask::Kind::External, id, prov, site, name});
             }
         }
+
+        const int64_t nowSec = unixNowSec();
+        HINTERNET session = static_cast<HINTERNET>(ensureHttpSession());
+
+        std::vector<std::optional<Reading>> slotReadings(tasks.size());
         {
             std::lock_guard lock(mutex);
-            if (job.gen == latestGen) {
-                const bool configured =
-                    job.enabled && (job.codex || job.claude || job.antigravity || job.cursor || !job.profiles.empty());
-                lastConfigured = configured;
-                // 提取首个有效读数并更新连续失败计数（PRD §3.3）
-                PrimarySummary picked{};
-                picked.configured = configured;
-                int64_t nowSec = unixNowSec();
-                for (const auto& r : fresh) {
-                    double pct = r.fiveHour >= 0.0 ? r.fiveHour : r.weekly;
-                    if (pct < 0.0) {
-                        for (const auto& m : r.metrics) {
-                            if (m.remaining >= 0.0) {
-                                pct = m.remaining;
-                                break;
-                            }
-                        }
-                    }
-                    if (pct >= 0.0) {
-                        picked.available = true;
-                        picked.provider = r.provider;
-                        picked.name = r.name.empty() ? r.provider : r.name;
-                        picked.remainingPct = static_cast<int>(std::clamp(std::lround(pct), 0l, 100l));
-                        for (const auto& m : r.metrics) {
-                            if (m.resetAt > nowSec) {
-                                int64_t diff = m.resetAt - nowSec;
-                                int64_t hours = diff / 3600;
-                                int64_t mins = (diff % 3600) / 60;
-                                picked.resetLabel =
-                                    hours > 0 ? (std::to_wstring(hours) + L"h " + std::to_wstring(mins) + L"m 后重置")
-                                              : (std::to_wstring(std::max<int64_t>(1, mins)) + L"m 后重置");
-                                break;
-                            }
-                        }
+            for (size_t i = 0; i < tasks.size(); ++i) {
+                if (auto rit = removedAtGen.find(tasks[i].id); rit != removedAtGen.end() && rit->second >= job.gen) {
+                    continue;
+                }
+                for (const auto& existing : readings) {
+                    if (existing.id == tasks[i].id) {
+                        slotReadings[i] = existing;
                         break;
                     }
                 }
+            }
+        }
+
+        auto convert = [](const LocalReading& lr) {
+            Reading r{lr.id, lr.provider, lr.name, lr.status, lr.plan, lr.fiveHour, lr.weekly, lr.sampledAt, {}};
+            for (const auto& m : lr.metrics)
+                r.metrics.push_back({m.label, m.value, m.resetAt, m.window, m.remaining});
+            return r;
+        };
+
+        auto rebuildReadingsLocked = [&]() {
+            std::vector<Reading> ordered;
+            ordered.reserve(slotReadings.size());
+            for (const auto& slot : slotReadings) {
+                if (!slot.has_value()) continue;
+                if (auto rit = removedAtGen.find(slot->id); rit != removedAtGen.end() && rit->second >= job.gen) {
+                    continue;
+                }
+                ordered.push_back(*slot);
+            }
+            return ordered;
+        };
+
+        auto executeTask = [&](size_t idx) {
+            const auto& t = tasks[idx];
+            LocalReading lr;
+            switch (t.kind) {
+            case ProbeTask::Kind::Codex:
+                lr = sampleCodex(stop, nowSec);
+                break;
+            case ProbeTask::Kind::Claude:
+                lr = sampleClaude(nowSec);
+                break;
+            case ProbeTask::Kind::Antigravity:
+                lr = sampleAntigravity(session, activeHook, nowSec);
+                break;
+            case ProbeTask::Kind::Cursor:
+                lr = sampleCursor(nowSec);
+                break;
+            case ProbeTask::Kind::External:
+                lr = sampleExternalProfile(session, activeHook, t.id, t.provider, t.site, t.name, job.dataDir, nowSec);
+                break;
+            }
+            Reading converted = convert(lr);
+            std::lock_guard lock(mutex);
+            if (stopping || job.gen != latestGen) return;
+            if (auto rit = removedAtGen.find(converted.id); rit != removedAtGen.end() && rit->second >= job.gen) {
+                return;
+            }
+            slotReadings[idx] = std::move(converted);
+            readings = rebuildReadingsLocked();
+            lastConfigured = configured;
+            PrimarySummary picked = computePrimarySummary(readings, configured, unixNowSec());
+            if (picked.available) {
+                picked.consecutiveFailures = 0;
+                lastValidSummary = picked;
+            }
+        };
+
+        constexpr size_t kMaxConcurrentProbes = 6;
+        const size_t poolSize = std::min(tasks.size(), kMaxConcurrentProbes);
+        if (poolSize == 1) {
+            if (!stop.stop_requested() && latestGenAtomic.load(std::memory_order_acquire) == job.gen) {
+                executeTask(0);
+            }
+        } else if (poolSize > 1) {
+            std::atomic<size_t> nextIdx{0};
+            std::vector<std::jthread> pool;
+            pool.reserve(poolSize);
+            for (size_t w = 0; w < poolSize; ++w) {
+                pool.emplace_back([&]() {
+                    const HRESULT wHr = RoInitialize(RO_INIT_MULTITHREADED);
+                    for (;;) {
+                        if (stop.stop_requested() || latestGenAtomic.load(std::memory_order_acquire) != job.gen) {
+                            break;
+                        }
+                        const size_t idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                        if (idx >= tasks.size()) break;
+                        executeTask(idx);
+                    }
+                    if (SUCCEEDED(wHr)) RoUninitialize();
+                });
+            }
+            pool.clear(); // join all probe workers before finalizing this cycle
+        }
+
+        {
+            std::lock_guard lock(mutex);
+            if (!stopping && job.gen == latestGen) {
+                readings = rebuildReadingsLocked();
+                lastConfigured = configured;
+                PrimarySummary picked = computePrimarySummary(readings, configured, unixNowSec());
                 if (!configured) {
                     consecutiveFailures = 0;
                     lastValidSummary = {};
@@ -1154,7 +1308,6 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                     consecutiveFailures = std::min(consecutiveFailures + 1, 999);
                     lastValidSummary.consecutiveFailures = consecutiveFailures;
                 }
-                readings = std::move(fresh);
                 pending.store(false, std::memory_order_release);
             }
         }

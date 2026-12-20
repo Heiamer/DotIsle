@@ -194,9 +194,40 @@ void testCdpPortAndCoverUrlValidation() {
            "trusted Netease CDN https URL must pass");
     expect(island::isTrustedNeteaseCoverUrl(L"http://music.126.net/foo/bar.jpg"),
            "trusted Netease CDN root host must pass");
+    expect(island::isTrustedNeteaseCoverUrl(L"https://p1.music.126.net:443/foo/bar.jpg?param=200y200"),
+           "trusted Netease CDN explicit 443 port must pass");
+    {
+        const auto upgraded = island::normalizeTrustedNeteaseCoverUrl(L"http://music.126.net:80/foo/bar.jpg#frag");
+        expect(upgraded.has_value() && *upgraded == L"https://music.126.net/foo/bar.jpg",
+               "trusted http Netease cover URL must upgrade to https without fragment or :80");
+    }
     expect(!island::isTrustedNeteaseCoverUrl(L"https://evil.example.com/music.126.net/a.jpg"),
            "untrusted host must be rejected");
     expect(!island::isTrustedNeteaseCoverUrl(L"file:///C:/secret.png"), "non-http scheme must be rejected");
+
+    // Authority-confusion SSRF regressions (@, ?, #, \)
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://music.126.net:80@127.0.0.1:9/cover.jpg"),
+           "userinfo @ authority confusion must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"http://127.0.0.1?.music.126.net/cover.jpg"),
+           "query ? authority confusion must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://127.0.0.1#.music.126.net/cover.jpg"),
+           "fragment # authority confusion must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://127.0.0.1\\.music.126.net/cover.jpg"),
+           "backslash authority confusion must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://p1.music.126.net:8443/cover.jpg"),
+           "non-standard https port must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"http://music.126.net:8080/cover.jpg"),
+           "non-standard http port must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://music.126.net:80/cover.jpg"),
+           "mismatched port for https must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https:// p1.music.126.net/cover.jpg"),
+           "whitespace in URL must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://p1.music.126.net/cover.jpg\r\nX-Test: 1"),
+           "control characters in URL must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://.music.126.net/cover.jpg"),
+           "empty leading host label must be rejected");
+    expect(!island::isTrustedNeteaseCoverUrl(L"https://p1..music.126.net/cover.jpg"),
+           "consecutive dots in host must be rejected");
 }
 
 void testCapabilitiesAndPolicy() {

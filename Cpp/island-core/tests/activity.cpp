@@ -17,12 +17,18 @@
 #include "model.h"
 #include "display_link.h"
 #include "telemetry.h"
+#include "utf8_util.h"
 #include "widget_grid.h"
+#include <wincrypt.h>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
+#include <unordered_set>
 
 using namespace island;
 
@@ -1072,6 +1078,221 @@ static void checkAiQuotaSourceRemove() {
     }
 }
 
+static void writeTestDpapiCred(const Path& dataDir, const std::wstring& id, const std::wstring& provider,
+                               const std::wstring& site, const std::wstring& token) {
+    Object obj;
+    obj.SetNamedValue(L"provider", str(provider));
+    obj.SetNamedValue(L"site", str(site));
+    obj.SetNamedValue(L"token", str(token));
+    const std::string plain = wideToUtf8(std::wstring_view(obj.Stringify()));
+    DATA_BLOB inBlob{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()))};
+    DATA_BLOB outBlob{};
+    expect(CryptProtectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob) != FALSE,
+           "CryptProtectData for ai quota test credential");
+    std::error_code ec;
+    std::filesystem::create_directories(dataDir / L"ai-quota", ec);
+    std::ofstream f(dataDir / L"ai-quota" / (id + L".dpapi"), std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(outBlob.pbData), static_cast<std::streamsize>(outBlob.cbData));
+    LocalFree(outBlob.pbData);
+    expect(f.good(), "write test dpapi credential");
+}
+
+static void checkAiQuotaConcurrentPollingAndLifecycle() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-aiquota-conc-");
+    struct Cleanup {
+        Path rootDir;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(rootDir, ec);
+        }
+    } cleanup{root};
+
+    const std::wstring id1 = L"11111111111111111111111111111111";
+    const std::wstring id2 = L"22222222222222222222222222222222";
+    const std::wstring id3 = L"33333333333333333333333333333333";
+    const std::wstring id4 = L"44444444444444444444444444444444";
+
+    writeTestDpapiCred(root, id1, L"deepseek", L"", L"tok-1");
+    writeTestDpapiCred(root, id2, L"openrouter", L"", L"tok-2");
+    writeTestDpapiCred(root, id3, L"kimi-platform", L"", L"tok-3");
+    writeTestDpapiCred(root, id4, L"newapi", L"https://relay.example.com", L"tok-4");
+
+    auto makeSettings = []() {
+        Object s;
+        s.SetNamedValue(L"enabled", flag(true));
+        s.SetNamedValue(L"codex", flag(false));
+        s.SetNamedValue(L"claude", flag(false));
+        s.SetNamedValue(L"antigravity", flag(false));
+        s.SetNamedValue(L"cursor", flag(false));
+        return s;
+    };
+    auto makeProfile = [](const std::wstring& id, const std::wstring& provider, const std::wstring& site,
+                          const std::wstring& name) {
+        Object p;
+        p.SetNamedValue(L"id", str(id));
+        p.SetNamedValue(L"provider", str(provider));
+        p.SetNamedValue(L"site", str(site));
+        p.SetNamedValue(L"name", str(name));
+        return p;
+    };
+
+    // 1. 4 providers each delaying 250ms + newapi subscription/usage overlap + shared WinHTTP session reuse
+    {
+        AiQuotaMonitor monitor;
+        std::mutex mu;
+        std::unordered_set<void*> sessionsSeen;
+        std::atomic<int> relayInFlight{0};
+        std::atomic<int> maxRelayInFlight{0};
+
+        monitor.setHttpHookForTest([&](void* session, const std::wstring& url, const std::wstring& /*method*/,
+                                       const std::vector<std::pair<std::wstring, std::wstring>>& /*headers*/,
+                                       const std::string& /*body*/, bool /*ignoreSelfSigned*/,
+                                       int /*timeoutMs*/) -> std::optional<std::string> {
+            expect(session != nullptr, "shared WinHTTP session handle must be non-null");
+            {
+                std::lock_guard lock(mu);
+                sessionsSeen.insert(session);
+            }
+            const bool isRelay = url.find(L"relay.example.com") != std::wstring::npos;
+            if (isRelay) {
+                const int cur = relayInFlight.fetch_add(1) + 1;
+                int prev = maxRelayInFlight.load();
+                while (cur > prev && !maxRelayInFlight.compare_exchange_weak(prev, cur)) {}
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            if (isRelay) relayInFlight.fetch_sub(1);
+
+            if (url.find(L"deepseek") != std::wstring::npos) {
+                return R"({"balance_infos":[{"currency":"USD","total_balance":"12.50"}]})";
+            }
+            if (url.find(L"openrouter") != std::wstring::npos) {
+                return R"({"data":{"total_credits":20.0,"total_usage":5.0}})";
+            }
+            if (url.find(L"moonshot") != std::wstring::npos) {
+                return R"({"data":{"available_balance":88.0}})";
+            }
+            if (url.find(L"/subscription") != std::wstring::npos) {
+                return R"({"hard_limit_usd":50.0})";
+            }
+            if (url.find(L"/usage") != std::wstring::npos) {
+                return R"({"total_usage":1000.0})";
+            }
+            return std::nullopt;
+        });
+
+        Array profiles;
+        profiles.Append(makeProfile(id1, L"deepseek", L"", L"DeepSeek"));
+        profiles.Append(makeProfile(id2, L"openrouter", L"", L"OpenRouter"));
+        profiles.Append(makeProfile(id3, L"kimi-platform", L"", L"Kimi"));
+        profiles.Append(makeProfile(id4, L"newapi", L"https://relay.example.com", L"Relay"));
+
+        const auto settings = makeSettings();
+        const auto t0 = std::chrono::steady_clock::now();
+        monitor.triggerRefresh(settings, profiles, root, true);
+        Object snap;
+        for (int i = 0; i < 100; ++i) {
+            snap = monitor.snapshot(settings, profiles, root);
+            if (!snap.GetNamedBoolean(L"pending", true)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        expect(!snap.GetNamedBoolean(L"pending", true), "4-provider concurrent refresh must finish");
+        expect(elapsedMs < 750, "4 providers at 250ms each must run in parallel (< 750ms vs >= 1000ms sequential)");
+        expect(sessionsSeen.size() == 1, "all AI quota HTTP requests must reuse one shared WinHTTP session");
+        expect(maxRelayInFlight.load() >= 2, "newapi subscription and usage requests must overlap concurrently");
+        const auto readings = snap.GetNamedArray(L"readings");
+        expect(readings.Size() == 4, "all 4 readings must be published");
+        expect(std::wstring_view(readings.GetObjectAt(0).GetNamedString(L"id")) == id1 &&
+                   std::wstring_view(readings.GetObjectAt(1).GetNamedString(L"id")) == id2 &&
+                   std::wstring_view(readings.GetObjectAt(2).GetNamedString(L"id")) == id3 &&
+                   std::wstring_view(readings.GetObjectAt(3).GetNamedString(L"id")) == id4,
+               "readings must preserve deterministic configured slot ordering");
+        monitor.stop();
+    }
+
+    // 2. Incremental publication (fast provider appears while slow provider is still pending) + removeSource race
+    {
+        AiQuotaMonitor monitor;
+        std::atomic<bool> releaseSlow{false};
+        monitor.setHttpHookForTest([&](void* /*session*/, const std::wstring& url, const std::wstring& /*method*/,
+                                       const std::vector<std::pair<std::wstring, std::wstring>>& /*headers*/,
+                                       const std::string& /*body*/, bool /*ignoreSelfSigned*/,
+                                       int /*timeoutMs*/) -> std::optional<std::string> {
+            if (url.find(L"deepseek") != std::wstring::npos) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                return R"({"balance_infos":[{"currency":"USD","total_balance":"9.99"}]})";
+            }
+            for (int i = 0; i < 100 && !releaseSlow.load(std::memory_order_acquire); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            return R"({"data":{"total_credits":10.0,"total_usage":1.0}})";
+        });
+
+        Array profiles;
+        profiles.Append(makeProfile(id1, L"deepseek", L"", L"Fast"));
+        profiles.Append(makeProfile(id2, L"openrouter", L"", L"Slow"));
+        const auto settings = makeSettings();
+        monitor.triggerRefresh(settings, profiles, root, true);
+
+        bool sawIncrementalFastWhilePending = false;
+        for (int i = 0; i < 60; ++i) {
+            auto snap = monitor.snapshot(settings, profiles, root);
+            const bool isPending = snap.GetNamedBoolean(L"pending", false);
+            const auto readings = snap.GetNamedArray(L"readings");
+            if (isPending && readings.Size() == 1 &&
+                std::wstring_view(readings.GetObjectAt(0).GetNamedString(L"id")) == id1) {
+                sawIncrementalFastWhilePending = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        expect(sawIncrementalFastWhilePending,
+               "fast provider reading must be exposed incrementally while slow provider keeps pending=true");
+
+        // Remove the in-flight slow source before releasing it; it must NOT reappear when the cycle completes.
+        monitor.removeSource(id2, root);
+        releaseSlow.store(true, std::memory_order_release);
+
+        Object finalSnap;
+        for (int i = 0; i < 100; ++i) {
+            finalSnap = monitor.snapshot(settings, profiles, root);
+            if (!finalSnap.GetNamedBoolean(L"pending", true)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        expect(!finalSnap.GetNamedBoolean(L"pending", true), "refresh must complete after releasing slow probe");
+        const auto finalReadings = finalSnap.GetNamedArray(L"readings");
+        expect(finalReadings.Size() == 1 &&
+                   std::wstring_view(finalReadings.GetObjectAt(0).GetNamedString(L"id")) == id1,
+               "in-flight probe for removed source must not reinsert deleted profile");
+        monitor.stop();
+    }
+
+    // 3. stop() during active refresh terminates cleanly without leaking handles
+    {
+        writeTestDpapiCred(root, id2, L"openrouter", L"", L"tok-2");
+        const auto beforeSnap = captureResourceSnapshot();
+        {
+            AiQuotaMonitor monitor;
+            monitor.setHttpHookForTest(
+                [](void* /*session*/, const std::wstring& /*url*/, const std::wstring& /*method*/,
+                   const std::vector<std::pair<std::wstring, std::wstring>>& /*headers*/, const std::string& /*body*/,
+                   bool /*ignoreSelfSigned*/, int /*timeoutMs*/) -> std::optional<std::string> {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                    return R"({"data":{"total_credits":5.0,"total_usage":1.0}})";
+                });
+            Array profiles;
+            profiles.Append(makeProfile(id2, L"openrouter", L"", L"StopTest"));
+            monitor.triggerRefresh(makeSettings(), profiles, root, true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            monitor.stop();
+        }
+        const auto afterSnap = captureResourceSnapshot();
+        expect(afterSnap.kernelHandles <= beforeSnap.kernelHandles + 16,
+               "AiQuotaMonitor::stop() must clean up worker threads and WinHTTP session handles");
+    }
+}
+
 static void checkSurfaceLayout() {
     std::wstring fixed, moving;
     surface_layout::clockDigits(L"18:59", L"19:00", .5f, 0, 10, 20, [&](auto ch, float x, float y, float alpha) {
@@ -1109,6 +1330,7 @@ int main() {
         checkSurfaceLayout();
         checkPluginButtons();
         checkAiQuotaSourceRemove();
+        checkAiQuotaConcurrentPollingAndLifecycle();
         checkSounds();
         checkSources();
         checkHotkey();

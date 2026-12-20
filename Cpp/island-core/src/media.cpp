@@ -73,18 +73,26 @@ std::shared_ptr<Artwork> decode(const IRandomAccessStreamReference& thumbnail) {
 }
 
 std::shared_ptr<Artwork> fetchCoverFromUrl(const std::wstring& url) {
-    if (!isTrustedNeteaseCoverUrl(url)) return {};
+    const auto normalized = normalizeTrustedNeteaseCoverUrl(url);
+    if (!normalized) return {};
     URL_COMPONENTSW parts{};
     parts.dwStructSize = sizeof(parts);
+    wchar_t user[64]{};
+    wchar_t pass[64]{};
     wchar_t host[256]{};
     wchar_t path[2048]{};
+    parts.lpszUserName = user;
+    parts.dwUserNameLength = ARRAYSIZE(user);
+    parts.lpszPassword = pass;
+    parts.dwPasswordLength = ARRAYSIZE(pass);
     parts.lpszHostName = host;
     parts.dwHostNameLength = ARRAYSIZE(host);
     parts.lpszUrlPath = path;
     parts.dwUrlPathLength = ARRAYSIZE(path);
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts)) return {};
-    const bool https = (parts.nScheme == INTERNET_SCHEME_HTTPS);
-    if (!https && parts.nScheme != INTERNET_SCHEME_HTTP) return {};
+    if (!WinHttpCrackUrl(normalized->c_str(), static_cast<DWORD>(normalized->size()), 0, &parts)) return {};
+    if (parts.dwUserNameLength > 0 || parts.dwPasswordLength > 0) return {};
+    if (parts.nScheme != INTERNET_SCHEME_HTTPS || parts.nPort != INTERNET_DEFAULT_HTTPS_PORT) return {};
+    if (!isTrustedNeteaseCoverHost(std::wstring_view(host, parts.dwHostNameLength))) return {};
 
     UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.3 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
                                       WINHTTP_NO_PROXY_BYPASS, 0));
@@ -93,8 +101,11 @@ std::shared_ptr<Artwork> fetchCoverFromUrl(const std::wstring& url) {
     UniqueWinHttp conn(WinHttpConnect(session.get(), host, parts.nPort, 0));
     if (!conn) return {};
     UniqueWinHttp req(WinHttpOpenRequest(conn.get(), L"GET", path[0] ? path : L"/", nullptr, WINHTTP_NO_REFERER,
-                                         WINHTTP_DEFAULT_ACCEPT_TYPES, https ? WINHTTP_FLAG_SECURE : 0));
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
     if (!req) return {};
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy)))
+        return {};
     if (!WinHttpSendRequest(req.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr))
         return {};

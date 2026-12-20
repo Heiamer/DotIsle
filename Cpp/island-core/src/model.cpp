@@ -5670,32 +5670,33 @@ void Model::startCalendarSyncAsync(bool allowNetwork) {
     }
     if (sources.empty()) return;
 
+    if (!calendarFetchAdapter) {
+        calendarFetchAdapter = std::make_unique<calendar_sync::WinHttpCalendarFetchAdapter>();
+    }
+    TIME_ZONE_INFORMATION tzi{};
+    const DWORD tzRes = GetTimeZoneInformation(&tzi);
+    const int tzOffsetSec = -(tzi.Bias + (tzRes == TIME_ZONE_ID_DAYLIGHT ? tzi.DaylightBias : tzi.StandardBias)) * 60;
+    const int64_t startUtc =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    auto validators = calendarSync.cacheValidatorsSnapshot();
+
     calendarSync.setSyncing(true);
     if (calendarSyncWorker.joinable()) calendarSyncWorker.join();
-    calendarSyncWorker = std::jthread([this, srcs = std::move(sources)]() {
-        calendar_sync::WinHttpCalendarFetchAdapter adapter;
-        std::vector<calendar_sync::CalendarSyncEngine::SourceFetchPayload> payloads;
-        payloads.reserve(srcs.size());
-        for (const auto& s : srcs) {
-            calendar_sync::CalendarSyncEngine::SourceFetchPayload p;
-            p.sourceId = s.id;
-            auto fetched = adapter.fetch(s, calendar_sync::kMaxFetchResponseBytes);
-            p.ok = fetched.ok;
-            p.icsBody = std::move(fetched.body);
-            p.error = calendar_sync::redactSensitiveText(fetched.error);
-            payloads.push_back(std::move(p));
-        }
-        const int64_t doneUtc =
-            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-                .count();
-        {
-            std::lock_guard<std::mutex> lock(calendarSyncLock);
-            calendarSyncResult.payloads = std::move(payloads);
-            calendarSyncResult.completedUtcSec = doneUtc;
-            calendarSyncResult.ready = true;
-        }
-        SetEvent(server.wake.get());
-    });
+    calendarSyncWorker =
+        std::jthread([this, srcs = std::move(sources), vals = std::move(validators), startUtc, tzOffsetSec]() {
+            auto payloads = calendar_sync::fetchAndParseSourcesConcurrent(
+                srcs, vals, *calendarFetchAdapter, startUtc, tzOffsetSec, calendar_sync::kMaxConcurrentFetches);
+            const int64_t doneUtc =
+                std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+            {
+                std::lock_guard<std::mutex> lock(calendarSyncLock);
+                calendarSyncResult.payloads = std::move(payloads);
+                calendarSyncResult.completedUtcSec = doneUtc;
+                calendarSyncResult.ready = true;
+            }
+            SetEvent(server.wake.get());
+        });
 }
 
 bool Model::pollCalendarSync() {
@@ -5716,8 +5717,8 @@ bool Model::pollCalendarSync() {
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
     if (done.ready) {
-        calendarSync.applyFetchedPayloads(done.payloads, done.completedUtcSec > 0 ? done.completedUtcSec : nowUtc,
-                                          tzOffsetSec);
+        calendarSync.applyFetchedPayloads(std::move(done.payloads),
+                                          done.completedUtcSec > 0 ? done.completedUtcSec : nowUtc, tzOffsetSec);
         markStateChanged();
         changed = true;
     }

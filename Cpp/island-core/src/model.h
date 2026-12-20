@@ -27,6 +27,9 @@
 #include <thread>
 
 namespace island {
+namespace calendar_sync {
+class WinHttpCalendarFetchAdapter;
+}
 class Model {
 public:
     struct Revisions {
@@ -113,6 +116,7 @@ private:
     };
     std::mutex calendarSyncLock;
     CalendarSyncJobResult calendarSyncResult;
+    std::unique_ptr<calendar_sync::WinHttpCalendarFetchAdapter> calendarFetchAdapter;
     std::jthread calendarSyncWorker;
     ULONGLONG nextCalendarPollTick = 0;
     std::string lastNotifiedCalendarOccId;

@@ -1,11 +1,15 @@
 #include "calendar_sync.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 using namespace island::calendar_sync;
@@ -215,6 +219,70 @@ void testUrlAndPathSecurityValidation() {
     CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://2130706433/feed.ics"));
     CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0x7f000001/feed.ics"));
     CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0177.0.0.1/feed.ics"));
+
+    // RFC 1918 private IPv4, CGNAT, and IPv4-mapped IPv6 private ranges must be rejected
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://10.0.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "http://10.255.255.254/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://172.16.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://172.31.255.254/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://192.168.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "https://192.168.1.10:8443/dav/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://100.64.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://100.127.255.254/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::ffff:10.0.0.1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::ffff:172.16.0.1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::ffff:192.168.1.1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::ffff:100.64.0.1]/feed.ics"));
+
+    // Adjacent public IPv4 ranges must remain allowed
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://11.0.0.1/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://172.15.0.1/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://172.32.0.1/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://192.167.1.1/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://100.63.0.1/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://100.128.0.1/feed.ics"));
+
+    // Redirect target resolution & validation (relative paths, fragment stripping, downgrade/SSRF blocking)
+    {
+        auto r1 =
+            resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/v1/feed.ics", "/v2/cal.ics#sec");
+        CHECK(r1.has_value() && *r1 == "https://cal.example.com/v2/cal.ics");
+
+        auto r2 = resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/v1/feed.ics",
+                                                "next.ics?k=1#frag");
+        CHECK(r2.has_value() && *r2 == "https://cal.example.com/v1/next.ics?k=1");
+
+        auto r3 = resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/v1/feed.ics",
+                                                "//cdn.example.com/cal.ics");
+        CHECK(r3.has_value() && *r3 == "https://cdn.example.com/cal.ics");
+
+        // Block HTTPS -> HTTP downgrade
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "http://cal.example.com/feed.ics")
+                   .has_value());
+        // Block loopback, metadata, RFC 1918, CGNAT, and non-HTTP schemes
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://127.0.0.1/internal.ics")
+                   .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://169.254.169.254/latest/meta-data/")
+                   .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://10.0.0.5/private.ics")
+                   .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://192.168.1.1/private.ics")
+                   .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://100.64.0.1/cgnat.ics")
+                   .has_value());
+        CHECK(
+            !resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics", "file:///etc/passwd")
+                 .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics", "").has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics", "#only-frag")
+                   .has_value());
+    }
 
     // Engine rejects credential-bearing HTTP source configs
     {
@@ -429,6 +497,140 @@ void testLocalFileAdapterAndLosslessSettingsJson() {
     std::filesystem::remove_all(tempDir, ec);
 }
 
+void testConcurrentFetchAndHttp304Caching() {
+    class ConcurrentAnd304Adapter final : public ICalendarFetchAdapter {
+    public:
+        std::atomic<int> inFlight{0};
+        std::atomic<int> maxInFlight{0};
+        std::atomic<int> callCount{0};
+        std::mutex mu;
+        std::unordered_map<std::string, FetchCacheValidators> seenValidators;
+        bool return304OnMatchingEtag = true;
+
+        FetchResult fetch(const CalendarSource& source, size_t maxBytes) override {
+            return fetch(source, maxBytes, FetchCacheValidators{});
+        }
+
+        FetchResult fetch(const CalendarSource& source, size_t /*maxBytes*/,
+                          const FetchCacheValidators& validators) override {
+            const int cur = inFlight.fetch_add(1) + 1;
+            int prevMax = maxInFlight.load();
+            while (cur > prevMax && !maxInFlight.compare_exchange_weak(prevMax, cur)) {}
+            ++callCount;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                seenValidators[source.id] = validators;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            inFlight.fetch_sub(1);
+
+            const std::string expectedEtag = "\"etag-" + source.id + "\"";
+            const std::string expectedLm = "Sat, 19 Dec 2026 09:00:00 GMT";
+            if (return304OnMatchingEtag && validators.etag == expectedEtag) {
+                FetchResult r;
+                r.ok = true;
+                r.notModified = true;
+                r.etag = expectedEtag;
+                r.lastModified = expectedLm;
+                return r;
+            }
+
+            FetchResult r;
+            r.ok = true;
+            r.etag = expectedEtag;
+            r.lastModified = expectedLm;
+            r.body = "BEGIN:VCALENDAR\r\n"
+                     "BEGIN:VEVENT\r\n"
+                     "UID:evt-" +
+                     source.id +
+                     "\r\n"
+                     "SUMMARY:Meeting " +
+                     source.id +
+                     "\r\n"
+                     "DTSTART:20261219T100500Z\r\n"
+                     "DTEND:20261219T103500Z\r\n"
+                     "END:VEVENT\r\n"
+                     "BEGIN:VTODO\r\n"
+                     "UID:todo-" +
+                     source.id +
+                     "\r\n"
+                     "SUMMARY:Task " +
+                     source.id +
+                     "\r\n"
+                     "STATUS:NEEDS-ACTION\r\n"
+                     "END:VTODO\r\n"
+                     "END:VCALENDAR\r\n";
+            return r;
+        }
+    };
+
+    auto adapter = std::make_shared<ConcurrentAnd304Adapter>();
+    CalendarSyncEngine engine(adapter);
+    for (int i = 0; i < 4; ++i) {
+        CalendarSource s;
+        s.id = "src-" + std::to_string(i);
+        s.name = "Source " + std::to_string(i);
+        s.type = SourceType::IcsUrl;
+        s.url = "https://calendar.example.com/feed-" + std::to_string(i) + ".ics";
+        s.enabled = true;
+        CHECK(engine.addOrUpdateSource(s));
+    }
+
+    // 1. Concurrent fetch across 4 sources (each sleeps 120ms): must complete well under sequential 480ms
+    const auto t0 = std::chrono::steady_clock::now();
+    const size_t synced1 = engine.syncNow(kBaseUtc, 8 * 3600);
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(synced1 == 4);
+    CHECK(adapter->maxInFlight.load() >= 2);
+    CHECK(elapsedMs < 400);
+
+    const auto snap1 = engine.buildSnapshot(kBaseUtc, 8 * 3600);
+    CHECK(snap1.upcomingEvents.size() == 4);
+    CHECK(snap1.pendingTodos.size() == 4);
+
+    // 2. Second sync sends stored ETag / Last-Modified and receives HTTP 304:
+    // cached events & todos must be preserved and lastSyncTime updated without reparsing.
+    const size_t synced2 = engine.syncNow(kBaseUtc + 1800, 8 * 3600);
+    CHECK(synced2 == 4);
+    for (int i = 0; i < 4; ++i) {
+        const std::string id = "src-" + std::to_string(i);
+        CHECK(adapter->seenValidators[id].etag == "\"etag-" + id + "\"");
+        CHECK(adapter->seenValidators[id].lastModified == "Sat, 19 Dec 2026 09:00:00 GMT");
+    }
+    const auto snap2 = engine.buildSnapshot(kBaseUtc, 8 * 3600);
+    CHECK(snap2.upcomingEvents.size() == 4);
+    CHECK(snap2.pendingTodos.size() == 4);
+    CHECK(snap2.lastGlobalSyncTime == kBaseUtc + 1800);
+    for (const auto& s : snap2.config.sources) {
+        CHECK(s.lastSyncTime == kBaseUtc + 1800);
+        CHECK(s.eventCount == 1);
+        CHECK(s.todoCount == 1);
+    }
+
+    // 3. Pre-parsed payload path swaps vectors directly without needing raw icsBody
+    CalendarSyncEngine::SourceFetchPayload preParsed;
+    preParsed.sourceId = "src-0";
+    preParsed.ok = true;
+    preParsed.hasParsed = true;
+    CalendarEvent ev;
+    ev.uid = "preparsed-evt";
+    ev.occurrenceId = "preparsed-evt@" + std::to_string(kBaseUtc + 300);
+    ev.summary = "Preparsed Meeting";
+    ev.startUtcSec = kBaseUtc + 300;
+    ev.endUtcSec = kBaseUtc + 1800;
+    preParsed.parsed.events.push_back(ev);
+    std::vector<CalendarSyncEngine::SourceFetchPayload> batch;
+    batch.push_back(std::move(preParsed));
+    CHECK(engine.applyFetchedPayloads(std::move(batch), kBaseUtc + 3600, 8 * 3600) == 1);
+    const auto snap3 = engine.buildSnapshot(kBaseUtc, 8 * 3600);
+    bool foundPreparsed = false;
+    for (const auto& item : snap3.upcomingEvents) {
+        if (item.uid == "preparsed-evt" && item.sourceName == "Source 0") foundPreparsed = true;
+    }
+    CHECK(foundPreparsed);
+}
+
 } // namespace
 
 int main() {
@@ -438,6 +640,7 @@ int main() {
     testUrlAndPathSecurityValidation();
     testEngineReminderWindowDismissSnoozeAndSources();
     testLocalFileAdapterAndLosslessSettingsJson();
+    testConcurrentFetchAndHttp304Caching();
 
     if (gFailures == 0) {
         std::cout << "calendar_sync_test: ALL PASSED\n";
