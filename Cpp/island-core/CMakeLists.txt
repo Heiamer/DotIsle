@@ -7,11 +7,12 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+string(REGEX REPLACE "/RTC[1csu]+" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
 string(REGEX REPLACE "/RTC[1csu]+" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
 add_compile_options(
   "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/WX;/EHsc;/permissive->"
   "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/external:anglebrackets;/external:W0>"
-  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:/fsanitize=address>
+  $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Debug>>:/fsanitize=address>
 )
 add_link_options($<$<CONFIG:Debug>:/INCREMENTAL:NO>)
 if(MSVC)
@@ -241,7 +242,7 @@ if(BUILD_TESTING)
   add_executable(island_process_e2e_test tests/island_process_e2e_test.cpp)
   target_include_directories(island_process_e2e_test PRIVATE include)
   target_compile_definitions(island_process_e2e_test PRIVATE DOTISLE_LYRICISLAND_EXE="$<TARGET_FILE:LyricIsland>")
-  add_dependencies(LyricIsland island_process_e2e_test)
+  add_dependencies(island_process_e2e_test LyricIsland)
   add_test(NAME island_process_e2e COMMAND island_process_e2e_test)
   set_tests_properties(island_process_e2e PROPERTIES TIMEOUT 60)
   add_executable(d2d_warp_dpi_golden_test tests/d2d_warp_dpi_golden_test.cpp)
