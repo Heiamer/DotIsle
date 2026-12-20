@@ -997,13 +997,20 @@ bool Model::configure(View command, const Object& value) {
             data = existing;
         } else if (key == L"TaskbarStyle")
             require(data.GetString() == L"Transparent" || data.GetString() == L"Pill", L"任务栏外观无效");
-        else if (key == L"TaskbarDockAlign")
+        else if (key == L"TaskbarDockAlign") {
             require(data.GetString() == L"Free" || data.GetString() == L"Auto" || data.GetString() == L"Left" ||
                         data.GetString() == L"Right",
                     L"任务栏停靠方式无效");
-        else if (key == L"TaskbarPosition") {
+            auto tb = next.GetNamedObject(L"taskbar", Object{});
+            tb.SetNamedValue(L"alignMode", data);
+            next.SetNamedValue(L"taskbar", tb);
+        } else if (key == L"TaskbarPosition") {
             require(data.GetNumber() >= 0 && data.GetNumber() <= 100, L"任务栏位置须在 0 和 100 之间");
             next.SetNamedValue(L"TaskbarDockAlign", str(L"Free"));
+            auto tb = next.GetNamedObject(L"taskbar", Object{});
+            tb.SetNamedValue(L"positionPct", data);
+            tb.SetNamedValue(L"alignMode", str(L"Free"));
+            next.SetNamedValue(L"taskbar", tb);
         } else if (key == L"TaskbarWidth")
             require(data.GetNumber() >= 220 && data.GetNumber() <= 640, L"任务栏宽度须在 220 和 640 之间");
         else if (key == L"SystemStateHintPlacement")
@@ -1105,6 +1112,7 @@ bool Model::configure(View command, const Object& value) {
     if (field(value, L"key") == L"Language") {
         i18n::setLanguage(i18n::wideToUtf8(field(next, L"Language", L"auto")));
         localizeBuiltinWorkflows(next);
+        if (window) PostMessageW(window, Settings::changed, 0, 0);
     }
     if (noticeKind == L"osdPreview" &&
         field(config, L"SystemStateHintPlacement") != field(next, L"SystemStateHintPlacement"))
@@ -1120,7 +1128,8 @@ bool Model::configure(View command, const Object& value) {
         setting == L"NotificationsEnabled")
         sounds.poll(false);
     if (setting == L"SelectedSources" || setting == L"IgnoredSources" || setting == L"PlayerResponseMode" ||
-        setting == L"BrowserMediaEnabled" || setting == L"LocalFolders" || setting == L"OnlineSongInfo") {
+        setting == L"BrowserMediaEnabled" || setting == L"LocalFolders" || setting == L"OnlineSongInfo" ||
+        setting == L"NeteaseCdpPort") {
         auto policy = policyOf(next);
         if (*policy != *server.mediaPolicy.load()) server.mediaPolicy.store(std::move(policy));
         config = next;
@@ -2442,6 +2451,9 @@ uint64_t Model::computeStateFingerprint() const {
     }
 
     mix(enabled ? 1 : 0);
+    mix(renderFaulted ? 1 : 0);
+    mix(static_cast<uint64_t>(renderFaultCount));
+    mixStr(renderFaultReason);
     mixStr(selected);
     mixStr(error);
     mixStr(pendingPage);
@@ -2869,7 +2881,7 @@ void Model::snapshot(const Object& state) {
     }
     if (!cachedCapabilities) {
         cachedCapabilities = Object::Parse(
-            LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":true,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true})");
+            LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":true,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true,"moduleManagement":false})");
     }
     const bool gsmtcOk = server.media ? server.media->gsmtcAvailable.load(std::memory_order_relaxed) : true;
     const bool exclusiveOk = server.media ? server.media->exclusiveAdaptersAvailable.load(std::memory_order_relaxed)
@@ -3487,6 +3499,9 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         renderFaultCount = 0;
         if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
         if (window) PostMessageW(window, Settings::renderReset, 0, 0);
+        markStateChanged();
+        publish(true);
+        refreshStateRevision();
         response.SetNamedValue(L"retrying", flag(true));
         SetEvent(server.wake.get());
         return;
@@ -3503,6 +3518,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
     } else if (command == L"reloadSettings") {
         const bool reloaded = reloadSettingsFromDisk();
         require(reloaded, error.empty() ? L"重新加载 settings.json 失败" : error.c_str());
+        publish(true);
+        refreshStateRevision();
         response.SetNamedValue(L"reloaded", flag(true));
         snapshot(response);
     } else if (command == L"collectLogs") {
@@ -4683,6 +4700,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         auto id = field(value, L"id");
         require(!id.empty(), L"缺少收件箱条目 ID");
         unreadInbox.markRead(wideToUtf8(id), &imAggregator);
+        markStateChanged();
         response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
         response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
     } else if (command == L"inboxMarkSourceRead") {
@@ -4691,20 +4709,24 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         if (src == unread_inbox::InboxSource::All || src == unread_inbox::InboxSource::System) {
             notifications.markAllRead();
         }
+        markStateChanged();
         response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
         response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
     } else if (command == L"inboxMarkAllRead") {
         unreadInbox.markAllRead(&imAggregator);
         notifications.markAllRead();
+        markStateChanged();
         response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
         response.SetNamedValue(L"imAggregator", imAggregatorSnapshot());
     } else if (command == L"inboxClearRead") {
         const size_t cleared = unreadInbox.clearRead();
+        markStateChanged();
         response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
         response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
     } else if (command == L"inboxClearAll") {
         const size_t cleared = unreadInbox.clearAll(&imAggregator);
         notifications.clear(L"");
+        markStateChanged();
         response.SetNamedValue(L"cleared", num(static_cast<double>(cleared)));
         response.SetNamedValue(L"unreadInbox", unreadInboxSnapshot());
     } else if (command == L"getCalendarState") {
@@ -6260,6 +6282,7 @@ bool Model::reloadSettingsFromDisk() {
     telemetry.requestImmediateMetrics();
     markSettingsChanged();
     markWidgetsChanged();
+    if (window) PostMessageW(window, Settings::changed, 0, 0);
     return true;
 }
 

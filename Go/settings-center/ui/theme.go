@@ -159,6 +159,9 @@ func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[strin
 	if enabled, ok := settings["Animation"].(bool); ok {
 		reduced = !enabled
 	}
+	if rm, ok := settings["ReduceMotionEnabled"].(bool); ok {
+		reduced = rm
+	}
 	return Palette{Scheme: s, Dark: dark, HighContrast: high, DynamicColor: dynamic, ReducedMotion: reduced, BackgroundProminent: s}
 }
 

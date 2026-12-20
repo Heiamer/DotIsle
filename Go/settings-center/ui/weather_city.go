@@ -214,7 +214,7 @@ func (a *App) cityPromptView(c *ui.Context) {
 			label60(c, "按网络 IP 估算（wttr.in），不上传 GPS。", 148, locationTop+7, 12, t.secondary, 400, dw-172)
 			statusY := float32(213)
 			if draft.location != "" {
-				label60(c, "定位结果："+draft.location+" · 请确认或直接修改", 24, statusY, 12, t.secondary, 400, dw-48)
+				label60(c, i18n.Tf("center.weather.location_result", draft.location), 24, statusY, 12, t.secondary, 400, dw-48)
 				statusY += 20
 			}
 			if draft.error != "" {

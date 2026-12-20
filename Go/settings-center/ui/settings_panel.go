@@ -48,6 +48,14 @@ func settingLeaf(tab uint8) uint8 {
 	return tab
 }
 
+func (a *App) resolveSettingTab(tab uint8) uint8 {
+	leaf := settingLeaf(tab)
+	if leaf == 9 && !a.moduleManagementEnabled() {
+		return 3
+	}
+	return leaf
+}
+
 const settingHighlightDuration = 2200 * time.Millisecond
 
 type settingsPanelState struct {
@@ -153,7 +161,7 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 		s.Primary, s.OnPrimary, s.PrimaryContainer = t.blue, t.onBlue, t.rowActive
 	}
 	state := &a.settingsPanel
-	category, group, section := settingGroupForTab(settingLeaf(a.SettingsTab))
+	category, group, section := settingGroupForTab(a.resolveSettingTab(a.SettingsTab))
 	ts := textScale(c)
 
 	panel := ui.Box(c.Key("settings-in-shell")).Absolute().Left(0).Top(0).Width(w).Height(h).Label("点屿设置视图")
@@ -256,9 +264,10 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 		// 2. Flat COUI 17 category pill bar (eliminates nested dual-sidebar).
 		top = a.settingsCategoryBar(c, t, category, 0, top, w) + 10
 
-		// 3. Flat subcategory pill bar when category has multiple sections.
-		if len(group.sections) > 1 {
-			top = a.settingsSubcategories(c, t, group.sections, section.tab, 0, top, w) + 10
+		// 3. Flat subcategory pill bar when category has multiple visible sections.
+		visible := a.visibleSections(group.sections)
+		if len(visible) > 1 {
+			top = a.settingsSubcategories(c, t, visible, section.tab, 0, top, w) + 10
 		}
 
 		// 4. COUI 17 PreferenceCategory header + subtitle.

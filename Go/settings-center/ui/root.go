@@ -117,6 +117,8 @@ type App struct {
 	pluginImporting   bool
 	extensionPending  map[string]bool
 	notificationIcons notificationIconCache
+	pendingLang       string
+	pendingLangUntil  time.Time
 
 	// DotIsle 1.0 control-center shell (B/C/D/E) state.
 	homeView60            int
@@ -409,10 +411,21 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 		}
 		if lang, ok := a.settings()["Language"].(string); ok && lang != "" {
 			norm := i18n.NormalizeLanguageSetting(lang)
-			if a.Prefs.Language != norm {
-				a.Prefs.Language = norm
+			if a.pendingLang != "" {
+				if norm == a.pendingLang || time.Now().After(a.pendingLangUntil) {
+					a.pendingLang = ""
+					a.pendingLangUntil = time.Time{}
+				} else {
+					norm = ""
+				}
 			}
-			i18n.SetLanguage(norm)
+			if norm != "" {
+				if a.Prefs.Language != norm {
+					a.Prefs.Language = norm
+					a.savePrefs()
+				}
+				i18n.SetLanguage(norm)
+			}
 		}
 		a.syncExtensionPages()
 		a.applyPendingPage()
@@ -580,7 +593,7 @@ func (a *App) openSettings(tab uint8) {
 	if a.Page != PageSettings {
 		a.dismissPageDialogs60()
 	}
-	_, section := settingLocation(settingLeaf(tab))
+	_, section := settingLocation(a.resolveSettingTab(tab))
 	tab = section.tab
 	if a.Page != PageSettings {
 		a.settingsPanel = settingsPanelState{returnPage: a.Page}

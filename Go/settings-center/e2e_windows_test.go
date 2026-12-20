@@ -125,6 +125,27 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 						"version":       "5.6.3",
 						"processId":     os.Getpid(),
 						"stateRevision": rev,
+						"capabilities": map[string]any{
+							"moduleManagement": false,
+						},
+						"aiSessions": map[string]any{
+							"settings": prefs.DefaultAiSessionMonitor().ToMap(),
+							"status":   "awaiting_approval",
+							"summary": map[string]any{
+								"total":            1,
+								"active":           1,
+								"awaitingApproval": 1,
+							},
+							"sessions": []any{
+								map[string]any{
+									"id":         "s1",
+									"provider":   "Claude Code",
+									"status":     "awaiting_approval",
+									"approvalId": "a1",
+									"title":      "E2E Session",
+								},
+							},
+						},
 						"settings": map[string]any{
 							"SettingsTheme": "Dark",
 						},
@@ -147,6 +168,20 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 			}
 			if ok, _ := reply["success"].(bool); !ok {
 				t.Fatalf("island.Request(%q) returned non-success: %#v", tc.cmd, reply)
+			}
+			if tc.cmd == "state" {
+				aiObj, ok := reply["aiSessions"].(map[string]any)
+				if !ok {
+					t.Fatalf("state reply aiSessions must be object, got %T", reply["aiSessions"])
+				}
+				sessions, ok := aiObj["sessions"].([]any)
+				if !ok || len(sessions) != 1 {
+					t.Fatalf("state reply aiSessions.sessions = %#v, want 1 session", aiObj["sessions"])
+				}
+				row, ok := sessions[0].(map[string]any)
+				if !ok || row["id"] != "s1" {
+					t.Fatalf("state reply aiSessions.sessions[0] = %#v, want id=s1", sessions[0])
+				}
 			}
 		}
 

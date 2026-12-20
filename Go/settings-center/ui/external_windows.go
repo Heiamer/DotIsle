@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"dotisle/settings/i18n"
 	"golang.org/x/sys/windows"
 )
 
@@ -62,6 +63,6 @@ func (a *App) openPluginExamplesDir() {
 		return
 	}
 	if err := a.openExternalTarget(dir); err != nil {
-		a.pushToast("无法打开示例目录：" + dir)
+		a.pushToast(i18n.Tf("center.toast.open_examples_failed", dir))
 	}
 }

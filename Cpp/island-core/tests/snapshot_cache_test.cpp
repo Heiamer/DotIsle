@@ -261,6 +261,74 @@ static void runUnitTests(Settings& server, Model& model) {
         expect(afterWidgetsRev.widgets > afterSettingsRev.widgets, "widgetAdd failed to advance widgets revision");
         expect(afterWidgetsRev.state > afterSettingsRev.state, "widgetAdd failed to advance stateRevision");
     }
+
+    // Batch C2: capabilities.moduleManagement == false, renderRetry/inbox/reloadSettings revision bumps,
+    // NeteaseCdpPort hot-reload, and two-way taskbar dock sync.
+    {
+        Object snap;
+        model.snapshot(snap);
+        auto caps = snap.GetNamedObject(L"capabilities");
+        expect(caps.HasKey(L"moduleManagement") && !caps.GetNamedBoolean(L"moduleManagement"),
+               "capabilities.moduleManagement must be explicitly false");
+
+        // renderRetry must bump stateRevision.
+        const uint64_t revBeforeRetry = model.stateRevision();
+        Object retryReq, retryResp;
+        model.dispatch(L"renderRetry", retryReq, retryResp);
+        expect(retryResp.GetNamedBoolean(L"retrying", false), "renderRetry should report retrying=true");
+        expect(model.stateRevision() > revBeforeRetry, "renderRetry must bump stateRevision");
+
+        // inbox* mutations must bump stateRevision.
+        const uint64_t revBeforeInbox = model.stateRevision();
+        Object inboxReq, inboxResp;
+        model.dispatch(L"inboxMarkAllRead", inboxReq, inboxResp);
+        expect(model.stateRevision() > revBeforeInbox, "inboxMarkAllRead must bump stateRevision");
+
+        const uint64_t revBeforeClear = model.stateRevision();
+        Object clearReq, clearResp;
+        model.dispatch(L"inboxClearAll", clearReq, clearResp);
+        expect(model.stateRevision() > revBeforeClear, "inboxClearAll must bump stateRevision");
+
+        // reloadSettings must publish and refresh stateRevision before taking response snapshot.
+        const uint64_t revBeforeReload = model.stateRevision();
+        Object reloadReq, reloadResp;
+        model.dispatch(L"reloadSettings", reloadReq, reloadResp);
+        expect(reloadResp.GetNamedBoolean(L"reloaded", false), "reloadSettings should report reloaded=true");
+        expect(model.stateRevision() > revBeforeReload, "reloadSettings must bump stateRevision");
+        expect(reloadResp.HasKey(L"settings"), "reloadSettings response must include snapshot settings");
+
+        // NeteaseCdpPort update must hot-reload server.mediaPolicy->neteaseCdpPort.
+        Object cdpReq, cdpResp;
+        cdpReq.SetNamedValue(L"key", str(L"NeteaseCdpPort"));
+        cdpReq.SetNamedValue(L"value", str(L"9444"));
+        model.dispatch(L"update", cdpReq, cdpResp);
+        auto policy = server.mediaPolicy.load();
+        expect(policy && policy->neteaseCdpPort == 9444, "NeteaseCdpPort update must hot-reload mediaPolicy");
+
+        // Two-way taskbar sync: TaskbarDockAlign -> taskbar.alignMode, TaskbarPosition -> taskbar.positionPct + Free.
+        Object alignReq, alignResp;
+        alignReq.SetNamedValue(L"key", str(L"TaskbarDockAlign"));
+        alignReq.SetNamedValue(L"value", str(L"Left"));
+        model.dispatch(L"update", alignReq, alignResp);
+        Object alignSnap;
+        model.snapshot(alignSnap);
+        auto tbAfterAlign = alignSnap.GetNamedObject(L"settings").GetNamedObject(L"taskbar");
+        expect(field(tbAfterAlign, L"alignMode") == L"Left", "TaskbarDockAlign must mirror into taskbar.alignMode");
+
+        Object posReq, posResp;
+        posReq.SetNamedValue(L"key", str(L"TaskbarPosition"));
+        posReq.SetNamedValue(L"value", num(42));
+        model.dispatch(L"update", posReq, posResp);
+        Object posSnap;
+        model.snapshot(posSnap);
+        auto settingsAfterPos = posSnap.GetNamedObject(L"settings");
+        auto tbAfterPos = settingsAfterPos.GetNamedObject(L"taskbar");
+        expect(field(settingsAfterPos, L"TaskbarDockAlign") == L"Free",
+               "TaskbarPosition must set TaskbarDockAlign=Free");
+        expect(field(tbAfterPos, L"alignMode") == L"Free", "TaskbarPosition must mirror alignMode=Free into taskbar");
+        expect(static_cast<int>(tbAfterPos.GetNamedNumber(L"positionPct", -1)) == 42,
+               "TaskbarPosition must mirror positionPct into taskbar");
+    }
 }
 
 static void runBenchmark(Model& model) {

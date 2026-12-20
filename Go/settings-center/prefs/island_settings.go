@@ -866,6 +866,59 @@ func MigrateLegacySettingsFile(dataDir string) (bool, error) {
 	return true, nil
 }
 
+// ReadLanguageSetting reads the persisted "Language" field from
+// <dataDir>/settings.json, returning ("", false) if missing, oversized, or invalid.
+func ReadLanguageSetting(dataDir string) (string, bool) {
+	if strings.TrimSpace(dataDir) == "" {
+		return "", false
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil || len(raw) > 2*1024*1024 {
+		return "", false
+	}
+	var root map[string]any
+	if err := json.Unmarshal(StripUTF8BOM(raw), &root); err != nil || root == nil {
+		return "", false
+	}
+	lang, ok := root["Language"].(string)
+	if !ok || strings.TrimSpace(lang) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(lang), true
+}
+
+// SaveLanguageSetting atomically updates "Language" in <dataDir>/settings.json
+// when LyricIsland.exe is offline. Missing files are initialized from
+// DefaultIslandSettingsMap(); corrupted or oversized files are left untouched
+// and return an error.
+func SaveLanguageSetting(dataDir, lang string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return ErrPrefs("数据目录为空，无法写入语言设置")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	var root map[string]any
+	switch {
+	case os.IsNotExist(err):
+		root = DefaultIslandSettingsMap()
+	case err != nil:
+		return err
+	default:
+		if len(raw) > 2*1024*1024 {
+			return ErrPrefs("settings.json 超过大小上限，原文件已保留")
+		}
+		if err := json.Unmarshal(StripUTF8BOM(raw), &root); err != nil {
+			return err
+		}
+		if root == nil {
+			return ErrPrefs("settings.json 不是合法的 JSON 对象，原文件已保留")
+		}
+	}
+	root["Language"] = strings.TrimSpace(lang)
+	return atomicSave(settingsPath, root)
+}
+
 // ---- internal map helpers ---------------------------------------------------
 
 func readMapBool(m map[string]any, key string, def bool) bool {

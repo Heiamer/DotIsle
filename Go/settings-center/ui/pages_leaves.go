@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"time"
 
 	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
@@ -514,11 +515,13 @@ func (a *App) appearanceColorsBody(c *ui.Context, p *Palette, x, y, w float32) f
 		a.pushNative("DynamicColorHighContrast", !contrast)
 	})
 	rule60(c, &t, x+24, y+82, w-48)
-	animationOn := a.leafBool("Animation", !a.Prefs.ReducedMotion)
-	settingToggleRow(c, p, "减少动态效果", "减少动态效果", "保留状态反馈，减少弹性与过渡", x+24, y+88, w-48, !animationOn, func() {
-		a.Prefs.ReducedMotion = animationOn
+	reduced := a.reducedMotion()
+	settingToggleRow(c, p, "减少动态效果", "减少动态效果", "保留状态反馈，减少弹性与过渡", x+24, y+88, w-48, reduced, func() {
+		nextReduced := !reduced
+		a.Prefs.ReducedMotion = nextReduced
 		a.savePrefs()
-		a.pushNative("Animation", !animationOn)
+		a.pushNative("ReduceMotionEnabled", nextReduced)
+		a.pushNative("Animation", !nextReduced)
 	})
 	y += 180
 	label60(c, "控制中心配色独立于专辑封面与系统强调色。", x+4, y, 12, t.secondary, 400, w-8)
@@ -736,6 +739,13 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		a.Prefs.Language = norm
 		a.savePrefs()
 		i18n.SetLanguage(norm)
+		a.pendingLang = norm
+		a.pendingLangUntil = time.Now().Add(5 * time.Second)
+		if !a.Connected {
+			if err := prefs.SaveLanguageSetting(a.Data, norm); err != nil {
+				a.reportMappedError("偏好设置", "语言保存", err)
+			}
+		}
 		a.pushNative("Language", norm)
 		a.Refresh()
 	})
@@ -1151,6 +1161,9 @@ func (a *App) leafModuleVersion(id string) string {
 }
 
 func (a *App) moduleManagerBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+	if !a.moduleManagementEnabled() {
+		return a.aboutBody(c, p, x, y, w)
+	}
 	t := theme60(p)
 	state, _ := a.State["moduleManagement"].(map[string]any)
 	if state == nil {

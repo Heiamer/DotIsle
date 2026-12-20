@@ -127,20 +127,36 @@ func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 	}
 }
 
-func TestModuleManagerTabRoutesDirectlyWithoutFallback(t *testing.T) {
+func TestModuleManagerTabCapabilityGating(t *testing.T) {
+	// Capability off (default / false): tab 9 and legacy tab 246 route cleanly to tab 3 (About and Updates)
+	// and ModuleManager is excluded from search and visible sections.
 	a := newTestApp(t)
 	a.Page = PageOverview60
+	a.State["capabilities"] = map[string]any{"moduleManagement": false}
 
-	for _, tc := range []struct {
-		req, want uint8
-	}{
-		{9, 9},
-		{246, 9},
-	} {
-		a.openSettings(tc.req)
-		if a.Page != PageSettings || a.SettingsTab != tc.want {
-			t.Fatalf("openSettings(%d) routed to page=%d tab=%d, want tab=%d", tc.req, a.Page, a.SettingsTab, tc.want)
+	for _, req := range []uint8{9, 246} {
+		a.openSettings(req)
+		if a.Page != PageSettings || a.SettingsTab != 3 {
+			t.Fatalf("capability-off openSettings(%d) routed to page=%d tab=%d, want PageSettings/tab=3", req, a.Page, a.SettingsTab)
 		}
+	}
+	if items := a.searchSettingsItems("模块管理"); len(items) != 0 {
+		t.Fatalf("capability-off searchSettingsItems(模块管理) returned %d items, want 0", len(items))
+	}
+	if matches := a.searchPaletteMatches("ModuleManager"); len(matches) != 0 {
+		t.Fatalf("capability-off searchPaletteMatches(ModuleManager) returned %d items, want 0", len(matches))
+	}
+
+	// Capability on (true): tab 9 and legacy tab 246 route directly to tab 9 and appear in search.
+	a.State["capabilities"] = map[string]any{"moduleManagement": true}
+	for _, req := range []uint8{9, 246} {
+		a.openSettings(req)
+		if a.Page != PageSettings || a.SettingsTab != 9 {
+			t.Fatalf("capability-on openSettings(%d) routed to page=%d tab=%d, want PageSettings/tab=9", req, a.Page, a.SettingsTab)
+		}
+	}
+	if items := a.searchSettingsItems("模块管理"); len(items) == 0 {
+		t.Fatal("capability-on searchSettingsItems(模块管理) returned 0 items, want >= 1")
 	}
 }
 

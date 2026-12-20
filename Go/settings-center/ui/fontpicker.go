@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"dotisle/settings/i18n"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows/registry"
 )
@@ -288,7 +289,7 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 			Button(c, &a.Palette, "确认更换", dw-142, dh-62, 114, 44, "确认更换", "", false,
 				p.selected != "", func() {
 					a.pushNative("IslandFontFamily", p.selected)
-					a.pushToast("灵动岛字体已切换为 " + p.selected)
+					a.pushToast(i18n.Tf("center.toast.island_font_switched", p.selected))
 					open = false
 				})
 		})

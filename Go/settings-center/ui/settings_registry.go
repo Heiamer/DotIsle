@@ -441,7 +441,39 @@ func settingGroupForTab(tab uint8) (int, settingCategory, settingSection) {
 	return 0, settingsCategories[0], settingsCategories[0].sections[0]
 }
 
+func (a *App) moduleManagementEnabled() bool {
+	if a == nil || a.State == nil {
+		return false
+	}
+	caps, ok := a.State["capabilities"].(map[string]any)
+	if !ok {
+		return false
+	}
+	enabled, _ := caps["moduleManagement"].(bool)
+	return enabled
+}
+
+func (a *App) sectionAllowed(sec settingSection) bool {
+	if sec.tab == 9 {
+		return a != nil && a.moduleManagementEnabled()
+	}
+	return true
+}
+
+func (a *App) visibleSections(sections []settingSection) []settingSection {
+	out := make([]settingSection, 0, len(sections))
+	for _, sec := range sections {
+		if a.sectionAllowed(sec) {
+			out = append(out, sec)
+		}
+	}
+	return out
+}
+
 func (a *App) controlAllowed(ctrl settingControl) bool {
+	if ctrl.tab == 9 && (a == nil || !a.moduleManagementEnabled()) {
+		return false
+	}
 	if ctrl.extPage != 0 && a != nil && !a.extensionEnabled(ctrl.extPage) {
 		return false
 	}
@@ -464,10 +496,13 @@ func searchSettings(query string, matches []uint8) []uint8 {
 	query = strings.TrimSpace(query)
 	for _, category := range settingsCategories {
 		for _, section := range category.sections {
+			if section.tab == 9 {
+				continue
+			}
 			matched := sectionMatchesQuery(category, section, query)
 			if !matched {
 				for _, ctrl := range section.controls {
-					if ctrl.extPage != 0 {
+					if ctrl.extPage != 0 || ctrl.tab == 9 {
 						continue
 					}
 					if controlMatchesQuery(category, section, ctrl, query) {
@@ -488,6 +523,9 @@ func (a *App) searchSettings(query string, matches []uint8) []uint8 {
 	query = strings.TrimSpace(query)
 	for _, category := range settingsCategories {
 		for _, section := range category.sections {
+			if !a.sectionAllowed(section) {
+				continue
+			}
 			matched := sectionMatchesQuery(category, section, query)
 			if !matched {
 				for _, ctrl := range section.controls {
@@ -516,6 +554,9 @@ func (a *App) searchSettingsItems(query string) []settingsSearchItem {
 	var items []settingsSearchItem
 	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
+			if !a.sectionAllowed(section) {
+				continue
+			}
 			if sectionMatchesQuery(category, section, query) {
 				items = append(items, settingsSearchItem{
 					tab:      section.tab,
@@ -528,6 +569,9 @@ func (a *App) searchSettingsItems(query string) []settingsSearchItem {
 	}
 	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
+			if !a.sectionAllowed(section) {
+				continue
+			}
 			for _, ctrl := range section.controls {
 				if !a.controlAllowed(ctrl) {
 					continue
@@ -580,6 +624,9 @@ func (a *App) searchPaletteMatches(query string) []paletteMatch {
 	}
 	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
+			if !a.sectionAllowed(section) {
+				continue
+			}
 			if sectionMatchesQuery(category, section, query) {
 				matches = append(matches, paletteMatch{
 					kind:     paletteMatchSection,
@@ -593,6 +640,9 @@ func (a *App) searchPaletteMatches(query string) []paletteMatch {
 	}
 	for _, category := range allSearchableCategories() {
 		for _, section := range category.sections {
+			if !a.sectionAllowed(section) {
+				continue
+			}
 			for _, ctrl := range section.controls {
 				if !a.controlAllowed(ctrl) {
 					continue

@@ -121,9 +121,29 @@ func TestLocaleCatalogKeyAndPlaceholderParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		var m map[string]string
-		if err := json.Unmarshal(raw, &m); err != nil {
-			t.Fatalf("parse %s: %v", name, err)
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		tok, err := dec.Token()
+		if err != nil || tok != json.Delim('{') {
+			t.Fatalf("parse %s: expected JSON object start, got %v (%v)", name, tok, err)
+		}
+		m := make(map[string]string)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				t.Fatalf("parse %s key: %v", name, err)
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				t.Fatalf("parse %s: expected string key, got %T", name, keyTok)
+			}
+			if _, dup := m[key]; dup {
+				t.Errorf("%s contains duplicate key %q", name, key)
+			}
+			var val string
+			if err := dec.Decode(&val); err != nil {
+				t.Fatalf("parse %s value for %q: %v", name, key, err)
+			}
+			m[key] = val
 		}
 		return m
 	}
@@ -132,6 +152,11 @@ func TestLocaleCatalogKeyAndPlaceholderParity(t *testing.T) {
 	en := load("en-US.json")
 	if len(zh) == 0 {
 		t.Fatal("zh-CN.json is empty")
+	}
+
+	// Verify C++ updater key resolves in both locales.
+	if strings.TrimSpace(zh["updater.err_copy_updater"]) == "" || strings.TrimSpace(en["updater.err_copy_updater"]) == "" {
+		t.Fatal("updater.err_copy_updater must be present and non-empty in both zh-CN.json and en-US.json")
 	}
 
 	var missingInEn, extraInEn []string
@@ -172,6 +197,46 @@ func TestLocaleCatalogKeyAndPlaceholderParity(t *testing.T) {
 		ev := en[k]
 		if extract(zv) != extract(ev) {
 			t.Errorf("placeholder mismatch for %q: zh=%q (%s) vs en=%q (%s)", k, zv, extract(zv), ev, extract(ev))
+		}
+	}
+
+	// Verify static i18n.T/i18n.Tf keys and CJK literals in Go UI map to existing catalog entries.
+	zhVals := make(map[string]struct{}, len(zh))
+	for _, v := range zh {
+		zhVals[v] = struct{}{}
+	}
+	keyCallRe := regexp.MustCompile(`\bi18n\.(?:T|Tf)\s*\(\s*"([^"]+)"`)
+	uiLitRe := regexp.MustCompile(`\b(?:heading60|label60|pushToast|i18n\.Tr|i18n\.Trf)\s*\(\s*(?:[a-zA-Z_][a-zA-Z0-9_]*\s*,\s*)?"((?:[^"\\]|\\.)*)"`)
+	cjkRe := regexp.MustCompile(`[\p{Han}]`)
+	uiDir := filepath.Join(root, "Go", "settings-center", "ui")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		t.Fatalf("readdir %s: %v", uiDir, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(uiDir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		text := string(raw)
+		for _, m := range keyCallRe.FindAllStringSubmatch(text, -1) {
+			if _, ok := zh[m[1]]; !ok {
+				t.Errorf("%s references missing i18n key %q", entry.Name(), m[1])
+			}
+		}
+		for _, m := range uiLitRe.FindAllStringSubmatch(text, -1) {
+			var decoded string
+			if err := json.Unmarshal([]byte(`"`+m[1]+`"`), &decoded); err != nil {
+				decoded = m[1]
+			}
+			if cjkRe.MatchString(decoded) {
+				if _, ok := zhVals[decoded]; !ok {
+					t.Errorf("%s has unmapped CJK UI literal %q", entry.Name(), decoded)
+				}
+			}
 		}
 	}
 }
