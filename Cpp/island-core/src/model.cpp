@@ -2978,6 +2978,14 @@ void Model::preview(View command, const Object& value) {
 }
 
 void Model::dispatch(View command, const IJsonValue& payload, const Object& response) {
+    const uint64_t beforeMutationEpoch = mutationEpoch;
+    struct WakeGuard {
+        Model& self;
+        uint64_t before;
+        ~WakeGuard() {
+            if (self.mutationEpoch != before && self.server.wake) SetEvent(self.server.wake.get());
+        }
+    } wakeGuard{*this, beforeMutationEpoch};
     if (command == L"checkUpdate") command = L"updateCheck";
     if (command == L"updateApply") command = L"updateInstall";
     auto value = payload && payload.ValueType() == JsonValueType::Object ? payload.GetObject() : Object{};
