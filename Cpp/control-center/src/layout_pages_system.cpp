@@ -1047,21 +1047,44 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
         }
 
         {
-            LayoutItem seg{};
-            seg.id = "seg_sys_start_page";
-            seg.kind = LayoutItemKind::SegmentedControl;
-            seg.interactive = true;
-            seg.title = tr(locale, "cc.system.start_page", "控制中心默认打开页面");
-            seg.options = {
-                tr(locale, "cc.nav.overview_short", "概览"),     tr(locale, "cc.nav.island_short", "灵动岛"),
-                tr(locale, "cc.nav.widgets_short", "组件"),      tr(locale, "cc.nav.appearance_short", "外观"),
-                tr(locale, "cc.nav.integrations_short", "集成"), tr(locale, "cc.nav.system_short", "系统"),
-            };
-            seg.selectedIndex = startPageIndex(s.controlCenterStartPage);
-            seg.radius = theme.radii.segmentedOuter;
-            YGNodeRef n = yb.addBoundChild(col, std::move(seg));
-            YGNodeStyleSetHeight(n, 60.0f);
-            YGNodeStyleSetMargin(n, YGEdgeTop, 4.0f);
+            LayoutItem lbl{};
+            lbl.id = "lbl_sys_start_page";
+            lbl.kind = LayoutItemKind::NavSectionLabel;
+            lbl.title = tr(locale, "cc.system.start_page", "控制中心默认打开页面");
+            YGNodeRef ln = yb.addBoundChild(col, std::move(lbl));
+            YGNodeStyleSetHeight(ln, 18.0f);
+            YGNodeStyleSetMargin(ln, YGEdgeTop, 6.0f);
+
+            YGNodeRef startPageRow = yb.addChild(col);
+            YGNodeStyleSetFlexDirection(startPageRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(startPageRow, YGWrapWrap);
+            YGNodeStyleSetGap(startPageRow, YGGutterAll, 8.0f);
+
+            const int activeStartIdx = startPageIndex(s.controlCenterStartPage);
+            const std::array<std::pair<const char*, std::string>, 9> startPages = {{
+                {"island", tr(locale, "cc.nav.island_short", "灵动岛")},
+                {"focus_clipboard", tr(locale, "cc.nav.focus_clipboard_short", "专注")},
+                {"widgets", tr(locale, "cc.nav.widgets_short", "组件")},
+                {"music_lyrics", tr(locale, "cc.nav.music_lyrics_short", "音乐")},
+                {"notifications_devices", tr(locale, "cc.nav.notifications_devices_short", "通知")},
+                {"ai_quota", tr(locale, "cc.nav.ai_quota_short", "额度")},
+                {"mail_verify", tr(locale, "cc.nav.mail_verify_short", "邮箱")},
+                {"health_reminders", tr(locale, "cc.nav.health_reminders_short", "健康")},
+                {"system", tr(locale, "cc.nav.system_short", "系统")},
+            }};
+            for (int idx = 0; idx < static_cast<int>(startPages.size()); ++idx) {
+                LayoutItem chip{};
+                chip.id = std::string("chip_start_page_") + startPages[idx].first;
+                chip.kind = LayoutItemKind::FilterChip;
+                chip.interactive = true;
+                chip.title = startPages[idx].second;
+                chip.active = (activeStartIdx == idx);
+                chip.radius = 16.0f;
+                YGNodeRef cn = yb.addBoundChild(startPageRow, std::move(chip));
+                YGNodeStyleSetHeight(cn, 32.0f);
+                YGNodeStyleSetPadding(cn, YGEdgeHorizontal, 12.0f);
+                YGNodeStyleSetMinWidth(cn, 84.0f);
+            }
         }
 
         // Diagnostics & Maintenance Action Capsules

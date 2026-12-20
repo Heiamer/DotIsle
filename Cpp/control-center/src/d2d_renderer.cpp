@@ -1710,9 +1710,37 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             drawSquircleFilled(r, item.radius, item.active ? theme.accentSoftBg : theme.tileOffBg);
             drawSquircleStroke(r, item.radius, item.active ? theme.accentSolid : theme.tileOffBorder,
                                item.active ? 1.8f : 1.0f);
-            drawText(item.title, Rect{r.x + 14.0f, r.y + 46.0f, r.w - 28.0f, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_BOLD,
-                     theme.inkPrimary);
-            drawText(item.subtitle, Rect{r.x + 14.0f, r.y + 65.0f, r.w - 28.0f, 16.0f}, 11.0f,
+
+            // Miniature optical material swatch preview (aligned with preview_svg.cpp)
+            const bool isLightMat = (item.materialId == "LightField");
+            const bool isAcrylic = (item.materialId == "AcrylicClassic");
+            const Gradient swatchGrad =
+                isLightMat  ? Gradient{Color::fromHex(0xFFFFFF, 1.0f), Color::fromHex(0xEAF1FC, 1.0f)}
+                : isAcrylic ? Gradient{Color::fromHex(0x2B3548, 1.0f), Color::fromHex(0x1E2636, 1.0f)}
+                            : Gradient{Color::fromHex(0x151923, 1.0f), Color::fromHex(0x0E121A, 1.0f)};
+            const Color swatchBorder = isLightMat ? Color::fromHex(0x0F172A, 0.12f) : Color::fromHex(0xFFFFFF, 0.16f);
+            const Rect swatchRect{r.x + 14.0f, r.y + 14.0f, 54.0f, 30.0f};
+            drawSquircleGradient(swatchRect, 10.0f, swatchGrad);
+            drawSquircleStroke(swatchRect, 10.0f, swatchBorder, 1.0f);
+            if (auto* dotBrush = useSolidBrush(theme.accentSolid)) {
+                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(swatchRect.x + 14.0f, swatchRect.y + 15.0f), 5.0f, 5.0f),
+                                 dotBrush);
+            }
+            const Color barColor = isLightMat ? Color::fromHex(0x334155, 0.75f) : Color::fromHex(0xE2E8F0, 0.75f);
+            drawSquircleFilled(Rect{swatchRect.x + 24.0f, swatchRect.y + 13.0f, 20.0f, 4.0f}, 2.0f, barColor);
+
+            if (item.active) {
+                const float cx = r.right() - 22.0f;
+                const float cy = r.y + 22.0f;
+                if (auto* badgeBrush = useSolidBrush(theme.accentSolid)) {
+                    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 10.0f, 10.0f), badgeBrush);
+                }
+                drawIcon(IconId::Check, cx - 6.5f, cy - 6.5f, 13.0f, theme.inkOnAccent);
+            }
+
+            drawText(item.title, Rect{r.x + 14.0f, r.y + 50.0f, std::max(40.0f, r.w - 28.0f), 18.0f}, 13.5f,
+                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x + 14.0f, r.y + 68.0f, std::max(40.0f, r.w - 28.0f), 16.0f}, 11.0f,
                      DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
             break;
         }

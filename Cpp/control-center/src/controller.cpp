@@ -2,6 +2,7 @@
 #include "cc/appearance_model.h"
 #include "cc/i18n.h"
 #include "cc/m3e_primitives.h"
+#include "cc/string_util.h"
 #include "cc/system_model.h"
 
 #include <algorithm>
@@ -415,20 +416,6 @@ void Controller::emitSystemCommand(std::string_view command, const JsonValue& pa
 }
 
 namespace {
-
-std::string formatPlaceholder(std::string tpl, std::string_view token, std::string_view value) {
-    std::size_t pos = 0;
-    while ((pos = tpl.find(token, pos)) != std::string::npos) {
-        tpl.replace(pos, token.size(), value);
-        pos += value.size();
-    }
-    return tpl;
-}
-
-std::string trState(const ControlCenterState& state, std::string_view key, std::string_view fallback) {
-    const std::string loc = i18n::resolveLocale(state.store.settings().language);
-    return i18n::trFor(loc, key, fallback);
-}
 
 DesktopWidgetItem* findWidgetById(ControlCenterState& state, std::string_view id) {
     auto& list = state.store.settings().desktopWidgets;
@@ -2130,10 +2117,10 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return false;
     }
 
-    // Default start page segmented control
-    if (item.id == "seg_sys_start_page" && !item.options.empty()) {
-        const float rel = std::clamp((clickX - item.rect.x) / std::max(1.0f, item.rect.w), 0.0f, 0.999f);
-        const int idx = static_cast<int>(rel * static_cast<float>(item.options.size()));
+    // Default start page chip selector (9 active Control Center pages)
+    if (item.id.starts_with("chip_start_page_")) {
+        const std::string_view suffix = std::string_view(item.id).substr(16);
+        const int idx = startPageIndex(suffix);
         const std::string nextPage = startPageByIndex(idx);
         if (s.controlCenterStartPage != nextPage) {
             s.controlCenterStartPage = nextPage;

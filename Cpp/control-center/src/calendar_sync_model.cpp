@@ -11,27 +11,6 @@
 namespace dotisle::cc {
 namespace {
 
-bool readBool(const JsonValue& obj, std::string_view key, bool fallback) {
-    if (const auto* v = obj.find(key); v && v->isBool()) return v->asBool();
-    return fallback;
-}
-
-int readInt(const JsonValue& obj, std::string_view key, int fallback) {
-    if (const auto* v = obj.find(key); v && v->isNumber()) return static_cast<int>(std::lround(v->asNumber()));
-    return fallback;
-}
-
-std::int64_t readInt64(const JsonValue& obj, std::string_view key, std::int64_t fallback) {
-    if (const auto* v = obj.find(key); v && v->isNumber())
-        return static_cast<std::int64_t>(std::llround(v->asNumber()));
-    return fallback;
-}
-
-std::string readStr(const JsonValue& obj, std::string_view key, std::string fallback = {}) {
-    if (const auto* v = obj.find(key); v && v->isString()) return v->asString();
-    return fallback;
-}
-
 std::string normalizeSourceType(std::string_view raw) {
     std::string lower;
     lower.reserve(raw.size());
@@ -268,17 +247,17 @@ JsonValue CalendarSourceItem::toConfigJson() const {
 CalendarSourceItem CalendarSourceItem::fromJson(const JsonValue& obj) {
     CalendarSourceItem item;
     if (!obj.isObject()) return item;
-    item.id = readStr(obj, "id");
-    item.name = readStr(obj, "name", item.id);
-    item.type = normalizeSourceType(readStr(obj, "type", "IcsUrl"));
-    item.url = readStr(obj, "url");
+    item.id = readStrAllowEmpty(obj, "id");
+    item.name = readStrAllowEmpty(obj, "name", item.id);
+    item.type = normalizeSourceType(readStrAllowEmpty(obj, "type", "IcsUrl"));
+    item.url = readStrAllowEmpty(obj, "url");
     item.enabled = readBool(obj, "enabled", true);
-    item.colorHex = readStr(obj, "colorHex", "#2563EB");
+    item.colorHex = readStrAllowEmpty(obj, "colorHex", "#2563EB");
     item.refreshIntervalMinutes = readInt(obj, "refreshIntervalMinutes", 30);
-    item.username = readStr(obj, "username");
-    item.credentialRef = readStr(obj, "credentialRef");
+    item.username = readStrAllowEmpty(obj, "username");
+    item.credentialRef = readStrAllowEmpty(obj, "credentialRef");
     item.lastSyncTime = readInt64(obj, "lastSyncTime", 0);
-    item.lastError = readStr(obj, "lastError");
+    item.lastError = readStrAllowEmpty(obj, "lastError");
     item.eventCount = readInt(obj, "eventCount", 0);
     item.todoCount = readInt(obj, "todoCount", 0);
     item.clamp();
@@ -340,50 +319,50 @@ CalendarSyncSettings CalendarSyncSettings::fromJson(const JsonValue& obj, const 
 CalendarReminderSummary CalendarReminderSummary::fromJson(const JsonValue& obj) {
     CalendarReminderSummary r;
     if (!obj.isObject()) return r;
-    r.uid = readStr(obj, "uid");
-    r.occurrenceId = readStr(obj, "occurrenceId", r.uid);
-    r.sourceId = readStr(obj, "sourceId");
-    r.sourceName = readStr(obj, "sourceName");
-    r.colorHex = normalizeHexColor(readStr(obj, "colorHex", "#2563EB"), "#2563EB");
-    r.summary = readStr(obj, "summary");
-    r.location = readStr(obj, "location");
-    r.meetingUrl = readStr(obj, "meetingUrl");
-    r.meetingPlatform = readStr(obj, "meetingPlatform");
+    r.uid = readStrAllowEmpty(obj, "uid");
+    r.occurrenceId = readStrAllowEmpty(obj, "occurrenceId", r.uid);
+    r.sourceId = readStrAllowEmpty(obj, "sourceId");
+    r.sourceName = readStrAllowEmpty(obj, "sourceName");
+    r.colorHex = normalizeHexColor(readStrAllowEmpty(obj, "colorHex", "#2563EB"), "#2563EB");
+    r.summary = readStrAllowEmpty(obj, "summary");
+    r.location = readStrAllowEmpty(obj, "location");
+    r.meetingUrl = readStrAllowEmpty(obj, "meetingUrl");
+    r.meetingPlatform = readStrAllowEmpty(obj, "meetingPlatform");
     r.startUtcSec = readInt64(obj, "startUtcSec", 0);
     r.endUtcSec = readInt64(obj, "endUtcSec", 0);
     r.secondsUntilStart = std::max<std::int64_t>(0, readInt64(obj, "secondsUntilStart", 0));
-    r.countdownText = readStr(obj, "countdownText", "00:00");
-    r.timeRangeText = readStr(obj, "timeRangeText");
+    r.countdownText = readStrAllowEmpty(obj, "countdownText", "00:00");
+    r.timeRangeText = readStrAllowEmpty(obj, "timeRangeText");
     return r;
 }
 
 CalendarEventSummary CalendarEventSummary::fromJson(const JsonValue& obj) {
     CalendarEventSummary e;
     if (!obj.isObject()) return e;
-    e.uid = readStr(obj, "uid");
-    e.occurrenceId = readStr(obj, "occurrenceId", e.uid);
-    e.sourceId = readStr(obj, "sourceId");
-    e.sourceName = readStr(obj, "sourceName");
-    e.colorHex = normalizeHexColor(readStr(obj, "colorHex", "#2563EB"), "#2563EB");
-    e.summary = readStr(obj, "summary");
-    e.location = readStr(obj, "location");
-    e.meetingUrl = readStr(obj, "meetingUrl");
-    e.meetingPlatform = readStr(obj, "meetingPlatform");
+    e.uid = readStrAllowEmpty(obj, "uid");
+    e.occurrenceId = readStrAllowEmpty(obj, "occurrenceId", e.uid);
+    e.sourceId = readStrAllowEmpty(obj, "sourceId");
+    e.sourceName = readStrAllowEmpty(obj, "sourceName");
+    e.colorHex = normalizeHexColor(readStrAllowEmpty(obj, "colorHex", "#2563EB"), "#2563EB");
+    e.summary = readStrAllowEmpty(obj, "summary");
+    e.location = readStrAllowEmpty(obj, "location");
+    e.meetingUrl = readStrAllowEmpty(obj, "meetingUrl");
+    e.meetingPlatform = readStrAllowEmpty(obj, "meetingPlatform");
     e.startUtcSec = readInt64(obj, "startUtcSec", 0);
     e.endUtcSec = readInt64(obj, "endUtcSec", 0);
     e.allDay = readBool(obj, "allDay", false);
-    e.timeRangeText = readStr(obj, "timeRangeText");
+    e.timeRangeText = readStrAllowEmpty(obj, "timeRangeText");
     return e;
 }
 
 CalendarTodoSummary CalendarTodoSummary::fromJson(const JsonValue& obj) {
     CalendarTodoSummary t;
     if (!obj.isObject()) return t;
-    t.uid = readStr(obj, "uid");
-    t.sourceId = readStr(obj, "sourceId");
-    t.sourceName = readStr(obj, "sourceName");
-    t.summary = readStr(obj, "summary");
-    t.status = readStr(obj, "status", "NEEDS-ACTION");
+    t.uid = readStrAllowEmpty(obj, "uid");
+    t.sourceId = readStrAllowEmpty(obj, "sourceId");
+    t.sourceName = readStrAllowEmpty(obj, "sourceName");
+    t.summary = readStrAllowEmpty(obj, "summary");
+    t.status = readStrAllowEmpty(obj, "status", "NEEDS-ACTION");
     t.dueUtcSec = readInt64(obj, "dueUtcSec", 0);
     t.hasDue = readBool(obj, "hasDue", false);
     t.completed = readBool(obj, "completed", false);

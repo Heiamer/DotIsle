@@ -568,9 +568,12 @@ int main() {
     CC_CHECK(!state.store.settings().alertAutoDismissEnabled);
     CC_CHECK(!changedKeys.empty() && changedKeys.back() == "AlertAutoDismissEnabled");
 
-    // Change ControlCenterStartPage segmented control (6 canonical options: index 3 at 0.55f = appearance)
-    clickCenter("seg_sys_start_page", 0.55f);
-    CC_CHECK(state.store.settings().controlCenterStartPage == "appearance");
+    // Change ControlCenterStartPage chip selector (9 active pages)
+    clickCenter("chip_start_page_music_lyrics");
+    CC_CHECK(state.store.settings().controlCenterStartPage == "music_lyrics");
+    CC_CHECK(!changedKeys.empty() && changedKeys.back() == "ControlCenterStartPage");
+    clickCenter("chip_start_page_ai_quota");
+    CC_CHECK(state.store.settings().controlCenterStartPage == "ai_quota");
     CC_CHECK(!changedKeys.empty() && changedKeys.back() == "ControlCenterStartPage");
 
     // Hero actions: Check Update, Open Data Dir, Reload Island

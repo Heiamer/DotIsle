@@ -1487,10 +1487,10 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                 emitIcon(out, IconId::Check, cx - 6.5f, cy - 6.5f, 13.0f, theme.inkOnAccent);
             }
 
-            out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 58.0f)
+            out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 62.0f)
                 << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 73.0f) << "\" font-size=\"11\" fill=\""
+            out << "<text x=\"" << fmtF(r.x + 14.0f) << "\" y=\"" << fmtF(r.y + 79.0f) << "\" font-size=\"11\" fill=\""
                 << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
             break;
         }

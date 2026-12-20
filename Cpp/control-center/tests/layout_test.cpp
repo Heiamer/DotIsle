@@ -3,6 +3,7 @@
 #include "test_check.h"
 #include <cmath>
 #include <iostream>
+#include <unordered_set>
 
 namespace {
 
@@ -68,6 +69,44 @@ int main() {
         CC_CHECK(!rectsOverlap(t2->rect, t3->rect));
         CC_CHECK(!rectsOverlap(t3->rect, t4->rect));
         CC_CHECK(t1->rect.x >= toggles->rect.x && t2->rect.right() <= toggles->rect.right());
+
+        // Zero duplicate item IDs on Island page and duplicate controls removed
+        std::unordered_set<std::string> seenIds;
+        for (const auto& item : tree.items) {
+            if (!item.id.empty()) {
+                CC_CHECK(seenIds.insert(item.id).second);
+            }
+        }
+        CC_CHECK(tree.findById("sw_hide_fullscreen") == nullptr);
+        CC_CHECK(tree.findById("card_lyrics_material") == nullptr);
+        CC_CHECK(tree.findById("app_mat_smoked") == nullptr);
+        CC_CHECK(tree.findById("app_mat_light") == nullptr);
+        CC_CHECK(tree.findById("app_mat_acrylic") == nullptr);
+        CC_CHECK(tree.findById("slider_app_opacity") == nullptr);
+        CC_CHECK(tree.findById("slider_capsule_radius") == nullptr);
+
+        // Unified optical material & frost card retains primary IDs and 92px MaterialCard height
+        for (const char* matId : {"mat_smoked", "mat_light", "mat_acrylic"}) {
+            const auto* mat = tree.findById(matId);
+            CC_CHECK(mat != nullptr);
+            CC_CHECK(mat->kind == LayoutItemKind::MaterialCard);
+            CC_CHECK(mat->rect.h >= 90.0f);
+        }
+        for (const char* uniqueId :
+             {"slider_opacity", "slider_radius", "slider_card_frost", "slider_card_acrylic", "slider_expanded_radius",
+              "sw_cover_overlay", "sw_music_glow", "sw_high_contrast", "sw_reduce_motion"}) {
+            CC_CHECK(tree.findById(uniqueId) != nullptr);
+        }
+
+        // All five Island segmented controls pass the >= 54px top-label height gate
+        for (const char* segId : {"seg_dock_mode", "seg_persistent_style", "seg_persistent_theme", "seg_pill_order",
+                                  "seg_multi_monitor_mode"}) {
+            const auto* seg = tree.findById(segId);
+            CC_CHECK(seg != nullptr);
+            CC_CHECK(seg->kind == LayoutItemKind::SegmentedControl);
+            CC_CHECK(seg->rect.h >= 54.0f);
+            CC_CHECK(!seg->title.empty());
+        }
     }
 
     // 2. Narrow viewport (820x640) collapses gracefully to 1 column with zero overlap

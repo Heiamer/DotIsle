@@ -152,36 +152,60 @@ int main() {
 
     // 6. Start page, channel & source normalization
     {
-        CC_CHECK(normalizeStartPage("overview") == "overview");
+        // All 9 canonical active pages
         CC_CHECK(normalizeStartPage("island") == "island");
+        CC_CHECK(normalizeStartPage("island_core") == "island");
+        CC_CHECK(normalizeStartPage("focus_clipboard") == "focus_clipboard");
         CC_CHECK(normalizeStartPage("widgets") == "widgets");
+        CC_CHECK(normalizeStartPage("music_lyrics") == "music_lyrics");
+        CC_CHECK(normalizeStartPage("notifications_devices") == "notifications_devices");
+        CC_CHECK(normalizeStartPage("ai_quota") == "ai_quota");
+        CC_CHECK(normalizeStartPage("mail_verify") == "mail_verify");
+        CC_CHECK(normalizeStartPage("mailbox") == "mail_verify");
+        CC_CHECK(normalizeStartPage("health_reminders") == "health_reminders");
+        CC_CHECK(normalizeStartPage("system") == "system");
+
+        // Legacy values are preserved losslessly for round-trip compatibility
+        CC_CHECK(normalizeStartPage("overview") == "overview");
         CC_CHECK(normalizeStartPage("appearance") == "appearance");
         CC_CHECK(normalizeStartPage("integrations") == "integrations");
-        CC_CHECK(normalizeStartPage("system") == "system");
-        // Legacy Go values are preserved losslessly for round-trip compatibility
         CC_CHECK(normalizeStartPage("TIMERS") == "timers");
         CC_CHECK(normalizeStartPage("TODOS") == "todos");
+        CC_CHECK(normalizeStartPage("focus") == "focus");
         CC_CHECK(normalizeStartPage("settings") == "settings");
-        CC_CHECK(normalizeStartPage("invalid") == "overview");
+        CC_CHECK(normalizeStartPage("invalid") == "island");
+        CC_CHECK(normalizeStartPage("") == "island");
 
-        // Index mapping aligns canonical & legacy values to the 6 native pages
+        // Index mapping aligns canonical & legacy values to the 9 active pages
+        CC_CHECK(startPageIndex("island") == 0);
         CC_CHECK(startPageIndex("overview") == 0);
-        CC_CHECK(startPageIndex("island") == 1);
+        CC_CHECK(startPageIndex("appearance") == 0);
+        CC_CHECK(startPageIndex("focus_clipboard") == 1);
+        CC_CHECK(startPageIndex("timers") == 1);
+        CC_CHECK(startPageIndex("todos") == 1);
+        CC_CHECK(startPageIndex("focus") == 1);
         CC_CHECK(startPageIndex("widgets") == 2);
-        CC_CHECK(startPageIndex("appearance") == 3);
+        CC_CHECK(startPageIndex("music_lyrics") == 3);
+        CC_CHECK(startPageIndex("notifications_devices") == 4);
         CC_CHECK(startPageIndex("integrations") == 4);
-        CC_CHECK(startPageIndex("timers") == 4);
-        CC_CHECK(startPageIndex("todos") == 4);
-        CC_CHECK(startPageIndex("focus") == 4);
-        CC_CHECK(startPageIndex("system") == 5);
-        CC_CHECK(startPageIndex("settings") == 5);
+        CC_CHECK(startPageIndex("ai_quota") == 5);
+        CC_CHECK(startPageIndex("mail_verify") == 6);
+        CC_CHECK(startPageIndex("mailbox") == 6);
+        CC_CHECK(startPageIndex("health_reminders") == 7);
+        CC_CHECK(startPageIndex("system") == 8);
+        CC_CHECK(startPageIndex("settings") == 8);
 
-        CC_CHECK(startPageByIndex(0) == "overview");
-        CC_CHECK(startPageByIndex(1) == "island");
+        CC_CHECK(startPageByIndex(-1) == "island");
+        CC_CHECK(startPageByIndex(0) == "island");
+        CC_CHECK(startPageByIndex(1) == "focus_clipboard");
         CC_CHECK(startPageByIndex(2) == "widgets");
-        CC_CHECK(startPageByIndex(3) == "appearance");
-        CC_CHECK(startPageByIndex(4) == "integrations");
-        CC_CHECK(startPageByIndex(5) == "system");
+        CC_CHECK(startPageByIndex(3) == "music_lyrics");
+        CC_CHECK(startPageByIndex(4) == "notifications_devices");
+        CC_CHECK(startPageByIndex(5) == "ai_quota");
+        CC_CHECK(startPageByIndex(6) == "mail_verify");
+        CC_CHECK(startPageByIndex(7) == "health_reminders");
+        CC_CHECK(startPageByIndex(8) == "system");
+        CC_CHECK(startPageByIndex(99) == "system");
 
         CC_CHECK(normalizeUpdateChannel("BETA") == "beta");
         CC_CHECK(normalizeUpdateChannel("stable") == "stable");

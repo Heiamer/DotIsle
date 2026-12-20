@@ -527,6 +527,30 @@ int main() {
         CC_CHECK(pb->find("future_pill_field")->asString() == "preserve-me");
     }
 
+    // 11. Shared JSON field reader helpers (readBool, readInt, readInt64, readNonEmptyStr, readStrAllowEmpty)
+    {
+        auto obj = parseJson(R"json({
+            "flag": true,
+            "count": 41.6,
+            "big": 9007199254740000,
+            "emptyStr": "",
+            "nonEmpty": "hello",
+            "wrongType": 123
+        })json");
+        CC_CHECK(obj.has_value());
+        CC_CHECK(readBool(*obj, "flag", false) == true);
+        CC_CHECK(readBool(*obj, "missing", true) == true);
+        CC_CHECK(readBool(*obj, "wrongType", true) == true);
+        CC_CHECK(readInt(*obj, "count", 0) == 42);
+        CC_CHECK(readInt(*obj, "missing", 7) == 7);
+        CC_CHECK(readInt64(*obj, "big", 0) == 9007199254740000LL);
+        CC_CHECK(readNonEmptyStr(*obj, "emptyStr", "fallback") == "fallback");
+        CC_CHECK(readNonEmptyStr(*obj, "nonEmpty", "fallback") == "hello");
+        CC_CHECK(readNonEmptyStr(*obj, "wrongType", "fallback") == "fallback");
+        CC_CHECK(readStrAllowEmpty(*obj, "emptyStr", "fallback") == "");
+        CC_CHECK(readStrAllowEmpty(*obj, "missing", "fallback") == "fallback");
+    }
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }

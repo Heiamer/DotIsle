@@ -172,18 +172,29 @@ int main() {
 
     // 2. resolveStartPageId & formatWin32HotkeyCombo (aligned with island-core Shortcut::parse)
     {
-        CC_CHECK(resolveStartPageId("overview") == PageId::Island);
+        // All 9 canonical start-page keys round-trip cleanly to PageId
         CC_CHECK(resolveStartPageId("island") == PageId::Island);
-        CC_CHECK(resolveStartPageId("focus") == PageId::FocusClipboard);
+        CC_CHECK(resolveStartPageId("focus_clipboard") == PageId::FocusClipboard);
         CC_CHECK(resolveStartPageId("widgets") == PageId::Widgets);
-        CC_CHECK(resolveStartPageId("music") == PageId::MusicLyrics);
-        CC_CHECK(resolveStartPageId("appearance") == PageId::Island);
-        CC_CHECK(resolveStartPageId("notifications") == PageId::NotificationsDevices);
+        CC_CHECK(resolveStartPageId("music_lyrics") == PageId::MusicLyrics);
+        CC_CHECK(resolveStartPageId("notifications_devices") == PageId::NotificationsDevices);
         CC_CHECK(resolveStartPageId("ai_quota") == PageId::AiQuota);
+        CC_CHECK(resolveStartPageId("mail_verify") == PageId::MailVerify);
+        CC_CHECK(resolveStartPageId("health_reminders") == PageId::HealthReminders);
+        CC_CHECK(resolveStartPageId("system") == PageId::System);
+        // Legacy aliases remain compatible
+        CC_CHECK(resolveStartPageId("overview") == PageId::Island);
+        CC_CHECK(resolveStartPageId("appearance") == PageId::Island);
+        CC_CHECK(resolveStartPageId("focus") == PageId::FocusClipboard);
+        CC_CHECK(resolveStartPageId("timers") == PageId::FocusClipboard);
+        CC_CHECK(resolveStartPageId("todos") == PageId::FocusClipboard);
+        CC_CHECK(resolveStartPageId("music") == PageId::MusicLyrics);
+        CC_CHECK(resolveStartPageId("notifications") == PageId::NotificationsDevices);
+        CC_CHECK(resolveStartPageId("integrations") == PageId::NotificationsDevices);
         CC_CHECK(resolveStartPageId("mail") == PageId::MailVerify);
+        CC_CHECK(resolveStartPageId("mailbox") == PageId::MailVerify);
         CC_CHECK(resolveStartPageId("health") == PageId::HealthReminders);
         CC_CHECK(resolveStartPageId("settings") == PageId::System);
-        CC_CHECK(resolveStartPageId("system") == PageId::System);
 
         auto altQ = formatWin32HotkeyCombo(static_cast<std::uint32_t>('Q'), false, true, false, false);
         CC_CHECK(altQ.has_value() && *altQ == "Alt+Q");

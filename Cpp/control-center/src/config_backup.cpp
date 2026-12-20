@@ -1,5 +1,6 @@
 #include "cc/config_backup.h"
 #include "cc/i18n.h"
+#include "cc/string_util.h"
 
 #include <algorithm>
 #include <array>
@@ -46,24 +47,6 @@ constexpr std::array<std::string_view, 24> kRecognizedSettingsKeys = {
     "ClipboardHotkey",
     "UpdateChannel",
 };
-
-std::string formatPlaceholder(std::string tpl, std::string_view token, std::string_view value) {
-    std::size_t pos = 0;
-    while ((pos = tpl.find(token, pos)) != std::string::npos) {
-        tpl.replace(pos, token.size(), value);
-        pos += value.size();
-    }
-    return tpl;
-}
-
-std::string toLowerAscii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (unsigned char ch : sv) {
-        out.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    return out;
-}
 
 std::string formatUtcTimestamp(bool compact) {
     const auto now = std::chrono::system_clock::now();
