@@ -27,20 +27,17 @@ void expect(bool condition, const char* message) {
 }
 
 constexpr wchar_t kOwnerClassName[] = L"DotIsle.QA.Win32Runtime.MenuOwner";
-constexpr UINT_PTR kTimerPostQuit = 101;
-constexpr UINT_PTR kTimerDestroyOwner = 102;
+constexpr UINT kMsgPostQuit = WM_APP + 1;
+constexpr UINT kMsgDestroyOwner = WM_APP + 2;
 
 LRESULT CALLBACK ownerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_TIMER) {
-        KillTimer(hwnd, wp);
-        if (wp == kTimerPostQuit) {
-            PostQuitMessage(42);
-            return 0;
-        }
-        if (wp == kTimerDestroyOwner) {
-            DestroyWindow(hwnd);
-            return 0;
-        }
+    if (msg == kMsgPostQuit) {
+        PostQuitMessage(static_cast<int>(wp));
+        return 0;
+    }
+    if (msg == kMsgDestroyOwner) {
+        DestroyWindow(hwnd);
+        return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -65,6 +62,36 @@ HWND createHiddenOwner() {
     return owner;
 }
 
+bool probeDirectCompositionAvailable() noexcept {
+    Microsoft::WRL::ComPtr<ID3D11Device> d3d;
+    auto tryD3D = [&](D3D_DRIVER_TYPE driver) -> HRESULT {
+        return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                 D3D11_SDK_VERSION, d3d.ReleaseAndGetAddressOf(), nullptr, nullptr);
+    };
+    if (FAILED(tryD3D(D3D_DRIVER_TYPE_HARDWARE)) && FAILED(tryD3D(D3D_DRIVER_TYPE_WARP))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+    if (FAILED(d3d.As(&dxgi))) return false;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
+    if (FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = 64;
+    desc.Height = 64;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain;
+    if (FAILED(factory->CreateSwapChainForComposition(dxgi.Get(), &desc, nullptr, &swapChain))) return false;
+    Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp;
+    return SUCCEEDED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&dcomp)));
+}
+
 void testFloatingMenuLifecycle() {
     std::vector<floating_menu::FloatingMenuItem> items;
     items.push_back({1u, L"Option A", true, false, false, false});
@@ -78,7 +105,7 @@ void testFloatingMenuLifecycle() {
     // 1A. PostQuitMessage(42) during modal floating menu must return promptly and preserve WM_QUIT(42).
     {
         HWND owner = createHiddenOwner();
-        expect(SetTimer(owner, kTimerPostQuit, 50, nullptr) != 0, "failed to arm WM_QUIT timer");
+        expect(PostMessageW(owner, kMsgPostQuit, 42u, 0) != FALSE, "failed to post WM_QUIT trigger");
         const auto start = std::chrono::steady_clock::now();
         const UINT choice = floating_menu::showFloatingMenu(owner, POINT{120, 120}, items, opts);
         const auto elapsedMs =
@@ -96,7 +123,7 @@ void testFloatingMenuLifecycle() {
     // 1B. External DestroyWindow(owner) during modal floating menu must exit immediately without hanging.
     {
         HWND owner = createHiddenOwner();
-        expect(SetTimer(owner, kTimerDestroyOwner, 50, nullptr) != 0, "failed to arm DestroyWindow timer");
+        expect(PostMessageW(owner, kMsgDestroyOwner, 0, 0) != FALSE, "failed to post DestroyWindow trigger");
         const auto start = std::chrono::steady_clock::now();
         const UINT choice = floating_menu::showFloatingMenu(owner, POINT{120, 120}, items, opts);
         const auto elapsedMs =
@@ -108,9 +135,21 @@ void testFloatingMenuLifecycle() {
 }
 
 void testStartupSignatureOverlayLifecycle() {
+    const bool hasDcomp = probeDirectCompositionAvailable();
     startup::StartupSignatureOverlay overlay;
     startup::LaunchContext launch{};
     const bool started = overlay.tryStart(L"", launch, true);
+    if (!hasDcomp && !started) {
+        const auto compact = startup::computeCompactOverlayRect({0, 0, 1920, 1080}, 96u);
+        expect(compact.width > 0 && compact.height > 0, "compact overlay rect must be non-empty");
+        expect(compact.width < 1920 && compact.height < 1080, "compact overlay rect must not be fullscreen");
+        expect(!overlay.active(), "overlay must remain inactive when DComp is unavailable");
+        overlay.destroy();
+        overlay.destroy();
+        std::puts(
+            "[INFO] DirectComposition unavailable on headless runner; verified compact rect & idempotent destroy");
+        return;
+    }
     expect(started, "StartupSignatureOverlay::tryStart should succeed");
     expect(overlay.active(), "StartupSignatureOverlay should be active after tryStart");
 
@@ -243,10 +282,18 @@ void testWin32RuntimeStressLoop() {
     fs::create_directories(dir, ec);
 
     // 5A. Repeated StartupSignatureOverlay start + external DestroyWindow + idempotent destroy cycles.
+    const bool hasDcomp = probeDirectCompositionAvailable();
     for (int i = 0; i < 3; ++i) {
         startup::StartupSignatureOverlay overlay;
         startup::LaunchContext launch{};
-        expect(overlay.tryStart(L"", launch, true), "stress: StartupSignatureOverlay::tryStart failed");
+        const bool started = overlay.tryStart(L"", launch, true);
+        if (!hasDcomp && !started) {
+            expect(!overlay.active(), "stress: overlay should remain inactive without DComp");
+            overlay.destroy();
+            overlay.destroy();
+            continue;
+        }
+        expect(started, "stress: StartupSignatureOverlay::tryStart failed");
         HWND hwnd = FindWindowW(L"DotIsle.Core.StartupSignature", nullptr);
         expect(hwnd != nullptr && IsWindow(hwnd), "stress: StartupSignatureOverlay HWND missing");
         expect(DestroyWindow(hwnd) != FALSE, "stress: external DestroyWindow failed");
