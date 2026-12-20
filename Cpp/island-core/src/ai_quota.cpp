@@ -961,7 +961,10 @@ void AiQuotaMonitor::stop() {
     }
     {
         std::lock_guard sessionLock(sessionMutex);
-        httpSession.reset();
+        if (httpSession) {
+            WinHttpCloseHandle(static_cast<HINTERNET>(httpSession));
+            httpSession = nullptr;
+        }
     }
 }
 
@@ -970,13 +973,13 @@ void AiQuotaMonitor::setHttpHookForTest(HttpHook hook) {
     httpHook = std::move(hook);
 }
 
-HINTERNET AiQuotaMonitor::ensureHttpSession() {
+void* AiQuotaMonitor::ensureHttpSession() {
     std::lock_guard sessionLock(sessionMutex);
     if (!httpSession) {
-        httpSession.reset(WinHttpOpen(L"DotIsle/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                      WINHTTP_NO_PROXY_BYPASS, 0));
+        httpSession = WinHttpOpen(L"DotIsle/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                  WINHTTP_NO_PROXY_BYPASS, 0);
     }
-    return httpSession.get();
+    return httpSession;
 }
 
 AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
@@ -1187,7 +1190,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
         }
 
         const int64_t nowSec = unixNowSec();
-        HINTERNET session = ensureHttpSession();
+        HINTERNET session = static_cast<HINTERNET>(ensureHttpSession());
 
         std::vector<std::optional<Reading>> slotReadings(tasks.size());
         {

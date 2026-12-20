@@ -1,9 +1,5 @@
 #pragma once
 #include "ai_session.h"
-#include <windows.h>
-#undef GetObject
-#include <winhttp.h>
-#include "handles.h"
 #include <winrt/Windows.Data.Json.h>
 #include <atomic>
 #include <condition_variable>
@@ -30,7 +26,7 @@ public:
     using Object = winrt::Windows::Data::Json::JsonObject;
     using Array = winrt::Windows::Data::Json::JsonArray;
     using HttpHook =
-        std::function<std::optional<std::string>(HINTERNET session, const std::wstring& url, const std::wstring& method,
+        std::function<std::optional<std::string>(void* session, const std::wstring& url, const std::wstring& method,
                                                  const std::vector<std::pair<std::wstring, std::wstring>>& headers,
                                                  const std::string& body, bool ignoreSelfSigned, int timeoutMs)>;
 
@@ -113,7 +109,7 @@ private:
     mutable std::mutex mutex;
     std::mutex sessionMutex;
     std::condition_variable cv;
-    UniqueWinHttp httpSession;
+    void* httpSession = nullptr; // HINTERNET on Windows
     std::vector<Reading> readings;
     std::unordered_map<std::wstring, uint64_t> removedAtGen;
     PrimarySummary lastValidSummary{};
@@ -128,7 +124,7 @@ private:
     HttpHook httpHook;
     std::jthread worker;
 
-    HINTERNET ensureHttpSession();
+    void* ensureHttpSession();
     static Object readingToJson(const Reading& r);
     static PrimarySummary computePrimarySummary(const std::vector<Reading>& list, bool configured, int64_t nowSec);
     void workerLoop(std::stop_token stop);

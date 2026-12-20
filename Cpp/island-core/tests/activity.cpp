@@ -1140,11 +1140,11 @@ static void checkAiQuotaConcurrentPollingAndLifecycle() {
     {
         AiQuotaMonitor monitor;
         std::mutex mu;
-        std::unordered_set<HINTERNET> sessionsSeen;
+        std::unordered_set<void*> sessionsSeen;
         std::atomic<int> relayInFlight{0};
         std::atomic<int> maxRelayInFlight{0};
 
-        monitor.setHttpHookForTest([&](HINTERNET session, const std::wstring& url, const std::wstring& /*method*/,
+        monitor.setHttpHookForTest([&](void* session, const std::wstring& url, const std::wstring& /*method*/,
                                        const std::vector<std::pair<std::wstring, std::wstring>>& /*headers*/,
                                        const std::string& /*body*/, bool /*ignoreSelfSigned*/,
                                        int /*timeoutMs*/) -> std::optional<std::string> {
@@ -1215,7 +1215,7 @@ static void checkAiQuotaConcurrentPollingAndLifecycle() {
     {
         AiQuotaMonitor monitor;
         std::atomic<bool> releaseSlow{false};
-        monitor.setHttpHookForTest([&](HINTERNET /*session*/, const std::wstring& url, const std::wstring& /*method*/,
+        monitor.setHttpHookForTest([&](void* /*session*/, const std::wstring& url, const std::wstring& /*method*/,
                                        const std::vector<std::pair<std::wstring, std::wstring>>& /*headers*/,
                                        const std::string& /*body*/, bool /*ignoreSelfSigned*/,
                                        int /*timeoutMs*/) -> std::optional<std::string> {
@@ -1275,7 +1275,7 @@ static void checkAiQuotaConcurrentPollingAndLifecycle() {
         {
             AiQuotaMonitor monitor;
             monitor.setHttpHookForTest(
-                [](HINTERNET /*session*/, const std::wstring& /*url*/, const std::wstring& /*method*/,
+                [](void* /*session*/, const std::wstring& /*url*/, const std::wstring& /*method*/,
                    const std::vector<std::pair<std::wstring, std::wstring>>& /*headers*/, const std::string& /*body*/,
                    bool /*ignoreSelfSigned*/, int /*timeoutMs*/) -> std::optional<std::string> {
                     std::this_thread::sleep_for(std::chrono::milliseconds(80));
