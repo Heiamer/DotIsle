@@ -161,6 +161,7 @@ class UiaNodeInfo:
     is_offscreen: bool = False
     depth: int = 0
     parent_index: int = -1
+    supported_patterns: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -197,6 +198,31 @@ class ScreenshotMetrics:
         )
 
 
+UIA_CONTROL_ACTION_KINDS: frozenset[str] = frozenset(
+    {
+        "uia_toggle",
+        "uia_invoke",
+        "uia_selection_item",
+    }
+)
+FALLBACK_CONTROL_ACTION_KINDS: frozenset[str] = frozenset({"win32_click_key_fallback"})
+
+
+@dataclass
+class ControlActionResult:
+    attempted: bool = False
+    succeeded: bool = False
+    probe_kind: str = ""
+    pattern: str = ""
+    control_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    state_before: str = ""
+    state_after: str = ""
+    fallback_used: bool = False
+    error: str = ""
+
+
 @dataclass
 class InteractionReport:
     performed: bool = False
@@ -207,8 +233,11 @@ class InteractionReport:
     cursor_moved: bool = False
     mouse_move_posted: bool = False
     key_nav_posted: bool = False
+    click_posted: bool = False
+    space_key_posted: bool = False
     nchittest_responded: bool = False
     post_wm_null_responsive: bool = False
+    control_action: ControlActionResult = field(default_factory=ControlActionResult)
     notes: str = ""
 
 
@@ -303,6 +332,12 @@ def _parse_rect(raw: Any) -> UiaRect:
 def _parse_node(raw: Any) -> UiaNodeInfo | None:
     if not isinstance(raw, dict):
         return None
+    raw_patterns = raw.get("supported_patterns")
+    patterns: list[str] = []
+    if isinstance(raw_patterns, list):
+        patterns = [str(p) for p in raw_patterns if p]
+    elif isinstance(raw_patterns, str) and raw_patterns.strip():
+        patterns = [raw_patterns.strip()]
     return UiaNodeInfo(
         name=str(raw.get("name", "") or ""),
         control_type=str(raw.get("control_type", "") or ""),
@@ -313,6 +348,7 @@ def _parse_node(raw: Any) -> UiaNodeInfo | None:
         is_offscreen=bool(raw.get("is_offscreen", False)),
         depth=_coerce_int(raw.get("depth", 0)),
         parent_index=_coerce_int(raw.get("parent_index", -1), -1),
+        supported_patterns=patterns,
     )
 
 
@@ -344,6 +380,24 @@ def _parse_screenshot(raw: Any) -> ScreenshotMetrics | None:
     )
 
 
+def _parse_control_action(raw: Any) -> ControlActionResult:
+    if not isinstance(raw, dict):
+        return ControlActionResult()
+    return ControlActionResult(
+        attempted=bool(raw.get("attempted", False)),
+        succeeded=bool(raw.get("succeeded", False)),
+        probe_kind=str(raw.get("probe_kind", "") or ""),
+        pattern=str(raw.get("pattern", "") or ""),
+        control_name=str(raw.get("control_name", "") or ""),
+        control_type=str(raw.get("control_type", "") or ""),
+        automation_id=str(raw.get("automation_id", "") or ""),
+        state_before=str(raw.get("state_before", "") or ""),
+        state_after=str(raw.get("state_after", "") or ""),
+        fallback_used=bool(raw.get("fallback_used", False)),
+        error=str(raw.get("error", "") or ""),
+    )
+
+
 def _parse_interaction(raw: Any) -> InteractionReport:
     if not isinstance(raw, dict):
         return InteractionReport()
@@ -356,8 +410,11 @@ def _parse_interaction(raw: Any) -> InteractionReport:
         cursor_moved=bool(raw.get("cursor_moved", False)),
         mouse_move_posted=bool(raw.get("mouse_move_posted", False)),
         key_nav_posted=bool(raw.get("key_nav_posted", False)),
+        click_posted=bool(raw.get("click_posted", False)),
+        space_key_posted=bool(raw.get("space_key_posted", False)),
         nchittest_responded=bool(raw.get("nchittest_responded", False)),
         post_wm_null_responsive=bool(raw.get("post_wm_null_responsive", False)),
+        control_action=_parse_control_action(raw.get("control_action")),
         notes=str(raw.get("notes", "") or ""),
     )
 
@@ -528,9 +585,13 @@ public static class DotIsleUiaWin32 {
     public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_KEYUP = 0x0101;
     public const uint WM_MOUSEMOVE = 0x0200;
+    public const uint WM_LBUTTONDOWN = 0x0201;
+    public const uint WM_LBUTTONUP = 0x0202;
     public const uint SMTO_ABORTIFHUNG = 0x0002;
     public const int GWL_EXSTYLE = -20;
     public const int VK_TAB = 0x09;
+    public const int VK_SPACE = 0x20;
+    public const int MK_LBUTTON = 0x0001;
     public const uint PW_RENDERFULLCONTENT = 0x00000002;
 
     [DllImport("user32.dll")]
@@ -649,6 +710,48 @@ function Convert-RectSafe {
     }
 }
 
+function Get-SupportedInteractivePatterns {
+    param([System.Windows.Automation.AutomationElement]$El)
+    $patterns = New-Object System.Collections.ArrayList
+    $patObj = $null
+    try {
+        if ($El.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$patObj)) {
+            [void]$patterns.Add("TogglePattern")
+        }
+    } catch {}
+    $patObj = $null
+    try {
+        if ($El.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$patObj)) {
+            [void]$patterns.Add("SelectionItemPattern")
+        }
+    } catch {}
+    $patObj = $null
+    try {
+        if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$patObj)) {
+            [void]$patterns.Add("InvokePattern")
+        }
+    } catch {}
+    return @($patterns)
+}
+
+function Test-IsUnsafeWindowChromeControl {
+    param(
+        [string]$Name,
+        [string]$AutomationId
+    )
+    $combined = ("$Name $AutomationId").Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($combined)) {
+        return $false
+    }
+    $unsafeTokens = @("close", "关闭", "minimize", "最小化", "maximize", "最大化", "restore", "还原", "system")
+    foreach ($tok in $unsafeTokens) {
+        if ($combined -eq $tok -or $combined.StartsWith($tok + " ") -or $combined.EndsWith(" " + $tok)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Get-UiaNodeInfo {
     param(
         [System.Windows.Automation.AutomationElement]$El,
@@ -660,6 +763,7 @@ function Get-UiaNodeInfo {
     if ($null -ne $cur.ControlType) {
         $ctName = [string]$cur.ControlType.ProgrammaticName
     }
+    $supportedPatterns = Get-SupportedInteractivePatterns -El $El
     return [ordered]@{
         name = [string]$cur.Name
         control_type = $ctName
@@ -670,6 +774,7 @@ function Get-UiaNodeInfo {
         is_offscreen = [bool]$cur.IsOffscreen
         depth = $Depth
         parent_index = $ParentIndex
+        supported_patterns = @($supportedPatterns)
     }
 }
 
@@ -955,6 +1060,7 @@ foreach ($h in $hwnds) {
 
     $uiaRoot = $null
     $uiaNodes = New-Object System.Collections.ArrayList
+    $interactiveCandidates = New-Object System.Collections.ArrayList
     $uiaMaxDepth = 0
     $uiaError = ""
 
@@ -987,6 +1093,11 @@ foreach ($h in $hwnds) {
                             if (($depth + 1) -gt $uiaMaxDepth) {
                                 $uiaMaxDepth = $depth + 1
                             }
+                            if ($childInfo.is_enabled -and (-not $childInfo.is_offscreen) -and $childInfo.supported_patterns.Count -gt 0) {
+                                if (-not (Test-IsUnsafeWindowChromeControl -Name $childInfo.name -AutomationId $childInfo.automation_id)) {
+                                    [void]$interactiveCandidates.Add(@($child, $childInfo))
+                                }
+                            }
                             $queue.Enqueue(@($child, $depth + 1, $childIdx))
                         } catch {
                             # Ignore transient child elements that disappear mid-walk
@@ -1004,6 +1115,20 @@ foreach ($h in $hwnds) {
         }
     }
 
+    $controlActionObj = [ordered]@{
+        attempted = $false
+        succeeded = $false
+        probe_kind = ""
+        pattern = ""
+        control_name = ""
+        control_type = ""
+        automation_id = ""
+        state_before = ""
+        state_after = ""
+        fallback_used = $false
+        error = ""
+    }
+
     $interactionObj = [ordered]@{
         performed = $false
         foreground_succeeded = $false
@@ -1013,8 +1138,11 @@ foreach ($h in $hwnds) {
         cursor_moved = $false
         mouse_move_posted = $false
         key_nav_posted = $false
+        click_posted = $false
+        space_key_posted = $false
         nchittest_responded = $false
         post_wm_null_responsive = $respBefore
+        control_action = $controlActionObj
         notes = ""
     }
 
@@ -1042,10 +1170,115 @@ foreach ($h in $hwnds) {
         $interactionObj.key_nav_posted = [bool]($keyDown -and $keyUp)
 
         $interactionObj.nchittest_responded = [bool]([DotIsleUiaWin32]::ProbeNcHitTest($h, $safeX, $safeY, 2000))
+
+        # 真实探测并尝试调用标准 UIA 交互模式：TogglePattern -> SelectionItemPattern -> InvokePattern
+        $controlActionObj.attempted = $true
+        $uiaTriggered = $false
+        $lastPatternErr = ""
+        $patternPriority = @("TogglePattern", "SelectionItemPattern", "InvokePattern")
+        foreach ($targetPattern in $patternPriority) {
+            if ($uiaTriggered) {
+                break
+            }
+            foreach ($cand in $interactiveCandidates) {
+                $candEl = $cand[0]
+                $candInfo = $cand[1]
+                if ($candInfo.supported_patterns -notcontains $targetPattern) {
+                    continue
+                }
+                try {
+                    $patObj = $null
+                    if ($targetPattern -eq "TogglePattern") {
+                        if ($candEl.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$patObj)) {
+                            $togglePat = [System.Windows.Automation.TogglePattern]$patObj
+                            $beforeState = [string]$togglePat.Current.ToggleState
+                            $togglePat.Toggle()
+                            Start-Sleep -Milliseconds 80
+                            $afterState = [string]$togglePat.Current.ToggleState
+                            $controlActionObj.succeeded = $true
+                            $controlActionObj.probe_kind = "uia_toggle"
+                            $controlActionObj.pattern = "TogglePattern"
+                            $controlActionObj.control_name = [string]$candInfo.name
+                            $controlActionObj.control_type = [string]$candInfo.control_type
+                            $controlActionObj.automation_id = [string]$candInfo.automation_id
+                            $controlActionObj.state_before = $beforeState
+                            $controlActionObj.state_after = $afterState
+                            $controlActionObj.fallback_used = $false
+                            $controlActionObj.error = ""
+                            $uiaTriggered = $true
+                            break
+                        }
+                    } elseif ($targetPattern -eq "SelectionItemPattern") {
+                        if ($candEl.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$patObj)) {
+                            $selPat = [System.Windows.Automation.SelectionItemPattern]$patObj
+                            $beforeSel = [string]$selPat.Current.IsSelected
+                            $selPat.Select()
+                            Start-Sleep -Milliseconds 80
+                            $afterSel = [string]$selPat.Current.IsSelected
+                            $controlActionObj.succeeded = $true
+                            $controlActionObj.probe_kind = "uia_selection_item"
+                            $controlActionObj.pattern = "SelectionItemPattern"
+                            $controlActionObj.control_name = [string]$candInfo.name
+                            $controlActionObj.control_type = [string]$candInfo.control_type
+                            $controlActionObj.automation_id = [string]$candInfo.automation_id
+                            $controlActionObj.state_before = "IsSelected=$beforeSel"
+                            $controlActionObj.state_after = "IsSelected=$afterSel"
+                            $controlActionObj.fallback_used = $false
+                            $controlActionObj.error = ""
+                            $uiaTriggered = $true
+                            break
+                        }
+                    } elseif ($targetPattern -eq "InvokePattern") {
+                        if ($candEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$patObj)) {
+                            $invPat = [System.Windows.Automation.InvokePattern]$patObj
+                            $invPat.Invoke()
+                            Start-Sleep -Milliseconds 80
+                            $controlActionObj.succeeded = $true
+                            $controlActionObj.probe_kind = "uia_invoke"
+                            $controlActionObj.pattern = "InvokePattern"
+                            $controlActionObj.control_name = [string]$candInfo.name
+                            $controlActionObj.control_type = [string]$candInfo.control_type
+                            $controlActionObj.automation_id = [string]$candInfo.automation_id
+                            $controlActionObj.state_before = "ready"
+                            $controlActionObj.state_after = "invoked"
+                            $controlActionObj.fallback_used = $false
+                            $controlActionObj.error = ""
+                            $uiaTriggered = $true
+                            break
+                        }
+                    }
+                } catch {
+                    $lastPatternErr = "$targetPattern($($candInfo.name)): $($_.Exception.Message)"
+                }
+            }
+        }
+
+        if (-not $uiaTriggered) {
+            # 自绘/WebView2 窗口未暴露可调用的标准 UIA 交互模式，如实回退至 Win32 安全区域真实点击与 Space 键交互
+            $clickDown = [DotIsleUiaWin32]::PostMessageW($h, [DotIsleUiaWin32]::WM_LBUTTONDOWN, [IntPtr][DotIsleUiaWin32]::MK_LBUTTON, $lParamMove)
+            $clickUp = [DotIsleUiaWin32]::PostMessageW($h, [DotIsleUiaWin32]::WM_LBUTTONUP, [IntPtr]::Zero, $lParamMove)
+            $clickOk = [bool]($clickDown -and $clickUp)
+            $spaceDown = [DotIsleUiaWin32]::PostMessageW($h, [DotIsleUiaWin32]::WM_KEYDOWN, [IntPtr][DotIsleUiaWin32]::VK_SPACE, [IntPtr]::Zero)
+            $spaceUp = [DotIsleUiaWin32]::PostMessageW($h, [DotIsleUiaWin32]::WM_KEYUP, [IntPtr][DotIsleUiaWin32]::VK_SPACE, [IntPtr]::Zero)
+            $spaceOk = [bool]($spaceDown -and $spaceUp)
+            $interactionObj.click_posted = $clickOk
+            $interactionObj.space_key_posted = $spaceOk
+            $controlActionObj.fallback_used = $true
+            $controlActionObj.probe_kind = "win32_click_key_fallback"
+            $controlActionObj.pattern = "WM_LBUTTONDOWN/WM_LBUTTONUP+VK_SPACE"
+            $controlActionObj.control_name = $title
+            $controlActionObj.control_type = "Win32WindowSafeArea"
+            $controlActionObj.automation_id = ""
+            $controlActionObj.state_before = "no_uia_pattern_exposed"
+            $controlActionObj.state_after = "win32_click=$clickOk,space_key=$spaceOk"
+            $controlActionObj.succeeded = [bool]($clickOk -or $spaceOk)
+            $controlActionObj.error = $lastPatternErr
+        }
+
         Start-Sleep -Milliseconds 120
         $respAfter = [DotIsleUiaWin32]::PingWmNull($h, 2000)
         $interactionObj.post_wm_null_responsive = [bool]$respAfter
-        $interactionObj.notes = "foreground=$fgOk, cursor=($safeX,$safeY), tab_nav=$($interactionObj.key_nav_posted), wm_null_after=$respAfter"
+        $interactionObj.notes = "foreground=$fgOk, cursor=($safeX,$safeY), tab_nav=$($interactionObj.key_nav_posted), control_probe=$($controlActionObj.probe_kind), pattern=$($controlActionObj.pattern), fallback=$($controlActionObj.fallback_used), wm_null_after=$respAfter"
     }
 
     $screenshotObj = $null
@@ -1661,6 +1894,62 @@ def evaluate_screenshot_metrics(
     return True, f"截图={metrics.format_brief()}"
 
 
+def format_control_action_summary(action: ControlActionResult) -> str:
+    """格式化真实控件交互或回退点击探针摘要，严禁掩盖实际探针类型。"""
+    if not action.attempted:
+        return "控件交互=未触发"
+    label = action.control_name or action.automation_id or action.control_type or "unnamed"
+    ct = action.control_type.split(".")[-1] if action.control_type else "Unknown"
+    state_part = (
+        f"{action.state_before}->{action.state_after}"
+        if (action.state_before or action.state_after)
+        else "无状态变化记录"
+    )
+    if action.fallback_used:
+        return (
+            f"控件交互=回退[{action.probe_kind}:{action.pattern}]"
+            f"(target={label!r}, type={ct}, result={state_part}, ok={action.succeeded})"
+        )
+    return (
+        f"控件交互=UIA[{action.probe_kind}:{action.pattern}]"
+        f"(name={label!r}, type={ct}, state={state_part}, ok={action.succeeded})"
+    )
+
+
+def validate_control_action(interaction: InteractionReport) -> tuple[bool, str]:
+    """校验真实控件交互结果的自洽性，拦截失败交互与伪造 UIA 模式上报。"""
+    action = interaction.control_action
+    if not action.attempted:
+        return True, ""
+
+    if action.probe_kind in UIA_CONTROL_ACTION_KINDS:
+        if action.fallback_used:
+            return (
+                False,
+                f"控件交互报告自相矛盾：probe_kind={action.probe_kind!r} 却标记 fallback_used=True",
+            )
+        if not action.pattern:
+            return False, f"标准 UIA 交互缺少 pattern 字段（probe_kind={action.probe_kind!r}）"
+        if not action.control_type:
+            return False, f"标准 UIA 交互缺少 control_type 字段（pattern={action.pattern!r}）"
+    elif action.probe_kind in FALLBACK_CONTROL_ACTION_KINDS:
+        if not action.fallback_used:
+            return (
+                False,
+                f"回退交互报告自相矛盾：probe_kind={action.probe_kind!r} 却标记 fallback_used=False",
+            )
+    else:
+        return False, f"未知或空的控件交互探针类型：probe_kind={action.probe_kind!r}"
+
+    if not action.succeeded:
+        err_part = f", error={action.error!r}" if action.error else ""
+        return (
+            False,
+            f"真实控件交互触发失败（probe_kind={action.probe_kind}, pattern={action.pattern}{err_part}）",
+        )
+    return True, format_control_action_summary(action)
+
+
 def evaluate_center_uia_probe(
     route: str,
     probe: ProcessUiaProbeResult,
@@ -1669,6 +1958,7 @@ def evaluate_center_uia_probe(
     min_height: int = CENTER_MIN_HEIGHT,
     process_exit_code: int | None = None,
     require_screenshot: bool = False,
+    require_interaction: bool = True,
 ) -> tuple[bool, str]:
     """针对控制中心单路由 UIA 探测结果执行硬失败断言（含几何不变量与实机截图检测）。"""
     if process_exit_code is not None:
@@ -1735,11 +2025,18 @@ def evaluate_center_uia_probe(
     if not primary.responsive_before:
         return False, f"--page={route} 交互前主窗口 WM_NULL 超时无响应（hwnd={primary.hwnd_hex}）"
 
-    if not primary.interaction.performed:
-        return False, f"--page={route} 未能对主窗口执行真实 GUI 交互（hwnd={primary.hwnd_hex}）"
+    control_summary = ""
+    if require_interaction:
+        if not primary.interaction.performed:
+            return False, f"--page={route} 未能对主窗口执行真实 GUI 交互（hwnd={primary.hwnd_hex}）"
 
-    if not primary.responsive_after or not primary.interaction.post_wm_null_responsive:
-        return False, f"--page={route} 真实 GUI 交互后主窗口 WM_NULL 超时无响应（hwnd={primary.hwnd_hex}）"
+        action_ok, action_detail = validate_control_action(primary.interaction)
+        if not action_ok:
+            return False, f"--page={route} {action_detail}（hwnd={primary.hwnd_hex}）"
+        control_summary = f", {action_detail}" if action_detail else ""
+
+        if not primary.responsive_after or not primary.interaction.post_wm_null_responsive:
+            return False, f"--page={route} 真实 GUI 交互后主窗口 WM_NULL 超时无响应（hwnd={primary.hwnd_hex}）"
 
     geom_ok, geom_note = validate_uia_geometry_invariants(primary)
     if not geom_ok:
@@ -1757,11 +2054,14 @@ def evaluate_center_uia_probe(
     extra_parts = [geom_note]
     if shot_note:
         extra_parts.append(shot_note)
+    interaction_part = (
+        f"交互=({primary.interaction.notes}){control_summary}" if require_interaction else "交互=仅窗口发现校验"
+    )
     return (
         True,
         f"--page={route} 通过：hwnd={primary.hwnd_hex}, title={primary.title!r}, "
         f"rect={primary.rect.format_brief()}, WM_NULL=活跃, "
-        f"交互=({primary.interaction.notes}), {uia_summary}, {', '.join(extra_parts)}, 零 #32770 弹窗",
+        f"{interaction_part}, {uia_summary}, {', '.join(extra_parts)}, 零 #32770 弹窗",
     )
 
 

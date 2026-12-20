@@ -241,6 +241,7 @@ class GateConfig:
     check_repo_zero_residue: bool = False
     repo_root: Path = REPO_ROOT
     summary_out: Path | None = None
+    json_out: Path | None = None
     work_dir: Path | None = None
 
 
@@ -1950,6 +1951,323 @@ def run_ota_upgrade_checks(
     ]
 
 
+def _verify_persisted_settings_theme(
+    settings_path: Path,
+    expected_theme: str,
+    *,
+    require_file: bool,
+    max_attempts: int = 1,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[bool, str]:
+    """校验沙箱 settings.json 是否已落盘且 SettingsTheme 与预期一致。"""
+    last_reason = f"未落盘 settings.json：{settings_path}"
+    attempts = max(1, max_attempts)
+    for idx in range(attempts):
+        if not settings_path.is_file():
+            if not require_file:
+                return True, "mock 模式未生成磁盘 settings.json（跳过落盘文件校验）"
+            last_reason = f"沙箱 settings.json 不存在：{settings_path}"
+        else:
+            try:
+                loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                last_reason = f"沙箱 settings.json 无法解析为合法 JSON：{exc}"
+            else:
+                if not isinstance(loaded, dict):
+                    last_reason = f"沙箱 settings.json 根结构不是 JSON 对象（type={type(loaded).__name__}）"
+                else:
+                    actual_theme = loaded.get("SettingsTheme")
+                    if actual_theme == expected_theme:
+                        return True, f"settings.json 已落盘且 SettingsTheme={actual_theme!r}"
+                    last_reason = (
+                        f"settings.json 中 SettingsTheme 不一致：expected={expected_theme!r}, actual={actual_theme!r}"
+                    )
+        if idx + 1 < attempts:
+            sleep_fn(0.1)
+    return False, last_reason
+
+
+def run_dual_process_persist_sync_restart_check(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    pipe_requester: PipeRequester = default_pipe_request,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    uia_probe: uia_e2e.UiaProbeRunner | None = None,
+    is_windows: bool | None = None,
+    require_settings_file: bool = True,
+) -> CaseResult:
+    """深水区双进程配置持久化闭环 E2E：UIA 真实交互 -> settings.json 落盘 -> Named Pipe 实时同步 -> 双进程停启 -> 重启后配置保持。"""
+    case_id = "dual-process-persist-sync-restart-retention"
+    category = "双进程配置持久化闭环"
+
+    if config.skip_uia_gui:
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            status="SKIP",
+            duration_s=0.0,
+            detail="已显式开启 --skip-uia-gui，跳过双进程配置持久化与重启闭环校验",
+        )
+
+    if config.island_exe is None or not config.island_exe.is_file():
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            status="FAIL" if config.require_center else "SKIP",
+            duration_s=0.0,
+            detail="缺少有效的 --island-exe，无法执行双进程配置持久化与重启闭环校验",
+        )
+
+    if config.center_exe is None or not config.center_exe.is_file():
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            status="FAIL" if config.require_center else "SKIP",
+            duration_s=0.0,
+            detail="缺少有效的 --center-exe，无法执行双进程配置持久化与重启闭环校验",
+        )
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if not win and uia_probe is None:
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            status="SKIP",
+            duration_s=0.0,
+            detail=f"当前平台为 {sys.platform}，非 Windows 环境跳过双进程 UIA 配置持久化闭环校验",
+        )
+
+    t0 = time.monotonic()
+    persist_dir = work_dir / "dual_process_persist_restart"
+    pipe_name_1 = f"{config.pipe_name}.PersistR1.{os.getpid()}"
+    pipe_path_1 = f"\\\\.\\pipe\\{pipe_name_1}"
+    pipe_name_2 = f"{config.pipe_name}.PersistR2.{os.getpid()}"
+    pipe_path_2 = f"\\\\.\\pipe\\{pipe_name_2}"
+
+    env_phase1 = uia_e2e.build_uia_sandbox_env(persist_dir, pipe_name_1)
+    settings_json_path = Path(env_phase1["LYRICISLAND_NATIVE_DATA"]) / "settings.json"
+    gui_launcher: uia_e2e.ProcessLauncher = (
+        uia_e2e._default_gui_process_launcher if launcher is default_process_launcher else launcher
+    )
+    probe_fn = uia_e2e.default_windows_uia_probe if uia_probe is None else uia_probe
+    poll_attempts = 20 if launcher is default_process_launcher else 1
+    wait_timeout_s = max(10.0, config.pipe_timeout_s)
+
+    island_proc_1: ManagedProcess | None = None
+    center_proc_1: ManagedProcess | None = None
+    island_proc_2: ManagedProcess | None = None
+    center_proc_2: ManagedProcess | None = None
+
+    try:
+        # 1. 首次在独立临时沙箱目录同时拉起 LyricIsland.exe 与 LyricIsland.Center.exe --page=appearance
+        island_proc_1 = gui_launcher([str(config.island_exe), "--startup"], env_phase1, config.island_exe.parent)
+        if island_proc_1.poll() is not None:
+            raise RuntimeError(f"首次启动 LyricIsland.exe 提前退出（exit={island_proc_1.poll()}）")
+
+        ready_resp_1 = pipe_requester(pipe_path_1, "state", None, config.pipe_timeout_s)
+        if not isinstance(ready_resp_1, dict) or ready_resp_1.get("success") is not True:
+            raise RuntimeError(f"首次启动 LyricIsland.exe Named Pipe state 探测失败：{ready_resp_1}")
+
+        center_proc_1 = gui_launcher(
+            [str(config.center_exe), "--page=appearance"], env_phase1, config.center_exe.parent
+        )
+        sleep_fn(min(1.0, config.startup_hold_s))
+        if island_proc_1.poll() is not None:
+            raise RuntimeError(f"首次拉起控制中心后 LyricIsland.exe 异常退出（exit={island_proc_1.poll()}）")
+        if center_proc_1.poll() is not None:
+            raise RuntimeError(f"首次拉起 LyricIsland.Center.exe 提前退出（exit={center_proc_1.poll()}）")
+
+        # 2. 对控制中心执行真实 UIA 交互探针并检查零 #32770 弹窗，再写入 SettingsTheme="Dark" 校验落盘与实时同步
+        center_probe_1 = probe_fn(
+            center_proc_1.pid,
+            mode="center",
+            wait_timeout_s=wait_timeout_s,
+            min_width=uia_e2e.CENTER_MIN_WIDTH,
+            min_height=uia_e2e.CENTER_MIN_HEIGHT,
+            interact=True,
+        )
+        ok_center_1, detail_center_1 = uia_e2e.evaluate_center_uia_probe(
+            "appearance",
+            center_probe_1,
+            process_exit_code=center_proc_1.poll(),
+            require_interaction=True,
+        )
+        if not ok_center_1:
+            raise RuntimeError(f"首次控制中心 UIA 交互校验失败：{detail_center_1}")
+
+        island_probe_1 = probe_fn(
+            island_proc_1.pid,
+            mode="island",
+            wait_timeout_s=wait_timeout_s,
+            interact=False,
+        )
+        ok_island_1, detail_island_1 = uia_e2e.evaluate_island_uia_probe(
+            island_probe_1,
+            process_exit_code=island_proc_1.poll(),
+        )
+        if not ok_island_1:
+            raise RuntimeError(f"首次 LyricIsland.exe UIA/弹窗校验失败：{detail_island_1}")
+
+        upd_resp = pipe_requester(
+            pipe_path_1,
+            "update",
+            {"key": "SettingsTheme", "value": "Dark"},
+            config.pipe_timeout_s,
+        )
+        if not isinstance(upd_resp, dict) or upd_resp.get("success") is not True:
+            raise RuntimeError(f"Named Pipe update 切换 SettingsTheme='Dark' 失败：{upd_resp}")
+
+        sync_resp_1 = pipe_requester(pipe_path_1, "state", None, config.pipe_timeout_s)
+        synced_theme_1 = (
+            (sync_resp_1.get("settings") or {}).get("SettingsTheme") if isinstance(sync_resp_1, dict) else None
+        )
+        if not isinstance(sync_resp_1, dict) or sync_resp_1.get("success") is not True or synced_theme_1 != "Dark":
+            raise RuntimeError(
+                f"首次跨进程 Named Pipe 实时同步校验失败：expected='Dark', actual={synced_theme_1!r}, resp={sync_resp_1}"
+            )
+
+        ok_disk_1, disk_note_1 = _verify_persisted_settings_theme(
+            settings_json_path,
+            "Dark",
+            require_file=require_settings_file,
+            max_attempts=poll_attempts,
+            sleep_fn=sleep_fn,
+        )
+        if not ok_disk_1:
+            raise RuntimeError(f"首次落盘校验失败：{disk_note_1}")
+
+        if island_proc_1.poll() is not None or center_proc_1.poll() is not None:
+            raise RuntimeError(
+                f"首次同步后存在进程异常退出（island_rc={island_proc_1.poll()}, center_rc={center_proc_1.poll()}）"
+            )
+
+        # 3. 优雅停止双进程并确认二者均已完全退出
+        ok_stop_c1, rc_c1, note_c1 = _graceful_stop(center_proc_1, config.shutdown_timeout_s)
+        ok_stop_i1, rc_i1, note_i1 = _graceful_stop(island_proc_1, config.shutdown_timeout_s)
+        if not (ok_stop_c1 and ok_stop_i1) or center_proc_1.poll() is None or island_proc_1.poll() is None:
+            raise RuntimeError(
+                f"首次停止双进程异常：center=({note_c1}, poll={center_proc_1.poll()}), "
+                f"island=({note_i1}, poll={island_proc_1.poll()})"
+            )
+        _wait_for_dir_unlocked(persist_dir, timeout_s=3.0, sleep_fn=sleep_fn)
+
+        # 4. 使用同一沙箱配置目录重新拉起双进程
+        env_phase2 = uia_e2e.build_uia_sandbox_env(persist_dir, pipe_name_2)
+        island_proc_2 = gui_launcher([str(config.island_exe), "--startup"], env_phase2, config.island_exe.parent)
+        if island_proc_2.poll() is not None:
+            raise RuntimeError(f"重启后 LyricIsland.exe 提前退出（exit={island_proc_2.poll()}）")
+
+        restart_state_resp = pipe_requester(pipe_path_2, "state", None, config.pipe_timeout_s)
+        restarted_theme = (
+            (restart_state_resp.get("settings") or {}).get("SettingsTheme")
+            if isinstance(restart_state_resp, dict)
+            else None
+        )
+        if (
+            not isinstance(restart_state_resp, dict)
+            or restart_state_resp.get("success") is not True
+            or restarted_theme != "Dark"
+        ):
+            raise RuntimeError(
+                f"重启后 LyricIsland.exe Named Pipe state 未保持 Dark："
+                f"expected='Dark', actual={restarted_theme!r}, resp={restart_state_resp}"
+            )
+
+        center_proc_2 = gui_launcher(
+            [str(config.center_exe), "--page=appearance"], env_phase2, config.center_exe.parent
+        )
+        sleep_fn(min(1.0, config.startup_hold_s))
+        if island_proc_2.poll() is not None:
+            raise RuntimeError(f"重启拉起控制中心后 LyricIsland.exe 异常退出（exit={island_proc_2.poll()}）")
+        if center_proc_2.poll() is not None:
+            raise RuntimeError(f"重启后 LyricIsland.Center.exe 提前退出（exit={center_proc_2.poll()}）")
+
+        # 5. 验证重启后磁盘 settings.json 保持 Dark、UIA 可正常发现控制中心且双进程零 #32770 弹窗
+        ok_disk_2, disk_note_2 = _verify_persisted_settings_theme(
+            settings_json_path,
+            "Dark",
+            require_file=require_settings_file,
+            max_attempts=poll_attempts,
+            sleep_fn=sleep_fn,
+        )
+        if not ok_disk_2:
+            raise RuntimeError(f"重启后配置持久化校验失败：{disk_note_2}")
+
+        center_probe_2 = probe_fn(
+            center_proc_2.pid,
+            mode="center",
+            wait_timeout_s=wait_timeout_s,
+            min_width=uia_e2e.CENTER_MIN_WIDTH,
+            min_height=uia_e2e.CENTER_MIN_HEIGHT,
+            interact=False,
+        )
+        ok_center_2, detail_center_2 = uia_e2e.evaluate_center_uia_probe(
+            "appearance",
+            center_probe_2,
+            process_exit_code=center_proc_2.poll(),
+            require_interaction=False,
+        )
+        if not ok_center_2:
+            raise RuntimeError(f"重启后控制中心 UIA 窗口发现校验失败：{detail_center_2}")
+
+        island_probe_2 = probe_fn(
+            island_proc_2.pid,
+            mode="island",
+            wait_timeout_s=wait_timeout_s,
+            interact=False,
+        )
+        ok_island_2, detail_island_2 = uia_e2e.evaluate_island_uia_probe(
+            island_probe_2,
+            process_exit_code=island_proc_2.poll(),
+        )
+        if not ok_island_2:
+            raise RuntimeError(f"重启后 LyricIsland.exe UIA/弹窗校验失败：{detail_island_2}")
+
+        # 6. 结束用例并优雅清理双进程，确认零进程残留
+        ok_stop_c2, rc_c2, note_c2 = _graceful_stop(center_proc_2, config.shutdown_timeout_s)
+        ok_stop_i2, rc_i2, note_i2 = _graceful_stop(island_proc_2, config.shutdown_timeout_s)
+        if not (ok_stop_c2 and ok_stop_i2) or center_proc_2.poll() is None or island_proc_2.poll() is None:
+            raise RuntimeError(
+                f"结束清理双进程异常：center=({note_c2}, poll={center_proc_2.poll()}), "
+                f"island=({note_i2}, poll={island_proc_2.poll()})"
+            )
+
+        action_note = ""
+        center_wins_1 = [w for w in center_probe_1.windows if not w.is_auxiliary_system_window and w.visible]
+        if center_wins_1:
+            primary_1 = max(center_wins_1, key=lambda w: w.rect.width * w.rect.height)
+            action_note = f"{uia_e2e.format_control_action_summary(primary_1.interaction.control_action)}；"
+
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            status="PASS",
+            duration_s=time.monotonic() - t0,
+            detail=(
+                f"双进程配置持久化闭环通过：{action_note}"
+                f"首次落盘({disk_note_1})与 Named Pipe 实时同步 SettingsTheme='Dark'；"
+                f"双进程停启(rc={rc_c1}/{rc_i1})后复用沙箱重启，重启后 {disk_note_2}、"
+                f"Named Pipe 立即返回 'Dark'、UIA 发现重启后控制中心窗口且双进程零 #32770 弹窗；"
+                f"清理退出零残留(rc={rc_c2}/{rc_i2})"
+            ),
+        )
+    except Exception as exc:
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            status="FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=f"双进程配置持久化闭环失败：{exc}",
+        )
+    finally:
+        for proc in (center_proc_2, island_proc_2, center_proc_1, island_proc_1):
+            if proc is not None and proc.poll() is None:
+                _kill_process_tree(proc, wait_timeout_s=5.0)
+        _wait_for_dir_unlocked(persist_dir, timeout_s=3.0, sleep_fn=sleep_fn)
+
+
 def run_windows_uia_gui_checks(
     config: GateConfig,
     work_dir: Path,
@@ -2062,6 +2380,23 @@ def run_full_e2e_suite(
                 is_windows=is_windows,
             )
         )
+        if (
+            (config.expect_center_gui or uia_probe is not None)
+            and config.island_exe is not None
+            and config.center_exe is not None
+        ):
+            results.append(
+                run_dual_process_persist_sync_restart_check(
+                    config,
+                    work_root,
+                    launcher=launcher,
+                    pipe_requester=pipe_requester,
+                    sleep_fn=sleep_fn,
+                    uia_probe=uia_probe,
+                    is_windows=is_windows,
+                    require_settings_file=(launcher is default_process_launcher),
+                )
+            )
         results.extend(
             run_post_package_smoke_checks(
                 config,
@@ -2147,10 +2482,43 @@ def render_markdown_summary(report: SuiteReport) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_summary_files(markdown: str, *, summary_out: Path | None, github_step_summary: str | None) -> None:
+def render_json_summary(report: SuiteReport) -> str:
+    payload = {
+        "passed": report.passed,
+        "passed_count": report.passed_count,
+        "failed_count": report.failed_count,
+        "skipped_count": report.skipped_count,
+        "total_count": len(report.results),
+        "total_duration_s": round(report.total_duration_s, 3),
+        "environment": dict(report.environment),
+        "results": [
+            {
+                "case_id": item.case_id,
+                "category": item.category,
+                "status": item.status,
+                "duration_s": round(item.duration_s, 3),
+                "detail": item.detail,
+            }
+            for item in report.results
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def write_summary_files(
+    markdown: str,
+    *,
+    summary_out: Path | None,
+    github_step_summary: str | None,
+    json_content: str | None = None,
+    json_out: Path | None = None,
+) -> None:
     if summary_out is not None:
         summary_out.parent.mkdir(parents=True, exist_ok=True)
         summary_out.write_text(markdown, encoding="utf-8")
+    if json_out is not None and json_content is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json_content, encoding="utf-8")
     if github_step_summary:
         step_path = Path(github_step_summary)
         step_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2250,6 +2618,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="仓库根目录")
     parser.add_argument("--summary-out", type=Path, default=None, help="输出 Markdown 详细报告路径")
+    parser.add_argument("--json-out", type=Path, default=None, help="输出汇总 JSON 报告路径")
     return parser
 
 
@@ -2286,15 +2655,19 @@ def main(argv: list[str] | None = None) -> int:
         check_repo_zero_residue=args.check_repo_zero_residue,
         repo_root=args.repo_root,
         summary_out=args.summary_out,
+        json_out=args.json_out,
     )
 
     report = run_full_e2e_suite(config)
     markdown = render_markdown_summary(report)
+    json_summary = render_json_summary(report) if config.json_out is not None else None
     sys.stdout.write(markdown)
     write_summary_files(
         markdown,
         summary_out=config.summary_out,
         github_step_summary=os.environ.get("GITHUB_STEP_SUMMARY"),
+        json_content=json_summary,
+        json_out=config.json_out,
     )
     return 0 if report.passed else 1
 

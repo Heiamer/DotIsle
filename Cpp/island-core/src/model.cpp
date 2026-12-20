@@ -1345,6 +1345,7 @@ void Model::publish(bool animate) {
     next.unreadNotificationCount = notifications.unreadCount();
     auto live = server.live.load();
     next.keepVisible = config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
+    next.residentShowSystem = config.GetNamedBoolean(L"IslandResidentShowSystem");
     next.hidePaused = config.GetNamedBoolean(L"HideWhenPaused");
     bool music = !live || (!live->key.empty() && (live->playing || !next.hidePaused));
     components.clear();
@@ -1390,6 +1391,9 @@ void Model::publish(bool animate) {
     if (imAggregator.config().enabled &&
         (imSnap.totalUnread > 0 || !imSnap.conversations.empty() || selected == L"im")) {
         components.push_back(L"im");
+    }
+    if (selected == L"clipboard" && server.tier.load() == 0) {
+        selected.clear();
     }
     if (config.GetNamedBoolean(L"ClipboardEnabled", true) && selected == L"clipboard") {
         components.push_back(L"clipboard");
@@ -3264,7 +3268,12 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         enabled = true;
         server.tier = 2;
     } else if (command == L"collapse") {
-        server.tier = 1;
+        if (selected == L"clipboard") {
+            selected.clear();
+            server.tier = 0;
+        } else {
+            server.tier = 1;
+        }
     } else if (command == L"practiceClickExpand")
         advancePractice(L"clickExpand");
     else if (command == L"practiceHoverExpand")

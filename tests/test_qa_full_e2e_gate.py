@@ -952,6 +952,395 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertIn("空闲CPU均值=", results[0].detail)
             self.assertIn("斜率=", results[0].detail)
 
+    def test_dual_process_persist_sync_restart_retention_full_closed_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            launched_procs: list[FakeProcess] = []
+            seen_data_dirs: list[str] = []
+            seen_cmds: list[list[str]] = []
+            pipe_runtime_state: dict[str, dict[str, Any]] = {}
+            probe_calls: list[tuple[str, bool]] = []
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                data_dir = Path(env["LYRICISLAND_NATIVE_DATA"])
+                pipe_name = env["LYRICISLAND_TEST_PIPE"]
+                seen_data_dirs.append(str(data_dir))
+                seen_cmds.append(list(cmd))
+                if cmd[0] == str(island_exe):
+                    # 模拟真实 LyricIsland.exe 启动时从同沙箱 settings.json 加载配置
+                    settings_file = data_dir / "settings.json"
+                    if settings_file.is_file():
+                        loaded = json.loads(settings_file.read_text(encoding="utf-8"))
+                    else:
+                        loaded = {"SettingsTheme": "System"}
+                    pipe_runtime_state[pipe_name] = loaded
+                proc = FakeProcess(pid=7300 + len(launched_procs))
+                launched_procs.append(proc)
+                return proc
+
+            def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                pipe_name = pipe_path.rsplit("\\", 1)[-1]
+                state = pipe_runtime_state.setdefault(pipe_name, {"SettingsTheme": "System"})
+                if command == "state":
+                    return {"success": True, "settings": dict(state)}
+                if command == "update":
+                    state[value["key"]] = value["value"]
+                    # 模拟真实控制中心/Island 将变更落盘到沙箱 settings.json
+                    data_dir = Path(seen_data_dirs[-1])
+                    (data_dir / "settings.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+                    return {"success": True}
+                return {"success": False}
+
+            def fake_uia_probe(pid: int, **kwargs: Any) -> e2e.uia_e2e.ProcessUiaProbeResult:
+                mode = str(kwargs.get("mode", "center"))
+                interact = bool(kwargs.get("interact", False))
+                probe_calls.append((mode, interact))
+                if mode == "island":
+                    payload = {
+                        "pid": pid,
+                        "probe_error": "",
+                        "windows": [
+                            {
+                                "hwnd": 0x3010,
+                                "hwnd_hex": "0x3010",
+                                "pid": pid,
+                                "class_name": "LyricIslandHostWindow",
+                                "title": "点屿 · DotIsle",
+                                "visible": True,
+                                "minimized": False,
+                                "ex_style": 0,
+                                "rect": {
+                                    "left": 700,
+                                    "top": 12,
+                                    "right": 1100,
+                                    "bottom": 52,
+                                    "width": 400,
+                                    "height": 40,
+                                },
+                                "responsive_before": True,
+                                "responsive_after": True,
+                                "uia_root": {
+                                    "name": "点屿 · DotIsle",
+                                    "control_type": "ControlType.Window",
+                                    "bounding_rect": {
+                                        "left": 700,
+                                        "top": 12,
+                                        "right": 1100,
+                                        "bottom": 52,
+                                        "width": 400,
+                                        "height": 40,
+                                    },
+                                    "depth": 0,
+                                },
+                                "uia_nodes": [],
+                            }
+                        ],
+                    }
+                else:
+                    payload = {
+                        "pid": pid,
+                        "probe_error": "",
+                        "windows": [
+                            {
+                                "hwnd": 0x4010,
+                                "hwnd_hex": "0x4010",
+                                "pid": pid,
+                                "class_name": "MyGoWindowClass",
+                                "title": "点屿 · 控制中心",
+                                "visible": True,
+                                "minimized": False,
+                                "ex_style": 0,
+                                "rect": {
+                                    "left": 120,
+                                    "top": 80,
+                                    "right": 1340,
+                                    "bottom": 840,
+                                    "width": 1220,
+                                    "height": 760,
+                                },
+                                "responsive_before": True,
+                                "responsive_after": True,
+                                "uia_root": {
+                                    "name": "点屿 · 控制中心",
+                                    "control_type": "ControlType.Window",
+                                    "bounding_rect": {
+                                        "left": 120,
+                                        "top": 80,
+                                        "right": 1340,
+                                        "bottom": 840,
+                                        "width": 1220,
+                                        "height": 760,
+                                    },
+                                    "depth": 0,
+                                },
+                                "uia_nodes": [],
+                                "interaction": {
+                                    "performed": interact,
+                                    "foreground_succeeded": interact,
+                                    "focus_attempted": interact,
+                                    "post_wm_null_responsive": True,
+                                    "control_action": {
+                                        "attempted": interact,
+                                        "succeeded": interact,
+                                        "probe_kind": "uia_toggle" if interact else "",
+                                        "pattern": "TogglePattern" if interact else "",
+                                        "control_name": "深色模式" if interact else "",
+                                        "control_type": "ControlType.CheckBox" if interact else "",
+                                        "state_before": "Off" if interact else "",
+                                        "state_after": "On" if interact else "",
+                                        "fallback_used": False,
+                                    },
+                                    "notes": "control_probe=uia_toggle" if interact else "",
+                                },
+                            }
+                        ],
+                    }
+                return e2e.uia_e2e.parse_uia_probe_json(json.dumps(payload, ensure_ascii=False), pid=pid)
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            res = e2e.run_dual_process_persist_sync_restart_check(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+                uia_probe=fake_uia_probe,
+                is_windows=True,
+            )
+            self.assertEqual(res.case_id, "dual-process-persist-sync-restart-retention")
+            self.assertEqual(res.status, "PASS", res.detail)
+            self.assertIn("TogglePattern", res.detail)
+            self.assertIn("SettingsTheme='Dark'", res.detail)
+            self.assertIn("零 #32770 弹窗", res.detail)
+
+            # 4 次拉起（首次 Island + Center，重启后 Island + Center）全部绑定同一沙箱目录且退出零残留
+            self.assertEqual(len(launched_procs), 4)
+            self.assertEqual(len(set(seen_data_dirs)), 1)
+            self.assertEqual(
+                [cmd[1] for cmd in seen_cmds],
+                ["--startup", "--page=appearance", "--startup", "--page=appearance"],
+            )
+            self.assertEqual(
+                probe_calls,
+                [("center", True), ("island", False), ("center", False), ("island", False)],
+            )
+            for p in launched_procs:
+                self.assertIsNotNone(p.poll(), f"进程 pid={p.pid} 未退出")
+
+            # 校验 JSON 与 Markdown 汇总报告均清晰记录该用例并正确返回退出码
+            report = e2e.SuiteReport(results=[res], total_duration_s=res.duration_s, environment={"平台": "Test"})
+            json_data = json.loads(e2e.render_json_summary(report))
+            self.assertTrue(json_data["passed"])
+            self.assertEqual(json_data["results"][0]["case_id"], "dual-process-persist-sync-restart-retention")
+            self.assertEqual(json_data["results"][0]["status"], "PASS")
+
+            md = e2e.render_markdown_summary(report)
+            self.assertIn("`dual-process-persist-sync-restart-retention`", md)
+
+            # CLI --json-out 实测写出有效 JSON
+            bundle = _create_valid_artifact_bundle(tmp_dir / "dist", include_center=False)
+            json_out = tmp_dir / "reports" / "summary.json"
+            rc = e2e.main(["--artifact-dir", str(bundle), "--json-out", str(json_out)])
+            self.assertEqual(rc, 0)
+            cli_json = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertTrue(cli_json["passed"])
+
+    def test_dual_process_persist_sync_restart_fails_on_disk_loss_revert_or_dialog(self) -> None:
+        scenarios = (
+            "missing-first-disk-write",
+            "pipe-sync-mismatch",
+            "reverted-disk-after-restart",
+            "reverted-pipe-after-restart",
+            "restart-32770-dialog",
+        )
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                island_exe = tmp_dir / "LyricIsland.exe"
+                center_exe = tmp_dir / "LyricIsland.Center.exe"
+                island_exe.write_bytes(b"fake-island")
+                center_exe.write_bytes(b"fake-center")
+
+                procs: list[FakeProcess] = []
+                data_dir_ref: list[Path] = []
+                island_starts = 0
+                pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+
+                def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                    nonlocal island_starts
+                    data_dir = Path(env["LYRICISLAND_NATIVE_DATA"])
+                    data_dir_ref.append(data_dir)
+                    if cmd[0] == str(island_exe):
+                        island_starts += 1
+                        if island_starts == 2 and scenario == "reverted-disk-after-restart":
+                            (data_dir / "settings.json").write_text(
+                                json.dumps({"SettingsTheme": "System"}), encoding="utf-8"
+                            )
+                        if island_starts == 2 and scenario == "reverted-pipe-after-restart":
+                            pipe_state["SettingsTheme"] = "System"
+                    p = FakeProcess(pid=7400 + len(procs))
+                    procs.append(p)
+                    return p
+
+                def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                    if command == "state":
+                        return {"success": True, "settings": dict(pipe_state)}
+                    if command == "update":
+                        if scenario != "pipe-sync-mismatch":
+                            pipe_state[value["key"]] = value["value"]
+                        if scenario != "missing-first-disk-write":
+                            (data_dir_ref[-1] / "settings.json").write_text(
+                                json.dumps({"SettingsTheme": value["value"]}), encoding="utf-8"
+                            )
+                        return {"success": True}
+                    return {"success": False}
+
+                center_probe_calls = 0
+
+                def fake_uia_probe(pid: int, **kwargs: Any) -> e2e.uia_e2e.ProcessUiaProbeResult:
+                    nonlocal center_probe_calls
+                    mode = str(kwargs.get("mode", "center"))
+                    interact = bool(kwargs.get("interact", False))
+                    if mode == "center":
+                        center_probe_calls += 1
+                        if center_probe_calls == 2 and scenario == "restart-32770-dialog":
+                            return e2e.uia_e2e.parse_uia_probe_json(
+                                json.dumps(
+                                    {
+                                        "pid": pid,
+                                        "probe_error": "",
+                                        "windows": [
+                                            {
+                                                "hwnd": 0xDEAD,
+                                                "hwnd_hex": "0xDEAD",
+                                                "pid": pid,
+                                                "class_name": "#32770",
+                                                "title": "Crash Dialog",
+                                                "visible": True,
+                                                "is_dialog_32770": True,
+                                                "rect": {
+                                                    "left": 0,
+                                                    "top": 0,
+                                                    "right": 300,
+                                                    "bottom": 200,
+                                                    "width": 300,
+                                                    "height": 200,
+                                                },
+                                                "responsive_before": True,
+                                            }
+                                        ],
+                                    }
+                                ),
+                                pid=pid,
+                            )
+                        payload = {
+                            "pid": pid,
+                            "probe_error": "",
+                            "windows": [
+                                {
+                                    "hwnd": 0x4100,
+                                    "hwnd_hex": "0x4100",
+                                    "pid": pid,
+                                    "class_name": "MyGoWindowClass",
+                                    "title": "点屿 · 控制中心",
+                                    "visible": True,
+                                    "minimized": False,
+                                    "ex_style": 0,
+                                    "rect": {
+                                        "left": 100,
+                                        "top": 80,
+                                        "right": 1300,
+                                        "bottom": 840,
+                                        "width": 1200,
+                                        "height": 760,
+                                    },
+                                    "responsive_before": True,
+                                    "responsive_after": True,
+                                    "uia_root": {
+                                        "name": "点屿 · 控制中心",
+                                        "control_type": "ControlType.Window",
+                                        "depth": 0,
+                                    },
+                                    "uia_nodes": [],
+                                    "interaction": {
+                                        "performed": interact,
+                                        "post_wm_null_responsive": True,
+                                        "control_action": {
+                                            "attempted": interact,
+                                            "succeeded": interact,
+                                            "probe_kind": "win32_click_key_fallback" if interact else "",
+                                            "pattern": "WM_LBUTTONDOWN/WM_LBUTTONUP+VK_SPACE" if interact else "",
+                                            "fallback_used": interact,
+                                        },
+                                    },
+                                }
+                            ],
+                        }
+                    else:
+                        payload = {
+                            "pid": pid,
+                            "probe_error": "",
+                            "windows": [
+                                {
+                                    "hwnd": 0x3100,
+                                    "hwnd_hex": "0x3100",
+                                    "pid": pid,
+                                    "class_name": "LyricIslandHostWindow",
+                                    "title": "点屿 · DotIsle",
+                                    "visible": True,
+                                    "rect": {
+                                        "left": 700,
+                                        "top": 12,
+                                        "right": 1100,
+                                        "bottom": 52,
+                                        "width": 400,
+                                        "height": 40,
+                                    },
+                                    "responsive_before": True,
+                                    "uia_root": {
+                                        "name": "点屿 · DotIsle",
+                                        "control_type": "ControlType.Window",
+                                        "depth": 0,
+                                    },
+                                    "uia_nodes": [],
+                                }
+                            ],
+                        }
+                    return e2e.uia_e2e.parse_uia_probe_json(json.dumps(payload, ensure_ascii=False), pid=pid)
+
+                config = e2e.GateConfig(
+                    island_exe=island_exe,
+                    center_exe=center_exe,
+                    require_center=True,
+                    expect_center_gui=True,
+                    startup_hold_s=0.01,
+                    shutdown_timeout_s=1.0,
+                )
+                res = e2e.run_dual_process_persist_sync_restart_check(
+                    config,
+                    tmp_dir / "work",
+                    launcher=fake_launcher,
+                    pipe_requester=fake_pipe,
+                    sleep_fn=lambda _s: None,
+                    uia_probe=fake_uia_probe,
+                    is_windows=True,
+                )
+                self.assertEqual(res.status, "FAIL", f"{scenario} unexpectedly passed: {res.detail}")
+                for p in procs:
+                    self.assertIsNotNone(p.poll(), f"场景 {scenario} 失败后进程 pid={p.pid} 存在残留")
+
 
 if __name__ == "__main__":
     unittest.main()

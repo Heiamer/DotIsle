@@ -416,7 +416,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
 	c.Key("wl-search")
 	searchInput := ui.TextInputBase(c, &a.widgetLibraryState().query).
-		Absolute().Left(searchX+14).Top(y+24).Width(searchW-28).Height(18).FixedLineHeight(18).
+		Absolute().Left(searchX+12).Top(y+16).Width(searchW-24).Height(34).FixedLineHeight(18).
 		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(t.text)).
 		Placeholder("搜索组件名称").Background(ui.Transparent).Border(0, ui.Transparent)
 	applyRecessedInputFocusRing(&searchShell, &searchInput, tokens60FocusRingColor(&t), false)
