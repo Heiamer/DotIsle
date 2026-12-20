@@ -1465,7 +1465,7 @@ static void checkInvalidSettingsWriteProtection() {
 
     Object resp;
     model.dispatch(L"wechatWarningConfirm", Object{}, resp);
-    model.dispatch(L"gesturePractice", Object{}, resp);
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"batch3-invalid-settings","action":"skip"})"), resp);
     model.dispatch(L"weatherSetCity", Object::Parse(LR"({"city":"Shanghai"})"), resp);
     model.dispatch(L"weatherLocate", Object::Parse(LR"({"city":"Beijing"})"), resp);
     model.dispatch(L"weatherRefresh", Object::Parse(LR"({"city":"Shenzhen"})"), resp);
