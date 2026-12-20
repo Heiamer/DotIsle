@@ -19,12 +19,14 @@ import (
 	"time"
 	"unsafe"
 
+	"dotisle/settings/diagnostics"
+	"dotisle/settings/i18n"
 	"golang.org/x/sys/windows"
 )
 
 const (
 	defaultPipe       = "LyricIsland.Native.Settings.v1"
-	errPipeTimeoutMsg = "灵动岛未连接，请先启动主程序。"
+	errPipeTimeoutKey = "err.island.pipe_timeout"
 )
 
 func pipeName() string {
@@ -99,7 +101,7 @@ func dialWindowsPipe(name string) (pipeConn, error) {
 			}
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf(errPipeTimeoutMsg)
+			return nil, diagnostics.NewKeyError(errPipeTimeoutKey)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -173,14 +175,14 @@ func spawnIsland(data string) error {
 			return startIslandFn(candidate, data)
 		}
 	}
-	return fmt.Errorf("未找到灵动岛主程序（LyricIsland.exe），请重新安装或手动启动。")
+	return diagnostics.NewKeyError("err.island.binary_missing")
 }
 
 func startIsland(path, data string) error {
 	cmd := exec.Command(path, "--from-settings", "--data-dir", data)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("无法启动灵动岛（%s）：%w", filepath.Base(path), err)
+		return diagnostics.WrapKeyError("err.island.start_failed", err, filepath.Base(path))
 	}
 	return nil
 }
@@ -333,7 +335,8 @@ func worker(data string, out chan<- *State) {
 		if err != nil {
 			PumpTrace("state err=%v", err)
 			errMsg := err.Error()
-			if launchErr != "" && errMsg == errPipeTimeoutMsg {
+			var ke *diagnostics.KeyedError
+			if launchErr != "" && errors.As(err, &ke) && ke.Key == errPipeTimeoutKey {
 				errMsg = launchErr
 			}
 			if lastError != errMsg {
@@ -349,7 +352,7 @@ func worker(data string, out chan<- *State) {
 			pid = s.ProcessID
 			if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
 				PumpTrace("island data %q does not match center %q; stopping", dir, data)
-				out <- &State{Err: "控制中心与当前点屿实例不匹配。", Exited: true}
+				out <- &State{Err: i18n.T("err.island.instance_mismatch"), Exited: true}
 				return
 			}
 			mm, _ := state["moduleManagement"].(map[string]any)

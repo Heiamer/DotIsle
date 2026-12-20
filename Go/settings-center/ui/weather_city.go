@@ -5,6 +5,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"dotisle/settings/diagnostics"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
 )
@@ -110,7 +112,12 @@ func (a *App) applyCitySaveReply(draft *cityPromptState, reply map[string]any, e
 		return
 	}
 	if reply["success"] != true {
-		draft.error = stateString(reply, "城市未保存，请重试。", "message")
+		rawMsg, _ := reply["message"].(string)
+		if strings.TrimSpace(rawMsg) == "" {
+			draft.error = a.inlineMappedError("天气城市", "保存城市", diagnostics.NewKeyError("err.weather.city_save_failed"))
+		} else {
+			draft.error = a.inlineBackendError("天气城市", "保存城市", rawMsg)
+		}
 		a.Refresh()
 		return
 	}
@@ -136,15 +143,15 @@ func (a *App) saveCityDraft(draft *cityPromptState) {
 	}
 	city := strings.TrimSpace(draft.text)
 	if city == "" {
-		draft.error = "请填写城市名称，例如上海或北京。"
+		draft.error = i18n.T("err.weather.city_empty")
 		return
 	}
 	if utf8.RuneCountInString(city) > 64 {
-		draft.error = "城市名称请控制在 64 个字以内。"
+		draft.error = i18n.T("err.weather.city_too_long")
 		return
 	}
 	if a.Win == nil || !a.Connected {
-		draft.error = "暂未连接到点屿，请连接后重试。"
+		draft.error = i18n.T("err.weather.not_connected")
 		return
 	}
 	draft.saving, draft.sent, draft.error = true, city, ""

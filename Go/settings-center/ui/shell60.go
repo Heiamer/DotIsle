@@ -69,7 +69,7 @@ type tokens60 struct {
 	canvas, sidebar, surface, inset, control, controlSelected uint32
 	text, secondary, muted                                    uint32
 	blue, onBlue                                              uint32
-	focus, water, green, orange, red, music                   uint32
+	focus, water, green, orange, red, music, sponsorRose      uint32
 	border, hover, rowActive, switchOff                       uint32
 	dark, reducedMotion                                       bool
 	spec                                                      themes.Palette60
@@ -114,6 +114,7 @@ func theme60(p *Palette) tokens60 {
 		orange:          spec.SemWarning,
 		red:             spec.SemCritical,
 		music:           spec.SemMusic,
+		sponsorRose:     spec.SponsorRose,
 		border:          border,
 		hover:           hover,
 		rowActive:       rowActive,

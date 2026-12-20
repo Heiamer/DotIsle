@@ -33,8 +33,9 @@ func (c *client) tbGet(ctx context.Context, endpoint, referer string) (any, erro
 	lrclib := u.Hostname() == "lrclib.net"
 	if lrclib {
 		tbLrclib.Lock()
-		defer tbLrclib.Unlock()
-		if time.Now().Before(tbLrclib.retryAt) {
+		retryAt := tbLrclib.retryAt
+		tbLrclib.Unlock()
+		if time.Now().Before(retryAt) {
 			return nil, errors.New("LRCLIB retry cooldown")
 		}
 	}
@@ -69,7 +70,12 @@ func (c *client) tbGet(ctx context.Context, endpoint, referer string) (any, erro
 				if date, e := http.ParseTime(res.Header.Get("Retry-After")); e == nil {
 					seconds = int64(time.Until(date).Seconds())
 				}
-				tbLrclib.retryAt = time.Now().Add(time.Duration(max(1, seconds)) * time.Second)
+				nextRetryAt := time.Now().Add(time.Duration(max(1, seconds)) * time.Second)
+				tbLrclib.Lock()
+				if nextRetryAt.After(tbLrclib.retryAt) {
+					tbLrclib.retryAt = nextRetryAt
+				}
+				tbLrclib.Unlock()
 			}
 		} else {
 			err = callErr

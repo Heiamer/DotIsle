@@ -106,6 +106,12 @@ func main() {
 
 	host := desktop.New(data)
 	defer host.Stop()
+	host.OnCommandError = func(command, detail string) {
+		log.Printf("desktop widget command %s failed: %s", command, detail)
+		mygo.RunOnMain(func() {
+			app.ReportErrorFrom("桌面组件", detail)
+		})
+	}
 	toUIHostHealth := func(st desktop.HostStatus) ui.HostHealth {
 		return ui.HostHealth{
 			Running:             st.Running,

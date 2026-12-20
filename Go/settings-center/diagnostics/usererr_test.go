@@ -4,9 +4,22 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"dotisle/settings/i18n"
 )
 
+func setTestLocale(t *testing.T, lang string) {
+	t.Helper()
+	prev := i18n.Language()
+	i18n.SetLanguage(lang)
+	t.Cleanup(func() {
+		i18n.SetLanguage(prev)
+	})
+}
+
 func TestMapBackendMessageKnownPatterns(t *testing.T) {
+	setTestLocale(t, i18n.LangZhCN)
+
 	tests := []struct {
 		name        string
 		action      string
@@ -106,5 +119,79 @@ func TestMapBackendMessageKnownPatterns(t *testing.T) {
 				t.Fatalf("Summary %q must not expose raw error %q", got.Summary, tc.raw)
 			}
 		})
+	}
+}
+
+func TestMapBackendMessageEnglishLocale(t *testing.T) {
+	setTestLocale(t, i18n.LangEnUS)
+
+	tests := []struct {
+		name        string
+		action      string
+		raw         string
+		wantContain string
+	}{
+		{"unknown setting", "Save", "unknown setting", "not supported"},
+		{"invalid request", "Save", "invalid request field", "Invalid request"},
+		{"unknown command", "Run", "unsupported command", "not supported"},
+		{"pipe timeout", "Request", "pipe timeout", "interrupted or timed out"},
+		{"permission denied", "Save", "Access is denied.", "Insufficient permissions"},
+		{"disk full", "Save", "no space left on device", "Insufficient disk space"},
+		{"file not found", "Load", "no such file or directory", "not found"},
+		{"json error", "Load", "json: cannot unmarshal", "format is invalid"},
+		{"auth error", "Login", "authentication failed", "authentication failed"},
+		{"network error", "Connect", "tls: handshake failure", "Network connection failed"},
+		{"clipboard", "Copy", "OpenClipboard failed", "clipboard"},
+		{"open url", "Open link", "ShellExecute failed", "system browser"},
+		{"open dir", "Open folder", "CreateDirectory failed", "data directory"},
+		{"generic fallback", "", "unexpected_internal_42", "could not be completed"},
+		{"action fallback", "Save layout", "unexpected_internal_42", "Save layout failed"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MapUserError(tc.action, errors.New(tc.raw))
+			if !strings.Contains(strings.ToLower(got.Summary), strings.ToLower(tc.wantContain)) {
+				t.Fatalf("en-US Summary=%q, want substring %q", got.Summary, tc.wantContain)
+			}
+			if got.Raw != tc.raw {
+				t.Fatalf("Raw=%q, want %q", got.Raw, tc.raw)
+			}
+			if strings.Contains(got.Summary, "请") || strings.Contains(got.Summary, "失败") {
+				t.Fatalf("en-US Summary must not contain hardcoded Chinese: %q", got.Summary)
+			}
+		})
+	}
+}
+
+func TestKeyedErrorLocalizationAndCausePreservation(t *testing.T) {
+	cause := errors.New("dial tcp 127.0.0.1:993: connectex: connection refused")
+	err := WrapKeyError("err.mailbox.connect_failed", cause)
+	if !errors.Is(err, cause) {
+		t.Fatal("KeyedError did not unwrap underlying cause")
+	}
+
+	setTestLocale(t, i18n.LangZhCN)
+	zh := MapUserError("邮箱连接", err)
+	if !strings.Contains(zh.Summary, "未连接到邮箱服务器") {
+		t.Fatalf("zh-CN KeyedError Summary=%q", zh.Summary)
+	}
+	if !strings.Contains(zh.Raw, cause.Error()) {
+		t.Fatalf("KeyedError Raw=%q must preserve cause", zh.Raw)
+	}
+
+	i18n.SetLanguage(i18n.LangEnUS)
+	en := MapUserError("Mail", err)
+	if !strings.Contains(en.Summary, "Could not connect to the mail server") {
+		t.Fatalf("en-US KeyedError Summary=%q", en.Summary)
+	}
+	if !strings.Contains(en.Raw, cause.Error()) {
+		t.Fatalf("en-US KeyedError Raw=%q must preserve cause", en.Raw)
+	}
+
+	// Passing a KeyedError's localized Error() string through MapBackendMessage preserves it.
+	fromStr := MapBackendMessage("Desktop", NewKeyError("err.desktop.abi_mismatch", 2).Error())
+	if !strings.Contains(fromStr.Summary, "Incompatible desktop widget ABI version: 2") {
+		t.Fatalf("MapBackendMessage did not preserve localized KeyedError string: %q", fromStr.Summary)
 	}
 }

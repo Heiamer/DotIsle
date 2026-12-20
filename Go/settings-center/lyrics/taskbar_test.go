@@ -3,12 +3,16 @@ package lyrics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestTaskbarOriginalCppParity(t *testing.T) {
@@ -280,5 +284,186 @@ func BenchmarkTbLyricsfile(b *testing.B) {
 		if d := tbLyricsfile(doc); d == nil || len(d.Lines) != 60 {
 			b.Fatal(d)
 		}
+	}
+}
+
+func resetLRCLIBCooldownForTest(t *testing.T) {
+	t.Helper()
+	tbLrclib.Lock()
+	tbLrclib.retryAt = time.Time{}
+	tbLrclib.Unlock()
+	t.Cleanup(func() {
+		tbLrclib.Lock()
+		tbLrclib.retryAt = time.Time{}
+		tbLrclib.Unlock()
+	})
+}
+
+func TestTaskbarLRCLIBConcurrentRequestsDoNotBlock(t *testing.T) {
+	resetLRCLIBCooldownForTest(t)
+
+	c := newClient()
+	var inFlight atomic.Int32
+	bothStarted := make(chan struct{})
+	release := make(chan struct{})
+	var closeOnce sync.Once
+
+	c.http.Transport = tbTransport(func(r *http.Request) (*http.Response, error) {
+		if inFlight.Add(1) == 2 {
+			closeOnce.Do(func() { close(bothStarted) })
+		}
+		select {
+		case <-release:
+			return tbResponse(`{"syncedLyrics":"[00:01.00]ok"}`), nil
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	})
+
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			_, err := c.tbGet(context.Background(), "https://lrclib.net/api/get?track_name=Song", "")
+			errs <- err
+		}()
+	}
+
+	select {
+	case <-bothStarted:
+		close(release)
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("second LRCLIB request was blocked by the first request")
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent LRCLIB request %d failed: %v", i, err)
+		}
+	}
+}
+
+func TestTaskbarLRCLIBCancelNotBlockedBySlowRequest(t *testing.T) {
+	resetLRCLIBCooldownForTest(t)
+
+	c := newClient()
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var firstOnce sync.Once
+
+	c.http.Transport = tbTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("track_name") == "slow" {
+			firstOnce.Do(func() { close(firstStarted) })
+			<-releaseFirst
+			return tbResponse(`{"syncedLyrics":"[00:01.00]slow"}`), nil
+		}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := c.tbGet(context.Background(), "https://lrclib.net/api/get?track_name=slow", "")
+		firstDone <- err
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		close(releaseFirst)
+		t.Fatal("slow request did not start")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	_, err := c.tbGet(ctx, "https://lrclib.net/api/get?track_name=fast", "")
+	elapsed := time.Since(start)
+	close(releaseFirst)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("canceled LRCLIB request took %v, expected immediate return", elapsed)
+	}
+	if err := <-firstDone; err != nil {
+		t.Fatalf("slow request failed: %v", err)
+	}
+}
+
+func TestTaskbarLRCLIBMonotonicCooldown(t *testing.T) {
+	resetLRCLIBCooldownForTest(t)
+
+	c := newClient()
+	firstEntered := make(chan struct{})
+	secondEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	releaseSecond := make(chan struct{})
+
+	c.http.Transport = tbTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Query().Get("track_name") {
+		case "long":
+			close(firstEntered)
+			<-releaseFirst
+			return &http.Response{
+				StatusCode: 429,
+				Header:     http.Header{"Retry-After": []string{"60"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		case "short":
+			close(secondEntered)
+			<-releaseSecond
+			return &http.Response{
+				StatusCode: 503,
+				Header:     http.Header{"Retry-After": []string{"5"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		default:
+			return tbResponse(`{}`), nil
+		}
+	})
+
+	doneLong := make(chan error, 1)
+	doneShort := make(chan error, 1)
+	go func() {
+		_, err := c.tbGet(context.Background(), "https://lrclib.net/api/get?track_name=long", "")
+		doneLong <- err
+	}()
+	go func() {
+		_, err := c.tbGet(context.Background(), "https://lrclib.net/api/get?track_name=short", "")
+		doneShort <- err
+	}()
+
+	<-firstEntered
+	<-secondEntered
+
+	// Finish the 60s 429 first, then the 5s 503 out of order.
+	close(releaseFirst)
+	if err := <-doneLong; err == nil {
+		t.Fatal("expected HTTP 429 error")
+	}
+	tbLrclib.Lock()
+	afterLong := tbLrclib.retryAt
+	tbLrclib.Unlock()
+
+	close(releaseSecond)
+	if err := <-doneShort; err == nil {
+		t.Fatal("expected HTTP 503 error")
+	}
+	tbLrclib.Lock()
+	afterShort := tbLrclib.retryAt
+	tbLrclib.Unlock()
+
+	if afterShort.Before(afterLong) {
+		t.Fatalf("shorter Retry-After overwrote longer cooldown: %v < %v", afterShort, afterLong)
+	}
+	if time.Until(afterShort) < 50*time.Second {
+		t.Fatalf("expected cooldown >= 50s remaining, got %v", time.Until(afterShort))
+	}
+
+	_, err := c.tbGet(context.Background(), "https://lrclib.net/api/get?track_name=blocked", "")
+	if err == nil || err.Error() != "LRCLIB retry cooldown" {
+		t.Fatalf("expected LRCLIB retry cooldown error, got %v", err)
 	}
 }

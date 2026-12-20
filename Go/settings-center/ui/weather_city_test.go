@@ -5,8 +5,10 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"dotisle/settings/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -161,5 +163,34 @@ func TestCityPromptRendersAndDismisses(t *testing.T) {
 	a.maybePromptCity()
 	if a.cityPrompt != nil {
 		t.Fatal("dismissed weather city prompt re-opened on next visit")
+	}
+}
+
+func TestCitySaveReplyAndValidationLocalized(t *testing.T) {
+	prev := i18n.Language()
+	t.Cleanup(func() { i18n.SetLanguage(prev) })
+
+	a := cityTestApp(t)
+	a.maybePromptCity()
+	draft := a.cityPrompt
+
+	i18n.SetLanguage(i18n.LangEnUS)
+	draft.text = "   "
+	a.saveCityDraft(draft)
+	if !strings.Contains(draft.error, "Please enter a city name") {
+		t.Fatalf("en-US empty city error = %q", draft.error)
+	}
+
+	draft.text = "Shanghai"
+	draft.saving = true
+	a.applyCitySaveReply(draft, map[string]any{"success": false, "message": "invalid request field"}, nil)
+	if !strings.Contains(draft.error, "Invalid request") || strings.Contains(draft.error, "invalid request field") {
+		t.Fatalf("en-US mapped backend error = %q", draft.error)
+	}
+
+	draft.saving = true
+	a.applyCitySaveReply(draft, map[string]any{"success": false}, nil)
+	if !strings.Contains(draft.error, "City could not be saved") {
+		t.Fatalf("en-US empty reply fallback error = %q", draft.error)
 	}
 }
