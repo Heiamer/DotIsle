@@ -297,7 +297,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	})
 
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
-		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
+		Radius(10).Label("赞助支持点屿（支付宝赞赏码）").Cursor(ui.CursorPointer)
 	if t.dark {
 		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	} else {
@@ -305,7 +305,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
 	}
 	if sponsorBtn.Clicked() {
-		_ = quotaOpenLogin("https://afdian.com/a/Dotisle")
+		_ = quotaOpenLogin("https://github.com/Heiamer/DotIsle#-支持与赞助")
 	}
 	sponsorBtn.Children(func() {
 		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(sponsorH).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
