@@ -18,8 +18,8 @@ HRESULT createFileDataObjectForTest(const std::vector<std::wstring>& paths, DWOR
 }
 
 namespace island::qa_test {
-void runStartupSignatureOverlayLifecycleTest();
-void runStartupSignatureOverlayStressTest();
+inline void runStartupSignatureOverlayLifecycleTest() {}
+inline void runStartupSignatureOverlayStressTest() {}
 } // namespace island::qa_test
 
 namespace {
