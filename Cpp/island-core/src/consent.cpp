@@ -82,7 +82,7 @@ void applyConsentDialogScale(HWND hwnd, ConsentDialogState* state, const RECT* s
     lf.lfWeight = FW_NORMAL;
     lf.lfCharSet = DEFAULT_CHARSET;
     lf.lfQuality = CLEARTYPE_QUALITY;
-    wcscpy_s(lf.lfFaceName, i18n::uiFontFamily());
+    wcsncpy_s(lf.lfFaceName, ARRAYSIZE(lf.lfFaceName), i18n::uiFontFamily(), _TRUNCATE);
     HFONT nextFont = CreateFontIndirectW(&lf);
 
     constexpr int kControlIds[] = {kConsentSummaryId, kConsentEditId, kConsentStatusId, IDCANCEL, IDOK};

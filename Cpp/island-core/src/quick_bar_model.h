@@ -51,6 +51,54 @@ enum class HitTarget {
     CloseButton,
 };
 
+enum class KeyAction {
+    None = 0,
+    Close,
+    Submit,
+};
+
+inline KeyAction resolveButtonActivationKey(HitTarget focused, uint32_t vk, bool imeComposing) noexcept {
+    if (imeComposing) return KeyAction::None;
+    constexpr uint32_t kVkReturn = 0x0Du;
+    constexpr uint32_t kVkSpace = 0x20u;
+    if (vk == kVkReturn) {
+        return focused == HitTarget::CancelButton ? KeyAction::Close : KeyAction::Submit;
+    }
+    if (vk == kVkSpace) {
+        if (focused == HitTarget::CancelButton) return KeyAction::Close;
+        if (focused == HitTarget::SubmitButton) return KeyAction::Submit;
+    }
+    return KeyAction::None;
+}
+
+inline bool shouldIgnoreCharInput(HitTarget focused, wchar_t ch, bool busy) noexcept {
+    if (busy) return true;
+    const uint32_t cp = static_cast<uint32_t>(ch);
+    if (cp < 0x20u || cp == 0x7Fu) return true;
+    if (ch == L' ' && (focused == HitTarget::CancelButton || focused == HitTarget::SubmitButton)) {
+        return true;
+    }
+    return false;
+}
+
+inline constexpr dotisle::tokens60::AlphaColor quickBarSurfaceBorder(const dotisle::tokens60::Palette& pal) noexcept {
+    return pal.borderSurface;
+}
+
+inline constexpr dotisle::tokens60::AlphaColor
+quickBarUnfocusedInputBorder(const dotisle::tokens60::Palette& pal) noexcept {
+    return pal.borderSurface;
+}
+
+inline constexpr dotisle::tokens60::AlphaColor quickBarCancelBorder(const dotisle::tokens60::Palette& pal) noexcept {
+    return pal.borderSurface;
+}
+
+inline constexpr dotisle::tokens60::AlphaColor
+quickBarPlaceholderColor(const dotisle::tokens60::Palette& pal) noexcept {
+    return dotisle::tokens60::AlphaColor{pal.textTertiary, 1.0f};
+}
+
 inline PointI centerInWorkArea(long widthPx, long heightPx, WorkAreaI work, long marginPx = 12) noexcept {
     const long w = std::max<long>(1, widthPx);
     const long h = std::max<long>(1, heightPx);

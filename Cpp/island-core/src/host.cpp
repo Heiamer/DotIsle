@@ -3930,7 +3930,7 @@ struct Host {
                 LoadImageW(nullptr, image.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)));
             icon.hIcon = trayIcon ? trayIcon.get() : LoadIconW(nullptr, IDI_APPLICATION);
             const auto tip = i18n::tr("island.a11y.appTitle", L"点屿 · DotIsle");
-            wcscpy_s(icon.szTip, tip.c_str());
+            wcsncpy_s(icon.szTip, ARRAYSIZE(icon.szTip), tip.c_str(), _TRUNCATE);
             Shell_NotifyIconW(NIM_ADD, &icon);
         }
         frame.live = settings.live.load();
