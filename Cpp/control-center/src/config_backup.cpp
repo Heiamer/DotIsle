@@ -1,4 +1,5 @@
 #include "cc/config_backup.h"
+#include "cc/i18n.h"
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,15 @@ constexpr std::array<std::string_view, 24> kRecognizedSettingsKeys = {
     "ClipboardHotkey",
     "UpdateChannel",
 };
+
+std::string formatPlaceholder(std::string tpl, std::string_view token, std::string_view value) {
+    std::size_t pos = 0;
+    while ((pos = tpl.find(token, pos)) != std::string::npos) {
+        tpl.replace(pos, token.size(), value);
+        pos += value.size();
+    }
+    return tpl;
+}
 
 std::string toLowerAscii(std::string_view sv) {
     std::string out;
@@ -275,13 +285,13 @@ std::filesystem::path backupDirectoryFor(const std::filesystem::path& dataDir) {
 BackupValidationResult validateBackupJson(std::string_view jsonText) {
     BackupValidationResult res{};
     if (jsonText.empty()) {
-        res.error = "备份文件内容为空";
+        res.error = i18n::tr("cc.backup.err_empty", "备份文件内容为空");
         return res;
     }
 
     auto parsed = parseJson(jsonText);
     if (!parsed || !parsed->isObject()) {
-        res.error = "备份文件不是合法的 JSON 对象";
+        res.error = i18n::tr("cc.backup.err_invalid_json", "备份文件不是合法的 JSON 对象");
         return res;
     }
 
@@ -293,54 +303,58 @@ BackupValidationResult validateBackupJson(std::string_view jsonText) {
         // Versioned DotIsle backup envelope
         const auto* ver = parsed->find("schemaVersion");
         if (!ver || !ver->isNumber()) {
-            res.error = "备份包缺少有效的 schemaVersion 字段";
+            res.error = i18n::tr("cc.backup.err_missing_schema_version", "备份包缺少有效的 schemaVersion 字段");
             return res;
         }
         const int schemaVer = static_cast<int>(std::lround(ver->asNumber()));
         if (schemaVer <= 0 || schemaVer > kConfigBackupSchemaVersion) {
-            res.error = "不支持的备份包版本：v" + std::to_string(schemaVer);
+            res.error =
+                formatPlaceholder(i18n::tr("cc.backup.err_unsupported_version", "不支持的备份包版本：v{version}"),
+                                  "{version}", std::to_string(schemaVer));
             return res;
         }
         res.schemaVersion = schemaVer;
 
         const auto* app = parsed->find("app");
         if (!app || !app->isString() || app->asString() != kConfigBackupAppName) {
-            res.error = "备份包来源标识不匹配（预期 DotIsle）";
+            res.error = i18n::tr("cc.backup.err_app_mismatch", "备份包来源标识不匹配（预期 DotIsle）");
             return res;
         }
 
         const auto* filesNode = parsed->find("files");
         if (!filesNode || !filesNode->isObject()) {
-            res.error = "备份包缺少 files 配置映射";
+            res.error = i18n::tr("cc.backup.err_missing_files", "备份包缺少 files 配置映射");
             return res;
         }
 
         const auto* settingsNode = filesNode->find("settings.json");
         if (!settingsNode || !settingsNode->isObject()) {
-            res.error = "备份包缺少有效的 settings.json 配置内容";
+            res.error = i18n::tr("cc.backup.err_missing_settings", "备份包缺少有效的 settings.json 配置内容");
             return res;
         }
 
         for (const auto& [fname, fval] : filesNode->asObject()) {
             if (!isSafeManagedFilename(fname)) {
-                res.error = "备份包包含非法文件名：" + fname;
+                res.error = formatPlaceholder(
+                    i18n::tr("cc.backup.err_illegal_filename", "备份包包含非法文件名：{file}"), "{file}", fname);
                 return res;
             }
             if (!fval.isObject() && !fval.isArray() && !fval.isNull()) {
-                res.error = "备份包内文件格式无效：" + fname;
+                res.error = formatPlaceholder(
+                    i18n::tr("cc.backup.err_invalid_file_format", "备份包内文件格式无效：{file}"), "{file}", fname);
                 return res;
             }
         }
 
         const auto* checksumNode = parsed->find("checksum");
         if (!checksumNode || !checksumNode->isString() || checksumNode->asString().size() != 64u) {
-            res.error = "备份包缺少有效的 SHA-256 校验和";
+            res.error = i18n::tr("cc.backup.err_missing_checksum", "备份包缺少有效的 SHA-256 校验和");
             return res;
         }
         const std::string expected = toLowerAscii(checksumNode->asString());
         const std::string actual = sha256Hex(stringifyJson(*filesNode, false));
         if (expected != actual) {
-            res.error = "备份包校验和不匹配，文件可能已损坏或被篡改";
+            res.error = i18n::tr("cc.backup.err_checksum_mismatch", "备份包校验和不匹配，文件可能已损坏或被篡改");
             return res;
         }
 
@@ -364,7 +378,7 @@ BackupValidationResult validateBackupJson(std::string_view jsonText) {
 
     // Raw settings.json compatibility mode
     if (!hasRecognizedSettingsKey(*parsed)) {
-        res.error = "JSON 文件不是有效的 DotIsle 备份包或 settings.json";
+        res.error = i18n::tr("cc.backup.err_unrecognized_json", "JSON 文件不是有效的 DotIsle 备份包或 settings.json");
         return res;
     }
 
@@ -381,12 +395,13 @@ BackupValidationResult validateBackupJson(std::string_view jsonText) {
 BackupValidationResult validateBackupFile(const std::filesystem::path& sourcePath) {
     BackupValidationResult res{};
     if (sourcePath.empty()) {
-        res.error = "未指定备份文件路径";
+        res.error = i18n::tr("cc.backup.err_no_source_path", "未指定备份文件路径");
         return res;
     }
     std::string content;
     if (!readTextFile(sourcePath, content)) {
-        res.error = "无法读取备份文件：" + sourcePath.string();
+        res.error = formatPlaceholder(i18n::tr("cc.backup.err_read_failed", "无法读取备份文件：{path}"), "{path}",
+                                      sourcePath.string());
         return res;
     }
     return validateBackupJson(content);
@@ -396,11 +411,11 @@ BackupOperationResult exportConfigBackup(const std::filesystem::path& dataDir, c
                                          const SettingsStore* fallbackStore, std::string_view kind) {
     BackupOperationResult res{};
     if (dataDir.empty()) {
-        res.error = "数据目录为空，无法导出配置备份";
+        res.error = i18n::tr("cc.backup.err_export_empty_data_dir", "数据目录为空，无法导出配置备份");
         return res;
     }
     if (targetPath.empty()) {
-        res.error = "目标备份路径为空";
+        res.error = i18n::tr("cc.backup.err_empty_target_path", "目标备份路径为空");
         return res;
     }
 
@@ -413,7 +428,7 @@ BackupOperationResult exportConfigBackup(const std::filesystem::path& dataDir, c
     if (readTextFile(settingsPath, settingsText)) {
         auto parsedSettings = parseJson(settingsText);
         if (!parsedSettings || !parsedSettings->isObject()) {
-            res.error = "当前 settings.json 无法解析，导出已中止";
+            res.error = i18n::tr("cc.backup.err_parse_current_settings", "当前 settings.json 无法解析，导出已中止");
             return res;
         }
         files.set("settings.json", std::move(*parsedSettings));
@@ -463,14 +478,16 @@ BackupOperationResult exportConfigBackup(const std::filesystem::path& dataDir, c
 
     const std::string payload = stringifyJson(envelope, true) + "\n";
     if (!atomicWriteTextFile(targetPath, payload)) {
-        res.error = "写入备份文件失败：" + targetPath.string();
+        res.error = formatPlaceholder(i18n::tr("cc.backup.err_write_failed", "写入备份文件失败：{path}"), "{path}",
+                                      targetPath.string());
         return res;
     }
 
     res.success = true;
     res.backupPath = targetPath;
     res.backupCountAfter = listBackups(dataDir).size();
-    res.message = "配置备份已导出至 " + targetPath.filename().string();
+    res.message = formatPlaceholder(i18n::tr("cc.runtime.backup_export_ok", "配置备份已导出至 {file}"), "{file}",
+                                    targetPath.filename().string());
     return res;
 }
 
@@ -499,7 +516,7 @@ BackupOperationResult createAutoBackup(const std::filesystem::path& dataDir, std
                                        const SettingsStore* fallbackStore, std::size_t maxAutoBackups) {
     BackupOperationResult res{};
     if (dataDir.empty()) {
-        res.error = "数据目录为空，无法创建自动保护备份";
+        res.error = i18n::tr("cc.backup.err_auto_empty_data_dir", "数据目录为空，无法创建自动保护备份");
         return res;
     }
     const std::string prefix = sanitizePrefix(kindPrefix);
@@ -562,7 +579,7 @@ BackupOperationResult importConfigBackup(const std::filesystem::path& dataDir, c
                                          SettingsStore& store, std::size_t maxAutoBackups) {
     BackupOperationResult res{};
     if (dataDir.empty()) {
-        res.error = "数据目录为空，无法导入配置";
+        res.error = i18n::tr("cc.backup.err_import_empty_data_dir", "数据目录为空，无法导入配置");
         return res;
     }
 
@@ -575,7 +592,9 @@ BackupOperationResult importConfigBackup(const std::filesystem::path& dataDir, c
     // 1. Create automatic pre-import rollback protection backup before mutating disk
     const auto rollback = createAutoBackup(dataDir, "pre-import", &store, maxAutoBackups);
     if (!rollback.success) {
-        res.error = "导入前创建回滚保护备份失败：" + rollback.error;
+        res.error = formatPlaceholder(
+            i18n::tr("cc.backup.err_pre_import_rollback_failed", "导入前创建回滚保护备份失败：{error}"), "{error}",
+            rollback.error);
         return res;
     }
     res.backupPath = rollback.backupPath;
@@ -584,13 +603,13 @@ BackupOperationResult importConfigBackup(const std::filesystem::path& dataDir, c
     // 2. Atomically write Data/settings.json
     const auto* settingsObj = validation.files.find("settings.json");
     if (!settingsObj || !settingsObj->isObject()) {
-        res.error = "备份文件中缺少有效的 settings.json";
+        res.error = i18n::tr("cc.backup.err_import_missing_settings", "备份文件中缺少有效的 settings.json");
         return res;
     }
     const auto settingsPath = dataDir / "settings.json";
     const std::string settingsPayload = stringifyJson(*settingsObj, true) + "\n";
     if (!atomicWriteTextFile(settingsPath, settingsPayload)) {
-        res.error = "原子写入 settings.json 失败";
+        res.error = i18n::tr("cc.backup.err_atomic_write_settings", "原子写入 settings.json 失败");
         return res;
     }
     res.restoredFiles.emplace_back("settings.json");
@@ -602,7 +621,8 @@ BackupOperationResult importConfigBackup(const std::filesystem::path& dataDir, c
         if (const auto* fval = validation.files.find(fname); fval != nullptr && !fval->isNull()) {
             const std::string extraPayload = stringifyJson(*fval, true) + "\n";
             if (!atomicWriteTextFile(dst, extraPayload)) {
-                res.error = "原子写入 " + std::string(fname) + " 失败";
+                res.error = formatPlaceholder(i18n::tr("cc.backup.err_atomic_write_file", "原子写入 {file} 失败"),
+                                              "{file}", fname);
                 return res;
             }
             res.restoredFiles.emplace_back(fname);
@@ -614,14 +634,15 @@ BackupOperationResult importConfigBackup(const std::filesystem::path& dataDir, c
     // 4. Refresh in-memory SettingsStore cleanly (zero stale fields, lossless unknown keys)
     SettingsStore fresh{};
     if (!fresh.loadFromFile(settingsPath)) {
-        res.error = "配置已写入磁盘，但重新加载 settings.json 失败";
+        res.error = i18n::tr("cc.backup.err_reload_settings_failed", "配置已写入磁盘，但重新加载 settings.json 失败");
         return res;
     }
     store = std::move(fresh);
 
     res.success = true;
     res.backupCountAfter = listBackups(dataDir).size();
-    res.message = "已导入配置（回滚保护备份：" + res.backupPath.filename().string() + "）";
+    res.message = formatPlaceholder(i18n::tr("cc.backup.msg_imported", "已导入配置（回滚保护备份：{file}）"), "{file}",
+                                    res.backupPath.filename().string());
     return res;
 }
 
@@ -629,14 +650,16 @@ BackupOperationResult resetConfigToDefaults(const std::filesystem::path& dataDir
                                             std::size_t maxAutoBackups) {
     BackupOperationResult res{};
     if (dataDir.empty()) {
-        res.error = "数据目录为空，无法恢复默认配置";
+        res.error = i18n::tr("cc.backup.err_reset_empty_data_dir", "数据目录为空，无法恢复默认配置");
         return res;
     }
 
     // 1. Create automatic pre-reset rollback protection backup
     const auto rollback = createAutoBackup(dataDir, "pre-reset", &store, maxAutoBackups);
     if (!rollback.success) {
-        res.error = "恢复默认前创建保护备份失败：" + rollback.error;
+        res.error = formatPlaceholder(
+            i18n::tr("cc.backup.err_pre_reset_rollback_failed", "恢复默认前创建保护备份失败：{error}"), "{error}",
+            rollback.error);
         return res;
     }
     res.backupPath = rollback.backupPath;
@@ -645,7 +668,7 @@ BackupOperationResult resetConfigToDefaults(const std::filesystem::path& dataDir
     SettingsStore cleanDefaults{};
     const auto settingsPath = dataDir / "settings.json";
     if (!cleanDefaults.saveToFile(settingsPath)) {
-        res.error = "写入出厂默认 settings.json 失败";
+        res.error = i18n::tr("cc.backup.err_write_default_settings", "写入出厂默认 settings.json 失败");
         return res;
     }
     res.restoredFiles.emplace_back("settings.json");
@@ -663,7 +686,8 @@ BackupOperationResult resetConfigToDefaults(const std::filesystem::path& dataDir
     store = std::move(cleanDefaults);
     res.success = true;
     res.backupCountAfter = listBackups(dataDir).size();
-    res.message = "已恢复出厂默认配置（保护备份：" + res.backupPath.filename().string() + "）";
+    res.message = formatPlaceholder(i18n::tr("cc.backup.msg_reset_defaults", "已恢复出厂默认配置（保护备份：{file}）"),
+                                    "{file}", res.backupPath.filename().string());
     return res;
 }
 
@@ -671,7 +695,7 @@ BackupOperationResult restoreLatestBackup(const std::filesystem::path& dataDir, 
                                           std::size_t maxAutoBackups) {
     BackupOperationResult res{};
     if (dataDir.empty()) {
-        res.error = "数据目录为空，无法恢复最近备份";
+        res.error = i18n::tr("cc.backup.err_restore_empty_data_dir", "数据目录为空，无法恢复最近备份");
         return res;
     }
 
@@ -684,13 +708,14 @@ BackupOperationResult restoreLatestBackup(const std::filesystem::path& dataDir, 
         }
     }
     if (latestValid == nullptr) {
-        res.error = "未找到可用的历史备份文件";
+        res.error = i18n::tr("cc.backup.err_no_history_backup", "未找到可用的历史备份文件");
         return res;
     }
 
     res = importConfigBackup(dataDir, latestValid->path, store, maxAutoBackups);
     if (res.success) {
-        res.message = "已恢复最近备份 " + latestValid->filename;
+        res.message = formatPlaceholder(i18n::tr("cc.backup.msg_restored_latest", "已恢复最近备份 {file}"), "{file}",
+                                        latestValid->filename);
     }
     return res;
 }

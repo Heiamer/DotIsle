@@ -380,6 +380,20 @@ void Controller::emitSystemCommand(std::string_view command, const JsonValue& pa
 
 namespace {
 
+std::string formatPlaceholder(std::string tpl, std::string_view token, std::string_view value) {
+    std::size_t pos = 0;
+    while ((pos = tpl.find(token, pos)) != std::string::npos) {
+        tpl.replace(pos, token.size(), value);
+        pos += value.size();
+    }
+    return tpl;
+}
+
+std::string trState(const ControlCenterState& state, std::string_view key, std::string_view fallback) {
+    const std::string loc = i18n::resolveLocale(state.store.settings().language);
+    return i18n::trFor(loc, key, fallback);
+}
+
 DesktopWidgetItem* findWidgetById(ControlCenterState& state, std::string_view id) {
     auto& list = state.store.settings().desktopWidgets;
     for (auto& w : list) {
@@ -688,7 +702,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             if (ft.id.empty()) ft.id = "local-pomodoro";
             JsonValue payload = JsonValue::object();
             payload.set("mode", "pomodoro");
-            payload.set("name", "番茄钟");
+            payload.set("name", trState(state_, "cc.focus.pomodoro_name", "番茄钟"));
             payload.set("focus", ft.focusSeconds);
             payload.set("duration", ft.focusSeconds);
             payload.set("rest", ft.restSeconds);
@@ -762,12 +776,12 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
     // Global status banner & offline recovery actions
     if (item.id == "btn_global_launch_island" || item.id == "btn_hero_launch_island") {
-        state_.systemStatusBanner = "正在启动灵动岛主程序…";
+        state_.systemStatusBanner = trState(state_, "cc.banner.launching_island", "正在启动灵动岛主程序…");
         emitSystemCommand("launchIsland", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_global_render_retry") {
-        state_.systemStatusBanner = "已向灵动岛发送渲染恢复请求…";
+        state_.systemStatusBanner = trState(state_, "cc.banner.render_recovery_sent", "已向灵动岛发送渲染恢复请求…");
         emitSystemCommand("renderRetry", JsonValue(nullptr));
         return true;
     }
@@ -1482,7 +1496,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             if (sess.id == sid) {
                 apprId = sess.approvalId;
                 sess.status = "running";
-                sess.stage = "已批准继续执行";
+                sess.stage = trState(state_, "cc.controller.ai_session_approved_stage", "已批准继续执行");
                 sess.acknowledged = true;
                 sess.approvalId.clear();
                 sess.approvalCommand.clear();
@@ -1491,7 +1505,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             }
         }
         state_.live.aiSessionApprovalCount = std::max(0, state_.live.aiSessionApprovalCount - 1);
-        state_.live.aiSessionFeedback = "已提交批准决策 · " + sid;
+        state_.live.aiSessionFeedback = formatPlaceholder(
+            trState(state_, "cc.controller.ai_session_approve_submitted", "已提交批准决策 · {id}"), "{id}", sid);
         JsonValue payload = JsonValue::object();
         payload.set("sessionId", sid);
         if (!apprId.empty()) payload.set("approvalId", apprId);
@@ -1506,7 +1521,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             if (sess.id == sid) {
                 apprId = sess.approvalId;
                 sess.status = "failed";
-                sess.stage = "已拒绝审批";
+                sess.stage = trState(state_, "cc.controller.ai_session_rejected_stage", "已拒绝审批");
                 sess.acknowledged = true;
                 sess.approvalId.clear();
                 sess.approvalCommand.clear();
@@ -1515,7 +1530,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             }
         }
         state_.live.aiSessionApprovalCount = std::max(0, state_.live.aiSessionApprovalCount - 1);
-        state_.live.aiSessionFeedback = "已提交拒绝决策 · " + sid;
+        state_.live.aiSessionFeedback = formatPlaceholder(
+            trState(state_, "cc.controller.ai_session_reject_submitted", "已提交拒绝决策 · {id}"), "{id}", sid);
         JsonValue payload = JsonValue::object();
         payload.set("sessionId", sid);
         if (!apprId.empty()) payload.set("approvalId", apprId);
@@ -1525,7 +1541,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
     if (item.id.starts_with("btn_ai_session_focus_")) {
         const std::string sid = item.id.substr(std::string_view("btn_ai_session_focus_").size());
-        state_.live.aiSessionFeedback = "正在回跳至会话窗口 · " + sid;
+        state_.live.aiSessionFeedback = formatPlaceholder(
+            trState(state_, "cc.controller.ai_session_focusing", "正在回跳至会话窗口 · {id}"), "{id}", sid);
         JsonValue payload = JsonValue::object();
         payload.set("sessionId", sid);
         emitExtensionCommand("aiSessionFocusWindow", payload);
@@ -1628,7 +1645,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         const std::string_view prefix = item.id.starts_with("btn_im_agg_focus_") ? std::string_view("btn_im_agg_focus_")
                                                                                  : std::string_view("im_agg_row_");
         const std::string cid = item.id.substr(prefix.size());
-        state_.live.imFeedback = "正在回跳至 IM 窗口 · " + cid;
+        state_.live.imFeedback =
+            formatPlaceholder(trState(state_, "cc.controller.im_focusing", "正在回跳至 IM 窗口 · {id}"), "{id}", cid);
         JsonValue payload = JsonValue::object();
         payload.set("conversationId", cid);
         emitExtensionCommand("imAggregatorFocusWindow", payload);
@@ -1826,7 +1844,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         const std::size_t idx = s.calendarSync.sources.size() + 1;
         CalendarSourceItem src;
         src.id = "sample-ics-" + std::to_string(idx);
-        src.name = "示例本地日历 #" + std::to_string(idx);
+        src.name = formatPlaceholder(trState(state_, "cc.controller.calendar_sample_name", "示例本地日历 #{index}"),
+                                     "{index}", std::to_string(idx));
         src.type = "LocalIcsFile";
         src.url = "Data/calendar-sample-" + std::to_string(idx) + ".ics";
         src.enabled = true;
@@ -2013,18 +2032,19 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     // Hero quick action capsules
     if (item.id == "btn_sys_check_update") {
         state_.live.softwareUpdate.phase = "checking";
-        state_.live.softwareUpdate.message = "正在连接更新源检查新版本…";
-        state_.systemStatusBanner = "已触发 DotIsle.Updater.exe 检查更新";
+        state_.live.softwareUpdate.message = trState(state_, "cc.banner.update_checking", "正在连接更新源检查新版本…");
+        state_.systemStatusBanner =
+            trState(state_, "cc.banner.update_triggered", "已触发 DotIsle.Updater.exe 检查更新");
         emitSystemCommand("updateCheck", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_sys_open_data") {
-        state_.systemStatusBanner = "正在打开数据目录";
+        state_.systemStatusBanner = trState(state_, "cc.banner.opening_data_dir", "正在打开数据目录");
         emitAction("openDataDir");
         return true;
     }
     if (item.id == "btn_sys_reload_island") {
-        state_.systemStatusBanner = "已向灵动岛发送重载同步指令";
+        state_.systemStatusBanner = trState(state_, "cc.banner.reload_sent", "已向灵动岛发送重载同步指令");
         emitSystemCommand("synchronize", JsonValue(nullptr));
         return true;
     }
@@ -2085,7 +2105,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
     // Diagnostics & Maintenance actions
     if (item.id == "btn_sys_collect_logs") {
-        state_.systemStatusBanner = "已导出诊断快照 dotisle-diagnostics.json";
+        state_.systemStatusBanner =
+            trState(state_, "cc.banner.diag_exported", "已导出诊断快照 dotisle-diagnostics.json");
         emitSystemCommand("collectLogs", JsonValue(nullptr));
         return true;
     }
@@ -2094,7 +2115,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.capsuleCornerRadius = 21;
         s.fontSize = 14;
         s.islandOpacity = 100;
-        state_.systemStatusBanner = "已恢复默认灵动岛尺寸与外观参数";
+        state_.systemStatusBanner =
+            trState(state_, "cc.banner.island_defaults_restored", "已恢复默认灵动岛尺寸与外观参数");
         emitSystemCommand("resetAppearance", JsonValue(nullptr));
         emitSetting("CapsuleCornerRadius", s.capsuleCornerRadius);
         emitSetting("IslandOpacity", s.islandOpacity);
@@ -2105,7 +2127,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.controlCenterMonetEnabled = true;
         s.settingsLightAccentColor = "#2563EB";
         s.settingsDarkAccentColor = "#6EA8FF";
-        state_.systemStatusBanner = "已恢复控制中心默认配色";
+        state_.systemStatusBanner = trState(state_, "cc.banner.theme_defaults_restored", "已恢复控制中心默认配色");
         emitSetting("IslandColorSource", s.islandColorSource);
         emitSetting("ControlCenterMonetEnabled", s.controlCenterMonetEnabled);
         emitSystemCommand("resetSettingsColors", JsonValue(nullptr));
@@ -2147,23 +2169,24 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         if (!action.enabled || action.command.empty()) return false;
         if (action.command == "updateCheck") {
             state_.live.softwareUpdate.phase = "checking";
-            state_.live.softwareUpdate.message = "正在检查更新…";
+            state_.live.softwareUpdate.message = trState(state_, "cc.banner.update_checking_short", "正在检查更新…");
         } else if (action.command == "updateDownload") {
             state_.live.softwareUpdate.phase = "downloading";
-            state_.live.softwareUpdate.message = "正在下载更新包…";
+            state_.live.softwareUpdate.message = trState(state_, "cc.banner.update_downloading", "正在下载更新包…");
         } else if (action.command == "updateCancel") {
             state_.live.softwareUpdate.phase = "cancelled";
-            state_.live.softwareUpdate.message = "已取消更新";
+            state_.live.softwareUpdate.message = trState(state_, "cc.banner.update_cancelled", "已取消更新");
         } else if (action.command == "updateInstall") {
             state_.live.softwareUpdate.phase = "applying";
-            state_.live.softwareUpdate.message = "正在启动 DotIsle.Updater.exe…";
+            state_.live.softwareUpdate.message =
+                trState(state_, "cc.banner.updater_launching", "正在启动 DotIsle.Updater.exe…");
         }
         emitSystemCommand(action.command, JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_sys_update_cancel") {
         state_.live.softwareUpdate.phase = "cancelled";
-        state_.live.softwareUpdate.message = "已取消就绪的更新";
+        state_.live.softwareUpdate.message = trState(state_, "cc.banner.update_ready_cancelled", "已取消就绪的更新");
         emitSystemCommand("updateCancel", JsonValue(nullptr));
         return true;
     }

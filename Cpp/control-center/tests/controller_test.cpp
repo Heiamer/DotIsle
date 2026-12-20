@@ -1,9 +1,43 @@
 #include "cc/controller.h"
+#include "cc/i18n.h"
 #include "cc/preview_svg.h"
 
 #include "test_check.h"
+#include <filesystem>
 #include <iostream>
 #include <vector>
+
+namespace {
+
+std::filesystem::path locateRepoLocalesDir() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::path(__FILE__).parent_path();
+    for (int i = 0; i < 6 && !dir.empty(); ++i) {
+        fs::path candidate = dir / "Assets" / "Locales";
+        if (fs::exists(candidate / "zh-CN.json") && fs::exists(candidate / "en-US.json")) {
+            return candidate;
+        }
+        dir = dir.parent_path();
+    }
+    return {};
+}
+
+bool containsCjk(std::string_view utf8) {
+    for (std::size_t i = 0; i + 2 < utf8.size(); ++i) {
+        const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
+        const unsigned char b1 = static_cast<unsigned char>(utf8[i + 1]);
+        const unsigned char b2 = static_cast<unsigned char>(utf8[i + 2]);
+        if ((b0 & 0xF0u) == 0xE0u && (b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+            const unsigned int cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+            if ((cp >= 0x4E00u && cp <= 0x9FFFu) || (cp >= 0x3400u && cp <= 0x4DBFu)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 int main() {
     using namespace dotisle::cc;
@@ -941,6 +975,145 @@ int main() {
         const std::string svgFallback = renderControlCenterSvg(state, tree, theme, "");
         CC_CHECK(svgFallback.find("text { font-family: 'Noto Sans SC', 'Segoe UI Variable', 'Microsoft YaHei UI', "
                                   "sans-serif; }") != std::string::npos);
+    }
+
+    // 18. en-US dynamic feedback localization in Controller (zero CJK leakage)
+    {
+        const auto localesDir = locateRepoLocalesDir();
+        CC_CHECK(!localesDir.empty());
+        CC_CHECK(i18n::loadFromLocalesDir(localesDir));
+
+        ControlCenterState enState{};
+        enState.store.settings().language = "en-US";
+        i18n::setLanguage("en-US");
+
+        Controller enCtrl(enState, ControllerCallbacks{});
+        enCtrl.setViewport(1200.0f, 1800.0f);
+
+        auto clickScrollableEn = [&](std::string_view id) {
+            enState.scrollOffsetY = 0.0f;
+            enCtrl.markLayoutDirty();
+            const auto tree = enCtrl.layout();
+            const auto* item = tree.findById(id);
+            CC_CHECK(item != nullptr);
+            if (item->scrollable && (item->rect.y < tree.contentViewportRect.y + 8.0f ||
+                                     item->rect.bottom() > tree.contentViewportRect.bottom() - 8.0f)) {
+                enState.scrollOffsetY = std::max(0.0f, enState.scrollOffsetY + item->rect.y - 120.0f);
+                enCtrl.markLayoutDirty();
+            }
+            const auto tree2 = enCtrl.layout();
+            const auto* visible = tree2.findById(id);
+            CC_CHECK(visible != nullptr);
+            const float cx = visible->rect.x + visible->rect.w * 0.5f;
+            const float cy = visible->rect.y + visible->rect.h * 0.5f;
+            CC_CHECK(enCtrl.onPointerDown(cx, cy));
+            CC_CHECK(enCtrl.onPointerUp(cx, cy));
+        };
+
+        auto isEnglish = [](const std::string& text) { return !text.empty() && !containsCjk(text); };
+
+        // Global banner recovery actions
+        enState.activePage = PageId::Island;
+        enState.live.connected = false;
+        clickScrollableEn("btn_global_launch_island");
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+
+        enState.live.connected = true;
+        enState.live.renderHealth.tripped = true;
+        clickScrollableEn("btn_global_render_retry");
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+        enState.live.renderHealth.tripped = false;
+
+        // System page hero, diagnostics, and software update status messages
+        enState.activePage = PageId::System;
+        clickScrollableEn("btn_sys_check_update");
+        CC_CHECK(isEnglish(enState.live.softwareUpdate.message));
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+
+        clickScrollableEn("btn_sys_open_data");
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+
+        clickScrollableEn("btn_sys_reload_island");
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+
+        clickScrollableEn("btn_sys_collect_logs");
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+
+        clickScrollableEn("btn_sys_reset_appearance");
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+
+        clickScrollableEn("btn_sys_reset_colors");
+        CC_CHECK(isEnglish(enState.systemStatusBanner));
+
+        enState.live.softwareUpdate.phase = "available";
+        clickScrollableEn("btn_sys_update_action");
+        CC_CHECK(isEnglish(enState.live.softwareUpdate.message));
+
+        enState.live.softwareUpdate.phase = "ready";
+        clickScrollableEn("btn_sys_update_action");
+        CC_CHECK(isEnglish(enState.live.softwareUpdate.message));
+
+        enState.live.softwareUpdate.phase = "ready";
+        clickScrollableEn("btn_sys_update_cancel");
+        CC_CHECK(isEnglish(enState.live.softwareUpdate.message));
+
+        // AI Session dynamic approval / rejection / focus feedback
+        enState.activePage = PageId::AiQuota;
+        enState.store.settings().aiSessionMonitor.enabled = true;
+        AiSessionItem sessA{};
+        sessA.id = "sess-en-approve";
+        sessA.provider = "claude";
+        sessA.title = "Claude Code";
+        sessA.status = "awaiting_approval";
+        sessA.approvalId = "ap-1";
+        sessA.pid = 1234;
+        AiSessionItem sessB{};
+        sessB.id = "sess-en-reject";
+        sessB.provider = "codex";
+        sessB.title = "Codex CLI";
+        sessB.status = "awaiting_approval";
+        sessB.approvalId = "ap-2";
+        sessB.pid = 2345;
+        enState.live.aiSessions = {sessA, sessB};
+        enState.live.aiSessionApprovalCount = 2;
+
+        clickScrollableEn("btn_ai_session_approve_sess-en-approve");
+        CC_CHECK(isEnglish(enState.live.aiSessionFeedback));
+        CC_CHECK(enState.live.aiSessionFeedback.find("sess-en-approve") != std::string::npos);
+        CC_CHECK(isEnglish(enState.live.aiSessions[0].stage));
+
+        clickScrollableEn("btn_ai_session_reject_sess-en-reject");
+        CC_CHECK(isEnglish(enState.live.aiSessionFeedback));
+        CC_CHECK(enState.live.aiSessionFeedback.find("sess-en-reject") != std::string::npos);
+        CC_CHECK(isEnglish(enState.live.aiSessions[1].stage));
+
+        clickScrollableEn("btn_ai_session_focus_sess-en-approve");
+        CC_CHECK(isEnglish(enState.live.aiSessionFeedback));
+        CC_CHECK(enState.live.aiSessionFeedback.find("sess-en-approve") != std::string::npos);
+
+        // IM Aggregator focus dynamic feedback
+        enState.activePage = PageId::NotificationsDevices;
+        enState.store.settings().imAggregator.enabled = true;
+        ImConversationItem conv{};
+        conv.id = "wechat:en-user";
+        conv.source = "wechat";
+        conv.conversation = "Alice";
+        conv.preview = "Hello";
+        conv.unreadCount = 1;
+        conv.pid = 5678;
+        enState.live.imConversations = {conv};
+        clickScrollableEn("btn_im_agg_focus_wechat:en-user");
+        CC_CHECK(isEnglish(enState.live.imFeedback));
+        CC_CHECK(enState.live.imFeedback.find("wechat:en-user") != std::string::npos);
+
+        // Calendar sample source name
+        enState.activePage = PageId::FocusClipboard;
+        enState.store.settings().calendarSync.enabled = true;
+        clickScrollableEn("btn_calendar_add_sample");
+        CC_CHECK(!enState.store.settings().calendarSync.sources.empty());
+        CC_CHECK(isEnglish(enState.store.settings().calendarSync.sources.back().name));
+
+        i18n::setLanguage("zh-CN");
     }
 
     std::cout << "controller_test PASSED\n";
