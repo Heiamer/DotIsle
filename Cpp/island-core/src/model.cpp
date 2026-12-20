@@ -1117,6 +1117,37 @@ void Model::startCenter(bool warm, View page) {
             if (pid != 0) {
                 AllowSetForegroundWindow(pid);
             }
+            if (!directory.empty()) {
+                if (!page.empty()) {
+                    bool safeToken = true;
+                    for (wchar_t ch : page) {
+                        if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') ||
+                              ch == L'_' || ch == L'-')) {
+                            safeToken = false;
+                            break;
+                        }
+                    }
+                    if (safeToken) {
+                        std::string utf8Page;
+                        utf8Page.reserve(page.size());
+                        for (wchar_t ch : page)
+                            utf8Page.push_back(static_cast<char>(ch));
+                        const auto pageFile = directory / L"center.page";
+                        HANDLE hf = CreateFileW(pageFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        if (hf != INVALID_HANDLE_VALUE) {
+                            DWORD written = 0;
+                            WriteFile(hf, utf8Page.data(), static_cast<DWORD>(utf8Page.size()), &written, nullptr);
+                            CloseHandle(hf);
+                        }
+                    }
+                }
+                const auto eventName = dotisle::launch::centerShowEventName(directory.wstring());
+                if (HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, eventName.c_str())) {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+            }
         }
         return;
     }

@@ -1,63 +1,54 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"strings"
 	"testing"
 )
 
-func TestRunAppDispatchesLyricsWorker(t *testing.T) {
+func TestTryRunLyricsWorkerDispatchesHeadlessMode(t *testing.T) {
 	calledWorker := false
-	var stderr bytes.Buffer
-	code := runApp(
+	handled, code := tryRunLyricsWorker(
 		[]string{"--lyrics-worker"},
 		strings.NewReader(""),
 		io.Discard,
-		&stderr,
 		func(io.Reader, io.Writer) error {
 			calledWorker = true
 			return nil
 		},
 	)
-	if code != 0 {
-		t.Fatalf("expected exit code 0, got %d", code)
+	if !handled || code != 0 {
+		t.Fatalf("expected handled=true code=0, got handled=%v code=%d", handled, code)
 	}
 	if !calledWorker {
 		t.Fatal("expected lyrics worker to be invoked")
 	}
 
-	codeErr := runApp(
+	handledErr, codeErr := tryRunLyricsWorker(
 		[]string{"--lyrics-worker"},
 		strings.NewReader(""),
 		io.Discard,
-		&stderr,
 		func(io.Reader, io.Writer) error {
 			return errors.New("broken pipe")
 		},
 	)
-	if codeErr != 1 {
-		t.Fatalf("expected exit code 1 on worker error, got %d", codeErr)
+	if !handledErr || codeErr != 1 {
+		t.Fatalf("expected handled=true code=1 on worker error, got handled=%v code=%d", handledErr, codeErr)
 	}
 }
 
-func TestRunAppNonWorkerReturnsDiagnostic(t *testing.T) {
-	var stderr bytes.Buffer
-	code := runApp(
+func TestTryRunLyricsWorkerAllowsInteractiveGuiLaunch(t *testing.T) {
+	handled, code := tryRunLyricsWorker(
 		[]string{"--page=overview"},
 		strings.NewReader(""),
 		io.Discard,
-		&stderr,
 		func(io.Reader, io.Writer) error {
 			t.Fatal("worker must not be invoked without --lyrics-worker")
 			return nil
 		},
 	)
-	if code != 1 {
-		t.Fatalf("expected exit code 1, got %d", code)
-	}
-	if !strings.Contains(stderr.String(), "--lyrics-worker") {
-		t.Fatalf("expected diagnostic mentioning --lyrics-worker, got %q", stderr.String())
+	if handled || code != 0 {
+		t.Fatalf("expected handled=false code=0 for GUI route, got handled=%v code=%d", handled, code)
 	}
 }
