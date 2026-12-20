@@ -422,12 +422,39 @@ def enumerate_process_windows(pid: int) -> tuple[list[WindowInfo], int, int]:
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
+    enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = wintypes.LONG
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
     screen_w = int(user32.GetSystemMetrics(SM_CXSCREEN)) or 1920
     screen_h = int(user32.GetSystemMetrics(SM_CYSCREEN)) or 1080
 
     windows: list[WindowInfo] = []
-
-    enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _callback(hwnd: int, _lparam: int) -> bool:
         win_pid = wintypes.DWORD(0)
@@ -860,7 +887,7 @@ def stage_2_fresh_cold_start(
     report = StageReport(stage_id="stage_2", title="阶段 2：三态启动 —— 状态 A：全新零配置冷启动")
     data_dir = work_root / "data_fresh"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.fresh.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.fresh.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
@@ -926,7 +953,7 @@ def stage_3_legacy_upgrade_start(
     report = StageReport(stage_id="stage_3", title="阶段 3：三态启动 —— 状态 B：旧配置升级兼容启动")
     data_dir = work_root / "data_legacy"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.legacy.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.legacy.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
@@ -1041,7 +1068,7 @@ def stage_4_corrupt_settings_start(
     report = StageReport(stage_id="stage_4", title="阶段 4：三态启动 —— 状态 C：畸形/损坏 settings.json 容错启动")
     data_dir = work_root / "data_corrupt"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.corrupt.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.corrupt.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
@@ -1117,13 +1144,13 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport) -> None:
         res = client.request("state")
         return res if isinstance(res, dict) else {}
 
-    # 1. 核心配置读写往返
+    # 1. 核心配置读写往返（IslandSizeMode 已移除 Mini 胶囊，model.cpp 统一收敛为 Classic）
     config_roundtrips: list[tuple[str, Any]] = [
         ("SettingsTheme", "Dark"),
         ("ControlCenterStartPage", "todos"),
         ("QuickReminderHotkey", "Ctrl+Shift+F12"),
         ("OffsetMilliseconds", -250),
-        ("IslandSizeMode", "Mini"),
+        ("IslandSizeMode", "Classic"),
         ("CompactWidth", 320),
         ("FontSize", 16.5),
     ]
@@ -1307,7 +1334,7 @@ def stage_5_ipc_business_regression(
     report = StageReport(stage_id="stage_5", title="阶段 5：真实跨进程 Named Pipe 全链路业务回归")
     data_dir = work_root / "data_ipc"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.ipc.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.ipc.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
