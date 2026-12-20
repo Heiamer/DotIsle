@@ -101,6 +101,8 @@ REPO_RESIDUE_EXEMPT_FILES: frozenset[str] = frozenset(
         "tests/test_pr_gate.py",
         "tests/qa_full_e2e_gate.py",
         "tests/test_qa_full_e2e_gate.py",
+        "build/e2e_cpp_release.py",
+        "tests/test_e2e_cpp_release.py",
     }
 )
 

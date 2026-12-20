@@ -178,6 +178,14 @@ jobs:
             throw "Process-level QA E2E gate failed (exit=$e2eExit)"
           }
 
+      - name: Upload C++ runtime smoke artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cpp-runtime-smoke
+          path: ${{ runner.temp }}/cpp-runtime-smoke
+          retention-days: 1
+          if-no-files-found: error
+
   go-center-test:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -251,3 +259,157 @@ jobs:
           Set-Content -LiteralPath $emptyIn -Value '' -NoNewline
           $workerProc = Start-Process -FilePath $dst -ArgumentList '--lyrics-worker' -RedirectStandardInput $emptyIn -PassThru -Wait -WindowStyle Hidden
           if ($workerProc.ExitCode -ne 0) { throw "LyricIsland.Center.exe --lyrics-worker exited with $($workerProc.ExitCode)" }
+
+      - name: Upload Go control center artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: go-center-out
+          path: ${{ runner.temp }}/center-out
+          retention-days: 1
+          if-no-files-found: error
+
+  full-e2e-gate:
+    runs-on: windows-latest
+    needs: [cpp-build-test, go-center-test]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Download C++ runtime smoke artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cpp-runtime-smoke
+          path: ${{ runner.temp }}/full-e2e-runtime
+
+      - name: Download Go control center artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: go-center-out
+          path: ${{ runner.temp }}/full-e2e-runtime
+
+      - name: Run Full-Chain Dual-Process, Three-State, and Zero-Residue E2E Gate
+        run: |
+          $env:PYTHONUTF8 = '1'
+          $env:PYTHONIOENCODING = 'utf-8'
+          $rt = Join-Path $env:RUNNER_TEMP 'full-e2e-runtime'
+          foreach ($req in @('LyricIsland.exe', 'LyricIsland.Center.exe', 'DotIsle.Updater.exe', 'dotisle_core.dll', 'dotisle_desktop.dll', 'Assets')) {
+            $p = Join-Path $rt $req
+            if (-not (Test-Path -LiteralPath $p)) {
+              throw "Merged full-e2e runtime is missing required entry: $p"
+            }
+          }
+
+          $reportMd = Join-Path $env:RUNNER_TEMP 'full-e2e-report.md'
+          $savedStepSummary = $env:GITHUB_STEP_SUMMARY
+          $env:GITHUB_STEP_SUMMARY = ''
+          $e2eExit = 0
+          try {
+            & python tests/qa_full_e2e_gate.py `
+              --island-exe (Join-Path $rt 'LyricIsland.exe') `
+              --center-exe (Join-Path $rt 'LyricIsland.Center.exe') `
+              --artifact-dir $rt `
+              --repo-root $env:GITHUB_WORKSPACE `
+              --require-center `
+              --check-repo-zero-residue `
+              --summary-out $reportMd
+            $e2eExit = $LASTEXITCODE
+          } finally {
+            $env:GITHUB_STEP_SUMMARY = $savedStepSummary
+            if ($env:GITHUB_STEP_SUMMARY -and (Test-Path -LiteralPath $reportMd)) {
+              Get-Content -LiteralPath $reportMd -Raw -Encoding utf8 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            }
+          }
+          if ($e2eExit -ne 0) {
+            if (Test-Path -LiteralPath $reportMd) {
+              Write-Host (Get-Content -LiteralPath $reportMd -Raw -Encoding utf8)
+            }
+            throw "Full-chain E2E gate failed (exit=$e2eExit)"
+          }
+
+  cpp-asan-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Configure, build C++23 Release with MSVC ASan, and run CTest
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'Visual Studio x64 toolchain not found' }
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $vsNinjaDir = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+            if (Test-Path (Join-Path $vsNinjaDir 'ninja.exe')) { $env:PATH = "$vsNinjaDir;$env:PATH" }
+          }
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { throw 'ninja is missing on runner' }
+
+          $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
+          $bld = Join-Path $env:RUNNER_TEMP 'cpp-asan-build'
+          $asanLog = Join-Path $env:RUNNER_TEMP 'island-core-asan-ctest.log'
+
+          cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_FLAGS="/fsanitize=address" `
+            -DCMAKE_CXX_FLAGS="/fsanitize=address" `
+            -DCMAKE_EXE_LINKER_FLAGS="/INCREMENTAL:NO" `
+            -DCMAKE_SHARED_LINKER_FLAGS="/INCREMENTAL:NO"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
+
+          cmake --build $bld --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'C++ Release ASan build failed' }
+
+          $asanDllName = 'clang_rt.asan_dynamic-x86_64.dll'
+          $asanFound = $false
+          foreach ($dir in ($env:PATH -split ';')) {
+            if ($dir -and (Test-Path -LiteralPath (Join-Path $dir $asanDllName))) {
+              $asanFound = $true
+              Write-Host "Found $asanDllName in PATH: $dir"
+              break
+            }
+          }
+          if (-not $asanFound) {
+            $msvcRoot = Join-Path $vsPath 'VC\Tools\MSVC'
+            $dllFile = Get-ChildItem -Path $msvcRoot -Filter $asanDllName -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'Hostx64\\x64' } |
+              Select-Object -First 1
+            if (-not $dllFile) {
+              throw "MSVC ASan runtime DLL ($asanDllName) not found under $msvcRoot"
+            }
+            $env:PATH = "$($dllFile.DirectoryName);$env:PATH"
+            Write-Host "Added MSVC ASan runtime directory to PATH: $($dllFile.DirectoryName)"
+          }
+
+          $ctestExit = 0
+          try {
+            ctest --test-dir $bld -C Release --output-on-failure --verbose --output-log $asanLog
+            $ctestExit = $LASTEXITCODE
+          } finally {
+            if ($env:GITHUB_STEP_SUMMARY -and (Test-Path -LiteralPath $asanLog)) {
+              $summaryLines = @(Get-Content -LiteralPath $asanLog | Where-Object {
+                $_ -match '^\s*\d+/\d+\s+Test\s+#|tests passed,|^Total Test time'
+              })
+              if ($summaryLines.Count -gt 0) {
+                @(
+                  '### C++23 `island-core` MSVC ASan CTest Summary'
+                  '```text'
+                  $summaryLines
+                  '```'
+                  ''
+                ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+              }
+            }
+          }
+          if ($ctestExit -ne 0) { throw "MSVC ASan CTest suite failed (exit=$ctestExit)" }
