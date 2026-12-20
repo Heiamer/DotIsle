@@ -1,5 +1,6 @@
 // DotIsle OLE drag-and-drop file shelf unit tests (portable C++23)
 #include "shelf.h"
+#include "i18n.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -282,6 +283,43 @@ int main() {
               "openPath accepts extensionless local path");
         CHECK(isSafeShelfOpenPathSyntax(L"C:\\Users\\Alice\\Projects\\my.app"),
               "syntax check allows dotted directory names for fs::is_directory handling");
+    }
+
+    // 7. Live localization for extractFileType (en-US & zh-CN)
+    {
+        auto findRepoRoot = []() -> fs::path {
+#ifdef DOTISLE_REPO_ROOT
+            {
+                fs::path configured(DOTISLE_REPO_ROOT);
+                if (fs::is_regular_file(configured / "Assets" / "Locales" / "zh-CN.json")) {
+                    return configured;
+                }
+            }
+#endif
+            auto cur = fs::current_path();
+            for (int i = 0; i < 6; ++i) {
+                if (fs::is_regular_file(cur / "Assets" / "Locales" / "zh-CN.json")) {
+                    return cur;
+                }
+                if (!cur.has_parent_path() || cur == cur.parent_path()) break;
+                cur = cur.parent_path();
+            }
+            return {};
+        };
+        const auto root = findRepoRoot();
+        CHECK(!root.empty(), "repo root found for locale catalog");
+        if (!root.empty()) {
+            island::i18n::setSystemLocaleOverrideForTest("en-US");
+            island::i18n::init(root, "en-US");
+            CHECK(extractFileType(L"C:\\docs", true) == L"Folder", "en-US folder type label");
+            CHECK(extractFileType(L"C:\\README", false) == L"File", "en-US file type label");
+
+            island::i18n::setSystemLocaleOverrideForTest("zh-CN");
+            island::i18n::setLanguage("zh-CN");
+            CHECK(extractFileType(L"C:\\docs", true) == L"\u6587\u4ef6\u5939", "zh-CN folder type label");
+            CHECK(extractFileType(L"C:\\README", false) == L"\u6587\u4ef6", "zh-CN file type label");
+            island::i18n::setSystemLocaleOverrideForTest("");
+        }
     }
 
     fs::remove_all(tmpDir, ec);

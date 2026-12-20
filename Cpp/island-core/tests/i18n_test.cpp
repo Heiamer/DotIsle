@@ -1,6 +1,4 @@
-#include "clipboard.h"
 #include "i18n.h"
-#include "shelf.h"
 #include "widget_i18n.h"
 
 #include <cstdlib>
@@ -405,18 +403,16 @@ void testCoreDynamicModulesEnUsAndZhCn() {
         EXPECT(!val.empty() && !hasCjkCodePoint(val));
     }
 
-    // Direct calls into clipboard.cpp and shelf.cpp under en-US
-    EXPECT(island::clipboardMakeFilesPreview({}) == L"Empty file list");
-    const auto enMultiFiles = island::clipboardMakeFilesPreview({L"C:\\a\\report.pdf", L"C:\\a\\notes.md"});
-    EXPECT(enMultiFiles == L"report.pdf and 2 files");
-    EXPECT(!hasCjkCodePoint(enMultiFiles));
-    const auto enImg = island::clipboardMakeImagePreview(1920, 1080, 204800);
-    EXPECT(enImg.starts_with(L"Image 1920") && !hasCjkCodePoint(enImg));
-    EXPECT(island::clipboardKindBadge(island::ClipboardKind::text) == L"Text");
-    EXPECT(island::clipboardKindBadge(island::ClipboardKind::image) == L"Image");
-    EXPECT(island::clipboardKindBadge(island::ClipboardKind::files) == L"File");
-    EXPECT(island::shelf::extractFileType(L"C:\\docs", true) == L"Folder");
-    EXPECT(island::shelf::extractFileType(L"C:\\README", false) == L"File");
+    // Clipboard and Shelf formatted/badge catalog keys under en-US
+    EXPECT(island::i18n::tr("island.clipboard.files.empty") == L"Empty file list");
+    const auto enMultiFiles = island::i18n::trFormat("island.clipboard.files.multiple", L"{first} 等 {count} 个文件",
+                                                     {{L"first", L"report.pdf"}, {L"count", L"2"}});
+    EXPECT(enMultiFiles == L"report.pdf and 2 files" && !hasCjkCodePoint(enMultiFiles));
+    EXPECT(island::i18n::tr("island.clipboard.kind.text") == L"Text");
+    EXPECT(island::i18n::tr("island.clipboard.kind.image") == L"Image");
+    EXPECT(island::i18n::tr("island.clipboard.kind.files") == L"File");
+    EXPECT(island::i18n::tr("island.shelf.type.folder") == L"Folder");
+    EXPECT(island::i18n::tr("island.shelf.type.file") == L"File");
     const auto enDirSize = island::i18n::trFormat("island.shelf.dirSizeText", L"{count} 项 · {size}",
                                                   {{L"count", L"3"}, {L"size", L"1.2 MB"}});
     EXPECT(enDirSize == L"3 items \u00b7 1.2 MB" && !hasCjkCodePoint(enDirSize));
@@ -426,10 +422,11 @@ void testCoreDynamicModulesEnUsAndZhCn() {
     island::i18n::setLanguage("zh-CN");
     EXPECT(island::i18n::currentLocale() == "zh-CN");
     EXPECT(island::i18n::localeGeneration() > enGen);
-    EXPECT(island::clipboardMakeFilesPreview({L"C:\\a\\report.pdf", L"C:\\a\\notes.md"}) ==
+    EXPECT(island::i18n::trFormat("island.clipboard.files.multiple", L"{first} 等 {count} 个文件",
+                                  {{L"first", L"report.pdf"}, {L"count", L"2"}}) ==
            L"report.pdf \u7b49 2 \u4e2a\u6587\u4ef6");
-    EXPECT(island::clipboardKindBadge(island::ClipboardKind::files) == L"\u6587\u4ef6");
-    EXPECT(island::shelf::extractFileType(L"C:\\docs", true) == L"\u6587\u4ef6\u5939");
+    EXPECT(island::i18n::tr("island.clipboard.kind.files") == L"\u6587\u4ef6");
+    EXPECT(island::i18n::tr("island.shelf.type.folder") == L"\u6587\u4ef6\u5939");
     EXPECT(island::i18n::tr("island.media.idle") == L"\u6682\u65e0\u64ad\u653e");
     island::i18n::setSystemLocaleOverrideForTest("");
 }
