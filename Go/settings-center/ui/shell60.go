@@ -430,22 +430,64 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW
 // ---------------------------------------------------------------------------
 // Header
 
+func (a *App) pageHeaderActionsWidth60(page int) float32 {
+	switch page {
+	case PageHome, PageOverview60:
+		return 86 + 12 + 152
+	case PageIsland60:
+		return 196
+	case PageSettings:
+		if settingLeaf(a.SettingsTab) == tabIslandOverview {
+			return 196
+		}
+	case PageQuota60:
+		return 95 + 12 + 210
+	case PageMail60:
+		return 112
+	case PageHydration60:
+		return 118
+	case PageFocus60, PageFocus, PageTodos:
+		return 112 + 12 + 96
+	}
+	return 0
+}
+
 func (a *App) header60(c *ui.Context, t *tokens60, sideW, contentLeft, w, h float32) {
 	ts := textScale(c)
 	// Drag strip sits under the controls; later children win input.
 	ui.Box(c).Absolute().Left(sideW).Top(0).Width(max(float32(80), w-sideW)).Height(contentTop60Scaled(c) - 4).DragWindow()
 	page := a.Page
 	title, subtitle := a.title60(page)
-	availW := max(float32(120), w-contentLeft-118)
 	titleW := textWidth60(title, 17*ts)
-	heading60(c, title, contentLeft, 23, 17, t.text, min(float32(360)*ts, availW))
-	subW := w - contentLeft - titleW - 480
+
+	searchW := float32(136)
+	if ts > 1.01 {
+		searchW = min(float32(240), max(float32(136), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
+	}
+	right := w - 108
+	searchLeft := right - searchW
+	actionsRight := searchLeft - 10
+	pageActW := a.pageHeaderActionsWidth60(page)
+
+	showSearch := w-contentLeft >= 480 && searchLeft >= contentLeft+titleW+12
+	showPageActions := showSearch && pageActW > 0 && actionsRight-pageActW >= contentLeft+titleW+12
+
+	maxHeadingRight := w - 108
+	if showPageActions {
+		maxHeadingRight = actionsRight - pageActW - 12
+	} else if showSearch {
+		maxHeadingRight = searchLeft - 12
+	}
+	availW := max(float32(60), maxHeadingRight-contentLeft)
+	headingW := min(max(float32(60), titleW+6), min(float32(360)*ts, availW))
+	heading60(c, title, contentLeft, 23, 17, t.text, headingW)
+	subW := maxHeadingRight - (contentLeft + headingW + 12)
 	if subW >= 80 && ts <= 1.35 {
-		label60(c, subtitle, contentLeft+titleW+12, 27, 12, t.secondary, 400, subW).Clip()
+		label60(c, subtitle, contentLeft+headingW+12, 27, 12, t.secondary, 400, subW).Clip()
 	}
 
-	if w-contentLeft >= 480 {
-		a.headerActions60(c, t, w)
+	if showSearch {
+		a.headerActions60(c, t, w, showPageActions)
 	}
 	a.captionButtons60(c, t, w)
 }
@@ -508,7 +550,7 @@ func (a *App) title60(page int) (string, string) {
 	return Pages[page%len(Pages)], date
 }
 
-func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
+func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32, showPageActions bool) {
 	ts := textScale(c)
 	right := w - 108
 	searchW := float32(136)
@@ -518,6 +560,9 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 		searchH = max(float32(30), LineHeight(12*ts)+10)
 	}
 	a.headerSearchButton60(c, t, right-searchW, 17, searchW, searchH)
+	if !showPageActions {
+		return
+	}
 	actionsRight := right - searchW - 10
 	switch a.Page {
 	case PageHome, PageOverview60:
@@ -572,17 +617,17 @@ func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float3
 }
 
 func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
-	caption60(c, t, w-93, 18, "minimize", "最小化", false, func() {
+	caption60(c, t, w-96, 18, "minimize", "最小化", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(c, t, w-69, 18, "maximize", "最大化", false, func() {
+	caption60(c, t, w-70, 18, "maximize", "最大化", false, func() {
 		if a.Win != nil {
 			a.Win.ToggleMaximize()
 		}
 	})
-	caption60(c, t, w-45, 18, "close", "关闭", true, func() {
+	caption60(c, t, w-44, 18, "close", "关闭", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
 		}
@@ -606,7 +651,7 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, clo
 	if label == "" {
 		label = captionLabel60(kind)
 	}
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(22).Height(28).Radius(7).Label(label)
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(24).Height(28).Radius(7).Label(label)
 	if close && btn.Hovered() {
 		btn.Background(AlphaCol(0xE11D48, .9))
 	} else if btn.Hovered() {
@@ -620,7 +665,7 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, clo
 		ink = 0xFFFFFF
 	}
 	btn.Children(func() {
-		ui.Box(c).Absolute().Left(4).Top(7).Width(14).Height(14).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+		ui.Box(c).Absolute().Left(5).Top(7).Width(14).Height(14).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			switch kind {
 			case "minimize":
