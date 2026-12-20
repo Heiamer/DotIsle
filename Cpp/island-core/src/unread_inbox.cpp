@@ -285,7 +285,8 @@ bool saveConfigToSettingsJson(const std::filesystem::path& settingsPath, const U
     if (settingsPath.has_parent_path()) {
         std::filesystem::create_directories(settingsPath.parent_path(), ec);
     }
-    const auto tmpPath = settingsPath.string() + ".tmp";
+    std::filesystem::path tmpPath = settingsPath;
+    tmpPath += ".tmp";
     {
         std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
         if (!ofs) return false;

@@ -394,6 +394,19 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
                             spring.Remove(key);
                         }
                     }
+                bool quotaCfgMigrated = false;
+                bool quotaProfilesMigrated = false;
+                auto protectedQuotaCfg = AiQuotaMonitor::protectConfigSecrets(
+                    config.GetNamedObject(L"AiQuotaMonitor", Object{}), &quotaCfgMigrated);
+                auto protectedQuotaSources = AiQuotaMonitor::protectProfilesSecrets(
+                    config.GetNamedArray(L"AiQuotaSources", Array{}), &quotaProfilesMigrated);
+                if (quotaCfgMigrated || quotaProfilesMigrated) {
+                    config.SetNamedValue(L"AiQuotaMonitor", protectedQuotaCfg);
+                    config.SetNamedValue(L"AiQuotaSources", protectedQuotaSources);
+                    try {
+                        saveJson(file, config);
+                    } catch (...) {}
+                }
             }
         } catch (...) {
             invalidSettings = true;
@@ -3510,11 +3523,34 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             require(!invalidSettings, L"设置文件异常，原文件已保留");
             auto next = Object::Parse(config.Stringify());
             auto merged = next.GetNamedObject(L"AiQuotaMonitor", Object{});
-            // 逐键合并，避免控制中心局部切换某个 Agent 开关时抹掉其余开关状态
+            // 逐键合并，避免控制中心局部切换某个 Agent 开关时抹掉其余开关状态；敏感字段强制 DPAPI 加密，端点强制 SSRF 校验
             for (const auto& kv : value) {
+                const std::wstring key(kv.Key());
+                if (kv.Value() && kv.Value().ValueType() == JsonValueType::String) {
+                    const std::wstring raw(kv.Value().GetString());
+                    if (AiQuotaMonitor::isSensitiveFieldKey(key)) {
+                        require(AiQuotaMonitor::isSafeHeaderValue(raw), L"凭据包含非法换行或控制字符");
+                        if (!raw.empty() && !AiQuotaMonitor::isProtectedSecret(raw)) {
+                            auto enc = AiQuotaMonitor::protectSecret(raw);
+                            require(enc.has_value(), L"凭据 DPAPI 加密失败");
+                            merged.SetNamedValue(key, str(*enc));
+                            continue;
+                        }
+                    } else if (key == L"relayBaseUrl" || key == L"relayUrl" || key == L"endpoint" || key == L"site") {
+                        if (!raw.empty()) {
+                            thread_local std::wstring urlErr;
+                            urlErr.clear();
+                            require(AiQuotaMonitor::validateRelayUrl(raw, &urlErr),
+                                    urlErr.empty() ? L"中转站地址无效" : urlErr.c_str());
+                        }
+                    }
+                }
                 merged.SetNamedValue(kv.Key(), kv.Value());
             }
+            merged = AiQuotaMonitor::protectConfigSecrets(merged);
             next.SetNamedValue(L"AiQuotaMonitor", merged);
+            next.SetNamedValue(L"AiQuotaSources",
+                               AiQuotaMonitor::protectProfilesSecrets(next.GetNamedArray(L"AiQuotaSources", Array{})));
             if (!directory.empty()) saveJson(directory / L"settings.json", next);
             config = next;
             markSettingsChanged();
@@ -3529,7 +3565,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             }
         } else if (command == L"aiQuotaSourceAdd") {
             require(!invalidSettings, L"设置文件异常，原文件已保留");
-            std::wstring err;
+            thread_local std::wstring err;
+            err.clear();
             require(AiQuotaMonitor::validateProfile(value, &err), err.empty() ? L"来源配置无效" : err.c_str());
             auto next = Object::Parse(config.Stringify());
             auto list = next.GetNamedArray(L"AiQuotaSources", Array{});
@@ -3545,8 +3582,21 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             prof.SetNamedValue(L"site", str(field(value, L"site")));
             prof.SetNamedValue(L"name", str(field(value, L"name")));
             if (auto ag = field(value, L"agent"); !ag.empty()) prof.SetNamedValue(L"agent", str(ag));
+            for (const auto& kv : value) {
+                if (!kv.Value() || kv.Value().ValueType() != JsonValueType::String) continue;
+                const std::wstring key(kv.Key());
+                if (!AiQuotaMonitor::isSensitiveFieldKey(key)) continue;
+                const std::wstring raw(kv.Value().GetString());
+                if (raw.empty()) continue;
+                auto enc = AiQuotaMonitor::protectSecret(raw);
+                require(enc.has_value(), L"凭据 DPAPI 加密失败");
+                prof.SetNamedValue(key, str(*enc));
+            }
             updated.Append(prof);
+            updated = AiQuotaMonitor::protectProfilesSecrets(updated);
             next.SetNamedValue(L"AiQuotaSources", updated);
+            next.SetNamedValue(L"AiQuotaMonitor",
+                               AiQuotaMonitor::protectConfigSecrets(next.GetNamedObject(L"AiQuotaMonitor", Object{})));
             if (!directory.empty()) saveJson(directory / L"settings.json", next);
             config = next;
             markSettingsChanged();
@@ -3590,6 +3640,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
                 }
                 updated.Append(o);
             }
+            updated = AiQuotaMonitor::protectProfilesSecrets(updated);
             next.SetNamedValue(L"AiQuotaSources", updated);
             if (!directory.empty()) saveJson(directory / L"settings.json", next);
             config = next;
@@ -6055,6 +6106,19 @@ bool Model::reloadSettingsFromDisk() {
                             spring.Remove(key);
                         }
                     }
+                bool quotaCfgMigrated = false;
+                bool quotaProfilesMigrated = false;
+                auto protectedQuotaCfg = AiQuotaMonitor::protectConfigSecrets(
+                    next.GetNamedObject(L"AiQuotaMonitor", Object{}), &quotaCfgMigrated);
+                auto protectedQuotaSources = AiQuotaMonitor::protectProfilesSecrets(
+                    next.GetNamedArray(L"AiQuotaSources", Array{}), &quotaProfilesMigrated);
+                if (quotaCfgMigrated || quotaProfilesMigrated) {
+                    next.SetNamedValue(L"AiQuotaMonitor", protectedQuotaCfg);
+                    next.SetNamedValue(L"AiQuotaSources", protectedQuotaSources);
+                    try {
+                        saveJson(file, next);
+                    } catch (...) {}
+                }
             }
         } catch (...) {
             error = L"settings.json 重新加载失败，已保留当前运行时配置";
