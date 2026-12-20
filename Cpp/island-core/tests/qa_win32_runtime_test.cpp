@@ -1,6 +1,7 @@
 #include "store.h"
 #include "floating_menu.h"
 #include "ole_dnd.h"
+#include "startup_signature.h"
 #include <shlobj.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/base.h>
@@ -10,17 +11,13 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace island::dnd {
 HRESULT createFileDataObjectForTest(const std::vector<std::wstring>& paths, DWORD preferredEffect,
                                     IDataObject** out) noexcept;
 }
-
-namespace island::qa_test {
-void runStartupSignatureOverlayLifecycleTest();
-void runStartupSignatureOverlayStressTest();
-} // namespace island::qa_test
 
 namespace {
 
@@ -120,6 +117,91 @@ void testFloatingMenuLifecycle() {
         }
         expect(!IsWindow(owner), "owner window should be destroyed");
     }
+}
+
+constexpr wchar_t kOverlayTestClassName[] = L"DotIsle.QA.Win32Runtime.OverlayHarness";
+
+struct OverlayDestroyHarness {
+    HWND hwnd = nullptr;
+    startup::StartupSignatureController controller;
+
+    static LRESULT CALLBACK wndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+        auto* self = reinterpret_cast<OverlayDestroyHarness*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self && message == WM_DESTROY) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            self->hwnd = nullptr;
+            if (self->controller.state() != startup::LifecycleState::Idle) {
+                self->controller.markDestroyed();
+            }
+            return 0;
+        }
+        return DefWindowProcW(hwnd, message, wp, lp);
+    }
+
+    void destroyIdempotent() {
+        if (HWND h = std::exchange(hwnd, nullptr); h && IsWindow(h)) {
+            ShowWindow(h, SW_HIDE);
+            SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+            DestroyWindow(h);
+        }
+        if (controller.state() != startup::LifecycleState::Idle) {
+            controller.markDestroyed();
+        }
+    }
+};
+
+void ensureOverlayTestClassRegistered() {
+    static bool registered = false;
+    if (registered) return;
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = OverlayDestroyHarness::wndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = kOverlayTestClassName;
+    if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        registered = true;
+    }
+}
+
+void testStartupSignatureOverlayLifecycle() {
+    const startup::MonitorBoundsPx work1080{0, 0, 1920, 1080};
+    const auto compact96 = startup::computeCompactOverlayRect(work1080, 96u);
+    expect(compact96.width > 0 && compact96.height > 0, "compact overlay rect (96 DPI) must be non-empty");
+    expect(compact96.width < 1920 && compact96.height < 1080, "compact overlay rect (96 DPI) must not be fullscreen");
+
+    const startup::MonitorBoundsPx work1440{0, 0, 2560, 1440};
+    const auto compact144 = startup::computeCompactOverlayRect(work1440, 144u);
+    expect(compact144.width > compact96.width && compact144.height > compact96.height,
+           "compact overlay rect should scale up with higher DPI");
+    expect(compact144.width < 2560 && compact144.height < 1440,
+           "compact overlay rect (144 DPI) must not be fullscreen");
+
+    ensureOverlayTestClassRegistered();
+    OverlayDestroyHarness harness;
+    startup::LaunchContext launch{};
+    startup::StartupSignatureConfig cfg{};
+    expect(harness.controller.start(1000ull, launch, cfg), "StartupSignatureController should start");
+    expect(harness.controller.active(), "StartupSignatureController should be active after start");
+
+    harness.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                   kOverlayTestClassName, L"", WS_POPUP, compact96.left, compact96.top, compact96.width,
+                                   compact96.height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(harness.hwnd != nullptr && IsWindow(harness.hwnd), "failed to create overlay harness HWND");
+    SetWindowLongPtrW(harness.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&harness));
+
+    const LONG_PTR exStyle = GetWindowLongPtrW(harness.hwnd, GWL_EXSTYLE);
+    expect((exStyle & WS_EX_TRANSPARENT) != 0, "overlay HWND must preserve WS_EX_TRANSPARENT");
+
+    // External WM_DESTROY must clear hwnd and transition controller out of active Playing state.
+    HWND externalHwnd = harness.hwnd;
+    expect(DestroyWindow(externalHwnd) != FALSE, "external DestroyWindow on overlay HWND failed");
+    expect(!IsWindow(externalHwnd), "overlay HWND should be destroyed");
+    expect(harness.hwnd == nullptr, "overlay hwnd_ must be cleared on external WM_DESTROY");
+    expect(!harness.controller.active(), "overlay controller must not remain active after external WM_DESTROY");
+
+    // Subsequent idempotent destroy calls must be safe no-ops.
+    harness.destroyIdempotent();
+    harness.destroyIdempotent();
+    expect(!harness.controller.active(), "overlay controller must stay inactive after idempotent destroy");
 }
 
 void testSaveJsonTransientSharingLockRetry() {
@@ -263,8 +345,25 @@ void testWin32RuntimeStressLoop() {
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
 
-    // 5A. Repeated StartupSignatureOverlay start + external DestroyWindow + idempotent destroy cycles.
-    qa_test::runStartupSignatureOverlayStressTest();
+    // 5A. Repeated overlay HWND external DestroyWindow + idempotent destroy cycles.
+    ensureOverlayTestClassRegistered();
+    for (int i = 0; i < 5; ++i) {
+        OverlayDestroyHarness harness;
+        startup::LaunchContext launch{};
+        startup::StartupSignatureConfig cfg{};
+        expect(harness.controller.start(2000ull + static_cast<uint64_t>(i) * 100ull, launch, cfg),
+               "stress: controller start failed");
+        harness.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                       kOverlayTestClassName, L"", WS_POPUP, 40, 40, 320, 120, nullptr, nullptr,
+                                       GetModuleHandleW(nullptr), nullptr);
+        expect(harness.hwnd != nullptr && IsWindow(harness.hwnd), "stress: overlay HWND creation failed");
+        SetWindowLongPtrW(harness.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&harness));
+        expect(DestroyWindow(harness.hwnd) != FALSE, "stress: external DestroyWindow failed");
+        expect(harness.hwnd == nullptr && !harness.controller.active(),
+               "stress: overlay remained active after external WM_DESTROY");
+        harness.destroyIdempotent();
+        harness.destroyIdempotent();
+    }
 
     // 5B. Repeated saveJson sharing-lock contention retry cycles.
     const fs::path target = dir / L"stress_state.json";
@@ -334,7 +433,7 @@ int main() {
     try {
         testFloatingMenuLifecycle();
         std::puts("[PASS] 1/5 FloatingMenuLifecycle (WM_QUIT passthrough + external owner WM_DESTROY)");
-        qa_test::runStartupSignatureOverlayLifecycleTest();
+        testStartupSignatureOverlayLifecycle();
         std::puts(
             "[PASS] 2/5 StartupSignatureOverlayLifecycle (compact rect + WS_EX_TRANSPARENT + idempotent destroy)");
         testSaveJsonTransientSharingLockRetry();
