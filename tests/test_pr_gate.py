@@ -77,7 +77,7 @@ class PrGateTests(unittest.TestCase):
             diff_text=VALID_DIFF,
         )
         self.assertTrue(report.passed, pr_gate.render_markdown_report(report))
-        self.assertEqual(len(report.checks), 6)
+        self.assertEqual(len(report.checks), 7)
         self.assertTrue(all(c.passed for c in report.checks))
 
     def test_english_title_and_short_chinese_body_blocked(self) -> None:
@@ -508,6 +508,116 @@ class PrGateTests(unittest.TestCase):
         result = pr_gate.check_high_risk_code_patterns(exempt_diff, strict=True)
         self.assertTrue(result.passed, result.details)
         self.assertEqual(result.details, [])
+
+    def test_weakening_patterns_across_python_go_cpp_and_ci_blocked(self) -> None:
+        samples = [
+            ("tests/test_sample.py", "@unittest.skip('flaky')", "@unittest.skip"),
+            ("tests/test_sample.py", "@unittest.skipIf(True, 'skip')", "@unittest.skipIf"),
+            ("tests/test_sample.py", "@unittest.skipUnless(False, 'skip')", "@unittest.skipUnless"),
+            ("tests/test_sample.py", "self.skipTest('not now')", "skipTest("),
+            ("tests/test_sample.py", "@pytest.mark.skip(reason='x')", "@pytest.mark.skip"),
+            ("tests/test_sample.py", "@pytest.mark.xfail(strict=False)", "@pytest.mark.xfail"),
+            ("Go/settings-center/foo_test.go", 't.Skip("flaky")', "t.Skip("),
+            ("Go/settings-center/foo_test.go", 't.Skipf("skip %d", 1)', "t.Skipf("),
+            ("Go/settings-center/foo_test.go", "t.SkipNow()", "t.SkipNow("),
+            ("Cpp/island-core/tests/foo_test.cpp", "GTEST_SKIP();", "GTEST_SKIP"),
+            (
+                "Cpp/island-core/CMakeLists.txt",
+                "set_tests_properties(t PROPERTIES SKIP_RETURN_CODE 77)",
+                "SKIP_RETURN_CODE",
+            ),
+            (".github/workflows/ci.yml", "    continue-on-error: true", "continue-on-error: true"),
+            (".github/workflows/ci.yml", "          # ctest --test-dir build -C Release", "ctest"),
+            (".github/workflows/ci.yml", "          # go test ./...", "go test"),
+        ]
+        for file_path, added_line, expected_token in samples:
+            with self.subTest(file=file_path, token=expected_token):
+                diff_text = (
+                    f"diff --git a/{file_path} b/{file_path}\n"
+                    f"--- a/{file_path}\n"
+                    f"+++ b/{file_path}\n"
+                    "@@ -1,0 +1,1 @@\n"
+                    f"+{added_line}\n"
+                )
+                entries = pr_gate.parse_name_status(f"M\t{file_path}\n")
+                res = pr_gate.check_protected_files_and_no_weakening(entries, diff_text)
+                self.assertFalse(res.passed, f"Expected FAIL for {file_path}: {added_line}")
+                self.assertTrue(any(expected_token in d for d in res.details), res.details)
+
+    def test_ci_removing_gate_command_blocked_but_upgrade_to_unified_gate_allowed(self) -> None:
+        removed_ctest_diff = (
+            "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n"
+            "--- a/.github/workflows/ci.yml\n"
+            "+++ b/.github/workflows/ci.yml\n"
+            "@@ -10,1 +10,1 @@\n"
+            "-          ctest --test-dir $bld -C Release --output-on-failure\n"
+            "+          Write-Host 'skipped'\n"
+        )
+        entries = pr_gate.parse_name_status("M\t.github/workflows/ci.yml\n")
+        res_removed = pr_gate.check_protected_files_and_no_weakening(entries, removed_ctest_diff)
+        self.assertFalse(res_removed.passed)
+        self.assertTrue(any("ctest" in d for d in res_removed.details))
+
+        upgraded_diff = (
+            "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n"
+            "--- a/.github/workflows/ci.yml\n"
+            "+++ b/.github/workflows/ci.yml\n"
+            "@@ -10,1 +10,1 @@\n"
+            "-          & python tests/qa_full_e2e_gate.py --require-center\n"
+            "+          & python tools/gate.py --mode ci-e2e --require-center\n"
+        )
+        res_upgraded = pr_gate.check_protected_files_and_no_weakening(entries, upgraded_diff)
+        self.assertTrue(res_upgraded.passed, res_upgraded.details)
+        self.assertIn("PROTECTED_FILES_TOUCHED", res_upgraded.summary)
+
+    def test_deleting_test_file_blocked(self) -> None:
+        for deleted_path in (
+            "tests/test_old.py",
+            "sdk/python/tests/test_sdk.py",
+            "Cpp/island-core/tests/foo_test.cpp",
+            "Go/settings-center/island/island_test.go",
+        ):
+            with self.subTest(deleted_path=deleted_path):
+                entries = pr_gate.parse_name_status(f"D\t{deleted_path}\n")
+                res = pr_gate.check_protected_files_and_no_weakening(entries, "")
+                self.assertFalse(res.passed)
+                self.assertTrue(any(deleted_path in d for d in res.details), res.details)
+
+    def test_protected_files_marker_and_test_pr_gate_string_literal_exemption(self) -> None:
+        ns = (
+            "A\tGATE.md\n"
+            "A\t.github/CODEOWNERS\n"
+            "A\ttools/gate.py\n"
+            "A\tscripts/gate.ps1\n"
+            "M\ttools/pr_gate.py\n"
+            "M\t.github/workflows/ci.yml\n"
+            "M\ttests/test_pr_gate.py\n"
+        )
+        # tests/test_pr_gate.py 中的字符串字面量不误报，但真实装饰器仍拦截
+        safe_literal_diff = (
+            "diff --git a/tests/test_pr_gate.py b/tests/test_pr_gate.py\n"
+            "--- a/tests/test_pr_gate.py\n"
+            "+++ b/tests/test_pr_gate.py\n"
+            "@@ -1,0 +1,1 @@\n"
+            '+sample = "@unittest.skip"\n'
+        )
+        entries = pr_gate.parse_name_status(ns)
+        res_ok = pr_gate.check_protected_files_and_no_weakening(entries, safe_literal_diff)
+        self.assertTrue(res_ok.passed, res_ok.details)
+        self.assertIn("PROTECTED_FILES_TOUCHED", res_ok.summary)
+        self.assertTrue(any("GATE.md" in d for d in res_ok.details))
+        self.assertTrue(any(".github/CODEOWNERS" in d for d in res_ok.details))
+
+        real_skip_diff = (
+            "diff --git a/tests/test_pr_gate.py b/tests/test_pr_gate.py\n"
+            "--- a/tests/test_pr_gate.py\n"
+            "+++ b/tests/test_pr_gate.py\n"
+            "@@ -1,0 +1,1 @@\n"
+            "+@unittest.skip('bad')\n"
+        )
+        res_bad = pr_gate.check_protected_files_and_no_weakening(entries, real_skip_diff)
+        self.assertFalse(res_bad.passed)
+        self.assertTrue(any("@unittest.skip" in d for d in res_bad.details))
 
 
 if __name__ == "__main__":

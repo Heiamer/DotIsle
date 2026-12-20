@@ -1,0 +1,8 @@
+# 受保护门禁、CI 工作流与测试基线文件必须由仓库所有者人工审核批准
+/.github/ @Heiamer
+/GATE.md @Heiamer
+/tools/pr_gate.py @Heiamer
+/tools/gate.py @Heiamer
+/scripts/gate.ps1 @Heiamer
+/tests/ @Heiamer
+/Cpp/island-core/tests/ @Heiamer

@@ -92,6 +92,8 @@ REPO_PATH_PREFIXES: tuple[str, ...] = (
     "Go/",
     "tests/",
     "tools/",
+    "scripts/",
+    "licenses/",
     ".github/",
     "build/",
     "Assets/",
@@ -945,6 +947,284 @@ def check_high_risk_code_patterns(diff_text: str, *, strict: bool = False) -> Ch
     )
 
 
+PROTECTED_GATE_PATHS: frozenset[str] = frozenset(
+    {
+        ".github/CODEOWNERS",
+        "GATE.md",
+        "tools/pr_gate.py",
+        "tools/gate.py",
+        "scripts/gate.ps1",
+    }
+)
+PROTECTED_GATE_PREFIXES: tuple[str, ...] = (".github/workflows/",)
+
+PYTHON_WEAKENING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("@unittest.skip", re.compile(r"@unittest\.skip\b")),
+    ("@unittest.skipIf", re.compile(r"@unittest\.skipIf\b")),
+    ("@unittest.skipUnless", re.compile(r"@unittest\.skipUnless\b")),
+    ("skipTest(", re.compile(r"\bskipTest\s*\(")),
+    ("@pytest.mark.skip", re.compile(r"@pytest\.mark\.skip\b")),
+    ("@pytest.mark.xfail", re.compile(r"@pytest\.mark\.xfail\b")),
+)
+
+GO_WEAKENING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("t.Skip(", re.compile(r"\bt\.Skip\s*\(")),
+    ("t.Skipf(", re.compile(r"\bt\.Skipf\s*\(")),
+    ("t.SkipNow(", re.compile(r"\bt\.SkipNow\s*\(")),
+)
+
+CPP_WEAKENING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("GTEST_SKIP", re.compile(r"\bGTEST_SKIP\b")),
+    ("SKIP_RETURN_CODE", re.compile(r"\bSKIP_RETURN_CODE\b")),
+)
+
+CI_CONTINUE_ON_ERROR_RE = re.compile(r"continue-on-error\s*:\s*true\b", re.IGNORECASE)
+CI_COMMENTED_GATE_CMD_RE = re.compile(
+    r"^\s*#.*\b(ctest|go\s+test|unittest|gate\.py|qa_full_e2e_gate\.py)\b",
+    re.IGNORECASE,
+)
+CI_GATE_CMD_TOKENS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ctest", re.compile(r"\bctest\b", re.IGNORECASE)),
+    ("go test", re.compile(r"\bgo\s+test\b", re.IGNORECASE)),
+    ("unittest", re.compile(r"\bunittest\b", re.IGNORECASE)),
+    ("gate.py", re.compile(r"\bgate\.py\b", re.IGNORECASE)),
+    ("qa_full_e2e_gate.py", re.compile(r"\bqa_full_e2e_gate\.py\b", re.IGNORECASE)),
+)
+
+
+def _is_protected_gate_file(path: str) -> bool:
+    norm = normalize_repo_path(path)
+    if norm in PROTECTED_GATE_PATHS:
+        return True
+    return any(norm.startswith(prefix) for prefix in PROTECTED_GATE_PREFIXES)
+
+
+def _is_test_file_for_deletion_guard(path: str) -> bool:
+    norm = normalize_repo_path(path)
+    filename = norm.rsplit("/", 1)[-1]
+    if norm.startswith(("tests/", "sdk/python/tests/", "Cpp/island-core/tests/")):
+        return True
+    if filename.endswith(("_test.go", "_test.cpp", "_test.cc", "_test.py")):
+        return True
+    if filename.startswith("test_") and filename.endswith(".py"):
+        return True
+    return False
+
+
+def _is_python_test_or_gate_file(path: str) -> bool:
+    norm = normalize_repo_path(path)
+    filename = norm.rsplit("/", 1)[-1]
+    if not filename.endswith(".py"):
+        return False
+    if norm == "tools/pr_gate.py":
+        return False
+    return (
+        norm.startswith(("tests/", "sdk/python/tests/", "e2e/"))
+        or filename.startswith("test_")
+        or filename.endswith("_test.py")
+    )
+
+
+def _is_go_test_file(path: str) -> bool:
+    return normalize_repo_path(path).endswith("_test.go")
+
+
+def _is_cpp_test_or_cmake_file(path: str) -> bool:
+    norm = normalize_repo_path(path)
+    filename = norm.rsplit("/", 1)[-1]
+    if filename == "CMakeLists.txt":
+        return True
+    if CPP_TEST_DIR_RE.match(norm):
+        return True
+    return bool(CPP_TEST_FILENAME_RE.match(filename))
+
+
+def _is_workflow_file(path: str) -> bool:
+    norm = normalize_repo_path(path)
+    return norm.startswith(".github/workflows/") and norm.endswith((".yml", ".yaml"))
+
+
+def _strip_python_strings_and_comments(line: str) -> str:
+    """将 Python 字符串字面量内容置空并移除 # 注释，用于对 tests/test_pr_gate.py 做精准豁免。"""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    quote: str | None = None
+    escaped = False
+
+    while i < n:
+        ch = line[i]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+                out.append(ch)
+            i += 1
+            continue
+        if ch == "#":
+            break
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def check_protected_files_and_no_weakening(entries: list[DiffEntry], diff_text: str) -> CheckResult:
+    """受保护文件变更标注与防测试削弱硬守卫。
+
+    - 测试削弱模式（skip/xfail/continue-on-error/移除或注释 CI 测试命令）与删除测试文件：一律 FAIL 硬阻断；
+    - 触及受保护门禁/CI 文件：明确输出 `PROTECTED_FILES_TOUCHED` 审查标记（由人工审核，禁止自动合入）。
+    """
+    blocking_violations: list[str] = []
+    protected_touched: list[str] = []
+    seen_protected: set[str] = set()
+
+    for entry in entries:
+        touched_paths = [entry.path]
+        if entry.old_path:
+            touched_paths.append(entry.old_path)
+        for p in touched_paths:
+            if _is_protected_gate_file(p) and p not in seen_protected:
+                seen_protected.add(p)
+                protected_touched.append(p)
+
+        if entry.status_code == "D" and _is_test_file_for_deletion_guard(entry.path):
+            blocking_violations.append(
+                f"[FAIL] 禁止删除现有测试文件：`{entry.path}`（如需清理废弃测试，必须经人工专项审批）。"
+            )
+
+    current_file: str | None = None
+    workflow_removed_lines: dict[str, list[tuple[int, str]]] = {}
+    workflow_added_lines: dict[str, list[str]] = {}
+
+    for line_no, raw_line in enumerate(diff_text.splitlines(), start=1):
+        if raw_line.startswith("diff --git "):
+            current_file = None
+            continue
+        if raw_line.startswith("+++ "):
+            target = raw_line[4:].strip()
+            if target == "/dev/null":
+                current_file = None
+            elif target.startswith("b/"):
+                current_file = normalize_repo_path(target[2:])
+            else:
+                current_file = normalize_repo_path(target)
+            continue
+        if raw_line.startswith("--- "):
+            continue
+        if current_file is None:
+            continue
+
+        if raw_line.startswith("-") and not raw_line.startswith("---"):
+            if _is_workflow_file(current_file):
+                workflow_removed_lines.setdefault(current_file, []).append((line_no, raw_line[1:]))
+            continue
+
+        if not raw_line.startswith("+") or raw_line.startswith("+++"):
+            continue
+
+        added = raw_line[1:]
+
+        if _is_workflow_file(current_file):
+            workflow_added_lines.setdefault(current_file, []).append(added)
+            if CI_CONTINUE_ON_ERROR_RE.search(added):
+                blocking_violations.append(
+                    f"[FAIL] CI 工作流禁止新增 `continue-on-error: true`：{current_file}（diff 第 {line_no} 行）：`{added.strip()[:100]}`"
+                )
+            comment_match = CI_COMMENTED_GATE_CMD_RE.search(added)
+            if comment_match:
+                blocking_violations.append(
+                    f"[FAIL] CI 工作流禁止注释门禁/测试命令 `{comment_match.group(1)}`：{current_file}（diff 第 {line_no} 行）：`{added.strip()[:100]}`"
+                )
+            continue
+
+        if _is_python_test_or_gate_file(current_file):
+            scan_line = _strip_python_strings_and_comments(added) if current_file == "tests/test_pr_gate.py" else added
+            if not scan_line.lstrip().startswith("#"):
+                for label, pattern in PYTHON_WEAKENING_PATTERNS:
+                    if pattern.search(scan_line):
+                        blocking_violations.append(
+                            f"[FAIL] Python 测试禁止新增削弱模式 `{label}`：{current_file}（diff 第 {line_no} 行）：`{added.strip()[:100]}`"
+                        )
+            continue
+
+        if _is_go_test_file(current_file):
+            stripped_go = added.lstrip()
+            if not stripped_go.startswith("//"):
+                for label, pattern in GO_WEAKENING_PATTERNS:
+                    if pattern.search(added):
+                        blocking_violations.append(
+                            f"[FAIL] Go 测试禁止新增削弱模式 `{label}`：{current_file}（diff 第 {line_no} 行）：`{added.strip()[:100]}`"
+                        )
+            continue
+
+        if _is_cpp_test_or_cmake_file(current_file):
+            stripped_cpp = added.lstrip()
+            if not stripped_cpp.startswith(("//", "#")):
+                for label, pattern in CPP_WEAKENING_PATTERNS:
+                    if pattern.search(added):
+                        blocking_violations.append(
+                            f"[FAIL] C++ 测试/CMake 禁止新增削弱模式 `{label}`：{current_file}（diff 第 {line_no} 行）：`{added.strip()[:100]}`"
+                        )
+
+    # 检查 CI workflow 中是否移除了核心测试/门禁命令且未在同一文件中保留或升级为统一门禁 tools/gate.py
+    for wf_path, removed_items in workflow_removed_lines.items():
+        added_joined = "\n".join(workflow_added_lines.get(wf_path, []))
+        for line_no, rem_content in removed_items:
+            if rem_content.lstrip().startswith("#"):
+                continue
+            for token_label, token_re in CI_GATE_CMD_TOKENS:
+                if not token_re.search(rem_content):
+                    continue
+                still_present = bool(token_re.search(added_joined))
+                upgraded_to_unified_gate = token_label == "qa_full_e2e_gate.py" and bool(
+                    re.search(r"\btools/gate\.py\b", added_joined, re.IGNORECASE)
+                )
+                if not still_present and not upgraded_to_unified_gate:
+                    blocking_violations.append(
+                        f"[FAIL] CI 工作流移除了关键测试/门禁命令 `{token_label}`：{wf_path}（diff 第 {line_no} 行）：`{rem_content.strip()[:100]}`"
+                    )
+
+    protected_details = [f"[PROTECTED_FILES_TOUCHED] `{p}`" for p in sorted(protected_touched)]
+
+    if blocking_violations:
+        return CheckResult(
+            rule_id="protected-files-and-no-weakening",
+            title="受保护文件变更标注与防测试削弱硬守卫",
+            passed=False,
+            summary=f"命中 {len(blocking_violations)} 项测试削弱或删测试违规",
+            details=[*blocking_violations, *protected_details],
+            remediation=(
+                "严禁通过 skip/xfail/GTEST_SKIP/t.Skip/continue-on-error 或删除/注释测试来绕过门禁；"
+                "请恢复被删除或被削弱的测试与 CI 检查后重新提交。"
+            ),
+        )
+
+    if protected_touched:
+        return CheckResult(
+            rule_id="protected-files-and-no-weakening",
+            title="受保护文件变更标注与防测试削弱硬守卫",
+            passed=True,
+            summary=f"[PROTECTED_FILES_TOUCHED] 触及 {len(protected_touched)} 个受保护门禁/CI 文件（必须人工审核，禁止自动合入）",
+            details=protected_details,
+            remediation="本 PR 修改了受保护的门禁/CI/CODEOWNERS/GATE.md 文件，已触发人工审阅标记，严禁自动合入。",
+        )
+
+    return CheckResult(
+        rule_id="protected-files-and-no-weakening",
+        title="受保护文件变更标注与防测试削弱硬守卫",
+        passed=True,
+        summary="未检测到测试削弱、测试文件删除或受保护门禁文件变更",
+    )
+
+
 def evaluate_pr_gate(
     *,
     title: str,
@@ -961,6 +1241,7 @@ def evaluate_pr_gate(
         check_diff_compliance(entries, diff_text),
         check_diff_claims_consistency(body, entries),
         check_high_risk_code_patterns(diff_text, strict=strict_high_risk_patterns),
+        check_protected_files_and_no_weakening(entries, diff_text),
     ]
     changed_files = [entry.path for entry in entries]
     return GateReport(title=title, checks=checks, changed_files=changed_files)
