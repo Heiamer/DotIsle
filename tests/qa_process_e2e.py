@@ -830,7 +830,7 @@ def stage_2_fresh_cold_start(
     report = StageReport(stage_id="stage_2", title="阶段 2：三态启动 —— 状态 A：全新零配置冷启动")
     data_dir = work_root / "data_fresh"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.fresh.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.fresh.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
@@ -896,7 +896,7 @@ def stage_3_legacy_upgrade_start(
     report = StageReport(stage_id="stage_3", title="阶段 3：三态启动 —— 状态 B：旧配置升级兼容启动")
     data_dir = work_root / "data_legacy"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.legacy.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.legacy.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
@@ -1011,7 +1011,7 @@ def stage_4_corrupt_settings_start(
     report = StageReport(stage_id="stage_4", title="阶段 4：三态启动 —— 状态 C：畸形/损坏 settings.json 容错启动")
     data_dir = work_root / "data_corrupt"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.corrupt.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.corrupt.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
@@ -1257,7 +1257,7 @@ def stage_5_ipc_business_regression(
     report = StageReport(stage_id="stage_5", title="阶段 5：真实跨进程 Named Pipe 全链路业务回归")
     data_dir = work_root / "data_ipc"
     log_dir = work_root / "logs"
-    pipe_name = f"LyricIsland.Settings.qa.ipc.{uuid.uuid4().hex[:10]}"
+    pipe_name = f"LyricIsland.Settings.test.qa.ipc.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
     report.metadata["data_dir"] = str(data_dir)
 
