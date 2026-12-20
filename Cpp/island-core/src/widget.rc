@@ -1,14 +1,10 @@
 #pragma code_page(65001)
 #include <windows.h>
-501 DIALOGEX 0, 0, 232, 108
-STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-EXSTYLE WS_EX_TOOLWINDOW
-CAPTION "编辑小组件"
-FONT 10, "Microsoft YaHei UI"
+
+// Legacy resource 501 Win32 modal quick-editor dialog was replaced by the
+// non-blocking Direct2D widget popover with inline quick-edit controls.
+// Minimal ASCII string resource keeps RC/CVTRES compilation valid with zero CJK strings.
+STRINGTABLE
 BEGIN
-    LTEXT "", 502, 12, 10, 208, 15
-    EDITTEXT 503, 12, 28, 208, 20, ES_AUTOHSCROLL | WS_TABSTOP
-    LTEXT "", 504, 12, 53, 208, 15
-    PUSHBUTTON "取消", IDCANCEL, 94, 76, 59, 21
-    DEFPUSHBUTTON "保存", IDOK, 161, 76, 59, 21
+    500 "DotIsle Desktop Widgets"
 END

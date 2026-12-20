@@ -1,4 +1,5 @@
 #include "i18n.h"
+#include "widget_i18n.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -160,6 +161,91 @@ void testLocaleGenerationAndFastPath() {
     EXPECT(island::i18n::localeGeneration() == g2);
 }
 
+bool hasCjkCodePoint(std::wstring_view text) {
+    for (wchar_t ch : text) {
+        const uint32_t cp = static_cast<uint32_t>(ch);
+        if ((cp >= 0x4E00u && cp <= 0x9FFFu) || (cp >= 0x3400u && cp <= 0x4DBFu) || (cp >= 0x3000u && cp <= 0x303Fu) ||
+            (cp >= 0xFF00u && cp <= 0xFFEFu)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void testWidgetEnUsZeroCjkGuard() {
+    auto root = findRepoRoot();
+    EXPECT(!root.empty());
+    if (root.empty()) return;
+
+    std::unordered_map<std::string, std::string> enMap;
+    EXPECT(island::i18n::parseFlatJson(readTextFile(root / "Assets" / "Locales" / "en-US.json"), enMap));
+
+    island::i18n::setSystemLocaleOverrideForTest("en-US");
+    island::i18n::init(root, "en-US");
+    EXPECT(island::i18n::currentLocale() == "en-US");
+
+    size_t widgetKeyCount = 0;
+    for (const auto& [k, v] : enMap) {
+        if (!k.starts_with("widgets.")) continue;
+        ++widgetKeyCount;
+        const std::wstring wv = island::i18n::utf8ToWide(v);
+        if (hasCjkCodePoint(wv)) {
+            std::cerr << "[FAIL] CJK leaked in en-US key: " << k << " = " << v << "\n";
+            ++gFailures;
+        }
+    }
+    EXPECT(widgetKeyCount >= 350);
+
+    using namespace island::widget_i18n;
+    const SimpleDateTime now{2026, 12, 19, 17, 30};
+
+    // Exercise all widget formatters in pinned en-US mode -> zero CJK allowed.
+    for (uint16_t d = 0; d < 7; ++d) {
+        EXPECT(!hasCjkCodePoint(weekdayShort(d)));
+        EXPECT(!hasCjkCodePoint(weekdayTiny(d)));
+    }
+    for (uint16_t m = 1; m <= 12; ++m) {
+        EXPECT(!hasCjkCodePoint(monthLabel(m)));
+        EXPECT(!hasCjkCodePoint(formatMonthDay(m, 15)));
+        EXPECT(!hasCjkCodePoint(formatYearMonth(2026, m)));
+    }
+    EXPECT(!hasCjkCodePoint(formatMonthDayDotWeekday(12, 19, 6)));
+    EXPECT(!hasCjkCodePoint(formatMonthDaySpaceWeekday(12, 19, 6)));
+    EXPECT(!hasCjkCodePoint(formatMonthDayWideWeekday(12, 19, 6)));
+    for (int code : {0, 3, 45, 61, 71, 80, 95, 999}) {
+        EXPECT(!hasCjkCodePoint(weatherConditionText(code)));
+    }
+    for (const wchar_t* city : {L"Beijing", L"Tokyo", L"London", L"New York", L"Sydney", L"UTC", L"\u5317\u4eac",
+                                L"\u4e1c\u4eac", L"\u4f26\u6566", L"\u7ebd\u7ea6", L"\u6089\u5c3c"}) {
+        const auto resolved = resolveWorldCity(city);
+        EXPECT(resolved.has_value());
+        EXPECT(!hasCjkCodePoint(worldCityDisplayName(city)));
+    }
+    EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-19", now, false)));
+    EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-25", now, false)));
+    EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-01", now, false)));
+    EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-25 09:00", now, true)));
+    EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-01 09:00", now, true)));
+    EXPECT(!hasCjkCodePoint(formatTimeLeft(L"bad", now, false)));
+    EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-02-30", now, false)));
+
+    for (const wchar_t* kind : {L"clock", L"calendar", L"todos", L"focus", L"music", L"system", L"note", L"weather",
+                                L"battery", L"volumeSlider", L"hydration", L"plugin", L"dropzone"}) {
+        const auto name = widgetAccessibleName(kind, L"Demo");
+        EXPECT(!name.empty() && !hasCjkCodePoint(name));
+        EXPECT(!hasCjkCodePoint(widgetMenuAccessibleName(name)));
+        EXPECT(!hasCjkCodePoint(widgetPopoverAccessibleName(name)));
+    }
+
+    // Verify zh-CN mode switches dynamically and formats Chinese cleanly.
+    island::i18n::setSystemLocaleOverrideForTest("zh-CN");
+    island::i18n::setLanguage("zh-CN");
+    EXPECT(island::i18n::currentLocale() == "zh-CN");
+    EXPECT(worldCityDisplayName(L"Tokyo") == L"\u4e1c\u4eac");
+    EXPECT(formatTimeLeft(L"2026-12-19", now, false) == L"\u4eca\u5929");
+    island::i18n::setSystemLocaleOverrideForTest("");
+}
+
 } // namespace
 
 int main() {
@@ -168,6 +254,7 @@ int main() {
     testInitAutoWithoutOverride();
     testCatalogLoadingAndParity();
     testLocaleGenerationAndFastPath();
+    testWidgetEnUsZeroCjkGuard();
     if (gFailures > 0) {
         std::cerr << gFailures << " test assertion(s) failed.\n";
         return 1;
