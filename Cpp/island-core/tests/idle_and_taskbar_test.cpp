@@ -1,9 +1,11 @@
 #include "idle_fallback.h"
 #include "taskbar.h"
+#include "fullscreen_detector.h"
 #include "surface_visibility.h"
 #include "sidedock.h"
 #include "handles.h"
 #include "loop_cache.h"
+#include "widget_grid.h"
 #include <cstdlib>
 #include <chrono>
 #include <cmath>
@@ -725,6 +727,61 @@ static void testVerticalSuppressionAutoHideAndStackedMonitors() {
     TEST_CHECK(selectMonitorByIntersectionArea(offscreen, stacked, 2) == -1);
 }
 
+static void testWidgetWorkAreaClampingAndFullscreenDecoupling() {
+    // 1. Primary monitor work area [0, 0, 1920, 1040]
+    const RECT primaryWork{0, 0, 1920, 1040};
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(RECT{24, 24, 224, 224}, primaryWork));
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(RECT{0, 0, 1920, 1040}, primaryWork));
+    TEST_CHECK(widget_grid::isOutsideWorkArea(RECT{1800, 24, 2000, 224}, primaryWork));  // right overflow
+    TEST_CHECK(widget_grid::isOutsideWorkArea(RECT{24, 900, 224, 1100}, primaryWork));   // bottom overflow
+    TEST_CHECK(widget_grid::isOutsideWorkArea(RECT{-10, 24, 190, 224}, primaryWork));    // left overflow
+    TEST_CHECK(widget_grid::isOutsideWorkArea(RECT{24, -10, 224, 190}, primaryWork));    // top overflow
+    TEST_CHECK(widget_grid::isOutsideWorkArea(RECT{2200, 100, 2400, 300}, primaryWork)); // unplugged right monitor
+
+    // 2. Left secondary monitor with negative coordinates [-1920, 0, 0, 1040]
+    const RECT leftWork{-1920, 0, 0, 1040};
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(RECT{-1800, 40, -1600, 240}, leftWork)); // valid negative position
+    TEST_CHECK(widget_grid::isOutsideWorkArea(RECT{-2000, 40, -1800, 240}, leftWork));  // off left edge
+    TEST_CHECK(widget_grid::isOutsideWorkArea(RECT{-100, 40, 100, 240}, leftWork));     // straddling right edge
+
+    // 3. Right secondary monitor [1920, 0, 3840, 1040] & empty work area guard
+    const RECT rightWork{1920, 0, 3840, 1040};
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(RECT{2000, 40, 2200, 240}, rightWork));
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(RECT{100, 100, 300, 300}, RECT{0, 0, 0, 0}));
+
+    // 4. Clamping off-screen widget via widget_grid::place brings it strictly inside work area
+    const SIZE widgetSize{200, 200};
+    const RECT clamped = widget_grid::place(primaryWork, POINT{2200, 100}, widgetSize, 1.0f, {}, false, false);
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(clamped, primaryWork));
+
+    const RECT lockedClamped = widget_grid::place(primaryWork, POINT{2200, 100}, widgetSize, 1.0f, {}, false, true);
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(lockedClamped, primaryWork));
+
+    // Preserving valid negative-coordinate widget on unaffected left monitor
+    const RECT leftKept = widget_grid::place(leftWork, POINT{-1800, 40}, widgetSize, 1.0f, {}, false, true);
+    TEST_CHECK(leftKept.left == -1800 && leftKept.top == 40);
+    TEST_CHECK(!widget_grid::isOutsideWorkArea(leftKept, leftWork));
+
+    // 5. Fullscreen detector & primaryFullscreenSuspended decoupling checks
+    TEST_CHECK(fullscreen_detector::isExcludedFullscreenWindowClass(L"Shell_SecondaryTrayWnd"));
+    TEST_CHECK(fullscreen_detector::boundsCoverMonitor({2, 2, 1918, 1078}, {0, 0, 1920, 1080}));
+    TEST_CHECK(fullscreen_detector::isFullscreenNotificationState(
+        fullscreen_detector::NotificationState::RunningD3DFullScreen));
+
+    SurfaceVisibilityInputs visIn{};
+    visIn.card = Card::music;
+    visIn.cardId = L"music";
+    visIn.hasMediaService = true;
+    visIn.liveReady = true;
+    visIn.liveHasTrack = true;
+    visIn.playing = true;
+    visIn.primaryFullscreenSuspended = true;
+    const auto vis = evaluateSurfaceVisibility(visIn);
+    TEST_CHECK(vis.paused);
+    TEST_CHECK(vis.renderPaused);
+    TEST_CHECK(!vis.secondarySuspended);
+}
+
 int main() {
     testIdleStateMachineAndFallback();
     testTaskbarFittsAndAvoidance();
@@ -733,6 +790,7 @@ int main() {
     testUnifiedIdleVisibilityAndNoticeOverride();
     testTaskbarHoverCollapseAndDpiRegion();
     testVerticalSuppressionAutoHideAndStackedMonitors();
+    testWidgetWorkAreaClampingAndFullscreenDecoupling();
     testHandleLeakZeroRegression();
     std::puts("idle_and_taskbar_test: ALL PASS");
     return 0;

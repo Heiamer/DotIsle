@@ -627,7 +627,7 @@ void Model::refreshDisplays() {
     std::vector<multi_monitor::MonitorDescriptor> descriptors;
     POINT cursor{};
     HMONITOR cursorMon = GetCursorPos(&cursor) ? MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) : nullptr;
-    const bool fgFs = server.fullscreen.load();
+    const HMONITOR fullscreenMon = server.fullscreenMonitor.load();
     for (auto& screen : displays()) {
         Object item;
         item.SetNamedValue(L"device", str(screen.device));
@@ -646,7 +646,7 @@ void Model::refreshDisplays() {
         desc.workArea = desc.bounds;
         desc.dpi = screen.dpi;
         desc.focused = (cursorMon != nullptr && screen.handle == cursorMon);
-        desc.fullscreenActive = fgFs && (desc.focused || screen.primary);
+        desc.fullscreenActive = (fullscreenMon != nullptr && screen.handle == fullscreenMon);
         descriptors.push_back(std::move(desc));
     }
     multiMonitor.updateTopology(std::move(descriptors));

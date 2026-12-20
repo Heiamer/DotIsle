@@ -7791,7 +7791,17 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wakeWidgetLoop();
         return 0;
     }
-    case WM_SETTINGCHANGE:
+    case WM_SETTINGCHANGE: {
+        if (self && wp == SPI_SETWORKAREA) {
+            self->needsPlacement = true;
+            self->dirty = true;
+            self->nextPaint = 0;
+        }
+        refreshWidgetHighContrast();
+        g_hcRepaintNeeded.store(true, std::memory_order_release);
+        wakeWidgetLoop();
+        return 0;
+    }
     case WM_SYSCOLORCHANGE: {
         refreshWidgetHighContrast();
         g_hcRepaintNeeded.store(true, std::memory_order_release);
@@ -7824,7 +7834,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE: {
         if (self) {
             self->setMonitorDpi(GetDpiForWindow(hwnd));
-            self->workArea = availableSpace(self->x, self->y);
+            self->needsPlacement = true;
             self->renderCache.reset();
             self->renderBreaker.reset();
             self->dirty = true;
@@ -8331,8 +8341,13 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         widget.autoPlace = !(item.HasKey(L"x") && item.HasKey(L"y"));
                     }
                     if (!widget.dragging && !widget.snapSpring.animating) {
-                        auto area = availableSpace(widget.x, widget.y);
-                        widget.needsPlacement |= !EqualRect(&area, &widget.workArea);
+                        const auto area = availableSpace(widget.x, widget.y);
+                        const auto bounds = widget.bounds();
+                        const bool offWorkArea = widget_grid::isOutsideWorkArea(bounds, area) &&
+                                                 (bounds.left < area.left || bounds.top < area.top ||
+                                                  (bounds.right > area.right && bounds.left > area.left) ||
+                                                  (bounds.bottom > area.bottom && bounds.top > area.top));
+                        widget.needsPlacement |= !EqualRect(&area, &widget.workArea) || offWorkArea;
                     }
                 }
                 // Reserve locked and settled windows before placing new or resized cards.

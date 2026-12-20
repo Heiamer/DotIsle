@@ -1,5 +1,6 @@
 #include "multi_monitor.h"
 #include "plugin_cards.h"
+#include "fullscreen_detector.h"
 #include "surface_visibility.h"
 
 #include <cstdlib>
@@ -433,6 +434,141 @@ void testSecondaryMonitorVisibilitySuppression() {
         TEST_CHECK(!vis.renderPaused);
         TEST_CHECK(!vis.secondarySuspended);
     }
+
+    // 8. Primary-only fullscreen suspension hides primary island without tearing down secondary islands
+    {
+        auto in = base;
+        in.primaryFullscreenSuspended = true;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(vis.paused);
+        TEST_CHECK(vis.renderPaused);
+        TEST_CHECK(!vis.secondarySuspended);
+    }
+
+    // 9. Primary fullscreen combined with global suspension (locked/manual/reset/breaker/docked) still suspends
+    // secondary
+    {
+        auto in = base;
+        in.primaryFullscreenSuspended = true;
+        in.suspended = true;
+        TEST_CHECK(evaluateSurfaceVisibility(in).secondarySuspended);
+    }
+    {
+        auto in = base;
+        in.primaryFullscreenSuspended = true;
+        in.renderBreakerTripped = true;
+        TEST_CHECK(evaluateSurfaceVisibility(in).secondarySuspended);
+    }
+}
+
+void testPerMonitorFullscreenDetectionAndIsolation() {
+    using namespace island::fullscreen_detector;
+
+    const BoundsRect primaryMon{0, 0, 1920, 1080};
+    const BoundsRect leftMon{-1920, 0, 0, 1080};
+
+    // 1. Window class exclusions: shell, secondary taskbar, and DotIsle own windows
+    TEST_CHECK(isExcludedFullscreenWindowClass(L"Progman"));
+    TEST_CHECK(isExcludedFullscreenWindowClass(L"WorkerW"));
+    TEST_CHECK(isExcludedFullscreenWindowClass(L"Shell_TrayWnd"));
+    TEST_CHECK(isExcludedFullscreenWindowClass(L"Shell_SecondaryTrayWnd"));
+    TEST_CHECK(isExcludedFullscreenWindowClass(L"DotIsle.Core.Poc"));
+    TEST_CHECK(isExcludedFullscreenWindowClass(L"DotIsle.Core.SecondaryIsland"));
+    TEST_CHECK(isExcludedFullscreenWindowClass(L"DotIsle.DesktopWidget.Native"));
+    TEST_CHECK(!isExcludedFullscreenWindowClass(L"Chrome_WidgetWin_1"));
+    TEST_CHECK(!isExcludedFullscreenWindowClass(L"UnrealWindow"));
+
+    // Excluded Shell_SecondaryTrayWnd must never trigger fullscreen even with matching bounds or QUNS_BUSY
+    {
+        FullscreenEvalInput in{};
+        in.hasForeground = true;
+        in.className = L"Shell_SecondaryTrayWnd";
+        in.hasWindowBounds = true;
+        in.windowBounds = primaryMon;
+        in.hasMonitorBounds = true;
+        in.monitorBounds = primaryMon;
+        in.hasNotificationState = true;
+        in.notificationState = NotificationState::Busy;
+        TEST_CHECK(!evaluateForegroundFullscreen(in));
+    }
+
+    // 2. ±2px DWMWA_EXTENDED_FRAME_BOUNDS tolerance (including negative-coordinate left monitor)
+    TEST_CHECK(boundsCoverMonitor({0, 0, 1920, 1080}, primaryMon));
+    TEST_CHECK(boundsCoverMonitor({2, 2, 1918, 1078}, primaryMon));
+    TEST_CHECK(boundsCoverMonitor({-2, -2, 1922, 1082}, primaryMon));
+    TEST_CHECK(!boundsCoverMonitor({3, 0, 1920, 1080}, primaryMon));
+    TEST_CHECK(!boundsCoverMonitor({0, 0, 1920, 1077}, primaryMon));
+    TEST_CHECK(boundsCoverMonitor({-1918, 2, -2, 1078}, leftMon));
+    TEST_CHECK(!boundsCoverMonitor({-1917, 0, 0, 1080}, leftMon));
+
+    // 3. SHQueryUserNotificationState evaluation scoped to foreground app
+    TEST_CHECK(isFullscreenNotificationState(NotificationState::Busy));
+    TEST_CHECK(isFullscreenNotificationState(NotificationState::RunningD3DFullScreen));
+    TEST_CHECK(isFullscreenNotificationState(NotificationState::PresentationMode));
+    TEST_CHECK(!isFullscreenNotificationState(NotificationState::AcceptsNotifications));
+    TEST_CHECK(!isFullscreenNotificationState(NotificationState::QuietTime));
+    TEST_CHECK(!isFullscreenNotificationState(NotificationState::NotPresent));
+    TEST_CHECK(!isFullscreenNotificationState(NotificationState::App));
+
+    {
+        FullscreenEvalInput in{};
+        in.hasForeground = true;
+        in.className = L"Direct3DGameWindow";
+        in.hasWindowBounds = true;
+        in.windowBounds = {100, 100, 1280, 720}; // non-covering bounds
+        in.hasMonitorBounds = true;
+        in.monitorBounds = primaryMon;
+        in.hasNotificationState = true;
+        in.notificationState = NotificationState::RunningD3DFullScreen;
+        TEST_CHECK(evaluateForegroundFullscreen(in));
+
+        in.notificationState = NotificationState::PresentationMode;
+        TEST_CHECK(evaluateForegroundFullscreen(in));
+
+        in.notificationState = NotificationState::AcceptsNotifications;
+        TEST_CHECK(!evaluateForegroundFullscreen(in));
+
+        // Iconic or self/shell window never triggers fullscreen
+        in.notificationState = NotificationState::RunningD3DFullScreen;
+        in.isIconic = true;
+        TEST_CHECK(!evaluateForegroundFullscreen(in));
+    }
+
+    // 4. Per-monitor fullscreenActive assignment & MultiMonitorCoordinator isolation
+    constexpr std::uintptr_t kPrimaryHandle = 0x1001;
+    constexpr std::uintptr_t kSecondaryHandle = 0x2002;
+    TEST_CHECK(isMonitorFullscreen(kPrimaryHandle, kPrimaryHandle));
+    TEST_CHECK(!isMonitorFullscreen(kSecondaryHandle, kPrimaryHandle));
+    TEST_CHECK(!isMonitorFullscreen(kPrimaryHandle, kSecondaryHandle));
+    TEST_CHECK(isMonitorFullscreen(kSecondaryHandle, kSecondaryHandle));
+    TEST_CHECK(!isMonitorFullscreen(kPrimaryHandle, 0));
+
+    MultiMonitorCoordinator coord;
+    coord.setMode(MultiMonitorMode::IndependentPerMonitor);
+
+    // Scenario A: Fullscreen on primary only -> primary hidden, secondary stays visible
+    auto mPrimaryFs = makeMon("mon-1", R"(\\.\DISPLAY1)", "主屏", true, 0, 1920, 1080, 96,
+                              isMonitorFullscreen(kPrimaryHandle, kPrimaryHandle), true);
+    auto mSecondaryOk = makeMon("mon-2", R"(\\.\DISPLAY2)", "副屏", false, 1920, 1920, 1080, 96,
+                                isMonitorFullscreen(kSecondaryHandle, kPrimaryHandle), false);
+    auto planA = coord.updateTopology({mPrimaryFs, mSecondaryOk});
+    TEST_CHECK(planA.findInstance("mon-1") != nullptr);
+    TEST_CHECK(planA.findInstance("mon-2") != nullptr);
+    TEST_CHECK(!planA.findInstance("mon-1")->visible);
+    TEST_CHECK(planA.findInstance("mon-1")->hiddenByFullscreen);
+    TEST_CHECK(planA.findInstance("mon-2")->visible);
+    TEST_CHECK(!planA.findInstance("mon-2")->hiddenByFullscreen);
+
+    // Scenario B: Fullscreen on secondary only -> primary stays visible, secondary hidden
+    auto mPrimaryOk = makeMon("mon-1", R"(\\.\DISPLAY1)", "主屏", true, 0, 1920, 1080, 96,
+                              isMonitorFullscreen(kPrimaryHandle, kSecondaryHandle), false);
+    auto mSecondaryFs = makeMon("mon-2", R"(\\.\DISPLAY2)", "副屏", false, 1920, 1920, 1080, 96,
+                                isMonitorFullscreen(kSecondaryHandle, kSecondaryHandle), true);
+    auto planB = coord.updateTopology({mPrimaryOk, mSecondaryFs});
+    TEST_CHECK(planB.findInstance("mon-1")->visible);
+    TEST_CHECK(!planB.findInstance("mon-1")->hiddenByFullscreen);
+    TEST_CHECK(!planB.findInstance("mon-2")->visible);
+    TEST_CHECK(planB.findInstance("mon-2")->hiddenByFullscreen);
 }
 
 } // namespace
@@ -443,6 +579,7 @@ int main() {
     testPluginDiscoveryAndSecurity();
     testPluginCardLifecycleRateLimitAndActions();
     testSecondaryMonitorVisibilitySuppression();
+    testPerMonitorFullscreenDetectionAndIsolation();
 
     if (gFailures != 0) {
         std::cerr << "multi_monitor_and_plugin_test FAILED (" << gFailures << " failures)\n";
