@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/couimotion"
 	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
@@ -158,8 +159,15 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 	}
 	panel := ui.Box(c).Key("settings-in-shell").Absolute().Left(0).Top(0).Width(w).Height(h).Label("点屿设置视图")
 	panel.Children(func() {
-		ui.Box(c).Absolute().Left(0).Top(0).Width(navW).Height(h).Radius(12).
-			Background(Col(t.sidebar)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+		navBg := ui.Box(c).Absolute().Left(0).Top(0).Width(navW).Height(h).Radius(themes.RadiusCard60).
+			Background(Col(t.sidebar)).IgnoreInput(true)
+		if p.HighContrast {
+			navBg.Border(1, Col(t.border))
+		} else if t.dark {
+			navBg.Border(1, AlphaCol(0xFFFFFF, 0.13))
+		} else {
+			navBg.Border(1, AlphaCol(0x000000, 0.04))
+		}
 		a.settingsSidebar(c, t, navW, h, category, true)
 
 		x := navW + 20
@@ -225,8 +233,15 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	if compact {
 		navTop = searchY + searchH + 12
 	}
-	ui.Box(c).Absolute().Left(10).Top(searchY).Width(w-20).Height(searchH).Radius(8).
-		Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+	searchBox := ui.Box(c).Absolute().Left(10).Top(searchY).Width(w - 20).Height(searchH).Radius(searchH / 2).
+		Background(Col(t.surface)).IgnoreInput(true)
+	if a.Palette.HighContrast {
+		searchBox.Border(1, Col(t.border))
+	} else if t.dark {
+		searchBox.Background(Col(t.inset)).Border(1, AlphaCol(0xFFFFFF, 0.10))
+	} else {
+		searchBox.Border(1, AlphaCol(0x000000, 0.05))
+	}
 	icon60(c, "search", 20, searchY+(searchH-16)/2, 16, t.secondary).IgnoreInput(true)
 	old := state.query
 	inputH := max(float32(19), LineHeight(13*ts))
@@ -255,8 +270,24 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 	ui.Scroll(c).Key("settings-navigation").Absolute().Left(10).Top(navTop).Width(w - 20).Height(max(float32(40), h-navTop-12)).
 		Scrollbars(true).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
 		if query == "" {
-			ui.Box(c).Width(w - 20).Height(float32(len(settingsCategories)) * pitch).
-				Role(ui.RoleNavigation).Label("设置分类").Children(func() {
+			catNav := ui.Box(c).Key("settings-cat-nav").Width(w - 20).Height(float32(len(settingsCategories)) * pitch).
+				Role(ui.RoleNavigation).Label("设置分类")
+			catNav.Children(func() {
+				if active >= 0 && active < len(settingsCategories) {
+					itemH := sidebarItemHeight60(c)
+					rect := couiNavPillSample(c, catNav, "coui-settings-nav-pill", couimotion.Rect{
+						X: 0, Y: float64(float32(active) * pitch), W: float64(w - 20), H: float64(itemH),
+					}, t.reducedMotion)
+					pill := ui.Box(c).Absolute().Left(float32(rect.X)).Top(float32(rect.Y)).
+						Width(float32(rect.W)).Height(float32(rect.H)).Radius(12).IgnoreInput(true)
+					if a.Palette.HighContrast {
+						pill.Background(Col(t.controlSelected)).Border(1, Col(t.border))
+					} else if t.dark {
+						pill.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.13))
+					} else {
+						pill.Background(Col(t.surface)).Border(1, AlphaCol(0x000000, 0.04))
+					}
+				}
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
 					a.settingsNavItemKeyed(c, t, "settings-cat-"+strconv.Itoa(i), "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*pitch, i == active, func() {
@@ -302,19 +333,15 @@ func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name,
 	ts := textScale(c)
 	itemH := sidebarItemHeight60(c)
 	ink, weight := t.text, 500
-	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(8).
+	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(12).
 		Role(ui.RoleTab).Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
 	if selected {
 		e.Current(ui.CurrentPage)
 		ink, weight = t.blue, 600
-		if t.dark {
-			e.Background(Col(t.control))
-		} else {
-			e.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
-		}
 	} else if e.Hovered() {
 		e.Background(Col(t.hover))
 	}
+	couiPressMotion(c, t.reducedMotion, &e, true, true, w*itemH)
 	if e.Clicked() {
 		action()
 	}
@@ -372,14 +399,14 @@ func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32
 
 func settingCard(c *ui.Context, x, y, w, h float32, ink uint32) ui.Element {
 	spec := themes.Tokens60(c.Theme().Dark)
-	border := AlphaCol(spec.BorderSurface.RGB, spec.BorderSurface.Alpha)
+	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusCard60).
+		Background(Col(ink)).NoShadow()
 	if c.Preferences().HighContrast {
-		border = c.Theme().Border
-	}
-	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).
-		Background(Col(ink)).Border(1, border)
-	if !spec.Dark && spec.HasSurfaceShadow && !c.Preferences().HighContrast {
-		card.Shadow(0, 1, 2, 0, AlphaCol(spec.ShadowSurface.RGB, spec.ShadowSurface.Alpha))
+		card.Border(1, c.Theme().Border)
+	} else if spec.Dark {
+		card.Border(1, AlphaCol(0xFFFFFF, 0.13))
+	} else {
+		card.Border(1, AlphaCol(0x000000, 0.04))
 	}
 	return card
 }

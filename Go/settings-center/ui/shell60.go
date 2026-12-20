@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"dotisle/settings/couimotion"
 	"dotisle/settings/desktop"
 	"dotisle/settings/i18n"
 	"dotisle/settings/themes"
@@ -268,21 +269,39 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	}
 	ui.Scroll(c).Key("sidebar60-nav-scroll").Absolute().Left(0).Top(16).Width(sideW - 1).Height(navClipH).
 		Scrollbars(false).Children(func() {
-		ui.Box(c).Width(sideW - 1).Height(navContentH).Role(ui.RoleNavigation).Label("侧边导航").Children(func() {
+		navBox := ui.Box(c).Key("sidebar60-nav-container").Width(sideW - 1).Height(navContentH).Role(ui.RoleNavigation).Label("侧边导航")
+		navBox.Children(func() {
+			// ColorOS 17 floating active capsule indicator driven by CouiNavPillMotion spring.
+			extTop := float32(len(items))*pitch + 10 + 10 + LineHeight(12*ts) + 8
+			if pillY, ok := a.selectedNavY60(items, 0, ext, extTop, pitch); ok {
+				rect := couiNavPillSample(c, navBox, "coui-nav-pill", couimotion.Rect{
+					X: 13, Y: float64(pillY), W: float64(itemW), H: float64(itemH),
+				}, t.reducedMotion)
+				pill := ui.Box(c).Absolute().Left(float32(rect.X)).Top(float32(rect.Y)).
+					Width(float32(rect.W)).Height(float32(rect.H)).Radius(12).IgnoreInput(true)
+				if a.Palette.HighContrast {
+					pill.Background(Col(t.controlSelected)).Border(1, Col(t.border))
+				} else if t.dark {
+					pill.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.13))
+				} else {
+					pill.Background(Col(t.surface)).Border(1, AlphaCol(0x000000, 0.04))
+				}
+			}
 			a.navItems60(c, t, items, 0, itemW, itemH, pitch)
 			if len(ext) > 0 {
 				y := float32(len(items))*pitch + 10
 				rule60(c, t, 24, y, max(float32(80), sideW-53))
 				label60(c, "扩展模块", 24, y+10, 12, t.muted, 500, max(float32(80), sideW-48))
-				a.navItems60(c, t, ext, y+10+LineHeight(12*ts)+8, itemW, itemH, pitch)
+				a.navItems60(c, t, ext, extTop, itemW, itemH, pitch)
 			}
 		})
 	})
 
-	// 侧边栏底部上手引导入口 + 赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
+	// 侧边栏底部上手引导入口 + 赞助支持按钮（ColorOS 17 零阴影卡片 + 弹簧按压反馈）
 	guideIconSz := 16 * (1 + (ts-1)*0.35)
 	guideBtn := ui.ButtonBase(c).Key("sidebar-quick-start").Absolute().Left(13).Top(guideY).Width(itemW).Height(guideH).
-		Radius(8).Label("上手引导").Cursor(ui.CursorPointer)
+		Radius(12).Label("上手引导").Cursor(ui.CursorPointer)
+	couiPressMotion(c, t.reducedMotion, &guideBtn, true, true, itemW*guideH)
 	if guideBtn.Hovered() {
 		guideBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 	}
@@ -297,12 +316,14 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	})
 
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
-		Radius(10).Label(i18n.Tr("打开赞助支持弹窗")).Cursor(ui.CursorPointer)
-	if t.dark {
-		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+		Radius(12).Label(i18n.Tr("打开赞助支持弹窗")).Cursor(ui.CursorPointer)
+	couiPressMotion(c, t.reducedMotion, &sponsorBtn, true, true, itemW*sponsorH)
+	if a.Palette.HighContrast {
+		sponsorBtn.Background(Col(t.surface)).Border(1, Col(t.border))
+	} else if t.dark {
+		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.13))
 	} else {
-		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(0x000000, 0.04))
 	}
 	if sponsorBtn.Clicked() {
 		a.openSponsorDialog()
@@ -360,6 +381,20 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	})
 }
 
+func (a *App) selectedNavY60(primary []navItem60, primaryY float32, ext []navItem60, extY, pitch float32) (float32, bool) {
+	for i, item := range primary {
+		if a.navSelected60(item.page) {
+			return primaryY + float32(i)*pitch, true
+		}
+	}
+	for i, item := range ext {
+		if a.navSelected60(item.page) {
+			return extY + float32(i)*pitch, true
+		}
+	}
+	return 0, false
+}
+
 func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW, itemH, pitch float32) {
 	ts := textScale(c)
 	fontSz := 13 * ts
@@ -368,23 +403,16 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW
 		top := y + float32(i)*pitch
 		selected := a.navSelected60(item.page)
 		btn := ui.ButtonBase(c).Absolute().Left(13).Top(top).Width(itemW).Height(itemH).
-			Radius(8).Role(ui.RoleTab).AccessSelected(selected).Label(item.label).Cursor(ui.CursorPointer)
+			Radius(12).Role(ui.RoleTab).AccessSelected(selected).Label(item.label).Cursor(ui.CursorPointer)
 		if selected {
 			btn.Current(ui.CurrentPage)
 		}
-		if selected {
-			if t.dark {
-				btn.Background(Col(t.control))
-			} else {
-				btn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-					Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
-			}
-		} else {
-			btn.Background(ui.Transparent)
-		}
+		// Active fill is rendered by the floating spring-gliding capsule underneath.
+		btn.Background(ui.Transparent)
 		if btn.Hovered() && !selected {
 			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 		}
+		couiPressMotion(c, t.reducedMotion, &btn, true, true, itemW*itemH)
 		if btn.Clicked() {
 			if item.page == PageSettings {
 				a.openSettings(TabRoot)
@@ -587,7 +615,7 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32, showPageAct
 func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	ts := textScale(c)
 	btn := ui.ButtonBase(c).Key("header-search-60").Absolute().Left(x).Top(y).Width(w).Height(h).
-		Radius(themes.RadiusControl60).Label("搜索与跳转").Cursor(ui.CursorPointer)
+		Radius(h / 2).Label("搜索与跳转").Cursor(ui.CursorPointer)
 	bg := Col(t.surface)
 	if t.dark {
 		bg = Col(t.inset)
@@ -595,13 +623,21 @@ func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float3
 	if btn.Hovered() {
 		bg = Col(t.hover)
 	}
-	btn.Background(bg).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	btn.Background(bg)
+	if a.Palette.HighContrast {
+		btn.Border(1, Col(t.border))
+	} else if t.dark {
+		btn.Border(1, AlphaCol(0xFFFFFF, 0.12))
+	} else {
+		btn.Border(1, AlphaCol(0x000000, 0.05))
+	}
+	couiPressMotion(c, t.reducedMotion, &btn, true, true, w*h)
 	if btn.Clicked() {
 		a.togglePalette()
 	}
 	btn.Children(func() {
-		icon60(c, "search", 10, (h-14)/2, 14, t.secondary).IgnoreInput(true)
-		label60(c, "搜索", 28, (h-LineHeight(12*ts))/2, 12, t.secondary, 500, max(float32(44), textWidth60("搜索", 12*ts)+4)).IgnoreInput(true)
+		icon60(c, "search", 12, (h-14)/2, 14, t.secondary).IgnoreInput(true)
+		label60(c, "搜索", 30, (h-LineHeight(12*ts))/2, 12, t.secondary, 500, max(float32(44), textWidth60("搜索", 12*ts)+4)).IgnoreInput(true)
 		badgeW := float32(48)
 		badgeH := float32(20)
 		if ts > 1.01 {
@@ -610,8 +646,8 @@ func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float3
 		}
 		badgeX := w - badgeW - 6
 		badgeY := (h - badgeH) / 2
-		ui.Box(c).Absolute().Left(badgeX).Top(badgeY).Width(badgeW).Height(badgeH).Radius(5).
-			Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(badgeX).Top(badgeY).Width(badgeW).Height(badgeH).Radius(badgeH / 2).
+			Background(Col(t.inset)).IgnoreInput(true)
 		centered60(c, "Ctrl+K", badgeX, badgeY, badgeW, badgeH, 12, t.muted, 500).IgnoreInput(true)
 	})
 }
@@ -719,12 +755,8 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 	if base == PageHome || base == PageOverview60 {
 		route += fmt.Sprintf("-%d", a.homeView60)
 	}
-	body := ui.Box(c).Key(route).Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
-	initial := float32(1)
-	if a.contentMounted {
-		initial = 0
-	}
-	entranceMotion(c, &a.Palette, &body, 8, motionStandard, initial)
+	body := ui.Box(c).Key("content60-stage").Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
+	couiPageTransitionApply(c, &a.Palette, &body, base, a.contentMounted)
 	a.contentMounted = true
 	body.Clip()
 	body.Children(func() {
@@ -732,9 +764,13 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 			a.island60Workspace(c, t, bodyW, frame.Height)
 			return
 		}
-		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
+		scroller := ui.Scroll(c).Key(route).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
+		overscrollY := couiOverscrollSample(c, scroller, "coui-overscroll", &a.Scroll[base], frame.Height, t.reducedMotion)
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
+			if overscrollY != 0 {
+				page.Translate(0, overscrollY)
+			}
 			page.Children(func() {
 				measured := a.pageBody60(c, bodyW, base) + 20
 				if measured != a.contentH[base] {
@@ -811,17 +847,19 @@ func textFamily60(_ string) string {
 }
 
 func card60(c *ui.Context, t *tokens60, x, y, w, h, radius float32) *ui.Element {
-	if radius <= 0 {
+	// ColorOS 17 grouped card: 20px super-rounded corners, zero shadow.
+	if radius <= 0 || radius <= 16 {
 		radius = themes.RadiusCard60
 	}
-	// The flagship pages use 14 DIP corners on their primary surfaces.
-	if radius == themes.RadiusCard60 {
-		radius = 14
-	}
-	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(t.surface)).
-		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
-	if !t.dark && t.spec.HasSurfaceShadow {
-		card.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(t.surface)).NoShadow()
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 {
+		card.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	} else if t.dark {
+		// AMOLED Dark matte card: 1px subtle inner stroke (#21FFFFFF, in #1EFFFFFF-#24FFFFFF).
+		card.Border(1, AlphaCol(0xFFFFFF, 0.13))
+	} else {
+		// Light pure white card on #F0F1F3 canvas: ultra-clean subtle hairline, zero shadow.
+		card.Border(1, AlphaCol(0x000000, 0.04))
 	}
 	return &card
 }
@@ -832,13 +870,16 @@ func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
 	}
 	exit := ui.CubicBezier(.4, 0, 1, 1)
 	backdrop.Transition(ui.ElementTransition{Duration: motionSettle, Ease: motionEase, ExitDuration: motionQuick, ExitEase: exit, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
-	panel.Transition(ui.ElementTransition{Duration: motionSettle, Ease: motionEase, Enter: &ui.Motion{Y: 7, Scale: .985}})
+	couiPopoverMotion(c, &Palette{ReducedMotion: t.reducedMotion}, panel)
 }
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
-	panel.Radius(14).Background(Col(t.surface)).
-		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-		Shadow(0, 12, 36, 0, AlphaCol(0, .22))
+	panel.Radius(themes.RadiusCard60).Background(Col(t.surface))
+	if t.dark {
+		panel.Border(1, AlphaCol(0xFFFFFF, 0.14)).Shadow(0, 12, 32, 0, AlphaCol(0, .36))
+	} else {
+		panel.Border(1, AlphaCol(0x000000, 0.06)).Shadow(0, 10, 28, 0, AlphaCol(0, .14))
+	}
 }
 
 func rightLabel60(c *ui.Context, text string, x, y, w, size float32, rgb uint32, bold bool) *ui.Element {
@@ -1141,23 +1182,43 @@ func iconButton60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, 
 	return &btn
 }
 
-// slider60Visual paints the shell60 slim 4px track + accent fill + 18px white knob.
+// slider60Visual paints the ColorOS 17 COUISeekBar: 18px thick rounded capsule
+// track with spring-smoothed brand accent fill and press micro-expansion.
 func slider60Visual(c *ui.Context, t *tokens60, w, h float32, frac float64, enabled bool) {
-	f := clamp01(frac)
-	trackY := (h - 4) / 2
+	slider60VisualMotion(c, t, ui.Element{}, "", w, h, frac, enabled, false, false)
+}
+
+func slider60VisualMotion(c *ui.Context, t *tokens60, host ui.Element, key string, w, h float32, frac float64, enabled, dragging, hovered bool) {
+	f := float32(clamp01(frac))
+	thumbScale := float32(1)
+	if key != "" {
+		f, thumbScale = couiSeekBarSample(c, host, key, frac, dragging, hovered, t.reducedMotion)
+	}
+	trackH := min(h, float32(18)*(1+(thumbScale-1)*0.65))
+	if trackH < 14 {
+		trackH = min(h, 14)
+	}
+	trackR := trackH / 2
+	trackY := (h - trackH) / 2
 	trackCol := Col(t.inset)
 	fillCol := Col(t.blue)
 	if !enabled {
 		trackCol = AlphaCol(t.inset, 0.5)
 		fillCol = AlphaCol(t.blue, 0.45)
 	}
-	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(trackCol).IgnoreInput(true)
-	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w * float32(f)).Height(4).Radius(2).Background(fillCol).IgnoreInput(true)
-	kx := float32(f) * max(float32(0), w-18)
-	knobDot := ui.Box(c).Absolute().Left(kx).Top((h - 18) / 2).Width(18).Height(18).Radius(9).Background(Col(0xFFFFFF)).IgnoreInput(true)
-	knobDot.Border(1, AlphaCol(t.spec.BorderSurface.RGB, max(t.spec.BorderSurface.Alpha, 0.12)))
-	if !t.dark && t.spec.HasSurfaceShadow {
-		knobDot.Shadow(0, 1, 4, 0, AlphaCol(t.spec.ShadowSurface.RGB, 0.18))
+	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackR).Background(trackCol).IgnoreInput(true)
+	fillW := float32(0)
+	if f > 0.001 {
+		fillW = max(trackH, w*f)
+		if fillW > w {
+			fillW = w
+		}
+		ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackR).Background(fillCol).IgnoreInput(true)
+		// Subtle pure-white capsule end indicator dot inside the thick track.
+		dotSz := max(float32(6), trackH-10)
+		dotX := max(float32(4), fillW-dotSz-4)
+		ui.Box(c).Absolute().Left(dotX).Top(trackY + (trackH-dotSz)/2).Width(dotSz).Height(dotSz).Radius(dotSz / 2).
+			Background(AlphaCol(0xFFFFFF, 0.92)).IgnoreInput(true)
 	}
 }
 
@@ -1165,8 +1226,17 @@ func toggle60(c *ui.Context, t *tokens60, label string, x, y float32, on bool, o
 	return toggle60Enabled(c, t, label, x, y, on, true, onClick)
 }
 
+// toggle60Enabled renders the ColorOS 17 CouiSwitch: 44x24px capsule track with
+// brand accent on-fill, neutral off-track, and pure white circular thumb that
+// stretches elastically up to 1.3x mid-travel via CouiSwitchMotion.
 func toggle60Enabled(c *ui.Context, t *tokens60, label string, x, y float32, on, enabled bool, onClick func()) *ui.Element {
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).
+	const (
+		switchW float32 = 44
+		switchH float32 = 24
+		knobD   float32 = 20
+		pad     float32 = 2
+	)
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(switchW).Height(switchH).Radius(switchH / 2).
 		Role(ui.RoleSwitch).Checked(on).Label(label)
 	var track ui.Color
 	if enabled {
@@ -1189,29 +1259,23 @@ func toggle60Enabled(c *ui.Context, t *tokens60, label string, x, y float32, on,
 		onClick()
 	}
 	btn.Children(func() {
-		knobX := float32(2)
-		if on {
-			knobX = 18
-		}
-		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		knobBg := Col(t.onBlue)
-		shadowAlpha := .20
+		progress, widthScale := couiSwitchSample(c, btn, "coui-switch", on, t.reducedMotion)
+		thumbW := min(switchW-2*pad, knobD*widthScale)
+		maxTravel := switchW - 2*pad - thumbW
+		knobX := pad + clamp01F(progress)*maxTravel
+		knobBg := Col(0xFFFFFF)
 		if !enabled {
-			knobBg = AlphaCol(t.onBlue, .72)
-			shadowAlpha = .08
+			knobBg = AlphaCol(0xFFFFFF, .72)
 		}
-		knob := ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
+		ui.Box(c).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).Radius(knobD / 2).
 			Background(knobBg).IgnoreInput(true)
-		if t.spec.HasSurfaceShadow {
-			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, shadowAlpha))
-		}
 	})
 	return &btn
 }
 
 func switchRow60(c *ui.Context, t *tokens60, label string, x, y, w float32, on bool, onClick func()) {
-	label60(c, label, x, y+2, 13, t.text, 400, w-56)
-	toggle60(c, t, label, x+w-40, y, on, onClick)
+	label60(c, label, x, y+2, 13, t.text, 400, w-60)
+	toggle60(c, t, label, x+w-44, y, on, onClick)
 }
 
 func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
@@ -1277,7 +1341,15 @@ func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color u
 }
 
 func rule60(c *ui.Context, t *tokens60, x, y, w float32) {
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(1).Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)).IgnoreInput(true)
+	col := AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)
+	if !c.Preferences().HighContrast && t.spec.Divider.Alpha < 0.99 {
+		if t.dark {
+			col = AlphaCol(0xFFFFFF, 0.14)
+		} else {
+			col = AlphaCol(0x000000, 0.08)
+		}
+	}
+	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(1).Background(col).IgnoreInput(true)
 }
 
 func progressBar60(c *ui.Context, t *tokens60, x, y, w, h float32, fraction float64, color uint32, track uint32) {

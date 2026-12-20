@@ -721,9 +721,9 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 
 	// 行 3：双活分离卫星岛开关（高 56）
 	a.markSettingControl(c, &a.Palette, "IslandDualSatellite", x+12, curY, w-24, 56)
-	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-104)
-	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, "双活分离卫星岛", x+w-22-40, curY+16, native.dualSatellite, func() {
+	label60(c, "双活分离卫星岛", x+22, curY+9, 13, t.text, 500, w-108)
+	label60(c, "同时播放音乐和计时时，拆出独立圆岛", x+22, curY+29, 12, t.secondary, 400, w-108)
+	toggle60(c, t, "双活分离卫星岛", x+w-22-44, curY+16, native.dualSatellite, func() {
 		a.commitIslandSetting60("IslandDualSatellite", !native.dualSatellite)
 	})
 	curY += 56
@@ -731,9 +731,9 @@ func (a *App) islandAppearance60(c *ui.Context, t *tokens60, x, y, w, h float32)
 
 	// 行 4：全屏自动隐藏开关（高 56，唯一入口）
 	a.markSettingControl(c, &a.Palette, "HideIslandWhenFullscreen", x+12, curY, w-24, 56)
-	label60(c, "全屏自动隐藏", x+22, curY+9, 13, t.text, 500, w-104)
-	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-104)
-	toggle60(c, t, "全屏应用自动隐藏", x+w-22-40, curY+16, native.hideFullscreen, func() {
+	label60(c, "全屏自动隐藏", x+22, curY+9, 13, t.text, 500, w-108)
+	label60(c, "检测到全屏视频或游戏窗口时自动收起", x+22, curY+29, 12, t.secondary, 400, w-108)
+	toggle60(c, t, "全屏应用自动隐藏", x+w-22-44, curY+16, native.hideFullscreen, func() {
 		a.commitIslandSetting60("HideIslandWhenFullscreen", !native.hideFullscreen)
 	})
 	curY += 56
@@ -777,7 +777,7 @@ func slider60Live(c *ui.Context, t *tokens60, label string, x, y, w, h float32, 
 		onDrag(minV + clamp01(st.frac)*(maxV-minV))
 	}
 	knob.Children(func() {
-		slider60Visual(c, t, w, h, st.frac, true)
+		slider60VisualMotion(c, t, knob, "coui-seekbar-"+label, w, h, st.frac, true, pressed, knob.Hovered())
 	})
 }
 

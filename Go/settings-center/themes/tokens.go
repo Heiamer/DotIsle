@@ -177,7 +177,7 @@ const (
 	RowHeight44  float32 = 44
 	RowHeight56  float32 = 56
 
-	RadiusCard60    float32 = 16
+	RadiusCard60    float32 = 20
 	RadiusControl60 float32 = 10
 	RadiusSegment60 float32 = 8
 	RadiusTag60     float32 = 6

@@ -22,25 +22,15 @@ func entranceMotion(c *ui.Context, p *Palette, e *ui.Element, distance float32, 
 	e.Translate(0, distance*(1-progress)).Scale(.995+.005*progress, .995+.005*progress).Opacity(progress)
 }
 
-// Popovers have a new overlay parent, so seed their pose explicitly rather
-// than relying on a Transition whose parent has not appeared yet.
+// Popovers have a new overlay parent, so drive their entrance via the ColorOS 17
+// 3-channel CouiMenuMotion spring (scale, opacity, offsetY).
 func popoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
-	progress := appTweenValue(c, *e, "popover-entered", 0, 1, motionStandard, p.ReducedMotion)
-	e.Translate(0, 8*(1-progress)).Scale(.985+.015*progress, .985+.015*progress)
+	couiPopoverMotion(c, p, e)
 }
 
 func pressMotion(c *ui.Context, p *Palette, e *ui.Element, enabled bool) {
-	if !enabled {
-		return
-	}
-	scale := float32(1)
-	duration := motionSettle
-	if e.Pressed() {
-		scale = .97
-		duration = motionQuick
-	}
-	scale = appTweenValue(c, *e, "press-scale", 1, scale, duration, p.ReducedMotion)
-	e.Scale(scale, scale)
+	reduced := p != nil && p.ReducedMotion
+	couiPressMotion(c, reduced, e, enabled, true, 4800)
 }
 
 func micaActive(c *ui.Context) bool {

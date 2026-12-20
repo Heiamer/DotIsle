@@ -737,7 +737,7 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row quotaReadingRow60
 	// 列 4：上岛（仅本机 Agent 显示开关，复用原设置键，其余来源留空）
 	col4X := col3X + cols.c3
 	if cols.c4 != 0 {
-		a.quotaIslandToggle60(c, t, provider, name, settings, col4X+(cols.c4-40)/2, rowY+14)
+		a.quotaIslandToggle60(c, t, provider, name, settings, col4X+(cols.c4-44)/2, rowY+14)
 	}
 
 	// 列 5：操作（失效行高 28 主按钮“重新授权”，正常行 `···` 图标按钮）

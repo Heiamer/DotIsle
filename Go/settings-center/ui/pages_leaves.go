@@ -232,7 +232,9 @@ func leafSettingsSlider(c *ui.Context, p *Palette, label, key string, x, y, w fl
 	if !st.held && !knob.Focused() && st.lastValue != committed {
 		st.lastValue = committed
 	}
-	knob.Children(func() { slider60Visual(c, &t, w, 28, st.frac, true) })
+	knob.Children(func() {
+		slider60VisualMotion(c, &t, knob, "coui-seekbar-"+key, w, 28, st.frac, true, st.held, knob.Hovered())
+	})
 }
 
 // ---- inline edit rows (Action::EditSetting dialogs become inline fields) -------------

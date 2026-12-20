@@ -396,74 +396,40 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 	return &e
 }
 
-// Switch uses an optical 42x22 track centered inside a 42x24 DIP hit wrapper
-// with an independent key per toggle and centered 16x16 circular puck.
+// Switch renders the ColorOS 17 CouiSwitch: 44x24px capsule track with brand
+// accent on-fill, neutral off-track, and pure white circular thumb stretching
+// up to 1.3x mid-travel via CouiSwitchMotion.
 func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onClick func()) *ui.Element {
+	const (
+		switchW float32 = 44
+		switchH float32 = 24
+		knobD   float32 = 20
+		pad     float32 = 2
+	)
 	s := &p.Scheme
-	track := s.SecondaryContainer
+	track := s.Outline
 	if on {
 		track = s.Primary
 	}
 	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
-	hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(x, y+2, 42, 22)
+	hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(x, y, switchW, switchH)
 	e := MinHitTarget(ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(hitX).Top(hitY).Width(hitW).Height(hitH).
 		Radius(hitH / 2).Role(ui.RoleSwitch).Checked(on).Label(label).Cursor(ui.CursorPointer))
-	thumbCol := uint32(0xFFFFFF)
-	var borderCol ui.Color
-	hasBorder := false
 	if onClick != nil && e.Clicked() {
 		onClick()
 	}
-	thumbOffset := float32(0)
-	if on {
-		thumbOffset = 20
-	}
 	e.Children(func() {
-		trackBox := ui.Box(c).Absolute().Left(padX).Top(padY).Width(42).Height(22).Radius(11).IgnoreInput(true)
-		if !p.HighContrast && on {
-			onBg := uint32(0x2563EB)
-			borderCol = AlphaCol(0x1D4ED8, 0.35)
-			if p.Dark {
-				onBg = 0x3B82F6
-				thumbCol = 0xFFFFFF
-				borderCol = AlphaCol(0x93C5FD, 0.32)
-			}
-			if e.Hovered() {
-				if p.Dark {
-					onBg = 0x60A5FA
-				} else {
-					onBg = 0x1D4ED8
-				}
-			}
-			trackBox.Background(Col(onBg)).InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 0.25))
-			hasBorder = true
-		} else if !p.HighContrast && !on {
-			offBg := AlphaCol(0x0F172A, 0.16)
-			borderCol = AlphaCol(0x0F172A, 0.09)
-			if p.Dark {
-				offBg = AlphaCol(0xFFFFFF, 0.14)
-				borderCol = AlphaCol(0xFFFFFF, 0.12)
-				thumbCol = 0xE5E7EB
-			}
-			trackBox.Background(offBg)
-			hoverLayerFrom(&trackBox, &e, offBg, s.OnSurface, true)
-			hasBorder = true
-		} else {
-			trackBox.Background(Col(track))
-			hoverLayerFrom(&trackBox, &e, Col(track), s.OnSurface, true)
-		}
+		trackBox := ui.Box(c).Absolute().Left(padX).Top(padY).Width(switchW).Height(switchH).Radius(switchH / 2).IgnoreInput(true)
+		bg := Col(track)
+		trackBox.Background(bg)
+		hoverLayerFrom(&trackBox, &e, bg, s.OnSurface, true)
 		trackBox.Children(func() {
-			if hasBorder {
-				ui.Box(c).Absolute().Fill().Radius(11).Border(1, borderCol).IgnoreInput(true)
-			}
-			thumb := ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(3).Top(3).Width(16).Height(16).
-				Radius(8).Background(Col(thumbCol)).IgnoreInput(true)
-			thumb.Translate(appSpringValue(c, thumb, "thumb-x", thumbOffset, motionSettle, p.ReducedMotion), 0)
-			if !p.Dark {
-				thumb.Shadow(0, 1, 3, 0, AlphaCol(0x111827, .18))
-			} else {
-				thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .30))
-			}
+			progress, widthScale := couiSwitchSample(c, e, "coui-switch-"+keyBase, on, p.ReducedMotion)
+			thumbW := min(switchW-2*pad, knobD*widthScale)
+			maxTravel := switchW - 2*pad - thumbW
+			knobX := pad + clamp01F(progress)*maxTravel
+			ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).
+				Radius(knobD / 2).Background(Col(0xFFFFFF)).IgnoreInput(true)
 		})
 	})
 	return &e

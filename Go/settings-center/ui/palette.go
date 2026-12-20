@@ -72,7 +72,7 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 			_ = panel.Clicked()
 			panel.Children(func() {
 				searchShell := ui.Box(c).Key("search-input-shell").Absolute().Left(10).Top(8).
-					Width(pw - 20).Height(40).Radius(12).IgnoreInput(true)
+					Width(pw - 20).Height(40).Radius(20).Background(Col(s.High)).IgnoreInput(true)
 				Icon(c, "search", 18, 17, 20, s.OnSurfaceVariant)
 				previous := a.paletteQuery
 				searchInput := ui.TextInput(c, &a.paletteQuery).Absolute().Left(48).Top(10).
