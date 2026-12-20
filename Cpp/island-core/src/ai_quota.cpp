@@ -5,6 +5,7 @@
 #include <winhttp.h>
 #include "handles.h"
 #include "utf8_util.h"
+#include "ai_quota_parser.h"
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
 #include <array>
@@ -76,198 +77,12 @@ bool hasControlCharsW(std::wstring_view s) {
     return false;
 }
 
-std::optional<uint32_t> parseDecimalDigitsW(std::wstring_view s) {
-    if (s.empty() || s.size() > 10) return std::nullopt;
-    uint64_t val = 0;
-    for (wchar_t c : s) {
-        if (c < L'0' || c > L'9') return std::nullopt;
-        val = val * 10 + static_cast<uint64_t>(c - L'0');
-        if (val > 0xFFFFFFFFULL) return std::nullopt;
-    }
-    return static_cast<uint32_t>(val);
-}
-
-bool isValidPortDigitsW(std::wstring_view portStr) {
-    if (portStr.empty() || portStr.size() > 5) return false;
-    auto p = parseDecimalDigitsW(portStr);
-    return p.has_value() && *p >= 1 && *p <= 65535;
-}
-
-bool parseCanonicalIpv4W(std::wstring_view host, std::array<uint8_t, 4>& out) {
-    size_t start = 0;
-    for (size_t part = 0; part < 4; ++part) {
-        size_t dot = (part < 3) ? host.find(L'.', start) : std::wstring_view::npos;
-        if (part < 3 && dot == std::wstring_view::npos) return false;
-        if (part == 3 && host.find(L'.', start) != std::wstring_view::npos) return false;
-        std::wstring_view seg = (dot == std::wstring_view::npos) ? host.substr(start) : host.substr(start, dot - start);
-        if (seg.empty() || seg.size() > 3) return false;
-        if (seg.size() > 1 && seg[0] == L'0') return false;
-        auto num = parseDecimalDigitsW(seg);
-        if (!num || *num > 255) return false;
-        out[part] = static_cast<uint8_t>(*num);
-        start = dot + 1;
-    }
-    return true;
-}
-
-bool isBlockedIpv4(const std::array<uint8_t, 4>& ip) {
-    const uint8_t a = ip[0], b = ip[1], c = ip[2];
-    if (a == 0) return true;                                   // 0.0.0.0/8
-    if (a == 10) return true;                                  // 10.0.0.0/8 RFC1918
-    if (a == 100 && (b & 0xC0) == 64) return true;             // 100.64.0.0/10 CGNAT
-    if (a == 127) return true;                                 // 127.0.0.0/8 loopback
-    if (a == 169 && b == 254) return true;                     // 169.254.0.0/16 link-local & cloud metadata
-    if (a == 172 && b >= 16 && b <= 31) return true;           // 172.16.0.0/12 RFC1918
-    if (a == 192 && b == 0 && (c == 0 || c == 2)) return true; // 192.0.0.0/24, 192.0.2.0/24
-    if (a == 192 && b == 168) return true;                     // 192.168.0.0/16 RFC1918
-    if (a == 198 && (b == 18 || b == 19)) return true;         // 198.18.0.0/15 benchmarking
-    if (a == 198 && b == 51 && c == 100) return true;          // 198.51.100.0/24 TEST-NET-2
-    if (a == 203 && b == 0 && c == 113) return true;           // 203.0.113.0/24 TEST-NET-3
-    if (a >= 224) return true;                                 // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
-    return false;
-}
-
-bool parseIpv6BytesW(std::wstring_view host, std::array<uint8_t, 16>& out) {
-    out.fill(0);
-    if (host.empty() || host.size() > 64) return false;
-    // Strip zone ID if present — reject zone IDs in URLs as non-public
-    if (host.find(L'%') != std::wstring_view::npos) return false;
-
-    std::vector<uint16_t> head;
-    std::vector<uint16_t> tail;
-    bool seenDoubleColon = false;
-    size_t i = 0;
-
-    auto parseHexGroup = [&](std::wstring_view seg) -> std::optional<uint16_t> {
-        if (seg.empty() || seg.size() > 4) return std::nullopt;
-        uint32_t v = 0;
-        for (wchar_t ch : seg) {
-            v <<= 4;
-            if (ch >= L'0' && ch <= L'9')
-                v |= static_cast<uint32_t>(ch - L'0');
-            else if (ch >= L'a' && ch <= L'f')
-                v |= static_cast<uint32_t>(ch - L'a' + 10);
-            else if (ch >= L'A' && ch <= L'F')
-                v |= static_cast<uint32_t>(ch - L'A' + 10);
-            else
-                return std::nullopt;
-        }
-        return static_cast<uint16_t>(v);
-    };
-
-    if (host.starts_with(L"::")) {
-        seenDoubleColon = true;
-        i = 2;
-    } else if (host.starts_with(L":")) {
-        return false;
-    }
-
-    while (i < host.size()) {
-        auto& target = seenDoubleColon ? tail : head;
-        size_t colon = host.find(L':', i);
-        std::wstring_view seg = (colon == std::wstring_view::npos) ? host.substr(i) : host.substr(i, colon - i);
-        if (seg.find(L'.') != std::wstring_view::npos) {
-            if (colon != std::wstring_view::npos) return false;
-            std::array<uint8_t, 4> v4{};
-            if (!parseCanonicalIpv4W(seg, v4)) return false;
-            target.push_back(static_cast<uint16_t>((static_cast<uint16_t>(v4[0]) << 8) | v4[1]));
-            target.push_back(static_cast<uint16_t>((static_cast<uint16_t>(v4[2]) << 8) | v4[3]));
-            break;
-        }
-        auto grp = parseHexGroup(seg);
-        if (!grp) return false;
-        target.push_back(*grp);
-        if (colon == std::wstring_view::npos) break;
-        if (colon + 1 < host.size() && host[colon + 1] == L':') {
-            if (seenDoubleColon) return false;
-            seenDoubleColon = true;
-            i = colon + 2;
-        } else {
-            i = colon + 1;
-            if (i >= host.size()) return false;
-        }
-    }
-
-    if (seenDoubleColon) {
-        if (head.size() + tail.size() >= 8) return false;
-        const size_t zeros = 8 - head.size() - tail.size();
-        size_t idx = 0;
-        for (uint16_t g : head) {
-            out[idx * 2] = static_cast<uint8_t>(g >> 8);
-            out[idx * 2 + 1] = static_cast<uint8_t>(g & 0xFF);
-            ++idx;
-        }
-        idx += zeros;
-        for (uint16_t g : tail) {
-            out[idx * 2] = static_cast<uint8_t>(g >> 8);
-            out[idx * 2 + 1] = static_cast<uint8_t>(g & 0xFF);
-            ++idx;
-        }
-    } else {
-        if (head.size() != 8) return false;
-        for (size_t idx = 0; idx < 8; ++idx) {
-            out[idx * 2] = static_cast<uint8_t>(head[idx] >> 8);
-            out[idx * 2 + 1] = static_cast<uint8_t>(head[idx] & 0xFF);
-        }
-    }
-    return true;
-}
-
-bool isBlockedIpv6(const std::array<uint8_t, 16>& ip) {
-    bool allZero = true;
-    for (uint8_t b : ip) {
-        if (b != 0) {
-            allZero = false;
-            break;
-        }
-    }
-    if (allZero) return true; // :: unspecified
-
-    bool isLoopback = true;
-    for (size_t i = 0; i < 15; ++i) {
-        if (ip[i] != 0) {
-            isLoopback = false;
-            break;
-        }
-    }
-    if (isLoopback && ip[15] == 1) return true; // ::1 loopback
-
-    if ((ip[0] & 0xFE) == 0xFC) return true;                  // fc00::/7 unique local
-    if (ip[0] == 0xFE && (ip[1] & 0xC0) == 0x80) return true; // fe80::/10 link-local
-    if (ip[0] == 0xFE && (ip[1] & 0xC0) == 0xC0) return true; // fec0::/10 site-local
-    if (ip[0] == 0xFF) return true;                           // ff00::/8 multicast
-
-    // ::ffff:a.b.c.d (IPv4-mapped)
-    bool isV4Mapped = true;
-    for (size_t i = 0; i < 10; ++i) {
-        if (ip[i] != 0) {
-            isV4Mapped = false;
-            break;
-        }
-    }
-    if (isV4Mapped && ip[10] == 0xFF && ip[11] == 0xFF) {
-        return isBlockedIpv4({ip[12], ip[13], ip[14], ip[15]});
-    }
-
-    // ::a.b.c.d (IPv4-compatible)
-    bool isV4Compat = true;
-    for (size_t i = 0; i < 12; ++i) {
-        if (ip[i] != 0) {
-            isV4Compat = false;
-            break;
-        }
-    }
-    if (isV4Compat) {
-        return isBlockedIpv4({ip[12], ip[13], ip[14], ip[15]});
-    }
-
-    // 2002::/16 (6to4)
-    if (ip[0] == 0x20 && ip[1] == 0x02) {
-        return isBlockedIpv4({ip[2], ip[3], ip[4], ip[5]});
-    }
-
-    return false;
-}
+using ai_quota_parser::isBlockedIpv4;
+using ai_quota_parser::isBlockedIpv6;
+using ai_quota_parser::isValidPortDigitsW;
+using ai_quota_parser::parseCanonicalIpv4W;
+using ai_quota_parser::parseDecimalDigitsW;
+using ai_quota_parser::parseIpv6BytesW;
 
 bool isAllNumericHostLabelsW(std::wstring_view host) {
     if (host.empty()) return false;
@@ -631,31 +446,10 @@ std::wstring formatMoney(double amount, const std::wstring& currency) {
 std::optional<int64_t> parseStampSec(const IJsonValue& v) {
     if (!v) return std::nullopt;
     if (v.ValueType() == JsonValueType::Number) {
-        double d = v.GetNumber();
-        if (!std::isfinite(d) || d <= 0.0) return std::nullopt;
-        int64_t n = static_cast<int64_t>(d);
-        return (n >= 100000000000LL) ? (n / 1000) : n;
+        return ai_quota_parser::parseStampSecFromNumber(v.GetNumber());
     }
     if (v.ValueType() == JsonValueType::String) {
-        std::wstring s(v.GetString());
-        if (s.size() >= 19 && s[4] == L'-' && s[7] == L'-' && (s[10] == L'T' || s[10] == L' ')) {
-            std::tm tm{};
-            int y = 0, mo = 0, d = 0, h = 0, mi = 0, sc = 0;
-            if (swscanf_s(s.c_str(), L"%d-%d-%d%*c%d:%d:%d", &y, &mo, &d, &h, &mi, &sc) == 6) {
-                tm.tm_year = y - 1900;
-                tm.tm_mon = mo - 1;
-                tm.tm_mday = d;
-                tm.tm_hour = h;
-                tm.tm_min = mi;
-                tm.tm_sec = sc;
-                time_t t = _mkgmtime(&tm);
-                if (t > 0) return static_cast<int64_t>(t);
-            }
-        }
-        try {
-            int64_t n = std::stoll(s);
-            if (n > 0) return (n >= 100000000000LL) ? (n / 1000) : n;
-        } catch (...) {}
+        return ai_quota_parser::parseStampSecFromWide(v.GetString());
     }
     return std::nullopt;
 }
@@ -849,42 +643,20 @@ struct LocalReading {
 
 std::optional<LocalReading> parseCodexLimits(const JsonObject& limits, int64_t at, int64_t nowSec) {
     if (!limits) return std::nullopt;
-    auto lid = jsonStr(limits, L"limit_id");
-    if (!lid.empty() && lid != L"codex") return std::nullopt;
+    auto parsed = ai_quota_parser::parseCodexLimitsJson(wideToUtf8(limits.Stringify()), at, nowSec);
+    if (!parsed) return std::nullopt;
     LocalReading r;
-    r.id = L"codex-local";
-    r.provider = L"codex";
-    r.name = L"Codex";
-    r.sampledAt = at;
-    r.status = L"暂无额度记录";
-
-    for (auto key : {L"primary", L"secondary"}) {
-        auto wVal = limits.TryLookup(key);
-        if (!wVal || wVal.ValueType() != JsonValueType::Object) continue;
-        auto w = wVal.GetObject();
-        auto used = jsonNum(w, L"used_percent");
-        if (!used) used = jsonNum(w, L"usedPercent");
-        auto mins = jsonNum(w, L"window_minutes");
-        if (!mins) mins = jsonNum(w, L"windowDurationMins");
-        int64_t resetAt = 0;
-        if (auto rv = w.TryLookup(L"resets_at"); rv) {
-            if (auto ts = parseStampSec(rv)) resetAt = *ts;
-        } else if (auto rv2 = w.TryLookup(L"resetsAt"); rv2) {
-            if (auto ts = parseStampSec(rv2)) resetAt = *ts;
-        } else if (auto ra = jsonNum(w, L"reset_after_seconds"); ra && *ra >= 0 && *ra < 31536000) {
-            resetAt = at + static_cast<int64_t>(*ra);
-        }
-        if (resetAt > 0 && resetAt <= nowSec) continue;
-        if (used && mins && *mins > 0) {
-            double left = 100.0 - std::clamp(*used, 0.0, 100.0);
-            uint64_t wm = static_cast<uint64_t>(*mins);
-            std::wstring label = (wm == 300) ? L"5 小时" : (wm == 10080 ? L"每周" : (std::to_wstring(wm) + L" 分钟"));
-            r.metrics.push_back({label, formatPercentLeft(left), resetAt, wm, left});
-            if (wm == 300 && (r.fiveHour < 0.0 || left < r.fiveHour)) r.fiveHour = left;
-            if (wm == 10080 && (r.weekly < 0.0 || left < r.weekly)) r.weekly = left;
-        }
+    r.id = std::move(parsed->id);
+    r.provider = std::move(parsed->provider);
+    r.name = std::move(parsed->name);
+    r.status = std::move(parsed->status);
+    r.plan = std::move(parsed->plan);
+    r.fiveHour = parsed->fiveHour;
+    r.weekly = parsed->weekly;
+    r.sampledAt = parsed->sampledAt;
+    for (auto& m : parsed->metrics) {
+        r.metrics.push_back({std::move(m.label), std::move(m.value), m.resetAt, m.window, m.remaining});
     }
-    if (!r.metrics.empty()) r.status = L"本机记录";
     return r;
 }
 
@@ -1142,94 +914,17 @@ bool isProcessAlive(DWORD pid) {
 }
 
 bool parseAntigravityJson(const JsonObject& root, LocalReading& r) {
-    // 优先解析新版 groups / buckets 结构（对应 ai_quota_antigravity.rs）
-    JsonArray groupsArr{nullptr};
-    if (auto rv = root.TryLookup(L"response"); rv && rv.ValueType() == JsonValueType::Object) {
-        if (auto gv = rv.GetObject().TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array)
-            groupsArr = gv.GetArray();
+    if (!root) return false;
+    ai_quota_parser::QuotaReading qr;
+    qr.fiveHour = r.fiveHour;
+    qr.weekly = r.weekly;
+    const bool ok = ai_quota_parser::parseAntigravityJsonText(wideToUtf8(root.Stringify()), qr);
+    r.fiveHour = qr.fiveHour;
+    r.weekly = qr.weekly;
+    for (auto& m : qr.metrics) {
+        r.metrics.push_back({std::move(m.label), std::move(m.value), m.resetAt, m.window, m.remaining});
     }
-    if (!groupsArr) {
-        if (auto gv = root.TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array)
-            groupsArr = gv.GetArray();
-    }
-    if (!groupsArr) {
-        if (auto cv = root.TryLookup(L"command"); cv && cv.ValueType() == JsonValueType::Object) {
-            if (auto dv = cv.GetObject().TryLookup(L"data"); dv && dv.ValueType() == JsonValueType::Object) {
-                if (auto gv = dv.GetObject().TryLookup(L"groups"); gv && gv.ValueType() == JsonValueType::Array)
-                    groupsArr = gv.GetArray();
-            }
-        }
-    }
-    if (groupsArr) {
-        for (const auto& gv : groupsArr) {
-            if (gv.ValueType() != JsonValueType::Object) continue;
-            auto grp = gv.GetObject();
-            auto gName = jsonStr(grp, L"displayName");
-            if (gName.empty()) gName = jsonStr(grp, L"name");
-            auto bv = grp.TryLookup(L"buckets");
-            if (!bv || bv.ValueType() != JsonValueType::Array) continue;
-            for (const auto& itemV : bv.GetArray()) {
-                if (itemV.ValueType() != JsonValueType::Object) continue;
-                auto bk = itemV.GetObject();
-                if (bk.GetNamedBoolean(L"disabled", false)) continue;
-                auto frac = jsonNum(bk, L"remainingFraction");
-                if (!frac) frac = jsonNum(bk, L"remaining_fraction");
-                if (!frac || *frac < 0.0 || *frac > 1.0) continue;
-                double left = (*frac) * 100.0;
-                auto bid = jsonStr(bk, L"bucketId");
-                if (bid.empty()) bid = jsonStr(bk, L"id");
-                auto win = jsonStr(bk, L"window");
-                uint64_t wm = 0;
-                std::wstring period = jsonStr(bk, L"displayName");
-                if (win == L"5h" || bid.ends_with(L"-5h")) {
-                    period = L"5 小时";
-                    wm = 300;
-                } else if (win == L"weekly" || win == L"7d" || bid.ends_with(L"-weekly")) {
-                    period = L"每周";
-                    wm = 10080;
-                } else if (win == L"daily" || win == L"1d" || bid.ends_with(L"-daily")) {
-                    period = L"每日";
-                    wm = 1440;
-                }
-                if (period.empty()) period = bid.empty() ? L"额度" : bid;
-                std::wstring label = gName.empty() ? period : (gName + L" · " + period);
-                int64_t reset = 0;
-                if (auto ts = parseStampSec(bk.TryLookup(L"resetTime")))
-                    reset = *ts;
-                else if (auto ts2 = parseStampSec(bk.TryLookup(L"reset_time")))
-                    reset = *ts2;
-                r.metrics.push_back({label, formatPercentLeft(left), reset, wm, left});
-                if (wm == 300 && (r.fiveHour < 0.0 || left < r.fiveHour)) r.fiveHour = left;
-                if (wm == 10080 && (r.weekly < 0.0 || left < r.weekly)) r.weekly = left;
-            }
-        }
-    }
-    if (r.metrics.empty()) {
-        auto usVal = root.TryLookup(L"userStatus");
-        if (usVal && usVal.ValueType() == JsonValueType::Object) {
-            auto cmVal = usVal.GetObject().TryLookup(L"cascadeModelConfigData");
-            if (cmVal && cmVal.ValueType() == JsonValueType::Object) {
-                auto arrVal = cmVal.GetObject().TryLookup(L"clientModelConfigs");
-                if (arrVal && arrVal.ValueType() == JsonValueType::Array) {
-                    for (const auto& mv : arrVal.GetArray()) {
-                        if (mv.ValueType() != JsonValueType::Object) continue;
-                        auto m = mv.GetObject();
-                        auto label = jsonStr(m, L"label");
-                        auto qiVal = m.TryLookup(L"quotaInfo");
-                        if (label.empty() || !qiVal || qiVal.ValueType() != JsonValueType::Object) continue;
-                        auto frac = jsonNum(qiVal.GetObject(), L"remainingFraction");
-                        if (!frac || *frac < 0.0 || *frac > 1.0) continue;
-                        double left = (*frac) * 100.0;
-                        int64_t reset = 0;
-                        if (auto ts = parseStampSec(qiVal.GetObject().TryLookup(L"resetTime"))) reset = *ts;
-                        r.metrics.push_back({label, formatPercentLeft(left), reset, 0, left});
-                        if (r.fiveHour < 0.0 || left < r.fiveHour) r.fiveHour = left;
-                    }
-                }
-            }
-        }
-    }
-    return !r.metrics.empty();
+    return ok;
 }
 
 std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {

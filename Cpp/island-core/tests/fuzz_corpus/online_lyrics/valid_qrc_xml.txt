@@ -1,0 +1,1 @@
+<Lyric_1 LyricContent="[1000,2000]Hello(1000,500) World(1500,1500)"/>

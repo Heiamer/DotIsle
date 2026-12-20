@@ -1,5 +1,6 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
+#include "updater_manifest_parser.h"
 #include "bcrypt_hash.h"
 #include "i18n.h"
 #include "updater_security.h"
@@ -269,48 +270,12 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     return true;
 }
 
-std::wstring normalizeVersion(std::wstring_view tag) {
-    while (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V' || tag.front() == L' '))
-        tag.remove_prefix(1);
-    return std::wstring(tag);
-}
-
-std::vector<int> parseSemverNums(const std::wstring& v) {
-    std::vector<int> out;
-    int cur = 0;
-    bool has = false;
-    for (wchar_t ch : v) {
-        if (ch >= L'0' && ch <= L'9') {
-            cur = cur * 10 + (ch - L'0');
-            has = true;
-        } else if (ch == L'.') {
-            out.push_back(has ? cur : 0);
-            cur = 0;
-            has = false;
-        } else {
-            break;
-        }
-    }
-    if (has) out.push_back(cur);
-    while (out.size() < 3)
-        out.push_back(0);
-    return out;
-}
-
-bool isNewerVersion(const std::wstring& remote, const std::wstring& local) {
-    auto r = parseSemverNums(remote);
-    auto l = parseSemverNums(local);
-    for (size_t i = 0; i < std::min(r.size(), l.size()); ++i) {
-        if (r[i] != l[i]) return r[i] > l[i];
-    }
-    bool rPre = remote.contains(L'-');
-    bool lPre = local.contains(L'-');
-    if (lPre && !rPre) return true;
-    return false;
-}
+using updater_manifest::isNewerVersion;
+using updater_manifest::normalizeVersion;
+using updater_manifest::parseSemverNums;
 
 std::wstring extractShaForAsset(const std::string& manifest, const std::wstring& assetName) {
-    return updater_sec::asciiToWide(updater_sec::extractShaForAssetUtf8(manifest, winrt::to_string(assetName)));
+    return updater_manifest::extractShaForAsset(manifest, assetName);
 }
 
 constexpr std::wstring_view githubApi = L"https://api.github.com/repos/";
