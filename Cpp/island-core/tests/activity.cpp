@@ -1480,16 +1480,16 @@ static void checkAiQuotaSecurityHardening() {
         Model model(server, host);
 
         // Legacy plaintext settings.json must have been upgraded to DPAPI on load
-        const std::wstring migratedRaw = readJson(root / L"settings.json");
+        const std::wstring migratedRaw(std::wstring_view(readJson(root / L"settings.json")));
         expect(migratedRaw.find(legacyCfgToken) == std::wstring::npos,
                "legacy AiQuotaMonitor plaintext token must be encrypted on disk after load");
         expect(migratedRaw.find(legacyProfToken) == std::wstring::npos,
                "legacy AiQuotaSources plaintext apiKey must be encrypted on disk after load");
         auto migratedObj = Object::Parse(migratedRaw);
-        auto migratedCfgTok =
-            std::wstring(migratedObj.GetNamedObject(L"AiQuotaMonitor").GetNamedString(L"relayToken", L""));
-        auto migratedProfTok =
-            std::wstring(migratedObj.GetNamedArray(L"AiQuotaSources").GetObjectAt(0).GetNamedString(L"apiKey", L""));
+        auto migratedCfgTok = std::wstring(
+            std::wstring_view(migratedObj.GetNamedObject(L"AiQuotaMonitor").GetNamedString(L"relayToken", L"")));
+        auto migratedProfTok = std::wstring(std::wstring_view(
+            migratedObj.GetNamedArray(L"AiQuotaSources").GetObjectAt(0).GetNamedString(L"apiKey", L"")));
         expect(AiQuotaMonitor::isProtectedSecret(migratedCfgTok), "migrated config relayToken must use dpapi:v1:");
         expect(AiQuotaMonitor::isProtectedSecret(migratedProfTok), "migrated profile apiKey must use dpapi:v1:");
         expect(AiQuotaMonitor::unprotectSecret(migratedCfgTok) == legacyCfgToken,
@@ -1506,10 +1506,10 @@ static void checkAiQuotaSecurityHardening() {
         addPayload.SetNamedValue(L"sessionCookie", str(addedCookie));
         model.dispatch(L"aiQuotaSourceAdd", addPayload, addResp);
 
-        const std::wstring afterAddDisk = readJson(root / L"settings.json");
+        const std::wstring afterAddDisk(std::wstring_view(readJson(root / L"settings.json")));
         expect(afterAddDisk.find(addedCookie) == std::wstring::npos,
                "newly added sessionCookie must never be stored in plaintext");
-        const std::wstring snapJson(addResp.GetNamedObject(L"aiQuota").Stringify());
+        const std::wstring snapJson(std::wstring_view(addResp.GetNamedObject(L"aiQuota").Stringify()));
         expect(snapJson.find(legacyCfgToken) == std::wstring::npos &&
                    snapJson.find(legacyProfToken) == std::wstring::npos &&
                    snapJson.find(addedCookie) == std::wstring::npos &&
@@ -1632,7 +1632,7 @@ static void checkAiQuotaSecurityHardening() {
         expect(!snap.GetNamedBoolean(L"pending", true), "runtime security refresh must finish");
         expect(ssrfOrCrlfCalls.load() == 0, "SSRF URL and CRLF token must be blocked before reaching HTTP transport");
         expect(validCalls.load() == 2, "valid HTTPS relay with DPAPI inline token must complete subscription + usage");
-        const std::wstring snapStr(snap.Stringify());
+        const std::wstring snapStr(std::wstring_view(snap.Stringify()));
         expect(snapStr.find(L"sk-good-inline-token") == std::wstring::npos &&
                    snapStr.find(L"dpapi:v1:") == std::wstring::npos,
                "monitor snapshot must strip inline tokens");
