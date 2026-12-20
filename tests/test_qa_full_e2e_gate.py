@@ -1479,7 +1479,7 @@ class QaFullE2eGateTests(unittest.TestCase):
                 "dual-process-persist-sync-restart-retention",
                 *(f"uia-center-page-{route}" for route in config.uia_center_routes),
                 "soak-resource-gate",
-                *(spec.case_id for spec in e2e.legacy_runner.BATCH1_LEGACY_CASES),
+                *(spec.case_id for spec in e2e.legacy_runner.ALL_LEGACY_CASES),
             ]
             without_ota = [e2e.CaseResult(cid, "cat", "PASS", 0.1, "ok") for cid in base_required]
             audit_missing_ota = e2e.enforce_fail_closed_gate(without_ota, config, is_windows=True)
@@ -1525,11 +1525,14 @@ class QaFullE2eGateTests(unittest.TestCase):
                 node_exe="/usr/bin/node",
                 holder_exe=sys.executable,
             )
-            self.assertEqual(len(cases), 10)
+            self.assertEqual(len(cases), 17)
             failed = [c for c in cases if c.status == "FAIL"]
             self.assertEqual(len(failed), 1)
             self.assertEqual(failed[0].case_id, "legacy-verify-unified-center")
             self.assertIn("[APP_DEFECT]", failed[0].detail)
+            case_ids = {c.case_id for c in cases}
+            for spec in e2e.legacy_runner.BATCH2_LEGACY_CASES:
+                self.assertIn(spec.case_id, case_ids)
 
     def test_full_e2e_suite_detects_temp_dir_handle_leak(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

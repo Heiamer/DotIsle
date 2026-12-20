@@ -2526,8 +2526,8 @@ def run_legacy_batch1_e2e_checks(
     node_exe: str | None = None,
     holder_exe: str | None = None,
 ) -> list[CaseResult]:
-    """默认纳入 Batch 1（10 支历史实机 E2E/Benchmark 脚本）作为每个 PR 必跑硬门禁，零静默跳过。"""
-    category = "Batch 1 历史实机 E2E 回归"
+    """默认纳入 Batch 1 + Batch 2（17 支历史实机 E2E/Benchmark 脚本）作为每个 PR 必跑硬门禁，零静默跳过。"""
+    category = "历史实机 E2E 回归（Batch 1 + Batch 2）"
     if config.skip_legacy_e2e:
         return [
             CaseResult(
@@ -2535,7 +2535,7 @@ def run_legacy_batch1_e2e_checks(
                 category=category,
                 status="SKIP",
                 duration_s=0.0,
-                detail="已显式开启 --skip-legacy-e2e，跳过 Batch 1 历史实机 E2E 回归",
+                detail="已显式开启 --skip-legacy-e2e，跳过 Batch 1 + Batch 2 历史实机 E2E 回归",
             )
         ]
 
@@ -2673,7 +2673,7 @@ def enforce_fail_closed_gate(
         required_ids.append("soak-resource-gate")
         if config.artifact_dir is not None:
             required_ids.extend(["ota-updater-negative-security", "ota-updater-inplace-upgrade"])
-        required_ids.extend(spec.case_id for spec in legacy_runner.BATCH1_LEGACY_CASES)
+        required_ids.extend(spec.case_id for spec in legacy_runner.ALL_LEGACY_CASES)
 
     missing_required = [cid for cid in required_ids if cid not in present_ids]
 

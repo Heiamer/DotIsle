@@ -34,6 +34,27 @@ class QaLegacyE2eRunnerTests(unittest.TestCase):
             ],
         )
 
+    def test_batch2_contains_all_7_category_a_scripts_and_all_legacy_has_17(self) -> None:
+        self.assertEqual(len(runner.BATCH2_LEGACY_CASES), 7)
+        self.assertEqual(len(runner.ALL_LEGACY_CASES), 17)
+        scripts = [Path(spec.script_rel).name for spec in runner.BATCH2_LEGACY_CASES]
+        self.assertEqual(
+            scripts,
+            [
+                "verify_progress_preview.py",
+                "verify_gesture_practice.py",
+                "verify_visual_regressions.py",
+                "verify_reminder_plugins.py",
+                "verify_resident.py",
+                "verify_memory_budget.py",
+                "verify_messages_and_mail.py",
+            ],
+        )
+        for spec in runner.ALL_LEGACY_CASES:
+            self.assertTrue(
+                (runner.REPO_ROOT / spec.script_rel).is_file(), f"Missing registered script: {spec.script_rel}"
+            )
+
     def test_classify_failure_distinguishes_script_adaptation_vs_app_defect(self) -> None:
         # 1. 脚本/适配错误
         for case_name, rc, stderr, stdout in [
@@ -127,6 +148,41 @@ class QaLegacyE2eRunnerTests(unittest.TestCase):
             self.assertIn("--warmup-seconds", bi_cmd)
             self.assertIn("--post-wait-seconds", bi_cmd)
 
+            # Batch 2: progress_preview 需要 --scratch，memory_budget 带 --enforce 与 --pages
+            pp_spec = next(s for s in runner.BATCH2_LEGACY_CASES if s.case_id == "legacy-verify-progress-preview")
+            pp_cmd, pp_err = runner.build_case_command(
+                pp_spec,
+                runtime_dir=runtime,
+                scratch_dir=scratch,
+                report_path=report,
+            )
+            self.assertEqual(pp_err, "")
+            self.assertIn("--scratch", pp_cmd)
+            self.assertIn("--report", pp_cmd)
+
+            mb_spec = next(s for s in runner.BATCH2_LEGACY_CASES if s.case_id == "legacy-verify-memory-budget")
+            mb_cmd, mb_err = runner.build_case_command(
+                mb_spec,
+                runtime_dir=runtime,
+                scratch_dir=scratch,
+                report_path=report,
+            )
+            self.assertEqual(mb_err, "")
+            self.assertIn("--enforce", mb_cmd)
+            self.assertIn("--pages", mb_cmd)
+            self.assertIn("--sample-seconds", mb_cmd)
+
+            for spec in runner.BATCH2_LEGACY_CASES:
+                cmd, err = runner.build_case_command(
+                    spec,
+                    runtime_dir=runtime,
+                    scratch_dir=scratch,
+                    report_path=report,
+                )
+                self.assertEqual(err, "", f"{spec.case_id} unexpected pre_err: {err}")
+                self.assertIn("--runtime", cmd)
+                self.assertIn("--report", cmd)
+
     def test_run_legacy_e2e_batch_persists_logs_and_attributes_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -168,10 +224,12 @@ class QaLegacyE2eRunnerTests(unittest.TestCase):
                 node_exe="/usr/bin/node",
                 holder_exe=sys.executable,
             )
-            self.assertEqual(len(outcomes), 10)
+            self.assertEqual(len(outcomes), 17)
             by_id = {o.case_id: o for o in outcomes}
 
             self.assertTrue(by_id["legacy-verify-update-sources"].passed)
+            self.assertTrue(by_id["legacy-verify-progress-preview"].passed)
+            self.assertTrue(by_id["legacy-verify-memory-budget"].passed)
             self.assertFalse(by_id["legacy-verify-pomodoro"].passed)
             self.assertEqual(by_id["legacy-verify-pomodoro"].attribution.category, runner.ATTRIBUTION_APP_DEFECT)
             self.assertIn("[APP_DEFECT]", by_id["legacy-verify-pomodoro"].detail)

@@ -1,4 +1,7 @@
-"""Launch a private copy and reuse the production pipe and existing probe helpers."""
+"""[Category C · 本地手动专项脚本] Launch a private copy and reuse the production pipe and existing probe helpers.
+
+本模块供 `e2e/` 本地交互式桌面验收套件使用（依赖解锁交互桌面与 Pillow `ImageGrab`），不进入 headless CI。
+"""
 
 import ctypes as c
 import json
@@ -14,6 +17,7 @@ from PIL import Image, ImageGrab, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
+from _harness import read_runtime_version
 from verify_pomodoro import Runtime, native
 from verify_unified_center import Process, WindowCallback, kernel, snapshot, user, wait, widget_coverage, widget_windows
 
@@ -224,7 +228,7 @@ class Rig(Runtime):
 
     @property
     def version(self):
-        return read(self.runtime / 'Assets' / 'RuntimeFiles.json')['version']
+        return read_runtime_version(self.runtime)
 
     def spawn(self, name, args, log, extra_env=None):
         return self.spawn_command(self.runtime / name, args, log, self.runtime, extra_env)
@@ -304,7 +308,7 @@ class Rig(Runtime):
 
     def island(self):
         return wait(
-            lambda: next(iter(windows([self.process.pid], 'LyricIsland.Native.Visual.v1')), None),
+            lambda: next(iter(windows([self.process.pid], 'DotIsle.Core.Poc')), None),
             'visible island HWND',
             12,
         )
