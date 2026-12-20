@@ -1326,6 +1326,320 @@ static void checkAiQuotaConcurrentPollingAndLifecycle() {
     }
 }
 
+static void checkAiQuotaSecurityHardening() {
+    // 1. DPAPI encrypt/decrypt round-trip, legacy plaintext compatibility, and corrupted ciphertext degradation
+    {
+        const std::wstring secret = L"sk-live-batch6a-secret-9876543210";
+        auto protectedOpt = AiQuotaMonitor::protectSecret(secret);
+        expect(protectedOpt.has_value(), "protectSecret must succeed for valid secret");
+        expect(AiQuotaMonitor::isProtectedSecret(*protectedOpt), "protected secret must have dpapi:v1: prefix");
+        expect(protectedOpt->find(secret) == std::wstring::npos, "protected secret must not contain raw plaintext");
+        expect(protectedOpt->find(L'\r') == std::wstring::npos && protectedOpt->find(L'\n') == std::wstring::npos,
+               "protected secret must not contain CRLF");
+
+        bool wasPlain = true;
+        auto roundTrip = AiQuotaMonitor::unprotectSecret(*protectedOpt, &wasPlain);
+        expect(roundTrip.has_value() && *roundTrip == secret && !wasPlain,
+               "unprotectSecret must recover exact plaintext with wasPlain=false");
+
+        auto idempotent = AiQuotaMonitor::protectSecret(*protectedOpt);
+        expect(idempotent.has_value() && *idempotent == *protectedOpt,
+               "protectSecret on already-protected value must be idempotent");
+
+        auto emptyProt = AiQuotaMonitor::protectSecret(L"");
+        auto emptyUnprot = AiQuotaMonitor::unprotectSecret(L"", &wasPlain);
+        expect(emptyProt.has_value() && emptyProt->empty() && emptyUnprot.has_value() && emptyUnprot->empty() &&
+                   !wasPlain,
+               "empty secret must remain empty");
+
+        // Legacy plaintext compatibility
+        const std::wstring legacyPlain = L"legacy-plaintext-api-key-v0";
+        auto legacyOut = AiQuotaMonitor::unprotectSecret(legacyPlain, &wasPlain);
+        expect(legacyOut.has_value() && *legacyOut == legacyPlain && wasPlain,
+               "unprotectSecret must smoothly read legacy plaintext with wasPlain=true");
+
+        // Corrupted / invalid ciphertexts must degrade to nullopt without crashing
+        for (std::wstring_view badCipher :
+             {std::wstring_view{L"dpapi:v1:"}, std::wstring_view{L"dpapi:v1:!!!invalid-base64!!!"},
+              std::wstring_view{L"dpapi:v1:AAAA"}, std::wstring_view{L"dpapi:v1:YWJj\r\nZGVm"}}) {
+            bool badPlain = true;
+            auto res = AiQuotaMonitor::unprotectSecret(badCipher, &badPlain);
+            expect(!res.has_value() && !badPlain, "corrupted dpapi ciphertext must degrade safely to nullopt");
+        }
+    }
+
+    // 2. SSRF URL & HTTP Header CRLF validators
+    {
+        for (std::wstring_view badUrl : {std::wstring_view{L""},
+                                         std::wstring_view{L"file:///C:/Windows/win.ini"},
+                                         std::wstring_view{L"ftp://relay.example.com/v1"},
+                                         std::wstring_view{L"http://relay.example.com/v1"},
+                                         std::wstring_view{L"http://169.254.169.254/latest/meta-data"},
+                                         std::wstring_view{L"https://169.254.169.254/latest/meta-data"},
+                                         std::wstring_view{L"https://127.0.0.1:8443"},
+                                         std::wstring_view{L"https://localhost/v1"},
+                                         std::wstring_view{L"https://api.localhost/v1"},
+                                         std::wstring_view{L"https://10.0.0.1/v1"},
+                                         std::wstring_view{L"https://172.16.0.1/v1"},
+                                         std::wstring_view{L"https://192.168.1.1/v1"},
+                                         std::wstring_view{L"https://[::1]/v1"},
+                                         std::wstring_view{L"https://[::ffff:169.254.169.254]/v1"},
+                                         std::wstring_view{L"https://2130706433/v1"},
+                                         std::wstring_view{L"https://0x7f000001/v1"},
+                                         std::wstring_view{L"https://metadata.google.internal/computeMetadata/v1"},
+                                         std::wstring_view{L"https://user:pass@relay.example.com/v1"},
+                                         std::wstring_view{L"https://relay.example.com/v1?x=1"},
+                                         std::wstring_view{L"https://relay.example.com/v1#frag"},
+                                         std::wstring_view{L"https://relay.example.com/v1\r\nX-Injected: 1"},
+                                         std::wstring_view{L"https://relay.example.com /v1"},
+                                         std::wstring_view{L"https://relay.example.com/../secret"}}) {
+            expect(!AiQuotaMonitor::validateRelayUrl(badUrl), "SSRF or malformed relay URL must be rejected");
+        }
+
+        for (std::wstring_view goodUrl :
+             {std::wstring_view{L"https://relay.example.com"}, std::wstring_view{L"https://relay.example.com:8443/v1"},
+              std::wstring_view{L"https://api.sub2api.org/custom/relay"}}) {
+            expect(AiQuotaMonitor::validateRelayUrl(goodUrl), "valid public HTTPS relay URL must be accepted");
+        }
+
+        expect(AiQuotaMonitor::isSafeHeaderName(L"Authorization"), "valid header name accepted");
+        expect(AiQuotaMonitor::isSafeHeaderName(L"X-Codeium-Csrf-Token"), "valid custom header name accepted");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L""), "empty header name rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L"Bad:Name"), "colon in header name rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L"Bad\r\nName"), "CRLF in header name rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L"Bad Name"), "space in header name rejected");
+
+        expect(AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-normal-123"), "normal header value accepted");
+        expect(!AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-evil\r\nX-Injected: 1"), "CRLF in header value rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-evil\nX-Injected: 1"), "LF in header value rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-evil\rX-Injected: 1"), "CR in header value rejected");
+        std::wstring withNul = L"Bearer sk-evil";
+        withNul.push_back(L'\0');
+        withNul += L"tail";
+        expect(!AiQuotaMonitor::isSafeHeaderValue(withNul), "NUL in header value rejected");
+    }
+
+    // 3. End-to-end Model persistence: legacy plaintext auto-migration to DPAPI + snapshot redaction + SSRF/CRLF rejection
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-aiquota-sec-");
+    struct Cleanup {
+        Path rootDir;
+        bool hadEnv = false;
+        std::wstring prevEnv;
+        ~Cleanup() {
+            std::error_code ec;
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", hadEnv ? prevEnv.c_str() : nullptr);
+            std::filesystem::remove_all(rootDir, ec);
+        }
+    } cleanup{root, false, {}};
+    if (auto existing = environment(L"DOTISLE_TEST_STORE"); !existing.empty()) {
+        cleanup.hadEnv = true;
+        cleanup.prevEnv = existing;
+    }
+
+    const std::wstring id1 = L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const std::wstring id2 = L"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const std::wstring legacyCfgToken = L"legacy-relay-cfg-secret-777";
+    const std::wstring legacyProfToken = L"legacy-prof-api-key-888";
+    const std::wstring addedCookie = L"sess-cookie-secret-999";
+
+    {
+        Object legacySettings;
+        Object qCfg;
+        qCfg.SetNamedValue(L"enabled", flag(true));
+        qCfg.SetNamedValue(L"relayToken", str(legacyCfgToken));
+        legacySettings.SetNamedValue(L"AiQuotaMonitor", qCfg);
+        Array qSources;
+        Object p;
+        p.SetNamedValue(L"id", str(id1));
+        p.SetNamedValue(L"provider", str(L"newapi"));
+        p.SetNamedValue(L"site", str(L"https://relay.example.com"));
+        p.SetNamedValue(L"name", str(L"LegacyRelay"));
+        p.SetNamedValue(L"apiKey", str(legacyProfToken));
+        qSources.Append(p);
+        legacySettings.SetNamedValue(L"AiQuotaSources", qSources);
+        saveJson(root / L"settings.json", legacySettings);
+    }
+
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.aiquotasec";
+    server.data = root.wstring();
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "ai quota security test host");
+    struct HostGuard {
+        HWND h;
+        ~HostGuard() {
+            if (h) DestroyWindow(h);
+        }
+    } hostGuard{host};
+
+    {
+        Model model(server, host);
+
+        // Legacy plaintext settings.json must have been upgraded to DPAPI on load
+        const std::wstring migratedRaw = readJson(root / L"settings.json");
+        expect(migratedRaw.find(legacyCfgToken) == std::wstring::npos,
+               "legacy AiQuotaMonitor plaintext token must be encrypted on disk after load");
+        expect(migratedRaw.find(legacyProfToken) == std::wstring::npos,
+               "legacy AiQuotaSources plaintext apiKey must be encrypted on disk after load");
+        auto migratedObj = Object::Parse(migratedRaw);
+        auto migratedCfgTok =
+            std::wstring(migratedObj.GetNamedObject(L"AiQuotaMonitor").GetNamedString(L"relayToken", L""));
+        auto migratedProfTok =
+            std::wstring(migratedObj.GetNamedArray(L"AiQuotaSources").GetObjectAt(0).GetNamedString(L"apiKey", L""));
+        expect(AiQuotaMonitor::isProtectedSecret(migratedCfgTok), "migrated config relayToken must use dpapi:v1:");
+        expect(AiQuotaMonitor::isProtectedSecret(migratedProfTok), "migrated profile apiKey must use dpapi:v1:");
+        expect(AiQuotaMonitor::unprotectSecret(migratedCfgTok) == legacyCfgToken,
+               "migrated config relayToken must decrypt back to original");
+        expect(AiQuotaMonitor::unprotectSecret(migratedProfTok) == legacyProfToken,
+               "migrated profile apiKey must decrypt back to original");
+
+        // aiQuotaSourceAdd with sensitive cookie must persist DPAPI ciphertext and redact snapshot
+        Object addPayload, addResp;
+        addPayload.SetNamedValue(L"id", str(id2));
+        addPayload.SetNamedValue(L"provider", str(L"deepseek"));
+        addPayload.SetNamedValue(L"site", str(L""));
+        addPayload.SetNamedValue(L"name", str(L"DeepSeekSec"));
+        addPayload.SetNamedValue(L"sessionCookie", str(addedCookie));
+        model.dispatch(L"aiQuotaSourceAdd", addPayload, addResp);
+
+        const std::wstring afterAddDisk = readJson(root / L"settings.json");
+        expect(afterAddDisk.find(addedCookie) == std::wstring::npos,
+               "newly added sessionCookie must never be stored in plaintext");
+        const std::wstring snapJson(addResp.GetNamedObject(L"aiQuota").Stringify());
+        expect(snapJson.find(legacyCfgToken) == std::wstring::npos &&
+                   snapJson.find(legacyProfToken) == std::wstring::npos &&
+                   snapJson.find(addedCookie) == std::wstring::npos &&
+                   snapJson.find(L"dpapi:v1:") == std::wstring::npos,
+               "aiQuota snapshot must never expose plaintext or dpapi secrets");
+
+        // aiQuotaSourceAdd must reject SSRF URL and CRLF token
+        {
+            Object ssrfPayload, ssrfResp;
+            ssrfPayload.SetNamedValue(L"id", str(id2));
+            ssrfPayload.SetNamedValue(L"provider", str(L"newapi"));
+            ssrfPayload.SetNamedValue(L"site", str(L"http://169.254.169.254/latest/meta-data"));
+            ssrfPayload.SetNamedValue(L"name", str(L"BadSSRF"));
+            bool rejected = false;
+            try {
+                model.dispatch(L"aiQuotaSourceAdd", ssrfPayload, ssrfResp);
+            } catch (const wchar_t*) {
+                rejected = true;
+            }
+            expect(rejected, "aiQuotaSourceAdd must reject SSRF metadata URL");
+        }
+        {
+            Object crlfPayload, crlfResp;
+            crlfPayload.SetNamedValue(L"id", str(id2));
+            crlfPayload.SetNamedValue(L"provider", str(L"deepseek"));
+            crlfPayload.SetNamedValue(L"site", str(L""));
+            crlfPayload.SetNamedValue(L"name", str(L"BadCRLF"));
+            crlfPayload.SetNamedValue(L"token", str(L"sk-bad\r\nX-Injected: 1"));
+            bool rejected = false;
+            try {
+                model.dispatch(L"aiQuotaSourceAdd", crlfPayload, crlfResp);
+            } catch (const wchar_t*) {
+                rejected = true;
+            }
+            expect(rejected, "aiQuotaSourceAdd must reject CRLF token");
+        }
+        {
+            Object badCfg, badCfgResp;
+            badCfg.SetNamedValue(L"relayBaseUrl", str(L"http://169.254.169.254"));
+            bool rejected = false;
+            try {
+                model.dispatch(L"aiQuotaConfigure", badCfg, badCfgResp);
+            } catch (const wchar_t*) {
+                rejected = true;
+            }
+            expect(rejected, "aiQuotaConfigure must reject SSRF relayBaseUrl");
+        }
+    }
+
+    // 4. Runtime monitor defense: SSRF URL & CRLF token blocked before HTTP; valid HTTPS + DPAPI inline token allowed
+    {
+        AiQuotaMonitor monitor;
+        std::atomic<int> ssrfOrCrlfCalls{0};
+        std::atomic<int> validCalls{0};
+        monitor.setHttpHookForTest([&](void* /*session*/, const std::wstring& url, const std::wstring& /*method*/,
+                                       const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                                       const std::string& /*body*/, bool /*ignoreSelfSigned*/,
+                                       int /*timeoutMs*/) -> std::optional<std::string> {
+            if (url.find(L"169.254.169.254") != std::wstring::npos) {
+                ssrfOrCrlfCalls.fetch_add(1);
+                return std::nullopt;
+            }
+            for (const auto& [k, v] : headers) {
+                if (k.find(L'\r') != std::wstring::npos || k.find(L'\n') != std::wstring::npos ||
+                    v.find(L'\r') != std::wstring::npos || v.find(L'\n') != std::wstring::npos) {
+                    ssrfOrCrlfCalls.fetch_add(1);
+                    return std::nullopt;
+                }
+            }
+            if (url.find(L"relay.example.com") != std::wstring::npos) {
+                validCalls.fetch_add(1);
+                if (url.find(L"/subscription") != std::wstring::npos) return R"({"hard_limit_usd":30.0})";
+                if (url.find(L"/usage") != std::wstring::npos) return R"({"total_usage":500.0})";
+            }
+            return std::nullopt;
+        });
+
+        auto goodEncTok = AiQuotaMonitor::protectSecret(L"sk-good-inline-token");
+        auto badCrlfEncTok = AiQuotaMonitor::protectSecret(L"sk-evil\r\nX-Injected: 1");
+        expect(goodEncTok.has_value() && badCrlfEncTok.has_value(), "protect test inline tokens");
+
+        Object settings;
+        settings.SetNamedValue(L"enabled", flag(true));
+        Array profiles;
+        {
+            Object pSsrf;
+            pSsrf.SetNamedValue(L"id", str(L"cccccccccccccccccccccccccccccccc"));
+            pSsrf.SetNamedValue(L"provider", str(L"newapi"));
+            pSsrf.SetNamedValue(L"site", str(L"http://169.254.169.254"));
+            pSsrf.SetNamedValue(L"name", str(L"RuntimeSSRF"));
+            pSsrf.SetNamedValue(L"token", str(*goodEncTok));
+            profiles.Append(pSsrf);
+        }
+        {
+            Object pCrlf;
+            pCrlf.SetNamedValue(L"id", str(L"dddddddddddddddddddddddddddddddd"));
+            pCrlf.SetNamedValue(L"provider", str(L"deepseek"));
+            pCrlf.SetNamedValue(L"site", str(L""));
+            pCrlf.SetNamedValue(L"name", str(L"RuntimeCRLF"));
+            pCrlf.SetNamedValue(L"token", str(*badCrlfEncTok));
+            profiles.Append(pCrlf);
+        }
+        {
+            Object pGood;
+            pGood.SetNamedValue(L"id", str(L"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+            pGood.SetNamedValue(L"provider", str(L"newapi"));
+            pGood.SetNamedValue(L"site", str(L"https://relay.example.com"));
+            pGood.SetNamedValue(L"name", str(L"RuntimeGood"));
+            pGood.SetNamedValue(L"token", str(*goodEncTok));
+            profiles.Append(pGood);
+        }
+
+        monitor.triggerRefresh(settings, profiles, root, true);
+        Object snap;
+        for (int i = 0; i < 100; ++i) {
+            snap = monitor.snapshot(settings, profiles, root);
+            if (!snap.GetNamedBoolean(L"pending", true)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        expect(!snap.GetNamedBoolean(L"pending", true), "runtime security refresh must finish");
+        expect(ssrfOrCrlfCalls.load() == 0, "SSRF URL and CRLF token must be blocked before reaching HTTP transport");
+        expect(validCalls.load() == 2, "valid HTTPS relay with DPAPI inline token must complete subscription + usage");
+        const std::wstring snapStr(snap.Stringify());
+        expect(snapStr.find(L"sk-good-inline-token") == std::wstring::npos &&
+                   snapStr.find(L"dpapi:v1:") == std::wstring::npos,
+               "monitor snapshot must strip inline tokens");
+        monitor.stop();
+    }
+}
+
 static void checkSurfaceLayout() {
     std::wstring fixed, moving;
     surface_layout::clockDigits(L"18:59", L"19:00", .5f, 0, 10, 20, [&](auto ch, float x, float y, float alpha) {
@@ -1658,6 +1972,7 @@ int main() {
         checkPluginButtons();
         checkAiQuotaSourceRemove();
         checkAiQuotaConcurrentPollingAndLifecycle();
+        checkAiQuotaSecurityHardening();
         checkSounds();
         checkSources();
         checkHotkey();
