@@ -1,5 +1,6 @@
 #include "updater_ui.h"
-#include <cassert>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <iostream>
 #include <vector>
@@ -7,6 +8,14 @@
 namespace ui = dotisle::updater_ui;
 
 namespace {
+
+void checkImpl(bool condition, const char* expr, const char* file, int line) {
+    if (!condition) {
+        std::fprintf(stderr, "[FAIL] %s:%d: %s\n", file, line, expr);
+        std::exit(1);
+    }
+}
+#define TEST_CHECK(expr) checkImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
 
 bool rectsOverlap(const ui::RectF& a, const ui::RectF& b) {
     return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -21,28 +30,28 @@ void testLayoutGeometry() {
     const auto progress = ui::computeLayout(false);
     const auto error = ui::computeLayout(true);
 
-    assert(error.card.height() > progress.card.height());
-    assert(rectInside(error.card, {0.f, 0.f, error.winW, error.winH}));
-    assert(rectInside(error.iconTile, error.card));
-    assert(rectInside(error.closeBtn, error.card));
-    assert(rectInside(error.retryBtn, error.card));
-    assert(rectInside(error.relaunchBtn, error.card));
-    assert(rectInside(error.viewLogBtn, error.card));
+    TEST_CHECK(error.card.height() > progress.card.height());
+    TEST_CHECK(rectInside(error.card, {0.f, 0.f, error.winW, error.winH}));
+    TEST_CHECK(rectInside(error.iconTile, error.card));
+    TEST_CHECK(rectInside(error.closeBtn, error.card));
+    TEST_CHECK(rectInside(error.retryBtn, error.card));
+    TEST_CHECK(rectInside(error.relaunchBtn, error.card));
+    TEST_CHECK(rectInside(error.viewLogBtn, error.card));
 
     // Action buttons sit on one aligned horizontal row without overlapping.
-    assert(error.retryBtn.top == error.relaunchBtn.top);
-    assert(error.relaunchBtn.top == error.viewLogBtn.top);
-    assert(error.retryBtn.bottom == error.relaunchBtn.bottom);
-    assert(error.relaunchBtn.bottom == error.viewLogBtn.bottom);
-    assert(!rectsOverlap(error.retryBtn, error.relaunchBtn));
-    assert(!rectsOverlap(error.relaunchBtn, error.viewLogBtn));
-    assert(!rectsOverlap(error.retryBtn, error.viewLogBtn));
-    assert(!rectsOverlap(error.iconTile, error.closeBtn));
+    TEST_CHECK(error.retryBtn.top == error.relaunchBtn.top);
+    TEST_CHECK(error.relaunchBtn.top == error.viewLogBtn.top);
+    TEST_CHECK(error.retryBtn.bottom == error.relaunchBtn.bottom);
+    TEST_CHECK(error.relaunchBtn.bottom == error.viewLogBtn.bottom);
+    TEST_CHECK(!rectsOverlap(error.retryBtn, error.relaunchBtn));
+    TEST_CHECK(!rectsOverlap(error.relaunchBtn, error.viewLogBtn));
+    TEST_CHECK(!rectsOverlap(error.retryBtn, error.viewLogBtn));
+    TEST_CHECK(!rectsOverlap(error.iconTile, error.closeBtn));
 
     // Action row sits cleanly above footer divider.
-    assert(error.retryBtn.bottom < error.footerDividerY);
-    assert(error.footerDividerY < error.footerTextTop);
-    assert(error.footerTextBottom < error.card.bottom);
+    TEST_CHECK(error.retryBtn.bottom < error.footerDividerY);
+    TEST_CHECK(error.footerDividerY < error.footerTextTop);
+    TEST_CHECK(error.footerTextBottom < error.card.bottom);
 }
 
 void testHitTestingAcrossDpi() {
@@ -62,30 +71,30 @@ void testHitTestingAcrossDpi() {
         auto [cx, cy] = centerPx(layout.closeBtn);
 
         // Normal progress mode is click-through (no hit targets).
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), false, true) ==
-               ui::ControlId::none);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), false, true) ==
-               ui::ControlId::none);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), false,
+                                      true) == ui::ControlId::none);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), false,
+                                      true) == ui::ControlId::none);
 
         // Interactive failure mode with retry enabled.
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true, true) ==
-               ui::ControlId::retry);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true, true) ==
-               ui::ControlId::relaunch);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true, true) ==
-               ui::ControlId::viewLog);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true, true) ==
-               ui::ControlId::close);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true, true) ==
+                   ui::ControlId::retry);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true, true) ==
+                   ui::ControlId::relaunch);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true, true) ==
+                   ui::ControlId::viewLog);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true, true) ==
+                   ui::ControlId::close);
 
         // SHA-256 failure disables Retry Install hit target while keeping Relaunch/Log/Close active.
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true, false) ==
-               ui::ControlId::none);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true, false) ==
-               ui::ControlId::relaunch);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true, false) ==
-               ui::ControlId::viewLog);
-        assert(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true, false) ==
-               ui::ControlId::close);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(rx, scale), ui::clientPxToDip(ry, scale), true,
+                                      false) == ui::ControlId::none);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(lx, scale), ui::clientPxToDip(ly, scale), true,
+                                      false) == ui::ControlId::relaunch);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(vx, scale), ui::clientPxToDip(vy, scale), true,
+                                      false) == ui::ControlId::viewLog);
+        TEST_CHECK(ui::hitTestControl(layout, ui::clientPxToDip(cx, scale), ui::clientPxToDip(cy, scale), true,
+                                      false) == ui::ControlId::close);
     }
 }
 
@@ -95,63 +104,63 @@ void testKeyboardFocusAndEscape() {
     st.failed = true;
     st.canRetry = true;
     st.focused = ui::defaultFocusControl(st.canRetry);
-    assert(st.focused == ui::ControlId::retry);
+    TEST_CHECK(st.focused == ui::ControlId::retry);
 
-    assert(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
-    assert(st.focused == ui::ControlId::relaunch);
-    assert(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
-    assert(st.focused == ui::ControlId::viewLog);
-    assert(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
-    assert(st.focused == ui::ControlId::close);
-    assert(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
-    assert(st.focused == ui::ControlId::retry);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
+    TEST_CHECK(st.focused == ui::ControlId::relaunch);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
+    TEST_CHECK(st.focused == ui::ControlId::viewLog);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
+    TEST_CHECK(st.focused == ui::ControlId::close);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, false, st) == ui::UiCommand::none);
+    TEST_CHECK(st.focused == ui::ControlId::retry);
 
     // Reverse Tab
-    assert(ui::handleKeyAction(ui::KeyCode::tab, true, st) == ui::UiCommand::none);
-    assert(st.focused == ui::ControlId::close);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, true, st) == ui::UiCommand::none);
+    TEST_CHECK(st.focused == ui::ControlId::close);
 
     // Enter activates focused control (close -> relaunch)
-    assert(ui::handleKeyAction(ui::KeyCode::enter, false, st) == ui::UiCommand::relaunch);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::enter, false, st) == ui::UiCommand::relaunch);
 
     // Arrow right wraps back to retry, Space activates retry
-    assert(ui::handleKeyAction(ui::KeyCode::right, false, st) == ui::UiCommand::none);
-    assert(st.focused == ui::ControlId::retry);
-    assert(ui::handleKeyAction(ui::KeyCode::space, false, st) == ui::UiCommand::retry);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::right, false, st) == ui::UiCommand::none);
+    TEST_CHECK(st.focused == ui::ControlId::retry);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::space, false, st) == ui::UiCommand::retry);
 
     // Escape ALWAYS relaunches DotIsle regardless of focused control
-    assert(ui::handleKeyAction(ui::KeyCode::escape, false, st) == ui::UiCommand::relaunch);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::escape, false, st) == ui::UiCommand::relaunch);
 
     // 2. SHA-256 failure state (canRetry = false) skips retry in Tab order
     ui::RecoveryUiState shaSt{};
     shaSt.failed = true;
     shaSt.canRetry = false;
     shaSt.focused = ui::defaultFocusControl(shaSt.canRetry);
-    assert(shaSt.focused == ui::ControlId::relaunch);
+    TEST_CHECK(shaSt.focused == ui::ControlId::relaunch);
 
-    assert(ui::handleKeyAction(ui::KeyCode::tab, false, shaSt) == ui::UiCommand::none);
-    assert(shaSt.focused == ui::ControlId::viewLog);
-    assert(ui::handleKeyAction(ui::KeyCode::enter, false, shaSt) == ui::UiCommand::viewLog);
-    assert(ui::handleKeyAction(ui::KeyCode::tab, false, shaSt) == ui::UiCommand::none);
-    assert(shaSt.focused == ui::ControlId::close);
-    assert(ui::handleKeyAction(ui::KeyCode::tab, false, shaSt) == ui::UiCommand::none);
-    assert(shaSt.focused == ui::ControlId::relaunch);
-    assert(ui::handleKeyAction(ui::KeyCode::escape, false, shaSt) == ui::UiCommand::relaunch);
-    assert(ui::commandForControl(ui::ControlId::retry, false) == ui::UiCommand::none);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, false, shaSt) == ui::UiCommand::none);
+    TEST_CHECK(shaSt.focused == ui::ControlId::viewLog);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::enter, false, shaSt) == ui::UiCommand::viewLog);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, false, shaSt) == ui::UiCommand::none);
+    TEST_CHECK(shaSt.focused == ui::ControlId::close);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::tab, false, shaSt) == ui::UiCommand::none);
+    TEST_CHECK(shaSt.focused == ui::ControlId::relaunch);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::escape, false, shaSt) == ui::UiCommand::relaunch);
+    TEST_CHECK(ui::commandForControl(ui::ControlId::retry, false) == ui::UiCommand::none);
 
     // 3. Non-failed state ignores keys
     ui::RecoveryUiState okSt{};
     okSt.failed = false;
-    assert(ui::handleKeyAction(ui::KeyCode::escape, false, okSt) == ui::UiCommand::none);
+    TEST_CHECK(ui::handleKeyAction(ui::KeyCode::escape, false, okSt) == ui::UiCommand::none);
 }
 
 void testFailureRetryPolicy() {
-    assert(!ui::canRetryFailure(ui::FailureKind::sha256));
-    assert(ui::canRetryFailure(ui::FailureKind::processStop));
-    assert(ui::canRetryFailure(ui::FailureKind::extract));
-    assert(ui::canRetryFailure(ui::FailureKind::payloadValidate));
-    assert(ui::canRetryFailure(ui::FailureKind::fileReplace));
-    assert(ui::canRetryFailure(ui::FailureKind::launch));
-    assert(ui::canRetryFailure(ui::FailureKind::exception));
+    TEST_CHECK(!ui::canRetryFailure(ui::FailureKind::sha256));
+    TEST_CHECK(ui::canRetryFailure(ui::FailureKind::processStop));
+    TEST_CHECK(ui::canRetryFailure(ui::FailureKind::extract));
+    TEST_CHECK(ui::canRetryFailure(ui::FailureKind::payloadValidate));
+    TEST_CHECK(ui::canRetryFailure(ui::FailureKind::fileReplace));
+    TEST_CHECK(ui::canRetryFailure(ui::FailureKind::launch));
+    TEST_CHECK(ui::canRetryFailure(ui::FailureKind::exception));
 }
 
 void testPerMonitorDpiAndWorkAreaPlacement() {
@@ -162,58 +171,58 @@ void testPerMonitorDpiAndWorkAreaPlacement() {
 
     // Match secondary 150% monitor by ID (case-insensitive)
     const size_t secIdx = ui::resolveTargetDisplayIndex(monitors, L"\\\\?\\display#secondary#2");
-    assert(secIdx == 1);
+    TEST_CHECK(secIdx == 1);
     const auto secPlace = ui::computeOverlayPlacement(monitors[secIdx]);
-    assert(std::fabs(secPlace.dpiScale - 1.5f) < 0.001f);
-    assert(secPlace.pxW == static_cast<uint32_t>(std::lround(ui::kWinW * 1.5f)));
-    assert(secPlace.pxH == static_cast<uint32_t>(std::lround(ui::kWinH * 1.5f)));
+    TEST_CHECK(std::fabs(secPlace.dpiScale - 1.5f) < 0.001f);
+    TEST_CHECK(secPlace.pxW == static_cast<uint32_t>(std::lround(ui::kWinW * 1.5f)));
+    TEST_CHECK(secPlace.pxH == static_cast<uint32_t>(std::lround(ui::kWinH * 1.5f)));
     // Centered inside secondary work area [1920, 4480)
     const int expectedSecX = 1920 + ((4480 - 1920) - static_cast<int>(secPlace.pxW)) / 2;
-    assert(secPlace.winX == expectedSecX);
-    assert(secPlace.winX >= monitors[secIdx].workLeft);
-    assert(secPlace.winX + static_cast<int>(secPlace.pxW) <= monitors[secIdx].workRight);
-    assert(secPlace.winY >= monitors[secIdx].workTop);
-    assert(secPlace.winY + static_cast<int>(secPlace.pxH) <= monitors[secIdx].workBottom);
+    TEST_CHECK(secPlace.winX == expectedSecX);
+    TEST_CHECK(secPlace.winX >= monitors[secIdx].workLeft);
+    TEST_CHECK(secPlace.winX + static_cast<int>(secPlace.pxW) <= monitors[secIdx].workRight);
+    TEST_CHECK(secPlace.winY >= monitors[secIdx].workTop);
+    TEST_CHECK(secPlace.winY + static_cast<int>(secPlace.pxH) <= monitors[secIdx].workBottom);
 
     // Match by device name
-    assert(ui::resolveTargetDisplayIndex(monitors, L"\\\\.\\display2") == 1);
+    TEST_CHECK(ui::resolveTargetDisplayIndex(monitors, L"\\\\.\\display2") == 1);
 
     // Unknown or empty display falls back to primary
-    assert(ui::resolveTargetDisplayIndex(monitors, L"unknown-monitor") == 0);
-    assert(ui::resolveTargetDisplayIndex(monitors, L"") == 0);
+    TEST_CHECK(ui::resolveTargetDisplayIndex(monitors, L"unknown-monitor") == 0);
+    TEST_CHECK(ui::resolveTargetDisplayIndex(monitors, L"") == 0);
 
     // Display arg sanitizer strips quotes/newlines/trailing backslashes
-    assert(ui::sanitizeDisplayArg(L"\\\\?\\DISPLAY#SEC\"2\\\r\n") == L"\\\\?\\DISPLAY#SEC2");
+    TEST_CHECK(ui::sanitizeDisplayArg(L"\\\\?\\DISPLAY#SEC\"2\\\r\n") == L"\\\\?\\DISPLAY#SEC2");
 }
 
 void testResponsiveTextScaleLayout() {
     // At 1.0x text scale with default metrics, responsive layout matches computeLayout(true)
     const auto base = ui::computeLayout(true);
     const auto resp1 = ui::computeResponsiveLayout(true, 1.0f, ui::kCardW, 118.f, 22.f);
-    assert(std::fabs(resp1.card.width() - base.card.width()) < 0.01f);
-    assert(std::fabs(resp1.card.height() - base.card.height()) < 0.01f);
-    assert(std::fabs(resp1.retryBtn.top - base.retryBtn.top) < 0.01f);
+    TEST_CHECK(std::fabs(resp1.card.width() - base.card.width()) < 0.01f);
+    TEST_CHECK(std::fabs(resp1.card.height() - base.card.height()) < 0.01f);
+    TEST_CHECK(std::fabs(resp1.retryBtn.top - base.retryBtn.top) < 0.01f);
 
     // At 1.75x text scale with taller wrapped copy, controls stay inside card and non-overlapping
     const float wideCard = ui::kCardW * (1.f + (1.75f - 1.f) * 0.45f);
     const auto respWide = ui::computeResponsiveLayout(true, 1.75f, wideCard, 175.f, 36.f);
-    assert(respWide.card.height() > base.card.height());
-    assert(rectInside(respWide.card, {0.f, 0.f, respWide.winW, respWide.winH}));
-    assert(rectInside(respWide.closeBtn, respWide.card));
-    assert(rectInside(respWide.retryBtn, respWide.card));
-    assert(rectInside(respWide.relaunchBtn, respWide.card));
-    assert(rectInside(respWide.viewLogBtn, respWide.card));
-    assert(!rectsOverlap(respWide.retryBtn, respWide.relaunchBtn));
-    assert(!rectsOverlap(respWide.relaunchBtn, respWide.viewLogBtn));
-    assert(respWide.retryBtn.bottom < respWide.footerDividerY);
-    assert(respWide.footerDividerY < respWide.footerTextTop);
-    assert(respWide.footerTextBottom < respWide.card.bottom);
+    TEST_CHECK(respWide.card.height() > base.card.height());
+    TEST_CHECK(rectInside(respWide.card, {0.f, 0.f, respWide.winW, respWide.winH}));
+    TEST_CHECK(rectInside(respWide.closeBtn, respWide.card));
+    TEST_CHECK(rectInside(respWide.retryBtn, respWide.card));
+    TEST_CHECK(rectInside(respWide.relaunchBtn, respWide.card));
+    TEST_CHECK(rectInside(respWide.viewLogBtn, respWide.card));
+    TEST_CHECK(!rectsOverlap(respWide.retryBtn, respWide.relaunchBtn));
+    TEST_CHECK(!rectsOverlap(respWide.relaunchBtn, respWide.viewLogBtn));
+    TEST_CHECK(respWide.retryBtn.bottom < respWide.footerDividerY);
+    TEST_CHECK(respWide.footerDividerY < respWide.footerTextTop);
+    TEST_CHECK(respWide.footerTextBottom < respWide.card.bottom);
 
     // Hit-testing works accurately against the scaled layout
     const float rx = (respWide.retryBtn.left + respWide.retryBtn.right) * 0.5f;
     const float ry = (respWide.retryBtn.top + respWide.retryBtn.bottom) * 0.5f;
-    assert(ui::hitTestControl(respWide, rx, ry, true, true) == ui::ControlId::retry);
-    assert(ui::hitTestControl(respWide, rx, ry, true, false) == ui::ControlId::none);
+    TEST_CHECK(ui::hitTestControl(respWide, rx, ry, true, true) == ui::ControlId::retry);
+    TEST_CHECK(ui::hitTestControl(respWide, rx, ry, true, false) == ui::ControlId::none);
 }
 
 } // namespace

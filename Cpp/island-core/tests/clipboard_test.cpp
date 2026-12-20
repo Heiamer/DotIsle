@@ -45,8 +45,8 @@ int main() {
         CHECK(h.totalCount() == 2, "1. count is 2");
 
         // Record image with thumbnail and bounded DIB
-        auto thumb = std::make_shared<std::vector<uint8_t>>(4 * 4 * 4, 0xAB);
-        auto dib = std::make_shared<std::vector<uint8_t>>(1024, 0x11);
+        auto thumb = std::make_shared<std::vector<uint8_t>>(size_t{4 * 4 * 4}, uint8_t{0xAB});
+        auto dib = std::make_shared<std::vector<uint8_t>>(size_t{1024}, uint8_t{0x11});
         auto* ei = h.recordImage(1920, 1080, 204800, 4, 4, thumb, dib, pub, 4000, L"10:04");
         CHECK(ei != nullptr && ei->kind == ClipboardKind::image, "1. record image succeeds");
         CHECK(ei->imageWidth == 1920 && ei->imageHeight == 1080, "1. image dimensions");
@@ -166,7 +166,7 @@ int main() {
         CHECK(t != nullptr && t->truncated && t->fullText.size() == 512,
               "5. oversized text is truncated to maxTextChars");
 
-        auto hugeDib = std::make_shared<std::vector<uint8_t>>(4096, 0x55);
+        auto hugeDib = std::make_shared<std::vector<uint8_t>>(size_t{4096}, uint8_t{0x55});
         auto* img = h.recordImage(4000, 3000, 4096, 0, 0, nullptr, hugeDib, pub, 200, L"12:01");
         CHECK(img != nullptr && img->truncated && img->dibBytes == nullptr,
               "5. oversized DIB payload is dropped while metadata stays");
@@ -221,7 +221,7 @@ int main() {
         CHECK(!emptyFiles.isRestorable(), "empty files entry is not restorable");
 
         auto dib = std::make_shared<std::vector<uint8_t>>(std::vector<uint8_t>{0x28, 0x00, 0x00, 0x00, 1, 2, 3, 4});
-        auto thumb = std::make_shared<std::vector<uint8_t>>(16u, 0xAAu); // 2x2 BGRA
+        auto thumb = std::make_shared<std::vector<uint8_t>>(size_t{16}, uint8_t{0xAA}); // 2x2 BGRA
         const auto* imgOk = h.recordImage(100, 80, dib->size(), 2, 2, thumb, dib, priv, 1002, L"10:02");
         CHECK(imgOk != nullptr && imgOk->isRestorable() && !imgOk->truncated,
               "valid image under maxImageBytes is restorable and not truncated");
