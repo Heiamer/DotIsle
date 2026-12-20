@@ -1,10 +1,10 @@
+#include "store.h"
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/base.h>
 #include "floating_menu.h"
 #include "ole_dnd.h"
 #include "startup_signature_win32.h"
 #include <shlobj.h>
-#include "store.h"
-#include <winrt/Windows.Data.Json.h>
-#include <winrt/base.h>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
