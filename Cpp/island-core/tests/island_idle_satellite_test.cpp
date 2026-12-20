@@ -1,9 +1,10 @@
+#include "store.h"
 #include "model.h"
 #include "persistent.h"
-#include "store.h"
 
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -41,12 +42,17 @@ struct HostWindowGuard {
     }
 };
 
-void checkIdleDefaultConfigHidesMainIsland(const Path& root, HWND host) {
-    Settings server;
-    server.name = L"LyricIsland.Settings.test.idle_default";
-    server.data = root / L"fresh_idle";
+void initIdleTestServer(Settings& server, const wchar_t* pipeName, const Path& dataDir) {
+    server.name = pipeName;
+    server.data = dataDir;
+    server.live.store(std::make_shared<Playback>());
     server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+}
+
+void checkIdleDefaultConfigHidesMainIsland(const Path& root, HWND host) {
+    Settings server;
+    initIdleTestServer(server, L"LyricIsland.Settings.test.cpp.idle_default", root / L"fresh_idle");
 
     Model model(server, host);
     Object state;
@@ -100,10 +106,7 @@ void checkNoEmptySatellitePillWhenUnconfiguredOrSingleActivity(const Path& root,
         })"));
 
         Settings server;
-        server.name = L"LyricIsland.Settings.test.resident_no_sat";
-        server.data = residentDir;
-        server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-        server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        initIdleTestServer(server, L"LyricIsland.Settings.test.cpp.resident_no_sat", residentDir);
 
         Model model(server, host);
         auto act = server.activity.load();
@@ -120,10 +123,7 @@ void checkNoEmptySatellitePillWhenUnconfiguredOrSingleActivity(const Path& root,
         const Path singleDir = root / L"single_timer";
         std::filesystem::create_directories(singleDir);
         Settings server;
-        server.name = L"LyricIsland.Settings.test.single_no_sat";
-        server.data = singleDir;
-        server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-        server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        initIdleTestServer(server, L"LyricIsland.Settings.test.cpp.single_no_sat", singleDir);
 
         Model model(server, host);
         Object reply;
@@ -141,7 +141,7 @@ void checkNoEmptySatellitePillWhenUnconfiguredOrSingleActivity(const Path& root,
                        todoReply);
         auto dualAct = server.activity.load();
         expect(dualAct != nullptr, "dual-activity Model must publish Activity");
-        expect(dualAct->hasSatellite() && !dualAct->secondary.empty() && !dualAct->satelliteLabel.empty(),
+        expect(dualAct->hasSatellite() && dualAct->secondary == L"todos" && !dualAct->satelliteLabel.empty(),
                "two real active activities (timer + todo) must activate satellite pill with non-empty label");
     }
 
