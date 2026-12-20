@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,44 +32,199 @@ func TestProcessAliveSelfAndDeadChild(t *testing.T) {
 	}
 }
 
+var testPipeSeq atomic.Uint64
+
 func testPipeName(t *testing.T) string {
 	t.Helper()
-	name := fmt.Sprintf("LyricIsland.Native.Settings.test.islandgo-%d-%d", os.Getpid(), time.Now().UnixNano())
+	name := fmt.Sprintf("LyricIsland.Native.Settings.test.islandgo-%d-%d-%d",
+		os.Getpid(), time.Now().UnixNano(), testPipeSeq.Add(1))
 	t.Setenv("LYRICISLAND_TEST_PIPE", name)
 	return `\\.\pipe\` + name
 }
 
-func createTestPipe(t *testing.T, name string) windows.Handle {
+type testPipeServer struct {
+	h      windows.Handle
+	stopEv windows.Handle
+	done   chan struct{}
+}
+
+func createTestPipe(t *testing.T, name string) *testPipeServer {
 	t.Helper()
+	defaultClient.close()
 	p, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := windows.CreateNamedPipe(p, windows.PIPE_ACCESS_DUPLEX,
-		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT, 1, 4096, 4096, 0, nil)
+	h, err := windows.CreateNamedPipe(
+		p,
+		windows.PIPE_ACCESS_DUPLEX|windows.FILE_FLAG_OVERLAPPED,
+		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT,
+		1, 4096, 4096, 0, nil,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { windows.CloseHandle(h) })
-	return h
+	stopEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	srv := &testPipeServer{
+		h:      h,
+		stopEv: stopEv,
+	}
+	t.Cleanup(func() {
+		defaultClient.close()
+		_ = windows.SetEvent(stopEv)
+		_ = windows.CancelIoEx(h, nil)
+		if srv.done != nil {
+			<-srv.done
+		}
+		_ = windows.DisconnectNamedPipe(h)
+		_ = windows.CloseHandle(h)
+		_ = windows.CloseHandle(stopEv)
+	})
+	return srv
+}
+
+func (s *testPipeServer) serve(fn func()) {
+	s.done = make(chan struct{})
+	go func() {
+		defer close(s.done)
+		fn()
+	}()
+}
+
+func (s *testPipeServer) waitOverlapped(ov *windows.Overlapped) (uint32, error) {
+	handles := []windows.Handle{ov.HEvent, s.stopEv}
+	status, err := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+	if err != nil {
+		_ = windows.CancelIoEx(s.h, ov)
+		var n uint32
+		_ = windows.GetOverlappedResult(s.h, ov, &n, true)
+		return 0, err
+	}
+	if status == windows.WAIT_OBJECT_0 {
+		var n uint32
+		if err := windows.GetOverlappedResult(s.h, ov, &n, false); err != nil {
+			return 0, err
+		}
+		return n, nil
+	}
+	// stopEv signaled: cancel pending I/O and wait for the kernel to finish using
+	// ov and any associated buffer before returning.
+	_ = windows.CancelIoEx(s.h, ov)
+	var n uint32
+	_ = windows.GetOverlappedResult(s.h, ov, &n, true)
+	return 0, windows.ERROR_OPERATION_ABORTED
+}
+
+func (s *testPipeServer) connect(ready chan<- struct{}) error {
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		if ready != nil {
+			close(ready)
+		}
+		return err
+	}
+	defer windows.CloseHandle(ev)
+
+	ov := windows.Overlapped{HEvent: ev}
+	err = windows.ConnectNamedPipe(s.h, &ov)
+	if ready != nil {
+		close(ready)
+	}
+	if err == nil || err == windows.ERROR_PIPE_CONNECTED {
+		return nil
+	}
+	if err != windows.ERROR_IO_PENDING {
+		return err
+	}
+	_, err = s.waitOverlapped(&ov)
+	return err
+}
+
+func (s *testPipeServer) read(buf []byte) (uint32, error) {
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseHandle(ev)
+
+	ov := windows.Overlapped{HEvent: ev}
+	err = windows.ReadFile(s.h, buf, nil, &ov)
+	if err == nil {
+		var n uint32
+		if gerr := windows.GetOverlappedResult(s.h, &ov, &n, false); gerr != nil {
+			return 0, gerr
+		}
+		return n, nil
+	}
+	if err != windows.ERROR_IO_PENDING {
+		return 0, err
+	}
+	return s.waitOverlapped(&ov)
+}
+
+func (s *testPipeServer) write(data []byte) (uint32, error) {
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseHandle(ev)
+
+	ov := windows.Overlapped{HEvent: ev}
+	err = windows.WriteFile(s.h, data, nil, &ov)
+	if err == nil {
+		var n uint32
+		if gerr := windows.GetOverlappedResult(s.h, &ov, &n, false); gerr != nil {
+			return 0, gerr
+		}
+		return n, nil
+	}
+	if err != windows.ERROR_IO_PENDING {
+		return 0, err
+	}
+	return s.waitOverlapped(&ov)
+}
+
+func (s *testPipeServer) waitStop() {
+	_, _ = windows.WaitForSingleObject(s.stopEv, windows.INFINITE)
+}
+
+// Regression: closing a synchronous named pipe while another goroutine is blocked
+// in ConnectNamedPipe deadlocks Windows CloseHandle until the 120s test timeout.
+func TestCreateTestPipeCleanupWithoutClientDoesNotDeadlock(t *testing.T) {
+	name := testPipeName(t)
+	srv := createTestPipe(t, name)
+	ready := make(chan struct{})
+	srv.serve(func() {
+		_ = srv.connect(ready)
+	})
+	<-ready
 }
 
 // Regression: a non-overlapped pipe handle ignores SetReadDeadline on Windows, so a
 // server that accepts but never replies used to block the pump forever.
 func TestSilentPipeServerReadTimesOut(t *testing.T) {
 	name := testPipeName(t)
-	h := createTestPipe(t, name)
-	go func() {
-		_ = windows.ConnectNamedPipe(h, nil)
-		time.Sleep(2 * time.Second)
-	}()
+	srv := createTestPipe(t, name)
+	ready := make(chan struct{})
+	srv.serve(func() {
+		if err := srv.connect(ready); err != nil {
+			return
+		}
+		srv.waitStop()
+	})
+	<-ready
+
 	old := pipeReadTimeout
 	pipeReadTimeout = 300 * time.Millisecond
 	defer func() { pipeReadTimeout = old }()
 	start := time.Now()
 	_, delivered, err := tryPipe("state", nil)
-	if err == nil {
-		t.Fatal("expected a timeout error from the silent server")
+	if !os.IsTimeout(err) {
+		t.Fatalf("expected a timeout error from the silent server, got %v", err)
 	}
 	if !delivered {
 		t.Fatal("the request line should have been delivered")
@@ -80,24 +236,25 @@ func TestSilentPipeServerReadTimesOut(t *testing.T) {
 
 func TestEchoPipeRoundTripOverlapped(t *testing.T) {
 	name := testPipeName(t)
-	h := createTestPipe(t, name)
-	go func() {
-		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+	srv := createTestPipe(t, name)
+	ready := make(chan struct{})
+	srv.serve(func() {
+		if err := srv.connect(ready); err != nil {
 			return
 		}
 		buf := make([]byte, 4096)
-		var n uint32
-		if windows.ReadFile(h, buf, &n, nil) != nil {
+		if _, err := srv.read(buf); err != nil {
 			return
 		}
 		resp := []byte("{\"success\":true,\"echo\":1}\n")
-		var written uint32
-		if windows.WriteFile(h, resp, &written, nil) != nil {
+		if _, err := srv.write(resp); err != nil {
 			return
 		}
-		_ = windows.FlushFileBuffers(h)
-		_ = windows.DisconnectNamedPipe(h)
-	}()
+		_ = windows.FlushFileBuffers(srv.h)
+		_ = windows.DisconnectNamedPipe(srv.h)
+	})
+	<-ready
+
 	out, delivered, err := tryPipe("state", nil)
 	if err != nil || !delivered {
 		t.Fatalf("round trip failed: delivered=%v err=%v", delivered, err)
@@ -111,11 +268,16 @@ func TestEchoPipeRoundTripOverlapped(t *testing.T) {
 // can otherwise block before the client ever reaches its bounded reply read.
 func TestSilentPipeServerWriteTimesOut(t *testing.T) {
 	name := testPipeName(t)
-	h := createTestPipe(t, name)
-	go func() {
-		_ = windows.ConnectNamedPipe(h, nil)
-		time.Sleep(2 * time.Second)
-	}()
+	srv := createTestPipe(t, name)
+	ready := make(chan struct{})
+	srv.serve(func() {
+		if err := srv.connect(ready); err != nil {
+			return
+		}
+		srv.waitStop()
+	})
+	<-ready
+
 	old := pipeReadTimeout
 	pipeReadTimeout = 300 * time.Millisecond
 	defer func() { pipeReadTimeout = old }()
@@ -250,48 +412,45 @@ func TestWakeSignalsSharedEvent(t *testing.T) {
 
 func TestPersistentNamedPipeReuseAndReconnect(t *testing.T) {
 	name := testPipeName(t)
-	h := createTestPipe(t, name)
-	defer defaultClient.close()
+	srv := createTestPipe(t, name)
+	ready := make(chan struct{})
 
 	connects := make(chan int, 4)
-	go func() {
+	srv.serve(func() {
 		// Session 1: serve 2 requests on one connection, then disconnect.
-		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+		if err := srv.connect(ready); err != nil {
 			return
 		}
 		connects <- 1
 		buf := make([]byte, 4096)
 		for i := 0; i < 2; i++ {
-			var n uint32
-			if windows.ReadFile(h, buf, &n, nil) != nil {
+			if _, err := srv.read(buf); err != nil {
 				return
 			}
 			resp := []byte(fmt.Sprintf("{\"success\":true,\"session\":1,\"seq\":%d}\n", i+1))
-			var written uint32
-			if windows.WriteFile(h, resp, &written, nil) != nil {
+			if _, err := srv.write(resp); err != nil {
 				return
 			}
-			_ = windows.FlushFileBuffers(h)
+			_ = windows.FlushFileBuffers(srv.h)
 		}
-		_ = windows.DisconnectNamedPipe(h)
+		_ = windows.DisconnectNamedPipe(srv.h)
 
 		// Session 2: accept reconnect and serve 1 request.
-		if err := windows.ConnectNamedPipe(h, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+		if err := srv.connect(nil); err != nil {
 			return
 		}
 		connects <- 2
-		var n uint32
-		if windows.ReadFile(h, buf, &n, nil) != nil {
+		if _, err := srv.read(buf); err != nil {
 			return
 		}
 		resp := []byte("{\"success\":true,\"session\":2,\"seq\":1}\n")
-		var written uint32
-		if windows.WriteFile(h, resp, &written, nil) != nil {
+		if _, err := srv.write(resp); err != nil {
 			return
 		}
-		_ = windows.FlushFileBuffers(h)
-		_ = windows.DisconnectNamedPipe(h)
-	}()
+		_ = windows.FlushFileBuffers(srv.h)
+		_ = windows.DisconnectNamedPipe(srv.h)
+	})
+	<-ready
 
 	out1, err := request("state", nil)
 	if err != nil || out1["session"] != float64(1) || out1["seq"] != float64(1) {
