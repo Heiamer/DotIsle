@@ -15,6 +15,7 @@ namespace island::calendar_sync {
 
 inline constexpr size_t kMaxFetchResponseBytes = 4u * 1024u * 1024u; // 4 MiB
 inline constexpr size_t kMaxSources = 32;
+inline constexpr size_t kMaxConcurrentFetches = 4;
 inline constexpr int kMinReminderLeadMinutes = 1;
 inline constexpr int kMaxReminderLeadMinutes = 120;
 inline constexpr int kMinSyncIntervalMinutes = 5;
@@ -135,16 +136,29 @@ struct IcsParseResult {
     std::vector<CalendarTodo> todos;
 };
 
+struct FetchCacheValidators {
+    std::string etag;
+    std::string lastModified;
+};
+
 struct FetchResult {
     bool ok = false;
-    std::string body;
-    std::string error;
+    std::string body{};
+    std::string error{};
+    bool notModified = false;
+    std::string etag{};
+    std::string lastModified{};
 };
 
 class ICalendarFetchAdapter {
 public:
     virtual ~ICalendarFetchAdapter() = default;
     [[nodiscard]] virtual FetchResult fetch(const CalendarSource& source, size_t maxBytes) = 0;
+    [[nodiscard]] virtual FetchResult fetch(const CalendarSource& source, size_t maxBytes,
+                                            const FetchCacheValidators& validators) {
+        (void)validators;
+        return fetch(source, maxBytes);
+    }
 };
 
 /// Cross-platform bounded local `.ics` file reader (rejects non-local or unsafe paths).
@@ -162,6 +176,11 @@ public:
 /// Strictly validates subscription URL or safe local `.ics` file path.
 /// Rejects illegal schemes, control chars, UNC/device prefixes, and `..` path traversal.
 [[nodiscard]] bool isValidSourceUrl(SourceType type, std::string_view url) noexcept;
+
+/// Resolves a redirect `Location` header against `currentUrl`, strips fragments, blocks HTTPS->HTTP
+/// downgrades, and validates the resolved target with `isValidSourceUrl`.
+[[nodiscard]] std::optional<std::string> resolveAndValidateRedirectUrl(SourceType type, std::string_view currentUrl,
+                                                                       std::string_view locationHeader);
 
 /// Strictly validates meeting join URL: only `https://` with valid host and no control chars/whitespace.
 [[nodiscard]] bool isSafeMeetingUrl(std::string_view url) noexcept;
@@ -217,15 +236,25 @@ public:
     /// Returns number of sources successfully synced.
     size_t syncNow(int64_t nowUtcSec, int localUtcOffsetSec = 8 * 3600);
 
-    /// Applies pre-fetched raw ICS payloads produced by an external async worker (never blocks UI/render thread).
+    /// Applies pre-fetched (or background pre-parsed) ICS payloads produced by an external async worker.
     struct SourceFetchPayload {
         std::string sourceId;
         bool ok = false;
         std::string icsBody;
         std::string error;
+        bool notModified = false;
+        std::string etag;
+        std::string lastModified;
+        bool hasParsed = false;
+        IcsParseResult parsed;
     };
     size_t applyFetchedPayloads(const std::vector<SourceFetchPayload>& payloads, int64_t nowUtcSec,
                                 int localUtcOffsetSec = 8 * 3600);
+    size_t applyFetchedPayloads(std::vector<SourceFetchPayload>&& payloads, int64_t nowUtcSec,
+                                int localUtcOffsetSec = 8 * 3600);
+
+    /// Returns a snapshot of stored conditional HTTP validators (ETag / Last-Modified) keyed by source ID.
+    [[nodiscard]] std::unordered_map<std::string, FetchCacheValidators> cacheValidatorsSnapshot() const;
 
     /// Directly ingests ICS content for an existing source (useful for tests or push updates).
     bool ingestSourceIcs(std::string_view sourceId, std::string_view icsText, int64_t nowUtcSec,
@@ -257,6 +286,7 @@ private:
     CalendarSyncConfig config_{};
     std::shared_ptr<ICalendarFetchAdapter> adapter_;
     std::unordered_map<std::string, SourceCache> cacheBySource_;
+    std::unordered_map<std::string, FetchCacheValidators> validatorsBySource_;
     std::unordered_map<std::string, int64_t> snoozedUntilByKey_; // 0 => dismissed permanently
     std::unordered_set<std::string> locallyCompletedTodos_;
     int64_t lastGlobalSyncTime_ = 0;
@@ -266,5 +296,12 @@ private:
 
     [[nodiscard]] bool isReminderSuppressed(const CalendarEvent& ev, int64_t nowUtcSec) const noexcept;
 };
+
+/// Fetches enabled sources concurrently (bounded by `maxConcurrency`) and parses ICS bodies on worker threads.
+[[nodiscard]] std::vector<CalendarSyncEngine::SourceFetchPayload>
+fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
+                               const std::unordered_map<std::string, FetchCacheValidators>& validatorsBySource,
+                               ICalendarFetchAdapter& adapter, int64_t nowUtcSec, int localUtcOffsetSec = 8 * 3600,
+                               size_t maxConcurrency = kMaxConcurrentFetches);
 
 } // namespace island::calendar_sync

@@ -295,21 +295,105 @@ inline uint16_t parseNeteaseCdpPort(std::wstring_view raw, uint16_t fallbackPort
     return static_cast<uint16_t>(value);
 }
 
-inline bool isTrustedNeteaseCoverUrl(std::wstring_view url) {
-    std::wstring_view rest = url;
-    if (rest.starts_with(L"https://")) {
-        rest.remove_prefix(8);
-    } else if (rest.starts_with(L"http://")) {
-        rest.remove_prefix(7);
-    } else {
-        return false;
+inline std::wstring normalizeNeteaseCoverHost(std::wstring_view rawHost) {
+    if (rawHost.empty() || rawHost.size() > 253) return {};
+    std::wstring host;
+    host.reserve(rawHost.size());
+    for (wchar_t ch : rawHost) {
+        if (ch >= L'A' && ch <= L'Z') {
+            host.push_back(static_cast<wchar_t>(ch - L'A' + L'a'));
+        } else {
+            host.push_back(ch);
+        }
     }
-    const auto slash = rest.find(L'/');
-    if (slash == std::wstring_view::npos || slash == 0) return false;
-    std::wstring host = fallbackLower(rest.substr(0, slash));
-    const auto colon = host.find(L':');
-    if (colon != std::wstring::npos) host.resize(colon);
-    return host == L"music.126.net" || host.ends_with(L".music.126.net");
+    if (!host.empty() && host.back() == L'.') host.pop_back();
+    if (host.empty() || host.front() == L'.') return {};
+    bool prevDot = false;
+    for (wchar_t ch : host) {
+        const bool ok = (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'.';
+        if (!ok) return {};
+        if (ch == L'.') {
+            if (prevDot) return {};
+            prevDot = true;
+        } else {
+            prevDot = false;
+        }
+    }
+    return host;
+}
+
+inline bool isTrustedNeteaseCoverHost(std::wstring_view rawHost) {
+    const std::wstring host = normalizeNeteaseCoverHost(rawHost);
+    if (host.empty()) return false;
+    return host == L"music.126.net" || (host.size() > 14 && host.ends_with(L".music.126.net"));
+}
+
+inline std::optional<std::wstring> normalizeTrustedNeteaseCoverUrl(std::wstring_view url) {
+    if (url.empty() || url.size() > 2048) return std::nullopt;
+    for (wchar_t ch : url) {
+        if (ch <= 0x20 || ch == 0x7f || ch == L'\\') return std::nullopt;
+    }
+
+    const size_t schemeEnd = url.find(L"://");
+    if (schemeEnd == std::wstring_view::npos || schemeEnd == 0) return std::nullopt;
+
+    std::wstring scheme;
+    scheme.reserve(schemeEnd);
+    for (size_t i = 0; i < schemeEnd; ++i) {
+        wchar_t ch = url[i];
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        scheme.push_back(ch);
+    }
+
+    bool isHttps = false;
+    if (scheme == L"https") {
+        isHttps = true;
+    } else if (scheme == L"http") {
+        isHttps = false;
+    } else {
+        return std::nullopt;
+    }
+
+    const std::wstring_view rest = url.substr(schemeEnd + 3);
+    if (rest.empty()) return std::nullopt;
+
+    const size_t delimPos = rest.find_first_of(L"/?#");
+    if (delimPos == std::wstring_view::npos || delimPos == 0 || rest[delimPos] != L'/') return std::nullopt;
+
+    const std::wstring_view authority = rest.substr(0, delimPos);
+    if (authority.contains(L'@') || authority.contains(L'\\')) return std::nullopt;
+
+    std::wstring_view hostPart = authority;
+    const size_t colonPos = authority.find(L':');
+    if (colonPos != std::wstring_view::npos) {
+        if (authority.substr(colonPos + 1).contains(L':')) return std::nullopt;
+        hostPart = authority.substr(0, colonPos);
+        const std::wstring_view portPart = authority.substr(colonPos + 1);
+        if (portPart.empty() || portPart.size() > 5) return std::nullopt;
+        uint32_t portNum = 0;
+        for (wchar_t ch : portPart) {
+            if (ch < L'0' || ch > L'9') return std::nullopt;
+            portNum = portNum * 10u + static_cast<uint32_t>(ch - L'0');
+        }
+        const uint32_t expectedPort = isHttps ? 443u : 80u;
+        if (portNum != expectedPort) return std::nullopt;
+    }
+
+    const std::wstring host = normalizeNeteaseCoverHost(hostPart);
+    if (!isTrustedNeteaseCoverHost(host)) return std::nullopt;
+
+    std::wstring_view pathAndQuery = rest.substr(delimPos);
+    if (const size_t fragPos = pathAndQuery.find(L'#'); fragPos != std::wstring_view::npos) {
+        pathAndQuery = pathAndQuery.substr(0, fragPos);
+    }
+    if (pathAndQuery.empty() || pathAndQuery.front() != L'/') return std::nullopt;
+
+    // Upgrade validated trusted http:// NetEase cover URLs to https:// on standard port 443.
+    return L"https://" + host + std::wstring(pathAndQuery);
+}
+
+inline bool isTrustedNeteaseCoverUrl(std::wstring_view url) {
+    return normalizeTrustedNeteaseCoverUrl(url).has_value();
 }
 
 struct ParsedCdpTimeline {

@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <thread>
 
 namespace island::calendar_sync {
 namespace {
@@ -930,10 +932,15 @@ bool parseCanonicalIpv4(std::string_view host, std::array<uint8_t, 4>& out) noex
 }
 
 bool isBlockedIpv4(const std::array<uint8_t, 4>& ip) noexcept {
-    // 127.0.0.0/8 (loopback), 0.0.0.0/8 (unspecified), 169.254.0.0/16 (link-local / cloud metadata)
+    // 127.0.0.0/8 (loopback), 0.0.0.0/8 (unspecified), 169.254.0.0/16 (link-local / cloud metadata),
+    // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 (RFC 1918 private), 100.64.0.0/10 (CGNAT)
     if (ip[0] == 127) return true;
     if (ip[0] == 0) return true;
     if (ip[0] == 169 && ip[1] == 254) return true;
+    if (ip[0] == 10) return true;
+    if (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) return true;
+    if (ip[0] == 192 && ip[1] == 168) return true;
+    if (ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127) return true;
     return false;
 }
 
@@ -1800,10 +1807,23 @@ void CalendarSyncEngine::setConfig(const CalendarSyncConfig& config) {
     }
     next.sources = std::move(validSources);
 
-    // Prune caches for removed sources
+    // Prune caches and validators for removed or changed sources
     for (auto it = cacheBySource_.begin(); it != cacheBySource_.end();) {
         if (!activeIds.contains(it->first)) {
             it = cacheBySource_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = validatorsBySource_.begin(); it != validatorsBySource_.end();) {
+        auto srcIt = std::find_if(next.sources.begin(), next.sources.end(),
+                                  [&](const CalendarSource& s) { return s.id == it->first; });
+        if (srcIt == next.sources.end()) {
+            it = validatorsBySource_.erase(it);
+        } else if (auto prevIt = prevById.find(it->first);
+                   prevIt != prevById.end() &&
+                   (prevIt->second.url != srcIt->url || prevIt->second.type != srcIt->type)) {
+            it = validatorsBySource_.erase(it);
         } else {
             ++it;
         }
@@ -1828,6 +1848,9 @@ bool CalendarSyncEngine::addOrUpdateSource(CalendarSource source, std::string* o
 
     for (auto& existing : config_.sources) {
         if (existing.id == source.id) {
+            if (existing.url != source.url || existing.type != source.type) {
+                validatorsBySource_.erase(existing.id);
+            }
             existing.name = source.name;
             existing.type = source.type;
             existing.url = source.url;
@@ -1854,6 +1877,7 @@ bool CalendarSyncEngine::removeSource(std::string_view sourceId) {
     const size_t before = config_.sources.size();
     std::erase_if(config_.sources, [&](const CalendarSource& s) { return s.id == sourceId; });
     cacheBySource_.erase(std::string(sourceId));
+    validatorsBySource_.erase(std::string(sourceId));
     if (config_.sources.size() != before) {
         ++revision_;
         return true;
@@ -1889,33 +1913,205 @@ bool CalendarSyncEngine::shouldSync(int64_t nowUtcSec) const noexcept {
     return (nowUtcSec - lastGlobalSyncTime_) >= intervalSec;
 }
 
+std::optional<std::string> resolveAndValidateRedirectUrl(SourceType type, std::string_view currentUrl,
+                                                         std::string_view locationHeader) {
+    if (type == SourceType::LocalIcsFile) return std::nullopt;
+    std::string loc = trimCopy(locationHeader);
+    if (loc.empty() || loc.size() > 2048) return std::nullopt;
+    for (unsigned char c : loc) {
+        if (c < 0x20 || c == 0x7F || c == ' ') return std::nullopt;
+    }
+    if (const size_t hashPos = loc.find('#'); hashPos != std::string::npos) {
+        loc.resize(hashPos);
+    }
+    if (loc.empty()) return std::nullopt;
+
+    const bool currentIsHttps = isHttpsUrl(currentUrl);
+    const size_t curSchemeEnd = currentUrl.find("://");
+    if (curSchemeEnd == std::string_view::npos) return std::nullopt;
+    const std::string curScheme = asciiLower(currentUrl.substr(0, curSchemeEnd));
+    if (curScheme != "http" && curScheme != "https") return std::nullopt;
+
+    const std::string_view curRest = currentUrl.substr(curSchemeEnd + 3);
+    const size_t curPathPos = curRest.find_first_of("/?#");
+    const std::string_view curAuthority =
+        (curPathPos == std::string_view::npos) ? curRest : curRest.substr(0, curPathPos);
+    if (curAuthority.empty()) return std::nullopt;
+    const std::string origin = curScheme + "://" + std::string(curAuthority);
+
+    std::string resolved;
+    const std::string locLower = asciiLower(loc);
+    if (locLower.starts_with("http://") || locLower.starts_with("https://")) {
+        resolved = std::move(loc);
+    } else if (loc.starts_with("//")) {
+        resolved = curScheme + ":" + loc;
+    } else if (loc.front() == '/') {
+        resolved = origin + loc;
+    } else if (loc.find("://") != std::string::npos || loc.find(':') < loc.find_first_of("/?#")) {
+        // Explicit non-HTTP/HTTPS scheme such as file:, javascript:, ftp:
+        return std::nullopt;
+    } else if (loc.front() == '?') {
+        std::string_view basePath = "/";
+        if (curPathPos != std::string_view::npos && curRest[curPathPos] == '/') {
+            const std::string_view pathAndMore = curRest.substr(curPathPos);
+            const size_t qPos = pathAndMore.find_first_of("?#");
+            basePath = (qPos == std::string_view::npos) ? pathAndMore : pathAndMore.substr(0, qPos);
+        }
+        resolved = origin + std::string(basePath) + loc;
+    } else {
+        std::string baseDir = "/";
+        if (curPathPos != std::string_view::npos && curRest[curPathPos] == '/') {
+            const std::string_view pathAndMore = curRest.substr(curPathPos);
+            const size_t qPos = pathAndMore.find_first_of("?#");
+            const std::string_view purePath =
+                (qPos == std::string_view::npos) ? pathAndMore : pathAndMore.substr(0, qPos);
+            const size_t lastSlash = purePath.rfind('/');
+            if (lastSlash != std::string_view::npos) {
+                baseDir = std::string(purePath.substr(0, lastSlash + 1));
+            }
+        }
+        resolved = origin + baseDir + loc;
+    }
+
+    if (currentIsHttps && !isHttpsUrl(resolved)) {
+        return std::nullopt;
+    }
+    if (!isValidSourceUrl(type, resolved)) {
+        return std::nullopt;
+    }
+    return resolved;
+}
+
+std::vector<CalendarSyncEngine::SourceFetchPayload>
+fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
+                               const std::unordered_map<std::string, FetchCacheValidators>& validatorsBySource,
+                               ICalendarFetchAdapter& adapter, int64_t nowUtcSec, int localUtcOffsetSec,
+                               size_t maxConcurrency) {
+    std::vector<CalendarSyncEngine::SourceFetchPayload> results(sources.size());
+    if (sources.empty()) return results;
+
+    IcsParseOptions parseOpts;
+    parseOpts.localUtcOffsetSec = localUtcOffsetSec;
+    parseOpts.windowStartUtcSec = nowUtcSec - 12 * 3600;
+    parseOpts.windowEndUtcSec = nowUtcSec + 48 * 3600;
+    parseOpts.maxOccurrencesPerEvent = 64;
+
+    auto processIndex = [&](size_t idx) {
+        const auto& s = sources[idx];
+        CalendarSyncEngine::SourceFetchPayload p;
+        p.sourceId = s.id;
+        FetchCacheValidators validators{};
+        if (auto it = validatorsBySource.find(s.id); it != validatorsBySource.end()) {
+            validators = it->second;
+        }
+        FetchResult fetched = adapter.fetch(s, kMaxFetchResponseBytes, validators);
+        p.ok = fetched.ok;
+        p.notModified = fetched.notModified;
+        p.etag = std::move(fetched.etag);
+        p.lastModified = std::move(fetched.lastModified);
+        p.error = redactSensitiveText(fetched.error);
+        if (p.ok && !p.notModified) {
+            auto parsed = parseIcsContent(fetched.body, parseOpts);
+            for (auto& ev : parsed.events) {
+                ev.sourceId = s.id;
+                ev.sourceName = s.name;
+                ev.colorHex = s.colorHex;
+            }
+            for (auto& td : parsed.todos) {
+                td.sourceId = s.id;
+                td.sourceName = s.name;
+            }
+            p.parsed = std::move(parsed);
+            p.hasParsed = true;
+        }
+        results[idx] = std::move(p);
+    };
+
+    const size_t clampedConcurrency = std::max<size_t>(1, std::min(maxConcurrency, sources.size()));
+    if (clampedConcurrency == 1) {
+        for (size_t i = 0; i < sources.size(); ++i) {
+            processIndex(i);
+        }
+        return results;
+    }
+
+    std::atomic<size_t> nextIndex{0};
+    std::vector<std::jthread> workers;
+    workers.reserve(clampedConcurrency);
+    for (size_t w = 0; w < clampedConcurrency; ++w) {
+        workers.emplace_back([&]() {
+            for (;;) {
+                const size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= sources.size()) break;
+                processIndex(idx);
+            }
+        });
+    }
+    workers.clear(); // join all workers before returning
+    return results;
+}
+
+std::unordered_map<std::string, FetchCacheValidators> CalendarSyncEngine::cacheValidatorsSnapshot() const {
+    return validatorsBySource_;
+}
+
 size_t CalendarSyncEngine::syncNow(int64_t nowUtcSec, int localUtcOffsetSec) {
     if (!adapter_) return 0;
-    std::vector<SourceFetchPayload> payloads;
-    payloads.reserve(config_.sources.size());
+    std::vector<CalendarSource> enabledSources;
+    enabledSources.reserve(config_.sources.size());
     for (const auto& s : config_.sources) {
-        if (!s.enabled) continue;
-        SourceFetchPayload p;
-        p.sourceId = s.id;
-        FetchResult fetched = adapter_->fetch(s, kMaxFetchResponseBytes);
-        p.ok = fetched.ok;
-        p.icsBody = std::move(fetched.body);
-        p.error = redactSensitiveText(fetched.error);
-        payloads.push_back(std::move(p));
+        if (s.enabled) enabledSources.push_back(s);
     }
-    return applyFetchedPayloads(payloads, nowUtcSec, localUtcOffsetSec);
+    auto payloads = fetchAndParseSourcesConcurrent(enabledSources, validatorsBySource_, *adapter_, nowUtcSec,
+                                                   localUtcOffsetSec, kMaxConcurrentFetches);
+    return applyFetchedPayloads(std::move(payloads), nowUtcSec, localUtcOffsetSec);
 }
 
 size_t CalendarSyncEngine::applyFetchedPayloads(const std::vector<SourceFetchPayload>& payloads, int64_t nowUtcSec,
                                                 int localUtcOffsetSec) {
+    auto copy = payloads;
+    return applyFetchedPayloads(std::move(copy), nowUtcSec, localUtcOffsetSec);
+}
+
+size_t CalendarSyncEngine::applyFetchedPayloads(std::vector<SourceFetchPayload>&& payloads, int64_t nowUtcSec,
+                                                int localUtcOffsetSec) {
     size_t okCount = 0;
-    for (const auto& p : payloads) {
+    for (auto& p : payloads) {
         auto it = std::find_if(config_.sources.begin(), config_.sources.end(),
                                [&](const CalendarSource& s) { return s.id == p.sourceId; });
         if (it == config_.sources.end()) continue;
         if (!p.ok) {
             it->lastError = redactSensitiveText(p.error.empty() ? "同步失败" : p.error);
             if (it->lastError.size() > 256) it->lastError.resize(256);
+            continue;
+        }
+        if (!p.etag.empty() || !p.lastModified.empty()) {
+            auto& val = validatorsBySource_[it->id];
+            if (!p.etag.empty()) val.etag = std::move(p.etag);
+            if (!p.lastModified.empty()) val.lastModified = std::move(p.lastModified);
+        }
+        if (p.notModified) {
+            it->lastSyncTime = nowUtcSec;
+            it->lastError.clear();
+            ++okCount;
+            continue;
+        }
+        if (p.hasParsed) {
+            for (auto& ev : p.parsed.events) {
+                ev.sourceId = it->id;
+                ev.sourceName = it->name;
+                ev.colorHex = it->colorHex;
+            }
+            for (auto& td : p.parsed.todos) {
+                td.sourceId = it->id;
+                td.sourceName = it->name;
+            }
+            it->lastSyncTime = nowUtcSec;
+            it->lastError.clear();
+            it->eventCount = static_cast<uint32_t>(p.parsed.events.size());
+            it->todoCount = static_cast<uint32_t>(p.parsed.todos.size());
+            cacheBySource_[it->id] = SourceCache{std::move(p.parsed.events), std::move(p.parsed.todos)};
+            ++okCount;
             continue;
         }
         if (ingestSourceIcs(it->id, p.icsBody, nowUtcSec, localUtcOffsetSec)) {

@@ -1,14 +1,22 @@
 #pragma once
 #include "ai_session.h"
+#include <windows.h>
+#undef GetObject
+#include <winhttp.h>
+#include "handles.h"
 #include <winrt/Windows.Data.Json.h>
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace island {
@@ -16,11 +24,15 @@ namespace island {
 /// 原版 AI 额度扩展引擎（1:1 复刻 Rust/crates/lyric-native/src/ai_quota*.rs）。
 /// 支持 Codex / Claude / Antigravity / Cursor 本机实时额度读取、DPAPI 解密凭证、
 /// 以及 DeepSeek / OpenRouter / Kimi / GLM / New API / Sub2API 等外部来源查询。
-/// 采用常驻后台线程 + 条件变量唤醒，triggerRefresh 永不阻塞 Named Pipe IPC 线程。
+/// 采用常驻后台线程 + 有界并发探测 + 共享 WinHTTP 会话 + 增量发布，triggerRefresh 永不阻塞 Named Pipe IPC 线程。
 class AiQuotaMonitor {
 public:
     using Object = winrt::Windows::Data::Json::JsonObject;
     using Array = winrt::Windows::Data::Json::JsonArray;
+    using HttpHook =
+        std::function<std::optional<std::string>(HINTERNET session, const std::wstring& url, const std::wstring& method,
+                                                 const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                                                 const std::string& body, bool ignoreSelfSigned, int timeoutMs)>;
 
     AiQuotaMonitor() = default;
     ~AiQuotaMonitor();
@@ -44,8 +56,11 @@ public:
     /// 删除指定来源的 DPAPI 凭证文件并清理缓存读数。
     void removeSource(const std::wstring& id, const std::filesystem::path& dataDir);
 
-    /// 停止后台线程（仅在进程退出析构时调用）。
+    /// 停止后台线程并释放共享 WinHTTP 会话（仅在进程退出析构或测试清理时调用）。
     void stop();
+
+    /// 仅供单元测试注入 HTTP 传输钩子（传空恢复真实 WinHTTP 请求）。
+    void setHttpHookForTest(HttpHook hook);
 
     /// 任务栏/侧边空闲态轻量配额主摘要（供空闲三级回退链使用）。
     struct PrimarySummary {
@@ -96,19 +111,26 @@ private:
     };
 
     mutable std::mutex mutex;
+    std::mutex sessionMutex;
     std::condition_variable cv;
+    UniqueWinHttp httpSession;
     std::vector<Reading> readings;
+    std::unordered_map<std::wstring, uint64_t> removedAtGen;
     PrimarySummary lastValidSummary{};
     bool lastConfigured = false;
     int consecutiveFailures = 0;
     Job nextJob{};
     uint64_t latestGen = 0;
+    std::atomic<uint64_t> latestGenAtomic{0};
     bool stopping = false;
     std::atomic<bool> pending{false};
     int64_t lastPollSec = 0;
+    HttpHook httpHook;
     std::jthread worker;
 
+    HINTERNET ensureHttpSession();
     static Object readingToJson(const Reading& r);
+    static PrimarySummary computePrimarySummary(const std::vector<Reading>& list, bool configured, int64_t nowSec);
     void workerLoop(std::stop_token stop);
 };
 
