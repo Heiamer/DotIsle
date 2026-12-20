@@ -11,9 +11,6 @@ on:
       - 'Cpp/island-core/src/i18n.*'
       - 'Cpp/island-core/src/widget_i18n.h'
       - 'Cpp/island-core/tests/i18n_test.cpp'
-      - 'Cpp/control-center/include/cc/i18n.h'
-      - 'Cpp/control-center/src/i18n.cpp'
-      - 'Cpp/control-center/tests/i18n_test.cpp'
       - '.github/workflows/locale-check.yml'
   push:
     branches:
@@ -49,8 +46,3 @@ jobs:
         run: |
           g++ -std=c++23 -I Cpp/island-core/src Cpp/island-core/tests/i18n_test.cpp Cpp/island-core/src/i18n.cpp -o /tmp/i18n_test
           /tmp/i18n_test
-      - name: Run C++ control-center i18n unit tests
-        run: |
-          cmake -S Cpp/control-center -B "${{ runner.temp }}/cc-i18n-build" -DBUILD_TESTING=ON
-          cmake --build "${{ runner.temp }}/cc-i18n-build" --target i18n_test --parallel
-          ctest --test-dir "${{ runner.temp }}/cc-i18n-build" -R '^i18n_test$' --output-on-failure

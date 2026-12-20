@@ -1,10 +1,12 @@
 // DotIsle control center, MyGo Native UI front-end (formal instruction: native UI
 // only, no WebView). The Go layer renders and routes; every semantic goes through
-// the island's settings pipe or the local JSON stores, exactly like the Rust UI.
+// the island's settings pipe or the local JSON stores, and also serves the
+// headless --lyrics-worker JSON-RPC mode.
 package main
 
 import (
 	"flag"
+	"io"
 	"log"
 	"maps"
 	"os"
@@ -25,6 +27,19 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// tryRunLyricsWorker handles the headless `--lyrics-worker` mode before any
+// GUI or single-instance setup runs. It returns handled=true and an exit code
+// when args requests the worker, or handled=false for interactive GUI launch.
+func tryRunLyricsWorker(args []string, stdin io.Reader, stdout io.Writer, worker func(io.Reader, io.Writer) error) (handled bool, exitCode int) {
+	if len(args) == 1 && args[0] == "--lyrics-worker" {
+		if worker(stdin, stdout) != nil {
+			return true, 1
+		}
+		return true, 0
+	}
+	return false, 0
+}
+
 // tuneGC keeps the resident process small: its live heap is a few megabytes, but
 // the default GOGC=100 keeps a target of twice that plus the churn of a frame
 // build every 90 ms while music plays. A lower percentage pulls the target close
@@ -36,9 +51,9 @@ func tuneGC() {
 }
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--lyrics-worker" {
-		if lyrics.Serve(os.Stdin, os.Stdout) != nil {
-			os.Exit(1)
+	if handled, code := tryRunLyricsWorker(os.Args[1:], os.Stdin, os.Stdout, lyrics.Serve); handled {
+		if code != 0 {
+			os.Exit(code)
 		}
 		return
 	}

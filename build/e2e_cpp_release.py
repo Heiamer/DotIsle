@@ -4,9 +4,9 @@
 
 验收覆盖：
 1. 源码与着色器锁：核对 CMakeLists.txt 版本、git HEAD、crystal.hlsl 锁定 SHA-256；
-2. 运行时包内零污染：严格校验仅含 6 个正式二进制（含默认 MyGo 控制中心 LyricIsland.Center.exe），无 island_poc.exe / 旧 Rust DLL / 私有用户数据；
+2. 运行时包内零污染：严格校验仅含 5 个正式二进制（含默认 MyGo 控制中心 LyricIsland.Center.exe），显式拒绝 DotIsle.Center.Native.exe / island_poc.exe / 旧 Rust DLL / 私有用户数据；
 3. 原生模块与控制中心实加载：运行 LyricIsland.exe --module-check、LyricIsland.Center.exe --check-renderer-build 与无头 --lyrics-worker JSON-RPC 探针，ctypes 实加载 dotisle_desktop.dll 核验 7 个导出符号；
-4. 隔离便携实跑探针（--live-smoke）：复制到独立临时目录冷启动，验证进程存活且无崩溃后优雅退出；
+4. 隔离便携实跑探针（--live-smoke / --process-e2e-only）：在独立临时目录覆盖全新零配置 / 旧配置迁移 / 损坏配置三态拉起 LyricIsland.exe（并校验 LyricIsland.Center.exe --lyrics-worker 退出码），验证进程存活且无崩溃后优雅退出；
 5. 归档与 SHA-256 清单核对：校验 DotIsle-<v>-SHA256.txt / LyricIsland-<v>-SHA256.txt 与本地产物字节级一致；
 6. 三源镜像匿名回验（--public github gitcode gitee）：匿名查询各平台 Release API 并验证附件下载哈希。
 """
@@ -40,18 +40,18 @@ import sign_manifest  # noqa: E402
 # 锁定的 crystal.hlsl SHA-256（严禁修改）
 CRYSTAL_HLSL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
 
-# 正式交付包允许且必需的 6 个二进制文件（默认 MyGo 控制中心 + --lyrics-worker；旧 C++ 控制中心保留至 PR 2 清理）
+# 正式交付包允许且必需的 5 个二进制文件（含默认 MyGo 控制中心与 --lyrics-worker）
 REQUIRED_BINARIES = {
     "LyricIsland.exe",
-    "DotIsle.Center.Native.exe",
     "LyricIsland.Center.exe",
     "DotIsle.Updater.exe",
     "dotisle_core.dll",
     "dotisle_desktop.dll",
 }
 
-# 禁止出现的旧架构或调试残留文件名（小写匹配）
+# 禁止出现的旧架构、已废弃控制中心或调试残留文件名（小写匹配）
 FORBIDDEN_BINARIES = {
+    "dotisle.center.native.exe",
     "island_poc.exe",
     "lyricisland.settings.exe",
     "lyricisland.updater.exe",
@@ -325,24 +325,53 @@ def check_runtime_gate(runtime: Path) -> dict[str, Any]:
     return res
 
 
-def run_live_smoke(runtime: Path) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": []}
-    if os.name != "nt":
-        return {"ok": True, "skipped": "non-windows"}
-    with tempfile.TemporaryDirectory(prefix="dotisle-e2e-smoke-") as tmp:
+THREE_STATE_CONFIGS: dict[str, str | None] = {
+    "fresh": None,
+    "legacy_migration": json.dumps(
+        {
+            "ControlCenterStartPage": "overview",
+            "SettingsTheme": "System",
+            "CapsuleCornerRadius": None,
+            "LegacyCompatFlag": True,
+        },
+        ensure_ascii=False,
+    ),
+    "corrupted_config": '{"SettingsTheme": [corrupted-json',
+}
+
+
+def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: str | None) -> dict[str, Any]:
+    state_res: dict[str, Any] = {"ok": True, "state": state_name, "errors": []}
+    with tempfile.TemporaryDirectory(prefix=f"dotisle-e2e-{state_name}-") as tmp:
         isolated = Path(tmp) / "DotIsle"
         shutil.copytree(runtime, isolated)
+        portable_marker = isolated / "Portable.json"
+        if not portable_marker.exists():
+            portable_marker.write_text('{"portable": true}\n', encoding="utf-8")
+        data_dir = isolated / "Data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        if settings_payload is not None:
+            (data_dir / "settings.json").write_text(settings_payload, encoding="utf-8")
+
         launcher = isolated / "LyricIsland.exe"
-        proc = subprocess.Popen([str(launcher)], cwd=isolated)
+        if not launcher.is_file():
+            return {"ok": False, "state": state_name, "errors": [f"缺少启动器: {launcher}"]}
+
+        env = os.environ.copy()
+        env["DOTISLE_POC_MEDIA"] = "0"
+        env["DOTISLE_TEST_STORE"] = "1"
+        env["LYRICISLAND_TEST_PIPE"] = f"LyricIsland.Settings.test.cpp.e2e.{os.getpid()}.{state_name}"
+
+        proc = subprocess.Popen([str(launcher)], cwd=isolated, env=env)
         try:
-            time.sleep(2.5)
+            time.sleep(2.0)
             code = proc.poll()
             if code is not None:
-                res["ok"] = False
-                res["errors"].append(f"隔离冷启动在 2.5s 内异常退出 (exit={code})")
+                state_res["ok"] = False
+                state_res["errors"].append(f"[{state_name}] 隔离启动在 2.0s 内异常退出 (exit={code})")
             else:
-                res["pid"] = proc.pid
-                res["alive_after_sec"] = 2.5
+                state_res["pid"] = proc.pid
+                state_res["alive_after_sec"] = 2.0
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -351,6 +380,64 @@ def run_live_smoke(runtime: Path) -> dict[str, Any]:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
+            state_res["exit_code_after_stop"] = proc.returncode
+    return state_res
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def run_live_smoke(runtime: Path) -> dict[str, Any]:
+    res: dict[str, Any] = {"ok": True, "errors": [], "states": {}}
+    if not _is_windows():
+        return {"ok": True, "skipped": "non-windows", "states": {}}
+
+    # 1. Verify no DotIsle.Center.Native.exe residual in runtime before launching
+    forbidden_native = runtime / "DotIsle.Center.Native.exe"
+    if forbidden_native.exists():
+        res["ok"] = False
+        res["errors"].append(f"运行时目录存在已废弃的 DotIsle.Center.Native.exe 残留: {forbidden_native}")
+        return res
+
+    # 2. Verify LyricIsland.exe --module-check
+    launcher = runtime / "LyricIsland.exe"
+    if not launcher.is_file():
+        res["ok"] = False
+        res["errors"].append(f"缺少 LyricIsland.exe: {launcher}")
+        return res
+    mod_proc = subprocess.run(
+        [str(launcher), "--module-check"], cwd=runtime, capture_output=True, text=True, timeout=20
+    )
+    res["module_check_exit"] = mod_proc.returncode
+    if mod_proc.returncode != 0:
+        res["ok"] = False
+        res["errors"].append(f"LyricIsland.exe --module-check 失败 (exit={mod_proc.returncode})")
+
+    # 3. Three-state isolated launch checks: fresh / legacy_migration / corrupted_config
+    for state_name, payload in THREE_STATE_CONFIGS.items():
+        st = _run_island_state_smoke(runtime, state_name, payload)
+        res["states"][state_name] = st
+        if not st["ok"]:
+            res["ok"] = False
+            res["errors"].extend(st["errors"])
+
+    # 4. If LyricIsland.Center.exe is present, verify real --lyrics-worker clean exit
+    center_exe = runtime / "LyricIsland.Center.exe"
+    if center_exe.is_file():
+        worker_proc = subprocess.run(
+            [str(center_exe), "--lyrics-worker"],
+            cwd=runtime,
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        res["center_lyrics_worker_exit"] = worker_proc.returncode
+        if worker_proc.returncode != 0:
+            res["ok"] = False
+            res["errors"].append(f"LyricIsland.Center.exe --lyrics-worker 异常退出 (exit={worker_proc.returncode})")
+
     return res
 
 
@@ -695,7 +782,12 @@ def main() -> int:
     ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 5.5.7）")
     ap.add_argument("--runtime", help="已组装的运行时目录（含 6 个正式二进制）")
     ap.add_argument("--assets", help="发布归档输出目录（含 Portable/Setup/SHA256）")
-    ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际冷启动 LyricIsland.exe 验证不崩溃")
+    ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际三态冷启动 LyricIsland.exe 验证不崩溃")
+    ap.add_argument(
+        "--process-e2e-only",
+        action="store_true",
+        help="仅执行真实进程级三态 E2E（全新零配置 / 旧配置迁移 / 损坏配置）并跳过完整 5 二进制资产清单门禁",
+    )
     ap.add_argument(
         "--generate-inventory",
         action="store_true",
@@ -731,9 +823,12 @@ def main() -> int:
     report["gates"]["source"] = check_source_gate(repo, args.version)
     if args.runtime:
         rt = Path(args.runtime).resolve()
-        report["gates"]["runtime"] = check_runtime_gate(rt)
-        if args.live_smoke and report["gates"]["runtime"]["ok"]:
+        if args.process_e2e_only:
             report["gates"]["live_smoke"] = run_live_smoke(rt)
+        else:
+            report["gates"]["runtime"] = check_runtime_gate(rt)
+            if args.live_smoke and report["gates"]["runtime"]["ok"]:
+                report["gates"]["live_smoke"] = run_live_smoke(rt)
     if args.assets:
         report["gates"]["assets"] = check_assets_gate(
             Path(args.assets).resolve(),

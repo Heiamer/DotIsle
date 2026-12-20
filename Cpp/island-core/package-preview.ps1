@@ -3,8 +3,6 @@ $ErrorActionPreference = 'Stop'
 if ($Build -notmatch '^build[-a-zA-Z0-9]*$') { throw 'Use a build directory under island-core' }
 $binary = Join-Path $PSScriptRoot $Build
 $center = (Resolve-Path "$PSScriptRoot\..\..\Go\settings-center").Path
-$nativeCenterSrc = (Resolve-Path "$PSScriptRoot\..\control-center").Path
-$nativeCenterBuild = Join-Path $nativeCenterSrc $Build
 $name = 'DotIsle-Native-Activities-x64-preview'
 $stage = Join-Path $binary ('package-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $runtime = Join-Path $stage $name
@@ -25,13 +23,6 @@ ctest --test-dir $binary -C Release --output-on-failure
 Check 'native tests'
 cmake --install $binary --config Release --prefix $runtime
 Check 'install'
-cmake -S $nativeCenterSrc -B $nativeCenterBuild -G 'Visual Studio 17 2022' -A x64
-Check 'native center configure'
-cmake --build $nativeCenterBuild --config Release --parallel 4
-Check 'native center build'
-ctest --test-dir $nativeCenterBuild -C Release --output-on-failure
-Check 'native center tests'
-Copy-Item (Join-Path $nativeCenterBuild 'Release\DotIsle.Center.Native.exe') (Join-Path $runtime 'DotIsle.Center.Native.exe') -Force
 $centerMod = Join-Path $stage 'center.mod'
 go -C $center run ./cmd/mygo-patch -out $centerMod
 Check 'Go mygo-patch'
@@ -41,7 +32,7 @@ go -C $center test -modfile=$centerMod -tags=dotisle_mygo_fontfile -count=1 -tim
 Check 'Go tests'
 go -C $center build -modfile=$centerMod -tags=dotisle_mygo_fontfile -trimpath -ldflags '-s -w -H=windowsgui' -o "$runtime\LyricIsland.Center.exe" .
 Check 'Go center build'
-$expected = 'LyricIsland.exe','DotIsle.Updater.exe','dotisle_core.dll','dotisle_desktop.dll','DotIsle.Center.Native.exe','LyricIsland.Center.exe'
+$expected = 'LyricIsland.exe','DotIsle.Updater.exe','dotisle_core.dll','dotisle_desktop.dll','LyricIsland.Center.exe'
 $images = Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object Extension -In '.exe','.dll'
 if (Compare-Object $expected $images.Name) { throw 'Unexpected native images' }
 tar.exe -a -cf $archive -C $stage $name
