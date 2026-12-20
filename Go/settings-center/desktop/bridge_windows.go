@@ -137,10 +137,19 @@ type Host struct {
 	OnCommandError func(command, detail string)
 }
 
+const hostCommandQueueSize = 64
+
+type hostCommand struct {
+	Command string
+	Value   map[string]any
+}
+
 type hostProcess struct {
 	process   *os.Process
 	input     *os.File
 	updates   chan []byte
+	commands  chan hostCommand
+	stop      chan struct{}
 	done      chan error
 	closeOnce sync.Once
 }
@@ -150,6 +159,9 @@ func (w *hostProcess) closeInput() {
 		return
 	}
 	w.closeOnce.Do(func() {
+		if w.stop != nil {
+			close(w.stop)
+		}
 		if w.updates != nil {
 			close(w.updates)
 		}
@@ -265,9 +277,9 @@ func (h *Host) Apply(state map[string]any) error {
 
 func consumeHostOutput(
 	output io.Reader,
-	invoke func(string, map[string]any) (map[string]any, error),
+	commands chan<- hostCommand,
+	stop <-chan struct{},
 	stderrOut io.Writer,
-	onError func(command, detail string),
 ) {
 	if output == nil {
 		return
@@ -277,22 +289,20 @@ func consumeHostOutput(
 		line, err := reader.ReadBytes('\n')
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) > 0 {
-			var request struct {
-				Command string
-				Value   map[string]any
-			}
+			var request hostCommand
 			if unmarshalErr := json.Unmarshal(trimmed, &request); unmarshalErr != nil {
 				if stderrOut != nil {
 					fmt.Fprintf(stderrOut, "桌面组件宿主输出 JSON 解析失败: %v\n", unmarshalErr)
 				}
-			} else {
-				RouteWidgetCommandWithCallback(
-					request.Command,
-					request.Value,
-					invoke,
-					stderrOut,
-					onError,
-				)
+			} else if commands != nil {
+				select {
+				case <-stop:
+				case commands <- request:
+				default:
+					if stderrOut != nil {
+						fmt.Fprintf(stderrOut, "桌面组件命令队列已满，丢弃命令: %s\n", request.Command)
+					}
+				}
 			}
 		}
 		if err != nil {
@@ -300,6 +310,48 @@ func consumeHostOutput(
 				fmt.Fprintf(stderrOut, "桌面组件宿主输出读取结束: %v\n", err)
 			}
 			return
+		}
+	}
+}
+
+func dispatchHostCommands(
+	commands <-chan hostCommand,
+	stop <-chan struct{},
+	invoke func(string, map[string]any) (map[string]any, error),
+	stderrOut io.Writer,
+	onError func(command, detail string),
+) {
+	var wrappedOnError func(command, detail string)
+	if onError != nil {
+		wrappedOnError = func(command, detail string) {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			onError(command, detail)
+		}
+	}
+	for {
+		select {
+		case <-stop:
+			return
+		case req, ok := <-commands:
+			if !ok {
+				return
+			}
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			RouteWidgetCommandWithCallback(
+				req.Command,
+				req.Value,
+				invoke,
+				stderrOut,
+				wrappedOnError,
+			)
 		}
 	}
 }
@@ -333,20 +385,30 @@ func (h *Host) startLocked() error {
 		write.Close()
 		return diagnostics.WrapKeyError("err.desktop.host_start_failed", err)
 	}
-	worker := &hostProcess{process: cmd.Process, input: write, updates: make(chan []byte, 1), done: make(chan error, 1)}
+	worker := &hostProcess{
+		process:  cmd.Process,
+		input:    write,
+		updates:  make(chan []byte, 1),
+		commands: make(chan hostCommand, hostCommandQueueSize),
+		stop:     make(chan struct{}),
+		done:     make(chan error, 1),
+	}
 	h.worker = worker
 	onCommandError := h.OnCommandError
 	go func() {
-		consumeHostOutput(
-			output,
-			func(command string, value map[string]any) (map[string]any, error) {
-				return island.Request(command, value)
-			},
-			os.Stderr,
-			onCommandError,
-		)
+		consumeHostOutput(output, worker.commands, worker.stop, os.Stderr)
+		close(worker.commands)
 		worker.done <- cmd.Wait()
 	}()
+	go dispatchHostCommands(
+		worker.commands,
+		worker.stop,
+		func(command string, value map[string]any) (map[string]any, error) {
+			return island.Request(command, value)
+		},
+		os.Stderr,
+		onCommandError,
+	)
 	go func() {
 		defer write.Close()
 		for raw := range worker.updates {
@@ -373,7 +435,7 @@ func (h *Host) Stop() {
 	if worker != nil {
 		worker.closeInput()
 	}
-	sup := h.supLocked()
+	h.supLocked().OnStopped()
 	h.mu.Unlock()
 
 	if worker != nil {
@@ -386,7 +448,6 @@ func (h *Host) Stop() {
 			<-worker.done
 		}
 	}
-	sup.OnStopped()
 }
 
 // RunHost runs in the dedicated child. EOF also stops it if its center exits
