@@ -145,6 +145,14 @@ python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIs
 - **☕ 爱发电赞助**：[**https://afdian.com/a/Dotisle**](https://afdian.com/a/Dotisle) — 你的支持将直接用于持续功能研发、测试环境与分发维护！
 - **⭐ 点亮 Star**：点击页面右上角 **Star**，或分享给同样喜欢桌面美化的朋友。
 
+### 🏆 赞助者名单
+
+感谢以下朋友在爱发电的发电支持，你们的鼓励是点屿持续更新的最大动力！
+
+| 赞助者 |
+| :--- |
+| 💖 爱发电用户_cd84b |
+
 ---
 
 ## ⚖️ 免责声明、许可与反馈
