@@ -836,8 +836,8 @@ function Analyze-BitmapMetrics {
     $stdB = if ($total -gt 0) { [math]::Sqrt([math]::Max(0.0, ($sumB2 / $total) - ($meanB * $meanB))) } else { 0.0 }
     $stdL = if ($total -gt 0) { [math]::Sqrt([math]::Max(0.0, ($sumL2 / $total) - ($meanL * $meanL))) } else { 0.0 }
 
-    # 64-bit dHash (9x8 grayscale grid horizontal gradient)
-    [uint64]$hashBits = 0
+    # 64-bit dHash (9x8 grayscale grid horizontal gradient; per-row byte avoids PS 5.1 uint64 shift overflow)
+    $dHashHex = ""
     for ($hy = 0; $hy -lt 8; $hy++) {
         $py = [int][math]::Min($h - 1, [math]::Floor(($hy + 0.5) * $h / 8.0))
         $rowLumas = New-Object 'double[]' 9
@@ -846,14 +846,15 @@ function Analyze-BitmapMetrics {
             $c = $Bitmap.GetPixel($px, $py)
             $rowLumas[$hx] = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
         }
+        [int]$rowByte = 0
         for ($hx = 0; $hx -lt 8; $hx++) {
-            $hashBits = $hashBits -shl 1
+            $rowByte = ($rowByte -shl 1)
             if ($rowLumas[$hx] -gt $rowLumas[$hx + 1]) {
-                $hashBits = $hashBits -bor [uint64]1
+                $rowByte = ($rowByte -bor 1)
             }
         }
+        $dHashHex += ("{0:x2}" -f $rowByte)
     }
-    $dHashHex = "{0:x16}" -f $hashBits
 
     $fileSize = 0
     if ($OutPath -and (Test-Path -LiteralPath $OutPath)) {
@@ -904,13 +905,13 @@ function Capture-WindowScreenshot {
             error = "Invalid window dimensions for screenshot: ${w}x${h}"
         }
     }
-    $outDir = Split-Path -LiteralPath $OutPath -Parent
-    if ($outDir -and (-not (Test-Path -LiteralPath $outDir))) {
-        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    }
     $bmp = $null
     $g = $null
     try {
+        $outDir = [System.IO.Path]::GetDirectoryName($OutPath)
+        if ($outDir -and (-not (Test-Path -LiteralPath $outDir))) {
+            [void][System.IO.Directory]::CreateDirectory($outDir)
+        }
         $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $method = "PrintWindow"

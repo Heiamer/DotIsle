@@ -1012,6 +1012,15 @@ class QaWindowsUiaE2eTests(unittest.TestCase):
         ):
             self.assertIn(marker, uia_e2e._POWERSHELL_UIA_PROBE_SCRIPT)
 
+    def test_powershell_probe_script_is_ps51_compatible(self) -> None:
+        script = uia_e2e._POWERSHELL_UIA_PROBE_SCRIPT
+        # Windows PowerShell 5.1 中 Split-Path 的 -LiteralPath 与 -Parent 属于互斥参数集
+        self.assertNotIn("Split-Path -LiteralPath", script)
+        self.assertIn("[System.IO.Path]::GetDirectoryName($OutPath)", script)
+        # Windows PowerShell 5.1 中 [uint64] 位移在最高位置 1 时会因有符号 int64 溢出报错
+        self.assertNotIn("[uint64]$hashBits", script)
+        self.assertIn('[int]$rowByte = 0', script)
+
 
 if __name__ == "__main__":
     unittest.main()
