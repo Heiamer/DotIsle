@@ -251,6 +251,15 @@ int main() {
     CHECK(spanOk.valid() && spanOk.x0 == 32.0f && spanOk.x1 == 308.0f, "COUI divider span insets 16px on both edges");
     const auto spanNarrow = CouiWidgetMetrics::listDividerSpan(0.0f, 28.0f);
     CHECK(!spanNarrow.valid(), "COUI divider span safely suppresses when container <= 32px");
+    const auto statCols = CouiWidgetMetrics::wideStatRowColumns(180.0f, 324.0f);
+    CHECK(statCols.valid(), "COUI wide stat row columns are valid on 4x2 card");
+    CHECK(statCols.labelLeft == 196.0f && statCols.labelRight == 240.0f && statCols.valueLeft == 248.0f &&
+              statCols.valueRight == 308.0f,
+          "COUI wide stat row columns align cleanly with 16px inset and 8px gap");
+    CHECK(statCols.gap() >= CouiWidgetMetrics::kStatRowColumnGap && statCols.labelRight < statCols.valueLeft,
+          "COUI wide stat row label and value columns never overlap");
+    const auto statColsNarrow = CouiWidgetMetrics::wideStatRowColumns(0.0f, 36.0f);
+    CHECK(!statColsNarrow.valid(), "COUI wide stat row columns safely suppress on degenerate container");
     CHECK(wCouiLight.divider == 0x000000u && std::fabs(wCouiLight.dividerAlpha - 20.0f / 255.0f) < 1e-4f,
           "couiLight divider uses #14000000");
     CHECK(wCouiDark.divider == 0xffffffu && std::fabs(wCouiDark.dividerAlpha - 36.0f / 255.0f) < 1e-4f,

@@ -362,6 +362,34 @@ struct CouiWidgetMetrics {
         if (x1 <= x0) return {left, left};
         return {x0, x1};
     }
+
+    static constexpr float kStatRowInset = 16.0f;
+    static constexpr float kStatRowLabelWidth = 44.0f;
+    static constexpr float kStatRowColumnGap = 8.0f;
+
+    struct StatRowColumns {
+        float labelLeft = 0.0f;
+        float labelRight = 0.0f;
+        float valueLeft = 0.0f;
+        float valueRight = 0.0f;
+        constexpr bool valid() const noexcept {
+            return labelRight > labelLeft && valueLeft > labelRight && valueRight > valueLeft;
+        }
+        constexpr float gap() const noexcept { return valueLeft - labelRight; }
+    };
+
+    static constexpr StatRowColumns wideStatRowColumns(float groupLeft, float groupRight) noexcept {
+        const float innerLeft = groupLeft + kStatRowInset;
+        const float innerRight = groupRight - kStatRowInset;
+        if (innerRight <= innerLeft + kStatRowColumnGap) {
+            return {innerLeft, innerLeft, innerLeft, innerLeft};
+        }
+        const float maxLabelW = (innerRight - innerLeft - kStatRowColumnGap) * 0.5f;
+        const float labelW = std::min(kStatRowLabelWidth, std::max(0.0f, maxLabelW));
+        const float labelRight = innerLeft + labelW;
+        const float valueLeft = labelRight + kStatRowColumnGap;
+        return {innerLeft, labelRight, valueLeft, innerRight};
+    }
 };
 
 struct WidgetTokens {

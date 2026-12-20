@@ -16,6 +16,8 @@
 #include "squircle.h"
 #include "utf8_util.h"
 #include "widget_render_cache.h"
+#include "a11y_policy.h"
+#include "widget_interaction.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -36,8 +38,10 @@
 #include <cwctype>
 #include <utility>
 #include <windowsx.h>
+#include <dwmapi.h>
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -235,6 +239,17 @@ struct TodoTarget {
     Text id;
 };
 
+struct WidgetHoverTarget {
+    float left = 0.f;
+    float top = 0.f;
+    float width = 0.f;
+    float height = 0.f;
+    float cornerRadius = 8.f;
+    bool isMenuButton = false;
+
+    bool valid() const noexcept { return width > 0.f && height > 0.f; }
+};
+
 struct WidgetRenderData {
     Text previousClock;
     float tickMix = 1.f;
@@ -249,6 +264,10 @@ struct WidgetRenderData {
     Object config{nullptr};
     Object widgetData{nullptr};
     bool dropHover = false;
+    WidgetHoverTarget hoverTarget{};
+    float hoverMix = 0.f;
+    float pressMix = 0.f;
+    float pressScale = 1.f;
 };
 
 AppleTokens tokensFor(const WidgetRenderData& d) {
@@ -1100,6 +1119,11 @@ void drawInlineRuns(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, const Te
         if (FAILED(tk.dw->CreateTextLayout(run.text.data(), static_cast<UINT32>(run.text.size()), run.fmt, availW,
                                            lineH, &layout)))
             continue;
+        ComPtr<IDWriteInlineObject> ellipsis;
+        if (SUCCEEDED(tk.dw->CreateEllipsisTrimmingSign(run.fmt, &ellipsis))) {
+            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            layout->SetTrimming(&trim, ellipsis.Get());
+        }
         if (run.tabular && tnumTypo) {
             layout->SetTypography(tnumTypo.Get(), DWRITE_TEXT_RANGE{0, static_cast<UINT32>(run.text.size())});
         }
@@ -1425,6 +1449,12 @@ void drawCouiTabularText(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, con
     if (!fmt || rawText.empty() || rc.right <= rc.left) return;
     std::wstring translated = i18n::trText(rawText);
     if (tk.dw) {
+        if (fmt->GetWordWrapping() == DWRITE_WORD_WRAPPING_NO_WRAP) {
+            const float center = (rc.top + rc.bottom) * 0.5f;
+            const float half = std::max((rc.bottom - rc.top) * 0.5f, fmt->GetFontSize());
+            rc.top = center - half;
+            rc.bottom = center + half;
+        }
         const float maxW = std::max(1.f, rc.right - rc.left);
         const float maxH = std::max(1.f, rc.bottom - rc.top);
         ComPtr<IDWriteTextLayout> layout;
@@ -2739,13 +2769,16 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
             {L"内存", percent(L"memoryPercent")},
             {L"电量", percent(L"batteryPercent")},
         };
+        const auto statCols = M::wideStatRowColumns(rx, rx + rw);
         for (int i = 0; i < 3; ++i) {
             const float ry = top + static_cast<float>(i) * rowH;
             if (M::shouldDrawListDivider(i, 3)) drawCouiListDivider(rt, brush, rx, rx + rw, ry, c);
-            drawText(rt, brush, fSub.Get(), stats[i].name, D2D1::RectF(rx + 16.f, ry, rx + 64.f, ry + rowH),
-                     c.textTertiary);
-            drawCouiTabularText(rt, brush, tk, fNumR.Get(), stats[i].val,
-                                D2D1::RectF(rx + 60.f, ry, w - pad - 16.f, ry + rowH), c.textPrimary);
+            if (statCols.valid()) {
+                drawText(rt, brush, fSub.Get(), stats[i].name,
+                         D2D1::RectF(statCols.labelLeft, ry, statCols.labelRight, ry + rowH), c.textTertiary);
+                drawCouiTabularText(rt, brush, tk, fNumR.Get(), stats[i].val,
+                                    D2D1::RectF(statCols.valueLeft, ry, statCols.valueRight, ry + rowH), c.textPrimary);
+            }
         }
     }
     return true;
@@ -4523,11 +4556,16 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         auto* shell = c.coui ? res.shellCoui.Get() : res.shell.Get();
 
         rt->BeginDraw();
+        const bool hasPressScale = std::abs(d.pressScale - 1.f) > 1e-4f;
+        const D2D1::Matrix3x2F cardXf =
+            hasPressScale ? D2D1::Matrix3x2F::Scale(d.pressScale, d.pressScale, D2D1::Point2F(w * 0.5f, h * 0.5f))
+                          : D2D1::Matrix3x2F::Identity();
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         brush->SetColor(D2D1::ColorF(1.f, 1.f, 1.f, 1.f));
         brush->SetOpacity(1.f);
         rt->Clear(D2D1::ColorF(0, 0, 0, 0));
 
+        rt->SetTransform(cardXf);
         paintWidgetSurface(rt, shell, brush, w, h, d, c);
         // overflow: hidden 严格裁剪内部全部子元素
         rt->PushLayer(D2D1::LayerParameters(cardRc, shell), res.clipLayer.Get());
@@ -4536,12 +4574,38 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             const float designWidth = w > h ? 340.f : 164.f;
             const float zoom = surface_layout::fit(w, h, designWidth, 164.f);
             rt->SetTransform(D2D1::Matrix3x2F::Scale(zoom, zoom) *
-                             D2D1::Matrix3x2F::Translation((w - designWidth * zoom) * .5f, (h - 164.f * zoom) * .5f));
+                             D2D1::Matrix3x2F::Translation((w - designWidth * zoom) * .5f, (h - 164.f * zoom) * .5f) *
+                             cardXf);
             paintWidgetContent(d2d, rt, brush, tk, designWidth, 164.f, d, c);
         } else {
             paintWidgetContent(d2d, rt, brush, tk, w, h, d, c);
         }
-        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        rt->SetTransform(cardXf);
+        if (d.hoverTarget.valid() && (d.hoverMix > 1e-3f || d.pressMix > 1e-3f)) {
+            const D2D1_RECT_F hr =
+                D2D1::RectF(d.hoverTarget.left, d.hoverTarget.top, d.hoverTarget.left + d.hoverTarget.width,
+                            d.hoverTarget.top + d.hoverTarget.height);
+            const float rad =
+                std::min(d.hoverTarget.cornerRadius, std::min(d.hoverTarget.width, d.hoverTarget.height) * 0.5f);
+            const uint32_t hlRgb = c.light ? 0x000000u : 0xffffffu;
+            const float hlAlpha = std::clamp(0.08f * d.hoverMix + 0.12f * d.pressMix, 0.f, 0.24f);
+            brush->SetColor(D2D1::ColorF(hlRgb, hlAlpha));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(hr, rad, rad), brush);
+            if (d.pressMix > 0.15f) {
+                brush->SetColor(D2D1::ColorF(hlRgb, 0.18f * d.pressMix));
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(hr, rad, rad), brush, 1.f);
+            }
+            if (d.hoverTarget.isMenuButton) {
+                const float cx = (hr.left + hr.right) * 0.5f;
+                const float cy = (hr.top + hr.bottom) * 0.5f;
+                const float dotAlpha = std::clamp(0.65f * std::max(d.hoverMix, d.pressMix), 0.f, 0.85f);
+                brush->SetColor(D2D1::ColorF(c.textPrimary, dotAlpha));
+                for (int dot = -1; dot <= 1; ++dot) {
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + static_cast<float>(dot) * 4.5f, cy), 1.35f, 1.35f),
+                                    brush);
+                }
+            }
+        }
         rt->PopLayer();
 
         paintWidgetRim(rt, shell, brush, h, c);
@@ -4549,6 +4613,7 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             island::a11y::drawFocusRing(rt, brush, focusedNode->bounds, focusedNode->cornerRadius,
                                         island::a11y::cachedSystemFocusRingStyle());
         }
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
         const HRESULT endHr = rt->EndDraw();
         if (FAILED(endHr)) {
             activeCache->reset();
@@ -4620,6 +4685,158 @@ bool renderPreviewPng(UINT width, UINT height, const WidgetRenderData& data, std
 
 // ---------- 原生桌面小组件窗口管理器 ----------
 
+double monotonicSeconds() noexcept {
+    static const double invFreq = [] {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        return freq.QuadPart > 0 ? (1.0 / static_cast<double>(freq.QuadPart)) : 0.0;
+    }();
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return static_cast<double>(counter.QuadPart) * invFreq;
+}
+
+void wakeWidgetLoop() noexcept {
+    std::lock_guard wlk(g_wakeMutex);
+    if (g_wakeEvent) SetEvent(g_wakeEvent);
+}
+
+uint32_t queryDwmFrameIntervalMs() noexcept {
+    DWM_TIMING_INFO timing{};
+    timing.cbSize = sizeof(timing);
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing))) {
+        return island::widget_interaction::frameIntervalMsFromDwmRefresh(timing.rateCompose.uiNumerator,
+                                                                         timing.rateCompose.uiDenominator);
+    }
+    return island::widget_interaction::kDefaultFrameIntervalMs;
+}
+
+bool isWidgetMotionAllowed(const Object& root) {
+    if (!root) return true;
+    auto settings = namedObj(root, L"settings");
+    const bool anim = !settings || settings.GetNamedBoolean(L"Animation", true);
+    const bool reduce = settings && settings.GetNamedBoolean(L"ReduceMotionEnabled", false);
+    bool persistentReduce = false;
+    if (auto persistent = namedObj(settings, L"persistent")) {
+        persistentReduce = persistent.GetNamedBoolean(L"reducedMotion", false);
+    }
+    return island::a11y::isAppMotionAllowed(anim, reduce, persistentReduce);
+}
+
+LRESULT CALLBACK snapPreviewWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+struct SnapPreviewWindow {
+    HWND hwnd = nullptr;
+    IWICImagingFactory* wic = nullptr;
+    ID2D1Factory* d2d = nullptr;
+    bool visible = false;
+    UINT cachedW = 0;
+    UINT cachedH = 0;
+    bool cachedValid = true;
+    bool cachedLight = false;
+    bool cachedCoui = false;
+    std::vector<uint8_t> pixels;
+
+    void ensureCreated() {
+        if (hwnd) return;
+        hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                               L"DotIsle.DesktopWidget.SnapPreview", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                               GetModuleHandleW(nullptr), nullptr);
+    }
+
+    bool renderGhost(UINT pxW, UINT pxH, bool validSlot, bool light, bool coui, float effScale) {
+        if (!wic || !d2d || pxW == 0 || pxH == 0) return false;
+        ComPtr<IWICBitmap> bmp;
+        if (FAILED(wic->CreateBitmap(pxW, pxH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp))) {
+            return false;
+        }
+        const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
+        ComPtr<ID2D1RenderTarget> rt;
+        if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) return false;
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        ComPtr<ID2D1SolidColorBrush> brush;
+        if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush))) return false;
+
+        const float inset = std::max(1.5f, 1.5f * effScale);
+        const float radius = std::min((coui ? kCouiOuterRadius : kOuterRadius) * effScale,
+                                      std::min(static_cast<float>(pxW), static_cast<float>(pxH)) * 0.45f);
+        const D2D1_RECT_F rc = D2D1::RectF(inset, inset, std::max(inset + 1.f, static_cast<float>(pxW) - inset),
+                                           std::max(inset + 1.f, static_cast<float>(pxH) - inset));
+        auto shell = makeSquircle(d2d, rc, radius);
+
+        const uint32_t accentRgb = validSlot ? (light ? kBlueLight : kBlueDark) : (light ? kRedLight : kRedDark);
+        const float fillAlpha = validSlot ? (light ? 0.16f : 0.20f) : (light ? 0.18f : 0.24f);
+        const float strokeAlpha = validSlot ? 0.80f : 0.88f;
+        const float strokeW = std::clamp(2.f * effScale, 1.5f, 4.f);
+
+        rt->BeginDraw();
+        rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+        if (shell) {
+            brush->SetColor(D2D1::ColorF(accentRgb, fillAlpha));
+            rt->FillGeometry(shell.Get(), brush.Get());
+            brush->SetColor(D2D1::ColorF(accentRgb, strokeAlpha));
+            rt->DrawGeometry(shell.Get(), brush.Get(), strokeW);
+        } else {
+            const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rc, radius, radius);
+            brush->SetColor(D2D1::ColorF(accentRgb, fillAlpha));
+            rt->FillRoundedRectangle(rr, brush.Get());
+            brush->SetColor(D2D1::ColorF(accentRgb, strokeAlpha));
+            rt->DrawRoundedRectangle(rr, brush.Get(), strokeW);
+        }
+        if (FAILED(rt->EndDraw())) return false;
+
+        pixels.resize(static_cast<size_t>(pxW) * pxH * 4);
+        return SUCCEEDED(bmp->CopyPixels(nullptr, pxW * 4, static_cast<UINT>(pixels.size()), pixels.data()));
+    }
+
+    void show(HWND draggedHwnd, RECT rect, bool validSlot, bool light, bool coui, float effScale) {
+        const UINT pxW = static_cast<UINT>(std::max<long>(1L, rect.right - rect.left));
+        const UINT pxH = static_cast<UINT>(std::max<long>(1L, rect.bottom - rect.top));
+        ensureCreated();
+        if (!hwnd) return;
+        const bool needRender = pixels.empty() || cachedW != pxW || cachedH != pxH || cachedValid != validSlot ||
+                                cachedLight != light || cachedCoui != coui;
+        if (needRender) {
+            if (!renderGhost(pxW, pxH, validSlot, light, coui, effScale)) return;
+            cachedW = pxW;
+            cachedH = pxH;
+            cachedValid = validSlot;
+            cachedLight = light;
+            cachedCoui = coui;
+        }
+        SetWindowPos(hwnd, draggedHwnd ? draggedHwnd : HWND_BOTTOM, rect.left, rect.top, static_cast<int>(pxW),
+                     static_cast<int>(pxH), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        presentLayered(hwnd, rect.left, rect.top, pxW, pxH, pixels);
+        visible = true;
+    }
+
+    void hide() noexcept {
+        if (hwnd && visible) {
+            ShowWindow(hwnd, SW_HIDE);
+            visible = false;
+        }
+    }
+
+    void destroy() noexcept {
+        if (hwnd) {
+            DestroyWindow(hwnd);
+            hwnd = nullptr;
+        }
+        visible = false;
+        pixels.clear();
+        wic = nullptr;
+        d2d = nullptr;
+    }
+
+    ~SnapPreviewWindow() { destroy(); }
+};
+
 struct WidgetWindow {
     std::wstring id;
     std::wstring kind;
@@ -4633,6 +4850,7 @@ struct WidgetWindow {
     UINT w = 164;
     UINT h = 164;
     float scale = 1.25f;
+    float monitorDpiScale = 1.0f;
     int waterGoal = 2000;
     double revision = 0;
     bool locked = false;
@@ -4641,17 +4859,26 @@ struct WidgetWindow {
     ULONGLONG tickStarted = 0;
     int pressedAction = 0;
 
-    int actionAt(LPARAM pos) const {
-        const float px = GET_X_LPARAM(pos) / scale, py = GET_Y_LPARAM(pos) / scale;
+    float effectiveScale() const noexcept { return island::computeEffectiveWidgetScale(scale, monitorDpiScale); }
+    void setMonitorDpi(UINT dpi) noexcept { monitorDpiScale = island::monitorDpiScaleFromDpi(dpi); }
+
+    int actionAt(LPARAM pos, WidgetHoverTarget* hitBoxOut = nullptr) const {
+        const float eff = effectiveScale();
+        const float px = GET_X_LPARAM(pos) / eff, py = GET_Y_LPARAM(pos) / eff;
         const bool coui = island::accessible::isCouiWidgetTheme(island::accessible::parseWidgetTheme(material, true));
+        auto hit = [&](float left, float top, float width, float height, float rad, int code) {
+            if (hitBoxOut) *hitBoxOut = WidgetHoverTarget{left, top, width, height, rad, false};
+            return code;
+        };
         if (kind == L"focus" || kind == L"pomodoro") {
             if (coui && w >= 260) {
                 const float left = static_cast<float>(w) - 16.f - 96.f;
-                if (px >= left && px < left + 96.f && py >= 48.f && py < 84.f) return 6;
+                if (px >= left && px < left + 96.f && py >= 48.f && py < 84.f)
+                    return hit(left, 48.f, 96.f, 36.f, 18.f, 6);
                 return 0;
             }
             const float left = w < 260 ? 42.f : 166.f, top = w < 260 ? 124.f : 102.f;
-            if (px >= left && px < left + 80 && py >= top && py < top + 26) return 6;
+            if (px >= left && px < left + 80 && py >= top && py < top + 26) return hit(left, top, 80.f, 26.f, 13.f, 6);
         }
         if (kind == L"quickDock" || kind == L"shortcuts") {
             constexpr int quick[]{16, 17, 14, 22}, shortcuts[]{15, 21, 22, 23};
@@ -4661,7 +4888,8 @@ struct WidgetWindow {
                     if (px >= pad && px < static_cast<float>(w) - pad && py >= 58.f && py < 114.f) {
                         const float segW = (static_cast<float>(w) - pad * 2.f) / 4.f;
                         const int idx = std::clamp(static_cast<int>((px - pad) / segW), 0, 3);
-                        return kind == L"quickDock" ? quick[idx] : shortcuts[idx];
+                        return hit(pad + static_cast<float>(idx) * segW, 58.f, segW, 56.f, 14.f,
+                                   kind == L"quickDock" ? quick[idx] : shortcuts[idx]);
                     }
                     return 0;
                 }
@@ -4671,7 +4899,8 @@ struct WidgetWindow {
                     auto col = columns.span(2, i % 2), row = rows.span(2, i / 2);
                     if (px >= col.start && px < col.start + col.length && py >= row.start &&
                         py < row.start + row.length)
-                        return kind == L"quickDock" ? quick[i] : shortcuts[i];
+                        return hit(col.start, row.start, col.length, row.length, 14.f,
+                                   kind == L"quickDock" ? quick[i] : shortcuts[i]);
                 }
                 return 0;
             }
@@ -4679,17 +4908,23 @@ struct WidgetWindow {
             for (int i = 0; i < 4; ++i) {
                 auto col = columns.span(2, i % 2), row = rows.span(2, i / 2);
                 if (px >= col.start && px < col.start + col.length && py >= row.start && py < row.start + row.length)
-                    return kind == L"quickDock" ? quick[i] : shortcuts[i];
+                    return hit(col.start, row.start, col.length, row.length, 12.f,
+                               kind == L"quickDock" ? quick[i] : shortcuts[i]);
             }
         }
         if (kind == L"whiteNoise" && px >= 0 && px < w && py >= 0 && py < h) {
-            if (w < 260 ? py >= 110 : std::hypot(px - (w - 46), py - 104) < 26) return 10;
+            if (w < 260 ? py >= 110 : std::hypot(px - (w - 46), py - 104) < 26) {
+                if (w < 260) return hit(16.f, 110.f, static_cast<float>(w) - 32.f, 38.f, 14.f, 10);
+                return hit(static_cast<float>(w) - 72.f, 78.f, 52.f, 52.f, 26.f, 10);
+            }
         }
         if (kind == L"music") {
             if (coui) {
                 const float pad = (h >= 260) ? 18.f : 16.f;
                 if (w < 260 && h < 260) {
-                    if (std::hypot(px - (static_cast<float>(w) - pad - 17.f), py - (pad + 17.f)) < 20.f) return 19;
+                    const float cx = static_cast<float>(w) - pad - 17.f;
+                    const float cy = pad + 17.f;
+                    if (std::hypot(px - cx, py - cy) < 20.f) return hit(cx - 20.f, cy - 20.f, 40.f, 40.f, 20.f, 19);
                     return 0;
                 }
                 const float barH = (h >= 260) ? 44.f : 38.f;
@@ -4697,30 +4932,45 @@ struct WidgetWindow {
                 if (px >= pad && px < static_cast<float>(w) - pad && py >= barTop && py < barTop + barH) {
                     const float segW = (static_cast<float>(w) - pad * 2.f) / 3.f;
                     const int idx = std::clamp(static_cast<int>((px - pad) / segW), 0, 2);
-                    return 18 + idx;
+                    return hit(pad + static_cast<float>(idx) * segW, barTop, segW, barH, barH * 0.5f, 18 + idx);
                 }
                 return 0;
             }
             if (h < 260) {
-                if (w < 260 && std::hypot(px - (w - 34), py - 34) < 18) return 19;
+                if (w < 260 && std::hypot(px - (w - 34), py - 34) < 18)
+                    return hit(static_cast<float>(w) - 52.f, 16.f, 36.f, 36.f, 18.f, 19);
                 if (w >= 260 && std::abs(py - 92) < 20) {
-                    for (int i = -1; i <= 1; ++i)
-                        if (std::abs(px - (w + 144) * .5f - i * 46) < 20) return 19 + i;
+                    for (int i = -1; i <= 1; ++i) {
+                        const float cx = (static_cast<float>(w) + 144.f) * .5f + static_cast<float>(i) * 46.f;
+                        if (std::abs(px - cx) < 20) return hit(cx - 18.f, 74.f, 36.f, 36.f, 18.f, 19 + i);
+                    }
                 }
             }
             if (h >= 300 && py >= 268 && py <= 314) {
-                for (int i = -1; i <= 1; ++i)
-                    if (std::abs(px - w * .5f - i * 68) < 24) return 19 + i;
+                for (int i = -1; i <= 1; ++i) {
+                    const float cx = static_cast<float>(w) * .5f + static_cast<float>(i) * 68.f;
+                    if (std::abs(px - cx) < 24) return hit(cx - 22.f, 269.f, 44.f, 44.f, 22.f, 19 + i);
+                }
             }
         }
         return 0;
     }
     bool dragging = false;
+    bool pendingDrag = false;
     std::vector<TodoTarget> todoTargets;
     Text pressedTodo;
-    Text todoAt(LPARAM pos) const {
+    Text todoAt(LPARAM pos, WidgetHoverTarget* hitBoxOut = nullptr) const {
+        const float eff = effectiveScale();
+        const float px = GET_X_LPARAM(pos) / eff;
+        const float py = GET_Y_LPARAM(pos) / eff;
         for (const auto& target : todoTargets) {
-            if (target.box.contains(GET_X_LPARAM(pos) / scale, GET_Y_LPARAM(pos) / scale)) return target.id;
+            if (target.box.contains(px, py)) {
+                if (hitBoxOut) {
+                    *hitBoxOut = WidgetHoverTarget{
+                        target.box.left, target.box.top, target.box.width, target.box.height, 8.f, false};
+                }
+                return target.id;
+            }
         }
         return {};
     }
@@ -4729,13 +4979,18 @@ struct WidgetWindow {
     POINT dragStartCursor{};
     POINT dragStartWin{};
     std::vector<WidgetWindow*>* peers = nullptr;
+    SnapPreviewWindow* snapPreview = nullptr;
     bool needsPlacement = true;
     bool autoPlace = true;
     POINT saved{LONG_MIN, LONG_MIN};
     RECT workArea{};
-    SIZE pixels() const { return {std::lround(w * scale), std::lround(h * scale)}; }
+    SIZE pixels() const {
+        const float eff = effectiveScale();
+        return {std::lround(w * eff), std::lround(h * eff)};
+    }
     RECT bounds() const { return {x, y, x + pixels().cx, y + pixels().cy}; }
     ULONGLONG nextPaint = 0;
+    bool dirty = true;
     bool pressedMenuButton = false;
     bool dropRegistered = false;
     bool dropHover = false;
@@ -4745,10 +5000,22 @@ struct WidgetWindow {
     bool shelfDragPending = false;
     int shelfPressedChip = -1;
     POINT shelfDragStart{};
+    bool trackingMouse = false;
+    bool hoveringInteractive = false;
+    bool motionAllowed = true;
+    WidgetHoverTarget activeHoverTarget{};
+    island::widget_interaction::WidgetPressSpring pressSpring{};
+    island::widget_interaction::WidgetSnapSpring snapSpring{};
     a11y::SurfaceUiaHost uia;
     HWND priorForeground = nullptr;
     bool keyboardFocused = false;
     WidgetRenderCache renderCache;
+
+    bool anyControlPressed() const noexcept {
+        return pressedAction != 0 || !pressedTodo.empty() || !pressedPluginButton.empty() || pressedMenuButton ||
+               shelfPressedChip != -1;
+    }
+
     ~WidgetWindow() {
         renderCache.reset();
         uia.disconnect();
@@ -4828,7 +5095,7 @@ void syncWidgetA11y(WidgetWindow& widget) {
     snap.rootName = widgetAccessibleName(widget);
     snap.rootRole = a11y::A11yRole::Group;
     snap.interactive = true;
-    snap.dpiScale = widget.scale;
+    snap.dpiScale = widget.effectiveScale();
     snap.rootBounds = a11y::DipRect{0.f, 0.f, static_cast<float>(widget.w), static_cast<float>(widget.h)};
 
     a11y::A11yNode primary{};
@@ -4868,7 +5135,9 @@ void syncWidgetA11y(WidgetWindow& widget) {
                                      if (widget.hwnd) {
                                          widget.keyboardFocused = true;
                                          a11y::activateForKeyboardFocus(widget.hwnd);
+                                         widget.dirty = true;
                                          widget.nextPaint = 0;
+                                         wakeWidgetLoop();
                                      }
                                      widget.uia.notifyFocusChanged();
                                      return true;
@@ -5311,9 +5580,11 @@ void showWidgetMenu(WidgetWindow& widget, POINT cursor) {
         if (widget.locked) return;
         const RECT area = availableSpace(widget.x, widget.y);
         const island::single_pointer::WorkArea work{area.left, area.top, area.right, area.bottom};
-        const long width = std::lround(widget.w * widget.scale);
-        const long height = std::lround(widget.h * widget.scale);
-        const long step = std::max<long>(16, std::lround(island::single_pointer::kWidgetNudgeDp * widget.scale));
+        const SIZE px = widget.pixels();
+        const long width = px.cx;
+        const long height = px.cy;
+        const long step =
+            std::max<long>(16, std::lround(island::single_pointer::kWidgetNudgeDp * widget.effectiveScale()));
         using Action = island::single_pointer::WidgetMoveAction;
         Action action = Action::nudgeUp;
         switch (choice) {
@@ -5393,7 +5664,8 @@ void arrangeWidgets(WidgetWindow& owner) {
     std::stable_sort(movable.begin(), movable.end(), [](auto* a, auto* b) { return a->pixels().cy > b->pixels().cy; });
     const auto reserved = occupied.size();
     for (auto* peer : movable) {
-        auto rect = widget_grid::place(work, {peer->x, peer->y}, peer->pixels(), peer->scale, occupied, true);
+        auto rect =
+            widget_grid::place(work, {peer->x, peer->y}, peer->pixels(), peer->effectiveScale(), occupied, true);
         RECT overlap{};
         for (auto& other : occupied)
             if (IntersectRect(&overlap, &rect, &other)) {
@@ -5405,40 +5677,52 @@ void arrangeWidgets(WidgetWindow& owner) {
     for (size_t i = 0; i < movable.size(); ++i)
         positionWidget(*movable[i], occupied[reserved + i], true);
 }
-const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM position) {
-    const float x = GET_X_LPARAM(position) / widget.scale, y = GET_Y_LPARAM(position) / widget.scale;
+const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM position,
+                                       WidgetHoverTarget* hitBoxOut = nullptr) {
+    const float eff = widget.effectiveScale();
+    const float x = GET_X_LPARAM(position) / eff, y = GET_Y_LPARAM(position) / eff;
     for (unsigned index = 0; index < widget.pluginButtons.size(); ++index) {
-        if (extensionButtonBox(static_cast<float>(widget.w), static_cast<float>(widget.h), index,
-                               static_cast<unsigned>(widget.pluginButtons.size()))
-                .contains(x, y))
+        const auto box = extensionButtonBox(static_cast<float>(widget.w), static_cast<float>(widget.h), index,
+                                            static_cast<unsigned>(widget.pluginButtons.size()));
+        if (box.contains(x, y)) {
+            if (hitBoxOut) *hitBoxOut = WidgetHoverTarget{box.left, box.top, box.width, box.height, 10.f, false};
             return &widget.pluginButtons[index];
+        }
     }
     return nullptr;
 }
 
 // Returns >= 0 for staged chip index, -2 for drag-all area, -3 for mode toggle pill, -1 for non-item area (drag widget).
-int dropzoneHitTest(const WidgetWindow& widget, LPARAM position) {
+int dropzoneHitTest(const WidgetWindow& widget, LPARAM position, WidgetHoverTarget* hitBoxOut = nullptr) {
     if (widget.kind != L"dropzone") return -1;
-    const float x = GET_X_LPARAM(position) / widget.scale;
-    const float y = GET_Y_LPARAM(position) / widget.scale;
+    const float eff = widget.effectiveScale();
+    const float x = GET_X_LPARAM(position) / eff;
+    const float y = GET_Y_LPARAM(position) / eff;
     const float w = static_cast<float>(widget.w);
     const float h = static_cast<float>(widget.h);
     const bool isSmall = (w < 240.f);
+    auto hit = [&](float left, float top, float width, float height, float rad, int code) {
+        if (hitBoxOut) *hitBoxOut = WidgetHoverTarget{left, top, width, height, rad, false};
+        return code;
+    };
     if (isSmall) {
-        if (x >= w * 0.5f - 34.f && x <= w * 0.5f + 34.f && y >= 116.f && y <= 138.f) return -3;
-        if (!widget.shelfItems.empty() && x >= 18.f && x <= w - 18.f && y >= 24.f && y <= 112.f) return -2;
+        if (x >= w * 0.5f - 34.f && x <= w * 0.5f + 34.f && y >= 116.f && y <= 138.f)
+            return hit(w * 0.5f - 34.f, 116.f, 68.f, 22.f, 11.f, -3);
+        if (!widget.shelfItems.empty() && x >= 18.f && x <= w - 18.f && y >= 24.f && y <= 112.f)
+            return hit(18.f, 24.f, w - 36.f, 88.f, 12.f, -2);
         return -1;
     }
     const float pillY = h - 42.f;
-    if (x >= 164.f && x <= 228.f && y >= pillY && y <= pillY + 22.f) return -3;
+    if (x >= 164.f && x <= 228.f && y >= pillY && y <= pillY + 22.f) return hit(164.f, pillY, 64.f, 22.f, 11.f, -3);
     if (!widget.shelfItems.empty()) {
         const size_t maxRows = (h >= 240.f) ? 5u : 2u;
         const size_t show = std::min<size_t>(widget.shelfItems.size(), maxRows);
         for (size_t idx = 0; idx < show; ++idx) {
             const float ry = 48.f + static_cast<float>(idx) * 28.f;
-            if (x >= 164.f && x <= w - 16.f && y >= ry && y <= ry + 24.f) return static_cast<int>(idx);
+            if (x >= 164.f && x <= w - 16.f && y >= ry && y <= ry + 24.f)
+                return hit(164.f, ry, w - 180.f, 24.f, 10.f, static_cast<int>(idx));
         }
-        if (x >= 16.f && x <= 146.f && y >= 20.f && y <= h - 20.f) return -2;
+        if (x >= 16.f && x <= 146.f && y >= 20.f && y <= h - 20.f) return hit(16.f, 20.f, 130.f, h - 40.f, 12.f, -2);
     }
     return -1;
 }
@@ -5496,6 +5780,7 @@ void syncDropzoneShelf(WidgetWindow& widget, const Object& root) {
         si.missing = row.GetNamedBoolean(L"missing", false);
         widget.shelfItems.push_back(std::move(si));
     }
+    widget.dirty = true;
     widget.nextPaint = 0;
 }
 
@@ -5507,6 +5792,7 @@ void ensureDropzoneTarget(WidgetWindow& widget, HANDLE wakeEvent) {
         dnd::FileDropCallbacks cb;
         cb.onDragEnter = [raw, wakeEvent](POINTL, DWORD keyState, DWORD allowed) -> DWORD {
             raw->dropHover = true;
+            raw->dirty = true;
             raw->nextPaint = 0;
             if (wakeEvent) SetEvent(wakeEvent);
             return shelf::resolveDropEffect(shelf::modeFromString(raw->shelfMode), keyState, allowed);
@@ -5516,11 +5802,13 @@ void ensureDropzoneTarget(WidgetWindow& widget, HANDLE wakeEvent) {
         };
         cb.onDragLeave = [raw, wakeEvent]() {
             raw->dropHover = false;
+            raw->dirty = true;
             raw->nextPaint = 0;
             if (wakeEvent) SetEvent(wakeEvent);
         };
         cb.onDrop = [raw, wakeEvent](std::vector<std::wstring> paths, DWORD, DWORD) {
             raw->dropHover = false;
+            raw->dirty = true;
             raw->nextPaint = 0;
             if (wakeEvent) SetEvent(wakeEvent);
             try {
@@ -5545,11 +5833,51 @@ void ensureDropzoneTarget(WidgetWindow& widget, HANDLE wakeEvent) {
     }
 }
 
-bool widgetMenuButtonHit(const WidgetWindow& widget, LPARAM position) {
-    const float x = GET_X_LPARAM(position) / widget.scale;
-    const float y = GET_Y_LPARAM(position) / widget.scale;
-    return island::single_pointer::widgetMenuButtonBox(static_cast<float>(widget.w), static_cast<float>(widget.h))
-        .contains(x, y);
+bool widgetMenuButtonHit(const WidgetWindow& widget, LPARAM position, WidgetHoverTarget* hitBoxOut = nullptr) {
+    const float eff = widget.effectiveScale();
+    const float x = GET_X_LPARAM(position) / eff;
+    const float y = GET_Y_LPARAM(position) / eff;
+    const auto box =
+        island::single_pointer::widgetMenuButtonBox(static_cast<float>(widget.w), static_cast<float>(widget.h));
+    if (box.contains(x, y)) {
+        if (hitBoxOut) *hitBoxOut = WidgetHoverTarget{box.left, box.top, box.width, box.height, 12.f, true};
+        return true;
+    }
+    return false;
+}
+
+bool resolveWidgetHoverTarget(const WidgetWindow& widget, LPARAM position, WidgetHoverTarget& out) {
+    out = {};
+    if (widget.actionAt(position, &out) != 0) return true;
+    if (!widget.todoTargets.empty() && !widget.todoAt(position, &out).empty()) return true;
+    if (const auto* btn = widgetPluginHit(widget, position, &out); btn && btn->enabled) return true;
+    if (widgetMenuButtonHit(widget, position, &out)) return true;
+    if (widget.kind == L"dropzone" && dropzoneHitTest(widget, position, &out) != -1) return true;
+    return false;
+}
+
+struct SnapCandidate {
+    RECT rect{};
+    bool valid = true;
+};
+
+SnapCandidate computeDragSnapCandidate(const WidgetWindow& widget) {
+    std::vector<RECT> occupied;
+    if (widget.peers) {
+        for (auto* peer : *widget.peers) {
+            if (peer && peer != &widget) occupied.push_back(peer->bounds());
+        }
+    }
+    const auto size = widget.pixels();
+    const auto work = availableSpace(widget.x + size.cx / 2, widget.y + size.cy / 2);
+    const RECT rect = widget_grid::place(work, {widget.x, widget.y}, size, widget.effectiveScale(), occupied, false);
+    RECT overlap{};
+    for (const auto& other : occupied) {
+        if (IntersectRect(&overlap, &rect, &other)) {
+            return {rect, false};
+        }
+    }
+    return {rect, true};
 }
 
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -5561,7 +5889,9 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         a11y::activateForKeyboardFocus(hwnd);
         self->uia.state().enterFocusMode();
         self->uia.notifyFocusChanged();
+        self->dirty = true;
         self->nextPaint = 0;
+        wakeWidgetLoop();
         return 1;
     }
     switch (msg) {
@@ -5579,7 +5909,9 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             syncWidgetA11y(*self);
             self->uia.state().enterFocusMode();
             self->uia.notifyFocusChanged();
+            self->dirty = true;
             self->nextPaint = 0;
+            wakeWidgetLoop();
         }
         return 0;
     case WM_KILLFOCUS:
@@ -5588,7 +5920,9 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->uia.state().exitFocusMode();
             a11y::restorePassiveNoActivate(hwnd, nullptr);
             self->priorForeground = nullptr;
+            self->dirty = true;
             self->nextPaint = 0;
+            wakeWidgetLoop();
         }
         return 0;
     case WM_KEYDOWN:
@@ -5600,22 +5934,59 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 HWND prev = std::exchange(self->priorForeground, nullptr);
                 self->keyboardFocused = false;
                 a11y::restorePassiveNoActivate(hwnd, prev);
+                self->dirty = true;
                 self->nextPaint = 0;
+                wakeWidgetLoop();
                 return 0;
             }
             if (res.focusChanged) {
                 self->uia.notifyFocusChanged();
+                self->dirty = true;
                 self->nextPaint = 0;
+                wakeWidgetLoop();
             }
             if (!res.activatedId.empty()) {
                 invokeWidgetNode(*self, res.activatedId);
+                self->dirty = true;
                 self->nextPaint = 0;
+                wakeWidgetLoop();
             }
             if (res.handled) return 0;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_DESTROY:
-        if (self) self->uia.disconnect();
+        if (self) {
+            if (self->snapPreview) self->snapPreview->hide();
+            self->uia.disconnect();
+        }
+        return 0;
+    case WM_SETCURSOR:
+        if (self && LOWORD(lp) == HTCLIENT) {
+            using island::widget_interaction::WidgetCursorKind;
+            const auto cursorKind =
+                island::widget_interaction::resolveWidgetCursor(self->dragging, self->hoveringInteractive);
+            LPCWSTR idc = IDC_ARROW;
+            if (cursorKind == WidgetCursorKind::SizeAll)
+                idc = IDC_SIZEALL;
+            else if (cursorKind == WidgetCursorKind::Hand)
+                idc = IDC_HAND;
+            SetCursor(LoadCursorW(nullptr, idc));
+            return TRUE;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_MOUSELEAVE:
+        if (self) {
+            self->trackingMouse = false;
+            if (self->hoveringInteractive || !self->anyControlPressed()) {
+                self->hoveringInteractive = false;
+                if (!self->anyControlPressed()) {
+                    self->pressSpring.setInteraction(false, false, monotonicSeconds(), self->motionAllowed);
+                    self->dirty = true;
+                    self->nextPaint = 0;
+                    wakeWidgetLoop();
+                }
+            }
+        }
         return 0;
     case WM_CONTEXTMENU:
         if (self) {
@@ -5630,11 +6001,19 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CAPTURECHANGED:
         if (self) {
+            const double nowSec = monotonicSeconds();
+            if (self->snapPreview) self->snapPreview->hide();
+            self->pendingDrag = false;
             if (self->dragging) {
                 self->dragging = false;
                 const auto start = self->dragStartWin;
-                positionWidget(*self, {start.x, start.y}, false);
+                self->snapSpring.start(static_cast<double>(self->x), static_cast<double>(self->y), start.x, start.y,
+                                       nowSec, self->motionAllowed, false);
+                if (!self->snapSpring.animating) {
+                    positionWidget(*self, {start.x, start.y}, false);
+                }
             }
+            const bool hadPress = self->anyControlPressed();
             self->pressedPluginButton.clear();
             self->pressedTodo.clear();
             self->pressedAction = 0;
@@ -5642,47 +6021,86 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->pressedMenuButton = false;
             self->shelfDragPending = false;
             self->shelfPressedChip = -1;
+            if (hadPress) {
+                self->pressSpring.setInteraction(self->hoveringInteractive, false, nowSec, self->motionAllowed);
+            }
+            self->dirty = true;
+            self->nextPaint = 0;
+            wakeWidgetLoop();
         }
         return 0;
-    case WM_LBUTTONDOWN:
-        if (self && (self->pressedAction = self->actionAt(lp)) != 0) {
+    case WM_LBUTTONDOWN: {
+        if (!self) return 0;
+        const double nowSec = monotonicSeconds();
+        self->snapSpring.cancel();
+        WidgetHoverTarget hitBox{};
+        if ((self->pressedAction = self->actionAt(lp, &hitBox)) != 0) {
+            self->activeHoverTarget = hitBox;
+            self->hoveringInteractive = true;
+            self->pressSpring.setInteraction(true, true, nowSec, self->motionAllowed);
+            self->dirty = true;
+            self->nextPaint = 0;
+            wakeWidgetLoop();
             SetCapture(hwnd);
             return 0;
         }
-        if (self && !self->todoTargets.empty()) {
-            self->pressedTodo = self->todoAt(lp);
+        if (!self->todoTargets.empty()) {
+            self->pressedTodo = self->todoAt(lp, &hitBox);
             if (!self->pressedTodo.empty()) {
+                self->activeHoverTarget = hitBox;
+                self->hoveringInteractive = true;
+                self->pressSpring.setInteraction(true, true, nowSec, self->motionAllowed);
+                self->dirty = true;
+                self->nextPaint = 0;
+                wakeWidgetLoop();
                 SetCapture(hwnd);
                 return 0;
             }
         }
-        if (self) {
-            if (auto button = widgetPluginHit(*self, lp)) {
-                if (button->enabled) {
-                    self->pressedPluginButton = button->id;
-                    self->pressedPluginId = safeField(self->config, L"pluginId");
-                    SetCapture(hwnd);
-                }
-                return 0;
+        if (auto button = widgetPluginHit(*self, lp, &hitBox)) {
+            if (button->enabled) {
+                self->pressedPluginButton = button->id;
+                self->pressedPluginId = safeField(self->config, L"pluginId");
+                self->activeHoverTarget = hitBox;
+                self->hoveringInteractive = true;
+                self->pressSpring.setInteraction(true, true, nowSec, self->motionAllowed);
+                self->dirty = true;
+                self->nextPaint = 0;
+                wakeWidgetLoop();
+                SetCapture(hwnd);
             }
+            return 0;
         }
-        if (self && widgetMenuButtonHit(*self, lp)) {
+        if (widgetMenuButtonHit(*self, lp, &hitBox)) {
             self->pressedMenuButton = true;
+            self->activeHoverTarget = hitBox;
+            self->hoveringInteractive = true;
+            self->pressSpring.setInteraction(true, true, nowSec, self->motionAllowed);
+            self->dirty = true;
+            self->nextPaint = 0;
+            wakeWidgetLoop();
             SetCapture(hwnd);
             return 0;
         }
-        if (self && self->kind == L"dropzone") {
-            int hit = dropzoneHitTest(*self, lp);
+        if (self->kind == L"dropzone") {
+            int hit = dropzoneHitTest(*self, lp, &hitBox);
             if (hit != -1) {
                 self->shelfPressedChip = hit;
                 self->shelfDragPending = (hit >= 0 || hit == -2);
                 GetCursorPos(&self->shelfDragStart);
+                self->activeHoverTarget = hitBox;
+                self->hoveringInteractive = true;
+                self->pressSpring.setInteraction(true, true, nowSec, self->motionAllowed);
+                self->dirty = true;
+                self->nextPaint = 0;
+                wakeWidgetLoop();
                 SetCapture(hwnd);
                 return 0;
             }
         }
-        if (self && !self->locked) {
-            self->dragging = true;
+        if (!self->locked) {
+            self->pendingDrag = true;
+            self->dragging = false;
             self->dragStartCursor = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ClientToScreen(hwnd, &self->dragStartCursor);
             RECT r{};
@@ -5691,34 +6109,97 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetCapture(hwnd);
         }
         return 0;
-    case WM_MOUSEMOVE:
-        if (self && self->shelfDragPending && (wp & MK_LBUTTON)) {
+    }
+    case WM_MOUSEMOVE: {
+        if (!self) return 0;
+        if (!self->trackingMouse) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            if (TrackMouseEvent(&tme)) self->trackingMouse = true;
+        }
+        if (self->shelfDragPending && (wp & MK_LBUTTON)) {
             POINT cur{};
             GetCursorPos(&cur);
-            int cxDrag = std::max(4, GetSystemMetrics(SM_CXDRAG));
-            int cyDrag = std::max(4, GetSystemMetrics(SM_CYDRAG));
-            if (std::abs(cur.x - self->shelfDragStart.x) >= cxDrag ||
-                std::abs(cur.y - self->shelfDragStart.y) >= cyDrag) {
+            const long cxDrag = std::max<long>(4L, GetSystemMetrics(SM_CXDRAG));
+            const long cyDrag = std::max<long>(4L, GetSystemMetrics(SM_CYDRAG));
+            if (island::widget_interaction::exceedsDragThreshold(self->shelfDragStart.x, self->shelfDragStart.y, cur.x,
+                                                                 cur.y, cxDrag, cyDrag)) {
                 int targetChip = self->shelfPressedChip;
                 self->shelfDragPending = false;
                 self->shelfPressedChip = -1;
+                self->pressSpring.setInteraction(false, false, monotonicSeconds(), self->motionAllowed);
+                self->dirty = true;
+                self->nextPaint = 0;
+                wakeWidgetLoop();
                 ReleaseCapture();
                 beginDropzoneDragOut(*self, targetChip);
             }
             return 0;
         }
-        if (self && self->dragging && (wp & MK_LBUTTON)) {
+        if (self->pendingDrag && (wp & MK_LBUTTON)) {
+            POINT cur{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &cur);
+            const long cxDrag = std::max<long>(4L, GetSystemMetrics(SM_CXDRAG));
+            const long cyDrag = std::max<long>(4L, GetSystemMetrics(SM_CYDRAG));
+            if (island::widget_interaction::exceedsDragThreshold(self->dragStartCursor.x, self->dragStartCursor.y,
+                                                                 cur.x, cur.y, cxDrag, cyDrag)) {
+                self->pendingDrag = false;
+                self->dragging = true;
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            }
+        }
+        if (self->dragging && (wp & MK_LBUTTON)) {
             POINT cur{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ClientToScreen(hwnd, &cur);
             self->x = self->dragStartWin.x + (cur.x - self->dragStartCursor.x);
             self->y = self->dragStartWin.y + (cur.y - self->dragStartCursor.y);
             SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            if (self->snapPreview) {
+                const auto candidate = computeDragSnapCandidate(*self);
+                const auto theme = island::accessible::parseWidgetTheme(self->material, true);
+                const bool light = (theme == island::accessible::WidgetTheme::SolidLight ||
+                                    theme == island::accessible::WidgetTheme::CouiLight);
+                const bool coui = island::accessible::isCouiWidgetTheme(theme);
+                self->snapPreview->show(hwnd, candidate.rect, candidate.valid, light, coui, self->effectiveScale());
+            }
+            return 0;
+        }
+        if (!self->pendingDrag && !self->dragging) {
+            WidgetHoverTarget hitBox{};
+            const bool isHovered = resolveWidgetHoverTarget(*self, lp, hitBox);
+            const bool boxChanged = isHovered && (std::abs(hitBox.left - self->activeHoverTarget.left) > 0.5f ||
+                                                  std::abs(hitBox.top - self->activeHoverTarget.top) > 0.5f ||
+                                                  std::abs(hitBox.width - self->activeHoverTarget.width) > 0.5f ||
+                                                  std::abs(hitBox.height - self->activeHoverTarget.height) > 0.5f ||
+                                                  hitBox.isMenuButton != self->activeHoverTarget.isMenuButton);
+            if (isHovered != self->hoveringInteractive || boxChanged) {
+                self->hoveringInteractive = isHovered;
+                if (isHovered) self->activeHoverTarget = hitBox;
+                self->pressSpring.setInteraction(isHovered, self->anyControlPressed(), monotonicSeconds(),
+                                                 self->motionAllowed);
+                self->dirty = true;
+                self->nextPaint = 0;
+                wakeWidgetLoop();
+            }
         }
         return 0;
-    case WM_LBUTTONUP:
-        if (self && self->pressedAction) {
+    }
+    case WM_LBUTTONUP: {
+        if (!self) return 0;
+        const double nowSec = monotonicSeconds();
+        auto finishControlRelease = [&]() {
+            WidgetHoverTarget hitBox{};
+            const bool stillHovered = resolveWidgetHoverTarget(*self, lp, hitBox);
+            self->hoveringInteractive = stillHovered;
+            if (stillHovered) self->activeHoverTarget = hitBox;
+            self->pressSpring.setInteraction(stillHovered, false, nowSec, self->motionAllowed);
+            self->dirty = true;
+            self->nextPaint = 0;
+            wakeWidgetLoop();
+        };
+        if (self->pressedAction) {
             const int action = std::exchange(self->pressedAction, 0);
             ReleaseCapture();
+            finishControlRelease();
             if (action == self->actionAt(lp)) {
                 try {
                     runWidgetAction(*self, action);
@@ -5728,9 +6209,10 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        if (self && !self->pressedTodo.empty()) {
+        if (!self->pressedTodo.empty()) {
             auto id = std::exchange(self->pressedTodo, Text{});
             ReleaseCapture();
+            finishControlRelease();
             if (id == self->todoAt(lp)) {
                 try {
                     Object value;
@@ -5743,10 +6225,11 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        if (self && self->shelfPressedChip != -1) {
+        if (self->shelfPressedChip != -1) {
             int pressed = std::exchange(self->shelfPressedChip, -1);
             self->shelfDragPending = false;
             ReleaseCapture();
+            finishControlRelease();
             int hit = dropzoneHitTest(*self, lp);
             if (hit == pressed) {
                 try {
@@ -5763,11 +6246,12 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        if (self && !self->pressedPluginButton.empty()) {
+        if (!self->pressedPluginButton.empty()) {
             auto button = widgetPluginHit(*self, lp);
             auto id = std::exchange(self->pressedPluginButton, Text{});
             auto plugin = std::exchange(self->pressedPluginId, Text{});
             ReleaseCapture();
+            finishControlRelease();
             if (button && button->enabled && button->id == id && safeField(self->config, L"pluginId") == plugin) {
                 try {
                     Object value;
@@ -5781,9 +6265,10 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        if (self && self->pressedMenuButton) {
+        if (self->pressedMenuButton) {
             self->pressedMenuButton = false;
             ReleaseCapture();
+            finishControlRelease();
             if (widgetMenuButtonHit(*self, lp)) {
                 POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 ClientToScreen(hwnd, &pt);
@@ -5795,45 +6280,75 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        if (self && self->dragging) {
+        if (self->pendingDrag) {
+            self->pendingDrag = false;
+            ReleaseCapture();
+            return 0;
+        }
+        if (self->dragging) {
             self->dragging = false;
             ReleaseCapture();
+            if (self->snapPreview) self->snapPreview->hide();
             if (self->x != self->dragStartWin.x || self->y != self->dragStartWin.y) {
                 try {
-                    std::vector<RECT> occupied;
-                    for (auto* peer : *self->peers)
-                        if (peer != self) occupied.push_back(peer->bounds());
-                    const auto size = self->pixels();
-                    const auto work = availableSpace(self->x + size.cx / 2, self->y + size.cy / 2);
-                    auto rect = widget_grid::place(work, {self->x, self->y}, size, self->scale, occupied, false);
-                    RECT overlap{};
-                    for (auto& other : occupied)
-                        if (IntersectRect(&overlap, &rect, &other)) {
-                            const auto start = self->dragStartWin;
-                            positionWidget(*self, {start.x, start.y}, false);
-                            return 0;
-                        }
-                    positionWidget(*self, rect, true);
+                    const auto candidate = computeDragSnapCandidate(*self);
+                    const long targetX = candidate.valid ? candidate.rect.left : self->dragStartWin.x;
+                    const long targetY = candidate.valid ? candidate.rect.top : self->dragStartWin.y;
+                    const bool saveOnSettle = candidate.valid;
+                    self->snapSpring.start(static_cast<double>(self->x), static_cast<double>(self->y), targetX, targetY,
+                                           nowSec, self->motionAllowed, saveOnSettle);
+                    if (!self->snapSpring.animating) {
+                        const SIZE px = self->pixels();
+                        positionWidget(*self, {targetX, targetY, targetX + px.cx, targetY + px.cy}, saveOnSettle);
+                    } else {
+                        wakeWidgetLoop();
+                    }
                 } catch (...) {
                     MessageBeep(MB_ICONWARNING);
                 }
             }
         }
         return 0;
+    }
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE: {
         refreshWidgetHighContrast();
         g_hcRepaintNeeded.store(true, std::memory_order_release);
-        std::lock_guard wlk(g_wakeMutex);
-        if (g_wakeEvent) SetEvent(g_wakeEvent);
+        wakeWidgetLoop();
         return 0;
     }
-    case WM_DISPLAYCHANGE:
     case WM_DPICHANGED: {
-        if (self) self->renderCache.reset();
+        if (self) {
+            const UINT newDpi = HIWORD(wp) ? HIWORD(wp) : LOWORD(wp);
+            self->setMonitorDpi(newDpi);
+            const SIZE px = self->pixels();
+            if (const auto* suggested = reinterpret_cast<const RECT*>(lp)) {
+                self->x = suggested->left;
+                self->y = suggested->top;
+                SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, px.cx, px.cy, SWP_NOACTIVATE | SWP_NOZORDER);
+                self->workArea = availableSpace(self->x, self->y);
+            } else {
+                SetWindowPos(hwnd, HWND_BOTTOM, self->x, self->y, px.cx, px.cy,
+                             SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            self->renderCache.reset();
+            self->dirty = true;
+            self->nextPaint = 0;
+        }
         g_hcRepaintNeeded.store(true, std::memory_order_release);
-        std::lock_guard wlk(g_wakeMutex);
-        if (g_wakeEvent) SetEvent(g_wakeEvent);
+        wakeWidgetLoop();
+        return 0;
+    }
+    case WM_DISPLAYCHANGE: {
+        if (self) {
+            self->setMonitorDpi(GetDpiForWindow(hwnd));
+            self->workArea = availableSpace(self->x, self->y);
+            self->renderCache.reset();
+            self->dirty = true;
+            self->nextPaint = 0;
+        }
+        g_hcRepaintNeeded.store(true, std::memory_order_release);
+        wakeWidgetLoop();
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     case WM_WINDOWPOSCHANGING: {
@@ -6006,6 +6521,13 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         wc.lpszClassName = L"DotIsle.DesktopWidget.Native";
         RegisterClassW(&wc);
 
+        WNDCLASSW ghostWc{};
+        ghostWc.lpfnWndProc = snapPreviewWndProc;
+        ghostWc.hInstance = GetModuleHandleW(nullptr);
+        ghostWc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        ghostWc.lpszClassName = L"DotIsle.DesktopWidget.SnapPreview";
+        RegisterClassW(&ghostWc);
+
         ComPtr<IWICImagingFactory> wic;
         ComPtr<ID2D1Factory> d2d;
         ComPtr<IDWriteFactory> dw;
@@ -6014,17 +6536,27 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                             reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
 
+        SnapPreviewWindow snapPreview;
+        snapPreview.wic = wic.Get();
+        snapPreview.d2d = d2d.Get();
+
         const TextKit fonts(dw.Get());
         std::vector<uint8_t> sharedPixels;
         std::map<std::wstring, std::unique_ptr<WidgetWindow>> windows;
         std::vector<WidgetWindow*> peers;
         uint64_t seenVersion = 0;
-        ULONGLONG lastPaintMs = 0;
+        ULONGLONG lastHistoryMs = 0;
         Object parsedRoot{nullptr};
 
-        bool clockAnimating = false;
-        auto syncWidgets = [&](bool forceRepaint) {
-            bool paintClocks = std::exchange(clockAnimating, false);
+        struct SyncSchedule {
+            bool anyDirty = false;
+            bool anyAnimating = false;
+            uint64_t nextTimerDeadlineMs = 0;
+        };
+
+        auto syncWidgets = [&](bool forceRepaint) -> SyncSchedule {
+            SyncSchedule sched{};
+            bool snapshotUpdated = false;
             uint64_t curVer = g_snapVersion.load(std::memory_order_acquire);
             if (curVer != seenVersion) {
                 std::string raw;
@@ -6037,14 +6569,16 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     try {
                         parsedRoot =
                             Object::Parse(utf8ToWide(reinterpret_cast<const uint8_t*>(raw.data()), raw.size()));
+                        snapshotUpdated = true;
                         if (syncLocaleFromSnapshot(parsedRoot)) {
                             forceRepaint = true;
                         }
                     } catch (...) {}
                 }
             }
-            if (!parsedRoot) return;
+            if (!parsedRoot) return sched;
 
+            const bool motionAllowed = isWidgetMotionAllowed(parsedRoot);
             bool widgetSystemOn = true;
             if (parsedRoot.HasKey(L"widgetSystemEnabled") &&
                 parsedRoot.Lookup(L"widgetSystemEnabled").ValueType() == JsonValueType::Boolean) {
@@ -6082,26 +6616,34 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         ww->w = w;
                         ww->h = h;
                         ww->scale = scale;
+                        ww->motionAllowed = motionAllowed;
                         ww->x = static_cast<int>(item.GetNamedNumber(L"x", 24));
                         ww->y = static_cast<int>(item.GetNamedNumber(L"y", 24));
                         ww->peers = &peers;
-                        ww->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                                   L"DotIsle.DesktopWidget.Native", L"点屿小组件", WS_POPUP, ww->x,
-                                                   ww->y, std::lround(ww->w * scale), std::lround(ww->h * scale),
-                                                   nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                        ww->snapPreview = &snapPreview;
+                        const SIZE initPx = ww->pixels();
+                        ww->hwnd =
+                            CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                            L"DotIsle.DesktopWidget.Native", L"点屿小组件", WS_POPUP, ww->x, ww->y,
+                                            initPx.cx, initPx.cy, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
                         if (ww->hwnd) {
+                            ww->setMonitorDpi(GetDpiForWindow(ww->hwnd));
+                            const SIZE dpiPx = ww->pixels();
                             SetWindowLongPtrW(ww->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ww.get()));
-                            SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, std::lround(ww->w * scale),
-                                         std::lround(ww->h * scale), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                            SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, dpiPx.cx, dpiPx.cy,
+                                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                            ww->workArea = availableSpace(ww->x, ww->y);
                         }
+                        ww->dirty = true;
                         it = windows.emplace(id, std::move(ww)).first;
-                        forceRepaint = true;
                     } else {
+                        it->second->motionAllowed = motionAllowed;
                         if (it->second->kind != kind || it->second->size != size || it->second->w != w ||
                             it->second->h != h || it->second->scale != scale || it->second->material != material ||
                             std::abs(it->second->opacity - opacity) > 0.001f) {
-                            it->second->needsPlacement |=
+                            const bool sizeOrScaleChanged =
                                 it->second->w != w || it->second->h != h || it->second->scale != scale;
+                            it->second->needsPlacement |= sizeOrScaleChanged;
                             it->second->kind = kind;
                             it->second->size = size;
                             it->second->material = material;
@@ -6109,14 +6651,24 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             it->second->w = w;
                             it->second->h = h;
                             it->second->scale = scale;
-                            forceRepaint = true;
+                            if (sizeOrScaleChanged && it->second->hwnd) {
+                                const SIZE px = it->second->pixels();
+                                SetWindowPos(it->second->hwnd, HWND_BOTTOM, it->second->x, it->second->y, px.cx, px.cy,
+                                             SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+                            }
+                            it->second->dirty = true;
                         }
                         it->second->config = cfg;
                     }
                     auto& widget = *it->second;
                     double revision = item.GetNamedNumber(L"revision", 0);
-                    forceRepaint |= widget.revision != revision;
-                    widget.revision = revision;
+                    if (widget.revision != revision) {
+                        widget.revision = revision;
+                        widget.dirty = true;
+                    }
+                    if (snapshotUpdated) {
+                        widget.dirty = true;
+                    }
                     if (kind == L"hydration" || kind == L"waterGoal") {
                         auto water = namedObj(namedObj(parsedRoot, L"reminderPlugins"), L"hydration");
                         widget.waterGoal = static_cast<int>(reading(water, L"dailyGoalMl", 2000));
@@ -6126,13 +6678,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         auto timer = activeTimer(parsedRoot);
                         const auto previous = safeField(widget.timer, L"clock");
                         if (previous != safeField(timer, L"clock")) {
-                            paintClocks = true;
+                            widget.dirty = true;
                             widget.previousClock.clear();
-                            auto settings = namedObj(parsedRoot, L"settings");
-                            const bool animate =
-                                !settings || (settings.GetNamedBoolean(L"Animation", true) &&
-                                              !settings.GetNamedBoolean(L"ReduceMotionEnabled", false));
-                            if (animate && timer && widget.timer && timer.GetNamedBoolean(L"running", false) &&
+                            if (motionAllowed && timer && widget.timer && timer.GetNamedBoolean(L"running", false) &&
                                 widget.timer.GetNamedBoolean(L"running", false) &&
                                 field(timer, L"id") == field(widget.timer, L"id")) {
                                 widget.previousClock = previous;
@@ -6145,21 +6693,22 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     peers.push_back(&widget);
                     const POINT saved{static_cast<long>(item.GetNamedNumber(L"x", 24)),
                                       static_cast<long>(item.GetNamedNumber(L"y", 24))};
-                    if (!widget.dragging && (saved.x != widget.saved.x || saved.y != widget.saved.y)) {
+                    if (!widget.dragging && !widget.snapSpring.animating &&
+                        (saved.x != widget.saved.x || saved.y != widget.saved.y)) {
                         widget.saved = saved;
                         widget.x = saved.x;
                         widget.y = saved.y;
                         widget.needsPlacement = true;
                         widget.autoPlace = !(item.HasKey(L"x") && item.HasKey(L"y"));
                     }
-                    if (!widget.dragging) {
+                    if (!widget.dragging && !widget.snapSpring.animating) {
                         auto area = availableSpace(widget.x, widget.y);
                         widget.needsPlacement |= !EqualRect(&area, &widget.workArea);
                     }
                 }
                 // Reserve locked and settled windows before placing new or resized cards.
                 auto priority = [](const WidgetWindow* widget) {
-                    if (widget->locked || widget->dragging) return 0;
+                    if (widget->locked || widget->dragging || widget->snapSpring.animating) return 0;
                     if (!widget->needsPlacement) return 1;
                     return widget->autoPlace ? 3 : 2;
                 };
@@ -6167,14 +6716,14 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                                  [&](auto* a, auto* b) { return priority(a) < priority(b); });
                 std::vector<RECT> occupied;
                 for (auto* widget : peers) {
-                    if (!widget->dragging && widget->needsPlacement) {
+                    if (!widget->dragging && !widget->snapSpring.animating && widget->needsPlacement) {
                         auto rect = widget_grid::place(availableSpace(widget->x, widget->y), {widget->x, widget->y},
-                                                       widget->pixels(), widget->scale, occupied, widget->autoPlace,
-                                                       widget->locked);
+                                                       widget->pixels(), widget->effectiveScale(), occupied,
+                                                       widget->autoPlace, widget->locked);
                         positionWidget(*widget, rect, false);
                         widget->needsPlacement = false;
                         widget->autoPlace = false;
-                        forceRepaint = true;
+                        widget->dirty = true;
                     }
                     occupied.push_back(widget->bounds());
                 }
@@ -6190,38 +6739,62 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
             }
 
-            ULONGLONG nowMs = GetTickCount64();
-            const bool refreshAll = forceRepaint || nowMs - lastPaintMs >= 1000;
-            if ((refreshAll || paintClocks) && wic && d2d && dw) {
-                if (nowMs - lastPaintMs >= 1000) {
-                    auto sys = namedObj(parsedRoot, L"systemMetrics");
-                    const wchar_t* keys[] = {L"cpuPercent", L"memoryPercent", L"gpuPercent", L"rxKiB", L"txKiB"};
-                    for (size_t i = 0; i < history.size(); ++i) {
-                        auto& samples = history[i];
-                        double value = reading(sys, keys[i]);
-                        if (value < 0)
-                            samples.clear();
-                        else
-                            samples.push_back(static_cast<float>(i < 3 ? value / 100 : value));
-                        if (samples.size() > 60) samples.erase(samples.begin());
+            const ULONGLONG nowMs = GetTickCount64();
+            const double nowSec = monotonicSeconds();
+            if (snapshotUpdated && nowMs - lastHistoryMs >= 1000) {
+                lastHistoryMs = nowMs;
+                auto sys = namedObj(parsedRoot, L"systemMetrics");
+                const wchar_t* keys[] = {L"cpuPercent", L"memoryPercent", L"gpuPercent", L"rxKiB", L"txKiB"};
+                for (size_t i = 0; i < history.size(); ++i) {
+                    auto& samples = history[i];
+                    double value = reading(sys, keys[i]);
+                    if (value < 0)
+                        samples.clear();
+                    else
+                        samples.push_back(static_cast<float>(i < 3 ? value / 100 : value));
+                    if (samples.size() > 60) samples.erase(samples.begin());
+                }
+            }
+
+            auto wdRoot = namedObj(parsedRoot, L"widgetData");
+            for (auto& [id, ww] : windows) {
+                if (!ww->hwnd) continue;
+                if (ww->snapSpring.animating) {
+                    const auto step = ww->snapSpring.step(nowSec);
+                    ww->x = static_cast<int>(step.x);
+                    ww->y = static_cast<int>(step.y);
+                    SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                    if (step.settledNow) {
+                        const SIZE px = ww->pixels();
+                        const bool save = std::exchange(ww->snapSpring.commitOnSettle, false);
+                        positionWidget(*ww, {step.x, step.y, step.x + px.cx, step.y + px.cy}, save);
+                    } else if (step.stillAnimating) {
+                        sched.anyAnimating = true;
                     }
                 }
-                if (refreshAll) lastPaintMs = nowMs;
-                auto wdRoot = namedObj(parsedRoot, L"widgetData");
-                for (auto& [id, ww] : windows) {
-                    if (!ww->hwnd || (!forceRepaint && nowMs < ww->nextPaint)) continue;
-                    const auto& kind = ww->kind;
-                    if (!refreshAll && kind != L"focus" && kind != L"pomodoro") continue;
-                    const bool slow = kind == L"photoFrame" || kind == L"storage" || kind == L"note" ||
-                                      kind == L"quote" || kind == L"appFolder" || kind == L"launcher" ||
-                                      kind == L"dropzone" || kind == L"cpuTemp";
-                    ww->nextPaint = nowMs + (slow ? 15000 : 0);
+                if (ww->pressSpring.active(nowSec)) {
+                    ww->dirty = true;
+                    sched.anyAnimating = true;
+                } else {
+                    ww->pressSpring.settleIfDone(nowSec);
+                }
+                if (!ww->previousClock.empty()) {
+                    ww->dirty = true;
+                }
+                if (ww->nextPaint != 0 && nowMs >= ww->nextPaint) {
+                    ww->dirty = true;
+                }
+                if (forceRepaint) {
+                    ww->dirty = true;
+                }
+
+                if (ww->dirty && wic && d2d && dw) {
                     WidgetRenderData rd;
                     if (!ww->previousClock.empty()) {
                         rd.tickMix = std::min(1.f, float(nowMs - ww->tickStarted) / 210.f);
                         rd.previousClock = ww->previousClock;
-                        if (rd.tickMix < 1)
-                            clockAnimating = true;
+                        if (rd.tickMix < 1.f)
+                            sched.anyAnimating = true;
                         else
                             ww->previousClock.clear();
                     }
@@ -6235,31 +6808,62 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     rd.snapshot = parsedRoot;
                     rd.config = ww->config;
                     rd.dropHover = ww->dropHover;
+                    rd.hoverTarget = ww->activeHoverTarget;
+                    const float hl = ww->pressSpring.highlight(nowSec);
+                    rd.hoverMix = std::clamp(hl * 2.f, 0.f, 1.f);
+                    rd.pressMix = std::clamp((hl - 0.5f) * 2.f, 0.f, 1.f);
+                    rd.pressScale = ww->pressSpring.pressScale(nowSec);
                     if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
                     GetLocalTime(&rd.now);
                     syncWidgetA11y(*ww);
                     auto focusedOpt = ww->keyboardFocused ? ww->uia.state().focusedNode() : std::nullopt;
+                    const float effScale = ww->effectiveScale();
+                    const SIZE px = ww->pixels();
                     if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr,
-                                           ww->scale, focusedOpt ? &*focusedOpt : nullptr, &ww->renderCache)) {
+                                           effScale, focusedOpt ? &*focusedOpt : nullptr, &ww->renderCache)) {
                         ww->todoTargets = std::move(targets);
                         ww->pluginButtons =
-                            kind == L"plugin"
+                            ww->kind == L"plugin"
                                 ? desktopPluginButtons(desktopPlugin(parsedRoot, safeField(rd.config, L"pluginId")))
                                 : std::vector<ExtensionButton>{};
-                        presentLayered(ww->hwnd, ww->x, ww->y, std::lround(ww->w * ww->scale),
-                                       std::lround(ww->h * ww->scale), sharedPixels);
+                        presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(px.cx), static_cast<UINT>(px.cy),
+                                       sharedPixels);
+                    }
+                    ww->dirty = false;
+
+                    const bool hasRunningTimer = ww->timer && ww->timer.GetNamedBoolean(L"running", false);
+                    const auto cadence = island::widget_interaction::widgetCadenceForKind(ww->kind, hasRunningTimer);
+                    if (cadence == island::widget_interaction::WidgetCadence::SecondLive) {
+                        ww->nextPaint = island::widget_interaction::nextSecondDeadlineMs(nowMs, rd.now.wMilliseconds);
+                    } else if (cadence == island::widget_interaction::WidgetCadence::MinuteClock) {
+                        ww->nextPaint = island::widget_interaction::nextMinuteDeadlineMs(nowMs, rd.now.wSecond,
+                                                                                         rd.now.wMilliseconds);
+                    } else {
+                        ww->nextPaint = 0;
+                    }
+                }
+
+                if (ww->dirty) sched.anyDirty = true;
+                if (ww->nextPaint != 0) {
+                    if (sched.nextTimerDeadlineMs == 0 || ww->nextPaint < sched.nextTimerDeadlineMs) {
+                        sched.nextTimerDeadlineMs = ww->nextPaint;
                     }
                 }
             }
+            return sched;
         };
 
         while (!g_stop.load(std::memory_order_acquire)) {
             const bool hcDirty = g_hcRepaintNeeded.exchange(false, std::memory_order_acq_rel);
-            syncWidgets(hcDirty);
+            const auto sched = syncWidgets(hcDirty);
+            const uint32_t frameIntervalMs =
+                sched.anyAnimating ? queryDwmFrameIntervalMs() : island::widget_interaction::kDefaultFrameIntervalMs;
+            const DWORD waitMs = island::widget_interaction::computeWaitTimeoutMs(
+                {GetTickCount64(), sched.anyDirty, sched.anyAnimating, frameIntervalMs, sched.nextTimerDeadlineMs});
             if (localWake) {
-                MsgWaitForMultipleObjectsEx(1, &localWake, clockAnimating ? 16 : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                MsgWaitForMultipleObjectsEx(1, &localWake, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             } else {
-                Sleep(clockAnimating ? 16 : 100);
+                Sleep(waitMs == INFINITE ? 100 : std::min<DWORD>(waitMs, 100));
             }
             MSG msg{};
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -6275,6 +6879,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
         if (editor.window) DestroyWindow(editor.window);
         if (!noiseOwner.empty()) toggleNoise(noiseOwner);
+        snapPreview.destroy();
         history = {};
         windows.clear();
         parsedRoot = nullptr;
