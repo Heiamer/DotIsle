@@ -34,9 +34,9 @@ var (
 	SpringSeekBarThumb     = CouiSpringParams{Response: 0.25, Bounce: 0.35}
 	SpringNavPill          = CouiSpringParams{Response: 0.34, Bounce: 0.22}
 	SpringOverscrollReturn = CouiSpringParams{Response: 0.50, Bounce: 0.00}
-	SpringMenuOpenScale    = CouiSpringParams{Response: 0.40, Bounce: 0.20}
-	SpringMenuOpenOpacity  = CouiSpringParams{Response: 0.27, Bounce: 0.00}
-	SpringMenuOpenPath     = CouiSpringParams{Response: 0.29, Bounce: 0.13}
+	SpringMenuOpenScale    = CouiSpringParams{Response: 0.24, Bounce: 0.00}
+	SpringMenuOpenOpacity  = CouiSpringParams{Response: 0.22, Bounce: 0.00}
+	SpringMenuOpenPath     = CouiSpringParams{Response: 0.24, Bounce: 0.00}
 	SpringMenuCloseScale   = CouiSpringParams{Response: 0.21, Bounce: 0.00}
 	SpringMenuCloseOpacity = CouiSpringParams{Response: 0.23, Bounce: 0.00}
 	SpringMenuClosePath    = CouiSpringParams{Response: 0.21, Bounce: 0.00}

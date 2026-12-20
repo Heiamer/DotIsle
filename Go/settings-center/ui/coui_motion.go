@@ -264,8 +264,12 @@ func couiPopoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
 		st.lastAt = now
 	}
 	if st.m.IsActive() {
-		progress := clamp01((st.m.Scale.Value - 0.85) / 0.15)
-		sc := float32(0.96 + 0.04*progress)
+		sc := float32(st.m.Scale.Value)
+		if sc > 1.0 {
+			sc = 1.0
+		} else if sc < 0.90 {
+			sc = 0.90
+		}
 		op := float32(0.85 + 0.15*clamp01(st.m.Opacity.Value))
 		e.Translate(0, float32(st.m.OffsetY.Value)*0.6).Scale(sc, sc).Opacity(op)
 		c.AnimationFrame()

@@ -263,10 +263,14 @@ func TestCouiMenuMotionOpenClose(t *testing.T) {
 	if !m.IsActive() || !m.ShouldRender() {
 		t.Fatal("opening menu must animate and render")
 	}
-	for i := 0; i < 300 && m.Step(1.0/60.0); i++ {
+	for i := 0; i < 24; i++ {
+		m.Step(1.0 / 60.0)
+		if m.Scale.Value > 1.0 {
+			t.Fatalf("opening menu scale must not overshoot 1.0: frame=%d scale=%v", i, m.Scale.Value)
+		}
 	}
 	if m.IsActive() || m.Scale.Value != 1.0 || m.Opacity.Value != 1.0 || m.OffsetY.Value != 0.0 {
-		t.Fatalf("opened menu must settle at (1, 1, 0): active=%v scale=%v op=%v y=%v", m.IsActive(), m.Scale.Value, m.Opacity.Value, m.OffsetY.Value)
+		t.Fatalf("opened menu must settle at (1, 1, 0) within 400ms: active=%v scale=%v op=%v y=%v", m.IsActive(), m.Scale.Value, m.Opacity.Value, m.OffsetY.Value)
 	}
 	m.SetVisible(false, true)
 	for i := 0; i < 300 && m.Step(1.0/60.0); i++ {
