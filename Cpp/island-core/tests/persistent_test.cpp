@@ -529,7 +529,7 @@ int main() {
         CHECK(activeFp.shape == Shape::TierS_Single, "22. default config shows island when real activity is active");
     }
 
-    // 验收 23：卫星药丸严格内容守卫（空闲/resident/空内容绝不触发卫星，仅真实第二活动触发）
+    // 验收 23：卫星药丸严格内容守卫（复用 satellite_policy.h，空闲/resident/空内容绝不触发卫星，仅真实第二活动触发）
     {
         island::Activity idle{};
         CHECK(!idle.hasSatellite(), "23. default idle Activity has no satellite");
@@ -537,26 +537,53 @@ int main() {
         island::Activity residentSat{};
         residentSat.satelliteEnabled = true;
         residentSat.secondary = L"resident";
-        CHECK(!residentSat.hasRenderableSatelliteContent() && !residentSat.hasSatellite(),
+        CHECK(!island::hasValidSatelliteContent(residentSat.secondary, residentSat.satelliteLabel,
+                                                residentSat.satellitePercent, residentSat.residentQuotaPct) &&
+                  !residentSat.hasSatellite(),
               "23. resident never triggers satellite pill");
 
         island::Activity emptyInboxSat{};
         emptyInboxSat.satelliteEnabled = true;
         emptyInboxSat.secondary = L"inbox";
-        CHECK(!emptyInboxSat.hasRenderableSatelliteContent() && !emptyInboxSat.hasSatellite(),
+        CHECK(!island::hasValidSatelliteContent(emptyInboxSat.secondary, emptyInboxSat.satelliteLabel,
+                                                emptyInboxSat.satellitePercent, emptyInboxSat.residentQuotaPct) &&
+                  !emptyInboxSat.hasSatellite(),
               "23. empty inbox without label/percent never triggers satellite");
 
         island::Activity emptyClipSat{};
         emptyClipSat.satelliteEnabled = true;
         emptyClipSat.secondary = L"clipboard";
-        CHECK(!emptyClipSat.hasRenderableSatelliteContent() && !emptyClipSat.hasSatellite(),
+        CHECK(!island::hasValidSatelliteContent(emptyClipSat.secondary, emptyClipSat.satelliteLabel,
+                                                emptyClipSat.satellitePercent, emptyClipSat.residentQuotaPct) &&
+                  !emptyClipSat.hasSatellite(),
               "23. empty clipboard without label never triggers satellite");
+
+        island::Activity emptyQuotaSat{};
+        emptyQuotaSat.satelliteEnabled = true;
+        emptyQuotaSat.secondary = L"quota";
+        CHECK(!island::hasValidSatelliteContent(emptyQuotaSat.secondary, emptyQuotaSat.satelliteLabel,
+                                                emptyQuotaSat.satellitePercent, emptyQuotaSat.residentQuotaPct) &&
+                  !emptyQuotaSat.hasSatellite(),
+              "23. empty quota without percent/label never triggers satellite");
+
+        island::Activity validQuotaSat{};
+        validQuotaSat.satelliteEnabled = true;
+        validQuotaSat.secondary = L"quota";
+        validQuotaSat.residentQuotaPct = 42;
+        validQuotaSat.satellitePercent = 42;
+        validQuotaSat.satelliteLabel = L"42%";
+        CHECK(island::hasValidSatelliteContent(validQuotaSat.secondary, validQuotaSat.satelliteLabel,
+                                               validQuotaSat.satellitePercent, validQuotaSat.residentQuotaPct) &&
+                  validQuotaSat.hasSatellite(),
+              "23. valid quota with percent/label triggers satellite");
 
         island::Activity validInboxSat{};
         validInboxSat.satelliteEnabled = true;
         validInboxSat.secondary = L"inbox";
         validInboxSat.satelliteLabel = L"3";
-        CHECK(validInboxSat.hasRenderableSatelliteContent() && validInboxSat.hasSatellite(),
+        CHECK(island::hasValidSatelliteContent(validInboxSat.secondary, validInboxSat.satelliteLabel,
+                                               validInboxSat.satellitePercent, validInboxSat.residentQuotaPct) &&
+                  validInboxSat.hasSatellite(),
               "23. non-empty inbox triggers satellite");
 
         island::Activity validMusicSat{};

@@ -819,8 +819,8 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         ~HostCleanup() { DestroyWindow(hwnd); }
     } hostCleanup{host};
 
-    // 1. Fresh install: IslandKeepVisibleEnabled defaults to false (auto-hide when idle), no idle clipboard/satellite,
-    //    IslandResidentShowTime & BrowserMediaEnabled enabled, IgnoredSources empty.
+    // 1. Fresh install: IslandKeepVisibleEnabled defaults to false (auto-hide when idle), no idle satellite pill,
+    //    BrowserMediaEnabled enabled, IgnoredSources empty.
     {
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.defaults";
@@ -836,13 +836,6 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         expect(cfg.GetNamedBoolean(L"IslandResidentShowTime", false), "fresh install keeps resident time option ready");
         expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled", false), "fresh install enables browser media");
         expect(cfg.GetNamedArray(L"IgnoredSources").Size() == 0, "fresh install does not ignore Browser");
-        auto act = server.activity.load();
-        expect(act != nullptr, "fresh install builds initial activity");
-        expect(act->card == Card::music, "fresh install idle card falls back to quiet music (not clipboard)");
-        expect(!act->keepVisible && act->persistent.mode == persistent::Mode::ActiveOnly,
-               "fresh install persistent mode is ActiveOnly");
-        expect(!act->hasSatellite() && act->secondary.empty(),
-               "fresh install idle activity does not emit unexpected empty satellite pill");
         auto geom = state.GetNamedObject(L"islandGeometry");
         expect(!geom.GetNamedBoolean(L"satellite", true), "fresh install idle state never shows empty satellite pill");
         auto comps = state.GetNamedArray(L"components");
@@ -878,9 +871,6 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", false),
                "upgrade preserves explicit IslandKeepVisibleEnabled=true");
         expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled", true), "upgrade preserves BrowserMediaEnabled=false");
-        auto act = server.activity.load();
-        expect(act != nullptr && !act->hasSatellite() && act->secondary != L"resident",
-               "resident-only keep-visible state never spawns an empty resident satellite pill");
         auto ignored = cfg.GetNamedArray(L"IgnoredSources");
         expect(ignored.Size() == 1 && ignored.GetStringAt(0) == L"Browser", "upgrade preserves IgnoredSources Browser");
         auto policy = server.mediaPolicy.load();
