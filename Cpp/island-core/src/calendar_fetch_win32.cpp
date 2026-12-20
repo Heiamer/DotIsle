@@ -9,12 +9,14 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#include "handles.h"
 #include "utf8_util.h"
 #endif
 
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace island::calendar_sync {
@@ -25,6 +27,34 @@ std::wstring utf8ToWideLocal(std::string_view s) {
     return ::island::utf8ToWide(s);
 }
 
+struct ScopedZeroString {
+    std::string value;
+    ScopedZeroString() = default;
+    explicit ScopedZeroString(std::string s) : value(std::move(s)) {}
+    ~ScopedZeroString() {
+        if (!value.empty()) {
+            SecureZeroMemory(value.data(), value.size());
+            value.clear();
+        }
+    }
+    ScopedZeroString(const ScopedZeroString&) = delete;
+    ScopedZeroString& operator=(const ScopedZeroString&) = delete;
+};
+
+struct ScopedZeroWString {
+    std::wstring value;
+    ScopedZeroWString() = default;
+    explicit ScopedZeroWString(std::wstring s) : value(std::move(s)) {}
+    ~ScopedZeroWString() {
+        if (!value.empty()) {
+            SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t));
+            value.clear();
+        }
+    }
+    ScopedZeroWString(const ScopedZeroWString&) = delete;
+    ScopedZeroWString& operator=(const ScopedZeroWString&) = delete;
+};
+
 std::string resolveEnvPlaceholder(std::string_view ref) {
     if (ref.size() >= 4 && ref.starts_with("${") && ref.ends_with("}")) {
         const std::string varName(ref.substr(2, ref.size() - 3));
@@ -32,9 +62,12 @@ std::string resolveEnvPlaceholder(std::string_view ref) {
         if (wName.empty()) return {};
         wchar_t buf[512]{};
         const DWORD len = GetEnvironmentVariableW(wName.c_str(), buf, static_cast<DWORD>(std::size(buf)));
+        std::string result;
         if (len > 0 && len < std::size(buf)) {
-            return ::island::wideToUtf8(std::wstring_view(buf, len));
+            result = ::island::wideToUtf8(std::wstring_view(buf, len));
         }
+        SecureZeroMemory(buf, sizeof(buf));
+        return result;
     }
     return {};
 }
@@ -72,20 +105,25 @@ std::string base64Encode(std::string_view in) {
     return out;
 }
 
-struct WinHttpHandle {
-    HINTERNET h = nullptr;
-    ~WinHttpHandle() {
-        if (h) WinHttpCloseHandle(h);
-    }
-    WinHttpHandle() = default;
-    explicit WinHttpHandle(HINTERNET handle) : h(handle) {}
-    WinHttpHandle(const WinHttpHandle&) = delete;
-    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
-};
-
 bool isSafeHeaderValue(std::string_view value) noexcept {
-    if (value.empty() || value.size() > 512) return false;
+    if (value.empty() || value.size() > 1024) return false;
     for (unsigned char c : value) {
+        if (c == '\r' || c == '\n' || c == '\0' || (c < 0x20 && c != '\t') || c == 0x7F) return false;
+    }
+    return true;
+}
+
+bool isSafeBasicUsername(std::string_view username) noexcept {
+    if (username.empty() || username.size() > 256) return false;
+    for (unsigned char c : username) {
+        if (c == ':' || c == '\r' || c == '\n' || c == '\0' || c < 0x20 || c == 0x7F) return false;
+    }
+    return true;
+}
+
+bool isSafeCredentialSecret(std::string_view secret) noexcept {
+    if (secret.empty() || secret.size() > 512) return false;
+    for (unsigned char c : secret) {
         if (c == '\r' || c == '\n' || c == '\0') return false;
     }
     return true;
@@ -154,20 +192,8 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
 
     FetchResult res;
     if (!isValidSourceUrl(source.type, source.url)) {
-        res.error = "非法的日历订阅 URL（仅允许公网 HTTP/HTTPS，CalDAV 须使用 HTTPS）";
+        res.error = "非法的日历订阅 URL（仅允许公网 HTTPS）";
         return res;
-    }
-    const bool hasCredentials = !source.username.empty() || !source.credentialRef.empty();
-    if (hasCredentials) {
-        bool isHttpsPrefix =
-            source.url.size() > 8 && (source.url[0] == 'h' || source.url[0] == 'H') &&
-            (source.url[1] == 't' || source.url[1] == 'T') && (source.url[2] == 't' || source.url[2] == 'T') &&
-            (source.url[3] == 'p' || source.url[3] == 'P') && (source.url[4] == 's' || source.url[4] == 'S') &&
-            source.url[5] == ':' && source.url[6] == '/' && source.url[7] == '/';
-        if (!isHttpsPrefix) {
-            res.error = "携带认证凭据的日历订阅仅允许使用 HTTPS";
-            return res;
-        }
     }
 
 #ifndef _WIN32
@@ -175,6 +201,7 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
     res.error = "非 Windows 平台不支持 WinHTTP 远程抓取";
     return res;
 #else
+    const bool hasCredentials = !source.username.empty() || !source.credentialRef.empty();
     const size_t limit = std::min(maxBytes, kMaxFetchResponseBytes);
     HINTERNET session = static_cast<HINTERNET>(ensureSession());
     if (!session) {
@@ -186,6 +213,11 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
     std::string currentUrl = source.url;
 
     for (int hop = 0; hop <= kMaxRedirects; ++hop) {
+        if (!isValidSourceUrl(source.type, currentUrl)) {
+            res.error = "非法的日历订阅 URL（仅允许公网 HTTPS）";
+            return res;
+        }
+
         const std::wstring wUrl = utf8ToWideLocal(currentUrl);
         URL_COMPONENTSW uc{};
         uc.dwStructSize = sizeof(uc);
@@ -200,64 +232,90 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
             res.error = "无法解析日历订阅 URL";
             return res;
         }
-        if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
-            res.error = "日历订阅仅支持 HTTP/HTTPS 协议";
-            return res;
-        }
-        if ((source.type == SourceType::CalDav || hasCredentials) && uc.nScheme != INTERNET_SCHEME_HTTPS) {
-            res.error = "CalDAV 或携带认证凭据的日历订阅仅允许使用 HTTPS";
+        if (uc.nScheme != INTERNET_SCHEME_HTTPS) {
+            res.error = "日历订阅仅允许使用 HTTPS 协议";
             return res;
         }
 
-        WinHttpHandle connect(WinHttpConnect(session, hostBuf, uc.nPort, 0));
-        if (!connect.h) {
+        ::island::UniqueWinHttp connect(WinHttpConnect(session, hostBuf, uc.nPort, 0));
+        if (!connect) {
             res.error = "无法连接到日历服务器";
             return res;
         }
 
-        const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
         const wchar_t* pathStr = (uc.dwUrlPathLength > 0) ? pathBuf : L"/";
-        WinHttpHandle request(WinHttpOpenRequest(connect.h, L"GET", pathStr, nullptr, WINHTTP_NO_REFERER,
-                                                 WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-        if (!request.h) {
+        ::island::UniqueWinHttp request(WinHttpOpenRequest(connect.get(), L"GET", pathStr, nullptr, WINHTTP_NO_REFERER,
+                                                           WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+        if (!request) {
             res.error = "创建日历 HTTP 请求失败";
             return res;
         }
 
         bool hasAuthHeader = false;
-        std::wstring headers = L"Accept: text/calendar, text/plain, */*\r\n";
-        if (uc.nScheme == INTERNET_SCHEME_HTTPS && source.type == SourceType::CalDav && !source.username.empty() &&
-            !source.credentialRef.empty()) {
-            const std::string secret = resolveEnvPlaceholder(source.credentialRef);
-            if (!secret.empty()) {
-                const std::string token = base64Encode(source.username + ":" + secret);
-                headers += L"Authorization: Basic " + utf8ToWideLocal(token) + L"\r\n";
+        ScopedZeroWString headers(L"Accept: text/calendar, application/xml, text/xml, text/plain, */*\r\n");
+        if (source.type == SourceType::CalDav && !source.username.empty() && !source.credentialRef.empty()) {
+            if (!isSafeBasicUsername(source.username)) {
+                res.error = "日历认证用户名包含非法控制字符";
+                return res;
+            }
+            ScopedZeroString secret(resolveEnvPlaceholder(source.credentialRef));
+            if (!secret.value.empty()) {
+                if (!isSafeCredentialSecret(secret.value)) {
+                    res.error = "日历认证凭据包含非法控制字符";
+                    return res;
+                }
+                ScopedZeroString userPass;
+                userPass.value.reserve(source.username.size() + 1 + secret.value.size());
+                userPass.value.append(source.username);
+                userPass.value.push_back(':');
+                userPass.value.append(secret.value);
+                ScopedZeroString token(base64Encode(userPass.value));
+                if (!isSafeHeaderValue(token.value)) {
+                    res.error = "构造日历认证请求头失败";
+                    return res;
+                }
+                ScopedZeroWString wToken(utf8ToWideLocal(token.value));
+                headers.value += L"Authorization: Basic ";
+                headers.value += wToken.value;
+                headers.value += L"\r\n";
                 hasAuthHeader = true;
             }
         }
         if (isSafeHeaderValue(validators.etag)) {
-            headers += L"If-None-Match: " + utf8ToWideLocal(validators.etag) + L"\r\n";
+            headers.value += L"If-None-Match: " + utf8ToWideLocal(validators.etag) + L"\r\n";
         }
         if (isSafeHeaderValue(validators.lastModified)) {
-            headers += L"If-Modified-Since: " + utf8ToWideLocal(validators.lastModified) + L"\r\n";
+            headers.value += L"If-Modified-Since: " + utf8ToWideLocal(validators.lastModified) + L"\r\n";
         }
 
+        DWORD disableRedirects = WINHTTP_DISABLE_REDIRECTS;
+        if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disableRedirects,
+                              sizeof(disableRedirects))) {
+            res.error = "配置日历请求禁用自动重定向失败";
+            return res;
+        }
         DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        if (!WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
+        if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy))) {
             res.error = "配置日历请求重定向策略失败";
             return res;
         }
 
-        if (!WinHttpSendRequest(request.h, headers.c_str(), static_cast<DWORD>(headers.size()), WINHTTP_NO_REQUEST_DATA,
-                                0, 0, 0) ||
-            !WinHttpReceiveResponse(request.h, nullptr)) {
+        const bool sendOk =
+            WinHttpSendRequest(request.get(), headers.value.c_str(), static_cast<DWORD>(headers.value.size()),
+                               WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(request.get(), nullptr);
+        if (!headers.value.empty()) {
+            SecureZeroMemory(headers.value.data(), headers.value.size() * sizeof(wchar_t));
+            headers.value.clear();
+        }
+        if (!sendOk) {
             res.error = "日历订阅请求失败或超时";
             return res;
         }
 
         DWORD statusCode = 0;
         DWORD statusSize = sizeof(statusCode);
-        if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                  WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
             res.error = "读取日历 HTTP 状态码失败";
             return res;
@@ -266,20 +324,20 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
         if (statusCode == 304) {
             res.ok = true;
             res.notModified = true;
-            res.etag = queryWinHttpHeaderUtf8(request.h, WINHTTP_QUERY_ETAG);
+            res.etag = queryWinHttpHeaderUtf8(request.get(), WINHTTP_QUERY_ETAG);
             if (res.etag.empty()) res.etag = validators.etag;
-            res.lastModified = queryWinHttpHeaderUtf8(request.h, WINHTTP_QUERY_LAST_MODIFIED);
+            res.lastModified = queryWinHttpHeaderUtf8(request.get(), WINHTTP_QUERY_LAST_MODIFIED);
             if (res.lastModified.empty()) res.lastModified = validators.lastModified;
             return res;
         }
 
-        if (!hasAuthHeader &&
+        if (!hasCredentials && !hasAuthHeader &&
             (statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308)) {
             if (hop == kMaxRedirects) {
                 res.error = "日历订阅重定向次数过多";
                 return res;
             }
-            const std::string location = queryWinHttpHeaderUtf8(request.h, WINHTTP_QUERY_LOCATION);
+            const std::string location = queryWinHttpHeaderUtf8(request.get(), WINHTTP_QUERY_LOCATION);
             const auto nextUrl = resolveAndValidateRedirectUrl(source.type, currentUrl, location);
             if (!nextUrl) {
                 res.error = "日历订阅重定向目标非法或被拦截";
@@ -294,20 +352,25 @@ FetchResult WinHttpCalendarFetchAdapter::fetch(const CalendarSource& source, siz
             return res;
         }
 
-        res.etag = queryWinHttpHeaderUtf8(request.h, WINHTTP_QUERY_ETAG);
-        res.lastModified = queryWinHttpHeaderUtf8(request.h, WINHTTP_QUERY_LAST_MODIFIED);
+        res.etag = queryWinHttpHeaderUtf8(request.get(), WINHTTP_QUERY_ETAG);
+        res.lastModified = queryWinHttpHeaderUtf8(request.get(), WINHTTP_QUERY_LAST_MODIFIED);
 
         std::string body;
-        DWORD available = 0;
-        while (WinHttpQueryDataAvailable(request.h, &available) && available > 0) {
-            if (body.size() + available > limit) {
+        for (;;) {
+            DWORD available = 0;
+            if (!WinHttpQueryDataAvailable(request.get(), &available)) {
+                res.error = "查询日历响应数据失败";
+                return res;
+            }
+            if (available == 0) break;
+            if (available > limit || body.size() > limit - available) {
                 res.error = "日历响应体积超过 4 MiB 上限";
                 return res;
             }
             const size_t prevSize = body.size();
             body.resize(prevSize + available);
             DWORD downloaded = 0;
-            if (!WinHttpReadData(request.h, body.data() + prevSize, available, &downloaded)) {
+            if (!WinHttpReadData(request.get(), body.data() + prevSize, available, &downloaded)) {
                 res.error = "读取日历响应数据失败";
                 return res;
             }

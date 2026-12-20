@@ -180,19 +180,47 @@ void testVTodoAndMeetingPlatforms() {
 }
 
 void testUrlAndPathSecurityValidation() {
-    // Valid URLs / paths
+    // Valid URLs / paths (strictly public HTTPS without userinfo)
     CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://calendar.example.com/work.ics"));
-    CHECK(isValidSourceUrl(SourceType::IcsUrl, "http://calendar.example.com:8080/feed.ics"));
+    CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://calendar.example.com:8443/feed.ics"));
     CHECK(isValidSourceUrl(SourceType::IcsUrl, "https://[2606:2800:220:1:248:1893:25c8:1946]:8443/feed.ics"));
     CHECK(isValidSourceUrl(SourceType::CalDav, "https://caldav.icloud.com/12345/calendars/home/"));
-    CHECK(isValidSourceUrl(SourceType::CalDav, "https://user:pass@caldav.example.com/dav/"));
     CHECK(isValidSourceUrl(SourceType::LocalIcsFile, "C:\\Users\\Alice\\calendar.ics"));
     CHECK(isValidSourceUrl(SourceType::LocalIcsFile, "/tmp/team-schedule.ics"));
 
-    // CalDAV and credential-bearing URLs must strictly require HTTPS
+    // Non-HTTPS schemes (http, ftp, data, file) and userinfo (@) must all be rejected
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "http://calendar.example.com:8080/feed.ics"));
     CHECK(!isValidSourceUrl(SourceType::CalDav, "http://caldav.icloud.com/12345/calendars/home/"));
     CHECK(!isValidSourceUrl(SourceType::CalDav, "HTTP://caldav.example.com/dav/"));
     CHECK(!isValidSourceUrl(SourceType::IcsUrl, "http://alice:secret@calendar.example.com/work.ics"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "https://user:pass@caldav.example.com/dav/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://token@calendar.example.com/work.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "ftp://calendar.example.com/work.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "data:text/calendar,BEGIN:VCALENDAR"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "data://text/calendar;base64,QkVHSU4="));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://printer.local/cal.ics"));
+    CHECK(!isValidSourceUrl(SourceType::CalDav, "https://caldav.corp.internal/dav/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://metadata.google.internal/computeMetadata/v1/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://metadata.goog/computeMetadata/v1/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://instance-data/latest/meta-data/"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://a..example.com/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://.example.com/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://192.0.2.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://198.18.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://198.51.100.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://203.0.113.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://224.0.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://255.255.255.255/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[ff02::1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[fec0::1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[::127.0.0.1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[2002:7f00:0001::1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[64:ff9b::10.0.0.1]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://[2606:2800:220:1:248:1893:25c8:1946%25eth0]/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://127.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0x7f.0.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0177.0x0.0.1/feed.ics"));
+    CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://0x/feed.ics"));
 
     // SSRF targets (loopback, unspecified, link-local / cloud metadata, ULA IPv6, obfuscated IPs) must be rejected
     CHECK(!isValidSourceUrl(SourceType::IcsUrl, "https://localhost/feed.ics"));
@@ -279,6 +307,18 @@ void testUrlAndPathSecurityValidation() {
         CHECK(
             !resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics", "file:///etc/passwd")
                  .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "ftp://cal.example.com/feed.ics")
+                   .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://user:pass@cal.example.com/feed.ics")
+                   .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://svc.internal/feed.ics")
+                   .has_value());
+        CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics",
+                                             "https://printer.local/feed.ics")
+                   .has_value());
         CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics", "").has_value());
         CHECK(!resolveAndValidateRedirectUrl(SourceType::IcsUrl, "https://cal.example.com/feed.ics", "#only-frag")
                    .has_value());
@@ -315,11 +355,14 @@ void testUrlAndPathSecurityValidation() {
     CHECK(!isValidSourceUrl(SourceType::LocalIcsFile, "file:///tmp/a.ics"));
 
     // Credential redaction
-    const std::string redacted =
-        redactSensitiveText("GET https://alice:supersecret@caldav.example.com/dav?token=tok123&password=p456 failed");
+    const std::string redacted = redactSensitiveText(
+        "GET https://alice:supersecret@caldav.example.com/dav?token=tok123&password=p456&secret=sec789 "
+        "Authorization: Basic dXNlcjpwYXNz\r\nfailed");
     CHECK(redacted.find("supersecret") == std::string::npos);
     CHECK(redacted.find("tok123") == std::string::npos);
     CHECK(redacted.find("p456") == std::string::npos);
+    CHECK(redacted.find("sec789") == std::string::npos);
+    CHECK(redacted.find("dXNlcjpwYXNz") == std::string::npos);
     CHECK(redacted.find("***") != std::string::npos);
 }
 
@@ -631,6 +674,284 @@ void testConcurrentFetchAndHttp304Caching() {
     CHECK(foundPreparsed);
 }
 
+void testValarmAndMalformedIcsStability() {
+    // 1. VALARM must NOT overwrite enclosing VEVENT SUMMARY / DESCRIPTION / DURATION,
+    //    and extreme / negative-overflow / malformed TRIGGER values must safely degrade.
+    {
+        const std::string ics = "BEGIN:VCALENDAR\r\n"
+                                "BEGIN:VEVENT\r\n"
+                                "UID:valarm-iso-1\r\n"
+                                "SUMMARY:Quarterly Architecture Review\r\n"
+                                "DESCRIPTION:Main agenda https://meet.google.com/abc-defg-hij\r\n"
+                                "DTSTART:20261219T100500Z\r\n"
+                                "DURATION:PT45M\r\n"
+                                "BEGIN:VALARM\r\n"
+                                "ACTION:DISPLAY\r\n"
+                                "SUMMARY:ALARM OVERWRITE ATTEMPT\r\n"
+                                "DESCRIPTION:ALARM DESC OVERWRITE\r\n"
+                                "DURATION:PT5M\r\n"
+                                "REPEAT:3\r\n"
+                                "TRIGGER:-PT15M\r\n"
+                                "END:VALARM\r\n"
+                                "BEGIN:VALARM\r\n"
+                                "ACTION:DISPLAY\r\n"
+                                "TRIGGER;RELATED=END:-P2147483647W\r\n"
+                                "DURATION:-PT10M\r\n"
+                                "REPEAT:999999999\r\n"
+                                "END:VALARM\r\n"
+                                "BEGIN:VALARM\r\n"
+                                "ACTION:DISPLAY\r\n"
+                                "TRIGGER;VALUE=DATE-TIME:20261219T095500Z\r\n"
+                                "END:VALARM\r\n"
+                                "BEGIN:VALARM\r\n"
+                                "ACTION:DISPLAY\r\n"
+                                "TRIGGER;VALUE=DATE-TIME:99999999T999999Z\r\n"
+                                "END:VALARM\r\n"
+                                "END:VEVENT\r\n"
+                                // Unclosed VALARM inside VEVENT must recover cleanly on END:VEVENT
+                                "BEGIN:VEVENT\r\n"
+                                "UID:valarm-unclosed\r\n"
+                                "SUMMARY:Unclosed Alarm Event\r\n"
+                                "DTSTART:20261219T110000Z\r\n"
+                                "DTEND:20261219T113000Z\r\n"
+                                "BEGIN:VALARM\r\n"
+                                "SUMMARY:Truncated Alarm Title\r\n"
+                                "TRIGGER:-P999999999D\r\n"
+                                "END:VEVENT\r\n"
+                                "END:VCALENDAR\r\n";
+
+        const auto res = parseIcsContent(ics);
+        CHECK(res.events.size() == 2);
+        CHECK(res.events[0].uid == "valarm-iso-1");
+        CHECK(res.events[0].summary == "Quarterly Architecture Review");
+        CHECK(res.events[0].description == "Main agenda https://meet.google.com/abc-defg-hij");
+        CHECK(res.events[0].endUtcSec - res.events[0].startUtcSec == 45 * 60);
+        CHECK(res.events[0].meetingPlatform == "Google Meet");
+
+        CHECK(res.events[1].uid == "valarm-unclosed");
+        CHECK(res.events[1].summary == "Unclosed Alarm Event");
+        CHECK(res.events[1].endUtcSec - res.events[1].startUtcSec == 30 * 60);
+    }
+
+    // 2. Deeply nested BEGIN:VALARM / BEGIN:VEVENT must be bounded and never crash
+    {
+        std::string deep = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:deep-1\r\nSUMMARY:Outer\r\n"
+                           "DTSTART:20261219T100000Z\r\nDTEND:20261219T103000Z\r\n";
+        for (int i = 0; i < 400; ++i) {
+            deep += "BEGIN:VALARM\r\nTRIGGER:-PT5M\r\n";
+        }
+        deep += "SUMMARY:InnerPoison\r\n";
+        for (int i = 0; i < 400; ++i) {
+            deep += "END:VALARM\r\n";
+        }
+        deep += "END:VEVENT\r\n";
+        for (int i = 0; i < 400; ++i) {
+            deep += "BEGIN:VEVENT\r\n";
+        }
+        for (int i = 0; i < 400; ++i) {
+            deep += "END:VEVENT\r\n";
+        }
+        deep += "BEGIN:VEVENT\r\nUID:after-deep\r\nSUMMARY:Still Alive\r\n"
+                "DTSTART:20261219T120000Z\r\nDTEND:20261219T123000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+        const auto res = parseIcsContent(deep);
+        CHECK(res.events.size() == 2);
+        CHECK(res.events[0].uid == "deep-1");
+        CHECK(res.events[0].summary == "Outer");
+        CHECK(res.events[1].uid == "after-deep");
+        CHECK(res.events[1].summary == "Still Alive");
+    }
+
+    // 3. UTF-8 BOM, invalid UTF-8 bytes, embedded NUL, bare CR, super-long folded lines,
+    //    malformed dates/timezones, and adversarial RRULEs
+    {
+        std::string ics;
+        // Double UTF-8 BOM + bare CR + folded super-long description
+        ics += "\xEF\xBB\xBF\xEF\xBB\xBF";
+        ics += "BEGIN:VCALENDAR\r";
+        ics += "BEGIN:VEVENT\r";
+        ics += "UID:bom-nul-long\r";
+        ics += "SUMMARY:BOM\xFF\xFE";
+        ics.push_back('\0');
+        ics += "Safe\r";
+        ics += "DESCRIPTION:Start";
+        for (int i = 0; i < 1200; ++i) {
+            ics += "\r\n ";
+            ics.append(100, 'A');
+        }
+        ics += "\r\nDTSTART;TZID=\"UTC+14:30\":20261219T180500\r\n"; // invalid TZID -> fallback to localUtcOffsetSec
+        ics += "DTEND:20261219T103500Z\r\n";
+        ics += "END:VEVENT\r\n";
+        // Invalid calendar dates (Feb 31, non-leap Feb 29, trailing garbage) must be rejected
+        ics += "BEGIN:VEVENT\r\nUID:bad-feb31\r\nDTSTART:20260231T100000Z\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:bad-feb29\r\nDTSTART:20250229T100000Z\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:bad-trail\r\nDTSTART:20261219T100000X\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:bad-date\r\nDTSTART;VALUE=DATE:20261219GARBAGE\r\nEND:VEVENT\r\n";
+        // Adversarial RRULEs: sub-daily, zero/negative interval, zero count, invalid BYDAY, unbounded far-past DAILY
+        ics += "BEGIN:VEVENT\r\nUID:rr-secondly\r\nDTSTART:20261219T100000Z\r\n"
+               "RRULE:FREQ=SECONDLY;INTERVAL=1\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:rr-zero-int\r\nDTSTART:20261219T100000Z\r\n"
+               "RRULE:FREQ=DAILY;INTERVAL=0\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:rr-neg-int\r\nDTSTART:20261219T100000Z\r\n"
+               "RRULE:FREQ=DAILY;INTERVAL=-5\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:rr-zero-cnt\r\nDTSTART:20261219T100000Z\r\n"
+               "RRULE:FREQ=DAILY;COUNT=0\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:rr-bad-byday\r\nDTSTART:20261219T100000Z\r\n"
+               "RRULE:FREQ=WEEKLY;BYDAY=XX,YY\r\nEND:VEVENT\r\n";
+        ics += "BEGIN:VEVENT\r\nUID:rr-far-past\r\nDTSTART:19900101T100000Z\r\n"
+               "RRULE:FREQ=DAILY\r\nEND:VEVENT\r\n";
+        // Truncated VEVENT at EOF
+        ics += "BEGIN:VEVENT\r\nUID:truncated\r\nDTSTART:20261219T100000Z\r\n";
+
+        IcsParseOptions opts;
+        opts.localUtcOffsetSec = 8 * 3600;
+        opts.windowStartUtcSec = kBaseUtc;
+        opts.windowEndUtcSec = kBaseUtc + 3 * 86400;
+        opts.maxOccurrencesPerEvent = 16;
+
+        const auto res = parseIcsContent(ics, opts);
+        // bom-nul-long + 5 degraded single-occurrence invalid-rrule events + 3 bounded far-past occurrences = 9
+        bool sawBomEvent = false;
+        bool sawBadDate = false;
+        int farPastCount = 0;
+        int zeroIntCount = 0;
+        for (const auto& ev : res.events) {
+            if (ev.uid == "bom-nul-long") {
+                sawBomEvent = true;
+                CHECK(ev.description.size() <= 64u * 1024u);
+                CHECK(ev.startUtcSec == kBaseUtc + 5 * 60);
+            }
+            if (ev.uid == "bad-feb31" || ev.uid == "bad-feb29" || ev.uid == "bad-trail" || ev.uid == "bad-date" ||
+                ev.uid == "truncated") {
+                sawBadDate = true;
+            }
+            if (ev.uid == "rr-far-past") ++farPastCount;
+            if (ev.uid == "rr-zero-int") ++zeroIntCount;
+        }
+        CHECK(sawBomEvent);
+        CHECK(!sawBadDate);
+        CHECK(farPastCount >= 1 && farPastCount <= 4);
+        CHECK(zeroIntCount == 1);
+    }
+
+    // 4. Empty input safely degrades
+    {
+        const auto emptyRes = parseIcsContent("");
+        CHECK(emptyRes.events.empty());
+        CHECK(emptyRes.todos.empty());
+    }
+}
+
+void testCalDavXmlParsingAndDegradation() {
+    // 1. Valid CalDAV multistatus XML with entity-escaped ICS, CDATA ICS, and empty/self-closing nodes
+    {
+        const std::string xml =
+            "\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
+            "<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">\r\n"
+            "  <D:response>\r\n"
+            "    <D:propstat><D:prop>\r\n"
+            "      <C:calendar-data/>\r\n"
+            "      <C:calendar-data></C:calendar-data>\r\n"
+            "      <C:calendar-data>BEGIN:VCALENDAR&#13;&#10;"
+            "BEGIN:VEVENT&#13;&#10;"
+            "UID:caldav-xml-1&#13;&#10;"
+            "SUMMARY:Design &amp; Security &lt;Review&gt;&#13;&#10;"
+            "DTSTART:20261219T100500Z&#13;&#10;"
+            "DTEND:20261219T103500Z&#13;&#10;"
+            "END:VEVENT&#13;&#10;"
+            "END:VCALENDAR</C:calendar-data>\r\n"
+            "    </D:prop></D:propstat>\r\n"
+            "  </D:response>\r\n"
+            "  <D:response>\r\n"
+            "    <D:propstat><D:prop>\r\n"
+            "      <cal:calendar-data xmlns:cal=\"urn:ietf:params:xml:ns:caldav\"><![CDATA[BEGIN:VCALENDAR\r\n"
+            "BEGIN:VEVENT\r\n"
+            "UID:caldav-cdata-2\r\n"
+            "SUMMARY:CDATA Sync\r\n"
+            "DTSTART:20261219T110000Z\r\n"
+            "DTEND:20261219T113000Z\r\n"
+            "END:VEVENT\r\n"
+            "END:VCALENDAR]]></cal:calendar-data>\r\n"
+            "    </D:prop></D:propstat>\r\n"
+            "  </D:response>\r\n"
+            "</D:multistatus>\r\n";
+
+        const auto res = parseIcsContent(xml);
+        CHECK(res.events.size() == 2);
+        CHECK(res.events[0].uid == "caldav-xml-1");
+        CHECK(res.events[0].summary == "Design & Security <Review>");
+        CHECK(res.events[1].uid == "caldav-cdata-2");
+        CHECK(res.events[1].summary == "CDATA Sync");
+    }
+
+    // 2. Malformed, truncated, XXE/DOCTYPE, deeply nested, and empty XML must safely degrade without crashing
+    {
+        const std::string truncated = "<?xml version=\"1.0\"?><D:multistatus><D:response>"
+                                      "<C:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:cut";
+        CHECK(parseIcsContent(truncated).events.empty());
+
+        const std::string unclosedCdata = "<D:multistatus><C:calendar-data><![CDATA[BEGIN:VCALENDAR";
+        CHECK(parseIcsContent(unclosedCdata).events.empty());
+
+        const std::string unclosedComment = "<D:multistatus><!-- unclosed comment <C:calendar-data>";
+        CHECK(parseIcsContent(unclosedComment).events.empty());
+
+        const std::string xxe = "<?xml version=\"1.0\"?>\n"
+                                "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>\n"
+                                "<D:multistatus><C:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n"
+                                "UID:xxe-1\r\nSUMMARY:&xxe;\r\nDTSTART:20261219T100500Z\r\nEND:VEVENT\r\nEND:VCALENDAR"
+                                "</C:calendar-data></D:multistatus>";
+        const auto xxeRes = parseIcsContent(xxe);
+        CHECK(xxeRes.events.size() == 1);
+        CHECK(xxeRes.events[0].summary == "&xxe;"); // entity NOT expanded
+
+        std::string deepXml;
+        for (int i = 0; i < 1500; ++i)
+            deepXml += "<d:n>";
+        for (int i = 0; i < 1500; ++i)
+            deepXml += "</d:n>";
+        CHECK(parseIcsContent(deepXml).events.empty());
+
+        CHECK(parseIcsContent("<D:multistatus/>").events.empty());
+        CHECK(parseIcsContent("<html><body>404 Not Found</body></html>").events.empty());
+    }
+
+    // 3. End-to-end CalDAV sync through CalendarSyncEngine with malformed + valid XML
+    {
+        auto mock = std::make_shared<MockFetchAdapter>();
+        mock->responses["dav-ok"] = FetchResult{
+            true,
+            "<D:multistatus><D:response><C:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n"
+            "UID:dav-e2e-1\r\nSUMMARY:CalDAV Standup\r\nDTSTART:20261219T100400Z\r\n"
+            "DTEND:20261219T103400Z\r\nEND:VEVENT\r\nEND:VCALENDAR</C:calendar-data></D:response></D:multistatus>",
+            {},
+        };
+        mock->responses["dav-empty"] = FetchResult{true, "<D:multistatus><C:calendar-data/></D:multistatus>", {}};
+
+        CalendarSyncEngine engine(mock);
+        CalendarSource s1;
+        s1.id = "dav-ok";
+        s1.name = "CalDAV Work";
+        s1.type = SourceType::CalDav;
+        s1.url = "https://caldav.example.com/calendars/work/";
+        CHECK(engine.addOrUpdateSource(s1));
+
+        CalendarSource s2;
+        s2.id = "dav-empty";
+        s2.name = "CalDAV Empty";
+        s2.type = SourceType::CalDav;
+        s2.url = "https://caldav.example.com/calendars/empty/";
+        CHECK(engine.addOrUpdateSource(s2));
+
+        CHECK(engine.syncNow(kBaseUtc, 8 * 3600) == 2);
+        const auto snap = engine.buildSnapshot(kBaseUtc, 8 * 3600);
+        CHECK(snap.upcomingEvents.size() == 1);
+        CHECK(snap.upcomingEvents[0].uid == "dav-e2e-1");
+        CHECK(snap.activeReminder.has_value());
+        CHECK(snap.activeReminder->countdownText == "04:00");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -641,6 +962,8 @@ int main() {
     testEngineReminderWindowDismissSnoozeAndSources();
     testLocalFileAdapterAndLosslessSettingsJson();
     testConcurrentFetchAndHttp304Caching();
+    testValarmAndMalformedIcsStability();
+    testCalDavXmlParsingAndDegradation();
 
     if (gFailures == 0) {
         std::cout << "calendar_sync_test: ALL PASSED\n";
