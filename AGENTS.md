@@ -14,7 +14,7 @@ Instructions for contributors and coding agents working in `Heiamer/DotIsle`. Th
 ## Repository Layout
 
 - `Cpp/island-core/` — Windows C++23 native core (`src/`, `include/`, `tests/`, `shaders/`). Vendored code lives in `Cpp/island-core/third_party/` and must not be reformatted.
-- `Go/settings-center/` — Go headless `--lyrics-worker` & `DotIsle.Center.Native.exe` forwarding shim. Module package directories are `applog`, `cmd`, `consent`, `desktop`, `diagnostics`, `docs`, `i18n`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
+- `Go/settings-center/` — Go control center & headless `--lyrics-worker` (`LyricIsland.Center.exe`). Module package directories are `applog`, `cmd`, `consent`, `desktop`, `diagnostics`, `docs`, `i18n`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
 - `build/`, `e2e/`, `examples/plugins/`, `sdk/python/`, `tests/`, `tools/` — Python tooling, SDK (`requires-python = ">=3.9"`), E2E harnesses, and verification scripts.
 - `.github/workflows/` — GitHub Actions CI and release workflows.
 
@@ -151,11 +151,6 @@ if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3'
 cmake -S Cpp/island-core -B Cpp/island-core/build-native -A x64
 cmake --build Cpp/island-core/build-native --config Release --parallel
 ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
-
-# 3. Full Release CMake build + CTest for Cpp/control-center
-cmake -S Cpp/control-center -B Cpp/control-center/build-native -A x64
-cmake --build Cpp/control-center/build-native --config Release --parallel
-ctest --test-dir Cpp/control-center/build-native -C Release --output-on-failure
 ```
 
 For faster local incremental rebuilds from a Visual Studio Developer PowerShell (`x64`), you can use `Ninja Multi-Config` together with `sccache`:
@@ -167,13 +162,13 @@ cmake --build Cpp/island-core/build-ninja --config Release --parallel
 ctest --test-dir Cpp/island-core/build-ninja -C Release --output-on-failure
 ```
 
-CTest runs all configured `island-core` and `control-center` suites (including `lyrics`, `module`, `activities`, `persistent`, `idle_and_taskbar`, `consent`, `i18n`, `updater_security`, etc.).
+CTest runs all configured `island-core` suites (including `lyrics`, `module`, `activities`, `persistent`, `idle_and_taskbar`, `consent`, `i18n`, `updater_security`, `center_launch`, etc.).
 
 ---
 
-## 3. Go Headless Lyrics Worker & Control Center Shim (`go-center-test`)
+## 3. Go Control Center & Lyrics Worker (`go-center-test`)
 
-Requires Windows x64 and Go `1.27.3` for full builds/tests. `LyricIsland.Center.exe` serves `--lyrics-worker` for `island-core` and forwards default launches to sibling `DotIsle.Center.Native.exe`.
+Requires Windows x64 and Go `1.27.3` for full builds/tests. `LyricIsland.Center.exe` serves `--lyrics-worker` for `island-core` and acts as the unified control center entry point.
 
 ### Recommended wrapper script (Windows)
 
