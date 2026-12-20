@@ -64,9 +64,12 @@ private:
 
     bool querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out,
                      std::wstring& err) const;
+    void abortActiveHttp() const;
     void notify();
 
     mutable std::mutex mu;
+    mutable std::mutex httpMu;
+    mutable void* activeHttpHandle = nullptr;
     State st;
     Path dataDir;
     std::wstring testEndpoint;

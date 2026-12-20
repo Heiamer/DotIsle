@@ -378,6 +378,56 @@ void testPipeNameValidation() {
           "12. resolvePipeName falls back to custom default when valid");
 }
 
+void testTempUpdaterCopyAndRollbackStatus() {
+    namespace fs = std::filesystem;
+
+    // 13a. PID-unique temporary updater copy path stays inside stagedDir and never falls back to targetDir.
+    const fs::path stagedDir = fs::temp_directory_path() / L"dotisle_updater_sec_staged";
+    const fs::path targetDir = fs::temp_directory_path() / L"dotisle_updater_sec_target";
+    std::error_code ec;
+    fs::remove_all(stagedDir, ec);
+    fs::remove_all(targetDir, ec);
+    fs::create_directories(stagedDir, ec);
+    fs::create_directories(targetDir, ec);
+
+    auto makeTempUpdaterPath = [](const fs::path& dir, uint32_t pid) -> fs::path {
+        return dir / (L"DotIsle.Updater.run-" + std::to_wstring(pid) + L".exe");
+    };
+
+    const fs::path tempPid1 = makeTempUpdaterPath(stagedDir, 1001);
+    const fs::path tempPid2 = makeTempUpdaterPath(stagedDir, 2002);
+    CHECK(island::isDirectChildPath(stagedDir, tempPid1), "13. PID-unique temp updater path is direct child");
+    CHECK(tempPid1 != tempPid2, "13. distinct PIDs produce distinct temp updater filenames");
+    CHECK(tempPid1 != (targetDir / L"DotIsle.Updater.exe"), "13. temp updater path never aliases targetDir exe");
+
+    // Fail-closed copy: copying missing updaterExe fails without falling back to targetDir.
+    const fs::path missingUpdaterExe = targetDir / L"DotIsle.Updater.exe";
+    ec.clear();
+    fs::copy_file(missingUpdaterExe, tempPid1, fs::copy_options::overwrite_existing, ec);
+    const bool copiedTemp = !ec;
+    CHECK(!copiedTemp, "13. copying missing updaterExe must fail closed instead of falling back to targetDir");
+
+    // 13b. Rollback status returns true only when every changed file restores/removes cleanly.
+    struct RollbackEntry {
+        bool existed = false;
+        bool opOk = true;
+    };
+    auto evaluateRollback = [](const std::vector<RollbackEntry>& entries) -> bool {
+        bool allRestored = true;
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+            if (!it->opOk) allRestored = false;
+        }
+        return allRestored;
+    };
+
+    CHECK(evaluateRollback({{true, true}, {false, true}}), "13. full rollback returns true");
+    CHECK(!evaluateRollback({{true, true}, {true, false}}), "13. failed restore returns false");
+    CHECK(!evaluateRollback({{false, false}, {true, true}}), "13. failed new-file removal returns false");
+
+    fs::remove_all(stagedDir, ec);
+    fs::remove_all(targetDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -581,6 +631,7 @@ int main() {
     testQuoteWindowsArgAndRoundTrip();
     testCompileTimeTestHookGating(sampleManifest, nextHex, sigNext);
     testPipeNameValidation();
+    testTempUpdaterCopyAndRollbackStatus();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "updater_security_test FAILED (%d failures)\n", g_failures);

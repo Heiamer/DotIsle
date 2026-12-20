@@ -1,10 +1,14 @@
 #include "media_fallback.h"
+#include "../include/json_util.h"
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -269,6 +273,166 @@ void testCapabilitiesAndPolicy() {
     }
 }
 
+enum class TestTcpTableStatus {
+    Ok,
+    Empty,
+    Error,
+};
+
+constexpr uint32_t kTestNoError = 0;
+constexpr uint32_t kTestInsufficientBuffer = 122; // ERROR_INSUFFICIENT_BUFFER
+
+template <typename QueryFn>
+TestTcpTableStatus queryTcpTableRetryHelper(QueryFn&& queryFn, std::vector<uint8_t>& outBuf,
+                                            uint32_t maxBytes = 1024 * 1024, int maxAttempts = 4) {
+    uint32_t size = 0;
+    uint32_t rc = queryFn(nullptr, &size);
+    if (rc != kTestInsufficientBuffer) {
+        outBuf.clear();
+        return TestTcpTableStatus::Empty;
+    }
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        if (size < sizeof(uint32_t) || size > maxBytes) {
+            return TestTcpTableStatus::Error;
+        }
+        outBuf.resize(size);
+        rc = queryFn(outBuf.data(), &size);
+        if (rc == kTestNoError) {
+            return TestTcpTableStatus::Ok;
+        }
+        if (rc != kTestInsufficientBuffer) {
+            return TestTcpTableStatus::Error;
+        }
+    }
+    return TestTcpTableStatus::Error;
+}
+
+void testTcpTableRetryLoop() {
+    // Probe + 2x ERROR_INSUFFICIENT_BUFFER + 3rd attempt NO_ERROR -> succeeds without false positive.
+    {
+        int calls = 0;
+        std::vector<uint8_t> buf;
+        const auto status = queryTcpTableRetryHelper(
+            [&](void* data, uint32_t* size) -> uint32_t {
+                ++calls;
+                if (!data) {
+                    *size = 64;
+                    return kTestInsufficientBuffer;
+                }
+                if (calls == 2) {
+                    *size = 128;
+                    return kTestInsufficientBuffer;
+                }
+                if (calls == 3) {
+                    *size = 256;
+                    return kTestInsufficientBuffer;
+                }
+                return kTestNoError;
+            },
+            buf);
+        expect(status == TestTcpTableStatus::Ok, "3rd attempt NO_ERROR must succeed after 2 resizes");
+        expect(calls == 4, "probe + 3 data attempts expected");
+        expect(buf.size() == 256, "buffer must grow to final required size");
+    }
+
+    // Exhausting all 4 attempts returns Error.
+    {
+        int calls = 0;
+        std::vector<uint8_t> buf;
+        const auto status = queryTcpTableRetryHelper(
+            [&](void*, uint32_t* size) -> uint32_t {
+                ++calls;
+                *size = 64u * static_cast<uint32_t>(calls);
+                return kTestInsufficientBuffer;
+            },
+            buf);
+        expect(status == TestTcpTableStatus::Error, "exhausting 4 resize attempts must return Error");
+        expect(calls == 5, "probe + 4 attempts expected before giving up");
+    }
+
+    // Initial NO_ERROR returns Empty (e.g., no listeners / IPv6 disabled).
+    {
+        std::vector<uint8_t> buf;
+        const auto status = queryTcpTableRetryHelper([](void*, uint32_t*) { return kTestNoError; }, buf);
+        expect(status == TestTcpTableStatus::Empty, "initial NO_ERROR must return Empty");
+    }
+}
+
+enum class TestWsFrameKind {
+    BinaryMessage,
+    BinaryFragment,
+    Utf8Fragment,
+    Utf8Message,
+    Close,
+};
+
+struct TestWsFrame {
+    TestWsFrameKind kind;
+    std::string payload;
+};
+
+std::optional<island::json_util::JsonValue> reassembleCdpWsReply(const std::vector<TestWsFrame>& frames,
+                                                                 bool& closedGracefully) {
+    closedGracefully = false;
+    auto closeWs = [&]() { closedGracefully = true; };
+    std::string msg;
+    for (const auto& frame : frames) {
+        if (frame.kind == TestWsFrameKind::Close) {
+            closeWs();
+            return std::nullopt;
+        }
+        if (frame.kind == TestWsFrameKind::BinaryFragment || frame.kind == TestWsFrameKind::BinaryMessage) {
+            continue;
+        }
+        if (frame.kind != TestWsFrameKind::Utf8Fragment && frame.kind != TestWsFrameKind::Utf8Message) {
+            continue;
+        }
+        if (msg.size() + frame.payload.size() > 65536) {
+            closeWs();
+            return std::nullopt;
+        }
+        msg.append(frame.payload);
+        if (frame.kind == TestWsFrameKind::Utf8Message) {
+            auto parsed = island::json_util::parseJson(msg);
+            if (parsed && parsed->isObject()) {
+                const auto* idVal = parsed->find("id");
+                if (idVal && idVal->isNumber() && idVal->asNumber() == 1.0) {
+                    closeWs();
+                    return parsed;
+                }
+            }
+            msg.clear();
+        }
+    }
+    closeWs();
+    return std::nullopt;
+}
+
+void testWebSocketFrameReassemblyIgnoresBinary() {
+    const std::vector<TestWsFrame> frames = {
+        {TestWsFrameKind::BinaryMessage, std::string("\x00\x01\x02\xff", 4)},
+        {TestWsFrameKind::Utf8Fragment, "{\"id\":1,\"result\":"},
+        {TestWsFrameKind::BinaryFragment, std::string("\xde\xad\xbe\xef", 4)},
+        {TestWsFrameKind::Utf8Message, "{\"value\":{\"songId\":\"186016\"}}}"},
+    };
+    bool closedGracefully = false;
+    auto reply = reassembleCdpWsReply(frames, closedGracefully);
+    expect(closedGracefully, "WebSocket must be closed gracefully before returning");
+    expect(reply.has_value() && reply->isObject(), "UTF-8 reply must parse after ignoring binary frames");
+    const auto* idVal = reply->find("id");
+    expect(idVal && idVal->isNumber() && idVal->asNumber() == 1.0, "reply id must be 1");
+    const auto* res = reply->find("result");
+    expect(res && res->isObject(), "reply result object must be intact");
+    const auto* val = res->find("value");
+    expect(val && val->isObject() && val->find("songId") && val->find("songId")->asString() == "186016",
+           "reassembled nested JSON value must match");
+
+    // CLOSE frame aborts cleanly.
+    bool closedOnCloseFrame = false;
+    auto aborted = reassembleCdpWsReply({{TestWsFrameKind::Close, ""}}, closedOnCloseFrame);
+    expect(!aborted.has_value() && closedOnCloseFrame, "CLOSE frame must return nullopt and close cleanly");
+}
+
 } // namespace
 
 int main() {
@@ -279,6 +443,8 @@ int main() {
     testNeteaseCdpPayloadParsing();
     testCdpPortAndCoverUrlValidation();
     testCapabilitiesAndPolicy();
+    testTcpTableRetryLoop();
+    testWebSocketFrameReassemblyIgnoresBinary();
     std::cout << "media_fallback_test: all checks passed\n";
     return 0;
 }

@@ -1,6 +1,9 @@
 #pragma once
+#include "../include/json_util.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +18,71 @@
 #include <vector>
 
 namespace island {
+
+struct WordSpan {
+    uint64_t at = 0;
+    uint64_t until = 0;
+    std::string text;
+};
+
+struct LyricLine {
+    uint64_t at = 0;
+    uint64_t until = 0;
+    std::string text;
+    std::string translation;
+    std::string romanization;
+    std::vector<WordSpan> words;
+};
+
+inline void finishLyricLines(std::vector<LyricLine>& lines) {
+    std::stable_sort(lines.begin(), lines.end(), [](const LyricLine& a, const LyricLine& b) { return a.at < b.at; });
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const uint64_t nextOrDefault = (i + 1 < lines.size()) ? lines[i + 1].at : (lines[i].at + 6000);
+        uint64_t end = lines[i].until > 0 ? lines[i].until : nextOrDefault;
+        if (!lines[i].words.empty()) {
+            const uint64_t wordEnd = lines[i].words.back().until;
+            end = lines[i].until > 0 ? std::max(lines[i].until, wordEnd) : wordEnd;
+        }
+        lines[i].until = std::max(end, lines[i].at + 1);
+    }
+}
+
+inline std::vector<LyricLine> decodeLyricDocumentLinesJson(std::string_view documentJson) {
+    std::vector<LyricLine> lines;
+    auto docOpt = json_util::parseJson(documentJson);
+    if (!docOpt || !docOpt->isObject()) return lines;
+    const auto* arrVal = docOpt->find("lines");
+    if (!arrVal || !arrVal->isArray()) return lines;
+    auto nonNegU64 = [](const json_util::JsonValue* v, uint64_t fallback = 0) -> uint64_t {
+        if (!v || !v->isNumber()) return fallback;
+        const double d = v->asNumber();
+        if (!std::isfinite(d) || d <= 0.0) return fallback;
+        return static_cast<uint64_t>(d);
+    };
+    for (const auto& item : arrVal->asArray()) {
+        if (!item.isObject()) continue;
+        LyricLine ln;
+        ln.at = nonNegU64(item.find("at"), 0);
+        ln.until = nonNegU64(item.find("until"), 0);
+        if (const auto* t = item.find("text"); t && t->isString()) ln.text = t->asString();
+        if (const auto* tr = item.find("translation"); tr && tr->isString()) ln.translation = tr->asString();
+        if (const auto* rm = item.find("romanization"); rm && rm->isString()) ln.romanization = rm->asString();
+        if (const auto* wordsVal = item.find("words"); wordsVal && wordsVal->isArray()) {
+            for (const auto& wObj : wordsVal->asArray()) {
+                if (!wObj.isObject()) continue;
+                const auto* wt = wObj.find("text");
+                if (!wt || !wt->isString() || wt->asString().empty()) continue;
+                const uint64_t wAt = nonNegU64(wObj.find("at"), ln.at);
+                uint64_t wUntil = nonNegU64(wObj.find("until"), 0);
+                if (wUntil <= wAt) wUntil = wAt + 1;
+                ln.words.push_back(WordSpan{wAt, wUntil, wt->asString()});
+            }
+        }
+        if (!ln.text.empty()) lines.push_back(std::move(ln));
+    }
+    if (!lines.empty()) finishLyricLines(lines);
+    return lines;
+}
 
 /// Abstract byte-stream transport for the NDJSON lyrics worker process.
 /// Production Windows code uses anonymous pipes + blocking ReadFile; tests can use
@@ -286,11 +354,15 @@ private:
         std::string readBuf;
         readBuf.reserve(16384);
         char chunk[16384];
+        bool overflowed = false;
         for (;;) {
             const std::ptrdiff_t got = transport_->readSome(chunk, sizeof(chunk));
             if (got <= 0) break;
             readBuf.append(chunk, static_cast<std::size_t>(got));
-            if (readBuf.size() > kMaxReadBufferBytes) break;
+            if (readBuf.size() > kMaxReadBufferBytes) {
+                overflowed = true;
+                break;
+            }
 
             std::size_t start = 0;
             for (;;) {
@@ -302,6 +374,9 @@ private:
             if (start > 0) {
                 readBuf.erase(0, start);
             }
+        }
+        if (overflowed && transport_) {
+            transport_->closeForShutdown();
         }
         running_.store(false, std::memory_order_release);
         failAllPending();

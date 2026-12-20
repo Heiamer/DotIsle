@@ -25,6 +25,7 @@ void three_des_crypt(const unsigned char in[], unsigned char out[], const unsign
 #include <optional>
 #include <set>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace island {
@@ -342,21 +343,6 @@ std::optional<std::string> decryptQrc(std::string_view hex) {
 
 // ---------- 原版 taskbar_formats.rs 1:1 解析器 ----------
 
-struct WordSpan {
-    uint64_t at = 0;
-    uint64_t until = 0;
-    std::string text;
-};
-
-struct LyricLine {
-    uint64_t at = 0;
-    uint64_t until = 0;
-    std::string text;
-    std::string translation;
-    std::string romanization;
-    std::vector<WordSpan> words;
-};
-
 std::optional<uint64_t> parseStampMs(std::string_view s) {
     auto colon = s.find(':');
     if (colon == std::string_view::npos || colon == 0) return std::nullopt;
@@ -379,12 +365,7 @@ std::optional<uint64_t> parseStampMs(std::string_view s) {
 }
 
 void finishLines(std::vector<LyricLine>& lines) {
-    std::stable_sort(lines.begin(), lines.end(), [](const LyricLine& a, const LyricLine& b) { return a.at < b.at; });
-    for (size_t i = 0; i < lines.size(); ++i) {
-        uint64_t end = (i + 1 < lines.size()) ? lines[i + 1].at : (lines[i].at + 6000);
-        uint64_t wordEnd = lines[i].words.empty() ? end : lines[i].words.back().until;
-        lines[i].until = std::max(wordEnd, lines[i].at + 1);
-    }
+    finishLyricLines(lines);
 }
 
 std::vector<LyricLine> parseLrcLines(std::string_view input) {
@@ -736,11 +717,14 @@ public:
     }
 
     bool ensureStarted() override {
-        if (process) {
-            DWORD code = 0;
-            if (GetExitCodeProcess(process, &code) && code == STILL_ACTIVE) return true;
-            terminate();
+        {
+            std::scoped_lock lock(handleMu_);
+            if (process) {
+                DWORD code = 0;
+                if (GetExitCodeProcess(process, &code) && code == STILL_ACTIVE) return true;
+            }
         }
+        terminate();
         auto exe = findCenterExe();
         if (exe.empty()) return false;
 
@@ -770,20 +754,30 @@ public:
         if (!ok) return false;
         UniqueHandle thread(pi.hThread);
         thread.reset();
-        process = pi.hProcess;
-        stdinWrite = inW.release();
-        stdoutRead = outR.release();
+        {
+            std::scoped_lock lock(handleMu_);
+            closing_ = false;
+            process = pi.hProcess;
+            stdinWrite = inW.release();
+            stdoutRead = outR.release();
+            readerThreadId_ = 0;
+        }
         return true;
     }
 
     bool writeAll(std::string_view data) override {
-        if (!stdinWrite) return false;
+        HANDLE inW = nullptr;
+        {
+            std::scoped_lock lock(handleMu_);
+            if (closing_ || !stdinWrite) return false;
+            inW = stdinWrite;
+        }
         const char* ptr = data.data();
         std::size_t remaining = data.size();
         while (remaining > 0) {
             const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 65536));
             DWORD written = 0;
-            if (!WriteFile(stdinWrite, ptr, chunk, &written, nullptr) || written == 0) {
+            if (!WriteFile(inW, ptr, chunk, &written, nullptr) || written == 0) {
                 return false;
             }
             ptr += written;
@@ -793,49 +787,102 @@ public:
     }
 
     std::ptrdiff_t readSome(char* buf, std::size_t maxBytes) override {
-        if (!stdoutRead || maxBytes == 0) return 0;
+        if (maxBytes == 0) return 0;
+        HANDLE outR = nullptr;
+        {
+            std::scoped_lock lock(handleMu_);
+            if (closing_ || !stdoutRead) return 0;
+            outR = stdoutRead;
+            readerThreadId_ = GetCurrentThreadId();
+            if (!readerThreadHandle_) {
+                DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &readerThreadHandle_,
+                                THREAD_TERMINATE, FALSE, 0);
+            }
+        }
         const DWORD toRead = static_cast<DWORD>(std::min<std::size_t>(maxBytes, 65536));
         DWORD got = 0;
-        if (!ReadFile(stdoutRead, buf, toRead, &got, nullptr) || got == 0) {
+        if (!ReadFile(outR, buf, toRead, &got, nullptr) || got == 0) {
             return 0;
         }
         return static_cast<std::ptrdiff_t>(got);
     }
 
     void closeForShutdown() override {
-        if (stdinWrite) {
-            CloseHandle(stdinWrite);
-            stdinWrite = nullptr;
+        HANDLE inW = nullptr;
+        HANDLE proc = nullptr;
+        HANDLE readerThread = nullptr;
+        bool isReaderThread = false;
+        {
+            std::scoped_lock lock(handleMu_);
+            closing_ = true;
+            inW = std::exchange(stdinWrite, nullptr);
+            proc = process;
+            readerThread = readerThreadHandle_;
+            isReaderThread = (readerThreadId_ != 0 && readerThreadId_ == GetCurrentThreadId());
         }
-        if (process) {
+        if (inW) {
+            CloseHandle(inW);
+        }
+        bool exited = true;
+        if (proc) {
             // Terminating the worker closes its stdout write pipe handle, immediately
             // unblocking any pending ReadFile(stdoutRead, ...) on the reader thread.
-            TerminateProcess(process, 0);
-            WaitForSingleObject(process, 300);
+            TerminateProcess(proc, 0);
+            exited = (WaitForSingleObject(proc, 300) == WAIT_OBJECT_0);
+        }
+        if (!exited && !isReaderThread) {
+            if (readerThread) {
+                CancelSynchronousIo(readerThread);
+            }
+            HANDLE outR = nullptr;
+            {
+                std::scoped_lock lock(handleMu_);
+                outR = std::exchange(stdoutRead, nullptr);
+            }
+            if (outR) {
+                CloseHandle(outR);
+            }
         }
     }
 
     void terminate() override {
-        if (stdinWrite) {
-            CloseHandle(stdinWrite);
-            stdinWrite = nullptr;
+        HANDLE inW = nullptr;
+        HANDLE outR = nullptr;
+        HANDLE proc = nullptr;
+        HANDLE readerThread = nullptr;
+        {
+            std::scoped_lock lock(handleMu_);
+            closing_ = true;
+            inW = std::exchange(stdinWrite, nullptr);
+            outR = std::exchange(stdoutRead, nullptr);
+            proc = std::exchange(process, nullptr);
+            readerThread = std::exchange(readerThreadHandle_, nullptr);
+            readerThreadId_ = 0;
         }
-        if (stdoutRead) {
-            CloseHandle(stdoutRead);
-            stdoutRead = nullptr;
+        if (inW) {
+            CloseHandle(inW);
         }
-        if (process) {
-            TerminateProcess(process, 0);
-            WaitForSingleObject(process, 300);
-            CloseHandle(process);
-            process = nullptr;
+        if (outR) {
+            CloseHandle(outR);
+        }
+        if (proc) {
+            TerminateProcess(proc, 0);
+            WaitForSingleObject(proc, 300);
+            CloseHandle(proc);
+        }
+        if (readerThread) {
+            CloseHandle(readerThread);
         }
     }
 
 private:
+    std::mutex handleMu_;
+    bool closing_ = false;
     HANDLE process = nullptr;
     HANDLE stdinWrite = nullptr;
     HANDLE stdoutRead = nullptr;
+    HANDLE readerThreadHandle_ = nullptr;
+    DWORD readerThreadId_ = 0;
 
     static std::filesystem::path findCenterExe() {
         wchar_t modPath[32768]{};
@@ -926,20 +973,7 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
     std::vector<LyricLine> lines;
     auto docVal = payload.TryLookup(L"Document");
     if (docVal && docVal.ValueType() == JsonValueType::Object) {
-        auto arrVal = docVal.GetObject().TryLookup(L"lines");
-        if (arrVal && arrVal.ValueType() == JsonValueType::Array) {
-            for (const auto& itemVal : arrVal.GetArray()) {
-                if (itemVal.ValueType() != JsonValueType::Object) continue;
-                auto item = itemVal.GetObject();
-                LyricLine ln;
-                ln.at = static_cast<uint64_t>(item.GetNamedNumber(L"at", 0));
-                ln.text = jsonStr(item, L"text");
-                ln.translation = jsonStr(item, L"translation");
-                ln.romanization = jsonStr(item, L"romanization");
-                if (!ln.text.empty()) lines.push_back(std::move(ln));
-            }
-            if (!lines.empty()) finishLines(lines);
-        }
+        lines = decodeLyricDocumentLinesJson(wideToUtf8(docVal.GetObject().Stringify()));
     }
     const std::string fmt = jsonStr(payload, L"Format");
     const std::string orig = jsonStr(payload, L"Original");

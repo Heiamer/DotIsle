@@ -697,6 +697,95 @@ void testNoSerializationOrPollingRegression() {
     std::cout << "[PASS] testNoSerializationOrPollingRegression\n";
 }
 
+// AC7: Oversized newline-less worker output triggers closeForShutdown() before readerLoop exits.
+void testReadBufferOverflowClosesTransport() {
+    class FloodingTransport final : public island::WorkerTransport {
+    public:
+        bool ensureStarted() override {
+            closed_.store(false, std::memory_order_release);
+            return true;
+        }
+        bool writeAll(std::string_view) override { return !closed_.load(std::memory_order_acquire); }
+        std::ptrdiff_t readSome(char* buf, std::size_t maxBytes) override {
+            if (closed_.load(std::memory_order_acquire)) return 0;
+            std::memset(buf, 'A', maxBytes);
+            return static_cast<std::ptrdiff_t>(maxBytes);
+        }
+        void closeForShutdown() override {
+            closed_.store(true, std::memory_order_release);
+            closeCalls_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        void terminate() override { closed_.store(true, std::memory_order_release); }
+
+        int closeCalls() const { return closeCalls_.load(std::memory_order_acquire); }
+
+    private:
+        std::atomic<bool> closed_{false};
+        std::atomic<int> closeCalls_{0};
+    };
+
+    auto transport = std::make_unique<FloodingTransport>();
+    auto* raw = transport.get();
+    island::WorkerMux mux(std::move(transport));
+    std::stop_source ss;
+
+    const uint64_t id = mux.allocateId();
+    auto resp = mux.call(id, "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Op\":\"ping\"}", ss.get_token(), 2000);
+    expect(!resp.has_value(), "overflowing transport must fail pending RPC cleanly");
+    expect(raw->closeCalls() >= 1, "readerLoop must invoke closeForShutdown() on kMaxReadBufferBytes overflow");
+    std::cout << "[PASS] testReadBufferOverflowClosesTransport (closeForShutdown calls = " << raw->closeCalls()
+              << ")\n";
+}
+
+// AC8: Cross-process Document.lines decoder preserves explicit until and word-by-word spans.
+void testDocumentLinesWordSpanDecoding() {
+    const std::string docJson = R"JSON({
+        "timed": true,
+        "lines": [
+            {
+                "at": 1000,
+                "until": 4500,
+                "text": "Hello world",
+                "translation": "你好世界",
+                "romanization": "ni hao shi jie",
+                "words": [
+                    {"at": 1000, "until": 2200, "text": "Hello "},
+                    {"at": 2200, "until": 4100, "text": "world"}
+                ]
+            },
+            {
+                "at": 5000,
+                "until": 7800,
+                "text": "Second line",
+                "words": []
+            },
+            {
+                "at": 9000,
+                "text": "Third line"
+            }
+        ]
+    })JSON";
+
+    const auto lines = island::decodeLyricDocumentLinesJson(docJson);
+    expect(lines.size() == 3, "decoded Document.lines must contain 3 lines");
+
+    expect(lines[0].at == 1000 && lines[0].until == 4500, "line 0 at/until preserved");
+    expect(lines[0].text == "Hello world", "line 0 text preserved");
+    expect(lines[0].translation == "你好世界", "line 0 translation preserved");
+    expect(lines[0].romanization == "ni hao shi jie", "line 0 romanization preserved");
+    expect(lines[0].words.size() == 2, "line 0 must preserve 2 word spans");
+    expect(lines[0].words[0].at == 1000 && lines[0].words[0].until == 2200 && lines[0].words[0].text == "Hello ",
+           "word 0 timing and text preserved");
+    expect(lines[0].words[1].at == 2200 && lines[0].words[1].until == 4100 && lines[0].words[1].text == "world",
+           "word 1 timing and text preserved");
+
+    expect(lines[1].at == 5000 && lines[1].until == 7800 && lines[1].words.empty(),
+           "line 1 explicit until preserved even without words");
+    expect(lines[2].at == 9000 && lines[2].until == 15000, "line 2 missing until defaults to at + 6000");
+
+    std::cout << "[PASS] testDocumentLinesWordSpanDecoding\n";
+}
+
 } // namespace
 
 int main() {
@@ -707,6 +796,8 @@ int main() {
     testHedgedConcurrencyAndBenchmark();
     testRapidTrackSkipCancellation();
     testNoSerializationOrPollingRegression();
+    testReadBufferOverflowClosesTransport();
+    testDocumentLinesWordSpanDecoding();
     std::cout << "ALL online_lyrics_mux_test CHECKS PASSED!\n";
     return 0;
 }

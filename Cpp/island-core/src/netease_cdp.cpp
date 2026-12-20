@@ -8,6 +8,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <vector>
 
@@ -140,18 +141,50 @@ bool isCloudMusicProcess(DWORD pid) {
     return _wcsicmp(name.c_str(), L"cloudmusic.exe") == 0;
 }
 
-bool hasIpv6Listener(uint16_t port) {
+enum class TcpTableQueryStatus {
+    Ok,
+    Empty,
+    Error,
+};
+
+template <typename QueryFn>
+TcpTableQueryStatus queryExtendedTcpTableWithRetry(QueryFn&& queryFn, std::vector<BYTE>& outBuf,
+                                                   DWORD maxBytes = 1024 * 1024, int maxAttempts = 4) {
     DWORD size = 0;
-    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) !=
-        ERROR_INSUFFICIENT_BUFFER) {
-        return false;
+    DWORD rc = queryFn(nullptr, &size);
+    if (rc != ERROR_INSUFFICIENT_BUFFER) {
+        outBuf.clear();
+        return TcpTableQueryStatus::Empty;
     }
-    if (size < sizeof(DWORD) || size > 1024 * 1024) return true;
-    std::vector<BYTE> buf(size);
-    if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR)
-        return true;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        if (size < sizeof(DWORD) || size > maxBytes) {
+            return TcpTableQueryStatus::Error;
+        }
+        outBuf.resize(size);
+        rc = queryFn(outBuf.data(), &size);
+        if (rc == NO_ERROR) {
+            return TcpTableQueryStatus::Ok;
+        }
+        if (rc != ERROR_INSUFFICIENT_BUFFER) {
+            return TcpTableQueryStatus::Error;
+        }
+    }
+    return TcpTableQueryStatus::Error;
+}
+
+bool hasIpv6Listener(uint16_t port) {
+    std::vector<BYTE> buf;
+    const auto status = queryExtendedTcpTableWithRetry(
+        [](PVOID table, PDWORD size) {
+            return GetExtendedTcpTable(table, size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        },
+        buf);
+    if (status == TcpTableQueryStatus::Empty) return false;
+    if (status != TcpTableQueryStatus::Ok || buf.size() < offsetof(MIB_TCP6TABLE_OWNER_PID, table)) return true;
     auto* table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
-    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+    const size_t maxEntries = (buf.size() - offsetof(MIB_TCP6TABLE_OWNER_PID, table)) / sizeof(MIB_TCP6ROW_OWNER_PID);
+    const DWORD count = std::min<DWORD>(table->dwNumEntries, static_cast<DWORD>(maxEntries));
+    for (DWORD i = 0; i < count; ++i) {
         uint16_t p = ntohs(static_cast<u_short>(table->table[i].dwLocalPort));
         if (p == port) return true;
     }
@@ -233,8 +266,11 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     cmd.SetNamedValue(L"params", params);
     std::string payload = winrt::to_string(cmd.Stringify());
 
+    auto closeWs = [&]() { WinHttpWebSocketClose(sock.get(), WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0); };
+
     if (WinHttpWebSocketSend(sock.get(), WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, payload.data(),
                              static_cast<DWORD>(payload.size())) != ERROR_SUCCESS) {
+        closeWs();
         return {};
     }
 
@@ -243,18 +279,37 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
         char buf[8192];
         DWORD read = 0;
         WINHTTP_WEB_SOCKET_BUFFER_TYPE kind{};
-        if (WinHttpWebSocketReceive(sock.get(), buf, sizeof(buf), &read, &kind) != ERROR_SUCCESS) return {};
-        if (kind == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) return {};
-        if (msg.size() + read > 65536) return {};
+        if (WinHttpWebSocketReceive(sock.get(), buf, sizeof(buf), &read, &kind) != ERROR_SUCCESS) {
+            closeWs();
+            return {};
+        }
+        if (kind == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
+            closeWs();
+            return {};
+        }
+        if (kind == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE ||
+            kind == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE) {
+            continue;
+        }
+        if (kind != WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE &&
+            kind != WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+            continue;
+        }
+        if (msg.size() + read > 65536) {
+            closeWs();
+            return {};
+        }
         msg.append(buf, read);
         if (kind == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
             JsonObject reply{nullptr};
             if (JsonObject::TryParse(winrt::to_hstring(msg), reply) && reply.GetNamedNumber(L"id", 0) == 1) {
+                closeWs();
                 return reply;
             }
             msg.clear();
         }
     }
+    closeWs();
     return {};
 }
 } // namespace
@@ -281,18 +336,19 @@ bool NeteaseCdp::validSongId(std::wstring_view songId) {
 
 std::optional<DWORD> NeteaseCdp::findListenerPid(uint16_t port) {
     if (hasIpv6Listener(port)) return {};
-    DWORD size = 0;
-    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) !=
-        ERROR_INSUFFICIENT_BUFFER) {
-        return {};
-    }
-    if (size < sizeof(DWORD) || size > 1024 * 1024) return {};
-    std::vector<BYTE> buf(size);
-    if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) return {};
+    std::vector<BYTE> buf;
+    const auto status = queryExtendedTcpTableWithRetry(
+        [](PVOID table, PDWORD size) {
+            return GetExtendedTcpTable(table, size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        },
+        buf);
+    if (status != TcpTableQueryStatus::Ok || buf.size() < offsetof(MIB_TCPTABLE_OWNER_PID, table)) return {};
     auto* table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
+    const size_t maxEntries = (buf.size() - offsetof(MIB_TCPTABLE_OWNER_PID, table)) / sizeof(MIB_TCPROW_OWNER_PID);
+    const DWORD count = std::min<DWORD>(table->dwNumEntries, static_cast<DWORD>(maxEntries));
     constexpr DWORD loopback = 0x0100007Fu; // 127.0.0.1 in network byte order (little endian)
     DWORD foundPid = 0;
-    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+    for (DWORD i = 0; i < count; ++i) {
         const auto& row = table->table[i];
         uint16_t p = ntohs(static_cast<u_short>(row.dwLocalPort));
         if (p != port) continue;
