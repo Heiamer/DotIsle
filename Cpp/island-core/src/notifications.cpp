@@ -21,6 +21,45 @@ static bool known(View kind) {
     return kind == L"timer" || kind == L"todo" || kind == L"automation" || kind == L"notice" || kind == L"device";
 }
 
+Text sanitizeNotificationText(std::wstring_view raw, size_t maxLen) {
+    if (raw.empty() || maxLen == 0) return {};
+    Text out;
+    out.reserve(std::min(raw.size(), maxLen));
+    bool pendingSpace = false;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const wchar_t ch = raw[i];
+        if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n' || ch == L'\v' || ch == L'\f') {
+            if (!out.empty()) pendingSpace = true;
+            continue;
+        }
+        if (ch < 0x20 || ch == 0x7f || iswcntrl(ch)) continue;
+        if (ch >= 0xd800 && ch <= 0xdbff) {
+            if (i + 1 >= raw.size()) continue;
+            const wchar_t low = raw[i + 1];
+            if (low < 0xdc00 || low > 0xdfff) continue;
+            const size_t needed = (pendingSpace ? 1u : 0u) + 2u;
+            if (out.size() + needed > maxLen) break;
+            if (pendingSpace) {
+                out.push_back(L' ');
+                pendingSpace = false;
+            }
+            out.push_back(ch);
+            out.push_back(low);
+            ++i;
+            continue;
+        }
+        if (ch >= 0xdc00 && ch <= 0xdfff) continue;
+        const size_t needed = (pendingSpace ? 1u : 0u) + 1u;
+        if (out.size() + needed > maxLen) break;
+        if (pendingSpace) {
+            out.push_back(L' ');
+            pendingSpace = false;
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
 void Notifications::load(const Path& directory, unsigned days) {
     if (directory.empty()) return;
     history.load(directory / L"history.json", 16384, [](const Object& event) {
@@ -479,8 +518,8 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
                 if (age < std::chrono::seconds(0) || age > std::chrono::seconds(10)) continue;
                 auto info = item.AppInfo();
                 if (!info) continue;
-                auto source = clean(Text(info.AppUserModelId()), 300);
-                auto label = clean(Text(info.DisplayInfo().DisplayName()), 80);
+                auto source = sanitizeNotificationText(Text(info.AppUserModelId()), 300);
+                auto label = sanitizeNotificationText(Text(info.DisplayInfo().DisplayName()), 80);
                 if (source.empty() || label.empty() || !allows(config, source, label)) continue;
                 Activity card;
                 card.card = Card::notice;
@@ -493,13 +532,13 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
                             auto texts = binding.GetTextElements();
                             Text summary;
                             for (unsigned t = 0; t < std::min(3u, texts.Size()); ++t) {
-                                auto piece = clean(Text(texts.GetAt(t).Text()), 120);
+                                auto piece = sanitizeNotificationText(Text(texts.GetAt(t).Text()), 120);
                                 if (piece.empty()) continue;
                                 if (!summary.empty()) summary += L" · ";
                                 summary += piece;
                             }
                             if (!summary.empty()) {
-                                card.detail = clean(summary, 160);
+                                card.detail = sanitizeNotificationText(summary, 160);
                                 if (config.GetNamedBoolean(L"VerificationCodeEnabled")) {
                                     auto code = extractVerificationCode(card.detail);
                                     if (!code.empty()) card.value = code;

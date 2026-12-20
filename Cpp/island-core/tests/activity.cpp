@@ -32,6 +32,10 @@
 
 using namespace island;
 
+namespace island {
+Text sanitizeNotificationText(std::wstring_view raw, size_t maxLen);
+}
+
 static void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -1348,12 +1352,240 @@ static void checkSurfaceLayout() {
     expect(locked.left == -800 && locked.top == 97, "locked position");
 }
 
+static void checkShelfSurvivesPeriodicFlush() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-shelf-flush-test-");
+    struct Cleanup {
+        Path path;
+        bool hadEnv = false;
+        std::wstring prevEnv;
+        ~Cleanup() {
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", hadEnv ? prevEnv.c_str() : nullptr);
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root, false, {}};
+    if (auto existing = environment(L"DOTISLE_TEST_STORE"); !existing.empty()) {
+        cleanup.hadEnv = true;
+        cleanup.prevEnv = existing;
+    }
+    std::filesystem::create_directories(root);
+    auto sampleFile = root / L"sample.txt";
+    {
+        std::ofstream out(sampleFile, std::ios::binary);
+        out << "dotisle-shelf-item";
+    }
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "shelf flush test host");
+    struct HostGuard {
+        HWND h;
+        ~HostGuard() {
+            if (h) DestroyWindow(h);
+        }
+    } hostGuard{host};
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.shelf.flush";
+    server.data = root / L"data";
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+
+    Model model(server, host);
+    Object addPayload, addResp;
+    addPayload.SetNamedValue(L"path", str(sampleFile.wstring()));
+    model.dispatch(L"shelfAdd", addPayload, addResp);
+    expect(addResp.GetNamedObject(L"shelf").GetNamedArray(L"items").Size() == 1, "shelf item added");
+
+    model.flush(false);
+    Object periodicState;
+    model.snapshot(periodicState);
+    expect(periodicState.GetNamedObject(L"shelf").GetNamedArray(L"items").Size() == 1,
+           "periodic flush(false) must preserve shelf items when persistOnExit is false");
+
+    model.flush(true);
+    Object exitState;
+    model.snapshot(exitState);
+    expect(exitState.GetNamedObject(L"shelf").GetNamedArray(L"items").Size() == 0,
+           "exit flush(true) must clear shelf items when persistOnExit is false");
+    expect(!std::filesystem::exists(server.data / L"shelf.json"),
+           "exit flush(true) must remove shelf.json when persistOnExit is false");
+}
+
+static void checkInvalidSettingsPreservedOnAllWrites() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-invalid-settings-test-");
+    struct Cleanup {
+        Path path;
+        bool hadEnv = false;
+        std::wstring prevEnv;
+        ~Cleanup() {
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", hadEnv ? prevEnv.c_str() : nullptr);
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root, false, {}};
+    if (auto existing = environment(L"DOTISLE_TEST_STORE"); !existing.empty()) {
+        cleanup.hadEnv = true;
+        cleanup.prevEnv = existing;
+    }
+    auto dataDir = root / L"data";
+    std::filesystem::create_directories(dataDir);
+    const std::string brokenJson = "{ broken json";
+    const auto settingsPath = dataDir / L"settings.json";
+    {
+        std::ofstream out(settingsPath, std::ios::binary | std::ios::trunc);
+        out.write(brokenJson.data(), static_cast<std::streamsize>(brokenJson.size()));
+        expect(out.good(), "write broken settings.json fixture");
+    }
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "invalid settings test host");
+    struct HostGuard {
+        HWND h;
+        ~HostGuard() {
+            if (h) DestroyWindow(h);
+        }
+    } hostGuard{host};
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.invalid.settings";
+    server.data = dataDir;
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+
+    Model model(server, host);
+
+    auto expectProtectedIpc = [&](View command, const Object& payload, const char* label) {
+        Object resp;
+        bool rejected = false;
+        try {
+            model.dispatch(command, payload, resp);
+        } catch (const wchar_t* err) {
+            rejected = std::wstring_view(err) == L"设置文件异常，原文件已保留";
+        }
+        expect(rejected, label);
+    };
+
+    expectProtectedIpc(L"clipboardTogglePause", Object{}, "clipboardTogglePause must reject when settings invalid");
+    expectProtectedIpc(L"gesturePractice", Object{}, "gesturePractice must reject when settings invalid");
+    expectProtectedIpc(L"weatherSetCity", Object::Parse(LR"({"city":"北京"})"),
+                       "weatherSetCity must reject when settings invalid");
+    expectProtectedIpc(L"wechatWarningConfirm", Object{}, "wechatWarningConfirm must reject when settings invalid");
+
+    expect(server.send(L"topEdgeMoveX", L"", 0.35), "queue topEdgeMoveX");
+    expect(server.send(L"sideDockSnap", L"Left", 0.45), "queue sideDockSnap");
+    expect(server.send(L"sideDockMoveY", L"", 0.6), "queue sideDockMoveY");
+    expect(server.send(L"sideDockToTop", L"", 0.5), "queue sideDockToTop");
+    model.input();
+
+    std::ifstream in(settingsPath, std::ios::binary);
+    std::string actual((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    expect(actual == brokenJson, "corrupted settings.json raw bytes must remain untouched");
+}
+
+static void checkDateOnlyTodoSnooze() {
+    Tasks tasks;
+    tasks.today = L"2028-02-28";
+    tasks.now = L"14:20";
+    Object result;
+    auto item = Object::Parse(LR"({"title":"仅日期待办","date":"2028-02-28","time":""})");
+    tasks.operate(L"todoSave", item, result);
+    auto id = field(result, L"id");
+    expect(!id.empty(), "date-only todo saved");
+
+    Object snoozePayload;
+    snoozePayload.SetNamedValue(L"id", str(id));
+    snoozePayload.SetNamedValue(L"minutes", num(10));
+    tasks.operate(L"todoSnooze", snoozePayload, result);
+    auto todos = tasks.list();
+    expect(todos.Size() == 1, "date-only todo count");
+    auto until = field(todos.GetObjectAt(0), L"snoozeUntil");
+    expect(until == L"2028-02-28 14:30", "date-only todoSnooze must compute valid snoozeUntil from now");
+}
+
+static void checkNotificationTextSanitizationAndOtp() {
+    std::wstring raw = L"  【DotIsle】\r\n您的登录验证码是\t 482910\x07，5分钟内有效。\r\n" + std::wstring(180, L'A');
+    auto cleaned = sanitizeNotificationText(raw, 160);
+    expect(!cleaned.empty() && cleaned.size() <= 160, "sanitized notification length within 160");
+    expect(cleaned.find(L'\r') == std::wstring::npos && cleaned.find(L'\n') == std::wstring::npos &&
+               cleaned.find(L'\t') == std::wstring::npos && cleaned.find(L'\x07') == std::wstring::npos,
+           "sanitized notification strips control chars and collapses newlines");
+    expect(Notifications::extractVerificationCode(cleaned) == L"482910",
+           "sanitized multiline long notification preserves 6-digit OTP extraction");
+
+    // UTF-16 surrogate pair must never be split at maxLen boundary
+    std::wstring withEmoji = L"abc";
+    withEmoji.push_back(static_cast<wchar_t>(0xD83D));
+    withEmoji.push_back(static_cast<wchar_t>(0xDE00));
+    auto trunc4 = sanitizeNotificationText(withEmoji, 4);
+    expect(trunc4 == L"abc", "surrogate pair must not be split at maxLen boundary");
+    auto trunc5 = sanitizeNotificationText(withEmoji, 5);
+    expect(trunc5.size() == 5 && trunc5[3] == static_cast<wchar_t>(0xD83D) && trunc5[4] == static_cast<wchar_t>(0xDE00),
+           "surrogate pair preserved when both code units fit");
+}
+
+static void checkRendererPauseResumeAndIllegalIconPath() {
+    auto hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC",
+                                L"DotIsle.RendererTest", WS_POPUP, 0, 0, 840, 260, nullptr, nullptr,
+                                GetModuleHandleW(nullptr), nullptr);
+    expect(hwnd != nullptr, "hidden renderer test hwnd");
+    struct WndGuard {
+        HWND h;
+        ~WndGuard() {
+            if (h) DestroyWindow(h);
+        }
+    } wndGuard{hwnd};
+
+    auto card = std::make_shared<Activity>();
+    card->card = Card::notice;
+    card->id = L"C:\\bad<>|path\\app.exe";
+    card->title = L"TestApp";
+    card->detail = L"Illegal icon path test";
+
+    Frame frame;
+    frame.activity = card;
+    frame.width = 404.f;
+    frame.height = 92.f;
+    frame.radius = 28.f;
+
+    Renderer renderer;
+    renderer.ResumeRenderer(hwnd, 96);
+    expect(renderer.active(), "renderer initialized");
+
+    renderer.PauseRenderer();
+    renderer.ResumeRenderer(hwnd, 96);
+    renderer.draw(frame);
+
+    renderer.PauseRenderer();
+    renderer.draw(frame);
+
+    Frame bottomFrame = frame;
+    bottomFrame.bottom = true;
+    bottomFrame.width = 240.f;
+    bottomFrame.height = 44.f;
+    bottomFrame.radius = 22.f;
+    renderer.draw(bottomFrame);
+
+    renderer.ResetRenderer();
+    expect(!renderer.active(), "renderer reset");
+    expect(renderer.compactWidth(frame) >= 140.f, "compactWidth safe after ResetRenderer");
+    expect(!renderer.draw(frame), "draw returns false safely after ResetRenderer");
+}
+
 int main() {
     winrt::init_apartment();
     try {
         checkAbi();
         checkDisplayLinks();
         checkSmartDefaultsAndUpgradePreservation();
+        checkShelfSurvivesPeriodicFlush();
+        checkInvalidSettingsPreservedOnAllWrites();
+        checkDateOnlyTodoSnooze();
+        checkNotificationTextSanitizationAndOtp();
+        checkRendererPauseResumeAndIllegalIconPath();
         checkSurfaceLayout();
         checkPluginButtons();
         checkAiQuotaSourceRemove();

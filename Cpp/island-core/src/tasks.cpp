@@ -258,7 +258,10 @@ void Tasks::operate(View command, const Object& value, const Object& response) {
                 date = until.substr(0, 10);
                 clock = until.substr(11);
             }
-            auto nextTime = std::max(parseDate(date, clock), parseDate(today, now)) + minutes(static_cast<int>(delay));
+            const auto nowTime = parseDate(today, now);
+            const auto baseTime =
+                (!date.empty() && !clock.empty()) ? std::max(parseDate(date, clock), nowTime) : nowTime;
+            auto nextTime = baseTime + minutes(static_cast<int>(delay));
             require(nextTime < sys_days(year(10000) / January / 1), L"超出日期范围");
             task.SetNamedValue(L"snoozeUntil", str(std::format(L"{:%F %R}", nextTime)));
             task.SetNamedValue(L"lastRemindedDate", str(today));

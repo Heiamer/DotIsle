@@ -690,7 +690,15 @@ struct Renderer::Resources {
     }
 
     void createBackdrop() {
-        check(dc->CreateBitmap(backdropSize, nullptr, 0, backdropProperties, &backdrop));
+        check(dc->CreateBitmap(backdropSize, nullptr, 0, backdropProperties, backdrop.ReleaseAndGetAddressOf()));
+        if (crystal) crystal->SetInput(0, backdrop.Get());
+        ComPtr<ID2D1Image> previousTarget;
+        dc->GetTarget(&previousTarget);
+        dc->SetTarget(backdrop.Get());
+        dc->BeginDraw();
+        dc->Clear(ColorF(0.f, 0.f, 0.f, 0.f));
+        check(dc->EndDraw());
+        dc->SetTarget(previousTarget.Get());
         ++backdropRevision;
     }
 
@@ -1283,13 +1291,14 @@ struct Renderer::Resources {
     }
 
     ComPtr<ID2D1Bitmap1> loadIconFromExePath(const std::wstring& exePath) {
-        if (exePath.empty() || !fs::is_regular_file(exePath)) return {};
-        if (auto bmp = loadIconFromParsingName(exePath)) return bmp;
-        HICON rawIcon{};
-        if (ExtractIconExW(exePath.c_str(), 0, &rawIcon, nullptr, 1) > 0 && rawIcon) {
-            UniqueIcon hIcon(rawIcon);
-            ComPtr<ID2D1Bitmap1> out;
-            try {
+        try {
+            std::error_code ec;
+            if (exePath.empty() || !fs::is_regular_file(exePath, ec) || ec) return {};
+            if (auto bmp = loadIconFromParsingName(exePath)) return bmp;
+            HICON rawIcon{};
+            if (ExtractIconExW(exePath.c_str(), 0, &rawIcon, nullptr, 1) > 0 && rawIcon) {
+                UniqueIcon hIcon(rawIcon);
+                ComPtr<ID2D1Bitmap1> out;
                 ComPtr<IWICImagingFactory> wic;
                 if (SUCCEEDED(
                         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
@@ -1305,9 +1314,9 @@ struct Renderer::Resources {
                         dc->CreateBitmapFromWicBitmap(conv.Get(), &props, &out);
                     }
                 }
-            } catch (...) {}
-            return out;
-        }
+                return out;
+            }
+        } catch (...) {}
         return {};
     }
 
@@ -1363,25 +1372,26 @@ struct Renderer::Resources {
     }
 
     ComPtr<ID2D1Bitmap1> loadAppIcon(const std::wstring& appId) {
-        if (appId.empty()) {
-            auto brand = demoCover.parent_path() / L"LyricIsland-v3.png";
-            if (fs::is_regular_file(brand)) {
-                try {
+        try {
+            if (appId.empty()) {
+                auto brand = demoCover.parent_path() / L"LyricIsland-v3.png";
+                std::error_code ec;
+                if (fs::is_regular_file(brand, ec) && !ec) {
                     return loadBitmap(brand, 96);
-                } catch (...) {}
+                }
+                return {};
             }
-            return {};
-        }
-        // 1. 优先通过 shell:AppsFolder\<AUMID> 提取 UWP / MSIX / 已注册应用的高清图标
-        if (auto bmp = loadIconFromParsingName(L"shell:AppsFolder\\" + appId)) return bmp;
-        // 2. 若 appId 本身是本地可执行文件路径，直接提取图标
-        if (appId.contains(L'\\') || appId.contains(L'/')) {
-            if (auto bmp = loadIconFromExePath(appId)) return bmp;
-        }
-        // 3. 桌面版 Win32 应用（如网易云 cloudmusic.exe、QQ 音乐等）：匹配当前运行进程的可执行文件路径提取图标
-        if (auto exePath = findRunningExeForAppId(appId); !exePath.empty()) {
-            if (auto bmp = loadIconFromExePath(exePath)) return bmp;
-        }
+            // 1. 优先通过 shell:AppsFolder\<AUMID> 提取 UWP / MSIX / 已注册应用的高清图标
+            if (auto bmp = loadIconFromParsingName(L"shell:AppsFolder\\" + appId)) return bmp;
+            // 2. 若 appId 本身是本地可执行文件路径，直接提取图标
+            if (appId.contains(L'\\') || appId.contains(L'/')) {
+                if (auto bmp = loadIconFromExePath(appId)) return bmp;
+            }
+            // 3. 桌面版 Win32 应用（如网易云 cloudmusic.exe、QQ 音乐等）：匹配当前运行进程的可执行文件路径提取图标
+            if (auto exePath = findRunningExeForAppId(appId); !exePath.empty()) {
+                if (auto bmp = loadIconFromExePath(exePath)) return bmp;
+            }
+        } catch (...) {}
         return {};
     }
 
@@ -1405,7 +1415,12 @@ struct Renderer::Resources {
                                                  L"keyboard", L"phone",      L"hard-drive", L"usb-drive"};
                 auto path = demoCover.parent_path() / L"DeviceIcons" /
                             (std::wstring(names[static_cast<unsigned>(card.device)]) + L"-128.png");
-                if (fs::is_regular_file(path)) deviceIcon = loadBitmap(path, 128);
+                std::error_code ec;
+                if (fs::is_regular_file(path, ec) && !ec) {
+                    try {
+                        deviceIcon = loadBitmap(path, 128);
+                    } catch (...) {}
+                }
             }
         }
     }
@@ -6243,8 +6258,10 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor, flo
     auto next = std::make_unique<Resources>();
     next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
     resources = std::move(next);
+    paused = false;
 }
 bool Renderer::draw(const Frame& frame) {
+    if (!resources) return false;
     if (paused) {
         resources->createBackdrop();
         paused = false;
@@ -6253,6 +6270,12 @@ bool Renderer::draw(const Frame& frame) {
     return resources->paint(frame, captured);
 }
 float Renderer::compactWidth(const Frame& frame) {
+    if (!resources) {
+        if (!frame.activity) return 250.f;
+        const float limit = frame.dual ? 376.f : 476.f;
+        const float baseWidth = std::min(limit, std::clamp(frame.activity->compactWidth, 140.f, 480.f));
+        return frame.dual ? std::max(288.f, baseWidth) : baseWidth;
+    }
     return resources->compactWidth(frame);
 }
 float Renderer::measureTextWidthDip(std::wstring_view text, float fontSize) const {

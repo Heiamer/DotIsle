@@ -56,7 +56,7 @@ public:
     void tick();
     void input();
     void hotkey();
-    void flush();
+    void flush(bool exiting = false);
     DWORD delay() const;
     uint64_t refreshStateRevision();
     uint64_t stateRevision() const { return revisions.state; }
@@ -230,6 +230,7 @@ private:
     void drainClipboardCaptured();
     void refreshDisplays();
     void rememberPosition();
+    void saveSettings(const Object& next);
     bool configure(View command, const Object& value);
     void startCenter(bool warm, View page = {});
     void showCenter(const Object& target);
