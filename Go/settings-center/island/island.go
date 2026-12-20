@@ -309,6 +309,113 @@ func Run(data string) <-chan *State {
 	return out
 }
 
+func init() {
+	defaultActivity.setWakeHandler(Wake)
+}
+
+type workerHooks struct {
+	requestRaw             func(command string, value any) (map[string]any, json.RawMessage, error)
+	openWake               func() windows.Handle
+	openOwnerProcess       func(pid uint32) (windows.Handle, error)
+	closeHandle            func(h windows.Handle) error
+	waitForMultipleObjects func(handles []windows.Handle, waitAll bool, waitMilliseconds uint32) (uint32, error)
+	waitForSingleObject    func(handle windows.Handle, waitMilliseconds uint32) (uint32, error)
+	sleep                  func(d time.Duration)
+	activity               func() PollActivity
+}
+
+func defaultWorkerHooks() workerHooks {
+	return workerHooks{
+		requestRaw: requestRaw,
+		openWake:   openWake,
+		openOwnerProcess: func(pid uint32) (windows.Handle, error) {
+			return windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+		},
+		closeHandle:            windows.CloseHandle,
+		waitForMultipleObjects: windows.WaitForMultipleObjects,
+		waitForSingleObject:    windows.WaitForSingleObject,
+		sleep:                  time.Sleep,
+		activity:               CurrentActivity,
+	}
+}
+
+func delayMillis(delay time.Duration) uint32 {
+	if delay <= 0 {
+		return 0
+	}
+	ms := delay / time.Millisecond
+	if ms <= 0 {
+		return 1
+	}
+	return uint32(ms)
+}
+
+// syncOwnerHandle acquires a single SYNCHRONIZE handle for pid when pid is
+// first learned or changes, closing any previous handle first.
+func syncOwnerHandle(pid uint32, ownerPID *uint32, ownerHandle *windows.Handle, hooks workerHooks) bool {
+	if pid == 0 {
+		return true
+	}
+	if *ownerHandle != 0 && *ownerPID == pid {
+		return true
+	}
+	if *ownerHandle != 0 {
+		_ = hooks.closeHandle(*ownerHandle)
+		*ownerHandle = 0
+		*ownerPID = 0
+	}
+	h, err := hooks.openOwnerProcess(pid)
+	if err != nil || h == 0 {
+		return false
+	}
+	*ownerHandle = h
+	*ownerPID = pid
+	return true
+}
+
+// waitForNextPoll blocks on [ownerHandle, wakeHandle] (or whichever subset is
+// available) up to delay, returning true immediately if ownerHandle signals.
+func waitForNextPoll(ownerHandle, wakeHandle windows.Handle, delay time.Duration, hooks workerHooks) bool {
+	ms := delayMillis(delay)
+	fallbackSleep := func() {
+		d := delay
+		if d > 200*time.Millisecond {
+			d = 200 * time.Millisecond
+		}
+		if d > 0 {
+			hooks.sleep(d)
+		}
+	}
+	switch {
+	case ownerHandle != 0 && wakeHandle != 0:
+		status, err := hooks.waitForMultipleObjects([]windows.Handle{ownerHandle, wakeHandle}, false, ms)
+		if err == nil && status == windows.WAIT_OBJECT_0 {
+			return true
+		}
+		if err != nil {
+			fallbackSleep()
+		}
+		return false
+	case ownerHandle != 0:
+		status, err := hooks.waitForSingleObject(ownerHandle, ms)
+		if err == nil && status == windows.WAIT_OBJECT_0 {
+			return true
+		}
+		if err != nil {
+			fallbackSleep()
+		}
+		return false
+	case wakeHandle != 0:
+		if _, err := hooks.waitForSingleObject(wakeHandle, ms); err != nil {
+			fallbackSleep()
+		}
+		return false
+	default:
+		hooks.sleep(delay)
+		return false
+	}
+}
+
 func worker(data string, out chan<- *State) {
 	defer close(out)
 	PumpTrace("worker start data=%s", data)
@@ -335,14 +442,33 @@ func worker(data string, out chan<- *State) {
 			}
 		}
 	}
-	wake := openWake()
-	if wake != 0 {
-		defer windows.CloseHandle(wake)
-	}
 	pid := decode(initial, nil).ProcessID
-	var tracker pollTracker
+	pumpLoop(data, pid, launchErr, lastError, out, defaultWorkerHooks())
+}
+
+func pumpLoop(data string, initialPID uint32, launchErr, lastError string, out chan<- *State, hooks workerHooks) {
+	wake := hooks.openWake()
+	defer func() {
+		if wake != 0 {
+			_ = hooks.closeHandle(wake)
+		}
+	}()
+	var ownerPID uint32
+	var ownerHandle windows.Handle
+	defer func() {
+		if ownerHandle != 0 {
+			_ = hooks.closeHandle(ownerHandle)
+		}
+	}()
+	pid := initialPID
+	if pid != 0 && !syncOwnerHandle(pid, &ownerPID, &ownerHandle, hooks) {
+		PumpTrace("island pid %d already exited before loop; stopping", pid)
+		out <- &State{Exited: true}
+		return
+	}
+	tracker := pollTracker{activityFn: hooks.activity}
 	for {
-		emit, state, delay, unchanged, err := tracker.step(requestRaw)
+		emit, state, delay, unchanged, err := tracker.step(hooks.requestRaw)
 		if err != nil {
 			PumpTrace("state err=%v", err)
 			errMsg := err.Error()
@@ -354,36 +480,41 @@ func worker(data string, out chan<- *State) {
 				out <- &State{Err: errMsg}
 			}
 			lastError = errMsg
-		} else if !unchanged {
-			s := decode(state, nil)
-			if pid != 0 && s.ProcessID != pid {
-				out <- &State{Exited: true}
-				return
-			}
-			pid = s.ProcessID
-			if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
-				PumpTrace("island data %q does not match center %q; stopping", dir, data)
-				out <- &State{Err: i18n.T("err.island.instance_mismatch"), Exited: true}
-				return
-			}
-			mm, _ := state["moduleManagement"].(map[string]any)
-			PumpTrace("state ok pid=%d phase=%v", pid, mm["phase"])
-			if emit != nil {
-				out <- emit
-			}
-			lastError, launchErr = "", ""
-		} else if emit != nil {
-			out <- emit
-			lastError, launchErr = "", ""
-		}
-		// Lyric frames and commands wake immediately. Idle snapshots need no
-		// 90ms polling; playback keeps the original bound.
-		if wake != 0 {
-			windows.WaitForSingleObject(wake, uint32(delay/time.Millisecond))
 		} else {
-			time.Sleep(delay)
+			if wake == 0 {
+				wake = hooks.openWake()
+			}
+			if !unchanged {
+				s := decode(state, nil)
+				if pid != 0 && s.ProcessID != pid {
+					out <- &State{Exited: true}
+					return
+				}
+				pid = s.ProcessID
+				if pid != 0 && !syncOwnerHandle(pid, &ownerPID, &ownerHandle, hooks) {
+					PumpTrace("island pid %d exited before handle open; stopping", pid)
+					out <- &State{Exited: true}
+					return
+				}
+				if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
+					PumpTrace("island data %q does not match center %q; stopping", dir, data)
+					out <- &State{Err: i18n.T("err.island.instance_mismatch"), Exited: true}
+					return
+				}
+				mm, _ := state["moduleManagement"].(map[string]any)
+				PumpTrace("state ok pid=%d phase=%v", pid, mm["phase"])
+				if emit != nil {
+					out <- emit
+				}
+				lastError, launchErr = "", ""
+			} else if emit != nil {
+				out <- emit
+				lastError, launchErr = "", ""
+			}
 		}
-		if pid != 0 && !processAlive(pid) {
+		// Lyric frames, commands, and owner process exit wake immediately via
+		// WaitForMultipleObjects without per-cycle OpenProcess calls.
+		if waitForNextPoll(ownerHandle, wake, delay, hooks) {
 			PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
 			out <- &State{Exited: true}
 			return

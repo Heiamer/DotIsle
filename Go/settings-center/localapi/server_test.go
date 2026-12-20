@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"dotisle/settings/island"
 )
 
 func TestRoutingAuthenticationAndNativeResponses(t *testing.T) {
@@ -637,4 +639,35 @@ func BenchmarkWebSocketFanout8ClientsRaw(b *testing.B) {
 		}
 	}
 	b.StopTimer()
+}
+
+func TestWebSocketStreamUpdatesIslandActivity(t *testing.T) {
+	before := island.CurrentActivity().StreamSubscribers
+	s, err := Start(t.TempDir(), func(string, any) (map[string]any, error) { return map[string]any{"success": true}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	s.Publish(map[string]any{"activeComponent": "idle"})
+	conn, reader := dialTestWebSocket(t, s)
+	if _, err := readTextFrame(reader); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+
+	if got := island.CurrentActivity().StreamSubscribers; got != before+1 {
+		conn.Close()
+		t.Fatalf("expected StreamSubscribers=%d while connected, got %d", before+1, got)
+	}
+
+	_ = conn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if island.CurrentActivity().StreamSubscribers == before {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected StreamSubscribers to return to %d after disconnect, got %d", before, island.CurrentActivity().StreamSubscribers)
 }

@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"dotisle/settings/i18n"
+	"dotisle/settings/island"
 	"dotisle/settings/ui"
 	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
@@ -28,6 +29,21 @@ type centerWindow struct {
 	gpuAlert           bool
 }
 
+func (c *centerWindow) ensureWindowBounds(win *mygo.Window) {
+	if win == nil {
+		return
+	}
+	current := win.Bounds()
+	clamped, ok := clampWindowBounds(current, activeMonitorWorkAreasFn(), ui.WindowMinW, ui.WindowMinH)
+	if !ok {
+		return
+	}
+	if clamped != current {
+		win.SetBounds(clamped)
+	}
+	c.position, c.hasPosition = clamped, true
+}
+
 func (c *centerWindow) show() {
 	if c.idleExit || c.gpuAlert {
 		return
@@ -39,6 +55,8 @@ func (c *centerWindow) show() {
 		if win.IsMinimized() {
 			win.Restore()
 		}
+		c.ensureWindowBounds(win)
+		island.SetWindowVisible(true)
 		win.Show()
 		c.ackShown()
 		return
@@ -52,7 +70,9 @@ func (c *centerWindow) show() {
 		return
 	}
 	c.app.BeginCenterVisit()
-	width, height := ui.WindowW60, ui.WindowH60
+	island.SetWindowVisible(true)
+	monitors := activeMonitorWorkAreasFn()
+	width, height := clampInitialWindowSize(ui.WindowW60, ui.WindowH60, monitors)
 	options := mygo.WindowOptions{
 		Title:             "点屿 · 控制中心",
 		Width:             width,
@@ -66,9 +86,13 @@ func (c *centerWindow) show() {
 		Content:           content,
 	}
 	if c.hasPosition {
-		options.X, options.Y = c.position.X, c.position.Y
-		if c.position.Width >= ui.WindowMinW && c.position.Height >= ui.WindowMinH {
-			options.Width, options.Height = c.position.Width, c.position.Height
+		if clamped, ok := clampWindowBounds(c.position, monitors, ui.WindowMinW, ui.WindowMinH); ok {
+			c.position = clamped
+			options.X, options.Y = clamped.X, clamped.Y
+			options.Position = &mygo.Point{X: clamped.X, Y: clamped.Y}
+			options.Width, options.Height = clamped.Width, clamped.Height
+		} else {
+			c.hasPosition = false
 		}
 	}
 	win := mygo.NewWindow(options)
@@ -92,11 +116,17 @@ func (c *centerWindow) show() {
 	win.OnShow(func() {
 		c.cancelRelease()
 		c.app.BeginCenterVisit()
+		island.SetWindowVisible(true)
 		c.ackShown()
 	})
 	win.OnHide(func() {
-		c.position, c.hasPosition = win.Bounds(), true
+		if !win.IsMinimized() {
+			if bounds := win.Bounds(); bounds.Width > 0 && bounds.Height > 0 {
+				c.position, c.hasPosition = bounds, true
+			}
+		}
 		c.app.EndCenterVisit()
+		island.SetWindowVisible(false)
 		c.cancelRelease()
 		generation := c.hideGeneration
 		c.release = time.AfterFunc(centerWindowGrace, func() {
@@ -108,6 +138,7 @@ func (c *centerWindow) show() {
 				c.app.DetachCenterWindow()
 				win.Destroy()
 				c.released = true
+				island.SetWindowVisible(false)
 				if !c.tryIdleExit() {
 					go debug.FreeOSMemory()
 				}
@@ -121,6 +152,7 @@ func (c *centerWindow) show() {
 func (c *centerWindow) hardwareFailure(err error) {
 	log.Printf("control center hardware rendering: %v", err)
 	c.gpuAlert = true
+	island.SetWindowVisible(false)
 	if win := c.app.Win; win != nil {
 		c.cancelRelease()
 		c.app.EndCenterVisit()
