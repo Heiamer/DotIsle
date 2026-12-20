@@ -30,7 +30,7 @@ void saveJson(const Path& path, const IJsonValue& value) {
             throw L"保存数据失败";
         }
     }
-    constexpr int kMaxReplaceRetries = 5;
+    constexpr int kMaxReplaceRetries = 8;
     bool moved = false;
     for (int attempt = 0; attempt <= kMaxReplaceRetries; ++attempt) {
         if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {

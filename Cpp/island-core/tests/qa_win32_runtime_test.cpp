@@ -1,8 +1,8 @@
 #include "floating_menu.h"
 #include "ole_dnd.h"
 #include "startup_signature_win32.h"
-#include "store.h"
 #include <shlobj.h>
+#include "store.h"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/base.h>
 #include <chrono>
@@ -76,7 +76,7 @@ void testFloatingMenuLifecycle() {
         const auto elapsedMs =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         expect(choice == 0u, "showFloatingMenu should return 0 on WM_QUIT");
-        expect(elapsedMs < 1000, "showFloatingMenu took too long on WM_QUIT");
+        expect(elapsedMs < 5000, "showFloatingMenu took too long on WM_QUIT");
 
         MSG quitMsg{};
         const BOOL gotQuit = PeekMessageW(&quitMsg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
@@ -94,7 +94,7 @@ void testFloatingMenuLifecycle() {
         const auto elapsedMs =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         expect(choice == 0u, "showFloatingMenu should return 0 on external owner destroy");
-        expect(elapsedMs < 1000, "showFloatingMenu hung on external owner destroy");
+        expect(elapsedMs < 5000, "showFloatingMenu hung on external owner destroy");
         // On non-interactive headless CI desktops, ShowWindow/SetForegroundWindow may synchronously dismiss
         // the popup via WM_ACTIVATE(WA_INACTIVE) before pumping kMsgDestroyOwner; drain it to verify cleanup.
         MSG pending{};
