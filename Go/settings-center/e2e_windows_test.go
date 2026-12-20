@@ -221,10 +221,10 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 		writeAndRead(`{"ID":1,"Version":1,"Op":"ping","TimeoutMS":2000}`)
 		writeAndRead(`{"ID":2,"Version":1,"Op":"taskbar-plan","Title":"Afterglow","Artist":"DotIsle","TimeoutMS":2000}`)
 		_ = inW.Close()
-		_ = outR.Close()
-		_ = inR.Close()
 		if err := <-done; err != nil {
 			t.Fatalf("lyrics.Serve error: %v", err)
 		}
+		_ = outR.Close()
+		_ = inR.Close()
 	})
 }
