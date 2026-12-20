@@ -1,0 +1,155 @@
+name: PR Gate
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-gate:
+    name: PR Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Run PR gate checks
+        id: pr_gate
+        env:
+          EVENT_PATH: ${{ github.event_path }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set +e
+          python3 tools/pr_gate.py \
+            --event-path "$EVENT_PATH" \
+            --base-ref "$BASE_SHA" \
+            --head-ref "$HEAD_SHA" \
+            --step-summary "$GITHUB_STEP_SUMMARY" \
+            --json-out /tmp/pr-gate-result.json \
+            > /tmp/pr-gate-report.md
+          gate_exit=$?
+          set -e
+
+          if [ -s /tmp/pr-gate-report.md ]; then
+            cat /tmp/pr-gate-report.md
+          fi
+          echo "exit_code=${gate_exit}" >> "$GITHUB_OUTPUT"
+
+      - name: Sync PR gate review comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          GATE_EXIT_CODE: ${{ steps.pr_gate.outputs.exit_code }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const fs = require('fs');
+
+            const MARKER = '<!-- dotisle-pr-gate-report -->';
+            const REPORT_PATH = '/tmp/pr-gate-report.md';
+            const gateExitCode = Number.parseInt(process.env.GATE_EXIT_CODE || '1', 10);
+            const headSha = (process.env.HEAD_SHA || '').slice(0, 12);
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            const { owner, repo } = context.repo;
+            const issueNumber = context.issue.number;
+
+            let reportMarkdown = '';
+            if (fs.existsSync(REPORT_PATH)) {
+              reportMarkdown = fs.readFileSync(REPORT_PATH, 'utf8').trim();
+            }
+
+            const existingComments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: issueNumber,
+              per_page: 100,
+            });
+            const existingComment = existingComments.find(
+              (c) => typeof c.body === 'string' && c.body.includes(MARKER)
+            );
+
+            if (gateExitCode !== 0) {
+              const reportBody =
+                reportMarkdown ||
+                '未能生成结构化门控报告，请查看本次工作流运行日志以定位异常原因。';
+              const body = [
+                MARKER,
+                '### PR Gate 门控审核未通过（已硬阻断）',
+                '',
+                `本次校验针对提交 \`${headSha || 'unknown'}\`（[查看工作流日志](${runUrl})）。请根据下方未通过项与修复指引修改 PR 标题、正文或提交内容；更新 PR 正文或推送新提交后将自动重跑 \`PR Gate\`。`,
+                '',
+                reportBody,
+              ].join('\n');
+
+              if (existingComment) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existingComment.id,
+                  body,
+                });
+                core.info(`Updated PR Gate rejection comment #${existingComment.id}.`);
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  body,
+                });
+                core.info(`Created PR Gate rejection comment on PR #${issueNumber}.`);
+              }
+            } else if (existingComment) {
+              const passSummary = reportMarkdown
+                ? `\n\n${reportMarkdown}`
+                : '';
+              const body = [
+                MARKER,
+                '### PR Gate 门控已通过',
+                '',
+                `提交 \`${headSha || 'unknown'}\` 已通过全部 PR Gate 自动化门控校验（[查看工作流日志](${runUrl})）。${passSummary}`,
+              ].join('\n');
+
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existingComment.id,
+                body,
+              });
+              core.info(`Updated PR Gate comment #${existingComment.id} to passed state.`);
+            } else {
+              core.info('PR Gate passed and no previous rejection comment exists; skipping comment.');
+            }
+
+      - name: Enforce PR Gate result
+        env:
+          GATE_EXIT_CODE: ${{ steps.pr_gate.outputs.exit_code }}
+        run: |
+          code="${GATE_EXIT_CODE:-1}"
+          if [ "$code" != "0" ]; then
+            echo "::error::PR Gate 门控校验未通过（退出码：${code}），请根据上方审核报告与 PR 评论修复后重试。"
+            exit "$code"
+          fi
+          echo "PR Gate 门控校验全部通过。"
