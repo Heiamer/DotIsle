@@ -9,10 +9,9 @@
 
 **Music, focus, live hardware telemetry, and daily reminders — resting lightly as an island on your Windows desktop.**
 
-*Windows 10 / 11 · x64 · Pure C++23 Native Core + Go/MyGo Hardware Control Center · Zero WebView*
+*Windows 10 / 11 · x64 · Pure C++23 Native Core & Native Control Center · Zero WebView*
 
 <p>
-  <a href="https://awesomemygo.dev/apps/dotisle"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/github/v/release/Heiamer/DotIsle?style=flat-square&color=111827&label=Release" alt="Latest Release"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Heiamer/DotIsle?style=flat-square&color=64748b" alt="MIT License"></a>
@@ -45,7 +44,7 @@
 - **🌊 8-Axis Analytical Spring Physics & Squircle Geometry**: Interruptible $C^1$-continuous spring morphing across every transition — right-click to tuck into a top blue strip or mini capsule, left-click the strip to expand directly into a full card, or swipe horizontally to switch active cards. Expanded cards and popups feature G2-continuous squircles and smoked-crystal optical surfaces.
 - **📊 Modular Persistent Status Strip**: Turn idle standby into a customizable dual-row status strip with 20×20 colored progress rings and tabular numerals — freely toggle and reorder **Clock & Date, CPU (usage + GHz), GPU (usage + VRAM), Memory (usage + GiB), Live Network Speed, On-Demand Disk I/O, Host Battery, Live Bluetooth Device Battery, One-Click Mic Mute, Multi-Ring AI Quota, Todos, and Pin-to-Stay-Opaque**. Includes automatic dimming when a window is maximized on the same monitor, plus a redesigned dual-ring telemetry satellite icon.
 - **🧩 42 Redesigned Grid Desktop Widgets**: Rebuilt on a strict half-cell grid (`2×2 / 4×2 / 4×4`) with pure Obsidian Dark and Minimal Light matte surfaces, a custom crisp font-rendering patch, and privacy-safe gallery previews.
-- **🔄 Native Win32 Updater & Hardware Control Center**: Brand-new C++23 `DotIsle.Updater.exe` supporting **GitHub / GitCode** channels with SHA-256 verification and automatic rollback, paired with the Go/MyGo Direct3D 11 Control Center.
+- **🔄 Native Win32 Updater & Native Control Center**: Brand-new C++23 `DotIsle.Updater.exe` supporting **GitHub / GitCode** channels with SHA-256 verification and automatic rollback, paired with the pure C++23 native Control Center (`DotIsle.Center.Native.exe`).
 
 ---
 
@@ -84,7 +83,7 @@ gh attestation verify <file> --repo Heiamer/DotIsle
 ```
 
 > [!NOTE]
-> No external C++, Go, Python, or .NET runtime is required. The clean runtime consists of 6 native binaries: `LyricIsland.exe`, `DotIsle.Center.Native.exe` (default C++23 native control center), `LyricIsland.Center.exe` (legacy Go/MyGo fallback via `--legacy-center` or `DOTISLE_LEGACY_CENTER=1`), `DotIsle.Updater.exe`, `dotisle_core.dll`, and `dotisle_desktop.dll`.
+> No external C++, Go, Python, or .NET runtime is required. The clean runtime consists of 6 native binaries: `LyricIsland.exe`, `DotIsle.Center.Native.exe` (pure C++23 native control center), `LyricIsland.Center.exe` (headless `--lyrics-worker` + lightweight forwarding shim to `DotIsle.Center.Native.exe`), `DotIsle.Updater.exe`, `dotisle_core.dll`, and `dotisle_desktop.dll`.
 
 ---
 
@@ -92,7 +91,8 @@ gh attestation verify <file> --repo Heiamer/DotIsle
 
 - **Island Core, Rendering & Desktop Widget Bridge**: `C++23` · Win32 · DirectComposition · Direct2D · DirectWrite · HLSL (`Cpp/island-core`)
 - **Native OTA Updater**: `C++23` · Win32 · Direct2D (`DotIsle.Updater.exe`)
-- **Unified Control Center**: `Go` · MyGo · Direct3D 11 (`Go/settings-center`)
+- **Native Control Center**: `C++23` · Win32 · Direct2D / DirectWrite (`Cpp/control-center`)
+- **Online Lyrics Worker & Forwarding Shim**: Headless `Go` `--lyrics-worker` + lightweight `DotIsle.Center.Native.exe` shim (`Go/settings-center`)
 
 ```powershell
 # 1. Build C++23 core, desktop bridge, updater and run 4/4 CTest suite
@@ -100,7 +100,7 @@ cmake -S Cpp/island-core -B Cpp/island-core/build-native -A x64
 cmake --build Cpp/island-core/build-native --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test
 ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 
-# 2. Build Go/MyGo hardware-only control center (always via build.cmd)
+# 2. Build Go headless lyrics worker & forwarding shim
 cmd /c "cd /d Go\settings-center && build.cmd"
 
 # 3. Assemble runtime and run C++ 3.0 E2E acceptance gate

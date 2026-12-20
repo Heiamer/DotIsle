@@ -14,7 +14,7 @@ Instructions for contributors and coding agents working in `Heiamer/DotIsle`. Th
 ## Repository Layout
 
 - `Cpp/island-core/` — Windows C++23 native core (`src/`, `include/`, `tests/`, `shaders/`). Vendored code lives in `Cpp/island-core/third_party/` and must not be reformatted.
-- `Go/settings-center/` — Go/MyGo hardware-only control center. Module package directories are `applog`, `cmd`, `consent`, `desktop`, `diagnostics`, `docs`, `i18n`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
+- `Go/settings-center/` — Go headless `--lyrics-worker` & `DotIsle.Center.Native.exe` forwarding shim. Module package directories are `applog`, `cmd`, `consent`, `desktop`, `diagnostics`, `docs`, `i18n`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
 - `build/`, `e2e/`, `examples/plugins/`, `sdk/python/`, `tests/`, `tools/` — Python tooling, SDK (`requires-python = ">=3.9"`), E2E harnesses, and verification scripts.
 - `.github/workflows/` — GitHub Actions CI and release workflows.
 
@@ -171,9 +171,9 @@ CTest runs all configured `island-core` and `control-center` suites (including `
 
 ---
 
-## 3. Go/MyGo Control Center (`go-center-test`)
+## 3. Go Headless Lyrics Worker & Control Center Shim (`go-center-test`)
 
-Requires Windows x64 and Go `1.27.3` for full builds/tests. Never run a bare `go build` in `Go/settings-center` without first generating the patched MyGo `.mod` file via `cmd/mygo-patch` and passing `-tags=dotisle_mygo_fontfile`.
+Requires Windows x64 and Go `1.27.3` for full builds/tests. `LyricIsland.Center.exe` serves `--lyrics-worker` for `island-core` and forwards default launches to sibling `DotIsle.Center.Native.exe`.
 
 ### Recommended wrapper script (Windows)
 
@@ -197,14 +197,8 @@ $fmtRoot = @(Get-ChildItem -File -Filter '*.go' | ForEach-Object Name)
 $unformatted = @(gofmt -l @fmtRoot @fmtDirs)
 if ($unformatted.Count -ne 0) { throw "gofmt would rewrite: $($unformatted -join ', ')" }
 
-# 2. Generate patched MyGo modfile
-$modFile = Join-Path $env:TEMP 'dotisle-center/center.mod'
-go run ./cmd/mygo-patch -out $modFile
-
-# 3. Vet, build, and run package + hardware-only regression tests
-$buildFlags = @("-modfile=$modFile", '-tags=dotisle_mygo_fontfile')
-go vet @buildFlags ./...
-go build @buildFlags -trimpath -ldflags "-s -w -H=windowsgui" -o LyricIsland.Center.exe .
-go test @buildFlags -count=1 -timeout=120s ./...
-go test "-modfile=$modFile" -count=1 -timeout=30s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
+# 2. Vet, build, and run package tests
+go vet ./...
+go build -trimpath -ldflags "-s -w -H=windowsgui" -o LyricIsland.Center.exe .
+go test -count=1 -timeout=120s ./...
 ```

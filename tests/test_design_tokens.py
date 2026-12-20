@@ -62,23 +62,6 @@ class DesignTokensUnificationTests(unittest.TestCase):
             missing = required_color_keys - set(palette.keys())
             self.assertFalse(missing, msg=f"{mode} palette missing keys: {sorted(missing)}")
 
-    def test_shell60_has_no_light_mode_overrides_and_fallback_uses_tokens60(self) -> None:
-        shell60 = (REPO_ROOT / "Go" / "settings-center" / "ui" / "shell60.go").read_text(encoding="utf-8")
-        match = re.search(r"func theme60\(.*?\n\}\n", shell60, re.S)
-        self.assertIsNotNone(match, "theme60 function not found in shell60.go")
-        theme60_body = match.group(0)
-        for forbidden in ("0xEFEFF1", "0xF2F2F4", "0xE5E5E7", "0xDFDFE3", "0xD5D5DA", "0x007AFF"):
-            self.assertNotIn(
-                forbidden,
-                theme60_body,
-                msg=f"Hardcoded light-mode override {forbidden} found in theme60",
-            )
-
-        theme_go = (REPO_ROOT / "Go" / "settings-center" / "ui" / "theme.go").read_text(encoding="utf-8")
-        fb_match = re.search(r"func fallbackScheme\(.*?\n\}\n", theme_go, re.S)
-        self.assertIsNotNone(fb_match, "fallbackScheme not found in theme.go")
-        self.assertIn("themes.Tokens60(dark)", fb_match.group(0))
-
     def test_native_cpp_dialogs_use_tokens60_and_no_yahei(self) -> None:
         updater_src = (REPO_ROOT / "Cpp/island-core/src/updater_app.cpp").read_text(encoding="utf-8")
         self.assertIn('#include "tokens60.h"', updater_src, msg="updater_app.cpp missing tokens60.h include")
@@ -97,21 +80,6 @@ class DesignTokensUnificationTests(unittest.TestCase):
         self.assertNotIn("Microsoft YaHei UI", consent_src, msg="consent.cpp still hardcodes Microsoft YaHei UI")
         consent_hex = re.findall(r"D2D1::ColorF\(\s*0x[0-9a-fA-F]+u?", consent_src)
         self.assertEqual(consent_hex, [], msg=f"consent.cpp still has hardcoded hex ColorF literals: {consent_hex}")
-
-    def test_migrated_go_views_use_shell60_primitives(self) -> None:
-        migrated_files = (
-            "Go/settings-center/ui/pages_widgets.go",
-            "Go/settings-center/ui/desktop_apple.go",
-            "Go/settings-center/ui/pages_leaves.go",
-            "Go/settings-center/ui/pages_dialogs.go",
-            "Go/settings-center/ui/mailbox_windows.go",
-            "Go/settings-center/ui/pastel_theme.go",
-        )
-        legacy_call_re = re.compile(r"\b(?:Chip|ToggleRow|Segmented|settingCard|IconButton|sliderVisual)\s*\(")
-        for rel in migrated_files:
-            src = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            hits = legacy_call_re.findall(src)
-            self.assertEqual(hits, [], msg=f"{rel} still calls legacy kit.go controls: {hits}")
 
     def test_crystal_hlsl_untouched(self) -> None:
         digest = hashlib.sha256(CRYSTAL_HLSL.read_bytes()).hexdigest()

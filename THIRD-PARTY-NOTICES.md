@@ -105,9 +105,9 @@ lazy_static 1.5.1，https://github.com/rust-lang-nursery/lazy-static.rs ，MIT O
 
 部分适配器共享上游气象模型；不同接口数量不代表独立气象观测数量。
 
-## 5.0 Go 原生控制中心
+## 5.0 Go 歌词工作进程与兼容垫片
 
-使用 MyGo v0.9.0、purego、go-text/typesetting 与 golang.org/x 库，锁定版本见 Go/settings-center/go.mod；许可全文保存在 licenses/Go。中文字体使用 Noto Sans SC，许可见 licenses/NotoSansSC-OFL.txt。
+`Go/settings-center` 已移除 MyGo GUI、purego、go-text/typesetting 与 `golang.org/x/image` 依赖，仅保留无头歌词工作进程与辅助模块，当前锁定依赖版本见 `Go/settings-center/go.mod`；许可全文保存在 `licenses/Go`。中文字体使用 Noto Sans SC，许可见 `licenses/NotoSansSC-OFL.txt`。
 
 
 ## BrimDeck 额度采集与播放信息（Apache-2.0）
