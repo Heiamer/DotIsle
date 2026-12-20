@@ -127,7 +127,7 @@ void testRegistryLoader() {
     // 7. utf8ToWide handles 4-byte emoji (UTF-16 surrogate pair / UTF-32) and replaces invalid sequences safely.
     const std::wstring emoji = utf8ToWide("\xF0\x9F\x8E\xB5");
     if constexpr (sizeof(wchar_t) == 2) {
-        CHECK(emoji.size() == 2u && emoji[0] == static_cast<wchar_t>(0xD83Du) &&
+        CHECK(emoji.size() == 2u && emoji[0] == static_cast<wchar_t>(0xD83Cu) &&
               emoji[1] == static_cast<wchar_t>(0xDFB5u));
     } else {
         CHECK(emoji.size() == 1u && emoji[0] == static_cast<wchar_t>(0x1F3B5u));
