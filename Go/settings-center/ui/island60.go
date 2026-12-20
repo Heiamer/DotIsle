@@ -19,19 +19,21 @@ import (
 )
 
 const (
-	islandSectionOverview    = 0
-	islandSectionAppearance  = 1
-	islandSectionInteraction = 2
-	islandSectionMotion      = 3
+	islandSectionOverview     = 0
+	islandSectionAppearance   = 1
+	islandSectionInteraction  = 2
+	islandSectionMotion       = 3
+	islandSectionMultiMonitor = 4
 
 	islandSliderDebounceDelay = 120 * time.Millisecond
 )
 
-var islandSectionNames60 = [4]string{
+var islandSectionNames60 = [5]string{
 	"概览与模块",
 	"外观与材质",
 	"交互与常驻",
 	"动效与高级",
+	"多屏与暂存",
 }
 
 type islandNativeUpdate60 struct {
@@ -538,8 +540,9 @@ func (a *App) island60SectionBody(c *ui.Context, t *tokens60, x, y, w float32) f
 	case islandSectionInteraction:
 		return a.islandTabGestures(c, &p, x, y, w)
 	case islandSectionMotion:
-		nextY := a.islandTabMotion(c, &p, x, y, w)
-		nextY = a.multiMonitorBody(c, &p, x, nextY+12, w)
+		return a.islandTabMotion(c, &p, x, y, w)
+	case islandSectionMultiMonitor:
+		nextY := a.multiMonitorBody(c, &p, x, y, w)
 		return a.fileShelfSettingsBody(c, &p, x, nextY+8, w)
 	default:
 		ts := textScale(c)

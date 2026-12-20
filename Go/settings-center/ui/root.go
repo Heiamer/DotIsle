@@ -128,8 +128,8 @@ type App struct {
 	quotaTab60            int
 	islandPreview60       int
 	islandSection60       int
-	islandSectionScroll60 [4]ui.ScrollState
-	islandSectionH60      [4]float32
+	islandSectionScroll60 [5]ui.ScrollState
+	islandSectionH60      [5]float32
 	islandUndo60          *islandUndoEntry60
 	islandPhysicsExpanded bool
 	islandDebounceMu      sync.Mutex
@@ -324,8 +324,8 @@ func (a *App) NavigateRoute(page string) {
 		a.openSettings(tabCalendarSync)
 	case "backup", "config_backup", "configbackup":
 		a.openSettings(tabConfigBackup)
-	case "multi_monitor", "multimonitor":
-		a.openIslandSection60(islandSectionMotion)
+	case "multi_monitor", "multimonitor", "fileshelf", "file_shelf", "shelf":
+		a.openIslandSection60(islandSectionMultiMonitor)
 	case "island":
 		a.openIslandSection60(islandSectionOverview)
 	case "layout":
@@ -541,7 +541,7 @@ func (a *App) dismissPageDialogs60() {
 }
 
 func (a *App) openIslandSection60(section int) {
-	if section < islandSectionOverview || section > islandSectionMotion {
+	if section < islandSectionOverview || section > islandSectionMultiMonitor {
 		section = islandSectionOverview
 	}
 	a.navigationOpen, a.paletteOpen = false, false

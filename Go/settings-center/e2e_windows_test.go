@@ -48,50 +48,6 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 			t.Fatalf("CreateNamedPipe(%s): %v", pipeFull, err)
 		}
 
-		var mu sync.Mutex
-		var received []string
-		serverDone := make(chan struct{})
-
-		go func() {
-			defer close(serverDone)
-			if err := windows.ConnectNamedPipe(hPipe, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
-				_ = windows.CloseHandle(hPipe)
-				return
-			}
-			f := os.NewFile(uintptr(hPipe), pipeFull)
-			defer f.Close()
-			r := bufio.NewReaderSize(f, 1<<16)
-			for {
-				line, err := r.ReadBytes('\n')
-				if err != nil {
-					return
-				}
-				var req map[string]any
-				if err := json.Unmarshal(line, &req); err != nil {
-					return
-				}
-				cmd, _ := req["command"].(string)
-				mu.Lock()
-				received = append(received, cmd)
-				mu.Unlock()
-
-				resp := map[string]any{
-					"success":       true,
-					"version":       "5.6.3",
-					"processId":     os.Getpid(),
-					"stateRevision": len(received),
-					"settings": map[string]any{
-						"SettingsTheme": "Dark",
-					},
-				}
-				out, _ := json.Marshal(resp)
-				out = append(out, '\n')
-				if _, err := f.Write(out); err != nil {
-					return
-				}
-			}
-		}()
-
 		cases := []struct {
 			cmd   string
 			value any
@@ -111,6 +67,71 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 			{"reloadSettings", nil},
 		}
 
+		var mu sync.Mutex
+		var received []string
+		serverDone := make(chan struct{})
+
+		go func() {
+			defer close(serverDone)
+			defer func() {
+				_ = windows.FlushFileBuffers(hPipe)
+				_ = windows.DisconnectNamedPipe(hPipe)
+				_ = windows.CloseHandle(hPipe)
+			}()
+			if err := windows.ConnectNamedPipe(hPipe, nil); err != nil && err != windows.ERROR_PIPE_CONNECTED {
+				return
+			}
+			var pending []byte
+			buf := make([]byte, 16384)
+			for len(received) < len(cases) {
+				var n uint32
+				if err := windows.ReadFile(hPipe, buf, &n, nil); err != nil || n == 0 {
+					return
+				}
+				pending = append(pending, buf[:n]...)
+				for {
+					nl := -1
+					for i, b := range pending {
+						if b == '\n' {
+							nl = i
+							break
+						}
+					}
+					if nl < 0 {
+						break
+					}
+					line := pending[:nl]
+					pending = pending[nl+1:]
+					var req map[string]any
+					if err := json.Unmarshal(line, &req); err != nil {
+						return
+					}
+					cmd, _ := req["command"].(string)
+					mu.Lock()
+					received = append(received, cmd)
+					rev := len(received)
+					mu.Unlock()
+
+					resp := map[string]any{
+						"success":       true,
+						"version":       "5.6.3",
+						"processId":     os.Getpid(),
+						"stateRevision": rev,
+						"settings": map[string]any{
+							"SettingsTheme": "Dark",
+						},
+					}
+					out, _ := json.Marshal(resp)
+					out = append(out, '\n')
+					var written uint32
+					if err := windows.WriteFile(hPipe, out, &written, nil); err != nil {
+						return
+					}
+					_ = windows.FlushFileBuffers(hPipe)
+				}
+			}
+		}()
+
 		for _, tc := range cases {
 			reply, err := island.Request(tc.cmd, tc.value)
 			if err != nil {
@@ -121,17 +142,16 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 			}
 		}
 
+		select {
+		case <-serverDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for named pipe server to finish")
+		}
 		mu.Lock()
 		gotCount := len(received)
 		mu.Unlock()
 		if gotCount != len(cases) {
 			t.Fatalf("named pipe server handled %d commands, want %d", gotCount, len(cases))
-		}
-		// Close client pipe cleanly by resetting test env; server exits when handle closes.
-		_ = windows.CancelIoEx(hPipe, nil)
-		select {
-		case <-serverDone:
-		case <-time.After(2 * time.Second):
 		}
 	})
 
