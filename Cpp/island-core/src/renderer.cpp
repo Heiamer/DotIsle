@@ -2428,6 +2428,16 @@ struct Renderer::Resources {
             drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter,
                            frame.pressed == Control::residentCenter,
                            i18n::tr("island.card.clock.btn.center", L"控制中心"), 62, ea, origin);
+            if (card.updateAvailable) {
+                const auto& centerBtn = btns[2].second;
+                const auto dotCenter = Point2F(centerBtn.left + centerBtn.width - 7.f, centerBtn.top + 7.f);
+                ink->SetColor(ColorF(0x0d1117u));
+                ink->SetOpacity(0.85f * ea);
+                dc->FillEllipse(Ellipse(dotCenter, 4.5f, 4.5f), ink.Get());
+                ink->SetColor(ColorF(pal.highContrast ? pal.primaryBtnBg : apple_hig::kSystemRed));
+                ink->SetOpacity(pal.highContrast ? 1.f : 0.96f * ea);
+                dc->FillEllipse(Ellipse(dotCenter, 3.2f, 3.2f), ink.Get());
+            }
             return;
         }
 

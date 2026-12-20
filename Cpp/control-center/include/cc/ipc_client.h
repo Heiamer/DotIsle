@@ -21,6 +21,15 @@ struct RenderHealthState {
     std::string logPath;
 };
 
+struct GesturePracticeLiveState {
+    bool active = false;
+    std::string id;
+    int index = 0;
+    int total = 0;
+    std::string
+        step; // "clickExpand", "hoverExpand", "clickCollapse", "hoverCollapse", "swipe", "hide", "recover", "done"
+};
+
 struct FocusTimerLiveState {
     std::string id;
     std::string mode = "pomodoro"; // "pomodoro", "countdown", "stopwatch", "workflow"
@@ -143,6 +152,9 @@ struct IslandLiveSnapshot {
     // Focus / Pomodoro timer live snapshot (parsed from island-core `timers` & `focusStats`)
     FocusTimerLiveState focusTimer{};
 
+    // Interactive gesture practice session live snapshot (parsed from island-core `gesturePractice`)
+    GesturePracticeLiveState gesturePractice{};
+
     // Persistent Mode Plan A live telemetry & quick-action snapshot
     double residentCpu = 32.0;
     double residentCpuFreqGhz = 3.8;
@@ -177,6 +189,9 @@ struct IpcResponse {
 
 // Encodes an `update` setting mutation request: {"version":1,"command":"update","value":{"key":...,"value":...}}\n
 [[nodiscard]] std::string encodeUpdateSettingRequest(std::string_view key, const JsonValue& value);
+
+// Encodes a `gesturePractice` command request: {"version":1,"command":"gesturePractice","value":{"id":...,"action":...}}\n
+[[nodiscard]] std::string encodeGesturePracticeRequest(std::string_view sessionId, std::string_view action);
 
 // Encodes desktop widget IPC mutation requests matching island-core/src/model.cpp.
 [[nodiscard]] std::string encodeWidgetAddRequest(const DesktopWidgetItem& widget);

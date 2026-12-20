@@ -58,6 +58,54 @@ void appendNotifOverviewCard(YogaBuilder& yb, YGNodeRef contentCol, const Contro
         (void)activeAgentCount;
         (void)overviewCard;
 
+        // High-contrast Windows Notification Access Denied recovery banner
+        if (state.live.connected && state.live.notificationAccess == "denied") {
+            LayoutItem banner{};
+            banner.id = "card_notif_denied_banner";
+            banner.kind = LayoutItemKind::GlobalStatusBanner;
+            banner.danger = true;
+            banner.active = false;
+            banner.icon = IconId::BellOff;
+            banner.title = tr(locale, "cc.notif.denied_title", "Windows 通知访问权限已被拒绝");
+            banner.subtitle = tr(locale, "cc.notif.denied_subtitle",
+                                 "请前往系统设置开启通知访问权限，完成后点击下方按钮立即重新检测");
+            banner.radius = theme.radii.innerTile;
+            YGNodeRef bn = yb.addBoundChild(overviewCard, std::move(banner));
+            YGNodeStyleSetFlexDirection(bn, YGFlexDirectionColumn);
+            setPadding(bn, 14.0f, 56.0f, 14.0f, 14.0f);
+            YGNodeStyleSetMinHeight(bn, 106.0f);
+
+            YGNodeRef recoveryRow = yb.addChild(bn);
+            YGNodeStyleSetFlexDirection(recoveryRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(recoveryRow, YGWrapWrap);
+            YGNodeStyleSetGap(recoveryRow, YGGutterAll, 10.0f);
+
+            LayoutItem openWinBtn{};
+            openWinBtn.id = "btn_notif_open_windows_settings";
+            openWinBtn.kind = LayoutItemKind::HeroActionButton;
+            openWinBtn.interactive = true;
+            openWinBtn.title = tr(locale, "cc.notif.denied_open_settings", "打开 Windows 通知设置");
+            openWinBtn.icon = IconId::Bell;
+            openWinBtn.active = true;
+            openWinBtn.danger = true;
+            openWinBtn.radius = theme.radii.buttonPill;
+            YGNodeRef own = yb.addBoundChild(recoveryRow, std::move(openWinBtn));
+            YGNodeStyleSetWidth(own, 206.0f);
+            YGNodeStyleSetHeight(own, 34.0f);
+
+            LayoutItem recheckBtn{};
+            recheckBtn.id = "btn_notif_recheck_access";
+            recheckBtn.kind = LayoutItemKind::HeroActionButton;
+            recheckBtn.interactive = true;
+            recheckBtn.title = tr(locale, "cc.notif.denied_recheck", "重新检测权限");
+            recheckBtn.icon = IconId::Refresh;
+            recheckBtn.active = false;
+            recheckBtn.radius = theme.radii.buttonPill;
+            YGNodeRef rcn = yb.addBoundChild(recoveryRow, std::move(recheckBtn));
+            YGNodeStyleSetWidth(rcn, 152.0f);
+            YGNodeStyleSetHeight(rcn, 34.0f);
+        }
+
         // Quick Action Capsules Row
         YGNodeRef actRow = yb.addChild(overviewCard);
         YGNodeStyleSetFlexDirection(actRow, YGFlexDirectionRow);

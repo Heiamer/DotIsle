@@ -236,7 +236,7 @@ static Object defaults() {
         "MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
         "StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
         "AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
-        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","Language":"auto","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
+        "AutoCheckUpdatesEnabled":true,"UpdateChannel":"stable","UpdateSource":"gitcode","Language":"auto","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
         "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
@@ -1870,6 +1870,8 @@ void Model::publish(bool animate) {
     next.musicGlow = config.GetNamedBoolean(L"MusicGlowEnabled", false);
     next.timerGlow = config.GetNamedBoolean(L"TimerGlowEnabled", false);
     next.updateGlow = config.GetNamedBoolean(L"UpdateGlowEnabled", false) && updater.transferring();
+    next.updateAvailable = updater.hasAvailableUpdate();
+    next.updateVersion = updater.availableVersion();
     next.musicGlowMode = field(config, L"MusicGlowMode", L"Breath");
     auto parseHex = [](View hex, unsigned fallback) -> unsigned {
         if (hex.size() == 7 && hex.front() == L'#')
@@ -3250,6 +3252,8 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         showCenter(Object::Parse(LR"({"page":"focus"})"));
     else if (command == L"settingsNotifications")
         showCenter(Object::Parse(LR"({"page":"notifications"})"));
+    else if (command == L"settingsSystem")
+        showCenter(Object::Parse(LR"({"page":"system"})"));
     else if (command == L"pageSeen") {
         if (value.GetNamedNumber(L"requestId", pendingId) == pendingId) {
             pendingPage.clear();
@@ -6214,7 +6218,7 @@ void Model::tick() {
     awake /= 10000;
     stats.sample(tasks.today, elapsed, awake, server.locked, focused);
     bool production = server.media && !testPipe();
-    if (production && !updateChecked && config.GetNamedBoolean(L"AutoCheckUpdatesEnabled", false)) {
+    if (production && !updateChecked && config.GetNamedBoolean(L"AutoCheckUpdatesEnabled", true)) {
         updateChecked = true;
         updater.checkAsync(field(config, L"UpdateChannel", L"stable"),
                            field(config, L"UpdateSource", i18n::defaultUpdateSource()));

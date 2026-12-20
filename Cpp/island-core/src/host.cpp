@@ -1673,7 +1673,7 @@ struct Host {
             return true;
         }
         if (id == L"residentCenter") {
-            settings.send(L"settings");
+            settings.send(card.updateAvailable ? L"settingsSystem" : L"settings");
             return true;
         }
         if (id == L"close") {
@@ -3296,7 +3296,7 @@ struct Host {
             settings.send(L"settingsNotifications");
             break;
         case Control::residentCenter:
-            settings.send(L"settings");
+            settings.send(card.updateAvailable ? L"settingsSystem" : L"settings");
             break;
         case Control::close:
             if (card.card == Card::timer)
@@ -5666,7 +5666,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             host.settings.send(L"settingsFocus");
             break;
         case Control::residentCenter:
-            host.settings.send(L"settings");
+            host.settings.send(card.updateAvailable ? L"settingsSystem" : L"settings");
             break;
         case Control::close:
             if (card.card == Card::timer)
@@ -6043,7 +6043,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             host.settings.send(L"settingsFocus");
             break;
         case Control::residentCenter:
-            host.settings.send(L"settings");
+            host.settings.send(card.updateAvailable ? L"settingsSystem" : L"settings");
             break;
         case Control::close:
             if (card.card == Card::timer)

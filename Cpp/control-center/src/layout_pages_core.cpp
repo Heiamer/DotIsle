@@ -536,6 +536,20 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
             YGNodeStyleSetWidth(ln, 108.0f);
             YGNodeStyleSetHeight(ln, 34.0f);
         }
+        if (s.gestureTutorialSeen) {
+            LayoutItem replayBtn{};
+            replayBtn.id = "btn_island_replay_gesture";
+            replayBtn.kind = LayoutItemKind::HeroActionButton;
+            replayBtn.interactive = state.live.connected;
+            replayBtn.title = tr(locale, "cc.onboarding.replay_gesture", "重玩手势教程");
+            replayBtn.badge = "link";
+            replayBtn.icon = IconId::Sparkles;
+            replayBtn.active = state.live.connected;
+            replayBtn.radius = theme.radii.buttonPill;
+            YGNodeRef rpn = yb.addBoundChild(rightActions, std::move(replayBtn));
+            YGNodeStyleSetWidth(rpn, 128.0f);
+            YGNodeStyleSetHeight(rpn, 34.0f);
+        }
         {
             LayoutItem previewLink{};
             previewLink.id = "hero_toggle_expand";
@@ -551,6 +565,170 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
             YGNodeStyleSetWidth(pn, 116.0f);
             YGNodeStyleSetHeight(pn, 34.0f);
         }
+    }
+
+    // 1.5 First-run Onboarding Checklist Card (dismissible, non-blocking)
+    if (!s.gestureTutorialSeen) {
+        YGNodeRef onboardCard = yb.addChild(contentCol);
+        YGNodeStyleSetFlexDirection(onboardCard, YGFlexDirectionColumn);
+        setPadding(onboardCard, 18.0f, 56.0f, 18.0f, 16.0f);
+        YGNodeStyleSetGap(onboardCard, YGGutterRow, 10.0f);
+        {
+            LayoutItem card{};
+            card.id = "card_island_onboarding";
+            card.kind = LayoutItemKind::BentoCard;
+            card.title = tr(locale, "cc.onboarding.title", "首次使用引导清单");
+            card.subtitle = !state.live.connected
+                                ? tr(locale, "cc.onboarding.subtitle_offline",
+                                     "当前处于离线模式，启动灵动岛后可进行手势实操与通知权限检测")
+                                : (state.live.gesturePractice.active
+                                       ? tr(locale, "cc.onboarding.subtitle_practice_active",
+                                            "手势实操进行中，请直接在顶部灵动岛上按提示完成操作")
+                                       : tr(locale, "cc.onboarding.subtitle",
+                                            "完成手势实操、显示器摆放、开机自启与通知权限检查即可快速上手"));
+            card.radius = theme.radii.bentoCard;
+            yb.bindExisting(onboardCard, std::move(card));
+        }
+
+        YGNodeRef stepRow = yb.addChild(onboardCard);
+        YGNodeStyleSetFlexDirection(stepRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(stepRow, YGWrapWrap);
+        YGNodeStyleSetGap(stepRow, YGGutterAll, 8.0f);
+
+        auto addStepBtn = [&](std::string id, std::string title, IconId icon, bool primary, bool interactive,
+                              bool danger, float width) {
+            LayoutItem btn{};
+            btn.id = std::move(id);
+            btn.kind = LayoutItemKind::HeroActionButton;
+            btn.interactive = interactive;
+            btn.title = std::move(title);
+            btn.icon = icon;
+            btn.active = primary;
+            btn.danger = danger;
+            btn.radius = theme.radii.buttonPill;
+            YGNodeRef bn = yb.addBoundChild(stepRow, std::move(btn));
+            YGNodeStyleSetWidth(bn, width);
+            YGNodeStyleSetHeight(bn, 34.0f);
+        };
+
+        // Step 1: Gesture practice
+        if (state.live.gesturePractice.active) {
+            if (state.live.gesturePractice.step == "done") {
+                addStepBtn("btn_onboarding_gesture_finish",
+                           tr(locale, "cc.onboarding.gesture_finish", "1. 完成手势实操"), IconId::Check, true,
+                           state.live.connected, false, 196.0f);
+            } else {
+                addStepBtn("btn_onboarding_gesture_cancel",
+                           tr(locale, "cc.onboarding.gesture_cancel", "1. 取消当前实操"), IconId::RotateCcw, false,
+                           state.live.connected, false, 196.0f);
+            }
+        } else {
+            addStepBtn("btn_onboarding_gesture_start",
+                       s.gesturePracticeSeen ? tr(locale, "cc.onboarding.step_gesture_done", "1. 手势实操（已完成）")
+                                             : tr(locale, "cc.onboarding.step_gesture", "1. 开始手势实操"),
+                       IconId::Sparkles, !s.gesturePracticeSeen && state.live.connected, state.live.connected, false,
+                       208.0f);
+        }
+
+        // Step 2: Monitor placement
+        addStepBtn("btn_onboarding_monitor", tr(locale, "cc.onboarding.step_monitor", "2. 确认显示器摆放"),
+                   IconId::Monitor, false, true, false, 174.0f);
+
+        // Step 3: Auto-start
+        addStepBtn("btn_onboarding_autostart",
+                   s.autoStart ? tr(locale, "cc.onboarding.step_autostart_on", "3. 开机自启：已开启")
+                               : tr(locale, "cc.onboarding.step_autostart_off", "3. 开机自启：未开启"),
+                   IconId::Check, s.autoStart, true, false, 176.0f);
+
+        // Step 4: Notification access check
+        const bool notifDenied = (state.live.connected && state.live.notificationAccess == "denied");
+        if (!notifDenied) {
+            const bool notifGranted = (state.live.connected && state.live.notificationAccess == "granted");
+            addStepBtn("btn_onboarding_notif_recheck",
+                       !state.live.connected
+                           ? tr(locale, "cc.onboarding.step_notif_offline", "4. 通知权限（离线）")
+                           : (notifGranted ? tr(locale, "cc.onboarding.step_notif_granted", "4. 通知权限：已授权")
+                                           : tr(locale, "cc.onboarding.step_notif_check", "4. 检测通知权限")),
+                       IconId::Bell, notifGranted, state.live.connected, false, 182.0f);
+        }
+
+        // Step 4 (Denied): Inline recovery banner inside onboarding card
+        if (notifDenied) {
+            LayoutItem banner{};
+            banner.id = "card_onboarding_notif_denied";
+            banner.kind = LayoutItemKind::GlobalStatusBanner;
+            banner.danger = true;
+            banner.active = false;
+            banner.icon = IconId::BellOff;
+            banner.title = tr(locale, "cc.notif.denied_title", "Windows 通知访问权限已被拒绝");
+            banner.subtitle = tr(locale, "cc.notif.denied_subtitle",
+                                 "请前往系统设置开启通知访问权限，完成后点击下方按钮立即重新检测");
+            banner.radius = theme.radii.innerTile;
+            YGNodeRef bn = yb.addBoundChild(onboardCard, std::move(banner));
+            YGNodeStyleSetFlexDirection(bn, YGFlexDirectionColumn);
+            setPadding(bn, 14.0f, 56.0f, 14.0f, 14.0f);
+            YGNodeStyleSetMinHeight(bn, 106.0f);
+
+            YGNodeRef recRow = yb.addChild(bn);
+            YGNodeStyleSetFlexDirection(recRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(recRow, YGWrapWrap);
+            YGNodeStyleSetGap(recRow, YGGutterAll, 8.0f);
+
+            LayoutItem openBtn{};
+            openBtn.id = "btn_onboarding_notif_settings";
+            openBtn.kind = LayoutItemKind::HeroActionButton;
+            openBtn.interactive = true;
+            openBtn.title = tr(locale, "cc.notif.denied_open_settings", "打开 Windows 通知设置");
+            openBtn.icon = IconId::Bell;
+            openBtn.active = true;
+            openBtn.danger = true;
+            openBtn.radius = theme.radii.buttonPill;
+            YGNodeRef obn = yb.addBoundChild(recRow, std::move(openBtn));
+            YGNodeStyleSetWidth(obn, 206.0f);
+            YGNodeStyleSetHeight(obn, 34.0f);
+
+            LayoutItem recBtn{};
+            recBtn.id = "btn_onboarding_notif_recheck";
+            recBtn.kind = LayoutItemKind::HeroActionButton;
+            recBtn.interactive = true;
+            recBtn.title = tr(locale, "cc.notif.denied_recheck", "重新检测权限");
+            recBtn.icon = IconId::Refresh;
+            recBtn.active = false;
+            recBtn.radius = theme.radii.buttonPill;
+            YGNodeRef rbn = yb.addBoundChild(recRow, std::move(recBtn));
+            YGNodeStyleSetWidth(rbn, 152.0f);
+            YGNodeStyleSetHeight(rbn, 34.0f);
+        }
+
+        // Footer actions: Finish / Skip onboarding
+        YGNodeRef footerRow = yb.addChild(onboardCard);
+        YGNodeStyleSetFlexDirection(footerRow, YGFlexDirectionRow);
+        YGNodeStyleSetFlexWrap(footerRow, YGWrapWrap);
+        YGNodeStyleSetGap(footerRow, YGGutterAll, 8.0f);
+
+        LayoutItem doneBtn{};
+        doneBtn.id = "btn_onboarding_complete";
+        doneBtn.kind = LayoutItemKind::HeroActionButton;
+        doneBtn.interactive = true;
+        doneBtn.title = tr(locale, "cc.onboarding.complete", "完成引导");
+        doneBtn.icon = IconId::Check;
+        doneBtn.active = true;
+        doneBtn.radius = theme.radii.buttonPill;
+        YGNodeRef dn = yb.addBoundChild(footerRow, std::move(doneBtn));
+        YGNodeStyleSetWidth(dn, 126.0f);
+        YGNodeStyleSetHeight(dn, 32.0f);
+
+        LayoutItem skipBtn{};
+        skipBtn.id = "btn_onboarding_dismiss";
+        skipBtn.kind = LayoutItemKind::HeroActionButton;
+        skipBtn.interactive = true;
+        skipBtn.title = tr(locale, "cc.onboarding.skip", "跳过引导");
+        skipBtn.icon = IconId::RotateCcw;
+        skipBtn.active = false;
+        skipBtn.radius = theme.radii.buttonPill;
+        YGNodeRef skn = yb.addBoundChild(footerRow, std::move(skipBtn));
+        YGNodeStyleSetWidth(skn, 126.0f);
+        YGNodeStyleSetHeight(skn, 32.0f);
     }
 
     auto addSwitch = [&](YGNodeRef parent, std::string id, std::string title, std::string sub, bool on) {

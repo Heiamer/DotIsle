@@ -38,6 +38,7 @@ struct SoftwareUpdateState {
         "idle"; // idle, checking, available, downloading, switching, verifying, ready, applying, restarting, completed, failed, cancelled, skipped
     std::string version;
     std::string message;
+    std::string releaseNotes;
     std::uint64_t receivedBytes = 0;
     std::uint64_t totalBytes = 0;
 

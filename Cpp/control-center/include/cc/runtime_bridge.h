@@ -22,6 +22,7 @@ struct AsyncCommandResult;
 // and DotIsle.Updater.exe process launch; tests can inject lightweight stubs.
 struct PlatformOps {
     std::function<bool(const std::filesystem::path& dir)> openDirectory;
+    std::function<bool(std::string_view url)> openUrl;
     std::function<bool(bool enabled)> writeAutoStart;
     std::function<std::optional<bool>()> readAutoStart;
     std::function<bool(std::string& outMessage)> launchUpdater;
@@ -48,6 +49,10 @@ inline constexpr std::size_t kMaxInstalledJsonFileBytes = 1u * 1024u * 1024u; //
 // On Windows, strictly requires isSafeWindowsLocalDrivePath().
 // On non-Windows test hosts, accepts either a Windows local drive path or a safe POSIX absolute path.
 [[nodiscard]] bool isSafeLocalDataDirectoryPath(std::string_view raw) noexcept;
+
+// Validates that `url` is either a safe HTTPS URL (e.g. GitHub Issues) or an explicitly
+// allowlisted Windows Settings deep link (e.g. `ms-settings:privacy-notifications`).
+[[nodiscard]] bool isAllowedExternalUrl(std::string_view url) noexcept;
 
 // Resolves the DotIsle Data directory using the exact same priority order as
 // Cpp/island-core/src/settings.cpp::dataDirectory():

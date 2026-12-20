@@ -55,6 +55,8 @@ struct ControlCenterState {
     std::string hotkeyConflictMessage;
     std::string systemStatusBanner;
     StatusBannerSeverity systemStatusBannerSeverity = StatusBannerSeverity::Info;
+    bool releaseNotesExpanded = false;
+    std::string gesturePracticeSessionId = "cc-onboarding";
 
     void setStatusBanner(std::string message, StatusBannerSeverity severity = StatusBannerSeverity::Info) {
         systemStatusBanner = std::move(message);

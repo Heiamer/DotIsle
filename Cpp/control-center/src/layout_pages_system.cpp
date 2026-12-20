@@ -1196,11 +1196,12 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                 YGNodeStyleSetFlexDirection(sn, YGFlexDirectionColumn);
                 YGNodeStyleSetJustifyContent(sn, YGJustifyFlexEnd);
                 setPadding(sn, 14.0f, 14.0f, 14.0f, 12.0f);
-                YGNodeStyleSetHeight(sn, 124.0f);
+                YGNodeStyleSetMinHeight(sn, 124.0f);
 
                 YGNodeRef btnRow = yb.addChild(sn);
                 YGNodeStyleSetFlexDirection(btnRow, YGFlexDirectionRow);
-                YGNodeStyleSetGap(btnRow, YGGutterColumn, 8.0f);
+                YGNodeStyleSetFlexWrap(btnRow, YGWrapWrap);
+                YGNodeStyleSetGap(btnRow, YGGutterAll, 8.0f);
 
                 LayoutItem actBtn{};
                 actBtn.id = "btn_sys_update_action";
@@ -1220,7 +1221,7 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                     cancelBtn.id = "btn_sys_update_cancel";
                     cancelBtn.kind = LayoutItemKind::HeroActionButton;
                     cancelBtn.interactive = true;
-                    cancelBtn.title = "取消";
+                    cancelBtn.title = tr(locale, "cc.common.cancel", "取消");
                     cancelBtn.icon = IconId::RotateCcw;
                     cancelBtn.active = false;
                     cancelBtn.radius = theme.radii.buttonPill;
@@ -1228,10 +1229,97 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                     YGNodeStyleSetWidth(cn, 88.0f);
                     YGNodeStyleSetHeight(cn, 34.0f);
                 }
+
+                const bool showChangelogTrigger =
+                    (live.softwareUpdate.phase == "available" || live.softwareUpdate.phase == "ready" ||
+                     live.softwareUpdate.phase == "upToDate" || live.softwareUpdate.phase == "idle" ||
+                     !live.softwareUpdate.releaseNotes.empty());
+                if (showChangelogTrigger) {
+                    LayoutItem notesBtn{};
+                    notesBtn.id = "btn_sys_update_changelog";
+                    notesBtn.kind = LayoutItemKind::HeroActionButton;
+                    notesBtn.interactive = true;
+                    notesBtn.title = state.releaseNotesExpanded
+                                         ? tr(locale, "cc.system.changelog_hide", "收起更新日志")
+                                         : tr(locale, "cc.system.changelog_view", "查看更新日志");
+                    notesBtn.icon = IconId::Info;
+                    notesBtn.active = false;
+                    notesBtn.radius = theme.radii.buttonPill;
+                    YGNodeRef rnBtn = yb.addBoundChild(btnRow, std::move(notesBtn));
+                    YGNodeStyleSetWidth(rnBtn, 136.0f);
+                    YGNodeStyleSetHeight(rnBtn, 34.0f);
+                }
+            }
+
+            // Bounded collapsible release notes block when phase is available/ready/upToDate or user expanded
+            const bool phaseShowsNotes =
+                (live.softwareUpdate.phase == "available" || live.softwareUpdate.phase == "ready" ||
+                 live.softwareUpdate.phase == "upToDate");
+            if ((phaseShowsNotes && !live.softwareUpdate.releaseNotes.empty()) || state.releaseNotesExpanded) {
+                auto summarizeNotes = [](std::string_view raw) -> std::string {
+                    std::string out;
+                    out.reserve(std::min<std::size_t>(raw.size(), 160u));
+                    bool prevSpace = false;
+                    std::size_t codepoints = 0;
+                    for (std::size_t i = 0; i < raw.size() && codepoints < 78u;) {
+                        const unsigned char c = static_cast<unsigned char>(raw[i]);
+                        if (c == '\r' || c == '\n') {
+                            if (!out.empty() && !prevSpace) {
+                                out += " · ";
+                                prevSpace = true;
+                                ++codepoints;
+                            }
+                            ++i;
+                            continue;
+                        }
+                        if (c == ' ' || c == '\t') {
+                            if (!out.empty() && !prevSpace) {
+                                out.push_back(' ');
+                                prevSpace = true;
+                                ++codepoints;
+                            }
+                            ++i;
+                            continue;
+                        }
+                        prevSpace = false;
+                        std::size_t seqLen = 1u;
+                        if ((c & 0xE0u) == 0xC0u)
+                            seqLen = 2u;
+                        else if ((c & 0xF0u) == 0xE0u)
+                            seqLen = 3u;
+                        else if ((c & 0xF8u) == 0xF0u)
+                            seqLen = 4u;
+                        if (i + seqLen > raw.size()) break;
+                        out.append(raw.substr(i, seqLen));
+                        i += seqLen;
+                        ++codepoints;
+                    }
+                    if (codepoints >= 78u) {
+                        out += "…";
+                    }
+                    return out;
+                };
+
+                const std::string notesVer =
+                    live.softwareUpdate.version.empty() ? versionStr : live.softwareUpdate.version;
+                LayoutItem notesCard{};
+                notesCard.id = "card_sys_release_notes";
+                notesCard.kind = LayoutItemKind::GlobalStatusBanner;
+                notesCard.active = true;
+                notesCard.danger = false;
+                notesCard.icon = IconId::Info;
+                notesCard.title = tr(locale, "cc.system.changelog_title", "版本更新日志") + " · v" + notesVer;
+                notesCard.subtitle =
+                    live.softwareUpdate.releaseNotes.empty()
+                        ? tr(locale, "cc.system.changelog_empty", "暂无缓存的更新日志，点击「查看更新日志」拉取")
+                        : summarizeNotes(live.softwareUpdate.releaseNotes);
+                notesCard.radius = theme.radii.innerTile;
+                YGNodeRef rnc = yb.addBoundChild(col, std::move(notesCard));
+                YGNodeStyleSetHeight(rnc, 64.0f);
             }
         }
 
-        // Card B: About & Open-Source Licenses
+        // Card B: About & Open-Source Licenses + GitHub Issues Feedback Link
         {
             LayoutItem about{};
             about.id = "card_system_about";
@@ -1243,7 +1331,26 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
             about.icon = IconId::Info;
             about.radius = theme.radii.bentoCard;
             YGNodeRef n = yb.addBoundChild(rightCol, std::move(about));
-            YGNodeStyleSetHeight(n, 118.0f);
+            YGNodeStyleSetFlexDirection(n, YGFlexDirectionColumn);
+            YGNodeStyleSetJustifyContent(n, YGJustifyFlexEnd);
+            setPadding(n, 18.0f, 18.0f, 18.0f, 14.0f);
+            YGNodeStyleSetHeight(n, 154.0f);
+
+            YGNodeRef aboutBtnRow = yb.addChild(n);
+            YGNodeStyleSetFlexDirection(aboutBtnRow, YGFlexDirectionRow);
+            YGNodeStyleSetGap(aboutBtnRow, YGGutterColumn, 8.0f);
+
+            LayoutItem issuesBtn{};
+            issuesBtn.id = "btn_sys_github_issues";
+            issuesBtn.kind = LayoutItemKind::HeroActionButton;
+            issuesBtn.interactive = true;
+            issuesBtn.title = tr(locale, "cc.system.github_issues", "反馈问题 (GitHub Issues)");
+            issuesBtn.icon = IconId::Info;
+            issuesBtn.active = false;
+            issuesBtn.radius = theme.radii.buttonPill;
+            YGNodeRef ibn = yb.addBoundChild(aboutBtnRow, std::move(issuesBtn));
+            YGNodeStyleSetWidth(ibn, 212.0f);
+            YGNodeStyleSetHeight(ibn, 32.0f);
         }
     }
 

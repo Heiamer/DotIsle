@@ -272,6 +272,28 @@ int main() {
         std::filesystem::remove_all(fakeDir, ec);
     }
 
+    // Release notes parsing and fallback preservation in SoftwareUpdateState::fromJson
+    {
+        auto obj = parseJson(R"json({
+            "phase": "available",
+            "version": "5.7.0",
+            "message": "发现新版本 5.7.0",
+            "releaseNotes": "- 新增首次使用引导清单\n- 支持应用内查看更新日志"
+        })json");
+        CC_CHECK(obj.has_value());
+        const auto parsed = SoftwareUpdateState::fromJson(*obj);
+        CC_CHECK(parsed.phase == "available");
+        CC_CHECK(parsed.version == "5.7.0");
+        CC_CHECK(parsed.releaseNotes.contains("首次使用引导清单"));
+
+        // Subsequent partial status update without releaseNotes preserves previously cached notes
+        auto partial = parseJson(R"json({"phase": "ready", "version": "5.7.0"})json");
+        CC_CHECK(partial.has_value());
+        const auto merged = SoftwareUpdateState::fromJson(*partial, parsed);
+        CC_CHECK(merged.phase == "ready");
+        CC_CHECK(merged.releaseNotes == parsed.releaseNotes);
+    }
+
     std::cout << "system_model_test PASSED\n";
     return 0;
 }
