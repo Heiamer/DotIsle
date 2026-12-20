@@ -417,6 +417,7 @@ struct MenuSession {
         case WM_DESTROY:
             KillTimer(hwnd, kMenuAnimTimerId);
             self->hwnd = nullptr;
+            self->finished = true;
             return 0;
         default:
             break;
@@ -477,9 +478,13 @@ UINT showFloatingMenu(HWND owner, POINT anchor, const std::vector<FloatingMenuIt
     }
 
     MSG msg{};
-    while (!session.finished && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_QUIT) {
+    while (!session.finished) {
+        const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+        if (gm == 0) {
             PostQuitMessage(static_cast<int>(msg.wParam));
+            break;
+        }
+        if (gm == -1) {
             break;
         }
         TranslateMessage(&msg);

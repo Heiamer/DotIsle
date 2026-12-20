@@ -156,9 +156,11 @@ CapturedClipboard captureWin32Clipboard(HWND ownerWindow, size_t maxTextChars, s
     const UINT cfCanHistory = canIncludeHistoryFormat();
     if (cfCanHistory && IsClipboardFormatAvailable(cfCanHistory)) {
         if (HANDLE h = GetClipboardData(cfCanHistory)) {
-            if (const auto* ptr = static_cast<const DWORD*>(GlobalLock(h))) {
-                out.privacy.canIncludeInHistory = (*ptr != 0);
-                GlobalUnlock(h);
+            if (GlobalSize(h) >= sizeof(DWORD)) {
+                if (const auto* ptr = static_cast<const DWORD*>(GlobalLock(h))) {
+                    out.privacy.canIncludeInHistory = (*ptr != 0);
+                    GlobalUnlock(h);
+                }
             }
         }
         if (out.privacy.canIncludeInHistory.has_value() && !(*out.privacy.canIncludeInHistory)) {

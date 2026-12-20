@@ -2300,20 +2300,23 @@ struct Host {
     }
 
     void showShelfMenu(POINT screenPt, int chipIndex) {
-        const auto& card = *frame.activity;
+        const auto activitySnap = frame.activity;
+        if (!activitySnap) return;
+        const auto& card = *activitySnap;
         if (card.card != Card::shelf) return;
         const bool hasChip = chipIndex >= 0 && static_cast<size_t>(chipIndex) < card.shelfRows.size();
+        const std::wstring chipId = hasChip ? card.shelfRows[static_cast<size_t>(chipIndex)].id : std::wstring{};
         const bool chipMissing = hasChip && card.shelfRows[static_cast<size_t>(chipIndex)].missing;
         const bool isMove = (card.shelfMode == L"move");
         const auto items = floating_menu::buildShelfMenuItems(hasChip, chipMissing, isMove, card.shelfRows.empty());
         const UINT choice = floating_menu::showFloatingMenu(
             window, screenPt, items, makeMenuOptions(i18n::tr("menu.root.shelf", L"点屿 · 暂存台菜单")));
         if (choice == 1 && hasChip)
-            settings.send(L"shelfOpenItem", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+            settings.send(L"shelfOpenItem", chipId);
         else if (choice == 2 && hasChip)
-            settings.send(L"shelfRevealItem", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+            settings.send(L"shelfRevealItem", chipId);
         else if (choice == 3 && hasChip)
-            settings.send(L"shelfRemove", card.shelfRows[static_cast<size_t>(chipIndex)].id);
+            settings.send(L"shelfRemove", chipId);
         else if (choice == 4)
             settings.send(L"shelfToggleMode");
         else if (choice == 5)
@@ -2408,7 +2411,9 @@ struct Host {
     void trayMenu() {
         POINT cursor{};
         GetCursorPos(&cursor);
-        const auto& card = *frame.activity;
+        const auto activitySnap = frame.activity;
+        if (!activitySnap) return;
+        const auto& card = *activitySnap;
         const auto items = floating_menu::buildTrayMenuItems(renderBreaker.isTripped(), card.autoStart,
                                                              card.notificationsEnabled, card.pauseNotifications);
         const UINT result = floating_menu::showFloatingMenu(
@@ -2445,7 +2450,8 @@ struct Host {
             if (GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe)) > 0) {
                 STARTUPINFOW si{sizeof(si)};
                 PROCESS_INFORMATION pi{};
-                std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+                std::wstring cmd =
+                    L"\"" + std::wstring(exe) + L"\" --wait-pid=" + std::to_wstring(GetCurrentProcessId());
                 if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
                     CloseHandle(pi.hThread);
                     CloseHandle(pi.hProcess);
@@ -2469,8 +2475,9 @@ struct Host {
     }
 
     void islandActionMenu(HWND menuOwner, POINT anchor, bool fromSideDock) {
-        if (!menuOwner || !frame.activity) return;
-        const auto& card = *frame.activity;
+        const auto activitySnap = frame.activity;
+        if (!menuOwner || !activitySnap) return;
+        const auto& card = *activitySnap;
         const bool isNotice = card.card == Card::notice;
         const bool isTaskbar = card.taskbar.enabled || card.dockMode == L"Taskbar";
         const bool isSide = fromSideDock || card.dockMode == L"Side";
@@ -2942,18 +2949,21 @@ struct Host {
                 edgeLeaving = false;
                 edgeEnterAt = Clock::now();
             }
-            if (message == WM_LBUTTONUP && frame.pressed == Control::surface) {
+            if (message == WM_LBUTTONUP) {
+                const bool wasSurface = (frame.pressed == Control::surface);
                 frame.pressed = Control::none;
-                ReleaseCapture();
-                if (frame.hiddenStrip) {
-                    // 1:1 原版交互：左键点击顶部蓝条直接从蓝条一气呵成展开为大卡片
-                    opening = true;
-                    activity = Clock::now();
-                    settings.send(L"expand");
-                } else {
-                    opening = true;
-                    activity = Clock::now();
-                    settings.send(L"toggleVisibility");
+                if (GetCapture() == window) ReleaseCapture();
+                if (wasSurface) {
+                    if (frame.hiddenStrip) {
+                        // 1:1 原版交互：左键点击顶部蓝条直接从蓝条一气呵成展开为大卡片
+                        opening = true;
+                        activity = Clock::now();
+                        settings.send(L"expand");
+                    } else {
+                        opening = true;
+                        activity = Clock::now();
+                        settings.send(L"toggleVisibility");
+                    }
                 }
             }
             return;
@@ -3956,6 +3966,9 @@ struct Host {
                     host->dragging = false;
                     host->position(false);
                 }
+                host->snapPreviewEdge = 0;
+                host->pendingMove = false;
+                host->pressedPillAction = persistent::PillActionKind::None;
                 host->shelfDragOutPending = false;
                 host->pressedShelfChip = -1;
                 host->pressedShelfRemove = false;
@@ -5517,6 +5530,14 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     }
     case WM_MOUSEACTIVATE:
         return self->keyboardFocused ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_DPICHANGED:
+        self->dpi = std::max<UINT>(96u, LOWORD(wp));
+        self->regionCache = {};
+        self->placementCache.reset();
+        host.invalidateDisplays();
+        host.invalidateTaskbarCache();
+        host.dirty = true;
+        return 0;
     case WM_SETFOCUS:
         self->keyboardFocused = true;
         self->uia.state().enterFocusMode();
@@ -5778,6 +5799,15 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     }
     case WM_MOUSEACTIVATE:
         return self->keyboardFocused ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_DPICHANGED:
+        self->dpi = std::max<UINT>(96u, LOWORD(wp));
+        self->regionCache = {};
+        self->placementCache.reset();
+        self->idleTilesCacheValid = false;
+        host.invalidateDisplays();
+        host.invalidateTaskbarCache();
+        host.dirty = true;
+        return 0;
     case WM_SETFOCUS:
         self->keyboardFocused = true;
         self->uia.state().enterFocusMode();

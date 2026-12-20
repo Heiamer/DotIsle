@@ -1,0 +1,264 @@
+#include "floating_menu.h"
+#include "ole_dnd.h"
+#include "startup_signature_win32.h"
+#include "store.h"
+#include <shlobj.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/base.h>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace island::dnd {
+HRESULT createFileDataObjectForTest(const std::vector<std::wstring>& paths, DWORD preferredEffect,
+                                    IDataObject** out) noexcept;
+}
+
+namespace {
+
+using namespace island;
+
+void expect(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+constexpr wchar_t kOwnerClassName[] = L"DotIsle.QA.Win32Runtime.MenuOwner";
+constexpr UINT_PTR kTimerPostQuit = 101;
+constexpr UINT_PTR kTimerDestroyOwner = 102;
+
+LRESULT CALLBACK ownerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER) {
+        KillTimer(hwnd, wp);
+        if (wp == kTimerPostQuit) {
+            PostQuitMessage(42);
+            return 0;
+        }
+        if (wp == kTimerDestroyOwner) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ensureOwnerClassRegistered() {
+    static bool registered = false;
+    if (registered) return;
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = ownerWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = kOwnerClassName;
+    if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        registered = true;
+    }
+}
+
+HWND createHiddenOwner() {
+    ensureOwnerClassRegistered();
+    HWND owner = CreateWindowExW(0, kOwnerClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 120, 80, nullptr, nullptr,
+                                 GetModuleHandleW(nullptr), nullptr);
+    expect(owner != nullptr, "failed to create hidden owner window");
+    return owner;
+}
+
+void testFloatingMenuLifecycle() {
+    std::vector<floating_menu::FloatingMenuItem> items;
+    items.push_back({1u, L"Option A", true, false, false, false});
+    items.push_back({2u, L"Option B", true, false, false, false});
+
+    floating_menu::FloatingMenuOptions opts{};
+    opts.dark = true;
+    opts.animationEnabled = false;
+    opts.accessibleName = L"QA Menu";
+
+    // 1A. PostQuitMessage(42) during modal floating menu must return promptly and preserve WM_QUIT(42).
+    {
+        HWND owner = createHiddenOwner();
+        expect(SetTimer(owner, kTimerPostQuit, 50, nullptr) != 0, "failed to arm WM_QUIT timer");
+        const auto start = std::chrono::steady_clock::now();
+        const UINT choice = floating_menu::showFloatingMenu(owner, POINT{120, 120}, items, opts);
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        expect(choice == 0u, "showFloatingMenu should return 0 on WM_QUIT");
+        expect(elapsedMs < 1000, "showFloatingMenu took too long on WM_QUIT");
+
+        MSG quitMsg{};
+        const BOOL gotQuit = PeekMessageW(&quitMsg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
+        expect(gotQuit != FALSE, "WM_QUIT was swallowed by showFloatingMenu");
+        expect(quitMsg.wParam == 42u, "WM_QUIT wParam mismatch after showFloatingMenu");
+        DestroyWindow(owner);
+    }
+
+    // 1B. External DestroyWindow(owner) during modal floating menu must exit immediately without hanging.
+    {
+        HWND owner = createHiddenOwner();
+        expect(SetTimer(owner, kTimerDestroyOwner, 50, nullptr) != 0, "failed to arm DestroyWindow timer");
+        const auto start = std::chrono::steady_clock::now();
+        const UINT choice = floating_menu::showFloatingMenu(owner, POINT{120, 120}, items, opts);
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        expect(choice == 0u, "showFloatingMenu should return 0 on external owner destroy");
+        expect(elapsedMs < 1000, "showFloatingMenu hung on external owner destroy");
+        expect(!IsWindow(owner), "owner window should be destroyed");
+    }
+}
+
+void testStartupSignatureOverlayLifecycle() {
+    startup::StartupSignatureOverlay overlay;
+    startup::LaunchContext launch{};
+    const bool started = overlay.tryStart(L"", launch, true);
+    expect(started, "StartupSignatureOverlay::tryStart should succeed");
+    expect(overlay.active(), "StartupSignatureOverlay should be active after tryStart");
+
+    HWND hwnd = FindWindowW(L"DotIsle.Core.StartupSignature", nullptr);
+    expect(hwnd != nullptr && IsWindow(hwnd), "StartupSignatureOverlay HWND not found");
+
+    RECT wr{};
+    expect(GetWindowRect(hwnd, &wr) != FALSE, "GetWindowRect failed on StartupSignatureOverlay");
+    const int width = wr.right - wr.left;
+    const int height = wr.bottom - wr.top;
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+    expect(width > 0 && height > 0, "StartupSignatureOverlay rect must be non-empty");
+    expect(width < screenW || height < screenH, "StartupSignatureOverlay must be compact, not fullscreen");
+
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    expect((exStyle & WS_EX_TRANSPARENT) != 0, "StartupSignatureOverlay must have WS_EX_TRANSPARENT");
+
+    expect(DestroyWindow(hwnd) != FALSE, "external DestroyWindow on StartupSignatureOverlay failed");
+    expect(!IsWindow(hwnd), "StartupSignatureOverlay HWND should be destroyed");
+    expect(!overlay.active(), "StartupSignatureOverlay::active() must be false after external WM_DESTROY");
+
+    overlay.destroy();
+    overlay.destroy();
+    expect(!overlay.active(), "StartupSignatureOverlay::destroy() must be idempotent");
+}
+
+void testSaveJsonTransientSharingLockRetry() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / (L"dotisle_qa_savejson_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path target = dir / L"state.json";
+
+    HANDLE lock = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    expect(lock != INVALID_HANDLE_VALUE, "failed to create locked target file");
+
+    std::thread releaser([lock]() {
+        Sleep(40);
+        CloseHandle(lock);
+    });
+
+    try {
+        Object payload;
+        payload.SetNamedValue(L"ok", flag(true));
+        payload.SetNamedValue(L"seq", num(7));
+        payload.SetNamedValue(L"label", str(L"qa-retry-ok"));
+        saveJson(target, payload);
+    } catch (...) {
+        if (releaser.joinable()) releaser.join();
+        fs::remove_all(dir, ec);
+        throw;
+    }
+    if (releaser.joinable()) releaser.join();
+
+    auto parsed = Object::Parse(readJson(target));
+    expect(parsed.GetNamedBoolean(L"ok", false), "saved JSON missing ok=true");
+    expect(static_cast<int>(parsed.GetNamedNumber(L"seq", 0)) == 7, "saved JSON seq mismatch");
+    expect(parsed.GetNamedString(L"label", L"") == L"qa-retry-ok", "saved JSON label mismatch");
+
+    fs::remove_all(dir, ec);
+}
+
+void testFileDataObjectSetDataContract() {
+    IDataObject* dataObj = nullptr;
+    HRESULT hr = dnd::createFileDataObjectForTest({L"C:\\temp\\qa_test.txt"}, DROPEFFECT_COPY, &dataObj);
+    expect(SUCCEEDED(hr) && dataObj != nullptr, "createFileDataObjectForTest failed");
+
+    // 4A. Unknown format + fRelease = TRUE must return E_NOTIMPL without freeing caller's STGMEDIUM.
+    {
+        FORMATETC fmt{};
+        fmt.cfFormat = CF_UNICODETEXT;
+        fmt.dwAspect = DVASPECT_CONTENT;
+        fmt.lindex = -1;
+        fmt.tymed = TYMED_HGLOBAL;
+
+        STGMEDIUM med{};
+        med.tymed = TYMED_HGLOBAL;
+        med.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 16);
+        expect(med.hGlobal != nullptr, "GlobalAlloc failed for unknown format test");
+
+        hr = dataObj->SetData(&fmt, &med, TRUE);
+        expect(hr == E_NOTIMPL, "SetData on unknown format must return E_NOTIMPL");
+        expect(GlobalSize(med.hGlobal) >= 16, "SetData must not free STGMEDIUM when returning E_NOTIMPL");
+        ReleaseStgMedium(&med);
+    }
+
+    // 4B. Short 1-byte HGLOBAL for CFSTR_PREFERREDDROPEFFECT must not read out-of-bounds or corrupt effect.
+    {
+        const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+        expect(cfPreferred != 0, "RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) failed");
+
+        FORMATETC prefFmt{};
+        prefFmt.cfFormat = cfPreferred;
+        prefFmt.dwAspect = DVASPECT_CONTENT;
+        prefFmt.lindex = -1;
+        prefFmt.tymed = TYMED_HGLOBAL;
+
+        STGMEDIUM shortMed{};
+        shortMed.tymed = TYMED_HGLOBAL;
+        shortMed.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 1);
+        expect(shortMed.hGlobal != nullptr, "GlobalAlloc failed for 1-byte HGLOBAL test");
+
+        hr = dataObj->SetData(&prefFmt, &shortMed, TRUE);
+        expect(SUCCEEDED(hr), "SetData on short preferredDropEffect should succeed safely");
+
+        STGMEDIUM outMed{};
+        hr = dataObj->GetData(&prefFmt, &outMed);
+        expect(SUCCEEDED(hr) && outMed.tymed == TYMED_HGLOBAL && outMed.hGlobal != nullptr,
+               "GetData(CFSTR_PREFERREDDROPEFFECT) failed");
+        expect(GlobalSize(outMed.hGlobal) >= sizeof(DWORD), "GetData HGLOBAL too small");
+        const auto* effPtr = static_cast<const DWORD*>(GlobalLock(outMed.hGlobal));
+        expect(effPtr != nullptr, "GlobalLock failed on GetData HGLOBAL");
+        const DWORD effect = *effPtr;
+        GlobalUnlock(outMed.hGlobal);
+        ReleaseStgMedium(&outMed);
+        expect(effect == DROPEFFECT_COPY, "short 1-byte HGLOBAL must not overwrite preferredEffect_");
+    }
+
+    dataObj->Release();
+}
+
+} // namespace
+
+int main() {
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    int code = 0;
+    try {
+        testFloatingMenuLifecycle();
+        testStartupSignatureOverlayLifecycle();
+        testSaveJsonTransientSharingLockRetry();
+        testFileDataObjectSetDataContract();
+        std::puts("qa_win32_runtime_test passed");
+    } catch (const std::exception& failure) {
+        std::fprintf(stderr, "qa_win32_runtime_test failed: %s\n", failure.what());
+        code = 1;
+    } catch (const winrt::hresult_error& failure) {
+        std::fprintf(stderr, "qa_win32_runtime_test failed: %s\n", winrt::to_string(failure.message()).c_str());
+        code = 1;
+    } catch (const wchar_t* message) {
+        std::fprintf(stderr, "qa_win32_runtime_test failed: %ls\n", message ? message : L"");
+        code = 1;
+    } catch (...) {
+        std::fputs("qa_win32_runtime_test failed: unknown exception\n", stderr);
+        code = 1;
+    }
+    winrt::uninit_apartment();
+    return code;
+}
