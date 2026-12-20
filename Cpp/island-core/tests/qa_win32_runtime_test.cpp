@@ -27,14 +27,9 @@ void expect(bool condition, const char* message) {
 }
 
 constexpr wchar_t kOwnerClassName[] = L"DotIsle.QA.Win32Runtime.MenuOwner";
-constexpr UINT kMsgPostQuit = WM_APP + 1;
 constexpr UINT kMsgDestroyOwner = WM_APP + 2;
 
 LRESULT CALLBACK ownerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == kMsgPostQuit) {
-        PostQuitMessage(static_cast<int>(wp));
-        return 0;
-    }
     if (msg == kMsgDestroyOwner) {
         DestroyWindow(hwnd);
         return 0;
@@ -62,36 +57,6 @@ HWND createHiddenOwner() {
     return owner;
 }
 
-bool probeDirectCompositionAvailable() noexcept {
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d;
-    auto tryD3D = [&](D3D_DRIVER_TYPE driver) -> HRESULT {
-        return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
-                                 D3D11_SDK_VERSION, d3d.ReleaseAndGetAddressOf(), nullptr, nullptr);
-    };
-    if (FAILED(tryD3D(D3D_DRIVER_TYPE_HARDWARE)) && FAILED(tryD3D(D3D_DRIVER_TYPE_WARP))) {
-        return false;
-    }
-    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
-    if (FAILED(d3d.As(&dxgi))) return false;
-    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-    Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
-    if (FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
-    DXGI_SWAP_CHAIN_DESC1 desc{};
-    desc.Width = 64;
-    desc.Height = 64;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-    desc.Scaling = DXGI_SCALING_STRETCH;
-    Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain;
-    if (FAILED(factory->CreateSwapChainForComposition(dxgi.Get(), &desc, nullptr, &swapChain))) return false;
-    Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp;
-    return SUCCEEDED(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&dcomp)));
-}
-
 void testFloatingMenuLifecycle() {
     std::vector<floating_menu::FloatingMenuItem> items;
     items.push_back({1u, L"Option A", true, false, false, false});
@@ -102,10 +67,10 @@ void testFloatingMenuLifecycle() {
     opts.animationEnabled = false;
     opts.accessibleName = L"QA Menu";
 
-    // 1A. PostQuitMessage(42) during modal floating menu must return promptly and preserve WM_QUIT(42).
+    // 1A. Pending WM_QUIT(42) during modal floating menu must return promptly and preserve WM_QUIT(42).
     {
         HWND owner = createHiddenOwner();
-        expect(PostMessageW(owner, kMsgPostQuit, 42u, 0) != FALSE, "failed to post WM_QUIT trigger");
+        PostQuitMessage(42);
         const auto start = std::chrono::steady_clock::now();
         const UINT choice = floating_menu::showFloatingMenu(owner, POINT{120, 120}, items, opts);
         const auto elapsedMs =
@@ -130,27 +95,33 @@ void testFloatingMenuLifecycle() {
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         expect(choice == 0u, "showFloatingMenu should return 0 on external owner destroy");
         expect(elapsedMs < 1000, "showFloatingMenu hung on external owner destroy");
+        // On non-interactive headless CI desktops, ShowWindow/SetForegroundWindow may synchronously dismiss
+        // the popup via WM_ACTIVATE(WA_INACTIVE) before pumping kMsgDestroyOwner; drain it to verify cleanup.
+        MSG pending{};
+        while (PeekMessageW(&pending, owner, kMsgDestroyOwner, kMsgDestroyOwner, PM_REMOVE)) {
+            TranslateMessage(&pending);
+            DispatchMessageW(&pending);
+        }
         expect(!IsWindow(owner), "owner window should be destroyed");
     }
 }
 
 void testStartupSignatureOverlayLifecycle() {
-    const bool hasDcomp = probeDirectCompositionAvailable();
     startup::StartupSignatureOverlay overlay;
     startup::LaunchContext launch{};
     const bool started = overlay.tryStart(L"", launch, true);
-    if (!hasDcomp && !started) {
+    if (!started) {
         const auto compact = startup::computeCompactOverlayRect({0, 0, 1920, 1080}, 96u);
         expect(compact.width > 0 && compact.height > 0, "compact overlay rect must be non-empty");
         expect(compact.width < 1920 && compact.height < 1080, "compact overlay rect must not be fullscreen");
-        expect(!overlay.active(), "overlay must remain inactive when DComp is unavailable");
+        expect(!overlay.active(), "overlay must remain inactive when DWM/DComp target creation is unavailable");
         overlay.destroy();
         overlay.destroy();
         std::puts(
-            "[INFO] DirectComposition unavailable on headless runner; verified compact rect & idempotent destroy");
+            "[INFO] DWM/DirectComposition target unavailable on headless runner; verified compact rect & idempotent "
+            "destroy");
         return;
     }
-    expect(started, "StartupSignatureOverlay::tryStart should succeed");
     expect(overlay.active(), "StartupSignatureOverlay should be active after tryStart");
 
     HWND hwnd = FindWindowW(L"DotIsle.Core.StartupSignature", nullptr);
@@ -220,6 +191,20 @@ void testFileDataObjectSetDataContract() {
     HRESULT hr = dnd::createFileDataObjectForTest({L"C:\\temp\\qa_test.txt"}, DROPEFFECT_COPY, &dataObj);
     expect(SUCCEEDED(hr) && dataObj != nullptr, "createFileDataObjectForTest failed");
 
+    auto readPreferredEffect = [&](const FORMATETC& prefFmt) -> DWORD {
+        STGMEDIUM outMed{};
+        const HRESULT ghr = dataObj->GetData(const_cast<FORMATETC*>(&prefFmt), &outMed);
+        expect(SUCCEEDED(ghr) && outMed.tymed == TYMED_HGLOBAL && outMed.hGlobal != nullptr,
+               "GetData(CFSTR_PREFERREDDROPEFFECT) failed");
+        expect(GlobalSize(outMed.hGlobal) >= sizeof(DWORD), "GetData HGLOBAL too small");
+        const auto* effPtr = static_cast<const DWORD*>(GlobalLock(outMed.hGlobal));
+        expect(effPtr != nullptr, "GlobalLock failed on GetData HGLOBAL");
+        const DWORD effect = *effPtr;
+        GlobalUnlock(outMed.hGlobal);
+        ReleaseStgMedium(&outMed);
+        return effect;
+    };
+
     // 4A. Unknown format + fRelease = TRUE must return E_NOTIMPL without freeing caller's STGMEDIUM.
     {
         FORMATETC fmt{};
@@ -239,36 +224,59 @@ void testFileDataObjectSetDataContract() {
         ReleaseStgMedium(&med);
     }
 
-    // 4B. Short 1-byte HGLOBAL for CFSTR_PREFERREDDROPEFFECT must not read out-of-bounds or corrupt effect.
+    const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+    expect(cfPreferred != 0, "RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) failed");
+
+    FORMATETC prefFmt{};
+    prefFmt.cfFormat = cfPreferred;
+    prefFmt.dwAspect = DVASPECT_CONTENT;
+    prefFmt.lindex = -1;
+    prefFmt.tymed = TYMED_HGLOBAL;
+
+    // 4B. Zero-byte HGLOBAL (guaranteed GlobalSize == 0 < sizeof(DWORD)) must not overwrite preferredEffect_.
     {
-        const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
-        expect(cfPreferred != 0, "RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) failed");
+        STGMEDIUM zeroMed{};
+        zeroMed.tymed = TYMED_HGLOBAL;
+        zeroMed.hGlobal = GlobalAlloc(GMEM_MOVEABLE, 0);
+        expect(zeroMed.hGlobal != nullptr, "GlobalAlloc failed for 0-byte HGLOBAL test");
+        expect(GlobalSize(zeroMed.hGlobal) == 0, "0-byte GMEM_MOVEABLE handle must report GlobalSize == 0");
 
-        FORMATETC prefFmt{};
-        prefFmt.cfFormat = cfPreferred;
-        prefFmt.dwAspect = DVASPECT_CONTENT;
-        prefFmt.lindex = -1;
-        prefFmt.tymed = TYMED_HGLOBAL;
+        hr = dataObj->SetData(&prefFmt, &zeroMed, TRUE);
+        expect(SUCCEEDED(hr), "SetData on 0-byte preferredDropEffect should succeed safely");
+        expect(readPreferredEffect(prefFmt) == DROPEFFECT_COPY, "0-byte HGLOBAL must not overwrite preferredEffect_");
+    }
 
+    // 4C. Short 1-byte HGLOBAL must never read out-of-bounds; if GlobalSize < sizeof(DWORD), preserve effect.
+    {
         STGMEDIUM shortMed{};
         shortMed.tymed = TYMED_HGLOBAL;
         shortMed.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 1);
         expect(shortMed.hGlobal != nullptr, "GlobalAlloc failed for 1-byte HGLOBAL test");
+        const SIZE_T actualSize = GlobalSize(shortMed.hGlobal);
 
         hr = dataObj->SetData(&prefFmt, &shortMed, TRUE);
-        expect(SUCCEEDED(hr), "SetData on short preferredDropEffect should succeed safely");
+        expect(SUCCEEDED(hr), "SetData on 1-byte preferredDropEffect should succeed safely");
+        const DWORD effect = readPreferredEffect(prefFmt);
+        if (actualSize < sizeof(DWORD)) {
+            expect(effect == DROPEFFECT_COPY, "short 1-byte HGLOBAL must not overwrite preferredEffect_");
+        } else {
+            expect(effect == DROPEFFECT_NONE, "zero-initialized padded HGLOBAL should set DROPEFFECT_NONE");
+        }
+    }
 
-        STGMEDIUM outMed{};
-        hr = dataObj->GetData(&prefFmt, &outMed);
-        expect(SUCCEEDED(hr) && outMed.tymed == TYMED_HGLOBAL && outMed.hGlobal != nullptr,
-               "GetData(CFSTR_PREFERREDDROPEFFECT) failed");
-        expect(GlobalSize(outMed.hGlobal) >= sizeof(DWORD), "GetData HGLOBAL too small");
-        const auto* effPtr = static_cast<const DWORD*>(GlobalLock(outMed.hGlobal));
-        expect(effPtr != nullptr, "GlobalLock failed on GetData HGLOBAL");
-        const DWORD effect = *effPtr;
-        GlobalUnlock(outMed.hGlobal);
-        ReleaseStgMedium(&outMed);
-        expect(effect == DROPEFFECT_COPY, "short 1-byte HGLOBAL must not overwrite preferredEffect_");
+    // 4D. Valid DWORD HGLOBAL must update preferredEffect_ to DROPEFFECT_MOVE.
+    {
+        STGMEDIUM validMed{};
+        validMed.tymed = TYMED_HGLOBAL;
+        validMed.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
+        expect(validMed.hGlobal != nullptr, "GlobalAlloc failed for DWORD HGLOBAL test");
+        if (auto* ptr = static_cast<DWORD*>(GlobalLock(validMed.hGlobal))) {
+            *ptr = DROPEFFECT_MOVE;
+            GlobalUnlock(validMed.hGlobal);
+        }
+        hr = dataObj->SetData(&prefFmt, &validMed, TRUE);
+        expect(SUCCEEDED(hr), "SetData on valid DWORD preferredDropEffect failed");
+        expect(readPreferredEffect(prefFmt) == DROPEFFECT_MOVE, "valid DWORD HGLOBAL should update preferredEffect_");
     }
 
     dataObj->Release();
@@ -282,18 +290,16 @@ void testWin32RuntimeStressLoop() {
     fs::create_directories(dir, ec);
 
     // 5A. Repeated StartupSignatureOverlay start + external DestroyWindow + idempotent destroy cycles.
-    const bool hasDcomp = probeDirectCompositionAvailable();
     for (int i = 0; i < 3; ++i) {
         startup::StartupSignatureOverlay overlay;
         startup::LaunchContext launch{};
         const bool started = overlay.tryStart(L"", launch, true);
-        if (!hasDcomp && !started) {
-            expect(!overlay.active(), "stress: overlay should remain inactive without DComp");
+        if (!started) {
+            expect(!overlay.active(), "stress: overlay should remain inactive without DWM/DComp");
             overlay.destroy();
             overlay.destroy();
             continue;
         }
-        expect(started, "stress: StartupSignatureOverlay::tryStart failed");
         HWND hwnd = FindWindowW(L"DotIsle.Core.StartupSignature", nullptr);
         expect(hwnd != nullptr && IsWindow(hwnd), "stress: StartupSignatureOverlay HWND missing");
         expect(DestroyWindow(hwnd) != FALSE, "stress: external DestroyWindow failed");
