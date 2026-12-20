@@ -2273,9 +2273,8 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             };
 
             const Rect wechatRect{innerX, qrStartY, qrCardW, qrCardH};
-            const Rect alipayRect =
-                stacked ? Rect{innerX, wechatRect.bottom() + 12.0f, qrCardW, qrCardH}
-                        : Rect{wechatRect.right() + qrGap, qrStartY, qrCardW, qrCardH};
+            const Rect alipayRect = stacked ? Rect{innerX, wechatRect.bottom() + 12.0f, qrCardW, qrCardH}
+                                            : Rect{wechatRect.right() + qrGap, qrStartY, qrCardW, qrCardH};
 
             emitQrSubCard(wechatRect, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), wechatBrand, false);
             emitQrSubCard(alipayRect, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), alipayBrand, true);
@@ -2294,8 +2293,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             if (!stacked) {
                 out << "<text x=\"" << fmtF(wallRect.right() - 14.0f) << "\" y=\"" << fmtF(wallRect.y + 23.0f)
                     << "\" text-anchor=\"end\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
-                    << xmlEscape(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"))
-                    << "</text>\n";
+                    << xmlEscape(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力")) << "</text>\n";
             }
 
             float chipX = wallRect.x + 14.0f;
