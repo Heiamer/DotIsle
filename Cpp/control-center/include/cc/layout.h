@@ -122,7 +122,19 @@ struct LayoutTree {
     }
 };
 
+struct ScrollbarGeometry {
+    bool visible = false;
+    Rect trackRect{};
+    Rect hitTrackRect{};
+    Rect thumbRect{};
+};
+
 // Computes the entire Control Center layout using real Meta Yoga (yogacore).
 [[nodiscard]] LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& theme);
+
+// Computes COUI overlay scrollbar track & thumb geometry coordinated with CouiOverscroll.
+[[nodiscard]] ScrollbarGeometry computeScrollbarGeometry(const LayoutTree& tree, const ControlCenterState& state,
+                                                         float overscrollOffset = 0.0f,
+                                                         float visualWidth = 4.0f) noexcept;
 
 } // namespace dotisle::cc

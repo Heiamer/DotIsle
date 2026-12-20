@@ -207,6 +207,48 @@ int main() {
         }
     }
 
+    // 3F. Click-to-caret placement & Ctrl+C / Ctrl+X clipboard helpers (with password protection)
+    {
+        state.viewportWidth = 1200.0f;
+        state.viewportHeight = 2400.0f;
+        state.activePage = PageId::Island;
+        state.searchInput.clear();
+        CC_CHECK(clickItem("input_settings_search"));
+        CC_CHECK(ctrl.onTextInput("HelloWorldTest"));
+        CC_CHECK(state.searchInput.cursorByte == 14);
+
+        const auto tree = ctrl.layout();
+        const auto* searchItem = tree.findById("input_settings_search");
+        CC_CHECK(searchItem != nullptr);
+        const float cy = searchItem->rect.y + searchItem->rect.h * 0.5f;
+
+        // Clicking near left padding places caret near start (not forced to end)
+        ctrl.onPointerDown(searchItem->rect.x + 12.0f, cy);
+        ctrl.onPointerUp(searchItem->rect.x + 12.0f, cy);
+        CC_CHECK(state.searchInput.cursorByte < 14);
+
+        // Clicking slightly into the text places caret strictly inside the string
+        ctrl.onPointerDown(searchItem->rect.x + 12.0f + 36.0f, cy);
+        ctrl.onPointerUp(searchItem->rect.x + 12.0f + 36.0f, cy);
+        CC_CHECK(state.searchInput.cursorByte > 0 && state.searchInput.cursorByte < 14);
+
+        // Copy & cut on plain text input
+        const auto copied = ctrl.copyFocusedTextInput();
+        CC_CHECK(copied == "HelloWorldTest");
+        const auto cut = ctrl.cutFocusedTextInput();
+        CC_CHECK(cut == "HelloWorldTest");
+        CC_CHECK(state.searchInput.value.empty());
+
+        // Password fields must refuse copy & cut
+        state.activePage = PageId::MailVerify;
+        CC_CHECK(clickItem("input_imap_password"));
+        CC_CHECK(ctrl.onTextInput("secret-pass"));
+        CC_CHECK(ctrl.copyFocusedTextInput().empty());
+        CC_CHECK(ctrl.cutFocusedTextInput().empty());
+        CC_CHECK(state.imapPasswordInput.value == "secret-pass");
+        state.imapPasswordInput.clear();
+    }
+
     fs::remove_all(tmpDir, ec);
     std::printf("text_input_test: ALL PASSED\n");
     return 0;

@@ -13,7 +13,7 @@
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dcomp.h>
-#include <dwrite.h>
+#include <dwrite_3.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
@@ -25,6 +25,8 @@
 #include "cc/theme.h"
 
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -43,6 +45,10 @@ public:
     // Reusable M3E Expressive primitive (12px round-cap circular progress ring with tabular numerals).
     void drawCircularProgressRing(const Rect& bounds, float progress, std::string_view valueText,
                                   std::string_view label, const ThemeTokens& theme, float strokeWidth = 12.0f);
+
+    // DirectWrite hit-testing for click-to-caret placement and IME composition/candidate anchoring.
+    [[nodiscard]] std::size_t hitTestTextInputCaret(const LayoutItem& item, float clickX, float textScaleFactor);
+    [[nodiscard]] std::optional<Rect> activeCaretRect(const ControlCenterState& state, const LayoutTree& tree);
 
 private:
     struct CachedIconPrimitive {
@@ -75,6 +81,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection1> bundledFonts_;
     Microsoft::WRL::ComPtr<IDWriteTypography> tabularTypography_;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solidBrush_;
@@ -96,10 +103,13 @@ private:
     UINT height_ = 0;
     float dpi_ = 96.0f;
     float currentTextScale_ = 1.0f;
+    bool hasBundledNotoSC_ = false;
+    std::string activeLocale_ = "zh-CN";
 
     void discardDeviceResources();
     void clearFactoryCaches();
     void releaseDeviceResources();
+    void loadBundledFonts();
     bool bindSwapChainBitmap();
     ID2D1SolidColorBrush* useSolidBrush(const Color& color);
     ID2D1LinearGradientBrush* cachedGradientBrush(const Gradient& grad, float width, float height);

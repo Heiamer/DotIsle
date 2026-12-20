@@ -856,6 +856,93 @@ int main() {
         CC_CHECK(state.store.settings().persistent.mode == "active_only");
     }
 
+    // 16. Desktop Ergonomics: cursorKindAt, focusVisible, onPointerLeave, overlay scrollbar drag & track click
+    {
+        ctrl.setViewport(1200.0f, 460.0f);
+        state.activePage = PageId::Island;
+        state.islandSubTab = 0;
+        state.scrollOffsetY = 0.0f;
+        ctrl.markLayoutDirty();
+        const auto tree = ctrl.layout();
+        CC_CHECK(state.maxScrollY > 40.0f);
+
+        // Cursor kind over TextInput -> IBeam, over nav item -> Hand, over non-interactive header -> Arrow
+        const auto* searchItem = tree.findById("input_settings_search");
+        const auto* navItem = tree.findById("nav_island");
+        const auto* headerItem = tree.findById("page_header");
+        CC_CHECK(searchItem != nullptr && navItem != nullptr && headerItem != nullptr);
+        CC_CHECK(ctrl.cursorKindAt(searchItem->rect.x + searchItem->rect.w * 0.5f,
+                                   searchItem->rect.y + searchItem->rect.h * 0.5f) == CursorKind::IBeam);
+        CC_CHECK(ctrl.cursorKindAt(navItem->rect.x + navItem->rect.w * 0.5f,
+                                   navItem->rect.y + navItem->rect.h * 0.5f) == CursorKind::Hand);
+        CC_CHECK(ctrl.cursorKindAt(headerItem->rect.x + 8.0f, headerItem->rect.y + 8.0f) == CursorKind::Arrow);
+
+        // focusVisible: keyboard navigation sets true; pointer click sets false
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Tab, false));
+        CC_CHECK(state.focusVisible);
+        clickCenter("nav_island");
+        CC_CHECK(!state.focusVisible);
+        CC_CHECK(ctrl.onKeyDown(KeyCode::Down));
+        CC_CHECK(state.focusVisible);
+
+        // Overlay scrollbar geometry, hover, cursor, thumb drag, and track click
+        const auto sb = computeScrollbarGeometry(tree, state, 0.0f);
+        CC_CHECK(sb.visible);
+        const float thumbCx = sb.thumbRect.x + sb.thumbRect.w * 0.5f;
+        const float thumbCy = sb.thumbRect.y + sb.thumbRect.h * 0.5f;
+        CC_CHECK(ctrl.cursorKindAt(thumbCx, thumbCy) == CursorKind::Hand);
+        ctrl.onPointerMove(thumbCx, thumbCy);
+        CC_CHECK(state.scrollbarHovered);
+
+        // Drag scrollbar thumb downward
+        CC_CHECK(ctrl.onPointerDown(thumbCx, thumbCy));
+        CC_CHECK(state.draggingScrollbar);
+        CC_CHECK(ctrl.onPointerMove(thumbCx, sb.trackRect.bottom() - 8.0f));
+        CC_CHECK(state.scrollOffsetY > 0.0f);
+        CC_CHECK(ctrl.onPointerUp(thumbCx, sb.trackRect.bottom() - 8.0f));
+        CC_CHECK(!state.draggingScrollbar);
+
+        // Track click near top jumps back toward 0
+        const float scrollBeforeTrackClick = state.scrollOffsetY;
+        const float trackTopY = sb.trackRect.y + 6.0f;
+        CC_CHECK(ctrl.onPointerDown(thumbCx, trackTopY));
+        CC_CHECK(state.scrollOffsetY < scrollBeforeTrackClick);
+        ctrl.onPointerUp(thumbCx, trackTopY);
+
+        // onPointerLeave clears hoveredId, pressedId, scrollbarHovered, draggingScrollbar
+        ctrl.onPointerMove(navItem->rect.x + navItem->rect.w * 0.5f, navItem->rect.y + navItem->rect.h * 0.5f);
+        CC_CHECK(!state.hoveredId.empty());
+        state.scrollbarHovered = true;
+        state.draggingScrollbar = true;
+        CC_CHECK(ctrl.onPointerLeave());
+        CC_CHECK(state.hoveredId.empty());
+        CC_CHECK(state.pressedId.empty());
+        CC_CHECK(!state.scrollbarHovered);
+        CC_CHECK(!state.draggingScrollbar);
+    }
+
+    // 17. Unified Noto Sans SC font stack & tabular numerals in SVG preview (aligned with D2D runtime)
+    {
+        state.activePage = PageId::Island;
+        state.scrollOffsetY = 0.0f;
+        ctrl.markLayoutDirty();
+        const auto tree = ctrl.layout();
+        const auto theme = makeTheme(ThemeMode::Light);
+
+        const std::string svgBundled = renderControlCenterSvg(state, tree, theme, "file:///Assets/Fonts");
+        CC_CHECK(svgBundled.find("font-family: 'DotIsleNotoSC'") != std::string::npos);
+        CC_CHECK(svgBundled.find("NotoSansSC.ttf") != std::string::npos);
+        CC_CHECK(svgBundled.find("text { font-family: 'DotIsleNotoSC', 'Noto Sans SC', 'Segoe UI Variable', "
+                                 "'Microsoft YaHei UI', sans-serif; }") != std::string::npos);
+        CC_CHECK(svgBundled.find("DotIsleSans") == std::string::npos);
+        CC_CHECK(svgBundled.find("font-feature-settings: 'tnum' 1") != std::string::npos);
+        CC_CHECK(svgBundled.find("class=\"tnum\"") != std::string::npos);
+
+        const std::string svgFallback = renderControlCenterSvg(state, tree, theme, "");
+        CC_CHECK(svgFallback.find("text { font-family: 'Noto Sans SC', 'Segoe UI Variable', 'Microsoft YaHei UI', "
+                                  "sans-serif; }") != std::string::npos);
+    }
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }

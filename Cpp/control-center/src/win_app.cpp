@@ -7,12 +7,14 @@
 #include "utf8_util.h"
 
 #include <dwmapi.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -95,6 +97,36 @@ std::string readClipboardUtf8(HWND hwnd) {
     }
     CloseClipboard();
     return out;
+}
+
+bool writeClipboardUtf8(HWND hwnd, std::string_view utf8) {
+    const std::wstring wide = island::utf8ToWide(utf8);
+    if (!OpenClipboard(hwnd)) return false;
+    if (!EmptyClipboard()) {
+        CloseClipboard();
+        return false;
+    }
+    const std::size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!hMem) {
+        CloseClipboard();
+        return false;
+    }
+    void* dst = GlobalLock(hMem);
+    if (!dst) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return false;
+    }
+    std::memcpy(dst, wide.c_str(), bytes);
+    GlobalUnlock(hMem);
+    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
 }
 
 std::wstring utf8ToWideTitle(std::string_view utf8) {
@@ -202,6 +234,9 @@ WinApp::WinApp() {
     };
 
     controller_ = std::make_unique<Controller>(state_, std::move(callbacks));
+    controller_->setTextCaretHitTest([this](const LayoutItem& item, float clickX, float textScaleFactor) {
+        return renderer_.hitTestTextInputCaret(item, clickX, textScaleFactor);
+    });
 }
 
 WinApp::~WinApp() {
@@ -289,8 +324,10 @@ void WinApp::wireAccessibilityCallbacks() {
         if (hwnd_ && IsWindow(hwnd_)) {
             SetFocus(hwnd_);
         }
-        if (state_.focusedId != item->id) {
+        if (state_.focusedId != item->id || !state_.focusVisible) {
             state_.focusedId = item->id;
+            state_.focusVisible = true;
+            syncCaretBlink(true);
             redraw();
         }
         return true;
@@ -345,6 +382,35 @@ void WinApp::syncAnimationLoop() {
     } else if (!needAnim && animTimerActive_) {
         KillTimer(hwnd_, kAnimTimerId);
         animTimerActive_ = false;
+    }
+}
+
+void WinApp::syncCaretBlink(bool resetVisible) {
+    if (!hwnd_ || !IsWindow(hwnd_) || !controller_) return;
+    const bool activeText = controller_->isTextInputFocused() && (GetFocus() == hwnd_);
+    if (!activeText) {
+        if (caretTimerActive_) {
+            KillTimer(hwnd_, kCaretTimerId);
+            caretTimerActive_ = false;
+        }
+        state_.caretVisible = true;
+        return;
+    }
+    if (resetVisible) {
+        state_.caretVisible = true;
+    }
+    const UINT blinkMs = GetCaretBlinkTime();
+    if (blinkMs == INFINITE || blinkMs == 0) {
+        if (caretTimerActive_) {
+            KillTimer(hwnd_, kCaretTimerId);
+            caretTimerActive_ = false;
+        }
+        state_.caretVisible = true;
+        return;
+    }
+    if (resetVisible || !caretTimerActive_) {
+        SetTimer(hwnd_, kCaretTimerId, std::clamp(blinkMs, 100u, 2000u), nullptr);
+        caretTimerActive_ = true;
     }
 }
 
@@ -419,6 +485,43 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
 LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     const float dipScale = 96.0f / std::max(96.0f, dpi_);
     switch (msg) {
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (mmi) {
+            const float curDpi = (hwnd_ && IsWindow(hwnd_)) ? static_cast<float>(GetDpiForWindow(hwnd_)) : dpi_;
+            const float effectiveDpi = std::max(96.0f, curDpi);
+            const float scale = effectiveDpi / 96.0f;
+            RECT rc{0, 0, static_cast<LONG>(std::lround(680.0f * scale)),
+                    static_cast<LONG>(std::lround(500.0f * scale))};
+            const DWORD style = (hwnd_ && IsWindow(hwnd_)) ? static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE))
+                                                           : WS_OVERLAPPEDWINDOW;
+            const DWORD exStyle = (hwnd_ && IsWindow(hwnd_)) ? static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE))
+                                                             : WS_EX_NOREDIRECTIONBITMAP;
+            AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, static_cast<UINT>(std::lround(effectiveDpi)));
+            mmi->ptMinTrackSize.x = rc.right - rc.left;
+            mmi->ptMinTrackSize.y = rc.bottom - rc.top;
+        }
+        return 0;
+    }
+    case WM_SETCURSOR: {
+        if (LOWORD(lParam) == HTCLIENT && controller_) {
+            POINT pt{};
+            if (GetCursorPos(&pt) && ScreenToClient(hwnd_, &pt)) {
+                const float x = static_cast<float>(pt.x) * dipScale;
+                const float y = static_cast<float>(pt.y) * dipScale;
+                const CursorKind kind = controller_->cursorKindAt(x, y);
+                LPCWSTR cursorId = IDC_ARROW;
+                if (kind == CursorKind::IBeam) {
+                    cursorId = IDC_IBEAM;
+                } else if (kind == CursorKind::Hand) {
+                    cursorId = IDC_HAND;
+                }
+                SetCursor(LoadCursorW(nullptr, cursorId));
+                return TRUE;
+            }
+        }
+        return DefWindowProcW(hwnd_, msg, wParam, lParam);
+    }
     case WM_SIZE: {
         const UINT w = LOWORD(lParam);
         const UINT h = HIWORD(lParam);
@@ -453,7 +556,7 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_MOUSELEAVE: {
         trackingMouseLeave_ = false;
-        if (state_.draggingSliderId.empty() && controller_->onPointerLeave()) {
+        if (state_.draggingSliderId.empty() && !state_.draggingScrollbar && controller_->onPointerLeave()) {
             redraw();
         }
         return 0;
@@ -461,7 +564,8 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CAPTURECHANGED: {
         if (reinterpret_cast<HWND>(lParam) != hwnd_) {
             const bool wasDraggingSlider = !state_.draggingSliderId.empty();
-            if ((!state_.pressedId.empty() || wasDraggingSlider) && controller_->onPointerLeave()) {
+            if ((!state_.pressedId.empty() || wasDraggingSlider || state_.draggingScrollbar) &&
+                controller_->onPointerLeave()) {
                 redraw();
             }
             if (wasDraggingSlider && asyncWorker_) {
@@ -471,10 +575,13 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_LBUTTONDOWN: {
+        SetFocus(hwnd_);
         SetCapture(hwnd_);
         const float x = static_cast<float>(GET_X_LPARAM(lParam)) * dipScale;
         const float y = static_cast<float>(GET_Y_LPARAM(lParam)) * dipScale;
-        if (controller_->onPointerDown(x, y)) redraw();
+        const bool changed = controller_->onPointerDown(x, y);
+        syncCaretBlink(true);
+        if (changed) redraw();
         return 0;
     }
     case WM_LBUTTONUP: {
@@ -482,7 +589,9 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         const float x = static_cast<float>(GET_X_LPARAM(lParam)) * dipScale;
         const float y = static_cast<float>(GET_Y_LPARAM(lParam)) * dipScale;
         const bool wasDraggingSlider = !state_.draggingSliderId.empty();
-        if (controller_->onPointerUp(x, y)) redraw();
+        const bool changed = controller_->onPointerUp(x, y);
+        syncCaretBlink(true);
+        if (changed) redraw();
         if (wasDraggingSlider && asyncWorker_) {
             asyncWorker_->flushAsync();
         }
@@ -501,7 +610,48 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         const auto codeUnit = static_cast<std::uint16_t>(wParam);
         const std::string utf8 = charDecoder_.feedCodeUnit(codeUnit);
         if (!utf8.empty() && controller_->onTextInput(utf8)) {
+            syncCaretBlink(true);
             redraw();
+        }
+        return 0;
+    }
+    case WM_IME_STARTCOMPOSITION: {
+        if (controller_ && controller_->isTextInputFocused()) {
+            if (const auto caretDip = renderer_.activeCaretRect(state_, controller_->cachedLayout())) {
+                const float pxScale = std::max(96.0f, dpi_) / 96.0f;
+                const LONG px = static_cast<LONG>(std::lround(caretDip->x * pxScale));
+                const LONG py = static_cast<LONG>(std::lround(caretDip->y * pxScale));
+                const LONG ph = static_cast<LONG>(std::lround(caretDip->h * pxScale));
+                if (HIMC himc = ImmGetContext(hwnd_)) {
+                    COMPOSITIONFORM cf{};
+                    cf.dwStyle = CFS_POINT;
+                    cf.ptCurrentPos = POINT{px, py};
+                    ImmSetCompositionWindow(himc, &cf);
+
+                    CANDIDATEFORM cand{};
+                    cand.dwIndex = 0;
+                    cand.dwStyle = CFS_EXCLUDE;
+                    cand.ptCurrentPos = POINT{px, py + ph};
+                    cand.rcArea = RECT{px, py, px + 2, py + ph};
+                    ImmSetCandidateWindow(himc, &cand);
+
+                    ImmReleaseContext(hwnd_, himc);
+                }
+            }
+        }
+        return DefWindowProcW(hwnd_, msg, wParam, lParam);
+    }
+    case WM_SETFOCUS: {
+        syncCaretBlink(true);
+        if (controller_ && controller_->isTextInputFocused()) {
+            redrawFrame(false);
+        }
+        return 0;
+    }
+    case WM_KILLFOCUS: {
+        syncCaretBlink(false);
+        if (controller_ && controller_->isTextInputFocused()) {
+            redrawFrame(false);
         }
         return 0;
     }
@@ -539,6 +689,18 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             handled = controller_->onKeyDown(KeyCode::SearchFocus);
         } else if (textFocused && ctrlDown && !altDown && wParam == 'A') {
             handled = controller_->onKeyDown(KeyCode::SelectAll);
+        } else if (textFocused && ctrlDown && !altDown && wParam == 'C') {
+            const std::string copied = controller_->copyFocusedTextInput();
+            if (!copied.empty()) {
+                writeClipboardUtf8(hwnd_, copied);
+                handled = true;
+            }
+        } else if (textFocused && ctrlDown && !altDown && wParam == 'X') {
+            const std::string cut = controller_->cutFocusedTextInput();
+            if (!cut.empty()) {
+                writeClipboardUtf8(hwnd_, cut);
+                handled = true;
+            }
         } else if (textFocused && ctrlDown && !altDown && wParam == 'V') {
             const std::string pasted = readClipboardUtf8(hwnd_);
             if (!pasted.empty()) {
@@ -596,7 +758,10 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 break;
             }
         }
-        if (handled) redraw();
+        if (handled) {
+            syncCaretBlink(true);
+            redraw();
+        }
         return 0;
     }
     case WM_TIMER:
@@ -609,6 +774,13 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             (void)controller_->tickAnimations(dt);
             redrawFrame(false);
             syncAnimationLoop();
+        } else if (wParam == kCaretTimerId && controller_) {
+            if (controller_->isTextInputFocused() && GetFocus() == hwnd_) {
+                state_.caretVisible = !state_.caretVisible;
+                redrawFrame(false);
+            } else {
+                syncCaretBlink(false);
+            }
         }
         return 0;
     case kMsgStateReady: {
@@ -672,6 +844,10 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (animTimerActive_) {
             KillTimer(hwnd_, kAnimTimerId);
             animTimerActive_ = false;
+        }
+        if (caretTimerActive_) {
+            KillTimer(hwnd_, kCaretTimerId);
+            caretTimerActive_ = false;
         }
         uiaHost_.disconnect();
         atomicHwnd_.store(nullptr, std::memory_order_release);

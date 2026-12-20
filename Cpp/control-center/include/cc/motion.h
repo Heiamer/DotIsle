@@ -189,6 +189,10 @@ public:
     void onPointerUp(std::string_view pressedId);
     void onPageChanged(PageId prevPage, PageId nextPage);
     void onWheelOverscroll(float residualDelta, float viewportHeight);
+    void resetOverscroll() noexcept;
+    void notifyScrollActivity() noexcept;
+    void setScrollbarHovered(bool hovered) noexcept;
+    void setScrollbarDragging(bool dragging) noexcept;
 
     bool tick(float dt);
     [[nodiscard]] bool hasActiveAnimations() const noexcept;
@@ -201,6 +205,8 @@ public:
     [[nodiscard]] std::optional<Rect> navPillRect() const noexcept;
     [[nodiscard]] const CouiPageTransition& pageTransition() const noexcept { return pageTransition_; }
     [[nodiscard]] float overscrollOffset() const noexcept { return overscroll_.currentOffset(); }
+    [[nodiscard]] float scrollbarOpacity() const noexcept;
+    [[nodiscard]] float scrollbarWidth() const noexcept;
     [[nodiscard]] const CouiScaleVisibility* popupMotionFor(std::string_view id) const noexcept;
 
 private:
@@ -212,6 +218,12 @@ private:
     CouiNavPillMotion navPill_{};
     CouiPageTransition pageTransition_{};
     CouiOverscroll overscroll_{};
+    CouiSpring scrollbarOpacity_{};
+    CouiSpring scrollbarWidth_{};
+    float scrollbarHoldTimer_ = 0.0f;
+    bool scrollbarHovered_ = false;
+    bool scrollbarDragging_ = false;
+    bool scrollbarInitialized_ = false;
     bool hasSyncedOnce_ = false;
 };
 

@@ -242,7 +242,7 @@ void emitExpressiveSlider(std::ostringstream& out, const LayoutItem& item, bool 
 
     // Text-first header row: title on left, borderless right-aligned tabular value on right
     out << "<text x=\"" << fmtF(g.headerRow.x + 2.0f) << "\" y=\"" << fmtF(g.headerRow.y + g.headerRow.h * 0.5f + 4.5f)
-        << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+        << "\" font-size=\"13.5\" font-weight=\"500\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
         << xmlEscape(item.title) << "</text>\n";
 
     const Color valFg = (hovered || focused) ? theme.accentSolid : theme.inkSecondary;
@@ -954,22 +954,14 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
     out << "<defs>\n";
     if (!fontDirUri.empty()) {
         out << "<style>\n"
-            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri
-            << "/GoogleSansFlex-Regular.ttf'); font-weight: 400; }\n"
-            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri
-            << "/GoogleSansFlex-Medium.ttf'); font-weight: 500; }\n"
-            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri
-            << "/GoogleSansFlex-SemiBold.ttf'); font-weight: 600; }\n"
-            << "@font-face { font-family: 'DotIsleSans'; src: url('" << fontDirUri
-            << "/GoogleSansFlex-Bold.ttf'); font-weight: 700; }\n"
-            << "@font-face { font-family: 'DotIsleCJK'; src: url('" << fontDirUri
-            << "/NotoSansSC.ttf'); font-weight: 100 900; }\n"
-            << "text { font-family: 'DotIsleSans', 'DotIsleCJK', 'Segoe UI Variable', 'Microsoft YaHei UI', "
+            << "@font-face { font-family: 'DotIsleNotoSC'; src: url('" << fontDirUri
+            << "/NotoSansSC.ttf') format('truetype'); font-weight: 100 900; font-style: normal; }\n"
+            << "text { font-family: 'DotIsleNotoSC', 'Noto Sans SC', 'Segoe UI Variable', 'Microsoft YaHei UI', "
                "sans-serif; }\n"
             << ".tnum { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1; }\n"
             << "</style>\n";
     } else {
-        out << "<style>text { font-family: 'Segoe UI Variable', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif; } "
+        out << "<style>text { font-family: 'Noto Sans SC', 'Segoe UI Variable', 'Microsoft YaHei UI', sans-serif; } "
                ".tnum { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1; }</style>\n";
     }
 
@@ -1072,11 +1064,11 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                     << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                     << xmlEscape(item.title) << "</text>\n";
             } else {
-                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 14.0f)
+                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 13.5f)
                     << "\" font-size=\"14.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                     << xmlEscape(item.title) << "</text>\n";
-                out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 29.0f)
-                    << "\" font-size=\"10.5\" font-weight=\"500\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                out << "<text class=\"tnum\" x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 29.5f)
+                    << "\" font-size=\"10.5\" font-weight=\"400\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
                     << xmlEscape(item.subtitle) << "</text>\n";
             }
             break;
@@ -1084,8 +1076,8 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         case LayoutItemKind::NavSectionLabel:
             out << "<text x=\"" << fmtF(r.x + 12.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.0f)
-                << "\" font-size=\"12\" font-weight=\"500\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
-                << xmlEscape(item.title) << "</text>\n";
+                << "\" font-size=\"11.5\" font-weight=\"600\" letter-spacing=\"0.04em\" fill=\""
+                << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
             break;
 
         case LayoutItemKind::NavItem: {
@@ -1109,13 +1101,13 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                 const float iconSize = 14.0f;
                 emitIcon(out, item.icon, r.x + 8.0f, r.y + (r.h - iconSize) * 0.5f, iconSize, iconCol);
                 out << "<text x=\"" << fmtF(r.x + 25.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.0f)
-                    << "\" font-size=\"11.5\" font-weight=\"" << (item.active ? "600" : "500") << "\" fill=\""
+                    << "\" font-size=\"11.5\" font-weight=\"" << (item.active ? "600" : "400") << "\" fill=\""
                     << textCol.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
             } else {
                 const float iconSize = 16.0f;
                 emitIcon(out, item.icon, r.x + 14.0f, r.y + (r.h - iconSize) * 0.5f, iconSize, iconCol);
                 out << "<text x=\"" << fmtF(r.x + 38.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
-                    << "\" font-size=\"13\" font-weight=\"" << (item.active ? "600" : "500") << "\" fill=\""
+                    << "\" font-size=\"13\" font-weight=\"" << (item.active ? "600" : "400") << "\" fill=\""
                     << textCol.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
             }
             if (!item.badge.empty() && !compactPill) {
@@ -1150,11 +1142,12 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                 << dotCol.withAlpha(0.22f).toCssRgba() << "\"/>\n";
             out << "<circle cx=\"" << fmtF(dotCx) << "\" cy=\"" << fmtF(dotCy) << "\" r=\"3.8\" fill=\""
                 << dotCol.toCssRgba() << "\"/>\n";
-            out << "<text x=\"" << fmtF(r.x + 28.0f) << "\" y=\"" << fmtF(r.y + 16.0f)
+            out << "<text x=\"" << fmtF(r.x + 28.0f) << "\" y=\"" << fmtF(r.y + 15.5f)
                 << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(r.x + 28.0f) << "\" y=\"" << fmtF(r.y + 30.0f) << "\" font-size=\"10\" fill=\""
-                << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<text x=\"" << fmtF(r.x + 28.0f) << "\" y=\"" << fmtF(r.y + 30.5f)
+                << "\" font-size=\"10\" font-weight=\"400\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                << xmlEscape(item.subtitle) << "</text>\n";
             break;
         }
 
@@ -1164,12 +1157,13 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
 
         case LayoutItemKind::PageHeader: {
-            out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 28.0f)
+            out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 26.5f)
                 << "\" font-size=\"28\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
             if (!item.subtitle.empty()) {
-                out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 49.0f) << "\" font-size=\"13\" fill=\""
-                    << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+                out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 51.5f)
+                    << "\" font-size=\"13\" font-weight=\"400\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
             }
             break;
         }
@@ -1190,11 +1184,11 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             out << "<path d=\"" << squircleSvgPath(r.x + 14.0f, badgeY, 28.0f, 28.0f, 9.0f) << "\" fill=\""
                 << (theme.highContrast ? theme.cardBg.toCssRgba() : tone.withAlpha(0.16f).toCssRgba()) << "\"/>\n";
             emitIcon(out, item.icon, r.x + 20.5f, badgeY + 6.5f, 15.0f, tone);
-            out << "<text x=\"" << fmtF(r.x + 52.0f) << "\" y=\"" << fmtF(r.y + 25.0f)
-                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(r.x + 52.0f) << "\" y=\"" << fmtF(r.y + 24.0f)
+                << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(r.x + 52.0f) << "\" y=\"" << fmtF(r.y + 43.0f)
-                << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(r.x + 52.0f) << "\" y=\"" << fmtF(r.y + 44.0f)
+                << "\" font-size=\"11.5\" font-weight=\"400\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
                 << xmlEscape(item.subtitle) << "</text>\n";
             break;
         }
@@ -1259,12 +1253,12 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         case LayoutItemKind::BentoCard: {
             emitCardShell(out, r, item.radius, theme, false);
-            out << "<text x=\"" << fmtF(r.x + 18.0f) << "\" y=\"" << fmtF(r.y + 27.0f)
-                << "\" font-size=\"15\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(r.x + 18.0f) << "\" y=\"" << fmtF(r.y + 26.5f)
+                << "\" font-size=\"15.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
             if (!item.subtitle.empty()) {
-                out << "<text x=\"" << fmtF(r.x + 18.0f) << "\" y=\"" << fmtF(r.y + 43.0f)
-                    << "\" font-size=\"11.5\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                out << "<text x=\"" << fmtF(r.x + 18.0f) << "\" y=\"" << fmtF(r.y + 45.5f)
+                    << "\" font-size=\"11.5\" font-weight=\"400\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
                     << xmlEscape(item.subtitle) << "</text>\n";
             }
             break;
@@ -1369,12 +1363,18 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             emitSegmentedListTileBg(out, r, item.segmentPosition, item.active, isHovered, isPressed, item.danger,
                                     theme);
             const float textX = r.x + 16.0f;
-            out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.42f)
-                << "\" font-size=\"13.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
-                << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.78f)
-                << "\" font-size=\"11.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
-                << xmlEscape(item.subtitle) << "</text>\n";
+            if (!item.subtitle.empty()) {
+                out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.405f)
+                    << "\" font-size=\"13.5\" font-weight=\"500\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.795f)
+                    << "\" font-size=\"11.5\" font-weight=\"400\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
+            } else {
+                out << "<text x=\"" << fmtF(textX) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
+                    << "\" font-size=\"13.5\" font-weight=\"500\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+            }
             emitCheckmarkSwitch(out, r, item.active, isHovered, theme);
             break;
         }
@@ -1898,11 +1898,12 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
                 << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
             out << "<g clip-path=\"url(#" << clipId << ")\">\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 22.0f)
-                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 21.5f)
+                << "\" font-size=\"13.5\" font-weight=\"500\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 40.0f) << "\" font-size=\"11\" fill=\""
-                << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 41.0f)
+                << "\" font-size=\"11.5\" font-weight=\"400\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                << xmlEscape(item.subtitle) << "</text>\n";
             out << "</g>\n";
             break;
         }
@@ -1925,11 +1926,12 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             out << "<clipPath id=\"" << clipId << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
                 << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
             out << "<g clip-path=\"url(#" << clipId << ")\">\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 24.0f)
-                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 23.0f)
+                << "\" font-size=\"13.5\" font-weight=\"500\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 42.5f) << "\" font-size=\"11.5\" fill=\""
-                << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 43.0f)
+                << "\" font-size=\"11.5\" font-weight=\"400\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                << xmlEscape(item.subtitle) << "</text>\n";
             if (!item.valueText.empty()) {
                 out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 58.0f) << "\" font-size=\"10.5\" fill=\""
                     << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
@@ -2129,11 +2131,12 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             out << "<clipPath id=\"" << hkClip << "\"><rect x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 4.0f)
                 << "\" width=\"" << fmtF(maxTextW) << "\" height=\"" << fmtF(r.h - 8.0f) << "\"/></clipPath>\n";
             out << "<g clip-path=\"url(#" << hkClip << ")\">\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 25.0f)
-                << "\" font-size=\"13\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 24.0f)
+                << "\" font-size=\"13.5\" font-weight=\"500\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 44.0f) << "\" font-size=\"11\" fill=\""
-                << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 44.5f)
+                << "\" font-size=\"11.5\" font-weight=\"400\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                << xmlEscape(item.subtitle) << "</text>\n";
             out << "</g>\n";
             break;
         }
@@ -2223,7 +2226,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
         }
 
-        if (!state.focusedId.empty() && state.focusedId == item.id && item.interactive) {
+        if (!state.focusedId.empty() && state.focusVisible && state.focusedId == item.id && item.interactive) {
             const float baseRad = (item.radius > 0.0f) ? item.radius : 8.0f;
             const float outset = theme.highContrast ? 3.0f : 2.0f;
             const float strokeW = theme.highContrast ? 3.0f : 2.2f;
@@ -2250,6 +2253,19 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         if (item.scrollable) renderItem(item);
     }
     out << "</g>\n";
+
+    // Draw subtle COUI overlay scrollbar on tall pages so HiDPI previews reflect scrollbar geometry
+    const ScrollbarGeometry sb =
+        computeScrollbarGeometry(tree, state, 0.0f, (state.scrollbarHovered || state.draggingScrollbar) ? 7.0f : 4.0f);
+    if (sb.visible) {
+        const Color thumbCol = theme.highContrast
+                                   ? theme.focusRing
+                                   : ((theme.mode == ThemeMode::Dark) ? Color::fromHex(0xE2E8F0u, 0.34f)
+                                                                      : Color::fromHex(0x334155u, 0.28f));
+        out << "<rect x=\"" << fmtF(sb.thumbRect.x) << "\" y=\"" << fmtF(sb.thumbRect.y) << "\" width=\""
+            << fmtF(sb.thumbRect.w) << "\" height=\"" << fmtF(sb.thumbRect.h) << "\" rx=\""
+            << fmtF(sb.thumbRect.w * 0.5f) << "\" fill=\"" << thumbCol.toCssRgba() << "\"/>\n";
+    }
 
     out << "</svg>\n";
     return out.str();

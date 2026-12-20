@@ -60,6 +60,10 @@ struct ControlCenterState {
     std::string pressedId;
     std::string focusedId;
     std::string draggingSliderId;
+    bool focusVisible = false;
+    bool caretVisible = true;
+    bool scrollbarHovered = false;
+    bool draggingScrollbar = false;
     float scrollOffsetY = 0.0f;
     float maxScrollY = 0.0f;
     float viewportWidth = 1200.0f;
