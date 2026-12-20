@@ -7,6 +7,11 @@
 
 namespace island::sidedock {
 
+/// 安全边界裁剪：保证 hi = max(lo, hi)，杜绝极窄/退化工作区下 lo > hi 触发 std::clamp UB 或 MSVC 调试断言。
+template <typename T> [[nodiscard]] constexpr T clampBound(T val, T lo, T hi) noexcept {
+    return std::clamp(val, lo, (hi < lo) ? lo : hi);
+}
+
 constexpr float kCanvasWidth = 440.f;
 constexpr float kCanvasHeight = 460.f;
 constexpr float kCapsuleWidth = 36.f;
@@ -73,8 +78,8 @@ inline Placement computePlacement(RECT workArea, bool rightEdge, double yRatio, 
     const double minTopPx = workTop + safePx;
     const double maxTopPx = std::max(minTopPx, workBottom - capHPx - safePx);
 
-    const double clampedRatio = std::clamp(yRatio, 0.0, 1.0);
-    const double capTopScreenPx = std::clamp(minTopPx + (maxTopPx - minTopPx) * clampedRatio, minTopPx, maxTopPx);
+    const double clampedRatio = clampBound(yRatio, 0.0, 1.0);
+    const double capTopScreenPx = clampBound(minTopPx + (maxTopPx - minTopPx) * clampedRatio, minTopPx, maxTopPx);
     const double capMidScreenPx = capTopScreenPx + capHPx * 0.5;
     const double workMidPx = workTop + workHeight * 0.5;
     const bool stackUp = (capMidScreenPx > workMidPx);
@@ -89,16 +94,16 @@ inline Placement computePlacement(RECT workArea, bool rightEdge, double yRatio, 
         stackUp ? (capTopScreenPx + capHPx - (kCanvasHeight - 16.f) * scale) : (capTopScreenPx - 16.f * scale);
     double minWinTop = workTop;
     double maxWinTop = std::max(minWinTop, workBottom - static_cast<double>(winH));
-    int winY = static_cast<int>(std::llround(std::clamp(desiredWinTopPx, minWinTop, maxWinTop)));
+    int winY = static_cast<int>(std::llround(clampBound(desiredWinTopPx, minWinTop, maxWinTop)));
 
     float capY = static_cast<float>((capTopScreenPx - static_cast<double>(winY)) / scale);
-    capY = std::clamp(capY, 4.f, kCanvasHeight - capsuleHeightDp - 4.f);
-    const float capW = std::clamp(capsuleWidthDp, 6.f, 64.f);
+    capY = clampBound(capY, 4.f, kCanvasHeight - capsuleHeightDp - 4.f);
+    const float capW = clampBound(capsuleWidthDp, 6.f, 64.f);
     const float capX = rightEdge ? (kCanvasWidth - capW) : 0.f;
 
     const float cardX = rightEdge ? (kCanvasWidth - kCardEdgeGap - cardWidthDp) : kCardEdgeGap;
     float cardY = stackUp ? (capY + capsuleHeightDp - cardHeightDp) : capY;
-    cardY = std::clamp(cardY, 8.f, kCanvasHeight - cardHeightDp - 8.f);
+    cardY = clampBound(cardY, 8.f, kCanvasHeight - cardHeightDp - 8.f);
 
     Placement out{};
     out.winX = winX;
@@ -106,7 +111,7 @@ inline Placement computePlacement(RECT workArea, bool rightEdge, double yRatio, 
     out.winW = winW;
     out.winH = winH;
     out.clampedYRatio =
-        (maxTopPx > minTopPx) ? std::clamp((capTopScreenPx - minTopPx) / (maxTopPx - minTopPx), 0.0, 1.0) : 0.0;
+        (maxTopPx > minTopPx) ? clampBound((capTopScreenPx - minTopPx) / (maxTopPx - minTopPx), 0.0, 1.0) : 0.0;
     out.rightEdge = rightEdge;
     out.stackUp = stackUp;
     out.capsule = {capX, capY, capW, capsuleHeightDp};

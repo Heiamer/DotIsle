@@ -1,8 +1,10 @@
 #pragma once
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -11,6 +13,20 @@
 #include "music.h"
 
 namespace island {
+
+/// 安全边界裁剪：当 lo > hi（如极窄/负坐标/退化工作区）时自动以 hi = max(lo, hi) 兜底，
+/// 杜绝 std::clamp 触发未定义行为或 MSVC 调试断言。
+template <typename T> [[nodiscard]] constexpr T clampBound(T val, T lo, T hi) noexcept {
+    return std::clamp(val, lo, (hi < lo) ? lo : hi);
+}
+
+/// 任务栏停靠边（数值与 Win32 ABE_LEFT / ABE_TOP / ABE_RIGHT / ABE_BOTTOM 保持一致）。
+enum class TaskbarEdge : uint8_t {
+    Left = 0,
+    Top = 1,
+    Right = 2,
+    Bottom = 3,
+};
 
 constexpr float taskbarCanvasWidth = 720.f;
 constexpr float taskbarCanvasHeight = 260.f;
@@ -72,6 +88,12 @@ struct TaskbarGeometry {
 
 /// 判断任务栏是否仅剩自动隐藏的细条（<= 4px）。
 bool revealStrip(RECT taskbar, RECT monitor);
+
+/// 检测任务栏所在显示器边缘（ABE_LEFT / ABE_TOP / ABE_RIGHT / ABE_BOTTOM）。
+TaskbarEdge detectTaskbarEdge(RECT taskbar, RECT monitor) noexcept;
+
+/// 判断任务栏是否为竖向停靠（左侧 ABE_LEFT 或右侧 ABE_RIGHT）。
+bool isVerticalTaskbar(RECT taskbar, RECT monitor) noexcept;
 
 /// 判断任务栏是否停靠在显示器顶部。
 bool topDock(RECT taskbar, RECT monitor);

@@ -230,7 +230,27 @@ struct BottomHint {
             if (!window) return;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             resolution = dpi;
-            renderer.ResumeRenderer(window, dpi, &mainRenderer);
+            try {
+                renderer.ResumeRenderer(window, dpi, &mainRenderer);
+            } catch (HRESULT hr) {
+                const std::string msg = std::format("[DotIsle] BottomHint ResumeRenderer failed (0x{:08X})\n",
+                                                    static_cast<unsigned long>(hr));
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear();
+                return;
+            } catch (const std::exception& ex) {
+                const std::string msg = std::format("[DotIsle] BottomHint ResumeRenderer exception: {}\n", ex.what());
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear();
+                return;
+            } catch (...) {
+                OutputDebugStringA("[DotIsle] BottomHint ResumeRenderer unknown exception\n");
+                std::fputs("[DotIsle] BottomHint ResumeRenderer unknown exception\n", stderr);
+                clear();
+                return;
+            }
         }
         Frame hint;
         hint.bottom = true;
@@ -240,7 +260,29 @@ struct BottomHint {
         hint.width = 240;
         hint.height = 44;
         hint.radius = 22;
-        if (!renderer.draw(hint)) return;
+        bool drew = false;
+        try {
+            drew = renderer.draw(hint);
+        } catch (HRESULT hr) {
+            const std::string msg =
+                std::format("[DotIsle] BottomHint draw failed (0x{:08X})\n", static_cast<unsigned long>(hr));
+            OutputDebugStringA(msg.c_str());
+            std::fputs(msg.c_str(), stderr);
+            clear();
+            return;
+        } catch (const std::exception& ex) {
+            const std::string msg = std::format("[DotIsle] BottomHint draw exception: {}\n", ex.what());
+            OutputDebugStringA(msg.c_str());
+            std::fputs(msg.c_str(), stderr);
+            clear();
+            return;
+        } catch (...) {
+            OutputDebugStringA("[DotIsle] BottomHint draw unknown exception\n");
+            std::fputs("[DotIsle] BottomHint draw unknown exception\n", stderr);
+            clear();
+            return;
+        }
+        if (!drew) return;
         SetWindowPos(window, HWND_TOPMOST, left, upper, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         uia.attach(window);
         a11y::A11yTreeSnapshot snap{};
@@ -361,8 +403,8 @@ struct SecondaryMonitorIslands {
                 const int winW = bounds.right - bounds.left;
                 const int workW = disp->area.right - disp->area.left;
                 int targetLeft = static_cast<int>(
-                    std::llround(disp->area.left + workW * std::clamp(effCenter, 0.05, 0.95) - winW * 0.5));
-                targetLeft = std::clamp<int>(targetLeft, disp->area.left - winW / 3, disp->area.right - winW * 2 / 3);
+                    std::llround(disp->area.left + workW * clampBound(effCenter, 0.05, 0.95) - winW * 0.5));
+                targetLeft = clampBound<int>(targetLeft, disp->area.left - winW / 3, disp->area.right - winW * 2 / 3);
                 bounds.left = targetLeft;
                 bounds.right = targetLeft + winW;
             }
@@ -509,7 +551,11 @@ struct TaskbarHost : TaskbarHoverState {
         double scale = targetDpi / 96.0;
         MONITORINFO info{sizeof(info)};
         RECT monitorRect = screen.area;
-        if (GetMonitorInfoW(screen.handle, &info)) monitorRect = info.rcMonitor;
+        RECT workRect = screen.area;
+        if (GetMonitorInfoW(screen.handle, &info)) {
+            monitorRect = info.rcMonitor;
+            workRect = info.rcWork;
+        }
 
         DockPlacement dock{};
         bool isTop = false;
@@ -517,7 +563,8 @@ struct TaskbarHost : TaskbarHoverState {
         int winW = static_cast<int>(std::ceil(taskbarCanvasWidth * scale));
         int winH = static_cast<int>(std::ceil(taskbarCanvasHeight * scale));
 
-        if (probe) {
+        const bool verticalTb = probe && isVerticalTaskbar(probe->taskbar, monitorRect);
+        if (probe && !verticalTb) {
             dock = computeDockPlacement(*probe, card.taskbar.align, card.taskbar.position, taskbarCanvasWidth,
                                         card.taskbar.width, 404.0, scale, card.taskbar.autoAvoidIcons);
             if (card.taskbar.autoAvoidIcons && dock.spaceTier == TaskbarSpaceTier::Hidden) {
@@ -533,15 +580,17 @@ struct TaskbarHost : TaskbarHoverState {
                 winY = dock.winBottom - winH;
             }
         } else {
-            dock.winBottom = monitorRect.bottom;
+            // 无水平任务栏或竖向任务栏（ABE_LEFT / ABE_RIGHT）：锚定在该显示器工作区底边（支持 x < 0 负坐标副屏）
+            const RECT& anchorRect = verticalTb ? workRect : monitorRect;
+            dock.winBottom = anchorRect.bottom;
             dock.taskbarHeightDp = 48.0;
             dock.capsuleCenterDp = taskbarCanvasWidth * 0.5;
             dock.cardCenterDp = taskbarCanvasWidth * 0.5;
             dock.effectiveCapsuleWidthDp = card.taskbar.width;
             geom = computeTaskbarGeometry(dock, false, card.taskbar.width);
-            winX = std::clamp<int>(monitorRect.left + (monitorRect.right - monitorRect.left - winW) / 2,
-                                   monitorRect.left, std::max<int>(monitorRect.left, monitorRect.right - winW));
-            winY = monitorRect.bottom - winH;
+            winX = clampBound<int>(anchorRect.left + (anchorRect.right - anchorRect.left - winW) / 2, anchorRect.left,
+                                   anchorRect.right - winW);
+            winY = anchorRect.bottom - winH;
         }
         topDocked = isTop;
 
@@ -559,7 +608,27 @@ struct TaskbarHost : TaskbarHoverState {
             if (!window) return false;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             dpi = targetDpi;
-            renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
+            try {
+                renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
+            } catch (HRESULT hr) {
+                const std::string msg = std::format("[DotIsle] TaskbarHost ResumeRenderer failed (0x{:08X})\n",
+                                                    static_cast<unsigned long>(hr));
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (const std::exception& ex) {
+                const std::string msg = std::format("[DotIsle] TaskbarHost ResumeRenderer exception: {}\n", ex.what());
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (...) {
+                OutputDebugStringA("[DotIsle] TaskbarHost ResumeRenderer unknown exception\n");
+                std::fputs("[DotIsle] TaskbarHost ResumeRenderer unknown exception\n", stderr);
+                clear(true);
+                return false;
+            }
             updateInputRegion(expanded);
             ShowWindow(window, SW_SHOWNOACTIVATE);
             placementCache.record(winX, winY, winW, winH, dpi, true);
@@ -569,7 +638,28 @@ struct TaskbarHost : TaskbarHoverState {
         if (dpiChanged) {
             dpi = targetDpi;
             renderer.SuspendRenderer();
-            renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
+            try {
+                renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
+            } catch (HRESULT hr) {
+                const std::string msg = std::format("[DotIsle] TaskbarHost DPI ResumeRenderer failed (0x{:08X})\n",
+                                                    static_cast<unsigned long>(hr));
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (const std::exception& ex) {
+                const std::string msg =
+                    std::format("[DotIsle] TaskbarHost DPI ResumeRenderer exception: {}\n", ex.what());
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (...) {
+                OutputDebugStringA("[DotIsle] TaskbarHost DPI ResumeRenderer unknown exception\n");
+                std::fputs("[DotIsle] TaskbarHost DPI ResumeRenderer unknown exception\n", stderr);
+                clear(true);
+                return false;
+            }
         }
         const bool currentlyVisible = IsWindowVisible(window) != FALSE;
         if (placementCache.needsUpdate(winX, winY, winW, winH, dpi, currentlyVisible)) {
@@ -718,7 +808,27 @@ struct SideDockHost {
             if (!window) return false;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             dpi = targetDpi;
-            renderer.ResumeRenderer(window, dpi, nullptr, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
+            try {
+                renderer.ResumeRenderer(window, dpi, nullptr, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
+            } catch (HRESULT hr) {
+                const std::string msg = std::format("[DotIsle] SideDockHost ResumeRenderer failed (0x{:08X})\n",
+                                                    static_cast<unsigned long>(hr));
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (const std::exception& ex) {
+                const std::string msg = std::format("[DotIsle] SideDockHost ResumeRenderer exception: {}\n", ex.what());
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (...) {
+                OutputDebugStringA("[DotIsle] SideDockHost ResumeRenderer unknown exception\n");
+                std::fputs("[DotIsle] SideDockHost ResumeRenderer unknown exception\n", stderr);
+                clear(true);
+                return false;
+            }
             updateInputRegion(place.capsule, previewOnly);
             ShowWindow(window, SW_SHOWNOACTIVATE);
             placementCache.record(place.winX, place.winY, place.winW, place.winH, dpi, true);
@@ -727,7 +837,29 @@ struct SideDockHost {
         if (dpi != targetDpi) {
             dpi = targetDpi;
             renderer.SuspendRenderer();
-            renderer.ResumeRenderer(window, dpi, nullptr, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
+            try {
+                renderer.ResumeRenderer(window, dpi, nullptr, sidedock::kCanvasWidth, sidedock::kCanvasHeight);
+            } catch (HRESULT hr) {
+                const std::string msg = std::format("[DotIsle] SideDockHost DPI ResumeRenderer failed (0x{:08X})\n",
+                                                    static_cast<unsigned long>(hr));
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (const std::exception& ex) {
+                const std::string msg =
+                    std::format("[DotIsle] SideDockHost DPI ResumeRenderer exception: {}\n", ex.what());
+                OutputDebugStringA(msg.c_str());
+                std::fputs(msg.c_str(), stderr);
+                clear(true);
+                return false;
+            } catch (...) {
+                OutputDebugStringA("[DotIsle] SideDockHost DPI ResumeRenderer unknown exception\n");
+                std::fputs("[DotIsle] SideDockHost DPI ResumeRenderer unknown exception\n", stderr);
+                clear(true);
+                return false;
+            }
+            updateInputRegion(place.capsule, previewOnly);
         }
         const bool currentlyVisible = IsWindowVisible(window) != FALSE;
         if (placementCache.needsUpdate(place.winX, place.winY, place.winW, place.winH, dpi, currentlyVisible)) {
@@ -1312,14 +1444,15 @@ struct Host {
         }
     }
 
-    void recoverRenderer(const wchar_t* reason) {
+    void recoverRenderer(const wchar_t* reason, bool forceReset = false) {
         const bool wasTripped = renderBreaker.isTripped();
         const bool hadFault = renderBreaker.reset();
         renderRetry = Clock::time_point{};
-        if (hadFault || wasTripped) {
+        if (forceReset || hadFault || wasTripped) {
             ensureRenderLogPath();
-            renderLog.append(
-                std::format("render recovery triggered ({})", winrt::to_string(reason ? reason : L"unknown")));
+            renderLog.append(std::format("render recovery triggered ({}, forceReset={})",
+                                         winrt::to_string(reason ? reason : L"unknown"),
+                                         forceReset ? "true" : "false"));
             dirty = true;
             reset = true;
             if (wasTripped) {
@@ -2355,7 +2488,7 @@ struct Host {
             } catch (HRESULT result) {
                 if (result == D2DERR_RECREATE_TARGET || result == DXGI_ERROR_DEVICE_REMOVED ||
                     result == DXGI_ERROR_DEVICE_RESET)
-                    reset = true;
+                    recoverRenderer(L"preview_device_lost", true);
             } catch (...) {}
         }
         request->image.set_value(std::move(png));
@@ -3111,7 +3244,7 @@ struct Host {
                             RECT wr{};
                             GetWindowRect(window, &wr);
                             int winW = wr.right - wr.left;
-                            int clampedX = std::clamp<int>(cursor.x - grab.x, mi.rcWork.left - winW / 3,
+                            int clampedX = clampBound<int>(cursor.x - grab.x, mi.rcWork.left - winW / 3,
                                                            mi.rcWork.right - winW * 2 / 3);
                             pendingPos = {clampedX, wr.top};
                             pendingMove = true;
@@ -3566,8 +3699,8 @@ struct Host {
             int winW = bounds.right - bounds.left;
             int workW = screen->area.right - screen->area.left;
             int targetLeft = static_cast<int>(
-                std::llround(screen->area.left + workW * std::clamp(effCenter, 0.05, 0.95) - winW * 0.5));
-            targetLeft = std::clamp<int>(targetLeft, screen->area.left - winW / 3, screen->area.right - winW * 2 / 3);
+                std::llround(screen->area.left + workW * clampBound(effCenter, 0.05, 0.95) - winW * 0.5));
+            targetLeft = clampBound<int>(targetLeft, screen->area.left - winW / 3, screen->area.right - winW * 2 / 3);
             bounds.left = targetLeft;
             bounds.right = targetLeft + winW;
         }
@@ -3741,6 +3874,12 @@ struct Host {
                     host->settings.locked = key == WTS_SESSION_LOCK;
                     host->settings.send(key == WTS_SESSION_LOCK ? L"lock" : L"unlock");
                     host->shellProbeRequested = true;
+                    if (key == WTS_SESSION_UNLOCK) {
+                        host->invalidateDisplays();
+                        host->invalidateTaskbarCache();
+                        host->invalidateDwmFrameInterval();
+                        host->recoverRenderer(L"session_unlock", true);
+                    }
                 }
                 return 0;
             case WM_INPUT: {
@@ -4740,7 +4879,7 @@ struct Host {
                                     sideIdleTiles.push_back(st);
                                     curY = st.x + st.width;
                                 }
-                                idleCapH = std::clamp(curY + botPad, 76.f, maxSideH);
+                                idleCapH = clampBound(curY + botPad, 76.f, maxSideH);
                             }
                             sideDock.idleTiles = std::move(sideIdleTiles);
                             sideDock.cachedIdleOverflow = sideOverflow;
@@ -4957,9 +5096,11 @@ struct Host {
                     SetEvent(settings.wake.get());
                 }
                 if (reset) {
-                    renderer.ResetRenderer();
+                    bottom.clear();
+                    secondaryIslands.clear();
                     taskbar.clear(true);
                     sideDock.clear(true);
+                    renderer.ResetRenderer();
                 }
                 reset = false;
             }
@@ -5541,7 +5682,8 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     case WM_MOUSEACTIVATE:
         return self->keyboardFocused ? MA_ACTIVATE : MA_NOACTIVATE;
     case WM_DPICHANGED:
-        self->dpi = std::max<UINT>(96u, LOWORD(wp));
+        self->renderer.SuspendRenderer();
+        self->dpi = 0;
         self->regionCache = {};
         self->placementCache.reset();
         host.invalidateDisplays();
@@ -5813,7 +5955,8 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     case WM_MOUSEACTIVATE:
         return self->keyboardFocused ? MA_ACTIVATE : MA_NOACTIVATE;
     case WM_DPICHANGED:
-        self->dpi = std::max<UINT>(96u, LOWORD(wp));
+        self->renderer.SuspendRenderer();
+        self->dpi = 0;
         self->regionCache = {};
         self->placementCache.reset();
         self->idleTilesCacheValid = false;
@@ -5952,7 +6095,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                         std::max(minCapTop, static_cast<double>(self->lastWorkArea.bottom) - capHPx - safePx);
                     const int minWinY = static_cast<int>(std::llround(minCapTop - capOffPx));
                     const int maxWinY = static_cast<int>(std::llround(maxCapTop - capOffPx));
-                    const int newWinY = std::clamp<int>(
+                    const int newWinY = clampBound<int>(
                         static_cast<int>(self->dragStartWinY + (screenPt.y - self->dragDown.y)), minWinY, maxWinY);
                     if (newWinY != self->place.winY) {
                         self->place.winY = newWinY;
