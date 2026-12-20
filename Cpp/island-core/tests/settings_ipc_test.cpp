@@ -24,28 +24,59 @@ std::filesystem::path makeTempDir() {
     return dir;
 }
 
+struct HostWindow {
+    HWND handle = nullptr;
+    HostWindow()
+        : handle(CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr),
+                                 nullptr)) {}
+    ~HostWindow() {
+        if (handle) DestroyWindow(handle);
+    }
+    HostWindow(const HostWindow&) = delete;
+    HostWindow& operator=(const HostWindow&) = delete;
+};
+
 void runTests(const std::filesystem::path& tempDir) {
+    HostWindow host;
+    expect(host.handle != nullptr, "settings_ipc host window");
+
     Settings server{};
     server.name = L"LyricIsland.Settings.test.ipc";
     server.data = tempDir.wstring();
-    Model model(tempDir);
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    Model model(server, host.handle);
 
     bool exitRequested = false;
 
     // 1. Malformed JSON inputs must return invalid v1 request without requesting exit.
-    for (const char* badJson : {"", "{", "[]", "123", "\"hello\"", "{\"version\":1,", "{\"version\":1}"}) {
+    for (const char* badJson : {"", "{", "[]", "123", "\"hello\"", "{\"version\":1,"}) {
         exitRequested = false;
         const std::string reply = handleSettingsRequest(server, model, badJson, exitRequested);
         expect(!exitRequested, "malformed request must not set exitRequested");
         auto parsed = Object::Parse(winrt::to_hstring(reply));
-        if (std::string_view(badJson) == "{\"version\":1}") {
-            // Valid JSON v1 with missing command falls through to dispatch("") -> error or success=false.
-            expect(parsed.HasKey(L"success"), "reply missing success field");
-        } else {
-            expect(!parsed.GetNamedBoolean(L"success", true), "malformed JSON must return success=false");
-            expect(parsed.GetNamedString(L"error", L"") == L"invalid v1 request",
-                   "malformed JSON must return invalid v1 request");
+        expect(!parsed.GetNamedBoolean(L"success", true), "malformed JSON must return success=false");
+        expect(parsed.GetNamedString(L"error", L"") == L"invalid v1 request",
+               "malformed JSON must return invalid v1 request");
+    }
+
+    // Missing command in valid v1 envelope falls through to Model::dispatch("") which throws an error.
+    {
+        exitRequested = false;
+        bool rejected = false;
+        try {
+            const std::string reply = handleSettingsRequest(server, model, "{\"version\":1}", exitRequested);
+            auto parsed = Object::Parse(winrt::to_hstring(reply));
+            rejected = !parsed.GetNamedBoolean(L"success", true);
+        } catch (const wchar_t*) {
+            rejected = true;
+        } catch (const std::wstring&) {
+            rejected = true;
+        } catch (const winrt::hresult_error&) {
+            rejected = true;
         }
+        expect(!exitRequested, "missing command must not set exitRequested");
+        expect(rejected, "missing command must be rejected");
     }
 
     // 2. Unsupported protocol versions.
@@ -63,19 +94,39 @@ void runTests(const std::filesystem::path& tempDir) {
     // 3. Unknown command and invalid parameter types must be rejected safely without crashing.
     {
         exitRequested = false;
-        const std::string reply = handleSettingsRequest(
-            server, model, "{\"version\":1,\"command\":\"unknownCommandXYZ\",\"value\":{\"a\":1}}", exitRequested);
+        bool rejected = false;
+        try {
+            const std::string reply = handleSettingsRequest(
+                server, model, "{\"version\":1,\"command\":\"unknownCommandXYZ\",\"value\":{\"a\":1}}", exitRequested);
+            auto parsed = Object::Parse(winrt::to_hstring(reply));
+            rejected = !parsed.GetNamedBoolean(L"success", true);
+        } catch (const wchar_t*) {
+            rejected = true;
+        } catch (const std::wstring&) {
+            rejected = true;
+        } catch (const winrt::hresult_error&) {
+            rejected = true;
+        }
         expect(!exitRequested, "unknown command must not request exit");
-        auto parsed = Object::Parse(winrt::to_hstring(reply));
-        expect(parsed.HasKey(L"success"), "unknown command reply missing success");
+        expect(rejected, "unknown command must be rejected");
     }
     {
         exitRequested = false;
-        const std::string reply = handleSettingsRequest(
-            server, model, "{\"version\":1,\"command\":\"todoSave\",\"value\":12345}", exitRequested);
+        bool rejected = false;
+        try {
+            const std::string reply = handleSettingsRequest(
+                server, model, "{\"version\":1,\"command\":\"todoSave\",\"value\":12345}", exitRequested);
+            auto parsed = Object::Parse(winrt::to_hstring(reply));
+            rejected = !parsed.GetNamedBoolean(L"success", true);
+        } catch (const wchar_t*) {
+            rejected = true;
+        } catch (const std::wstring&) {
+            rejected = true;
+        } catch (const winrt::hresult_error&) {
+            rejected = true;
+        }
         expect(!exitRequested, "invalid param type must not request exit");
-        auto parsed = Object::Parse(winrt::to_hstring(reply));
-        expect(parsed.HasKey(L"success"), "invalid param reply missing success");
+        expect(rejected, "invalid param type must be rejected");
     }
 
     // 4. ping / heartbeat / refresh / wake commands.
@@ -173,6 +224,12 @@ int main() {
         std::puts("settings_ipc_test: PASS");
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "settings_ipc_test FAILED: %s\n", ex.what());
+        rc = 1;
+    } catch (const winrt::hresult_error& ex) {
+        std::fprintf(stderr, "settings_ipc_test FAILED: %s\n", winrt::to_string(ex.message()).c_str());
+        rc = 1;
+    } catch (const wchar_t* msg) {
+        std::fprintf(stderr, "settings_ipc_test FAILED: %ls\n", msg);
         rc = 1;
     } catch (...) {
         std::fprintf(stderr, "settings_ipc_test FAILED: unknown exception\n");
