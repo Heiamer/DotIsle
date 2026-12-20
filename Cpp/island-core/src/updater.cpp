@@ -326,6 +326,17 @@ bool UpdaterService::transferring() const {
     return st.phase == L"downloading" || st.phase == L"verifying";
 }
 
+bool UpdaterService::hasAvailableUpdate() const {
+    std::scoped_lock lock(mu);
+    return st.phase == L"available" || st.phase == L"ready";
+}
+
+std::wstring UpdaterService::availableVersion() const {
+    std::scoped_lock lock(mu);
+    if (st.phase == L"available" || st.phase == L"ready") return st.version;
+    return {};
+}
+
 Object UpdaterService::snapshot() const {
     std::scoped_lock lock(mu);
     Object o;
@@ -334,6 +345,7 @@ Object UpdaterService::snapshot() const {
     o.SetNamedValue(L"channel", str(st.channel));
     o.SetNamedValue(L"source", str(st.source));
     o.SetNamedValue(L"message", str(st.message));
+    o.SetNamedValue(L"releaseNotes", str(st.releaseNotes));
     o.SetNamedValue(L"receivedBytes", num(static_cast<double>(st.receivedBytes)));
     o.SetNamedValue(L"totalBytes", num(static_cast<double>(st.totalBytes)));
     return o;

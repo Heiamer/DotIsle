@@ -420,6 +420,8 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.updateChannel = readNonEmptyStr(raw_, "UpdateChannel", settings_.updateChannel);
     settings_.updateSource = readNonEmptyStr(raw_, "UpdateSource", settings_.updateSource);
     settings_.language = readNonEmptyStr(raw_, "Language", settings_.language);
+    settings_.gestureTutorialSeen = readBool(raw_, "GestureTutorialSeen", settings_.gestureTutorialSeen);
+    settings_.gesturePracticeSeen = readBool(raw_, "GesturePracticeSeen", settings_.gesturePracticeSeen);
 
     if (const auto* mm = raw_.find("multiMonitor"); mm && mm->isObject()) {
         settings_.multiMonitor = MultiMonitorSettings::fromJson(*mm, settings_.multiMonitor);
@@ -710,6 +712,8 @@ void SettingsStore::syncToRaw() {
     raw_.set("UpdateChannel", settings_.updateChannel);
     raw_.set("UpdateSource", settings_.updateSource);
     raw_.set("Language", settings_.language);
+    raw_.set("GestureTutorialSeen", settings_.gestureTutorialSeen);
+    raw_.set("GesturePracticeSeen", settings_.gesturePracticeSeen);
 
     {
         JsonValue mmObj = JsonValue::object();

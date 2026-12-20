@@ -181,6 +181,17 @@ private:
         std::string calendarSourceUrlValue{};
         std::string calendarSourceUsernameValue{};
         std::string calendarSourceCredentialValue{};
+        bool gestureTutorialSeen = false;
+        bool gesturePracticeSeen = false;
+        bool gesturePracticeActive = false;
+        int gesturePracticeIndex = 0;
+        int gesturePracticeTotal = 0;
+        std::string gesturePracticeStep{};
+        std::string notificationAccess{};
+        bool autoStart = false;
+        std::string softwareUpdatePhase{};
+        std::string softwareUpdateReleaseNotes{};
+        bool releaseNotesExpanded = false;
 
         bool operator==(const LayoutSignature&) const = default;
     };

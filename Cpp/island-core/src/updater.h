@@ -22,6 +22,8 @@ public:
                    std::wstring testPublicKeyHex = {});
     Object snapshot() const;
     bool transferring() const;
+    bool hasAvailableUpdate() const;
+    std::wstring availableVersion() const;
     Object releaseNotesReply() const;
 
     void checkAsync(std::wstring channel, std::wstring source);

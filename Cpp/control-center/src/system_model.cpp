@@ -74,6 +74,9 @@ SoftwareUpdateState SoftwareUpdateState::fromJson(const JsonValue& obj, const So
     if (const auto* v = obj.find("message"); v && v->isString()) {
         out.message = v->asString();
     }
+    if (const auto* v = obj.find("releaseNotes"); v && v->isString() && !v->asString().empty()) {
+        out.releaseNotes = v->asString();
+    }
     if (const auto* v = obj.find("receivedBytes"); v && v->isNumber()) {
         out.receivedBytes = static_cast<std::uint64_t>(std::max(0.0, v->asNumber()));
     }

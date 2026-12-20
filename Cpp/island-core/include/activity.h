@@ -153,6 +153,8 @@ struct Activity {
     unsigned seedColor = 0xa9e6cd;
     bool coverBackground = false, expandedMonet = true, lyricColorFromCover = true, expandedCoverOverlay = false;
     bool musicGlow = false, timerGlow = false, updateGlow = false;
+    bool updateAvailable = false;
+    std::wstring updateVersion;
     std::wstring musicGlowMode = L"Breath";
     std::wstring display;
     bool floating = false, swipe = true;

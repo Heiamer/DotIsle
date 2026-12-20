@@ -551,6 +551,30 @@ int main() {
         CC_CHECK(readStrAllowEmpty(*obj, "missing", "fallback") == "fallback");
     }
 
+    // Default AutoCheckUpdatesEnabled=true, explicit opt-out preserved, and GestureTutorialSeen/GesturePracticeSeen round-trip
+    {
+        SettingsStore fresh{};
+        CC_CHECK(fresh.settings().autoCheckUpdatesEnabled == true);
+        CC_CHECK(fresh.settings().gestureTutorialSeen == false);
+        CC_CHECK(fresh.settings().gesturePracticeSeen == false);
+
+        CC_CHECK(fresh.loadFromJson(R"json({
+            "AutoCheckUpdatesEnabled": false,
+            "GestureTutorialSeen": true,
+            "GesturePracticeSeen": true
+        })json"));
+        CC_CHECK(fresh.settings().autoCheckUpdatesEnabled == false);
+        CC_CHECK(fresh.settings().gestureTutorialSeen == true);
+        CC_CHECK(fresh.settings().gesturePracticeSeen == true);
+
+        const std::string dumped = fresh.toJsonString(false);
+        SettingsStore reloaded{};
+        CC_CHECK(reloaded.loadFromJson(dumped));
+        CC_CHECK(reloaded.settings().autoCheckUpdatesEnabled == false);
+        CC_CHECK(reloaded.settings().gestureTutorialSeen == true);
+        CC_CHECK(reloaded.settings().gesturePracticeSeen == true);
+    }
+
     std::cout << "settings_store_test PASSED\n";
     return 0;
 }

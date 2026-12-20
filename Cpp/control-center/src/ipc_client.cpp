@@ -75,6 +75,13 @@ std::string encodeUpdateSettingRequest(std::string_view key, const JsonValue& va
     return encodeV1Request("update", payload);
 }
 
+std::string encodeGesturePracticeRequest(std::string_view sessionId, std::string_view action) {
+    JsonValue payload = JsonValue::object();
+    payload.set("id", std::string(sessionId));
+    payload.set("action", std::string(action));
+    return encodeV1Request("gesturePractice", payload);
+}
+
 std::string encodeWidgetAddRequest(const DesktopWidgetItem& widget) {
     return encodeV1Request("widgetAdd", widget.toJson());
 }
@@ -625,6 +632,37 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     }
     if (const auto* su = statePayload.find("softwareUpdate"); su && su->isObject()) {
         live.softwareUpdate = SoftwareUpdateState::fromJson(*su, live.softwareUpdate);
+    }
+    if (const auto* rn = statePayload.find("releaseNotes"); rn && rn->isString() && !rn->asString().empty()) {
+        live.softwareUpdate.releaseNotes = rn->asString();
+        if (const auto* ver = statePayload.find("version");
+            ver && ver->isString() && !ver->asString().empty() && live.softwareUpdate.version.empty()) {
+            live.softwareUpdate.version = ver->asString();
+        }
+    }
+    const auto* gp = statePayload.find("gesturePractice");
+    if (!gp) {
+        gp = statePayload.find("practice");
+    }
+    if (gp && gp->isObject()) {
+        GesturePracticeLiveState next{};
+        if (const auto* id = gp->find("id"); id && id->isString()) {
+            next.id = id->asString();
+        }
+        if (const auto* idx = gp->find("index"); idx && idx->isNumber()) {
+            next.index = std::max(0, static_cast<int>(idx->asNumber()));
+        }
+        if (const auto* tot = gp->find("total"); tot && tot->isNumber()) {
+            next.total = std::max(0, static_cast<int>(tot->asNumber()));
+        }
+        if (const auto* stp = gp->find("step"); stp && stp->isString()) {
+            next.step = stp->asString();
+        }
+        next.active = !next.id.empty() && next.total > 0;
+        live.gesturePractice = std::move(next);
+    } else if (statePayload.find("settings") != nullptr) {
+        // Full `state` snapshot omits `gesturePractice` when no practice session is active.
+        live.gesturePractice = GesturePracticeLiveState{};
     }
     if (const auto* p = statePayload.find("path"); p && p->isString() && !p->asString().empty()) {
         live.lastDiagnosticsPath = p->asString();

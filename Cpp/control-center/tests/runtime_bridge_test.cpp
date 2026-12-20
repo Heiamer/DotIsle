@@ -831,6 +831,82 @@ int main() {
         }
     }
 
+    // URL allowlist validation, openUrl dispatch, updateReview, and gesturePractice command handling
+    {
+        CC_CHECK(isAllowedExternalUrl("https://github.com/Heiamer/DotIsle/issues"));
+        CC_CHECK(isAllowedExternalUrl("ms-settings:privacy-notifications"));
+        CC_CHECK(isAllowedExternalUrl("ms-settings:notifications"));
+        CC_CHECK(!isAllowedExternalUrl("http://github.com/Heiamer/DotIsle/issues"));
+        CC_CHECK(!isAllowedExternalUrl("file:///C:/Windows/System32/cmd.exe"));
+        CC_CHECK(!isAllowedExternalUrl("ms-settings:windowsupdate"));
+        CC_CHECK(!isAllowedExternalUrl("javascript:alert(1)"));
+        CC_CHECK(!isAllowedExternalUrl("https://user@evil.example/issues"));
+        CC_CHECK(!isAllowedExternalUrl("https://github.com/Heiamer/DotIsle/issues --arg"));
+        CC_CHECK(!isAllowedExternalUrl(""));
+
+        ControlCenterState st{};
+        std::vector<std::string> openedUrls;
+        PlatformOps ops{};
+        ops.openUrl = [&](std::string_view url) {
+            openedUrls.emplace_back(url);
+            return true;
+        };
+        auto ipc = [](std::string_view cmd, const JsonValue& val) -> IpcResponse {
+            if (cmd == "updateReview") {
+                auto payload = parseJson(R"json({
+                    "version": "5.7.0",
+                    "releaseNotes": "Wave 4 changelog notes"
+                })json");
+                return IpcResponse{true, {}, *payload, false};
+            }
+            if (cmd == "gesturePractice") {
+                const std::string act =
+                    (val.isObject() && val.find("action") != nullptr) ? val.find("action")->asString() : "";
+                if (act == "start") {
+                    auto payload = parseJson(R"json({
+                        "practice": {"id": "cc-onboarding", "index": 0, "total": 5, "step": "clickExpand"}
+                    })json");
+                    return IpcResponse{true, {}, *payload, false};
+                }
+                return IpcResponse{true, {}, JsonValue::object(), false};
+            }
+            return IpcResponse{false, "offline", JsonValue::object(), true};
+        };
+
+        RuntimeBridge bridge(st, ipc, root / "url-test", ops);
+        auto cb = bridge.makeCallbacks();
+
+        // Allowlisted URLs succeed; disallowed URL is blocked before reaching PlatformOps::openUrl
+        cb.onSystemCommand("openUrl", JsonValue("https://github.com/Heiamer/DotIsle/issues"));
+        cb.onSystemCommand("openUrl", JsonValue("ms-settings:privacy-notifications"));
+        cb.onSystemCommand("openUrl", JsonValue("ms-settings:arbitrary"));
+        CC_CHECK(openedUrls.size() == 2);
+        CC_CHECK(openedUrls[0] == "https://github.com/Heiamer/DotIsle/issues");
+        CC_CHECK(openedUrls[1] == "ms-settings:privacy-notifications");
+        CC_CHECK(st.systemStatusBannerSeverity == StatusBannerSeverity::Error);
+
+        // updateReview populates releaseNotes and expands the changelog block
+        cb.onSystemCommand("updateReview", JsonValue(nullptr));
+        CC_CHECK(st.live.softwareUpdate.releaseNotes == "Wave 4 changelog notes");
+        CC_CHECK(st.releaseNotesExpanded);
+
+        // gesturePractice start & skip
+        JsonValue startPayload = JsonValue::object();
+        startPayload.set("id", "cc-onboarding");
+        startPayload.set("action", "start");
+        cb.onSystemCommand("gesturePractice", startPayload);
+        CC_CHECK(st.live.gesturePractice.active);
+        CC_CHECK(st.live.gesturePractice.step == "clickExpand");
+
+        JsonValue skipPayload = JsonValue::object();
+        skipPayload.set("id", "cc-onboarding");
+        skipPayload.set("action", "skip");
+        cb.onSystemCommand("gesturePractice", skipPayload);
+        CC_CHECK(!st.live.gesturePractice.active);
+        CC_CHECK(st.store.settings().gestureTutorialSeen);
+        CC_CHECK(st.store.settings().gesturePracticeSeen);
+    }
+
     fs::remove_all(root, ec);
     std::cout << "runtime_bridge_test PASSED\n";
     return 0;

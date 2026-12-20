@@ -127,6 +127,17 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .calendarSourceUrlValue = state_.calendarSourceUrlInput.value,
         .calendarSourceUsernameValue = state_.calendarSourceUsernameInput.value,
         .calendarSourceCredentialValue = state_.calendarSourceCredentialInput.value,
+        .gestureTutorialSeen = s.gestureTutorialSeen,
+        .gesturePracticeSeen = s.gesturePracticeSeen,
+        .gesturePracticeActive = state_.live.gesturePractice.active,
+        .gesturePracticeIndex = state_.live.gesturePractice.index,
+        .gesturePracticeTotal = state_.live.gesturePractice.total,
+        .gesturePracticeStep = state_.live.gesturePractice.step,
+        .notificationAccess = state_.live.notificationAccess,
+        .autoStart = s.autoStart,
+        .softwareUpdatePhase = state_.live.softwareUpdate.phase,
+        .softwareUpdateReleaseNotes = state_.live.softwareUpdate.releaseNotes,
+        .releaseNotesExpanded = state_.releaseNotesExpanded,
     };
 }
 
@@ -1313,6 +1324,72 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
 
     // --- Integrations, Notifications & Mailbox Page (Phase 4) ---
+    if (item.id == "btn_notif_open_windows_settings" || item.id == "btn_onboarding_notif_settings") {
+        emitSystemCommand("openUrl", JsonValue("ms-settings:privacy-notifications"));
+        return true;
+    }
+    if (item.id == "btn_notif_recheck_access" || item.id == "btn_onboarding_notif_recheck") {
+        if (!state_.live.connected) {
+            state_.setStatusBanner(trState(state_, "cc.onboarding.gesture_offline_hint",
+                                           "灵动岛未运行，启动灵动岛后即可进行手势实操与权限检测"),
+                                   StatusBannerSeverity::Warning);
+            return true;
+        }
+        emitAction("notificationRecheck");
+        return true;
+    }
+    if (item.id == "btn_onboarding_gesture_start" || item.id == "btn_island_replay_gesture") {
+        if (!state_.live.connected) {
+            state_.setStatusBanner(trState(state_, "cc.onboarding.gesture_offline_hint",
+                                           "灵动岛未运行，启动灵动岛后即可进行手势实操与权限检测"),
+                                   StatusBannerSeverity::Warning);
+            return true;
+        }
+        JsonValue payload = JsonValue::object();
+        payload.set("id", state_.gesturePracticeSessionId.empty() ? std::string("cc-onboarding")
+                                                                  : state_.gesturePracticeSessionId);
+        payload.set("action", "start");
+        emitSystemCommand("gesturePractice", payload);
+        return true;
+    }
+    if (item.id == "btn_onboarding_gesture_finish") {
+        JsonValue payload = JsonValue::object();
+        payload.set("id", state_.gesturePracticeSessionId.empty() ? std::string("cc-onboarding")
+                                                                  : state_.gesturePracticeSessionId);
+        payload.set("action", "finish");
+        emitSystemCommand("gesturePractice", payload);
+        return true;
+    }
+    if (item.id == "btn_onboarding_gesture_cancel") {
+        JsonValue payload = JsonValue::object();
+        payload.set("id", state_.gesturePracticeSessionId.empty() ? std::string("cc-onboarding")
+                                                                  : state_.gesturePracticeSessionId);
+        payload.set("action", "cancel");
+        emitSystemCommand("gesturePractice", payload);
+        return true;
+    }
+    if (item.id == "btn_onboarding_monitor") {
+        state_.highlightedCardId = "card_multi_monitor";
+        state_.setStatusBanner(
+            trState(state_, "cc.onboarding.monitor_hint", "请在下方「多显示器独立灵动岛」卡片中确认目标屏幕摆放"),
+            StatusBannerSeverity::Info);
+        return true;
+    }
+    if (item.id == "btn_onboarding_autostart") {
+        s.autoStart = !s.autoStart;
+        emitSetting("AutoStart", s.autoStart);
+        return true;
+    }
+    if (item.id == "btn_onboarding_complete" || item.id == "btn_onboarding_dismiss") {
+        s.gestureTutorialSeen = true;
+        s.gesturePracticeSeen = true;
+        JsonValue payload = JsonValue::object();
+        payload.set("id", state_.gesturePracticeSessionId.empty() ? std::string("cc-onboarding")
+                                                                  : state_.gesturePracticeSessionId);
+        payload.set("action", "skip");
+        emitSystemCommand("gesturePractice", payload);
+        return true;
+    }
     if (item.id == "btn_int_refresh") {
         emitAction("notificationRecheck");
         emitAction("aiQuotaRefresh");
@@ -2216,6 +2293,17 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         state_.live.softwareUpdate.phase = "cancelled";
         state_.live.softwareUpdate.message = trState(state_, "cc.banner.update_ready_cancelled", "已取消就绪的更新");
         emitSystemCommand("updateCancel", JsonValue(nullptr));
+        return true;
+    }
+    if (item.id == "btn_sys_update_changelog") {
+        state_.releaseNotesExpanded = !state_.releaseNotesExpanded;
+        if (state_.releaseNotesExpanded && state_.live.softwareUpdate.releaseNotes.empty()) {
+            emitSystemCommand("updateReview", JsonValue(nullptr));
+        }
+        return true;
+    }
+    if (item.id == "btn_sys_github_issues") {
+        emitSystemCommand("openUrl", JsonValue("https://github.com/Heiamer/DotIsle/issues"));
         return true;
     }
 

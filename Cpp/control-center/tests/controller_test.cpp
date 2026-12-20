@@ -1289,6 +1289,71 @@ int main() {
         assertMatchesFreshLayout();
     }
 
+    // 19. Changelog review, GitHub Issues dispatch, onboarding checklist, and notification denied recovery
+    {
+        ControlCenterState st{};
+        st.viewportWidth = 1280.0f;
+        st.viewportHeight = 2800.0f;
+        st.live.connected = true;
+        st.live.notificationAccess = "denied";
+        st.store.settings().gestureTutorialSeen = false;
+
+        std::vector<std::string> sysCmds;
+        std::vector<JsonValue> sysPayloads;
+        std::vector<std::string> actCmds;
+        ControllerCallbacks cbs{};
+        cbs.onSystemCommand = [&](std::string_view cmd, const JsonValue& payload) {
+            sysCmds.emplace_back(cmd);
+            sysPayloads.push_back(payload);
+        };
+        cbs.onActionCommand = [&](std::string_view cmd) { actCmds.emplace_back(cmd); };
+
+        Controller c(st, cbs);
+        auto clickItem = [&](std::string_view id) {
+            const auto& tree = c.cachedLayout();
+            const auto* item = tree.findById(id);
+            CC_CHECK(item != nullptr);
+            const float cx = item->rect.x + item->rect.w * 0.5f;
+            const float cy = item->rect.y + item->rect.h * 0.5f;
+            c.onPointerDown(cx, cy);
+            c.onPointerUp(cx, cy);
+        };
+
+        // Island page onboarding checklist: start gesture practice & dismiss
+        st.activePage = PageId::Island;
+        clickItem("btn_onboarding_gesture_start");
+        CC_CHECK(!sysCmds.empty() && sysCmds.back() == "gesturePractice");
+        CC_CHECK(sysPayloads.back().isObject() && sysPayloads.back().find("action")->asString() == "start");
+
+        clickItem("btn_onboarding_dismiss");
+        CC_CHECK(st.store.settings().gestureTutorialSeen);
+        CC_CHECK(sysCmds.back() == "gesturePractice");
+        CC_CHECK(sysPayloads.back().isObject() && sysPayloads.back().find("action")->asString() == "skip");
+        CC_CHECK(c.cachedLayout().findById("card_island_onboarding") == nullptr);
+
+        // Notifications page denied recovery banner buttons
+        st.activePage = PageId::NotificationsDevices;
+        clickItem("btn_notif_open_windows_settings");
+        CC_CHECK(sysCmds.back() == "openUrl");
+        CC_CHECK(sysPayloads.back().isString() && sysPayloads.back().asString() == "ms-settings:privacy-notifications");
+
+        clickItem("btn_notif_recheck_access");
+        CC_CHECK(!actCmds.empty() && actCmds.back() == "notificationRecheck");
+
+        // System page changelog review & GitHub Issues link
+        st.activePage = PageId::System;
+        st.live.softwareUpdate.phase = "available";
+        st.live.softwareUpdate.releaseNotes.clear();
+        clickItem("btn_sys_update_changelog");
+        CC_CHECK(st.releaseNotesExpanded);
+        CC_CHECK(sysCmds.back() == "updateReview");
+
+        clickItem("btn_sys_github_issues");
+        CC_CHECK(sysCmds.back() == "openUrl");
+        CC_CHECK(sysPayloads.back().isString() &&
+                 sysPayloads.back().asString() == "https://github.com/Heiamer/DotIsle/issues");
+    }
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }

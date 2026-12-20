@@ -731,6 +731,42 @@ int main() {
         CC_CHECK(store.settings().persistent.groupOrder[0] == "env");
     }
 
+    // Gesture practice IPC encoding & live snapshot parsing + releaseNotes reply parsing
+    {
+        const std::string encoded = encodeGesturePracticeRequest("cc-onboarding", "start");
+        CC_CHECK(!encoded.empty() && encoded.back() == '\n');
+        auto req = parseJson(encoded);
+        CC_CHECK(req.has_value() && req->isObject());
+        CC_CHECK(req->find("command") != nullptr && req->find("command")->asString() == "gesturePractice");
+        const auto* val = req->find("value");
+        CC_CHECK(val != nullptr && val->isObject());
+        CC_CHECK(val->find("id")->asString() == "cc-onboarding");
+        CC_CHECK(val->find("action")->asString() == "start");
+
+        auto snapActive = parseJson(R"json({
+            "settings": {"GestureTutorialSeen": false},
+            "gesturePractice": {"id": "cc-onboarding", "index": 1, "total": 5, "step": "clickCollapse"},
+            "releaseNotes": "v5.7.0 Changelog"
+        })json");
+        CC_CHECK(snapActive.has_value());
+        IslandLiveSnapshot live{};
+        SettingsStore store{};
+        applyStateSnapshot(*snapActive, live, store);
+        CC_CHECK(live.gesturePractice.active);
+        CC_CHECK(live.gesturePractice.id == "cc-onboarding");
+        CC_CHECK(live.gesturePractice.index == 1);
+        CC_CHECK(live.gesturePractice.total == 5);
+        CC_CHECK(live.gesturePractice.step == "clickCollapse");
+        CC_CHECK(live.softwareUpdate.releaseNotes == "v5.7.0 Changelog");
+
+        // Full state snapshot omitting gesturePractice clears active practice session
+        auto snapInactive = parseJson(R"json({"settings": {"GestureTutorialSeen": true}})json");
+        CC_CHECK(snapInactive.has_value());
+        applyStateSnapshot(*snapInactive, live, store);
+        CC_CHECK(!live.gesturePractice.active);
+        CC_CHECK(store.settings().gestureTutorialSeen);
+    }
+
     std::cout << "ipc_protocol_test PASSED\n";
     return 0;
 }

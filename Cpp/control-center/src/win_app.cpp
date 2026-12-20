@@ -147,6 +147,10 @@ WinApp::WinApp() {
         PlatformOps liveOps = makeNativePlatformOps(currentExeDir(), hwnd_);
         return liveOps.openDirectory ? liveOps.openDirectory(dir) : false;
     };
+    ops.openUrl = [this](std::string_view url) {
+        PlatformOps liveOps = makeNativePlatformOps(currentExeDir(), hwnd_);
+        return liveOps.openUrl ? liveOps.openUrl(url) : false;
+    };
     ops.pickBackupSavePath = [this](const std::filesystem::path& defaultDir,
                                     const std::string& suggestedFilename) -> std::optional<std::filesystem::path> {
         PlatformOps liveOps = makeNativePlatformOps(currentExeDir(), hwnd_);

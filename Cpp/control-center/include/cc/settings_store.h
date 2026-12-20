@@ -133,10 +133,12 @@ struct IslandSettings {
 
     HotkeyConfig hotkeys{};
 
-    bool autoCheckUpdatesEnabled = false;
+    bool autoCheckUpdatesEnabled = true;
     std::string updateChannel = "stable"; // "stable", "beta"
     std::string updateSource = "gitcode"; // "gitcode", "github", "gitee"
     std::string language = "auto";        // "auto", "zh-CN", "en-US"
+    bool gestureTutorialSeen = false;
+    bool gesturePracticeSeen = false;
 
     // Step 5: Multi-monitor independent islands & lightweight plugin cards
     MultiMonitorSettings multiMonitor{};

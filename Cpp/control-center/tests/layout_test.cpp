@@ -603,6 +603,66 @@ int main() {
             const auto* credItem = davTree.findById("input_calendar_source_credential");
             CC_CHECK(credItem != nullptr && credItem->password);
         }
+
+        // System page: release notes block & GitHub Issues feedback button
+        {
+            ControlCenterState st{};
+            st.activePage = PageId::System;
+            st.live.softwareUpdate.phase = "available";
+            st.live.softwareUpdate.version = "5.7.0";
+            st.live.softwareUpdate.releaseNotes = "Line 1\nLine 2";
+            const auto tree = computeLayout(st, theme);
+            CC_CHECK(tree.findById("btn_sys_update_changelog") != nullptr);
+            const auto* notes = tree.findById("card_sys_release_notes");
+            CC_CHECK(notes != nullptr);
+            CC_CHECK(notes->subtitle.contains("Line 1"));
+            const auto* issuesBtn = tree.findById("btn_sys_github_issues");
+            CC_CHECK(issuesBtn != nullptr && issuesBtn->interactive);
+        }
+
+        // Island page: onboarding checklist visible when GestureTutorialSeen is false, hidden when true
+        {
+            ControlCenterState st{};
+            st.activePage = PageId::Island;
+            st.live.connected = true;
+            st.live.notificationAccess = "denied";
+            st.store.settings().gestureTutorialSeen = false;
+            const auto firstRunTree = computeLayout(st, theme);
+            CC_CHECK(firstRunTree.findById("card_island_onboarding") != nullptr);
+            CC_CHECK(firstRunTree.findById("btn_onboarding_gesture_start") != nullptr);
+            CC_CHECK(firstRunTree.findById("btn_onboarding_monitor") != nullptr);
+            CC_CHECK(firstRunTree.findById("btn_onboarding_autostart") != nullptr);
+            CC_CHECK(firstRunTree.findById("card_onboarding_notif_denied") != nullptr);
+            CC_CHECK(firstRunTree.findById("btn_onboarding_notif_settings") != nullptr);
+            CC_CHECK(firstRunTree.findById("btn_onboarding_notif_recheck") != nullptr);
+            CC_CHECK(firstRunTree.findById("btn_island_replay_gesture") == nullptr);
+
+            st.store.settings().gestureTutorialSeen = true;
+            const auto returningTree = computeLayout(st, theme);
+            CC_CHECK(returningTree.findById("card_island_onboarding") == nullptr);
+            CC_CHECK(returningTree.findById("btn_island_replay_gesture") != nullptr);
+        }
+
+        // Notifications page: denied recovery banner visible iff connected && notificationAccess == "denied"
+        {
+            ControlCenterState st{};
+            st.activePage = PageId::NotificationsDevices;
+            st.live.connected = true;
+            st.live.notificationAccess = "denied";
+            const auto deniedTree = computeLayout(st, theme);
+            CC_CHECK(deniedTree.findById("card_notif_denied_banner") != nullptr);
+            CC_CHECK(deniedTree.findById("btn_notif_open_windows_settings") != nullptr);
+            CC_CHECK(deniedTree.findById("btn_notif_recheck_access") != nullptr);
+
+            st.live.notificationAccess = "granted";
+            const auto grantedTree = computeLayout(st, theme);
+            CC_CHECK(grantedTree.findById("card_notif_denied_banner") == nullptr);
+
+            st.live.connected = false;
+            st.live.notificationAccess = "denied";
+            const auto offlineTree = computeLayout(st, theme);
+            CC_CHECK(offlineTree.findById("card_notif_denied_banner") == nullptr);
+        }
     }
 
     std::cout << "layout_test PASSED\n";

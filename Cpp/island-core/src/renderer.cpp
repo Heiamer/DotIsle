@@ -2428,6 +2428,13 @@ struct Renderer::Resources {
             drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter,
                            frame.pressed == Control::residentCenter,
                            i18n::tr("island.card.clock.btn.center", L"控制中心"), 62, ea, origin);
+            if (card.updateAvailable) {
+                const auto& centerBtn = btns[2].second;
+                const D2D1_POINT_2F dotCenter =
+                    D2D1::Point2F(origin.x + centerBtn.left + centerBtn.width - 7.f, origin.y + centerBtn.top + 7.f);
+                dc->FillEllipse(D2D1::Ellipse(dotCenter, 4.5f, 4.5f), brush(0x0d1117u, 0.85f * ea));
+                dc->FillEllipse(D2D1::Ellipse(dotCenter, 3.2f, 3.2f), brush(pal.accentCoral, 0.96f * ea));
+            }
             return;
         }
 

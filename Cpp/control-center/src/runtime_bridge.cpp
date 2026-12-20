@@ -220,6 +220,15 @@ bool openDirectoryInExplorerImpl(const std::filesystem::path& dir, HWND hwnd) {
     return res > 32;
 }
 
+bool openUrlInShellImpl(std::string_view url, HWND hwnd) {
+    if (!isAllowedExternalUrl(url)) return false;
+    const std::wstring wUrl = utf8ToWide(url);
+    if (wUrl.empty()) return false;
+    const INT_PTR res =
+        reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    return res > 32;
+}
+
 bool launchStandaloneUpdaterImpl(const std::filesystem::path& exeDir, std::string& outMessage) {
     const std::filesystem::path updaterExe = exeDir / L"DotIsle.Updater.exe";
     std::error_code ec;
@@ -439,6 +448,32 @@ bool isSafeLocalDataDirectoryPath(std::string_view raw) noexcept {
 #endif
 }
 
+bool isAllowedExternalUrl(std::string_view url) noexcept {
+    if (url.empty() || url.size() > 512u) return false;
+    for (unsigned char c : url) {
+        if (c <= 0x20u || c >= 0x7Fu || c == '"' || c == '<' || c == '>' || c == '\\' || c == '`') {
+            return false;
+        }
+    }
+    const std::string lower = toLowerAscii(url);
+    // Explicitly allowlisted Windows Settings deep links only.
+    if (lower == "ms-settings:privacy-notifications" || lower == "ms-settings:notifications") {
+        return true;
+    }
+    constexpr std::string_view kHttpsPrefix = "https://";
+    if (!lower.starts_with(kHttpsPrefix)) {
+        return false;
+    }
+    const std::string_view rest = url.substr(kHttpsPrefix.size());
+    const std::size_t slashPos = rest.find('/');
+    const std::string_view authority = (slashPos == std::string_view::npos) ? rest : rest.substr(0, slashPos);
+    if (authority.empty() || authority.contains('@') || !authority.contains('.') || authority.front() == '.' ||
+        authority.back() == '.') {
+        return false;
+    }
+    return true;
+}
+
 std::filesystem::path resolveDataDirectory(const std::filesystem::path& exeDir, const std::filesystem::path& cliDataDir,
                                            const std::filesystem::path& envDataDir,
                                            const std::filesystem::path& appDataDir) {
@@ -633,6 +668,7 @@ PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* win
 #ifdef _WIN32
     HWND hwnd = reinterpret_cast<HWND>(windowHandle);
     ops.openDirectory = [hwnd](const std::filesystem::path& dir) { return openDirectoryInExplorerImpl(dir, hwnd); };
+    ops.openUrl = [hwnd](std::string_view url) { return openUrlInShellImpl(url, hwnd); };
     ops.writeAutoStart = [exeDir](bool enabled) { return writeWindowsAutoStartImpl(enabled, exeDir); };
     ops.readAutoStart = []() -> std::optional<bool> { return readWindowsAutoStartImpl(); };
     ops.launchUpdater = [exeDir](std::string& outMessage) { return launchStandaloneUpdaterImpl(exeDir, outMessage); };
@@ -647,6 +683,7 @@ PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* win
     (void)exeDir;
     (void)windowHandle;
     ops.openDirectory = [](const std::filesystem::path&) { return false; };
+    ops.openUrl = [](std::string_view) { return false; };
     ops.writeAutoStart = [](bool) { return false; };
     ops.readAutoStart = []() -> std::optional<bool> { return std::nullopt; };
     ops.launchUpdater = [](std::string& outMessage) {
@@ -1185,6 +1222,27 @@ void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonV
 }
 
 void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValue& payload) {
+    if (command == "openUrl") {
+        std::string url;
+        if (payload.isString()) {
+            url = payload.asString();
+        } else if (payload.isObject()) {
+            if (const auto* u = payload.find("url"); u && u->isString()) {
+                url = u->asString();
+            }
+        }
+        if (!isAllowedExternalUrl(url)) {
+            state_.setStatusBanner(trState(state_, "cc.runtime.open_url_blocked", "已拦截不受支持的外部链接"),
+                                   StatusBannerSeverity::Error);
+            return;
+        }
+        const bool ok = ops_.openUrl ? ops_.openUrl(url) : false;
+        state_.setStatusBanner(
+            ok ? formatPlaceholder(trState(state_, "cc.runtime.open_url_ok", "已打开链接：{url}"), "{url}", url)
+               : formatPlaceholder(trState(state_, "cc.runtime.open_url_failed", "无法打开链接：{url}"), "{url}", url),
+            ok ? StatusBannerSeverity::Info : StatusBannerSeverity::Error);
+        return;
+    }
     if (command == "launchIsland") {
         std::string msg;
         if (ops_.launchIsland && ops_.launchIsland(msg)) {
@@ -1323,7 +1381,11 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
         req.offlineSnapshot = state_.store;
         req.offlinePath = settingsFilePath();
         req.dataDir = activeDataDir();
-        req.needsOfflinePersist = (command == "resetAppearance" || command == "resetSettingsColors");
+        req.needsOfflinePersist =
+            (command == "resetAppearance" || command == "resetSettingsColors" ||
+             (command == "gesturePractice" && payload.isObject() && payload.find("action") != nullptr &&
+              payload.find("action")->isString() &&
+              (payload.find("action")->asString() == "skip" || payload.find("action")->asString() == "finish")));
         req.refreshStateOnSuccess =
             (command == "renderRetry" || command == "resetAppearance" || command == "resetSettingsColors");
         if (command == "collectLogs") {
@@ -1347,7 +1409,10 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
     }
     if (resp.offline) {
         if (command == "updateChannel" || command == "updateSource" || command == "resetAppearance" ||
-            command == "resetSettingsColors" || command == "setMultiMonitorConfig" || command == "setMonitorPolicy") {
+            command == "resetSettingsColors" || command == "setMultiMonitorConfig" || command == "setMonitorPolicy" ||
+            (command == "gesturePractice" && payload.isObject() && payload.find("action") != nullptr &&
+             payload.find("action")->isString() &&
+             (payload.find("action")->asString() == "skip" || payload.find("action")->asString() == "finish"))) {
             if (state_.store.saveToFile(settingsFilePath())) {
                 res.persistedOffline = true;
             } else {
@@ -1859,6 +1924,26 @@ bool RuntimeBridge::applyCommandResult(const AsyncCommandResult& result) {
         if (resp.success) {
             state_.live.connected = true;
             applyStateSnapshot(resp.payload, state_.live, state_.store);
+            if (command == "updateReview") {
+                state_.releaseNotesExpanded = true;
+            } else if (command == "gesturePractice") {
+                std::string act;
+                if (result.payload.isObject()) {
+                    if (const auto* a = result.payload.find("action"); a && a->isString()) {
+                        act = a->asString();
+                    }
+                }
+                if (act == "skip" || act == "finish") {
+                    state_.store.settings().gestureTutorialSeen = true;
+                    state_.store.settings().gesturePracticeSeen = true;
+                    state_.store.syncToRaw();
+                    state_.live.gesturePractice = GesturePracticeLiveState{};
+                    state_.setStatusBanner(trState(state_, "cc.onboarding.completed_banner", "已完成首次使用引导清单"),
+                                           StatusBannerSeverity::Info);
+                } else if (act == "cancel") {
+                    state_.live.gesturePractice = GesturePracticeLiveState{};
+                }
+            }
             if (command == "collectLogs" && !state_.live.lastDiagnosticsPath.empty()) {
                 state_.setStatusBanner(
                     formatPlaceholder(trState(state_, "cc.runtime.diag_exported", "诊断快照已导出：{path}"), "{path}",
@@ -1931,6 +2016,33 @@ bool RuntimeBridge::applyCommandResult(const AsyncCommandResult& result) {
                             : msg;
                     state_.setStatusBanner(state_.live.softwareUpdate.message, StatusBannerSeverity::Error);
                 }
+                return true;
+            }
+            if (command == "gesturePractice") {
+                std::string act;
+                if (result.payload.isObject()) {
+                    if (const auto* a = result.payload.find("action"); a && a->isString()) {
+                        act = a->asString();
+                    }
+                }
+                if (act == "skip" || act == "finish") {
+                    state_.store.settings().gestureTutorialSeen = true;
+                    state_.store.settings().gesturePracticeSeen = true;
+                    state_.store.syncToRaw();
+                    state_.live.gesturePractice = GesturePracticeLiveState{};
+                    setOfflinePersistBanner(trState(state_, "cc.onboarding.offline_dismissed",
+                                                    "离线模式：已收起首次使用引导清单并保存至 settings.json"));
+                    return true;
+                }
+                state_.setStatusBanner(trState(state_, "cc.onboarding.gesture_offline_hint",
+                                               "灵动岛未运行，启动灵动岛后即可进行手势实操练习"),
+                                       StatusBannerSeverity::Warning);
+                return true;
+            }
+            if (command == "updateReview") {
+                state_.setStatusBanner(
+                    trState(state_, "cc.system.changelog_offline_hint", "离线模式：灵动岛未运行，无法拉取最新更新日志"),
+                    StatusBannerSeverity::Warning);
                 return true;
             }
             state_.setStatusBanner(
