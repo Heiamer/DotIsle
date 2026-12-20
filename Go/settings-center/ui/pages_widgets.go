@@ -110,6 +110,74 @@ func normalizeWidgetMaterial(key string, dark bool) string {
 	return prefs.NormalizeWidgetMaterial(key, dark)
 }
 
+// couiWidgetPreviewBaseRadiusDP 对齐 suqi8/coui 卡片 24dp 基准圆角，预览阶段按缩放比例等比换算。
+const couiWidgetPreviewBaseRadiusDP float32 = 24
+
+// widgetThemePreviewSpec 描述桌面小组件主题预览卡片的颜色与圆角规格。
+// 仅对 couiLight / couiDark 启用 suqi8/coui（浅白 #FFFFFF / 深 #1AFFFFFF + 主色 #0080FF/#1A8CFF + 24dp 比例圆角）；
+// 42 款经典 solidLight / solidDark 保持原有原生预览与配置能力 100% 不变。
+type widgetThemePreviewSpec struct {
+	isCoui          bool
+	stageBg         uint32
+	cardSurfaceRGB  uint32
+	cardSurfaceA    float64
+	cardBackdropRGB uint32
+	hasBackdrop     bool
+	accentRGB       uint32
+	borderRGB       uint32
+	borderA         float64
+	textRGB         uint32
+	baseRadiusDP    float32
+}
+
+func widgetThemePreviewForMaterial(material string) widgetThemePreviewSpec {
+	switch material {
+	case "couiLight":
+		return widgetThemePreviewSpec{
+			isCoui:         true,
+			stageBg:        0xF0F1F2,
+			cardSurfaceRGB: 0xFFFFFF,
+			cardSurfaceA:   1.0,
+			accentRGB:      0x0080FF,
+			borderRGB:      0x000000,
+			borderA:        0.08,
+			textRGB:        0x1A1A1A,
+			baseRadiusDP:   couiWidgetPreviewBaseRadiusDP,
+		}
+	case "couiDark":
+		return widgetThemePreviewSpec{
+			isCoui:          true,
+			stageBg:         0x000000,
+			cardBackdropRGB: 0x000000,
+			hasBackdrop:     true,
+			cardSurfaceRGB:  0xFFFFFF,
+			cardSurfaceA:    float64(0x1A) / 255,
+			accentRGB:       0x1A8CFF,
+			borderRGB:       0xFFFFFF,
+			borderA:         0.14,
+			textRGB:         0xF2F2F2,
+			baseRadiusDP:    couiWidgetPreviewBaseRadiusDP,
+		}
+	default:
+		return widgetThemePreviewSpec{}
+	}
+}
+
+// scaledRadius 按预览缩放比例返回等比圆角（基于 24dp 基准圆角）。
+func (s widgetThemePreviewSpec) scaledRadius(scale float32) float32 {
+	if !s.isCoui || s.baseRadiusDP <= 0 {
+		return 0
+	}
+	if scale <= 0 {
+		return s.baseRadiusDP
+	}
+	r := s.baseRadiusDP * scale
+	if r < 8 {
+		r = 8
+	}
+	return r
+}
+
 func widgetMaterialLabel(key string) string {
 	for _, m := range widgetMaterials {
 		if m.key == key {

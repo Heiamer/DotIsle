@@ -685,3 +685,68 @@ func TestWidgetLibraryNoVisibleKindJargon(t *testing.T) {
 	tt.Frame()
 	checkNoKind(t, tt.Texts())
 }
+
+func TestWidgetThemePreviewSpecCouiAndClassicParity(t *testing.T) {
+	if len(widgetKindLabels) != 42 {
+		t.Fatalf("widgetKindLabels = %d, want 42 classic widgets preserved", len(widgetKindLabels))
+	}
+
+	light := widgetThemePreviewForMaterial("couiLight")
+	if !light.isCoui {
+		t.Fatal("couiLight should enable COUI preview spec")
+	}
+	if light.cardSurfaceRGB != 0xFFFFFF || math.Abs(light.cardSurfaceA-1.0) > 1e-6 {
+		t.Errorf("couiLight surface = #%06X alpha %.3f, want #FFFFFF alpha 1.0", light.cardSurfaceRGB, light.cardSurfaceA)
+	}
+	if light.accentRGB != 0x0080FF {
+		t.Errorf("couiLight accent = #%06X, want #0080FF", light.accentRGB)
+	}
+	if light.baseRadiusDP != 24 || light.scaledRadius(1.0) != 24 || math.Abs(float64(light.scaledRadius(0.5)-12)) > 1e-4 {
+		t.Errorf("couiLight radius base=%.1f s1=%.1f s0.5=%.1f, want 24/24/12", light.baseRadiusDP, light.scaledRadius(1.0), light.scaledRadius(0.5))
+	}
+
+	dark := widgetThemePreviewForMaterial("couiDark")
+	wantDarkAlpha := float64(0x1A) / 255
+	if !dark.isCoui {
+		t.Fatal("couiDark should enable COUI preview spec")
+	}
+	if dark.cardSurfaceRGB != 0xFFFFFF || math.Abs(dark.cardSurfaceA-wantDarkAlpha) > 1e-6 {
+		t.Errorf("couiDark surface = #%06X alpha %.4f, want #1AFFFFFF (alpha %.4f)", dark.cardSurfaceRGB, dark.cardSurfaceA, wantDarkAlpha)
+	}
+	if dark.accentRGB != 0x1A8CFF {
+		t.Errorf("couiDark accent = #%06X, want #1A8CFF", dark.accentRGB)
+	}
+	if dark.baseRadiusDP != 24 || dark.scaledRadius(1.0) != 24 || math.Abs(float64(dark.scaledRadius(0.5)-12)) > 1e-4 {
+		t.Errorf("couiDark radius base=%.1f s1=%.1f s0.5=%.1f, want 24/24/12", dark.baseRadiusDP, dark.scaledRadius(1.0), dark.scaledRadius(0.5))
+	}
+
+	for _, classic := range []string{"solidLight", "solidDark", ""} {
+		spec := widgetThemePreviewForMaterial(classic)
+		if spec.isCoui || spec.scaledRadius(1.0) != 0 {
+			t.Errorf("classic material %q unexpectedly enabled COUI preview spec: %+v", classic, spec)
+		}
+	}
+
+	// Render gallery under all four themes and verify widgetAdd preserves each material key.
+	for _, mat := range []string{"solidDark", "solidLight", "couiLight", "couiDark"} {
+		app := newTestApp(t)
+		app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
+		app.setWidgetLibraryValue("_material", mat)
+		var got map[string]any
+		app.onCommand = func(name string, value any) {
+			if name == "widgetAdd" {
+				got, _ = value.(map[string]any)
+			}
+		}
+		tt := ui.NewTester(func(c *ui.Context) {
+			app.appleWidgetsGallery(c, 0, 0, 900)
+		}, 900, 760)
+		tt.Frame()
+		if err := tt.Click("添加到桌面"); err != nil {
+			t.Fatalf("material %q click add: %v", mat, err)
+		}
+		if got == nil || got["material"] != mat {
+			t.Fatalf("material %q widgetAdd payload = %v, want material=%q", mat, got, mat)
+		}
+	}
+}
