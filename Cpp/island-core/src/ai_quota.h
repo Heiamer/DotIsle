@@ -43,6 +43,42 @@ public:
     void triggerRefresh(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir,
                         bool force = false);
 
+    /// DPAPI 密文前缀（dpapi:v1:<base64>），用于 settings.json 等持久化存储中的凭据加密。
+    static constexpr std::wstring_view kDpapiPrefix = L"dpapi:v1:";
+
+    /// 判断 JSON 字段名是否为敏感凭据键（API Key / Relay Token / Session Cookie 等）。
+    static bool isSensitiveFieldKey(std::wstring_view key);
+
+    /// 判断字符串是否已采用 dpapi:v1: 前缀加密。
+    static bool isProtectedSecret(std::wstring_view value);
+
+    /// 使用 Windows DPAPI (CRYPTPROTECT_UI_FORBIDDEN) 加密敏感凭据并返回 dpapi:v1:<base64>。
+    /// 空字符串原样返回空字符串；加密失败返回 std::nullopt。
+    static std::optional<std::wstring> protectSecret(std::wstring_view plaintext);
+
+    /// 解密 dpapi:v1:<base64> 凭据；若无前缀则按历史明文兼容读入（并将 wasPlaintextOut 置为 true）。
+    /// 损坏密文或非法 Base64 安全降级返回 std::nullopt，绝不崩溃。
+    static std::optional<std::wstring> unprotectSecret(std::wstring_view stored, bool* wasPlaintextOut = nullptr);
+
+    /// 对 AiQuotaMonitor 配置对象中的敏感凭据字段执行 DPAPI 加密（历史明文自动升级）。
+    static Object protectConfigSecrets(const Object& settingsObj, bool* migratedOut = nullptr);
+
+    /// 对 AiQuotaSources 数组中的敏感凭据字段执行 DPAPI 加密（历史明文自动升级）。
+    static Array protectProfilesSecrets(const Array& profilesArr, bool* migratedOut = nullptr);
+
+    /// 脱敏过滤 profiles 数组用于对外状态快照，严禁回显任何明文或密文凭据。
+    static Array sanitizeProfilesForSnapshot(const Array& profilesArr);
+
+    /// 校验 HTTP 请求头名称与值，严格拦截 \r、\n、\0 等 CRLF 注入与控制字符。
+    static bool isSafeHeaderName(std::wstring_view name);
+    static bool isSafeHeaderValue(std::wstring_view value);
+
+    /// 校验用户可配置的中转站 / 自定义端点 URL：仅允许公网 HTTPS，拦截 SSRF、控制字符与非法协议。
+    static bool validateRelayUrl(std::wstring_view url, std::wstring* errorOut = nullptr);
+
+    /// 校验 WinHTTP 请求 URL（默认严格公网 HTTPS；仅本机守护进程可显式放行 127.0.0.1 回环）。
+    static bool isSafeRequestUrl(std::wstring_view url, bool allowLoopbackHttp = false);
+
     /// 校验来源 ID 是否为 32 位小写十六进制字符串。
     static bool isValidProfileId(std::wstring_view id);
 
@@ -95,6 +131,14 @@ private:
         std::vector<Metric> metrics;
     };
 
+    struct JobProfile {
+        std::wstring id;
+        std::wstring provider;
+        std::wstring site;
+        std::wstring name;
+        std::wstring inlineToken;
+    };
+
     struct Job {
         uint64_t gen = 0;
         bool enabled = false;
@@ -102,7 +146,7 @@ private:
         bool claude = false;
         bool antigravity = false;
         bool cursor = false;
-        std::vector<std::tuple<std::wstring, std::wstring, std::wstring, std::wstring>> profiles;
+        std::vector<JobProfile> profiles;
         std::filesystem::path dataDir;
     };
 

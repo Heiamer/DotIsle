@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -673,6 +674,89 @@ void testBackgroundScanWorkerNonBlockingHandoff() {
     fs::remove_all(tmpRoot, ec);
 }
 
+void testRecursiveWalkErrorResilienceAndWorkerExceptionGuard() {
+    namespace fs = std::filesystem;
+    const fs::path tmpRoot = fs::temp_directory_path() / "dotisle_ai_session_resilience_test";
+    std::error_code ec;
+    fs::remove_all(tmpRoot, ec);
+    fs::create_directories(tmpRoot / "claude" / "projects" / "valid", ec);
+    fs::create_directories(tmpRoot / "codex" / "sessions" / "2026" / "12" / "20", ec);
+    fs::create_directories(tmpRoot / "gemini" / "tmp" / "proj1" / "chats", ec);
+
+    // Valid files alongside broken symlink and symlink loop
+    {
+        std::ofstream f(tmpRoot / "claude" / "projects" / "valid" / "ok.jsonl");
+        f << "{\"type\":\"user\",\"sessionId\":\"cl-safe\",\"timestamp\":1700008000,\"message\":{\"content\":\"safe "
+             "walk\"}}\n";
+    }
+    {
+        std::ofstream f(tmpRoot / "codex" / "sessions" / "2026" / "12" / "20" / "rollout-safe.jsonl");
+        f << "{\"type\":\"session_meta\",\"timestamp\":1700008000,\"payload\":{\"id\":\"cx-safe\",\"model\":\"gpt-5\"}}"
+             "\n";
+    }
+    {
+        std::ofstream f(tmpRoot / "gemini" / "tmp" / "proj1" / "chats" / "session-safe.json");
+        f << R"({"sessionId":"gm-safe","startTime":1700008000,"lastUpdated":1700008010,"messages":[{"type":"user","content":"ok"}]})";
+    }
+
+    // Create a broken symlink and a directory symlink cycle (ignore if OS disallows symlinks)
+    fs::create_symlink(tmpRoot / "nonexistent_target", tmpRoot / "claude" / "projects" / "broken.jsonl", ec);
+    ec.clear();
+    fs::create_directory_symlink(tmpRoot / "codex" / "sessions", tmpRoot / "codex" / "sessions" / "loop", ec);
+    ec.clear();
+
+    // Create an unreadable subdirectory on POSIX
+    const fs::path deniedDir = tmpRoot / "gemini" / "tmp" / "denied";
+    fs::create_directories(deniedDir, ec);
+    fs::permissions(deniedDir, fs::perms::none, fs::perm_options::replace, ec);
+    ec.clear();
+
+    SessionTracker tracker;
+    ScanPaths paths;
+    paths.claudeDir = tmpRoot / "claude";
+    paths.codexDir = tmpRoot / "codex";
+    paths.geminiDir = tmpRoot / "gemini";
+
+    // Must not throw or hang even with broken symlink, symlink loop, and permission-denied dir
+    tracker.scanSources(paths, 1700008050);
+    assert(tracker.find("cl-safe").has_value());
+    assert(tracker.find("cx-safe").has_value());
+    assert(tracker.find("gm-safe").has_value());
+
+    // Restore permissions for cleanup
+    fs::permissions(deniedDir, fs::perms::owner_all, fs::perm_options::replace, ec);
+    fs::remove_all(tmpRoot, ec);
+
+    // Worker must survive an exception thrown by the scanner and continue processing subsequent refreshes
+    MonitorConfig cfg{};
+    cfg.enabled = true;
+    std::atomic<int> callCount{0};
+    std::atomic<int> readyCount{0};
+
+    SessionScanWorker worker;
+    worker.start(
+        cfg, ScanPaths{}, [&]() { readyCount.fetch_add(1, std::memory_order_release); }, 50,
+        [&](const MonitorConfig&, const ScanPaths&, int64_t nowSec, std::map<std::string, FileStamp, std::less<>>&) {
+            const int n = callCount.fetch_add(1, std::memory_order_acq_rel);
+            if (n == 0) {
+                throw std::runtime_error("simulated transient filesystem error");
+            }
+            ScanBatch b;
+            b.valid = true;
+            b.scannedAtSec = nowSec;
+            return b;
+        });
+
+    for (int i = 0; i < 200 && readyCount.load(std::memory_order_acquire) == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(callCount.load(std::memory_order_acquire) >= 2);
+    assert(readyCount.load(std::memory_order_acquire) >= 1);
+    auto batch = worker.takePendingBatch();
+    assert(batch.has_value() && batch->valid);
+    worker.stop();
+}
+
 } // namespace
 
 int main() {
@@ -683,6 +767,7 @@ int main() {
     testApprovalDecisionProtocolAndAtomicPersistence();
     testWindowFocusAdapterFallbackOrder();
     testBackgroundScanWorkerNonBlockingHandoff();
+    testRecursiveWalkErrorResilienceAndWorkerExceptionGuard();
     std::cout << "ai_session_test: all tests passed!\n";
     return 0;
 }

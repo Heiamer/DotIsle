@@ -1234,16 +1234,62 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
         batch.updatedOrigins[key] = parser(*content);
     };
 
+    auto safeDirectoryWalk = [](const std::filesystem::path& dir, auto&& onEntry) {
+        try {
+            std::error_code walkEc;
+            if (!std::filesystem::is_directory(dir, walkEc) || walkEc) return;
+            std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied,
+                                                   walkEc);
+            std::filesystem::directory_iterator end;
+            while (!walkEc && it != end) {
+                bool shouldContinue = true;
+                try {
+                    shouldContinue = onEntry(*it);
+                } catch (...) {
+                    shouldContinue = true;
+                }
+                if (!shouldContinue) break;
+                walkEc.clear();
+                it.increment(walkEc);
+                if (walkEc) break;
+            }
+        } catch (...) {}
+    };
+
+    auto safeRecursiveWalk = [](const std::filesystem::path& dir, auto&& onEntry) {
+        try {
+            std::error_code walkEc;
+            if (!std::filesystem::is_directory(dir, walkEc) || walkEc) return;
+            std::filesystem::recursive_directory_iterator it(
+                dir, std::filesystem::directory_options::skip_permission_denied, walkEc);
+            std::filesystem::recursive_directory_iterator end;
+            while (!walkEc && it != end) {
+                bool shouldContinue = true;
+                try {
+                    shouldContinue = onEntry(*it);
+                } catch (...) {
+                    shouldContinue = true;
+                }
+                if (!shouldContinue) break;
+                walkEc.clear();
+                it.increment(walkEc);
+                if (walkEc) break;
+            }
+        } catch (...) {}
+    };
+
     // 1. 本地状态目录 JSON 监听（Data/ai-sessions/*.json）
     if (cfg.watchDirectoryEnabled && !paths.watchDir.empty() && std::filesystem::is_directory(paths.watchDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
-        for (const auto& entry : std::filesystem::directory_iterator(paths.watchDir, ec)) {
-            if (!entry.is_regular_file(ec)) continue;
+        safeDirectoryWalk(paths.watchDir, [&](const std::filesystem::directory_entry& entry) {
+            std::error_code entryEc;
+            if (!entry.is_regular_file(entryEc) || entryEc) return true;
             auto ext = toLowerAscii(pathToUtf8(entry.path().extension()));
-            if (ext != ".json") continue;
-            auto wt = entry.last_write_time(ec);
-            if (!ec) files.emplace_back(wt, entry.path());
-        }
+            if (ext != ".json") return true;
+            auto wt = entry.last_write_time(entryEc);
+            if (!entryEc) files.emplace_back(wt, entry.path());
+            return true;
+        });
         std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         for (size_t i = 0; i < files.size() && i < kMaxScanFilesPerSource; ++i) {
             std::string key = "watch:" + pathToUtf8(files[i].second);
@@ -1257,16 +1303,15 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
     if (cfg.claudeCode && !paths.claudeDir.empty() && std::filesystem::is_directory(paths.claudeDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         auto collectDir = [&](const std::filesystem::path& dir) {
-            if (!std::filesystem::is_directory(dir, ec)) return;
-            for (const auto& entry : std::filesystem::recursive_directory_iterator(
-                     dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-                if (!entry.is_regular_file(ec)) continue;
+            safeRecursiveWalk(dir, [&](const std::filesystem::directory_entry& entry) {
+                std::error_code entryEc;
+                if (!entry.is_regular_file(entryEc) || entryEc) return true;
                 auto ext = toLowerAscii(pathToUtf8(entry.path().extension()));
-                if (ext != ".jsonl" && ext != ".json") continue;
-                auto wt = entry.last_write_time(ec);
-                if (!ec) files.emplace_back(wt, entry.path());
-                if (files.size() >= 128) break;
-            }
+                if (ext != ".jsonl" && ext != ".json") return true;
+                auto wt = entry.last_write_time(entryEc);
+                if (!entryEc) files.emplace_back(wt, entry.path());
+                return files.size() < 128;
+            });
         };
         collectDir(paths.claudeDir / "projects");
         collectDir(paths.claudeDir / "sessions");
@@ -1290,18 +1335,17 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
     if (cfg.codex && !paths.codexDir.empty() && std::filesystem::is_directory(paths.codexDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         auto sessDir = paths.codexDir / "sessions";
-        if (std::filesystem::is_directory(sessDir, ec)) {
-            for (const auto& entry : std::filesystem::recursive_directory_iterator(
-                     sessDir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-                if (!entry.is_regular_file(ec)) continue;
-                auto fn = pathToUtf8(entry.path().filename());
-                if (fn.starts_with("rollout-") && fn.ends_with(".jsonl")) {
-                    auto wt = entry.last_write_time(ec);
-                    if (!ec) files.emplace_back(wt, entry.path());
-                    if (files.size() >= 128) break;
-                }
+        safeRecursiveWalk(sessDir, [&](const std::filesystem::directory_entry& entry) {
+            std::error_code entryEc;
+            if (!entry.is_regular_file(entryEc) || entryEc) return true;
+            auto fn = pathToUtf8(entry.path().filename());
+            if (fn.starts_with("rollout-") && fn.ends_with(".jsonl")) {
+                auto wt = entry.last_write_time(entryEc);
+                if (!entryEc) files.emplace_back(wt, entry.path());
+                if (files.size() >= 128) return false;
             }
-        }
+            return true;
+        });
         std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         for (size_t i = 0; i < files.size() && i < 8; ++i) {
             std::string key = "codex:" + pathToUtf8(files[i].second);
@@ -1322,17 +1366,17 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
     if (cfg.geminiCli && !paths.geminiDir.empty() && std::filesystem::is_directory(paths.geminiDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         auto collectGemini = [&](const std::filesystem::path& dir) {
-            if (!std::filesystem::is_directory(dir, ec)) return;
-            for (const auto& entry : std::filesystem::recursive_directory_iterator(
-                     dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-                if (!entry.is_regular_file(ec)) continue;
+            safeRecursiveWalk(dir, [&](const std::filesystem::directory_entry& entry) {
+                std::error_code entryEc;
+                if (!entry.is_regular_file(entryEc) || entryEc) return true;
                 auto fn = pathToUtf8(entry.path().filename());
                 if (fn.ends_with(".json") && (fn.starts_with("session-") || dir.filename() == "sessions")) {
-                    auto wt = entry.last_write_time(ec);
-                    if (!ec) files.emplace_back(wt, entry.path());
-                    if (files.size() >= 64) break;
+                    auto wt = entry.last_write_time(entryEc);
+                    if (!entryEc) files.emplace_back(wt, entry.path());
+                    if (files.size() >= 64) return false;
                 }
-            }
+                return true;
+            });
         };
         collectGemini(paths.geminiDir / "tmp");
         collectGemini(paths.geminiDir / "sessions");
@@ -1501,8 +1545,13 @@ void SessionScanWorker::run(uint32_t intervalMs, ReadyCallback onBatchReady, Sca
         const int64_t nowUnixSec =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
                 .count();
-        ScanBatch batch = customScanner ? customScanner(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps)
-                                        : collectScanBatch(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps);
+        ScanBatch batch{};
+        try {
+            batch = customScanner ? customScanner(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps)
+                                  : collectScanBatch(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps);
+        } catch (...) {
+            continue;
+        }
         if (!batch.valid) continue;
 
         {

@@ -184,9 +184,19 @@ struct JsonCursor {
 
     JsonCursor() = default;
     explicit JsonCursor(std::string_view text, size_t startPos = 0, int depthLimit = 64) noexcept
-        : src(text), pos(startPos), maxDepth(depthLimit) {}
+        : src(text), pos(startPos), maxDepth(depthLimit) {
+        skipLeadingBom();
+    }
+
+    void skipLeadingBom() noexcept {
+        if (pos == 0 && src.size() >= 3 && static_cast<unsigned char>(src[0]) == 0xEFu &&
+            static_cast<unsigned char>(src[1]) == 0xBBu && static_cast<unsigned char>(src[2]) == 0xBFu) {
+            pos = 3;
+        }
+    }
 
     void skipWs() noexcept {
+        skipLeadingBom();
         while (pos < src.size() && detail::isJsonWs(src[pos])) {
             ++pos;
         }
