@@ -20,6 +20,7 @@
 #include "widget_interaction.h"
 #include "widget_i18n.h"
 #include "widget_popover.h"
+#include "widget_snapshot_diff.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -960,10 +961,13 @@ struct TextKit {
     ComPtr<IDWriteFontCollection1> customFonts;
     bool hasNotoSC = false;
     bool hasGoogleSans = false;
+    mutable widget_snapshot::BoundedTextFormatCache<ComPtr<IDWriteTextFormat>> formatCache_;
 
     explicit TextKit(IDWriteFactory* factory) : dw(factory) {
         customFonts = loadBundledFonts(factory, hasNotoSC, hasGoogleSans);
     }
+
+    void clearFormatCache() const noexcept { formatCache_.clear(); }
 
     static ComPtr<IDWriteFontCollection1> loadBundledFonts(IDWriteFactory* dw, bool& outNoto, bool& outGoogle) {
         outNoto = false;
@@ -1016,54 +1020,84 @@ struct TextKit {
     }
 
     ComPtr<IDWriteTextFormat> clockFont(float size) const {
-        ComPtr<IDWriteTextFormat> fmt;
-        if (SUCCEEDED(dw->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                           DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", &fmt))) {
-            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        }
-        return fmt;
+        if (!dw) return nullptr;
+        const auto key = widget_snapshot::makeTextFormatCacheKey(size, static_cast<uint16_t>(DWRITE_FONT_WEIGHT_NORMAL),
+                                                                 static_cast<uint8_t>(DWRITE_TEXT_ALIGNMENT_CENTER),
+                                                                 false, false, true, i18n::localeGeneration());
+        return formatCache_.getOrCreate(key, [&]() {
+            ComPtr<IDWriteTextFormat> fmt;
+            if (SUCCEEDED(dw->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-US",
+                                               &fmt))) {
+                fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            }
+            return fmt;
+        });
     }
 
     ComPtr<IDWriteTextFormat> make(float size, DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL,
                                    DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING, bool wrap = false,
                                    bool numericHero = false) const {
-        ComPtr<IDWriteTextFormat> fmt;
-        const auto adjusted = std::min(weight, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        if (customFonts && (numericHero || i18n::isEnglish()) && hasGoogleSans) {
-            dw->CreateTextFormat(L"Google Sans Flex", customFonts.Get(), adjusted, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", &fmt);
-        } else if (customFonts && hasNotoSC) {
-            ComPtr<IDWriteFactory6> factory;
-            ComPtr<IDWriteTextFormat3> variable;
-            DWRITE_FONT_AXIS_VALUE axis{DWRITE_FONT_AXIS_TAG_WEIGHT, weight >= 500 ? 560.f : 420.f};
-            if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&factory))) &&
-                SUCCEEDED(factory->CreateTextFormat(L"Noto Sans SC", customFonts.Get(), &axis, 1, size,
-                                                    i18n::dwriteLocale(), &variable))) {
-                fmt = variable;
-            }
-        }
-        if (!fmt) {
-            dw->CreateTextFormat(numericHero ? L"Segoe UI" : i18n::uiFontFamily(), nullptr, adjusted,
-                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, i18n::dwriteLocale(),
-                                 &fmt);
-        }
-        if (fmt) {
-            fmt->SetTextAlignment(align);
-            fmt->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-            if (!wrap) {
-                fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-            {
-                ComPtr<IDWriteInlineObject> ellipsis;
-                if (SUCCEEDED(dw->CreateEllipsisTrimmingSign(fmt.Get(), &ellipsis))) {
-                    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-                    fmt->SetTrimming(&trim, ellipsis.Get());
+        if (!dw) return nullptr;
+        const auto key =
+            widget_snapshot::makeTextFormatCacheKey(size, static_cast<uint16_t>(weight), static_cast<uint8_t>(align),
+                                                    wrap, numericHero, false, i18n::localeGeneration());
+        return formatCache_.getOrCreate(key, [&]() {
+            ComPtr<IDWriteTextFormat> fmt;
+            const auto adjusted = std::min(weight, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            if (customFonts && (numericHero || i18n::isEnglish()) && hasGoogleSans) {
+                dw->CreateTextFormat(L"Google Sans Flex", customFonts.Get(), adjusted, DWRITE_FONT_STYLE_NORMAL,
+                                     DWRITE_FONT_STRETCH_NORMAL, size, L"en-US", &fmt);
+            } else if (customFonts && hasNotoSC) {
+                ComPtr<IDWriteFactory6> factory;
+                ComPtr<IDWriteTextFormat3> variable;
+                DWRITE_FONT_AXIS_VALUE axis{DWRITE_FONT_AXIS_TAG_WEIGHT, weight >= 500 ? 560.f : 420.f};
+                if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&factory))) &&
+                    SUCCEEDED(factory->CreateTextFormat(L"Noto Sans SC", customFonts.Get(), &axis, 1, size,
+                                                        i18n::dwriteLocale(), &variable))) {
+                    fmt = variable;
                 }
             }
+            if (!fmt) {
+                dw->CreateTextFormat(numericHero ? L"Segoe UI" : i18n::uiFontFamily(), nullptr, adjusted,
+                                     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, i18n::dwriteLocale(),
+                                     &fmt);
+            }
+            if (fmt) {
+                fmt->SetTextAlignment(align);
+                fmt->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+                if (!wrap) {
+                    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                }
+                {
+                    ComPtr<IDWriteInlineObject> ellipsis;
+                    if (SUCCEEDED(dw->CreateEllipsisTrimmingSign(fmt.Get(), &ellipsis))) {
+                        DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                        fmt->SetTrimming(&trim, ellipsis.Get());
+                    }
+                }
+            }
+            return fmt;
+        });
+    }
+};
+
+struct LazyTextFormat {
+    const TextKit& tk;
+    float size = 12.f;
+    DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
+    DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING;
+    bool wrap = false;
+    bool numericHero = false;
+    mutable ComPtr<IDWriteTextFormat> cached;
+
+    IDWriteTextFormat* Get() const {
+        if (!cached) {
+            cached = tk.make(size, weight, align, wrap, numericHero);
         }
-        return fmt;
+        return cached.Get();
     }
 };
 
@@ -1467,17 +1501,19 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
     const float pad = isTall ? M::kPadLarge : (isWide ? M::kPadMedium : M::kPadSmall);
     constexpr float kBarH = M::kProgressHeight;
 
-    // COUI 17 极简文本优先字阶：清晰主次字重层级 + 等宽数字
-    auto fHero = tk.make(isSmall ? 42.f : 48.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
-    auto fHeroMd = tk.make(isSmall ? 26.f : 32.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
-    auto fHeroCenter = tk.make(44.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
-    auto fTitle = tk.make(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    auto fRow = tk.make(13.5f, DWRITE_FONT_WEIGHT_MEDIUM);
-    auto fSub = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL);
-    auto fSubR = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
-    auto fNumR = tk.make(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
-    auto fNumC = tk.make(15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
-    auto fCenterSub = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
+    // COUI 17 极简文本优先字阶：按需从缓存 TextKit 获取，避免每次重绘无条件创建全部 10 个格式对象
+    const LazyTextFormat fHero{
+        tk, isSmall ? 42.f : 48.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true};
+    const LazyTextFormat fHeroMd{
+        tk, isSmall ? 26.f : 32.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true};
+    const LazyTextFormat fHeroCenter{tk, 44.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true};
+    const LazyTextFormat fTitle{tk, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD};
+    const LazyTextFormat fRow{tk, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM};
+    const LazyTextFormat fSub{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL};
+    const LazyTextFormat fSubR{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true};
+    const LazyTextFormat fNumR{tk, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true};
+    const LazyTextFormat fNumC{tk, 15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true};
+    const LazyTextFormat fCenterSub{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER};
 
     const auto sys = namedObj(d.snapshot, L"systemMetrics");
     auto title = [&](View fallback) {
@@ -2117,7 +2153,8 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
     if (k == L"waterGoal" || k == L"hydration") {
         auto water = namedObj(namedObj(d.snapshot, L"reminderPlugins"), L"hydration");
         const int goal = static_cast<int>(std::max(250.0, reading(water, L"dailyGoalMl", 2000.0)));
-        const int drank = static_cast<int>(std::max(0.0, reading(namedObj(d.snapshot, L"hydrationToday"), L"ml", 0.0)));
+        const int drank =
+            static_cast<int>(std::max(0.0, reading(namedObj(d.snapshot, L"hydrationToday"), L"drankMl", 0.0)));
         const float frac = std::clamp(static_cast<float>(drank) / static_cast<float>(goal), 0.f, 1.f);
         drawHeader(title(i18n::tr("widgets.water.title")),
                    isWide ? island::widget_i18n::trFormat("widgets.water.goalMl", {{L"goal", std::to_wstring(goal)}})
@@ -2876,17 +2913,17 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     constexpr float pad = surface_layout::cardInset;
     const auto& k = d.kind;
 
-    // 常用排版字号（Rule 3: Hero + Whisper，数字 Hero 用 Google Sans Flex，中文用 Noto Sans SC）
-    auto fHeroImpact =
-        tk.make(isSmall ? 44.f : 46.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
-    auto fHeroAiry = tk.make(40.f, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
-    auto fTitle = tk.make(15.f, DWRITE_FONT_WEIGHT_MEDIUM);
-    auto fSub = tk.make(12.5f, DWRITE_FONT_WEIGHT_NORMAL);
-    auto fWhisper = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL);
-    auto fWhisperR = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    auto fNumBold = tk.make(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true);
-    auto fNumR = tk.make(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true);
-    auto fCenterWhisp = tk.make(12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
+    // 常用排版字号（按需从缓存 TextKit 获取，保持原有视觉排版完全不变）
+    const LazyTextFormat fHeroImpact{
+        tk, isSmall ? 44.f : 46.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true};
+    const LazyTextFormat fHeroAiry{tk, 40.f, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING, false, true};
+    const LazyTextFormat fTitle{tk, 15.f, DWRITE_FONT_WEIGHT_MEDIUM};
+    const LazyTextFormat fSub{tk, 12.5f, DWRITE_FONT_WEIGHT_NORMAL};
+    const LazyTextFormat fWhisper{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL};
+    const LazyTextFormat fWhisperR{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING};
+    const LazyTextFormat fNumBold{tk, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true};
+    const LazyTextFormat fNumR{tk, 14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true};
+    const LazyTextFormat fCenterWhisp{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER};
 
     const auto sys = namedObj(d.snapshot, L"systemMetrics");
     auto title = [&](View fallback) {
@@ -5075,6 +5112,7 @@ struct WidgetWindow {
     float monitorDpiScale = 1.0f;
     int waterGoal = 2000;
     double revision = 0;
+    widget_snapshot::WidgetSnapshotStamp snapshotStamp{};
     bool locked = false;
     Object timer{nullptr};
     Text previousClock;
@@ -5454,7 +5492,8 @@ void applyWidgetOpacity(WidgetWindow& widget, float nextOpacity) {
 }
 
 // Executes a widget command and returns true if the popover should close afterward.
-bool executeWidgetCommand(WidgetWindow& widget, int choice) {
+bool executeWidgetCommand(WidgetWindow& widget, int choice, std::wstring* errorOut = nullptr) {
+    if (errorOut) errorOut->clear();
     if (choice == 43) {
         arrangeWidgets(widget);
         return true;
@@ -5512,17 +5551,29 @@ bool executeWidgetCommand(WidgetWindow& widget, int choice) {
         const bool isAppFolderItem = (choice >= 100);
         if (isAppFolderItem) {
             const unsigned itemIdx = static_cast<unsigned>(choice - 100);
-            if (!items || itemIdx >= items.Size()) return false;
+            if (!items || itemIdx >= items.Size()) {
+                if (errorOut) *errorOut = i18n::tr("widgets.popover.errTargetInvalid");
+                return false;
+            }
             target = Text(items.GetStringAt(itemIdx));
         }
         const bool isFolderAction = (choice == 24 && kind != L"launcher");
         const auto validated = isFolderAction ? island::widget_security::validateFolderTarget(target)
                                               : island::widget_security::validateLauncherTarget(target);
+        HINSTANCE execResult = nullptr;
         if (validated.kind == island::widget_security::TargetActionKind::LocalDirectory) {
-            ShellExecuteW(widget.hwnd, L"explore", validated.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            execResult =
+                ShellExecuteW(widget.hwnd, L"explore", validated.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         } else if (!isFolderAction && (validated.kind == island::widget_security::TargetActionKind::LocalApp ||
                                        validated.kind == island::widget_security::TargetActionKind::WebUrl)) {
-            ShellExecuteW(widget.hwnd, L"open", validated.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            execResult = ShellExecuteW(widget.hwnd, L"open", validated.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else {
+            if (errorOut) *errorOut = i18n::tr("widgets.popover.errTargetInvalid");
+            return false;
+        }
+        if (reinterpret_cast<INT_PTR>(execResult) <= 32) {
+            if (errorOut) *errorOut = i18n::tr("widgets.popover.errLaunchFailed");
+            return false;
         }
         return true;
     }
@@ -5678,6 +5729,8 @@ struct WidgetPopoverWindow {
     size_t quickEditCaret = 0;
     bool quickEditSelectAll = false;
     std::wstring quickEditError;
+    std::wstring actionError;
+    widget_popover::DeleteConfirmState deleteConfirm{};
 
     std::vector<widget_popover::PopoverActionItem> actions;
     widget_popover::PopoverLayout layout{};
@@ -5693,12 +5746,13 @@ struct WidgetPopoverWindow {
         }
     }
 
-    static std::vector<widget_popover::PopoverActionItem> buildActions(const WidgetWindow& w) {
+    static std::vector<widget_popover::PopoverActionItem> buildActions(const WidgetWindow& w,
+                                                                       bool removeArmed = false) {
         std::vector<widget_popover::PopoverActionItem> list;
         auto add = [&](int cmd, std::wstring label, bool checked = false, bool destructive = false,
-                       bool isQuickEdit = false, bool sepBefore = false) {
+                       bool isQuickEdit = false, bool sepBefore = false, bool armed = false) {
             list.push_back(widget_popover::PopoverActionItem{cmd, L"action_" + std::to_wstring(cmd), std::move(label),
-                                                             checked, destructive, isQuickEdit, sepBefore});
+                                                             checked, destructive, isQuickEdit, sepBefore, armed});
         };
         const auto& kind = w.kind;
         const bool weather = (kind == L"weather" || kind == L"daylight");
@@ -5783,13 +5837,15 @@ struct WidgetPopoverWindow {
         add(43, i18n::tr("widgets.menu.arrangeScreen"));
         add(1, i18n::tr("widgets.menu.moreSettings"));
         add(37, i18n::tr("widgets.menu.manageWidgets"));
-        add(38, i18n::tr("widgets.menu.removeWidget"), false, true, false, true);
+        add(38, i18n::tr(removeArmed ? "widgets.menu.removeWidgetConfirm" : "widgets.menu.removeWidget"), false, true,
+            false, true, removeArmed);
         return list;
     }
 
     void rebuildLayoutAndPosition(bool repositionToAnchor) {
         if (!widget || !hwnd) return;
-        actions = buildActions(*widget);
+        const bool removeArmed = deleteConfirm.isArmed(monotonicSeconds());
+        actions = buildActions(*widget, removeArmed);
         const RECT work = availableSpace(anchorScreen.x, anchorScreen.y);
         const float workH = static_cast<float>(std::max<long>(260L, work.bottom - work.top - 24L));
         const float maxHDip = std::min(widget_popover::kPopoverMaxHeightDip, std::max(260.f, workH / dpiScale));
@@ -5801,9 +5857,13 @@ struct WidgetPopoverWindow {
         in.scale = widget->scale;
         in.opacity = widget->opacity;
         in.locked = widget->locked;
+        in.hasActionError = !actionError.empty();
         in.quickEditExpanded = quickEditExpanded;
         in.quickEditHasHintOrError =
             !quickEditError.empty() || !widget_popover::quickEditHintText(quickEditField).empty();
+        in.quickEditShowWorldCityPresets =
+            quickEditExpanded && widget->kind == L"worldClock" && quickEditField.key == L"city";
+        in.quickEditCurrentValue = quickEditText;
         in.maxHeightDip = maxHDip;
         in.scrollOffsetDip = scrollOffsetDip;
         in.actions = actions;
@@ -5834,6 +5894,8 @@ struct WidgetPopoverWindow {
         if (!widget) return;
         const auto spec = widget_popover::primaryFieldSpec(widget->kind, widget->waterGoal);
         if (spec.empty()) return;
+        deleteConfirm.disarm();
+        actionError.clear();
         quickEditField = spec;
         quickEditExpanded = true;
         quickEditError.clear();
@@ -5907,6 +5969,8 @@ struct WidgetPopoverWindow {
         imeComposing = false;
         quickEditExpanded = false;
         quickEditError.clear();
+        actionError.clear();
+        deleteConfirm.disarm();
         quickEditText.clear();
         quickEditCaret = 0;
         quickEditSelectAll = false;
@@ -5934,6 +5998,8 @@ struct WidgetPopoverWindow {
         imeComposing = false;
         quickEditExpanded = false;
         quickEditError.clear();
+        actionError.clear();
+        deleteConfirm.disarm();
         hovered = {};
         pressed = {};
         if (GetCapture() == hwnd) ReleaseCapture();
@@ -6006,6 +6072,10 @@ struct WidgetPopoverWindow {
             input.enabled = true;
             input.focusable = true;
             snap.nodes.push_back(std::move(input));
+
+            for (const auto& chip : layout.quickEditPresetChips) {
+                addBtn(chip.id, chip.label, chip.rect, 7.f, chip.enabled, true, chip.selected);
+            }
 
             addBtn(L"quick_edit_cancel", i18n::tr("widgets.popover.cancel"), layout.quickEditCancelRect, 7.f);
             addBtn(L"quick_edit_save", i18n::tr("widgets.popover.save"), layout.quickEditSaveRect, 7.f);
@@ -6099,27 +6169,44 @@ struct WidgetPopoverWindow {
 
     bool activateNodeById(const std::wstring& id) {
         if (!widget) return false;
+        actionError.clear();
         if (id == L"popover_close") {
             close(true);
             return true;
         }
         if (id == L"quick_edit_save") {
+            deleteConfirm.disarm();
             submitQuickEdit();
             return true;
         }
         if (id == L"quick_edit_cancel") {
+            deleteConfirm.disarm();
             cancelQuickEdit();
             return true;
         }
         if (id == L"quick_edit_input") {
+            deleteConfirm.disarm();
             keyboardFocused = true;
             uia.state().setFocusById(id);
             dirty = true;
             wakeWidgetLoop();
             return true;
         }
+        for (const auto& chip : layout.quickEditPresetChips) {
+            if (chip.id == id) {
+                deleteConfirm.disarm();
+                quickEditText = chip.label;
+                quickEditCaret = quickEditText.size();
+                quickEditSelectAll = false;
+                quickEditError.clear();
+                rebuildLayoutAndPosition(false);
+                wakeWidgetLoop();
+                return true;
+            }
+        }
         for (const auto& p : layout.sizePills) {
             if (p.id == id) {
+                deleteConfirm.disarm();
                 executeWidgetCommand(*widget, p.commandId);
                 rebuildLayoutAndPosition(false);
                 wakeWidgetLoop();
@@ -6128,6 +6215,7 @@ struct WidgetPopoverWindow {
         }
         for (const auto& p : layout.themePills) {
             if (p.id == id) {
+                deleteConfirm.disarm();
                 executeWidgetCommand(*widget, p.commandId);
                 rebuildLayoutAndPosition(false);
                 wakeWidgetLoop();
@@ -6136,8 +6224,13 @@ struct WidgetPopoverWindow {
         }
         for (const auto& b : layout.moveButtons) {
             if (b.id == id && b.enabled) {
+                const bool wasArmed = deleteConfirm.disarm();
                 executeWidgetCommand(*widget, b.commandId);
-                dirty = true;
+                if (wasArmed) {
+                    rebuildLayoutAndPosition(false);
+                } else {
+                    dirty = true;
+                }
                 wakeWidgetLoop();
                 return true;
             }
@@ -6148,11 +6241,26 @@ struct WidgetPopoverWindow {
                     beginQuickEdit();
                     return true;
                 }
-                const bool shouldClose = executeWidgetCommand(*widget, item.commandId);
+                if (item.commandId == 38) {
+                    if (!deleteConfirm.activate(monotonicSeconds())) {
+                        rebuildLayoutAndPosition(false);
+                        uia.announce(i18n::tr("widgets.menu.removeWidgetConfirm"), true, L"DotIsleWidgetRemoveConfirm");
+                        wakeWidgetLoop();
+                        return true;
+                    }
+                    executeWidgetCommand(*widget, 38);
+                    close(false);
+                    return true;
+                }
+                deleteConfirm.disarm();
+                const bool shouldClose = executeWidgetCommand(*widget, item.commandId, &actionError);
                 if (shouldClose) {
                     close(false);
                 } else {
                     rebuildLayoutAndPosition(false);
+                    if (!actionError.empty()) {
+                        uia.announce(actionError, true, L"DotIsleWidgetActionError");
+                    }
                     wakeWidgetLoop();
                 }
                 return true;
@@ -6254,6 +6362,17 @@ struct WidgetPopoverWindow {
             drawText(rt.Get(), brush.Get(), fmtGlyph.Get(), L"\u00D7", cb, tk.textSecondary, animAlpha);
         }
 
+        // Inline action error banner
+        if (!layout.actionErrorRect.empty() && !actionError.empty()) {
+            const D2D1_RECT_F errRc = toD2dRect(layout.actionErrorRect);
+            brush->SetColor(D2D1::ColorF(tk.red, 0.14f * animAlpha));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(errRc, 8.f, 8.f), brush.Get());
+            brush->SetColor(D2D1::ColorF(tk.red, 0.45f * animAlpha));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(errRc, 8.f, 8.f), brush.Get(), 1.f);
+            drawText(rt.Get(), brush.Get(), fmtSmall.Get(), actionError,
+                     D2D1::RectF(errRc.left + 8.f, errRc.top, errRc.right - 8.f, errRc.bottom), tk.red, animAlpha);
+        }
+
         // Inline Quick-Edit section
         if (layout.quickEditExpanded) {
             const D2D1_RECT_F qbox = toD2dRect(layout.quickEditBoxRect);
@@ -6308,6 +6427,35 @@ struct WidgetPopoverWindow {
                 brush->SetColor(D2D1::ColorF(tk.accent, animAlpha));
                 rt->DrawLine(D2D1::Point2F(caretX, irc.top + 6.f), D2D1::Point2F(caretX, irc.bottom - 6.f), brush.Get(),
                              1.5f);
+            }
+
+            if (!layout.quickEditPresetChips.empty()) {
+                auto fmtChip = fonts->make(10.5f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
+                for (size_t i = 0; i < layout.quickEditPresetChips.size(); ++i) {
+                    const auto& chip = layout.quickEditPresetChips[i];
+                    const D2D1_RECT_F crc = toD2dRect(chip.rect);
+                    const bool isHov = hovered.kind == widget_popover::PopoverHitKind::QuickEditPresetChip &&
+                                       hovered.index == static_cast<int>(i);
+                    const bool isPrs = pressed.kind == widget_popover::PopoverHitKind::QuickEditPresetChip &&
+                                       pressed.index == static_cast<int>(i);
+                    if (chip.selected) {
+                        brush->SetColor(D2D1::ColorF(tk.coui ? tk.primaryContainer : tk.accentSolid, animAlpha));
+                        rt->FillRoundedRectangle(D2D1::RoundedRect(crc, 7.f, 7.f), brush.Get());
+                        drawText(rt.Get(), brush.Get(), fmtChip.Get(), chip.label,
+                                 D2D1::RectF(crc.left + 3.f, crc.top, crc.right - 3.f, crc.bottom),
+                                 tk.coui ? tk.onPrimaryContainer : tk.onAccent, animAlpha);
+                    } else {
+                        const float bgA = std::min(1.f, tk.pillBgAlpha + (isPrs   ? pressAlpha
+                                                                          : isHov ? hoverAlpha
+                                                                                  : 0.f)) *
+                                          animAlpha;
+                        brush->SetColor(D2D1::ColorF(tk.pillBg, bgA));
+                        rt->FillRoundedRectangle(D2D1::RoundedRect(crc, 7.f, 7.f), brush.Get());
+                        drawText(rt.Get(), brush.Get(), fmtChip.Get(), chip.label,
+                                 D2D1::RectF(crc.left + 3.f, crc.top, crc.right - 3.f, crc.bottom), tk.textPrimary,
+                                 animAlpha);
+                    }
+                }
             }
 
             if (!layout.quickEditHintRect.empty()) {
@@ -6449,7 +6597,13 @@ struct WidgetPopoverWindow {
                 hovered.kind == widget_popover::PopoverHitKind::ActionRow && hovered.index == row.itemIndex;
             const bool isPrs =
                 pressed.kind == widget_popover::PopoverHitKind::ActionRow && pressed.index == row.itemIndex;
-            if (isHov || isPrs) {
+            if (item.armed) {
+                const float armedA = isPrs ? 0.30f : (isHov ? 0.24f : 0.18f);
+                brush->SetColor(D2D1::ColorF(tk.red, armedA * animAlpha));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 8.f, 8.f), brush.Get());
+                brush->SetColor(D2D1::ColorF(tk.red, 0.55f * animAlpha));
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, 8.f, 8.f), brush.Get(), 1.f);
+            } else if (isHov || isPrs) {
                 const uint32_t hlRgb = item.destructive ? tk.red : hoverRgb;
                 const float hlA = item.destructive ? (isPrs ? 0.22f : 0.14f) : (isPrs ? pressAlpha : hoverAlpha);
                 brush->SetColor(D2D1::ColorF(hlRgb, hlA * animAlpha));
@@ -6457,8 +6611,8 @@ struct WidgetPopoverWindow {
             }
             const D2D1_RECT_F labelRc = D2D1::RectF(rc.left + 10.f, rc.top, rc.right - 26.f, rc.bottom);
             const uint32_t fgRgb = item.destructive ? tk.red : (item.isQuickEditTrigger ? tk.accent : tk.textPrimary);
-            drawText(rt.Get(), brush.Get(), (item.isQuickEditTrigger ? fmtRowBold.Get() : fmtRow.Get()), item.label,
-                     labelRc, fgRgb, animAlpha);
+            drawText(rt.Get(), brush.Get(), ((item.isQuickEditTrigger || item.armed) ? fmtRowBold.Get() : fmtRow.Get()),
+                     item.label, labelRc, fgRgb, animAlpha);
             if (item.checked) {
                 drawText(rt.Get(), brush.Get(), fmtGlyph.Get(), L"\u2713",
                          D2D1::RectF(rc.right - 24.f, rc.top, rc.right - 6.f, rc.bottom), tk.accent, animAlpha);
@@ -6720,12 +6874,14 @@ LRESULT CALLBACK popoverWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const auto hit = self->layout.hitTest(dipX, dipY);
         self->pressed = hit;
         if (hit.kind == widget_popover::PopoverHitKind::ScaleSlider) {
+            if (self->deleteConfirm.disarm()) self->rebuildLayoutAndPosition(false);
             self->draggingScale = true;
             SetCapture(hwnd);
             self->updateSliderFromDipX(true, dipX);
             return 0;
         }
         if (hit.kind == widget_popover::PopoverHitKind::OpacitySlider) {
+            if (self->deleteConfirm.disarm()) self->rebuildLayoutAndPosition(false);
             self->draggingOpacity = true;
             SetCapture(hwnd);
             self->updateSliderFromDipX(false, dipX);
@@ -6774,15 +6930,19 @@ LRESULT CALLBACK popoverWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wakeWidgetLoop();
         return 0;
     case WM_MOUSEWHEEL: {
+        bool scrolledOrDisarmed = self->deleteConfirm.disarm();
         if (self->layout.maxScrollDip > 0.5f) {
             const short delta = GET_WHEEL_DELTA_WPARAM(wp);
             const float step = 36.f * (-static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA));
             const float next = std::clamp(self->scrollOffsetDip + step, 0.f, self->layout.maxScrollDip);
             if (std::abs(next - self->scrollOffsetDip) > 0.5f) {
                 self->scrollOffsetDip = next;
-                self->rebuildLayoutAndPosition(false);
-                wakeWidgetLoop();
+                scrolledOrDisarmed = true;
             }
+        }
+        if (scrolledOrDisarmed) {
+            self->rebuildLayoutAndPosition(false);
+            wakeWidgetLoop();
         }
         return 0;
     }
@@ -6790,7 +6950,10 @@ LRESULT CALLBACK popoverWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const auto focusedId = self->uia.state().focusedId();
         const bool inQuickInput = self->quickEditExpanded && focusedId == L"quick_edit_input";
         if (wp == VK_ESCAPE) {
-            if (self->quickEditExpanded) {
+            if (self->deleteConfirm.disarm()) {
+                self->rebuildLayoutAndPosition(false);
+                wakeWidgetLoop();
+            } else if (self->quickEditExpanded) {
                 self->cancelQuickEdit();
             } else {
                 self->close(true);
@@ -7789,7 +7952,40 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         std::vector<WidgetWindow*> peers;
         uint64_t seenVersion = 0;
         ULONGLONG lastHistoryMs = 0;
+        std::string lastRawSnapshot;
+        widget_snapshot::SnapshotDomainFingerprints domainFingerprints{};
         Object parsedRoot{nullptr};
+
+        auto hashJsonValue = [](const Object& parent, const wchar_t* key) -> uint64_t {
+            if (!parent || !parent.HasKey(key)) return 0ull;
+            const auto val = parent.Lookup(key);
+            const auto serialized = val.Stringify();
+            return widget_snapshot::fnv1a64Wide(std::wstring_view(serialized.c_str(), serialized.size()));
+        };
+
+        auto computeDomainFingerprints = [&](const Object& root) -> widget_snapshot::SnapshotDomainFingerprints {
+            widget_snapshot::SnapshotDomainFingerprints fp{};
+            if (!root) return fp;
+            fp.setDomain(0, hashJsonValue(root, L"systemMetrics"));
+            fp.setDomain(1, hashJsonValue(root, L"media"));
+            fp.setDomain(2, hashJsonValue(root, L"todos"));
+            uint64_t weatherHash = hashJsonValue(root, L"weather");
+            if (auto settings = namedObj(root, L"settings")) {
+                const auto weatherCity = safeField(settings, L"WeatherCity");
+                weatherHash = widget_snapshot::hashCombine64(weatherHash, widget_snapshot::fnv1a64Wide(weatherCity));
+            }
+            fp.setDomain(3, weatherHash);
+            fp.setDomain(4, hashJsonValue(root, L"deviceBatteries"));
+            fp.setDomain(5, hashJsonValue(root, L"hydrationToday"));
+            fp.setDomain(6, hashJsonValue(root, L"reminderPlugins"));
+            fp.setDomain(7, hashJsonValue(root, L"aiQuota"));
+            fp.setDomain(8, hashJsonValue(root, L"focusStats"));
+            fp.setDomain(9, hashJsonValue(root, L"screenTime"));
+            fp.setDomain(10, hashJsonValue(root, L"shelf"));
+            fp.setDomain(11, hashJsonValue(root, L"plugins"));
+            fp.setDomain(12, hashJsonValue(root, L"timers"));
+            return fp;
+        };
 
         struct SyncSchedule {
             bool anyDirty = false;
@@ -7808,18 +8004,23 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     raw = g_lastSnapshot;
                     seenVersion = g_snapVersion.load(std::memory_order_acquire);
                 }
-                if (!raw.empty()) {
+                if (!raw.empty() && (!parsedRoot || raw != lastRawSnapshot)) {
                     try {
                         parsedRoot =
                             Object::Parse(utf8ToWide(reinterpret_cast<const uint8_t*>(raw.data()), raw.size()));
+                        lastRawSnapshot = std::move(raw);
                         snapshotUpdated = true;
+                        domainFingerprints = computeDomainFingerprints(parsedRoot);
                         if (syncLocaleFromSnapshot(parsedRoot)) {
+                            fonts.clearFormatCache();
                             forceRepaint = true;
                         }
                     } catch (...) {}
                 }
             }
             if (!parsedRoot) return sched;
+
+            auto wdRoot = namedObj(parsedRoot, L"widgetData");
 
             g_popoverMotion = readWidgetMotionSettings(parsedRoot);
             const bool motionAllowed = island::a11y::isAppMotionAllowed(
@@ -7913,7 +8114,21 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         widget.dirty = true;
                     }
                     if (snapshotUpdated) {
-                        widget.dirty = true;
+                        uint64_t cfgHash = 0ull;
+                        if (cfg) {
+                            const auto cfgText = cfg.Stringify();
+                            cfgHash = widget_snapshot::fnv1a64Wide(std::wstring_view(cfgText.c_str(), cfgText.size()));
+                        }
+                        uint64_t dataHash = 0ull;
+                        if (wdRoot && wdRoot.HasKey(id.c_str())) {
+                            const auto dataText = wdRoot.Lookup(id.c_str()).Stringify();
+                            dataHash =
+                                widget_snapshot::fnv1a64Wide(std::wstring_view(dataText.c_str(), dataText.size()));
+                        }
+                        if (widget.snapshotStamp.updateAndShouldDirty(widget.kind, domainFingerprints, cfgHash,
+                                                                      dataHash, revision)) {
+                            widget.dirty = true;
+                        }
                     }
                     if (kind == L"hydration" || kind == L"waterGoal") {
                         auto water = namedObj(namedObj(parsedRoot, L"reminderPlugins"), L"hydration");
@@ -8002,7 +8217,6 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
             }
 
-            auto wdRoot = namedObj(parsedRoot, L"widgetData");
             for (auto& [id, ww] : windows) {
                 if (!ww->hwnd) continue;
                 if (ww->snapSpring.animating) {
@@ -8097,13 +8311,24 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
             }
             if (popover.visible && popover.widget) {
+                bool popoverNeedsRebuild = false;
+                if (popover.deleteConfirm.expireIfNeeded(nowSec)) {
+                    popoverNeedsRebuild = true;
+                } else if (popover.deleteConfirm.isArmed(nowSec)) {
+                    const uint64_t remMs = static_cast<uint64_t>(
+                        std::ceil(popover.deleteConfirm.remainingSeconds(nowSec) * 1000.0) + 16.0);
+                    const uint64_t disarmAtMs = nowMs + remMs;
+                    if (sched.nextTimerDeadlineMs == 0 || disarmAtMs < sched.nextTimerDeadlineMs) {
+                        sched.nextTimerDeadlineMs = disarmAtMs;
+                    }
+                }
                 if (popover.openAnim.active(nowSec)) {
                     popover.dirty = true;
                     sched.anyAnimating = true;
                 } else {
                     popover.openAnim.settleIfDone(nowSec);
                 }
-                if (snapshotUpdated || forceRepaint) {
+                if (snapshotUpdated || forceRepaint || popoverNeedsRebuild) {
                     popover.rebuildLayoutAndPosition(false);
                 }
                 if (popover.dirty || forceRepaint) {

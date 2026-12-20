@@ -180,6 +180,21 @@ inline std::wstring asciiLower(std::wstring_view in) {
     return out;
 }
 
+inline const std::array<WorldCityInfo, 9>& worldCityPresets() noexcept {
+    static constexpr std::array<WorldCityInfo, 9> kPresets{{
+        {L"beijing", L"China Standard Time", "widgets.city.beijing", false},
+        {L"tokyo", L"Tokyo Standard Time", "widgets.city.tokyo", false},
+        {L"london", L"GMT Standard Time", "widgets.city.london", false},
+        {L"newYork", L"Eastern Standard Time", "widgets.city.newYork", false},
+        {L"paris", L"Romance Standard Time", "widgets.city.paris", false},
+        {L"singapore", L"Singapore Standard Time", "widgets.city.singapore", false},
+        {L"sydney", L"AUS Eastern Standard Time", "widgets.city.sydney", false},
+        {L"losAngeles", L"Pacific Standard Time", "widgets.city.losAngeles", false},
+        {L"utc", L"UTC", "widgets.city.utc", true},
+    }};
+    return kPresets;
+}
+
 inline std::optional<WorldCityInfo> resolveWorldCity(std::wstring_view input) {
     static constexpr WorldCityInfo kBeijing{L"beijing", L"China Standard Time", "widgets.city.beijing", false};
     static constexpr WorldCityInfo kTokyo{L"tokyo", L"Tokyo Standard Time", "widgets.city.tokyo", false};
@@ -187,17 +202,48 @@ inline std::optional<WorldCityInfo> resolveWorldCity(std::wstring_view input) {
     static constexpr WorldCityInfo kNewYork{L"newYork", L"Eastern Standard Time", "widgets.city.newYork", false};
     static constexpr WorldCityInfo kSydney{L"sydney", L"AUS Eastern Standard Time", "widgets.city.sydney", false};
     static constexpr WorldCityInfo kUtc{L"utc", L"UTC", "widgets.city.utc", true};
+    static constexpr WorldCityInfo kSingapore{L"singapore", L"Singapore Standard Time", "widgets.city.singapore",
+                                              false};
+    static constexpr WorldCityInfo kParis{L"paris", L"Romance Standard Time", "widgets.city.paris", false};
+    static constexpr WorldCityInfo kBerlin{L"berlin", L"W. Europe Standard Time", "widgets.city.berlin", false};
+    static constexpr WorldCityInfo kLosAngeles{L"losAngeles", L"Pacific Standard Time", "widgets.city.losAngeles",
+                                               false};
+    static constexpr WorldCityInfo kSeoul{L"seoul", L"Korea Standard Time", "widgets.city.seoul", false};
+    static constexpr WorldCityInfo kHongKong{L"hongKong", L"China Standard Time", "widgets.city.hongKong", false};
+    static constexpr WorldCityInfo kDubai{L"dubai", L"Arabian Standard Time", "widgets.city.dubai", false};
+    static constexpr WorldCityInfo kChicago{L"chicago", L"Central Standard Time", "widgets.city.chicago", false};
+    static constexpr WorldCityInfo kToronto{L"toronto", L"Eastern Standard Time", "widgets.city.toronto", false};
+    static constexpr WorldCityInfo kMumbai{L"mumbai", L"India Standard Time", "widgets.city.mumbai", false};
 
     const std::wstring trimmed = trimWhitespace(input);
     if (trimmed.empty()) return std::nullopt;
     const std::wstring low = asciiLower(trimmed);
 
-    if (low == L"beijing" || low == L"bj" || trimmed == L"\u5317\u4eac") return kBeijing;
+    if (low == L"beijing" || low == L"bj" || low == L"shanghai" || low == L"sh" || trimmed == L"\u5317\u4eac" ||
+        trimmed == L"\u4e0a\u6d77") {
+        return kBeijing;
+    }
     if (low == L"tokyo" || low == L"tyo" || trimmed == L"\u4e1c\u4eac") return kTokyo;
     if (low == L"london" || low == L"ldn" || trimmed == L"\u4f26\u6566") return kLondon;
     if (low == L"new york" || low == L"newyork" || low == L"nyc" || trimmed == L"\u7ebd\u7ea6") return kNewYork;
     if (low == L"sydney" || low == L"syd" || trimmed == L"\u6089\u5c3c") return kSydney;
     if (low == L"utc" || low == L"gmt") return kUtc;
+    if (low == L"singapore" || low == L"sg" || low == L"sin" || trimmed == L"\u65b0\u52a0\u5761") return kSingapore;
+    if (low == L"paris" || low == L"par" || trimmed == L"\u5df4\u9ece") return kParis;
+    if (low == L"berlin" || low == L"ber" || trimmed == L"\u67cf\u6797") return kBerlin;
+    if (low == L"los angeles" || low == L"losangeles" || low == L"la" || low == L"lax" || low == L"san francisco" ||
+        low == L"sanfrancisco" || low == L"sf" || trimmed == L"\u6d1b\u6749\u77f6" ||
+        trimmed == L"\u65e7\u91d1\u5c71") {
+        return kLosAngeles;
+    }
+    if (low == L"seoul" || low == L"sel" || trimmed == L"\u9996\u5c14") return kSeoul;
+    if (low == L"hong kong" || low == L"hongkong" || low == L"hk" || low == L"hkg" || trimmed == L"\u9999\u6e2f") {
+        return kHongKong;
+    }
+    if (low == L"dubai" || low == L"dxb" || trimmed == L"\u8fea\u62dc") return kDubai;
+    if (low == L"chicago" || low == L"chi" || low == L"ord" || trimmed == L"\u829d\u52a0\u54e5") return kChicago;
+    if (low == L"toronto" || low == L"yyz" || trimmed == L"\u591a\u4f26\u591a") return kToronto;
+    if (low == L"mumbai" || low == L"bom" || low == L"delhi" || trimmed == L"\u5b5f\u4e70") return kMumbai;
     return std::nullopt;
 }
 

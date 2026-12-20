@@ -239,6 +239,52 @@ struct PopoverActionItem {
     bool destructive = false;
     bool isQuickEditTrigger = false;
     bool separatorBefore = false;
+    bool armed = false;
+};
+
+// Two-step confirmation state for destructive widget removal (command 38).
+struct DeleteConfirmState {
+    static constexpr double kAutoResetSeconds = 4.0;
+
+    bool armed = false;
+    double armedAtSec = 0.0;
+
+    bool isArmed(double nowSec) const noexcept {
+        return armed && (nowSec - armedAtSec) < kAutoResetSeconds && nowSec >= armedAtSec;
+    }
+
+    bool expireIfNeeded(double nowSec) noexcept {
+        if (armed && !isArmed(nowSec)) {
+            armed = false;
+            armedAtSec = 0.0;
+            return true;
+        }
+        return false;
+    }
+
+    // First activation arms and returns false. Second activation while armed returns true and disarms.
+    bool activate(double nowSec) noexcept {
+        if (isArmed(nowSec)) {
+            armed = false;
+            armedAtSec = 0.0;
+            return true;
+        }
+        armed = true;
+        armedAtSec = nowSec;
+        return false;
+    }
+
+    bool disarm() noexcept {
+        if (!armed) return false;
+        armed = false;
+        armedAtSec = 0.0;
+        return true;
+    }
+
+    double remainingSeconds(double nowSec) const noexcept {
+        if (!isArmed(nowSec)) return 0.0;
+        return std::max(0.0, kAutoResetSeconds - (nowSec - armedAtSec));
+    }
 };
 
 struct ControlBox {
@@ -268,6 +314,7 @@ enum class PopoverHitKind {
     OpacitySlider,
     MoveButton,
     QuickEditInput,
+    QuickEditPresetChip,
     QuickEditSave,
     QuickEditCancel,
     ActionRow,
@@ -289,8 +336,11 @@ struct PopoverLayoutInput {
     float scale = 1.25f;
     float opacity = 1.0f;
     bool locked = false;
+    bool hasActionError = false;
     bool quickEditExpanded = false;
     bool quickEditHasHintOrError = false;
+    bool quickEditShowWorldCityPresets = false;
+    std::wstring quickEditCurrentValue;
     float maxHeightDip = kPopoverMaxHeightDip;
     float scrollOffsetDip = 0.f;
     std::vector<PopoverActionItem> actions;
@@ -302,6 +352,7 @@ struct PopoverLayout {
 
     RectF headerRect{};
     RectF closeBtnRect{};
+    RectF actionErrorRect{};
 
     RectF sizeLabelRect{};
     std::vector<ControlBox> sizePills;
@@ -324,6 +375,7 @@ struct PopoverLayout {
     RectF quickEditBoxRect{};
     RectF quickEditLabelRect{};
     RectF quickEditInputRect{};
+    std::vector<ControlBox> quickEditPresetChips;
     RectF quickEditHintRect{};
     RectF quickEditCancelRect{};
     RectF quickEditSaveRect{};
@@ -349,6 +401,12 @@ struct PopoverLayout {
         lo.closeBtnRect = {lo.widthDip - pad - 22.f, y, lo.widthDip - pad, y + 22.f};
         y += 28.f;
 
+        // Inline action error banner (shown when target validation or ShellExecuteW fails)
+        if (in.hasActionError) {
+            lo.actionErrorRect = {pad, y, pad + innerW, y + 24.f};
+            y += 29.f;
+        }
+
         // Inline Quick-Edit section (when expanded, appears right under header for immediate focus)
         if (in.quickEditExpanded) {
             const float boxTop = y;
@@ -359,6 +417,31 @@ struct PopoverLayout {
             qy += 18.f;
             lo.quickEditInputRect = {qx, qy, qx + qw, qy + 28.f};
             qy += 31.f;
+            if (in.quickEditShowWorldCityPresets) {
+                const auto& presets = widget_i18n::worldCityPresets();
+                const auto resolvedCur = widget_i18n::resolveWorldCity(in.quickEditCurrentValue);
+                constexpr int cols = 3;
+                const float chipGap = 4.f;
+                const float chipW = (qw - chipGap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+                const float chipH = 22.f;
+                const int rows =
+                    static_cast<int>((presets.size() + static_cast<size_t>(cols) - 1u) / static_cast<size_t>(cols));
+                for (size_t i = 0; i < presets.size(); ++i) {
+                    const int row = static_cast<int>(i) / cols;
+                    const int col = static_cast<int>(i) % cols;
+                    const float cx = qx + static_cast<float>(col) * (chipW + chipGap);
+                    const float cy = qy + static_cast<float>(row) * (chipH + chipGap);
+                    const bool sel = resolvedCur.has_value() &&
+                                     std::wstring_view(resolvedCur->canonicalId) == presets[i].canonicalId;
+                    lo.quickEditPresetChips.push_back({{cx, cy, cx + chipW, cy + chipH},
+                                                       0,
+                                                       L"quick_edit_preset_" + std::wstring(presets[i].canonicalId),
+                                                       island::i18n::tr(presets[i].localeKey),
+                                                       sel,
+                                                       true});
+                }
+                qy += static_cast<float>(rows) * chipH + static_cast<float>(std::max(0, rows - 1)) * chipGap + 5.f;
+            }
             if (in.quickEditHasHintOrError) {
                 lo.quickEditHintRect = {qx, qy, qx + qw, qy + 15.f};
                 qy += 18.f;
@@ -397,13 +480,15 @@ struct PopoverLayout {
         }
         y += 29.f;
 
-        // Theme segmented pills
+        // Theme segmented pills (2x2 grid: 130 dip wide each within innerW = 264 dip)
         lo.themeLabelRect = {pad, y, pad + innerW, y + 14.f};
         y += 16.f;
         {
             constexpr int count = 4;
+            constexpr int cols = 2;
             const float gap = 4.f;
-            const float segW = (innerW - gap * static_cast<float>(count - 1)) / static_cast<float>(count);
+            const float pillH = 24.f;
+            const float segW = (innerW - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
             const std::array<int, 4> cmds{33, 34, 39, 44};
             const std::array<const wchar_t*, 4> ids{L"theme_solidLight", L"theme_solidDark", L"theme_couiLight",
                                                     L"theme_couiDark"};
@@ -413,16 +498,19 @@ struct PopoverLayout {
                 accessible::WidgetTheme::SolidLight, accessible::WidgetTheme::SolidDark,
                 accessible::WidgetTheme::CouiLight, accessible::WidgetTheme::CouiDark};
             for (int i = 0; i < count; ++i) {
-                const float x = pad + static_cast<float>(i) * (segW + gap);
-                lo.themePills.push_back({{x, y, x + segW, y + 24.f},
+                const int row = i / cols;
+                const int col = i % cols;
+                const float x = pad + static_cast<float>(col) * (segW + gap);
+                const float py = y + static_cast<float>(row) * (pillH + gap);
+                lo.themePills.push_back({{x, py, x + segW, py + pillH},
                                          cmds[static_cast<size_t>(i)],
                                          ids[static_cast<size_t>(i)],
                                          island::i18n::tr(keys[static_cast<size_t>(i)]),
                                          in.theme == themes[static_cast<size_t>(i)],
                                          true});
             }
+            y += pillH * 2.f + gap + 5.f;
         }
-        y += 29.f;
 
         // Scale live slider (75%-200%)
         lo.scaleLabelRect = {pad, y, pad + innerW - 52.f, y + 14.f};
@@ -517,6 +605,12 @@ struct PopoverLayout {
             }
             if (quickEditInputRect.contains(dipX, dipY)) {
                 return {PopoverHitKind::QuickEditInput, 0, 0, 0.f, L"quick_edit_input", quickEditInputRect};
+            }
+            for (size_t i = 0; i < quickEditPresetChips.size(); ++i) {
+                if (quickEditPresetChips[i].rect.contains(dipX, dipY)) {
+                    return {PopoverHitKind::QuickEditPresetChip, static_cast<int>(i),         0, 0.f,
+                            quickEditPresetChips[i].id,          quickEditPresetChips[i].rect};
+                }
             }
         }
         for (size_t i = 0; i < sizePills.size(); ++i) {

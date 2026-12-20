@@ -215,12 +215,49 @@ void testWidgetEnUsZeroCjkGuard() {
     for (int code : {0, 3, 45, 61, 71, 80, 95, 999}) {
         EXPECT(!hasCjkCodePoint(weatherConditionText(code)));
     }
-    for (const wchar_t* city : {L"Beijing", L"Tokyo", L"London", L"New York", L"Sydney", L"UTC", L"\u5317\u4eac",
-                                L"\u4e1c\u4eac", L"\u4f26\u6566", L"\u7ebd\u7ea6", L"\u6089\u5c3c"}) {
+    for (const wchar_t* city : {L"Beijing",
+                                L"Tokyo",
+                                L"London",
+                                L"New York",
+                                L"Sydney",
+                                L"UTC",
+                                L"Singapore",
+                                L"Paris",
+                                L"Berlin",
+                                L"Los Angeles",
+                                L"Seoul",
+                                L"Hong Kong",
+                                L"Dubai",
+                                L"Chicago",
+                                L"Toronto",
+                                L"Mumbai",
+                                L"\u5317\u4eac",
+                                L"\u4e1c\u4eac",
+                                L"\u4f26\u6566",
+                                L"\u7ebd\u7ea6",
+                                L"\u6089\u5c3c",
+                                L"\u65b0\u52a0\u5761",
+                                L"\u5df4\u9ece",
+                                L"\u67cf\u6797",
+                                L"\u6d1b\u6749\u77f6",
+                                L"\u9996\u5c14",
+                                L"\u9999\u6e2f",
+                                L"\u8fea\u62dc",
+                                L"\u829d\u52a0\u54e5",
+                                L"\u591a\u4f26\u591a",
+                                L"\u5b5f\u4e70"}) {
         const auto resolved = resolveWorldCity(city);
         EXPECT(resolved.has_value());
         EXPECT(!hasCjkCodePoint(worldCityDisplayName(city)));
     }
+    EXPECT(worldCityPresets().size() == 9u);
+    for (const auto& preset : worldCityPresets()) {
+        const auto label = island::i18n::tr(preset.localeKey);
+        EXPECT(!label.empty() && !hasCjkCodePoint(label));
+    }
+    EXPECT(!hasCjkCodePoint(island::i18n::tr("widgets.menu.removeWidgetConfirm")));
+    EXPECT(!hasCjkCodePoint(island::i18n::tr("widgets.popover.errTargetInvalid")));
+    EXPECT(!hasCjkCodePoint(island::i18n::tr("widgets.popover.errLaunchFailed")));
     EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-19", now, false)));
     EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-25", now, false)));
     EXPECT(!hasCjkCodePoint(formatTimeLeft(L"2026-12-01", now, false)));
