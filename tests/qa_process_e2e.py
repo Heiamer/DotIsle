@@ -407,12 +407,39 @@ def enumerate_process_windows(pid: int) -> tuple[list[WindowInfo], int, int]:
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
+    enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = wintypes.LONG
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
     screen_w = int(user32.GetSystemMetrics(SM_CXSCREEN)) or 1920
     screen_h = int(user32.GetSystemMetrics(SM_CYSCREEN)) or 1080
 
     windows: list[WindowInfo] = []
-
-    enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _callback(hwnd: int, _lparam: int) -> bool:
         win_pid = wintypes.DWORD(0)
@@ -1233,10 +1260,15 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport) -> None:
         detail = f"widgetAdd={r_wd!r}"
     report.add_check("IPC 桌面微件增/改/删生命周期", wd_ok, detail)
 
-    # 7. 音频/音效选择与应答型命令
-    r_sound = client.request("soundSelect", {"category": "notification", "source": "Builtin", "kind": "SoftChime"})
-    r_sound_upd = client.request("update", {"key": "NotificationSound", "value": "SoftChime"})
-    sound_ok = isinstance(r_sound, dict) and isinstance(r_sound_upd, dict) and r_sound_upd.get("success") is True
+    # 7. 音频/音效选择与应答型命令（对齐 Cpp/island-core/src/sound.cpp 合法类别与内置音效枚举）
+    r_sound = client.request("soundSelect", {"category": "Notification", "source": "Builtin", "kind": "Glass"})
+    r_sound_upd = client.request("update", {"key": "NotificationSound", "value": "Soft"})
+    sound_ok = (
+        isinstance(r_sound, dict)
+        and r_sound.get("success") is True
+        and isinstance(r_sound_upd, dict)
+        and r_sound_upd.get("success") is True
+    )
     report.add_check(
         "IPC 音效选择 (soundSelect + NotificationSound)",
         sound_ok,
