@@ -117,7 +117,7 @@ inline std::optional<uint64_t> extractJsonEnvelopeId(std::string_view line) {
 /// - Routes responses by top-level "ID" and sends protocol v1 "cancel" messages on stop/timeout.
 class WorkerMux {
 public:
-    static constexpr std::size_t kMaxReadBufferBytes = 12 * 1024 * 1024;
+    static constexpr std::size_t kMaxReadBufferBytes = 8 * 1024 * 1024;
 
     explicit WorkerMux(std::unique_ptr<WorkerTransport> transport) : transport_(std::move(transport)) {}
 
@@ -140,7 +140,7 @@ public:
         auto pending = std::make_shared<PendingCall>();
         {
             std::lock_guard writeGuard(writeMutex_);
-            if (shuttingDown_ || !transport_) return std::nullopt;
+            if (shuttingDown_.load(std::memory_order_acquire) || !transport_) return std::nullopt;
             if (!ensureRunningLocked()) return std::nullopt;
             {
                 std::lock_guard pendGuard(pendingMutex_);
@@ -198,13 +198,14 @@ public:
         if (id == 0) return;
         const std::string line = "{\"ID\":" + std::to_string(id) + ",\"Version\":1,\"Op\":\"cancel\"}\n";
         std::lock_guard writeGuard(writeMutex_);
-        if (shuttingDown_ || !running_.load(std::memory_order_acquire) || !transport_) return;
+        if (shuttingDown_.load(std::memory_order_acquire) || !running_.load(std::memory_order_acquire) || !transport_)
+            return;
         (void)transport_->writeAll(line);
     }
 
     void shutdown() {
         std::lock_guard writeGuard(writeMutex_);
-        shuttingDown_ = true;
+        shuttingDown_.store(true, std::memory_order_release);
         resetWorkerLocked();
     }
 
@@ -221,6 +222,7 @@ private:
         if (running_.load(std::memory_order_acquire)) return true;
         if (readerThread_.joinable()) {
             readerThread_.join();
+            std::lock_guard lifecycleGuard(transportLifecycleMutex_);
             transport_->terminate();
         }
         if (!transport_->ensureStarted()) return false;
@@ -230,15 +232,21 @@ private:
     }
 
     void resetWorkerLocked() {
-        if (transport_) {
-            transport_->closeForShutdown();
+        {
+            std::lock_guard lifecycleGuard(transportLifecycleMutex_);
+            if (transport_) {
+                transport_->closeForShutdown();
+            }
         }
         if (readerThread_.joinable()) {
             readerThread_.join();
         }
         running_.store(false, std::memory_order_release);
-        if (transport_) {
-            transport_->terminate();
+        {
+            std::lock_guard lifecycleGuard(transportLifecycleMutex_);
+            if (transport_) {
+                transport_->terminate();
+            }
         }
         failAllPending();
     }
@@ -305,15 +313,23 @@ private:
         }
         running_.store(false, std::memory_order_release);
         failAllPending();
+        if (!shuttingDown_.load(std::memory_order_acquire)) {
+            std::lock_guard lifecycleGuard(transportLifecycleMutex_);
+            if (transport_) {
+                transport_->closeForShutdown();
+                transport_->terminate();
+            }
+        }
     }
 
     std::unique_ptr<WorkerTransport> transport_;
     std::mutex writeMutex_;
+    std::mutex transportLifecycleMutex_;
     std::mutex pendingMutex_;
     std::unordered_map<uint64_t, std::shared_ptr<PendingCall>> pending_;
     std::atomic<uint64_t> nextId_{0};
     std::atomic<bool> running_{false};
-    bool shuttingDown_ = false;
+    std::atomic<bool> shuttingDown_{false};
     std::thread readerThread_;
 };
 

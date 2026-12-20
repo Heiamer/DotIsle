@@ -97,6 +97,24 @@ class _FakeManagedProcess:
 class _FakeIslandBackend:
     """有状态的假 LyricIsland IPC 后端，用于跨平台完整验证 6 阶段逻辑。"""
 
+    VALID_SOUND_CATEGORIES: frozenset[str] = frozenset({"Notification", "Todo", "Device"})
+    VALID_BUILTIN_SOUNDS: frozenset[str] = frozenset(
+        {
+            "Soft",
+            "Glass",
+            "Bell",
+            "Connect",
+            "Bubble",
+            "Bloom",
+            "Ripple",
+            "Breeze",
+            "Wood",
+            "Rise",
+            "Drop",
+            "Finish",
+        }
+    )
+
     def __init__(
         self,
         *,
@@ -135,6 +153,8 @@ class _FakeIslandBackend:
             "QuickReminderHotkey": "Ctrl+Shift+Space",
             "CompactWidth": 300,
             "FontSize": 15.0,
+            "NotificationSound": "Soft",
+            "NotificationSoundSource": "Builtin",
         }
         invalid_settings = False
         if settings_path.is_file():
@@ -191,7 +211,32 @@ class _FakeIslandBackend:
                     }
 
                 if command == "update" and isinstance(value, dict):
-                    inst["settings"][value["key"]] = value["value"]
+                    key = value["key"]
+                    val = value["value"]
+                    if key in {"NotificationSound", "TodoSound", "DeviceSound"}:
+                        if val not in backend.VALID_BUILTIN_SOUNDS:
+                            return {"success": False, "message": "内置音效无效"}
+                    inst["settings"][key] = val
+                    if not inst["invalid_settings"] or backend.corrupt_overwrite_bug:
+                        inst["settings_path"].write_text(
+                            json.dumps(inst["settings"], ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                    return {"success": True}
+
+                if command == "soundSelect" and isinstance(value, dict):
+                    category = value.get("category")
+                    source = value.get("source", "Builtin")
+                    if category not in backend.VALID_SOUND_CATEGORIES:
+                        return {"success": False, "message": "音效类别无效"}
+                    if source == "Builtin":
+                        kind = value.get("kind")
+                        if kind not in backend.VALID_BUILTIN_SOUNDS:
+                            return {"success": False, "message": "内置音效无效"}
+                        inst["settings"][f"{category}Sound"] = kind
+                    elif source != "Custom":
+                        return {"success": False, "message": "音效来源无效"}
+                    inst["settings"][f"{category}SoundSource"] = source
                     if not inst["invalid_settings"] or backend.corrupt_overwrite_bug:
                         inst["settings_path"].write_text(
                             json.dumps(inst["settings"], ensure_ascii=False, indent=2),
@@ -594,6 +639,70 @@ class FullSuiteAndReportTests(unittest.TestCase):
             md_text = report_md.read_text(encoding="utf-8")
             self.assertIn("失败诊断日志片段", md_text)
             self.assertIn("fake stderr diagnostic", md_text)
+
+    def test_sound_select_protocol_strict_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backend = _FakeIslandBackend()
+            pipe_name = "LyricIsland.Settings.qa.sound.test"
+            backend.launcher(
+                root / "LyricIsland.exe",
+                stage="stage_5_ipc",
+                data_dir=root / "data",
+                pipe_name=pipe_name,
+                log_dir=root / "logs",
+            )
+            client = backend.pipe_factory(pipe_name)
+
+            # 验证非法类别与非法内置音效会被严格拒绝（与 Cpp/island-core/src/sound.cpp 一致）
+            bad_cat = client.request("soundSelect", {"category": "notification", "source": "Builtin", "kind": "Soft"})
+            self.assertFalse(bad_cat["success"])
+            self.assertEqual(bad_cat["message"], "音效类别无效")
+
+            bad_kind = client.request(
+                "soundSelect", {"category": "Notification", "source": "Builtin", "kind": "SoftChime"}
+            )
+            self.assertFalse(bad_kind["success"])
+            self.assertEqual(bad_kind["message"], "内置音效无效")
+
+            bad_upd = client.request("update", {"key": "NotificationSound", "value": "SoftChime"})
+            self.assertFalse(bad_upd["success"])
+            self.assertEqual(bad_upd["message"], "内置音效无效")
+
+            # 验证 run_ipc_business_matrix 发送的参数与真实协议 100% 对齐且完整通过
+            report = qa.StageReport(stage_id="stage_5", title="sound check")
+            qa.run_ipc_business_matrix(client, report)
+            sound_checks = [c for c in report.checks if "soundSelect" in c.name]
+            self.assertEqual(len(sound_checks), 1)
+            self.assertTrue(sound_checks[0].passed, sound_checks[0].detail)
+            self.assertEqual(client.request("state")["settings"]["NotificationSound"], "Soft")
+            self.assertEqual(client.request("state")["settings"]["NotificationSoundSource"], "Builtin")
+
+    def test_sound_select_failure_fails_ipc_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backend = _FakeIslandBackend()
+            pipe_name = "LyricIsland.Settings.qa.sound.fail"
+            backend.launcher(
+                root / "LyricIsland.exe",
+                stage="stage_5_ipc",
+                data_dir=root / "data",
+                pipe_name=pipe_name,
+                log_dir=root / "logs",
+            )
+            real_client = backend.pipe_factory(pipe_name)
+
+            class _RejectSoundSelectClient:
+                def request(self, command: str, value: Any = None, **kwargs: Any) -> dict[str, Any]:
+                    if command == "soundSelect":
+                        return {"success": False, "message": "音效类别无效"}
+                    return real_client.request(command, value, **kwargs)
+
+            report = qa.StageReport(stage_id="stage_5", title="sound fail check")
+            qa.run_ipc_business_matrix(_RejectSoundSelectClient(), report)
+            sound_checks = [c for c in report.checks if "soundSelect" in c.name]
+            self.assertEqual(len(sound_checks), 1)
+            self.assertFalse(sound_checks[0].passed)
 
 
 if __name__ == "__main__":
