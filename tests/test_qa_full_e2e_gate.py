@@ -55,11 +55,19 @@ class FakeProcess:
         return self._returncode
 
 
-def _create_valid_artifact_bundle(root: Path, *, include_center: bool = True) -> Path:
+def _create_valid_artifact_bundle(
+    root: Path,
+    *,
+    include_center: bool = True,
+    omit_binaries: set[str] | None = None,
+) -> Path:
+    omit = omit_binaries or set()
     root.mkdir(parents=True, exist_ok=True)
-    (root / "LyricIsland.exe").write_bytes(b"MZ-fake-island-binary")
-    if include_center:
-        (root / "LyricIsland.Center.exe").write_bytes(b"MZ-fake-center-binary")
+    for name in e2e.REQUIRED_CORE_BINARIES:
+        if name not in omit:
+            (root / name).write_bytes(f"MZ-fake-{name}".encode("utf-8"))
+    if include_center and e2e.CENTER_BINARY_NAME not in omit:
+        (root / e2e.CENTER_BINARY_NAME).write_bytes(b"MZ-fake-center-binary")
 
     locales = root / "Assets" / "Locales"
     locales.mkdir(parents=True, exist_ok=True)
@@ -101,8 +109,18 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertTrue(all(r.status == "PASS" for r in results), results)
             self.assertEqual(len(launched_cmds), 3)
 
+            # 校验三态目录均已预写合法 consent.json，且状态 A 不创建 settings.json
+            work = tmp_dir / "work"
+            self.assertFalse((work / "state_a_zero_config" / "settings.json").exists())
+            for dirname in ("state_a_zero_config", "state_b_legacy_upgrade", "state_c_corrupt_settings"):
+                consent_file = work / dirname / "consent.json"
+                self.assertTrue(consent_file.is_file(), f"缺少 consent.json: {consent_file}")
+                consent_data = json.loads(consent_file.read_text(encoding="utf-8"))
+                self.assertIs(consent_data.get("accepted"), True)
+                self.assertGreater(consent_data.get("acceptedAtUnix", 0), 0)
+
             # 校验状态 C 文件 SHA-256 与原始字节严格一致
-            corrupt_path = tmp_dir / "work" / "state_c_corrupt_settings" / "settings.json"
+            corrupt_path = work / "state_c_corrupt_settings" / "settings.json"
             self.assertEqual(corrupt_path.read_bytes(), e2e.CORRUPT_SETTINGS_BYTES)
             self.assertEqual(e2e.sha256_file(corrupt_path), e2e.sha256_bytes(e2e.CORRUPT_SETTINGS_BYTES))
 
@@ -211,21 +229,205 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertIn("--page=general", launched[1])
             self.assertIn("--page=lyrics", launched[2])
 
+            # 校验双进程联调目录均已预写合法 consent.json
+            work = tmp_dir / "work"
+            for dirname in ("center_lyrics_worker", "center_page_general", "center_page_lyrics", "dual_process_ipc"):
+                consent_file = work / dirname / "consent.json"
+                self.assertTrue(consent_file.is_file(), f"缺少 consent.json: {consent_file}")
+                consent_data = json.loads(consent_file.read_text(encoding="utf-8"))
+                self.assertIs(consent_data.get("accepted"), True)
+                self.assertGreater(consent_data.get("acceptedAtUnix", 0), 0)
+
+    def test_lyrics_worker_accepts_clean_eof_exit_and_rejects_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            center_exe.write_bytes(b"fake-center")
+
+            # 模拟 --lyrics-worker 收到空 stdin/EOF 后以 exit=0 立即正常退出 -> 必须 PASS
+            ok_clean, detail_clean = e2e._run_lyrics_worker_check(
+                cmd=[str(center_exe), "--lyrics-worker"],
+                env={},
+                cwd=tmp_dir,
+                hold_s=0.05,
+                shutdown_timeout_s=1.0,
+                launcher=lambda _c, _e, _w: FakeProcess(pid=4101, early_exit_code=0),
+                sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(ok_clean, detail_clean)
+            self.assertIn("exit=0", detail_clean)
+
+            # 模拟 --lyrics-worker 非零崩溃退出（0xC0000005 / 1）-> 必须 FAIL
+            for crash_code in (1, 0xC0000005):
+                with self.subTest(crash_code=crash_code):
+                    ok_crash, detail_crash = e2e._run_lyrics_worker_check(
+                        cmd=[str(center_exe), "--lyrics-worker"],
+                        env={},
+                        cwd=tmp_dir,
+                        hold_s=0.05,
+                        shutdown_timeout_s=1.0,
+                        launcher=lambda _c, _e, _w, rc=crash_code: FakeProcess(pid=4102, early_exit_code=rc),
+                        sleep_fn=lambda _s: None,
+                    )
+                    self.assertFalse(ok_crash)
+                    self.assertIn(str(crash_code), detail_crash)
+
+            # 真实子进程验证：挂载 stdin PIPE，保持打开期间存活，关闭 stdin (EOF) 后 exit=0 通过
+            ok_real, detail_real = e2e._run_lyrics_worker_check(
+                cmd=[sys.executable, "-c", "import sys; sys.stdin.read()"],
+                env=dict(os.environ),
+                cwd=tmp_dir,
+                hold_s=0.05,
+                shutdown_timeout_s=3.0,
+                launcher=e2e.default_process_launcher,
+            )
+            self.assertTrue(ok_real, detail_real)
+
+            # 真实子进程验证：进程返回非零退出码 -> 必须拦截 FAIL
+            ok_real_fail, detail_real_fail = e2e._run_lyrics_worker_check(
+                cmd=[sys.executable, "-c", "import sys; sys.exit(2)"],
+                env=dict(os.environ),
+                cwd=tmp_dir,
+                hold_s=0.05,
+                shutdown_timeout_s=3.0,
+                launcher=e2e.default_process_launcher,
+            )
+            self.assertFalse(ok_real_fail, detail_real_fail)
+
+    def test_expect_center_gui_false_shim_mode_vs_true_residency_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            def shim_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                # 模拟当前 main 垫片行为：LyricIsland.exe 持续存活，Center --page/--lyrics-worker 以 exit=0 短时退出
+                if cmd[0] == str(center_exe):
+                    return FakeProcess(pid=5001, early_exit_code=0)
+                return FakeProcess(pid=5000)
+
+            pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+
+            def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                if command == "state":
+                    return {"success": True, "settings": dict(pipe_state)}
+                if command == "update":
+                    pipe_state[value["key"]] = value["value"]
+                    return {"success": True}
+                return {"success": False}
+
+            # 1) expect_center_gui=False（默认垫片模式）：--page=general 以 exit=0 正常退出应全部通过
+            shim_cfg = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=False,
+                center_routes=("general",),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            shim_results = e2e.run_dual_process_checks(
+                shim_cfg,
+                tmp_dir / "work_shim",
+                launcher=shim_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(all(r.status == "PASS" for r in shim_results), shim_results)
+
+            # 2) expect_center_gui=False 但 Center 崩溃（0xC0000005）：必须严格拦截 FAIL
+            def crashing_center_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(center_exe):
+                    return FakeProcess(pid=5002, early_exit_code=0xC0000005)
+                return FakeProcess(pid=5000)
+
+            crash_results = e2e.run_dual_process_checks(
+                shim_cfg,
+                tmp_dir / "work_crash",
+                launcher=crashing_center_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(all(r.status == "FAIL" for r in crash_results), crash_results)
+
+            # 3) expect_center_gui=True（MyGo GUI 驻留模式）：--page=general 提前 exit=0 必须 FAIL
+            gui_cfg = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                center_routes=("general",),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            gui_fail_results = e2e.run_dual_process_checks(
+                gui_cfg,
+                tmp_dir / "work_gui_fail",
+                launcher=shim_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            by_id = {r.case_id: r for r in gui_fail_results}
+            self.assertEqual(by_id["center-lyrics-worker"].status, "PASS")
+            self.assertEqual(by_id["center-page-general"].status, "FAIL")
+            self.assertEqual(by_id["dual-process-named-pipe-sync"].status, "FAIL")
+
+            # 4) expect_center_gui=True 且 Center 持续驻留再优雅退出：全部 PASS
+            gui_pass_results = e2e.run_dual_process_checks(
+                gui_cfg,
+                tmp_dir / "work_gui_pass",
+                launcher=lambda _c, _e, _w: FakeProcess(pid=5010),
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(all(r.status == "PASS" for r in gui_pass_results), gui_pass_results)
+
     def test_artifact_integrity_and_zero_residue_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            bundle = _create_valid_artifact_bundle(Path(tmp) / "dist", include_center=True)
+            tmp_dir = Path(tmp)
+            bundle = _create_valid_artifact_bundle(tmp_dir / "dist", include_center=True)
 
-            # 完整产物应全部通过
+            # 完整 5 二进制产物应全部通过
             ok_results = e2e.run_artifact_integrity_checks(e2e.GateConfig(artifact_dir=bundle, require_center=True))
             self.assertTrue(all(r.status == "PASS" for r in ok_results), ok_results)
+            req_bin_case = next(r for r in ok_results if r.case_id == "artifact-required-binaries")
+            for bin_name in e2e.OFFICIAL_RELEASE_BINARIES:
+                self.assertIn(bin_name, req_bin_case.detail)
 
-            # 注入禁止残留文件 DotIsle.Center.Native.exe 与 yogacore.dll -> 必须阻断
+            # 缺少任一 C++ 核心产物（如 dotisle_desktop.dll / DotIsle.Updater.exe）-> 必须阻断
+            missing_core = _create_valid_artifact_bundle(
+                tmp_dir / "dist_missing_core",
+                include_center=True,
+                omit_binaries={"DotIsle.Updater.exe", "dotisle_desktop.dll"},
+            )
+            missing_core_results = e2e.run_artifact_integrity_checks(
+                e2e.GateConfig(artifact_dir=missing_core, require_center=False)
+            )
+            missing_core_case = next(r for r in missing_core_results if r.case_id == "artifact-required-binaries")
+            self.assertEqual(missing_core_case.status, "FAIL")
+            self.assertIn("DotIsle.Updater.exe", missing_core_case.detail)
+            self.assertIn("dotisle_desktop.dll", missing_core_case.detail)
+
+            # 仅 4 个 C++ 核心产物：require_center=False 通过，require_center=True 失败
+            cpp_only = _create_valid_artifact_bundle(tmp_dir / "dist_cpp_only", include_center=False)
+            cpp_ok = e2e.run_artifact_integrity_checks(e2e.GateConfig(artifact_dir=cpp_only, require_center=False))
+            self.assertTrue(all(r.status == "PASS" for r in cpp_ok), cpp_ok)
+            cpp_strict = e2e.run_artifact_integrity_checks(e2e.GateConfig(artifact_dir=cpp_only, require_center=True))
+            cpp_strict_bin = next(r for r in cpp_strict if r.case_id == "artifact-required-binaries")
+            self.assertEqual(cpp_strict_bin.status, "FAIL")
+            self.assertIn("LyricIsland.Center.exe", cpp_strict_bin.detail)
+
+            # 注入禁止残留文件 DotIsle.Center.Native.exe、dotisle.controlcenter.exe 与 yogacore.dll -> 必须阻断
             (bundle / "DotIsle.Center.Native.exe").write_bytes(b"legacy")
+            (bundle / "dotisle.controlcenter.exe").write_bytes(b"legacy")
             (bundle / "yogacore.dll").write_bytes(b"yoga")
             bad_results = e2e.run_artifact_integrity_checks(e2e.GateConfig(artifact_dir=bundle, require_center=True))
             residue_case = next(r for r in bad_results if r.case_id == "artifact-zero-residue")
             self.assertEqual(residue_case.status, "FAIL")
             self.assertIn("DotIsle.Center.Native.exe", residue_case.detail)
+            self.assertIn("dotisle.controlcenter.exe", residue_case.detail)
             self.assertIn("yogacore.dll", residue_case.detail)
 
             # 破坏语言包 JSON -> 必须阻断
