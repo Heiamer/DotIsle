@@ -231,7 +231,7 @@ private:
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command, const Object& value);
-    void startCenter(bool warm);
+    void startCenter(bool warm, View page = {});
     void showCenter(const Object& target);
     void session(bool lock, const Object& value, const Object& response);
     void preview(View command, const Object& value);

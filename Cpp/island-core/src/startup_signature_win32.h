@@ -34,11 +34,11 @@ public:
     StartupSignatureOverlay& operator=(const StartupSignatureOverlay&) = delete;
 
     // Reads settings.json from dataDir, evaluates LaunchContext & a11y::isAppMotionAllowed,
-    // and starts the fullscreen topmost Direct2D overlay if eligible.
+    // and starts the compact, transparent, click-through floating Direct2D overlay if eligible.
     bool tryStart(const std::wstring& dataDir, const LaunchContext& launch, bool appMotionAllowedHint);
 
     // Advances timeline and renders one frame. Immediately destroys window & releases all
-    // GPU/CPU resources upon completion (t >= 1.0) or user skip (Esc / click).
+    // GPU/CPU resources upon completion (t >= 1.0) or user skip (Esc).
     // Returns true while the overlay remains active.
     bool tickAndRender();
 
@@ -82,6 +82,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwriteFactory_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> logoBrush_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> surfaceBrush_;
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> pillClipGeo_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> bgGlyphAtlas_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> logoGlyphAtlas_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> scrambleGlyphAtlas_;

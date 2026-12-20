@@ -465,6 +465,36 @@ TargetRect computeTargetRect(float width, float height) noexcept {
     };
 }
 
+OverlayRectPx computeCompactOverlayRect(const MonitorBoundsPx& workArea, uint32_t dpi) noexcept {
+    constexpr float kOverlayDipWidth = 420.0f;
+    constexpr float kOverlayDipHeight = 148.0f;
+    constexpr float kOverlayTopMarginDip = 56.0f;
+
+    const int workW = std::max(1, workArea.right - workArea.left);
+    const int workH = std::max(1, workArea.bottom - workArea.top);
+    const float scale = static_cast<float>(dpi >= 96u ? dpi : 96u) / 96.0f;
+
+    const int desiredW = std::max(1, static_cast<int>(std::lround(kOverlayDipWidth * scale)));
+    const int desiredH = std::max(1, static_cast<int>(std::lround(kOverlayDipHeight * scale)));
+    // Strictly cap relative to work area so the overlay can never cover the full screen.
+    const int maxW = std::max(1, workW / 2);
+    const int maxH = std::max(1, workH / 4);
+    const int width = std::min(desiredW, maxW);
+    const int height = std::min(desiredH, maxH);
+
+    const int left = workArea.left + (workW - width) / 2;
+    const int topOffset = static_cast<int>(std::lround(kOverlayTopMarginDip * scale));
+    const int maxTop = std::max(workArea.top, workArea.bottom - height);
+    const int top = std::clamp(workArea.top + topOffset, workArea.top, maxTop);
+
+    return OverlayRectPx{
+        .left = left,
+        .top = top,
+        .width = width,
+        .height = height,
+    };
+}
+
 GridMetrics computeGridMetrics(float width, float height) noexcept {
     const float safeW = std::max(1.0f, width);
     const float safeH = std::max(1.0f, height);
@@ -944,7 +974,13 @@ bool StartupSignatureController::start(uint64_t nowMs, const LaunchContext& laun
 
 TimelineState StartupSignatureController::tick(uint64_t nowMs) noexcept {
     if (state_ != LifecycleState::Playing) return lastTimeline_;
-    const double elapsedMs = (nowMs >= startMs_) ? static_cast<double>(nowMs - startMs_) : 0.0;
+    if (nowMs < startMs_) {
+        // Guard against unexpected clock rollback so the overlay never stalls indefinitely.
+        lastTimeline_ = evaluateTimeline(1.0);
+        state_ = LifecycleState::Completed;
+        return lastTimeline_;
+    }
+    const double elapsedMs = static_cast<double>(nowMs - startMs_);
     const double t = elapsedMs / kTotalDurationMs;
     lastTimeline_ = evaluateTimeline(t);
     if (lastTimeline_.finished) {

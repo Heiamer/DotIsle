@@ -36,6 +36,7 @@ private:
     static constexpr UINT kMsgStateReady = WM_APP + 1;
     static constexpr UINT kMsgMutationStatus = WM_APP + 2;
     static constexpr UINT kMsgCommandResult = WM_APP + 3;
+    static constexpr UINT kMsgWakePoll = WM_APP + 4;
     static constexpr UINT_PTR kPollTimerId = 1;
     static constexpr UINT_PTR kAnimTimerId = 2;
     static constexpr UINT_PTR kCaretTimerId = 3;
@@ -44,6 +45,8 @@ private:
     std::atomic<HWND> atomicHwnd_{nullptr};
     float dpi_ = 96.0f;
     bool warmStart_ = false;
+    bool rendererReady_ = false;
+    std::string initialPage_;
     bool animTimerActive_ = false;
     bool caretTimerActive_ = false;
     bool trackingMouseLeave_ = false;
