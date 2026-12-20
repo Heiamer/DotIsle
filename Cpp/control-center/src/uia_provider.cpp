@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include "cc/uia_provider.h"
+#include "cc/i18n.h"
 #include "utf8_util.h"
 
 #include <algorithm>
@@ -59,32 +60,32 @@ CONTROLTYPEID toUiaControlType(UiaRole role) noexcept {
     return UIA_CustomControlTypeId;
 }
 
-const wchar_t* localizedControlType(UiaRole role) noexcept {
+std::wstring localizedControlType(UiaRole role) {
     switch (role) {
     case UiaRole::Window:
-        return L"窗口";
+        return utf8ToWide(i18n::tr("cc.uia.role.window", "窗口"));
     case UiaRole::Button:
-        return L"按钮";
+        return utf8ToWide(i18n::tr("cc.uia.role.button", "按钮"));
     case UiaRole::CheckBox:
-        return L"复选框";
+        return utf8ToWide(i18n::tr("cc.uia.role.checkbox", "复选框"));
     case UiaRole::Switch:
-        return L"开关";
+        return utf8ToWide(i18n::tr("cc.uia.role.switch", "开关"));
     case UiaRole::Slider:
-        return L"滑块";
+        return utf8ToWide(i18n::tr("cc.uia.role.slider", "滑块"));
     case UiaRole::Tab:
-        return L"选项卡";
+        return utf8ToWide(i18n::tr("cc.uia.role.tab", "选项卡"));
     case UiaRole::TabItem:
-        return L"导航项";
+        return utf8ToWide(i18n::tr("cc.uia.role.tab_item", "导航项"));
     case UiaRole::Text:
-        return L"文本";
+        return utf8ToWide(i18n::tr("cc.uia.role.text", "文本"));
     case UiaRole::Edit:
-        return L"输入框";
+        return utf8ToWide(i18n::tr("cc.uia.role.edit", "输入框"));
     case UiaRole::Group:
-        return L"分组";
+        return utf8ToWide(i18n::tr("cc.uia.role.group", "分组"));
     case UiaRole::StatusBar:
-        return L"状态栏";
+        return utf8ToWide(i18n::tr("cc.uia.role.status_bar", "状态栏"));
     }
-    return L"控件";
+    return utf8ToWide(i18n::tr("cc.uia.role.control", "控件"));
 }
 
 ::ToggleState toUiaToggleState(UiaToggleState state) noexcept {
@@ -348,10 +349,12 @@ public:
             pRetVal->vt = VT_I4;
             pRetVal->lVal = toUiaControlType(node->role);
             return S_OK;
-        case UIA_LocalizedControlTypePropertyId:
+        case UIA_LocalizedControlTypePropertyId: {
             pRetVal->vt = VT_BSTR;
-            pRetVal->bstrVal = ::SysAllocString(localizedControlType(node->role));
+            const std::wstring ctrlType = localizedControlType(node->role);
+            pRetVal->bstrVal = ::SysAllocString(ctrlType.c_str());
             return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
+        }
         case UIA_IsEnabledPropertyId:
             pRetVal->vt = VT_BOOL;
             pRetVal->boolVal = node->isEnabled ? VARIANT_TRUE : VARIANT_FALSE;
@@ -640,10 +643,12 @@ public:
             pRetVal->vt = VT_I4;
             pRetVal->lVal = UIA_WindowControlTypeId;
             return S_OK;
-        case UIA_LocalizedControlTypePropertyId:
+        case UIA_LocalizedControlTypePropertyId: {
             pRetVal->vt = VT_BSTR;
-            pRetVal->bstrVal = ::SysAllocString(localizedControlType(UiaRole::Window));
+            const std::wstring ctrlType = localizedControlType(UiaRole::Window);
+            pRetVal->bstrVal = ::SysAllocString(ctrlType.c_str());
             return pRetVal->bstrVal ? S_OK : E_OUTOFMEMORY;
+        }
         case UIA_IsEnabledPropertyId:
         case UIA_IsKeyboardFocusablePropertyId:
         case UIA_IsControlElementPropertyId:

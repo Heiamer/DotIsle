@@ -561,14 +561,28 @@ void localizeStringForEnglish(std::string& s) {
         {"插件卡片 (", "Plugins ("},
         {"已添 ×", "Added ×"},
         {"已是最新版本", "Up to Date"},
+        {"通过 DotIsle.Updater.exe 检查 GitCode / GitHub 双源签名更新包",
+         "Checks GitCode / GitHub signed updates via DotIsle.Updater.exe"},
         {"通过 DotIsle.Updater.exe 检查 GitCode / GitHub 双源签名更新",
          "Checks GitCode / GitHub signed updates via DotIsle.Updater.exe"},
         {"系统 ", "System "},
         {"邮件 ", "Mail "},
         {"插件 ", "Plugins "},
         {" 秒", " s"},
+        {" 分钟预设", " min preset"},
+        {" 分钟", " min"},
+        {" 分", " min"},
+        {" 个日历源", " calendar sources"},
+        {"提前 ", "Lead "},
+        {"每 ", "Every "},
+        {"目标 ", "Goal "},
+        {"今日专注 ", "Focused today: "},
         {"（", " ("},
         {"）", ")"},
+        {"时钟与日程", "Clock & Schedule"},
+        {"音乐与桌搭", "Music & Desk"},
+        {"系统监控", "System Monitor"},
+        {"天气与工具", "Weather & Tools"},
         {"烟熏水晶", "Smoked Crystal"},
         {"光场玻璃", "Light Field"},
         {"经典亚克力", "Classic Acrylic"},
@@ -578,18 +592,15 @@ void localizeStringForEnglish(std::string& s) {
         {"专辑封面取色", "Album Art"},
         {"系统强调色", "System Accent"},
         {"自选主色", "Custom Color"},
-        {"等宽", "Mono"},
-        {"分", "m"},
+        {"镜像主屏", "Mirror Primary"},
+        {"独立卡片", "Independent Card"},
         {"已读", "Read"},
         {"未读", "Unread"},
         {"活跃", "Active"},
-        {"主屏", "Primary"},
-        {"副屏", "Secondary"},
         {"小 2×2", "Small 2×2"},
         {"大 4×2", "Medium 4×2"},
         {"特大 4×4", "Large 4×4"},
         {"离线模式", "Offline"},
-        {"正在播放", "Playing"},
         {"待机中", "Idle"},
         {"点屿 DotIsle", "DotIsle"},
     };
@@ -630,10 +641,11 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     const std::string locale = i18n::resolveLocale(state.store.settings().language);
     const bool compactNav = (vw < 640.0f);
     constexpr float kNavWidth = 224.0f;
-    const float padX = compactNav ? 12.0f : 22.0f;
+    const float padX = compactNav ? 12.0f : 28.0f;
     const float contentInnerWidth =
         compactNav ? std::max(280.0f, vw - padX * 2.0f) : std::max(320.0f, vw - kNavWidth - padX * 2.0f);
-    const bool twoCol = !compactNav && (contentInnerWidth >= 660.0f);
+    (void)contentInnerWidth;
+    const bool twoCol = false; // ColorOS 17 (COUI): strictly single-column grouped card stream
 
     YogaBuilder yb;
     YGNodeRef root = yb.createRoot(vw, vh, compactNav);

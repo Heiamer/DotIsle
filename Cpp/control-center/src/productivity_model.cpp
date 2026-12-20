@@ -1,4 +1,5 @@
 #include "cc/productivity_model.h"
+#include "cc/i18n.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -289,10 +290,11 @@ std::string formatByteSizeUtf8(std::uint64_t bytes) {
 }
 
 std::string formatClipboardSummary(const ClipboardLiveState& live, const ClipboardSettings& cfg) {
-    std::string out = "已记录 " + std::to_string(live.totalCount) + " / " + std::to_string(cfg.historyLimit) +
-                      " 条 · 置顶 " + std::to_string(live.pinnedCount) + " 条";
+    std::string out = i18n::tr("cc.clipboard.recorded_prefix", "已记录 ") + std::to_string(live.totalCount) + " / " +
+                      std::to_string(cfg.historyLimit) + i18n::tr("cc.clipboard.items_pinned_mid", " 条 · 置顶 ") +
+                      std::to_string(live.pinnedCount) + i18n::tr("cc.clipboard.items_unit", " 条");
     if (!cfg.hotkey.empty()) {
-        out += " · 快捷键 " + cfg.hotkey;
+        out += i18n::tr("cc.clipboard.hotkey_sep", " · 快捷键 ") + cfg.hotkey;
     }
     return out;
 }
@@ -300,19 +302,22 @@ std::string formatClipboardSummary(const ClipboardLiveState& live, const Clipboa
 std::string formatFileShelfSummary(const FileShelfLiveState& live, const FileShelfSettings& cfg) {
     const std::string sizeText =
         live.totalSizeText.empty() ? formatByteSizeUtf8(live.totalSizeBytes) : live.totalSizeText;
-    std::string out =
-        "当前暂存 " + std::to_string(live.count) + " / " + std::to_string(cfg.maxItems) + " 项 · 共 " + sizeText;
+    std::string out = i18n::tr("cc.fileshelf.staged_prefix", "当前暂存 ") + std::to_string(live.count) + " / " +
+                      std::to_string(cfg.maxItems) + i18n::tr("cc.fileshelf.items_total_mid", " 项 · 共 ") + sizeText;
     if (cfg.ttlMinutes > 0) {
-        out += " · " + std::to_string(cfg.ttlMinutes) + " 分钟过期";
+        out += " · " + std::to_string(cfg.ttlMinutes) + i18n::tr("cc.fileshelf.ttl_suffix", " 分钟过期");
     }
     return out;
 }
 
 std::string formatUnreadInboxSummary(const UnreadInboxLiveState& live, const UnreadInboxSettings& cfg) {
-    if (!cfg.enabled) return "未读收件箱已暂停";
-    return "未读 " + std::to_string(live.totalUnread) + " 条（IM " + std::to_string(live.imUnread) + " · 系统 " +
-           std::to_string(live.systemUnread) + " · 邮件 " + std::to_string(live.mailUnread) + " · 插件 " +
-           std::to_string(live.pluginUnread) + "）";
+    if (!cfg.enabled) return i18n::tr("cc.inbox.paused", "未读收件箱已暂停");
+    return i18n::tr("cc.inbox.summary_unread", "未读 ") + std::to_string(live.totalUnread) +
+           i18n::tr("cc.inbox.summary_im", " 条（IM ") + std::to_string(live.imUnread) +
+           i18n::tr("cc.inbox.summary_sys", " · 系统 ") + std::to_string(live.systemUnread) +
+           i18n::tr("cc.inbox.summary_mail", " · 邮件 ") + std::to_string(live.mailUnread) +
+           i18n::tr("cc.inbox.summary_plugin", " · 插件 ") + std::to_string(live.pluginUnread) +
+           i18n::tr("cc.inbox.summary_end", "）");
 }
 
 } // namespace dotisle::cc

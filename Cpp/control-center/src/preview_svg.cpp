@@ -430,13 +430,20 @@ void emitLiveIslandPreview(std::ostringstream& out, const Rect& stage, const Con
     const std::string islandTextSecondary = isLightMat ? "#4B5563" : "#A6B5CB";
     const std::string islandBorder = isLightMat ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.16)";
 
+    const std::string locale = i18n::resolveLocale(state.store.settings().language);
     const std::string displayTitle =
-        !state.live.connected ? "灵动岛未运行" : (state.live.title.empty() ? "灵动岛待机中" : state.live.title);
-    const std::string displayArtist =
-        !state.live.connected ? "离线配置模式" : (state.live.artist.empty() ? "DotIsle" : state.live.artist);
-    const std::string displayLine = !state.live.connected
-                                        ? "点击「启动灵动岛」恢复实时联动"
-                                        : (state.live.currentLine.empty() ? "暂无媒体播放" : state.live.currentLine);
+        !state.live.connected
+            ? i18n::trFor(locale, "cc.island.preview.not_running", "灵动岛未运行")
+            : (state.live.title.empty() ? i18n::trFor(locale, "cc.island.preview.idle", "灵动岛待机中")
+                                        : state.live.title);
+    const std::string displayArtist = !state.live.connected
+                                          ? i18n::trFor(locale, "cc.island.preview.offline_mode", "离线配置模式")
+                                          : (state.live.artist.empty() ? "DotIsle" : state.live.artist);
+    const std::string displayLine =
+        !state.live.connected
+            ? i18n::trFor(locale, "cc.island.preview.launch_hint", "点击「启动灵动岛」恢复实时联动")
+            : (state.live.currentLine.empty() ? i18n::trFor(locale, "cc.island.preview.no_media", "暂无媒体播放")
+                                              : state.live.currentLine);
 
     if (compactStrip) {
         // Miniature live capsule on left side of compact header strip
@@ -662,8 +669,9 @@ void emitLiveIslandPreview(std::ostringstream& out, const Rect& stage, const Con
                     << "\" width=\"24\" height=\"24\" rx=\"8\" fill=\"url(#albumGrad)\"/>\n";
                 out << "<circle cx=\"" << fmtF(gx + 18.0f) << "\" cy=\"" << fmtF(gy + 17.0f)
                     << "\" r=\"4\" fill=\"rgba(255,255,255,0.88)\"/>\n";
-                const std::string mediaLabel =
-                    !state.live.title.empty() ? state.live.title : std::string("稻香 · 周杰伦");
+                const std::string mediaLabel = !state.live.title.empty()
+                                                   ? state.live.title
+                                                   : i18n::trFor(locale, "cc.island.preview.sample_track", "Afterglow");
                 auto truncUtf8 = [](std::string_view sv, std::size_t maxChars) {
                     std::size_t chars = 0;
                     std::size_t i = 0;
@@ -828,7 +836,8 @@ void emitLiveIslandPreview(std::ostringstream& out, const Rect& stage, const Con
             << theme.cardBg.withAlpha(0.88f).toCssRgba() << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\"/>";
         out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 17.0f)
             << "\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"500\" fill=\""
-            << theme.inkSecondary.toCssRgba() << "\">岛体当前已隐藏</text>\n";
+            << theme.inkSecondary.toCssRgba() << "\">"
+            << xmlEscape(i18n::trFor(locale, "cc.island.preview.hidden_notice", "岛体当前已隐藏")) << "</text>\n";
     }
 }
 
@@ -1040,9 +1049,11 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         switch (item.kind) {
         case LayoutItemKind::BrandHeader: {
             out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius) << "\" fill=\""
-                << theme.primaryFixed.toCssRgba() << "\"";
+                << theme.cardBg.toCssRgba() << "\"";
             if (theme.highContrast) {
                 out << " stroke=\"" << theme.accentBorder.toCssRgba() << "\" stroke-width=\"1.5\"";
+            } else if (theme.mode == ThemeMode::Dark && theme.cardBorder.a > 0.001f) {
+                out << " stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"1\"";
             }
             out << "/>\n";
             const bool compact = (r.h < 46.0f);
@@ -1058,24 +1069,23 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             const float tx = bx + badgeSize + (compact ? 8.0f : 10.0f);
             if (compact) {
                 out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.5f)
-                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.onPrimaryFixed.toCssRgba() << "\">"
+                    << "\" font-size=\"13.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                     << xmlEscape(item.title) << "</text>\n";
             } else {
                 out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 14.0f)
-                    << "\" font-size=\"14.5\" font-weight=\"700\" fill=\"" << theme.onPrimaryFixed.toCssRgba() << "\">"
+                    << "\" font-size=\"14.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                     << xmlEscape(item.title) << "</text>\n";
                 out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(by + 29.0f)
-                    << "\" font-size=\"10.5\" font-weight=\"500\" fill=\""
-                    << theme.onPrimaryFixed.withAlpha(0.78f).toCssRgba() << "\">" << xmlEscape(item.subtitle)
-                    << "</text>\n";
+                    << "\" font-size=\"10.5\" font-weight=\"500\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(item.subtitle) << "</text>\n";
             }
             break;
         }
 
         case LayoutItemKind::NavSectionLabel:
-            out << "<text x=\"" << fmtF(r.x + 10.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.0f)
-                << "\" font-size=\"10.5\" font-weight=\"600\" letter-spacing=\"0.6\" fill=\""
-                << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.title) << "</text>\n";
+            out << "<text x=\"" << fmtF(r.x + 12.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 4.0f)
+                << "\" font-size=\"12\" font-weight=\"500\" fill=\"" << theme.inkTertiary.toCssRgba() << "\">"
+                << xmlEscape(item.title) << "</text>\n";
             break;
 
         case LayoutItemKind::NavItem: {
@@ -1085,6 +1095,8 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                     << theme.navPillActiveBg.toCssRgba() << "\"";
                 if (theme.highContrast) {
                     out << " stroke=\"" << theme.accentBorder.toCssRgba() << "\" stroke-width=\"1.5\"";
+                } else if (theme.mode == ThemeMode::Dark && theme.cardBorder.a > 0.001f) {
+                    out << " stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"1\"";
                 }
                 out << "/>\n";
             } else if (isHovered) {
@@ -1122,9 +1134,13 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         case LayoutItemKind::FooterCard: {
             const bool isReconnecting = (item.value > 0.5f);
-            const Color pillBg = isHovered && item.interactive ? theme.tileOffHoverBg : theme.cardElevatedBg;
+            const Color pillBg = isHovered && item.interactive ? theme.tileOffHoverBg : theme.cardBg;
             const Color dotCol = isReconnecting ? theme.accentSolid : (item.active ? theme.success : theme.warning);
-            const Color borderCol = theme.highContrast ? dotCol : (isHovered ? theme.accentBorder : theme.cardBorder);
+            const Color borderCol =
+                theme.highContrast
+                    ? dotCol
+                    : (isHovered ? theme.accentBorder
+                                 : (theme.mode == ThemeMode::Dark ? theme.cardBorder : theme.outlineVariant));
             out << "<path d=\"" << squircleSvgPath(r.x, r.y, r.w, r.h, item.radius) << "\" fill=\""
                 << pillBg.toCssRgba() << "\" stroke=\"" << borderCol.toCssRgba() << "\" stroke-width=\""
                 << (theme.highContrast ? "1.5" : "1") << "\"/>\n";
@@ -1148,28 +1164,12 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
 
         case LayoutItemKind::PageHeader: {
-            out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 24.0f)
-                << "\" font-size=\"23\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+            out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 28.0f)
+                << "\" font-size=\"28\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
                 << xmlEscape(item.title) << "</text>\n";
-            out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 44.0f) << "\" font-size=\"12.5\" fill=\""
-                << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
-            if (!item.badge.empty()) {
-                const float bw = 136.0f, bh = 28.0f;
-                const float bx = r.right() - bw;
-                const float by = r.y + 8.0f;
-                const Color bg = item.danger ? theme.warningSoftBg : (item.active ? theme.accentSoftBg : theme.cardBg);
-                const Color fg = item.danger ? theme.warning : (item.active ? theme.accentSolid : theme.inkSecondary);
-                const Color dot = item.danger ? theme.warning : (item.active ? theme.accentSolid : theme.inkTertiary);
-                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 14.0f) << "\" fill=\"" << bg.toCssRgba()
-                    << "\" stroke=\""
-                    << (item.danger ? theme.warning.withAlpha(0.50f).toCssRgba()
-                                    : (item.active ? theme.accentBorder.toCssRgba() : theme.cardBorder.toCssRgba()))
-                    << "\" stroke-width=\"1\"/>\n";
-                out << "<circle cx=\"" << fmtF(bx + 15.0f) << "\" cy=\"" << fmtF(by + bh * 0.5f)
-                    << "\" r=\"3.2\" fill=\"" << dot.toCssRgba() << "\"/>\n";
-                out << "<text x=\"" << fmtF(bx + 25.0f) << "\" y=\"" << fmtF(by + 18.0f)
-                    << "\" font-size=\"11.5\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"
-                    << xmlEscape(item.badge) << "</text>\n";
+            if (!item.subtitle.empty()) {
+                out << "<text x=\"" << fmtF(r.x) << "\" y=\"" << fmtF(r.y + 49.0f) << "\" font-size=\"13\" fill=\""
+                    << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
             }
             break;
         }
@@ -1201,22 +1201,31 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
         case LayoutItemKind::HeroPreviewCard: {
             emitCardShell(out, r, item.radius, theme, false);
-            // Ambient stage above the bottom bar
-            const Rect stage{r.x + 14.0f, r.y + 14.0f, r.w - 28.0f, r.h - 74.0f};
+            const bool hasCaption = !item.badge.empty();
+            const Rect stage{r.x + 16.0f, r.y + 16.0f, r.w - 32.0f, r.h - (hasCaption ? 56.0f : 32.0f)};
             emitLiveIslandPreview(out, stage, state, theme, false);
-
-            // Bottom-left status pill inside Hero Card
-            const float barY = r.bottom() - 48.0f;
-            out << "<circle cx=\"" << fmtF(r.x + 24.0f) << "\" cy=\"" << fmtF(barY + 18.0f) << "\" r=\"4\" fill=\""
-                << theme.accentSolid.toCssRgba() << "\"/>\n";
-            out << "<text x=\"" << fmtF(r.x + 36.0f) << "\" y=\"" << fmtF(barY + 22.5f)
-                << "\" font-size=\"12.5\" font-weight=\"600\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
-                << xmlEscape(item.badge) << "</text>\n";
+            if (hasCaption) {
+                const float barY = r.bottom() - 22.0f;
+                out << "<text x=\"" << fmtF(r.x + r.w * 0.5f) << "\" y=\"" << fmtF(barY)
+                    << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"500\" fill=\""
+                    << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+            }
             break;
         }
 
         case LayoutItemKind::HeroActionButton: {
+            const bool isTextLink = (item.badge == "link");
             const std::string p = squircleSvgPath(r.x, r.y, r.w, r.h, item.radius);
+            if (isTextLink) {
+                if (isHovered || isPressed) {
+                    out << "<path d=\"" << p << "\" fill=\"" << theme.accentSoftBg.toCssRgba() << "\"/>\n";
+                }
+                const Color fg = item.danger ? theme.danger : theme.accentSolid;
+                out << "<text x=\"" << fmtF(r.right() - 8.0f) << "\" y=\"" << fmtF(r.y + r.h * 0.5f + 5.0f)
+                    << "\" text-anchor=\"end\" font-size=\"14\" font-weight=\"600\" fill=\"" << fg.toCssRgba() << "\">"
+                    << xmlEscape(item.title) << "</text>\n";
+                break;
+            }
             if (item.danger && item.active) {
                 out << "<path d=\"" << p << "\" fill=\"" << theme.danger.toCssRgba() << "\"/>\n";
             } else if (item.active) {
@@ -1470,7 +1479,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
 
             // Text-first semantic status label (no inline colored pill)
             if (!item.badge.empty()) {
-                const bool hidden = (item.badge == "已隐藏");
+                const bool hidden = (item.badge == "已隐藏" || item.badge == "Hidden");
                 const float bx = r.right() - 88.0f - 8.0f;
                 const float by = r.y + 28.5f;
                 const Color fg = hidden ? theme.warning : theme.success;
@@ -2138,17 +2147,16 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
                 theme.highContrast
                     ? theme.cardBg
                     : (isSearchCapsule
-                           ? (isFocused ? theme.cardBg
-                                        : (isHovered ? theme.tileOffHoverBg
-                                                     : (theme.mode == ThemeMode::Light ? theme.surfaceContainerHigh
-                                                                                       : theme.cardBg)))
+                           ? (isFocused ? theme.cardBg : (isHovered ? theme.tileOffHoverBg : theme.cardBg))
                            : (isFocused ? theme.cardBg : (isHovered ? theme.tileOffHoverBg : theme.tileOffBg)));
-            const bool drawBorder =
-                isFocused || theme.highContrast || !isSearchCapsule || theme.mode == ThemeMode::Dark;
+            const bool drawBorder = true;
             const Color border =
-                isFocused
-                    ? theme.focusRing
-                    : (theme.highContrast ? theme.borderStrong : (isSearchCapsule ? theme.cardBorder : theme.outline));
+                isFocused ? theme.focusRing
+                          : (theme.highContrast
+                                 ? theme.borderStrong
+                                 : (isSearchCapsule
+                                        ? (theme.mode == ThemeMode::Dark ? theme.cardBorder : theme.outlineVariant)
+                                        : theme.outline));
             out << "<path d=\"" << p << "\" fill=\"" << bg.toCssRgba() << "\"";
             if (drawBorder) {
                 out << " stroke=\"" << border.toCssRgba() << "\" stroke-width=\""

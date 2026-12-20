@@ -161,23 +161,49 @@ int main() {
         CC_CHECK(verifyStore.loadFromFile(settingsPath));
         CC_CHECK(verifyStore.settings().language == "en-US");
 
-        // Verify all 9 pages render English nav & page headers without CJK
+        // Verify all 9 pages render English across EVERY item (title/subtitle/badge/valueText/placeholder/options)
+        // without CJK leakage (except the language switcher's native endonym "简体中文").
         const PageId allPages[] = {
             PageId::Island,      PageId::FocusClipboard,       PageId::Widgets,
             PageId::MusicLyrics, PageId::NotificationsDevices, PageId::AiQuota,
             PageId::MailVerify,  PageId::HealthReminders,      PageId::System,
         };
-        for (PageId p : allPages) {
-            state.activePage = p;
-            const auto tree = computeLayout(state, makeTheme(ThemeMode::Light));
-            const auto* hdr = tree.findById("page_header");
-            CC_CHECK(hdr != nullptr);
-            CC_CHECK(!containsCjk(hdr->title));
-            CC_CHECK(!containsCjk(hdr->subtitle));
-            const auto* navSys = tree.findById("nav_system");
-            CC_CHECK(navSys != nullptr);
-            CC_CHECK(navSys->title == "System & Updates");
+        int cjkLeakCount = 0;
+        for (bool connected : {true, false}) {
+            state.live.connected = connected;
+            for (PageId p : allPages) {
+                state.activePage = p;
+                const auto tree = computeLayout(state, makeTheme(ThemeMode::Light));
+                const auto* hdr = tree.findById("page_header");
+                CC_CHECK(hdr != nullptr);
+                CC_CHECK(!containsCjk(hdr->title));
+                CC_CHECK(!containsCjk(hdr->subtitle));
+                const auto* navSys = tree.findById("nav_system");
+                CC_CHECK(navSys != nullptr);
+                CC_CHECK(navSys->title == "System & Updates");
+
+                for (const auto& item : tree.items) {
+                    auto checkField = [&](const char* field, const std::string& val) {
+                        if (val.empty() || val == "简体中文") return;
+                        if (containsCjk(val)) {
+                            std::fprintf(stderr, "[CJK LEAK] page=%d conn=%d id=%s %s=%s\n", static_cast<int>(p),
+                                         connected ? 1 : 0, item.id.c_str(), field, val.c_str());
+                            ++cjkLeakCount;
+                        }
+                    };
+                    checkField("title", item.title);
+                    checkField("subtitle", item.subtitle);
+                    checkField("badge", item.badge);
+                    checkField("valueText", item.valueText);
+                    checkField("placeholder", item.placeholder);
+                    for (const auto& opt : item.options) {
+                        checkField("option", opt);
+                    }
+                }
+            }
         }
+        state.live.connected = true;
+        CC_CHECK(cjkLeakCount == 0);
 
         // Switch back to zh-CN (index 1)
         state.activePage = PageId::System;

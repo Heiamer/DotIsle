@@ -20,6 +20,7 @@
 #include "cc/uia_provider.h"
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -34,11 +35,17 @@ public:
 private:
     static constexpr UINT kMsgStateReady = WM_APP + 1;
     static constexpr UINT kMsgMutationStatus = WM_APP + 2;
+    static constexpr UINT_PTR kPollTimerId = 1;
+    static constexpr UINT_PTR kAnimTimerId = 2;
 
     HWND hwnd_ = nullptr;
     std::atomic<HWND> atomicHwnd_{nullptr};
     float dpi_ = 96.0f;
     bool warmStart_ = false;
+    bool animTimerActive_ = false;
+    bool trackingMouseLeave_ = false;
+    UINT animIntervalMs_ = 8;
+    std::chrono::steady_clock::time_point lastAnimTick_{};
     ControlCenterState state_{};
     IpcClient ipc_{};
     std::unique_ptr<RuntimeBridge> bridge_;
@@ -55,6 +62,9 @@ private:
     void wireAccessibilityCallbacks();
     void syncAccessibility();
     bool syncSystemAccessibility();
+    UINT queryRefreshIntervalMs() const;
+    void syncAnimationLoop();
+    void redrawFrame(bool syncUia);
     void redraw();
     LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

@@ -1,4 +1,5 @@
 #include "cc/multi_monitor_plugin_model.h"
+#include "cc/i18n.h"
 
 #include <algorithm>
 #include <cctype>
@@ -322,7 +323,7 @@ std::string_view cardSyncModeLabel(std::string_view syncMode) noexcept {
 }
 
 std::string formatPermissionsSummary(const std::vector<std::string>& permissions) {
-    if (permissions.empty()) return "无特殊权限";
+    if (permissions.empty()) return i18n::tr("cc.plugin.no_special_perms", "无特殊权限");
     std::string out;
     const std::size_t limit = std::min<std::size_t>(permissions.size(), 3);
     for (std::size_t i = 0; i < limit; ++i) {

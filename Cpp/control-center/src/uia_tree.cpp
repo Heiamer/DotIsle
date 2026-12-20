@@ -1,5 +1,6 @@
 #include "cc/uia_tree.h"
 
+#include "cc/i18n.h"
 #include "cc/system_model.h"
 
 #include <algorithm>
@@ -56,15 +57,16 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
     node.isOffscreen = isOffscreenItem(layout, item);
     node.isFocused = !state.focusedId.empty() && (state.focusedId == item.id);
 
+    const std::string loc = i18n::resolveLocale(state.store.settings().language);
     switch (item.kind) {
     case LayoutItemKind::NavItem:
         node.role = UiaRole::TabItem;
         node.isEnabled = true;
         node.isFocusable = item.interactive;
         node.patterns = kUiaPatternInvoke | kUiaPatternValue;
-        node.value = item.active ? "已选中" : item.badge;
+        node.value = item.active ? i18n::trFor(loc, "cc.uia.selected", "已选中") : item.badge;
         if (!item.badge.empty() && item.active) {
-            node.value = joinNonEmpty("已选中", item.badge);
+            node.value = joinNonEmpty(i18n::trFor(loc, "cc.uia.selected", "已选中"), item.badge);
         }
         break;
 
@@ -74,7 +76,7 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
         node.isEnabled = item.interactive;
         node.isFocusable = item.interactive;
         node.toggleState = item.active ? UiaToggleState::On : UiaToggleState::Off;
-        node.value = item.active ? "开启" : "关闭";
+        node.value = item.active ? i18n::trFor(loc, "cc.uia.on", "开启") : i18n::trFor(loc, "cc.uia.off", "关闭");
         node.patterns = kUiaPatternToggle | kUiaPatternInvoke;
         break;
 
@@ -93,7 +95,7 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
 
     case LayoutItemKind::ThemeSegment:
         node.role = UiaRole::Tab;
-        if (node.name.empty()) node.name = "外观主题";
+        if (node.name.empty()) node.name = i18n::trFor(loc, "cc.uia.theme", "外观主题");
         node.isEnabled = item.interactive;
         node.isFocusable = item.interactive;
         node.value = selectedOptionText(item);
@@ -131,7 +133,8 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
             node.isEnabled = item.interactive;
             node.isFocusable = item.interactive;
             node.toggleState = item.active ? UiaToggleState::On : UiaToggleState::Off;
-            node.value = item.active ? "已选中" : "未选中";
+            node.value = item.active ? i18n::trFor(loc, "cc.uia.selected", "已选中")
+                                     : i18n::trFor(loc, "cc.uia.unselected", "未选中");
             node.patterns = kUiaPatternToggle | kUiaPatternInvoke;
         }
         break;
@@ -145,7 +148,9 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
         node.isEnabled = item.interactive;
         node.isFocusable = item.interactive;
         node.toggleState = item.active ? UiaToggleState::On : UiaToggleState::Off;
-        node.value = !item.colorHex.empty() ? item.colorHex : (item.active ? "已选中" : "未选中");
+        node.value = !item.colorHex.empty() ? item.colorHex
+                                            : (item.active ? i18n::trFor(loc, "cc.uia.selected", "已选中")
+                                                           : i18n::trFor(loc, "cc.uia.unselected", "未选中"));
         node.patterns = kUiaPatternToggle | kUiaPatternInvoke | kUiaPatternValue;
         break;
 
@@ -287,8 +292,9 @@ std::string formatUpdateLiveSummary(const SoftwareUpdateState& update) {
 }
 
 UiaTreeSnapshot buildUiaTreeSnapshot(const LayoutTree& layout, const ControlCenterState& state) {
+    const std::string loc = i18n::resolveLocale(state.store.settings().language);
     UiaTreeSnapshot snapshot{};
-    snapshot.rootName = "点屿 DotIsle · 控制中心";
+    snapshot.rootName = i18n::trFor(loc, "cc.window.title", "点屿 DotIsle · 控制中心");
     snapshot.rootBounds = Rect{0.0f, 0.0f, layout.viewportWidth, layout.viewportHeight};
     snapshot.contentViewportRect = layout.contentViewportRect;
     snapshot.focusedId = state.focusedId;
@@ -315,7 +321,7 @@ UiaTreeSnapshot buildUiaTreeSnapshot(const LayoutTree& layout, const ControlCent
         UiaControlNode banner{};
         banner.runtimeId = allocateUniqueRuntimeId("live_system_status_banner", usedIds);
         banner.id = "live_system_status_banner";
-        banner.name = "系统状态提示";
+        banner.name = i18n::trFor(loc, "cc.uia.system_status", "系统状态提示");
         banner.role = UiaRole::StatusBar;
         banner.value = state.systemStatusBanner;
         banner.isEnabled = true;

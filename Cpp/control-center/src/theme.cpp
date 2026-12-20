@@ -230,11 +230,11 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.ambientGlowTopLeft = Color::fromHex(0xF0F1F3, 0.0f);
         t.ambientGlowBottomRight = Color::fromHex(0xF0F1F3, 0.0f);
 
-        t.navRailBg = Color::fromHex(0xF5F6F8);
-        t.navRailBorder = Color::fromHex(0x000000, 20.0f / 255.0f);
-        t.navPillActiveBg = t.primaryFixed;
-        t.navPillHoverBg = Color::fromHex(0xECEEF2);
-        t.navPillActiveText = t.onPrimaryFixed;
+        t.navRailBg = Color::fromHex(0xF0F1F3);
+        t.navRailBorder = Color::fromHex(0x000000, 14.0f / 255.0f);
+        t.navPillActiveBg = Color::fromHex(0xFFFFFF);
+        t.navPillHoverBg = Color::fromHex(0xE6E8EC);
+        t.navPillActiveText = t.primary;
 
         // Inverted Surface Hierarchy: pure white #FFFFFF cards on #F0F1F3 canvas, zero drop shadow, zero specular rim
         t.cardBg = Color::fromHex(0xFFFFFF);
@@ -246,10 +246,10 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.cardShadowFar = Color::fromHex(0x000000, 0.0f);
         t.pressOverlay = Color::fromHex(0x000000, 0.06f);
 
-        t.heroStageTop = Color::fromHex(0xF5F6F8);
-        t.heroStageBottom = Color::fromHex(0xEFF1F5);
+        t.heroStageTop = Color::fromHex(0xF0F1F3);
+        t.heroStageBottom = Color::fromHex(0xF0F1F3);
         t.heroStageGlow = Color::fromHex(0x007AFF, 0.0f);
-        t.heroStageBorder = Color::fromHex(0x000000, 16.0f / 255.0f);
+        t.heroStageBorder = Color::fromHex(0x000000, 0.0f);
 
         t.tileOffBg = Color::fromHex(0xF5F6F8);
         t.tileOffHoverBg = Color::fromHex(0xECEEF2);
@@ -307,11 +307,11 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.ambientGlowTopLeft = Color::fromHex(0x000000, 0.0f);
         t.ambientGlowBottomRight = Color::fromHex(0x000000, 0.0f);
 
-        t.navRailBg = Color::fromHex(0x0A0A0C);
-        t.navRailBorder = Color::fromHex(0xFFFFFF, 32.0f / 255.0f); // #20FFFFFF
-        t.navPillActiveBg = t.primaryFixed;
-        t.navPillHoverBg = Color::fromHex(0x242426);
-        t.navPillActiveText = t.onPrimaryFixed;
+        t.navRailBg = Color::fromHex(0x000000);
+        t.navRailBorder = Color::fromHex(0xFFFFFF, 26.0f / 255.0f);
+        t.navPillActiveBg = Color::fromHex(0x1C1C1E);
+        t.navPillHoverBg = Color::fromHex(0x141416);
+        t.navPillActiveText = Color::fromHex(0x6BB6FF);
 
         // Matte anti-glare #1C1C1E card with subtle 1px #22FFFFFF border; strictly NO fake white specular highlight
         t.cardBg = Color::fromHex(0x1C1C1E);
@@ -323,10 +323,10 @@ ThemeTokens makeTheme(ThemeMode mode, bool highContrast) noexcept {
         t.cardShadowFar = Color::fromHex(0x000000, 0.0f);
         t.pressOverlay = Color::fromHex(0xFFFFFF, 0.08f);
 
-        t.heroStageTop = Color::fromHex(0x141416);
-        t.heroStageBottom = Color::fromHex(0x1C1C1E);
+        t.heroStageTop = Color::fromHex(0x000000);
+        t.heroStageBottom = Color::fromHex(0x000000);
         t.heroStageGlow = Color::fromHex(0x1A8CFF, 0.0f);
-        t.heroStageBorder = Color::fromHex(0xFFFFFF, 32.0f / 255.0f);
+        t.heroStageBorder = Color::fromHex(0xFFFFFF, 28.0f / 255.0f);
 
         t.tileOffBg = Color::fromHex(0x242426);
         t.tileOffHoverBg = Color::fromHex(0x2C2C2E);
@@ -382,7 +382,7 @@ ThemeTokens makeThemeWithAccent(ThemeMode mode, uint32_t seedRgb, bool highContr
     t.primaryFixed =
         compositeOver(pal.primary.withAlpha(mode == ThemeMode::Light ? 0.14f : 0.24f), t.surfaceContainerLow);
     t.secondaryContainer = t.primaryFixed;
-    t.navPillActiveBg = t.primaryFixed;
+    t.navPillActiveBg = t.cardBg;
     t.navPillActiveText = (mode == ThemeMode::Light) ? pal.primary : Color::fromHex(0xF0F4FF);
     t.onPrimaryFixed = t.navPillActiveText;
     t.onSecondaryContainer = t.navPillActiveText;
