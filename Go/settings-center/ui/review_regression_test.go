@@ -97,16 +97,10 @@ func TestMusicUsesNativeSettingsReply(t *testing.T) {
 
 func TestTodoModalRenderedOnce(t *testing.T) {
 	a := newTestApp(t)
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	a.Page = PageFocus60
 	a.openTodoDialog("")
 	t.Cleanup(func() { todoDialogDraft.initialized = false })
-	tt := ui.NewTester(func(c *ui.Context) {
-		root := ui.Box(c).Fill()
-		root.Children(func() {
-			a.todosPage(c, 0, 0, 900)
-			a.dialogViews(c, 900, 720)
-		})
-	}, 900, 720)
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
 	count := 0
 	for _, text := range tt.Texts() {

@@ -9,7 +9,6 @@ import (
 
 func TestUnknownSettingReplyShowsPlainChineseAndPreservesDiagnosticDetail(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Connected = true
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 
@@ -47,7 +46,6 @@ func TestUnknownSettingReplyShowsPlainChineseAndPreservesDiagnosticDetail(t *tes
 
 func TestShell60CaptionButtonsUseChineseLabelsWithoutNoOpMaximize(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Connected = true
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)

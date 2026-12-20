@@ -71,13 +71,6 @@ func timerPrimaryAction(timer map[string]any) string {
 	return "resume"
 }
 
-func timerSubtitle(timer map[string]any) string {
-	if s := stateString(timer, "", "subtitle"); s != "" {
-		return s
-	}
-	return "按自己的节奏，专心做完这一段。"
-}
-
 // quickFocusValue builds the timerCreate payload for the focus card (model.rs:
 // mode pomodoro, duration minutes*60, default rest and rounds).
 func (a *App) quickFocusValue() map[string]any {

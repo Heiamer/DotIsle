@@ -1,12 +1,20 @@
 package localapi
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"golang.org/x/net/websocket"
+)
+
+const (
+	snapshotEnvelopePrefix = `{"type":"snapshot","sequence":`
+	snapshotEnvelopeState  = `,"state":`
 )
 
 type event struct {
@@ -16,20 +24,36 @@ type event struct {
 }
 
 type snapshot struct {
-	event   event
-	once    sync.Once
-	payload string
-	err     error
+	event    event
+	rawState json.RawMessage
+	once     sync.Once
+	payload  []byte
+	err      error
 }
 
-func (s *snapshot) json() (string, error) {
+func (s *snapshot) json() ([]byte, error) {
 	s.once.Do(func() {
+		if len(s.rawState) > 0 {
+			trimmed := bytes.TrimSpace(s.rawState)
+			if !json.Valid(trimmed) {
+				s.err = errors.New("invalid snapshot json")
+				return
+			}
+			buf := make([]byte, 0, len(snapshotEnvelopePrefix)+20+len(snapshotEnvelopeState)+len(trimmed)+1)
+			buf = append(buf, snapshotEnvelopePrefix...)
+			buf = strconv.AppendUint(buf, s.event.Sequence, 10)
+			buf = append(buf, snapshotEnvelopeState...)
+			buf = append(buf, trimmed...)
+			buf = append(buf, '}')
+			s.payload = buf
+			return
+		}
 		raw, err := json.Marshal(s.event)
 		if err != nil {
 			s.err = err
 			return
 		}
-		s.payload = string(raw)
+		s.payload = raw
 	})
 	return s.payload, s.err
 }
@@ -56,6 +80,27 @@ func (s *Server) Publish(state map[string]any) {
 	s.events.changed = make(chan struct{})
 }
 
+// PublishRaw publishes an already-serialized JSON state snapshot from the native pipe,
+// avoiding reflection re-marshaling on the hot broadcast path.
+func (s *Server) PublishRaw(raw json.RawMessage) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return
+	}
+	s.events.Lock()
+	defer s.events.Unlock()
+	var seq uint64
+	if s.events.latest != nil {
+		seq = s.events.latest.event.Sequence
+	}
+	s.events.latest = &snapshot{
+		event:    event{Type: "snapshot", Sequence: seq + 1},
+		rawState: trimmed,
+	}
+	close(s.events.changed)
+	s.events.changed = make(chan struct{})
+}
+
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	select {
 	case s.sockets <- struct{}{}:
@@ -68,6 +113,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		Handshake: func(*websocket.Config, *http.Request) error { return nil }, // ServeHTTP already authenticated.
 		Handler: func(conn *websocket.Conn) {
 			conn.MaxPayloadBytes = 4096
+			conn.PayloadType = websocket.TextFrame
 			readerDone := make(chan struct{})
 			_ = conn.SetReadDeadline(time.Time{})
 			go func() {
@@ -80,13 +126,14 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 			defer func() { _ = conn.SetDeadline(time.Now()); _ = conn.Close(); <-readerDone }()
-			sendPayload := func(payload string) bool {
+			sendPayload := func(payload []byte) bool {
 				_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-				return websocket.Message.Send(conn, payload) == nil
+				_, err := conn.Write(payload)
+				return err == nil
 			}
 			sendEvent := func(e event) bool {
 				payload, err := json.Marshal(e)
-				return err == nil && sendPayload(string(payload))
+				return err == nil && sendPayload(payload)
 			}
 
 			heartbeat := time.NewTicker(15 * time.Second)

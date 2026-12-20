@@ -11,7 +11,6 @@ import (
 func musicOverview60TestApp(t *testing.T) *App {
 	t.Helper()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.State["pendingPage"] = ""
 	a.State["title"] = "夜曲"
@@ -163,7 +162,6 @@ func TestOverviewMusic60UnsupportedControlsAreInert(t *testing.T) {
 
 func TestOverviewMusic60EmptyStatusIsNotPlaying(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.State["pendingPage"] = ""
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)

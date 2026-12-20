@@ -11,7 +11,6 @@ import (
 func TestFullscreenAutoHideSwitch(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.State["pendingPage"] = ""
 	a.openIslandSection60(islandSectionOverview)
 	const key = "HideIslandWhenFullscreen"

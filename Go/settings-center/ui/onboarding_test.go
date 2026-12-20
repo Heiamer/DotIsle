@@ -10,7 +10,6 @@ import (
 
 func TestFreshInstallShowsOverviewWithZeroBlockingModals(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.EnableCityPrompt = true
 	a.Connected = true
@@ -47,7 +46,6 @@ func TestFreshInstallShowsOverviewWithZeroBlockingModals(t *testing.T) {
 
 func TestReleaseNotesOpensOnlyOnUpgrade(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Connected = true
 	a.State = map[string]any{"version": "1.1.0", "settings": map[string]any{"StartupSignatureEnabled": false}}
@@ -65,7 +63,6 @@ func TestReleaseNotesOpensOnlyOnUpgrade(t *testing.T) {
 
 func TestQuickStartBannerLaunchesPracticeAndDismissesPermanently(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Connected = true
 	a.BeginCenterVisit()

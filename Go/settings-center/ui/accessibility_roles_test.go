@@ -9,7 +9,6 @@ import (
 
 func TestShell60SemanticRolesAndCaptions(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.State["pendingPage"] = ""
 	a.Page = PageIsland60
 	tt := ui.NewTester(a.View, 1180, 1400)

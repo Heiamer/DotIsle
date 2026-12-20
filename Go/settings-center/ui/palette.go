@@ -14,25 +14,7 @@ func (a *App) togglePalette() {
 }
 
 func (a *App) paletteMatches() []paletteMatch {
-	if a.Shell60 {
-		return a.searchPaletteMatches(a.paletteQuery)
-	}
-	var matches []paletteMatch
-	for i := range Pages {
-		if !a.extensionEnabled(i) {
-			continue
-		}
-		name := a.palettePageName(i)
-		if containsFold(name, a.paletteQuery) || containsFold(pageDescription(i), a.paletteQuery) {
-			matches = append(matches, paletteMatch{
-				kind:  paletteMatchPage,
-				page:  i,
-				title: name,
-				icon:  navIcon(i),
-			})
-		}
-	}
-	return matches
+	return a.searchPaletteMatches(a.paletteQuery)
 }
 
 func (a *App) activatePaletteMatch(m paletteMatch) {
@@ -48,7 +30,7 @@ func (a *App) activatePaletteMatch(m paletteMatch) {
 }
 
 func (a *App) palettePageName(page int) string {
-	if a.Shell60 && page == PageWidgets {
+	if page == PageWidgets {
 		return "桌面组件"
 	}
 	return Pages[page]
@@ -75,22 +57,12 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 		}
 		back.Children(func() {
 			s := &a.Palette.Scheme
-			pw := float32(320)
-			px := w - pw - 32
-			py := float32(TodoActionY)
-			rowPitch := float32(40)
-			rowH := float32(38)
-			maxVisible := 5
-			if a.Shell60 {
-				pw = 380
-				px = min(w-pw-24, max(sidebarW60+16, w-108-pw))
-				py = 56
-				rowPitch = 44
-				rowH = 42
-				maxVisible = 6
-			} else if a.Page == PageTodos {
-				px -= 178
-			}
+			pw := float32(380)
+			px := min(w-pw-24, max(sidebarW60+16, w-108-pw))
+			py := float32(56)
+			rowPitch := float32(44)
+			rowH := float32(42)
+			maxVisible := 6
 			matches := a.paletteMatches()
 			ph := float32(68) + float32(max(1, min(maxVisible, len(matches))))*rowPitch
 			panel := ui.Box(c).Key("search-card").Absolute().Left(px).Top(py).Width(pw).Height(ph).Label("搜索卡片")
@@ -173,12 +145,8 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 					}
 					row.Children(func() {
 						iconY := (rowH - 20) / 2
-						if a.Shell60 {
-							icon60(c, match.icon, 12, iconY+2, 16, s.OnSurfaceVariant)
-						} else {
-							Icon(c, match.icon, 12, iconY, 20, s.OnSurfaceVariant)
-						}
-						if a.Shell60 && match.subtitle != "" {
+						icon60(c, match.icon, 12, iconY+2, 16, s.OnSurfaceVariant)
+						if match.subtitle != "" {
 							Label(c, match.title, 42, 4, 13, s.OnSurface, false, pw-72)
 							Label(c, match.subtitle, 42, 22, 11, s.OnSurfaceVariant, false, pw-72)
 						} else {

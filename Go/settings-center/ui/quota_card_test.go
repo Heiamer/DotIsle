@@ -393,7 +393,6 @@ func TestQuotaSourcesCard60States(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t)
-			a.Shell60 = true
 			a.Page = PageQuota60
 			a.State["pendingPage"] = ""
 			a.Connected = tc.connected
@@ -420,7 +419,6 @@ func TestQuotaSourcesCard60States(t *testing.T) {
 func TestQuotaRefresh60GuardAndReplyFeedback(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageQuota60
 	a.State["pendingPage"] = ""
 	a.Connected = true

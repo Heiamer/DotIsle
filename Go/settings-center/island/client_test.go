@@ -2,7 +2,9 @@ package island
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -140,8 +142,8 @@ func TestPersistentPipeReusesConnectionAndReconnects(t *testing.T) {
 	defer client.close()
 
 	var tracker pollTracker
-	reqFn := func(cmd string, val any) (map[string]any, error) {
-		return client.request("test-pipe", cmd, val)
+	reqFn := func(cmd string, val any) (map[string]any, json.RawMessage, error) {
+		return client.requestRaw("test-pipe", cmd, val)
 	}
 
 	// Poll 1: initial full snapshot.
@@ -220,8 +222,8 @@ func TestLegacyServerFallbackUsesSameSnapshot(t *testing.T) {
 	defer client.close()
 
 	var tracker pollTracker
-	reqFn := func(cmd string, val any) (map[string]any, error) {
-		return client.request("legacy-pipe", cmd, val)
+	reqFn := func(cmd string, val any) (map[string]any, json.RawMessage, error) {
+		return client.requestRaw("legacy-pipe", cmd, val)
 	}
 	emit1, _, _, unchanged1, err := tracker.step(reqFn)
 	if err != nil || emit1 == nil || unchanged1 {
@@ -337,8 +339,8 @@ func BenchmarkStatePollPersistentUnchanged(b *testing.B) {
 	client := newPipeClient(dial, func() time.Duration { return 2 * time.Second })
 	defer client.close()
 	var tracker pollTracker
-	reqFn := func(cmd string, val any) (map[string]any, error) {
-		return client.request("bench-persistent", cmd, val)
+	reqFn := func(cmd string, val any) (map[string]any, json.RawMessage, error) {
+		return client.requestRaw("bench-persistent", cmd, val)
 	}
 	if _, _, _, _, err := tracker.step(reqFn); err != nil {
 		b.Fatal(err)
@@ -349,5 +351,64 @@ func BenchmarkStatePollPersistentUnchanged(b *testing.B) {
 		if _, _, _, _, err := tracker.step(reqFn); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestPollTrackerPreservesRawJSON(t *testing.T) {
+	raw1 := json.RawMessage(`{"success":true,"processId":4242,"stateRevision":1,"title":"First"}`)
+	raw2 := json.RawMessage(`{"success":true,"processId":4242,"stateRevision":2,"title":"Second"}`)
+	var state1, state2 map[string]any
+	if err := json.Unmarshal(raw1, &state1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw2, &state2); err != nil {
+		t.Fatal(err)
+	}
+
+	stepNum := 0
+	reqFn := func(string, any) (map[string]any, json.RawMessage, error) {
+		stepNum++
+		switch stepNum {
+		case 1:
+			return state1, raw1, nil
+		case 2:
+			return nil, nil, errors.New("pipe down")
+		case 3:
+			return map[string]any{"success": true, "unchanged": true, "stateRevision": float64(1)}, json.RawMessage(`{"success":true,"unchanged":true,"stateRevision":1}`), nil
+		default:
+			return state2, raw2, nil
+		}
+	}
+
+	var tracker pollTracker
+	emit1, _, _, unchanged1, err := tracker.step(reqFn)
+	if err != nil || unchanged1 || emit1 == nil {
+		t.Fatalf("step 1 failed: emit=%v unchanged=%v err=%v", emit1, unchanged1, err)
+	}
+	if !bytes.Equal(emit1.RawJSON, raw1) {
+		t.Fatalf("step 1 RawJSON mismatch: got %q, want %q", emit1.RawJSON, raw1)
+	}
+
+	emitErr, _, _, _, err := tracker.step(reqFn)
+	if err == nil || emitErr == nil || emitErr.Err != "pipe down" {
+		t.Fatalf("step 2 expected error state, got emit=%+v err=%v", emitErr, err)
+	}
+
+	// Recovering via unchanged:true must re-emit the previous snapshot with its original RawJSON.
+	emitRec, _, _, unchangedRec, err := tracker.step(reqFn)
+	if err != nil || !unchangedRec || emitRec == nil {
+		t.Fatalf("step 3 recovery failed: emit=%v unchanged=%v err=%v", emitRec, unchangedRec, err)
+	}
+	if !bytes.Equal(emitRec.RawJSON, raw1) {
+		t.Fatalf("step 3 recovered RawJSON mismatch: got %q, want %q", emitRec.RawJSON, raw1)
+	}
+
+	// Subsequent changed snapshot must carry the new RawJSON.
+	emit2, _, _, unchanged2, err := tracker.step(reqFn)
+	if err != nil || unchanged2 || emit2 == nil {
+		t.Fatalf("step 4 failed: emit=%v unchanged=%v err=%v", emit2, unchanged2, err)
+	}
+	if !bytes.Equal(emit2.RawJSON, raw2) {
+		t.Fatalf("step 4 RawJSON mismatch: got %q, want %q", emit2.RawJSON, raw2)
 	}
 }

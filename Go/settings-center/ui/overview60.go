@@ -1106,11 +1106,6 @@ func (a *App) dial60(c *ui.Context, t *tokens60, x, y, size float32, fraction fl
 // ---------------------------------------------------------------------------
 // Calendar and live status
 
-func (a *App) calendarCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
-	a.calendarBody60(c, t, x, y, w, h)
-}
-
 func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	now := a.now60()
 	viewMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, a.calendarMonthOffset60, 0)
@@ -1151,11 +1146,6 @@ func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		}
 		centered60(c, fmt.Sprintf("%d", day), cx, cy, cellW, rowH, 13, ink, weight)
 	}
-}
-
-func (a *App) statusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
-	a.statusBody60(c, t, x, y, w, h)
 }
 
 func (a *App) statusBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {

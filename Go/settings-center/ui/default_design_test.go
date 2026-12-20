@@ -28,35 +28,31 @@ func TestDefaultPaletteIsIndependent(t *testing.T) {
 	}
 }
 
-// Both sidebar forms must remain clickable after page tree sizes change.
+// Shell60 sidebar items must remain clickable across compact and standard widths.
 func TestDefaultSidebarNavigation(t *testing.T) {
-	for _, width := range []int{900, 1200} {
+	for _, width := range []int{900, WindowW60} {
 		a := newTestApp(t)
+		a.Page = PageOverview60
 		a.State["pendingPage"] = ""
-		tt := ui.NewTester(a.View, width, 800)
+		tt := ui.NewTester(a.View, width, WindowH60)
 		tt.Frame()
-		for _, page := range []int{PageTodos, PageFocus, PageNotifications, PageSettings, PageHome, PageHome} {
-			if err := tt.Click("打开导航"); err != nil {
-				t.Fatal("menu button unavailable")
-			}
-			tt.Frame()
-			r, ok := tt.Find("切换到" + Pages[page])
+		for _, target := range []struct {
+			page  int
+			label string
+		}{
+			{PageIsland60, "灵动岛"},
+			{PageFocus60, "专注与待办"},
+			{PageSettings, "系统设置"},
+			{PageOverview60, "概览"},
+		} {
+			r, ok := tt.Find(target.label)
 			if !ok {
-				t.Fatalf("%d: missing navigation %s", width, Pages[page])
+				t.Fatalf("%d: missing navigation %s", width, target.label)
 			}
 			tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 			tt.Frame()
-			if a.Page != page || a.navigationOpen {
-				t.Fatalf("%d: sidebar did not navigate to %s", width, Pages[page])
-			}
-			if page == PageSettings {
-				if err := tt.Click("关闭设置"); err != nil {
-					t.Fatal(err)
-				}
-				tt.Frame()
-				if a.Page != PageNotifications {
-					t.Fatal("settings did not return to the current page")
-				}
+			if a.Page != target.page {
+				t.Fatalf("%d: sidebar did not navigate to %s (got page %d)", width, target.label, a.Page)
 			}
 		}
 	}

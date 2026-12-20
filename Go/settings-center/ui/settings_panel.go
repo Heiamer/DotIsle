@@ -62,12 +62,6 @@ type settingsPanelState struct {
 }
 
 func (a *App) centerPage() int {
-	if a.Page == PageSettings {
-		if a.Shell60 {
-			return PageSettings
-		}
-		return a.settingsPanel.returnPage
-	}
 	return a.Page
 }
 
@@ -208,71 +202,6 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 		if section.tab == tabExtensions {
 			a.extensionFooter(c, t, x, bodyBottom, bodyW)
 		}
-	})
-}
-
-// settingsPanelView renders the non-modal settings surface for the legacy 5.x
-// shell (when Shell60 is false) without a full-screen modal overlay.
-func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
-	if a.Page != PageSettings || a.Shell60 {
-		return
-	}
-	p := a.Palette
-	t := theme60(&p)
-	state := &a.settingsPanel
-	category, group, section := settingGroupForTab(settingLeaf(a.SettingsTab))
-	ts := textScale(c)
-	side := min(sidebarWidth60(c, w), max(float32(148), w*.30))
-	if c.Shortcut(0, ui.KeyEscape) {
-		a.closeSettings()
-		c.AnimationFrame()
-		return
-	}
-	back := ui.Box(c).Key("settings-panel").Absolute().Fill().
-		Label("点屿设置面板").Background(Col(t.canvas))
-	back.Children(func() {
-		ui.Box(c).Absolute().Left(0).Top(0).Width(side).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
-		ui.Box(c).Absolute().Left(side - 1).Top(0).Width(1).Height(h).IgnoreInput(true).
-			Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha))
-		ui.Box(c).Absolute().Left(side).Top(0).Width(max(float32(80), w-side)).Height(48).DragWindow()
-		a.settingsSidebar(c, &t, side, h, category, false)
-		x := side + 26
-		bodyW := max(float32(200), w-x-26)
-		subY := float32(53)
-		top := float32(84)
-		if ts > 1.01 {
-			subY = 23 + LineHeight(17*ts) + 6
-			top = subY + LineHeight(12*ts) + 14
-		}
-		heading60(c, group.name, x, 23, 17, t.text, max(float32(100), bodyW-100*ts))
-		label60(c, section.detail, x, subY, 12, t.secondary, 400, bodyW)
-		if len(group.sections) > 1 {
-			top = a.settingsSubcategories(c, &t, group.sections, section.tab, x, top, bodyW) + 12
-		}
-		bodyBottom := h - 20
-		if section.tab == tabExtensions {
-			bodyBottom = h - extensionFooterHeight
-		}
-		viewportH := max(0, bodyBottom-top)
-		ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
-			Width(bodyW + 14).Height(viewportH).Scrollbars(true).TrackScroll(&state.scroll).
-			Label("设置选项").Children(func() {
-			ui.Box(c).Width(bodyW + 9).Height(state.bodyHeight).Children(func() {
-				clear(state.targetY)
-				clear(state.targetH)
-				height := a.settingsBody(c, &p, section.tab, 3, 5, bodyW) + 12
-				if state.bodyHeight != height {
-					state.bodyHeight = height
-					c.AnimationFrame()
-				}
-				a.applyPendingSettingScroll(c, viewportH)
-			})
-		})
-		if section.tab == tabExtensions {
-			a.extensionFooter(c, &t, x, bodyBottom, bodyW)
-		}
-		closeW := max(float32(80), textWidth60("返回", 13*ts)+36)
-		Button60(c, &t, "关闭设置", w-closeW-26, 17, closeW, 30, "返回", "", 3, true, a.closeSettings).Label("关闭设置")
 	})
 }
 

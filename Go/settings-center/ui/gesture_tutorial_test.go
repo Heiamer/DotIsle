@@ -85,7 +85,6 @@ func TestFirstLaunchRoutesToTutorialWelcome(t *testing.T) {
 
 func TestShell60IslandPageLaunchesGestureTutorialAndUsesUpdatedCopy(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageIsland60
 	a.State["pendingPage"] = ""
 	tt := ui.NewTester(a.View, 1200, 800)

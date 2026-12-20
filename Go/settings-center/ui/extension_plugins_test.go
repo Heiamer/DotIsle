@@ -36,7 +36,6 @@ func TestPluginOverviewButtonSendsDeclaredAction(t *testing.T) {
 func TestExtensionImportFooterStaysOutsideScroll(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	var plugins []any
 	for i := 1; i <= 32; i++ {
 		id := fmt.Sprintf("example.plugin-%02d", i)

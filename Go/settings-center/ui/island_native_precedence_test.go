@@ -75,7 +75,6 @@ func TestIslandPreviewPausedMusicStillRefreshesSatellite(t *testing.T) {
 
 func TestIslandNativeSnapshotReadsLiveValuesDirectly(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageIsland60
 	a.State["settings"] = nativeIslandSettings60(22, "Classic", true, false, false)
 	a.State["aiQuota"] = quotaSnapshot60(true)

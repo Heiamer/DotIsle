@@ -49,7 +49,6 @@ func TestSettingsSingletonSearchAndTwoLevels(t *testing.T) {
 func TestSettingsInlineInShell60KeepsSidebarVisible(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.State["pendingPage"] = ""
 	a.openSettings(TabRoot)
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
@@ -121,7 +120,6 @@ func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 	}
 	for tab, wantSection := range legacy {
 		a := newTestApp(t)
-		a.Shell60 = true
 		a.openSettings(tab)
 		if a.Page != PageIsland60 || a.islandSection60 != wantSection {
 			t.Fatalf("openSettings(%d) -> page=%d section=%d, want PageIsland60/%d", tab, a.Page, a.islandSection60, wantSection)
@@ -131,7 +129,6 @@ func TestSettingsRoutesAreUniqueAndReachable(t *testing.T) {
 
 func TestModuleManagerTabRoutesDirectlyWithoutFallback(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 
 	for _, tc := range []struct {
@@ -175,7 +172,6 @@ func TestCanonicalPreferenceKeysHaveSingleOwner(t *testing.T) {
 
 func TestShell60SettingsInShellAndControlSearch(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()

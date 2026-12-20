@@ -55,14 +55,3 @@ func widgetTextAction(c *ui.Context, p *Palette, label, text string, x, y, w flo
 	}
 	button.Children(func() { Label(c, text, 0, 6, 12, ink, true, w-4) })
 }
-
-func widgetCheck(c *ui.Context, p *Palette, label string, x, y float32, action func()) {
-	button := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(32).Height(36).Radius(16).Label(label).Cursor(ui.CursorPointer)
-	hoverLayer(&button, ui.Transparent, p.Scheme.Primary, true)
-	if button.Clicked() {
-		action()
-	}
-	button.Children(func() {
-		ui.Box(c).Absolute().Left(6).Top(8).Width(20).Height(20).Radius(10).Border(1.5, Col(p.Scheme.Outline))
-	})
-}

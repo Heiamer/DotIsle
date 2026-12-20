@@ -23,7 +23,6 @@ func TestInteractionProfile(t *testing.T) {
 		a.State["today"] = "2026-11-15"
 		a.State["now"] = "09:00"
 		if page == PageFocus60 || page == PageQuota60 {
-			a.Shell60 = true
 		}
 		todos, history := []any{}, []any{}
 		for i := 0; i < 100; i++ {

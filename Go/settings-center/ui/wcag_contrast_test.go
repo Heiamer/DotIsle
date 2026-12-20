@@ -281,16 +281,13 @@ func TestHighContrastPaletteAndOSPreference(t *testing.T) {
 }
 
 func TestViewsPropagateOSHighContrastPreference(t *testing.T) {
-	for _, shell60 := range []bool{false, true} {
-		a := newTestApp(t)
-		a.Shell60 = shell60
-		a.State["pendingPage"] = ""
-		tt := ui.NewTester(a.View, 1200, 800)
-		tt.SetPreferences(ui.Preferences{HighContrast: true})
-		tt.Frame()
-		if !a.Palette.HighContrast {
-			t.Fatalf("shell60=%v: View did not propagate c.Preferences().HighContrast to App.Palette", shell60)
-		}
+	a := newTestApp(t)
+	a.State["pendingPage"] = ""
+	tt := ui.NewTester(a.View, WindowW60, WindowH60)
+	tt.SetPreferences(ui.Preferences{HighContrast: true})
+	tt.Frame()
+	if !a.Palette.HighContrast {
+		t.Fatal("View did not propagate c.Preferences().HighContrast to App.Palette")
 	}
 }
 

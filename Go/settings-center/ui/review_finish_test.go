@@ -48,7 +48,7 @@ func TestCalendarDateDistanceIgnoresTimeAndDST(t *testing.T) {
 }
 
 func TestLeavingOverviewCancelsResize(t *testing.T) {
-	for _, leave := range []func(*App){func(a *App) { a.setOverviewView("scroll") }, func(a *App) { a.openOverviewCatalog("cards") }, func(a *App) { a.navigate(PageTodos) }} {
+	for _, leave := range []func(*App){func(a *App) { a.setOverviewView("scroll") }, func(a *App) { a.openOverviewCatalog("cards") }, func(a *App) { a.navigate(PageFocus60) }} {
 		a := newTestApp(t)
 		a.loadOverview()
 		a.overview.edit = true

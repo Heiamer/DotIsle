@@ -533,42 +533,6 @@ var musicBarStyles = [][2]string{
 	{"厚重", "Thick"}, {"渐变", "Gradient"}, {"分段", "Segmented"}, {"圆点", "Dots"},
 }
 
-func (a *App) islandTabProgress(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{{"进度条柔光", "只在已播放的进度周围显示柔光。", "ProgressBarGlow", true}})
-	y = a.islandHeading(c, p, "进度条样式", x, y, w)
-	y = a.styleChipGrid(c, p, x, y, w, musicBarStyles, "ProgressBarStyle", "Normal")
-	thumbOn := a.islandBool("ProgressBarThumbEnabled", false)
-	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-		{"显示滑块", "进度末端显示当前主题的滑块。", "ProgressBarThumbEnabled", false},
-		{"滑块自转", "滑块随播放缓慢旋转。", "ProgressBarThumbSpin", false},
-	})
-	if thumbOn {
-		y = a.islandHeading(c, p, "滑块样式", x, y, w)
-		y = a.styleChipGrid(c, p, x, y, w, leafProgressThumbs, "ProgressBarThumb", "Pill")
-	}
-	// Live preview of the current bar and thumb style at full width.
-	settingCard(c, x, y, w, 72, s.Container)
-	a.drawProgressPreview(c, p, x+16, y+22, w-32, thumbOn)
-	return y + 88
-}
-
-// styleChipGrid lays out style chips four per row.
-func (a *App) styleChipGrid(c *ui.Context, p *Palette, x, y, w float32, styles [][2]string, key, def string) float32 {
-	selected := a.islandString(key, def)
-	cw := (w - 48 - 3*8) / 4
-	for i, style := range styles {
-		value := style[1]
-		Chip(c, p, key+value, x+24+float32(i%4)*(cw+8), y+float32(i/4)*50, cw, 38, style[0],
-			selected == value, func() {
-				a.pushNative(key, value)
-			})
-	}
-	gridH := float32((len(styles)+3)/4) * 50
-	a.markSettingControl(c, p, key, x, y, w, gridH)
-	return y + gridH + 16
-}
-
 func canonicalTransportTheme(value string) string {
 	switch value {
 	case "Ripple":
@@ -578,15 +542,6 @@ func canonicalTransportTheme(value string) string {
 	default:
 		return value
 	}
-}
-
-func (a *App) islandTabTransport(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	y = a.islandHeading(c, p, "播放按钮主题", x, y, w)
-	endY := transportCards(c, p, x+24, y, w-48, a.islandString("TransportTheme", "Layered"), func(value string) {
-		a.pushNative("TransportTheme", value)
-	})
-	a.markSettingControl(c, p, "TransportTheme", x, y, w, endY-y-16)
-	return endY
 }
 
 func transportCards(c *ui.Context, p *Palette, x, y, w float32, selected string, choose func(string)) float32 {

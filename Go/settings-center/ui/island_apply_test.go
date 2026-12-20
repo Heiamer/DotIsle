@@ -12,7 +12,6 @@ import (
 func applyTestApp60(t *testing.T) *App {
 	t.Helper()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageIsland60
 	a.State["aiQuota"] = map[string]any{
 		"settings": map[string]any{"enabled": false, "fiveHour": float64(20), "weekly": float64(10), "relayCurrency": "USD"},

@@ -15,7 +15,6 @@ import (
 func TestExtensionManagementNavigation(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	packet := map[string]any{
 		"settings": map[string]any{"MailExtensionEnabled": false, "WidgetSystemEnabled": false},
@@ -97,7 +96,6 @@ func TestExtensionManagementNavigation(t *testing.T) {
 func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	settings := map[string]any{"MailExtensionEnabled": false}
 	packet := map[string]any{"settings": settings}
 	a.ApplyPacket(packet, true, "")

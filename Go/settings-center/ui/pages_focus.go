@@ -544,87 +544,6 @@ func (a *App) sendTimerCreate(payload map[string]any) {
 	})
 }
 
-// ---- the page ----
-
-// focusPage mirrors timer_surface.rs render() + workflow.rs hero_full.
-func (a *App) focusPage(c *ui.Context, x, y, w float32) float32 {
-	focusUI.mode = max(0, min(3, focusUI.mode))
-	p := &a.Palette
-	s := &p.Scheme
-	timers := a.timerItems()
-	var selected *goTimer
-	if focusUI.selected != "" {
-		for i := range timers {
-			if timers[i].ID == focusUI.selected {
-				selected = &timers[i]
-			}
-		}
-	}
-
-	// Local height pass, mirroring the Rust cy flow.
-	runningWorkflow := focusUI.mode == 3 && selected != nil && selected.Mode == "workflow"
-	bottom := float32(0)
-	{
-		by := float32(64)
-		if focusUI.mode == 3 {
-			by = a.workflowHeight(c, w, runningWorkflow)
-		} else {
-			by += timerStudioHeight
-			if focusUI.mode == 2 && selected != nil && len(selected.Laps) > 0 {
-				by += 40 + float32(min(len(selected.Laps), 10))*56 + 12
-			}
-			by += 24
-		}
-		if !runningWorkflow {
-			bottom = by + 60 + float32(len(timers))*100
-			if len(timers) == 0 {
-				bottom += 44
-			}
-		} else {
-			bottom = by
-		}
-	}
-
-	page := ui.Box(c).Margin(y, 0, 0, x).Width(w).Height(bottom)
-	page.Children(func() {
-		Segmented(c, p, 0, 0, w, []string{"番茄钟", "倒计时", "秒表", "流程"}, focusUI.mode, func(index int) {
-			focusUI.mode, focusUI.selected = index, ""
-		})
-
-		if focusUI.mode == 3 {
-			a.workflowHeroFull(c, p, selected, 0, 64, w)
-		} else {
-			a.timerCards(c, p, selected, 0, 64, w)
-			ly := float32(64 + timerStudioHeight + 24)
-			if focusUI.mode == 2 && selected != nil && len(selected.Laps) > 0 {
-				Label(c, "分段记录", 0, ly, 16, s.OnSurface, true, w-8)
-				ly += 40
-				laps := selected.Laps
-				start := len(laps) - 10
-				if start < 0 {
-					start = 0
-				}
-				for index := len(laps) - 1; index >= start; index-- {
-					previous := int64(0)
-					if index > 0 {
-						previous = laps[index-1]
-					}
-					Panel(c, p, 0, ly, w, 48, s.Container)
-					Label(c, fmt.Sprintf("第 %d 段", index+1), 20, ly+13, 14, s.OnSurface, false, 120)
-					Label(c, fmt.Sprintf("%s · 总计 %s",
-						formatTimerTime((laps[index]-previous)/1000),
-						formatTimerTime(laps[index]/1000)), 160, ly+13, 14, s.OnSurfaceVariant, false, w-180)
-					ly += 56
-				}
-				ly += 12
-			}
-			a.timerList(c, p, timers, ly, w)
-		}
-	})
-	a.focusDialogs(c)
-	return y + bottom
-}
-
 // startTimer is Action::StartTimer for modes 0..2 (model.rs remote_action).
 func (a *App) startTimer(_ string) {
 	mode := [3]string{"pomodoro", "countdown", "stopwatch"}[max(0, min(focusUI.mode, 2))]
@@ -1435,13 +1354,9 @@ func (a *App) dialogCard(c *ui.Context, open *bool, dw, dh float32, build func(p
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))
 		panel.Width(dw).Height(dh)
-		if a.Shell60 {
-			t := theme60(p)
-			modalSurface60(&panel, &t)
-			modalMotion60(c, &t, &backdrop, &panel)
-		} else {
-			overlayStyle(&panel, p)
-		}
+		t := theme60(p)
+		modalSurface60(&panel, &t)
+		modalMotion60(c, &t, &backdrop, &panel)
 		panel.Children(func() { build(p) })
 	})
 }
@@ -1521,9 +1436,7 @@ func (a *App) templatesDialog(c *ui.Context) {
 			Label(c, wfSummaryOf(t.Stages), cx+14, cy+28, 11, s.OnSurfaceVariant, false, cw-160)
 			Button(c, p, "加载", cx+cw-136, cy+7, 76, 36, "加载", "", true, true, func() {
 				a.loadTemplate(t.ID)
-				if a.Shell60 {
-					a.openWorkflow60(nil)
-				}
+				a.openWorkflow60(nil)
 			})
 			IconButton(c, p, "删除模板", cx+cw-52, cy+7, 40, 36, "delete", false, true, func() {
 				a.command("workflowTemplateDelete", t.ID)

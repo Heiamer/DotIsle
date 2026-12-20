@@ -13,33 +13,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestLightFieldRendersHorizonAurora(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		a := newTestApp(t)
-		a.Prefs.Dark = dark
-		if dark {
-			a.settings()["SettingsTheme"] = "Dark"
-		} else {
-			a.settings()["SettingsTheme"] = "Light"
-		}
-		tt := ui.NewTester(func(c *ui.Context) {
-			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
-			a.paintLightField(c, 400, 260)
-		}, 400, 260)
-		tt.Frame()
-		img := tt.Image()
-		tl := img.RGBAAt(12, 12)
-		mid := img.RGBAAt(200, 130)
-		br := img.RGBAAt(388, 248)
-		if tl == mid && mid == br {
-			t.Fatalf("dark=%v light field rendered flat solid pixels: %v", dark, tl)
-		}
-		if !dark && (mid.R < 225 || mid.G < 225 || mid.B < 225) {
-			t.Fatalf("light mode gallery daylight too dark/tinted at center: %v", mid)
-		}
-	}
-}
-
 func TestOpticalGlassAccessibilityFallback(t *testing.T) {
 	a := newTestApp(t)
 	a.State["pendingPage"] = ""

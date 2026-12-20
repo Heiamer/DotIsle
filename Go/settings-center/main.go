@@ -100,7 +100,7 @@ func main() {
 	}
 	i18n.SetLanguage(p.Language)
 
-	app := &ui.App{Prefs: p, Data: data, Shell60: true, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
+	app := &ui.App{Prefs: p, Data: data, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
 	app.LoadStartupSettings()
 	defer app.StopMail()
 
@@ -153,7 +153,11 @@ func main() {
 			api = service
 			center.allowIdleExit = false
 		}
-		api.Publish(maps.Clone(state.Raw))
+		if len(state.RawJSON) > 0 {
+			api.PublishRaw(state.RawJSON)
+		} else {
+			api.Publish(maps.Clone(state.Raw))
+		}
 	}
 	defer closeAPI()
 	// Connect while the native window and fonts initialize. The buffered pump

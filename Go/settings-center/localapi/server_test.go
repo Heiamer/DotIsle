@@ -493,3 +493,148 @@ func BenchmarkWebSocketFanout8Clients(b *testing.B) {
 	}
 	b.StopTimer()
 }
+
+func TestWebSocketPublishRawFanoutAndValidation(t *testing.T) {
+	s, err := Start(t.TempDir(), func(string, any) (map[string]any, error) { return map[string]any{"success": true}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Empty or whitespace-only raw payloads are ignored without advancing sequence.
+	s.PublishRaw(nil)
+	s.PublishRaw(json.RawMessage("   \n\t  "))
+
+	// Invalid raw JSON superseded before any subscriber connects must not fail.
+	s.PublishRaw(json.RawMessage("{not-json"))
+	s.PublishRaw(json.RawMessage(`  {"activeComponent":"music","track":"raw-intro"}  ` + "\n"))
+
+	const clientCount = 4
+	conns := make([]net.Conn, clientCount)
+	readers := make([]*bufio.Reader, clientCount)
+	for i := range clientCount {
+		conns[i], readers[i] = dialTestWebSocket(t, s)
+		defer conns[i].Close()
+	}
+
+	assertRawFanout := func(wantSeq uint64, wantComponent string) {
+		t.Helper()
+		payloads := make([][]byte, clientCount)
+		errs := make([]error, clientCount)
+		var wg sync.WaitGroup
+		wg.Add(clientCount)
+		for i := range clientCount {
+			go func(idx int) {
+				defer wg.Done()
+				payloads[idx], errs[idx] = readTextFrame(readers[idx])
+			}(i)
+		}
+		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("client %d read error: %v", i, err)
+			}
+			if !utf8.Valid(payloads[i]) {
+				t.Fatalf("client %d received invalid UTF-8 payload", i)
+			}
+			if i > 0 && !bytes.Equal(payloads[i], payloads[0]) {
+				t.Fatalf("client %d payload mismatch:\ngot:  %s\nwant: %s", i, payloads[i], payloads[0])
+			}
+			var msg event
+			if err := json.Unmarshal(payloads[i], &msg); err != nil {
+				t.Fatalf("client %d invalid json: %v", i, err)
+			}
+			if msg.Type != "snapshot" || msg.Sequence != wantSeq || msg.State["activeComponent"] != wantComponent {
+				t.Fatalf("client %d unexpected snapshot: %+v", i, msg)
+			}
+		}
+	}
+
+	// Sequence 1 was the superseded invalid raw snapshot; sequence 2 is the valid raw snapshot.
+	assertRawFanout(2, "music")
+
+	// Empty PublishRaw must still be ignored after clients are connected.
+	s.PublishRaw(json.RawMessage(""))
+	s.PublishRaw(json.RawMessage(`{"activeComponent":"timer","remaining":42}`))
+	assertRawFanout(3, "timer")
+
+	// Malformed raw JSON must close subscriber streams cleanly.
+	s.PublishRaw(json.RawMessage(`{"broken":`))
+	for i := range clientCount {
+		if first, err := readers[i].ReadByte(); err != io.EOF && (err != nil || first&0xf != 8) {
+			t.Fatalf("client %d expected closed WebSocket, got byte %d, err %v", i, first, err)
+		}
+	}
+}
+
+func BenchmarkWebSocketFanout8ClientsRaw(b *testing.B) {
+	s, err := Start(b.TempDir(), func(string, any) (map[string]any, error) { return map[string]any{"success": true}, nil })
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+
+	const clientCount = 8
+	conns := make([]net.Conn, clientCount)
+	readers := make([]*bufio.Reader, clientCount)
+	for i := range clientCount {
+		conns[i], readers[i] = dialTestWebSocket(b, s)
+		_ = conns[i].SetDeadline(time.Time{})
+		defer conns[i].Close()
+	}
+
+	done := make(chan error, clientCount)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(clientCount)
+	for i := range clientCount {
+		go func(r *bufio.Reader) {
+			defer wg.Done()
+			for {
+				_, err := readTextFrame(r)
+				select {
+				case <-stop:
+					return
+				case done <- err:
+					if err != nil {
+						return
+					}
+				}
+			}
+		}(readers[i])
+	}
+	defer func() {
+		close(stop)
+		s.Close()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		wg.Wait()
+	}()
+
+	rawState, err := json.Marshal(benchmarkSnapshotState())
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	// Warm up one snapshot so all 8 stream goroutines are active before timing starts.
+	s.PublishRaw(rawState)
+	for range clientCount {
+		if err := <-done; err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.PublishRaw(rawState)
+		for range clientCount {
+			if err := <-done; err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	b.StopTimer()
+}
