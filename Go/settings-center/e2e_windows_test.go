@@ -137,7 +137,17 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 
 	t.Run("SingleInstanceWakeAndPageRouting", func(t *testing.T) {
 		dataDir := t.TempDir()
-		app := &ui.App{Prefs: prefs.Default(), Data: dataDir, Page: ui.PageOverview60, SettingsTab: ui.TabRoot}
+		app := &ui.App{
+			Prefs:       prefs.Default(),
+			Data:        dataDir,
+			Page:        ui.PageOverview60,
+			SettingsTab: ui.TabRoot,
+			State: map[string]any{
+				"aiQuota": map[string]any{
+					"settings": map[string]any{"enabled": true},
+				},
+			},
+		}
 
 		woken := make(chan string, 4)
 		watchCenterShow(dataDir, func() {

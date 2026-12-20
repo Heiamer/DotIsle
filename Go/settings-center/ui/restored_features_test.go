@@ -13,6 +13,9 @@ import (
 
 func TestNavigateRouteSupportsAllControlCenterPages(t *testing.T) {
 	app := newTestApp(t)
+	app.State["aiQuota"] = map[string]any{
+		"settings": map[string]any{"enabled": true},
+	}
 
 	cases := []struct {
 		route   string
