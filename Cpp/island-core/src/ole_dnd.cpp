@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <new>
 
 namespace island::dnd {
 namespace {
@@ -293,14 +294,15 @@ public:
         if (!pformatetc || !pmedium) return E_INVALIDARG;
         if (pformatetc->cfFormat == preferredDropEffectFormat() && pmedium->tymed == TYMED_HGLOBAL &&
             pmedium->hGlobal) {
-            if (auto* val = static_cast<const DWORD*>(GlobalLock(pmedium->hGlobal))) {
-                preferredEffect_ = *val;
-                GlobalUnlock(pmedium->hGlobal);
+            if (GlobalSize(pmedium->hGlobal) >= sizeof(DWORD)) {
+                if (auto* val = static_cast<const DWORD*>(GlobalLock(pmedium->hGlobal))) {
+                    preferredEffect_ = *val;
+                    GlobalUnlock(pmedium->hGlobal);
+                }
             }
             if (fRelease) ReleaseStgMedium(pmedium);
             return S_OK;
         }
-        if (fRelease) ReleaseStgMedium(pmedium);
         return E_NOTIMPL;
     }
 
@@ -414,6 +416,16 @@ bool startFileDragOut(const std::vector<std::wstring>& paths, shelf::TransferMod
         performedEffect = DROPEFFECT_NONE;
         return false;
     }
+}
+
+HRESULT createFileDataObjectForTest(const std::vector<std::wstring>& paths, DWORD preferredEffect,
+                                    IDataObject** out) noexcept {
+    if (!out) return E_POINTER;
+    *out = nullptr;
+    auto* obj = new (std::nothrow) FileDataObject(paths, preferredEffect);
+    if (!obj) return E_OUTOFMEMORY;
+    *out = obj;
+    return S_OK;
 }
 
 bool openPathInShell(HWND owner, const std::wstring& path) noexcept {

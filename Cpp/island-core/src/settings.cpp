@@ -7,10 +7,13 @@
 #include <roapi.h>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <memory>
+#include <string_view>
 #include <vector>
 #include <winrt/Windows.Data.Json.h>
 
@@ -22,6 +25,35 @@ std::wstring environment(const wchar_t* key) {
     std::wstring value(GetEnvironmentVariableW(key, nullptr, 0), L'\0');
     if (!value.empty()) value.resize(GetEnvironmentVariableW(key, value.data(), static_cast<DWORD>(value.size())));
     return value;
+}
+
+static DWORD parseWaitPidArg() noexcept {
+    int count = 0;
+    std::unique_ptr<LPWSTR, decltype(&LocalFree)> args(CommandLineToArgvW(GetCommandLineW(), &count), LocalFree);
+    if (!args) return 0;
+    auto parseDigits = [](std::wstring_view raw) noexcept -> DWORD {
+        if (raw.empty()) return 0;
+        uint64_t value = 0;
+        for (wchar_t ch : raw) {
+            if (ch < L'0' || ch > L'9') return 0;
+            value = value * 10 + static_cast<uint64_t>(ch - L'0');
+            if (value > 0xFFFFFFFFull) return 0;
+        }
+        return static_cast<DWORD>(value);
+    };
+    const DWORD selfPid = GetCurrentProcessId();
+    for (int index = 1; index < count; ++index) {
+        const std::wstring_view arg(args.get()[index]);
+        DWORD parsed = 0;
+        constexpr std::wstring_view kPrefix = L"--wait-pid=";
+        if (arg.starts_with(kPrefix)) {
+            parsed = parseDigits(arg.substr(kPrefix.size()));
+        } else if (arg == L"--wait-pid" && index + 1 < count) {
+            parsed = parseDigits(args.get()[index + 1]);
+        }
+        if (parsed != 0 && parsed != selfPid) return parsed;
+    }
+    return 0;
 }
 
 static fs::path dataDirectory() {
@@ -67,7 +99,7 @@ std::string handleSettingsRequest(const Settings& server, Model& model, std::str
         GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION pi{};
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --wait-pid=" + std::to_wstring(GetCurrentProcessId());
         if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
@@ -248,14 +280,25 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     const auto path = L"\\\\.\\pipe\\" + server.name;
     OwnerOnlySecurityAttributes pipeSecurity;
     if (!buildOwnerOnlyPipeSecurity(pipeSecurity)) winrt::throw_last_error();
+    const DWORD waitPid = parseWaitPidArg();
+    const ULONGLONG pipeDeadline = GetTickCount64() + (waitPid != 0 ? 3000ull : 250ull);
 
     std::array<PipeSlot, kMaxPipeInstances> slots;
     for (size_t i = 0; i < kMaxPipeInstances; ++i) {
         const DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (i == 0 ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
-        slots[i].pipe.reset(CreateNamedPipeW(
-            path.c_str(), openMode, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            static_cast<DWORD>(kMaxPipeInstances), 65536, 65536, 0, pipeSecurity.get()));
-        if (!slots[i].pipe) winrt::throw_last_error();
+        while (true) {
+            slots[i].pipe.reset(CreateNamedPipeW(
+                path.c_str(), openMode, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                static_cast<DWORD>(kMaxPipeInstances), 65536, 65536, 0, pipeSecurity.get()));
+            if (slots[i].pipe) break;
+            const DWORD pipeErr = GetLastError();
+            if (i == 0 && pipeErr == ERROR_ACCESS_DENIED && GetTickCount64() < pipeDeadline) {
+                Sleep(50);
+                continue;
+            }
+            SetLastError(pipeErr);
+            winrt::throw_last_error();
+        }
         slots[i].event.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!slots[i].event) winrt::throw_last_error();
     }
@@ -263,6 +306,31 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     if (!writeEvent) winrt::throw_last_error();
 
     Model model(server, window);
+    constexpr unsigned kMaxConsecutiveServiceFailures = 16;
+    unsigned consecutiveFailures = 0;
+    auto runIsolated = [&](const char* stage, auto&& fn) {
+        try {
+            fn();
+            consecutiveFailures = 0;
+        } catch (const winrt::hresult_error& failure) {
+            ++consecutiveFailures;
+            std::fprintf(stderr, "DotIsle: settings %s failed (%u/%u): 0x%08lX %s\n", stage, consecutiveFailures,
+                         kMaxConsecutiveServiceFailures, static_cast<unsigned long>(failure.code()),
+                         winrt::to_string(failure.message()).c_str());
+        } catch (const std::exception& failure) {
+            ++consecutiveFailures;
+            std::fprintf(stderr, "DotIsle: settings %s failed (%u/%u): %s\n", stage, consecutiveFailures,
+                         kMaxConsecutiveServiceFailures, failure.what());
+        } catch (const wchar_t* message) {
+            ++consecutiveFailures;
+            std::fprintf(stderr, "DotIsle: settings %s failed (%u/%u): %ls\n", stage, consecutiveFailures,
+                         kMaxConsecutiveServiceFailures, message ? message : L"");
+        } catch (...) {
+            ++consecutiveFailures;
+            std::fprintf(stderr, "DotIsle: settings %s failed (%u/%u): unknown exception\n", stage, consecutiveFailures,
+                         kMaxConsecutiveServiceFailures);
+        }
+    };
     struct SlotGuard {
         std::array<PipeSlot, kMaxPipeInstances>& slots;
         ~SlotGuard() {
@@ -355,14 +423,14 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                     if (res == WAIT_OBJECT_0 + 1) break;
                     if (res == WAIT_TIMEOUT || res == WAIT_OBJECT_0 + 2 || res == WAIT_OBJECT_0 + 3 ||
                         res == WAIT_OBJECT_0 + 4 || res == WAIT_OBJECT_0 + 5) {
-                        try {
-                            model.tick();
-                            if (res == WAIT_OBJECT_0 + 2) model.input();
-                            if (res == WAIT_OBJECT_0 + 5) model.hotkey();
-                        } catch (...) {
-                            CancelIoEx(slot.pipe.get(), &async);
-                            GetOverlappedResult(slot.pipe.get(), &async, &bytes, TRUE);
-                            throw;
+                        runIsolated("tick", [&] { model.tick(); });
+                        if (res == WAIT_OBJECT_0 + 2) runIsolated("input", [&] { model.input(); });
+                        if (res == WAIT_OBJECT_0 + 5) runIsolated("hotkey", [&] { model.hotkey(); });
+                        if (consecutiveFailures >= kMaxConsecutiveServiceFailures) {
+                            std::fprintf(stderr, "DotIsle: settings service hit %u consecutive failures; backing off\n",
+                                         consecutiveFailures);
+                            consecutiveFailures = 0;
+                            Sleep(50);
                         }
                         if (GetTickCount64() < end) continue;
                     }
@@ -398,9 +466,15 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         if (result == WAIT_OBJECT_0) break;
         if (result == WAIT_TIMEOUT || result == WAIT_OBJECT_0 + 1 || result == WAIT_OBJECT_0 + 2 ||
             result == WAIT_OBJECT_0 + 3 || result == WAIT_OBJECT_0 + kTotalEvents) {
-            model.tick();
-            if (result == WAIT_OBJECT_0 + 1) model.input();
-            if (result == WAIT_OBJECT_0 + kTotalEvents) model.hotkey();
+            runIsolated("tick", [&] { model.tick(); });
+            if (result == WAIT_OBJECT_0 + 1) runIsolated("input", [&] { model.input(); });
+            if (result == WAIT_OBJECT_0 + kTotalEvents) runIsolated("hotkey", [&] { model.hotkey(); });
+            if (consecutiveFailures >= kMaxConsecutiveServiceFailures) {
+                std::fprintf(stderr, "DotIsle: settings service hit %u consecutive failures; backing off\n",
+                             consecutiveFailures);
+                consecutiveFailures = 0;
+                Sleep(50);
+            }
             continue;
         }
         if (result < WAIT_OBJECT_0 + kFixedEvents || result >= WAIT_OBJECT_0 + kTotalEvents) break;
@@ -495,10 +569,28 @@ bool Settings::start(HWND window, bool standalone) {
     name = resolvePipeName(environment(L"LYRICISLAND_TEST_PIPE"), defaultName);
     std::wstring key = name.starts_with(L"LyricIsland.Settings.test.") ? L"Local.LyricIsland.Native.Test." + name
                                                                        : L"Local.LyricIsland.Native.Vello.v3";
-    HANDLE createdMutex = CreateMutexW(nullptr, FALSE, key.c_str());
-    DWORD mutexErr = GetLastError();
-    mutex.reset(createdMutex);
-    if (!mutex || mutexErr == ERROR_ALREADY_EXISTS) throw HRESULT_FROM_WIN32(mutexErr);
+    const DWORD waitPid = parseWaitPidArg();
+    if (waitPid != 0) {
+        UniqueHandle priorProcess(OpenProcess(SYNCHRONIZE, FALSE, waitPid));
+        if (priorProcess) {
+            WaitForSingleObject(priorProcess.get(), 4000);
+        }
+    }
+    const ULONGLONG mutexDeadline = waitPid != 0 ? (GetTickCount64() + 5000ull) : 0ull;
+    while (true) {
+        HANDLE createdMutex = CreateMutexW(nullptr, FALSE, key.c_str());
+        const DWORD mutexErr = GetLastError();
+        if (createdMutex && mutexErr != ERROR_ALREADY_EXISTS) {
+            mutex.reset(createdMutex);
+            break;
+        }
+        if (createdMutex) CloseHandle(createdMutex);
+        if (waitPid != 0 && mutexErr == ERROR_ALREADY_EXISTS && GetTickCount64() < mutexDeadline) {
+            Sleep(100);
+            continue;
+        }
+        throw HRESULT_FROM_WIN32(mutexErr ? mutexErr : ERROR_ALREADY_EXISTS);
+    }
     data = fs::absolute(dataDirectory()).wstring();
     auto mode = environment(L"DOTISLE_POC_MEDIA");
     if (mode == L"1" || (!standalone && mode.empty())) {

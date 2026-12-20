@@ -30,7 +30,21 @@ void saveJson(const Path& path, const IJsonValue& value) {
             throw L"保存数据失败";
         }
     }
-    if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    constexpr int kMaxReplaceRetries = 8;
+    bool moved = false;
+    for (int attempt = 0; attempt <= kMaxReplaceRetries; ++attempt) {
+        if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            moved = true;
+            break;
+        }
+        const DWORD err = GetLastError();
+        if ((err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) && attempt < kMaxReplaceRetries) {
+            Sleep(static_cast<DWORD>(10 * (attempt + 1)));
+            continue;
+        }
+        break;
+    }
+    if (!moved) {
         DeleteFileW(temp.c_str());
         throw L"无法替换数据文件，原文件已保留";
     }

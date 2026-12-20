@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 
 namespace island::startup {
 namespace {
@@ -169,11 +170,10 @@ void StartupSignatureOverlay::destroy() {
     cells_.clear();
     cells_.shrink_to_fit();
 
-    if (hwnd_) {
-        ShowWindow(hwnd_, SW_HIDE);
-        SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
-        DestroyWindow(hwnd_);
-        hwnd_ = nullptr;
+    if (HWND h = std::exchange(hwnd_, nullptr); h && IsWindow(h)) {
+        ShowWindow(h, SW_HIDE);
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        DestroyWindow(h);
         UnregisterClassW(kOverlayClassName, GetModuleHandleW(nullptr));
     }
 
@@ -256,6 +256,10 @@ LRESULT CALLBACK StartupSignatureOverlay::wndProc(HWND hwnd, UINT message, WPARA
             return 1;
         case WM_DESTROY:
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            self->hwnd_ = nullptr;
+            if (self->controller_.state() != LifecycleState::Idle) {
+                self->controller_.markDestroyed();
+            }
             return 0;
         default:
             break;
