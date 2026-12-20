@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <string_view>
 
 namespace island::widget_interaction {
@@ -168,15 +169,22 @@ struct WidgetSnapSpring {
 };
 
 enum class WidgetCadence {
-    Static = 0,      // Zero periodic wakeups; repaints only on snapshot/input/theme change
-    MinuteClock = 1, // Wakes on minute boundary (e.g. HH:MM digital clock)
-    SecondLive = 2,  // Wakes every second (e.g. analogClock seconds hand, uptime, running focus timer)
+    Static = 0,        // Zero periodic wakeups; repaints only on snapshot/input/theme change
+    MinuteClock = 1,   // Wakes on minute boundary (e.g. HH:MM digital clock, schedule, storage)
+    SecondLive = 2,    // Wakes every second (e.g. analogClock seconds hand, uptime, running focus timer)
+    DailyMidnight = 3, // Wakes at local midnight (00:00:00) for date-dependent widgets
 };
 
 inline WidgetCadence widgetCadenceForKind(std::wstring_view kind, bool hasRunningTimer) noexcept {
     if (kind == L"analogClock" || kind == L"uptime") return WidgetCadence::SecondLive;
     if ((kind == L"focus" || kind == L"pomodoro") && hasRunningTimer) return WidgetCadence::SecondLive;
-    if (kind == L"clock" || kind == L"worldClock" || kind == L"today") return WidgetCadence::MinuteClock;
+    if (kind == L"clock" || kind == L"worldClock" || kind == L"today" || kind == L"schedule" || kind == L"storage") {
+        return WidgetCadence::MinuteClock;
+    }
+    if (kind == L"calendar" || kind == L"miniCalendar" || kind == L"anniversary" || kind == L"countdown" ||
+        kind == L"yearProgress" || kind == L"habitTracker") {
+        return WidgetCadence::DailyMidnight;
+    }
     return WidgetCadence::Static;
 }
 
@@ -191,6 +199,44 @@ inline uint64_t nextSecondDeadlineMs(uint64_t nowMs, uint16_t millisecond) noexc
     const uint64_t ms = std::min<uint64_t>(millisecond, 999u);
     const uint64_t delta = std::clamp<uint64_t>(1000u - ms, 50u, 1000u);
     return nowMs + delta;
+}
+
+inline uint64_t nextMidnightDeadlineMs(uint64_t nowMs, uint16_t hour, uint16_t minute, uint16_t second,
+                                       uint16_t millisecond) noexcept {
+    constexpr uint64_t kDayMs = 24ull * 60ull * 60ull * 1000ull;
+    const uint64_t hr = std::min<uint64_t>(hour, 23u);
+    const uint64_t min = std::min<uint64_t>(minute, 59u);
+    const uint64_t sec = std::min<uint64_t>(second, 59u);
+    const uint64_t ms = std::min<uint64_t>(millisecond, 999u);
+    const uint64_t elapsedTodayMs = ((hr * 60ull + min) * 60ull + sec) * 1000ull + ms;
+    const uint64_t delta = std::clamp<uint64_t>(kDayMs - elapsedTodayMs, 50ull, kDayMs);
+    return nowMs + delta;
+}
+
+inline uint32_t localDateKey(uint16_t year, uint16_t month, uint16_t day) noexcept {
+    return (static_cast<uint32_t>(year) << 9) | (static_cast<uint32_t>(month & 0x0Fu) << 5) |
+           static_cast<uint32_t>(day & 0x1Fu);
+}
+
+inline bool resolvePersistentReducedMotion(std::optional<bool> reducedMotionSnake,
+                                           std::optional<bool> legacyReducedMotionCamel) noexcept {
+    if (reducedMotionSnake.has_value()) return *reducedMotionSnake;
+    if (legacyReducedMotionCamel.has_value()) return *legacyReducedMotionCamel;
+    return false;
+}
+
+inline int resolveWaterGoalMl(double configGoalMl, double configDailyGoalMl, double pluginDailyGoalMl,
+                              double fallbackMl = 2000.0) noexcept {
+    double resolved = fallbackMl;
+    if (std::isfinite(configGoalMl) && configGoalMl > 0.0) {
+        resolved = configGoalMl;
+    } else if (std::isfinite(configDailyGoalMl) && configDailyGoalMl > 0.0) {
+        resolved = configDailyGoalMl;
+    } else if (std::isfinite(pluginDailyGoalMl) && pluginDailyGoalMl > 0.0) {
+        resolved = pluginDailyGoalMl;
+    }
+    if (!std::isfinite(resolved)) resolved = 2000.0;
+    return static_cast<int>(std::max(250.0, resolved));
 }
 
 inline uint32_t frameIntervalMsFromDwmRefresh(uint32_t numerator, uint32_t denominator) noexcept {

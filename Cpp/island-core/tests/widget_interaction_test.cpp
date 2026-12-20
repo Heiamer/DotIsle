@@ -1,8 +1,11 @@
 #include "widget_interaction.h"
+#include "render_recovery.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -134,6 +137,78 @@ void testDemandDrivenIdleSchedulerAndDwmPacing() {
     expect(secDeadline == 10000 + 750, "nextSecondDeadlineMs aligns to next second boundary");
 }
 
+void testBatch4RefreshCadenceAndDateRollover() {
+    using namespace island::widget_interaction;
+
+    // schedule and storage must refresh periodically (MinuteClock) instead of remaining Static.
+    expect(widgetCadenceForKind(L"schedule", false) == WidgetCadence::MinuteClock, "schedule is MinuteClock");
+    expect(widgetCadenceForKind(L"storage", false) == WidgetCadence::MinuteClock, "storage is MinuteClock");
+
+    // Date-dependent widgets schedule a DailyMidnight wakeup so they never stay stale across midnight.
+    expect(widgetCadenceForKind(L"calendar", false) == WidgetCadence::DailyMidnight, "calendar is DailyMidnight");
+    expect(widgetCadenceForKind(L"miniCalendar", false) == WidgetCadence::DailyMidnight,
+           "miniCalendar is DailyMidnight");
+    expect(widgetCadenceForKind(L"anniversary", false) == WidgetCadence::DailyMidnight, "anniversary is DailyMidnight");
+    expect(widgetCadenceForKind(L"countdown", false) == WidgetCadence::DailyMidnight, "countdown is DailyMidnight");
+    expect(widgetCadenceForKind(L"yearProgress", false) == WidgetCadence::DailyMidnight,
+           "yearProgress is DailyMidnight");
+    expect(widgetCadenceForKind(L"habitTracker", false) == WidgetCadence::DailyMidnight,
+           "habitTracker is DailyMidnight");
+
+    // 23:59:59.250 -> 750ms until 00:00:00.000.
+    const uint64_t nearMidnight = nextMidnightDeadlineMs(50000, 23, 59, 59, 250);
+    expect(nearMidnight == 50000 + 750, "nextMidnightDeadlineMs computes exact remaining ms near midnight");
+
+    // 00:00:00.000 -> full 24h (86,400,000ms).
+    const uint64_t atMidnight = nextMidnightDeadlineMs(1000, 0, 0, 0, 0);
+    expect(atMidnight == 1000 + 86400000ull, "nextMidnightDeadlineMs at 00:00:00 schedules next day");
+
+    // Date key detects cross-midnight rollover.
+    const uint32_t d1 = localDateKey(2026, 12, 31);
+    const uint32_t d2 = localDateKey(2027, 1, 1);
+    expect(d1 != d2, "localDateKey changes across midnight/year rollover");
+    expect(d1 == localDateKey(2026, 12, 31), "localDateKey is stable on same date");
+}
+
+void testReducedMotionAndWaterGoalResolution() {
+    using namespace island::widget_interaction;
+
+    // reduced_motion takes precedence over legacy reducedMotion.
+    expect(resolvePersistentReducedMotion(true, false), "reduced_motion=true overrides legacy reducedMotion=false");
+    expect(!resolvePersistentReducedMotion(false, true), "reduced_motion=false overrides legacy reducedMotion=true");
+    expect(resolvePersistentReducedMotion(std::nullopt, true), "falls back to legacy reducedMotion when absent");
+    expect(!resolvePersistentReducedMotion(std::nullopt, std::nullopt), "defaults to false when both absent");
+
+    // COUI hydration/waterGoal priority: config.goalMl > config.dailyGoalMl > plugin.dailyGoalMl > 2000, floor 250.
+    expect(resolveWaterGoalMl(2600.0, 2200.0, 1800.0) == 2600, "config.goalMl takes highest priority");
+    expect(resolveWaterGoalMl(-1.0, 2400.0, 1800.0) == 2400, "config.dailyGoalMl is second priority");
+    expect(resolveWaterGoalMl(-1.0, -1.0, 1800.0) == 1800, "plugin dailyGoalMl is third priority");
+    expect(resolveWaterGoalMl(-1.0, -1.0, -1.0) == 2000, "falls back to 2000ml default");
+    expect(resolveWaterGoalMl(100.0, -1.0, -1.0) == 250, "clamps low goalMl to 250ml minimum");
+    expect(resolveWaterGoalMl(std::numeric_limits<double>::quiet_NaN(), -1.0, 1750.0) == 1750,
+           "NaN config.goalMl falls through to plugin dailyGoalMl");
+}
+
+void testWidgetRenderCircuitBreakerRecovery() {
+    using Clock = island::RenderCircuitBreaker::Clock;
+    island::RenderCircuitBreaker breaker;
+    const auto t0 = Clock::now();
+
+    for (unsigned i = 1; i < island::RenderCircuitBreaker::kDefaultThreshold; ++i) {
+        const auto d =
+            breaker.recordFailure(t0 + std::chrono::milliseconds(i * 10), "widget EndDraw failed", 0x8899000Cu);
+        expect(!d.tripped, "breaker should not trip before threshold");
+        expect(d.retryDelay.count() >= 100, "breaker should return positive exponential backoff delay");
+    }
+
+    const auto tripped = breaker.recordFailure(t0 + std::chrono::seconds(1), "widget EndDraw failed", 0x8899000Cu);
+    expect(tripped.tripped && tripped.newlyTripped && breaker.isTripped(),
+           "breaker must trip at threshold to halt infinite widget render failure loop");
+
+    expect(breaker.reset(), "system display/DPI recovery reset should clear tripped breaker");
+    expect(!breaker.isTripped() && breaker.failures() == 0, "breaker should be clean after reset");
+}
+
 } // namespace
 
 int main() {
@@ -141,6 +216,9 @@ int main() {
     testPressSpringConvergenceAndReducedMotion();
     testSnapSpringAndReducedMotion();
     testDemandDrivenIdleSchedulerAndDwmPacing();
+    testBatch4RefreshCadenceAndDateRollover();
+    testReducedMotionAndWaterGoalResolution();
+    testWidgetRenderCircuitBreakerRecovery();
     std::cout << "[PASS] widget_interaction_test\n";
     return 0;
 }

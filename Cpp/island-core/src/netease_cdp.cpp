@@ -8,6 +8,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <vector>
 
@@ -140,18 +141,55 @@ bool isCloudMusicProcess(DWORD pid) {
     return _wcsicmp(name.c_str(), L"cloudmusic.exe") == 0;
 }
 
-bool hasIpv6Listener(uint16_t port) {
+constexpr int kTcpTableMaxRetries = 4;
+constexpr DWORD kTcpTableMaxBytes = 4 * 1024 * 1024;
+
+bool queryExtendedTcpTable(ULONG addressFamily, std::vector<BYTE>& outBuf, DWORD& outStatus) {
+    outBuf.clear();
     DWORD size = 0;
-    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) !=
-        ERROR_INSUFFICIENT_BUFFER) {
+    DWORD rc = GetExtendedTcpTable(nullptr, &size, FALSE, addressFamily, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    outStatus = rc;
+    if (rc != ERROR_INSUFFICIENT_BUFFER) {
         return false;
     }
-    if (size < sizeof(DWORD) || size > 1024 * 1024) return true;
-    std::vector<BYTE> buf(size);
-    if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR)
+    for (int attempt = 0; attempt < kTcpTableMaxRetries; ++attempt) {
+        if (size < sizeof(DWORD) || size > kTcpTableMaxBytes) {
+            outStatus = ERROR_INSUFFICIENT_BUFFER;
+            return false;
+        }
+        const DWORD allocSize = (size <= kTcpTableMaxBytes - 4096u) ? (size + 4096u) : kTcpTableMaxBytes;
+        outBuf.resize(allocSize);
+        DWORD reqSize = allocSize;
+        rc = GetExtendedTcpTable(outBuf.data(), &reqSize, FALSE, addressFamily, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        outStatus = rc;
+        if (rc == NO_ERROR) {
+            if (reqSize < allocSize) outBuf.resize(reqSize);
+            return true;
+        }
+        if (rc != ERROR_INSUFFICIENT_BUFFER) {
+            outBuf.clear();
+            return false;
+        }
+        size = reqSize;
+    }
+    outBuf.clear();
+    outStatus = ERROR_INSUFFICIENT_BUFFER;
+    return false;
+}
+
+bool hasIpv6Listener(uint16_t port) {
+    std::vector<BYTE> buf;
+    DWORD rc = NO_ERROR;
+    if (!queryExtendedTcpTable(AF_INET6, buf, rc)) {
+        if (rc == ERROR_NOT_SUPPORTED || rc == ERROR_NO_DATA || rc == NO_ERROR) return false;
         return true;
+    }
+    if (buf.size() < offsetof(MIB_TCP6TABLE_OWNER_PID, table)) return false;
     auto* table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
-    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+    const DWORD maxEntries =
+        static_cast<DWORD>((buf.size() - offsetof(MIB_TCP6TABLE_OWNER_PID, table)) / sizeof(MIB_TCP6ROW_OWNER_PID));
+    const DWORD count = std::min(table->dwNumEntries, maxEntries);
+    for (DWORD i = 0; i < count; ++i) {
         uint16_t p = ntohs(static_cast<u_short>(table->table[i].dwLocalPort));
         if (p == port) return true;
     }
@@ -239,20 +277,35 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     }
 
     std::string msg;
-    for (int iter = 0; iter < 16; ++iter) {
+    for (int iter = 0; iter < 64; ++iter) {
         char buf[8192];
         DWORD read = 0;
         WINHTTP_WEB_SOCKET_BUFFER_TYPE kind{};
         if (WinHttpWebSocketReceive(sock.get(), buf, sizeof(buf), &read, &kind) != ERROR_SUCCESS) return {};
-        if (kind == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) return {};
-        if (msg.size() + read > 65536) return {};
-        msg.append(buf, read);
-        if (kind == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+        switch (kind) {
+        case WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE:
+            return {};
+        case WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE:
+        case WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE:
+            // Ignore binary frames (opcode 0x2) completely so they never pollute the UTF-8 JSON buffer.
+            continue;
+        case WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE:
+            if (msg.size() + read > 65536) return {};
+            msg.append(buf, read);
+            break;
+        case WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE: {
+            if (msg.size() + read > 65536) return {};
+            msg.append(buf, read);
             JsonObject reply{nullptr};
             if (JsonObject::TryParse(winrt::to_hstring(msg), reply) && reply.GetNamedNumber(L"id", 0) == 1) {
                 return reply;
             }
             msg.clear();
+            break;
+        }
+        default:
+            // Skip any unexpected/control buffer type without mutating the text JSON buffer.
+            continue;
         }
     }
     return {};
@@ -281,18 +334,17 @@ bool NeteaseCdp::validSongId(std::wstring_view songId) {
 
 std::optional<DWORD> NeteaseCdp::findListenerPid(uint16_t port) {
     if (hasIpv6Listener(port)) return {};
-    DWORD size = 0;
-    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) !=
-        ERROR_INSUFFICIENT_BUFFER) {
-        return {};
-    }
-    if (size < sizeof(DWORD) || size > 1024 * 1024) return {};
-    std::vector<BYTE> buf(size);
-    if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) return {};
+    std::vector<BYTE> buf;
+    DWORD rc = NO_ERROR;
+    if (!queryExtendedTcpTable(AF_INET, buf, rc)) return {};
+    if (buf.size() < offsetof(MIB_TCPTABLE_OWNER_PID, table)) return {};
     auto* table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
+    const DWORD maxEntries =
+        static_cast<DWORD>((buf.size() - offsetof(MIB_TCPTABLE_OWNER_PID, table)) / sizeof(MIB_TCPROW_OWNER_PID));
+    const DWORD count = std::min(table->dwNumEntries, maxEntries);
     constexpr DWORD loopback = 0x0100007Fu; // 127.0.0.1 in network byte order (little endian)
     DWORD foundPid = 0;
-    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+    for (DWORD i = 0; i < count; ++i) {
         const auto& row = table->table[i];
         uint16_t p = ntohs(static_cast<u_short>(row.dwLocalPort));
         if (p != port) continue;
