@@ -392,7 +392,7 @@ void runUpgradeCase(const fs::path& exePath) {
     }
 
     // Verify shelfSetMode preserves all FileShelf fields (including showPreviewBadge=false and ttlMinutes=45).
-    auto modeResp = sendPipeCommand(pipeName, R"({"version":1,"command":"shelfSetMode","payload":{"mode":"copy"}})",
+    auto modeResp = sendPipeCommand(pipeName, R"({"version":1,"command":"shelfSetMode","value":{"mode":"copy"}})",
                                     proc.pi.hProcess, 3000);
     if (check(modeResp.has_value(), "upgrade: shelfSetMode responded")) {
         auto mp = island::json_util::parseJson(*modeResp);
@@ -412,7 +412,7 @@ void runUpgradeCase(const fs::path& exePath) {
     // Verify setUnreadInboxConfig persists autoMarkReadOnClick and filter flags.
     auto inboxResp = sendPipeCommand(
         pipeName,
-        R"({"version":1,"command":"setUnreadInboxConfig","payload":{"maxItems":150,"autoMarkReadOnClick":false,"includeIm":false}})",
+        R"({"version":1,"command":"setUnreadInboxConfig","value":{"maxItems":150,"autoMarkReadOnClick":false,"includeIm":false}})",
         proc.pi.hProcess, 3000);
     if (check(inboxResp.has_value(), "upgrade: setUnreadInboxConfig responded")) {
         auto ip = island::json_util::parseJson(*inboxResp);
