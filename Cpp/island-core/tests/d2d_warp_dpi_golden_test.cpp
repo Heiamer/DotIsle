@@ -46,12 +46,11 @@ struct ComApartmentGuard {
     }
 };
 
-struct HiddenWindowGuard {
+struct WindowClassGuard {
     std::wstring className;
     HINSTANCE instance = nullptr;
-    HWND hwnd = nullptr;
 
-    explicit HiddenWindowGuard(const wchar_t* clsName) : className(clsName), instance(GetModuleHandleW(nullptr)) {
+    explicit WindowClassGuard(const wchar_t* clsName) : className(clsName), instance(GetModuleHandleW(nullptr)) {
         WNDCLASSW wc{};
         wc.hInstance = instance;
         wc.lpfnWndProc = DefWindowProcW;
@@ -59,25 +58,52 @@ struct HiddenWindowGuard {
         if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
             expect(false, "RegisterClassW failed for offscreen D2D/WARP test window");
         }
-        hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, className.c_str(),
-                               L"DotIsle D2D WARP DPI Test", WS_POPUP, 0, 0, static_cast<int>(canvasWidth),
-                               static_cast<int>(canvasHeight), nullptr, nullptr, instance, nullptr);
-        expect(hwnd != nullptr, "CreateWindowExW failed for offscreen D2D/WARP test window");
     }
 
-    HiddenWindowGuard(const HiddenWindowGuard&) = delete;
-    HiddenWindowGuard& operator=(const HiddenWindowGuard&) = delete;
+    WindowClassGuard(const WindowClassGuard&) = delete;
+    WindowClassGuard& operator=(const WindowClassGuard&) = delete;
 
-    ~HiddenWindowGuard() {
-        if (hwnd) {
-            DestroyWindow(hwnd);
-            hwnd = nullptr;
-        }
+    ~WindowClassGuard() {
         if (!className.empty() && instance) {
             UnregisterClassW(className.c_str(), instance);
         }
     }
 };
+
+struct ScopedHwnd {
+    HWND hwnd = nullptr;
+
+    ScopedHwnd() = default;
+    explicit ScopedHwnd(const WindowClassGuard& wc) { recreate(wc); }
+
+    ScopedHwnd(const ScopedHwnd&) = delete;
+    ScopedHwnd& operator=(const ScopedHwnd&) = delete;
+
+    void recreate(const WindowClassGuard& wc) {
+        reset();
+        hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.className.c_str(),
+                               L"DotIsle D2D WARP DPI Test", WS_POPUP, 0, 0, static_cast<int>(canvasWidth),
+                               static_cast<int>(canvasHeight), nullptr, nullptr, wc.instance, nullptr);
+        expect(hwnd != nullptr, "CreateWindowExW failed for offscreen D2D/WARP test window");
+    }
+
+    void reset() {
+        if (hwnd) {
+            DestroyWindow(hwnd);
+            hwnd = nullptr;
+        }
+    }
+
+    ~ScopedHwnd() { reset(); }
+};
+
+void drainThreadMessages() {
+    MSG msg{};
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
 
 struct DecodedImage {
     UINT width = 0;
@@ -297,17 +323,29 @@ Frame makeCompactTimerFrame() {
     return frame;
 }
 
-void verifyStateAcrossDpis(const char* stateName, const Frame& frame, HWND hwnd) {
+void verifyStateAcrossDpis(const char* stateName, const Frame& frame, const WindowClassGuard& wc) {
     constexpr std::array<UINT, 3> kDpis{96u, 144u, 192u};
     const UINT expectedW100 = static_cast<UINT>(std::ceil(frame.width + 2.f * layoutPadding));
     const UINT expectedH100 = static_cast<UINT>(std::ceil(frame.height + 2.f * layoutPadding));
 
+    // Declare ScopedHwnd before Renderer so Renderer releases DirectComposition targets before DestroyWindow on unwind.
+    ScopedHwnd window;
     Renderer renderer;
     DecodedImage golden100;
     PixelMetrics metrics100;
 
+    const auto resumeOnFreshWindow = [&](UINT dpi) {
+        if (renderer.active()) {
+            renderer.SuspendRenderer();
+        }
+        window.reset();
+        drainThreadMessages();
+        window.recreate(wc);
+        renderer.ResumeRenderer(window.hwnd, dpi);
+    };
+
     for (UINT dpi : kDpis) {
-        renderer.ResumeRenderer(hwnd, dpi);
+        resumeOnFreshWindow(dpi);
         expect(renderer.active(),
                std::string(stateName) + ": ResumeRenderer must activate resources at DPI " + std::to_string(dpi));
 
@@ -364,21 +402,22 @@ void verifyStateAcrossDpis(const char* stateName, const Frame& frame, HWND hwnd)
         }
     }
 
-    // Exercise Pause -> Resume(144) -> Suspend -> Resume(192) -> Reset (full device rebuild) -> Resume(96).
+    // Exercise Pause -> draw (backdrop rebuild on existing target) -> Suspend -> Resume(144) -> Reset -> Resume(96).
     renderer.PauseRenderer();
-    renderer.ResumeRenderer(hwnd, 144u);
-    expect(renderer.active(), std::string(stateName) + ": ResumeRenderer(144) after PauseRenderer failed");
+    expect(renderer.active(), std::string(stateName) + ": PauseRenderer keeps composition resources active");
     (void)renderer.draw(frame);
+    expect(!renderer.preview(frame, std::nullopt).empty(),
+           std::string(stateName) + ": preview after PauseRenderer + draw recovery failed");
 
     renderer.SuspendRenderer();
     expect(!renderer.active(), std::string(stateName) + ": SuspendRenderer must deactivate resources");
-    renderer.ResumeRenderer(hwnd, 192u);
-    expect(renderer.active(), std::string(stateName) + ": ResumeRenderer(192) after SuspendRenderer failed");
+    resumeOnFreshWindow(144u);
+    expect(renderer.active(), std::string(stateName) + ": ResumeRenderer(144) after SuspendRenderer failed");
     (void)renderer.draw(frame);
 
     renderer.ResetRenderer();
     expect(!renderer.active(), std::string(stateName) + ": ResetRenderer must release device and resources");
-    renderer.ResumeRenderer(hwnd, 96u);
+    resumeOnFreshWindow(96u);
     expect(renderer.active(), std::string(stateName) + ": ResumeRenderer(96) after ResetRenderer failed");
     (void)renderer.draw(frame);
 
@@ -407,12 +446,14 @@ void verifyStateAcrossDpis(const char* stateName, const Frame& frame, HWND hwnd)
     expect(maxBoundDiff <= 2u, std::string(stateName) + ": final 100% capsule bounds drifted by > 2px");
 
     renderer.SuspendRenderer();
+    window.reset();
+    drainThreadMessages();
 }
 
 void runTests() {
-    HiddenWindowGuard window(L"DotIsle.Test.D2dWarpDpiGolden");
-    verifyStateAcrossDpis("notice_expanded", makeNoticeFrame(), window.hwnd);
-    verifyStateAcrossDpis("timer_compact", makeCompactTimerFrame(), window.hwnd);
+    WindowClassGuard wc(L"DotIsle.Test.D2dWarpDpiGolden");
+    verifyStateAcrossDpis("notice_expanded", makeNoticeFrame(), wc);
+    verifyStateAcrossDpis("timer_compact", makeCompactTimerFrame(), wc);
 }
 
 } // namespace
