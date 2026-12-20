@@ -31,6 +31,9 @@ static constexpr const wchar_t* kActiveBuildVersion = DOTISLE_WIDEN(DOTISLE_VERS
 static constexpr const wchar_t* kActiveBuildVersion = UpdaterService::kCurrentVersion;
 #endif
 
+static constexpr wchar_t kDefaultCapabilitiesJson[] =
+    LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":true,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true,"moduleManagement":false})";
+
 static bool openSafeDisplayLink(View link) {
     const auto resolved = classifyDisplayLink(link);
     if (resolved.kind == DisplayLinkKind::WebUrl) {
@@ -594,8 +597,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     }
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
-    cachedCapabilities = Object::Parse(
-        LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":true,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true})");
+    cachedCapabilities = Object::Parse(kDefaultCapabilitiesJson);
     lastTasksRev = tasks.revision();
     lastRulesRev = automation.revision();
     lastFocusRev = focus.revision();
@@ -2880,8 +2882,7 @@ void Model::snapshot(const Object& state) {
         state.SetNamedValue(L"gesturePractice", practice.state());
     }
     if (!cachedCapabilities) {
-        cachedCapabilities = Object::Parse(
-            LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":true,"fileShelf":true,"aiSessions":true,"imAggregator":true,"calendarSync":true,"moduleManagement":false})");
+        cachedCapabilities = Object::Parse(kDefaultCapabilitiesJson);
     }
     const bool gsmtcOk = server.media ? server.media->gsmtcAvailable.load(std::memory_order_relaxed) : true;
     const bool exclusiveOk = server.media ? server.media->exclusiveAdaptersAvailable.load(std::memory_order_relaxed)
