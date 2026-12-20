@@ -155,48 +155,55 @@ def check_source_gate(repo: Path, version: str) -> dict[str, Any]:
 def check_center_lyrics_worker(center_exe: Path, *, timeout: float = 10.0) -> dict[str, Any]:
     """校验 LyricIsland.Center.exe --lyrics-worker 无头 JSON-RPC 协议（ping + taskbar-plan + EOF 优雅退出）。"""
     res: dict[str, Any] = {"ok": True, "errors": [], "replies": []}
-    payload = (
-        json.dumps({"ID": 1, "Version": 1, "Op": "ping", "TimeoutMS": 2000})
-        + "\n"
-        + json.dumps(
-            {"ID": 2, "Version": 1, "Op": "taskbar-plan", "Title": "Afterglow", "Artist": "DotIsle", "TimeoutMS": 2000}
-        )
-        + "\n"
-    )
+    requests = [
+        {"ID": 1, "Version": 1, "Op": "ping", "TimeoutMS": 2000},
+        {"ID": 2, "Version": 1, "Op": "taskbar-plan", "Title": "Afterglow", "Artist": "DotIsle", "TimeoutMS": 2000},
+    ]
+    by_id: dict[int, dict[str, Any]] = {}
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [str(center_exe), "--lyrics-worker"],
-            input=payload,
             cwd=center_exe.parent,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            timeout=timeout,
         )
     except Exception as exc:
         return {"ok": False, "errors": [f"执行 --lyrics-worker 失败: {exc}"], "replies": []}
+
+    stderr_text = ""
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        for req in requests:
+            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline().strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as exc:
+                res["ok"] = False
+                res["errors"].append(f"--lyrics-worker 返回非 JSON 行: {line!r} ({exc})")
+                continue
+            res["replies"].append(obj)
+            if isinstance(obj, dict) and isinstance(obj.get("ID"), int):
+                by_id[obj["ID"]] = obj
+        proc.stdin.close()
+        proc.stdin = None
+        _, stderr_text = proc.communicate(timeout=timeout)
+    except Exception as exc:
+        proc.kill()
+        return {"ok": False, "errors": [f"执行 --lyrics-worker 失败: {exc}"], "replies": res["replies"]}
 
     res["exit_code"] = proc.returncode
     if proc.returncode != 0:
         res["ok"] = False
         res["errors"].append(
-            f"LyricIsland.Center.exe --lyrics-worker 退出码非零 ({proc.returncode}): {proc.stderr.strip()}"
+            f"LyricIsland.Center.exe --lyrics-worker 退出码非零 ({proc.returncode}): {stderr_text.strip()}"
         )
-
-    by_id: dict[int, dict[str, Any]] = {}
-    for raw in proc.stdout.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError as exc:
-            res["ok"] = False
-            res["errors"].append(f"--lyrics-worker 返回非 JSON 行: {line!r} ({exc})")
-            continue
-        res["replies"].append(obj)
-        if isinstance(obj, dict) and isinstance(obj.get("ID"), int):
-            by_id[obj["ID"]] = obj
 
     for expected_id in (1, 2):
         reply = by_id.get(expected_id)

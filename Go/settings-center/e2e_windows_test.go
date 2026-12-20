@@ -191,13 +191,15 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 			done <- lyrics.Serve(inR, outW)
 			_ = outW.Close()
 		}()
-		_, _ = inW.WriteString(`{"ID":1,"Version":1,"Op":"ping","TimeoutMS":2000}` + "\n")
-		_, _ = inW.WriteString(`{"ID":2,"Version":1,"Op":"taskbar-plan","Title":"Afterglow","Artist":"DotIsle","TimeoutMS":2000}` + "\n")
-		_ = inW.Close()
-
 		sc := bufio.NewScanner(outR)
-		count := 0
-		for sc.Scan() {
+		writeAndRead := func(line string) {
+			t.Helper()
+			if _, err := inW.WriteString(line + "\n"); err != nil {
+				t.Fatalf("write worker request: %v", err)
+			}
+			if !sc.Scan() {
+				t.Fatalf("unexpected EOF from lyrics worker (err=%v)", sc.Err())
+			}
 			var m map[string]any
 			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
 				t.Fatalf("invalid worker JSON %q: %v", sc.Text(), err)
@@ -205,15 +207,14 @@ func TestWindowsCenterEndToEndIPCAndPageWake(t *testing.T) {
 			if errStr, _ := m["Error"].(string); errStr != "" {
 				t.Fatalf("unexpected worker error: %v", m)
 			}
-			count++
 		}
+		writeAndRead(`{"ID":1,"Version":1,"Op":"ping","TimeoutMS":2000}`)
+		writeAndRead(`{"ID":2,"Version":1,"Op":"taskbar-plan","Title":"Afterglow","Artist":"DotIsle","TimeoutMS":2000}`)
+		_ = inW.Close()
 		_ = outR.Close()
 		_ = inR.Close()
 		if err := <-done; err != nil {
 			t.Fatalf("lyrics.Serve error: %v", err)
-		}
-		if count != 2 {
-			t.Fatalf("received %d worker replies, want 2", count)
 		}
 	})
 }

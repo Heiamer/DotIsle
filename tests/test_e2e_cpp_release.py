@@ -267,9 +267,9 @@ class CheckCenterProbesTests(unittest.TestCase):
             "for line in sys.stdin:\n"
             "    req = json.loads(line)\n"
             "    if req['Op'] == 'ping':\n"
-            "        print(json.dumps({'ID': req['ID']}))\n"
+            "        print(json.dumps({'ID': req['ID']}), flush=True)\n"
             "    elif req['Op'] == 'taskbar-plan':\n"
-            "        print(json.dumps({'ID': req['ID'], 'Hits': [{'Title': req['Title']}]}))\n"
+            "        print(json.dumps({'ID': req['ID'], 'Hits': [{'Title': req['Title']}]}), flush=True)\n"
         )
         res = e2e.check_center_lyrics_worker(fake)
         self.assertTrue(res["ok"], res)
@@ -280,7 +280,7 @@ class CheckCenterProbesTests(unittest.TestCase):
             "import json, sys\n"
             "for line in sys.stdin:\n"
             "    req = json.loads(line)\n"
-            "    print(json.dumps({'ID': req['ID'], 'Error': 'boom'}))\n"
+            "    print(json.dumps({'ID': req['ID'], 'Error': 'boom'}), flush=True)\n"
         )
         res = e2e.check_center_lyrics_worker(fake)
         self.assertFalse(res["ok"])
