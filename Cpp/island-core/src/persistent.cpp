@@ -70,7 +70,7 @@ bool pointInTriangle(float px, float py, float ax, float ay, float bx, float by,
 
 Config Config::defaults() {
     Config c;
-    c.mode = Mode::AlwaysOn;
+    c.mode = Mode::ActiveOnly;
     c.layoutStyle = LayoutStyle::InlineStrip;
     c.stripStyle = StripStyle::Stacked;
     c.edgePeekAnchor = EdgeAnchor::Top;
