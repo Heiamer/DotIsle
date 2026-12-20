@@ -248,5 +248,92 @@ class CheckPublicMirrorsTests(unittest.TestCase):
         self.assertTrue(any("签名校验失败" in e for e in res_bad["platforms"]["gitee"]["errors"]))
 
 
+class CheckRuntimeGateAndResidualTests(unittest.TestCase):
+    def _populate_valid_runtime(self, runtime: Path) -> None:
+        runtime.mkdir(parents=True, exist_ok=True)
+        for name in e2e.REQUIRED_BINARIES:
+            (runtime / name).write_bytes(b"MZ-stub-" + name.encode("ascii"))
+        for rel in e2e.REQUIRED_RUNTIME_PATHS:
+            target = runtime / rel
+            if rel == "licenses":
+                target.mkdir(parents=True, exist_ok=True)
+                (target / "README.txt").write_text("license\n", encoding="utf-8")
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("ok\n", encoding="utf-8")
+
+    def test_runtime_gate_passes_with_five_binaries_and_rejects_native_center_residual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "DotIsle-5.6.3"
+            self._populate_valid_runtime(runtime)
+
+            fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+            with (
+                mock.patch.object(e2e.subprocess, "run", return_value=fake_proc),
+                mock.patch.object(e2e.os, "name", "posix"),
+            ):
+                res = e2e.check_runtime_gate(runtime)
+            self.assertTrue(res["ok"], res)
+            self.assertIn("LyricIsland.exe", res["binaries"])
+            self.assertIn("LyricIsland.Center.exe", res["binaries"])
+            self.assertNotIn("DotIsle.Center.Native.exe", res["binaries"])
+
+            # Injecting deprecated DotIsle.Center.Native.exe must fail explicitly
+            (runtime / "DotIsle.Center.Native.exe").write_bytes(b"forbidden")
+            with (
+                mock.patch.object(e2e.subprocess, "run", return_value=fake_proc),
+                mock.patch.object(e2e.os, "name", "posix"),
+            ):
+                res_bad = e2e.check_runtime_gate(runtime)
+            self.assertFalse(res_bad["ok"])
+            self.assertTrue(any("DotIsle.Center.Native.exe" in err for err in res_bad["errors"]), res_bad)
+
+    def test_live_smoke_three_states_and_forbids_native_center(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "DotIsle-5.6.3"
+            self._populate_valid_runtime(runtime)
+
+            fake_run = mock.Mock(returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(e2e, "_is_windows", return_value=True),
+                mock.patch.object(e2e.time, "sleep", return_value=None),
+                mock.patch.object(e2e.subprocess, "run", return_value=fake_run),
+                mock.patch.object(e2e.subprocess, "Popen", side_effect=lambda *a, **kw: self._make_alive_proc()),
+            ):
+                res = e2e.run_live_smoke(runtime)
+
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(set(res["states"].keys()), {"fresh", "legacy_migration", "corrupted_config"})
+            self.assertEqual(res["module_check_exit"], 0)
+            self.assertEqual(res["center_lyrics_worker_exit"], 0)
+
+            # Injecting deprecated DotIsle.Center.Native.exe must fail live smoke before launching
+            (runtime / "DotIsle.Center.Native.exe").write_bytes(b"forbidden")
+            with mock.patch.object(e2e, "_is_windows", return_value=True):
+                res_bad = e2e.run_live_smoke(runtime)
+            self.assertFalse(res_bad["ok"])
+            self.assertTrue(any("DotIsle.Center.Native.exe" in err for err in res_bad["errors"]), res_bad)
+
+    @staticmethod
+    def _make_alive_proc():
+        proc = mock.Mock()
+        proc.pid = 4242
+        proc.returncode = None
+        state = {"terminated": False}
+
+        def poll():
+            return 0 if state["terminated"] else None
+
+        def terminate():
+            state["terminated"] = True
+            proc.returncode = 0
+
+        proc.poll.side_effect = poll
+        proc.terminate.side_effect = terminate
+        proc.wait.return_value = 0
+        return proc
+
+
 if __name__ == "__main__":
     unittest.main()
