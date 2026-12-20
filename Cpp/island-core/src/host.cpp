@@ -5007,7 +5007,6 @@ struct Host {
                             persistent::PillBarMetrics pm{};
                             pm.hasWeather = (card.residentWeatherTemp > -900);
                             pm.micMuted = card.residentMicMuted;
-                            pm.micInUse = card.residentMicInUse;
                             pm.pinned = frame.stripPinned;
                             if (frame.live && !frame.live->title.empty()) {
                                 pm.hasMediaTitle = true;

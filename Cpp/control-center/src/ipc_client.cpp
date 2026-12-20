@@ -808,9 +808,6 @@ void applyStateSnapshot(const JsonValue& statePayload, IslandLiveSnapshot& live,
     if (const auto* v = statePayload.find("residentMicMuted"); v && v->isBool()) {
         live.residentMicMuted = v->asBool();
     }
-    if (const auto* v = statePayload.find("residentMicInUse"); v && v->isBool()) {
-        live.residentMicInUse = v->asBool();
-    }
     if (const auto* per = statePayload.find("persistent"); per && per->isObject()) {
         store.settings().persistent = PersistentBarSettings::fromJson(*per, store.settings().persistent);
         store.syncToRaw();

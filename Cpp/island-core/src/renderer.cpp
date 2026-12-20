@@ -5480,21 +5480,18 @@ struct Renderer::Resources {
                                   DWRITE_FONT_WEIGHT_MEDIUM, textSecondary, 0.94f, DWRITE_TEXT_ALIGNMENT_LEADING, true);
                 }
 
-                // 麦克风一键静音/占用状态按钮（24x24 Apple 语义色胶囊）
+                // 麦克风一键静音按钮（24x24 Apple 语义色胶囊）
                 if (g.hasMic) {
                     const float mcx = (g.micRect.left + g.micRect.right) * 0.5f;
                     const float mcy = (g.micRect.top + g.micRect.bottom) * 0.5f;
                     const bool micHot = isZoneHovered(L"env_mic");
-                    const unsigned micBg =
-                        card.residentMicMuted
-                            ? oled.accentRedRgb
-                            : (card.residentMicInUse ? oled.accentOrangeRgb
-                                                     : (micHot ? oled.quickBtnHoverRgb : oled.quickBtnIdleRgb));
-                    const unsigned micFg = (card.residentMicInUse && !card.residentMicMuted) ? 0x000000u : 0xFFFFFFu;
+                    const unsigned micBg = card.residentMicMuted
+                                               ? oled.accentRedRgb
+                                               : (micHot ? oled.quickBtnHoverRgb : oled.quickBtnIdleRgb);
                     ink->SetColor(ColorF(micBg));
                     ink->SetOpacity(opMul);
                     dc->FillEllipse(Ellipse(Point2F(mcx, mcy), 12.f, 12.f), ink.Get());
-                    ink->SetColor(ColorF(micFg));
+                    ink->SetColor(ColorF(0xFFFFFFu));
                     ink->SetOpacity(0.95f * opMul);
                     dc->FillRoundedRectangle(
                         RoundedRect(RectF(mcx - 2.3f, mcy - 5.5f, mcx + 2.3f, mcy + 1.0f), 2.3f, 2.3f), ink.Get());

@@ -154,7 +154,6 @@ struct IslandLiveSnapshot {
     double residentNetRxKbps = 1433.6;
     double residentWeatherTemp = 24.0;
     bool residentMicMuted = false;
-    bool residentMicInUse = false;
 };
 
 struct IpcResponse {

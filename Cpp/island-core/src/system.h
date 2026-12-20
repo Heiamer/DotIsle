@@ -34,7 +34,6 @@ struct SystemMetrics {
     int hostBatteryPercent = -1;
     bool hostBatteryCharging = false;
     bool micMuted = false;
-    bool micInUse = false;
 
     ULONGLONG lastIdle = 0, lastKernel = 0, lastUser = 0;
     ULONGLONG lastNetTick = 0, lastNetRxBytes = 0, lastNetTxBytes = 0;
