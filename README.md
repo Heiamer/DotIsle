@@ -16,12 +16,10 @@
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/github/v/release/Heiamer/DotIsle?style=flat-square&color=111827&label=Release" alt="Latest Release"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Heiamer/DotIsle?style=flat-square&color=64748b" alt="MIT License"></a>
-  <a href="https://afdian.com/a/Dotisle"><img src="https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E8%B5%9E%E5%8A%A9%E6%94%AF%E6%8C%81-946ce6?style=flat-square&logo=githubsponsors&logoColor=white" alt="爱发电赞助支持"></a>
 </p>
 
 <p>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ 下载最新正式版</strong></a> &nbsp;·&nbsp;
-  <a href="https://afdian.com/a/Dotisle"><strong>💖 爱发电赞助支持</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
   <a href="https://github.com/Heiamer/DotIsle/issues">反馈问题</a> &nbsp;·&nbsp;
   <a href="docs/PLUGIN-DEVELOPMENT.md">插件开发指南</a>
@@ -34,8 +32,8 @@
 </div>
 
 > [!IMPORTANT]
-> **💖 喜欢点屿？欢迎在爱发电请作者喝杯咖啡！**
-> 点屿坚持 **100% 免费开源、无广告、零弹窗**，由个人开发者在业余时间持续迭代（V5.5.7 刚刚完成了纯 C++23 原生内核重写）。如果点屿每天都陪伴着你的桌面，欢迎前往 [**爱发电 · DotIsle 主页**](https://afdian.com/a/Dotisle) 发电支持，你的每一份鼓励都是持续更新的最大动力！
+> **💖 喜欢点屿？点个 Star 就是最好的支持！**
+> 点屿坚持 **100% 免费开源、无广告、零弹窗**，由个人开发者在业余时间持续迭代（V5.5.7 刚刚完成了纯 C++23 原生内核重写）。如果点屿每天都陪伴着你的桌面，欢迎点亮 Star 并分享给朋友，你的每一份鼓励都是持续更新的最大动力！
 
 ---
 
@@ -142,12 +140,11 @@ python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIs
 
 点屿是一个完全独立维护的开源桌面项目。如果它让你的 Windows 桌面变得更好看、更高效，欢迎通过以下方式支持开发：
 
-- **☕ 爱发电赞助**：[**https://afdian.com/a/Dotisle**](https://afdian.com/a/Dotisle) — 你的支持将直接用于持续功能研发、测试环境与分发维护！
 - **⭐ 点亮 Star**：点击页面右上角 **Star**，或分享给同样喜欢桌面美化的朋友。
 
 ### 🏆 赞助者名单
 
-感谢以下朋友在爱发电的发电支持，你们的鼓励是点屿持续更新的最大动力！
+感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力！
 
 | 赞助者 |
 | :--- |
