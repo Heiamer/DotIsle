@@ -13,6 +13,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include "layered_window.h"
+#include "d2d_overlay_helpers.h"
 #include "squircle.h"
 #include "utf8_util.h"
 #include "widget_render_cache.h"
@@ -5684,13 +5685,8 @@ bool executeWidgetCommand(WidgetWindow& widget, int choice, std::wstring* errorO
     return false;
 }
 
-D2D1_RECT_F toD2dRect(const island::widget_popover::RectF& r) noexcept {
-    return D2D1::RectF(r.left, r.top, r.right, r.bottom);
-}
-
-a11y::DipRect toDipRect(const island::widget_popover::RectF& r) noexcept {
-    return a11y::DipRect{r.left, r.top, r.width(), r.height()};
-}
+using island::d2d_overlay::toD2dRect;
+using island::d2d_overlay::toDipRect;
 
 LRESULT CALLBACK popoverWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -6285,20 +6281,11 @@ struct WidgetPopoverWindow {
 
     void render() {
         if (!hwnd || !widget || !wic || !d2d || !fonts || winPxW == 0 || winPxH == 0) return;
-        ComPtr<IWICBitmap> bmp;
-        if (FAILED(wic->CreateBitmap(winPxW, winPxH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp))) {
-            return;
-        }
-        const D2D1_RENDER_TARGET_PROPERTIES props =
-            D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                                         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                                         96.f * dpiScale, 96.f * dpiScale);
-        ComPtr<ID2D1RenderTarget> rt;
-        if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) return;
-        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        ComPtr<ID2D1SolidColorBrush> brush;
-        if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush))) return;
+        auto surface = island::d2d_overlay::createWicRenderTarget(d2d, wic, winPxW, winPxH, dpiScale);
+        if (!surface.valid()) return;
+        auto& bmp = surface.bmp;
+        auto& rt = surface.rt;
+        auto& brush = surface.brush;
 
         const double nowSec = monotonicSeconds();
         const float animAlpha = std::clamp(openAnim.alpha(nowSec), 0.0f, 1.0f);

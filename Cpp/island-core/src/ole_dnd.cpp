@@ -1,6 +1,6 @@
 #include "ole_dnd.h"
 #include "i18n.h"
-#include "widget_target_security.h"
+#include "windows_path_security.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wrl/client.h>
@@ -423,7 +423,7 @@ bool openPathInShell(HWND owner, const std::wstring& path) noexcept {
     if (!fs::exists(target, ec) || ec) return false;
     const fs::path canonical = fs::canonical(target, ec);
     if (ec) return false;
-    const std::wstring resolved = widget_security::detail::normalizeCanonicalOutput(canonical.wstring());
+    const std::wstring resolved = island::path_security::normalizeCanonicalOutput(canonical.wstring());
     if (!shelf::isSafeShelfOpenPathSyntax(resolved)) return false;
     ec.clear();
     if (fs::is_directory(canonical, ec) && !ec) {

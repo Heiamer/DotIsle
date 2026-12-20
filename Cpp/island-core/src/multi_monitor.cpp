@@ -1,4 +1,5 @@
 #include "multi_monitor.h"
+#include "json_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -40,288 +41,11 @@ std::string sanitizeToken(std::string_view raw, std::size_t maxLen) {
     return out;
 }
 
+using island::json_util::JsonValue;
+
 std::string jsonEscape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 2);
-    out.push_back('"');
-    for (unsigned char c : s) {
-        switch (c) {
-        case '"':
-            out += "\\\"";
-            break;
-        case '\\':
-            out += "\\\\";
-            break;
-        case '\b':
-            out += "\\b";
-            break;
-        case '\f':
-            out += "\\f";
-            break;
-        case '\n':
-            out += "\\n";
-            break;
-        case '\r':
-            out += "\\r";
-            break;
-        case '\t':
-            out += "\\t";
-            break;
-        default:
-            if (c < 0x20) {
-                char buf[8]{};
-                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                out += buf;
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
-            break;
-        }
-    }
-    out.push_back('"');
-    return out;
+    return island::json_util::escapeJsonString(s);
 }
-
-// Minimal, strict recursive-descent JSON reader (zero external dependencies)
-struct MiniJson {
-    enum class Kind { Null, Bool, Number, String, Array, Object };
-    Kind kind = Kind::Null;
-    bool b = false;
-    double n = 0.0;
-    std::string s;
-    std::vector<MiniJson> arr;
-    std::map<std::string, MiniJson> obj;
-
-    [[nodiscard]] const MiniJson* get(std::string_view key) const {
-        if (kind != Kind::Object) return nullptr;
-        auto it = obj.find(std::string(key));
-        return it == obj.end() ? nullptr : &it->second;
-    }
-};
-
-class MiniJsonParser {
-public:
-    explicit MiniJsonParser(std::string_view src) : src_(src) {}
-
-    bool parse(MiniJson& out) {
-        skipWs();
-        if (!parseValue(out, 0)) return false;
-        skipWs();
-        return pos_ == src_.size();
-    }
-
-private:
-    static constexpr int kMaxDepth = 32;
-    std::string_view src_;
-    std::size_t pos_ = 0;
-
-    void skipWs() noexcept {
-        while (pos_ < src_.size()) {
-            char c = src_[pos_];
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                ++pos_;
-            } else {
-                break;
-            }
-        }
-    }
-
-    bool parseValue(MiniJson& out, int depth) {
-        if (depth > kMaxDepth || pos_ >= src_.size()) return false;
-        skipWs();
-        if (pos_ >= src_.size()) return false;
-        char c = src_[pos_];
-        if (c == '{') return parseObject(out, depth + 1);
-        if (c == '[') return parseArray(out, depth + 1);
-        if (c == '"') {
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::String;
-            return parseString(out.s);
-        }
-        if (c == 't' && src_.substr(pos_, 4) == "true") {
-            pos_ += 4;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Bool;
-            out.b = true;
-            return true;
-        }
-        if (c == 'f' && src_.substr(pos_, 5) == "false") {
-            pos_ += 5;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Bool;
-            out.b = false;
-            return true;
-        }
-        if (c == 'n' && src_.substr(pos_, 4) == "null") {
-            pos_ += 4;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Null;
-            return true;
-        }
-        if (c == '-' || (c >= '0' && c <= '9')) return parseNumber(out);
-        return false;
-    }
-
-    bool parseString(std::string& out) {
-        if (pos_ >= src_.size() || src_[pos_] != '"') return false;
-        ++pos_;
-        out.clear();
-        while (pos_ < src_.size()) {
-            char c = src_[pos_++];
-            if (c == '"') return true;
-            if (static_cast<unsigned char>(c) < 0x20) return false;
-            if (c == '\\') {
-                if (pos_ >= src_.size()) return false;
-                char esc = src_[pos_++];
-                switch (esc) {
-                case '"':
-                    out.push_back('"');
-                    break;
-                case '\\':
-                    out.push_back('\\');
-                    break;
-                case '/':
-                    out.push_back('/');
-                    break;
-                case 'b':
-                    out.push_back('\b');
-                    break;
-                case 'f':
-                    out.push_back('\f');
-                    break;
-                case 'n':
-                    out.push_back('\n');
-                    break;
-                case 'r':
-                    out.push_back('\r');
-                    break;
-                case 't':
-                    out.push_back('\t');
-                    break;
-                case 'u': {
-                    if (pos_ + 4 > src_.size()) return false;
-                    unsigned cp = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = src_[pos_++];
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9')
-                            cp |= static_cast<unsigned>(h - '0');
-                        else if (h >= 'a' && h <= 'f')
-                            cp |= static_cast<unsigned>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F')
-                            cp |= static_cast<unsigned>(h - 'A' + 10);
-                        else
-                            return false;
-                    }
-                    if (cp <= 0x7F) {
-                        out.push_back(static_cast<char>(cp));
-                    } else if (cp <= 0x7FF) {
-                        out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
-                        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
-                        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                    }
-                    break;
-                }
-                default:
-                    return false;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return false;
-    }
-
-    bool parseNumber(MiniJson& out) {
-        std::size_t start = pos_;
-        if (src_[pos_] == '-') ++pos_;
-        if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return false;
-        while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-            ++pos_;
-        if (pos_ < src_.size() && src_[pos_] == '.') {
-            ++pos_;
-            if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return false;
-            while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-                ++pos_;
-        }
-        if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
-            ++pos_;
-            if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
-            if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return false;
-            while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-                ++pos_;
-        }
-        try {
-            double val = std::stod(std::string(src_.substr(start, pos_ - start)));
-            if (!std::isfinite(val)) return false;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Number;
-            out.n = val;
-            return true;
-        } catch (...) {
-            return false;
-        }
-    }
-
-    bool parseArray(MiniJson& out, int depth) {
-        ++pos_; // '['
-        out = MiniJson{};
-        out.kind = MiniJson::Kind::Array;
-        skipWs();
-        if (pos_ < src_.size() && src_[pos_] == ']') {
-            ++pos_;
-            return true;
-        }
-        while (pos_ < src_.size()) {
-            MiniJson elem;
-            if (!parseValue(elem, depth)) return false;
-            out.arr.push_back(std::move(elem));
-            skipWs();
-            if (pos_ >= src_.size()) return false;
-            if (src_[pos_] == ']') {
-                ++pos_;
-                return true;
-            }
-            if (src_[pos_] != ',') return false;
-            ++pos_;
-        }
-        return false;
-    }
-
-    bool parseObject(MiniJson& out, int depth) {
-        ++pos_; // '{'
-        out = MiniJson{};
-        out.kind = MiniJson::Kind::Object;
-        skipWs();
-        if (pos_ < src_.size() && src_[pos_] == '}') {
-            ++pos_;
-            return true;
-        }
-        while (pos_ < src_.size()) {
-            skipWs();
-            std::string key;
-            if (!parseString(key)) return false;
-            skipWs();
-            if (pos_ >= src_.size() || src_[pos_] != ':') return false;
-            ++pos_;
-            MiniJson val;
-            if (!parseValue(val, depth)) return false;
-            out.obj.insert_or_assign(std::move(key), std::move(val));
-            skipWs();
-            if (pos_ >= src_.size()) return false;
-            if (src_[pos_] == '}') {
-                ++pos_;
-                return true;
-            }
-            if (src_[pos_] != ',') return false;
-            ++pos_;
-        }
-        return false;
-    }
-};
 
 std::string serializePolicyJson(const MonitorIslandPolicy& p) {
     std::ostringstream oss;
@@ -525,45 +249,45 @@ std::string serializeConfigJson(const MultiMonitorConfig& config) {
 }
 
 MultiMonitorConfig parseConfigJson(std::string_view jsonText, const MultiMonitorConfig& fallback) {
-    MiniJson root;
-    if (!MiniJsonParser(jsonText).parse(root) || root.kind != MiniJson::Kind::Object) {
+    JsonValue root;
+    if (!island::json_util::parseJson(jsonText, root, {.maxDepth = 32}) || !root.isObject()) {
         return fallback;
     }
     MultiMonitorConfig out = fallback;
-    if (const auto* m = root.get("mode"); m && m->kind == MiniJson::Kind::String) {
-        out.mode = parseMultiMonitorMode(m->s, out.mode);
+    if (const auto* m = root.find("mode"); m && m->isString()) {
+        out.mode = parseMultiMonitorMode(m->strVal, out.mode);
     }
-    if (const auto* arr = root.get("monitors"); arr && arr->kind == MiniJson::Kind::Array) {
+    if (const auto* arr = root.find("monitors"); arr && arr->isArray()) {
         out.monitors.clear();
-        for (const auto& item : arr->arr) {
-            if (item.kind != MiniJson::Kind::Object) continue;
+        for (const auto& item : arr->arrVal) {
+            if (!item.isObject()) continue;
             MonitorIslandPolicy p{};
-            if (const auto* id = item.get("monitorId"); id && id->kind == MiniJson::Kind::String) {
-                p.monitorId = id->s;
+            if (const auto* id = item.find("monitorId"); id && id->isString()) {
+                p.monitorId = id->strVal;
             }
             if (p.monitorId.empty()) continue;
-            if (const auto* en = item.get("enabled"); en && en->kind == MiniJson::Kind::Bool) {
-                p.enabled = en->b;
+            if (const auto* en = item.find("enabled"); en && en->isBool()) {
+                p.enabled = en->boolVal;
             }
-            if (const auto* an = item.get("anchor"); an && an->kind == MiniJson::Kind::String) {
-                p.anchor = parseIslandAnchor(an->s, p.anchor);
+            if (const auto* an = item.find("anchor"); an && an->isString()) {
+                p.anchor = parseIslandAnchor(an->strVal, p.anchor);
             }
-            if (const auto* ox = item.get("offsetX"); ox && ox->kind == MiniJson::Kind::Number) {
-                p.offsetX = static_cast<std::int32_t>(std::llround(ox->n));
+            if (const auto* ox = item.find("offsetX"); ox && ox->isNumber()) {
+                p.offsetX = static_cast<std::int32_t>(std::llround(ox->numVal));
             }
-            if (const auto* oy = item.get("offsetY"); oy && oy->kind == MiniJson::Kind::Number) {
-                p.offsetY = static_cast<std::int32_t>(std::llround(oy->n));
+            if (const auto* oy = item.find("offsetY"); oy && oy->isNumber()) {
+                p.offsetY = static_cast<std::int32_t>(std::llround(oy->numVal));
             }
-            if (const auto* vis = item.get("visibility"); vis && vis->kind == MiniJson::Kind::String) {
-                p.visibility = parseVisibilityRule(vis->s, p.visibility);
+            if (const auto* vis = item.find("visibility"); vis && vis->isString()) {
+                p.visibility = parseVisibilityRule(vis->strVal, p.visibility);
             }
-            if (const auto* sm = item.get("syncMode"); sm && sm->kind == MiniJson::Kind::String) {
-                p.syncMode = parseCardSyncMode(sm->s, p.syncMode);
+            if (const auto* sm = item.find("syncMode"); sm && sm->isString()) {
+                p.syncMode = parseCardSyncMode(sm->strVal, p.syncMode);
             }
-            if (const auto* wl = item.get("cardWhitelist"); wl && wl->kind == MiniJson::Kind::Array) {
-                for (const auto& entry : wl->arr) {
-                    if (entry.kind == MiniJson::Kind::String) {
-                        p.cardWhitelist.push_back(entry.s);
+            if (const auto* wl = item.find("cardWhitelist"); wl && wl->isArray()) {
+                for (const auto& entry : wl->arrVal) {
+                    if (entry.isString()) {
+                        p.cardWhitelist.push_back(entry.strVal);
                     }
                 }
             }

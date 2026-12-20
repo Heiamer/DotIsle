@@ -1,4 +1,5 @@
 #include "im_aggregator.h"
+#include "json_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -137,322 +138,12 @@ std::string truncateUtf8(std::string_view text, size_t maxBytes) {
     return out;
 }
 
-// ---------- 轻量级无损 JSON 读写（不依赖 WinRT / 第三方库，保留所有未知键） ----------
+// ---------- 轻量级无损 JSON 读写（复用共享 json_util.h，保留所有未知键） ----------
 
-struct MiniJson {
-    enum class Kind { Null, Bool, Number, String, Array, Object };
-    Kind kind = Kind::Null;
-    bool boolVal = false;
-    double numVal = 0.0;
-    std::string strVal;
-    std::vector<MiniJson> arrVal;
-    std::vector<std::pair<std::string, MiniJson>> objVal;
-
-    static MiniJson makeObject() {
-        MiniJson j;
-        j.kind = Kind::Object;
-        return j;
-    }
-    static MiniJson makeBool(bool b) {
-        MiniJson j;
-        j.kind = Kind::Bool;
-        j.boolVal = b;
-        return j;
-    }
-    static MiniJson makeNumber(double n) {
-        MiniJson j;
-        j.kind = Kind::Number;
-        j.numVal = n;
-        return j;
-    }
-
-    const MiniJson* find(std::string_view key) const {
-        if (kind != Kind::Object) return nullptr;
-        for (const auto& [k, v] : objVal) {
-            if (k == key) return &v;
-        }
-        return nullptr;
-    }
-
-    MiniJson* findMutable(std::string_view key) {
-        if (kind != Kind::Object) return nullptr;
-        for (auto& [k, v] : objVal) {
-            if (k == key) return &v;
-        }
-        return nullptr;
-    }
-
-    void set(std::string key, MiniJson val) {
-        if (kind != Kind::Object) {
-            kind = Kind::Object;
-            objVal.clear();
-        }
-        for (auto& [k, v] : objVal) {
-            if (k == key) {
-                v = std::move(val);
-                return;
-            }
-        }
-        objVal.emplace_back(std::move(key), std::move(val));
-    }
-};
-
-class MiniJsonParser {
-public:
-    explicit MiniJsonParser(std::string src) : src_(std::move(src)) {
-        if (src_.size() >= 3 && static_cast<unsigned char>(src_[0]) == 0xEF &&
-            static_cast<unsigned char>(src_[1]) == 0xBB && static_cast<unsigned char>(src_[2]) == 0xBF) {
-            pos_ = 3;
-        }
-    }
-
-    std::optional<MiniJson> parse() {
-        skipWs();
-        auto val = parseValue(0);
-        if (!val) return std::nullopt;
-        skipWs();
-        if (pos_ != src_.size()) return std::nullopt;
-        return val;
-    }
-
-private:
-    std::string src_;
-    size_t pos_ = 0;
-
-    void skipWs() {
-        while (pos_ < src_.size() && std::isspace(static_cast<unsigned char>(src_[pos_])))
-            ++pos_;
-    }
-
-    std::optional<MiniJson> parseValue(int depth) {
-        if (depth > 64) return std::nullopt;
-        skipWs();
-        if (pos_ >= src_.size()) return std::nullopt;
-        const char ch = src_[pos_];
-        if (ch == '{') return parseObject(depth + 1);
-        if (ch == '[') return parseArray(depth + 1);
-        if (ch == '"') {
-            auto s = parseString();
-            if (!s) return std::nullopt;
-            MiniJson j;
-            j.kind = MiniJson::Kind::String;
-            j.strVal = std::move(*s);
-            return j;
-        }
-        if (ch == 't' && src_.substr(pos_, 4) == "true") {
-            pos_ += 4;
-            return MiniJson::makeBool(true);
-        }
-        if (ch == 'f' && src_.substr(pos_, 5) == "false") {
-            pos_ += 5;
-            return MiniJson::makeBool(false);
-        }
-        if (ch == 'n' && src_.substr(pos_, 4) == "null") {
-            pos_ += 4;
-            return MiniJson{};
-        }
-        if (ch == '-' || std::isdigit(static_cast<unsigned char>(ch))) {
-            return parseNumber();
-        }
-        return std::nullopt;
-    }
-
-    std::optional<std::string> parseString() {
-        if (pos_ >= src_.size() || src_[pos_] != '"') return std::nullopt;
-        ++pos_;
-        std::string out;
-        while (pos_ < src_.size()) {
-            const char ch = src_[pos_++];
-            if (ch == '"') return out;
-            if (ch == '\\') {
-                if (pos_ >= src_.size()) return std::nullopt;
-                const char esc = src_[pos_++];
-                switch (esc) {
-                case '"':
-                    out.push_back('"');
-                    break;
-                case '\\':
-                    out.push_back('\\');
-                    break;
-                case '/':
-                    out.push_back('/');
-                    break;
-                case 'b':
-                    out.push_back('\b');
-                    break;
-                case 'f':
-                    out.push_back('\f');
-                    break;
-                case 'n':
-                    out.push_back('\n');
-                    break;
-                case 'r':
-                    out.push_back('\r');
-                    break;
-                case 't':
-                    out.push_back('\t');
-                    break;
-                case 'u': {
-                    if (pos_ + 4 > src_.size()) return std::nullopt;
-                    uint32_t cp = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        const char hc = src_[pos_++];
-                        cp <<= 4;
-                        if (hc >= '0' && hc <= '9')
-                            cp |= static_cast<uint32_t>(hc - '0');
-                        else if (hc >= 'a' && hc <= 'f')
-                            cp |= static_cast<uint32_t>(hc - 'a' + 10);
-                        else if (hc >= 'A' && hc <= 'F')
-                            cp |= static_cast<uint32_t>(hc - 'A' + 10);
-                        else
-                            return std::nullopt;
-                    }
-                    if (cp <= 0x7Fu) {
-                        out.push_back(static_cast<char>(cp));
-                    } else if (cp <= 0x7FFu) {
-                        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-                        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                    }
-                    break;
-                }
-                default:
-                    return std::nullopt;
-                }
-            } else {
-                out.push_back(ch);
-            }
-        }
-        return std::nullopt;
-    }
-
-    std::optional<MiniJson> parseNumber() {
-        const size_t start = pos_;
-        if (src_[pos_] == '-') ++pos_;
-        if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return std::nullopt;
-        while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-            ++pos_;
-        if (pos_ < src_.size() && src_[pos_] == '.') {
-            ++pos_;
-            if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return std::nullopt;
-            while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-                ++pos_;
-        }
-        if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
-            ++pos_;
-            if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
-            if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return std::nullopt;
-            while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-                ++pos_;
-        }
-        try {
-            const double num = std::stod(std::string(src_.substr(start, pos_ - start)));
-            return MiniJson::makeNumber(num);
-        } catch (...) {
-            return std::nullopt;
-        }
-    }
-
-    std::optional<MiniJson> parseArray(int depth) {
-        ++pos_; // '['
-        MiniJson arr;
-        arr.kind = MiniJson::Kind::Array;
-        skipWs();
-        if (pos_ < src_.size() && src_[pos_] == ']') {
-            ++pos_;
-            return arr;
-        }
-        while (pos_ < src_.size()) {
-            auto elem = parseValue(depth);
-            if (!elem) return std::nullopt;
-            arr.arrVal.push_back(std::move(*elem));
-            skipWs();
-            if (pos_ < src_.size() && src_[pos_] == ',') {
-                ++pos_;
-                continue;
-            }
-            if (pos_ < src_.size() && src_[pos_] == ']') {
-                ++pos_;
-                return arr;
-            }
-            return std::nullopt;
-        }
-        return std::nullopt;
-    }
-
-    std::optional<MiniJson> parseObject(int depth) {
-        ++pos_; // '{'
-        MiniJson obj = MiniJson::makeObject();
-        skipWs();
-        if (pos_ < src_.size() && src_[pos_] == '}') {
-            ++pos_;
-            return obj;
-        }
-        while (pos_ < src_.size()) {
-            skipWs();
-            auto key = parseString();
-            if (!key) return std::nullopt;
-            skipWs();
-            if (pos_ >= src_.size() || src_[pos_] != ':') return std::nullopt;
-            ++pos_;
-            auto val = parseValue(depth);
-            if (!val) return std::nullopt;
-            obj.set(std::move(*key), std::move(*val));
-            skipWs();
-            if (pos_ < src_.size() && src_[pos_] == ',') {
-                ++pos_;
-                continue;
-            }
-            if (pos_ < src_.size() && src_[pos_] == '}') {
-                ++pos_;
-                return obj;
-            }
-            return std::nullopt;
-        }
-        return std::nullopt;
-    }
-};
+using MiniJson = island::json_util::JsonValue;
 
 void escapeJsonString(std::string_view s, std::string& out) {
-    out.push_back('"');
-    for (unsigned char ch : s) {
-        switch (ch) {
-        case '"':
-            out += "\\\"";
-            break;
-        case '\\':
-            out += "\\\\";
-            break;
-        case '\b':
-            out += "\\b";
-            break;
-        case '\f':
-            out += "\\f";
-            break;
-        case '\n':
-            out += "\\n";
-            break;
-        case '\r':
-            out += "\\r";
-            break;
-        case '\t':
-            out += "\\t";
-            break;
-        default:
-            if (ch < 0x20u) {
-                char buf[7];
-                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(ch));
-                out += buf;
-            } else {
-                out.push_back(static_cast<char>(ch));
-            }
-            break;
-        }
-    }
-    out.push_back('"');
+    island::json_util::appendJsonString(out, s);
 }
 
 void writeMiniJson(const MiniJson& j, std::string& out, int indent) {
@@ -676,8 +367,8 @@ bool loadConfigFromSettingsJson(const std::filesystem::path& settingsPath, ImAgg
     if (!in.is_open()) return false;
     std::ostringstream ss;
     ss << in.rdbuf();
-    MiniJsonParser parser(ss.str());
-    auto root = parser.parse();
+    auto root = island::json_util::parseJson(
+        ss.str(), {.maxDepth = 64, .stripBom = true, .requireEof = true, .allowControlCharsInString = true});
     if (!root || root->kind != MiniJson::Kind::Object) return false;
     const MiniJson* obj = root->find("ImAggregator");
     if (!obj || obj->kind != MiniJson::Kind::Object) return true;
@@ -715,8 +406,10 @@ bool saveConfigToSettingsJson(const std::filesystem::path& settingsPath, const I
         if (in.is_open()) {
             std::ostringstream ss;
             ss << in.rdbuf();
-            MiniJsonParser parser(ss.str());
-            if (auto parsed = parser.parse(); parsed && parsed->kind == MiniJson::Kind::Object) {
+            if (auto parsed = island::json_util::parseJson(
+                    ss.str(),
+                    {.maxDepth = 64, .stripBom = true, .requireEof = true, .allowControlCharsInString = true});
+                parsed && parsed->kind == MiniJson::Kind::Object) {
                 root = std::move(*parsed);
             }
         }

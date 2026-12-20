@@ -696,9 +696,26 @@ static void checkDisplayLinks() {
     auto adsPath = safeTxt.wstring() + L":evil";
     auto traversalPath = folder.wstring() + L"\\..\\demo-folder\\readme.txt";
     for (auto rejected : {adsPath.c_str(), traversalPath.c_str(), L"1:\\Windows\\System32", L"\\\\server\\share\\dir",
+                          L"//server/share/dir", L"\\\\?\\UNC\\server\\share\\dir", L"\\\\.\\PhysicalDrive0",
                           L"https://example.com\n", L"https://", L"mailto:"}) {
         expect(!displayLinkValid(rejected), "unsafe link syntax must be rejected");
     }
+    expect(classifyDisplayLink(L"").kind == DisplayLinkKind::Empty, "empty display link must remain Empty");
+    expect(path_security::isSafeCanonicalWindowsPath(L"C:\\Users\\DotIsle\\readme.txt"),
+           "valid canonical drive path accepted");
+    expect(path_security::isSafeCanonicalWindowsPath(L"\\\\?\\C:\\Users\\DotIsle\\readme.txt"),
+           "valid extended canonical drive path accepted");
+    expect(!path_security::isSafeCanonicalWindowsPath(L"\\\\?\\UNC\\server\\share\\file.txt"),
+           "extended UNC canonical path rejected");
+    expect(!path_security::isSafeCanonicalWindowsPath(L"\\\\server\\share\\file.txt"), "UNC canonical path rejected");
+    expect(!path_security::isSafeCanonicalWindowsPath(L"//server/share/file.txt"),
+           "forward-slash UNC canonical path rejected");
+    expect(!path_security::isSafeCanonicalWindowsPath(L"C:\\Users\\DotIsle\\file.txt:ads"),
+           "ADS canonical path rejected");
+#ifdef _WIN32
+    expect(path_security::normalizeCanonicalOutput(L"\\\\?\\C:\\Users\\DotIsle") == L"C:\\Users\\DotIsle",
+           "extended drive prefix stripped on Windows");
+#endif
 
     // Extensions::display integration & TOCTOU re-validation when folder is deleted after apiDisplaySet
     Extensions extensions;

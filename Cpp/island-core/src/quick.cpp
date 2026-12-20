@@ -8,13 +8,13 @@
 #include <wrl/client.h>
 
 #include "squircle.h"
+#include "d2d_overlay_helpers.h"
 #include "quick.h"
 #include "quick_bar_model.h"
 #include "layered_window.h"
 #include "store.h"
 #include "uia_focus.h"
 
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -26,54 +26,18 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
+using island::d2d_overlay::activeMonitor;
+using island::d2d_overlay::dpiForMonitor;
+using island::d2d_overlay::rgbAlpha;
+using island::d2d_overlay::toD2dRect;
+using island::d2d_overlay::toDipRect;
+using island::d2d_overlay::workAreaForMonitor;
+
 constexpr wchar_t kQuickBarWindowClass[] = L"DotIsle.QuickReminder.Bar";
 constexpr UINT_PTR kQuickBarAnimTimerId = 1u;
 
 double quickMonotonicSeconds() noexcept {
-    static const auto kStart = std::chrono::steady_clock::now();
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - kStart).count();
-}
-
-D2D1_RECT_F toD2dRect(const quick_bar::RectF& r) noexcept {
-    return D2D1::RectF(r.left, r.top, r.right, r.bottom);
-}
-
-a11y::DipRect toDipRect(const quick_bar::RectF& r) noexcept {
-    return a11y::DipRect{r.left, r.top, r.width(), r.height()};
-}
-
-D2D1_COLOR_F rgbAlpha(uint32_t rgb, float alpha) noexcept {
-    return D2D1::ColorF(static_cast<float>((rgb >> 16) & 0xFFu) / 255.f, static_cast<float>((rgb >> 8) & 0xFFu) / 255.f,
-                        static_cast<float>(rgb & 0xFFu) / 255.f, std::clamp(alpha, 0.f, 1.f));
-}
-
-HMONITOR activeMonitor() noexcept {
-    POINT cursor{};
-    if (GetCursorPos(&cursor)) {
-        if (HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)) return mon;
-    }
-    if (HWND fg = GetForegroundWindow()) {
-        if (HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)) return mon;
-    }
-    return MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-}
-
-UINT dpiForMonitor(HMONITOR mon) noexcept {
-    if (mon) {
-        UINT dx = 96, dy = 96;
-        if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
-            return dx;
-        }
-    }
-    return 96u;
-}
-
-quick_bar::WorkAreaI workAreaForMonitor(HMONITOR mon) noexcept {
-    MONITORINFO mi{sizeof(mi)};
-    if (mon && GetMonitorInfoW(mon, &mi)) {
-        return {mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
-    }
-    return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    return island::d2d_overlay::monotonicSeconds();
 }
 
 } // namespace
@@ -223,49 +187,12 @@ struct QuickDialog::Impl {
 
     explicit Impl(Settings& owner) : settings(owner) {}
 
-    bool ensureGraphics() {
-        if (!d2d) {
-            D2D1_FACTORY_OPTIONS opts{};
-            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
-                                         reinterpret_cast<void**>(d2d.ReleaseAndGetAddressOf())))) {
-                return false;
-            }
-        }
-        if (!dw) {
-            if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                           reinterpret_cast<IUnknown**>(dw.ReleaseAndGetAddressOf())))) {
-                return false;
-            }
-        }
-        if (!wic) {
-            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                        IID_PPV_ARGS(wic.ReleaseAndGetAddressOf())))) {
-                return false;
-            }
-        }
-        return true;
-    }
+    bool ensureGraphics() { return island::d2d_overlay::ensureOverlayFactories(d2d, dw, wic); }
 
     ComPtr<IDWriteTextFormat> makeFormat(float sizeDip, DWRITE_FONT_WEIGHT weight,
                                          DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
                                          bool wrap = false) const {
-        ComPtr<IDWriteTextFormat> fmt;
-        if (!dw) return fmt;
-        if (FAILED(dw->CreateTextFormat(i18n::uiFontFamily(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                                        DWRITE_FONT_STRETCH_NORMAL, sizeDip, i18n::dwriteLocale(), &fmt))) {
-            return {};
-        }
-        fmt->SetTextAlignment(align);
-        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        fmt->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-        if (!wrap) {
-            ComPtr<IDWriteInlineObject> ellipsis;
-            if (SUCCEEDED(dw->CreateEllipsisTrimmingSign(fmt.Get(), &ellipsis)) && ellipsis) {
-                DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-                fmt->SetTrimming(&trim, ellipsis.Get());
-            }
-        }
-        return fmt;
+        return island::d2d_overlay::makeEllipsisTextFormat(dw.Get(), sizeDip, weight, align, wrap);
     }
 
     float measurePrefixWidthDip(std::wstring_view text, size_t count) const {
@@ -393,21 +320,11 @@ struct QuickDialog::Impl {
 
     void render() {
         if (!hwnd || !ensureGraphics() || winPxW == 0 || winPxH == 0) return;
-        ComPtr<IWICBitmap> bmp;
-        if (FAILED(wic->CreateBitmap(winPxW, winPxH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp))) {
-            return;
-        }
-        const D2D1_RENDER_TARGET_PROPERTIES props =
-            D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                                         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                                         96.f * dpiScale, 96.f * dpiScale);
-        ComPtr<ID2D1RenderTarget> rt;
-        if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) return;
-        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-
-        ComPtr<ID2D1SolidColorBrush> brush;
-        if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush))) return;
+        auto surface = island::d2d_overlay::createWicRenderTarget(d2d.Get(), wic.Get(), winPxW, winPxH, dpiScale);
+        if (!surface.valid()) return;
+        auto& bmp = surface.bmp;
+        auto& rt = surface.rt;
+        auto& brush = surface.brush;
 
         const double nowSec = quickMonotonicSeconds();
         const float animAlpha = std::clamp(openAnim.alpha(nowSec), 0.f, 1.f);
