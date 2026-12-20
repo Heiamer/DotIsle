@@ -9,6 +9,8 @@ import ctypes
 import json
 import os
 import shutil
+import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -80,9 +82,34 @@ def run(args):
 
         desktop_dll = directory / 'dotisle_desktop.dll'
         if desktop_dll.is_file():
-            desktop_lib = ctypes.WinDLL(str(desktop_dll))
-            desktop_lib.dotisle_desktop_abi.restype = ctypes.c_uint32
-            abi_ver = int(desktop_lib.dotisle_desktop_abi())
+            probe_code = (
+                'import ctypes, os, sys; from pathlib import Path; '
+                'p = Path(sys.argv[1]); '
+                'h = os.add_dll_directory(str(p.parent)) if hasattr(os, "add_dll_directory") else None; '
+                'lib = None\n'
+                'try:\n'
+                '    lib = ctypes.WinDLL(str(p))\n'
+                '    lib.dotisle_desktop_abi.restype = ctypes.c_uint32\n'
+                '    print(int(lib.dotisle_desktop_abi()))\n'
+                'finally:\n'
+                '    handle = getattr(lib, "_handle", None) if lib is not None else None\n'
+                '    if isinstance(handle, int) and not isinstance(handle, bool) and handle:\n'
+                '        k = ctypes.WinDLL("kernel32", use_last_error=True)\n'
+                '        k.FreeLibrary.argtypes = [ctypes.c_void_p]\n'
+                '        k.FreeLibrary.restype = ctypes.c_int\n'
+                '        k.FreeLibrary(ctypes.c_void_p(handle))\n'
+                '    if h is not None:\n'
+                '        h.close()\n'
+            )
+            probe = subprocess.run(
+                [sys.executable, '-c', probe_code, str(desktop_dll)],
+                capture_output=True,
+                text=True,
+                timeout=30.0,
+                check=False,
+            )
+            assert probe.returncode == 0, f'dotisle_desktop.dll probe failed (exit={probe.returncode}): {probe.stderr}'
+            abi_ver = int(probe.stdout.strip().splitlines()[-1])
             assert abi_ver >= 1, f'Unexpected dotisle_desktop_abi={abi_ver}'
             report['checks']['module:desktop'] = {'success': True, 'abi': abi_ver}
 

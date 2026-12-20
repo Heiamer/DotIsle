@@ -283,6 +283,120 @@ class QaPostPackageSmokeE2eTests(unittest.TestCase):
             self.assertFalse(ok_load)
             self.assertIn("WinDLL", detail_load)
 
+    def test_verify_desktop_dll_abi_uses_isolated_subprocess_on_windows_default(self) -> None:
+        import struct
+
+        def _build_minimal_pe64_with_exports(names: tuple[str, ...]) -> bytes:
+            dos = bytearray(0x80)
+            dos[0:2] = b"MZ"
+            struct.pack_into("<I", dos, 0x3C, 0x80)
+            pe_sig = b"PE\x00\x00"
+            coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 0xF0, 0x2022)
+            opt = bytearray(0xF0)
+            struct.pack_into("<H", opt, 0, 0x20B)
+            struct.pack_into("<I", opt, 108, 16)
+            struct.pack_into("<II", opt, 112, 0x1000, 0x400)
+            sec = bytearray(40)
+            sec[0:6] = b".edata"
+            struct.pack_into("<IIII", sec, 8, 0x400, 0x1000, 0x400, 0x200)
+            headers = (bytes(dos) + pe_sig + coff + bytes(opt) + bytes(sec)).ljust(0x200, b"\x00")
+            edata = bytearray(0x400)
+            name_ptrs_rva = 0x1000 + 40
+            strings_offset = 40 + 4 * len(names)
+            struct.pack_into("<I", edata, 24, len(names))
+            struct.pack_into("<I", edata, 32, name_ptrs_rva)
+            cursor = strings_offset
+            for idx, sym in enumerate(names):
+                struct.pack_into("<I", edata, 40 + idx * 4, 0x1000 + cursor)
+                raw = sym.encode("ascii") + b"\x00"
+                edata[cursor : cursor + len(raw)] = raw
+                cursor += len(raw)
+            return headers + bytes(edata)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            good_dll = Path(tmp) / "dotisle_desktop.dll"
+            good_dll.write_bytes(_build_minimal_pe64_with_exports(smoke_e2e.REQUIRED_DESKTOP_DLL_EXPORTS))
+
+            captured_cmds: list[list[str]] = []
+
+            def _ok_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                captured_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "abi": 2}) + "\n",
+                    stderr="",
+                )
+
+            ok, detail = smoke_e2e.verify_desktop_dll_abi(
+                good_dll,
+                is_windows=True,
+                subprocess_runner=_ok_runner,
+            )
+            self.assertTrue(ok, detail)
+            self.assertIn("abi=2", detail)
+            self.assertEqual(len(captured_cmds), 1)
+            self.assertEqual(captured_cmds[0][0], sys.executable)
+            self.assertEqual(captured_cmds[0][1], "-c")
+            self.assertIn("FreeLibrary", captured_cmds[0][2])
+            self.assertEqual(captured_cmds[0][3], str(good_dll))
+            self.assertEqual(
+                json.loads(captured_cmds[0][4]),
+                list(smoke_e2e.REQUIRED_DESKTOP_DLL_EXPORTS),
+            )
+
+            # abi <= 0 必须硬阻断
+            def _zero_abi_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout=json.dumps({"ok": True, "abi": 0}) + "\n",
+                    stderr="",
+                )
+
+            ok_zero, detail_zero = smoke_e2e.verify_desktop_dll_abi(
+                good_dll,
+                is_windows=True,
+                subprocess_runner=_zero_abi_runner,
+            )
+            self.assertFalse(ok_zero)
+            self.assertIn("非法版本号", detail_zero)
+
+            # 子进程非 0 退出码必须硬阻断
+            def _fail_exit_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=2,
+                    stdout=json.dumps({"ok": False, "stage": "load", "error": "missing VCRUNTIME140.dll"}) + "\n",
+                    stderr="",
+                )
+
+            ok_fail, detail_fail = smoke_e2e.verify_desktop_dll_abi(
+                good_dll,
+                is_windows=True,
+                subprocess_runner=_fail_exit_runner,
+            )
+            self.assertFalse(ok_fail)
+            self.assertIn("WinDLL", detail_fail)
+            self.assertIn("VCRUNTIME140.dll", detail_fail)
+
+            # 子进程崩溃（无 JSON 输出且非 0 退出码）同样硬阻断
+            def _crash_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=3221225477,
+                    stdout="",
+                    stderr="access violation",
+                )
+
+            ok_crash, detail_crash = smoke_e2e.verify_desktop_dll_abi(
+                good_dll,
+                is_windows=True,
+                subprocess_runner=_crash_runner,
+            )
+            self.assertFalse(ok_crash)
+            self.assertIn("exit=3221225477", detail_crash)
+
 
 if __name__ == "__main__":
     unittest.main()

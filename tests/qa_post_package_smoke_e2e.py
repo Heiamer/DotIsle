@@ -452,12 +452,174 @@ def parse_pe_export_names(pe_bytes: bytes) -> list[str]:
     return exports
 
 
+_DESKTOP_DLL_SUBPROCESS_PROBE = """
+import ctypes
+import json
+import os
+import sys
+from pathlib import Path
+
+dll_path = Path(sys.argv[1])
+required_exports = json.loads(sys.argv[2])
+added_dir_handle = None
+lib = None
+try:
+    if hasattr(os, "add_dll_directory"):
+        added_dir_handle = os.add_dll_directory(str(dll_path.parent))
+    try:
+        lib = ctypes.WinDLL(str(dll_path))
+    except OSError as exc:
+        print(json.dumps({"ok": False, "stage": "load", "error": str(exc)}, ensure_ascii=False))
+        sys.exit(2)
+    except Exception as exc:
+        print(json.dumps({"ok": False, "stage": "load_exc", "error": str(exc)}, ensure_ascii=False))
+        sys.exit(3)
+
+    missing_syms = [sym for sym in required_exports if not hasattr(lib, sym)]
+    if missing_syms:
+        print(json.dumps({"ok": False, "stage": "exports", "missing": missing_syms}, ensure_ascii=False))
+        sys.exit(4)
+
+    abi_ver = None
+    abi_fn = getattr(lib, "dotisle_desktop_abi", None)
+    if callable(abi_fn):
+        try:
+            if hasattr(abi_fn, "restype"):
+                abi_fn.restype = ctypes.c_uint32
+            abi_ver = int(abi_fn())
+        except Exception as exc:
+            print(json.dumps({"ok": False, "stage": "abi_call", "error": str(exc)}, ensure_ascii=False))
+            sys.exit(5)
+        if abi_ver <= 0:
+            print(json.dumps({"ok": False, "stage": "abi_value", "abi": abi_ver}, ensure_ascii=False))
+            sys.exit(6)
+
+    print(json.dumps({"ok": True, "abi": abi_ver}, ensure_ascii=False))
+finally:
+    if lib is not None:
+        handle = getattr(lib, "_handle", None)
+        if isinstance(handle, int) and not isinstance(handle, bool) and handle:
+            try:
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
+                kernel32.FreeLibrary.restype = ctypes.c_int
+                kernel32.FreeLibrary(ctypes.c_void_p(handle))
+            except Exception:
+                pass
+    if added_dir_handle is not None:
+        try:
+            added_dir_handle.close()
+        except Exception:
+            pass
+""".strip()
+
+
+def _free_windows_dll_handle(lib: Any) -> None:
+    """在 Windows 下安全释放 ctypes DLL 的模块句柄，避免临时目录清理触发 WinError 5。"""
+    if sys.platform != "win32":
+        return
+    handle = getattr(lib, "_handle", None)
+    if isinstance(handle, int) and not isinstance(handle, bool) and handle:
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
+            kernel32.FreeLibrary.restype = ctypes.c_int
+            kernel32.FreeLibrary(ctypes.c_void_p(handle))
+        except Exception:
+            pass
+
+
+def _parse_probe_json(stdout: str) -> dict[str, Any] | None:
+    lines = [line.strip() for line in (stdout or "").splitlines() if line.strip()]
+    for line in reversed(lines):
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _verify_desktop_dll_via_subprocess(
+    dll_path: Path,
+    required_exports: Sequence[str],
+    *,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    timeout_s: float = 30.0,
+) -> tuple[bool, str]:
+    runner = subprocess_runner if subprocess_runner is not None else subprocess.run
+    cmd = [
+        sys.executable,
+        "-c",
+        _DESKTOP_DLL_SUBPROCESS_PROBE,
+        str(dll_path),
+        json.dumps(list(required_exports), ensure_ascii=False),
+    ]
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout_s,
+        "check": False,
+    }
+    if sys.platform == "win32":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    try:
+        proc = runner(cmd, **run_kwargs)
+    except subprocess.TimeoutExpired:
+        return False, f"ctypes.WinDLL 子进程校验 {DESKTOP_DLL_NAME} 超时（>{timeout_s:.1f}s）"
+    except OSError as exc:
+        return False, f"启动 {DESKTOP_DLL_NAME} WinDLL 校验子进程失败：{exc}"
+
+    payload = _parse_probe_json(proc.stdout or "")
+    if proc.returncode != 0:
+        if payload is not None:
+            stage = payload.get("stage")
+            if stage == "load":
+                return (
+                    False,
+                    f"ctypes.WinDLL 加载 {DESKTOP_DLL_NAME} 失败（可能缺失依赖 DLL）：{payload.get('error', '')}",
+                )
+            if stage == "load_exc":
+                return False, f"加载 {DESKTOP_DLL_NAME} 异常：{payload.get('error', '')}"
+            if stage == "exports":
+                missing = payload.get("missing") or []
+                return False, f"{DESKTOP_DLL_NAME} 运行期缺少必需 ABI 导出符号：{', '.join(str(s) for s in missing)}"
+            if stage == "abi_call":
+                return False, f"调用 {DESKTOP_DLL_NAME} dotisle_desktop_abi() 失败：{payload.get('error', '')}"
+            if stage == "abi_value":
+                return False, f"{DESKTOP_DLL_NAME} dotisle_desktop_abi() 返回非法版本号：{payload.get('abi')}"
+        err_text = (proc.stderr or proc.stdout or "").strip()
+        suffix = f"：{err_text}" if err_text else ""
+        return False, f"ctypes.WinDLL 子进程校验 {DESKTOP_DLL_NAME} 失败（exit={proc.returncode}）{suffix}"
+
+    if payload is None or payload.get("ok") is not True:
+        return False, f"ctypes.WinDLL 子进程校验 {DESKTOP_DLL_NAME} 输出格式非法：{(proc.stdout or '').strip()!r}"
+
+    abi_note = ""
+    abi_ver = payload.get("abi")
+    if abi_ver is not None:
+        if not isinstance(abi_ver, int) or isinstance(abi_ver, bool) or abi_ver <= 0:
+            return False, f"{DESKTOP_DLL_NAME} dotisle_desktop_abi() 返回非法版本号：{abi_ver}"
+        abi_note = f", abi={abi_ver}"
+    elif "dotisle_desktop_abi" in required_exports:
+        return False, f"{DESKTOP_DLL_NAME} 子进程未返回有效 dotisle_desktop_abi() 版本号"
+
+    return (
+        True,
+        f"{DESKTOP_DLL_NAME} WinDLL 加载与 {len(required_exports)} 项 C ABI 导出校验通过{abi_note}",
+    )
+
+
 def verify_desktop_dll_abi(
     dll_path: Path,
     *,
     required_exports: Sequence[str] = REQUIRED_DESKTOP_DLL_EXPORTS,
     dll_loader: DllLoader | None = None,
     is_windows: bool | None = None,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    timeout_s: float = 30.0,
 ) -> tuple[bool, str]:
     """校验 dotisle_desktop.dll 的 C ABI 导出符号完整性及 Windows WinDLL 加载依赖无缺失。"""
     if not dll_path.is_file():
@@ -485,45 +647,50 @@ def verify_desktop_dll_abi(
         if missing_pe:
             return False, f"{DESKTOP_DLL_NAME} PE 导出表缺少必需 C ABI 符号：{', '.join(missing_pe)}"
 
-    # 在 Windows 上或注入自定义 dll_loader 时执行真实 WinDLL 加载，捕获缺失依赖 DLL 与符号绑定异常
-    if win or dll_loader is not None:
-        loader: DllLoader = dll_loader if dll_loader is not None else (lambda p: ctypes.WinDLL(p))
-        added_dir_handle = None
-        try:
-            if dll_loader is None and hasattr(os, "add_dll_directory"):
-                added_dir_handle = os.add_dll_directory(str(dll_path.parent))
-            lib = loader(str(dll_path))
-        except OSError as exc:
-            return False, f"ctypes.WinDLL 加载 {DESKTOP_DLL_NAME} 失败（可能缺失依赖 DLL）：{exc}"
-        except Exception as exc:
-            return False, f"加载 {DESKTOP_DLL_NAME} 异常：{exc}"
-        finally:
-            if added_dir_handle is not None:
-                try:
-                    added_dir_handle.close()
-                except Exception:
-                    pass
-
-        missing_syms = [sym for sym in required_exports if not hasattr(lib, sym)]
-        if missing_syms:
-            return False, f"{DESKTOP_DLL_NAME} 运行期缺少必需 ABI 导出符号：{', '.join(missing_syms)}"
-
-        abi_note = ""
-        abi_fn = getattr(lib, "dotisle_desktop_abi", None)
-        if callable(abi_fn):
-            try:
-                if hasattr(abi_fn, "restype"):
-                    abi_fn.restype = ctypes.c_uint32
-                abi_ver = int(abi_fn())
-                if abi_ver <= 0:
-                    return False, f"{DESKTOP_DLL_NAME} dotisle_desktop_abi() 返回非法版本号：{abi_ver}"
-                abi_note = f", abi={abi_ver}"
-            except Exception as exc:
-                return False, f"调用 {DESKTOP_DLL_NAME} dotisle_desktop_abi() 失败：{exc}"
-        return (
-            True,
-            f"{DESKTOP_DLL_NAME} WinDLL 加载与 {len(required_exports)} 项 C ABI 导出校验通过{abi_note}",
+    # 在 Windows 默认路径下通过短生命周期子进程执行 WinDLL 加载与 ABI 校验，
+    # 退出后由 OS 100% 释放 DLL 映射句柄，彻底杜绝临时目录清理触发 WinError 5。
+    if win and dll_loader is None:
+        return _verify_desktop_dll_via_subprocess(
+            dll_path,
+            required_exports,
+            subprocess_runner=subprocess_runner,
+            timeout_s=timeout_s,
         )
+
+    # 外部单测注入自定义 dll_loader 时保持原注入接口兼容，并在 Windows 下安全释放 _handle
+    if dll_loader is not None:
+        lib: Any = None
+        try:
+            try:
+                lib = dll_loader(str(dll_path))
+            except OSError as exc:
+                return False, f"ctypes.WinDLL 加载 {DESKTOP_DLL_NAME} 失败（可能缺失依赖 DLL）：{exc}"
+            except Exception as exc:
+                return False, f"加载 {DESKTOP_DLL_NAME} 异常：{exc}"
+
+            missing_syms = [sym for sym in required_exports if not hasattr(lib, sym)]
+            if missing_syms:
+                return False, f"{DESKTOP_DLL_NAME} 运行期缺少必需 ABI 导出符号：{', '.join(missing_syms)}"
+
+            abi_note = ""
+            abi_fn = getattr(lib, "dotisle_desktop_abi", None)
+            if callable(abi_fn):
+                try:
+                    if hasattr(abi_fn, "restype"):
+                        abi_fn.restype = ctypes.c_uint32
+                    abi_ver = int(abi_fn())
+                    if abi_ver <= 0:
+                        return False, f"{DESKTOP_DLL_NAME} dotisle_desktop_abi() 返回非法版本号：{abi_ver}"
+                    abi_note = f", abi={abi_ver}"
+                except Exception as exc:
+                    return False, f"调用 {DESKTOP_DLL_NAME} dotisle_desktop_abi() 失败：{exc}"
+            return (
+                True,
+                f"{DESKTOP_DLL_NAME} WinDLL 加载与 {len(required_exports)} 项 C ABI 导出校验通过{abi_note}",
+            )
+        finally:
+            if lib is not None:
+                _free_windows_dll_handle(lib)
 
     if pe_exports is None:
         return False, f"{DESKTOP_DLL_NAME} PE 导出表校验失败：{pe_parse_err}"
