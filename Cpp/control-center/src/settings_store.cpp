@@ -22,32 +22,6 @@ namespace dotisle::cc {
 
 namespace {
 
-bool readBool(const JsonValue& obj, std::string_view key, bool fallback) {
-    if (const auto* v = obj.find(key); v && v->isBool()) return v->asBool();
-    return fallback;
-}
-
-int readInt(const JsonValue& obj, std::string_view key, int fallback) {
-    if (const auto* v = obj.find(key); v && v->isNumber()) {
-        return static_cast<int>(std::lround(v->asNumber()));
-    }
-    return fallback;
-}
-
-std::string readStr(const JsonValue& obj, std::string_view key, std::string fallback) {
-    if (const auto* v = obj.find(key); v && v->isString() && !v->asString().empty()) {
-        return v->asString();
-    }
-    return fallback;
-}
-
-std::string readStrAllowEmpty(const JsonValue& obj, std::string_view key, std::string fallback) {
-    if (const auto* v = obj.find(key); v && v->isString()) {
-        return v->asString();
-    }
-    return fallback;
-}
-
 std::optional<std::string> readSettingsFileBounded(const std::filesystem::path& path, std::size_t maxBytes) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec) || ec) return std::nullopt;
@@ -146,16 +120,16 @@ PersistentBarSettings PersistentBarSettings::fromJson(const JsonValue& obj, cons
         out.clamp();
         return out;
     }
-    const std::string parsedMode = readStr(obj, "mode", out.mode);
+    const std::string parsedMode = readNonEmptyStr(obj, "mode", out.mode);
     out.mode = parsedMode;
     out.enabled = (parsedMode != "active_only");
-    out.stripStyle = readStr(obj, "strip_style", out.stripStyle);
+    out.stripStyle = readNonEmptyStr(obj, "strip_style", out.stripStyle);
     out.compressOnMedia = readBool(obj, "strip_compress_on_media", out.compressOnMedia);
     out.avoidMaximized = readBool(obj, "avoid_maximized", out.avoidMaximized);
     out.idleOpacity = readInt(obj, "idle_opacity", out.idleOpacity);
 
     if (const auto* pb = obj.find("pill_bar"); pb && pb->isObject()) {
-        out.pillTheme = readStr(*pb, "theme", out.pillTheme);
+        out.pillTheme = readNonEmptyStr(*pb, "theme", out.pillTheme);
         out.showMedia = readBool(*pb, "show_media", out.showMedia);
         out.monetTint = readBool(*pb, "monet_tint", out.monetTint);
         out.mediaClickTogglePlay = readBool(*pb, "media_click_toggle_play", out.mediaClickTogglePlay);
@@ -306,7 +280,7 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.clickAnywhereExpand = readBool(raw_, "ClickAnywhereExpand", settings_.clickAnywhereExpand);
     settings_.hideWhenPaused = readBool(raw_, "HideWhenPaused", settings_.hideWhenPaused);
 
-    settings_.dockMode = readStr(raw_, "dockMode", settings_.dockMode);
+    settings_.dockMode = readNonEmptyStr(raw_, "dockMode", settings_.dockMode);
     if (readBool(raw_, "TaskbarModeEnabled", false) && !raw_.find("dockMode")) {
         settings_.dockMode = "Taskbar";
     }
@@ -315,31 +289,36 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.capsuleCornerRadius = readInt(raw_, "CapsuleCornerRadius", settings_.capsuleCornerRadius);
     settings_.fontSize = readInt(raw_, "FontSize", settings_.fontSize);
 
-    settings_.islandMaterial = readStr(raw_, "IslandMaterial", settings_.islandMaterial);
+    settings_.islandMaterial = readNonEmptyStr(raw_, "IslandMaterial", settings_.islandMaterial);
     settings_.translation = readBool(raw_, "Translation", settings_.translation);
     settings_.compactTranslation = readBool(raw_, "CompactTranslation", settings_.compactTranslation);
     settings_.wordHighlight = readBool(raw_, "WordHighlight", settings_.wordHighlight);
     settings_.chineseTwoLine = readBool(raw_, "ChineseTwoLine", settings_.chineseTwoLine);
     settings_.timerMonoDigits = readBool(raw_, "TimerMonoDigits", settings_.timerMonoDigits);
     settings_.reduceMotion = readBool(raw_, "ReduceMotionEnabled", settings_.reduceMotion);
-    settings_.settingsTheme = readStr(raw_, "SettingsTheme", settings_.settingsTheme);
+    settings_.settingsTheme = readNonEmptyStr(raw_, "SettingsTheme", settings_.settingsTheme);
 
     // Phase 3: Appearance, Monet, Frost & Typography
-    settings_.islandColorSource = readStr(raw_, "IslandColorSource", settings_.islandColorSource);
-    settings_.islandDynamicSeedColor = readStr(raw_, "IslandDynamicSeedColor", settings_.islandDynamicSeedColor);
+    settings_.islandColorSource = readNonEmptyStr(raw_, "IslandColorSource", settings_.islandColorSource);
+    settings_.islandDynamicSeedColor =
+        readNonEmptyStr(raw_, "IslandDynamicSeedColor", settings_.islandDynamicSeedColor);
     settings_.controlCenterMonetEnabled =
         readBool(raw_, "ControlCenterMonetEnabled", settings_.controlCenterMonetEnabled);
-    settings_.controlCenterCustomColor = readStr(raw_, "ControlCenterCustomColor", settings_.controlCenterCustomColor);
-    settings_.settingsLightAccentColor = readStr(raw_, "SettingsLightAccentColor", settings_.settingsLightAccentColor);
-    settings_.settingsDarkAccentColor = readStr(raw_, "SettingsDarkAccentColor", settings_.settingsDarkAccentColor);
+    settings_.controlCenterCustomColor =
+        readNonEmptyStr(raw_, "ControlCenterCustomColor", settings_.controlCenterCustomColor);
+    settings_.settingsLightAccentColor =
+        readNonEmptyStr(raw_, "SettingsLightAccentColor", settings_.settingsLightAccentColor);
+    settings_.settingsDarkAccentColor =
+        readNonEmptyStr(raw_, "SettingsDarkAccentColor", settings_.settingsDarkAccentColor);
     settings_.dynamicColorHighContrast = readBool(raw_, "DynamicColorHighContrast", settings_.dynamicColorHighContrast);
     settings_.coverBackground = readBool(raw_, "CoverBackground", settings_.coverBackground);
     settings_.expandedMonetEnabled = readBool(raw_, "ExpandedMonetEnabled", settings_.expandedMonetEnabled);
     settings_.lyricColorFromCover = readBool(raw_, "LyricColorFromCover", settings_.lyricColorFromCover);
     settings_.expandedCoverOverlay = readBool(raw_, "ExpandedCoverOverlay", settings_.expandedCoverOverlay);
-    settings_.expandedTextColor = readStr(raw_, "ExpandedTextColor", settings_.expandedTextColor);
-    settings_.expandedComponentColor = readStr(raw_, "ExpandedComponentColor", settings_.expandedComponentColor);
-    settings_.lyricProgressColor = readStr(raw_, "LyricProgressColor", settings_.lyricProgressColor);
+    settings_.expandedTextColor = readNonEmptyStr(raw_, "ExpandedTextColor", settings_.expandedTextColor);
+    settings_.expandedComponentColor =
+        readNonEmptyStr(raw_, "ExpandedComponentColor", settings_.expandedComponentColor);
+    settings_.lyricProgressColor = readNonEmptyStr(raw_, "LyricProgressColor", settings_.lyricProgressColor);
 
     settings_.acrylicCardFrost = readInt(raw_, "AcrylicCardFrost", settings_.acrylicCardFrost);
     settings_.acrylicCardOpacity = readInt(raw_, "AcrylicCardOpacity", settings_.acrylicCardOpacity);
@@ -427,7 +406,8 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.startupSignatureEnabled = readBool(raw_, "StartupSignatureEnabled", settings_.startupSignatureEnabled);
     settings_.startupGreetingEnabled = readBool(raw_, "StartupGreetingEnabled", settings_.startupGreetingEnabled);
     settings_.alertAutoDismissEnabled = readBool(raw_, "AlertAutoDismissEnabled", settings_.alertAutoDismissEnabled);
-    settings_.controlCenterStartPage = readStr(raw_, "ControlCenterStartPage", settings_.controlCenterStartPage);
+    settings_.controlCenterStartPage =
+        readNonEmptyStr(raw_, "ControlCenterStartPage", settings_.controlCenterStartPage);
 
     settings_.hotkeys.quickReminder = readStrAllowEmpty(raw_, "QuickReminderHotkey", settings_.hotkeys.quickReminder);
     settings_.hotkeys.islandExpand = readStrAllowEmpty(raw_, "IslandExpandHotkey", settings_.hotkeys.islandExpand);
@@ -437,9 +417,9 @@ void SettingsStore::applyFromJsonObject(const JsonValue& obj) {
     settings_.hotkeys.clipboard = readStrAllowEmpty(raw_, "ClipboardHotkey", settings_.hotkeys.clipboard);
 
     settings_.autoCheckUpdatesEnabled = readBool(raw_, "AutoCheckUpdatesEnabled", settings_.autoCheckUpdatesEnabled);
-    settings_.updateChannel = readStr(raw_, "UpdateChannel", settings_.updateChannel);
-    settings_.updateSource = readStr(raw_, "UpdateSource", settings_.updateSource);
-    settings_.language = readStr(raw_, "Language", settings_.language);
+    settings_.updateChannel = readNonEmptyStr(raw_, "UpdateChannel", settings_.updateChannel);
+    settings_.updateSource = readNonEmptyStr(raw_, "UpdateSource", settings_.updateSource);
+    settings_.language = readNonEmptyStr(raw_, "Language", settings_.language);
 
     if (const auto* mm = raw_.find("multiMonitor"); mm && mm->isObject()) {
         settings_.multiMonitor = MultiMonitorSettings::fromJson(*mm, settings_.multiMonitor);

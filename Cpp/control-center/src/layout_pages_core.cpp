@@ -51,7 +51,7 @@ void appendMultiMonitorCard(YogaBuilder& yb, YGNodeRef contentCol, const Control
         seg.options = {"仅主屏", "跟随光标", "多屏独立岛"};
         seg.radius = theme.radii.segmentedOuter;
         YGNodeRef n = yb.addBoundChild(mmCard, std::move(seg));
-        YGNodeStyleSetHeight(n, 38.0f);
+        YGNodeStyleSetHeight(n, 58.0f);
     }
 
     std::vector<DisplayInfo> monList = state.live.displays;
@@ -396,6 +396,7 @@ void appendThemeMonetCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenter
 void appendMaterialFrostCard(YogaBuilder& yb, YGNodeRef parent, const ControlCenterState& state,
                              const ThemeTokens& theme, bool twoCol) {
     const auto& s = state.store.settings();
+    const std::string locale = i18n::resolveLocale(s.language);
 
     auto addSlider = [&](YGNodeRef p, std::string id, std::string title, IconId icon, float val, float minV, float maxV,
                          std::string valText) {
@@ -464,20 +465,19 @@ void appendMaterialFrostCard(YogaBuilder& yb, YGNodeRef parent, const ControlCen
             YGNodeStyleSetFlexGrow(n, 1.0f);
             YGNodeStyleSetFlexBasis(n, 0.0f);
         }
-        YGNodeStyleSetHeight(n, 80.0f);
+        YGNodeStyleSetHeight(n, 92.0f);
     };
-    addMaterial("app_mat_smoked", "SmokedCrystal", "烟熏水晶", "深邃折射");
-    addMaterial("app_mat_light", "LightField", "光场玻璃", "清透柔光");
-    addMaterial("app_mat_acrylic", "AcrylicClassic", "经典亚克力", "轻盈磨砂");
+    addMaterial("mat_smoked", "SmokedCrystal", tr(locale, "cc.material.smoked", "烟熏水晶"),
+                tr(locale, "cc.material.smoked_sub", "深邃折射"));
+    addMaterial("mat_light", "LightField", tr(locale, "cc.material.light_field", "光场玻璃"),
+                tr(locale, "cc.material.light_field_sub", "清透柔光"));
+    addMaterial("mat_acrylic", "AcrylicClassic", tr(locale, "cc.material.acrylic", "经典亚克力"),
+                tr(locale, "cc.material.acrylic_sub", "轻盈磨砂"));
 
-    addSlider(matCard, "slider_app_opacity", "岛体不透明度", IconId::Opacity, static_cast<float>(s.islandOpacity),
-              30.0f, 100.0f, std::to_string(s.islandOpacity) + "%");
     addSlider(matCard, "slider_card_frost", "玻璃磨砂模糊", IconId::Layers, static_cast<float>(s.acrylicCardFrost),
               0.0f, 100.0f, std::to_string(s.acrylicCardFrost) + "%");
     addSlider(matCard, "slider_card_acrylic", "亚克力叠层强度", IconId::Sparkles,
               static_cast<float>(s.acrylicCardOpacity), 0.0f, 100.0f, std::to_string(s.acrylicCardOpacity) + "%");
-    addSlider(matCard, "slider_capsule_radius", "胶囊圆角半径", IconId::Radius,
-              static_cast<float>(s.capsuleCornerRadius), 8.0f, 32.0f, std::to_string(s.capsuleCornerRadius) + " px");
     addSlider(matCard, "slider_expanded_radius", "展开卡片圆角", IconId::Radius,
               static_cast<float>(s.expandedCornerRadius), 8.0f, 48.0f, std::to_string(s.expandedCornerRadius) + " px");
 
@@ -486,12 +486,13 @@ void appendMaterialFrostCard(YogaBuilder& yb, YGNodeRef parent, const ControlCen
     addSwitch(matCard, "sw_music_glow", "边缘高光与呼吸光晕", "播放音乐时外围呈现柔和流光阴影", s.musicGlowEnabled);
     addSwitch(matCard, "sw_high_contrast", "高对比度色彩增强", "强化动态取色文字与描边对比度以提升可读性",
               s.dynamicColorHighContrast);
+    addSwitch(matCard, "sw_reduce_motion", tr(locale, "cc.island.sw.reduce_motion", "减少动态效果"),
+              tr(locale, "cc.island.sw.reduce_motion_sub", "降低弹性形变幅度以减轻视觉疲劳"), s.reduceMotion);
 }
 
 void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state, const ThemeTokens& theme,
                      bool twoCol, std::string_view locale) {
     const auto& s = state.store.settings();
-    const bool narrowStack = (!twoCol && state.viewportWidth < 520.0f);
 
     // 1. COUI Page Top Bar: Large title on left + borderless blue action link on right
     {
@@ -712,7 +713,7 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                            tr(locale, "cc.island.dock.taskbar", "任务栏")};
             seg.radius = theme.radii.segmentedOuter;
             YGNodeRef n = yb.addBoundChild(dockCard, std::move(seg));
-            YGNodeStyleSetHeight(n, 38.0f);
+            YGNodeStyleSetHeight(n, 58.0f);
             YGNodeStyleSetMargin(n, YGEdgeBottom, 8.0f);
         }
         addSwitch(dockCard, "sw_hover_expand", tr(locale, "cc.island.sw.hover_expand", "悬停自动展开"),
@@ -721,56 +722,9 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                   tr(locale, "cc.island.sw.click_expand_sub", "单击岛体空白区域直接展开"), s.clickAnywhereExpand);
         addSwitch(dockCard, "sw_hide_paused", tr(locale, "cc.island.sw.hide_paused", "暂停时自动隐藏"),
                   tr(locale, "cc.island.sw.hide_paused_sub", "音乐暂停后自动收敛回待机态"), s.hideWhenPaused);
-        addSwitch(dockCard, "sw_hide_fullscreen", tr(locale, "cc.island.sw.hide_fullscreen", "全屏自动隐藏"),
-                  tr(locale, "cc.island.sw.hide_fullscreen_sub", "检测全屏游戏或视频时避让"), s.hideWhenFullscreen);
     }
 
-    // 6. Group 4 — Optical Material Presets
-    {
-        YGNodeRef quickMatCard = yb.addChild(contentCol);
-        YGNodeStyleSetFlexDirection(quickMatCard, YGFlexDirectionColumn);
-        setPadding(quickMatCard, 16.0f, 52.0f, 16.0f, 14.0f);
-        YGNodeStyleSetGap(quickMatCard, YGGutterRow, 10.0f);
-        {
-            LayoutItem card{};
-            card.id = "card_lyrics_material";
-            card.kind = LayoutItemKind::BentoCard;
-            card.title = tr(locale, "cc.island.card.material_presets", "光学材质预设");
-            card.subtitle = tr(locale, "cc.island.card.material_presets_sub", "一键切换灵动岛折射与磨砂质感");
-            card.radius = theme.radii.bentoCard;
-            yb.bindExisting(quickMatCard, std::move(card));
-        }
-        YGNodeRef matRow = yb.addChild(quickMatCard);
-        YGNodeStyleSetFlexDirection(matRow, narrowStack ? YGFlexDirectionColumn : YGFlexDirectionRow);
-        YGNodeStyleSetGap(matRow, YGGutterAll, 10.0f);
-        auto addMaterial = [&](std::string id, std::string matId, std::string title, std::string sub) {
-            LayoutItem m{};
-            m.id = std::move(id);
-            m.kind = LayoutItemKind::MaterialCard;
-            m.interactive = true;
-            m.title = std::move(title);
-            m.subtitle = std::move(sub);
-            m.materialId = matId;
-            m.active = (s.islandMaterial == matId);
-            m.radius = theme.radii.innerTile;
-            YGNodeRef n = yb.addBoundChild(matRow, std::move(m));
-            if (!narrowStack) {
-                YGNodeStyleSetFlexGrow(n, 1.0f);
-                YGNodeStyleSetFlexBasis(n, 0.0f);
-            }
-            YGNodeStyleSetHeight(n, 78.0f);
-        };
-        addMaterial("mat_smoked", "SmokedCrystal", tr(locale, "cc.material.smoked", "烟熏水晶"),
-                    tr(locale, "cc.material.smoked_sub", "深邃折射"));
-        addMaterial("mat_light", "LightField", tr(locale, "cc.material.light_field", "光场玻璃"),
-                    tr(locale, "cc.material.light_field_sub", "清透柔光"));
-        addMaterial("mat_acrylic", "AcrylicClassic", tr(locale, "cc.material.acrylic", "经典亚克力"),
-                    tr(locale, "cc.material.acrylic_sub", "轻盈磨砂"));
-        addSwitch(quickMatCard, "sw_reduce_motion", tr(locale, "cc.island.sw.reduce_motion", "减少动态效果"),
-                  tr(locale, "cc.island.sw.reduce_motion_sub", "降低弹性形变幅度以减轻视觉疲劳"), s.reduceMotion);
-    }
-
-    // 7. Group 5 — Persistent Mode Plan A (Pill-Capsule Grouped Bar)
+    // 6. Group 4 — Persistent Mode Plan A (Pill-Capsule Grouped Bar)
     {
         const auto& pb = s.persistent;
         const int styleIdx = (pb.stripStyle == "stacked") ? 1 : (pb.stripStyle == "compact_line" ? 2 : 0);
@@ -816,7 +770,7 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                            tr(locale, "cc.persistent.style_compact", "单行极简")};
             seg.radius = theme.radii.segmentedOuter;
             YGNodeRef n = yb.addBoundChild(perCard, std::move(seg));
-            YGNodeStyleSetHeight(n, 38.0f);
+            YGNodeStyleSetHeight(n, 58.0f);
         }
 
         YGNodeRef segRow = yb.addChild(perCard);
@@ -838,7 +792,7 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                 YGNodeStyleSetFlexGrow(n, 1.0f);
                 YGNodeStyleSetFlexBasis(n, 0.0f);
             }
-            YGNodeStyleSetHeight(n, 38.0f);
+            YGNodeStyleSetHeight(n, 58.0f);
         }
         {
             LayoutItem segOrder{};
@@ -856,7 +810,7 @@ void buildIslandPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
                 YGNodeStyleSetFlexGrow(n, 1.0f);
                 YGNodeStyleSetFlexBasis(n, 0.0f);
             }
-            YGNodeStyleSetHeight(n, 38.0f);
+            YGNodeStyleSetHeight(n, 58.0f);
         }
 
         YGNodeRef modGrid = yb.addChild(perCard);

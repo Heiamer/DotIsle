@@ -3,6 +3,7 @@
 #include "cc/layout.h"
 #include "cc/runtime_bridge.h"
 #include "cc/settings_store.h"
+#include "cc/string_util.h"
 #include "cc/theme.h"
 
 #include <cstdio>
@@ -225,6 +226,22 @@ int main() {
         ctrl.onPointerUp(langSegEn->rect.x + langSegEn->rect.w * 0.5f, langSegEn->rect.y + langSegEn->rect.h * 0.75f);
         CC_CHECK(state.store.settings().language == "zh-CN");
         CC_CHECK(i18n::currentLocale() == "zh-CN");
+    }
+
+    // Shared string_util.h and trState helpers
+    {
+        CC_CHECK(toLowerAscii("DotIsle-V5_ABC") == "dotisle-v5_abc");
+        CC_CHECK(trimAscii("  \t\r\nhello world \n") == "hello world");
+        CC_CHECK(trimAscii("   ") == "");
+        CC_CHECK(formatPlaceholder("Hello {name}, welcome {name}!", "{name}", "DotIsle") ==
+                 "Hello DotIsle, welcome DotIsle!");
+        CC_CHECK(formatPlaceholder("No infinite loop", "", "X") == "No infinite loop");
+
+        ControlCenterState st{};
+        st.store.settings().language = "en-US";
+        CC_CHECK(trState(st, "cc.system.start_page", "控制中心默认打开页面") == "Default Start Page");
+        st.store.settings().language = "zh-CN";
+        CC_CHECK(trState(st, "cc.system.start_page", "Default Start Page") == "控制中心默认打开页面");
     }
 
     fs::remove_all(tmpDir, ec);

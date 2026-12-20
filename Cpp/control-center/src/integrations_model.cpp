@@ -1,4 +1,5 @@
 #include "cc/integrations_model.h"
+#include "cc/string_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -9,23 +10,6 @@ namespace dotisle::cc {
 
 namespace {
 
-bool readBool(const JsonValue& obj, std::string_view key, bool fallback) {
-    if (const auto* v = obj.find(key); v && v->isBool()) return v->asBool();
-    return fallback;
-}
-
-int readInt(const JsonValue& obj, std::string_view key, int fallback) {
-    if (const auto* v = obj.find(key); v && v->isNumber()) {
-        return static_cast<int>(std::lround(v->asNumber()));
-    }
-    return fallback;
-}
-
-std::string readStr(const JsonValue& obj, std::string_view key, std::string fallback = {}) {
-    if (const auto* v = obj.find(key); v && v->isString()) return v->asString();
-    return fallback;
-}
-
 bool equalsIgnoreCase(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -34,16 +18,6 @@ bool equalsIgnoreCase(std::string_view a, std::string_view b) noexcept {
         }
     }
     return true;
-}
-
-std::string trimAscii(std::string_view s) {
-    std::size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])))
-        ++start;
-    std::size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])))
-        --end;
-    return std::string(s.substr(start, end - start));
 }
 
 std::string toLowerTrimmedAscii(std::string_view s) {
@@ -164,7 +138,7 @@ AiQuotaMonitorSettings AiQuotaMonitorSettings::fromJson(const JsonValue& obj, co
     out.codexQuestions = readBool(obj, "codexQuestions", out.codexQuestions);
     out.fiveHourThreshold = readInt(obj, "fiveHour", out.fiveHourThreshold);
     out.weeklyThreshold = readInt(obj, "weekly", out.weeklyThreshold);
-    out.relayCurrency = readStr(obj, "relayCurrency", out.relayCurrency);
+    out.relayCurrency = readStrAllowEmpty(obj, "relayCurrency", out.relayCurrency);
     if (const auto* toggles = obj.find("providerToggles"); toggles && toggles->isObject()) {
         for (const auto& [k, v] : toggles->asObject()) {
             if (v.isBool()) {
@@ -194,11 +168,11 @@ JsonValue AiQuotaSourceItem::toJson() const {
 AiQuotaSourceItem AiQuotaSourceItem::fromJson(const JsonValue& obj) {
     AiQuotaSourceItem out{};
     if (!obj.isObject()) return out;
-    out.id = readStr(obj, "id");
-    out.provider = readStr(obj, "provider");
-    out.site = readStr(obj, "site");
-    out.name = readStr(obj, "name");
-    out.agent = readStr(obj, "agent");
+    out.id = readStrAllowEmpty(obj, "id");
+    out.provider = readStrAllowEmpty(obj, "provider");
+    out.site = readStrAllowEmpty(obj, "site");
+    out.name = readStrAllowEmpty(obj, "name");
+    out.agent = readStrAllowEmpty(obj, "agent");
     // Never store raw secret/token; if a legacy object contains one, immediately mask it.
     if (const auto* tok = obj.find("token"); tok && tok->isString()) {
         out.maskedCredential = maskSecretToken(tok->asString());
@@ -242,8 +216,8 @@ ImapAccountSettings ImapAccountSettings::fromJson(const JsonValue& obj, const Im
         out.clamp();
         return out;
     }
-    out.server = readStr(obj, "server", out.server);
-    out.address = readStr(obj, "address", out.address);
+    out.server = readStrAllowEmpty(obj, "server", out.server);
+    out.address = readStrAllowEmpty(obj, "address", out.address);
     out.hasPassword = readBool(obj, "hasPassword", out.hasPassword);
     if (const auto* pw = obj.find("password"); pw && pw->isString() && !pw->asString().empty()) {
         out.maskedPassword = maskSecretToken(pw->asString());
@@ -262,15 +236,15 @@ ImapAccountSettings ImapAccountSettings::fromJson(const JsonValue& obj, const Im
 AiQuotaReading AiQuotaReading::fromJson(const JsonValue& obj) {
     AiQuotaReading out{};
     if (!obj.isObject()) return out;
-    out.id = readStr(obj, "id");
-    out.provider = readStr(obj, "provider");
+    out.id = readStrAllowEmpty(obj, "id");
+    out.provider = readStrAllowEmpty(obj, "provider");
     out.logoAtlasRow = quotaProviderLogoRow(out.provider);
-    out.name = readStr(obj, "name");
+    out.name = readStrAllowEmpty(obj, "name");
     if (out.name.empty()) {
         out.name = std::string(quotaProviderDisplayName(out.provider));
     }
-    out.plan = readStr(obj, "plan");
-    out.status = readStr(obj, "status");
+    out.plan = readStrAllowEmpty(obj, "plan");
+    out.status = readStrAllowEmpty(obj, "status");
     out.needsAuth = quotaStatusNeedsAuth(out.status);
 
     if (const auto* fh = obj.find("fiveHour"); fh && fh->isNumber()) {
@@ -293,7 +267,7 @@ AiQuotaReading AiQuotaReading::fromJson(const JsonValue& obj) {
     if (const auto* metrics = obj.find("metrics"); metrics && metrics->isArray() && !metrics->asArray().empty()) {
         const auto& first = metrics->asArray()[0];
         if (first.isObject()) {
-            const std::string val = readStr(first, "value");
+            const std::string val = readStrAllowEmpty(first, "value");
             if (!val.empty()) out.detail = val;
             if (out.percent < 0) {
                 if (const auto* tq = first.find("tokenQuota"); tq && tq->isObject()) {
@@ -351,7 +325,7 @@ AiSessionMonitorSettings AiSessionMonitorSettings::fromJson(const JsonValue& obj
         return out;
     }
     out.enabled = readBool(obj, "enabled", out.enabled);
-    out.watchPath = trimAscii(readStr(obj, "watchPath", out.watchPath));
+    out.watchPath = trimAscii(readStrAllowEmpty(obj, "watchPath", out.watchPath));
     out.watchDirectoryEnabled = readBool(obj, "watchDirectoryEnabled", out.watchDirectoryEnabled);
     out.claudeCode = readBool(obj, "claudeCode", out.claudeCode);
     out.codex = readBool(obj, "codex", out.codex);
@@ -367,14 +341,14 @@ AiSessionMonitorSettings AiSessionMonitorSettings::fromJson(const JsonValue& obj
 AiSessionItem AiSessionItem::fromJson(const JsonValue& obj) {
     AiSessionItem out{};
     if (!obj.isObject()) return out;
-    out.id = readStr(obj, "id");
-    out.source = readStr(obj, "source", "custom");
-    out.provider = readStr(obj, "provider");
-    out.model = readStr(obj, "model");
-    out.workspace = readStr(obj, "workspace");
-    out.title = readStr(obj, "title");
-    out.stage = readStr(obj, "stage");
-    out.status = readStr(obj, "status", "running");
+    out.id = readStrAllowEmpty(obj, "id");
+    out.source = readStrAllowEmpty(obj, "source", "custom");
+    out.provider = readStrAllowEmpty(obj, "provider");
+    out.model = readStrAllowEmpty(obj, "model");
+    out.workspace = readStrAllowEmpty(obj, "workspace");
+    out.title = readStrAllowEmpty(obj, "title");
+    out.stage = readStrAllowEmpty(obj, "stage");
+    out.status = readStrAllowEmpty(obj, "status", "running");
     if (const auto* el = obj.find("elapsedSec"); el && el->isNumber()) {
         out.elapsedSec = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::llround(el->asNumber())));
     }
@@ -394,15 +368,15 @@ AiSessionItem AiSessionItem::fromJson(const JsonValue& obj) {
     if (const auto* hwnd = obj.find("hwnd"); hwnd && hwnd->isNumber()) {
         out.hwnd = static_cast<std::uint64_t>(std::max(0.0, hwnd->asNumber()));
     }
-    out.approvalId = readStr(obj, "approvalId");
-    out.approvalPrompt = readStr(obj, "approvalPrompt");
-    out.approvalCommand = readStr(obj, "approvalCommand");
-    out.workingDir = readStr(obj, "workingDir");
+    out.approvalId = readStrAllowEmpty(obj, "approvalId");
+    out.approvalPrompt = readStrAllowEmpty(obj, "approvalPrompt");
+    out.approvalCommand = readStrAllowEmpty(obj, "approvalCommand");
+    out.workingDir = readStrAllowEmpty(obj, "workingDir");
     if (const auto* q = obj.find("quota"); q && q->isObject()) {
         if (const auto* rem = q->find("remainingPct"); rem && rem->isNumber()) {
             out.quotaRemainingPct = std::clamp(static_cast<int>(std::lround(rem->asNumber())), 0, 100);
         }
-        out.quotaDetail = readStr(*q, "detail");
+        out.quotaDetail = readStrAllowEmpty(*q, "detail");
     }
     return out;
 }
@@ -410,14 +384,14 @@ AiSessionItem AiSessionItem::fromJson(const JsonValue& obj) {
 AiApprovalRecord AiApprovalRecord::fromJson(const JsonValue& obj) {
     AiApprovalRecord out{};
     if (!obj.isObject()) return out;
-    out.sessionId = readStr(obj, "sessionId");
-    out.approvalId = readStr(obj, "approvalId");
-    out.decision = readStr(obj, "decision");
-    out.reason = readStr(obj, "reason");
+    out.sessionId = readStrAllowEmpty(obj, "sessionId");
+    out.approvalId = readStrAllowEmpty(obj, "approvalId");
+    out.decision = readStrAllowEmpty(obj, "decision");
+    out.reason = readStrAllowEmpty(obj, "reason");
     if (const auto* ts = obj.find("decidedAtMs"); ts && ts->isNumber()) {
         out.decidedAtMs = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::llround(ts->asNumber())));
     }
-    out.decisionFile = readStr(obj, "decisionFile");
+    out.decisionFile = readStrAllowEmpty(obj, "decisionFile");
     return out;
 }
 
@@ -476,16 +450,16 @@ ReminderPluginConfig ReminderPluginConfig::fromJson(const JsonValue& obj, const 
 NotificationHistoryItem NotificationHistoryItem::fromJson(const JsonValue& obj) {
     NotificationHistoryItem out{};
     if (!obj.isObject()) return out;
-    out.id = readStr(obj, "id");
-    out.kind = readStr(obj, "kind", "notice");
-    out.appId = readStr(obj, "appId");
-    out.sourceId = readStr(obj, "sourceId", out.appId);
-    out.appName = readStr(obj, "appName");
-    out.title = readStr(obj, "title");
-    out.body = readStr(obj, "body");
-    out.date = readStr(obj, "date");
-    out.clock = readStr(obj, "clock");
-    out.todoId = readStr(obj, "todoId");
+    out.id = readStrAllowEmpty(obj, "id");
+    out.kind = readStrAllowEmpty(obj, "kind", "notice");
+    out.appId = readStrAllowEmpty(obj, "appId");
+    out.sourceId = readStrAllowEmpty(obj, "sourceId", out.appId);
+    out.appName = readStrAllowEmpty(obj, "appName");
+    out.title = readStrAllowEmpty(obj, "title");
+    out.body = readStrAllowEmpty(obj, "body");
+    out.date = readStrAllowEmpty(obj, "date");
+    out.clock = readStrAllowEmpty(obj, "clock");
+    out.todoId = readStrAllowEmpty(obj, "todoId");
     out.unread = readBool(obj, "unread", false);
     return out;
 }
@@ -770,15 +744,15 @@ ImAggregatorSettings ImAggregatorSettings::fromJson(const JsonValue& obj, const 
 ImConversationItem ImConversationItem::fromJson(const JsonValue& obj) {
     ImConversationItem out{};
     if (!obj.isObject()) return out;
-    out.id = readStr(obj, "id");
-    out.source = readStr(obj, "source");
-    out.sourceLabel = readStr(obj, "sourceLabel");
+    out.id = readStrAllowEmpty(obj, "id");
+    out.source = readStrAllowEmpty(obj, "source");
+    out.sourceLabel = readStrAllowEmpty(obj, "sourceLabel");
     if (out.sourceLabel.empty()) {
         out.sourceLabel = std::string(imSourceDisplayName(out.source));
     }
-    out.conversation = readStr(obj, "conversation");
-    out.preview = readStr(obj, "preview");
-    out.displayPreview = readStr(obj, "displayPreview", out.preview);
+    out.conversation = readStrAllowEmpty(obj, "conversation");
+    out.preview = readStrAllowEmpty(obj, "preview");
+    out.displayPreview = readStrAllowEmpty(obj, "displayPreview", out.preview);
     out.unreadCount = std::max(0, readInt(obj, "unreadCount", 0));
     out.burstMergedCount = std::max(0, readInt(obj, "burstMergedCount", 0));
     if (const auto* ts = obj.find("latestTimestampSec"); ts && ts->isNumber()) {

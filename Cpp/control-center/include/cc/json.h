@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -103,5 +104,40 @@ inline constexpr std::size_t kMaxJsonDepth = 64;
 
 [[nodiscard]] std::optional<JsonValue> parseJson(std::string_view input);
 [[nodiscard]] std::string stringifyJson(const JsonValue& value, bool pretty = false, int indent = 0);
+
+[[nodiscard]] inline bool readBool(const JsonValue& obj, std::string_view key, bool fallback) {
+    if (const auto* v = obj.find(key); v && v->isBool()) return v->asBool();
+    return fallback;
+}
+
+[[nodiscard]] inline int readInt(const JsonValue& obj, std::string_view key, int fallback) {
+    if (const auto* v = obj.find(key); v && v->isNumber()) {
+        return static_cast<int>(std::lround(v->asNumber()));
+    }
+    return fallback;
+}
+
+[[nodiscard]] inline std::int64_t readInt64(const JsonValue& obj, std::string_view key, std::int64_t fallback) {
+    if (const auto* v = obj.find(key); v && v->isNumber()) {
+        return static_cast<std::int64_t>(std::llround(v->asNumber()));
+    }
+    return fallback;
+}
+
+[[nodiscard]] inline std::string readNonEmptyStr(const JsonValue& obj, std::string_view key,
+                                                 std::string fallback = {}) {
+    if (const auto* v = obj.find(key); v && v->isString() && !v->asString().empty()) {
+        return v->asString();
+    }
+    return fallback;
+}
+
+[[nodiscard]] inline std::string readStrAllowEmpty(const JsonValue& obj, std::string_view key,
+                                                   std::string fallback = {}) {
+    if (const auto* v = obj.find(key); v && v->isString()) {
+        return v->asString();
+    }
+    return fallback;
+}
 
 } // namespace dotisle::cc

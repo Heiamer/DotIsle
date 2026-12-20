@@ -1,5 +1,6 @@
 #include "cc/i18n.h"
 #include "cc/json.h"
+#include "cc/string_util.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -42,15 +43,6 @@ struct CatalogState {
 CatalogState& state() {
     static CatalogState s;
     return s;
-}
-
-std::string toLowerAscii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char ch : s) {
-        out.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    return out;
 }
 
 #ifdef _WIN32

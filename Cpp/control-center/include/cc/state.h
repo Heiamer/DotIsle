@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cc/i18n.h"
 #include "cc/ipc_client.h"
 #include "cc/settings_store.h"
 #include "cc/text_input.h"
@@ -107,5 +108,11 @@ struct ControlCenterState {
     TextInputState calendarSourceUsernameInput{};
     TextInputState calendarSourceCredentialInput{};
 };
+
+[[nodiscard]] inline std::string trState(const ControlCenterState& state, std::string_view key,
+                                         std::string_view fallback = {}) {
+    const std::string loc = i18n::resolveLocale(state.store.settings().language);
+    return i18n::trFor(loc, key, fallback);
+}
 
 } // namespace dotisle::cc

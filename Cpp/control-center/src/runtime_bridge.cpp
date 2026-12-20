@@ -2,6 +2,7 @@
 #include "cc/async_bridge_worker.h"
 #include "cc/config_backup.h"
 #include "cc/i18n.h"
+#include "cc/string_util.h"
 #include "cc/system_model.h"
 
 #include <algorithm>
@@ -29,29 +30,6 @@
 namespace dotisle::cc {
 
 namespace {
-
-std::string formatPlaceholder(std::string tpl, std::string_view token, std::string_view value) {
-    std::size_t pos = 0;
-    while ((pos = tpl.find(token, pos)) != std::string::npos) {
-        tpl.replace(pos, token.size(), value);
-        pos += value.size();
-    }
-    return tpl;
-}
-
-std::string trState(const ControlCenterState& state, std::string_view key, std::string_view fallback) {
-    const std::string loc = i18n::resolveLocale(state.store.settings().language);
-    return i18n::trFor(loc, key, fallback);
-}
-
-std::string toLowerAscii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (unsigned char ch : sv) {
-        out.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    return out;
-}
 
 std::string sanitizeApprovalFilename(std::string_view raw) {
     std::string out;

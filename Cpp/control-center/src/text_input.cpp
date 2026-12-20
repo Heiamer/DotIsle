@@ -1,6 +1,7 @@
 #include "cc/text_input.h"
 #include "cc/i18n.h"
 #include "cc/state.h"
+#include "cc/string_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,25 +12,6 @@ namespace {
 
 constexpr bool isUtf8Continuation(unsigned char c) noexcept {
     return (c & 0xC0u) == 0x80u;
-}
-
-std::string toLowerAscii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (unsigned char ch : sv) {
-        out.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    return out;
-}
-
-std::string trimAscii(std::string_view sv) {
-    std::size_t start = 0;
-    while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start])))
-        ++start;
-    std::size_t end = sv.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1])))
-        --end;
-    return std::string(sv.substr(start, end - start));
 }
 
 // Filters out single-line control chars (< 0x20, 0x7F) while preserving all valid UTF-8 sequences.

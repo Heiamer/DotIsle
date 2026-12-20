@@ -1,4 +1,5 @@
 #include "cc/system_model.h"
+#include "cc/string_util.h"
 
 #include <algorithm>
 #include <array>
@@ -10,27 +11,6 @@
 namespace dotisle::cc {
 
 namespace {
-
-std::string trimAscii(std::string_view sv) {
-    std::size_t start = 0;
-    while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start]))) {
-        ++start;
-    }
-    std::size_t end = sv.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1]))) {
-        --end;
-    }
-    return std::string(sv.substr(start, end - start));
-}
-
-std::string toLowerAscii(std::string_view sv) {
-    std::string out;
-    out.reserve(sv.size());
-    for (unsigned char ch : sv) {
-        out.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    return out;
-}
 
 std::string toUpperAscii(std::string_view sv) {
     std::string out;
@@ -374,42 +354,60 @@ float updateProgressFraction(const SoftwareUpdateState& state) noexcept {
 
 std::string normalizeStartPage(std::string_view raw) {
     const std::string low = toLowerAscii(trimAscii(raw));
-    if (low == "overview") return "overview";
     if (low == "island" || low == "island_core") return "island";
+    if (low == "focus_clipboard") return "focus_clipboard";
     if (low == "widgets") return "widgets";
-    if (low == "appearance") return "appearance";
-    if (low == "integrations" || low == "notifications" || low == "mailbox") return "integrations";
+    if (low == "music_lyrics" || low == "music" || low == "lyrics") return "music_lyrics";
+    if (low == "notifications_devices" || low == "notifications") return "notifications_devices";
+    if (low == "ai_quota" || low == "ai" || low == "quota") return "ai_quota";
+    if (low == "mail_verify" || low == "mailbox" || low == "mail") return "mail_verify";
+    if (low == "health_reminders" || low == "health" || low == "reminders") return "health_reminders";
     if (low == "system") return "system";
-    // Losslessly preserve legacy Go start-page values so settings.json round-trips
-    // without losing sub-page intent (timers/todos/focus -> Integrations, settings -> System).
-    if (low == "timers" || low == "todos" || low == "focus" || low == "settings") return low;
-    return "overview";
+    // Losslessly preserve legacy start-page values so settings.json round-trips
+    // without losing intent while still mapping cleanly to the 9 active pages.
+    if (low == "overview" || low == "appearance" || low == "integrations" || low == "timers" || low == "todos" ||
+        low == "focus" || low == "settings") {
+        return low;
+    }
+    return "island";
 }
 
 int startPageIndex(std::string_view page) noexcept {
     const std::string norm = normalizeStartPage(page);
-    if (norm == "island") return 1;
+    if (norm == "island" || norm == "overview" || norm == "appearance") return 0;
+    if (norm == "focus_clipboard" || norm == "timers" || norm == "todos" || norm == "focus") return 1;
     if (norm == "widgets") return 2;
-    if (norm == "appearance") return 3;
-    if (norm == "integrations" || norm == "timers" || norm == "todos" || norm == "focus") return 4;
-    if (norm == "system" || norm == "settings") return 5;
+    if (norm == "music_lyrics") return 3;
+    if (norm == "notifications_devices" || norm == "integrations") return 4;
+    if (norm == "ai_quota") return 5;
+    if (norm == "mail_verify") return 6;
+    if (norm == "health_reminders") return 7;
+    if (norm == "system" || norm == "settings") return 8;
     return 0;
 }
 
 std::string startPageByIndex(int index) {
-    switch (std::clamp(index, 0, 5)) {
-    case 1:
+    switch (std::clamp(index, 0, 8)) {
+    case 0:
         return "island";
+    case 1:
+        return "focus_clipboard";
     case 2:
         return "widgets";
     case 3:
-        return "appearance";
+        return "music_lyrics";
     case 4:
-        return "integrations";
+        return "notifications_devices";
     case 5:
+        return "ai_quota";
+    case 6:
+        return "mail_verify";
+    case 7:
+        return "health_reminders";
+    case 8:
         return "system";
     default:
-        return "overview";
+        return "island";
     }
 }
 
