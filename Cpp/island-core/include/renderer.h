@@ -99,6 +99,7 @@ public:
     float compactWidth(const Frame& frame);
     std::wstring preview(const Frame& frame, const std::optional<ProgressPreview>& progress);
     bool active() const { return resources != nullptr; }
+    bool hasActiveButtonSprings() const noexcept;
 
 private:
     struct Resources;

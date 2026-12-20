@@ -1,6 +1,7 @@
 #include "host.h"
 #include "startup_signature_win32.h"
 #include "a11y_policy.h"
+#include "island_interaction.h"
 #include "i18n.h"
 #include "accessible_palette.h"
 #include <utility>
@@ -27,6 +28,7 @@
 #include <psapi.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <dwmapi.h>
 #include <wtsapi32.h>
 #include <algorithm>
 #include <chrono>
@@ -59,6 +61,36 @@ static bool fullscreenOn(HWND window) {
     auto monitor = info.rcMonitor;
     return rect.left <= monitor.left && rect.top <= monitor.top && rect.right >= monitor.right &&
            rect.bottom >= monitor.bottom;
+}
+
+static std::chrono::nanoseconds queryDwmActiveFrameInterval(HWND hwnd) noexcept {
+    uint64_t qpcRefreshPeriod = 0;
+    uint64_t qpcFrequency = 0;
+    LARGE_INTEGER freq{};
+    if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+        qpcFrequency = static_cast<uint64_t>(freq.QuadPart);
+        DWM_TIMING_INFO timing{};
+        timing.cbSize = sizeof(DWM_TIMING_INFO);
+        if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing))) {
+            qpcRefreshPeriod = static_cast<uint64_t>(timing.qpcRefreshPeriod);
+        }
+    }
+    uint32_t monitorHz = 0;
+    if (qpcRefreshPeriod == 0 || qpcFrequency == 0) {
+        HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
+                            : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) {
+                monitorHz = static_cast<uint32_t>(dm.dmDisplayFrequency);
+            }
+        }
+    }
+    return std::chrono::nanoseconds(
+        island_interaction::resolveActiveFrameIntervalNs(qpcRefreshPeriod, qpcFrequency, monitorHz));
 }
 
 static void report(float cpu, float total, unsigned frames, float seconds) {
@@ -754,6 +786,174 @@ struct Host {
     bool clipboardListenerActive = false;
     int clipboardRetryAttempt = 0;
     HWND clipboardPrevForeground = nullptr;
+    HWINEVENTHOOK foregroundHook = nullptr;
+    HWINEVENTHOOK moveSizeHook = nullptr;
+    HWINEVENTHOOK locationHook = nullptr;
+    bool rawKeyboardRegistered = false;
+    bool shellProbeRequested = true;
+    bool dwmIntervalValid = false;
+    std::chrono::nanoseconds cachedActiveFrameInterval{island_interaction::kMaxFrameIntervalNs};
+    static inline Host* eventHookHost = nullptr;
+
+    std::chrono::nanoseconds activeFrameInterval() noexcept {
+        if (!dwmIntervalValid) {
+            cachedActiveFrameInterval = queryDwmActiveFrameInterval(window);
+            dwmIntervalValid = true;
+        }
+        return cachedActiveFrameInterval;
+    }
+
+    void invalidateDwmFrameInterval() noexcept { dwmIntervalValid = false; }
+
+    void syncLockKeyState() {
+        if (!frame.activity) return;
+        const bool monitor = media && !settings.name.starts_with(L"LyricIsland.Settings.test.") &&
+                             frame.activity->enabled && settings.osdEnabled && !manual && !settings.locked &&
+                             !settings.fullscreen;
+        if (monitor) {
+            const int bits = (GetKeyState(VK_CAPITAL) & 1) | ((GetKeyState(VK_NUMLOCK) & 1) << 1);
+            const int previous = settings.locks.exchange(bits);
+            if (previous >= 0) {
+                if ((previous ^ bits) & 1) settings.send(L"caps", bits & 1 ? L"on" : L"off");
+                if ((previous ^ bits) & 2) settings.send(L"num", bits & 2 ? L"on" : L"off");
+            }
+        } else {
+            settings.locks = -1;
+        }
+    }
+
+    static void CALLBACK winEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD,
+                                      DWORD) {
+        Host* host = eventHookHost;
+        if (!host || !host->window || host->closing) return;
+        if (event == EVENT_OBJECT_LOCATIONCHANGE) {
+            if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd || hwnd == host->window) return;
+            if (hwnd != GetForegroundWindow()) return;
+        }
+        host->shellProbeRequested = true;
+        if (host->frame.activity && host->frame.activity->persistent.avoidMaximized &&
+            host->frame.persistentShape == persistent::Shape::TierS_Strip) {
+            host->dirty = true;
+        }
+    }
+
+    bool isInteractiveCursorPoint(HWND hwnd) const {
+        if (!frame.activity) return false;
+        POINT pt{};
+        if (!GetCursorPos(&pt) || !ScreenToClient(hwnd, &pt)) return false;
+        const float scale = dpi / 96.f;
+        const float rawX = pt.x / scale;
+        const float rawY = pt.y / scale;
+        const float xpos = rawX - (canvasWidth - frame.width) * 0.5f;
+        const float ypos = rawY - top;
+        const auto& card = *frame.activity;
+        const bool music = card.card == Card::music;
+        const Box mainHit = inflateEdgeHitBox(
+            Box{(canvasWidth - frame.width) * 0.5f, frame.posY, frame.width, frame.height}, canvasWidth, canvasHeight);
+        const bool inMain = rawX >= mainHit.left - 2.f && rawX <= mainHit.left + mainHit.width + 2.f &&
+                            rawY >= mainHit.top - 2.f && rawY <= mainHit.top + mainHit.height + 2.f;
+        const bool inSat = settings.tier == 0 && frame.dual && frame.height >= 33.f && frame.height <= 44.f &&
+                           Satellite::contains(frame.width, xpos, ypos);
+        if (frame.hiddenStrip || hiddenMini) return inMain;
+        if (!inMain && !inSat) return false;
+        if (inSat) return true;
+
+        const float cardH = ActivityLayout::expandedHeight(card);
+        const float fit = ActivityLayout::fitScale(frame.width, frame.height, cardH);
+        const float cardX = (xpos - frame.switchOffset - frame.width * 0.5f) / fit + ActivityLayout::width * 0.5f;
+        const float cardY = (ypos + top - frame.posY - frame.height * 0.5f) / fit + cardH * 0.5f;
+        const bool expandedReady = settings.tier == 2 && frame.height > cardH - 14.f;
+        if (expandedReady) {
+            MusicLayout layout(frame.width, scale);
+            Control hit = Control::surface;
+            if (!music)
+                hit = ActivityLayout::hit(card, ActivityLayout::width, cardH, cardX, cardY);
+            else
+                hit = card.panel ? panelHit(*card.panel, xpos, ypos) : layout.hit(xpos, ypos);
+            if (hit == Control::translation && !card.translationButton) hit = Control::none;
+            auto isNeteaseSource = [](std::wstring_view src) {
+                std::wstring s(src);
+                std::ranges::transform(s, s.begin(), towlower);
+                return s.contains(L"netease") || s.contains(L"cloudmusic");
+            };
+            const bool likeAllowed = !media || (frame.live && isNeteaseSource(frame.live->source));
+            const bool seekAllowed = !media || (frame.live && (frame.live->canSeek || frame.duration > 0.f));
+            if (music && media && hit != Control::cycle && hit != Control::settings && hit != Control::translation &&
+                ((hit == Control::like && !likeAllowed) || (hit == Control::seek && !seekAllowed) ||
+                 (hit != Control::surface && frame.live && frame.live->key.empty()))) {
+                hit = Control::none;
+            }
+            if (hit != Control::none && hit != Control::surface) return true;
+            if (card.card == Card::notice) return true;
+            if (single_pointer::hitExpandedIslandActionMenu(frame.width, music, xpos, ypos)) return true;
+            if (card.card == Card::todo && !card.todoRows.empty() && cardX >= 18.f &&
+                cardX <= ActivityLayout::width - 18.f && cardY >= 40.f && cardY < cardH - 32.f) {
+                const int row = static_cast<int>((cardY - 40.f) / 32.f);
+                const int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
+                const int start = std::clamp(frame.todoScroll, 0, maxScroll);
+                if (row >= 0 && row < 3 && start + row < static_cast<int>(card.todoRows.size())) return true;
+            }
+            if (card.card == Card::shelf && hitShelfChip(card, xpos, ypos) >= 0) return true;
+            if (card.card == Card::inbox && !card.inboxRows.empty() && xpos >= 18.f && xpos <= frame.width - 18.f &&
+                ypos >= 40.f && ypos < cardH - 32.f) {
+                const int row = static_cast<int>((ypos - 40.f) / 32.f);
+                const int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
+                const int start = std::clamp(frame.inboxScroll, 0, maxScroll);
+                if (row >= 0 && row < 3 && start + row < static_cast<int>(card.inboxRows.size())) return true;
+            }
+            if (card.card == Card::aiSession && !card.aiSessionRows.empty()) {
+                const int maxScroll = std::max(0, static_cast<int>(card.aiSessionRows.size()) - 3);
+                const int start = std::clamp(frame.aiSessionScroll, 0, maxScroll);
+                const int visible = std::min(3, static_cast<int>(card.aiSessionRows.size()) - start);
+                for (int row = 0; row < visible; ++row) {
+                    const auto& item = card.aiSessionRows[static_cast<size_t>(start + row)];
+                    const auto geom =
+                        ActivityLayout::aiSessionRowGeometry(frame.width, row, item.awaitingApproval, item.canFocus);
+                    if (geom.hitTest(xpos, ypos) != ActivityLayout::AiSessionRowAction::none) return true;
+                }
+            }
+            if (card.card == Card::im && !card.imRows.empty()) {
+                const int maxScroll = std::max(0, static_cast<int>(card.imRows.size()) - 3);
+                const int start = std::clamp(frame.imScroll, 0, maxScroll);
+                const int visible = std::min(3, static_cast<int>(card.imRows.size()) - start);
+                for (int row = 0; row < visible; ++row) {
+                    const auto& item = card.imRows[static_cast<size_t>(start + row)];
+                    const auto geom = ActivityLayout::imRowGeometry(frame.width, row, item.unreadCount > 0);
+                    if (geom.hitTest(xpos, ypos) != ActivityLayout::ImRowAction::none) return true;
+                }
+            }
+            if (card.card == Card::clipboard && xpos >= 18.f && xpos <= frame.width - 18.f &&
+                ypos >= ActivityLayout::clipboardListTop &&
+                ypos < ActivityLayout::clipboardListTop +
+                           ActivityLayout::clipboardVisibleRows * ActivityLayout::clipboardRowHeight) {
+                const auto filtered = filteredClipboardIndices();
+                const int total = static_cast<int>(filtered.size());
+                const int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
+                const int start = std::clamp(frame.clipboardScroll, 0, maxScroll);
+                const int row =
+                    static_cast<int>((ypos - ActivityLayout::clipboardListTop) / ActivityLayout::clipboardRowHeight);
+                if (row >= 0 && row < ActivityLayout::clipboardVisibleRows && start + row < total) return true;
+            }
+            return false;
+        }
+
+        if (frame.persistentShape == persistent::Shape::TierS_Strip) {
+            if (card.persistent.globalClickThrough) return false;
+            if (!frame.pillBarLayout.groups.empty()) {
+                const auto hitPill = persistent::hitTestPillBar(frame.pillBarLayout, xpos, ypos);
+                return hitPill.zoneIndex >= 0 && hitPill.action != persistent::PillActionKind::None;
+            }
+            if (!frame.stripTiles.empty()) {
+                for (const auto& t : frame.stripTiles) {
+                    if (xpos >= t.x - 4.f && xpos <= t.x + t.width + 4.f && ypos >= 0.f && ypos <= frame.height) {
+                        return t.isOverflow || t.interactMode == persistent::InteractMode::Expandable;
+                    }
+                }
+                return false;
+            }
+        }
+        return true;
+    }
 
     std::vector<size_t> filteredClipboardIndices() const {
         std::vector<size_t> indices;
@@ -3356,8 +3556,34 @@ struct Host {
                 if (key == WTS_SESSION_LOCK || key == WTS_SESSION_UNLOCK) {
                     host->settings.locked = key == WTS_SESSION_LOCK;
                     host->settings.send(key == WTS_SESSION_LOCK ? L"lock" : L"unlock");
+                    host->shellProbeRequested = true;
                 }
                 return 0;
+            case WM_INPUT: {
+                RAWINPUT raw{};
+                UINT size = sizeof(raw);
+                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(param), RID_INPUT, &raw, &size,
+                                    sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
+                    raw.header.dwType == RIM_TYPEKEYBOARD) {
+                    const USHORT vk = raw.data.keyboard.VKey;
+                    if (vk == VK_CAPITAL || vk == VK_NUMLOCK) {
+                        host->syncLockKeyState();
+                    }
+                }
+                break;
+            }
+            case WM_DWMCOMPOSITIONCHANGED:
+                host->invalidateDwmFrameInterval();
+                break;
+            case WM_SETCURSOR:
+                if (LOWORD(param) == HTCLIENT) {
+                    const auto cursorKind =
+                        island_interaction::resolveIslandCursor(host->isInteractiveCursorPoint(hwnd));
+                    SetCursor(LoadCursorW(
+                        nullptr, cursorKind == island_interaction::IslandCursorKind::Hand ? IDC_HAND : IDC_ARROW));
+                    return TRUE;
+                }
+                break;
             case trayMessage:
                 if (param == WM_RBUTTONUP) host->trayMenu();
                 if (param == WM_LBUTTONUP) host->settings.send(L"settings");
@@ -3371,6 +3597,8 @@ struct Host {
             case WM_DPICHANGED:
                 host->invalidateDisplays();
                 host->invalidateTaskbarCache();
+                host->invalidateDwmFrameInterval();
+                host->shellProbeRequested = true;
                 host->recoverRenderer(L"dpi_change");
                 host->dirty = true;
                 if (host->dragging) {
@@ -3388,6 +3616,8 @@ struct Host {
             case WM_DISPLAYCHANGE:
                 host->invalidateDisplays();
                 host->invalidateTaskbarCache();
+                host->invalidateDwmFrameInterval();
+                host->shellProbeRequested = true;
                 host->recoverRenderer(L"display_change");
                 host->dirty = true;
                 host->position();
@@ -3401,6 +3631,8 @@ struct Host {
             case WM_SETTINGCHANGE:
                 a11y::refreshSystemClientAreaAnimation();
                 host->invalidateTaskbarCache();
+                host->invalidateDwmFrameInterval();
+                host->shellProbeRequested = true;
                 host->textScale = host->textScaleSub.current();
                 host->frame.textScale = host->textScale;
                 if (key == SPI_SETWORKAREA) {
@@ -3685,8 +3917,24 @@ struct Host {
             startupSignature.tryStart(settings.data, launchCtx, motionHint);
         }
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+        eventHookHost = this;
+        {
+            constexpr DWORD hookFlags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, winEventProc, 0,
+                                             0, hookFlags);
+            moveSizeHook = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, nullptr, winEventProc, 0,
+                                           0, hookFlags);
+            locationHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+                                           winEventProc, 0, 0, hookFlags);
+        }
         if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
             clipboardListenerActive = (AddClipboardFormatListener(window) != FALSE);
+            RAWINPUTDEVICE rid{};
+            rid.usUsagePage = 0x01; // HID_USAGE_PAGE_GENERIC
+            rid.usUsage = 0x06;     // HID_USAGE_GENERIC_KEYBOARD
+            rid.dwFlags = RIDEV_INPUTSINK;
+            rid.hwndTarget = window;
+            rawKeyboardRegistered = (RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE);
         }
         if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
             icon.cbSize = sizeof(icon);
@@ -3762,6 +4010,28 @@ struct Host {
 
     ~Host() {
         uia.disconnect();
+        if (foregroundHook) {
+            UnhookWinEvent(foregroundHook);
+            foregroundHook = nullptr;
+        }
+        if (moveSizeHook) {
+            UnhookWinEvent(moveSizeHook);
+            moveSizeHook = nullptr;
+        }
+        if (locationHook) {
+            UnhookWinEvent(locationHook);
+            locationHook = nullptr;
+        }
+        if (eventHookHost == this) eventHookHost = nullptr;
+        if (rawKeyboardRegistered) {
+            RAWINPUTDEVICE rid{};
+            rid.usUsagePage = 0x01;
+            rid.usUsage = 0x06;
+            rid.dwFlags = RIDEV_REMOVE;
+            rid.hwndTarget = nullptr;
+            RegisterRawInputDevices(&rid, 1, sizeof(rid));
+            rawKeyboardRegistered = false;
+        }
         if (window && focusHotkeyRegistered) {
             UnregisterHotKey(window, a11y::kFocusCycleHotkeyId);
             focusHotkeyRegistered = false;
@@ -3806,7 +4076,7 @@ struct Host {
             CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS));
         if (!timer) timer.reset(CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS));
         if (!timer) throw HRESULT_FROM_WIN32(GetLastError());
-        auto last = Clock::now(), sample = last, probe = last, next = last;
+        auto last = Clock::now(), sample = last, next = last;
         auto tbNext = last, sdNext = last, tbLast = last, sdLast = last;
         auto sigNext = last;
         float cpu = 0, total = 0;
@@ -3818,6 +4088,8 @@ struct Host {
         double lastSnapPreviewYRatio = 0.45;
         bool mediaPaused = false;
         bool timerArmed = false;
+        shellProbeRequested = true;
+        invalidateDwmFrameInterval();
         renderRetry = Clock::time_point{};
         ensureRenderLogPath();
         a11y::refreshSystemClientAreaAnimation();
@@ -3836,9 +4108,10 @@ struct Host {
                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
             }
             auto now = Clock::now();
+            const auto dwmFrameInterval = activeFrameInterval();
             if (startupSignature.active() && now >= sigNext) {
                 startupSignature.tickAndRender();
-                sigNext = now + std::chrono::nanoseconds(8333333);
+                sigNext = now + dwmFrameInterval;
             }
             const auto& pcfgNow = frame.activity->persistent;
             if (hoverEntering &&
@@ -3903,7 +4176,7 @@ struct Host {
                 settings.tier = 0;
                 dirty = true;
             }
-            const bool shellProbeTick = (now >= probe || reset);
+            const bool shellProbeTick = std::exchange(shellProbeRequested, false) || reset;
             if (shellProbeTick) {
                 bool full = fullscreenOn(window);
                 if (settings.fullscreen.exchange(full) != full) {
@@ -3911,18 +4184,7 @@ struct Host {
                     settings.send(L"refresh");
                     SetEvent(settings.wake.get());
                 }
-                bool monitor = media && !settings.name.starts_with(L"LyricIsland.Settings.test.") &&
-                               frame.activity->enabled && settings.osdEnabled && !manual && !settings.locked && !full;
-                if (monitor) {
-                    int bits = (GetKeyState(VK_CAPITAL) & 1) | ((GetKeyState(VK_NUMLOCK) & 1) << 1);
-                    int previous = settings.locks.exchange(bits);
-                    if (previous >= 0) {
-                        if ((previous ^ bits) & 1) settings.send(L"caps", bits & 1 ? L"on" : L"off");
-                        if ((previous ^ bits) & 2) settings.send(L"num", bits & 2 ? L"on" : L"off");
-                    }
-                } else
-                    settings.locks = -1;
-                probe = now + std::chrono::milliseconds(200);
+                syncLockKeyState();
             }
             frame.tickMix = frame.previousClock.empty() ? 1.f : std::min(1.f, elapsed(clockTick) / .21f);
             const bool ticking = frame.tickMix < 1.f;
@@ -4429,12 +4691,13 @@ struct Host {
                 bool sdPlayingAnim = !sideStripMode && !card.idleState.stopMediaAnimation && frame.playing &&
                                      card.card == Card::music && card.animation;
                 bool sdRippleAnim = card.animation && card.card == Card::music && elapsed(track) < 0.82f;
-                sdAnimate = ticking || sideMorphMoving || (sideDock.expanded && elapsed(activity) < 8.f) ||
-                            sdPlayingAnim || sdRippleAnim;
+                const bool sdButtonSpringAnim = sideDock.renderer.hasActiveButtonSprings();
+                sdAnimate = ticking || sideMorphMoving || sdButtonSpringAnim ||
+                            (sideDock.expanded && elapsed(activity) < 8.f) || sdPlayingAnim || sdRippleAnim;
                 if (sdAnimate) {
-                    const auto sdInterval = (sideMorphMoving || sdRippleAnim)
-                                                ? std::chrono::nanoseconds(8333333)   // 120Hz 丝滑弹簧 Morph
-                                                : std::chrono::nanoseconds(16666667); // 60Hz 平滑歌词滚动与波浪
+                    const auto sdInterval = (sideMorphMoving || sdRippleAnim || sdButtonSpringAnim)
+                                                ? dwmFrameInterval
+                                                : std::max(dwmFrameInterval, std::chrono::nanoseconds(16666667));
                     sdNext = FrameGate::advanceDeadline(now, sdNext, sdInterval, sdRendered);
                 }
             } else {
@@ -4446,9 +4709,13 @@ struct Host {
                 bool tbKaraoke = tbPlayingAnim && frame.live && card.wordHighlight && frame.live->wordDuration > 0 &&
                                  frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
                 bool tbWaveAnim = tbPlayingAnim && card.taskbar.coverProgressStyle == L"Wave";
-                tbAnimate = ticking || (taskbar.expanded && elapsed(activity) < 8.f) || tbKaraoke || tbWaveAnim;
+                const bool tbButtonSpringAnim = taskbar.renderer.hasActiveButtonSprings();
+                tbAnimate = ticking || tbButtonSpringAnim || (taskbar.expanded && elapsed(activity) < 8.f) ||
+                            tbKaraoke || tbWaveAnim;
                 if (tbAnimate) {
-                    constexpr auto tbInterval = std::chrono::nanoseconds(16666667); // 60Hz 平滑波浪与逐字卡拉OK
+                    const auto tbInterval = tbButtonSpringAnim
+                                                ? dwmFrameInterval
+                                                : std::max(dwmFrameInterval, std::chrono::nanoseconds(16666667));
                     tbNext = FrameGate::advanceDeadline(now, tbNext, tbInterval, tbRendered);
                 }
             } else {
@@ -4832,18 +5099,18 @@ struct Host {
                           (tier < 2 || card.style.bar != L"Normal" || card.style.enabled || card.style.glow)) ||
                          (frame.dual && card.secondary == L"music" && frame.playing && tier == 0) ||
                          (card.card == Card::timer && card.timerIndefinite && card.running));
-                    bool fastAnim = ticking || moving || pending || karaoke || frame.rippleAge < 0.820f ||
-                                    frame.pagerDotsAlpha > 0.01f;
-                    // §7.1 四档帧率状态机：P3 静态待机态（非 120Hz 动效）降频至 Event1Hz 或 EventDriven（0% 轮询）
+                    const bool buttonSpringAnim = renderer.hasActiveButtonSprings();
+                    bool fastAnim = ticking || moving || pending || karaoke || buttonSpringAnim ||
+                                    frame.rippleAge < 0.820f || frame.pagerDotsAlpha > 0.01f;
+                    // §7.1 四档帧率状态机：活跃动画按 DWM 合成周期（60Hz-120Hz）节拍，P3 静态待机态降频至 Event1Hz 或 INFINITE 事件驱动
                     bool needs1Hz =
                         (frame.persistentShape == persistent::Shape::TierS_Strip || isPureIdleStandby) &&
                         (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
                          std::ranges::any_of(frame.stripTiles, [](const auto& t) { return t.id == L"system_load"; }));
-                    const auto interval =
-                        fastAnim || updateGlowAnim
-                            ? std::chrono::nanoseconds(fastAnim && effectiveAnim ? 8333333 : 16666667)
-                            : (needs1Hz && !glowAnim && !waveAnim ? std::chrono::seconds(1)
-                                                                  : std::chrono::nanoseconds(33333333));
+                    const auto interval = fastAnim || updateGlowAnim ? dwmFrameInterval
+                                                                     : (needs1Hz && !glowAnim && !waveAnim
+                                                                            ? std::chrono::seconds(1)
+                                                                            : std::chrono::nanoseconds(33333333));
                     if (dirty || now - next >= interval) next = now;
                     next += interval;
                     dirty = false;
@@ -4947,17 +5214,51 @@ struct Host {
             const bool tbPaced = mainHiddenForTaskbar && tbShown && tbAnimate;
             const bool retryPaced = !renderBreaker.isTripped() && renderRetry > now;
             const bool sigPaced = startupSignature.active();
-            const bool paced = mainPaced || sidePaced || tbPaced || retryPaced || sigPaced;
-            if (paced) {
-                Clock::time_point waitDeadline = Clock::time_point::max();
-                if (mainPaced) waitDeadline = std::min(waitDeadline, next);
-                if (sidePaced) waitDeadline = std::min(waitDeadline, sdNext);
-                if (tbPaced) waitDeadline = std::min(waitDeadline, tbNext);
-                if (retryPaced) waitDeadline = std::min(waitDeadline, renderRetry);
-                if (sigPaced) waitDeadline = std::min(waitDeadline, sigNext);
+            Clock::time_point waitDeadline = Clock::time_point::max();
+            if (mainPaced) waitDeadline = std::min(waitDeadline, next);
+            if (sidePaced) waitDeadline = std::min(waitDeadline, sdNext);
+            if (tbPaced) waitDeadline = std::min(waitDeadline, tbNext);
+            if (retryPaced) waitDeadline = std::min(waitDeadline, renderRetry);
+            if (sigPaced) waitDeadline = std::min(waitDeadline, sigNext);
+            bool hasPendingDelay = false;
+            auto scheduleDelay = [&](Clock::time_point deadline) {
+                hasPendingDelay = true;
+                waitDeadline = std::min(waitDeadline, deadline);
+            };
+            if (hoverEntering) {
+                scheduleDelay(hoverEnterAt +
+                              std::chrono::milliseconds(std::clamp(pcfgNow.hoverExpandDelayMs, 150, 600)));
+            }
+            if (hoverLeaving) {
+                scheduleDelay(hoverLeaveAt + std::chrono::milliseconds(std::clamp(pcfgNow.collapseDelayMs, 200, 1500)));
+            }
+            if (edgeEntering) scheduleDelay(edgeEnterAt + std::chrono::milliseconds(160));
+            if (edgeLeaving) scheduleDelay(edgeLeaveAt + std::chrono::milliseconds(900));
+            if (taskbar.hoverEntering) scheduleDelay(taskbar.hoverEnterAt + std::chrono::milliseconds(150));
+            if (sideDock.hoverEntering) scheduleDelay(sideDock.hoverEnterAt + std::chrono::milliseconds(150));
+            if (sideDock.hoverLeaving) scheduleDelay(sideDock.hoverLeaveAt + std::chrono::milliseconds(380));
+            if (quiet && settings.tier == 0 && !noTrackQuiet && !islandQuietHidden) {
+                scheduleDelay(missing + std::chrono::seconds(3));
+            }
+            if (bottom.visible && bottom.timer.active() && !bottom.timer.paused()) {
+                const uint64_t remMs = std::max<uint64_t>(1u, bottom.timer.remainingMs(GetTickCount64()));
+                scheduleDelay(now + std::chrono::milliseconds(remMs));
+            }
+            const bool hasActiveAnim = mainPaced || sidePaced || tbPaced || sigPaced;
+            const int64_t nextDeadlineNs =
+                (waitDeadline < Clock::time_point::max())
+                    ? std::chrono::duration_cast<std::chrono::nanoseconds>(waitDeadline - Clock::now()).count()
+                    : 0;
+            const auto waitPlan = island_interaction::computeIdleWaitPlan(island_interaction::IdleWaitInputs{
+                .hasActiveAnimation = hasActiveAnim,
+                .hasPendingDelay = hasPendingDelay,
+                .hasStandby1Hz = false,
+                .hasRenderRetry = retryPaced,
+                .nextDeadlineNs = nextDeadlineNs,
+            });
+            if (waitPlan.armWaitableTimer) {
                 LARGE_INTEGER due{};
-                due.QuadPart = -std::max<INT64>(
-                    1, std::chrono::duration_cast<std::chrono::nanoseconds>(waitDeadline - Clock::now()).count() / 100);
+                due.QuadPart = -std::max<INT64>(1, waitPlan.timerDueNs / 100);
                 if (!SetWaitableTimer(timer.get(), &due, 0, nullptr, nullptr, FALSE))
                     throw HRESULT_FROM_WIN32(GetLastError());
                 timerArmed = true;
@@ -4966,8 +5267,9 @@ struct Host {
                 timerArmed = false;
             }
             HANDLE timerHandle = timer.get();
-            if (MsgWaitForMultipleObjectsEx(paced ? 1 : 0, &timerHandle, 200, QS_ALLINPUT, MWMO_INPUTAVAILABLE) ==
-                WAIT_FAILED)
+            if (MsgWaitForMultipleObjectsEx(waitPlan.armWaitableTimer ? 1 : 0,
+                                            waitPlan.armWaitableTimer ? &timerHandle : nullptr,
+                                            waitPlan.msgWaitTimeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
                 throw HRESULT_FROM_WIN32(GetLastError());
         }
     }
@@ -4979,6 +5281,42 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     Host& host = *self->owner;
     const float scale = self->dpi / 96.f;
     switch (message) {
+    case WM_SETCURSOR: {
+        if (LOWORD(lp) != HTCLIENT) return DefWindowProcW(hwnd, message, wp, lp);
+        bool interactive = false;
+        POINT pt{};
+        if (host.frame.activity && GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+            const float x = pt.x / scale;
+            const float y = pt.y / scale;
+            const auto& card = *host.frame.activity;
+            const Box hitCap = self->geom.capsuleHit.width > 0.f ? self->geom.capsuleHit : self->geom.capsule;
+            const bool inCapsule = hitCap.contains(x, y);
+            const bool inCard = self->expanded && self->geom.card.contains(x, y);
+            if (inCard) {
+                const float cx = x - self->geom.card.left;
+                const float cy = y - self->geom.card.top;
+                MusicLayout layout(self->geom.card.width, scale);
+                Control hit = Control::none;
+                if (card.card != Card::music)
+                    hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy);
+                else
+                    hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
+                if (card.card == Card::music && host.media && hit != Control::surface && hit != Control::settings &&
+                    hit != Control::translation &&
+                    (hit == Control::like || (hit == Control::seek && host.frame.live && !host.frame.live->canSeek) ||
+                     (host.frame.live && host.frame.live->key.empty()))) {
+                    hit = Control::none;
+                }
+                interactive = (hit != Control::none && hit != Control::surface);
+            } else if (inCapsule) {
+                interactive = true;
+            }
+        }
+        const auto cursorKind = island_interaction::resolveIslandCursor(interactive);
+        SetCursor(
+            LoadCursorW(nullptr, cursorKind == island_interaction::IslandCursorKind::Hand ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
     case WM_GETOBJECT: {
         LRESULT uiaRes = 0;
         if (self->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
@@ -5205,6 +5543,39 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     Host& host = *self->owner;
     const float scale = self->dpi / 96.f;
     switch (message) {
+    case WM_SETCURSOR: {
+        if (LOWORD(lp) != HTCLIENT) return DefWindowProcW(hwnd, message, wp, lp);
+        bool interactive = false;
+        POINT pt{};
+        if (host.frame.activity && GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+            const float x = pt.x / scale;
+            const float y = pt.y / scale;
+            const auto& card = *host.frame.activity;
+            const bool inCapsule =
+                inflateEdgeHitBox(self->place.capsule, sidedock::kCanvasWidth, sidedock::kCanvasHeight).contains(x, y);
+            const bool inCard = self->expanded && self->place.card.contains(x, y);
+            if (inCard) {
+                const float cx = x - self->place.card.left;
+                const float cy = y - self->place.card.top;
+                MusicLayout layout(self->place.card.width, scale);
+                Control hit = Control::none;
+                if (card.card != Card::music)
+                    hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy);
+                else
+                    hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
+                const bool onActionMenu = card.card != Card::notice &&
+                                          single_pointer::hitExpandedIslandActionMenu(self->place.card.width,
+                                                                                      card.card == Card::music, cx, cy);
+                interactive = (hit != Control::none && hit != Control::surface) || onActionMenu;
+            } else if (inCapsule) {
+                interactive = true;
+            }
+        }
+        const auto cursorKind = island_interaction::resolveIslandCursor(interactive);
+        SetCursor(
+            LoadCursorW(nullptr, cursorKind == island_interaction::IslandCursorKind::Hand ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
     case WM_GETOBJECT: {
         LRESULT uiaRes = 0;
         if (self->uia.handleGetObject(hwnd, wp, lp, uiaRes)) return uiaRes;
