@@ -217,4 +217,94 @@ private:
     unsigned maxBackups_;
 };
 
+// Pure-C++ policy helpers for end-to-end WARP retry, power/session recovery,
+// secondary monitor backoff gating, and docked surface circuit-breaker recovery.
+
+inline constexpr std::uint32_t kPbtApmSuspend = 0x0004u;
+inline constexpr std::uint32_t kPbtApmResumeSuspend = 0x0007u;
+inline constexpr std::uint32_t kPbtApmResumeAutomatic = 0x0012u;
+
+inline constexpr std::uint32_t kWtsConsoleConnect = 0x1u;
+inline constexpr std::uint32_t kWtsConsoleDisconnect = 0x2u;
+inline constexpr std::uint32_t kWtsRemoteConnect = 0x3u;
+inline constexpr std::uint32_t kWtsRemoteDisconnect = 0x4u;
+inline constexpr std::uint32_t kWtsSessionLock = 0x7u;
+inline constexpr std::uint32_t kWtsSessionUnlock = 0x8u;
+
+enum class PowerBroadcastAction {
+    Ignore,
+    Suspend,
+    Resume,
+};
+
+enum class WtsSessionAction {
+    Ignore,
+    Lock,
+    Unlock,
+    Disconnect,
+    Connect,
+};
+
+[[nodiscard]] constexpr bool shouldRetryWarpFallback(bool ownsDevice, bool alreadyWarp) noexcept {
+    return ownsDevice && !alreadyWarp;
+}
+
+[[nodiscard]] constexpr bool shouldTriggerForcedRecovery(bool forceReset, bool hadFault, bool wasTripped) noexcept {
+    return forceReset || hadFault || wasTripped;
+}
+
+[[nodiscard]] constexpr PowerBroadcastAction classifyPowerBroadcast(std::uint32_t wparam) noexcept {
+    if (wparam == kPbtApmSuspend) return PowerBroadcastAction::Suspend;
+    if (wparam == kPbtApmResumeAutomatic || wparam == kPbtApmResumeSuspend) return PowerBroadcastAction::Resume;
+    return PowerBroadcastAction::Ignore;
+}
+
+[[nodiscard]] constexpr WtsSessionAction classifyWtsSessionChange(std::uint32_t wparam) noexcept {
+    switch (wparam) {
+    case kWtsSessionLock:
+        return WtsSessionAction::Lock;
+    case kWtsSessionUnlock:
+        return WtsSessionAction::Unlock;
+    case kWtsConsoleDisconnect:
+    case kWtsRemoteDisconnect:
+        return WtsSessionAction::Disconnect;
+    case kWtsConsoleConnect:
+    case kWtsRemoteConnect:
+        return WtsSessionAction::Connect;
+    default:
+        return WtsSessionAction::Ignore;
+    }
+}
+
+[[nodiscard]] constexpr bool shouldSuspendSecondaryIslands(bool secondarySuspended, bool mainRetryBackoffActive,
+                                                           bool mainRendererActive) noexcept {
+    return secondarySuspended || mainRetryBackoffActive || !mainRendererActive;
+}
+
+[[nodiscard]] inline bool canAttemptDockedRender(const RenderCircuitBreaker& breaker,
+                                                 RenderCircuitBreaker::Clock::time_point renderRetry,
+                                                 RenderCircuitBreaker::Clock::time_point now) noexcept {
+    return !breaker.isTripped() && now >= renderRetry;
+}
+
+[[nodiscard]] inline bool hasPendingDockedRetry(const RenderCircuitBreaker& breaker,
+                                                RenderCircuitBreaker::Clock::time_point renderRetry,
+                                                RenderCircuitBreaker::Clock::time_point now) noexcept {
+    return !breaker.isTripped() && renderRetry > now;
+}
+
+[[nodiscard]] constexpr bool needsDockedSwapchainRebuild(std::uint32_t currentDpi, std::uint32_t targetDpi,
+                                                         bool dpiRebuildPending, bool rendererActive) noexcept {
+    return currentDpi != targetDpi || dpiRebuildPending || !rendererActive;
+}
+
+[[nodiscard]] inline RenderFailureDecision
+recordDockedRenderFailure(RenderCircuitBreaker& breaker, RenderCircuitBreaker::Clock::time_point& renderRetry,
+                          RenderCircuitBreaker::Clock::time_point failNow, std::string_view detail,
+                          std::uint32_t hresult = 0) {
+    const auto decision = breaker.recordFailure(failNow, detail, hresult);
+    renderRetry = decision.tripped ? RenderCircuitBreaker::Clock::time_point{} : (failNow + decision.retryDelay);
+    return decision;
+}
+
 } // namespace island

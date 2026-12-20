@@ -92,8 +92,17 @@ bool revealStrip(RECT taskbar, RECT monitor);
 /// 检测任务栏所在显示器边缘（ABE_LEFT / ABE_TOP / ABE_RIGHT / ABE_BOTTOM）。
 TaskbarEdge detectTaskbarEdge(RECT taskbar, RECT monitor) noexcept;
 
+/// 判断任务栏是否为竖向停靠（高 > 宽）。
+bool isVerticalTaskbar(RECT taskbar) noexcept;
+
 /// 判断任务栏是否为竖向停靠（左侧 ABE_LEFT 或右侧 ABE_RIGHT）。
 bool isVerticalTaskbar(RECT taskbar, RECT monitor) noexcept;
+
+/// 计算两个 RECT 的交集面积（无交集返回 0）。
+int64_t rectIntersectionArea(RECT a, RECT b) noexcept;
+
+/// 在多个显示器矩形中选择与任务栏交集面积最大的显示器索引（用于上下堆叠多屏共享边归属，无交集返回 -1）。
+int selectMonitorByIntersectionArea(RECT taskbar, const RECT* monitors, size_t count) noexcept;
 
 /// 判断任务栏是否停靠在显示器顶部。
 bool topDock(RECT taskbar, RECT monitor);

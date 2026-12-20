@@ -675,6 +675,56 @@ static void testTaskbarHoverCollapseAndDpiRegion() {
     TEST_CHECK(key144Expanded.r2 > key96Expanded.r2 && key144Expanded.b2 > key96Expanded.b2);
 }
 
+static void testVerticalSuppressionAutoHideAndStackedMonitors() {
+    // 1. Vertical taskbar detection (1-arg and 2-arg) + defensive Hidden tier in computeDockPlacement.
+    const RECT primaryMon{0, 0, 1920, 1080};
+    const RECT leftTb{0, 0, 62, 1080};
+    const RECT rightTb{1858, 0, 1920, 1080};
+    const RECT bottomTb{0, 1032, 1920, 1080};
+    TEST_CHECK(isVerticalTaskbar(leftTb));
+    TEST_CHECK(isVerticalTaskbar(rightTb));
+    TEST_CHECK(!isVerticalTaskbar(bottomTb));
+    TEST_CHECK(isVerticalTaskbar(leftTb, primaryMon));
+    TEST_CHECK(isVerticalTaskbar(rightTb, primaryMon));
+    TEST_CHECK(!isVerticalTaskbar(bottomTb, primaryMon));
+
+    TaskbarProbe verticalProbe{};
+    verticalProbe.taskbar = leftTb;
+    verticalProbe.centered = false;
+    const DockPlacement verticalDock =
+        computeDockPlacement(verticalProbe, L"Auto", 0.0, taskbarCanvasWidth, 340.0, 404.0, 1.0, true);
+    TEST_CHECK(verticalDock.spaceTier == TaskbarSpaceTier::Hidden);
+    TEST_CHECK(verticalDock.availableWidthDp == 0.0);
+
+    // 2. Auto-hide taskbar with maximized captioned window vs borderless fullscreen.
+    TEST_CHECK(!fullscreenFrame(primaryMon, primaryMon, true));
+    TEST_CHECK(fullscreenFrame(primaryMon, primaryMon, false));
+    TEST_CHECK(!fullscreenFrame(RECT{0, 0, 1920, 1040}, primaryMon, false));
+
+    // 3. Vertically stacked monitors: top [0, 0, 1920, 1080] and bottom [0, 1080, 1920, 2160].
+    const RECT stacked[2] = {
+        RECT{0, 0, 1920, 1080},
+        RECT{0, 1080, 1920, 2160},
+    };
+    // Collapsed auto-hide strip at bottom of top monitor (2px inside top monitor).
+    const RECT topCollapsed{0, 1078, 1920, 1080};
+    TEST_CHECK(rectIntersectionArea(topCollapsed, stacked[0]) == 1920LL * 2LL);
+    TEST_CHECK(rectIntersectionArea(topCollapsed, stacked[1]) == 0);
+    TEST_CHECK(selectMonitorByIntersectionArea(topCollapsed, stacked, 2) == 0);
+
+    // Collapsed auto-hide strip at top of bottom monitor (2px inside bottom monitor).
+    const RECT bottomTopCollapsed{0, 1080, 1920, 1082};
+    TEST_CHECK(selectMonitorByIntersectionArea(bottomTopCollapsed, stacked, 2) == 1);
+
+    // Shared-edge straddling strip with larger area in bottom monitor (1px top, 3px bottom).
+    const RECT straddleBottom{0, 1079, 1920, 1083};
+    TEST_CHECK(selectMonitorByIntersectionArea(straddleBottom, stacked, 2) == 1);
+
+    // Off-screen rect returns -1 so caller falls back to MonitorFromWindow.
+    const RECT offscreen{5000, 5000, 5100, 5048};
+    TEST_CHECK(selectMonitorByIntersectionArea(offscreen, stacked, 2) == -1);
+}
+
 int main() {
     testIdleStateMachineAndFallback();
     testTaskbarFittsAndAvoidance();
@@ -682,6 +732,7 @@ int main() {
     testLoopCachesAndGates();
     testUnifiedIdleVisibilityAndNoticeOverride();
     testTaskbarHoverCollapseAndDpiRegion();
+    testVerticalSuppressionAutoHideAndStackedMonitors();
     testHandleLeakZeroRegression();
     std::puts("idle_and_taskbar_test: ALL PASS");
     return 0;

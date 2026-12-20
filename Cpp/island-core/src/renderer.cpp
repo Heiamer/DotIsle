@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "render_recovery.h"
 #include "apple_hig.h"
 #include "a11y_policy.h"
 #include "island_interaction.h"
@@ -45,13 +46,17 @@ struct Renderer::Device {
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDWriteFactory5> write;
     ComPtr<IDWriteFontCollection1> collection;
+    bool warp = false;
 
-    Device() {
+    explicit Device(bool forceWarp = false) {
         auto create = [&](D3D_DRIVER_TYPE driver) {
             return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
                                      D3D11_SDK_VERSION, gpu.ReleaseAndGetAddressOf(), nullptr, nullptr);
         };
-        if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE))) check(create(D3D_DRIVER_TYPE_WARP));
+        if (forceWarp || FAILED(create(D3D_DRIVER_TYPE_HARDWARE))) {
+            check(create(D3D_DRIVER_TYPE_WARP));
+            warp = true;
+        }
     }
 
     IDCompositionDevice* ensureComposition() {
@@ -6276,9 +6281,21 @@ void Renderer::ResetRenderer() {
     paused = false;
 }
 void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor, float surfaceWidth, float surfaceHeight) {
-    if ((!anchor || !anchor->resources) && !retainedDevice) retainedDevice = std::make_unique<Device>();
+    const bool ownsDevice = (!anchor || !anchor->resources);
+    if (ownsDevice && !retainedDevice) retainedDevice = std::make_unique<Device>(false);
     auto next = std::make_unique<Resources>();
-    next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
+    try {
+        next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
+    } catch (HRESULT) {
+        if (shouldRetryWarpFallback(ownsDevice, retainedDevice && retainedDevice->warp)) {
+            retainedDevice.reset();
+            retainedDevice = std::make_unique<Device>(true);
+            next = std::make_unique<Resources>();
+            next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
+        } else {
+            throw;
+        }
+    }
     resources = std::move(next);
     paused = false;
 }

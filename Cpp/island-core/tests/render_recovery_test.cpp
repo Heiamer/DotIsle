@@ -128,6 +128,102 @@ void testRotatingRenderLogPreservesAndCapsSize() {
     fs::remove_all(tempDir, ec);
 }
 
+void testWarpFallbackAndForcedRecoveryPolicies() {
+    // Non-anchor hardware device retries WARP once; already-WARP or anchor-shared does not.
+    expect(island::shouldRetryWarpFallback(true, false), "owned hardware device should retry WARP");
+    expect(!island::shouldRetryWarpFallback(true, true), "already-WARP device should not retry WARP again");
+    expect(!island::shouldRetryWarpFallback(false, false), "anchor-shared device should not allocate standalone WARP");
+
+    // Forced recovery triggers even with zero prior faults.
+    expect(island::shouldTriggerForcedRecovery(true, false, false), "forceReset must trigger recovery with 0 faults");
+    expect(!island::shouldTriggerForcedRecovery(false, false, false), "non-forced clean state should no-op");
+    expect(island::shouldTriggerForcedRecovery(false, true, false), "prior fault should trigger recovery");
+    expect(island::shouldTriggerForcedRecovery(false, false, true), "tripped breaker should trigger recovery");
+
+    // Power broadcast classification.
+    expect(island::classifyPowerBroadcast(island::kPbtApmSuspend) == island::PowerBroadcastAction::Suspend,
+           "PBT_APMSUSPEND should classify as Suspend");
+    expect(island::classifyPowerBroadcast(island::kPbtApmResumeAutomatic) == island::PowerBroadcastAction::Resume,
+           "PBT_APMRESUMEAUTOMATIC should classify as Resume");
+    expect(island::classifyPowerBroadcast(island::kPbtApmResumeSuspend) == island::PowerBroadcastAction::Resume,
+           "PBT_APMRESUMESUSPEND should classify as Resume");
+    expect(island::classifyPowerBroadcast(0x9999u) == island::PowerBroadcastAction::Ignore,
+           "unrelated power broadcast should be ignored");
+
+    // WTS session change classification.
+    expect(island::classifyWtsSessionChange(island::kWtsSessionLock) == island::WtsSessionAction::Lock,
+           "WTS_SESSION_LOCK should classify as Lock");
+    expect(island::classifyWtsSessionChange(island::kWtsSessionUnlock) == island::WtsSessionAction::Unlock,
+           "WTS_SESSION_UNLOCK should classify as Unlock");
+    expect(island::classifyWtsSessionChange(island::kWtsConsoleDisconnect) == island::WtsSessionAction::Disconnect,
+           "WTS_CONSOLE_DISCONNECT should classify as Disconnect");
+    expect(island::classifyWtsSessionChange(island::kWtsRemoteDisconnect) == island::WtsSessionAction::Disconnect,
+           "WTS_REMOTE_DISCONNECT should classify as Disconnect");
+    expect(island::classifyWtsSessionChange(island::kWtsConsoleConnect) == island::WtsSessionAction::Connect,
+           "WTS_CONSOLE_CONNECT should classify as Connect");
+    expect(island::classifyWtsSessionChange(island::kWtsRemoteConnect) == island::WtsSessionAction::Connect,
+           "WTS_REMOTE_CONNECT should classify as Connect");
+    expect(island::classifyWtsSessionChange(0xFFu) == island::WtsSessionAction::Ignore,
+           "unknown WTS event should be ignored");
+
+    // Secondary islands must suspend during main backoff or inactive main renderer.
+    expect(!island::shouldSuspendSecondaryIslands(false, false, true),
+           "secondary islands allowed when main is healthy and active");
+    expect(island::shouldSuspendSecondaryIslands(true, false, true),
+           "secondary islands suspended when vis.secondarySuspended is true");
+    expect(island::shouldSuspendSecondaryIslands(false, true, true),
+           "secondary islands suspended during main retry backoff");
+    expect(island::shouldSuspendSecondaryIslands(false, false, false),
+           "secondary islands suspended when main renderer is inactive");
+}
+
+void testDockedSurfaceRecoveryAndDpiRebuild() {
+    island::RenderCircuitBreaker breaker;
+    Clock::time_point retryAt{};
+    const auto t0 = Clock::now();
+
+    expect(island::canAttemptDockedRender(breaker, retryAt, t0), "clean docked surface should be allowed to render");
+    expect(!island::hasPendingDockedRetry(breaker, retryAt, t0), "clean docked surface has no pending retry");
+
+    // 5 failures follow exponential backoff and gate retries until retryAt.
+    const std::array<long long, 5> expectedMs{100, 250, 500, 1000, 2000};
+    auto now = t0;
+    for (std::size_t i = 0; i < expectedMs.size(); ++i) {
+        const auto d =
+            island::recordDockedRenderFailure(breaker, retryAt, now, "taskbar HRESULT 0x887A0005", 0x887A0005u);
+        expect(!d.tripped && d.retryDelay.count() == expectedMs[i], "docked backoff mismatch");
+        expect(!island::canAttemptDockedRender(breaker, retryAt, now + std::chrono::milliseconds(expectedMs[i] - 1)),
+               "docked surface must be gated before retry deadline");
+        expect(island::hasPendingDockedRetry(breaker, retryAt, now + std::chrono::milliseconds(expectedMs[i] - 1)),
+               "docked surface must report pending retry before deadline");
+        now += std::chrono::milliseconds(expectedMs[i]);
+        expect(island::canAttemptDockedRender(breaker, retryAt, now),
+               "docked surface should be allowed at retry deadline");
+    }
+
+    // 6th consecutive failure trips the docked breaker and disarms wait retries.
+    const auto tripped =
+        island::recordDockedRenderFailure(breaker, retryAt, now, "taskbar HRESULT 0x887A0005", 0x887A0005u);
+    expect(tripped.tripped && tripped.newlyTripped, "6th docked failure must trip breaker");
+    expect(!island::canAttemptDockedRender(breaker, retryAt, now + std::chrono::hours(1)),
+           "tripped docked breaker must stay gated until reset");
+    expect(!island::hasPendingDockedRetry(breaker, retryAt, now), "tripped docked breaker must not arm waitable timer");
+
+    // Resetting (WM_DPICHANGED / WM_DISPLAYCHANGE / recoverRenderer) restores docked rendering.
+    expect(breaker.reset(), "docked breaker reset should report prior fault");
+    retryAt = Clock::time_point{};
+    expect(island::canAttemptDockedRender(breaker, retryAt, now), "reset docked surface should render immediately");
+
+    // DPI rebuild trigger: even if dpi == targetDpi, dpiRebuildPending or !rendererActive forces swapchain rebuild.
+    expect(!island::needsDockedSwapchainRebuild(144u, 144u, false, true),
+           "matching DPI with active renderer and no pending flag should not rebuild");
+    expect(island::needsDockedSwapchainRebuild(96u, 144u, false, true), "DPI mismatch must trigger rebuild");
+    expect(island::needsDockedSwapchainRebuild(144u, 144u, true, true),
+           "dpiRebuildPending must force swapchain rebuild even when dpi == targetDpi");
+    expect(island::needsDockedSwapchainRebuild(144u, 144u, false, false),
+           "inactive renderer must trigger swapchain rebuild");
+}
+
 } // namespace
 
 int main() {
@@ -135,6 +231,8 @@ int main() {
     testStabilityWindowAndTransientRecovery();
     testManualAndSystemReset();
     testRotatingRenderLogPreservesAndCapsSize();
+    testWarpFallbackAndForcedRecoveryPolicies();
+    testDockedSurfaceRecoveryAndDpiRebuild();
     std::cout << "[PASS] render_recovery_test\n";
     return 0;
 }

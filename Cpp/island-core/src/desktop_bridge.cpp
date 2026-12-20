@@ -45,10 +45,12 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <imm.h>
+#include <wtsapi32.h>
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "imm32.lib")
+#pragma comment(lib, "wtsapi32.lib")
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -5147,6 +5149,7 @@ struct WidgetWindow {
     double revision = 0;
     widget_snapshot::WidgetSnapshotStamp snapshotStamp{};
     bool locked = false;
+    bool wtsRegistered = false;
     Object timer{nullptr};
     Text previousClock;
     ULONGLONG tickStarted = 0;
@@ -7388,6 +7391,10 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_DESTROY:
         if (self) {
+            if (self->wtsRegistered) {
+                WTSUnRegisterSessionNotification(hwnd);
+                self->wtsRegistered = false;
+            }
             if (self->snapPreview) self->snapPreview->hide();
             self->uia.disconnect();
         }
@@ -7799,6 +7806,35 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wakeWidgetLoop();
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    case WM_POWERBROADCAST: {
+        const auto action = island::classifyPowerBroadcast(static_cast<std::uint32_t>(wp));
+        if (action != island::PowerBroadcastAction::Ignore) {
+            if (self) {
+                self->renderCache.reset();
+                self->renderBreaker.reset();
+                self->dirty = true;
+                self->nextPaint = 0;
+            }
+            g_hcRepaintNeeded.store(true, std::memory_order_release);
+            wakeWidgetLoop();
+        }
+        return TRUE;
+    }
+    case WM_WTSSESSION_CHANGE: {
+        const auto action = island::classifyWtsSessionChange(static_cast<std::uint32_t>(wp));
+        if (action == island::WtsSessionAction::Unlock || action == island::WtsSessionAction::Connect ||
+            action == island::WtsSessionAction::Disconnect) {
+            if (self) {
+                self->renderCache.reset();
+                self->renderBreaker.reset();
+                self->dirty = true;
+                self->nextPaint = 0;
+            }
+            g_hcRepaintNeeded.store(true, std::memory_order_release);
+            wakeWidgetLoop();
+        }
+        return 0;
+    }
     case WM_WINDOWPOSCHANGING: {
         auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
         if (pos && !(pos->flags & SWP_NOZORDER)) pos->hwndInsertAfter = HWND_BOTTOM;
@@ -8173,6 +8209,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, dpiPx.cx, dpiPx.cy,
                                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
                             ww->workArea = availableSpace(ww->x, ww->y);
+                            ww->wtsRegistered =
+                                (WTSRegisterSessionNotification(ww->hwnd, NOTIFY_FOR_THIS_SESSION) != FALSE);
                         }
                         ww->dirty = true;
                         it = windows.emplace(id, std::move(ww)).first;
