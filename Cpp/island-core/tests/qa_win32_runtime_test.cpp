@@ -17,6 +17,11 @@ HRESULT createFileDataObjectForTest(const std::vector<std::wstring>& paths, DWOR
                                     IDataObject** out) noexcept;
 }
 
+namespace island::qa_test {
+void runStartupSignatureOverlayLifecycleTest();
+void runStartupSignatureOverlayStressTest();
+} // namespace island::qa_test
+
 namespace {
 
 using namespace island;
@@ -77,10 +82,22 @@ void testFloatingMenuLifecycle() {
         expect(choice == 0u, "showFloatingMenu should return 0 on WM_QUIT");
         expect(elapsedMs < 5000, "showFloatingMenu took too long on WM_QUIT");
 
-        MSG quitMsg{};
-        const BOOL gotQuit = PeekMessageW(&quitMsg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
-        expect(gotQuit != FALSE, "WM_QUIT was swallowed by showFloatingMenu");
-        expect(quitMsg.wParam == 42u, "WM_QUIT wParam mismatch after showFloatingMenu");
+        // showFloatingMenu posts a trailing WM_NULL to owner before returning.
+        // Win32 only synthesizes WM_QUIT once all posted messages are drained, so drain until WM_QUIT.
+        bool sawQuit = false;
+        WPARAM quitCode = 0;
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                sawQuit = true;
+                quitCode = msg.wParam;
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        expect(sawQuit, "WM_QUIT was swallowed by showFloatingMenu");
+        expect(quitCode == 42u, "WM_QUIT wParam mismatch after showFloatingMenu");
         DestroyWindow(owner);
     }
 
@@ -94,6 +111,8 @@ void testFloatingMenuLifecycle() {
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         expect(choice == 0u, "showFloatingMenu should return 0 on external owner destroy");
         expect(elapsedMs < 5000, "showFloatingMenu hung on external owner destroy");
+        // On non-interactive headless CI desktops, ShowWindow/SetForegroundWindow may synchronously dismiss
+        // the popup via WM_ACTIVATE(WA_INACTIVE) before pumping kMsgDestroyOwner; drain it to verify cleanup.
         MSG pending{};
         while (PeekMessageW(&pending, owner, kMsgDestroyOwner, kMsgDestroyOwner, PM_REMOVE)) {
             TranslateMessage(&pending);
@@ -160,6 +179,7 @@ void testFileDataObjectSetDataContract() {
         return effect;
     };
 
+    // 4A. Unknown format + fRelease = TRUE must return E_NOTIMPL without freeing caller's STGMEDIUM.
     {
         FORMATETC fmt{};
         fmt.cfFormat = CF_UNICODETEXT;
@@ -187,6 +207,7 @@ void testFileDataObjectSetDataContract() {
     prefFmt.lindex = -1;
     prefFmt.tymed = TYMED_HGLOBAL;
 
+    // 4B. Zero-byte HGLOBAL (guaranteed GlobalSize == 0 < sizeof(DWORD)) must not overwrite preferredEffect_.
     {
         STGMEDIUM zeroMed{};
         zeroMed.tymed = TYMED_HGLOBAL;
@@ -199,6 +220,7 @@ void testFileDataObjectSetDataContract() {
         expect(readPreferredEffect(prefFmt) == DROPEFFECT_COPY, "0-byte HGLOBAL must not overwrite preferredEffect_");
     }
 
+    // 4C. Short 1-byte HGLOBAL must never read out-of-bounds; if GlobalSize < sizeof(DWORD), preserve effect.
     {
         STGMEDIUM shortMed{};
         shortMed.tymed = TYMED_HGLOBAL;
@@ -216,6 +238,7 @@ void testFileDataObjectSetDataContract() {
         }
     }
 
+    // 4D. Valid DWORD HGLOBAL must update preferredEffect_ to DROPEFFECT_MOVE.
     {
         STGMEDIUM validMed{};
         validMed.tymed = TYMED_HGLOBAL;
@@ -233,6 +256,76 @@ void testFileDataObjectSetDataContract() {
     dataObj->Release();
 }
 
+void testWin32RuntimeStressLoop() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / (L"dotisle_qa_stress_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    // 5A. Repeated StartupSignatureOverlay start + external DestroyWindow + idempotent destroy cycles.
+    qa_test::runStartupSignatureOverlayStressTest();
+
+    // 5B. Repeated saveJson sharing-lock contention retry cycles.
+    const fs::path target = dir / L"stress_state.json";
+    for (int i = 0; i < 3; ++i) {
+        HANDLE lock = CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        expect(lock != INVALID_HANDLE_VALUE, "stress: failed to lock stress_state.json");
+        std::thread releaser([lock]() {
+            Sleep(25);
+            CloseHandle(lock);
+        });
+        try {
+            Object payload;
+            payload.SetNamedValue(L"iter", num(i + 1));
+            payload.SetNamedValue(L"ok", flag(true));
+            saveJson(target, payload);
+        } catch (...) {
+            if (releaser.joinable()) releaser.join();
+            fs::remove_all(dir, ec);
+            throw;
+        }
+        if (releaser.joinable()) releaser.join();
+        auto parsed = Object::Parse(readJson(target));
+        expect(static_cast<int>(parsed.GetNamedNumber(L"iter", 0)) == i + 1, "stress: saved iter mismatch");
+    }
+
+    // 5C. Repeated COM FileDataObject::SetData ownership & short-HGLOBAL boundary checks.
+    const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+    expect(cfPreferred != 0, "stress: RegisterClipboardFormatW failed");
+    IDataObject* dataObj = nullptr;
+    HRESULT hr = dnd::createFileDataObjectForTest({L"C:\\temp\\qa_stress.txt"}, DROPEFFECT_COPY, &dataObj);
+    expect(SUCCEEDED(hr) && dataObj != nullptr, "stress: createFileDataObjectForTest failed");
+    for (int i = 0; i < 10; ++i) {
+        FORMATETC unknownFmt{};
+        unknownFmt.cfFormat = CF_UNICODETEXT;
+        unknownFmt.dwAspect = DVASPECT_CONTENT;
+        unknownFmt.lindex = -1;
+        unknownFmt.tymed = TYMED_HGLOBAL;
+        STGMEDIUM med{};
+        med.tymed = TYMED_HGLOBAL;
+        med.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 16);
+        expect(med.hGlobal != nullptr, "stress: GlobalAlloc failed");
+        expect(dataObj->SetData(&unknownFmt, &med, TRUE) == E_NOTIMPL, "stress: unknown SetData must return E_NOTIMPL");
+        expect(GlobalSize(med.hGlobal) >= 16, "stress: unknown SetData freed caller STGMEDIUM");
+        ReleaseStgMedium(&med);
+
+        FORMATETC prefFmt{};
+        prefFmt.cfFormat = cfPreferred;
+        prefFmt.dwAspect = DVASPECT_CONTENT;
+        prefFmt.lindex = -1;
+        prefFmt.tymed = TYMED_HGLOBAL;
+        STGMEDIUM shortMed{};
+        shortMed.tymed = TYMED_HGLOBAL;
+        shortMed.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 1);
+        expect(shortMed.hGlobal != nullptr, "stress: short GlobalAlloc failed");
+        expect(SUCCEEDED(dataObj->SetData(&prefFmt, &shortMed, TRUE)), "stress: short SetData failed");
+    }
+    dataObj->Release();
+    fs::remove_all(dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -240,11 +333,17 @@ int main() {
     int code = 0;
     try {
         testFloatingMenuLifecycle();
-        std::puts("[PASS] FloatingMenuLifecycle");
+        std::puts("[PASS] 1/5 FloatingMenuLifecycle (WM_QUIT passthrough + external owner WM_DESTROY)");
+        qa_test::runStartupSignatureOverlayLifecycleTest();
+        std::puts(
+            "[PASS] 2/5 StartupSignatureOverlayLifecycle (compact rect + WS_EX_TRANSPARENT + idempotent destroy)");
         testSaveJsonTransientSharingLockRetry();
-        std::puts("[PASS] SaveJsonTransientSharingLockRetry");
+        std::puts("[PASS] 3/5 SaveJsonTransientSharingLockRetry (40ms sharing lock backoff retry)");
         testFileDataObjectSetDataContract();
-        std::puts("[PASS] FileDataObjectSetDataContract");
+        std::puts("[PASS] 4/5 FileDataObjectSetDataContract (E_NOTIMPL ownership + 1-byte HGLOBAL guard)");
+        testWin32RuntimeStressLoop();
+        std::puts("[PASS] 5/5 Win32RuntimeStressLoop (repeated overlay/saveJson/COM stress cycles)");
+        std::puts("qa_win32_runtime_test passed (5/5)");
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "qa_win32_runtime_test failed: %s\n", failure.what());
         code = 1;
