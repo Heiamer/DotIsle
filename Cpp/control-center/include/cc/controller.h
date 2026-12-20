@@ -114,6 +114,7 @@ private:
         bool liveConnected = false;
         bool renderHealthTripped = false;
         std::string systemStatusBanner{};
+        StatusBannerSeverity systemStatusBannerSeverity = StatusBannerSeverity::Info;
         std::string selectedWidgetId{};
         std::string recordingHotkeyKey{};
         std::string focusedId{};
@@ -176,6 +177,11 @@ private:
         bool calendarHasActiveReminder = false;
         std::string calendarActiveReminderCountdown{};
         std::string calendarSourcesDigest{};
+        std::string calendarSourceTypeInput{};
+        std::string calendarSourceNameValue{};
+        std::string calendarSourceUrlValue{};
+        std::string calendarSourceUsernameValue{};
+        std::string calendarSourceCredentialValue{};
 
         bool operator==(const LayoutSignature&) const = default;
     };
@@ -211,6 +217,7 @@ private:
     bool submitCustomNotifApp();
     bool submitCustomQuotaSource();
     bool submitImapAccount();
+    bool submitCalendarSource();
     bool submitSearchJump();
     void emitSetting(std::string_view key, const JsonValue& value);
     void emitAction(std::string_view command);

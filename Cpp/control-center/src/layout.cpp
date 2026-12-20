@@ -330,11 +330,6 @@ void buildSearchResultsCard(YogaBuilder& yb, YGNodeRef contentCol, const Control
     }
 }
 
-bool isErrorStatusBannerText(std::string_view msg) noexcept {
-    return msg.contains("失败") || msg.contains("错误") || msg.contains("冲突") || msg.contains("无法") ||
-           msg.contains("异常") || msg.contains("未找到") || msg.contains("熔断") || msg.contains("拒绝");
-}
-
 void buildGlobalStatusBanner(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterState& state,
                              const ThemeTokens& theme, bool twoCol) {
     const bool renderTripped = state.live.connected && state.live.renderHealth.tripped;
@@ -386,7 +381,7 @@ void buildGlobalStatusBanner(YogaBuilder& yb, YGNodeRef contentCol, const Contro
         actionDanger = true;
         actionWidth = 116.0f;
     } else if (offline) {
-        banner.danger = hasStatusMsg && isErrorStatusBannerText(state.systemStatusBanner);
+        banner.danger = hasStatusMsg && state.systemStatusBannerSeverity == StatusBannerSeverity::Error;
         banner.active = false;
         banner.icon = IconId::Island;
         banner.title = "灵动岛未运行 · 离线模式";
@@ -400,12 +395,31 @@ void buildGlobalStatusBanner(YogaBuilder& yb, YGNodeRef contentCol, const Contro
         actionDanger = false;
         actionWidth = 124.0f;
     } else {
-        banner.danger = isErrorStatusBannerText(state.systemStatusBanner);
-        banner.active = !banner.danger;
-        banner.icon = banner.danger ? IconId::Bell : IconId::Check;
-        banner.title = banner.danger ? "操作提示" : "状态提示";
+        switch (state.systemStatusBannerSeverity) {
+        case StatusBannerSeverity::Error:
+            banner.danger = true;
+            banner.active = false;
+            banner.icon = IconId::Bell;
+            banner.title = "操作提示";
+            banner.badge = "异常";
+            break;
+        case StatusBannerSeverity::Warning:
+            banner.danger = false;
+            banner.active = false;
+            banner.icon = IconId::Bell;
+            banner.title = "操作提示";
+            banner.badge = "提示";
+            break;
+        case StatusBannerSeverity::Info:
+        default:
+            banner.danger = false;
+            banner.active = true;
+            banner.icon = IconId::Check;
+            banner.title = "状态提示";
+            banner.badge = "已同步";
+            break;
+        }
         banner.subtitle = state.systemStatusBanner;
-        banner.badge = banner.danger ? "异常" : "已同步";
         actionId = "btn_global_dismiss_banner";
         actionTitle = "知道了";
         actionIcon = IconId::Check;

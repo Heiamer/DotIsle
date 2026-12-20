@@ -1,12 +1,16 @@
 #include "cc/runtime_bridge.h"
+#include "cc/async_bridge_worker.h"
 #include "cc/i18n.h"
 
 #include "test_check.h"
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -714,6 +718,106 @@ int main() {
             threw = true;
         }
         CC_CHECK(!threw);
+    }
+
+    // 10. AsyncBridgeWorker offloading: slow/offline IPC latency regression + applyCommandResult reconciliation
+    {
+        using namespace std::chrono_literals;
+        const fs::path asyncData = root / "async_offload_data";
+        fs::create_directories(asyncData, ec);
+
+        auto slowOfflineIpc = [](std::string_view, const JsonValue&) -> IpcResponse {
+            std::this_thread::sleep_for(60ms);
+            return IpcResponse{false, "offline", JsonValue::object(), true};
+        };
+
+        // 10a. Baseline synchronous path (no AsyncBridgeWorker): blocks caller >= 55ms
+        {
+            ControlCenterState syncState{};
+            syncState.store.settings().language = "zh-CN";
+            RuntimeBridge syncBridge(syncState, slowOfflineIpc, asyncData / "sync");
+            auto syncCb = syncBridge.makeCallbacks();
+            const auto t0 = std::chrono::steady_clock::now();
+            syncCb.onExtensionCommand("setPomodoroConfig", JsonValue::object());
+            const auto elapsedMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            CC_CHECK(elapsedMs >= 50);
+        }
+
+        // 10b. AsyncBridgeWorker attached: all UI commands return in < 15ms and reconcile via applyCommandResult
+        {
+            ControlCenterState asyncState{};
+            asyncState.store.settings().language = "zh-CN";
+
+            std::atomic<int> resultNotified{0};
+            std::atomic<int> bgCalls{0};
+            AsyncBridgeConfig cfg{};
+            cfg.debounceDelay = 20ms;
+            cfg.autoStartPoll = false;
+            AsyncBridgeCallbacks wCbs{};
+            wCbs.onCommandResult = [&]() { resultNotified.fetch_add(1, std::memory_order_relaxed); };
+
+            AsyncBridgeWorker worker(
+                [&](std::string_view cmd, const JsonValue&) -> IpcResponse {
+                    std::this_thread::sleep_for(40ms);
+                    bgCalls.fetch_add(1, std::memory_order_relaxed);
+                    if (cmd == "aiSessionApprovalDecision") {
+                        return IpcResponse{false, "offline", JsonValue::object(), true};
+                    }
+                    if (cmd == "collectLogs") {
+                        return IpcResponse{false, "offline", JsonValue::object(), true};
+                    }
+                    if (cmd == "reloadPlugins") {
+                        return IpcResponse{false, "offline", JsonValue::object(), true};
+                    }
+                    return IpcResponse{true, {}, JsonValue::object(), false};
+                },
+                std::move(wCbs), cfg);
+
+            RuntimeBridge asyncBridge(asyncState, slowOfflineIpc, asyncData / "async");
+            asyncBridge.setAsyncWorker(&worker);
+            auto cb = asyncBridge.makeCallbacks();
+
+            const auto t0 = std::chrono::steady_clock::now();
+            // Coalesced extension slider mutations
+            for (int i = 0; i < 5; ++i) {
+                JsonValue p = JsonValue::object();
+                p.set("reminderLeadMinutes", 5 + i);
+                cb.onExtensionCommand("setCalendarConfig", p);
+            }
+            // Ordered commands: hotkey, reloadPlugins, offline AI decision, collectLogs
+            cb.onSettingChanged("IslandToggleVisibleHotkey", JsonValue("Ctrl+Alt+D"));
+            cb.onExtensionCommand("reloadPlugins", JsonValue(nullptr));
+            JsonValue dec = JsonValue::object();
+            dec.set("sessionId", "sess-async");
+            dec.set("approvalId", "ap-async");
+            dec.set("decision", "approve");
+            cb.onExtensionCommand("aiSessionApprovalDecision", dec);
+            cb.onSystemCommand("collectLogs", JsonValue(nullptr));
+
+            const auto submitMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            // Entire burst of 9 UI-thread commands must return well under a single 40ms IPC round-trip
+            CC_CHECK(submitMs < 20);
+
+            worker.flush();
+            asyncBridge.setAsyncWorker(nullptr);
+            worker.stop();
+
+            const auto completed = worker.takeCompletedCommands();
+            CC_CHECK(completed.size() == 4);
+            for (const auto& res : completed) {
+                asyncBridge.applyCommandResult(res);
+            }
+            // Offline AI decision file written on worker thread and reconciled to feedback
+            CC_CHECK(fs::exists(asyncData / "async" / "ai-sessions"));
+            CC_CHECK(!asyncState.live.aiSessionFeedback.empty());
+            // Offline diagnostics export completed and surfaced status banner with Info severity
+            CC_CHECK(!asyncState.systemStatusBanner.empty());
+            CC_CHECK(asyncState.systemStatusBannerSeverity == StatusBannerSeverity::Info);
+            CC_CHECK(resultNotified.load() >= 4);
+            CC_CHECK(bgCalls.load() >= 5);
+        }
     }
 
     fs::remove_all(root, ec);

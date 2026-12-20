@@ -72,6 +72,7 @@ struct UiaTreeSnapshot {
     Rect contentViewportRect{};
     std::string focusedId;
     std::string systemStatusBanner;
+    bool systemStatusAssertive = false;
     std::string hotkeyConflictMessage;
     std::string updateStatusSummary;
     bool updateStatusAssertive = false;

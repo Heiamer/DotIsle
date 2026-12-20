@@ -47,6 +47,7 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
         .liveConnected = state_.live.connected,
         .renderHealthTripped = state_.live.renderHealth.tripped,
         .systemStatusBanner = state_.systemStatusBanner,
+        .systemStatusBannerSeverity = state_.systemStatusBannerSeverity,
         .selectedWidgetId = state_.selectedWidgetId,
         .recordingHotkeyKey = state_.recordingHotkeyKey,
         .focusedId = state_.focusedId,
@@ -121,6 +122,11 @@ Controller::LayoutSignature Controller::currentLayoutSignature() const {
                                                ? state_.live.calendarSync.activeReminder->countdownText
                                                : std::string{},
         .calendarSourcesDigest = std::move(calSourcesDigest),
+        .calendarSourceTypeInput = state_.calendarSourceTypeInput,
+        .calendarSourceNameValue = state_.calendarSourceNameInput.value,
+        .calendarSourceUrlValue = state_.calendarSourceUrlInput.value,
+        .calendarSourceUsernameValue = state_.calendarSourceUsernameInput.value,
+        .calendarSourceCredentialValue = state_.calendarSourceCredentialInput.value,
     };
 }
 
@@ -776,18 +782,20 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
     // Global status banner & offline recovery actions
     if (item.id == "btn_global_launch_island" || item.id == "btn_hero_launch_island") {
-        state_.systemStatusBanner = trState(state_, "cc.banner.launching_island", "正在启动灵动岛主程序…");
+        state_.setStatusBanner(trState(state_, "cc.banner.launching_island", "正在启动灵动岛主程序…"),
+                               StatusBannerSeverity::Info);
         emitSystemCommand("launchIsland", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_global_render_retry") {
-        state_.systemStatusBanner = trState(state_, "cc.banner.render_recovery_sent", "已向灵动岛发送渲染恢复请求…");
+        state_.setStatusBanner(trState(state_, "cc.banner.render_recovery_sent", "已向灵动岛发送渲染恢复请求…"),
+                               StatusBannerSeverity::Info);
         emitSystemCommand("renderRetry", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_global_dismiss_banner") {
         if (!state_.systemStatusBanner.empty()) {
-            state_.systemStatusBanner.clear();
+            state_.clearStatusBanner();
             return true;
         }
         return false;
@@ -1840,20 +1848,20 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         emitExtensionCommand("syncCalendarNow", JsonValue::object());
         return true;
     }
-    if (item.id == "btn_calendar_add_sample") {
-        const std::size_t idx = s.calendarSync.sources.size() + 1;
-        CalendarSourceItem src;
-        src.id = "sample-ics-" + std::to_string(idx);
-        src.name = formatPlaceholder(trState(state_, "cc.controller.calendar_sample_name", "示例本地日历 #{index}"),
-                                     "{index}", std::to_string(idx));
-        src.type = "LocalIcsFile";
-        src.url = "Data/calendar-sample-" + std::to_string(idx) + ".ics";
-        src.enabled = true;
-        src.colorHex = (idx % 2 == 1) ? "#2563EB" : "#10B981";
-        src.refreshIntervalMinutes = s.calendarSync.syncIntervalMinutes;
-        s.calendarSync.sources.push_back(src);
-        emitExtensionCommand("addCalendarSource", src.toConfigJson());
+    if (item.id == "cal_type_ics_url") {
+        state_.calendarSourceTypeInput = "IcsUrl";
         return true;
+    }
+    if (item.id == "cal_type_caldav") {
+        state_.calendarSourceTypeInput = "CalDav";
+        return true;
+    }
+    if (item.id == "cal_type_local_ics") {
+        state_.calendarSourceTypeInput = "LocalIcsFile";
+        return true;
+    }
+    if (item.id == "btn_calendar_add_source") {
+        return submitCalendarSource();
     }
     if (item.id.starts_with("cal_src_toggle:")) {
         const std::string srcId = item.id.substr(15);
@@ -2033,18 +2041,20 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "btn_sys_check_update") {
         state_.live.softwareUpdate.phase = "checking";
         state_.live.softwareUpdate.message = trState(state_, "cc.banner.update_checking", "正在连接更新源检查新版本…");
-        state_.systemStatusBanner =
-            trState(state_, "cc.banner.update_triggered", "已触发 DotIsle.Updater.exe 检查更新");
+        state_.setStatusBanner(trState(state_, "cc.banner.update_triggered", "已触发 DotIsle.Updater.exe 检查更新"),
+                               StatusBannerSeverity::Info);
         emitSystemCommand("updateCheck", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_sys_open_data") {
-        state_.systemStatusBanner = trState(state_, "cc.banner.opening_data_dir", "正在打开数据目录");
+        state_.setStatusBanner(trState(state_, "cc.banner.opening_data_dir", "正在打开数据目录"),
+                               StatusBannerSeverity::Info);
         emitAction("openDataDir");
         return true;
     }
     if (item.id == "btn_sys_reload_island") {
-        state_.systemStatusBanner = trState(state_, "cc.banner.reload_sent", "已向灵动岛发送重载同步指令");
+        state_.setStatusBanner(trState(state_, "cc.banner.reload_sent", "已向灵动岛发送重载同步指令"),
+                               StatusBannerSeverity::Info);
         emitSystemCommand("synchronize", JsonValue(nullptr));
         return true;
     }
@@ -2105,8 +2115,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
     // Diagnostics & Maintenance actions
     if (item.id == "btn_sys_collect_logs") {
-        state_.systemStatusBanner =
-            trState(state_, "cc.banner.diag_exported", "已导出诊断快照 dotisle-diagnostics.json");
+        state_.setStatusBanner(trState(state_, "cc.banner.diag_exported", "已导出诊断快照 dotisle-diagnostics.json"),
+                               StatusBannerSeverity::Info);
         emitSystemCommand("collectLogs", JsonValue(nullptr));
         return true;
     }
@@ -2115,8 +2125,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.capsuleCornerRadius = 21;
         s.fontSize = 14;
         s.islandOpacity = 100;
-        state_.systemStatusBanner =
-            trState(state_, "cc.banner.island_defaults_restored", "已恢复默认灵动岛尺寸与外观参数");
+        state_.setStatusBanner(trState(state_, "cc.banner.island_defaults_restored", "已恢复默认灵动岛尺寸与外观参数"),
+                               StatusBannerSeverity::Info);
         emitSystemCommand("resetAppearance", JsonValue(nullptr));
         emitSetting("CapsuleCornerRadius", s.capsuleCornerRadius);
         emitSetting("IslandOpacity", s.islandOpacity);
@@ -2127,7 +2137,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         s.controlCenterMonetEnabled = true;
         s.settingsLightAccentColor = "#2563EB";
         s.settingsDarkAccentColor = "#6EA8FF";
-        state_.systemStatusBanner = trState(state_, "cc.banner.theme_defaults_restored", "已恢复控制中心默认配色");
+        state_.setStatusBanner(trState(state_, "cc.banner.theme_defaults_restored", "已恢复控制中心默认配色"),
+                               StatusBannerSeverity::Info);
         emitSetting("IslandColorSource", s.islandColorSource);
         emitSetting("ControlCenterMonetEnabled", s.controlCenterMonetEnabled);
         emitSystemCommand("resetSettingsColors", JsonValue(nullptr));
@@ -2196,14 +2207,14 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "btn_sys_backup_export") {
         state_.confirmFactoryResetPending = false;
         state_.backupStatusMessage = i18n::trFor(locBanner, "cc.banner.backup_exporting", "正在导出配置备份…");
-        state_.systemStatusBanner = state_.backupStatusMessage;
+        state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
         emitSystemCommand("backupExport", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_sys_backup_import") {
         state_.confirmFactoryResetPending = false;
         state_.backupStatusMessage = i18n::trFor(locBanner, "cc.banner.backup_importing", "正在选择并导入配置备份…");
-        state_.systemStatusBanner = state_.backupStatusMessage;
+        state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
         emitSystemCommand("backupImport", JsonValue(nullptr));
         return true;
     }
@@ -2212,7 +2223,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         if (state_.autoBackupCount <= 0) return false;
         state_.backupStatusMessage =
             i18n::trFor(locBanner, "cc.banner.backup_restoring_latest", "正在恢复最近一次历史备份…");
-        state_.systemStatusBanner = state_.backupStatusMessage;
+        state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
         emitSystemCommand("backupRestoreLatest", JsonValue(nullptr));
         return true;
     }
@@ -2222,20 +2233,20 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
             state_.backupStatusMessage =
                 i18n::trFor(locBanner, "cc.banner.reset_confirm_prompt",
                             "二次确认：再次点击「确认恢复默认？」将重置全部配置（重置前自动生成保护备份）");
-            state_.systemStatusBanner = state_.backupStatusMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Warning);
             return true;
         }
         state_.confirmFactoryResetPending = false;
         state_.backupStatusMessage =
             i18n::trFor(locBanner, "cc.banner.resetting_defaults", "正在生成保护备份并恢复出厂默认配置…");
-        state_.systemStatusBanner = state_.backupStatusMessage;
+        state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
         emitSystemCommand("backupResetDefaults", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_sys_factory_reset_cancel") {
         state_.confirmFactoryResetPending = false;
         state_.backupStatusMessage = i18n::trFor(locBanner, "cc.banner.reset_cancelled", "已取消恢复默认操作");
-        state_.systemStatusBanner = state_.backupStatusMessage;
+        state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
         return true;
     }
 
@@ -2618,6 +2629,10 @@ TextInputState* Controller::resolveTextInput(std::string_view id) noexcept {
     if (id == "input_imap_server") return &state_.imapServerInput;
     if (id == "input_imap_address") return &state_.imapAddressInput;
     if (id == "input_imap_password") return &state_.imapPasswordInput;
+    if (id == "input_calendar_source_name") return &state_.calendarSourceNameInput;
+    if (id == "input_calendar_source_url") return &state_.calendarSourceUrlInput;
+    if (id == "input_calendar_source_username") return &state_.calendarSourceUsernameInput;
+    if (id == "input_calendar_source_credential") return &state_.calendarSourceCredentialInput;
     return nullptr;
 }
 
@@ -2626,7 +2641,8 @@ bool Controller::isTextInputFocused() const noexcept {
 }
 
 std::string Controller::copyFocusedTextInput() const {
-    if (state_.focusedId == "input_imap_password" || state_.focusedId == "input_quota_source_key") {
+    if (state_.focusedId == "input_imap_password" || state_.focusedId == "input_quota_source_key" ||
+        state_.focusedId == "input_calendar_source_credential") {
         return {};
     }
     const auto* inp = const_cast<Controller*>(this)->resolveTextInput(state_.focusedId);
@@ -2635,7 +2651,8 @@ std::string Controller::copyFocusedTextInput() const {
 }
 
 std::string Controller::cutFocusedTextInput() {
-    if (state_.focusedId == "input_imap_password" || state_.focusedId == "input_quota_source_key") {
+    if (state_.focusedId == "input_imap_password" || state_.focusedId == "input_quota_source_key" ||
+        state_.focusedId == "input_calendar_source_credential") {
         return {};
     }
     auto* inp = resolveTextInput(state_.focusedId);
@@ -2698,7 +2715,8 @@ bool Controller::submitCustomQuotaSource() {
     const std::string apiKey = trim(state_.customQuotaKeyInput.value);
     const std::string loc = i18n::resolveLocale(state_.store.settings().language);
     if (name.empty() || endpoint.empty()) {
-        state_.systemStatusBanner = i18n::trFor(loc, "cc.quota.custom_invalid", "请填写自定义来源名称和 Endpoint");
+        state_.setStatusBanner(i18n::trFor(loc, "cc.quota.custom_invalid", "请填写自定义来源名称和 Endpoint"),
+                               StatusBannerSeverity::Error);
         layoutDirty_ = true;
         return true;
     }
@@ -2733,7 +2751,8 @@ bool Controller::submitCustomQuotaSource() {
     state_.customQuotaNameInput.clear();
     state_.customQuotaEndpointInput.clear();
     state_.customQuotaKeyInput.clear();
-    state_.systemStatusBanner = i18n::trFor(loc, "cc.quota.custom_added", "已添加自定义 AI 额度 API 源");
+    state_.setStatusBanner(i18n::trFor(loc, "cc.quota.custom_added", "已添加自定义 AI 额度 API 源"),
+                           StatusBannerSeverity::Info);
     emitExtensionCommand("aiQuotaSourceAdd", payload);
     layoutDirty_ = true;
     return true;
@@ -2754,7 +2773,8 @@ bool Controller::submitImapAccount() {
     const std::string password = trim(state_.imapPasswordInput.value);
     const std::string loc = i18n::resolveLocale(state_.store.settings().language);
     if (server.empty() || address.empty()) {
-        state_.systemStatusBanner = i18n::trFor(loc, "cc.imap.invalid", "请填写 IMAP 服务器与邮箱账号");
+        state_.setStatusBanner(i18n::trFor(loc, "cc.imap.invalid", "请填写 IMAP 服务器与邮箱账号"),
+                               StatusBannerSeverity::Error);
         layoutDirty_ = true;
         return true;
     }
@@ -2775,8 +2795,105 @@ bool Controller::submitImapAccount() {
 
     // Never retain plaintext password in memory after submission.
     state_.imapPasswordInput.clear();
-    state_.systemStatusBanner = i18n::trFor(loc, "cc.imap.saved", "IMAP 邮箱配置已安全保存");
+    state_.setStatusBanner(i18n::trFor(loc, "cc.imap.saved", "IMAP 邮箱配置已安全保存"), StatusBannerSeverity::Info);
     emitExtensionCommand("mailImapConfigure", payload);
+    layoutDirty_ = true;
+    return true;
+}
+
+bool Controller::submitCalendarSource() {
+    auto trim = [](std::string_view sv) {
+        std::size_t a = 0;
+        while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a])))
+            ++a;
+        std::size_t b = sv.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1])))
+            --b;
+        return std::string(sv.substr(a, b - a));
+    };
+
+    const std::string loc = i18n::resolveLocale(state_.store.settings().language);
+    const std::string type =
+        (state_.calendarSourceTypeInput == "CalDav" || state_.calendarSourceTypeInput == "LocalIcsFile")
+            ? state_.calendarSourceTypeInput
+            : std::string("IcsUrl");
+    const std::string name = trim(state_.calendarSourceNameInput.value);
+    const std::string url = trim(state_.calendarSourceUrlInput.value);
+    const std::string username = trim(state_.calendarSourceUsernameInput.value);
+    const std::string credential = trim(state_.calendarSourceCredentialInput.value);
+
+    if (url.empty()) {
+        state_.setStatusBanner(i18n::trFor(loc, "cc.calendar.url_empty", "请填写日历订阅链接或本地 .ics 文件路径"),
+                               StatusBannerSeverity::Error);
+        layoutDirty_ = true;
+        return true;
+    }
+
+    if (!isValidCalendarSourceUrl(type, url)) {
+        if (type == "CalDav") {
+            state_.setStatusBanner(
+                i18n::trFor(loc, "cc.calendar.invalid_caldav_url", "CalDAV 订阅源必须使用有效的 https:// 公网地址"),
+                StatusBannerSeverity::Error);
+        } else if (type == "LocalIcsFile") {
+            state_.setStatusBanner(i18n::trFor(loc, "cc.calendar.invalid_local_path",
+                                               "本地日历路径必须以 .ics 结尾且不能包含 .. 或 UNC 路径"),
+                                   StatusBannerSeverity::Error);
+        } else {
+            state_.setStatusBanner(
+                i18n::trFor(loc, "cc.calendar.invalid_ics_url", "请输入有效的 http:// 或 https:// 公网 ICS 订阅链接"),
+                StatusBannerSeverity::Error);
+        }
+        layoutDirty_ = true;
+        return true;
+    }
+
+    auto& s = state_.store.settings();
+    const std::size_t idx = s.calendarSync.sources.size() + 1;
+    std::string srcId = "cal-" + std::to_string(idx);
+    for (int attempt = 1; attempt <= 100; ++attempt) {
+        bool exists = false;
+        for (const auto& existing : s.calendarSync.sources) {
+            if (existing.id == srcId) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) break;
+        srcId = "cal-" + std::to_string(idx + static_cast<std::size_t>(attempt));
+    }
+
+    CalendarSourceItem src{};
+    src.id = srcId;
+    if (!name.empty()) {
+        src.name = name;
+    } else {
+        std::string fallbackName = i18n::trFor(loc, "cc.calendar.default_name", "外部日历 #{index}");
+        if (const auto pos = fallbackName.find("{index}"); pos != std::string::npos) {
+            fallbackName.replace(pos, 7, std::to_string(idx));
+        }
+        src.name = std::move(fallbackName);
+    }
+    src.type = type;
+    src.url = url;
+    src.enabled = true;
+    src.colorHex = (idx % 2 == 1) ? "#2563EB" : "#10B981";
+    src.refreshIntervalMinutes = s.calendarSync.syncIntervalMinutes;
+    if (type == "CalDav") {
+        src.username = username;
+        src.credentialRef = credential;
+    }
+    src.clamp();
+    s.calendarSync.sources.push_back(src);
+
+    // Clear all form fields and never retain plaintext credential in memory.
+    state_.calendarSourceNameInput.clear();
+    state_.calendarSourceUrlInput.clear();
+    state_.calendarSourceUsernameInput.clear();
+    state_.calendarSourceCredentialInput.clear();
+
+    state_.setStatusBanner(i18n::trFor(loc, "cc.calendar.source_added", "已添加日历订阅源"),
+                           StatusBannerSeverity::Info);
+    emitExtensionCommand("addCalendarSource", src.toConfigJson());
     layoutDirty_ = true;
     return true;
 }
@@ -2896,6 +3013,11 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
             if (state_.focusedId == "input_imap_server" || state_.focusedId == "input_imap_address" ||
                 state_.focusedId == "input_imap_password") {
                 return submitImapAccount();
+            }
+            if (state_.focusedId == "input_calendar_source_name" || state_.focusedId == "input_calendar_source_url" ||
+                state_.focusedId == "input_calendar_source_username" ||
+                state_.focusedId == "input_calendar_source_credential") {
+                return submitCalendarSource();
             }
             return false;
         }

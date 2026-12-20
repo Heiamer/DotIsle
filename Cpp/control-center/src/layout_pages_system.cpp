@@ -408,7 +408,94 @@ void appendCalendarSyncCard(YogaBuilder& yb, YGNodeRef parent, const ControlCent
             YGNodeStyleSetHeight(rn, 36.0f);
         }
 
-        // Action row: Sync Now + Add Sample/Local Source
+        // Inline calendar subscription source form (ICS URL / CalDAV / Local ICS File)
+        const std::string calLocale = i18n::resolveLocale(state.store.settings().language);
+        const std::string& selectedCalType =
+            state.calendarSourceTypeInput.empty() ? std::string("IcsUrl") : state.calendarSourceTypeInput;
+        {
+            YGNodeRef typeRow = yb.addChild(calCard);
+            YGNodeStyleSetFlexDirection(typeRow, YGFlexDirectionRow);
+            YGNodeStyleSetFlexWrap(typeRow, YGWrapWrap);
+            YGNodeStyleSetGap(typeRow, YGGutterColumn, 8.0f);
+            YGNodeStyleSetGap(typeRow, YGGutterRow, 8.0f);
+
+            struct TypeChip {
+                const char* id;
+                std::string label;
+                bool active;
+                float width;
+            };
+            const TypeChip typeChips[] = {
+                {"cal_type_ics_url", tr(calLocale, "cc.calendar.type_ics_sub", "ICS 订阅"), selectedCalType == "IcsUrl",
+                 108.0f},
+                {"cal_type_caldav", "CalDAV", selectedCalType == "CalDav", 92.0f},
+                {"cal_type_local_ics", tr(calLocale, "cc.calendar.type_local_ics", "本地 ICS"),
+                 selectedCalType == "LocalIcsFile", 108.0f},
+            };
+            for (const auto& tc : typeChips) {
+                LayoutItem chip{};
+                chip.id = tc.id;
+                chip.kind = LayoutItemKind::FilterChip;
+                chip.interactive = true;
+                chip.active = tc.active;
+                chip.title = tc.label;
+                chip.radius = 15.0f;
+                YGNodeRef n = yb.addBoundChild(typeRow, std::move(chip));
+                YGNodeStyleSetWidth(n, tc.width);
+                YGNodeStyleSetHeight(n, 30.0f);
+            }
+
+            LayoutItem nameIn = makeTextInputItem(
+                "input_calendar_source_name", state.calendarSourceNameInput,
+                tr(calLocale, "cc.calendar.name_placeholder", "订阅源名称（如 工作日历，可选）"), IconId::Calendar);
+            YGNodeRef nName = yb.addBoundChild(calCard, std::move(nameIn));
+            YGNodeStyleSetHeight(nName, 36.0f);
+
+            std::string urlPlaceholder;
+            if (selectedCalType == "CalDav") {
+                urlPlaceholder = tr(calLocale, "cc.calendar.url_placeholder_caldav",
+                                    "CalDAV 地址（仅支持 https://caldav.example.com/...）");
+            } else if (selectedCalType == "LocalIcsFile") {
+                urlPlaceholder = tr(calLocale, "cc.calendar.url_placeholder_local",
+                                    "本地 .ics 文件路径（如 C:\\Calendars\\work.ics）");
+            } else {
+                urlPlaceholder = tr(calLocale, "cc.calendar.url_placeholder_ics",
+                                    "ICS 订阅链接（https://calendar.example.com/basic.ics）");
+            }
+            const IconId urlIcon = (selectedCalType == "LocalIcsFile") ? IconId::FolderOpen : IconId::Integrations;
+            LayoutItem urlIn = makeTextInputItem("input_calendar_source_url", state.calendarSourceUrlInput,
+                                                 std::move(urlPlaceholder), urlIcon);
+            YGNodeRef nUrl = yb.addBoundChild(calCard, std::move(urlIn));
+            YGNodeStyleSetHeight(nUrl, 36.0f);
+
+            if (selectedCalType == "CalDav") {
+                YGNodeRef authRow = yb.addChild(calCard);
+                YGNodeStyleSetFlexDirection(authRow, YGFlexDirectionRow);
+                YGNodeStyleSetFlexWrap(authRow, YGWrapWrap);
+                YGNodeStyleSetGap(authRow, YGGutterAll, 8.0f);
+
+                LayoutItem userIn = makeTextInputItem(
+                    "input_calendar_source_username", state.calendarSourceUsernameInput,
+                    tr(calLocale, "cc.calendar.username_placeholder", "CalDAV 用户名（可选）"), IconId::Mail);
+                YGNodeRef nUser = yb.addBoundChild(authRow, std::move(userIn));
+                YGNodeStyleSetFlexGrow(nUser, 1.0f);
+                YGNodeStyleSetFlexBasis(nUser, 0.0f);
+                YGNodeStyleSetMinWidth(nUser, 140.0f);
+                YGNodeStyleSetHeight(nUser, 36.0f);
+
+                LayoutItem credIn = makeTextInputItem(
+                    "input_calendar_source_credential", state.calendarSourceCredentialInput,
+                    tr(calLocale, "cc.calendar.credential_placeholder", "凭据引用 / 应用密码（提交后自动清除）"),
+                    IconId::Shield, true);
+                YGNodeRef nCred = yb.addBoundChild(authRow, std::move(credIn));
+                YGNodeStyleSetFlexGrow(nCred, 1.0f);
+                YGNodeStyleSetFlexBasis(nCred, 0.0f);
+                YGNodeStyleSetMinWidth(nCred, 140.0f);
+                YGNodeStyleSetHeight(nCred, 36.0f);
+            }
+        }
+
+        // Action row: Sync Now + Add Source
         YGNodeRef calActRow = yb.addChild(calCard);
         YGNodeStyleSetFlexDirection(calActRow, YGFlexDirectionRow);
         YGNodeStyleSetGap(calActRow, YGGutterColumn, 8.0f);
@@ -426,10 +513,11 @@ void appendCalendarSyncCard(YogaBuilder& yb, YGNodeRef parent, const ControlCent
             YGNodeStyleSetHeight(n, 34.0f);
 
             LayoutItem addBtn{};
-            addBtn.id = "btn_calendar_add_sample";
+            addBtn.id = "btn_calendar_add_source";
             addBtn.kind = LayoutItemKind::HeroActionButton;
             addBtn.interactive = true;
-            addBtn.title = "添加示例/本地订阅源";
+            addBtn.active = true;
+            addBtn.title = tr(calLocale, "cc.calendar.add_source", "添加订阅源");
             addBtn.icon = IconId::Plus;
             addBtn.radius = 12.0f;
             YGNodeRef an = yb.addBoundChild(calActRow, std::move(addBtn));

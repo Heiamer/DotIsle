@@ -355,6 +355,44 @@ void testTextInputRoleValueAndPasswordMasking() {
     CC_CHECK(pwdNode->helpText.find(imapSecret) == std::string::npos);
 }
 
+void testStatusBannerSeverityLiveSettingAndAnnouncements() {
+    ControlCenterState state{};
+    state.viewportWidth = 1120.0f;
+    state.viewportHeight = 820.0f;
+    state.activePage = PageId::System;
+    state.live.connected = true;
+    state.store.settings().language = "en-US";
+    const ThemeTokens theme = makeTheme(ThemeMode::Dark);
+
+    // Info severity -> Polite live setting on both global_status_banner and live_system_status_banner
+    state.setStatusBanner("Settings saved", StatusBannerSeverity::Info);
+    const auto infoTree = computeLayout(state, theme);
+    const auto infoSnap = buildUiaTreeSnapshot(infoTree, state);
+    const auto* globalInfo = findUiaNodeById(infoSnap, "global_status_banner");
+    const auto* liveInfo = findUiaNodeById(infoSnap, "live_system_status_banner");
+    CC_CHECK(globalInfo != nullptr && globalInfo->liveSetting == UiaLiveSetting::Polite);
+    CC_CHECK(liveInfo != nullptr && liveInfo->liveSetting == UiaLiveSetting::Polite);
+
+    // Error severity with English text (no Chinese keywords) -> Assertive live setting + assertive announcement
+    state.setStatusBanner("Network request timed out", StatusBannerSeverity::Error);
+    const auto errTree = computeLayout(state, theme);
+    const auto errSnap = buildUiaTreeSnapshot(errTree, state);
+    const auto* globalErr = findUiaNodeById(errSnap, "global_status_banner");
+    const auto* liveErr = findUiaNodeById(errSnap, "live_system_status_banner");
+    CC_CHECK(globalErr != nullptr && globalErr->liveSetting == UiaLiveSetting::Assertive);
+    CC_CHECK(liveErr != nullptr && liveErr->liveSetting == UiaLiveSetting::Assertive);
+
+    const auto announcements = diffLiveRegionAnnouncements(infoSnap, errSnap);
+    bool sawAssertive = false;
+    for (const auto& ann : announcements) {
+        if (ann.channel == "system_status" && ann.assertive &&
+            ann.text.find("Network request timed out") != std::string::npos) {
+            sawAssertive = true;
+        }
+    }
+    CC_CHECK(sawAssertive);
+}
+
 } // namespace
 
 int main() {
@@ -364,6 +402,7 @@ int main() {
     testLiveRegionDiffAndDeduplication();
     testGlobalStatusBannerRoleAndLiveSetting();
     testTextInputRoleValueAndPasswordMasking();
+    testStatusBannerSeverityLiveSettingAndAnnouncements();
     std::cout << "uia_tree_test: all checks passed\n";
     return 0;
 }

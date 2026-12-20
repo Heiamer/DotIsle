@@ -14,6 +14,9 @@
 
 namespace dotisle::cc {
 
+class AsyncBridgeWorker;
+struct AsyncCommandResult;
+
 // Platform/OS capability hooks decoupled from UI & rendering layers.
 // On Windows, makeNativePlatformOps() wires real ShellExecuteW, Registry Run key,
 // and DotIsle.Updater.exe process launch; tests can inject lightweight stubs.
@@ -88,6 +91,10 @@ struct PendingPageRoute {
 [[nodiscard]] std::optional<std::filesystem::path> writeOfflineDiagnosticsFile(const ControlCenterState& state,
                                                                                const std::filesystem::path& dataDir);
 
+// Writes an offline AI session approval decision JSON atomically to <baseDir>/decisions/<id>.json.
+[[nodiscard]] std::optional<std::filesystem::path>
+writeOfflineAiApprovalDecisionFile(const JsonValue& payload, const std::filesystem::path& baseDir);
+
 // Builds default native PlatformOps (real Win32 APIs on Windows; portable no-ops elsewhere).
 // `windowHandle` is an opaque HWND on Windows (may be nullptr).
 [[nodiscard]] PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* windowHandle = nullptr);
@@ -111,6 +118,14 @@ public:
     // If outChanged is provided, sets *outChanged to true only when observable state changed.
     bool applyPolledResponse(const IpcResponse& resp, bool* outChanged = nullptr);
 
+    // Attaches or detaches an AsyncBridgeWorker so all IPC and offline disk/directory I/O
+    // run off the UI thread while preserving synchronous fallback when nullptr.
+    void setAsyncWorker(AsyncBridgeWorker* worker) noexcept { asyncWorker_ = worker; }
+
+    // Applies a completed ordered async command result on the UI thread.
+    // Returns true if observable state changed.
+    bool applyCommandResult(const AsyncCommandResult& result);
+
     // Produces the complete ControllerCallbacks wired to IPC + offline persistence + OS ops.
     [[nodiscard]] ControllerCallbacks makeCallbacks();
 
@@ -122,6 +137,7 @@ private:
     IpcSendFn ipcSend_;
     std::filesystem::path dataDir_;
     PlatformOps ops_;
+    AsyncBridgeWorker* asyncWorker_ = nullptr;
     std::string lastPolledPayloadDump_;
     std::uint64_t lastConsumedPendingRequestId_ = 0;
     std::string lastConsumedPendingPage_;
@@ -130,7 +146,7 @@ private:
     void applyLanguageFromSettings(bool notifyPlatform);
     void refreshBackupSummary();
     void notifyCoreSettingsReloaded(std::string_view onlineMessage, std::string_view offlineMessage);
-    void persistOffline(std::string_view contextNotice);
+    void persistOffline(std::string_view contextNotice, StatusBannerSeverity severity = StatusBannerSeverity::Info);
     bool refreshFromServer();
     void handleSettingChanged(std::string_view key, const JsonValue& value);
     void handleActionCommand(std::string_view command);

@@ -67,6 +67,16 @@ void AsyncBridgeWorker::enqueueMutation(std::string coalesceKey, std::string com
     cv_.notify_one();
 }
 
+void AsyncBridgeWorker::enqueueCommand(AsyncCommandRequest req) {
+    {
+        std::scoped_lock lock(mu_);
+        if (stopRequested_) return;
+        pendingCommands_.push_back(std::move(req));
+        ++stats_.commandEnqueues;
+    }
+    cv_.notify_one();
+}
+
 void AsyncBridgeWorker::flushAsync() {
     {
         std::scoped_lock lock(mu_);
@@ -85,7 +95,10 @@ void AsyncBridgeWorker::flush() {
         mutationDueAt_ = Clock::time_point::min();
         cv_.notify_one();
     }
-    flushCv_.wait(lock, [this]() { return stopRequested_ || (pendingMutations_.empty() && !processingBatch_); });
+    flushCv_.wait(lock, [this]() {
+        return stopRequested_ ||
+               (pendingMutations_.empty() && pendingCommands_.empty() && !processingBatch_ && !processingCommand_);
+    });
 }
 
 bool AsyncBridgeWorker::requestPoll(bool force) {
@@ -115,6 +128,13 @@ std::optional<AsyncMutationStatus> AsyncBridgeWorker::takeLatestMutationStatus()
     std::scoped_lock lock(resultMu_);
     auto out = std::move(latestMutationStatus_);
     latestMutationStatus_.reset();
+    return out;
+}
+
+std::vector<AsyncCommandResult> AsyncBridgeWorker::takeCompletedCommands() {
+    std::scoped_lock lock(resultMu_);
+    std::vector<AsyncCommandResult> out;
+    out.swap(completedCommands_);
     return out;
 }
 
@@ -170,7 +190,9 @@ void AsyncBridgeWorker::workerLoop() {
         std::vector<PendingMutation> batch;
         SettingsStore offlineSnapshot;
         std::filesystem::path offlinePath;
+        std::optional<AsyncCommandRequest> nextCommand;
         bool doMutations = false;
+        bool doCommand = false;
         bool doPoll = false;
 
         {
@@ -178,7 +200,9 @@ void AsyncBridgeWorker::workerLoop() {
             for (;;) {
                 const auto now = Clock::now();
                 const bool mutationsReady =
-                    !pendingMutations_.empty() && (stopRequested_ || flushRequested_ || now >= mutationDueAt_);
+                    !pendingMutations_.empty() &&
+                    (stopRequested_ || flushRequested_ || !pendingCommands_.empty() || now >= mutationDueAt_);
+                const bool commandReady = !pendingCommands_.empty();
                 const bool autoPollReady = !stopRequested_ && config_.autoStartPoll &&
                                            (nextAllowedPollAt_ == Clock::time_point{} || now >= nextAllowedPollAt_);
                 const bool pollReady = !stopRequested_ && (pollRequested_ || autoPollReady);
@@ -190,6 +214,13 @@ void AsyncBridgeWorker::workerLoop() {
                     flushRequested_ = false;
                     processingBatch_ = true;
                     doMutations = true;
+                    break;
+                }
+                if (commandReady) {
+                    nextCommand = std::move(pendingCommands_.front());
+                    pendingCommands_.pop_front();
+                    processingCommand_ = true;
+                    doCommand = true;
                     break;
                 }
                 if (pollReady) {
@@ -226,6 +257,13 @@ void AsyncBridgeWorker::workerLoop() {
             {
                 std::scoped_lock lock(mu_);
                 processingBatch_ = false;
+            }
+            flushCv_.notify_all();
+        } else if (doCommand && nextCommand.has_value()) {
+            processCommand(std::move(*nextCommand));
+            {
+                std::scoped_lock lock(mu_);
+                processingCommand_ = false;
             }
             flushCv_.notify_all();
         } else if (doPoll) {
@@ -294,6 +332,102 @@ void AsyncBridgeWorker::processMutations(std::vector<PendingMutation> batch, Set
         if (notify && callbacks_.onMutationStatus) {
             callbacks_.onMutationStatus();
         }
+    }
+}
+
+void AsyncBridgeWorker::processCommand(AsyncCommandRequest req) {
+    if (req.category == AsyncCommandCategory::PageSeen) {
+        if (ipcSend_) {
+            (void)ipcSend_("pageSeen", req.payload);
+        }
+        std::scoped_lock lock(mu_);
+        ++stats_.commandDispatches;
+        return;
+    }
+
+    IpcResponse resp{false, "IPC unavailable", JsonValue::object(), true};
+    if (ipcSend_) {
+        if (req.category == AsyncCommandCategory::Setting) {
+            JsonValue wire = JsonValue::object();
+            wire.set("key", req.settingKey);
+            wire.set("value", req.payload);
+            resp = ipcSend_("update", wire);
+        } else if (req.category == AsyncCommandCategory::ReloadSettings) {
+            resp = ipcSend_("reloadSettings", JsonValue(nullptr));
+        } else if (req.category == AsyncCommandCategory::Action &&
+                   (req.command == "reconnect" || req.command == "reloadWidgets" || req.command == "reloadState")) {
+            resp = ipcSend_("state", JsonValue(nullptr));
+        } else {
+            resp = ipcSend_(req.command, req.payload);
+        }
+    }
+
+    AsyncCommandResult result{};
+    result.category = req.category;
+    result.command = std::move(req.command);
+    result.settingKey = std::move(req.settingKey);
+    result.payload = std::move(req.payload);
+    result.onlineMessage = std::move(req.onlineMessage);
+    result.offlineMessage = std::move(req.offlineMessage);
+    result.response = std::move(resp);
+
+    if (result.response.success && req.refreshStateOnSuccess && ipcSend_) {
+        result.followUpStateResponse = ipcSend_("state", JsonValue(nullptr));
+    } else if (!result.response.success && !result.response.offline && req.refreshStateOnError && ipcSend_) {
+        result.followUpStateResponse = ipcSend_("state", JsonValue(nullptr));
+    }
+
+    if (result.response.offline) {
+        if (req.needsOfflinePersist && !req.offlinePath.empty()) {
+            if (persistFn_ && persistFn_(req.offlineSnapshot, req.offlinePath)) {
+                result.persistedOffline = true;
+            } else {
+                result.persistFailed = true;
+            }
+        }
+        if (req.scanLocalPluginsOnOffline && !req.dataDir.empty()) {
+            result.offlinePluginsScanned = true;
+            result.pluginsDirectory = (req.dataDir / "plugins").string();
+            result.pluginManifests = discoverLocalPlugins(req.dataDir, req.offlineSnapshot.settings().plugins);
+        }
+        if (req.writeAiDecisionOnOffline) {
+            result.offlineAiDecisionAttempted = true;
+            const std::filesystem::path baseDir =
+                !req.aiWatchPath.empty() ? std::filesystem::path(req.aiWatchPath) : (req.dataDir / "ai-sessions");
+            if (const auto outPath = writeOfflineAiApprovalDecisionFile(result.payload, baseDir)) {
+                result.offlineAiDecisionWritten = true;
+                result.offlineAiDecisionFile = outPath->filename().string();
+            }
+        }
+        if (req.writeOfflineDiagnostics && req.diagnosticsSnapshot && !req.dataDir.empty()) {
+            result.offlineDiagnosticsAttempted = true;
+            result.offlineDiagnosticsPath = writeOfflineDiagnosticsFile(*req.diagnosticsSnapshot, req.dataDir);
+        }
+    }
+
+    bool stopping = false;
+    {
+        std::scoped_lock lock(mu_);
+        ++stats_.commandDispatches;
+        if (result.persistedOffline) {
+            ++stats_.offlinePersists;
+        }
+        if (result.response.success) {
+            consecutiveOfflineCount_ = 0;
+            nextAllowedPollAt_ = Clock::now() + config_.pollInterval;
+        } else if (result.response.offline) {
+            ++consecutiveOfflineCount_;
+            nextAllowedPollAt_ = Clock::now() + computeOfflineBackoffLocked(consecutiveOfflineCount_);
+        }
+        stopping = stopRequested_;
+    }
+
+    {
+        std::scoped_lock rlock(resultMu_);
+        completedCommands_.push_back(std::move(result));
+    }
+    if (!stopping && callbacks_.onCommandResult) {
+        callbacks_.onCommandResult();
     }
 }
 

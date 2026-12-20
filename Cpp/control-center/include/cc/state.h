@@ -22,6 +22,12 @@ enum class PageId {
     System = 8,               // 系统: 系统与更新
 };
 
+enum class StatusBannerSeverity {
+    Info,
+    Warning,
+    Error,
+};
+
 struct ControlCenterState {
     PageId activePage = PageId::Island;
     ThemeMode themeMode = ThemeMode::Light;
@@ -47,6 +53,17 @@ struct ControlCenterState {
     std::string recordingHotkeyKey;
     std::string hotkeyConflictMessage;
     std::string systemStatusBanner;
+    StatusBannerSeverity systemStatusBannerSeverity = StatusBannerSeverity::Info;
+
+    void setStatusBanner(std::string message, StatusBannerSeverity severity = StatusBannerSeverity::Info) {
+        systemStatusBanner = std::move(message);
+        systemStatusBannerSeverity = systemStatusBanner.empty() ? StatusBannerSeverity::Info : severity;
+    }
+
+    void clearStatusBanner() noexcept {
+        systemStatusBanner.clear();
+        systemStatusBannerSeverity = StatusBannerSeverity::Info;
+    }
 
     // Config Backup, Import/Export & Factory Reset state (Step 4)
     bool confirmFactoryResetPending = false;
@@ -82,6 +99,13 @@ struct ControlCenterState {
     TextInputState imapServerInput{};
     TextInputState imapAddressInput{};
     TextInputState imapPasswordInput{};
+
+    // Inline Calendar Source form state (ICS URL / CalDAV / Local ICS File)
+    std::string calendarSourceTypeInput = "IcsUrl";
+    TextInputState calendarSourceNameInput{};
+    TextInputState calendarSourceUrlInput{};
+    TextInputState calendarSourceUsernameInput{};
+    TextInputState calendarSourceCredentialInput{};
 };
 
 } // namespace dotisle::cc

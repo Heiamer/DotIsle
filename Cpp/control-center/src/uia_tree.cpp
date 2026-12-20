@@ -300,6 +300,7 @@ UiaTreeSnapshot buildUiaTreeSnapshot(const LayoutTree& layout, const ControlCent
     snapshot.contentViewportRect = layout.contentViewportRect;
     snapshot.focusedId = state.focusedId;
     snapshot.systemStatusBanner = state.systemStatusBanner;
+    snapshot.systemStatusAssertive = (state.systemStatusBannerSeverity == StatusBannerSeverity::Error);
     snapshot.hotkeyConflictMessage = state.hotkeyConflictMessage;
     snapshot.updateStatusSummary = formatUpdateLiveSummary(state.live.softwareUpdate);
     snapshot.updateStatusAssertive = (state.live.softwareUpdate.phase == "failed");
@@ -328,7 +329,7 @@ UiaTreeSnapshot buildUiaTreeSnapshot(const LayoutTree& layout, const ControlCent
         banner.isEnabled = true;
         banner.isFocusable = false;
         banner.isLiveRegion = true;
-        banner.liveSetting = UiaLiveSetting::Polite;
+        banner.liveSetting = snapshot.systemStatusAssertive ? UiaLiveSetting::Assertive : UiaLiveSetting::Polite;
         banner.patterns = kUiaPatternValue;
         banner.scrollable = false;
         if (const auto* card = layout.findById("card_system_behavior")) {
@@ -403,7 +404,7 @@ std::vector<UiaLiveAnnouncement> diffLiveRegionAnnouncements(const UiaTreeSnapsh
             "system_status",
             current.systemStatusBanner,
             "live_system_status_banner",
-            false,
+            current.systemStatusAssertive,
         });
     }
     if (!current.hotkeyConflictMessage.empty() && current.hotkeyConflictMessage != previous.hotkeyConflictMessage) {
@@ -441,7 +442,7 @@ std::vector<UiaLiveAnnouncement> UiaLiveRegionTracker::update(const UiaTreeSnaps
             "system_status",
             current.systemStatusBanner,
             "live_system_status_banner",
-            false,
+            current.systemStatusAssertive,
         });
     }
     if (!current.hotkeyConflictMessage.empty() && current.hotkeyConflictMessage != lastHotkeyConflict_) {

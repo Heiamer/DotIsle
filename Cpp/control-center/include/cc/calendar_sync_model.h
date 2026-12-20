@@ -118,6 +118,7 @@ struct CalendarSyncLiveState {
     bool operator==(const CalendarSyncLiveState&) const = default;
 };
 
+[[nodiscard]] bool isValidCalendarSourceUrl(std::string_view type, std::string_view rawUrl) noexcept;
 [[nodiscard]] std::string calendarSourceTypeLabel(std::string_view type);
 [[nodiscard]] std::string formatCalendarSyncSummary(const CalendarSyncLiveState& live, const CalendarSyncSettings& cfg);
 [[nodiscard]] std::string formatCalendarSourceMeta(const CalendarSourceItem& src);

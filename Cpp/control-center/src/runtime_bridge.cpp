@@ -1,4 +1,5 @@
 #include "cc/runtime_bridge.h"
+#include "cc/async_bridge_worker.h"
 #include "cc/config_backup.h"
 #include "cc/i18n.h"
 #include "cc/system_model.h"
@@ -7,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <memory>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -617,6 +619,37 @@ std::optional<std::filesystem::path> writeOfflineDiagnosticsFile(const ControlCe
     return outPath;
 }
 
+std::optional<std::filesystem::path> writeOfflineAiApprovalDecisionFile(const JsonValue& payload,
+                                                                        const std::filesystem::path& baseDir) {
+    if (baseDir.empty()) return std::nullopt;
+    std::string sid;
+    std::string apprId;
+    std::string decision = "approve";
+    std::string reason;
+    if (payload.isObject()) {
+        if (const auto* v = payload.find("sessionId"); v && v->isString()) sid = v->asString();
+        if (const auto* v = payload.find("approvalId"); v && v->isString()) apprId = v->asString();
+        if (const auto* v = payload.find("decision"); v && v->isString()) decision = v->asString();
+        if (const auto* v = payload.find("reason"); v && v->isString()) reason = v->asString();
+    }
+    const std::string effectiveId = !apprId.empty() ? apprId : sid;
+    const auto nowMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    JsonValue doc = JsonValue::object();
+    doc.set("sessionId", sid);
+    doc.set("approvalId", effectiveId);
+    doc.set("decision", decision);
+    doc.set("reason", reason);
+    doc.set("decidedAtMs", static_cast<double>(nowMs));
+
+    const std::filesystem::path outPath = baseDir / "decisions" / (sanitizeApprovalFilename(effectiveId) + ".json");
+    if (!saveJsonAtomically(outPath, doc)) {
+        return std::nullopt;
+    }
+    return outPath;
+}
+
 PlatformOps makeNativePlatformOps(const std::filesystem::path& exeDir, void* windowHandle) {
     PlatformOps ops{};
 #ifdef _WIN32
@@ -727,43 +760,37 @@ void RuntimeBridge::refreshBackupSummary() {
 }
 
 void RuntimeBridge::notifyCoreSettingsReloaded(std::string_view onlineMessage, std::string_view offlineMessage) {
+    if (asyncWorker_) {
+        AsyncCommandRequest req{};
+        req.category = AsyncCommandCategory::ReloadSettings;
+        req.command = "reloadSettings";
+        req.payload = JsonValue(nullptr);
+        req.onlineMessage = std::string(onlineMessage);
+        req.offlineMessage = std::string(offlineMessage);
+        asyncWorker_->enqueueCommand(std::move(req));
+        return;
+    }
     const IpcResponse resp = ipcSend_ ? ipcSend_("reloadSettings", JsonValue(nullptr))
                                       : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
-    if (resp.success) {
-        state_.live.connected = true;
-        if (resp.payload.isObject() && resp.payload.find("settings") != nullptr) {
-            applyStateSnapshot(resp.payload, state_.live, state_.store);
-            applyThemeFromSettings(true);
-            applyLanguageFromSettings(true);
-        }
-        state_.backupStatusMessage = std::string(onlineMessage);
-        state_.systemStatusBanner = state_.backupStatusMessage;
-        return;
-    }
-    if (resp.offline) {
-        state_.live.connected = false;
-        state_.backupStatusMessage = std::string(offlineMessage);
-        state_.systemStatusBanner = state_.backupStatusMessage;
-        return;
-    }
-    const std::string err =
-        resp.error.empty()
-            ? trState(state_, "cc.runtime.reload_failed", "通知灵动岛重载配置失败")
-            : formatPlaceholder(trState(state_, "cc.runtime.reload_failed_detail", "配置已落盘，但热重载失败：{error}"),
-                                "{error}", resp.error);
-    state_.backupStatusMessage = err;
-    state_.systemStatusBanner = err;
+    AsyncCommandResult res{};
+    res.category = AsyncCommandCategory::ReloadSettings;
+    res.command = "reloadSettings";
+    res.onlineMessage = std::string(onlineMessage);
+    res.offlineMessage = std::string(offlineMessage);
+    res.response = resp;
+    (void)applyCommandResult(res);
 }
 
-void RuntimeBridge::persistOffline(std::string_view contextNotice) {
+void RuntimeBridge::persistOffline(std::string_view contextNotice, StatusBannerSeverity severity) {
     const auto target = settingsFilePath();
     if (state_.store.saveToFile(target)) {
         if (!contextNotice.empty()) {
-            state_.systemStatusBanner = std::string(contextNotice);
+            state_.setStatusBanner(std::string(contextNotice), severity);
         }
     } else {
-        state_.systemStatusBanner =
-            trState(state_, "cc.banner.offline_save_failed", "离线保存 settings.json 失败，请检查目录写入权限");
+        state_.setStatusBanner(
+            trState(state_, "cc.banner.offline_save_failed", "离线保存 settings.json 失败，请检查目录写入权限"),
+            StatusBannerSeverity::Error);
     }
 }
 
@@ -795,9 +822,15 @@ bool RuntimeBridge::applyPolledResponse(const IpcResponse& resp, bool* outChange
                 lastConsumedPendingRequestId_ = reqId;
                 lastConsumedPendingPage_ = state_.live.pendingPage;
                 state_.live.pendingPage.clear();
-                if (ipcSend_) {
-                    JsonValue ack = JsonValue::object();
-                    ack.set("requestId", static_cast<double>(reqId));
+                JsonValue ack = JsonValue::object();
+                ack.set("requestId", static_cast<double>(reqId));
+                if (asyncWorker_) {
+                    AsyncCommandRequest ackReq{};
+                    ackReq.category = AsyncCommandCategory::PageSeen;
+                    ackReq.command = "pageSeen";
+                    ackReq.payload = std::move(ack);
+                    asyncWorker_->enqueueCommand(std::move(ackReq));
+                } else if (ipcSend_) {
                     (void)ipcSend_("pageSeen", ack);
                 }
                 if (ops_.showWindow) {
@@ -900,6 +933,30 @@ void RuntimeBridge::handleSettingChanged(std::string_view key, const JsonValue& 
         applyLanguageFromSettings(true);
     }
 
+    if (asyncWorker_) {
+        const bool isOrdered = (key == "AutoStart" || isHotkeySettingKey(key));
+        if (!isOrdered) {
+            JsonValue payload = JsonValue::object();
+            payload.set("key", std::string(key));
+            payload.set("value", value);
+            asyncWorker_->enqueueMutation("setting:" + std::string(key), "update", std::move(payload), state_.store,
+                                          settingsFilePath());
+            return;
+        }
+        AsyncCommandRequest req{};
+        req.category = AsyncCommandCategory::Setting;
+        req.command = "update";
+        req.settingKey = std::string(key);
+        req.payload = value;
+        req.offlineSnapshot = state_.store;
+        req.offlinePath = settingsFilePath();
+        req.needsOfflinePersist = true;
+        req.refreshStateOnSuccess = isHotkeySettingKey(key);
+        req.refreshStateOnError = true;
+        asyncWorker_->enqueueCommand(std::move(req));
+        return;
+    }
+
     JsonValue payload = JsonValue::object();
     payload.set("key", std::string(key));
     payload.set("value", value);
@@ -924,16 +981,18 @@ void RuntimeBridge::handleSettingChanged(std::string_view key, const JsonValue& 
                                                 : trState(state_, "cc.runtime.offline_autostart_disabled",
                                                           "离线模式：已取消开机自启并保存设置"))
                               : trState(state_, "cc.runtime.offline_autostart_reg_failed",
-                                        "离线模式：开机自启注册表写入失败，仅保存配置文件"));
+                                        "离线模式：开机自启注册表写入失败，仅保存配置文件"),
+                           ok ? StatusBannerSeverity::Info : StatusBannerSeverity::Error);
             return;
         }
-        persistOffline(trState(state_, "cc.banner.offline_saved", "离线模式：设置已原子保存至 settings.json"));
+        persistOffline(trState(state_, "cc.banner.offline_saved", "离线模式：设置已原子保存至 settings.json"),
+                       StatusBannerSeverity::Info);
         return;
     }
 
     // Online server rejected the mutation (e.g., hotkey conflict or validation failure).
     if (!resp.error.empty()) {
-        state_.systemStatusBanner = resp.error;
+        state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
         if (isHotkeySettingKey(key)) {
             state_.hotkeyConflictMessage = resp.error;
         }
@@ -942,16 +1001,46 @@ void RuntimeBridge::handleSettingChanged(std::string_view key, const JsonValue& 
 }
 
 void RuntimeBridge::handleActionCommand(std::string_view command) {
+    if (command == "openDataDir") {
+        const auto dir = activeDataDir();
+        const bool ok = ops_.openDirectory ? ops_.openDirectory(dir) : false;
+        state_.setStatusBanner(
+            ok ? formatPlaceholder(trState(state_, "cc.runtime.open_data_dir_ok", "已打开数据目录：{path}"), "{path}",
+                                   dir.string())
+               : formatPlaceholder(trState(state_, "cc.runtime.open_data_dir_failed", "无法打开数据目录：{path}"),
+                                   "{path}", dir.string()),
+            ok ? StatusBannerSeverity::Info : StatusBannerSeverity::Error);
+        return;
+    }
+
+    if (asyncWorker_) {
+        if (command == "reconnect") {
+            state_.reconnecting = true;
+        }
+        AsyncCommandRequest req{};
+        req.category = AsyncCommandCategory::Action;
+        req.command = std::string(command);
+        req.payload = JsonValue(nullptr);
+        req.offlineSnapshot = state_.store;
+        req.offlinePath = settingsFilePath();
+        req.needsOfflinePersist = (command == "resetSettingsColors");
+        req.refreshStateOnSuccess = (command == "resetSettingsColors");
+        asyncWorker_->enqueueCommand(std::move(req));
+        return;
+    }
+
     if (command == "reconnect") {
         state_.reconnecting = true;
         const bool ok = refreshFromServer();
         state_.reconnecting = false;
         if (ok) {
-            state_.systemStatusBanner = trState(state_, "cc.banner.reconnected", "已重新连接到灵动岛核心服务");
+            state_.setStatusBanner(trState(state_, "cc.banner.reconnected", "已重新连接到灵动岛核心服务"),
+                                   StatusBannerSeverity::Info);
         } else {
             state_.live.connected = false;
-            state_.systemStatusBanner =
-                trState(state_, "cc.banner.connect_failed", "未能连接到灵动岛主程序，请确认 LyricIsland.exe 已运行");
+            state_.setStatusBanner(
+                trState(state_, "cc.banner.connect_failed", "未能连接到灵动岛主程序，请确认 LyricIsland.exe 已运行"),
+                StatusBannerSeverity::Error);
         }
         return;
     }
@@ -959,19 +1048,10 @@ void RuntimeBridge::handleActionCommand(std::string_view command) {
         if (!refreshFromServer() && !dataDir_.empty()) {
             state_.store.loadFromFile(settingsFilePath());
             applyThemeFromSettings(true);
-            state_.systemStatusBanner =
-                trState(state_, "cc.banner.offline_reloaded", "离线模式：已从本地 settings.json 重新加载配置");
+            state_.setStatusBanner(
+                trState(state_, "cc.banner.offline_reloaded", "离线模式：已从本地 settings.json 重新加载配置"),
+                StatusBannerSeverity::Info);
         }
-        return;
-    }
-    if (command == "openDataDir") {
-        const auto dir = activeDataDir();
-        const bool ok = ops_.openDirectory ? ops_.openDirectory(dir) : false;
-        state_.systemStatusBanner =
-            ok ? formatPlaceholder(trState(state_, "cc.runtime.open_data_dir_ok", "已打开数据目录：{path}"), "{path}",
-                                   dir.string())
-               : formatPlaceholder(trState(state_, "cc.runtime.open_data_dir_failed", "无法打开数据目录：{path}"),
-                                   "{path}", dir.string());
         return;
     }
 
@@ -992,20 +1072,40 @@ void RuntimeBridge::handleActionCommand(std::string_view command) {
         state_.live.connected = false;
         if (command == "resetSettingsColors") {
             persistOffline(
-                trState(state_, "cc.banner.offline_theme_restored", "离线模式：已恢复默认配色并写入 settings.json"));
+                trState(state_, "cc.banner.offline_theme_restored", "离线模式：已恢复默认配色并写入 settings.json"),
+                StatusBannerSeverity::Info);
         } else {
-            state_.systemStatusBanner = trState(state_, "cc.banner.island_not_running_deferred",
-                                                "灵动岛未运行，该实时操作将在灵动岛启动后生效");
+            state_.setStatusBanner(trState(state_, "cc.banner.island_not_running_deferred",
+                                           "灵动岛未运行，该实时操作将在灵动岛启动后生效"),
+                                   StatusBannerSeverity::Warning);
         }
         return;
     }
 
     if (!resp.error.empty()) {
-        state_.systemStatusBanner = resp.error;
+        state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
     }
 }
 
 void RuntimeBridge::handleWidgetCommand(std::string_view command, const JsonValue& payload) {
+    if (asyncWorker_) {
+        if (command == "widgetUpdate") {
+            asyncWorker_->enqueueMutation("widget:update", std::string(command), payload, state_.store,
+                                          settingsFilePath());
+            return;
+        }
+        AsyncCommandRequest req{};
+        req.category = AsyncCommandCategory::Widget;
+        req.command = std::string(command);
+        req.payload = payload;
+        req.offlineSnapshot = state_.store;
+        req.offlinePath = settingsFilePath();
+        req.needsOfflinePersist = true;
+        req.refreshStateOnError = true;
+        asyncWorker_->enqueueCommand(std::move(req));
+        return;
+    }
+
     const IpcResponse resp =
         ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
     if (resp.success) {
@@ -1019,352 +1119,106 @@ void RuntimeBridge::handleWidgetCommand(std::string_view command, const JsonValu
     if (resp.offline) {
         state_.live.connected = false;
         persistOffline(
-            trState(state_, "cc.banner.offline_widgets_saved", "离线模式：桌面小组件更改已写入 settings.json"));
+            trState(state_, "cc.banner.offline_widgets_saved", "离线模式：桌面小组件更改已写入 settings.json"),
+            StatusBannerSeverity::Info);
         return;
     }
 
     if (!resp.error.empty()) {
-        state_.systemStatusBanner = resp.error;
+        state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
     }
     refreshFromServer();
 }
 
 void RuntimeBridge::handleExtensionCommand(std::string_view command, const JsonValue& payload) {
-    const IpcResponse resp =
-        ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
-    if (resp.success) {
-        state_.live.connected = true;
-        applyStateSnapshot(resp.payload, state_.live, state_.store);
-        if (command == "aiSessionApprovalDecision" || command == "aiSessionFocusWindow") {
-            std::string msg;
-            if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
-                msg = m->asString();
-            } else if (command == "aiSessionFocusWindow") {
-                msg = trState(state_, "cc.banner.ai_jumped", "已回跳至目标终端/IDE 窗口");
-            } else {
-                msg = trState(state_, "cc.banner.ai_decision_submitted", "审批决策已提交");
-            }
-            if (command == "aiSessionFocusWindow") {
-                if (const auto* mb = resp.payload.find("matchedBy"); mb && mb->isString() && !mb->asString().empty() &&
-                                                                     mb->asString() != "none" &&
-                                                                     !msg.contains(mb->asString())) {
-                    msg += " (" + mb->asString() + ")";
-                }
-            }
-            state_.live.aiSessionFeedback = msg;
-            state_.systemStatusBanner = msg;
-        } else if (command == "imAggregatorConfigure" || command == "imAggregatorMarkRead" ||
-                   command == "imAggregatorMarkAllRead" || command == "imAggregatorClearRead" ||
-                   command == "imAggregatorFocusWindow") {
-            std::string msg;
-            if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
-                msg = m->asString();
-            } else if (command == "imAggregatorFocusWindow") {
-                msg = trState(state_, "cc.banner.im_jumped", "已回跳至目标 IM 窗口");
-            } else if (command == "imAggregatorConfigure") {
-                msg = trState(state_, "cc.banner.im_synced", "IM 消息聚合设置已同步");
-            } else {
-                msg = trState(state_, "cc.banner.im_updated", "IM 会话状态已更新");
-            }
-            state_.live.imFeedback = msg;
-            state_.systemStatusBanner = msg;
-        } else if (command == "setClipboardConfig" || command == "clearClipboardHistory" ||
-                   command == "pinClipboardItem" || command == "deleteClipboardItem" ||
-                   command == "pasteClipboardItem") {
-            if (command == "setClipboardConfig") {
-                state_.systemStatusBanner = trState(state_, "cc.banner.cb_synced", "剪贴板历史设置已同步至灵动岛");
-            } else if (command == "clearClipboardHistory") {
-                state_.systemStatusBanner = trState(state_, "cc.banner.cb_cleared", "已清空剪贴板历史记录");
-            } else if (command == "pinClipboardItem") {
-                state_.systemStatusBanner = trState(state_, "cc.banner.cb_pinned", "已更新剪贴板置顶状态");
-            } else if (command == "deleteClipboardItem") {
-                state_.systemStatusBanner = trState(state_, "cc.banner.cb_deleted", "已删除剪贴板历史条目");
-            } else {
-                state_.systemStatusBanner = trState(state_, "cc.banner.cb_copied", "已复制剪贴板条目到系统剪贴板");
-            }
-        } else if (command == "setShelfConfig" || command == "shelfClear" || command == "shelfRemove" ||
-                   command == "shelfOpenFolder" || command == "shelfCopyPaths") {
-            if (command == "setShelfConfig") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.banner.shelf_synced", "拖放文件中转架设置已同步至灵动岛");
-            } else if (command == "shelfClear") {
-                state_.systemStatusBanner = trState(state_, "cc.banner.shelf_cleared", "已清空中转架暂存文件");
-            } else if (command == "shelfRemove") {
-                state_.systemStatusBanner = trState(state_, "cc.banner.shelf_removed", "已从中转架移除文件");
-            } else if (command == "shelfOpenFolder") {
-                state_.systemStatusBanner = trState(state_, "cc.banner.shelf_opened", "已定位并打开文件所在目录");
-            } else {
-                state_.systemStatusBanner = trState(state_, "cc.banner.shelf_copied", "已复制中转架文件路径");
-            }
-        } else if (command == "setUnreadInboxConfig" || command == "inboxMarkRead" ||
-                   command == "inboxMarkSourceRead" || command == "inboxMarkAllRead" || command == "inboxClearRead" ||
-                   command == "inboxClearAll") {
-            if (command == "setUnreadInboxConfig") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.inbox_synced", "统一未读收件箱设置已同步至灵动岛");
-            } else if (command == "inboxMarkAllRead") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.inbox_all_read", "已将统一未读收件箱全部标为已读");
-            } else if (command == "inboxClearRead" || command == "inboxClearAll") {
-                state_.systemStatusBanner = trState(state_, "cc.runtime.inbox_cleared", "已清理未读收件箱条目");
-            } else {
-                state_.systemStatusBanner = trState(state_, "cc.runtime.inbox_updated", "未读收件箱状态已更新");
-            }
-        } else if (command == "setCalendarConfig" || command == "addCalendarSource" ||
-                   command == "removeCalendarSource" || command == "setCalendarSourceEnabled" ||
-                   command == "syncCalendarNow" || command == "dismissCalendarReminder" ||
-                   command == "joinCalendarMeeting" || command == "getCalendarState") {
-            if (const auto* cal = resp.payload.find("calendarSync"); cal && cal->isObject()) {
-                state_.live.calendarSync = CalendarSyncLiveState::fromJson(*cal);
-                state_.store.settings().calendarSync =
-                    CalendarSyncSettings::fromJson(*cal, state_.store.settings().calendarSync);
-                state_.store.syncToRaw();
-            }
-            if (command == "setCalendarConfig") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.calendar_synced", "日历与待办同步配置已同步至灵动岛");
-            } else if (command == "addCalendarSource") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.calendar_source_added", "已添加日历订阅源并触发同步");
-            } else if (command == "removeCalendarSource") {
-                state_.systemStatusBanner = trState(state_, "cc.runtime.calendar_source_removed", "已移除日历订阅源");
-            } else if (command == "setCalendarSourceEnabled") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.calendar_source_toggled", "已更新日历订阅源启用状态");
-            } else if (command == "syncCalendarNow") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.calendar_sync_triggered", "已触发外部日历立即同步");
-            } else if (command == "dismissCalendarReminder") {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.calendar_reminder_dismissed", "已忽略当前会前提醒");
-            } else if (command == "joinCalendarMeeting") {
-                state_.systemStatusBanner = trState(state_, "cc.runtime.calendar_joining", "正在打开会议入会链接");
-            }
-        } else if (command == "updatePersistent") {
-            if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
-                state_.systemStatusBanner = m->asString();
-            } else {
-                state_.systemStatusBanner =
-                    trState(state_, "cc.runtime.persistent_synced", "常驻药丸胶囊长条配置已同步至灵动岛");
-            }
+    if (asyncWorker_) {
+        const bool isCoalescedConfig =
+            (command == "aiQuotaConfigure" || command == "aiSessionConfigure" || command == "imAggregatorConfigure" ||
+             command == "setClipboardConfig" || command == "reminderPluginConfigure" || command == "setShelfConfig" ||
+             command == "setUnreadInboxConfig" || command == "setCalendarConfig" || command == "updatePersistent" ||
+             command == "extensionSetEnabled");
+        if (isCoalescedConfig) {
+            asyncWorker_->enqueueMutation("ext:" + std::string(command), std::string(command), payload, state_.store,
+                                          settingsFilePath());
+            return;
         }
+
+        AsyncCommandRequest req{};
+        req.category = AsyncCommandCategory::Extension;
+        req.command = std::string(command);
+        req.payload = payload;
+        req.offlineSnapshot = state_.store;
+        req.offlinePath = settingsFilePath();
+        req.dataDir = activeDataDir();
+        req.needsOfflinePersist =
+            (command == "aiQuotaSourceAdd" || command == "aiQuotaSourceRemove" || command == "mailImapConfigure" ||
+             command == "addCalendarSource" || command == "removeCalendarSource" ||
+             command == "setCalendarSourceEnabled" || command == "setPluginEnabled");
+        req.scanLocalPluginsOnOffline = (command == "setPluginEnabled" || command == "reloadPlugins");
+        req.writeAiDecisionOnOffline = (command == "aiSessionApprovalDecision");
+        req.aiWatchPath = state_.store.settings().aiSessionMonitor.watchPath;
+        asyncWorker_->enqueueCommand(std::move(req));
         return;
     }
 
+    const IpcResponse resp =
+        ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+    AsyncCommandResult res{};
+    res.category = AsyncCommandCategory::Extension;
+    res.command = std::string(command);
+    res.payload = payload;
+    res.response = resp;
     if (resp.offline) {
-        state_.live.connected = false;
-        if (command == "aiQuotaConfigure" || command == "aiQuotaSourceAdd" || command == "aiQuotaSourceRemove" ||
-            command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
-            command == "extensionSetEnabled" || command == "mailImapConfigure") {
-            persistOffline(
-                trState(state_, "cc.runtime.offline_ext_saved", "离线模式：扩展与提醒设置已写入 settings.json"));
-        } else if (command == "setClipboardConfig") {
-            persistOffline(
-                trState(state_, "cc.runtime.offline_cb_saved", "离线模式：剪贴板历史设置已原子保存至 settings.json"));
-        } else if (command == "clearClipboardHistory") {
-            const bool includePinned =
-                payload.isObject() && payload.find("includePinned") && payload.find("includePinned")->asBool(false);
-            if (includePinned) {
-                state_.live.clipboard.recentItems.clear();
-                state_.live.clipboard.totalCount = 0;
-                state_.live.clipboard.pinnedCount = 0;
-                state_.live.clipboard.unpinnedCount = 0;
+        const bool needsPersist =
+            (command == "aiQuotaConfigure" || command == "aiQuotaSourceAdd" || command == "aiQuotaSourceRemove" ||
+             command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
+             command == "extensionSetEnabled" || command == "mailImapConfigure" || command == "setClipboardConfig" ||
+             command == "setShelfConfig" || command == "setUnreadInboxConfig" || command == "setCalendarConfig" ||
+             command == "addCalendarSource" || command == "removeCalendarSource" ||
+             command == "setCalendarSourceEnabled" || command == "updatePersistent" ||
+             command == "imAggregatorConfigure" || command == "setPluginEnabled");
+        if (needsPersist) {
+            if (state_.store.saveToFile(settingsFilePath())) {
+                res.persistedOffline = true;
             } else {
-                std::erase_if(state_.live.clipboard.recentItems,
-                              [](const ClipboardEntrySummary& item) { return !item.pinned; });
-                state_.live.clipboard.unpinnedCount = 0;
-                state_.live.clipboard.totalCount = state_.live.clipboard.pinnedCount;
+                res.persistFailed = true;
             }
-            state_.systemStatusBanner =
-                trState(state_, "cc.runtime.offline_cb_cleared", "离线模式：已清空本地剪贴板历史列表");
-        } else if (command == "pinClipboardItem" || command == "deleteClipboardItem" ||
-                   command == "pasteClipboardItem") {
-            state_.systemStatusBanner =
-                trState(state_, "cc.runtime.offline_cb_deferred", "离线模式：剪贴板实时操作将在灵动岛启动后同步");
-        } else if (command == "setShelfConfig") {
-            persistOffline(trState(state_, "cc.runtime.offline_shelf_saved",
-                                   "离线模式：拖放文件中转架设置已原子保存至 settings.json"));
-        } else if (command == "shelfClear") {
-            state_.live.fileShelf.items.clear();
-            state_.live.fileShelf.count = 0;
-            state_.live.fileShelf.totalSizeBytes = 0;
-            state_.live.fileShelf.totalSizeText = "0 B";
-            state_.live.fileShelf.oversizedWarning = false;
-            state_.systemStatusBanner =
-                trState(state_, "cc.runtime.offline_shelf_cleared", "离线模式：已清空本地中转架列表");
-        } else if (command == "shelfRemove") {
-            if (payload.isObject()) {
-                if (const auto* idVal = payload.find("id"); idVal && idVal->isString()) {
-                    const std::string targetId = idVal->asString();
-                    std::erase_if(state_.live.fileShelf.items,
-                                  [&](const ShelfFileSummary& item) { return item.id == targetId; });
-                    std::uint64_t total = 0;
-                    for (const auto& item : state_.live.fileShelf.items)
-                        total += item.sizeBytes;
-                    state_.live.fileShelf.count = static_cast<int>(state_.live.fileShelf.items.size());
-                    state_.live.fileShelf.totalSizeBytes = total;
-                    state_.live.fileShelf.totalSizeText = formatByteSizeUtf8(total);
-                }
+        }
+        if (command == "setPluginEnabled" || command == "reloadPlugins") {
+            const auto dir = activeDataDir();
+            if (!dir.empty()) {
+                res.offlinePluginsScanned = true;
+                res.pluginsDirectory = (dir / "plugins").string();
+                res.pluginManifests = discoverLocalPlugins(dir, state_.store.settings().plugins);
             }
-            state_.systemStatusBanner =
-                trState(state_, "cc.runtime.offline_shelf_updated", "离线模式：已更新本地中转架列表");
-        } else if (command == "shelfOpenFolder" || command == "shelfCopyPaths") {
-            state_.systemStatusBanner = trState(state_, "cc.runtime.offline_shelf_requires_core",
-                                                "离线模式：灵动岛未运行，请启动灵动岛后执行中转架文件操作");
-        } else if (command == "setUnreadInboxConfig") {
-            persistOffline(trState(state_, "cc.runtime.offline_inbox_saved",
-                                   "离线模式：统一未读收件箱设置已原子保存至 settings.json"));
-        } else if (command == "setCalendarConfig" || command == "addCalendarSource" ||
-                   command == "removeCalendarSource" || command == "setCalendarSourceEnabled") {
-            persistOffline(trState(state_, "cc.runtime.offline_calendar_saved",
-                                   "离线模式：日历与待办同步设置已原子保存至 settings.json"));
-        } else if (command == "updatePersistent") {
-            persistOffline(trState(state_, "cc.runtime.offline_persistent_saved",
-                                   "离线模式：常驻药丸胶囊长条配置已原子保存至 settings.json"));
-        } else if (command == "syncCalendarNow") {
-            state_.systemStatusBanner = trState(state_, "cc.runtime.offline_calendar_sync_deferred",
-                                                "离线模式：灵动岛未运行，启动后将自动拉取外部日历订阅");
-        } else if (command == "dismissCalendarReminder") {
-            state_.live.calendarSync.activeReminder.reset();
-            state_.systemStatusBanner =
-                trState(state_, "cc.runtime.offline_calendar_reminder_hidden", "离线模式：已隐藏当前会前提醒");
-        } else if (command == "joinCalendarMeeting") {
-            state_.systemStatusBanner = trState(state_, "cc.runtime.offline_calendar_join_requires_core",
-                                                "离线模式：请启动灵动岛后通过安全链接一键入会");
-        } else if (command == "inboxMarkRead" || command == "inboxMarkSourceRead" || command == "inboxMarkAllRead" ||
-                   command == "inboxClearRead" || command == "inboxClearAll") {
-            state_.systemStatusBanner = trState(state_, "cc.runtime.offline_inbox_updated",
-                                                "离线模式：已更新本地未读收件箱状态，灵动岛启动后将自动同步");
-        } else if (command == "imAggregatorConfigure") {
-            const std::string note =
-                trState(state_, "cc.runtime.offline_im_saved", "离线模式：IM 消息聚合设置已写入 settings.json");
-            persistOffline(note);
-            state_.live.imFeedback = note;
-        } else if (command == "imAggregatorFocusWindow") {
-            const std::string note =
-                trState(state_, "cc.runtime.offline_im_focus_unavailable", "离线模式：灵动岛未运行，无法回跳 IM 窗口");
-            state_.live.imFeedback = note;
-            state_.systemStatusBanner = note;
-        } else if (command == "imAggregatorMarkRead" || command == "imAggregatorMarkAllRead" ||
-                   command == "imAggregatorClearRead") {
-            const std::string note = trState(state_, "cc.runtime.offline_im_updated",
-                                             "离线模式：已更新本地 IM 会话状态，灵动岛启动后将自动同步");
-            state_.live.imFeedback = note;
-            state_.systemStatusBanner = note;
-        } else if (command == "aiSessionApprovalDecision") {
-            std::string sid;
-            std::string apprId;
-            std::string decision = "approve";
-            std::string reason;
-            if (payload.isObject()) {
-                if (const auto* v = payload.find("sessionId"); v && v->isString()) sid = v->asString();
-                if (const auto* v = payload.find("approvalId"); v && v->isString()) apprId = v->asString();
-                if (const auto* v = payload.find("decision"); v && v->isString()) decision = v->asString();
-                if (const auto* v = payload.find("reason"); v && v->isString()) reason = v->asString();
-            }
-            const std::string effectiveId = !apprId.empty() ? apprId : sid;
-            const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::system_clock::now().time_since_epoch())
-                                   .count();
-            JsonValue doc = JsonValue::object();
-            doc.set("sessionId", sid);
-            doc.set("approvalId", effectiveId);
-            doc.set("decision", decision);
-            doc.set("reason", reason);
-            doc.set("decidedAtMs", static_cast<double>(nowMs));
-
+        }
+        if (command == "aiSessionApprovalDecision") {
+            res.offlineAiDecisionAttempted = true;
             const auto& configuredWatch = state_.store.settings().aiSessionMonitor.watchPath;
             const std::filesystem::path baseDir =
                 !configuredWatch.empty() ? std::filesystem::path(configuredWatch) : (activeDataDir() / "ai-sessions");
-            const std::filesystem::path outPath =
-                baseDir / "decisions" / (sanitizeApprovalFilename(effectiveId) + ".json");
-            if (saveJsonAtomically(outPath, doc)) {
-                const std::string note = formatPlaceholder(
-                    trState(state_, "cc.runtime.offline_ai_decision_written", "离线模式：审批决策已原子写入 {file}"),
-                    "{file}", outPath.filename().string());
-                state_.live.aiSessionFeedback = note;
-                state_.systemStatusBanner = note;
-            } else {
-                const std::string err =
-                    trState(state_, "cc.runtime.offline_ai_decision_failed", "离线模式：审批决策文件写入失败");
-                state_.live.aiSessionFeedback = err;
-                state_.systemStatusBanner = err;
+            if (const auto outPath = writeOfflineAiApprovalDecisionFile(payload, baseDir)) {
+                res.offlineAiDecisionWritten = true;
+                res.offlineAiDecisionFile = outPath->filename().string();
             }
-        } else if (command == "aiSessionFocusWindow") {
-            const std::string note =
-                trState(state_, "cc.runtime.offline_ai_focus_unavailable", "离线模式：灵动岛未运行，无法执行窗口回跳");
-            state_.live.aiSessionFeedback = note;
-            state_.systemStatusBanner = note;
-        } else if (command == "setPluginEnabled") {
-            persistOffline(trState(state_, "cc.runtime.offline_plugins_saved",
-                                   "离线模式：插件启停状态已原子保存至 settings.json"));
-            const auto dir = activeDataDir();
-            if (!dir.empty()) {
-                state_.live.pluginsDirectory = (dir / "plugins").string();
-                state_.live.pluginManifests = discoverLocalPlugins(dir, state_.store.settings().plugins);
-            }
-        } else if (command == "reloadPlugins") {
-            const auto dir = activeDataDir();
-            if (!dir.empty()) {
-                state_.live.pluginsDirectory = (dir / "plugins").string();
-                state_.live.pluginManifests = discoverLocalPlugins(dir, state_.store.settings().plugins);
-            }
-            state_.systemStatusBanner =
-                formatPlaceholder(trState(state_, "cc.runtime.offline_plugins_rescanned",
-                                          "离线模式：已重新扫描本地插件目录（发现 {count} 个插件）"),
-                                  "{count}", std::to_string(state_.live.pluginManifests.size()));
-        } else {
-            state_.systemStatusBanner = trState(state_, "cc.runtime.offline_inbox_deferred",
-                                                "灵动岛未运行，本地收件箱操作将在灵动岛启动后同步");
         }
-        return;
     }
-
-    if (!resp.error.empty()) {
-        if (command == "aiSessionApprovalDecision" || command == "aiSessionFocusWindow") {
-            state_.live.aiSessionFeedback = resp.error;
-        } else if (command == "imAggregatorConfigure" || command == "imAggregatorMarkRead" ||
-                   command == "imAggregatorMarkAllRead" || command == "imAggregatorClearRead" ||
-                   command == "imAggregatorFocusWindow") {
-            state_.live.imFeedback = resp.error;
-        }
-        state_.systemStatusBanner = resp.error;
-    }
+    (void)applyCommandResult(res);
 }
 
 void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValue& payload) {
     if (command == "launchIsland") {
         std::string msg;
         if (ops_.launchIsland && ops_.launchIsland(msg)) {
-            state_.systemStatusBanner =
-                msg.empty() ? trState(state_, "cc.runtime.island_launching_short", "正在启动灵动岛主程序…") : msg;
+            state_.setStatusBanner(
+                msg.empty() ? trState(state_, "cc.runtime.island_launching_short", "正在启动灵动岛主程序…") : msg,
+                StatusBannerSeverity::Info);
         } else {
-            state_.systemStatusBanner =
+            state_.setStatusBanner(
                 msg.empty() ? trState(state_, "cc.runtime.island_launch_failed", "无法启动灵动岛主程序 LyricIsland.exe")
-                            : msg;
+                            : msg,
+                StatusBannerSeverity::Error);
         }
-        return;
-    }
-    if (command == "renderRetry") {
-        const IpcResponse resp = ipcSend_ ? ipcSend_("renderRetry", JsonValue(nullptr))
-                                          : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
-        if (resp.success) {
-            state_.live.connected = true;
-            state_.live.renderHealth.tripped = false;
-            state_.live.renderHealth.failures = 0;
-            state_.live.renderHealth.lastError.clear();
-            state_.systemStatusBanner = trState(state_, "cc.runtime.render_retry_sent", "已向灵动岛发送渲染恢复请求");
-            refreshFromServer();
-            return;
-        }
-        if (resp.offline) {
-            state_.live.connected = false;
-            state_.systemStatusBanner =
-                trState(state_, "cc.runtime.render_retry_offline", "灵动岛未运行，请先启动灵动岛后再重试渲染");
-            return;
-        }
-        state_.systemStatusBanner =
-            resp.error.empty() ? trState(state_, "cc.runtime.render_retry_failed", "渲染恢复重试失败") : resp.error;
         return;
     }
     if (command == "backupExport") {
@@ -1380,7 +1234,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
         }
         if (!targetPath.has_value() || targetPath->empty()) {
             state_.backupStatusMessage = trState(state_, "cc.runtime.backup_export_cancelled", "已取消导出配置备份");
-            state_.systemStatusBanner = state_.backupStatusMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
             return;
         }
         const auto res = exportConfigBackup(dir, *targetPath, &state_.store, "manual");
@@ -1389,11 +1243,12 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
             state_.backupStatusMessage =
                 formatPlaceholder(trState(state_, "cc.runtime.backup_export_ok", "配置备份已导出至 {file}"), "{file}",
                                   targetPath->filename().string());
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
         } else {
             state_.backupStatusMessage = formatPlaceholder(
                 trState(state_, "cc.runtime.backup_export_failed", "导出失败：{error}"), "{error}", res.error);
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Error);
         }
-        state_.systemStatusBanner = state_.backupStatusMessage;
         return;
     }
     if (command == "backupImport") {
@@ -1409,7 +1264,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
         }
         if (!sourcePath.has_value() || sourcePath->empty()) {
             state_.backupStatusMessage = trState(state_, "cc.runtime.backup_import_cancelled", "已取消导入配置");
-            state_.systemStatusBanner = state_.backupStatusMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
             return;
         }
         const auto res = importConfigBackup(dir, *sourcePath, state_.store);
@@ -1417,7 +1272,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
         if (!res.success) {
             state_.backupStatusMessage = formatPlaceholder(
                 trState(state_, "cc.runtime.backup_import_failed", "导入失败：{error}"), "{error}", res.error);
-            state_.systemStatusBanner = state_.backupStatusMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Error);
             return;
         }
         applyThemeFromSettings(true);
@@ -1438,7 +1293,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
         if (!res.success) {
             state_.backupStatusMessage = formatPlaceholder(
                 trState(state_, "cc.runtime.backup_reset_failed", "恢复默认失败：{error}"), "{error}", res.error);
-            state_.systemStatusBanner = state_.backupStatusMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Error);
             return;
         }
         applyThemeFromSettings(true);
@@ -1460,7 +1315,7 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
         if (!res.success) {
             state_.backupStatusMessage = formatPlaceholder(
                 trState(state_, "cc.runtime.backup_restore_failed", "恢复最近备份失败：{error}"), "{error}", res.error);
-            state_.systemStatusBanner = state_.backupStatusMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Error);
             return;
         }
         applyThemeFromSettings(true);
@@ -1475,73 +1330,644 @@ void RuntimeBridge::handleSystemCommand(std::string_view command, const JsonValu
         return;
     }
 
-    const IpcResponse resp =
-        ipcSend_ ? ipcSend_(command, payload) : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
-    if (resp.success) {
-        state_.live.connected = true;
-        applyStateSnapshot(resp.payload, state_.live, state_.store);
-        if (command == "collectLogs" && !state_.live.lastDiagnosticsPath.empty()) {
-            state_.systemStatusBanner =
-                formatPlaceholder(trState(state_, "cc.runtime.diag_exported", "诊断快照已导出：{path}"), "{path}",
-                                  state_.live.lastDiagnosticsPath);
-        } else if (command == "resetAppearance" || command == "resetSettingsColors") {
-            refreshFromServer();
+    if (asyncWorker_) {
+        const bool isCoalescedSys = (command == "updateChannel" || command == "updateSource" ||
+                                     command == "setMultiMonitorConfig" || command == "setMonitorPolicy");
+        if (isCoalescedSys) {
+            asyncWorker_->enqueueMutation("sys:" + std::string(command), std::string(command), payload, state_.store,
+                                          settingsFilePath());
+            return;
         }
+        AsyncCommandRequest req{};
+        req.category = AsyncCommandCategory::System;
+        req.command = std::string(command);
+        req.payload = (command == "renderRetry") ? JsonValue(nullptr) : payload;
+        req.offlineSnapshot = state_.store;
+        req.offlinePath = settingsFilePath();
+        req.dataDir = activeDataDir();
+        req.needsOfflinePersist = (command == "resetAppearance" || command == "resetSettingsColors");
+        req.refreshStateOnSuccess =
+            (command == "renderRetry" || command == "resetAppearance" || command == "resetSettingsColors");
+        if (command == "collectLogs") {
+            req.writeOfflineDiagnostics = true;
+            req.diagnosticsSnapshot = std::make_shared<ControlCenterState>(state_);
+        }
+        asyncWorker_->enqueueCommand(std::move(req));
         return;
     }
 
+    const IpcResponse resp = ipcSend_ ? ipcSend_(command, (command == "renderRetry") ? JsonValue(nullptr) : payload)
+                                      : IpcResponse{false, "IPC unavailable", JsonValue::object(), true};
+    AsyncCommandResult res{};
+    res.category = AsyncCommandCategory::System;
+    res.command = std::string(command);
+    res.payload = payload;
+    res.response = resp;
+    if (resp.success &&
+        (command == "renderRetry" || command == "resetAppearance" || command == "resetSettingsColors") && ipcSend_) {
+        res.followUpStateResponse = ipcSend_("state", JsonValue(nullptr));
+    }
     if (resp.offline) {
-        state_.live.connected = false;
         if (command == "updateChannel" || command == "updateSource" || command == "resetAppearance" ||
             command == "resetSettingsColors" || command == "setMultiMonitorConfig" || command == "setMonitorPolicy") {
-            persistOffline(
-                trState(state_, "cc.runtime.offline_system_saved", "离线模式：系统设置已原子保存至 settings.json"));
-            return;
-        }
-        if (command == "toggleAutoStart") {
-            const bool next = !state_.store.settings().autoStart;
-            state_.store.settings().autoStart = next;
-            state_.store.syncToRaw();
-            const bool ok = ops_.writeAutoStart ? ops_.writeAutoStart(next) : false;
-            persistOffline(
-                ok ? trState(state_, "cc.runtime.offline_autostart_updated", "离线模式：已更新开机自启并保存设置")
-                   : trState(state_, "cc.runtime.offline_autostart_write_failed", "离线模式：开机自启写入失败"));
-            return;
-        }
-        if (command == "collectLogs") {
-            if (const auto out = writeOfflineDiagnosticsFile(state_, activeDataDir())) {
-                state_.live.lastDiagnosticsPath = out->string();
-                state_.systemStatusBanner =
-                    formatPlaceholder(trState(state_, "cc.runtime.offline_diag_exported", "离线诊断快照已导出：{path}"),
-                                      "{path}", out->string());
+            if (state_.store.saveToFile(settingsFilePath())) {
+                res.persistedOffline = true;
             } else {
-                state_.systemStatusBanner = trState(state_, "cc.runtime.offline_diag_failed", "导出离线诊断快照失败");
+                res.persistFailed = true;
             }
-            return;
+        } else if (command == "collectLogs") {
+            res.offlineDiagnosticsAttempted = true;
+            res.offlineDiagnosticsPath = writeOfflineDiagnosticsFile(state_, activeDataDir());
         }
-        if (command == "updateCheck" || command == "updateInstall") {
-            std::string msg;
-            if (ops_.launchUpdater && ops_.launchUpdater(msg)) {
-                state_.live.softwareUpdate.phase = "applying";
-                state_.live.softwareUpdate.message = msg;
-                state_.systemStatusBanner = msg;
-            } else {
-                state_.live.softwareUpdate.phase = "failed";
-                state_.live.softwareUpdate.message =
-                    msg.empty() ? trState(state_, "cc.runtime.offline_updater_missing", "灵动岛未运行且未找到更新程序")
-                                : msg;
-                state_.systemStatusBanner = state_.live.softwareUpdate.message;
+    }
+    (void)applyCommandResult(res);
+}
+
+bool RuntimeBridge::applyCommandResult(const AsyncCommandResult& result) {
+    const auto& resp = result.response;
+    const std::string_view command = result.command;
+
+    auto setOfflinePersistBanner = [&](std::string_view okNotice,
+                                       StatusBannerSeverity okSeverity = StatusBannerSeverity::Info) {
+        if (result.persistFailed) {
+            state_.setStatusBanner(
+                trState(state_, "cc.banner.offline_save_failed", "离线保存 settings.json 失败，请检查目录写入权限"),
+                StatusBannerSeverity::Error);
+        } else if (!okNotice.empty()) {
+            state_.setStatusBanner(std::string(okNotice), okSeverity);
+        }
+    };
+
+    switch (result.category) {
+    case AsyncCommandCategory::PageSeen:
+        return false;
+
+    case AsyncCommandCategory::ReloadSettings: {
+        if (resp.success) {
+            state_.live.connected = true;
+            if (resp.payload.isObject() && resp.payload.find("settings") != nullptr) {
+                applyStateSnapshot(resp.payload, state_.live, state_.store);
+                applyThemeFromSettings(true);
+                applyLanguageFromSettings(true);
             }
-            return;
+            state_.backupStatusMessage = result.onlineMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Info);
+            return true;
         }
-        state_.systemStatusBanner =
-            trState(state_, "cc.runtime.offline_requires_core", "灵动岛未运行，请先启动灵动岛后再执行此操作");
-        return;
+        if (resp.offline) {
+            state_.live.connected = false;
+            state_.backupStatusMessage = result.offlineMessage;
+            state_.setStatusBanner(state_.backupStatusMessage, StatusBannerSeverity::Warning);
+            return true;
+        }
+        const std::string err = resp.error.empty()
+                                    ? trState(state_, "cc.runtime.reload_failed", "通知灵动岛重载配置失败")
+                                    : formatPlaceholder(trState(state_, "cc.runtime.reload_failed_detail",
+                                                                "配置已落盘，但热重载失败：{error}"),
+                                                        "{error}", resp.error);
+        state_.backupStatusMessage = err;
+        state_.setStatusBanner(err, StatusBannerSeverity::Error);
+        return true;
     }
 
-    if (!resp.error.empty()) {
-        state_.systemStatusBanner = resp.error;
+    case AsyncCommandCategory::Setting: {
+        const std::string_view key = result.settingKey;
+        if (resp.success) {
+            state_.live.connected = true;
+            if (result.followUpStateResponse.has_value()) {
+                applyPolledResponse(*result.followUpStateResponse);
+            }
+            return true;
+        }
+        if (resp.offline) {
+            state_.live.connected = false;
+            if (key == "AutoStart" && result.payload.isBool() && ops_.writeAutoStart) {
+                const bool ok = ops_.writeAutoStart(result.payload.asBool());
+                setOfflinePersistBanner(ok ? (result.payload.asBool()
+                                                  ? trState(state_, "cc.runtime.offline_autostart_enabled",
+                                                            "离线模式：已写入开机自启注册表并保存设置")
+                                                  : trState(state_, "cc.runtime.offline_autostart_disabled",
+                                                            "离线模式：已取消开机自启并保存设置"))
+                                           : trState(state_, "cc.runtime.offline_autostart_reg_failed",
+                                                     "离线模式：开机自启注册表写入失败，仅保存配置文件"),
+                                        ok ? StatusBannerSeverity::Info : StatusBannerSeverity::Error);
+                return true;
+            }
+            setOfflinePersistBanner(
+                trState(state_, "cc.banner.offline_saved", "离线模式：设置已原子保存至 settings.json"));
+            return true;
+        }
+        if (!resp.error.empty()) {
+            state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
+            if (isHotkeySettingKey(key)) {
+                state_.hotkeyConflictMessage = resp.error;
+            }
+        }
+        if (result.followUpStateResponse.has_value()) {
+            applyPolledResponse(*result.followUpStateResponse);
+        }
+        return true;
     }
+
+    case AsyncCommandCategory::Action: {
+        if (command == "reconnect") {
+            state_.reconnecting = false;
+            if (applyPolledResponse(resp)) {
+                state_.setStatusBanner(trState(state_, "cc.banner.reconnected", "已重新连接到灵动岛核心服务"),
+                                       StatusBannerSeverity::Info);
+            } else {
+                state_.live.connected = false;
+                state_.setStatusBanner(trState(state_, "cc.banner.connect_failed",
+                                               "未能连接到灵动岛主程序，请确认 LyricIsland.exe 已运行"),
+                                       StatusBannerSeverity::Error);
+            }
+            return true;
+        }
+        if (command == "reloadWidgets" || command == "reloadState") {
+            if (!applyPolledResponse(resp) && !dataDir_.empty()) {
+                state_.store.loadFromFile(settingsFilePath());
+                applyThemeFromSettings(true);
+                state_.setStatusBanner(
+                    trState(state_, "cc.banner.offline_reloaded", "离线模式：已从本地 settings.json 重新加载配置"),
+                    StatusBannerSeverity::Info);
+            }
+            return true;
+        }
+        if (resp.success) {
+            state_.live.connected = true;
+            if (command == "historyMarkAllRead" || command == "hydrationRecord" || command == "notificationRecheck" ||
+                command == "aiQuotaRefresh" || command == "aiSessionRefresh") {
+                applyStateSnapshot(resp.payload, state_.live, state_.store);
+            } else if (result.followUpStateResponse.has_value()) {
+                applyPolledResponse(*result.followUpStateResponse);
+            }
+            return true;
+        }
+        if (resp.offline) {
+            state_.live.connected = false;
+            if (command == "resetSettingsColors") {
+                setOfflinePersistBanner(trState(state_, "cc.banner.offline_theme_restored",
+                                                "离线模式：已恢复默认配色并写入 settings.json"));
+            } else {
+                state_.setStatusBanner(trState(state_, "cc.banner.island_not_running_deferred",
+                                               "灵动岛未运行，该实时操作将在灵动岛启动后生效"),
+                                       StatusBannerSeverity::Warning);
+            }
+            return true;
+        }
+        if (!resp.error.empty()) {
+            state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
+        }
+        return true;
+    }
+
+    case AsyncCommandCategory::Widget: {
+        if (resp.success) {
+            state_.live.connected = true;
+            if (const auto* widgets = resp.payload.find("desktopWidgets"); widgets && widgets->isArray()) {
+                applyStateSnapshot(resp.payload, state_.live, state_.store);
+            }
+            return true;
+        }
+        if (resp.offline) {
+            state_.live.connected = false;
+            setOfflinePersistBanner(
+                trState(state_, "cc.banner.offline_widgets_saved", "离线模式：桌面小组件更改已写入 settings.json"));
+            return true;
+        }
+        if (!resp.error.empty()) {
+            state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
+        }
+        if (result.followUpStateResponse.has_value()) {
+            applyPolledResponse(*result.followUpStateResponse);
+        }
+        return true;
+    }
+
+    case AsyncCommandCategory::Extension: {
+        if (resp.success) {
+            state_.live.connected = true;
+            applyStateSnapshot(resp.payload, state_.live, state_.store);
+            if (command == "aiSessionApprovalDecision" || command == "aiSessionFocusWindow") {
+                std::string msg;
+                if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
+                    msg = m->asString();
+                } else if (command == "aiSessionFocusWindow") {
+                    msg = trState(state_, "cc.banner.ai_jumped", "已回跳至目标终端/IDE 窗口");
+                } else {
+                    msg = trState(state_, "cc.banner.ai_decision_submitted", "审批决策已提交");
+                }
+                if (command == "aiSessionFocusWindow") {
+                    if (const auto* mb = resp.payload.find("matchedBy");
+                        mb && mb->isString() && !mb->asString().empty() && mb->asString() != "none" &&
+                        !msg.contains(mb->asString())) {
+                        msg += " (" + mb->asString() + ")";
+                    }
+                }
+                state_.live.aiSessionFeedback = msg;
+                state_.setStatusBanner(msg, StatusBannerSeverity::Info);
+            } else if (command == "imAggregatorConfigure" || command == "imAggregatorMarkRead" ||
+                       command == "imAggregatorMarkAllRead" || command == "imAggregatorClearRead" ||
+                       command == "imAggregatorFocusWindow") {
+                std::string msg;
+                if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
+                    msg = m->asString();
+                } else if (command == "imAggregatorFocusWindow") {
+                    msg = trState(state_, "cc.banner.im_jumped", "已回跳至目标 IM 窗口");
+                } else if (command == "imAggregatorConfigure") {
+                    msg = trState(state_, "cc.banner.im_synced", "IM 消息聚合设置已同步");
+                } else {
+                    msg = trState(state_, "cc.banner.im_updated", "IM 会话状态已更新");
+                }
+                state_.live.imFeedback = msg;
+                state_.setStatusBanner(msg, StatusBannerSeverity::Info);
+            } else if (command == "setClipboardConfig" || command == "clearClipboardHistory" ||
+                       command == "pinClipboardItem" || command == "deleteClipboardItem" ||
+                       command == "pasteClipboardItem") {
+                if (command == "setClipboardConfig") {
+                    state_.setStatusBanner(trState(state_, "cc.banner.cb_synced", "剪贴板历史设置已同步至灵动岛"),
+                                           StatusBannerSeverity::Info);
+                } else if (command == "clearClipboardHistory") {
+                    state_.setStatusBanner(trState(state_, "cc.banner.cb_cleared", "已清空剪贴板历史记录"),
+                                           StatusBannerSeverity::Info);
+                } else if (command == "pinClipboardItem") {
+                    state_.setStatusBanner(trState(state_, "cc.banner.cb_pinned", "已更新剪贴板置顶状态"),
+                                           StatusBannerSeverity::Info);
+                } else if (command == "deleteClipboardItem") {
+                    state_.setStatusBanner(trState(state_, "cc.banner.cb_deleted", "已删除剪贴板历史条目"),
+                                           StatusBannerSeverity::Info);
+                } else {
+                    state_.setStatusBanner(trState(state_, "cc.banner.cb_copied", "已复制剪贴板条目到系统剪贴板"),
+                                           StatusBannerSeverity::Info);
+                }
+            } else if (command == "setShelfConfig" || command == "shelfClear" || command == "shelfRemove" ||
+                       command == "shelfOpenFolder" || command == "shelfCopyPaths") {
+                if (command == "setShelfConfig") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.banner.shelf_synced", "拖放文件中转架设置已同步至灵动岛"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "shelfClear") {
+                    state_.setStatusBanner(trState(state_, "cc.banner.shelf_cleared", "已清空中转架暂存文件"),
+                                           StatusBannerSeverity::Info);
+                } else if (command == "shelfRemove") {
+                    state_.setStatusBanner(trState(state_, "cc.banner.shelf_removed", "已从中转架移除文件"),
+                                           StatusBannerSeverity::Info);
+                } else if (command == "shelfOpenFolder") {
+                    state_.setStatusBanner(trState(state_, "cc.banner.shelf_opened", "已定位并打开文件所在目录"),
+                                           StatusBannerSeverity::Info);
+                } else {
+                    state_.setStatusBanner(trState(state_, "cc.banner.shelf_copied", "已复制中转架文件路径"),
+                                           StatusBannerSeverity::Info);
+                }
+            } else if (command == "setUnreadInboxConfig" || command == "inboxMarkRead" ||
+                       command == "inboxMarkSourceRead" || command == "inboxMarkAllRead" ||
+                       command == "inboxClearRead" || command == "inboxClearAll") {
+                if (command == "setUnreadInboxConfig") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.inbox_synced", "统一未读收件箱设置已同步至灵动岛"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "inboxMarkAllRead") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.inbox_all_read", "已将统一未读收件箱全部标为已读"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "inboxClearRead" || command == "inboxClearAll") {
+                    state_.setStatusBanner(trState(state_, "cc.runtime.inbox_cleared", "已清理未读收件箱条目"),
+                                           StatusBannerSeverity::Info);
+                } else {
+                    state_.setStatusBanner(trState(state_, "cc.runtime.inbox_updated", "未读收件箱状态已更新"),
+                                           StatusBannerSeverity::Info);
+                }
+            } else if (command == "setCalendarConfig" || command == "addCalendarSource" ||
+                       command == "removeCalendarSource" || command == "setCalendarSourceEnabled" ||
+                       command == "syncCalendarNow" || command == "dismissCalendarReminder" ||
+                       command == "joinCalendarMeeting" || command == "getCalendarState") {
+                if (const auto* cal = resp.payload.find("calendarSync"); cal && cal->isObject()) {
+                    state_.live.calendarSync = CalendarSyncLiveState::fromJson(*cal);
+                    state_.store.settings().calendarSync =
+                        CalendarSyncSettings::fromJson(*cal, state_.store.settings().calendarSync);
+                    state_.store.syncToRaw();
+                }
+                if (command == "setCalendarConfig") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.calendar_synced", "日历与待办同步配置已同步至灵动岛"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "addCalendarSource") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.calendar_source_added", "已添加日历订阅源并触发同步"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "removeCalendarSource") {
+                    state_.setStatusBanner(trState(state_, "cc.runtime.calendar_source_removed", "已移除日历订阅源"),
+                                           StatusBannerSeverity::Info);
+                } else if (command == "setCalendarSourceEnabled") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.calendar_source_toggled", "已更新日历订阅源启用状态"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "syncCalendarNow") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.calendar_sync_triggered", "已触发外部日历立即同步"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "dismissCalendarReminder") {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.calendar_reminder_dismissed", "已忽略当前会前提醒"),
+                        StatusBannerSeverity::Info);
+                } else if (command == "joinCalendarMeeting") {
+                    state_.setStatusBanner(trState(state_, "cc.runtime.calendar_joining", "正在打开会议入会链接"),
+                                           StatusBannerSeverity::Info);
+                }
+            } else if (command == "updatePersistent") {
+                if (const auto* m = resp.payload.find("message"); m && m->isString() && !m->asString().empty()) {
+                    state_.setStatusBanner(m->asString(), StatusBannerSeverity::Info);
+                } else {
+                    state_.setStatusBanner(
+                        trState(state_, "cc.runtime.persistent_synced", "常驻药丸胶囊长条配置已同步至灵动岛"),
+                        StatusBannerSeverity::Info);
+                }
+            }
+            return true;
+        }
+
+        if (resp.offline) {
+            state_.live.connected = false;
+            if (command == "aiQuotaConfigure" || command == "aiQuotaSourceAdd" || command == "aiQuotaSourceRemove" ||
+                command == "aiSessionConfigure" || command == "reminderPluginConfigure" ||
+                command == "extensionSetEnabled" || command == "mailImapConfigure") {
+                setOfflinePersistBanner(
+                    trState(state_, "cc.runtime.offline_ext_saved", "离线模式：扩展与提醒设置已写入 settings.json"));
+            } else if (command == "setClipboardConfig") {
+                setOfflinePersistBanner(trState(state_, "cc.runtime.offline_cb_saved",
+                                                "离线模式：剪贴板历史设置已原子保存至 settings.json"));
+            } else if (command == "clearClipboardHistory") {
+                const bool includePinned = result.payload.isObject() && result.payload.find("includePinned") &&
+                                           result.payload.find("includePinned")->asBool(false);
+                if (includePinned) {
+                    state_.live.clipboard.recentItems.clear();
+                    state_.live.clipboard.totalCount = 0;
+                    state_.live.clipboard.pinnedCount = 0;
+                    state_.live.clipboard.unpinnedCount = 0;
+                } else {
+                    std::erase_if(state_.live.clipboard.recentItems,
+                                  [](const ClipboardEntrySummary& item) { return !item.pinned; });
+                    state_.live.clipboard.unpinnedCount = 0;
+                    state_.live.clipboard.totalCount = state_.live.clipboard.pinnedCount;
+                }
+                state_.setStatusBanner(
+                    trState(state_, "cc.runtime.offline_cb_cleared", "离线模式：已清空本地剪贴板历史列表"),
+                    StatusBannerSeverity::Info);
+            } else if (command == "pinClipboardItem" || command == "deleteClipboardItem" ||
+                       command == "pasteClipboardItem") {
+                state_.setStatusBanner(
+                    trState(state_, "cc.runtime.offline_cb_deferred", "离线模式：剪贴板实时操作将在灵动岛启动后同步"),
+                    StatusBannerSeverity::Warning);
+            } else if (command == "setShelfConfig") {
+                setOfflinePersistBanner(trState(state_, "cc.runtime.offline_shelf_saved",
+                                                "离线模式：拖放文件中转架设置已原子保存至 settings.json"));
+            } else if (command == "shelfClear") {
+                state_.live.fileShelf.items.clear();
+                state_.live.fileShelf.count = 0;
+                state_.live.fileShelf.totalSizeBytes = 0;
+                state_.live.fileShelf.totalSizeText = "0 B";
+                state_.live.fileShelf.oversizedWarning = false;
+                state_.setStatusBanner(
+                    trState(state_, "cc.runtime.offline_shelf_cleared", "离线模式：已清空本地中转架列表"),
+                    StatusBannerSeverity::Info);
+            } else if (command == "shelfRemove") {
+                if (result.payload.isObject()) {
+                    if (const auto* idVal = result.payload.find("id"); idVal && idVal->isString()) {
+                        const std::string targetId = idVal->asString();
+                        std::erase_if(state_.live.fileShelf.items,
+                                      [&](const ShelfFileSummary& item) { return item.id == targetId; });
+                        std::uint64_t total = 0;
+                        for (const auto& item : state_.live.fileShelf.items)
+                            total += item.sizeBytes;
+                        state_.live.fileShelf.count = static_cast<int>(state_.live.fileShelf.items.size());
+                        state_.live.fileShelf.totalSizeBytes = total;
+                        state_.live.fileShelf.totalSizeText = formatByteSizeUtf8(total);
+                    }
+                }
+                state_.setStatusBanner(
+                    trState(state_, "cc.runtime.offline_shelf_updated", "离线模式：已更新本地中转架列表"),
+                    StatusBannerSeverity::Info);
+            } else if (command == "shelfOpenFolder" || command == "shelfCopyPaths") {
+                state_.setStatusBanner(trState(state_, "cc.runtime.offline_shelf_requires_core",
+                                               "离线模式：灵动岛未运行，请启动灵动岛后执行中转架文件操作"),
+                                       StatusBannerSeverity::Warning);
+            } else if (command == "setUnreadInboxConfig") {
+                setOfflinePersistBanner(trState(state_, "cc.runtime.offline_inbox_saved",
+                                                "离线模式：统一未读收件箱设置已原子保存至 settings.json"));
+            } else if (command == "setCalendarConfig" || command == "addCalendarSource" ||
+                       command == "removeCalendarSource" || command == "setCalendarSourceEnabled") {
+                setOfflinePersistBanner(trState(state_, "cc.runtime.offline_calendar_saved",
+                                                "离线模式：日历与待办同步设置已原子保存至 settings.json"));
+            } else if (command == "updatePersistent") {
+                setOfflinePersistBanner(trState(state_, "cc.runtime.offline_persistent_saved",
+                                                "离线模式：常驻药丸胶囊长条配置已原子保存至 settings.json"));
+            } else if (command == "syncCalendarNow") {
+                state_.setStatusBanner(trState(state_, "cc.runtime.offline_calendar_sync_deferred",
+                                               "离线模式：灵动岛未运行，启动后将自动拉取外部日历订阅"),
+                                       StatusBannerSeverity::Warning);
+            } else if (command == "dismissCalendarReminder") {
+                state_.live.calendarSync.activeReminder.reset();
+                state_.setStatusBanner(
+                    trState(state_, "cc.runtime.offline_calendar_reminder_hidden", "离线模式：已隐藏当前会前提醒"),
+                    StatusBannerSeverity::Info);
+            } else if (command == "joinCalendarMeeting") {
+                state_.setStatusBanner(trState(state_, "cc.runtime.offline_calendar_join_requires_core",
+                                               "离线模式：请启动灵动岛后通过安全链接一键入会"),
+                                       StatusBannerSeverity::Warning);
+            } else if (command == "inboxMarkRead" || command == "inboxMarkSourceRead" ||
+                       command == "inboxMarkAllRead" || command == "inboxClearRead" || command == "inboxClearAll") {
+                state_.setStatusBanner(trState(state_, "cc.runtime.offline_inbox_updated",
+                                               "离线模式：已更新本地未读收件箱状态，灵动岛启动后将自动同步"),
+                                       StatusBannerSeverity::Warning);
+            } else if (command == "imAggregatorConfigure") {
+                const std::string note =
+                    trState(state_, "cc.runtime.offline_im_saved", "离线模式：IM 消息聚合设置已写入 settings.json");
+                setOfflinePersistBanner(note);
+                state_.live.imFeedback = note;
+            } else if (command == "imAggregatorFocusWindow") {
+                const std::string note = trState(state_, "cc.runtime.offline_im_focus_unavailable",
+                                                 "离线模式：灵动岛未运行，无法回跳 IM 窗口");
+                state_.live.imFeedback = note;
+                state_.setStatusBanner(note, StatusBannerSeverity::Warning);
+            } else if (command == "imAggregatorMarkRead" || command == "imAggregatorMarkAllRead" ||
+                       command == "imAggregatorClearRead") {
+                const std::string note = trState(state_, "cc.runtime.offline_im_updated",
+                                                 "离线模式：已更新本地 IM 会话状态，灵动岛启动后将自动同步");
+                state_.live.imFeedback = note;
+                state_.setStatusBanner(note, StatusBannerSeverity::Warning);
+            } else if (command == "aiSessionApprovalDecision") {
+                if (result.offlineAiDecisionWritten) {
+                    const std::string note = formatPlaceholder(trState(state_, "cc.runtime.offline_ai_decision_written",
+                                                                       "离线模式：审批决策已原子写入 {file}"),
+                                                               "{file}", result.offlineAiDecisionFile);
+                    state_.live.aiSessionFeedback = note;
+                    state_.setStatusBanner(note, StatusBannerSeverity::Info);
+                } else {
+                    const std::string err =
+                        trState(state_, "cc.runtime.offline_ai_decision_failed", "离线模式：审批决策文件写入失败");
+                    state_.live.aiSessionFeedback = err;
+                    state_.setStatusBanner(err, StatusBannerSeverity::Error);
+                }
+            } else if (command == "aiSessionFocusWindow") {
+                const std::string note = trState(state_, "cc.runtime.offline_ai_focus_unavailable",
+                                                 "离线模式：灵动岛未运行，无法执行窗口回跳");
+                state_.live.aiSessionFeedback = note;
+                state_.setStatusBanner(note, StatusBannerSeverity::Warning);
+            } else if (command == "setPluginEnabled") {
+                setOfflinePersistBanner(trState(state_, "cc.runtime.offline_plugins_saved",
+                                                "离线模式：插件启停状态已原子保存至 settings.json"));
+                if (result.offlinePluginsScanned) {
+                    state_.live.pluginsDirectory = result.pluginsDirectory;
+                    state_.live.pluginManifests = result.pluginManifests;
+                }
+            } else if (command == "reloadPlugins") {
+                if (result.offlinePluginsScanned) {
+                    state_.live.pluginsDirectory = result.pluginsDirectory;
+                    state_.live.pluginManifests = result.pluginManifests;
+                }
+                state_.setStatusBanner(
+                    formatPlaceholder(trState(state_, "cc.runtime.offline_plugins_rescanned",
+                                              "离线模式：已重新扫描本地插件目录（发现 {count} 个插件）"),
+                                      "{count}", std::to_string(state_.live.pluginManifests.size())),
+                    StatusBannerSeverity::Info);
+            } else {
+                state_.setStatusBanner(trState(state_, "cc.runtime.offline_inbox_deferred",
+                                               "灵动岛未运行，本地收件箱操作将在灵动岛启动后同步"),
+                                       StatusBannerSeverity::Warning);
+            }
+            return true;
+        }
+
+        if (!resp.error.empty()) {
+            if (command == "aiSessionApprovalDecision" || command == "aiSessionFocusWindow") {
+                state_.live.aiSessionFeedback = resp.error;
+            } else if (command == "imAggregatorConfigure" || command == "imAggregatorMarkRead" ||
+                       command == "imAggregatorMarkAllRead" || command == "imAggregatorClearRead" ||
+                       command == "imAggregatorFocusWindow") {
+                state_.live.imFeedback = resp.error;
+            }
+            state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
+        }
+        return true;
+    }
+
+    case AsyncCommandCategory::System: {
+        if (command == "renderRetry") {
+            if (resp.success) {
+                state_.live.connected = true;
+                state_.live.renderHealth.tripped = false;
+                state_.live.renderHealth.failures = 0;
+                state_.live.renderHealth.lastError.clear();
+                state_.setStatusBanner(trState(state_, "cc.runtime.render_retry_sent", "已向灵动岛发送渲染恢复请求"),
+                                       StatusBannerSeverity::Info);
+                if (result.followUpStateResponse.has_value()) {
+                    applyPolledResponse(*result.followUpStateResponse);
+                }
+                return true;
+            }
+            if (resp.offline) {
+                state_.live.connected = false;
+                state_.setStatusBanner(
+                    trState(state_, "cc.runtime.render_retry_offline", "灵动岛未运行，请先启动灵动岛后再重试渲染"),
+                    StatusBannerSeverity::Warning);
+                return true;
+            }
+            state_.setStatusBanner(
+                resp.error.empty() ? trState(state_, "cc.runtime.render_retry_failed", "渲染恢复重试失败") : resp.error,
+                StatusBannerSeverity::Error);
+            return true;
+        }
+
+        if (resp.success) {
+            state_.live.connected = true;
+            applyStateSnapshot(resp.payload, state_.live, state_.store);
+            if (command == "collectLogs" && !state_.live.lastDiagnosticsPath.empty()) {
+                state_.setStatusBanner(
+                    formatPlaceholder(trState(state_, "cc.runtime.diag_exported", "诊断快照已导出：{path}"), "{path}",
+                                      state_.live.lastDiagnosticsPath),
+                    StatusBannerSeverity::Info);
+            } else if (result.followUpStateResponse.has_value()) {
+                applyPolledResponse(*result.followUpStateResponse);
+            }
+            return true;
+        }
+
+        if (resp.offline) {
+            state_.live.connected = false;
+            if (command == "updateChannel" || command == "updateSource" || command == "resetAppearance" ||
+                command == "resetSettingsColors" || command == "setMultiMonitorConfig" ||
+                command == "setMonitorPolicy") {
+                setOfflinePersistBanner(
+                    trState(state_, "cc.runtime.offline_system_saved", "离线模式：系统设置已原子保存至 settings.json"));
+                return true;
+            }
+            if (command == "toggleAutoStart") {
+                const bool next = !state_.store.settings().autoStart;
+                state_.store.settings().autoStart = next;
+                state_.store.syncToRaw();
+                const bool ok = ops_.writeAutoStart ? ops_.writeAutoStart(next) : false;
+                if (asyncWorker_) {
+                    JsonValue payload = JsonValue::object();
+                    payload.set("key", "AutoStart");
+                    payload.set("value", next);
+                    asyncWorker_->enqueueMutation("setting:AutoStart", "update", std::move(payload), state_.store,
+                                                  settingsFilePath());
+                    state_.setStatusBanner(
+                        ok ? trState(state_, "cc.runtime.offline_autostart_updated",
+                                     "离线模式：已更新开机自启并保存设置")
+                           : trState(state_, "cc.runtime.offline_autostart_write_failed", "离线模式：开机自启写入失败"),
+                        ok ? StatusBannerSeverity::Info : StatusBannerSeverity::Error);
+                } else {
+                    persistOffline(
+                        ok ? trState(state_, "cc.runtime.offline_autostart_updated",
+                                     "离线模式：已更新开机自启并保存设置")
+                           : trState(state_, "cc.runtime.offline_autostart_write_failed", "离线模式：开机自启写入失败"),
+                        ok ? StatusBannerSeverity::Info : StatusBannerSeverity::Error);
+                }
+                return true;
+            }
+            if (command == "collectLogs") {
+                if (result.offlineDiagnosticsPath.has_value()) {
+                    state_.live.lastDiagnosticsPath = result.offlineDiagnosticsPath->string();
+                    state_.setStatusBanner(formatPlaceholder(trState(state_, "cc.runtime.offline_diag_exported",
+                                                                     "离线诊断快照已导出：{path}"),
+                                                             "{path}", result.offlineDiagnosticsPath->string()),
+                                           StatusBannerSeverity::Info);
+                } else {
+                    state_.setStatusBanner(trState(state_, "cc.runtime.offline_diag_failed", "导出离线诊断快照失败"),
+                                           StatusBannerSeverity::Error);
+                }
+                return true;
+            }
+            if (command == "updateCheck" || command == "updateInstall") {
+                std::string msg;
+                if (ops_.launchUpdater && ops_.launchUpdater(msg)) {
+                    state_.live.softwareUpdate.phase = "applying";
+                    state_.live.softwareUpdate.message = msg;
+                    state_.setStatusBanner(msg, StatusBannerSeverity::Info);
+                } else {
+                    state_.live.softwareUpdate.phase = "failed";
+                    state_.live.softwareUpdate.message =
+                        msg.empty()
+                            ? trState(state_, "cc.runtime.offline_updater_missing", "灵动岛未运行且未找到更新程序")
+                            : msg;
+                    state_.setStatusBanner(state_.live.softwareUpdate.message, StatusBannerSeverity::Error);
+                }
+                return true;
+            }
+            state_.setStatusBanner(
+                trState(state_, "cc.runtime.offline_requires_core", "灵动岛未运行，请先启动灵动岛后再执行此操作"),
+                StatusBannerSeverity::Warning);
+            return true;
+        }
+
+        if (!resp.error.empty()) {
+            state_.setStatusBanner(resp.error, StatusBannerSeverity::Error);
+        }
+        return true;
+    }
+    }
+    return false;
 }
 
 ControllerCallbacks RuntimeBridge::makeCallbacks() {
