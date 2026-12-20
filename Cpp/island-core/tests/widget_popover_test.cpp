@@ -359,6 +359,42 @@ void testDeleteConfirmationAndWorldCityChips() {
     }
 }
 
+void testCouiPopoverSurfaceAndRadius() {
+    using namespace island::widget_popover;
+    using namespace island::accessible;
+
+    const HighContrastPalette noHc{};
+    const auto couiLight = widgetTokens(WidgetTheme::CouiLight, 1.0f, noHc);
+    const auto couiDark = widgetTokens(WidgetTheme::CouiDark, 1.0f, noHc);
+    const auto solidLight = widgetTokens(WidgetTheme::SolidLight, 1.0f, noHc);
+    const auto solidDark = widgetTokens(WidgetTheme::SolidDark, 1.0f, noHc);
+
+    // COUI 17 popovers use 24dp outer radius, 16dp nested quick-edit radius, and #FFFFFF / #1E1E1E floating surfaces.
+    EXPECT(std::fabs(popoverOuterRadius(WidgetTheme::CouiLight) - 24.f) < 1e-5f);
+    EXPECT(std::fabs(popoverOuterRadius(WidgetTheme::CouiDark) - 24.f) < 1e-5f);
+    EXPECT(std::fabs(popoverQuickEditRadius(true) - 16.f) < 1e-5f);
+    EXPECT(popoverSurfaceBg(couiLight) == 0xffffffu);
+    EXPECT(popoverSurfaceBg(couiDark) == 0x1e1e1eu);
+    EXPECT(std::fabs(popoverBorderAlpha(couiLight) - 20.f / 255.f) < 1e-4f);
+    EXPECT(std::fabs(popoverBorderAlpha(couiDark) - 34.f / 255.f) < 1e-4f);
+
+    // Classic solidLight / solidDark popovers remain 16dp outer, 12dp nested, cardBg surface, >= 0.22 border floor.
+    EXPECT(std::fabs(popoverOuterRadius(WidgetTheme::SolidLight) - 16.f) < 1e-5f);
+    EXPECT(std::fabs(popoverOuterRadius(WidgetTheme::SolidDark) - 16.f) < 1e-5f);
+    EXPECT(std::fabs(popoverQuickEditRadius(false) - 12.f) < 1e-5f);
+    EXPECT(popoverSurfaceBg(solidLight) == solidLight.cardBg);
+    EXPECT(popoverSurfaceBg(solidDark) == solidDark.cardBg);
+    EXPECT(popoverBorderAlpha(solidLight) >= 0.22f);
+    EXPECT(popoverBorderAlpha(solidDark) >= 0.22f);
+
+    // High Contrast forces full-opacity border while preserving COUI 24dp outer radius.
+    HighContrastPalette hc{};
+    hc.active = true;
+    const auto couiHc = widgetTokens(WidgetTheme::CouiDark, 1.0f, hc);
+    EXPECT(std::fabs(popoverOuterRadius(WidgetTheme::CouiDark) - 24.f) < 1e-5f);
+    EXPECT(std::fabs(popoverBorderAlpha(couiHc) - 1.0f) < 1e-5f);
+}
+
 } // namespace
 
 int main() {
@@ -374,6 +410,7 @@ int main() {
     testQuickEditValidation();
     testMotionPolicyStaticFallback();
     testDeleteConfirmationAndWorldCityChips();
+    testCouiPopoverSurfaceAndRadius();
 
     island::i18n::setSystemLocaleOverrideForTest("");
     if (gFailures > 0) {
