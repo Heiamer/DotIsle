@@ -201,9 +201,6 @@ void D2DRenderer::discardDeviceResources() {
     targetBitmap_.Reset();
     dc_.Reset();
     d2dDevice_.Reset();
-    dcompVisual_.Reset();
-    dcompTarget_.Reset();
-    dcompDevice_.Reset();
     swapChain_.Reset();
     dxgiDevice_.Reset();
     d3dDevice_.Reset();
@@ -322,7 +319,12 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     dpi_ = std::max(96.0f, dpi);
 
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    };
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, ARRAYSIZE(levels),
                                    D3D11_SDK_VERSION, &d3dDevice_, nullptr, nullptr);
     if (FAILED(hr)) {
@@ -346,20 +348,19 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     scDesc.SampleDesc.Count = 1;
     scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     scDesc.BufferCount = 2;
-    scDesc.Scaling = DXGI_SCALING_STRETCH;
+    scDesc.Scaling = DXGI_SCALING_NONE;
     scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    scDesc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    scDesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
 
-    if (FAILED(dxgiFactory->CreateSwapChainForComposition(d3dDevice_.Get(), &scDesc, nullptr, &swapChain_))) {
-        return false;
+    if (FAILED(dxgiFactory->CreateSwapChainForHwnd(d3dDevice_.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain_))) {
+        scDesc.Scaling = DXGI_SCALING_STRETCH;
+        scDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        if (FAILED(
+                dxgiFactory->CreateSwapChainForHwnd(d3dDevice_.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain_))) {
+            return false;
+        }
     }
-
-    if (FAILED(DCompositionCreateDevice(dxgiDevice_.Get(), IID_PPV_ARGS(&dcompDevice_))) ||
-        FAILED(dcompDevice_->CreateTargetForHwnd(hwnd, TRUE, &dcompTarget_)) ||
-        FAILED(dcompDevice_->CreateVisual(&dcompVisual_)) || FAILED(dcompVisual_->SetContent(swapChain_.Get())) ||
-        FAILED(dcompTarget_->SetRoot(dcompVisual_.Get())) || FAILED(dcompDevice_->Commit())) {
-        return false;
-    }
+    (void)dxgiFactory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
     D2D1_FACTORY_OPTIONS opts{};
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
@@ -513,9 +514,9 @@ bool D2DRenderer::bindSwapChainBitmap() {
     ComPtr<IDXGISurface> surface;
     if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
 
-    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
+    const D2D1_BITMAP_PROPERTIES1 props =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), dpi_, dpi_);
     if (FAILED(dc_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &targetBitmap_))) return false;
     dc_->SetTarget(targetBitmap_.Get());
     dc_->SetDpi(dpi_, dpi_);
@@ -524,7 +525,6 @@ bool D2DRenderer::bindSwapChainBitmap() {
 }
 
 bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
-    if (!swapChain_ || !dc_) return false;
     width_ = std::max<UINT>(1, width);
     height_ = std::max<UINT>(1, height);
     const float nextDpi = std::max(96.0f, dpi);
@@ -532,12 +532,15 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
         textLayoutCache_.clear();
     }
     dpi_ = nextDpi;
+    if (!swapChain_ || !dc_) {
+        return hwnd_ ? initialize(hwnd_, width_, height_, dpi_) : false;
+    }
     dc_->SetTarget(nullptr);
     targetBitmap_.Reset();
-    if (FAILED(swapChain_->ResizeBuffers(0, width_, height_, DXGI_FORMAT_UNKNOWN, 0))) {
-        return false;
+    if (FAILED(swapChain_->ResizeBuffers(0, width_, height_, DXGI_FORMAT_UNKNOWN, 0)) || !bindSwapChainBitmap()) {
+        return hwnd_ ? initialize(hwnd_, width_, height_, dpi_) : false;
     }
-    return bindSwapChainBitmap();
+    return true;
 }
 
 ID2D1PathGeometry* D2DRenderer::cachedSquircle(float width, float height, float radius) {
@@ -1339,7 +1342,16 @@ void D2DRenderer::drawLiveIsland(const Rect& stage, const ControlCenterState& st
 
 void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme,
                          const CouiMotionEngine* motion) {
-    if (!dc_ || !swapChain_) return;
+    if (!dc_ || !swapChain_) {
+        if (!hwnd_ || isRecovering_ || !initialize(hwnd_, width_, height_, dpi_)) {
+            return;
+        }
+    }
+    if (!targetBitmap_ && !bindSwapChainBitmap()) {
+        if (!hwnd_ || isRecovering_ || !initialize(hwnd_, width_, height_, dpi_)) {
+            return;
+        }
+    }
 
     const float nextTextScale = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
     const std::string nextLocale = i18n::resolveLocale(state.store.settings().language);
@@ -1354,6 +1366,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
     hasRenderedTheme_ = true;
 
     dc_->BeginDraw();
+    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
     dc_->Clear(toD2D(theme.canvasBg));
 
     // Frosted left navigation rail or compact top navigation bar
@@ -2514,11 +2527,16 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
     }
 
     const HRESULT endHr = dc_->EndDraw();
-    const HRESULT presentHr = swapChain_->Present(1, 0);
-    if (endHr == D2DERR_RECREATE_TARGET || presentHr == DXGI_ERROR_DEVICE_REMOVED ||
-        presentHr == DXGI_ERROR_DEVICE_RESET) {
-        if (hwnd_) {
-            initialize(hwnd_, width_, height_, dpi_);
+    const HRESULT presentHr = SUCCEEDED(endHr) ? swapChain_->Present(1, 0) : endHr;
+    const bool needsRecovery = FAILED(endHr) || presentHr == DXGI_ERROR_DEVICE_REMOVED ||
+                               presentHr == DXGI_ERROR_DEVICE_RESET || presentHr == DXGI_ERROR_INVALID_CALL;
+    if (needsRecovery) {
+        if (hwnd_ && !isRecovering_) {
+            isRecovering_ = true;
+            if (initialize(hwnd_, width_, height_, dpi_)) {
+                render(state, tree, theme, motion);
+            }
+            isRecovering_ = false;
         } else {
             releaseDeviceResources();
         }

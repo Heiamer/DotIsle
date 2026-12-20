@@ -26,9 +26,7 @@ namespace {
 
 constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
 constexpr DWORD kDwmwaWindowCornerPreference = 33;
-constexpr DWORD kDwmwaSystemBackdropType = 38;
 constexpr DWORD kDwmwcpRound = 2;
-constexpr DWORD kDwmsbtMainWindow = 2; // Windows 11 Mica
 
 std::filesystem::path readEnvPath(const wchar_t* name) {
     const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
@@ -228,8 +226,6 @@ void WinApp::applyDwmBackdrop() {
     DwmSetWindowAttribute(hwnd_, kDwmwaUseImmersiveDarkMode, &darkMode, sizeof(darkMode));
     const DWORD corner = kDwmwcpRound;
     DwmSetWindowAttribute(hwnd_, kDwmwaWindowCornerPreference, &corner, sizeof(corner));
-    const DWORD backdrop = kDwmsbtMainWindow;
-    DwmSetWindowAttribute(hwnd_, kDwmwaSystemBackdropType, &backdrop, sizeof(backdrop));
 }
 
 void WinApp::updateWindowTitle() {
@@ -412,19 +408,19 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     RegisterClassExW(&wc);
 
     const DWORD style = WS_OVERLAPPEDWINDOW;
+    const DWORD exStyle = 0;
     RECT rc{0, 0, 1200, 780};
-    AdjustWindowRectEx(&rc, style, FALSE, WS_EX_NOREDIRECTIONBITMAP);
+    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
 
-    hwnd_ =
-        CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"点屿 DotIsle · 控制中心", style, CW_USEDEFAULT,
-                        CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, instance, this);
+    hwnd_ = CreateWindowExW(exStyle, wc.lpszClassName, L"点屿 DotIsle · 控制中心", style, CW_USEDEFAULT, CW_USEDEFAULT,
+                            rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, instance, this);
     if (!hwnd_) return 1;
 
-    dpi_ = static_cast<float>(GetDpiForWindow(hwnd_));
+    dpi_ = std::max(96.0f, static_cast<float>(GetDpiForWindow(hwnd_)));
     RECT client{};
     GetClientRect(hwnd_, &client);
-    const UINT cw = static_cast<UINT>(client.right - client.left);
-    const UINT ch = static_cast<UINT>(client.bottom - client.top);
+    const UINT cw = static_cast<UINT>(std::max<LONG>(1, client.right - client.left));
+    const UINT ch = static_cast<UINT>(std::max<LONG>(1, client.bottom - client.top));
     controller_->setViewport(static_cast<float>(cw) * 96.0f / dpi_, static_cast<float>(ch) * 96.0f / dpi_);
     syncSystemAccessibility();
 
@@ -466,8 +462,8 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     static_cast<LONG>(std::lround(500.0f * scale))};
             const DWORD style = (hwnd_ && IsWindow(hwnd_)) ? static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE))
                                                            : WS_OVERLAPPEDWINDOW;
-            const DWORD exStyle = (hwnd_ && IsWindow(hwnd_)) ? static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE))
-                                                             : WS_EX_NOREDIRECTIONBITMAP;
+            const DWORD exStyle =
+                (hwnd_ && IsWindow(hwnd_)) ? static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE)) : 0;
             AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, static_cast<UINT>(std::lround(effectiveDpi)));
             mmi->ptMinTrackSize.x = rc.right - rc.left;
             mmi->ptMinTrackSize.y = rc.bottom - rc.top;
@@ -493,12 +489,16 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return DefWindowProcW(hwnd_, msg, wParam, lParam);
     }
+    case WM_ERASEBKGND:
+        return 1;
     case WM_SIZE: {
         const UINT w = LOWORD(lParam);
         const UINT h = HIWORD(lParam);
         if (w > 0 && h > 0) {
             controller_->setViewport(static_cast<float>(w) * dipScale, static_cast<float>(h) * dipScale);
-            renderer_.resize(w, h, dpi_);
+            if (!renderer_.resize(w, h, dpi_) && hwnd_) {
+                renderer_.initialize(hwnd_, w, h, dpi_);
+            }
             redraw();
         }
         return 0;

@@ -1,6 +1,7 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
-#include "persistent.h"
+#include "activity.h"
 #include "music.h"
+#include "persistent.h"
 #define DOTISLE_SINGLE_POINTER_EMBEDDED_TEST
 #include "single_pointer_test.cpp"
 #include <cmath>
@@ -22,6 +23,7 @@ int main() {
     // 验收 1：紧凑模式尺寸不越界（同时开启全部 6 个微件，收起态宽度严格 <= 288px，高度锁死 42px）
     {
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::CompactPager;
         cfg.idleContent = IdleContent::WidgetPager;
         for (auto& w : cfg.widgets)
@@ -41,6 +43,7 @@ int main() {
     // 验收 2：长条模式上限与溢出（开启全部 6 个微件，最多渲染 strip_max_tiles 格，总宽 <= min(520, W*0.38)，多余项显示 +N）
     {
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripMaxTiles = 4;
         for (auto& w : cfg.widgets)
@@ -82,6 +85,7 @@ int main() {
     // 验收 4：长条媒体让位（播放音乐收缩为 TierS_Single 250x42；暂停 10s 后自动降级出 P2 恢复长条）
     {
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripCompressOnMedia = true;
         RuntimeInputs in;
@@ -133,6 +137,7 @@ int main() {
     {
         for (auto style : {LayoutStyle::CompactPager, LayoutStyle::InlineStrip}) {
             auto cfg = Config::defaults();
+            cfg.mode = Mode::AlwaysOn;
             cfg.layoutStyle = style;
             RuntimeInputs in;
             in.fullscreenSuppressed = true;
@@ -239,6 +244,7 @@ int main() {
     // 验收 15：通知收件箱微件（notifications）宽度、可见位、Tier L 展开尺寸与未读角标格式化（0 / 1..99 / 99+）
     {
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         for (auto& w : cfg.widgets)
             w.enabled = (w.id == L"clock" || w.id == L"notifications");
@@ -377,6 +383,7 @@ int main() {
               "18. parsePillBarTheme round-trip");
 
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripStyle = StripStyle::PillGrouped;
         PillBarMetrics metrics{};
@@ -506,10 +513,63 @@ int main() {
               "21. light Monet tints pastel background while preserving high-contrast dark text");
     }
 
+    // 验收 22：默认配置完全空闲时自动隐藏（ActiveOnly），有真实活动（如音乐播放）时立即显现
+    {
+        const auto cfg = Config::defaults();
+        CHECK(cfg.mode == Mode::ActiveOnly, "22. default persistent config is ActiveOnly");
+        RuntimeInputs idleIn;
+        const auto idleFp = resolveIslandFrameState(1000, idleIn, cfg);
+        CHECK(idleFp.shape == Shape::Hidden && idleFp.pacing == Pacing::Stopped,
+              "22. default config hides island completely when idle");
+
+        RuntimeInputs activeIn;
+        activeIn.liveActivities.push_back(
+            LiveActivity{L"m1", L"music", L"Song", L"Artist", 20, true, true, true, 0, 0.25f});
+        const auto activeFp = resolveIslandFrameState(1000, activeIn, cfg);
+        CHECK(activeFp.shape == Shape::TierS_Single, "22. default config shows island when real activity is active");
+    }
+
+    // 验收 23：卫星药丸严格内容守卫（空闲/resident/空内容绝不触发卫星，仅真实第二活动触发）
+    {
+        island::Activity idle{};
+        CHECK(!idle.hasSatellite(), "23. default idle Activity has no satellite");
+
+        island::Activity residentSat{};
+        residentSat.satelliteEnabled = true;
+        residentSat.secondary = L"resident";
+        CHECK(!residentSat.hasSatellite(), "23. resident never triggers satellite pill");
+
+        island::Activity emptyInboxSat{};
+        emptyInboxSat.satelliteEnabled = true;
+        emptyInboxSat.secondary = L"inbox";
+        CHECK(!emptyInboxSat.hasSatellite(), "23. empty inbox without label/percent never triggers satellite");
+
+        island::Activity emptyClipSat{};
+        emptyClipSat.satelliteEnabled = true;
+        emptyClipSat.secondary = L"clipboard";
+        CHECK(!emptyClipSat.hasSatellite(), "23. empty clipboard without label never triggers satellite");
+
+        island::Activity validInboxSat{};
+        validInboxSat.satelliteEnabled = true;
+        validInboxSat.secondary = L"inbox";
+        validInboxSat.satelliteLabel = L"3";
+        CHECK(validInboxSat.hasSatellite(), "23. non-empty inbox triggers satellite");
+
+        island::Activity validMusicSat{};
+        validMusicSat.satelliteEnabled = true;
+        validMusicSat.secondary = L"music";
+        CHECK(validMusicSat.hasSatellite(), "23. active music secondary triggers satellite");
+        validMusicSat.mini = true;
+        CHECK(!validMusicSat.hasSatellite(), "23. mini mode suppresses satellite");
+        validMusicSat.mini = false;
+        validMusicSat.satelliteEnabled = false;
+        CHECK(!validMusicSat.hasSatellite(), "23. disabled IslandDualSatellite suppresses satellite");
+    }
+
     g_failures += runSinglePointerTests();
 
     if (g_failures == 0) {
-        std::puts("[PASS] All 21 DotIsle persistent mode and Plan A pill-bar acceptance checks passed.");
+        std::puts("[PASS] All 23 DotIsle persistent mode, idle-hide, and satellite guard checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

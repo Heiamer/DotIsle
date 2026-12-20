@@ -819,7 +819,8 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         ~HostCleanup() { DestroyWindow(hwnd); }
     } hostCleanup{host};
 
-    // 1. Fresh install: IslandKeepVisibleEnabled, IslandResidentShowTime, BrowserMediaEnabled enabled; IgnoredSources empty.
+    // 1. Fresh install: IslandKeepVisibleEnabled defaults to false (idle hides cleanly, no unexpected clipboard/satellite),
+    //    IslandResidentShowTime & BrowserMediaEnabled enabled, IgnoredSources empty.
     {
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.defaults";
@@ -830,10 +831,18 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         Object state;
         model.snapshot(state);
         auto cfg = state.GetNamedObject(L"settings");
-        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", false), "fresh install keeps island visible");
+        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", true),
+               "fresh install disables keep-visible so idle island hides cleanly");
         expect(cfg.GetNamedBoolean(L"IslandResidentShowTime", false), "fresh install shows resident time");
         expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled", false), "fresh install enables browser media");
         expect(cfg.GetNamedArray(L"IgnoredSources").Size() == 0, "fresh install does not ignore Browser");
+        auto act = server.activity.load();
+        expect(act != nullptr, "fresh install builds initial activity");
+        expect(act->card == Card::music, "fresh install idle card falls back to quiet music (not clipboard)");
+        expect(!act->keepVisible && act->persistent.mode == persistent::Mode::ActiveOnly,
+               "fresh install persistent mode is ActiveOnly");
+        expect(!act->hasSatellite() && act->secondary.empty(),
+               "fresh install idle activity does not emit unexpected empty satellite pill");
         auto policy = server.mediaPolicy.load();
         expect(policy && policy->browser && policy->allows(L"chrome.exe", {}) && policy->allows(L"msedge.exe", {}) &&
                    policy->allows(L"firefox.exe", {}),
@@ -845,7 +854,7 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         auto upgradeDir = root / L"upgrade";
         std::filesystem::create_directories(upgradeDir);
         saveJson(upgradeDir / L"settings.json", Object::Parse(LR"({
-            "IslandKeepVisibleEnabled":false,
+            "IslandKeepVisibleEnabled":true,
             "BrowserMediaEnabled":false,
             "IgnoredSources":["Browser"]
         })"));
@@ -858,9 +867,12 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         Object state;
         model.snapshot(state);
         auto cfg = state.GetNamedObject(L"settings");
-        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", true),
-               "upgrade preserves IslandKeepVisibleEnabled=false");
+        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", false),
+               "upgrade preserves explicit IslandKeepVisibleEnabled=true");
         expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled", true), "upgrade preserves BrowserMediaEnabled=false");
+        auto act = server.activity.load();
+        expect(act != nullptr && !act->hasSatellite() && act->secondary != L"resident",
+               "resident-only keep-visible state never spawns an empty resident satellite pill");
         auto ignored = cfg.GetNamedArray(L"IgnoredSources");
         expect(ignored.Size() == 1 && ignored.GetStringAt(0) == L"Browser", "upgrade preserves IgnoredSources Browser");
         auto policy = server.mediaPolicy.load();

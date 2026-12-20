@@ -557,6 +557,13 @@ int main() {
         CC_CHECK(fresh.settings().autoCheckUpdatesEnabled == true);
         CC_CHECK(fresh.settings().gestureTutorialSeen == false);
         CC_CHECK(fresh.settings().gesturePracticeSeen == false);
+        CC_CHECK(fresh.settings().persistent.enabled == false);
+        CC_CHECK(fresh.settings().persistent.mode == "active_only");
+        const auto freshJson = parseJson(fresh.toJsonString(false));
+        CC_CHECK(freshJson.has_value());
+        CC_CHECK(readBool(*freshJson, "IslandKeepVisibleEnabled", true) == false);
+        const auto* freshPer = freshJson->find("persistent");
+        CC_CHECK(freshPer && freshPer->isObject() && readNonEmptyStr(*freshPer, "mode", "") == "active_only");
 
         CC_CHECK(fresh.loadFromJson(R"json({
             "AutoCheckUpdatesEnabled": false,
