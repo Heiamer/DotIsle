@@ -1086,35 +1086,79 @@ void Model::showCenter(const Object& target) {
                 L"目标不存在");
         page = L"todos";
     }
-    startCenter(false);
     pendingPage = page;
     pendingAction = action.empty() ? Object{nullptr} : target;
     ++pendingId;
+    startCenter(false, page);
 }
 
-void Model::startCenter(bool warm) {
-    if (!child || WaitForSingleObject(child.get(), 0) != WAIT_TIMEOUT) {
-        if (!std::filesystem::is_regular_file(center)) {
-            const auto fallback = center.parent_path() / dotisle::launch::kLegacyControlCenterExeW;
-            if (std::filesystem::is_regular_file(fallback)) {
-                center = fallback;
+void Model::startCenter(bool warm, View page) {
+    if (child && WaitForSingleObject(child.get(), 0) == WAIT_TIMEOUT) {
+        if (!warm) {
+            const DWORD pid = GetProcessId(child.get());
+            if (pid != 0) {
+                AllowSetForegroundWindow(pid);
+                struct WakeCtx {
+                    DWORD pid;
+                    HWND found;
+                } ctx{pid, nullptr};
+                EnumWindows(
+                    [](HWND hwnd, LPARAM lp) -> BOOL {
+                        auto* state = reinterpret_cast<WakeCtx*>(lp);
+                        DWORD wpid = 0;
+                        GetWindowThreadProcessId(hwnd, &wpid);
+                        if (wpid != state->pid) return TRUE;
+                        wchar_t cls[64]{};
+                        if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 &&
+                            wcscmp(cls, L"DotIsleNativeControlCenterWindow") == 0) {
+                            state->found = hwnd;
+                            return FALSE;
+                        }
+                        return TRUE;
+                    },
+                    reinterpret_cast<LPARAM>(&ctx));
+                if (ctx.found) {
+                    PostMessageW(ctx.found, WM_APP + 4, 0, 0);
+                }
             }
         }
-        require(std::filesystem::is_regular_file(center),
-                L"缺少控制中心程序（DotIsle.Center.Native.exe / LyricIsland.Center.exe）");
-        child.reset();
-        STARTUPINFOW startup{sizeof(startup)};
-        PROCESS_INFORMATION info{};
-        auto command = L"\"" + center.wstring() + L"\"";
-        if (warm) command += L" --warm";
-        auto block = centerEnvironment(server);
-        require(CreateProcessW(center.c_str(), command.data(), nullptr, nullptr, FALSE,
-                               DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT, block.data(),
-                               center.parent_path().c_str(), &startup, &info) != FALSE,
-                L"无法打开控制中心");
-        CloseHandle(info.hThread);
-        child.reset(info.hProcess);
+        return;
     }
+
+    if (!std::filesystem::is_regular_file(center)) {
+        const auto fallback = center.parent_path() / dotisle::launch::kLegacyControlCenterExeW;
+        if (std::filesystem::is_regular_file(fallback)) {
+            center = fallback;
+        }
+    }
+    require(std::filesystem::is_regular_file(center),
+            L"缺少控制中心程序（DotIsle.Center.Native.exe / LyricIsland.Center.exe）");
+    child.reset();
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION info{};
+    auto command = L"\"" + center.wstring() + L"\"";
+    if (warm) {
+        command += L" --warm";
+    } else if (!page.empty()) {
+        bool safeToken = true;
+        for (wchar_t ch : page) {
+            if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') ||
+                  ch == L'_' || ch == L'-')) {
+                safeToken = false;
+                break;
+            }
+        }
+        if (safeToken) {
+            command += L" --page=" + Text(page);
+        }
+    }
+    auto block = centerEnvironment(server);
+    require(CreateProcessW(center.c_str(), command.data(), nullptr, nullptr, FALSE,
+                           DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT, block.data(), center.parent_path().c_str(),
+                           &startup, &info) != FALSE,
+            L"无法打开控制中心");
+    CloseHandle(info.hThread);
+    child.reset(info.hProcess);
 }
 
 bool Model::allowAlerts() const {

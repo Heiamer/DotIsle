@@ -137,6 +137,7 @@ WinApp::WinApp() {
     const auto exeDir = currentExeDir();
     const auto launchOpts = readCliLaunchOptions();
     warmStart_ = launchOpts.warm;
+    initialPage_ = launchOpts.initialPage;
     const auto dataDir = resolveDataDirectory(exeDir, launchOpts.dataDir, readEnvPath(L"LYRICISLAND_NATIVE_DATA"),
                                               readEnvPath(L"APPDATA"));
 
@@ -245,6 +246,7 @@ void WinApp::showAndActivateWindow() {
     } else {
         ShowWindow(hwnd_, SW_SHOWNORMAL);
     }
+    BringWindowToTop(hwnd_);
     SetForegroundWindow(hwnd_);
     UpdateWindow(hwnd_);
     if (controller_) {
@@ -382,6 +384,7 @@ void WinApp::syncCaretBlink(bool resetVisible) {
 }
 
 void WinApp::redrawFrame(bool syncUia) {
+    if (!rendererReady_) return;
     const auto& tree = controller_->cachedLayout();
     const auto& theme = controller_->cachedTheme();
     renderer_.render(state_, tree, theme, &controller_->motionEngine());
@@ -398,7 +401,7 @@ void WinApp::redraw() {
 int WinApp::run(HINSTANCE instance, int showCmd) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Load local settings.json without blocking startup on synchronous Named Pipe IPC.
-    bridge_->bootstrap(false);
+    bridge_->bootstrap(false, initialPage_);
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = &WinApp::wndProc;
@@ -409,8 +412,21 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
 
     const DWORD style = WS_OVERLAPPEDWINDOW;
     const DWORD exStyle = 0;
-    RECT rc{0, 0, 1200, 780};
-    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+    const UINT initialDpi = std::max<UINT>(96u, GetDpiForSystem());
+    int workW = 0;
+    int workH = 0;
+    if (HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY)) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            workW = mi.rcWork.right - mi.rcWork.left;
+            workH = mi.rcWork.bottom - mi.rcWork.top;
+        }
+    }
+    const InitialWindowSizePx clientSize =
+        computeInitialWindowClientSizePx(static_cast<float>(initialDpi), workW, workH);
+    RECT rc{0, 0, clientSize.width, clientSize.height};
+    AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, initialDpi);
 
     hwnd_ = CreateWindowExW(exStyle, wc.lpszClassName, L"点屿 DotIsle · 控制中心", style, CW_USEDEFAULT, CW_USEDEFAULT,
                             rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, instance, this);
@@ -429,6 +445,7 @@ int WinApp::run(HINSTANCE instance, int showCmd) {
     uiaHost_.attach(hwnd_);
     wireAccessibilityCallbacks();
     if (!renderer_.initialize(hwnd_, cw, ch, dpi_)) return 2;
+    rendererReady_ = true;
 
     if (!warmStart_) {
         ShowWindow(hwnd_, showCmd);
@@ -802,6 +819,12 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 controller_->markLayoutDirty();
                 redraw();
             }
+        }
+        return 0;
+    }
+    case kMsgWakePoll: {
+        if (asyncWorker_) {
+            asyncWorker_->requestPoll(true);
         }
         return 0;
     }

@@ -332,6 +332,51 @@ int main() {
             c.markDestroyed();
             CHECK(c.state() == LifecycleState::Destroyed, "Destroyed after skip cleanup");
         }
+
+        // Clock rollback guard prevents stalled overlay
+        {
+            StartupSignatureController c;
+            CHECK(c.start(5000, normal, cfg), "starts playback at t=5000");
+            const auto rolledBack = c.tick(4500);
+            CHECK(rolledBack.finished, "clock rollback immediately finishes playback safely");
+            CHECK(!c.active(), "inactive after clock rollback");
+            CHECK(c.shouldDestroy(), "shouldDestroy true after clock rollback");
+        }
+    }
+
+    // 9. Compact non-fullscreen floating overlay geometry & high-DPI scaling
+    {
+        // 1920x1040 work area at 96 DPI (100%)
+        const MonitorBoundsPx work1080{0, 0, 1920, 1040};
+        const OverlayRectPx r1080 = computeCompactOverlayRect(work1080, 96u);
+        CHECK(r1080.width == 420 && r1080.height == 148, "1080p@100% uses 420x148 px compact overlay");
+        CHECK(r1080.width < 1920 && r1080.height < 1040, "1080p@100% overlay is strictly non-fullscreen");
+        CHECK(r1080.left == (1920 - 420) / 2, "1080p@100% horizontally centered");
+        CHECK(r1080.top == 56, "1080p@100% anchored near top Dynamic Island region");
+
+        // 3840x2100 work area at 192 DPI (200%)
+        const MonitorBoundsPx work4k{0, 0, 3840, 2100};
+        const OverlayRectPx r4k = computeCompactOverlayRect(work4k, 192u);
+        CHECK(r4k.width == 840 && r4k.height == 296, "4K@200% scales compact overlay to 840x296 px");
+        CHECK(r4k.width <= 3840 / 2 && r4k.height <= 2100 / 4, "4K@200% stays strictly compact");
+        CHECK(r4k.top == 112, "4K@200% top margin scales with DPI");
+
+        // Small 800x600 work area caps to <= 50% width and <= 25% height
+        const MonitorBoundsPx workSmall{0, 0, 800, 600};
+        const OverlayRectPx rSmall = computeCompactOverlayRect(workSmall, 96u);
+        CHECK(rSmall.width <= 400 && rSmall.height <= 150, "small monitor caps overlay to compact fraction");
+        CHECK(rSmall.left >= workSmall.left && rSmall.left + rSmall.width <= workSmall.right,
+              "small monitor stays inside horizontal work area");
+        CHECK(rSmall.top >= workSmall.top && rSmall.top + rSmall.height <= workSmall.bottom,
+              "small monitor stays inside vertical work area");
+
+        // Multi-monitor negative coordinates preserved
+        const MonitorBoundsPx workLeft{-1920, -200, 0, 840};
+        const OverlayRectPx rLeft = computeCompactOverlayRect(workLeft, 144u);
+        CHECK(rLeft.left >= workLeft.left && rLeft.left + rLeft.width <= workLeft.right,
+              "negative-offset monitor stays inside horizontal work area");
+        CHECK(rLeft.top >= workLeft.top && rLeft.top + rLeft.height <= workLeft.bottom,
+              "negative-offset monitor stays inside vertical work area");
     }
 
     if (g_failures > 0) {

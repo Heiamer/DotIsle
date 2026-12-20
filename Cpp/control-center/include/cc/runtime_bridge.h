@@ -68,11 +68,21 @@ inline constexpr std::size_t kMaxInstalledJsonFileBytes = 1u * 1024u * 1024u; //
 
 struct ControlCenterLaunchOptions {
     std::filesystem::path dataDir;
+    std::string initialPage;
     bool warm = false;
 };
 
-// Parses Control Center CLI arguments (--data-dir <path>, --warm).
+// Parses Control Center CLI arguments (--data-dir <path>, --page <id>, --warm).
 [[nodiscard]] ControlCenterLaunchOptions parseControlCenterArgs(const std::vector<std::string>& args);
+
+struct InitialWindowSizePx {
+    int width = 1200;
+    int height = 780;
+};
+
+// Computes DPI-scaled initial client window size (1200x780 DIP) clamped safely within monitor work area.
+[[nodiscard]] InitialWindowSizePx computeInitialWindowClientSizePx(float dpi, int workAreaWidthPx = 0,
+                                                                   int workAreaHeightPx = 0) noexcept;
 
 struct PendingPageRoute {
     PageId page = PageId::Island;
@@ -113,8 +123,8 @@ public:
 
     // Loads local Data/settings.json, optionally queries live island-core snapshot synchronously
     // (pass queryServerSync=false on Win32 UI thread to avoid blocking startup on offline Named Pipe IPC),
-    // and initializes activePage + themeMode.
-    void bootstrap(bool queryServerSync = true);
+    // and initializes activePage (preferring CLI initialPageOverride when provided) + themeMode.
+    void bootstrap(bool queryServerSync = true, std::string_view initialPageOverride = {});
 
     // Polls island-core for live state updates (e.g. from WM_TIMER).
     bool pollState();
