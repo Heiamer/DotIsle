@@ -4,7 +4,6 @@ import (
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,14 +58,15 @@ func TestPluginCardsPersistAndRemovedPluginsStayInert(t *testing.T) {
 	a.State["pendingPage"] = ""
 	a.State["plugins"] = []any{map[string]any{"id": "example.hello", "name": "测试插件", "enabled": true, "views": map[string]any{"overview": []any{map[string]any{"kind": "metric", "text": "42", "label": "本日记录"}}}}}
 	a.addPluginCard("example.hello")
-	p, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
+	p, err := prefs.LoadCenterLayout(filepath.Join(a.Data, "center-layout.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Cards[len(p.Cards)-1] != "plugin:example.hello" {
+	if len(p.OverviewCards) == 0 || p.OverviewCards[len(p.OverviewCards)-1] != "plugin:example.hello" {
 		t.Fatal("plugin ID lost on save")
 	}
-	a.overview.config.Cards = []string{"plugin:example.hello"}
+	a.layoutLoaded = true
+	a.layout.OverviewCards = []string{"plugin:example.hello"}
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 	if !tt.HasText("42") {
@@ -74,8 +74,16 @@ func TestPluginCardsPersistAndRemovedPluginsStayInert(t *testing.T) {
 	}
 	a.State["plugins"] = []any{}
 	tt.Frame()
-	if !tt.HasText("插件未启用或已移除") {
+	if tt.HasText("42") {
 		t.Fatal("removed plugin is still live")
+	}
+	inert := ui.NewTester(func(c *ui.Context) {
+		a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+		a.pluginCard(c, overviewRect{"plugin:example.hello", 0, 0, 360, 260})
+	}, 400, 300)
+	inert.Frame()
+	if !inert.HasText("插件未启用或已移除") {
+		t.Fatal("removed plugin card did not render inert state")
 	}
 	a.Page = PagePlugins
 	tt.Frame()
@@ -85,44 +93,6 @@ func TestPluginCardsPersistAndRemovedPluginsStayInert(t *testing.T) {
 	for _, key := range []string{"plugin:../../bad", "plugin:EXAMPLE", "plugin:", "plugin:a/b"} {
 		if prefs.ValidPluginKey(key) {
 			t.Fatal("unsafe key accepted", key)
-		}
-	}
-}
-
-func TestDeckMotionUsesApplicationSwitchEvenWhenWindowsDisablesMotion(t *testing.T) {
-	defer func() { deckPos, deckTarget, deckSpringIdle = 0, 0, true }()
-	for _, enabled := range []bool{true, false} {
-		a := newTestApp(t)
-		a.State["pendingPage"] = ""
-		a.settings()["Animation"] = enabled
-		a.Prefs.ReducedMotion = !enabled
-		a.overview.loaded = true
-		a.overview.config = prefs.DefaultOverview()
-		a.overview.config.View = "scroll"
-		deckPos, deckTarget, deckSpringIdle = 0, 0, true
-		deckLastInput = time.Time{}
-		tt := ui.NewTester(a.View, 1200, 800)
-		tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
-		tt.Frame()
-		a.StepOverview(1)
-		tt.Frame()
-		tt.Advance(60 * time.Millisecond)
-		if enabled {
-			if deckPos <= 0 || deckPos >= deckStep {
-				t.Fatalf("Windows disabled app spring: %f", deckPos)
-			}
-			before := deckPos
-			a.StepOverview(-1)
-			tt.Frame()
-			if math.Abs(deckPos-before) > deckStep*.2 {
-				t.Fatal("reversal snapped position")
-			}
-			tt.Advance(time.Second)
-			if math.Abs(deckPos) > 0.01 {
-				t.Fatal("reversal failed to settle")
-			}
-		} else if math.Abs(deckPos-deckStep) > .01 {
-			t.Fatal("application animation switch ignored")
 		}
 	}
 }

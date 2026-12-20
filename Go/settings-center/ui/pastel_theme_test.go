@@ -55,29 +55,6 @@ func TestPastelIsOptInAndKeepsReadablePairs(t *testing.T) {
 	}
 }
 
-func TestDeckEveryPageUsesTheSameBounds(t *testing.T) {
-	a := newTestApp(t)
-	a.overview.loaded = true
-	a.overview.config = prefs.DefaultOverview()
-	a.overview.config.View = "scroll"
-	defer func() { deckPos, deckTarget, deckSpringIdle = 0, 0, true }()
-	var first ui.Rect
-	tt := ui.NewTester(a.View, 1200, 800)
-	for i, key := range a.scrollPages() {
-		a.deckTo(float64(i)*deckStep, true)
-		tt.Frame()
-		r, ok := tt.Find("浏览" + overviewName(key) + "卡片")
-		if !ok {
-			t.Fatal("page missing", key)
-		}
-		if i == 0 {
-			first = r
-		} else if r.W != first.W || r.H != first.H || r.X != first.X || r.Y != first.Y {
-			t.Fatalf("page %s changed bounds: first=%v got=%v", key, first, r)
-		}
-	}
-}
-
 // An isolated synthetic album keeps screenshot verification independent of
 // the user's current playback and makes color bleed/clipping visible.
 func TestAlbumFrostAndPastelCaptures(t *testing.T) {

@@ -78,12 +78,19 @@ var defaultCards60 = []string{"music", "usage", "todos", "focus", "calendar", "q
 
 func (a *App) overviewOptions60() []string {
 	options := append([]string{}, defaultCards60...)
+	widgetsOn := a.extensionEnabled(PageWidgets)
 	for _, key := range prefs.OverviewCardIDs {
 		if key != "widget:screenTime" && key != "widget:calendar" && !containsString(options, key) {
+			if !widgetsOn && overviewWidgetKey(key) {
+				continue
+			}
 			options = append(options, key)
 		}
 	}
-	return append(options, a.pluginCardIDs()...)
+	if widgetsOn {
+		options = append(options, a.pluginCardIDs()...)
+	}
+	return options
 }
 
 func overviewLabel60(key string) string {
@@ -1359,7 +1366,7 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 					}
 				}
 				for _, key := range a.layout.OverviewCards {
-					if prefs.ValidPluginKey(key) && !containsString(options, key) {
+					if (prefs.ValidPluginKey(key) || overviewWidgetKey(key)) && !containsString(options, key) {
 						saved = append(saved, key)
 					}
 				}

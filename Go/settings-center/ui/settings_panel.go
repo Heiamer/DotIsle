@@ -185,6 +185,7 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 			bodyBottom = h - extensionFooterHeight + 20
 		}
 		viewportH := max(0, bodyBottom-top)
+		clipH = float64(viewportH)
 		ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
 			Width(bodyW + 6).Height(viewportH).Scrollbars(true).TrackScroll(&state.scroll).
 			Label("设置选项").Children(func() {

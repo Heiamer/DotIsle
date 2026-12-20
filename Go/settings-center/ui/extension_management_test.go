@@ -156,8 +156,8 @@ func TestWidgetExtensionFiltersOverviewWithoutChangingSavedLayout(t *testing.T) 
 	a.ApplyPacket(map[string]any{"settings": settings}, true, "")
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
-	if !slices.Equal(a.overview.config.Cards, []string{"todos"}) {
-		t.Fatalf("disabled overview retained widget tiles: %v", a.overview.config.Cards)
+	if !slices.Equal(a.visibleCards60(), []string{"todos"}) {
+		t.Fatalf("disabled overview retained widget tiles: %v", a.visibleCards60())
 	}
 	if _, ok := tt.Find("概览管理桌面组件"); ok {
 		t.Fatal("disabled overview kept the widget shortcut")
@@ -165,8 +165,8 @@ func TestWidgetExtensionFiltersOverviewWithoutChangingSavedLayout(t *testing.T) 
 	settings["WidgetSystemEnabled"] = true
 	a.ApplyPacket(map[string]any{"settings": settings}, true, "")
 	tt.Frame()
-	if !slices.Equal(a.overview.config.Cards, layout.Cards) {
-		t.Fatalf("enabled overview did not restore saved cards: %v", a.overview.config.Cards)
+	if !slices.Equal(a.visibleCards60(), layout.Cards) {
+		t.Fatalf("enabled overview did not restore saved cards: %v", a.visibleCards60())
 	}
 	if _, ok := tt.Find("概览管理桌面组件"); !ok {
 		t.Fatal("enabled overview did not restore the widget shortcut")

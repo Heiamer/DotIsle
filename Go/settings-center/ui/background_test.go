@@ -329,14 +329,15 @@ func TestApplyPacketRoutesPendingPage(t *testing.T) {
 		t.Fatalf("pendingPage=island routed to page %d section %d", a.Page, a.islandSection60)
 	}
 	// The same request must not fight a later manual navigation.
-	a.Page = PageTodos
+	a.Page = PageWidgets
 	a.ApplyPacket(map[string]any{"pendingPage": "island"}, true, "")
-	if a.Page != PageTodos {
+	if a.Page != PageWidgets {
 		t.Fatalf("a repeated pendingPage re-navigated to page %d", a.Page)
 	}
+	a.todoFilter60 = 2
 	a.ApplyPacket(map[string]any{"pendingPage": "todos"}, true, "")
-	if a.Page != PageTodos {
-		t.Fatalf("pendingPage=todos routed to page %d", a.Page)
+	if a.Page != PageFocus60 || a.todoFilter60 != 0 {
+		t.Fatalf("pendingPage=todos routed to page %d filter %d", a.Page, a.todoFilter60)
 	}
 	// A transient pipe failure keeps the last snapshot and the current page.
 	a.Page = PageWidgets

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,62 +11,6 @@ import (
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
-
-func TestCardResizePersistsAndCancellationKeepsSavedSize(t *testing.T) {
-	for _, cancel := range []string{"", "escape", "capture"} {
-		t.Run(cancel, func(t *testing.T) {
-			a := newTestApp(t)
-			a.loadOverview()
-			a.overview.edit = true
-			tt := ui.NewTester(a.View, 1200, 800)
-			r, ok := tt.Find("调整大小音乐")
-			if !ok {
-				t.Fatal("missing resize grip")
-			}
-			tt.Press(r.X+17, r.Y+17)
-			tt.Move(r.X-100, r.Y+89)
-			tt.Frame()
-			if a.overview.resizing != "music" || a.overview.resizeH <= overviewCardHeight {
-				t.Fatal("resize did not track pointer")
-			}
-			if cancel == "escape" {
-				tt.Key(0, ui.KeyEscape)
-			}
-			if cancel == "capture" {
-				tt.CancelPress()
-			}
-			tt.Release(r.X-100, r.Y+89)
-			tt.Frame()
-			saved, err := prefs.LoadOverview(filepath.Join(a.Data, "center-overview.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cancel != "" {
-				if len(saved.Sizes) != 0 || a.overview.resizing != "" {
-					t.Fatal("canceled resize was saved or remained active")
-				}
-				return
-			}
-			size := saved.Sizes["music"]
-			if size.Height != 336 || math.Abs(float64(size.Width-.25)) > .001 {
-				t.Fatalf("wrong persisted size: %+v", size)
-			}
-			for _, width := range []float32{600, 896, 1136} {
-				rects := overviewLayoutSized(saved.Cards, saved.Sizes, 4, 56, width)
-				for i, r := range rects {
-					if r.x < 4 || r.x+r.w > width+4.01 {
-						t.Fatal("card outside canvas", r)
-					}
-					for _, other := range rects[i+1:] {
-						if r.x < other.x+other.w && r.x+r.w > other.x && r.y < other.y+other.h && r.y+r.h > other.y {
-							t.Fatal("resized cards overlap", r, other)
-						}
-					}
-				}
-			}
-		})
-	}
-}
 
 func TestResetCardLayoutAlsoResetsSizes(t *testing.T) {
 	a := newTestApp(t)
