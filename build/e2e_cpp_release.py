@@ -353,46 +353,89 @@ def _named_pipe_request(
     value: Any = None,
     *,
     connect_timeout: float = 8.0,
-) -> dict[str, Any]:
+    timeout: float = 8.0,
+    allow_closed: bool = False,
+) -> dict[str, Any] | None:
     """Send a version-1 JSON request over a Windows Named Pipe and return the parsed reply."""
+    import ctypes
+    import msvcrt
+
     pipe_path = rf"\\.\pipe\{pipe_short}"
     payload = (json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False) + "\n").encode(
         "utf-8"
     )
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitNamedPipeW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+    kernel32.WaitNamedPipeW.restype = ctypes.c_int
+    kernel32.PeekNamedPipe.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_void_p,
+    ]
+    kernel32.PeekNamedPipe.restype = ctypes.c_int
+
     deadline = time.monotonic() + connect_timeout
     last_exc: Exception | None = None
+    stream = None
     while time.monotonic() < deadline:
+        if kernel32.WaitNamedPipeW(pipe_path, 100):
+            try:
+                stream = open(pipe_path, "r+b", buffering=0)
+                break
+            except OSError as exc:
+                last_exc = exc
+        time.sleep(0.02)
+    if stream is None:
+        raise TimeoutError(f"连接 Named Pipe {pipe_short} 超时 ({command}): {last_exc}")
+
+    with stream:
         try:
-            with open(pipe_path, "r+b", buffering=0) as stream:
-                stream.write(payload)
-                buf = bytearray()
-                while True:
-                    chunk = stream.read(4096)
-                    if not chunk:
-                        break
-                    buf.extend(chunk)
-                    if b"\n" in buf:
-                        break
-                line = bytes(buf).split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
-                if not line:
-                    raise RuntimeError(f"Named Pipe {pipe_short} 返回空响应 ({command})")
-                return json.loads(line)
-        except OSError as exc:
-            last_exc = exc
-            time.sleep(0.1)
-    raise TimeoutError(f"连接 Named Pipe {pipe_short} 超时 ({command}): {last_exc}")
+            stream.write(payload)
+        except OSError:
+            if allow_closed:
+                return None
+            raise
+
+        buf = bytearray()
+        read_deadline = time.monotonic() + timeout
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        while time.monotonic() < read_deadline:
+            avail = ctypes.c_uint32(0)
+            if not kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+                err = ctypes.get_last_error()
+                if allow_closed and err in (109, 232, 233):
+                    return None
+                raise ctypes.WinError(err)
+            if avail.value:
+                try:
+                    chunk = stream.read(min(avail.value, 65536))
+                except OSError:
+                    if allow_closed:
+                        return None
+                    raise
+                if not chunk:
+                    if allow_closed:
+                        return None
+                    continue
+                buf.extend(chunk)
+                if b"\n" in buf:
+                    line = bytes(buf).split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
+                    if not line:
+                        raise RuntimeError(f"Named Pipe {pipe_short} 返回空响应 ({command})")
+                    return json.loads(line)
+            time.sleep(0.005)
+        if allow_closed:
+            return None
+        raise TimeoutError(f"等待 Named Pipe {pipe_short} 响应超时 ({command})")
 
 
 def _seed_isolated_consent(data_dir: Path, version: str = "5.6.3") -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
-    consent = {
-        "appVersion": version,
-        "revision": "2026-11-17.1",
-        "sha256": "e2e",
-        "accepted": True,
-        "acceptedAtUnix": int(time.time()),
-    }
-    (data_dir / "consent.json").write_text(json.dumps(consent, indent=2) + "\n", encoding="utf-8")
+    consent = {"accepted": True, "acceptedAtUnix": 1}
+    (data_dir / "consent.json").write_text(json.dumps(consent, separators=(",", ":")), encoding="utf-8")
 
 
 def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: str | None) -> dict[str, Any]:
@@ -416,9 +459,10 @@ def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: st
         env = os.environ.copy()
         env["DOTISLE_POC_MEDIA"] = "0"
         env["DOTISLE_TEST_STORE"] = "1"
+        env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
         env["LYRICISLAND_TEST_PIPE"] = pipe_short
 
-        proc = subprocess.Popen([str(launcher), "--startup", "--data-dir", str(data_dir)], cwd=isolated, env=env)
+        proc = subprocess.Popen([str(launcher), "--data-dir", str(data_dir)], cwd=isolated, env=env)
         try:
             time.sleep(2.0)
             code = proc.poll()
@@ -428,25 +472,40 @@ def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: st
             else:
                 state_res["pid"] = proc.pid
                 state_res["alive_after_sec"] = 2.0
-                # Verify real Named Pipe IPC state + config write + clean shutdown
+                # Verify real Named Pipe IPC state + config write + clean shutdown + flushed settings.json
                 try:
-                    state_reply = _named_pipe_request(pipe_short, "state", connect_timeout=8.0)
+                    state_reply = _named_pipe_request(pipe_short, "state", connect_timeout=8.0) or {}
                     state_res["pipe_state_ok"] = bool(state_reply.get("success"))
                     if not state_reply.get("success"):
                         state_res["ok"] = False
                         state_res["errors"].append(f"[{state_name}] Named Pipe state 失败: {state_reply}")
                     else:
-                        upd_reply = _named_pipe_request(
-                            pipe_short,
-                            "update",
-                            {"key": "SettingsTheme", "value": "Dark"},
-                            connect_timeout=5.0,
+                        upd_reply = (
+                            _named_pipe_request(
+                                pipe_short,
+                                "update",
+                                {"key": "SettingsTheme", "value": "Dark"},
+                                connect_timeout=5.0,
+                            )
+                            or {}
                         )
                         state_res["pipe_update_ok"] = bool(upd_reply.get("success"))
                         if not upd_reply.get("success"):
                             state_res["ok"] = False
                             state_res["errors"].append(f"[{state_name}] Named Pipe update 失败: {upd_reply}")
                         else:
+                            # prepareUpdateExit flushes debounced settings to disk before exiting cleanly.
+                            try:
+                                _named_pipe_request(
+                                    pipe_short,
+                                    "prepareUpdateExit",
+                                    connect_timeout=3.0,
+                                    allow_closed=True,
+                                )
+                                proc.wait(timeout=8)
+                                state_res["graceful_exit_code"] = proc.returncode
+                            except Exception:
+                                pass
                             settings_file = data_dir / "settings.json"
                             if settings_file.is_file():
                                 saved = json.loads(settings_file.read_text(encoding="utf-8-sig"))
@@ -455,12 +514,6 @@ def _run_island_state_smoke(runtime: Path, state_name: str, settings_payload: st
                                     state_res["errors"].append(
                                         f"[{state_name}] settings.json 未持久化 SettingsTheme=Dark: {saved.get('SettingsTheme')!r}"
                                     )
-                        try:
-                            _named_pipe_request(pipe_short, "prepareUpdateExit", connect_timeout=3.0)
-                            proc.wait(timeout=8)
-                            state_res["graceful_exit_code"] = proc.returncode
-                        except Exception:
-                            pass
                 except Exception as exc:
                     state_res["ok"] = False
                     state_res["errors"].append(f"[{state_name}] Named Pipe 通信校验失败: {exc}")
@@ -488,16 +541,17 @@ def _run_island_and_center_pipe_smoke(runtime: Path) -> dict[str, Any]:
         env = os.environ.copy()
         env["DOTISLE_POC_MEDIA"] = "0"
         env["DOTISLE_TEST_STORE"] = "1"
+        env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
         env["LYRICISLAND_TEST_PIPE"] = pipe_short
 
         island_proc = subprocess.Popen(
-            [str(isolated / "LyricIsland.exe"), "--startup", "--data-dir", str(data_dir)],
+            [str(isolated / "LyricIsland.exe"), "--data-dir", str(data_dir)],
             cwd=isolated,
             env=env,
         )
         center_proc: subprocess.Popen[Any] | None = None
         try:
-            state_reply = _named_pipe_request(pipe_short, "state", connect_timeout=10.0)
+            state_reply = _named_pipe_request(pipe_short, "state", connect_timeout=10.0) or {}
             if not state_reply.get("success"):
                 return {"ok": False, "errors": [f"co-proc LyricIsland.exe state 失败: {state_reply}"]}
 
