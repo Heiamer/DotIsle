@@ -152,8 +152,14 @@ func islandRunning() bool {
 }
 
 var (
-	executablePath = os.Executable
-	startIslandFn  = startIsland
+	executablePath   = os.Executable
+	startIslandFn    = startIsland
+	releaseProcessFn = func(p *os.Process) error {
+		if p == nil {
+			return nil
+		}
+		return p.Release()
+	}
 )
 
 func spawnIsland(data string) error {
@@ -183,6 +189,11 @@ func startIsland(path, data string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	if err := cmd.Start(); err != nil {
 		return diagnostics.WrapKeyError("err.island.start_failed", err, filepath.Base(path))
+	}
+	// LyricIsland.exe 是独立脱离运行的子进程且未挂接标准流管道，立即释放进程句柄
+	// 以避免泄漏 Windows 内核 PROCESS HANDLE 且不常驻后台 Wait goroutine。
+	if cmd.Process != nil {
+		_ = releaseProcessFn(cmd.Process)
 	}
 	return nil
 }
