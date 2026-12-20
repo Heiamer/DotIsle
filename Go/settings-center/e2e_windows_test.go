@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -484,11 +485,151 @@ func (s *mockIslandPipeServer) hasCommand(want string) bool {
 	return false
 }
 
+// TestWindowsCenterLyricsWorkerProcessE2E compiles/locates the real
+// LyricIsland.Center.exe binary, spawns it in headless `--lyrics-worker` mode,
+// and verifies real stdin/stdout JSON-RPC handling and graceful EOF exit.
+func TestWindowsCenterLyricsWorkerProcessE2E(t *testing.T) {
+	centerExe := resolveCenterExeForE2E(t)
+
+	t.Run("JSONRPCAndGracefulEOFExit", func(t *testing.T) {
+		cmd := exec.Command(centerExe, "--lyrics-worker")
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatalf("StdinPipe: %v", err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatalf("StdoutPipe: %v", err)
+		}
+		var stderrBuf bytes.Buffer
+		cmd.Stderr = &stderrBuf
+
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start %s --lyrics-worker: %v", centerExe, err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		})
+
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 4096), 256<<10)
+		roundTrip := func(payload string) map[string]any {
+			t.Helper()
+			if _, err := io.WriteString(stdin, payload+"\n"); err != nil {
+				t.Fatalf("write stdin: %v", err)
+			}
+			lineCh := make(chan string, 1)
+			errCh := make(chan error, 1)
+			go func() {
+				if sc.Scan() {
+					lineCh <- sc.Text()
+					return
+				}
+				if err := sc.Err(); err != nil {
+					errCh <- err
+				} else {
+					errCh <- io.EOF
+				}
+			}()
+			select {
+			case line := <-lineCh:
+				var m map[string]any
+				if err := json.Unmarshal([]byte(line), &m); err != nil {
+					t.Fatalf("invalid worker JSON %q: %v", line, err)
+				}
+				return m
+			case err := <-errCh:
+				t.Fatalf("read worker stdout failed: %v (stderr=%q)", err, stderrBuf.String())
+			case <-time.After(10 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("timed out waiting for --lyrics-worker response to %s", payload)
+			}
+			return nil
+		}
+
+		// 1. ping
+		pingResp := roundTrip(`{"ID":1,"Version":1,"Op":"ping","TimeoutMS":2000}`)
+		if id, _ := pingResp["ID"].(float64); id != 1 {
+			t.Fatalf("ping reply ID=%v, want 1", pingResp["ID"])
+		}
+		if errStr, _ := pingResp["Error"].(string); errStr != "" {
+			t.Fatalf("ping returned error: %q", errStr)
+		}
+
+		// 2. taskbar-plan
+		planResp := roundTrip(`{"ID":2,"Version":1,"Op":"taskbar-plan","Title":"Afterglow","Artist":"DotIsle","TimeoutMS":2000}`)
+		if id, _ := planResp["ID"].(float64); id != 2 {
+			t.Fatalf("taskbar-plan reply ID=%v, want 2", planResp["ID"])
+		}
+		if errStr, _ := planResp["Error"].(string); errStr != "" {
+			t.Fatalf("taskbar-plan returned error: %q", errStr)
+		}
+		if hits, _ := planResp["Hits"].([]any); len(hits) == 0 {
+			t.Fatalf("taskbar-plan returned no Hits: %#v", planResp)
+		}
+
+		// 3. unknown operation returns structured Error without crashing worker
+		unknownResp := roundTrip(`{"ID":3,"Version":1,"Op":"unknown-op-e2e","TimeoutMS":2000}`)
+		if id, _ := unknownResp["ID"].(float64); id != 3 {
+			t.Fatalf("unknown-op reply ID=%v, want 3", unknownResp["ID"])
+		}
+		if errStr, _ := unknownResp["Error"].(string); errStr == "" {
+			t.Fatalf("expected non-empty Error for unknown op, got %#v", unknownResp)
+		}
+
+		// 4. worker remains healthy after error
+		ping2 := roundTrip(`{"ID":4,"Version":1,"Op":"ping","TimeoutMS":2000}`)
+		if id, _ := ping2["ID"].(float64); id != 4 {
+			t.Fatalf("post-error ping reply ID=%v, want 4", ping2["ID"])
+		}
+
+		// 5. close stdin -> graceful exit with code 0 (no hang/crash)
+		_ = stdin.Close()
+		waitCh := make(chan error, 1)
+		go func() { waitCh <- cmd.Wait() }()
+		select {
+		case err := <-waitCh:
+			if err != nil {
+				t.Fatalf("--lyrics-worker exited with error: %v (stderr=%q)", err, stderrBuf.String())
+			}
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("timed out waiting for --lyrics-worker graceful EOF exit (stderr=%q)", stderrBuf.String())
+		}
+	})
+
+	t.Run("InvalidProtocolExitsCleanlyWithoutHang", func(t *testing.T) {
+		cmd := exec.Command(centerExe, "--lyrics-worker")
+		cmd.Stdin = strings.NewReader("{malformed-json\n")
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start %s --lyrics-worker: %v", centerExe, err)
+		}
+		waitCh := make(chan error, 1)
+		go func() { waitCh <- cmd.Wait() }()
+		select {
+		case err := <-waitCh:
+			if err == nil {
+				t.Fatalf("expected non-zero exit on malformed protocol, got exit 0")
+			}
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("timed out waiting for --lyrics-worker to exit on malformed input")
+		}
+	})
+}
+
 // TestWindowsCenterThreeStateProcessE2E launches the real LyricIsland.Center.exe
 // binary under all three startup configuration states (fresh zero-config,
-// legacy m3eLight/m3eDark migration, and corrupted JSON injection) and verifies
-// config read/migration/fallback, Locales availability, loopback API + Named
-// Pipe IPC round-trip, and clean exit with code 0.
+// legacy m3eLight/m3eDark migration, and corrupted JSON injection) with --page=
+// routing and verifies config read/migration/fallback, Locales availability,
+// single-instance pid/page handoff, loopback API + Named Pipe IPC round-trip,
+// and clean exit with code 0.
 func TestWindowsCenterThreeStateProcessE2E(t *testing.T) {
 	centerExe := resolveCenterExeForE2E(t)
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
@@ -505,13 +646,13 @@ func TestWindowsCenterThreeStateProcessE2E(t *testing.T) {
 		}
 	}
 
-	runProcessScenario := func(t *testing.T, dataDir string, initialPipeSettings map[string]any) {
+	runProcessScenario := func(t *testing.T, dataDir, pageRoute string, initialPipeSettings map[string]any) {
 		t.Helper()
 		seedAcceptedConsentForE2E(t, dataDir)
 		pipeShort := fmt.Sprintf("DotIsle.ThreeState.%d.%d", os.Getpid(), time.Now().UnixNano())
 		srv := startMockIslandPipeServer(t, pipeShort, dataDir, initialPipeSettings)
 
-		cmd := exec.Command(centerExe, "--warm", "--data-dir", dataDir)
+		cmd := exec.Command(centerExe, "--warm", "--data-dir", dataDir, "--page="+pageRoute)
 		cmd.Dir = repoRoot
 		var stderrBuf bytes.Buffer
 		cmd.Stderr = &stderrBuf
@@ -553,6 +694,18 @@ func TestWindowsCenterThreeStateProcessE2E(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 
+		// Verify single-instance PID registration and --page= route consumption.
+		pidBytes, err := os.ReadFile(filepath.Join(dataDir, "center.pid"))
+		if err != nil {
+			t.Fatalf("read center.pid: %v", err)
+		}
+		if gotPID := strings.TrimSpace(string(pidBytes)); gotPID != strconv.Itoa(cmd.Process.Pid) {
+			t.Fatalf("center.pid = %q, want %d", gotPID, cmd.Process.Pid)
+		}
+		if _, err := os.Stat(filepath.Join(dataDir, "center.page")); !os.IsNotExist(err) {
+			t.Fatalf("expected center.page for --page=%s to be consumed on startup, stat err=%v", pageRoute, err)
+		}
+
 		client := &http.Client{Timeout: 5 * time.Second}
 		// 1. Verify GET /api/v1/state round-trips through LyricIsland.Center.exe -> Named Pipe.
 		reqState, _ := http.NewRequest(http.MethodGet, ep.BaseURL+"/api/v1/state", nil)
@@ -584,6 +737,12 @@ func TestWindowsCenterThreeStateProcessE2E(t *testing.T) {
 		if !srv.hasCommand("state") || !srv.hasCommand("settings") {
 			t.Fatalf("expected mock Named Pipe server to receive state and settings commands")
 		}
+		srv.mu.Lock()
+		gotTheme := srv.settings["SettingsTheme"]
+		srv.mu.Unlock()
+		if gotTheme != "Dark" {
+			t.Fatalf("mock Named Pipe server SettingsTheme = %v, want Dark", gotTheme)
+		}
 
 		// 3. Signal owner exit over Named Pipe and verify clean shutdown (exit code 0).
 		srv.requestExit()
@@ -603,7 +762,7 @@ func TestWindowsCenterThreeStateProcessE2E(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dataDir, "settings.json")); !os.IsNotExist(err) {
 			t.Fatalf("expected settings.json to be absent in fresh state")
 		}
-		runProcessScenario(t, dataDir, prefs.DefaultIslandSettingsMap())
+		runProcessScenario(t, dataDir, "calendar-sync", prefs.DefaultIslandSettingsMap())
 	})
 
 	t.Run("LegacyConfigMigration", func(t *testing.T) {
@@ -633,7 +792,7 @@ func TestWindowsCenterThreeStateProcessE2E(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		runProcessScenario(t, dataDir, legacySettings)
+		runProcessScenario(t, dataDir, "ai-session", legacySettings)
 
 		// Verify real LyricIsland.Center.exe migrated m3eLight/m3eDark losslessly on disk.
 		migratedBytes, err := os.ReadFile(settingsPath)
@@ -674,7 +833,7 @@ func TestWindowsCenterThreeStateProcessE2E(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		runProcessScenario(t, dataDir, prefs.DefaultIslandSettingsMap())
+		runProcessScenario(t, dataDir, "config-backup", prefs.DefaultIslandSettingsMap())
 
 		// Corrupted settings.json is preserved untouched (no crash, safe default fallback)
 		// and explicit factory reset recovers a valid settings.json cleanly.
