@@ -111,7 +111,7 @@ go test -modfile=<temp_mod_file> -tags=dotisle_mygo_fontfile -count=1 -timeout=1
   - `cpp-build-test` (`windows-latest`)：锁定着色器校验、C++23 Release 编译、全量 CTest、三态过程烟测与 `tests/qa_process_e2e.py`，并上传 `cpp-runtime-smoke`。
   - `go-center-test` (`windows-latest`)：`gofmt`、`mygo-patch`、`go vet`、编译 `LyricIsland.Center.exe`、全量 `go test` 与 `--lyrics-worker` 实进程校验，并上传 `go-center-out`。
   - `full-e2e-gate` (`windows-latest`, `needs: [cpp-build-test, go-center-test]`)：合并两份干净产物，调用 `python tools/gate.py --mode ci-e2e --runtime-dir <dir> --soak-seconds 30 --stability-runs 3 --evidence-dir <dir> --require-center --expect-center-gui --check-repo-zero-residue`（强制验证完整 MyGo 控制中心 GUI 驻留与双进程 Named Pipe 联调），并将完整证据上传为 `full-e2e-gate-evidence` Artifact（保留 7 天）且写入 `GITHUB_STEP_SUMMARY`。
-  - `cpp-asan-test` (`windows-latest`)：以 MSVC `/fsanitize=address` + `/INCREMENTAL:NO` 干净编译 `Cpp/island-core` 并执行全量 CTest，始终上传 `cpp-asan-test-logs` Artifact（保留 7 天）。
+  - `cpp-asan-test` (`windows-latest`)：以 MSVC `/fsanitize=address /Zi` + `/INCREMENTAL:NO /DEBUG` 干净编译 `Cpp/island-core` 并执行全量 CTest，始终上传 `cpp-asan-test-logs` Artifact（保留 7 天）。
 - **`Lint and Format Checks` (`.github/workflows/lint.yml`)**：`ruff check`、`ruff format --check`、`clang-format`、`gofmt`、`go vet`。
 - **`Locale Catalog Parity Check` (`.github/workflows/locale-check.yml`)**：`tools/check_locales.py`。
 - **`PR Gate` (`.github/workflows/pr-gate.yml`)**：校验中文报告规范、防漏提交、红线合规、高危 C++ 模式以及 `protected-files-and-no-weakening`（测试削弱与删测试硬阻断 + 受保护文件 `PROTECTED_FILES_TOUCHED` 审查标记）。
