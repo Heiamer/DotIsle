@@ -5,8 +5,7 @@
 ## 进程与状态
 
 - `LyricIsland.exe` / `dotisle_core.dll`：灵动岛、后台服务、设置和业务数据的唯一写入方。
-- `DotIsle.Center.Native.exe`：C++23 原生控制中心（Win32 / Direct2D / DirectWrite），所有可见设置、概览和编辑器的唯一入口。
-- `LyricIsland.Center.exe`：已移除 MyGo GUI，现精简为无头 `--lyrics-worker` 在线歌词工作进程 + 轻量级 `DotIsle.Center.Native.exe` 转发垫片，确保旧版快捷方式与 OTA 升级无缝兼容。
+- `LyricIsland.Center.exe`：统一控制中心入口与无头 `--lyrics-worker` 在线歌词工作进程（位于 `Go/settings-center`）。
 - `dotisle_desktop.dll`：从旧应用提取的桌面组件渲染器。通过 C ABI 嵌入 Center 进程，只有组件窗口，不含设置窗口或设置导航。
 - `LyricIsland.Updater.exe`：独立的更新事务和失败回滚。
 
