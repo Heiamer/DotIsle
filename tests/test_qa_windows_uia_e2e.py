@@ -726,6 +726,185 @@ class QaWindowsUiaE2eTests(unittest.TestCase):
         self.assertFalse(ok_ov)
         self.assertIn("同级重叠", detail_ov)
 
+    def test_uia_geometry_invariants_vertical_scroll_fold_clipping_and_strict_oob(self) -> None:
+        def _build_widgets_probe(nodes: list[dict[str, Any]]) -> uia_e2e.ProcessUiaProbeResult:
+            return uia_e2e.parse_uia_probe_json(
+                json.dumps(
+                    {
+                        "pid": 8010,
+                        "probe_error": "",
+                        "windows": [
+                            _make_center_window_payload(
+                                pid=8010,
+                                left=-98,
+                                top=-20,
+                                width=1044,
+                                height=760,
+                                uia_nodes=nodes,
+                            )
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                pid=8010,
+            )
+
+        # 1) 垂直滚动折叠处底部/顶部部分裁剪节点（水平完全在窗口内且垂直有效重叠）-> PASS
+        # 复现实机 widgets 页面窗口 1044x760@(-98,-20)（bottom=740）中 742x184@(153,601) 卡片按钮
+        scroll_fold_nodes = [
+            {
+                "name": "顶部滚动裁剪卡片",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-top-fold",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": -60,
+                    "right": 895,
+                    "bottom": 80,
+                    "width": 742,
+                    "height": 140,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+            {
+                "name": "",
+                "control_type": "ControlType.Button",
+                "automation_id": "",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": 601,
+                    "right": 895,
+                    "bottom": 785,
+                    "width": 742,
+                    "height": 184,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+        ]
+        ok_fold, detail_fold = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(scroll_fold_nodes))
+        self.assertTrue(ok_fold, detail_fold)
+        self.assertIn("几何不变量通过", detail_fold)
+        self.assertIn("垂直滚动折叠裁剪", detail_fold)
+
+        # 2) 水平越界节点（即便垂直在滚动折叠处）仍必须 FAIL
+        horiz_oob_nodes = [
+            {
+                "name": "水平越界卡片",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-horiz-oob",
+                "bounding_rect": {
+                    "left": 300,
+                    "top": 601,
+                    "right": 960,  # right=960 > bounds.right(946) + 2
+                    "bottom": 785,
+                    "width": 660,
+                    "height": 184,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            }
+        ]
+        ok_hoob, detail_hoob = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(horiz_oob_nodes))
+        self.assertFalse(ok_hoob)
+        self.assertIn("水平越出顶层窗口边界", detail_hoob)
+
+        # 3) is_offscreen=False 但垂直完全在窗口下方外（top >= bounds.bottom - tol）仍必须 FAIL
+        below_window_nodes = [
+            {
+                "name": "窗外下方按钮",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-below",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": 740,
+                    "right": 895,
+                    "bottom": 900,
+                    "width": 742,
+                    "height": 160,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            }
+        ]
+        ok_below, detail_below = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(below_window_nodes))
+        self.assertFalse(ok_below)
+        self.assertIn("垂直完全越出顶层窗口边界", detail_below)
+
+        # 4) is_offscreen=False 但垂直完全在窗口上方外（bottom <= bounds.top + tol）仍必须 FAIL
+        above_window_nodes = [
+            {
+                "name": "窗外上方按钮",
+                "control_type": "ControlType.Button",
+                "automation_id": "btn-above",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": -180,
+                    "right": 895,
+                    "bottom": -20,
+                    "width": 742,
+                    "height": 160,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            }
+        ]
+        ok_above, detail_above = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(above_window_nodes))
+        self.assertFalse(ok_above)
+        self.assertIn("垂直完全越出顶层窗口边界", detail_above)
+
+        # 5) 垂直滚动折叠处部分裁剪节点若与同级节点重叠仍必须 FAIL
+        fold_overlap_nodes = [
+            {
+                "name": "折叠卡片A",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-a",
+                "bounding_rect": {
+                    "left": 153,
+                    "top": 601,
+                    "right": 895,
+                    "bottom": 785,
+                    "width": 742,
+                    "height": 184,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+            {
+                "name": "折叠卡片B",
+                "control_type": "ControlType.Button",
+                "automation_id": "card-b",
+                "bounding_rect": {
+                    "left": 200,
+                    "top": 650,
+                    "right": 800,
+                    "bottom": 820,
+                    "width": 600,
+                    "height": 170,
+                },
+                "is_enabled": True,
+                "is_offscreen": False,
+                "depth": 2,
+                "parent_index": 0,
+            },
+        ]
+        ok_fov, detail_fov = uia_e2e.evaluate_center_uia_probe("widgets", _build_widgets_probe(fold_overlap_nodes))
+        self.assertFalse(ok_fov)
+        self.assertIn("同级重叠", detail_fov)
+
     def test_png_screenshot_analysis_and_anomaly_detection(self) -> None:
         import struct
         import zlib

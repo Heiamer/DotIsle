@@ -1568,8 +1568,10 @@ def validate_uia_geometry_invariants(
     """校验 UIA 可见非容器可交互子节点的 BoundingRectangle 几何不变量：
 
     1. 宽高严格 > 0（且非 empty）；
-    2. 完全落在顶层窗口边界内（允许 border_tolerance_px 边框容差，默认 2px）；
-    3. 同级可交互节点两两矩形交集面积为 0（零重叠）。
+    2. 水平方向必须完全落在顶层窗口边界内（允许 border_tolerance_px 边框容差，默认 2px）；
+    3. 垂直方向：若 is_offscreen=False 的节点完全落于顶层窗口之外必须失败；若节点水平在窗内且与窗口存在垂直有效重叠，
+       仅顶部或底部因垂直滚动容器（ui.Scroll）折叠边缘被自然裁剪，视为合法滚动折叠裁剪并继续参与同级零重叠校验；
+    4. 同级可交互节点两两矩形交集面积为 0（零重叠）。
     """
     interactive = [n for n in win.uia_nodes if _is_interactive_leaf_node(n)]
     if not interactive:
@@ -1578,6 +1580,7 @@ def validate_uia_geometry_invariants(
     bounds = win.rect
     violations: list[str] = []
     siblings: dict[tuple[int, int], list[UiaNodeInfo]] = {}
+    scroll_clipped_count = 0
 
     for node in interactive:
         r = node.bounding_rect
@@ -1588,15 +1591,21 @@ def validate_uia_geometry_invariants(
         if r.width <= 0.0 or r.height <= 0.0:
             violations.append(f"{label} 宽高非正({r.format_brief()})")
             continue
-        if (
-            r.left < bounds.left - border_tolerance_px
-            or r.top < bounds.top - border_tolerance_px
-            or r.right > bounds.right + border_tolerance_px
-            or r.bottom > bounds.bottom + border_tolerance_px
-        ):
+        horizontal_oob = r.left < bounds.left - border_tolerance_px or r.right > bounds.right + border_tolerance_px
+        vertical_completely_outside = (
+            r.bottom <= bounds.top + border_tolerance_px or r.top >= bounds.bottom - border_tolerance_px
+        )
+        if horizontal_oob:
             violations.append(
-                f"{label} 越出顶层窗口边界({r.format_brief()} vs 窗口{bounds.format_brief()}, 容差={border_tolerance_px:.0f}px)"
+                f"{label} 水平越出顶层窗口边界({r.format_brief()} vs 窗口{bounds.format_brief()}, 容差={border_tolerance_px:.0f}px)"
             )
+        elif vertical_completely_outside:
+            violations.append(
+                f"{label} 垂直完全越出顶层窗口边界({r.format_brief()} vs 窗口{bounds.format_brief()}, 容差={border_tolerance_px:.0f}px)"
+            )
+        elif r.top < bounds.top - border_tolerance_px or r.bottom > bounds.bottom + border_tolerance_px:
+            # 水平完全在窗口内且垂直方向与窗口存在有效重叠：垂直滚动容器折叠边缘的合法部分裁剪
+            scroll_clipped_count += 1
         group_key = (node.parent_index, node.depth)
         siblings.setdefault(group_key, []).append(node)
 
@@ -1617,7 +1626,8 @@ def validate_uia_geometry_invariants(
 
     if violations:
         return False, "UIA 几何不变量失败：" + "; ".join(violations[:5])
-    return True, f"几何不变量通过({len(interactive)}个可交互子节点, 零越界/零重叠)"
+    clip_suffix = f", 含{scroll_clipped_count}个垂直滚动折叠裁剪节点" if scroll_clipped_count else ""
+    return True, f"几何不变量通过({len(interactive)}个可交互子节点, 零越界/零重叠{clip_suffix})"
 
 
 def _paeth_predictor(a: int, b: int, c: int) -> int:
