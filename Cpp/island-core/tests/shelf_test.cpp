@@ -206,11 +206,51 @@ int main() {
               "openPath rejects NTFS ADS colon");
         CHECK(!island::dnd::isSafeShelfOpenPath(L"relative\\report.pdf"), "openPath rejects relative path");
 
-        // Reject all dangerous executable, script, and shortcut extensions (case-insensitive)
+        // Reject all dangerous executable, script, shortcut, and long shell-executed extensions (case-insensitive)
         const wchar_t* kDangerousExts[] = {
-            L".exe", L".EXE", L".com", L".bat", L".BAT", L".cmd", L".ps1", L".Ps1", L".psm1",
-            L".vbs", L".vbe", L".js",  L".jse", L".wsf", L".wsh", L".hta", L".scr", L".msi",
-            L".msp", L".pif", L".lnk", L".LNK", L".cpl", L".reg", L".inf", L".msc", L".jar",
+            L".exe",
+            L".EXE",
+            L".com",
+            L".bat",
+            L".BAT",
+            L".cmd",
+            L".ps1",
+            L".Ps1",
+            L".psm1",
+            L".vbs",
+            L".vbe",
+            L".js",
+            L".jse",
+            L".wsf",
+            L".wsh",
+            L".hta",
+            L".scr",
+            L".msi",
+            L".msp",
+            L".pif",
+            L".lnk",
+            L".LNK",
+            L".cpl",
+            L".reg",
+            L".inf",
+            L".msc",
+            L".jar",
+            L".settingcontent-ms",
+            L".SETTINGCONTENT-MS",
+            L".appref-ms",
+            L".library-ms",
+            L".searchConnector-ms",
+            L".url",
+            L".URL",
+            L".chm",
+            L".diagcab",
+            L".iso",
+            L".scf",
+            L".jnlp",
+            L".vhd",
+            L".vhdx",
+            L".sct",
+            L".unknownext",
         };
         for (const wchar_t* ext : kDangerousExts) {
             const std::wstring candidate = std::wstring(L"C:\\Users\\Alice\\Downloads\\payload") + ext;
@@ -223,8 +263,10 @@ int main() {
               "openPath rejects trailing dot .exe bypass");
         CHECK(!island::dnd::isSafeShelfOpenPath(L"C:\\Users\\Alice\\payload.bat   "),
               "openPath rejects trailing space .bat bypass");
+        CHECK(!island::dnd::isSafeShelfOpenPath(L"C:\\Users\\Alice\\payload.settingcontent-ms. "),
+              "openPath rejects trailing dot/space long dangerous extension bypass");
 
-        // Allow safe local directories and normal document/image/archive files
+        // Allow safe local directories and normal document/image/media/archive files
         CHECK(island::dnd::isSafeShelfOpenPath(fileA.wstring()), "openPath accepts local PDF");
         CHECK(island::dnd::isSafeShelfOpenPath(fileB.wstring()), "openPath accepts local PNG");
         CHECK(island::dnd::isSafeShelfOpenPath(subDir.wstring()), "openPath accepts local directory");
@@ -232,9 +274,14 @@ int main() {
               "openPath accepts Windows local directory with trailing slash");
         CHECK(island::dnd::isSafeShelfOpenPath(L"C:\\Users\\Alice\\Documents\\notes.docx"),
               "openPath accepts Windows local DOCX");
+        CHECK(island::dnd::isSafeShelfOpenPath(L"C:\\Users\\Alice\\Documents\\README.MARKDOWN"),
+              "openPath accepts long safe extension .MARKDOWN");
+        CHECK(island::dnd::isSafeShelfOpenPath(L"D:\\Media\\clip.mp4"), "openPath accepts Windows local MP4");
         CHECK(island::dnd::isSafeShelfOpenPath(L"D:\\Archives\\bundle.zip"), "openPath accepts Windows local ZIP");
         CHECK(island::dnd::isSafeShelfOpenPath(L"C:\\Users\\Alice\\Projects\\README"),
               "openPath accepts extensionless local path");
+        CHECK(isSafeShelfOpenPathSyntax(L"C:\\Users\\Alice\\Projects\\my.app"),
+              "syntax check allows dotted directory names for fs::is_directory handling");
     }
 
     fs::remove_all(tmpDir, ec);

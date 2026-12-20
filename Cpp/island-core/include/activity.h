@@ -95,6 +95,7 @@ struct ClipboardRow {
     std::wstring id, preview, badge, timeLabel, sourceApp, searchText;
     ClipboardKind kind = ClipboardKind::text;
     bool pinned = false;
+    bool restorable = true;
     uint32_t imageWidth = 0, imageHeight = 0;
     uint32_t thumbnailWidth = 0, thumbnailHeight = 0;
     std::shared_ptr<const std::vector<uint8_t>> thumbnailBgra;
@@ -181,7 +182,7 @@ struct Activity {
     std::vector<ClipboardRow> clipboardRows;
     bool clipboardPaused = false, clipboardAutoPaste = false;
     unsigned clipboardTotalCount = 0, clipboardPinnedCount = 0;
-    std::wstring clipboardHotkey = L"Ctrl+Shift+V", clipboardStatus;
+    std::wstring clipboardHotkey = L"Ctrl+Shift+V", clipboardStatus, clipboardFeedback;
     std::vector<ShelfRow> shelfRows;
     std::wstring shelfMode = L"copy";
     size_t shelfMaxItems = 20;

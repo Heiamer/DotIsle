@@ -2719,13 +2719,26 @@ struct Renderer::Resources {
         if (card.card == Card::shelf && ea > 0.05f) {
             const bool isMove = (card.shelfMode == L"move");
             const bool dragHover = frame.shelfDragHover;
+            const unsigned totalShelf = static_cast<unsigned>(card.shelfRows.size());
+            const int shelfMaxScroll = totalShelf > 4u ? static_cast<int>(totalShelf - 4u) : 0;
+            const int shelfStart = std::clamp(frame.shelfScroll, 0, shelfMaxScroll);
+            const unsigned shelfVisible =
+                totalShelf > 0u ? std::min<unsigned>(totalShelf - static_cast<unsigned>(shelfStart), 4u) : 0u;
             std::wstring header = i18n::trFormat(
                 "island.card.shelf.header", L"文件暂存台 · {count}/{max}",
                 {{L"count", std::to_wstring(card.shelfRows.size())}, {L"max", std::to_wstring(card.shelfMaxItems)}});
             if (!card.shelfStatus.empty()) header += L" · " + card.shelfStatus;
-            drawCachedText(65, header, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, w - 66.f, 20.f,
-                           DWRITE_TEXT_ALIGNMENT_LEADING,
+            const float headerMaxW = (!dragHover && shelfMaxScroll > 0) ? (w - 134.f) : (w - 66.f);
+            drawCachedText(65, header, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, std::max(60.f, headerMaxW),
+                           20.f, DWRITE_TEXT_ALIGNMENT_LEADING,
                            dragHover ? apple_hig::kSystemBlue : apple_hig::kTextSecondary, headerAlpha * 0.88f);
+            if (!dragHover && shelfMaxScroll > 0) {
+                std::wstring rangeTxt = std::to_wstring(shelfStart + 1) + L"–" +
+                                        std::to_wstring(shelfStart + static_cast<int>(shelfVisible)) + L" / " +
+                                        std::to_wstring(totalShelf);
+                drawCachedText(66, rangeTxt, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, w - 118.f, 12.f, 68.f, 20.f,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING, apple_hig::kTextSecondary, headerAlpha * 0.82f);
+            }
 
             if (dragHover || card.shelfRows.empty()) {
                 const auto dropRect = RectF(18.f, 40.f, w - 18.f, h - 54.f);
@@ -2748,13 +2761,12 @@ struct Renderer::Resources {
                                DWRITE_TEXT_ALIGNMENT_CENTER, dragHover ? 0xffffffu : apple_hig::kTextSecondary,
                                ea * (dragHover ? 1.f : 0.82f));
             } else {
-                const unsigned total = static_cast<unsigned>(card.shelfRows.size());
-                const unsigned visible = std::min<unsigned>(total, 4u);
-                for (unsigned i = 0; i < visible; ++i) {
-                    const auto& row = card.shelfRows[i];
-                    const Box chip = ActivityLayout::shelfChipBox(w, h, i, visible);
+                for (unsigned i = 0; i < shelfVisible; ++i) {
+                    const unsigned realIdx = static_cast<unsigned>(shelfStart) + i;
+                    const auto& row = card.shelfRows[realIdx];
+                    const Box chip = ActivityLayout::shelfChipBox(w, h, i, shelfVisible);
                     const float chipRad = apple_hig::concentricSubRadius(outerRad, 26.f, chip.height);
-                    const bool hovered = (frame.shelfHoverChip == static_cast<int>(i));
+                    const bool hovered = (frame.shelfHoverChip == static_cast<int>(realIdx));
                     ink->SetColor(ColorF(row.missing
                                              ? apple_hig::kSystemRed
                                              : (hovered ? apple_hig::kRowSurfaceHoverBg : apple_hig::kRowSurfaceBg)));
@@ -2789,6 +2801,17 @@ struct Renderer::Resources {
                     dc->DrawLine(Point2F(cx - 3.5f, cy - 3.5f), Point2F(cx + 3.5f, cy + 3.5f), ink.Get(), 1.3f);
                     dc->DrawLine(Point2F(cx + 3.5f, cy - 3.5f), Point2F(cx - 3.5f, cy + 3.5f), ink.Get(), 1.3f);
                 }
+                if (shelfMaxScroll > 0) {
+                    const float trackTop = 40.f;
+                    const float trackH = std::max(34.f, (h - 54.f) - trackTop);
+                    const float thumbH = std::max(16.f, trackH * 4.f / static_cast<float>(totalShelf));
+                    const float thumbY = trackTop + (trackH - thumbH) * (static_cast<float>(shelfStart) /
+                                                                         static_cast<float>(shelfMaxScroll));
+                    ink->SetColor(ColorF(ColorF::White));
+                    ink->SetOpacity(0.32f * ea);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
+                }
             }
 
             // Apple HIG 交互克制：精简为 2 个核心直达按钮（拖出全部 + 清空）
@@ -2814,18 +2837,23 @@ struct Renderer::Resources {
             const auto clearBox = ActivityLayout::clipboardClearBox(w, pills);
             drawCachedText(49, i18n::tr("island.card.clipboard.title", L"剪贴板"), 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                            18.f, 12.f, 76.f, 22.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
+            const bool hasClipError = !card.clipboardFeedback.empty();
             std::wstring statusTxt =
-                card.clipboardPaused ? i18n::tr("island.card.clipboard.paused", L"已暂停")
-                                     : (i18n::trFormat("island.card.clipboard.count", L"{count} 条",
-                                                       {{L"count", std::to_wstring(card.clipboardTotalCount)}}) +
-                                        (card.clipboardPinnedCount > 0
-                                             ? i18n::trFormat("island.card.clipboard.pinnedSuffix", L" · 置顶 {count}",
-                                                              {{L"count", std::to_wstring(card.clipboardPinnedCount)}})
-                                             : L""));
+                hasClipError ? card.clipboardFeedback
+                             : (card.clipboardPaused
+                                    ? i18n::tr("island.card.clipboard.paused", L"已暂停")
+                                    : (i18n::trFormat("island.card.clipboard.count", L"{count} 条",
+                                                      {{L"count", std::to_wstring(card.clipboardTotalCount)}}) +
+                                       (card.clipboardPinnedCount > 0
+                                            ? i18n::trFormat("island.card.clipboard.pinnedSuffix", L" · 置顶 {count}",
+                                                             {{L"count", std::to_wstring(card.clipboardPinnedCount)}})
+                                            : L"")));
             const float statusX = 96.f;
             const float statusW = std::max(40.f, pauseBox.left - statusX - 6.f);
-            drawCachedText(50, statusTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, statusX, 12.f, statusW, 22.f,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, headerAlpha);
+            drawCachedText(50, statusTxt, 11.f, hasClipError ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                           statusX, 12.f, statusW, 22.f, DWRITE_TEXT_ALIGNMENT_LEADING,
+                           hasClipError ? apple_hig::kSystemRed : (card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u),
+                           headerAlpha);
             drawPillButton(pauseBox, card.clipboardPaused, frame.hover == Control::clipboardPause,
                            frame.pressed == Control::clipboardPause,
                            card.clipboardPaused ? i18n::tr("island.card.clipboard.btn.resume", L"恢复")
@@ -2922,6 +2950,7 @@ struct Renderer::Resources {
                 }
 
                 // Left format badge or image thumbnail
+                const float rowAlpha = item.restorable ? ea : (ea * 0.52f);
                 bool drewThumb = false;
                 if (item.kind == ClipboardKind::image && item.thumbnailBgra && item.thumbnailWidth > 0 &&
                     item.thumbnailHeight > 0 &&
@@ -2937,34 +2966,46 @@ struct Renderer::Resources {
                                          item.thumbnailWidth * 4, props, &slot.bitmap);
                     }
                     if (slot.bitmap) {
-                        dc->DrawBitmap(slot.bitmap.Get(), RectF(22.f, ry + 5.f, 44.f, ry + 25.f), ea,
+                        dc->DrawBitmap(slot.bitmap.Get(), RectF(22.f, ry + 5.f, 44.f, ry + 25.f), rowAlpha,
                                        D2D1_INTERPOLATION_MODE_LINEAR);
                         drewThumb = true;
                     }
                 }
                 if (!drewThumb) {
-                    unsigned badgeCol = item.kind == ClipboardKind::image
-                                            ? pal.accentLilac
-                                            : (item.kind == ClipboardKind::files ? pal.accentMint : pal.accentSky);
+                    unsigned badgeCol =
+                        !item.restorable ? 0x8d97a6u
+                                         : (item.kind == ClipboardKind::image
+                                                ? pal.accentLilac
+                                                : (item.kind == ClipboardKind::files ? pal.accentMint : pal.accentSky));
                     ink->SetColor(ColorF(badgeCol));
-                    ink->SetOpacity(0.18f * ea);
+                    ink->SetOpacity(0.18f * rowAlpha);
                     dc->FillRoundedRectangle(RoundedRect(RectF(20.f, ry + 6.f, 50.f, ry + 24.f), 6.f, 6.f), ink.Get());
                     drawCachedText(static_cast<unsigned>(40 + row * 3), item.badge, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                   20.f, ry + 6.f, 30.f, 18.f, DWRITE_TEXT_ALIGNMENT_CENTER, badgeCol, ea);
+                                   20.f, ry + 6.f, 30.f, 18.f, DWRITE_TEXT_ALIGNMENT_CENTER, badgeCol, rowAlpha);
                 }
 
-                // Preview text + timestamp
+                // Preview text + timestamp or unavailable badge
                 const float textLeft = drewThumb ? 50.f : 56.f;
-                const float timeW = 36.f;
-                const float timeX = w - 68.f - timeW;
+                const float rightBadgeW = item.restorable ? 36.f : 56.f;
+                const float rightBadgeX = w - 68.f - rightBadgeW;
                 drawCachedText(static_cast<unsigned>(41 + row * 3), item.preview, 12.f,
                                item.pinned ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, textLeft, ry,
-                               std::max(40.f, timeX - textLeft - 4.f), ActivityLayout::clipboardRowHeight,
-                               DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
-                if (!item.timeLabel.empty()) {
+                               std::max(40.f, rightBadgeX - textLeft - 4.f), ActivityLayout::clipboardRowHeight,
+                               DWRITE_TEXT_ALIGNMENT_LEADING, item.restorable ? 0xffffffu : 0x9aa4b2u, rowAlpha);
+                if (!item.restorable) {
+                    ink->SetColor(ColorF(0xf59e0bu));
+                    ink->SetOpacity(0.20f * ea);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(rightBadgeX, ry + 6.f, rightBadgeX + rightBadgeW, ry + 24.f), 6.f, 6.f),
+                        ink.Get());
+                    drawCachedText(static_cast<unsigned>(42 + row * 3),
+                                   i18n::tr("island.card.clipboard.unavailable", L"不可用"), 9.5f,
+                                   DWRITE_FONT_WEIGHT_SEMI_BOLD, rightBadgeX, ry + 6.f, rightBadgeW, 18.f,
+                                   DWRITE_TEXT_ALIGNMENT_CENTER, 0xfbbf24u, ea);
+                } else if (!item.timeLabel.empty()) {
                     drawCachedText(static_cast<unsigned>(42 + row * 3), item.timeLabel, 10.f, DWRITE_FONT_WEIGHT_NORMAL,
-                                   timeX, ry, timeW, ActivityLayout::clipboardRowHeight, DWRITE_TEXT_ALIGNMENT_TRAILING,
-                                   0x8d97a6u, ea, true);
+                                   rightBadgeX, ry, rightBadgeW, ActivityLayout::clipboardRowHeight,
+                                   DWRITE_TEXT_ALIGNMENT_TRAILING, 0x8d97a6u, ea, true);
                 }
 
                 // Pin button

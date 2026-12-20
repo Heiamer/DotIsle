@@ -243,7 +243,8 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     UniqueHandle ready(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!ready) winrt::throw_last_error();
     Model model(server, window);
-    HANDLE events[]{server.stop.get(), ready.get(), server.inputReady.get(), server.telemetryReady.get()};
+    HANDLE events[]{server.stop.get(), ready.get(), server.inputReady.get(), server.telemetryReady.get(),
+                    server.aiSessionReady.get()};
     auto io = [&](auto operation, DWORD timeout, DWORD& bytes) {
         OVERLAPPED async{};
         async.hEvent = ready.get();
@@ -256,14 +257,14 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 auto interval = timeout == INFINITE
                                     ? model.delay()
                                     : static_cast<DWORD>(std::min<ULONGLONG>(model.delay(), end > now ? end - now : 0));
-                auto result = MsgWaitForMultipleObjectsEx(4, events, interval, QS_HOTKEY, MWMO_INPUTAVAILABLE);
+                auto result = MsgWaitForMultipleObjectsEx(5, events, interval, QS_HOTKEY, MWMO_INPUTAVAILABLE);
                 if (result == WAIT_OBJECT_0 + 1) break;
                 if (result == WAIT_TIMEOUT || result == WAIT_OBJECT_0 + 2 || result == WAIT_OBJECT_0 + 3 ||
-                    result == WAIT_OBJECT_0 + 4) {
+                    result == WAIT_OBJECT_0 + 4 || result == WAIT_OBJECT_0 + 5) {
                     try {
                         model.tick();
                         if (result == WAIT_OBJECT_0 + 2) model.input();
-                        if (result == WAIT_OBJECT_0 + 4) model.hotkey();
+                        if (result == WAIT_OBJECT_0 + 5) model.hotkey();
                     } catch (...) {
                         CancelIoEx(pipe.get(), &async);
                         GetOverlappedResult(pipe.get(), &async, &bytes, TRUE);
@@ -395,7 +396,8 @@ bool Settings::start(HWND window, bool standalone) {
     stop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     telemetryReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-    if (!wake || !stop || !inputReady || !telemetryReady) throw E_FAIL;
+    aiSessionReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    if (!wake || !stop || !inputReady || !telemetryReady || !aiSessionReady) throw E_FAIL;
     std::promise<void> started;
     auto future = started.get_future();
     worker = std::jthread([this, window, started = std::move(started)]() mutable {

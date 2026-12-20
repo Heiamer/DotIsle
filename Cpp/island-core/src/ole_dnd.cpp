@@ -416,14 +416,23 @@ bool startFileDragOut(const std::vector<std::wstring>& paths, shelf::TransferMod
 }
 
 bool openPathInShell(HWND owner, const std::wstring& path) noexcept {
-    if (!isSafeShelfOpenPath(path)) return false;
+    if (!shelf::isSafeShelfOpenPathSyntax(path)) return false;
     std::error_code ec;
     const fs::path target(path);
     if (!fs::exists(target, ec) || ec) return false;
     const fs::path canonical = fs::canonical(target, ec);
     if (ec) return false;
     const std::wstring resolved = widget_security::detail::normalizeCanonicalOutput(canonical.wstring());
-    if (!isSafeShelfOpenPath(resolved)) return false;
+    if (!shelf::isSafeShelfOpenPathSyntax(resolved)) return false;
+    ec.clear();
+    if (fs::is_directory(canonical, ec) && !ec) {
+        auto res =
+            reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", resolved.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+        return res > 32;
+    }
+    ec.clear();
+    if (!fs::is_regular_file(canonical, ec) || ec) return false;
+    if (!isSafeShelfOpenPath(path) || !isSafeShelfOpenPath(resolved)) return false;
     auto res =
         reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", resolved.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     return res > 32;

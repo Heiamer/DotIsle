@@ -1,6 +1,8 @@
 #include "clipboard.h"
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -195,6 +197,85 @@ int main() {
         CHECK(h.setPinned(id, true), "6. idempotent setPinned(true)");
         CHECK(h.setPinned(id, false), "6. explicit setPinned(false)");
         CHECK(h.pinnedCount() == 0, "6. unpinned count back to 0");
+    }
+
+    // 9. isRestorable, oversized (>4 MiB) image truncation, and pinned image sidecar persistence
+    {
+        ClipboardHistory h;
+        ClipboardPrivacyFlags priv;
+        priv.sourceProcess = L"snippingtool.exe";
+
+        const auto* txt = h.recordText(L"restorable text", priv, 1000, L"10:00");
+        CHECK(txt != nullptr && txt->isRestorable(), "text entry is restorable");
+
+        const auto* fls = h.recordFiles({L"C:\\Users\\Alice\\doc.pdf"}, priv, 1001, L"10:01");
+        CHECK(fls != nullptr && fls->isRestorable(), "files entry is restorable");
+
+        ClipboardEntry emptyText;
+        emptyText.kind = ClipboardKind::text;
+        CHECK(!emptyText.isRestorable(), "empty text entry is not restorable");
+
+        ClipboardEntry emptyFiles;
+        emptyFiles.kind = ClipboardKind::files;
+        CHECK(!emptyFiles.isRestorable(), "empty files entry is not restorable");
+
+        auto dib = std::make_shared<std::vector<uint8_t>>(std::vector<uint8_t>{0x28, 0x00, 0x00, 0x00, 1, 2, 3, 4});
+        auto thumb = std::make_shared<std::vector<uint8_t>>(16u, 0xAAu); // 2x2 BGRA
+        const auto* imgOk = h.recordImage(100, 80, dib->size(), 2, 2, thumb, dib, priv, 1002, L"10:02");
+        CHECK(imgOk != nullptr && imgOk->isRestorable() && !imgOk->truncated,
+              "valid image under maxImageBytes is restorable and not truncated");
+        const std::wstring pinnedImgId = imgOk->id;
+
+        // Oversized image (>4 MiB) captured without dibBytes must be marked truncated & non-restorable
+        const uint64_t oversizedBytes = 5ull * 1024ull * 1024ull;
+        const auto* imgBig = h.recordImage(3840, 2160, oversizedBytes, 2, 2, thumb, nullptr, priv, 1003, L"10:03");
+        CHECK(imgBig != nullptr, "oversized image metadata recorded");
+        CHECK(imgBig->truncated, "oversized image without dibBytes is marked truncated");
+        CHECK(!imgBig->isRestorable(), "oversized image without dibBytes is not restorable");
+
+        // Pin the valid image, persist JSON + sidecar blobs, reload into fresh ClipboardHistory
+        CHECK(h.setPinned(pinnedImgId, true), "pin valid image");
+        const std::filesystem::path blobDir = std::filesystem::temp_directory_path() / L"dotisle_clip_blobs_test";
+        std::error_code ec;
+        std::filesystem::remove_all(blobDir, ec);
+
+        const std::string json = h.serializePinnedJson();
+        CHECK(h.savePinnedImageBlobs(blobDir), "savePinnedImageBlobs succeeds");
+
+        ClipboardHistory reloaded;
+        CHECK(reloaded.loadPinnedJson(json), "loadPinnedJson succeeds");
+        auto beforeBlob = reloaded.find(pinnedImgId);
+        CHECK(beforeBlob.has_value() && !beforeBlob->isRestorable(),
+              "metadata-only pinned image before blob load is not restorable");
+
+        reloaded.loadPinnedImageBlobs(blobDir);
+        auto afterBlob = reloaded.find(pinnedImgId);
+        CHECK(afterBlob.has_value() && afterBlob->isRestorable(), "pinned image becomes restorable after blob load");
+        CHECK(afterBlob->dibBytes && *afterBlob->dibBytes == *dib, "reloaded dibBytes match original");
+        CHECK(afterBlob->thumbnailBgra && *afterBlob->thumbnailBgra == *thumb && afterBlob->thumbnailWidth == 2 &&
+                  afterBlob->thumbnailHeight == 2,
+              "reloaded thumbnailBgra and dimensions match original");
+
+        // Corrupt sidecar file degrades gracefully to restorable = false without failing loadPinnedJson
+        {
+            const std::filesystem::path corruptFile = blobDir / (pinnedImgId + L".bin");
+            std::ofstream ofs(corruptFile, std::ios::binary | std::ios::trunc);
+            ofs << "CORRUPT_HEADER";
+        }
+        ClipboardHistory corruptReload;
+        CHECK(corruptReload.loadPinnedJson(json), "loadPinnedJson still succeeds with corrupt sidecar");
+        corruptReload.loadPinnedImageBlobs(blobDir);
+        auto corruptEntry = corruptReload.find(pinnedImgId);
+        CHECK(corruptEntry.has_value() && !corruptEntry->isRestorable(),
+              "corrupt sidecar gracefully degrades to restorable = false");
+
+        // Unpinning and saving cleans up orphaned sidecar blob files
+        CHECK(h.setPinned(pinnedImgId, false), "unpin image");
+        CHECK(h.savePinnedImageBlobs(blobDir), "savePinnedImageBlobs cleans orphans");
+        CHECK(!std::filesystem::exists(blobDir / (pinnedImgId + L".bin"), ec),
+              "orphaned sidecar blob file deleted after unpin");
+
+        std::filesystem::remove_all(blobDir, ec);
     }
 
     if (g_failures == 0) {

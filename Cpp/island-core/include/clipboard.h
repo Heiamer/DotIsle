@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -30,6 +31,13 @@ struct ClipboardEntry {
     uint64_t fingerprint = 0;
     bool pinned = false;
     bool truncated = false;
+
+    bool isRestorable() const noexcept {
+        if (kind == ClipboardKind::text) return !fullText.empty();
+        if (kind == ClipboardKind::files) return !files.empty();
+        if (kind == ClipboardKind::image) return dibBytes && !dibBytes->empty();
+        return false;
+    }
 
     bool operator==(const ClipboardEntry& other) const = default;
 };
@@ -111,6 +119,10 @@ public:
     // Pinned-only UTF-8 JSON persistence (unpinned items stay in memory only).
     std::string serializePinnedJson() const;
     bool loadPinnedJson(std::string_view utf8Json);
+
+    // Bounded sidecar binary persistence for pinned image payloads (dibBytes + thumbnailBgra).
+    bool savePinnedImageBlobs(const std::filesystem::path& blobDir) const;
+    void loadPinnedImageBlobs(const std::filesystem::path& blobDir);
 
 private:
     ClipboardPolicy policy_;

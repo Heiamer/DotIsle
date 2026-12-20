@@ -55,7 +55,7 @@ struct Settings {
     };
     std::mutex queueLock;
     std::deque<Input> inputs;
-    UniqueHandle inputReady, telemetryReady;
+    UniqueHandle inputReady, telemetryReady, aiSessionReady;
     std::atomic<std::shared_ptr<const Activity>> activity;
     std::atomic<std::shared_ptr<const Activity>> bottom;
     std::atomic<bool> bottomVisible{}, manual{};

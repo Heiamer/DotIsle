@@ -1,6 +1,9 @@
 #include "clipboard.h"
 #include <algorithm>
+#include <cstring>
 #include <cwctype>
+#include <fstream>
+#include <set>
 #include <sstream>
 
 namespace island {
@@ -578,9 +581,10 @@ const ClipboardEntry* ClipboardHistory::recordImage(uint32_t width, uint32_t hei
     entry.thumbnailWidth = thumbW;
     entry.thumbnailHeight = thumbH;
     entry.thumbnailBgra = std::move(thumbBgra);
-    if (dibBytes && dibBytes->size() <= policy_.maxImageBytes) {
+    if (dibBytes && !dibBytes->empty() && dibBytes->size() <= policy_.maxImageBytes) {
         entry.dibBytes = std::move(dibBytes);
-    } else if (dibBytes && dibBytes->size() > policy_.maxImageBytes) {
+    } else if ((dibBytes && dibBytes->size() > policy_.maxImageBytes) ||
+               (!dibBytes && byteSize > policy_.maxImageBytes)) {
         entry.truncated = true;
     }
     entry.byteSize = byteSize > 0 ? byteSize : (entry.dibBytes ? static_cast<uint64_t>(entry.dibBytes->size()) : 0ull);
@@ -913,6 +917,180 @@ bool ClipboardHistory::loadPinnedJson(std::string_view utf8Json) {
     }
     enforceLimits();
     return true;
+}
+
+namespace {
+constexpr uint32_t kBlobMagic = 0x42434944u; // "DICB"
+constexpr uint32_t kBlobVersion = 1u;
+constexpr uint32_t kMaxThumbBytes = 1024u * 1024u; // 1 MiB safety cap for thumbnails
+
+struct PinnedBlobHeader {
+    uint32_t magic = kBlobMagic;
+    uint32_t version = kBlobVersion;
+    uint32_t thumbWidth = 0;
+    uint32_t thumbHeight = 0;
+    uint32_t thumbBytes = 0;
+    uint32_t dibBytes = 0;
+};
+
+std::wstring sanitizeBlobFilename(std::wstring_view id) {
+    if (id.empty()) return {};
+    std::wstring out;
+    out.reserve(id.size() + 4);
+    for (wchar_t ch : id) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') || ch == L'-' ||
+            ch == L'_') {
+            out.push_back(ch);
+        } else {
+            out.push_back(L'_');
+        }
+    }
+    if (out.empty() || out.size() > 64) return {};
+    out += L".bin";
+    return out;
+}
+} // namespace
+
+bool ClipboardHistory::savePinnedImageBlobs(const std::filesystem::path& blobDir) const {
+    if (blobDir.empty()) return false;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    std::set<std::wstring> activeFiles;
+    bool ok = true;
+    for (const auto& entry : entries_) {
+        if (!entry.pinned || entry.kind != ClipboardKind::image) continue;
+        if (!entry.dibBytes || entry.dibBytes->empty() || entry.dibBytes->size() > policy_.maxImageBytes) continue;
+        const std::wstring name = sanitizeBlobFilename(entry.id);
+        if (name.empty()) continue;
+
+        if (!fs::exists(blobDir, ec)) {
+            ec.clear();
+            fs::create_directories(blobDir, ec);
+            if (ec) return false;
+        }
+
+        const fs::path finalPath = blobDir / name;
+        const fs::path tmpPath = blobDir / (name + L".tmp");
+
+        PinnedBlobHeader hdr{};
+        hdr.thumbWidth = entry.thumbnailWidth;
+        hdr.thumbHeight = entry.thumbnailHeight;
+        const bool hasValidThumb = entry.thumbnailBgra && !entry.thumbnailBgra->empty() &&
+                                   entry.thumbnailBgra->size() <= kMaxThumbBytes && entry.thumbnailWidth > 0 &&
+                                   entry.thumbnailHeight > 0;
+        hdr.thumbBytes = hasValidThumb ? static_cast<uint32_t>(entry.thumbnailBgra->size()) : 0u;
+        hdr.dibBytes = static_cast<uint32_t>(entry.dibBytes->size());
+
+        bool wrote = false;
+        {
+            std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+            if (ofs) {
+                ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+                if (hdr.thumbBytes > 0) {
+                    ofs.write(reinterpret_cast<const char*>(entry.thumbnailBgra->data()),
+                              static_cast<std::streamsize>(hdr.thumbBytes));
+                }
+                ofs.write(reinterpret_cast<const char*>(entry.dibBytes->data()),
+                          static_cast<std::streamsize>(hdr.dibBytes));
+                ofs.flush();
+                wrote = ofs.good();
+            }
+        }
+        if (wrote) {
+            ec.clear();
+            fs::rename(tmpPath, finalPath, ec);
+            if (ec) {
+                std::error_code rmEc;
+                fs::remove(finalPath, rmEc);
+                ec.clear();
+                fs::rename(tmpPath, finalPath, ec);
+            }
+            if (!ec) {
+                activeFiles.insert(name);
+            } else {
+                std::error_code rmEc;
+                fs::remove(tmpPath, rmEc);
+                ok = false;
+            }
+        } else {
+            std::error_code rmEc;
+            fs::remove(tmpPath, rmEc);
+            ok = false;
+        }
+    }
+
+    // Clean up orphaned sidecar files when pinned images are unpinned, deleted, or cleared.
+    ec.clear();
+    if (fs::is_directory(blobDir, ec) && !ec) {
+        std::vector<fs::path> stale;
+        for (const auto& dirEntry : fs::directory_iterator(blobDir, ec)) {
+            if (ec) break;
+            std::error_code fEc;
+            if (!dirEntry.is_regular_file(fEc) || fEc) continue;
+            const std::wstring fn = dirEntry.path().filename().wstring();
+            if (fn.ends_with(L".bin") && !activeFiles.contains(fn)) {
+                stale.push_back(dirEntry.path());
+            } else if (fn.ends_with(L".tmp")) {
+                stale.push_back(dirEntry.path());
+            }
+        }
+        for (const auto& p : stale) {
+            std::error_code rmEc;
+            fs::remove(p, rmEc);
+        }
+    }
+    return ok;
+}
+
+void ClipboardHistory::loadPinnedImageBlobs(const std::filesystem::path& blobDir) {
+    if (blobDir.empty()) return;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(blobDir, ec) || ec) return;
+
+    for (auto& entry : entries_) {
+        if (!entry.pinned || entry.kind != ClipboardKind::image) continue;
+        const std::wstring name = sanitizeBlobFilename(entry.id);
+        if (name.empty()) continue;
+        const fs::path blobPath = blobDir / name;
+        ec.clear();
+        if (!fs::is_regular_file(blobPath, ec) || ec) continue;
+        const auto fileSize = fs::file_size(blobPath, ec);
+        if (ec || fileSize < sizeof(PinnedBlobHeader)) continue;
+
+        std::ifstream ifs(blobPath, std::ios::binary);
+        if (!ifs) continue;
+        PinnedBlobHeader hdr{};
+        if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) continue;
+        if (hdr.magic != kBlobMagic || hdr.version != kBlobVersion) continue;
+        if (hdr.dibBytes == 0 || hdr.dibBytes > policy_.maxImageBytes) continue;
+        if (hdr.thumbBytes > kMaxThumbBytes) continue;
+        const uint64_t expectedSize = static_cast<uint64_t>(sizeof(PinnedBlobHeader)) + hdr.thumbBytes + hdr.dibBytes;
+        if (expectedSize != static_cast<uint64_t>(fileSize)) continue;
+
+        std::shared_ptr<std::vector<uint8_t>> thumb;
+        if (hdr.thumbBytes > 0) {
+            thumb = std::make_shared<std::vector<uint8_t>>(hdr.thumbBytes);
+            if (!ifs.read(reinterpret_cast<char*>(thumb->data()), static_cast<std::streamsize>(hdr.thumbBytes))) {
+                continue;
+            }
+        }
+        auto dib = std::make_shared<std::vector<uint8_t>>(hdr.dibBytes);
+        if (!ifs.read(reinterpret_cast<char*>(dib->data()), static_cast<std::streamsize>(hdr.dibBytes))) {
+            continue;
+        }
+
+        entry.dibBytes = std::move(dib);
+        if (thumb && hdr.thumbWidth > 0 && hdr.thumbHeight > 0 &&
+            thumb->size() >= static_cast<size_t>(hdr.thumbWidth) * hdr.thumbHeight * 4u) {
+            entry.thumbnailWidth = hdr.thumbWidth;
+            entry.thumbnailHeight = hdr.thumbHeight;
+            entry.thumbnailBgra = std::move(thumb);
+        }
+        entry.fingerprint = clipboardFingerprintImage(entry.imageWidth, entry.imageHeight, entry.dibBytes->data(),
+                                                      entry.dibBytes->size());
+    }
 }
 
 } // namespace island
