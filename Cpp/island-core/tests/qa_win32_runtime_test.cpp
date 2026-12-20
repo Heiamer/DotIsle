@@ -2,7 +2,6 @@
 #include "floating_menu.h"
 #include "ole_dnd.h"
 #include "startup_signature.h"
-#include <shlobj.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/base.h>
 #include <chrono>
@@ -29,6 +28,7 @@ void expect(bool condition, const char* message) {
 
 constexpr wchar_t kOwnerClassName[] = L"DotIsle.QA.Win32Runtime.MenuOwner";
 constexpr UINT kMsgDestroyOwner = WM_APP + 2;
+constexpr wchar_t kCfPreferredDropEffect[] = L"Preferred DropEffect";
 
 LRESULT CALLBACK ownerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == kMsgDestroyOwner) {
@@ -280,8 +280,8 @@ void testFileDataObjectSetDataContract() {
         ReleaseStgMedium(&med);
     }
 
-    const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
-    expect(cfPreferred != 0, "RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) failed");
+    const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(kCfPreferredDropEffect));
+    expect(cfPreferred != 0, "RegisterClipboardFormatW(Preferred DropEffect) failed");
 
     FORMATETC prefFmt{};
     prefFmt.cfFormat = cfPreferred;
@@ -391,7 +391,7 @@ void testWin32RuntimeStressLoop() {
     }
 
     // 5C. Repeated COM FileDataObject::SetData ownership & short-HGLOBAL boundary checks.
-    const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+    const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(kCfPreferredDropEffect));
     expect(cfPreferred != 0, "stress: RegisterClipboardFormatW failed");
     IDataObject* dataObj = nullptr;
     HRESULT hr = dnd::createFileDataObjectForTest({L"C:\\temp\\qa_stress.txt"}, DROPEFFECT_COPY, &dataObj);
