@@ -375,6 +375,67 @@ bool Notifications::allows(const Object& config, View id, View name) {
            (!config.GetNamedBoolean(L"NotificationBlacklistEnabled") || !match(L"NotificationBlockedApps"));
 }
 
+Text sanitizeToastText(View input, size_t maxCodePoints) {
+    Text out;
+    out.reserve(std::min(input.size(), maxCodePoints));
+    size_t codePoints = 0;
+    bool pendingSpace = false;
+    for (size_t i = 0; i < input.size() && codePoints < maxCodePoints; ++i) {
+        const wchar_t ch = input[i];
+        if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n') {
+            if (!out.empty()) pendingSpace = true;
+            continue;
+        }
+        if (iswcntrl(ch)) continue;
+        if (pendingSpace) {
+            if (codePoints + 1 >= maxCodePoints) break;
+            out.push_back(L' ');
+            ++codePoints;
+            pendingSpace = false;
+        }
+        if (ch >= 0xd800 && ch <= 0xdbff) {
+            if (i + 1 < input.size() && input[i + 1] >= 0xdc00 && input[i + 1] <= 0xdfff) {
+                out.push_back(ch);
+                out.push_back(input[++i]);
+                ++codePoints;
+            }
+            continue;
+        }
+        if (ch >= 0xdc00 && ch <= 0xdfff) continue;
+        out.push_back(ch);
+        ++codePoints;
+    }
+    return out;
+}
+
+void formatToastNotification(const std::vector<Text>& elements, bool extractOtp, Text& detailOut, Text& otpOut) {
+    Text summary;
+    Text fullText;
+    const size_t limit = std::min<size_t>(3, elements.size());
+    for (size_t i = 0; i < limit; ++i) {
+        auto piece = sanitizeToastText(elements[i], 120);
+        if (!piece.empty()) {
+            if (!summary.empty()) summary += L" · ";
+            summary += piece;
+        }
+        auto fullPiece = sanitizeToastText(elements[i], 2048);
+        if (!fullPiece.empty()) {
+            if (!fullText.empty()) fullText += L" · ";
+            fullText += fullPiece;
+        }
+    }
+    if (!summary.empty()) {
+        detailOut = sanitizeToastText(summary, 160);
+        if (extractOtp) {
+            auto code = Notifications::extractVerificationCode(detailOut);
+            if (code.empty() && fullText != detailOut) {
+                code = Notifications::extractVerificationCode(fullText);
+            }
+            if (!code.empty()) otpOut = std::move(code);
+        }
+    }
+}
+
 Text Notifications::extractVerificationCode(View text) {
     if (text.empty()) return {};
     static const std::wregex hintPattern(L"(?:验证码|校验码|动态码|确认码|code|otp|pin)", std::regex_constants::icase);
@@ -479,8 +540,8 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
                 if (age < std::chrono::seconds(0) || age > std::chrono::seconds(10)) continue;
                 auto info = item.AppInfo();
                 if (!info) continue;
-                auto source = clean(Text(info.AppUserModelId()), 300);
-                auto label = clean(Text(info.DisplayInfo().DisplayName()), 80);
+                auto source = sanitizeToastText(Text(info.AppUserModelId()), 300);
+                auto label = sanitizeToastText(Text(info.DisplayInfo().DisplayName()), 80);
                 if (source.empty() || label.empty() || !allows(config, source, label)) continue;
                 Activity card;
                 card.card = Card::notice;
@@ -491,20 +552,14 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
                     if (auto visual = item.Notification().Visual()) {
                         if (auto binding = visual.GetBinding(KnownNotificationBindings::ToastGeneric())) {
                             auto texts = binding.GetTextElements();
-                            Text summary;
-                            for (unsigned t = 0; t < std::min(3u, texts.Size()); ++t) {
-                                auto piece = clean(Text(texts.GetAt(t).Text()), 120);
-                                if (piece.empty()) continue;
-                                if (!summary.empty()) summary += L" · ";
-                                summary += piece;
+                            std::vector<Text> rawTexts;
+                            const unsigned count = std::min(3u, texts.Size());
+                            rawTexts.reserve(count);
+                            for (unsigned t = 0; t < count; ++t) {
+                                rawTexts.emplace_back(texts.GetAt(t).Text());
                             }
-                            if (!summary.empty()) {
-                                card.detail = clean(summary, 160);
-                                if (config.GetNamedBoolean(L"VerificationCodeEnabled")) {
-                                    auto code = extractVerificationCode(card.detail);
-                                    if (!code.empty()) card.value = code;
-                                }
-                            }
+                            formatToastNotification(rawTexts, config.GetNamedBoolean(L"VerificationCodeEnabled"),
+                                                    card.detail, card.value);
                         }
                     }
                 } catch (...) {}

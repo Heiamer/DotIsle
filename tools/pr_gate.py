@@ -8,7 +8,8 @@
 4. PR Diff 合规与红线硬阻断（非空 diff、受保护着色器、禁止新增/修改 Cpp/control-center/、
    禁止在新增行重新引入历史原生控制中心或 Yoga GUI 依赖）；
 5. 防漏提交校验（核对「变更与 Diff 核对」章节中宣称改动的核心路径与实际 git diff 一致）；
-6. 输出清晰 Markdown 审核报告并支持追加写入 GITHUB_STEP_SUMMARY。
+6. 高危 C++ 代码模式静态扫描（仅扫描 `Cpp/` 非测试文件新增行，区分阻断级 `FAIL` 与告警级 `WARN`）；
+7. 输出清晰 Markdown 审核报告并支持追加写入 GITHUB_STEP_SUMMARY。
 """
 
 from __future__ import annotations
@@ -59,6 +60,17 @@ FORBIDDEN_ADDED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("FetchContent_Declare(yoga", re.compile(r"FetchContent_Declare\s*\(\s*yoga\b", re.IGNORECASE)),
     ("yoga/Yoga.h", re.compile(r"yoga/Yoga\.h", re.IGNORECASE)),
 )
+
+CPP_TEST_DIR_RE = re.compile(r"^Cpp/[^/]+/tests/", re.IGNORECASE)
+CPP_TEST_FILENAME_RE = re.compile(r"^.*test.*\.(?:cpp|cc|cxx|h|hh|hpp|hxx)$", re.IGNORECASE)
+HUNK_HEADER_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@")
+
+CREATE_PROCESS_CALL_RE = re.compile(r"\bCreateProcess[WA]\s*\(")
+INHERIT_HANDLES_TRUE_RE = re.compile(r"\bbInheritHandles\s*=\s*TRUE\b")
+UNBOUNDED_C_STR_RE = re.compile(r"(?<!\.)(?<!->)\b(gets|sprintf|strcpy|strcat)\s*\(")
+SNPRINTF_CALL_RE = re.compile(r"(?<!\.)(?<!->)\b((?:std::)?snprintf)\s*\(")
+STD_THREAD_CTOR_RE = re.compile(r"\bstd::thread\b(?!\s*::)(?:\s+[A-Za-z_]\w*)?\s*(?:\((?!\s*\))|\{(?!\s*\}))")
+TRY_KEYWORD_RE = re.compile(r"\btry\b")
 
 ASCII_PLACEHOLDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("TBD", re.compile(r"\bTBD\b", re.IGNORECASE)),
@@ -605,12 +617,341 @@ def check_diff_claims_consistency(body: str, entries: list[DiffEntry]) -> CheckR
     )
 
 
+@dataclass(frozen=True)
+class _DiffHunkLine:
+    line_no: int
+    is_added: bool
+    raw_content: str
+    code_content: str
+
+
+def _is_cpp_non_test_file(path: str | None) -> bool:
+    """仅匹配 Cpp/ 目录下非测试文件（跳过 Cpp/*/tests/、*test*.cpp、*test*.h 等）。"""
+    if not path:
+        return False
+    norm = normalize_repo_path(path)
+    if not norm.startswith("Cpp/"):
+        return False
+    if CPP_TEST_DIR_RE.match(norm):
+        return False
+    filename = norm.rsplit("/", 1)[-1]
+    if CPP_TEST_FILENAME_RE.match(filename):
+        return False
+    return True
+
+
+def _strip_cpp_comments_and_strings(line: str) -> str:
+    """移除单行 // 注释、行内 /* ... */ 注释，并将字符串/字符字面量内容置空，避免误报。"""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    in_string = False
+    in_char = False
+    escaped = False
+
+    while i < n:
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ""
+
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+                out.append('"')
+            i += 1
+            continue
+
+        if in_char:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "'":
+                in_char = False
+                out.append("'")
+            i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            break
+
+        if ch == "/" and nxt == "*":
+            end_idx = line.find("*/", i + 2)
+            if end_idx == -1:
+                break
+            out.append(" ")
+            i = end_idx + 2
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append('"')
+            i += 1
+            continue
+
+        if ch == "'":
+            in_char = True
+            out.append("'")
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _parse_diff_hunks(diff_text: str) -> list[tuple[str, list[_DiffHunkLine]]]:
+    """按文件与 hunk 解析 unified diff，保留目标文件行号及非删除行（新增行与上下文行）。"""
+    hunks: list[tuple[str, list[_DiffHunkLine]]] = []
+    current_file: str | None = None
+    current_hunk: list[_DiffHunkLine] | None = None
+    new_line_no = 0
+
+    def _flush() -> None:
+        nonlocal current_hunk
+        if current_file and current_hunk:
+            hunks.append((current_file, current_hunk))
+        current_hunk = None
+
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith("diff --git "):
+            _flush()
+            current_file = None
+            new_line_no = 0
+            continue
+
+        if raw_line.startswith("+++ "):
+            _flush()
+            target = raw_line[4:].strip()
+            if target == "/dev/null":
+                current_file = None
+            elif target.startswith("b/"):
+                current_file = normalize_repo_path(target[2:])
+            else:
+                current_file = normalize_repo_path(target)
+            new_line_no = 0
+            continue
+
+        if raw_line.startswith("--- "):
+            continue
+
+        hunk_match = HUNK_HEADER_RE.match(raw_line)
+        if hunk_match:
+            _flush()
+            new_line_no = int(hunk_match.group(1))
+            current_hunk = []
+            continue
+
+        if current_file is None:
+            continue
+
+        if raw_line.startswith("+") and not raw_line.startswith("+++"):
+            if current_hunk is None:
+                current_hunk = []
+                if new_line_no <= 0:
+                    new_line_no = 1
+            raw_content = raw_line[1:]
+            stripped = raw_content.lstrip()
+            code_content = "" if stripped.startswith("//") else _strip_cpp_comments_and_strings(raw_content)
+            current_hunk.append(
+                _DiffHunkLine(
+                    line_no=new_line_no,
+                    is_added=True,
+                    raw_content=raw_content,
+                    code_content=code_content,
+                )
+            )
+            new_line_no += 1
+        elif raw_line.startswith(" "):
+            if current_hunk is None:
+                current_hunk = []
+                if new_line_no <= 0:
+                    new_line_no = 1
+            raw_content = raw_line[1:]
+            stripped = raw_content.lstrip()
+            code_content = "" if stripped.startswith("//") else _strip_cpp_comments_and_strings(raw_content)
+            current_hunk.append(
+                _DiffHunkLine(
+                    line_no=new_line_no,
+                    is_added=False,
+                    raw_content=raw_content,
+                    code_content=code_content,
+                )
+            )
+            new_line_no += 1
+
+    _flush()
+    return hunks
+
+
+def _extract_call_arguments(lines: list[_DiffHunkLine], start_idx: int, open_paren_col: int) -> list[str]:
+    """从函数调用的 `(` 开始，跨 hunk 内后续行提取顶层参数列表（已去注释与字符串内容）。"""
+    args: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    started = False
+
+    max_idx = min(len(lines), start_idx + 16)
+    for idx in range(start_idx, max_idx):
+        code = lines[idx].code_content
+        col_start = open_paren_col if idx == start_idx else 0
+        for ch in code[col_start:]:
+            if ch == "(":
+                if not started:
+                    started = True
+                    depth = 1
+                    continue
+                depth += 1
+                buf.append(ch)
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    args.append("".join(buf).strip())
+                    return args
+                buf.append(ch)
+            elif ch == "," and depth == 1:
+                args.append("".join(buf).strip())
+                buf = []
+            elif started:
+                buf.append(ch)
+        if started:
+            buf.append(" ")
+
+    if buf:
+        args.append("".join(buf).strip())
+    return args
+
+
+def _has_nearby_try_guard(lines: list[_DiffHunkLine], idx: int) -> bool:
+    """检查 std::thread 构造行邻近上下文（前 2 行至后 10 行）是否包含 try 异常保护。"""
+    window_start = max(0, idx - 2)
+    window_end = min(len(lines), idx + 11)
+    for pos in range(window_start, window_end):
+        if TRY_KEYWORD_RE.search(lines[pos].code_content):
+            return True
+    return False
+
+
+def check_high_risk_code_patterns(diff_text: str, *, strict: bool = False) -> CheckResult:
+    """扫描 Cpp/ 非测试文件新增行中的高危 C++ 代码模式（区分阻断级 FAIL 与告警级 WARN）。"""
+    blocking_hits: list[str] = []
+    warning_hits: list[str] = []
+
+    for file_path, hunk_lines in _parse_diff_hunks(diff_text):
+        if not _is_cpp_non_test_file(file_path):
+            continue
+
+        for idx, entry in enumerate(hunk_lines):
+            if not entry.is_added:
+                continue
+
+            code = entry.code_content
+            if not code.strip():
+                continue
+
+            location = f"{file_path}:{entry.line_no}"
+
+            # 1. 阻断级：CreateProcessW / CreateProcessA 显式传入 bInheritHandles = TRUE
+            matched_create_process = False
+            for match in CREATE_PROCESS_CALL_RE.finditer(code):
+                open_paren_col = match.end() - 1
+                call_args = _extract_call_arguments(hunk_lines, idx, open_paren_col)
+                if any(arg == "TRUE" or bool(INHERIT_HANDLES_TRUE_RE.search(arg)) for arg in call_args):
+                    matched_create_process = True
+                    api_name = match.group(0).split("(")[0].strip()
+                    blocking_hits.append(
+                        f"[FAIL] `{location}` 命中 `{api_name}(..., bInheritHandles=TRUE)`："
+                        "跨进程句柄继承存在句柄泄漏风险，请显式传入 `FALSE`（`/*bInheritHandles=*/FALSE`）。"
+                    )
+
+            if not matched_create_process and INHERIT_HANDLES_TRUE_RE.search(code):
+                blocking_hits.append(
+                    f"[FAIL] `{location}` 命中 `bInheritHandles = TRUE`："
+                    "跨进程句柄继承存在句柄泄漏风险，请改为 `bInheritHandles = FALSE`。"
+                )
+
+            # 2. 阻断级：无边界不安全 C 字符串函数（gets / sprintf / strcpy / strcat）
+            for match in UNBOUNDED_C_STR_RE.finditer(code):
+                func_name = match.group(1)
+                blocking_hits.append(
+                    f"[FAIL] `{location}` 命中无边界不安全函数 `{func_name}(`："
+                    "存在缓冲区溢出风险，请改用 `std::format`、`std::string` 或带边界检查的安全封装。"
+                )
+
+            # 3. 告警级：std::snprintf / snprintf(
+            for match in SNPRINTF_CALL_RE.finditer(code):
+                func_name = match.group(1)
+                warning_hits.append(
+                    f"[WARN] `{location}` 新增 `{func_name}(` 调用："
+                    "请检查返回值是否发生截断（`ret < 0 || ret >= buf_size`），或优先使用 `std::format` / 安全字符串封装。"
+                )
+
+            # 4. 告警级：裸 std::thread 构造且邻近上下文未见 try 异常保护
+            if STD_THREAD_CTOR_RE.search(code) and not _has_nearby_try_guard(hunk_lines, idx):
+                warning_hits.append(
+                    f"[WARN] `{location}` 新增裸 `std::thread` 构造且邻近上下文未见 `try` 异常保护："
+                    "后台线程未捕获异常将触发 `std::terminate` 崩溃，请在线程入口内使用 `try { ... } catch (...)` 兜底。"
+                )
+
+    if blocking_hits:
+        all_details = [*blocking_hits, *warning_hits]
+        warn_suffix = f"，另检测到 {len(warning_hits)} 项 `[WARN]` 告警" if warning_hits else ""
+        return CheckResult(
+            rule_id="high-risk-code-patterns",
+            title="高危 C++ 代码模式静态扫描",
+            passed=False,
+            summary=f"命中 {len(blocking_hits)} 项阻断级高危模式{warn_suffix}",
+            details=all_details,
+            remediation=(
+                "请修复全部 `[FAIL]` 阻断项：将 `CreateProcessW`/`CreateProcessA` 的 `bInheritHandles` 设为 `FALSE`，"
+                "并将 `gets`/`sprintf`/`strcpy`/`strcat` 替换为 `std::format`、`std::string` 或有界安全封装。"
+            ),
+        )
+
+    if warning_hits:
+        if strict:
+            return CheckResult(
+                rule_id="high-risk-code-patterns",
+                title="高危 C++ 代码模式静态扫描",
+                passed=False,
+                summary=f"严格模式已开启：命中 {len(warning_hits)} 项 `[WARN]` 高危模式并升级为阻断",
+                details=warning_hits,
+                remediation=(
+                    "当前启用了 `--strict-high-risk-patterns`，请检查 `snprintf` 截断返回值或改用 `std::format`，"
+                    "并为新增 `std::thread` 线程体补充 `try { ... } catch (...)` 异常兜底。"
+                ),
+            )
+        return CheckResult(
+            rule_id="high-risk-code-patterns",
+            title="高危 C++ 代码模式静态扫描",
+            passed=True,
+            summary=f"[WARN] 检测到 {len(warning_hits)} 项高危告警（默认不阻塞合入，可用 --strict-high-risk-patterns 升级拦截）",
+            details=warning_hits,
+            remediation=(
+                "建议检查 `snprintf` 返回值截断或优先改用 `std::format`，"
+                "并在新增 `std::thread` 线程体中补充 `try { ... } catch (...)` 异常兜底。"
+            ),
+        )
+
+    return CheckResult(
+        rule_id="high-risk-code-patterns",
+        title="高危 C++ 代码模式静态扫描",
+        passed=True,
+        summary="未在 Cpp/ 非测试文件新增行中检测到高危代码模式",
+    )
+
+
 def evaluate_pr_gate(
     *,
     title: str,
     body: str,
     name_status_text: str,
     diff_text: str,
+    strict_high_risk_patterns: bool = False,
 ) -> GateReport:
     entries = parse_name_status(name_status_text)
     checks = [
@@ -619,6 +960,7 @@ def evaluate_pr_gate(
         check_placeholders(title, body),
         check_diff_compliance(entries, diff_text),
         check_diff_claims_consistency(body, entries),
+        check_high_risk_code_patterns(diff_text, strict=strict_high_risk_patterns),
     ]
     changed_files = [entry.path for entry in entries]
     return GateReport(title=title, checks=checks, changed_files=changed_files)
@@ -638,7 +980,12 @@ def render_markdown_report(report: GateReport) -> str:
     ]
 
     for check in report.checks:
-        icon = "PASS" if check.passed else "FAIL"
+        if not check.passed:
+            icon = "FAIL"
+        elif check.details:
+            icon = "PASS (WARN)"
+        else:
+            icon = "PASS"
         lines.append(f"| `{check.rule_id}` | {check.title} | {icon} | {check.summary} |")
 
     failed_checks = [c for c in report.checks if not c.passed]
@@ -650,6 +997,17 @@ def render_markdown_report(report: GateReport) -> str:
                 lines.append(f"- {detail}")
             if check.remediation:
                 lines.append(f"- **修复指引**: {check.remediation}")
+            lines.append("")
+
+    warn_checks = [c for c in report.checks if c.passed and c.details]
+    if warn_checks:
+        lines.extend(["", "### 告警提示与优化建议（不阻塞合入）", ""])
+        for check in warn_checks:
+            lines.append(f"#### {check.title} (`{check.rule_id}`)")
+            for detail in check.details:
+                lines.append(f"- {detail}")
+            if check.remediation:
+                lines.append(f"- **建议指引**: {check.remediation}")
             lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
@@ -764,6 +1122,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Markdown 审核摘要输出路径（默认读取 GITHUB_STEP_SUMMARY）",
     )
     parser.add_argument("--json-out", default=None, help="可选：输出结构化 JSON 审核结果路径")
+    parser.add_argument(
+        "--strict-high-risk-patterns",
+        action="store_true",
+        default=False,
+        help="将高危 C++ 代码模式扫描中的告警级（WARN）命中升级为阻断级（FAIL）",
+    )
     return parser
 
 
@@ -797,6 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
         body=body,
         name_status_text=name_status_text,
         diff_text=diff_text,
+        strict_high_risk_patterns=args.strict_high_risk_patterns,
     )
     markdown = render_markdown_report(report)
     sys.stdout.write(markdown)

@@ -516,10 +516,15 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
 }
 
 Model::~Model() {
+    if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
     if (calendarSyncWorker.joinable()) calendarSyncWorker.join();
     imUiaCapturer.stop();
     aiSessionWorker.stop();
     telemetry.stop();
+}
+
+void Model::persistSettings(const Object& value) const {
+    if (!directory.empty() && !invalidSettings) saveJson(directory / L"settings.json", value);
 }
 
 TelemetryConfig Model::buildTelemetryConfig() const {
@@ -3986,14 +3991,14 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeChatTaskbarWarningAccepted", flag(true));
             next.SetNamedValue(L"WeChatMessageHintsEnabled", flag(true));
-            if (!directory.empty()) saveJson(directory / L"settings.json", next);
+            persistSettings(next);
             config = next;
             markSettingsChanged();
         }
     } else if (command == L"gesturePractice") {
         auto next = Object::Parse(config.Stringify());
         next.SetNamedValue(L"GesturePracticeSeen", flag(true));
-        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        persistSettings(next);
         config = next;
         markSettingsChanged();
     } else if (command == L"updateChannel" || command == L"updateSource" || command == L"updateCheck" ||
@@ -4080,13 +4085,13 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
                     L"请输入有效的城市名称（不能包含数字或乱码）");
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeatherCity", str(city));
-            if (!directory.empty()) saveJson(directory / L"settings.json", next);
+            persistSettings(next);
             config = next;
             markSettingsChanged();
         } else if (!city.empty()) {
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeatherCity", str(city));
-            if (!directory.empty()) saveJson(directory / L"settings.json", next);
+            persistSettings(next);
             config = next;
             markSettingsChanged();
         }
@@ -4209,7 +4214,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         auto next = Object::Parse(config.Stringify());
         bool paused = !config.GetNamedBoolean(L"ClipboardPaused", false);
         next.SetNamedValue(L"ClipboardPaused", flag(paused));
-        if (!directory.empty()) saveJson(directory / L"settings.json", next);
+        persistSettings(next);
         config = next;
         centerSettings = nullptr;
         applyClipboardPolicy();
@@ -4793,7 +4798,7 @@ void Model::input() {
                     config.SetNamedValue(L"sideDock", sd);
                     config.SetNamedValue(L"dockMode", str(L"Side"));
                     config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
-                    if (!directory.empty()) saveJson(directory / L"settings.json", config);
+                    persistSettings(config);
                     publish(true);
                 }
             } else if (event.command == L"sideDockDetach" || event.command == L"sideDockToTop") {
@@ -4802,19 +4807,19 @@ void Model::input() {
                 if (event.command == L"sideDockToTop" && event.revision >= 0.05 && event.revision <= 0.95) {
                     config.SetNamedValue(L"CenterX", num(event.revision));
                 }
-                if (!directory.empty()) saveJson(directory / L"settings.json", config);
+                persistSettings(config);
                 publish(true);
             } else if (event.command == L"topEdgeMoveX") {
                 if (event.revision >= 0.05 && event.revision <= 0.95) {
                     config.SetNamedValue(L"CenterX", num(event.revision));
-                    if (!directory.empty()) saveJson(directory / L"settings.json", config);
+                    persistSettings(config);
                     publish(false);
                 }
             } else if (event.command == L"sideDockMoveY") {
                 auto sd = config.GetNamedObject(L"sideDock", Object{});
                 sd.SetNamedValue(L"yRatio", num(std::clamp(event.revision, 0.0, 1.0)));
                 config.SetNamedValue(L"sideDock", sd);
-                if (!directory.empty()) saveJson(directory / L"settings.json", config);
+                persistSettings(config);
                 publish(false);
             } else if (event.command == L"activateApp") {
                 if (!testPipe() && !event.id.empty()) activateApplication(event.id);
@@ -5180,16 +5185,23 @@ void Model::input() {
     if (!queue.empty()) refreshStateRevision();
 }
 
-void Model::flush() {
-    if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
-    pollShelfTransfer();
-    if (shelfStore.config().persistOnExit) {
-        saveShelf();
+void Model::flush(bool shutdown) {
+    if (shutdown) {
+        if (shelfTransferWorker.joinable()) shelfTransferWorker.join();
+        pollShelfTransfer();
+        if (shelfStore.config().persistOnExit) {
+            saveShelf();
+        } else {
+            shelfStore.clear();
+            if (!directory.empty()) {
+                std::error_code ec;
+                std::filesystem::remove(directory / L"shelf.json", ec);
+            }
+        }
     } else {
-        shelfStore.clear();
-        if (!directory.empty()) {
-            std::error_code ec;
-            std::filesystem::remove(directory / L"shelf.json", ec);
+        pollShelfTransfer();
+        if (shelfStore.config().persistOnExit) {
+            saveShelf();
         }
     }
     if (dirtyTimers && focus.timers.error.empty()) {
@@ -6465,7 +6477,7 @@ void Model::tick() {
     if (phase || now - checkpoint >= 30000) {
         checkpoint = now;
         try {
-            flush();
+            flushPeriodic();
         } catch (...) {
             error = L"活动数据写入失败";
         }

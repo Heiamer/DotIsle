@@ -77,7 +77,7 @@ class PrGateTests(unittest.TestCase):
             diff_text=VALID_DIFF,
         )
         self.assertTrue(report.passed, pr_gate.render_markdown_report(report))
-        self.assertEqual(len(report.checks), 5)
+        self.assertEqual(len(report.checks), 6)
         self.assertTrue(all(c.passed for c in report.checks))
 
     def test_english_title_and_short_chinese_body_blocked(self) -> None:
@@ -296,6 +296,218 @@ class PrGateTests(unittest.TestCase):
             self.assertIn("DotIsle PR 自动化门控审核报告", summary_text)
             self.assertIn("PASSED", summary_text)
             self.assertIn("`diff-claims-consistency`", summary_text)
+            self.assertIn("`high-risk-code-patterns`", summary_text)
+
+    def test_high_risk_blocking_patterns_fail(self) -> None:
+        blocking_samples = [
+            (
+                "CreateProcessW-single-line",
+                "CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);",
+                "CreateProcessW",
+            ),
+            (
+                "CreateProcessA-short",
+                "CreateProcessA(app, cmd, nullptr, nullptr, TRUE);",
+                "CreateProcessA",
+            ),
+            (
+                "CreateProcessW-multiline",
+                "CreateProcessW(\n+    nullptr,\n+    cmd.data(),\n+    nullptr,\n+    nullptr,\n+    /*bInheritHandles=*/TRUE,\n+    0);",
+                "CreateProcessW",
+            ),
+            ("sprintf", 'sprintf(buf, "%d", value);', "sprintf"),
+            ("strcpy", "strcpy(dst, src);", "strcpy"),
+            ("strcat", "strcat(dst, suffix);", "strcat"),
+            ("gets", "gets(raw_buf);", "gets"),
+        ]
+        for case_name, added_snippet, expected_token in blocking_samples:
+            with self.subTest(case=case_name):
+                diff_text = (
+                    "diff --git a/Cpp/island-core/src/launcher.cpp b/Cpp/island-core/src/launcher.cpp\n"
+                    "--- a/Cpp/island-core/src/launcher.cpp\n"
+                    "+++ b/Cpp/island-core/src/launcher.cpp\n"
+                    "@@ -10,0 +42,1 @@\n"
+                    f"+{added_snippet}\n"
+                )
+                ns = "M\tCpp/island-core/src/launcher.cpp\n" + VALID_NAME_STATUS
+                report = pr_gate.evaluate_pr_gate(
+                    title=VALID_TITLE,
+                    body=VALID_BODY,
+                    name_status_text=ns,
+                    diff_text=diff_text,
+                )
+                self.assertFalse(report.passed)
+                hr_check = next(c for c in report.checks if c.rule_id == "high-risk-code-patterns")
+                self.assertFalse(hr_check.passed)
+                self.assertTrue(
+                    any("Cpp/island-core/src/launcher.cpp:42" in d and expected_token in d for d in hr_check.details),
+                    hr_check.details,
+                )
+
+    def test_high_risk_safe_alternatives_not_blocked(self) -> None:
+        safe_diff = (
+            "diff --git a/Cpp/island-core/src/launcher.cpp b/Cpp/island-core/src/launcher.cpp\n"
+            "--- a/Cpp/island-core/src/launcher.cpp\n"
+            "+++ b/Cpp/island-core/src/launcher.cpp\n"
+            "@@ -10,0 +11,5 @@\n"
+            '+CreateProcessW(nullptr, L"TRUE", nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);\n'
+            "+strncpy(dst, src, sizeof(dst) - 1);\n"
+            "+strncat(dst, suffix, sizeof(dst) - strlen(dst) - 1);\n"
+            "+std::thread worker([this]() { try { run(); } catch (...) {} });\n"
+            "+worker.detach();\n"
+        )
+        result = pr_gate.check_high_risk_code_patterns(safe_diff)
+        self.assertTrue(result.passed, result.details)
+        self.assertEqual(result.details, [])
+
+    def test_high_risk_warning_patterns_default_pass_and_strict_fail(self) -> None:
+        warn_diff = (
+            "diff --git a/Cpp/island-core/src/worker.cpp b/Cpp/island-core/src/worker.cpp\n"
+            "--- a/Cpp/island-core/src/worker.cpp\n"
+            "+++ b/Cpp/island-core/src/worker.cpp\n"
+            "@@ -20,0 +25,4 @@\n"
+            '+std::snprintf(buf, sizeof(buf), "%d", count);\n'
+            '+snprintf(buf2, sizeof(buf2), "%s", name);\n'
+            "+std::thread([this]() {\n"
+            "+    doWork();\n"
+            "+}).detach();\n"
+        )
+        ns = "M\tCpp/island-core/src/worker.cpp\n" + VALID_NAME_STATUS
+
+        # 默认模式：PASS 且在摘要、details 与 Markdown 报告中明确标注 [WARN]
+        default_report = pr_gate.evaluate_pr_gate(
+            title=VALID_TITLE,
+            body=VALID_BODY,
+            name_status_text=ns,
+            diff_text=warn_diff,
+        )
+        self.assertTrue(default_report.passed)
+        hr_default = next(c for c in default_report.checks if c.rule_id == "high-risk-code-patterns")
+        self.assertTrue(hr_default.passed)
+        self.assertIn("[WARN]", hr_default.summary)
+        self.assertEqual(len(hr_default.details), 3)
+        self.assertTrue(
+            any("Cpp/island-core/src/worker.cpp:25" in d and "std::snprintf" in d for d in hr_default.details)
+        )
+        self.assertTrue(any("Cpp/island-core/src/worker.cpp:26" in d and "snprintf" in d for d in hr_default.details))
+        self.assertTrue(
+            any("Cpp/island-core/src/worker.cpp:27" in d and "std::thread" in d for d in hr_default.details)
+        )
+
+        md = pr_gate.render_markdown_report(default_report)
+        self.assertIn("PASS (WARN)", md)
+        self.assertIn("告警提示与优化建议", md)
+        self.assertIn("[WARN]", md)
+
+        # 严格模式：升级为 FAIL
+        strict_report = pr_gate.evaluate_pr_gate(
+            title=VALID_TITLE,
+            body=VALID_BODY,
+            name_status_text=ns,
+            diff_text=warn_diff,
+            strict_high_risk_patterns=True,
+        )
+        self.assertFalse(strict_report.passed)
+        hr_strict = next(c for c in strict_report.checks if c.rule_id == "high-risk-code-patterns")
+        self.assertFalse(hr_strict.passed)
+        self.assertEqual(len(hr_strict.details), 3)
+
+        # CLI --strict-high-risk-patterns 与 --json-out 验证
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            event_file = tmp_dir / "event.json"
+            ns_file = tmp_dir / "name_status.txt"
+            diff_file = tmp_dir / "diff.patch"
+            json_out = tmp_dir / "result.json"
+
+            event_file.write_text(
+                json.dumps({"pull_request": {"title": VALID_TITLE, "body": VALID_BODY}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            ns_file.write_text(ns, encoding="utf-8")
+            diff_file.write_text(warn_diff, encoding="utf-8")
+
+            rc_default = pr_gate.main(
+                [
+                    "--event-path",
+                    str(event_file),
+                    "--name-status-file",
+                    str(ns_file),
+                    "--diff-file",
+                    str(diff_file),
+                    "--json-out",
+                    str(json_out),
+                ]
+            )
+            self.assertEqual(rc_default, 0)
+            payload_default = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertTrue(payload_default["passed"])
+            hr_json_default = next(c for c in payload_default["checks"] if c["rule_id"] == "high-risk-code-patterns")
+            self.assertTrue(hr_json_default["passed"])
+            self.assertEqual(len(hr_json_default["details"]), 3)
+
+            rc_strict = pr_gate.main(
+                [
+                    "--event-path",
+                    str(event_file),
+                    "--name-status-file",
+                    str(ns_file),
+                    "--diff-file",
+                    str(diff_file),
+                    "--strict-high-risk-patterns",
+                    "--json-out",
+                    str(json_out),
+                ]
+            )
+            self.assertEqual(rc_strict, 1)
+            payload_strict = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertFalse(payload_strict["passed"])
+            hr_json_strict = next(c for c in payload_strict["checks"] if c["rule_id"] == "high-risk-code-patterns")
+            self.assertFalse(hr_json_strict["passed"])
+
+    def test_high_risk_exemptions_and_no_false_positives(self) -> None:
+        exempt_diff = (
+            # 1. 仅删除行与单行注释行不误报
+            "diff --git a/Cpp/island-core/src/legacy.cpp b/Cpp/island-core/src/legacy.cpp\n"
+            "--- a/Cpp/island-core/src/legacy.cpp\n"
+            "+++ b/Cpp/island-core/src/legacy.cpp\n"
+            "@@ -1,4 +1,4 @@\n"
+            '-sprintf(old_buf, "%d", 1);\n'
+            "-CreateProcessW(nullptr, cmd, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);\n"
+            "-std::thread([]() { work(); }).detach();\n"
+            "+// 严禁使用 sprintf(buf, ...) 或 CreateProcessW(..., TRUE) 或裸 std::thread\n"
+            "+// std::snprintf(buf, sizeof(buf), fmt);\n"
+            '+const char* doc = "strcpy(dst, src) and std::snprintf(buf, n, fmt)";\n'
+            # 2. Cpp/island-core/tests/ 下测试文件豁免
+            "diff --git a/Cpp/island-core/tests/launcher_test.cpp b/Cpp/island-core/tests/launcher_test.cpp\n"
+            "--- a/Cpp/island-core/tests/launcher_test.cpp\n"
+            "+++ b/Cpp/island-core/tests/launcher_test.cpp\n"
+            "@@ -1,0 +1,3 @@\n"
+            '+sprintf(buf, "%d", 1);\n'
+            "+CreateProcessW(app, cmd, nullptr, nullptr, TRUE);\n"
+            "+std::thread([]() { run(); }).join();\n"
+            # 3. *test*.cpp 与 *test*.h 文件豁免
+            "diff --git a/Cpp/island-core/src/helper_test.cpp b/Cpp/island-core/src/helper_test.cpp\n"
+            "--- a/Cpp/island-core/src/helper_test.cpp\n"
+            "+++ b/Cpp/island-core/src/helper_test.cpp\n"
+            "@@ -1,0 +1,1 @@\n"
+            "+strcpy(dst, src);\n"
+            "diff --git a/Cpp/island-core/include/mock_test_util.h b/Cpp/island-core/include/mock_test_util.h\n"
+            "--- a/Cpp/island-core/include/mock_test_util.h\n"
+            "+++ b/Cpp/island-core/include/mock_test_util.h\n"
+            "@@ -1,0 +1,1 @@\n"
+            "+strcat(dst, src);\n"
+            # 4. 非 Cpp/ 目录文件豁免
+            "diff --git a/Go/settings-center/main.go b/Go/settings-center/main.go\n"
+            "--- a/Go/settings-center/main.go\n"
+            "+++ b/Go/settings-center/main.go\n"
+            "@@ -1,0 +1,2 @@\n"
+            '+_ = "sprintf(buf, fmt); CreateProcessW(..., TRUE); std::snprintf(a, b, c)"\n'
+            '+_ = "std::thread([](){})"\n'
+        )
+        result = pr_gate.check_high_risk_code_patterns(exempt_diff, strict=True)
+        self.assertTrue(result.passed, result.details)
+        self.assertEqual(result.details, [])
 
 
 if __name__ == "__main__":

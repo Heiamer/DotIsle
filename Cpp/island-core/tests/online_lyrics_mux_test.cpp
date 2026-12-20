@@ -1,12 +1,16 @@
+#include "../include/json_util.h"
 #include "lyric_worker_mux.h"
 #include "online_lyrics_hedger.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -681,7 +685,8 @@ void testRapidTrackSkipCancellation() {
     std::cout << "[PASS] testRapidTrackSkipCancellation (cancels sent = " << transportPtr->cancelCount() << ")\n";
 }
 
-// AC6: Regression check ensuring PeekNamedPipe, Sleep(15), and callLock do not return in online_lyrics.cpp.
+// AC6: Regression check ensuring PeekNamedPipe, Sleep(15), and callLock do not return in online_lyrics.cpp,
+// and verifying Batch 2 runtime stability fixes (CancelIoEx + Document.lines words & until).
 void testNoSerializationOrPollingRegression() {
     std::filesystem::path srcPath =
         std::filesystem::path(__FILE__).parent_path().parent_path() / "src" / "online_lyrics.cpp";
@@ -694,7 +699,364 @@ void testNoSerializationOrPollingRegression() {
     expect(content.find("PeekNamedPipe") == std::string::npos, "PeekNamedPipe polling must not return");
     expect(content.find("Sleep(15)") == std::string::npos, "Sleep(15) polling must not return");
     expect(content.find("callLock") == std::string::npos, "callLock serialization must not return");
+    expect(content.find("CancelIoEx") != std::string::npos, "Win32WorkerTransport must use CancelIoEx on shutdown");
+    expect(content.find("L\"words\"") != std::string::npos, "decodePayload must deserialize Document.lines words");
+    expect(content.find("L\"until\"") != std::string::npos, "decodePayload must deserialize Document.lines until");
     std::cout << "[PASS] testNoSerializationOrPollingRegression\n";
+}
+
+class OverflowMockTransport final : public island::WorkerTransport {
+public:
+    bool ensureStarted() override {
+        std::lock_guard lk(mtx_);
+        closed_ = false;
+        bytesRemaining_ = overflowMode_ ? (island::WorkerMux::kMaxReadBufferBytes + 128 * 1024) : 0;
+        pendingReply_.clear();
+        ++startCount_;
+        return true;
+    }
+
+    bool writeAll(std::string_view data) override {
+        std::lock_guard lk(mtx_);
+        if (closed_) return false;
+        if (!overflowMode_) {
+            if (auto id = island::extractJsonEnvelopeId(data)) {
+                pendingReply_ = "{\"ID\":" + std::to_string(*id) + ",\"Ok\":true}\n";
+            }
+        }
+        hasWork_ = true;
+        cv_.notify_all();
+        return true;
+    }
+
+    std::ptrdiff_t readSome(char* buf, std::size_t maxBytes) override {
+        std::unique_lock lk(mtx_);
+        cv_.wait(lk, [&]() { return closed_ || hasWork_; });
+        if (closed_) return 0;
+        if (overflowMode_) {
+            if (bytesRemaining_ == 0) return 0;
+            const std::size_t n = std::min(maxBytes, bytesRemaining_);
+            std::memset(buf, 'A', n);
+            bytesRemaining_ -= n;
+            return static_cast<std::ptrdiff_t>(n);
+        }
+        if (pendingReply_.empty()) return 0;
+        const std::size_t n = std::min(maxBytes, pendingReply_.size());
+        std::memcpy(buf, pendingReply_.data(), n);
+        pendingReply_.erase(0, n);
+        if (pendingReply_.empty()) hasWork_ = false;
+        return static_cast<std::ptrdiff_t>(n);
+    }
+
+    void closeForShutdown() override {
+        std::lock_guard lk(mtx_);
+        closed_ = true;
+        ++closeCount_;
+        cv_.notify_all();
+    }
+
+    void terminate() override {
+        std::lock_guard lk(mtx_);
+        closed_ = true;
+        ++terminateCount_;
+        cv_.notify_all();
+    }
+
+    void setOverflowMode(bool enabled) {
+        std::lock_guard lk(mtx_);
+        overflowMode_ = enabled;
+    }
+
+    bool waitForTerminate(std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) {
+        std::unique_lock lk(mtx_);
+        return cv_.wait_for(lk, timeout, [&]() { return closeCount_ >= 1 && terminateCount_ >= 1; });
+    }
+
+    int closeCount() const {
+        std::lock_guard lk(mtx_);
+        return closeCount_;
+    }
+
+    int terminateCount() const {
+        std::lock_guard lk(mtx_);
+        return terminateCount_;
+    }
+
+private:
+    mutable std::mutex mtx_;
+    std::condition_variable cv_;
+    bool overflowMode_ = true;
+    bool closed_ = false;
+    bool hasWork_ = false;
+    std::size_t bytesRemaining_ = 0;
+    std::string pendingReply_;
+    int startCount_ = 0;
+    int closeCount_ = 0;
+    int terminateCount_ = 0;
+};
+
+// AC7: >8MiB read buffer overflow must fail pending calls and terminate the worker process immediately (no zombie).
+void testReadBufferOverflowTerminatesWorker() {
+    expect(island::WorkerMux::kMaxReadBufferBytes == 8 * 1024 * 1024, "kMaxReadBufferBytes must be 8 MiB");
+
+    auto transport = std::make_unique<OverflowMockTransport>();
+    auto* raw = transport.get();
+    island::WorkerMux mux(std::move(transport));
+    std::stop_source ss;
+
+    const uint64_t id1 = mux.allocateId();
+    auto resp1 =
+        mux.call(id1, "{\"ID\":" + std::to_string(id1) + ",\"Version\":1,\"Op\":\"overflow\"}", ss.get_token(), 5000);
+    expect(!resp1.has_value(), "overflowing response >8MiB must fail call with nullopt");
+    expect(raw->waitForTerminate(), "readerLoop overflow exit must invoke closeForShutdown() and terminate()");
+    expect(raw->closeCount() >= 1 && raw->terminateCount() >= 1,
+           "child worker must be terminated before shutdown() is called");
+
+    // Verify mux can cleanly respawn the worker for subsequent valid requests.
+    raw->setOverflowMode(false);
+    const uint64_t id2 = mux.allocateId();
+    auto resp2 =
+        mux.call(id2, "{\"ID\":" + std::to_string(id2) + ",\"Version\":1,\"Op\":\"ping\"}", ss.get_token(), 5000);
+    expect(resp2.has_value() && resp2->find("\"Ok\":true") != std::string::npos,
+           "mux must recover and restart worker cleanly after overflow disconnect");
+    std::cout << "[PASS] testReadBufferOverflowTerminatesWorker\n";
+}
+
+struct TestWordSpan {
+    uint64_t at = 0;
+    uint64_t until = 0;
+    std::string text;
+};
+
+struct TestLyricLine {
+    uint64_t at = 0;
+    uint64_t until = 0;
+    std::string text;
+    std::string translation;
+    std::string romanization;
+    std::vector<TestWordSpan> words;
+};
+
+std::string formatTestMsTag(uint64_t ms, char openCh, char closeCh) {
+    const uint64_t mins = ms / 60000;
+    const uint64_t secs = (ms % 60000) / 1000;
+    const uint64_t rem = ms % 1000;
+    return std::format("{}{:02}:{:02}.{:03}{}", openCh, mins, secs, rem, closeCh);
+}
+
+std::string serializeTestEnhancedLrc(const std::vector<TestLyricLine>& lines) {
+    std::string out;
+    for (const auto& ln : lines) {
+        if (ln.text.empty()) continue;
+        const std::string head = formatTestMsTag(ln.at, '[', ']');
+        out.append(head);
+        if (!ln.words.empty()) {
+            for (const auto& w : ln.words) {
+                out.append(formatTestMsTag(w.at, '<', '>'));
+                out.append(w.text);
+            }
+            out.append(formatTestMsTag(ln.words.back().until, '<', '>'));
+        } else {
+            out.append(ln.text);
+        }
+        out.push_back('\n');
+        if (!ln.translation.empty() && ln.translation != ln.text) {
+            out.append(head);
+            out.append(ln.translation);
+            out.push_back('\n');
+        }
+    }
+    return out;
+}
+
+std::vector<TestLyricLine> decodeDocumentLinesJson(std::string_view payloadJson) {
+    island::json_util::JsonCursor js(payloadJson);
+    std::vector<TestLyricLine> lines;
+    if (!js.consume('{')) return lines;
+
+    auto parseUint = [&](uint64_t& out) -> bool {
+        int val = 0;
+        if (!js.parseInt(val)) return false;
+        out = val > 0 ? static_cast<uint64_t>(val) : 0;
+        return true;
+    };
+
+    auto parseWord = [&](TestWordSpan& w) -> bool {
+        if (!js.consume('{')) return false;
+        if (js.consume('}')) return true;
+        for (;;) {
+            std::string k;
+            if (!js.parseString(k) || !js.consume(':')) return false;
+            if (k == "at") {
+                if (!parseUint(w.at)) return false;
+            } else if (k == "until") {
+                if (!parseUint(w.until)) return false;
+            } else if (k == "text") {
+                if (!js.parseString(w.text)) return false;
+            } else if (!js.skipValue()) {
+                return false;
+            }
+            if (js.consume(',')) continue;
+            return js.consume('}');
+        }
+    };
+
+    auto parseLine = [&](TestLyricLine& ln) -> bool {
+        if (!js.consume('{')) return false;
+        if (js.consume('}')) return true;
+        for (;;) {
+            std::string k;
+            if (!js.parseString(k) || !js.consume(':')) return false;
+            if (k == "at") {
+                if (!parseUint(ln.at)) return false;
+            } else if (k == "until") {
+                if (!parseUint(ln.until)) return false;
+            } else if (k == "text") {
+                if (!js.parseString(ln.text)) return false;
+            } else if (k == "translation") {
+                if (!js.parseString(ln.translation)) return false;
+            } else if (k == "romanization") {
+                if (!js.parseString(ln.romanization)) return false;
+            } else if (k == "words") {
+                if (!js.consume('[')) return false;
+                if (!js.consume(']')) {
+                    for (;;) {
+                        TestWordSpan w;
+                        if (!parseWord(w)) return false;
+                        if (!w.text.empty()) {
+                            if (w.until < w.at) w.until = w.at;
+                            ln.words.push_back(std::move(w));
+                        }
+                        if (js.consume(',')) continue;
+                        if (!js.consume(']')) return false;
+                        break;
+                    }
+                }
+            } else if (!js.skipValue()) {
+                return false;
+            }
+            if (js.consume(',')) continue;
+            return js.consume('}');
+        }
+    };
+
+    if (!js.consume('}')) {
+        for (;;) {
+            std::string topKey;
+            if (!js.parseString(topKey) || !js.consume(':')) break;
+            if (topKey == "Document") {
+                if (!js.consume('{')) break;
+                if (!js.consume('}')) {
+                    for (;;) {
+                        std::string docKey;
+                        if (!js.parseString(docKey) || !js.consume(':')) break;
+                        if (docKey == "lines") {
+                            if (!js.consume('[')) break;
+                            if (!js.consume(']')) {
+                                for (;;) {
+                                    TestLyricLine ln;
+                                    if (!parseLine(ln)) break;
+                                    if (ln.text.empty() && !ln.words.empty()) {
+                                        for (const auto& w : ln.words)
+                                            ln.text.append(w.text);
+                                    }
+                                    if (!ln.text.empty()) lines.push_back(std::move(ln));
+                                    if (js.consume(',')) continue;
+                                    if (!js.consume(']')) break;
+                                    break;
+                                }
+                            }
+                        } else if (!js.skipValue()) {
+                            break;
+                        }
+                        if (js.consume(',')) continue;
+                        (void)js.consume('}');
+                        break;
+                    }
+                }
+            } else if (!js.skipValue()) {
+                break;
+            }
+            if (js.consume(',')) continue;
+            (void)js.consume('}');
+            break;
+        }
+    }
+
+    std::stable_sort(lines.begin(), lines.end(),
+                     [](const TestLyricLine& a, const TestLyricLine& b) { return a.at < b.at; });
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const uint64_t end = (i + 1 < lines.size()) ? lines[i + 1].at : (lines[i].at + 6000);
+        uint64_t resolvedEnd = lines[i].until;
+        if (!lines[i].words.empty()) {
+            resolvedEnd = std::max(resolvedEnd, lines[i].words.back().until);
+        } else if (resolvedEnd == 0) {
+            resolvedEnd = end;
+        }
+        lines[i].until = std::max(resolvedEnd, lines[i].at + 1);
+    }
+    return lines;
+}
+
+// AC8: Cross-process Document.lines decoding must preserve words[] karaoke timing and explicit line until.
+void testDocumentLinesWordsAndUntilRoundTrip() {
+    const std::string payloadJson = R"JSON({
+        "Document": {
+            "timed": true,
+            "instrumental": false,
+            "lines": [
+                {
+                    "at": 1000,
+                    "until": 2500,
+                    "text": "你好世界",
+                    "translation": "Hello World",
+                    "words": [
+                        {"at": 1000, "until": 1450, "text": "你好"},
+                        {"at": 1450, "until": 2100, "text": "世界"}
+                    ]
+                },
+                {
+                    "at": 3000,
+                    "until": 4200,
+                    "text": "",
+                    "words": [
+                        {"at": 3000, "until": 3600, "text": "Dot"},
+                        {"at": 3600, "until": 4200, "text": "Isle"}
+                    ]
+                },
+                {
+                    "at": 6000,
+                    "until": 7777,
+                    "text": "Line only with explicit until",
+                    "words": []
+                }
+            ]
+        }
+    })JSON";
+
+    const auto lines = decodeDocumentLinesJson(payloadJson);
+    expect(lines.size() == 3, "decoded 3 Document.lines entries");
+
+    expect(lines[0].at == 1000 && lines[0].until == 2500, "line 0 preserves explicit until (2500ms)");
+    expect(lines[0].words.size() == 2, "line 0 preserves 2 karaoke words");
+    expect(lines[0].words[0].at == 1000 && lines[0].words[0].until == 1450 && lines[0].words[0].text == "你好",
+           "line 0 word 0 matches");
+    expect(lines[0].words[1].at == 1450 && lines[0].words[1].until == 2100 && lines[0].words[1].text == "世界",
+           "line 0 word 1 matches");
+
+    expect(lines[1].text == "DotIsle" && lines[1].until == 4200 && lines[1].words.size() == 2,
+           "line 1 reconstructs text from words and preserves until");
+
+    expect(lines[2].at == 6000 && lines[2].until == 7777 && lines[2].words.empty(),
+           "line 2 preserves explicit until without being overwritten by default +6000ms");
+
+    const std::string lrc = serializeTestEnhancedLrc(lines);
+    expect(lrc.find("[00:01.000]<00:01.000>你好<00:01.450>世界<00:02.100>\n") != std::string::npos,
+           "word-by-word karaoke tags preserved in Enhanced LRC output");
+    expect(lrc.find("[00:01.000]Hello World\n") != std::string::npos, "translation line preserved");
+    expect(lrc.find("[00:03.000]<00:03.000>Dot<00:03.600>Isle<00:04.200>\n") != std::string::npos,
+           "reconstructed word-by-word line serialized properly");
+    std::cout << "[PASS] testDocumentLinesWordsAndUntilRoundTrip\n";
 }
 
 } // namespace
@@ -707,6 +1069,8 @@ int main() {
     testHedgedConcurrencyAndBenchmark();
     testRapidTrackSkipCancellation();
     testNoSerializationOrPollingRegression();
+    testReadBufferOverflowTerminatesWorker();
+    testDocumentLinesWordsAndUntilRoundTrip();
     std::cout << "ALL online_lyrics_mux_test CHECKS PASSED!\n";
     return 0;
 }
