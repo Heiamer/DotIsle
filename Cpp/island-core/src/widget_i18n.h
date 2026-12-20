@@ -355,26 +355,20 @@ inline std::wstring widgetPopoverAccessibleName(std::wstring_view rootName) {
 }
 
 inline std::wstring classifyDeviceIcon(std::wstring_view lowerName) {
-    if (lowerName.find(L"airpods") != std::wstring_view::npos || lowerName.find(L"buds") != std::wstring_view::npos ||
-        lowerName.find(L"head") != std::wstring_view::npos || lowerName.find(L"ear") != std::wstring_view::npos ||
-        lowerName.find(L"pod") != std::wstring_view::npos || lowerName.find(L"sony") != std::wstring_view::npos ||
-        lowerName.find(L"wh-") != std::wstring_view::npos || lowerName.find(L"wf-") != std::wstring_view::npos ||
-        lowerName.find(L"audio") != std::wstring_view::npos ||
-        lowerName.find(L"\u8033\u673a") != std::wstring_view::npos ||
-        lowerName.find(L"\u97f3\u9891") != std::wstring_view::npos) {
+    if (lowerName.contains(L"airpods") || lowerName.contains(L"buds") || lowerName.contains(L"head") ||
+        lowerName.contains(L"ear") || lowerName.contains(L"pod") || lowerName.contains(L"sony") ||
+        lowerName.contains(L"wh-") || lowerName.contains(L"wf-") || lowerName.contains(L"audio") ||
+        lowerName.contains(L"\u8033\u673a") || lowerName.contains(L"\u97f3\u9891")) {
         return L"earbuds";
     }
-    if (lowerName.find(L"mouse") != std::wstring_view::npos || lowerName.find(L"master") != std::wstring_view::npos ||
-        lowerName.find(L"\u9f20\u6807") != std::wstring_view::npos) {
+    if (lowerName.contains(L"mouse") || lowerName.contains(L"master") || lowerName.contains(L"\u9f20\u6807")) {
         return L"mouse";
     }
-    if (lowerName.find(L"key") != std::wstring_view::npos || lowerName.find(L"hhkb") != std::wstring_view::npos ||
-        lowerName.find(L"\u952e\u76d8") != std::wstring_view::npos) {
+    if (lowerName.contains(L"key") || lowerName.contains(L"hhkb") || lowerName.contains(L"\u952e\u76d8")) {
         return L"keyboard";
     }
-    if (lowerName.find(L"book") != std::wstring_view::npos || lowerName.find(L"laptop") != std::wstring_view::npos ||
-        lowerName.find(L"pc") != std::wstring_view::npos ||
-        lowerName.find(L"\u672c\u673a") != std::wstring_view::npos) {
+    if (lowerName.contains(L"book") || lowerName.contains(L"laptop") || lowerName.contains(L"pc") ||
+        lowerName.contains(L"\u672c\u673a")) {
         return L"laptop";
     }
     return L"device";
