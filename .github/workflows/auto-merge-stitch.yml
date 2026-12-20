@@ -10,10 +10,7 @@ on:
       - completed
 
 permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  actions: write
+  contents: read
 
 concurrency:
   group: auto-merge-stitch-${{ github.event.workflow_run.head_sha }}
@@ -24,6 +21,11 @@ jobs:
     name: Auto-merge Stitch PR
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      actions: write
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success'
@@ -349,49 +351,19 @@ jobs:
               }
 
               // 5. Directly merge with head SHA verification; fall back to GitHub auto-merge on branch protection limits.
+              let mergeResult = null;
               try {
-                const { data: mergeResult } = await github.rest.pulls.merge({
+                const { data } = await github.rest.pulls.merge({
                   owner,
                   repo,
                   pull_number: pullNumber,
                   sha: headSha,
                   merge_method: 'merge',
                 });
+                mergeResult = data;
                 core.info(
                   `Successfully merged PR #${pullNumber} (commit ${mergeResult.sha}): ${mergeResult.message}`
-                );    // 若本次 PR 修改了 release-trigger.json，则自动触发 windows-cpp-release.yml 发版
-                const { data: prFiles } = await github.rest.pulls.listFiles({
-                  owner,
-                  repo,
-                  pull_number: pullNumber,
-                  per_page: 100,
-                });
-                if (prFiles.some((f) => f.filename === 'release-trigger.json')) {
-                  const { data: cfgFile } = await github.rest.repos.getContent({
-                    owner,
-                    repo,
-                    path: 'release-trigger.json',
-                    ref: TARGET_BASE_BRANCH,
-                  });
-                  const cfg = JSON.parse(
-                    Buffer.from(cfgFile.content, 'base64').toString('utf8')
-                  );
-                  if (cfg && cfg.version) {
-                    await github.rest.actions.createWorkflowDispatch({
-                      owner,
-                      repo,
-                      workflow_id: 'windows-cpp-release.yml',
-                      ref: TARGET_BASE_BRANCH,
-                      inputs: {
-                        version: String(cfg.version),
-                        publish: String(Boolean(cfg.publish)),
-                        verify_only: String(Boolean(cfg.verify_only)),
-                        replace_existing: String(Boolean(cfg.replace_existing)),
-                      },
-                    });
-                    core.info(`Dispatched windows-cpp-release.yml for v${cfg.version}`);
-                  }
-                }
+                );
               } catch (mergeError) {
                 const status = mergeError && mergeError.status ? mergeError.status : 0;
                 const message = mergeError && mergeError.message ? mergeError.message : String(mergeError);
@@ -443,6 +415,73 @@ jobs:
 
                 core.setFailed(
                   `Failed to merge PR #${pullNumber} (HTTP ${status}): ${message}`
+                );
+                continue;
+              }
+
+              // 6. Post-merge release trigger inspection and workflow dispatch (isolated from merge error handling).
+              try {
+                const RELEASE_VERSION_RE = /^\d+\.\d+\.\d+(-rc[1-9]\d*)?$/;
+                const prFiles = await github.paginate(github.rest.pulls.listFiles, {
+                  owner,
+                  repo,
+                  pull_number: pullNumber,
+                  per_page: 100,
+                });
+                const triggerFile = prFiles.find((f) => f.filename === 'release-trigger.json');
+                if (triggerFile) {
+                  if (triggerFile.status === 'removed') {
+                    core.info(
+                      `PR #${pullNumber} removed release-trigger.json; skipping release workflow dispatch.`
+                    );
+                  } else {
+                    const { data: cfgFile } = await github.rest.repos.getContent({
+                      owner,
+                      repo,
+                      path: 'release-trigger.json',
+                      ref: mergeResult.sha,
+                    });
+                    const cfg = JSON.parse(
+                      Buffer.from(cfgFile.content, 'base64').toString('utf8')
+                    );
+                    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+                      throw new Error('release-trigger.json must contain a JSON object');
+                    }
+                    if (typeof cfg.version !== 'string' || !RELEASE_VERSION_RE.test(cfg.version)) {
+                      throw new Error(
+                        `Invalid release-trigger.json version: ${JSON.stringify(cfg.version)}`
+                      );
+                    }
+                    for (const boolField of ['publish', 'verify_only', 'replace_existing']) {
+                      if (cfg[boolField] !== undefined && typeof cfg[boolField] !== 'boolean') {
+                        throw new Error(
+                          `Invalid release-trigger.json field "${boolField}": expected boolean, got ${typeof cfg[boolField]}`
+                        );
+                      }
+                    }
+                    await github.rest.actions.createWorkflowDispatch({
+                      owner,
+                      repo,
+                      workflow_id: 'windows-cpp-release.yml',
+                      ref: TARGET_BASE_BRANCH,
+                      inputs: {
+                        version: cfg.version,
+                        publish: String(Boolean(cfg.publish)),
+                        verify_only: String(Boolean(cfg.verify_only)),
+                        replace_existing: String(Boolean(cfg.replace_existing)),
+                      },
+                    });
+                    core.info(`Dispatched windows-cpp-release.yml for v${cfg.version}`);
+                  }
+                }
+              } catch (dispatchError) {
+                const status = dispatchError && dispatchError.status ? dispatchError.status : 0;
+                const message =
+                  dispatchError && dispatchError.message
+                    ? dispatchError.message
+                    : String(dispatchError);
+                core.setFailed(
+                  `Merged PR #${pullNumber} (commit ${mergeResult.sha}), but failed to dispatch release workflow (HTTP ${status}): ${message}`
                 );
               }
             }

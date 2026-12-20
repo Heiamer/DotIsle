@@ -66,6 +66,23 @@ jobs:
             --pattern "LyricIsland-${VERSION}-SHA256.txt.sig" \
             --pattern "DotIsle-${VERSION}-Notes.md"
 
+      - name: Verify pinned manifest signature before publishing
+        run: |
+          manifest="assets/LyricIsland-${VERSION}-SHA256.txt"
+          signature="${manifest}.sig"
+          if [[ ! -f "$manifest" || ! -f "$signature" ]]; then
+            echo "::error::Missing manifest or detached signature for v${VERSION} (${manifest}, ${signature})"
+            exit 1
+          fi
+          if grep -Eq '^key=dotisle-ota-ephemeral([[:space:]]|$)' "$signature"; then
+            echo "::error::Refusing to publish draft signed with ephemeral key (dotisle-ota-ephemeral)"
+            exit 1
+          fi
+          python build/sign_manifest.py verify \
+            --manifest "$manifest" \
+            --signature "$signature" \
+            --pinned-header Cpp/island-core/src/updater_security.h
+
       - name: Publish to Gitee and GitCode mirrors
         env:
           INPUT_CHANNELS: ${{ inputs.channels }}
