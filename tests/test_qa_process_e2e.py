@@ -762,6 +762,45 @@ class FullSuiteAndReportTests(unittest.TestCase):
             self.assertEqual(len(sound_checks), 1)
             self.assertFalse(sound_checks[0].passed)
 
+    def test_stage_1_fails_closed_when_demo_cover_or_locales_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build_dir = _make_build_dir(Path(tmp), include_demo_cover=False, include_locales=False)
+            stage = qa.stage_1_artifact_integrity(
+                build_dir / "LyricIsland.exe",
+                build_dir,
+                repo_root=None,
+                run_module_check=lambda *_: subprocess.CompletedProcess([], 0, "ok", ""),
+            )
+            self.assertFalse(stage.passed)
+            demo_check = next(c for c in stage.checks if c.name == "Assets/DemoCover.png 资源校验")
+            locale_check = next(c for c in stage.checks if c.name == "Locales 语言包目录校验")
+            self.assertFalse(demo_check.skipped)
+            self.assertFalse(demo_check.passed)
+            self.assertFalse(locale_check.skipped)
+            self.assertFalse(locale_check.passed)
+
+    def test_verify_temp_dir_removable_detects_handle_lock_and_cleans_unlocked_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "locked_data"
+            target.mkdir()
+            (target / "settings.json").write_text("{}", encoding="utf-8")
+
+            def _locked_rmtree(_p: Path) -> None:
+                raise PermissionError("WinError 32: file in use")
+
+            ok_locked, detail_locked = qa.verify_temp_dir_removable(
+                target,
+                timeout_s=0.05,
+                sleep_fn=lambda _s: None,
+                rmtree_fn=_locked_rmtree,
+            )
+            self.assertFalse(ok_locked)
+            self.assertIn("句柄泄漏", detail_locked)
+
+            ok_clean, detail_clean = qa.verify_temp_dir_removable(target, timeout_s=0.5, sleep_fn=lambda _s: None)
+            self.assertTrue(ok_clean, detail_clean)
+            self.assertFalse(target.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

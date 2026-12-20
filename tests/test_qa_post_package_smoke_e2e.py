@@ -189,6 +189,100 @@ class QaPostPackageSmokeE2eTests(unittest.TestCase):
             self.assertFalse(live_res.passed)
             self.assertIn("#32770", live_res.detail)
 
+    def test_desktop_dll_pe_export_parser_and_abi_verification(self) -> None:
+        import struct
+
+        def _build_minimal_pe64_with_exports(names: tuple[str, ...]) -> bytes:
+            # 最小合法 PE32+（单节 .edata，RVA=0x1000, RawPtr=0x200）
+            dos = bytearray(0x80)
+            dos[0:2] = b"MZ"
+            struct.pack_into("<I", dos, 0x3C, 0x80)
+
+            pe_sig = b"PE\x00\x00"
+            coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 0xF0, 0x2022)
+            opt = bytearray(0xF0)
+            struct.pack_into("<H", opt, 0, 0x20B)  # PE32+
+            struct.pack_into("<I", opt, 108, 16)  # NumberOfRvaAndSizes
+            struct.pack_into("<II", opt, 112, 0x1000, 0x400)  # Export Table RVA & Size
+
+            sec = bytearray(40)
+            sec[0:6] = b".edata"
+            struct.pack_into("<IIII", sec, 8, 0x400, 0x1000, 0x400, 0x200)
+
+            headers = bytes(dos) + pe_sig + coff + bytes(opt) + bytes(sec)
+            headers = headers.ljust(0x200, b"\x00")
+
+            # Export Directory (40 bytes) + NamePointerTable + strings
+            edata = bytearray(0x400)
+            name_ptrs_rva = 0x1000 + 40
+            strings_offset = 40 + 4 * len(names)
+            struct.pack_into("<I", edata, 24, len(names))  # NumberOfNames
+            struct.pack_into("<I", edata, 32, name_ptrs_rva)  # AddressOfNames
+            cursor = strings_offset
+            for idx, sym in enumerate(names):
+                struct.pack_into("<I", edata, 40 + idx * 4, 0x1000 + cursor)
+                raw = sym.encode("ascii") + b"\x00"
+                edata[cursor : cursor + len(raw)] = raw
+                cursor += len(raw)
+            return headers + bytes(edata)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            good_dll = tmp_dir / "dotisle_desktop.dll"
+            good_dll.write_bytes(_build_minimal_pe64_with_exports(smoke_e2e.REQUIRED_DESKTOP_DLL_EXPORTS))
+
+            parsed = smoke_e2e.parse_pe_export_names(good_dll.read_bytes())
+            self.assertEqual(set(parsed), set(smoke_e2e.REQUIRED_DESKTOP_DLL_EXPORTS))
+
+            class _FakeDesktopDll:
+                def dotisle_desktop_run(self) -> int:
+                    return 0
+
+                def dotisle_desktop_snapshot(self) -> int:
+                    return 0
+
+                def dotisle_desktop_stop(self) -> int:
+                    return 0
+
+                def dotisle_desktop_layout(self) -> int:
+                    return 0
+
+                def dotisle_desktop_verify(self) -> int:
+                    return 0
+
+                def dotisle_desktop_abi(self) -> int:
+                    return 1
+
+                def dotisle_desktop_preview(self) -> int:
+                    return 0
+
+            ok, detail = smoke_e2e.verify_desktop_dll_abi(
+                good_dll,
+                is_windows=True,
+                dll_loader=lambda _p: _FakeDesktopDll(),
+            )
+            self.assertTrue(ok, detail)
+            self.assertIn("abi=1", detail)
+
+            # 缺失必需符号 -> FAIL
+            missing_dll = tmp_dir / "missing_sym.dll"
+            missing_dll.write_bytes(_build_minimal_pe64_with_exports(("dotisle_desktop_run",)))
+            ok_miss, detail_miss = smoke_e2e.verify_desktop_dll_abi(missing_dll, is_windows=False)
+            self.assertFalse(ok_miss)
+            self.assertIn("PE 导出表缺少必需 C ABI 符号", detail_miss)
+
+            # Windows WinDLL 加载失败（如缺失 VCRUNTIME140.dll）-> FAIL
+            def _failing_loader(_p: str) -> Any:
+                raise OSError("Could not find module or one of its dependencies")
+
+            ok_load, detail_load = smoke_e2e.verify_desktop_dll_abi(
+                good_dll,
+                is_windows=True,
+                dll_loader=_failing_loader,
+            )
+            self.assertFalse(ok_load)
+            self.assertIn("WinDLL", detail_load)
+
 
 if __name__ == "__main__":
     unittest.main()

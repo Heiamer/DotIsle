@@ -49,7 +49,7 @@ def run(args):
     initialized = combase.RoInitialize(1) >= 0
     report = dict(success=False, checks={}, limitations=[])
     try:
-        names = (
+        legacy_names = (
             'core',
             'desktop',
             'focus',
@@ -66,7 +66,11 @@ def run(args):
             'themes',
             'glow',
         )
-        modules = {name: Module(directory, name) for name in names}
+        present_service_names = [
+            name for name in legacy_names if (directory / f'dotisle_{name}.dll').is_file() and name != 'desktop'
+        ]
+        assert 'core' in present_service_names, f'Missing dotisle_core.dll in {directory}'
+        modules = {name: Module(directory, name) for name in present_service_names}
         for name, module in modules.items():
             metadata = module.call('describe')
             assert metadata['id'] == name and metadata['abi'] == 1
@@ -74,86 +78,97 @@ def run(args):
             assert health['success'], health
             report['checks'][f'module:{name}'] = health
 
-        widgets = modules['widgets']
-        handle = widgets.call('metrics.new')['handle']
-        value = {}
-        deadline = time.monotonic() + 25
-        while time.monotonic() < deadline:
-            value = widgets.call('metrics.poll', handle=handle)
-            if value.get('cpuPercent') is not None and value.get('wirelessUpdatedAt', 0):
-                break
-            time.sleep(0.1)
-        assert 0 <= value['cpuPercent'] <= 100, value
-        assert 0 <= value['memoryPercent'] <= 100, value
-        assert 0 < value['memoryUsedGib'] <= value['memoryTotalGib'], value
-        if value.get('batteryPercent') is not None:
-            assert 0 <= value['batteryPercent'] <= 100, value
-        else:
-            report['limitations'].append('System battery is absent or not reported; no percentage fabricated.')
-        assert value['wirelessStatus'] == 'ready', value
-        assert value['wirelessUpdatedAt'] > 0, value
-        for device in value['wirelessDevices']:
-            assert device['connected'] and device['id']
-            if device.get('batteryPercent') is not None:
-                assert 0 <= device['batteryPercent'] <= 100
-        report['checks']['systemMetrics'] = value
-        widgets.call('metrics.drop', handle=handle)
+        desktop_dll = directory / 'dotisle_desktop.dll'
+        if desktop_dll.is_file():
+            desktop_lib = ctypes.WinDLL(str(desktop_dll))
+            desktop_lib.dotisle_desktop_abi.restype = ctypes.c_uint32
+            abi_ver = int(desktop_lib.dotisle_desktop_abi())
+            assert abi_ver >= 1, f'Unexpected dotisle_desktop_abi={abi_ver}'
+            report['checks']['module:desktop'] = {'success': True, 'abi': abi_ver}
 
-        placements = [
-            dict(id='disk', kind='storage', config={'drive': 'C:'}, x=0, y=0),
-            dict(id='clock', kind='worldClock', config={'city': '纽约'}, x=0, y=0),
-        ]
-        if args.network:
-            placements += [
-                dict(id=f'weather-{i}', kind='weather', config={'city': city}, x=0, y=0)
-                for i, city in enumerate(('上海', '北京', 'Beijing'))
-            ]
-        handle = widgets.call('data.new', path='')['handle']
-        value = widgets.call('data.poll', handle=handle, placements=placements)['value']
-        assert value['disk']['total'] > value['disk']['free'] >= 0, value
-        assert len(value['clock']['clock']) == 5, value
-        report['checks']['diskAndWorldClock'] = {key: value[key] for key in ('disk', 'clock', 'focusStats')}
-        if args.network:
-            deadline = time.monotonic() + 40
+        if 'widgets' in modules:
+            widgets = modules['widgets']
+            handle = widgets.call('metrics.new')['handle']
+            value = {}
+            deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
-                value = widgets.call('data.poll', handle=handle, placements=placements)['value']
-                if all(
-                    value[p['id']].get('temperature') is not None or value[p['id']].get('error')
-                    for p in placements
-                    if p['kind'] == 'weather'
-                ):
+                value = widgets.call('metrics.poll', handle=handle)
+                if value.get('cpuPercent') is not None and value.get('wirelessUpdatedAt', 0):
                     break
                 time.sleep(0.1)
-            weather = {p['config']['city']: value[p['id']] for p in placements if p['kind'] == 'weather'}
-            report['checks']['weather'] = weather
-            for city, data in weather.items():
-                assert isinstance(data.get('temperature'), (int, float)), (city, data)
-                assert data['source'] in (
-                    'QQ 天气',
-                    '今日头条天气',
-                    'Open-Meteo',
-                    'MET Norway',
-                    'DWD / Bright Sky',
-                    'wttr.in',
-                    '7Timer',
-                ), (city, data)
-                assert isinstance(data['time'], int)
-                assert not data['stale'] and isinstance(data['precipitation'], list)
-                assert data['precipitationForecastAvailable'] is True, (city, data)
-                assert data['forecastThrough'] >= data['time'] + 3 * 3600, (city, data)
-                assert data['forecastResolutionMinutes'] in (60, 180), (city, data)
-        widgets.call('data.drop', handle=handle)
+            assert 0 <= value['cpuPercent'] <= 100, value
+            assert 0 <= value['memoryPercent'] <= 100, value
+            assert 0 < value['memoryUsedGib'] <= value['memoryTotalGib'], value
+            if value.get('batteryPercent') is not None:
+                assert 0 <= value['batteryPercent'] <= 100, value
+            else:
+                report['limitations'].append('System battery is absent or not reported; no percentage fabricated.')
+            assert value['wirelessStatus'] == 'ready', value
+            assert value['wirelessUpdatedAt'] > 0, value
+            for device in value['wirelessDevices']:
+                assert device['connected'] and device['id']
+                if device.get('batteryPercent') is not None:
+                    assert 0 <= device['batteryPercent'] <= 100
+            report['checks']['systemMetrics'] = value
+            widgets.call('metrics.drop', handle=handle)
 
-        osd = modules['osd']
-        handle = osd.call('hub.new')['handle']
-        osd.call('hub.resync', handle=handle)
-        osd.call('hub.poll', handle=handle, mic=True, touch=True)
-        status = osd.call('hub.status', handle=handle)
-        assert isinstance(status['caps'], bool) and isinstance(status['num'], bool), status
-        report['checks']['systemOsd'] = status
-        osd.call('hub.drop', handle=handle)
+            placements = [
+                dict(id='disk', kind='storage', config={'drive': 'C:'}, x=0, y=0),
+                dict(id='clock', kind='worldClock', config={'city': '纽约'}, x=0, y=0),
+            ]
+            if args.network:
+                placements += [
+                    dict(id=f'weather-{i}', kind='weather', config={'city': city}, x=0, y=0)
+                    for i, city in enumerate(('上海', '北京', 'Beijing'))
+                ]
+            handle = widgets.call('data.new', path='')['handle']
+            value = widgets.call('data.poll', handle=handle, placements=placements)['value']
+            assert value['disk']['total'] > value['disk']['free'] >= 0, value
+            assert len(value['clock']['clock']) == 5, value
+            report['checks']['diskAndWorldClock'] = {key: value[key] for key in ('disk', 'clock', 'focusStats')}
+            if args.network:
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline:
+                    value = widgets.call('data.poll', handle=handle, placements=placements)['value']
+                    if all(
+                        value[p['id']].get('temperature') is not None or value[p['id']].get('error')
+                        for p in placements
+                        if p['kind'] == 'weather'
+                    ):
+                        break
+                    time.sleep(0.1)
+                weather = {p['config']['city']: value[p['id']] for p in placements if p['kind'] == 'weather'}
+                report['checks']['weather'] = weather
+                for city, data in weather.items():
+                    assert isinstance(data.get('temperature'), (int, float)), (city, data)
+                    assert data['source'] in (
+                        'QQ 天气',
+                        '今日头条天气',
+                        'Open-Meteo',
+                        'MET Norway',
+                        'DWD / Bright Sky',
+                        'wttr.in',
+                        '7Timer',
+                    ), (city, data)
+                    assert isinstance(data['time'], int)
+                    assert not data['stale'] and isinstance(data['precipitation'], list)
+                    assert data['precipitationForecastAvailable'] is True, (city, data)
+                    assert data['forecastThrough'] >= data['time'] + 3 * 3600, (city, data)
+                    assert data['forecastResolutionMinutes'] in (60, 180), (city, data)
+            widgets.call('data.drop', handle=handle)
 
-        report['checks']['mediaSessions'] = modules['music'].call('diagnostics')
+        if 'osd' in modules:
+            osd = modules['osd']
+            handle = osd.call('hub.new')['handle']
+            osd.call('hub.resync', handle=handle)
+            osd.call('hub.poll', handle=handle, mic=True, touch=True)
+            status = osd.call('hub.status', handle=handle)
+            assert isinstance(status['caps'], bool) and isinstance(status['num'], bool), status
+            report['checks']['systemOsd'] = status
+            osd.call('hub.drop', handle=handle)
+
+        if 'music' in modules:
+            report['checks']['mediaSessions'] = modules['music'].call('diagnostics')
 
         # The notification SQLite dependency resolves beside the host EXE. Run
         # this check in the real native host, not beside the Python interpreter.

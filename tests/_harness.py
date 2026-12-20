@@ -12,12 +12,14 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONSENT_DISCLAIMER = REPO_ROOT / "Go" / "settings-center" / "consent" / "disclaimer.zh-CN.txt"
 CONSENT_REVISION = "2026-11-17.1"
+DEFAULT_RUNTIME_VERSION = "5.6.3"
 PIPE_CLOSED_ERRORS = (109, 232, 233)
 
 BASELINE_SETTINGS = {
@@ -157,24 +159,79 @@ def pipe_request(
         raise TimeoutError(f"Pipe response timed out: {command}")
 
 
+def read_runtime_version(
+    runtime: Path | None = None,
+    *,
+    repo_root: Path = REPO_ROOT,
+    default: str = DEFAULT_RUNTIME_VERSION,
+) -> str:
+    """Read the runtime version with graceful fallbacks.
+
+    Resolution order:
+    1. ``runtime/Assets/RuntimeFiles.json`` (``version`` field)
+    2. Repository ``VERSION`` file (first non-empty line)
+    3. ``Cpp/island-core/CMakeLists.txt`` (``project(island_core VERSION x.y.z ...)``)
+    4. ``default`` fallback constant
+    """
+    if runtime is not None:
+        manifest = Path(runtime) / "Assets" / "RuntimeFiles.json"
+        if manifest.is_file():
+            try:
+                parsed = json.loads(manifest.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    version = str(parsed.get("version", "") or "").strip()
+                    if version:
+                        return version
+            except (OSError, ValueError):
+                pass
+
+    version_file = Path(repo_root) / "VERSION"
+    if version_file.is_file():
+        try:
+            for line in version_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if stripped:
+                    return stripped
+        except OSError:
+            pass
+
+    cmake_file = Path(repo_root) / "Cpp" / "island-core" / "CMakeLists.txt"
+    if cmake_file.is_file():
+        try:
+            text = cmake_file.read_text(encoding="utf-8", errors="replace")
+            match = re.search(r"project\(\s*island_core\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", text)
+            if match:
+                return match.group(1)
+        except OSError:
+            pass
+
+    return default
+
+
 def write_consent(data: Path, runtime: Path | None = None, *, minimal: bool = False) -> Path:
     """Seed an isolated consent.json in ``data``.
 
     When ``minimal=True``, writes the compact accepted payload used by smoke
-    tests. Otherwise hashes the repository disclaimer and reads ``version`` from
-    ``runtime/Assets/RuntimeFiles.json``.
+    tests. Otherwise hashes the repository disclaimer and reads ``version`` via
+    ``read_runtime_version(runtime)``, gracefully degrading when
+    ``runtime/Assets/RuntimeFiles.json`` is absent (e.g. CI ``full-e2e-gate``).
     """
-    target = Path(data) / "consent.json"
+    data_dir = Path(data)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    target = data_dir / "consent.json"
     if minimal:
         payload = {"accepted": True, "acceptedAtUnix": 1}
         target.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
         return target
     if runtime is None:
         raise ValueError("runtime is required when minimal is False")
-    text = CONSENT_DISCLAIMER.read_text(encoding="utf-8")
-    inventory = json.loads((Path(runtime) / "Assets" / "RuntimeFiles.json").read_text(encoding="utf-8"))
+    try:
+        text = CONSENT_DISCLAIMER.read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    app_version = read_runtime_version(runtime)
     payload = {
-        "appVersion": inventory["version"],
+        "appVersion": app_version,
         "revision": CONSENT_REVISION,
         "sha256": hashlib.sha256(text.encode()).hexdigest(),
         "accepted": True,

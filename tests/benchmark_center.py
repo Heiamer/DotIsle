@@ -10,6 +10,7 @@ from ctypes import wintypes as w
 from pathlib import Path
 from types import SimpleNamespace
 
+from _harness import read_runtime_version
 from benchmark_idle_reminders import sample
 from verify_pomodoro import Runtime
 from verify_unified_center import WindowCallback, children, host, user, wait, widget_windows
@@ -66,7 +67,7 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
             AllowedSources=['LyricIsland.Verify13'],
         )
         settings.write_text(json.dumps(state), encoding='utf-8')
-        version = json.loads((app.runtime / 'Assets/RuntimeFiles.json').read_text(encoding='utf-8'))['version']
+        version = read_runtime_version(app.runtime)
         (app.data / 'center-release-notes.json').write_text(json.dumps(dict(version=version)), encoding='utf-8')
         app.launch(env={'MYGO_GPU': '0'} if mode == 'software' else {})
         time.sleep(2)
@@ -191,7 +192,8 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('runtime', type=Path)
+    parser.add_argument('runtime_pos', nargs='?', type=Path, default=None)
+    parser.add_argument('--runtime', dest='runtime_opt', type=Path, default=None)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--mode', nargs='+', default=['default'])
     parser.add_argument('--seconds', type=int, default=6)
@@ -201,13 +203,34 @@ if __name__ == '__main__':
     parser.add_argument('--recreate', action='store_true', help='expect candidate to release and rebuild its HWND')
     parser.add_argument('--widgets', action='store_true', help='exercise one live desktop widget during all phases')
     parser.add_argument('--exit-idle', action='store_true', help='expect the candidate with no widgets to exit')
+    parser.add_argument(
+        '--max-first-window-ms',
+        type=float,
+        default=None,
+        help='optional deterministic single-runtime startup latency budget (ms)',
+    )
+    parser.add_argument(
+        '--max-center-cpu-ms-per-s',
+        type=float,
+        default=None,
+        help='optional deterministic steady-state center CPU budget (ms/s)',
+    )
+    parser.add_argument(
+        '--max-island-cpu-ms-per-s',
+        type=float,
+        default=None,
+        help='optional deterministic steady-state island CPU budget (ms/s)',
+    )
     args = parser.parse_args()
+    runtime_path = args.runtime_opt or args.runtime_pos
+    if runtime_path is None:
+        parser.error('runtime path is required (positional runtime or --runtime)')
     if args.exit_idle and args.widgets:
         parser.error('The center must stay resident while a desktop widget is present')
     args.report.parent.mkdir(parents=True, exist_ok=True)
     results = {}
     variants = (
-        [('baseline', args.baseline), ('candidate', args.runtime)] if args.baseline else [('candidate', args.runtime)]
+        [('baseline', args.baseline), ('candidate', runtime_path)] if args.baseline else [('candidate', runtime_path)]
     )
     for trial in range(args.runs):
         for label, runtime in variants if trial % 2 == 0 else variants[::-1]:
@@ -222,6 +245,21 @@ if __name__ == '__main__':
                     args.widgets,
                     args.exit_idle and label == 'candidate',
                 )
+                if label == 'candidate':
+                    if args.max_first_window_ms is not None:
+                        assert row['firstWindowMs'] <= args.max_first_window_ms, (
+                            f"firstWindowMs budget exceeded: {row['firstWindowMs']:.1f}ms > {args.max_first_window_ms:.1f}ms"
+                        )
+                    if args.max_center_cpu_ms_per_s is not None:
+                        center_cpu = row['overview']['center']['cpuMsPerSecond']
+                        assert center_cpu <= args.max_center_cpu_ms_per_s, (
+                            f"center cpuMsPerSecond budget exceeded: {center_cpu:.1f} > {args.max_center_cpu_ms_per_s:.1f}"
+                        )
+                    if args.max_island_cpu_ms_per_s is not None:
+                        island_cpu = row['overview']['island']['cpuMsPerSecond']
+                        assert island_cpu <= args.max_island_cpu_ms_per_s, (
+                            f"island cpuMsPerSecond budget exceeded: {island_cpu:.1f} > {args.max_island_cpu_ms_per_s:.1f}"
+                        )
                 results.setdefault(label, {}).setdefault(mode, []).append(row)
                 args.report.write_text(json.dumps(results, indent=2), encoding='utf-8')
                 print(label, mode, row, flush=True)

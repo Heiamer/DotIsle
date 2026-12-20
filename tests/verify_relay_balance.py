@@ -185,6 +185,7 @@ def run(runtime, report):
             state = app.start(preserve_settings=True)
             assert quota(state) == dict(enabled=False, fiveHour=20, weekly=10, relayCurrency='POINTS')
             assert account['calls'] == before
+            report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text(
                 json.dumps(
                     dict(

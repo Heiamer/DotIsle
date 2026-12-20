@@ -5,8 +5,9 @@
 加载 .NET Framework 内置程序集 `UIAutomationClient` / `UIAutomationTypes` 并结合
 `user32.dll` P/Invoke，对真实运行中的 GUI 进程执行：
 1. `LyricIsland.Center.exe`（MyGo 原生控制中心）：
-   - 在隔离的 `LYRICISLAND_NATIVE_DATA` / `APPDATA` / `LOCALAPPDATA` 沙盒目录及
-     `--page=home` / `appearance` / `widgets` / `notifications` / `system` 路由下拉起；
+   - 在隔离的 `LYRICISLAND_NATIVE_DATA` / `APPDATA` / `LOCALAPPDATA` 沙盒目录及全部 9 个 `Pages60`
+     规范路由（`--page=overview` / `island` / `focus_todos` / `widgets` / `settings` /
+     `ai_quota` / `mail` / `hydration` / `sedentary`）下拉起；
    - 通过 `ProcessId` 定位顶层 `HWND` 与 UIA `AutomationElement` 根节点；
    - 校验窗口真实可见、非最小化、非透明幽灵窗、非离屏停靠、边界框 >= 400x300 且标题符合预期；
    - 使用 `TreeWalker.ControlViewWalker` 遍历 UIA 控件树，采集节点属性并如实记录树深度与节点清单
@@ -38,11 +39,15 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 DEFAULT_UIA_CENTER_ROUTES: tuple[str, ...] = (
-    "home",
-    "appearance",
+    "overview",
+    "island",
+    "focus_todos",
     "widgets",
-    "notifications",
-    "system",
+    "settings",
+    "ai_quota",
+    "mail",
+    "hydration",
+    "sedentary",
 )
 
 CENTER_MIN_WIDTH = 400

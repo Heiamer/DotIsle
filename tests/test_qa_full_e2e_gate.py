@@ -805,7 +805,7 @@ class QaFullE2eGateTests(unittest.TestCase):
                 [
                     "launch:island",
                     "pipe:state",
-                    "launch:center:--page=appearance",
+                    "launch:center:--page=settings",
                     "pipe:state",
                     "pipe:update",
                     "pipe:state",
@@ -1130,7 +1130,7 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertEqual(len(set(seen_data_dirs)), 1)
             self.assertEqual(
                 [cmd[1] for cmd in seen_cmds],
-                ["--startup", "--page=appearance", "--startup", "--page=appearance"],
+                ["--startup", "--page=settings", "--startup", "--page=settings"],
             )
             self.assertEqual(
                 probe_calls,
@@ -1340,6 +1340,141 @@ class QaFullE2eGateTests(unittest.TestCase):
                 self.assertEqual(res.status, "FAIL", f"{scenario} unexpectedly passed: {res.detail}")
                 for p in procs:
                     self.assertIsNotNone(p.poll(), f"场景 {scenario} 失败后进程 pid={p.pid} 存在残留")
+
+    def test_default_center_routes_match_all_9_canonical_pages60_routes(self) -> None:
+        self.assertEqual(
+            e2e.DEFAULT_CENTER_ROUTES,
+            ("overview", "island", "focus_todos", "widgets", "settings", "ai_quota", "mail", "hydration", "sedentary"),
+        )
+
+    def test_graceful_stop_tries_pipe_exit_first_and_catches_exit_time_crash(self) -> None:
+        # 1. Named Pipe exit 正常以 exit=0 退出
+        proc_ok = FakeProcess(pid=7101)
+        seen_cmds: list[str] = []
+
+        def pipe_clean(pipe_path: str, cmd: str, val: Any, timeout_s: float) -> dict[str, Any]:
+            seen_cmds.append(cmd)
+            proc_ok._returncode = 0
+            return {"success": True}
+
+        ok, rc, note = e2e._graceful_stop(
+            proc_ok,
+            2.0,
+            is_windows=True,
+            pipe_path=r"\\.\pipe\DotIsle.Test",
+            pipe_requester=pipe_clean,
+        )
+        self.assertTrue(ok, note)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_cmds, ["exit"])
+        self.assertIn("Named Pipe exit", note)
+
+        # 2. Named Pipe exit 触发退出期崩溃（0xC0000005）-> 必须捕获并判 FAIL
+        proc_crash = FakeProcess(pid=7102)
+
+        def pipe_crash(pipe_path: str, cmd: str, val: Any, timeout_s: float) -> dict[str, Any]:
+            proc_crash._returncode = 0xC0000005
+            return {"success": True}
+
+        ok_c, rc_c, note_c = e2e._graceful_stop(
+            proc_crash,
+            2.0,
+            is_windows=True,
+            pipe_path=r"\\.\pipe\DotIsle.Test",
+            pipe_requester=pipe_crash,
+        )
+        self.assertFalse(ok_c)
+        self.assertEqual(rc_c, 0xC0000005)
+        self.assertIn("崩溃", note_c)
+
+        # 3. Win32 WM_CLOSE 路径优先且同样捕获退出期崩溃
+        proc_wm = FakeProcess(pid=7103)
+
+        def wm_close_crash(_pid: int) -> int:
+            proc_wm._returncode = 0xC0000409
+            return 1
+
+        ok_w, rc_w, note_w = e2e._graceful_stop(proc_wm, 2.0, is_windows=True, wm_close_fn=wm_close_crash)
+        self.assertFalse(ok_w)
+        self.assertEqual(rc_w, 0xC0000409)
+        self.assertIn("WM_CLOSE", note_w)
+
+    def test_enforce_fail_closed_gate_blocks_silent_skips_and_missing_required_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            island = root / "LyricIsland.exe"
+            center = root / "LyricIsland.Center.exe"
+            island.write_bytes(b"MZ")
+            center.write_bytes(b"MZ")
+            config = e2e.GateConfig(
+                island_exe=island,
+                center_exe=center,
+                require_center=True,
+                expect_center_gui=True,
+                artifact_dir=root,
+            )
+            results = [
+                e2e.CaseResult("startup-state-a-zero-config", "三态启动 E2E", "PASS", 0.1, "ok"),
+                e2e.CaseResult("legacy-e2e-batch1", "Batch 1", "SKIP", 0.0, "skipped silently"),
+            ]
+            audit = e2e.enforce_fail_closed_gate(results, config, is_windows=True)
+            self.assertEqual(audit.status, "FAIL")
+            self.assertIn("禁止静默 SKIP", audit.detail)
+            self.assertIn("缺少", audit.detail)
+
+    def test_run_legacy_batch1_e2e_checks_blocks_on_failure_and_preserves_attribution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = _create_valid_artifact_bundle(root / "runtime")
+            config = e2e.GateConfig(
+                island_exe=runtime / "LyricIsland.exe",
+                artifact_dir=runtime,
+                legacy_e2e_evidence_dir=root / "evidence",
+            )
+
+            def fake_exec(
+                cmd: list[str], env: dict[str, str], cwd: Path, timeout_s: float
+            ) -> e2e.legacy_runner.SubprocessOutcome:
+                if Path(cmd[1]).name == "verify_unified_center.py":
+                    return e2e.legacy_runner.SubprocessOutcome(
+                        returncode=1,
+                        stdout="",
+                        stderr="AssertionError: unified center pipe unresponsive",
+                        duration_s=0.4,
+                    )
+                return e2e.legacy_runner.SubprocessOutcome(returncode=0, stdout="ok", stderr="", duration_s=0.2)
+
+            cases = e2e.run_legacy_batch1_e2e_checks(
+                config,
+                root / "work",
+                legacy_executor=fake_exec,
+                is_windows=True,
+                node_exe="/usr/bin/node",
+                holder_exe=sys.executable,
+            )
+            self.assertEqual(len(cases), 10)
+            failed = [c for c in cases if c.status == "FAIL"]
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(failed[0].case_id, "legacy-verify-unified-center")
+            self.assertIn("[APP_DEFECT]", failed[0].detail)
+
+    def test_full_e2e_suite_detects_temp_dir_handle_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = _create_valid_artifact_bundle(Path(tmp) / "runtime")
+            config = e2e.GateConfig(artifact_dir=runtime)
+
+            def locked_cleanup(_path: Path) -> None:
+                raise PermissionError("WinError 32: file locked by leaked handle")
+
+            report = e2e.run_full_e2e_suite(
+                config,
+                dir_cleanup_fn=locked_cleanup,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertFalse(report.passed)
+            leak_case = next(r for r in report.results if r.case_id == "temp-dir-handle-leak-check")
+            self.assertEqual(leak_case.status, "FAIL")
+            self.assertIn("句柄泄漏", leak_case.detail)
 
 
 if __name__ == "__main__":

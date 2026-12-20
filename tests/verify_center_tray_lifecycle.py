@@ -8,6 +8,7 @@ import uuid
 from ctypes import wintypes as w
 from pathlib import Path
 
+from _harness import read_runtime_version
 from benchmark_center import center_window
 from verify_pomodoro import Runtime
 from verify_unified_center import children, host, stop, user, wait, widget_windows
@@ -48,8 +49,7 @@ def verify(runtime, report):
             AllowedSources=['LyricIsland.Verify13'],
         )
         path.write_text(json.dumps(settings), encoding='utf-8')
-        manifest = app.runtime / 'Assets/RuntimeFiles.json'
-        version = json.loads(manifest.read_text(encoding='utf-8'))['version']
+        version = read_runtime_version(app.runtime)
         (app.data / 'center-release-notes.json').write_text(json.dumps({'version': version}), encoding='utf-8')
         app.launch()
         pid, window = open_center(action='todoEdit')
