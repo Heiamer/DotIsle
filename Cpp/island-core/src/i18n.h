@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace island::i18n {
 
@@ -41,6 +43,17 @@ std::wstring defaultUpdateSource();
 // Primary key lookup: active locale -> en-US -> fallback (or key if fallback is empty).
 std::wstring tr(std::string_view key, std::wstring_view fallback = {});
 std::string trUtf8(std::string_view key, std::string_view fallback = {});
+
+// Parameterized key lookup substituting {name} placeholders.
+std::wstring trFormat(std::string_view key, std::initializer_list<std::pair<std::wstring_view, std::wstring>> args,
+                      std::wstring_view fallback = {});
+inline std::wstring trFormat(std::string_view key, std::wstring_view fallback,
+                             std::initializer_list<std::pair<std::wstring_view, std::wstring>> args) {
+    return trFormat(key, args, fallback);
+}
+
+// Thread-local NUL-terminated translation suitable for `throw const wchar_t*` error paths.
+const wchar_t* trError(std::string_view key, std::wstring_view fallback = {});
 
 // Translate a Chinese UI string by looking up its registered catalog entry.
 // In zh-CN mode (or if unregistered), returns the input unchanged.

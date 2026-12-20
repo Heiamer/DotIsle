@@ -108,24 +108,23 @@ static void checkHotkey() {
     Model model(server, host);
     QuickDialog quick(server);
     auto dialog = quick.open(false);
-    expect(dialog && !IsWindowVisible(dialog), "hidden native reminder dialog");
+    expect(dialog && !IsWindowVisible(dialog), "hidden direct2d quick reminder bar");
     auto submit = [&] {
-        SendMessageW(dialog, WM_COMMAND, IDOK, 0);
+        quick.submitForTest();
         model.input();
         quick.receive();
     };
-    SetDlgItemTextW(dialog, 111, L"20分钟后喝水");
+    quick.setInputTextForTest(L"20分钟后喝水");
     submit();
-    SetDlgItemTextW(dialog, 111, L"明天8:00出门");
+    quick.setInputTextForTest(L"明天8:00出门");
     submit();
-    expect(IsWindow(dialog) && GetWindowTextLengthW(GetDlgItem(dialog, 112)) > 0,
-           "edited preview committed stale draft");
+    expect(quick.isOpen() && !quick.statusTextForTest().empty(), "edited preview committed stale draft");
     submit();
     Object state;
     model.snapshot(state);
-    expect(!IsWindow(dialog) && state.GetNamedArray(L"todos").Size() == 1 &&
+    expect(!quick.isOpen() && state.GetNamedArray(L"todos").Size() == 1 &&
                field(state.GetNamedArray(L"todos").GetObjectAt(0), L"title") == L"出门",
-           "native reminder confirmation");
+           "direct2d quick reminder confirmation");
     DestroyWindow(host);
 }
 
@@ -1015,6 +1014,8 @@ static void checkAiQuotaSourceRemove() {
         expect(addResp.GetNamedObject(L"aiQuota").GetNamedArray(L"profiles").Size() == 1,
                "added valid ai quota source");
 
+        const auto prevLang = i18n::languageSetting();
+        i18n::setLanguage("zh-CN");
         for (const std::wstring& bad :
              {std::wstring{L"..\\mail-account"}, rootedBase.wstring(), std::wstring{L"C:\\tmp\\target"},
               std::wstring{L""}, std::wstring{L"not-a-valid-hex-id"},
@@ -1029,6 +1030,7 @@ static void checkAiQuotaSourceRemove() {
             }
             expect(rejected, "aiQuotaSourceRemove must reject invalid profile id");
         }
+        i18n::setLanguage(prevLang);
         expect(std::filesystem::exists(mailDpapi), "invalid aiQuotaSourceRemove must leave mail-account.dpapi intact");
         expect(std::filesystem::exists(rootedDpapi), "invalid aiQuotaSourceRemove must leave rooted .dpapi intact");
         expect(std::filesystem::exists(validDpapi), "invalid aiQuotaSourceRemove must leave valid .dpapi intact");

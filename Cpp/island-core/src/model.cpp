@@ -410,23 +410,25 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
         const wchar_t* settingKey;
         const wchar_t* snapshotValueKey;
         const wchar_t* snapshotActiveKey;
-        const wchar_t* label;
+        const char* labelKey;
+        const wchar_t* fallbackLabel;
     };
     static constexpr HotkeySpec kHotkeySpecs[] = {
-        {HotkeySlot::quickReminder, L"QuickReminderHotkey", L"quickHotkey", L"quickHotkeyActive", L"快速提醒快捷键"},
+        {HotkeySlot::quickReminder, L"QuickReminderHotkey", L"quickHotkey", L"quickHotkeyActive",
+         "island.model.hotkey.quickReminder", L"快速提醒快捷键"},
         {HotkeySlot::islandExpand, L"IslandExpandHotkey", L"islandExpandHotkey", L"islandExpandHotkeyActive",
-         L"展开/收起灵动岛快捷键"},
+         "island.model.hotkey.islandExpand", L"展开/收起灵动岛快捷键"},
         {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey", L"islandToggleVisibleHotkey",
-         L"islandToggleVisibleHotkeyActive", L"显示/隐藏灵动岛快捷键"},
+         L"islandToggleVisibleHotkeyActive", "island.model.hotkey.islandToggleVisible", L"显示/隐藏灵动岛快捷键"},
         {HotkeySlot::islandCycle, L"IslandCycleHotkey", L"islandCycleHotkey", L"islandCycleHotkeyActive",
-         L"切换岛面活动快捷键"},
+         "island.model.hotkey.islandCycle", L"切换岛面活动快捷键"},
     };
     if (server.media && !testPipe()) {
         for (const auto& spec : kHotkeySpecs) {
             try {
                 binding.change(spec.slot, Shortcut::parse(field(config, spec.settingKey)));
             } catch (const wchar_t* message) {
-                error = Text(spec.label) + L"：" + message;
+                error = i18n::tr(spec.labelKey, spec.fallbackLabel) + L"：" + message;
             }
         }
         try {
@@ -1356,25 +1358,26 @@ void Model::publish(bool animate) {
         if (selected != L"practice:first" && selected != L"practice:second") selected = L"practice:first";
         next.card = Card::clock;
         next.id = selected;
-        next.title = (selected == L"practice:second") ? L"练习卡片 B" : L"练习卡片 A";
+        next.title = (selected == L"practice:second") ? L"Practice B" : L"Practice A";
+        if (!i18n::isEnglish()) next.title = (selected == L"practice:second") ? L"练习卡片 B" : L"练习卡片 A";
         Text curStep = practice.index < practice.steps.size() ? practice.steps[practice.index] : Text(L"done");
-        next.value = L"手势实操";
+        next.value = i18n::tr("island.model.practice.title", L"手势实操");
         if (curStep == L"clickExpand")
-            next.detail = L"点击胶囊，展开卡片";
+            next.detail = i18n::tr("island.model.practice.clickExpand", L"点击胶囊，展开卡片");
         else if (curStep == L"hoverExpand")
-            next.detail = L"移到胶囊上，展开卡片";
+            next.detail = i18n::tr("island.model.practice.hoverExpand", L"移到胶囊上，展开卡片");
         else if (curStep == L"clickCollapse")
-            next.detail = L"点击卡片空白处，收起";
+            next.detail = i18n::tr("island.model.practice.clickCollapse", L"点击卡片空白处，收起");
         else if (curStep == L"hoverCollapse")
-            next.detail = L"移开指针，收起卡片";
+            next.detail = i18n::tr("island.model.practice.hoverCollapse", L"移开指针，收起卡片");
         else if (curStep == L"swipe")
-            next.detail = L"滚动鼠标滚轮，切换练习卡片";
+            next.detail = i18n::tr("island.model.practice.wheelSwitch", L"滚动鼠标滚轮，切换练习卡片");
         else if (curStep == L"hide")
-            next.detail = L"右键点击，暂时隐藏";
+            next.detail = i18n::tr("island.model.practice.rightClickHide", L"右键点击，暂时隐藏");
         else if (curStep == L"recover")
-            next.detail = L"点击顶部蓝色边条或托盘恢复";
+            next.detail = i18n::tr("island.model.practice.restore", L"点击顶部蓝色边条或托盘恢复");
         else
-            next.detail = L"实操完成，可在控制中心点击完成教程";
+            next.detail = i18n::tr("island.model.practice.done", L"实操完成，可在控制中心点击完成教程");
         next.keepVisible = true;
         next.hidePaused = false;
         next.dockMode = L"Top";
@@ -1385,7 +1388,7 @@ void Model::publish(bool animate) {
     else if (selected == L"inbox") {
         next.card = Card::inbox;
         next.id = L"inbox";
-        next.title = L"通知收件箱";
+        next.title = i18n::tr("island.card.inbox.title", L"通知收件箱");
         next.unreadNotificationCount = notifications.unreadCount();
         next.inboxRows.clear();
         const auto& items = notifications.history.items;
@@ -1407,9 +1410,9 @@ void Model::publish(bool animate) {
     } else if (selected == L"quota") {
         next.card = Card::quota;
         next.id = L"quota";
-        next.title = L"AI 额度";
-        next.detail = L"监控运行中";
-        next.value = L"待刷新";
+        next.title = i18n::tr("island.card.quota.title", L"AI 剩余额度");
+        next.detail = i18n::tr("island.card.quota.monitoring", L"监控运行中");
+        next.value = i18n::tr("island.card.quota.pendingRefresh", L"待刷新");
         next.primary = L"aiQuotaRefresh";
         next.auxiliary = L"settings";
         auto snap = quotaMonitor.snapshot(quotaCfg, quotaSources, testPipe() ? Path{} : directory);
@@ -1443,20 +1446,22 @@ void Model::publish(bool animate) {
                 row.detail = (ms.Size() > 0) ? field(ms.GetObjectAt(0), L"value", row.status) : row.status;
                 if (lowestPct > 100.f && next.quotaRows.empty()) {
                     next.title = row.name;
-                    next.value = row.detail.empty() ? L"已连接" : row.detail;
+                    next.value = row.detail.empty() ? i18n::tr("island.card.quota.connected", L"已连接") : row.detail;
                 }
             }
             next.quotaRows.push_back(std::move(row));
         }
         if (next.quotaRows.empty()) {
-            next.value = snap.GetNamedBoolean(L"pending", false) ? L"读取中" : L"待检测";
+            next.value = snap.GetNamedBoolean(L"pending", false)
+                             ? i18n::tr("island.card.quota.reading", L"读取中")
+                             : i18n::tr("island.card.quota.pendingCheck", L"待检测");
         }
     } else if (selected == L"aiSession") {
         next.card = Card::aiSession;
         next.id = L"aiSession";
-        next.title = L"AI 会话";
-        next.detail = L"暂无活跃会话";
-        next.value = L"空闲";
+        next.title = i18n::tr("island.card.aiSession.title", L"AI 会话");
+        next.detail = i18n::tr("island.card.aiSession.emptyShort", L"暂无活跃会话");
+        next.value = i18n::tr("island.card.aiSession.idle", L"空闲");
         next.primary = L"aiSessionAckAll";
         next.auxiliary = L"aiSessionRefresh";
         next.aiSessionActiveCount = aiSessSnap.activeCount;
@@ -1481,7 +1486,9 @@ void Model::publish(bool animate) {
             if (s.quota.available) {
                 row.remainingQuotaPct = static_cast<float>(s.quota.remainingPct);
                 if (s.quota.remainingPct >= 0.0) {
-                    row.quotaSummary = std::format(L"余量 {:.0f}%", std::clamp(s.quota.remainingPct, 0.0, 100.0));
+                    const auto pctStr = std::format(L"{:.0f}%", std::clamp(s.quota.remainingPct, 0.0, 100.0));
+                    row.quotaSummary =
+                        i18n::trFormat("island.card.aiSession.quotaLeft", L"余量 {pct}", {{L"pct", pctStr}});
                 } else {
                     row.quotaSummary = utf8ToWide(s.quota.detail);
                 }
@@ -1519,9 +1526,10 @@ void Model::publish(bool animate) {
     } else if (selected == L"im") {
         next.card = Card::im;
         next.id = L"im";
-        next.title = L"IM 消息聚合";
-        next.detail = L"暂无未读消息";
-        next.value = std::to_wstring(imSnap.totalUnread) + L" 未读";
+        next.title = i18n::tr("island.card.im.title", L"IM 消息聚合");
+        next.detail = i18n::tr("island.card.im.emptyShort", L"暂无未读消息");
+        next.value = i18n::trFormat("island.card.im.unreadCount", L"{count} 未读",
+                                    {{L"count", std::to_wstring(imSnap.totalUnread)}});
         next.primary = L"imMarkAllRead";
         next.auxiliary = L"imClearRead";
         next.imTotalUnread = imSnap.totalUnread;
@@ -1548,24 +1556,29 @@ void Model::publish(bool animate) {
         if (!next.imRows.empty()) {
             const auto& topConv = next.imRows.front();
             if (imSnap.privacyMode) {
-                next.title = topConv.sourceLabel + L" · 新消息";
+                next.title = i18n::trFormat("island.card.im.newMessage", L"{source} · 新消息",
+                                            {{L"source", topConv.sourceLabel}});
                 next.detail = topConv.preview;
             } else {
                 next.title = L"[" + topConv.sourceLabel + L"] " + topConv.conversation;
                 next.detail = topConv.preview;
             }
-            next.value = std::to_wstring(imSnap.totalUnread) + L" 未读";
+            next.value = i18n::trFormat("island.card.im.unreadCount", L"{count} 未读",
+                                        {{L"count", std::to_wstring(imSnap.totalUnread)}});
         }
     } else if (selected == L"shelf") {
         next.card = Card::shelf;
         next.id = L"shelf";
-        next.title = L"文件暂存台";
-        next.value = std::to_wstring(shelfStore.size()) + L" 项";
-        next.detail = shelfStore.config().mode == shelf::TransferMode::Move ? L"移动模式" : L"复制模式";
+        next.title = i18n::tr("island.card.shelf.title", L"文件暂存台");
+        next.value = i18n::trFormat("island.card.shelf.countCompact", L"{count} 项",
+                                    {{L"count", std::to_wstring(shelfStore.size())}});
+        next.detail = shelfStore.config().mode == shelf::TransferMode::Move
+                          ? i18n::tr("island.card.shelf.modeMove", L"移动模式")
+                          : i18n::tr("island.card.shelf.modeCopy", L"复制模式");
     } else if (selected == L"clipboard") {
         next.card = Card::clipboard;
         next.id = L"clipboard";
-        next.title = L"剪贴板";
+        next.title = i18n::tr("island.card.clipboard.title", L"剪贴板");
         next.clipboardPaused = clipboard.policy().paused;
         next.clipboardAutoPaste = clipboard.policy().autoPaste;
         next.clipboardTotalCount = static_cast<unsigned>(clipboard.totalCount());
@@ -1573,10 +1586,13 @@ void Model::publish(bool animate) {
         next.clipboardHotkey = field(config, L"ClipboardHotkey", L"Ctrl+Shift+V");
         next.clipboardStatus =
             next.clipboardPaused
-                ? L"已暂停"
-                : (clipboard.totalCount() == 0 ? L"暂无记录" : (std::to_wstring(clipboard.totalCount()) + L" 条"));
+                ? i18n::tr("island.card.clipboard.paused", L"已暂停")
+                : (clipboard.totalCount() == 0 ? i18n::tr("island.card.clipboard.emptyCount", L"暂无记录")
+                                               : i18n::trFormat("island.card.clipboard.count", L"{count} 条",
+                                                                {{L"count", std::to_wstring(clipboard.totalCount())}}));
         next.value = next.clipboardStatus;
-        next.detail = clipboard.entries().empty() ? L"复制任意内容即可记录" : clipboard.entries().front().preview;
+        next.detail = clipboard.entries().empty() ? i18n::tr("island.card.clipboard.emptyHint", L"复制任意内容即可记录")
+                                                  : clipboard.entries().front().preview;
         next.clipboardRows.reserve(clipboard.entries().size());
         for (const auto& entry : clipboard.entries()) {
             ClipboardRow row;
@@ -1612,16 +1628,24 @@ void Model::publish(bool animate) {
         next.card = Card::clock;
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        static constexpr const wchar_t* weekdays[]{L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
+        static constexpr const char* weekdayKeys[]{
+            "island.model.weekday.0", "island.model.weekday.1", "island.model.weekday.2", "island.model.weekday.3",
+            "island.model.weekday.4", "island.model.weekday.5", "island.model.weekday.6"};
+        static constexpr const wchar_t* weekdayFallbacks[]{L"周日", L"周一", L"周二", L"周三",
+                                                           L"周四", L"周五", L"周六"};
+        const unsigned dow = std::min<unsigned>(st.wDayOfWeek, 6);
         next.residentClock = tasks.now;
-        next.residentDate = std::to_wstring(st.wMonth) + L"月" + std::to_wstring(st.wDay) + L"日 " +
-                            weekdays[std::min<unsigned>(st.wDayOfWeek, 6)];
+        next.residentDate = i18n::trFormat("island.model.dateFormat", L"{month}月{day}日 {weekday}",
+                                           {{L"month", std::to_wstring(st.wMonth)},
+                                            {L"day", std::to_wstring(st.wDay)},
+                                            {L"weekday", i18n::tr(weekdayKeys[dow], weekdayFallbacks[dow])}});
         next.residentCpu = metrics.cpuPercent;
         next.residentMem = metrics.memPercent;
         if (!batteries.empty()) {
             next.residentDeviceName =
                 batteries.size() > 1
-                    ? (batteries.front().name + L" 等 " + std::to_wstring(batteries.size()) + L" 台设备")
+                    ? i18n::trFormat("island.model.system.moreDevices", L"{name} 等 {count} 台设备",
+                                     {{L"name", batteries.front().name}, {L"count", std::to_wstring(batteries.size())}})
                     : batteries.front().name;
             next.residentDeviceBattery = batteries.front().percent;
         }
@@ -1632,18 +1656,19 @@ void Model::publish(bool animate) {
         unsigned mode = slots.empty() ? 0 : slots[residentSlot % slots.size()];
         next.residentPage = mode;
         if (mode == 1) {
-            next.title = L"系统占用";
+            next.title = i18n::tr("island.model.system.usage", L"系统占用");
             next.value = metrics.cpuPercent >= 0 ? (std::to_wstring(metrics.cpuPercent) + L"%")
                                                  : (std::to_wstring(metrics.memPercent) + L"%");
             next.detail = (metrics.cpuPercent >= 0 ? (L"CPU " + std::to_wstring(metrics.cpuPercent) + L"% · ") : L"") +
-                          L"内存 " + std::to_wstring(metrics.memPercent) + L"%";
+                          i18n::tr("island.card.clock.mem", L"内存") + L" " + std::to_wstring(metrics.memPercent) +
+                          L"%";
         } else if (mode == 2 && !batteries.empty()) {
             const auto& bat = batteries.front();
             next.title = bat.name;
             next.value = std::to_wstring(bat.percent) + L"%";
-            next.detail = L"无线设备电量";
+            next.detail = i18n::tr("island.model.system.wirelessBattery", L"无线设备电量");
         } else {
-            next.title = L"本地时间";
+            next.title = i18n::tr("island.model.system.localTime", L"本地时间");
             next.value = tasks.now;
             next.detail = tasks.today;
         }
@@ -1691,9 +1716,10 @@ void Model::publish(bool animate) {
         row.id = item.id;
         row.path = item.path;
         row.displayName = item.displayName;
-        row.sizeText = item.isDirectory
-                           ? (std::to_wstring(item.fileCount) + L" 项 · " + shelf::formatByteSize(item.sizeBytes))
-                           : shelf::formatByteSize(item.sizeBytes);
+        row.sizeText = item.isDirectory ? i18n::trFormat("island.model.shelfSummary", L"{count} 项 · {mode}",
+                                                         {{L"count", std::to_wstring(item.fileCount)},
+                                                          {L"mode", shelf::formatByteSize(item.sizeBytes)}})
+                                        : shelf::formatByteSize(item.sizeBytes);
         row.fileCount = item.fileCount;
         row.isDirectory = item.isDirectory;
         row.missing = item.missing;
@@ -2709,12 +2735,15 @@ void Model::preview(View command, const Object& value) {
     auto kind = field(value, L"kind");
     if (command == L"osdPreview") {
         require(server.osdEnabled, L"系统提示已关闭");
-        card.title = kind == L"num"        ? L"小键盘锁定"
-                     : kind == L"mic"      ? L"麦克风"
-                     : kind == L"touchpad" ? L"触控板"
-                                           : L"大写锁定";
+        card.title = kind == L"num"        ? i18n::tr("island.model.system.numLock", L"小键盘锁定")
+                     : kind == L"mic"      ? i18n::tr("island.model.system.mic", L"麦克风")
+                     : kind == L"touchpad" ? i18n::tr("island.model.system.touchpad", L"触控板")
+                                           : i18n::tr("island.model.system.capsLock", L"大写锁定");
         bool on = value.GetNamedBoolean(L"on", true);
-        card.value = kind == L"mic" ? (on ? L"已静音" : L"已取消静音") : (on ? L"已开启" : L"已关闭");
+        card.value = kind == L"mic" ? (on ? i18n::tr("island.model.system.muted", L"已静音")
+                                          : i18n::tr("island.model.system.unmuted", L"已取消静音"))
+                                    : (on ? i18n::tr("island.model.system.enabled", L"已开启")
+                                          : i18n::tr("island.model.system.disabled", L"已关闭"));
         card.running = on;
     } else if (command == L"devicePreview") {
         require(config.GetNamedBoolean(L"DeviceRemindersEnabled") && !config.GetNamedBoolean(L"PauseNotifications"),
@@ -2723,10 +2752,10 @@ void Model::preview(View command, const Object& value) {
     } else {
         require(config.GetNamedBoolean(L"NotificationsEnabled") && !config.GetNamedBoolean(L"PauseNotifications"),
                 L"通知已暂停");
-        card.title = L"点屿 · 通知预览";
+        card.title = i18n::tr("island.card.notice.previewTitle", L"点屿 · 通知预览");
         card.value = tasks.now;
     }
-    card.detail = L"模拟提示";
+    card.detail = i18n::tr("island.card.notice.simulatedTitle", L"模拟提示");
     notice = std::move(card);
     noticeKind = command;
     noticeTimer.start(GetTickCount64(), 3000, timingConfig(), server.alertPaused.load(std::memory_order_acquire));
@@ -3458,7 +3487,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         } else if (command == L"aiQuotaSourceRemove") {
             require(!invalidSettings, L"设置文件异常，原文件已保留");
             auto id = field(value, L"id");
-            require(AiQuotaMonitor::isValidProfileId(id), L"来源 ID 格式无效");
+            requireTr(AiQuotaMonitor::isValidProfileId(id), "island.model.err.invalidSourceId", L"来源 ID 格式无效");
             auto next = Object::Parse(config.Stringify());
             auto list = next.GetNamedArray(L"AiQuotaSources", Array{});
             Array updated;
@@ -4626,7 +4655,7 @@ void Model::input() {
                 value.SetNamedValue(L"kind", str(event.command));
                 value.SetNamedValue(L"on", flag(event.id == L"on"));
                 preview(L"osdPreview", value);
-                notice.detail = L"系统状态";
+                notice.detail = i18n::tr("island.card.notice.systemStatus", L"系统状态");
                 noticeTimer.start(GetTickCount64(), 2500, timingConfig(),
                                   server.alertPaused.load(std::memory_order_acquire));
                 publish(true);
@@ -4640,13 +4669,17 @@ void Model::input() {
                 renderFaulted = true;
                 renderFaultReason = event.id;
                 renderFaultCount = static_cast<unsigned>(event.revision);
-                error = L"灵动岛渲染已暂停：" + (event.id.empty() ? Text(L"连续渲染失败") : event.id);
+                const Text reason =
+                    event.id.empty() ? i18n::tr("island.model.render.repeatedFailure", L"连续渲染失败") : event.id;
+                error = i18n::trFormat("island.model.render.pausedWithReason", L"灵动岛渲染已暂停：{reason}",
+                                       {{L"reason", reason}});
                 SetEvent(server.wake.get());
             } else if (event.command == L"renderRecovered") {
                 renderFaulted = false;
                 renderFaultReason.clear();
                 renderFaultCount = 0;
-                if (error.starts_with(L"灵动岛渲染已暂停")) error.clear();
+                const auto pausedPrefix = i18n::tr("island.model.render.paused", L"灵动岛渲染已暂停");
+                if (error.starts_with(L"灵动岛渲染已暂停") || error.starts_with(pausedPrefix)) error.clear();
                 SetEvent(server.wake.get());
             } else if (event.command == L"dismissNotice") {
                 if (event.id == L"interacted") {
@@ -5655,10 +5688,10 @@ bool Model::presentCalendarCard(View component, Activity& card) const {
     card.displayIndeterminate = false;
     card.buttons.clear();
     if (calendarSync.config().oneClickJoinEnabled && calendar_sync::isSafeMeetingUrl(rem.meetingUrl)) {
-        card.buttons.push_back({L"calendar/join", L"立即入会", true});
+        card.buttons.push_back({L"calendar/join", i18n::tr("island.model.calendar.joinNow", L"立即入会"), true});
     }
-    card.buttons.push_back({L"calendar/snooze", L"5 分钟后提醒", true});
-    card.buttons.push_back({L"calendar/dismiss", L"知道了", true});
+    card.buttons.push_back({L"calendar/snooze", i18n::tr("island.model.calendar.snooze5m", L"5 分钟后提醒"), true});
+    card.buttons.push_back({L"calendar/dismiss", i18n::tr("island.model.calendar.dismiss", L"知道了"), true});
     return true;
 }
 
@@ -5868,20 +5901,22 @@ bool Model::reloadSettingsFromDisk() {
     struct HotkeySpec {
         HotkeySlot slot;
         const wchar_t* settingKey;
-        const wchar_t* label;
+        const char* labelKey;
+        const wchar_t* fallbackLabel;
     };
     static constexpr HotkeySpec kHotkeySpecs[] = {
-        {HotkeySlot::quickReminder, L"QuickReminderHotkey", L"快速提醒快捷键"},
-        {HotkeySlot::islandExpand, L"IslandExpandHotkey", L"展开/收起灵动岛快捷键"},
-        {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey", L"显示/隐藏灵动岛快捷键"},
-        {HotkeySlot::islandCycle, L"IslandCycleHotkey", L"切换岛面活动快捷键"},
+        {HotkeySlot::quickReminder, L"QuickReminderHotkey", "island.model.hotkey.quickReminder", L"快速提醒快捷键"},
+        {HotkeySlot::islandExpand, L"IslandExpandHotkey", "island.model.hotkey.islandExpand", L"展开/收起灵动岛快捷键"},
+        {HotkeySlot::islandToggleVisible, L"IslandToggleVisibleHotkey", "island.model.hotkey.islandToggleVisible",
+         L"显示/隐藏灵动岛快捷键"},
+        {HotkeySlot::islandCycle, L"IslandCycleHotkey", "island.model.hotkey.islandCycle", L"切换岛面活动快捷键"},
     };
     if (server.media && !testPipe()) {
         for (const auto& spec : kHotkeySpecs) {
             try {
                 binding.change(spec.slot, Shortcut::parse(field(config, spec.settingKey)));
             } catch (const wchar_t* message) {
-                error = Text(spec.label) + L"：" + message;
+                error = i18n::tr(spec.labelKey, spec.fallbackLabel) + L"：" + message;
             }
         }
         try {
@@ -6238,10 +6273,14 @@ void Model::tick() {
             const bool activeState = isMic ? ev.microphone.value_or(false) : ev.touchpad.value_or(false);
             notice = Activity{};
             notice.card = Card::notice;
-            notice.title = isMic ? L"麦克风" : L"触控板";
+            notice.title = isMic ? i18n::tr("island.model.system.mic", L"麦克风")
+                                 : i18n::tr("island.model.system.touchpad", L"触控板");
             notice.running = activeState;
-            notice.value = isMic ? (activeState ? L"已静音" : L"未静音") : (activeState ? L"已开启" : L"已关闭");
-            notice.detail = L"系统状态";
+            notice.value = isMic ? (activeState ? i18n::tr("island.model.system.muted", L"已静音")
+                                                : i18n::tr("island.model.system.notMuted", L"未静音"))
+                                 : (activeState ? i18n::tr("island.model.system.enabled", L"已开启")
+                                                : i18n::tr("island.model.system.disabled", L"已关闭"));
+            notice.detail = i18n::tr("island.card.notice.systemStatus", L"系统状态");
             noticeKind = L"osdPreview";
             noticeTimer.start(now, 2500, timing, alertPausedNow);
             changed = true;

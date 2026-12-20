@@ -3,6 +3,7 @@
 #include "a11y_policy.h"
 #include "island_interaction.h"
 #include "i18n.h"
+#include "activity_pills.h"
 #include "uia_focus.h"
 #include "accessible_palette.h"
 #include "quota_logos.h"
@@ -304,13 +305,18 @@ struct Renderer::Resources {
             if (uiFmtCache.size() >= 32) uiFmtCache.clear();
             ComPtr<IDWriteTextFormat> fmt;
             const wchar_t* locW = cachedLocaleW.empty() ? L"zh-CN" : cachedLocaleW.c_str();
-            if (FAILED(write->CreateTextFormat(mono ? L"Consolas" : L"Microsoft YaHei UI", nullptr, wt,
+            if (FAILED(write->CreateTextFormat(mono ? L"Consolas" : i18n::uiFontFamily(), nullptr, wt,
                                                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, scaledSz, locW,
                                                &fmt)))
                 return;
             fmt->SetTextAlignment(align);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            ComPtr<IDWriteInlineObject> ellipsis;
+            if (SUCCEEDED(write->CreateEllipsisTrimmingSign(fmt.Get(), &ellipsis)) && ellipsis) {
+                DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                fmt->SetTrimming(&trim, ellipsis.Get());
+            }
             fmtPtr = fmt.Get();
             uiFmtCache.emplace(fmtKey, std::move(fmt));
         }
@@ -818,6 +824,8 @@ struct Renderer::Resources {
         if (cachedLocale == loc) return;
         cachedLocale = std::move(loc);
         cachedLocaleW = i18n::currentLocaleW();
+        uiFmtCache.clear();
+        stripLayoutCache.clear();
         for (auto& c : cached)
             c.clear();
         for (size_t i = 0; i < labels.size(); ++i) {
@@ -1380,7 +1388,9 @@ struct Renderer::Resources {
     void paintNotice(const Frame& frame) {
         const auto& card = *frame.activity;
         const bool device = card.device != DeviceKind::none;
-        const bool system = frame.bottom || (!device && card.detail == L"系统状态");
+        const bool system =
+            frame.bottom || (!device && (card.detail == L"系统状态" || card.detail == L"System Status" ||
+                                         card.detail == i18n::tr("island.card.notice.systemStatus", L"System Status")));
         const bool otp = !device && !system && card.value.size() >= 4 && card.value.size() <= 8 &&
                          std::ranges::all_of(card.value, [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; });
         const float w = frame.bottom ? 240.f : device ? 276.f : system ? 220.f : 404.f;
@@ -1404,8 +1414,8 @@ struct Renderer::Resources {
                 dc->DrawBitmap(deviceIcon.Get(), RectF(11, cy - 14, 39, cy + 14), 1.f,
                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             } else {
-                const bool caps = card.title.contains(L"大写");
-                const bool num = card.title.contains(L"数字");
+                const bool caps = card.title.contains(L"大写") || card.title.contains(L"Caps");
+                const bool num = card.title.contains(L"数字") || card.title.contains(L"Num");
                 drawQuotaArc(22, cy, 10, 2, card.running ? 100.f : 0.f, tone, 1.f);
                 drawCachedText(44,
                                caps           ? L"A"
@@ -1434,7 +1444,9 @@ struct Renderer::Resources {
             Matrix3x2F origin{};
             dc->GetTransform(&origin);
             drawPillButton({w - 102, cy - 19, 84, 38}, true, frame.hover == Control::surface,
-                           frame.pressed == Control::surface, L"复制", 45, 1.f, origin, 14, pal.accentSky);
+                           frame.pressed == Control::surface,
+                           i18n::tr("island.card.notice.btn.copy", i18n::isEnglish() ? L"Copy" : L"复制"), 45, 1.f,
+                           origin, 14, pal.accentSky);
             return;
         }
         const float tileX = 17, tileSize = 42, tileY = cy - tileSize / 2;
@@ -1601,15 +1613,19 @@ struct Renderer::Resources {
     }
 
     static std::wstring timerState(const Activity& card) {
-        if (card.primary == L"restart") return L"已完成";
-        if (card.primary == L"next") return L"等待继续";
-        if (!card.running) return L"已暂停";
-        return card.timerIndefinite ? L"秒表" : L"计时中";
+        const bool en = i18n::isEnglish();
+        if (card.primary == L"restart") return i18n::tr("island.card.timer.done", en ? L"Done" : L"已完成");
+        if (card.primary == L"next") return i18n::tr("island.card.timer.waiting", en ? L"Waiting" : L"等待继续");
+        if (!card.running) return i18n::tr("island.card.timer.paused", en ? L"Paused" : L"已暂停");
+        return card.timerIndefinite ? i18n::tr("island.card.timer.stopwatch", en ? L"Stopwatch" : L"秒表")
+                                    : i18n::tr("island.card.timer.running", en ? L"Running" : L"计时中");
     }
 
     static std::wstring quotaSummary(const QuotaRow& row) {
         if (row.hourPct < 0 && row.weekPct < 0) return row.detail.empty() ? row.status : row.detail;
-        return L"5h " + formatQuotaPct(row.hourPct) + L"   周 " + formatQuotaPct(row.weekPct);
+        return i18n::trFormat("island.card.quota.summary",
+                              {{L"hour", formatQuotaPct(row.hourPct)}, {L"week", formatQuotaPct(row.weekPct)}},
+                              i18n::isEnglish() ? L"5h {hour}   Wk {week}" : L"5h {hour}   周 {week}");
     }
 
     static float activityPercent(const Activity& card) {
@@ -1709,8 +1725,10 @@ struct Renderer::Resources {
                 const int pct = i ? card.residentMem : card.residentCpu;
                 const float x = w * (i ? 0.75f : 0.25f);
                 const bool wide = w >= 210.f;
+                const auto memCompact =
+                    i18n::tr("island.card.clock.memCompact", i18n::isEnglish() ? L"MEM " : L"内存  ");
                 const auto label =
-                    std::wstring(wide ? (i ? L"内存  " : L"CPU  ") : L"") + formatQuotaPct(static_cast<float>(pct));
+                    std::wstring(wide ? (i ? memCompact : L"CPU  ") : L"") + formatQuotaPct(static_cast<float>(pct));
                 const float left = x - (wide ? 45.f : 29.f);
                 drawQuotaArc(left + 8, cy, 7, 2, static_cast<float>(pct), i ? pal.accentLilac : pal.accentSky, alpha);
                 drawCachedText(40 + i, label, wide ? 13.f : 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, left + 21, 0,
@@ -1740,7 +1758,9 @@ struct Renderer::Resources {
             dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 24.f, cy + 4.f), 4.f, 4.f), ink.Get(), 1.6f);
             dc->DrawLine(Point2F(12.5f, cy + 4.f), Point2F(25.5f, cy + 4.f), ink.Get(), 1.5f);
             dc->FillEllipse(Ellipse(Point2F(19.f, cy + 6.5f), 1.6f, 1.6f), ink.Get());
-            std::wstring_view src = card.inboxRows.empty() ? std::wstring_view(L"通知收件箱")
+            const std::wstring inboxFallback =
+                i18n::tr("island.card.inbox.title", i18n::isEnglish() ? L"Notifications" : L"通知收件箱");
+            std::wstring_view src = card.inboxRows.empty() ? std::wstring_view(inboxFallback)
                                                            : std::wstring_view(card.inboxRows.front().title.empty()
                                                                                    ? card.inboxRows.front().appName
                                                                                    : card.inboxRows.front().title);
@@ -1748,8 +1768,13 @@ struct Renderer::Resources {
             drawCachedText(18, src, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, leadW, h,
                            DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
             if (slots.showTrailing) {
+                const bool en = i18n::isEnglish();
                 std::wstring badge =
-                    hasUnread ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 未读") : L"已读";
+                    hasUnread
+                        ? i18n::trFormat("island.card.inbox.unreadCompact",
+                                         {{L"count", persistent::formatUnreadBadge(card.unreadNotificationCount)}},
+                                         en ? L"{count} new" : L"{count} 未读")
+                        : i18n::tr("island.card.inbox.readCompact", en ? L"Read" : L"已读");
                 drawCachedText(21, badge, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f, slots.trailingW, h,
                                DWRITE_TEXT_ALIGNMENT_TRAILING, hasUnread ? apple_hig::kSystemBlue : 0x8d97a6u, alpha,
                                true);
@@ -1770,8 +1795,11 @@ struct Renderer::Resources {
             drawCachedText(18, previewSrc, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_MEDIUM, 33.f, 0.f, leadW,
                            h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
             if (slots.showTrailing) {
-                std::wstring badge = card.clipboardStatus.empty() ? (std::to_wstring(card.clipboardTotalCount) + L" 条")
-                                                                  : card.clipboardStatus;
+                std::wstring badge = card.clipboardStatus.empty()
+                                         ? i18n::trFormat("island.card.clipboard.count",
+                                                          {{L"count", std::to_wstring(card.clipboardTotalCount)}},
+                                                          i18n::isEnglish() ? L"{count} items" : L"{count} 条")
+                                         : card.clipboardStatus;
                 drawCachedText(21, badge, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f, slots.trailingW, h,
                                DWRITE_TEXT_ALIGNMENT_TRAILING, accent, alpha, true);
             }
@@ -1785,12 +1813,19 @@ struct Renderer::Resources {
             ink->SetOpacity(alpha);
             dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.f, 26.f, cy + 6.f), 2.5f, 2.5f), ink.Get(), 1.6f);
             dc->DrawLine(Point2F(17.f, cy), Point2F(23.f, cy), ink.Get(), 1.4f);
-            std::wstring titleText = hoverDrop ? L"松开以暂存文件" : (card.title.empty() ? L"文件暂存台" : card.title);
+            const bool en = i18n::isEnglish();
+            std::wstring titleText =
+                hoverDrop
+                    ? i18n::tr("island.card.shelf.dropCompact", en ? L"Drop to stage files" : L"松开以暂存文件")
+                    : (card.title.empty() ? i18n::tr("island.card.shelf.title", en ? L"File Shelf" : L"文件暂存台")
+                                          : card.title);
             const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 34.f);
             drawCachedText(18, titleText, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_MEDIUM, 34.f, 0.f, leadW,
                            h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
             if (slots.showTrailing) {
-                std::wstring countText = std::to_wstring(card.shelfRows.size()) + L" 项";
+                std::wstring countText = i18n::trFormat("island.card.shelf.countCompact",
+                                                        {{L"count", std::to_wstring(card.shelfRows.size())}},
+                                                        en ? L"{count} items" : L"{count} 项");
                 drawCachedText(21, countText, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f,
                                slots.trailingW, h, DWRITE_TEXT_ALIGNMENT_TRAILING, accent, alpha, true);
             }
@@ -1810,8 +1845,10 @@ struct Renderer::Resources {
                     : (card.residentQuotaPct >= 0 ? static_cast<float>(card.residentQuotaPct) : -1.f);
             const bool showQuotaRing = !awaiting && quotaPct >= 0.f;
             const auto slots = apple_hig::computeCompactSlots(w, showQuotaRing ? 66.f : 72.f, 14.f);
+            const bool en = i18n::isEnglish();
+            const std::wstring aiFallback = i18n::tr("island.card.aiSession.title", en ? L"AI Sessions" : L"AI 会话");
             std::wstring_view titleSrc =
-                card.title.empty() ? std::wstring_view(L"AI 会话") : std::wstring_view(card.title);
+                card.title.empty() ? std::wstring_view(aiFallback) : std::wstring_view(card.title);
             const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 35.f);
             drawCachedText(18, titleSrc, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f,
                            leadW, h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
@@ -1826,8 +1863,12 @@ struct Renderer::Resources {
                                    ringCol, alpha, true);
                 } else {
                     std::wstring approvalBadge =
-                        awaiting ? (std::to_wstring(std::max(1u, card.aiSessionApprovalCount)) + L" 待批")
-                                 : (card.value.empty() ? L"待命" : card.value);
+                        awaiting
+                            ? i18n::trFormat("island.card.aiSession.pendingCompact",
+                                             {{L"count", std::to_wstring(std::max(1u, card.aiSessionApprovalCount))}},
+                                             en ? L"{count} pending" : L"{count} 待批")
+                            : (card.value.empty() ? i18n::tr("island.card.aiSession.standby", en ? L"Standby" : L"待命")
+                                                  : card.value);
                     drawCachedText(21, approvalBadge, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f,
                                    slots.trailingW, h, DWRITE_TEXT_ALIGNMENT_TRAILING, dotColor, alpha, true);
                 }
@@ -1842,14 +1883,17 @@ struct Renderer::Resources {
             dc->FillEllipse(Ellipse(Point2F(21.f, cy), 8.f, 8.f), ink.Get());
             ink->SetOpacity(alpha);
             dc->FillEllipse(Ellipse(Point2F(21.f, cy), 4.2f, 4.2f), ink.Get());
+            const bool en = i18n::isEnglish();
+            const std::wstring imFallback = i18n::tr("island.card.im.title", en ? L"IM Inbox" : L"IM 消息聚合");
             std::wstring_view titleSrc =
-                card.title.empty() ? std::wstring_view(L"IM 消息聚合") : std::wstring_view(card.title);
+                card.title.empty() ? std::wstring_view(imFallback) : std::wstring_view(card.title);
             const float leadW = std::max(24.f, slots.leadingX + slots.leadingW - 35.f);
             drawCachedText(18, titleSrc, apple_hig::kCompactTitleFontDip, DWRITE_FONT_WEIGHT_SEMI_BOLD, 35.f, 0.f,
                            leadW, h, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
             if (slots.showTrailing) {
+                const std::wstring zeroUnread = i18n::tr("island.card.im.zeroUnread", en ? L"0 unread" : L"0 未读");
                 std::wstring_view badgeSrc =
-                    card.value.empty() ? std::wstring_view(L"0 未读") : std::wstring_view(card.value);
+                    card.value.empty() ? std::wstring_view(zeroUnread) : std::wstring_view(card.value);
                 drawCachedText(21, badgeSrc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, slots.trailingX, 0.f, slots.trailingW,
                                h, DWRITE_TEXT_ALIGNMENT_TRAILING, srcColor, alpha, true);
             }
@@ -1870,7 +1914,7 @@ struct Renderer::Resources {
                 if (card.displayProgress >= 0)
                     value = formatQuotaPct(card.displayProgress * 100);
                 else if (card.displayIndeterminate)
-                    value = L"处理中";
+                    value = i18n::tr("island.card.extension.working", i18n::isEnglish() ? L"Working…" : L"处理中");
             }
             if (auto* icon = card.displayIcon.empty() ? nullptr : ensureDisplayIcon(card.displayIcon)) {
                 dc->DrawBitmap(icon, RectF(11, cy - 10, 31, cy + 10), alpha, D2D1_INTERPOLATION_MODE_LINEAR);
@@ -1886,7 +1930,10 @@ struct Renderer::Resources {
                     dc->DrawLine(Point2F(x, cy - 3), Point2F(x, cy + 3), ink.Get(), 2);
             } else
                 dc->FillEllipse(Ellipse(Point2F(21, cy), 2.5f, 2.5f), ink.Get());
-            if (card.card == Card::todo && value.empty()) value = std::to_wstring(card.todoRows.size()) + L" 项";
+            if (card.card == Card::todo && value.empty())
+                value =
+                    i18n::trFormat("island.card.todo.compactCount", {{L"count", std::to_wstring(card.todoRows.size())}},
+                                   i18n::isEnglish() ? L"{count} items" : L"{count} 项");
         }
         const bool longTime = card.card == Card::timer && value.size() > 5;
         const auto slots = apple_hig::computeCompactSlots(w, value.empty() ? 0.f : (longTime ? 96.f : 74.f), 14.f);
@@ -1957,6 +2004,7 @@ struct Renderer::Resources {
 
     void paintExpandedActivity(const Frame& frame, float ea, float headerAlpha, float cardH = ActivityLayout::height) {
         const auto& card = *frame.activity;
+        const auto pills = currentActivityPillMetrics(card.clipboardPaused);
         const float w = ActivityLayout::width, h = cardH;
         const float outerRad = apple_hig::expandedRadiusForHeight(h, card.radius);
         const float containerRad = apple_hig::concentricInnerRadius(outerRad, apple_hig::kExpandedPaddingDip);
@@ -1984,7 +2032,7 @@ struct Renderer::Resources {
             constexpr float width = w - 36;
             const bool showCalCountdown = isCalReminder && !card.value.empty();
             drawCachedText(18, card.title, 16.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, titleX, 9,
-                           w - titleX - ((hasLink || showCalCountdown) ? 116 : 50), 28, DWRITE_TEXT_ALIGNMENT_LEADING,
+                           w - titleX - ((hasLink || showCalCountdown) ? 126 : 50), 28, DWRITE_TEXT_ALIGNMENT_LEADING,
                            0xffffffu, headerAlpha);
             if (showCalCountdown) {
                 const unsigned cdColor =
@@ -1992,14 +2040,15 @@ struct Renderer::Resources {
                 drawCachedText(60, card.value, 15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 114, 10, 66, 24,
                                DWRITE_TEXT_ALIGNMENT_TRAILING, cdColor, headerAlpha, true);
             } else if (hasLink) {
-                drawCachedText(60, L"打开 ↗", 13, DWRITE_FONT_WEIGHT_MEDIUM, w - 108, 10, 58, 24,
-                               DWRITE_TEXT_ALIGNMENT_TRAILING, apple_hig::kSystemBlue, headerAlpha);
+                drawCachedText(60, i18n::tr("island.card.extension.openLink", L"打开 ↗"), 13, DWRITE_FONT_WEIGHT_MEDIUM,
+                               w - 118, 10, 68, 24, DWRITE_TEXT_ALIGNMENT_TRAILING, apple_hig::kSystemBlue,
+                               headerAlpha);
             }
             const float buttonsTop = card.buttons.empty() ? h - 14 : h - 53;
             const float bottom = buttonsTop - (hasProgress ? 22 : 0);
             if (hasProgress) {
                 const float py = bottom + 8;
-                constexpr float barW = width - 64;
+                constexpr float barW = width - 76;
                 const unsigned barAccent = isCalReminder ? apple_hig::kSystemOrange : apple_hig::kSystemBlue;
                 ink->SetColor(ColorF(barAccent));
                 ink->SetOpacity(0.22f * ea);
@@ -2014,8 +2063,9 @@ struct Renderer::Resources {
                 const std::wstring rightLabel =
                     isCalReminder && !card.value.empty()
                         ? card.value
-                        : (card.displayIndeterminate ? L"处理中" : formatQuotaPct(frac * 100));
-                drawCachedText(59, rightLabel, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 80, bottom, 62, 22,
+                        : (card.displayIndeterminate ? i18n::tr("island.card.extension.working", L"处理中")
+                                                     : formatQuotaPct(frac * 100));
+                drawCachedText(59, rightLabel, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 92, bottom, 74, 22,
                                DWRITE_TEXT_ALIGNMENT_TRAILING, barAccent, ea, true);
             }
             const float feedbackSpace = card.extensionFeedback.empty() ? 0.f : 16.f;
@@ -2081,32 +2131,43 @@ struct Renderer::Resources {
                            DWRITE_TEXT_ALIGNMENT_CENTER, tint, ea, true);
             if (!card.primary.empty()) {
                 auto btns = ActivityLayout::timerButtons(w, h);
-                std::wstring primaryLabel = card.primary == L"pause"     ? L"暂停"
-                                            : card.primary == L"next"    ? L"下一阶段"
-                                            : card.primary == L"restart" ? L"重新开始"
-                                                                         : L"继续";
-                std::wstring auxLabel = card.auxiliary == L"lap"       ? L"计次"
-                                        : card.auxiliary == L"extend5" ? L"+5分"
-                                                                       : L"重置";
+                std::wstring primaryLabel =
+                    card.primary == L"pause"     ? i18n::tr("island.card.timer.btn.pause", L"暂停")
+                    : card.primary == L"next"    ? i18n::tr("island.card.timer.btn.next", L"下一阶段")
+                    : card.primary == L"restart" ? i18n::tr("island.card.timer.btn.restart", L"重新开始")
+                                                 : i18n::tr("island.card.timer.btn.resume", L"继续");
+                std::wstring auxLabel = card.auxiliary == L"lap" ? i18n::tr("island.card.timer.btn.lap", L"计次")
+                                        : card.auxiliary == L"extend5"
+                                            ? i18n::tr("island.card.timer.btn.extend5", L"+5分")
+                                            : i18n::tr("island.card.timer.btn.reset", L"重置");
                 drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
                                primaryLabel, 23, ea, origin, 14.f, tint);
                 drawPillButton(btns[1].second, false, frame.hover == Control::auxiliary,
                                frame.pressed == Control::auxiliary, auxLabel, 24, ea, origin);
                 drawPillButton(btns[2].second, false, frame.hover == Control::settings,
-                               frame.pressed == Control::settings, L"设置", 48, ea, origin);
+                               frame.pressed == Control::settings, i18n::tr("island.card.timer.btn.settings", L"设置"),
+                               48, ea, origin);
             }
             return;
         }
 
         if (card.card == Card::todo) {
             drawQuotaArc(26, 23, 8, 2.5f, activityPercent(card), pal.accentSky, headerAlpha);
-            const auto summary = L"待办  " + std::to_wstring(card.todoRows.size());
-            drawCachedText(49, summary, 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 43, 10, 108, 26,
+            const auto newBox = ActivityLayout::todoNewBox(w, pills);
+            const auto summary = i18n::trFormat("island.card.todo.header", L"待办  {count}",
+                                                {{L"count", std::to_wstring(card.todoRows.size())}});
+            drawCachedText(49, summary, 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 43, 10, 114, 26,
                            DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentSky, headerAlpha);
-            drawCachedText(50, L"已完成 " + std::to_wstring(card.todoDoneCount) + L" 项", 12, DWRITE_FONT_WEIGHT_MEDIUM,
-                           151, 11, 142, 24, DWRITE_TEXT_ALIGNMENT_TRAILING, pal.accentMuted, headerAlpha);
-            drawPillButton(ActivityLayout::todoNewBox(w), true, frame.hover == Control::todoNew,
-                           frame.pressed == Control::todoNew, L"+ 新建", 51, headerAlpha, origin, 11.f, pal.accentSky);
+            const float doneX = 159.f;
+            const float doneW = std::max(40.f, newBox.left - doneX - 8.f);
+            drawCachedText(50,
+                           i18n::trFormat("island.card.todo.doneCount", L"已完成 {count} 项",
+                                          {{L"count", std::to_wstring(card.todoDoneCount)}}),
+                           12, DWRITE_FONT_WEIGHT_MEDIUM, doneX, 11, doneW, 24, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                           pal.accentMuted, headerAlpha);
+            drawPillButton(newBox, true, frame.hover == Control::todoNew, frame.pressed == Control::todoNew,
+                           i18n::tr("island.card.todo.btn.new", L"+ 新建"), 51, headerAlpha, origin, 11.f,
+                           pal.accentSky);
 
             int total = static_cast<int>(card.todoRows.size());
             int maxScroll = std::max(0, total - 3);
@@ -2155,7 +2216,7 @@ struct Renderer::Resources {
                 drawCachedText(52, moreTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, h - 28.f, 200.f, 20.f,
                                DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentMuted, ea);
             }
-            auto footer = ActivityLayout::todoFooterBox(w, h);
+            auto footer = ActivityLayout::todoFooterBox(w, h, pills);
             bool footHot = frame.hover == Control::todoManage || frame.pressed == Control::todoManage;
             if (footHot) {
                 ink->SetColor(ColorF(ColorF::White));
@@ -2165,31 +2226,39 @@ struct Renderer::Resources {
                                 10.f, 10.f),
                     ink.Get());
             }
-            drawCachedText(53, L"管理清单 ›", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width,
-                           footer.height, DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
+            drawCachedText(53, i18n::tr("island.card.todo.btn.manage", L"管理清单 ›"), 11.5f, DWRITE_FONT_WEIGHT_MEDIUM,
+                           footer.left, footer.top, footer.width, footer.height, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                           footHot ? 0xffffffu : 0xb0bac8u, ea);
             return;
         }
 
         // ---- 3b. 通知收件箱展开卡（ColorOS 17 Tier L：404×168，3 行滚轮可滚动清单）----
         if (card.card == Card::inbox) {
-            drawCachedText(49, L"通知收件箱", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, 100.f, 22.f,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
-            std::wstring unreadTxt = card.unreadNotificationCount > 0
-                                         ? (persistent::formatUnreadBadge(card.unreadNotificationCount) + L" 条未读")
-                                         : L"全部已读";
-            drawCachedText(50, unreadTxt, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, 110.f, 12.f, std::max(40.f, w - 232.f),
-                           22.f, DWRITE_TEXT_ALIGNMENT_TRAILING,
-                           card.unreadNotificationCount > 0 ? 0x6cb8ffu : 0x9aa4b2u, ea);
-            drawPillButton(ActivityLayout::inboxMarkAllBox(w), false, frame.hover == Control::inboxMarkAllRead,
-                           frame.pressed == Control::inboxMarkAllRead, L"全部已读", 51,
+            const auto markAllBox = ActivityLayout::inboxMarkAllBox(w, pills);
+            drawCachedText(49, i18n::tr("island.card.inbox.title", L"通知收件箱"), 11.5f, DWRITE_FONT_WEIGHT_MEDIUM,
+                           18.f, 12.f, 118.f, 22.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
+            std::wstring unreadTxt =
+                card.unreadNotificationCount > 0
+                    ? i18n::trFormat("island.card.inbox.unreadExpanded", L"{count} 条未读",
+                                     {{L"count", persistent::formatUnreadBadge(card.unreadNotificationCount)}})
+                    : i18n::tr("island.card.inbox.allRead", L"全部已读");
+            const float unreadX = 138.f;
+            const float unreadW = std::max(40.f, markAllBox.left - unreadX - 8.f);
+            drawCachedText(50, unreadTxt, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, unreadX, 12.f, unreadW, 22.f,
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, card.unreadNotificationCount > 0 ? 0x6cb8ffu : 0x9aa4b2u,
+                           ea);
+            drawPillButton(markAllBox, false, frame.hover == Control::inboxMarkAllRead,
+                           frame.pressed == Control::inboxMarkAllRead,
+                           i18n::tr("island.card.inbox.btn.markAllRead", L"全部已读"), 51,
                            ea * (card.unreadNotificationCount > 0 ? 1.f : 0.45f), origin, 11.f);
             drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
                             ea, origin, 2);
 
             int total = static_cast<int>(card.inboxRows.size());
             if (total == 0) {
-                drawCachedText(52, L"暂无通知记录", 13.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, 72.f, w - 36.f, 24.f,
-                               DWRITE_TEXT_ALIGNMENT_CENTER, 0x8d97a6u, ea);
+                drawCachedText(52, i18n::tr("island.card.inbox.empty", L"暂无通知记录"), 13.f,
+                               DWRITE_FONT_WEIGHT_NORMAL, 18.f, 72.f, w - 36.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER,
+                               0x8d97a6u, ea);
             } else {
                 int maxScroll = std::max(0, total - 3);
                 int start = std::clamp(frame.inboxScroll, 0, maxScroll);
@@ -2224,7 +2293,8 @@ struct Renderer::Resources {
                     } else if (!item.title.empty()) {
                         heading = item.title;
                     } else {
-                        heading = item.appName.empty() ? L"通知" : item.appName;
+                        heading =
+                            item.appName.empty() ? i18n::tr("island.card.inbox.defaultTitle", L"通知") : item.appName;
                     }
                     const float textW = std::max(60.f, w - 128.f);
                     drawCachedUiText(heading, 34.f, ry + 1.f, textW, 16.f, 12.f,
@@ -2261,12 +2331,14 @@ struct Renderer::Resources {
                     ink->SetOpacity(0.32f * ea);
                     dc->FillRoundedRectangle(
                         RoundedRect(RectF(w - 8.f, thumbY, w - 5.5f, thumbY + thumbH), 1.25f, 1.25f), ink.Get());
-                    std::wstring moreTxt = L"共 " + std::to_wstring(total) + L" 条 · 滚轮查看更多";
+                    std::wstring moreTxt =
+                        i18n::trFormat("island.card.inbox.moreFooter", L"共 {count} 条 · 滚轮查看更多",
+                                       {{L"count", std::to_wstring(total)}});
                     drawCachedText(52, moreTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, h - 28.f, 200.f, 20.f,
                                    DWRITE_TEXT_ALIGNMENT_LEADING, 0x8d97a6u, ea);
                 }
             }
-            auto footer = ActivityLayout::inboxFooterBox(w, h);
+            auto footer = ActivityLayout::inboxFooterBox(w, h, pills);
             bool footHot = frame.hover == Control::inboxSettings || frame.pressed == Control::inboxSettings;
             if (footHot) {
                 ink->SetColor(ColorF(ColorF::White));
@@ -2276,8 +2348,9 @@ struct Renderer::Resources {
                                 10.f, 10.f),
                     ink.Get());
             }
-            drawCachedText(53, L"全部通知 ›", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width,
-                           footer.height, DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
+            drawCachedText(53, i18n::tr("island.card.inbox.btn.allNotifications", L"全部通知 ›"), 11.5f,
+                           DWRITE_FONT_WEIGHT_MEDIUM, footer.left, footer.top, footer.width, footer.height,
+                           DWRITE_TEXT_ALIGNMENT_TRAILING, footHot ? 0xffffffu : 0xb0bac8u, ea);
             return;
         }
 
@@ -2290,7 +2363,8 @@ struct Renderer::Resources {
             const float lane = (w - 36) / count;
             const int metrics[]{card.residentCpu, card.residentMem, card.residentGpu};
             const unsigned colors[]{pal.accentSky, pal.accentLilac, pal.accentAmber};
-            const wchar_t* names[]{L"CPU", L"内存", L"GPU"};
+            const std::wstring memName = i18n::tr("island.card.clock.mem", L"内存");
+            const wchar_t* names[]{L"CPU", memName.c_str(), L"GPU"};
             for (int i = 0; i < count; ++i) {
                 const float x = 18 + i * lane;
                 const float value = static_cast<float>(metrics[i]);
@@ -2304,31 +2378,37 @@ struct Renderer::Resources {
             const int battery = wireless ? card.residentDeviceBattery : card.residentHostBattery;
             if (battery >= 0) {
                 const auto name =
-                    wireless ? card.residentDeviceName : (card.residentHostCharging ? L"电脑 · 充电中" : L"电脑电量");
+                    wireless ? card.residentDeviceName
+                             : (card.residentHostCharging ? i18n::tr("island.card.clock.hostCharging", L"电脑 · 充电中")
+                                                          : i18n::tr("island.card.clock.hostBattery", L"电脑电量"));
                 drawCachedText(65, name, 13, DWRITE_FONT_WEIGHT_MEDIUM, 20, 89, w - 110, 24,
                                DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentMuted, ea);
                 drawCachedText(66, formatQuotaPct(static_cast<float>(battery)), 14, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                w - 86, 89, 66, 24, DWRITE_TEXT_ALIGNMENT_TRAILING,
                                battery <= 20 ? pal.accentAmber : pal.accentMint, ea);
             } else if (card.residentNetRxKbps >= 0 && card.residentNetTxKbps >= 0) {
-                const auto network = L"下载 " + persistent::fmtBytesRate(card.residentNetRxKbps, false) + L"    上传 " +
-                                     persistent::fmtBytesRate(card.residentNetTxKbps, false);
+                const auto network = i18n::trFormat("island.card.clock.network", L"下载 {rx}    上传 {tx}",
+                                                    {{L"rx", persistent::fmtBytesRate(card.residentNetRxKbps, false)},
+                                                     {L"tx", persistent::fmtBytesRate(card.residentNetTxKbps, false)}});
                 drawCachedText(65, network, 13, DWRITE_FONT_WEIGHT_MEDIUM, 20, 89, w - 40, 24,
                                DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentMuted, ea);
             }
             auto btns = ActivityLayout::residentButtons(w, h);
             drawPillButton(btns[0].second, true, frame.hover == Control::residentFocus,
-                           frame.pressed == Control::residentFocus, L"开始专注", 60, ea, origin);
+                           frame.pressed == Control::residentFocus,
+                           i18n::tr("island.card.clock.btn.focus", L"开始专注"), 60, ea, origin);
             drawPillButton(btns[1].second, false, frame.hover == Control::residentTodo,
-                           frame.pressed == Control::residentTodo, L"记待办", 61, ea, origin);
+                           frame.pressed == Control::residentTodo, i18n::tr("island.card.clock.btn.todo", L"记待办"),
+                           61, ea, origin);
             drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter,
-                           frame.pressed == Control::residentCenter, L"控制中心", 62, ea, origin);
+                           frame.pressed == Control::residentCenter,
+                           i18n::tr("island.card.clock.btn.center", L"控制中心"), 62, ea, origin);
             return;
         }
 
         if (card.card == Card::quota) {
-            drawCachedText(65, L"AI 剩余额度", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20, 9, w - 70, 25,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentLilac, headerAlpha);
+            drawCachedText(65, i18n::tr("island.card.quota.title", L"AI 剩余额度"), 16, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                           20, 9, w - 70, 25, DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentLilac, headerAlpha);
             const unsigned n = std::min(4u, static_cast<unsigned>(card.quotaRows.size()));
             if (!n)
                 drawCachedText(67, card.value, 16, DWRITE_FONT_WEIGHT_MEDIUM, 20, 44, w - 40, 54,
@@ -2350,18 +2430,20 @@ struct Renderer::Resources {
             }
             auto btns = ActivityLayout::quotaButtons(w, h);
             drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                           L"刷新额度", 82, ea, origin, 13, pal.accentLilac);
+                           i18n::tr("island.card.quota.btn.refresh", L"刷新额度"), 82, ea, origin, 13, pal.accentLilac);
             drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                           L"控制中心", 83, ea, origin);
+                           i18n::tr("island.card.quota.btn.center", L"控制中心"), 83, ea, origin);
             return;
         }
 
         // ============ 5B. 实时 AI 会话追踪展开卡（含交互式审批回写、一键回跳终端/IDE 与 28 家额度联动） ============
         if (card.card == Card::aiSession) {
             if (ea > 0.05f) {
-                std::wstring hdr = L"AI 会话 · " + std::to_wstring(card.aiSessionActiveCount) + L" 活跃";
+                std::wstring hdr = i18n::trFormat("island.card.aiSession.header", L"AI 会话 · {count} 活跃",
+                                                  {{L"count", std::to_wstring(card.aiSessionActiveCount)}});
                 if (card.aiSessionApprovalCount > 0) {
-                    hdr += L" · " + std::to_wstring(card.aiSessionApprovalCount) + L" 待确认";
+                    hdr += L" · " + i18n::trFormat("island.card.aiSession.pendingApproval", L"{count} 待确认",
+                                                   {{L"count", std::to_wstring(card.aiSessionApprovalCount)}});
                 }
                 if (!card.aiSessionFeedback.empty()) {
                     hdr += L" · " + card.aiSessionFeedback;
@@ -2379,9 +2461,11 @@ struct Renderer::Resources {
                 }
 
                 if (card.aiSessionRows.empty()) {
-                    drawCachedText(67, L"暂无活跃 AI 编码会话 · 支持 IPC / 状态目录 / CLI 自动接入", 12.5f,
-                                   DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f, w - 40.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER,
-                                   apple_hig::kTextSecondary, ea * 0.72f);
+                    drawCachedText(67,
+                                   i18n::tr("island.card.aiSession.empty",
+                                            L"暂无活跃 AI 编码会话 · 支持 IPC / 状态目录 / CLI 自动接入"),
+                                   12.5f, DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f, w - 40.f, 24.f,
+                                   DWRITE_TEXT_ALIGNMENT_CENTER, apple_hig::kTextSecondary, ea * 0.72f);
                 } else {
                     int total = static_cast<int>(card.aiSessionRows.size());
                     int maxScroll = std::max(0, total - 3);
@@ -2390,7 +2474,7 @@ struct Renderer::Resources {
                     for (int row = 0; row < visible; ++row) {
                         const auto& item = card.aiSessionRows[static_cast<size_t>(start + row)];
                         const auto geom =
-                            ActivityLayout::aiSessionRowGeometry(w, row, item.awaitingApproval, item.canFocus);
+                            ActivityLayout::aiSessionRowGeometry(w, row, item.awaitingApproval, item.canFocus, pills);
                         const float ry = geom.rowBox.top;
                         const bool hot = frame.aiSessionHoverRow == row;
                         const auto hotAction =
@@ -2437,13 +2521,15 @@ struct Renderer::Resources {
                         std::wstring sub;
                         if (item.awaitingApproval) {
                             if (!item.approvalCommand.empty()) {
-                                sub = L"待审批: " + item.approvalCommand;
+                                sub = i18n::trFormat("island.card.aiSession.approvalPrefix", L"待审批: {cmd}",
+                                                     {{L"cmd", item.approvalCommand}});
                             } else if (!item.approvalPrompt.empty()) {
                                 sub = item.approvalPrompt;
                             } else if (!item.stage.empty()) {
                                 sub = item.stage;
                             } else {
-                                sub = item.source + L" · 等待确认";
+                                sub = i18n::trFormat("island.card.aiSession.waitingConfirm", L"{source} · 等待确认",
+                                                     {{L"source", item.source}});
                             }
                         } else {
                             sub = item.source;
@@ -2458,7 +2544,7 @@ struct Renderer::Resources {
                                        item.awaitingApproval ? apple_hig::kSystemOrange : apple_hig::kTextSecondary,
                                        ea * (item.awaitingApproval ? 0.95f : 0.78f));
 
-                        auto drawRowBtn = [&](const Box& b, unsigned slot, const wchar_t* lbl, unsigned baseRgb,
+                        auto drawRowBtn = [&](const Box& b, unsigned slot, const std::wstring& lbl, unsigned baseRgb,
                                               bool isHot) {
                             if (b.width <= 0.f || b.height <= 0.f) return;
                             ink->SetColor(ColorF(baseRgb));
@@ -2473,14 +2559,16 @@ struct Renderer::Resources {
                         };
 
                         if (item.awaitingApproval) {
-                            drawRowBtn(geom.approveBox, 73u + static_cast<unsigned>(row), L"批准",
-                                       apple_hig::kSystemGreen,
+                            drawRowBtn(geom.approveBox, 73u + static_cast<unsigned>(row),
+                                       i18n::tr("island.card.aiSession.btn.approve", L"批准"), apple_hig::kSystemGreen,
                                        hotAction == ActivityLayout::AiSessionRowAction::approve);
-                            drawRowBtn(geom.rejectBox, 76u + static_cast<unsigned>(row), L"拒绝", apple_hig::kSystemRed,
+                            drawRowBtn(geom.rejectBox, 76u + static_cast<unsigned>(row),
+                                       i18n::tr("island.card.aiSession.btn.reject", L"拒绝"), apple_hig::kSystemRed,
                                        hotAction == ActivityLayout::AiSessionRowAction::reject);
                         }
                         if (item.canFocus) {
-                            drawRowBtn(geom.focusBox, 84u + static_cast<unsigned>(row), L"跳转", apple_hig::kSystemBlue,
+                            drawRowBtn(geom.focusBox, 84u + static_cast<unsigned>(row),
+                                       i18n::tr("island.card.aiSession.btn.focus", L"跳转"), apple_hig::kSystemBlue,
                                        hotAction == ActivityLayout::AiSessionRowAction::focus);
                         }
                         if (geom.dismissBox.width > 0.f) {
@@ -2498,20 +2586,26 @@ struct Renderer::Resources {
                 const auto bottomTarget = resolveAiSessionBottomTarget(card);
                 if (bottomTarget.mode == AiSessionBottomMode::approval) {
                     drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                                   L"批准", 81, ea, origin, apple_hig::kExpandedButtonFontDip, apple_hig::kSystemGreen);
+                                   i18n::tr("island.card.aiSession.btn.approve", L"批准"), 81, ea, origin,
+                                   apple_hig::kExpandedButtonFontDip, apple_hig::kSystemGreen);
                     drawPillButton(btns[1], true, frame.hover == Control::auxiliary,
-                                   frame.pressed == Control::auxiliary, L"拒绝", 82, ea, origin,
+                                   frame.pressed == Control::auxiliary,
+                                   i18n::tr("island.card.aiSession.btn.reject", L"拒绝"), 82, ea, origin,
                                    apple_hig::kExpandedButtonFontDip, apple_hig::kSystemRed);
                 } else if (bottomTarget.mode == AiSessionBottomMode::focus) {
                     drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                                   L"跳转终端/IDE", 81, ea, origin, 13.f, apple_hig::kSystemBlue);
-                    drawPillButton(btns[1], false, frame.hover == Control::auxiliary,
-                                   frame.pressed == Control::auxiliary, L"全部已读", 82, ea, origin, 13.f);
+                                   i18n::tr("island.card.aiSession.btn.focusIde", L"跳转终端/IDE"), 81, ea, origin,
+                                   13.f, apple_hig::kSystemBlue);
+                    drawPillButton(
+                        btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
+                        i18n::tr("island.card.aiSession.btn.markAllRead", L"全部已读"), 82, ea, origin, 13.f);
                 } else {
                     drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                                   L"全部已读", 81, ea, origin, 13.f, apple_hig::kSystemBlue);
+                                   i18n::tr("island.card.aiSession.btn.markAllRead", L"全部已读"), 81, ea, origin, 13.f,
+                                   apple_hig::kSystemBlue);
                     drawPillButton(btns[1], false, frame.hover == Control::auxiliary,
-                                   frame.pressed == Control::auxiliary, L"刷新会话", 82, ea, origin, 13.f);
+                                   frame.pressed == Control::auxiliary,
+                                   i18n::tr("island.card.aiSession.btn.refresh", L"刷新会话"), 82, ea, origin, 13.f);
                 }
             }
             return;
@@ -2520,16 +2614,19 @@ struct Renderer::Resources {
         // ============ 5C. IM 消息聚合展开卡（微信 / QQ / 钉钉 / 飞书 / Discord / Telegram） ============
         if (card.card == Card::im) {
             if (ea > 0.05f) {
-                std::wstring hdr = L"IM 消息聚合 · " + std::to_wstring(card.imTotalUnread) + L" 未读";
-                if (card.imPrivacyMode) hdr += L" · 隐私模式";
+                std::wstring hdr = i18n::trFormat("island.card.im.header", L"IM 消息聚合 · {count} 未读",
+                                                  {{L"count", std::to_wstring(card.imTotalUnread)}});
+                if (card.imPrivacyMode) hdr += i18n::tr("island.card.im.privacyMode", L" · 隐私模式");
                 if (!card.imFeedback.empty()) hdr += L" · " + card.imFeedback;
                 drawCachedText(65, hdr, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, w - 64.f, 20.f,
                                DWRITE_TEXT_ALIGNMENT_LEADING, apple_hig::kTextSecondary, headerAlpha * 0.88f);
 
                 if (card.imRows.empty()) {
-                    drawCachedText(67, L"暂无未读 IM 消息 · 支持微信 / QQ / 钉钉 / 飞书 / Discord / Telegram", 12.f,
-                                   DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f, w - 40.f, 24.f, DWRITE_TEXT_ALIGNMENT_CENTER,
-                                   apple_hig::kTextSecondary, ea * 0.72f);
+                    drawCachedText(67,
+                                   i18n::tr("island.card.im.empty",
+                                            L"暂无未读 IM 消息 · 支持微信 / QQ / 钉钉 / 飞书 / Discord / Telegram"),
+                                   12.f, DWRITE_FONT_WEIGHT_NORMAL, 20.f, 64.f, w - 40.f, 24.f,
+                                   DWRITE_TEXT_ALIGNMENT_CENTER, apple_hig::kTextSecondary, ea * 0.72f);
                 } else {
                     int total = static_cast<int>(card.imRows.size());
                     int maxScroll = std::max(0, total - 3);
@@ -2537,7 +2634,7 @@ struct Renderer::Resources {
                     int visible = std::min(3, total - start);
                     for (int row = 0; row < visible; ++row) {
                         const auto& item = card.imRows[static_cast<size_t>(start + row)];
-                        const auto geom = ActivityLayout::imRowGeometry(w, row, item.unreadCount > 0);
+                        const auto geom = ActivityLayout::imRowGeometry(w, row, item.unreadCount > 0, pills);
                         const float ry = geom.rowBox.top;
                         const bool hot = frame.imHoverRow == row;
                         const auto hotAction = hot ? frame.imHoverAction : ActivityLayout::ImRowAction::none;
@@ -2581,7 +2678,7 @@ struct Renderer::Resources {
                                        item.privacyMasked ? apple_hig::kSystemOrange : apple_hig::kTextSecondary,
                                        ea * (item.privacyMasked ? 0.92f : 0.78f));
 
-                        auto drawImBtn = [&](const Box& b, unsigned slot, const wchar_t* lbl, unsigned baseRgb,
+                        auto drawImBtn = [&](const Box& b, unsigned slot, const std::wstring& lbl, unsigned baseRgb,
                                              bool isHot) {
                             if (b.width <= 0.f || b.height <= 0.f) return;
                             ink->SetColor(ColorF(baseRgb));
@@ -2595,10 +2692,12 @@ struct Renderer::Resources {
                                            ea);
                         };
 
-                        drawImBtn(geom.focusBox, 84u + static_cast<unsigned>(row), L"跳转", apple_hig::kSystemBlue,
+                        drawImBtn(geom.focusBox, 84u + static_cast<unsigned>(row),
+                                  i18n::tr("island.card.im.btn.focus", L"跳转"), apple_hig::kSystemBlue,
                                   hotAction == ActivityLayout::ImRowAction::focus);
                         if (geom.readBox.width > 0.f) {
-                            drawImBtn(geom.readBox, 87u + static_cast<unsigned>(row), L"已读", apple_hig::kSystemGreen,
+                            drawImBtn(geom.readBox, 87u + static_cast<unsigned>(row),
+                                      i18n::tr("island.card.im.btn.read", L"已读"), apple_hig::kSystemGreen,
                                       hotAction == ActivityLayout::ImRowAction::markRead);
                         }
                     }
@@ -2607,9 +2706,11 @@ struct Renderer::Resources {
                 // Apple HIG 交互克制：精简为 2 个核心直达按钮（点击任意行或卡片主体直达聊天窗口）
                 const auto btns = ActivityLayout::coreTwoButtons(w, h);
                 drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
-                               L"全部已读", 81, ea, origin, apple_hig::kExpandedButtonFontDip, apple_hig::kSystemBlue);
+                               i18n::tr("island.card.im.btn.markAllRead", L"全部已读"), 81, ea, origin,
+                               apple_hig::kExpandedButtonFontDip, apple_hig::kSystemBlue);
                 drawPillButton(btns[1], false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
-                               L"清理已读", 82, ea, origin, apple_hig::kExpandedButtonFontDip);
+                               i18n::tr("island.card.im.btn.clearRead", L"清理已读"), 82, ea, origin,
+                               apple_hig::kExpandedButtonFontDip);
             }
             return;
         }
@@ -2618,8 +2719,9 @@ struct Renderer::Resources {
         if (card.card == Card::shelf && ea > 0.05f) {
             const bool isMove = (card.shelfMode == L"move");
             const bool dragHover = frame.shelfDragHover;
-            std::wstring header =
-                L"文件暂存台 · " + std::to_wstring(card.shelfRows.size()) + L"/" + std::to_wstring(card.shelfMaxItems);
+            std::wstring header = i18n::trFormat(
+                "island.card.shelf.header", L"文件暂存台 · {count}/{max}",
+                {{L"count", std::to_wstring(card.shelfRows.size())}, {L"max", std::to_wstring(card.shelfMaxItems)}});
             if (!card.shelfStatus.empty()) header += L" · " + card.shelfStatus;
             drawCachedText(65, header, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, w - 66.f, 20.f,
                            DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -2635,9 +2737,12 @@ struct Renderer::Resources {
                 ink->SetColor(ColorF(dragHover ? apple_hig::kSystemBlue : apple_hig::kInnerStrokeRgb));
                 ink->SetOpacity((dragHover ? 0.92f : 0.14f) * ea);
                 dc->DrawRoundedRectangle(RoundedRect(dropRect, dropRad, dropRad), ink.Get(), dragHover ? 1.8f : 1.0f);
-                std::wstring prompt = dragHover ? (isMove ? L"松开鼠标以暂存文件（当前默认：移动）"
-                                                          : L"松开鼠标以暂存文件（当前默认：复制）")
-                                                : L"拖入任意文件到此暂存，支持安全打开与拖出";
+                std::wstring prompt =
+                    dragHover
+                        ? (isMove
+                               ? i18n::tr("island.card.shelf.dropMovePrompt", L"松开鼠标以暂存文件（当前默认：移动）")
+                               : i18n::tr("island.card.shelf.dropCopyPrompt", L"松开鼠标以暂存文件（当前默认：复制）"))
+                        : i18n::tr("island.card.shelf.emptyPrompt", L"拖入任意文件到此暂存，支持安全打开与拖出");
                 drawCachedText(67, prompt, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 26.f,
                                dropRect.top + (dropRect.bottom - dropRect.top) * 0.5f - 10.f, w - 52.f, 22.f,
                                DWRITE_TEXT_ALIGNMENT_CENTER, dragHover ? 0xffffffu : apple_hig::kTextSecondary,
@@ -2671,7 +2776,8 @@ struct Renderer::Resources {
                     drawCachedText(68u + i * 2u, row.displayName, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, chip.left + 22.f,
                                    chip.top + 3.f, textW, 15.f, DWRITE_TEXT_ALIGNMENT_LEADING,
                                    row.missing ? apple_hig::kSystemRed : 0xffffffu, ea);
-                    std::wstring sub = row.missing ? L"文件已缺失" : row.sizeText;
+                    std::wstring sub =
+                        row.missing ? i18n::tr("island.card.shelf.fileMissing", L"文件已缺失") : row.sizeText;
                     drawCachedText(69u + i * 2u, sub, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, chip.left + 22.f,
                                    chip.top + 18.f, textW, 13.f, DWRITE_TEXT_ALIGNMENT_LEADING,
                                    row.missing ? apple_hig::kSystemRed : apple_hig::kTextSecondary, ea * 0.78f);
@@ -2689,12 +2795,14 @@ struct Renderer::Resources {
             const auto btns = ActivityLayout::shelfButtons(w, h);
             drawPillButton(btns[0].second, !card.shelfRows.empty(), frame.hover == Control::shelfDragAll,
                            frame.pressed == Control::shelfDragAll,
-                           card.shelfRows.size() > 4 ? (L"拖出全部(" + std::to_wstring(card.shelfRows.size()) + L")")
-                                                     : L"拖出全部",
+                           card.shelfRows.size() > 4
+                               ? i18n::trFormat("island.card.shelf.btn.dragAllCount", L"拖出全部({count})",
+                                                {{L"count", std::to_wstring(card.shelfRows.size())}})
+                               : i18n::tr("island.card.shelf.btn.dragAll", L"拖出全部"),
                            83, ea, origin, apple_hig::kExpandedButtonFontDip, apple_hig::kSystemBlue);
             drawPillButton(btns[1].second, false, frame.hover == Control::shelfClear,
-                           frame.pressed == Control::shelfClear, L"清空", 84, ea, origin,
-                           apple_hig::kExpandedButtonFontDip);
+                           frame.pressed == Control::shelfClear, i18n::tr("island.card.shelf.btn.clear", L"清空"), 84,
+                           ea, origin, apple_hig::kExpandedButtonFontDip);
             (void)containerRad;
             return;
         }
@@ -2702,21 +2810,30 @@ struct Renderer::Resources {
         // ============ 7. 剪贴板历史活动岛展开卡（搜索、置顶、单条删除与一键清空） ============
         if (card.card == Card::clipboard && ea > 0.05f) {
             // Header row
-            drawCachedText(49, L"剪贴板", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 12.f, 62.f, 22.f,
-                           DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
+            const auto pauseBox = ActivityLayout::clipboardPauseBox(w, pills);
+            const auto clearBox = ActivityLayout::clipboardClearBox(w, pills);
+            drawCachedText(49, i18n::tr("island.card.clipboard.title", L"剪贴板"), 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                           18.f, 12.f, 76.f, 22.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, headerAlpha);
             std::wstring statusTxt =
-                card.clipboardPaused
-                    ? L"已暂停"
-                    : (std::to_wstring(card.clipboardTotalCount) + L" 条" +
-                       (card.clipboardPinnedCount > 0 ? (L" · 置顶 " + std::to_wstring(card.clipboardPinnedCount))
-                                                      : L""));
-            drawCachedText(50, statusTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, 76.f, 12.f, std::max(40.f, w - 230.f), 22.f,
+                card.clipboardPaused ? i18n::tr("island.card.clipboard.paused", L"已暂停")
+                                     : (i18n::trFormat("island.card.clipboard.count", L"{count} 条",
+                                                       {{L"count", std::to_wstring(card.clipboardTotalCount)}}) +
+                                        (card.clipboardPinnedCount > 0
+                                             ? i18n::trFormat("island.card.clipboard.pinnedSuffix", L" · 置顶 {count}",
+                                                              {{L"count", std::to_wstring(card.clipboardPinnedCount)}})
+                                             : L""));
+            const float statusX = 96.f;
+            const float statusW = std::max(40.f, pauseBox.left - statusX - 6.f);
+            drawCachedText(50, statusTxt, 11.f, DWRITE_FONT_WEIGHT_NORMAL, statusX, 12.f, statusW, 22.f,
                            DWRITE_TEXT_ALIGNMENT_LEADING, card.clipboardPaused ? 0xf59e0bu : 0x9aa4b2u, headerAlpha);
-            drawPillButton(ActivityLayout::clipboardPauseBox(w), card.clipboardPaused,
-                           frame.hover == Control::clipboardPause, frame.pressed == Control::clipboardPause,
-                           card.clipboardPaused ? L"恢复" : L"暂停", 51, headerAlpha, origin, 10.5f);
-            drawPillButton(ActivityLayout::clipboardClearBox(w), false, frame.hover == Control::clipboardClear,
-                           frame.pressed == Control::clipboardClear, L"清空", 52, headerAlpha, origin, 10.5f);
+            drawPillButton(pauseBox, card.clipboardPaused, frame.hover == Control::clipboardPause,
+                           frame.pressed == Control::clipboardPause,
+                           card.clipboardPaused ? i18n::tr("island.card.clipboard.btn.resume", L"恢复")
+                                                : i18n::tr("island.card.clipboard.btn.pause", L"暂停"),
+                           51, headerAlpha, origin, 10.5f);
+            drawPillButton(clearBox, false, frame.hover == Control::clipboardClear,
+                           frame.pressed == Control::clipboardClear,
+                           i18n::tr("island.card.clipboard.btn.clear", L"清空"), 52, headerAlpha, origin, 10.5f);
 
             // Search bar
             auto sb = ActivityLayout::clipboardSearchBox(w);
@@ -2744,10 +2861,11 @@ struct Renderer::Resources {
                 searchDisplay = searchFocused ? (frame.clipboardQuery + L"|") : frame.clipboardQuery;
                 searchColor = 0xffffffu;
             } else if (searchFocused) {
-                searchDisplay = L"输入关键词过滤… (Enter 复制 · Esc 退出)";
+                searchDisplay =
+                    i18n::tr("island.card.clipboard.searchActive", L"输入关键词过滤… (Enter 复制 · Esc 退出)");
                 searchColor = 0xb0bac8u;
             } else {
-                searchDisplay = L"搜索剪贴板…";
+                searchDisplay = i18n::tr("island.card.clipboard.searchPlaceholder", L"搜索剪贴板…");
                 if (!card.clipboardHotkey.empty()) searchDisplay += L" (" + card.clipboardHotkey + L")";
             }
             drawCachedText(53, searchDisplay, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, sb.left + 25.f, sb.top,
@@ -2772,8 +2890,10 @@ struct Renderer::Resources {
 
             const int total = static_cast<int>(filtered.size());
             if (total == 0) {
-                std::wstring emptyMsg = card.clipboardRows.empty() ? L"暂无剪贴板记录，复制文本、图片或文件即可自动收纳"
-                                                                   : L"没有匹配的剪贴板记录";
+                std::wstring emptyMsg =
+                    card.clipboardRows.empty()
+                        ? i18n::tr("island.card.clipboard.empty", L"暂无剪贴板记录，复制文本、图片或文件即可自动收纳")
+                        : i18n::tr("island.card.clipboard.noMatch", L"没有匹配的剪贴板记录");
                 drawCachedText(54, emptyMsg, 12.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f,
                                ActivityLayout::clipboardListTop + 26.f, w - 36.f, 26.f, DWRITE_TEXT_ALIGNMENT_CENTER,
                                0x8d97a6u, ea);

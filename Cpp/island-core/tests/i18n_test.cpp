@@ -246,6 +246,55 @@ void testWidgetEnUsZeroCjkGuard() {
     island::i18n::setSystemLocaleOverrideForTest("");
 }
 
+void testIslandEnUsZeroCjkGuardAndFormat() {
+    auto root = findRepoRoot();
+    EXPECT(!root.empty());
+    if (root.empty()) return;
+
+    std::unordered_map<std::string, std::string> enMap;
+    EXPECT(island::i18n::parseFlatJson(readTextFile(root / "Assets" / "Locales" / "en-US.json"), enMap));
+
+    island::i18n::setSystemLocaleOverrideForTest("en-US");
+    island::i18n::init(root, "en-US");
+    EXPECT(island::i18n::currentLocale() == "en-US");
+
+    size_t checkedKeys = 0;
+    for (const auto& [k, v] : enMap) {
+        if (!(k.starts_with("island.") || k.starts_with("menu.") || k.starts_with("quick.") ||
+              k.starts_with("shortcut."))) {
+            continue;
+        }
+        ++checkedKeys;
+        const std::wstring wv = island::i18n::utf8ToWide(v);
+        if (hasCjkCodePoint(wv)) {
+            std::cerr << "[FAIL] CJK leaked in en-US key: " << k << " = " << v << "\n";
+            ++gFailures;
+        }
+    }
+    EXPECT(checkedKeys >= 250);
+
+    // Parameterized trFormat in en-US and zh-CN
+    const auto enTodo = island::i18n::trFormat("island.card.todo.doneCount", L"已完成 {count} 项", {{L"count", L"3"}});
+    EXPECT(enTodo == L"3 done");
+    EXPECT(!hasCjkCodePoint(enTodo));
+
+    const auto enQuota = island::i18n::trFormat("island.card.aiSession.quotaLeft", L"余量 {pct}", {{L"pct", L"85%"}});
+    EXPECT(enQuota == L"85% left");
+    EXPECT(!hasCjkCodePoint(enQuota));
+
+    const wchar_t* enErr = island::i18n::trError("island.model.err.invalidSourceId", L"来源 ID 格式无效");
+    EXPECT(enErr != nullptr && std::wstring_view(enErr) == L"Invalid source ID format");
+
+    island::i18n::setSystemLocaleOverrideForTest("zh-CN");
+    island::i18n::setLanguage("zh-CN");
+    EXPECT(island::i18n::currentLocale() == "zh-CN");
+    const auto zhTodo = island::i18n::trFormat("island.card.todo.doneCount", L"已完成 {count} 项", {{L"count", L"3"}});
+    EXPECT(zhTodo == L"\u5df2\u5b8c\u6210 3 \u9879");
+    const wchar_t* zhErr = island::i18n::trError("island.model.err.invalidSourceId", L"来源 ID 格式无效");
+    EXPECT(zhErr != nullptr && std::wstring_view(zhErr) == L"\u6765\u6e90 ID \u683c\u5f0f\u65e0\u6548");
+    island::i18n::setSystemLocaleOverrideForTest("");
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +304,7 @@ int main() {
     testCatalogLoadingAndParity();
     testLocaleGenerationAndFastPath();
     testWidgetEnUsZeroCjkGuard();
+    testIslandEnUsZeroCjkGuardAndFormat();
     if (gFailures > 0) {
         std::cerr << gFailures << " test assertion(s) failed.\n";
         return 1;

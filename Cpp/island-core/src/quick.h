@@ -1,6 +1,7 @@
 #pragma once
 #include "host.h"
 #include <array>
+#include <memory>
 
 namespace island {
 struct Shortcut {
@@ -40,19 +41,26 @@ public:
 };
 
 class QuickDialog {
-    Settings& settings;
-    HWND dialog{};
-    std::wstring token;
-    unsigned request = 0;
-    static INT_PTR CALLBACK procedure(HWND hwnd, UINT message, WPARAM key, LPARAM param);
-    void submit();
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 
 public:
-    explicit QuickDialog(Settings& owner) : settings(owner) {}
-    ~QuickDialog() { close(); }
-    HWND open(bool show = true);
-    void close();
+    explicit QuickDialog(Settings& owner);
+    QuickDialog(const QuickDialog&) = delete;
+    QuickDialog& operator=(const QuickDialog&) = delete;
+    ~QuickDialog();
+
+    HWND open(bool show = true, bool darkTheme = true, bool animationEnabled = true, bool reduceMotionEnabled = false,
+              bool persistentReducedMotion = false);
+    void close(bool restoreFocus = true);
     void receive();
-    bool translate(MSG& message) { return dialog && IsDialogMessageW(dialog, &message); }
+    bool translate(MSG& message) noexcept;
+
+    // Programmatic inspection and control helpers used by automated tests.
+    void setInputTextForTest(std::wstring_view text);
+    void submitForTest();
+    std::wstring statusTextForTest() const;
+    std::wstring buttonTextForTest() const;
+    bool isOpen() const noexcept;
 };
 } // namespace island

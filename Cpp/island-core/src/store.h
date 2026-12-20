@@ -1,5 +1,6 @@
 #pragma once
 #include "host.h"
+#include "i18n.h"
 #include <objbase.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -39,6 +40,9 @@ inline Object workflowOf(const Object& timer) {
 }
 inline void require(bool condition, const wchar_t* message) {
     if (!condition) throw message;
+}
+inline void requireTr(bool condition, std::string_view key, std::wstring_view fallback) {
+    if (!condition) throw i18n::trError(key, fallback);
 }
 inline unsigned integer(const Object& obj, View key, unsigned fallback, unsigned low, unsigned high) {
     if (!obj.HasKey(key)) return fallback;
