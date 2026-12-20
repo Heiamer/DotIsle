@@ -145,6 +145,28 @@ func shell60ContrastChecks(tok tokens60, textMin, uiMin float64, checkControlSur
 		}
 	}
 
+	// Sponsor UI tokens: SponsorRose (heart badge, transfer note banner), SemHealth (WeChat),
+	// and Accent (Alipay) rendered on BgSurface and BgInset. High Contrast mode uses opaque
+	// surfaces without translucent tints, while standard modes also verify tinted chips.
+	for _, surf := range chipSurfaces {
+		checks = append(checks, contrastCheck{
+			name:      "SponsorRose on " + surf.name,
+			fg:        tok.sponsorRose,
+			bg:        surf.color,
+			threshold: textMin,
+		})
+		if textMin < 7.0 {
+			roseChipBg := blendOver(tok.sponsorRose, spec.SemTagBgAlpha(), surf.color)
+			roseIconBg := blendOver(tok.sponsorRose, spec.SemIconBgAlpha(), surf.color)
+			accentChipBg := blendOver(tok.blue, spec.SemTagBgAlpha(), surf.color)
+			checks = append(checks,
+				contrastCheck{"SponsorRose on tinted chip (" + surf.name + ")", tok.sponsorRose, roseChipBg, textMin},
+				contrastCheck{"SponsorRose on icon bg (" + surf.name + ")", tok.sponsorRose, roseIconBg, uiMin},
+				contrastCheck{"Accent on tinted chip (" + surf.name + ")", tok.blue, accentChipBg, textMin},
+			)
+		}
+	}
+
 	uiSurfaces := []struct {
 		name  string
 		color uint32

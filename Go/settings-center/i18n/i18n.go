@@ -228,6 +228,35 @@ func Trf(zhFormat string, args ...any) string {
 	return fmt.Sprintf(Tr(zhFormat), args...)
 }
 
+// MatchesCatalogPrefix reports whether text matches a catalog entry whose key
+// starts with prefix in the active locale (exact match or formatted template).
+func MatchesCatalogPrefix(prefix, text string) bool {
+	if text == "" {
+		return false
+	}
+	mu.RLock()
+	defer mu.RUnlock()
+	cat := enCatalog
+	if activeLocale == LangZhCN {
+		cat = zhCatalog
+	}
+	for k, v := range cat {
+		if !strings.HasPrefix(k, prefix) || v == "" {
+			continue
+		}
+		if text == v {
+			return true
+		}
+		if idx := strings.IndexByte(v, '%'); idx > 0 {
+			head := v[:idx]
+			if strings.HasPrefix(text, head) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // LocalesDir locates Assets/Locales relative to appDir, executable path, or working directory.
 func LocalesDir(appDir string) string {
 	check := func(base string) string {

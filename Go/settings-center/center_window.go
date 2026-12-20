@@ -1,13 +1,13 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"runtime"
 	"runtime/debug"
 	"time"
 	"unsafe"
 
+	"dotisle/settings/i18n"
 	"dotisle/settings/ui"
 	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
@@ -128,8 +128,8 @@ func (c *centerWindow) hardwareFailure(err error) {
 		win.Destroy()
 	}
 	c.ready, c.released = false, true
-	title, _ := windows.UTF16PtrFromString("点屿 · 控制中心")
-	text, _ := windows.UTF16PtrFromString(fmt.Sprintf("D3D11 硬件渲染不可用，已关闭控制中心，未切换到 CPU 渲染。\n\n请检查显卡驱动，再重新打开控制中心。\n\n%v", err))
+	title, _ := windows.UTF16PtrFromString(i18n.T("err.center.gpu_dialog_title"))
+	text, _ := windows.UTF16PtrFromString(i18n.T("err.center.gpu_dialog_body"))
 	const errorDialog = 0x00010010 // MB_SETFOREGROUND | MB_ICONERROR
 	windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), errorDialog)
 	runtime.KeepAlive(text)

@@ -46,6 +46,7 @@ type palette60JSON struct {
 	SemWarning        string         `json:"semWarning"`
 	SemCritical       string         `json:"semCritical"`
 	SemMusic          string         `json:"semMusic"`
+	SponsorRose       string         `json:"sponsorRose"`
 }
 
 type tokens60SpecJSON struct {
@@ -102,6 +103,7 @@ func decodePalette60(dark bool, src palette60JSON) Palette60 {
 		SemWarning:        mustHexRGB(src.SemWarning),
 		SemCritical:       mustHexRGB(src.SemCritical),
 		SemMusic:          mustHexRGB(src.SemMusic),
+		SponsorRose:       mustHexRGB(src.SponsorRose),
 	}
 }
 
@@ -161,6 +163,7 @@ type Palette60 struct {
 	SemWarning  uint32 // 额度和余额偏低、2 小时内到期
 	SemCritical uint32 // 凭证失效、逾期、错误
 	SemMusic    uint32 // 歌词高亮、音浪
+	SponsorRose uint32 // 赞助与致谢语义色
 }
 
 // 间距与布局常量（§2.3 与 §6.0），单位为 DIP。
@@ -222,6 +225,7 @@ func HighContrastTokens60(dark bool) Palette60 {
 			SemWarning:        0xFFC866,
 			SemCritical:       0xFFABA4,
 			SemMusic:          0xFFEBBA,
+			SponsorRose:       0xFF9EB8,
 		}
 	}
 	return Palette60{
@@ -252,6 +256,7 @@ func HighContrastTokens60(dark bool) Palette60 {
 		SemWarning:        0x6B2B00,
 		SemCritical:       0x7D0000,
 		SemMusic:          0x573700,
+		SponsorRose:       0x80002A,
 	}
 }
 

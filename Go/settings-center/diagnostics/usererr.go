@@ -1,11 +1,70 @@
 package diagnostics
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"unicode"
+
+	"dotisle/settings/i18n"
 )
 
-// UserError separates a plain Chinese user-facing message (with recovery
+// KeyedError represents a localizable user-facing error identified by an i18n
+// catalog key, optional safe format arguments, and an optional raw cause kept
+// for diagnostic logs.
+type KeyedError struct {
+	Key   string
+	Args  []any
+	Cause error
+}
+
+// NewKeyError constructs a localizable error backed by an i18n catalog key.
+func NewKeyError(key string, args ...any) *KeyedError {
+	return &KeyedError{Key: key, Args: args}
+}
+
+// WrapKeyError constructs a localizable error backed by an i18n catalog key
+// while preserving the underlying technical cause for logs and errors.Is/As.
+func WrapKeyError(key string, cause error, args ...any) *KeyedError {
+	return &KeyedError{Key: key, Args: args, Cause: cause}
+}
+
+// Localized renders the user-facing error message in the active locale.
+func (e *KeyedError) Localized() string {
+	if e == nil {
+		return ""
+	}
+	if len(e.Args) > 0 {
+		return i18n.Tf(e.Key, e.Args...)
+	}
+	return i18n.T(e.Key)
+}
+
+// Error implements the error interface using the localized user-facing message.
+func (e *KeyedError) Error() string {
+	return e.Localized()
+}
+
+// Raw returns the technical error detail suitable for diagnostic logs.
+func (e *KeyedError) Raw() string {
+	if e == nil {
+		return ""
+	}
+	if e.Cause != nil {
+		return fmt.Sprintf("%s: %v", e.Key, e.Cause)
+	}
+	return e.Key
+}
+
+// Unwrap returns the underlying technical cause.
+func (e *KeyedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+// UserError separates a plain localized user-facing message (with recovery
 // guidance) from the raw technical error string preserved for diagnostic logs
 // and expandable/copyable troubleshooting views.
 type UserError struct {
@@ -13,17 +72,24 @@ type UserError struct {
 	Raw     string
 }
 
-// MapUserError translates a Go error into a plain Chinese user-facing message
+// MapUserError translates a Go error into a localized user-facing message
 // while preserving the raw error string for diagnostics.
 func MapUserError(action string, err error) UserError {
 	if err == nil {
 		return UserError{}
 	}
+	var ke *KeyedError
+	if errors.As(err, &ke) {
+		return UserError{
+			Summary: ke.Localized(),
+			Raw:     ke.Raw(),
+		}
+	}
 	return MapBackendMessage(action, err.Error())
 }
 
 // MapBackendMessage translates a raw backend reply message or Go error string
-// into a plain Chinese user-facing message with recovery guidance.
+// into a localized user-facing message with recovery guidance.
 func MapBackendMessage(action, raw string) UserError {
 	rawTrimmed := strings.TrimSpace(raw)
 	if rawTrimmed == "" {
@@ -39,17 +105,17 @@ func MapBackendMessage(action, raw string) UserError {
 	switch {
 	case strings.Contains(lower, "unknown setting") || strings.Contains(lower, "invalid setting"):
 		return UserError{
-			Summary: "当前灵动岛核心不支持此设置项，请更新或重启点屿后重试。",
+			Summary: i18n.T("err.backend.unknown_setting"),
 			Raw:     rawTrimmed,
 		}
 	case strings.Contains(lower, "invalid request field") || strings.Contains(lower, "invalid request or storage failure"):
 		return UserError{
-			Summary: "请求参数无效或数据写入受阻，请重试或检查数据目录权限。",
+			Summary: i18n.T("err.backend.invalid_request"),
 			Raw:     rawTrimmed,
 		}
 	case strings.Contains(lower, "unknown command") || strings.Contains(lower, "unsupported command"):
 		return UserError{
-			Summary: "当前灵动岛版本不支持该操作，请更新或重启点屿后重试。",
+			Summary: i18n.T("err.backend.unknown_command"),
 			Raw:     rawTrimmed,
 		}
 	}
@@ -62,7 +128,7 @@ func MapBackendMessage(action, raw string) UserError {
 		"the pipe has been ended", "pipe is being closed", "closed",
 	) {
 		return UserError{
-			Summary: "与灵动岛核心服务的连接暂时中断或超时，请确认点屿正在运行后重试。",
+			Summary: i18n.T("err.backend.pipe_disconnected"),
 			Raw:     rawTrimmed,
 		}
 	}
@@ -74,7 +140,7 @@ func MapBackendMessage(action, raw string) UserError {
 		"being used by another process", "sharing violation", "拒绝访问",
 	) {
 		return UserError{
-			Summary: "系统权限不足或文件正被占用，请关闭占用程序或检查目录写入权限后重试。",
+			Summary: i18n.T("err.backend.permission_denied"),
 			Raw:     rawTrimmed,
 		}
 	}
@@ -84,7 +150,7 @@ func MapBackendMessage(action, raw string) UserError {
 		"no space left", "disk full", "not enough space", "there is not enough space", "磁盘空间不足",
 	) {
 		return UserError{
-			Summary: "磁盘空间不足，请清理空间后重试。",
+			Summary: i18n.T("err.backend.disk_full"),
 			Raw:     rawTrimmed,
 		}
 	}
@@ -95,7 +161,7 @@ func MapBackendMessage(action, raw string) UserError {
 		"file does not exist", "path does not exist", "系统找不到指定的文件", "系统找不到指定的路径",
 	) {
 		return UserError{
-			Summary: "未找到所需的文件或目录，请检查路径是否存在后重试。",
+			Summary: i18n.T("err.backend.file_not_found"),
 			Raw:     rawTrimmed,
 		}
 	}
@@ -105,7 +171,7 @@ func MapBackendMessage(action, raw string) UserError {
 		"json:", "unmarshal", "unexpected end", "invalid character", "syntax error", "decode", "parse ",
 	) {
 		return UserError{
-			Summary: "本地配置或数据格式异常，请稍后重试；若反复出现可导出诊断包排查。",
+			Summary: i18n.T("err.backend.invalid_format"),
 			Raw:     rawTrimmed,
 		}
 	}
@@ -117,7 +183,7 @@ func MapBackendMessage(action, raw string) UserError {
 		"imap", "sasl", "auth ",
 	) {
 		return UserError{
-			Summary: "账号验证未通过，请核对邮箱地址、授权码或访问凭据后重试。",
+			Summary: i18n.T("err.backend.auth_failed"),
 			Raw:     rawTrimmed,
 		}
 	}
@@ -128,40 +194,49 @@ func MapBackendMessage(action, raw string) UserError {
 		"network is unreachable", "i/o timeout", "http:", "https:", "wsarecv", "wsasend",
 	) {
 		return UserError{
-			Summary: "网络连接失败，请检查网络、代理设置或服务器地址后重试。",
+			Summary: i18n.T("err.backend.network_failed"),
 			Raw:     rawTrimmed,
 		}
 	}
 
 	// 9. Action-specific friendly fallbacks for system utilities (clipboard, shell open).
 	switch action {
-	case "复制", "剪贴板":
+	case "复制", "剪贴板", "Copy", "Clipboard":
 		return UserError{
-			Summary: "无法写入系统剪贴板，请稍后重试。",
+			Summary: i18n.T("err.backend.clipboard_failed"),
 			Raw:     rawTrimmed,
 		}
-	case "打开链接", "外部链接":
+	case "打开链接", "外部链接", "Open link", "External link":
 		return UserError{
-			Summary: "无法调用系统浏览器打开链接，请稍后重试。",
+			Summary: i18n.T("err.backend.open_url_failed"),
 			Raw:     rawTrimmed,
 		}
-	case "打开目录", "数据目录":
+	case "打开目录", "数据目录", "Open folder", "Data directory":
 		return UserError{
-			Summary: "无法打开或准备数据目录，请检查目录权限后重试。",
+			Summary: i18n.T("err.backend.open_dir_failed"),
 			Raw:     rawTrimmed,
 		}
 	}
 
-	// 10. Preserve already-clean Chinese user messages (such as form validation
-	// or domain-specific Chinese guidance) when they do not contain raw technical tokens.
-	if isPlainChineseMessage(rawTrimmed) {
+	// 10. Preserve already-localized catalog error messages (e.g. from KeyedError.Error()).
+	if i18n.MatchesCatalogPrefix("err.", rawTrimmed) {
 		return UserError{
 			Summary: rawTrimmed,
 			Raw:     rawTrimmed,
 		}
 	}
 
-	// 11. Generic safe fallback for any remaining raw English / technical error.
+	// 11. Preserve already-clean Chinese user messages (such as legacy external
+	// C++ or Rust replies) when they do not contain raw technical tokens,
+	// applying i18n.Tr fallback when an English translation exists.
+	if isPlainChineseMessage(rawTrimmed) {
+		return UserError{
+			Summary: i18n.Tr(rawTrimmed),
+			Raw:     rawTrimmed,
+		}
+	}
+
+	// 12. Generic safe fallback for any remaining raw English / technical error.
 	return UserError{
 		Summary: fallbackUserMessage(action),
 		Raw:     rawTrimmed,
@@ -171,9 +246,9 @@ func MapBackendMessage(action, raw string) UserError {
 func fallbackUserMessage(action string) string {
 	act := strings.TrimSpace(action)
 	if act == "" {
-		return "操作未能完成，请稍后重试；如需排查可在错误记录中查看技术详情。"
+		return i18n.T("err.backend.generic")
 	}
-	return act + "失败，请稍后重试；如需排查可在错误记录中查看技术详情。"
+	return i18n.Tf("err.backend.action_failed", i18n.Tr(act))
 }
 
 func containsAny(s string, patterns ...string) bool {

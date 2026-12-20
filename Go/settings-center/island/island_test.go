@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"dotisle/settings/i18n"
 	"golang.org/x/sys/windows"
 )
 
@@ -173,13 +174,21 @@ func TestSpawnIslandReturnsErrorWhenBinaryMissing(t *testing.T) {
 }
 
 func TestStartIslandReturnsErrorOnStartFailure(t *testing.T) {
+	prev := i18n.Language()
+	t.Cleanup(func() { i18n.SetLanguage(prev) })
+
 	missing := filepath.Join(t.TempDir(), "LyricIsland.exe")
 	err := startIsland(missing, t.TempDir())
 	if err == nil {
 		t.Fatal("expected startIsland to return cmd.Start() error for missing executable")
 	}
+	i18n.SetLanguage(i18n.LangZhCN)
 	if !strings.Contains(err.Error(), "无法启动灵动岛") {
-		t.Fatalf("unexpected startIsland error: %v", err)
+		t.Fatalf("unexpected zh-CN startIsland error: %v", err)
+	}
+	i18n.SetLanguage(i18n.LangEnUS)
+	if !strings.Contains(err.Error(), "Failed to start LyricIsland") {
+		t.Fatalf("unexpected en-US startIsland error: %v", err)
 	}
 }
 

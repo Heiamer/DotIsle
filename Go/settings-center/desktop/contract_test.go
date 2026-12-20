@@ -235,3 +235,59 @@ func TestRouteWidgetCommandLogsInvocationFailure(t *testing.T) {
 		t.Fatalf("unexpected failure stderr: %q", logLine)
 	}
 }
+
+func TestRouteWidgetCommandWithCallbackReportsFailures(t *testing.T) {
+	t.Run("rpc error invokes callback", func(t *testing.T) {
+		var gotCmd, gotDetail string
+		var stderr bytes.Buffer
+		ok := RouteWidgetCommandWithCallback("timerAction", map[string]any{"id": "t1"}, func(string, map[string]any) (map[string]any, error) {
+			return nil, errors.New("pipe timeout")
+		}, &stderr, func(command, detail string) {
+			gotCmd, gotDetail = command, detail
+		})
+		if !ok {
+			t.Fatal("expected allowed command to return true")
+		}
+		if gotCmd != "timerAction" || gotDetail != "pipe timeout" {
+			t.Fatalf("callback got (%q, %q), want (%q, %q)", gotCmd, gotDetail, "timerAction", "pipe timeout")
+		}
+	})
+
+	t.Run("backend failure message invokes callback", func(t *testing.T) {
+		var gotCmd, gotDetail string
+		var stderr bytes.Buffer
+		RouteWidgetCommandWithCallback("widgetUpdate", nil, func(string, map[string]any) (map[string]any, error) {
+			return map[string]any{"success": false, "message": "invalid request field"}, nil
+		}, &stderr, func(command, detail string) {
+			gotCmd, gotDetail = command, detail
+		})
+		if gotCmd != "widgetUpdate" || gotDetail != "invalid request field" {
+			t.Fatalf("callback got (%q, %q), want (%q, %q)", gotCmd, gotDetail, "widgetUpdate", "invalid request field")
+		}
+	})
+
+	t.Run("empty failure message falls back to localized detail", func(t *testing.T) {
+		var gotCmd, gotDetail string
+		var stderr bytes.Buffer
+		RouteWidgetCommandWithCallback("weatherRefresh", nil, func(string, map[string]any) (map[string]any, error) {
+			return map[string]any{"success": false}, nil
+		}, &stderr, func(command, detail string) {
+			gotCmd, gotDetail = command, detail
+		})
+		if gotCmd != "weatherRefresh" || !strings.Contains(gotDetail, "weatherRefresh") {
+			t.Fatalf("callback got (%q, %q), want detail mentioning weatherRefresh", gotCmd, gotDetail)
+		}
+	})
+
+	t.Run("success does not invoke callback", func(t *testing.T) {
+		called := false
+		RouteWidgetCommandWithCallback("todoComplete", nil, func(string, map[string]any) (map[string]any, error) {
+			return map[string]any{"success": true}, nil
+		}, nil, func(string, string) {
+			called = true
+		})
+		if called {
+			t.Fatal("callback must not be invoked on successful command")
+		}
+	})
+}

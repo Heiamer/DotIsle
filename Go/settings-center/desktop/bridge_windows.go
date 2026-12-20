@@ -6,6 +6,7 @@ package desktop
 import (
 	"bytes"
 	"dotisle/settings/applog"
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"encoding/json"
 	"fmt"
@@ -44,7 +45,7 @@ func load() error {
 	}
 	dll, err := windows.LoadDLL(path)
 	if err != nil {
-		return fmt.Errorf("桌面组件模块未能加载：%w", err)
+		return diagnostics.WrapKeyError("err.desktop.dll_load_failed", err)
 	}
 	abi, err := dll.FindProc("dotisle_desktop_abi")
 	if err != nil {
@@ -54,7 +55,7 @@ func load() error {
 	version, _, _ := abi.Call()
 	if version != 1 {
 		dll.Release()
-		return fmt.Errorf("桌面组件接口版本不兼容：%d", version)
+		return diagnostics.NewKeyError("err.desktop.abi_mismatch", version)
 	}
 	procs := make([]*windows.Proc, 5)
 	for i, name := range []string{"dotisle_desktop_run", "dotisle_desktop_snapshot", "dotisle_desktop_stop", "dotisle_desktop_layout", "dotisle_desktop_verify"} {
@@ -120,15 +121,16 @@ func Preview(value any) (image.Image, error) {
 	n, _, _ := preview.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))
 	runtime.KeepAlive(raw)
 	if int(n) <= 0 || n > uintptr(len(out)) {
-		return nil, fmt.Errorf("桌面组件预览不可用")
+		return nil, diagnostics.NewKeyError("err.desktop.preview_unavailable")
 	}
 	return png.Decode(bytes.NewReader(out[:n]))
 }
 
 type Host struct {
-	data       string
-	worker     *hostProcess
-	supervisor *Supervisor
+	data           string
+	worker         *hostProcess
+	supervisor     *Supervisor
+	OnCommandError func(command, detail string)
 }
 
 type hostProcess struct {
@@ -183,12 +185,12 @@ func (h *Host) Apply(state map[string]any) error {
 		select {
 		case err := <-h.worker.done:
 			h.closeWorker()
-			msg := fmt.Sprintf("桌面组件宿主已退出：%v", err)
-			tripped, _ := sup.OnFailure(now, msg)
+			exitErr := diagnostics.WrapKeyError("err.desktop.host_exited", err)
+			tripped, _ := sup.OnFailure(now, exitErr.Raw())
 			if tripped {
-				return fmt.Errorf("桌面组件宿主连续崩溃已暂停重启：%v", err)
+				return diagnostics.WrapKeyError("err.desktop.host_crash_paused", err)
 			}
-			return fmt.Errorf("%s", msg)
+			return exitErr
 		default:
 			sup.OnHealthyTick(now)
 		}
@@ -199,7 +201,7 @@ func (h *Host) Apply(state map[string]any) error {
 		if err := h.start(); err != nil {
 			tripped, _ := sup.OnFailure(now, err.Error())
 			if tripped {
-				return fmt.Errorf("桌面组件宿主连续启动失败已暂停重启：%w", err)
+				return diagnostics.WrapKeyError("err.desktop.host_start_paused", err)
 			}
 			return err
 		}
@@ -254,7 +256,7 @@ func (h *Host) start() error {
 	if err := cmd.Start(); err != nil {
 		output.Close()
 		write.Close()
-		return fmt.Errorf("无法启动桌面组件宿主：%w", err)
+		return diagnostics.WrapKeyError("err.desktop.host_start_failed", err)
 	}
 	worker := &hostProcess{process: cmd.Process, input: write, updates: make(chan []byte, 1), done: make(chan error, 1)}
 	h.worker = worker
@@ -268,15 +270,15 @@ func (h *Host) start() error {
 			if decoder.Decode(&request) != nil {
 				break
 			}
-			switch {
-			case IsAllowedWidgetCommand(request.Command):
-				reply, err := island.Request(request.Command, request.Value)
-				if err != nil || reply["success"] != true {
-					fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])
-				}
-			default:
-				LogUnknownWidgetCommand(os.Stderr, request.Command)
-			}
+			RouteWidgetCommandWithCallback(
+				request.Command,
+				request.Value,
+				func(command string, value map[string]any) (map[string]any, error) {
+					return island.Request(command, value)
+				},
+				os.Stderr,
+				h.OnCommandError,
+			)
 		}
 		worker.done <- cmd.Wait()
 	}()
@@ -354,14 +356,14 @@ func RunHost(data string) error {
 	}()
 	path := []byte(data)
 	if len(path) == 0 {
-		return fmt.Errorf("桌面组件数据目录为空")
+		return diagnostics.NewKeyError("err.desktop.data_dir_empty")
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	code, _, _ := library.run.Call(uintptr(unsafe.Pointer(&path[0])), uintptr(len(path)))
 	runtime.KeepAlive(path)
 	if code != 0 {
-		return fmt.Errorf("桌面组件运行已结束（代码 %d）", code)
+		return diagnostics.NewKeyError("err.desktop.host_run_ended", code)
 	}
 	return nil
 }
@@ -370,7 +372,7 @@ func pushSnapshot(raw []byte) error {
 	code, _, _ := library.snapshot.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)))
 	runtime.KeepAlive(raw)
 	if code != 0 {
-		return fmt.Errorf("桌面组件状态同步失败：%d", code)
+		return diagnostics.NewKeyError("err.desktop.snapshot_sync_failed", code)
 	}
 	return nil
 }
@@ -388,7 +390,7 @@ func Layout(value any) (map[string]any, error) {
 	n, _, _ := library.layout.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))
 	runtime.KeepAlive(raw)
 	if int(n) <= 0 || n > uintptr(len(out)) {
-		return nil, fmt.Errorf("布局接口返回无效长度：%d", int(n))
+		return nil, diagnostics.NewKeyError("err.desktop.layout_invalid_length", int(n))
 	}
 	var result map[string]any
 	if err = json.Unmarshal(out[:n], &result); err != nil {
@@ -407,12 +409,12 @@ func Verify(output string) error {
 	}
 	raw := []byte(output)
 	if len(raw) == 0 {
-		return fmt.Errorf("验收输出目录为空")
+		return diagnostics.NewKeyError("err.desktop.verify_dir_empty")
 	}
 	code, _, _ := library.verify.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)))
 	runtime.KeepAlive(raw)
 	if code != 0 {
-		return fmt.Errorf("桌面组件渲染验收失败：%d", code)
+		return diagnostics.NewKeyError("err.desktop.verify_failed", code)
 	}
 	return nil
 }

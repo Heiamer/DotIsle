@@ -3,6 +3,9 @@ package desktop
 import (
 	"fmt"
 	"io"
+	"strings"
+
+	"dotisle/settings/diagnostics"
 )
 
 var snapshotTopLevelKeys = []string{
@@ -106,6 +109,19 @@ func RouteWidgetCommand(
 	invoke func(string, map[string]any) (map[string]any, error),
 	stderrOut io.Writer,
 ) bool {
+	return RouteWidgetCommandWithCallback(command, value, invoke, stderrOut, nil)
+}
+
+// RouteWidgetCommandWithCallback forwards an allowed widget command through invoke,
+// logging failures to stderrOut and notifying onError with a user-reportable detail
+// string when the command fails.
+func RouteWidgetCommandWithCallback(
+	command string,
+	value map[string]any,
+	invoke func(string, map[string]any) (map[string]any, error),
+	stderrOut io.Writer,
+	onError func(command, detail string),
+) bool {
 	switch {
 	case IsAllowedWidgetCommand(command):
 		if invoke == nil {
@@ -115,6 +131,17 @@ func RouteWidgetCommand(
 		if err != nil || reply["success"] != true {
 			if stderrOut != nil {
 				fmt.Fprintln(stderrOut, "桌面组件操作失败", command, err, reply["message"])
+			}
+			if onError != nil {
+				detail := ""
+				if err != nil {
+					detail = err.Error()
+				} else if msg, _ := reply["message"].(string); strings.TrimSpace(msg) != "" {
+					detail = strings.TrimSpace(msg)
+				} else {
+					detail = diagnostics.NewKeyError("err.desktop.command_failed", command).Error()
+				}
+				onError(command, detail)
 			}
 		}
 		return true

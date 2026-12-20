@@ -50,7 +50,8 @@
     "semHealth": "#137333",
     "semWarning": "#9B4400",
     "semCritical": "#B91620",
-    "semMusic": "#7E5300"
+    "semMusic": "#7E5300",
+    "sponsorRose": "#B81D4A"
   },
   "dark": {
     "bgSidebar": "#121316",
@@ -78,6 +79,7 @@
     "semHealth": "#5EE07E",
     "semWarning": "#FFB640",
     "semCritical": "#FF7B73",
-    "semMusic": "#FFE0A8"
+    "semMusic": "#FFE0A8",
+    "sponsorRose": "#FF85A6"
   }
 }

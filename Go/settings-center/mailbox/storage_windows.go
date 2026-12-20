@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"dotisle/settings/diagnostics"
 	"golang.org/x/sys/windows"
 )
 
@@ -22,7 +23,7 @@ func crypt(raw []byte, encrypt bool) ([]byte, error) {
 
 func cryptWithEntropy(raw []byte, encrypt bool, context []byte) ([]byte, error) {
 	if len(raw) == 0 || len(raw) > 256*1024 {
-		return nil, errors.New("邮件账户配置无效")
+		return nil, diagnostics.NewKeyError("err.mailbox.invalid_account_config")
 	}
 	in := windows.DataBlob{Size: uint32(len(raw)), Data: &raw[0]}
 	var out windows.DataBlob
@@ -58,7 +59,7 @@ func (a Account) ID() string { return strings.ToLower(strings.TrimSpace(a.Addres
 
 func validateAccounts(accounts []Account) ([]Account, error) {
 	if len(accounts) > MaxAccounts {
-		return nil, errors.New("已达到邮箱账户数量上限")
+		return nil, diagnostics.NewKeyError("err.mailbox.max_accounts")
 	}
 	result := make([]Account, 0, len(accounts))
 	seen := make(map[string]bool, len(accounts))
@@ -68,7 +69,7 @@ func validateAccounts(accounts []Account) ([]Account, error) {
 			return nil, err
 		}
 		if seen[account.ID()] {
-			return nil, errors.New("该邮箱已添加")
+			return nil, diagnostics.NewKeyError("err.mailbox.duplicate_account")
 		}
 		seen[account.ID()] = true
 		result = append(result, account)
@@ -99,11 +100,11 @@ func LoadAccounts(data string) ([]Account, error) {
 		return validateAccounts([]Account{legacy})
 	case 1:
 		if store.Accounts == nil {
-			return nil, errors.New("邮箱凭据缺少账户列表")
+			return nil, diagnostics.NewKeyError("err.mailbox.missing_account_list")
 		}
 		return validateAccounts(store.Accounts)
 	default:
-		return nil, errors.New("邮箱凭据版本不受支持")
+		return nil, diagnostics.NewKeyError("err.mailbox.unsupported_store_version")
 	}
 }
 
@@ -135,7 +136,7 @@ func saveProtected(data string, raw []byte) error {
 	}
 	defer clear(verified)
 	if !bytes.Equal(verified, raw) {
-		return errors.New("无法验证加密后的邮箱凭据")
+		return diagnostics.NewKeyError("err.mailbox.verify_encrypted_failed")
 	}
 	if err := os.MkdirAll(data, 0700); err != nil {
 		return err
