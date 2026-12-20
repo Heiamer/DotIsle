@@ -364,6 +364,72 @@ struct CouiWidgetMetrics {
     }
 };
 
+// Apple HIG / macOS desktop widget structural metrics for classic solidDark / solidLight themes.
+enum class WidgetDisplayStyle {
+    Fill = 0,    // Single hero metric / full-canvas visual (clock, weather, battery, rings)
+    Cell = 1,    // Concentric rounded sub-card grouping (quickDock, music, system, habitTracker)
+    Content = 2, // Direct-on-canvas clean lists / typography (calendar, todos, note, quote)
+};
+
+enum class WidgetSemanticCategory {
+    Display = 0,   // Pure glanceable display (clock, weather, quote, anniversary, photoFrame)
+    Counter = 1,   // Counter / streak / timer with 1-2 direct-click actions (waterGoal, focus, habitTracker)
+    Dashboard = 2, // Multi-item list / telemetry / launcher dashboard (system, aiQuota, todos, quickDock)
+};
+
+struct AppleWidgetMetrics {
+    static constexpr float kOuterRadius = 24.0f;
+    static constexpr float kStandardPadding = 16.0f;
+    static constexpr float kCompactPadding = 11.0f;
+    static constexpr float kMinInnerRadius = 4.0f;
+    static constexpr float kMinFontSize = 11.0f;
+    static constexpr float kDividerThickness = 1.0f;
+    static constexpr float kSmallWidth = 164.0f;
+    static constexpr float kSmallHeight = 164.0f;
+    static constexpr float kMediumWidth = 340.0f;
+    static constexpr float kMediumHeight = 164.0f;
+    static constexpr float kLargeWidth = 340.0f;
+    static constexpr float kLargeHeight = 340.0f;
+
+    // Apple HIG ContainerRelativeShape concentric radius: max(4.0f, outerRadius - padding).
+    // With outerRadius = 24pt: compact 11pt -> 13pt, standard 16pt -> 8pt.
+    static constexpr float concentricRadius(float padding) noexcept {
+        return std::max(kMinInnerRadius, kOuterRadius - padding);
+    }
+
+    static constexpr float clampFontSize(float pt) noexcept { return std::max(kMinFontSize, pt); }
+
+    static constexpr WidgetDisplayStyle displayStyle(std::string_view kind) noexcept {
+        if (kind == "clock" || kind == "analogClock" || kind == "weather" || kind == "daylight" || kind == "battery" ||
+            kind == "countdown" || kind == "anniversary" || kind == "yearProgress" || kind == "activityRings" ||
+            kind == "cpuTemp" || kind == "storage" || kind == "volumeSlider" || kind == "photoFrame" ||
+            kind == "focusStats" || kind == "screenTime" || kind == "uptime") {
+            return WidgetDisplayStyle::Fill;
+        }
+        if (kind == "quickDock" || kind == "shortcuts" || kind == "music" || kind == "system" || kind == "systemPro" ||
+            kind == "wireless" || kind == "appFolder" || kind == "launcher" || kind == "dropzone" ||
+            kind == "habitTracker" || kind == "waterGoal" || kind == "hydration" || kind == "focus" ||
+            kind == "pomodoro" || kind == "whiteNoise" || kind == "worldClock") {
+            return WidgetDisplayStyle::Cell;
+        }
+        return WidgetDisplayStyle::Content;
+    }
+
+    static constexpr WidgetSemanticCategory semanticCategory(std::string_view kind) noexcept {
+        if (kind == "waterGoal" || kind == "hydration" || kind == "focus" || kind == "pomodoro" ||
+            kind == "habitTracker" || kind == "whiteNoise") {
+            return WidgetSemanticCategory::Counter;
+        }
+        if (kind == "system" || kind == "systemPro" || kind == "netSpeed" || kind == "diskSpeed" ||
+            kind == "wireless" || kind == "aiQuota" || kind == "todos" || kind == "clipboard" || kind == "quickDock" ||
+            kind == "shortcuts" || kind == "appFolder" || kind == "launcher" || kind == "dropzone" || kind == "music" ||
+            kind == "plugin") {
+            return WidgetSemanticCategory::Dashboard;
+        }
+        return WidgetSemanticCategory::Display;
+    }
+};
+
 struct WidgetTokens {
     bool light = false;
     bool highContrast = false;

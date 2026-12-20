@@ -269,6 +269,57 @@ int main() {
     CHECK_CONTRAST("14y. COUI Dark textTertiary on surfaceContainer", unpackRgb(wCouiDark.textTertiary), kCouiDarkSub,
                    4.5);
 
+    // 2d. Apple HIG classic widget metrics (solidDark / solidLight): 16pt/11pt margins, concentric radii, >=11pt floor
+    CHECK(AppleWidgetMetrics::kOuterRadius == 24.0f, "Apple HIG outer radius is 24pt");
+    CHECK(AppleWidgetMetrics::kStandardPadding == 16.0f && AppleWidgetMetrics::kCompactPadding == 11.0f,
+          "Apple HIG standard 16pt and compact 11pt margins");
+    CHECK(AppleWidgetMetrics::kMinInnerRadius == 4.0f && AppleWidgetMetrics::kMinFontSize == 11.0f,
+          "Apple HIG 4pt inner radius floor and 11pt minimum font size");
+    CHECK(AppleWidgetMetrics::concentricRadius(11.0f) == 13.0f, "Concentric radius at 11pt compact padding is 13pt");
+    CHECK(AppleWidgetMetrics::concentricRadius(16.0f) == 8.0f, "Concentric radius at 16pt standard padding is 8pt");
+    CHECK(AppleWidgetMetrics::concentricRadius(22.0f) == 4.0f && AppleWidgetMetrics::concentricRadius(30.0f) == 4.0f,
+          "Concentric radius clamps safely at 4pt floor");
+    CHECK(AppleWidgetMetrics::clampFontSize(7.0f) == 11.0f && AppleWidgetMetrics::clampFontSize(10.5f) == 11.0f &&
+              AppleWidgetMetrics::clampFontSize(15.0f) == 15.0f,
+          "clampFontSize enforces >= 11pt legibility floor");
+    CHECK(AppleWidgetMetrics::displayStyle("clock") == WidgetDisplayStyle::Fill &&
+              AppleWidgetMetrics::displayStyle("weather") == WidgetDisplayStyle::Fill &&
+              AppleWidgetMetrics::displayStyle("quickDock") == WidgetDisplayStyle::Cell &&
+              AppleWidgetMetrics::displayStyle("music") == WidgetDisplayStyle::Cell &&
+              AppleWidgetMetrics::displayStyle("todos") == WidgetDisplayStyle::Content &&
+              AppleWidgetMetrics::displayStyle("quote") == WidgetDisplayStyle::Content,
+          "Display styles (fill / cell / content) match widget semantics");
+    CHECK(AppleWidgetMetrics::semanticCategory("weather") == WidgetSemanticCategory::Display &&
+              AppleWidgetMetrics::semanticCategory("waterGoal") == WidgetSemanticCategory::Counter &&
+              AppleWidgetMetrics::semanticCategory("habitTracker") == WidgetSemanticCategory::Counter &&
+              AppleWidgetMetrics::semanticCategory("pomodoro") == WidgetSemanticCategory::Counter &&
+              AppleWidgetMetrics::semanticCategory("system") == WidgetSemanticCategory::Dashboard &&
+              AppleWidgetMetrics::semanticCategory("aiQuota") == WidgetSemanticCategory::Dashboard,
+          "Semantic categories (Display / Counter / Dashboard) match widget roles");
+
+    const RgbF kWidgetDarkSub = unpackRgb(wDark.surfaceContainer);
+    const RgbF kWidgetLightSub = unpackRgb(wLight.surfaceContainer);
+    CHECK_CONTRAST("14z1. Classic Dark textPrimary on surfaceContainer", unpackRgb(wDark.textPrimary), kWidgetDarkSub,
+                   4.5);
+    CHECK_CONTRAST("14z2. Classic Dark textSecondary on surfaceContainer",
+                   compositeOver(wDark.textSecondary, wDark.textSecondaryAlpha, kWidgetDarkSub), kWidgetDarkSub, 4.5);
+    CHECK_CONTRAST("14z3. Classic Dark textTertiary on surfaceContainer",
+                   compositeOver(wDark.textTertiary, wDark.textTertiaryAlpha, kWidgetDarkSub), kWidgetDarkSub, 4.5);
+    CHECK_CONTRAST("14z4. Classic Dark accent on surfaceContainer", unpackRgb(wDark.accent), kWidgetDarkSub, 4.5);
+    CHECK_CONTRAST("14z5. Classic Light textPrimary on surfaceContainer", unpackRgb(wLight.textPrimary),
+                   kWidgetLightSub, 4.5);
+    CHECK_CONTRAST("14z6. Classic Light textSecondary on surfaceContainer", unpackRgb(wLight.textSecondary),
+                   kWidgetLightSub, 4.5);
+    CHECK_CONTRAST("14z7. Classic Light textTertiary on surfaceContainer", unpackRgb(wLight.textTertiary),
+                   kWidgetLightSub, 4.5);
+    CHECK_CONTRAST("14z8. Classic Light accent on surfaceContainer", unpackRgb(wLight.accent), kWidgetLightSub, 4.5);
+    CHECK_CONTRAST("14z9. Classic Light purple on card", unpackRgb(wLight.purple), kWidgetLightBg, 4.5);
+    CHECK_CONTRAST("14z10. Classic Light orange on card", unpackRgb(wLight.orange), kWidgetLightBg, 4.5);
+    CHECK_CONTRAST("14z11. Classic Light amber on card", unpackRgb(wLight.amber), kWidgetLightBg, 4.5);
+    CHECK_CONTRAST("14z12. Classic Dark purple on card", unpackRgb(wDark.purple), kWidgetDarkBg, 4.5);
+    CHECK_CONTRAST("14z13. Classic Dark orange on card", unpackRgb(wDark.orange), kWidgetDarkBg, 4.5);
+    CHECK_CONTRAST("14z14. Classic Dark amber on card", unpackRgb(wDark.amber), kWidgetDarkBg, 4.5);
+
     // -------------------------------------------------------------------------
     // 3. Consent Dialog surface tokens (consent.cpp)
     // -------------------------------------------------------------------------
