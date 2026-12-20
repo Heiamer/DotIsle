@@ -921,6 +921,28 @@ int main() {
         CC_CHECK(!state.draggingScrollbar);
     }
 
+    // 17. Unified Noto Sans SC font stack & tabular numerals in SVG preview (aligned with D2D runtime)
+    {
+        state.activePage = PageId::Island;
+        state.scrollOffsetY = 0.0f;
+        ctrl.markLayoutDirty();
+        const auto tree = ctrl.layout();
+        const auto theme = makeTheme(ThemeMode::Light);
+
+        const std::string svgBundled = renderControlCenterSvg(state, tree, theme, "file:///Assets/Fonts");
+        CC_CHECK(svgBundled.find("font-family: 'DotIsleNotoSC'") != std::string::npos);
+        CC_CHECK(svgBundled.find("NotoSansSC.ttf") != std::string::npos);
+        CC_CHECK(svgBundled.find("text { font-family: 'DotIsleNotoSC', 'Noto Sans SC', 'Segoe UI Variable', "
+                                 "'Microsoft YaHei UI', sans-serif; }") != std::string::npos);
+        CC_CHECK(svgBundled.find("DotIsleSans") == std::string::npos);
+        CC_CHECK(svgBundled.find("font-feature-settings: 'tnum' 1") != std::string::npos);
+        CC_CHECK(svgBundled.find("class=\"tnum\"") != std::string::npos);
+
+        const std::string svgFallback = renderControlCenterSvg(state, tree, theme, "");
+        CC_CHECK(svgFallback.find("text { font-family: 'Noto Sans SC', 'Segoe UI Variable', 'Microsoft YaHei UI', "
+                                  "sans-serif; }") != std::string::npos);
+    }
+
     std::cout << "controller_test PASSED\n";
     return 0;
 }

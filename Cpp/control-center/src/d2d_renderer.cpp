@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace dotisle::cc {
 
@@ -27,6 +29,73 @@ D2D1_RECT_F toD2DRect(const Rect& r) noexcept {
 }
 
 using island::utf8ToWide;
+
+std::optional<std::filesystem::path> findBundledNotoSansSCPath() {
+    auto probe = [](const std::filesystem::path& candidate) -> bool {
+        std::error_code ec;
+        return !candidate.empty() && std::filesystem::is_regular_file(candidate, ec);
+    };
+
+    // 1. Search relative to the executable directory (deployed bundle or build tree).
+    wchar_t exeBuf[MAX_PATH * 4]{};
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, ARRAYSIZE(exeBuf));
+    if (exeLen > 0 && exeLen < ARRAYSIZE(exeBuf)) {
+        std::filesystem::path dir = std::filesystem::path(exeBuf).parent_path();
+        for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+            const auto candidate = dir / L"Assets" / L"Fonts" / L"NotoSansSC.ttf";
+            if (probe(candidate)) return candidate;
+            const auto parent = dir.parent_path();
+            if (parent == dir) break;
+            dir = parent;
+        }
+    }
+
+    // 2. Search DOTISLE_REPO_ROOT environment variable (developer / test override).
+    wchar_t envBuf[MAX_PATH * 4]{};
+    const DWORD envLen = GetEnvironmentVariableW(L"DOTISLE_REPO_ROOT", envBuf, ARRAYSIZE(envBuf));
+    if (envLen > 0 && envLen < ARRAYSIZE(envBuf)) {
+        const auto candidate = std::filesystem::path(envBuf) / L"Assets" / L"Fonts" / L"NotoSansSC.ttf";
+        if (probe(candidate)) return candidate;
+    }
+
+    // 3. Search compile-time DOTISLE_REPO_ROOT when configured by CMake.
+#ifdef DOTISLE_REPO_ROOT
+    {
+        const auto candidate =
+            std::filesystem::path(utf8ToWide(DOTISLE_REPO_ROOT)) / L"Assets" / L"Fonts" / L"NotoSansSC.ttf";
+        if (probe(candidate)) return candidate;
+    }
+#endif
+
+    // 4. Search current working directory.
+    {
+        const auto candidate = std::filesystem::path(L"Assets") / L"Fonts" / L"NotoSansSC.ttf";
+        if (probe(candidate)) return candidate;
+    }
+
+    return std::nullopt;
+}
+
+const wchar_t* pickSystemFallbackFontFamily(IDWriteFactory* dw) {
+    if (dw) {
+        ComPtr<IDWriteFontCollection> sysCol;
+        if (SUCCEEDED(dw->GetSystemFontCollection(&sysCol)) && sysCol) {
+            static constexpr const wchar_t* kFallbacks[] = {
+                L"Noto Sans SC",
+                L"Segoe UI Variable",
+                L"Microsoft YaHei UI",
+            };
+            for (const wchar_t* family : kFallbacks) {
+                UINT32 index = 0;
+                BOOL exists = FALSE;
+                if (SUCCEEDED(sysCol->FindFamilyName(family, &index, &exists)) && exists) {
+                    return family;
+                }
+            }
+        }
+    }
+    return L"Microsoft YaHei UI";
+}
 
 ComPtr<ID2D1PathGeometry> createAsymmetricRoundedRectGeometry(ID2D1Factory* factory, float width, float height,
                                                               const CornerRadii& rawCorners) {
@@ -108,8 +177,47 @@ void D2DRenderer::clearFactoryCaches() {
 void D2DRenderer::releaseDeviceResources() {
     discardDeviceResources();
     clearFactoryCaches();
+    bundledFonts_.Reset();
+    hasBundledNotoSC_ = false;
     d2dFactory_.Reset();
     dwrite_.Reset();
+}
+
+void D2DRenderer::loadBundledFonts() {
+    bundledFonts_.Reset();
+    hasBundledNotoSC_ = false;
+    if (!dwrite_) return;
+
+    const auto fontPath = findBundledNotoSansSCPath();
+    if (!fontPath) return;
+
+    ComPtr<IDWriteFactory3> dw3;
+    if (FAILED(dwrite_.As(&dw3)) || !dw3) return;
+
+    ComPtr<IDWriteFontSetBuilder> baseBuilder;
+    ComPtr<IDWriteFontSetBuilder1> builder;
+    if (FAILED(dw3->CreateFontSetBuilder(&baseBuilder)) || FAILED(baseBuilder.As(&builder))) {
+        return;
+    }
+
+    ComPtr<IDWriteFontFile> fontFile;
+    if (FAILED(dw3->CreateFontFileReference(fontPath->c_str(), nullptr, &fontFile))) {
+        return;
+    }
+    // AddFontFile registers all named instances / variable weight axes of NotoSansSC.ttf.
+    if (FAILED(builder->AddFontFile(fontFile.Get()))) {
+        return;
+    }
+
+    ComPtr<IDWriteFontSet> fontSet;
+    ComPtr<IDWriteFontCollection1> collection;
+    if (FAILED(builder->CreateFontSet(&fontSet)) ||
+        FAILED(dw3->CreateFontCollectionFromFontSet(fontSet.Get(), &collection))) {
+        return;
+    }
+
+    bundledFonts_ = std::move(collection);
+    hasBundledNotoSC_ = true;
 }
 
 bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
@@ -171,6 +279,7 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
                                    reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
         return false;
     }
+    loadBundledFonts();
     if (SUCCEEDED(dwrite_->CreateTypography(&tabularTypography_)) && tabularTypography_) {
         const DWRITE_FONT_FEATURE tnumFeature{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
         tabularTypography_->AddFontFeature(tnumFeature);
@@ -219,21 +328,48 @@ ID2D1LinearGradientBrush* D2DRenderer::cachedGradientBrush(const Gradient& grad,
 IDWriteTextFormat* D2DRenderer::cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight,
                                                  DWRITE_TEXT_ALIGNMENT align) {
     if (!dwrite_) return nullptr;
+    const std::string_view cacheFamily = hasBundledNotoSC_ ? "Noto Sans SC (Bundled)" : "Noto Sans SC (SystemFallback)";
+    const std::string_view localeUtf8 =
+        activeLocale_.empty() ? std::string_view("zh-CN") : std::string_view(activeLocale_);
     const TextFormatKey key =
         makeTextFormatKey(fontSize, static_cast<std::uint16_t>(weight), static_cast<std::uint8_t>(align),
                           static_cast<std::uint8_t>(DWRITE_WORD_WRAPPING_NO_WRAP),
-                          static_cast<std::uint8_t>(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "Segoe UI Variable", "zh-CN");
+                          static_cast<std::uint8_t>(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), cacheFamily, localeUtf8);
     if (auto* cached = textFormatCache_.find(key)) {
         return cached->Get();
     }
+
+    const std::wstring localeW = utf8ToWide(localeUtf8);
     ComPtr<IDWriteTextFormat> fmt;
-    if (FAILED(dwrite_->CreateTextFormat(L"Segoe UI Variable", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                                         DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
-        if (FAILED(dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                                             DWRITE_FONT_STRETCH_NORMAL, fontSize, L"zh-CN", &fmt))) {
-            return nullptr;
+
+    // 1. Prefer bundled variable NotoSansSC.ttf (per FONT-NOTICE.md) so CJK, Latin, and numerals share one typeface.
+    if (bundledFonts_ && hasBundledNotoSC_) {
+        ComPtr<IDWriteFactory6> dw6;
+        ComPtr<IDWriteTextFormat3> varFmt;
+        const DWRITE_FONT_AXIS_VALUE weightAxis{DWRITE_FONT_AXIS_TAG_WEIGHT, static_cast<float>(weight)};
+        if (SUCCEEDED(dwrite_.As(&dw6)) && dw6 &&
+            SUCCEEDED(dw6->CreateTextFormat(L"Noto Sans SC", bundledFonts_.Get(), &weightAxis, 1, fontSize,
+                                            localeW.c_str(), &varFmt)) &&
+            varFmt) {
+            fmt = varFmt;
+        } else {
+            dwrite_->CreateTextFormat(L"Noto Sans SC", bundledFonts_.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
+                                      DWRITE_FONT_STRETCH_NORMAL, fontSize, localeW.c_str(), &fmt);
         }
     }
+
+    // 2. Graceful system fallback: Noto Sans SC -> Segoe UI Variable -> Microsoft YaHei UI.
+    if (!fmt) {
+        const wchar_t* sysFamily = pickSystemFallbackFontFamily(dwrite_.Get());
+        if (FAILED(dwrite_->CreateTextFormat(sysFamily, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                             DWRITE_FONT_STRETCH_NORMAL, fontSize, localeW.c_str(), &fmt))) {
+            if (FAILED(dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                                 DWRITE_FONT_STRETCH_NORMAL, fontSize, localeW.c_str(), &fmt))) {
+                return nullptr;
+            }
+        }
+    }
+
     fmt->SetTextAlignment(align);
     fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -532,7 +668,7 @@ void D2DRenderer::drawExpressiveSlider(const LayoutItem& item, bool hovered, boo
     drawText(item.title,
              Rect{g.headerRow.x + 2.0f, g.headerRow.y, std::max(40.0f, g.valueBadge.x - g.headerRow.x - 10.0f),
                   g.headerRow.h},
-             13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+             13.5f, DWRITE_FONT_WEIGHT_MEDIUM, theme.inkPrimary);
     drawText(item.valueText, g.valueBadge, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
              (hovered || focused) ? theme.accentSolid : theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING, true);
 
@@ -1007,7 +1143,8 @@ void D2DRenderer::drawLiveIsland(const Rect& stage, const ControlCenterState& st
                     if (auto* b = useSolidBrush(col)) {
                         dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 8.0f, gy + 17.0f), 6.5f, 6.5f), b, 2.0f);
                     }
-                    drawText(lbl, Rect{cx + 17.0f, gy + 7.0f, 34.0f, 20.0f}, 9.5f, DWRITE_FONT_WEIGHT_BOLD, pillFg);
+                    drawText(lbl, Rect{cx + 17.0f, gy + 7.0f, 34.0f, 20.0f}, 9.5f, DWRITE_FONT_WEIGHT_BOLD, pillFg,
+                             DWRITE_TEXT_ALIGNMENT_LEADING, true);
                     cx += 54.0f * fitScale;
                 };
                 if (pb.showCpu)
@@ -1017,20 +1154,24 @@ void D2DRenderer::drawLiveIsland(const Rect& stage, const ControlCenterState& st
                 if (pb.showMemory)
                     drawMetric(std::to_string(static_cast<int>(std::lround(state.live.residentMem))) + "%", mCol);
                 if (pb.showNetwork && cx + 38.0f <= gx + gw) {
-                    drawText("↑128K", Rect{cx, gy + 4.0f, 44.0f, 13.0f}, 8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, cCol);
-                    drawText("↓1.4M", Rect{cx, gy + 16.0f, 44.0f, 13.0f}, 8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, gCol);
+                    drawText("↑128K", Rect{cx, gy + 4.0f, 44.0f, 13.0f}, 8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, cCol,
+                             DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                    drawText("↓1.4M", Rect{cx, gy + 16.0f, 44.0f, 13.0f}, 8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, gCol,
+                             DWRITE_TEXT_ALIGNMENT_LEADING, true);
                 }
             } else if (grp.kind == "env") {
                 drawSquircleFilled(subRect, 15.0f, subFill);
                 drawSquircleStroke(subRect, 15.0f, subStroke, 0.9f);
                 float ex = gx + 8.0f;
                 if (pb.showClock && ex + 34.0f <= gx + gw) {
-                    drawText("21:08", Rect{ex, gy + 7.0f, 38.0f, 20.0f}, 11.0f, DWRITE_FONT_WEIGHT_BOLD, pillFg);
+                    drawText("21:08", Rect{ex, gy + 7.0f, 38.0f, 20.0f}, 11.0f, DWRITE_FONT_WEIGHT_BOLD, pillFg,
+                             DWRITE_TEXT_ALIGNMENT_LEADING, true);
                     ex += 40.0f * fitScale;
                 }
                 if (pb.showWeather && ex + 24.0f <= gx + gw) {
                     drawText(std::to_string(static_cast<int>(std::lround(state.live.residentWeatherTemp))) + "°",
-                             Rect{ex, gy + 7.0f, 28.0f, 20.0f}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pillSec);
+                             Rect{ex, gy + 7.0f, 28.0f, 20.0f}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, pillSec,
+                             DWRITE_TEXT_ALIGNMENT_LEADING, true);
                     ex += 28.0f * fitScale;
                 }
                 if (pb.showMic && ex + 22.0f <= gx + gw) {
@@ -1072,6 +1213,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
     if (!dc_ || !swapChain_) return;
 
     currentTextScale_ = std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+    activeLocale_ = i18n::resolveLocale(state.store.settings().language);
 
     dc_->BeginDraw();
     dc_->Clear(toD2D(theme.canvasBg));
@@ -1165,15 +1307,15 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             if (compact) {
                 drawText(item.title, Rect{tx, r.y, tw, r.h}, 13.5f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
             } else {
-                drawText(item.title, Rect{tx, badge.y - 1.0f, tw, 19.0f}, 14.5f, DWRITE_FONT_WEIGHT_BOLD,
+                drawText(item.title, Rect{tx, badge.y - 2.0f, tw, 19.0f}, 14.5f, DWRITE_FONT_WEIGHT_BOLD,
                          theme.inkPrimary);
-                drawText(item.subtitle, Rect{tx, badge.y + 18.0f, tw, 15.0f}, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM,
-                         theme.inkSecondary);
+                drawText(item.subtitle, Rect{tx, badge.y + 19.0f, tw, 15.0f}, 10.5f, DWRITE_FONT_WEIGHT_REGULAR,
+                         theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_LEADING, true);
             }
             break;
         }
         case LayoutItemKind::NavSectionLabel:
-            drawText(item.title, Rect{r.x + 12.0f, r.y, r.w - 12.0f, r.h}, 12.0f, DWRITE_FONT_WEIGHT_MEDIUM,
+            drawText(item.title, Rect{r.x + 12.0f, r.y, r.w - 12.0f, r.h}, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                      theme.inkTertiary);
             break;
         case LayoutItemKind::NavItem: {
@@ -1195,13 +1337,13 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                 drawIcon(item.icon, r.x + 8.0f, r.y + (r.h - 14.0f) * 0.5f, 14.0f,
                          item.active ? theme.navPillActiveText : theme.inkSecondary);
                 drawText(item.title, Rect{r.x + 25.0f, r.y, std::max(24.0f, r.w - 29.0f), r.h}, 11.5f,
-                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_REGULAR,
                          item.active ? theme.navPillActiveText : theme.inkPrimary);
             } else {
                 drawIcon(item.icon, r.x + 14.0f, r.y + (r.h - 16.0f) * 0.5f, 16.0f,
                          item.active ? theme.navPillActiveText : theme.inkSecondary);
                 drawText(item.title, Rect{r.x + 38.0f, r.y, std::max(30.0f, r.w - 50.0f), r.h}, 13.0f,
-                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                         item.active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_REGULAR,
                          item.active ? theme.navPillActiveText : theme.inkPrimary);
             }
             break;
@@ -1238,11 +1380,13 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                                      theme);
             break;
         case LayoutItemKind::PageHeader: {
-            const float titleH = std::max(34.0f, r.h * 0.60f);
-            const float subH = std::max(18.0f, r.h - titleH);
+            const float titleH = std::max(34.0f, r.h * 0.58f);
+            const float subGap = 3.0f;
+            const float subH = std::max(18.0f, r.h - titleH - subGap);
             const float textW = std::max(120.0f, r.w - (r.w >= 520.0f ? 150.0f : 0.0f));
-            drawText(item.title, Rect{r.x, r.y, textW, titleH}, 28.0f, DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-            drawText(item.subtitle, Rect{r.x, r.y + titleH, textW, subH}, 13.0f, DWRITE_FONT_WEIGHT_REGULAR,
+            drawText(item.title, Rect{r.x, r.y - 1.0f, textW, titleH}, 28.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{r.x, r.y + titleH + subGap, textW, subH}, 13.0f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkSecondary);
             break;
         }
@@ -1269,9 +1413,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             const float textW = std::max(120.0f, r.w - (stacked ? 68.0f : 196.0f));
             const float titleH = 19.0f * ts;
             const float subH = 17.0f * ts;
-            drawText(item.title, Rect{textX, r.y + 10.0f, textW, titleH}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            drawText(item.title, Rect{textX, r.y + 9.0f, textW, titleH}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                      theme.inkPrimary);
-            drawText(item.subtitle, Rect{textX, r.y + 10.0f + titleH, textW, subH}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+            drawText(item.subtitle, Rect{textX, r.y + 11.0f + titleH, textW, subH}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkSecondary);
             break;
         }
@@ -1334,9 +1478,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             drawCardShell(r, item.radius, theme, false);
             const float titleH = 22.0f * ts;
             const float subH = 16.0f * ts;
-            drawText(item.title, Rect{r.x + 18.0f, r.y + 10.0f, std::max(40.0f, r.w - 36.0f), titleH}, 15.0f,
+            drawText(item.title, Rect{r.x + 18.0f, r.y + 9.0f, std::max(40.0f, r.w - 36.0f), titleH}, 15.5f,
                      DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
-            drawText(item.subtitle, Rect{r.x + 18.0f, r.y + 10.0f + titleH, std::max(40.0f, r.w - 36.0f), subH}, 11.5f,
+            drawText(item.subtitle, Rect{r.x + 18.0f, r.y + 11.5f + titleH, std::max(40.0f, r.w - 36.0f), subH}, 11.5f,
                      DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
             break;
         }
@@ -1390,8 +1534,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
         case LayoutItemKind::CompactPreviewStrip:
             drawCardShell(r, item.radius, theme, false);
             drawLiveIsland(Rect{r.x + 16.0f, r.y + 12.0f, 240.0f, r.h - 24.0f}, state, theme, true);
-            drawText("实时胶囊形态预览", Rect{r.x + 258.0f, r.y + 18.0f, r.w - 390.0f, 22.0f}, 13.5f,
-                     DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary);
+            drawText(i18n::trFor(activeLocale_, "cc.island.live_preview", "实时胶囊形态预览"),
+                     Rect{r.x + 258.0f, r.y + 16.0f, r.w - 390.0f, 22.0f}, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     theme.inkPrimary);
             drawText(item.subtitle, Rect{r.x + 258.0f, r.y + 42.0f, r.w - 390.0f, 20.0f}, 12.0f,
                      DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
             break;
@@ -1409,16 +1554,16 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             const float textW = std::max(40.0f, r.right() - 72.0f - textX);
             const bool hasSub = !item.subtitle.empty();
             if (hasSub) {
-                const float titleH = std::max(18.0f, r.h * 0.48f);
-                const float subH = std::max(15.0f, r.h * 0.36f);
-                const float topOff = std::max(4.0f, (r.h - titleH - subH) * 0.5f);
-                drawText(item.title, Rect{textX, r.y + topOff, textW, titleH}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                const float gap = (r.h >= 44.0f) ? 2.5f : 1.0f;
+                const float titleH = std::max(18.0f, r.h * 0.44f);
+                const float subH = std::max(15.0f, r.h * 0.34f);
+                const float topOff = std::max(4.0f, (r.h - titleH - subH - gap) * 0.5f);
+                drawText(item.title, Rect{textX, r.y + topOff, textW, titleH}, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM,
                          theme.inkPrimary);
-                drawText(item.subtitle, Rect{textX, r.y + topOff + titleH, textW, subH}, 11.0f,
-                         DWRITE_FONT_WEIGHT_REGULAR, theme.inkTertiary);
+                drawText(item.subtitle, Rect{textX, r.y + topOff + titleH + gap, textW, subH}, 11.5f,
+                         DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
             } else {
-                drawText(item.title, Rect{textX, r.y, textW, r.h}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                         theme.inkPrimary);
+                drawText(item.title, Rect{textX, r.y, textW, r.h}, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM, theme.inkPrimary);
             }
             drawCheckmarkSwitch(r, item.active, hovered, theme, motion ? motion->switchMotionFor(item.id) : nullptr);
             break;
@@ -1672,9 +1817,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
 
             const float tx = r.x + 16.0f;
             const float maxTextW = std::max(60.0f, bx - tx - 12.0f);
-            drawText(item.title, Rect{tx, r.y + 7.0f, maxTextW, 20.0f}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            drawText(item.title, Rect{tx, r.y + 6.0f, maxTextW, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM,
                      theme.inkPrimary);
-            drawText(item.subtitle, Rect{tx, r.y + 27.0f, maxTextW, 18.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+            drawText(item.subtitle, Rect{tx, r.y + 28.0f, maxTextW, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkSecondary);
             break;
         }
@@ -1689,9 +1834,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             const float rightReserve = item.widgetId.empty() ? 86.0f : (item.active ? 160.0f : 120.0f);
             const float tx = r.x + (item.active ? 24.0f : 16.0f);
             const float maxTextW = std::max(100.0f, r.right() - rightReserve - tx);
-            drawText(item.title, Rect{tx, r.y + 8.0f, maxTextW, 20.0f}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            drawText(item.title, Rect{tx, r.y + 7.0f, maxTextW, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM,
                      theme.inkPrimary);
-            drawText(item.subtitle, Rect{tx, r.y + 28.0f, maxTextW, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
+            drawText(item.subtitle, Rect{tx, r.y + 28.5f, maxTextW, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkSecondary);
             if (!item.valueText.empty()) {
                 drawText(item.valueText, Rect{tx, r.y + 46.0f, maxTextW, 16.0f}, 10.5f, DWRITE_FONT_WEIGHT_REGULAR,
@@ -1833,9 +1978,9 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
 
             const float tx = r.x + 16.0f;
             const float maxTextW = std::max(80.0f, capX - tx - 12.0f);
-            drawText(item.title, Rect{tx, r.y + 10.0f, maxTextW, 20.0f}, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            drawText(item.title, Rect{tx, r.y + 9.0f, maxTextW, 20.0f}, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM,
                      theme.inkPrimary);
-            drawText(item.subtitle, Rect{tx, r.y + 31.0f, maxTextW, 18.0f}, 11.0f, DWRITE_FONT_WEIGHT_REGULAR,
+            drawText(item.subtitle, Rect{tx, r.y + 31.5f, maxTextW, 18.0f}, 11.5f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkSecondary);
             break;
         }

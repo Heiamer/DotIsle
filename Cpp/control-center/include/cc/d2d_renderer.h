@@ -13,7 +13,7 @@
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dcomp.h>
-#include <dwrite.h>
+#include <dwrite_3.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
@@ -26,6 +26,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -80,6 +81,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection1> bundledFonts_;
     Microsoft::WRL::ComPtr<IDWriteTypography> tabularTypography_;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solidBrush_;
@@ -101,10 +103,13 @@ private:
     UINT height_ = 0;
     float dpi_ = 96.0f;
     float currentTextScale_ = 1.0f;
+    bool hasBundledNotoSC_ = false;
+    std::string activeLocale_ = "zh-CN";
 
     void discardDeviceResources();
     void clearFactoryCaches();
     void releaseDeviceResources();
+    void loadBundledFonts();
     bool bindSwapChainBitmap();
     ID2D1SolidColorBrush* useSolidBrush(const Color& color);
     ID2D1LinearGradientBrush* cachedGradientBrush(const Gradient& grad, float width, float height);

@@ -75,6 +75,8 @@ endif()
 add_executable(control_center_preview src/preview_main.cpp)
 target_link_libraries(control_center_preview PRIVATE control_center_core)
 
+get_filename_component(DOTISLE_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+
 # Native Windows Control Center executable (Direct2D 1.1 + DirectComposition + DirectWrite + DWM Mica)
 if(WIN32)
   add_executable(DotIsle.Center.Native WIN32
@@ -82,6 +84,7 @@ if(WIN32)
     src/uia_provider.cpp
     src/win_app.cpp
     src/main_win.cpp)
+  target_compile_definitions(DotIsle.Center.Native PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
   target_link_libraries(DotIsle.Center.Native PRIVATE
     control_center_core
     d3d11
@@ -106,7 +109,6 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  get_filename_component(DOTISLE_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
   foreach(test_name IN ITEMS
       squircle_test
       theme_test

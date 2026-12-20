@@ -91,6 +91,11 @@ int main(int argc, char** argv) {
         st.store.settings().compactWidth = 310;
         st.store.settings().capsuleCornerRadius = 24;
         writePreview("preview-island-dark.svg", st);
+
+        // 2b. Dynamic Island (Dark Theme, 16:10 1200x760, en-US) — Dark i18n parity showcase
+        st.store.settings().language = "en-US";
+        st.live.currentLine = "Starlight falls softly across the night sea";
+        writePreview("preview-island-en-dark.svg", st);
     }
 
     // 3. Focus & Clipboard (Light & Dark 16:10) — with 12px CircularProgressRing Pomodoro timer
