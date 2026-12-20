@@ -7,6 +7,34 @@
 
 namespace island {
 
+inline constexpr uint32_t kDefaultMonitorDpi = 96u;
+inline constexpr uint32_t kMinValidMonitorDpi = 48u;
+inline constexpr uint32_t kMaxValidMonitorDpi = 960u;
+inline constexpr float kMinEffectiveWidgetScale = 0.5f;
+inline constexpr float kMaxEffectiveWidgetScale = 4.0f;
+
+// Converts a Win32 monitor DPI value (e.g. 96, 144, 192) into a scale multiplier.
+// Falls back to 1.0f (96 DPI) when the query returns 0 or an out-of-range value.
+inline float monitorDpiScaleFromDpi(uint32_t dpi) noexcept {
+    const uint32_t safeDpi = (dpi >= kMinValidMonitorDpi && dpi <= kMaxValidMonitorDpi) ? dpi : kDefaultMonitorDpi;
+    return static_cast<float>(safeDpi) / static_cast<float>(kDefaultMonitorDpi);
+}
+
+// Computes effective desktop widget pixel scale = userScale * monitorDpiScale,
+// with safe fallbacks for non-finite/non-positive inputs and a bounded upper limit
+// so extreme monitor DPI and 200% user zoom cannot overflow WIC bitmap dimensions.
+inline float computeEffectiveWidgetScale(float userScale, float monitorDpiScale) noexcept {
+    const float safeUser = (std::isfinite(userScale) && userScale > 0.f) ? userScale : 1.0f;
+    const float safeDpi = (std::isfinite(monitorDpiScale) && monitorDpiScale > 0.f) ? monitorDpiScale : 1.0f;
+    const float product = safeUser * safeDpi;
+    if (!std::isfinite(product) || product <= 0.f) return 1.0f;
+    return std::clamp(product, kMinEffectiveWidgetScale, kMaxEffectiveWidgetScale);
+}
+
+inline float computeEffectiveWidgetScaleFromDpi(float userScale, uint32_t monitorDpi) noexcept {
+    return computeEffectiveWidgetScale(userScale, monitorDpiScaleFromDpi(monitorDpi));
+}
+
 // Portable cache key for per-widget WIC/D2D offscreen render targets and dependent resources.
 struct WidgetRenderCacheKey {
     uint32_t dipW = 0;
