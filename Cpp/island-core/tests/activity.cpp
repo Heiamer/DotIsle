@@ -1155,33 +1155,35 @@ static void checkTelemetryWorker() {
             ~HostCleanup() { DestroyWindow(hwnd); }
         } hostCleanup{host};
 
+        auto dataDir = root / L"fresh";
+        std::filesystem::create_directories(dataDir);
+        saveJson(dataDir / L"settings.json", Object::Parse(LR"({
+            "dockMode":"Taskbar",
+            "IslandResidentShowSystem":true,
+            "IslandResidentShowDevices":true
+        })"));
+
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.telemetry_gate";
-        server.data = root / L"fresh";
+        server.data = dataDir;
         server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         server.osdEnabled = true;
 
         Model model(server, host);
-        model.config.SetNamedValue(L"dockMode", str(L"Taskbar"));
-        model.config.SetNamedValue(L"IslandResidentShowSystem", flag(true));
-        model.config.SetNamedValue(L"IslandResidentShowDevices", flag(true));
-        model.desktopGpu = true;
-        model.desktopNet = true;
-        model.desktopDisk = true;
-        model.desktopAudio = true;
+        model.setDesktopTelemetryFlagsForTest(true, true, true, true);
 
         // Unlocked & non-fullscreen: desktop widget metrics & audio are active
         server.locked = false;
         server.fullscreen = false;
-        const auto visibleCfg = model.buildTelemetryConfig();
+        const auto visibleCfg = model.buildTelemetryConfigForTest();
         expect(visibleCfg.sampleMetrics && visibleCfg.collectGpu && visibleCfg.collectNet && visibleCfg.collectDisk &&
                    visibleCfg.collectAudio,
                "unlocked desktop must enable widget telemetry flags");
 
         // Locked: all surface-dependent telemetry flags must be gated off
         server.locked = true;
-        const auto lockedCfg = model.buildTelemetryConfig();
+        const auto lockedCfg = model.buildTelemetryConfigForTest();
         expect(!lockedCfg.taskbarOrSide && !lockedCfg.sampleMetrics && !lockedCfg.collectGpu && !lockedCfg.collectNet &&
                    !lockedCfg.collectDisk && !lockedCfg.collectAudio && !lockedCfg.sampleBatteries &&
                    !lockedCfg.pollSystemState,
@@ -1190,7 +1192,7 @@ static void checkTelemetryWorker() {
         // Fullscreen: all surface-dependent telemetry flags must be gated off
         server.locked = false;
         server.fullscreen = true;
-        const auto fullCfg = model.buildTelemetryConfig();
+        const auto fullCfg = model.buildTelemetryConfigForTest();
         expect(!fullCfg.taskbarOrSide && !fullCfg.sampleMetrics && !fullCfg.collectGpu && !fullCfg.collectNet &&
                    !fullCfg.collectDisk && !fullCfg.collectAudio && !fullCfg.sampleBatteries &&
                    !fullCfg.pollSystemState,

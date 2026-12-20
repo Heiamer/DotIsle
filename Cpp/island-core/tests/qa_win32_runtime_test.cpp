@@ -1,3 +1,9 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "store.h"
@@ -461,14 +467,11 @@ void testWinHttpStalledSocketCancellation() {
 
     std::jthread serverThread([&]() {
         while (!stopServer.load(std::memory_order_acquire)) {
-            fd_set rfds;
-            FD_ZERO(&rfds);
-            FD_SET(listenSock, &rfds);
-            timeval tv{};
-            tv.tv_sec = 0;
-            tv.tv_usec = 50000;
-            const int sel = select(0, &rfds, nullptr, nullptr, &tv);
-            if (sel > 0 && FD_ISSET(listenSock, &rfds)) {
+            WSAPOLLFD pfd{};
+            pfd.fd = listenSock;
+            pfd.events = POLLRDNORM;
+            const int sel = WSAPoll(&pfd, 1, 50);
+            if (sel > 0 && (pfd.revents & POLLRDNORM)) {
                 SOCKET client = accept(listenSock, nullptr, nullptr);
                 if (client != INVALID_SOCKET) {
                     {
