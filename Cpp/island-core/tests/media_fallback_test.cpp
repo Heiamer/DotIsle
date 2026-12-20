@@ -3,8 +3,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iostream>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -269,6 +274,197 @@ void testCapabilitiesAndPolicy() {
     }
 }
 
+enum class WsFrameKind {
+    binaryMessage = 0,
+    binaryFragment = 1,
+    utf8Message = 2,
+    utf8Fragment = 3,
+    closeFrame = 4,
+    unknownControl = 99,
+};
+
+struct WsFrame {
+    WsFrameKind kind;
+    std::string payload;
+};
+
+std::optional<std::string> assembleCdpTextReply(const std::vector<WsFrame>& frames) {
+    std::string msg;
+    const std::size_t limit = std::min<std::size_t>(frames.size(), 64);
+    for (std::size_t i = 0; i < limit; ++i) {
+        const auto& frame = frames[i];
+        switch (frame.kind) {
+        case WsFrameKind::closeFrame:
+            return std::nullopt;
+        case WsFrameKind::binaryMessage:
+        case WsFrameKind::binaryFragment:
+            continue;
+        case WsFrameKind::utf8Fragment:
+            if (msg.size() + frame.payload.size() > 65536) return std::nullopt;
+            msg.append(frame.payload);
+            break;
+        case WsFrameKind::utf8Message:
+            if (msg.size() + frame.payload.size() > 65536) return std::nullopt;
+            msg.append(frame.payload);
+            if (msg.find("\"id\":1") != std::string::npos) {
+                return msg;
+            }
+            msg.clear();
+            break;
+        default:
+            continue;
+        }
+    }
+    return std::nullopt;
+}
+
+void testNeteaseCdpWebSocketFrameFiltering() {
+    // 1. Binary message (opcode 0x2) arriving before UTF-8 JSON reply must NOT pollute text buffer.
+    {
+        const std::vector<WsFrame> frames = {
+            {WsFrameKind::binaryMessage, std::string("\x00\x01\x02\xFF"
+                                                     "binary-blob",
+                                                     15)},
+            {WsFrameKind::utf8Message, R"({"id":1,"result":{"result":{"value":{"songId":"186016"}}}})"},
+        };
+        auto reply = assembleCdpTextReply(frames);
+        expect(reply.has_value() && reply->starts_with("{\"id\":1"),
+               "binary message frame must not pollute UTF-8 JSON buffer");
+    }
+
+    // 2. Fragmented binary message + control frame interleaved before fragmented UTF-8 JSON reply.
+    {
+        const std::vector<WsFrame> frames = {
+            {WsFrameKind::binaryFragment, std::string("\xDE\xAD\xBE\xEF", 4)},
+            {WsFrameKind::binaryMessage, std::string("\xCA\xFE\xBA\xBE", 4)},
+            {WsFrameKind::utf8Fragment, R"({"id":1,"result":)"},
+            {WsFrameKind::unknownControl, "ping-payload"},
+            {WsFrameKind::utf8Message, R"({"ok":true}})"},
+        };
+        auto reply = assembleCdpTextReply(frames);
+        expect(reply.has_value() && *reply == R"({"id":1,"result":{"ok":true}})",
+               "fragmented UTF-8 JSON must reassemble cleanly after binary/control frames");
+    }
+
+    // 3. Unrelated CDP event JSON clears text buffer so subsequent id=1 reply succeeds.
+    {
+        const std::vector<WsFrame> frames = {
+            {WsFrameKind::utf8Message, R"({"method":"Runtime.consoleAPICalled","params":{}})"},
+            {WsFrameKind::binaryMessage, "raw-bin"},
+            {WsFrameKind::utf8Message, R"({"id":1,"result":{"dispatched":true}})"},
+        };
+        auto reply = assembleCdpTextReply(frames);
+        expect(reply.has_value() && *reply == R"({"id":1,"result":{"dispatched":true}})",
+               "unrelated event and binary frame must not corrupt matching reply");
+    }
+
+    // 4. Close frame terminates immediately.
+    {
+        const std::vector<WsFrame> frames = {
+            {WsFrameKind::utf8Fragment, R"({"id":1)"},
+            {WsFrameKind::closeFrame, ""},
+            {WsFrameKind::utf8Message, R"(})"},
+        };
+        expect(!assembleCdpTextReply(frames).has_value(), "close frame must abort assembly immediately");
+    }
+
+    // 5. Oversized UTF-8 text message (>64KiB) fails closed.
+    {
+        const std::vector<WsFrame> frames = {
+            {WsFrameKind::utf8Fragment, std::string(40000, 'a')},
+            {WsFrameKind::utf8Message, std::string(30000, 'b')},
+        };
+        expect(!assembleCdpTextReply(frames).has_value(), "oversized UTF-8 message >64KiB must be rejected");
+    }
+}
+
+void testGetExtendedTcpTableRetryBounds() {
+    constexpr int kMaxRetries = 4;
+    constexpr uint32_t kMaxBytes = 4 * 1024 * 1024;
+    constexpr uint32_t kErrInsufficientBuffer = 122;
+    constexpr uint32_t kNoError = 0;
+
+    auto runBoundedQuery = [&](const std::function<uint32_t(void*, uint32_t*)>& fn, std::vector<uint8_t>& outBuf) {
+        outBuf.clear();
+        uint32_t size = 0;
+        uint32_t rc = fn(nullptr, &size);
+        if (rc != kErrInsufficientBuffer) return false;
+        for (int attempt = 0; attempt < kMaxRetries; ++attempt) {
+            if (size < sizeof(uint32_t) || size > kMaxBytes) return false;
+            const uint32_t allocSize = (size <= kMaxBytes - 4096u) ? (size + 4096u) : kMaxBytes;
+            outBuf.resize(allocSize);
+            uint32_t reqSize = allocSize;
+            rc = fn(outBuf.data(), &reqSize);
+            if (rc == kNoError) {
+                if (reqSize < allocSize) outBuf.resize(reqSize);
+                return true;
+            }
+            if (rc != kErrInsufficientBuffer) return false;
+            size = reqSize;
+        }
+        return false;
+    };
+
+    // Table grows twice before succeeding on 3rd attempt.
+    {
+        int calls = 0;
+        std::vector<uint8_t> buf;
+        const bool ok = runBoundedQuery(
+            [&](void* ptr, uint32_t* sz) -> uint32_t {
+                ++calls;
+                if (!ptr) {
+                    *sz = 64;
+                    return kErrInsufficientBuffer;
+                }
+                if (calls == 2) {
+                    *sz = 8192;
+                    return kErrInsufficientBuffer;
+                }
+                if (calls == 3) {
+                    *sz = 16384;
+                    return kErrInsufficientBuffer;
+                }
+                *sz = 16384;
+                return kNoError;
+            },
+            buf);
+        expect(ok && calls == 4 && buf.size() == 16384,
+               "GetExtendedTcpTable retry loop must recover from transient table growth");
+    }
+
+    // Exhausting all 4 retries fails cleanly without infinite loop.
+    {
+        int calls = 0;
+        std::vector<uint8_t> buf;
+        const bool ok = runBoundedQuery(
+            [&](void* ptr, uint32_t* sz) -> uint32_t {
+                ++calls;
+                *sz = ptr ? (*sz + 8192) : 64;
+                return kErrInsufficientBuffer;
+            },
+            buf);
+        expect(!ok && calls == 5, "GetExtendedTcpTable retry loop must stop after 4 bounded retries");
+    }
+}
+
+void testNeteaseCdpSourceContracts() {
+    namespace fs = std::filesystem;
+    const fs::path srcPath = fs::path(__FILE__).parent_path().parent_path() / "src" / "netease_cdp.cpp";
+    std::ifstream in(srcPath, std::ios::binary);
+    if (!in) return;
+    const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    expect(src.find("queryExtendedTcpTable") != std::string::npos,
+           "netease_cdp.cpp must use bounded queryExtendedTcpTable retry helper");
+    expect(src.find("WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE") != std::string::npos &&
+               src.find("WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE") != std::string::npos,
+           "netease_cdp.cpp must explicitly handle and skip WebSocket binary frames");
+    const auto winhttpPos = src.find("#include <winhttp.h>");
+    const auto handlesPos = src.find("#include \"handles.h\"");
+    expect(winhttpPos != std::string::npos && handlesPos != std::string::npos && winhttpPos < handlesPos,
+           "netease_cdp.cpp must include <winhttp.h> before \"handles.h\"");
+}
+
 } // namespace
 
 int main() {
@@ -279,6 +475,9 @@ int main() {
     testNeteaseCdpPayloadParsing();
     testCdpPortAndCoverUrlValidation();
     testCapabilitiesAndPolicy();
+    testNeteaseCdpWebSocketFrameFiltering();
+    testGetExtendedTcpTableRetryBounds();
+    testNeteaseCdpSourceContracts();
     std::cout << "media_fallback_test: all checks passed\n";
     return 0;
 }

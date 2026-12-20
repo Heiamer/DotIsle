@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace island {
@@ -61,17 +62,78 @@ bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, 
     return !host.empty();
 }
 
+struct ActiveHttpStateRef {
+    std::mutex* mtx = nullptr;
+    void** session = nullptr;
+    void** connect = nullptr;
+    void** request = nullptr;
+};
+
+class ScopedActiveWinHttp {
+public:
+    ScopedActiveWinHttp(ActiveHttpStateRef* state, void** slot, const std::atomic<bool>* cancel, HINTERNET h) noexcept
+        : state_(state), slot_(slot), handle_(h) {
+        if (!handle_ || !state_ || !state_->mtx || !slot_) return;
+        HINTERNET toClose = nullptr;
+        {
+            std::scoped_lock lock(*state_->mtx);
+            if (cancel && cancel->load(std::memory_order_acquire)) {
+                toClose = std::exchange(handle_, nullptr);
+            } else {
+                *slot_ = handle_;
+            }
+        }
+        if (toClose) {
+            WinHttpCloseHandle(toClose);
+        }
+    }
+
+    ~ScopedActiveWinHttp() { reset(); }
+
+    ScopedActiveWinHttp(const ScopedActiveWinHttp&) = delete;
+    ScopedActiveWinHttp& operator=(const ScopedActiveWinHttp&) = delete;
+
+    HINTERNET get() const noexcept { return handle_; }
+    explicit operator bool() const noexcept { return handle_ != nullptr; }
+
+    void reset() noexcept {
+        HINTERNET toClose = nullptr;
+        if (handle_) {
+            if (state_ && state_->mtx && slot_) {
+                std::scoped_lock lock(*state_->mtx);
+                if (*slot_ == handle_) {
+                    *slot_ = nullptr;
+                    toClose = handle_;
+                }
+            } else {
+                toClose = handle_;
+            }
+            handle_ = nullptr;
+        }
+        if (toClose) {
+            WinHttpCloseHandle(toClose);
+        }
+    }
+
+private:
+    ActiveHttpStateRef* state_ = nullptr;
+    void** slot_ = nullptr;
+    HINTERNET handle_ = nullptr;
+};
+
 bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, std::wstring& err,
                   const std::atomic<bool>* cancel = nullptr,
                   const std::function<void(uint64_t, uint64_t)>& progress = nullptr, const Path* saveToFile = nullptr,
-                  std::wstring* resolvedUrl = nullptr, bool allowLocalTestHttp = false) {
+                  std::wstring* resolvedUrl = nullptr, bool allowLocalTestHttp = false,
+                  ActiveHttpStateRef* activeHttp = nullptr) {
     auto uTr = [](const char* key, const wchar_t* enFb, const wchar_t* zhFb) {
         return i18n::tr(key, i18n::isEnglish() ? enFb : zhFb);
     };
-    if (cancel && cancel->load(std::memory_order_acquire)) {
+    auto setCancelled = [&]() {
         err = uTr("updater.err_cancelled", L"Update cancelled", L"更新已取消");
         return false;
-    }
+    };
+    if (cancel && cancel->load(std::memory_order_acquire)) return setCancelled();
     std::wstring host, path;
     INTERNET_PORT port = 0;
     bool isHttps = true;
@@ -79,22 +141,28 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         err = uTr("updater.err_invalid_url", L"Invalid or untrusted update URL", L"更新地址不受信任或无效");
         return false;
     }
-    UniqueWinHttp session(WinHttpOpen(L"DotIsle-Updater/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    ScopedActiveWinHttp session(activeHttp, activeHttp ? activeHttp->session : nullptr, cancel,
+                                WinHttpOpen(L"DotIsle-Updater/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return setCancelled();
         err = uTr("updater.err_init_session", L"Unable to initialize network session", L"无法初始化网络会话");
         return false;
     }
     WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 30000);
-    UniqueWinHttp connect(WinHttpConnect(session.get(), host.c_str(), port, 0));
+    ScopedActiveWinHttp connect(activeHttp, activeHttp ? activeHttp->connect : nullptr, cancel,
+                                WinHttpConnect(session.get(), host.c_str(), port, 0));
     if (!connect) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return setCancelled();
         err = uTr("updater.err_connect", L"Unable to connect to update server", L"无法连接更新服务器");
         return false;
     }
     DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
-    UniqueWinHttp req(WinHttpOpenRequest(connect.get(), resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
-                                         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+    ScopedActiveWinHttp req(activeHttp, activeHttp ? activeHttp->request : nullptr, cancel,
+                            WinHttpOpenRequest(connect.get(), resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
+                                               WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return setCancelled();
         err = uTr("updater.err_create_req", L"Unable to create network request", L"无法创建网络请求");
         return false;
     }
@@ -104,6 +172,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.3\r\n";
     if (!WinHttpSendRequest(req.get(), hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr)) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return setCancelled();
         err = uTr("updater.err_timeout", L"Connection to update source timed out or failed", L"连接更新源超时或失败");
         return false;
     }
@@ -165,6 +234,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         }
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(req.get(), &avail)) {
+            if (cancel && cancel->load(std::memory_order_acquire)) return setCancelled();
             err = i18n::tr("updater.err_read_data", L"读取更新数据失败");
             return false;
         }
@@ -172,6 +242,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         DWORD toRead = static_cast<DWORD>(std::min<size_t>(avail, buf.size()));
         DWORD got = 0;
         if (!WinHttpReadData(req.get(), buf.data(), toRead, &got)) {
+            if (cancel && cancel->load(std::memory_order_acquire)) return setCancelled();
             err = i18n::tr("updater.err_download_interrupted", L"下载数据中断");
             return false;
         }
@@ -291,7 +362,23 @@ Path executableDir() {
 
 UpdaterService::~UpdaterService() {
     cancelFlag.store(true, std::memory_order_release);
+    abortActiveHttp();
     if (worker.joinable()) worker.join();
+}
+
+void UpdaterService::abortActiveHttp() const {
+    HINTERNET req = nullptr;
+    HINTERNET conn = nullptr;
+    HINTERNET sess = nullptr;
+    {
+        std::scoped_lock lock(activeHttp.mtx);
+        req = static_cast<HINTERNET>(std::exchange(activeHttp.request, nullptr));
+        conn = static_cast<HINTERNET>(std::exchange(activeHttp.connect, nullptr));
+        sess = static_cast<HINTERNET>(std::exchange(activeHttp.session, nullptr));
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (conn) WinHttpCloseHandle(conn);
+    if (sess) WinHttpCloseHandle(sess);
 }
 
 void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged, std::wstring endpoint,
@@ -374,8 +461,9 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
     const bool allowLocalTestHttp = false;
     auto endpoint = repoEndpointFor(source, executableDir());
 #endif
-    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr,
-                      allowLocalTestHttp)) {
+    ActiveHttpStateRef httpRef{&activeHttp.mtx, &activeHttp.session, &activeHttp.connect, &activeHttp.request};
+    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr, allowLocalTestHttp,
+                      &httpRef)) {
         // GitHub's anonymous API quota is shared across a public IP. The public
         // stable release permalink redirects to the published tag independently.
         if (allowLocalTestHttp || source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
@@ -383,7 +471,8 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
             L"https://github.com/" + endpoint.substr(githubApi.size(), endpoint.rfind(L"/releases") - githubApi.size());
         const auto prefix = repo + L"/releases/tag/v";
         std::wstring resolved;
-        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved, false) ||
+        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved, false,
+                          &httpRef) ||
             !resolved.starts_with(prefix))
             return false;
         auto version = resolved.substr(prefix.size());
@@ -461,14 +550,15 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
 }
 
 void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
-    if (workerRunning.load(std::memory_order_acquire)) return;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" ||
             st.phase == L"applying")
             return;
     }
+    if (workerRunning.load(std::memory_order_acquire) && !cancelFlag.load(std::memory_order_acquire)) return;
     cancelFlag.store(true, std::memory_order_release);
+    abortActiveHttp();
     if (worker.joinable()) worker.join();
     cancelFlag.store(false, std::memory_order_release);
     uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -556,14 +646,16 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
 }
 
 void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
-    if (workerRunning.load(std::memory_order_acquire)) return;
+    if (workerRunning.load(std::memory_order_acquire) && !cancelFlag.load(std::memory_order_acquire)) return;
     std::wstring pkgUrl, shaUrl, shaSigUrl, pkgName, ver;
     std::string testPubKeyAscii;
     bool allowLocalTestHttp = false;
     Path cacheDir;
     {
         std::scoped_lock lock(mu);
-        if (st.phase == L"applying") return;
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" ||
+            st.phase == L"applying")
+            return;
         pkgUrl = st.packageUrl;
         shaUrl = st.shaUrl;
         shaSigUrl = st.shaSigUrl;
@@ -592,6 +684,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     }
 
     cancelFlag.store(true, std::memory_order_release);
+    abortActiveHttp();
     if (worker.joinable()) worker.join();
     cancelFlag.store(false, std::memory_order_release);
     uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -621,14 +714,15 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                 notify();
             };
 
+            ActiveHttpStateRef httpRef{&activeHttp.mtx, &activeHttp.session, &activeHttp.connect, &activeHttp.request};
             std::wstring err;
             std::string manifest;
             std::string manifestSig;
             if (shaUrl.empty() || shaSigUrl.empty() ||
                 !httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr,
-                              allowLocalTestHttp) ||
+                              allowLocalTestHttp, &httpRef) ||
                 !httpGetBytes(shaSigUrl, manifestSig, 4 * 1024, err, &cancelFlag, nullptr, nullptr, nullptr,
-                              allowLocalTestHttp)) {
+                              allowLocalTestHttp, &httpRef)) {
                 failDownload(L"无法获取已签名的更新校验清单：" + err);
                 return;
             }
@@ -670,7 +764,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                         notify();
                     }
                 },
-                &dest, nullptr, allowLocalTestHttp);
+                &dest, nullptr, allowLocalTestHttp, &httpRef);
 
             const bool en = i18n::isEnglish();
             if (!dlOk) {
@@ -762,6 +856,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
 void UpdaterService::cancel() {
     cancelFlag.store(true, std::memory_order_release);
     generation.fetch_add(1, std::memory_order_acq_rel);
+    abortActiveHttp();
     {
         std::scoped_lock lock(mu);
         st.phase = L"idle";
@@ -801,7 +896,7 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage,
                               en ? L"Missing DotIsle.Updater.exe" : L"缺少更新程序 DotIsle.Updater.exe");
         return false;
     }
-    // 将更新器复制到临时目录运行，避免热替换自身文件被占用
+    // 将更新器复制到临时目录运行，避免热替换自身文件被占用；复制失败时严禁静默回退到 targetDir 自锁
     const Path stagedDir = Path(staged).parent_path();
     Path tempExe = stagedDir / L"DotIsle.Updater.run.exe";
     std::error_code ec;
@@ -810,7 +905,12 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage,
         std::filesystem::copy_file(updaterExe, tempExe, std::filesystem::copy_options::overwrite_existing, ec);
         copiedTemp = !ec;
     }
-    const Path& runExe = copiedTemp ? tempExe : updaterExe;
+    if (!copiedTemp) {
+        outMessage = i18n::tr("updater.err_copy_updater", en ? L"Unable to copy DotIsle Updater to temporary directory"
+                                                             : L"无法复制更新程序到临时目录，已终止安装");
+        return false;
+    }
+    const Path& runExe = tempExe;
 
     const std::wstring runExeStr = runExe.wstring();
     const std::wstring appDirStr = appDir.wstring();

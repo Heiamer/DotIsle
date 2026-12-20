@@ -25,6 +25,7 @@ void three_des_crypt(const unsigned char in[], unsigned char out[], const unsign
 #include <optional>
 #include <set>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace island {
@@ -382,8 +383,13 @@ void finishLines(std::vector<LyricLine>& lines) {
     std::stable_sort(lines.begin(), lines.end(), [](const LyricLine& a, const LyricLine& b) { return a.at < b.at; });
     for (size_t i = 0; i < lines.size(); ++i) {
         uint64_t end = (i + 1 < lines.size()) ? lines[i + 1].at : (lines[i].at + 6000);
-        uint64_t wordEnd = lines[i].words.empty() ? end : lines[i].words.back().until;
-        lines[i].until = std::max(wordEnd, lines[i].at + 1);
+        uint64_t resolvedEnd = lines[i].until;
+        if (!lines[i].words.empty()) {
+            resolvedEnd = std::max(resolvedEnd, lines[i].words.back().until);
+        } else if (resolvedEnd == 0) {
+            resolvedEnd = end;
+        }
+        lines[i].until = std::max(resolvedEnd, lines[i].at + 1);
     }
 }
 
@@ -736,11 +742,14 @@ public:
     }
 
     bool ensureStarted() override {
-        if (process) {
-            DWORD code = 0;
-            if (GetExitCodeProcess(process, &code) && code == STILL_ACTIVE) return true;
-            terminate();
+        {
+            std::lock_guard lk(handleMtx);
+            if (process && !closing.load(std::memory_order_acquire)) {
+                DWORD code = 0;
+                if (GetExitCodeProcess(process, &code) && code == STILL_ACTIVE) return true;
+            }
         }
+        terminate();
         auto exe = findCenterExe();
         if (exe.empty()) return false;
 
@@ -770,20 +779,40 @@ public:
         if (!ok) return false;
         UniqueHandle thread(pi.hThread);
         thread.reset();
-        process = pi.hProcess;
-        stdinWrite = inW.release();
-        stdoutRead = outR.release();
+        {
+            std::lock_guard lk(handleMtx);
+            closing.store(false, std::memory_order_release);
+            process = pi.hProcess;
+            stdinWrite = inW.release();
+            stdoutRead = outR.release();
+        }
         return true;
     }
 
     bool writeAll(std::string_view data) override {
-        if (!stdinWrite) return false;
+        HANDLE h = nullptr;
+        {
+            std::lock_guard lk(handleMtx);
+            if (closing.load(std::memory_order_acquire) || !stdinWrite) return false;
+            h = stdinWrite;
+            writeActive = true;
+        }
+        struct WriteGuard {
+            Win32WorkerTransport* self;
+            ~WriteGuard() {
+                std::lock_guard lk(self->handleMtx);
+                self->writeActive = false;
+                self->ioCv.notify_all();
+            }
+        } guard{this};
+
         const char* ptr = data.data();
         std::size_t remaining = data.size();
         while (remaining > 0) {
+            if (closing.load(std::memory_order_acquire)) return false;
             const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 65536));
             DWORD written = 0;
-            if (!WriteFile(stdinWrite, ptr, chunk, &written, nullptr) || written == 0) {
+            if (!WriteFile(h, ptr, chunk, &written, nullptr) || written == 0) {
                 return false;
             }
             ptr += written;
@@ -793,46 +822,102 @@ public:
     }
 
     std::ptrdiff_t readSome(char* buf, std::size_t maxBytes) override {
-        if (!stdoutRead || maxBytes == 0) return 0;
+        if (maxBytes == 0) return 0;
+        HANDLE h = nullptr;
+        {
+            std::lock_guard lk(handleMtx);
+            if (closing.load(std::memory_order_acquire) || !stdoutRead) return 0;
+            h = stdoutRead;
+            readActive = true;
+        }
+        struct ReadGuard {
+            Win32WorkerTransport* self;
+            ~ReadGuard() {
+                std::lock_guard lk(self->handleMtx);
+                self->readActive = false;
+                self->ioCv.notify_all();
+            }
+        } guard{this};
+
         const DWORD toRead = static_cast<DWORD>(std::min<std::size_t>(maxBytes, 65536));
         DWORD got = 0;
-        if (!ReadFile(stdoutRead, buf, toRead, &got, nullptr) || got == 0) {
+        if (!ReadFile(h, buf, toRead, &got, nullptr) || got == 0) {
             return 0;
         }
         return static_cast<std::ptrdiff_t>(got);
     }
 
     void closeForShutdown() override {
-        if (stdinWrite) {
-            CloseHandle(stdinWrite);
-            stdinWrite = nullptr;
+        HANDLE hIn = nullptr;
+        HANDLE hOut = nullptr;
+        HANDLE hProc = nullptr;
+        {
+            std::lock_guard lk(handleMtx);
+            closing.store(true, std::memory_order_release);
+            hIn = stdinWrite;
+            hOut = stdoutRead;
+            hProc = process;
         }
-        if (process) {
-            // Terminating the worker closes its stdout write pipe handle, immediately
-            // unblocking any pending ReadFile(stdoutRead, ...) on the reader thread.
-            TerminateProcess(process, 0);
-            WaitForSingleObject(process, 300);
+        if (hIn) {
+            CancelIoEx(hIn, nullptr);
+        }
+        if (hOut) {
+            CancelIoEx(hOut, nullptr);
+        }
+        if (hProc) {
+            // Terminating the worker closes its stdout write pipe handle; combined with
+            // CancelIoEx(stdoutRead, nullptr) this unblocks ReadFile even if TerminateProcess
+            // is delayed or a grandchild inherited the pipe.
+            TerminateProcess(hProc, 0);
+            WaitForSingleObject(hProc, 300);
+        }
+        // Re-issue CancelIoEx with bounded wait if reader/writer thread entered I/O right before the first cancel.
+        std::unique_lock lk(handleMtx);
+        for (int attempt = 0; attempt < 20 && (readActive || writeActive); ++attempt) {
+            const HANDLE retryIn = writeActive ? stdinWrite : nullptr;
+            const HANDLE retryOut = readActive ? stdoutRead : nullptr;
+            lk.unlock();
+            if (retryIn) CancelIoEx(retryIn, nullptr);
+            if (retryOut) CancelIoEx(retryOut, nullptr);
+            lk.lock();
+            if (ioCv.wait_for(lk, std::chrono::milliseconds(50), [&]() { return !readActive && !writeActive; })) {
+                break;
+            }
+        }
+        if (!writeActive && stdinWrite) {
+            HANDLE toClose = std::exchange(stdinWrite, nullptr);
+            lk.unlock();
+            CloseHandle(toClose);
         }
     }
 
     void terminate() override {
-        if (stdinWrite) {
-            CloseHandle(stdinWrite);
-            stdinWrite = nullptr;
+        closeForShutdown();
+        HANDLE hIn = nullptr;
+        HANDLE hOut = nullptr;
+        HANDLE hProc = nullptr;
+        {
+            std::unique_lock lk(handleMtx);
+            ioCv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return !readActive && !writeActive; });
+            if (!writeActive) hIn = std::exchange(stdinWrite, nullptr);
+            if (!readActive) hOut = std::exchange(stdoutRead, nullptr);
+            hProc = std::exchange(process, nullptr);
         }
-        if (stdoutRead) {
-            CloseHandle(stdoutRead);
-            stdoutRead = nullptr;
-        }
-        if (process) {
-            TerminateProcess(process, 0);
-            WaitForSingleObject(process, 300);
-            CloseHandle(process);
-            process = nullptr;
+        if (hIn) CloseHandle(hIn);
+        if (hOut) CloseHandle(hOut);
+        if (hProc) {
+            TerminateProcess(hProc, 0);
+            WaitForSingleObject(hProc, 300);
+            CloseHandle(hProc);
         }
     }
 
 private:
+    std::mutex handleMtx;
+    std::condition_variable ioCv;
+    std::atomic<bool> closing{false};
+    bool readActive = false;
+    bool writeActive = false;
     HANDLE process = nullptr;
     HANDLE stdinWrite = nullptr;
     HANDLE stdoutRead = nullptr;
@@ -923,6 +1008,15 @@ std::vector<JsonObject> hitsFrom(const JsonObject& resp) {
 
 std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_view source, const JsonObject& hit,
                                      uint64_t trackDurMs) {
+    auto jsonUint = [](const JsonObject& obj, std::wstring_view key) -> uint64_t {
+        if (!obj) return 0;
+        auto v = obj.TryLookup(key);
+        if (!v || v.ValueType() != JsonValueType::Number) return 0;
+        const double n = v.GetNumber();
+        if (!std::isfinite(n) || n <= 0.0) return 0;
+        return static_cast<uint64_t>(n);
+    };
+
     std::vector<LyricLine> lines;
     auto docVal = payload.TryLookup(L"Document");
     if (docVal && docVal.ValueType() == JsonValueType::Object) {
@@ -932,10 +1026,28 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
                 if (itemVal.ValueType() != JsonValueType::Object) continue;
                 auto item = itemVal.GetObject();
                 LyricLine ln;
-                ln.at = static_cast<uint64_t>(item.GetNamedNumber(L"at", 0));
+                ln.at = jsonUint(item, L"at");
+                ln.until = jsonUint(item, L"until");
                 ln.text = jsonStr(item, L"text");
                 ln.translation = jsonStr(item, L"translation");
                 ln.romanization = jsonStr(item, L"romanization");
+                auto wordsVal = item.TryLookup(L"words");
+                if (wordsVal && wordsVal.ValueType() == JsonValueType::Array) {
+                    for (const auto& wordVal : wordsVal.GetArray()) {
+                        if (wordVal.ValueType() != JsonValueType::Object) continue;
+                        auto wObj = wordVal.GetObject();
+                        std::string wText = jsonStr(wObj, L"text");
+                        if (wText.empty()) continue;
+                        uint64_t wAt = jsonUint(wObj, L"at");
+                        uint64_t wUntil = jsonUint(wObj, L"until");
+                        if (wUntil < wAt) wUntil = wAt;
+                        ln.words.push_back(WordSpan{wAt, wUntil, std::move(wText)});
+                    }
+                }
+                if (ln.text.empty() && !ln.words.empty()) {
+                    for (const auto& w : ln.words)
+                        ln.text.append(w.text);
+                }
                 if (!ln.text.empty()) lines.push_back(std::move(ln));
             }
             if (!lines.empty()) finishLines(lines);
