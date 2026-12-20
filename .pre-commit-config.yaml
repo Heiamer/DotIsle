@@ -19,8 +19,8 @@ repos:
     hooks:
       - id: clang-format
         args: [--style=file, --dry-run, --Werror]
-        files: ^Cpp/(island-core|control-center)/(src|include|tests)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$
-        exclude: ^Cpp/(island-core|control-center)/third_party/
+        files: ^Cpp/island-core/(src|include|tests)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$
+        exclude: ^Cpp/island-core/third_party/
 
   - repo: local
     hooks:

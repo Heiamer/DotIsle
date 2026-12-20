@@ -332,7 +332,7 @@ func loadCatalogsLocked(appDir string) {
 		}
 		slices.Sort(keys)
 		// Populate non-cc.* keys first so Go settings-center reverse lookups (Tr)
-		// remain deterministic and are not shadowed by C++ control-center short labels.
+		// remain deterministic and are not shadowed by short cc.* labels.
 		for _, k := range keys {
 			if strings.HasPrefix(k, "cc.") {
 				continue

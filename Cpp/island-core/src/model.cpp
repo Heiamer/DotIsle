@@ -304,8 +304,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
     const auto baseDir = Path(exe).parent_path();
     i18n::init(baseDir, "auto");
-    const auto launchPlan =
-        dotisle::launch::resolveControlCenterExecutable(baseDir, environment(L"DOTISLE_LEGACY_CENTER"));
+    const auto launchPlan = dotisle::launch::resolveControlCenterExecutable(baseDir);
     center = launchPlan.executable;
     if (server.media ||
         (server.name.starts_with(L"LyricIsland.Settings.test.cpp.") && !environment(L"DOTISLE_TEST_STORE").empty()))
@@ -1099,41 +1098,12 @@ void Model::startCenter(bool warm, View page) {
             const DWORD pid = GetProcessId(child.get());
             if (pid != 0) {
                 AllowSetForegroundWindow(pid);
-                struct WakeCtx {
-                    DWORD pid;
-                    HWND found;
-                } ctx{pid, nullptr};
-                EnumWindows(
-                    [](HWND hwnd, LPARAM lp) -> BOOL {
-                        auto* state = reinterpret_cast<WakeCtx*>(lp);
-                        DWORD wpid = 0;
-                        GetWindowThreadProcessId(hwnd, &wpid);
-                        if (wpid != state->pid) return TRUE;
-                        wchar_t cls[64]{};
-                        if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 &&
-                            wcscmp(cls, L"DotIsleNativeControlCenterWindow") == 0) {
-                            state->found = hwnd;
-                            return FALSE;
-                        }
-                        return TRUE;
-                    },
-                    reinterpret_cast<LPARAM>(&ctx));
-                if (ctx.found) {
-                    PostMessageW(ctx.found, WM_APP + 4, 0, 0);
-                }
             }
         }
         return;
     }
 
-    if (!std::filesystem::is_regular_file(center)) {
-        const auto fallback = center.parent_path() / dotisle::launch::kLegacyControlCenterExeW;
-        if (std::filesystem::is_regular_file(fallback)) {
-            center = fallback;
-        }
-    }
-    require(std::filesystem::is_regular_file(center),
-            L"缺少控制中心程序（DotIsle.Center.Native.exe / LyricIsland.Center.exe）");
+    require(std::filesystem::is_regular_file(center), L"缺少控制中心程序（LyricIsland.Center.exe）");
     child.reset();
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION info{};

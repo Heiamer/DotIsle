@@ -44,7 +44,7 @@
 - **🌊 8-Axis Analytical Spring Physics & Squircle Geometry**: Interruptible $C^1$-continuous spring morphing across every transition — right-click to tuck into a top blue strip or mini capsule, left-click the strip to expand directly into a full card, or swipe horizontally to switch active cards. Expanded cards and popups feature G2-continuous squircles and smoked-crystal optical surfaces.
 - **📊 Modular Persistent Status Strip**: Turn idle standby into a customizable dual-row status strip with 20×20 colored progress rings and tabular numerals — freely toggle and reorder **Clock & Date, CPU (usage + GHz), GPU (usage + VRAM), Memory (usage + GiB), Live Network Speed, On-Demand Disk I/O, Host Battery, Live Bluetooth Device Battery, One-Click Mic Mute, Multi-Ring AI Quota, Todos, and Pin-to-Stay-Opaque**. Includes automatic dimming when a window is maximized on the same monitor, plus a redesigned dual-ring telemetry satellite icon.
 - **🧩 42 Redesigned Grid Desktop Widgets**: Rebuilt on a strict half-cell grid (`2×2 / 4×2 / 4×4`) with pure Obsidian Dark and Minimal Light matte surfaces, a custom crisp font-rendering patch, and privacy-safe gallery previews.
-- **🔄 Native Win32 Updater & Native Control Center**: Brand-new C++23 `DotIsle.Updater.exe` supporting **GitHub / GitCode** channels with SHA-256 verification and automatic rollback, paired with the pure C++23 native Control Center (`DotIsle.Center.Native.exe`).
+- **🔄 Native Win32 Updater & Control Center**: Brand-new C++23 `DotIsle.Updater.exe` supporting **GitHub / GitCode** channels with SHA-256 verification and automatic rollback, paired with the unified Control Center (`LyricIsland.Center.exe`).
 
 ---
 
@@ -83,7 +83,7 @@ gh attestation verify <file> --repo Heiamer/DotIsle
 ```
 
 > [!NOTE]
-> No external C++, Go, Python, or .NET runtime is required. The clean runtime consists of 6 native binaries: `LyricIsland.exe`, `DotIsle.Center.Native.exe` (pure C++23 native control center), `LyricIsland.Center.exe` (headless `--lyrics-worker` + lightweight forwarding shim to `DotIsle.Center.Native.exe`), `DotIsle.Updater.exe`, `dotisle_core.dll`, and `dotisle_desktop.dll`.
+> No external C++, Go, Python, or .NET runtime is required. The clean runtime consists of 5 native binaries: `LyricIsland.exe`, `LyricIsland.Center.exe` (unified control center & headless `--lyrics-worker`), `DotIsle.Updater.exe`, `dotisle_core.dll`, and `dotisle_desktop.dll`.
 
 ---
 
@@ -91,8 +91,7 @@ gh attestation verify <file> --repo Heiamer/DotIsle
 
 - **Island Core, Rendering & Desktop Widget Bridge**: `C++23` · Win32 · DirectComposition · Direct2D · DirectWrite · HLSL (`Cpp/island-core`)
 - **Native OTA Updater**: `C++23` · Win32 · Direct2D (`DotIsle.Updater.exe`)
-- **Native Control Center**: `C++23` · Win32 · Direct2D / DirectWrite (`Cpp/control-center`)
-- **Online Lyrics Worker & Forwarding Shim**: Headless `Go` `--lyrics-worker` + lightweight `DotIsle.Center.Native.exe` shim (`Go/settings-center`)
+- **Control Center & Online Lyrics Worker**: `Go` control center & headless `--lyrics-worker` (`Go/settings-center`)
 
 ```powershell
 # 1. Build C++23 core, desktop bridge, updater and run 4/4 CTest suite
