@@ -62,6 +62,7 @@ def run(runtime: Path, scratch: Path) -> dict:
         assert app.request("notificationPreview")["success"]
         wait(lambda: state().get("notificationVisible"), "resumed notificationPreview visible", 8)
         assert app.request("dismissNotice")["success"]
+        wait(lambda: not state().get("notificationVisible"), "resumed preview dismissed", 8)
         report["checks"].append("PauseNotifications suppresses notificationPreview and resume restores it")
 
         # 3. mailOtp respects MailExtensionEnabled=False gating.

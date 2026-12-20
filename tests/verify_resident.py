@@ -58,44 +58,52 @@ def run(runtime: Path, report_path: Path) -> dict:
         state_when(lambda s: not s["islandVisible"])
         report["checks"].append("Default off: idle island stays hidden")
 
-        for mode, expected_height in (("Classic", 42), ("Mini", 14)):
-            setting("IslandSizeMode", mode)
-            setting("IslandKeepVisibleEnabled", True)
-            visible = state_when(lambda s: s["islandVisible"] and s["compactHeight"] == expected_height)
-            report["snapshots"][f"{mode}:resident"] = {
-                "islandVisible": visible["islandVisible"],
-                "islandEnabled": visible["islandEnabled"],
-                "compactHeight": visible["compactHeight"],
-            }
+        setting("IslandSizeMode", "Classic")
+        setting("IslandKeepVisibleEnabled", True)
+        visible = state_when(lambda s: s["islandVisible"] and s["compactHeight"] == 42)
+        report["snapshots"]["Classic:resident"] = {
+            "islandVisible": visible["islandVisible"],
+            "islandEnabled": visible["islandEnabled"],
+            "compactHeight": visible["compactHeight"],
+        }
 
-            assert app.request("expand")["success"]
-            state_when(lambda s: s["expanded"] and s["islandVisible"])
-            assert app.request("collapse")["success"]
-            state_when(lambda s: not s["expanded"])
+        assert app.request("expand")["success"]
+        state_when(lambda s: s["expanded"] and s["islandVisible"])
+        assert app.request("collapse")["success"]
+        state_when(lambda s: not s["expanded"])
 
-            timer = app.create({"mode": "pomodoro", "focus": 60, "rest": 60, "rounds": 1})
-            state_when(lambda s: s["islandVisible"] and any(t["id"] == timer for t in s["timers"]))
+        timer = app.create({"mode": "pomodoro", "focus": 60, "rest": 60, "rounds": 1})
+        state_when(lambda s: s["islandVisible"] and any(t["id"] == timer for t in s["timers"]))
 
-            # Clean restart retains the timer and resident setting.
-            app.request_exit()
-            app.stop()
-            app.start(preserve_settings=True)
-            assert app.act(timer, "resume")["success"]
-            state_when(lambda s: s["islandVisible"] and any(t["id"] == timer and t["running"] for t in s["timers"]))
-            assert app.act(timer, "delete")["success"]
-            state_when(lambda s: all(t["id"] != timer for t in s["timers"]))
+        # Clean restart retains the timer and resident setting.
+        app.request_exit()
+        app.stop()
+        app.start(preserve_settings=True)
+        assert app.act(timer, "resume")["success"]
+        state_when(lambda s: s["islandVisible"] and any(t["id"] == timer and t["running"] for t in s["timers"]))
+        assert app.act(timer, "delete")["success"]
+        state_when(lambda s: all(t["id"] != timer for t in s["timers"]))
 
-            setting("PauseNotifications", False)
-            assert app.request("notificationPreview")["success"]
-            state_when(lambda s: s["notificationVisible"])
+        setting("PauseNotifications", False)
+        assert app.request("notificationPreview")["success"]
+        state_when(lambda s: s["notificationVisible"])
 
-            assert app.request("toggleVisibility")["success"]
-            state_when(lambda s: not s["islandEnabled"])
-            assert app.request("toggleVisibility")["success"]
-            state_when(lambda s: s["islandEnabled"] and s["islandVisible"])
-            report["checks"].append(
-                f"{mode}: resident height={expected_height}, expand/collapse, timer restart handoff, preview & toggle"
-            )
+        assert app.request("toggleVisibility")["success"]
+        state_when(lambda s: not s["islandEnabled"])
+        assert app.request("toggleVisibility")["success"]
+        state_when(lambda s: s["islandEnabled"] and s["islandVisible"])
+        report["checks"].append("Classic: resident height=42, expand/collapse, timer restart handoff, preview & toggle")
+
+        # Retired Mini size mode must converge cleanly to Classic (compactHeight=42) for legacy configs.
+        setting("IslandSizeMode", "Mini")
+        converged = state_when(
+            lambda s: s["islandVisible"] and s["settings"]["IslandSizeMode"] == "Classic" and s["compactHeight"] == 42
+        )
+        report["snapshots"]["Mini->Classic:converged"] = {
+            "islandSizeMode": converged["settings"]["IslandSizeMode"],
+            "compactHeight": converged["compactHeight"],
+        }
+        report["checks"].append("Legacy Mini IslandSizeMode converges to Classic (height=42)")
 
         app.request_exit()
         app.stop()
