@@ -1423,7 +1423,7 @@ void drawCouiListDivider(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, flo
     rt->DrawLine(D2D1::Point2F(span.x0, y), D2D1::Point2F(span.x1, y), brush, M::kDividerThickness);
 }
 
-// COUI 17 粗胶囊进度条：全圆角连续填充（#007AFF 浅色 / #1A8CFF 深色），纯色轨道（#E5E6EA / #2C2C2E），零末端圆点。
+// COUI 17 粗胶囊进度条：全圆角连续填充（#0080FF 浅色 / #1A8CFF 深色），纯色轨道（#E5E6EA / #2C2C2E），零末端圆点。
 void drawCouiCapsuleProgress(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush, float x, float y, float w, float h,
                              float frac, const AppleTokens& c, uint32_t overrideFillRgb = 0u) {
     if (w <= 0.f || h <= 0.f) return;
@@ -1503,22 +1503,25 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
     const bool isWide = (w >= 260.f);
     const bool isTall = (h >= 260.f);
     const bool isSmall = (!isWide && !isTall);
-    const float pad = isTall ? M::kPadLarge : (isWide ? M::kPadMedium : M::kPadSmall);
+    const float pad = isTall ? M::kPadLarge : (isWide ? M::kPadMedium : M::adaptivePadding(std::min(w, h)));
     constexpr float kBarH = M::kProgressHeight;
 
-    // COUI 17 极简文本优先字阶：按需从缓存 TextKit 获取，避免每次重绘无条件创建全部 10 个格式对象
+    // COUI 17 极简文本优先字阶（对齐 suqi8/coui TextStyles.kt）：按需从缓存 TextKit 获取，避免每次重绘无条件创建全部 10 个格式对象
     const LazyTextFormat fHero{
         tk, isSmall ? 42.f : 48.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true};
     const LazyTextFormat fHeroMd{
-        tk, isSmall ? 26.f : 32.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true};
+        tk, isSmall ? M::kFontHeadlineL : 32.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true};
     const LazyTextFormat fHeroCenter{tk, 44.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true};
-    const LazyTextFormat fTitle{tk, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD};
-    const LazyTextFormat fRow{tk, 13.5f, DWRITE_FONT_WEIGHT_MEDIUM};
-    const LazyTextFormat fSub{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL};
-    const LazyTextFormat fSubR{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true};
-    const LazyTextFormat fNumR{tk, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false, true};
-    const LazyTextFormat fNumC{tk, 15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, true};
-    const LazyTextFormat fCenterSub{tk, 12.f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER};
+    const LazyTextFormat fTitle{tk, M::kFontBodyM, DWRITE_FONT_WEIGHT_SEMI_BOLD};
+    const LazyTextFormat fRow{tk, M::kFontBodyM, DWRITE_FONT_WEIGHT_MEDIUM};
+    const LazyTextFormat fSub{tk, M::kFontBodyXS, DWRITE_FONT_WEIGHT_NORMAL};
+    const LazyTextFormat fSubR{tk,  M::kFontBodyXS, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false,
+                               true};
+    const LazyTextFormat fNumR{tk,    M::kFontBodyM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING,
+                               false, true};
+    const LazyTextFormat fNumC{tk,    M::kFontBodyL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
+                               false, true};
+    const LazyTextFormat fCenterSub{tk, M::kFontBodyXS, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER};
 
     const auto sys = namedObj(d.snapshot, L"systemMetrics");
     auto title = [&](View fallback) {
@@ -1650,7 +1653,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
     if (k == L"calendar" || k == L"miniCalendar") {
         const auto month = island::widget_i18n::monthLabel(d.now.wMonth);
         if (isTall) {
-            auto heading = tk.make(20.f, DWRITE_FONT_WEIGHT_BOLD);
+            auto heading = tk.make(M::kFontHeadlineM, DWRITE_FONT_WEIGHT_BOLD);
             drawText(rt, brush, heading.Get(), month + L" · " + weekdayCn(d.now.wDayOfWeek),
                      D2D1::RectF(pad, pad, w - 92.f, pad + 28.f), c.textPrimary);
             drawCouiTabularText(rt, brush, tk, fNumR.Get(), std::to_wstring(d.now.wYear),
@@ -1855,7 +1858,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
                               17.f);
             drawGlyph(d2d, rt, brush, playing ? L"pause" : L"play", w - pad - 17.f, pad + 17.f, 12.f,
                       playing ? c.onAccent : c.textPrimary);
-            auto fTrack = tk.make(16.f, DWRITE_FONT_WEIGHT_BOLD);
+            auto fTrack = tk.make(M::kFontHeadlineXS, DWRITE_FONT_WEIGHT_BOLD);
             drawText(rt, brush, fTrack.Get(), track, D2D1::RectF(pad, 62.f, w - pad, 86.f), c.textPrimary);
             drawText(rt, brush, fSub.Get(), artist, D2D1::RectF(pad, 88.f, w - pad, 108.f), c.textTertiary);
             drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, progress, c);
@@ -1866,7 +1869,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
                        duration > 0 ? std::format(L"{:.0f}%", progress * 100.f) : L"—",
                        playing ? c.accent : c.textTertiary);
             drawCouiGroupCard(rt, brush, pad, pad + 32.f, w - pad * 2.f, 146.f, c.surfaceContainer);
-            auto fTrackLg = tk.make(22.f, DWRITE_FONT_WEIGHT_BOLD);
+            auto fTrackLg = tk.make(M::kFontHeadlineM, DWRITE_FONT_WEIGHT_BOLD);
             drawText(rt, brush, fTrackLg.Get(), track, D2D1::RectF(pad + 18.f, pad + 60.f, w - pad - 18.f, pad + 92.f),
                      c.textPrimary);
             drawText(rt, brush, fRow.Get(), artist, D2D1::RectF(pad + 18.f, pad + 98.f, w - pad - 18.f, pad + 122.f),
@@ -1880,7 +1883,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
             return true;
         }
         // 4x2: Text-first track/artist + 18px capsule progress + COUI segmented transport bar
-        auto fTrack = tk.make(16.f, DWRITE_FONT_WEIGHT_BOLD);
+        auto fTrack = tk.make(M::kFontHeadlineXS, DWRITE_FONT_WEIGHT_BOLD);
         drawText(rt, brush, fTrack.Get(), track, D2D1::RectF(pad, pad, w - pad - 68.f, pad + 24.f), c.textPrimary);
         drawText(rt, brush, fSubR.Get(), i18n::tr(playing ? "widgets.music.playing" : "widgets.music.paused"),
                  D2D1::RectF(w - pad - 68.f, pad + 2.f, w - pad, pad + 22.f), playing ? c.accent : c.textTertiary);
@@ -2088,7 +2091,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         const float btnX = w - pad - 96.f;
         const float btnY = 48.f;
         drawCouiGroupCard(rt, brush, btnX, btnY, 96.f, 36.f, running ? c.accentSolid : c.surfaceContainer, 18.f);
-        auto fBtn = tk.make(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
+        auto fBtn = tk.make(M::kFontBodyS, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
         drawText(rt, brush, fBtn.Get(), action, D2D1::RectF(btnX, btnY, btnX + 96.f, btnY + 36.f),
                  running ? c.onAccent : c.textPrimary);
         drawCouiCapsuleProgress(rt, brush, pad, h - pad - kBarH, w - pad * 2.f, kBarH, progress, c, barCol);
@@ -2177,7 +2180,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         auto body = safeField(d.config, L"text");
         drawHeader(title(i18n::tr("widgets.note.title")));
         drawCouiGroupCard(rt, brush, pad, pad + 28.f, w - pad * 2.f, h - pad * 2.f - 28.f, c.surfaceContainer);
-        auto wrap = tk.make(13.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        auto wrap = tk.make(M::kFontBodyM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
         drawText(rt, brush, wrap.Get(), body.empty() ? i18n::tr("widgets.note.placeholderLong") : body,
                  D2D1::RectF(pad + 16.f, pad + 40.f, w - pad - 16.f, h - pad - 12.f),
                  body.empty() ? c.textTertiary : c.textPrimary);
@@ -2654,7 +2657,10 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
         if (text.empty()) text = quotes[d.now.wDay % 3];
         drawHeader(title(i18n::tr("widgets.quote.title")),
                    island::widget_i18n::formatMonthDay(d.now.wMonth, d.now.wDay));
-        auto font = tk.make(isSmall ? 15.f : 17.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        auto font =
+            tk.make(isSmall ? M::kFontBodyL : M::kFontHeadlineS,
+                    isSmall ? DWRITE_FONT_WEIGHT_SEMI_BOLD : static_cast<DWRITE_FONT_WEIGHT>(M::kWeightHeadlineS),
+                    DWRITE_TEXT_ALIGNMENT_LEADING, true);
         drawText(rt, brush, font.Get(), text, D2D1::RectF(pad, pad + 32.f, w - pad, h - pad), c.textPrimary);
         return true;
     }
@@ -2696,7 +2702,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
                    i18n::tr(target.empty() ? "widgets.launcher.unconfigured" : "widgets.launcher.ready"),
                    target.empty() ? c.textTertiary : c.accent);
         drawCouiGroupCard(rt, brush, pad, pad + 32.f, w - pad * 2.f, h - pad * 2.f - 32.f, c.surfaceContainer);
-        auto fApp = tk.make(isSmall ? 16.f : 20.f, DWRITE_FONT_WEIGHT_BOLD);
+        auto fApp = tk.make(isSmall ? M::kFontHeadlineXS : M::kFontHeadlineM, DWRITE_FONT_WEIGHT_BOLD);
         drawText(rt, brush, fApp.Get(), label, D2D1::RectF(pad + 16.f, pad + 48.f, w - pad - 16.f, pad + 78.f),
                  c.textPrimary);
         drawText(rt, brush, fSub.Get(),
@@ -2786,7 +2792,7 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
                                                                                 : "widgets.clipboard.empty");
         drawHeader(title(i18n::tr("widgets.clipboard.title")), L"Win+V");
         drawCouiGroupCard(rt, brush, pad, pad + 30.f, w - pad * 2.f, h - pad * 2.f - 30.f, c.surfaceContainer);
-        auto fType = tk.make(24.f, DWRITE_FONT_WEIGHT_BOLD);
+        auto fType = tk.make(M::kFontHeadlineM, DWRITE_FONT_WEIGHT_BOLD);
         drawText(rt, brush, fType.Get(), type, D2D1::RectF(pad + 16.f, pad + 44.f, w - pad - 16.f, pad + 76.f),
                  c.textPrimary);
         drawText(rt, brush, fSub.Get(), i18n::tr(hasContent ? "widgets.clipboard.ready" : "widgets.clipboard.waiting"),
@@ -4853,11 +4859,15 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
                             d.hoverTarget.top + d.hoverTarget.height);
             const float rad =
                 std::min(d.hoverTarget.cornerRadius, std::min(d.hoverTarget.width, d.hoverTarget.height) * 0.5f);
-            const uint32_t hlRgb = c.light ? 0x000000u : 0xffffffu;
-            const float hlAlpha = std::clamp(0.08f * d.hoverMix + 0.12f * d.pressMix, 0.f, 0.24f);
+            const uint32_t hlRgb = c.coui ? (d.pressMix > d.hoverMix ? c.pressOverlay : c.hoverOverlay)
+                                          : (c.light ? 0x000000u : 0xffffffu);
+            const float hlAlpha =
+                c.coui ? std::clamp(std::max(c.hoverOverlayAlpha * d.hoverMix, c.pressOverlayAlpha * d.pressMix), 0.f,
+                                    c.pressOverlayAlpha)
+                       : std::clamp(0.08f * d.hoverMix + 0.12f * d.pressMix, 0.f, 0.24f);
             brush->SetColor(D2D1::ColorF(hlRgb, hlAlpha));
             rt->FillRoundedRectangle(D2D1::RoundedRect(hr, rad, rad), brush);
-            if (d.pressMix > 0.15f) {
+            if (!c.coui && d.pressMix > 0.15f) {
                 brush->SetColor(D2D1::ColorF(hlRgb, 0.18f * d.pressMix));
                 rt->DrawRoundedRectangle(D2D1::RoundedRect(hr, rad, rad), brush, 1.f);
             }
@@ -5064,7 +5074,9 @@ struct SnapPreviewWindow {
                                            std::max(inset + 1.f, static_cast<float>(pxH) - inset));
         auto shell = makeSquircle(d2d, rc, radius);
 
-        const uint32_t accentRgb = validSlot ? (light ? kBlueLight : kBlueDark) : (light ? kRedLight : kRedDark);
+        const uint32_t accentRgb = validSlot
+                                       ? (coui ? (light ? 0x0080ffu : 0x1a8cffu) : (light ? kBlueLight : kBlueDark))
+                                       : (light ? kRedLight : kRedDark);
         const float fillAlpha = validSlot ? (light ? 0.16f : 0.20f) : (light ? 0.18f : 0.24f);
         const float strokeAlpha = validSlot ? 0.80f : 0.88f;
         const float strokeW = std::clamp(2.f * effScale, 1.5f, 4.f);
@@ -6337,7 +6349,9 @@ struct WidgetPopoverWindow {
         const float w = layout.widthDip;
         const float h = layout.heightDip;
         const D2D1_RECT_F shellRc = D2D1::RectF(1.f, 1.f, w - 1.f, h - 1.f);
-        const float outerRadius = tk.coui ? 20.f : 16.f;
+        const float outerRadius = widget_popover::popoverOuterRadius(theme);
+        const uint32_t surfaceBg = widget_popover::popoverSurfaceBg(tk);
+        const float borderAlpha = widget_popover::popoverBorderAlpha(tk);
         auto shell = makeSquircle(d2d, shellRc, outerRadius);
 
         rt->BeginDraw();
@@ -6350,15 +6364,15 @@ struct WidgetPopoverWindow {
 
         // Card background & border
         if (shell) {
-            brush->SetColor(D2D1::ColorF(tk.cardBg, animAlpha));
+            brush->SetColor(D2D1::ColorF(surfaceBg, animAlpha));
             rt->FillGeometry(shell.Get(), brush.Get());
-            brush->SetColor(D2D1::ColorF(tk.border, std::max(tk.borderAlpha, 0.22f) * animAlpha));
+            brush->SetColor(D2D1::ColorF(tk.border, borderAlpha * animAlpha));
             rt->DrawGeometry(shell.Get(), brush.Get(), tk.highContrast ? 2.0f : 1.0f);
         } else {
             const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(shellRc, outerRadius, outerRadius);
-            brush->SetColor(D2D1::ColorF(tk.cardBg, animAlpha));
+            brush->SetColor(D2D1::ColorF(surfaceBg, animAlpha));
             rt->FillRoundedRectangle(rr, brush.Get());
-            brush->SetColor(D2D1::ColorF(tk.border, std::max(tk.borderAlpha, 0.22f) * animAlpha));
+            brush->SetColor(D2D1::ColorF(tk.border, borderAlpha * animAlpha));
             rt->DrawRoundedRectangle(rr, brush.Get(), tk.highContrast ? 2.0f : 1.0f);
         }
 
@@ -6372,9 +6386,9 @@ struct WidgetPopoverWindow {
         auto fmtSmall = fonts->make(10.5f, DWRITE_FONT_WEIGHT_NORMAL);
         auto fmtGlyph = fonts->make(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        const uint32_t hoverRgb = tk.light ? 0x000000u : 0xffffffu;
-        const float hoverAlpha = tk.light ? 0.08f : 0.11f;
-        const float pressAlpha = tk.light ? 0.14f : 0.18f;
+        const uint32_t hoverRgb = tk.coui ? tk.hoverOverlay : (tk.light ? 0x000000u : 0xffffffu);
+        const float hoverAlpha = tk.coui ? tk.hoverOverlayAlpha : (tk.light ? 0.08f : 0.11f);
+        const float pressAlpha = tk.coui ? tk.pressOverlayAlpha : (tk.light ? 0.14f : 0.18f);
 
         // Header title & close button
         drawText(rt.Get(), brush.Get(), fmtTitle.Get(), widgetAccessibleName(*widget), toD2dRect(layout.headerRect),
@@ -6404,10 +6418,12 @@ struct WidgetPopoverWindow {
         // Inline Quick-Edit section
         if (layout.quickEditExpanded) {
             const D2D1_RECT_F qbox = toD2dRect(layout.quickEditBoxRect);
-            brush->SetColor(D2D1::ColorF(tk.surfaceContainer, (tk.highContrast ? 1.0f : 0.85f) * animAlpha));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(qbox, 12.f, 12.f), brush.Get());
-            brush->SetColor(D2D1::ColorF(tk.border, std::max(tk.borderAlpha, 0.25f) * animAlpha));
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(qbox, 12.f, 12.f), brush.Get(), 1.f);
+            const float qboxR = widget_popover::popoverQuickEditRadius(tk.coui);
+            brush->SetColor(D2D1::ColorF(tk.surfaceContainer, (tk.highContrast || tk.coui ? 1.0f : 0.85f) * animAlpha));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(qbox, qboxR, qboxR), brush.Get());
+            brush->SetColor(
+                D2D1::ColorF(tk.border, (tk.coui ? borderAlpha : std::max(tk.borderAlpha, 0.25f)) * animAlpha));
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(qbox, qboxR, qboxR), brush.Get(), 1.f);
 
             drawText(rt.Get(), brush.Get(), fmtSection.Get(), i18n::tr(quickEditField.labelKey),
                      toD2dRect(layout.quickEditLabelRect), tk.textPrimary, animAlpha);
@@ -6415,7 +6431,7 @@ struct WidgetPopoverWindow {
             // Input box
             const D2D1_RECT_F irc = toD2dRect(layout.quickEditInputRect);
             const bool inputFocused = keyboardFocused && uia.state().focusedId() == L"quick_edit_input";
-            brush->SetColor(D2D1::ColorF(tk.cardBg, animAlpha));
+            brush->SetColor(D2D1::ColorF(surfaceBg, animAlpha));
             rt->FillRoundedRectangle(D2D1::RoundedRect(irc, 8.f, 8.f), brush.Get());
             const uint32_t borderCol = !quickEditError.empty() ? tk.red : (inputFocused ? tk.accent : tk.border);
             const float borderA = (!quickEditError.empty() || inputFocused) ? 0.95f : std::max(tk.borderAlpha, 0.35f);
@@ -6479,6 +6495,10 @@ struct WidgetPopoverWindow {
                                           animAlpha;
                         brush->SetColor(D2D1::ColorF(tk.pillBg, bgA));
                         rt->FillRoundedRectangle(D2D1::RoundedRect(crc, 7.f, 7.f), brush.Get());
+                        if (tk.coui && (isHov || isPrs)) {
+                            brush->SetColor(D2D1::ColorF(hoverRgb, (isPrs ? pressAlpha : hoverAlpha) * animAlpha));
+                            rt->FillRoundedRectangle(D2D1::RoundedRect(crc, 7.f, 7.f), brush.Get());
+                        }
                         drawText(rt.Get(), brush.Get(), fmtChip.Get(), chip.label,
                                  D2D1::RectF(crc.left + 3.f, crc.top, crc.right - 3.f, crc.bottom), tk.textPrimary,
                                  animAlpha);
@@ -6536,6 +6556,10 @@ struct WidgetPopoverWindow {
                                       animAlpha;
                     brush->SetColor(D2D1::ColorF(tk.pillBg, bgA));
                     rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 8.f, 8.f), brush.Get());
+                    if (tk.coui && (isHov || isPrs)) {
+                        brush->SetColor(D2D1::ColorF(hoverRgb, (isPrs ? pressAlpha : hoverAlpha) * animAlpha));
+                        rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 8.f, 8.f), brush.Get());
+                    }
                     drawText(rt.Get(), brush.Get(), fmtPill.Get(), p.label, rc, tk.textPrimary, animAlpha);
                 }
             }
@@ -6600,6 +6624,10 @@ struct WidgetPopoverWindow {
                               animAlpha;
             brush->SetColor(D2D1::ColorF(tk.pillBg, bgA));
             rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 7.f, 7.f), brush.Get());
+            if (tk.coui && (isHov || isPrs)) {
+                brush->SetColor(D2D1::ColorF(hoverRgb, (isPrs ? pressAlpha : hoverAlpha) * animAlpha));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 7.f, 7.f), brush.Get());
+            }
             drawText(rt.Get(), brush.Get(), fmtGlyph.Get(), b.label, rc, b.enabled ? tk.textPrimary : tk.textTertiary,
                      (b.enabled ? 1.f : 0.45f) * animAlpha);
         }

@@ -580,12 +580,13 @@ void testOverlayLayoutsInvariants(const std::filesystem::path& repoRoot) {
             }
         }
 
-        // Widget popover layout (expanded quick edit + size/theme pills + move grid)
-        {
+        // Widget popover layout (expanded quick edit + size/theme pills + move grid) for CouiLight & CouiDark
+        for (const auto couiTheme :
+             {island::accessible::WidgetTheme::CouiLight, island::accessible::WidgetTheme::CouiDark}) {
             island::widget_popover::PopoverLayoutInput in{};
             in.supportsLarge = true;
             in.size = L"medium";
-            in.theme = island::accessible::WidgetTheme::CouiDark;
+            in.theme = couiTheme;
             in.scale = 1.25f;
             in.opacity = 0.85f;
             in.quickEditExpanded = true;
@@ -597,6 +598,14 @@ void testOverlayLayoutsInvariants(const std::filesystem::path& repoRoot) {
             }
             const auto lo = island::widget_popover::PopoverLayout::build(in);
             const std::string ctx = std::string("widgetPopover(") + locale + ")";
+            CHECK_MSG(std::fabs(island::widget_popover::popoverOuterRadius(couiTheme) - 24.f) < 1e-4f,
+                      ctx + " COUI popover outer radius must be 24dp");
+            const auto tk =
+                island::accessible::widgetTokens(couiTheme, 1.0f, island::accessible::HighContrastPalette{});
+            const uint32_t expectedBg =
+                (couiTheme == island::accessible::WidgetTheme::CouiLight) ? 0xffffffu : 0x1e1e1eu;
+            CHECK_MSG(island::widget_popover::popoverSurfaceBg(tk) == expectedBg,
+                      ctx + " COUI popover floating surface must match suqi8/coui");
             std::vector<NamedBox> items{
                 {"close", fromOverlayRect(lo.closeBtnRect)},
                 {"qeInput", fromOverlayRect(lo.quickEditInputRect)},
