@@ -3071,6 +3071,12 @@ def main(argv: list[str] | None = None) -> int:
         json_content=json_summary,
         json_out=config.json_out,
     )
+    if not report.passed:
+        for item in report.cases:
+            if item.status == "FAIL":
+                safe_detail = (item.detail or "failed").replace("\r", " ").replace("\n", " ")
+                sys.stderr.write(f"::error title={item.case_id}::{safe_detail}\n")
+        sys.stderr.flush()
     return 0 if report.passed else 1
 
 

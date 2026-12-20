@@ -708,9 +708,6 @@ def run_legacy_e2e_batch(
                 f"{attribution.tag} {attribution.reason}（script={spec.script_rel}, "
                 f"exit={outcome.returncode}, 日志={log_path.name}）{excerpt_note}"
             )
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                safe_msg = detail.replace("\r", " ").replace("\n", " ")
-                print(f"::error title={spec.case_id}::{safe_msg}", flush=True)
 
         results.append(
             LegacyCaseRunResult(
