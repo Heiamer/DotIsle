@@ -21,7 +21,6 @@
 #include "widget_grid.h"
 #include <wincrypt.h>
 #include <wincodec.h>
-#include <wrl/client.h>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -1537,12 +1536,12 @@ static void checkRendererOffscreenAndRecovery() {
     expect(pngBytes[0] == 0x89 && pngBytes[1] == 'P' && pngBytes[2] == 'N' && pngBytes[3] == 'G',
            "decoded preview must have valid PNG signature");
 
-    using Microsoft::WRL::ComPtr;
-    ComPtr<IWICImagingFactory> wic;
-    expect(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))),
+    winrt::com_ptr<IWICImagingFactory> wic;
+    expect(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                      __uuidof(IWICImagingFactory), wic.put_void())),
            "WIC factory creation");
-    ComPtr<IStream> stream;
-    expect(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)), "WIC memory stream");
+    winrt::com_ptr<IStream> stream;
+    expect(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, stream.put())), "WIC memory stream");
     ULONG written = 0;
     expect(SUCCEEDED(stream->Write(pngBytes.data(), static_cast<ULONG>(pngBytes.size()), &written)) &&
                written == pngBytes.size(),
@@ -1550,14 +1549,14 @@ static void checkRendererOffscreenAndRecovery() {
     LARGE_INTEGER zero{};
     expect(SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)), "rewind PNG stream");
 
-    ComPtr<IWICBitmapDecoder> decoder;
-    expect(SUCCEEDED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)),
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    expect(SUCCEEDED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, decoder.put())),
            "WIC PNG decoder");
-    ComPtr<IWICBitmapFrameDecode> frameDecode;
-    expect(SUCCEEDED(decoder->GetFrame(0, &frameDecode)), "WIC PNG frame 0");
-    ComPtr<IWICFormatConverter> converter;
-    expect(SUCCEEDED(wic->CreateFormatConverter(&converter)), "WIC format converter");
-    expect(SUCCEEDED(converter->Initialize(frameDecode.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+    winrt::com_ptr<IWICBitmapFrameDecode> frameDecode;
+    expect(SUCCEEDED(decoder->GetFrame(0, frameDecode.put())), "WIC PNG frame 0");
+    winrt::com_ptr<IWICFormatConverter> converter;
+    expect(SUCCEEDED(wic->CreateFormatConverter(converter.put())), "WIC format converter");
+    expect(SUCCEEDED(converter->Initialize(frameDecode.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
                                            nullptr, 0.0, WICBitmapPaletteTypeCustom)),
            "WIC converter init");
     UINT width = 0, height = 0;
