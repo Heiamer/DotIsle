@@ -62,11 +62,20 @@ private:
         std::wstring packageName;
     };
 
+    struct ActiveHttpHandles {
+        std::mutex mtx;
+        void* session = nullptr;
+        void* connect = nullptr;
+        void* request = nullptr;
+    };
+
     bool querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out,
                      std::wstring& err) const;
+    void abortActiveHttp() const;
     void notify();
 
     mutable std::mutex mu;
+    mutable ActiveHttpHandles activeHttp;
     State st;
     Path dataDir;
     std::wstring testEndpoint;
