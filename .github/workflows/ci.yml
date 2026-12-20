@@ -172,6 +172,9 @@ jobs:
             }
           }
           if ($e2eExit -ne 0) {
+            if (Test-Path -LiteralPath $reportMd) {
+              Write-Host (Get-Content -LiteralPath $reportMd -Raw -Encoding utf8)
+            }
             throw "Process-level QA E2E gate failed (exit=$e2eExit)"
           }
 

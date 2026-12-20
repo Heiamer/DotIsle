@@ -1087,13 +1087,13 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport) -> None:
         res = client.request("state")
         return res if isinstance(res, dict) else {}
 
-    # 1. 核心配置读写往返
+    # 1. 核心配置读写往返（IslandSizeMode 已移除 Mini 胶囊，model.cpp 统一收敛为 Classic）
     config_roundtrips: list[tuple[str, Any]] = [
         ("SettingsTheme", "Dark"),
         ("ControlCenterStartPage", "todos"),
         ("QuickReminderHotkey", "Ctrl+Shift+F12"),
         ("OffsetMilliseconds", -250),
-        ("IslandSizeMode", "Mini"),
+        ("IslandSizeMode", "Classic"),
         ("CompactWidth", 320),
         ("FontSize", 16.5),
     ]
