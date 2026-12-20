@@ -36,6 +36,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+try:
+    import qa_windows_uia_e2e as uia_e2e
+except ImportError:  # pragma: no cover - imported via package path tests.qa_full_e2e_gate
+    from tests import qa_windows_uia_e2e as uia_e2e
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PIPE_NAME = "LyricIsland.Native.Settings.v1"
 DEFAULT_CENTER_ROUTES = ("general", "appearance", "lyrics")
@@ -180,6 +185,8 @@ class GateConfig:
     artifact_dir: Path | None = None
     pipe_name: str = DEFAULT_PIPE_NAME
     center_routes: tuple[str, ...] = DEFAULT_CENTER_ROUTES
+    uia_center_routes: tuple[str, ...] = uia_e2e.DEFAULT_UIA_CENTER_ROUTES
+    skip_uia_gui: bool = False
     startup_hold_s: float = 2.5
     shutdown_timeout_s: float = 6.0
     pipe_timeout_s: float = 8.0
@@ -1367,12 +1374,78 @@ def run_repo_zero_residue_check(config: GateConfig) -> CaseResult:
     )
 
 
+def run_windows_uia_gui_checks(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    uia_probe: uia_e2e.UiaProbeRunner | None = None,
+    is_windows: bool | None = None,
+) -> list[CaseResult]:
+    """在 Windows GUI 模式下执行基于原生 Windows UI Automation 的真实 GUI 交互遍历校验。"""
+    if config.skip_uia_gui:
+        return [
+            CaseResult(
+                case_id="uia-gui-suite",
+                category="Windows UIA 真实 GUI 交互",
+                status="SKIP",
+                duration_s=0.0,
+                detail="已显式开启 --skip-uia-gui，跳过 Windows UIA GUI 交互遍历校验",
+            )
+        ]
+
+    if not config.expect_center_gui and uia_probe is None:
+        return []
+
+    if config.center_exe is None and config.island_exe is None:
+        return []
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if not win and uia_probe is None:
+        return [
+            CaseResult(
+                case_id="uia-gui-suite",
+                category="Windows UIA 真实 GUI 交互",
+                status="SKIP",
+                duration_s=0.0,
+                detail=f"当前平台为 {sys.platform}，非 Windows 环境跳过原生 UIA 真实 GUI 交互遍历",
+            )
+        ]
+
+    gui_launcher: uia_e2e.ProcessLauncher = (
+        uia_e2e._default_gui_process_launcher if launcher is default_process_launcher else launcher
+    )
+    probe_fn = uia_e2e.default_windows_uia_probe if uia_probe is None else uia_probe
+    outcomes = uia_e2e.run_windows_uia_suite(
+        island_exe=config.island_exe,
+        center_exe=config.center_exe,
+        work_dir=work_dir,
+        pipe_prefix=config.pipe_name,
+        center_routes=config.uia_center_routes,
+        window_wait_timeout_s=max(10.0, config.pipe_timeout_s),
+        shutdown_timeout_s=config.shutdown_timeout_s,
+        launcher=gui_launcher,
+        probe_runner=probe_fn,
+    )
+    return [
+        CaseResult(
+            case_id=item.case_id,
+            category=item.category,
+            status="PASS" if item.passed else "FAIL",
+            duration_s=item.duration_s,
+            detail=item.detail,
+        )
+        for item in outcomes
+    ]
+
+
 def run_full_e2e_suite(
     config: GateConfig,
     *,
     launcher: ProcessLauncher = default_process_launcher,
     pipe_requester: PipeRequester = default_pipe_request,
     sleep_fn: Callable[[float], None] = time.sleep,
+    uia_probe: uia_e2e.UiaProbeRunner | None = None,
 ) -> SuiteReport:
     started = time.monotonic()
     env_info = {
@@ -1399,6 +1472,14 @@ def run_full_e2e_suite(
                 sleep_fn=sleep_fn,
             )
         )
+        results.extend(
+            run_windows_uia_gui_checks(
+                config,
+                work_root,
+                launcher=launcher,
+                uia_probe=uia_probe,
+            )
+        )
     else:
         with tempfile.TemporaryDirectory(prefix="dotisle-full-e2e-") as tmp:
             work_root = Path(tmp)
@@ -1411,6 +1492,14 @@ def run_full_e2e_suite(
                         launcher=launcher,
                         pipe_requester=pipe_requester,
                         sleep_fn=sleep_fn,
+                    )
+                )
+                results.extend(
+                    run_windows_uia_gui_checks(
+                        config,
+                        work_root,
+                        launcher=launcher,
+                        uia_probe=uia_probe,
                     )
                 )
             finally:
@@ -1489,6 +1578,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=",".join(DEFAULT_CENTER_ROUTES),
         help="控制中心 --page=<route> 逗号分隔路由列表",
     )
+    parser.add_argument(
+        "--uia-center-routes",
+        default=",".join(uia_e2e.DEFAULT_UIA_CENTER_ROUTES),
+        help="Windows UIA 真实 GUI 遍历的控制中心 --page=<route> 逗号分隔路由列表",
+    )
+    parser.add_argument(
+        "--skip-uia-gui",
+        action="store_true",
+        help="显式跳过 Windows UIA 真实 GUI 交互遍历校验（默认在 Windows --expect-center-gui 下自动执行）",
+    )
     parser.add_argument("--startup-hold-seconds", type=float, default=2.5, help="进程启动后存活观察秒数")
     parser.add_argument("--shutdown-timeout-seconds", type=float, default=6.0, help="优雅退出超时秒数")
     parser.add_argument("--pipe-timeout-seconds", type=float, default=8.0, help="Named Pipe 探测超时秒数")
@@ -1506,6 +1605,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     routes = tuple(r.strip() for r in args.center_routes.split(",") if r.strip()) or DEFAULT_CENTER_ROUTES
+    uia_routes = (
+        tuple(r.strip() for r in args.uia_center_routes.split(",") if r.strip()) or uia_e2e.DEFAULT_UIA_CENTER_ROUTES
+    )
 
     config = GateConfig(
         island_exe=args.island_exe,
@@ -1515,6 +1617,8 @@ def main(argv: list[str] | None = None) -> int:
         artifact_dir=args.artifact_dir,
         pipe_name=args.pipe,
         center_routes=routes,
+        uia_center_routes=uia_routes,
+        skip_uia_gui=args.skip_uia_gui,
         startup_hold_s=args.startup_hold_seconds,
         shutdown_timeout_s=args.shutdown_timeout_seconds,
         pipe_timeout_s=args.pipe_timeout_seconds,
