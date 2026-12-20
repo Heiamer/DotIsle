@@ -119,20 +119,33 @@ func TestLayoutGeometryMatrixPages(t *testing.T) {
 	for _, locale := range geometryMatrixLocales {
 		t.Run(locale, func(t *testing.T) {
 			i18n.SetLanguage(locale)
-			for _, pg := range geometryMatrixPages60 {
-				for _, sc := range geometryMatrixScales {
-					for _, vp := range geometryMatrixViewports {
+			for _, sc := range geometryMatrixScales {
+				for _, vp := range geometryMatrixViewports {
+					var currentApp *App
+					var currentKey string
+					hostView := func(c *ui.Context) {
+						if currentApp == nil {
+							return
+						}
+						ui.Box(c).Key(currentKey).Fill().Children(func() {
+							currentApp.View(c)
+						})
+					}
+					tt := ui.NewTesterWith(hostView, vp.w, vp.h, ui.TesterOptions{
+						Preferences: ui.Preferences{
+							TextScale:    sc.scale,
+							ReduceMotion: true,
+						},
+					})
+					tt.SetLocale(locale)
+					tt.SetScale(sc.scale)
+
+					for _, pg := range geometryMatrixPages60 {
 						subName := fmt.Sprintf("%s/%s/%s", pg.name, sc.name, vp.name)
 						t.Run(subName, func(t *testing.T) {
 							a := newLayoutInvariantApp(t, pg)
-							tt := ui.NewTesterWith(a.View, vp.w, vp.h, ui.TesterOptions{
-								Preferences: ui.Preferences{
-									TextScale:    sc.scale,
-									ReduceMotion: true,
-								},
-							})
-							tt.SetLocale(locale)
-							tt.SetScale(sc.scale)
+							currentApp = a
+							currentKey = fmt.Sprintf("page-%s-%s-%s-%s", locale, pg.name, sc.name, vp.name)
 							// Two frames allow measured contentH/bodyHeight to settle into scroll containers.
 							tt.Frame()
 							tt.Frame()
@@ -347,32 +360,38 @@ func TestLayoutGeometryMatrixModals(t *testing.T) {
 	for _, locale := range geometryMatrixLocales {
 		t.Run(locale, func(t *testing.T) {
 			i18n.SetLanguage(locale)
-			for _, mc := range modals {
-				for _, sc := range geometryMatrixScales {
-					for _, vp := range geometryMatrixViewports {
+			for _, sc := range geometryMatrixScales {
+				for _, vp := range geometryMatrixViewports {
+					var currentApp *App
+					var currentKey string
+					modalHostView := func(c *ui.Context) {
+						if currentApp == nil {
+							return
+						}
+						w, h := c.Size()
+						currentApp.Palette = BuildPalette(&currentApp.Prefs, currentApp.settings(), currentApp.State, c.Preferences().HighContrast)
+						currentApp.frameNow = c.Now()
+						ui.Box(c).Key(currentKey).Fill().Children(func() {
+							currentApp.dialogViews(c, w, h)
+						})
+					}
+					tt := ui.NewTesterWith(modalHostView, vp.w, vp.h, ui.TesterOptions{
+						Preferences: ui.Preferences{
+							TextScale:    sc.scale,
+							ReduceMotion: true,
+						},
+					})
+					tt.SetLocale(locale)
+					tt.SetScale(sc.scale)
+
+					for _, mc := range modals {
 						subName := fmt.Sprintf("%s/%s/%s", mc.name, sc.name, vp.name)
 						t.Run(subName, func(t *testing.T) {
 							a := newLayoutInvariantApp(t, layoutPageCase{name: "overview", page: PageOverview60})
 							a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 							mc.setup(t, a)
-
-							modalHostView := func(c *ui.Context) {
-								w, h := c.Size()
-								a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State, c.Preferences().HighContrast)
-								a.frameNow = c.Now()
-								ui.Box(c).Fill().Children(func() {
-									a.dialogViews(c, w, h)
-								})
-							}
-
-							tt := ui.NewTesterWith(modalHostView, vp.w, vp.h, ui.TesterOptions{
-								Preferences: ui.Preferences{
-									TextScale:    sc.scale,
-									ReduceMotion: true,
-								},
-							})
-							tt.SetLocale(locale)
-							tt.SetScale(sc.scale)
+							currentApp = a
+							currentKey = fmt.Sprintf("modal-%s-%s-%s-%s", locale, mc.name, sc.name, vp.name)
 							tt.Frame()
 							tt.Frame()
 
