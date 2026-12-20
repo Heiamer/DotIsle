@@ -235,10 +235,10 @@ struct Activity {
     unsigned expandedComponentColor = 0xa9e6cd;
     float fontSize = 14;
     float opacity = 1, center = 0.5f, radius = 30, gap = 3, capsuleRadius = 21;
-    bool hasSatellite() const {
-        return satelliteEnabled && !mini &&
-               hasValidSatelliteContent(secondary, satelliteLabel, satellitePercent, residentQuotaPct);
+    bool hasRenderableSatelliteContent() const {
+        return hasValidSatelliteContent(secondary, satelliteLabel, satellitePercent, residentQuotaPct);
     }
+    bool hasSatellite() const { return satelliteEnabled && !mini && hasRenderableSatelliteContent(); }
     bool operator==(const Activity&) const = default;
 };
 } // namespace island

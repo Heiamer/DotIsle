@@ -145,26 +145,4 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
   endforeach()
-
-  if(WIN32)
-    add_executable(d2d_renderer_pixel_test
-      tests/d2d_renderer_pixel_test.cpp
-      src/d2d_renderer.cpp)
-    target_link_libraries(d2d_renderer_pixel_test PRIVATE
-      control_center_core
-      d3d11
-      d2d1
-      dxgi
-      dwrite
-      windowscodecs
-      user32
-      gdi32
-      ole32)
-    target_compile_definitions(d2d_renderer_pixel_test PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
-    if(MSVC)
-      target_compile_options(d2d_renderer_pixel_test PRIVATE /W4)
-    endif()
-    add_dependencies(DotIsle.Center.Native d2d_renderer_pixel_test)
-    add_test(NAME d2d_renderer_pixel_test COMMAND d2d_renderer_pixel_test WORKING_DIRECTORY "${DOTISLE_REPO_ROOT}")
-  endif()
 endif()

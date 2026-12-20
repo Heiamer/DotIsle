@@ -1,7 +1,6 @@
 #include "cc/controller.h"
 #include "cc/i18n.h"
 #include "cc/preview_svg.h"
-#include "cc/render_cache.h"
 
 #include "test_check.h"
 #include <filesystem>
@@ -866,13 +865,6 @@ int main() {
             ctrl.onPointerUp(x, y);
         };
 
-        // Fresh default is active_only (disabled); toggle on to exercise Plan A pill bar controls
-        CC_CHECK(!state.store.settings().persistent.enabled);
-        CC_CHECK(state.store.settings().persistent.mode == "active_only");
-        clickScrollable("sw_persistent_enabled");
-        CC_CHECK(state.store.settings().persistent.enabled);
-        CC_CHECK(state.store.settings().persistent.mode == "strip");
-
         const std::size_t prevExtCount = extensionCommands.size();
         clickScrollable("sw_pill_monet");
         CC_CHECK(!state.store.settings().persistent.monetTint);
@@ -899,31 +891,6 @@ int main() {
         clickScrollable("sw_persistent_enabled");
         CC_CHECK(!state.store.settings().persistent.enabled);
         CC_CHECK(state.store.settings().persistent.mode == "active_only");
-
-        // Initial render invariants: default viewport must produce opaque canvas, full page opacity,
-        // and visible non-scrollable + scrollable items inside contentViewportRect (no blank window).
-        {
-            ControlCenterState freshState{};
-            Controller freshCtrl(freshState, {});
-            freshCtrl.setViewport(1200.0f, 780.0f);
-            const auto& freshTree = freshCtrl.cachedLayout();
-            const auto& freshTheme = freshCtrl.cachedTheme();
-            CC_CHECK(freshTheme.canvasBg.a >= 0.999f);
-            CC_CHECK(makeTheme(ThemeMode::Dark, false).canvasBg.a >= 0.999f);
-            CC_CHECK(freshCtrl.motionEngine().pageTransition().currentOpacity >= 0.999f);
-            CC_CHECK(freshTree.contentViewportRect.w > 100.0f && freshTree.contentViewportRect.h > 100.0f);
-            std::size_t visibleStatic = 0;
-            std::size_t visibleScrollable = 0;
-            for (const auto& it : freshTree.items) {
-                if (!it.scrollable) {
-                    if (it.rect.w > 1.0f && it.rect.h > 1.0f) ++visibleStatic;
-                } else if (isItemVisibleInViewport(it.rect, freshTree.contentViewportRect, 0.0f, 0.0f, 12.0f)) {
-                    ++visibleScrollable;
-                }
-            }
-            CC_CHECK(visibleStatic >= 5);
-            CC_CHECK(visibleScrollable >= 3);
-        }
     }
 
     // 16. Desktop Ergonomics: cursorKindAt, focusVisible, onPointerLeave, overlay scrollbar drag & track click

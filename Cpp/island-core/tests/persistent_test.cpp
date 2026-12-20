@@ -537,23 +537,27 @@ int main() {
         island::Activity residentSat{};
         residentSat.satelliteEnabled = true;
         residentSat.secondary = L"resident";
-        CHECK(!residentSat.hasSatellite(), "23. resident never triggers satellite pill");
+        CHECK(!residentSat.hasRenderableSatelliteContent() && !residentSat.hasSatellite(),
+              "23. resident never triggers satellite pill");
 
         island::Activity emptyInboxSat{};
         emptyInboxSat.satelliteEnabled = true;
         emptyInboxSat.secondary = L"inbox";
-        CHECK(!emptyInboxSat.hasSatellite(), "23. empty inbox without label/percent never triggers satellite");
+        CHECK(!emptyInboxSat.hasRenderableSatelliteContent() && !emptyInboxSat.hasSatellite(),
+              "23. empty inbox without label/percent never triggers satellite");
 
         island::Activity emptyClipSat{};
         emptyClipSat.satelliteEnabled = true;
         emptyClipSat.secondary = L"clipboard";
-        CHECK(!emptyClipSat.hasSatellite(), "23. empty clipboard without label never triggers satellite");
+        CHECK(!emptyClipSat.hasRenderableSatelliteContent() && !emptyClipSat.hasSatellite(),
+              "23. empty clipboard without label never triggers satellite");
 
         island::Activity validInboxSat{};
         validInboxSat.satelliteEnabled = true;
         validInboxSat.secondary = L"inbox";
         validInboxSat.satelliteLabel = L"3";
-        CHECK(validInboxSat.hasSatellite(), "23. non-empty inbox triggers satellite");
+        CHECK(validInboxSat.hasRenderableSatelliteContent() && validInboxSat.hasSatellite(),
+              "23. non-empty inbox triggers satellite");
 
         island::Activity validMusicSat{};
         validMusicSat.satelliteEnabled = true;

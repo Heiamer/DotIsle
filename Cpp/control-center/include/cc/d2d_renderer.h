@@ -12,6 +12,7 @@
 
 #include <d2d1_1.h>
 #include <d3d11.h>
+#include <dcomp.h>
 #include <dwrite_3.h>
 #include <dxgi1_2.h>
 #include <wincodec.h>
@@ -38,11 +39,9 @@ public:
     ~D2DRenderer();
 
     bool initialize(HWND hwnd, UINT width, UINT height, float dpi);
-    bool initializeOffscreen(UINT width, UINT height, float dpi);
     bool resize(UINT width, UINT height, float dpi);
     void render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme,
                 const CouiMotionEngine* motion = nullptr);
-    [[nodiscard]] bool readbackBgra(std::vector<std::uint8_t>& outPixels, UINT& outWidth, UINT& outHeight) const;
 
     // Reusable M3E Expressive primitive (12px round-cap circular progress ring with tabular numerals).
     void drawCircularProgressRing(const Rect& bounds, float progress, std::string_view valueText,
@@ -75,7 +74,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> offscreenTexture_;
+    Microsoft::WRL::ComPtr<IDCompositionDevice> dcompDevice_;
+    Microsoft::WRL::ComPtr<IDCompositionTarget> dcompTarget_;
+    Microsoft::WRL::ComPtr<IDCompositionVisual> dcompVisual_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> d2dFactory_;
     Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice_;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc_;
@@ -114,18 +115,13 @@ private:
     ThemeMode lastThemeMode_ = ThemeMode::Light;
     bool lastHighContrast_ = false;
     bool hasRenderedTheme_ = false;
-    bool isRecovering_ = false;
-    bool offscreenMode_ = false;
 
-    bool createFactories();
     bool initializeWithDriver(HWND hwnd, D3D_DRIVER_TYPE driverType);
-    bool initializeOffscreenWithDriver(D3D_DRIVER_TYPE driverType);
     void discardDeviceResources();
     void clearFactoryCaches();
     void releaseDeviceResources();
     void loadBundledFonts();
     bool bindSwapChainBitmap();
-    bool bindOffscreenBitmap();
     ID2D1SolidColorBrush* useSolidBrush(const Color& color);
     ID2D1LinearGradientBrush* cachedGradientBrush(const Gradient& grad, float width, float height);
     IDWriteTextFormat* cachedTextFormat(float fontSize, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align,

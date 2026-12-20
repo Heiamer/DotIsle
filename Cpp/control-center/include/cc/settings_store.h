@@ -17,8 +17,8 @@ namespace dotisle::cc {
 inline constexpr std::size_t kMaxSettingsFileBytes = 4u * 1024u * 1024u; // 4 MiB
 
 struct PersistentBarSettings {
-    bool enabled = false;
-    std::string mode = "active_only";        // "active_only", "strip", "compact_idle", "edge_peek"
+    bool enabled = true;
+    std::string mode = "strip";              // "active_only", "strip", "compact_idle", "edge_peek"
     std::string stripStyle = "pill_grouped"; // "pill_grouped", "stacked", "compact_line"
     std::string pillTheme = "auto";          // "auto", "dark", "light"
     bool showMedia = true;
