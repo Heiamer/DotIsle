@@ -1,4 +1,5 @@
 #include "netease_native.h"
+#include "netease_pe_parser.h"
 #include "handles.h"
 #include "media_probe_policy.h"
 #include <tlhelp32.h>
@@ -18,41 +19,20 @@
 namespace island {
 namespace {
 
-constexpr uint32_t kSecExec = 0x20000000u;
-constexpr uint32_t kSecRead = 0x40000000u;
-constexpr uint32_t kSecWrite = 0x80000000u;
-
-constexpr std::string_view kRttiAudio(".?AVAudioPlayer@audio@@\0", 24);
-constexpr std::string_view kRttiInfo1(".?AVAudioPlayInfo@player@@\0", 27);
-constexpr std::string_view kRttiInfo2(".?AVAudioPlayInfo@plugin@@\0", 27);
-
-bool userPointer(uint64_t p, size_t n) {
-    return p >= 0x10000ull && n <= 0x0000800000000000ull && p <= 0x0000800000000000ull - n;
-}
-
-bool readU16(std::span<const uint8_t> b, size_t at, uint16_t& out) {
-    if (at > b.size() || b.size() - at < 2) return false;
-    std::memcpy(&out, b.data() + at, 2);
-    return true;
-}
-
-bool readU32(std::span<const uint8_t> b, size_t at, uint32_t& out) {
-    if (at > b.size() || b.size() - at < 4) return false;
-    std::memcpy(&out, b.data() + at, 4);
-    return true;
-}
-
-bool readU64(std::span<const uint8_t> b, size_t at, uint64_t& out) {
-    if (at > b.size() || b.size() - at < 8) return false;
-    std::memcpy(&out, b.data() + at, 8);
-    return true;
-}
-
-bool readF64(std::span<const uint8_t> b, size_t at, double& out) {
-    if (at > b.size() || b.size() - at < 8) return false;
-    std::memcpy(&out, b.data() + at, 8);
-    return true;
-}
+using netease_pe::Identity;
+using netease_pe::kRttiAudio;
+using netease_pe::kRttiInfo1;
+using netease_pe::kRttiInfo2;
+using netease_pe::kSecExec;
+using netease_pe::kSecRead;
+using netease_pe::kSecWrite;
+using netease_pe::Layout;
+using netease_pe::readF64;
+using netease_pe::readU16;
+using netease_pe::readU32;
+using netease_pe::readU64;
+using netease_pe::Section;
+using netease_pe::userPointer;
 
 std::wstring queryProcessPath(DWORD pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -915,28 +895,6 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
 
 // ---------- PE/RTTI 解析与有界指令数据流追踪 ----------
 
-struct Section {
-    size_t rva = 0;
-    size_t virtualSize = 0;
-    size_t raw = 0;
-    size_t rawSize = 0;
-    uint32_t flags = 0;
-    bool contains(size_t a, size_t n) const { return a >= rva && n <= virtualSize && a - rva <= virtualSize - n; }
-};
-
-struct Layout {
-    size_t audio = 0;
-    size_t info = 0;
-    size_t secondary = 0;
-    size_t secondaryOffset = 0;
-    size_t state = 0;
-    std::vector<size_t> idFields;
-    size_t position = 0;
-    size_t buffered = 0;
-    size_t duration = 0;
-    bool operator==(const Layout& o) const = default;
-};
-
 struct Vtable {
     size_t rva = 0;
     size_t offset = 0;
@@ -957,128 +915,12 @@ struct Analysis {
     std::set<size_t> remaining;
 };
 
-struct Image {
-    std::vector<uint8_t> file;
-    uint64_t base = 0;
-    uint32_t bits = 0;
-    size_t size = 0;
-    uint32_t timestamp = 0;
-    std::vector<Section> sections;
-    std::vector<std::pair<size_t, size_t>> functions;
-
-    size_t ptr() const { return bits / 8; }
-
-    bool word(std::span<const uint8_t> b, size_t at, uint64_t& out) const {
-        if (bits == 64) return readU64(b, at, out);
-        uint32_t v = 0;
-        if (!readU32(b, at, v)) return false;
-        out = v;
-        return true;
-    }
-
-    const Section* section(size_t rva, size_t n) const {
-        for (const auto& s : sections) {
-            if (s.contains(rva, n)) return &s;
-        }
-        return nullptr;
-    }
-
-    bool executable(size_t rva, size_t n) const {
-        auto* s = section(rva, n);
-        return s && (s->flags & kSecExec) != 0;
-    }
-
-    bool writable(size_t rva, size_t n) const {
-        auto* s = section(rva, n);
-        return s && (s->flags & kSecWrite) != 0 && (s->flags & kSecExec) == 0;
-    }
-
-    std::optional<std::span<const uint8_t>> at(size_t rva, size_t n) const {
-        auto* s = section(rva, n);
-        if (!s) return std::nullopt;
-        size_t d = rva - s->rva;
-        if (d > s->rawSize || s->rawSize - d < n) return std::nullopt;
-        if (s->raw + d + n > file.size()) return std::nullopt;
-        return std::span<const uint8_t>(file.data() + s->raw + d, n);
-    }
-
-    std::optional<size_t> rvaOf(uint64_t addr) const {
-        if (addr < base) return std::nullopt;
-        uint64_t r = addr - base;
-        if (r > size) return std::nullopt;
-        if (!section(static_cast<size_t>(r), 1)) return std::nullopt;
-        return static_cast<size_t>(r);
-    }
-
+struct Image : netease_pe::PeImage {
     static std::optional<Image> parse(std::vector<uint8_t> data) {
-        std::span<const uint8_t> f(data);
-        if (f.size() < 0x40 || f[0] != 'M' || f[1] != 'Z') return std::nullopt;
-        uint32_t pe = 0;
-        if (!readU32(f, 0x3c, pe)) return std::nullopt;
-        if (pe > f.size() || f.size() - pe < 26) return std::nullopt;
-        if (f[pe] != 'P' || f[pe + 1] != 'E' || f[pe + 2] != 0 || f[pe + 3] != 0) return std::nullopt;
-        uint16_t machine = 0, magic = 0, count = 0, optional = 0;
-        if (!readU16(f, pe + 4, machine) || !readU16(f, pe + 6, count) || !readU16(f, pe + 20, optional) ||
-            !readU16(f, pe + 24, magic))
-            return std::nullopt;
-        uint32_t bits = 0, minimum = 0;
-        if (machine == 0x8664 && magic == 0x20b) {
-            bits = 64;
-            minimum = 240;
-        } else if (machine == 0x14c && magic == 0x10b) {
-            bits = 32;
-            minimum = 224;
-        } else
-            return std::nullopt;
-        if (count == 0 || count > 96 || optional < minimum) return std::nullopt;
-        uint32_t imgSize = 0, ts = 0;
-        if (!readU32(f, pe + 8, ts) || !readU32(f, pe + 24 + 56, imgSize)) return std::nullopt;
-        if (imgSize < 4096 || imgSize > 256u * 1024u * 1024u) return std::nullopt;
-        uint64_t base = 0;
-        if (bits == 64) {
-            if (!readU64(f, pe + 24 + 24, base)) return std::nullopt;
-        } else {
-            uint32_t b32 = 0;
-            if (!readU32(f, pe + 24 + 28, b32)) return std::nullopt;
-            base = b32;
-        }
+        auto parsed = netease_pe::PeImage::parse(std::move(data));
+        if (!parsed) return std::nullopt;
         Image img;
-        img.base = base;
-        img.bits = bits;
-        img.size = imgSize;
-        img.timestamp = ts;
-        for (uint16_t i = 0; i < count; ++i) {
-            size_t off = static_cast<size_t>(pe) + 24 + optional + static_cast<size_t>(i) * 40;
-            uint32_t vs = 0, rv = 0, rs = 0, rw = 0, fl = 0;
-            if (!readU32(f, off + 8, vs) || !readU32(f, off + 12, rv) || !readU32(f, off + 16, rs) ||
-                !readU32(f, off + 20, rw) || !readU32(f, off + 36, fl))
-                return std::nullopt;
-            Section s{rv, vs, rw, rs, fl};
-            if (s.rva + s.virtualSize > img.size || s.raw + s.rawSize > f.size()) return std::nullopt;
-            for (const auto& o : img.sections) {
-                if (s.rva < o.rva + o.virtualSize && o.rva < s.rva + s.virtualSize) return std::nullopt;
-            }
-            img.sections.push_back(s);
-        }
-        img.file = std::move(data);
-        if (bits == 64) {
-            uint32_t table = 0, tsize = 0;
-            if (!readU32(img.file, pe + 24 + 112 + 3 * 8, table) || !readU32(img.file, pe + 24 + 116 + 3 * 8, tsize))
-                return std::nullopt;
-            if (tsize > 8u * 1024u * 1024u || (tsize % 12) != 0) return std::nullopt;
-            if (tsize > 0) {
-                auto slice = img.at(table, tsize);
-                if (!slice) return std::nullopt;
-                for (size_t off = 0; off < slice->size(); off += 12) {
-                    uint32_t st = 0, en = 0;
-                    readU32(*slice, off, st);
-                    readU32(*slice, off + 4, en);
-                    if (st >= en || !img.executable(st, en - st)) return std::nullopt;
-                    img.functions.emplace_back(st, en);
-                }
-                std::sort(img.functions.begin(), img.functions.end());
-            }
-        }
+        static_cast<netease_pe::PeImage&>(img) = std::move(*parsed);
         return img;
     }
 
@@ -1499,11 +1341,11 @@ struct Image {
 
 // ---------- 只读进程内存采样器 ----------
 
-struct ProcessHandle {
+struct ProcessHandle final : netease_pe::IMemoryReader {
     UniqueHandle h;
     ProcessHandle() = default;
     explicit ProcessHandle(HANDLE handle) noexcept : h(handle) {}
-    ~ProcessHandle() = default;
+    ~ProcessHandle() override = default;
     ProcessHandle(const ProcessHandle&) = delete;
     ProcessHandle& operator=(const ProcessHandle&) = delete;
     ProcessHandle(ProcessHandle&&) noexcept = default;
@@ -1515,7 +1357,7 @@ struct ProcessHandle {
         return GetExitCodeProcess(h.get(), &code) && code == STILL_ACTIVE;
     }
 
-    std::optional<std::vector<uint8_t>> read(uint64_t addr, size_t n) const {
+    std::optional<std::vector<uint8_t>> read(uint64_t addr, size_t n) const override {
         if (!h || n == 0 || n > 16u * 1024u * 1024u || !userPointer(addr, n) || !alive()) return std::nullopt;
         std::vector<uint8_t> data(n);
         SIZE_T actual = 0;
@@ -1553,50 +1395,6 @@ std::optional<ModuleInfo> findCloudMusicDll(const NeteaseTarget& target) {
     if (found.size() != 1) return std::nullopt;
     return found[0];
 }
-
-std::optional<std::string> parsePlayId(std::span<const uint8_t> data, size_t ptrSize, const ProcessHandle& proc) {
-    auto wordAt = [&](size_t at, uint64_t& out) -> bool {
-        if (ptrSize == 8) return readU64(data, at, out);
-        uint32_t v = 0;
-        if (!readU32(data, at, v)) return false;
-        out = v;
-        return true;
-    };
-    uint64_t len64 = 0, cap64 = 0;
-    if (!wordAt(16, len64) || !wordAt(16 + ptrSize, cap64)) return std::nullopt;
-    if (len64 == 0 || len64 > 96 || cap64 < len64 || cap64 > 4096) return std::nullopt;
-    const size_t len = static_cast<size_t>(len64);
-    std::vector<uint8_t> content;
-    if (cap64 < 16) {
-        if (len > 15 || data.size() < len) return std::nullopt;
-        content.assign(data.begin(), data.begin() + len);
-    } else {
-        uint64_t p = 0;
-        if (!wordAt(0, p) || !userPointer(p, len)) return std::nullopt;
-        auto buf = proc.read(p, len);
-        if (!buf) return std::nullopt;
-        content = std::move(*buf);
-    }
-    std::string text(reinterpret_cast<const char*>(content.data()), content.size());
-    for (unsigned char c : text) {
-        if (!std::isalnum(c) && c != '_') return std::nullopt;
-    }
-    auto sep = text.find('_');
-    std::string id = (sep == std::string::npos) ? text : text.substr(0, sep);
-    if (id.empty() || id.size() > 32) return std::nullopt;
-    for (unsigned char c : id) {
-        if (!std::isdigit(c)) return std::nullopt;
-    }
-    return id;
-}
-
-struct Identity {
-    uint64_t pointer = 0;
-    std::string id;
-    std::vector<uint8_t> field;
-    std::vector<uint8_t> header;
-    bool operator==(const Identity& o) const = default;
-};
 
 struct Reader {
     NeteaseTarget target;
@@ -1701,68 +1499,11 @@ struct Reader {
     }
 
     std::optional<std::vector<uint8_t>> infoHeader(uint64_t p) const {
-        const size_t ptrSize = image.ptr();
-        auto data = process.read(p, layout.secondaryOffset + ptrSize);
-        if (!data) return std::nullopt;
-        uint64_t w0 = 0, w1 = 0;
-        if (!image.word(*data, 0, w0) || !image.word(*data, layout.secondaryOffset, w1)) return std::nullopt;
-        if (w0 != base + layout.info || w1 != base + layout.secondary) return std::nullopt;
-        return data;
+        return netease_pe::readInfoHeader(image, base, layout, p, process);
     }
 
     std::optional<Identity> readIdentity(std::span<const uint8_t> objBytes) {
-        uint64_t vtbl = 0;
-        if (!image.word(objBytes, 0, vtbl) || vtbl != base + layout.audio) return std::nullopt;
-        const size_t ptrSize = image.ptr();
-        if (!link) {
-            struct Cand {
-                uint64_t p;
-                size_t at;
-                size_t adj;
-            };
-            std::vector<Cand> cands;
-            const size_t limit = std::min<size_t>(objBytes.size(), 512);
-            for (size_t off = ptrSize; off + ptrSize <= limit; off += ptrSize) {
-                uint64_t val = 0;
-                if (!image.word(objBytes, off, val)) continue;
-                for (size_t adj : {size_t(0), layout.secondaryOffset}) {
-                    if (val < adj) continue;
-                    uint64_t p = val - adj;
-                    if (!userPointer(p, ptrSize)) continue;
-                    if (infoHeader(p)) cands.push_back({p, off, adj});
-                }
-            }
-            std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.p < b.p; });
-            cands.erase(
-                std::unique(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.p == b.p; }),
-                cands.end());
-            if (cands.size() != 1) return std::nullopt;
-            link = std::make_pair(cands[0].at, cands[0].adj);
-        }
-        uint64_t rawPtr = 0;
-        if (!image.word(objBytes, link->first, rawPtr) || rawPtr < link->second) return std::nullopt;
-        const uint64_t infoPtr = rawPtr - link->second;
-        auto hdr = infoHeader(infoPtr);
-        if (!hdr) return std::nullopt;
-        const size_t strSize = 16 + 2 * ptrSize;
-        if (!idField) {
-            if (layout.idFields.empty()) return std::nullopt;
-            const size_t first = layout.idFields.front();
-            bool okFirst = false;
-            for (size_t off : layout.idFields) {
-                auto buf = process.read(infoPtr + off, strSize);
-                if (buf && parsePlayId(*buf, ptrSize, process)) {
-                    if (off == first) okFirst = true;
-                }
-            }
-            if (!okFirst) return std::nullopt;
-            idField = first;
-        }
-        auto field = process.read(infoPtr + *idField, strSize);
-        if (!field) return std::nullopt;
-        auto id = parsePlayId(*field, ptrSize, process);
-        if (!id) return std::nullopt;
-        return Identity{infoPtr, *id, std::move(*field), std::move(*hdr)};
+        return netease_pe::readIdentity(image, base, layout, objBytes, process, link, idField);
     }
 
     std::optional<NeteaseNativeSample> sample(std::string* err) {
