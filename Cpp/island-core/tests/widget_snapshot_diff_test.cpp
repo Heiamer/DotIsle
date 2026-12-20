@@ -35,6 +35,7 @@ SnapshotDomainFingerprints makeBaselineSnapshot() {
     fp.setDomain(10, fnv1a64("{\"items\":[]}"));
     fp.setDomain(11, fnv1a64("[{\"id\":\"demo\"}]"));
     fp.setDomain(12, fnv1a64("[{\"id\":\"p1\",\"clock\":\"25:00\"}]"));
+    fp.setDomain(13, fnv1a64("clip-seq:1"));
     return fp;
 }
 
@@ -71,6 +72,7 @@ void testDomainSubscriptions() {
            (DomainTodos | DomainFocusStats | DomainHydrationToday | DomainReminderPlugins));
     EXPECT(subscribedDomainsForKind(L"dropzone") == DomainShelf);
     EXPECT(subscribedDomainsForKind(L"plugin") == DomainDesktopPlugins);
+    EXPECT(subscribedDomainsForKind(L"clipboard") == DomainClipboard);
 
     // Unrecognized / future widget kinds default to DomainAll so they never stay stale.
     EXPECT(subscribedDomainsForKind(L"futureExperimentalCard") == DomainAll);
@@ -130,6 +132,18 @@ void testSingleDomainDiffAndUnknownFallback() {
     EXPECT(weatherStamp.updateAndShouldDirty(L"weather", snap, cfg, fnv1a64("{\"temp\":18}"), 1.0));
     EXPECT(!weatherStamp.updateAndShouldDirty(L"weather", snap, cfg, fnv1a64("{\"temp\":18}"), 1.0));
     EXPECT(weatherStamp.updateAndShouldDirty(L"weather", snap, cfg, fnv1a64("{\"temp\":19}"), 1.0));
+
+    // Updating DomainClipboard dirties clipboard and unknown without dirtying unrelated cards.
+    WidgetSnapshotStamp clipboardStamp{};
+    EXPECT(clipboardStamp.updateAndShouldDirty(L"clipboard", snap, cfg, 0, 1.0));
+    EXPECT(!clipboardStamp.updateAndShouldDirty(L"clipboard", snap, cfg, 0, 1.0));
+    snap.setDomain(13, fnv1a64("clip-seq:2"));
+    EXPECT(clipboardStamp.updateAndShouldDirty(L"clipboard", snap, cfg, 0, 1.0));
+    EXPECT(!clipboardStamp.updateAndShouldDirty(L"clipboard", snap, cfg, 0, 1.0));
+    EXPECT(!noteStamp.updateAndShouldDirty(L"note", snap, nextCfg, 0, 1.0));
+    EXPECT(!cpuStamp.updateAndShouldDirty(L"system", snap, cfg, 0, 1.0));
+    EXPECT(!musicStamp.updateAndShouldDirty(L"music", snap, cfg, 0, 1.0));
+    EXPECT(unknownStamp.updateAndShouldDirty(L"brandNewWidget", snap, cfg, 0, 1.0));
 }
 
 void testTextFormatCacheAndLocaleInvalidation() {

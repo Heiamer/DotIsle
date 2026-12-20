@@ -26,10 +26,11 @@ enum SnapshotDomainBit : uint32_t {
     DomainShelf = 1u << 10,
     DomainDesktopPlugins = 1u << 11,
     DomainTimers = 1u << 12,
-    DomainAll = (1u << 13) - 1u,
+    DomainClipboard = 1u << 13,
+    DomainAll = (1u << 14) - 1u,
 };
 
-inline constexpr size_t kSnapshotDomainCount = 13u;
+inline constexpr size_t kSnapshotDomainCount = 14u;
 
 inline constexpr uint64_t kFnv1aOffsetBasis = 14695981039346656037ull;
 inline constexpr uint64_t kFnv1aPrime = 1099511628211ull;
@@ -93,9 +94,13 @@ inline uint32_t subscribedDomainsForKind(std::wstring_view kind) noexcept {
     if (kind == L"clock" || kind == L"analogClock" || kind == L"worldClock" || kind == L"note" || kind == L"quote" ||
         kind == L"photoFrame" || kind == L"anniversary" || kind == L"countdown" || kind == L"schedule" ||
         kind == L"storage" || kind == L"habitTracker" || kind == L"appFolder" || kind == L"launcher" ||
-        kind == L"clipboard" || kind == L"whiteNoise" || kind == L"quickDock" || kind == L"shortcuts" ||
-        kind == L"yearProgress" || kind == L"uptime") {
+        kind == L"whiteNoise" || kind == L"quickDock" || kind == L"shortcuts" || kind == L"yearProgress" ||
+        kind == L"uptime") {
         return DomainNone;
+    }
+
+    if (kind == L"clipboard") {
+        return DomainClipboard;
     }
 
     if (kind == L"system" || kind == L"systemPro" || kind == L"netSpeed" || kind == L"diskSpeed" ||
