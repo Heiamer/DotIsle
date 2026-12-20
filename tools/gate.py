@@ -188,6 +188,30 @@ def write_consent_record(data_dir: Path) -> Path:
     return consent_path
 
 
+def _kill_process_tree(proc: ManagedProcess, *, wait_timeout_s: float = 5.0) -> int | None:
+    """在 Windows 上通过 taskkill /T /F 彻底回收进程树并等待退出。"""
+    if sys.platform == "win32" and isinstance(proc, subprocess.Popen):
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10.0,
+                check=False,
+            )
+        except Exception:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        return proc.wait(timeout=wait_timeout_s)
+    except Exception:
+        return proc.poll()
+
+
 def build_isolated_env(data_dir: Path, pipe_name: str, base_env: dict[str, str] | None = None) -> dict[str, str]:
     env = dict(os.environ if base_env is None else base_env)
     env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
@@ -475,7 +499,7 @@ def run_soak_stability_check(
     summary_log = logs_dir / "soak-stability.log"
 
     tmp_run_dir = Path(tempfile.mkdtemp(prefix="dotisle-gate-soak-"))
-    pipe_name = f"DotIsle.Gate.Soak.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    pipe_name = f"LyricIsland.Settings.test.gate.soak.{os.getpid()}.{uuid.uuid4().hex[:8]}"
     pipe_path = f"\\\\.\\pipe\\{pipe_name}"
     env = build_isolated_env(tmp_run_dir, pipe_name)
     write_consent_record(tmp_run_dir)
@@ -558,15 +582,18 @@ def run_soak_stability_check(
                     sleep_step = min(0.25, max(0.01, soak_end - now))
                     sleep_fn(sleep_step)
 
-            # 3. 优雅终止并校验零僵尸残留
+            # 3. 优雅终止（Windows 同步回收进程树）并校验零僵尸残留
             if proc is not None and proc.poll() is None:
                 try:
-                    proc.terminate()
-                    term_rc = proc.wait(timeout=shutdown_timeout_sec)
-                    probe_events.append(f"[{_utc_now_iso()}] graceful stop completed (exit={term_rc})")
+                    if sys.platform == "win32" and isinstance(proc, subprocess.Popen):
+                        term_rc = _kill_process_tree(proc, wait_timeout_s=shutdown_timeout_sec)
+                        probe_events.append(f"[{_utc_now_iso()}] process tree stop completed (exit={term_rc})")
+                    else:
+                        proc.terminate()
+                        term_rc = proc.wait(timeout=shutdown_timeout_sec)
+                        probe_events.append(f"[{_utc_now_iso()}] graceful stop completed (exit={term_rc})")
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    kill_rc = proc.wait(timeout=3.0)
+                    kill_rc = _kill_process_tree(proc, wait_timeout_s=3.0)
                     errors.append(
                         f"Soak 结束时超过 {shutdown_timeout_sec:.1f}s 未优雅退出，已强制 kill（exit={kill_rc}）"
                     )
@@ -591,11 +618,7 @@ def run_soak_stability_check(
         exit_code = 1
     finally:
         if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=2.0)
-            except Exception:
-                pass
+            _kill_process_tree(proc, wait_timeout_s=5.0)
         shutil.rmtree(tmp_run_dir, ignore_errors=True)
 
     duration = round(clock_fn() - t0, 3)
@@ -666,7 +689,7 @@ def _run_e2e_stability_and_soak(
         try:
             proc_env = build_isolated_env(
                 tmp_proc_dir,
-                f"DotIsle.Gate.ProcE2E.{os.getpid()}.{uuid.uuid4().hex[:8]}",
+                f"LyricIsland.Settings.test.gate.proce2e.{os.getpid()}.{uuid.uuid4().hex[:8]}",
             )
             proc_cmd = [
                 sys.executable,
@@ -703,7 +726,7 @@ def _run_e2e_stability_and_soak(
     for run_idx in range(1, total_runs + 1):
         round_name = f"stability-e2e-run-{run_idx}-of-{total_runs}"
         tmp_round_dir = Path(tempfile.mkdtemp(prefix=f"dotisle-gate-e2e-r{run_idx}-"))
-        pipe_name = f"DotIsle.Gate.E2E.R{run_idx}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        pipe_name = f"LyricIsland.Settings.test.gate.e2e.r{run_idx}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
         round_summary_md = logs_dir / f"{round_name}-summary.md"
         try:
             round_env = build_isolated_env(tmp_round_dir, pipe_name)
@@ -1281,6 +1304,7 @@ def run_gate(
         "Stability Runs": str(options.stability_runs),
         "Soak Seconds": f"{options.soak_seconds:.1f}s",
         "No Cache": str(options.no_cache),
+        "Expect Center GUI": str(options.expect_center_gui),
         "Skip Windows Only (Self-Test)": str(options.skip_windows_only),
     }
 

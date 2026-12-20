@@ -159,6 +159,7 @@ class ManagedProcess(Protocol):
 
 ProcessLauncher = Callable[[list[str], dict[str, str], Path | None], ManagedProcess]
 PipeRequester = Callable[[str, str, Any, float], dict[str, Any]]
+TaskkillRunner = Callable[[list[str]], int]
 
 
 @dataclass
@@ -360,10 +361,105 @@ def _launch_with_captured_stderr(cmd: list[str], env: dict[str, str], cwd: Path 
     return proc, stderr_file
 
 
-def _graceful_stop(proc: ManagedProcess, timeout_s: float) -> tuple[bool, int | None, str]:
-    """优雅终止进程并确认无僵尸残留。"""
+def _default_taskkill_runner(cmd: list[str]) -> int:
+    completed = subprocess.run(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10.0,
+        check=False,
+    )
+    return int(completed.returncode)
+
+
+def _kill_process_tree(
+    proc: ManagedProcess,
+    *,
+    wait_timeout_s: float = 5.0,
+    is_windows: bool | None = None,
+    taskkill_runner: TaskkillRunner | None = None,
+) -> int | None:
+    """强制终止进程及其派生子进程树并等待进程完全退出（释放文件句柄）。"""
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    runner = _default_taskkill_runner if taskkill_runner is None else taskkill_runner
+    if win and (taskkill_runner is not None or isinstance(proc, subprocess.Popen)):
+        try:
+            runner(["taskkill", "/PID", str(proc.pid), "/T", "/F"])
+        except Exception:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        return proc.wait(timeout=wait_timeout_s)
+    except Exception:
+        return proc.poll()
+
+
+def _wait_for_dir_unlocked(
+    target_dir: Path,
+    *,
+    timeout_s: float = 3.0,
+    is_windows: bool | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    """在 Windows 上等待刚终止的子进程树完成内核文件句柄释放（超时不掩盖，仍由清理阶段严格抛错）。"""
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if not win or not target_dir.is_dir():
+        return
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        locked = False
+        try:
+            for item in target_dir.rglob("*"):
+                if not item.is_file():
+                    continue
+                try:
+                    with item.open("r+b"):
+                        pass
+                except PermissionError:
+                    locked = True
+                    break
+                except OSError:
+                    continue
+        except OSError:
+            locked = True
+        if not locked or time.monotonic() >= deadline:
+            return
+        sleep_fn(0.05)
+
+
+def _graceful_stop(
+    proc: ManagedProcess,
+    timeout_s: float,
+    *,
+    is_windows: bool | None = None,
+    taskkill_runner: TaskkillRunner | None = None,
+) -> tuple[bool, int | None, str]:
+    """终止进程（Windows 上同步回收整个进程树）并确认无僵尸残留。"""
     if proc.poll() is not None:
         return True, proc.poll(), "进程在终止前已自行退出"
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if win and (taskkill_runner is not None or isinstance(proc, subprocess.Popen)):
+        # Windows 上 proc.terminate() 仅 TerminateProcess 父 PID，会遗留 Center --warm / --desktop-widget-host 子进程；
+        # 必须在父 PID 退出前通过 taskkill /PID <pid> /T /F 完整回收整棵进程树，再 wait() 确认退出。
+        runner = _default_taskkill_runner if taskkill_runner is None else taskkill_runner
+        try:
+            runner(["taskkill", "/PID", str(proc.pid), "/T", "/F"])
+        except Exception:
+            try:
+                proc.terminate()
+            except OSError as exc:
+                return False, proc.poll(), f"terminate() 失败：{exc}"
+        try:
+            rc = proc.wait(timeout=timeout_s)
+            return True, rc, f"进程树终止完成（exit={rc}）"
+        except subprocess.TimeoutExpired:
+            rc = _kill_process_tree(proc, wait_timeout_s=3.0, is_windows=True, taskkill_runner=runner)
+            return False, rc, f"超过 {timeout_s:.1f}s 未退出，已强制终止进程树（exit={rc}）"
 
     try:
         proc.terminate()
@@ -375,8 +471,7 @@ def _graceful_stop(proc: ManagedProcess, timeout_s: float) -> tuple[bool, int | 
         return True, rc, f"优雅退出完成（exit={rc}）"
     except subprocess.TimeoutExpired:
         try:
-            proc.kill()
-            rc = proc.wait(timeout=3.0)
+            rc = _kill_process_tree(proc, wait_timeout_s=3.0, is_windows=win, taskkill_runner=taskkill_runner)
             return False, rc, f"超过 {timeout_s:.1f}s 未优雅退出，已强制 kill（exit={rc}）"
         except Exception as exc:  # pragma: no cover - defensive fallback
             return False, proc.poll(), f"强制 kill 后仍存在残留：{exc}"
@@ -426,11 +521,7 @@ def _run_process_lifecycle(
         return True, f"存活 {hold_s:.2f}s 无崩溃，{stop_note}（pid={proc.pid}, rc={rc}）"
     finally:
         if proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=2.0)
-            except Exception:
-                pass
+            _kill_process_tree(proc, wait_timeout_s=5.0)
         if stderr_file is not None:
             try:
                 stderr_file.close()
@@ -489,8 +580,7 @@ def _run_lyrics_worker_check(
             try:
                 rc = proc.wait(timeout=shutdown_timeout_s)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                rc = proc.wait(timeout=3.0)
+                rc = _kill_process_tree(proc, wait_timeout_s=5.0)
                 return (
                     False,
                     f"--lyrics-worker 关闭 stdin (EOF) 后超过 {shutdown_timeout_s:.1f}s 未退出，已强制 kill（exit={rc}）",
@@ -504,11 +594,7 @@ def _run_lyrics_worker_check(
             )
         finally:
             if proc.poll() is None:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-                except Exception:
-                    pass
+                _kill_process_tree(proc, wait_timeout_s=5.0)
             for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                 if stream is not None and not stream.closed:
                     try:
@@ -556,11 +642,7 @@ def _run_lyrics_worker_check(
         return True, f"--lyrics-worker 存活 {hold_s:.2f}s 无崩溃，{stop_note}（pid={proc.pid}, rc={rc}）"
     finally:
         if proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=2.0)
-            except Exception:
-                pass
+            _kill_process_tree(proc, wait_timeout_s=5.0)
 
 
 def write_consent_record(data_dir: Path) -> Path:
@@ -997,16 +1079,13 @@ def run_dual_process_checks(
     finally:
         for proc in (center_proc, island_proc):
             if proc is not None and proc.poll() is None:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-                except Exception:
-                    pass
+                _kill_process_tree(proc, wait_timeout_s=5.0)
         if center_stderr_file is not None:
             try:
                 center_stderr_file.close()
             except OSError:
                 pass
+        _wait_for_dir_unlocked(dual_dir, timeout_s=3.0, sleep_fn=sleep_fn)
 
     return results
 
@@ -1261,16 +1340,19 @@ def run_full_e2e_suite(
     else:
         with tempfile.TemporaryDirectory(prefix="dotisle-full-e2e-") as tmp:
             work_root = Path(tmp)
-            results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
-            results.extend(
-                run_dual_process_checks(
-                    config,
-                    work_root,
-                    launcher=launcher,
-                    pipe_requester=pipe_requester,
-                    sleep_fn=sleep_fn,
+            try:
+                results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
+                results.extend(
+                    run_dual_process_checks(
+                        config,
+                        work_root,
+                        launcher=launcher,
+                        pipe_requester=pipe_requester,
+                        sleep_fn=sleep_fn,
+                    )
                 )
-            )
+            finally:
+                _wait_for_dir_unlocked(work_root, timeout_s=3.0, sleep_fn=sleep_fn)
 
     results.extend(run_artifact_integrity_checks(config))
     results.append(run_repo_zero_residue_check(config))

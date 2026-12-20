@@ -319,6 +319,7 @@ jobs:
               --stability-runs 3 `
               --evidence-dir "$evidenceDir" `
               --require-center `
+              --expect-center-gui `
               --check-repo-zero-residue
             $e2eExit = $LASTEXITCODE
           } finally {

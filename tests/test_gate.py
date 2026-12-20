@@ -92,11 +92,13 @@ class GateUnitTests(unittest.TestCase):
             evidence_dir = tmp_dir / "evidence"
             step_summary = tmp_dir / "step_summary.md"
 
+            seen_cmds: list[list[str]] = []
             seen_envs: list[dict[str, str]] = []
             seen_data_dirs: list[Path] = []
             seen_pipes: list[str] = []
 
             def fake_runner(cmd: list[str], env: dict[str, str], cwd: Path, timeout_sec: float) -> gate.CommandResult:
+                seen_cmds.append(list(cmd))
                 seen_envs.append(dict(env))
                 data_dir = Path(env["LYRICISLAND_NATIVE_DATA"])
                 self.assertTrue(data_dir.is_dir(), "隔离临时数据目录在命令执行期间必须存在")
@@ -137,6 +139,7 @@ class GateUnitTests(unittest.TestCase):
                 soak_interval=5.0,
                 stability_runs=3,
                 require_center=True,
+                expect_center_gui=True,
                 check_repo_zero_residue=True,
                 step_summary=step_summary,
             )
@@ -165,8 +168,16 @@ class GateUnitTests(unittest.TestCase):
             self.assertTrue(all(c.status == "PASS" and c.exit_code == 0 for c in report.checks))
             self.assertGreaterEqual(len(pipe_calls), 3)
 
-            # 每轮隔离目录与管道名均唯一，且结束后临时目录已被彻底清理
+            # 每轮隔离目录与管道名均唯一，透传 --expect-center-gui 且使用官方测试管道前缀，结束后临时目录已被彻底清理
+            self.assertEqual(len(seen_cmds), 3)
+            for cmd in seen_cmds:
+                self.assertIn("--expect-center-gui", cmd)
             self.assertEqual(len(set(seen_pipes)), 3)
+            for pipe in [*seen_pipes, *soak_pipes]:
+                self.assertTrue(
+                    pipe.startswith("LyricIsland.Settings.test."),
+                    f"隔离测试管道必须以 LyricIsland.Settings.test. 开头：{pipe}",
+                )
             self.assertEqual(len(set(seen_data_dirs)), 3)
             for d in [*seen_data_dirs, *soak_data_dirs]:
                 self.assertFalse(d.exists(), f"临时隔离运行目录未清理：{d}")
