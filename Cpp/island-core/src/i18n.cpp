@@ -450,6 +450,30 @@ std::wstring tr(std::string_view key, std::wstring_view fallback) {
     return utf8ToWide(trUtf8(key, fb));
 }
 
+std::wstring trFormat(std::string_view key, std::initializer_list<std::pair<std::wstring_view, std::wstring>> args,
+                      std::wstring_view fallback) {
+    std::wstring result = tr(key, fallback);
+    for (const auto& [name, value] : args) {
+        std::wstring token;
+        token.reserve(name.size() + 2);
+        token.push_back(L'{');
+        token.append(name);
+        token.push_back(L'}');
+        size_t pos = 0;
+        while ((pos = result.find(token, pos)) != std::wstring::npos) {
+            result.replace(pos, token.size(), value);
+            pos += value.size();
+        }
+    }
+    return result;
+}
+
+const wchar_t* trError(std::string_view key, std::wstring_view fallback) {
+    thread_local std::wstring buffer;
+    buffer = tr(key, fallback);
+    return buffer.c_str();
+}
+
 std::wstring trText(std::wstring_view zhText) {
     if (zhText.empty()) return {};
     if (!isEnglish()) return std::wstring(zhText);

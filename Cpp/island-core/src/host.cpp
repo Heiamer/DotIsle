@@ -12,6 +12,8 @@
 #include "system.h"
 #include "displays.h"
 #include "quick.h"
+#include "floating_menu.h"
+#include "activity_pills.h"
 #include "taskbar.h"
 #include "sidedock.h"
 #include "single_pointer.h"
@@ -43,6 +45,16 @@ namespace island {
 using Clock = std::chrono::steady_clock;
 static float elapsed(Clock::time_point start) {
     return std::chrono::duration<float>(Clock::now() - start).count();
+}
+
+static bool isSystemDarkTheme() {
+    DWORD light = 0;
+    DWORD size = sizeof(light);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS) {
+        return light == 0;
+    }
+    return true;
 }
 
 static bool fullscreenOn(HWND window) {
@@ -205,10 +217,11 @@ struct BottomHint {
             wc.lpfnWndProc = procedure;
             wc.lpszClassName = L"DotIsle.Core.BottomOsd";
             RegisterClassW(&wc);
+            const auto osdTitle = i18n::tr("island.a11y.systemStatusRoot", L"点屿 · 系统状态");
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
                                          WS_EX_TRANSPARENT,
-                                     wc.lpszClassName, L"点屿 · 系统状态", WS_POPUP, left, upper, width, height,
-                                     nullptr, nullptr, wc.hInstance, nullptr);
+                                     wc.lpszClassName, osdTitle.c_str(), WS_POPUP, left, upper, width, height, nullptr,
+                                     nullptr, wc.hInstance, nullptr);
             if (!window) return;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             resolution = dpi;
@@ -227,7 +240,7 @@ struct BottomHint {
         uia.attach(window);
         a11y::A11yTreeSnapshot snap{};
         snap.surface = a11y::SurfaceKind::BottomOsd;
-        snap.rootName = L"点屿 · 系统状态";
+        snap.rootName = i18n::tr("island.a11y.systemStatusRoot", L"点屿 · 系统状态");
         snap.rootRole = a11y::A11yRole::StatusBar;
         snap.interactive = false;
         snap.liveStatus = true;
@@ -246,7 +259,8 @@ struct BottomHint {
         snap.statusText = statusText;
         a11y::A11yNode statusNode{};
         statusNode.id = L"osd_status";
-        statusNode.name = notice->title.empty() ? L"系统状态提示" : notice->title;
+        statusNode.name =
+            notice->title.empty() ? i18n::tr("island.a11y.systemStatusNotice", L"系统状态提示") : notice->title;
         statusNode.value = statusText;
         statusNode.role = a11y::A11yRole::Text;
         statusNode.patterns = a11y::kPatternValue;
@@ -360,10 +374,11 @@ struct SecondaryMonitorIslands {
                 wc.lpfnWndProc = DefWindowProcW;
                 wc.lpszClassName = L"DotIsle.Core.SecondaryIsland";
                 RegisterClassW(&wc);
+                const auto secTitle = i18n::tr("island.a11y.secondaryRoot", L"点屿 · 副屏灵动岛");
                 slot->window = CreateWindowExW(
                     WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
-                    wc.lpszClassName, L"点屿 · 副屏灵动岛", WS_POPUP, bounds.left, bounds.top,
-                    bounds.right - bounds.left, bounds.bottom - bounds.top, nullptr, nullptr, wc.hInstance, nullptr);
+                    wc.lpszClassName, secTitle.c_str(), WS_POPUP, bounds.left, bounds.top, bounds.right - bounds.left,
+                    bounds.bottom - bounds.top, nullptr, nullptr, wc.hInstance, nullptr);
                 if (!slot->window) continue;
                 slot->dpi = targetDpi;
                 slot->renderer.ResumeRenderer(slot->window, targetDpi, &mainRenderer);
@@ -545,8 +560,9 @@ struct TaskbarHost {
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = L"DotIsle.Core.Taskbar";
             RegisterClassW(&wc);
+            const auto tbTitle = i18n::tr("island.a11y.taskbarRoot", L"点屿 · 任务栏");
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                     wc.lpszClassName, L"点屿 · 任务栏", WS_POPUP, winX, winY, winW, winH, nullptr,
+                                     wc.lpszClassName, tbTitle.c_str(), WS_POPUP, winX, winY, winW, winH, nullptr,
                                      nullptr, wc.hInstance, nullptr);
             if (!window) return false;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -699,8 +715,9 @@ struct SideDockHost {
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = L"DotIsle.Core.SideDock";
             RegisterClassW(&wc);
+            const auto sdTitle = i18n::tr("island.a11y.sideDockRoot", L"点屿 · 侧边吸附");
             window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                     wc.lpszClassName, L"点屿 · 侧边吸附", WS_POPUP, place.winX, place.winY, place.winW,
+                                     wc.lpszClassName, sdTitle.c_str(), WS_POPUP, place.winX, place.winY, place.winW,
                                      place.winH, nullptr, nullptr, wc.hInstance, nullptr);
             if (!window) return false;
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -864,10 +881,11 @@ struct Host {
         const float cardY = (ypos + top - frame.posY - frame.height * 0.5f) / fit + cardH * 0.5f;
         const bool expandedReady = settings.tier == 2 && frame.height > cardH - 14.f;
         if (expandedReady) {
+            const auto pills = currentActivityPillMetrics(card.clipboardPaused);
             MusicLayout layout(frame.width, scale);
             Control hit = Control::surface;
             if (!music)
-                hit = ActivityLayout::hit(card, ActivityLayout::width, cardH, cardX, cardY);
+                hit = ActivityLayout::hit(card, ActivityLayout::width, cardH, cardX, cardY, pills);
             else
                 hit = card.panel ? panelHit(*card.panel, xpos, ypos) : layout.hit(xpos, ypos);
             if (hit == Control::translation && !card.translationButton) hit = Control::none;
@@ -907,8 +925,8 @@ struct Host {
                 const int visible = std::min(3, static_cast<int>(card.aiSessionRows.size()) - start);
                 for (int row = 0; row < visible; ++row) {
                     const auto& item = card.aiSessionRows[static_cast<size_t>(start + row)];
-                    const auto geom =
-                        ActivityLayout::aiSessionRowGeometry(frame.width, row, item.awaitingApproval, item.canFocus);
+                    const auto geom = ActivityLayout::aiSessionRowGeometry(frame.width, row, item.awaitingApproval,
+                                                                           item.canFocus, pills);
                     if (geom.hitTest(xpos, ypos) != ActivityLayout::AiSessionRowAction::none) return true;
                 }
             }
@@ -918,7 +936,7 @@ struct Host {
                 const int visible = std::min(3, static_cast<int>(card.imRows.size()) - start);
                 for (int row = 0; row < visible; ++row) {
                     const auto& item = card.imRows[static_cast<size_t>(start + row)];
-                    const auto geom = ActivityLayout::imRowGeometry(frame.width, row, item.unreadCount > 0);
+                    const auto geom = ActivityLayout::imRowGeometry(frame.width, row, item.unreadCount > 0, pills);
                     if (geom.hitTest(xpos, ypos) != ActivityLayout::ImRowAction::none) return true;
                 }
             }
@@ -1240,43 +1258,51 @@ struct Host {
     std::wstring controlA11yName(const Activity& card, Control c) const {
         switch (c) {
         case Control::surface:
-            return settings.tier == 0 ? L"展开灵动岛卡片" : L"收起灵动岛卡片";
+            return settings.tier == 0 ? i18n::tr("island.a11y.expandCard", L"展开灵动岛卡片")
+                                      : i18n::tr("island.a11y.collapseCard", L"收起灵动岛卡片");
         case Control::like:
-            return frame.liked ? L"取消收藏" : L"收藏歌曲";
+            return frame.liked ? i18n::tr("island.a11y.unlike", L"取消收藏")
+                               : i18n::tr("island.a11y.like", L"收藏歌曲");
         case Control::previous:
-            return L"上一首";
+            return i18n::tr("island.a11y.previous", L"上一首");
         case Control::play:
-            return frame.playing ? L"暂停播放" : L"开始播放";
+            return frame.playing ? i18n::tr("island.a11y.pause", L"暂停播放")
+                                 : i18n::tr("island.a11y.play", L"开始播放");
         case Control::next:
-            return L"下一首";
+            return i18n::tr("island.a11y.next", L"下一首");
         case Control::audio:
-            return frame.muted ? L"取消静音" : L"静音或调节音量";
+            return frame.muted ? i18n::tr("island.a11y.unmute", L"取消静音")
+                               : i18n::tr("island.a11y.audio", L"静音或调节音量");
         case Control::seek:
-            return L"播放进度";
+            return i18n::tr("island.a11y.seek", L"播放进度");
         case Control::primary:
-            return card.card == Card::timer ? (card.running ? L"暂停计时" : L"继续计时") : L"主要操作";
+            return card.card == Card::timer ? (card.running ? i18n::tr("island.a11y.pauseTimer", L"暂停计时")
+                                                            : i18n::tr("island.a11y.resumeTimer", L"继续计时"))
+                                            : i18n::tr("island.a11y.primaryAction", L"主要操作");
         case Control::auxiliary:
-            return card.card == Card::timer ? L"重置计时" : L"次要操作";
+            return card.card == Card::timer ? i18n::tr("island.a11y.resetTimer", L"重置计时")
+                                            : i18n::tr("island.a11y.secondaryAction", L"次要操作");
         case Control::cycle:
-            return L"切换活动卡片";
+            return i18n::tr("island.a11y.cycleActivity", L"切换活动卡片");
         case Control::translation:
-            return card.translation ? L"关闭歌词翻译" : L"开启歌词翻译";
+            return card.translation ? i18n::tr("island.a11y.disableTranslation", L"关闭歌词翻译")
+                                    : i18n::tr("island.a11y.enableTranslation", L"开启歌词翻译");
         case Control::settings:
-            return L"打开设置";
+            return i18n::tr("island.a11y.openSettings", L"打开设置");
         case Control::sessionSwitch:
-            return L"切换音频会话";
+            return i18n::tr("island.a11y.sessionSwitch", L"切换音频会话");
         case Control::close:
-            return L"关闭";
+            return i18n::tr("island.a11y.close", L"关闭");
         case Control::todoNew:
-            return L"新建待办";
+            return i18n::tr("island.a11y.todoNew", L"新建待办");
         case Control::todoManage:
-            return L"管理待办";
+            return i18n::tr("island.a11y.todoManage", L"管理待办");
         case Control::residentFocus:
-            return L"启动番茄钟";
+            return i18n::tr("island.a11y.residentFocus", L"启动番茄钟");
         case Control::residentTodo:
-            return L"快速添加待办";
+            return i18n::tr("island.a11y.residentTodo", L"快速添加待办");
         case Control::residentCenter:
-            return L"打开控制中心";
+            return i18n::tr("island.a11y.residentCenter", L"打开控制中心");
         case Control::extensionFirst:
         case Control::extensionSecond:
         case Control::extensionThird:
@@ -1286,10 +1312,10 @@ struct Host {
                 !card.buttons[static_cast<size_t>(idx)].label.empty()) {
                 return card.buttons[static_cast<size_t>(idx)].label;
             }
-            return L"插件操作";
+            return i18n::tr("island.a11y.pluginAction", L"插件操作");
         }
         default:
-            return L"灵动岛操作";
+            return i18n::tr("island.a11y.islandAction", L"灵动岛操作");
         }
     }
 
@@ -1365,14 +1391,16 @@ struct Host {
                 addCtrl(ctrl, box, 12.f);
             }
         } else if (card.card == Card::todo) {
-            addCtrl(Control::todoNew, ActivityLayout::todoNewBox(cardW), 10.f);
+            const auto pills = currentActivityPillMetrics(card.clipboardPaused);
+            addCtrl(Control::todoNew, ActivityLayout::todoNewBox(cardW, pills), 10.f);
             int maxScroll = std::max(0, static_cast<int>(card.todoRows.size()) - 3);
             int start = std::clamp(frame.todoScroll, 0, maxScroll);
             for (int r = 0; r < 3 && start + r < static_cast<int>(card.todoRows.size()); ++r) {
                 const auto& row = card.todoRows[static_cast<size_t>(start + r)];
                 a11y::A11yNode rowNode{};
                 rowNode.id = L"todo:" + row.id;
-                rowNode.name = L"完成待办：" + row.title;
+                rowNode.name =
+                    i18n::trFormat("island.a11y.completeTodo", L"完成待办：{title}", {{L"title", row.title}});
                 rowNode.role = a11y::A11yRole::Button;
                 rowNode.patterns = a11y::kPatternInvoke;
                 rowNode.bounds =
@@ -1382,7 +1410,7 @@ struct Host {
                 rowNode.focusable = true;
                 out.push_back(std::move(rowNode));
             }
-            addCtrl(Control::todoManage, ActivityLayout::todoFooterBox(cardW, cardH), 8.f);
+            addCtrl(Control::todoManage, ActivityLayout::todoFooterBox(cardW, cardH, pills), 8.f);
         } else if (card.card == Card::clock) {
             for (const auto& [ctrl, box] : ActivityLayout::residentButtons(cardW, cardH)) {
                 addCtrl(ctrl, box, 12.f);
@@ -1655,7 +1683,9 @@ struct Host {
 
         a11y::A11yTreeSnapshot snap{};
         snap.surface = a11y::SurfaceKind::MainIsland;
-        snap.rootName = card.title.empty() ? L"点屿 · 灵动岛" : (L"点屿 · " + card.title);
+        snap.rootName = card.title.empty() ? i18n::tr("island.a11y.mainRoot", L"点屿 · 灵动岛")
+                                           : i18n::trFormat("island.a11y.mainRootWithTitle", L"点屿 · {title}",
+                                                            {{L"title", card.title}});
         snap.rootRole = a11y::A11yRole::Pane;
         snap.interactive = true;
         snap.liveStatus = (card.card == Card::notice);
@@ -1682,16 +1712,18 @@ struct Host {
                 a11y::A11yNode node{};
                 node.id = L"pill:" + zone.id;
                 if (zone.action == persistent::PillActionKind::ToggleMicMute) {
-                    node.name = card.residentMicMuted ? L"取消麦克风静音" : L"麦克风静音";
+                    node.name = card.residentMicMuted ? i18n::tr("island.a11y.unmuteMic", L"取消麦克风静音")
+                                                      : i18n::tr("island.a11y.muteMic", L"麦克风静音");
                 } else if (zone.action == persistent::PillActionKind::TogglePin) {
-                    node.name = frame.stripPinned ? L"取消置顶常驻条" : L"置顶常驻条";
+                    node.name = frame.stripPinned ? i18n::tr("island.a11y.unpinStrip", L"取消置顶常驻条")
+                                                  : i18n::tr("island.a11y.pinStrip", L"置顶常驻条");
                 } else if (zone.action == persistent::PillActionKind::ExpandMedia ||
                            zone.action == persistent::PillActionKind::TogglePlayback) {
-                    node.name = L"媒体律动子药丸";
+                    node.name = i18n::tr("island.a11y.pillMedia", L"媒体律动子药丸");
                 } else if (zone.action == persistent::PillActionKind::ExpandTelemetry) {
-                    node.name = L"系统遥测子药丸";
+                    node.name = i18n::tr("island.a11y.pillTelemetry", L"系统遥测子药丸");
                 } else {
-                    node.name = L"时间与天气子药丸";
+                    node.name = i18n::tr("island.a11y.pillTimeWeather", L"时间与天气子药丸");
                 }
                 node.role = a11y::A11yRole::Button;
                 node.patterns = a11y::kPatternInvoke;
@@ -1707,7 +1739,7 @@ struct Host {
                 if (tile.isOverflow || tile.interactMode != persistent::InteractMode::Expandable) continue;
                 a11y::A11yNode node{};
                 node.id = L"strip:" + tile.id;
-                node.name = L"展开常驻卡片 · " + tile.id;
+                node.name = i18n::trFormat("island.a11y.expandStripTile", L"展开常驻卡片 · {id}", {{L"id", tile.id}});
                 node.role = a11y::A11yRole::Button;
                 node.patterns = a11y::kPatternInvoke;
                 node.bounds = a11y::DipRect{originX + tile.x, originY, tile.width, frame.height};
@@ -1719,8 +1751,11 @@ struct Host {
         } else {
             a11y::A11yNode capsule{};
             capsule.id = L"surface";
-            capsule.name =
-                frame.hiddenStrip ? L"展开隐藏灵动岛" : (card.title.empty() ? L"展开灵动岛" : (L"展开 " + card.title));
+            capsule.name = frame.hiddenStrip
+                               ? i18n::tr("island.a11y.expandHidden", L"展开隐藏灵动岛")
+                               : (card.title.empty() ? i18n::tr("island.a11y.expandDefault", L"展开灵动岛")
+                                                     : i18n::trFormat("island.a11y.expandNamed", L"展开 {title}",
+                                                                      {{L"title", card.title}}));
             capsule.role = a11y::A11yRole::Button;
             capsule.patterns = a11y::kPatternInvoke;
             capsule.bounds = a11y::DipRect{originX, originY, frame.width, frame.height};
@@ -1732,7 +1767,7 @@ struct Host {
                 const float satCx = Satellite::center(frame.width);
                 a11y::A11yNode sat{};
                 sat.id = L"cycle";
-                sat.name = L"切换卫星活动";
+                sat.name = i18n::tr("island.a11y.cycleSatellite", L"切换卫星活动");
                 sat.role = a11y::A11yRole::Button;
                 sat.patterns = a11y::kPatternInvoke;
                 sat.bounds =
@@ -1807,7 +1842,7 @@ struct Host {
 
         a11y::A11yTreeSnapshot snap{};
         snap.surface = a11y::SurfaceKind::TaskbarStrip;
-        snap.rootName = L"点屿 · 任务栏";
+        snap.rootName = i18n::tr("island.a11y.taskbarRoot", L"点屿 · 任务栏");
         snap.rootRole = a11y::A11yRole::Pane;
         snap.interactive = true;
         snap.dpiScale = scale;
@@ -1815,7 +1850,8 @@ struct Host {
 
         a11y::A11yNode cap{};
         cap.id = L"surface";
-        cap.name = taskbar.expanded ? L"收起任务栏灵动岛" : L"展开任务栏灵动岛";
+        cap.name = taskbar.expanded ? i18n::tr("island.a11y.collapseTaskbar", L"收起任务栏灵动岛")
+                                    : i18n::tr("island.a11y.expandTaskbar", L"展开任务栏灵动岛");
         cap.role = a11y::A11yRole::Button;
         cap.patterns = a11y::kPatternInvoke;
         cap.bounds = offsetBox(taskbar.geom.capsule, 0.f, 0.f);
@@ -1904,7 +1940,7 @@ struct Host {
 
         a11y::A11yTreeSnapshot snap{};
         snap.surface = a11y::SurfaceKind::SideDock;
-        snap.rootName = L"点屿 · 侧边吸附";
+        snap.rootName = i18n::tr("island.a11y.sideDockRoot", L"点屿 · 侧边吸附");
         snap.rootRole = a11y::A11yRole::Pane;
         snap.interactive = true;
         snap.dpiScale = scale;
@@ -1912,7 +1948,8 @@ struct Host {
 
         a11y::A11yNode cap{};
         cap.id = L"surface";
-        cap.name = sideDock.expanded ? L"收起侧边灵动岛" : L"展开侧边灵动岛";
+        cap.name = sideDock.expanded ? i18n::tr("island.a11y.collapseSideDock", L"收起侧边灵动岛")
+                                     : i18n::tr("island.a11y.expandSideDock", L"展开侧边灵动岛");
         cap.role = a11y::A11yRole::Button;
         cap.patterns = a11y::kPatternInvoke;
         cap.bounds = offsetBox(sideDock.place.capsule, 0.f, 0.f);
@@ -1924,7 +1961,7 @@ struct Host {
         if (!sideDock.expanded && card.hasSatellite()) {
             a11y::A11yNode sat{};
             sat.id = L"cycle";
-            sat.name = L"切换侧边卫星活动";
+            sat.name = i18n::tr("island.a11y.cycleSideSatellite", L"切换侧边卫星活动");
             sat.role = a11y::A11yRole::Button;
             sat.patterns = a11y::kPatternInvoke;
             sat.bounds = a11y::DipRect{sideDock.place.capsule.left,
@@ -2103,27 +2140,27 @@ struct Host {
         }
     }
 
+    floating_menu::FloatingMenuOptions makeMenuOptions(const std::wstring& rootName) const {
+        floating_menu::FloatingMenuOptions opts{};
+        opts.dark = isSystemDarkTheme();
+        if (frame.activity) {
+            opts.animationEnabled = frame.activity->animation;
+            opts.persistentReducedMotion = frame.activity->persistent.reducedMotion;
+        }
+        opts.reduceMotionEnabled = false;
+        opts.accessibleName = rootName;
+        return opts;
+    }
+
     void showShelfMenu(POINT screenPt, int chipIndex) {
         const auto& card = *frame.activity;
         if (card.card != Card::shelf) return;
-        HMENU menu = CreatePopupMenu();
-        if (!menu) return;
-        struct Guard {
-            HMENU h;
-            ~Guard() { DestroyMenu(h); }
-        } guard{menu};
         const bool hasChip = chipIndex >= 0 && static_cast<size_t>(chipIndex) < card.shelfRows.size();
-        if (hasChip) {
-            const auto& row = card.shelfRows[static_cast<size_t>(chipIndex)];
-            AppendMenuW(menu, MF_STRING | (row.missing ? MF_GRAYED : 0), 1, L"打开文件");
-            AppendMenuW(menu, MF_STRING | (row.missing ? MF_GRAYED : 0), 2, L"在资源管理器中显示");
-            AppendMenuW(menu, MF_STRING, 3, L"从暂存台移除");
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        }
+        const bool chipMissing = hasChip && card.shelfRows[static_cast<size_t>(chipIndex)].missing;
         const bool isMove = (card.shelfMode == L"move");
-        AppendMenuW(menu, MF_STRING, 4, isMove ? L"切换为复制模式" : L"切换为移动模式");
-        AppendMenuW(menu, MF_STRING | (card.shelfRows.empty() ? MF_GRAYED : 0), 5, L"清空暂存台");
-        UINT choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, window, nullptr);
+        const auto items = floating_menu::buildShelfMenuItems(hasChip, chipMissing, isMove, card.shelfRows.empty());
+        const UINT choice = floating_menu::showFloatingMenu(
+            window, screenPt, items, makeMenuOptions(i18n::tr("menu.root.shelf", L"点屿 · 暂存台菜单")));
         if (choice == 1 && hasChip)
             settings.send(L"shelfOpenItem", card.shelfRows[static_cast<size_t>(chipIndex)].id);
         else if (choice == 2 && hasChip)
@@ -2222,38 +2259,11 @@ struct Host {
     void trayMenu() {
         POINT cursor{};
         GetCursorPos(&cursor);
-        auto menu = CreatePopupMenu();
-        if (!menu) return;
-        // 1:1 还原原版 DotIsle 托盘右键菜单（Rust/crates/lyric-native/src/main.rs）
-        if (renderBreaker.isTripped()) {
-            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"渲染已暂停（连续错误）");
-            AppendMenuW(menu, MF_STRING, 8, L"重试渲染");
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        }
         const auto& card = *frame.activity;
-        const bool en = i18n::isEnglish();
-        AppendMenuW(menu, MF_STRING, 1, i18n::tr("tray.expand", en ? L"Expand Dynamic Island" : L"展开灵动岛").c_str());
-        AppendMenuW(
-            menu, MF_STRING, 2,
-            i18n::tr("tray.toggle_visibility", en ? L"Show / Hide Dynamic Island" : L"显示 / 隐藏灵动岛").c_str());
-        AppendMenuW(menu, MF_STRING, 3, i18n::tr("tray.settings", en ? L"Settings" : L"设置").c_str());
-        AppendMenuW(menu, MF_STRING | (card.autoStart ? MF_CHECKED : MF_UNCHECKED), 7,
-                    i18n::tr("tray.auto_start", en ? L"Launch at Startup" : L"开机启动").c_str());
-        const bool notifActive = card.notificationsEnabled && !card.pauseNotifications;
-        std::wstring notifLabel =
-            !card.notificationsEnabled
-                ? i18n::tr("tray.enable_notifications", en ? L"Enable Notifications" : L"开启通知")
-                : (card.pauseNotifications ? i18n::tr("tray.resume_notifications",
-                                                      en ? L"Resume Notifications (Paused)" : L"恢复通知（已暂停）")
-                                           : i18n::tr("tray.pause_notifications",
-                                                      en ? L"Pause Notifications (Active)" : L"暂停通知（已开启）"));
-        AppendMenuW(menu, MF_STRING | (notifActive ? MF_CHECKED : MF_UNCHECKED), 6, notifLabel.c_str());
-        AppendMenuW(menu, MF_STRING, 5, i18n::tr("tray.restart", en ? L"Restart DotIsle" : L"重启点屿").c_str());
-        AppendMenuW(menu, MF_STRING, 4, i18n::tr("tray.exit", en ? L"Exit" : L"退出").c_str());
-        SetForegroundWindow(window);
-        auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
-        DestroyMenu(menu);
-        PostMessageW(window, WM_NULL, 0, 0);
+        const auto items = floating_menu::buildTrayMenuItems(renderBreaker.isTripped(), card.autoStart,
+                                                             card.notificationsEnabled, card.pauseNotifications);
+        const UINT result = floating_menu::showFloatingMenu(
+            window, cursor, items, makeMenuOptions(i18n::tr("menu.root.tray", L"点屿 · 托盘菜单")));
         switch (result) {
         case 1:
             settings.send(L"expand");
@@ -2311,8 +2321,6 @@ struct Host {
 
     void islandActionMenu(HWND menuOwner, POINT anchor, bool fromSideDock) {
         if (!menuOwner || !frame.activity) return;
-        auto menu = CreatePopupMenu();
-        if (!menu) return;
         const auto& card = *frame.activity;
         const bool isNotice = card.card == Card::notice;
         const bool isTaskbar = card.taskbar.enabled || card.dockMode == L"Taskbar";
@@ -2321,44 +2329,11 @@ struct Host {
         const auto caps = single_pointer::resolveIslandMenuCapabilities(isNotice, isTaskbar, isSide, isRightEdge,
                                                                         card.floating, card.dragToSideDock);
 
-        auto addItem = [&](UINT id, const wchar_t* label, bool enabled = true) {
-            AppendMenuW(menu, MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), id, label);
-        };
-        auto addSep = [&] { AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); };
-
         const bool expandedNow = fromSideDock ? sideDock.expanded : (settings.tier != 0);
-        addItem(1, expandedNow ? L"收起灵动岛" : L"展开灵动岛", !isNotice);
-        addSep();
-        addItem(2, L"切换上一个活动", !isNotice);
-        addItem(3, L"切换下一个活动", !isNotice);
-        addSep();
-        if (isSide) {
-            addItem(10, L"向上微调位置", caps.canMoveSideDock);
-            addItem(11, L"向下微调位置", caps.canMoveSideDock);
-            addItem(12, L"垂直居中", caps.canMoveSideDock);
-        } else if (card.floating) {
-            addItem(20, L"向上微调位置", caps.canMoveFloating);
-            addItem(21, L"向下微调位置", caps.canMoveFloating);
-            addItem(22, L"向左微调位置", caps.canMoveFloating);
-            addItem(23, L"向右微调位置", caps.canMoveFloating);
-        } else {
-            addItem(30, L"向左微调位置", caps.canMoveTopEdge);
-            addItem(31, L"向右微调位置", caps.canMoveTopEdge);
-            addItem(32, L"顶部居中", caps.canMoveTopEdge);
-        }
-        addSep();
-        addItem(40, L"停靠到屏幕顶部", caps.canDockToTop);
-        addItem(41, L"贴靠左屏边", caps.canSnapLeft);
-        addItem(42, L"贴靠右屏边", caps.canSnapRight);
-        addSep();
-        addItem(50, L"隐藏灵动岛", caps.canHide);
-        addItem(51, L"设置");
-
-        SetForegroundWindow(menuOwner);
-        auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON, anchor.x, anchor.y, 0,
-                                     menuOwner, nullptr);
-        DestroyMenu(menu);
-        PostMessageW(menuOwner, WM_NULL, 0, 0);
+        const auto items =
+            floating_menu::buildIslandActionMenuItems(expandedNow, isNotice, isSide, card.floating, caps);
+        const UINT result = floating_menu::showFloatingMenu(
+            menuOwner, anchor, items, makeMenuOptions(i18n::tr("menu.root.island", L"点屿 · 灵动岛菜单")));
 
         auto nudgeFloating = [&](long dxDp, long dyDp) {
             if (!window || !caps.canMoveFloating) return;
@@ -2664,9 +2639,10 @@ struct Host {
         const float cardX = (xpos - frame.switchOffset - frame.width / 2) / fit + ActivityLayout::width / 2;
         const float cardY = (ypos + top - frame.posY - frame.height / 2) / fit + cardH / 2;
         const bool expandedReady = settings.tier == 2 && frame.height > cardH - 14.f;
+        const auto pills = currentActivityPillMetrics(card.clipboardPaused);
         if (expandedReady) {
             if (!music)
-                hit = ActivityLayout::hit(card, ActivityLayout::width, cardH, cardX, cardY);
+                hit = ActivityLayout::hit(card, ActivityLayout::width, cardH, cardX, cardY, pills);
             else
                 hit = card.panel ? panelHit(*card.panel, xpos, ypos) : layout.hit(xpos, ypos);
         }
@@ -2866,7 +2842,7 @@ struct Host {
             for (int row = 0; row < visible; ++row) {
                 const auto& item = card.aiSessionRows[static_cast<size_t>(start + row)];
                 const auto geom =
-                    ActivityLayout::aiSessionRowGeometry(frame.width, row, item.awaitingApproval, item.canFocus);
+                    ActivityLayout::aiSessionRowGeometry(frame.width, row, item.awaitingApproval, item.canFocus, pills);
                 const auto act = geom.hitTest(xpos, ypos);
                 if (act != ActivityLayout::AiSessionRowAction::none) {
                     aiSessionRowHit = row;
@@ -2888,7 +2864,7 @@ struct Host {
             int visible = std::min(3, static_cast<int>(card.imRows.size()) - start);
             for (int row = 0; row < visible; ++row) {
                 const auto& item = card.imRows[static_cast<size_t>(start + row)];
-                const auto geom = ActivityLayout::imRowGeometry(frame.width, row, item.unreadCount > 0);
+                const auto geom = ActivityLayout::imRowGeometry(frame.width, row, item.unreadCount > 0, pills);
                 const auto act = geom.hitTest(xpos, ypos);
                 if (act != ActivityLayout::ImRowAction::none) {
                     imRowHit = row;
@@ -3475,7 +3451,11 @@ struct Host {
             }
             switch (message) {
             case Settings::quickOpen:
-                if (!host->settings.locked && !host->settings.fullscreen && !host->manual) host->quick.open();
+                if (!host->settings.locked && !host->settings.fullscreen && !host->manual) {
+                    const bool animOn = host->frame.activity ? host->frame.activity->animation : true;
+                    const bool reduced = host->frame.activity ? host->frame.activity->persistent.reducedMotion : false;
+                    host->quick.open(true, isSystemDarkTheme(), animOn, false, reduced);
+                }
                 return 0;
             case Settings::quickReady:
                 host->quick.receive();
@@ -3851,8 +3831,9 @@ struct Host {
         wc.lpszClassName = L"DotIsle.Core.Poc";
         if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
             throw HRESULT_FROM_WIN32(GetLastError());
+        const auto appTitle = i18n::tr("island.a11y.appTitle", L"点屿 · DotIsle");
         window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                 wc.lpszClassName, L"点屿 · DotIsle", WS_POPUP, 0, 0, static_cast<int>(canvasWidth),
+                                 wc.lpszClassName, appTitle.c_str(), WS_POPUP, 0, 0, static_cast<int>(canvasWidth),
                                  static_cast<int>(canvasHeight), nullptr, nullptr, wc.hInstance, nullptr);
         if (!window) throw HRESULT_FROM_WIN32(GetLastError());
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -3948,7 +3929,8 @@ struct Host {
             trayIcon.reset(static_cast<HICON>(
                 LoadImageW(nullptr, image.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)));
             icon.hIcon = trayIcon ? trayIcon.get() : LoadIconW(nullptr, IDI_APPLICATION);
-            wcscpy_s(icon.szTip, L"点屿 · DotIsle");
+            const auto tip = i18n::tr("island.a11y.appTitle", L"点屿 · DotIsle");
+            wcscpy_s(icon.szTip, tip.c_str());
             Shell_NotifyIconW(NIM_ADD, &icon);
         }
         frame.live = settings.live.load();
@@ -4785,8 +4767,9 @@ struct Host {
                     }
                     if (!pending) compact = desired;
                     settings.compactTarget = compact;
-                    const bool isCompactOsd =
-                        card.card == Card::notice && card.device == DeviceKind::none && card.detail == L"系统状态";
+                    const bool isCompactOsd = card.card == Card::notice && card.device == DeviceKind::none &&
+                                              (card.detail == L"系统状态" || card.detail == L"System Status" ||
+                                               card.detail == i18n::tr("island.card.notice.systemStatus", L"系统状态"));
                     const bool isCompactDevice = card.card == Card::notice && card.device != DeviceKind::none;
                     // 常驻模式：在纯待机收起态下应用 InlineStrip 展开长条或 EdgePeekTop 微光条
                     const bool mediaPlayingNow =
@@ -5298,7 +5281,8 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                 MusicLayout layout(self->geom.card.width, scale);
                 Control hit = Control::none;
                 if (card.card != Card::music)
-                    hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy);
+                    hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy,
+                                              currentActivityPillMetrics(card.clipboardPaused));
                 else
                     hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
                 if (card.card == Card::music && host.media && hit != Control::surface && hit != Control::settings &&
@@ -5402,7 +5386,8 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             float cy = y - self->geom.card.top;
             MusicLayout layout(self->geom.card.width, scale);
             if (card.card != Card::music)
-                hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy);
+                hit = ActivityLayout::hit(card, self->geom.card.width, self->geom.card.height, cx, cy,
+                                          currentActivityPillMetrics(card.clipboardPaused));
             else
                 hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
         } else if (inCapsule) {
@@ -5560,7 +5545,8 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                 MusicLayout layout(self->place.card.width, scale);
                 Control hit = Control::none;
                 if (card.card != Card::music)
-                    hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy);
+                    hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy,
+                                              currentActivityPillMetrics(card.clipboardPaused));
                 else
                     hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
                 const bool onActionMenu = card.card != Card::notice &&
@@ -5781,7 +5767,8 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
             float cy = y - self->place.card.top;
             MusicLayout layout(self->place.card.width, scale);
             if (card.card != Card::music)
-                hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy);
+                hit = ActivityLayout::hit(card, self->place.card.width, self->place.card.height, cx, cy,
+                                          currentActivityPillMetrics(card.clipboardPaused));
             else
                 hit = card.panel ? panelHit(*card.panel, cx, cy) : layout.hit(cx, cy);
         } else if (inCapsule) {
