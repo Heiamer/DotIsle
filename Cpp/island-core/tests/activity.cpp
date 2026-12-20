@@ -956,7 +956,8 @@ static void checkClipboardLifecycleAndSatellites() {
         std::scoped_lock lock(server.clipboardLock);
         server.clipboardCaptured.push_back(std::move(cap));
     }
-    model.tick();
+    server.send(L"clipboardCaptured");
+    model.input();
     {
         Object clipResp;
         model.dispatch(L"getClipboardState", Object{}, clipResp);
