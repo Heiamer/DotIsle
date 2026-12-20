@@ -1,4 +1,5 @@
 #include "media_fallback.h"
+#include "media_probe_policy.h"
 
 #include <chrono>
 #include <cmath>
@@ -465,6 +466,130 @@ void testNeteaseCdpSourceContracts() {
            "netease_cdp.cpp must include <winhttp.h> before \"handles.h\"");
 }
 
+void testMediaIdleBackoffAndCdpIntervals() {
+    island::MediaIdleBackoff backoff;
+
+    // Idle progression: 600ms -> 1500ms -> 3000ms -> 5000ms -> 5000ms
+    expect(backoff.computeDelay(false, false, false, false, false) == std::chrono::milliseconds(600),
+           "1st idle step must be 600ms");
+    expect(backoff.computeDelay(false, false, false, false, false) == std::chrono::milliseconds(1500),
+           "2nd idle step must be 1500ms");
+    expect(backoff.computeDelay(false, false, false, false, false) == std::chrono::milliseconds(3000),
+           "3rd idle step must be 3000ms");
+    expect(backoff.computeDelay(false, false, false, false, false) == std::chrono::milliseconds(5000),
+           "4th idle step must cap at 5000ms");
+    expect(backoff.computeDelay(false, false, false, false, false) == std::chrono::milliseconds(5000),
+           "subsequent idle steps must remain 5000ms");
+
+    // Instant reset to 90ms on active playback
+    expect(backoff.computeDelay(false, false, true, true, false) == std::chrono::milliseconds(90),
+           "active playback must immediately return 90ms");
+    expect(backoff.currentStep() == 0, "active playback must reset idle backoff step");
+
+    // Advance idle again, then verify queued command resets immediately to 90ms
+    expect(backoff.computeDelay(false, false, false, false, false) == std::chrono::milliseconds(600),
+           "post-reset 1st idle step must be 600ms");
+    expect(backoff.computeDelay(false, false, false, false, false) == std::chrono::milliseconds(1500),
+           "post-reset 2nd idle step must be 1500ms");
+    expect(backoff.computeDelay(false, false, false, false, true) == std::chrono::milliseconds(90),
+           "queued command must immediately return 90ms");
+    expect(backoff.currentStep() == 0, "queued command must reset idle backoff step");
+
+    // Paused active session stays at 600ms; seek returns 0ms; failed returns 2000ms
+    expect(backoff.computeDelay(false, false, false, true, false) == std::chrono::milliseconds(600),
+           "paused active session must poll at 600ms");
+    expect(backoff.computeDelay(false, true, true, true, true) == std::chrono::milliseconds(0),
+           "completed seek must return 0ms");
+    expect(backoff.computeDelay(true, false, false, false, false) == std::chrono::milliseconds(2000),
+           "failed state must return 2000ms");
+
+    // CDP probe intervals
+    expect(island::nextNeteaseCdpProbeIntervalMs(true, true) == 350, "active CDP pid must probe every 350ms");
+    expect(island::nextNeteaseCdpProbeIntervalMs(false, true) == 1000,
+           "detected NetEase window without CDP pid must probe every 1000ms");
+    expect(island::nextNeteaseCdpProbeIntervalMs(false, false) == 5000,
+           "idle without NetEase window must back off CDP probe to 5000ms");
+}
+
+void testNeteaseNativeNegativeCache() {
+    island::NeteaseNativeNegativeCache cache;
+    island::NeteaseDllSignature sig{1234, L"c:\\netease\\cloudmusic.dll", 120000000ULL, 133800000000000000LL};
+
+    expect(!cache.shouldSuppress(sig, 1000), "fresh signature must not be suppressed");
+
+    // Transient exponential backoff: 2s -> 4s -> 8s -> 30s -> 30s
+    cache.recordFailure(sig, island::NeteaseNativeFailureKind::Transient, 1000, "transient 1");
+    std::string cachedErr;
+    expect(cache.shouldSuppress(sig, 2999, &cachedErr) && cachedErr == "transient 1",
+           "1st transient failure must suppress for 2s");
+    expect(!cache.shouldSuppress(sig, 3000), "1st transient failure must expire at +2000ms");
+
+    cache.recordFailure(sig, island::NeteaseNativeFailureKind::Transient, 3000, "transient 2");
+    expect(cache.shouldSuppress(sig, 6999), "2nd transient failure must suppress for 4s");
+    expect(!cache.shouldSuppress(sig, 7000), "2nd transient failure must expire at +4000ms");
+
+    cache.recordFailure(sig, island::NeteaseNativeFailureKind::Transient, 7000, "transient 3");
+    expect(cache.shouldSuppress(sig, 14999), "3rd transient failure must suppress for 8s");
+    expect(!cache.shouldSuppress(sig, 15000), "3rd transient failure must expire at +8000ms");
+
+    cache.recordFailure(sig, island::NeteaseNativeFailureKind::Transient, 15000, "transient 4");
+    expect(cache.shouldSuppress(sig, 44999), "4th transient failure must suppress for 30s");
+    expect(!cache.shouldSuppress(sig, 45000), "4th transient failure must expire at +30000ms");
+
+    cache.recordFailure(sig, island::NeteaseNativeFailureKind::Transient, 45000, "transient 5");
+    expect(cache.shouldSuppress(sig, 74999), "5th transient failure must remain capped at 30s");
+    expect(!cache.shouldSuppress(sig, 75000), "5th transient failure must expire at +30000ms");
+
+    // Permanent failure suppresses indefinitely for matching signature
+    cache.recordFailure(sig, island::NeteaseNativeFailureKind::Permanent, 80000, "OpenProcess read-only denied");
+    expect(cache.shouldSuppress(sig, 80000 + 3600000ULL, &cachedErr),
+           "permanent failure must suppress indefinitely for same (pid, dllPath, size, mtime)");
+    expect(cachedErr == "OpenProcess read-only denied", "cached error must match recorded permanent failure");
+    expect(cache.cooldownUntilMs(sig.pid, 80000) == (std::numeric_limits<uint64_t>::max)(),
+           "permanent failure cooldownUntilMs must be max uint64");
+
+    // Invalidation on PID change, DLL path change, fileSize change, or lastWriteTime change
+    auto diffPid = sig;
+    diffPid.pid = 5678;
+    expect(!cache.shouldSuppress(diffPid, 80001), "different PID must not be suppressed");
+
+    auto diffSize = sig;
+    diffSize.fileSize += 4096;
+    expect(!cache.shouldSuppress(diffSize, 80001), "changed DLL fileSize must invalidate negative cache");
+
+    auto diffTime = sig;
+    diffTime.lastWriteTimeTicks += 10000;
+    expect(!cache.shouldSuppress(diffTime, 80001), "changed DLL lastWriteTime must invalidate negative cache");
+
+    auto diffPath = sig;
+    diffPath.dllPath = L"d:\\netease\\cloudmusic.dll";
+    expect(!cache.shouldSuppress(diffPath, 80001), "changed DLL path must invalidate negative cache");
+
+    // Success clears entry
+    cache.recordSuccess(sig.pid);
+    expect(!cache.shouldSuppress(sig, 80001), "recordSuccess must clear negative cache entry");
+    expect(cache.cooldownUntilMs(sig.pid, 80001) == 0, "cooldownUntilMs must be 0 after recordSuccess");
+}
+
+void testNeteaseNativeSourceContracts() {
+    namespace fs = std::filesystem;
+    const fs::path srcPath = fs::path(__FILE__).parent_path().parent_path() / "src" / "netease_native.cpp";
+    std::ifstream in(srcPath, std::ios::binary);
+    if (!in) return;
+    const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    expect(src.find("TH32CS_SNAPPROCESS") == std::string::npos,
+           "netease_native.cpp must not use CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS) in findPlayers");
+    expect(src.find("FindWindowExW(nullptr, prev, L\"OrpheusBrowserHost\", nullptr)") != std::string::npos,
+           "netease_native.cpp findPlayers must use window-first FindWindowExW discovery");
+    const auto connectFnPos = src.find("static std::optional<Reader> connect(");
+    expect(connectFnPos != std::string::npos, "netease_native.cpp must define Reader::connect");
+    const auto openProcPos = src.find("OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ", connectFnPos);
+    const auto ifstreamPos = src.find("std::ifstream f(mod->path", connectFnPos);
+    expect(openProcPos != std::string::npos && ifstreamPos != std::string::npos && openProcPos < ifstreamPos,
+           "Reader::connect must call OpenProcess before opening cloudmusic.dll from disk");
+}
+
 } // namespace
 
 int main() {
@@ -478,6 +603,9 @@ int main() {
     testNeteaseCdpWebSocketFrameFiltering();
     testGetExtendedTcpTableRetryBounds();
     testNeteaseCdpSourceContracts();
+    testMediaIdleBackoffAndCdpIntervals();
+    testNeteaseNativeNegativeCache();
+    testNeteaseNativeSourceContracts();
     std::cout << "media_fallback_test: all checks passed\n";
     return 0;
 }

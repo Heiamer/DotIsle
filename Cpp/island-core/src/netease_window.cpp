@@ -1,4 +1,5 @@
 #include "netease_window.h"
+#include "handles.h"
 #include "media_fallback.h"
 #include <objbase.h>
 #include <ole2.h>
@@ -90,11 +91,6 @@ struct AttentionState {
     std::atomic<ULONGLONG> untilMs{0};
     std::atomic<UINT> shellMsg{0};
     std::atomic<bool> stopRequested{false};
-    std::atomic<HWND> guardHwnd{nullptr};
-    std::atomic<DWORD> workerThreadId{0};
-    std::mutex readyMutex;
-    std::condition_variable readyCv;
-    bool ready = false;
 };
 
 LRESULT CALLBACK attentionWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -130,16 +126,6 @@ LRESULT CALLBACK attentionWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void signalAttentionReady(AttentionState& state) noexcept {
-    try {
-        {
-            std::lock_guard lock(state.readyMutex);
-            state.ready = true;
-        }
-        state.readyCv.notify_all();
-    } catch (...) {}
-}
-
 class AttentionGuardThread {
 public:
     static AttentionGuardThread& instance() {
@@ -147,95 +133,122 @@ public:
         return guard;
     }
 
-    void arm(HWND root, DWORD pid) {
+    void arm(HWND root, DWORD pid, ULONGLONG durationMs = 600) {
+        std::lock_guard lock(lifecycleMutex_);
+        if (worker_.joinable() && !active_.load(std::memory_order_acquire)) {
+            worker_.join();
+        }
         state_->untilMs.store(0, std::memory_order_release);
         state_->root.store(reinterpret_cast<intptr_t>(root), std::memory_order_release);
         state_->pid.store(pid, std::memory_order_release);
-        state_->untilMs.store(GetTickCount64() + 600, std::memory_order_release);
-    }
+        const ULONGLONG clampedDuration = std::max<ULONGLONG>(durationMs, 1ULL);
+        state_->untilMs.store(GetTickCount64() + clampedDuration, std::memory_order_release);
 
-private:
-    AttentionGuardThread() : state_(std::make_shared<AttentionState>()) {
-        worker_ = std::thread([state = state_] {
+        if (worker_.joinable()) {
+            return;
+        }
+        if (!stopEvent_) {
+            stopEvent_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+            if (!stopEvent_) return;
+        } else {
+            ResetEvent(stopEvent_.get());
+        }
+        state_->stopRequested.store(false, std::memory_order_release);
+        active_.store(true, std::memory_order_release);
+        worker_ = std::jthread([state = state_, stopEvent = stopEvent_.get(), active = &active_](std::stop_token st) {
             HWND hwnd = nullptr;
             bool hooked = false;
             try {
-                state->workerThreadId.store(GetCurrentThreadId(), std::memory_order_release);
-
-                if (state->stopRequested.load(std::memory_order_acquire)) {
-                    signalAttentionReady(*state);
-                    return;
-                }
-
-                WNDCLASSW wc{};
-                wc.lpfnWndProc = attentionWndProc;
-                wc.hInstance = GetModuleHandleW(nullptr);
-                wc.lpszClassName = L"DotIsle.NetEase.SeekAttention.v1";
-                if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-                    signalAttentionReady(*state);
-                    return;
-                }
-                hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance,
-                                       state.get());
-                if (!hwnd) {
-                    signalAttentionReady(*state);
-                    return;
-                }
-                state->guardHwnd.store(hwnd, std::memory_order_release);
-                UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
-                hooked = (shell != 0 && RegisterShellHookWindow(hwnd));
-                if (hooked) {
-                    state->shellMsg.store(shell, std::memory_order_release);
-                }
-                signalAttentionReady(*state);
-
-                if (hooked) {
-                    MSG msg{};
-                    while (!state->stopRequested.load(std::memory_order_acquire)) {
-                        const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
-                        if (gm <= 0) break;
-                        TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
+                if (!st.stop_requested() && !state->stopRequested.load(std::memory_order_acquire)) {
+                    WNDCLASSW wc{};
+                    wc.lpfnWndProc = attentionWndProc;
+                    wc.hInstance = GetModuleHandleW(nullptr);
+                    wc.lpszClassName = L"DotIsle.NetEase.SeekAttention.v1";
+                    if (RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+                        hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance,
+                                               state.get());
+                        if (hwnd) {
+                            const UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
+                            hooked = (shell != 0 && RegisterShellHookWindow(hwnd));
+                            if (hooked) {
+                                state->shellMsg.store(shell, std::memory_order_release);
+                            }
+                        }
                     }
                 }
-            } catch (...) {
-                signalAttentionReady(*state);
-            }
+
+                if (hooked && hwnd) {
+                    while (!st.stop_requested() && !state->stopRequested.load(std::memory_order_acquire)) {
+                        MSG msg{};
+                        bool gotQuit = false;
+                        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                            if (msg.message == WM_QUIT) {
+                                gotQuit = true;
+                                break;
+                            }
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        if (gotQuit) break;
+
+                        const ULONGLONG now = GetTickCount64();
+                        const ULONGLONG until = state->untilMs.load(std::memory_order_acquire);
+                        if (now >= until) {
+                            break;
+                        }
+                        const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(until - now, 60000ULL));
+                        HANDLE handles[1] = {stopEvent};
+                        const DWORD waitRes =
+                            MsgWaitForMultipleObjectsEx(1, handles, waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                        if (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_FAILED) {
+                            break;
+                        }
+                    }
+                }
+            } catch (...) {}
+
             if (hooked && hwnd) {
                 DeregisterShellHookWindow(hwnd);
             }
             if (hwnd) {
-                state->guardHwnd.store(nullptr, std::memory_order_release);
                 DestroyWindow(hwnd);
             }
+            active->store(false, std::memory_order_release);
         });
     }
 
-    ~AttentionGuardThread() {
+    void shutdown() {
+        std::lock_guard lock(lifecycleMutex_);
         state_->stopRequested.store(true, std::memory_order_release);
-        {
-            std::unique_lock lock(state_->readyMutex);
-            state_->readyCv.wait_for(lock, std::chrono::milliseconds(500), [&] { return state_->ready; });
-        }
-        if (HWND hwnd = state_->guardHwnd.load(std::memory_order_acquire)) {
-            PostMessageW(hwnd, WM_QUIT, 0, 0);
-        } else if (DWORD tid = state_->workerThreadId.load(std::memory_order_acquire); tid != 0) {
-            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        if (stopEvent_) {
+            SetEvent(stopEvent_.get());
         }
         if (worker_.joinable()) {
+            worker_.request_stop();
             worker_.join();
         }
+        active_.store(false, std::memory_order_release);
     }
+
+    [[nodiscard]] bool isRunning() const noexcept { return active_.load(std::memory_order_acquire); }
+
+private:
+    AttentionGuardThread() : state_(std::make_shared<AttentionState>()) {}
+
+    ~AttentionGuardThread() { shutdown(); }
 
     AttentionGuardThread(const AttentionGuardThread&) = delete;
     AttentionGuardThread& operator=(const AttentionGuardThread&) = delete;
 
+    std::mutex lifecycleMutex_;
     std::shared_ptr<AttentionState> state_;
-    std::thread worker_;
+    UniqueHandle stopEvent_;
+    std::atomic<bool> active_{false};
+    std::jthread worker_;
 };
 
 void armAttentionGuard(HWND root, DWORD pid) {
-    AttentionGuardThread::instance().arm(root, pid);
+    AttentionGuardThread::instance().arm(root, pid, 600);
 }
 
 struct ComInitGuard {
@@ -663,6 +676,18 @@ bool NeteaseWindow::invokeControl(const NeteaseTarget& target, std::wstring_view
 
     if (tree->renderer && tryInvokeOn(tree->renderer)) return true;
     return tryInvokeOn(tree->root);
+}
+
+void NeteaseWindow::shutdownAttentionGuard() {
+    AttentionGuardThread::instance().shutdown();
+}
+
+void NeteaseWindow::armAttentionGuardForTest(HWND root, DWORD pid, ULONGLONG durationMs) {
+    AttentionGuardThread::instance().arm(root, pid, durationMs);
+}
+
+bool NeteaseWindow::isAttentionGuardRunningForTest() {
+    return AttentionGuardThread::instance().isRunning();
 }
 
 } // namespace island

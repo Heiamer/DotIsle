@@ -1,5 +1,6 @@
 #include "media.h"
 #include "media_fallback.h"
+#include "media_probe_policy.h"
 #include <winhttp.h>
 #include "handles.h"
 #include "lyrics.h"
@@ -499,8 +500,12 @@ struct Backend {
         // 1. 优先尝试网易云音乐（CDP -> 原生只读内存 + 窗口标题）
         if (policy && policy->allows(L"cloudmusic.exe", pinned)) {
             const uint16_t port = cdpPort();
+            const bool neteaseWindowPresent = NeteaseNative::hasPlayerWindow();
+            if (!neteaseWindowPresent && !cdpPid && !force && nextCdpProbe == 0) {
+                nextCdpProbe = tick + kNeteaseCdpIdleBackoffProbeMs;
+            }
             if (force || tick >= nextCdpProbe) {
-                nextCdpProbe = tick + (cdpPid ? 350 : 1000);
+                nextCdpProbe = tick + nextNeteaseCdpProbeIntervalMs(cdpPid != 0, neteaseWindowPresent);
                 if (auto pid = NeteaseCdp::findListenerPid(port)) {
                     if (auto tl = NeteaseCdp::readTimeline(*pid, port)) {
                         cdpPid = *pid;
@@ -553,8 +558,10 @@ struct Backend {
             }
 
             if (!found) {
-                if (force || tick >= nextNativeProbe) {
-                    nextNativeProbe = tick + 150;
+                if (!neteaseWindowPresent) {
+                    nativeTarget.reset();
+                } else if (force || tick >= nextNativeProbe) {
+                    nextNativeProbe = tick + kNeteaseNativeIdleProbeMs;
                     auto acceptNative = [&](const NeteaseNativeSample& ns) -> bool {
                         if (!prevTrackSongId.empty() && ns.songId == prevTrackSongId) return false;
                         nativeSongId = ns.songId;
@@ -583,6 +590,13 @@ struct Backend {
                         }
                         if (!readOk && !players.empty()) nativeTarget = players.front();
                         if (players.empty()) nativeTarget.reset();
+                    }
+                    if (!readOk && nativeTarget) {
+                        const ULONGLONG cooldown = NeteaseNative::failureCooldownUntilMs(nativeTarget->pid);
+                        if (cooldown > tick) {
+                            nextNativeProbe =
+                                std::max(nextNativeProbe, std::min(cooldown, tick + kNeteaseNativeCooldownMaxPollMs));
+                        }
                     }
                 }
                 if (nativeTarget) {
@@ -968,7 +982,7 @@ struct Backend {
         if (isNetease && !testMode && pinned.empty()) {
             ULONGLONG tick = GetTickCount64();
             if (tick >= nextNativeProbe) {
-                nextNativeProbe = tick + 120;
+                nextNativeProbe = tick + kNeteaseNativeActiveProbeMs;
                 auto acceptNative = [&](const NeteaseNativeSample& ns) -> bool {
                     // 切歌瞬间底层 AudioPlayInfo 可能短暂滞后 GSMTC 100~400ms：严禁把上一首歌的 songId 串给新歌！
                     if (!prevTrackSongId.empty() && ns.songId == prevTrackSongId) return false;
@@ -997,6 +1011,14 @@ struct Backend {
                         }
                     }
                     if (!readOk && !players.empty()) nativeTarget = players.front();
+                    if (players.empty()) nativeTarget.reset();
+                }
+                if (!readOk && nativeTarget) {
+                    const ULONGLONG cooldown = NeteaseNative::failureCooldownUntilMs(nativeTarget->pid);
+                    if (cooldown > tick) {
+                        nextNativeProbe =
+                            std::max(nextNativeProbe, std::min(cooldown, tick + kNeteaseNativeCooldownMaxPollMs));
+                    }
                 }
             }
             // Both readers timestamp their result after I/O. Compare against time after the read.
@@ -1285,6 +1307,7 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
     backend.gsmtcAvailablePtr = &gsmtcAvailable;
     backend.exclusiveAdaptersPtr = &exclusiveAdaptersAvailable;
     unsigned failures{};
+    MediaIdleBackoff idleBackoff;
     while (!stop.stop_requested()) {
         Command command{};
         {
@@ -1330,10 +1353,9 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
                 receipt.compare_exchange_strong(previous, (command.id << 1) | uint64_t(sent));
             PostMessageW(window, changed, 0, 0);
         }
-        auto delay = (failures >= 3 || current.failed)          ? 2s
-                     : sent && command.control == Control::seek ? 0ms
-                     : current.playing                          ? 90ms
-                                                                : 600ms;
+        const auto delay =
+            idleBackoff.computeDelay(failures >= 3 || current.failed, sent && command.control == Control::seek,
+                                     current.playing, !current.key.empty(), command.id != 0);
         auto last = latest.load();
         if ((!last || *last != current) && (!failures || failures >= 3)) {
             latest.store(std::make_shared<Playback>(std::move(current)));
@@ -1341,6 +1363,9 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
         }
         std::unique_lock lock(mutex);
         signal.wait_for(lock, stop, delay, [&] { return suspended || !commands.empty(); });
+        if (!commands.empty()) {
+            idleBackoff.reset();
+        }
     }
 }
 } // namespace island

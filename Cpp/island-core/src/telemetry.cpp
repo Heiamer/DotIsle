@@ -75,6 +75,7 @@ void TelemetryWorker::start(HWND hostWindow, HANDLE externalStop, HANDLE notifyE
         metricsDemandUntil = 0;
     }
     latest.store(std::make_shared<const TelemetrySnapshot>(), std::memory_order_release);
+    loopWakeCount.store(0, std::memory_order_release);
     thread = std::jthread([this, hostWindow, externalStop, notifyEvent, hooks = std::move(hooks)]() mutable {
         auto init = RoInitialize(RO_INIT_MULTITHREADED);
         try {
@@ -123,12 +124,13 @@ void TelemetryWorker::notifyDevicesReset() {
 }
 
 void TelemetryWorker::requestMetricsRefresh(ULONGLONG durationMs) {
-    const ULONGLONG target = GetTickCount64() + durationMs;
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG target = now + durationMs;
     std::scoped_lock lock(configLock);
-    if (metricsDemandUntil == 0 || target > metricsDemandUntil + 500) {
-        const bool wake = metricsDemandUntil == 0;
+    const bool expired = (metricsDemandUntil <= now);
+    if (expired || target > metricsDemandUntil + 500) {
         metricsDemandUntil = target;
-        if (wake && wakeEvent) SetEvent(wakeEvent.get());
+        if (expired && wakeEvent) SetEvent(wakeEvent.get());
     }
 }
 
@@ -198,6 +200,7 @@ void TelemetryWorker::run(HWND hostWindow, HANDLE externalStop, HANDLE notifyEve
         }
 
         const ULONGLONG now = GetTickCount64();
+        loopWakeCount.fetch_add(1, std::memory_order_relaxed);
         std::deque<Activity> newDeviceAlerts;
         std::deque<SystemEvent> newSystemEvents;
         std::vector<Extensions::PluginPollResult> newPluginUpdates;

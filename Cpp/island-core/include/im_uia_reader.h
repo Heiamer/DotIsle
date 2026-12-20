@@ -89,18 +89,21 @@ public:
     /// 由模型/主线程安全消费后台抓取到的增量 IM 消息。
     [[nodiscard]] std::vector<ImMessageInput> drainMessages();
     [[nodiscard]] bool running() const noexcept;
+    [[nodiscard]] uint64_t wakeupCountForTest() const noexcept;
 
 private:
     void workerLoop(std::stop_token stopToken);
 
     mutable std::mutex configMutex_;
     ImAggregatorConfig config_{};
+    uint64_t configGeneration_ = 0;
     std::condition_variable_any wakeCv_;
 
     std::mutex queueMutex_;
     std::deque<ImMessageInput> pendingMessages_;
 
     std::atomic<bool> running_{false};
+    std::atomic<uint64_t> wakeupCount_{0};
     std::jthread worker_;
 };
 

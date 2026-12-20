@@ -2365,9 +2365,9 @@ std::vector<CalendarSyncEngine::SourceFetchPayload>
 fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
                                const std::unordered_map<std::string, FetchCacheValidators>& validatorsBySource,
                                ICalendarFetchAdapter& adapter, int64_t nowUtcSec, int localUtcOffsetSec,
-                               size_t maxConcurrency) {
+                               size_t maxConcurrency, std::stop_token stopToken) {
     std::vector<CalendarSyncEngine::SourceFetchPayload> results(sources.size());
-    if (sources.empty()) return results;
+    if (sources.empty() || stopToken.stop_requested()) return results;
 
     IcsParseOptions parseOpts;
     parseOpts.localUtcOffsetSec = localUtcOffsetSec;
@@ -2376,6 +2376,7 @@ fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
     parseOpts.maxOccurrencesPerEvent = 64;
 
     auto processIndex = [&](size_t idx) {
+        if (stopToken.stop_requested()) return;
         const auto& s = sources[idx];
         CalendarSyncEngine::SourceFetchPayload p;
         p.sourceId = s.id;
@@ -2383,7 +2384,8 @@ fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
         if (auto it = validatorsBySource.find(s.id); it != validatorsBySource.end()) {
             validators = it->second;
         }
-        FetchResult fetched = adapter.fetch(s, kMaxFetchResponseBytes, validators);
+        FetchResult fetched = adapter.fetch(s, kMaxFetchResponseBytes, validators, stopToken);
+        if (stopToken.stop_requested()) return;
         p.ok = fetched.ok;
         p.notModified = fetched.notModified;
         p.etag = std::move(fetched.etag);
@@ -2391,6 +2393,7 @@ fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
         p.error = redactSensitiveText(fetched.error);
         if (p.ok && !p.notModified) {
             auto parsed = parseIcsContent(fetched.body, parseOpts);
+            if (stopToken.stop_requested()) return;
             for (auto& ev : parsed.events) {
                 ev.sourceId = s.id;
                 ev.sourceName = s.name;
@@ -2409,6 +2412,7 @@ fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
     const size_t clampedConcurrency = std::max<size_t>(1, std::min(maxConcurrency, sources.size()));
     if (clampedConcurrency == 1) {
         for (size_t i = 0; i < sources.size(); ++i) {
+            if (stopToken.stop_requested()) break;
             processIndex(i);
         }
         return results;
@@ -2419,11 +2423,14 @@ fetchAndParseSourcesConcurrent(const std::vector<CalendarSource>& sources,
     workers.reserve(clampedConcurrency);
     for (size_t w = 0; w < clampedConcurrency; ++w) {
         workers.emplace_back([&]() {
-            for (;;) {
-                const size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
-                if (idx >= sources.size()) break;
-                processIndex(idx);
-            }
+            try {
+                for (;;) {
+                    if (stopToken.stop_requested()) break;
+                    const size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= sources.size()) break;
+                    processIndex(idx);
+                }
+            } catch (...) {}
         });
     }
     workers.clear(); // join all workers before returning

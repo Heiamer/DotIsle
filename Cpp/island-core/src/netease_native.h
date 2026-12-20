@@ -32,8 +32,14 @@ struct NeteaseNativeSample {
 /// 仅使用 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ 进行只读采样。
 class NeteaseNative {
 public:
-    /// 枚举当前运行且拥有主界面窗口的网易云进程（与原版 netease_control::players 一致）。
+    /// 枚举当前运行且拥有主界面窗口的网易云进程（窗口优先，零全局进程快照）。
     static std::vector<NeteaseTarget> findPlayers();
+
+    /// O(1) 检测是否存在网易云主界面窗口（OrpheusBrowserHost）。
+    static bool hasPlayerWindow();
+
+    /// 查询指定 PID 当前原生连接失败负缓存/退避冷却截止时间戳（GetTickCount64 毫秒；0 表示无冷却）。
+    static ULONGLONG failureCooldownUntilMs(DWORD pid);
 
     /// 对指定网易云进程进行一次双读一致性原生采样；失败返回 std::nullopt。
     static std::optional<NeteaseNativeSample> read(const NeteaseTarget& target, std::string* errorOut = nullptr);

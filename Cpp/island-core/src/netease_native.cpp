@@ -1,5 +1,6 @@
 #include "netease_native.h"
 #include "handles.h"
+#include "media_probe_policy.h"
 #include <tlhelp32.h>
 #include <algorithm>
 #include <bit>
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cwctype>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -63,26 +65,26 @@ std::wstring queryProcessPath(DWORD pid) {
     return out;
 }
 
-bool hasOrpheusWindow(DWORD pid) {
-    struct Ctx {
-        DWORD pid;
-        bool found = false;
-    } ctx{pid, false};
-    EnumWindows(
-        [](HWND hwnd, LPARAM lp) -> BOOL {
-            auto* c = reinterpret_cast<Ctx*>(lp);
-            DWORD owner = 0;
-            GetWindowThreadProcessId(hwnd, &owner);
-            if (owner != c->pid) return TRUE;
-            wchar_t cls[128]{};
-            if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 && std::wcscmp(cls, L"OrpheusBrowserHost") == 0) {
-                c->found = true;
-                return FALSE;
-            }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&ctx));
-    return ctx.found;
+NeteaseDllSignature buildDllSignature(DWORD pid, const std::filesystem::path& dllPath) {
+    NeteaseDllSignature sig;
+    sig.pid = static_cast<uint32_t>(pid);
+    std::wstring norm = dllPath.wstring();
+    for (auto& ch : norm) {
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    sig.dllPath = std::move(norm);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!dllPath.empty() && GetFileAttributesExW(dllPath.c_str(), GetFileExInfoStandard, &fad)) {
+        ULARGE_INTEGER sz{};
+        sz.LowPart = fad.nFileSizeLow;
+        sz.HighPart = fad.nFileSizeHigh;
+        sig.fileSize = sz.QuadPart;
+        ULARGE_INTEGER wt{};
+        wt.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+        wt.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+        sig.lastWriteTimeTicks = static_cast<int64_t>(wt.QuadPart);
+    }
+    return sig;
 }
 
 // ---------- 轻量 x86/x64 指令解码器（与原版 iced_x86 数据流分析完全等价） ----------
@@ -1608,45 +1610,66 @@ struct Reader {
     std::string lastSongId;
     std::chrono::steady_clock::time_point lastSongSince{};
 
-    static std::optional<Reader> connect(const NeteaseTarget& t, std::string* err) {
+    static std::optional<Reader> connect(const NeteaseTarget& t, NeteaseNativeFailureKind* failKindOut,
+                                         NeteaseDllSignature* sigOut, std::string* err) {
+        auto setFail = [&](NeteaseNativeFailureKind kind, const char* msg) -> std::optional<Reader> {
+            if (failKindOut) *failKindOut = kind;
+            if (err && msg) *err = msg;
+            return std::nullopt;
+        };
+
+        // Check OpenProcess BEFORE reading cloudmusic.dll from disk to avoid wasted 256 MiB I/O on UAC-denied targets.
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, t.pid);
+        if (!h) {
+            const DWORD gle = GetLastError();
+            const auto kind = (gle == ERROR_ACCESS_DENIED) ? NeteaseNativeFailureKind::Permanent
+                                                           : NeteaseNativeFailureKind::Transient;
+            return setFail(kind, "OpenProcess read-only denied");
+        }
+        ProcessHandle proc(h);
+
         auto mod = findCloudMusicDll(t);
         if (!mod) {
-            if (err) *err = "cloudmusic.dll module not found";
-            return std::nullopt;
+            return setFail(NeteaseNativeFailureKind::Transient, "cloudmusic.dll module not found");
         }
+        if (sigOut) {
+            *sigOut = buildDllSignature(t.pid, mod->path);
+        }
+
         std::ifstream f(mod->path, std::ios::binary | std::ios::ate);
         if (!f) {
-            if (err) *err = "failed to open cloudmusic.dll";
-            return std::nullopt;
+            return setFail(NeteaseNativeFailureKind::Transient, "failed to open cloudmusic.dll");
         }
         auto fsize = f.tellg();
-        if (fsize <= 0 || fsize > 256 * 1024 * 1024) return std::nullopt;
+        if (fsize <= 0 || fsize > 256 * 1024 * 1024) {
+            return setFail(NeteaseNativeFailureKind::Permanent, "cloudmusic.dll file size out of bounds");
+        }
         std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
         f.seekg(0);
-        if (!f.read(reinterpret_cast<char*>(bytes.data()), fsize)) return std::nullopt;
+        if (!f.read(reinterpret_cast<char*>(bytes.data()), fsize)) {
+            return setFail(NeteaseNativeFailureKind::Transient, "failed to read cloudmusic.dll");
+        }
 
         auto img = Image::parse(std::move(bytes));
         if (!img || img->size != mod->size) {
-            if (err) *err = "PE parse or size mismatch";
-            return std::nullopt;
+            return setFail(NeteaseNativeFailureKind::Permanent, "PE parse or size mismatch");
         }
-        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, t.pid);
-        if (!h) {
-            if (err) *err = "OpenProcess read-only denied";
-            return std::nullopt;
-        }
-        ProcessHandle proc(h);
         auto hdr = proc.read(mod->base, 4096);
-        if (!hdr) return std::nullopt;
+        if (!hdr) {
+            return setFail(NeteaseNativeFailureKind::Transient, "failed to read loaded DLL header");
+        }
         uint32_t pe = 0, ts = 0, sz = 0;
-        if (!readU32(*hdr, 0x3c, pe) || !readU32(*hdr, pe + 8, ts) || !readU32(*hdr, pe + 24 + 56, sz))
-            return std::nullopt;
+        if (!readU32(*hdr, 0x3c, pe) || !readU32(*hdr, pe + 8, ts) || !readU32(*hdr, pe + 24 + 56, sz)) {
+            return setFail(NeteaseNativeFailureKind::Permanent, "invalid loaded DLL PE header");
+        }
         if (ts != img->timestamp || sz != img->size) {
-            if (err) *err = "loaded DLL header mismatch";
-            return std::nullopt;
+            return setFail(NeteaseNativeFailureKind::Permanent, "loaded DLL header mismatch");
         }
         auto lay = img->discover(err);
-        if (!lay) return std::nullopt;
+        if (!lay) {
+            if (failKindOut) *failKindOut = NeteaseNativeFailureKind::Permanent;
+            return std::nullopt;
+        }
 
         Reader r;
         r.target = t;
@@ -1805,26 +1828,36 @@ struct Reader {
 
 std::mutex g_readerMutex;
 std::optional<Reader> g_reader;
+NeteaseNativeNegativeCache g_negativeCache;
 
 } // namespace
 
+bool NeteaseNative::hasPlayerWindow() {
+    return FindWindowExW(nullptr, nullptr, L"OrpheusBrowserHost", nullptr) != nullptr;
+}
+
+ULONGLONG NeteaseNative::failureCooldownUntilMs(DWORD pid) {
+    if (pid == 0) return 0;
+    std::lock_guard lock(g_readerMutex);
+    return static_cast<ULONGLONG>(g_negativeCache.cooldownUntilMs(static_cast<uint32_t>(pid), GetTickCount64()));
+}
+
 std::vector<NeteaseTarget> NeteaseNative::findPlayers() {
     std::vector<NeteaseTarget> out;
-    UniqueHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-    if (!snap) return out;
-    PROCESSENTRY32W pe{};
-    pe.dwSize = sizeof(pe);
-    if (Process32FirstW(snap.get(), &pe)) {
-        do {
-            if (_wcsicmp(pe.szExeFile, L"cloudmusic.exe") != 0) continue;
-            if (!hasOrpheusWindow(pe.th32ProcessID)) continue;
-            auto exePath = queryProcessPath(pe.th32ProcessID);
-            if (exePath.empty()) continue;
-            std::filesystem::path exe(exePath);
-            std::error_code ec;
-            bool bgOk = std::filesystem::is_regular_file(exe.parent_path() / L"package" / L"orpheus.ntpk", ec);
-            out.push_back(NeteaseTarget{pe.th32ProcessID, std::move(exe), bgOk});
-        } while (Process32NextW(snap.get(), &pe));
+    std::set<DWORD> seenPids;
+    HWND prev = nullptr;
+    while (HWND hwnd = FindWindowExW(nullptr, prev, L"OrpheusBrowserHost", nullptr)) {
+        prev = hwnd;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == 0 || !seenPids.insert(pid).second) continue;
+        auto exePath = queryProcessPath(pid);
+        if (exePath.empty()) continue;
+        std::filesystem::path exe(exePath);
+        if (_wcsicmp(exe.filename().c_str(), L"cloudmusic.exe") != 0) continue;
+        std::error_code ec;
+        bool bgOk = std::filesystem::is_regular_file(exe.parent_path() / L"package" / L"orpheus.ntpk", ec);
+        out.push_back(NeteaseTarget{pid, std::move(exe), bgOk});
     }
     return out;
 }
@@ -1832,8 +1865,21 @@ std::vector<NeteaseTarget> NeteaseNative::findPlayers() {
 std::optional<NeteaseNativeSample> NeteaseNative::read(const NeteaseTarget& target, std::string* errorOut) {
     std::lock_guard lock(g_readerMutex);
     if (!g_reader || g_reader->target != target || !g_reader->process.alive()) {
-        g_reader = Reader::connect(target, errorOut);
-        if (!g_reader) return std::nullopt;
+        const ULONGLONG nowMs = GetTickCount64();
+        const std::filesystem::path expectedDll = target.executable.parent_path() / L"cloudmusic.dll";
+        NeteaseDllSignature sig = buildDllSignature(target.pid, expectedDll);
+        if (g_negativeCache.shouldSuppress(sig, nowMs, errorOut)) {
+            return std::nullopt;
+        }
+        NeteaseNativeFailureKind failKind = NeteaseNativeFailureKind::Transient;
+        std::string connectErr;
+        g_reader = Reader::connect(target, &failKind, &sig, &connectErr);
+        if (!g_reader) {
+            g_negativeCache.recordFailure(sig, failKind, nowMs, connectErr);
+            if (errorOut) *errorOut = std::move(connectErr);
+            return std::nullopt;
+        }
+        g_negativeCache.recordSuccess(static_cast<uint32_t>(target.pid));
     }
     auto res = g_reader->sample(errorOut);
     if (!res) g_reader->object.reset();
