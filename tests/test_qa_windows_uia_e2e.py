@@ -598,6 +598,218 @@ class QaWindowsUiaE2eTests(unittest.TestCase):
             self.assertFalse(fail_report.passed)
             self.assertGreaterEqual(fail_report.failed_count, 3)
 
+    def test_parse_and_evaluate_uia_toggle_selection_and_invoke_patterns(self) -> None:
+        cases = [
+            (
+                "toggle",
+                {
+                    "attempted": True,
+                    "succeeded": True,
+                    "probe_kind": "uia_toggle",
+                    "pattern": "TogglePattern",
+                    "control_name": "深色模式开关",
+                    "control_type": "ControlType.CheckBox",
+                    "automation_id": "toggle-dark-mode",
+                    "state_before": "Off",
+                    "state_after": "On",
+                    "fallback_used": False,
+                    "error": "",
+                },
+                "TogglePattern",
+                "Off->On",
+            ),
+            (
+                "selection",
+                {
+                    "attempted": True,
+                    "succeeded": True,
+                    "probe_kind": "uia_selection_item",
+                    "pattern": "SelectionItemPattern",
+                    "control_name": "深色主题",
+                    "control_type": "ControlType.RadioButton",
+                    "automation_id": "theme-dark",
+                    "state_before": "IsSelected=False",
+                    "state_after": "IsSelected=True",
+                    "fallback_used": False,
+                    "error": "",
+                },
+                "SelectionItemPattern",
+                "IsSelected=False->IsSelected=True",
+            ),
+            (
+                "invoke",
+                {
+                    "attempted": True,
+                    "succeeded": True,
+                    "probe_kind": "uia_invoke",
+                    "pattern": "InvokePattern",
+                    "control_name": "应用外观",
+                    "control_type": "ControlType.Button",
+                    "automation_id": "apply-appearance",
+                    "state_before": "ready",
+                    "state_after": "invoked",
+                    "fallback_used": False,
+                    "error": "",
+                },
+                "InvokePattern",
+                "ready->invoked",
+            ),
+        ]
+        for label, action_payload, expected_pattern, expected_state in cases:
+            with self.subTest(pattern=label):
+                win_payload = _make_center_window_payload(
+                    pid=9600,
+                    uia_nodes=[
+                        {
+                            "name": action_payload["control_name"],
+                            "control_type": action_payload["control_type"],
+                            "automation_id": action_payload["automation_id"],
+                            "class_name": "",
+                            "bounding_rect": {
+                                "left": 200,
+                                "top": 200,
+                                "right": 320,
+                                "bottom": 240,
+                                "width": 120,
+                                "height": 40,
+                                "empty": False,
+                            },
+                            "is_enabled": True,
+                            "is_offscreen": False,
+                            "depth": 1,
+                            "supported_patterns": expected_pattern,
+                        }
+                    ],
+                )
+                win_payload["interaction"]["control_action"] = action_payload
+                probe = uia_e2e.parse_uia_probe_json(
+                    json.dumps({"pid": 9600, "probe_error": "", "windows": [win_payload]}, ensure_ascii=False),
+                    pid=9600,
+                )
+                self.assertEqual(probe.windows[0].uia_nodes[0].supported_patterns, [expected_pattern])
+                ok, detail = uia_e2e.evaluate_center_uia_probe("appearance", probe)
+                self.assertTrue(ok, detail)
+                self.assertIn(expected_pattern, detail)
+                self.assertIn(expected_state, detail)
+                self.assertIn("UIA[", detail)
+
+    def test_win32_click_and_space_fallback_reported_truthfully(self) -> None:
+        win_payload = _make_center_window_payload(pid=9610, uia_nodes=[])
+        win_payload["interaction"]["click_posted"] = True
+        win_payload["interaction"]["space_key_posted"] = True
+        win_payload["interaction"]["control_action"] = {
+            "attempted": True,
+            "succeeded": True,
+            "probe_kind": "win32_click_key_fallback",
+            "pattern": "WM_LBUTTONDOWN/WM_LBUTTONUP+VK_SPACE",
+            "control_name": "点屿 · 控制中心",
+            "control_type": "Win32WindowSafeArea",
+            "automation_id": "",
+            "state_before": "no_uia_pattern_exposed",
+            "state_after": "win32_click=True,space_key=True",
+            "fallback_used": True,
+            "error": "",
+        }
+        probe = uia_e2e.parse_uia_probe_json(
+            json.dumps({"pid": 9610, "probe_error": "", "windows": [win_payload]}, ensure_ascii=False),
+            pid=9610,
+        )
+        interaction = probe.windows[0].interaction
+        self.assertTrue(interaction.click_posted)
+        self.assertTrue(interaction.space_key_posted)
+        self.assertTrue(interaction.control_action.fallback_used)
+
+        ok, detail = uia_e2e.evaluate_center_uia_probe("appearance", probe)
+        self.assertTrue(ok, detail)
+        self.assertIn("回退[win32_click_key_fallback:WM_LBUTTONDOWN/WM_LBUTTONUP+VK_SPACE]", detail)
+        self.assertNotIn("控件交互=UIA[", detail)
+
+    def test_control_action_failure_and_fabricated_uia_claim_rejected(self) -> None:
+        bad_actions = [
+            (
+                "failed-action",
+                {
+                    "attempted": True,
+                    "succeeded": False,
+                    "probe_kind": "win32_click_key_fallback",
+                    "pattern": "WM_LBUTTONDOWN/WM_LBUTTONUP+VK_SPACE",
+                    "fallback_used": True,
+                    "error": "PostMessageW returned false",
+                },
+                "触发失败",
+            ),
+            (
+                "contradictory-uia-fallback",
+                {
+                    "attempted": True,
+                    "succeeded": True,
+                    "probe_kind": "uia_toggle",
+                    "pattern": "TogglePattern",
+                    "control_type": "ControlType.CheckBox",
+                    "fallback_used": True,
+                },
+                "自相矛盾",
+            ),
+            (
+                "contradictory-fallback-flag",
+                {
+                    "attempted": True,
+                    "succeeded": True,
+                    "probe_kind": "win32_click_key_fallback",
+                    "pattern": "WM_LBUTTONDOWN/WM_LBUTTONUP+VK_SPACE",
+                    "fallback_used": False,
+                },
+                "自相矛盾",
+            ),
+            (
+                "missing-uia-pattern",
+                {
+                    "attempted": True,
+                    "succeeded": True,
+                    "probe_kind": "uia_invoke",
+                    "pattern": "",
+                    "control_type": "ControlType.Button",
+                    "fallback_used": False,
+                },
+                "缺少 pattern",
+            ),
+        ]
+        for label, action_payload, expected_err in bad_actions:
+            with self.subTest(case=label):
+                win_payload = _make_center_window_payload(pid=9620)
+                win_payload["interaction"]["control_action"] = action_payload
+                probe = uia_e2e.parse_uia_probe_json(
+                    json.dumps({"pid": 9620, "probe_error": "", "windows": [win_payload]}, ensure_ascii=False),
+                    pid=9620,
+                )
+                ok, detail = uia_e2e.evaluate_center_uia_probe("appearance", probe)
+                self.assertFalse(ok, f"{label} should fail: {detail}")
+                self.assertIn(expected_err, detail)
+
+    def test_evaluate_center_uia_probe_discovery_only_mode_and_ps_script_markers(self) -> None:
+        win_payload = _make_center_window_payload(pid=9630, interaction_performed=False)
+        probe = uia_e2e.parse_uia_probe_json(
+            json.dumps({"pid": 9630, "probe_error": "", "windows": [win_payload]}, ensure_ascii=False),
+            pid=9630,
+        )
+        ok_strict, _ = uia_e2e.evaluate_center_uia_probe("appearance", probe, require_interaction=True)
+        self.assertFalse(ok_strict)
+
+        ok_discover, detail_discover = uia_e2e.evaluate_center_uia_probe("appearance", probe, require_interaction=False)
+        self.assertTrue(ok_discover, detail_discover)
+        self.assertIn("仅窗口发现校验", detail_discover)
+
+        for marker in (
+            "TogglePattern",
+            "SelectionItemPattern",
+            "InvokePattern",
+            "WM_LBUTTONDOWN",
+            "WM_LBUTTONUP",
+            "VK_SPACE",
+            "win32_click_key_fallback",
+        ):
+            self.assertIn(marker, uia_e2e._POWERSHELL_UIA_PROBE_SCRIPT)
+
 
 if __name__ == "__main__":
     unittest.main()
