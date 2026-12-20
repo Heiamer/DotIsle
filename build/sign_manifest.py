@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,8 @@ from pathlib import Path
 SIG_FORMAT_HEADER = "dotisle-sig-v1"
 SIG_ALGORITHM = "ecdsa-p256-sha256"
 DEFAULT_KEY_ID = "dotisle-ota-2026-primary"
+EPHEMERAL_KEY_ID = "dotisle-ota-ephemeral"
+DEFAULT_PINNED_HEADER = Path("Cpp/island-core/src/updater_security.h")
 P256_FIELD_BYTES = 32
 
 
@@ -307,6 +310,135 @@ def verify_manifest_bytes(manifest_bytes: bytes, sig_text: str, pubkey_xy_hex: s
     return verify_bytes_p1363(manifest_bytes, raw_sig, pubkey_xy_hex)
 
 
+def _strip_cpp_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _extract_balanced_braces(text: str, open_idx: int) -> tuple[str, int]:
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != "{":
+        raise ValueError("Expected '{' when parsing kPinnedManifestKeys")
+    depth = 0
+    in_str = False
+    escaped = False
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : idx], idx + 1
+    raise ValueError("Unterminated brace block while parsing kPinnedManifestKeys")
+
+
+def parse_pinned_keys_from_header_text(header_text: str) -> list[tuple[str, str]]:
+    """Parse active (non-zero) kPinnedManifestKeys entries from updater_security.h text."""
+    cleaned = _strip_cpp_comments(header_text)
+    decl_match = re.search(r"\bkPinnedManifestKeys\b", cleaned)
+    if not decl_match:
+        raise ValueError("kPinnedManifestKeys definition not found in header")
+    outer_open = cleaned.find("{", decl_match.end())
+    if outer_open == -1:
+        raise ValueError("kPinnedManifestKeys initializer block not found")
+    outer_body, _ = _extract_balanced_braces(cleaned, outer_open)
+    inner_stripped = outer_body.strip()
+    if inner_stripped.startswith("{") and inner_stripped.endswith("}"):
+        entries_body, _ = _extract_balanced_braces(inner_stripped, 0)
+    else:
+        entries_body = outer_body
+
+    active_keys: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(entries_body):
+        entry_open = entries_body.find("{", pos)
+        if entry_open == -1:
+            break
+        entry_body, pos = _extract_balanced_braces(entries_body, entry_open)
+        key_id_match = re.search(r'"([^"]+)"', entry_body)
+        if not key_id_match:
+            raise ValueError(f"Malformed kPinnedManifestKeys entry (missing keyId): {entry_body.strip()!r}")
+        key_id = key_id_match.group(1).strip()
+        bytes_open = entry_body.find("{", key_id_match.end())
+        if bytes_open == -1:
+            raise ValueError(f"Malformed kPinnedManifestKeys entry for {key_id!r} (missing byte initializer)")
+        bytes_body, _ = _extract_balanced_braces(entry_body, bytes_open)
+        tokens = [tok.strip() for tok in bytes_body.split(",") if tok.strip()]
+        if not tokens:
+            continue
+        parsed_bytes: list[int] = []
+        for tok in tokens:
+            try:
+                val = int(tok, 0)
+            except ValueError as exc:
+                raise ValueError(f"Invalid byte literal {tok!r} in kPinnedManifestKeys[{key_id!r}]") from exc
+            if not (0 <= val <= 0xFF):
+                raise ValueError(f"Byte literal out of range ({val}) in kPinnedManifestKeys[{key_id!r}]")
+            parsed_bytes.append(val)
+        if all(b == 0 for b in parsed_bytes):
+            continue
+        if len(parsed_bytes) != 64:
+            raise ValueError(
+                f"Expected 64-byte P-256 public key in kPinnedManifestKeys[{key_id!r}], got {len(parsed_bytes)} bytes"
+            )
+        active_keys.append((key_id, bytes(parsed_bytes).hex()))
+
+    if not active_keys:
+        raise ValueError("No active pinned manifest public keys found in kPinnedManifestKeys")
+    return active_keys
+
+
+def load_pinned_keys_from_header(header_path: Path) -> list[tuple[str, str]]:
+    """Read and parse active kPinnedManifestKeys entries from a C++ header file."""
+    if not header_path.is_file():
+        raise ValueError(f"Pinned key header not found: {header_path}")
+    return parse_pinned_keys_from_header_text(header_path.read_text(encoding="utf-8"))
+
+
+def verify_manifest_bytes_pinned(
+    manifest_bytes: bytes,
+    sig_text: str,
+    pinned_keys: list[tuple[str, str]],
+    *,
+    reject_ephemeral: bool = True,
+) -> tuple[bool, str, str]:
+    """Verify a detached signature against active pinned keys (key_id first, then rollover fallback).
+
+    Returns (ok, matched_key_id, error_message).
+    """
+    if not pinned_keys:
+        return False, "", "No active pinned keys provided"
+    try:
+        sig_key_id, _ = parse_detached_signature(sig_text)
+    except Exception as exc:
+        return False, "", f"Invalid detached signature: {exc}"
+    if reject_ephemeral and sig_key_id == EPHEMERAL_KEY_ID:
+        return False, "", f"Ephemeral signature key ({EPHEMERAL_KEY_ID}) is not allowed"
+
+    ordered = [item for item in pinned_keys if item[0] == sig_key_id] + [
+        item for item in pinned_keys if item[0] != sig_key_id
+    ]
+    for pinned_key_id, pubkey_xy_hex in ordered:
+        if verify_manifest_bytes(manifest_bytes, sig_text, pubkey_xy_hex):
+            return True, pinned_key_id, ""
+    pinned_ids = ", ".join(k for k, _ in pinned_keys)
+    return (
+        False,
+        "",
+        f"Signature (key={sig_key_id}) did not match any active pinned key [{pinned_ids}]",
+    )
+
+
 def _load_private_pem(key_file: Path | None, key_env: str | None) -> bytes:
     if key_file is not None:
         return key_file.read_bytes()
@@ -344,6 +476,7 @@ def main(argv: list[str] | None = None) -> int:
     p_verify.add_argument("--public-file", type=Path)
     p_verify.add_argument("--key-file", type=Path)
     p_verify.add_argument("--key-env", default=None)
+    p_verify.add_argument("--pinned-header", type=Path, default=None)
 
     args = parser.parse_args(argv)
     if args.cmd == "keygen":
@@ -371,6 +504,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "verify":
+        if args.pinned_header is not None:
+            try:
+                pinned_keys = load_pinned_keys_from_header(args.pinned_header)
+            except Exception as exc:
+                print(f"Failed to load pinned keys: {exc}", file=sys.stderr)
+                return 1
+            ok, matched_key_id, err = verify_manifest_bytes_pinned(
+                args.manifest.read_bytes(),
+                args.signature.read_text(encoding="ascii"),
+                pinned_keys,
+                reject_ephemeral=True,
+            )
+            if not ok:
+                print(f"Signature verification FAILED: {err}", file=sys.stderr)
+                return 1
+            print(f"Signature verification OK (pinned key: {matched_key_id})")
+            return 0
         if args.pubkey_hex:
             xy_hex = args.pubkey_hex
         elif args.public_file is not None:

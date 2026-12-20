@@ -25,11 +25,17 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_BUILD_DIR = str(Path(__file__).resolve().parent)
+if _BUILD_DIR not in sys.path:
+    sys.path.insert(0, _BUILD_DIR)
+import sign_manifest  # noqa: E402
 
 # 锁定的 crystal.hlsl SHA-256（严禁修改）
 CRYSTAL_HLSL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
@@ -276,14 +282,38 @@ def generate_runtime_inventory(runtime: Path, version: str) -> Path:
     return inv_path
 
 
-def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
-    res: dict[str, Any] = {"ok": True, "errors": [], "manifests": {}}
+def check_assets_gate(
+    assets: Path,
+    version: str,
+    repo: Path | None = None,
+    *,
+    allow_ephemeral_sig: bool = False,
+    pinned_header: Path | None = None,
+) -> dict[str, Any]:
+    res: dict[str, Any] = {"ok": True, "errors": [], "manifests": {}, "signatures": {}}
     if not assets.is_dir():
         return {"ok": False, "errors": [f"发布目录不存在: {assets}"]}
+
+    repo_root = repo.resolve() if repo is not None else Path(__file__).resolve().parents[1]
+    header_path = pinned_header if pinned_header is not None else repo_root / sign_manifest.DEFAULT_PINNED_HEADER
+    pinned_keys: list[tuple[str, str]] | None = None
+    pinned_load_error = ""
+
+    def ensure_pinned_keys() -> list[tuple[str, str]] | None:
+        nonlocal pinned_keys, pinned_load_error
+        if pinned_keys is not None or pinned_load_error:
+            return pinned_keys
+        try:
+            pinned_keys = sign_manifest.load_pinned_keys_from_header(header_path)
+        except Exception as exc:
+            pinned_load_error = f"加载固定公钥失败 ({header_path}): {exc}"
+        return pinned_keys
 
     for manifest_name in [f"DotIsle-{version}-SHA256.txt", f"LyricIsland-{version}-SHA256.txt"]:
         mf = assets / manifest_name
         if not mf.is_file():
+            res["ok"] = False
+            res["errors"].append(f"缺少必需的 SHA-256 清单文件: {manifest_name}")
             continue
         parsed = parse_sha256_manifest(mf)
         res["manifests"][manifest_name] = len(parsed)
@@ -297,6 +327,55 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
             if actual != expected:
                 res["ok"] = False
                 res["errors"].append(f"{fname} 哈希不匹配: 清单 {expected} != 实际 {actual}")
+
+        sig_name = f"{manifest_name}.sig"
+        sig_path = assets / sig_name
+        if not sig_path.is_file():
+            res["ok"] = False
+            res["errors"].append(f"缺少必需的清单签名文件: {sig_name}")
+            res["signatures"][sig_name] = {"ok": False, "error": "missing"}
+            continue
+        try:
+            sig_text = sig_path.read_text(encoding="ascii")
+            sig_key_id, _ = sign_manifest.parse_detached_signature(sig_text)
+        except Exception as exc:
+            res["ok"] = False
+            res["errors"].append(f"清单签名格式无效 ({sig_name}): {exc}")
+            res["signatures"][sig_name] = {"ok": False, "error": str(exc)}
+            continue
+
+        if sig_key_id == sign_manifest.EPHEMERAL_KEY_ID:
+            if allow_ephemeral_sig:
+                res["signatures"][sig_name] = {
+                    "ok": True,
+                    "key_id": sig_key_id,
+                    "ephemeral_allowed": True,
+                }
+            else:
+                res["ok"] = False
+                res["errors"].append(f"严格模式拒绝临时签名 ({sig_name}, key={sig_key_id})")
+                res["signatures"][sig_name] = {"ok": False, "key_id": sig_key_id, "error": "ephemeral rejected"}
+            continue
+
+        keys = ensure_pinned_keys()
+        if not keys:
+            res["ok"] = False
+            res["errors"].append(pinned_load_error or "未找到可用的固定公钥")
+            res["signatures"][sig_name] = {"ok": False, "key_id": sig_key_id, "error": pinned_load_error}
+            continue
+        sig_ok, matched_key_id, sig_err = sign_manifest.verify_manifest_bytes_pinned(
+            mf.read_bytes(), sig_text, keys, reject_ephemeral=True
+        )
+        if not sig_ok:
+            res["ok"] = False
+            res["errors"].append(f"清单签名校验失败 ({sig_name}): {sig_err}")
+            res["signatures"][sig_name] = {"ok": False, "key_id": sig_key_id, "error": sig_err}
+        else:
+            res["signatures"][sig_name] = {
+                "ok": True,
+                "key_id": sig_key_id,
+                "matched_pinned_key": matched_key_id,
+            }
 
     compat_zip = assets / f"LyricIsland-{version}-Portable.zip"
     if compat_zip.is_file():
@@ -342,11 +421,26 @@ def check_assets_gate(assets: Path, version: str) -> dict[str, Any]:
     return res
 
 
-def check_public_mirrors(repo: Path, assets: Path | None, version: str, platforms: list[str]) -> dict[str, Any]:
+def check_public_mirrors(
+    repo: Path,
+    assets: Path | None,
+    version: str,
+    platforms: list[str],
+    *,
+    pinned_header: Path | None = None,
+) -> dict[str, Any]:
     res: dict[str, Any] = {"ok": True, "platforms": {}}
     sources_path = repo / "Assets" / "UpdateSources.json"
     cfg = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.is_file() else {}
     tag = f"v{version}"
+
+    header_path = pinned_header if pinned_header is not None else repo / sign_manifest.DEFAULT_PINNED_HEADER
+    try:
+        pinned_keys = sign_manifest.load_pinned_keys_from_header(header_path)
+    except Exception as exc:
+        res["ok"] = False
+        res["error"] = f"加载固定公钥失败 ({header_path}): {exc}"
+        return res
 
     local_hashes: dict[str, str] = {}
     if assets and assets.is_dir():
@@ -359,34 +453,46 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
         with urllib.request.urlopen(req, timeout=20) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
 
-    def fetch_sha256(url: str) -> str:
+    def fetch_bytes(url: str) -> bytes:
         req = urllib.request.Request(url, headers={"User-Agent": "DotIsle-E2E-Verifier/3.0"})
-        h = hashlib.sha256()
         with urllib.request.urlopen(req, timeout=60) as resp:
-            for chunk in iter(lambda: resp.read(256 * 1024), b""):
-                h.update(chunk)
-        return h.hexdigest().upper()
+            return resp.read()
 
-    def parse_owner_repo(raw_val: str) -> str:
+    def parse_host_and_owner_repo(raw_val: str, default_host: str) -> tuple[str, str]:
         raw_val = (raw_val or "").strip().rstrip("/")
         if raw_val.endswith(".git"):
             raw_val = raw_val[:-4]
         if "://" in raw_val:
-            parts = [p for p in raw_val.split("/") if p]
-            return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 2 else ""
-        return raw_val
+            parsed = urllib.parse.urlparse(raw_val)
+            host = parsed.netloc or default_host
+            segments = [seg for seg in parsed.path.strip("/").split("/") if seg]
+            owner_repo = f"{segments[-2]}/{segments[-1]}" if len(segments) >= 2 else ""
+            return host, owner_repo
+        return default_host, raw_val
+
+    required_manifest = f"LyricIsland-{version}-SHA256.txt"
+    required_sig = f"{required_manifest}.sig"
 
     for plat in platforms:
-        p_res: dict[str, Any] = {"ok": True, "errors": [], "checked_assets": {}}
+        p_res: dict[str, Any] = {"ok": True, "errors": [], "checked_assets": {}, "verified_signatures": {}}
         if plat == "github":
-            owner_repo = parse_owner_repo(cfg.get("githubRepository") or cfg.get("githubRepo") or "Heiamer/DotIsle")
+            _, owner_repo = parse_host_and_owner_repo(
+                cfg.get("githubRepository") or cfg.get("githubRepo") or "Heiamer/DotIsle",
+                "github.com",
+            )
             api_url = f"https://api.github.com/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
         elif plat == "gitcode":
-            owner_repo = parse_owner_repo(cfg.get("gitcodeRepository") or cfg.get("gitcodeRepo") or "")
-            api_url = f"https://api.gitcode.com/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
+            host, owner_repo = parse_host_and_owner_repo(
+                cfg.get("gitcodeRepository") or cfg.get("gitcodeRepo") or "",
+                "gitcode.com",
+            )
+            api_url = f"https://{host}/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
         elif plat == "gitee":
-            owner_repo = parse_owner_repo(cfg.get("giteeRepository") or cfg.get("giteeRepo") or "")
-            api_url = f"https://gitee.com/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
+            host, owner_repo = parse_host_and_owner_repo(
+                cfg.get("giteeRepository") or cfg.get("giteeRepo") or "",
+                "gitee.com",
+            )
+            api_url = f"https://{host}/api/v5/repos/{owner_repo}/releases/tags/{tag}" if owner_repo else ""
         else:
             p_res["ok"] = False
             p_res["errors"].append(f"未知平台: {plat}")
@@ -403,18 +509,77 @@ def check_public_mirrors(repo: Path, assets: Path | None, version: str, platform
 
         try:
             rel = fetch_json(api_url)
-            remote_assets = rel.get("assets", [])
-            for item in remote_assets:
-                aname = item.get("name", "")
-                dl = item.get("browser_download_url", "")
-                if not aname or not dl:
-                    continue
-                if aname.endswith("-SHA256.txt") and aname in local_hashes:
-                    remote_hash = fetch_sha256(dl)
-                    p_res["checked_assets"][aname] = remote_hash == local_hashes[aname]
-                    if remote_hash != local_hashes[aname]:
+            remote_assets = rel.get("assets") or []
+            if not remote_assets:
+                p_res["ok"] = False
+                p_res["errors"].append(f"{plat} 镜像 Release 附件列表为空")
+            else:
+                asset_urls: dict[str, str] = {}
+                for item in remote_assets:
+                    aname = item.get("name", "")
+                    dl = item.get("browser_download_url", "")
+                    if aname and dl:
+                        asset_urls[aname] = dl
+
+                manifest_names = sorted(name for name in asset_urls if name.endswith("-SHA256.txt"))
+                if required_manifest not in asset_urls:
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 缺少必需的清单附件: {required_manifest}")
+                if required_sig not in asset_urls:
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 缺少必需的签名附件: {required_sig}")
+
+                for mname in manifest_names:
+                    m_bytes = fetch_bytes(asset_urls[mname])
+                    m_hash = hashlib.sha256(m_bytes).hexdigest().upper()
+                    if mname in local_hashes:
+                        matched = m_hash == local_hashes[mname]
+                        p_res["checked_assets"][mname] = matched
+                        if not matched:
+                            p_res["ok"] = False
+                            p_res["errors"].append(f"{plat} 附件 {mname} 哈希与本地不一致")
+                    else:
+                        p_res["checked_assets"][mname] = True
+
+                    sname = f"{mname}.sig"
+                    if sname not in asset_urls:
                         p_res["ok"] = False
-                        p_res["errors"].append(f"{plat} 附件 {aname} 哈希与本地不一致")
+                        p_res["errors"].append(f"{plat} 附件 {mname} 缺少对应签名 {sname}")
+                        p_res["verified_signatures"][sname] = {"ok": False, "error": "missing"}
+                        continue
+
+                    s_bytes = fetch_bytes(asset_urls[sname])
+                    s_hash = hashlib.sha256(s_bytes).hexdigest().upper()
+                    if sname in local_hashes:
+                        s_matched = s_hash == local_hashes[sname]
+                        p_res["checked_assets"][sname] = s_matched
+                        if not s_matched:
+                            p_res["ok"] = False
+                            p_res["errors"].append(f"{plat} 附件 {sname} 哈希与本地不一致")
+                    else:
+                        p_res["checked_assets"][sname] = True
+
+                    try:
+                        s_text = s_bytes.decode("ascii")
+                    except UnicodeDecodeError as exc:
+                        p_res["ok"] = False
+                        p_res["errors"].append(f"{plat} 签名 {sname} 非 ASCII 文本: {exc}")
+                        p_res["verified_signatures"][sname] = {"ok": False, "error": str(exc)}
+                        continue
+
+                    sig_ok, matched_key_id, sig_err = sign_manifest.verify_manifest_bytes_pinned(
+                        m_bytes, s_text, pinned_keys, reject_ephemeral=True
+                    )
+                    if not sig_ok:
+                        p_res["ok"] = False
+                        p_res["errors"].append(f"{plat} 签名校验失败 ({sname}): {sig_err}")
+                        p_res["verified_signatures"][sname] = {"ok": False, "error": sig_err}
+                    else:
+                        p_res["verified_signatures"][sname] = {"ok": True, "matched_pinned_key": matched_key_id}
+
+                if not p_res["checked_assets"]:
+                    p_res["ok"] = False
+                    p_res["errors"].append(f"{plat} 未校验到任何 -SHA256.txt / .sig 附件")
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             p_res["ok"] = False
             p_res["errors"].append(f"匿名访问 {plat} 失败: {exc}")
@@ -439,6 +604,11 @@ def main() -> int:
         help="为运行时目录生成兼容旧版 5.5.6 OTA 的 Assets/RuntimeFiles.json",
     )
     ap.add_argument("--public", nargs="*", choices=["github", "gitcode", "gitee"], help="匿名回验已发布的公开镜像源")
+    ap.add_argument(
+        "--allow-ephemeral-sig",
+        action="store_true",
+        help="允许非严格 verify-only 演练使用 dotisle-ota-ephemeral 临时签名（跳过固定公钥验签）",
+    )
     ap.add_argument("--report", help="JSON 报告输出路径")
     args = ap.parse_args()
 
@@ -467,7 +637,12 @@ def main() -> int:
         if args.live_smoke and report["gates"]["runtime"]["ok"]:
             report["gates"]["live_smoke"] = run_live_smoke(rt)
     if args.assets:
-        report["gates"]["assets"] = check_assets_gate(Path(args.assets).resolve(), args.version)
+        report["gates"]["assets"] = check_assets_gate(
+            Path(args.assets).resolve(),
+            args.version,
+            repo=repo,
+            allow_ephemeral_sig=args.allow_ephemeral_sig,
+        )
     if args.public:
         assets_dir = Path(args.assets).resolve() if args.assets else None
         report["gates"]["public_mirrors"] = check_public_mirrors(repo, assets_dir, args.version, args.public)

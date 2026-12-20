@@ -73,7 +73,7 @@ def git_push_url(source, token):
 
 
 def mask_url(url):
-    return re.sub(r'//[^@/]+@', '//***@', url)
+    return re.sub(r'//[^@/\s]+@', '//***@', url)
 
 
 def verify_version(version):
@@ -239,7 +239,7 @@ def ensure_tag(channel, source, tag, token, repo_root):
     if push.returncode == 0:
         print(f'  pushed tag {tag}')
         return
-    print(f'  warning: tag push was rejected: {push.stderr.strip()[:500]}')
+    print(f'  warning: tag push was rejected: {mask_url(push.stderr.strip())[:500]}')
     if channel != 'gitcode':
         print('  warning: relying on the release API')
         return
@@ -446,11 +446,27 @@ def run_channel(channel, source, token, version, notes_text, assets, repo_root, 
     print(f'  verified attachments: {", ".join(asset.name for asset in assets)}')
 
 
+def _load_sign_manifest_module():
+    build_dir = str(Path(__file__).resolve().parent)
+    if build_dir not in sys.path:
+        sys.path.insert(0, build_dir)
+    import sign_manifest
+
+    return sign_manifest
+
+
 def mirror_upload_assets(archive, checksum):
     sig = checksum.with_name(checksum.name + '.sig')
-    if sig.is_file():
-        return (archive, checksum, sig)
-    return (archive, checksum)
+    if not sig.is_file():
+        raise ValueError(f'Missing detached signature file: {sig.name}')
+    sm = _load_sign_manifest_module()
+    try:
+        key_id, _ = sm.parse_detached_signature(sig.read_text(encoding='ascii'))
+    except Exception as error:
+        raise ValueError(f'Invalid detached signature file {sig.name}: {error}') from error
+    if key_id == sm.EPHEMERAL_KEY_ID:
+        raise ValueError(f'Refusing to upload ephemeral-signed manifest ({sig.name}, key={key_id}) to public mirrors')
+    return (archive, checksum, sig)
 
 
 def publish(version, assets_dir, notes_file, sources_path, repo_root, replace=False, channels=CHANNELS):
