@@ -130,7 +130,8 @@ func (a *App) todoDialogView(c *ui.Context, w, h float32) {
 	}
 	p := &a.Palette
 	s := &p.Scheme
-	const dw, dh = float32(560), float32(552)
+	dw := min(float32(560), max(float32(360), w-32))
+	dh := min(float32(552), max(float32(420), h-32))
 	open := a.todoDialog
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))

@@ -139,7 +139,8 @@ func (a *App) quickReminderDialog(c *ui.Context, w, h float32) {
 	}
 	p := &a.Palette
 	t := theme60(p)
-	const dw, dh = float32(560), float32(380)
+	dw := min(float32(560), max(float32(360), w-32))
+	dh := min(float32(380), max(float32(300), h-32))
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))
@@ -257,7 +258,8 @@ func (a *App) ruleDialog(c *ui.Context, w, h float32, editID string) {
 	}
 	p := &a.Palette
 	t := theme60(p)
-	const dw, dh = float32(560), float32(620)
+	dw := min(float32(560), max(float32(360), w-32))
+	dh := min(float32(620), max(float32(420), h-32))
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, 0.5))
