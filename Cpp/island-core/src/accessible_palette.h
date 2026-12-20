@@ -398,29 +398,29 @@ struct WidgetTokens {
     bool coui = false;
     float outerRadius = 24.0f;
     float cardAlpha = 1.0f;
-    uint32_t canvasBg = 0x1c1c1eu;
-    uint32_t cardBg = 0x1c1c1eu;
-    uint32_t surfaceContainer = 0x2c2c2eu;
-    uint32_t primaryContainer = 0x3a3a3cu;
+    uint32_t canvasBg = 0x16171au;
+    uint32_t cardBg = 0x1c1d21u;
+    uint32_t surfaceContainer = 0x24262cu;
+    uint32_t primaryContainer = 0x2e313au;
     uint32_t onPrimaryContainer = 0xffffffu;
     uint32_t accent = 0x4da3ffu;
     uint32_t accentSolid = 0x2b59ffu;
     uint32_t onAccent = 0xffffffu;
     uint32_t stopIndicator = 0x4da3ffu;
     uint32_t border = 0xffffffu;
-    float borderAlpha = 0.24f;
-    uint32_t textPrimary = 0xffffffu;
-    uint32_t textSecondary = 0xebebf5u;
-    float textSecondaryAlpha = 0.78f;
-    uint32_t textTertiary = 0xebebf5u;
-    float textTertiaryAlpha = 0.72f; // Replaces 0.30f (7.99:1 on #1c1c1e)
-    uint32_t divider = 0x767680u;
-    float dividerAlpha = 0.65f;
-    uint32_t trackBg = 0x9898a2u;
-    float trackBgAlpha = 0.72f; // 3.74:1 on #1c1c1e
-    uint32_t pillBg = 0x787880u;
-    float pillBgAlpha = 0.28f;
-    uint32_t sliderTrack = 0x767680u; // Replaces #2c2c2e (3.79:1 on #1c1c1e)
+    float borderAlpha = 0.14f;
+    uint32_t textPrimary = 0xf5f6f8u;
+    uint32_t textSecondary = 0xd8dce6u;
+    float textSecondaryAlpha = 0.82f;
+    uint32_t textTertiary = 0xcbd1deu;
+    float textTertiaryAlpha = 0.78f; // >= 7.5:1 on #1C1D21 and #24262C
+    uint32_t divider = 0xffffffu;
+    float dividerAlpha = 0.12f;
+    uint32_t trackBg = 0x8e93a2u;
+    float trackBgAlpha = 0.72f; // >= 3.4:1 on #1C1D21
+    uint32_t pillBg = 0x2a2d35u;
+    float pillBgAlpha = 0.90f;
+    uint32_t sliderTrack = 0x767a87u; // >= 3.8:1 on #1C1D21
     uint32_t sliderFill = 0xffffffu;
     uint32_t red = 0xff6961u;       // 6.03:1 on #1c1c1e
     uint32_t blue = 0x4da3ffu;      // 6.48:1 on #1c1c1e
@@ -482,30 +482,30 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
     t.light = light;
     t.cardAlpha = std::clamp(requestedOpacity, 0.05f, 1.0f);
     if (light) {
-        t.canvasBg = 0xf5f5f7u;
+        t.canvasBg = 0xf4f5f8u;
         t.cardBg = 0xffffffu;
-        t.surfaceContainer = 0xf2f2f7u;
+        t.surfaceContainer = 0xf2f4f7u;
         t.primaryContainer = 0xe5f0ffu;
         t.onPrimaryContainer = 0x004fa6u;
         t.accent = 0x0062ccu;
         t.accentSolid = 0x0062ccu;
         t.onAccent = 0xffffffu;
         t.stopIndicator = 0x0062ccu;
-        t.border = 0x767680u;
-        t.borderAlpha = 0.60f;
-        t.textPrimary = 0x1c1c1eu;
-        t.textSecondary = 0x4b4b52u;
+        t.border = 0x0f172au;
+        t.borderAlpha = 0.10f;
+        t.textPrimary = 0x111317u;
+        t.textSecondary = 0x4b5160u;
         t.textSecondaryAlpha = 1.0f;
-        t.textTertiary = 0x595960u; // 6.95:1 on #ffffff
+        t.textTertiary = 0x595f6eu; // >= 6.4:1 on #FFFFFF and >= 5.7:1 on #F2F4F7
         t.textTertiaryAlpha = 1.0f;
-        t.divider = 0x767680u;
-        t.dividerAlpha = 0.50f;
-        t.trackBg = 0x767680u;
-        t.trackBgAlpha = 0.80f; // 3.11:1 on #ffffff
-        t.pillBg = 0x787880u;
-        t.pillBgAlpha = 0.16f;
-        t.sliderTrack = 0x85858fu; // Replaces #e5e5ea (3.65:1 on #ffffff)
-        t.sliderFill = 0x1c1c1eu;
+        t.divider = 0x0f172au;
+        t.dividerAlpha = 0.09f;
+        t.trackBg = 0x767c8au;
+        t.trackBgAlpha = 0.85f; // >= 3.25:1 on #FFFFFF (WCAG 1.4.11)
+        t.pillBg = 0xf2f4f7u;
+        t.pillBgAlpha = 1.0f;
+        t.sliderTrack = 0x858a96u; // >= 3.45:1 on #FFFFFF
+        t.sliderFill = 0x111317u;
         t.red = 0xc81e1eu;       // Replaces #ff3b30 (5.74:1 on #ffffff)
         t.blue = 0x0062ccu;      // Replaces #007aff (5.80:1 on #ffffff)
         t.green = 0x157f3du;     // Replaces #34c759 (5.08:1 on #ffffff)

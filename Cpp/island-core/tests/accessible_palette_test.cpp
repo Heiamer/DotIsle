@@ -1,5 +1,6 @@
 // WCAG 2.2 AA contrast and Windows High Contrast unit tests for DotIsle C++23 shared palette tokens.
 #include "accessible_palette.h"
+#include "classic_widget_layout.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -364,6 +365,116 @@ int main() {
     const auto refreshedHc = refreshHighContrastCache();
     const auto cachedHc = cachedHighContrast();
     CHECK(refreshedHc == cachedHc, "cachedHighContrast returns the refreshed HighContrastPalette");
+
+    // -------------------------------------------------------------------------
+    // 6. Classic Desktop Widgets (solidLight / solidDark) Surdeddd/agent-widgets
+    //    & macOS WidgetKit structural metrics, WCAG 2.2 AA, and hit-zone geometry
+    // -------------------------------------------------------------------------
+    using namespace island::classic_widget;
+    const RgbF kSolidLightSub = unpackRgb(wSolidLight.surfaceContainer);
+    const RgbF kSolidDarkSub = unpackRgb(wSolidDark.surfaceContainer);
+    CHECK(wSolidLight.cardBg == 0xffffffu && wSolidLight.surfaceContainer == 0xf2f4f7u,
+          "solidLight matte cardBg and surfaceContainer tokens");
+    CHECK(wSolidDark.cardBg == 0x1c1d21u && wSolidDark.surfaceContainer == 0x24262cu,
+          "solidDark obsidian matte cardBg and surfaceContainer tokens");
+    CHECK_CONTRAST("19a. solidLight textPrimary on surfaceContainer", unpackRgb(wSolidLight.textPrimary),
+                   kSolidLightSub, 4.5);
+    CHECK_CONTRAST("19b. solidLight textSecondary on surfaceContainer", unpackRgb(wSolidLight.textSecondary),
+                   kSolidLightSub, 4.5);
+    CHECK_CONTRAST("19c. solidLight textTertiary on surfaceContainer", unpackRgb(wSolidLight.textTertiary),
+                   kSolidLightSub, 4.5);
+    CHECK_CONTRAST("19d. solidDark textPrimary on surfaceContainer", unpackRgb(wSolidDark.textPrimary), kSolidDarkSub,
+                   4.5);
+    CHECK_CONTRAST("19e. solidDark textSecondary on surfaceContainer",
+                   compositeOver(wSolidDark.textSecondary, wSolidDark.textSecondaryAlpha, kSolidDarkSub), kSolidDarkSub,
+                   4.5);
+    CHECK_CONTRAST("19f. solidDark textTertiary on surfaceContainer",
+                   compositeOver(wSolidDark.textTertiary, wSolidDark.textTertiaryAlpha, kSolidDarkSub), kSolidDarkSub,
+                   4.5);
+
+    // ClassicWidgetMetrics structural invariants
+    CHECK(ClassicWidgetMetrics::kOuterRadius == 24.0f, "Classic outer radius is 24px");
+    CHECK(ClassicWidgetMetrics::kMinFontPt >= 11.0f, "Classic minimum font floor >= 11pt");
+    CHECK(ClassicWidgetMetrics::clampFontPt(9.0f) == 11.0f && ClassicWidgetMetrics::clampFontPt(14.0f) == 14.0f,
+          "Classic clampFontPt enforces 11pt floor");
+    CHECK(ClassicWidgetMetrics::innerRadius(24.0f, 14.0f) == 10.0f &&
+              ClassicWidgetMetrics::innerRadius(24.0f, 16.0f) == 8.0f &&
+              ClassicWidgetMetrics::innerRadius(24.0f, 18.0f) == 6.0f &&
+              ClassicWidgetMetrics::innerRadius(24.0f, 22.0f) == 4.0f,
+          "Classic concentric innerRadius = max(4, outer - inset)");
+    CHECK(ClassicWidgetMetrics::kMaxVoidSmall <= 0.40f && ClassicWidgetMetrics::kMaxVoidMedium <= 0.30f &&
+              ClassicWidgetMetrics::kMaxVoidLarge <= 0.25f,
+          "Classic UNDERFILLED void ceilings (40% / 30% / 25%)");
+    CHECK(ClassicWidgetMetrics::cardPadding(164.0f, 164.0f) == 14.0f &&
+              ClassicWidgetMetrics::cardPadding(340.0f, 164.0f) == 16.0f &&
+              ClassicWidgetMetrics::cardPadding(340.0f, 340.0f) == 18.0f,
+          "Classic card padding scales by size family (14 / 16 / 18)");
+
+    // 2x2 Small single-line pill fit check (Pomodoro / Focus / Hydration / Habit / Dropzone in zh-CN & en-US)
+    const RectF smallFocusNoTimer = focusToggleRect(164.0f, 164.0f, false);
+    const RectF smallFocusActive = focusToggleRect(164.0f, 164.0f, true);
+    const RectF smallFocusReset = focusResetRect(164.0f, 164.0f, true);
+    CHECK(smallFocusNoTimer.insideBounds(164.0f, 164.0f), "2x2 focus toggle (idle) inside bounds");
+    CHECK(smallFocusActive.insideBounds(164.0f, 164.0f) && smallFocusReset.insideBounds(164.0f, 164.0f),
+          "2x2 focus toggle + reset (active) inside bounds");
+    CHECK(!smallFocusActive.overlaps(smallFocusReset), "2x2 focus toggle and reset never overlap");
+    CHECK(ClassicWidgetMetrics::singleLinePillFits(2, 0, 11.5f, smallFocusActive.width),
+          "2x2 focus active pill fits zh-CN '暂停' on 1 line");
+    CHECK(ClassicWidgetMetrics::singleLinePillFits(0, 6, 11.5f, smallFocusActive.width),
+          "2x2 focus active pill fits en-US 'Resume' on 1 line");
+    CHECK(ClassicWidgetMetrics::singleLinePillFits(4, 0, 11.5f, smallFocusNoTimer.width),
+          "2x2 focus idle pill fits zh-CN '开始专注' on 1 line");
+    CHECK(ClassicWidgetMetrics::singleLinePillFits(0, 11, 11.5f, smallFocusNoTimer.width),
+          "2x2 focus idle pill fits en-US 'Start Focus' on 1 line");
+
+    // 4x2 Medium focus toggle + reset
+    const RectF medFocusActive = focusToggleRect(340.0f, 164.0f, true);
+    const RectF medFocusReset = focusResetRect(340.0f, 164.0f, true);
+    CHECK(medFocusActive.insideBounds(340.0f, 164.0f) && medFocusReset.insideBounds(340.0f, 164.0f),
+          "4x2 focus toggle + reset inside bounds");
+    CHECK(!medFocusActive.overlaps(medFocusReset), "4x2 focus toggle and reset never overlap");
+
+    // Music transport buttons across 2x2, 4x2, 4x4
+    CHECK(musicControlRect(164.0f, 164.0f, 1).insideBounds(164.0f, 164.0f) &&
+              !musicControlRect(164.0f, 164.0f, 0).valid(),
+          "2x2 music exposes centered play/pause button only");
+    for (const auto& [mw, mh] : {std::pair{340.0f, 164.0f}, std::pair{340.0f, 340.0f}}) {
+        const RectF m0 = musicControlRect(mw, mh, 0);
+        const RectF m1 = musicControlRect(mw, mh, 1);
+        const RectF m2 = musicControlRect(mw, mh, 2);
+        CHECK(m0.insideBounds(mw, mh) && m1.insideBounds(mw, mh) && m2.insideBounds(mw, mh),
+              "music transport buttons inside bounds");
+        CHECK(!m0.overlaps(m1) && !m1.overlaps(m2) && !m0.overlaps(m2), "music transport buttons never overlap");
+    }
+
+    // WhiteNoise, WaterGoal, Hydration, HabitTracker, Launcher interactive targets
+    for (const auto& [cw, ch] : {std::pair{164.0f, 164.0f}, std::pair{340.0f, 164.0f}}) {
+        CHECK(whiteNoiseToggleRect(cw, ch).insideBounds(cw, ch), "whiteNoise toggle inside bounds");
+        CHECK(waterActionRect(cw, ch).insideBounds(cw, ch), "hydration action inside bounds");
+        CHECK(waterGoalActionRect(cw, ch).insideBounds(cw, ch), "waterGoal action inside bounds");
+        CHECK(habitCheckInRect(cw, ch).insideBounds(cw, ch), "habitTracker check-in inside bounds");
+        CHECK(launcherActionRect(cw, ch).insideBounds(cw, ch), "launcher action inside bounds");
+        // QuickDock / Shortcuts 4 tiles non-overlapping and inside bounds
+        RectF tiles[4];
+        for (int i = 0; i < 4; ++i) {
+            tiles[i] = quickTileRect(cw, ch, i);
+            CHECK(tiles[i].insideBounds(cw, ch), "quickTile inside bounds");
+            for (int j = 0; j < i; ++j)
+                CHECK(!tiles[i].overlaps(tiles[j]), "quickTiles never overlap");
+        }
+        // Dropzone hit areas
+        const RectF dzMode = dropzoneModePillRect(cw, ch);
+        const RectF dzStage = dropzoneStageAreaRect(cw, ch);
+        CHECK(dzMode.insideBounds(cw, ch) && dzStage.insideBounds(cw, ch), "dropzone mode & stage inside bounds");
+        CHECK(!dzMode.overlaps(dzStage), "dropzone mode pill does not overlap stage area");
+        if (cw >= 240.0f) {
+            const RectF r0 = dropzoneRowRect(cw, ch, 0);
+            const RectF r1 = dropzoneRowRect(cw, ch, 1);
+            CHECK(r0.insideBounds(cw, ch) && r1.insideBounds(cw, ch), "4x2 dropzone rows inside bounds");
+            CHECK(!r0.overlaps(r1) && !r0.overlaps(dzStage) && !r1.overlaps(dzMode),
+                  "4x2 dropzone rows never overlap stage or mode pill");
+        }
+    }
 
     if (g_failures > 0) {
         std::fprintf(stderr, "accessible_palette_test FAILED with %d error(s)\n", g_failures);
