@@ -156,7 +156,7 @@ void testSaveJsonTransientSharingLockRetry() {
     fs::create_directories(dir, ec);
     const fs::path target = dir / L"state.json";
 
-    HANDLE lock = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+    HANDLE lock = CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     expect(lock != INVALID_HANDLE_VALUE, "failed to create locked target file");
 
@@ -311,7 +311,7 @@ void testWin32RuntimeStressLoop() {
     // 5B. Repeated saveJson sharing-lock contention retry cycles.
     const fs::path target = dir / L"stress_state.json";
     for (int i = 0; i < 3; ++i) {
-        HANDLE lock = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+        HANDLE lock = CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
         expect(lock != INVALID_HANDLE_VALUE, "stress: failed to lock stress_state.json");
         std::thread releaser([lock]() {

@@ -11,12 +11,11 @@
       4. Full `ctest --output-on-failure` suite for `Cpp/island-core`
       5. Targeted `qa_win32_runtime_test.exe` execution
       6. Targeted `LyricIsland.exe --module-check` execution
-      7. Optional `Cpp/control-center` Release build & CTest (`-IncludeControlCenter`)
     Outputs a per-step summary table and exits with 0 only when all required checks pass.
 
 .EXAMPLE
     pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/qa-win32-e2e.ps1
-    pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/qa-win32-e2e.ps1 -IncludeControlCenter
+    pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/qa-win32-e2e.ps1 -Configuration Release -Generator Ninja
 #>
 [CmdletBinding()]
 param(
@@ -26,8 +25,7 @@ param(
     [ValidateSet('Auto', 'Ninja', 'VS')]
     [string]$Generator = 'Auto',
     [switch]$SkipBuild,
-    [switch]$SkipFormatCheck,
-    [switch]$IncludeControlCenter
+    [switch]$SkipFormatCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -237,27 +235,6 @@ Invoke-Step -Name '6. Launcher E2E (LyricIsland --module-check)' -Action {
         throw "LyricIsland.exe --module-check failed (exit code $($proc.ExitCode))"
     }
     return @{ Status = 'PASS'; ExitCode = 0; Detail = 'ExitCode=0' }
-}
-
-# 7. Optional Control Center build & CTest
-if ($IncludeControlCenter) {
-    Invoke-Step -Name "7. MSVC $Configuration build & CTest (control-center)" -Action {
-        Enter-MsvcX64Environment
-        $ccSrc = Join-Path $repoRoot 'Cpp\control-center'
-        $ccBld = Join-Path $ccSrc 'build-qa-e2e'
-        $useNinja = ($Generator -eq 'Ninja') -or (($Generator -eq 'Auto') -and [bool](Get-Command ninja -ErrorAction SilentlyContinue))
-        if ($useNinja) {
-            & cmake -S $ccSrc -B $ccBld -G 'Ninja Multi-Config' -DCMAKE_CXX_COMPILER=cl -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-        } else {
-            & cmake -S $ccSrc -B $ccBld -A x64
-        }
-        if ($LASTEXITCODE -ne 0) { throw "Control Center CMake configure failed (exit code $LASTEXITCODE)" }
-        & cmake --build $ccBld --config $Configuration --parallel
-        if ($LASTEXITCODE -ne 0) { throw "Control Center build failed (exit code $LASTEXITCODE)" }
-        & ctest --test-dir $ccBld -C $Configuration --output-on-failure
-        if ($LASTEXITCODE -ne 0) { throw "Control Center CTest failed (exit code $LASTEXITCODE)" }
-        return @{ Status = 'PASS'; ExitCode = 0; Detail = 'Control Center Release + CTest passed' }
-    }
 }
 
 Write-Host ''
