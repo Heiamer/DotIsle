@@ -884,6 +884,143 @@ static void checkSmartDefaultsAndUpgradePreservation() {
     }
 }
 
+static void checkClipboardLifecycleAndSatellites() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-clipboard-sat-test-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+    } envReset;
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "clipboard satellite test host");
+    struct HostCleanup {
+        HWND hwnd;
+        ~HostCleanup() { DestroyWindow(hwnd); }
+    } hostCleanup{host};
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.clipboard_sat";
+    server.data = root / L"fresh";
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+
+    // 1. Fresh default idle state: no active media -> no Card::clipboard, no phantom CPU/0 satellite,
+    //    residentShowSystem is false, and background clipboard capture remains enabled.
+    auto idleLive = std::make_shared<Playback>();
+    idleLive->ready = true;
+    server.live.store(idleLive);
+    Model model(server, host);
+    {
+        auto act = server.activity.load();
+        expect(act != nullptr, "initial activity published");
+        expect(act->card != Card::clipboard, "fresh idle state must not select Card::clipboard");
+        expect(act->secondary.empty(), "fresh idle state must not emit phantom secondary satellite");
+        expect(!act->hasSatellite(), "fresh idle state hasSatellite() must be false");
+        expect(!act->residentShowSystem, "fresh default residentShowSystem must be false");
+        expect(server.clipboardCaptureEnabled.load(), "background clipboard capture remains enabled by default");
+    }
+
+    // 2. Active music playback with empty clipboard -> Card::music, no phantom 0/CPU satellite.
+    auto playingLive = std::make_shared<Playback>();
+    playingLive->ready = true;
+    playingLive->playing = true;
+    playingLive->key = L"track:demo-1";
+    playingLive->title = L"Night Drive";
+    playingLive->artist = L"DotIsle";
+    server.live.store(playingLive);
+    server.send(L"refresh");
+    model.input();
+    {
+        auto act = server.activity.load();
+        expect(act && act->card == Card::music, "active playback shows Card::music");
+        expect(act->secondary.empty(), "music + empty clipboard must not emit phantom satellite");
+        expect(!act->hasSatellite(), "music + empty clipboard hasSatellite() must be false");
+    }
+
+    // 3. Active music playback with populated clipboard history -> still no phantom clipboard satellite.
+    {
+        CapturedClipboard cap{};
+        cap.valid = true;
+        cap.kind = ClipboardKind::text;
+        cap.text = L"copied snippet from user";
+        cap.timestampMs = 1700000000000ULL;
+        cap.timeLabel = L"10:00";
+        std::scoped_lock lock(server.clipboardLock);
+        server.clipboardCaptured.push_back(std::move(cap));
+    }
+    model.tick();
+    {
+        Object clipResp;
+        model.dispatch(L"getClipboardState", Object{}, clipResp);
+        expect(clipResp.GetNamedObject(L"clipboard").GetNamedNumber(L"totalCount", 0) >= 1.0,
+               "background clipboard capture recorded item");
+        auto act = server.activity.load();
+        expect(act && act->card == Card::music, "music remains primary card after background copy");
+        expect(act->secondary.empty(), "music + populated clipboard must not emit phantom satellite");
+        expect(!act->hasSatellite(), "music + populated clipboard hasSatellite() must be false");
+    }
+
+    // 4. Explicit clipboardSummon activates Card::clipboard at tier 2; collapsing clears selected & removes clipboard.
+    {
+        Object summonResp;
+        model.dispatch(L"clipboardSummon", Object{}, summonResp);
+        auto act = server.activity.load();
+        expect(act && act->card == Card::clipboard, "clipboardSummon activates Card::clipboard");
+        expect(server.tier.load() == 2u, "clipboardSummon expands island to tier 2");
+
+        // Collapse via command clears selected and removes L"clipboard" from components.
+        Object collapseResp;
+        model.dispatch(L"collapse", Object{}, collapseResp);
+        Object state;
+        model.snapshot(state);
+        auto comps = state.GetNamedArray(L"components");
+        for (unsigned i = 0; i < comps.Size(); ++i) {
+            expect(comps.GetStringAt(i) != L"clipboard", "collapse must remove L\"clipboard\" from components");
+        }
+        auto afterCollapse = server.activity.load();
+        expect(afterCollapse && afterCollapse->card == Card::music, "collapse returns from clipboard to active music");
+
+        // Summon again, then simulate host collapsing tier to 0 + refresh -> clipboard cleaned up.
+        model.dispatch(L"clipboardSummon", Object{}, summonResp);
+        expect(server.activity.load()->card == Card::clipboard, "second clipboardSummon activates Card::clipboard");
+        server.tier = 0;
+        server.send(L"refresh");
+        model.input();
+        auto afterTierZero = server.activity.load();
+        expect(afterTierZero && afterTierZero->card == Card::music,
+               "host tier=0 refresh clears clipboard selection cleanly");
+    }
+
+    // 5. Active music + running timer -> real dual satellite is preserved.
+    {
+        Object timerResp;
+        model.dispatch(L"timerCreate", Object::Parse(LR"({"mode":"countdown","duration":180})"), timerResp);
+        const auto timerId = L"timer:" + field(timerResp, L"id");
+        auto act = server.activity.load();
+        expect(act && act->card == Card::timer, "timerCreate selects new timer");
+        expect(act->secondary == L"music", "timer + active music exposes music as secondary satellite");
+        expect(act->hasSatellite(), "timer + active music hasSatellite() must be true");
+
+        // Switch primary back to music via cycle/select? Use server.tier = 0 and check timer satellite when music selected.
+        Object state;
+        model.snapshot(state);
+        auto comps = state.GetNamedArray(L"components");
+        bool hasTimer = false;
+        for (unsigned i = 0; i < comps.Size(); ++i) {
+            if (comps.GetStringAt(i) == timerId) hasTimer = true;
+        }
+        expect(hasTimer, "running timer remains in components");
+    }
+}
+
 static void checkTelemetryWorker() {
     // 1. Verify background worker reacts to devicesChanged without 3s timer and signals wakeup only on change
     {
@@ -1964,6 +2101,7 @@ int main() {
         checkAbi();
         checkDisplayLinks();
         checkSmartDefaultsAndUpgradePreservation();
+        checkClipboardLifecycleAndSatellites();
         checkModelFlushPeriodicVsShutdown();
         checkInvalidSettingsWriteProtection();
         checkRendererOffscreenAndRecovery();

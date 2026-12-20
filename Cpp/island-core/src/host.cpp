@@ -15,6 +15,7 @@
 #include "floating_menu.h"
 #include "activity_pills.h"
 #include "taskbar.h"
+#include "surface_visibility.h"
 #include "sidedock.h"
 #include "single_pointer.h"
 #include "single_line_input.h"
@@ -432,21 +433,22 @@ struct SecondaryMonitorIslands {
 
 struct Host;
 
-struct TaskbarHost {
+struct TaskbarHost : TaskbarHoverState {
     HWND window{};
     Renderer renderer;
     UINT dpi = 96;
+    UINT regionDpi = 0;
     bool hovered = false;
-    bool hoverEntering = false;
-    Clock::time_point hoverEnterAt{};
     bool expanded = false;
     bool topDocked = false;
+    bool lastTopDock = false;
     bool regionExpanded = false;
     bool hasCursor = false;
     float cursorX = 0.f, cursorY = 0.f;
     WindowRegionKey regionCache{};
     WindowPlacementCache placementCache{};
     Box lastCapsule{};
+    Box lastCapsuleHit{};
     TaskbarGeometry geom{};
     std::optional<TaskbarProbe> probe;
     Control hover = Control::none;
@@ -474,42 +476,28 @@ struct TaskbarHost {
             } else
                 renderer.PauseRenderer();
         }
-        hovered = hoverEntering = expanded = topDocked = regionExpanded = hasCursor = false;
+        TaskbarHoverState::reset();
+        hovered = expanded = topDocked = lastTopDock = regionExpanded = hasCursor = false;
+        regionDpi = 0;
         regionCache = {};
         placementCache.reset();
         hover = pressed = Control::none;
         probe.reset();
         lastCapsule = {};
+        lastCapsuleHit = {};
     }
 
     ~TaskbarHost() { clear(true); }
 
     void updateInputRegion(bool isExpanded) {
         if (!window) return;
-        constexpr int guard = 2;
-        const float scale = dpi / 96.f;
-        // 费茨定律修复：底部任务栏命中区下沿延伸至任务栏最底边 0px（顶部任务栏上沿延伸至 0px）
-        const Box hitCapsule = geom.capsuleHit.width > 0.f ? geom.capsuleHit : geom.capsule;
-        WindowRegionKey key{};
-        key.valid = true;
-        key.l1 = static_cast<int>(std::floor(hitCapsule.left * scale)) - guard;
-        key.t1 = geom.topDock ? 0 : (static_cast<int>(std::floor(hitCapsule.top * scale)) - guard);
-        key.r1 = static_cast<int>(std::ceil((hitCapsule.left + hitCapsule.width) * scale)) + guard;
-        key.b1 = geom.topDock ? (static_cast<int>(std::ceil((hitCapsule.top + hitCapsule.height) * scale)) + guard)
-                              : static_cast<int>(std::ceil(taskbarCanvasHeight * scale));
-        key.d1 = std::lround(6.f * 2 * scale) + 2 * guard;
-        if (isExpanded) {
-            key.hasSecond = true;
-            key.secondElliptic = false;
-            key.l2 = static_cast<int>(std::floor(geom.card.left * scale)) - guard;
-            key.t2 = static_cast<int>(std::floor(geom.card.top * scale)) - guard;
-            key.r2 = static_cast<int>(std::ceil((geom.card.left + geom.card.width) * scale)) + guard;
-            key.b2 = static_cast<int>(std::ceil((geom.card.top + geom.card.height) * scale)) + guard;
-            key.d2 = std::lround(24.f * 2 * scale) + 2 * guard;
-        }
+        const WindowRegionKey key = buildTaskbarInputRegionKey(geom, dpi, isExpanded);
         applyWindowRegion(window, key, regionCache);
         regionExpanded = isExpanded;
+        regionDpi = dpi;
         lastCapsule = geom.capsule;
+        lastCapsuleHit = geom.capsuleHit;
+        lastTopDock = geom.topDock;
     }
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
@@ -576,7 +564,8 @@ struct TaskbarHost {
             placementCache.record(winX, winY, winW, winH, dpi, true);
             return true;
         }
-        if (dpi != targetDpi) {
+        const bool dpiChanged = (dpi != targetDpi);
+        if (dpiChanged) {
             dpi = targetDpi;
             renderer.SuspendRenderer();
             renderer.ResumeRenderer(window, dpi, nullptr, taskbarCanvasWidth, taskbarCanvasHeight);
@@ -586,7 +575,10 @@ struct TaskbarHost {
             SetWindowPos(window, HWND_TOPMOST, winX, winY, winW, winH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             placementCache.record(winX, winY, winW, winH, dpi, true);
         }
-        if (lastCapsule != geom.capsule || regionExpanded != expanded) updateInputRegion(expanded);
+        if (dpiChanged || regionDpi != dpi || lastCapsule != geom.capsule || lastCapsuleHit != geom.capsuleHit ||
+            lastTopDock != geom.topDock || regionExpanded != expanded) {
+            updateInputRegion(expanded);
+        }
         return true;
     }
 };
@@ -1090,6 +1082,7 @@ struct Host {
             opening = false;
             activity = Clock::now();
             dirty = true;
+            if (frame.activity && frame.activity->card == Card::clipboard) settings.send(L"refresh");
         }
         if (restoreFocus) {
             clipboardPrevForeground = nullptr;
@@ -4352,6 +4345,7 @@ struct Host {
                         activity = now;
                         dirty = true;
                         settings.send(L"practiceHoverCollapse");
+                        if (frame.activity && frame.activity->card == Card::clipboard) settings.send(L"refresh");
                     }
                 }
             }
@@ -4410,12 +4404,6 @@ struct Host {
                     bottom.clear();
                 }
             }
-            try {
-                secondaryIslands.update(cachedDisplays(), settings.multiMonitorPlan.load().get(), primaryDisplayId,
-                                        frame, renderer, reset || suspended);
-            } catch (...) {
-                secondaryIslands.clear();
-            }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
             if (settings.bottomVisible.exchange(bottomShown) != bottomShown) SetEvent(settings.wake.get());
             {
@@ -4432,21 +4420,50 @@ struct Host {
             // 任务栏/侧边/顶部共享实时音乐进度与逐字 wordFraction（避免主岛隐藏时进度条卡死）
             syncProgress();
 
-            // 任务栏悬停展开（150ms 停留防误触）
-            if (taskbar.hoverEntering && now - taskbar.hoverEnterAt >= std::chrono::milliseconds(150)) {
-                taskbar.hoverEntering = false;
-                if (taskbar.hovered && settings.tier.load() == 0 && card.taskbar.expandTrigger == L"Hover") {
-                    settings.tier = 2;
-                    activity = now;
-                    dirty = true;
-                }
+            // 任务栏悬停展开（150ms 停留防误触）与离开收起（380ms 自动归零）
+            const auto tbHoverAction =
+                taskbar.poll(now, taskbar.hovered, settings.tier.load(), card.taskbar.expandTrigger,
+                             taskbar.pressed != Control::none, taskbar.keyboardFocused);
+            if (tbHoverAction == TaskbarHoverAction::Expand) {
+                settings.tier = 2;
+                activity = now;
+                dirty = true;
+            } else if (tbHoverAction == TaskbarHoverAction::Collapse) {
+                settings.tier = 0;
+                activity = now;
+                dirty = true;
+                if (card.card == Card::clipboard) settings.send(L"refresh");
             }
+
+            // 统一可见性策略输入（Top / SideDock / Taskbar / 副屏共享同一真相）
+            SurfaceVisibilityInputs visIn{};
+            visIn.card = card.card;
+            visIn.cardId = card.id;
+            visIn.tier = settings.tier.load();
+            visIn.keepVisible = card.keepVisible;
+            visIn.persistentMode = card.persistent.mode;
+            visIn.hidePaused = card.hidePaused;
+            visIn.hasMediaService = static_cast<bool>(media);
+            visIn.liveReady = frame.live && frame.live->ready;
+            visIn.liveHasTrack = frame.live && !frame.live->key.empty();
+            visIn.playing = frame.playing;
+            visIn.idlePhase = card.idleState.phase;
+            visIn.idleActiveSource = card.idleState.activeSource;
+            visIn.idleHideCapsule = card.idleState.hideCapsule;
+            visIn.taskbarEnabled = card.taskbar.enabled;
+            visIn.taskbarAlwaysShow = card.taskbar.alwaysShow;
+            visIn.sideDockActive = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating);
+            visIn.sideStripMode = sideStripMode;
+            visIn.snapPreviewTop = snapPreviewTop;
+            visIn.suspended = suspended;
+            visIn.reset = reset;
+
+            const auto tbPreVis = evaluateSurfaceVisibility(visIn);
 
             // 任务栏模式独立窗口与固定上限画布（720×260 DIP）生命周期管理（事务化切换 + 防首帧闪烁）
             bool taskbarActive = card.taskbar.enabled && !suspended && !reset;
             bool tbSuppressed = false;
             bool tbSpaceHidden = false;
-            bool tbIdleHidden = false;
             bool tbRendered = false;
             if (taskbarActive) {
                 const auto& list = cachedDisplays();
@@ -4464,11 +4481,7 @@ struct Host {
                         taskbarSpaceHidden = false;
                     }
                     tbSuppressed = taskbarProbeCache.suppressed();
-                    tbIdleHidden = (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule);
-                    bool tbQuiet = tbIdleHidden || (media && card.card == Card::music && !card.taskbar.alwaysShow &&
-                                                    card.idleState.phase == idle::Phase::Idle &&
-                                                    card.idleState.activeSource == idle::Source::None);
-                    if (tbSuppressed || tbQuiet) {
+                    if (tbSuppressed || tbPreVis.tbQuiet) {
                         taskbar.clear();
                         taskbarSpaceHidden = false;
                     } else {
@@ -4574,16 +4587,23 @@ struct Host {
                     settings.tier = 0;
                     activity = now;
                     dirty = true;
+                    if (card.card == Card::clipboard) settings.send(L"refresh");
                 }
             }
+            visIn.tier = settings.tier.load();
+            visIn.taskbarShown = tbShown;
+            visIn.taskbarSuppressed = tbSuppressed;
+            visIn.taskbarSpaceHidden = tbSpaceHidden;
+            auto preVis = evaluateSurfaceVisibility(visIn);
             // 唯一常驻真相：必须同时满足开启常驻开关且非 ActiveOnly 模式，顶部/侧边 100% 同步
-            const bool residentEnabled = card.keepVisible && (card.persistent.mode != persistent::Mode::ActiveOnly);
-            bool quiet = media && card.card == Card::music && !residentEnabled && frame.live->ready &&
-                         (frame.live->key.empty() || (!frame.playing && card.hidePaused));
+            const bool residentEnabled = preVis.residentEnabled;
+            const bool quiet = preVis.topQuiet;
             if (!quiet) missing = now;
+            visIn.pauseGraceElapsed = (elapsed(missing) > 3.f);
+            preVis = evaluateSurfaceVisibility(visIn);
             // 无播放会话（暂无播放）直接隐藏，暂停隐藏等待 3s（不再受后台周期刷新 activity 干扰导致反复闪现）
-            const bool noTrackQuiet = quiet && frame.live->key.empty();
-            const bool islandQuietHidden = quiet && settings.tier == 0 && (noTrackQuiet || elapsed(missing) > 3);
+            const bool noTrackQuiet = preVis.noTrackQuiet;
+            const bool islandQuietHidden = preVis.islandQuietHidden;
 
             const bool sidePreviewActive =
                 (snapPreviewEdge != 0 && card.dragToSideDock && !card.floating && !suspended && !reset);
@@ -4591,16 +4611,10 @@ struct Host {
             // 1) 未开启常驻时，无歌/暂停立刻自动隐藏，绝不渲染灰色空封面占位条；
             // 2) 开启常驻时，复用顶部常驻用户启用的全部微件展示；
             // 3) 右键隐藏（!card.enabled）、全屏隐藏、锁屏隐藏与顶部完全一致。
-            const bool sideModeActive =
-                (card.dockMode == L"Side" && card.dragToSideDock && !card.floating && (card.enabled || sideStripMode) &&
-                 !suspended && !reset && (!islandQuietHidden || sideStripMode));
-            const bool sideMediaActive = (card.card == Card::music && frame.live && !frame.live->key.empty() &&
-                                          (frame.playing || !card.hidePaused));
-            // 仅当当前主活动是音乐时才按空闲/无歌隐藏；番茄钟/待办/AI配额等活跃任务绝不隐藏！
-            const bool sideIdleHidden =
-                sideModeActive && !sideStripMode && (card.card == Card::music) &&
-                (!residentEnabled ? !sideMediaActive
-                                  : (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule));
+            const bool sideModeActive = (visIn.sideDockActive && (card.enabled || sideStripMode) && !suspended &&
+                                         !reset && (!islandQuietHidden || sideStripMode));
+            visIn.sideModeActive = sideModeActive;
+            const bool sideIdleHidden = evaluateSurfaceVisibility(visIn).sideIdleHidden;
             bool sideShown = false;
             bool sideMorphMoving = false;
             bool sdRendered = false;
@@ -4869,14 +4883,12 @@ struct Host {
                 sideDock.clear();
             }
 
-            // 事务化切模式：新宿主已就绪（或合法抑制/空间暂隐/空闲隐藏）时才隐藏主岛；当从侧边拖回顶边预览时允许主岛显示蓝色预定位框
-            bool mainHiddenForTaskbar = card.taskbar.enabled && card.card != Card::notice &&
-                                        (tbShown || tbSuppressed || tbSpaceHidden || tbIdleHidden);
-            bool mainHiddenForSide = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating) &&
-                                     card.card != Card::notice && !snapPreviewTop &&
-                                     (sideShown || sideIdleHidden || islandQuietHidden);
-            bool paused =
-                suspended || mainHiddenForTaskbar || mainHiddenForSide || (!snapPreviewTop && islandQuietHidden);
+            // 事务化切模式：由统一可见性策略计算主岛停靠隐藏、暂停态与副屏顶岛同步暂停态
+            visIn.sideShown = sideShown;
+            visIn.renderBreakerTripped = renderBreaker.isTripped();
+            const auto vis = evaluateSurfaceVisibility(visIn);
+            const bool mainHiddenForTaskbar = vis.mainHiddenForTaskbar;
+            const bool mainHiddenForSide = vis.mainHiddenForSide;
             frame.topSnapPreview = snapPreviewTop;
             if (snapPreviewTop) frame.dual = false; // 顶部预定位蓝框绝不渲染卫星岛轮廓
             if (mainHiddenForSide && sideShown) {
@@ -4917,7 +4929,14 @@ struct Host {
                 mediaPaused = suspended;
                 media->suspend(suspended);
             }
-            const bool renderPaused = paused || renderBreaker.isTripped();
+            const bool renderPaused = vis.renderPaused;
+            // 延后至 renderPaused 计算完成之后、reset 清零之前更新副屏顶岛，确保停靠/空闲/熔断态副屏同步隐藏不留幽灵残影
+            try {
+                secondaryIslands.update(cachedDisplays(), settings.multiMonitorPlan.load().get(), primaryDisplayId,
+                                        frame, renderer, vis.secondarySuspended);
+            } catch (...) {
+                secondaryIslands.clear();
+            }
             if (reset || renderPaused) {
                 if (renderer.active() && (reset || settings.visible)) {
                     if (renderPaused || !dragging) {
@@ -5426,7 +5445,7 @@ struct Host {
             }
             if (edgeEntering) scheduleDelay(edgeEnterAt + std::chrono::milliseconds(160));
             if (edgeLeaving) scheduleDelay(edgeLeaveAt + std::chrono::milliseconds(900));
-            if (taskbar.hoverEntering) scheduleDelay(taskbar.hoverEnterAt + std::chrono::milliseconds(150));
+            if (const auto tbDue = taskbar.nextDeadline()) scheduleDelay(*tbDue);
             if (sideDock.hoverEntering) scheduleDelay(sideDock.hoverEnterAt + std::chrono::milliseconds(150));
             if (sideDock.hoverLeaving) scheduleDelay(sideDock.hoverLeaveAt + std::chrono::milliseconds(380));
             if (quiet && settings.tier == 0 && !noTrackQuiet && !islandQuietHidden) {
@@ -5552,13 +5571,17 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             host.trayMenu();
         }
         return 0;
-    case WM_MOUSELEAVE:
+    case WM_MOUSELEAVE: {
         self->hovered = false;
         self->hasCursor = false;
-        self->hoverEntering = false;
+        const std::wstring_view trigger =
+            host.frame.activity ? std::wstring_view(host.frame.activity->taskbar.expandTrigger) : std::wstring_view{};
+        self->onPointerLeave(self->expanded, trigger, self->pressed != Control::none, self->keyboardFocused,
+                             Clock::now());
         self->hover = Control::none;
         host.dirty = true;
         return 0;
+    }
     case WM_CAPTURECHANGED:
         self->pressed = Control::none;
         host.dirty = true;
@@ -5583,11 +5606,10 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
             self->hovered = true;
-            if (inCapsule && !self->expanded && card.taskbar.expandTrigger == L"Hover") {
-                self->hoverEntering = true;
-                self->hoverEnterAt = Clock::now();
-            }
+            self->onPointerEnter(inCapsule, self->expanded, card.taskbar.expandTrigger, Clock::now());
             host.dirty = true;
+        } else if (self->hoverLeaving && (inCapsule || inCard)) {
+            self->hoverLeaving = false;
         }
         Control hit = Control::none;
         if (inCard) {

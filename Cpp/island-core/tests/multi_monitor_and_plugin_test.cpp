@@ -1,5 +1,6 @@
 #include "multi_monitor.h"
 #include "plugin_cards.h"
+#include "surface_visibility.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -335,6 +336,105 @@ void testPluginCardLifecycleRateLimitAndActions() {
     TEST_CHECK(!restored.enabledOverrides.at("ci.watch"));
 }
 
+void testSecondaryMonitorVisibilitySuppression() {
+    using namespace island;
+
+    // 1. Active top-bar media playback -> primary & secondary both active (not suspended)
+    SurfaceVisibilityInputs base{};
+    base.card = Card::music;
+    base.cardId = L"music";
+    base.hasMediaService = true;
+    base.liveReady = true;
+    base.liveHasTrack = true;
+    base.playing = true;
+    {
+        const auto vis = evaluateSurfaceVisibility(base);
+        TEST_CHECK(!vis.paused);
+        TEST_CHECK(!vis.renderPaused);
+        TEST_CHECK(!vis.secondarySuspended);
+    }
+
+    // 2. Taskbar mode active (tbShown) -> secondary monitor top island MUST be suspended
+    {
+        auto in = base;
+        in.taskbarEnabled = true;
+        in.taskbarShown = true;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(vis.mainHiddenForTaskbar);
+        TEST_CHECK(vis.secondarySuspended);
+    }
+
+    // 3. Taskbar quiet-hide (tbQuiet) with resident mode enabled -> secondary MUST stay suspended
+    {
+        auto in = base;
+        in.liveHasTrack = false;
+        in.playing = false;
+        in.keepVisible = true;
+        in.persistentMode = persistent::Mode::AlwaysOn;
+        in.idlePhase = idle::Phase::Idle;
+        in.idleActiveSource = idle::Source::None;
+        in.taskbarEnabled = true;
+        in.taskbarAlwaysShow = false;
+        in.taskbarShown = false;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(vis.tbQuiet);
+        TEST_CHECK(vis.mainHiddenForTaskbar);
+        TEST_CHECK(vis.secondarySuspended);
+    }
+
+    // 4. SideDock mode active -> secondary monitor top island MUST be suspended
+    {
+        auto in = base;
+        in.sideDockActive = true;
+        in.sideModeActive = true;
+        in.sideShown = true;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(vis.mainHiddenForSide);
+        TEST_CHECK(vis.secondarySuspended);
+    }
+
+    // 5. Top idle auto-hide -> secondary monitor top island MUST be suspended
+    {
+        auto in = base;
+        in.liveHasTrack = false;
+        in.playing = false;
+        in.keepVisible = false;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(vis.islandQuietHidden);
+        TEST_CHECK(vis.secondarySuspended);
+    }
+
+    // 6. Global suspended / reset / renderBreakerTripped -> secondary MUST be suspended
+    {
+        auto in = base;
+        in.suspended = true;
+        TEST_CHECK(evaluateSurfaceVisibility(in).secondarySuspended);
+    }
+    {
+        auto in = base;
+        in.reset = true;
+        TEST_CHECK(evaluateSurfaceVisibility(in).secondarySuspended);
+    }
+    {
+        auto in = base;
+        in.renderBreakerTripped = true;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(vis.renderPaused);
+        TEST_CHECK(vis.secondarySuspended);
+    }
+
+    // 7. Recovery back to active top-bar mode -> secondary resumes cleanly
+    {
+        auto in = base;
+        in.taskbarEnabled = false;
+        in.sideDockActive = false;
+        in.renderBreakerTripped = false;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(!vis.renderPaused);
+        TEST_CHECK(!vis.secondarySuspended);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -342,6 +442,7 @@ int main() {
     testVisibilityRulesAndConfigSerialization();
     testPluginDiscoveryAndSecurity();
     testPluginCardLifecycleRateLimitAndActions();
+    testSecondaryMonitorVisibilitySuppression();
 
     if (gFailures != 0) {
         std::cerr << "multi_monitor_and_plugin_test FAILED (" << gFailures << " failures)\n";
