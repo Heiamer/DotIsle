@@ -113,8 +113,25 @@ std::optional<int64_t> parseTimestampSec(const JVal* v) {
     if (v->isString()) {
         const auto& s = v->asString();
         if (s.size() >= 19 && s[4] == '-' && s[7] == '-' && (s[10] == 'T' || s[10] == ' ')) {
+            auto parseInt = [](const char*& p, const char* end, int& out) -> bool {
+                auto [ptr, ec] = std::from_chars(p, end, out);
+                if (ec != std::errc{}) return false;
+                p = ptr;
+                return true;
+            };
+            auto expectChar = [](const char*& p, const char* end, char ch) -> bool {
+                if (p >= end || *p != ch) return false;
+                ++p;
+                return true;
+            };
+            const char* p = s.data();
+            const char* end = s.data() + s.size();
             int y = 0, mo = 0, d = 0, h = 0, mi = 0, sc = 0;
-            if (std::sscanf(s.c_str(), "%d-%d-%d%*c%d:%d:%d", &y, &mo, &d, &h, &mi, &sc) == 6) {
+            const bool parsed = parseInt(p, end, y) && expectChar(p, end, '-') && parseInt(p, end, mo) &&
+                                expectChar(p, end, '-') && parseInt(p, end, d) && p < end && (++p, true) &&
+                                parseInt(p, end, h) && expectChar(p, end, ':') && parseInt(p, end, mi) &&
+                                expectChar(p, end, ':') && parseInt(p, end, sc);
+            if (parsed) {
                 std::tm tm{};
                 tm.tm_year = y - 1900;
                 tm.tm_mon = mo - 1;

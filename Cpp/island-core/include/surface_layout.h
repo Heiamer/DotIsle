@@ -24,10 +24,12 @@ struct Axis {
         if (!count || index >= count || !cells) return {};
         const float origin = std::min(before, length);
         const float available = std::max(0.f, length - origin - after);
-        const float gutter = count > 1 ? std::min(spacing, available / (count - 1)) : 0.f;
-        const float step = (available + gutter) / count;
-        const float start = std::min(available, index * step);
-        const float end = index + std::min(cells, count - index) == count ? available : (index + cells) * step - gutter;
+        const float gutter = count > 1 ? std::min(spacing, available / static_cast<float>(count - 1)) : 0.f;
+        const float step = (available + gutter) / static_cast<float>(count);
+        const float start = std::min(available, static_cast<float>(index) * step);
+        const float end = index + std::min(cells, count - index) == count
+                              ? available
+                              : static_cast<float>(index + cells) * step - gutter;
         return {origin + start, std::max(0.f, end - start)};
     }
 };
@@ -44,7 +46,7 @@ void clockDigits(std::wstring_view value, std::wstring_view previous, float mix,
                  float height, Draw draw) {
     const float t = mix * mix * (3.f - 2.f * mix);
     for (size_t i = 0; i < value.size(); ++i) {
-        const float x = left + i * advance;
+        const float x = left + static_cast<float>(i) * advance;
         const bool rolling = mix < 1 && previous.size() == value.size() && previous[i] != value[i];
         if (rolling) draw(previous.substr(i, 1), x, t * height, 1.f - t);
         draw(value.substr(i, 1), x, rolling ? (t - 1.f) * height : 0.f, rolling ? t : 1.f);
