@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <variant>
@@ -87,10 +88,57 @@ std::string getStr(const JVal& obj, std::initializer_list<std::string_view> keys
     return std::string(fallback);
 }
 
+constexpr double kMinInt64AsDouble = -9223372036854775808.0;         // -2^63 (exact in IEEE-754 double)
+constexpr double kMaxInt64ExclusiveDouble = 9223372036854775808.0;   // +2^63 (exact in IEEE-754 double)
+constexpr double kMaxUint64ExclusiveDouble = 18446744073709551616.0; // 2^64 (exact in IEEE-754 double)
+
+int64_t safeDoubleToInt64(double d, int64_t fallback = 0) noexcept {
+    if (!std::isfinite(d)) return fallback;
+    if (d <= kMinInt64AsDouble) return std::numeric_limits<int64_t>::min();
+    if (d >= kMaxInt64ExclusiveDouble) return std::numeric_limits<int64_t>::max();
+    return static_cast<int64_t>(d);
+}
+
+uint64_t safeDoubleToUint64(double d, uint64_t fallback = 0) noexcept {
+    if (!std::isfinite(d) || d <= 0.0) return fallback;
+    if (d >= kMaxUint64ExclusiveDouble) return std::numeric_limits<uint64_t>::max();
+    return static_cast<uint64_t>(d);
+}
+
+uint32_t safeDoubleToUint32(double d, uint32_t fallback = 0) noexcept {
+    if (!std::isfinite(d) || d <= 0.0) return fallback;
+    if (d >= static_cast<double>(std::numeric_limits<uint32_t>::max())) {
+        return std::numeric_limits<uint32_t>::max();
+    }
+    return static_cast<uint32_t>(d);
+}
+
+uint64_t saturatingAddU64(uint64_t a, uint64_t b) noexcept {
+    constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
+    return (a > kMax - b) ? kMax : (a + b);
+}
+
+bool isValidCalendarDateTime(int y, int mo, int d, int h, int mi, int sc) noexcept {
+    if (y < 1970 || y > 3000) return false;
+    if (mo < 1 || mo > 12) return false;
+    static constexpr int kDaysInMonth[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int maxDay = kDaysInMonth[mo - 1];
+    if (mo == 2 && ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0))) {
+        maxDay = 29;
+    }
+    if (d < 1 || d > maxDay) return false;
+    if (h < 0 || h > 23 || mi < 0 || mi > 59 || sc < 0 || sc > 60) return false;
+    return true;
+}
+
 std::optional<double> getNum(const JVal& obj, std::initializer_list<std::string_view> keys) {
     for (auto k : keys) {
         if (const auto* v = obj.find(k)) {
-            if (v->isNumber()) return v->asNumber();
+            if (v->isNumber()) {
+                const double d = v->asNumber();
+                if (std::isfinite(d)) return d;
+                continue;
+            }
             if (v->isString() && !v->asString().empty()) {
                 try {
                     double d = std::stod(v->asString());
@@ -106,8 +154,9 @@ std::optional<int64_t> parseTimestampSec(const JVal* v) {
     if (!v) return std::nullopt;
     if (v->isNumber()) {
         double d = v->asNumber();
-        if (!std::isfinite(d) || d <= 0.0) return std::nullopt;
-        int64_t n = static_cast<int64_t>(d);
+        if (!std::isfinite(d) || d <= 0.0 || d >= kMaxInt64ExclusiveDouble) return std::nullopt;
+        int64_t n = safeDoubleToInt64(d, 0);
+        if (n <= 0) return std::nullopt;
         return (n >= 100000000000LL) ? (n / 1000) : n;
     }
     if (v->isString()) {
@@ -131,14 +180,14 @@ std::optional<int64_t> parseTimestampSec(const JVal* v) {
                                 expectChar(p, end, '-') && parseInt(p, end, d) && p < end && (++p, true) &&
                                 parseInt(p, end, h) && expectChar(p, end, ':') && parseInt(p, end, mi) &&
                                 expectChar(p, end, ':') && parseInt(p, end, sc);
-            if (parsed) {
+            if (parsed && isValidCalendarDateTime(y, mo, d, h, mi, sc)) {
                 std::tm tm{};
                 tm.tm_year = y - 1900;
                 tm.tm_mon = mo - 1;
                 tm.tm_mday = d;
                 tm.tm_hour = h;
                 tm.tm_min = mi;
-                tm.tm_sec = sc;
+                tm.tm_sec = std::min(sc, 59);
 #ifdef _WIN32
                 time_t t = _mkgmtime(&tm);
 #else
@@ -147,10 +196,13 @@ std::optional<int64_t> parseTimestampSec(const JVal* v) {
                 if (t > 0) return static_cast<int64_t>(t);
             }
         }
-        try {
-            int64_t n = std::stoll(s);
-            if (n > 0) return (n >= 100000000000LL) ? (n / 1000) : n;
-        } catch (...) {}
+        int64_t n = 0;
+        const char* p = s.data();
+        const char* end = s.data() + s.size();
+        auto [ptr, ec] = std::from_chars(p, end, n);
+        if (ec == std::errc{} && ptr == end && n > 0) {
+            return (n >= 100000000000LL) ? (n / 1000) : n;
+        }
     }
     return std::nullopt;
 }
@@ -196,48 +248,50 @@ std::optional<Session> parseSessionObject(const JVal& obj, SessionOrigin origin,
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
 
     if (auto el = getNum(obj, {"elapsedSec", "elapsed_sec", "elapsed", "durationSec", "duration_sec"})) {
-        s.elapsedSec = std::max<int64_t>(0, static_cast<int64_t>(*el));
+        s.elapsedSec = std::max<int64_t>(0, safeDoubleToInt64(*el, 0));
     } else if (s.updatedAt > s.startedAt) {
         s.elapsedSec = s.updatedAt - s.startedAt;
     }
 
     if (auto prog = getNum(obj, {"progress", "percent", "progressPct"})) {
         double p = *prog;
-        if (p >= 0.0 && p <= 1.0 && obj.find("progressPct") == nullptr && obj.find("percent") == nullptr) {
-            // 兼容 0.0..1.0 小数进度
-            if (p > 0.0 && p < 1.0) p *= 100.0;
+        if (std::isfinite(p)) {
+            if (p >= 0.0 && p <= 1.0 && obj.find("progressPct") == nullptr && obj.find("percent") == nullptr) {
+                // 兼容 0.0..1.0 小数进度
+                if (p > 0.0 && p < 1.0) p *= 100.0;
+            }
+            if (p >= 0.0) s.progress = std::clamp(p, 0.0, 100.0);
         }
-        if (p >= 0.0) s.progress = std::clamp(p, 0.0, 100.0);
     }
 
     if (auto inTok = getNum(obj, {"inputTokens", "input_tokens", "promptTokens", "prompt_tokens"})) {
-        s.inputTokens = static_cast<uint64_t>(std::max(0.0, *inTok));
+        s.inputTokens = safeDoubleToUint64(*inTok, 0);
     }
     if (auto outTok = getNum(obj, {"outputTokens", "output_tokens", "completionTokens", "completion_tokens"})) {
-        s.outputTokens = static_cast<uint64_t>(std::max(0.0, *outTok));
+        s.outputTokens = safeDoubleToUint64(*outTok, 0);
     }
     if (const auto* tokens = obj.find("tokens"); tokens && tokens->isObject()) {
         if (auto inTok = getNum(*tokens, {"input", "inputTokens", "input_tokens", "prompt"})) {
-            s.inputTokens = static_cast<uint64_t>(std::max(0.0, *inTok));
+            s.inputTokens = safeDoubleToUint64(*inTok, 0);
         }
         if (auto outTok = getNum(*tokens, {"output", "outputTokens", "output_tokens", "completion"})) {
-            s.outputTokens = static_cast<uint64_t>(std::max(0.0, *outTok));
+            s.outputTokens = safeDoubleToUint64(*outTok, 0);
         }
     }
 
     if (auto pid = getNum(obj, {"pid", "processId", "process_id"})) {
-        if (*pid > 0.0) s.approval.pid = static_cast<uint32_t>(*pid);
+        if (*pid > 0.0) s.approval.pid = safeDoubleToUint32(*pid, 0);
     }
     if (auto hwnd = getNum(obj, {"hwnd", "windowHandle", "window_handle"})) {
-        if (*hwnd > 0.0) s.approval.hwnd = static_cast<uint64_t>(*hwnd);
+        if (*hwnd > 0.0) s.approval.hwnd = safeDoubleToUint64(*hwnd, 0);
     }
     s.approval.approvalId = getStr(obj, {"approvalId", "approval_id"});
     s.approval.prompt = truncateUtf8(getStr(obj, {"approvalPrompt", "approval_prompt"}), 200);
     s.approval.command = truncateUtf8(getStr(obj, {"approvalCommand", "approval_command"}), 200);
     s.approval.workingDir = getStr(obj, {"workingDir", "working_dir", "cwd"});
     if (const auto* appr = obj.find("approval"); appr && appr->isObject()) {
-        if (auto pid = getNum(*appr, {"pid"})) s.approval.pid = static_cast<uint32_t>(std::max(0.0, *pid));
-        if (auto hwnd = getNum(*appr, {"hwnd"})) s.approval.hwnd = static_cast<uint64_t>(std::max(0.0, *hwnd));
+        if (auto pid = getNum(*appr, {"pid"})) s.approval.pid = safeDoubleToUint32(*pid, 0);
+        if (auto hwnd = getNum(*appr, {"hwnd"})) s.approval.hwnd = safeDoubleToUint64(*hwnd, 0);
         if (auto id = getStr(*appr, {"id", "approvalId", "approval_id"}); !id.empty()) s.approval.approvalId = id;
         if (auto pr = getStr(*appr, {"prompt", "message", "question"}); !pr.empty())
             s.approval.prompt = truncateUtf8(pr, 200);
@@ -824,9 +878,9 @@ std::optional<Session> parseClaudeCodeSessionContent(std::string_view content, s
             if (auto m = getStr(*msg, {"model"}); !m.empty()) s.model = m;
             if (const auto* usage = msg->find("usage"); usage && usage->isObject()) {
                 if (auto inT = getNum(*usage, {"input_tokens", "inputTokens"}))
-                    s.inputTokens += static_cast<uint64_t>(std::max(0.0, *inT));
+                    s.inputTokens = saturatingAddU64(s.inputTokens, safeDoubleToUint64(*inT, 0));
                 if (auto outT = getNum(*usage, {"output_tokens", "outputTokens"}))
-                    s.outputTokens += static_cast<uint64_t>(std::max(0.0, *outT));
+                    s.outputTokens = saturatingAddU64(s.outputTokens, safeDoubleToUint64(*outT, 0));
             }
             if (auto stopReason = toLowerAscii(getStr(*msg, {"stop_reason"})); !stopReason.empty()) {
                 if (stopReason == "tool_use") {
@@ -909,10 +963,9 @@ std::optional<Session> parseCodexRolloutContent(std::string_view content, std::s
             if (pType == "token_count") {
                 if (const auto* info = payload->find("info"); info && info->isObject()) {
                     if (const auto* total = info->find("total_token_usage"); total && total->isObject()) {
-                        if (auto inT = getNum(*total, {"input_tokens"}))
-                            s.inputTokens = static_cast<uint64_t>(std::max(0.0, *inT));
+                        if (auto inT = getNum(*total, {"input_tokens"})) s.inputTokens = safeDoubleToUint64(*inT, 0);
                         if (auto outT = getNum(*total, {"output_tokens"}))
-                            s.outputTokens = static_cast<uint64_t>(std::max(0.0, *outT));
+                            s.outputTokens = safeDoubleToUint64(*outT, 0);
                     }
                 }
             } else if (pType == "task_started" || pType == "turn_started") {
@@ -986,9 +1039,9 @@ std::optional<Session> parseGeminiSessionContent(std::string_view content, std::
             if (auto mm = getStr(m, {"model"}); !mm.empty()) s.model = mm;
             if (const auto* tok = m.find("tokens"); tok && tok->isObject()) {
                 if (auto inT = getNum(*tok, {"input", "prompt"}))
-                    s.inputTokens += static_cast<uint64_t>(std::max(0.0, *inT));
+                    s.inputTokens = saturatingAddU64(s.inputTokens, safeDoubleToUint64(*inT, 0));
                 if (auto outT = getNum(*tok, {"output", "candidates"}))
-                    s.outputTokens += static_cast<uint64_t>(std::max(0.0, *outT));
+                    s.outputTokens = saturatingAddU64(s.outputTokens, safeDoubleToUint64(*outT, 0));
             }
             if (auto ts = getStamp(m, {"timestamp", "ts"})) {
                 if (*ts > s.updatedAt) s.updatedAt = *ts;

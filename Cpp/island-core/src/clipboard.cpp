@@ -16,39 +16,169 @@ wchar_t asciiLower(wchar_t c) {
     return static_cast<wchar_t>(std::towlower(c));
 }
 
+constexpr wchar_t kReplacementChar = static_cast<wchar_t>(0xFFFD);
+
+constexpr bool isHighSurrogate(uint32_t cp) noexcept {
+    return cp >= 0xD800u && cp <= 0xDBFFu;
+}
+
+constexpr bool isLowSurrogate(uint32_t cp) noexcept {
+    return cp >= 0xDC00u && cp <= 0xDFFFu;
+}
+
+constexpr bool isSurrogateCodeUnit(uint32_t cp) noexcept {
+    return cp >= 0xD800u && cp <= 0xDFFFu;
+}
+
+std::wstring sanitizeWideText(std::wstring_view input, size_t maxUnits, bool* outTruncated = nullptr) {
+    if (outTruncated) *outTruncated = false;
+    if (maxUnits == 0 || input.empty()) {
+        if (outTruncated && !input.empty()) *outTruncated = true;
+        return {};
+    }
+    std::wstring out;
+    out.reserve(std::min(input.size(), maxUnits));
+    size_t i = 0;
+    while (i < input.size()) {
+        const uint32_t u = static_cast<uint32_t>(input[i]);
+        if (u == 0u) {
+            ++i;
+            continue;
+        }
+        if (isHighSurrogate(u)) {
+            if (i + 1 < input.size() && isLowSurrogate(static_cast<uint32_t>(input[i + 1]))) {
+                if (out.size() + 2 > maxUnits) {
+                    if (outTruncated) *outTruncated = true;
+                    break;
+                }
+                out.push_back(input[i]);
+                out.push_back(input[i + 1]);
+                i += 2;
+                continue;
+            }
+            if (out.size() + 1 > maxUnits) {
+                if (outTruncated) *outTruncated = true;
+                break;
+            }
+            out.push_back(kReplacementChar);
+            ++i;
+            continue;
+        }
+        if (isLowSurrogate(u)) {
+            if (out.size() + 1 > maxUnits) {
+                if (outTruncated) *outTruncated = true;
+                break;
+            }
+            out.push_back(kReplacementChar);
+            ++i;
+            continue;
+        }
+        if constexpr (sizeof(wchar_t) > 2) {
+            if (u > 0x10FFFFu) {
+                if (out.size() + 1 > maxUnits) {
+                    if (outTruncated) *outTruncated = true;
+                    break;
+                }
+                out.push_back(kReplacementChar);
+                ++i;
+                continue;
+            }
+        }
+        if (out.size() + 1 > maxUnits) {
+            if (outTruncated) *outTruncated = true;
+            break;
+        }
+        out.push_back(input[i]);
+        ++i;
+    }
+    return out;
+}
+
 std::wstring utf8ToWide(std::string_view input) {
     std::wstring out;
     out.reserve(input.size());
     size_t i = 0;
     while (i < input.size()) {
         uint32_t cp = 0;
-        unsigned char c = static_cast<unsigned char>(input[i]);
-        if (c < 0x80) {
+        const unsigned char c = static_cast<unsigned char>(input[i]);
+        if (c == 0u) {
+            ++i;
+            continue;
+        }
+        if (c < 0x80u) {
             cp = c;
             i += 1;
-        } else if ((c & 0xE0) == 0xC0 && i + 1 < input.size()) {
-            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(input[i + 1]) & 0x3F);
+        } else if ((c & 0xE0u) == 0xC0u) {
+            if (i + 1 >= input.size()) {
+                out.push_back(kReplacementChar);
+                break;
+            }
+            const unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
+            if ((c1 & 0xC0u) != 0x80u) {
+                out.push_back(kReplacementChar);
+                i += 1;
+                continue;
+            }
+            cp = (static_cast<uint32_t>(c & 0x1Fu) << 6) | static_cast<uint32_t>(c1 & 0x3Fu);
+            if (cp < 0x80u) {
+                out.push_back(kReplacementChar);
+                i += 2;
+                continue;
+            }
             i += 2;
-        } else if ((c & 0xF0) == 0xE0 && i + 2 < input.size()) {
-            cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(input[i + 1]) & 0x3F) << 6) |
-                 (static_cast<unsigned char>(input[i + 2]) & 0x3F);
+        } else if ((c & 0xF0u) == 0xE0u) {
+            if (i + 2 >= input.size()) {
+                out.push_back(kReplacementChar);
+                break;
+            }
+            const unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(input[i + 2]);
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u) {
+                out.push_back(kReplacementChar);
+                i += 1;
+                continue;
+            }
+            cp = (static_cast<uint32_t>(c & 0x0Fu) << 12) | (static_cast<uint32_t>(c1 & 0x3Fu) << 6) |
+                 static_cast<uint32_t>(c2 & 0x3Fu);
+            if (cp < 0x800u || isSurrogateCodeUnit(cp)) {
+                out.push_back(kReplacementChar);
+                i += 3;
+                continue;
+            }
             i += 3;
-        } else if ((c & 0xF8) == 0xF0 && i + 3 < input.size()) {
-            cp = ((c & 0x07) << 18) | ((static_cast<unsigned char>(input[i + 1]) & 0x3F) << 12) |
-                 ((static_cast<unsigned char>(input[i + 2]) & 0x3F) << 6) |
-                 (static_cast<unsigned char>(input[i + 3]) & 0x3F);
+        } else if ((c & 0xF8u) == 0xF0u) {
+            if (i + 3 >= input.size()) {
+                out.push_back(kReplacementChar);
+                break;
+            }
+            const unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(input[i + 2]);
+            const unsigned char c3 = static_cast<unsigned char>(input[i + 3]);
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u || (c3 & 0xC0u) != 0x80u) {
+                out.push_back(kReplacementChar);
+                i += 1;
+                continue;
+            }
+            cp = (static_cast<uint32_t>(c & 0x07u) << 18) | (static_cast<uint32_t>(c1 & 0x3Fu) << 12) |
+                 (static_cast<uint32_t>(c2 & 0x3Fu) << 6) | static_cast<uint32_t>(c3 & 0x3Fu);
+            if (cp < 0x10000u || cp > 0x10FFFFu) {
+                out.push_back(kReplacementChar);
+                i += 4;
+                continue;
+            }
             i += 4;
         } else {
+            out.push_back(kReplacementChar);
             i += 1;
             continue;
         }
         if constexpr (sizeof(wchar_t) == 2) {
-            if (cp <= 0xFFFF) {
+            if (cp <= 0xFFFFu) {
                 out.push_back(static_cast<wchar_t>(cp));
             } else {
-                cp -= 0x10000;
-                out.push_back(static_cast<wchar_t>(0xD800 | (cp >> 10)));
-                out.push_back(static_cast<wchar_t>(0xDC00 | (cp & 0x3FF)));
+                cp -= 0x10000u;
+                out.push_back(static_cast<wchar_t>(0xD800u | (cp >> 10)));
+                out.push_back(static_cast<wchar_t>(0xDC00u | (cp & 0x3FFu)));
             }
         } else {
             out.push_back(static_cast<wchar_t>(cp));
@@ -62,29 +192,35 @@ std::string wideToUtf8(std::wstring_view input) {
     out.reserve(input.size());
     for (size_t i = 0; i < input.size(); ++i) {
         uint32_t cp = static_cast<uint32_t>(input[i]);
-        if constexpr (sizeof(wchar_t) == 2) {
-            if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < input.size()) {
-                uint32_t lo = static_cast<uint32_t>(input[i + 1]);
-                if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                    cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+        if (isHighSurrogate(cp)) {
+            if (i + 1 < input.size()) {
+                const uint32_t lo = static_cast<uint32_t>(input[i + 1]);
+                if (isLowSurrogate(lo)) {
+                    cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
                     ++i;
+                } else {
+                    cp = 0xFFFDu;
                 }
+            } else {
+                cp = 0xFFFDu;
             }
+        } else if (isLowSurrogate(cp) || cp > 0x10FFFFu) {
+            cp = 0xFFFDu;
         }
-        if (cp < 0x80) {
+        if (cp < 0x80u) {
             out.push_back(static_cast<char>(cp));
-        } else if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x800u) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
         } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
         }
     }
     return out;
@@ -166,24 +302,84 @@ std::wstring clipboardNormalizeAppName(std::wstring_view raw) {
 }
 
 std::wstring clipboardMakeTextPreview(std::wstring_view text, size_t maxChars) {
+    if (maxChars == 0 || text.empty()) return {};
     std::wstring out;
     out.reserve(std::min(text.size(), maxChars));
+    auto appendEllipsisSafe = [&]() {
+        while (!out.empty() && out.back() == L' ') {
+            out.pop_back();
+        }
+        if (out.size() >= maxChars) {
+            // Avoid leaving an orphaned high surrogate when replacing the trailing code unit with '…'.
+            if (out.size() >= 2 && isLowSurrogate(static_cast<uint32_t>(out.back())) &&
+                isHighSurrogate(static_cast<uint32_t>(out[out.size() - 2]))) {
+                out.pop_back();
+                out.pop_back();
+            } else {
+                out.pop_back();
+            }
+        }
+        if (out.size() < maxChars) {
+            out.push_back(L'…');
+        }
+    };
     bool lastSpace = true;
-    for (wchar_t c : text) {
+    size_t i = 0;
+    while (i < text.size()) {
+        const wchar_t c = text[i];
+        const uint32_t u = static_cast<uint32_t>(c);
         if (c == L'\r' || c == L'\n' || c == L'\t' || c == L' ') {
             if (!lastSpace && out.size() < maxChars) {
                 out.push_back(L' ');
                 lastSpace = true;
             }
+            ++i;
             continue;
         }
-        if (c < 0x20) continue;
+        if (u < 0x20u || u == 0x7Fu) {
+            ++i;
+            continue;
+        }
+        if (isHighSurrogate(u)) {
+            if (i + 1 < text.size() && isLowSurrogate(static_cast<uint32_t>(text[i + 1]))) {
+                if (out.size() + 2 > maxChars) {
+                    appendEllipsisSafe();
+                    break;
+                }
+                out.push_back(c);
+                out.push_back(text[i + 1]);
+                lastSpace = false;
+                i += 2;
+                continue;
+            }
+            // Lone high surrogate: replace safely with U+FFFD.
+            if (out.size() + 1 > maxChars) {
+                appendEllipsisSafe();
+                break;
+            }
+            out.push_back(kReplacementChar);
+            lastSpace = false;
+            ++i;
+            continue;
+        }
+        if (isLowSurrogate(u)) {
+            // Lone low surrogate: replace safely with U+FFFD.
+            if (out.size() + 1 > maxChars) {
+                appendEllipsisSafe();
+                break;
+            }
+            out.push_back(kReplacementChar);
+            lastSpace = false;
+            ++i;
+            continue;
+        }
         if (out.size() >= maxChars) {
-            if (maxChars >= 1) out.back() = L'…';
+            appendEllipsisSafe();
             break;
         }
         out.push_back(c);
         lastSpace = false;
+        ++i;
     }
     while (!out.empty() && out.back() == L' ')
         out.pop_back();
@@ -320,12 +516,10 @@ const ClipboardEntry* ClipboardHistory::recordText(std::wstring_view text, const
     ClipboardEntry entry;
     entry.kind = ClipboardKind::text;
     entry.byteSize = static_cast<uint64_t>(text.size() * sizeof(wchar_t));
-    if (text.size() > policy_.maxTextChars) {
-        entry.fullText.assign(text.substr(0, policy_.maxTextChars));
-        entry.truncated = true;
-    } else {
-        entry.fullText.assign(text);
-    }
+    bool truncated = false;
+    entry.fullText = sanitizeWideText(text, policy_.maxTextChars, &truncated);
+    entry.truncated = truncated;
+    if (entry.fullText.empty()) return nullptr;
     entry.preview = clipboardMakeTextPreview(entry.fullText);
     if (entry.preview.empty()) return nullptr;
     entry.sourceApp = privacy.sourceProcess;
@@ -664,11 +858,14 @@ bool ClipboardHistory::loadPinnedJson(std::string_view utf8Json) {
                         }
                         if (entry.id.empty()) entry.id = nextId();
                         if (entry.kind == ClipboardKind::text) {
-                            if (entry.fullText.size() > policy_.maxTextChars) {
-                                entry.fullText.resize(policy_.maxTextChars);
-                                entry.truncated = true;
+                            bool truncated = false;
+                            entry.fullText = sanitizeWideText(entry.fullText, policy_.maxTextChars, &truncated);
+                            if (truncated) entry.truncated = true;
+                            if (entry.preview.empty()) {
+                                entry.preview = clipboardMakeTextPreview(entry.fullText);
+                            } else {
+                                entry.preview = sanitizeWideText(entry.preview, 140);
                             }
-                            if (entry.preview.empty()) entry.preview = clipboardMakeTextPreview(entry.fullText);
                             entry.fingerprint = clipboardFingerprintText(entry.fullText);
                         } else if (entry.kind == ClipboardKind::files) {
                             if (entry.preview.empty()) entry.preview = clipboardMakeFilesPreview(entry.files);
