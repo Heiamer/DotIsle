@@ -1,8 +1,10 @@
 #include "store.h"
+#include "floating_menu.h"
 #include "ole_dnd.h"
 #include <shlobj.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/base.h>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -21,6 +23,84 @@ using namespace island;
 
 void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+constexpr wchar_t kOwnerClassName[] = L"DotIsle.QA.Win32Runtime.MenuOwner";
+constexpr UINT kMsgDestroyOwner = WM_APP + 2;
+
+LRESULT CALLBACK ownerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == kMsgDestroyOwner) {
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ensureOwnerClassRegistered() {
+    static bool registered = false;
+    if (registered) return;
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = ownerWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = kOwnerClassName;
+    if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        registered = true;
+    }
+}
+
+HWND createHiddenOwner() {
+    ensureOwnerClassRegistered();
+    HWND owner = CreateWindowExW(0, kOwnerClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 120, 80, nullptr, nullptr,
+                                 GetModuleHandleW(nullptr), nullptr);
+    expect(owner != nullptr, "failed to create hidden owner window");
+    return owner;
+}
+
+void testFloatingMenuLifecycle() {
+    std::vector<floating_menu::FloatingMenuItem> items;
+    items.push_back({1u, L"Option A", true, false, false, false});
+    items.push_back({2u, L"Option B", true, false, false, false});
+
+    floating_menu::FloatingMenuOptions opts{};
+    opts.dark = true;
+    opts.animationEnabled = false;
+    opts.accessibleName = L"QA Menu";
+
+    // 1A. Pending WM_QUIT(42) during modal floating menu must return promptly and preserve WM_QUIT(42).
+    {
+        HWND owner = createHiddenOwner();
+        PostQuitMessage(42);
+        const auto start = std::chrono::steady_clock::now();
+        const UINT choice = floating_menu::showFloatingMenu(owner, POINT{120, 120}, items, opts);
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        expect(choice == 0u, "showFloatingMenu should return 0 on WM_QUIT");
+        expect(elapsedMs < 5000, "showFloatingMenu took too long on WM_QUIT");
+
+        MSG quitMsg{};
+        const BOOL gotQuit = PeekMessageW(&quitMsg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
+        expect(gotQuit != FALSE, "WM_QUIT was swallowed by showFloatingMenu");
+        expect(quitMsg.wParam == 42u, "WM_QUIT wParam mismatch after showFloatingMenu");
+        DestroyWindow(owner);
+    }
+
+    // 1B. External DestroyWindow(owner) during modal floating menu must exit immediately without hanging.
+    {
+        HWND owner = createHiddenOwner();
+        expect(PostMessageW(owner, kMsgDestroyOwner, 0, 0) != FALSE, "failed to post DestroyWindow trigger");
+        const auto start = std::chrono::steady_clock::now();
+        const UINT choice = floating_menu::showFloatingMenu(owner, POINT{120, 120}, items, opts);
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        expect(choice == 0u, "showFloatingMenu should return 0 on external owner destroy");
+        expect(elapsedMs < 5000, "showFloatingMenu hung on external owner destroy");
+        MSG pending{};
+        while (PeekMessageW(&pending, owner, kMsgDestroyOwner, kMsgDestroyOwner, PM_REMOVE)) {
+            TranslateMessage(&pending);
+            DispatchMessageW(&pending);
+        }
+        expect(!IsWindow(owner), "owner window should be destroyed");
+    }
 }
 
 void testSaveJsonTransientSharingLockRetry() {
@@ -159,6 +239,8 @@ int main() {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     int code = 0;
     try {
+        testFloatingMenuLifecycle();
+        std::puts("[PASS] FloatingMenuLifecycle");
         testSaveJsonTransientSharingLockRetry();
         std::puts("[PASS] SaveJsonTransientSharingLockRetry");
         testFileDataObjectSetDataContract();
