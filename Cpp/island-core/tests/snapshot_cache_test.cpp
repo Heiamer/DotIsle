@@ -1,4 +1,5 @@
 #include "model.h"
+#include "sources.h"
 #include <winrt/base.h>
 #include <chrono>
 #include <cstdio>
