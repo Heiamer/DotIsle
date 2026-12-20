@@ -72,15 +72,11 @@ func couiPressMotion(c *ui.Context, reduced bool, e *ui.Element, enabled, capsul
 	if area <= 0 {
 		area = 4800
 	}
-	wasActive := st.m.IsActive()
-	st.m.SetPressed(e.Pressed(), capsule, float64(area))
-	if !wasActive && st.m.IsActive() {
-		st.lastAt = now
-	}
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.m.IsActive() {
 		stepCouiDt(dt, st.m.Step)
-		st.lastAt = now
 	}
+	st.lastAt = now
+	st.m.SetPressed(e.Pressed(), capsule, float64(area))
 	if sc := float32(st.m.Scale.Value); sc < 0.9995 || sc > 1.0005 {
 		e.Scale(sc, sc)
 	}
@@ -110,15 +106,11 @@ func couiSwitchSample(c *ui.Context, e ui.Element, key string, on, reduced bool)
 		return couiSwitchLocal{m: m, lastAt: now}
 	})
 	animate := !reduced && !c.Preferences().ReduceMotion
-	wasActive := st.m.IsActive()
-	st.m.SyncChecked(on, animate)
-	if !wasActive && st.m.IsActive() {
-		st.lastAt = now
-	}
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.m.IsActive() {
 		stepCouiDt(dt, st.m.Step)
-		st.lastAt = now
 	}
+	st.lastAt = now
+	st.m.SyncChecked(on, animate)
 	if st.m.IsActive() {
 		c.AnimationFrame()
 	}
@@ -144,15 +136,11 @@ func couiSeekBarSample(c *ui.Context, e ui.Element, key string, norm float64, dr
 		return couiSeekBarLocal{m: m, lastAt: now}
 	})
 	animate := !reduced && !c.Preferences().ReduceMotion
-	wasActive := st.m.IsActive()
-	st.m.SyncTarget(clamped, dragging, hovered, animate)
-	if !wasActive && st.m.IsActive() {
-		st.lastAt = now
-	}
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.m.IsActive() {
 		stepCouiDt(dt, st.m.Step)
-		st.lastAt = now
 	}
+	st.lastAt = now
+	st.m.SyncTarget(clamped, dragging, hovered, animate)
 	if st.m.IsActive() {
 		c.AnimationFrame()
 	}
@@ -177,15 +165,11 @@ func couiNavPillSample(c *ui.Context, e ui.Element, key string, target couimotio
 		return couiNavPillLocal{m: m, lastAt: now}
 	})
 	animate := !reduced && !c.Preferences().ReduceMotion
-	wasActive := st.m.IsActive()
-	st.m.SetTargetRect(target, animate)
-	if !wasActive && st.m.IsActive() {
-		st.lastAt = now
-	}
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.m.IsActive() {
 		stepCouiDt(dt, st.m.Step)
-		st.lastAt = now
 	}
+	st.lastAt = now
+	st.m.SetTargetRect(target, animate)
 	if st.m.IsActive() {
 		c.AnimationFrame()
 	}
@@ -222,18 +206,16 @@ func couiPageTransitionApply(c *ui.Context, p *Palette, e *ui.Element, pageIndex
 		st.lastAt = now
 		return
 	}
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.pt.Active {
+		stepCouiDt(dt, st.pt.Step)
+	}
+	st.lastAt = now
 	if mounted && st.inited && pageIndex != st.lastPage {
 		st.pt.Start(st.lastPage, pageIndex)
 		st.lastPage = pageIndex
-		st.lastAt = now
 	} else if !st.inited {
 		st.inited = true
 		st.lastPage = pageIndex
-		st.lastAt = now
-	}
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.pt.Active {
-		stepCouiDt(dt, st.pt.Step)
-		st.lastAt = now
 	}
 	if st.pt.Active {
 		offsetX := float32(st.pt.CurrentOffsetX) * 0.45
@@ -261,7 +243,10 @@ func couiOverscrollSample(c *ui.Context, e ui.Element, key string, scroll *ui.Sc
 	st := ui.Local(e, key, func() couiOverscrollLocal {
 		return couiOverscrollLocal{m: couimotion.NewCouiOverscroll(), lastY: scroll.Y, hasLast: true, lastAt: now}
 	})
-	wasActive := st.m.IsActive()
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.m.IsActive() {
+		stepCouiDt(dt, st.m.Step)
+	}
+	st.lastAt = now
 	if st.hasLast {
 		delta := scroll.Y - st.lastY
 		if scroll.Y <= 0 && delta < -0.5 {
@@ -270,17 +255,8 @@ func couiOverscrollSample(c *ui.Context, e ui.Element, key string, scroll *ui.Sc
 			st.m.ApplyOverscrollDelta(float64(-delta), float64(viewportH))
 		}
 	}
-	if !wasActive && st.m.IsActive() {
-		st.lastAt = now
-	}
 	st.lastY = scroll.Y
 	st.hasLast = true
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
-		if st.m.IsActive() {
-			stepCouiDt(dt, st.m.Step)
-		}
-		st.lastAt = now
-	}
 	if st.m.IsActive() {
 		c.AnimationFrame()
 		return float32(st.m.CurrentOffset())

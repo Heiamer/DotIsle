@@ -55,6 +55,9 @@ func (a *App) islandDisplayPicker(c *ui.Context, x, y, w, h float32) {
 		}
 	}).Label("显示器 · "+label).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Radius(10).Background(ui.Transparent).Border(0, ui.Transparent).TextColor(Col(t.secondary))
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
+		btn.Border(1, Col(t.border))
+	}
 	if btn.Hovered() {
 		btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 	}

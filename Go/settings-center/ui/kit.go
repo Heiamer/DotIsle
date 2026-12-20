@@ -392,12 +392,6 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	track := s.Outline
 	if on {
 		track = s.Primary
-	} else if !p.HighContrast {
-		if p.Dark {
-			track = 0x3A3A3D
-		} else {
-			track = 0xD2D6DC
-		}
 	}
 	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
 	hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(x, y, switchW, switchH)
@@ -416,12 +410,8 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 			thumbW := min(switchW-2*pad, knobD*widthScale)
 			maxTravel := switchW - 2*pad - thumbW
 			knobX := pad + clamp01F(progress)*maxTravel
-			thumbRGB := uint32(0xFFFFFF)
-			if p.HighContrast || (on && p.Dark) {
-				thumbRGB = s.OnPrimary
-			}
 			ui.Box(c.Key("switch-thumb-" + keyBase)).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).
-				Radius(knobD / 2).Background(Col(thumbRGB)).IgnoreInput(true)
+				Radius(knobD / 2).Background(Col(s.OnPrimary)).IgnoreInput(true)
 		})
 	})
 	return &e

@@ -293,7 +293,7 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 				}
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
-					a.settingsNavItemKeyed(c, t, "settings-cat-"+strconv.Itoa(i), "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*pitch, i == active, func() {
+					a.settingsNavItemKeyed(c, t, "settings-cat-"+strconv.Itoa(i), "设置分类 "+category.name, category.name, category.icon, w-20, float32(i)*pitch, i == active, true, func() {
 						if i != active {
 							a.openSettings(tab)
 						}
@@ -316,7 +316,7 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 					key = "settings-search-ctrl-" + item.targetID
 				}
 				a.settingsNavItemKeyed(c, t, key, "设置搜索结果 "+item.title, item.title, item.icon,
-					w-20, float32(i)*pitch, false, func() {
+					w-20, float32(i)*pitch, false, false, func() {
 						if item.targetID != "" {
 							a.openSettingsTarget(item.tab, item.targetID)
 						} else {
@@ -329,10 +329,10 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 }
 
 func (a *App) settingsNavItem(c *ui.Context, t *tokens60, label, name, icon string, w, y float32, selected bool, action func()) {
-	a.settingsNavItemKeyed(c, t, label, label, name, icon, w, y, selected, action)
+	a.settingsNavItemKeyed(c, t, label, label, name, icon, w, y, selected, false, action)
 }
 
-func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name, icon string, w, y float32, selected bool, action func()) {
+func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name, icon string, w, y float32, selected, useFloatingPill bool, action func()) {
 	ts := textScale(c)
 	itemH := sidebarItemHeight60(c)
 	ink, weight := t.text, 500
@@ -341,6 +341,15 @@ func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name,
 	if selected {
 		e.Current(ui.CurrentPage)
 		ink, weight = t.blue, 600
+		if !useFloatingPill {
+			if c.Preferences().HighContrast || a.Palette.HighContrast || t.spec.BorderSurface.Alpha >= 0.99 {
+				e.Background(Col(t.controlSelected)).Border(1, Col(t.border))
+			} else if t.dark {
+				e.Background(Col(t.control))
+			} else {
+				e.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+			}
+		}
 	} else if e.Hovered() {
 		e.Background(Col(t.hover))
 	}

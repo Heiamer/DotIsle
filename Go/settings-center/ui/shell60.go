@@ -1289,17 +1289,12 @@ func toggle60Enabled(c *ui.Context, t *tokens60, label string, x, y float32, on,
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(switchW).Height(switchH).Radius(switchH / 2).
 		Role(ui.RoleSwitch).Checked(on).Label(label)
 	var track ui.Color
-	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 	if enabled {
 		btn.Cursor(ui.CursorPointer)
 		if on {
 			track = Col(t.blue)
-		} else if hc {
-			track = Col(t.switchOff)
-		} else if t.dark {
-			track = Col(0x3A3A3D)
 		} else {
-			track = Col(0xD2D6DC)
+			track = Col(t.switchOff)
 		}
 	} else {
 		btn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
@@ -1318,13 +1313,9 @@ func toggle60Enabled(c *ui.Context, t *tokens60, label string, x, y float32, on,
 		thumbW := min(switchW-2*pad, knobD*widthScale)
 		maxTravel := switchW - 2*pad - thumbW
 		knobX := pad + clamp01F(progress)*maxTravel
-		knobRGB := uint32(0xFFFFFF)
-		if hc || (on && t.dark) {
-			knobRGB = t.onBlue
-		}
-		knobBg := Col(knobRGB)
+		knobBg := Col(t.onBlue)
 		if !enabled {
-			knobBg = AlphaCol(knobRGB, .72)
+			knobBg = AlphaCol(t.onBlue, .72)
 		}
 		ui.Box(c).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).Radius(knobD / 2).
 			Background(knobBg).IgnoreInput(true)

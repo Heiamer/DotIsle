@@ -334,7 +334,7 @@ func (a *App) leafEditRow(c *ui.Context, p *Palette, x, y, w float32, key, title
 	input := ui.TextInput(c.Key("leaf-edit-"+key), &st.text).Absolute().Left(x+24).Top(y+24).Width(w-184).Height(44).
 		FontSize(14).TextColor(Col(t.text)).Placeholder(hint).
 		Radius(22).Background(Col(t.inset)).Padding(0, 16, 0, 16)
-	if t.dark {
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
 		input.Border(1, Col(t.border))
 	}
 	st.focused = input.Focused()
@@ -902,7 +902,7 @@ func (a *App) soundSection(c *ui.Context, p *Palette, x, y, w float32, index int
 	if open {
 		box := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(76).
 			Radius(themes.RadiusCard60).Background(Col(t.rowActive))
-		if t.dark {
+		if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
 			box.Border(1, Col(t.border))
 		}
 		subInk = t.text

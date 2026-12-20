@@ -176,7 +176,7 @@ func (a *App) hydrationPlanRows(c *ui.Context, p *Palette, x, y, w float32, valu
 		input := ui.TextInput(c.Key("plugin-hydr-"+item.key), &item.draft.text).Absolute().Left(left).Top(y+156).Width(fieldWidth).Height(40).
 			FontSize(14).TextColor(Col(t.text)).Label(item.label).MaxLength(5).
 			Radius(20).Background(Col(t.inset)).Padding(0, 14, 0, 14)
-		if t.dark {
+		if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
 			input.Border(1, Col(t.border))
 		}
 		if input.Focused() {
@@ -258,7 +258,7 @@ func (a *App) reminderPluginRows(c *ui.Context, x, y, w float32) float32 {
 		input := ui.TextInput(c.Key("plugin-rem-min-"+plugin.id), &f.text).Absolute().Left(x+22).Top(y+78).Width(fieldWidth).Height(40).
 			FontSize(14).TextColor(Col(t.text)).Placeholder("1–1440 分钟").Label(plugin.name+"间隔分钟数").
 			Radius(20).Background(Col(t.inset)).Padding(0, 14, 0, 14)
-		if t.dark {
+		if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 || t.dark {
 			input.Border(1, Col(t.border))
 		}
 		if input.Focused() {

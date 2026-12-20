@@ -136,7 +136,7 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 		clearVariant := 1
 		if confirmClear {
 			clearLabel = "确认清理？"
-			clearVariant = 2
+			clearVariant = 0
 		}
 		Button60(c, &t, "notice-clear", w-144, 0, 144, 40, clearLabel, "delete", clearVariant, len(events) > 0, func() {
 			if time.Since(noticeClearArmAt) < 4*time.Second {

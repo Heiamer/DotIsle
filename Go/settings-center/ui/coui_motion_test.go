@@ -104,3 +104,36 @@ func TestCouiPopoverMotionSettlesWithin400msNoScaleResidue(t *testing.T) {
 		t.Fatalf("expected exact 360x540 bounds after 400ms settle, got ok=%v rect=%+v", ok, card)
 	}
 }
+
+func TestCouiSwitchWakeAfterIdleStartsAtFrameZero(t *testing.T) {
+	on := false
+	var lastProgress float32
+	view := func(c *ui.Context) {
+		box := ui.Box(c.Key("switch-wake-host")).Absolute().Left(0).Top(0).Width(44).Height(24)
+		lastProgress, _ = couiSwitchSample(c, box, "coui-switch-wake", on, false)
+	}
+	tt := ui.NewTester(view, 200, 100)
+	tt.Frame()
+	if lastProgress != 0 {
+		t.Fatalf("expected initial off progress=0, got %v", lastProgress)
+	}
+	// Simulate 5 seconds of idle time, then toggle on.
+	tt.Advance(5 * time.Second)
+	on = true
+	tt.Frame()
+	if lastProgress != 0 {
+		t.Fatalf("expected frame-0 wake progress=0 without idle dt jump, got %v", lastProgress)
+	}
+	// Advance 16ms: spring should now be in flight.
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	if lastProgress <= 0 || lastProgress >= 1 {
+		t.Fatalf("expected mid-flight progress in (0,1) after 16ms, got %v", lastProgress)
+	}
+	// Advance 800ms: spring should settle cleanly at 1.0.
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if lastProgress != 1 {
+		t.Fatalf("expected settled progress=1 after 800ms, got %v", lastProgress)
+	}
+}

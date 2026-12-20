@@ -96,16 +96,9 @@ func persistentSwitchRow60(c *ui.Context, t *tokens60, key, title string, x, y, 
 		ui.Box(c).Absolute().Left(16).Top(0).Width(w - 94).Height(h).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
 			ui.Text(c, title).Font(textFamily60(title)).FontSize(14).FixedLineHeight(19).TextColor(Col(t.text)).FontWeight(500).SingleLine()
 		})
-		hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 		track := t.switchOff
 		if on {
 			track = t.blue
-		} else if !hc {
-			if t.dark {
-				track = 0x3A3A3D
-			} else {
-				track = 0xD2D6DC
-			}
 		}
 		trackX := w - 16 - switchW
 		trackY := (h - switchH) / 2
@@ -114,12 +107,8 @@ func persistentSwitchRow60(c *ui.Context, t *tokens60, key, title string, x, y, 
 		thumbW := min(switchW-2*pad, knobD*widthScale)
 		maxTravel := switchW - 2*pad - thumbW
 		knobX := pad + clamp01F(progress)*maxTravel
-		knobRGB := uint32(0xFFFFFF)
-		if hc || (on && t.dark) {
-			knobRGB = t.onBlue
-		}
 		ui.Box(c).Absolute().Left(trackX + knobX).Top(trackY + pad).Width(thumbW).Height(knobD).Radius(knobD / 2).
-			Background(Col(knobRGB)).NoShadow().IgnoreInput(true)
+			Background(Col(t.onBlue)).NoShadow().IgnoreInput(true)
 	})
 }
 
