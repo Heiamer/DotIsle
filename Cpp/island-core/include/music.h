@@ -289,7 +289,7 @@ struct ActivityLayout {
         case Card::todo:
             return apple_hig::adaptiveExpandedHeight(std::min<size_t>(card.todoRows.size(), 3u), false, false);
         case Card::inbox:
-            return apple_hig::adaptiveExpandedHeight(std::min<size_t>(card.inboxRows.size(), 3u), false, false);
+            return apple_hig::adaptiveExpandedHeight(std::min<size_t>(card.inboxRows.size(), 3u), true, false);
         case Card::shelf:
             return apple_hig::adaptiveExpandedHeight(
                 card.shelfRows.empty() ? 0u : (card.shelfRows.size() <= 2u ? 1u : 2u), true, false);

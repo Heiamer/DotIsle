@@ -347,19 +347,33 @@ func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h 
 
 func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, 16)
+	compact := w < 360
 	cover := float32(152)
+	coverX, coverY := x+20, y+(h-cover)/2
+	coverRadius := float32(16)
+	rightX, rightW := x+190, w-210
+	bodyX, bodyW := rightX, rightW
+	if compact {
+		cover = 72
+		coverX, coverY = x+16, y+16
+		coverRadius = 12
+		rightX, rightW = x+100, max(float32(80), w-116)
+		bodyX, bodyW = x+16, max(float32(120), w-32)
+	}
 	if bmp := a.coverBitmap(); bmp != nil {
-		ui.Image(c, bmp).Absolute().Left(x + 20).Top(y + (h-cover)/2).Width(cover).Height(cover).Fit(ui.Cover).Radius(16)
+		ui.Image(c, bmp).Absolute().Left(coverX).Top(coverY).Width(cover).Height(cover).Fit(ui.Cover).Radius(coverRadius)
 	} else {
-		// P0-4：无封面时采用内嵌槽底色与居中 28px 音符图标（text.tertiary）
-		box := ui.Box(c).Absolute().Left(x + 20).Top(y + (h-cover)/2).Width(cover).Height(cover).Radius(16).
+		// P0-4：无封面时采用内嵌槽底色与居中音符图标（text.tertiary）
+		iconSz := float32(28)
+		if compact {
+			iconSz = 22
+		}
+		box := ui.Box(c).Absolute().Left(coverX).Top(coverY).Width(cover).Height(cover).Radius(coverRadius).
 			Background(Col(t.inset))
 		box.Children(func() {
-			icon60(c, "music_note", cover/2-14, cover/2-14, 28, t.muted)
+			icon60(c, "music_note", (cover-iconSz)/2, (cover-iconSz)/2, iconSz, t.muted)
 		})
 	}
-	rightX := x + 190
-	rightW := w - 210
 
 	hasTrack := a.hasTrack()
 	playing := hasTrack && a.playing()
@@ -377,28 +391,48 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		dot = t.green
 	}
 	// §6.1 删除右上黑色胶囊，改用纯文字（sem.health 圆点 + 12 secondary “● 岛上播放中”）
-	pillTw := textWidth60(pillText, 12) + 4
-	statusW := rightW - pillTw - 24
-	if statusW < 100 {
-		statusW = 100
+	statusY := y + 20
+	if compact {
+		statusY = y + 16
 	}
-	label60(c, status, rightX, y+20, 12, statusInk, 400, statusW)
-	dotX := rightX + rightW - pillTw - 12
-	ui.Box(c).Absolute().Left(dotX).Top(y + 26).Width(6).Height(6).Radius(3).Background(Col(dot)).IgnoreInput(true)
-	rightLabel60(c, pillText, rightX+rightW-pillTw, y+20, pillTw, 12, t.secondary, false)
+	pillTw := textWidth60(pillText, 12) + 4
+	if rightW >= pillTw+74 {
+		statusW := max(float32(48), rightW-pillTw-18)
+		label60(c, status, rightX, statusY, 12, statusInk, 400, statusW)
+		dotX := rightX + rightW - pillTw - 12
+		ui.Box(c).Absolute().Left(dotX).Top(statusY + 6).Width(6).Height(6).Radius(3).Background(Col(dot)).IgnoreInput(true)
+		rightLabel60(c, pillText, rightX+rightW-pillTw, statusY, pillTw, 12, t.secondary, false)
+	} else {
+		label60(c, status, rightX, statusY, 12, statusInk, 400, rightW)
+	}
 
-	heading60(c, a.trackTitle(), rightX, y+44, 20, t.text, rightW)
+	if compact {
+		heading60(c, a.trackTitle(), rightX, y+38, 17, t.text, rightW)
+	} else {
+		heading60(c, a.trackTitle(), rightX, y+44, 20, t.text, rightW)
+	}
 	artist := a.trackArtist()
 	if player := stateString(a.State, "", "player"); player != "" && a.hasTrack() {
 		artist += " · " + player
 	}
-	label60(c, artist, rightX, y+74, 13, t.secondary, 400, rightW)
+	if compact {
+		label60(c, artist, rightX, y+67, 12, t.secondary, 400, rightW)
+	} else {
+		label60(c, artist, rightX, y+75, 13, t.secondary, 400, rightW)
+	}
 
 	line := stateString(a.lyricFrame(), "歌词会在歌曲播放后自动匹配", "currentLine")
 	translation := stateString(a.lyricFrame(), "", "currentTranslation")
-	label60(c, line, rightX, y+100, 13, t.text, 500, rightW)
-	if translation != "" {
-		label60(c, translation, rightX, y+121, 13, t.secondary, 400, rightW)
+	if compact {
+		label60(c, line, bodyX, y+96, 13, t.text, 500, bodyW)
+		if translation != "" {
+			label60(c, translation, bodyX, y+118, 12, t.secondary, 400, bodyW)
+		}
+	} else {
+		label60(c, line, bodyX, y+100, 13, t.text, 500, bodyW)
+		if translation != "" {
+			label60(c, translation, bodyX, y+121, 13, t.secondary, 400, bodyW)
+		}
 	}
 
 	position, duration := a.interpolatedPosition(), float64(0)
@@ -414,11 +448,14 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	if !a.Connected {
 		timeInk = t.muted
 	}
-	label60(c, clock60(position), rightX, y+148, 12, timeInk, 400, 42)
-	rightLabel60(c, clock60(duration), rightX+rightW-42, y+148, 42, 12, timeInk, false)
-	a.overviewSeekbar60(c, t, rightX+38, y+147, rightW-80, 20, fraction, canSeek, func(f float64) {
-		a.seekTo(f, duration)
-	})
+	const timeW float32 = 40
+	label60(c, clock60(position), bodyX, y+148, 12, timeInk, 400, timeW)
+	rightLabel60(c, clock60(duration), bodyX+bodyW-timeW, y+148, timeW, 12, timeInk, false)
+	if seekW := bodyW - timeW*2 - 4; seekW > 16 {
+		a.overviewSeekbar60(c, t, bodyX+timeW+2, y+147, seekW, 20, fraction, canSeek, func(f float64) {
+			a.seekTo(f, duration)
+		})
+	}
 
 	transportEnabled := a.Connected && hasTrack
 	toggleLabel := "继续播放"
@@ -435,9 +472,13 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		{2, toggleLabel, transportEnabled, func() { a.mediaCommand("toggle") }},
 		{3, "下一首", transportEnabled, func() { a.mediaCommand("next") }},
 	}
-	// §6.1 三控键（24px）居中右侧内容区
+	// §6.1 三控键（24px）居中内容区，窄卡下预留右侧“展开到岛”按钮空间避免重叠
 	groupW := float32(len(controls)*36 + (len(controls)-1)*18)
-	startX := rightX + (rightW-groupW)/2
+	controlsAvailW := bodyW
+	if compact {
+		controlsAvailW = max(groupW, bodyW-40)
+	}
+	startX := bodyX + max(float32(0), (controlsAvailW-groupW)/2)
 	for i, control := range controls {
 		bx := startX + float32(i)*54
 		ink := t.text
@@ -462,7 +503,7 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		}
 	}
 	// 右下角改为可点击“展开到岛”图标按钮（带 tooltip）
-	expandBtn := ui.ButtonBase(c).Absolute().Left(rightX + rightW - 32).Top(y + 180).Width(32).Height(32).Radius(8).
+	expandBtn := ui.ButtonBase(c).Absolute().Left(bodyX + bodyW - 32).Top(y + 180).Width(32).Height(32).Radius(8).
 		Label("展开到岛")
 	expandInk := t.secondary
 	if a.Connected {
@@ -497,9 +538,9 @@ func (a *App) musicCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	})
 	if a.Connected && expandBtn.Hovered() {
 		tipW := float32(72)
-		ui.Box(c).Absolute().Left(rightX + rightW - tipW).Top(y + 148).Width(tipW).Height(24).Radius(6).
+		ui.Box(c).Absolute().Left(bodyX + bodyW - tipW).Top(y + 148).Width(tipW).Height(24).Radius(6).
 			Background(Col(t.control)).IgnoreInput(true)
-		centered60(c, "展开到岛", rightX+rightW-tipW, y+148, tipW, 24, 12, t.text, 500).IgnoreInput(true)
+		centered60(c, "展开到岛", bodyX+bodyW-tipW, y+148, tipW, 24, 12, t.text, 500).IgnoreInput(true)
 	}
 }
 
@@ -630,11 +671,16 @@ func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	if known {
 		todayText = compactDuration60(today)
 	}
-	heading60(c, "今日用机时长", x+20, y+14, 15, t.text, 160)
-	rightLabel60(c, todayText, x+w-176, y+14, 156, 18, t.text, true)
-	label60(c, "00:00 至 23:00 活跃与专注分布", x+20, y+34, 12, t.secondary, 400, 220)
-	// 图例置于标题大数字下方右侧：留出清晰垂直间距避免与大数字底边重叠
-	legendY := y + 36
+	innerW := max(float32(120), w-40)
+	metricW := min(float32(156), max(float32(84), innerW*0.42))
+	titleW := max(float32(60), innerW-metricW-10)
+	heading60(c, "今日用机时长", x+20, y+14, 15, t.text, titleW)
+	rightLabel60(c, todayText, x+w-20-metricW, y+14, metricW, 18, t.text, true)
+
+	// 副标题与图例置于标题和大数字下方（DirectWrite 18pt 实测高 ~26 DIP），留足垂直与水平间距
+	legendY := y + 44
+	subW := min(float32(220), max(float32(48), w-152))
+	label60(c, "00:00 至 23:00 活跃与专注分布", x+20, legendY, 12, t.secondary, 400, subW)
 	ui.Box(c).Absolute().Left(x + w - 122).Top(legendY + 5).Width(6).Height(6).Radius(3).
 		Background(Col(t.green)).IgnoreInput(true)
 	label60(c, "活跃", x+w-112, legendY, 12, t.secondary, 400, 36)
@@ -654,10 +700,21 @@ func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		ui.Box(c).Absolute().Left(x + 20 + float32(i)*(tileW+12)).Top(tileY).Width(tileW).Height(42).Radius(10).
 			Background(Col(t.inset)).IgnoreInput(true)
 	}
-	label60(c, "深度专注", x+32, tileY+13, 12, t.secondary, 400, 72)
+	tilePad := float32(12)
+	if tileW < 150 {
+		tilePad = 8
+	}
+	tileInner := max(float32(40), tileW-tilePad*2)
+	tileValW := min(float32(82), max(float32(44), tileInner*0.52))
+	tileLblW := max(float32(30), tileInner-tileValW-4)
+
+	tile0X := x + 20
+	label60(c, "深度专注", tile0X+tilePad, tileY+13, 12, t.secondary, 400, tileLblW)
 	focusMs := a.focusToday60()
-	rightLabel60(c, compactDuration60(focusMs), x+20+tileW-94, tileY+11, 82, 15, t.text, true)
-	label60(c, "较昨日", x+32+tileW+12, tileY+13, 12, t.secondary, 400, 60)
+	rightLabel60(c, compactDuration60(focusMs), tile0X+tileW-tilePad-tileValW, tileY+11, tileValW, 15, t.text, true)
+
+	tile1X := x + 20 + tileW + 12
+	label60(c, "较昨日", tile1X+tilePad, tileY+13, 12, t.secondary, 400, tileLblW)
 	compare := "暂无对比"
 	color := t.muted
 	if yesterday, ok := stateFloat(screen, "yesterdayMs"); ok && yesterday > 0 {
@@ -670,7 +727,7 @@ func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 			color = t.red
 		}
 	}
-	rightLabel60(c, compare, x+32+2*tileW-94, tileY+11, 82, 15, color, true)
+	rightLabel60(c, compare, tile1X+tileW-tilePad-tileValW, tileY+11, tileValW, 15, color, true)
 }
 
 func (a *App) usageChart60(c *ui.Context, t *tokens60, x, y, w, h float32) {
@@ -1106,8 +1163,8 @@ func (a *App) todoByID60(id string) (goTodo, bool) {
 
 func (a *App) dial60(c *ui.Context, t *tokens60, x, y, size float32, fraction float64, value, subtitle string) {
 	a.focusRing60(c, t, x, y, size, fraction)
-	centeredWeight60(c, value, x, y+size/2-26, size, 42, 34, t.text, 600)
-	centered60(c, subtitle, x, y+size/2+18, size, 20, 12, t.secondary, 400)
+	centeredWeight60(c, value, x, y+size/2-30, size, 42, 34, t.text, 600)
+	centered60(c, subtitle, x, y+size/2+20, size, 20, 12, t.secondary, 400)
 }
 
 // ---------------------------------------------------------------------------
@@ -1187,8 +1244,8 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 			ram = fmt.Sprintf("%.0f%%", m.memory)
 		}
 		icon60(c, "memory", x+16, iconTop, 16, t.blue)
-		label60(c, "CPU  "+cpu, x+44, textTop, 13, t.text, 500, w/2-38)
-		rightLabel60(c, "内存  "+ram, x+w/2, textTop, w/2-16, 13, t.text, false)
+		label60(c, "CPU  "+cpu, x+44, textTop, 13, t.text, 500, max(float32(40), w/2-48))
+		rightLabel60(c, "内存  "+ram, x+w/2+4, textTop, max(float32(40), w/2-20), 13, t.text, false)
 	case "weather":
 		weather, _ := a.State["weather"].(map[string]any)
 		city := stateString(weather, "", "city")
@@ -1222,7 +1279,7 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 				labelInk, actionInk = t.muted, t.muted
 				action = "需连接灵动岛"
 			}
-			label60(c, label, x+44, textTop, 13, labelInk, 400, w-132).IgnoreInput(true)
+			label60(c, label, x+44, textTop, 13, labelInk, 400, max(float32(40), w-160)).IgnoreInput(true)
 			rightLabel60(c, action, x+w-108, textTop, 92, 12, actionInk, false).IgnoreInput(true)
 			return
 		}
@@ -1230,7 +1287,7 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 		if !a.Connected {
 			cityInk, rightInk = t.muted, t.muted
 		}
-		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, cityInk, 400, w-122).IgnoreInput(true)
+		label60(c, fmt.Sprintf("%s %d° %s", city, int(math.Round(temp)), weatherLabel60(weather)), x+44, textTop, 13, cityInk, 400, max(float32(40), w-144)).IgnoreInput(true)
 		high, hok := stateFloat(weather, "high")
 		low, lok := stateFloat(weather, "low")
 		right := "实时"
@@ -1264,7 +1321,7 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 			}
 		}
 		icon60(c, icon, x+16, iconTop, 16, t.text)
-		label60(c, name, x+44, textTop, 13, t.text, 400, w-128)
+		label60(c, name, x+44, textTop, 13, t.text, 400, max(float32(40), w-140))
 		if known {
 			ring60(c, x+w-34, y+(h-18)/2, 18, 2.2, pct/100, ink, t.inset)
 			rightLabel60(c, fmt.Sprintf("%.0f%%", pct), x+w-88, textTop, 46, 13, ink, true)
