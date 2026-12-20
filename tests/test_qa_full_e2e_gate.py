@@ -1549,6 +1549,208 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertEqual(leak_case.status, "FAIL")
             self.assertIn("句柄泄漏", leak_case.detail)
 
+    def test_dual_process_persist_sync_restart_splash_wait_and_single_retry(self) -> None:
+        scenarios = (
+            ("transient-splash-passes-on-retry", "PASS", 3),
+            ("persistent-splash-fails-after-one-retry", "FAIL", 3),
+            ("non-splash-overlap-fails-without-retry", "FAIL", 2),
+        )
+        for scenario, expected_status, expected_center_probes in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                island_exe = tmp_dir / "LyricIsland.exe"
+                center_exe = tmp_dir / "LyricIsland.Center.exe"
+                island_exe.write_bytes(b"fake-island")
+                center_exe.write_bytes(b"fake-center")
+
+                procs: list[FakeProcess] = []
+                data_dir_ref: list[Path] = []
+                pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+                sleep_calls: list[float] = []
+
+                def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                    data_dir_ref.append(Path(env["LYRICISLAND_NATIVE_DATA"]))
+                    p = FakeProcess(pid=7600 + len(procs))
+                    procs.append(p)
+                    return p
+
+                def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                    if command == "state":
+                        return {"success": True, "settings": dict(pipe_state)}
+                    if command == "update":
+                        pipe_state[value["key"]] = value["value"]
+                        (data_dir_ref[-1] / "settings.json").write_text(
+                            json.dumps({"SettingsTheme": value["value"]}), encoding="utf-8"
+                        )
+                        return {"success": True}
+                    if command == "exit":
+                        for proc in procs:
+                            if proc.poll() is None:
+                                proc._returncode = 0
+                        return {"success": True}
+                    return {"success": False}
+
+                center_probe_calls = 0
+
+                def make_overlap_nodes(second_name: str) -> list[dict[str, Any]]:
+                    return [
+                        {
+                            "name": "上手引导",
+                            "automation_id": "guide",
+                            "control_type": "ControlType.Button",
+                            "depth": 1,
+                            "parent_index": 0,
+                            "offscreen": False,
+                            "bounding_rect": {
+                                "left": 120,
+                                "top": 120,
+                                "right": 320,
+                                "bottom": 180,
+                                "width": 200,
+                                "height": 60,
+                            },
+                        },
+                        {
+                            "name": second_name,
+                            "automation_id": "overlay",
+                            "control_type": "ControlType.Button",
+                            "depth": 1,
+                            "parent_index": 0,
+                            "offscreen": False,
+                            "bounding_rect": {
+                                "left": 100,
+                                "top": 80,
+                                "right": 1100,
+                                "bottom": 800,
+                                "width": 1000,
+                                "height": 720,
+                            },
+                        },
+                    ]
+
+                def fake_uia_probe(pid: int, **kwargs: Any) -> e2e.uia_e2e.ProcessUiaProbeResult:
+                    nonlocal center_probe_calls
+                    mode = str(kwargs.get("mode", "center"))
+                    interact = bool(kwargs.get("interact", False))
+                    if mode == "center":
+                        center_probe_calls += 1
+                        uia_nodes: list[dict[str, Any]] = []
+                        if center_probe_calls == 2:
+                            if scenario in (
+                                "transient-splash-passes-on-retry",
+                                "persistent-splash-fails-after-one-retry",
+                            ):
+                                uia_nodes = make_overlap_nodes("跳过开屏动画")
+                            else:
+                                uia_nodes = make_overlap_nodes("常规按钮")
+                        elif center_probe_calls == 3 and scenario == "persistent-splash-fails-after-one-retry":
+                            uia_nodes = make_overlap_nodes("跳过开屏动画")
+                        payload = {
+                            "pid": pid,
+                            "probe_error": "",
+                            "windows": [
+                                {
+                                    "hwnd": 0x4200,
+                                    "hwnd_hex": "0x4200",
+                                    "pid": pid,
+                                    "class_name": "MyGoWindowClass",
+                                    "title": "点屿 · 控制中心",
+                                    "visible": True,
+                                    "minimized": False,
+                                    "ex_style": 0,
+                                    "rect": {
+                                        "left": 100,
+                                        "top": 80,
+                                        "right": 1300,
+                                        "bottom": 840,
+                                        "width": 1200,
+                                        "height": 760,
+                                    },
+                                    "responsive_before": True,
+                                    "responsive_after": True,
+                                    "uia_root": {
+                                        "name": "点屿 · 控制中心",
+                                        "control_type": "ControlType.Window",
+                                        "depth": 0,
+                                    },
+                                    "uia_nodes": uia_nodes,
+                                    "interaction": {
+                                        "performed": interact,
+                                        "post_wm_null_responsive": True,
+                                        "control_action": {
+                                            "attempted": interact,
+                                            "succeeded": interact,
+                                            "probe_kind": "uia_toggle" if interact else "",
+                                            "pattern": "TogglePattern" if interact else "",
+                                            "control_name": "深色模式" if interact else "",
+                                            "control_type": "ControlType.CheckBox" if interact else "",
+                                            "state_before": "Off" if interact else "",
+                                            "state_after": "On" if interact else "",
+                                            "fallback_used": False,
+                                        },
+                                    },
+                                }
+                            ],
+                        }
+                    else:
+                        payload = {
+                            "pid": pid,
+                            "probe_error": "",
+                            "windows": [
+                                {
+                                    "hwnd": 0x3200,
+                                    "hwnd_hex": "0x3200",
+                                    "pid": pid,
+                                    "class_name": "LyricIslandHostWindow",
+                                    "title": "点屿 · DotIsle",
+                                    "visible": True,
+                                    "rect": {
+                                        "left": 700,
+                                        "top": 12,
+                                        "right": 1100,
+                                        "bottom": 52,
+                                        "width": 400,
+                                        "height": 40,
+                                    },
+                                    "responsive_before": True,
+                                    "uia_root": {
+                                        "name": "点屿 · DotIsle",
+                                        "control_type": "ControlType.Window",
+                                        "depth": 0,
+                                    },
+                                    "uia_nodes": [],
+                                }
+                            ],
+                        }
+                    return e2e.uia_e2e.parse_uia_probe_json(json.dumps(payload, ensure_ascii=False), pid=pid)
+
+                config = e2e.GateConfig(
+                    island_exe=island_exe,
+                    center_exe=center_exe,
+                    require_center=True,
+                    expect_center_gui=True,
+                    startup_hold_s=0.01,
+                    shutdown_timeout_s=1.0,
+                )
+                res = e2e.run_dual_process_persist_sync_restart_check(
+                    config,
+                    tmp_dir / "work",
+                    launcher=fake_launcher,
+                    pipe_requester=fake_pipe,
+                    sleep_fn=sleep_calls.append,
+                    uia_probe=fake_uia_probe,
+                    is_windows=True,
+                )
+                self.assertEqual(res.status, expected_status, res.detail)
+                self.assertEqual(center_probe_calls, expected_center_probes)
+                self.assertIn(2.2, sleep_calls)
+                if expected_center_probes == 3:
+                    self.assertIn(1.0, sleep_calls)
+                else:
+                    self.assertNotIn(1.0, sleep_calls)
+                for p in procs:
+                    self.assertIsNotNone(p.poll(), f"场景 {scenario} 后进程 pid={p.pid} 存在残留")
+
 
 if __name__ == "__main__":
     unittest.main()

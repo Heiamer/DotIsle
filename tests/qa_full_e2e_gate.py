@@ -2335,7 +2335,7 @@ def run_dual_process_persist_sync_restart_check(
             )
 
         center_proc_2 = gui_launcher([str(config.center_exe), "--page=settings"], env_phase2, config.center_exe.parent)
-        sleep_fn(min(1.0, config.startup_hold_s))
+        sleep_fn(max(2.2, min(2.5, config.startup_hold_s)))
         if island_proc_2.poll() is not None:
             raise RuntimeError(f"重启拉起控制中心后 LyricIsland.exe 异常退出（exit={island_proc_2.poll()}）")
         if center_proc_2.poll() is not None:
@@ -2366,6 +2366,22 @@ def run_dual_process_persist_sync_restart_check(
             process_exit_code=center_proc_2.poll(),
             require_interaction=False,
         )
+        if not ok_center_2 and "跳过开屏动画" in detail_center_2:
+            sleep_fn(1.0)
+            center_probe_2 = probe_fn(
+                center_proc_2.pid,
+                mode="center",
+                wait_timeout_s=wait_timeout_s,
+                min_width=uia_e2e.CENTER_MIN_WIDTH,
+                min_height=uia_e2e.CENTER_MIN_HEIGHT,
+                interact=False,
+            )
+            ok_center_2, detail_center_2 = uia_e2e.evaluate_center_uia_probe(
+                "settings",
+                center_probe_2,
+                process_exit_code=center_proc_2.poll(),
+                require_interaction=False,
+            )
         if not ok_center_2:
             raise RuntimeError(f"重启后控制中心 UIA 窗口发现校验失败：{detail_center_2}")
 

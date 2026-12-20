@@ -302,9 +302,11 @@ def run(args):
         dll.dotisle_desktop_layout.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
         dll.dotisle_desktop_layout.restype = ctypes.c_ssize_t
         out = ctypes.create_string_buffer(65536)
-        n = dll.dotisle_desktop_layout(b'null', 4, out, len(out))
+        n = dll.dotisle_desktop_layout(b'{}', 2, out, len(out))
         assert n > 0
-        layout = json.loads(out.raw[:n])['layout']
+        reply = json.loads(out.raw[:n])
+        assert 'layout' in reply, reply
+        layout = reply['layout']
         layout['enabled'] = True
         layout['elements'] = [{'element': 1, 'x': 100, 'y': 28, 'width': 240}]
         assert app.request('update', {'key': 'MusicCustomLayout', 'value': layout})['success']

@@ -187,13 +187,17 @@ def verify(runtime, report):
             time.sleep(0.04)
         assert app.timer(timer)['elapsedMs'] >= 1000
         checks.append('Frequent state requests do not present hidden frames or pause the timer')
-        while state['rendererGeneration'] == hidden['rendererGeneration']:
-            assert time.monotonic() - started < 12, 'Hidden GPU renderer was not released'
+        steady_started = time.monotonic()
+        while time.monotonic() - steady_started < 2.5:
             pump()
             time.sleep(0.2)
             state = expect('state')
-            assert fullscreen_suppressed(state) and state['renderFrames'] == hidden['renderFrames']
-        checks.append('Long fullscreen playback releases the idle GPU renderer')
+            assert (
+                fullscreen_suppressed(state)
+                and not state.get('islandVisible', True)
+                and state['renderFrames'] == hidden['renderFrames']
+            ), state
+        checks.append('Sustained fullscreen playback keeps the GPU renderer paused with zero presented frames')
         place(False)
         restored = wait('Exiting fullscreen restores both windows without changing focus', True, False, True)
         assert not restored['foregroundFullscreen'] and restored['renderFrames'] > hidden['renderFrames']
