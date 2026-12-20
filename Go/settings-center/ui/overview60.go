@@ -360,11 +360,12 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	cursor := y
 	if !a.layout.QuickStartDismissed {
 		cursor += a.quickStartBanner60(c, &t, x, cursor, w) + gap
-	} else {
-		cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
 	}
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
+		if a.layout.QuickStartDismissed {
+			cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
+		}
 		label60(c, "没有显示的概览卡片", x, cursor+18, 14, t.secondary, 400, w)
 		return cursor + 54*ts
 	}
@@ -384,9 +385,12 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 			a.overviewItem60(c, &t, key, x, cursor, w, height)
 			cursor += height + gap
 		}
+		if a.layout.QuickStartDismissed {
+			cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
+		}
 		return cursor - gap
 	}
-	for _, group := range []struct {
+	for groupIdx, group := range []struct {
 		keys    []string
 		columns int
 		height  float32
@@ -411,6 +415,9 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, rowH)
 			}
 			cursor += rowH + gap
+		}
+		if groupIdx == 1 && a.layout.QuickStartDismissed {
+			cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
 		}
 	}
 	return cursor - gap
