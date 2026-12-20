@@ -17,10 +17,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GO_DIR = REPO_ROOT / "Go" / "settings-center"
 FMT_DIRS = (
+    "applog",
     "cmd",
     "consent",
     "desktop",
+    "diagnostics",
     "docs",
+    "i18n",
     "island",
     "localapi",
     "lyrics",

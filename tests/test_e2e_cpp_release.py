@@ -1,0 +1,252 @@
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "build"))
+import e2e_cpp_release as e2e  # noqa: E402
+import sign_manifest as sm  # noqa: E402
+
+
+def _make_pinned_header(path: Path, entries: list[tuple[str, str | None]]) -> Path:
+    parts = []
+    for key_id, xy_hex in entries:
+        if xy_hex is None:
+            parts.append(f'    {{"{key_id}", {{}}}},')
+        else:
+            byte_list = ", ".join(f"0x{b:02x}" for b in bytes.fromhex(xy_hex))
+            parts.append(f'    {{"{key_id}", {{{byte_list}}}}},')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "inline constexpr std::array<PinnedPublicKey, 2> kPinnedManifestKeys{{\n" + "\n".join(parts) + "\n}};\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+class _FakeResponse:
+    def __init__(self, payload: bytes):
+        self._buf = io.BytesIO(payload)
+
+    def read(self, n: int = -1) -> bytes:
+        return self._buf.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class CheckAssetsGateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.version = "5.6.3"
+        self.assets = self.root / "assets"
+        self.assets.mkdir()
+        self.priv_pem, _, self.pub_hex = sm.generate_keypair_pem()
+        self.other_priv, _, _ = sm.generate_keypair_pem()
+        self.header = _make_pinned_header(
+            self.root / "Cpp" / "island-core" / "src" / "updater_security.h",
+            [("dotisle-ota-2026-primary", self.pub_hex), ("dotisle-ota-2026-next", None)],
+        )
+
+        # Create dummy release payload referenced by manifests
+        self.archive = self.assets / f"DotIsle-{self.version}-Portable.7z"
+        self.archive.write_bytes(b"dotisle-archive")
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        manifest_line = f"{digest}  {self.archive.name}\n"
+
+        for name in (f"DotIsle-{self.version}-SHA256.txt", f"LyricIsland-{self.version}-SHA256.txt"):
+            mf = self.assets / name
+            mf.write_text(manifest_line, encoding="ascii")
+            sig = self.assets / f"{name}.sig"
+            sig.write_text(sm.sign_manifest_bytes(mf.read_bytes(), self.priv_pem), encoding="ascii")
+
+    def test_strict_mode_passes_with_pinned_key_signatures(self):
+        res = e2e.check_assets_gate(self.assets, self.version, repo=self.root)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(res["signatures"]), 2)
+        for info in res["signatures"].values():
+            self.assertTrue(info["ok"])
+            self.assertEqual(info["matched_pinned_key"], "dotisle-ota-2026-primary")
+
+    def test_fails_when_manifest_or_sig_is_missing(self):
+        (self.assets / f"DotIsle-{self.version}-SHA256.txt.sig").unlink()
+        res = e2e.check_assets_gate(self.assets, self.version, repo=self.root)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("缺少必需的清单签名文件" in e for e in res["errors"]))
+
+        (self.assets / f"LyricIsland-{self.version}-SHA256.txt").unlink()
+        res2 = e2e.check_assets_gate(self.assets, self.version, repo=self.root)
+        self.assertFalse(res2["ok"])
+        self.assertTrue(any("缺少必需的 SHA-256 清单文件" in e for e in res2["errors"]))
+
+    def test_rejects_ephemeral_by_default_and_allows_with_flag(self):
+        for name in (f"DotIsle-{self.version}-SHA256.txt", f"LyricIsland-{self.version}-SHA256.txt"):
+            mf = self.assets / name
+            sig = self.assets / f"{name}.sig"
+            sig.write_text(
+                sm.sign_manifest_bytes(mf.read_bytes(), self.other_priv, key_id=sm.EPHEMERAL_KEY_ID),
+                encoding="ascii",
+            )
+
+        strict_res = e2e.check_assets_gate(self.assets, self.version, repo=self.root)
+        self.assertFalse(strict_res["ok"])
+        self.assertTrue(any(sm.EPHEMERAL_KEY_ID in e for e in strict_res["errors"]))
+
+        relaxed_res = e2e.check_assets_gate(self.assets, self.version, repo=self.root, allow_ephemeral_sig=True)
+        self.assertTrue(relaxed_res["ok"], relaxed_res)
+
+    def test_rejects_wrong_key_and_tampered_manifest(self):
+        mf = self.assets / f"LyricIsland-{self.version}-SHA256.txt"
+        sig = self.assets / f"LyricIsland-{self.version}-SHA256.txt.sig"
+        sig.write_text(sm.sign_manifest_bytes(mf.read_bytes(), self.other_priv), encoding="ascii")
+
+        res = e2e.check_assets_gate(self.assets, self.version, repo=self.root)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("签名校验失败" in e for e in res["errors"]))
+
+
+class CheckPublicMirrorsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.version = "5.6.3"
+        self.priv_pem, _, self.pub_hex = sm.generate_keypair_pem()
+        self.other_priv, _, _ = sm.generate_keypair_pem()
+
+        _make_pinned_header(
+            self.root / "Cpp" / "island-core" / "src" / "updater_security.h",
+            [("dotisle-ota-2026-primary", self.pub_hex), ("dotisle-ota-2026-next", None)],
+        )
+        sources_path = self.root / "Assets" / "UpdateSources.json"
+        sources_path.parent.mkdir(parents=True, exist_ok=True)
+        sources_path.write_text(
+            json.dumps(
+                {
+                    "githubRepository": "https://github.com/Heiamer/DotIsle",
+                    "gitcodeRepository": "https://gitcode.com/Heiamer/Dotisle",
+                    "giteeRepository": "https://gitee.com/heiamer/abc",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        self.assets = self.root / "assets"
+        self.assets.mkdir()
+        self.manifest_name = f"LyricIsland-{self.version}-SHA256.txt"
+        self.sig_name = f"{self.manifest_name}.sig"
+        self.manifest_bytes = (
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  LyricIsland-5.6.3-Portable.zip\n"
+        ).encode("ascii")
+        self.sig_bytes = sm.sign_manifest_bytes(self.manifest_bytes, self.priv_pem).encode("ascii")
+        (self.assets / self.manifest_name).write_bytes(self.manifest_bytes)
+        (self.assets / self.sig_name).write_bytes(self.sig_bytes)
+
+    def test_gitcode_uses_host_from_update_sources_and_verifies_pinned_sig(self):
+        seen_urls: list[str] = []
+        gitcode_api = f"https://gitcode.com/api/v5/repos/Heiamer/Dotisle/releases/tags/v{self.version}"
+        manifest_url = "https://gitcode.com/dl/manifest.txt"
+        sig_url = "https://gitcode.com/dl/manifest.txt.sig"
+
+        def fake_urlopen(req, timeout=20):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            seen_urls.append(url)
+            if url == gitcode_api:
+                payload = {
+                    "assets": [
+                        {"name": self.manifest_name, "browser_download_url": manifest_url},
+                        {"name": self.sig_name, "browser_download_url": sig_url},
+                    ]
+                }
+                return _FakeResponse(json.dumps(payload).encode("utf-8"))
+            if url == manifest_url:
+                return _FakeResponse(self.manifest_bytes)
+            if url == sig_url:
+                return _FakeResponse(self.sig_bytes)
+            raise AssertionError(f"Unexpected URL requested: {url}")
+
+        with mock.patch.object(e2e.urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = e2e.check_public_mirrors(self.root, self.assets, self.version, ["gitcode"])
+
+        self.assertTrue(res["ok"], res)
+        self.assertIn(gitcode_api, seen_urls)
+        self.assertFalse(any("api.gitcode.com" in u for u in seen_urls))
+        self.assertTrue(res["platforms"]["gitcode"]["checked_assets"][self.manifest_name])
+        self.assertTrue(res["platforms"]["gitcode"]["checked_assets"][self.sig_name])
+        self.assertEqual(
+            res["platforms"]["gitcode"]["verified_signatures"][self.sig_name]["matched_pinned_key"],
+            "dotisle-ota-2026-primary",
+        )
+
+    def test_fails_on_empty_remote_assets(self):
+        def fake_urlopen(req, timeout=20):
+            return _FakeResponse(json.dumps({"assets": []}).encode("utf-8"))
+
+        with mock.patch.object(e2e.urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = e2e.check_public_mirrors(self.root, self.assets, self.version, ["gitee"])
+
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("附件列表为空" in e for e in res["platforms"]["gitee"]["errors"]))
+
+    def test_fails_when_mirror_sig_is_missing_or_wrong_key(self):
+        manifest_url = "https://gitee.com/dl/manifest.txt"
+        sig_url = "https://gitee.com/dl/manifest.txt.sig"
+
+        # Case 1: missing .sig
+        def fake_missing_sig(req, timeout=20):
+            url = req.full_url
+            if url.endswith(f"/tags/v{self.version}"):
+                return _FakeResponse(
+                    json.dumps({"assets": [{"name": self.manifest_name, "browser_download_url": manifest_url}]}).encode(
+                        "utf-8"
+                    )
+                )
+            if url == manifest_url:
+                return _FakeResponse(self.manifest_bytes)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch.object(e2e.urllib.request, "urlopen", side_effect=fake_missing_sig):
+            res_missing = e2e.check_public_mirrors(self.root, self.assets, self.version, ["gitee"])
+        self.assertFalse(res_missing["ok"])
+        self.assertTrue(any("缺少" in e for e in res_missing["platforms"]["gitee"]["errors"]))
+
+        # Case 2: wrong signing key
+        bad_sig = sm.sign_manifest_bytes(self.manifest_bytes, self.other_priv).encode("ascii")
+
+        def fake_wrong_key(req, timeout=20):
+            url = req.full_url
+            if url.endswith(f"/tags/v{self.version}"):
+                return _FakeResponse(
+                    json.dumps(
+                        {
+                            "assets": [
+                                {"name": self.manifest_name, "browser_download_url": manifest_url},
+                                {"name": self.sig_name, "browser_download_url": sig_url},
+                            ]
+                        }
+                    ).encode("utf-8")
+                )
+            if url == manifest_url:
+                return _FakeResponse(self.manifest_bytes)
+            if url == sig_url:
+                return _FakeResponse(bad_sig)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch.object(e2e.urllib.request, "urlopen", side_effect=fake_wrong_key):
+            res_bad = e2e.check_public_mirrors(self.root, None, self.version, ["gitee"])
+        self.assertFalse(res_bad["ok"])
+        self.assertTrue(any("签名校验失败" in e for e in res_bad["platforms"]["gitee"]["errors"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

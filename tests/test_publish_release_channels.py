@@ -10,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'build'))
 import publish_release_channels as channels
+import sign_manifest as sm
 
 
 class PublishReleaseChannelTests(unittest.TestCase):
@@ -26,6 +27,9 @@ class PublishReleaseChannelTests(unittest.TestCase):
         self.checksum.write_text(
             f'{hashlib.sha256(self.archive.read_bytes()).hexdigest()}  {self.archive.name}\n', encoding='utf-8'
         )
+        priv_pem, _, _ = sm.generate_keypair_pem()
+        self.sig = self.assets / f'LyricIsland-{self.version}-SHA256.txt.sig'
+        self.sig.write_text(sm.sign_manifest_bytes(self.checksum.read_bytes(), priv_pem), encoding='ascii')
         self.notes = self.root / f'DotIsle-{self.version}-Notes.md'
         self.notes.write_text('# 点屿\n\n- tests.\n', encoding='utf-8')
         self.sources = self.root / 'UpdateSources.json'
@@ -99,6 +103,29 @@ class PublishReleaseChannelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing tokens'):
             channels.publish(self.version, self.assets, self.notes, self.sources, self.root)
 
+    def test_mirror_upload_assets_requires_valid_non_ephemeral_signature(self):
+        assets = channels.mirror_upload_assets(self.archive, self.checksum)
+        self.assertEqual([p.name for p in assets], [self.archive.name, self.checksum.name, self.sig.name])
+
+        # Reject ephemeral signature
+        priv_pem, _, _ = sm.generate_keypair_pem()
+        self.sig.write_text(
+            sm.sign_manifest_bytes(self.checksum.read_bytes(), priv_pem, key_id=sm.EPHEMERAL_KEY_ID),
+            encoding='ascii',
+        )
+        with self.assertRaisesRegex(ValueError, 'ephemeral'):
+            channels.mirror_upload_assets(self.archive, self.checksum)
+
+        # Reject malformed signature
+        self.sig.write_text('not-a-valid-signature\n', encoding='ascii')
+        with self.assertRaisesRegex(ValueError, 'Invalid detached signature'):
+            channels.mirror_upload_assets(self.archive, self.checksum)
+
+        # Reject missing signature
+        self.sig.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing detached signature'):
+            channels.mirror_upload_assets(self.archive, self.checksum)
+
 
 TAG = 'v5.5.5'
 TAG_OBJECT = '1' * 40
@@ -146,6 +173,37 @@ class EnsureTagTests(unittest.TestCase):
     def test_mismatched_commits_still_fail(self):
         with self.assertRaises(ValueError):
             self.ensure(ls_remote((COMMIT, 'refs/tags/v5.5.5')), OTHER + '\n')
+
+    def test_rejected_push_stderr_masks_url_encoded_token(self):
+        raw_token = 'tok/en+sec@ret=123'
+        source = {'host': 'gitee.com', 'owner': 'heiamer', 'repo': 'abc'}
+        push_url = channels.git_push_url(source, raw_token)
+        encoded_token = channels.urllib.parse.quote(raw_token, safe='')
+        self.assertIn(encoded_token, push_url)
+        stderr = f'remote: error: hook declined\nfatal: unable to access \'{push_url}\': The requested URL returned error: 403\n'
+        results = [
+            mock.Mock(returncode=0, stdout='', stderr=''),
+            mock.Mock(returncode=0, stdout=COMMIT + '\n', stderr=''),
+            mock.Mock(returncode=1, stdout='', stderr=stderr),
+        ]
+        output = io.StringIO()
+        with (
+            mock.patch.object(channels.subprocess, 'run', side_effect=results),
+            contextlib.redirect_stdout(output),
+        ):
+            channels.ensure_tag('gitee', source, TAG, raw_token, Path('.'))
+        text = output.getvalue()
+        self.assertIn('//***@gitee.com/heiamer/abc.git', text)
+        self.assertNotIn(raw_token, text)
+        self.assertNotIn(encoded_token, text)
+        self.assertIn('remote: error: hook declined', text)
+
+    def test_mask_url_does_not_span_whitespace_or_newlines(self):
+        sample = 'line1 //not-a-cred\nline2 user@example.com\nhttps://owner:tok%2F1@gitcode.com/o/r.git'
+        masked = channels.mask_url(sample)
+        self.assertIn('line1 //not-a-cred\nline2 user@example.com', masked)
+        self.assertIn('https://***@gitcode.com/o/r.git', masked)
+        self.assertNotIn('tok%2F1', masked)
 
 
 if __name__ == '__main__':

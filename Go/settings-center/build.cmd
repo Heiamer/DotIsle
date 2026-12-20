@@ -11,10 +11,10 @@ rem Only this module's own sources are formatted. The untracked text-super\,
 rem font-ab\ and text-macos-ab\ directories hold A/B comparison renders and a
 rem 50 MB vendored copy of MyGo v0.11.1; they are neither part of the module
 rem build nor ours to reformat. "gofmt -l ." walks every directory below the
-rem module root, so each package directory is named instead: cmd, consent,
-rem desktop, docs, island, lyrics, mailbox, prefs, themes and ui, plus the
-rem root's own *.go files.
-set "FMT_DIRS=cmd consent desktop docs island localapi lyrics mailbox prefs themes ui"
+rem module root, so each package directory is named instead: applog, cmd,
+rem consent, desktop, diagnostics, docs, i18n, island, localapi, lyrics,
+rem mailbox, prefs, themes and ui, plus the root's own *.go files.
+set "FMT_DIRS=applog cmd consent desktop diagnostics docs i18n island localapi lyrics mailbox prefs themes ui"
 set "FMT_ROOT="
 for %%F in (*.go) do call :addfmt "%%F"
 gofmt -l %FMT_ROOT% %FMT_DIRS% > "%FMT_REPORT%"

@@ -14,7 +14,7 @@ Instructions for contributors and coding agents working in `Heiamer/DotIsle`. Th
 ## Repository Layout
 
 - `Cpp/island-core/` — Windows C++23 native core (`src/`, `include/`, `tests/`, `shaders/`). Vendored code lives in `Cpp/island-core/third_party/` and must not be reformatted.
-- `Go/settings-center/` — Go/MyGo hardware-only control center. Module package directories are `cmd`, `consent`, `desktop`, `docs`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
+- `Go/settings-center/` — Go/MyGo hardware-only control center. Module package directories are `applog`, `cmd`, `consent`, `desktop`, `diagnostics`, `docs`, `i18n`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
 - `build/`, `e2e/`, `examples/plugins/`, `sdk/python/`, `tests/`, `tools/` — Python tooling, SDK (`requires-python = ">=3.9"`), E2E harnesses, and verification scripts.
 - `.github/workflows/` — GitHub Actions CI and release workflows.
 
@@ -75,6 +75,41 @@ $env:PYTHONPATH = "sdk/python"
 python -m unittest discover -s sdk/python/tests -p "test_*.py" -v
 ```
 
+### Localization catalog check (`locale-check`)
+
+Validate bidirectional key and placeholder parity across `Assets/Locales/*.json`:
+
+```bash
+python3 tools/check_locales.py
+```
+
+### Release manifest signature and E2E gate verification
+
+Cross-verify a detached `.sig` against active `kPinnedManifestKeys` in `Cpp/island-core/src/updater_security.h`:
+
+```bash
+python3 build/sign_manifest.py verify \
+  --manifest publish/public-release/LyricIsland-<version>-SHA256.txt \
+  --signature publish/public-release/LyricIsland-<version>-SHA256.txt.sig \
+  --pinned-header Cpp/island-core/src/updater_security.h
+```
+
+Run the release E2E gate locally (strict mode rejects `dotisle-ota-ephemeral`; pass `--allow-ephemeral-sig` only for non-strict verify-only draft runs without `OTA_MANIFEST_SIGNING_KEY_PEM`):
+
+```bash
+python3 build/e2e_cpp_release.py \
+  --repo . \
+  --version <version> \
+  --assets publish/public-release
+
+# Anonymous three-mirror verification (always strict against kPinnedManifestKeys)
+python3 build/e2e_cpp_release.py \
+  --repo . \
+  --version <version> \
+  --assets publish/public-release \
+  --public github gitcode gitee
+```
+
 ---
 
 ## 2. C++23 Native Core (`clang-format` and `cpp-build-test`)
@@ -112,13 +147,27 @@ if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3'
   throw "crystal.hlsl checksum mismatch: $hash"
 }
 
-# 2. Configure, build all Release and CTest targets, and run CTest (6 suites)
+# 2. Configure and run a full Release CMake build + CTest for Cpp/island-core
 cmake -S Cpp/island-core -B Cpp/island-core/build-native -A x64
-cmake --build Cpp/island-core/build-native --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test consent_test
+cmake --build Cpp/island-core/build-native --config Release --parallel
 ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
+
+# 3. Full Release CMake build + CTest for Cpp/control-center
+cmake -S Cpp/control-center -B Cpp/control-center/build-native -A x64
+cmake --build Cpp/control-center/build-native --config Release --parallel
+ctest --test-dir Cpp/control-center/build-native -C Release --output-on-failure
 ```
 
-CTest runs all 6 suites: `lyrics`, `module`, `activities`, `persistent`, `idle_and_taskbar`, and `consent`.
+For faster local incremental rebuilds from a Visual Studio Developer PowerShell (`x64`), you can use `Ninja Multi-Config` together with `sccache`:
+
+```powershell
+cmake -S Cpp/island-core -B Cpp/island-core/build-ninja -G "Ninja Multi-Config" `
+  -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+cmake --build Cpp/island-core/build-ninja --config Release --parallel
+ctest --test-dir Cpp/island-core/build-ninja -C Release --output-on-failure
+```
+
+CTest runs all configured `island-core` and `control-center` suites (including `lyrics`, `module`, `activities`, `persistent`, `idle_and_taskbar`, `consent`, `i18n`, `updater_security`, etc.).
 
 ---
 
@@ -143,7 +192,7 @@ python3 tools/pre_commit_go.py vet
 
 ```powershell
 # 1. Check formatting (scoped to module packages, matching build.cmd and windows-cpp-release.yml)
-$fmtDirs = @('cmd','consent','desktop','docs','island','localapi','lyrics','mailbox','prefs','themes','ui')
+$fmtDirs = @('applog','cmd','consent','desktop','diagnostics','docs','i18n','island','localapi','lyrics','mailbox','prefs','themes','ui')
 $fmtRoot = @(Get-ChildItem -File -Filter '*.go' | ForEach-Object Name)
 $unformatted = @(gofmt -l @fmtRoot @fmtDirs)
 if ($unformatted.Count -ne 0) { throw "gofmt would rewrite: $($unformatted -join ', ')" }
