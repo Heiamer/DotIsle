@@ -167,7 +167,7 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 		fillAlpha = 0.16
 		borderAlpha = 0.28
 	}
-	box := ui.Box(c).Key("overview-quick-start-banner").Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).Clip().
+	box := ui.Box(c).Key("overview-quick-start-banner").Absolute().Left(x).Top(y).Width(w).Height(h).Radius(20).Clip().
 		Background(AlphaCol(t.blue, fillAlpha)).Border(1, AlphaCol(t.blue, borderAlpha))
 	box.Children(func() {
 		// Accent dot + title

@@ -14,7 +14,7 @@ Instructions for contributors and coding agents working in `Heiamer/DotIsle`. Th
 ## Repository Layout
 
 - `Cpp/island-core/` — Windows C++23 native core (`src/`, `include/`, `tests/`, `shaders/`). Vendored code lives in `Cpp/island-core/third_party/` and must not be reformatted.
-- `Go/settings-center/` — Go control center & headless `--lyrics-worker` (`LyricIsland.Center.exe`). Module package directories are `applog`, `cmd`, `consent`, `desktop`, `diagnostics`, `docs`, `i18n`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
+- `Go/settings-center/` — Go control center & headless `--lyrics-worker` (`LyricIsland.Center.exe`). Module package directories are `applog`, `cmd`, `consent`, `couimotion`, `desktop`, `diagnostics`, `docs`, `i18n`, `island`, `localapi`, `lyrics`, `mailbox`, `prefs`, `themes`, `ui` plus root `*.go` files. Untracked A/B render directories (`text-super`, `font-ab`, `text-macos-ab`) are excluded from formatting checks.
 - `build/`, `e2e/`, `examples/plugins/`, `sdk/python/`, `tests/`, `tools/` — Python tooling, SDK (`requires-python = ">=3.9"`), E2E harnesses, and verification scripts.
 - `.github/workflows/` — GitHub Actions CI and release workflows.
 
@@ -202,7 +202,7 @@ python3 tools/pre_commit_go.py vet
 
 ```powershell
 # 1. Check formatting (scoped to module packages, matching build.cmd and windows-cpp-release.yml)
-$fmtDirs = @('applog','cmd','consent','desktop','diagnostics','docs','i18n','island','localapi','lyrics','mailbox','prefs','themes','ui')
+$fmtDirs = @('applog','cmd','consent','couimotion','desktop','diagnostics','docs','i18n','island','localapi','lyrics','mailbox','prefs','themes','ui')
 $fmtRoot = @(Get-ChildItem -File -Filter '*.go' | ForEach-Object Name)
 $unformatted = @(gofmt -l @fmtRoot @fmtDirs)
 if ($unformatted.Count -ne 0) { throw "gofmt would rewrite: $($unformatted -join ', ')" }

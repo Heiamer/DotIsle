@@ -410,6 +410,12 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	track := s.Outline
 	if on {
 		track = s.Primary
+	} else if !p.HighContrast {
+		if p.Dark {
+			track = 0x3A3A3D
+		} else {
+			track = 0xD2D6DC
+		}
 	}
 	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
 	hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(x, y, switchW, switchH)

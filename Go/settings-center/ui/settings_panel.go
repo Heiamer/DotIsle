@@ -279,14 +279,17 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 						X: 0, Y: float64(float32(active) * pitch), W: float64(w - 20), H: float64(itemH),
 					}, t.reducedMotion)
 					pill := ui.Box(c).Absolute().Left(float32(rect.X)).Top(float32(rect.Y)).
-						Width(float32(rect.W)).Height(float32(rect.H)).Radius(12).IgnoreInput(true)
+						Width(float32(rect.W)).Height(float32(rect.H)).Radius(14).IgnoreInput(true)
 					if a.Palette.HighContrast {
 						pill.Background(Col(t.controlSelected)).Border(1, Col(t.border))
 					} else if t.dark {
-						pill.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.13))
+						pill.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.12))
 					} else {
 						pill.Background(Col(t.surface)).Border(1, AlphaCol(0x000000, 0.04))
 					}
+					barH := min(float32(16), float32(rect.H)*0.48)
+					ui.Box(c).Absolute().Left(float32(rect.X) + 3).Top(float32(rect.Y) + (float32(rect.H)-barH)/2).
+						Width(3).Height(barH).Radius(1.5).Background(Col(t.blue)).IgnoreInput(true)
 				}
 				for i, category := range settingsCategories {
 					tab := category.sections[0].tab
@@ -333,7 +336,7 @@ func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name,
 	ts := textScale(c)
 	itemH := sidebarItemHeight60(c)
 	ink, weight := t.text, 500
-	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(12).
+	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(14).
 		Role(ui.RoleTab).Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
 	if selected {
 		e.Current(ui.CurrentPage)
@@ -363,8 +366,9 @@ func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []setti
 		}
 		selected := section.tab == active
 		e := ui.ButtonBase(c).Key("settings-section-" + strconv.Itoa(int(section.tab))).Absolute().Left(left).Top(y).
-			Width(bw).Height(pillH).Radius(8).Label("设置分组 " + section.name).AccessSelected(selected).
+			Width(bw).Height(pillH).Radius(pillH / 2).Label("设置分组 " + section.name).AccessSelected(selected).
 			Cursor(ui.CursorPointer)
+		couiPressMotion(c, t.reducedMotion, &e, true, true, bw*pillH)
 		base, ink, weight := t.inset, t.secondary, 500
 		if selected {
 			base, ink, weight = t.rowActive, t.blue, 600
@@ -426,14 +430,14 @@ func settingToggleRow(c *ui.Context, p *Palette, label, title, detail string, x,
 		rowH = max(settingToggleH, 10+LineHeight(14*ts)+4+LineHeight(12*ts)+10)
 	}
 	if detail == "" {
-		label60(c, title, x, y+(rowH-LineHeight(14*ts))/2, 14, t.text, 400, max(80, w-66))
+		label60(c, title, x, y+(rowH-LineHeight(14*ts))/2, 14, t.text, 500, max(80, w-66))
 	} else {
 		detailY := y + 31
 		if ts > 1.01 {
 			detailY = y + 10 + LineHeight(14*ts) + 4
 		}
-		label60(c, title, x, y+10, 14, t.text, 400, max(80, w-66))
-		label60(c, detail, x, detailY, 12, t.secondary, 400, max(80, w-66))
+		label60(c, title, x, y+10, 14, t.text, 500, max(80, w-66))
+		label60(c, detail, x, detailY, 12, t.muted, 400, max(80, w-66))
 	}
 	toggle60(c, &t, label, x+w-51, y+(rowH-24)/2, on, toggle)
 }

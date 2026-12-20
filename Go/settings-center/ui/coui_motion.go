@@ -191,7 +191,10 @@ func couiPageTransitionApply(c *ui.Context, p *Palette, e *ui.Element, pageIndex
 		st.lastAt = now
 	}
 	if st.pt.Active {
-		e.Translate(float32(st.pt.CurrentOffsetX), float32(st.pt.CurrentOffsetY)).Opacity(float32(st.pt.CurrentOpacity))
+		offsetX := float32(st.pt.CurrentOffsetX) * 0.45
+		offsetY := float32(st.pt.CurrentOffsetY) * 0.45
+		opacity := float32(0.78 + 0.22*st.pt.CurrentOpacity)
+		e.Translate(offsetX, offsetY).Opacity(opacity)
 		c.AnimationFrame()
 	}
 }
@@ -261,8 +264,10 @@ func couiPopoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
 		st.lastAt = now
 	}
 	if st.m.IsActive() {
-		sc := float32(st.m.Scale.Value)
-		e.Translate(0, float32(st.m.OffsetY.Value)).Scale(sc, sc).Opacity(float32(st.m.Opacity.Value))
+		progress := clamp01((st.m.Scale.Value - 0.85) / 0.15)
+		sc := float32(0.96 + 0.04*progress)
+		op := float32(0.85 + 0.15*clamp01(st.m.Opacity.Value))
+		e.Translate(0, float32(st.m.OffsetY.Value)*0.6).Scale(sc, sc).Opacity(op)
 		c.AnimationFrame()
 	}
 }

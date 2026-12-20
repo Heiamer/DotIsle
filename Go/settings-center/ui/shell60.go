@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	sidebarW60     float32 = 201
+	sidebarW60     float32 = 204
 	contentX60     float32 = sidebarW60 + 26
 	contentTop60   float32 = 66
 	contentEnd60   float32 = 27
-	sidebarItemH60 float32 = 32
-	sidebarPitch60 float32 = 36
+	sidebarItemH60 float32 = 36
+	sidebarPitch60 float32 = 40
 )
 
 func sidebarWidth60(c *ui.Context, w float32) float32 {
@@ -62,7 +62,7 @@ func contentTop60Scaled(c *ui.Context) float32 {
 	if ts <= 1.01 {
 		return contentTop60
 	}
-	return max(contentTop60, 23+LineHeight(17*ts)+18)
+	return max(contentTop60, 20+LineHeight(21*ts)+18)
 }
 
 // tokens60 从 themes.Tokens60 派生控制中心 B-E 与公共外壳所需的全部语义与中性色令牌。
@@ -230,8 +230,16 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	pitch := sidebarPitch60Scaled(c)
 	itemW := max(float32(110), sideW-27)
 	ui.Box(c).Absolute().Left(0).Top(0).Width(sideW).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
-	// 侧边栏与画布之间的 1px 柔和分割线
-	ui.Box(c).Absolute().Left(sideW - 1).Top(0).Width(1).Height(h).Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)).IgnoreInput(true)
+	// 侧边栏与画布之间的极细 1px 分割线（ColorOS 17 克制分层）
+	sideDivider := AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)
+	if !a.Palette.HighContrast && t.spec.Divider.Alpha < 0.99 {
+		if t.dark {
+			sideDivider = AlphaCol(0xFFFFFF, 0.08)
+		} else {
+			sideDivider = AlphaCol(0x000000, 0.05)
+		}
+	}
+	ui.Box(c).Absolute().Left(sideW - 1).Top(0).Width(1).Height(h).Background(sideDivider).IgnoreInput(true)
 
 	items := []navItem60{
 		{PageOverview60, "概览", "overview", ""},
@@ -278,14 +286,18 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 					X: 13, Y: float64(pillY), W: float64(itemW), H: float64(itemH),
 				}, t.reducedMotion)
 				pill := ui.Box(c).Absolute().Left(float32(rect.X)).Top(float32(rect.Y)).
-					Width(float32(rect.W)).Height(float32(rect.H)).Radius(12).IgnoreInput(true)
+					Width(float32(rect.W)).Height(float32(rect.H)).Radius(14).IgnoreInput(true)
 				if a.Palette.HighContrast {
 					pill.Background(Col(t.controlSelected)).Border(1, Col(t.border))
 				} else if t.dark {
-					pill.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.13))
+					pill.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.12))
 				} else {
 					pill.Background(Col(t.surface)).Border(1, AlphaCol(0x000000, 0.04))
 				}
+				// Subtle ColorOS 17 left accent indicator bar inside active pill.
+				barH := min(float32(16), float32(rect.H)*0.48)
+				ui.Box(c).Absolute().Left(float32(rect.X) + 3).Top(float32(rect.Y) + (float32(rect.H)-barH)/2).
+					Width(3).Height(barH).Radius(1.5).Background(Col(t.blue)).IgnoreInput(true)
 			}
 			a.navItems60(c, t, items, 0, itemW, itemH, pitch)
 			if len(ext) > 0 {
@@ -403,7 +415,7 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW
 		top := y + float32(i)*pitch
 		selected := a.navSelected60(item.page)
 		btn := ui.ButtonBase(c).Absolute().Left(13).Top(top).Width(itemW).Height(itemH).
-			Radius(12).Role(ui.RoleTab).AccessSelected(selected).Label(item.label).Cursor(ui.CursorPointer)
+			Radius(14).Role(ui.RoleTab).AccessSelected(selected).Label(item.label).Cursor(ui.CursorPointer)
 		if selected {
 			btn.Current(ui.CurrentPage)
 		}
@@ -421,24 +433,26 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y, itemW
 			}
 		}
 		ink := t.secondary
-		iconInk := t.secondary
+		iconInk := t.muted
+		weight := 500
 		if selected {
 			ink = t.blue
 			iconInk = t.blue
+			weight = 600
 		}
 		btn.Children(func() {
-			icon60(c, item.icon, 12, (itemH-iconSz)/2, iconSz, iconInk)
+			icon60(c, item.icon, 13, (itemH-iconSz)/2, iconSz, iconInk)
 			tagW := float32(0)
 			if item.badge != "" {
 				tagW = max(float32(38), textWidth60(item.badge, 12*ts)+14)
 			}
-			textX := 12 + iconSz + 7
+			textX := 13 + iconSz + 8
 			titleW := max(float32(60), itemW-textX-tagW-10)
 			titleBox := ui.Box(c).Absolute().Left(textX).Top(0).Width(titleW).Height(itemH).
 				Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true)
 			titleBox.Children(func() {
 				line := ui.Text(c, item.label).Font(textFamily60(item.label)).FontSize(fontSz).FixedLineHeight(LineHeight(fontSz)).
-					TextColor(Col(ink)).FontWeight(500)
+					TextColor(Col(ink)).FontWeight(weight)
 				if ts <= 1.01 {
 					line.SingleLine()
 				}
@@ -486,13 +500,13 @@ func (a *App) header60(c *ui.Context, t *tokens60, sideW, contentLeft, w, h floa
 	ui.Box(c).Absolute().Left(sideW).Top(0).Width(max(float32(80), w-sideW)).Height(contentTop60Scaled(c) - 4).DragWindow()
 	page := a.Page
 	title, subtitle := a.title60(page)
-	titleW := textWidth60(title, 17*ts)
+	titleW := textWidth60(title, 21*ts)
 
-	searchW := float32(136)
+	searchW := float32(142)
 	if ts > 1.01 {
-		searchW = min(float32(240), max(float32(136), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
+		searchW = min(float32(240), max(float32(142), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
 	}
-	right := w - 108
+	right := w - 110
 	searchLeft := right - searchW
 	actionsRight := searchLeft - 10
 	pageActW := a.pageHeaderActionsWidth60(page)
@@ -500,18 +514,18 @@ func (a *App) header60(c *ui.Context, t *tokens60, sideW, contentLeft, w, h floa
 	showSearch := w-contentLeft >= 480 && searchLeft >= contentLeft+titleW+12
 	showPageActions := showSearch && pageActW > 0 && actionsRight-pageActW >= contentLeft+titleW+12
 
-	maxHeadingRight := w - 108
+	maxHeadingRight := w - 110
 	if showPageActions {
 		maxHeadingRight = actionsRight - pageActW - 12
 	} else if showSearch {
 		maxHeadingRight = searchLeft - 12
 	}
 	availW := max(float32(60), maxHeadingRight-contentLeft)
-	headingW := min(max(float32(60), titleW+6), min(float32(360)*ts, availW))
-	heading60(c, title, contentLeft, 23, 17, t.text, headingW)
+	headingW := min(max(float32(60), titleW+8), min(float32(360)*ts, availW))
+	heading60(c, title, contentLeft, 20, 21, t.text, headingW)
 	subW := maxHeadingRight - (contentLeft + headingW + 12)
 	if subW >= 80 && ts <= 1.35 {
-		label60(c, subtitle, contentLeft+headingW+12, 27, 12, t.secondary, 400, subW).Clip()
+		label60(c, subtitle, contentLeft+headingW+12, 27, 12.5, t.muted, 400, subW).Clip()
 	}
 
 	if showSearch {
@@ -580,14 +594,14 @@ func (a *App) title60(page int) (string, string) {
 
 func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32, showPageActions bool) {
 	ts := textScale(c)
-	right := w - 108
-	searchW := float32(136)
-	searchH := float32(30)
+	right := w - 110
+	searchW := float32(142)
+	searchH := float32(34)
 	if ts > 1.01 {
-		searchW = min(float32(240), max(float32(136), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
-		searchH = max(float32(30), LineHeight(12*ts)+10)
+		searchW = min(float32(240), max(float32(142), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
+		searchH = max(float32(34), LineHeight(12*ts)+12)
 	}
-	a.headerSearchButton60(c, t, right-searchW, 17, searchW, searchH)
+	a.headerSearchButton60(c, t, right-searchW, 15, searchW, searchH)
 	if !showPageActions {
 		return
 	}
@@ -653,17 +667,17 @@ func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float3
 }
 
 func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
-	caption60(c, t, w-96, 18, "minimize", "最小化", false, func() {
+	caption60(c, t, w-100, 18, "minimize", "最小化", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(c, t, w-70, 18, "maximize", "最大化", false, func() {
+	caption60(c, t, w-68, 18, "maximize", "最大化", false, func() {
 		if a.Win != nil {
 			a.Win.ToggleMaximize()
 		}
 	})
-	caption60(c, t, w-44, 18, "close", "关闭", true, func() {
+	caption60(c, t, w-36, 18, "close", "关闭", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
 		}
@@ -687,9 +701,10 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, clo
 	if label == "" {
 		label = captionLabel60(kind)
 	}
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(24).Height(28).Radius(7).Label(label)
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(28).Height(28).Radius(14).Label(label).Cursor(ui.CursorPointer)
+	couiPressMotion(c, t.reducedMotion, &btn, true, true, 28*28)
 	if close && btn.Hovered() {
-		btn.Background(AlphaCol(0xE11D48, .9))
+		btn.Background(AlphaCol(0xE11D48, .92))
 	} else if btn.Hovered() {
 		btn.Background(Col(t.hover))
 	}
@@ -701,7 +716,7 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind, label string, clo
 		ink = 0xFFFFFF
 	}
 	btn.Children(func() {
-		ui.Box(c).Absolute().Left(5).Top(7).Width(14).Height(14).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+		ui.Box(c).Absolute().Left(7).Top(7).Width(14).Height(14).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			switch kind {
 			case "minimize":
@@ -1062,34 +1077,58 @@ func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Elem
 func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
 	text = i18n.Tr(text)
 	label = i18n.Tr(label)
-	var bg ui.Color = ui.Transparent
-	ink := t.blue
-	radius := themes.RadiusControl60
-	switch kind {
-	case 0:
-		bg = Col(t.blue)
-		ink = t.onBlue
-	case 1:
-		bg = Col(t.control)
-		ink = t.text
-	case 2:
-		ink = t.blue
-	case 3:
-		bg = Col(t.inset)
-		ink = t.text
-	}
 	ts := textScale(c)
 	fontSize := float32(13) * ts
 	if ts > 1.01 {
 		h = max(h, LineHeight(fontSize)+10)
 	}
+	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
+	var bg ui.Color = ui.Transparent
+	var borderCol ui.Color
+	hasBorder := false
+	ink := t.blue
+	weight := 500
+	radius := h / 2
+	switch kind {
+	case 0:
+		bg = Col(t.blue)
+		ink = t.onBlue
+		weight = 600
+	case 1:
+		ink = t.text
+		if hc {
+			bg = Col(t.control)
+			borderCol = Col(t.border)
+			hasBorder = true
+		} else if t.dark {
+			bg = Col(t.inset)
+			borderCol = AlphaCol(0xFFFFFF, 0.12)
+			hasBorder = true
+		} else {
+			bg = Col(t.surface)
+			borderCol = AlphaCol(0x000000, 0.08)
+			hasBorder = true
+		}
+	case 2:
+		ink = t.blue
+	case 3:
+		ink = t.text
+		if hc {
+			bg = Col(t.inset)
+		} else if t.dark {
+			bg = Col(t.inset)
+		} else {
+			bg = Col(0xE8EAEE)
+		}
+	}
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
-	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
+	couiPressMotion(c, t.reducedMotion, &btn, enabled, true, w*h)
 	if !enabled {
 		btn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
 		ink = t.muted
+		hasBorder = false
 		if kind == 2 {
 			bg = ui.Transparent
 		} else {
@@ -1097,16 +1136,23 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 		}
 	}
 	btn.Background(bg)
+	if hasBorder {
+		btn.Border(1, borderCol)
+	}
 	if enabled && btn.Hovered() {
 		switch kind {
 		case 0:
 			btn.Background(Col(mix(t.blue, 0x000000, .12)))
 		case 1:
-			btn.Background(Col(mix(t.control, t.text, .06)))
+			if t.dark {
+				btn.Background(Col(mix(t.inset, 0xFFFFFF, .08)))
+			} else {
+				btn.Background(Col(0xF5F6F8))
+			}
 		case 2:
-			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+			btn.Background(AlphaCol(t.blue, 0.08))
 		case 3:
-			btn.Background(Col(mix(t.inset, t.text, .06)))
+			btn.Background(Col(mix(t.inset, t.text, .07)))
 		}
 	}
 	if enabled && onClick != nil && btn.Clicked() {
@@ -1139,7 +1185,7 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 			}
 		}
 		line := ui.Text(c, text).Font(textFamily60(text)).FontFeatures("tnum").FontSize(fontSize).FixedLineHeight(LineHeight(fontSize)).
-			TextColor(Col(labelInk)).FontWeight(500)
+			TextColor(Col(labelInk)).FontWeight(weight)
 		if ts <= 1.01 {
 			line.SingleLine()
 		}
@@ -1147,7 +1193,7 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	return &btn
 }
 
-// iconButton60 renders an icon-only shell60 control with RadiusControl60 and token hover feedback.
+// iconButton60 renders an icon-only ColorOS 17 pill control with CouiPressMotion.
 func iconButton60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, iconName string, filled, enabled bool, onClick func()) *ui.Element {
 	var bg ui.Color = ui.Transparent
 	ink := t.secondary
@@ -1158,9 +1204,9 @@ func iconButton60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, 
 		bg = Col(t.inset)
 		ink = t.muted
 	}
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(min(w, h) / 2).
 		Justify(ui.Center).AlignItems(ui.Center).Background(bg).Label(label).Cursor(ui.CursorPointer)
-	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
+	couiPressMotion(c, t.reducedMotion, &btn, enabled, true, w*h)
 	if !enabled {
 		btn.Disabled(true).DimDisabled(false)
 	} else if btn.Hovered() {
@@ -1239,12 +1285,17 @@ func toggle60Enabled(c *ui.Context, t *tokens60, label string, x, y float32, on,
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(switchW).Height(switchH).Radius(switchH / 2).
 		Role(ui.RoleSwitch).Checked(on).Label(label)
 	var track ui.Color
+	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 	if enabled {
 		btn.Cursor(ui.CursorPointer)
 		if on {
 			track = Col(t.blue)
-		} else {
+		} else if hc {
 			track = Col(t.switchOff)
+		} else if t.dark {
+			track = Col(0x3A3A3D)
+		} else {
+			track = Col(0xD2D6DC)
 		}
 	} else {
 		btn.Disabled(true).DimDisabled(false).Cursor(ui.CursorDefault)
@@ -1286,22 +1337,33 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 	if ts > 1.01 {
 		h = max(h, LineHeight(13*ts)+10)
 	}
-	group := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).
-		Background(Col(t.control)).Role(ui.RoleRadioGroup)
+	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
+	trackBg := Col(0xE5E7EB)
+	thumbBg := Col(0xFFFFFF)
+	if hc {
+		trackBg = Col(t.control)
+		thumbBg = Col(t.controlSelected)
+	} else if t.dark {
+		trackBg = Col(t.surface)
+		thumbBg = Col(0x2C2C2E)
+	}
+	group := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(h / 2).
+		Background(trackBg).Role(ui.RoleRadioGroup)
+	if !hc && t.dark {
+		group.Border(1, AlphaCol(0xFFFFFF, 0.10))
+	}
 	segW := (w - 4) / float32(len(labels))
+	thumbR := (h - 4) / 2
 	group.Children(func() {
 		if selected >= 0 && selected < len(labels) {
 			position := appSpringValue(c, group, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-			selectedBack := ui.Box(c).Absolute().Left(2 + position*segW).Top(2).Width(segW).Height(h - 4).
-				Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
-			if t.spec.HasSelectedShadow {
-				selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
-			}
+			ui.Box(c).Absolute().Left(2 + position*segW).Top(2).Width(segW).Height(h - 4).
+				Radius(thumbR).Background(thumbBg).IgnoreInput(true)
 		}
 		for i, label := range labels {
 			left := 2 + float32(i)*segW
 			btn := ui.ButtonBase(c).Absolute().Left(left).Top(2).Width(segW).Height(h - 4).
-				Radius(themes.RadiusSegment60).Role(ui.RoleRadio).Checked(i == selected).Label(label).Cursor(ui.CursorPointer)
+				Radius(thumbR).Role(ui.RoleRadio).Checked(i == selected).Label(label).Cursor(ui.CursorPointer)
 			if i != selected && btn.Hovered() {
 				btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 			}
@@ -1313,7 +1375,7 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 				weight := 400
 				if i == selected {
 					ink = t.text
-					weight = 500
+					weight = 600
 				}
 				centered60(c, label, 0, 0, segW, h-4, 13, ink, weight)
 			})
@@ -1336,7 +1398,7 @@ func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color u
 		bg = Col(color)
 		ink = 0xFFFFFF
 	}
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusTag60).Background(bg).IgnoreInput(true)
+	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(h / 2).Background(bg).IgnoreInput(true)
 	centered60(c, text, x, y, w, h, 12, ink, 500).IgnoreInput(true)
 }
 
@@ -1344,9 +1406,9 @@ func rule60(c *ui.Context, t *tokens60, x, y, w float32) {
 	col := AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)
 	if !c.Preferences().HighContrast && t.spec.Divider.Alpha < 0.99 {
 		if t.dark {
-			col = AlphaCol(0xFFFFFF, 0.14)
+			col = AlphaCol(0xFFFFFF, 0.10)
 		} else {
-			col = AlphaCol(0x000000, 0.08)
+			col = AlphaCol(0x000000, 0.06)
 		}
 	}
 	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(1).Background(col).IgnoreInput(true)
