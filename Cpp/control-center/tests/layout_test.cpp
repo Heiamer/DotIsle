@@ -486,6 +486,69 @@ int main() {
             CC_CHECK(batSizeSeg != nullptr);
             CC_CHECK(batSizeSeg->options.size() == 2);
         }
+
+        // 10e. Explicit StatusBannerSeverity (language-independent Error/Warning/Info)
+        {
+            ControlCenterState st{};
+            st.viewportWidth = 1200.0f;
+            st.viewportHeight = 820.0f;
+            st.activePage = PageId::Island;
+            st.live.connected = true;
+            st.store.settings().language = "en-US";
+
+            // English error message with no Chinese substrings must still render as danger=true
+            st.setStatusBanner("Connection timed out while saving settings", StatusBannerSeverity::Error);
+            const auto errTree = computeLayout(st, theme);
+            const auto* errBanner = errTree.findById("global_status_banner");
+            CC_CHECK(errBanner != nullptr && errBanner->danger);
+
+            // Info severity with Chinese "失败" text in content must NOT be misclassified as danger
+            st.setStatusBanner("已清除上次失败记录", StatusBannerSeverity::Info);
+            const auto infoTree = computeLayout(st, theme);
+            const auto* infoBanner = infoTree.findById("global_status_banner");
+            CC_CHECK(infoBanner != nullptr && !infoBanner->danger);
+
+            // Warning severity keeps danger=false
+            st.setStatusBanner("Service running in degraded mode", StatusBannerSeverity::Warning);
+            const auto warnTree = computeLayout(st, theme);
+            const auto* warnBanner = warnTree.findById("global_status_banner");
+            CC_CHECK(warnBanner != nullptr && !warnBanner->danger);
+
+            // Offline + Error severity preserves danger=true and keeps launch button
+            st.live.connected = false;
+            st.setStatusBanner("Launch failed: executable not found", StatusBannerSeverity::Error);
+            const auto offErrTree = computeLayout(st, theme);
+            const auto* offErrBanner = offErrTree.findById("global_status_banner");
+            CC_CHECK(offErrBanner != nullptr && offErrBanner->danger);
+            CC_CHECK(offErrTree.findById("btn_global_launch_island") != nullptr);
+        }
+
+        // 10f. Inline calendar source form items and conditional CalDAV credential fields
+        {
+            ControlCenterState st{};
+            st.viewportWidth = 1200.0f;
+            st.viewportHeight = 820.0f;
+            st.activePage = PageId::FocusClipboard;
+            st.store.settings().calendarSync.enabled = true;
+            st.calendarSourceTypeInput = "IcsUrl";
+
+            const auto icsTree = computeLayout(st, theme);
+            CC_CHECK(icsTree.findById("cal_type_ics_url") != nullptr);
+            CC_CHECK(icsTree.findById("cal_type_caldav") != nullptr);
+            CC_CHECK(icsTree.findById("cal_type_local_ics") != nullptr);
+            CC_CHECK(icsTree.findById("input_calendar_source_name") != nullptr);
+            CC_CHECK(icsTree.findById("input_calendar_source_url") != nullptr);
+            CC_CHECK(icsTree.findById("btn_calendar_add_source") != nullptr);
+            CC_CHECK(icsTree.findById("btn_calendar_add_sample") == nullptr);
+            CC_CHECK(icsTree.findById("input_calendar_source_username") == nullptr);
+            CC_CHECK(icsTree.findById("input_calendar_source_credential") == nullptr);
+
+            st.calendarSourceTypeInput = "CalDav";
+            const auto davTree = computeLayout(st, theme);
+            CC_CHECK(davTree.findById("input_calendar_source_username") != nullptr);
+            const auto* credItem = davTree.findById("input_calendar_source_credential");
+            CC_CHECK(credItem != nullptr && credItem->password);
+        }
     }
 
     std::cout << "layout_test PASSED\n";

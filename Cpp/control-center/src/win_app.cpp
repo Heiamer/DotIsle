@@ -186,6 +186,12 @@ WinApp::WinApp() {
             PostMessageW(target, kMsgMutationStatus, 0, 0);
         }
     };
+    workerCbs.onCommandResult = [this]() {
+        HWND target = atomicHwnd_.load(std::memory_order_acquire);
+        if (target && IsWindow(target)) {
+            PostMessageW(target, kMsgCommandResult, 0, 0);
+        }
+    };
 
     IpcClient bgIpc{};
     asyncWorker_ = std::make_unique<AsyncBridgeWorker>(
@@ -195,56 +201,8 @@ WinApp::WinApp() {
         },
         std::move(workerCbs), workerCfg);
 
-    auto callbacks = bridge_->makeCallbacks();
-    auto origSettingChanged = std::move(callbacks.onSettingChanged);
-    auto origWidgetCmd = std::move(callbacks.onWidgetCommand);
-    auto origExtCmd = std::move(callbacks.onExtensionCommand);
-
-    callbacks.onSettingChanged = [this, orig = std::move(origSettingChanged)](std::string_view key,
-                                                                              const JsonValue& value) {
-        const bool needsSync =
-            (key == "AutoStart" || key == "QuickReminderHotkey" || key == "IslandExpandHotkey" ||
-             key == "IslandToggleVisibleHotkey" || key == "IslandCycleHotkey" || key == "ClipboardHotkey");
-        if (needsSync) {
-            if (orig) orig(key, value);
-            return;
-        }
-        if (key == "SettingsTheme") {
-            const auto& themeName = state_.store.settings().settingsTheme;
-            if (themeName == "Dark")
-                state_.themeMode = ThemeMode::Dark;
-            else if (themeName == "Light")
-                state_.themeMode = ThemeMode::Light;
-            applyDwmBackdrop();
-        } else if (key == "Language") {
-            i18n::setLanguage(state_.store.settings().language);
-            updateWindowTitle();
-        }
-        JsonValue payload = JsonValue::object();
-        payload.set("key", std::string(key));
-        payload.set("value", value);
-        enqueueAsyncMutation("setting:" + std::string(key), "update", std::move(payload));
-    };
-
-    callbacks.onWidgetCommand = [this, orig = std::move(origWidgetCmd)](std::string_view command,
-                                                                        const JsonValue& payload) {
-        if (command == "widgetUpdate") {
-            enqueueAsyncMutation("widget:update", std::string(command), payload);
-            return;
-        }
-        if (orig) orig(command, payload);
-    };
-
-    callbacks.onExtensionCommand = [this, orig = std::move(origExtCmd)](std::string_view command,
-                                                                        const JsonValue& payload) {
-        if (command == "aiQuotaConfigure") {
-            enqueueAsyncMutation("ext:aiQuotaConfigure", std::string(command), payload);
-            return;
-        }
-        if (orig) orig(command, payload);
-    };
-
-    controller_ = std::make_unique<Controller>(state_, std::move(callbacks));
+    bridge_->setAsyncWorker(asyncWorker_.get());
+    controller_ = std::make_unique<Controller>(state_, bridge_->makeCallbacks());
     controller_->setTextCaretHitTest([this](const LayoutItem& item, float clickX, float textScaleFactor) {
         return renderer_.hitTestTextInputCaret(item, clickX, textScaleFactor);
     });
@@ -252,15 +210,12 @@ WinApp::WinApp() {
 
 WinApp::~WinApp() {
     atomicHwnd_.store(nullptr, std::memory_order_release);
+    if (bridge_) {
+        bridge_->setAsyncWorker(nullptr);
+    }
     if (asyncWorker_) {
         asyncWorker_->stop();
     }
-}
-
-void WinApp::enqueueAsyncMutation(std::string coalesceKey, std::string command, JsonValue payload) {
-    if (!asyncWorker_) return;
-    asyncWorker_->enqueueMutation(std::move(coalesceKey), std::move(command), std::move(payload), state_.store,
-                                  bridge_->settingsFilePath());
 }
 
 void WinApp::applyDwmBackdrop() {
@@ -816,14 +771,31 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     dirty = true;
                 }
                 if (status->persistFailed) {
-                    state_.systemStatusBanner =
-                        i18n::tr("cc.sys.save_failed", "离线保存 settings.json 失败，请检查目录写入权限");
+                    state_.setStatusBanner(
+                        i18n::tr("cc.sys.save_failed", "离线保存 settings.json 失败，请检查目录写入权限"),
+                        StatusBannerSeverity::Error);
                     dirty = true;
                 }
                 if (dirty) {
                     controller_->markLayoutDirty();
                     redraw();
                 }
+            }
+        }
+        return 0;
+    }
+    case kMsgCommandResult: {
+        if (asyncWorker_ && bridge_) {
+            const auto results = asyncWorker_->takeCompletedCommands();
+            bool dirty = false;
+            for (const auto& res : results) {
+                if (bridge_->applyCommandResult(res)) {
+                    dirty = true;
+                }
+            }
+            if (dirty && controller_) {
+                controller_->markLayoutDirty();
+                redraw();
             }
         }
         return 0;
@@ -862,6 +834,9 @@ LRESULT WinApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         uiaHost_.disconnect();
         atomicHwnd_.store(nullptr, std::memory_order_release);
+        if (bridge_) {
+            bridge_->setAsyncWorker(nullptr);
+        }
         if (asyncWorker_) {
             asyncWorker_->stop();
         }

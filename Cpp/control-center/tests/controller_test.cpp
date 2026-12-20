@@ -1106,14 +1106,115 @@ int main() {
         CC_CHECK(isEnglish(enState.live.imFeedback));
         CC_CHECK(enState.live.imFeedback.find("wechat:en-user") != std::string::npos);
 
-        // Calendar sample source name
+        // Calendar inline form default English name when name input is left blank
         enState.activePage = PageId::FocusClipboard;
         enState.store.settings().calendarSync.enabled = true;
-        clickScrollableEn("btn_calendar_add_sample");
+        enState.calendarSourceTypeInput = "IcsUrl";
+        enState.calendarSourceNameInput.clear();
+        enState.calendarSourceUrlInput.value = "https://calendar.example.com/en.ics";
+        clickScrollableEn("btn_calendar_add_source");
         CC_CHECK(!enState.store.settings().calendarSync.sources.empty());
         CC_CHECK(isEnglish(enState.store.settings().calendarSync.sources.back().name));
+        CC_CHECK(enState.systemStatusBannerSeverity == StatusBannerSeverity::Info);
 
         i18n::setLanguage("zh-CN");
+    }
+
+    // Inline calendar source form + explicit StatusBannerSeverity tests
+    {
+        ControlCenterState calState{};
+        calState.store.settings().language = "zh-CN";
+        calState.activePage = PageId::FocusClipboard;
+        calState.store.settings().calendarSync.enabled = true;
+        calState.viewportWidth = 1200.0f;
+        calState.viewportHeight = 820.0f;
+
+        std::vector<std::pair<std::string, JsonValue>> extCalls;
+        ControllerCallbacks calCb{};
+        calCb.onExtensionCommand = [&](std::string_view cmd, const JsonValue& payload) {
+            extCalls.emplace_back(std::string(cmd), payload);
+        };
+        Controller calCtrl(calState, std::move(calCb));
+
+        auto clickCal = [&](std::string_view id) {
+            calState.scrollOffsetY = 0.0f;
+            calCtrl.markLayoutDirty();
+            const auto tree = calCtrl.layout();
+            const auto* item = tree.findById(id);
+            if (!item) return false;
+            if (item->scrollable && (item->rect.y < tree.contentViewportRect.y + 8.0f ||
+                                     item->rect.bottom() > tree.contentViewportRect.bottom() - 8.0f)) {
+                calState.scrollOffsetY = std::max(0.0f, calState.scrollOffsetY + item->rect.y - 120.0f);
+                calCtrl.markLayoutDirty();
+            }
+            const auto tree2 = calCtrl.layout();
+            const auto* visible = tree2.findById(id);
+            if (!visible) return false;
+            const float cx = visible->rect.x + visible->rect.w * 0.5f;
+            const float cy = visible->rect.y + visible->rect.h * 0.5f;
+            return calCtrl.onPointerDown(cx, cy) && calCtrl.onPointerUp(cx, cy);
+        };
+
+        // 1. Empty URL -> validation error with Error severity, no IPC emitted
+        CC_CHECK(clickCal("btn_calendar_add_source"));
+        CC_CHECK(extCalls.empty());
+        CC_CHECK(calState.systemStatusBannerSeverity == StatusBannerSeverity::Error);
+        CC_CHECK(!calState.systemStatusBanner.empty());
+
+        // Dismiss banner clears text and resets severity to Info
+        calState.clearStatusBanner();
+        CC_CHECK(calState.systemStatusBanner.empty());
+        CC_CHECK(calState.systemStatusBannerSeverity == StatusBannerSeverity::Info);
+
+        // 2. Switch to CalDAV via FilterChip -> http:// rejected, https:// accepted and clears credential
+        CC_CHECK(clickCal("cal_type_caldav"));
+        CC_CHECK(calState.calendarSourceTypeInput == "CalDav");
+        calState.calendarSourceNameInput.value = "Company CalDAV";
+        calState.calendarSourceUrlInput.value = "http://insecure.example.com/dav/";
+        CC_CHECK(clickCal("btn_calendar_add_source"));
+        CC_CHECK(extCalls.empty());
+        CC_CHECK(calState.systemStatusBannerSeverity == StatusBannerSeverity::Error);
+
+        // Valid CalDAV with username + credential (verify copy blocked on credential input)
+        calState.calendarSourceUrlInput.value = "https://caldav.example.com/dav/user/";
+        calState.calendarSourceUsernameInput.value = "alice@example.com";
+        calState.calendarSourceCredentialInput.value = "top-secret-app-pwd";
+        CC_CHECK(clickCal("input_calendar_source_credential"));
+        calState.calendarSourceCredentialInput.selectAll = true;
+        CC_CHECK(calCtrl.copyFocusedTextInput().empty());
+        CC_CHECK(calCtrl.cutFocusedTextInput().empty());
+        CC_CHECK(calState.calendarSourceCredentialInput.value == "top-secret-app-pwd");
+
+        // Pressing Enter submits the calendar source form
+        calCtrl.onKeyDown(KeyCode::Enter);
+        CC_CHECK(extCalls.size() == 1);
+        CC_CHECK(extCalls.back().first == "addCalendarSource");
+        CC_CHECK(extCalls.back().second.find("type") != nullptr &&
+                 extCalls.back().second.find("type")->asString() == "CalDav");
+        CC_CHECK(extCalls.back().second.find("username") != nullptr &&
+                 extCalls.back().second.find("username")->asString() == "alice@example.com");
+        CC_CHECK(extCalls.back().second.find("credentialRef") != nullptr &&
+                 extCalls.back().second.find("credentialRef")->asString() == "top-secret-app-pwd");
+        CC_CHECK(calState.calendarSourceNameInput.value.empty());
+        CC_CHECK(calState.calendarSourceUrlInput.value.empty());
+        CC_CHECK(calState.calendarSourceUsernameInput.value.empty());
+        CC_CHECK(calState.calendarSourceCredentialInput.value.empty());
+        CC_CHECK(calState.systemStatusBannerSeverity == StatusBannerSeverity::Info);
+
+        // 3. Switch to LocalIcsFile -> rejects path traversal, accepts .ics path
+        CC_CHECK(clickCal("cal_type_local_ics"));
+        CC_CHECK(calState.calendarSourceTypeInput == "LocalIcsFile");
+        calState.calendarSourceUrlInput.value = "C:\\Calendars\\..\\secret.ics";
+        CC_CHECK(clickCal("btn_calendar_add_source"));
+        CC_CHECK(extCalls.size() == 1);
+        CC_CHECK(calState.systemStatusBannerSeverity == StatusBannerSeverity::Error);
+
+        calState.calendarSourceUrlInput.value = "C:\\Calendars\\work.ics";
+        CC_CHECK(clickCal("btn_calendar_add_source"));
+        CC_CHECK(extCalls.size() == 2);
+        CC_CHECK(extCalls.back().second.find("type") != nullptr &&
+                 extCalls.back().second.find("type")->asString() == "LocalIcsFile");
+        CC_CHECK(calState.systemStatusBannerSeverity == StatusBannerSeverity::Info);
     }
 
     std::cout << "controller_test PASSED\n";

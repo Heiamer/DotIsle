@@ -3,8 +3,10 @@
 #include "cc/appearance_model.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 
 namespace dotisle::cc {
 namespace {
@@ -40,7 +42,198 @@ std::string normalizeSourceType(std::string_view raw) {
     return "IcsUrl";
 }
 
+bool hasControlChars(std::string_view sv) noexcept {
+    for (unsigned char c : sv) {
+        if (c < 0x20 || c == 0x7F) return true;
+    }
+    return false;
+}
+
+std::string asciiLower(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+bool isValidPortDigits(std::string_view portStr) noexcept {
+    if (portStr.empty() || portStr.size() > 5) return false;
+    int port = 0;
+    for (char c : portStr) {
+        if (c < '0' || c > '9') return false;
+        port = port * 10 + (c - '0');
+    }
+    return port >= 1 && port <= 65535;
+}
+
+bool parseCanonicalIpv4(std::string_view host, std::array<std::uint8_t, 4>& out) noexcept {
+    int octetIdx = 0;
+    std::size_t pos = 0;
+    while (pos < host.size() && octetIdx < 4) {
+        const std::size_t dot = host.find('.', pos);
+        const std::string_view part = (dot == std::string_view::npos) ? host.substr(pos) : host.substr(pos, dot - pos);
+        if (part.empty() || part.size() > 3) return false;
+        if (part.size() > 1 && part[0] == '0') return false;
+        int val = 0;
+        for (char c : part) {
+            if (c < '0' || c > '9') return false;
+            val = val * 10 + (c - '0');
+        }
+        if (val > 255) return false;
+        out[static_cast<std::size_t>(octetIdx++)] = static_cast<std::uint8_t>(val);
+        if (dot == std::string_view::npos) {
+            pos = host.size();
+            break;
+        }
+        pos = dot + 1;
+        if (pos == host.size()) return false;
+    }
+    return octetIdx == 4 && pos == host.size();
+}
+
+bool isBlockedIpv4(const std::array<std::uint8_t, 4>& b) noexcept {
+    if (b[0] == 0) return true;
+    if (b[0] == 10) return true;
+    if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
+    if (b[0] == 127) return true;
+    if (b[0] == 169 && b[1] == 254) return true;
+    if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+    if (b[0] == 192 && b[1] == 168) return true;
+    if (b[0] >= 224) return true;
+    return false;
+}
+
+bool isAllNumericHostLabels(std::string_view host) noexcept {
+    if (host.empty()) return false;
+    std::size_t pos = 0;
+    while (pos < host.size()) {
+        const std::size_t dot = host.find('.', pos);
+        const std::string_view part = (dot == std::string_view::npos) ? host.substr(pos) : host.substr(pos, dot - pos);
+        if (part.empty()) return false;
+        if (part.size() > 2 && part[0] == '0' && (part[1] == 'x' || part[1] == 'X')) {
+            for (std::size_t i = 2; i < part.size(); ++i) {
+                if (!std::isxdigit(static_cast<unsigned char>(part[i]))) return false;
+            }
+        } else {
+            for (char c : part) {
+                if (c < '0' || c > '9') return false;
+            }
+        }
+        if (dot == std::string_view::npos) break;
+        pos = dot + 1;
+    }
+    return true;
+}
+
+bool isBlockedSsrfHost(std::string_view rawHost, bool isIpv6Bracketed) noexcept {
+    std::string host = asciiLower(rawHost);
+    while (!host.empty() && host.back() == '.') {
+        host.pop_back();
+    }
+    if (host.empty()) return true;
+
+    if (isIpv6Bracketed) {
+        // Block loopback (::1), unspecified (::), link-local (fe80::), ULA (fc00::/fd00::), and v4-mapped private
+        if (host == "::1" || host == "::" || host.starts_with("fe80:") || host.starts_with("fc") ||
+            host.starts_with("fd") || host.starts_with("::ffff:")) {
+            return true;
+        }
+        return false;
+    }
+
+    if (host == "localhost" || host.ends_with(".localhost")) return true;
+
+    std::array<std::uint8_t, 4> v4{};
+    if (parseCanonicalIpv4(host, v4)) {
+        return isBlockedIpv4(v4);
+    }
+    if (isAllNumericHostLabels(host)) return true;
+    return false;
+}
+
 } // namespace
+
+bool isValidCalendarSourceUrl(std::string_view type, std::string_view rawUrl) noexcept {
+    if (rawUrl.empty() || rawUrl.size() > 2048 || hasControlChars(rawUrl)) return false;
+
+    const std::string normType = normalizeSourceType(type);
+    if (normType == "IcsUrl" || normType == "CalDav") {
+        bool isHttps = false;
+        std::size_t prefixLen = 0;
+        if (rawUrl.size() > 8 && asciiLower(rawUrl.substr(0, 8)) == "https://") {
+            isHttps = true;
+            prefixLen = 8;
+        } else if (rawUrl.size() > 7 && asciiLower(rawUrl.substr(0, 7)) == "http://") {
+            prefixLen = 7;
+        } else {
+            return false;
+        }
+        if (normType == "CalDav" && !isHttps) return false;
+
+        for (char c : rawUrl) {
+            if (c == ' ' || c == '\t') return false;
+        }
+        const std::string_view rest = rawUrl.substr(prefixLen);
+        const std::size_t authEnd = rest.find_first_of("/?#");
+        const std::string_view authority = (authEnd == std::string_view::npos) ? rest : rest.substr(0, authEnd);
+        if (authority.empty() || authority.contains('\\')) return false;
+
+        std::string_view hostPort = authority;
+        if (const auto at = hostPort.rfind('@'); at != std::string_view::npos) {
+            if (!isHttps) return false;
+            hostPort = hostPort.substr(at + 1);
+        }
+        if (hostPort.empty()) return false;
+
+        std::string_view host;
+        bool isIpv6Bracketed = false;
+        if (hostPort.front() == '[') {
+            const std::size_t closeBracket = hostPort.find(']');
+            if (closeBracket == std::string_view::npos) return false;
+            host = hostPort.substr(1, closeBracket - 1);
+            isIpv6Bracketed = true;
+            if (closeBracket + 1 < hostPort.size()) {
+                if (hostPort[closeBracket + 1] != ':') return false;
+                if (!isValidPortDigits(hostPort.substr(closeBracket + 2))) return false;
+            }
+        } else {
+            if (hostPort.contains('[') || hostPort.contains(']')) return false;
+            if (const auto colon = hostPort.find(':'); colon != std::string_view::npos) {
+                if (hostPort.substr(colon + 1).contains(':')) return false;
+                if (!isValidPortDigits(hostPort.substr(colon + 1))) return false;
+                host = hostPort.substr(0, colon);
+            } else {
+                host = hostPort;
+            }
+        }
+        if (host.empty()) return false;
+        return !isBlockedSsrfHost(host, isIpv6Bracketed);
+    }
+
+    // LocalIcsFile: must end with .ics (case-insensitive), no URL scheme, no UNC/device path, no ".." traversal.
+    if (rawUrl.size() < 5) return false;
+    if (asciiLower(rawUrl.substr(rawUrl.size() - 4)) != ".ics") return false;
+    if (rawUrl.contains("://")) return false;
+    if (rawUrl.starts_with("\\\\") || rawUrl.starts_with("//") || rawUrl.starts_with("\\\\?\\")) return false;
+
+    for (std::size_t i = 0; i < rawUrl.size(); ++i) {
+        if (rawUrl[i] == ':') {
+            if (i != 1 || !std::isalpha(static_cast<unsigned char>(rawUrl[0]))) return false;
+        }
+    }
+
+    std::size_t segStart = 0;
+    for (std::size_t i = 0; i <= rawUrl.size(); ++i) {
+        if (i == rawUrl.size() || rawUrl[i] == '/' || rawUrl[i] == '\\') {
+            const std::string_view seg = rawUrl.substr(segStart, i - segStart);
+            if (seg == "..") return false;
+            segStart = i + 1;
+        }
+    }
+    return true;
+}
 
 void CalendarSourceItem::clamp() {
     type = normalizeSourceType(type);

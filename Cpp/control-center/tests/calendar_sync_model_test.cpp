@@ -215,10 +215,17 @@ void testRuntimeBridgeOnlineOfflineAndControllerLayoutSignature() {
     (void)ctrl.cachedLayout();
     CC_CHECK(ctrl.layoutBuildCount() > builds1);
 
-    // Click add sample source -> adds source and persists to settings.json
+    // Fill inline calendar form & click add source -> adds source and persists to settings.json
     const auto buildsBeforeAdd = ctrl.layoutBuildCount();
-    clickItem(ctrl, "btn_calendar_add_sample");
+    state.calendarSourceTypeInput = "IcsUrl";
+    state.calendarSourceNameInput.value = "Work Calendar";
+    state.calendarSourceUrlInput.value = "https://calendar.example.com/work.ics";
+    clickItem(ctrl, "btn_calendar_add_source");
     CC_CHECK(state.store.settings().calendarSync.sources.size() == 1);
+    CC_CHECK(state.store.settings().calendarSync.sources[0].name == "Work Calendar");
+    CC_CHECK(state.store.settings().calendarSync.sources[0].url == "https://calendar.example.com/work.ics");
+    CC_CHECK(state.calendarSourceNameInput.value.empty());
+    CC_CHECK(state.calendarSourceUrlInput.value.empty());
     CC_CHECK(sentCommands.back() == "addCalendarSource");
     (void)ctrl.cachedLayout();
     CC_CHECK(ctrl.layoutBuildCount() > buildsBeforeAdd);
@@ -268,12 +275,40 @@ void testRuntimeBridgeOnlineOfflineAndControllerLayoutSignature() {
     std::filesystem::remove_all(tempDir, ec);
 }
 
+void testCalendarSourceUrlValidation() {
+    // IcsUrl: accepts https:// and public http://; rejects SSRF private IPs, webcal/ftp/javascript, whitespace, empty
+    CC_CHECK(isValidCalendarSourceUrl("IcsUrl", "https://calendar.example.com/basic.ics"));
+    CC_CHECK(isValidCalendarSourceUrl("IcsUrl", "http://calendar.example.com/cal.ics"));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "http://192.168.1.10/cal.ics"));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "http://127.0.0.1/cal.ics"));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "webcal://example.com/feed.ics"));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", ""));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "   "));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "ftp://example.com/feed.ics"));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "javascript:alert(1)"));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "https://"));
+    CC_CHECK(!isValidCalendarSourceUrl("IcsUrl", "https://example.com/my cal.ics"));
+
+    // CalDav: accepts https:// only; rejects http://, webcal://
+    CC_CHECK(isValidCalendarSourceUrl("CalDav", "https://caldav.icloud.com/12345/calendars/"));
+    CC_CHECK(!isValidCalendarSourceUrl("CalDav", "http://caldav.example.com/dav/"));
+    CC_CHECK(!isValidCalendarSourceUrl("CalDav", "webcal://caldav.example.com/dav/"));
+
+    // LocalIcsFile: accepts .ics / .ICS; rejects non-.ics, path traversal, URLs
+    CC_CHECK(isValidCalendarSourceUrl("LocalIcsFile", "C:\\Calendars\\work.ics"));
+    CC_CHECK(isValidCalendarSourceUrl("LocalIcsFile", "/home/user/WORK.ICS"));
+    CC_CHECK(!isValidCalendarSourceUrl("LocalIcsFile", "C:\\Calendars\\work.txt"));
+    CC_CHECK(!isValidCalendarSourceUrl("LocalIcsFile", "C:\\Calendars\\..\\work.ics"));
+    CC_CHECK(!isValidCalendarSourceUrl("LocalIcsFile", "https://example.com/work.ics"));
+}
+
 } // namespace
 
 int main() {
     testModelSerializationAndClamping();
     testSettingsStoreLosslessPersistence();
     testIpcEncodersAndSnapshotDecode();
+    testCalendarSourceUrlValidation();
     testRuntimeBridgeOnlineOfflineAndControllerLayoutSignature();
     std::cout << "calendar_sync_model_test: ALL PASSED\n";
     return 0;

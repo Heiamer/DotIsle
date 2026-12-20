@@ -314,6 +314,85 @@ int main() {
         CC_CHECK(worker.currentPollBackoff() == 40ms);
     }
 
+    // 4. Ordered non-coalesced command queue + completion mailbox + mixed mutation/command shutdown flush
+    {
+        std::mutex logMu;
+        std::vector<std::string> executedOrder;
+        std::atomic<int> resultCallbacks{0};
+
+        AsyncBridgeConfig cfg{};
+        cfg.debounceDelay = 25ms;
+        cfg.autoStartPoll = false;
+
+        AsyncBridgeCallbacks cbs{};
+        cbs.onCommandResult = [&]() { resultCallbacks.fetch_add(1, std::memory_order_relaxed); };
+
+        AsyncBridgeWorker worker(
+            [&](std::string_view cmd, const JsonValue&) -> IpcResponse {
+                // Simulate slow IPC (30ms) to verify caller thread never blocks
+                std::this_thread::sleep_for(30ms);
+                {
+                    std::lock_guard<std::mutex> lock(logMu);
+                    executedOrder.emplace_back(cmd);
+                }
+                JsonValue payload = JsonValue::object();
+                payload.set("echoCmd", std::string(cmd));
+                return IpcResponse{true, {}, std::move(payload), false};
+            },
+            std::move(cbs), cfg);
+
+        // Enqueue 3 distinct ordered commands + 1 coalesced mutation; submission must return immediately
+        const auto t0 = std::chrono::steady_clock::now();
+        AsyncCommandRequest req1{};
+        req1.category = AsyncCommandCategory::Action;
+        req1.command = "cmd_alpha";
+        worker.enqueueCommand(std::move(req1));
+
+        AsyncCommandRequest req2{};
+        req2.category = AsyncCommandCategory::Extension;
+        req2.command = "cmd_beta";
+        worker.enqueueCommand(std::move(req2));
+
+        AsyncCommandRequest req3{};
+        req3.category = AsyncCommandCategory::System;
+        req3.command = "cmd_gamma";
+        worker.enqueueCommand(std::move(req3));
+
+        SettingsStore store{};
+        worker.enqueueMutation("ext:setPomodoroConfig", "setPomodoroConfig", JsonValue::object(), store,
+                               root / "mixed_settings.json");
+
+        const auto submitMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CC_CHECK(submitMs < 15);
+
+        // Flush waits for all ordered commands & mutations and fires onCommandResult callbacks
+        worker.flush();
+        worker.stop();
+
+        const auto results = worker.takeCompletedCommands();
+        CC_CHECK(results.size() == 3);
+        CC_CHECK(results[0].command == "cmd_alpha" && results[0].response.success);
+        CC_CHECK(results[1].command == "cmd_beta" && results[1].response.success);
+        CC_CHECK(results[2].command == "cmd_gamma" && results[2].response.success);
+        CC_CHECK(resultCallbacks.load() >= 3);
+
+        // Subsequent takeCompletedCommands is drained
+        CC_CHECK(worker.takeCompletedCommands().empty());
+
+        std::lock_guard<std::mutex> lock(logMu);
+        CC_CHECK(executedOrder.size() == 4);
+        // Mutations flush ahead of or alongside commands on flush(); all 3 commands preserve strict FIFO order
+        std::vector<std::string> cmdOrder;
+        for (const auto& entry : executedOrder) {
+            if (entry.rfind("cmd_", 0) == 0) cmdOrder.push_back(entry);
+        }
+        CC_CHECK(cmdOrder.size() == 3);
+        CC_CHECK(cmdOrder[0] == "cmd_alpha");
+        CC_CHECK(cmdOrder[1] == "cmd_beta");
+        CC_CHECK(cmdOrder[2] == "cmd_gamma");
+    }
+
     fs::remove_all(root, ec);
     std::cout << "async_bridge_test PASSED\n";
     return 0;

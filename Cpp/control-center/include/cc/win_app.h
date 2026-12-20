@@ -35,6 +35,7 @@ public:
 private:
     static constexpr UINT kMsgStateReady = WM_APP + 1;
     static constexpr UINT kMsgMutationStatus = WM_APP + 2;
+    static constexpr UINT kMsgCommandResult = WM_APP + 3;
     static constexpr UINT_PTR kPollTimerId = 1;
     static constexpr UINT_PTR kAnimTimerId = 2;
     static constexpr UINT_PTR kCaretTimerId = 3;
@@ -57,7 +58,6 @@ private:
     Utf16SurrogateDecoder charDecoder_{};
     ControlCenterUiaHost uiaHost_{};
 
-    void enqueueAsyncMutation(std::string coalesceKey, std::string command, JsonValue payload);
     void applyDwmBackdrop();
     void updateWindowTitle();
     void showAndActivateWindow();
