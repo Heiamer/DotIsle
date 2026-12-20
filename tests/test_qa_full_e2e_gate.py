@@ -701,7 +701,13 @@ class QaFullE2eGateTests(unittest.TestCase):
                 created.append(p)
                 return p
 
+            pipe_calls = 0
+
             def failing_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                nonlocal pipe_calls
+                pipe_calls += 1
+                if pipe_calls == 1:
+                    return {"success": True, "settings": {"SettingsTheme": "System"}}
                 raise TimeoutError("simulated pipe failure")
 
             config = e2e.GateConfig(
@@ -738,6 +744,123 @@ class QaFullE2eGateTests(unittest.TestCase):
             # 未锁定文件在 Windows 检查模式下应立即返回，无需等待
             e2e._wait_for_dir_unlocked(Path(tmp), timeout_s=1.0, is_windows=True, sleep_fn=sleeps.append)
             self.assertEqual(sleeps, [])
+
+    def test_dual_process_waits_for_island_pipe_before_launching_center_and_uses_isolated_pipe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            timeline: list[str] = []
+            seen_pipes: list[str] = []
+            pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+            dual_dir = tmp_dir / "work" / "dual_process_ipc"
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(island_exe):
+                    timeline.append("launch:island")
+                    seen_pipes.append(env["LYRICISLAND_TEST_PIPE"])
+                elif "--lyrics-worker" in cmd:
+                    timeline.append("launch:worker")
+                else:
+                    timeline.append("launch:center:" + cmd[1])
+                    seen_pipes.append(env["LYRICISLAND_TEST_PIPE"])
+                return FakeProcess(pid=7100 + len(timeline))
+
+            def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                timeline.append(f"pipe:{command}")
+                self.assertIn(".Dual.", pipe_path)
+                if command == "state":
+                    return {"success": True, "settings": dict(pipe_state)}
+                if command == "update":
+                    pipe_state[value["key"]] = value["value"]
+                    (dual_dir / "settings.json").write_text(json.dumps(pipe_state), encoding="utf-8")
+                    return {"success": True}
+                return {"success": False}
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                pipe_name="LyricIsland.Settings.test.unit",
+                center_routes=(),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_dual_process_checks(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            dual_res = next(r for r in results if r.case_id == "dual-process-named-pipe-sync")
+            self.assertEqual(dual_res.status, "PASS", dual_res.detail)
+            # 必须先启动 island -> 首次 pipe:state 就绪 -> 再启动 center -> 双进程共存下 state/update/state
+            self.assertEqual(
+                timeline[1:],
+                [
+                    "launch:island",
+                    "pipe:state",
+                    "launch:center:--page=appearance",
+                    "pipe:state",
+                    "pipe:update",
+                    "pipe:state",
+                ],
+            )
+            self.assertEqual(len(seen_pipes), 2)
+            self.assertEqual(seen_pipes[0], seen_pipes[1])
+            self.assertTrue(seen_pipes[0].startswith("LyricIsland.Settings.test.unit.Dual."))
+
+    def test_dual_process_failure_detail_includes_poll_codes_and_stderr_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            call_count = 0
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                if cmd[0] == str(island_exe):
+                    return FakeProcess(pid=7201, stderr_text="island-err-trace")
+                if "--lyrics-worker" in cmd:
+                    return FakeProcess(pid=7200, early_exit_code=0)
+                return FakeProcess(pid=7202, stderr_text="center-err-trace")
+
+            def flaky_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                nonlocal call_count
+                call_count += 1
+                if call_count == 1:
+                    return {"success": True, "settings": {"SettingsTheme": "System"}}
+                raise TimeoutError("simulated coexistence pipe timeout")
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                expect_center_gui=True,
+                center_routes=(),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_dual_process_checks(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                pipe_requester=flaky_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            dual_res = next(r for r in results if r.case_id == "dual-process-named-pipe-sync")
+            self.assertEqual(dual_res.status, "FAIL")
+            self.assertIn("island_rc=None", dual_res.detail)
+            self.assertIn("center_rc=None", dual_res.detail)
+            self.assertIn("island-err-trace", dual_res.detail)
+            self.assertIn("center-err-trace", dual_res.detail)
 
 
 if __name__ == "__main__":

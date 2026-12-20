@@ -255,15 +255,18 @@ def default_pipe_request(pipe_path: str, command: str, value: Any = None, timeou
 
     deadline = time.monotonic() + timeout_s
     stream = None
+    last_err: int | str | None = None
     while True:
         if kernel.WaitNamedPipeW(pipe_path, 150):
             try:
                 stream = open(pipe_path, "r+b", buffering=0)
                 break
-            except OSError:
-                pass
+            except OSError as exc:
+                last_err = getattr(exc, "winerror", None) or exc.errno or str(exc)
+        else:
+            last_err = ctypes.get_last_error()
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"无法连接 Named Pipe：{pipe_path}（命令 {command}）")
+            raise TimeoutError(f"无法连接 Named Pipe：{pipe_path}（命令 {command}，last_err={last_err}）")
         time.sleep(0.05)
 
     with stream:
@@ -963,15 +966,71 @@ def run_dual_process_checks(
     t0 = time.monotonic()
     dual_dir = work_dir / "dual_process_ipc"
     write_consent_record(dual_dir)
-    pipe_name = config.pipe_name
+    pipe_name = f"{config.pipe_name}.Dual.{os.getpid()}"
     pipe_path = f"\\\\.\\pipe\\{pipe_name}"
     dual_env = _build_isolated_env(dual_dir, pipe_name)
 
     island_proc: ManagedProcess | None = None
     center_proc: ManagedProcess | None = None
+    island_stderr_file: Any | None = None
     center_stderr_file: Any | None = None
+
+    def _dual_diag() -> str:
+        parts: list[str] = [
+            f"island_rc={island_proc.poll() if island_proc is not None else None}",
+            f"center_rc={center_proc.poll() if center_proc is not None else None}",
+        ]
+        i_err = _read_stderr_text(island_proc, island_stderr_file).strip() if island_proc is not None else ""
+        c_err = _read_stderr_text(center_proc, center_stderr_file).strip() if center_proc is not None else ""
+        if i_err:
+            parts.append(f"island_stderr={i_err[-240:]!r}")
+        if c_err:
+            parts.append(f"center_stderr={c_err[-240:]!r}")
+        return ", ".join(parts)
+
     try:
-        island_proc = launcher([str(config.island_exe), "--startup"], dual_env, config.island_exe.parent)
+        if launcher is default_process_launcher:
+            island_proc, island_stderr_file = _launch_with_captured_stderr(
+                [str(config.island_exe), "--startup"], dual_env, config.island_exe.parent
+            )
+        else:
+            island_proc = launcher([str(config.island_exe), "--startup"], dual_env, config.island_exe.parent)
+
+        # 先等待 LyricIsland.exe Named Pipe 就绪并完成首次 state 连通，再拉起 Center.exe，
+        # 避免 Center.exe 启动过早误判 island 未运行而自行 spawnIsland 造成竞态。
+        if island_proc.poll() is not None:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=time.monotonic() - t0,
+                    detail=f"LyricIsland.exe 在双进程联调阶段提前退出（{_dual_diag()}）",
+                )
+            )
+            return results
+
+        ready_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
+        if not isinstance(ready_resp, dict) or ready_resp.get("success") is not True:
+            raise RuntimeError(f"LyricIsland.exe 就绪前 Named Pipe state 探测失败：{ready_resp}")
+        if island_proc.poll() is not None:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=time.monotonic() - t0,
+                    detail=f"LyricIsland.exe 在 Named Pipe 就绪探测后异常退出（{_dual_diag()}）",
+                )
+            )
+            return results
+
+        if launcher is default_process_launcher:
+            center_proc, center_stderr_file = _launch_with_captured_stderr(
+                [str(center_exe), "--page=appearance"], dual_env, center_cwd
+            )
+        else:
+            center_proc = launcher([str(center_exe), "--page=appearance"], dual_env, center_cwd)
         sleep_fn(min(1.0, config.startup_hold_s))
         if island_proc.poll() is not None:
             results.append(
@@ -980,18 +1039,11 @@ def run_dual_process_checks(
                     category="双进程真机联调",
                     status="FAIL",
                     duration_s=time.monotonic() - t0,
-                    detail=f"LyricIsland.exe 在双进程联调阶段提前退出（exit={island_proc.poll()}）",
+                    detail=f"LyricIsland.exe 在拉起 Center.exe 后提前退出（{_dual_diag()}）",
                 )
             )
             return results
 
-        if not config.expect_center_gui and launcher is default_process_launcher:
-            center_proc, center_stderr_file = _launch_with_captured_stderr(
-                [str(center_exe), "--page=general"], dual_env, center_cwd
-            )
-        else:
-            center_proc = launcher([str(center_exe), "--page=general"], dual_env, center_cwd)
-        sleep_fn(min(1.0, config.startup_hold_s))
         center_early_rc = center_proc.poll()
         if center_early_rc is not None:
             is_shim_diag = not config.expect_center_gui and _is_center_shim_disabled_exit(
@@ -1004,7 +1056,7 @@ def run_dual_process_checks(
                         category="双进程真机联调",
                         status="FAIL",
                         duration_s=time.monotonic() - t0,
-                        detail=f"LyricIsland.Center.exe 在双进程联调阶段异常退出（exit={center_early_rc}）",
+                        detail=f"LyricIsland.Center.exe 在双进程联调阶段异常退出（{_dual_diag()}）",
                     )
                 )
                 return results
@@ -1015,15 +1067,15 @@ def run_dual_process_checks(
                         category="双进程真机联调",
                         status="FAIL",
                         duration_s=time.monotonic() - t0,
-                        detail=f"LyricIsland.Center.exe 在 GUI 驻留模式下提前退出（exit={center_early_rc}）",
+                        detail=f"LyricIsland.Center.exe 在 GUI 驻留模式下提前退出（{_dual_diag()}）",
                     )
                 )
                 return results
 
-        # Named Pipe state 探测与双向配置同步
+        # 双进程共存下校验 Named Pipe state 探测、update 写入、state 回读及磁盘 settings.json 同步
         state_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
         if not isinstance(state_resp, dict) or state_resp.get("success") is not True:
-            raise RuntimeError(f"Named Pipe state 探测失败：{state_resp}")
+            raise RuntimeError(f"双进程共存下 Named Pipe state 探测失败：{state_resp}")
 
         upd_resp = pipe_requester(
             pipe_path,
@@ -1032,7 +1084,7 @@ def run_dual_process_checks(
             config.pipe_timeout_s,
         )
         if not isinstance(upd_resp, dict) or upd_resp.get("success") is not True:
-            raise RuntimeError(f"Named Pipe update 双向配置同步失败：{upd_resp}")
+            raise RuntimeError(f"双进程共存下 Named Pipe update 双向配置同步失败：{upd_resp}")
 
         verify_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
         synced_theme = (
@@ -1040,6 +1092,15 @@ def run_dual_process_checks(
         )
         if synced_theme != "Dark":
             raise RuntimeError(f"双向配置同步回读不一致：expected='Dark', actual={synced_theme!r}")
+
+        settings_json_path = dual_dir / "settings.json"
+        if launcher is default_process_launcher or settings_json_path.is_file():
+            if not settings_json_path.is_file():
+                raise RuntimeError(f"双进程 update 后未落盘 settings.json：{settings_json_path}")
+            disk_settings = json.loads(settings_json_path.read_text(encoding="utf-8"))
+            disk_theme = disk_settings.get("SettingsTheme") if isinstance(disk_settings, dict) else None
+            if disk_theme != "Dark":
+                raise RuntimeError(f"磁盘 settings.json 同步不一致：expected='Dark', actual={disk_theme!r}")
 
         ok_stop_center, rc_c, note_c = _graceful_stop(center_proc, config.shutdown_timeout_s)
         ok_stop_island, rc_i, note_i = _graceful_stop(island_proc, config.shutdown_timeout_s)
@@ -1050,7 +1111,7 @@ def run_dual_process_checks(
                     category="双进程真机联调",
                     status="FAIL",
                     duration_s=time.monotonic() - t0,
-                    detail=f"双进程优雅退出异常：center=({note_c}), island=({note_i})",
+                    detail=f"双进程优雅退出异常：center=({note_c}), island=({note_i})（{_dual_diag()}）",
                 )
             )
         else:
@@ -1061,7 +1122,7 @@ def run_dual_process_checks(
                     status="PASS",
                     duration_s=time.monotonic() - t0,
                     detail=(
-                        f"Named Pipe `{pipe_path}` 探测与 SettingsTheme='Dark' 双向同步通过，"
+                        f"Named Pipe `{pipe_path}` 就绪探测与双进程共存下 SettingsTheme='Dark' 双向同步通过，"
                         f"双进程优雅退出无残留（center_rc={rc_c}, island_rc={rc_i}）"
                     ),
                 )
@@ -1073,18 +1134,19 @@ def run_dual_process_checks(
                 category="双进程真机联调",
                 status="FAIL",
                 duration_s=time.monotonic() - t0,
-                detail=f"双进程 Named Pipe 联调异常：{exc}",
+                detail=f"双进程 Named Pipe 联调异常：{exc}（{_dual_diag()}）",
             )
         )
     finally:
         for proc in (center_proc, island_proc):
             if proc is not None and proc.poll() is None:
                 _kill_process_tree(proc, wait_timeout_s=5.0)
-        if center_stderr_file is not None:
-            try:
-                center_stderr_file.close()
-            except OSError:
-                pass
+        for fh in (center_stderr_file, island_stderr_file):
+            if fh is not None:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
         _wait_for_dir_unlocked(dual_dir, timeout_s=3.0, sleep_fn=sleep_fn)
 
     return results
