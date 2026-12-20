@@ -19,6 +19,7 @@
 #include "a11y_policy.h"
 #include "i18n.h"
 #include "overlay_geometry.h"
+#include "uia_focus.h"
 
 #include <algorithm>
 #include <chrono>
