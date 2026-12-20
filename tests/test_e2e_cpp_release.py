@@ -357,12 +357,42 @@ class CheckRuntimeGateAndResidualTests(unittest.TestCase):
             self._populate_valid_runtime(runtime)
 
             fake_run = mock.Mock(returncode=0, stdout="", stderr="")
+            pipe_calls: list[str] = []
+            active_data_dir: list[Path] = []
+
+            def fake_popen(args, *a, **kw):
+                if "--data-dir" in args:
+                    idx = args.index("--data-dir")
+                    active_data_dir.append(Path(args[idx + 1]))
+                return self._make_alive_proc()
+
+            def fake_pipe(pipe_short, command, value=None, **kwargs):
+                pipe_calls.append(command)
+                if command == "state":
+                    return {"success": True, "settings": {"SettingsTheme": "Light"}}
+                if command == "update" and active_data_dir:
+                    (active_data_dir[-1] / "settings.json").write_text(
+                        json.dumps({value["key"]: value["value"]}), encoding="utf-8"
+                    )
+                return {"success": True}
 
             with (
                 mock.patch.object(e2e, "_is_windows", return_value=True),
                 mock.patch.object(e2e.time, "sleep", return_value=None),
                 mock.patch.object(e2e.subprocess, "run", return_value=fake_run),
-                mock.patch.object(e2e.subprocess, "Popen", side_effect=lambda *a, **kw: self._make_alive_proc()),
+                mock.patch.object(e2e.subprocess, "Popen", side_effect=fake_popen),
+                mock.patch.object(e2e, "_named_pipe_request", side_effect=fake_pipe),
+                mock.patch.object(e2e, "check_center_renderer_build", return_value={"ok": True, "errors": []}),
+                mock.patch.object(
+                    e2e,
+                    "check_center_lyrics_worker",
+                    return_value={"ok": True, "exit_code": 0, "replies": [{}, {}], "errors": []},
+                ),
+                mock.patch.object(
+                    e2e,
+                    "_run_island_and_center_pipe_smoke",
+                    return_value={"ok": True, "center_api_state_ok": True, "center_exit_code": 0, "errors": []},
+                ),
             ):
                 res = e2e.run_live_smoke(runtime)
 
@@ -370,6 +400,10 @@ class CheckRuntimeGateAndResidualTests(unittest.TestCase):
             self.assertEqual(set(res["states"].keys()), {"fresh", "legacy_migration", "corrupted_config"})
             self.assertEqual(res["module_check_exit"], 0)
             self.assertEqual(res["center_lyrics_worker_exit"], 0)
+            self.assertTrue(res["center_island_coproc"]["ok"])
+            self.assertIn("state", pipe_calls)
+            self.assertIn("update", pipe_calls)
+            self.assertIn("prepareUpdateExit", pipe_calls)
 
             # Injecting deprecated DotIsle.Center.Native.exe must fail live smoke before launching
             (runtime / "DotIsle.Center.Native.exe").write_bytes(b"forbidden")
