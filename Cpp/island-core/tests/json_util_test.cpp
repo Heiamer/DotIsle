@@ -179,6 +179,35 @@ void testJsonCursor() {
     CHECK(badCur.consume('{'));
     CHECK(badCur.parseString(key) && badCur.consume(':'));
     CHECK(!badCur.skipValue());
+
+    // Test cursor automatically strips leading UTF-8 BOM (\xEF\xBB\xBF).
+    {
+        const std::string bomJson = "\xEF\xBB\xBF  {\"bom\": true, \"num\": 42}";
+        JsonCursor bomCur{bomJson, 0};
+        CHECK(bomCur.pos == 3);
+        CHECK(bomCur.consume('{'));
+        std::string k;
+        bool b = false;
+        int n = 0;
+        CHECK(bomCur.parseString(k) && k == "bom" && bomCur.consume(':') && bomCur.parseBool(b) && b);
+        CHECK(bomCur.consume(','));
+        CHECK(bomCur.parseString(k) && k == "num" && bomCur.consume(':') && bomCur.parseInt(n) && n == 42);
+        CHECK(bomCur.consume('}'));
+
+        // Default-constructed cursor with src assigned afterwards also strips BOM via skipWs().
+        JsonCursor lateCur;
+        lateCur.src = bomJson;
+        CHECK(lateCur.consume('{'));
+
+        // Short input (< 3 bytes) and non-zero startPos remain safe.
+        JsonCursor shortCur("\xEF\xBB");
+        CHECK(shortCur.pos == 0);
+        CHECK(!shortCur.consume('{'));
+
+        JsonCursor offsetCur(bomJson, 3);
+        CHECK(offsetCur.pos == 3);
+        CHECK(offsetCur.consume('{'));
+    }
 }
 
 } // namespace

@@ -9,6 +9,7 @@
 #include <ole2.h>
 #include <oleauto.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <wrl/client.h>
 #endif
 
@@ -595,7 +596,10 @@ public:
                        std::wstring nodeId);
     ~ControlUiaProvider();
 
-    void detachRoot() noexcept { root_ = nullptr; }
+    void detachRoot() noexcept {
+        std::scoped_lock lock(rootMutex_);
+        root_ = nullptr;
+    }
     const std::wstring& nodeId() const noexcept { return nodeId_; }
 
     // IUnknown
@@ -738,9 +742,12 @@ public:
     }
 
 private:
+    ComPtr<SurfaceUiaProvider> lockRoot() noexcept;
+
     std::atomic<long> refCount_{1};
     HWND hwnd_{};
     std::weak_ptr<SurfaceAccessibilityState> state_;
+    mutable std::mutex rootMutex_;
     SurfaceUiaProvider* root_{};
     std::wstring nodeId_;
 };
@@ -773,7 +780,59 @@ public:
         }
     }
 
+    bool tryAddRef() noexcept {
+        long current = refCount_.load(std::memory_order_relaxed);
+        while (current > 0) {
+            if (refCount_.compare_exchange_weak(current, current + 1, std::memory_order_acq_rel,
+                                                std::memory_order_relaxed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void pruneChildren(const std::unordered_set<std::wstring>& activeIds) {
+        std::vector<ComPtr<ControlUiaProvider>> stale;
+        {
+            std::scoped_lock lock(childrenMutex_);
+            for (auto it = children_.begin(); it != children_.end();) {
+                if (!activeIds.contains(it->first)) {
+                    if (it->second) {
+                        it->second->detachRoot();
+                        stale.push_back(std::move(it->second));
+                    }
+                    it = children_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (auto& child : stale) {
+            UiaDisconnectProvider(static_cast<IRawElementProviderSimple*>(child.Get()));
+        }
+    }
+
     ComPtr<ControlUiaProvider> getOrCreateChild(const std::wstring& id) {
+        static constexpr size_t kMaxCachedChildren = 256;
+        bool needPrune = false;
+        {
+            std::scoped_lock lock(childrenMutex_);
+            auto it = children_.find(id);
+            if (it != children_.end()) return it->second;
+            needPrune = children_.size() >= kMaxCachedChildren;
+        }
+        if (needPrune) {
+            if (auto state = state_.lock(); state && state->isAlive()) {
+                const auto snap = state->snapshot();
+                std::unordered_set<std::wstring> activeIds;
+                activeIds.reserve(snap.nodes.size() + 1);
+                for (const auto& node : snap.nodes) {
+                    activeIds.insert(node.id);
+                }
+                activeIds.insert(id);
+                pruneChildren(activeIds);
+            }
+        }
         std::scoped_lock lock(childrenMutex_);
         auto it = children_.find(id);
         if (it != children_.end()) return it->second;
@@ -1015,6 +1074,14 @@ ControlUiaProvider::ControlUiaProvider(HWND hwnd, std::weak_ptr<SurfaceAccessibi
 
 ControlUiaProvider::~ControlUiaProvider() = default;
 
+ComPtr<SurfaceUiaProvider> ControlUiaProvider::lockRoot() noexcept {
+    std::scoped_lock lock(rootMutex_);
+    if (!root_ || !root_->tryAddRef()) return {};
+    ComPtr<SurfaceUiaProvider> pinned;
+    pinned.Attach(root_);
+    return pinned;
+}
+
 IFACEMETHODIMP ControlUiaProvider::QueryInterface(REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     *ppv = nullptr;
@@ -1123,20 +1190,20 @@ IFACEMETHODIMP ControlUiaProvider::Navigate(NavigateDirection direction, IRawEle
     if (!pRetVal) return E_POINTER;
     *pRetVal = nullptr;
     auto state = state_.lock();
-    if (!state || !state->isAlive() || !root_) return UIA_E_ELEMENTNOTAVAILABLE;
+    auto root = lockRoot();
+    if (!state || !state->isAlive() || !root) return UIA_E_ELEMENTNOTAVAILABLE;
     if (direction == NavigateDirection_Parent) {
-        *pRetVal = static_cast<IRawElementProviderFragment*>(root_);
-        root_->AddRef();
+        *pRetVal = static_cast<IRawElementProviderFragment*>(root.Detach());
         return S_OK;
     }
     const auto snap = state->snapshot();
     for (size_t i = 0; i < snap.nodes.size(); ++i) {
         if (snap.nodes[i].id == nodeId_) {
             if (direction == NavigateDirection_NextSibling && i + 1 < snap.nodes.size()) {
-                auto sibling = root_->getOrCreateChild(snap.nodes[i + 1].id);
+                auto sibling = root->getOrCreateChild(snap.nodes[i + 1].id);
                 *pRetVal = static_cast<IRawElementProviderFragment*>(sibling.Detach());
             } else if (direction == NavigateDirection_PreviousSibling && i > 0) {
-                auto sibling = root_->getOrCreateChild(snap.nodes[i - 1].id);
+                auto sibling = root->getOrCreateChild(snap.nodes[i - 1].id);
                 *pRetVal = static_cast<IRawElementProviderFragment*>(sibling.Detach());
             }
             break;
@@ -1166,12 +1233,12 @@ IFACEMETHODIMP ControlUiaProvider::get_BoundingRectangle(UiaRect* pRetVal) {
 
 IFACEMETHODIMP ControlUiaProvider::get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) {
     if (!pRetVal) return E_POINTER;
-    if (!root_) {
+    auto root = lockRoot();
+    if (!root) {
         *pRetVal = nullptr;
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
-    *pRetVal = static_cast<IRawElementProviderFragmentRoot*>(root_);
-    root_->AddRef();
+    *pRetVal = static_cast<IRawElementProviderFragmentRoot*>(root.Detach());
     return S_OK;
 }
 
@@ -1293,7 +1360,17 @@ void SurfaceUiaHost::syncSnapshot(A11yTreeSnapshot snapshot) {
             snapshot.screenOriginY = origin.y;
         }
     }
+    std::unordered_set<std::wstring> activeIds;
+    if (impl_->provider) {
+        activeIds.reserve(snapshot.nodes.size());
+        for (const auto& node : snapshot.nodes) {
+            activeIds.insert(node.id);
+        }
+    }
     state_->updateSnapshot(std::move(snapshot));
+    if (impl_->provider) {
+        impl_->provider->pruneChildren(activeIds);
+    }
 }
 
 void SurfaceUiaHost::setCallbacks(SurfaceAccessibilityState::Callbacks callbacks) {

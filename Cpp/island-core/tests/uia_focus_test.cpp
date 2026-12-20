@@ -1,9 +1,11 @@
 #include "uia_focus.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -293,6 +295,28 @@ void testWin32UiaProviderPropertiesAndDisconnect() {
 
             uia.disconnect();
             CHECK(!uia.state().isAlive(), "disconnect invalidates provider state");
+
+            // Dynamic node churn across snapshots should prune stale child providers cleanly
+            CHECK(uia.attach(hwnd), "re-attach after disconnect succeeds");
+            CHECK(uia.handleGetObject(hwnd, 0, static_cast<LPARAM>(UiaRootObjectId), res),
+                  "WM_GETOBJECT after re-attach succeeds");
+            for (int round = 0; round < 40; ++round) {
+                A11yTreeSnapshot churn{};
+                churn.surface = SurfaceKind::MainIsland;
+                churn.rootName = L"点屿 · 动态节点测试";
+                churn.rootRole = A11yRole::Pane;
+                churn.dpiScale = 1.0f;
+                churn.rootBounds = DipRect{0.f, 0.f, 200.f, 60.f};
+                for (int j = 0; j < 8; ++j) {
+                    const std::wstring id = L"dyn_" + std::to_wstring(round) + L"_" + std::to_wstring(j);
+                    churn.nodes.push_back(makeButton(id, id, {static_cast<float>(j * 20), 10.f, 18.f, 24.f}));
+                }
+                uia.syncSnapshot(std::move(churn));
+                uia.state().setFocusById(L"dyn_" + std::to_wstring(round) + L"_0");
+                uia.notifyFocusChanged();
+            }
+            uia.disconnect();
+            CHECK(!uia.state().isAlive(), "disconnect after dynamic node churn succeeds cleanly");
             DestroyWindow(hwnd);
         }
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
@@ -300,6 +324,35 @@ void testWin32UiaProviderPropertiesAndDisconnect() {
     CoUninitialize();
 }
 #endif
+
+void testConcurrentStateInvalidationAndDynamicChurn() {
+    auto state = std::make_shared<SurfaceAccessibilityState>();
+    std::atomic<bool> done{false};
+
+    std::thread reader([&] {
+        while (!done.load(std::memory_order_acquire)) {
+            (void)state->snapshot();
+            (void)state->findNode(L"btn_0");
+            (void)state->hitTestScreen(15.0, 15.0);
+            (void)state->focusedNode();
+        }
+    });
+
+    for (int round = 0; round < 60; ++round) {
+        A11yTreeSnapshot snap{};
+        snap.surface = SurfaceKind::MainIsland;
+        snap.rootName = L"并发更新";
+        snap.dpiScale = 1.0f;
+        snap.nodes.push_back(makeButton(L"btn_" + std::to_wstring(round), L"按钮", {10.f, 10.f, 30.f, 30.f}));
+        state->updateSnapshot(std::move(snap));
+        state->enterFocusMode();
+    }
+    state->invalidate();
+    done.store(true, std::memory_order_release);
+    reader.join();
+
+    CHECK(!state->isAlive(), "state is invalidated cleanly under concurrent reader");
+}
 
 void testCachedFocusRingStyle() {
     const auto refreshed = refreshSystemFocusRingStyle();
@@ -318,6 +371,7 @@ int main() {
     testHotkeyFocusHandoffCoordinator();
     testDpiScreenRectAndStateCallbacksAndTeardown();
     testCachedFocusRingStyle();
+    testConcurrentStateInvalidationAndDynamicChurn();
 #ifdef _WIN32
     testWin32UiaProviderPropertiesAndDisconnect();
 #endif
