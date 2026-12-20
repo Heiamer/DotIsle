@@ -190,15 +190,20 @@ func (a *App) quotaHeader60(c *ui.Context, t *tokens60, right float32) {
 	const addW, searchW = 95, 210
 	sy := float32(19)
 	sx := right - addW - 12 - searchW
-	ui.Box(c).Absolute().Left(sx).Top(sy).Width(searchW).Height(30).Radius(8).
-		Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-		Children(func() {
-			icon60(c, "search", 11, 7.5, 15, t.muted)
-			placeholder := fmt.Sprintf("搜索 %d 个来源…", base.catalogCount)
-			MinHitTarget(ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(32).Top(0).Width(searchW-42).Height(30).FixedLineHeight(18).
-				Font(UIFont).FontSize(12).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
-				Placeholder(placeholder).Label("搜索 AI 额度来源"))
-		})
+	searchBox := ui.Box(c).Absolute().Left(sx).Top(sy).Width(searchW).Height(30).Radius(15).
+		Background(Col(t.inset))
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 {
+		searchBox.Border(1, Col(t.border))
+	} else if t.dark {
+		searchBox.Border(1, AlphaCol(0xFFFFFF, 0.10))
+	}
+	searchBox.Children(func() {
+		icon60(c, "search", 12, 7.5, 15, t.muted)
+		placeholder := fmt.Sprintf("搜索 %d 个来源…", base.catalogCount)
+		MinHitTarget(ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(34).Top(0).Width(searchW-44).Height(30).FixedLineHeight(18).
+			Font(UIFont).FontSize(12).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
+			Placeholder(placeholder).Label("搜索 AI 额度来源"))
+	})
 	Button60(c, t, "添加来源", right-addW, sy, addW, 30, "添加来源", "add", 0, true, func() {
 		a.quotaSources.open = true
 		a.Refresh()
@@ -664,10 +669,11 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row quotaReadingRow60
 
 	// 点击列 1-3 整行区域亦可进入来源配置弹窗
 	rowHit := ui.ButtonBase(c).Absolute().Left(rx - 8).Top(rowY + 2).Width(cols.c1 + cols.c2 + cols.c3 - 4).Height(rowH - 4).
-		Radius(themes.RadiusControl60).Label("配置 " + name).Cursor(ui.CursorPointer)
+		Radius(14).Label("配置 " + name).Cursor(ui.CursorPointer)
 	if rowHit.Hovered() {
 		rowHit.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 	}
+	couiPressMotion(c, t.reducedMotion, &rowHit, true, false, (cols.c1+cols.c2+cols.c3)*rowH)
 	if rowHit.Clicked() {
 		a.quotaSources.open = true
 		a.Refresh()
@@ -750,10 +756,11 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row quotaReadingRow60
 		})
 	} else {
 		more := ui.ButtonBase(c).Absolute().Left(col5X + cols.c5 - 36).Top(rowY + 14).Width(32).Height(28).
-			Radius(themes.RadiusTag60).Label("更多设置 " + name).Cursor(ui.CursorPointer)
+			Radius(14).Label("更多设置 " + name).Cursor(ui.CursorPointer)
 		if more.Hovered() {
 			more.Background(Col(t.hover))
 		}
+		couiPressMotion(c, t.reducedMotion, &more, true, true, 32*28)
 		if more.Clicked() {
 			a.quotaSources.open = true
 			a.Refresh()

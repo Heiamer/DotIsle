@@ -50,17 +50,17 @@ func (a *App) todoAgendaRow(c *ui.Context, t goTodo, index int, x, y, w, h float
 	if full {
 		appleWidgetSurface(c, p, overviewRect{"", x, y, w, h})
 	}
-	row := ui.Box(c).Key("agenda-" + t.ID).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(20)
+	row := ui.Box(c.Key("agenda-" + t.ID)).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(20).NoShadow()
 	if !full {
 		row.Background(rowBg)
 		if featured && !done && !p.HighContrast {
 			if p.Dark {
-				row.Border(1, AlphaCol(0xFFFFFF, .09))
+				row.Border(1, AlphaCol(0xFFFFFF, .12))
 			} else {
-				row.Border(1, AlphaCol(0x111827, .06)).Shadow(0, 2, 6, -1, AlphaCol(0x111827, .04))
+				row.Border(1, AlphaCol(0x000000, .05))
 			}
 		} else if !p.HighContrast && p.Dark {
-			row.Border(1, AlphaCol(0xFFFFFF, .05))
+			row.Border(1, AlphaCol(0xFFFFFF, .06))
 		}
 	}
 	row.Children(func() {

@@ -167,8 +167,11 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 		fillAlpha = 0.16
 		borderAlpha = 0.28
 	}
-	box := ui.Box(c).Key("overview-quick-start-banner").Absolute().Left(x).Top(y).Width(w).Height(h).Radius(20).Clip().
-		Background(AlphaCol(t.blue, fillAlpha)).Border(1, AlphaCol(t.blue, borderAlpha))
+	box := ui.Box(c.Key("overview-quick-start-banner")).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(20).Clip().
+		Background(AlphaCol(t.blue, fillAlpha))
+	if t.dark || c.Preferences().HighContrast {
+		box.Border(1, AlphaCol(t.blue, borderAlpha))
+	}
 	box.Children(func() {
 		// Accent dot + title
 		ui.Box(c).Absolute().Left(18).Top(22).Width(8).Height(8).Radius(4).Background(Col(t.blue)).IgnoreInput(true)
@@ -176,8 +179,9 @@ func (a *App) quickStartBanner60(c *ui.Context, t *tokens60, x, y, w float32) fl
 
 		// Action controls on the right
 		closeX := max(float32(0), w-36)
-		closeBtn := ui.ButtonBase(c).Key("quick-start-close").Absolute().Left(closeX).Top(16).Width(26).Height(26).
-			Radius(6).Label("关闭快速上手").Cursor(ui.CursorPointer)
+		closeBtn := ui.ButtonBase(c.Key("quick-start-close")).Absolute().Left(closeX).Top(16).Width(26).Height(26).
+			Radius(13).Label("关闭快速上手").Cursor(ui.CursorPointer)
+		couiPressMotion(c, t.reducedMotion, &closeBtn, true, true, 26*26)
 		if closeBtn.Hovered() {
 			closeBtn.Background(AlphaCol(t.text, 0.08))
 		}
@@ -320,7 +324,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 }
 
 func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h float32) {
-	ui.Box(c).Key("overview-card-" + key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).Clip().Children(func() {
+	ui.Box(c.Key("overview-card-" + key)).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(20).Clip().Children(func() {
 		switch key {
 		case "music":
 			a.musicCard60(c, t, 0, 0, w, h)
@@ -331,10 +335,10 @@ func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h 
 		case "focus":
 			a.focusCard60(c, t, 0, 0, w, h)
 		case "calendar":
-			card60(c, t, 0, 0, w, h, 14)
+			card60(c, t, 0, 0, w, h, 20)
 			a.calendarBody60(c, t, 0, 0, w, 236)
 			statusY := h - 164
-			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(14).Background(Col(t.inset)).IgnoreInput(true)
 			a.statusBody60(c, t, 20, statusY, w-40, 144)
 		default:
 			a.renderOverviewCard(c, overviewRect{key, 0, 0, w, h})
@@ -577,11 +581,8 @@ func (a *App) overviewSeekbar60(c *ui.Context, t *tokens60, x, y, w, h float32, 
 			}
 			if enabled {
 				knob := ui.Box(c).Absolute().Left(railX + float32(clamp01(frac))*(railW-10)).Top((h - 10) / 2).
-					Width(10).Height(10).Radius(5).Background(Col(0xFFFFFF)).IgnoreInput(true)
-				knob.Border(1, AlphaCol(0x0F172A, .16))
-				if !t.dark {
-					knob.Shadow(0, 1, 3, 0, AlphaCol(0x0F172A, .18))
-				}
+					Width(10).Height(10).Radius(5).Background(Col(0xFFFFFF)).NoShadow().IgnoreInput(true)
+				knob.Border(1.5, Col(t.blue))
 			}
 		})
 	if enabled {
@@ -1250,7 +1251,7 @@ func (a *App) statusRow60(c *ui.Context, t *tokens60, x, y, w, h float32, kind s
 		weather, _ := a.State["weather"].(map[string]any)
 		city := stateString(weather, "", "city")
 		temp, tok := stateFloat(weather, "temperature")
-		edit := ui.ButtonBase(c).Key("overview-weather-city").Absolute().Left(x).Top(y).Width(w).Height(h).
+		edit := ui.ButtonBase(c.Key("overview-weather-city")).Absolute().Left(x).Top(y).Width(w).Height(h).
 			Label("设置天气城市")
 		if a.Connected {
 			edit.Cursor(ui.CursorPointer)
@@ -1393,7 +1394,7 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 			heading60(c, "自定义概览布局", 26, 22, 20, t.text, 300)
 			label60(c, "选择要显示的卡片", 26, 54, 12, t.secondary, 400, 400)
 			options := a.overviewOptions60()
-			ui.Scroll(c).Key("overview-visibility-list").Absolute().Left(24).Top(80).Width(width - 48).Height(listH).Children(func() {
+			ui.Scroll(c.Key("overview-visibility-list")).Absolute().Left(24).Top(80).Width(width - 48).Height(listH).Children(func() {
 				ui.Box(c).FillWidth().Height(float32(len(options)) * 42).Children(func() {
 					for i, key := range options {
 						rowY := float32(i) * 42

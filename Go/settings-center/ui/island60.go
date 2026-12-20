@@ -434,7 +434,7 @@ func (a *App) island60Workspace(c *ui.Context, t *tokens60, w, h float32) {
 	if prevH > 0 {
 		a.applyPendingIslandScroll(c, scrollH, sec)
 	}
-	scroller := ui.Scroll(c).Key(fmt.Sprintf("island60-section-%d", sec)).Absolute().
+	scroller := ui.Scroll(c.Key(fmt.Sprintf("island60-section-%d", sec))).Absolute().
 		Left(0).Top(bodyTop).Width(w).Height(scrollH).Scrollbars(true).TrackScroll(&a.islandSectionScroll60[sec])
 	scroller.Children(func() {
 		page := ui.Box(c).FillWidth().Height(prevH)
@@ -479,15 +479,27 @@ func (a *App) applyPendingIslandScroll(c *ui.Context, viewportH float32, sec int
 }
 
 func (a *App) islandSectionTabs60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	rule60(c, t, x, y+h-1, w)
+	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 	left := x
+	pillH := max(float32(30), h-4)
+	pillY := y + (h-pillH)/2
 	for i, name := range islandSectionNames60 {
 		idx := i
 		active := a.islandSection60 == idx
-		tw := textWidth60(name, 13) + 16
-		btn := ui.ButtonBase(c).Key(fmt.Sprintf("island-tab-%d", idx)).Absolute().
-			Left(left).Top(y).Width(tw).Height(h).Label("灵动岛分组 " + name).
-			AccessSelected(active).Cursor(ui.CursorPointer)
+		tw := textWidth60(name, 13) + 22
+		btn := ui.ButtonBase(c.Key(fmt.Sprintf("island-tab-%d", idx))).Absolute().
+			Left(left).Top(pillY).Width(tw).Height(pillH).Radius(pillH / 2).
+			Label("灵动岛分组 " + name).AccessSelected(active).Cursor(ui.CursorPointer)
+		if active {
+			if hc {
+				btn.Background(Col(t.controlSelected)).Border(1, Col(t.border))
+			} else {
+				btn.Background(AlphaCol(t.blue, 0.14))
+			}
+		} else if btn.Hovered() {
+			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		}
+		couiPressMotion(c, t.reducedMotion, &btn, true, true, tw*pillH)
 		if btn.Clicked() && !active {
 			a.islandSection60 = idx
 			a.islandSectionScroll60[idx] = ui.ScrollState{}
@@ -502,13 +514,9 @@ func (a *App) islandSectionTabs60(c *ui.Context, t *tokens60, x, y, w, h float32
 			ink = t.text
 		}
 		btn.Children(func() {
-			centered60(c, name, 0, 0, tw, h-2, 13, ink, weight).IgnoreInput(true)
-			if active {
-				ui.Box(c).Absolute().Left(0).Top(h - 2).Width(tw).Height(2).Radius(1).
-					Background(Col(t.blue)).IgnoreInput(true)
-			}
+			centered60(c, name, 0, 0, tw, pillH, 13, ink, weight).IgnoreInput(true)
 		})
-		left += tw + 16
+		left += tw + 8
 	}
 }
 
@@ -827,9 +835,9 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w float32) float
 			c.AnimationFrame()
 		}
 		if drag.key != "" && drag.target == i {
-			ui.Box(c).Absolute().Left(x + 44).Top(cursor + 2).Width(w - 66).Height(rowH - 4).Radius(8).Background(Col(t.rowActive)).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(x + 44).Top(cursor + 2).Width(w - 66).Height(rowH - 4).Radius(14).Background(Col(t.rowActive)).IgnoreInput(true)
 		} else if i > 0 {
-			rule60(c, t, x+22, cursor, w-44)
+			rule60(c, t, x+16, cursor, w-32)
 		}
 		dotColor := t.muted
 		if drag.key == key || handle.Hovered() {

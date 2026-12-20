@@ -412,11 +412,16 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	})
 
 	searchX := x + w - pad - searchW
-	searchShell := ui.Box(c).Key("wl-search-shell").Absolute().Left(searchX).Top(y+16).Width(searchW).Height(34).Radius(themes.RadiusControl60).
-		Background(Col(t.inset)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+	searchShell := ui.Box(c.Key("wl-search-shell")).Absolute().Left(searchX).Top(y + 16).Width(searchW).Height(34).Radius(17).
+		Background(Col(t.inset)).IgnoreInput(true)
+	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 {
+		searchShell.Border(1, Col(t.border))
+	} else if t.dark {
+		searchShell.Border(1, AlphaCol(0xFFFFFF, 0.10))
+	}
 	c.Key("wl-search")
 	searchInput := ui.TextInputBase(c, &a.widgetLibraryState().query).
-		Absolute().Left(searchX+12).Top(y+16).Width(searchW-24).Height(34).FixedLineHeight(18).
+		Absolute().Left(searchX+14).Top(y+16).Width(searchW-28).Height(34).FixedLineHeight(18).
 		Label("搜索组件").Font(UIFont).FontSize(12).TextColor(Col(t.text)).
 		Placeholder("搜索组件名称").Background(ui.Transparent).Border(0, ui.Transparent)
 	applyRecessedInputFocusRing(&searchShell, &searchInput, tokens60FocusRingColor(&t), false)

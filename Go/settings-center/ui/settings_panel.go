@@ -194,7 +194,7 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 		}
 		viewportH := max(0, bodyBottom-top)
 		clipH = float64(viewportH)
-		ui.Scroll(c).Key("settings-body-" + strconv.Itoa(int(section.tab))).Absolute().Left(x - 3).Top(top).
+		ui.Scroll(c.Key("settings-body-" + strconv.Itoa(int(section.tab)))).Absolute().Left(x - 3).Top(top).
 			Width(bodyW + 6).Height(viewportH).Scrollbars(true).TrackScroll(&state.scroll).
 			Label("设置选项").Children(func() {
 			ui.Box(c).Width(bodyW + 3).Height(state.bodyHeight).Children(func() {
@@ -267,10 +267,10 @@ func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active i
 		state.navScroll = ui.ScrollState{}
 	}
 	query := strings.TrimSpace(state.query)
-	ui.Scroll(c).Key("settings-navigation").Absolute().Left(10).Top(navTop).Width(w - 20).Height(max(float32(40), h-navTop-12)).
+	ui.Scroll(c.Key("settings-navigation")).Absolute().Left(10).Top(navTop).Width(w - 20).Height(max(float32(40), h-navTop-12)).
 		Scrollbars(true).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
 		if query == "" {
-			catNav := ui.Box(c).Key("settings-cat-nav").Width(w - 20).Height(float32(len(settingsCategories)) * pitch).
+			catNav := ui.Box(c.Key("settings-cat-nav")).Width(w - 20).Height(float32(len(settingsCategories)) * pitch).
 				Role(ui.RoleNavigation).Label("设置分类")
 			catNav.Children(func() {
 				if active >= 0 && active < len(settingsCategories) {
@@ -336,7 +336,7 @@ func (a *App) settingsNavItemKeyed(c *ui.Context, t *tokens60, key, label, name,
 	ts := textScale(c)
 	itemH := sidebarItemHeight60(c)
 	ink, weight := t.text, 500
-	e := ui.ButtonBase(c).Key(key).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(14).
+	e := ui.ButtonBase(c.Key(key)).Absolute().Left(0).Top(y).Width(w).Height(itemH).Radius(14).
 		Role(ui.RoleTab).Label(label).AccessSelected(selected).Cursor(ui.CursorPointer)
 	if selected {
 		e.Current(ui.CurrentPage)
@@ -365,7 +365,7 @@ func (a *App) settingsSubcategories(c *ui.Context, t *tokens60, sections []setti
 			left, y = x, y+pillH+6
 		}
 		selected := section.tab == active
-		e := ui.ButtonBase(c).Key("settings-section-" + strconv.Itoa(int(section.tab))).Absolute().Left(left).Top(y).
+		e := ui.ButtonBase(c.Key("settings-section-" + strconv.Itoa(int(section.tab)))).Absolute().Left(left).Top(y).
 			Width(bw).Height(pillH).Radius(pillH / 2).Label("设置分组 " + section.name).AccessSelected(selected).
 			Cursor(ui.CursorPointer)
 		couiPressMotion(c, t.reducedMotion, &e, true, true, bw*pillH)

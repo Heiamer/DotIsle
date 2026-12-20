@@ -275,9 +275,9 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	if len(ext) > 0 {
 		navContentH += 10 + LineHeight(12*ts) + 18 + float32(len(ext))*pitch
 	}
-	ui.Scroll(c).Key("sidebar60-nav-scroll").Absolute().Left(0).Top(16).Width(sideW - 1).Height(navClipH).
+	ui.Scroll(c.Key("sidebar60-nav-scroll")).Absolute().Left(0).Top(16).Width(sideW - 1).Height(navClipH).
 		Scrollbars(false).Children(func() {
-		navBox := ui.Box(c).Key("sidebar60-nav-container").Width(sideW - 1).Height(navContentH).Role(ui.RoleNavigation).Label("侧边导航")
+		navBox := ui.Box(c.Key("sidebar60-nav-container")).Width(sideW - 1).Height(navContentH).Role(ui.RoleNavigation).Label("侧边导航")
 		navBox.Children(func() {
 			// ColorOS 17 floating active capsule indicator driven by CouiNavPillMotion spring.
 			extTop := float32(len(items))*pitch + 10 + 10 + LineHeight(12*ts) + 8
@@ -311,7 +311,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 
 	// 侧边栏底部上手引导入口 + 赞助支持按钮（ColorOS 17 零阴影卡片 + 弹簧按压反馈）
 	guideIconSz := 16 * (1 + (ts-1)*0.35)
-	guideBtn := ui.ButtonBase(c).Key("sidebar-quick-start").Absolute().Left(13).Top(guideY).Width(itemW).Height(guideH).
+	guideBtn := ui.ButtonBase(c.Key("sidebar-quick-start")).Absolute().Left(13).Top(guideY).Width(itemW).Height(guideH).
 		Radius(12).Label("上手引导").Cursor(ui.CursorPointer)
 	couiPressMotion(c, t.reducedMotion, &guideBtn, true, true, itemW*guideH)
 	if guideBtn.Hovered() {
@@ -327,7 +327,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 		})
 	})
 
-	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
+	sponsorBtn := ui.ButtonBase(c.Key("sidebar-sponsor")).Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
 		Radius(12).Label(i18n.Tr("打开赞助支持弹窗")).Cursor(ui.CursorPointer)
 	couiPressMotion(c, t.reducedMotion, &sponsorBtn, true, true, itemW*sponsorH)
 	if a.Palette.HighContrast {
@@ -355,7 +355,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	// Resident island status, bottom-left (live health badge, opens error drawer).
 	st := a.healthStatus60()
 	dotColor := st.semanticColor(t)
-	statusBtn := ui.ButtonBase(c).Key("sidebar-health-status").Absolute().Left(13).Top(statusY).Width(itemW).Height(statusH).
+	statusBtn := ui.ButtonBase(c.Key("sidebar-health-status")).Absolute().Left(13).Top(statusY).Width(itemW).Height(statusH).
 		Radius(8).Label(st.label).Cursor(ui.CursorPointer)
 	if statusBtn.Hovered() {
 		statusBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
@@ -628,7 +628,7 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32, showPageAct
 
 func (a *App) headerSearchButton60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	ts := textScale(c)
-	btn := ui.ButtonBase(c).Key("header-search-60").Absolute().Left(x).Top(y).Width(w).Height(h).
+	btn := ui.ButtonBase(c.Key("header-search-60")).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Radius(h / 2).Label("搜索与跳转").Cursor(ui.CursorPointer)
 	bg := Col(t.surface)
 	if t.dark {
@@ -770,7 +770,7 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 	if base == PageHome || base == PageOverview60 {
 		route += fmt.Sprintf("-%d", a.homeView60)
 	}
-	body := ui.Box(c).Key("content60-stage").Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
+	body := ui.Box(c.Key("content60-stage")).Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
 	couiPageTransitionApply(c, &a.Palette, &body, base, a.contentMounted)
 	a.contentMounted = true
 	body.Clip()
@@ -779,7 +779,7 @@ func (a *App) content60(c *ui.Context, t *tokens60, contentLeft, contentTop, w, 
 			a.island60Workspace(c, t, bodyW, frame.Height)
 			return
 		}
-		scroller := ui.Scroll(c).Key(route).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
+		scroller := ui.Scroll(c.Key(route)).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
 		overscrollY := couiOverscrollSample(c, scroller, "coui-overscroll", &a.Scroll[base], frame.Height, t.reducedMotion)
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])

@@ -215,7 +215,8 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 		for i, minutes := range []int{15, 25, 45} {
 			xx := x + 24 + float32(i)*chipW
 			selected := deckMinutes == minutes
-			button := ui.ButtonBase(c).Absolute().Left(xx).Top(y + 148).Width(chipW).Height(30).Radius(15).
+			chipKey := fmt.Sprintf("focus-min-%d", minutes)
+			button := ui.ButtonBase(c.Key(chipKey)).Absolute().Left(xx).Top(y + 148).Width(chipW).Height(30).Radius(15).
 				Label(fmt.Sprintf("概览专注 %d 分钟", minutes)).Cursor(ui.CursorPointer)
 			bg, fg := ui.Transparent, s.OnSurfaceVariant
 			if selected {
@@ -223,14 +224,14 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 					bg, fg = Col(mix(s.Container, s.Primary, .12)), s.Primary
 				} else if p.Dark {
 					bg, fg = AlphaCol(0xFFFFFF, 0.16), 0xFFFFFF
-					button.Border(1, AlphaCol(0xFFFFFF, 0.18)).Shadow(0, 1, 3, 0, AlphaCol(0x000000, 0.25))
+					button.Border(1, AlphaCol(0xFFFFFF, 0.14))
 				} else {
 					bg, fg = Col(0xFFFFFF), 0x16181D
-					button.Border(1, AlphaCol(0x111827, 0.08)).Shadow(0, 1, 3, 0, AlphaCol(0x111827, 0.10))
 				}
 			}
 			button.Background(bg)
 			hoverLayer(&button, bg, s.OnSurface, true)
+			couiPressMotion(c, a.Prefs.ReducedMotion, &button, true, true, chipW*30)
 			if button.Clicked() {
 				deckMinutes = minutes
 			}

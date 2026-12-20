@@ -75,30 +75,47 @@ func persistentEnabled60(widgets []any) []string {
 	return ids
 }
 
-// persistentSwitchRow60 是一整行都能点的大开关，比小拨钮更好点、更好懂。
+// persistentSwitchRow60 是一整行都能点的 ColorOS 17 开关行，集成 CouiPressMotion 与 44×24px 1.3x 弹簧开关。
 func persistentSwitchRow60(c *ui.Context, t *tokens60, key, title string, x, y, w, h float32, on bool, onClick func()) {
-	btn := ui.ButtonBase(c).Key(key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).
+	const (
+		switchW float32 = 44
+		switchH float32 = 24
+		knobD   float32 = 20
+		pad     float32 = 2
+	)
+	btn := ui.ButtonBase(c.Key(key)).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).
 		Background(Col(t.inset)).Label(title).Cursor(ui.CursorPointer)
 	if btn.Hovered() {
 		btn.Background(Col(mix(t.inset, t.text, .04)))
 	}
+	couiPressMotion(c, t.reducedMotion, &btn, true, false, w*h)
 	if btn.Clicked() && onClick != nil {
 		onClick()
 	}
 	btn.Children(func() {
-		ui.Box(c).Absolute().Left(16).Top(0).Width(w - 90).Height(h).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+		ui.Box(c).Absolute().Left(16).Top(0).Width(w - 94).Height(h).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
 			ui.Text(c, title).Font(textFamily60(title)).FontSize(14).FixedLineHeight(19).TextColor(Col(t.text)).FontWeight(500).SingleLine()
 		})
+		hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 		track := t.switchOff
 		if on {
 			track = t.blue
+		} else if !hc {
+			if t.dark {
+				track = 0x3A3A3D
+			} else {
+				track = 0xD2D6DC
+			}
 		}
-		ui.Box(c).Absolute().Left(w - 56).Top((h - 24) / 2).Width(40).Height(24).Radius(12).Background(Col(track)).IgnoreInput(true)
-		knobX := float32(2)
-		if on {
-			knobX = 18
-		}
-		ui.Box(c).Absolute().Left(w-56+knobX).Top((h-24)/2+2).Width(20).Height(20).Radius(10).Background(Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20)).IgnoreInput(true)
+		trackX := w - 16 - switchW
+		trackY := (h - switchH) / 2
+		ui.Box(c).Absolute().Left(trackX).Top(trackY).Width(switchW).Height(switchH).Radius(switchH / 2).Background(Col(track)).IgnoreInput(true)
+		progress, widthScale := couiSwitchSample(c, btn, "coui-persistent-switch-"+key, on, t.reducedMotion)
+		thumbW := min(switchW-2*pad, knobD*widthScale)
+		maxTravel := switchW - 2*pad - thumbW
+		knobX := pad + clamp01F(progress)*maxTravel
+		ui.Box(c).Absolute().Left(trackX + knobX).Top(trackY + pad).Width(thumbW).Height(knobD).Radius(knobD / 2).
+			Background(Col(0xFFFFFF)).NoShadow().IgnoreInput(true)
 	})
 }
 
@@ -332,7 +349,7 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 		label60(c, "打开想看的内容，点 ↑ ↓ 可以换顺序。", ix, iy, 12, t.secondary, 400, innerW)
 		iy += 16 + 6
 		slotH := float32(len(widgets))*52 + 8
-		ui.Box(c).Absolute().Left(ix).Top(iy).Width(innerW).Height(slotH).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(ix).Top(iy).Width(innerW).Height(slotH).Radius(14).Background(Col(t.inset)).IgnoreInput(true)
 		// 遍历副本，避免同帧内点击上移/下移交换 widgets 时重复渲染同一个 key。
 		ordered := append([]any(nil), widgets...)
 		for idx, raw := range ordered {
@@ -345,7 +362,7 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 			en := persistentBool(item, "enabled", false)
 			ry := iy + 4 + float32(idx)*52
 			if idx > 0 {
-				rule60(c, t, ix+12, ry, innerW-24)
+				rule60(c, t, ix+16, ry, innerW-32)
 			}
 			label60(c, persistentWidgetLabel(wid), ix+12, ry+8, 13, t.text, 500, innerW-132)
 			label60(c, persistentWidgetDesc(wid), ix+12, ry+27, 12, t.secondary, 400, innerW-132)

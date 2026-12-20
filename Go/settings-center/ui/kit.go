@@ -208,8 +208,8 @@ func FieldOutline(c *ui.Context, x, y, w, h, radius float32, focused bool, rgb u
 		Radius(radius).Border(2, border).IgnoreInput(true)
 }
 
-// Button is the minimalist monochrome pill button: obsidian black in light mode,
-// pure ivory white in dark mode; tonal secondary uses frosted glass.
+// Button renders a ColorOS 17 (COUI 17) full-pill button: brand accent primary
+// and clean recessed neutral secondary with zero shadows and CouiPressMotion.
 func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, iconName string, tonal, enabled bool, onClick func()) *ui.Element {
 	text = i18n.Tr(text)
 	label = i18n.Tr(label)
@@ -229,51 +229,37 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 	}
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(8).
-		Radius(ButtonRadius).Label(label).Cursor(ui.CursorPointer)
+		Radius(h / 2).Label(label).Cursor(ui.CursorPointer)
 	if !enabled {
 		e.Background(Col(bgRGB)).Disabled(true).Opacity(.5)
 	} else if !tonal && !p.HighContrast {
-		bg := uint32(0x16181D)
-		fgRGB = 0xFFFFFF
-		rim := AlphaCol(0xFFFFFF, 0.22)
-		if p.Dark {
-			bg, fgRGB = 0xF3F4F6, 0x111316
-			rim = AlphaCol(0xFFFFFF, 0.90)
-		}
+		bg := s.Primary
+		fgRGB = s.OnPrimary
 		if e.Hovered() {
-			if p.Dark {
-				bg = 0xFFFFFF
-			} else {
-				bg = 0x262932
-			}
+			bg = mix(bg, 0xFFFFFF, 0.10)
 		}
 		if e.Pressed() {
-			if p.Dark {
-				bg = 0xD9DCE3
-			} else {
-				bg = 0x0B0C0F
-			}
+			bg = mix(bg, 0x000000, 0.10)
 		}
-		e.Background(Col(bg)).
-			Border(1, AlphaCol(0x111827, 0.14)).
-			InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&e, p, elevationControl)
+		e.Background(Col(bg)).NoShadow()
 	} else if tonal && !p.HighContrast {
-		base := AlphaCol(0xFFFFFF, 0.64)
-		border := AlphaCol(0x1E293B, 0.11)
-		rim := AlphaCol(0xFFFFFF, 0.96)
+		bg := uint32(0xEAECEF)
+		fgRGB = s.OnSurface
 		if p.Dark {
-			base = AlphaCol(0xFFFFFF, 0.07)
-			border = AlphaCol(0xFFFFFF, 0.10)
-			rim = AlphaCol(0xFFFFFF, 0.14)
+			bg = 0x262629
 		}
-		e.Background(base).
-			Border(1, border).
-			InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&e, p, elevationControl)
-		hoverLayer(&e, base, fgRGB, true)
+		if e.Hovered() {
+			bg = mix(bg, s.OnSurface, 0.06)
+		}
+		if e.Pressed() {
+			bg = mix(bg, s.OnSurface, 0.10)
+		}
+		e.Background(Col(bg)).NoShadow()
+		if p.Dark {
+			e.Border(1, AlphaCol(0xFFFFFF, 0.10))
+		}
 	} else {
-		e.Background(Col(bgRGB))
+		e.Background(Col(bgRGB)).Border(1, Col(s.Outline))
 		hoverLayer(&e, Col(bgRGB), fgRGB, true)
 	}
 	pressMotion(c, p, &e, enabled)
@@ -292,7 +278,7 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 	return &e
 }
 
-// IconButton is the minimalist glass icon control.
+// IconButton renders a ColorOS 17 circular/pill icon control with zero shadows.
 func IconButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, iconName string, filled, enabled bool, onClick func()) *ui.Element {
 	s := &p.Scheme
 	var fgRGB uint32 = s.OnSurfaceVariant
@@ -304,34 +290,27 @@ func IconButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, ico
 	}
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).
-		Radius(ButtonRadius).Background(bg).
+		Radius(min(w, h) / 2).Background(bg).NoShadow().
 		Label(label).Cursor(ui.CursorPointer)
 	if !enabled {
 		e.Disabled(true).Opacity(.5)
 	} else if filled && !p.HighContrast {
-		fill := uint32(0x16181D)
-		fgRGB = 0xFFFFFF
-		rim := AlphaCol(0xFFFFFF, 0.20)
-		if p.Dark {
-			fill, fgRGB = 0xF3F4F6, 0x111316
-			rim = AlphaCol(0xFFFFFF, 0.90)
-		}
+		fill := s.Primary
+		fgRGB = s.OnPrimary
 		if e.Hovered() {
-			if p.Dark {
-				fill = 0xFFFFFF
-			} else {
-				fill = 0x262932
-			}
+			fill = mix(fill, 0xFFFFFF, 0.10)
 		}
-		e.Background(Col(fill)).InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&e, p, elevationControl)
+		if e.Pressed() {
+			fill = mix(fill, 0x000000, 0.10)
+		}
+		e.Background(Col(fill))
 	} else {
 		if !p.HighContrast && e.Hovered() {
-			glassHover := AlphaCol(0x111827, 0.055)
+			wash := AlphaCol(0x0F172A, 0.06)
 			if p.Dark {
-				glassHover = AlphaCol(0xFFFFFF, 0.10)
+				wash = AlphaCol(0xFFFFFF, 0.10)
 			}
-			e.Background(glassHover)
+			e.Background(wash)
 		} else {
 			hoverLayer(&e, bg, fgRGB, enabled)
 		}
@@ -346,41 +325,44 @@ func IconButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, ico
 	return &e
 }
 
-// Chip is the selection pill: minimalist muted unselected, pure white floating when selected.
+// Chip renders a ColorOS 17 full-pill selection chip with CouiPressMotion.
 func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text string, selected bool, onClick func()) *ui.Element {
 	text = i18n.Tr(text)
 	label = i18n.Tr(label)
 	s := &p.Scheme
-	radius, bg, fg := float32(24), Col(s.SecondaryContainer), Col(s.OnSurfaceVariant)
-	if !p.HighContrast {
-		if p.Dark {
-			bg = AlphaCol(0xFFFFFF, 0.06)
-		} else {
-			bg = AlphaCol(0x111827, 0.05)
-		}
-	}
-	if selected {
-		bg, fg = Col(s.Container), Col(s.OnSurface)
-	}
 	ts := textScale(c)
 	fontSz := 14 * ts
 	if ts > 1.01 {
 		h = max(h, LineHeight(fontSz)+10)
 	}
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Radius(radius).Background(bg).
-		Role(ui.RoleToggleButton).Checked(selected).
-		Label(label).Cursor(ui.CursorPointer)
-	if selected {
-		surfaceStyle(&e, p, s.Container, radius)
-	} else if !p.HighContrast {
-		e.Border(1, AlphaCol(0x111827, 0.05))
+	radius := h / 2
+	bg, fg := Col(s.SecondaryContainer), Col(s.OnSurfaceVariant)
+	if !p.HighContrast {
 		if p.Dark {
-			e.Border(1, AlphaCol(0xFFFFFF, 0.08))
+			bg = Col(0x262629)
+		} else {
+			bg = Col(0xEAECEF)
 		}
 	}
+	if selected {
+		if p.HighContrast {
+			bg, fg = Col(s.Container), Col(s.OnSurface)
+		} else {
+			bg, fg = AlphaCol(s.Primary, 0.14), Col(s.Primary)
+		}
+	}
+	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
+		Justify(ui.Center).AlignItems(ui.Center).
+		Radius(radius).Background(bg).NoShadow().
+		Role(ui.RoleToggleButton).Checked(selected).
+		Label(label).Cursor(ui.CursorPointer)
+	if p.HighContrast {
+		e.Border(1, Col(s.Outline))
+	} else if selected {
+		e.Border(1, AlphaCol(s.Primary, 0.28))
+	}
 	hoverLayer(&e, bg, s.OnSurface, true)
+	pressMotion(c, p, &e, true)
 	if onClick != nil && e.Clicked() {
 		onClick()
 	}
@@ -390,7 +372,7 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 			t.SingleLine()
 		}
 		if selected {
-			t.FontWeight(500)
+			t.FontWeight(600)
 		}
 	})
 	return &e
@@ -419,7 +401,7 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	}
 	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
 	hitX, hitY, hitW, hitH, padX, padY := MinHitBounds(x, y, switchW, switchH)
-	e := MinHitTarget(ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(hitX).Top(hitY).Width(hitW).Height(hitH).
+	e := MinHitTarget(ui.ButtonBase(c.Key("switch-" + keyBase)).Absolute().Left(hitX).Top(hitY).Width(hitW).Height(hitH).
 		Radius(hitH / 2).Role(ui.RoleSwitch).Checked(on).Label(label).Cursor(ui.CursorPointer))
 	if onClick != nil && e.Clicked() {
 		onClick()
@@ -434,7 +416,7 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 			thumbW := min(switchW-2*pad, knobD*widthScale)
 			maxTravel := switchW - 2*pad - thumbW
 			knobX := pad + clamp01F(progress)*maxTravel
-			ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).
+			ui.Box(c.Key("switch-thumb-" + keyBase)).Absolute().Left(knobX).Top(pad).Width(thumbW).Height(knobD).
 				Radius(knobD / 2).Background(Col(0xFFFFFF)).IgnoreInput(true)
 		})
 	})
