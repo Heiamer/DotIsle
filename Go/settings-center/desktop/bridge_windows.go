@@ -208,12 +208,7 @@ func (h *Host) Apply(state map[string]any) error {
 	// A slow renderer must not block the center or queue obsolete snapshots.
 	// Only forward fields consumed by the native cards. The full center snapshot
 	// includes artwork, history and unrelated configuration on every music tick.
-	snapshot := map[string]any{"settings": map[string]any{"WeatherCity": settings["WeatherCity"]}}
-	for _, key := range []string{"desktopWidgets", "plugins", "widgetData", "systemMetrics", "deviceBatteries", "weather", "media", "timers", "todos", "focusStats", "screenTime", "hydrationToday", "reminderPlugins", "aiQuota", "processId"} {
-		if value, ok := state[key]; ok {
-			snapshot[key] = value
-		}
-	}
+	snapshot := ProjectSnapshot(state)
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -273,12 +268,14 @@ func (h *Host) start() error {
 			if decoder.Decode(&request) != nil {
 				break
 			}
-			switch request.Command {
-			case "widgetUpdate", "widgetRemove", "pluginActionInvoke", "settings", "todoComplete", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media":
+			switch {
+			case IsAllowedWidgetCommand(request.Command):
 				reply, err := island.Request(request.Command, request.Value)
 				if err != nil || reply["success"] != true {
 					fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])
 				}
+			default:
+				LogUnknownWidgetCommand(os.Stderr, request.Command)
 			}
 		}
 		worker.done <- cmd.Wait()
