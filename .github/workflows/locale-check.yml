@@ -6,8 +6,15 @@ on:
       - 'Assets/Locales/**'
       - 'tools/check_locales.py'
       - 'Go/settings-center/i18n/**'
+      - 'Go/settings-center/prefs/**'
+      - 'Go/settings-center/ui/i18n_test.go'
       - 'Cpp/island-core/src/i18n.*'
+      - 'Cpp/island-core/src/widget_i18n.h'
       - 'Cpp/island-core/tests/i18n_test.cpp'
+      - 'Cpp/control-center/include/cc/i18n.h'
+      - 'Cpp/control-center/src/i18n.cpp'
+      - 'Cpp/control-center/tests/i18n_test.cpp'
+      - '.github/workflows/locale-check.yml'
   push:
     branches:
       - main
@@ -29,6 +36,8 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: Go/settings-center/go.mod
+          cache: true
+          cache-dependency-path: Go/settings-center/go.sum
 
       - name: Verify JSON locale catalog key and placeholder parity
         run: python3 tools/check_locales.py
@@ -40,3 +49,8 @@ jobs:
         run: |
           g++ -std=c++23 -I Cpp/island-core/src Cpp/island-core/tests/i18n_test.cpp Cpp/island-core/src/i18n.cpp -o /tmp/i18n_test
           /tmp/i18n_test
+      - name: Run C++ control-center i18n unit tests
+        run: |
+          cmake -S Cpp/control-center -B "${{ runner.temp }}/cc-i18n-build" -DBUILD_TESTING=ON
+          cmake --build "${{ runner.temp }}/cc-i18n-build" --target i18n_test --parallel
+          ctest --test-dir "${{ runner.temp }}/cc-i18n-build" -R '^i18n_test$' --output-on-failure

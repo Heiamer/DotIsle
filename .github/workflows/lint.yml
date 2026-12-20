@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -23,6 +27,8 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: Go/settings-center/go.mod
+          cache: true
+          cache-dependency-path: Go/settings-center/go.sum
 
       - name: Install pinned lint tools
         run: python -m pip install --upgrade ruff==0.17.6 clang-format==18.1.8
