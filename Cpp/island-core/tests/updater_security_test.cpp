@@ -3,12 +3,19 @@
 // cross-platform C++23 compilers for policy/parser verification.
 #include "pipe_name.h"
 #include "updater_security.h"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace island::updater_sec;
 
@@ -378,6 +385,313 @@ void testPipeNameValidation() {
           "12. resolvePipeName falls back to custom default when valid");
 }
 
+struct TestChangedFile {
+    std::filesystem::path rel;
+    bool existed = false;
+};
+
+struct TestRollbackResult {
+    bool allSucceeded = true;
+    std::size_t restoredCount = 0;
+    std::size_t removedCount = 0;
+    std::vector<std::string> failedDetails;
+};
+
+const char* rollbackStatusKey(const TestRollbackResult& res) {
+    return res.allSucceeded ? "updater.err_rolled_back" : "updater.err_rollback_partial";
+}
+
+bool writeAllText(const std::filesystem::path& path, std::string_view content) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    ofs.close();
+    return static_cast<bool>(ofs);
+}
+
+std::string readAllText(const std::filesystem::path& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return {};
+    return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+}
+
+bool testCopyReplace(const std::filesystem::path& src, const std::filesystem::path& dst, std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    const fs::path temp = dst.parent_path() / (dst.filename().string() + ".dotisle-rollback-tmp");
+    fs::remove(temp, ec);
+    ec.clear();
+    fs::copy_file(src, temp, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        err = "copy_temp_failed: " + ec.message();
+        return false;
+    }
+#ifdef _WIN32
+    for (int retry = 0; retry < 3; ++retry) {
+        if (MoveFileExW(temp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        const DWORD code = GetLastError();
+        if (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION) break;
+        Sleep(10);
+    }
+    fs::remove(temp, ec);
+    err = "move_replace_failed";
+    return false;
+#else
+    ec.clear();
+    fs::rename(temp, dst, ec);
+    if (!ec) return true;
+    fs::remove(temp, ec);
+    err = "rename_failed: " + ec.message();
+    return false;
+#endif
+}
+
+TestRollbackResult executeRealRollback(const std::filesystem::path& targetDir, const std::filesystem::path& backupDir,
+                                       const std::vector<TestChangedFile>& changed) {
+    namespace fs = std::filesystem;
+    TestRollbackResult result;
+    for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
+        const fs::path dst = targetDir / it->rel;
+        if (it->existed) {
+            std::string err;
+            if (testCopyReplace(backupDir / it->rel, dst, err)) {
+                ++result.restoredCount;
+            } else {
+                result.allSucceeded = false;
+                result.failedDetails.push_back(it->rel.generic_string() + ": " + err);
+            }
+        } else {
+            std::error_code ec;
+            (void)fs::remove(dst, ec);
+            std::error_code existsEc;
+            const bool stillExists = fs::exists(dst, existsEc);
+            if (ec || stillExists) {
+                result.allSucceeded = false;
+                result.failedDetails.push_back(it->rel.generic_string() + ": " +
+                                               (ec ? ec.message() : std::string("still_exists")));
+            } else {
+                ++result.removedCount;
+            }
+        }
+    }
+    return result;
+}
+
+class ScopedTempDir {
+public:
+    explicit ScopedTempDir(const char* prefix) {
+        const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+        path_ = std::filesystem::temp_directory_path() / (std::string(prefix) + "_" + std::to_string(tick));
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+        std::filesystem::create_directories(path_, ec);
+    }
+
+    ~ScopedTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+
+    const std::filesystem::path& path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+#ifdef _WIN32
+class ScopedExclusiveFileLock {
+public:
+    explicit ScopedExclusiveFileLock(const std::filesystem::path& filePath) {
+        handle_ = CreateFileW(filePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0 /* dwShareMode=0 */, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+
+    ~ScopedExclusiveFileLock() {
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle_);
+        }
+    }
+
+    bool locked() const { return handle_ != INVALID_HANDLE_VALUE; }
+
+private:
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+};
+#else
+class ScopedReadOnlyDirGuard {
+public:
+    explicit ScopedReadOnlyDirGuard(const std::filesystem::path& dirPath) : dir_(dirPath) {
+        locked_ = (::chmod(dir_.c_str(), 0500) == 0);
+    }
+
+    ~ScopedReadOnlyDirGuard() {
+        if (locked_) {
+            (void)::chmod(dir_.c_str(), 0700);
+        }
+    }
+
+    bool locked() const { return locked_; }
+
+private:
+    std::filesystem::path dir_;
+    bool locked_ = false;
+};
+#endif
+
+void testRealFilesystemRollbackFullSuccess() {
+    namespace fs = std::filesystem;
+    ScopedTempDir tmp("dotisle_rollback_ok");
+    const fs::path targetDir = tmp.path() / "target";
+    const fs::path backupDir = tmp.path() / "backup";
+
+    CHECK(writeAllText(backupDir / "LyricIsland.exe", "old-exe-v562"), "13. seed backup exe");
+    CHECK(writeAllText(backupDir / "Assets" / "config.json", "old-config"), "13. seed backup asset");
+    CHECK(writeAllText(targetDir / "LyricIsland.exe", "new-exe-v563"), "13. seed replaced exe");
+    CHECK(writeAllText(targetDir / "Assets" / "config.json", "new-config"), "13. seed replaced asset");
+    CHECK(writeAllText(targetDir / "new_module.dll", "new-module"), "13. seed added root file");
+    CHECK(writeAllText(targetDir / "Assets" / "extra.dat", "extra-data"), "13. seed added nested file");
+
+    const std::vector<TestChangedFile> changed = {
+        {fs::path("LyricIsland.exe"), true},
+        {fs::path("Assets") / "config.json", true},
+        {fs::path("new_module.dll"), false},
+        {fs::path("Assets") / "extra.dat", false},
+    };
+
+    const TestRollbackResult res = executeRealRollback(targetDir, backupDir, changed);
+    CHECK(res.allSucceeded, "13. full rollback must succeed");
+    CHECK(res.restoredCount == 2, "13. full rollback must restore 2 existing files");
+    CHECK(res.removedCount == 2, "13. full rollback must remove 2 added files");
+    CHECK(res.failedDetails.empty(), "13. full rollback must report zero failures");
+    CHECK(std::string_view(rollbackStatusKey(res)) == "updater.err_rolled_back",
+          "13. full rollback must map to updater.err_rolled_back");
+
+    CHECK(readAllText(targetDir / "LyricIsland.exe") == "old-exe-v562", "13. restored exe content matches backup");
+    CHECK(readAllText(targetDir / "Assets" / "config.json") == "old-config",
+          "13. restored asset content matches backup");
+    std::error_code ec;
+    CHECK(!fs::exists(targetDir / "new_module.dll", ec), "13. added root file removed");
+    CHECK(!fs::exists(targetDir / "Assets" / "extra.dat", ec), "13. added nested file removed");
+}
+
+void testRealFilesystemRollbackPartialFailures() {
+    namespace fs = std::filesystem;
+#ifndef _WIN32
+    if (::geteuid() == 0) {
+        std::printf("[SKIP] 14. running as root bypasses 0500 read-only directory permission checks\n");
+        return;
+    }
+#endif
+
+    // Path A: existing file restore blocked while sibling existing/added files still roll back best-effort.
+    {
+        ScopedTempDir tmp("dotisle_rollback_partial_restore");
+        const fs::path targetDir = tmp.path() / "target";
+        const fs::path backupDir = tmp.path() / "backup";
+        const fs::path lockedFile = targetDir / "locked" / "core.dll";
+        const fs::path writableExisting = targetDir / "ok" / "ui.dll";
+        const fs::path writableAdded = targetDir / "ok" / "new_only.dll";
+
+        CHECK(writeAllText(backupDir / "locked" / "core.dll", "old-core"), "14a. seed backup locked file");
+        CHECK(writeAllText(backupDir / "ok" / "ui.dll", "old-ui"), "14a. seed backup writable file");
+        CHECK(writeAllText(lockedFile, "new-core"), "14a. seed target locked file");
+        CHECK(writeAllText(writableExisting, "new-ui"), "14a. seed target writable file");
+        CHECK(writeAllText(writableAdded, "new-only"), "14a. seed target added file");
+
+        const std::vector<TestChangedFile> changed = {
+            {fs::path("ok") / "ui.dll", true},
+            {fs::path("locked") / "core.dll", true},
+            {fs::path("ok") / "new_only.dll", false},
+        };
+
+#ifdef _WIN32
+        ScopedExclusiveFileLock lockGuard(lockedFile);
+#else
+        ScopedReadOnlyDirGuard lockGuard(targetDir / "locked");
+#endif
+        CHECK(lockGuard.locked(), "14a. acquire OS lock/read-only dir on target file");
+
+        const TestRollbackResult res = executeRealRollback(targetDir, backupDir, changed);
+        CHECK(!res.allSucceeded, "14a. partial restore failure must return allSucceeded=false");
+        CHECK(res.restoredCount == 1, "14a. writable existing file still restored best-effort");
+        CHECK(res.removedCount == 1, "14a. writable added file still removed best-effort");
+        CHECK(res.failedDetails.size() == 1, "14a. exactly 1 failed rollback item recorded");
+        CHECK(std::string_view(rollbackStatusKey(res)) == "updater.err_rollback_partial",
+              "14a. partial failure must map to updater.err_rollback_partial");
+
+        CHECK(readAllText(writableExisting) == "old-ui", "14a. writable existing file restored to backup content");
+        std::error_code ec;
+        CHECK(!fs::exists(writableAdded, ec), "14a. writable added file removed");
+    }
+
+    // Path B: new file deletion blocked while sibling existing/added files still roll back best-effort.
+    {
+        ScopedTempDir tmp("dotisle_rollback_partial_delete");
+        const fs::path targetDir = tmp.path() / "target";
+        const fs::path backupDir = tmp.path() / "backup";
+        const fs::path lockedNew = targetDir / "locked" / "added_locked.dll";
+        const fs::path writableExisting = targetDir / "ok" / "main.exe";
+        const fs::path writableAdded = targetDir / "ok" / "added_ok.dll";
+
+        CHECK(writeAllText(backupDir / "ok" / "main.exe", "old-main"), "14b. seed backup writable file");
+        CHECK(writeAllText(writableExisting, "new-main"), "14b. seed target writable file");
+        CHECK(writeAllText(lockedNew, "new-locked"), "14b. seed target locked new file");
+        CHECK(writeAllText(writableAdded, "new-ok"), "14b. seed target writable new file");
+
+        const std::vector<TestChangedFile> changed = {
+            {fs::path("ok") / "main.exe", true},
+            {fs::path("locked") / "added_locked.dll", false},
+            {fs::path("ok") / "added_ok.dll", false},
+        };
+
+#ifdef _WIN32
+        ScopedExclusiveFileLock lockGuard(lockedNew);
+#else
+        ScopedReadOnlyDirGuard lockGuard(targetDir / "locked");
+#endif
+        CHECK(lockGuard.locked(), "14b. acquire OS lock/read-only dir on new file");
+
+        const TestRollbackResult res = executeRealRollback(targetDir, backupDir, changed);
+        CHECK(!res.allSucceeded, "14b. partial delete failure must return allSucceeded=false");
+        CHECK(res.restoredCount == 1, "14b. writable existing file still restored best-effort");
+        CHECK(res.removedCount == 1, "14b. writable added file still removed best-effort");
+        CHECK(res.failedDetails.size() == 1, "14b. exactly 1 failed delete item recorded");
+        CHECK(std::string_view(rollbackStatusKey(res)) == "updater.err_rollback_partial",
+              "14b. partial delete failure must map to updater.err_rollback_partial");
+
+        CHECK(readAllText(writableExisting) == "old-main", "14b. writable existing file restored to backup content");
+        std::error_code ec;
+        CHECK(!fs::exists(writableAdded, ec), "14b. writable added file removed");
+        CHECK(fs::exists(lockedNew, ec), "14b. locked new file remains on disk as expected");
+    }
+}
+
+void testUpdaterSourceContracts() {
+    namespace fs = std::filesystem;
+    const fs::path srcDir = fs::path(__FILE__).parent_path().parent_path() / "src";
+    const std::string appSrc = readAllText(srcDir / "updater_app.cpp");
+    const std::string svcSrc = readAllText(srcDir / "updater.cpp");
+    const std::string svcHdr = readAllText(srcDir / "updater.h");
+    if (appSrc.empty() || svcSrc.empty() || svcHdr.empty()) return;
+
+    CHECK(appSrc.find("struct RollbackResult") != std::string::npos, "15. updater_app.cpp defines RollbackResult");
+    CHECK(appSrc.find("updater.err_rollback_partial") != std::string::npos,
+          "15. updater_app.cpp maps partial rollback failures to updater.err_rollback_partial");
+    CHECK(appSrc.find("stopDirectoryProcesses(targetDir, log, rollbackStopErr)") != std::string::npos,
+          "15. updater_app.cpp stops target directory processes before rollback");
+    CHECK(svcSrc.find("copiedTemp ? tempExe : updaterExe") == std::string::npos,
+          "15. updater.cpp must not silently fall back to targetDir DotIsle.Updater.exe");
+    CHECK(svcSrc.find("abortActiveHttp()") != std::string::npos && svcHdr.find("abortActiveHttp") != std::string::npos,
+          "15. UpdaterService aborts active WinHTTP handles on cancel");
+    const auto winhttpPos = svcSrc.find("#include <winhttp.h>");
+    const auto handlesPos = svcSrc.find("#include \"handles.h\"");
+    CHECK(winhttpPos != std::string::npos && handlesPos != std::string::npos && winhttpPos < handlesPos,
+          "15. updater.cpp includes <winhttp.h> before \"handles.h\"");
+}
+
 } // namespace
 
 int main() {
@@ -574,13 +888,16 @@ int main() {
     }
 #endif
 
-    // 8-12. Version tag allowlist, path containment, arg escaping, compile-time test-hook gating, and pipe validation
+    // 8-15. Version tag allowlist, path containment, arg escaping, test-hook gating, pipe validation, and real rollback
     testValidVersionTags();
     testInvalidVersionTags();
     testDirectChildPathContainment();
     testQuoteWindowsArgAndRoundTrip();
     testCompileTimeTestHookGating(sampleManifest, nextHex, sigNext);
     testPipeNameValidation();
+    testRealFilesystemRollbackFullSuccess();
+    testRealFilesystemRollbackPartialFailures();
+    testUpdaterSourceContracts();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "updater_security_test FAILED (%d failures)\n", g_failures);

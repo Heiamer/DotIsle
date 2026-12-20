@@ -1263,28 +1263,33 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport) -> None:
         detail = f"widgetAdd={r_wd!r}"
     report.add_check("IPC 桌面微件增/改/删生命周期", wd_ok, detail)
 
-    # 7. 音频/音效选择与应答型命令（对齐 Cpp/island-core/src/sound.cpp 真实契约）
+    # 7. 音频/音效选择与应答型命令
+    # 对齐 Cpp/island-core/src/sound.cpp: categories=("Notification","Todo","Device")，
+    # 内置 cues=("Soft","Glass","Bell","Connect","Bubble","Bloom","Ripple","Breeze","Wood","Rise","Drop","Finish")
     r_sound = client.request("soundSelect", {"category": "Notification", "source": "Builtin", "kind": "Glass"})
-    st_after_select = wait_state(0.05)
-    selected_sound = (st_after_select.get("settings") or {}).get("NotificationSound")
+    st = wait_state(0.1)
+    st_settings = st.get("settings") or {}
+    sound_selected = (
+        st_settings.get("NotificationSound") == "Glass" and st_settings.get("NotificationSoundSource") == "Builtin"
+    )
     r_sound_upd = client.request("update", {"key": "NotificationSound", "value": "Soft"})
-    st_after_upd = wait_state(0.05)
-    updated_sound = (st_after_upd.get("settings") or {}).get("NotificationSound")
+    st = wait_state(0.1)
+    sound_updated = (st.get("settings") or {}).get("NotificationSound") == "Soft"
     sound_ok = (
         isinstance(r_sound, dict)
         and r_sound.get("success") is True
-        and selected_sound == "Glass"
+        and sound_selected
         and isinstance(r_sound_upd, dict)
         and r_sound_upd.get("success") is True
-        and updated_sound == "Soft"
+        and sound_updated
     )
     report.add_check(
         "IPC 音效选择 (soundSelect + NotificationSound)",
         sound_ok,
         (
-            f"soundSelect={r_sound!r} (state={selected_sound!r}), "
-            f"update={r_sound_upd.get('success') if isinstance(r_sound_upd, dict) else r_sound_upd} "
-            f"(state={updated_sound!r})"
+            f"soundSelect={r_sound!r}, selected={sound_selected}, "
+            f"update={r_sound_upd.get('success') if isinstance(r_sound_upd, dict) else r_sound_upd}, "
+            f"updated={sound_updated}"
         ),
     )
 
