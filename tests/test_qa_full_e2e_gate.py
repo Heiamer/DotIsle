@@ -1,0 +1,317 @@
+"""tests/qa_full_e2e_gate.py 跨平台（Linux + Windows）单元测试。"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+import qa_full_e2e_gate as e2e  # noqa: E402
+
+
+class FakeProcess:
+    """跨平台模拟子进程，用于确定性验证启动存活、崩溃退出与优雅退出逻辑。"""
+
+    def __init__(
+        self,
+        *,
+        pid: int = 1000,
+        early_exit_code: int | None = None,
+        ignore_terminate: bool = False,
+        on_start: Any = None,
+    ) -> None:
+        self.pid = pid
+        self._returncode: int | None = early_exit_code
+        self._ignore_terminate = ignore_terminate
+        self.terminated = False
+        self.killed = False
+        if on_start is not None:
+            on_start()
+
+    def poll(self) -> int | None:
+        return self._returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+        if not self._ignore_terminate and self._returncode is None:
+            self._returncode = 0
+
+    def kill(self) -> None:
+        self.killed = True
+        if self._returncode is None:
+            self._returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._returncode is None:
+            raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout or 0.1)
+        return self._returncode
+
+
+def _create_valid_artifact_bundle(root: Path, *, include_center: bool = True) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "LyricIsland.exe").write_bytes(b"MZ-fake-island-binary")
+    if include_center:
+        (root / "LyricIsland.Center.exe").write_bytes(b"MZ-fake-center-binary")
+
+    locales = root / "Assets" / "Locales"
+    locales.mkdir(parents=True, exist_ok=True)
+    (locales / "zh-CN.json").write_text(json.dumps({"app.title": "灵动岛"}, ensure_ascii=False), encoding="utf-8")
+    (locales / "en-US.json").write_text(json.dumps({"app.title": "DotIsle"}), encoding="utf-8")
+
+    fonts = root / "Assets" / "Fonts"
+    fonts.mkdir(parents=True, exist_ok=True)
+    (fonts / "Inter.ttf").write_bytes(b"fake-ttf-bytes")
+    (root / "Assets" / "LyricIsland-v3.ico").write_bytes(b"fake-ico-bytes")
+    return root
+
+
+class QaFullE2eGateTests(unittest.TestCase):
+    def test_three_state_startup_passes_and_preserves_corrupt_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            island_exe.write_bytes(b"fake-exe")
+            launched_cmds: list[list[str]] = []
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                launched_cmds.append(cmd)
+                return FakeProcess(pid=2000 + len(launched_cmds))
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+                work_dir=tmp_dir / "work",
+            )
+            results = e2e.run_three_state_startup_checks(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(len(results), 3)
+            self.assertTrue(all(r.status == "PASS" for r in results), results)
+            self.assertEqual(len(launched_cmds), 3)
+
+            # 校验状态 C 文件 SHA-256 与原始字节严格一致
+            corrupt_path = tmp_dir / "work" / "state_c_corrupt_settings" / "settings.json"
+            self.assertEqual(corrupt_path.read_bytes(), e2e.CORRUPT_SETTINGS_BYTES)
+            self.assertEqual(e2e.sha256_file(corrupt_path), e2e.sha256_bytes(e2e.CORRUPT_SETTINGS_BYTES))
+
+    def test_state_c_corrupt_file_mutation_fails_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            island_exe.write_bytes(b"fake-exe")
+
+            def mutating_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                data_dir = Path(env["LYRICISLAND_NATIVE_DATA"])
+                if data_dir.name == "state_c_corrupt_settings":
+                    # 模拟有缺陷的程序覆写了损坏配置文件
+                    (data_dir / "settings.json").write_text('{"reset": true}', encoding="utf-8")
+                return FakeProcess(pid=3001)
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_three_state_startup_checks(
+                config,
+                tmp_dir / "work",
+                launcher=mutating_launcher,
+                sleep_fn=lambda _s: None,
+            )
+            state_c = next(r for r in results if r.case_id == "startup-state-c-corrupt-immutable")
+            self.assertEqual(state_c.status, "FAIL")
+            self.assertIn("SHA-256", state_c.detail)
+
+    def test_state_b_legacy_settings_wiped_fails_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            island_exe.write_bytes(b"fake-exe")
+
+            def wiping_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                data_dir = Path(env["LYRICISLAND_NATIVE_DATA"])
+                if data_dir.name == "state_b_legacy_upgrade":
+                    (data_dir / "settings.json").write_text(json.dumps({"SettingsTheme": "Light"}), encoding="utf-8")
+                return FakeProcess(pid=3002)
+
+            config = e2e.GateConfig(island_exe=island_exe, startup_hold_s=0.01, shutdown_timeout_s=1.0)
+            results = e2e.run_three_state_startup_checks(
+                config,
+                tmp_dir / "work",
+                launcher=wiping_launcher,
+                sleep_fn=lambda _s: None,
+            )
+            state_b = next(r for r in results if r.case_id == "startup-state-b-legacy-upgrade")
+            self.assertEqual(state_b.status, "FAIL")
+            self.assertIn("未保留", state_b.detail)
+
+    def test_dual_process_orchestration_and_named_pipe_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            center_exe = tmp_dir / "LyricIsland.Center.exe"
+            island_exe.write_bytes(b"fake-island")
+            center_exe.write_bytes(b"fake-center")
+
+            launched: list[list[str]] = []
+            pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+
+            def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                launched.append(cmd)
+                return FakeProcess(pid=4000 + len(launched))
+
+            def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                self.assertTrue(pipe_path.startswith("\\\\.\\pipe\\"))
+                if command == "state":
+                    return {"success": True, "settings": dict(pipe_state)}
+                if command == "update":
+                    pipe_state[value["key"]] = value["value"]
+                    return {"success": True}
+                return {"success": False}
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                center_exe=center_exe,
+                require_center=True,
+                center_routes=("general", "lyrics"),
+                startup_hold_s=0.01,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_dual_process_checks(
+                config,
+                tmp_dir / "work",
+                launcher=fake_launcher,
+                pipe_requester=fake_pipe,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertTrue(all(r.status == "PASS" for r in results), results)
+            case_ids = [r.case_id for r in results]
+            self.assertEqual(
+                case_ids,
+                [
+                    "center-lyrics-worker",
+                    "center-page-general",
+                    "center-page-lyrics",
+                    "dual-process-named-pipe-sync",
+                ],
+            )
+            self.assertIn("--lyrics-worker", launched[0])
+            self.assertIn("--page=general", launched[1])
+            self.assertIn("--page=lyrics", launched[2])
+
+    def test_artifact_integrity_and_zero_residue_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _create_valid_artifact_bundle(Path(tmp) / "dist", include_center=True)
+
+            # 完整产物应全部通过
+            ok_results = e2e.run_artifact_integrity_checks(e2e.GateConfig(artifact_dir=bundle, require_center=True))
+            self.assertTrue(all(r.status == "PASS" for r in ok_results), ok_results)
+
+            # 注入禁止残留文件 DotIsle.Center.Native.exe 与 yogacore.dll -> 必须阻断
+            (bundle / "DotIsle.Center.Native.exe").write_bytes(b"legacy")
+            (bundle / "yogacore.dll").write_bytes(b"yoga")
+            bad_results = e2e.run_artifact_integrity_checks(e2e.GateConfig(artifact_dir=bundle, require_center=True))
+            residue_case = next(r for r in bad_results if r.case_id == "artifact-zero-residue")
+            self.assertEqual(residue_case.status, "FAIL")
+            self.assertIn("DotIsle.Center.Native.exe", residue_case.detail)
+            self.assertIn("yogacore.dll", residue_case.detail)
+
+            # 破坏语言包 JSON -> 必须阻断
+            (bundle / "Assets" / "Locales" / "zh-CN.json").write_text("{invalid json", encoding="utf-8")
+            bad_locale_results = e2e.run_artifact_integrity_checks(
+                e2e.GateConfig(artifact_dir=bundle, require_center=True)
+            )
+            locale_case = next(r for r in bad_locale_results if r.case_id == "artifact-locales-json")
+            self.assertEqual(locale_case.status, "FAIL")
+
+    def test_repo_zero_residue_flag_default_off_and_detects_residue_when_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp) / "repo"
+            (fake_repo / "Cpp" / "island-core").mkdir(parents=True)
+            (fake_repo / "Cpp" / "island-core" / "CMakeLists.txt").write_text(
+                "project(LyricIsland LANGUAGES CXX)\n", encoding="utf-8"
+            )
+
+            # 默认关闭 -> SKIP
+            res_skip = e2e.run_repo_zero_residue_check(
+                e2e.GateConfig(repo_root=fake_repo, check_repo_zero_residue=False)
+            )
+            self.assertEqual(res_skip.status, "SKIP")
+
+            # 干净仓库开启 -> PASS
+            res_clean = e2e.run_repo_zero_residue_check(
+                e2e.GateConfig(repo_root=fake_repo, check_repo_zero_residue=True)
+            )
+            self.assertEqual(res_clean.status, "PASS", res_clean.detail)
+
+            # 注入残留 -> FAIL
+            (fake_repo / "Cpp" / "island-core" / "CMakeLists.txt").write_text(
+                "find_package(yoga REQUIRED)\ntarget_link_libraries(app PRIVATE yoga::yogacore)\n",
+                encoding="utf-8",
+            )
+            res_dirty = e2e.run_repo_zero_residue_check(
+                e2e.GateConfig(repo_root=fake_repo, check_repo_zero_residue=True)
+            )
+            self.assertEqual(res_dirty.status, "FAIL")
+            self.assertIn("CMakeLists.txt", res_dirty.detail)
+
+    def test_markdown_summary_generation_and_step_summary_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bundle = _create_valid_artifact_bundle(tmp_dir / "dist", include_center=True)
+            summary_out = tmp_dir / "reports" / "e2e_summary.md"
+            step_summary = tmp_dir / "github_step_summary.md"
+
+            old_env = os.environ.get("GITHUB_STEP_SUMMARY")
+            os.environ["GITHUB_STEP_SUMMARY"] = str(step_summary)
+            try:
+                rc = e2e.main(
+                    [
+                        "--artifact-dir",
+                        str(bundle),
+                        "--summary-out",
+                        str(summary_out),
+                    ]
+                )
+            finally:
+                if old_env is None:
+                    os.environ.pop("GITHUB_STEP_SUMMARY", None)
+                else:
+                    os.environ["GITHUB_STEP_SUMMARY"] = old_env
+
+            self.assertEqual(rc, 0)
+            self.assertTrue(summary_out.is_file())
+            self.assertTrue(step_summary.is_file())
+            md = summary_out.read_text(encoding="utf-8")
+            step_md = step_summary.read_text(encoding="utf-8")
+            self.assertEqual(md, step_md)
+            self.assertIn("DotIsle 全链路实机 E2E 校验报告", md)
+            self.assertIn("逐项用例矩阵", md)
+            self.assertIn("`artifact-zero-residue`", md)
+            self.assertIn("PASSED", md)
+
+    def test_cli_artifact_only_passes_cross_platform(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bundle = _create_valid_artifact_bundle(tmp_dir / "dist", include_center=False)
+            summary_out = tmp_dir / "summary.md"
+            rc = e2e.main(["--artifact-dir", str(bundle), "--summary-out", str(summary_out)])
+            self.assertEqual(rc, 0)
+            md = summary_out.read_text(encoding="utf-8")
+            self.assertIn("PASSED", md)
+
+
+if __name__ == "__main__":
+    unittest.main()

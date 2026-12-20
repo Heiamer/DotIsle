@@ -6,6 +6,7 @@ on:
       - CI
       - Lint and Format Checks
       - Locale Catalog Parity Check
+      - PR Gate
     types:
       - completed
 
@@ -38,12 +39,37 @@ jobs:
             const TARGET_BASE_BRANCH = 'main';
             const SELF_WORKFLOW_PATH = '.github/workflows/auto-merge-stitch.yml';
             const SELF_JOB_NAME = 'Auto-merge Stitch PR';
-            const REQUIRED_WORKFLOW_NAMES = ['CI', 'Lint and Format Checks'];
+            const REQUIRED_WORKFLOW_NAMES = ['CI', 'Lint and Format Checks', 'PR Gate'];
             const ALLOWED_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
             const MERGEABLE_RETRY_ATTEMPTS = 3;
             const MERGEABLE_RETRY_DELAY_MS = 5000;
 
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const summaryRows = [];
+            const recordSummary = (prLabel, status, reason) => {
+              summaryRows.push([String(prLabel), String(status), String(reason)]);
+            };
+            const flushSummary = async () => {
+              if (summaryRows.length === 0) {
+                return;
+              }
+              await core.summary
+                .addHeading('Auto-Merge Stitch PRs 门控摘要', 2)
+                .addRaw(
+                  `触发来源工作流: \`${workflowRun ? workflowRun.name : 'unknown'}\` | ` +
+                    `Head SHA: \`${headSha ? headSha.slice(0, 12) : 'unknown'}\` | ` +
+                    `必需工作流: ${REQUIRED_WORKFLOW_NAMES.map((n) => `\`${n}\``).join(', ')}\n\n`
+                )
+                .addTable([
+                  [
+                    { data: 'PR', header: true },
+                    { data: '门控结果', header: true },
+                    { data: '详细说明 / 阻断原因', header: true },
+                  ],
+                  ...summaryRows,
+                ])
+                .write();
+            };
 
             const { owner, repo } = context.repo;
             const currentRepoFullName = `${owner}/${repo}`;
@@ -203,17 +229,21 @@ jobs:
               for (const requiredName of REQUIRED_WORKFLOW_NAMES) {
                 const reqRun = latestRunsByName.get(requiredName);
                 if (!reqRun) {
+                  const reason = `必需工作流 "${requiredName}" 尚未针对 ${headSha.slice(0, 12)} 上报结果，等待完成后复检。`;
                   core.info(
                     `PR #${pullNumber}: required workflow "${requiredName}" has not reported yet for ${headSha}; waiting.`
                   );
+                  recordSummary(`#${pullNumber}`, 'BLOCKED (等待必需工作流)', reason);
                   workflowGatePassed = false;
                   break;
                 }
                 if (reqRun.status !== 'completed' || reqRun.conclusion !== 'success') {
+                  const reason = `必需工作流 "${requiredName}" 未达全绿要求（status=${reqRun.status}, conclusion=${reqRun.conclusion}），硬阻断自动合入。`;
                   core.info(
                     `PR #${pullNumber}: required workflow "${requiredName}" is not ready ` +
                       `(status=${reqRun.status}, conclusion=${reqRun.conclusion}); skipping.`
                   );
+                  recordSummary(`#${pullNumber}`, 'BLOCKED (必需工作流未通过)', reason);
                   workflowGatePassed = false;
                   break;
                 }
@@ -227,10 +257,12 @@ jobs:
                   run.status !== 'completed' ||
                   !ALLOWED_CONCLUSIONS.has(run.conclusion)
                 ) {
+                  const reason = `已触发工作流 "${run.name}" 未达标（status=${run.status}, conclusion=${run.conclusion}），硬阻断自动合入。`;
                   core.info(
                     `PR #${pullNumber}: workflow "${run.name}" is not ready ` +
                       `(status=${run.status}, conclusion=${run.conclusion}); skipping.`
                   );
+                  recordSummary(`#${pullNumber}`, 'BLOCKED (工作流未全绿)', reason);
                   workflowGatePassed = false;
                   break;
                 }
@@ -266,6 +298,11 @@ jobs:
 
               if (latestCheckRuns.size === 0) {
                 core.info(`PR #${pullNumber}: no check runs found for ${headSha}; skipping.`);
+                recordSummary(
+                  `#${pullNumber}`,
+                  'BLOCKED (无 Check Runs)',
+                  `未找到 ${headSha.slice(0, 12)} 对应的 check runs，硬阻断自动合入。`
+                );
                 continue;
               }
 
@@ -279,6 +316,11 @@ jobs:
                   core.info(
                     `PR #${pullNumber}: check run "${cr.name}" is not ready ` +
                       `(status=${cr.status}, conclusion=${cr.conclusion}); skipping.`
+                  );
+                  recordSummary(
+                    `#${pullNumber}`,
+                    'BLOCKED (Check Run 未通过)',
+                    `Check run "${cr.name}" 未达标（status=${cr.status}, conclusion=${cr.conclusion}），硬阻断自动合入。`
                   );
                   checksGatePassed = false;
                   break;
@@ -296,6 +338,11 @@ jobs:
                 core.info(
                   `PR #${pullNumber}: no check run concluded with "success" for ${headSha}; skipping.`
                 );
+                recordSummary(
+                  `#${pullNumber}`,
+                  'BLOCKED (无成功检查)',
+                  `未检测到 conclusion=success 的 check run，硬阻断自动合入。`
+                );
                 continue;
               }
 
@@ -309,6 +356,11 @@ jobs:
                 core.info(
                   `PR #${pullNumber}: combined commit status is "${combinedStatus.state}" ` +
                     `(count=${combinedStatus.total_count}); skipping.`
+                );
+                recordSummary(
+                  `#${pullNumber}`,
+                  'BLOCKED (Commit Status 未通过)',
+                  `Combined commit status 为 "${combinedStatus.state}"（count=${combinedStatus.total_count}），硬阻断自动合入。`
                 );
                 continue;
               }
@@ -347,6 +399,11 @@ jobs:
                   `PR #${pullNumber} is not mergeable ` +
                     `(mergeable=${pr.mergeable}, mergeable_state=${pr.mergeable_state}); skipping.`
                 );
+                recordSummary(
+                  `#${pullNumber}`,
+                  'BLOCKED (不可合并)',
+                  `PR 当前不可合并（mergeable=${pr.mergeable}, mergeable_state=${pr.mergeable_state}）。`
+                );
                 continue;
               }
 
@@ -363,6 +420,11 @@ jobs:
                 mergeResult = data;
                 core.info(
                   `Successfully merged PR #${pullNumber} (commit ${mergeResult.sha}): ${mergeResult.message}`
+                );
+                recordSummary(
+                  `#${pullNumber}`,
+                  'MERGED',
+                  `全部门控全绿（含 CI / Lint and Format Checks / PR Gate），已自动合入（commit ${mergeResult.sha.slice(0, 12)}）。`
                 );
               } catch (mergeError) {
                 const status = mergeError && mergeError.status ? mergeError.status : 0;
@@ -485,3 +547,5 @@ jobs:
                 );
               }
             }
+
+            await flushSummary();

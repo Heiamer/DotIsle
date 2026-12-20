@@ -2097,12 +2097,17 @@ void Model::publish(bool animate) {
         next.secondary = selectSatelliteSecondary(components, selected, satCtx);
         if (!next.secondary.empty() && next.satelliteEnabled && !next.mini) {
             if (next.secondary.starts_with(L"timer:")) {
-                Activity timer;
-                focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items, next.secondary.substr(6))),
-                              timer);
-                next.satelliteLabel = timer.value;
-                if (!timer.timerIndefinite) next.satellitePercent = static_cast<int>(std::lround(timer.progress * 100));
-                next.satellitePaused = !timer.running && timer.primary == L"resume";
+                const auto idx = locate(focus.timers.items, next.secondary.substr(6));
+                if (idx < focus.timers.items.Size()) {
+                    Activity timer;
+                    focus.present(focus.timers.items.GetObjectAt(idx), timer);
+                    next.satelliteLabel = timer.value;
+                    if (!timer.timerIndefinite)
+                        next.satellitePercent = static_cast<int>(std::lround(timer.progress * 100));
+                    next.satellitePaused = !timer.running && timer.primary == L"resume";
+                } else {
+                    next.secondary.clear();
+                }
             } else if (next.secondary == L"todos") {
                 const unsigned done = std::min(todo.todoTotalCount, todo.todoDoneCount);
                 const auto left = todo.todoTotalCount - done;
@@ -2111,6 +2116,11 @@ void Model::publish(bool animate) {
             } else if (next.secondary == L"inbox") {
                 next.satelliteLabel =
                     next.unreadNotificationCount > 99 ? L"99+" : std::to_wstring(next.unreadNotificationCount);
+            } else if (next.secondary == L"quota") {
+                if (next.residentQuotaPct >= 0) {
+                    next.satellitePercent = next.residentQuotaPct;
+                    next.satelliteLabel = L"AI";
+                }
             } else if (next.secondary.starts_with(L"practice:")) {
                 next.satelliteLabel = next.secondary == L"practice:first" ? L"A" : L"B";
             } else if (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:") ||
