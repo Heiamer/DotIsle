@@ -279,3 +279,36 @@ func TestCouiMenuMotionOpenClose(t *testing.T) {
 		t.Fatalf("closed menu must finish hiding and sleep: active=%v render=%v", m.IsActive(), m.ShouldRender())
 	}
 }
+
+func TestCouiMenuAndPageTransitionSubStepped400msConvergence(t *testing.T) {
+	// Simulate 0.05s sub-stepping across a single 400ms advance (matching ui.Tester.Advance).
+	m := NewCouiMenuMotion()
+	m.SetVisible(false, false)
+	m.SetVisible(true, true)
+	for rem := 0.40; rem > 1e-9; {
+		sub := math.Min(rem, 0.05)
+		rem -= sub
+		if !m.Step(sub) {
+			break
+		}
+		if m.Scale.Value > 1.0 {
+			t.Fatalf("sub-stepped menu scale overshot 1.0: %v", m.Scale.Value)
+		}
+	}
+	if m.IsActive() || m.Scale.Value != 1.0 || m.Opacity.Value != 1.0 || m.OffsetY.Value != 0.0 {
+		t.Fatalf("sub-stepped menu did not settle within 400ms: active=%v scale=%v op=%v y=%v", m.IsActive(), m.Scale.Value, m.Opacity.Value, m.OffsetY.Value)
+	}
+
+	pt := NewCouiPageTransition()
+	pt.Start(0, 1)
+	for rem := 0.365; rem > 1e-9; {
+		sub := math.Min(rem, 0.05)
+		rem -= sub
+		if !pt.Step(sub) {
+			break
+		}
+	}
+	if pt.Active || pt.CurrentOffsetX != 0 || pt.CurrentOffsetY != 0 || pt.CurrentOpacity != 1.0 {
+		t.Fatalf("sub-stepped page transition did not settle within 365ms: %+v", pt)
+	}
+}

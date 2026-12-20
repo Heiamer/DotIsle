@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 	"testing"
+	"time"
 
 	"dotisle/settings/couimotion"
 	"github.com/egoist/mygo/ui"
@@ -40,5 +41,57 @@ func TestUICouiShellIdleZeroAnimationAfterSettle(t *testing.T) {
 	tt.Frame()
 	if a.Page != PageIsland60 {
 		t.Fatalf("expected PageIsland60, got %d", a.Page)
+	}
+}
+
+func TestStepCouiDtSubStepsAndCaps(t *testing.T) {
+	// Single 400ms jump must be subdivided into <= 0.05s steps so springs converge.
+	m := couimotion.NewCouiMenuMotion()
+	m.SetVisible(false, false)
+	m.SetVisible(true, true)
+	calls := 0
+	stepCouiDt(0.40, func(sub float64) bool {
+		calls++
+		if sub <= 0 || sub > couiMaxSubStepSec+1e-9 {
+			t.Fatalf("sub-step out of bounds: %v", sub)
+		}
+		return m.Step(sub)
+	})
+	if calls < 2 {
+		t.Fatalf("expected multiple sub-steps for 0.40s jump, got %d", calls)
+	}
+	if m.IsActive() || m.Scale.Value != 1.0 || m.Opacity.Value != 1.0 || m.OffsetY.Value != 0.0 {
+		t.Fatalf("menu motion did not settle via stepCouiDt(0.40): active=%v scale=%v op=%v y=%v",
+			m.IsActive(), m.Scale.Value, m.Opacity.Value, m.OffsetY.Value)
+	}
+
+	// Extreme clock jumps must be capped at couiMaxTotalDtSec.
+	total := 0.0
+	stepCouiDt(100.0, func(sub float64) bool {
+		total += sub
+		return true
+	})
+	if math.Abs(total-couiMaxTotalDtSec) > 1e-6 {
+		t.Fatalf("expected capped total dt=%v, got %v", couiMaxTotalDtSec, total)
+	}
+}
+
+func TestCouiPopoverMotionSettlesWithin400msNoScaleResidue(t *testing.T) {
+	p := &Palette{}
+	view := func(c *ui.Context) {
+		card := ui.Box(c.Key("popover-card")).Absolute().Left(100).Top(100).Width(360).Height(540).Label("弹窗卡片")
+		couiPopoverMotion(c, p, &card)
+	}
+	tt := ui.NewTester(view, 1200, 800)
+	tt.Frame()
+	early, ok := tt.Find("弹窗卡片")
+	if !ok || early.W >= 360 || early.H >= 540 {
+		t.Fatalf("expected scaled entrance bounds on first frame, got ok=%v rect=%+v", ok, early)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	card, ok := tt.Find("弹窗卡片")
+	if !ok || card.W != 360 || card.H != 540 {
+		t.Fatalf("expected exact 360x540 bounds after 400ms settle, got ok=%v rect=%+v", ok, card)
 	}
 }

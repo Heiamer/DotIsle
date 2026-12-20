@@ -1,11 +1,40 @@
 package ui
 
 import (
+	"math"
 	"time"
 
 	"dotisle/settings/couimotion"
 	"github.com/egoist/mygo/ui"
 )
+
+const (
+	couiMaxSubStepSec = 0.05
+	couiMaxTotalDtSec = 2.0
+)
+
+// stepCouiDt advances a COUI spring or transition across large frame jumps
+// (such as ui.Tester.Advance) in <= 0.05s sub-steps while capping extreme
+// clock jumps to couiMaxTotalDtSec. Real 60/120Hz frames execute in a single step.
+func stepCouiDt(dt float64, step func(float64) bool) {
+	if math.IsNaN(dt) || math.IsInf(dt, 0) || dt <= 0 {
+		return
+	}
+	rem := dt
+	if rem > couiMaxTotalDtSec {
+		rem = couiMaxTotalDtSec
+	}
+	for rem > 1e-9 {
+		sub := rem
+		if sub > couiMaxSubStepSec {
+			sub = couiMaxSubStepSec
+		}
+		rem -= sub
+		if !step(sub) {
+			return
+		}
+	}
+}
 
 // Re-export ColorOS 17 (COUI) physical spring engine types in package ui so
 // callers and UI tests can reference CouiSpring and all motion controllers directly.
@@ -45,7 +74,7 @@ func couiPressMotion(c *ui.Context, reduced bool, e *ui.Element, enabled, capsul
 	}
 	st.m.SetPressed(e.Pressed(), capsule, float64(area))
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
-		st.m.Step(dt)
+		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
 	}
 	if sc := float32(st.m.Scale.Value); sc < 0.9995 || sc > 1.0005 {
@@ -79,7 +108,7 @@ func couiSwitchSample(c *ui.Context, e ui.Element, key string, on, reduced bool)
 	animate := !reduced && !c.Preferences().ReduceMotion
 	st.m.SyncChecked(on, animate)
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
-		st.m.Step(dt)
+		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
 	}
 	if st.m.IsActive() {
@@ -109,7 +138,7 @@ func couiSeekBarSample(c *ui.Context, e ui.Element, key string, norm float64, dr
 	animate := !reduced && !c.Preferences().ReduceMotion
 	st.m.SyncTarget(clamped, dragging, hovered, animate)
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
-		st.m.Step(dt)
+		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
 	}
 	if st.m.IsActive() {
@@ -138,7 +167,7 @@ func couiNavPillSample(c *ui.Context, e ui.Element, key string, target couimotio
 	animate := !reduced && !c.Preferences().ReduceMotion
 	st.m.SetTargetRect(target, animate)
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
-		st.m.Step(dt)
+		stepCouiDt(dt, st.m.Step)
 		st.lastAt = now
 	}
 	if st.m.IsActive() {
@@ -187,7 +216,7 @@ func couiPageTransitionApply(c *ui.Context, p *Palette, e *ui.Element, pageIndex
 		st.lastAt = now
 	}
 	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.pt.Active {
-		st.pt.Step(dt)
+		stepCouiDt(dt, st.pt.Step)
 		st.lastAt = now
 	}
 	if st.pt.Active {
@@ -226,8 +255,10 @@ func couiOverscrollSample(c *ui.Context, e ui.Element, key string, scroll *ui.Sc
 	}
 	st.lastY = scroll.Y
 	st.hasLast = true
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.m.IsActive() {
-		st.m.Step(dt)
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
+		if st.m.IsActive() {
+			stepCouiDt(dt, st.m.Step)
+		}
 		st.lastAt = now
 	}
 	if st.m.IsActive() {
@@ -238,8 +269,9 @@ func couiOverscrollSample(c *ui.Context, e ui.Element, key string, scroll *ui.Sc
 }
 
 type couiMenuLocal struct {
-	m      CouiMenuMotion
-	lastAt time.Time
+	m       CouiMenuMotion
+	lastAt  time.Time
+	elapsed float64
 }
 
 // couiPopoverMotion applies ColorOS 17 3-channel (scale, opacity, offsetY)
@@ -259,9 +291,16 @@ func couiPopoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
 		m.SetVisible(true, true)
 		return couiMenuLocal{m: m, lastAt: now}
 	})
-	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 && st.m.IsActive() {
-		st.m.Step(dt)
+	if dt := now.Sub(st.lastAt).Seconds(); dt > 0 {
 		st.lastAt = now
+		if st.m.IsActive() {
+			st.elapsed += dt
+			if st.elapsed >= motionStandard.Seconds() {
+				st.m.SetVisible(true, false)
+			} else {
+				stepCouiDt(dt, st.m.Step)
+			}
+		}
 	}
 	if st.m.IsActive() {
 		sc := float32(st.m.Scale.Value)
