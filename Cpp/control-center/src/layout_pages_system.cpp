@@ -1318,6 +1318,31 @@ void buildSystemPage(YogaBuilder& yb, YGNodeRef contentCol, const ControlCenterS
             }
         }
     }
+
+    // 6. Full-Width Sponsor & Support Card (WeChat Appreciation & Alipay QR + Donor Wall)
+    {
+        LayoutItem sponsor{};
+        sponsor.id = "card_system_sponsor";
+        sponsor.kind = LayoutItemKind::SponsorCard;
+        sponsor.title = tr(locale, "cc.sponsor.title", "支持与赞助");
+        sponsor.subtitle = tr(locale, "cc.sponsor.subtitle", "点屿由个人独立开源维护，感谢每一份鼓励与支持");
+        sponsor.badge = tr(locale, "cc.sponsor.badge", "感谢支持");
+        sponsor.valueText = tr(locale, "cc.sponsor.note", "请在转账的时候备注您的id，以便我们将您的id写在捐赠名单上");
+        sponsor.options = {
+            tr(locale, "cc.sponsor.wechat.title", "微信赞赏码"),
+            tr(locale, "cc.sponsor.wechat.subtitle", "打开微信扫一扫"),
+            tr(locale, "cc.sponsor.alipay.title", "支付宝收款码"),
+            tr(locale, "cc.sponsor.alipay.subtitle", "打开支付宝扫一扫"),
+            tr(locale, "cc.sponsor.wall.title", "捐赠名单 · 致谢墙"),
+            tr(locale, "cc.sponsor.wall.subtitle", "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"),
+        };
+        sponsor.sponsorNames = {"💖 爱发电用户_cd84b"};
+        sponsor.icon = IconId::Heart;
+        sponsor.radius = theme.radii.bentoCard;
+        YGNodeRef n = yb.addBoundChild(contentCol, std::move(sponsor));
+        const bool stackedQr = (state.viewportWidth < 780.0f);
+        YGNodeStyleSetHeight(n, stackedQr ? 716.0f : 476.0f);
+    }
 }
 
 } // namespace dotisle::cc::layout_detail

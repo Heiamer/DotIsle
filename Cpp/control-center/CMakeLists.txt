@@ -71,11 +71,13 @@ else()
   target_compile_options(control_center_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+get_filename_component(DOTISLE_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+
 # Cross-platform visual preview SVG generator driven directly by Yoga + Theme + Squircle + Icons
 add_executable(control_center_preview src/preview_main.cpp)
 target_link_libraries(control_center_preview PRIVATE control_center_core)
-
-get_filename_component(DOTISLE_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+target_compile_definitions(control_center_preview PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
+target_compile_definitions(control_center_core PRIVATE DOTISLE_REPO_ROOT="${DOTISLE_REPO_ROOT}")
 
 # Native Windows Control Center executable (Direct2D 1.1 + DirectComposition + DirectWrite + DWM Mica)
 if(WIN32)
@@ -93,6 +95,7 @@ if(WIN32)
     dcomp
     dwrite
     dwmapi
+    windowscodecs
     user32
     gdi32
     shell32

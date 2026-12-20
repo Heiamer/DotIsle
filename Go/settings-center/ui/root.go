@@ -148,6 +148,7 @@ type App struct {
 	calendarMonthOffset60 int
 
 	todoDialog  bool
+	sponsorOpen bool
 	lastPending string
 
 	// Widgets page: per-kind size choices (model.widget_sizes), default medium.

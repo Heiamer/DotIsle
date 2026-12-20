@@ -76,6 +76,47 @@ std::optional<std::filesystem::path> findBundledNotoSansSCPath() {
     return std::nullopt;
 }
 
+std::optional<std::filesystem::path> findSponsorQrPath(const wchar_t* filename) {
+    auto probe = [](const std::filesystem::path& candidate) -> bool {
+        std::error_code ec;
+        return !candidate.empty() && std::filesystem::is_regular_file(candidate, ec);
+    };
+
+    wchar_t exeBuf[MAX_PATH * 4]{};
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exeBuf, ARRAYSIZE(exeBuf));
+    if (exeLen > 0 && exeLen < ARRAYSIZE(exeBuf)) {
+        std::filesystem::path dir = std::filesystem::path(exeBuf).parent_path();
+        for (int depth = 0; depth < 4 && !dir.empty(); ++depth) {
+            const auto candidate = dir / L"Assets" / L"Sponsor" / filename;
+            if (probe(candidate)) return candidate;
+            const auto parent = dir.parent_path();
+            if (parent == dir) break;
+            dir = parent;
+        }
+    }
+
+    wchar_t envBuf[MAX_PATH * 4]{};
+    const DWORD envLen = GetEnvironmentVariableW(L"DOTISLE_REPO_ROOT", envBuf, ARRAYSIZE(envBuf));
+    if (envLen > 0 && envLen < ARRAYSIZE(envBuf)) {
+        const auto candidate = std::filesystem::path(envBuf) / L"Assets" / L"Sponsor" / filename;
+        if (probe(candidate)) return candidate;
+    }
+
+#ifdef DOTISLE_REPO_ROOT
+    {
+        const auto candidate = std::filesystem::path(utf8ToWide(DOTISLE_REPO_ROOT)) / L"Assets" / L"Sponsor" / filename;
+        if (probe(candidate)) return candidate;
+    }
+#endif
+
+    {
+        const auto candidate = std::filesystem::path(L"Assets") / L"Sponsor" / filename;
+        if (probe(candidate)) return candidate;
+    }
+
+    return std::nullopt;
+}
+
 const wchar_t* pickSystemFallbackFontFamily(IDWriteFactory* dw) {
     if (dw) {
         ComPtr<IDWriteFontCollection> sysCol;
@@ -147,6 +188,10 @@ D2DRenderer::~D2DRenderer() {
 
 void D2DRenderer::discardDeviceResources() {
     solidBrush_.Reset();
+    wechatQrBitmap_.Reset();
+    alipayQrBitmap_.Reset();
+    wechatQrLoadAttempted_ = false;
+    alipayQrLoadAttempted_ = false;
     gradientBrushCache_.clear();
     asymmetricRectCache_.clear();
     arcGaugeCache_.clear();
@@ -177,10 +222,58 @@ void D2DRenderer::clearFactoryCaches() {
 void D2DRenderer::releaseDeviceResources() {
     discardDeviceResources();
     clearFactoryCaches();
+    wicFactory_.Reset();
     bundledFonts_.Reset();
     hasBundledNotoSC_ = false;
     d2dFactory_.Reset();
     dwrite_.Reset();
+}
+
+ID2D1Bitmap1* D2DRenderer::loadSponsorQrBitmap(bool alipay) {
+    if (!dc_) return nullptr;
+    auto& target = alipay ? alipayQrBitmap_ : wechatQrBitmap_;
+    auto& attempted = alipay ? alipayQrLoadAttempted_ : wechatQrLoadAttempted_;
+    if (target) return target.Get();
+    if (attempted) return nullptr;
+    attempted = true;
+
+    const auto path = findSponsorQrPath(alipay ? L"alipay-qr.png" : L"wechat-qr.png");
+    if (!path) return nullptr;
+
+    if (!wicFactory_) {
+        if (FAILED(
+                CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wicFactory_))) ||
+            !wicFactory_) {
+            return nullptr;
+        }
+    }
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(wicFactory_->CreateDecoderFromFilename(path->c_str(), nullptr, GENERIC_READ,
+                                                      WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        !decoder) {
+        return nullptr;
+    }
+
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+        return nullptr;
+    }
+
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(wicFactory_->CreateFormatConverter(&converter)) || !converter) {
+        return nullptr;
+    }
+    if (FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeMedianCut))) {
+        return nullptr;
+    }
+
+    if (FAILED(dc_->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &target))) {
+        target.Reset();
+        return nullptr;
+    }
+    return target.Get();
 }
 
 void D2DRenderer::loadBundledFonts() {
@@ -1942,6 +2035,141 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
                      theme.inkSecondary);
             drawText(item.valueText, Rect{tx, r.y + 70.0f, maxTextW, 18.0f}, 10.5f, DWRITE_FONT_WEIGHT_REGULAR,
                      theme.inkTertiary);
+            break;
+        }
+        case LayoutItemKind::SponsorCard: {
+            drawCardShell(r, item.radius, theme, false);
+
+            const bool isDark = (theme.mode == ThemeMode::Dark);
+            const Color roseAccent = Color::fromHex(0xFF4F7Bu);
+            const Color roseSoft = Color::fromHex(0xFF4F7Bu, isDark ? 0.18f : 0.11f);
+            const Color wechatBrand = Color::fromHex(0x07C160u);
+            const Color alipayBrand = Color::fromHex(0x1677FFu);
+
+            // Header: Heart icon badge + Title + Subtitle + Pill badge
+            const Rect ib{r.x + 18.0f, r.y + 18.0f, 38.0f, 38.0f};
+            drawSquircleFilled(ib, 11.0f, roseSoft);
+            drawIcon(item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f, roseAccent);
+
+            if (!item.badge.empty()) {
+                const float bw = 78.0f;
+                const float bh = 24.0f;
+                const float bx = r.right() - bw - 18.0f;
+                const float by = r.y + 20.0f;
+                drawSquircleFilled(Rect{bx, by, bw, bh}, 12.0f, roseSoft);
+                drawText(item.badge, Rect{bx, by, bw, bh}, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, roseAccent,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+
+            const float tx = ib.right() + 12.0f;
+            const float maxHeaderW = std::max(100.0f, r.right() - 108.0f - tx);
+            drawText(item.title, Rect{tx, r.y + 17.0f, maxHeaderW, 22.0f}, 15.0f, DWRITE_FONT_WEIGHT_BOLD,
+                     theme.inkPrimary);
+            drawText(item.subtitle, Rect{tx, r.y + 40.0f, std::max(100.0f, r.right() - 20.0f - tx), 18.0f}, 11.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+
+            // Prominent transfer-note highlight banner
+            const float innerX = r.x + 18.0f;
+            const float innerW = std::max(180.0f, r.w - 36.0f);
+            const Rect noteRect{innerX, r.y + 68.0f, innerW, 38.0f};
+            const Color noteBg = isDark ? Color::fromHex(0xFF4F7Bu, 0.14f) : Color::fromHex(0xFFF1F5u, 1.0f);
+            const Color noteBorder = Color::fromHex(0xFF4F7Bu, isDark ? 0.34f : 0.24f);
+            drawSquircleFilled(noteRect, 12.0f, noteBg);
+            drawSquircleStroke(noteRect, 12.0f, noteBorder, 1.0f);
+            drawText(item.valueText, Rect{noteRect.x + 14.0f, noteRect.y + 2.0f, noteRect.w - 28.0f, noteRect.h - 4.0f},
+                     12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                     isDark ? Color::fromHex(0xFFBDD0u) : Color::fromHex(0xBE123Cu), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+            auto optAt = [&](std::size_t idx, std::string_view fallback) -> std::string_view {
+                return (idx < item.options.size() && !item.options[idx].empty()) ? std::string_view(item.options[idx])
+                                                                                 : fallback;
+            };
+
+            const bool stacked = (r.w < 500.0f);
+            const float qrStartY = noteRect.bottom() + 12.0f;
+            const float qrGap = 14.0f;
+            const float qrCardH = stacked ? 232.0f : 246.0f;
+            const float qrCardW = stacked ? innerW : (innerW - qrGap) * 0.5f;
+
+            auto drawQrSubCard = [&](const Rect& cr, std::string_view title, std::string_view subtitle,
+                                     const Color& brandColor, bool alipay) {
+                const Color subBg = isDark ? theme.cardElevatedBg : theme.surfaceContainerLow;
+                const Color brandSoft = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.18f : 0.10f};
+                const Color brandBorder = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.36f : 0.22f};
+                drawSquircleFilled(cr, 16.0f, subBg);
+                drawSquircleStroke(cr, 16.0f, brandBorder, 1.0f);
+
+                // Brand accent pill dot + header text
+                const Rect dotRect{cr.x + 14.0f, cr.y + 16.0f, 10.0f, 10.0f};
+                drawSquircleFilled(dotRect, 5.0f, brandColor);
+                drawText(title, Rect{cr.x + 30.0f, cr.y + 11.0f, cr.w - 44.0f, 20.0f}, 13.0f, DWRITE_FONT_WEIGHT_BOLD,
+                         theme.inkPrimary);
+                drawText(subtitle, Rect{cr.x + 30.0f, cr.y + 31.0f, cr.w - 44.0f, 16.0f}, 10.5f,
+                         DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary);
+
+                // Top-right subtle brand chip
+                const Rect chip{cr.right() - 64.0f, cr.y + 12.0f, 50.0f, 20.0f};
+                drawSquircleFilled(chip, 10.0f, brandSoft);
+                drawText(alipay ? "Alipay" : "WeChat", chip, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, brandColor,
+                         DWRITE_TEXT_ALIGNMENT_CENTER);
+
+                // Pure white QR backing frame (always #FFFFFF in both light & dark modes)
+                const float frameY = cr.y + 54.0f;
+                const float frameH = std::max(80.0f, cr.bottom() - frameY - 14.0f);
+                const Rect qrFrame{cr.x + 14.0f, frameY, cr.w - 28.0f, frameH};
+                drawSquircleFilled(qrFrame, 14.0f, Color::fromHex(0xFFFFFFu));
+                drawSquircleStroke(qrFrame, 14.0f,
+                                   isDark ? Color::fromHex(0xFFFFFFu, 0.90f) : Color::fromHex(0xE2E8F0u), 1.0f);
+
+                if (ID2D1Bitmap1* bmp = loadSponsorQrBitmap(alipay); bmp != nullptr) {
+                    const D2D1_SIZE_F sz = bmp->GetSize();
+                    if (sz.width > 0.5f && sz.height > 0.5f) {
+                        const float pad = 10.0f;
+                        const float availW = std::max(24.0f, qrFrame.w - pad * 2.0f);
+                        const float availH = std::max(24.0f, qrFrame.h - pad * 2.0f);
+                        const float scale = std::min(availW / sz.width, availH / sz.height);
+                        const float drawW = sz.width * scale;
+                        const float drawH = sz.height * scale;
+                        const float dx = qrFrame.x + (qrFrame.w - drawW) * 0.5f;
+                        const float dy = qrFrame.y + (qrFrame.h - drawH) * 0.5f;
+                        dc_->DrawBitmap(bmp, D2D1::RectF(dx, dy, dx + drawW, dy + drawH), 1.0f,
+                                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                    }
+                }
+            };
+
+            const Rect wechatRect{innerX, qrStartY, qrCardW, qrCardH};
+            const Rect alipayRect = stacked ? Rect{innerX, wechatRect.bottom() + 12.0f, qrCardW, qrCardH}
+                                            : Rect{wechatRect.right() + qrGap, qrStartY, qrCardW, qrCardH};
+
+            drawQrSubCard(wechatRect, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), wechatBrand, false);
+            drawQrSubCard(alipayRect, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), alipayBrand, true);
+
+            // Donor Wall / 捐赠名单 · 致谢墙
+            const float wallY = alipayRect.bottom() + 12.0f;
+            const float wallH = std::max(64.0f, r.bottom() - wallY - 16.0f);
+            const Rect wallRect{innerX, wallY, innerW, wallH};
+            drawSquircleFilled(wallRect, 14.0f, isDark ? theme.cardElevatedBg : theme.surfaceContainerLow);
+            drawSquircleStroke(wallRect, 14.0f, theme.cardBorder, 1.0f);
+
+            drawText(optAt(4, "捐赠名单 · 致谢墙"), Rect{wallRect.x + 14.0f, wallRect.y + 10.0f, 200.0f, 20.0f}, 12.5f,
+                     DWRITE_FONT_WEIGHT_BOLD, theme.inkPrimary);
+            drawText(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"),
+                     Rect{wallRect.x + 160.0f, wallRect.y + 11.0f, std::max(80.0f, wallRect.w - 174.0f), 18.0f}, 10.5f,
+                     DWRITE_FONT_WEIGHT_REGULAR, theme.inkSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+            float chipX = wallRect.x + 14.0f;
+            const float chipY = wallRect.y + 38.0f;
+            for (const auto& sponsorName : item.sponsorNames) {
+                const float chipW = std::min(wallRect.w - 28.0f, 196.0f);
+                const Rect chipRect{chipX, chipY, chipW, 28.0f};
+                drawSquircleFilled(chipRect, 14.0f, roseSoft);
+                drawSquircleStroke(chipRect, 14.0f, noteBorder, 1.0f);
+                drawText(sponsorName, Rect{chipRect.x + 10.0f, chipRect.y, chipRect.w - 20.0f, chipRect.h}, 11.5f,
+                         DWRITE_FONT_WEIGHT_SEMI_BOLD, theme.inkPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
+                chipX += chipW + 8.0f;
+                if (chipX + 120.0f > wallRect.right()) break;
+            }
             break;
         }
         case LayoutItemKind::HotkeyRow: {

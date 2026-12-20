@@ -235,6 +235,7 @@ add_custom_target(island_assets
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/DeviceIcons" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/DeviceIcons"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Sounds" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Sounds"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Locales" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Locales"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Sponsor" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Sponsor"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${symbols} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/UpdateSources.json" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/" VERBATIM)
@@ -251,6 +252,7 @@ install(DIRECTORY "${assets}/TransportIcons" DESTINATION Assets)
 install(DIRECTORY "${assets}/DeviceIcons" DESTINATION Assets FILES_MATCHING PATTERN "*.png")
 install(DIRECTORY "${assets}/Sounds" DESTINATION Assets FILES_MATCHING PATTERN "*.wav")
 install(DIRECTORY "${assets}/Locales" DESTINATION Assets FILES_MATCHING PATTERN "*.json")
+install(DIRECTORY "${assets}/Sponsor" DESTINATION Assets FILES_MATCHING PATTERN "*.png")
 install(FILES ${symbols} DESTINATION Assets/MaterialSymbols)
 install(FILES "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/LyricIsland-v3.png" "${assets}/LyricIsland-v3.ico" "${assets}/UpdateSources.json" DESTINATION Assets)
 install(FILES Portable.json README.md ../../LICENSE ../../FONT-NOTICE.md ../../THIRD-PARTY-NOTICES.md DESTINATION .)

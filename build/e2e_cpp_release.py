@@ -73,6 +73,8 @@ REQUIRED_RUNTIME_PATHS = [
     "Assets/Fonts/NotoSansSC.ttf",
     "Assets/Locales/zh-CN.json",
     "Assets/Locales/en-US.json",
+    "Assets/Sponsor/wechat-qr.png",
+    "Assets/Sponsor/alipay-qr.png",
     "licenses",
 ]
 

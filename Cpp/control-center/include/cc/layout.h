@@ -63,6 +63,7 @@ enum class LayoutItemKind {
     HotkeyRow,
     UpdateStatusCard,
     AboutCard,
+    SponsorCard,
     TextInput,
     SplitButton,
     CircularProgressRing,
@@ -89,6 +90,7 @@ struct LayoutItem {
     float maxValue = 100.0f;
     int selectedIndex = 0;
     std::vector<std::string> options;
+    std::vector<std::string> sponsorNames;
     std::string materialId;
     std::string widgetId;
     std::string widgetKind;

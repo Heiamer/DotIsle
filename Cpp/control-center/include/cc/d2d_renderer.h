@@ -15,6 +15,7 @@
 #include <dcomp.h>
 #include <dwrite_3.h>
 #include <dxgi1_2.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 #include "cc/layout.h"
@@ -85,6 +86,11 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTypography> tabularTypography_;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solidBrush_;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wicFactory_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> wechatQrBitmap_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> alipayQrBitmap_;
+    bool wechatQrLoadAttempted_ = false;
+    bool alipayQrLoadAttempted_ = false;
 
     // Device-dependent brush cache (cleared on device loss / discardDeviceResources).
     BoundedLruCache<GradientBrushKey, Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush>, GradientBrushKeyHash>
@@ -138,6 +144,7 @@ private:
     void drawIcon(IconId id, float x, float y, float size, const Color& color);
     void drawText(std::string_view utf8, const Rect& r, float fontSize, DWRITE_FONT_WEIGHT weight, const Color& color,
                   DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING, bool tabularNumerals = false);
+    ID2D1Bitmap1* loadSponsorQrBitmap(bool alipay);
     void drawLiveIsland(const Rect& stage, const ControlCenterState& state, const ThemeTokens& theme, bool compact);
 };
 

@@ -303,11 +303,14 @@ int main() {
         const auto* cardBehavior = wideTree.findById("card_system_behavior");
         const auto* cardUpdates = wideTree.findById("card_system_updates");
         const auto* cardAbout = wideTree.findById("card_system_about");
+        const auto* cardSponsor = wideTree.findById("card_system_sponsor");
         const auto* cardHotkeys = wideTree.findById("card_system_hotkeys");
         const auto* hk1 = wideTree.findById("hk_row_QuickReminderHotkey");
         const auto* hk5 = wideTree.findById("hk_row_ClipboardHotkey");
 
-        CC_CHECK(hero && cardBehavior && cardUpdates && cardAbout && cardHotkeys);
+        CC_CHECK(hero && cardBehavior && cardUpdates && cardAbout && cardSponsor && cardHotkeys);
+        CC_CHECK(cardSponsor->kind == LayoutItemKind::SponsorCard);
+        CC_CHECK(cardSponsor->sponsorNames.size() == 1 && cardSponsor->sponsorNames[0] == "💖 爱发电用户_cd84b");
         CC_CHECK(hk1 && hk5);
 
         CC_CHECK(cardUpdates->rect.y >= cardBehavior->rect.bottom() + 12.0f);
@@ -315,6 +318,8 @@ int main() {
         CC_CHECK(cardAbout->rect.y >= cardUpdates->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(cardUpdates->rect, cardAbout->rect));
         CC_CHECK(cardHotkeys->rect.y >= cardAbout->rect.bottom() + 12.0f);
+        CC_CHECK(cardSponsor->rect.y >= cardHotkeys->rect.bottom() + 12.0f);
+        CC_CHECK(!rectsOverlap(cardHotkeys->rect, cardSponsor->rect));
         CC_CHECK(!rectsOverlap(hk1->rect, hk5->rect));
 
         // Narrow viewport (< 840px) collapses cleanly to single column with zero overlap
@@ -325,14 +330,17 @@ int main() {
         const auto* nBeh = narrowTree.findById("card_system_behavior");
         const auto* nUpd = narrowTree.findById("card_system_updates");
         const auto* nAbt = narrowTree.findById("card_system_about");
+        const auto* nSpn = narrowTree.findById("card_system_sponsor");
         const auto* nHk = narrowTree.findById("card_system_hotkeys");
-        CC_CHECK(nBeh && nUpd && nAbt && nHk);
+        CC_CHECK(nBeh && nUpd && nAbt && nSpn && nHk);
         CC_CHECK(nUpd->rect.y >= nBeh->rect.bottom() + 12.0f);
         CC_CHECK(nAbt->rect.y >= nUpd->rect.bottom() + 12.0f);
         CC_CHECK(nHk->rect.y >= nAbt->rect.bottom() + 12.0f);
+        CC_CHECK(nSpn->rect.y >= nHk->rect.bottom() + 12.0f);
         CC_CHECK(!rectsOverlap(nBeh->rect, nUpd->rect));
         CC_CHECK(!rectsOverlap(nUpd->rect, nAbt->rect));
         CC_CHECK(!rectsOverlap(nAbt->rect, nHk->rect));
+        CC_CHECK(!rectsOverlap(nHk->rect, nSpn->rect));
     }
 
     // 8. WCAG 2.2 SC 1.4.4: TextScaleFactor 1.5x and 2.0x scale row heights and total height with zero overlap
