@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -199,6 +200,7 @@ void D2DRenderer::discardDeviceResources() {
         dc_->SetTarget(nullptr);
     }
     targetBitmap_.Reset();
+    offscreenTexture_.Reset();
     dc_.Reset();
     d2dDevice_.Reset();
     swapChain_.Reset();
@@ -311,13 +313,7 @@ void D2DRenderer::loadBundledFonts() {
     hasBundledNotoSC_ = true;
 }
 
-bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
-    releaseDeviceResources();
-    hwnd_ = hwnd;
-    width_ = std::max<UINT>(1, width);
-    height_ = std::max<UINT>(1, height);
-    dpi_ = std::max(96.0f, dpi);
-
+bool D2DRenderer::createDeviceAndFactories() {
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     D3D_FEATURE_LEVEL levels[] = {
         D3D_FEATURE_LEVEL_11_1,
@@ -334,6 +330,41 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     if (FAILED(hr)) return false;
 
     if (FAILED(d3dDevice_.As(&dxgiDevice_))) return false;
+
+    D2D1_FACTORY_OPTIONS opts{};
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
+                                 reinterpret_cast<void**>(d2dFactory_.GetAddressOf()))) ||
+        FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), &d2dDevice_)) ||
+        FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
+        return false;
+    }
+
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
+        return false;
+    }
+    loadBundledFonts();
+    if (SUCCEEDED(dwrite_->CreateTypography(&tabularTypography_)) && tabularTypography_) {
+        const DWRITE_FONT_FEATURE tnumFeature{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
+        tabularTypography_->AddFontFeature(tnumFeature);
+    }
+
+    const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                                        D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+    d2dFactory_->CreateStrokeStyle(sp, nullptr, 0, &roundStroke_);
+    dc_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &solidBrush_);
+    return true;
+}
+
+bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
+    releaseDeviceResources();
+    offscreenMode_ = false;
+    hwnd_ = hwnd;
+    width_ = std::max<UINT>(1, width);
+    height_ = std::max<UINT>(1, height);
+    dpi_ = std::max(96.0f, dpi);
+
+    if (!createDeviceAndFactories()) return false;
 
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<IDXGIFactory2> dxgiFactory;
@@ -362,30 +393,19 @@ bool D2DRenderer::initialize(HWND hwnd, UINT width, UINT height, float dpi) {
     }
     (void)dxgiFactory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
-    D2D1_FACTORY_OPTIONS opts{};
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
-                                 reinterpret_cast<void**>(d2dFactory_.GetAddressOf()))) ||
-        FAILED(d2dFactory_->CreateDevice(dxgiDevice_.Get(), &d2dDevice_)) ||
-        FAILED(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
-        return false;
-    }
-
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf())))) {
-        return false;
-    }
-    loadBundledFonts();
-    if (SUCCEEDED(dwrite_->CreateTypography(&tabularTypography_)) && tabularTypography_) {
-        const DWRITE_FONT_FEATURE tnumFeature{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
-        tabularTypography_->AddFontFeature(tnumFeature);
-    }
-
-    const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                                                                        D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-    d2dFactory_->CreateStrokeStyle(sp, nullptr, 0, &roundStroke_);
-    dc_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &solidBrush_);
-
     return bindSwapChainBitmap();
+}
+
+bool D2DRenderer::initializeOffscreen(UINT width, UINT height, float dpi) {
+    releaseDeviceResources();
+    offscreenMode_ = true;
+    hwnd_ = nullptr;
+    width_ = std::max<UINT>(1, width);
+    height_ = std::max<UINT>(1, height);
+    dpi_ = std::max(96.0f, dpi);
+
+    if (!createDeviceAndFactories()) return false;
+    return bindOffscreenBitmap();
 }
 
 ID2D1SolidColorBrush* D2DRenderer::useSolidBrush(const Color& color) {
@@ -524,6 +544,38 @@ bool D2DRenderer::bindSwapChainBitmap() {
     return true;
 }
 
+bool D2DRenderer::bindOffscreenBitmap() {
+    if (!dc_ || !d3dDevice_) return false;
+    dc_->SetTarget(nullptr);
+    targetBitmap_.Reset();
+    offscreenTexture_.Reset();
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width_;
+    desc.Height = height_;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(d3dDevice_->CreateTexture2D(&desc, nullptr, &offscreenTexture_)) || !offscreenTexture_) {
+        return false;
+    }
+
+    ComPtr<IDXGISurface> surface;
+    if (FAILED(offscreenTexture_.As(&surface)) || !surface) return false;
+
+    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi_, dpi_);
+    if (FAILED(dc_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &targetBitmap_))) return false;
+    dc_->SetTarget(targetBitmap_.Get());
+    dc_->SetDpi(dpi_, dpi_);
+    dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    return true;
+}
+
 bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
     width_ = std::max<UINT>(1, width);
     height_ = std::max<UINT>(1, height);
@@ -532,6 +584,12 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
         textLayoutCache_.clear();
     }
     dpi_ = nextDpi;
+    if (offscreenMode_) {
+        if (!d3dDevice_ || !dc_) {
+            return initializeOffscreen(width_, height_, dpi_);
+        }
+        return bindOffscreenBitmap() ? true : initializeOffscreen(width_, height_, dpi_);
+    }
     if (!swapChain_ || !dc_) {
         return hwnd_ ? initialize(hwnd_, width_, height_, dpi_) : false;
     }
@@ -540,6 +598,57 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
     if (FAILED(swapChain_->ResizeBuffers(0, width_, height_, DXGI_FORMAT_UNKNOWN, 0)) || !bindSwapChainBitmap()) {
         return hwnd_ ? initialize(hwnd_, width_, height_, dpi_) : false;
     }
+    return true;
+}
+
+bool D2DRenderer::readbackBgra(std::vector<std::uint8_t>& outPixels, UINT& outWidth, UINT& outHeight) const {
+    outPixels.clear();
+    outWidth = 0;
+    outHeight = 0;
+    if (!d3dDevice_ || width_ == 0 || height_ == 0) return false;
+
+    ComPtr<ID3D11Texture2D> srcTex = offscreenTexture_;
+    if (!srcTex && swapChain_) {
+        if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&srcTex))) || !srcTex) {
+            return false;
+        }
+    }
+    if (!srcTex) return false;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    srcTex->GetDesc(&desc);
+    D3D11_TEXTURE2D_DESC stagingDesc = desc;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    stagingDesc.MiscFlags = 0;
+
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(d3dDevice_->CreateTexture2D(&stagingDesc, nullptr, &staging)) || !staging) {
+        return false;
+    }
+
+    ComPtr<ID3D11DeviceContext> d3dCtx;
+    d3dDevice_->GetImmediateContext(&d3dCtx);
+    if (!d3dCtx) return false;
+
+    d3dCtx->CopyResource(staging.Get(), srcTex.Get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(d3dCtx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
+        return false;
+    }
+
+    const std::size_t rowBytes = static_cast<std::size_t>(desc.Width) * 4u;
+    outPixels.resize(rowBytes * static_cast<std::size_t>(desc.Height));
+    const auto* srcBytes = static_cast<const std::uint8_t*>(mapped.pData);
+    for (UINT y = 0; y < desc.Height; ++y) {
+        std::memcpy(outPixels.data() + static_cast<std::size_t>(y) * rowBytes,
+                    srcBytes + static_cast<std::size_t>(y) * mapped.RowPitch, rowBytes);
+    }
+    d3dCtx->Unmap(staging.Get(), 0);
+    outWidth = desc.Width;
+    outHeight = desc.Height;
     return true;
 }
 
@@ -1342,14 +1451,27 @@ void D2DRenderer::drawLiveIsland(const Rect& stage, const ControlCenterState& st
 
 void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree, const ThemeTokens& theme,
                          const CouiMotionEngine* motion) {
-    if (!dc_ || !swapChain_) {
-        if (!hwnd_ || isRecovering_ || !initialize(hwnd_, width_, height_, dpi_)) {
-            return;
+    if (offscreenMode_) {
+        if (!dc_ || !d3dDevice_) {
+            if (isRecovering_ || !initializeOffscreen(width_, height_, dpi_)) {
+                return;
+            }
         }
-    }
-    if (!targetBitmap_ && !bindSwapChainBitmap()) {
-        if (!hwnd_ || isRecovering_ || !initialize(hwnd_, width_, height_, dpi_)) {
-            return;
+        if (!targetBitmap_ && !bindOffscreenBitmap()) {
+            if (isRecovering_ || !initializeOffscreen(width_, height_, dpi_)) {
+                return;
+            }
+        }
+    } else {
+        if (!dc_ || !swapChain_) {
+            if (!hwnd_ || isRecovering_ || !initialize(hwnd_, width_, height_, dpi_)) {
+                return;
+            }
+        }
+        if (!targetBitmap_ && !bindSwapChainBitmap()) {
+            if (!hwnd_ || isRecovering_ || !initialize(hwnd_, width_, height_, dpi_)) {
+                return;
+            }
         }
     }
 
@@ -2527,6 +2649,20 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
     }
 
     const HRESULT endHr = dc_->EndDraw();
+    if (offscreenMode_) {
+        if (FAILED(endHr)) {
+            if (!isRecovering_) {
+                isRecovering_ = true;
+                if (initializeOffscreen(width_, height_, dpi_)) {
+                    render(state, tree, theme, motion);
+                }
+                isRecovering_ = false;
+            } else {
+                releaseDeviceResources();
+            }
+        }
+        return;
+    }
     const HRESULT presentHr = SUCCEEDED(endHr) ? swapChain_->Present(1, 0) : endHr;
     const bool needsRecovery = FAILED(endHr) || presentHr == DXGI_ERROR_DEVICE_REMOVED ||
                                presentHr == DXGI_ERROR_DEVICE_RESET || presentHr == DXGI_ERROR_INVALID_CALL;
