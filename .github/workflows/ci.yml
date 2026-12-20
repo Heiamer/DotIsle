@@ -64,7 +64,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/sccache
-          key: ${{ runner.os }}-sccache-${{ hashFiles('Cpp/island-core/CMakeLists.txt', 'Cpp/control-center/CMakeLists.txt') }}
+          key: ${{ runner.os }}-sccache-${{ hashFiles('Cpp/island-core/CMakeLists.txt') }}
           restore-keys: |
             ${{ runner.os }}-sccache-
 
@@ -130,115 +130,49 @@ jobs:
             $global:LASTEXITCODE = 0
           }
 
+      - name: Run real LyricIsland.exe three-state process E2E smoke (fresh / legacy / corrupted)
+        run: |
+          $bld = Join-Path $env:RUNNER_TEMP 'cpp-build'
+          $rt = Join-Path $env:RUNNER_TEMP 'cpp-runtime-smoke'
+          if (Test-Path -LiteralPath $rt) { Remove-Item -LiteralPath $rt -Recurse -Force }
+          cmake --install $bld --config Release --prefix $rt
+          if ($LASTEXITCODE -ne 0) { throw 'cmake --install failed for process E2E smoke' }
+          $cmakeText = Get-Content -LiteralPath 'Cpp/island-core/CMakeLists.txt' -Raw
+          if ($cmakeText -notmatch 'project\(\s*island_core\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+            throw 'Unable to parse island_core version from CMakeLists.txt'
+          }
+          $ver = $Matches[1]
+          python build/e2e_cpp_release.py --repo $env:GITHUB_WORKSPACE --version $ver --runtime $rt --process-e2e-only
+          if ($LASTEXITCODE -ne 0) { throw 'Three-state LyricIsland.exe process E2E failed' }
+
       - name: Run Process-Level Real-Machine E2E Gate (3-State Startup, Win32 HWND, Named Pipe IPC, Artifact Check)
         run: |
           $env:PYTHONUTF8 = '1'
           $env:PYTHONIOENCODING = 'utf-8'
-          $bld = Join-Path $env:RUNNER_TEMP 'cpp-build'
-          $releaseDir = Join-Path $bld 'Release'
-          $exe = Join-Path $releaseDir 'LyricIsland.exe'
+          $rt = Join-Path $env:RUNNER_TEMP 'cpp-runtime-smoke'
+          $exe = Join-Path $rt 'LyricIsland.exe'
           if (-not (Test-Path -LiteralPath $exe)) {
-            throw "Built LyricIsland.exe not found at $exe"
+            throw "Installed LyricIsland.exe not found at $exe"
           }
 
-          if (Test-Path -LiteralPath 'tests/qa_process_e2e.py') {
-            $reportMd = Join-Path $env:RUNNER_TEMP 'qa-e2e-report.md'
-            $reportJson = Join-Path $env:RUNNER_TEMP 'qa-e2e-report.json'
-            $e2eExit = 0
-            try {
-              & python tests/qa_process_e2e.py `
-                --exe $exe `
-                --build-dir $releaseDir `
-                --report-md $reportMd `
-                --report-json $reportJson
-              $e2eExit = $LASTEXITCODE
-            } finally {
-              if ($env:GITHUB_STEP_SUMMARY -and (Test-Path -LiteralPath $reportMd)) {
-                Get-Content -LiteralPath $reportMd -Raw -Encoding utf8 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-              }
-            }
-            if ($e2eExit -ne 0) {
-              throw "Process-level QA E2E gate failed (exit=$e2eExit)"
-            }
-          } else {
-            Write-Host 'tests/qa_process_e2e.py not yet present; running fallback real-process E2E (--module-check + tests/dotisle_e2e.py)...'
-            $check = Start-Process -FilePath $exe -ArgumentList '--module-check' -WorkingDirectory $releaseDir -PassThru -Wait -WindowStyle Hidden
-            if ($check.ExitCode -ne 0) {
-              throw "LyricIsland.exe --module-check failed (exit=$($check.ExitCode))"
-            }
-            Write-Host "LyricIsland.exe --module-check passed (exit=$($check.ExitCode))"
-
-            $e2eData = Join-Path $env:RUNNER_TEMP 'dotisle-e2e-data'
-            New-Item -ItemType Directory -Force $e2eData | Out-Null
-            @{
-              accepted       = $true
-              acceptedAtUnix = 1767225600
-              appVersion     = '5.6.3'
-              revision       = '2026-11-17.1'
-            } | ConvertTo-Json | Out-File -FilePath (Join-Path $e2eData 'consent.json') -Encoding utf8
-
-            $e2ePipe = "LyricIsland.Settings.test.ci-e2e-$PID"
-            $e2eLog = Join-Path $env:RUNNER_TEMP 'dotisle-e2e.log'
-            & python tests/dotisle_e2e.py --launch --exe $exe --data $e2eData --pipe $e2ePipe | Tee-Object -FilePath $e2eLog
-            $e2eExit = $LASTEXITCODE
-            if ($env:GITHUB_STEP_SUMMARY -and (Test-Path -LiteralPath $e2eLog)) {
-              $summaryTail = @(Get-Content -LiteralPath $e2eLog | Where-Object {
-                $_ -match '^(PASS=|FAIL\s+|---|  失败项:)'
-              })
-              @(
-                '### Process-Level Real-Machine E2E Gate (Fallback Mode)'
-                '- Mode: Fallback (`tests/qa_process_e2e.py` not yet on branch; auto-switches to full 3-state startup + HWND + artifact gate once merged)'
-                ('- `LyricIsland.exe --module-check`: PASS (exit={0})' -f $check.ExitCode)
-                ('- `tests/dotisle_e2e.py` exit code: `{0}`' -f $e2eExit)
-                '```text'
-                $summaryTail
-                '```'
-                ''
-              ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-            }
-            if ($e2eExit -ne 0) {
-              throw "Fallback process-level E2E (tests/dotisle_e2e.py) failed (exit=$e2eExit)"
-            }
-          }
-
-      - name: Configure and build Native C++23 Control Center and run CTest
-        run: |
-          $sccacheCmd = Get-Command sccache -ErrorAction SilentlyContinue
-          if (-not $sccacheCmd -and (Test-Path 'C:\ProgramData\chocolatey\bin\sccache.exe')) {
-            $env:PATH = "C:\ProgramData\chocolatey\bin;$env:PATH"
-            $sccacheCmd = Get-Command sccache -ErrorAction SilentlyContinue
-          }
-          if (-not $sccacheCmd) { throw 'sccache is missing on runner' }
-          $env:SCCACHE_DIR = Join-Path $env:RUNNER_TEMP 'sccache'
-          New-Item -ItemType Directory -Force $env:SCCACHE_DIR | Out-Null
-
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw 'Visual Studio x64 toolchain not found' }
-          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
-            $vsNinjaDir = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
-            if (Test-Path (Join-Path $vsNinjaDir 'ninja.exe')) { $env:PATH = "$vsNinjaDir;$env:PATH" }
-          }
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { throw 'ninja is missing on runner' }
-
-          $cc = Join-Path $env:GITHUB_WORKSPACE 'Cpp/control-center'
-          $ccBld = Join-Path $env:RUNNER_TEMP 'cc-build'
+          $reportMd = Join-Path $env:RUNNER_TEMP 'qa-e2e-report.md'
+          $reportJson = Join-Path $env:RUNNER_TEMP 'qa-e2e-report.json'
+          $e2eExit = 0
           try {
-            cmake -S $cc -B $ccBld -G "Ninja Multi-Config" `
-              -DCMAKE_CXX_COMPILER=cl `
-              -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
-              -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-            if ($LASTEXITCODE -ne 0) { throw 'Control Center CMake configure failed' }
-            cmake --build $ccBld --config Release
-            if ($LASTEXITCODE -ne 0) { throw 'Control Center Release build failed' }
-            ctest --test-dir $ccBld -C Release --output-on-failure
-            if ($LASTEXITCODE -ne 0) { throw 'Control Center CTest suite failed' }
+            & python tests/qa_process_e2e.py `
+              --exe $exe `
+              --build-dir $rt `
+              --repo $env:GITHUB_WORKSPACE `
+              --report-md $reportMd `
+              --report-json $reportJson
+            $e2eExit = $LASTEXITCODE
           } finally {
-            & sccache --show-stats
-            & sccache --stop-server 2>$null | Out-Null
-            $global:LASTEXITCODE = 0
+            if ($env:GITHUB_STEP_SUMMARY -and (Test-Path -LiteralPath $reportMd)) {
+              Get-Content -LiteralPath $reportMd -Raw -Encoding utf8 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            }
+          }
+          if ($e2eExit -ne 0) {
+            throw "Process-level QA E2E gate failed (exit=$e2eExit)"
           }
 
   go-center-test:
@@ -308,3 +242,9 @@ jobs:
 
           & $goExe test "-modfile=$modFile" -count=1 -timeout=30s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
           if ($LASTEXITCODE -ne 0) { throw 'MyGo hardware-only regression test failed' }
+
+          # Real process-level verification of LyricIsland.Center.exe --lyrics-worker
+          $emptyIn = Join-Path $env:RUNNER_TEMP 'empty-lyrics-stdin.txt'
+          Set-Content -LiteralPath $emptyIn -Value '' -NoNewline
+          $workerProc = Start-Process -FilePath $dst -ArgumentList '--lyrics-worker' -RedirectStandardInput $emptyIn -PassThru -Wait -WindowStyle Hidden
+          if ($workerProc.ExitCode -ne 0) { throw "LyricIsland.Center.exe --lyrics-worker exited with $($workerProc.ExitCode)" }

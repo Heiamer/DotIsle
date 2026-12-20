@@ -40,7 +40,7 @@ jobs:
 
       - name: C++ clang-format check
         run: |
-          mapfile -t cpp_files < <(git ls-files 'Cpp/island-core/src' 'Cpp/island-core/include' 'Cpp/island-core/tests' 'Cpp/control-center/src' 'Cpp/control-center/include' 'Cpp/control-center/tests' | grep -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$')
+          mapfile -t cpp_files < <(git ls-files 'Cpp/island-core/src' 'Cpp/island-core/include' 'Cpp/island-core/tests' | grep -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$')
           clang-format --style=file --dry-run --Werror "${cpp_files[@]}"
 
       - name: Go scoped gofmt and go vet
