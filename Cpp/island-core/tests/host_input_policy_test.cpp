@@ -115,11 +115,75 @@ void testRawKeyboardSubscriptionGating() {
     }
 }
 
+void testShellProbeOnActivityChange() {
+    // Compile-time constexpr verification for key transitions.
+    static_assert(island::shouldRequestShellProbeOnActivityChange(false, false, true, false));
+    static_assert(island::shouldRequestShellProbeOnActivityChange(true, false, false, false));
+    static_assert(!island::shouldRequestShellProbeOnActivityChange(false, false, false, false));
+    static_assert(!island::shouldRequestShellProbeOnActivityChange(true, false, true, false));
+    static_assert(island::shouldRequestShellProbeOnActivityChange(false, false, false, true));
+    static_assert(island::shouldRequestShellProbeOnActivityChange(false, true, false, false));
+    static_assert(!island::shouldRequestShellProbeOnActivityChange(true, true, true, true));
+
+    // Explicit hideFullscreen transitions (with avoidMaximized = false).
+    expect(island::shouldRequestShellProbeOnActivityChange(false, false, true, false),
+           "hideFullscreen false -> true must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(true, false, false, false),
+           "hideFullscreen true -> false must request shell probe");
+    expect(!island::shouldRequestShellProbeOnActivityChange(false, false, false, false),
+           "hideFullscreen false -> false (unchanged) must not request shell probe");
+    expect(!island::shouldRequestShellProbeOnActivityChange(true, false, true, false),
+           "hideFullscreen true -> true (unchanged) must not request shell probe");
+
+    // Explicit avoidMaximized transitions (with hideFullscreen = false).
+    expect(island::shouldRequestShellProbeOnActivityChange(false, false, false, true),
+           "avoidMaximized false -> true must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(false, true, false, false),
+           "avoidMaximized true -> false must request shell probe");
+    expect(!island::shouldRequestShellProbeOnActivityChange(false, true, false, true),
+           "avoidMaximized true -> true (unchanged) must not request shell probe");
+
+    // Combined transitions across hideFullscreen and avoidMaximized.
+    expect(island::shouldRequestShellProbeOnActivityChange(false, false, true, true),
+           "both flags false -> true must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(true, true, false, false),
+           "both flags true -> false must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(true, false, false, true),
+           "swapping hideFullscreen and avoidMaximized must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(false, true, true, false),
+           "swapping avoidMaximized and hideFullscreen must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(false, true, true, true),
+           "hideFullscreen false -> true while avoidMaximized stays true must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(true, true, false, true),
+           "hideFullscreen true -> false while avoidMaximized stays true must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(true, false, true, true),
+           "avoidMaximized false -> true while hideFullscreen stays true must request shell probe");
+    expect(island::shouldRequestShellProbeOnActivityChange(true, true, true, false),
+           "avoidMaximized true -> false while hideFullscreen stays true must request shell probe");
+    expect(!island::shouldRequestShellProbeOnActivityChange(true, true, true, true),
+           "both flags true -> true (unchanged) must not request shell probe");
+
+    // Exhaustive verification of all 16 boolean state transitions.
+    for (bool oldHide : {false, true}) {
+        for (bool oldAvoid : {false, true}) {
+            for (bool newHide : {false, true}) {
+                for (bool newAvoid : {false, true}) {
+                    const bool expected = (oldHide != newHide) || (oldAvoid != newAvoid);
+                    expect(island::shouldRequestShellProbeOnActivityChange(oldHide, oldAvoid, newHide, newAvoid) ==
+                               expected,
+                           "exhaustive transition mismatch in shouldRequestShellProbeOnActivityChange");
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     testLocationHookScopingAndShellSkips();
     testRawKeyboardSubscriptionGating();
+    testShellProbeOnActivityChange();
     std::cout << "[PASS] host_input_policy_test\n";
     return 0;
 }
