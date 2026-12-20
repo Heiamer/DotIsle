@@ -3,7 +3,7 @@
 Keeps pre-commit hooks and CI aligned with Go/settings-center/build.cmd by
 scoping gofmt to explicit module package directories plus root *.go files
 (excluding untracked A/B render directories such as text-super, font-ab, and
-text-macos-ab) and running go vet across all packages.
+text-macos-ab) and running go vet with the patched MyGo modfile.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -59,13 +60,23 @@ def run_govet() -> int:
         env.setdefault("GOOS", "windows")
         env.setdefault("GOARCH", "amd64")
 
-    vet = subprocess.run(
-        ["go", "vet", "./..."],
-        cwd=GO_DIR,
-        env=env,
-        check=False,
-    )
-    return vet.returncode
+    with tempfile.TemporaryDirectory(prefix="dotisle-mygo-") as tmp_dir:
+        mod_file = Path(tmp_dir) / "center.mod"
+        patch = subprocess.run(
+            ["go", "run", "./cmd/mygo-patch", "-out", str(mod_file)],
+            cwd=GO_DIR,
+            check=False,
+        )
+        if patch.returncode != 0:
+            return patch.returncode
+
+        vet = subprocess.run(
+            ["go", "vet", f"-modfile={mod_file}", "-tags=dotisle_mygo_fontfile", "./..."],
+            cwd=GO_DIR,
+            env=env,
+            check=False,
+        )
+        return vet.returncode
 
 
 def main(argv: list[str]) -> int:

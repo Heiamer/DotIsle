@@ -5,9 +5,9 @@
 #include <winhttp.h>
 #include "handles.h"
 #include "utf8_util.h"
-#include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -21,7 +21,533 @@ namespace {
 
 using namespace winrt::Windows::Data::Json;
 constexpr size_t kMaxReadBytes = 2 * 1024 * 1024;
+constexpr size_t kMaxHttpResponseBytes = 512 * 1024;
+constexpr size_t kMaxDpapiEncodedChars = 64 * 1024;
 constexpr int64_t kFreshSeconds = 6 * 3600;
+
+struct ApartmentGuard {
+    bool initialized = false;
+    ApartmentGuard() {
+        try {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            initialized = true;
+        } catch (...) {}
+    }
+    ~ApartmentGuard() {
+        if (initialized) {
+            winrt::uninit_apartment();
+        }
+    }
+    ApartmentGuard(const ApartmentGuard&) = delete;
+    ApartmentGuard& operator=(const ApartmentGuard&) = delete;
+};
+
+void secureZeroString(std::string& s) {
+    if (!s.empty()) {
+        SecureZeroMemory(s.data(), s.size());
+        s.clear();
+    }
+}
+
+void secureZeroWString(std::wstring& s) {
+    if (!s.empty()) {
+        SecureZeroMemory(s.data(), s.size() * sizeof(wchar_t));
+        s.clear();
+    }
+}
+
+std::wstring asciiLowerW(std::wstring_view s) {
+    std::wstring out;
+    out.reserve(s.size());
+    for (wchar_t c : s) {
+        if (c >= L'A' && c <= L'Z') {
+            out.push_back(static_cast<wchar_t>(c - L'A' + L'a'));
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool hasControlCharsW(std::wstring_view s) {
+    for (wchar_t c : s) {
+        if (c <= 0x1F || c == 0x7F) return true;
+    }
+    return false;
+}
+
+std::optional<uint32_t> parseDecimalDigitsW(std::wstring_view s) {
+    if (s.empty() || s.size() > 10) return std::nullopt;
+    uint64_t val = 0;
+    for (wchar_t c : s) {
+        if (c < L'0' || c > L'9') return std::nullopt;
+        val = val * 10 + static_cast<uint64_t>(c - L'0');
+        if (val > 0xFFFFFFFFULL) return std::nullopt;
+    }
+    return static_cast<uint32_t>(val);
+}
+
+bool isValidPortDigitsW(std::wstring_view portStr) {
+    if (portStr.empty() || portStr.size() > 5) return false;
+    auto p = parseDecimalDigitsW(portStr);
+    return p.has_value() && *p >= 1 && *p <= 65535;
+}
+
+bool parseCanonicalIpv4W(std::wstring_view host, std::array<uint8_t, 4>& out) {
+    size_t start = 0;
+    for (size_t part = 0; part < 4; ++part) {
+        size_t dot = (part < 3) ? host.find(L'.', start) : std::wstring_view::npos;
+        if (part < 3 && dot == std::wstring_view::npos) return false;
+        if (part == 3 && host.find(L'.', start) != std::wstring_view::npos) return false;
+        std::wstring_view seg = (dot == std::wstring_view::npos) ? host.substr(start) : host.substr(start, dot - start);
+        if (seg.empty() || seg.size() > 3) return false;
+        if (seg.size() > 1 && seg[0] == L'0') return false;
+        auto num = parseDecimalDigitsW(seg);
+        if (!num || *num > 255) return false;
+        out[part] = static_cast<uint8_t>(*num);
+        start = dot + 1;
+    }
+    return true;
+}
+
+bool isBlockedIpv4(const std::array<uint8_t, 4>& ip) {
+    const uint8_t a = ip[0], b = ip[1], c = ip[2];
+    if (a == 0) return true;                                   // 0.0.0.0/8
+    if (a == 10) return true;                                  // 10.0.0.0/8 RFC1918
+    if (a == 100 && (b & 0xC0) == 64) return true;             // 100.64.0.0/10 CGNAT
+    if (a == 127) return true;                                 // 127.0.0.0/8 loopback
+    if (a == 169 && b == 254) return true;                     // 169.254.0.0/16 link-local & cloud metadata
+    if (a == 172 && b >= 16 && b <= 31) return true;           // 172.16.0.0/12 RFC1918
+    if (a == 192 && b == 0 && (c == 0 || c == 2)) return true; // 192.0.0.0/24, 192.0.2.0/24
+    if (a == 192 && b == 168) return true;                     // 192.168.0.0/16 RFC1918
+    if (a == 198 && (b == 18 || b == 19)) return true;         // 198.18.0.0/15 benchmarking
+    if (a == 198 && b == 51 && c == 100) return true;          // 198.51.100.0/24 TEST-NET-2
+    if (a == 203 && b == 0 && c == 113) return true;           // 203.0.113.0/24 TEST-NET-3
+    if (a >= 224) return true;                                 // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
+    return false;
+}
+
+bool parseIpv6BytesW(std::wstring_view host, std::array<uint8_t, 16>& out) {
+    out.fill(0);
+    if (host.empty() || host.size() > 64) return false;
+    // Strip zone ID if present — reject zone IDs in URLs as non-public
+    if (host.find(L'%') != std::wstring_view::npos) return false;
+
+    std::vector<uint16_t> head;
+    std::vector<uint16_t> tail;
+    bool seenDoubleColon = false;
+    size_t i = 0;
+
+    auto parseHexGroup = [&](std::wstring_view seg) -> std::optional<uint16_t> {
+        if (seg.empty() || seg.size() > 4) return std::nullopt;
+        uint32_t v = 0;
+        for (wchar_t ch : seg) {
+            v <<= 4;
+            if (ch >= L'0' && ch <= L'9')
+                v |= static_cast<uint32_t>(ch - L'0');
+            else if (ch >= L'a' && ch <= L'f')
+                v |= static_cast<uint32_t>(ch - L'a' + 10);
+            else if (ch >= L'A' && ch <= L'F')
+                v |= static_cast<uint32_t>(ch - L'A' + 10);
+            else
+                return std::nullopt;
+        }
+        return static_cast<uint16_t>(v);
+    };
+
+    if (host.starts_with(L"::")) {
+        seenDoubleColon = true;
+        i = 2;
+    } else if (host.starts_with(L":")) {
+        return false;
+    }
+
+    while (i < host.size()) {
+        auto& target = seenDoubleColon ? tail : head;
+        size_t colon = host.find(L':', i);
+        std::wstring_view seg = (colon == std::wstring_view::npos) ? host.substr(i) : host.substr(i, colon - i);
+        if (seg.find(L'.') != std::wstring_view::npos) {
+            if (colon != std::wstring_view::npos) return false;
+            std::array<uint8_t, 4> v4{};
+            if (!parseCanonicalIpv4W(seg, v4)) return false;
+            target.push_back(static_cast<uint16_t>((static_cast<uint16_t>(v4[0]) << 8) | v4[1]));
+            target.push_back(static_cast<uint16_t>((static_cast<uint16_t>(v4[2]) << 8) | v4[3]));
+            break;
+        }
+        auto grp = parseHexGroup(seg);
+        if (!grp) return false;
+        target.push_back(*grp);
+        if (colon == std::wstring_view::npos) break;
+        if (colon + 1 < host.size() && host[colon + 1] == L':') {
+            if (seenDoubleColon) return false;
+            seenDoubleColon = true;
+            i = colon + 2;
+        } else {
+            i = colon + 1;
+            if (i >= host.size()) return false;
+        }
+    }
+
+    if (seenDoubleColon) {
+        if (head.size() + tail.size() >= 8) return false;
+        const size_t zeros = 8 - head.size() - tail.size();
+        size_t idx = 0;
+        for (uint16_t g : head) {
+            out[idx * 2] = static_cast<uint8_t>(g >> 8);
+            out[idx * 2 + 1] = static_cast<uint8_t>(g & 0xFF);
+            ++idx;
+        }
+        idx += zeros;
+        for (uint16_t g : tail) {
+            out[idx * 2] = static_cast<uint8_t>(g >> 8);
+            out[idx * 2 + 1] = static_cast<uint8_t>(g & 0xFF);
+            ++idx;
+        }
+    } else {
+        if (head.size() != 8) return false;
+        for (size_t idx = 0; idx < 8; ++idx) {
+            out[idx * 2] = static_cast<uint8_t>(head[idx] >> 8);
+            out[idx * 2 + 1] = static_cast<uint8_t>(head[idx] & 0xFF);
+        }
+    }
+    return true;
+}
+
+bool isBlockedIpv6(const std::array<uint8_t, 16>& ip) {
+    bool allZero = true;
+    for (uint8_t b : ip) {
+        if (b != 0) {
+            allZero = false;
+            break;
+        }
+    }
+    if (allZero) return true; // :: unspecified
+
+    bool isLoopback = true;
+    for (size_t i = 0; i < 15; ++i) {
+        if (ip[i] != 0) {
+            isLoopback = false;
+            break;
+        }
+    }
+    if (isLoopback && ip[15] == 1) return true; // ::1 loopback
+
+    if ((ip[0] & 0xFE) == 0xFC) return true;                  // fc00::/7 unique local
+    if (ip[0] == 0xFE && (ip[1] & 0xC0) == 0x80) return true; // fe80::/10 link-local
+    if (ip[0] == 0xFE && (ip[1] & 0xC0) == 0xC0) return true; // fec0::/10 site-local
+    if (ip[0] == 0xFF) return true;                           // ff00::/8 multicast
+
+    // ::ffff:a.b.c.d (IPv4-mapped)
+    bool isV4Mapped = true;
+    for (size_t i = 0; i < 10; ++i) {
+        if (ip[i] != 0) {
+            isV4Mapped = false;
+            break;
+        }
+    }
+    if (isV4Mapped && ip[10] == 0xFF && ip[11] == 0xFF) {
+        return isBlockedIpv4({ip[12], ip[13], ip[14], ip[15]});
+    }
+
+    // ::a.b.c.d (IPv4-compatible)
+    bool isV4Compat = true;
+    for (size_t i = 0; i < 12; ++i) {
+        if (ip[i] != 0) {
+            isV4Compat = false;
+            break;
+        }
+    }
+    if (isV4Compat) {
+        return isBlockedIpv4({ip[12], ip[13], ip[14], ip[15]});
+    }
+
+    // 2002::/16 (6to4)
+    if (ip[0] == 0x20 && ip[1] == 0x02) {
+        return isBlockedIpv4({ip[2], ip[3], ip[4], ip[5]});
+    }
+
+    return false;
+}
+
+bool isAllNumericHostLabelsW(std::wstring_view host) {
+    if (host.empty()) return false;
+    size_t start = 0;
+    while (start < host.size()) {
+        size_t dot = host.find(L'.', start);
+        std::wstring_view seg = (dot == std::wstring_view::npos) ? host.substr(start) : host.substr(start, dot - start);
+        if (seg.empty()) return true;
+        if (seg.starts_with(L"0x") || seg.starts_with(L"0X")) {
+            if (seg.size() <= 2) return true;
+            for (size_t i = 2; i < seg.size(); ++i) {
+                wchar_t c = seg[i];
+                bool isHex = (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+                if (!isHex) return false;
+            }
+        } else {
+            for (wchar_t c : seg) {
+                if (c < L'0' || c > L'9') return false;
+            }
+        }
+        if (dot == std::wstring_view::npos) break;
+        start = dot + 1;
+    }
+    return true;
+}
+
+bool isBlockedSsrfHostW(std::wstring_view rawHost, bool isIpv6Bracketed) {
+    std::wstring host = asciiLowerW(rawHost);
+    while (!host.empty() && host.back() == L'.') {
+        host.pop_back();
+    }
+    if (host.empty() || host.size() > 253) return true;
+
+    if (isIpv6Bracketed) {
+        std::array<uint8_t, 16> v6{};
+        if (!parseIpv6BytesW(host, v6)) return true;
+        return isBlockedIpv6(v6);
+    }
+
+    for (wchar_t c : host) {
+        bool ok = (c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'-' || c == L'.';
+        if (!ok) return true;
+    }
+
+    if (host == L"localhost" || host.ends_with(L".localhost") || host.ends_with(L".local") ||
+        host.ends_with(L".internal") || host == L"metadata.google.internal" || host == L"metadata.goog" ||
+        host == L"instance-data") {
+        return true;
+    }
+
+    std::array<uint8_t, 4> v4{};
+    if (parseCanonicalIpv4W(host, v4)) {
+        return isBlockedIpv4(v4);
+    }
+
+    // 拦截非规范数字/十六进制/八进制 IPv4 混淆（例如 2130706433、0x7f000001、0177.0.0.1、127.1）
+    if (isAllNumericHostLabelsW(host)) {
+        return true;
+    }
+
+    return false;
+}
+
+bool parseAndValidateUrlW(std::wstring_view url, bool allowLoopbackHttp, bool forbidQueryAndFragment,
+                          std::wstring* errorOut) {
+    if (url.empty() || url.size() > 2048 || hasControlCharsW(url)) {
+        if (errorOut) *errorOut = L"中转站地址包含非法控制字符或长度无效";
+        return false;
+    }
+    for (wchar_t c : url) {
+        if (c == L' ' || c == L'\t' || c == L'\\' || c == L'"' || c == L'\'' || c == L'<' || c == L'>') {
+            if (errorOut) *errorOut = L"中转站地址包含非法空白或特殊字符";
+            return false;
+        }
+    }
+
+    bool isHttps = false;
+    size_t prefixLen = 0;
+    if (url.size() > 8 && asciiLowerW(url.substr(0, 8)) == L"https://") {
+        isHttps = true;
+        prefixLen = 8;
+    } else if (allowLoopbackHttp && url.size() > 7 && asciiLowerW(url.substr(0, 7)) == L"http://") {
+        prefixLen = 7;
+    } else {
+        if (errorOut) *errorOut = L"中转站地址仅允许使用 https:// 协议";
+        return false;
+    }
+
+    const std::wstring_view rest = url.substr(prefixLen);
+    if (forbidQueryAndFragment &&
+        (rest.find(L'?') != std::wstring_view::npos || rest.find(L'#') != std::wstring_view::npos)) {
+        if (errorOut) *errorOut = L"中转站基础地址不允许包含查询参数或锚点";
+        return false;
+    }
+
+    const size_t authEnd = rest.find_first_of(L"/?#");
+    const std::wstring_view authority = (authEnd == std::wstring_view::npos) ? rest : rest.substr(0, authEnd);
+    if (authority.empty() || authority.find(L'@') != std::wstring_view::npos) {
+        if (errorOut) *errorOut = L"中转站地址主机段无效或不允许内嵌认证信息";
+        return false;
+    }
+
+    std::wstring_view host;
+    bool isIpv6Bracketed = false;
+    if (authority.front() == L'[') {
+        const size_t closeBracket = authority.find(L']');
+        if (closeBracket == std::wstring_view::npos) {
+            if (errorOut) *errorOut = L"中转站 IPv6 地址格式无效";
+            return false;
+        }
+        host = authority.substr(1, closeBracket - 1);
+        isIpv6Bracketed = true;
+        if (closeBracket + 1 < authority.size()) {
+            if (authority[closeBracket + 1] != L':' || !isValidPortDigitsW(authority.substr(closeBracket + 2))) {
+                if (errorOut) *errorOut = L"中转站端口无效";
+                return false;
+            }
+        }
+    } else {
+        if (authority.find(L'[') != std::wstring_view::npos || authority.find(L']') != std::wstring_view::npos) {
+            if (errorOut) *errorOut = L"中转站地址格式无效";
+            return false;
+        }
+        if (const size_t colon = authority.find(L':'); colon != std::wstring_view::npos) {
+            if (authority.substr(colon + 1).find(L':') != std::wstring_view::npos ||
+                !isValidPortDigitsW(authority.substr(colon + 1))) {
+                if (errorOut) *errorOut = L"中转站端口无效";
+                return false;
+            }
+            host = authority.substr(0, colon);
+        } else {
+            host = authority;
+        }
+    }
+
+    if (host.empty()) {
+        if (errorOut) *errorOut = L"中转站主机名为空";
+        return false;
+    }
+
+    if (allowLoopbackHttp && host == L"127.0.0.1") {
+        return true;
+    }
+    if (!isHttps) {
+        if (errorOut) *errorOut = L"中转站地址仅允许使用 https:// 协议";
+        return false;
+    }
+    if (isBlockedSsrfHostW(host, isIpv6Bracketed)) {
+        if (errorOut) *errorOut = L"拒绝访问本地回环、内网或云元数据地址";
+        return false;
+    }
+
+    // 拦截路径中的 ".." 段
+    if (authEnd != std::wstring_view::npos && rest[authEnd] == L'/') {
+        const std::wstring_view pathPart = rest.substr(authEnd);
+        const size_t pathEnd = pathPart.find_first_of(L"?#");
+        const std::wstring_view purePath =
+            (pathEnd == std::wstring_view::npos) ? pathPart : pathPart.substr(0, pathEnd);
+        size_t segStart = 0;
+        for (size_t i = 0; i <= purePath.size(); ++i) {
+            if (i == purePath.size() || purePath[i] == L'/') {
+                if (purePath.substr(segStart, i - segStart) == L"..") {
+                    if (errorOut) *errorOut = L"中转站地址路径不允许包含上级目录跳转";
+                    return false;
+                }
+                segStart = i + 1;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool isSafeHttpMethod(std::wstring_view method) {
+    return method == L"GET" || method == L"POST" || method == L"HEAD";
+}
+
+bool validateHeaders(const std::vector<std::pair<std::wstring, std::wstring>>& headers) {
+    for (const auto& [k, v] : headers) {
+        if (!AiQuotaMonitor::isSafeHeaderName(k) || !AiQuotaMonitor::isSafeHeaderValue(v)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+JsonObject protectJsonObjectSecrets(const JsonObject& src, bool* migratedOut);
+JsonArray protectJsonArraySecrets(const JsonArray& src, bool* migratedOut);
+
+JsonObject protectJsonObjectSecrets(const JsonObject& src, bool* migratedOut) {
+    JsonObject out;
+    if (!src) return out;
+    for (const auto& kv : src) {
+        const std::wstring key(kv.Key());
+        const auto val = kv.Value();
+        if (!val) {
+            out.SetNamedValue(key, JsonValue::CreateNullValue());
+            continue;
+        }
+        if (val.ValueType() == JsonValueType::String && AiQuotaMonitor::isSensitiveFieldKey(key)) {
+            std::wstring raw(val.GetString());
+            if (!raw.empty() && !AiQuotaMonitor::isProtectedSecret(raw)) {
+                auto enc = AiQuotaMonitor::protectSecret(raw);
+                secureZeroWString(raw);
+                if (enc) {
+                    out.SetNamedValue(key, JsonValue::CreateStringValue(*enc));
+                    if (migratedOut) *migratedOut = true;
+                    continue;
+                }
+            }
+            out.SetNamedValue(key, val);
+        } else if (val.ValueType() == JsonValueType::Object) {
+            out.SetNamedValue(key, protectJsonObjectSecrets(val.GetObject(), migratedOut));
+        } else if (val.ValueType() == JsonValueType::Array) {
+            out.SetNamedValue(key, protectJsonArraySecrets(val.GetArray(), migratedOut));
+        } else {
+            out.SetNamedValue(key, val);
+        }
+    }
+    return out;
+}
+
+JsonArray protectJsonArraySecrets(const JsonArray& src, bool* migratedOut) {
+    JsonArray out;
+    if (!src) return out;
+    for (const auto& item : src) {
+        if (!item) {
+            out.Append(JsonValue::CreateNullValue());
+        } else if (item.ValueType() == JsonValueType::Object) {
+            out.Append(protectJsonObjectSecrets(item.GetObject(), migratedOut));
+        } else if (item.ValueType() == JsonValueType::Array) {
+            out.Append(protectJsonArraySecrets(item.GetArray(), migratedOut));
+        } else {
+            out.Append(item);
+        }
+    }
+    return out;
+}
+
+JsonObject sanitizeJsonObjectForSnapshot(const JsonObject& src);
+JsonArray sanitizeJsonArrayForSnapshot(const JsonArray& src);
+
+JsonObject sanitizeJsonObjectForSnapshot(const JsonObject& src) {
+    JsonObject out;
+    if (!src) return out;
+    for (const auto& kv : src) {
+        const std::wstring key(kv.Key());
+        if (AiQuotaMonitor::isSensitiveFieldKey(key)) {
+            continue;
+        }
+        const auto val = kv.Value();
+        if (!val) {
+            out.SetNamedValue(key, JsonValue::CreateNullValue());
+        } else if (val.ValueType() == JsonValueType::Object) {
+            out.SetNamedValue(key, sanitizeJsonObjectForSnapshot(val.GetObject()));
+        } else if (val.ValueType() == JsonValueType::Array) {
+            out.SetNamedValue(key, sanitizeJsonArrayForSnapshot(val.GetArray()));
+        } else {
+            out.SetNamedValue(key, val);
+        }
+    }
+    return out;
+}
+
+JsonArray sanitizeJsonArrayForSnapshot(const JsonArray& src) {
+    JsonArray out;
+    if (!src) return out;
+    for (const auto& item : src) {
+        if (!item) {
+            out.Append(JsonValue::CreateNullValue());
+        } else if (item.ValueType() == JsonValueType::Object) {
+            out.Append(sanitizeJsonObjectForSnapshot(item.GetObject()));
+        } else if (item.ValueType() == JsonValueType::Array) {
+            out.Append(sanitizeJsonArrayForSnapshot(item.GetArray()));
+        } else {
+            out.Append(item);
+        }
+    }
+    return out;
+}
 
 struct SourceTypeInfo {
     const wchar_t* id;
@@ -161,8 +687,14 @@ std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
 
 std::optional<std::string> httpRequest(HINTERNET hSession, const std::wstring& url, const std::wstring& method,
                                        const std::vector<std::pair<std::wstring, std::wstring>>& headers,
-                                       const std::string& body, bool ignoreSelfSigned = false, int timeoutMs = 2500) {
+                                       const std::string& body, bool ignoreSelfSigned = false, int timeoutMs = 2500,
+                                       bool allowLoopbackHttp = false) {
     if (!hSession) return std::nullopt;
+    if (!AiQuotaMonitor::isSafeRequestUrl(url, allowLoopbackHttp) || !isSafeHttpMethod(method) ||
+        !validateHeaders(headers)) {
+        return std::nullopt;
+    }
+
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -172,20 +704,28 @@ std::optional<std::string> httpRequest(HINTERNET hSession, const std::wstring& u
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = ARRAYSIZE(path);
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
+    if (uc.dwHostNameLength == 0 || uc.dwUserNameLength > 0 || uc.dwPasswordLength > 0) return std::nullopt;
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS && !(allowLoopbackHttp && uc.nScheme == INTERNET_SCHEME_HTTP)) {
+        return std::nullopt;
+    }
 
     UniqueWinHttp hConnect(WinHttpConnect(hSession, host, uc.nPort, 0));
     if (!hConnect) return std::nullopt;
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr, WINHTTP_NO_REFERER,
+    const wchar_t* reqPath = (uc.dwUrlPathLength > 0) ? path : L"/";
+    UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), reqPath, nullptr, WINHTTP_NO_REFERER,
                                           WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!hReq) return std::nullopt;
 
     WinHttpSetTimeouts(hReq.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(hReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
-    if (ignoreSelfSigned && uc.nScheme == INTERNET_SCHEME_HTTPS) {
+    if (!WinHttpSetOption(hReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect,
+                          sizeof(optDisableRedirect))) {
+        return std::nullopt;
+    }
+    if (ignoreSelfSigned && allowLoopbackHttp && uc.nScheme == INTERNET_SCHEME_HTTPS) {
         DWORD secFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
                          SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
         WinHttpSetOption(hReq.get(), WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
@@ -193,8 +733,10 @@ std::optional<std::string> httpRequest(HINTERNET hSession, const std::wstring& u
 
     for (const auto& [k, v] : headers) {
         std::wstring hdr = k + L": " + v + L"\r\n";
-        WinHttpAddRequestHeaders(hReq.get(), hdr.c_str(), static_cast<DWORD>(hdr.size()),
-                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        BOOL added = WinHttpAddRequestHeaders(hReq.get(), hdr.c_str(), static_cast<DWORD>(hdr.size()),
+                                              WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        secureZeroWString(hdr);
+        if (!added) return std::nullopt;
     }
 
     BOOL ok = WinHttpSendRequest(hReq.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
@@ -209,18 +751,32 @@ std::optional<std::string> httpRequest(HINTERNET hSession, const std::wstring& u
                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
         if (statusCode >= 200 && statusCode < 300) {
             std::string resp;
+            bool exceededCap = false;
             for (;;) {
                 DWORD avail = 0;
                 if (!WinHttpQueryDataAvailable(hReq.get(), &avail) || avail == 0) break;
-                if (resp.size() + avail > 512 * 1024) break;
+                if (avail > kMaxHttpResponseBytes || resp.size() > kMaxHttpResponseBytes - avail) {
+                    exceededCap = true;
+                    break;
+                }
+                const DWORD toRead = std::min<DWORD>(avail, 16384);
                 size_t cur = resp.size();
-                resp.resize(cur + avail);
+                resp.resize(cur + toRead);
                 DWORD got = 0;
-                if (!WinHttpReadData(hReq.get(), resp.data() + cur, avail, &got)) break;
+                if (!WinHttpReadData(hReq.get(), resp.data() + cur, toRead, &got)) {
+                    exceededCap = true;
+                    break;
+                }
                 resp.resize(cur + got);
+                if (resp.size() > kMaxHttpResponseBytes) {
+                    exceededCap = true;
+                    break;
+                }
                 if (got == 0) break;
             }
-            out = std::move(resp);
+            if (!exceededCap) {
+                out = std::move(resp);
+            }
         }
     }
     return out;
@@ -232,6 +788,7 @@ struct DecryptedCred {
     std::wstring provider;
     std::wstring site;
     std::wstring token;
+    ~DecryptedCred() { secureZeroWString(token); }
 };
 
 std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& dataDir, const std::wstring& id,
@@ -247,17 +804,29 @@ std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& da
     std::vector<uint8_t> enc(static_cast<size_t>(sz));
     if (!f.read(reinterpret_cast<char*>(enc.data()), static_cast<std::streamsize>(sz))) return std::nullopt;
 
-    DATA_BLOB inBlob{static_cast<DWORD>(enc.size()), enc.data()};
-    DATA_BLOB outBlob{};
-    if (!CryptUnprotectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
-        return std::nullopt;
+    std::wstring widePlain;
+    std::string_view rawView(reinterpret_cast<const char*>(enc.data()), enc.size());
+    if (rawView.starts_with("dpapi:v1:")) {
+        auto dec = AiQuotaMonitor::unprotectSecret(utf8ToWide(rawView));
+        if (!dec) return std::nullopt;
+        widePlain = std::move(*dec);
+    } else {
+        DATA_BLOB inBlob{static_cast<DWORD>(enc.size()), enc.data()};
+        DATA_BLOB outBlob{};
+        if (!CryptUnprotectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+            return std::nullopt;
+        }
+        std::string plain(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
+        SecureZeroMemory(outBlob.pbData, outBlob.cbData);
+        LocalFree(outBlob.pbData);
+        widePlain = utf8ToWide(plain);
+        secureZeroString(plain);
     }
-    std::string plain(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
-    SecureZeroMemory(outBlob.pbData, outBlob.cbData);
-    LocalFree(outBlob.pbData);
 
     JsonObject obj{nullptr};
-    if (!JsonObject::TryParse(utf8ToWide(plain), obj) || !obj) return std::nullopt;
+    const bool parsed = JsonObject::TryParse(widePlain, obj) && obj;
+    secureZeroWString(widePlain);
+    if (!parsed) return std::nullopt;
     DecryptedCred c{jsonStr(obj, L"provider"), jsonStr(obj, L"site"), jsonStr(obj, L"token")};
     if (c.provider != expectedProvider || c.site != expectedSite || c.token.empty()) return std::nullopt;
     return c;
@@ -734,11 +1303,16 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
 std::optional<std::string> invokeHttp(HINTERNET hSession, const AiQuotaMonitor::HttpHook& hook, const std::wstring& url,
                                       const std::wstring& method,
                                       const std::vector<std::pair<std::wstring, std::wstring>>& headers,
-                                      const std::string& body, bool ignoreSelfSigned = false, int timeoutMs = 2500) {
-    if (hook) {
-        return hook(hSession, url, method, headers, body, ignoreSelfSigned, timeoutMs);
+                                      const std::string& body, bool ignoreSelfSigned = false, int timeoutMs = 2500,
+                                      bool allowLoopbackHttp = false) {
+    if (!AiQuotaMonitor::isSafeRequestUrl(url, allowLoopbackHttp) || !isSafeHttpMethod(method) ||
+        !validateHeaders(headers)) {
+        return std::nullopt;
     }
-    return httpRequest(hSession, url, method, headers, body, ignoreSelfSigned, timeoutMs);
+    if (hook) {
+        return hook(hSession, url, method, headers, body, ignoreSelfSigned && allowLoopbackHttp, timeoutMs);
+    }
+    return httpRequest(hSession, url, method, headers, body, ignoreSelfSigned, timeoutMs, allowLoopbackHttp);
 }
 
 LocalReading sampleAntigravity(HINTERNET hSession, const AiQuotaMonitor::HttpHook& hook, int64_t nowSec) {
@@ -775,15 +1349,15 @@ LocalReading sampleAntigravity(HINTERNET hSession, const AiQuotaMonitor::HttpHoo
                 auto token = jsonStr(d, L"csrfToken");
                 auto httpPort = jsonNum(d, L"httpPort");
                 auto httpsPort = jsonNum(d, L"httpsPort");
-                if (token.empty() || (!httpPort && !httpsPort)) continue;
+                if (token.empty() || !AiQuotaMonitor::isSafeHeaderValue(token) || (!httpPort && !httpsPort)) continue;
                 ++probed;
 
                 std::vector<std::wstring> urls;
-                if (httpsPort && *httpsPort > 0) {
+                if (httpsPort && *httpsPort > 0 && *httpsPort <= 65535) {
                     urls.push_back(L"https://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpsPort)) +
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
-                if (httpPort && *httpPort > 0) {
+                if (httpPort && *httpPort > 0 && *httpPort <= 65535) {
                     urls.push_back(L"http://127.0.0.1:" + std::to_wstring(static_cast<int>(*httpPort)) +
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
@@ -792,7 +1366,7 @@ LocalReading sampleAntigravity(HINTERNET hSession, const AiQuotaMonitor::HttpHoo
                                            {{L"Content-Type", L"application/json"},
                                             {L"Connect-Protocol-Version", L"1"},
                                             {L"X-Codeium-Csrf-Token", token}},
-                                           "{}", true, 1200);
+                                           "{}", true, 1200, true);
                     if (!resp) continue;
                     JsonObject root{nullptr};
                     if (!JsonObject::TryParse(utf8ToWide(*resp), root) || !root) continue;
@@ -832,18 +1406,40 @@ LocalReading sampleCursor(int64_t nowSec) {
 
 LocalReading sampleExternalProfile(HINTERNET hSession, const AiQuotaMonitor::HttpHook& hook, const std::wstring& id,
                                    const std::wstring& provider, const std::wstring& site, const std::wstring& name,
-                                   const std::filesystem::path& dataDir, int64_t nowSec) {
+                                   const std::wstring& inlineToken, const std::filesystem::path& dataDir,
+                                   int64_t nowSec) {
     auto* info = findProvider(provider);
     std::wstring displayName = !name.empty() ? name : (info ? std::wstring(info->name) : provider);
     LocalReading r{id, provider, displayName, L"等待检测", L"", -1.0, -1.0, nowSec, {}};
 
-    auto cred = readDpapiCredential(dataDir, id, provider, site);
-    if (!cred) {
+    std::wstring resolvedToken;
+    if (auto cred = readDpapiCredential(dataDir, id, provider, site)) {
+        resolvedToken = cred->token;
+    } else if (!inlineToken.empty()) {
+        if (auto dec = AiQuotaMonitor::unprotectSecret(inlineToken); dec && !dec->empty()) {
+            resolvedToken = std::move(*dec);
+        }
+    }
+    struct TokenGuard {
+        std::wstring& t;
+        ~TokenGuard() { secureZeroWString(t); }
+    } tokenGuard{resolvedToken};
+
+    if (resolvedToken.empty()) {
         r.status = L"未配置凭据或需重新登录";
         return r;
     }
+    if (!AiQuotaMonitor::isSafeHeaderValue(resolvedToken)) {
+        r.status = L"凭据格式无效";
+        return r;
+    }
 
-    auto bearer = L"Bearer " + cred->token;
+    std::wstring bearer = L"Bearer " + resolvedToken;
+    struct BearerGuard {
+        std::wstring& b;
+        ~BearerGuard() { secureZeroWString(b); }
+    } bearerGuard{bearer};
+
     if (provider == L"deepseek") {
         auto resp = invokeHttp(hSession, hook, L"https://api.deepseek.com/user/balance", L"GET",
                                {{L"Authorization", bearer}}, "");
@@ -913,6 +1509,10 @@ LocalReading sampleExternalProfile(HINTERNET hSession, const AiQuotaMonitor::Htt
     }
 
     if (provider == L"newapi" || provider == L"sub2api") {
+        if (!AiQuotaMonitor::validateRelayUrl(site)) {
+            r.status = L"中转站地址不安全或无效";
+            return r;
+        }
         std::wstring base = site;
         while (!base.empty() && base.back() == L'/')
             base.pop_back();
@@ -996,6 +1596,140 @@ AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
     return arr;
 }
 
+bool AiQuotaMonitor::isSensitiveFieldKey(std::wstring_view key) {
+    const std::wstring lower = asciiLowerW(key);
+    return lower == L"token" || lower == L"apikey" || lower == L"api_key" || lower == L"relaytoken" ||
+           lower == L"relay_token" || lower == L"cookie" || lower == L"sessioncookie" || lower == L"session_cookie" ||
+           lower == L"secret" || lower == L"secretkey" || lower == L"secret_key" || lower == L"accesskey" ||
+           lower == L"access_key" || lower == L"password" || lower == L"authorization" || lower == L"auth" ||
+           lower == L"credential" || lower == L"credentials" || lower == L"bearer" || lower == L"csrftoken" ||
+           lower == L"csrf_token";
+}
+
+bool AiQuotaMonitor::isProtectedSecret(std::wstring_view value) {
+    return value.starts_with(kDpapiPrefix);
+}
+
+std::optional<std::wstring> AiQuotaMonitor::protectSecret(std::wstring_view plaintext) {
+    if (plaintext.empty()) return std::wstring{};
+    if (isProtectedSecret(plaintext)) return std::wstring(plaintext);
+
+    std::string utf8 = wideToUtf8(plaintext);
+    if (utf8.size() > 32 * 1024) {
+        secureZeroString(utf8);
+        return std::nullopt;
+    }
+
+    DATA_BLOB inBlob{static_cast<DWORD>(utf8.size()), reinterpret_cast<BYTE*>(utf8.data())};
+    DATA_BLOB outBlob{};
+    BOOL ok = CryptProtectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob);
+    secureZeroString(utf8);
+    if (!ok || !outBlob.pbData || outBlob.cbData == 0) {
+        if (outBlob.pbData) LocalFree(outBlob.pbData);
+        return std::nullopt;
+    }
+
+    DWORD b64Chars = 0;
+    const DWORD b64Flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    std::optional<std::wstring> result;
+    if (CryptBinaryToStringW(outBlob.pbData, outBlob.cbData, b64Flags, nullptr, &b64Chars) && b64Chars > 1) {
+        std::wstring b64(b64Chars, L'\0');
+        if (CryptBinaryToStringW(outBlob.pbData, outBlob.cbData, b64Flags, b64.data(), &b64Chars)) {
+            while (!b64.empty() && b64.back() == L'\0')
+                b64.pop_back();
+            result = std::wstring(kDpapiPrefix) + b64;
+        }
+    }
+    SecureZeroMemory(outBlob.pbData, outBlob.cbData);
+    LocalFree(outBlob.pbData);
+    return result;
+}
+
+std::optional<std::wstring> AiQuotaMonitor::unprotectSecret(std::wstring_view stored, bool* wasPlaintextOut) {
+    if (wasPlaintextOut) *wasPlaintextOut = false;
+    if (stored.empty()) return std::wstring{};
+
+    if (!isProtectedSecret(stored)) {
+        if (wasPlaintextOut) *wasPlaintextOut = true;
+        return std::wstring(stored);
+    }
+
+    const std::wstring_view payload = stored.substr(kDpapiPrefix.size());
+    if (payload.empty() || payload.size() > kMaxDpapiEncodedChars || hasControlCharsW(payload)) {
+        return std::nullopt;
+    }
+
+    DWORD binLen = 0;
+    if (!CryptStringToBinaryW(payload.data(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, nullptr, &binLen,
+                              nullptr, nullptr) ||
+        binLen == 0 || binLen > 48 * 1024) {
+        return std::nullopt;
+    }
+    std::vector<BYTE> enc(binLen);
+    if (!CryptStringToBinaryW(payload.data(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, enc.data(),
+                              &binLen, nullptr, nullptr)) {
+        return std::nullopt;
+    }
+
+    DATA_BLOB inBlob{binLen, enc.data()};
+    DATA_BLOB outBlob{};
+    if (!CryptUnprotectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob) ||
+        !outBlob.pbData) {
+        return std::nullopt;
+    }
+    std::string plainUtf8(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
+    SecureZeroMemory(outBlob.pbData, outBlob.cbData);
+    LocalFree(outBlob.pbData);
+
+    std::wstring plainWide = utf8ToWide(plainUtf8);
+    secureZeroString(plainUtf8);
+    return plainWide;
+}
+
+AiQuotaMonitor::Object AiQuotaMonitor::protectConfigSecrets(const Object& settingsObj, bool* migratedOut) {
+    if (migratedOut) *migratedOut = false;
+    return protectJsonObjectSecrets(settingsObj, migratedOut);
+}
+
+AiQuotaMonitor::Array AiQuotaMonitor::protectProfilesSecrets(const Array& profilesArr, bool* migratedOut) {
+    if (migratedOut) *migratedOut = false;
+    return protectJsonArraySecrets(profilesArr, migratedOut);
+}
+
+AiQuotaMonitor::Array AiQuotaMonitor::sanitizeProfilesForSnapshot(const Array& profilesArr) {
+    return sanitizeJsonArrayForSnapshot(profilesArr);
+}
+
+bool AiQuotaMonitor::isSafeHeaderName(std::wstring_view name) {
+    if (name.empty() || name.size() > 128) return false;
+    for (wchar_t c : name) {
+        if (c > 0x7E || c <= 0x20) return false;
+        const bool isAlphaNum = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9');
+        const bool isTokenSym = c == L'!' || c == L'#' || c == L'$' || c == L'%' || c == L'&' || c == L'\'' ||
+                                c == L'*' || c == L'+' || c == L'-' || c == L'.' || c == L'^' || c == L'_' ||
+                                c == L'`' || c == L'|' || c == L'~';
+        if (!isAlphaNum && !isTokenSym) return false;
+    }
+    return true;
+}
+
+bool AiQuotaMonitor::isSafeHeaderValue(std::wstring_view value) {
+    if (value.size() > 8192) return false;
+    for (wchar_t c : value) {
+        if (c == L'\r' || c == L'\n' || c == L'\0' || c == 0x7F) return false;
+        if (c < 0x20 && c != L'\t') return false;
+    }
+    return true;
+}
+
+bool AiQuotaMonitor::validateRelayUrl(std::wstring_view url, std::wstring* errorOut) {
+    return parseAndValidateUrlW(url, false, true, errorOut);
+}
+
+bool AiQuotaMonitor::isSafeRequestUrl(std::wstring_view url, bool allowLoopbackHttp) {
+    return parseAndValidateUrlW(url, allowLoopbackHttp, false, nullptr);
+}
+
 bool AiQuotaMonitor::isValidProfileId(std::wstring_view id) {
     return id.size() == 32 &&
            std::ranges::all_of(id, [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); });
@@ -1019,14 +1753,28 @@ bool AiQuotaMonitor::validateProfile(const Object& profile, std::wstring* errorO
         if (errorOut) *errorOut = L"不支持的来源类型";
         return false;
     }
-    if (name.size() > 50) {
-        if (errorOut) *errorOut = L"来源名称过长";
+    if (name.size() > 50 || hasControlCharsW(name)) {
+        if (errorOut) *errorOut = L"来源名称过长或包含非法字符";
         return false;
     }
     if (std::wstring_view(info->mode) == L"relay") {
-        if (site.empty() || (!site.starts_with(L"https://") && !site.starts_with(L"http://"))) {
-            if (errorOut) *errorOut = L"中转站地址必须以 http:// 或 https:// 开头";
+        if (!validateRelayUrl(site, errorOut)) {
             return false;
+        }
+    } else if (!site.empty()) {
+        if (!validateRelayUrl(site, errorOut)) {
+            return false;
+        }
+    }
+    for (const auto& kv : profile) {
+        if (!kv.Value() || kv.Value().ValueType() != JsonValueType::String) continue;
+        const std::wstring key(kv.Key());
+        if (isSensitiveFieldKey(key)) {
+            const std::wstring val(kv.Value().GetString());
+            if (!isSafeHeaderValue(val)) {
+                if (errorOut) *errorOut = L"凭据包含非法换行或控制字符";
+                return false;
+            }
         }
     }
     return true;
@@ -1092,8 +1840,13 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
         for (const auto& item : profilesArr) {
             if (item.ValueType() != JsonValueType::Object) continue;
             auto o = item.GetObject();
-            job.profiles.emplace_back(jsonStr(o, L"id"), jsonStr(o, L"provider"), jsonStr(o, L"site"),
-                                      jsonStr(o, L"name"));
+            std::wstring inlineTok = jsonStr(o, L"token");
+            if (inlineTok.empty()) inlineTok = jsonStr(o, L"apiKey");
+            if (inlineTok.empty()) inlineTok = jsonStr(o, L"relayToken");
+            if (inlineTok.empty()) inlineTok = jsonStr(o, L"cookie");
+            if (inlineTok.empty()) inlineTok = jsonStr(o, L"sessionCookie");
+            job.profiles.push_back(
+                {jsonStr(o, L"id"), jsonStr(o, L"provider"), jsonStr(o, L"site"), jsonStr(o, L"name"), inlineTok});
         }
     }
 
@@ -1150,7 +1903,7 @@ AiQuotaMonitor::PrimarySummary AiQuotaMonitor::computePrimarySummary(const std::
 }
 
 void AiQuotaMonitor::workerLoop(std::stop_token stop) {
-    const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+    ApartmentGuard mainApt;
     uint64_t doneGen = 0;
     while (!stop.stop_requested()) {
         Job job;
@@ -1174,18 +1927,20 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             std::wstring provider;
             std::wstring site;
             std::wstring name;
+            std::wstring inlineToken;
         };
 
         std::vector<ProbeTask> tasks;
         if (job.enabled && !stop.stop_requested()) {
-            if (job.codex) tasks.push_back({ProbeTask::Kind::Codex, L"codex-local", L"codex", L"", L"Codex"});
-            if (job.claude) tasks.push_back({ProbeTask::Kind::Claude, L"claude-local", L"claude", L"", L"Claude"});
+            if (job.codex) tasks.push_back({ProbeTask::Kind::Codex, L"codex-local", L"codex", L"", L"Codex", L""});
+            if (job.claude) tasks.push_back({ProbeTask::Kind::Claude, L"claude-local", L"claude", L"", L"Claude", L""});
             if (job.antigravity)
                 tasks.push_back(
-                    {ProbeTask::Kind::Antigravity, L"antigravity-local", L"antigravity", L"", L"Antigravity"});
-            if (job.cursor) tasks.push_back({ProbeTask::Kind::Cursor, L"cursor-local", L"cursor", L"", L"Cursor"});
-            for (const auto& [id, prov, site, name] : job.profiles) {
-                tasks.push_back({ProbeTask::Kind::External, id, prov, site, name});
+                    {ProbeTask::Kind::Antigravity, L"antigravity-local", L"antigravity", L"", L"Antigravity", L""});
+            if (job.cursor) tasks.push_back({ProbeTask::Kind::Cursor, L"cursor-local", L"cursor", L"", L"Cursor", L""});
+            for (const auto& prof : job.profiles) {
+                tasks.push_back(
+                    {ProbeTask::Kind::External, prof.id, prof.provider, prof.site, prof.name, prof.inlineToken});
             }
         }
 
@@ -1245,7 +2000,8 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                 lr = sampleCursor(nowSec);
                 break;
             case ProbeTask::Kind::External:
-                lr = sampleExternalProfile(session, activeHook, t.id, t.provider, t.site, t.name, job.dataDir, nowSec);
+                lr = sampleExternalProfile(session, activeHook, t.id, t.provider, t.site, t.name, t.inlineToken,
+                                           job.dataDir, nowSec);
                 break;
             }
             Reading converted = convert(lr);
@@ -1276,7 +2032,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             pool.reserve(poolSize);
             for (size_t w = 0; w < poolSize; ++w) {
                 pool.emplace_back([&]() {
-                    const HRESULT wHr = RoInitialize(RO_INIT_MULTITHREADED);
+                    ApartmentGuard workerApt;
                     for (;;) {
                         if (stop.stop_requested() || latestGenAtomic.load(std::memory_order_acquire) != job.gen) {
                             break;
@@ -1285,7 +2041,6 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                         if (idx >= tasks.size()) break;
                         executeTask(idx);
                     }
-                    if (SUCCEEDED(wHr)) RoUninitialize();
                 });
             }
             pool.clear(); // join all probe workers before finalizing this cycle
@@ -1312,7 +2067,6 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             }
         }
     }
-    if (SUCCEEDED(hr)) RoUninitialize();
 }
 
 AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const Array& profilesArr,
@@ -1360,7 +2114,7 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
                                                                   : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     out.SetNamedValue(L"catalog", catalog());
-    out.SetNamedValue(L"profiles", profilesArr ? profilesArr : Array{});
+    out.SetNamedValue(L"profiles", sanitizeProfilesForSnapshot(profilesArr));
     return out;
 }
 

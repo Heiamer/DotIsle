@@ -8,6 +8,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -87,66 +89,155 @@ struct AttentionState {
     std::atomic<DWORD> pid{0};
     std::atomic<ULONGLONG> untilMs{0};
     std::atomic<UINT> shellMsg{0};
+    std::atomic<bool> stopRequested{false};
+    std::atomic<HWND> guardHwnd{nullptr};
+    std::atomic<DWORD> workerThreadId{0};
+    std::mutex readyMutex;
+    std::condition_variable readyCv;
+    bool ready = false;
 };
 
-AttentionState& attentionState() {
-    static AttentionState s;
-    return s;
-}
-
 LRESULT CALLBACK attentionWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    auto& s = attentionState();
-    const UINT shell = s.shellMsg.load(std::memory_order_acquire);
-    if (shell != 0 && msg == shell && wp == 0x8006) { // HSHELL_FLASH
-        HWND target = reinterpret_cast<HWND>(lp);
-        DWORD owner = 0;
-        GetWindowThreadProcessId(target, &owner);
-        const intptr_t expRoot = s.root.load(std::memory_order_acquire);
-        const DWORD expPid = s.pid.load(std::memory_order_acquire);
-        const ULONGLONG until = s.untilMs.load(std::memory_order_acquire);
-        if (expRoot != 0 && reinterpret_cast<intptr_t>(target) == expRoot && expPid != 0 && owner == expPid &&
-            GetTickCount64() <= until) {
-            FLASHWINFO fi{};
-            fi.cbSize = sizeof(fi);
-            fi.hwnd = target;
-            fi.dwFlags = FLASHW_STOP;
-            FlashWindowEx(&fi);
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (msg == WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    auto* s = reinterpret_cast<AttentionState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (s) {
+        const UINT shell = s->shellMsg.load(std::memory_order_acquire);
+        if (shell != 0 && msg == shell && wp == 0x8006) { // HSHELL_FLASH
+            HWND target = reinterpret_cast<HWND>(lp);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(target, &owner);
+            const intptr_t expRoot = s->root.load(std::memory_order_acquire);
+            const DWORD expPid = s->pid.load(std::memory_order_acquire);
+            const ULONGLONG until = s->untilMs.load(std::memory_order_acquire);
+            if (expRoot != 0 && reinterpret_cast<intptr_t>(target) == expRoot && expPid != 0 && owner == expPid &&
+                GetTickCount64() <= until) {
+                FLASHWINFO fi{};
+                fi.cbSize = sizeof(fi);
+                fi.hwnd = target;
+                fi.dwFlags = FLASHW_STOP;
+                FlashWindowEx(&fi);
+            }
         }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void armAttentionGuard(HWND root, DWORD pid) {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        std::thread([] {
+class AttentionGuardThread {
+public:
+    static AttentionGuardThread& instance() {
+        static AttentionGuardThread guard;
+        return guard;
+    }
+
+    void arm(HWND root, DWORD pid) {
+        state_->untilMs.store(0, std::memory_order_release);
+        state_->root.store(reinterpret_cast<intptr_t>(root), std::memory_order_release);
+        state_->pid.store(pid, std::memory_order_release);
+        state_->untilMs.store(GetTickCount64() + 600, std::memory_order_release);
+    }
+
+private:
+    AttentionGuardThread() : state_(std::make_shared<AttentionState>()) {
+        worker_ = std::thread([state = state_] {
+            state->workerThreadId.store(GetCurrentThreadId(), std::memory_order_release);
+            auto signalReady = [&] {
+                {
+                    std::lock_guard lock(state->readyMutex);
+                    state->ready = true;
+                }
+                state->readyCv.notify_all();
+            };
+
+            if (state->stopRequested.load(std::memory_order_acquire)) {
+                signalReady();
+                return;
+            }
+
             WNDCLASSW wc{};
             wc.lpfnWndProc = attentionWndProc;
             wc.hInstance = GetModuleHandleW(nullptr);
             wc.lpszClassName = L"DotIsle.NetEase.SeekAttention.v1";
-            if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+            if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+                signalReady();
+                return;
+            }
             HWND hwnd =
-                CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
-            if (!hwnd) return;
+                CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, state.get());
+            if (!hwnd) {
+                signalReady();
+                return;
+            }
+            state->guardHwnd.store(hwnd, std::memory_order_release);
             UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
-            if (shell != 0 && RegisterShellHookWindow(hwnd)) {
-                attentionState().shellMsg.store(shell, std::memory_order_release);
+            const bool hooked = (shell != 0 && RegisterShellHookWindow(hwnd));
+            if (hooked) {
+                state->shellMsg.store(shell, std::memory_order_release);
+            }
+            signalReady();
+
+            if (hooked) {
                 MSG msg{};
-                while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                while (!state->stopRequested.load(std::memory_order_acquire)) {
+                    const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+                    if (gm <= 0) break;
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
                 DeregisterShellHookWindow(hwnd);
             }
+            state->guardHwnd.store(nullptr, std::memory_order_release);
             DestroyWindow(hwnd);
-        }).detach();
-    });
-    auto& s = attentionState();
-    s.untilMs.store(0, std::memory_order_release);
-    s.root.store(reinterpret_cast<intptr_t>(root), std::memory_order_release);
-    s.pid.store(pid, std::memory_order_release);
-    s.untilMs.store(GetTickCount64() + 600, std::memory_order_release);
+        });
+    }
+
+    ~AttentionGuardThread() {
+        state_->stopRequested.store(true, std::memory_order_release);
+        {
+            std::unique_lock lock(state_->readyMutex);
+            state_->readyCv.wait_for(lock, std::chrono::milliseconds(500), [&] { return state_->ready; });
+        }
+        if (HWND hwnd = state_->guardHwnd.load(std::memory_order_acquire)) {
+            PostMessageW(hwnd, WM_QUIT, 0, 0);
+        } else if (DWORD tid = state_->workerThreadId.load(std::memory_order_acquire); tid != 0) {
+            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        }
+        if (worker_.joinable()) {
+            worker_.join();
+        }
+    }
+
+    AttentionGuardThread(const AttentionGuardThread&) = delete;
+    AttentionGuardThread& operator=(const AttentionGuardThread&) = delete;
+
+    std::shared_ptr<AttentionState> state_;
+    std::thread worker_;
+};
+
+void armAttentionGuard(HWND root, DWORD pid) {
+    AttentionGuardThread::instance().arm(root, pid);
 }
+
+struct ComInitGuard {
+    bool initialized = false;
+
+    explicit ComInitGuard(DWORD coInit = COINIT_MULTITHREADED) noexcept {
+        const HRESULT hr = CoInitializeEx(nullptr, coInit);
+        initialized = SUCCEEDED(hr);
+    }
+    ~ComInitGuard() noexcept {
+        if (initialized) CoUninitialize();
+    }
+    ComInitGuard(const ComInitGuard&) = delete;
+    ComInitGuard& operator=(const ComInitGuard&) = delete;
+};
 
 // ---------- RAII 焦点与尺寸保护 ----------
 
@@ -189,7 +280,7 @@ struct HostResizeGuard {
             while (std::chrono::steady_clock::now() < until) {
                 RECT r{};
                 if (!isOwnedBy(host, pid) || !GetClientRect(host, &r) || (r.right == origW && r.bottom == origH)) break;
-                Sleep(20);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
         }
     }
@@ -329,6 +420,7 @@ std::optional<TrackRect> resolveSliderFromHandle(IUIAutomation* uia, HWND search
 }
 
 std::optional<TrackRect> findSliderViaUia(HWND root, HWND renderer, int /*width*/, int /*height*/, UINT dpi) {
+    ComInitGuard comGuard;
     ComPtr<IUIAutomation> uia;
     HRESULT hr = CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
     if (FAILED(hr)) hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
@@ -344,7 +436,37 @@ std::optional<TrackRect> findSliderViaUia(HWND root, HWND renderer, int /*width*
     return resolveSliderFromHandle(uia.Get(), root, renderer, dpi);
 }
 
-std::mutex g_seekSerial;
+class SeekGate {
+public:
+    SeekGate() {
+        std::unique_lock lock(mutex());
+        cv().wait(lock, [] { return !busy(); });
+        busy() = true;
+    }
+    ~SeekGate() {
+        {
+            std::lock_guard lock(mutex());
+            busy() = false;
+        }
+        cv().notify_one();
+    }
+    SeekGate(const SeekGate&) = delete;
+    SeekGate& operator=(const SeekGate&) = delete;
+
+private:
+    static std::mutex& mutex() {
+        static std::mutex m;
+        return m;
+    }
+    static std::condition_variable& cv() {
+        static std::condition_variable c;
+        return c;
+    }
+    static bool& busy() {
+        static bool b = false;
+        return b;
+    }
+};
 
 } // namespace
 
@@ -362,7 +484,7 @@ std::optional<std::pair<std::wstring, std::wstring>> NeteaseWindow::metadata(con
 bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double duration, std::string* errorOut) {
     if (!std::isfinite(seconds) || !std::isfinite(duration) || duration <= 0.0) return false;
     const double fraction = std::clamp(seconds / duration, 0.0, 1.0);
-    std::lock_guard serialLock(g_seekSerial);
+    SeekGate serialGate;
     DpiGuard dpiGuard;
 
     auto tree = findWindowTree(target.pid);
@@ -400,11 +522,11 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
                 RECT rr{};
                 if (GetClientRect(nextTree->renderer, &rr) && rr.right > w / 2 && rr.bottom > h / 2) {
                     renderer = nextTree->renderer;
-                    Sleep(60);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
                     break;
                 }
             }
-            Sleep(20);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
 
@@ -431,7 +553,7 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
     while (std::chrono::steady_clock::now() < uiaUntil) {
         track = findSliderViaUia(tree->root, renderer, rect.right, rect.bottom, dpi);
         if (track) break;
-        Sleep(50);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     if (!track) {
         if (errorOut) *errorOut = "UIA slider not found";
@@ -463,7 +585,7 @@ bool NeteaseWindow::seek(const NeteaseTarget& target, double seconds, double dur
     if (!PostMessageW(renderer, WM_LBUTTONUP, 0, endLp)) return false;
 
     // 等待 CEF 在 NOACTIVATE 下消费完整点击手势
-    Sleep(180);
+    std::this_thread::sleep_for(std::chrono::milliseconds(180));
     return true;
 }
 
@@ -486,6 +608,7 @@ bool NeteaseWindow::invokeControl(const NeteaseTarget& target, std::wstring_view
     auto tree = findWindowTree(target.pid);
     if (!tree) return false;
 
+    ComInitGuard comGuard;
     ComPtr<IUIAutomation> uia;
     HRESULT hr = CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
     if (FAILED(hr)) hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
