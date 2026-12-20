@@ -70,19 +70,17 @@ def run(runtime: Path, scratch: Path) -> dict:
         return reply, png
 
     try:
-        state = app.launch(args=["--demo"])
-        assert app.request("expand")["success"]
+        state = app.launch()
 
-        # 1. Enabling the untouched custom layout must keep geometry & top-60% preview identical
-        # (bottom 40% contains the ticking demo progress bar).
+        # 1. Enabling the untouched custom layout must keep geometry & rendered preview byte-identical
+        # (non-demo mode keeps playback progress and word highlight deterministic).
         draft = state["settings"]["MusicCustomLayout"]
         off, off_png = preview(dict(draft, enabled=False))
         on, on_png = preview(dict(draft, enabled=True))
         assert on["elements"] == off["elements"], "custom layout reflowed its elements"
         assert (on["width"], on["height"]) == (off["width"], off["height"])
-        assert png_top_scanlines(off_png, 0.6) == png_top_scanlines(on_png, 0.6), (
-            "untouched custom layout changed top-60% rendered preview pixels"
-        )
+        assert off_png == on_png, "untouched custom layout changed rendered preview pixels"
+        assert png_top_scanlines(off_png, 0.6) == png_top_scanlines(on_png, 0.6)
 
         # 2. Custom layout parameters inside musicLayoutPreview produce valid PNG & updated element coordinates.
         custom_draft = dict(
@@ -95,7 +93,7 @@ def run(runtime: Path, scratch: Path) -> dict:
         custom_meta, custom_png = preview(custom_draft)
         assert (custom_meta["width"], custom_meta["height"]) == (off["width"], off["height"])
         assert custom_meta["elements"] != off["elements"], "custom layout parameters did not update elements"
-        assert len(custom_png) > 0
+        assert custom_png != off_png, "custom layout parameters did not update rendered preview"
 
         # 3. Every valid thumb key must be accepted and retired 'Dot' key rejected.
         assert app.request("update", {"key": "ProgressBarThumbEnabled", "value": True})["success"]
@@ -107,11 +105,7 @@ def run(runtime: Path, scratch: Path) -> dict:
         assert legacy["success"] is False, "the retired Dot key must be rejected"
         assert app.request("update", {"key": "ProgressBarThumb", "value": "Pill"})["success"]
 
-        app.request_exit()
-        app.stop()
-
-        # 4. Persistence in normal mode (non-demo): glow flags survive clean restart.
-        app.launch()
+        # 4. Persistence: glow flags survive clean restart.
         for key in ("ProgressBarGlow", "MusicLyricGlow"):
             assert app.request("update", {"key": key, "value": False})["success"]
         app.request_exit()

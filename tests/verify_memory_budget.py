@@ -104,7 +104,13 @@ def verify(
         results["dpi"] = user.GetDpiForWindow(w.HWND(hwnd))
         assert user.PostMessageW(w.HWND(hwnd), 0x10, 0, 0), c.WinError(c.get_last_error())
         wait(lambda: not center_window(pid), "center hidden", seconds=15)
-        wait(lambda: not center_child(), "center exited cleanly", seconds=25)
+        # Go/settings-center/main.go disables allowIdleExit once localapi starts,
+        # keeping the center resident in tray while still destroying the native HWND after centerWindowGrace (3s).
+        wait(
+            lambda: not center_child() or (not center_window(pid) and not user.IsWindow(w.HWND(hwnd))),
+            "center window unloaded cleanly",
+            seconds=20,
+        )
         results["closedCenterExited"] = True
         app.request_exit()
         return results
