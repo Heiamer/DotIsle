@@ -1,5 +1,6 @@
 #include "floating_menu.h"
 #include "quick_bar_model.h"
+#include "accessible_palette.h"
 #include "activity_pills.h"
 #include "a11y_policy.h"
 #include "i18n.h"
@@ -231,6 +232,62 @@ void testQuickBarModelLayoutImeAndMotion() {
     EXPECT(!anim.active(5.0) && anim.alpha(5.0) == 1.0f);
     anim.startOpen(5.0, true, false, false);
     EXPECT(anim.active(5.0) && anim.alpha(5.0) < 0.1f && anim.alpha(5.5) > 0.95f);
+
+    // Keyboard button activation (SC 2.1.1): Space activates focused Cancel/Submit without hijacking focus via WM_CHAR
+    constexpr uint32_t kVkReturn = 0x0Du;
+    constexpr uint32_t kVkSpace = 0x20u;
+    EXPECT(resolveButtonActivationKey(HitTarget::CancelButton, kVkSpace, false) == KeyAction::Close);
+    EXPECT(resolveButtonActivationKey(HitTarget::SubmitButton, kVkSpace, false) == KeyAction::Submit);
+    EXPECT(resolveButtonActivationKey(HitTarget::Input, kVkSpace, false) == KeyAction::None);
+    EXPECT(resolveButtonActivationKey(HitTarget::CancelButton, kVkReturn, false) == KeyAction::Close);
+    EXPECT(resolveButtonActivationKey(HitTarget::SubmitButton, kVkReturn, false) == KeyAction::Submit);
+    EXPECT(resolveButtonActivationKey(HitTarget::Input, kVkReturn, false) == KeyAction::Submit);
+    EXPECT(resolveButtonActivationKey(HitTarget::SubmitButton, kVkSpace, true) == KeyAction::None);
+    EXPECT(resolveButtonActivationKey(HitTarget::Input, kVkReturn, true) == KeyAction::None);
+
+    EXPECT(shouldIgnoreCharInput(HitTarget::CancelButton, L' ', false));
+    EXPECT(shouldIgnoreCharInput(HitTarget::SubmitButton, L' ', false));
+    EXPECT(!shouldIgnoreCharInput(HitTarget::Input, L' ', false));
+    EXPECT(!shouldIgnoreCharInput(HitTarget::CancelButton, L'a', false));
+    EXPECT(!shouldIgnoreCharInput(HitTarget::SubmitButton, L'a', false));
+    EXPECT(shouldIgnoreCharInput(HitTarget::Input, L'a', true));
+    EXPECT(shouldIgnoreCharInput(HitTarget::Input, L'\r', false));
+
+    // WCAG 2.2 AA contrast for Quick Reminder Bar & Floating Menu (SC 1.4.3 text >= 4.5:1, SC 1.4.11 UI >= 3.0:1)
+    for (bool dark : {false, true}) {
+        const auto& pal = dotisle::tokens60::palette(dark);
+        const auto bgSurface = island::accessible::unpackRgb(pal.bgSurface);
+        const auto bgInset = island::accessible::unpackRgb(pal.bgInset);
+
+        const auto placeholder = quickBarPlaceholderColor(pal);
+        const auto placeholderFg = island::accessible::compositeOver(placeholder.rgb, placeholder.alpha, bgInset);
+        EXPECT(island::accessible::contrastRatio(placeholderFg, bgInset) >= 4.5);
+
+        const auto surfaceBorder = quickBarSurfaceBorder(pal);
+        const auto surfaceBorderOnBg =
+            island::accessible::compositeOver(surfaceBorder.rgb, surfaceBorder.alpha, bgSurface);
+        EXPECT(island::accessible::contrastRatio(surfaceBorderOnBg, bgSurface) >= 3.0);
+
+        const auto inputBorder = quickBarUnfocusedInputBorder(pal);
+        const auto inputBorderOnInset = island::accessible::compositeOver(inputBorder.rgb, inputBorder.alpha, bgInset);
+        const auto inputBorderOnSurface =
+            island::accessible::compositeOver(inputBorder.rgb, inputBorder.alpha, bgSurface);
+        EXPECT(island::accessible::contrastRatio(inputBorderOnInset, bgInset) >= 3.0);
+        EXPECT(island::accessible::contrastRatio(inputBorderOnSurface, bgSurface) >= 3.0);
+
+        const auto cancelBorder = quickBarCancelBorder(pal);
+        const auto cancelBorderOnInset =
+            island::accessible::compositeOver(cancelBorder.rgb, cancelBorder.alpha, bgInset);
+        const auto cancelBorderOnSurface =
+            island::accessible::compositeOver(cancelBorder.rgb, cancelBorder.alpha, bgSurface);
+        EXPECT(island::accessible::contrastRatio(cancelBorderOnInset, bgInset) >= 3.0);
+        EXPECT(island::accessible::contrastRatio(cancelBorderOnSurface, bgSurface) >= 3.0);
+
+        // Floating Menu outer border uses full pal.borderSurface alpha
+        const auto menuBorderOnSurface =
+            island::accessible::compositeOver(pal.borderSurface.rgb, pal.borderSurface.alpha, bgSurface);
+        EXPECT(island::accessible::contrastRatio(menuBorderOnSurface, bgSurface) >= 3.0);
+    }
 
     // en-US zero-CJK strings
     island::i18n::setSystemLocaleOverrideForTest("en-US");

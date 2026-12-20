@@ -430,16 +430,17 @@ struct QuickDialog::Impl {
         }
 
         // Shell background & border
+        const auto shellBorder = quick_bar::quickBarSurfaceBorder(pal);
         if (shell) {
             brush->SetColor(rgbAlpha(pal.bgSurface, 0.98f * animAlpha));
             rt->FillGeometry(shell.Get(), brush.Get());
-            brush->SetColor(rgbAlpha(pal.borderSurface.rgb, std::min(0.35f, pal.borderSurface.alpha) * animAlpha));
+            brush->SetColor(rgbAlpha(shellBorder.rgb, shellBorder.alpha * animAlpha));
             rt->DrawGeometry(shell.Get(), brush.Get(), 1.f);
         } else {
             const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(shellRc, outerRadius, outerRadius);
             brush->SetColor(rgbAlpha(pal.bgSurface, 0.98f * animAlpha));
             rt->FillRoundedRectangle(rr, brush.Get());
-            brush->SetColor(rgbAlpha(pal.borderSurface.rgb, std::min(0.35f, pal.borderSurface.alpha) * animAlpha));
+            brush->SetColor(rgbAlpha(shellBorder.rgb, shellBorder.alpha * animAlpha));
             rt->DrawRoundedRectangle(rr, brush.Get(), 1.f);
         }
 
@@ -476,8 +477,10 @@ struct QuickDialog::Impl {
             rt->FillRoundedRectangle(D2D1::RoundedRect(inRc, 10.f, 10.f), brush.Get());
 
             const bool inputFocused = (focusedControl == quick_bar::HitTarget::Input) && !state.busy;
-            const uint32_t borderRgb = state.hasError ? pal.semCritical : (inputFocused ? pal.accent : pal.divider.rgb);
-            const float borderA = (state.hasError || inputFocused ? 0.92f : 0.24f) * animAlpha;
+            const auto unfocusedBorder = quick_bar::quickBarUnfocusedInputBorder(pal);
+            const uint32_t borderRgb =
+                state.hasError ? pal.semCritical : (inputFocused ? pal.accent : unfocusedBorder.rgb);
+            const float borderA = (state.hasError || inputFocused ? 0.92f : unfocusedBorder.alpha) * animAlpha;
             brush->SetColor(rgbAlpha(borderRgb, borderA));
             rt->DrawRoundedRectangle(D2D1::RoundedRect(inRc, 10.f, 10.f), brush.Get(), inputFocused ? 1.5f : 1.f);
 
@@ -493,7 +496,8 @@ struct QuickDialog::Impl {
             rt->PushAxisAlignedClip(textRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             if (displayed.empty()) {
                 if (fmtInput) {
-                    brush->SetColor(rgbAlpha(pal.textTertiary, 0.85f * animAlpha));
+                    const auto placeholderCol = quick_bar::quickBarPlaceholderColor(pal);
+                    brush->SetColor(rgbAlpha(placeholderCol.rgb, placeholderCol.alpha * animAlpha));
                     rt->DrawTextW(strings.placeholder.c_str(), static_cast<UINT32>(strings.placeholder.size()),
                                   fmtInput.Get(), textRc, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
@@ -559,7 +563,8 @@ struct QuickDialog::Impl {
                 brush->SetColor(rgbAlpha(pal.bgRowHover.rgb, (isPrs ? 0.16f : 0.09f) * animAlpha));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 8.f, 8.f), brush.Get());
             }
-            brush->SetColor(rgbAlpha(pal.divider.rgb, 0.22f * animAlpha));
+            const auto cancelBorder = quick_bar::quickBarCancelBorder(pal);
+            brush->SetColor(rgbAlpha(cancelBorder.rgb, cancelBorder.alpha * animAlpha));
             rt->DrawRoundedRectangle(D2D1::RoundedRect(rc, 8.f, 8.f), brush.Get(), 1.f);
             if (fmtBtn) {
                 brush->SetColor(rgbAlpha(pal.textPrimary, animAlpha));
@@ -673,11 +678,12 @@ struct QuickDialog::Impl {
             close(true);
             return;
         }
-        if (wp == VK_RETURN) {
-            if (imeComposing) return;
-            if (focusedControl == quick_bar::HitTarget::CancelButton) {
+        if (const auto action =
+                quick_bar::resolveButtonActivationKey(focusedControl, static_cast<uint32_t>(wp), imeComposing);
+            action != quick_bar::KeyAction::None) {
+            if (action == quick_bar::KeyAction::Close) {
                 close(true);
-            } else {
+            } else if (action == quick_bar::KeyAction::Submit) {
                 submit();
             }
             return;
@@ -716,7 +722,9 @@ struct QuickDialog::Impl {
                     if (void* p = GlobalLock(hMem)) {
                         std::memcpy(p, state.inputText.c_str(), bytes);
                         GlobalUnlock(hMem);
-                        SetClipboardData(CF_UNICODETEXT, hMem);
+                        if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+                            GlobalFree(hMem);
+                        }
                     } else {
                         GlobalFree(hMem);
                     }
@@ -781,12 +789,11 @@ struct QuickDialog::Impl {
     }
 
     void handleChar(WPARAM wp) {
-        if (state.busy) return;
-        if (wp < 0x20 || wp == 0x7F) return;
+        const wchar_t ch = static_cast<wchar_t>(wp);
+        if (quick_bar::shouldIgnoreCharInput(focusedControl, ch, state.busy)) return;
         if (focusedControl != quick_bar::HitTarget::Input) {
             focusedControl = quick_bar::HitTarget::Input;
         }
-        const wchar_t ch = static_cast<wchar_t>(wp);
         state.insertText(std::wstring_view(&ch, 1));
         updateLayoutAndPosition();
         syncUia();

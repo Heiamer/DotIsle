@@ -258,13 +258,13 @@ struct MenuSession {
         if (shell) {
             brush->SetColor(rgbAlpha(pal.bgSurface, 0.98f * animAlpha));
             rt->FillGeometry(shell.Get(), brush.Get());
-            brush->SetColor(rgbAlpha(pal.borderSurface.rgb, std::min(0.32f, pal.borderSurface.alpha) * animAlpha));
+            brush->SetColor(rgbAlpha(pal.borderSurface.rgb, pal.borderSurface.alpha * animAlpha));
             rt->DrawGeometry(shell.Get(), brush.Get(), 1.f);
         } else {
             const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(shellRc, outerRadius, outerRadius);
             brush->SetColor(rgbAlpha(pal.bgSurface, 0.98f * animAlpha));
             rt->FillRoundedRectangle(rr, brush.Get());
-            brush->SetColor(rgbAlpha(pal.borderSurface.rgb, std::min(0.32f, pal.borderSurface.alpha) * animAlpha));
+            brush->SetColor(rgbAlpha(pal.borderSurface.rgb, pal.borderSurface.alpha * animAlpha));
             rt->DrawRoundedRectangle(rr, brush.Get(), 1.f);
         }
 
