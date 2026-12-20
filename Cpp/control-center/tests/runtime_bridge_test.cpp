@@ -607,6 +607,18 @@ int main() {
         CC_CHECK(showWindowCalls == 1);
         CC_CHECK(seenAckIds.size() == 1);
 
+        // A new pendingRequestId with an empty pendingPage still wakes the window and sends pageSeen
+        const auto wakeOnlyPayload = parseJson(R"({
+            "success": true,
+            "pendingPage": "",
+            "pendingRequestId": 1002
+        })");
+        CC_CHECK(wakeOnlyPayload.has_value());
+        CC_CHECK(bridge.applyPolledResponse(IpcResponse{true, {}, *wakeOnlyPayload, false}, &changed));
+        CC_CHECK(showWindowCalls == 2);
+        CC_CHECK(seenAckIds.size() == 2 && seenAckIds[1] == 1002);
+        CC_CHECK(state.activePage == PageId::FocusClipboard);
+
         // renderRetry command calls island-core renderRetry and clears tripped state
         auto callbacks = bridge.makeCallbacks();
         callbacks.onSystemCommand("renderRetry", JsonValue(nullptr));

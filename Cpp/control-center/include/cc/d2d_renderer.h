@@ -116,6 +116,7 @@ private:
     bool lastHighContrast_ = false;
     bool hasRenderedTheme_ = false;
 
+    bool initializeWithDriver(HWND hwnd, D3D_DRIVER_TYPE driverType);
     void discardDeviceResources();
     void clearFactoryCaches();
     void releaseDeviceResources();

@@ -819,7 +819,8 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         ~HostCleanup() { DestroyWindow(hwnd); }
     } hostCleanup{host};
 
-    // 1. Fresh install: IslandKeepVisibleEnabled, IslandResidentShowTime, BrowserMediaEnabled enabled; IgnoredSources empty.
+    // 1. Fresh install: IslandKeepVisibleEnabled defaults to false (auto-hide when idle), no idle satellite pill,
+    //    BrowserMediaEnabled enabled, IgnoredSources empty.
     {
         Settings server;
         server.name = L"LyricIsland.Settings.test.cpp.defaults";
@@ -830,22 +831,31 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         Object state;
         model.snapshot(state);
         auto cfg = state.GetNamedObject(L"settings");
-        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", false), "fresh install keeps island visible");
-        expect(cfg.GetNamedBoolean(L"IslandResidentShowTime", false), "fresh install shows resident time");
+        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", true),
+               "fresh install defaults to active-only (not persistent when idle)");
+        expect(cfg.GetNamedBoolean(L"IslandResidentShowTime", false), "fresh install keeps resident time option ready");
         expect(cfg.GetNamedBoolean(L"BrowserMediaEnabled", false), "fresh install enables browser media");
         expect(cfg.GetNamedArray(L"IgnoredSources").Size() == 0, "fresh install does not ignore Browser");
+        auto geom = state.GetNamedObject(L"islandGeometry");
+        expect(!geom.GetNamedBoolean(L"satellite", true), "fresh install idle state never shows empty satellite pill");
+        auto comps = state.GetNamedArray(L"components");
+        for (unsigned i = 0; i < comps.Size(); ++i) {
+            const auto cid = comps.GetStringAt(i);
+            expect(cid != L"clipboard", "fresh install idle state does not push passive clipboard component");
+            expect(cid != L"resident", "fresh install idle state does not push resident component");
+        }
         auto policy = server.mediaPolicy.load();
         expect(policy && policy->browser && policy->allows(L"chrome.exe", {}) && policy->allows(L"msedge.exe", {}) &&
                    policy->allows(L"firefox.exe", {}),
                "fresh install allows browser media");
     }
 
-    // 2. Existing settings.json: custom visibility and browser media choices are preserved on upgrade.
+    // 2. Existing settings.json: custom visibility (true or false) and browser media choices are preserved on upgrade.
     {
         auto upgradeDir = root / L"upgrade";
         std::filesystem::create_directories(upgradeDir);
         saveJson(upgradeDir / L"settings.json", Object::Parse(LR"({
-            "IslandKeepVisibleEnabled":false,
+            "IslandKeepVisibleEnabled":true,
             "BrowserMediaEnabled":false,
             "IgnoredSources":["Browser"]
         })"));
@@ -858,8 +868,8 @@ static void checkSmartDefaultsAndUpgradePreservation() {
         Object state;
         model.snapshot(state);
         auto cfg = state.GetNamedObject(L"settings");
-        expect(!cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", true),
-               "upgrade preserves IslandKeepVisibleEnabled=false");
+        expect(cfg.GetNamedBoolean(L"IslandKeepVisibleEnabled", false),
+               "upgrade preserves explicit IslandKeepVisibleEnabled=true");
         expect(!cfg.GetNamedBoolean(L"BrowserMediaEnabled", true), "upgrade preserves BrowserMediaEnabled=false");
         auto ignored = cfg.GetNamedArray(L"IgnoredSources");
         expect(ignored.Size() == 1 && ignored.GetStringAt(0) == L"Browser", "upgrade preserves IgnoredSources Browser");

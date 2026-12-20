@@ -248,7 +248,7 @@ static Object defaults() {
         "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
         "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
         "Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
-        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":true,"IslandResidentShowTime":true,
+        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
         "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":true,"OnlineSongInfo":true,"OffsetMilliseconds":0,
         "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
         "QuickReminderHotkey":"","IslandExpandHotkey":"","IslandToggleVisibleHotkey":"","IslandCycleHotkey":"",
@@ -1086,6 +1086,7 @@ void Model::showCenter(const Object& target) {
                 L"目标不存在");
         page = L"todos";
     }
+    if (page.empty()) page = L"overview";
     pendingPage = page;
     pendingAction = action.empty() ? Object{nullptr} : target;
     ++pendingId;
@@ -1371,7 +1372,9 @@ void Model::publish(bool animate) {
         (imSnap.totalUnread > 0 || !imSnap.conversations.empty() || selected == L"im")) {
         components.push_back(L"im");
     }
-    if (config.GetNamedBoolean(L"ClipboardEnabled", true)) components.push_back(L"clipboard");
+    if (config.GetNamedBoolean(L"ClipboardEnabled", true) && selected == L"clipboard") {
+        components.push_back(L"clipboard");
+    }
     extensions.appendComponents(components);
     for (const auto& cardItem : pluginCards.activeCards()) {
         components.push_back(L"pcard:" + utf8ToWide(cardItem.pluginId) + L":" + utf8ToWide(cardItem.cardId));
@@ -2079,68 +2082,94 @@ void Model::publish(bool animate) {
     next.motion.damping = std::clamp(spring.GetNamedNumber(L"Damping", 28), 10., 80.);
     next.satelliteEnabled = config.GetNamedBoolean(L"IslandDualSatellite");
     if (noticeKind.empty() && components.size() > 1) {
-        auto index = std::ranges::find(components, selected) - components.begin();
-        next.secondary = components[(index + 1) % components.size()];
-        if (next.hasSatellite() && next.secondary.starts_with(L"timer:")) {
-            Activity timer;
-            focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items, next.secondary.substr(6))), timer);
-            next.satelliteLabel = timer.value;
-            if (!timer.timerIndefinite) next.satellitePercent = static_cast<int>(std::lround(timer.progress * 100));
-            next.satellitePaused = !timer.running && timer.primary == L"resume";
-        } else if (next.hasSatellite() && next.secondary == L"todos") {
-            const unsigned done = std::min(todo.todoTotalCount, todo.todoDoneCount);
-            const auto left = todo.todoTotalCount - done;
-            next.satelliteLabel = left > 99 ? L"99+" : std::to_wstring(left);
-            if (todo.todoTotalCount) next.satellitePercent = static_cast<int>(100. * done / todo.todoTotalCount);
-        } else if (next.hasSatellite() && next.secondary.starts_with(L"practice:")) {
-            next.satelliteLabel = next.secondary == L"practice:first" ? L"A" : L"B";
-        } else if (next.hasSatellite() &&
-                   (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:") ||
-                    next.secondary.starts_with(L"pcard:"))) {
-            Activity extra;
-            const bool presented = next.secondary.starts_with(L"pcard:") ? presentPluginCard(next.secondary, extra)
-                                                                         : extensions.present(next.secondary, extra);
-            if (presented) {
-                next.satelliteLabel = next.secondary.starts_with(L"api:") ? L"API" : L"插件";
-                if (!extra.title.empty() && extra.title.front() >= 0x4e00 && extra.title.front() <= 0x9fff)
-                    next.satelliteLabel = extra.title.substr(0, 1);
-                float progress = extra.displayIndeterminate ? -1.f : extra.displayProgress;
-                for (const auto& block : extra.blocks) {
-                    if (block.kind == L"progress") {
-                        progress = block.value;
-                        break;
+        SatelliteEligibilityContext satCtx{};
+        satCtx.musicActive = music;
+        satCtx.hasTodos = todo.todoTotalCount > 0;
+        satCtx.unreadNotifications = next.unreadNotificationCount;
+        satCtx.quotaPercent = next.residentQuotaPct;
+        satCtx.aiSessionActiveCount = aiSessSnap.activeCount + aiSessSnap.awaitingApprovalCount;
+        satCtx.imUnreadCount = imSnap.totalUnread;
+        satCtx.shelfItemCount = shelfStore.size();
+        satCtx.calendarReminderActive =
+            std::ranges::find(components, L"calendar:reminder") != components.end() && selected != L"calendar:reminder";
+        satCtx.practiceActive = practice.active;
+        next.secondary = selectSatelliteSecondary(components, selected, satCtx);
+        if (!next.secondary.empty() && next.satelliteEnabled && !next.mini) {
+            if (next.secondary.starts_with(L"timer:")) {
+                Activity timer;
+                focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items, next.secondary.substr(6))),
+                              timer);
+                next.satelliteLabel = timer.value;
+                if (!timer.timerIndefinite) next.satellitePercent = static_cast<int>(std::lround(timer.progress * 100));
+                next.satellitePaused = !timer.running && timer.primary == L"resume";
+            } else if (next.secondary == L"todos") {
+                const unsigned done = std::min(todo.todoTotalCount, todo.todoDoneCount);
+                const auto left = todo.todoTotalCount - done;
+                next.satelliteLabel = left > 99 ? L"99+" : std::to_wstring(left);
+                if (todo.todoTotalCount) next.satellitePercent = static_cast<int>(100. * done / todo.todoTotalCount);
+            } else if (next.secondary == L"inbox") {
+                next.satelliteLabel =
+                    next.unreadNotificationCount > 99 ? L"99+" : std::to_wstring(next.unreadNotificationCount);
+            } else if (next.secondary.starts_with(L"practice:")) {
+                next.satelliteLabel = next.secondary == L"practice:first" ? L"A" : L"B";
+            } else if (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:") ||
+                       next.secondary.starts_with(L"pcard:")) {
+                Activity extra;
+                const bool presented = next.secondary.starts_with(L"pcard:")
+                                           ? presentPluginCard(next.secondary, extra)
+                                           : extensions.present(next.secondary, extra);
+                if (presented) {
+                    next.satelliteLabel = next.secondary.starts_with(L"api:") ? L"API" : L"插件";
+                    if (!extra.title.empty() && extra.title.front() >= 0x4e00 && extra.title.front() <= 0x9fff)
+                        next.satelliteLabel = extra.title.substr(0, 1);
+                    float progress = extra.displayIndeterminate ? -1.f : extra.displayProgress;
+                    for (const auto& block : extra.blocks) {
+                        if (block.kind == L"progress") {
+                            progress = block.value;
+                            break;
+                        }
+                    }
+                    if (progress >= 0)
+                        next.satellitePercent = static_cast<int>(std::lround(std::min(1.f, progress) * 100));
+                }
+            } else if (next.secondary == L"calendar:reminder") {
+                Activity cal;
+                if (presentCalendarCard(next.secondary, cal)) {
+                    next.satelliteLabel = cal.value.empty() ? L"日程" : cal.value;
+                    if (cal.displayProgress >= 0.f) {
+                        next.satellitePercent =
+                            static_cast<int>(std::lround(std::clamp(cal.displayProgress, 0.f, 1.f) * 100.f));
                     }
                 }
-                if (progress >= 0) next.satellitePercent = static_cast<int>(std::lround(std::min(1.f, progress) * 100));
-            }
-        } else if (next.hasSatellite() && next.secondary == L"calendar:reminder") {
-            Activity cal;
-            if (presentCalendarCard(next.secondary, cal)) {
-                next.satelliteLabel = cal.value.empty() ? L"日程" : cal.value;
-                if (cal.displayProgress >= 0.f) {
-                    next.satellitePercent =
-                        static_cast<int>(std::lround(std::clamp(cal.displayProgress, 0.f, 1.f) * 100.f));
+            } else if (next.secondary == L"aiSession") {
+                if (aiSessSnap.awaitingApprovalCount > 0) {
+                    next.satelliteLabel = L"!";
+                } else if (aiSessSnap.activeCount > 0) {
+                    next.satelliteLabel = std::to_wstring(aiSessSnap.activeCount);
+                }
+                if (!aiSessSnap.sessions.empty() && aiSessSnap.sessions.front().quota.available &&
+                    aiSessSnap.sessions.front().quota.remainingPct >= 0.0) {
+                    next.satellitePercent = static_cast<int>(
+                        std::lround(std::clamp(aiSessSnap.sessions.front().quota.remainingPct, 0.0, 100.0)));
+                }
+            } else if (next.secondary == L"im") {
+                if (imSnap.totalUnread > 0) {
+                    next.satelliteLabel = persistent::formatUnreadBadge(imSnap.totalUnread);
+                }
+            } else if (next.secondary == L"shelf") {
+                if (!shelfStore.empty()) {
+                    next.satelliteLabel = std::to_wstring(shelfStore.size());
                 }
             }
-        } else if (next.hasSatellite() && next.secondary == L"aiSession") {
-            if (aiSessSnap.awaitingApprovalCount > 0) {
-                next.satelliteLabel = L"!";
-            } else if (aiSessSnap.activeCount > 0) {
-                next.satelliteLabel = std::to_wstring(aiSessSnap.activeCount);
-            } else {
-                next.satelliteLabel = L"AI";
+            if (!hasValidSatelliteContent(next.secondary, next.satelliteLabel, next.satellitePercent,
+                                          next.residentQuotaPct)) {
+                next.secondary.clear();
+                next.satelliteLabel.clear();
+                next.satellitePercent = -1;
+                next.satellitePaused = false;
             }
-            if (!aiSessSnap.sessions.empty() && aiSessSnap.sessions.front().quota.available &&
-                aiSessSnap.sessions.front().quota.remainingPct >= 0.0) {
-                next.satellitePercent = static_cast<int>(
-                    std::lround(std::clamp(aiSessSnap.sessions.front().quota.remainingPct, 0.0, 100.0)));
-            }
-        } else if (next.hasSatellite() && next.secondary == L"im") {
-            next.satelliteLabel = imSnap.totalUnread > 0 ? persistent::formatUnreadBadge(imSnap.totalUnread) : L"IM";
-        } else if (next.hasSatellite() && next.secondary == L"shelf") {
-            next.satelliteLabel = std::to_wstring(shelfStore.size());
-        } else if (next.hasSatellite() && next.secondary == L"clipboard") {
-            next.satelliteLabel = clipboard.totalCount() > 99 ? L"99+" : std::to_wstring(clipboard.totalCount());
+        } else {
+            next.secondary.clear();
         }
     }
     server.osdEnabled =
