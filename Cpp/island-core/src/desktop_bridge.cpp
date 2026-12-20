@@ -17,6 +17,7 @@
 #include "squircle.h"
 #include "utf8_util.h"
 #include "widget_render_cache.h"
+#include "render_recovery.h"
 #include "a11y_policy.h"
 #include "widget_interaction.h"
 #include "widget_i18n.h"
@@ -94,6 +95,7 @@ std::atomic<bool> g_stop{false};
 std::mutex g_snapMutex;
 std::string g_lastSnapshot;
 std::atomic<uint64_t> g_snapVersion{0};
+std::atomic<uint64_t> g_clipboardVersion{0};
 std::mutex g_wakeMutex;
 HANDLE g_wakeEvent = nullptr;
 std::once_flag g_i18nInitOnce;
@@ -2153,7 +2155,9 @@ bool paintCouiWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1Solid
     // 12. waterGoal / hydration (Title + Right Target + Hero Intake + 18px Capsule Bar)
     if (k == L"waterGoal" || k == L"hydration") {
         auto water = namedObj(namedObj(d.snapshot, L"reminderPlugins"), L"hydration");
-        const int goal = static_cast<int>(std::max(250.0, reading(water, L"dailyGoalMl", 2000.0)));
+        const int goal = island::widget_interaction::resolveWaterGoalMl(reading(d.config, L"goalMl", -1.0),
+                                                                        reading(d.config, L"dailyGoalMl", -1.0),
+                                                                        reading(water, L"dailyGoalMl", -1.0), 2000.0);
         const int drank =
             static_cast<int>(std::max(0.0, reading(namedObj(d.snapshot, L"hydrationToday"), L"drankMl", 0.0)));
         const float frac = std::clamp(static_cast<float>(drank) / static_cast<float>(goal), 0.f, 1.f);
@@ -4788,7 +4792,8 @@ struct WidgetRenderCache {
 bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKit& tk, UINT dipW, UINT dipH,
                         const WidgetRenderData& d, std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr,
                         float dpiScale = 1.f, const island::a11y::A11yNode* focusedNode = nullptr,
-                        WidgetRenderCache* cache = nullptr) {
+                        WidgetRenderCache* cache = nullptr, island::RenderCircuitBreaker* breaker = nullptr) {
+    if (breaker && breaker->isTripped()) return false;
     if (!wic || !d2d || dipW == 0 || dipH == 0 || !(dpiScale > 0.f)) return false;
 
     // The gallery already requests a double-resolution PNG. For desktop windows
@@ -4803,7 +4808,12 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
     const D2D1_RECT_F cardRc = D2D1::RectF(1.f, 1.f, w - 1.f, h - 1.f);
 
     for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!activeCache->ensure(wic, d2d, dipW, dipH, dpiScale, factor)) return false;
+        if (!activeCache->ensure(wic, d2d, dipW, dipH, dpiScale, factor)) {
+            if (breaker) {
+                breaker->recordFailure(island::RenderCircuitBreaker::Clock::now(), "widget renderCache ensure failed");
+            }
+            return false;
+        }
         auto& res = activeCache->resources();
         auto* rt = res.rt.Get();
         auto* brush = res.brush.Get();
@@ -4872,20 +4882,32 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
         if (FAILED(endHr)) {
             activeCache->reset();
             if (endHr == D2DERR_RECREATE_TARGET && attempt == 0) continue;
+            if (breaker) {
+                breaker->recordFailure(island::RenderCircuitBreaker::Clock::now(), "widget EndDraw failed",
+                                       static_cast<std::uint32_t>(endHr));
+            }
             return false;
         }
 
         if (wicOut) {
             *wicOut = res.bmp;
+            if (breaker) breaker->recordSuccess(island::RenderCircuitBreaker::Clock::now());
             return true;
         }
         const UINT pxW = activeCache->key().pxW;
         const UINT pxH = activeCache->key().pxH;
         bgraOut.resize(static_cast<size_t>(pxW) * pxH * 4);
-        if (FAILED(res.scaler->CopyPixels(nullptr, pxW * 4, static_cast<UINT>(bgraOut.size()), bgraOut.data()))) {
+        const HRESULT copyHr =
+            res.scaler->CopyPixels(nullptr, pxW * 4, static_cast<UINT>(bgraOut.size()), bgraOut.data());
+        if (FAILED(copyHr)) {
             activeCache->reset();
+            if (breaker) {
+                breaker->recordFailure(island::RenderCircuitBreaker::Clock::now(), "widget CopyPixels failed",
+                                       static_cast<std::uint32_t>(copyHr));
+            }
             return false;
         }
+        if (breaker) breaker->recordSuccess(island::RenderCircuitBreaker::Clock::now());
         return true;
     }
     return false;
@@ -4978,7 +5000,17 @@ WidgetMotionSettings readWidgetMotionSettings(const Object& root) {
     out.animation = !settings || settings.GetNamedBoolean(L"Animation", true);
     out.reduceMotion = settings && settings.GetNamedBoolean(L"ReduceMotionEnabled", false);
     if (auto persistent = namedObj(settings, L"persistent")) {
-        out.persistentReduce = persistent.GetNamedBoolean(L"reducedMotion", false);
+        std::optional<bool> snakeVal;
+        if (persistent.HasKey(L"reduced_motion") &&
+            persistent.Lookup(L"reduced_motion").ValueType() == JsonValueType::Boolean) {
+            snakeVal = persistent.GetNamedBoolean(L"reduced_motion", false);
+        }
+        std::optional<bool> legacyCamelVal;
+        if (persistent.HasKey(L"reducedMotion") &&
+            persistent.Lookup(L"reducedMotion").ValueType() == JsonValueType::Boolean) {
+            legacyCamelVal = persistent.GetNamedBoolean(L"reducedMotion", false);
+        }
+        out.persistentReduce = island::widget_interaction::resolvePersistentReducedMotion(snakeVal, legacyCamelVal);
     }
     return out;
 }
@@ -5254,6 +5286,7 @@ struct WidgetWindow {
     bool dirty = true;
     bool pressedMenuButton = false;
     bool dropRegistered = false;
+    bool clipboardListenerRegistered = false;
     bool dropHover = false;
     double shelfRevision = -1.0;
     std::wstring shelfMode = L"copy";
@@ -5271,6 +5304,7 @@ struct WidgetWindow {
     HWND priorForeground = nullptr;
     bool keyboardFocused = false;
     WidgetRenderCache renderCache;
+    island::RenderCircuitBreaker renderBreaker;
 
     bool anyControlPressed() const noexcept {
         return pressedAction != 0 || !pressedTodo.empty() || !pressedPluginButton.empty() || pressedMenuButton ||
@@ -5281,6 +5315,10 @@ struct WidgetWindow {
         renderCache.reset();
         uia.disconnect();
         if (hwnd) {
+            if (clipboardListenerRegistered) {
+                RemoveClipboardFormatListener(hwnd);
+                clipboardListenerRegistered = false;
+            }
             if (dropRegistered) {
                 dnd::revokeFileDropTarget(hwnd);
                 dropRegistered = false;
@@ -7138,8 +7176,16 @@ void syncDropzoneShelf(WidgetWindow& widget, const Object& root) {
     auto shelfObj = namedObj(root, L"shelf");
     if (!shelfObj) return;
     double rev = shelfObj.GetNamedNumber(L"revision", 0.0);
-    widget.shelfMode = safeField(shelfObj, L"mode", L"copy");
-    if (rev == widget.shelfRevision) return;
+    const auto nextMode = safeField(shelfObj, L"mode", L"copy");
+    const bool modeChanged = (nextMode != widget.shelfMode);
+    widget.shelfMode = nextMode;
+    if (rev == widget.shelfRevision) {
+        if (modeChanged) {
+            widget.dirty = true;
+            widget.nextPaint = 0;
+        }
+        return;
+    }
     widget.shelfRevision = rev;
     widget.shelfItems.clear();
     auto arr = namedArr(shelfObj, L"items");
@@ -7204,6 +7250,18 @@ void ensureDropzoneTarget(WidgetWindow& widget, HANDLE wakeEvent) {
         dnd::revokeFileDropTarget(widget.hwnd);
         widget.dropRegistered = false;
         widget.dropHover = false;
+    }
+}
+
+void ensureClipboardListener(WidgetWindow& widget) {
+    if (!widget.hwnd) return;
+    if (widget.kind == L"clipboard") {
+        if (!widget.clipboardListenerRegistered) {
+            widget.clipboardListenerRegistered = (AddClipboardFormatListener(widget.hwnd) != FALSE);
+        }
+    } else if (widget.clipboardListenerRegistered) {
+        RemoveClipboardFormatListener(widget.hwnd);
+        widget.clipboardListenerRegistered = false;
     }
 }
 
@@ -7684,6 +7742,20 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_CLIPBOARDUPDATE: {
+        g_clipboardVersion.fetch_add(1, std::memory_order_acq_rel);
+        if (self) {
+            self->dirty = true;
+            self->nextPaint = 0;
+        }
+        wakeWidgetLoop();
+        return 0;
+    }
+    case WM_TIMECHANGE: {
+        g_hcRepaintNeeded.store(true, std::memory_order_release);
+        wakeWidgetLoop();
+        return 0;
+    }
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE: {
         refreshWidgetHighContrast();
@@ -7706,6 +7778,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                              SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
             }
             self->renderCache.reset();
+            self->renderBreaker.reset();
             self->dirty = true;
             self->nextPaint = 0;
         }
@@ -7718,6 +7791,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->setMonitorDpi(GetDpiForWindow(hwnd));
             self->workArea = availableSpace(self->x, self->y);
             self->renderCache.reset();
+            self->renderBreaker.reset();
             self->dirty = true;
             self->nextPaint = 0;
         }
@@ -7938,6 +8012,9 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         std::map<std::wstring, std::unique_ptr<WidgetWindow>> windows;
         std::vector<WidgetWindow*> peers;
         uint64_t seenVersion = 0;
+        uint64_t seenClipboardVersion = 0;
+        DWORD lastClipboardSeq = GetClipboardSequenceNumber();
+        uint32_t lastLocalDateKey = 0;
         ULONGLONG lastHistoryMs = 0;
         std::string lastRawSnapshot;
         widget_snapshot::SnapshotDomainFingerprints domainFingerprints{};
@@ -7948,6 +8025,14 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             const auto val = parent.Lookup(key);
             const auto serialized = val.Stringify();
             return widget_snapshot::fnv1a64Wide(std::wstring_view(serialized.c_str(), serialized.size()));
+        };
+
+        auto computeClipboardFingerprint = [&](const Object& root, uint64_t clipVer, DWORD clipSeq) -> uint64_t {
+            uint64_t h = widget_snapshot::hashCombine64(static_cast<uint64_t>(clipSeq), clipVer);
+            if (root) {
+                h = widget_snapshot::hashCombine64(h, hashJsonValue(root, L"clipboard"));
+            }
+            return h;
         };
 
         auto computeDomainFingerprints = [&](const Object& root) -> widget_snapshot::SnapshotDomainFingerprints {
@@ -7971,6 +8056,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
             fp.setDomain(10, hashJsonValue(root, L"shelf"));
             fp.setDomain(11, hashJsonValue(root, L"plugins"));
             fp.setDomain(12, hashJsonValue(root, L"timers"));
+            fp.setDomain(13, computeClipboardFingerprint(root, g_clipboardVersion.load(std::memory_order_acquire),
+                                                         GetClipboardSequenceNumber()));
             return fp;
         };
 
@@ -7982,7 +8069,17 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
         auto syncWidgets = [&](bool forceRepaint) -> SyncSchedule {
             SyncSchedule sched{};
+            SYSTEMTIME localNow{};
+            GetLocalTime(&localNow);
+            const uint32_t curDateKey =
+                island::widget_interaction::localDateKey(localNow.wYear, localNow.wMonth, localNow.wDay);
+            if (lastLocalDateKey != 0u && curDateKey != lastLocalDateKey) {
+                forceRepaint = true;
+            }
+            lastLocalDateKey = curDateKey;
+
             bool snapshotUpdated = false;
+            bool clipboardUpdated = false;
             uint64_t curVer = g_snapVersion.load(std::memory_order_acquire);
             if (curVer != seenVersion) {
                 std::string raw;
@@ -8006,6 +8103,15 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
             }
             if (!parsedRoot) return sched;
+
+            const uint64_t curClipVer = g_clipboardVersion.load(std::memory_order_acquire);
+            const DWORD curClipSeq = GetClipboardSequenceNumber();
+            if (curClipVer != seenClipboardVersion || curClipSeq != lastClipboardSeq) {
+                seenClipboardVersion = curClipVer;
+                lastClipboardSeq = curClipSeq;
+                domainFingerprints.setDomain(13, computeClipboardFingerprint(parsedRoot, curClipVer, curClipSeq));
+                clipboardUpdated = true;
+            }
 
             auto wdRoot = namedObj(parsedRoot, L"widgetData");
 
@@ -8100,7 +8206,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         widget.revision = revision;
                         widget.dirty = true;
                     }
-                    if (snapshotUpdated) {
+                    if (snapshotUpdated || clipboardUpdated) {
                         uint64_t cfgHash = 0ull;
                         if (cfg) {
                             const auto cfgText = cfg.Stringify();
@@ -8117,9 +8223,18 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             widget.dirty = true;
                         }
                     }
+                    ensureDropzoneTarget(widget, localWake);
+                    ensureClipboardListener(widget);
+                    if (kind == L"dropzone") {
+                        syncDropzoneShelf(widget, parsedRoot);
+                    } else {
+                        widget.shelfRevision = -1.0;
+                    }
                     if (kind == L"hydration" || kind == L"waterGoal") {
                         auto water = namedObj(namedObj(parsedRoot, L"reminderPlugins"), L"hydration");
-                        widget.waterGoal = static_cast<int>(reading(water, L"dailyGoalMl", 2000));
+                        widget.waterGoal = island::widget_interaction::resolveWaterGoalMl(
+                            reading(cfg, L"goalMl", -1.0), reading(cfg, L"dailyGoalMl", -1.0),
+                            reading(water, L"dailyGoalMl", -1.0), 2000.0);
                     }
                     widget.locked = item.GetNamedBoolean(L"locked", false);
                     if (kind == L"focus" || kind == L"pomodoro") {
@@ -8232,61 +8347,102 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     ww->dirty = true;
                 }
                 if (forceRepaint) {
+                    ww->renderBreaker.reset();
                     ww->dirty = true;
                 }
 
                 if (ww->dirty && wic && d2d && dw) {
-                    WidgetRenderData rd;
-                    if (!ww->previousClock.empty()) {
-                        rd.tickMix = std::min(1.f, float(nowMs - ww->tickStarted) / 210.f);
-                        rd.previousClock = ww->previousClock;
-                        if (rd.tickMix < 1.f)
-                            sched.anyAnimating = true;
-                        else
-                            ww->previousClock.clear();
-                    }
-                    rd.id = ww->id;
-                    std::vector<TodoTarget> targets;
-                    rd.todoTargets = &targets;
-                    rd.kind = ww->kind;
-                    rd.size = ww->size;
-                    rd.material = ww->material;
-                    rd.opacity = ww->opacity;
-                    rd.snapshot = parsedRoot;
-                    rd.config = ww->config;
-                    rd.dropHover = ww->dropHover;
-                    rd.hoverTarget = ww->activeHoverTarget;
-                    const float hl = ww->pressSpring.highlight(nowSec);
-                    rd.hoverMix = std::clamp(hl * 2.f, 0.f, 1.f);
-                    rd.pressMix = std::clamp((hl - 0.5f) * 2.f, 0.f, 1.f);
-                    rd.pressScale = ww->pressSpring.pressScale(nowSec);
-                    if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
-                    GetLocalTime(&rd.now);
-                    syncWidgetA11y(*ww);
-                    auto focusedOpt = ww->keyboardFocused ? ww->uia.state().focusedNode() : std::nullopt;
-                    const float effScale = ww->effectiveScale();
-                    const SIZE px = ww->pixels();
-                    if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr,
-                                           effScale, focusedOpt ? &*focusedOpt : nullptr, &ww->renderCache)) {
-                        ww->todoTargets = std::move(targets);
-                        ww->pluginButtons =
-                            ww->kind == L"plugin"
-                                ? desktopPluginButtons(desktopPlugin(parsedRoot, safeField(rd.config, L"pluginId")))
-                                : std::vector<ExtensionButton>{};
-                        presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(px.cx), static_cast<UINT>(px.cy),
-                                       sharedPixels);
-                    }
-                    ww->dirty = false;
-
-                    const bool hasRunningTimer = ww->timer && ww->timer.GetNamedBoolean(L"running", false);
-                    const auto cadence = island::widget_interaction::widgetCadenceForKind(ww->kind, hasRunningTimer);
-                    if (cadence == island::widget_interaction::WidgetCadence::SecondLive) {
-                        ww->nextPaint = island::widget_interaction::nextSecondDeadlineMs(nowMs, rd.now.wMilliseconds);
-                    } else if (cadence == island::widget_interaction::WidgetCadence::MinuteClock) {
-                        ww->nextPaint = island::widget_interaction::nextMinuteDeadlineMs(nowMs, rd.now.wSecond,
-                                                                                         rd.now.wMilliseconds);
-                    } else {
+                    const auto renderNow = island::RenderCircuitBreaker::Clock::now();
+                    if (ww->renderBreaker.isTripped()) {
+                        ww->dirty = false;
                         ww->nextPaint = 0;
+                    } else if (ww->renderBreaker.failures() > 0 && renderNow < ww->renderBreaker.nextRetryAt()) {
+                        const auto remainMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                  ww->renderBreaker.nextRetryAt() - renderNow)
+                                                  .count();
+                        ww->nextPaint = nowMs + static_cast<ULONGLONG>(std::max<long long>(16LL, remainMs));
+                        ww->dirty = false;
+                    } else {
+                        WidgetRenderData rd;
+                        if (!ww->previousClock.empty()) {
+                            rd.tickMix = std::min(1.f, float(nowMs - ww->tickStarted) / 210.f);
+                            rd.previousClock = ww->previousClock;
+                            if (rd.tickMix < 1.f)
+                                sched.anyAnimating = true;
+                            else
+                                ww->previousClock.clear();
+                        }
+                        rd.id = ww->id;
+                        std::vector<TodoTarget> targets;
+                        rd.todoTargets = &targets;
+                        rd.kind = ww->kind;
+                        rd.size = ww->size;
+                        rd.material = ww->material;
+                        rd.opacity = ww->opacity;
+                        rd.snapshot = parsedRoot;
+                        rd.config = ww->config;
+                        rd.dropHover = ww->dropHover;
+                        rd.hoverTarget = ww->activeHoverTarget;
+                        const float hl = ww->pressSpring.highlight(nowSec);
+                        rd.hoverMix = std::clamp(hl * 2.f, 0.f, 1.f);
+                        rd.pressMix = std::clamp((hl - 0.5f) * 2.f, 0.f, 1.f);
+                        rd.pressScale = ww->pressSpring.pressScale(nowSec);
+                        if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
+                        GetLocalTime(&rd.now);
+                        syncWidgetA11y(*ww);
+                        auto focusedOpt = ww->keyboardFocused ? ww->uia.state().focusedNode() : std::nullopt;
+                        const float effScale = ww->effectiveScale();
+                        const SIZE px = ww->pixels();
+                        bool renderedOk = false;
+                        try {
+                            renderedOk = renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels,
+                                                            nullptr, effScale, focusedOpt ? &*focusedOpt : nullptr,
+                                                            &ww->renderCache, &ww->renderBreaker);
+                        } catch (const std::exception& ex) {
+                            ww->renderCache.reset();
+                            ww->renderBreaker.recordFailure(island::RenderCircuitBreaker::Clock::now(), ex.what());
+                        } catch (...) {
+                            ww->renderCache.reset();
+                            ww->renderBreaker.recordFailure(island::RenderCircuitBreaker::Clock::now(),
+                                                            "unexpected widget render exception");
+                        }
+                        ww->dirty = false;
+
+                        if (renderedOk) {
+                            ww->todoTargets = std::move(targets);
+                            ww->pluginButtons =
+                                ww->kind == L"plugin"
+                                    ? desktopPluginButtons(desktopPlugin(parsedRoot, safeField(rd.config, L"pluginId")))
+                                    : std::vector<ExtensionButton>{};
+                            presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(px.cx), static_cast<UINT>(px.cy),
+                                           sharedPixels);
+
+                            const bool hasRunningTimer = ww->timer && ww->timer.GetNamedBoolean(L"running", false);
+                            const auto cadence =
+                                island::widget_interaction::widgetCadenceForKind(ww->kind, hasRunningTimer);
+                            if (cadence == island::widget_interaction::WidgetCadence::SecondLive) {
+                                ww->nextPaint =
+                                    island::widget_interaction::nextSecondDeadlineMs(nowMs, rd.now.wMilliseconds);
+                            } else if (cadence == island::widget_interaction::WidgetCadence::MinuteClock) {
+                                ww->nextPaint = island::widget_interaction::nextMinuteDeadlineMs(nowMs, rd.now.wSecond,
+                                                                                                 rd.now.wMilliseconds);
+                            } else if (cadence == island::widget_interaction::WidgetCadence::DailyMidnight) {
+                                ww->nextPaint = island::widget_interaction::nextMidnightDeadlineMs(
+                                    nowMs, rd.now.wHour, rd.now.wMinute, rd.now.wSecond, rd.now.wMilliseconds);
+                            } else {
+                                ww->nextPaint = 0;
+                            }
+                        } else if (ww->renderBreaker.isTripped()) {
+                            ww->nextPaint = 0;
+                        } else {
+                            const auto nowAfter = island::RenderCircuitBreaker::Clock::now();
+                            const auto retryAt = ww->renderBreaker.nextRetryAt();
+                            const auto delayMs =
+                                (retryAt > nowAfter)
+                                    ? std::chrono::duration_cast<std::chrono::milliseconds>(retryAt - nowAfter).count()
+                                    : 100LL;
+                            ww->nextPaint = nowMs + static_cast<ULONGLONG>(std::max<long long>(16LL, delayMs));
+                        }
                     }
                 }
 
