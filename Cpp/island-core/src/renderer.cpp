@@ -1,6 +1,7 @@
 #include "renderer.h"
 #include "apple_hig.h"
 #include "a11y_policy.h"
+#include "island_interaction.h"
 #include "i18n.h"
 #include "uia_focus.h"
 #include "accessible_palette.h"
@@ -226,6 +227,8 @@ struct Renderer::Resources {
     ComPtr<IDWriteTextLayout> prevCompactLine, prevCompactSub, prevExpandedLine;
     std::chrono::steady_clock::time_point lyricSwapAt{};
     bool lyricSwapping = false;
+    std::chrono::steady_clock::time_point springOrigin = std::chrono::steady_clock::now();
+    island_interaction::ButtonSpringBank buttonSprings;
     std::optional<PanelGeometry> cachedPanel;
     std::shared_ptr<const Artwork> lastArt;
     std::wstring primary, lastTitle, lastArtist, lastTranslation;
@@ -1458,7 +1461,7 @@ struct Renderer::Resources {
         dc->GetTransform(&origin);
         const bool overClose = frame.hasCursor && frame.cursorX >= (canvasWidth + frame.width) / 2 - 54;
         drawCloseButton({w - 49, cy - 15, 30, 30}, overClose, frame.pressed == Control::surface && overClose, 1.f,
-                        origin);
+                        origin, 0);
         const float tx = tileX + tileSize + 13;
         const float body = w - tx - 62;
         const float timeW = card.value.empty() ? 0.f : 72.f;
@@ -1496,9 +1499,11 @@ struct Renderer::Resources {
         ink->SetColor(ColorF(pal.textPrimary));
     }
 
-    void drawCloseButton(const Box& r, bool hot, bool pressed, float opacity, const Matrix3x2F& origin) {
+    void drawCloseButton(const Box& r, bool hot, bool pressed, float opacity, const Matrix3x2F& origin,
+                         uint64_t springKey = 0) {
         float cx = r.left + r.width * 0.5f, cy = r.top + r.height * 0.5f;
-        float sc = pressed ? 0.89f : 1.f;
+        float sc = buttonSprings.sampleButton(island_interaction::ButtonSpringBank::kCloseButtonKeyBase + springKey,
+                                              pressed, island_interaction::ButtonPressSpring::kClosePressedScale);
         dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(cx, cy)) * origin);
         ink->SetColor(ColorF(ColorF::White));
         ink->SetOpacity((pressed ? 0.26f : hot ? 0.20f : 0.12f) * opacity);
@@ -1513,7 +1518,8 @@ struct Renderer::Resources {
     void drawPillButton(const Box& r, bool isPrimary, bool hot, bool pressed, std::wstring_view text, unsigned slot,
                         float opacity, const Matrix3x2F& origin, float fontSize = 13.f, unsigned tint = 0u) {
         float cx = r.left + r.width * 0.5f, cy = r.top + r.height * 0.5f;
-        float sc = pressed ? 0.96f : 1.f;
+        float sc = buttonSprings.sampleButton(island_interaction::ButtonSpringBank::kPillButtonKeyBase + slot, pressed,
+                                              island_interaction::ButtonPressSpring::kPillPressedScale);
         dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(cx, cy)) * origin);
         const auto rr =
             RoundedRect(RectF(r.left, r.top, r.left + r.width, r.top + r.height), r.height * 0.5f, r.height * 0.5f);
@@ -1959,7 +1965,7 @@ struct Renderer::Resources {
         dc->GetTransform(&origin);
         const auto tint = activityTint(card);
         drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
-                        headerAlpha, origin);
+                        headerAlpha, origin, 1);
         if (card.card == Card::extension) {
             const bool isCalReminder = (card.id == L"calendar:reminder");
             const bool hasIcon = !card.displayIcon.empty();
@@ -2178,7 +2184,7 @@ struct Renderer::Resources {
                            frame.pressed == Control::inboxMarkAllRead, L"全部已读", 51,
                            ea * (card.unreadNotificationCount > 0 ? 1.f : 0.45f), origin, 11.f);
             drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close,
-                            ea, origin);
+                            ea, origin, 2);
 
             int total = static_cast<int>(card.inboxRows.size());
             if (total == 0) {
@@ -4716,6 +4722,13 @@ struct Renderer::Resources {
         invalidateLocaleCacheIfNeeded();
         activeTextScale = clampTextScale(frame.textScale);
         syncHighContrast(frame);
+        const double springNowSec =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - springOrigin).count();
+        const bool buttonMotionAllowed =
+            frame.activity
+                ? a11y::isAppMotionAllowed(frame.activity->animation, false, frame.activity->persistent.reducedMotion)
+                : true;
+        buttonSprings.beginFrame(springNowSec, buttonMotionAllowed);
         prepareActivity(frame);
         if (!frame.bottom) {
             updateCover(frame);
@@ -5959,6 +5972,7 @@ void Renderer::PauseRenderer() {
     resources->coverBrush.Reset();
     resources->cover.Reset();
     resources->lastArt.reset();
+    resources->buttonSprings.clear();
     if (retainedDevice) retainedDevice->trim();
 }
 void Renderer::ResetRenderer() {
@@ -5990,5 +6004,8 @@ std::wstring Renderer::preview(const Frame& frame, const std::optional<ProgressP
     Resources offscreen;
     offscreen.setup(nullptr, 144, nullptr, frame.layoutPreview, canvasWidth, canvasHeight, retainedDevice.get());
     return offscreen.preview(frame, progress);
+}
+bool Renderer::hasActiveButtonSprings() const noexcept {
+    return resources && !paused && resources->buttonSprings.hasActiveSprings();
 }
 } // namespace island
