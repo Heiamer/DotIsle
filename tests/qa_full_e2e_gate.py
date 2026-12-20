@@ -3074,9 +3074,9 @@ def main(argv: list[str] | None = None) -> int:
     if not report.passed:
         for item in report.cases:
             if item.status == "FAIL":
-                safe_detail = (item.detail or "failed").replace("\r", " ").replace("\n", " ")
-                sys.stderr.write(f"::error title={item.case_id}::{safe_detail}\n")
-        sys.stderr.flush()
+                safe_detail = (item.detail or "failed").replace("\r", " ").replace("\n", " ")[:220]
+                sys.stdout.write(f"::error title={item.case_id}::{safe_detail}\n")
+        sys.stdout.flush()
     return 0 if report.passed else 1
 
 
