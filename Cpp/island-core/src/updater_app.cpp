@@ -1359,26 +1359,55 @@ struct ChangedFile {
     bool existed = false;
 };
 
-void rollbackFiles(const fs::path& targetDir, const fs::path& backupDir, const std::vector<ChangedFile>& changed,
-                   UpdateLog& log) {
+struct RollbackResult {
+    bool allSucceeded = true;
+    std::size_t restoredCount = 0;
+    std::size_t removedCount = 0;
+    std::vector<std::wstring> failedDetails;
+
+    explicit operator bool() const noexcept { return allSucceeded; }
+};
+
+RollbackResult rollbackFiles(const fs::path& targetDir, const fs::path& backupDir,
+                             const std::vector<ChangedFile>& changed, UpdateLog& log) {
+    RollbackResult result;
     for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
         std::error_code ec;
         const fs::path dst = targetDir / it->rel;
         if (it->existed) {
             std::wstring err;
-            if (copyReplace(backupDir / it->rel, dst, err))
+            if (copyReplace(backupDir / it->rel, dst, err)) {
+                ++result.restoredCount;
                 log.write(L"已回滚文件：" + it->rel.wstring());
-            else
-                log.write(L"回滚文件失败：" + it->rel.wstring() + L" " + err);
+            } else {
+                result.allSucceeded = false;
+                const std::wstring detail = it->rel.wstring() + L" (" + err + L")";
+                result.failedDetails.push_back(detail);
+                log.write(L"回滚文件失败：" + detail);
+            }
         } else {
             ec.clear();
-            fs::remove(dst, ec);
-            if (ec)
-                log.write(L"回滚删除失败：" + it->rel.wstring());
-            else
+            (void)fs::remove(dst, ec);
+            std::error_code existsEc;
+            const bool stillExists = fs::exists(dst, existsEc);
+            if (ec || stillExists) {
+                result.allSucceeded = false;
+                const std::wstring reason = ec ? utf8ToWide(ec.message()) : L"文件仍存在";
+                const std::wstring detail = it->rel.wstring() + L" (" + reason + L")";
+                result.failedDetails.push_back(detail);
+                log.write(L"回滚删除失败：" + detail);
+            } else {
+                ++result.removedCount;
                 log.write(L"已移除新文件：" + it->rel.wstring());
+            }
         }
     }
+    if (!result.allSucceeded) {
+        log.write(L"回滚未完全成功：成功恢复 " + std::to_wstring(result.restoredCount) + L" 个，移除 " +
+                  std::to_wstring(result.removedCount) + L" 个，失败 " + std::to_wstring(result.failedDetails.size()) +
+                  L" 个");
+    }
+    return result;
 }
 
 bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::path& backupDir,
@@ -1947,14 +1976,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 std::wstring copyError;
                 if (!installFiles(srcRoot, targetDir, backupDir, newFiles, log, changed, copyError)) {
                     log.write(L"文件替换失败：" + copyError);
-                    rollbackFiles(targetDir, backupDir, changed, log);
+                    std::wstring rollbackStopErr;
+                    if (!stopDirectoryProcesses(targetDir, log, rollbackStopErr)) {
+                        log.write(L"回滚前停止同目录进程失败：" + rollbackStopErr);
+                    }
+                    const RollbackResult rollbackRes = rollbackFiles(targetDir, backupDir, changed, log);
                     fs::remove_all(stageDir, ec);
+                    const std::wstring rollbackSub =
+                        rollbackRes.allSucceeded
+                            ? trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved",
+                                  L"已恢复到原版本，诊断日志已保存。点屿将保持暂停，直到您选择下一步操作。")
+                            : trU("updater.err_rollback_partial",
+                                  L"Rollback partially failed; some files could not be restored. Please check the "
+                                  L"diagnostic log.",
+                                  L"部分文件因占用或权限原因回滚失败，请查看诊断日志并手动确认程序目录。");
                     if (failAndWait(ui::FailureKind::fileReplace,
                                     trU("updater.err_replace_title", L"File Replacement Failed", L"文件替换失败") +
                                         L" · v" + version,
-                                    trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved",
-                                        L"已恢复到原版本，诊断日志已保存。点屿将保持暂停，直到您选择下一步操作。"),
-                                    copyError)) {
+                                    rollbackSub, copyError)) {
                         continue;
                     }
                     return;
@@ -1967,15 +2006,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                       L"88%", 0.88f);
                 std::wstring launchError;
                 if (!launchApp(targetDir / L"LyricIsland.exe", targetDir, log, true, launchError)) {
-                    rollbackFiles(targetDir, backupDir, changed, log);
+                    std::wstring rollbackStopErr;
+                    if (!stopDirectoryProcesses(targetDir, log, rollbackStopErr)) {
+                        log.write(L"回滚前停止同目录进程失败：" + rollbackStopErr);
+                    }
+                    const RollbackResult rollbackRes = rollbackFiles(targetDir, backupDir, changed, log);
                     fs::remove_all(stageDir, ec);
-                    if (failAndWait(
-                            ui::FailureKind::launch,
-                            trU("updater.err_launch_title", L"Launch Failed", L"新版启动失败") + L" · v" + version,
-                            launchError + L" " +
-                                trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved",
-                                    L"已自动恢复到原版本。"),
-                            L"新版启动失败：" + launchError)) {
+                    const std::wstring rollbackSub =
+                        rollbackRes.allSucceeded
+                            ? trU("updater.err_rolled_back", L"Restored original version; diagnostic log saved",
+                                  L"已自动恢复到原版本。")
+                            : trU("updater.err_rollback_partial",
+                                  L"Rollback partially failed; some files could not be restored. Please check the "
+                                  L"diagnostic log.",
+                                  L"部分文件因占用或权限原因回滚失败，请查看诊断日志并手动确认程序目录。");
+                    if (failAndWait(ui::FailureKind::launch,
+                                    trU("updater.err_launch_title", L"Launch Failed", L"新版启动失败") + L" · v" +
+                                        version,
+                                    launchError + L" " + rollbackSub, L"新版启动失败：" + launchError)) {
                         continue;
                     }
                     return;

@@ -52,9 +52,15 @@ struct Renderer::Device {
                                      D3D11_SDK_VERSION, gpu.ReleaseAndGetAddressOf(), nullptr, nullptr);
         };
         if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE))) check(create(D3D_DRIVER_TYPE_WARP));
-        ComPtr<IDXGIDevice> dxgi;
-        check(gpu.As(&dxgi));
-        check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition)));
+    }
+
+    IDCompositionDevice* ensureComposition() {
+        if (!composition) {
+            ComPtr<IDXGIDevice> dxgi;
+            check(gpu.As(&dxgi));
+            check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition)));
+        }
+        return composition.Get();
     }
 
     void trim() const noexcept {
@@ -68,7 +74,9 @@ struct Renderer::Device {
                                   reinterpret_cast<IUnknown**>(write.ReleaseAndGetAddressOf())));
         ComPtr<IDWriteFontSetBuilder1> builder;
         check(write->CreateFontSetBuilder(&builder));
-        for (const auto& item : fs::directory_iterator(dir)) {
+        std::error_code ec;
+        for (const auto& item : fs::directory_iterator(dir, ec)) {
+            if (ec) break;
             const auto name = item.path().filename().wstring();
             if (!(name.starts_with(L"GoogleSansFlex-") && name.ends_with(L".ttf")) && name != L"NotoSansSC.ttf" &&
                 name != L"NotoSansJP.ttf")
@@ -412,7 +420,15 @@ struct Renderer::Resources {
         if (window) {
             check(chain->GetBuffer(0, IID_PPV_ARGS(&surface)));
             check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &buffer));
-            composition = shared ? shared->composition : retained->composition;
+            if (shared && shared->composition) {
+                composition = shared->composition;
+            } else if (retained) {
+                composition = retained->ensureComposition();
+            } else {
+                ComPtr<IDXGIDevice> dxgiComp;
+                check(gpu.As(&dxgiComp));
+                check(DCompositionCreateDevice(dxgiComp.Get(), IID_PPV_ARGS(&composition)));
+            }
             check(composition->CreateTargetForHwnd(window, TRUE, &target));
             check(composition->CreateVisual(&visual));
             check(composition->CreateEffectGroup(&visualEffect));
@@ -690,7 +706,16 @@ struct Renderer::Resources {
     }
 
     void createBackdrop() {
-        check(dc->CreateBitmap(backdropSize, nullptr, 0, backdropProperties, &backdrop));
+        check(dc->CreateBitmap(backdropSize, nullptr, 0, backdropProperties, backdrop.ReleaseAndGetAddressOf()));
+        ComPtr<ID2D1Image> previousTarget;
+        dc->GetTarget(&previousTarget);
+        dc->SetTarget(backdrop.Get());
+        dc->BeginDraw();
+        dc->Clear(ColorF(0, 0.f));
+        const HRESULT hr = dc->EndDraw();
+        dc->SetTarget(previousTarget.Get());
+        check(hr);
+        if (crystal) crystal->SetInput(0, backdrop.Get());
         ++backdropRevision;
     }
 
@@ -1283,7 +1308,8 @@ struct Renderer::Resources {
     }
 
     ComPtr<ID2D1Bitmap1> loadIconFromExePath(const std::wstring& exePath) {
-        if (exePath.empty() || !fs::is_regular_file(exePath)) return {};
+        std::error_code ec;
+        if (exePath.empty() || !fs::is_regular_file(exePath, ec) || ec) return {};
         if (auto bmp = loadIconFromParsingName(exePath)) return bmp;
         HICON rawIcon{};
         if (ExtractIconExW(exePath.c_str(), 0, &rawIcon, nullptr, 1) > 0 && rawIcon) {
@@ -1365,7 +1391,8 @@ struct Renderer::Resources {
     ComPtr<ID2D1Bitmap1> loadAppIcon(const std::wstring& appId) {
         if (appId.empty()) {
             auto brand = demoCover.parent_path() / L"LyricIsland-v3.png";
-            if (fs::is_regular_file(brand)) {
+            std::error_code ec;
+            if (fs::is_regular_file(brand, ec) && !ec) {
                 try {
                     return loadBitmap(brand, 96);
                 } catch (...) {}
@@ -1405,7 +1432,12 @@ struct Renderer::Resources {
                                                  L"keyboard", L"phone",      L"hard-drive", L"usb-drive"};
                 auto path = demoCover.parent_path() / L"DeviceIcons" /
                             (std::wstring(names[static_cast<unsigned>(card.device)]) + L"-128.png");
-                if (fs::is_regular_file(path)) deviceIcon = loadBitmap(path, 128);
+                std::error_code ec;
+                if (fs::is_regular_file(path, ec) && !ec) {
+                    try {
+                        deviceIcon = loadBitmap(path, 128);
+                    } catch (...) {}
+                }
             }
         }
     }
@@ -6225,7 +6257,7 @@ void Renderer::PauseRenderer() {
     resources->coverDashGapKey = -1;
     resources->satellite.Reset();
     resources->satelliteKey.reset();
-    resources->crystal->SetInput(0, nullptr);
+    if (resources->crystal) resources->crystal->SetInput(0, nullptr);
     resources->backdrop.Reset();
     resources->coverBrush.Reset();
     resources->cover.Reset();
@@ -6243,16 +6275,21 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor, flo
     auto next = std::make_unique<Resources>();
     next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
     resources = std::move(next);
+    paused = false;
 }
 bool Renderer::draw(const Frame& frame) {
+    if (!resources) return false;
     if (paused) {
+        if (resources->backdropSize.width == 0 || resources->backdropSize.height == 0) return false;
         resources->createBackdrop();
         paused = false;
     }
+    if (!resources->backdrop) return false;
     resources->activeTextScale = clampTextScale(frame.textScale);
     return resources->paint(frame, captured);
 }
 float Renderer::compactWidth(const Frame& frame) {
+    if (!resources) return std::clamp(frame.activity ? frame.activity->compactWidth : frame.width, 140.f, 480.f);
     return resources->compactWidth(frame);
 }
 float Renderer::measureTextWidthDip(std::wstring_view text, float fontSize) const {
@@ -6260,7 +6297,7 @@ float Renderer::measureTextWidthDip(std::wstring_view text, float fontSize) cons
     return resources->measureSingleLineWidthDip(text, fontSize);
 }
 std::wstring Renderer::preview(const Frame& frame, const std::optional<ProgressPreview>& progress) {
-    if (resources && !paused) return resources->preview(frame, progress);
+    if (resources && !paused && (progress || resources->backdrop)) return resources->preview(frame, progress);
     if (!progress && !frame.layoutPreview) return {};
     if (!retainedDevice) retainedDevice = std::make_unique<Device>();
     Resources offscreen;

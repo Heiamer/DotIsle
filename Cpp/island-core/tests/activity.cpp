@@ -20,6 +20,7 @@
 #include "utf8_util.h"
 #include "widget_grid.h"
 #include <wincrypt.h>
+#include <wincodec.h>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -31,6 +32,11 @@
 #include <unordered_set>
 
 using namespace island;
+
+namespace island {
+Text sanitizeToastText(View input, size_t maxCodePoints);
+void formatToastNotification(const std::vector<Text>& elements, bool extractOtp, Text& detailOut, Text& otpOut);
+} // namespace island
 
 static void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -1320,6 +1326,320 @@ static void checkAiQuotaConcurrentPollingAndLifecycle() {
     }
 }
 
+static void checkAiQuotaSecurityHardening() {
+    // 1. DPAPI encrypt/decrypt round-trip, legacy plaintext compatibility, and corrupted ciphertext degradation
+    {
+        const std::wstring secret = L"sk-live-batch6a-secret-9876543210";
+        auto protectedOpt = AiQuotaMonitor::protectSecret(secret);
+        expect(protectedOpt.has_value(), "protectSecret must succeed for valid secret");
+        expect(AiQuotaMonitor::isProtectedSecret(*protectedOpt), "protected secret must have dpapi:v1: prefix");
+        expect(protectedOpt->find(secret) == std::wstring::npos, "protected secret must not contain raw plaintext");
+        expect(protectedOpt->find(L'\r') == std::wstring::npos && protectedOpt->find(L'\n') == std::wstring::npos,
+               "protected secret must not contain CRLF");
+
+        bool wasPlain = true;
+        auto roundTrip = AiQuotaMonitor::unprotectSecret(*protectedOpt, &wasPlain);
+        expect(roundTrip.has_value() && *roundTrip == secret && !wasPlain,
+               "unprotectSecret must recover exact plaintext with wasPlain=false");
+
+        auto idempotent = AiQuotaMonitor::protectSecret(*protectedOpt);
+        expect(idempotent.has_value() && *idempotent == *protectedOpt,
+               "protectSecret on already-protected value must be idempotent");
+
+        auto emptyProt = AiQuotaMonitor::protectSecret(L"");
+        auto emptyUnprot = AiQuotaMonitor::unprotectSecret(L"", &wasPlain);
+        expect(emptyProt.has_value() && emptyProt->empty() && emptyUnprot.has_value() && emptyUnprot->empty() &&
+                   !wasPlain,
+               "empty secret must remain empty");
+
+        // Legacy plaintext compatibility
+        const std::wstring legacyPlain = L"legacy-plaintext-api-key-v0";
+        auto legacyOut = AiQuotaMonitor::unprotectSecret(legacyPlain, &wasPlain);
+        expect(legacyOut.has_value() && *legacyOut == legacyPlain && wasPlain,
+               "unprotectSecret must smoothly read legacy plaintext with wasPlain=true");
+
+        // Corrupted / invalid ciphertexts must degrade to nullopt without crashing
+        for (std::wstring_view badCipher :
+             {std::wstring_view{L"dpapi:v1:"}, std::wstring_view{L"dpapi:v1:!!!invalid-base64!!!"},
+              std::wstring_view{L"dpapi:v1:AAAA"}, std::wstring_view{L"dpapi:v1:YWJj\r\nZGVm"}}) {
+            bool badPlain = true;
+            auto res = AiQuotaMonitor::unprotectSecret(badCipher, &badPlain);
+            expect(!res.has_value() && !badPlain, "corrupted dpapi ciphertext must degrade safely to nullopt");
+        }
+    }
+
+    // 2. SSRF URL & HTTP Header CRLF validators
+    {
+        for (std::wstring_view badUrl : {std::wstring_view{L""},
+                                         std::wstring_view{L"file:///C:/Windows/win.ini"},
+                                         std::wstring_view{L"ftp://relay.example.com/v1"},
+                                         std::wstring_view{L"http://relay.example.com/v1"},
+                                         std::wstring_view{L"http://169.254.169.254/latest/meta-data"},
+                                         std::wstring_view{L"https://169.254.169.254/latest/meta-data"},
+                                         std::wstring_view{L"https://127.0.0.1:8443"},
+                                         std::wstring_view{L"https://localhost/v1"},
+                                         std::wstring_view{L"https://api.localhost/v1"},
+                                         std::wstring_view{L"https://10.0.0.1/v1"},
+                                         std::wstring_view{L"https://172.16.0.1/v1"},
+                                         std::wstring_view{L"https://192.168.1.1/v1"},
+                                         std::wstring_view{L"https://[::1]/v1"},
+                                         std::wstring_view{L"https://[::ffff:169.254.169.254]/v1"},
+                                         std::wstring_view{L"https://2130706433/v1"},
+                                         std::wstring_view{L"https://0x7f000001/v1"},
+                                         std::wstring_view{L"https://metadata.google.internal/computeMetadata/v1"},
+                                         std::wstring_view{L"https://user:pass@relay.example.com/v1"},
+                                         std::wstring_view{L"https://relay.example.com/v1?x=1"},
+                                         std::wstring_view{L"https://relay.example.com/v1#frag"},
+                                         std::wstring_view{L"https://relay.example.com/v1\r\nX-Injected: 1"},
+                                         std::wstring_view{L"https://relay.example.com /v1"},
+                                         std::wstring_view{L"https://relay.example.com/../secret"}}) {
+            expect(!AiQuotaMonitor::validateRelayUrl(badUrl), "SSRF or malformed relay URL must be rejected");
+        }
+
+        for (std::wstring_view goodUrl :
+             {std::wstring_view{L"https://relay.example.com"}, std::wstring_view{L"https://relay.example.com:8443/v1"},
+              std::wstring_view{L"https://api.sub2api.org/custom/relay"}}) {
+            expect(AiQuotaMonitor::validateRelayUrl(goodUrl), "valid public HTTPS relay URL must be accepted");
+        }
+
+        expect(AiQuotaMonitor::isSafeHeaderName(L"Authorization"), "valid header name accepted");
+        expect(AiQuotaMonitor::isSafeHeaderName(L"X-Codeium-Csrf-Token"), "valid custom header name accepted");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L""), "empty header name rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L"Bad:Name"), "colon in header name rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L"Bad\r\nName"), "CRLF in header name rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderName(L"Bad Name"), "space in header name rejected");
+
+        expect(AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-normal-123"), "normal header value accepted");
+        expect(!AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-evil\r\nX-Injected: 1"), "CRLF in header value rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-evil\nX-Injected: 1"), "LF in header value rejected");
+        expect(!AiQuotaMonitor::isSafeHeaderValue(L"Bearer sk-evil\rX-Injected: 1"), "CR in header value rejected");
+        std::wstring withNul = L"Bearer sk-evil";
+        withNul.push_back(L'\0');
+        withNul += L"tail";
+        expect(!AiQuotaMonitor::isSafeHeaderValue(withNul), "NUL in header value rejected");
+    }
+
+    // 3. End-to-end Model persistence: legacy plaintext auto-migration to DPAPI + snapshot redaction + SSRF/CRLF rejection
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-aiquota-sec-");
+    struct Cleanup {
+        Path rootDir;
+        bool hadEnv = false;
+        std::wstring prevEnv;
+        ~Cleanup() {
+            std::error_code ec;
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", hadEnv ? prevEnv.c_str() : nullptr);
+            std::filesystem::remove_all(rootDir, ec);
+        }
+    } cleanup{root, false, {}};
+    if (auto existing = environment(L"DOTISLE_TEST_STORE"); !existing.empty()) {
+        cleanup.hadEnv = true;
+        cleanup.prevEnv = existing;
+    }
+
+    const std::wstring id1 = L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const std::wstring id2 = L"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const std::wstring legacyCfgToken = L"legacy-relay-cfg-secret-777";
+    const std::wstring legacyProfToken = L"legacy-prof-api-key-888";
+    const std::wstring addedCookie = L"sess-cookie-secret-999";
+
+    {
+        Object legacySettings;
+        Object qCfg;
+        qCfg.SetNamedValue(L"enabled", flag(true));
+        qCfg.SetNamedValue(L"relayToken", str(legacyCfgToken));
+        legacySettings.SetNamedValue(L"AiQuotaMonitor", qCfg);
+        Array qSources;
+        Object p;
+        p.SetNamedValue(L"id", str(id1));
+        p.SetNamedValue(L"provider", str(L"newapi"));
+        p.SetNamedValue(L"site", str(L"https://relay.example.com"));
+        p.SetNamedValue(L"name", str(L"LegacyRelay"));
+        p.SetNamedValue(L"apiKey", str(legacyProfToken));
+        qSources.Append(p);
+        legacySettings.SetNamedValue(L"AiQuotaSources", qSources);
+        saveJson(root / L"settings.json", legacySettings);
+    }
+
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.aiquotasec";
+    server.data = root.wstring();
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "ai quota security test host");
+    struct HostGuard {
+        HWND h;
+        ~HostGuard() {
+            if (h) DestroyWindow(h);
+        }
+    } hostGuard{host};
+
+    {
+        Model model(server, host);
+
+        // Legacy plaintext settings.json must have been upgraded to DPAPI on load
+        const std::wstring migratedRaw(std::wstring_view(readJson(root / L"settings.json")));
+        expect(migratedRaw.find(legacyCfgToken) == std::wstring::npos,
+               "legacy AiQuotaMonitor plaintext token must be encrypted on disk after load");
+        expect(migratedRaw.find(legacyProfToken) == std::wstring::npos,
+               "legacy AiQuotaSources plaintext apiKey must be encrypted on disk after load");
+        auto migratedObj = Object::Parse(migratedRaw);
+        auto migratedCfgTok = std::wstring(
+            std::wstring_view(migratedObj.GetNamedObject(L"AiQuotaMonitor").GetNamedString(L"relayToken", L"")));
+        auto migratedProfTok = std::wstring(std::wstring_view(
+            migratedObj.GetNamedArray(L"AiQuotaSources").GetObjectAt(0).GetNamedString(L"apiKey", L"")));
+        expect(AiQuotaMonitor::isProtectedSecret(migratedCfgTok), "migrated config relayToken must use dpapi:v1:");
+        expect(AiQuotaMonitor::isProtectedSecret(migratedProfTok), "migrated profile apiKey must use dpapi:v1:");
+        expect(AiQuotaMonitor::unprotectSecret(migratedCfgTok) == legacyCfgToken,
+               "migrated config relayToken must decrypt back to original");
+        expect(AiQuotaMonitor::unprotectSecret(migratedProfTok) == legacyProfToken,
+               "migrated profile apiKey must decrypt back to original");
+
+        // aiQuotaSourceAdd with sensitive cookie must persist DPAPI ciphertext and redact snapshot
+        Object addPayload, addResp;
+        addPayload.SetNamedValue(L"id", str(id2));
+        addPayload.SetNamedValue(L"provider", str(L"deepseek"));
+        addPayload.SetNamedValue(L"site", str(L""));
+        addPayload.SetNamedValue(L"name", str(L"DeepSeekSec"));
+        addPayload.SetNamedValue(L"sessionCookie", str(addedCookie));
+        model.dispatch(L"aiQuotaSourceAdd", addPayload, addResp);
+
+        const std::wstring afterAddDisk(std::wstring_view(readJson(root / L"settings.json")));
+        expect(afterAddDisk.find(addedCookie) == std::wstring::npos,
+               "newly added sessionCookie must never be stored in plaintext");
+        const std::wstring snapJson(std::wstring_view(addResp.GetNamedObject(L"aiQuota").Stringify()));
+        expect(snapJson.find(legacyCfgToken) == std::wstring::npos &&
+                   snapJson.find(legacyProfToken) == std::wstring::npos &&
+                   snapJson.find(addedCookie) == std::wstring::npos &&
+                   snapJson.find(L"dpapi:v1:") == std::wstring::npos,
+               "aiQuota snapshot must never expose plaintext or dpapi secrets");
+
+        // aiQuotaSourceAdd must reject SSRF URL and CRLF token
+        {
+            Object ssrfPayload, ssrfResp;
+            ssrfPayload.SetNamedValue(L"id", str(id2));
+            ssrfPayload.SetNamedValue(L"provider", str(L"newapi"));
+            ssrfPayload.SetNamedValue(L"site", str(L"http://169.254.169.254/latest/meta-data"));
+            ssrfPayload.SetNamedValue(L"name", str(L"BadSSRF"));
+            bool rejected = false;
+            try {
+                model.dispatch(L"aiQuotaSourceAdd", ssrfPayload, ssrfResp);
+            } catch (const wchar_t*) {
+                rejected = true;
+            }
+            expect(rejected, "aiQuotaSourceAdd must reject SSRF metadata URL");
+        }
+        {
+            Object crlfPayload, crlfResp;
+            crlfPayload.SetNamedValue(L"id", str(id2));
+            crlfPayload.SetNamedValue(L"provider", str(L"deepseek"));
+            crlfPayload.SetNamedValue(L"site", str(L""));
+            crlfPayload.SetNamedValue(L"name", str(L"BadCRLF"));
+            crlfPayload.SetNamedValue(L"token", str(L"sk-bad\r\nX-Injected: 1"));
+            bool rejected = false;
+            try {
+                model.dispatch(L"aiQuotaSourceAdd", crlfPayload, crlfResp);
+            } catch (const wchar_t*) {
+                rejected = true;
+            }
+            expect(rejected, "aiQuotaSourceAdd must reject CRLF token");
+        }
+        {
+            Object badCfg, badCfgResp;
+            badCfg.SetNamedValue(L"relayBaseUrl", str(L"http://169.254.169.254"));
+            bool rejected = false;
+            try {
+                model.dispatch(L"aiQuotaConfigure", badCfg, badCfgResp);
+            } catch (const wchar_t*) {
+                rejected = true;
+            }
+            expect(rejected, "aiQuotaConfigure must reject SSRF relayBaseUrl");
+        }
+    }
+
+    // 4. Runtime monitor defense: SSRF URL & CRLF token blocked before HTTP; valid HTTPS + DPAPI inline token allowed
+    {
+        AiQuotaMonitor monitor;
+        std::atomic<int> ssrfOrCrlfCalls{0};
+        std::atomic<int> validCalls{0};
+        monitor.setHttpHookForTest([&](void* /*session*/, const std::wstring& url, const std::wstring& /*method*/,
+                                       const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                                       const std::string& /*body*/, bool /*ignoreSelfSigned*/,
+                                       int /*timeoutMs*/) -> std::optional<std::string> {
+            if (url.find(L"169.254.169.254") != std::wstring::npos) {
+                ssrfOrCrlfCalls.fetch_add(1);
+                return std::nullopt;
+            }
+            for (const auto& [k, v] : headers) {
+                if (k.find(L'\r') != std::wstring::npos || k.find(L'\n') != std::wstring::npos ||
+                    v.find(L'\r') != std::wstring::npos || v.find(L'\n') != std::wstring::npos) {
+                    ssrfOrCrlfCalls.fetch_add(1);
+                    return std::nullopt;
+                }
+            }
+            if (url.find(L"relay.example.com") != std::wstring::npos) {
+                validCalls.fetch_add(1);
+                if (url.find(L"/subscription") != std::wstring::npos) return R"({"hard_limit_usd":30.0})";
+                if (url.find(L"/usage") != std::wstring::npos) return R"({"total_usage":500.0})";
+            }
+            return std::nullopt;
+        });
+
+        auto goodEncTok = AiQuotaMonitor::protectSecret(L"sk-good-inline-token");
+        auto badCrlfEncTok = AiQuotaMonitor::protectSecret(L"sk-evil\r\nX-Injected: 1");
+        expect(goodEncTok.has_value() && badCrlfEncTok.has_value(), "protect test inline tokens");
+
+        Object settings;
+        settings.SetNamedValue(L"enabled", flag(true));
+        Array profiles;
+        {
+            Object pSsrf;
+            pSsrf.SetNamedValue(L"id", str(L"cccccccccccccccccccccccccccccccc"));
+            pSsrf.SetNamedValue(L"provider", str(L"newapi"));
+            pSsrf.SetNamedValue(L"site", str(L"http://169.254.169.254"));
+            pSsrf.SetNamedValue(L"name", str(L"RuntimeSSRF"));
+            pSsrf.SetNamedValue(L"token", str(*goodEncTok));
+            profiles.Append(pSsrf);
+        }
+        {
+            Object pCrlf;
+            pCrlf.SetNamedValue(L"id", str(L"dddddddddddddddddddddddddddddddd"));
+            pCrlf.SetNamedValue(L"provider", str(L"deepseek"));
+            pCrlf.SetNamedValue(L"site", str(L""));
+            pCrlf.SetNamedValue(L"name", str(L"RuntimeCRLF"));
+            pCrlf.SetNamedValue(L"token", str(*badCrlfEncTok));
+            profiles.Append(pCrlf);
+        }
+        {
+            Object pGood;
+            pGood.SetNamedValue(L"id", str(L"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+            pGood.SetNamedValue(L"provider", str(L"newapi"));
+            pGood.SetNamedValue(L"site", str(L"https://relay.example.com"));
+            pGood.SetNamedValue(L"name", str(L"RuntimeGood"));
+            pGood.SetNamedValue(L"token", str(*goodEncTok));
+            profiles.Append(pGood);
+        }
+
+        monitor.triggerRefresh(settings, profiles, root, true);
+        Object snap;
+        for (int i = 0; i < 100; ++i) {
+            snap = monitor.snapshot(settings, profiles, root);
+            if (!snap.GetNamedBoolean(L"pending", true)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        expect(!snap.GetNamedBoolean(L"pending", true), "runtime security refresh must finish");
+        expect(ssrfOrCrlfCalls.load() == 0, "SSRF URL and CRLF token must be blocked before reaching HTTP transport");
+        expect(validCalls.load() == 2, "valid HTTPS relay with DPAPI inline token must complete subscription + usage");
+        const std::wstring snapStr(std::wstring_view(snap.Stringify()));
+        expect(snapStr.find(L"sk-good-inline-token") == std::wstring::npos &&
+                   snapStr.find(L"dpapi:v1:") == std::wstring::npos,
+               "monitor snapshot must strip inline tokens");
+        monitor.stop();
+    }
+}
+
 static void checkSurfaceLayout() {
     std::wstring fixed, moving;
     surface_layout::clockDigits(L"18:59", L"19:00", .5f, 0, 10, 20, [&](auto ch, float x, float y, float alpha) {
@@ -1348,16 +1668,311 @@ static void checkSurfaceLayout() {
     expect(locked.left == -800 && locked.top == 97, "locked position");
 }
 
+static void checkModelFlushPeriodicVsShutdown() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-flush-test-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+    } envReset;
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "flush test host");
+    struct HostCleanup {
+        HWND hwnd;
+        ~HostCleanup() { DestroyWindow(hwnd); }
+    } hostCleanup{host};
+
+    auto stagedFile = root / L"staged.txt";
+    {
+        std::ofstream ofs(stagedFile, std::ios::binary);
+        ofs << "batch3-shelf-payload";
+    }
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.flush";
+    server.data = root;
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    Model model(server, host);
+
+    Object resp;
+    model.dispatch(L"shelfSetMode", Object::Parse(LR"({"persist":false})"), resp);
+    Object addPayload;
+    addPayload.SetNamedValue(L"path", str(stagedFile.wstring()));
+    model.dispatch(L"shelfAdd", addPayload, resp);
+    expect(resp.GetNamedObject(L"shelf").GetNamedArray(L"items").Size() == 1, "shelf item staged");
+
+    // Periodic flush (30s checkpoint) must keep in-memory shelf intact when persist == false.
+    model.flushPeriodic();
+    model.flush(false);
+    Object state;
+    model.snapshot(state);
+    expect(state.GetNamedObject(L"shelf").GetNamedArray(L"items").Size() == 1,
+           "periodic flush must not clear non-persistent shelf items");
+    expect(!std::filesystem::exists(root / L"shelf.json"),
+           "periodic flush must not write shelf.json when persist == false");
+
+    // Write a stale shelf.json and verify shutdown flush clears memory and removes shelf.json.
+    {
+        std::ofstream ofs(root / L"shelf.json", std::ios::binary);
+        ofs << R"({"paths":[]})";
+    }
+    model.flush(true);
+    Object afterShutdown;
+    model.snapshot(afterShutdown);
+    expect(afterShutdown.GetNamedObject(L"shelf").GetNamedArray(L"items").Size() == 0,
+           "shutdown flush must clear non-persistent shelf items");
+    expect(!std::filesystem::exists(root / L"shelf.json"),
+           "shutdown flush must remove stale shelf.json when persist == false");
+}
+
+static void checkInvalidSettingsWriteProtection() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-invalid-settings-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+    } envReset;
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "invalidSettings test host");
+    struct HostCleanup {
+        HWND hwnd;
+        ~HostCleanup() { DestroyWindow(hwnd); }
+    } hostCleanup{host};
+
+    const Path settingsPath = root / L"settings.json";
+    const std::string corruptedBytes = "{corrupted-json-sentinel: [batch3-must-not-overwrite";
+    {
+        std::ofstream ofs(settingsPath, std::ios::binary);
+        ofs.write(corruptedBytes.data(), static_cast<std::streamsize>(corruptedBytes.size()));
+    }
+
+    auto readRawBytes = [&]() {
+        std::ifstream ifs(settingsPath, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    };
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.invalid";
+    server.data = root;
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    Model model(server, host);
+
+    expect(readRawBytes() == corruptedBytes, "Model construction must preserve corrupted settings.json");
+
+    Object resp;
+    model.dispatch(L"wechatWarningConfirm", Object{}, resp);
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"batch3-invalid-settings","action":"skip"})"), resp);
+    model.dispatch(L"weatherSetCity", Object::Parse(LR"({"city":"Shanghai"})"), resp);
+    model.dispatch(L"weatherLocate", Object::Parse(LR"({"city":"Beijing"})"), resp);
+    model.dispatch(L"weatherRefresh", Object::Parse(LR"({"city":"Shenzhen"})"), resp);
+    model.dispatch(L"clipboardTogglePause", Object{}, resp);
+
+    server.send(L"topEdgeMoveX", L"", 0.42);
+    server.send(L"sideDockSnap", L"Right", 0.35);
+    server.send(L"sideDockMoveY", L"", 0.65);
+    server.send(L"sideDockToTop", L"", 0.55);
+    server.send(L"sideDockDetach", L"", 0.0);
+    model.input();
+
+    expect(readRawBytes() == corruptedBytes,
+           "all settings persistence paths must preserve corrupted settings.json raw bytes");
+}
+
+static void checkRendererOffscreenAndRecovery() {
+    Renderer renderer;
+    Frame emptyFrame;
+    expect(!renderer.active(), "fresh renderer starts inactive");
+    expect(!renderer.draw(emptyFrame), "draw with null resources must safely return false");
+    const float fallbackWidth = renderer.compactWidth(emptyFrame);
+    expect(fallbackWidth >= 140.f && fallbackWidth <= 480.f,
+           "compactWidth with null resources must return clamped fallback width");
+
+    // Verify PauseRenderer -> ResumeRenderer resets paused flag and allows headless WARP preview.
+    renderer.ResumeRenderer(nullptr, 96);
+    expect(renderer.active(), "ResumeRenderer activates resources");
+    renderer.PauseRenderer();
+    renderer.ResumeRenderer(nullptr, 96);
+    expect(renderer.active(), "ResumeRenderer after PauseRenderer keeps resources active");
+    expect(!renderer.draw(emptyFrame), "draw without backdrop returns false cleanly");
+    ProgressPreview prog;
+    prog.width = 160;
+    prog.animate = false;
+    const auto progB64 = renderer.preview(emptyFrame, prog);
+    expect(!progB64.empty(), "ResumeRenderer must reset paused and render progress preview via WARP");
+
+    // Verify real D2D/WARP offscreen layoutPreview rendering + non-throwing fs::is_regular_file + WIC pixel readback.
+    Renderer offscreenRenderer;
+    auto activity = std::make_shared<Activity>();
+    activity->card = Card::notice;
+    activity->id = L"\\\\?\\Z:\\nonexistent-disconnected-share\\bad\x01name\\app.exe";
+    activity->title = L"DotIsle Batch3";
+    activity->detail = L"D2D WARP offscreen verification";
+    activity->value = L"482910";
+    Frame frame;
+    frame.activity = activity;
+    frame.layoutPreview = true;
+    frame.width = 404.f;
+    frame.height = 92.f;
+    frame.radius = 28.f;
+    frame.posY = top;
+
+    const auto pngB64 = offscreenRenderer.preview(frame, std::nullopt);
+    expect(!pngB64.empty(), "headless D2D/WARP Renderer::preview must return non-empty Base64 PNG");
+
+    DWORD binarySize = 0;
+    expect(CryptStringToBinaryW(pngB64.c_str(), static_cast<DWORD>(pngB64.size()), CRYPT_STRING_BASE64, nullptr,
+                                &binarySize, nullptr, nullptr) != FALSE &&
+               binarySize > 8,
+           "Base64 PNG size query must succeed");
+    std::vector<BYTE> pngBytes(binarySize);
+    expect(CryptStringToBinaryW(pngB64.c_str(), static_cast<DWORD>(pngB64.size()), CRYPT_STRING_BASE64, pngBytes.data(),
+                                &binarySize, nullptr, nullptr) != FALSE,
+           "Base64 PNG decode must succeed");
+    pngBytes.resize(binarySize);
+    expect(pngBytes[0] == 0x89 && pngBytes[1] == 'P' && pngBytes[2] == 'N' && pngBytes[3] == 'G',
+           "decoded preview must have valid PNG signature");
+
+    winrt::com_ptr<IWICImagingFactory> wic;
+    expect(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                      __uuidof(IWICImagingFactory), wic.put_void())),
+           "WIC factory creation");
+    winrt::com_ptr<IStream> stream;
+    expect(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, stream.put())), "WIC memory stream");
+    ULONG written = 0;
+    expect(SUCCEEDED(stream->Write(pngBytes.data(), static_cast<ULONG>(pngBytes.size()), &written)) &&
+               written == pngBytes.size(),
+           "write PNG bytes to stream");
+    LARGE_INTEGER zero{};
+    expect(SUCCEEDED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)), "rewind PNG stream");
+
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    expect(SUCCEEDED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, decoder.put())),
+           "WIC PNG decoder");
+    winrt::com_ptr<IWICBitmapFrameDecode> frameDecode;
+    expect(SUCCEEDED(decoder->GetFrame(0, frameDecode.put())), "WIC PNG frame 0");
+    winrt::com_ptr<IWICFormatConverter> converter;
+    expect(SUCCEEDED(wic->CreateFormatConverter(converter.put())), "WIC format converter");
+    expect(SUCCEEDED(converter->Initialize(frameDecode.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                           nullptr, 0.0, WICBitmapPaletteTypeCustom)),
+           "WIC converter init");
+    UINT width = 0, height = 0;
+    expect(SUCCEEDED(converter->GetSize(&width, &height)) && width > 0 && height > 0, "decoded PNG dimensions > 0");
+    const UINT stride = width * 4;
+    std::vector<BYTE> pixels(static_cast<size_t>(stride) * height);
+    expect(SUCCEEDED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data())),
+           "WIC CopyPixels readback");
+    size_t nonZeroPixels = 0;
+    for (size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        if (pixels[i + 3] > 0 && (pixels[i] > 0 || pixels[i + 1] > 0 || pixels[i + 2] > 0)) {
+            ++nonZeroPixels;
+        }
+    }
+    expect(nonZeroPixels > 100, "WIC readback must observe real non-empty rendered D2D/WARP pixels");
+}
+
+static void checkDateOnlyTodoSnoozeAndToastOtp() {
+    // 1. Date-only todo (empty time) must snooze cleanly without throwing.
+    Tasks tasks;
+    tasks.today = L"2028-02-28";
+    tasks.now = L"14:30";
+    Object result;
+    auto dateOnly = Object::Parse(LR"({"title":"无时间待办","date":"2028-02-28","time":""})");
+    tasks.operate(L"todoSave", dateOnly, result);
+    const auto id = field(result, L"id");
+    expect(!id.empty(), "date-only todo saved");
+
+    Object snoozeReq;
+    snoozeReq.SetNamedValue(L"id", str(id));
+    snoozeReq.SetNamedValue(L"minutes", num(10));
+    tasks.operate(L"todoSnooze", snoozeReq, result);
+    expect(field(tasks.list().GetObjectAt(0), L"snoozeUntil") == L"2028-02-28 14:40",
+           "date-only todo snooze from today now + 10m");
+
+    snoozeReq.SetNamedValue(L"minutes", num(60));
+    tasks.operate(L"todoSnooze", snoozeReq, result);
+    expect(field(tasks.list().GetObjectAt(0), L"snoozeUntil") == L"2028-02-28 15:40",
+           "date-only todo subsequent snooze + 60m");
+
+    auto futureDateOnly = Object::Parse(LR"({"title":"未来日期待办","date":"2028-03-05","time":""})");
+    tasks.operate(L"todoSave", futureDateOnly, result);
+    const auto futureId = field(result, L"id");
+    Object futureSnooze;
+    futureSnooze.SetNamedValue(L"id", str(futureId));
+    futureSnooze.SetNamedValue(L"minutes", num(10));
+    tasks.operate(L"todoSnooze", futureSnooze, result);
+    expect(field(tasks.list().GetObjectAt(1), L"snoozeUntil") == L"2028-03-05 00:10",
+           "future date-only todo snooze from 00:00 + 10m");
+
+    // 2. Multi-line and overlong Toast text sanitization + OTP extraction must never throw or fall back.
+    {
+        Text detail = L"收到一条新通知";
+        Text otp;
+        std::vector<Text> elements = {
+            L"安全中心\r\n登录提醒",
+            L"第一行说明\n您的动态验证码是 905318\t请在5分钟内输入\x07",
+        };
+        formatToastNotification(elements, true, detail, otp);
+        expect(detail != L"收到一条新通知", "multi-line toast must preserve body instead of fallback");
+        expect(detail.find(L'\n') == Text::npos && detail.find(L'\r') == Text::npos,
+               "multi-line toast must flatten line breaks");
+        expect(detail.contains(L"安全中心") && detail.contains(L"905318"), "multi-line toast keeps title and body");
+        expect(otp == L"905318", "multi-line toast must extract OTP");
+    }
+    {
+        Text detail = L"收到一条新通知";
+        Text otp;
+        Text longPrefix(180, L'A');
+        std::vector<Text> elements = {
+            L"银行通知",
+            longPrefix + L"\n您的验证码为 618294，切勿泄露",
+        };
+        formatToastNotification(elements, true, detail, otp);
+        expect(detail != L"收到一条新通知" && !detail.empty() && detail.size() <= 160,
+               "overlong toast must truncate safely to <= 160 code points without fallback");
+        expect(otp == L"618294", "overlong toast must still extract OTP past display truncation boundary");
+    }
+    {
+        // Surrogate pair (U+1F512 LOCK = D83D DD12) must not be split when truncating.
+        const Text withEmoji = {L'A', L'B', static_cast<wchar_t>(0xD83D), static_cast<wchar_t>(0xDD12), L'Z'};
+        const auto truncated = sanitizeToastText(withEmoji, 3);
+        expect(truncated.size() == 4 && truncated[2] == 0xD83D && truncated[3] == 0xDD12,
+               "sanitizeToastText must preserve complete surrogate pair");
+    }
+}
+
 int main() {
     winrt::init_apartment();
     try {
         checkAbi();
         checkDisplayLinks();
         checkSmartDefaultsAndUpgradePreservation();
+        checkModelFlushPeriodicVsShutdown();
+        checkInvalidSettingsWriteProtection();
+        checkRendererOffscreenAndRecovery();
+        checkDateOnlyTodoSnoozeAndToastOtp();
         checkSurfaceLayout();
         checkPluginButtons();
         checkAiQuotaSourceRemove();
         checkAiQuotaConcurrentPollingAndLifecycle();
+        checkAiQuotaSecurityHardening();
         checkSounds();
         checkSources();
         checkHotkey();

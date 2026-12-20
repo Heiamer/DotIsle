@@ -194,6 +194,43 @@ int main() {
         fs::remove_all(tmpDir, ec);
     }
 
+    // 5. UTF-8 BOM settings.json & non-ASCII (Chinese) path atomic write
+    {
+        const fs::path unicodeDir = fs::temp_directory_path() / fs::path(u8"dotisle_未读收件箱_测试");
+        std::error_code ec;
+        fs::remove_all(unicodeDir, ec);
+        fs::create_directories(unicodeDir, ec);
+        const fs::path unicodeSettings = unicodeDir / fs::path(u8"设置_中文.json");
+        {
+            std::ofstream ofs(unicodeSettings, std::ios::binary);
+            ofs << "\xEF\xBB\xBF" << R"({"Theme":"dark","KeepMe":123})";
+        }
+
+        UnreadInboxConfig cfg{};
+        cfg.enabled = true;
+        cfg.maxItems = 60;
+        cfg.includeIm = false;
+        cfg.includeMail = true;
+        cfg.mutedSources = {"广告推送"};
+        CHECK(saveConfigToSettingsJson(unicodeSettings, cfg), "5. saveConfigToSettingsJson on BOM + CJK path succeeds");
+
+        fs::path leftoverTmp = unicodeSettings;
+        leftoverTmp += ".tmp";
+        CHECK(!fs::exists(leftoverTmp, ec), "5. no leftover .tmp file after atomic rename");
+
+        std::ifstream ifs(unicodeSettings, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK(content.find("\"Theme\":\"dark\"") != std::string::npos, "5. existing keys preserved with BOM");
+        CHECK(content.find("\"KeepMe\":123") != std::string::npos, "5. numeric key preserved with BOM");
+
+        UnreadInboxConfig loaded{};
+        CHECK(loadConfigFromSettingsJson(unicodeSettings, loaded),
+              "5. loadConfigFromSettingsJson reads BOM + CJK path");
+        CHECK(loaded == cfg, "5. round-trip config matches on BOM + CJK path");
+
+        fs::remove_all(unicodeDir, ec);
+    }
+
     if (g_failures == 0) {
         std::printf("unread_inbox_test: ALL PASSED\n");
         return 0;
