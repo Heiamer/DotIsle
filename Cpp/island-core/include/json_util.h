@@ -375,6 +375,13 @@ struct JsonValue {
     std::vector<JsonValue> arrVal;
     std::vector<std::pair<std::string, JsonValue>> objVal;
 
+    JsonValue() noexcept;
+    ~JsonValue() noexcept;
+    JsonValue(const JsonValue&);
+    JsonValue& operator=(const JsonValue&);
+    JsonValue(JsonValue&&) noexcept;
+    JsonValue& operator=(JsonValue&&) noexcept;
+
     [[nodiscard]] bool isNull() const noexcept { return kind == Kind::Null; }
     [[nodiscard]] bool isBool() const noexcept { return kind == Kind::Bool; }
     [[nodiscard]] bool isNumber() const noexcept { return kind == Kind::Number; }
@@ -388,67 +395,95 @@ struct JsonValue {
         static const std::string kEmpty;
         return isString() ? strVal : kEmpty;
     }
-    [[nodiscard]] const std::vector<JsonValue>& asArray() const noexcept {
-        static const std::vector<JsonValue> kEmpty;
-        return isArray() ? arrVal : kEmpty;
-    }
-    [[nodiscard]] const std::vector<std::pair<std::string, JsonValue>>& asObject() const noexcept {
-        static const std::vector<std::pair<std::string, JsonValue>> kEmpty;
-        return isObject() ? objVal : kEmpty;
-    }
+    [[nodiscard]] const std::vector<JsonValue>& asArray() const noexcept;
+    [[nodiscard]] const std::vector<std::pair<std::string, JsonValue>>& asObject() const noexcept;
 
-    static JsonValue makeNull() { return JsonValue{}; }
-    static JsonValue makeBool(bool b) {
-        JsonValue j;
-        j.kind = Kind::Bool;
-        j.boolVal = b;
-        return j;
-    }
-    static JsonValue makeNumber(double n) {
-        JsonValue j;
-        j.kind = Kind::Number;
-        j.numVal = n;
-        return j;
-    }
-    static JsonValue makeString(std::string s) {
-        JsonValue j;
-        j.kind = Kind::String;
-        j.strVal = std::move(s);
-        return j;
-    }
-    static JsonValue makeArray() {
-        JsonValue j;
-        j.kind = Kind::Array;
-        return j;
-    }
-    static JsonValue makeObject() {
-        JsonValue j;
-        j.kind = Kind::Object;
-        return j;
-    }
+    static JsonValue makeNull();
+    static JsonValue makeBool(bool b);
+    static JsonValue makeNumber(double n);
+    static JsonValue makeString(std::string s);
+    static JsonValue makeArray();
+    static JsonValue makeObject();
 
-    [[nodiscard]] const JsonValue* find(std::string_view key) const noexcept {
-        if (kind != Kind::Object) return nullptr;
-        for (const auto& [k, v] : objVal) {
-            if (k == key) return &v;
-        }
-        return nullptr;
-    }
-
-    void set(std::string key, JsonValue val) {
-        if (kind != Kind::Object) {
-            kind = Kind::Object;
-            objVal.clear();
-        }
-        for (auto& [k, v] : objVal) {
-            if (k == key) {
-                v = std::move(val);
-                return;
-            }
-        }
-        objVal.emplace_back(std::move(key), std::move(val));
-    }
+    [[nodiscard]] const JsonValue* find(std::string_view key) const noexcept;
+    void set(std::string key, JsonValue val);
 };
+
+inline JsonValue::JsonValue() noexcept = default;
+inline JsonValue::~JsonValue() noexcept = default;
+inline JsonValue::JsonValue(const JsonValue&) = default;
+inline JsonValue& JsonValue::operator=(const JsonValue&) = default;
+inline JsonValue::JsonValue(JsonValue&&) noexcept = default;
+inline JsonValue& JsonValue::operator=(JsonValue&&) noexcept = default;
+
+inline const JsonValue* JsonValue::find(std::string_view key) const noexcept {
+    if (kind != Kind::Object) return nullptr;
+    for (const auto& [k, v] : objVal) {
+        if (k == key) return &v;
+    }
+    return nullptr;
+}
+
+inline void JsonValue::set(std::string key, JsonValue val) {
+    if (kind != Kind::Object) {
+        kind = Kind::Object;
+        objVal.clear();
+    }
+    for (auto& [k, v] : objVal) {
+        if (k == key) {
+            v = std::move(val);
+            return;
+        }
+    }
+    objVal.emplace_back(std::move(key), std::move(val));
+}
+
+inline const std::vector<JsonValue>& JsonValue::asArray() const noexcept {
+    static const std::vector<JsonValue> kEmpty;
+    return isArray() ? arrVal : kEmpty;
+}
+
+inline const std::vector<std::pair<std::string, JsonValue>>& JsonValue::asObject() const noexcept {
+    static const std::vector<std::pair<std::string, JsonValue>> kEmpty;
+    return isObject() ? objVal : kEmpty;
+}
+
+inline JsonValue JsonValue::makeNull() {
+    return JsonValue{};
+}
+
+inline JsonValue JsonValue::makeBool(bool b) {
+    JsonValue j;
+    j.kind = Kind::Bool;
+    j.boolVal = b;
+    return j;
+}
+
+inline JsonValue JsonValue::makeNumber(double n) {
+    JsonValue j;
+    j.kind = Kind::Number;
+    j.numVal = n;
+    return j;
+}
+
+inline JsonValue JsonValue::makeString(std::string s) {
+    JsonValue j;
+    j.kind = Kind::String;
+    j.strVal = std::move(s);
+    return j;
+}
+
+inline JsonValue JsonValue::makeArray() {
+    JsonValue j;
+    j.kind = Kind::Array;
+    return j;
+}
+
+inline JsonValue JsonValue::makeObject() {
+    JsonValue j;
+    j.kind = Kind::Object;
+    return j;
+}
 
 struct ParseOptions {
     int maxDepth = 32;

@@ -10,6 +10,7 @@
 #endif
 
 #include <windows.h>
+#include <objbase.h>
 #include <d2d1_1.h>
 #include <dwrite.h>
 #include <wincodec.h>
