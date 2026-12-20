@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 
@@ -45,6 +47,81 @@ std::string fmtF(float v) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%.2f", v);
     return std::string(buf);
+}
+
+std::string base64Encode(const std::string& bytes) {
+    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((bytes.size() + 2) / 3) * 4);
+    std::size_t i = 0;
+    while (i + 3 <= bytes.size()) {
+        const unsigned int n = (static_cast<unsigned char>(bytes[i]) << 16) |
+                               (static_cast<unsigned char>(bytes[i + 1]) << 8) |
+                               static_cast<unsigned char>(bytes[i + 2]);
+        out.push_back(kTable[(n >> 18) & 63]);
+        out.push_back(kTable[(n >> 12) & 63]);
+        out.push_back(kTable[(n >> 6) & 63]);
+        out.push_back(kTable[n & 63]);
+        i += 3;
+    }
+    if (i < bytes.size()) {
+        const unsigned int b0 = static_cast<unsigned char>(bytes[i]);
+        const unsigned int b1 = (i + 1 < bytes.size()) ? static_cast<unsigned char>(bytes[i + 1]) : 0u;
+        const unsigned int n = (b0 << 16) | (b1 << 8);
+        out.push_back(kTable[(n >> 18) & 63]);
+        out.push_back(kTable[(n >> 12) & 63]);
+        out.push_back((i + 1 < bytes.size()) ? kTable[(n >> 6) & 63] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+const std::string& loadSponsorQrDataUri(bool alipay) {
+    static const std::string kWechatUri = []() -> std::string {
+        const char* rel = "Assets/Sponsor/wechat-qr.png";
+        std::filesystem::path candidates[] = {
+            std::filesystem::path(rel),
+            std::filesystem::path("..") / ".." / rel,
+#ifdef DOTISLE_REPO_ROOT
+            std::filesystem::path(DOTISLE_REPO_ROOT) / rel,
+#endif
+        };
+        for (const auto& p : candidates) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                std::ifstream ifs(p, std::ios::binary);
+                if (ifs) {
+                    std::ostringstream ss;
+                    ss << ifs.rdbuf();
+                    return "data:image/png;base64," + base64Encode(ss.str());
+                }
+            }
+        }
+        return {};
+    }();
+    static const std::string kAlipayUri = []() -> std::string {
+        const char* rel = "Assets/Sponsor/alipay-qr.png";
+        std::filesystem::path candidates[] = {
+            std::filesystem::path(rel),
+            std::filesystem::path("..") / ".." / rel,
+#ifdef DOTISLE_REPO_ROOT
+            std::filesystem::path(DOTISLE_REPO_ROOT) / rel,
+#endif
+        };
+        for (const auto& p : candidates) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                std::ifstream ifs(p, std::ios::binary);
+                if (ifs) {
+                    std::ostringstream ss;
+                    ss << ifs.rdbuf();
+                    return "data:image/png;base64," + base64Encode(ss.str());
+                }
+            }
+        }
+        return {};
+    }();
+    return alipay ? kAlipayUri : kWechatUri;
 }
 
 std::string squircleSvgPath(float x, float y, float w, float h, float radius) {
@@ -2089,6 +2166,152 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
             out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 84.0f) << "\" font-size=\"10.5\" fill=\""
                 << theme.inkTertiary.toCssRgba() << "\">" << xmlEscape(item.valueText) << "</text>\n";
             out << "</g>\n";
+            break;
+        }
+
+        case LayoutItemKind::SponsorCard: {
+            emitCardShell(out, r, item.radius, theme, false);
+
+            const bool isDark = (theme.mode == ThemeMode::Dark);
+            const Color roseAccent = Color::fromHex(0xFF4F7Bu);
+            const Color roseSoft = Color::fromHex(0xFF4F7Bu, isDark ? 0.18f : 0.11f);
+            const Color wechatBrand = Color::fromHex(0x07C160u);
+            const Color alipayBrand = Color::fromHex(0x1677FFu);
+
+            // Header: Heart icon badge + Title + Subtitle + Pill badge
+            const Rect ib{r.x + 18.0f, r.y + 18.0f, 38.0f, 38.0f};
+            out << "<path d=\"" << squircleSvgPath(ib.x, ib.y, ib.w, ib.h, 11.0f) << "\" fill=\""
+                << roseSoft.toCssRgba() << "\"/>\n";
+            emitIcon(out, item.icon, ib.x + 10.0f, ib.y + 10.0f, 18.0f, roseAccent);
+
+            if (!item.badge.empty()) {
+                const float bw = 78.0f;
+                const float bh = 24.0f;
+                const float bx = r.right() - bw - 18.0f;
+                const float by = r.y + 20.0f;
+                out << "<path d=\"" << squircleSvgPath(bx, by, bw, bh, 12.0f) << "\" fill=\"" << roseSoft.toCssRgba()
+                    << "\"/>\n";
+                out << "<text x=\"" << fmtF(bx + bw * 0.5f) << "\" y=\"" << fmtF(by + 15.5f)
+                    << "\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\""
+                    << roseAccent.toCssRgba() << "\">" << xmlEscape(item.badge) << "</text>\n";
+            }
+
+            const float tx = ib.right() + 12.0f;
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 33.0f)
+                << "\" font-size=\"15\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                << xmlEscape(item.title) << "</text>\n";
+            out << "<text x=\"" << fmtF(tx) << "\" y=\"" << fmtF(r.y + 53.0f) << "\" font-size=\"11.5\" fill=\""
+                << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(item.subtitle) << "</text>\n";
+
+            // Prominent transfer-note highlight banner
+            const float innerX = r.x + 18.0f;
+            const float innerW = std::max(180.0f, r.w - 36.0f);
+            const Rect noteRect{innerX, r.y + 68.0f, innerW, 38.0f};
+            const Color noteBg = isDark ? Color::fromHex(0xFF4F7Bu, 0.14f) : Color::fromHex(0xFFF1F5u, 1.0f);
+            const Color noteBorder = Color::fromHex(0xFF4F7Bu, isDark ? 0.34f : 0.24f);
+            const Color noteInk = isDark ? Color::fromHex(0xFFBDD0u) : Color::fromHex(0xBE123Cu);
+            out << "<path d=\"" << squircleSvgPath(noteRect.x, noteRect.y, noteRect.w, noteRect.h, 12.0f)
+                << "\" fill=\"" << noteBg.toCssRgba() << "\" stroke=\"" << noteBorder.toCssRgba()
+                << "\" stroke-width=\"1\"/>\n";
+            out << "<text x=\"" << fmtF(noteRect.x + noteRect.w * 0.5f) << "\" y=\"" << fmtF(noteRect.y + 23.0f)
+                << "\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"600\" fill=\"" << noteInk.toCssRgba()
+                << "\">" << xmlEscape(item.valueText) << "</text>\n";
+
+            auto optAt = [&](std::size_t idx, std::string_view fallback) -> std::string_view {
+                return (idx < item.options.size() && !item.options[idx].empty()) ? std::string_view(item.options[idx])
+                                                                                 : fallback;
+            };
+
+            const bool stacked = (r.w < 500.0f);
+            const float qrStartY = noteRect.bottom() + 12.0f;
+            const float qrGap = 14.0f;
+            const float qrCardH = stacked ? 232.0f : 246.0f;
+            const float qrCardW = stacked ? innerW : (innerW - qrGap) * 0.5f;
+
+            auto emitQrSubCard = [&](const Rect& cr, std::string_view title, std::string_view subtitle,
+                                     const Color& brandColor, bool alipay) {
+                const Color subBg = isDark ? theme.cardElevatedBg : theme.surfaceContainerLow;
+                const Color brandSoft = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.18f : 0.10f};
+                const Color brandBorder = Color{brandColor.r, brandColor.g, brandColor.b, isDark ? 0.36f : 0.22f};
+                out << "<path d=\"" << squircleSvgPath(cr.x, cr.y, cr.w, cr.h, 16.0f) << "\" fill=\""
+                    << subBg.toCssRgba() << "\" stroke=\"" << brandBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+
+                out << "<circle cx=\"" << fmtF(cr.x + 19.0f) << "\" cy=\"" << fmtF(cr.y + 21.0f) << "\" r=\"5\" fill=\""
+                    << brandColor.toCssRgba() << "\"/>\n";
+                out << "<text x=\"" << fmtF(cr.x + 30.0f) << "\" y=\"" << fmtF(cr.y + 25.0f)
+                    << "\" font-size=\"13\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                    << xmlEscape(title) << "</text>\n";
+                out << "<text x=\"" << fmtF(cr.x + 30.0f) << "\" y=\"" << fmtF(cr.y + 42.0f)
+                    << "\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">" << xmlEscape(subtitle)
+                    << "</text>\n";
+
+                const Rect chip{cr.right() - 64.0f, cr.y + 12.0f, 50.0f, 20.0f};
+                out << "<path d=\"" << squircleSvgPath(chip.x, chip.y, chip.w, chip.h, 10.0f) << "\" fill=\""
+                    << brandSoft.toCssRgba() << "\"/>\n";
+                out << "<text x=\"" << fmtF(chip.x + chip.w * 0.5f) << "\" y=\"" << fmtF(chip.y + 13.5f)
+                    << "\" text-anchor=\"middle\" font-size=\"9.5\" font-weight=\"600\" fill=\""
+                    << brandColor.toCssRgba() << "\">" << (alipay ? "Alipay" : "WeChat") << "</text>\n";
+
+                const float frameY = cr.y + 54.0f;
+                const float frameH = std::max(80.0f, cr.bottom() - frameY - 14.0f);
+                const Rect qrFrame{cr.x + 14.0f, frameY, cr.w - 28.0f, frameH};
+                const Color frameStroke = isDark ? Color::fromHex(0xFFFFFFu, 0.90f) : Color::fromHex(0xE2E8F0u);
+                out << "<path d=\"" << squircleSvgPath(qrFrame.x, qrFrame.y, qrFrame.w, qrFrame.h, 14.0f)
+                    << "\" fill=\"#FFFFFF\" stroke=\"" << frameStroke.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+
+                const std::string& uri = loadSponsorQrDataUri(alipay);
+                if (!uri.empty()) {
+                    const float pad = 10.0f;
+                    const float imgX = qrFrame.x + pad;
+                    const float imgY = qrFrame.y + pad;
+                    const float imgW = std::max(24.0f, qrFrame.w - pad * 2.0f);
+                    const float imgH = std::max(24.0f, qrFrame.h - pad * 2.0f);
+                    out << "<image x=\"" << fmtF(imgX) << "\" y=\"" << fmtF(imgY) << "\" width=\"" << fmtF(imgW)
+                        << "\" height=\"" << fmtF(imgH) << "\" preserveAspectRatio=\"xMidYMid meet\" href=\"" << uri
+                        << "\"/>\n";
+                }
+            };
+
+            const Rect wechatRect{innerX, qrStartY, qrCardW, qrCardH};
+            const Rect alipayRect =
+                stacked ? Rect{innerX, wechatRect.bottom() + 12.0f, qrCardW, qrCardH}
+                        : Rect{wechatRect.right() + qrGap, qrStartY, qrCardW, qrCardH};
+
+            emitQrSubCard(wechatRect, optAt(0, "微信赞赏码"), optAt(1, "打开微信扫一扫"), wechatBrand, false);
+            emitQrSubCard(alipayRect, optAt(2, "支付宝收款码"), optAt(3, "打开支付宝扫一扫"), alipayBrand, true);
+
+            // Donor Wall / 捐赠名单 · 致谢墙
+            const float wallY = alipayRect.bottom() + 12.0f;
+            const float wallH = std::max(64.0f, r.bottom() - wallY - 16.0f);
+            const Rect wallRect{innerX, wallY, innerW, wallH};
+            out << "<path d=\"" << squircleSvgPath(wallRect.x, wallRect.y, wallRect.w, wallRect.h, 14.0f)
+                << "\" fill=\"" << (isDark ? theme.cardElevatedBg : theme.surfaceContainerLow).toCssRgba()
+                << "\" stroke=\"" << theme.cardBorder.toCssRgba() << "\" stroke-width=\"1\"/>\n";
+
+            out << "<text x=\"" << fmtF(wallRect.x + 14.0f) << "\" y=\"" << fmtF(wallRect.y + 24.0f)
+                << "\" font-size=\"12.5\" font-weight=\"700\" fill=\"" << theme.inkPrimary.toCssRgba() << "\">"
+                << xmlEscape(optAt(4, "捐赠名单 · 致谢墙")) << "</text>\n";
+            if (!stacked) {
+                out << "<text x=\"" << fmtF(wallRect.right() - 14.0f) << "\" y=\"" << fmtF(wallRect.y + 23.0f)
+                    << "\" text-anchor=\"end\" font-size=\"10.5\" fill=\"" << theme.inkSecondary.toCssRgba() << "\">"
+                    << xmlEscape(optAt(5, "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力"))
+                    << "</text>\n";
+            }
+
+            float chipX = wallRect.x + 14.0f;
+            const float chipY = wallRect.y + 38.0f;
+            for (const auto& sponsorName : item.sponsorNames) {
+                const float chipW = std::min(wallRect.w - 28.0f, 196.0f);
+                const Rect chipRect{chipX, chipY, chipW, 28.0f};
+                out << "<path d=\"" << squircleSvgPath(chipRect.x, chipRect.y, chipRect.w, chipRect.h, 14.0f)
+                    << "\" fill=\"" << roseSoft.toCssRgba() << "\" stroke=\"" << noteBorder.toCssRgba()
+                    << "\" stroke-width=\"1\"/>\n";
+                out << "<text x=\"" << fmtF(chipRect.x + chipRect.w * 0.5f) << "\" y=\"" << fmtF(chipRect.y + 18.0f)
+                    << "\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"600\" fill=\""
+                    << theme.inkPrimary.toCssRgba() << "\">" << xmlEscape(sponsorName) << "</text>\n";
+                chipX += chipW + 8.0f;
+                if (chipX + 120.0f > wallRect.right()) break;
+            }
             break;
         }
 

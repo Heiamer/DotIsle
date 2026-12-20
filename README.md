@@ -141,6 +141,13 @@ python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIs
 点屿是一个完全独立维护的开源桌面项目。如果它让你的 Windows 桌面变得更好看、更高效，欢迎通过以下方式支持开发：
 
 - **⭐ 点亮 Star**：点击页面右上角 **Star**，或分享给同样喜欢桌面美化的朋友。
+- **☕ 扫码赞赏**：使用下方 **微信赞赏码** 或 **支付宝收款码** 支持项目持续维护。
+
+> 💬 **请在转账的时候备注您的id，以便我们将您的id写在捐赠名单上**
+
+| 微信赞赏码（WeChat） | 支付宝收款码（Alipay） |
+| :---: | :---: |
+| <img src="Assets/Sponsor/wechat-qr.png" alt="微信赞赏码" width="220" /> | <img src="Assets/Sponsor/alipay-qr.png" alt="支付宝收款码" width="220" /> |
 
 ### 🏆 赞助者名单
 

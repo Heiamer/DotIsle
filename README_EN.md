@@ -116,6 +116,21 @@ python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIs
 ## 💖 Sponsor & Support
 
 - **⭐ Star this repo** on GitHub if DotIsle brightens your desktop.
+- **☕ Tip / Sponsor**: Scan either QR code below via **WeChat Appreciation** or **Alipay** to support ongoing development.
+
+> 💬 **Please include your ID in the transfer note so we can add your ID to the sponsor list.**
+
+| WeChat Appreciation | Alipay |
+| :---: | :---: |
+| <img src="Assets/Sponsor/wechat-qr.png" alt="WeChat Appreciation QR" width="220" /> | <img src="Assets/Sponsor/alipay-qr.png" alt="Alipay QR" width="220" /> |
+
+### 🏆 Sponsors
+
+Thank you to our sponsors for supporting DotIsle's continued development!
+
+| Sponsor |
+| :--- |
+| 💖 爱发电用户_cd84b |
 
 ---
 

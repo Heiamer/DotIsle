@@ -2062,5 +2062,18 @@
   "island.model.weekday.5": "周五",
   "island.model.weekday.6": "周六",
   "island.model.dateFormat": "{month}月{day}日 {weekday}",
-  "island.model.shelfSummary": "{count} 项 · {mode}"
+  "island.model.shelfSummary": "{count} 项 · {mode}",
+  "cc.sponsor.title": "支持与赞助",
+  "cc.sponsor.subtitle": "点屿由个人独立开源维护，感谢每一份鼓励与支持",
+  "cc.sponsor.badge": "感谢支持",
+  "cc.sponsor.note": "请在转账的时候备注您的id，以便我们将您的id写在捐赠名单上",
+  "cc.sponsor.wechat.title": "微信赞赏码",
+  "cc.sponsor.wechat.subtitle": "打开微信扫一扫",
+  "cc.sponsor.alipay.title": "支付宝收款码",
+  "cc.sponsor.alipay.subtitle": "打开支付宝扫一扫",
+  "cc.sponsor.wall.title": "捐赠名单 · 致谢墙",
+  "cc.sponsor.wall.subtitle": "感谢以下朋友的赞助支持，你们的鼓励是点屿持续更新的最大动力",
+  "cc.sponsor.button": "赞助支持",
+  "cc.sponsor.open_label": "打开赞助支持弹窗",
+  "cc.sponsor.close": "关闭"
 }

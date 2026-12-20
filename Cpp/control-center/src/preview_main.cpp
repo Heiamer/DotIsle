@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <tuple>
+#include <vector>
 
 int main(int argc, char** argv) {
     using namespace dotisle::cc;
@@ -804,6 +806,28 @@ int main(int argc, char** argv) {
         st.store.settings().persistent.stripStyle = "pill_grouped";
         st.store.settings().persistent.pillTheme = dark ? "dark" : "light";
         writePreview(dark ? "preview-island-plan-a-dark.svg" : "preview-island-plan-a-light.svg", st);
+    }
+
+    // 15. Sponsor & Support Card Showcase (Light, Dark, and en-US Light, scrolled directly to SponsorCard)
+    for (const auto& cfg : std::vector<std::tuple<const char*, bool, const char*>>{
+             {"preview-sponsor-light.svg", false, "zh-CN"},
+             {"preview-sponsor-dark.svg", true, "zh-CN"},
+             {"preview-sponsor-en-light.svg", false, "en-US"},
+         }) {
+        ControlCenterState st{};
+        st.activePage = PageId::System;
+        st.themeMode = std::get<1>(cfg) ? ThemeMode::Dark : ThemeMode::Light;
+        st.viewportWidth = 1200.0f;
+        st.viewportHeight = 760.0f;
+        st.live.connected = true;
+        st.live.version = DOTISLE_VERSION_STR;
+        st.store.settings().language = std::get<2>(cfg);
+        const auto theme = makeTheme(st.themeMode);
+        const auto probeTree = computeLayout(st, theme);
+        if (const auto* sp = probeTree.findById("card_system_sponsor")) {
+            st.scrollOffsetY = std::max(0.0f, sp->rect.y - 120.0f);
+        }
+        writePreview(std::get<0>(cfg), st);
     }
 
     return 0;

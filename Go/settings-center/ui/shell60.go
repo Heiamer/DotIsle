@@ -297,7 +297,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 	})
 
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(itemW).Height(sponsorH).
-		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
+		Radius(10).Label(i18n.Tr("打开赞助支持弹窗")).Cursor(ui.CursorPointer)
 	if t.dark {
 		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	} else {
@@ -305,17 +305,17 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, sideW, h float32) {
 			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
 	}
 	if sponsorBtn.Clicked() {
-		_ = quotaOpenLogin("https://afdian.com/a/Dotisle")
+		a.openSponsorDialog()
 	}
 	sponsorBtn.Children(func() {
 		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(sponsorH).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
 			ui.Text(c, "♥").FontSize(13 * ts).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
 		})
 		ui.Box(c).Absolute().Left(36).Top(0).Width(max(float32(60), itemW-64)).Height(sponsorH).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
-			ui.Text(c, "赞助支持").FontSize(13 * ts).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
+			ui.Text(c, i18n.Tr("赞助支持")).FontSize(13 * ts).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
 		})
 		ui.Box(c).Absolute().Left(itemW - 28).Top(0).Width(18).Height(sponsorH).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-			ui.Text(c, "↗").FontSize(12 * ts).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
+			ui.Text(c, "›").FontSize(14 * ts).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
 		})
 	})
 

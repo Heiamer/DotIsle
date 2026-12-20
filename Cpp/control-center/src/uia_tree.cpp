@@ -224,6 +224,7 @@ UiaControlNode buildNodeFromItem(const LayoutTree& layout, const ControlCenterSt
     case LayoutItemKind::TypographyPreviewCard:
     case LayoutItemKind::SystemHeroCard:
     case LayoutItemKind::AboutCard:
+    case LayoutItemKind::SponsorCard:
         node.role = UiaRole::Group;
         node.isEnabled = true;
         node.isFocusable = false;

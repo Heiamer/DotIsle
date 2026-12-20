@@ -2062,5 +2062,18 @@
   "island.model.weekday.5": "Fri",
   "island.model.weekday.6": "Sat",
   "island.model.dateFormat": "{weekday}, {month}/{day}",
-  "island.model.shelfSummary": "{count} items · {mode}"
+  "island.model.shelfSummary": "{count} items · {mode}",
+  "cc.sponsor.title": "Sponsor & Support",
+  "cc.sponsor.subtitle": "DotIsle is independently maintained as an open-source project. Thank you for your support!",
+  "cc.sponsor.badge": "Thank You",
+  "cc.sponsor.note": "Please include your ID in the transfer note so we can add your ID to the sponsor list.",
+  "cc.sponsor.wechat.title": "WeChat Appreciation",
+  "cc.sponsor.wechat.subtitle": "Scan with WeChat",
+  "cc.sponsor.alipay.title": "Alipay",
+  "cc.sponsor.alipay.subtitle": "Scan with Alipay",
+  "cc.sponsor.wall.title": "Sponsor Wall",
+  "cc.sponsor.wall.subtitle": "Thank you to our sponsors for fueling DotIsle's continued development",
+  "cc.sponsor.button": "Sponsor",
+  "cc.sponsor.open_label": "Open Sponsor & Support dialog",
+  "cc.sponsor.close": "Close"
 }
