@@ -1,4 +1,5 @@
 #include "clipboard.h"
+#include "i18n.h"
 #include <algorithm>
 #include <cstring>
 #include <cwctype>
@@ -394,15 +395,16 @@ std::wstring clipboardMakeTextPreview(std::wstring_view text, size_t maxChars) {
 }
 
 std::wstring clipboardMakeFilesPreview(const std::vector<std::wstring>& files) {
-    if (files.empty()) return L"空文件列表";
+    if (files.empty()) return i18n::tr("island.clipboard.files.empty", L"空文件列表");
     std::wstring first = fileBaseName(files.front());
     if (first.empty()) first = files.front();
     if (files.size() == 1) return first;
-    return first + L" 等 " + std::to_wstring(files.size()) + L" 个文件";
+    return i18n::trFormat("island.clipboard.files.multiple", L"{first} 等 {count} 个文件",
+                          {{L"first", first}, {L"count", std::to_wstring(files.size())}});
 }
 
 std::wstring clipboardMakeImagePreview(uint32_t width, uint32_t height, uint64_t byteSize) {
-    std::wstring out = L"图片";
+    std::wstring out = i18n::tr("island.clipboard.kind.image", L"图片");
     if (width > 0 && height > 0) {
         out += L" " + std::to_wstring(width) + L"×" + std::to_wstring(height);
     }
@@ -418,13 +420,13 @@ std::wstring clipboardMakeImagePreview(uint32_t width, uint32_t height, uint64_t
 std::wstring clipboardKindBadge(ClipboardKind kind) {
     switch (kind) {
     case ClipboardKind::text:
-        return L"文本";
+        return i18n::tr("island.clipboard.kind.text", L"文本");
     case ClipboardKind::image:
-        return L"图片";
+        return i18n::tr("island.clipboard.kind.image", L"图片");
     case ClipboardKind::files:
-        return L"文件";
+        return i18n::tr("island.clipboard.kind.files", L"文件");
     }
-    return L"文本";
+    return i18n::tr("island.clipboard.kind.text", L"文本");
 }
 
 bool clipboardContainsInsensitive(std::wstring_view haystack, std::wstring_view needle) {

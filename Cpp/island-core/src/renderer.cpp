@@ -879,10 +879,35 @@ struct Renderer::Resources {
         return metrics.width;
     }
 
+    float measureSingleLineWidthDip(std::wstring_view text, float fontSize = 11.5f) const {
+        if (text.empty() || !write) return 0.f;
+        const wchar_t* fam = familyOf(text);
+        ComPtr<IDWriteTextFormat> fmt;
+        if (FAILED(write->CreateTextFormat(fam, collection.Get(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                           DWRITE_FONT_STRETCH_NORMAL, fontSize, i18n::dwriteLocale(), &fmt))) {
+            return 0.f;
+        }
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        ComPtr<IDWriteTextLayout> tl;
+        if (FAILED(
+                write->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), fmt.Get(), 4096.f, 30.f, &tl))) {
+            return 0.f;
+        }
+        DWRITE_TEXT_METRICS tm{};
+        if (FAILED(tl->GetMetrics(&tm))) return 0.f;
+        return tm.widthIncludingTrailingWhitespace;
+    }
+
     void updateText(const Frame& frame) {
         const auto& live = *frame.live;
         std::wstring_view line = live.line.empty() ? live.title : live.line;
-        if (line.empty()) line = live.failed ? L"音乐模块不可用" : live.ready ? L"暂无播放" : L"正在连接音乐模块";
+        std::wstring fallbackLine;
+        if (line.empty()) {
+            fallbackLine = live.failed  ? i18n::tr("island.media.unavailable", L"音乐模块不可用")
+                           : live.ready ? i18n::tr("island.media.idle", L"暂无播放")
+                                        : i18n::tr("island.media.connecting", L"正在连接音乐模块");
+            line = fallbackLine;
+        }
         auto& card = *frame.activity;
         const auto subtitle =
             card.mini ? std::wstring_view{} : live.secondaryLyric(card.compactTranslation, card.chineseTwoLine);
@@ -2883,21 +2908,86 @@ struct Renderer::Resources {
             dc->DrawEllipse(Ellipse(Point2F(sb.left + 13.f, sb.top + 12.f), 4.2f, 4.2f), ink.Get(), 1.3f);
             dc->DrawLine(Point2F(sb.left + 16.2f, sb.top + 15.2f), Point2F(sb.left + 19.2f, sb.top + 18.2f), ink.Get(),
                          1.3f);
-            std::wstring searchDisplay;
-            unsigned searchColor = 0x8d97a6u;
-            if (!frame.clipboardQuery.empty()) {
-                searchDisplay = searchFocused ? (frame.clipboardQuery + L"|") : frame.clipboardQuery;
-                searchColor = 0xffffffu;
-            } else if (searchFocused) {
-                searchDisplay =
-                    i18n::tr("island.card.clipboard.searchActive", L"输入关键词过滤… (Enter 复制 · Esc 退出)");
-                searchColor = 0xb0bac8u;
+            const D2D1_RECT_F textRc = RectF(sb.left + 25.f, sb.top, sb.left + sb.width - 9.f, sb.top + sb.height);
+            const float availW = std::max(40.f, textRc.right - textRc.left);
+            const size_t caretPos = std::min(frame.clipboardCaret, frame.clipboardQuery.size());
+            std::wstring displayed;
+            if (frame.clipboardComposition.empty()) {
+                displayed = frame.clipboardQuery;
             } else {
-                searchDisplay = i18n::tr("island.card.clipboard.searchPlaceholder", L"搜索剪贴板…");
-                if (!card.clipboardHotkey.empty()) searchDisplay += L" (" + card.clipboardHotkey + L")";
+                displayed.reserve(frame.clipboardQuery.size() + frame.clipboardComposition.size());
+                displayed.append(frame.clipboardQuery, 0, caretPos);
+                displayed.append(frame.clipboardComposition);
+                displayed.append(frame.clipboardQuery, caretPos, std::wstring::npos);
             }
-            drawCachedText(53, searchDisplay, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, sb.left + 25.f, sb.top,
-                           std::max(40.f, sb.width - 34.f), sb.height, DWRITE_TEXT_ALIGNMENT_LEADING, searchColor, ea);
+            if (displayed.empty()) {
+                std::wstring searchPlaceholder;
+                unsigned placeholderColor = 0x8d97a6u;
+                if (searchFocused) {
+                    searchPlaceholder =
+                        i18n::tr("island.card.clipboard.searchActive", L"输入关键词过滤… (Enter 复制 · Esc 退出)");
+                    placeholderColor = 0xb0bac8u;
+                } else {
+                    searchPlaceholder = i18n::tr("island.card.clipboard.searchPlaceholder", L"搜索剪贴板…");
+                    if (!card.clipboardHotkey.empty()) searchPlaceholder += L" (" + card.clipboardHotkey + L")";
+                }
+                drawCachedText(53, searchPlaceholder, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, textRc.left, textRc.top, availW,
+                               sb.height, DWRITE_TEXT_ALIGNMENT_LEADING, placeholderColor, ea);
+                if (searchFocused) {
+                    ink->SetColor(ColorF(0x38bdf8u));
+                    ink->SetOpacity(ea);
+                    dc->DrawLine(Point2F(textRc.left + 1.f, textRc.top + 5.f),
+                                 Point2F(textRc.left + 1.f, textRc.bottom - 5.f), ink.Get(), 1.5f);
+                }
+            } else {
+                const float prefixW =
+                    measureSingleLineWidthDip(std::wstring_view(frame.clipboardQuery).substr(0, caretPos), 11.5f);
+                const float compW = measureSingleLineWidthDip(frame.clipboardComposition, 11.5f);
+                const float fullW = measureSingleLineWidthDip(displayed, 11.5f);
+                const float caretOffset = prefixW + compW;
+                const float scrollX = (caretOffset > availW - 4.f) ? (caretOffset - (availW - 4.f)) : 0.f;
+                dc->PushAxisAlignedClip(textRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                if (searchFocused && frame.clipboardSelectAll && !frame.clipboardQuery.empty()) {
+                    ink->SetColor(ColorF(0x38bdf8u));
+                    ink->SetOpacity(0.30f * ea);
+                    dc->FillRoundedRectangle(
+                        RoundedRect(RectF(textRc.left - scrollX, textRc.top + 4.f, textRc.left - scrollX + fullW + 2.f,
+                                          textRc.bottom - 4.f),
+                                    4.f, 4.f),
+                        ink.Get());
+                }
+                ComPtr<IDWriteTextFormat> searchFmt;
+                if (write &&
+                    SUCCEEDED(write->CreateTextFormat(familyOf(displayed), collection.Get(), DWRITE_FONT_WEIGHT_NORMAL,
+                                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.5f,
+                                                      i18n::dwriteLocale(), &searchFmt))) {
+                    searchFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    searchFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    searchFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    const D2D1_RECT_F scrolledRc =
+                        RectF(textRc.left - scrollX, textRc.top, textRc.right + 4096.f, textRc.bottom);
+                    ink->SetColor(ColorF(0xffffffu));
+                    ink->SetOpacity(ea);
+                    dc->DrawTextW(displayed.c_str(), static_cast<UINT32>(displayed.size()), searchFmt.Get(), scrolledRc,
+                                  ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                }
+                if (!frame.clipboardComposition.empty()) {
+                    const float ux0 = textRc.left + prefixW - scrollX;
+                    const float ux1 = ux0 + compW;
+                    const float uy = textRc.bottom - 5.f;
+                    ink->SetColor(ColorF(0x38bdf8u));
+                    ink->SetOpacity(0.92f * ea);
+                    dc->DrawLine(Point2F(ux0, uy), Point2F(ux1, uy), ink.Get(), 1.5f);
+                }
+                if (searchFocused && !frame.clipboardSelectAll) {
+                    const float caretX = textRc.left + caretOffset - scrollX;
+                    ink->SetColor(ColorF(0x38bdf8u));
+                    ink->SetOpacity(ea);
+                    dc->DrawLine(Point2F(caretX, textRc.top + 5.f), Point2F(caretX, textRc.bottom - 5.f), ink.Get(),
+                                 1.5f);
+                }
+                dc->PopAxisAlignedClip();
+            }
 
             // Live filter entries
             std::vector<size_t> filtered;
@@ -6157,6 +6247,10 @@ bool Renderer::draw(const Frame& frame) {
 }
 float Renderer::compactWidth(const Frame& frame) {
     return resources->compactWidth(frame);
+}
+float Renderer::measureTextWidthDip(std::wstring_view text, float fontSize) const {
+    if (!resources || paused) return 0.f;
+    return resources->measureSingleLineWidthDip(text, fontSize);
 }
 std::wstring Renderer::preview(const Frame& frame, const std::optional<ProgressPreview>& progress) {
     if (resources && !paused) return resources->preview(frame, progress);

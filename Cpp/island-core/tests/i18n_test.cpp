@@ -332,6 +332,105 @@ void testIslandEnUsZeroCjkGuardAndFormat() {
     island::i18n::setSystemLocaleOverrideForTest("");
 }
 
+void testCoreDynamicModulesEnUsAndZhCn() {
+    auto root = findRepoRoot();
+    EXPECT(!root.empty());
+    if (root.empty()) return;
+
+    // 1. Pin en-US and verify zero CJK leakage across Focus, Clipboard, Notifications, Shelf, OLE DnD, and Music.
+    island::i18n::setSystemLocaleOverrideForTest("en-US");
+    island::i18n::init(root, "en-US");
+    EXPECT(island::i18n::currentLocale() == "en-US");
+    const uint64_t enGen = island::i18n::localeGeneration();
+
+    // Focus subtitles, defaults, and errors
+    const auto enWorkflow =
+        island::i18n::trFormat("island.focus.subtitle.workflow", L"流程 · 第 {current} / {total} 阶段 · {stage}",
+                               {{L"current", L"1"},
+                                {L"total", L"3"},
+                                {L"stage", island::i18n::tr("island.focus.subtitle.waitingNext", L"等待下一阶段")}});
+    EXPECT(enWorkflow == L"Workflow \u00b7 Stage 1 / 3 \u00b7 Waiting for next stage");
+    EXPECT(!hasCjkCodePoint(enWorkflow));
+
+    const auto enPomo = island::i18n::trFormat(
+        "island.focus.subtitle.pomodoro", L"{phase} · 第 {round} / {rounds} 轮",
+        {{L"phase", island::i18n::tr("island.workflow.focus", L"专注")}, {L"round", L"2"}, {L"rounds", L"4"}});
+    EXPECT(enPomo == L"Focus \u00b7 Round 2 / 4");
+    EXPECT(!hasCjkCodePoint(enPomo));
+
+    for (const char* key : {
+             "island.focus.defaultName.workflow",
+             "island.focus.defaultName.pomodoro",
+             "island.focus.defaultName.stopwatch",
+             "island.focus.defaultName.countdown",
+             "island.focus.subtitle.stopwatch",
+             "island.focus.subtitle.countdown",
+             "island.focus.subtitle.pausedSuffix",
+             "island.focus.err.stageCount",
+             "island.focus.err.stageDuration",
+             "island.focus.err.unknownMode",
+             "island.focus.err.timerNotFound",
+             "island.focus.err.staleRevision",
+             "island.notice.app.timer",
+             "island.notice.app.todo",
+             "island.notice.app.device",
+             "island.notice.im.wechat",
+             "island.notice.im.wxwork",
+             "island.notice.im.feishu",
+             "island.notice.im.dingtalk",
+             "island.notice.newMessage",
+             "island.notice.newNotification",
+             "island.notice.status.paused",
+             "island.notice.status.denied",
+             "island.notice.status.allowed",
+             "island.notice.status.unavailable",
+             "island.notice.err.readFailed",
+             "island.shelf.type.folder",
+             "island.shelf.type.file",
+             "island.shelf.status.moving",
+             "island.shelf.status.copying",
+             "island.shelf.status.moved",
+             "island.shelf.status.copied",
+             "island.shelf.err.targetUnavailable",
+             "island.shelf.err.sourceMissing",
+             "island.shelf.err.transferPartialFailed",
+             "island.shelf.err.transferException",
+             "island.media.unavailable",
+             "island.media.idle",
+             "island.media.connecting",
+         }) {
+        const auto val = island::i18n::tr(key);
+        EXPECT(!val.empty() && !hasCjkCodePoint(val));
+    }
+
+    // Clipboard and Shelf formatted/badge catalog keys under en-US
+    EXPECT(island::i18n::tr("island.clipboard.files.empty") == L"Empty file list");
+    const auto enMultiFiles = island::i18n::trFormat("island.clipboard.files.multiple", L"{first} 等 {count} 个文件",
+                                                     {{L"first", L"report.pdf"}, {L"count", L"2"}});
+    EXPECT(enMultiFiles == L"report.pdf and 2 files" && !hasCjkCodePoint(enMultiFiles));
+    EXPECT(island::i18n::tr("island.clipboard.kind.text") == L"Text");
+    EXPECT(island::i18n::tr("island.clipboard.kind.image") == L"Image");
+    EXPECT(island::i18n::tr("island.clipboard.kind.files") == L"File");
+    EXPECT(island::i18n::tr("island.shelf.type.folder") == L"Folder");
+    EXPECT(island::i18n::tr("island.shelf.type.file") == L"File");
+    const auto enDirSize = island::i18n::trFormat("island.shelf.dirSizeText", L"{count} 项 · {size}",
+                                                  {{L"count", L"3"}, {L"size", L"1.2 MB"}});
+    EXPECT(enDirSize == L"3 items \u00b7 1.2 MB" && !hasCjkCodePoint(enDirSize));
+
+    // 2. Runtime switch to zh-CN increments localeGeneration and restores Chinese copy.
+    island::i18n::setSystemLocaleOverrideForTest("zh-CN");
+    island::i18n::setLanguage("zh-CN");
+    EXPECT(island::i18n::currentLocale() == "zh-CN");
+    EXPECT(island::i18n::localeGeneration() > enGen);
+    EXPECT(island::i18n::trFormat("island.clipboard.files.multiple", L"{first} 等 {count} 个文件",
+                                  {{L"first", L"report.pdf"}, {L"count", L"2"}}) ==
+           L"report.pdf \u7b49 2 \u4e2a\u6587\u4ef6");
+    EXPECT(island::i18n::tr("island.clipboard.kind.files") == L"\u6587\u4ef6");
+    EXPECT(island::i18n::tr("island.shelf.type.folder") == L"\u6587\u4ef6\u5939");
+    EXPECT(island::i18n::tr("island.media.idle") == L"\u6682\u65e0\u64ad\u653e");
+    island::i18n::setSystemLocaleOverrideForTest("");
+}
+
 } // namespace
 
 int main() {
@@ -342,6 +441,7 @@ int main() {
     testLocaleGenerationAndFastPath();
     testWidgetEnUsZeroCjkGuard();
     testIslandEnUsZeroCjkGuardAndFormat();
+    testCoreDynamicModulesEnUsAndZhCn();
     if (gFailures > 0) {
         std::cerr << gFailures << " test assertion(s) failed.\n";
         return 1;

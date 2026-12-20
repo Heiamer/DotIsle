@@ -758,7 +758,11 @@ struct QuickDialog::Impl {
         }
 
         if (wp == VK_BACK) {
-            state.backspace();
+            if (ctrl) {
+                state.deleteWordBackward();
+            } else {
+                state.backspace();
+            }
             updateLayoutAndPosition();
             syncUia();
             updateImePosition();

@@ -1,4 +1,5 @@
 #include "shelf.h"
+#include "i18n.h"
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
@@ -224,10 +225,10 @@ std::wstring extractDisplayName(std::wstring_view normalizedPath) {
 }
 
 std::wstring extractFileType(std::wstring_view normalizedPath, bool isDirectory) {
-    if (isDirectory) return L"文件夹";
+    if (isDirectory) return i18n::tr("island.shelf.type.folder", L"文件夹");
     fs::path p(normalizedPath);
     auto ext = p.extension().wstring();
-    if (ext.size() <= 1) return L"文件";
+    if (ext.size() <= 1) return i18n::tr("island.shelf.type.file", L"文件");
     ext.erase(ext.begin());
     for (auto& ch : ext) {
         ch = static_cast<wchar_t>(std::towupper(static_cast<wint_t>(ch)));

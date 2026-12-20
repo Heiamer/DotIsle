@@ -1,4 +1,5 @@
 #include "notifications.h"
+#include "i18n.h"
 #include <map>
 #include <regex>
 #include <set>
@@ -23,7 +24,8 @@ static bool known(View kind) {
 void Notifications::load(const Path& directory, unsigned days) {
     if (directory.empty()) return;
     history.load(directory / L"history.json", 16384, [](const Object& event) {
-        require(known(field(event, L"kind")) && event.GetNamedNumber(L"t") >= 0, L"历史记录格式无效");
+        require(known(field(event, L"kind")) && event.GetNamedNumber(L"t") >= 0,
+                i18n::trError("island.notice.err.invalidHistory", L"历史记录格式无效"));
         for (auto key : {L"appId", L"appName", L"title", L"body", L"date", L"clock"})
             event.GetNamedString(key);
     });
@@ -44,12 +46,12 @@ void Notifications::prune(unsigned days) {
         history.commit(next);
         invalidate();
     } catch (...) {
-        failure = L"历史记录清理失败";
+        failure = i18n::tr("island.notice.err.clearFailed", L"历史记录清理失败");
     }
 }
 
 void Notifications::clear(View kind) {
-    require(kind.empty() || known(kind), L"未知的通知分类");
+    require(kind.empty() || known(kind), i18n::trError("island.notice.err.unknownKind", L"未知的通知分类"));
     Array next;
     if (!kind.empty())
         for (auto event : history.items)
@@ -72,10 +74,10 @@ Array Notifications::list() const {
 
 Text Notifications::record(View kind, const Activity& card, const Tasks& clock, bool unread) {
     if (!history.error.empty() || !known(kind)) return {};
-    auto app = kind == L"timer"    ? L"计时"
-               : kind == L"todo"   ? L"待办"
-               : kind == L"device" ? L"设备"
-                                   : card.title.c_str();
+    Text app = kind == L"timer"    ? i18n::tr("island.notice.app.timer", L"计时")
+               : kind == L"todo"   ? i18n::tr("island.notice.app.todo", L"待办")
+               : kind == L"device" ? i18n::tr("island.notice.app.device", L"设备")
+                                   : card.title;
     auto id = kind == L"timer"        ? L"LyricIsland.Timer"
               : kind == L"todo"       ? L"LyricIsland.Todo"
               : kind == L"device"     ? L"LyricIsland.Device"
@@ -106,7 +108,7 @@ Text Notifications::record(View kind, const Activity& card, const Tasks& clock, 
         failure.clear();
         return recordId;
     } catch (...) {
-        failure = L"通知历史保存失败";
+        failure = i18n::tr("island.notice.err.saveFailed", L"通知历史保存失败");
         return {};
     }
 }
@@ -146,7 +148,7 @@ bool Notifications::markRead(View id) {
         failure.clear();
         return true;
     } catch (...) {
-        failure = L"通知历史保存失败";
+        failure = i18n::tr("island.notice.err.saveFailed", L"通知历史保存失败");
         return false;
     }
 }
@@ -170,7 +172,7 @@ bool Notifications::markAllRead() {
         failure.clear();
         return true;
     } catch (...) {
-        failure = L"通知历史保存失败";
+        failure = i18n::tr("island.notice.err.saveFailed", L"通知历史保存失败");
         return false;
     }
 }
@@ -193,7 +195,7 @@ bool Notifications::dismiss(View id) {
         failure.clear();
         return true;
     } catch (...) {
-        failure = L"通知历史保存失败";
+        failure = i18n::tr("island.notice.err.saveFailed", L"通知历史保存失败");
         return false;
     }
 }
@@ -252,7 +254,7 @@ static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName,
     std::ranges::transform(file, file.begin(), towlower);
     if (file == L"wechat.exe" || file == L"weixin.exe") {
         appId = L"WeChat";
-        appName = L"微信";
+        appName = i18n::tr("island.notice.im.wechat", L"微信");
         settingKey = L"WeChatMessageHintsEnabled";
         return true;
     }
@@ -276,19 +278,19 @@ static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName,
     }
     if (file == L"wxwork.exe") {
         appId = L"WXWork";
-        appName = L"企业微信";
+        appName = i18n::tr("island.notice.im.wxwork", L"企业微信");
         settingKey = L"WeComMessageHintsEnabled";
         return true;
     }
     if (file == L"feishu.exe" || file == L"lark.exe") {
         appId = L"Feishu";
-        appName = L"飞书";
+        appName = i18n::tr("island.notice.im.feishu", L"飞书");
         settingKey = L"FeishuMessageHintsEnabled";
         return true;
     }
     if (file == L"dingtalk.exe") {
         appId = L"DingTalk";
-        appName = L"钉钉";
+        appName = i18n::tr("island.notice.im.dingtalk", L"钉钉");
         settingKey = L"DingTalkMessageHintsEnabled";
         return true;
     }
@@ -303,7 +305,7 @@ void Notifications::stop() {
     listener.reset();
     queue.clear();
     access = L"off";
-    message = L"应用通知已暂停";
+    message = i18n::tr("island.notice.status.paused", L"应用通知已暂停");
     retry = 0;
 }
 
@@ -426,7 +428,7 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
                         card.card = Card::notice;
                         card.id = imId;
                         card.title = imName;
-                        card.detail = L"有新消息";
+                        card.detail = i18n::tr("island.notice.newMessage", L"有新消息");
                         queue.push_back(std::move(card));
                     }
                 }
@@ -452,7 +454,7 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
             }
             if (st != UserNotificationListenerAccessStatus::Allowed) {
                 access = L"denied";
-                message = L"仅启用任务栏消息提醒（Windows 通知未授权）";
+                message = i18n::tr("island.notice.status.denied", L"仅启用任务栏消息提醒（Windows 通知未授权）");
                 retry = now + 30000;
                 return;
             }
@@ -462,7 +464,8 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
         }
         auto state = listener->pending.Status();
         if (state == AsyncStatus::Started && now - listener->started < 400) return;
-        if (state != AsyncStatus::Completed) throw L"读取 Windows 通知失败";
+        if (state != AsyncStatus::Completed)
+            throw i18n::trError("island.notice.err.readFailed", L"读取 Windows 通知失败");
         auto items = listener->pending.GetResults();
         listener->pending = nullptr;
         std::set<std::pair<unsigned, int64_t>> current;
@@ -483,7 +486,7 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
                 card.card = Card::notice;
                 card.id = source;
                 card.title = label;
-                card.detail = L"收到一条新通知";
+                card.detail = i18n::tr("island.notice.newNotification", L"收到一条新通知");
                 try {
                     if (auto visual = item.Notification().Visual()) {
                         if (auto binding = visual.GetBinding(KnownNotificationBindings::ToastGeneric())) {
@@ -512,7 +515,7 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
         listener->seen.swap(current);
         listener->seeded = true;
         access = L"allowed";
-        message = L"已连接 Windows 通知，仅显示来源应用";
+        message = i18n::tr("island.notice.status.allowed", L"已连接 Windows 通知，仅显示来源应用");
         retry = now + 1000;
     } catch (...) {
         if (listener) {
@@ -521,7 +524,7 @@ void Notifications::poll(const Object& config, ULONGLONG now) {
             listener->source = nullptr;
         }
         access = L"unavailable";
-        message = L"仅启用任务栏消息提醒（Windows 通知接口不可用）";
+        message = i18n::tr("island.notice.status.unavailable", L"仅启用任务栏消息提醒（Windows 通知接口不可用）");
         retry = now + 30000;
     }
 }

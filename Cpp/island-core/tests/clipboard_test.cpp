@@ -1,4 +1,5 @@
 #include "clipboard.h"
+#include "i18n.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -276,6 +277,50 @@ int main() {
               "orphaned sidecar blob file deleted after unpin");
 
         std::filesystem::remove_all(blobDir, ec);
+    }
+
+    // 7. Live localization for clipboard previews and badges (en-US zero-CJK & zh-CN switch)
+    {
+        auto findRepoRoot = []() -> std::filesystem::path {
+#ifdef DOTISLE_REPO_ROOT
+            {
+                std::filesystem::path configured(DOTISLE_REPO_ROOT);
+                if (std::filesystem::is_regular_file(configured / "Assets" / "Locales" / "zh-CN.json")) {
+                    return configured;
+                }
+            }
+#endif
+            auto cur = std::filesystem::current_path();
+            for (int i = 0; i < 6; ++i) {
+                if (std::filesystem::is_regular_file(cur / "Assets" / "Locales" / "zh-CN.json")) {
+                    return cur;
+                }
+                if (!cur.has_parent_path() || cur == cur.parent_path()) break;
+                cur = cur.parent_path();
+            }
+            return {};
+        };
+        const auto root = findRepoRoot();
+        CHECK(!root.empty(), "7. repo root found for locale catalog");
+        if (!root.empty()) {
+            island::i18n::setSystemLocaleOverrideForTest("en-US");
+            island::i18n::init(root, "en-US");
+            CHECK(clipboardMakeFilesPreview({}) == L"Empty file list", "7. en-US empty files preview");
+            CHECK(clipboardMakeFilesPreview({L"C:\\a\\report.pdf", L"C:\\a\\notes.md"}) == L"report.pdf and 2 files",
+                  "7. en-US multi-file preview");
+            CHECK(clipboardMakeImagePreview(1920, 1080, 204800).starts_with(L"Image 1920"), "7. en-US image preview");
+            CHECK(clipboardKindBadge(ClipboardKind::text) == L"Text", "7. en-US text badge");
+            CHECK(clipboardKindBadge(ClipboardKind::image) == L"Image", "7. en-US image badge");
+            CHECK(clipboardKindBadge(ClipboardKind::files) == L"File", "7. en-US files badge");
+
+            island::i18n::setSystemLocaleOverrideForTest("zh-CN");
+            island::i18n::setLanguage("zh-CN");
+            CHECK(clipboardMakeFilesPreview({L"C:\\a\\report.pdf", L"C:\\a\\notes.md"}) ==
+                      L"report.pdf \u7b49 2 \u4e2a\u6587\u4ef6",
+                  "7. zh-CN multi-file preview");
+            CHECK(clipboardKindBadge(ClipboardKind::files) == L"\u6587\u4ef6", "7. zh-CN files badge");
+            island::i18n::setSystemLocaleOverrideForTest("");
+        }
     }
 
     if (g_failures == 0) {
