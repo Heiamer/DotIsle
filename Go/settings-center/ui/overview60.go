@@ -264,47 +264,6 @@ func overview60Columns(w, ts float32, preferred int) int {
 
 func (a *App) overviewStatusBar60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
 	ts := textScale(c)
-	compact := w/ts < 760
-	h := float32(60)
-	if compact {
-		h = 104
-	}
-	if ts > 1.01 {
-		h = max(h, h*(1+(ts-1)*0.35))
-	}
-	card60(c, t, x, y, w, h, themes.RadiusCard60)
-
-	st := a.healthStatus60()
-	dotColor := st.semanticColor(t)
-	cfg := a.persistentConfigSnapshot()
-	stripOn := persistentStr(cfg, "mode", "active_only") != "active_only"
-
-	// Left: live status summary
-	dotY := float32(26)
-	if compact {
-		dotY = 22
-	}
-	ui.Box(c).Absolute().Left(x + 20).Top(y + dotY).Width(8).Height(8).Radius(4).Background(Col(dotColor)).IgnoreInput(true)
-	statusText := st.label
-	if a.Connected && st.level == healthHealthy {
-		if stripOn {
-			statusText = "灵动岛运行中 · 屏幕小条已开启"
-		} else {
-			statusText = "灵动岛运行中 · 随时待命"
-		}
-	}
-	statusMaxW := max(float32(120), w-440)
-	if compact {
-		statusMaxW = max(float32(120), w-44)
-	}
-	label60(c, statusText, x+36, y+dotY-6, themes.FontBodyM, t.text, 500, statusMaxW)
-
-	// Right / Second row: quick toggles + direct navigation pills
-	btnH := max(float32(32), LineHeight(13*ts)+12)
-	btnY := y + (h-btnH)/2
-	if compact {
-		btnY = y + h - btnH - 12
-	}
 	settingsW := min(float32(108)*ts, max(float32(84), textWidth60("全部设置", 13*ts)+28))
 	islandW := min(float32(118)*ts, max(float32(92), textWidth60("灵动岛配置", 13*ts)+28))
 	themeLabel := "浅色外观"
@@ -314,6 +273,48 @@ func (a *App) overviewStatusBar60(c *ui.Context, t *tokens60, x, y, w float32) f
 	themeW := min(float32(104)*ts, max(float32(84), textWidth60(themeLabel, 13*ts)+26))
 	stripLabel := "常驻小条"
 	stripW := min(float32(104)*ts, max(float32(84), textWidth60(stripLabel, 13*ts)+26))
+	totalBtnW := settingsW + islandW + themeW + stripW + 24
+
+	compact := w < totalBtnW+240
+	btnH := max(float32(30), LineHeight(13*ts)+10)
+	h := max(float32(52), btnH+20)
+	if compact {
+		h = max(float32(92), LineHeight(themes.FontBodyM*ts)+btnH+36)
+	}
+	card60(c, t, x, y, w, h, themes.RadiusCard60)
+
+	st := a.healthStatus60()
+	dotColor := st.semanticColor(t)
+	cfg := a.persistentConfigSnapshot()
+	stripOn := persistentStr(cfg, "mode", "active_only") != "active_only"
+
+	// Left: live status summary
+	statusLineH := LineHeight(themes.FontBodyM * ts)
+	statusY := y + (h-statusLineH)/2
+	if compact {
+		statusY = y + 14
+	}
+	dotY := statusY + max(float32(4), (statusLineH-8)/2)
+	ui.Box(c).Absolute().Left(x + 20).Top(dotY).Width(8).Height(8).Radius(4).Background(Col(dotColor)).IgnoreInput(true)
+	statusText := st.label
+	if a.Connected && st.level == healthHealthy {
+		if stripOn {
+			statusText = "灵动岛运行中 · 屏幕小条已开启"
+		} else {
+			statusText = "灵动岛运行中 · 随时待命"
+		}
+	}
+	statusMaxW := max(float32(80), (x+w-16-totalBtnW-12)-(x+36))
+	if compact {
+		statusMaxW = max(float32(120), w-52)
+	}
+	label60(c, statusText, x+36, statusY, themes.FontBodyM, t.text, 500, statusMaxW)
+
+	// Right / Second row: quick toggles + direct navigation pills
+	btnY := y + (h-btnH)/2
+	if compact {
+		btnY = y + h - btnH - 12
+	}
 
 	curRight := x + w - 16
 	if curRight-settingsW >= x+16 {
@@ -359,8 +360,9 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	cursor := y
 	if !a.layout.QuickStartDismissed {
 		cursor += a.quickStartBanner60(c, &t, x, cursor, w) + gap
+	} else {
+		cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
 	}
-	cursor += a.overviewStatusBar60(c, &t, x, cursor, w) + gap
 	visible := a.visibleCards60()
 	if len(visible) == 0 {
 		label60(c, "没有显示的概览卡片", x, cursor+18, 14, t.secondary, 400, w)

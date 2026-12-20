@@ -113,7 +113,7 @@ func (a *App) markSettingControl(c *ui.Context, p *Palette, targetID string, x, 
 		c.After(remaining)
 	}
 	t := theme60(p)
-	ui.Box(c).Key("setting-highlight-"+targetID).Absolute().Left(x-2).Top(y-2).Width(w+4).Height(h+4).
+	ui.Box(c.Key("setting-highlight-"+targetID)).Absolute().Left(x-2).Top(y-2).Width(w+4).Height(h+4).
 		Radius(14).Background(AlphaCol(t.blue, 0.10*alpha)).Border(2, AlphaCol(t.blue, 0.85*alpha)).
 		IgnoreInput(true).Label("高亮设置 " + targetID)
 }
@@ -156,7 +156,7 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 	category, group, section := settingGroupForTab(settingLeaf(a.SettingsTab))
 	ts := textScale(c)
 
-	panel := ui.Box(c).Key("settings-in-shell").Absolute().Left(0).Top(0).Width(w).Height(h).Label("点屿设置视图")
+	panel := ui.Box(c.Key("settings-in-shell")).Absolute().Left(0).Top(0).Width(w).Height(h).Label("点屿设置视图")
 	panel.Children(func() {
 		top := float32(0)
 
@@ -262,12 +262,8 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 		}
 
 		// 4. COUI 17 PreferenceCategory header + subtitle.
-		subY := top + 24
-		nextTop := top + 46
-		if ts > 1.01 {
-			subY = top + LineHeight(themes.FontHeadlineXS*ts) + 4
-			nextTop = subY + LineHeight(themes.FontBodyXS*ts) + 10
-		}
+		subY := top + max(float32(24), LineHeight(themes.FontHeadlineXS*ts)+4)
+		nextTop := subY + max(float32(22), LineHeight(themes.FontBodyXS*ts)+10)
 		heading60(c, group.name+" · "+section.name, 4, top, themes.FontHeadlineXS, t.text, max(float32(120), w-8))
 		label60(c, section.detail, 4, subY, themes.FontBodyXS, t.secondary, 400, max(float32(120), w-8))
 		top = nextTop
@@ -307,7 +303,7 @@ func (a *App) settingsCategoryBar(c *ui.Context, t *tokens60, active int, x, y, 
 		tab := cat.sections[0].tab
 		selected := i == active
 		labelText := cat.name
-		bw := min(w, textWidth60(labelText, themes.FontBodyS*ts)+42)
+		bw := min(w, textWidth60(labelText, themes.FontBodyS*ts)+46)
 		if left > x && left+bw > x+w {
 			left, y = x, y+pillH+6
 		}

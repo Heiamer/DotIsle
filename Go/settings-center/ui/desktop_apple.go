@@ -145,7 +145,7 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		if v := float32(176) / float32(dims[1]); v < scale {
 			scale = v
 		}
-		stage := ui.ButtonBase(c).Key("select-" + entry.kind + ":" + size).Absolute().Left(xx + 12).Top(yy + 12).
+		stage := ui.ButtonBase(c.Key("select-" + entry.kind + ":" + size)).Absolute().Left(xx + 12).Top(yy + 12).
 			Width(cw - 24).Height(184).Radius(stageRadius).Background(Col(stageColor)).Cursor(ui.CursorPointer)
 		if selected {
 			stage.Border(2, Col(accent))

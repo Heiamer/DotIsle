@@ -216,7 +216,7 @@ func persistentSegBar(c *ui.Context, p *Palette, key string, x, y, w float32, it
 		it := it
 		sx := x + 3 + float32(i)*segW
 		sel := current == it[1]
-		btn := ui.ButtonBase(c).Key(key + "-" + it[1]).Absolute().Left(sx).Top(y + 3).Width(segW).Height(h - 6).
+		btn := ui.ButtonBase(c.Key(key + "-" + it[1])).Absolute().Left(sx).Top(y + 3).Width(segW).Height(h - 6).
 			Radius((h - 6) / 2).Label(it[0]).Cursor(ui.CursorPointer)
 		if sel {
 			btn.Background(Col(activeCol))
@@ -420,7 +420,7 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			Label(c, persistentWidgetDesc(wid), ix+14, ry+27, 11, s.OnSurfaceVariant, false, innerW-136)
 
 			// 上移 / 下移排序按钮
-			upBtn := ui.ButtonBase(c).Key("pm-up-" + wid).Absolute().Left(ix + innerW - 112).Top(ry + 14).Width(24).Height(24).Radius(12).Label("上移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
+			upBtn := ui.ButtonBase(c.Key("pm-up-" + wid)).Absolute().Left(ix + innerW - 112).Top(ry + 14).Width(24).Height(24).Radius(12).Label("上移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if idx == 0 {
 				upBtn.Disabled(true).Opacity(0.35)
 			}
@@ -431,7 +431,7 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			}
 			upBtn.Children(func() { CenteredText(c, "↑", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
-			dnBtn := ui.ButtonBase(c).Key("pm-dn-" + wid).Absolute().Left(ix + innerW - 86).Top(ry + 14).Width(24).Height(24).Radius(12).Label("下移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
+			dnBtn := ui.ButtonBase(c.Key("pm-dn-" + wid)).Absolute().Left(ix + innerW - 86).Top(ry + 14).Width(24).Height(24).Radius(12).Label("下移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if idx == len(widgets)-1 {
 				dnBtn.Disabled(true).Opacity(0.35)
 			}
@@ -443,7 +443,7 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			dnBtn.Children(func() { CenteredText(c, "↓", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
 			// 显示开关（使用通过 WCAG 校验的主题令牌）
-			enBtn := ui.ButtonBase(c).Key("pm-en-" + wid).Absolute().Left(ix + innerW - 64).Top(ry + 14).Width(44).Height(24).
+			enBtn := ui.ButtonBase(c.Key("pm-en-" + wid)).Absolute().Left(ix + innerW - 64).Top(ry + 14).Width(44).Height(24).
 				Radius(12).Background(Col(boolColor(en, s.Primary, s.Outline))).Label("显示 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if enBtn.Clicked() {
 				item["enabled"] = !en
