@@ -176,7 +176,8 @@ bool writeWindowsAutoStartImpl(bool enabled, const std::filesystem::path& exeDir
     LSTATUS status = ERROR_SUCCESS;
     if (enabled) {
         std::filesystem::path target = exeDir / L"LyricIsland.exe";
-        if (!std::filesystem::is_regular_file(target)) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(target, ec) || ec) {
             wchar_t selfPath[32768]{};
             GetModuleFileNameW(nullptr, selfPath, ARRAYSIZE(selfPath));
             target = std::filesystem::path(selfPath);
@@ -241,7 +242,8 @@ bool openDirectoryInExplorerImpl(const std::filesystem::path& dir, HWND hwnd) {
 
 bool launchStandaloneUpdaterImpl(const std::filesystem::path& exeDir, std::string& outMessage) {
     const std::filesystem::path updaterExe = exeDir / L"DotIsle.Updater.exe";
-    if (!std::filesystem::is_regular_file(updaterExe)) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(updaterExe, ec) || ec) {
         outMessage = i18n::tr("cc.runtime.updater_not_found", "未找到同目录更新程序 DotIsle.Updater.exe");
         return false;
     }
@@ -261,7 +263,8 @@ bool launchStandaloneUpdaterImpl(const std::filesystem::path& exeDir, std::strin
 
 bool launchIslandCoreImpl(const std::filesystem::path& exeDir, std::string& outMessage) {
     const std::filesystem::path islandExe = exeDir / L"LyricIsland.exe";
-    if (!std::filesystem::is_regular_file(islandExe)) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(islandExe, ec) || ec) {
         outMessage = i18n::tr("cc.runtime.island_not_found", "未找到同目录主程序 LyricIsland.exe");
         return false;
     }
@@ -463,7 +466,7 @@ std::filesystem::path resolveDataDirectory(const std::filesystem::path& exeDir, 
     if (!envDataDir.empty()) return envDataDir;
 
     std::error_code ec;
-    if (!exeDir.empty() && std::filesystem::exists(exeDir / "Portable.json", ec)) {
+    if (!exeDir.empty() && std::filesystem::exists(exeDir / "Portable.json", ec) && !ec) {
         return exeDir / "Data";
     }
     if (!exeDir.empty()) {

@@ -679,6 +679,43 @@ int main() {
         CC_CHECK(!state.live.imFeedback.empty() && !containsCjk(state.live.imFeedback));
     }
 
+    // 9. std::filesystem exception safety on abnormal / invalid paths (must never throw filesystem_error)
+    {
+        const fs::path blockingFile = root / "not_a_directory_file";
+        {
+            std::ofstream ofs(blockingFile, std::ios::binary | std::ios::trunc);
+            ofs << "blocker";
+        }
+        // Using a regular file as a parent directory triggers ENOTDIR on POSIX and invalid path errors on Windows.
+        const fs::path impossibleExeDir = blockingFile / "nested_child";
+        const std::string longSegment(300, 'x');
+        const fs::path absurdPath = root / longSegment / longSegment / longSegment / longSegment;
+
+        bool threw = false;
+        try {
+            const auto resolved1 = resolveDataDirectory(impossibleExeDir, {}, {}, root / "appdata_fallback");
+            CC_CHECK(resolved1 == root / "appdata_fallback" / "DotIsle" / "V3");
+
+            const auto resolved2 = resolveDataDirectory(absurdPath, {}, {}, root / "appdata_fallback");
+            CC_CHECK(resolved2 == root / "appdata_fallback" / "DotIsle" / "V3");
+
+            ControlCenterState dummyState{};
+            CC_CHECK(!writeOfflineDiagnosticsFile(dummyState, impossibleExeDir).has_value());
+
+            PlatformOps nativeOps = makeNativePlatformOps(impossibleExeDir, nullptr);
+            std::string msg;
+            CC_CHECK(!nativeOps.launchUpdater(msg));
+            CC_CHECK(!msg.empty());
+            msg.clear();
+            CC_CHECK(!nativeOps.launchIsland(msg));
+            CC_CHECK(!msg.empty());
+            CC_CHECK(!nativeOps.openDirectory(impossibleExeDir));
+        } catch (...) {
+            threw = true;
+        }
+        CC_CHECK(!threw);
+    }
+
     fs::remove_all(root, ec);
     std::cout << "runtime_bridge_test PASSED\n";
     return 0;

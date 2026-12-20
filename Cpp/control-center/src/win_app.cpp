@@ -147,6 +147,17 @@ WinApp::WinApp() {
         PlatformOps liveOps = makeNativePlatformOps(currentExeDir(), hwnd_);
         return liveOps.openDirectory ? liveOps.openDirectory(dir) : false;
     };
+    ops.pickBackupSavePath = [this](const std::filesystem::path& defaultDir,
+                                    const std::string& suggestedFilename) -> std::optional<std::filesystem::path> {
+        PlatformOps liveOps = makeNativePlatformOps(currentExeDir(), hwnd_);
+        if (!liveOps.pickBackupSavePath) return std::nullopt;
+        return liveOps.pickBackupSavePath(defaultDir, suggestedFilename);
+    };
+    ops.pickBackupOpenPath = [this](const std::filesystem::path& defaultDir) -> std::optional<std::filesystem::path> {
+        PlatformOps liveOps = makeNativePlatformOps(currentExeDir(), hwnd_);
+        if (!liveOps.pickBackupOpenPath) return std::nullopt;
+        return liveOps.pickBackupOpenPath(defaultDir);
+    };
     ops.showWindow = [this]() { showAndActivateWindow(); };
     ops.onThemeChanged = [this]() { applyDwmBackdrop(); };
     ops.onLanguageChanged = [this]() { updateWindowTitle(); };

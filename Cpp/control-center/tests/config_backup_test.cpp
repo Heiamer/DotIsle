@@ -1,5 +1,6 @@
 #include "cc/config_backup.h"
 #include "cc/controller.h"
+#include "cc/i18n.h"
 #include "cc/ipc_client.h"
 #include "cc/runtime_bridge.h"
 
@@ -27,6 +28,34 @@ void writeFileText(const std::filesystem::path& path, std::string_view text) {
     }
     std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
     ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+std::filesystem::path locateRepoLocalesDir() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::path(__FILE__).parent_path();
+    for (int i = 0; i < 6 && !dir.empty(); ++i) {
+        fs::path candidate = dir / "Assets" / "Locales";
+        if (fs::exists(candidate / "zh-CN.json") && fs::exists(candidate / "en-US.json")) {
+            return candidate;
+        }
+        dir = dir.parent_path();
+    }
+    return {};
+}
+
+bool containsCjk(std::string_view utf8) {
+    for (std::size_t i = 0; i + 2 < utf8.size(); ++i) {
+        const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
+        const unsigned char b1 = static_cast<unsigned char>(utf8[i + 1]);
+        const unsigned char b2 = static_cast<unsigned char>(utf8[i + 2]);
+        if ((b0 & 0xF0u) == 0xE0u && (b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+            const unsigned int cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+            if ((cp >= 0x4E00u && cp <= 0x9FFFu) || (cp >= 0x3400u && cp <= 0x4DBFu)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -298,6 +327,76 @@ int main() {
         clickId("btn_sys_backup_restore_latest");
         CC_CHECK(reloadSettingsCalls == 2);
         CC_CHECK(state.store.settings().compactWidth == 260);
+    }
+
+    // 7. en-US localization of backup validation errors & operation messages (zero CJK leakage)
+    {
+        const fs::path localesDir = locateRepoLocalesDir();
+        CC_CHECK(!localesDir.empty());
+        CC_CHECK(i18n::loadFromLocalesDir(localesDir));
+        i18n::setLanguage("en-US");
+
+        const auto checkEnglishText = [](const std::string& text) { return !text.empty() && !containsCjk(text); };
+
+        CC_CHECK(checkEnglishText(validateBackupJson("").error));
+        CC_CHECK(checkEnglishText(validateBackupJson("{bad").error));
+        CC_CHECK(checkEnglishText(validateBackupJson(R"({"unrelated":true})").error));
+        CC_CHECK(checkEnglishText(validateBackupFile({}).error));
+        CC_CHECK(checkEnglishText(validateBackupFile(root / "nonexistent_backup.json").error));
+
+        JsonValue badVer = JsonValue::object();
+        badVer.set("schemaVersion", 99);
+        badVer.set("app", "DotIsle");
+        badVer.set("files", JsonValue::object());
+        badVer.set("checksum", std::string(64, '0'));
+        const auto badVerRes = validateBackupJson(stringifyJson(badVer));
+        CC_CHECK(!badVerRes.valid && checkEnglishText(badVerRes.error));
+        CC_CHECK(badVerRes.error.find("99") != std::string::npos);
+
+        JsonValue evilFiles = JsonValue::object();
+        evilFiles.set("settings.json", JsonValue::object());
+        evilFiles.set("../escape.json", JsonValue::object());
+        JsonValue evilEnv = JsonValue::object();
+        evilEnv.set("schemaVersion", 1);
+        evilEnv.set("app", "DotIsle");
+        evilEnv.set("files", evilFiles);
+        evilEnv.set("checksum", sha256Hex(stringifyJson(evilFiles, false)));
+        const auto evilRes = validateBackupJson(stringifyJson(evilEnv));
+        CC_CHECK(!evilRes.valid && checkEnglishText(evilRes.error));
+        CC_CHECK(evilRes.error.find("../escape.json") != std::string::npos);
+
+        const fs::path enDataDir = root / "en_us_backup_case";
+        fs::create_directories(enDataDir, ec);
+        SettingsStore enStore{};
+        enStore.settings().language = "en-US";
+        enStore.settings().compactWidth = 310;
+        CC_CHECK(enStore.saveToFile(enDataDir / "settings.json"));
+
+        // Empty dataDir / targetPath error messages
+        CC_CHECK(checkEnglishText(exportConfigBackup({}, root / "x.json").error));
+        CC_CHECK(checkEnglishText(exportConfigBackup(enDataDir, {}).error));
+        CC_CHECK(checkEnglishText(createAutoBackup({}, "pre-import").error));
+        CC_CHECK(checkEnglishText(importConfigBackup({}, root / "x.json", enStore).error));
+        CC_CHECK(checkEnglishText(resetConfigToDefaults({}, enStore).error));
+        CC_CHECK(checkEnglishText(restoreLatestBackup({}, enStore).error));
+        CC_CHECK(checkEnglishText(restoreLatestBackup(enDataDir, enStore).error));
+
+        // Export -> Reset -> Import -> RestoreLatest success messages
+        const fs::path enExportPath = root / "en-manual-export.json";
+        const auto expRes = exportConfigBackup(enDataDir, enExportPath, &enStore);
+        CC_CHECK(expRes.success && checkEnglishText(expRes.message));
+        CC_CHECK(expRes.message.find("en-manual-export.json") != std::string::npos);
+
+        const auto resetRes = resetConfigToDefaults(enDataDir, enStore);
+        CC_CHECK(resetRes.success && checkEnglishText(resetRes.message));
+
+        const auto impRes = importConfigBackup(enDataDir, enExportPath, enStore);
+        CC_CHECK(impRes.success && checkEnglishText(impRes.message));
+
+        const auto restoreRes = restoreLatestBackup(enDataDir, enStore);
+        CC_CHECK(restoreRes.success && checkEnglishText(restoreRes.message));
+
+        i18n::setLanguage("zh-CN");
     }
 
     fs::remove_all(root, ec);
