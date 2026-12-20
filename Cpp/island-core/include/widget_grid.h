@@ -11,6 +11,13 @@ using surface_layout::extent;
 using surface_layout::gap;
 using surface_layout::pitch;
 
+/// Returns true if any edge of bounds extends outside a valid work area.
+/// Supports negative coordinates on left-side monitors without falsely clamping valid positions.
+[[nodiscard]] constexpr bool isOutsideWorkArea(RECT bounds, RECT work) noexcept {
+    if (work.right <= work.left || work.bottom <= work.top) return false;
+    return bounds.left < work.left || bounds.top < work.top || bounds.right > work.right || bounds.bottom > work.bottom;
+}
+
 // Round absolute grid lines, not individual steps, at fractional zoom levels.
 inline RECT place(RECT work, POINT desired, SIZE size, float scale, std::span<const RECT> occupied, bool pack,
                   bool locked = false) {

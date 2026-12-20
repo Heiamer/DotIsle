@@ -50,6 +50,7 @@ struct SurfaceVisibilityInputs {
     bool snapPreviewTop = false;
 
     bool suspended = false;
+    bool primaryFullscreenSuspended = false;
     bool reset = false;
     bool renderBreakerTripped = false;
 };
@@ -111,11 +112,13 @@ evaluateSurfaceVisibility(const SurfaceVisibilityInputs& in) noexcept {
     out.mainHiddenForSide = in.sideDockActive && in.card != Card::notice && !in.snapPreviewTop &&
                             (in.sideShown || out.sideIdleHidden || out.islandQuietHidden);
 
-    // 5. 主岛与副屏统一暂停态
-    out.paused = in.suspended || out.mainHiddenForTaskbar || out.mainHiddenForSide ||
-                 (!in.snapPreviewTop && out.islandQuietHidden);
+    // 5. 主岛与副屏统一暂停态（仅主屏全屏挂起不影响副屏灵动岛，副屏由 MultiMonitorCoordinator 逐屏独立隐藏）
+    const bool dockedOrQuietPaused =
+        out.mainHiddenForTaskbar || out.mainHiddenForSide || (!in.snapPreviewTop && out.islandQuietHidden);
+    const bool globalPaused = in.suspended || dockedOrQuietPaused;
+    out.paused = globalPaused || in.primaryFullscreenSuspended;
     out.renderPaused = out.paused || in.renderBreakerTripped;
-    out.secondarySuspended = in.reset || out.renderPaused;
+    out.secondarySuspended = in.reset || globalPaused || in.renderBreakerTripped;
     return out;
 }
 

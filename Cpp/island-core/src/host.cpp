@@ -16,6 +16,7 @@
 #include "floating_menu.h"
 #include "activity_pills.h"
 #include "taskbar.h"
+#include "fullscreen_detector.h"
 #include "surface_visibility.h"
 #include "sidedock.h"
 #include "single_pointer.h"
@@ -63,22 +64,73 @@ static bool isSystemDarkTheme() {
     return true;
 }
 
-static bool fullscreenOn(HWND window) {
+static fullscreen_detector::NotificationState mapNotificationState(QUERY_USER_NOTIFICATION_STATE state) noexcept {
+    switch (state) {
+    case QUNS_NOT_PRESENT:
+        return fullscreen_detector::NotificationState::NotPresent;
+    case QUNS_BUSY:
+        return fullscreen_detector::NotificationState::Busy;
+    case QUNS_RUNNING_D3D_FULL_SCREEN:
+        return fullscreen_detector::NotificationState::RunningD3DFullScreen;
+    case QUNS_PRESENTATION_MODE:
+        return fullscreen_detector::NotificationState::PresentationMode;
+    case QUNS_ACCEPTS_NOTIFICATIONS:
+        return fullscreen_detector::NotificationState::AcceptsNotifications;
+    case QUNS_QUIET_TIME:
+        return fullscreen_detector::NotificationState::QuietTime;
+    case QUNS_APP:
+        return fullscreen_detector::NotificationState::App;
+    default:
+        return fullscreen_detector::NotificationState::Unknown;
+    }
+}
+
+static HMONITOR detectFullscreenMonitor(HWND window) {
     HWND foreground = GetForegroundWindow();
-    if (!foreground || foreground == window || foreground == GetShellWindow() || IsIconic(foreground)) return false;
+    if (!foreground || foreground == window || foreground == GetShellWindow() || IsIconic(foreground)) return nullptr;
+
     wchar_t name[128]{};
-    GetClassNameW(foreground, name, ARRAYSIZE(name));
-    if (!wcscmp(name, L"Progman") || !wcscmp(name, L"WorkerW") || !wcscmp(name, L"Shell_TrayWnd")) return false;
-    RECT rect{};
+    const int nameLen = GetClassNameW(foreground, name, ARRAYSIZE(name));
+    const std::wstring_view className =
+        nameLen > 0 ? std::wstring_view(name, static_cast<std::size_t>(nameLen)) : std::wstring_view{};
+
+    HMONITOR fgMonitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
+    if (!fgMonitor) return nullptr;
+
     MONITORINFO info{};
     info.cbSize = sizeof(info);
-    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info) ||
-        !GetClientRect(foreground, &rect))
-        return false;
-    MapWindowPoints(foreground, nullptr, reinterpret_cast<POINT*>(&rect), 2);
-    auto monitor = info.rcMonitor;
-    return rect.left <= monitor.left && rect.top <= monitor.top && rect.right >= monitor.right &&
-           rect.bottom >= monitor.bottom;
+    const bool hasMonitorBounds = (GetMonitorInfoW(fgMonitor, &info) != FALSE);
+
+    RECT rect{};
+    bool hasWindowBounds =
+        SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect)));
+    if (!hasWindowBounds) {
+        hasWindowBounds = (GetWindowRect(foreground, &rect) != FALSE);
+    }
+
+    QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
+    const bool hasNotificationState = SUCCEEDED(SHQueryUserNotificationState(&quns));
+
+    fullscreen_detector::FullscreenEvalInput evalIn{};
+    evalIn.hasForeground = true;
+    evalIn.isSelfOrShell = false;
+    evalIn.isIconic = false;
+    evalIn.className = className;
+    evalIn.hasWindowBounds = hasWindowBounds;
+    if (hasWindowBounds) {
+        evalIn.windowBounds = {static_cast<std::int32_t>(rect.left), static_cast<std::int32_t>(rect.top),
+                               static_cast<std::int32_t>(rect.right), static_cast<std::int32_t>(rect.bottom)};
+    }
+    evalIn.hasMonitorBounds = hasMonitorBounds;
+    if (hasMonitorBounds) {
+        evalIn.monitorBounds = {
+            static_cast<std::int32_t>(info.rcMonitor.left), static_cast<std::int32_t>(info.rcMonitor.top),
+            static_cast<std::int32_t>(info.rcMonitor.right), static_cast<std::int32_t>(info.rcMonitor.bottom)};
+    }
+    evalIn.hasNotificationState = hasNotificationState;
+    evalIn.notificationState = mapNotificationState(quns);
+
+    return fullscreen_detector::evaluateForegroundFullscreen(evalIn) ? fgMonitor : nullptr;
 }
 
 static std::chrono::nanoseconds queryDwmActiveFrameInterval(HWND hwnd) noexcept {
@@ -4543,11 +4595,20 @@ struct Host {
             }
             const bool shellProbeTick = std::exchange(shellProbeRequested, false) || reset;
             if (shellProbeTick) {
-                bool full = fullscreenOn(window);
-                if (settings.fullscreen.exchange(full) != full) {
+                HMONITOR fsMon = detectFullscreenMonitor(window);
+                HMONITOR primaryMon = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+                bool full = (fsMon != nullptr && primaryMon != nullptr && fsMon == primaryMon);
+                const bool fsMonChanged = (settings.fullscreenMonitor.exchange(fsMon) != fsMon);
+                const bool primaryFsChanged = (settings.fullscreen.exchange(full) != full);
+                if (primaryFsChanged) {
                     std::fprintf(stderr, "Fullscreen: %d\n", static_cast<int>(full));
                     syncRawKeyboardSubscription();
                     settings.send(L"refresh");
+                }
+                if (fsMonChanged) {
+                    settings.send(L"displays");
+                }
+                if (primaryFsChanged || fsMonChanged) {
                     SetEvent(settings.wake.get());
                 }
                 syncLockKeyState();
@@ -4567,8 +4628,9 @@ struct Host {
                 edgeRevealed = edgeEntering = edgeLeaving = false;
             }
             hiddenMini = false;
-            bool suspended = manual || (settings.fullscreen && card.hideFullscreen) || settings.locked ||
-                             (!card.enabled && !stripMode && !sideStripMode);
+            const bool primaryFullscreenSuspended = settings.fullscreen.load() && card.hideFullscreen;
+            const bool globalSuspended = manual || settings.locked || (!card.enabled && !stripMode && !sideStripMode);
+            bool suspended = globalSuspended || primaryFullscreenSuspended;
             frame.hiddenStrip = stripMode && !edgeRevealed;
             if (manual || settings.fullscreen || settings.locked) quick.close();
             const a11y::TimingConfig alertTiming{
@@ -4635,7 +4697,8 @@ struct Host {
             visIn.sideDockActive = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating);
             visIn.sideStripMode = sideStripMode;
             visIn.snapPreviewTop = snapPreviewTop;
-            visIn.suspended = suspended;
+            visIn.suspended = globalSuspended;
+            visIn.primaryFullscreenSuspended = primaryFullscreenSuspended;
             visIn.reset = reset;
 
             const auto tbPreVis = evaluateSurfaceVisibility(visIn);
