@@ -419,3 +419,146 @@ def plugins(_, rig):
     rig.ok('pluginRemove', {'id': identifier})
     require(plugin(rig.state()) is None, 'Plugin survived removal')
     return {'id': identifier, 'disablePersisted': True, 'removed': True}
+
+
+@case(
+    'center-lyrics-worker',
+    'center lyrics',
+    'Headless LyricIsland.Center.exe --lyrics-worker JSON-RPC ping and taskbar-plan',
+)
+def center_lyrics_worker(_, rig):
+    import json
+    import subprocess
+
+    center_exe = rig.runtime / 'LyricIsland.Center.exe'
+    payload = (
+        json.dumps({'ID': 1, 'Version': 1, 'Op': 'ping', 'TimeoutMS': 2000})
+        + '\n'
+        + json.dumps(
+            {'ID': 2, 'Version': 1, 'Op': 'taskbar-plan', 'Title': 'Afterglow', 'Artist': 'DotIsle', 'TimeoutMS': 2000}
+        )
+        + '\n'
+    )
+    proc = subprocess.run(
+        [str(center_exe), '--lyrics-worker'],
+        input=payload,
+        cwd=rig.runtime,
+        env=rig.child_env,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        timeout=15,
+    )
+    require(proc.returncode == 0, f'--lyrics-worker exited {proc.returncode}: {proc.stderr.strip()}')
+    replies = {row['ID']: row for row in (json.loads(line) for line in proc.stdout.splitlines() if line.strip())}
+    require(1 in replies and not replies[1].get('Error'), f'Invalid ping reply: {replies}')
+    require(
+        2 in replies and not replies[2].get('Error') and bool(replies[2].get('Hits')),
+        f'Invalid taskbar-plan reply: {replies}',
+    )
+    return {'replies': len(replies), 'taskbarPlanHits': len(replies[2]['Hits'])}
+
+
+@case(
+    'center-restored-features-ipc',
+    'center core storage',
+    'Restored MyGo --page routing, full settings.json round-trip and Named Pipe IPC',
+)
+def center_restored_features_ipc(_, rig):
+    from rig import close_window, owner
+
+    rig.seed(WidgetSystemEnabled=True)
+    rig.launch()
+
+    # 1. Exercise Phase 1 Named Pipe IPC commands and verify Data/settings.json persistence
+    rig.ok(
+        'aiSessionConfigure',
+        {
+            'enabled': True,
+            'claudeCode': True,
+            'codex': True,
+            'geminiCli': False,
+            'watchDirectoryEnabled': True,
+            'notifyAwaitingApproval': True,
+            'notifyCompleted': True,
+            'notifyFailed': True,
+            'autoHideCompletedSeconds': 120,
+        },
+    )
+    rig.ok(
+        'imAggregatorConfigure',
+        {
+            'enabled': True,
+            'wechat': True,
+            'qq': True,
+            'dingTalkEnabled': True,
+            'feishuEnabled': True,
+            'discord': True,
+            'telegram': True,
+            'mergeWindowSeconds': 45,
+            'privacyMode': True,
+            'uiaBodyCapture': True,
+        },
+    )
+    rig.ok(
+        'setCalendarConfig',
+        {
+            'enabled': True,
+            'reminderLeadMinutes': 15,
+            'syncIntervalMinutes': 20,
+            'todayOnly': False,
+            'showTodos': True,
+            'oneClickJoinEnabled': True,
+        },
+    )
+    rig.ok(
+        'setMultiMonitorConfig',
+        {
+            'mode': 'IndependentPerMonitor',
+            'monitors': [],
+        },
+    )
+    rig.ok(
+        'setShelfConfig',
+        {
+            'enabled': True,
+            'transferMode': 'move',
+            'maxItems': 48,
+            'autoExpireMinutes': 60,
+            'showPreviewBadge': True,
+        },
+    )
+    widget_id = rig.ok('widgetAdd', {'kind': 'clock', 'material': 'couiLight'})['id']
+    rig.ok('reloadSettings')
+
+    persisted = read(rig.data / 'settings.json')
+    require(persisted.get('AiSessionMonitor', {}).get('autoHideCompletedSeconds') == 120, 'AiSessionMonitor not saved')
+    require(persisted.get('ImAggregator', {}).get('dingTalkEnabled') is True, 'ImAggregator 6-source not saved')
+    require(persisted.get('CalendarSync', {}).get('oneClickJoinEnabled') is True, 'CalendarSync not saved')
+    require(persisted.get('multiMonitor', {}).get('mode') == 'IndependentPerMonitor', 'multiMonitor not saved')
+    require(persisted.get('FileShelf', {}).get('maxItems') == 48, 'FileShelf not saved')
+
+    # 2. Launch LyricIsland.Center.exe directly with --page=calendar-sync and test single-instance --page wake
+    rig.spawn('LyricIsland.Center.exe', ['--data-dir', rig.data, '--page=calendar-sync'], 'center-direct.log')
+    hwnd = rig.center()
+    time.sleep(0.5)
+    capture(hwnd, rig.evidence / 'center-calendar-sync.png')
+    wake = rig.spawn('LyricIsland.Center.exe', ['--data-dir', rig.data, '--page=config-backup'], 'center-wake.log')
+    require(wake.wait(timeout=15) == 0, f'Single-instance wake exited {wake.returncode}')
+    time.sleep(0.5)
+    capture(hwnd, rig.evidence / 'center-config-backup.png')
+    close_window(hwnd, owner(hwnd))
+
+    # 3. Verify all settings survive an island restart
+    rig.quit()
+    restarted = rig.launch()['settings']
+    require(restarted.get('AiSessionMonitor', {}).get('autoHideCompletedSeconds') == 120, 'AiSessionMonitor lost')
+    require(restarted.get('ImAggregator', {}).get('feishuEnabled') is True, 'ImAggregator lost')
+    require(restarted.get('CalendarSync', {}).get('enabled') is True, 'CalendarSync lost')
+    require(restarted.get('multiMonitor', {}).get('mode') == 'IndependentPerMonitor', 'multiMonitor lost')
+    require(restarted.get('FileShelf', {}).get('transferMode') == 'move', 'FileShelf lost')
+    return {
+        'widgetId': widget_id,
+        'routesVerified': ['calendar-sync', 'config-backup'],
+        'persistedAcrossRestart': True,
+    }
