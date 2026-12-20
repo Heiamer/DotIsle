@@ -79,6 +79,8 @@ struct Settings {
     std::atomic<int> offset{};
     std::atomic<bool> alternate{}, liked{}, muted{};
     std::atomic<int> seconds{78};
+    std::atomic<bool> restartRequested{false};
+    std::atomic<bool> alreadyRunningWoken{false};
     std::jthread worker;
     bool start(HWND window, bool standalone);
     ~Settings();

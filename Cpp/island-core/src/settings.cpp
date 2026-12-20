@@ -2,6 +2,7 @@
 #include "media.h"
 #include "model.h"
 #include "pipe_name.h"
+#include "singleton_retry.h"
 #include <shellapi.h>
 #include <sddl.h>
 #include <roapi.h>
@@ -27,33 +28,11 @@ std::wstring environment(const wchar_t* key) {
     return value;
 }
 
-static DWORD parseWaitPidArg() noexcept {
+static RestartLaunchArgs parseRestartLaunchArgs() noexcept {
     int count = 0;
     std::unique_ptr<LPWSTR, decltype(&LocalFree)> args(CommandLineToArgvW(GetCommandLineW(), &count), LocalFree);
-    if (!args) return 0;
-    auto parseDigits = [](std::wstring_view raw) noexcept -> DWORD {
-        if (raw.empty()) return 0;
-        uint64_t value = 0;
-        for (wchar_t ch : raw) {
-            if (ch < L'0' || ch > L'9') return 0;
-            value = value * 10 + static_cast<uint64_t>(ch - L'0');
-            if (value > 0xFFFFFFFFull) return 0;
-        }
-        return static_cast<DWORD>(value);
-    };
-    const DWORD selfPid = GetCurrentProcessId();
-    for (int index = 1; index < count; ++index) {
-        const std::wstring_view arg(args.get()[index]);
-        DWORD parsed = 0;
-        constexpr std::wstring_view kPrefix = L"--wait-pid=";
-        if (arg.starts_with(kPrefix)) {
-            parsed = parseDigits(arg.substr(kPrefix.size()));
-        } else if (arg == L"--wait-pid" && index + 1 < count) {
-            parsed = parseDigits(args.get()[index + 1]);
-        }
-        if (parsed != 0 && parsed != selfPid) return parsed;
-    }
-    return 0;
+    if (!args) return {};
+    return parseRestartArgsFromArgv(count, args.get(), GetCurrentProcessId());
 }
 
 static fs::path dataDirectory() {
@@ -80,7 +59,7 @@ static fs::path dataDirectory() {
     return fs::path(environment(L"APPDATA")) / L"DotIsle" / L"V3";
 }
 
-std::string handleSettingsRequest(const Settings& server, Model& model, std::string_view line, bool& exitRequested) {
+std::string handleSettingsRequest(Settings& server, Model& model, std::string_view line, bool& exitRequested) {
     JsonObject request{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(line), request) || request.GetNamedNumber(L"version", 0) != 1)
         return "{\"success\":false,\"error\":\"invalid v1 request\",\"message\":\"invalid v1 request\"}\n";
@@ -90,23 +69,19 @@ std::string handleSettingsRequest(const Settings& server, Model& model, std::str
         exitRequested = command == L"exit" || command == L"prepareUpdateExit";
         return "{\"success\":true}\n";
     }
+    if (command == L"refresh" || command == L"wake") {
+        server.send(L"refresh");
+        if (server.wake) SetEvent(server.wake.get());
+        return "{\"success\":true,\"woken\":true}\n";
+    }
     if (command == L"restart") {
         model.flush();
         if (server.name.starts_with(L"LyricIsland.Settings.test.")) {
             return "{\"success\":true,\"restarted\":false,\"skippedForTest\":true}\n";
         }
-        wchar_t exe[32768]{};
-        GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
-        STARTUPINFOW si{sizeof(si)};
-        PROCESS_INFORMATION pi{};
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --wait-pid=" + std::to_wstring(GetCurrentProcessId());
-        if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            exitRequested = true;
-            return "{\"success\":true,\"restarted\":true}\n";
-        }
-        return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法启动新实例\"}\n";
+        server.restartRequested.store(true, std::memory_order_release);
+        exitRequested = true;
+        return "{\"success\":true,\"restarted\":true}\n";
     }
     JsonObject state;
     state.SetNamedValue(L"success", JsonValue::CreateBooleanValue(true));
@@ -280,24 +255,27 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     const auto path = L"\\\\.\\pipe\\" + server.name;
     OwnerOnlySecurityAttributes pipeSecurity;
     if (!buildOwnerOnlyPipeSecurity(pipeSecurity)) winrt::throw_last_error();
-    const DWORD waitPid = parseWaitPidArg();
-    const ULONGLONG pipeDeadline = GetTickCount64() + (waitPid != 0 ? 3000ull : 250ull);
+    const RestartLaunchArgs launchArgs = parseRestartLaunchArgs();
+    const RetryBudget firstPipeBudget{launchArgs.isRestartMode() ? DWORD{3000} : DWORD{250}, DWORD{25}, DWORD{150}};
 
     std::array<PipeSlot, kMaxPipeInstances> slots;
     for (size_t i = 0; i < kMaxPipeInstances; ++i) {
         const DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (i == 0 ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
-        while (true) {
-            slots[i].pipe.reset(CreateNamedPipeW(
-                path.c_str(), openMode, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                static_cast<DWORD>(kMaxPipeInstances), 65536, 65536, 0, pipeSecurity.get()));
-            if (slots[i].pipe) break;
-            const DWORD pipeErr = GetLastError();
-            if (i == 0 && pipeErr == ERROR_ACCESS_DENIED && GetTickCount64() < pipeDeadline) {
-                Sleep(50);
-                continue;
+        constexpr DWORD kPipeMode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        if (i == 0) {
+            const PipeCreateResult created =
+                createFirstInstancePipeWithRetry(path, openMode, kPipeMode, static_cast<DWORD>(kMaxPipeInstances),
+                                                 65536, 65536, 0, pipeSecurity.get(), firstPipeBudget);
+            if (!created.created) {
+                SetLastError(created.lastError);
+                winrt::throw_last_error();
             }
-            SetLastError(pipeErr);
-            winrt::throw_last_error();
+            slots[i].pipe.reset(created.handle);
+        } else {
+            slots[i].pipe.reset(CreateNamedPipeW(path.c_str(), openMode, kPipeMode,
+                                                 static_cast<DWORD>(kMaxPipeInstances), 65536, 65536, 0,
+                                                 pipeSecurity.get()));
+            if (!slots[i].pipe) winrt::throw_last_error();
         }
         slots[i].event.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!slots[i].event) winrt::throw_last_error();
@@ -569,28 +547,22 @@ bool Settings::start(HWND window, bool standalone) {
     name = resolvePipeName(environment(L"LYRICISLAND_TEST_PIPE"), defaultName);
     std::wstring key = name.starts_with(L"LyricIsland.Settings.test.") ? L"Local.LyricIsland.Native.Test." + name
                                                                        : L"Local.LyricIsland.Native.Vello.v3";
-    const DWORD waitPid = parseWaitPidArg();
-    if (waitPid != 0) {
-        UniqueHandle priorProcess(OpenProcess(SYNCHRONIZE, FALSE, waitPid));
+    const RestartLaunchArgs launchArgs = parseRestartLaunchArgs();
+    if (launchArgs.waitPid != 0) {
+        UniqueHandle priorProcess(OpenProcess(SYNCHRONIZE, FALSE, launchArgs.waitPid));
         if (priorProcess) {
             WaitForSingleObject(priorProcess.get(), 4000);
         }
     }
-    const ULONGLONG mutexDeadline = waitPid != 0 ? (GetTickCount64() + 5000ull) : 0ull;
-    while (true) {
-        HANDLE createdMutex = CreateMutexW(nullptr, FALSE, key.c_str());
-        const DWORD mutexErr = GetLastError();
-        if (createdMutex && mutexErr != ERROR_ALREADY_EXISTS) {
-            mutex.reset(createdMutex);
-            break;
-        }
-        if (createdMutex) CloseHandle(createdMutex);
-        if (waitPid != 0 && mutexErr == ERROR_ALREADY_EXISTS && GetTickCount64() < mutexDeadline) {
-            Sleep(100);
-            continue;
-        }
-        throw HRESULT_FROM_WIN32(mutexErr ? mutexErr : ERROR_ALREADY_EXISTS);
+    const SingletonStartupResult startup = acquireOrWakeSingleInstance(key, name, launchArgs);
+    if (startup.outcome == SingletonStartupOutcome::AlreadyRunningWoken) {
+        alreadyRunningWoken.store(true, std::memory_order_release);
+        return false;
     }
+    if (startup.outcome != SingletonStartupOutcome::Acquired) {
+        throw HRESULT_FROM_WIN32(startup.lastError ? startup.lastError : ERROR_ALREADY_EXISTS);
+    }
+    mutex.reset(startup.mutexHandle);
     data = fs::absolute(dataDirectory()).wstring();
     auto mode = environment(L"DOTISLE_POC_MEDIA");
     if (mode == L"1" || (!standalone && mode.empty())) {
