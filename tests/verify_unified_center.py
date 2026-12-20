@@ -107,9 +107,9 @@ def widget_windows(pid):
         owner = w.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         if owner.value == pid and user.IsWindowVisible(hwnd):
-            title = ctypes.create_unicode_buffer(256)
-            user.GetWindowTextW(hwnd, title, len(title))
-            if title.value == 'DotIsle Allegro Canvas':
+            cls = ctypes.create_unicode_buffer(256)
+            user.GetClassNameW(hwnd, cls, len(cls))
+            if cls.value == 'DotIsle.DesktopWidget.Native':
                 windows.append(hwnd)
         return True
 
@@ -118,20 +118,24 @@ def widget_windows(pid):
 
 
 def widget_coverage(pid, points):
-    # The current host batches widgets in one real HWND per occupied display.
-    # Probe its actual input region so a blank canvas or missing slot cannot pass.
+    # Each desktop widget is an independent layered DotIsle.DesktopWidget.Native HWND.
+    # Probe its custom region when present, otherwise use its screen bounds.
     covered = [False] * len(points)
     for hwnd in widget_windows(pid):
         bounds = w.RECT()
-        region = gdi.CreateRectRgn(0, 0, 0, 0)
-        if not region:
+        if not user.GetWindowRect(hwnd, ctypes.byref(bounds)):
             continue
+        region = gdi.CreateRectRgn(0, 0, 0, 0)
         try:
-            if user.GetWindowRect(hwnd, ctypes.byref(bounds)) and user.GetWindowRgn(hwnd, region) > 1:
-                for i, (x, y) in enumerate(points):
+            has_rgn = bool(region) and user.GetWindowRgn(hwnd, region) > 1
+            for i, (x, y) in enumerate(points):
+                if has_rgn:
                     covered[i] |= bool(gdi.PtInRegion(region, x - bounds.left, y - bounds.top))
+                else:
+                    covered[i] |= bounds.left <= x < bounds.right and bounds.top <= y < bounds.bottom
         finally:
-            gdi.DeleteObject(region)
+            if region:
+                gdi.DeleteObject(region)
     return covered
 
 
@@ -226,7 +230,8 @@ def run(args):
         trace = app.data / 'center-startup.json'
         app.data.mkdir(parents=True, exist_ok=True)
         app.write_settings()
-        state = app.launch(env={'DOTISLE_STARTUP_TRACE': str(trace)})
+        launch_env = {'DOTISLE_STARTUP_TRACE': str(trace), 'DOTISLE_TEST_WIDGETS': '1'}
+        state = app.launch(env=launch_env)
         assert state['centerFrontend'] == 'go'
         # Overview tiles own their content: the cards must read data and keep their
         # settings without any desktop placement.
@@ -309,7 +314,7 @@ def run(args):
             'normal exit releases both center and renderer',
             seconds=15,
         )
-        state = app.start(preserve_settings=True)
+        state = app.start(preserve_settings=True, env=launch_env)
         assert state['settings']['MusicCustomLayout'] == layout
         assert {p['id'] for p in state['desktopWidgets']} == set(ids[:2])
         assert {item['kind'] for item in state['overviewWidgets']} == {'weather', 'storage', 'worldClock', 'note'}
@@ -327,7 +332,7 @@ def run(args):
             seconds=15,
         )
         assert not widget_windows(renderer)
-        state = app.start(preserve_settings=True)
+        state = app.start(preserve_settings=True, env=launch_env)
         assert {p['id'] for p in state['desktopWidgets']} == set(ids[:2])
         renderer = wait(lambda: host(app), 'fresh host after unexpected native exit')
         wait(

@@ -48,7 +48,7 @@ user.PeekMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
 user.DispatchMessageW.argtypes = [c.POINTER(w.MSG)]
 
 KEY = 'HideIslandWhenFullscreen'
-ISLAND_WINDOWS = {'LyricIsland.Native.DirectComposition.v1', 'LyricIsland.Native.Visual.v1'}
+ISLAND_WINDOWS = {'DotIsle.Core.Poc'}
 
 
 def island_windows(pid):
@@ -136,7 +136,7 @@ def verify(runtime, report):
             if (
                 last[:3] == (visible, suppressed, enabled)
                 and flags.keys() == ISLAND_WINDOWS
-                and (all(flags.values()) if visible else not flags['LyricIsland.Native.Visual.v1'])
+                and (all(flags.values()) if visible else not flags['DotIsle.Core.Poc'])
                 and (not suppressed or not any(flags.values()))
             ):
                 checks.append(label)

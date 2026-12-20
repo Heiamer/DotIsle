@@ -9,6 +9,7 @@ import uuid
 from ctypes import wintypes as w
 from pathlib import Path
 
+from _harness import poll_until
 from verify_pomodoro import Runtime
 
 
@@ -74,12 +75,27 @@ def bench(runtime, scratch, seconds, *, warmup_seconds=7, post_wait_seconds=24):
             workingSetBytes=working_set,
             renderedFrames=last['renderFrames'] - first['renderFrames'],
         )
+
+        def wait_state(predicate, label):
+            latest = None
+
+            def check():
+                nonlocal latest
+                latest = app.request('state')
+                return latest if predicate(latest) else None
+
+            return poll_until(
+                check,
+                timeout=5.0,
+                interval=0.05,
+                on_timeout=lambda _: AssertionError(f'{label}: {latest}'),
+            )
+
         preview_reply = app.request('notificationPreview')
         assert preview_reply.get('success'), (
             f'notificationPreview failed: {json.dumps(preview_reply, ensure_ascii=False)}'
         )
-        active = app.request('state')
-        assert active['notificationVisible'], active
+        active = wait_state(lambda s: s.get('notificationVisible'), 'notificationPreview did not become visible')
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if not app.request('state')['islandVisible']:
@@ -100,8 +116,10 @@ def bench(runtime, scratch, seconds, *, warmup_seconds=7, post_wait_seconds=24):
         assert resume_reply.get('success'), (
             f'notificationPreview (resume) failed: {json.dumps(resume_reply, ensure_ascii=False)}'
         )
-        resumed = app.request('state')
-        assert resumed['notificationVisible'] and resumed['renderFrames'] > idle['renderFrames'], resumed
+        wait_state(
+            lambda s: s.get('notificationVisible') and s['renderFrames'] > idle['renderFrames'],
+            'notificationPreview (resume) did not become visible or present a new frame',
+        )
         return dict(cold=cold, after24SecondsHidden=warmed)
     finally:
         app.stop()

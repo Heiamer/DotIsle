@@ -26,11 +26,11 @@ class Runtime:
         self.process = None
         self.log = None
 
-    def start(self, preserve_settings=False):
+    def start(self, preserve_settings=False, *, env=None):
         self.data.mkdir(parents=True, exist_ok=True)
         if not preserve_settings:
             self.write_settings()
-        return self.launch()
+        return self.launch(env=env)
 
     def write_settings(self):
         # Isolated test data only; production consent is exercised separately.
