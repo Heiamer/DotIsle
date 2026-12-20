@@ -50,18 +50,6 @@ func friendlyTransportError(name string, err error) string {
 	}
 }
 
-func (a *App) inlineTransportError(source, action string, err error) string {
-	ue := mapUIError(action, err)
-	reason := friendlyTransportReason(err)
-	summary := reason
-	if action != "" && reason != "" {
-		summary = action + "：" + reason
-	}
-	logMappedError(source, diagnostics.UserError{Summary: summary, Raw: ue.Raw})
-	a.recordErrorDetail(source, summary, ue.Raw)
-	return reason
-}
-
 // ReportError displays an error from an embedded native module on the UI thread
 // and records it in the persistent error drawer.
 func (a *App) ReportError(message string) { a.ReportErrorFrom("运行错误", message) }

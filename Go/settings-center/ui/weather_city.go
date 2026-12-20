@@ -78,7 +78,7 @@ func (a *App) maybePromptCity() {
 	if a.layout.WeatherCityPromptDismissed {
 		return
 	}
-	if a.Shell60 && (a.Page != PageHome && a.Page != PageOverview60 || a.layoutEdit60) {
+	if a.Page != PageHome && a.Page != PageOverview60 || a.layoutEdit60 {
 		return
 	}
 	if !a.EnableCityPrompt || !a.centerVisible || !a.Connected || a.cityPromptAsked || a.cityPrompt != nil || a.mailOpen {

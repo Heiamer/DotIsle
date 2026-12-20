@@ -61,7 +61,6 @@ func TestTodoCheckboxMinHitBoxAndNoRowSelection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t)
-			a.Shell60 = true
 			a.Page = tc.page
 			a.State["pendingPage"] = ""
 			a.State["today"] = today
@@ -125,7 +124,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "overview60",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageOverview60
 				a.layoutLoaded = true
 				a.layout.QuickStartDismissed = true
@@ -135,7 +133,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "focus_todos60",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageFocus60
 			},
 			label: "添加新待办",
@@ -143,7 +140,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "extensions60_hydration_interval",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageHydration60
 			},
 			label: "喝水间隔分钟",
@@ -151,7 +147,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "extensions60_hydration_goal",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageHydration60
 			},
 			label: "每日喝水目标",
@@ -159,7 +154,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "extensions60_hydration_serving",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageHydration60
 			},
 			label: "单杯容量",
@@ -167,7 +161,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "extensions60_sedentary_minutes",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageSedentary60
 			},
 			label: "久坐分钟",
@@ -175,7 +168,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "quota60",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageQuota60
 			},
 			label: "搜索 AI 额度来源",
@@ -183,7 +175,6 @@ func TestTextInputBaseMinHitHeightAndFocus(t *testing.T) {
 		{
 			name: "settings_panel",
 			setup: func(a *App) {
-				a.Shell60 = true
 				a.Page = PageOverview60
 				a.openSettings(TabRoot)
 			},

@@ -42,7 +42,7 @@ func main() {
 		}
 	}
 	state["pendingPage"] = ""
-	a := &center.App{Prefs: prefs.Default(), Data: filepath.Clean(data), State: state, SettingsTab: center.TabRoot}
+	a := &center.App{Prefs: prefs.Default(), Data: filepath.Clean(data), State: state, Page: center.PageOverview60, SettingsTab: center.TabRoot}
 	if *view == "scroll" || *audit == "deck" || *audit == "deck-drag" {
 		overview := prefs.DefaultOverview()
 		overview.View = "scroll"
@@ -54,7 +54,7 @@ func main() {
 	auditSlot := -1
 	mygo.App.WhenReady(func() {
 		center.RegisterFonts()
-		win := mygo.NewWindow(mygo.WindowOptions{Title: "点屿 · 控制中心预览", Width: center.WindowW, Height: center.WindowH, MinWidth: center.WindowW, MinHeight: center.WindowH, MaxWidth: center.WindowW, MaxHeight: center.WindowH, DisableResize: true, DisableMaximize: true, DisableFullScreen: true, Frameless: true, Vibrancy: mygo.VibrancyMica, Content: ui.View(func(c *ui.Context) {
+		win := mygo.NewWindow(mygo.WindowOptions{Title: "点屿 · 控制中心预览", Width: center.WindowW60, Height: center.WindowH60, MinWidth: center.WindowW60, MinHeight: center.WindowH60, MaxWidth: center.WindowW60, MaxHeight: center.WindowH60, DisableResize: true, DisableMaximize: true, DisableFullScreen: true, Frameless: true, Vibrancy: mygo.VibrancyMica, Content: ui.View(func(c *ui.Context) {
 			if *audit != "" {
 				if auditStart.IsZero() {
 					auditStart = c.Now()

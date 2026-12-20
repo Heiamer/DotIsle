@@ -4,9 +4,6 @@
 package ui
 
 import (
-	"cmp"
-	"fmt"
-	"slices"
 	"time"
 
 	"dotisle/settings/island"
@@ -113,81 +110,6 @@ func (a *App) openTodoDialog(id string) {
 		}
 	}
 	a.todoDialog = true
-}
-
-// todosPage mirrors views.rs fn todos at Original geometry. x/y/w arrive from
-// root.go pageBody; everything below is positioned relative to them.
-func (a *App) todosPage(c *ui.Context, x, y, w float32) float32 {
-	p := &a.Palette
-	s := &p.Scheme
-	todos := a.todoItems()
-	date, _ := a.todoNow()
-	slices.SortStableFunc(todos, func(a, b goTodo) int {
-		da, db := todoDone(a, date), todoDone(b, date)
-		if da != db {
-			if !da {
-				return -1 // not-done first, like the Rust key (done, date, time)
-			}
-			return 1
-		}
-		return cmp.Or(cmp.Compare(a.Date, b.Date), cmp.Compare(a.Time, b.Time))
-	})
-	pending, dueToday := 0, 0
-	for _, t := range todos {
-		if !todoDone(t, date) {
-			pending++
-			if t.Date == date || t.Daily {
-				dueToday++
-			}
-		}
-	}
-	doneCount := len(todos) - pending
-	var bottom float32
-	if len(todos) == 0 {
-		bottom = 452
-	} else {
-		bottom = 112 + float32(len(todos))*90
-	}
-	page := ui.Box(c).Margin(y, 0, 0, x).Width(w).Height(bottom)
-	page.Children(func() {
-		// 顶部极简光学统计概览三卡（待完成 / 今日待办 / 已完成）
-		cardW := (w - 24) / 3
-		stats := [3]struct {
-			num, label string
-			accent     uint32
-		}{
-			{fmt.Sprintf("%d", pending), "待完成事项", s.Primary},
-			{fmt.Sprintf("%d", dueToday), "今日 / 每日", s.OnSurface},
-			{fmt.Sprintf("%d", doneCount), "已完成", s.OnSurfaceVariant},
-		}
-		for i, st := range stats {
-			sx := float32(i) * (cardW + 12)
-			appleWidgetSurface(c, p, overviewRect{"", sx, 0, cardW, 74})
-			Label(c, st.num, sx+20, 12, 26, st.accent, true, cardW-40)
-			Label(c, st.label, sx+20, 44, 12, s.OnSurfaceVariant, false, cardW-40)
-		}
-		Label(c, fmt.Sprintf("%d 件未完成 · 共 %d 件", pending, len(todos)), 0, 86, 12.5, s.OnSurfaceVariant, false, w)
-		if len(todos) == 0 {
-			appleWidgetSurface(c, p, overviewRect{"", 0, 114, w, 336})
-			ui.Box(c).Absolute().Left(w/2 - 42).Top(178).Width(84).Height(84).
-				Radius(42).Background(AlphaCol(s.Primary, .12)).IgnoreInput(true)
-			if svg := Symbol("eco"); svg != nil {
-				ui.Icon(c, svg).FontSize(42).TextColor(Col(s.Primary)).
-					Absolute().Left(w/2 - 21).Top(199)
-			}
-			CenteredText(c, "心里，少一点牵挂", 0, 286, w, 40, 17, s.OnSurface, true)
-			CenteredText(c, "点击右上角「新建待办」，记下第一件重要的事。", 0, 334, w, 28, 13, s.OnSurfaceVariant, false)
-			return
-		}
-		top := float32(114)
-		for index, item := range todos {
-			if y+top+78 >= a.scrollY() && y+top <= a.scrollY()+float32(clipH) {
-				a.todoAgendaRow(c, item, index, 0, top, w, 78, index == 0, true)
-			}
-			top += 90
-		}
-	})
-	return y + bottom
 }
 
 // winSize returns the current window size for dialog centering.

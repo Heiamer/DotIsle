@@ -17,19 +17,13 @@ var navigationPages = [...]struct {
 	{PageTodos, "checklist"}, {PageNotifications, "bell"}, {PagePlugins, "puzzle"}, {PageSettings, "settings"},
 }
 
-func sidebarIcon(c *ui.Context, name string, x, y, size float32, rgb uint32) {
-	if svg := Symbol(name); svg != nil {
-		ui.Icon(c, svg).Absolute().Left(x).Top(y).Width(size).Height(size).FontSize(size).TextColor(Col(rgb))
-	}
-}
-
 func (a *App) loadCenterLayout() {
 	if a.layoutLoaded {
 		return
 	}
 	a.layoutLoaded = true
 	layout, err := prefs.LoadCenterLayout(filepath.Join(a.Data, "center-layout.json"))
-	if a.Shell60 && err == nil && layout.OverviewCards == nil && a.Data != "" {
+	if err == nil && layout.OverviewCards == nil && a.Data != "" {
 		legacyPath := filepath.Join(a.Data, "center-overview.json")
 		if _, statErr := os.Stat(legacyPath); statErr == nil {
 			if previous, loadErr := prefs.LoadOverview(legacyPath); loadErr == nil {

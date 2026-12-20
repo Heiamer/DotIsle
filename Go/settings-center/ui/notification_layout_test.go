@@ -32,7 +32,7 @@ func TestNotificationDialogCaptures(t *testing.T) {
 		for _, kind := range []string{"notification-list", "application-notification-settings", "allowed-apps-editor", "blocked-apps-editor", "wechat-warning", "app-folder-editor", "app-reminder-editor"} {
 			t.Run(fmt.Sprintf("%s-dark-%t", kind, dark), func(t *testing.T) {
 				a := newTestApp(t)
-				a.Shell60, a.Connected, a.Prefs.Dark = true, true, dark
+				a.Connected, a.Prefs.Dark = true, dark
 				a.settings()["SettingsTheme"] = map[bool]string{true: "Dark", false: "Light"}[dark]
 				a.Page = PageNotifications
 				a.State["notificationState"] = map[string]any{"access": "compatible", "message": "通知接收已连接，提醒各应用的新通知"}
@@ -76,7 +76,6 @@ func TestNotificationDialogCaptures(t *testing.T) {
 
 func TestNotificationDeniedPermissionBannerActions(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Connected = true
 	a.Page = PageNotifications
 	a.State["pendingPage"] = ""

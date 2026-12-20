@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"dotisle/settings/desktop"
 	"dotisle/settings/diagnostics"
 	"dotisle/settings/i18n"
 	"dotisle/settings/island"
@@ -118,10 +117,7 @@ type App struct {
 	extensionPending  map[string]bool
 	notificationIcons notificationIconCache
 
-	// DotIsle 1.0 control-center shell (B/C/D/E). Shell60 switches the visible
-	// navigation, overview, focus/todos, island and quota pages to the new
-	// production views; the legacy page path remains for 5.x regression tests.
-	Shell60               bool
+	// DotIsle 1.0 control-center shell (B/C/D/E) state.
 	homeView60            int
 	focusView60           int
 	todoFilter60          int
@@ -154,7 +150,6 @@ type App struct {
 	// Widgets page: per-kind size choices (model.widget_sizes), default medium.
 	widgetSizes         map[string]string
 	musicEditor         *musicEditor
-	progressPreview     progressPreviewState
 	gestureTutorial     *gestureTutorial
 	tutorialRequired    bool
 	curveDraft          *motionCurveDraft
@@ -303,24 +298,12 @@ func (a *App) applyPendingPage() {
 	a.cancelOverviewGesture()
 	switch page {
 	case "timers":
-		if a.Shell60 {
-			a.navigate(PageFocus60)
-		} else {
-			a.navigate(PageFocus)
-		}
+		a.navigate(PageFocus60)
 	case "todos":
-		if a.Shell60 {
-			a.todoFilter60 = 0
-			a.navigate(PageFocus60)
-		} else {
-			a.navigate(PageTodos)
-		}
+		a.todoFilter60 = 0
+		a.navigate(PageFocus60)
 	case "overview":
-		if a.Shell60 {
-			a.navigate(PageOverview60)
-		} else {
-			a.navigate(PageHome)
-		}
+		a.navigate(PageOverview60)
 	case "gestureTutorial":
 		a.forceGestureTutorial()
 	case "plugins":
@@ -330,23 +313,11 @@ func (a *App) applyPendingPage() {
 	case "quota":
 		a.navigate(PageQuota60)
 	case "mail":
-		if a.Shell60 {
-			a.navigate(PageMail60)
-		} else {
-			a.navigate(PagePlugins)
-		}
+		a.navigate(PageMail60)
 	case "hydration", "water":
-		if a.Shell60 {
-			a.navigate(PageHydration60)
-		} else {
-			a.navigate(PagePlugins)
-		}
+		a.navigate(PageHydration60)
 	case "sedentary", "stand", "reminders":
-		if a.Shell60 {
-			a.navigate(PageSedentary60)
-		} else {
-			a.navigate(PagePlugins)
-		}
+		a.navigate(PageSedentary60)
 	case "widgets":
 		a.navigate(PageWidgets)
 	case "notifications":
@@ -360,11 +331,7 @@ func (a *App) applyPendingPage() {
 	case "about", "updates", "update":
 		a.openSettings(3)
 	default:
-		if a.Shell60 {
-			a.navigate(PageOverview60)
-		} else {
-			a.openSettings(TabRoot)
-		}
+		a.navigate(PageOverview60)
 	}
 	if a.ShowCenter != nil {
 		a.ShowCenter()
@@ -502,10 +469,7 @@ func (a *App) settings() map[string]any {
 func (a *App) pref(key string) any { return a.settings()[key] }
 
 func (a *App) overviewLandingPage() int {
-	if a.Shell60 {
-		return PageOverview60
-	}
-	return PageHome
+	return PageOverview60
 }
 
 // navigate switches the top-level page (Action::Navigate).
@@ -642,244 +606,9 @@ func (a *App) pushNative(key string, value any) {
 	a.command("update", map[string]any{"key": key, "value": value})
 }
 
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
-// View builds one frame of the whole window. A build panic is logged instead of
-// tearing the frame down, so integration issues surface in the log file.
+// View builds one frame of the whole window.
 func (a *App) View(c *ui.Context) {
-	if a.Shell60 {
-		a.view60(c)
-		return
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			logPanic(r)
-		}
-	}()
-	a.releaseLayoutPreview()
-	a.loadOverview()
-	a.loadCenterLayout()
-	if a.Page != PageHome || a.overview.config.View != "cards" || a.overview.manage {
-		a.cancelOverviewGesture()
-	} else if !a.overview.edit {
-		a.finishOverviewResize(false)
-	}
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State, c.Preferences().HighContrast)
-	a.syncBackdropTheme()
-	s := &a.Palette.Scheme
-	w32, h32 := c.Size()
-	w, h := w32, h32
-
-	// The theme drives only MyGo's own defaults; every control below is styled
-	// from the palette directly.
-	t := *c.Theme()
-	t.Dark = a.Palette.Dark
-	t.Background = Col(s.Surface)
-	c.Root().Background(Col(s.Surface))
-	if a.materialActive(c) {
-		t.Background = ui.Transparent
-		c.Root().Background(ui.Transparent)
-	}
-	t.Font = UIFont
-	t.Surface, t.SurfaceHover, t.SurfacePressed = Col(s.Container), Col(s.High), Col(s.SecondaryContainer)
-	t.Text, t.TextMuted = Col(s.OnSurface), Col(s.OnSurfaceVariant)
-	t.Accent, t.AccentText = Col(s.Primary), Col(s.OnPrimary)
-	t.AccentHover, t.AccentPressed, t.InactiveAccent = Col(mix(s.Primary, s.OnPrimary, .1)), Col(mix(s.Primary, s.OnPrimary, .1)), Col(s.Primary)
-	t.Border, t.Focus = ui.Transparent, Col(s.Primary)
-	t.Radius, t.Spacing = FieldRadius, scaledMetric(c, 4)
-	t.DisableAutoDimming = true
-	t.FontSize = scaledSize(c, 14)
-	c.SetTheme(&t)
-
-	// Frame trace: w/h per build, page markers on navigation (debug aid).
-	traceFrame(w, h, a.Page)
-
-	a.frameNow = c.Now()
-	root := ui.Box(c).Fill()
-	root.Children(func() {
-		opaqueOpening := a.prepareOpening(c)
-		if !opaqueOpening {
-			page := ui.Box(c).Key("page-surface").Absolute().Left(0).Top(0).Width(w).Height(h)
-			if a.navigationOpen || a.Page == PageSettings {
-				page.IgnoreInput(true).AccessHidden(true).Disabled(true).DimDisabled(false)
-			}
-			page.Children(func() {
-				if !a.materialActive(c) || opticalReduced(c, &a.Palette) {
-					ui.Box(c).Fill().Background(Col(s.Surface)).IgnoreInput(true)
-				}
-				a.paintLightField(c, w, h)
-				if a.materialActive(c) && a.leafBool("ControlCenterDynamicColorEnabled", false) {
-					ui.Box(c).Absolute().Fill().Background(AlphaCol(s.Surface, .42)).IgnoreInput(true)
-				}
-				a.paintBackground(c, w, h)
-				a.header(c, w, h)
-				a.content(c, w, h)
-				if a.Page != PageSettings {
-					a.paletteView(c, w, h)
-					a.overviewManager(c)
-				}
-			})
-		}
-		if a.Page != PageSettings {
-			a.titlebar(c, w, h)
-		}
-		if !opaqueOpening {
-			a.navigation(c, w, h)
-			a.settingsPanelView(c, w, h)
-			a.dialogViews(c, w, h)
-			a.toastView(c, &a.Palette)
-		}
-		a.opening(c, w, h)
-	})
-}
-
-func (a *App) titleGlassButton(c *ui.Context, label string, x, y, w, h float32, iconName string, onClick func()) {
-	s := &a.Palette.Scheme
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
-		Justify(ui.Center).AlignItems(ui.Center).Label(label).Cursor(ui.CursorPointer)
-	if !a.Palette.HighContrast {
-		bg := AlphaCol(0xFFFFFF, 0.62)
-		border := AlphaCol(0x1E293B, 0.11)
-		rim := AlphaCol(0xFFFFFF, 0.96)
-		if a.Palette.Dark {
-			bg = AlphaCol(0xFFFFFF, 0.07)
-			border = AlphaCol(0xFFFFFF, 0.11)
-			rim = AlphaCol(0xFFFFFF, 0.14)
-		}
-		if e.Hovered() {
-			if a.Palette.Dark {
-				bg = AlphaCol(0xFFFFFF, 0.13)
-			} else {
-				bg = AlphaCol(0xFFFFFF, 0.84)
-			}
-		}
-		e.Background(bg).Radius(12).Border(1, border).
-			BorderConicGradient(opticalFresnelConic(a.Palette.Dark)).
-			InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&e, &a.Palette, elevationControl)
-	} else {
-		e.Background(Col(s.Container)).Radius(12).Border(1, Col(s.Outline))
-	}
-	pressMotion(c, &a.Palette, &e, true)
-	if onClick != nil && e.Clicked() {
-		onClick()
-	}
-	e.Children(func() {
-		ui.Icon(c, Symbol(iconName)).FontSize(18).TextColor(Col(s.OnSurface))
-	})
-}
-
-// titlebar is the 52px drag strip plus optical glass navigation & caption controls.
-func (a *App) titlebar(c *ui.Context, w, h float32) {
-	s := &a.Palette.Scheme
-	side := a.sidebarWidth(w)
-	bar := ui.Box(c).Absolute().Left(side).Top(0).Width(w - side).Height(TitlebarH).DragWindow()
-	if opticalReduced(c, &a.Palette) {
-		bar.Background(Col(s.Surface))
-	}
-	a.titleGlassButton(c, "打开导航", 12, 8, 36, 36, "menu", func() { a.ToggleNavigation() })
-	themeX := w - 142
-	a.titleGlassButton(c, "切换明暗主题", themeX, 8, 34, 34, darkModeIcon(a.Palette.Dark), a.toggleDark)
-	a.captionButton(c, w-92, "最小化窗口", "minimize", false, func() {
-		if a.Win != nil {
-			a.Win.Minimize()
-		}
-	})
-	a.captionButton(c, w-46, "关闭窗口", "close", true, func() {
-		if a.Win != nil {
-			a.Win.Hide()
-		}
-	})
-}
-
-// captionButton draws one 46×52 window control with glass hover highlight.
-func (a *App) captionButton(c *ui.Context, x float32, label, iconName string, close bool, onClick func()) {
-	s := &a.Palette.Scheme
-	e := ui.ButtonBase(c).Absolute().Left(x).Top(0).Width(46).Height(TitlebarH).
-		Justify(ui.Center).AlignItems(ui.Center).Label(label)
-	fg := Col(s.OnSurfaceVariant)
-	if e.Hovered() {
-		if close {
-			e.Background(AlphaCol(0xE11D48, 0.88))
-			fg = Col(0xFFFFFF)
-		} else if a.Palette.Dark {
-			e.Background(AlphaCol(0xFFFFFF, 0.09))
-			fg = Col(s.OnSurface)
-		} else {
-			e.Background(AlphaCol(0x111827, 0.05))
-			fg = Col(s.OnSurface)
-		}
-	}
-	if onClick != nil && e.Clicked() {
-		onClick()
-	}
-	e.Children(func() {
-		ui.Icon(c, Symbol(iconName)).FontSize(18).TextColor(fg)
-	})
-}
-
-// header is the minimalist architectural page title and floating search bar.
-func (a *App) header(c *ui.Context, w, h float32) {
-	s := &a.Palette.Scheme
-	x := a.sidebarWidth(w) + 32
-	page := a.centerPage()
-	title, desc := Pages[page], pageDescription(page)
-	if page == PageHome {
-		title, desc = "概览", "音乐、计时与待办事项"
-	}
-	Label(c, title, x, TitleY-3, 24, s.OnSurface, true, w-x-220)
-	Label(c, desc, x, SubtitleY+2, 13, s.OnSurfaceVariant, false, w-x-210)
-	searchX := w - 252
-	if page == PageTodos {
-		searchX = w - 430
-		Button(c, &a.Palette, "新建待办", w-178, TodoActionY, 146, 40, "新建待办", "add", false, true, func() { a.openTodoDialog("") })
-	}
-	search := ui.ButtonBase(c).Absolute().Left(searchX).Top(TodoActionY).Width(220).Height(40).
-		Label("搜索与跳转").Cursor(ui.CursorPointer).Hidden(a.paletteOpen)
-	if !a.Palette.HighContrast {
-		bg := AlphaCol(0xFFFFFF, 0.62)
-		rim := AlphaCol(0xFFFFFF, 0.96)
-		if a.Palette.Dark {
-			bg = AlphaCol(0xFFFFFF, 0.07)
-			rim = AlphaCol(0xFFFFFF, 0.12)
-		}
-		if search.Hovered() {
-			if a.Palette.Dark {
-				bg = AlphaCol(0xFFFFFF, 0.11)
-			} else {
-				bg = AlphaCol(0xFFFFFF, 0.84)
-			}
-		}
-		search.Background(bg).Radius(14).Border(1, AlphaCol(0xFFFFFF, 0.82)).
-			BorderConicGradient(opticalFresnelConic(a.Palette.Dark)).
-			InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&search, &a.Palette, elevationControl)
-	} else {
-		surfaceStyle(&search, &a.Palette, s.Container, FieldRadius)
-	}
-	if search.Clicked() {
-		a.togglePalette()
-	}
-	search.Children(func() {
-		Icon(c, "search", 14, 11, 17, s.OnSurfaceVariant)
-		Label(c, "搜索...", 40, 11, 13, s.OnSurfaceVariant, false, 100)
-		if !opticalReduced(c, &a.Palette) {
-			kbdBg := AlphaCol(0x111827, 0.045)
-			kbdBorder := AlphaCol(0x111827, 0.06)
-			if a.Palette.Dark {
-				kbdBg = AlphaCol(0xFFFFFF, 0.07)
-				kbdBorder = AlphaCol(0xFFFFFF, 0.10)
-			}
-			ui.Box(c).Absolute().Left(154).Top(9).Width(52).Height(22).Radius(7).
-				Background(kbdBg).Border(1, kbdBorder).IgnoreInput(true)
-			CenteredText(c, "Ctrl K", 154, 9, 52, 22, 11, s.OnSurfaceVariant, false).IgnoreInput(true)
-		}
-	})
+	a.view60(c)
 }
 
 func pageDescription(page int) string {
@@ -898,103 +627,4 @@ func pageDescription(page int) string {
 		return "外观、灵动岛与日常偏好，一个地方就好。"
 	}
 	return ""
-}
-
-func darkModeIcon(dark bool) string {
-	if dark {
-		return "light_mode"
-	}
-	return "dark_mode"
-}
-
-func islandToggleText(p *prefs.Preferences) string {
-	if p.Island {
-		return "隐藏灵动岛"
-	}
-	return "显示灵动岛"
-}
-
-// content reserves the sidebar and gives every page a bounded scroll viewport.
-func (a *App) content(c *ui.Context, w, h float32) {
-	frame := desktop.Grid{Width: w, Height: h, Left: a.sidebarWidth(w) + 28, Right: 28, Top: ContentTop, Bottom: 24}.Resolve()
-	clipH = float64(frame.Height)
-	bodyW := frame.Width
-	base := a.centerPage()
-	route := fmt.Sprintf("content-%d", base)
-	if base == PageHome {
-		route += "-" + a.overview.config.View
-	}
-	body := ui.Box(c).Key(route).Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
-	initial := float32(1)
-	if a.contentMounted {
-		initial = 0
-	}
-	progress := appTweenValue(c, body, "entrance", initial, 1, motionPage, a.Palette.ReducedMotion)
-	body.Translate(0, 12*(1-progress))
-	a.contentMounted = true
-	body.Clip()
-	body.Children(func() {
-		if base == PageHome && a.overview.config.View == "scroll" {
-			a.overviewPage(c, 4, 9, bodyW-8)
-			return
-		}
-		scroller := ui.Scroll(c).Scrollbars(false).Fill().TrackScroll(&a.Scroll[base])
-		scroller.Children(func() {
-			page := ui.Box(c).FillWidth().Height(a.contentH[base])
-			page.Children(func() {
-				if measured := a.pageBody(c, bodyW+64, base) + 20; measured != a.contentH[base] {
-					a.contentH[base] = measured
-					c.AnimationFrame()
-				}
-			})
-		})
-	})
-}
-
-// pageBody measures each page so every action remains reachable in small windows.
-func (a *App) pageBody(c *ui.Context, w float32, page int) float32 {
-	// Rust: x=36 in window coords (clip at 32), y = content_top + 9 - scroll.
-	x, y := float32(4), float32(9)
-	switch page {
-	case PageHome:
-		return a.overviewPage(c, x, y, w-72)
-	case PagePlugins:
-		return a.pluginsPage(c, x, y, w-72)
-	case PageWidgets:
-		return a.widgetsPage(c, x, y, w-72)
-	case PageFocus:
-		return a.focusPage(c, x, y, w-72)
-	case PageTodos:
-		return a.todosPage(c, x, y, w-72)
-	case PageNotifications:
-		return a.notificationsPage(c, x, y, w-72)
-	case PageIsland60:
-		return a.island60Page(c, x, y, w-72)
-	}
-	return 0
-}
-
-// fontWeight picks the semibold face for the selected nav label.
-func fontWeight(selected bool) int {
-	if selected {
-		return 500
-	}
-	return 400
-}
-
-func navIcon(page int) string {
-	switch page {
-	case PageHome:
-		return "home"
-	case PageWidgets:
-		return "folder"
-	case PageFocus:
-		return "timer"
-	case PageTodos:
-		return "checklist"
-	case PageNotifications:
-		return "volume_up"
-	default:
-		return "settings"
-	}
 }

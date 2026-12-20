@@ -115,7 +115,7 @@ func TestMail60UnreadableRecoveryCardAndConfirmedReset(t *testing.T) {
 	RegisterFonts()
 	a := cityTestApp(t)
 	a.Data = t.TempDir()
-	a.Shell60, a.Page, a.cityPromptAsked = true, PageMail60, true
+	a.Page, a.cityPromptAsked = PageMail60, true
 	credPath := filepath.Join(a.Data, "mail-account.dpapi")
 	if err := os.WriteFile(credPath, []byte("corrupted-dpapi-blob"), 0600); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestMail60UnreadableRecoveryCardAndConfirmedReset(t *testing.T) {
 func TestMail60AccountHealthIndicatorsAndRefreshState(t *testing.T) {
 	RegisterFonts()
 	a := cityTestApp(t)
-	a.Shell60, a.Page, a.cityPromptAsked = true, PageMail60, true
+	a.Page, a.cityPromptAsked = PageMail60, true
 
 	makeAccount := func(addr string, state mailSyncState, status string) *mailAccountState {
 		ctx, cancel := context.WithCancel(context.Background())

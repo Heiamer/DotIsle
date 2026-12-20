@@ -35,7 +35,7 @@ func clickUIFix(t *testing.T, tester *ui.Tester, label string) {
 
 func TestUIFixOverviewVisibility(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60, a.Page = true, PageOverview60
+	a.Page = PageOverview60
 	tester := ui.NewTester(a.View, 1200, 820)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	tester.Frame()
@@ -68,7 +68,7 @@ func TestUIFixOverviewVisibility(t *testing.T) {
 
 func TestUIFixIslandModuleDrag(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60, a.Page = true, PageIsland60
+	a.Page = PageIsland60
 	var committedOrder []string
 	a.onCommand = func(name string, value any) {
 		if name == "update" {
@@ -106,7 +106,7 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 
 func TestUIFixWorkflowEditorAndSettingsRoute(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60, a.Page = true, PageFocus60
+	a.Page = PageFocus60
 	oldMode, oldStages := focusUI.mode, workflowUI.stages
 	defer func() { focusUI.mode, workflowUI.stages = oldMode, oldStages; fdClose() }()
 	focusUI.mode = 3
@@ -131,7 +131,7 @@ func TestUIFixWorkflowEditorAndSettingsRoute(t *testing.T) {
 
 func TestUIFixPageMotion(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60, a.Page = true, PageOverview60
+	a.Page = PageOverview60
 	tester := ui.NewTester(a.View, 1200, 820)
 	tester.SetPreferences(ui.Preferences{TextScale: 1})
 	tester.Frame()

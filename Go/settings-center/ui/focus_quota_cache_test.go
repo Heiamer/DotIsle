@@ -62,7 +62,6 @@ func makeQuotaFixture(count int) map[string]any {
 func TestFocusCacheReuseAndInvalidation(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageFocus60
 	baseState := cloneSnapshotMap(a.State)
 	baseState["pendingPage"] = ""
@@ -153,7 +152,6 @@ func TestFocusCacheReuseAndInvalidation(t *testing.T) {
 func TestQuotaCacheReuseInvalidationAndSortStability(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageQuota60
 	baseState := cloneSnapshotMap(a.State)
 	baseState["pendingPage"] = ""
@@ -262,7 +260,6 @@ func TestSortTodosByTime60Stable(t *testing.T) {
 func TestFocusViewportCullingPreservesScrollBounds(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageFocus60
 	state := cloneSnapshotMap(a.State)
 	state["pendingPage"] = ""
@@ -319,7 +316,6 @@ func TestFocusViewportCullingPreservesScrollBounds(t *testing.T) {
 func TestQuotaViewportCullingPreservesScrollBounds(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageQuota60
 	state := cloneSnapshotMap(a.State)
 	state["pendingPage"] = ""

@@ -45,42 +45,26 @@ func (a *App) addPluginCard(id string) {
 	if !prefs.ValidPluginKey(key) {
 		return
 	}
-	if a.Shell60 {
-		a.loadCenterLayout()
-		cards := a.layout.OverviewCards
-		if cards == nil {
-			cards = defaultCards60
-		}
-		if containsString(cards, key) {
-			a.pushToast("已经添加到概览")
-			return
-		}
-		a.layout.OverviewCards = append(append([]string{}, cards...), key)
-		a.saveCenterLayout60()
-		a.pushToast("已添加到概览")
+	a.loadCenterLayout()
+	cards := a.layout.OverviewCards
+	if cards == nil {
+		cards = defaultCards60
+	}
+	if containsString(cards, key) {
+		a.pushToast("已经添加到概览")
 		return
 	}
-	a.loadOverview()
-	for _, k := range a.overview.config.Cards {
-		if k == key {
-			a.pushToast("已经添加到概览")
-			return
-		}
-	}
-	a.overview.config.Cards = append(a.overview.config.Cards, key)
-	a.saveOverview()
+	a.layout.OverviewCards = append(append([]string{}, cards...), key)
+	a.saveCenterLayout60()
 	a.pushToast("已添加到概览")
 }
 func (a *App) pluginsPage(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
-	if !a.Shell60 {
-		y = a.reminderPluginRows(c, x, y, w)
-	}
 	y = a.overviewPluginRow(c, x, y, w)
-	if !a.Shell60 || a.extensionEnabled(PageQuota60) {
+	if a.extensionEnabled(PageQuota60) {
 		y = a.quotaPluginRow(c, x, y, w)
 	}
-	if !a.Shell60 || a.extensionEnabled(PageMail60) {
+	if a.extensionEnabled(PageMail60) {
 		y = a.mailPluginRow(c, x, y, w)
 	}
 	Label(c, "插件积木", x, y, 24, s.OnSurface, true, w-170)

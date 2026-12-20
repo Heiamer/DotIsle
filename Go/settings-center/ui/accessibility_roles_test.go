@@ -9,7 +9,6 @@ import (
 
 func TestShell60SemanticRolesAndCaptions(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.State["pendingPage"] = ""
 	a.Page = PageIsland60
 	tt := ui.NewTester(a.View, 1180, 1400)
@@ -147,25 +146,6 @@ func TestKitControlsAndSidebarAccessibility(t *testing.T) {
 	ch, ok = tt.AccessByRole(ui.RoleToggleButton, "测试选项")
 	if !ok || !ch.Checked {
 		t.Fatalf("toggled Kit Chip = (%+v, %v), want RoleToggleButton Checked=true", ch, ok)
-	}
-
-	// Drawer navigation (sidebar.go) exposes RoleNavigation + RoleTab + CurrentPage.
-	a := newTestApp(t)
-	a.State["pendingPage"] = ""
-	a.Page = PageNotifications
-	a.ToggleNavigation()
-	drawer := ui.NewTester(a.View, 1200, 800)
-	drawer.Frame()
-	if _, ok := drawer.AccessByRole(ui.RoleNavigation, "页面导航"); !ok {
-		t.Fatal("missing RoleNavigation container in drawer sidebar")
-	}
-	activeNav, ok := drawer.AccessByRole(ui.RoleTab, "切换到通知")
-	if !ok || activeNav.Current != ui.CurrentPage || !activeNav.Selected {
-		t.Fatalf("drawer active tab 切换到通知 = (%+v, %v), want CurrentPage + Selected", activeNav, ok)
-	}
-	otherNav, ok := drawer.AccessByRole(ui.RoleTab, "切换到概览")
-	if !ok || otherNav.Current != ui.CurrentNone || otherNav.Selected {
-		t.Fatalf("drawer inactive tab 切换到概览 = (%+v, %v), want CurrentNone + unselected", otherNav, ok)
 	}
 }
 

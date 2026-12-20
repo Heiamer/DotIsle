@@ -632,15 +632,6 @@ func (a *App) todoListCard60(c *ui.Context, t *tokens60, x, y, w, maxH float32) 
 	return h
 }
 
-func (a *App) todoGroups60() []todoGroup60 {
-	date, _ := a.todoNow()
-	timerTodoID := ""
-	if timer, ok := a.currentGoTimer60(); ok {
-		timerTodoID = timer.TodoID
-	}
-	return a.buildTodoGroups60(a.todoItems(), date, a.now60(), timerTodoID)
-}
-
 func (a *App) buildTodoGroups60(all []goTodo, date string, now time.Time, timerTodoID string) []todoGroup60 {
 	if a.focusView60 == 1 {
 		// Current Monday-to-Sunday week, including daily items.
@@ -892,42 +883,6 @@ func (a *App) todoListRow60(c *ui.Context, t *tokens60, item todoRowModel60, x, 
 			pc.StrokePath(&path, 1.2, Col(t.blue))
 		})
 	})
-}
-
-func (a *App) todoRowWhen60(todo goTodo, date string, done, active bool) string {
-	if !done && active {
-		if timer, ok := a.currentGoTimer60(); ok && timer.TodoID == todo.ID {
-			state := "计时中 "
-			if !timer.Running {
-				state = "已暂停 "
-			}
-			return state + timer.clock()
-		}
-	}
-	tomorrowStr := a.now60().AddDate(0, 0, 1).Format("2006-01-02")
-	return todoRowStaticWhen60(todo, date, tomorrowStr, done)
-}
-
-func parseTodoColor60(text string) uint32 {
-	if len(text) != 7 || text[0] != '#' {
-		return 0
-	}
-	value := uint32(0)
-	for i := 1; i < 7; i++ {
-		c := text[i]
-		value <<= 4
-		switch {
-		case c >= '0' && c <= '9':
-			value |= uint32(c - '0')
-		case c >= 'a' && c <= 'f':
-			value |= uint32(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			value |= uint32(c-'A') + 10
-		default:
-			return 0
-		}
-	}
-	return value
 }
 
 func (a *App) sendFocusTodo60(date string) {

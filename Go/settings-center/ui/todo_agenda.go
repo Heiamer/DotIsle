@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"github.com/egoist/mygo/ui"
 	"strconv"
 	"strings"
@@ -134,8 +133,4 @@ func (a *App) todoAgendaEmpty(c *ui.Context, r overviewRect) {
 	Label(c, "今日待办已清零", r.x+78, r.y+98, 11, s.OnSurfaceVariant, false, r.w-100)
 	Label(c, "今天，轻松一点。", r.x+22, r.y+126, 16, s.OnSurface, true, r.w-44)
 	Label(c, "右上角添加下一件要做的事", r.x+22, r.y+156, 11.5, s.OnSurfaceVariant, false, r.w-44)
-}
-
-func todoSummary(pending, total int) string {
-	return fmt.Sprintf("%d 件未完成 · 共 %d 件", pending, total)
 }

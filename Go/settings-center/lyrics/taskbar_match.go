@@ -150,10 +150,6 @@ func tbContainsRunes(s []rune, p tbPattern) bool {
 	return false
 }
 
-func tbContains(raw, word string) bool {
-	return tbContainsRunes([]rune(tbLower(tbSimple(raw))), tbMakePattern(word))
-}
-
 var tbVersionWords = []struct {
 	tag     string
 	aliases []string

@@ -10,7 +10,6 @@ import (
 
 func TestShell60SidebarBadgeAndBannerStates(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Connected = false
 	a.ConnErr = ""
@@ -78,7 +77,6 @@ func TestShell60SidebarBadgeAndBannerStates(t *testing.T) {
 
 func TestDisconnectBannerRecoveryButtonsAndInFlightGuard(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 	a.Palette.ReducedMotion = true
@@ -164,7 +162,6 @@ func TestDisconnectBannerRecoveryButtonsAndInFlightGuard(t *testing.T) {
 
 func TestIsland60PreviewShowsConnErrWhenDisconnected(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageIsland60
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 	a.Palette.ReducedMotion = true
@@ -182,7 +179,6 @@ func TestIsland60PreviewShowsConnErrWhenDisconnected(t *testing.T) {
 
 func TestDisconnectedWeatherAndQuotaControlsAreInert(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 	a.Palette.ReducedMotion = true

@@ -69,7 +69,6 @@ func TestShell60PagesReflowAt100And200TextScale(t *testing.T) {
 		heights := map[string]float32{}
 		for _, vp := range viewports {
 			a := newTestApp(t)
-			a.Shell60 = true
 			a.Page = pg.page
 			tt := ui.NewTester(a.View, vp.w, vp.h)
 			tt.SetPreferences(ui.Preferences{TextScale: vp.scale})
@@ -106,7 +105,6 @@ func TestSettingsPanelReflowAt100And200TextScale(t *testing.T) {
 		{"narrow-200", 520, WindowH60, 2.0},
 	} {
 		a := newTestApp(t)
-		a.Shell60 = true
 		a.openSettings(TabRoot)
 		tt := ui.NewTester(a.View, vp.w, vp.h)
 		tt.SetPreferences(ui.Preferences{TextScale: vp.scale})

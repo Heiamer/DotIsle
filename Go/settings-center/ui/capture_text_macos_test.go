@@ -39,7 +39,6 @@ func TestTextMacOSDPICaptures(t *testing.T) {
 	for _, sc := range scales {
 		t.Run(sc.name, func(t *testing.T) {
 			a := newTestApp(t)
-			a.Shell60 = true
 			a.Page = PageOverview60
 			installFixture60(a, cover)
 			tt := ui.NewTester(a.View, WindowW60, WindowH60)

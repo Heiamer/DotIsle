@@ -52,10 +52,7 @@ func (c *centerWindow) show() {
 		return
 	}
 	c.app.BeginCenterVisit()
-	width, height := ui.WindowW, ui.WindowH
-	if c.app.Shell60 {
-		width, height = ui.WindowW60, ui.WindowH60
-	}
+	width, height := ui.WindowW60, ui.WindowH60
 	options := mygo.WindowOptions{
 		Title:             "点屿 · 控制中心",
 		Width:             width,

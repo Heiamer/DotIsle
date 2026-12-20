@@ -310,8 +310,8 @@ func TestZCodeQuotaOverviewRendersOnlySelectedUnit(t *testing.T) {
 		"metrics": []any{map[string]any{"value": "剩余 0 / 2000000 TOKEN", "tokenQuota": map[string]any{"remaining": 0.0, "total": 2000000.0}}},
 	}
 	a.State["aiQuota"] = map[string]any{"readings": []any{row}}
-	a.overview.loaded = true
-	a.overview.config = prefs.Overview{View: "cards", Cards: []string{"aiQuota"}}
+	a.layoutLoaded = true
+	a.layout.OverviewCards = []string{"aiQuota"}
 	tt := ui.NewTester(a.View, 1200, 800)
 	check := func(want, reject, name string) {
 		t.Helper()
@@ -393,7 +393,6 @@ func TestQuotaSourcesCard60States(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t)
-			a.Shell60 = true
 			a.Page = PageQuota60
 			a.State["pendingPage"] = ""
 			a.Connected = tc.connected
@@ -420,7 +419,6 @@ func TestQuotaSourcesCard60States(t *testing.T) {
 func TestQuotaRefresh60GuardAndReplyFeedback(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageQuota60
 	a.State["pendingPage"] = ""
 	a.Connected = true

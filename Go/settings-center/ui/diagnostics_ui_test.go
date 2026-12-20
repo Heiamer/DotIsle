@@ -16,7 +16,6 @@ import (
 
 func TestHealthStatusBadgeAndBannerTransitions(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Connected = true
 	a.State["lastError"] = nil
@@ -97,7 +96,6 @@ func TestMusicPageShowsConnErrInsteadOfWaitingForPlayer(t *testing.T) {
 
 func TestErrorHistoryBoundedAndCopyableAfterToastExpires(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.Connected = true
 	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 

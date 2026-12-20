@@ -105,7 +105,6 @@ func TestShell60Captures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t)
-			a.Shell60 = true
 			a.Page = tc.page
 			a.Prefs.Dark = tc.dark
 			a.State["pendingPage"] = ""

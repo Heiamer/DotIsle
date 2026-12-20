@@ -78,12 +78,19 @@ var defaultCards60 = []string{"music", "usage", "todos", "focus", "calendar", "q
 
 func (a *App) overviewOptions60() []string {
 	options := append([]string{}, defaultCards60...)
+	widgetsOn := a.extensionEnabled(PageWidgets)
 	for _, key := range prefs.OverviewCardIDs {
 		if key != "widget:screenTime" && key != "widget:calendar" && !containsString(options, key) {
+			if !widgetsOn && overviewWidgetKey(key) {
+				continue
+			}
 			options = append(options, key)
 		}
 	}
-	return append(options, a.pluginCardIDs()...)
+	if widgetsOn {
+		options = append(options, a.pluginCardIDs()...)
+	}
+	return options
 }
 
 func overviewLabel60(key string) string {
@@ -1106,11 +1113,6 @@ func (a *App) dial60(c *ui.Context, t *tokens60, x, y, size float32, fraction fl
 // ---------------------------------------------------------------------------
 // Calendar and live status
 
-func (a *App) calendarCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
-	a.calendarBody60(c, t, x, y, w, h)
-}
-
 func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	now := a.now60()
 	viewMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, a.calendarMonthOffset60, 0)
@@ -1151,11 +1153,6 @@ func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		}
 		centered60(c, fmt.Sprintf("%d", day), cx, cy, cellW, rowH, 13, ink, weight)
 	}
-}
-
-func (a *App) statusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
-	card60(c, t, x, y, w, h, 16)
-	a.statusBody60(c, t, x, y, w, h)
 }
 
 func (a *App) statusBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
@@ -1369,7 +1366,7 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 					}
 				}
 				for _, key := range a.layout.OverviewCards {
-					if prefs.ValidPluginKey(key) && !containsString(options, key) {
+					if (prefs.ValidPluginKey(key) || overviewWidgetKey(key)) && !containsString(options, key) {
 						saved = append(saved, key)
 					}
 				}

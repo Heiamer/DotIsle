@@ -127,63 +127,6 @@ func (a *App) resolveLightFieldPalette() (baseTL, baseBR, keyLight, airTint, war
 	return
 }
 
-// paintLightField 在底层绘制自然建筑方向光场，确保无头测试静态稳定且尊重无障碍降级开关。
-func (a *App) paintLightField(c *ui.Context, w, h float32) {
-	if opticalReduced(c, &a.Palette) || w <= 0 || h <= 0 {
-		return
-	}
-
-	st := &a.lightField
-	if st.canvas == nil {
-		st.canvas = ui.NewCanvas(lightFieldCanvasW, lightFieldCanvasH)
-	}
-
-	// The small retained canvas only changes on palette updates, not on mouse movement.
-	st.phase = 0.85
-	baseTL, baseBR, keyLight, airTint, warmBounce, intensity, seed := a.resolveLightFieldPalette()
-	dark := a.Palette.Dark
-
-	needRedraw := !st.hasLast || st.lastDark != dark || st.lastSeed != seed
-
-	darkF := float32(0)
-	if dark {
-		darkF = 1
-	}
-	opacity := float32(1)
-	if a.materialActive(c) {
-		if dark {
-			opacity = 0.86
-		} else {
-			opacity = 0.84
-		}
-	}
-
-	box := ui.Box(c).Key("lightfield-bg").Absolute().Left(0).Top(0).Width(w).Height(h).
-		Opacity(opacity).IgnoreInput(true)
-	box.Draw(func(pc *ui.Painter, r ui.Rect) {
-		if needRedraw {
-			st.canvas.Draw(pc, func(cp *ui.Painter) {
-				lightFieldShader.Draw(cp, ui.Rect{W: lightFieldCanvasW, H: lightFieldCanvasH}, shader.Options{
-					Uniforms: map[string]any{
-						"Dark":       darkF,
-						"Phase":      float32(st.phase),
-						"BaseTL":     rgbVec3(baseTL),
-						"BaseBR":     rgbVec3(baseBR),
-						"KeyLight":   rgbVec3(keyLight),
-						"AirTint":    rgbVec3(airTint),
-						"WarmBounce": rgbVec3(warmBounce),
-						"Intensity":  intensity,
-					},
-				})
-			})
-			st.hasLast = true
-			st.lastDark = dark
-			st.lastSeed = seed
-		}
-		pc.Image(st.canvas.Bitmap(), r, ui.Cover)
-	})
-}
-
 func clamp01F(v float32) float32 {
 	if v < 0 {
 		return 0

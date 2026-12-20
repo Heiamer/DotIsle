@@ -13,7 +13,6 @@ import (
 // 且左侧规则卡片原先对应的区域点击不会触发提示或写本地偏好。
 func TestQuotaRules60UnavailableAndInert(t *testing.T) {
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.State["pendingPage"] = ""
 	a.Page = PageQuota60
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)

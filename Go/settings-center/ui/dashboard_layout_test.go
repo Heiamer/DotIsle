@@ -26,10 +26,11 @@ func TestOverviewSplitsMusicCalendarAndScreenTimeWithoutOverlap(t *testing.T) {
 	if m.hasCPU || m.hasMemory || m.hasBattery {
 		t.Fatal("missing telemetry became a fake reading", m)
 	}
-	a.overview.config.Cards = []string{"widget:system"}
-	a.overview.loaded = true
+	a.layoutLoaded = true
+	a.layout.OverviewCards = []string{"widget:system"}
 	a.State["systemMetrics"] = map[string]any{"cpuPercent": 23.0, "memoryPercent": 47.0, "memoryUsedGiB": 7.5, "memoryTotalGiB": 16.0}
 	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
 	if !tt.HasText("23%") || !tt.HasText("47%") || !tt.HasText("7.5 / 16.0 GiB") {
 		t.Fatal("live metrics missing", tt.Texts())
 	}

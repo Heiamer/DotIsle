@@ -191,7 +191,6 @@ func TestMaterialScopeCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := newTestApp(t)
-	a.Shell60 = true
 	a.State["pendingPage"] = ""
 	a.State["settings"] = map[string]any{
 		"SettingsTheme":          "Light",

@@ -112,10 +112,16 @@ func request(command string, value any) (map[string]any, error) {
 	return defaultClient.request(`\\.\pipe\`+pipeName(), command, value)
 }
 
+// requestRaw performs one pipe round trip and returns both the decoded map and raw JSON reply.
+func requestRaw(command string, value any) (map[string]any, json.RawMessage, error) {
+	return defaultClient.requestRaw(`\\.\pipe\`+pipeName(), command, value)
+}
+
 // tryPipe connects (or reuses the persistent pipe), writes one request line and reads
 // one reply line. delivered reports whether the request reached the server in full.
 func tryPipe(command string, value any) (map[string]any, bool, error) {
-	return defaultClient.tryRoundTrip(`\\.\pipe\`+pipeName(), command, value)
+	out, _, delivered, err := defaultClient.tryRoundTrip(`\\.\pipe\`+pipeName(), command, value)
+	return out, delivered, err
 }
 
 // islandRunning mirrors io.rs island_running: probe the single-instance mutex.
@@ -320,10 +326,10 @@ func worker(data string, out chan<- *State) {
 	if wake != 0 {
 		defer windows.CloseHandle(wake)
 	}
-	pid := decode(initial).ProcessID
+	pid := decode(initial, nil).ProcessID
 	var tracker pollTracker
 	for {
-		emit, state, delay, unchanged, err := tracker.step(request)
+		emit, state, delay, unchanged, err := tracker.step(requestRaw)
 		if err != nil {
 			PumpTrace("state err=%v", err)
 			errMsg := err.Error()
@@ -335,7 +341,7 @@ func worker(data string, out chan<- *State) {
 			}
 			lastError = errMsg
 		} else if !unchanged {
-			s := decode(state)
+			s := decode(state, nil)
 			if pid != 0 && s.ProcessID != pid {
 				out <- &State{Exited: true}
 				return

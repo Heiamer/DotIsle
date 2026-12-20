@@ -187,34 +187,3 @@ func SegmentedKeyed(c *ui.Context, p *Palette, id string, x, y, w float32, label
 		}
 	})
 }
-
-func CheckControl(c *ui.Context, p *Palette, label string, x, y float32, selected bool, onClick func()) {
-	s := &p.Scheme
-	hit := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(36).Height(36).Radius(12).Label(label).Cursor(ui.CursorPointer)
-	if hit.Clicked() && onClick != nil {
-		onClick()
-	}
-	hit.Children(func() {
-		box := ui.Box(c).Absolute().Left(10).Top(10).Width(16).Height(16).Radius(6)
-		surfaceStyle(&box, p, s.Container, 6)
-		checkFG := s.OnPrimary
-		if selected {
-			if p.HighContrast {
-				box.Background(Col(s.Primary))
-			} else if p.Dark {
-				box.Background(Col(0xF3F4F6))
-				checkFG = 0x111316
-			} else {
-				box.Background(Col(0x16181D))
-				checkFG = 0xFFFFFF
-			}
-		} else {
-			box.Border(1, Col(s.Outline))
-		}
-		box.Children(func() {
-			if selected {
-				ui.Icon(c, Symbol("check")).FontSize(11).TextColor(Col(checkFG)).Absolute().Left(2.5).Top(2.5)
-			}
-		})
-	})
-}

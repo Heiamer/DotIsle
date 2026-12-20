@@ -1,7 +1,6 @@
 // DotIsle 1.0 control-center shell (B-E). The 6.0 shell is a persistent
 // sidebar plus a compact inline header; every page below it is production UI
-// driven by the live island snapshot. The legacy 5.x shell in root.go remains
-// selectable for regression tests.
+// driven by the live island snapshot.
 package ui
 
 import (

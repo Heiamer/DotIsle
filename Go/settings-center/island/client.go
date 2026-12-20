@@ -2,6 +2,7 @@ package island
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
 	"math"
@@ -19,6 +20,7 @@ type State struct {
 	ProcessID uint32
 	Settings  map[string]any
 	Raw       map[string]any
+	RawJSON   json.RawMessage
 	Err       string
 	Exited    bool // The connected native process exited; its UI host must stop too.
 }
@@ -72,7 +74,7 @@ func (c *pipeClient) close() {
 // tryRoundTrip writes one newline-delimited v1 JSON request and reads one reply line,
 // reusing the open pipe handle and 64 KiB reader when available. delivered reports
 // whether request bytes were written to the pipe.
-func (c *pipeClient) tryRoundTrip(name, command string, value any) (map[string]any, bool, error) {
+func (c *pipeClient) tryRoundTrip(name, command string, value any) (map[string]any, json.RawMessage, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -83,7 +85,7 @@ func (c *pipeClient) tryRoundTrip(name, command string, value any) (map[string]a
 	if c.conn == nil {
 		conn, err := c.dial(name)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		c.conn = conn
 		c.name = name
@@ -104,7 +106,7 @@ func (c *pipeClient) tryRoundTrip(name, command string, value any) (map[string]a
 	req := map[string]any{"version": 1, "command": command, "value": payloadValue}
 	line, err := json.Marshal(req)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	line = append(line, '\n')
 
@@ -114,30 +116,32 @@ func (c *pipeClient) tryRoundTrip(name, command string, value any) (map[string]a
 	}
 	if err := c.conn.SetDeadline(time.Now().Add(d)); err != nil {
 		c.resetLocked()
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	n, err := c.conn.Write(line)
 	if err != nil {
 		c.resetLocked()
-		return nil, n > 0, err
+		return nil, nil, n > 0, err
 	}
 	delivered := true
 	response, err := c.reader.ReadBytes('\n')
 	if err != nil {
 		c.resetLocked()
-		return nil, delivered, err
+		return nil, nil, delivered, err
 	}
+	trimmed := bytes.TrimSpace(response)
 	var out map[string]any
-	if err := json.Unmarshal(response, &out); err != nil {
+	if err := json.Unmarshal(trimmed, &out); err != nil {
 		c.resetLocked()
-		return nil, delivered, err
+		return nil, nil, delivered, err
 	}
-	return out, delivered, nil
+	return out, json.RawMessage(trimmed), delivered, nil
 }
 
-// request performs one pipe round trip with the Rust client's retry rules:
-// mutations are never replayed once delivered; only read-only state requests may retry.
-func (c *pipeClient) request(name, command string, value any) (map[string]any, error) {
+// requestRaw performs one pipe round trip with the Rust client's retry rules and
+// returns both the decoded map and the trimmed raw JSON reply bytes.
+// Mutations are never replayed once delivered; only read-only state requests may retry.
+func (c *pipeClient) requestRaw(name, command string, value any) (map[string]any, json.RawMessage, error) {
 	readonly := command == "state"
 	attempts := 2
 	if readonly {
@@ -148,22 +152,29 @@ func (c *pipeClient) request(name, command string, value any) (map[string]any, e
 		if round > 0 {
 			time.Sleep(120 * time.Millisecond)
 		}
-		out, delivered, err := c.tryRoundTrip(name, command, value)
+		out, rawJSON, delivered, err := c.tryRoundTrip(name, command, value)
 		if err == nil {
-			return out, nil
+			return out, rawJSON, nil
 		}
 		last = err
 		// A failed write means nothing was delivered: retrying even a mutation is safe.
 		// After delivery only read-only commands may retry.
 		if delivered && !readonly {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return nil, last
+	return nil, nil, last
 }
 
-func decode(raw map[string]any) *State {
-	s := &State{Raw: raw, Settings: map[string]any{}}
+// request performs one pipe round trip with the Rust client's retry rules:
+// mutations are never replayed once delivered; only read-only state requests may retry.
+func (c *pipeClient) request(name, command string, value any) (map[string]any, error) {
+	out, _, err := c.requestRaw(name, command, value)
+	return out, err
+}
+
+func decode(raw map[string]any, rawJSON json.RawMessage) *State {
+	s := &State{Raw: raw, RawJSON: rawJSON, Settings: map[string]any{}}
 	if v, ok := raw["version"].(string); ok {
 		s.Version = v
 	}
@@ -190,6 +201,7 @@ func stateRevisionOf(m map[string]any) (uint64, bool) {
 // pollTracker holds the incremental state-poll cursor used by worker().
 type pollTracker struct {
 	previous          map[string]any
+	previousRaw       json.RawMessage
 	lastRevision      uint64
 	hasRevision       bool
 	lastError         string
@@ -199,12 +211,12 @@ type pollTracker struct {
 // step executes one "state" poll, passing sinceRevision when known and skipping
 // sameSnapshot() when the server replies with unchanged: true. Legacy servers that
 // omit stateRevision fall back to full sameSnapshot() comparison.
-func (p *pollTracker) step(reqFn func(command string, value any) (map[string]any, error)) (emit *State, raw map[string]any, delay time.Duration, unchanged bool, err error) {
+func (p *pollTracker) step(reqFn func(command string, value any) (map[string]any, json.RawMessage, error)) (emit *State, raw map[string]any, delay time.Duration, unchanged bool, err error) {
 	var reqValue any
 	if p.hasRevision && p.lastError == "" && p.previous != nil {
 		reqValue = map[string]any{"sinceRevision": p.lastRevision}
 	}
-	state, err := reqFn("state", reqValue)
+	state, rawJSON, err := reqFn("state", reqValue)
 	if err != nil {
 		p.hasRevision = false
 		delay = 600 * time.Millisecond
@@ -221,7 +233,7 @@ func (p *pollTracker) step(reqFn func(command string, value any) (map[string]any
 		}
 		delay = pollInterval(p.previous)
 		if p.lastError != "" {
-			emit = decode(p.previous)
+			emit = decode(p.previous, p.previousRaw)
 			p.lastError = ""
 		}
 		return emit, p.previous, delay, true, nil
@@ -235,9 +247,9 @@ func (p *pollTracker) step(reqFn func(command string, value any) (map[string]any
 	delay = pollInterval(state)
 	p.sameSnapshotCalls++
 	if p.lastError != "" || !sameSnapshot(p.previous, state) {
-		emit = decode(state)
+		emit = decode(state, rawJSON)
 	}
-	p.previous, p.lastError = state, ""
+	p.previous, p.previousRaw, p.lastError = state, rawJSON, ""
 	return emit, state, delay, false, nil
 }
 

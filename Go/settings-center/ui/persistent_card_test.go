@@ -211,7 +211,6 @@ func TestPersistentWidgetToggleAndLayout(t *testing.T) {
 
 func TestIslandPersistent60CardDirectAccess(t *testing.T) {
 	app := newTestApp(t)
-	app.Shell60 = true
 	app.Page = PageIsland60
 	app.State["IslandKeepVisibleEnabled"] = true
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)

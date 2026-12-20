@@ -450,19 +450,6 @@ func quotaCompactNumber60(value float64) string {
 	return fmt.Sprintf("%.0f", value)
 }
 
-func (a *App) filteredQuotaReadings60(state map[string]any) []map[string]any {
-	return a.ensureQuotaFiltered60(state).filteredRaw
-}
-
-func (a *App) quotaTabMatches60(state map[string]any, row map[string]any) bool {
-	if a.quotaTab60 == 0 {
-		return true
-	}
-	base := a.ensureQuotaBase60(state)
-	provider := stateString(row, "", "provider")
-	return quotaTabMatchesMeta60(a.quotaTab60, base.catalogIndex[provider])
-}
-
 // quotaIslandSettingKey60 仅 4 个本机 Agent 返回上岛开关配置键，绑定原左卡同一设置项。
 func quotaIslandSettingKey60(provider string) (settingKey string, supported bool) {
 	switch provider {
