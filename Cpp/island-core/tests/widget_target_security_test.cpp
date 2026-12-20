@@ -1,3 +1,4 @@
+#include "display_link.h"
 #include "widget_target_security.h"
 
 #include <filesystem>
@@ -147,6 +148,25 @@ int main() {
     WTS_CHECK(validateLauncherTarget(subDir.wstring()).kind == TargetActionKind::LocalDirectory);
     WTS_CHECK(validateLauncherTarget(batFile.wstring()).kind == TargetActionKind::Invalid);
     WTS_CHECK(validateLauncherTarget(ps1File.wstring()).kind == TargetActionKind::Invalid);
+#endif
+
+    // 7. Shared path_security canonical checks and display_link parity
+    WTS_CHECK(island::path_security::isSafeCanonicalWindowsPath(L"C:\\Users\\DotIsle\\app.exe"));
+    WTS_CHECK(island::path_security::isSafeCanonicalWindowsPath(L"\\\\?\\C:\\Users\\DotIsle\\app.exe"));
+    WTS_CHECK(!island::path_security::isSafeCanonicalWindowsPath(L"\\\\?\\UNC\\attacker\\share\\app.exe"));
+    WTS_CHECK(!island::path_security::isSafeCanonicalWindowsPath(L"\\\\attacker\\share\\app.exe"));
+    WTS_CHECK(!island::path_security::isSafeCanonicalWindowsPath(L"//attacker/share/app.exe"));
+    WTS_CHECK(!island::path_security::isSafeCanonicalWindowsPath(L"C:\\Users\\DotIsle\\app.exe:ads"));
+    WTS_CHECK(!island::path_security::isSafeCanonicalWindowsPath(L"\\\\?\\C:\\Users\\DotIsle\\app.exe:ads"));
+    WTS_CHECK(!island::path_security::isSafeCanonicalWindowsPath(L""));
+    WTS_CHECK(island::classifyDisplayLink(L"").kind == island::DisplayLinkKind::Empty);
+    WTS_CHECK(!island::displayLinkValid(L"//attacker/share/doc.txt"));
+    WTS_CHECK(!island::displayLinkValid(L"\\\\.\\pipe\\DotIsle"));
+    WTS_CHECK(island::classifyResolvedLocalPath(subDir, L"").kind == island::DisplayLinkKind::LocalDirectory);
+    WTS_CHECK(island::classifyResolvedLocalPath(exeFile, L".exe").kind == island::DisplayLinkKind::Invalid);
+#ifdef _WIN32
+    WTS_CHECK(island::path_security::normalizeCanonicalOutput(L"\\\\?\\C:\\Users\\DotIsle\\app.exe") ==
+              L"C:\\Users\\DotIsle\\app.exe");
 #endif
 
     if (g_failures != 0) {

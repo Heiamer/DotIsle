@@ -23,6 +23,7 @@
 #include "layered_window.h"
 #include "tokens60.h"
 #include "squircle.h"
+#include "json_util.h"
 #include "utf8_util.h"
 #include "updater_ui.h"
 #include <algorithm>
@@ -1073,142 +1074,6 @@ private:
     std::mutex mu;
 };
 
-class JsonScanner {
-public:
-    explicit JsonScanner(std::string_view text) : s(text) {}
-    void ws() {
-        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\n' || s[pos] == '\r' || s[pos] == '\t'))
-            ++pos;
-    }
-    bool consume(char c) {
-        ws();
-        if (pos < s.size() && s[pos] == c) {
-            ++pos;
-            return true;
-        }
-        return false;
-    }
-    bool string(std::string& out) {
-        ws();
-        if (pos >= s.size() || s[pos] != '"') return false;
-        ++pos;
-        out.clear();
-        while (pos < s.size()) {
-            const char c = s[pos++];
-            if (c == '"') return true;
-            if (c != '\\') {
-                out.push_back(c);
-                continue;
-            }
-            if (pos >= s.size()) return false;
-            const char esc = s[pos++];
-            switch (esc) {
-            case '"':
-                out.push_back('"');
-                break;
-            case '\\':
-                out.push_back('\\');
-                break;
-            case '/':
-                out.push_back('/');
-                break;
-            case 'b':
-                out.push_back('\b');
-                break;
-            case 'f':
-                out.push_back('\f');
-                break;
-            case 'n':
-                out.push_back('\n');
-                break;
-            case 'r':
-                out.push_back('\r');
-                break;
-            case 't':
-                out.push_back('\t');
-                break;
-            case 'u': {
-                if (pos + 4 > s.size()) return false;
-                unsigned code = 0;
-                for (int i = 0; i < 4; ++i) {
-                    const char h = s[pos++];
-                    code <<= 4;
-                    if (h >= '0' && h <= '9')
-                        code |= static_cast<unsigned>(h - '0');
-                    else if (h >= 'a' && h <= 'f')
-                        code |= static_cast<unsigned>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F')
-                        code |= static_cast<unsigned>(h - 'A' + 10);
-                    else
-                        return false;
-                }
-                if (code < 0x80)
-                    out.push_back(static_cast<char>(code));
-                else if (code < 0x800) {
-                    out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                } else {
-                    out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                }
-                break;
-            }
-            default:
-                return false;
-            }
-        }
-        return false;
-    }
-    bool number(int& out) {
-        ws();
-        if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') return false;
-        out = 0;
-        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
-            if (out < 100000000) out = out * 10 + (s[pos] - '0');
-            ++pos;
-        }
-        return true;
-    }
-    bool skipValue() {
-        ws();
-        if (pos >= s.size()) return false;
-        const char c = s[pos];
-        if (c == '"') {
-            std::string tmp;
-            return string(tmp);
-        }
-        if (c == '{') {
-            ++pos;
-            if (consume('}')) return true;
-            for (;;) {
-                std::string key;
-                if (!string(key) || !consume(':') || !skipValue()) return false;
-                if (consume(',')) continue;
-                return consume('}');
-            }
-        }
-        if (c == '[') {
-            ++pos;
-            if (consume(']')) return true;
-            for (;;) {
-                if (!skipValue()) return false;
-                if (consume(',')) continue;
-                return consume(']');
-            }
-        }
-        const size_t start = pos;
-        while (pos < s.size() && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' && s[pos] != ' ' && s[pos] != '\n' &&
-               s[pos] != '\r' && s[pos] != '\t')
-            ++pos;
-        return pos > start;
-    }
-
-private:
-    std::string_view s;
-    size_t pos = 0;
-};
-
 struct RuntimeInventory {
     bool present = false;
     int schema = 0;
@@ -1219,7 +1084,7 @@ struct RuntimeInventory {
 
 RuntimeInventory parseInventory(std::string_view raw) {
     RuntimeInventory inv;
-    JsonScanner js(raw);
+    island::json_util::JsonCursor js(raw);
     if (!js.consume('{')) return inv;
     if (js.consume('}')) {
         inv.present = true;
@@ -1227,25 +1092,25 @@ RuntimeInventory parseInventory(std::string_view raw) {
     }
     for (;;) {
         std::string key;
-        if (!js.string(key) || !js.consume(':')) return inv;
+        if (!js.parseString(key) || !js.consume(':')) return inv;
         if (key == "schemaVersion") {
             int value = 0;
-            if (!js.number(value)) return inv;
+            if (!js.parseInt(value) || value < 0) return inv;
             inv.schema = value;
         } else if (key == "product") {
             std::string value;
-            if (!js.string(value)) return inv;
+            if (!js.parseString(value)) return inv;
             inv.product = utf8ToWide(value);
         } else if (key == "version") {
             std::string value;
-            if (!js.string(value)) return inv;
+            if (!js.parseString(value)) return inv;
             inv.version = utf8ToWide(value);
         } else if (key == "files") {
             if (!js.consume('{')) return inv;
             if (!js.consume('}')) {
                 for (;;) {
                     std::string name, hash;
-                    if (!js.string(name) || !js.consume(':') || !js.string(hash)) return inv;
+                    if (!js.parseString(name) || !js.consume(':') || !js.parseString(hash)) return inv;
                     inv.files.emplace_back(utf8ToWide(name), utf8ToWide(hash));
                     if (js.consume(',')) continue;
                     if (!js.consume('}')) return inv;

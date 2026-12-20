@@ -3,6 +3,7 @@
 #include "a11y_policy.h"
 #include "i18n.h"
 #include "morph.h"
+#include "overlay_geometry.h"
 #include "single_pointer.h"
 #include "tokens60.h"
 
@@ -19,31 +20,9 @@
 
 namespace island::floating_menu {
 
-struct RectF {
-    float left = 0.f;
-    float top = 0.f;
-    float right = 0.f;
-    float bottom = 0.f;
-
-    float width() const noexcept { return std::max(0.f, right - left); }
-    float height() const noexcept { return std::max(0.f, bottom - top); }
-    bool empty() const noexcept { return right <= left || bottom <= top; }
-    bool contains(float x, float y) const noexcept {
-        return !empty() && x >= left && x <= right && y >= top && y <= bottom;
-    }
-};
-
-struct WorkAreaI {
-    long left = 0;
-    long top = 0;
-    long right = 1920;
-    long bottom = 1080;
-};
-
-struct PointI {
-    long x = 0;
-    long y = 0;
-};
+using island::overlay::PointI;
+using island::overlay::RectF;
+using island::overlay::WorkAreaI;
 
 struct FloatingMenuItem {
     unsigned id = 0;
@@ -99,27 +78,7 @@ inline float estimateLabelWidthDip(std::wstring_view text, float fontSizeDip = k
 }
 
 inline PointI clampToWorkArea(PointI anchor, long widthPx, long heightPx, WorkAreaI work, long marginPx = 6) noexcept {
-    const long w = std::max<long>(1, widthPx);
-    const long h = std::max<long>(1, heightPx);
-    const long workW = std::max<long>(1, work.right - work.left);
-    const long workH = std::max<long>(1, work.bottom - work.top);
-    const long effMarginX = (workW > w + marginPx * 2) ? marginPx : 0;
-    const long effMarginY = (workH > h + marginPx * 2) ? marginPx : 0;
-
-    long x = anchor.x;
-    long y = anchor.y;
-    if (x + w > work.right - effMarginX && anchor.x - w >= work.left + effMarginX) {
-        x = anchor.x - w;
-    }
-    if (y + h > work.bottom - effMarginY && anchor.y - h >= work.top + effMarginY) {
-        y = anchor.y - h;
-    }
-
-    const long minX = work.left + effMarginX;
-    const long maxX = std::max(minX, work.right - w - effMarginX);
-    const long minY = work.top + effMarginY;
-    const long maxY = std::max(minY, work.bottom - h - effMarginY);
-    return {std::clamp(x, minX, maxX), std::clamp(y, minY, maxY)};
+    return island::overlay::clampAnchoredToWorkArea(anchor, widthPx, heightPx, work, marginPx);
 }
 
 struct FloatingMenuLayout {

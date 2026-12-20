@@ -3,6 +3,7 @@
 #include "a11y_policy.h"
 #include "i18n.h"
 #include "morph.h"
+#include "overlay_geometry.h"
 #include "single_line_input.h"
 #include "tokens60.h"
 
@@ -14,31 +15,9 @@
 
 namespace island::quick_bar {
 
-struct RectF {
-    float left = 0.f;
-    float top = 0.f;
-    float right = 0.f;
-    float bottom = 0.f;
-
-    float width() const noexcept { return std::max(0.f, right - left); }
-    float height() const noexcept { return std::max(0.f, bottom - top); }
-    bool empty() const noexcept { return right <= left || bottom <= top; }
-    bool contains(float x, float y) const noexcept {
-        return !empty() && x >= left && x <= right && y >= top && y <= bottom;
-    }
-};
-
-struct WorkAreaI {
-    long left = 0;
-    long top = 0;
-    long right = 1920;
-    long bottom = 1080;
-};
-
-struct PointI {
-    long x = 0;
-    long y = 0;
-};
+using island::overlay::PointI;
+using island::overlay::RectF;
+using island::overlay::WorkAreaI;
 
 inline constexpr float kBarWidthDip = 468.f;
 inline constexpr float kBarPadDip = 16.f;
@@ -100,22 +79,7 @@ quickBarPlaceholderColor(const dotisle::tokens60::Palette& pal) noexcept {
     return dotisle::tokens60::AlphaColor{pal.textTertiary, 1.0f};
 }
 
-inline PointI centerInWorkArea(long widthPx, long heightPx, WorkAreaI work, long marginPx = 12) noexcept {
-    const long w = std::max<long>(1, widthPx);
-    const long h = std::max<long>(1, heightPx);
-    const long workW = std::max<long>(1, work.right - work.left);
-    const long workH = std::max<long>(1, work.bottom - work.top);
-    const long effMarginX = (workW > w + marginPx * 2) ? marginPx : 0;
-    const long effMarginY = (workH > h + marginPx * 2) ? marginPx : 0;
-
-    const long cx = work.left + (workW - w) / 2;
-    const long cy = work.top + (workH - h) / 2;
-    const long minX = work.left + effMarginX;
-    const long maxX = std::max(minX, work.right - w - effMarginX);
-    const long minY = work.top + effMarginY;
-    const long maxY = std::max(minY, work.bottom - h - effMarginY);
-    return {std::clamp(cx, minX, maxX), std::clamp(cy, minY, maxY)};
-}
+using island::overlay::centerInWorkArea;
 
 struct QuickBarStrings {
     std::wstring title;

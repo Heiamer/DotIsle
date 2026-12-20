@@ -1,4 +1,5 @@
 #include "plugin_cards.h"
+#include "json_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -22,293 +23,16 @@ std::string cleanText(std::string_view raw, std::size_t maxLen) {
     return out;
 }
 
+using island::json_util::JsonValue;
+
 std::string jsonEscape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 2);
-    out.push_back('"');
-    for (unsigned char c : s) {
-        switch (c) {
-        case '"':
-            out += "\\\"";
-            break;
-        case '\\':
-            out += "\\\\";
-            break;
-        case '\b':
-            out += "\\b";
-            break;
-        case '\f':
-            out += "\\f";
-            break;
-        case '\n':
-            out += "\\n";
-            break;
-        case '\r':
-            out += "\\r";
-            break;
-        case '\t':
-            out += "\\t";
-            break;
-        default:
-            if (c < 0x20) {
-                char buf[8]{};
-                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                out += buf;
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
-            break;
-        }
-    }
-    out.push_back('"');
-    return out;
+    return island::json_util::escapeJsonString(s);
 }
 
 std::string pathToUtf8(const std::filesystem::path& p) {
     auto u8 = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
-
-// Minimal strict JSON parser (zero external dependencies)
-struct MiniJson {
-    enum class Kind { Null, Bool, Number, String, Array, Object };
-    Kind kind = Kind::Null;
-    bool b = false;
-    double n = 0.0;
-    std::string s;
-    std::vector<MiniJson> arr;
-    std::map<std::string, MiniJson> obj;
-
-    [[nodiscard]] const MiniJson* get(std::string_view key) const {
-        if (kind != Kind::Object) return nullptr;
-        auto it = obj.find(std::string(key));
-        return it == obj.end() ? nullptr : &it->second;
-    }
-};
-
-class MiniJsonParser {
-public:
-    explicit MiniJsonParser(std::string_view src) : src_(src) {}
-
-    bool parse(MiniJson& out) {
-        skipWs();
-        if (!parseValue(out, 0)) return false;
-        skipWs();
-        return pos_ == src_.size();
-    }
-
-private:
-    static constexpr int kMaxDepth = 32;
-    std::string_view src_;
-    std::size_t pos_ = 0;
-
-    void skipWs() noexcept {
-        while (pos_ < src_.size()) {
-            char c = src_[pos_];
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                ++pos_;
-            } else {
-                break;
-            }
-        }
-    }
-
-    bool parseValue(MiniJson& out, int depth) {
-        if (depth > kMaxDepth || pos_ >= src_.size()) return false;
-        skipWs();
-        if (pos_ >= src_.size()) return false;
-        char c = src_[pos_];
-        if (c == '{') return parseObject(out, depth + 1);
-        if (c == '[') return parseArray(out, depth + 1);
-        if (c == '"') {
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::String;
-            return parseString(out.s);
-        }
-        if (c == 't' && src_.substr(pos_, 4) == "true") {
-            pos_ += 4;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Bool;
-            out.b = true;
-            return true;
-        }
-        if (c == 'f' && src_.substr(pos_, 5) == "false") {
-            pos_ += 5;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Bool;
-            out.b = false;
-            return true;
-        }
-        if (c == 'n' && src_.substr(pos_, 4) == "null") {
-            pos_ += 4;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Null;
-            return true;
-        }
-        if (c == '-' || (c >= '0' && c <= '9')) return parseNumber(out);
-        return false;
-    }
-
-    bool parseString(std::string& out) {
-        if (pos_ >= src_.size() || src_[pos_] != '"') return false;
-        ++pos_;
-        out.clear();
-        while (pos_ < src_.size()) {
-            char c = src_[pos_++];
-            if (c == '"') return true;
-            if (static_cast<unsigned char>(c) < 0x20) return false;
-            if (c == '\\') {
-                if (pos_ >= src_.size()) return false;
-                char esc = src_[pos_++];
-                switch (esc) {
-                case '"':
-                    out.push_back('"');
-                    break;
-                case '\\':
-                    out.push_back('\\');
-                    break;
-                case '/':
-                    out.push_back('/');
-                    break;
-                case 'b':
-                    out.push_back('\b');
-                    break;
-                case 'f':
-                    out.push_back('\f');
-                    break;
-                case 'n':
-                    out.push_back('\n');
-                    break;
-                case 'r':
-                    out.push_back('\r');
-                    break;
-                case 't':
-                    out.push_back('\t');
-                    break;
-                case 'u': {
-                    if (pos_ + 4 > src_.size()) return false;
-                    unsigned cp = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = src_[pos_++];
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9')
-                            cp |= static_cast<unsigned>(h - '0');
-                        else if (h >= 'a' && h <= 'f')
-                            cp |= static_cast<unsigned>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F')
-                            cp |= static_cast<unsigned>(h - 'A' + 10);
-                        else
-                            return false;
-                    }
-                    if (cp <= 0x7F) {
-                        out.push_back(static_cast<char>(cp));
-                    } else if (cp <= 0x7FF) {
-                        out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
-                        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
-                        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                    }
-                    break;
-                }
-                default:
-                    return false;
-                }
-            } else {
-                out.push_back(c);
-            }
-        }
-        return false;
-    }
-
-    bool parseNumber(MiniJson& out) {
-        std::size_t start = pos_;
-        if (src_[pos_] == '-') ++pos_;
-        if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return false;
-        while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-            ++pos_;
-        if (pos_ < src_.size() && src_[pos_] == '.') {
-            ++pos_;
-            if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return false;
-            while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-                ++pos_;
-        }
-        if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
-            ++pos_;
-            if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
-            if (pos_ >= src_.size() || !std::isdigit(static_cast<unsigned char>(src_[pos_]))) return false;
-            while (pos_ < src_.size() && std::isdigit(static_cast<unsigned char>(src_[pos_])))
-                ++pos_;
-        }
-        try {
-            double val = std::stod(std::string(src_.substr(start, pos_ - start)));
-            if (!std::isfinite(val)) return false;
-            out = MiniJson{};
-            out.kind = MiniJson::Kind::Number;
-            out.n = val;
-            return true;
-        } catch (...) {
-            return false;
-        }
-    }
-
-    bool parseArray(MiniJson& out, int depth) {
-        ++pos_;
-        out = MiniJson{};
-        out.kind = MiniJson::Kind::Array;
-        skipWs();
-        if (pos_ < src_.size() && src_[pos_] == ']') {
-            ++pos_;
-            return true;
-        }
-        while (pos_ < src_.size()) {
-            MiniJson elem;
-            if (!parseValue(elem, depth)) return false;
-            out.arr.push_back(std::move(elem));
-            skipWs();
-            if (pos_ >= src_.size()) return false;
-            if (src_[pos_] == ']') {
-                ++pos_;
-                return true;
-            }
-            if (src_[pos_] != ',') return false;
-            ++pos_;
-        }
-        return false;
-    }
-
-    bool parseObject(MiniJson& out, int depth) {
-        ++pos_;
-        out = MiniJson{};
-        out.kind = MiniJson::Kind::Object;
-        skipWs();
-        if (pos_ < src_.size() && src_[pos_] == '}') {
-            ++pos_;
-            return true;
-        }
-        while (pos_ < src_.size()) {
-            skipWs();
-            std::string key;
-            if (!parseString(key)) return false;
-            skipWs();
-            if (pos_ >= src_.size() || src_[pos_] != ':') return false;
-            ++pos_;
-            MiniJson val;
-            if (!parseValue(val, depth)) return false;
-            out.obj.insert_or_assign(std::move(key), std::move(val));
-            skipWs();
-            if (pos_ >= src_.size()) return false;
-            if (src_[pos_] == '}') {
-                ++pos_;
-                return true;
-            }
-            if (src_[pos_] != ',') return false;
-            ++pos_;
-        }
-        return false;
-    }
-};
 
 std::optional<std::string> readBoundedFile(const std::filesystem::path& path, std::size_t maxBytes) {
     std::error_code ec;
@@ -460,33 +184,33 @@ ValidationResult validateCardPayload(const PluginCardPayload& payload) {
 }
 
 bool parseManifestJson(std::string_view jsonText, PluginManifest& out, std::string* outError) {
-    MiniJson root;
-    if (!MiniJsonParser(jsonText).parse(root) || root.kind != MiniJson::Kind::Object) {
+    JsonValue root;
+    if (!island::json_util::parseJson(jsonText, root, {.maxDepth = 32}) || !root.isObject()) {
         if (outError) *outError = "manifest.json 不是有效的 JSON 对象";
         return false;
     }
     PluginManifest m{};
-    if (const auto* v = root.get("id"); v && v->kind == MiniJson::Kind::String) m.id = v->s;
-    if (const auto* v = root.get("name"); v && v->kind == MiniJson::Kind::String) m.name = cleanText(v->s, 64);
-    if (const auto* v = root.get("version"); v && v->kind == MiniJson::Kind::String) m.version = cleanText(v->s, 32);
-    if (const auto* v = root.get("author"); v && v->kind == MiniJson::Kind::String) m.author = cleanText(v->s, 64);
-    if (const auto* v = root.get("description"); v && v->kind == MiniJson::Kind::String) {
-        m.description = cleanText(v->s, 240);
+    if (const auto* v = root.find("id"); v && v->isString()) m.id = v->strVal;
+    if (const auto* v = root.find("name"); v && v->isString()) m.name = cleanText(v->strVal, 64);
+    if (const auto* v = root.find("version"); v && v->isString()) m.version = cleanText(v->strVal, 32);
+    if (const auto* v = root.find("author"); v && v->isString()) m.author = cleanText(v->strVal, 64);
+    if (const auto* v = root.find("description"); v && v->isString()) {
+        m.description = cleanText(v->strVal, 240);
     }
-    if (const auto* v = root.get("entryType"); v && v->kind == MiniJson::Kind::String) {
-        m.entryType = v->s;
+    if (const auto* v = root.find("entryType"); v && v->isString()) {
+        m.entryType = v->strVal;
     }
-    if (const auto* v = root.get("refreshIntervalMs"); v && v->kind == MiniJson::Kind::Number) {
-        const auto ms = static_cast<std::int64_t>(std::llround(v->n));
+    if (const auto* v = root.find("refreshIntervalMs"); v && v->isNumber()) {
+        const auto ms = static_cast<std::int64_t>(std::llround(v->numVal));
         m.refreshIntervalMs = static_cast<std::uint32_t>(std::clamp<std::int64_t>(ms, 500, 300000));
     }
-    if (const auto* v = root.get("defaultEnabled"); v && v->kind == MiniJson::Kind::Bool) {
-        m.defaultEnabled = v->b;
+    if (const auto* v = root.find("defaultEnabled"); v && v->isBool()) {
+        m.defaultEnabled = v->boolVal;
     }
-    if (const auto* arr = root.get("permissions"); arr && arr->kind == MiniJson::Kind::Array) {
-        for (const auto& item : arr->arr) {
-            if (item.kind == MiniJson::Kind::String) {
-                m.permissions.push_back(item.s);
+    if (const auto* arr = root.find("permissions"); arr && arr->isArray()) {
+        for (const auto& item : arr->arrVal) {
+            if (item.isString()) {
+                m.permissions.push_back(item.strVal);
             }
         }
     }
@@ -501,46 +225,46 @@ bool parseManifestJson(std::string_view jsonText, PluginManifest& out, std::stri
 }
 
 bool parseCardPayloadJson(std::string_view jsonText, PluginCardPayload& out, std::string* outError) {
-    MiniJson root;
-    if (!MiniJsonParser(jsonText).parse(root) || root.kind != MiniJson::Kind::Object) {
+    JsonValue root;
+    if (!island::json_util::parseJson(jsonText, root, {.maxDepth = 32}) || !root.isObject()) {
         if (outError) *outError = "卡片 JSON 格式无效";
         return false;
     }
     PluginCardPayload p{};
-    if (const auto* v = root.get("pluginId"); v && v->kind == MiniJson::Kind::String) p.pluginId = v->s;
-    if (const auto* v = root.get("cardId"); v && v->kind == MiniJson::Kind::String) p.cardId = v->s;
+    if (const auto* v = root.find("pluginId"); v && v->isString()) p.pluginId = v->strVal;
+    if (const auto* v = root.find("cardId"); v && v->isString()) p.cardId = v->strVal;
     if (p.cardId.empty()) {
-        if (const auto* v = root.get("id"); v && v->kind == MiniJson::Kind::String) p.cardId = v->s;
+        if (const auto* v = root.find("id"); v && v->isString()) p.cardId = v->strVal;
     }
-    if (const auto* v = root.get("title"); v && v->kind == MiniJson::Kind::String) p.title = cleanText(v->s, 80);
-    if (const auto* v = root.get("subtitle"); v && v->kind == MiniJson::Kind::String) {
-        p.subtitle = cleanText(v->s, 160);
+    if (const auto* v = root.find("title"); v && v->isString()) p.title = cleanText(v->strVal, 80);
+    if (const auto* v = root.find("subtitle"); v && v->isString()) {
+        p.subtitle = cleanText(v->strVal, 160);
     }
-    if (const auto* v = root.get("badge"); v && v->kind == MiniJson::Kind::String) p.badge = cleanText(v->s, 32);
-    if (const auto* v = root.get("progress"); v && v->kind == MiniJson::Kind::Number) {
-        p.progress = std::clamp(v->n, 0.0, 1.0);
+    if (const auto* v = root.find("badge"); v && v->isString()) p.badge = cleanText(v->strVal, 32);
+    if (const auto* v = root.find("progress"); v && v->isNumber()) {
+        p.progress = std::clamp(v->numVal, 0.0, 1.0);
     }
-    if (const auto* v = root.get("accentColor"); v && v->kind == MiniJson::Kind::String) p.accentColor = v->s;
-    if (const auto* v = root.get("compactText"); v && v->kind == MiniJson::Kind::String) {
-        p.compactText = cleanText(v->s, 48);
+    if (const auto* v = root.find("accentColor"); v && v->isString()) p.accentColor = v->strVal;
+    if (const auto* v = root.find("compactText"); v && v->isString()) {
+        p.compactText = cleanText(v->strVal, 48);
     }
-    if (const auto* v = root.get("ttlSeconds"); v && v->kind == MiniJson::Kind::Number) {
-        const auto ttl = static_cast<std::int64_t>(std::llround(v->n));
+    if (const auto* v = root.find("ttlSeconds"); v && v->isNumber()) {
+        const auto ttl = static_cast<std::int64_t>(std::llround(v->numVal));
         p.ttlSeconds = static_cast<std::uint32_t>(std::clamp<std::int64_t>(ttl, 1, kMaxCardTtlSeconds));
     }
-    if (const auto* arr = root.get("actions"); arr && arr->kind == MiniJson::Kind::Array) {
-        for (const auto& entry : arr->arr) {
-            if (entry.kind != MiniJson::Kind::Object) continue;
+    if (const auto* arr = root.find("actions"); arr && arr->isArray()) {
+        for (const auto& entry : arr->arrVal) {
+            if (!entry.isObject()) continue;
             PluginCardAction act{};
-            if (const auto* aId = entry.get("id"); aId && aId->kind == MiniJson::Kind::String) act.id = aId->s;
-            if (const auto* aLabel = entry.get("label"); aLabel && aLabel->kind == MiniJson::Kind::String) {
-                act.label = cleanText(aLabel->s, 32);
+            if (const auto* aId = entry.find("id"); aId && aId->isString()) act.id = aId->strVal;
+            if (const auto* aLabel = entry.find("label"); aLabel && aLabel->isString()) {
+                act.label = cleanText(aLabel->strVal, 32);
             }
-            if (const auto* aStyle = entry.get("style"); aStyle && aStyle->kind == MiniJson::Kind::String) {
-                act.style = aStyle->s;
+            if (const auto* aStyle = entry.find("style"); aStyle && aStyle->isString()) {
+                act.style = aStyle->strVal;
             }
-            if (const auto* aEn = entry.get("enabled"); aEn && aEn->kind == MiniJson::Kind::Bool) {
-                act.enabled = aEn->b;
+            if (const auto* aEn = entry.find("enabled"); aEn && aEn->isBool()) {
+                act.enabled = aEn->boolVal;
             }
             p.actions.push_back(std::move(act));
         }
@@ -569,16 +293,16 @@ std::string serializeSettingsJson(const PluginSettingsState& settings) {
 }
 
 PluginSettingsState parseSettingsJson(std::string_view jsonText, const PluginSettingsState& fallback) {
-    MiniJson root;
-    if (!MiniJsonParser(jsonText).parse(root) || root.kind != MiniJson::Kind::Object) {
+    JsonValue root;
+    if (!island::json_util::parseJson(jsonText, root, {.maxDepth = 32}) || !root.isObject()) {
         return fallback;
     }
     PluginSettingsState out = fallback;
-    if (const auto* enObj = root.get("enabled"); enObj && enObj->kind == MiniJson::Kind::Object) {
+    if (const auto* enObj = root.find("enabled"); enObj && enObj->isObject()) {
         out.enabledOverrides.clear();
-        for (const auto& [id, val] : enObj->obj) {
-            if (isValidPluginId(id) && val.kind == MiniJson::Kind::Bool) {
-                out.enabledOverrides.emplace(id, val.b);
+        for (const auto& [id, val] : enObj->objVal) {
+            if (isValidPluginId(id) && val.isBool()) {
+                out.enabledOverrides.emplace(id, val.boolVal);
             }
         }
     }
