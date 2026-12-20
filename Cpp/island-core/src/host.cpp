@@ -1090,6 +1090,8 @@ struct Host {
                     sendClipboardPasteChord();
                 }
             }
+        } else {
+            settings.send(L"clipboardWriteFailed");
         }
     }
 
@@ -1148,7 +1150,9 @@ struct Host {
                 int idx = std::clamp(frame.clipboardSelectedRow < 0 ? 0 : frame.clipboardSelectedRow, 0,
                                      static_cast<int>(filtered.size()) - 1);
                 const auto& row = frame.activity->clipboardRows[filtered[static_cast<size_t>(idx)]];
-                if (frame.activity->clipboardAutoPaste) {
+                if (!row.restorable) {
+                    settings.send(L"clipboardCopy", row.id);
+                } else if (frame.activity->clipboardAutoPaste) {
                     settings.send(L"clipboardCopyPaste", row.id);
                 } else {
                     settings.send(L"clipboardCopy", row.id);
@@ -1657,6 +1661,7 @@ struct Host {
         mix(static_cast<uint64_t>(frame.persistentShape));
         mix(static_cast<uint64_t>(frame.stripTiles.size()));
         mix(static_cast<uint64_t>(frame.todoScroll));
+        mix(static_cast<uint64_t>(frame.shelfScroll));
         mix(static_cast<uint64_t>(frame.volume));
         mix(static_cast<uint64_t>(std::llround(frame.progress * 100.f)));
         mix((frame.playing ? 1ULL : 0ULL) | (frame.liked ? 2ULL : 0ULL) | (frame.muted ? 4ULL : 0ULL) |
@@ -2095,12 +2100,15 @@ struct Host {
     int hitShelfChip(const Activity& card, float xpos, float ypos, bool* onRemove = nullptr) const {
         if (onRemove) *onRemove = false;
         if (card.card != Card::shelf || settings.tier != 2 || card.shelfRows.empty()) return -1;
-        const unsigned visible = std::min<unsigned>(static_cast<unsigned>(card.shelfRows.size()), 4u);
+        const unsigned total = static_cast<unsigned>(card.shelfRows.size());
+        const int maxScroll = total > 4u ? static_cast<int>(total - 4u) : 0;
+        const int start = std::clamp(frame.shelfScroll, 0, maxScroll);
+        const unsigned visible = std::min<unsigned>(total - static_cast<unsigned>(start), 4u);
         for (unsigned i = 0; i < visible; ++i) {
             const Box chip = ActivityLayout::shelfChipBox(frame.width, frame.height, i, visible);
             if (chip.contains(xpos, ypos)) {
                 if (onRemove) *onRemove = ActivityLayout::shelfChipRemoveBox(chip).contains(xpos, ypos);
-                return static_cast<int>(i);
+                return start + static_cast<int>(i);
             }
         }
         return -1;
@@ -2241,6 +2249,8 @@ struct Host {
             clockTick = Clock::now();
         }
         frame.activity = next;
+        const int shelfMaxScroll = next->shelfRows.size() > 4u ? static_cast<int>(next->shelfRows.size() - 4u) : 0;
+        frame.shelfScroll = std::clamp(frame.shelfScroll, 0, shelfMaxScroll);
         ++activityGeneration;
         frame.dual =
             next->hasSatellite() || (demoDual && next->satelliteEnabled && !next->mini && next->card == Card::music);
@@ -2492,6 +2502,16 @@ struct Host {
             frame.imScroll = std::clamp(frame.imScroll + (steps > 0 ? -1 : 1), 0, maxScroll);
             dirty = true;
             return;
+        }
+        if (settings.tier == 2 && card.card == Card::shelf && card.shelfRows.size() > 4) {
+            const int maxScroll = static_cast<int>(card.shelfRows.size()) - 4;
+            const int prev = std::clamp(frame.shelfScroll, 0, maxScroll);
+            const int next = std::clamp(prev + (steps > 0 ? -2 : 2), 0, maxScroll);
+            frame.shelfScroll = next;
+            if (next != prev) {
+                dirty = true;
+                return;
+            }
         }
         if (settings.tier == 2 && card.card == Card::clipboard) {
             auto filtered = filteredClipboardIndices();
@@ -3283,6 +3303,8 @@ struct Host {
                         settings.send(L"clipboardPin", row.id);
                     } else if (clipActionHit == Control::clipboardDelete) {
                         settings.send(L"clipboardDelete", row.id);
+                    } else if (!row.restorable) {
+                        settings.send(L"clipboardCopy", row.id);
                     } else if (frame.clipboardSearchActive) {
                         if (card.clipboardAutoPaste) {
                             settings.send(L"clipboardCopyPaste", row.id);

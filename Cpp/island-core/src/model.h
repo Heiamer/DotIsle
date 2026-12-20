@@ -76,9 +76,12 @@ private:
     QuickBinding binding;
     ClipboardHistory clipboard;
     Text clipboardHotkeyError;
+    Text clipboardFeedback;
+    ULONGLONG clipboardFeedbackUntil = 0;
     bool dirtyClipboardPins = false;
     AiQuotaMonitor quotaMonitor;
     ai_session::SessionTracker aiSessions;
+    ai_session::SessionScanWorker aiSessionWorker;
     ULONGLONG nextAiSessionScan = 0;
     std::wstring aiSessionFeedback;
     ULONGLONG aiSessionFeedbackUntil = 0;
@@ -176,6 +179,7 @@ private:
     shelf::ShelfStore shelfStore;
     bool shelfDragActive = false;
     Text shelfPrevSelected;
+    ULONGLONG shelfStatusUntil = 0;
     struct ShelfTransferResult {
         bool ready = false;
         bool ok = true;

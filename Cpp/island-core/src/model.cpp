@@ -444,6 +444,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
             auto pinFile = directory / L"clipboard-pins.json";
             if (std::filesystem::exists(pinFile)) {
                 clipboard.loadPinnedJson(winrt::to_string(readJson(pinFile)));
+                clipboard.loadPinnedImageBlobs(directory / L"clipboard-blobs");
             }
         } catch (...) {}
     }
@@ -497,6 +498,12 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
     resolveCenterFrontend(startupTick, true);
     resolveSettingsDark(startupTick, true);
     telemetry.start(window, server.stop.get(), server.telemetryReady.get(), buildTelemetryConfig());
+    aiSessionWorker.start(
+        aiSessions.config(), aiSessionScanPaths(),
+        [ev = server.aiSessionReady.get()]() {
+            if (ev) SetEvent(ev);
+        },
+        1500u);
     publish();
     refreshStateRevision();
     // 首次启动直接展示灵动岛，控制中心以 warm 模式驻留后台，不再强行弹出新手教程拦截用户
@@ -512,6 +519,7 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
 Model::~Model() {
     if (calendarSyncWorker.joinable()) calendarSyncWorker.join();
     imUiaCapturer.stop();
+    aiSessionWorker.stop();
     telemetry.stop();
 }
 
@@ -1225,6 +1233,7 @@ void Model::saveClipboardPins() {
     try {
         auto json = Object::Parse(winrt::to_hstring(clipboard.serializePinnedJson()));
         saveJson(directory / L"clipboard-pins.json", json);
+        clipboard.savePinnedImageBlobs(directory / L"clipboard-blobs");
         dirtyClipboardPins = false;
     } catch (...) {}
 }
@@ -1591,6 +1600,7 @@ void Model::publish(bool animate) {
                                                : i18n::trFormat("island.card.clipboard.count", L"{count} 条",
                                                                 {{L"count", std::to_wstring(clipboard.totalCount())}}));
         next.value = next.clipboardStatus;
+        next.clipboardFeedback = (clipboardFeedbackUntil > GetTickCount64()) ? clipboardFeedback : Text{};
         next.detail = clipboard.entries().empty() ? i18n::tr("island.card.clipboard.emptyHint", L"复制任意内容即可记录")
                                                   : clipboard.entries().front().preview;
         next.clipboardRows.reserve(clipboard.entries().size());
@@ -1603,6 +1613,7 @@ void Model::publish(bool animate) {
             row.sourceApp = entry.sourceApp;
             row.kind = entry.kind;
             row.pinned = entry.pinned;
+            row.restorable = entry.isRestorable();
             row.imageWidth = entry.imageWidth;
             row.imageHeight = entry.imageHeight;
             row.thumbnailWidth = entry.thumbnailWidth;
@@ -4165,6 +4176,15 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         auto id = field(value, L"id");
         auto existing = clipboard.find(id);
         require(existing.has_value(), L"剪贴板条目不存在");
+        if (!existing->isRestorable()) {
+            clipboardFeedback = i18n::tr("island.card.clipboard.err.unavailable", L"图片原数据不可用，无法复制");
+            clipboardFeedbackUntil = GetTickCount64() + 4000;
+            publish(false);
+            SetEvent(server.wake.get());
+            require(false, L"图片原数据不可用，无法复制");
+        }
+        clipboardFeedback.clear();
+        clipboardFeedbackUntil = 0;
         auto copy = std::make_shared<ClipboardEntry>(*existing);
         server.clipboardPendingWrite.store(std::move(copy));
         server.clipboardPendingAutoPaste.store(value.GetNamedBoolean(L"autoPaste", false));
@@ -4261,6 +4281,15 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         auto id = field(value, L"id");
         auto existing = clipboard.find(id);
         require(existing.has_value(), L"剪贴板条目不存在");
+        if (!existing->isRestorable()) {
+            clipboardFeedback = i18n::tr("island.card.clipboard.err.unavailable", L"图片原数据不可用，无法复制");
+            clipboardFeedbackUntil = GetTickCount64() + 4000;
+            publish(false);
+            SetEvent(server.wake.get());
+            require(false, L"图片原数据不可用，无法复制");
+        }
+        clipboardFeedback.clear();
+        clipboardFeedbackUntil = 0;
         auto copy = std::make_shared<ClipboardEntry>(*existing);
         server.clipboardPendingWrite.store(std::move(copy));
         server.clipboardPendingAutoPaste.store(value.GetNamedBoolean(L"autoPaste", true));
@@ -4909,12 +4938,34 @@ void Model::input() {
                         static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
                                                   std::chrono::system_clock::now().time_since_epoch())
                                                   .count());
-                    shelfStore.addPaths(event.paths, !testPipe(), nowUnixSec);
-                    shelfStore.setTransferStatus({});
-                    selected = L"shelf";
-                    enabled = true;
-                    server.tier = 2;
-                    if (shelfStore.config().persistOnExit) saveShelf();
+                    const size_t totalDropped = event.paths.size();
+                    const size_t accepted = shelfStore.addPaths(event.paths, !testPipe(), nowUnixSec);
+                    const size_t skipped = totalDropped > accepted ? (totalDropped - accepted) : 0;
+                    if (accepted == 0) {
+                        shelf::TransferStatus st;
+                        st.error = i18n::tr("island.card.shelf.err.dropRejected", L"拖入路径不受支持或已被安全拦截");
+                        shelfStore.setTransferStatus(std::move(st));
+                        shelfStatusUntil = GetTickCount64() + 5000;
+                        if (shelfStore.empty() && selected == L"shelf") {
+                            selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                        }
+                    } else {
+                        if (skipped > 0) {
+                            shelf::TransferStatus st;
+                            st.message =
+                                i18n::trFormat("island.card.shelf.warn.dropPartial", L"已跳过 {count} 个不受支持路径",
+                                               {{L"count", std::to_wstring(skipped)}});
+                            shelfStore.setTransferStatus(std::move(st));
+                            shelfStatusUntil = GetTickCount64() + 5000;
+                        } else {
+                            shelfStore.setTransferStatus({});
+                            shelfStatusUntil = 0;
+                        }
+                        selected = L"shelf";
+                        enabled = true;
+                        server.tier = 2;
+                        if (shelfStore.config().persistOnExit) saveShelf();
+                    }
                 } else if (shelfStore.empty() && selected == L"shelf") {
                     selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
                 }
@@ -4926,16 +4977,44 @@ void Model::input() {
                 value.SetNamedValue(L"mode", str(shelf::modeToString(nextMode)));
                 dispatch(L"shelfSetMode", value, response);
             } else if (event.command == L"shelfRemove") {
+                if (!shelfStore.status().busy) {
+                    shelfStore.setTransferStatus({});
+                    shelfStatusUntil = 0;
+                }
                 value.SetNamedValue(L"id", str(event.id));
                 dispatch(L"shelfRemove", value, response);
             } else if (event.command == L"shelfClear") {
+                if (!shelfStore.status().busy) {
+                    shelfStore.setTransferStatus({});
+                    shelfStatusUntil = 0;
+                }
                 dispatch(L"shelfClear", value, response);
             } else if (event.command == L"shelfOpenItem") {
                 if (!testPipe()) {
                     if (const auto* item = shelfStore.findById(event.id)) {
                         if (!dnd::openPathInShell(window, item->path)) {
                             shelfStore.validateAll();
+                            shelf::TransferStatus st;
+                            const auto* refreshed = shelfStore.findById(event.id);
+                            if (!refreshed || refreshed->missing) {
+                                st.error = i18n::tr("island.card.shelf.err.missing", L"文件不存在，已标记为缺失");
+                            } else if (!refreshed->isDirectory && !shelf::isSafeShelfOpenPath(refreshed->path)) {
+                                st.error = i18n::tr("island.card.shelf.err.blocked",
+                                                    L"已拦截危险类型，请右键在资源管理器中显示");
+                            } else {
+                                st.error = i18n::tr("island.card.shelf.err.openFailed",
+                                                    L"无法打开文件，请右键在资源管理器中显示");
+                            }
+                            shelfStore.setTransferStatus(std::move(st));
+                            shelfStatusUntil = GetTickCount64() + 5000;
                             publish(false);
+                            SetEvent(server.wake.get());
+                        } else if (!shelfStore.status().busy &&
+                                   (!shelfStore.status().error.empty() || !shelfStore.status().message.empty())) {
+                            shelfStore.setTransferStatus({});
+                            shelfStatusUntil = 0;
+                            publish(false);
+                            SetEvent(server.wake.get());
                         }
                     }
                 }
@@ -4944,7 +5023,18 @@ void Model::input() {
                     if (const auto* item = shelfStore.findById(event.id)) {
                         if (!dnd::revealPathInExplorer(item->path)) {
                             shelfStore.validateAll();
+                            shelf::TransferStatus st;
+                            st.error = i18n::tr("island.card.shelf.err.missing", L"文件不存在，已标记为缺失");
+                            shelfStore.setTransferStatus(std::move(st));
+                            shelfStatusUntil = GetTickCount64() + 5000;
                             publish(false);
+                            SetEvent(server.wake.get());
+                        } else if (!shelfStore.status().busy &&
+                                   (!shelfStore.status().error.empty() || !shelfStore.status().message.empty())) {
+                            shelfStore.setTransferStatus({});
+                            shelfStatusUntil = 0;
+                            publish(false);
+                            SetEvent(server.wake.get());
                         }
                     }
                 }
@@ -4958,6 +5048,11 @@ void Model::input() {
                 SetEvent(server.wake.get());
             } else if (event.command == L"clipboardCaptured") {
                 drainClipboardCaptured();
+            } else if (event.command == L"clipboardWriteFailed") {
+                clipboardFeedback = i18n::tr("island.card.clipboard.err.writeFailed", L"写入系统剪贴板失败，请重试");
+                clipboardFeedbackUntil = GetTickCount64() + 4000;
+                publish(false);
+                SetEvent(server.wake.get());
             } else if (event.command == L"clipboardCopy" || event.command == L"clipboardCopyPaste") {
                 value.SetNamedValue(L"id", str(event.id));
                 value.SetNamedValue(L"autoPaste",
@@ -5088,6 +5183,7 @@ Object Model::clipboardSnapshot(std::wstring_view query) const {
         row.SetNamedValue(L"timestampMs", num(static_cast<double>(e.timestampMs)));
         row.SetNamedValue(L"pinned", flag(e.pinned));
         row.SetNamedValue(L"truncated", flag(e.truncated));
+        row.SetNamedValue(L"restorable", flag(e.isRestorable()));
         items.Append(row);
     }
     out.SetNamedValue(L"items", items);
@@ -5319,6 +5415,7 @@ void Model::loadAiSessionConfig() {
     if (!paths.watchDir.empty()) {
         aiSessions.setDecisionDirectory(paths.watchDir / L"decisions");
     }
+    aiSessionWorker.updateConfig(cfg, paths);
 }
 
 ai_session::ScanPaths Model::aiSessionScanPaths() const {
@@ -6004,12 +6101,18 @@ Object Model::imAggregatorSnapshot() const {
 bool Model::pollAiSessions(ULONGLONG now, bool force) {
     if (!aiSessions.config().enabled) return false;
     bool changed = false;
-    if (force || now >= nextAiSessionScan) {
+    if (force) {
+        aiSessionWorker.requestRefresh();
+    }
+    if (auto batch = aiSessionWorker.takePendingBatch()) {
+        changed |= aiSessions.applyScanBatch(std::move(*batch));
+        nextAiSessionScan = now + 1500;
+    } else if (now >= nextAiSessionScan) {
         nextAiSessionScan = now + 1500;
         const auto nowUnixSec =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
                 .count();
-        changed |= aiSessions.scanSources(aiSessionScanPaths(), nowUnixSec);
+        changed |= aiSessions.pruneExpired(nowUnixSec);
     }
     auto transitions = aiSessions.drainTransitions();
     if (!transitions.empty()) {
@@ -6064,6 +6167,17 @@ void Model::tick() {
     const bool alertPausedNow = server.alertPaused.load(std::memory_order_acquire);
     const bool feedbackExpired = extensionFeedbackTimer.tick(tickTime, alertPausedNow);
     if (feedbackExpired) extensionFeedback.clear();
+    bool transientFeedbackCleared = false;
+    if (shelfStatusUntil > 0 && tickTime >= shelfStatusUntil && !shelfStore.status().busy) {
+        shelfStore.setTransferStatus({});
+        shelfStatusUntil = 0;
+        transientFeedbackCleared = true;
+    }
+    if (clipboardFeedbackUntil > 0 && tickTime >= clipboardFeedbackUntil) {
+        clipboardFeedback.clear();
+        clipboardFeedbackUntil = 0;
+        transientFeedbackCleared = true;
+    }
 
     telemetry.updateConfig(buildTelemetryConfig());
     auto telemetryEvents = telemetry.drainEvents();
@@ -6074,7 +6188,7 @@ void Model::tick() {
     if (!telemetryEvents.pluginUpdates.empty()) {
         extensionsChanged |= extensions.applyPollResults(telemetryEvents.pluginUpdates);
     }
-    if (extensionsChanged || feedbackExpired || aiSessionsChanged || calendarChanged) {
+    if (extensionsChanged || feedbackExpired || transientFeedbackCleared || aiSessionsChanged || calendarChanged) {
         publish(false);
         SetEvent(server.wake.get());
     }

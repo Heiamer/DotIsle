@@ -1,14 +1,17 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace island::ai_session {
@@ -283,6 +286,61 @@ parseClaudeCodeSessionContent(std::string_view content, std::string_view fallbac
 [[nodiscard]] std::optional<Session> parseGeminiSessionContent(std::string_view content, std::string_view fallbackId,
                                                                int64_t fallbackNowSec = 0);
 
+// ---------- 无共享状态后台扫描批次与工作线程 ----------
+
+struct FileStamp {
+    std::filesystem::file_time_type writeTime{};
+    uintmax_t size = 0;
+    bool operator==(const FileStamp&) const = default;
+};
+
+struct ScanBatch {
+    int64_t scannedAtSec = 0;
+    std::map<std::string, std::vector<Session>, std::less<>> updatedOrigins;
+    std::set<std::string, std::less<>> seenKeys;
+    bool valid = false;
+};
+
+/// 无共享状态的目录扫描与解析阶段（供后台线程调用，使用调用方私有 fileStamps 缓存）。
+[[nodiscard]] ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int64_t nowSec,
+                                         std::map<std::string, FileStamp, std::less<>>& fileStamps);
+
+class SessionScanWorker {
+public:
+    using ReadyCallback = std::function<void()>;
+    using ScanHook = std::function<ScanBatch(const MonitorConfig&, const ScanPaths&, int64_t,
+                                             std::map<std::string, FileStamp, std::less<>>&)>;
+
+    SessionScanWorker() = default;
+    ~SessionScanWorker();
+    SessionScanWorker(const SessionScanWorker&) = delete;
+    SessionScanWorker& operator=(const SessionScanWorker&) = delete;
+
+    void start(MonitorConfig initialConfig, ScanPaths initialPaths, ReadyCallback onBatchReady = {},
+               uint32_t intervalMs = 1500, ScanHook customScanner = {});
+    void stop();
+    void updateConfig(MonitorConfig nextConfig, ScanPaths nextPaths);
+    void requestRefresh();
+    [[nodiscard]] std::optional<ScanBatch> takePendingBatch();
+    [[nodiscard]] bool running() const noexcept { return thread_.joinable(); }
+
+private:
+    void run(uint32_t intervalMs, ReadyCallback onBatchReady, ScanHook customScanner);
+
+    std::mutex controlLock_;
+    std::condition_variable cv_;
+    bool stopFlag_ = false;
+    bool refreshRequested_ = false;
+    bool configDirty_ = false;
+    MonitorConfig config_{};
+    ScanPaths paths_{};
+
+    std::mutex mailboxLock_;
+    std::optional<ScanBatch> pendingBatch_;
+
+    std::jthread thread_;
+};
+
 // ---------- 统一实时 AI 会话追踪引擎 ----------
 
 class SessionTracker {
@@ -322,6 +380,9 @@ public:
     /// 增量扫描本地状态目录与已启用的 CLI 适配器目录。返回是否有变化。
     bool scanSources(const ScanPaths& paths, int64_t nowSec);
 
+    /// 在 IPC 线程纯内存合并后台采集完成的扫描批次，回收已删除文件会话并清理过期条目。
+    bool applyScanBatch(ScanBatch batch);
+
     /// 取出并清空待发送的状态变更提醒事件。
     [[nodiscard]] std::vector<StatusTransitionEvent> drainTransitions();
 
@@ -352,12 +413,6 @@ public:
     [[nodiscard]] uint64_t revision() const noexcept { return revision_; }
 
 private:
-    struct FileStamp {
-        std::filesystem::file_time_type writeTime{};
-        uintmax_t size = 0;
-        bool operator==(const FileStamp&) const = default;
-    };
-
     MonitorConfig config_{};
     SessionCallbacks callbacks_{};
     std::filesystem::path decisionDir_;

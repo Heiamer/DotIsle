@@ -94,9 +94,20 @@ bool isSafeShelfPath(std::wstring_view raw) noexcept {
     return isWinDrive || isPosixAbs;
 }
 
-bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
-    if (!isSafeShelfPath(path)) return false;
+namespace {
+constexpr wchar_t asciiLowerWide(wchar_t ch) noexcept {
+    return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+}
 
+bool asciiEqualsIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (asciiLowerWide(a[i]) != asciiLowerWide(b[i])) return false;
+    }
+    return true;
+}
+
+std::wstring_view trimShelfPath(std::wstring_view path) noexcept {
     size_t start = 0;
     size_t end = path.size();
     while (start < end && (path[start] == L' ' || path[start] == L'\t' || path[start] == L'\r' || path[start] == L'\n'))
@@ -108,7 +119,14 @@ bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
         ++start;
         --end;
     }
-    const std::wstring_view trimmed = path.substr(start, end - start);
+    return path.substr(start, end - start);
+}
+} // namespace
+
+bool isSafeShelfOpenPathSyntax(std::wstring_view path) noexcept {
+    if (!isSafeShelfPath(path)) return false;
+
+    const std::wstring_view trimmed = trimShelfPath(path);
     if (trimmed.empty() || trimmed.size() > 2048) return false;
 
     // Reject additional Windows device/extended prefixes and NTFS Alternate Data Streams (extra colons).
@@ -125,6 +143,13 @@ bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
     } else if (trimmed.contains(L':')) {
         return false;
     }
+    return true;
+}
+
+bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
+    if (!isSafeShelfOpenPathSyntax(path)) return false;
+
+    const std::wstring_view trimmed = trimShelfPath(path);
 
     // Trailing path separator indicates a directory path (no file extension to check).
     if (trimmed.back() == L'\\' || trimmed.back() == L'/') return true;
@@ -141,24 +166,22 @@ bool isSafeShelfOpenPath(std::wstring_view path) noexcept {
     if (dot == std::wstring_view::npos || dot == 0) return true;
 
     const std::wstring_view rawExt = fileName.substr(dot);
-    if (rawExt.size() > 8) return true;
 
-    wchar_t lowerBuf[8]{};
-    for (size_t i = 0; i < rawExt.size(); ++i) {
-        wchar_t ch = rawExt[i];
-        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
-        lowerBuf[i] = ch;
-    }
-    const std::wstring_view ext(lowerBuf, rawExt.size());
-
-    static constexpr std::wstring_view kBlockedExtensions[] = {
-        L".exe", L".com", L".bat", L".cmd", L".ps1", L".psm1", L".vbs", L".vbe", L".js",  L".jse", L".wsf", L".wsh",
-        L".hta", L".scr", L".msi", L".msp", L".pif", L".lnk",  L".cpl", L".reg", L".inf", L".msc", L".jar",
+    // Strict allowlist of non-executable document, text, data, image, media, and safe archive extensions.
+    // Modeled on island::isAllowedLocalFileExtension in display_link.h; never allows shell-executed types
+    // such as .exe, .lnk, .url, .chm, .iso, .diagcab, .settingcontent-ms, .appref-ms, .library-ms, etc.
+    static constexpr std::wstring_view kAllowedExtensions[] = {
+        L".txt", L".md",   L".markdown", L".log",  L".csv",  L".tsv",  L".json", L".yaml", L".yml", L".xml",
+        L".ini", L".toml", L".pdf",      L".rtf",  L".doc",  L".docx", L".xls",  L".xlsx", L".ppt", L".pptx",
+        L".odt", L".ods",  L".odp",      L".epub", L".png",  L".jpg",  L".jpeg", L".gif",  L".bmp", L".webp",
+        L".ico", L".tif",  L".tiff",     L".avif", L".heic", L".mp3",  L".flac", L".wav",  L".ogg", L".m4a",
+        L".aac", L".wma",  L".opus",     L".mp4",  L".mkv",  L".mov",  L".avi",  L".webm", L".wmv", L".m4v",
+        L".zip", L".7z",   L".tar",      L".gz",   L".tgz",  L".rar",
     };
-    for (std::wstring_view blocked : kBlockedExtensions) {
-        if (ext == blocked) return false;
+    for (std::wstring_view allowed : kAllowedExtensions) {
+        if (asciiEqualsIgnoreCase(rawExt, allowed)) return true;
     }
-    return true;
+    return false;
 }
 
 std::wstring normalizePath(std::wstring_view raw) {

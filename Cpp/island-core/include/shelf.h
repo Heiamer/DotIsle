@@ -78,6 +78,7 @@ std::wstring dropActionToString(DropAction action);
 DropAction dropActionFromString(std::wstring_view text, DropAction fallback = DropAction::Stage);
 
 bool isSafeShelfPath(std::wstring_view raw) noexcept;
+bool isSafeShelfOpenPathSyntax(std::wstring_view path) noexcept;
 bool isSafeShelfOpenPath(std::wstring_view path) noexcept;
 std::wstring normalizePath(std::wstring_view raw);
 std::wstring extractDisplayName(std::wstring_view normalizedPath);

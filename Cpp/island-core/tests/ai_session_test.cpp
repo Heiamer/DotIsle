@@ -1,5 +1,6 @@
 #include "ai_session.h"
 
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdio>
@@ -580,6 +581,98 @@ void testWindowFocusAdapterFallbackOrder() {
     }
 }
 
+void testBackgroundScanWorkerNonBlockingHandoff() {
+    namespace fs = std::filesystem;
+    const fs::path tmpRoot = fs::temp_directory_path() / "dotisle_ai_worker_test";
+    std::error_code ec;
+    fs::remove_all(tmpRoot, ec);
+    fs::create_directories(tmpRoot, ec);
+
+    const fs::path watchFile = tmpRoot / "bg_session.json";
+    {
+        std::ofstream ofs(watchFile, std::ios::binary | std::ios::trunc);
+        ofs << R"({"id":"bg-1","source":"claude-code","title":"Background Scan","status":"running","stage":"indexing"})";
+    }
+
+    MonitorConfig cfg{};
+    cfg.enabled = true;
+    cfg.watchDirectoryEnabled = true;
+    cfg.claudeCode = false;
+    cfg.codex = false;
+    cfg.geminiCli = false;
+
+    ScanPaths paths{};
+    paths.watchDir = tmpRoot;
+
+    // 1. Slow background scan must NOT block the caller thread on takePendingBatch() / requestRefresh()
+    std::atomic<int> readyCount{0};
+    std::atomic<bool> scanStarted{false};
+    std::atomic<bool> allowFinish{false};
+
+    SessionScanWorker worker;
+    worker.start(
+        cfg, paths, [&]() { readyCount.fetch_add(1, std::memory_order_release); }, 1500,
+        [&](const MonitorConfig& c, const ScanPaths& p, int64_t nowSec,
+            std::map<std::string, FileStamp, std::less<>>& stamps) {
+            scanStarted.store(true, std::memory_order_release);
+            while (!allowFinish.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return collectScanBatch(c, p, nowSec, stamps);
+        });
+
+    // Wait until background scan is actively in flight
+    for (int i = 0; i < 200 && !scanStarted.load(std::memory_order_acquire); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(scanStarted.load(std::memory_order_acquire));
+
+    // Caller thread polling while slow scan is in flight must return immediately (< 50ms)
+    const auto t0 = std::chrono::steady_clock::now();
+    auto emptyBatch = worker.takePendingBatch();
+    worker.requestRefresh();
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    assert(!emptyBatch.has_value());
+    assert(elapsedMs < 50);
+
+    // Let slow scan complete and verify batch handoff into SessionTracker
+    allowFinish.store(true, std::memory_order_release);
+    for (int i = 0; i < 200 && readyCount.load(std::memory_order_acquire) == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(readyCount.load(std::memory_order_acquire) >= 1);
+
+    auto batch = worker.takePendingBatch();
+    assert(batch.has_value() && batch->valid);
+
+    SessionTracker tracker;
+    tracker.setConfig(cfg);
+    assert(tracker.applyScanBatch(std::move(*batch)));
+    auto found = tracker.find("bg-1");
+    assert(found.has_value() && found->title == "Background Scan");
+
+    // 2. Delete file, trigger refresh, verify deleted-file cleanup via applyScanBatch
+    fs::remove(watchFile, ec);
+    const int beforeReady = readyCount.load(std::memory_order_acquire);
+    worker.requestRefresh();
+    for (int i = 0; i < 200 && readyCount.load(std::memory_order_acquire) == beforeReady; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    auto cleanupBatch = worker.takePendingBatch();
+    assert(cleanupBatch.has_value() && cleanupBatch->valid);
+    assert(tracker.applyScanBatch(std::move(*cleanupBatch)));
+    assert(!tracker.find("bg-1").has_value());
+
+    // 3. Disable monitoring -> worker stays idle and stops cleanly
+    cfg.enabled = false;
+    worker.updateConfig(cfg, paths);
+    worker.stop();
+    assert(!worker.running());
+
+    fs::remove_all(tmpRoot, ec);
+}
+
 } // namespace
 
 int main() {
@@ -589,6 +682,7 @@ int main() {
     testDirectoryWatcherAndCleanup();
     testApprovalDecisionProtocolAndAtomicPersistence();
     testWindowFocusAdapterFallbackOrder();
+    testBackgroundScanWorkerNonBlockingHandoff();
     std::cout << "ai_session_test: all tests passed!\n";
     return 0;
 }

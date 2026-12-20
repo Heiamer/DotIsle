@@ -1472,32 +1472,33 @@ void SessionTracker::syncOriginFileSessions(const std::string& originKey, std::v
     fileSessionIds_[originKey] = std::move(newIds);
 }
 
-bool SessionTracker::scanSources(const ScanPaths& paths, int64_t nowSec) {
-    if (!config_.enabled) return false;
-    bool changed = false;
-    std::set<std::string, std::less<>> seenKeys;
+ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int64_t nowSec,
+                           std::map<std::string, FileStamp, std::less<>>& fileStamps) {
+    ScanBatch batch;
+    batch.scannedAtSec = nowSec;
+    if (!cfg.enabled) return batch;
+    batch.valid = true;
     std::error_code ec;
 
     auto processFile = [&](const std::filesystem::path& filePath, const std::string& key,
                            const std::function<std::vector<Session>(std::string_view)>& parser) {
-        seenKeys.insert(key);
+        batch.seenKeys.insert(key);
         auto wt = std::filesystem::last_write_time(filePath, ec);
         if (ec) return;
         auto sz = std::filesystem::file_size(filePath, ec);
         if (ec || sz == 0) return;
         FileStamp stamp{wt, sz};
-        auto it = fileStamps_.find(key);
-        if (it != fileStamps_.end() && it->second == stamp) return;
+        auto it = fileStamps.find(key);
+        if (it != fileStamps.end() && it->second == stamp) return;
 
         auto content = readTailBytes(filePath);
         if (!content) return;
-        fileStamps_[key] = stamp;
-        auto parsed = parser(*content);
-        syncOriginFileSessions(key, std::move(parsed), nowSec, changed);
+        fileStamps[key] = stamp;
+        batch.updatedOrigins[key] = parser(*content);
     };
 
     // 1. 本地状态目录 JSON 监听（Data/ai-sessions/*.json）
-    if (config_.watchDirectoryEnabled && !paths.watchDir.empty() && std::filesystem::is_directory(paths.watchDir, ec)) {
+    if (cfg.watchDirectoryEnabled && !paths.watchDir.empty() && std::filesystem::is_directory(paths.watchDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         for (const auto& entry : std::filesystem::directory_iterator(paths.watchDir, ec)) {
             if (!entry.is_regular_file(ec)) continue;
@@ -1516,7 +1517,7 @@ bool SessionTracker::scanSources(const ScanPaths& paths, int64_t nowSec) {
     }
 
     // 2. Claude Code 适配器
-    if (config_.claudeCode && !paths.claudeDir.empty() && std::filesystem::is_directory(paths.claudeDir, ec)) {
+    if (cfg.claudeCode && !paths.claudeDir.empty() && std::filesystem::is_directory(paths.claudeDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         auto collectDir = [&](const std::filesystem::path& dir) {
             if (!std::filesystem::is_directory(dir, ec)) return;
@@ -1549,7 +1550,7 @@ bool SessionTracker::scanSources(const ScanPaths& paths, int64_t nowSec) {
     }
 
     // 3. Codex 适配器（~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl）
-    if (config_.codex && !paths.codexDir.empty() && std::filesystem::is_directory(paths.codexDir, ec)) {
+    if (cfg.codex && !paths.codexDir.empty() && std::filesystem::is_directory(paths.codexDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         auto sessDir = paths.codexDir / "sessions";
         if (std::filesystem::is_directory(sessDir, ec)) {
@@ -1581,7 +1582,7 @@ bool SessionTracker::scanSources(const ScanPaths& paths, int64_t nowSec) {
     }
 
     // 4. Gemini CLI 适配器（~/.gemini/tmp/*/chats/session-*.json 或 ~/.gemini/sessions/*.json）
-    if (config_.geminiCli && !paths.geminiDir.empty() && std::filesystem::is_directory(paths.geminiDir, ec)) {
+    if (cfg.geminiCli && !paths.geminiDir.empty() && std::filesystem::is_directory(paths.geminiDir, ec)) {
         std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
         auto collectGemini = [&](const std::filesystem::path& dir) {
             if (!std::filesystem::is_directory(dir, ec)) return;
@@ -1614,29 +1615,181 @@ bool SessionTracker::scanSources(const ScanPaths& paths, int64_t nowSec) {
         }
     }
 
+    // 清理缓存中不再存在的文件时间戳
+    for (auto it = fileStamps.begin(); it != fileStamps.end();) {
+        if (!batch.seenKeys.contains(it->first)) {
+            it = fileStamps.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return batch;
+}
+
+bool SessionTracker::applyScanBatch(ScanBatch batch) {
+    if (!config_.enabled || !batch.valid) return false;
+    bool changed = false;
+
+    for (auto& [originKey, parsed] : batch.updatedOrigins) {
+        syncOriginFileSessions(originKey, std::move(parsed), batch.scannedAtSec, changed);
+    }
+
     // 回收已删除文件对应的会话
-    for (auto it = fileStamps_.begin(); it != fileStamps_.end();) {
-        if (!seenKeys.contains(it->first)) {
-            auto fidIt = fileSessionIds_.find(it->first);
-            if (fidIt != fileSessionIds_.end()) {
-                for (const auto& sid : fidIt->second) {
-                    auto sit = sessions_.find(sid);
-                    if (sit != sessions_.end() && sit->second.originKey == it->first) {
-                        sessions_.erase(sit);
-                        changed = true;
-                        ++revision_;
-                    }
+    for (auto it = fileSessionIds_.begin(); it != fileSessionIds_.end();) {
+        if (!batch.seenKeys.contains(it->first)) {
+            for (const auto& sid : it->second) {
+                auto sit = sessions_.find(sid);
+                if (sit != sessions_.end() && sit->second.originKey == it->first) {
+                    sessions_.erase(sit);
+                    changed = true;
+                    ++revision_;
                 }
-                fileSessionIds_.erase(fidIt);
             }
-            it = fileStamps_.erase(it);
+            it = fileSessionIds_.erase(it);
         } else {
             ++it;
         }
     }
 
-    if (pruneExpired(nowSec)) changed = true;
+    if (pruneExpired(batch.scannedAtSec)) changed = true;
     return changed;
+}
+
+bool SessionTracker::scanSources(const ScanPaths& paths, int64_t nowSec) {
+    if (!config_.enabled) return false;
+    auto batch = collectScanBatch(config_, paths, nowSec, fileStamps_);
+    return applyScanBatch(std::move(batch));
+}
+
+SessionScanWorker::~SessionScanWorker() {
+    stop();
+}
+
+void SessionScanWorker::start(MonitorConfig initialConfig, ScanPaths initialPaths, ReadyCallback onBatchReady,
+                              uint32_t intervalMs, ScanHook customScanner) {
+    stop();
+    {
+        std::scoped_lock lock(controlLock_);
+        stopFlag_ = false;
+        refreshRequested_ = initialConfig.enabled;
+        configDirty_ = false;
+        config_ = std::move(initialConfig);
+        paths_ = std::move(initialPaths);
+    }
+    {
+        std::scoped_lock lock(mailboxLock_);
+        pendingBatch_.reset();
+    }
+    thread_ = std::jthread(
+        [this, intervalMs, onBatchReady = std::move(onBatchReady), customScanner = std::move(customScanner)]() mutable {
+            run(intervalMs, std::move(onBatchReady), std::move(customScanner));
+        });
+}
+
+void SessionScanWorker::stop() {
+    {
+        std::scoped_lock lock(controlLock_);
+        stopFlag_ = true;
+    }
+    cv_.notify_all();
+    if (thread_.joinable()) {
+        thread_.request_stop();
+        thread_.join();
+    }
+}
+
+void SessionScanWorker::updateConfig(MonitorConfig nextConfig, ScanPaths nextPaths) {
+    bool wake = false;
+    {
+        std::scoped_lock lock(controlLock_);
+        const bool pathsChanged = paths_.watchDir != nextPaths.watchDir || paths_.claudeDir != nextPaths.claudeDir ||
+                                  paths_.codexDir != nextPaths.codexDir || paths_.geminiDir != nextPaths.geminiDir;
+        const bool cfgChanged = config_ != nextConfig;
+        if (cfgChanged || pathsChanged) {
+            config_ = std::move(nextConfig);
+            paths_ = std::move(nextPaths);
+            configDirty_ = true;
+            if (config_.enabled) refreshRequested_ = true;
+            wake = true;
+        }
+    }
+    if (wake) cv_.notify_one();
+}
+
+void SessionScanWorker::requestRefresh() {
+    {
+        std::scoped_lock lock(controlLock_);
+        refreshRequested_ = true;
+    }
+    cv_.notify_one();
+}
+
+std::optional<ScanBatch> SessionScanWorker::takePendingBatch() {
+    std::scoped_lock lock(mailboxLock_);
+    if (!pendingBatch_.has_value()) return std::nullopt;
+    auto out = std::move(pendingBatch_);
+    pendingBatch_.reset();
+    return out;
+}
+
+void SessionScanWorker::run(uint32_t intervalMs, ReadyCallback onBatchReady, ScanHook customScanner) {
+    std::map<std::string, FileStamp, std::less<>> workerStamps;
+    const auto cadence = std::chrono::milliseconds(std::max<uint32_t>(intervalMs, 10u));
+
+    while (true) {
+        MonitorConfig cfgSnapshot;
+        ScanPaths pathsSnapshot;
+        bool resetCache = false;
+        {
+            std::unique_lock lock(controlLock_);
+            if (stopFlag_) break;
+            if (!config_.enabled) {
+                cv_.wait(lock, [&] { return stopFlag_ || config_.enabled; });
+                if (stopFlag_) break;
+            } else if (!refreshRequested_) {
+                cv_.wait_for(lock, cadence, [&] { return stopFlag_ || refreshRequested_ || !config_.enabled; });
+                if (stopFlag_) break;
+                if (!config_.enabled) continue;
+            }
+            refreshRequested_ = false;
+            resetCache = configDirty_;
+            configDirty_ = false;
+            cfgSnapshot = config_;
+            pathsSnapshot = paths_;
+        }
+
+        if (resetCache) workerStamps.clear();
+        if (!cfgSnapshot.enabled) continue;
+
+        const int64_t nowUnixSec =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        ScanBatch batch = customScanner ? customScanner(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps)
+                                        : collectScanBatch(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps);
+        if (!batch.valid) continue;
+
+        {
+            std::scoped_lock lock(mailboxLock_);
+            if (pendingBatch_.has_value()) {
+                for (auto& [k, v] : batch.updatedOrigins) {
+                    pendingBatch_->updatedOrigins[k] = std::move(v);
+                }
+                for (auto it = pendingBatch_->updatedOrigins.begin(); it != pendingBatch_->updatedOrigins.end();) {
+                    if (!batch.seenKeys.contains(it->first)) {
+                        it = pendingBatch_->updatedOrigins.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                pendingBatch_->seenKeys = std::move(batch.seenKeys);
+                pendingBatch_->scannedAtSec = batch.scannedAtSec;
+                pendingBatch_->valid = true;
+            } else {
+                pendingBatch_ = std::move(batch);
+            }
+        }
+        if (onBatchReady) onBatchReady();
+    }
 }
 
 std::vector<StatusTransitionEvent> SessionTracker::drainTransitions() {

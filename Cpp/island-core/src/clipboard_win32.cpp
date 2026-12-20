@@ -238,6 +238,65 @@ CapturedClipboard captureWin32Clipboard(HWND ownerWindow, size_t maxTextChars, s
 }
 
 bool writeWin32Clipboard(HWND ownerWindow, const ClipboardEntry& entry, DWORD& outSequence) {
+    if (!entry.isRestorable()) return false;
+
+    // Pre-allocate and populate the clipboard payload before opening or clearing the OS clipboard
+    // so allocation/validation failures can never wipe the user's active clipboard.
+    UINT format = 0;
+    HGLOBAL mem = nullptr;
+    if (entry.kind == ClipboardKind::text) {
+        format = CF_UNICODETEXT;
+        const size_t bytes = (entry.fullText.size() + 1) * sizeof(wchar_t);
+        mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (mem) {
+            if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
+                std::memcpy(dst, entry.fullText.c_str(), bytes);
+                GlobalUnlock(mem);
+            } else {
+                GlobalFree(mem);
+                mem = nullptr;
+            }
+        }
+    } else if (entry.kind == ClipboardKind::files) {
+        format = CF_HDROP;
+        size_t chars = 1; // final double-NUL terminator
+        for (const auto& f : entry.files)
+            chars += f.size() + 1;
+        const size_t bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
+        mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+        if (mem) {
+            if (auto* base = static_cast<uint8_t*>(GlobalLock(mem))) {
+                auto* df = reinterpret_cast<DROPFILES*>(base);
+                df->pFiles = sizeof(DROPFILES);
+                df->fWide = TRUE;
+                auto* dst = reinterpret_cast<wchar_t*>(base + sizeof(DROPFILES));
+                for (const auto& f : entry.files) {
+                    std::memcpy(dst, f.c_str(), (f.size() + 1) * sizeof(wchar_t));
+                    dst += f.size() + 1;
+                }
+                *dst = L'\0';
+                GlobalUnlock(mem);
+            } else {
+                GlobalFree(mem);
+                mem = nullptr;
+            }
+        }
+    } else if (entry.kind == ClipboardKind::image) {
+        format = CF_DIB;
+        const size_t bytes = entry.dibBytes->size();
+        mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (mem) {
+            if (auto* dst = static_cast<uint8_t*>(GlobalLock(mem))) {
+                std::memcpy(dst, entry.dibBytes->data(), bytes);
+                GlobalUnlock(mem);
+            } else {
+                GlobalFree(mem);
+                mem = nullptr;
+            }
+        }
+    }
+    if (!mem || format == 0) return false;
+
     // Bounded short retry for user-initiated copy (at most ~30ms total).
     bool opened = false;
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -247,52 +306,17 @@ bool writeWin32Clipboard(HWND ownerWindow, const ClipboardEntry& entry, DWORD& o
         }
         Sleep(10);
     }
-    if (!opened) return false;
+    if (!opened) {
+        GlobalFree(mem);
+        return false;
+    }
 
     bool ok = false;
     if (EmptyClipboard() != FALSE) {
-        if (entry.kind == ClipboardKind::text) {
-            const size_t bytes = (entry.fullText.size() + 1) * sizeof(wchar_t);
-            if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
-                    std::memcpy(dst, entry.fullText.c_str(), bytes);
-                    GlobalUnlock(mem);
-                    ok = (SetClipboardData(CF_UNICODETEXT, mem) != nullptr);
-                }
-                if (!ok) GlobalFree(mem);
-            }
-        } else if (entry.kind == ClipboardKind::files && !entry.files.empty()) {
-            size_t chars = 1; // final double-NUL terminator
-            for (const auto& f : entry.files)
-                chars += f.size() + 1;
-            const size_t bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
-            if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes)) {
-                if (auto* base = static_cast<uint8_t*>(GlobalLock(mem))) {
-                    auto* df = reinterpret_cast<DROPFILES*>(base);
-                    df->pFiles = sizeof(DROPFILES);
-                    df->fWide = TRUE;
-                    auto* dst = reinterpret_cast<wchar_t*>(base + sizeof(DROPFILES));
-                    for (const auto& f : entry.files) {
-                        std::memcpy(dst, f.c_str(), (f.size() + 1) * sizeof(wchar_t));
-                        dst += f.size() + 1;
-                    }
-                    *dst = L'\0';
-                    GlobalUnlock(mem);
-                    ok = (SetClipboardData(CF_HDROP, mem) != nullptr);
-                }
-                if (!ok) GlobalFree(mem);
-            }
-        } else if (entry.kind == ClipboardKind::image && entry.dibBytes && !entry.dibBytes->empty()) {
-            const size_t bytes = entry.dibBytes->size();
-            if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                if (auto* dst = static_cast<uint8_t*>(GlobalLock(mem))) {
-                    std::memcpy(dst, entry.dibBytes->data(), bytes);
-                    GlobalUnlock(mem);
-                    ok = (SetClipboardData(CF_DIB, mem) != nullptr);
-                }
-                if (!ok) GlobalFree(mem);
-            }
-        }
+        ok = (SetClipboardData(format, mem) != nullptr);
+    }
+    if (!ok) {
+        GlobalFree(mem);
     }
 
     CloseClipboard();
