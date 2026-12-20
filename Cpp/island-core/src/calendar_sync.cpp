@@ -50,6 +50,49 @@ bool hasControlChars(std::string_view s) noexcept {
     return false;
 }
 
+constexpr int64_t kMaxDurationSeconds = 10LL * 366 * 86400; // 10 years
+constexpr int kMaxUtcOffsetSeconds = 14 * 3600;
+constexpr size_t kMaxUnfoldedLineBytes = 64u * 1024u;
+constexpr size_t kMaxIcsLines = 100000u;
+constexpr size_t kMaxComponentNestingDepth = 32u;
+constexpr size_t kMaxParsedEvents = 4096u;
+constexpr size_t kMaxParsedTodos = 2048u;
+constexpr size_t kMaxCalDavXmlBlocks = 1024u;
+
+bool checkedAddInt64(int64_t a, int64_t b, int64_t& out) noexcept {
+    if (b > 0 && a > std::numeric_limits<int64_t>::max() - b) return false;
+    if (b < 0 && a < std::numeric_limits<int64_t>::min() - b) return false;
+    out = a + b;
+    return true;
+}
+
+bool checkedMulInt64(int64_t a, int64_t b, int64_t& out) noexcept {
+    if (a == 0 || b == 0) {
+        out = 0;
+        return true;
+    }
+    if (a > 0) {
+        if (b > 0 && a > std::numeric_limits<int64_t>::max() / b) return false;
+        if (b < 0 && b < std::numeric_limits<int64_t>::min() / a) return false;
+    } else {
+        if (b > 0 && a < std::numeric_limits<int64_t>::min() / b) return false;
+        if (b < 0 && a < std::numeric_limits<int64_t>::max() / b) return false;
+    }
+    out = a * b;
+    return true;
+}
+
+bool isLeapYear(int y) noexcept {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+}
+
+int daysInMonth(int y, int m) noexcept {
+    static constexpr std::array<int, 12> kDays{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m < 1 || m > 12) return 0;
+    if (m == 2 && isLeapYear(y)) return 29;
+    return kDays[static_cast<size_t>(m - 1)];
+}
+
 // Howard Hinnant's civil calendar algorithms (portable, thread-safe, zero CRT warnings).
 int64_t daysFromCivil(int y, unsigned m, unsigned d) noexcept {
     y -= m <= 2 ? 1 : 0;
@@ -131,7 +174,7 @@ std::optional<int> resolveTzidOffsetSeconds(std::string_view tzid) noexcept {
         if (auto colon = sv.find(':'); colon != std::string_view::npos) {
             auto hOpt = parseDigits(sv.substr(0, colon));
             auto mOpt = parseDigits(sv.substr(colon + 1));
-            if (hOpt && mOpt && *hOpt <= 14 && *mOpt < 60) {
+            if (hOpt && mOpt && *hOpt <= 14 && *mOpt < 60 && !(*hOpt == 14 && *mOpt > 0)) {
                 hh = *hOpt;
                 mm = *mOpt;
                 return sign * (hh * 3600 + mm * 60);
@@ -139,7 +182,7 @@ std::optional<int> resolveTzidOffsetSeconds(std::string_view tzid) noexcept {
         } else if (sv.size() == 4) {
             auto hOpt = parseDigits(sv.substr(0, 2));
             auto mOpt = parseDigits(sv.substr(2, 2));
-            if (hOpt && mOpt && *hOpt <= 14 && *mOpt < 60) {
+            if (hOpt && mOpt && *hOpt <= 14 && *mOpt < 60 && !(*hOpt == 14 && *mOpt > 0)) {
                 return sign * (*hOpt * 3600 + *mOpt * 60);
             }
         } else if (sv.size() == 1 || sv.size() == 2) {
@@ -161,7 +204,8 @@ std::optional<ParsedDateTime> parseIcsDateTime(std::string_view rawVal,
                                                const std::unordered_map<std::string, std::string>& params,
                                                int localUtcOffsetSec) {
     std::string val = trimCopy(rawVal);
-    if (val.size() < 8) return std::nullopt;
+    if (val.size() < 8 || val.size() > 16) return std::nullopt;
+    const int clampedLocalOffset = std::clamp(localUtcOffsetSec, -kMaxUtcOffsetSeconds, kMaxUtcOffsetSeconds);
 
     bool valueDate = false;
     if (auto it = params.find("VALUE"); it != params.end() && asciiUpper(it->second) == "DATE") {
@@ -172,17 +216,20 @@ std::optional<ParsedDateTime> parseIcsDateTime(std::string_view rawVal,
     auto yOpt = parseDigits(std::string_view(val).substr(0, 4));
     auto mOpt = parseDigits(std::string_view(val).substr(4, 2));
     auto dOpt = parseDigits(std::string_view(val).substr(6, 2));
-    if (!yOpt || !mOpt || !dOpt || *mOpt < 1 || *mOpt > 12 || *dOpt < 1 || *dOpt > 31) {
+    if (!yOpt || !mOpt || !dOpt || *yOpt < 1900 || *yOpt > 2999 || *mOpt < 1 || *mOpt > 12 || *dOpt < 1 ||
+        *dOpt > daysInMonth(*yOpt, *mOpt)) {
         return std::nullopt;
     }
 
     const int64_t dayNum = daysFromCivil(*yOpt, static_cast<unsigned>(*mOpt), static_cast<unsigned>(*dOpt));
     if (valueDate) {
+        if (val.size() != 8) return std::nullopt;
         // All-day date starts at 00:00:00 in local timezone
-        return ParsedDateTime{dayNum * 86400 - localUtcOffsetSec, true};
+        return ParsedDateTime{dayNum * 86400 - clampedLocalOffset, true};
     }
 
-    if (val.size() < 15 || (val[8] != 'T' && val[8] != 't')) return std::nullopt;
+    if (val.size() != 15 && !(val.size() == 16 && (val[15] == 'Z' || val[15] == 'z'))) return std::nullopt;
+    if (val[8] != 'T' && val[8] != 't') return std::nullopt;
     auto hOpt = parseDigits(std::string_view(val).substr(9, 2));
     auto minOpt = parseDigits(std::string_view(val).substr(11, 2));
     auto sOpt = parseDigits(std::string_view(val).substr(13, 2));
@@ -193,11 +240,11 @@ std::optional<ParsedDateTime> parseIcsDateTime(std::string_view rawVal,
     const int64_t secOfDay = static_cast<int64_t>(*hOpt) * 3600 + static_cast<int64_t>(*minOpt) * 60 + *sOpt;
     const int64_t rawEpoch = dayNum * 86400 + secOfDay;
 
-    if (val.size() >= 16 && (val[15] == 'Z' || val[15] == 'z')) {
+    if (val.size() == 16 && (val[15] == 'Z' || val[15] == 'z')) {
         return ParsedDateTime{rawEpoch, false};
     }
 
-    int offsetSec = localUtcOffsetSec;
+    int offsetSec = clampedLocalOffset;
     if (auto it = params.find("TZID"); it != params.end()) {
         if (auto tz = resolveTzidOffsetSeconds(it->second)) {
             offsetSec = *tz;
@@ -206,10 +253,10 @@ std::optional<ParsedDateTime> parseIcsDateTime(std::string_view rawVal,
     return ParsedDateTime{rawEpoch - offsetSec, false};
 }
 
-// Parses RFC 5545 DURATION like PT30M, PT1H15M, P1D
+// Parses RFC 5545 DURATION like PT30M, PT1H15M, P1D, -PT15M (overflow-safe & bounded)
 std::optional<int64_t> parseIcsDurationSeconds(std::string_view raw) {
     std::string s = asciiUpper(trimCopy(raw));
-    if (s.empty()) return std::nullopt;
+    if (s.empty() || s.size() > 64) return std::nullopt;
     size_t i = 0;
     int64_t sign = 1;
     if (s[i] == '-') {
@@ -225,6 +272,7 @@ std::optional<int64_t> parseIcsDurationSeconds(std::string_view raw) {
     bool any = false;
     while (i < s.size()) {
         if (s[i] == 'T') {
+            if (inTime) return std::nullopt;
             inTime = true;
             ++i;
             continue;
@@ -236,24 +284,29 @@ std::optional<int64_t> parseIcsDurationSeconds(std::string_view raw) {
         auto nOpt = parseDigits(std::string_view(s).substr(numStart, i - numStart));
         if (!nOpt) return std::nullopt;
         const char unit = s[i++];
-        any = true;
+        int64_t unitSec = 0;
         if (!inTime) {
             if (unit == 'W')
-                total += static_cast<int64_t>(*nOpt) * 7 * 86400;
+                unitSec = 7 * 86400;
             else if (unit == 'D')
-                total += static_cast<int64_t>(*nOpt) * 86400;
+                unitSec = 86400;
             else
                 return std::nullopt;
         } else {
             if (unit == 'H')
-                total += static_cast<int64_t>(*nOpt) * 3600;
+                unitSec = 3600;
             else if (unit == 'M')
-                total += static_cast<int64_t>(*nOpt) * 60;
+                unitSec = 60;
             else if (unit == 'S')
-                total += static_cast<int64_t>(*nOpt);
+                unitSec = 1;
             else
                 return std::nullopt;
         }
+        int64_t delta = 0;
+        if (!checkedMulInt64(static_cast<int64_t>(*nOpt), unitSec, delta)) return std::nullopt;
+        if (!checkedAddInt64(total, delta, total)) return std::nullopt;
+        if (total > kMaxDurationSeconds) return std::nullopt;
+        any = true;
     }
     if (!any) return std::nullopt;
     return sign * total;
@@ -290,33 +343,50 @@ std::string unescapeIcsText(std::string_view s) {
     return out;
 }
 
-// RFC 5545 section 3.1: CRLF/LF followed by single space or HTAB unfolds lines.
+// RFC 5545 section 3.1: CRLF/LF/CR followed by single space or HTAB unfolds lines (bounded against DoS).
 std::vector<std::string> unfoldIcsLines(std::string_view text) {
     std::vector<std::string> lines;
+    if (text.size() > kMaxFetchResponseBytes) {
+        text = text.substr(0, kMaxFetchResponseBytes);
+    }
     // Strip UTF-8 BOM if present
-    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
-        static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
+    while (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+           static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
         text.remove_prefix(3);
     }
 
+    auto appendBoundedSanitized = [](std::string& dst, std::string_view chunk) {
+        if (dst.size() >= kMaxUnfoldedLineBytes) return;
+        const size_t remaining = kMaxUnfoldedLineBytes - dst.size();
+        const size_t toCopy = std::min(chunk.size(), remaining);
+        for (size_t i = 0; i < toCopy; ++i) {
+            if (chunk[i] != '\0') dst.push_back(chunk[i]);
+        }
+    };
+
     size_t pos = 0;
     while (pos < text.size()) {
-        size_t end = text.find('\n', pos);
+        size_t end = text.find_first_of("\r\n", pos);
         std::string_view line;
         if (end == std::string_view::npos) {
             line = text.substr(pos);
             pos = text.size();
         } else {
             line = text.substr(pos, end - pos);
-            pos = end + 1;
-        }
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
+            if (text[end] == '\r' && end + 1 < text.size() && text[end + 1] == '\n') {
+                pos = end + 2;
+            } else {
+                pos = end + 1;
+            }
         }
         if (!line.empty() && (line.front() == ' ' || line.front() == '\t') && !lines.empty()) {
-            lines.back().append(line.substr(1));
+            appendBoundedSanitized(lines.back(), line.substr(1));
         } else {
-            lines.emplace_back(line);
+            if (lines.size() >= kMaxIcsLines) break;
+            std::string clean;
+            clean.reserve(std::min(line.size(), kMaxUnfoldedLineBytes));
+            appendBoundedSanitized(clean, line);
+            lines.push_back(std::move(clean));
         }
     }
     return lines;
@@ -402,9 +472,12 @@ int weekdayCodeToIndex(std::string_view code) noexcept {
 }
 
 std::optional<ParsedRRule> parseRRule(std::string_view raw, int localUtcOffsetSec) {
+    if (raw.empty() || raw.size() > 1024) return std::nullopt;
     ParsedRRule rule;
     size_t pos = 0;
+    size_t partCount = 0;
     while (pos < raw.size()) {
+        if (++partCount > 32) return std::nullopt;
         size_t semi = raw.find(';', pos);
         std::string_view part = (semi == std::string_view::npos) ? raw.substr(pos) : raw.substr(pos, semi - pos);
         pos = (semi == std::string_view::npos) ? raw.size() : semi + 1;
@@ -417,29 +490,39 @@ std::optional<ParsedRRule> parseRRule(std::string_view raw, int localUtcOffsetSe
         if (key == "FREQ") {
             rule.freq = val;
         } else if (key == "INTERVAL") {
-            if (auto n = parseDigits(val); n && *n >= 1 && *n <= 366) rule.interval = *n;
+            auto n = parseDigits(val);
+            if (!n || *n < 1 || *n > 366) return std::nullopt;
+            rule.interval = *n;
         } else if (key == "COUNT") {
-            if (auto n = parseDigits(val); n && *n >= 1) rule.count = std::min(*n, 1000);
+            auto n = parseDigits(val);
+            if (!n || *n < 1) return std::nullopt;
+            rule.count = std::min(*n, 1000);
         } else if (key == "UNTIL") {
             std::unordered_map<std::string, std::string> emptyParams;
-            if (auto dt = parseIcsDateTime(val, emptyParams, localUtcOffsetSec)) {
-                rule.untilUtcSec = dt->allDay ? (dt->utcSec + 86399) : dt->utcSec;
-                rule.hasUntil = true;
-            }
+            auto dt = parseIcsDateTime(val, emptyParams, localUtcOffsetSec);
+            if (!dt) return std::nullopt;
+            int64_t untilEnd = dt->utcSec;
+            if (dt->allDay && !checkedAddInt64(dt->utcSec, 86399, untilEnd)) return std::nullopt;
+            rule.untilUtcSec = untilEnd;
+            rule.hasUntil = true;
         } else if (key == "BYDAY") {
             size_t bpos = 0;
+            size_t dayTokens = 0;
+            bool anyDay = false;
             while (bpos < val.size()) {
+                if (++dayTokens > 14) return std::nullopt;
                 size_t comma = val.find(',', bpos);
                 std::string_view dayTok = (comma == std::string_view::npos)
                                               ? std::string_view(val).substr(bpos)
                                               : std::string_view(val).substr(bpos, comma - bpos);
                 bpos = (comma == std::string_view::npos) ? val.size() : comma + 1;
                 const int idx = weekdayCodeToIndex(trimCopy(dayTok));
-                if (idx >= 0 && idx < 7) {
-                    rule.byDay[static_cast<size_t>(idx)] = true;
-                    rule.hasByDay = true;
-                }
+                if (idx < 0 || idx >= 7) return std::nullopt;
+                rule.byDay[static_cast<size_t>(idx)] = true;
+                anyDay = true;
             }
+            if (!anyDay) return std::nullopt;
+            rule.hasByDay = true;
         }
     }
     if (rule.freq != "DAILY" && rule.freq != "WEEKLY") return std::nullopt;
@@ -450,13 +533,19 @@ std::vector<int64_t> expandRecurrenceStarts(int64_t baseStartUtcSec, const Parse
                                             const IcsParseOptions& options) {
     std::vector<int64_t> starts;
     const size_t maxOcc = std::clamp<size_t>(options.maxOccurrencesPerEvent, 1, 256);
+    const int clampedOffset = std::clamp(options.localUtcOffsetSec, -kMaxUtcOffsetSeconds, kMaxUtcOffsetSeconds);
 
     const int64_t winStart = options.windowStartUtcSec > 0 ? options.windowStartUtcSec : baseStartUtcSec;
-    const int64_t winEnd = options.windowEndUtcSec > 0 ? options.windowEndUtcSec : (winStart + 14 * 86400);
+    int64_t defaultWinEnd = winStart;
+    if (!checkedAddInt64(winStart, 14LL * 86400, defaultWinEnd)) {
+        defaultWinEnd = std::numeric_limits<int64_t>::max();
+    }
+    const int64_t winEnd = options.windowEndUtcSec > 0 ? options.windowEndUtcSec : defaultWinEnd;
     const int64_t effectiveEnd = rule.hasUntil ? std::min(winEnd, rule.untilUtcSec) : winEnd;
-    if (effectiveEnd < baseStartUtcSec) return starts;
+    if (effectiveEnd < baseStartUtcSec || effectiveEnd < winStart) return starts;
 
-    const int64_t localBase = baseStartUtcSec + options.localUtcOffsetSec;
+    int64_t localBase = 0;
+    if (!checkedAddInt64(baseStartUtcSec, clampedOffset, localBase)) return starts;
     const int64_t baseDay = localBase >= 0 ? (localBase / 86400) : ((localBase - 86399) / 86400);
     const int64_t timeOfDay = localBase - baseDay * 86400;
 
@@ -464,14 +553,24 @@ std::vector<int64_t> expandRecurrenceStarts(int64_t baseStartUtcSec, const Parse
         const int64_t stepSec = static_cast<int64_t>(rule.interval) * 86400;
         int64_t occIdx = 0;
         if (winStart > baseStartUtcSec && rule.count == 0) {
-            // Fast-forward to windowStart when COUNT is not set
-            occIdx = (winStart - baseStartUtcSec) / stepSec;
-            if (baseStartUtcSec + occIdx * stepSec < winStart) ++occIdx;
+            int64_t span = 0;
+            if (!checkedAddInt64(winStart, -baseStartUtcSec, span)) return starts;
+            occIdx = span / stepSec;
+            int64_t advance = 0;
+            int64_t checkCur = 0;
+            if (!checkedMulInt64(occIdx, stepSec, advance) || !checkedAddInt64(baseStartUtcSec, advance, checkCur)) {
+                return starts;
+            }
+            if (checkCur < winStart) ++occIdx;
         }
         int generatedCount = 0;
         for (int iter = 0; iter < 4096 && starts.size() < maxOcc; ++iter, ++occIdx) {
             if (rule.count > 0 && occIdx >= rule.count) break;
-            const int64_t cur = baseStartUtcSec + occIdx * stepSec;
+            int64_t advance = 0;
+            int64_t cur = 0;
+            if (!checkedMulInt64(occIdx, stepSec, advance) || !checkedAddInt64(baseStartUtcSec, advance, cur)) {
+                break;
+            }
             if (cur > effectiveEnd) break;
             ++generatedCount;
             if (cur >= winStart) {
@@ -493,22 +592,41 @@ std::vector<int64_t> expandRecurrenceStarts(int64_t baseStartUtcSec, const Parse
     const int64_t baseWeekSunday = baseDay - weekdayFromDays(baseDay);
     int64_t weekIndex = 0;
     if (winStart > baseStartUtcSec && rule.count == 0) {
-        const int64_t winLocal = winStart + options.localUtcOffsetSec;
+        int64_t winLocal = 0;
+        if (!checkedAddInt64(winStart, clampedOffset, winLocal)) return starts;
         const int64_t winDay = winLocal >= 0 ? (winLocal / 86400) : ((winLocal - 86399) / 86400);
-        const int64_t deltaWeeks = (winDay - baseWeekSunday) / (7 * rule.interval);
+        const int64_t deltaWeeks = (winDay - baseWeekSunday) / (7LL * rule.interval);
         if (deltaWeeks > 0) weekIndex = deltaWeeks;
     }
 
     int totalCount = 0;
     for (int iter = 0; iter < 1024 && starts.size() < maxOcc; ++iter, ++weekIndex) {
-        const int64_t weekSun = baseWeekSunday + weekIndex * 7 * rule.interval;
-        const int64_t weekStartUtc = weekSun * 86400 - options.localUtcOffsetSec;
-        if (weekStartUtc > effectiveEnd + 86400) break;
+        int64_t weekOffsetDays = 0;
+        int64_t weekSun = 0;
+        int64_t weekSunSec = 0;
+        int64_t weekStartUtc = 0;
+        if (!checkedMulInt64(weekIndex, 7LL * rule.interval, weekOffsetDays) ||
+            !checkedAddInt64(baseWeekSunday, weekOffsetDays, weekSun) || !checkedMulInt64(weekSun, 86400, weekSunSec) ||
+            !checkedAddInt64(weekSunSec, -clampedOffset, weekStartUtc)) {
+            break;
+        }
+        int64_t endPlusDay = effectiveEnd;
+        if (!checkedAddInt64(effectiveEnd, 86400, endPlusDay)) {
+            endPlusDay = std::numeric_limits<int64_t>::max();
+        }
+        if (weekStartUtc > endPlusDay) break;
 
         for (int dow = 0; dow < 7; ++dow) {
             if (!days[static_cast<size_t>(dow)]) continue;
-            const int64_t candDay = weekSun + dow;
-            const int64_t candUtc = candDay * 86400 + timeOfDay - options.localUtcOffsetSec;
+            int64_t candDay = 0;
+            int64_t candDaySec = 0;
+            int64_t candLocalSec = 0;
+            int64_t candUtc = 0;
+            if (!checkedAddInt64(weekSun, dow, candDay) || !checkedMulInt64(candDay, 86400, candDaySec) ||
+                !checkedAddInt64(candDaySec, timeOfDay, candLocalSec) ||
+                !checkedAddInt64(candLocalSec, -clampedOffset, candUtc)) {
+                return starts;
+            }
             if (candUtc < baseStartUtcSec) continue;
             if (candUtc > effectiveEnd) return starts;
             ++totalCount;
@@ -702,15 +820,21 @@ bool parseCanonicalIpv4(std::string_view host, std::array<uint8_t, 4>& out) noex
 }
 
 bool isBlockedIpv4(const std::array<uint8_t, 4>& ip) noexcept {
-    // 127.0.0.0/8 (loopback), 0.0.0.0/8 (unspecified), 169.254.0.0/16 (link-local / cloud metadata),
-    // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 (RFC 1918 private), 100.64.0.0/10 (CGNAT)
-    if (ip[0] == 127) return true;
-    if (ip[0] == 0) return true;
-    if (ip[0] == 169 && ip[1] == 254) return true;
-    if (ip[0] == 10) return true;
-    if (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) return true;
-    if (ip[0] == 192 && ip[1] == 168) return true;
-    if (ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127) return true;
+    const uint8_t a = ip[0];
+    const uint8_t b = ip[1];
+    const uint8_t c = ip[2];
+    if (a == 0) return true;                                   // 0.0.0.0/8 unspecified
+    if (a == 10) return true;                                  // 10.0.0.0/8 RFC 1918 private
+    if (a == 100 && (b & 0xC0u) == 64u) return true;           // 100.64.0.0/10 CGNAT
+    if (a == 127) return true;                                 // 127.0.0.0/8 loopback
+    if (a == 169 && b == 254) return true;                     // 169.254.0.0/16 link-local / cloud metadata
+    if (a == 172 && b >= 16 && b <= 31) return true;           // 172.16.0.0/12 RFC 1918 private
+    if (a == 192 && b == 0 && (c == 0 || c == 2)) return true; // 192.0.0.0/24, 192.0.2.0/24 TEST-NET-1
+    if (a == 192 && b == 168) return true;                     // 192.168.0.0/16 RFC 1918 private
+    if (a == 198 && (b == 18 || b == 19)) return true;         // 198.18.0.0/15 benchmarking
+    if (a == 198 && b == 51 && c == 100) return true;          // 198.51.100.0/24 TEST-NET-2
+    if (a == 203 && b == 0 && c == 113) return true;           // 203.0.113.0/24 TEST-NET-3
+    if (a >= 224) return true;                                 // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
     return false;
 }
 
@@ -720,8 +844,9 @@ bool isAllNumericHostLabels(std::string_view host) noexcept {
     while (pos < host.size()) {
         const size_t dot = host.find('.', pos);
         const std::string_view seg = (dot == std::string_view::npos) ? host.substr(pos) : host.substr(pos, dot - pos);
-        if (seg.empty()) return false;
-        if (seg.size() > 2 && seg[0] == '0' && (seg[1] == 'x' || seg[1] == 'X')) {
+        if (seg.empty()) return true;
+        if (seg.size() >= 2 && seg[0] == '0' && (seg[1] == 'x' || seg[1] == 'X')) {
+            if (seg.size() == 2) return true;
             for (size_t i = 2; i < seg.size(); ++i) {
                 if (!std::isxdigit(static_cast<unsigned char>(seg[i]))) return false;
             }
@@ -738,11 +863,8 @@ bool isAllNumericHostLabels(std::string_view host) noexcept {
 
 bool parseIpv6Bytes(std::string_view raw, std::array<uint8_t, 16>& out) noexcept {
     out.fill(0);
-    // Strip optional zone identifier (e.g. fe80::1%25eth0)
-    if (const size_t pct = raw.find('%'); pct != std::string_view::npos) {
-        raw = raw.substr(0, pct);
-    }
-    if (raw.empty()) return false;
+    // Reject zone identifiers (e.g. fe80::1%25eth0) in URLs as non-public
+    if (raw.empty() || raw.size() > 64 || raw.contains('%')) return false;
 
     const size_t doubleColon = raw.find("::");
     if (doubleColon != std::string_view::npos && doubleColon + 2 <= raw.size() &&
@@ -830,11 +952,15 @@ bool isBlockedIpv6(const std::array<uint8_t, 16>& b) noexcept {
     }
     if (first15Zero && (b[15] == 0 || b[15] == 1)) return true;
 
-    // fe80::/10 (link-local)
+    // fe80::/10 (link-local) and fec0::/10 (site-local)
     if (b[0] == 0xFE && (b[1] & 0xC0u) == 0x80u) return true;
+    if (b[0] == 0xFE && (b[1] & 0xC0u) == 0xC0u) return true;
 
     // fc00::/7 (unique local: fc00::/8 and fd00::/8)
     if ((b[0] & 0xFEu) == 0xFCu) return true;
+
+    // ff00::/8 (multicast)
+    if (b[0] == 0xFFu) return true;
 
     // ::ffff:0:0/96 (IPv4-mapped IPv6)
     bool isV4Mapped = true;
@@ -849,6 +975,40 @@ bool isBlockedIpv6(const std::array<uint8_t, 16>& b) noexcept {
         if (isBlockedIpv4(mapped)) return true;
     }
 
+    // ::a.b.c.d (IPv4-compatible IPv6)
+    bool isV4Compat = true;
+    for (size_t i = 0; i < 12; ++i) {
+        if (b[i] != 0) {
+            isV4Compat = false;
+            break;
+        }
+    }
+    if (isV4Compat) {
+        const std::array<uint8_t, 4> compat{b[12], b[13], b[14], b[15]};
+        if (isBlockedIpv4(compat)) return true;
+    }
+
+    // 2002::/16 (6to4)
+    if (b[0] == 0x20 && b[1] == 0x02) {
+        const std::array<uint8_t, 4> embedded{b[2], b[3], b[4], b[5]};
+        if (isBlockedIpv4(embedded)) return true;
+    }
+
+    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+    if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B) {
+        bool midZero = true;
+        for (size_t i = 4; i < 12; ++i) {
+            if (b[i] != 0) {
+                midZero = false;
+                break;
+            }
+        }
+        if (midZero) {
+            const std::array<uint8_t, 4> embedded{b[12], b[13], b[14], b[15]};
+            if (isBlockedIpv4(embedded)) return true;
+        }
+    }
+
     return false;
 }
 
@@ -857,7 +1017,7 @@ bool isBlockedSsrfHost(std::string_view rawHost, bool isIpv6Bracketed) noexcept 
     while (!host.empty() && host.back() == '.') {
         host.pop_back();
     }
-    if (host.empty()) return true;
+    if (host.empty() || host.size() > 253) return true;
 
     if (isIpv6Bracketed) {
         std::array<uint8_t, 16> v6{};
@@ -865,7 +1025,22 @@ bool isBlockedSsrfHost(std::string_view rawHost, bool isIpv6Bracketed) noexcept 
         return isBlockedIpv6(v6);
     }
 
-    if (host == "localhost" || host.ends_with(".localhost")) {
+    if (host.front() == '.') return true;
+    bool prevDot = false;
+    for (char c : host) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+        if (!ok) return true;
+        if (c == '.') {
+            if (prevDot) return true; // empty label (e.g. a..b)
+            prevDot = true;
+        } else {
+            prevDot = false;
+        }
+    }
+
+    if (host == "localhost" || host.ends_with(".localhost") || host == "local" || host.ends_with(".local") ||
+        host == "internal" || host.ends_with(".internal") || host == "metadata.google.internal" ||
+        host == "metadata.goog" || host == "instance-data") {
         return true;
     }
 
@@ -964,35 +1139,22 @@ bool isValidSourceUrl(SourceType type, std::string_view rawUrl) noexcept {
     if (rawUrl.empty() || rawUrl.size() > 2048 || hasControlChars(rawUrl)) return false;
 
     if (type == SourceType::IcsUrl || type == SourceType::CalDav) {
-        // Must start with https:// or http:// (case-insensitive); CalDAV strictly requires https://
-        bool isHttps = false;
-        size_t prefixLen = 0;
-        if (rawUrl.size() > 8 && asciiLower(rawUrl.substr(0, 8)) == "https://") {
-            isHttps = true;
-            prefixLen = 8;
-        } else if (rawUrl.size() > 7 && asciiLower(rawUrl.substr(0, 7)) == "http://") {
-            prefixLen = 7;
-        } else {
+        // Strictly require public https:// (reject http://, file://, ftp://, data://, etc.)
+        if (rawUrl.size() <= 8 || asciiLower(rawUrl.substr(0, 8)) != "https://") {
             return false;
         }
-        if (type == SourceType::CalDav && !isHttps) return false;
+        constexpr size_t prefixLen = 8;
 
         for (char c : rawUrl) {
-            if (c == ' ' || c == '\t') return false;
+            if (c == ' ' || c == '\t' || c == '\\' || c == '"' || c == '\'' || c == '<' || c == '>') return false;
         }
         const std::string_view rest = rawUrl.substr(prefixLen);
         const size_t authEnd = rest.find_first_of("/?#");
         const std::string_view authority = (authEnd == std::string_view::npos) ? rest : rest.substr(0, authEnd);
-        if (authority.empty() || authority.contains('\\')) return false;
+        // Reject empty authority or embedded userinfo (user:pass@host)
+        if (authority.empty() || authority.contains('@') || authority.contains('\\')) return false;
 
-        // Extract host part after optional userinfo@ and before optional :port
-        std::string_view hostPort = authority;
-        if (auto at = hostPort.rfind('@'); at != std::string_view::npos) {
-            if (!isHttps) return false; // Embedded credentials require HTTPS
-            hostPort = hostPort.substr(at + 1);
-        }
-        if (hostPort.empty()) return false;
-
+        const std::string_view hostPort = authority;
         std::string_view host;
         bool isIpv6Bracketed = false;
         if (hostPort.front() == '[') {
@@ -1133,19 +1295,29 @@ std::string redactSensitiveText(std::string_view text) {
             pos = start;
         }
     }
-    // Redact password= / token= / authorization: fragments
-    const std::array<std::string_view, 3> keys{"password=", "passwd=", "token="};
+    // Redact password= / passwd= / token= / secret= / authorization: fragments
+    const std::array<std::string_view, 5> keys{"password=", "passwd=", "token=", "secret=", "authorization:"};
     std::string lower = asciiLower(out);
     for (auto key : keys) {
         size_t p = 0;
         while ((p = lower.find(key, p)) != std::string::npos) {
             size_t valStart = p + key.size();
-            size_t valEnd = valStart;
-            while (valEnd < out.size() && out[valEnd] != '&' && out[valEnd] != ' ' && out[valEnd] != '\r' &&
-                   out[valEnd] != '\n' && out[valEnd] != ';') {
-                ++valEnd;
+            if (key == "authorization:") {
+                while (valStart < out.size() && (out[valStart] == ' ' || out[valStart] == '\t'))
+                    ++valStart;
+                size_t valEnd = valStart;
+                while (valEnd < out.size() && out[valEnd] != '\r' && out[valEnd] != '\n' && out[valEnd] != ';') {
+                    ++valEnd;
+                }
+                out.replace(valStart, valEnd - valStart, "***");
+            } else {
+                size_t valEnd = valStart;
+                while (valEnd < out.size() && out[valEnd] != '&' && out[valEnd] != ' ' && out[valEnd] != '\r' &&
+                       out[valEnd] != '\n' && out[valEnd] != ';') {
+                    ++valEnd;
+                }
+                out.replace(valStart, valEnd - valStart, "***");
             }
-            out.replace(valStart, valEnd - valStart, "***");
             lower = asciiLower(out);
             p = valStart + 3;
         }
@@ -1222,14 +1394,297 @@ FetchResult LocalFileCalendarFetchAdapter::fetch(const CalendarSource& source, s
     return res;
 }
 
-// ---------- RFC 5545 ICS Parser ----------
+// ---------- CalDAV XML Extraction & RFC 5545 ICS Parser ----------
 
-IcsParseResult parseIcsContent(std::string_view icsText, const IcsParseOptions& options) {
-    IcsParseResult result;
+namespace {
+
+std::string unescapeXmlEntities(std::string_view input, size_t maxBytes) {
+    std::string out;
+    out.reserve(std::min(input.size(), maxBytes));
+    size_t i = 0;
+    while (i < input.size() && out.size() < maxBytes) {
+        if (input[i] == '&') {
+            const size_t semi = input.find(';', i + 1);
+            if (semi != std::string_view::npos && semi - i <= 12) {
+                const std::string_view ent = input.substr(i + 1, semi - i - 1);
+                if (ent == "amp") {
+                    out.push_back('&');
+                    i = semi + 1;
+                    continue;
+                }
+                if (ent == "lt") {
+                    out.push_back('<');
+                    i = semi + 1;
+                    continue;
+                }
+                if (ent == "gt") {
+                    out.push_back('>');
+                    i = semi + 1;
+                    continue;
+                }
+                if (ent == "quot") {
+                    out.push_back('"');
+                    i = semi + 1;
+                    continue;
+                }
+                if (ent == "apos") {
+                    out.push_back('\'');
+                    i = semi + 1;
+                    continue;
+                }
+                if (ent.size() >= 2 && ent[0] == '#') {
+                    uint32_t code = 0;
+                    bool valid = true;
+                    if (ent[1] == 'x' || ent[1] == 'X') {
+                        if (ent.size() <= 2) valid = false;
+                        for (size_t k = 2; k < ent.size() && valid; ++k) {
+                            unsigned char ch = static_cast<unsigned char>(ent[k]);
+                            code <<= 4;
+                            if (ch >= '0' && ch <= '9')
+                                code |= static_cast<uint32_t>(ch - '0');
+                            else if (ch >= 'a' && ch <= 'f')
+                                code |= static_cast<uint32_t>(ch - 'a' + 10);
+                            else if (ch >= 'A' && ch <= 'F')
+                                code |= static_cast<uint32_t>(ch - 'A' + 10);
+                            else
+                                valid = false;
+                            if (code > 0x10FFFFu) valid = false;
+                        }
+                    } else {
+                        for (size_t k = 1; k < ent.size() && valid; ++k) {
+                            unsigned char ch = static_cast<unsigned char>(ent[k]);
+                            if (ch < '0' || ch > '9') {
+                                valid = false;
+                            } else {
+                                code = code * 10u + static_cast<uint32_t>(ch - '0');
+                                if (code > 0x10FFFFu) valid = false;
+                            }
+                        }
+                    }
+                    if (valid && code > 0 && code <= 0x7Fu) {
+                        out.push_back(static_cast<char>(code));
+                        i = semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (input[i] != '\0') out.push_back(input[i]);
+        ++i;
+    }
+    return out;
+}
+
+std::string xmlLocalTagNameLower(std::string_view fullName) {
+    if (const size_t colon = fullName.rfind(':'); colon != std::string_view::npos) {
+        fullName = fullName.substr(colon + 1);
+    }
+    return asciiLower(fullName);
+}
+
+bool looksLikeXmlDocument(std::string_view text) noexcept {
+    while (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+           static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.remove_prefix(3);
+    }
+    size_t i = 0;
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) {
+        ++i;
+    }
+    return i < text.size() && text[i] == '<';
+}
+
+// Safely extracts <calendar-data> / <ns:calendar-data> ICS payloads from a CalDAV XML response.
+// Immune to XXE / DOCTYPE entity expansion, deeply nested tags, unclosed tags, and empty/self-closing nodes.
+std::vector<std::string> extractCalDavXmlCalendars(std::string_view xmlText) {
+    std::vector<std::string> calendars;
+    if (xmlText.size() > kMaxFetchResponseBytes) {
+        xmlText = xmlText.substr(0, kMaxFetchResponseBytes);
+    }
+    while (xmlText.size() >= 3 && static_cast<unsigned char>(xmlText[0]) == 0xEF &&
+           static_cast<unsigned char>(xmlText[1]) == 0xBB && static_cast<unsigned char>(xmlText[2]) == 0xBF) {
+        xmlText.remove_prefix(3);
+    }
+
+    size_t pos = 0;
+    size_t totalExtractedBytes = 0;
+    while (pos < xmlText.size() && calendars.size() < kMaxCalDavXmlBlocks &&
+           totalExtractedBytes < kMaxFetchResponseBytes) {
+        const size_t lt = xmlText.find('<', pos);
+        if (lt == std::string_view::npos) break;
+        pos = lt;
+
+        if (xmlText.substr(pos).starts_with("<!--")) {
+            const size_t endComment = xmlText.find("-->", pos + 4);
+            if (endComment == std::string_view::npos) break;
+            pos = endComment + 3;
+            continue;
+        }
+        if (xmlText.substr(pos).starts_with("<![CDATA[")) {
+            const size_t endCdata = xmlText.find("]]>", pos + 9);
+            if (endCdata == std::string_view::npos) break;
+            pos = endCdata + 3;
+            continue;
+        }
+        if (xmlText.substr(pos).starts_with("<?")) {
+            const size_t endPi = xmlText.find("?>", pos + 2);
+            if (endPi == std::string_view::npos) break;
+            pos = endPi + 2;
+            continue;
+        }
+        if (xmlText.substr(pos).starts_with("<!")) {
+            // Skip DOCTYPE / ENTITY / declarations without expanding anything
+            size_t scan = pos + 2;
+            int bracketDepth = 0;
+            while (scan < xmlText.size()) {
+                if (xmlText[scan] == '[') {
+                    ++bracketDepth;
+                } else if (xmlText[scan] == ']' && bracketDepth > 0) {
+                    --bracketDepth;
+                } else if (xmlText[scan] == '>' && bracketDepth == 0) {
+                    break;
+                }
+                ++scan;
+            }
+            if (scan >= xmlText.size()) break;
+            pos = scan + 1;
+            continue;
+        }
+        if (pos + 1 < xmlText.size() && xmlText[pos + 1] == '/') {
+            const size_t gt = xmlText.find('>', pos + 2);
+            if (gt == std::string_view::npos) break;
+            pos = gt + 1;
+            continue;
+        }
+
+        // Parse opening tag name and find matching '>' respecting quoted attribute values
+        size_t nameStart = pos + 1;
+        size_t nameEnd = nameStart;
+        while (nameEnd < xmlText.size() && xmlText[nameEnd] != ' ' && xmlText[nameEnd] != '\t' &&
+               xmlText[nameEnd] != '\r' && xmlText[nameEnd] != '\n' && xmlText[nameEnd] != '/' &&
+               xmlText[nameEnd] != '>') {
+            ++nameEnd;
+        }
+        const std::string_view rawTagName = xmlText.substr(nameStart, nameEnd - nameStart);
+        size_t tagClose = nameEnd;
+        char quoteChar = '\0';
+        while (tagClose < xmlText.size()) {
+            const char ch = xmlText[tagClose];
+            if (quoteChar != '\0') {
+                if (ch == quoteChar) quoteChar = '\0';
+            } else {
+                if (ch == '"' || ch == '\'') {
+                    quoteChar = ch;
+                } else if (ch == '>') {
+                    break;
+                }
+            }
+            ++tagClose;
+        }
+        if (tagClose >= xmlText.size()) break; // malformed unclosed tag
+
+        bool selfClosing = false;
+        size_t back = tagClose;
+        while (back > nameEnd && (xmlText[back - 1] == ' ' || xmlText[back - 1] == '\t' || xmlText[back - 1] == '\r' ||
+                                  xmlText[back - 1] == '\n')) {
+            --back;
+        }
+        if (back > nameEnd && xmlText[back - 1] == '/') selfClosing = true;
+
+        pos = tagClose + 1;
+        if (selfClosing || xmlLocalTagNameLower(rawTagName) != "calendar-data") {
+            continue;
+        }
+
+        // Collect content until matching </...calendar-data>
+        const size_t budget = kMaxFetchResponseBytes - totalExtractedBytes;
+        std::string payload;
+        bool closed = false;
+        while (pos < xmlText.size()) {
+            const size_t nextLt = xmlText.find('<', pos);
+            if (nextLt == std::string_view::npos) {
+                pos = xmlText.size();
+                break;
+            }
+            if (nextLt > pos && payload.size() < budget) {
+                const std::string seg = unescapeXmlEntities(xmlText.substr(pos, nextLt - pos), budget - payload.size());
+                payload.append(seg);
+            }
+            if (xmlText.substr(nextLt).starts_with("<![CDATA[")) {
+                const size_t endCdata = xmlText.find("]]>", nextLt + 9);
+                if (endCdata == std::string_view::npos) {
+                    pos = xmlText.size();
+                    break;
+                }
+                const std::string_view cdata = xmlText.substr(nextLt + 9, endCdata - (nextLt + 9));
+                for (char ch : cdata) {
+                    if (payload.size() >= budget) break;
+                    if (ch != '\0') payload.push_back(ch);
+                }
+                pos = endCdata + 3;
+                continue;
+            }
+            if (xmlText.substr(nextLt).starts_with("<!--")) {
+                const size_t endComment = xmlText.find("-->", nextLt + 4);
+                if (endComment == std::string_view::npos) {
+                    pos = xmlText.size();
+                    break;
+                }
+                pos = endComment + 3;
+                continue;
+            }
+            if (nextLt + 1 < xmlText.size() && xmlText[nextLt + 1] == '/') {
+                const size_t closeGt = xmlText.find('>', nextLt + 2);
+                if (closeGt == std::string_view::npos) {
+                    pos = xmlText.size();
+                    break;
+                }
+                const std::string closeName = trimCopy(xmlText.substr(nextLt + 2, closeGt - (nextLt + 2)));
+                pos = closeGt + 1;
+                if (xmlLocalTagNameLower(closeName) == "calendar-data") {
+                    closed = true;
+                    break;
+                }
+                continue;
+            }
+            // Unexpected nested tag inside calendar-data: skip to its '>'
+            const size_t innerGt = xmlText.find('>', nextLt + 1);
+            if (innerGt == std::string_view::npos) {
+                pos = xmlText.size();
+                break;
+            }
+            pos = innerGt + 1;
+        }
+
+        if (closed && !payload.empty()) {
+            totalExtractedBytes += payload.size();
+            calendars.push_back(std::move(payload));
+        }
+    }
+    return calendars;
+}
+
+void parseSingleIcsDocument(std::string_view icsText, const IcsParseOptions& options, IcsParseResult& result) {
     const auto lines = unfoldIcsLines(icsText);
 
-    enum class Block { None, VEvent, VTodo };
-    Block block = Block::None;
+    enum class ComponentKind { Other, VCalendar, VEvent, VTodo, VAlarm, VTimezone };
+    auto kindFromName = [](std::string_view upperName) -> ComponentKind {
+        if (upperName == "VCALENDAR") return ComponentKind::VCalendar;
+        if (upperName == "VEVENT") return ComponentKind::VEvent;
+        if (upperName == "VTODO") return ComponentKind::VTodo;
+        if (upperName == "VALARM") return ComponentKind::VAlarm;
+        if (upperName == "VTIMEZONE") return ComponentKind::VTimezone;
+        return ComponentKind::Other;
+    };
+
+    struct RawAlarm {
+        std::string action;
+        std::optional<int64_t> relativeTriggerSec;
+        std::optional<int64_t> absoluteTriggerUtcSec;
+        bool relatedEnd = false;
+        std::optional<int64_t> repeatDurationSec;
+        int repeatCount = 0;
+    };
 
     struct RawEvent {
         std::string uid;
@@ -1243,6 +1698,7 @@ IcsParseResult parseIcsContent(std::string_view icsText, const IcsParseOptions& 
         std::optional<ParsedDateTime> dtStart;
         std::optional<ParsedDateTime> dtEnd;
         std::optional<int64_t> durationSec;
+        std::optional<int64_t> earliestAlarmTriggerUtcSec;
     };
 
     struct RawTodo {
@@ -1255,9 +1711,134 @@ IcsParseResult parseIcsContent(std::string_view icsText, const IcsParseOptions& 
         int priority = 0;
     };
 
+    std::vector<ComponentKind> stack;
+    stack.reserve(8);
+    size_t overflowDepth = 0;
+    bool inEvent = false;
+    bool inTodo = false;
+    bool inAlarm = false;
+
     RawEvent curEvent;
     RawTodo curTodo;
+    RawAlarm curAlarm;
     uint64_t autoUidSeq = 1;
+
+    auto finalizeAlarmIntoEvent = [&]() {
+        if (!inEvent || !curEvent.dtStart.has_value()) return;
+        std::optional<int64_t> triggerUtc;
+        if (curAlarm.absoluteTriggerUtcSec.has_value()) {
+            triggerUtc = *curAlarm.absoluteTriggerUtcSec;
+        } else if (curAlarm.relativeTriggerSec.has_value()) {
+            int64_t anchorUtc = curEvent.dtStart->utcSec;
+            if (curAlarm.relatedEnd) {
+                if (curEvent.dtEnd.has_value() && curEvent.dtEnd->utcSec >= curEvent.dtStart->utcSec) {
+                    anchorUtc = curEvent.dtEnd->utcSec;
+                } else if (curEvent.durationSec.has_value() && *curEvent.durationSec > 0) {
+                    int64_t endCand = 0;
+                    if (checkedAddInt64(curEvent.dtStart->utcSec, *curEvent.durationSec, endCand)) {
+                        anchorUtc = endCand;
+                    }
+                }
+            }
+            int64_t computed = 0;
+            if (checkedAddInt64(anchorUtc, *curAlarm.relativeTriggerSec, computed) && computed >= 0) {
+                triggerUtc = computed;
+            }
+        }
+        if (triggerUtc.has_value()) {
+            if (!curEvent.earliestAlarmTriggerUtcSec.has_value() ||
+                *triggerUtc < *curEvent.earliestAlarmTriggerUtcSec) {
+                curEvent.earliestAlarmTriggerUtcSec = *triggerUtc;
+            }
+        }
+    };
+
+    auto finalizeEvent = [&]() {
+        if (!inEvent) return;
+        inEvent = false;
+        if (result.events.size() >= kMaxParsedEvents) return;
+        if (asciiUpper(curEvent.status) == "CANCELLED" || !curEvent.dtStart.has_value()) {
+            return;
+        }
+        if (curEvent.uid.empty()) {
+            curEvent.uid = "event-" + std::to_string(autoUidSeq++);
+        }
+
+        int64_t durationSec = 3600;
+        if (curEvent.dtEnd.has_value() && curEvent.dtEnd->utcSec >= curEvent.dtStart->utcSec) {
+            const int64_t diff = curEvent.dtEnd->utcSec - curEvent.dtStart->utcSec;
+            durationSec = std::min(diff, kMaxDurationSeconds);
+        } else if (curEvent.durationSec.has_value() && *curEvent.durationSec > 0) {
+            durationSec = std::min(*curEvent.durationSec, kMaxDurationSeconds);
+        } else if (curEvent.dtStart->allDay) {
+            durationSec = 86400;
+        }
+
+        // Extract meeting link across URL / CONFERENCE / LOCATION / DESCRIPTION
+        std::optional<MeetingLinkInfo> link;
+        for (const auto* candidate : {&curEvent.conference, &curEvent.url, &curEvent.location, &curEvent.description}) {
+            if (!candidate->empty()) {
+                link = extractMeetingLink(*candidate);
+                if (link) break;
+            }
+        }
+
+        std::vector<int64_t> starts;
+        if (!curEvent.rrule.empty()) {
+            if (auto rr = parseRRule(curEvent.rrule, options.localUtcOffsetSec)) {
+                starts = expandRecurrenceStarts(curEvent.dtStart->utcSec, *rr, options);
+            }
+        }
+        if (starts.empty()) {
+            starts.push_back(curEvent.dtStart->utcSec);
+        }
+
+        for (int64_t st : starts) {
+            if (result.events.size() >= kMaxParsedEvents) break;
+            int64_t endUtc = st;
+            if (!checkedAddInt64(st, durationSec, endUtc)) {
+                endUtc = std::numeric_limits<int64_t>::max();
+            }
+            CalendarEvent ev;
+            ev.uid = curEvent.uid;
+            ev.occurrenceId = curEvent.uid + "@" + std::to_string(st);
+            ev.summary = curEvent.summary.empty() ? "未命名日程" : curEvent.summary;
+            ev.description = curEvent.description;
+            ev.location = curEvent.location;
+            ev.status = asciiUpper(curEvent.status);
+            ev.startUtcSec = st;
+            ev.endUtcSec = endUtc;
+            ev.allDay = curEvent.dtStart->allDay;
+            if (link) {
+                ev.meetingUrl = link->url;
+                ev.meetingPlatform = link->platform;
+            }
+            result.events.push_back(std::move(ev));
+        }
+    };
+
+    auto finalizeTodo = [&]() {
+        if (!inTodo) return;
+        inTodo = false;
+        if (result.todos.size() >= kMaxParsedTodos) return;
+        const std::string stUpper = asciiUpper(curTodo.status);
+        if (stUpper == "CANCELLED") return;
+        if (curTodo.uid.empty()) {
+            curTodo.uid = "todo-" + std::to_string(autoUidSeq++);
+        }
+        CalendarTodo td;
+        td.uid = curTodo.uid;
+        td.summary = curTodo.summary.empty() ? "未命名待办" : curTodo.summary;
+        td.description = curTodo.description;
+        td.status = stUpper;
+        td.completed = (stUpper == "COMPLETED") || curTodo.hasCompletedProp;
+        td.priority = curTodo.priority;
+        if (curTodo.due.has_value()) {
+            td.hasDue = true;
+            td.dueUtcSec = curTodo.due->utcSec;
+        }
+        result.todos.push_back(std::move(td));
+    };
 
     for (const auto& line : lines) {
         if (line.empty()) continue;
@@ -1265,98 +1846,105 @@ IcsParseResult parseIcsContent(std::string_view icsText, const IcsParseOptions& 
         if (!parsed) continue;
 
         if (parsed->name == "BEGIN") {
-            const std::string kind = asciiUpper(trimCopy(parsed->value));
-            if (kind == "VEVENT") {
-                block = Block::VEvent;
+            const ComponentKind kind = kindFromName(asciiUpper(trimCopy(parsed->value)));
+            if (overflowDepth > 0 || stack.size() >= kMaxComponentNestingDepth) {
+                ++overflowDepth;
+                continue;
+            }
+            const ComponentKind parent = stack.empty() ? ComponentKind::Other : stack.back();
+            stack.push_back(kind);
+            if (kind == ComponentKind::VEvent && !inEvent && !inTodo && !inAlarm) {
+                inEvent = true;
                 curEvent = RawEvent{};
-            } else if (kind == "VTODO") {
-                block = Block::VTodo;
+            } else if (kind == ComponentKind::VTodo && !inEvent && !inTodo && !inAlarm) {
+                inTodo = true;
                 curTodo = RawTodo{};
+            } else if (kind == ComponentKind::VAlarm && !inAlarm &&
+                       (parent == ComponentKind::VEvent || parent == ComponentKind::VTodo)) {
+                inAlarm = true;
+                curAlarm = RawAlarm{};
             }
             continue;
         }
 
         if (parsed->name == "END") {
-            const std::string kind = asciiUpper(trimCopy(parsed->value));
-            if (kind == "VEVENT" && block == Block::VEvent) {
-                block = Block::None;
-                if (asciiUpper(curEvent.status) == "CANCELLED" || !curEvent.dtStart.has_value()) {
-                    continue;
+            if (overflowDepth > 0) {
+                --overflowDepth;
+                continue;
+            }
+            if (stack.empty()) continue;
+            const ComponentKind kind = kindFromName(asciiUpper(trimCopy(parsed->value)));
+            if (stack.back() == kind) {
+                stack.pop_back();
+                if (kind == ComponentKind::VAlarm && inAlarm) {
+                    finalizeAlarmIntoEvent();
+                    inAlarm = false;
+                } else if (kind == ComponentKind::VEvent && inEvent) {
+                    finalizeEvent();
+                } else if (kind == ComponentKind::VTodo && inTodo) {
+                    finalizeTodo();
                 }
-                if (curEvent.uid.empty()) {
-                    curEvent.uid = "event-" + std::to_string(autoUidSeq++);
-                }
-
-                int64_t durationSec = 3600;
-                if (curEvent.dtEnd.has_value() && curEvent.dtEnd->utcSec >= curEvent.dtStart->utcSec) {
-                    durationSec = curEvent.dtEnd->utcSec - curEvent.dtStart->utcSec;
-                } else if (curEvent.durationSec.has_value() && *curEvent.durationSec > 0) {
-                    durationSec = *curEvent.durationSec;
-                } else if (curEvent.dtStart->allDay) {
-                    durationSec = 86400;
-                }
-
-                // Extract meeting link across URL / CONFERENCE / LOCATION / DESCRIPTION
-                std::optional<MeetingLinkInfo> link;
-                for (const auto* candidate :
-                     {&curEvent.conference, &curEvent.url, &curEvent.location, &curEvent.description}) {
-                    if (!candidate->empty()) {
-                        link = extractMeetingLink(*candidate);
-                        if (link) break;
+            } else if (kind == ComponentKind::VEvent || kind == ComponentKind::VTodo) {
+                // Recover gracefully if a nested component (e.g. truncated VALARM) was left unclosed
+                auto it = std::find(stack.rbegin(), stack.rend(), kind);
+                if (it != stack.rend()) {
+                    const size_t targetSize = static_cast<size_t>(std::distance(it, stack.rend()) - 1);
+                    while (stack.size() > targetSize) {
+                        const ComponentKind popped = stack.back();
+                        stack.pop_back();
+                        if (popped == ComponentKind::VAlarm && inAlarm) {
+                            finalizeAlarmIntoEvent();
+                            inAlarm = false;
+                        } else if (popped == ComponentKind::VEvent && inEvent) {
+                            finalizeEvent();
+                        } else if (popped == ComponentKind::VTodo && inTodo) {
+                            finalizeTodo();
+                        }
                     }
                 }
-
-                std::vector<int64_t> starts;
-                if (!curEvent.rrule.empty()) {
-                    if (auto rr = parseRRule(curEvent.rrule, options.localUtcOffsetSec)) {
-                        starts = expandRecurrenceStarts(curEvent.dtStart->utcSec, *rr, options);
-                    }
-                }
-                if (starts.empty()) {
-                    starts.push_back(curEvent.dtStart->utcSec);
-                }
-
-                for (int64_t st : starts) {
-                    CalendarEvent ev;
-                    ev.uid = curEvent.uid;
-                    ev.occurrenceId = curEvent.uid + "@" + std::to_string(st);
-                    ev.summary = curEvent.summary.empty() ? "未命名日程" : curEvent.summary;
-                    ev.description = curEvent.description;
-                    ev.location = curEvent.location;
-                    ev.status = asciiUpper(curEvent.status);
-                    ev.startUtcSec = st;
-                    ev.endUtcSec = st + durationSec;
-                    ev.allDay = curEvent.dtStart->allDay;
-                    if (link) {
-                        ev.meetingUrl = link->url;
-                        ev.meetingPlatform = link->platform;
-                    }
-                    result.events.push_back(std::move(ev));
-                }
-            } else if (kind == "VTODO" && block == Block::VTodo) {
-                block = Block::None;
-                const std::string stUpper = asciiUpper(curTodo.status);
-                if (stUpper == "CANCELLED") continue;
-                if (curTodo.uid.empty()) {
-                    curTodo.uid = "todo-" + std::to_string(autoUidSeq++);
-                }
-                CalendarTodo td;
-                td.uid = curTodo.uid;
-                td.summary = curTodo.summary.empty() ? "未命名待办" : curTodo.summary;
-                td.description = curTodo.description;
-                td.status = stUpper;
-                td.completed = (stUpper == "COMPLETED") || curTodo.hasCompletedProp;
-                td.priority = curTodo.priority;
-                if (curTodo.due.has_value()) {
-                    td.hasDue = true;
-                    td.dueUtcSec = curTodo.due->utcSec;
-                }
-                result.todos.push_back(std::move(td));
             }
             continue;
         }
 
-        if (block == Block::VEvent) {
+        if (overflowDepth > 0 || stack.empty()) continue;
+        const ComponentKind top = stack.back();
+
+        if (top == ComponentKind::VAlarm && inAlarm) {
+            if (parsed->name == "ACTION") {
+                curAlarm.action = asciiUpper(trimCopy(parsed->value));
+            } else if (parsed->name == "TRIGGER") {
+                bool isDateTime = false;
+                if (auto it = parsed->params.find("VALUE");
+                    it != parsed->params.end() && asciiUpper(it->second) == "DATE-TIME") {
+                    isDateTime = true;
+                }
+                if (auto it = parsed->params.find("RELATED");
+                    it != parsed->params.end() && asciiUpper(it->second) == "END") {
+                    curAlarm.relatedEnd = true;
+                } else {
+                    curAlarm.relatedEnd = false;
+                }
+                if (isDateTime) {
+                    if (auto dt = parseIcsDateTime(parsed->value, parsed->params, options.localUtcOffsetSec)) {
+                        curAlarm.absoluteTriggerUtcSec = dt->utcSec;
+                        curAlarm.relativeTriggerSec.reset();
+                    }
+                } else {
+                    if (auto dur = parseIcsDurationSeconds(parsed->value)) {
+                        curAlarm.relativeTriggerSec = *dur;
+                        curAlarm.absoluteTriggerUtcSec.reset();
+                    }
+                }
+            } else if (parsed->name == "DURATION") {
+                if (auto dur = parseIcsDurationSeconds(parsed->value); dur && *dur > 0) {
+                    curAlarm.repeatDurationSec = *dur;
+                }
+            } else if (parsed->name == "REPEAT") {
+                if (auto rep = parseDigits(trimCopy(parsed->value))) {
+                    curAlarm.repeatCount = std::clamp(*rep, 0, 1000);
+                }
+            }
+        } else if (top == ComponentKind::VEvent && inEvent) {
             if (parsed->name == "UID") {
                 curEvent.uid = trimCopy(parsed->value);
             } else if (parsed->name == "SUMMARY") {
@@ -1378,9 +1966,11 @@ IcsParseResult parseIcsContent(std::string_view icsText, const IcsParseOptions& 
             } else if (parsed->name == "DTEND") {
                 curEvent.dtEnd = parseIcsDateTime(parsed->value, parsed->params, options.localUtcOffsetSec);
             } else if (parsed->name == "DURATION") {
-                curEvent.durationSec = parseIcsDurationSeconds(parsed->value);
+                if (auto dur = parseIcsDurationSeconds(parsed->value); dur && *dur > 0) {
+                    curEvent.durationSec = *dur;
+                }
             }
-        } else if (block == Block::VTodo) {
+        } else if (top == ComponentKind::VTodo && inTodo) {
             if (parsed->name == "UID") {
                 curTodo.uid = trimCopy(parsed->value);
             } else if (parsed->name == "SUMMARY") {
@@ -1400,7 +1990,24 @@ IcsParseResult parseIcsContent(std::string_view icsText, const IcsParseOptions& 
             }
         }
     }
+}
 
+} // namespace
+
+IcsParseResult parseIcsContent(std::string_view icsText, const IcsParseOptions& options) {
+    IcsParseResult result;
+    if (icsText.empty()) return result;
+
+    if (looksLikeXmlDocument(icsText)) {
+        const auto calendars = extractCalDavXmlCalendars(icsText);
+        for (const auto& cal : calendars) {
+            if (result.events.size() >= kMaxParsedEvents && result.todos.size() >= kMaxParsedTodos) break;
+            parseSingleIcsDocument(cal, options, result);
+        }
+        return result;
+    }
+
+    parseSingleIcsDocument(icsText, options, result);
     return result;
 }
 
@@ -1689,36 +2296,38 @@ std::optional<std::string> resolveAndValidateRedirectUrl(SourceType type, std::s
     std::string loc = trimCopy(locationHeader);
     if (loc.empty() || loc.size() > 2048) return std::nullopt;
     for (unsigned char c : loc) {
-        if (c < 0x20 || c == 0x7F || c == ' ') return std::nullopt;
+        if (c < 0x20 || c == 0x7F || c == ' ' || c == '\\' || c == '"' || c == '\'' || c == '<' || c == '>') {
+            return std::nullopt;
+        }
     }
     if (const size_t hashPos = loc.find('#'); hashPos != std::string::npos) {
         loc.resize(hashPos);
     }
     if (loc.empty()) return std::nullopt;
 
-    const bool currentIsHttps = isHttpsUrl(currentUrl);
+    if (!isHttpsUrl(currentUrl)) return std::nullopt;
     const size_t curSchemeEnd = currentUrl.find("://");
     if (curSchemeEnd == std::string_view::npos) return std::nullopt;
     const std::string curScheme = asciiLower(currentUrl.substr(0, curSchemeEnd));
-    if (curScheme != "http" && curScheme != "https") return std::nullopt;
+    if (curScheme != "https") return std::nullopt;
 
     const std::string_view curRest = currentUrl.substr(curSchemeEnd + 3);
     const size_t curPathPos = curRest.find_first_of("/?#");
     const std::string_view curAuthority =
         (curPathPos == std::string_view::npos) ? curRest : curRest.substr(0, curPathPos);
-    if (curAuthority.empty()) return std::nullopt;
+    if (curAuthority.empty() || curAuthority.contains('@')) return std::nullopt;
     const std::string origin = curScheme + "://" + std::string(curAuthority);
 
     std::string resolved;
     const std::string locLower = asciiLower(loc);
-    if (locLower.starts_with("http://") || locLower.starts_with("https://")) {
+    if (locLower.starts_with("https://")) {
         resolved = std::move(loc);
     } else if (loc.starts_with("//")) {
         resolved = curScheme + ":" + loc;
     } else if (loc.front() == '/') {
         resolved = origin + loc;
     } else if (loc.find("://") != std::string::npos || loc.find(':') < loc.find_first_of("/?#")) {
-        // Explicit non-HTTP/HTTPS scheme such as file:, javascript:, ftp:
+        // Explicit non-HTTPS scheme such as http:, file:, javascript:, ftp:, data:
         return std::nullopt;
     } else if (loc.front() == '?') {
         std::string_view basePath = "/";
@@ -1743,7 +2352,7 @@ std::optional<std::string> resolveAndValidateRedirectUrl(SourceType type, std::s
         resolved = origin + baseDir + loc;
     }
 
-    if (currentIsHttps && !isHttpsUrl(resolved)) {
+    if (!isHttpsUrl(resolved)) {
         return std::nullopt;
     }
     if (!isValidSourceUrl(type, resolved)) {
