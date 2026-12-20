@@ -1,3 +1,5 @@
+//go:build windows
+
 // Isolated native D3D preview of the production view. No core is started.
 package main
 
