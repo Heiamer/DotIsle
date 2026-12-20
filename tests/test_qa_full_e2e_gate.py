@@ -862,6 +862,96 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertIn("island-err-trace", dual_res.detail)
             self.assertIn("center-err-trace", dual_res.detail)
 
+    def test_soak_linear_regression_and_warmup_evaluation(self) -> None:
+        # 线性增长：每秒 +0.5 MB -> +30.0 MB/min
+        slope = e2e.compute_linear_regression_slope_mb_per_min([(0.0, 50.0), (10.0, 55.0), (20.0, 60.0), (30.0, 65.0)])
+        self.assertAlmostEqual(slope, 30.0, places=3)
+
+        # 1) 冷启动前 5s 高 CPU（25%），稳态 5s~30s 低空闲 CPU（1.0%）且内存平稳 -> PASS
+        steady_samples = [
+            e2e.ProcessResourceSample(elapsed_s=0.0, cpu_time_s=0.0, working_set_mb=40.0, private_bytes_mb=30.0),
+            e2e.ProcessResourceSample(elapsed_s=2.5, cpu_time_s=2.5, working_set_mb=62.0, private_bytes_mb=48.0),
+            e2e.ProcessResourceSample(elapsed_s=5.0, cpu_time_s=5.0, working_set_mb=65.0, private_bytes_mb=50.0),
+            e2e.ProcessResourceSample(elapsed_s=10.0, cpu_time_s=5.2, working_set_mb=65.2, private_bytes_mb=50.1),
+            e2e.ProcessResourceSample(elapsed_s=15.0, cpu_time_s=5.4, working_set_mb=65.4, private_bytes_mb=50.2),
+            e2e.ProcessResourceSample(elapsed_s=20.0, cpu_time_s=5.6, working_set_mb=65.5, private_bytes_mb=50.3),
+            e2e.ProcessResourceSample(elapsed_s=25.0, cpu_time_s=5.8, working_set_mb=65.6, private_bytes_mb=50.3),
+            e2e.ProcessResourceSample(elapsed_s=30.0, cpu_time_s=6.0, working_set_mb=65.7, private_bytes_mb=50.4),
+        ]
+        ok_pass, summary_pass, errs_pass = e2e.evaluate_soak_resource_samples(steady_samples, warmup_s=5.0, cpu_count=4)
+        self.assertTrue(ok_pass, errs_pass)
+        self.assertLessEqual(summary_pass.avg_cpu_pct, 5.0)
+        self.assertLessEqual(summary_pass.ws_slope_mb_per_min, 15.0)
+        self.assertLessEqual(summary_pass.private_slope_mb_per_min, 15.0)
+
+        # 2) 稳态 CPU 异常飙升（> 5%）-> FAIL
+        high_cpu_samples = [
+            e2e.ProcessResourceSample(elapsed_s=0.0, cpu_time_s=0.0, working_set_mb=50.0, private_bytes_mb=40.0),
+            e2e.ProcessResourceSample(elapsed_s=5.0, cpu_time_s=1.0, working_set_mb=50.0, private_bytes_mb=40.0),
+            e2e.ProcessResourceSample(elapsed_s=15.0, cpu_time_s=5.0, working_set_mb=50.5, private_bytes_mb=40.2),
+            e2e.ProcessResourceSample(elapsed_s=25.0, cpu_time_s=9.0, working_set_mb=51.0, private_bytes_mb=40.4),
+            e2e.ProcessResourceSample(elapsed_s=30.0, cpu_time_s=11.0, working_set_mb=51.2, private_bytes_mb=40.5),
+        ]
+        ok_cpu, _, errs_cpu = e2e.evaluate_soak_resource_samples(high_cpu_samples, warmup_s=5.0, cpu_count=4)
+        self.assertFalse(ok_cpu)
+        self.assertIn("CPU", "; ".join(errs_cpu))
+
+        # 3) 内存持续泄漏（斜率 > 15 MB/min）-> FAIL
+        leak_samples = [
+            e2e.ProcessResourceSample(elapsed_s=0.0, cpu_time_s=0.0, working_set_mb=50.0, private_bytes_mb=40.0),
+            e2e.ProcessResourceSample(elapsed_s=5.0, cpu_time_s=0.1, working_set_mb=52.0, private_bytes_mb=42.0),
+            e2e.ProcessResourceSample(elapsed_s=15.0, cpu_time_s=0.2, working_set_mb=62.0, private_bytes_mb=52.0),
+            e2e.ProcessResourceSample(elapsed_s=25.0, cpu_time_s=0.3, working_set_mb=72.0, private_bytes_mb=62.0),
+            e2e.ProcessResourceSample(elapsed_s=30.0, cpu_time_s=0.35, working_set_mb=77.0, private_bytes_mb=67.0),
+        ]
+        ok_leak, summary_leak, errs_leak = e2e.evaluate_soak_resource_samples(leak_samples, warmup_s=5.0, cpu_count=4)
+        self.assertFalse(ok_leak)
+        self.assertGreater(summary_leak.ws_slope_mb_per_min, 15.0)
+        self.assertIn("斜率", "; ".join(errs_leak))
+
+    def test_run_soak_resource_checks_with_mock_clock_and_sampler(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            island_exe = tmp_dir / "LyricIsland.exe"
+            island_exe.write_bytes(b"fake-island")
+
+            now = [0.0]
+            sample_idx = [0]
+
+            def fake_clock() -> float:
+                return now[0]
+
+            def fake_sleep(sec: float) -> None:
+                now[0] += sec
+
+            def fake_sampler(_pid: int) -> tuple[float, float, float]:
+                idx = sample_idx[0]
+                sample_idx[0] += 1
+                # 平稳空闲：每次采样仅增加极小 CPU 时间，内存稳定在 55 MB
+                return (idx * 0.02, 55.0 + idx * 0.05, 42.0 + idx * 0.03)
+
+            config = e2e.GateConfig(
+                island_exe=island_exe,
+                soak_seconds=30.0,
+                soak_sample_interval_s=5.0,
+                soak_warmup_s=5.0,
+                shutdown_timeout_s=1.0,
+            )
+            results = e2e.run_soak_resource_checks(
+                config,
+                tmp_dir / "work",
+                launcher=lambda _c, _e, _w: FakeProcess(pid=8100),
+                pipe_requester=lambda _p, _cmd, _v, _t: {"success": True, "settings": {}},
+                resource_sampler=fake_sampler,
+                sleep_fn=fake_sleep,
+                clock_fn=fake_clock,
+                is_windows=True,
+            )
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].status, "PASS", results[0].detail)
+            self.assertIn("空闲CPU均值=", results[0].detail)
+            self.assertIn("斜率=", results[0].detail)
+
 
 if __name__ == "__main__":
     unittest.main()

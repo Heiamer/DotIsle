@@ -37,8 +37,12 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 try:
+    import qa_ota_upgrade_e2e as ota_e2e
+    import qa_post_package_smoke_e2e as post_pkg_e2e
     import qa_windows_uia_e2e as uia_e2e
 except ImportError:  # pragma: no cover - imported via package path tests.qa_full_e2e_gate
+    from tests import qa_ota_upgrade_e2e as ota_e2e
+    from tests import qa_post_package_smoke_e2e as post_pkg_e2e
     from tests import qa_windows_uia_e2e as uia_e2e
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +153,13 @@ REPO_SKIP_DIRS: frozenset[str] = frozenset(
 FONT_EXTENSIONS: frozenset[str] = frozenset({".ttf", ".otf", ".ttc", ".woff", ".woff2"})
 ICON_EXTENSIONS: frozenset[str] = frozenset({".ico", ".png", ".svg"})
 
+DEFAULT_SOAK_SECONDS = 30.0
+DEFAULT_SOAK_SAMPLE_INTERVAL_S = 2.5
+DEFAULT_SOAK_WARMUP_S = 5.0
+DEFAULT_SOAK_MAX_AVG_CPU_PCT = 5.0
+DEFAULT_SOAK_MAX_MEM_SLOPE_MB_PER_MIN = 15.0
+DEFAULT_SOAK_MAX_MEM_DELTA_MB = 64.0
+
 
 class ManagedProcess(Protocol):
     pid: int
@@ -165,6 +176,34 @@ class ManagedProcess(Protocol):
 ProcessLauncher = Callable[[list[str], dict[str, str], Path | None], ManagedProcess]
 PipeRequester = Callable[[str, str, Any, float], dict[str, Any]]
 TaskkillRunner = Callable[[list[str]], int]
+ResourceSampler = Callable[[int], tuple[float, float, float]]
+
+
+@dataclass
+class ProcessResourceSample:
+    elapsed_s: float
+    cpu_time_s: float
+    working_set_mb: float
+    private_bytes_mb: float
+    cpu_pct: float | None = None
+
+
+@dataclass
+class SoakMetricsSummary:
+    sample_count: int
+    steady_sample_count: int
+    duration_s: float
+    warmup_s: float
+    avg_cpu_pct: float
+    peak_cpu_pct: float
+    ws_start_mb: float
+    ws_end_mb: float
+    ws_delta_mb: float
+    ws_slope_mb_per_min: float
+    private_start_mb: float
+    private_end_mb: float
+    private_delta_mb: float
+    private_slope_mb_per_min: float
 
 
 @dataclass
@@ -187,6 +226,15 @@ class GateConfig:
     center_routes: tuple[str, ...] = DEFAULT_CENTER_ROUTES
     uia_center_routes: tuple[str, ...] = uia_e2e.DEFAULT_UIA_CENTER_ROUTES
     skip_uia_gui: bool = False
+    skip_post_package_smoke: bool = False
+    skip_ota_upgrade: bool = False
+    skip_soak_metrics: bool = False
+    soak_seconds: float = DEFAULT_SOAK_SECONDS
+    soak_sample_interval_s: float = DEFAULT_SOAK_SAMPLE_INTERVAL_S
+    soak_warmup_s: float = DEFAULT_SOAK_WARMUP_S
+    soak_max_avg_cpu_pct: float = DEFAULT_SOAK_MAX_AVG_CPU_PCT
+    soak_max_mem_slope_mb_per_min: float = DEFAULT_SOAK_MAX_MEM_SLOPE_MB_PER_MIN
+    soak_max_mem_delta_mb: float = DEFAULT_SOAK_MAX_MEM_DELTA_MB
     startup_hold_s: float = 2.5
     shutdown_timeout_s: float = 6.0
     pipe_timeout_s: float = 8.0
@@ -1374,6 +1422,534 @@ def run_repo_zero_residue_check(config: GateConfig) -> CaseResult:
     )
 
 
+def sample_windows_process_resources(pid: int) -> tuple[float, float, float]:
+    """在 Windows 上无外部依赖采样进程累计 CPU 时间（秒）、WorkingSet（MB）与 PrivateBytes（MB）。"""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows 进程资源采样仅支持在 Windows 平台执行")
+
+    from ctypes import wintypes
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [
+            ("dwLowDateTime", wintypes.DWORD),
+            ("dwHighDateTime", wintypes.DWORD),
+        ]
+
+    class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    PROCESS_VM_READ = 0x0010
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+        ctypes.POINTER(FILETIME),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid)
+    if not handle:
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if handle:
+        try:
+            creation = FILETIME()
+            exit_t = FILETIME()
+            kernel_t = FILETIME()
+            user_t = FILETIME()
+            if not kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_t),
+                ctypes.byref(kernel_t),
+                ctypes.byref(user_t),
+            ):
+                raise OSError(ctypes.get_last_error(), "GetProcessTimes 失败")
+
+            kernel_100ns = (kernel_t.dwHighDateTime << 32) | kernel_t.dwLowDateTime
+            user_100ns = (user_t.dwHighDateTime << 32) | user_t.dwLowDateTime
+            cpu_time_s = (kernel_100ns + user_100ns) / 10_000_000.0
+
+            counters = PROCESS_MEMORY_COUNTERS_EX()
+            counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            psapi.GetProcessMemoryInfo.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
+                wintypes.DWORD,
+            ]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                raise OSError(ctypes.get_last_error(), "GetProcessMemoryInfo 失败")
+
+            ws_mb = counters.WorkingSetSize / (1024.0 * 1024.0)
+            priv_raw = counters.PrivateUsage or counters.PagefileUsage
+            priv_mb = priv_raw / (1024.0 * 1024.0)
+            return cpu_time_s, ws_mb, priv_mb
+        finally:
+            kernel32.CloseHandle(handle)
+
+    # PowerShell Get-Process 兜底采样
+    ps_cmd = (
+        f"$p = Get-Process -Id {int(pid)} -ErrorAction Stop; "
+        "[PSCustomObject]@{cpu=[double]($p.CPU); ws=[double]($p.WorkingSet64); priv=[double]($p.PrivateMemorySize64)} "
+        "| ConvertTo-Json -Compress"
+    )
+    completed = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10.0,
+        check=False,
+    )
+    if completed.returncode != 0 or not completed.stdout.strip():
+        raise RuntimeError(f"无法采样进程 pid={pid} 资源：{completed.stderr.strip()}")
+    data = json.loads(completed.stdout.strip())
+    return (
+        float(data.get("cpu", 0.0) or 0.0),
+        float(data.get("ws", 0.0) or 0.0) / (1024.0 * 1024.0),
+        float(data.get("priv", 0.0) or 0.0) / (1024.0 * 1024.0),
+    )
+
+
+def compute_linear_regression_slope_mb_per_min(points: list[tuple[float, float]]) -> float:
+    """对 (elapsed_seconds, memory_mb) 序列执行最小二乘线性回归，返回增长斜率（MB/min）。"""
+    n = len(points)
+    if n < 2:
+        return 0.0
+    mean_x = sum(x for x, _ in points) / n
+    mean_y = sum(y for _, y in points) / n
+    numer = sum((x - mean_x) * (y - mean_y) for x, y in points)
+    denom = sum((x - mean_x) ** 2 for x, _ in points)
+    if denom <= 1e-12:
+        return 0.0
+    return (numer / denom) * 60.0
+
+
+def evaluate_soak_resource_samples(
+    samples: list[ProcessResourceSample],
+    *,
+    warmup_s: float = DEFAULT_SOAK_WARMUP_S,
+    max_avg_cpu_pct: float = DEFAULT_SOAK_MAX_AVG_CPU_PCT,
+    max_mem_slope_mb_per_min: float = DEFAULT_SOAK_MAX_MEM_SLOPE_MB_PER_MIN,
+    max_mem_delta_mb: float = DEFAULT_SOAK_MAX_MEM_DELTA_MB,
+    cpu_count: int | None = None,
+) -> tuple[bool, SoakMetricsSummary, list[str]]:
+    """剔除冷启动预热期，计算稳态空闲 CPU% 与内存线性回归斜率并执行硬门槛判定。"""
+    errors: list[str] = []
+    cores = max(1, int(cpu_count if cpu_count is not None else (os.cpu_count() or 1)))
+
+    if len(samples) < 2:
+        empty_summary = SoakMetricsSummary(
+            sample_count=len(samples),
+            steady_sample_count=0,
+            duration_s=samples[-1].elapsed_s - samples[0].elapsed_s if samples else 0.0,
+            warmup_s=warmup_s,
+            avg_cpu_pct=0.0,
+            peak_cpu_pct=0.0,
+            ws_start_mb=samples[0].working_set_mb if samples else 0.0,
+            ws_end_mb=samples[-1].working_set_mb if samples else 0.0,
+            ws_delta_mb=0.0,
+            ws_slope_mb_per_min=0.0,
+            private_start_mb=samples[0].private_bytes_mb if samples else 0.0,
+            private_end_mb=samples[-1].private_bytes_mb if samples else 0.0,
+            private_delta_mb=0.0,
+            private_slope_mb_per_min=0.0,
+        )
+        return False, empty_summary, [f"有效资源采样点不足（{len(samples)} < 2）"]
+
+    # 计算相邻采样区间 CPU%（若调用方未显式注入 cpu_pct）
+    enriched: list[ProcessResourceSample] = []
+    for idx, sample in enumerate(samples):
+        cpu_pct = sample.cpu_pct
+        if cpu_pct is None and idx > 0:
+            prev = samples[idx - 1]
+            dt = sample.elapsed_s - prev.elapsed_s
+            dcpu = max(0.0, sample.cpu_time_s - prev.cpu_time_s)
+            if dt > 1e-6:
+                cpu_pct = (dcpu / (dt * cores)) * 100.0
+        enriched.append(
+            ProcessResourceSample(
+                elapsed_s=sample.elapsed_s,
+                cpu_time_s=sample.cpu_time_s,
+                working_set_mb=sample.working_set_mb,
+                private_bytes_mb=sample.private_bytes_mb,
+                cpu_pct=cpu_pct,
+            )
+        )
+
+    steady = [s for s in enriched if s.elapsed_s >= warmup_s]
+    if len(steady) < 2:
+        steady = enriched[-2:]
+
+    steady_cpus = [s.cpu_pct for s in steady if s.cpu_pct is not None]
+    if not steady_cpus:
+        steady_cpus = [s.cpu_pct for s in enriched if s.cpu_pct is not None]
+    avg_cpu_pct = (sum(steady_cpus) / len(steady_cpus)) if steady_cpus else 0.0
+    peak_cpu_pct = max(steady_cpus) if steady_cpus else 0.0
+
+    ws_start = steady[0].working_set_mb
+    ws_end = steady[-1].working_set_mb
+    ws_delta = ws_end - ws_start
+    ws_slope = compute_linear_regression_slope_mb_per_min([(s.elapsed_s, s.working_set_mb) for s in steady])
+
+    priv_start = steady[0].private_bytes_mb
+    priv_end = steady[-1].private_bytes_mb
+    priv_delta = priv_end - priv_start
+    priv_slope = compute_linear_regression_slope_mb_per_min([(s.elapsed_s, s.private_bytes_mb) for s in steady])
+
+    summary = SoakMetricsSummary(
+        sample_count=len(enriched),
+        steady_sample_count=len(steady),
+        duration_s=enriched[-1].elapsed_s - enriched[0].elapsed_s,
+        warmup_s=warmup_s,
+        avg_cpu_pct=avg_cpu_pct,
+        peak_cpu_pct=peak_cpu_pct,
+        ws_start_mb=ws_start,
+        ws_end_mb=ws_end,
+        ws_delta_mb=ws_delta,
+        ws_slope_mb_per_min=ws_slope,
+        private_start_mb=priv_start,
+        private_end_mb=priv_end,
+        private_delta_mb=priv_delta,
+        private_slope_mb_per_min=priv_slope,
+    )
+
+    if avg_cpu_pct > max_avg_cpu_pct:
+        errors.append(f"稳态平均空闲 CPU={avg_cpu_pct:.2f}% 超过硬门槛 {max_avg_cpu_pct:.2f}%")
+    if ws_slope > max_mem_slope_mb_per_min:
+        errors.append(
+            f"WorkingSet 线性回归增长斜率={ws_slope:.2f} MB/min 超过硬门槛 {max_mem_slope_mb_per_min:.2f} MB/min"
+        )
+    if priv_slope > max_mem_slope_mb_per_min:
+        errors.append(
+            f"PrivateBytes 线性回归增长斜率={priv_slope:.2f} MB/min 超过硬门槛 {max_mem_slope_mb_per_min:.2f} MB/min"
+        )
+    if ws_delta > max_mem_delta_mb:
+        errors.append(f"WorkingSet 净增长={ws_delta:.2f} MB 超过硬门槛 {max_mem_delta_mb:.2f} MB")
+    if priv_delta > max_mem_delta_mb:
+        errors.append(f"PrivateBytes 净增长={priv_delta:.2f} MB 超过硬门槛 {max_mem_delta_mb:.2f} MB")
+
+    return len(errors) == 0, summary, errors
+
+
+def run_soak_resource_checks(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    pipe_requester: PipeRequester = default_pipe_request,
+    resource_sampler: ResourceSampler | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    clock_fn: Callable[[], float] = time.monotonic,
+    is_windows: bool | None = None,
+) -> list[CaseResult]:
+    """执行 30s Soak 稳态空闲 CPU%（<= 5%）与内存线性回归斜率（<= 15 MB/min）硬门禁。"""
+    category = "30s Soak 稳态资源门禁"
+    if config.skip_soak_metrics:
+        return [
+            CaseResult(
+                case_id="soak-resource-gate",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="已显式开启 --skip-soak-metrics，跳过 30s Soak 稳态资源门禁",
+            )
+        ]
+
+    if config.island_exe is None:
+        return [
+            CaseResult(
+                case_id="soak-resource-gate",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="未指定 --island-exe，跳过 30s Soak 稳态资源门禁",
+            )
+        ]
+
+    if not config.island_exe.is_file():
+        return [
+            CaseResult(
+                case_id="soak-resource-gate",
+                category=category,
+                status="FAIL",
+                duration_s=0.0,
+                detail=f"指定的 LyricIsland.exe 不存在：{config.island_exe}",
+            )
+        ]
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if not win and resource_sampler is None:
+        return [
+            CaseResult(
+                case_id="soak-resource-gate",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail=f"当前平台为 {sys.platform}，非 Windows 环境跳过 30s Soak 进程资源采样",
+            )
+        ]
+
+    sampler = sample_windows_process_resources if resource_sampler is None else resource_sampler
+    t0 = clock_fn()
+    soak_dir = work_dir / "soak_resource_gate"
+    write_consent_record(soak_dir)
+    pipe_name = f"{config.pipe_name}.Soak.{os.getpid()}"
+    pipe_path = f"\\\\.\\pipe\\{pipe_name}"
+    env = _build_isolated_env(soak_dir, pipe_name)
+    proc = launcher([str(config.island_exe), "--startup"], env, config.island_exe.parent)
+
+    samples: list[ProcessResourceSample] = []
+    try:
+        # 确认 Named Pipe 就绪（允许单测跳过未注入的真实 pipe）
+        if win or pipe_requester is not default_pipe_request:
+            ready_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
+            if not isinstance(ready_resp, dict) or ready_resp.get("success") is not True:
+                return [
+                    CaseResult(
+                        case_id="soak-resource-gate",
+                        category=category,
+                        status="FAIL",
+                        duration_s=max(0.0, clock_fn() - t0),
+                        detail=f"Soak 启动后 Named Pipe state 就绪探测失败：{ready_resp}",
+                    )
+                ]
+
+        soak_start = clock_fn()
+        target_duration = max(1.0, config.soak_seconds)
+        interval = max(0.2, min(config.soak_sample_interval_s, target_duration / 2.0))
+
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                return [
+                    CaseResult(
+                        case_id="soak-resource-gate",
+                        category=category,
+                        status="FAIL",
+                        duration_s=max(0.0, clock_fn() - t0),
+                        detail=f"LyricIsland.exe 在 30s Soak 期间提前退出（exit={rc}，已采样 {len(samples)} 点）",
+                    )
+                ]
+
+            elapsed = max(0.0, clock_fn() - soak_start)
+            cpu_s, ws_mb, priv_mb = sampler(proc.pid)
+            samples.append(
+                ProcessResourceSample(
+                    elapsed_s=elapsed,
+                    cpu_time_s=cpu_s,
+                    working_set_mb=ws_mb,
+                    private_bytes_mb=priv_mb,
+                )
+            )
+            if elapsed >= target_duration:
+                break
+            sleep_fn(min(interval, max(0.0, target_duration - elapsed)))
+
+        ok_stop, stop_rc, stop_note = _graceful_stop(proc, config.shutdown_timeout_s)
+        passed, summary, errors = evaluate_soak_resource_samples(
+            samples,
+            warmup_s=config.soak_warmup_s,
+            max_avg_cpu_pct=config.soak_max_avg_cpu_pct,
+            max_mem_slope_mb_per_min=config.soak_max_mem_slope_mb_per_min,
+            max_mem_delta_mb=config.soak_max_mem_delta_mb,
+        )
+        if not ok_stop:
+            passed = False
+            errors.append(f"Soak 结束后优雅退出异常：{stop_note}（exit={stop_rc}）")
+
+        metrics_note = (
+            f"采样={summary.sample_count}点(稳态{summary.steady_sample_count}点, "
+            f"时长={summary.duration_s:.1f}s, 预热剔除={summary.warmup_s:.1f}s), "
+            f"空闲CPU均值={summary.avg_cpu_pct:.2f}%/峰值={summary.peak_cpu_pct:.2f}%, "
+            f"WorkingSet={summary.ws_start_mb:.1f}->{summary.ws_end_mb:.1f}MB"
+            f"(Δ={summary.ws_delta_mb:+.2f}MB, 斜率={summary.ws_slope_mb_per_min:+.2f}MB/min), "
+            f"Private={summary.private_start_mb:.1f}->{summary.private_end_mb:.1f}MB"
+            f"(Δ={summary.private_delta_mb:+.2f}MB, 斜率={summary.private_slope_mb_per_min:+.2f}MB/min)"
+        )
+        detail = (
+            f"30s Soak 稳态资源门禁通过：{metrics_note}"
+            if passed
+            else f"30s Soak 稳态资源门禁失败：{'; '.join(errors)} | {metrics_note}"
+        )
+        return [
+            CaseResult(
+                case_id="soak-resource-gate",
+                category=category,
+                status="PASS" if passed else "FAIL",
+                duration_s=max(0.0, clock_fn() - t0),
+                detail=detail,
+            )
+        ]
+    except Exception as exc:
+        return [
+            CaseResult(
+                case_id="soak-resource-gate",
+                category=category,
+                status="FAIL",
+                duration_s=max(0.0, clock_fn() - t0),
+                detail=f"30s Soak 稳态资源门禁执行异常：{exc}",
+            )
+        ]
+    finally:
+        if proc.poll() is None:
+            _kill_process_tree(proc, wait_timeout_s=5.0)
+        _wait_for_dir_unlocked(soak_dir, timeout_s=3.0, sleep_fn=sleep_fn)
+
+
+def run_post_package_smoke_checks(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    pipe_requester: PipeRequester = default_pipe_request,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    is_windows: bool | None = None,
+) -> list[CaseResult]:
+    """执行最终发布包 ZIP 打包校验与空白目录解压即跑真机冒烟。"""
+    category = "发布包解压即跑冒烟"
+    if config.skip_post_package_smoke:
+        return [
+            CaseResult(
+                case_id="post-package-smoke",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="已显式开启 --skip-post-package-smoke，跳过发布包解压即跑冒烟",
+            )
+        ]
+
+    if config.artifact_dir is None or not config.artifact_dir.is_dir():
+        return [
+            CaseResult(
+                case_id="post-package-smoke",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="未指定有效的 --artifact-dir，跳过发布包解压即跑冒烟",
+            )
+        ]
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    run_live = config.island_exe is not None and (win or launcher is not default_process_launcher)
+    version = post_pkg_e2e.detect_repo_version(config.repo_root)
+    outcomes = post_pkg_e2e.run_post_package_smoke_suite(
+        artifact_dir=config.artifact_dir,
+        work_dir=work_dir,
+        pipe_prefix=config.pipe_name,
+        version=version,
+        require_center=config.require_center,
+        expect_center_gui=config.expect_center_gui,
+        run_live_launch=run_live,
+        pipe_timeout_s=config.pipe_timeout_s,
+        shutdown_timeout_s=config.shutdown_timeout_s,
+        hold_s=min(1.5, config.startup_hold_s),
+        launcher=launcher,
+        pipe_requester=pipe_requester if (win or pipe_requester is not default_pipe_request) else None,
+        sleep_fn=sleep_fn,
+    )
+    return [
+        CaseResult(
+            case_id=item.case_id,
+            category=item.category,
+            status="PASS" if item.passed else "FAIL",
+            duration_s=item.duration_s,
+            detail=item.detail,
+        )
+        for item in outcomes
+    ]
+
+
+def run_ota_upgrade_checks(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    pipe_requester: PipeRequester = default_pipe_request,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    is_windows: bool | None = None,
+) -> list[CaseResult]:
+    """执行 OTA 更新器真机负向安全拦截 + 原地自升级闭环校验。"""
+    category = "OTA 更新器自升级闭环"
+    if config.skip_ota_upgrade:
+        return [
+            CaseResult(
+                case_id="ota-upgrade-suite",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="已显式开启 --skip-ota-upgrade，跳过 OTA 更新器自升级闭环校验",
+            )
+        ]
+
+    if config.artifact_dir is None or not config.artifact_dir.is_dir():
+        return [
+            CaseResult(
+                case_id="ota-upgrade-suite",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="未指定有效的 --artifact-dir，跳过 OTA 更新器自升级闭环校验",
+            )
+        ]
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if config.island_exe is None or (not win and launcher is default_process_launcher):
+        return [
+            CaseResult(
+                case_id="ota-upgrade-suite",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="未指定 --island-exe 或当前为非 Windows 无 mock 环境，跳过 OTA 更新器实机闭环校验",
+            )
+        ]
+
+    outcomes = ota_e2e.run_ota_upgrade_e2e_suite(
+        artifact_dir=config.artifact_dir,
+        work_dir=work_dir,
+        pipe_prefix=config.pipe_name,
+        pipe_timeout_s=config.pipe_timeout_s,
+        shutdown_timeout_s=config.shutdown_timeout_s,
+        launcher=launcher,
+        pipe_requester=pipe_requester if (win or pipe_requester is not default_pipe_request) else None,
+        sleep_fn=sleep_fn,
+        is_windows=win,
+    )
+    return [
+        CaseResult(
+            case_id=item.case_id,
+            category=item.category,
+            status="PASS" if item.passed else "FAIL",
+            duration_s=item.duration_s,
+            detail=item.detail,
+        )
+        for item in outcomes
+    ]
+
+
 def run_windows_uia_gui_checks(
     config: GateConfig,
     work_dir: Path,
@@ -1382,7 +1958,7 @@ def run_windows_uia_gui_checks(
     uia_probe: uia_e2e.UiaProbeRunner | None = None,
     is_windows: bool | None = None,
 ) -> list[CaseResult]:
-    """在 Windows GUI 模式下执行基于原生 Windows UI Automation 的真实 GUI 交互遍历校验。"""
+    """在 Windows GUI 模式下执行基于原生 Windows UI Automation 的真实 GUI 交互遍历、几何防错位与截图检测。"""
     if config.skip_uia_gui:
         return [
             CaseResult(
@@ -1416,6 +1992,9 @@ def run_windows_uia_gui_checks(
         uia_e2e._default_gui_process_launcher if launcher is default_process_launcher else launcher
     )
     probe_fn = uia_e2e.default_windows_uia_probe if uia_probe is None else uia_probe
+    screenshots_dir = (
+        (config.summary_out.parent / "screenshots") if config.summary_out is not None else (work_dir / "screenshots")
+    )
     outcomes = uia_e2e.run_windows_uia_suite(
         island_exe=config.island_exe,
         center_exe=config.center_exe,
@@ -1426,6 +2005,7 @@ def run_windows_uia_gui_checks(
         shutdown_timeout_s=config.shutdown_timeout_s,
         launcher=gui_launcher,
         probe_runner=probe_fn,
+        screenshots_dir=screenshots_dir,
     )
     return [
         CaseResult(
@@ -1446,6 +2026,9 @@ def run_full_e2e_suite(
     pipe_requester: PipeRequester = default_pipe_request,
     sleep_fn: Callable[[float], None] = time.sleep,
     uia_probe: uia_e2e.UiaProbeRunner | None = None,
+    resource_sampler: ResourceSampler | None = None,
+    clock_fn: Callable[[], float] = time.monotonic,
+    is_windows: bool | None = None,
 ) -> SuiteReport:
     started = time.monotonic()
     env_info = {
@@ -1459,9 +2042,7 @@ def run_full_e2e_suite(
 
     results: list[CaseResult] = []
 
-    if config.work_dir is not None:
-        config.work_dir.mkdir(parents=True, exist_ok=True)
-        work_root = config.work_dir
+    def _run_work_dir_stages(work_root: Path) -> None:
         results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
         results.extend(
             run_dual_process_checks(
@@ -1478,30 +2059,50 @@ def run_full_e2e_suite(
                 work_root,
                 launcher=launcher,
                 uia_probe=uia_probe,
+                is_windows=is_windows,
             )
         )
+        results.extend(
+            run_post_package_smoke_checks(
+                config,
+                work_root,
+                launcher=launcher,
+                pipe_requester=pipe_requester,
+                sleep_fn=sleep_fn,
+                is_windows=is_windows,
+            )
+        )
+        results.extend(
+            run_ota_upgrade_checks(
+                config,
+                work_root,
+                launcher=launcher,
+                pipe_requester=pipe_requester,
+                sleep_fn=sleep_fn,
+                is_windows=is_windows,
+            )
+        )
+        results.extend(
+            run_soak_resource_checks(
+                config,
+                work_root,
+                launcher=launcher,
+                pipe_requester=pipe_requester,
+                resource_sampler=resource_sampler,
+                sleep_fn=sleep_fn,
+                clock_fn=clock_fn,
+                is_windows=is_windows,
+            )
+        )
+
+    if config.work_dir is not None:
+        config.work_dir.mkdir(parents=True, exist_ok=True)
+        _run_work_dir_stages(config.work_dir)
     else:
         with tempfile.TemporaryDirectory(prefix="dotisle-full-e2e-") as tmp:
             work_root = Path(tmp)
             try:
-                results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
-                results.extend(
-                    run_dual_process_checks(
-                        config,
-                        work_root,
-                        launcher=launcher,
-                        pipe_requester=pipe_requester,
-                        sleep_fn=sleep_fn,
-                    )
-                )
-                results.extend(
-                    run_windows_uia_gui_checks(
-                        config,
-                        work_root,
-                        launcher=launcher,
-                        uia_probe=uia_probe,
-                    )
-                )
+                _run_work_dir_stages(work_root)
             finally:
                 _wait_for_dir_unlocked(work_root, timeout_s=3.0, sleep_fn=sleep_fn)
 
@@ -1588,6 +2189,57 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="显式跳过 Windows UIA 真实 GUI 交互遍历校验（默认在 Windows --expect-center-gui 下自动执行）",
     )
+    parser.add_argument(
+        "--skip-post-package-smoke",
+        action="store_true",
+        help="显式跳过最终发布包 ZIP 解压即跑真机冒烟",
+    )
+    parser.add_argument(
+        "--skip-ota-upgrade",
+        action="store_true",
+        help="显式跳过 OTA 更新器自升级闭环与负向安全拦截校验",
+    )
+    parser.add_argument(
+        "--skip-soak-metrics",
+        action="store_true",
+        help="显式跳过 30s Soak 稳态空闲 CPU% 与内存增长斜率硬门禁",
+    )
+    parser.add_argument(
+        "--soak-seconds",
+        type=float,
+        default=DEFAULT_SOAK_SECONDS,
+        help=f"30s Soak 资源采样持续时长（默认 {DEFAULT_SOAK_SECONDS}s）",
+    )
+    parser.add_argument(
+        "--soak-sample-interval-seconds",
+        type=float,
+        default=DEFAULT_SOAK_SAMPLE_INTERVAL_S,
+        help=f"Soak 采样间隔秒数（默认 {DEFAULT_SOAK_SAMPLE_INTERVAL_S}s）",
+    )
+    parser.add_argument(
+        "--soak-warmup-seconds",
+        type=float,
+        default=DEFAULT_SOAK_WARMUP_S,
+        help=f"Soak 剔除的冷启动预热期秒数（默认 {DEFAULT_SOAK_WARMUP_S}s）",
+    )
+    parser.add_argument(
+        "--soak-max-avg-cpu-pct",
+        type=float,
+        default=DEFAULT_SOAK_MAX_AVG_CPU_PCT,
+        help=f"Soak 稳态空闲平均 CPU% 硬门槛（默认 {DEFAULT_SOAK_MAX_AVG_CPU_PCT}%）",
+    )
+    parser.add_argument(
+        "--soak-max-mem-slope-mb-per-min",
+        type=float,
+        default=DEFAULT_SOAK_MAX_MEM_SLOPE_MB_PER_MIN,
+        help=f"Soak 稳态内存线性回归增长斜率硬门槛（默认 {DEFAULT_SOAK_MAX_MEM_SLOPE_MB_PER_MIN} MB/min）",
+    )
+    parser.add_argument(
+        "--soak-max-mem-delta-mb",
+        type=float,
+        default=DEFAULT_SOAK_MAX_MEM_DELTA_MB,
+        help=f"Soak 稳态内存净增长硬门槛（默认 {DEFAULT_SOAK_MAX_MEM_DELTA_MB} MB）",
+    )
     parser.add_argument("--startup-hold-seconds", type=float, default=2.5, help="进程启动后存活观察秒数")
     parser.add_argument("--shutdown-timeout-seconds", type=float, default=6.0, help="优雅退出超时秒数")
     parser.add_argument("--pipe-timeout-seconds", type=float, default=8.0, help="Named Pipe 探测超时秒数")
@@ -1619,6 +2271,15 @@ def main(argv: list[str] | None = None) -> int:
         center_routes=routes,
         uia_center_routes=uia_routes,
         skip_uia_gui=args.skip_uia_gui,
+        skip_post_package_smoke=args.skip_post_package_smoke,
+        skip_ota_upgrade=args.skip_ota_upgrade,
+        skip_soak_metrics=args.skip_soak_metrics,
+        soak_seconds=args.soak_seconds,
+        soak_sample_interval_s=args.soak_sample_interval_seconds,
+        soak_warmup_s=args.soak_warmup_seconds,
+        soak_max_avg_cpu_pct=args.soak_max_avg_cpu_pct,
+        soak_max_mem_slope_mb_per_min=args.soak_max_mem_slope_mb_per_min,
+        soak_max_mem_delta_mb=args.soak_max_mem_delta_mb,
         startup_hold_s=args.startup_hold_seconds,
         shutdown_timeout_s=args.shutdown_timeout_seconds,
         pipe_timeout_s=args.pipe_timeout_seconds,
