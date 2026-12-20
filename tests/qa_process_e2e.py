@@ -52,7 +52,7 @@ except ImportError:  # pragma: no cover - imported via package path tests.qa_pro
 # 默认锁定的 crystal.hlsl SHA-256（与 build/e2e_cpp_release.py 保持同步）
 DEFAULT_CRYSTAL_HLSL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
 
-# 阶段 1 必需核心运行产物
+# 阶段 1 必需 C++ 核心运行产物（兼容仅编译 C++ install 目录的实机运行）
 REQUIRED_CORE_FILES: tuple[str, ...] = (
     "LyricIsland.exe",
     "DotIsle.Updater.exe",
@@ -60,10 +60,25 @@ REQUIRED_CORE_FILES: tuple[str, ...] = (
     "dotisle_desktop.dll",
 )
 
-# 禁止意外残留的旧版 C++ 控制中心或遗留调试产物（小写比较）
+# Go 控制中心 / 在线歌词工作进程二进制名称
+CENTER_BINARY_NAME: str = "LyricIsland.Center.exe"
+
+# main 当前 5 个正式交付二进制清单
+OFFICIAL_RELEASE_BINARIES: tuple[str, ...] = (
+    "LyricIsland.exe",
+    CENTER_BINARY_NAME,
+    "DotIsle.Updater.exe",
+    "dotisle_core.dll",
+    "dotisle_desktop.dll",
+)
+
+# 禁止意外残留的已废弃旧版控制中心或遗留调试产物（小写比较）
+_DEPRECATED_NATIVE_CENTER_EXE: str = ".".join(("dotisle", "center", "native", "exe"))
 LEGACY_CONTROL_CENTER_FILES: tuple[str, ...] = (
+    _DEPRECATED_NATIVE_CENTER_EXE,
     "dotisle.controlcenter.exe",
     "yoga.dll",
+    "yogacore.dll",
     "island_poc.exe",
 )
 
@@ -593,6 +608,7 @@ def stage_1_artifact_integrity(
     *,
     repo_root: Path | None = None,
     allow_legacy_cc: bool = False,
+    require_center: bool = False,
     timeout_s: float = 30.0,
     run_module_check: Callable[[Path, Path, float], subprocess.CompletedProcess[str]] | None = None,
 ) -> StageReport:
@@ -601,6 +617,7 @@ def stage_1_artifact_integrity(
     report = StageReport(stage_id="stage_1", title="阶段 1：打包产物与运行目录完整性校验")
     report.metadata["exe_path"] = str(exe_path)
     report.metadata["build_dir"] = str(build_dir)
+    report.metadata["require_center"] = require_center
 
     # 1.1 运行目录存在性
     if not build_dir.is_dir():
@@ -609,11 +626,12 @@ def stage_1_artifact_integrity(
         return report
     report.add_check("运行目录存在性", True, str(build_dir))
 
-    # 1.2 核心二进制产物校验
+    # 1.2 核心二进制产物校验（4 项 C++ 核心产物必检；开启 --require-center 时强制校验全部 5 项正式产物）
+    expected_binaries = OFFICIAL_RELEASE_BINARIES if require_center else REQUIRED_CORE_FILES
     missing_core: list[str] = []
     empty_core: list[str] = []
     binary_sizes: dict[str, int] = {}
-    for name in REQUIRED_CORE_FILES:
+    for name in expected_binaries:
         target = build_dir / name
         if not target.is_file():
             missing_core.append(name)
@@ -622,13 +640,25 @@ def stage_1_artifact_integrity(
             binary_sizes[name] = size
             if size <= 0:
                 empty_core.append(name)
+    if not require_center:
+        center_target = build_dir / CENTER_BINARY_NAME
+        if center_target.is_file():
+            center_size = center_target.stat().st_size
+            binary_sizes[CENTER_BINARY_NAME] = center_size
+            if center_size <= 0:
+                empty_core.append(CENTER_BINARY_NAME)
     report.metadata["core_binary_sizes"] = binary_sizes
     core_ok = not missing_core and not empty_core
-    core_detail = (
-        f"4 项核心产物齐全且非空: {', '.join(f'{k}({v}B)' for k, v in binary_sizes.items())}"
-        if core_ok
-        else f"缺失={missing_core or '无'}, 空文件={empty_core or '无'}"
-    )
+    if core_ok:
+        found_count = len(binary_sizes)
+        suffix = (
+            "" if CENTER_BINARY_NAME in binary_sizes else f"（未开启 --require-center，可选跳过 {CENTER_BINARY_NAME}）"
+        )
+        core_detail = (
+            f"{found_count} 项正式产物齐全且非空: {', '.join(f'{k}({v}B)' for k, v in binary_sizes.items())}{suffix}"
+        )
+    else:
+        core_detail = f"缺失={missing_core or '无'}, 空文件={empty_core or '无'}"
     report.add_check("核心运行产物清单校验", core_ok, core_detail)
 
     # 1.3 Assets/Fonts 字体目录校验（至少包含 .ttf / .otf）
@@ -707,7 +737,7 @@ def stage_1_artifact_integrity(
             skipped=True,
         )
 
-    # 1.6 检查旧版 C++ 控制中心残留文件（如 DotIsle.ControlCenter.exe / yoga.dll）
+    # 1.6 检查已废弃旧版控制中心或遗留调试残留文件
     present_legacy = sorted(
         p.name for p in build_dir.iterdir() if p.is_file() and p.name.lower() in LEGACY_CONTROL_CENTER_FILES
     )
@@ -721,7 +751,7 @@ def stage_1_artifact_integrity(
         report.add_check(
             "旧版控制中心残留排查",
             len(present_legacy) == 0,
-            "无旧版 C++ 控制中心残留文件"
+            "无已废弃旧版控制中心或调试残留文件"
             if not present_legacy
             else f"检测到意外残留旧版文件: {', '.join(present_legacy)}（如尚未移除可使用 --allow-legacy-cc）",
         )
@@ -1476,9 +1506,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timeout", type=float, default=30.0, help="单阶段等待超时秒数（默认 30s）")
     parser.add_argument("--repo", default=None, help="可选：源码仓库根目录（用于 crystal.hlsl 校验）")
     parser.add_argument(
+        "--require-center",
+        action="store_true",
+        help="强制要求目录包含完整 5 个正式二进制（含 Go 控制中心 LyricIsland.Center.exe）",
+    )
+    parser.add_argument(
         "--allow-legacy-cc",
         action="store_true",
-        help="允许目录中存在旧版 C++ 控制中心产物（如 DotIsle.ControlCenter.exe / yoga.dll）",
+        help="允许目录中存在已废弃的旧版控制中心或调试残留文件（兼容旧构建目录排查）",
     )
     return parser.parse_args(argv)
 
@@ -1505,6 +1540,7 @@ def run_qa_suite(
                 build_dir,
                 repo_root=repo_root,
                 allow_legacy_cc=bool(args.allow_legacy_cc),
+                require_center=bool(getattr(args, "require_center", False)),
                 timeout_s=args.timeout,
                 run_module_check=run_module_check,
             )

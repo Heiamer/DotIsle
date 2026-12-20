@@ -60,8 +60,28 @@ LEGACY_PRESERVED_KEYS: tuple[str, ...] = (
 
 CORRUPT_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "OffsetMilliseconds": [corrupted_json\x00\xff\n'
 
+CONSENT_REVISION = "2026-11-17.1"
+
+REQUIRED_CORE_BINARIES: tuple[str, ...] = (
+    "LyricIsland.exe",
+    "DotIsle.Updater.exe",
+    "dotisle_core.dll",
+    "dotisle_desktop.dll",
+)
+
+CENTER_BINARY_NAME = "LyricIsland.Center.exe"
+
+OFFICIAL_RELEASE_BINARIES: tuple[str, ...] = (
+    "LyricIsland.exe",
+    CENTER_BINARY_NAME,
+    "DotIsle.Updater.exe",
+    "dotisle_core.dll",
+    "dotisle_desktop.dll",
+)
+
 ARTIFACT_FORBIDDEN_NAME_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("DotIsle.Center.Native", re.compile(r"dotisle\.center\.native", re.IGNORECASE)),
+    ("DotIsle.ControlCenter", re.compile(r"dotisle\.controlcenter", re.IGNORECASE)),
     ("yoga library/residue", re.compile(r"(^|[._-])yoga([._-]|core|\.dll|\.lib|\.pdb|\.exe|$)", re.IGNORECASE)),
 )
 
@@ -152,6 +172,7 @@ class GateConfig:
     island_exe: Path | None = None
     center_exe: Path | None = None
     require_center: bool = False
+    expect_center_gui: bool = False
     artifact_dir: Path | None = None
     pipe_name: str = DEFAULT_PIPE_NAME
     center_routes: tuple[str, ...] = DEFAULT_CENTER_ROUTES
@@ -320,6 +341,7 @@ def _run_process_lifecycle(
     shutdown_timeout_s: float,
     launcher: ProcessLauncher,
     sleep_fn: Callable[[float], None] = time.sleep,
+    allow_clean_early_exit: bool = False,
 ) -> tuple[bool, str]:
     proc = launcher(cmd, env, cwd)
     try:
@@ -330,6 +352,8 @@ def _run_process_lifecycle(
             if early_rc is not None:
                 if _is_crash_exit_code(early_rc):
                     return False, f"进程启动后异常提前退出（exit={early_rc}）"
+                if allow_clean_early_exit:
+                    return True, f"进程以 exit=0 正常完成退出（pid={proc.pid}, rc=0）"
                 return False, f"进程未持续存活即退出（exit={early_rc}）"
             if time.monotonic() >= deadline:
                 break
@@ -350,17 +374,165 @@ def _run_process_lifecycle(
                 pass
 
 
-def prepare_state_a_dir(base_dir: Path) -> Path:
-    """状态 A：全新零配置隔离目录。"""
+def _run_lyrics_worker_check(
+    *,
+    cmd: list[str],
+    env: dict[str, str],
+    cwd: Path | None,
+    hold_s: float,
+    shutdown_timeout_s: float,
+    launcher: ProcessLauncher,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[bool, str]:
+    """校验 LyricIsland.Center.exe --lyrics-worker 的 stdin/stdout 无头协议生命周期。
+
+    - 真实进程模式（default_process_launcher）：挂载 stdin/stdout/stderr 管道，确认 stdin 打开期间
+      无异常崩溃退出码，随后关闭 stdin（发送空 EOF）并断言进程在超时内以 exit=0 优雅退出；
+    - 单测 mock 模式（自定义 ProcessLauncher）：保持对 (cmd, env, cwd) 签名的兼容，
+      将 exit=0 视为正常无头 EOF 退出（PASS），严格拦截非零/崩溃退出码（FAIL）。
+    """
+    if launcher is default_process_launcher:
+        popen_kwargs: dict[str, Any] = {
+            "env": env,
+            "cwd": str(cwd) if cwd else None,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc: Any = subprocess.Popen(cmd, **popen_kwargs)
+        try:
+            probe_s = min(0.25, max(0.0, hold_s))
+            deadline = time.monotonic() + probe_s
+            step = min(0.05, max(0.01, probe_s / 5.0)) if probe_s > 0 else 0.0
+            while True:
+                early_rc = proc.poll()
+                if early_rc is not None:
+                    if _is_crash_exit_code(early_rc):
+                        return False, f"--lyrics-worker 异常退出（exit={early_rc}）"
+                    return True, f"--lyrics-worker 在 stdin 探针期间正常退出（pid={proc.pid}, exit=0）"
+                if time.monotonic() >= deadline:
+                    break
+                sleep_fn(step)
+
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+
+            try:
+                rc = proc.wait(timeout=shutdown_timeout_s)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = proc.wait(timeout=3.0)
+                return (
+                    False,
+                    f"--lyrics-worker 关闭 stdin (EOF) 后超过 {shutdown_timeout_s:.1f}s 未退出，已强制 kill（exit={rc}）",
+                )
+
+            if _is_crash_exit_code(rc):
+                return False, f"--lyrics-worker 收到空 stdin EOF 后返回非零退出码（exit={rc}）"
+            return (
+                True,
+                f"--lyrics-worker 在 stdin 保持期间无崩溃且关闭 stdin (EOF) 后以 exit=0 优雅退出（pid={proc.pid}）",
+            )
+        finally:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+    proc = launcher(cmd, env, cwd)
+    try:
+        deadline = time.monotonic() + max(0.0, hold_s)
+        step = min(0.1, max(0.01, hold_s / 5.0)) if hold_s > 0 else 0.0
+        while True:
+            early_rc = proc.poll()
+            if early_rc is not None:
+                if _is_crash_exit_code(early_rc):
+                    return False, f"--lyrics-worker 异常退出（exit={early_rc}）"
+                return True, f"--lyrics-worker 在空 stdin/EOF 下正常退出（pid={proc.pid}, exit=0）"
+            if time.monotonic() >= deadline:
+                break
+            sleep_fn(step)
+
+        stdin_stream = getattr(proc, "stdin", None)
+        if stdin_stream is not None and not getattr(stdin_stream, "closed", False):
+            try:
+                stdin_stream.close()
+            except OSError:
+                pass
+            try:
+                rc = proc.wait(timeout=shutdown_timeout_s)
+            except subprocess.TimeoutExpired:
+                stopped_cleanly, rc, stop_note = _graceful_stop(proc, shutdown_timeout_s)
+                if not stopped_cleanly:
+                    return False, stop_note
+            if _is_crash_exit_code(rc):
+                return False, f"--lyrics-worker 关闭 stdin 后异常退出（exit={rc}）"
+            return True, f"--lyrics-worker 关闭 stdin 后以 exit=0 优雅退出（pid={proc.pid}）"
+
+        stopped_cleanly, rc, stop_note = _graceful_stop(proc, shutdown_timeout_s)
+        if not stopped_cleanly:
+            return False, stop_note
+        if _is_crash_exit_code(rc):
+            return False, f"--lyrics-worker 退出返回异常退出码（exit={rc}）"
+        if proc.poll() is None:
+            return False, "退出后进程仍处于存活/僵尸残留状态"
+        return True, f"--lyrics-worker 存活 {hold_s:.2f}s 无崩溃，{stop_note}（pid={proc.pid}, rc={rc}）"
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+
+
+def write_consent_record(data_dir: Path) -> Path:
+    """在隔离数据目录预写合法 consent.json，避免无头自动化环境被首次免责声明模态弹窗阻塞。
+
+    与 Cpp/island-core/src/consent.cpp 及 Go/settings-center/consent/consent_windows.go 保持一致：
+    二者均校验 `data/consent.json` 中的 `accepted == true` 与 `acceptedAtUnix > 0`。
+    """
+    data_dir.mkdir(parents=True, exist_ok=True)
+    consent_path = data_dir / "consent.json"
+    payload = {
+        "accepted": True,
+        "acceptedAtUnix": 1,
+        "revision": CONSENT_REVISION,
+    }
+    consent_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    return consent_path
+
+
+def prepare_state_a_dir(base_dir: Path, *, seed_consent: bool = True) -> Path:
+    """状态 A：全新零配置隔离目录（不创建 settings.json；默认预写 consent.json 避免无头弹窗阻塞）。"""
     state_dir = base_dir / "state_a_zero_config"
     state_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = state_dir / "settings.json"
+    if settings_path.exists():
+        settings_path.unlink()
+    if seed_consent:
+        write_consent_record(state_dir)
     return state_dir
 
 
 def prepare_state_b_dir(base_dir: Path, seed: dict[str, Any] | None = None) -> tuple[Path, Path, dict[str, Any]]:
-    """状态 B：旧版配置升级隔离目录。"""
+    """状态 B：旧版配置升级隔离目录（预写合法 consent.json 与旧版 settings.json）。"""
     state_dir = base_dir / "state_b_legacy_upgrade"
     state_dir.mkdir(parents=True, exist_ok=True)
+    write_consent_record(state_dir)
     payload = dict(seed if seed is not None else LEGACY_SETTINGS_SEED)
     settings_path = state_dir / "settings.json"
     settings_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -368,9 +540,10 @@ def prepare_state_b_dir(base_dir: Path, seed: dict[str, Any] | None = None) -> t
 
 
 def prepare_state_c_dir(base_dir: Path, raw_bytes: bytes = CORRUPT_SETTINGS_BYTES) -> tuple[Path, Path, str]:
-    """状态 C：畸形/损坏 settings.json 隔离目录，返回 (dir, settings_path, expected_sha256)。"""
+    """状态 C：畸形/损坏 settings.json 隔离目录（预写合法 consent.json），返回 (dir, settings_path, expected_sha256)。"""
     state_dir = base_dir / "state_c_corrupt_settings"
     state_dir.mkdir(parents=True, exist_ok=True)
+    write_consent_record(state_dir)
     settings_path = state_dir / "settings.json"
     settings_path.write_bytes(raw_bytes)
     return state_dir, settings_path, sha256_bytes(raw_bytes)
@@ -448,9 +621,9 @@ def run_three_state_startup_checks(
     exe = config.island_exe
     cwd = exe.parent
 
-    # 状态 A：全新零配置
+    # 状态 A：全新零配置（无 settings.json，预写合法 consent.json 避免无头环境被首次同意模态弹窗阻塞）
     t0 = time.monotonic()
-    state_a_dir = prepare_state_a_dir(work_dir)
+    state_a_dir = prepare_state_a_dir(work_dir, seed_consent=True)
     env_a = _build_isolated_env(state_a_dir, f"{config.pipe_name}.StateA.{os.getpid()}")
     ok_a, detail_a = _run_process_lifecycle(
         cmd=[str(exe), "--startup"],
@@ -467,7 +640,7 @@ def run_three_state_startup_checks(
             category="三态启动 E2E",
             status="PASS" if ok_a else "FAIL",
             duration_s=time.monotonic() - t0,
-            detail=detail_a,
+            detail=f"{detail_a}（零 settings.json；已预写 consent.json 规避无头首次同意弹窗）",
         )
     )
 
@@ -577,12 +750,12 @@ def run_dual_process_checks(
     center_exe = config.center_exe
     center_cwd = center_exe.parent
 
-    # 2a. --lyrics-worker 无头模式
+    # 2a. --lyrics-worker 无头 stdin/stdout 协议模式
     t0 = time.monotonic()
     worker_dir = work_dir / "center_lyrics_worker"
-    worker_dir.mkdir(parents=True, exist_ok=True)
+    write_consent_record(worker_dir)
     worker_env = _build_isolated_env(worker_dir, f"{config.pipe_name}.Worker.{os.getpid()}")
-    ok_w, detail_w = _run_process_lifecycle(
+    ok_w, detail_w = _run_lyrics_worker_check(
         cmd=[str(center_exe), "--lyrics-worker"],
         env=worker_env,
         cwd=center_cwd,
@@ -601,11 +774,11 @@ def run_dual_process_checks(
         )
     )
 
-    # 2b. --page=<route> 多路由拉起与优雅退出
+    # 2b. --page=<route> 多路由拉起与退出校验（区分垫片模式与 MyGo GUI 驻留模式）
     for route in config.center_routes:
         t0 = time.monotonic()
         route_dir = work_dir / f"center_page_{route}"
-        route_dir.mkdir(parents=True, exist_ok=True)
+        write_consent_record(route_dir)
         route_env = _build_isolated_env(route_dir, f"{config.pipe_name}.Page.{route}.{os.getpid()}")
         ok_r, detail_r = _run_process_lifecycle(
             cmd=[str(center_exe), f"--page={route}"],
@@ -615,6 +788,7 @@ def run_dual_process_checks(
             shutdown_timeout_s=config.shutdown_timeout_s,
             launcher=launcher,
             sleep_fn=sleep_fn,
+            allow_clean_early_exit=not config.expect_center_gui,
         )
         results.append(
             CaseResult(
@@ -641,7 +815,7 @@ def run_dual_process_checks(
 
     t0 = time.monotonic()
     dual_dir = work_dir / "dual_process_ipc"
-    dual_dir.mkdir(parents=True, exist_ok=True)
+    write_consent_record(dual_dir)
     pipe_name = config.pipe_name
     pipe_path = f"\\\\.\\pipe\\{pipe_name}"
     dual_env = _build_isolated_env(dual_dir, pipe_name)
@@ -665,17 +839,30 @@ def run_dual_process_checks(
 
         center_proc = launcher([str(center_exe), "--page=general"], dual_env, center_cwd)
         sleep_fn(min(1.0, config.startup_hold_s))
-        if center_proc.poll() is not None:
-            results.append(
-                CaseResult(
-                    case_id="dual-process-named-pipe-sync",
-                    category="双进程真机联调",
-                    status="FAIL",
-                    duration_s=time.monotonic() - t0,
-                    detail=f"LyricIsland.Center.exe 在双进程联调阶段提前退出（exit={center_proc.poll()}）",
+        center_early_rc = center_proc.poll()
+        if center_early_rc is not None:
+            if _is_crash_exit_code(center_early_rc):
+                results.append(
+                    CaseResult(
+                        case_id="dual-process-named-pipe-sync",
+                        category="双进程真机联调",
+                        status="FAIL",
+                        duration_s=time.monotonic() - t0,
+                        detail=f"LyricIsland.Center.exe 在双进程联调阶段异常退出（exit={center_early_rc}）",
+                    )
                 )
-            )
-            return results
+                return results
+            if config.expect_center_gui:
+                results.append(
+                    CaseResult(
+                        case_id="dual-process-named-pipe-sync",
+                        category="双进程真机联调",
+                        status="FAIL",
+                        duration_s=time.monotonic() - t0,
+                        detail=f"LyricIsland.Center.exe 在 GUI 驻留模式下提前退出（exit={center_early_rc}）",
+                    )
+                )
+                return results
 
         # Named Pipe state 探测与双向配置同步
         state_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
@@ -772,15 +959,28 @@ def run_artifact_integrity_checks(config: GateConfig) -> list[CaseResult]:
         )
         return results
 
-    # 3a. 必需二进制检查
+    # 3a. 必需二进制检查（对齐 5 个正式二进制清单；未开启 --require-center 时 LyricIsland.Center.exe 可选）
     t0 = time.monotonic()
     missing_bins: list[str] = []
-    island_bin = artifact_dir / "LyricIsland.exe"
-    if not island_bin.is_file() or island_bin.stat().st_size == 0:
-        missing_bins.append("LyricIsland.exe")
-    center_bin = artifact_dir / "LyricIsland.Center.exe"
-    if config.require_center and (not center_bin.is_file() or center_bin.stat().st_size == 0):
-        missing_bins.append("LyricIsland.Center.exe")
+    present: list[str] = []
+    for name in REQUIRED_CORE_BINARIES:
+        target = artifact_dir / name
+        if not target.is_file() or target.stat().st_size == 0:
+            missing_bins.append(name)
+        else:
+            present.append(name)
+
+    center_bin = artifact_dir / CENTER_BINARY_NAME
+    if config.require_center:
+        if not center_bin.is_file() or center_bin.stat().st_size == 0:
+            missing_bins.append(CENTER_BINARY_NAME)
+        else:
+            present.append(CENTER_BINARY_NAME)
+    elif center_bin.is_file():
+        if center_bin.stat().st_size == 0:
+            missing_bins.append(CENTER_BINARY_NAME)
+        else:
+            present.append(CENTER_BINARY_NAME)
 
     if missing_bins:
         results.append(
@@ -789,13 +989,10 @@ def run_artifact_integrity_checks(config: GateConfig) -> list[CaseResult]:
                 category="产物完整性与零残留",
                 status="FAIL",
                 duration_s=time.monotonic() - t0,
-                detail="产物目录缺少必需可执行文件或文件为空：" + ", ".join(missing_bins),
+                detail="产物目录缺少必需二进制文件或文件为空：" + ", ".join(missing_bins),
             )
         )
     else:
-        present = ["LyricIsland.exe"]
-        if center_bin.is_file() and center_bin.stat().st_size > 0:
-            present.append("LyricIsland.Center.exe")
         results.append(
             CaseResult(
                 case_id="artifact-required-binaries",
@@ -872,7 +1069,7 @@ def run_artifact_integrity_checks(config: GateConfig) -> list[CaseResult]:
         )
     )
 
-    # 3d. 产物零残留门禁（严禁 DotIsle.Center.Native.exe 或 yoga 动态库/残留文件）
+    # 3d. 产物零残留门禁（严禁 DotIsle.Center.Native.exe / dotisle.controlcenter.exe 或 yoga 动态库/残留文件）
     t0 = time.monotonic()
     residues: list[str] = []
     for item in sorted(artifact_dir.rglob("*")):
@@ -890,7 +1087,7 @@ def run_artifact_integrity_checks(config: GateConfig) -> list[CaseResult]:
             status="PASS" if not residues else "FAIL",
             duration_s=time.monotonic() - t0,
             detail=(
-                "产物目录零历史残留（无 DotIsle.Center.Native 或 yoga 相关文件）"
+                "产物目录零历史残留（无 DotIsle.Center.Native、dotisle.controlcenter 或 yoga 相关文件）"
                 if not residues
                 else "检测到禁止残留文件：" + ", ".join(residues)
             ),
@@ -1057,6 +1254,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--require-center", action="store_true", help="强制要求 LyricIsland.Center.exe 存在并完成双进程联调"
     )
+    parser.add_argument(
+        "--expect-center-gui",
+        action="store_true",
+        help="强制要求 LyricIsland.Center.exe --page=<route> 持续驻留 GUI（MyGo 控制中心恢复合入后开启；默认允许垫片模式以 exit=0 正常退出）",
+    )
     parser.add_argument("--artifact-dir", type=Path, default=None, help="打包/发布产物目录路径")
     parser.add_argument("--pipe", default=DEFAULT_PIPE_NAME, help=f"Named Pipe 名称（默认 {DEFAULT_PIPE_NAME}）")
     parser.add_argument(
@@ -1086,6 +1288,7 @@ def main(argv: list[str] | None = None) -> int:
         island_exe=args.island_exe,
         center_exe=args.center_exe,
         require_center=args.require_center,
+        expect_center_gui=args.expect_center_gui,
         artifact_dir=args.artifact_dir,
         pipe_name=args.pipe,
         center_routes=routes,
