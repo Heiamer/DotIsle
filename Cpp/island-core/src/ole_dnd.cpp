@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <new>
 
 namespace island::dnd {
 namespace {

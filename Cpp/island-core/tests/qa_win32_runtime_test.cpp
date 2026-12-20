@@ -235,6 +235,86 @@ void testFileDataObjectSetDataContract() {
     dataObj->Release();
 }
 
+void testWin32RuntimeStressLoop() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / (L"dotisle_qa_stress_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    // 5A. Repeated StartupSignatureOverlay start + external DestroyWindow + idempotent destroy cycles.
+    for (int i = 0; i < 3; ++i) {
+        startup::StartupSignatureOverlay overlay;
+        startup::LaunchContext launch{};
+        expect(overlay.tryStart(L"", launch, true), "stress: StartupSignatureOverlay::tryStart failed");
+        HWND hwnd = FindWindowW(L"DotIsle.Core.StartupSignature", nullptr);
+        expect(hwnd != nullptr && IsWindow(hwnd), "stress: StartupSignatureOverlay HWND missing");
+        expect(DestroyWindow(hwnd) != FALSE, "stress: external DestroyWindow failed");
+        expect(!overlay.active(), "stress: overlay remained active after external WM_DESTROY");
+        overlay.destroy();
+        overlay.destroy();
+    }
+
+    // 5B. Repeated saveJson sharing-lock contention retry cycles.
+    const fs::path target = dir / L"stress_state.json";
+    for (int i = 0; i < 3; ++i) {
+        HANDLE lock = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        expect(lock != INVALID_HANDLE_VALUE, "stress: failed to lock stress_state.json");
+        std::thread releaser([lock]() {
+            Sleep(25);
+            CloseHandle(lock);
+        });
+        try {
+            Object payload;
+            payload.SetNamedValue(L"iter", num(i + 1));
+            payload.SetNamedValue(L"ok", flag(true));
+            saveJson(target, payload);
+        } catch (...) {
+            if (releaser.joinable()) releaser.join();
+            fs::remove_all(dir, ec);
+            throw;
+        }
+        if (releaser.joinable()) releaser.join();
+        auto parsed = Object::Parse(readJson(target));
+        expect(static_cast<int>(parsed.GetNamedNumber(L"iter", 0)) == i + 1, "stress: saved iter mismatch");
+    }
+
+    // 5C. Repeated COM FileDataObject::SetData ownership & short-HGLOBAL boundary checks.
+    const CLIPFORMAT cfPreferred = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+    expect(cfPreferred != 0, "stress: RegisterClipboardFormatW failed");
+    IDataObject* dataObj = nullptr;
+    HRESULT hr = dnd::createFileDataObjectForTest({L"C:\\temp\\qa_stress.txt"}, DROPEFFECT_COPY, &dataObj);
+    expect(SUCCEEDED(hr) && dataObj != nullptr, "stress: createFileDataObjectForTest failed");
+    for (int i = 0; i < 10; ++i) {
+        FORMATETC unknownFmt{};
+        unknownFmt.cfFormat = CF_UNICODETEXT;
+        unknownFmt.dwAspect = DVASPECT_CONTENT;
+        unknownFmt.lindex = -1;
+        unknownFmt.tymed = TYMED_HGLOBAL;
+        STGMEDIUM med{};
+        med.tymed = TYMED_HGLOBAL;
+        med.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 16);
+        expect(med.hGlobal != nullptr, "stress: GlobalAlloc failed");
+        expect(dataObj->SetData(&unknownFmt, &med, TRUE) == E_NOTIMPL, "stress: unknown SetData must return E_NOTIMPL");
+        expect(GlobalSize(med.hGlobal) >= 16, "stress: unknown SetData freed caller STGMEDIUM");
+        ReleaseStgMedium(&med);
+
+        FORMATETC prefFmt{};
+        prefFmt.cfFormat = cfPreferred;
+        prefFmt.dwAspect = DVASPECT_CONTENT;
+        prefFmt.lindex = -1;
+        prefFmt.tymed = TYMED_HGLOBAL;
+        STGMEDIUM shortMed{};
+        shortMed.tymed = TYMED_HGLOBAL;
+        shortMed.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 1);
+        expect(shortMed.hGlobal != nullptr, "stress: short GlobalAlloc failed");
+        expect(SUCCEEDED(dataObj->SetData(&prefFmt, &shortMed, TRUE)), "stress: short SetData failed");
+    }
+    dataObj->Release();
+    fs::remove_all(dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -242,10 +322,17 @@ int main() {
     int code = 0;
     try {
         testFloatingMenuLifecycle();
+        std::puts("[PASS] 1/5 FloatingMenuLifecycle (WM_QUIT passthrough + external owner WM_DESTROY)");
         testStartupSignatureOverlayLifecycle();
+        std::puts(
+            "[PASS] 2/5 StartupSignatureOverlayLifecycle (compact rect + WS_EX_TRANSPARENT + idempotent destroy)");
         testSaveJsonTransientSharingLockRetry();
+        std::puts("[PASS] 3/5 SaveJsonTransientSharingLockRetry (40ms sharing lock backoff retry)");
         testFileDataObjectSetDataContract();
-        std::puts("qa_win32_runtime_test passed");
+        std::puts("[PASS] 4/5 FileDataObjectSetDataContract (E_NOTIMPL ownership + 1-byte HGLOBAL guard)");
+        testWin32RuntimeStressLoop();
+        std::puts("[PASS] 5/5 Win32RuntimeStressLoop (repeated overlay/saveJson/COM stress cycles)");
+        std::puts("qa_win32_runtime_test passed (5/5)");
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "qa_win32_runtime_test failed: %s\n", failure.what());
         code = 1;

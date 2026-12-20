@@ -6,10 +6,13 @@
 #include <sddl.h>
 #include <roapi.h>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <memory>
+#include <string_view>
 #include <vector>
 #include <winrt/Windows.Data.Json.h>
 
