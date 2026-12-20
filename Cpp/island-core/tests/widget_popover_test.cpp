@@ -141,6 +141,20 @@ void testLayoutHitTestingAndScroll() {
         const auto h = lo.hitTest(pill.rect.left + 8.f, pill.rect.top + 8.f);
         EXPECT(h.kind == PopoverHitKind::SizePill && h.index == 2 && h.commandId == 32);
     }
+    // Theme pills must be arranged in a 2x2 grid with width > 120 dip each so English labels fit cleanly
+    {
+        EXPECT(lo.themePills.size() == 4u);
+        for (const auto& pill : lo.themePills) {
+            EXPECT(pill.rect.width() > 120.f);
+            EXPECT(std::fabs(pill.rect.width() - 130.f) < 1.f);
+        }
+        // Row 0: pills 0 and 1 share top; Row 1: pills 2 and 3 share top below Row 0
+        EXPECT(std::fabs(lo.themePills[0].rect.top - lo.themePills[1].rect.top) < 0.5f);
+        EXPECT(std::fabs(lo.themePills[2].rect.top - lo.themePills[3].rect.top) < 0.5f);
+        EXPECT(lo.themePills[2].rect.top > lo.themePills[0].rect.bottom);
+        EXPECT(std::fabs(lo.themePills[0].rect.left - lo.themePills[2].rect.left) < 0.5f);
+        EXPECT(std::fabs(lo.themePills[1].rect.left - lo.themePills[3].rect.left) < 0.5f);
+    }
     // Hit test theme pill #3 (couiDark)
     {
         const auto& pill = lo.themePills[3];
@@ -232,13 +246,18 @@ void testQuickEditValidation() {
         EXPECT(!badHour.valid && !containsCjk(badHour.errorMessage));
     }
 
-    // World clock accepts both English and Chinese city names
+    // World clock accepts both English and Chinese city names including expanded catalog
     {
         const auto wcSpec = primaryFieldSpec(L"worldClock");
         EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"Tokyo", now).valid);
         EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"new york", now).valid);
         EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"UTC", now).valid);
         EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"\u5317\u4eac", now).valid);
+        EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"Paris", now).valid);
+        EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"Singapore", now).valid);
+        EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"Los Angeles", now).valid);
+        EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"\u65b0\u52a0\u5761", now).valid);
+        EXPECT(validateQuickEditValue(L"worldClock", wcSpec, L"\u5df4\u9ece", now).valid);
         const auto badCity = validateQuickEditValue(L"worldClock", wcSpec, L"Atlantis", now);
         EXPECT(!badCity.valid && !containsCjk(badCity.errorMessage));
     }
@@ -282,6 +301,64 @@ void testMotionPolicyStaticFallback() {
     island::a11y::setSystemClientAreaAnimationForTest(true);
 }
 
+void testDeleteConfirmationAndWorldCityChips() {
+    using namespace island::widget_popover;
+
+    // Two-step delete confirmation state machine
+    DeleteConfirmState confirm{};
+    EXPECT(!confirm.isArmed(10.0));
+    // First click arms and does NOT confirm removal
+    EXPECT(!confirm.activate(10.0));
+    EXPECT(confirm.isArmed(10.0));
+    EXPECT(confirm.isArmed(13.5));
+    // Second click within timeout confirms and disarms
+    EXPECT(confirm.activate(12.0));
+    EXPECT(!confirm.isArmed(12.0));
+
+    // Arm again, then verify timeout expiration disarms safely
+    EXPECT(!confirm.activate(20.0));
+    EXPECT(confirm.isArmed(21.0));
+    EXPECT(!confirm.expireIfNeeded(21.0));
+    EXPECT(confirm.expireIfNeeded(25.0));
+    EXPECT(!confirm.isArmed(25.0));
+
+    // Arm again, then verify explicit disarm (Escape / other control / scroll)
+    EXPECT(!confirm.activate(30.0));
+    EXPECT(confirm.disarm());
+    EXPECT(!confirm.isArmed(30.5));
+    EXPECT(!confirm.disarm());
+
+    // World Clock preset chips layout, selection, and hit-testing
+    PopoverLayoutInput wcIn{};
+    wcIn.quickEditExpanded = true;
+    wcIn.quickEditHasHintOrError = true;
+    wcIn.quickEditShowWorldCityPresets = true;
+    wcIn.quickEditCurrentValue = L"Paris";
+    wcIn.hasActionError = true;
+    wcIn.actions.push_back({38, L"action_38", L"Remove Widget", false, true, false, true, false});
+
+    const auto wcLo = PopoverLayout::build(wcIn);
+    EXPECT(!wcLo.actionErrorRect.empty());
+    EXPECT(wcLo.quickEditPresetChips.size() == 9u);
+    int selectedCount = 0;
+    int parisIdx = -1;
+    for (size_t i = 0; i < wcLo.quickEditPresetChips.size(); ++i) {
+        const auto& chip = wcLo.quickEditPresetChips[i];
+        EXPECT(chip.rect.width() >= 75.f);
+        if (chip.selected) {
+            ++selectedCount;
+            parisIdx = static_cast<int>(i);
+        }
+    }
+    EXPECT(selectedCount == 1 && parisIdx >= 0);
+    if (parisIdx >= 0) {
+        const auto& parisChip = wcLo.quickEditPresetChips[static_cast<size_t>(parisIdx)];
+        const auto hit = wcLo.hitTest(parisChip.rect.left + 10.f, parisChip.rect.top + 8.f);
+        EXPECT(hit.kind == PopoverHitKind::QuickEditPresetChip && hit.index == parisIdx &&
+               hit.a11yId == L"quick_edit_preset_paris");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -296,6 +373,7 @@ int main() {
     testLayoutHitTestingAndScroll();
     testQuickEditValidation();
     testMotionPolicyStaticFallback();
+    testDeleteConfirmationAndWorldCityChips();
 
     island::i18n::setSystemLocaleOverrideForTest("");
     if (gFailures > 0) {
