@@ -1026,6 +1026,44 @@ void testConcurrentFetchStopTokenCancellation() {
     }
 }
 
+void testCorruptedAndEmptySettingsPreserved() {
+    namespace fs = std::filesystem;
+    const fs::path tmpDir = fs::temp_directory_path() / "dotisle_calendar_corrupt_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+
+    CalendarSyncConfig cfg{};
+    cfg.enabled = true;
+    cfg.reminderLeadMinutes = 15;
+
+    const fs::path corruptPath = tmpDir / "corrupt.json";
+    const std::string broken = "{broken calendar json";
+    {
+        std::ofstream ofs(corruptPath, std::ios::binary);
+        ofs << broken;
+    }
+    CHECK(!saveConfigToSettingsJson(corruptPath, cfg));
+    {
+        std::ifstream ifs(corruptPath, std::ios::binary);
+        const std::string after((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK(after == broken);
+    }
+
+    const fs::path emptyPath = tmpDir / "empty.json";
+    { std::ofstream ofs(emptyPath, std::ios::binary); }
+    CHECK(!saveConfigToSettingsJson(emptyPath, cfg));
+    CHECK(fs::file_size(emptyPath, ec) == 0);
+
+    const fs::path freshPath = tmpDir / "fresh.json";
+    CHECK(saveConfigToSettingsJson(freshPath, cfg));
+    CalendarSyncConfig loaded{};
+    CHECK(loadConfigFromSettingsJson(freshPath, loaded));
+    CHECK(loaded.reminderLeadMinutes == 15);
+
+    fs::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1035,6 +1073,7 @@ int main() {
     testUrlAndPathSecurityValidation();
     testEngineReminderWindowDismissSnoozeAndSources();
     testLocalFileAdapterAndLosslessSettingsJson();
+    testCorruptedAndEmptySettingsPreserved();
     testConcurrentFetchAndHttp304Caching();
     testValarmAndMalformedIcsStability();
     testCalDavXmlParsingAndDegradation();

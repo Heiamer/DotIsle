@@ -89,6 +89,7 @@ type App struct {
 	quotaFields    quotaFields
 	quotaSources   quotaSourcePanel
 	Prefs          prefs.Preferences
+	InvalidPrefs   bool
 	Data           string
 	State          map[string]any
 	todosRev       uint64
@@ -626,6 +627,10 @@ func (a *App) toggleDark() {
 }
 
 func (a *App) savePrefs() {
+	if a.InvalidPrefs {
+		a.reportMappedError("偏好设置", "偏好保存", prefs.ErrPrefs("偏好文件异常，原文件已保留，未覆盖写入"))
+		return
+	}
 	path, _, _ := prefs.Paths(a.Data)
 	if err := prefs.Save(path, &a.Prefs); err != nil {
 		a.reportMappedError("偏好设置", "偏好保存", err)

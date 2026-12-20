@@ -640,6 +640,47 @@ void testImUiaBodyCapturerIdleParkingAndWake() {
     CHECK(stopElapsedMs < 500);
 }
 
+void testCorruptedAndEmptySettingsPreserved() {
+    namespace fs = std::filesystem;
+    const fs::path tmpDir = fs::temp_directory_path() / "dotisle_im_corrupt_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+
+    ImAggregatorConfig cfg{};
+    cfg.enabled = true;
+    cfg.mergeWindowSeconds = 12;
+
+    // 1. Corrupted existing settings.json must not be overwritten.
+    const fs::path corruptPath = tmpDir / "corrupt.json";
+    const std::string broken = "{broken im json";
+    {
+        std::ofstream ofs(corruptPath, std::ios::binary);
+        ofs << broken;
+    }
+    CHECK(!saveConfigToSettingsJson(corruptPath, cfg));
+    {
+        std::ifstream ifs(corruptPath, std::ios::binary);
+        const std::string after((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK(after == broken);
+    }
+
+    // 2. Empty existing settings.json must not be overwritten.
+    const fs::path emptyPath = tmpDir / "empty.json";
+    { std::ofstream ofs(emptyPath, std::ios::binary); }
+    CHECK(!saveConfigToSettingsJson(emptyPath, cfg));
+    CHECK(fs::file_size(emptyPath, ec) == 0);
+
+    // 3. Non-existent settings.json can still be created.
+    const fs::path freshPath = tmpDir / "fresh.json";
+    CHECK(saveConfigToSettingsJson(freshPath, cfg));
+    ImAggregatorConfig loaded{};
+    CHECK(loadConfigFromSettingsJson(freshPath, loaded));
+    CHECK(loaded.mergeWindowSeconds == 12);
+
+    fs::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -649,6 +690,7 @@ int main() {
     testReadStateAndCleanup();
     testWindowFocusMock();
     testLosslessSettingsPersistence();
+    testCorruptedAndEmptySettingsPreserved();
     testRowGeometryHitTest();
     testDingTalkAndFeishuAggregationAndFocus();
     testUiaListItemParsingAndIncrementalDedup();

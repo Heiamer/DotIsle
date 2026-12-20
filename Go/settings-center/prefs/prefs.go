@@ -3,11 +3,19 @@
 package prefs
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
 )
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// StripUTF8BOM removes a leading UTF-8 byte order mark (0xEF 0xBB 0xBF) if present.
+func StripUTF8BOM(raw []byte) []byte {
+	return bytes.TrimPrefix(raw, utf8BOM)
+}
 
 type Background struct {
 	Path       string  `json:"path"`
@@ -74,6 +82,7 @@ func Load(path string) (Preferences, error) {
 	if len(raw) > 1024*1024 {
 		return p, ErrPrefs("偏好文件过大，原文件已保留")
 	}
+	raw = StripUTF8BOM(raw)
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return Default(), ErrPrefs("偏好读取失败，原文件已保留：" + err.Error())
 	}

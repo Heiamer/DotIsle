@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"dotisle/settings/i18n"
 )
 
 const (
@@ -34,20 +36,42 @@ var recognizedSettingsKeys = []string{
 	"HideWhenPaused",
 	"dockMode",
 	"TaskbarModeEnabled",
+	"TaskbarDockAlign",
+	"TaskbarPosition",
+	"HiddenDisplay",
 	"IslandOpacity",
 	"CompactWidth",
 	"CapsuleCornerRadius",
 	"FontSize",
 	"IslandMaterial",
 	"SettingsTheme",
+	"ThemeMode",
 	"DesktopWidgets",
+	"OverviewWidgets",
+	"DesktopWidgetMaterial",
+	"WidgetMaterial",
+	"DesktopWidgetTheme",
 	"WidgetSystemEnabled",
 	"AiQuotaMonitor",
 	"AiSessionMonitor",
 	"ImAggregator",
 	"CalendarSync",
+	"FileShelf",
+	"UnreadInbox",
+	"Motion",
+	"MusicCustomLayout",
+	"ReminderPlugins",
+	"WorkflowModules",
+	"taskbar",
+	"sideDock",
+	"idleFallback",
 	"multiMonitor",
 	"plugins",
+	"Translation",
+	"CompactTranslation",
+	"WordHighlight",
+	"ClipboardEnabled",
+	"NotificationsEnabled",
 	"AutoStart",
 	"StartupSignatureEnabled",
 	"AutoCheckUpdatesEnabled",
@@ -55,6 +79,7 @@ var recognizedSettingsKeys = []string{
 	"QuickReminderHotkey",
 	"ClipboardHotkey",
 	"UpdateChannel",
+	"UpdateSource",
 	"Language",
 }
 
@@ -152,6 +177,7 @@ func ValidateBackupJSON(raw []byte) BackupValidationResult {
 		res.Error = "备份文件过大"
 		return res
 	}
+	raw = StripUTF8BOM(raw)
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
 		res.Error = "备份文件不是合法的 JSON 对象"
@@ -242,6 +268,13 @@ func ValidateBackupJSON(raw []byte) BackupValidationResult {
 	return res
 }
 
+func defaultUpdateSource() string {
+	if i18n.DetectSystemLocale() == i18n.LangZhCN {
+		return "gitcode"
+	}
+	return "github"
+}
+
 // DefaultIslandSettingsMap returns the factory-default settings.json map aligned
 // with Cpp/island-core/src/model.cpp defaults.
 func DefaultIslandSettingsMap() map[string]any {
@@ -249,26 +282,26 @@ func DefaultIslandSettingsMap() map[string]any {
 		"AlwaysOnTop":              true,
 		"HideIslandWhenFullscreen": true,
 		"Animation":                true,
-		"HoverExpand":              true,
-		"ClickAnywhereExpand":      false,
-		"HideWhenPaused":           false,
+		"HoverExpand":              false,
+		"ClickAnywhereExpand":      true,
+		"HideWhenPaused":           true,
 		"dockMode":                 "Top",
 		"TaskbarModeEnabled":       false,
-		"IslandOpacity":            96,
+		"IslandOpacity":            100,
 		"CompactWidth":             260,
-		"CapsuleCornerRadius":      22,
+		"CapsuleCornerRadius":      21,
 		"FontSize":                 14,
 		"IslandMaterial":           "SmokedCrystal",
 		"SettingsTheme":            "System",
 		"Translation":              true,
-		"CompactTranslation":       false,
+		"CompactTranslation":       true,
 		"WordHighlight":            true,
 		"AutoStart":                false,
 		"StartupSignatureEnabled":  true,
 		"StartupGreetingEnabled":   true,
 		"AutoCheckUpdatesEnabled":  true,
 		"UpdateChannel":            "stable",
-		"UpdateSource":             "gitcode",
+		"UpdateSource":             defaultUpdateSource(),
 		"Language":                 "auto",
 		"ControlCenterStartPage":   "overview",
 		"WidgetSystemEnabled":      true,
@@ -296,7 +329,7 @@ func readJSONFileObject(path string) (map[string]any, error) {
 		return nil, errors.New("配置文件过大")
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+	if err := json.Unmarshal(StripUTF8BOM(raw), &obj); err != nil || obj == nil {
 		return nil, errors.New("配置文件不是合法的 JSON 对象")
 	}
 	return obj, nil
@@ -335,7 +368,7 @@ func ExportConfigBackup(dataDir, targetPath string, fallbackSettings map[string]
 		optPath := filepath.Join(dataDir, optName)
 		if raw, err := os.ReadFile(optPath); err == nil && len(raw) > 0 && len(raw) <= maxBackupFileBytes {
 			var parsed any
-			if json.Unmarshal(raw, &parsed) == nil {
+			if json.Unmarshal(StripUTF8BOM(raw), &parsed) == nil {
 				files[optName] = parsed
 			}
 		}
@@ -364,11 +397,48 @@ func ExportConfigBackup(dataDir, targetPath string, fallbackSettings map[string]
 	return res
 }
 
+func atomicWriteBytes(path string, raw []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".backup-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = f.Write(raw); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 func createAutoBackup(dataDir, prefix string) string {
 	dir := BackupDirectoryFor(dataDir)
 	seq := autoBackupSeq.Add(1)
 	name := fmt.Sprintf("%s-%s-%d.json", prefix, time.Now().UTC().Format("20060102-150405"), seq)
 	target := filepath.Join(dir, name)
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	if _, statErr := os.Stat(settingsPath); statErr == nil {
+		if _, parseErr := readJSONFileObject(settingsPath); parseErr != nil {
+			// Preserve the exact raw bytes of an existing corrupted settings.json
+			// instead of substituting DefaultIslandSettingsMap().
+			if raw, readErr := os.ReadFile(settingsPath); readErr == nil {
+				if atomicWriteBytes(target, raw) == nil {
+					return target
+				}
+			}
+			return ""
+		}
+	}
 	if out := ExportConfigBackup(dataDir, target, nil, prefix); out.Success {
 		return target
 	}
@@ -399,6 +469,10 @@ func ImportConfigBackup(dataDir, sourcePath string) BackupOperationResult {
 	}
 
 	res.AutoBackupPath = createAutoBackup(dataDir, "pre-import")
+
+	if settingsObj, ok := val.Files["settings.json"].(map[string]any); ok {
+		MigrateLegacySettingsMap(settingsObj)
+	}
 
 	restored := make([]string, 0, len(val.Files))
 	for fname, content := range val.Files {

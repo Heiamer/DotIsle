@@ -256,8 +256,8 @@ static Object defaults() {
         "ClipboardEnabled":true,"ClipboardHotkey":"Ctrl+Shift+V","ClipboardHistoryLimit":30,
         "ClipboardPaused":false,"ClipboardAutoPaste":false,"ClipboardIgnoreSensitive":true,
         "ClipboardExcludedApps":["KeePass.exe","KeePassXC.exe","1Password.exe","Bitwarden.exe"],
-        "FileShelf":{"enabled":true,"autoExpandOnDrag":true,"mode":"copy","maxItems":20,"ttlMinutes":0,"clearOnExit":true,"persist":false},
-        "UnreadInbox":{"enabled":true,"maxItems":100,"includeIm":true,"includeSystem":true,"includeMail":true,"includePlugin":true,"collectDuringDnd":true,"mutedSources":[]},
+        "FileShelf":{"enabled":true,"autoExpandOnDrag":true,"mode":"copy","maxItems":20,"ttlMinutes":0,"clearOnExit":true,"persist":false,"showPreviewBadge":true},
+        "UnreadInbox":{"enabled":true,"maxItems":100,"autoMarkReadOnClick":true,"includeIm":true,"includeSystem":true,"includeMail":true,"includePlugin":true,"collectDuringDnd":true,"mutedSources":[]},
         "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
         "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
         "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
@@ -300,6 +300,185 @@ static void localizeBuiltinWorkflows(const Object& cfg) {
     } catch (...) {}
 }
 
+static Object safeSpringObject(const Object& motion, bool replaceInvalid) {
+    if (auto springVal = motion.TryLookup(L"Spring"); springVal && springVal.ValueType() == JsonValueType::Object) {
+        return springVal.GetObject();
+    }
+    Object fallback;
+    if (replaceInvalid) {
+        motion.SetNamedValue(L"Spring", fallback);
+    }
+    return fallback;
+}
+
+static Object serializeFileShelfConfig(const shelf::ShelfConfig& cfg) {
+    Object scfg;
+    scfg.SetNamedValue(L"enabled", flag(cfg.enabled));
+    scfg.SetNamedValue(L"autoExpandOnDrag", flag(cfg.autoExpandOnDrag));
+    scfg.SetNamedValue(L"mode", str(shelf::modeToString(cfg.mode)));
+    scfg.SetNamedValue(L"maxItems", num(static_cast<double>(cfg.maxItems)));
+    scfg.SetNamedValue(L"ttlMinutes", num(static_cast<double>(cfg.ttlMinutes)));
+    scfg.SetNamedValue(L"clearOnExit", flag(cfg.clearOnExit));
+    scfg.SetNamedValue(L"persist", flag(cfg.persistOnExit));
+    scfg.SetNamedValue(L"showPreviewBadge", flag(cfg.showPreviewBadge));
+    return scfg;
+}
+
+static void migrateLegacyFileShelfAliases(const Object& stored) {
+    auto shelfVal = stored.TryLookup(L"FileShelf");
+    if (!shelfVal || shelfVal.ValueType() != JsonValueType::Object) return;
+    auto shelfObj = shelfVal.GetObject();
+    if (!shelfObj.HasKey(L"mode")) {
+        if (auto legacyMode = shelfObj.TryLookup(L"transferMode");
+            legacyMode && legacyMode.ValueType() == JsonValueType::String) {
+            shelfObj.SetNamedValue(L"mode", legacyMode);
+        }
+    }
+    if (!shelfObj.HasKey(L"ttlMinutes")) {
+        if (auto legacyTtl = shelfObj.TryLookup(L"autoExpireMinutes");
+            legacyTtl && legacyTtl.ValueType() == JsonValueType::Number) {
+            shelfObj.SetNamedValue(L"ttlMinutes", legacyTtl);
+        }
+    }
+}
+
+static void deepMergeSettingsObject(const Object& target, const Object& source, bool isRoot = false) {
+    for (auto pair : source) {
+        const auto key = pair.Key();
+        const auto val = pair.Value();
+        if (isRoot) {
+            if (val.ValueType() == JsonValueType::Null && View(key).ends_with(L"SoundSource")) continue;
+            if (key == L"IslandModuleOrder") {
+                try {
+                    if (val.ValueType() != JsonValueType::Null) {
+                        validateOrder(val.GetArray());
+                        target.SetNamedValue(key, normalizeOrder(val.GetArray()));
+                        continue;
+                    }
+                } catch (...) {
+                    continue;
+                }
+            } else if (key == L"CapsuleCornerRadius" && val.ValueType() == JsonValueType::Null) {
+                continue;
+            }
+        }
+        if (target.HasKey(key)) {
+            auto existing = target.Lookup(key);
+            if (existing.ValueType() == JsonValueType::Object && val.ValueType() == JsonValueType::Object) {
+                deepMergeSettingsObject(existing.GetObject(), val.GetObject(), false);
+                continue;
+            }
+            if (existing.ValueType() != val.ValueType()) {
+                // 逐字段容错：类型不匹配时回退默认值，不锁死合法 JSON 文件
+                continue;
+            }
+        }
+        target.SetNamedValue(key, val);
+    }
+}
+
+static bool migrateLegacyMaterialField(const Object& obj, View key) {
+    auto val = obj.TryLookup(key);
+    if (!val || val.ValueType() != JsonValueType::String) return false;
+    const auto current = Text(val.GetString());
+    if (current == L"m3eLight") {
+        obj.SetNamedValue(key, str(L"couiLight"));
+        return true;
+    }
+    if (current == L"m3eDark") {
+        obj.SetNamedValue(key, str(L"couiDark"));
+        return true;
+    }
+    return false;
+}
+
+static bool migrateLegacyWidgetMaterials(const Object& cfg) {
+    bool migrated = false;
+    migrated = migrateLegacyMaterialField(cfg, L"DesktopWidgetMaterial") || migrated;
+    migrated = migrateLegacyMaterialField(cfg, L"WidgetMaterial") || migrated;
+    for (auto listKey : {L"DesktopWidgets", L"OverviewWidgets"}) {
+        auto arrVal = cfg.TryLookup(listKey);
+        if (!arrVal || arrVal.ValueType() != JsonValueType::Array) continue;
+        auto arr = arrVal.GetArray();
+        for (unsigned i = 0; i < arr.Size(); ++i) {
+            if (arr.GetAt(i).ValueType() != JsonValueType::Object) continue;
+            auto item = arr.GetObjectAt(i);
+            migrated = migrateLegacyMaterialField(item, L"material") || migrated;
+            migrated = migrateLegacyMaterialField(item, L"Material") || migrated;
+        }
+    }
+    return migrated;
+}
+
+static void loadAndNormalizeSettings(const Object& stored, Object& target, bool& needsPersist) {
+    migrateLegacyFileShelfAliases(stored);
+    deepMergeSettingsObject(target, stored, true);
+    try {
+        Sounds::migrate(target, stored);
+    } catch (...) {}
+    try {
+        migrateMedia(target);
+    } catch (...) {}
+    const bool legacyMaterialsMigrated = migrateLegacyWidgetMaterials(target);
+    auto motion = target.GetNamedObject(L"Motion", defaults().GetNamedObject(L"Motion"));
+    try {
+        target.SetNamedValue(L"TransportTheme", str(transportTheme(field(target, L"TransportTheme"))));
+    } catch (...) {
+        target.SetNamedValue(L"TransportTheme", str(L"Layered"));
+    }
+    if (auto style = field(target, L"TaskbarStyle"); style != L"Transparent" && style != L"Pill")
+        target.SetNamedValue(L"TaskbarStyle", str(L"Transparent"));
+    if (auto align = field(target, L"TaskbarDockAlign");
+        align != L"Free" && align != L"Auto" && align != L"Left" && align != L"Right")
+        target.SetNamedValue(L"TaskbarDockAlign", str(L"Auto"));
+    if (auto hidden = field(target, L"HiddenDisplay"); hidden != L"None" && hidden != L"Strip" && hidden != L"Mini")
+        target.SetNamedValue(L"HiddenDisplay", str(L"Strip"));
+    target.SetNamedValue(L"TaskbarPosition", num(std::clamp(target.GetNamedNumber(L"TaskbarPosition", 0.), 0., 100.)));
+    target.SetNamedValue(L"TaskbarWidth", num(std::clamp(target.GetNamedNumber(L"TaskbarWidth", 340.), 220., 640.)));
+    double capRadius = target.GetNamedNumber(L"CapsuleCornerRadius", 21.);
+    target.SetNamedValue(L"CapsuleCornerRadius", num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
+    target.SetNamedValue(L"AlertTimingMultiplier",
+                         num(a11y::clampTimingMultiplier(target.GetNamedNumber(L"AlertTimingMultiplier", 1.0))));
+    try {
+        validateLayout(target.GetNamedObject(L"MusicCustomLayout"));
+    } catch (...) {
+        target.SetNamedValue(L"MusicCustomLayout", defaultLayout());
+    }
+    try {
+        curveOf(motion.TryLookup(L"Curve"));
+    } catch (...) {
+        motion.SetNamedValue(L"Curve", nil());
+    }
+    auto spring = safeSpringObject(motion, true);
+    for (auto key : {L"Radius", L"Duration", L"CollapseDuration"})
+        if (motion.HasKey(key)) {
+            try {
+                motion.GetNamedNumber(key);
+            } catch (...) {
+                motion.Remove(key);
+            }
+        }
+    for (auto key : {L"Stiffness", L"Damping", L"Mass"})
+        if (spring.HasKey(key)) {
+            try {
+                spring.GetNamedNumber(key);
+            } catch (...) {
+                spring.Remove(key);
+            }
+        }
+    bool quotaCfgMigrated = false;
+    bool quotaProfilesMigrated = false;
+    auto protectedQuotaCfg =
+        AiQuotaMonitor::protectConfigSecrets(target.GetNamedObject(L"AiQuotaMonitor", Object{}), &quotaCfgMigrated);
+    auto protectedQuotaSources = AiQuotaMonitor::protectProfilesSecrets(
+        target.GetNamedArray(L"AiQuotaSources", Array{}), &quotaProfilesMigrated);
+    if (quotaCfgMigrated || quotaProfilesMigrated) {
+        target.SetNamedValue(L"AiQuotaMonitor", protectedQuotaCfg);
+        target.SetNamedValue(L"AiQuotaSources", protectedQuotaSources);
+    }
+    needsPersist = legacyMaterialsMigrated || quotaCfgMigrated || quotaProfilesMigrated;
+}
+
 Model::Model(Settings& settings, HWND host) : server(settings), window(host), config(defaults()) {
     wchar_t exe[32768]{};
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
@@ -315,95 +494,9 @@ Model::Model(Settings& settings, HWND host) : server(settings), window(host), co
             auto file = directory / L"settings.json";
             if (std::filesystem::exists(file)) {
                 auto stored = Object::Parse(readJson(file));
-                for (auto pair : stored) {
-                    if (pair.Value().ValueType() == JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource"))
-                        continue;
-                    if (pair.Key() == L"IslandModuleOrder") {
-                        try {
-                            if (pair.Value().ValueType() != JsonValueType::Null) {
-                                validateOrder(pair.Value().GetArray());
-                                config.SetNamedValue(pair.Key(), normalizeOrder(pair.Value().GetArray()));
-                                continue;
-                            }
-                        } catch (...) {
-                            continue;
-                        }
-                    } else if (pair.Key() == L"CapsuleCornerRadius" &&
-                               pair.Value().ValueType() == JsonValueType::Null) {
-                        continue;
-                    } else if (config.HasKey(pair.Key()) &&
-                               config.Lookup(pair.Key()).ValueType() != pair.Value().ValueType()) {
-                        // 逐字段容错：类型不匹配时回退默认值，不锁死合法 JSON 文件
-                        continue;
-                    }
-                    config.SetNamedValue(pair.Key(), pair.Value());
-                }
-                try {
-                    Sounds::migrate(config, stored);
-                } catch (...) {}
-                try {
-                    migrateMedia(config);
-                } catch (...) {}
-                auto motion = config.GetNamedObject(L"Motion", defaults().GetNamedObject(L"Motion"));
-                try {
-                    config.SetNamedValue(L"TransportTheme", str(transportTheme(field(config, L"TransportTheme"))));
-                } catch (...) {
-                    config.SetNamedValue(L"TransportTheme", str(L"Layered"));
-                }
-                if (auto style = field(config, L"TaskbarStyle"); style != L"Transparent" && style != L"Pill")
-                    config.SetNamedValue(L"TaskbarStyle", str(L"Transparent"));
-                if (auto align = field(config, L"TaskbarDockAlign");
-                    align != L"Free" && align != L"Auto" && align != L"Left" && align != L"Right")
-                    config.SetNamedValue(L"TaskbarDockAlign", str(L"Free"));
-                if (auto hidden = field(config, L"HiddenDisplay");
-                    hidden != L"None" && hidden != L"Strip" && hidden != L"Mini")
-                    config.SetNamedValue(L"HiddenDisplay", str(L"None"));
-                config.SetNamedValue(L"TaskbarPosition",
-                                     num(std::clamp(config.GetNamedNumber(L"TaskbarPosition", 18.), 0., 100.)));
-                config.SetNamedValue(L"TaskbarWidth",
-                                     num(std::clamp(config.GetNamedNumber(L"TaskbarWidth", 340.), 220., 640.)));
-                double capRadius = config.GetNamedNumber(L"CapsuleCornerRadius", 21.);
-                config.SetNamedValue(L"CapsuleCornerRadius",
-                                     num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
-                config.SetNamedValue(
-                    L"AlertTimingMultiplier",
-                    num(a11y::clampTimingMultiplier(config.GetNamedNumber(L"AlertTimingMultiplier", 1.0))));
-                try {
-                    validateLayout(config.GetNamedObject(L"MusicCustomLayout"));
-                } catch (...) {
-                    config.SetNamedValue(L"MusicCustomLayout", defaultLayout());
-                }
-                try {
-                    curveOf(motion.TryLookup(L"Curve"));
-                } catch (...) {
-                    motion.SetNamedValue(L"Curve", nil());
-                }
-                auto spring = motion.GetNamedObject(L"Spring", Object{});
-                for (auto key : {L"Radius", L"Duration", L"CollapseDuration"})
-                    if (motion.HasKey(key)) {
-                        try {
-                            motion.GetNamedNumber(key);
-                        } catch (...) {
-                            motion.Remove(key);
-                        }
-                    }
-                for (auto key : {L"Stiffness", L"Damping", L"Mass"})
-                    if (spring.HasKey(key)) {
-                        try {
-                            spring.GetNamedNumber(key);
-                        } catch (...) {
-                            spring.Remove(key);
-                        }
-                    }
-                bool quotaCfgMigrated = false;
-                bool quotaProfilesMigrated = false;
-                auto protectedQuotaCfg = AiQuotaMonitor::protectConfigSecrets(
-                    config.GetNamedObject(L"AiQuotaMonitor", Object{}), &quotaCfgMigrated);
-                auto protectedQuotaSources = AiQuotaMonitor::protectProfilesSecrets(
-                    config.GetNamedArray(L"AiQuotaSources", Array{}), &quotaProfilesMigrated);
-                if (quotaCfgMigrated || quotaProfilesMigrated) {
-                    config.SetNamedValue(L"AiQuotaMonitor", protectedQuotaCfg);
-                    config.SetNamedValue(L"AiQuotaSources", protectedQuotaSources);
+                bool needsPersist = false;
+                loadAndNormalizeSettings(stored, config, needsPersist);
+                if (needsPersist) {
                     try {
                         saveJson(file, config);
                     } catch (...) {}
@@ -2102,7 +2195,7 @@ void Model::publish(bool animate) {
     next.gap = static_cast<float>(std::clamp(config.GetNamedNumber(L"IslandTopGap"), 0., 24.));
     auto motion = config.GetNamedObject(L"Motion");
     next.motion.curve = curveOf(motion.TryLookup(L"Curve"));
-    auto spring = motion.GetNamedObject(L"Spring", Object{});
+    auto spring = safeSpringObject(motion, false);
     next.radius = static_cast<float>(std::clamp(motion.GetNamedNumber(L"Radius", 30), 8., 48.));
     next.motion.duration = std::clamp(motion.GetNamedNumber(L"Duration", 480), 250., 1200.);
     next.motion.collapse = std::clamp(motion.GetNamedNumber(L"CollapseDuration", 440), 150., 700.);
@@ -2885,6 +2978,14 @@ void Model::preview(View command, const Object& value) {
 }
 
 void Model::dispatch(View command, const IJsonValue& payload, const Object& response) {
+    const uint64_t beforeMutationEpoch = mutationEpoch;
+    struct WakeGuard {
+        Model& self;
+        uint64_t before;
+        ~WakeGuard() {
+            if (self.mutationEpoch != before && self.server.wake) SetEvent(self.server.wake.get());
+        }
+    } wakeGuard{*this, beforeMutationEpoch};
     if (command == L"checkUpdate") command = L"updateCheck";
     if (command == L"updateApply") command = L"updateInstall";
     auto value = payload && payload.ValueType() == JsonValueType::Object ? payload.GetObject() : Object{};
@@ -4293,11 +4394,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         }
         if (!invalidSettings) {
             auto next = Object::Parse(config.Stringify());
-            Object scfg;
-            scfg.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
-            scfg.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
-            scfg.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
-            next.SetNamedValue(L"FileShelf", scfg);
+            next.SetNamedValue(L"FileShelf", serializeFileShelfConfig(shelfStore.config()));
             if (!directory.empty()) saveJson(directory / L"settings.json", next);
             config = next;
             centerSettings = nullptr;
@@ -4462,8 +4559,11 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         if (value.HasKey(L"autoExpandOnDrag") &&
             value.Lookup(L"autoExpandOnDrag").ValueType() == JsonValueType::Boolean)
             nextCfg.autoExpandOnDrag = value.GetNamedBoolean(L"autoExpandOnDrag");
-        if (auto modeStr = field(value, L"mode"); !modeStr.empty())
+        if (auto modeStr = field(value, L"mode"); !modeStr.empty()) {
             nextCfg.mode = shelf::modeFromString(modeStr, nextCfg.mode);
+        } else if (auto legacyModeStr = field(value, L"transferMode"); !legacyModeStr.empty()) {
+            nextCfg.mode = shelf::modeFromString(legacyModeStr, nextCfg.mode);
+        }
         if (value.HasKey(L"maxItems") && value.Lookup(L"maxItems").ValueType() == JsonValueType::Number) {
             nextCfg.maxItems = static_cast<size_t>(std::clamp(value.GetNamedNumber(L"maxItems"),
                                                               static_cast<double>(shelf::kMinMaxItems),
@@ -4472,6 +4572,10 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         if (value.HasKey(L"ttlMinutes") && value.Lookup(L"ttlMinutes").ValueType() == JsonValueType::Number) {
             nextCfg.ttlMinutes = static_cast<uint32_t>(
                 std::clamp(value.GetNamedNumber(L"ttlMinutes"), 0., static_cast<double>(shelf::kMaxTtlMinutes)));
+        } else if (value.HasKey(L"autoExpireMinutes") &&
+                   value.Lookup(L"autoExpireMinutes").ValueType() == JsonValueType::Number) {
+            nextCfg.ttlMinutes = static_cast<uint32_t>(
+                std::clamp(value.GetNamedNumber(L"autoExpireMinutes"), 0., static_cast<double>(shelf::kMaxTtlMinutes)));
         }
         if (value.HasKey(L"clearOnExit") && value.Lookup(L"clearOnExit").ValueType() == JsonValueType::Boolean) {
             nextCfg.clearOnExit = value.GetNamedBoolean(L"clearOnExit");
@@ -4480,17 +4584,12 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             nextCfg.persistOnExit = value.GetNamedBoolean(L"persist");
             nextCfg.clearOnExit = !nextCfg.persistOnExit;
         }
+        if (value.HasKey(L"showPreviewBadge") &&
+            value.Lookup(L"showPreviewBadge").ValueType() == JsonValueType::Boolean)
+            nextCfg.showPreviewBadge = value.GetNamedBoolean(L"showPreviewBadge");
         shelfStore.setConfig(nextCfg);
         auto next = Object::Parse(config.Stringify());
-        Object scfg;
-        scfg.SetNamedValue(L"enabled", flag(shelfStore.config().enabled));
-        scfg.SetNamedValue(L"autoExpandOnDrag", flag(shelfStore.config().autoExpandOnDrag));
-        scfg.SetNamedValue(L"mode", str(shelf::modeToString(shelfStore.config().mode)));
-        scfg.SetNamedValue(L"maxItems", num(static_cast<double>(shelfStore.config().maxItems)));
-        scfg.SetNamedValue(L"ttlMinutes", num(static_cast<double>(shelfStore.config().ttlMinutes)));
-        scfg.SetNamedValue(L"clearOnExit", flag(shelfStore.config().clearOnExit));
-        scfg.SetNamedValue(L"persist", flag(shelfStore.config().persistOnExit));
-        next.SetNamedValue(L"FileShelf", scfg);
+        next.SetNamedValue(L"FileShelf", serializeFileShelfConfig(shelfStore.config()));
         if (!directory.empty()) saveJson(directory / L"settings.json", next);
         config = next;
         markSettingsChanged();
@@ -4536,6 +4635,9 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
             nextCfg.maxItems = static_cast<size_t>(std::clamp(
                 value.GetNamedNumber(L"maxItems"), static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
                 static_cast<double>(unread_inbox::UnreadInboxConfig::kMaxMaxItems)));
+        if (value.HasKey(L"autoMarkReadOnClick") &&
+            value.Lookup(L"autoMarkReadOnClick").ValueType() == JsonValueType::Boolean)
+            nextCfg.autoMarkReadOnClick = value.GetNamedBoolean(L"autoMarkReadOnClick");
         if (value.HasKey(L"includeIm") && value.Lookup(L"includeIm").ValueType() == JsonValueType::Boolean)
             nextCfg.includeIm = value.GetNamedBoolean(L"includeIm");
         if (value.HasKey(L"includeSystem") && value.Lookup(L"includeSystem").ValueType() == JsonValueType::Boolean)
@@ -4562,6 +4664,7 @@ void Model::dispatch(View command, const IJsonValue& payload, const Object& resp
         Object icfg;
         icfg.SetNamedValue(L"enabled", flag(nextCfg.enabled));
         icfg.SetNamedValue(L"maxItems", num(static_cast<double>(nextCfg.maxItems)));
+        icfg.SetNamedValue(L"autoMarkReadOnClick", flag(nextCfg.autoMarkReadOnClick));
         icfg.SetNamedValue(L"includeIm", flag(nextCfg.includeIm));
         icfg.SetNamedValue(L"includeSystem", flag(nextCfg.includeSystem));
         icfg.SetNamedValue(L"includeMail", flag(nextCfg.includeMail));
@@ -5362,6 +5465,7 @@ void Model::loadUnreadInboxConfig() {
         cfg.maxItems = static_cast<size_t>(std::clamp(
             obj.GetNamedNumber(L"maxItems", 100.), static_cast<double>(unread_inbox::UnreadInboxConfig::kMinMaxItems),
             static_cast<double>(unread_inbox::UnreadInboxConfig::kMaxMaxItems)));
+        cfg.autoMarkReadOnClick = obj.GetNamedBoolean(L"autoMarkReadOnClick", true);
         cfg.includeIm = obj.GetNamedBoolean(L"includeIm", true);
         cfg.includeSystem = obj.GetNamedBoolean(L"includeSystem", true);
         cfg.includeMail = obj.GetNamedBoolean(L"includeMail", true);
@@ -5386,6 +5490,7 @@ Object Model::unreadInboxSnapshot(unread_inbox::InboxSource filter) const {
     Object out;
     out.SetNamedValue(L"enabled", flag(cfg.enabled));
     out.SetNamedValue(L"maxItems", num(static_cast<double>(cfg.maxItems)));
+    out.SetNamedValue(L"autoMarkReadOnClick", flag(cfg.autoMarkReadOnClick));
     out.SetNamedValue(L"includeIm", flag(cfg.includeIm));
     out.SetNamedValue(L"includeSystem", flag(cfg.includeSystem));
     out.SetNamedValue(L"includeMail", flag(cfg.includeMail));
@@ -5431,6 +5536,7 @@ Object Model::shelfSnapshot() const {
     out.SetNamedValue(L"ttlMinutes", num(static_cast<double>(cfg.ttlMinutes)));
     out.SetNamedValue(L"clearOnExit", flag(cfg.clearOnExit));
     out.SetNamedValue(L"persist", flag(cfg.persistOnExit));
+    out.SetNamedValue(L"showPreviewBadge", flag(cfg.showPreviewBadge));
     out.SetNamedValue(L"count", num(static_cast<double>(shelfStore.size())));
     const uint64_t totalBytes = shelfStore.totalSizeBytes();
     out.SetNamedValue(L"totalSizeBytes", num(static_cast<double>(totalBytes)));
@@ -5470,12 +5576,20 @@ void Model::loadShelf() {
         shelf::ShelfConfig nextCfg = shelfStore.config();
         nextCfg.enabled = scfg.GetNamedBoolean(L"enabled", true);
         nextCfg.autoExpandOnDrag = scfg.GetNamedBoolean(L"autoExpandOnDrag", true);
-        nextCfg.mode = shelf::modeFromString(field(scfg, L"mode", L"copy"));
+        auto modeStr = field(scfg, L"mode", L"");
+        if (modeStr.empty()) modeStr = field(scfg, L"transferMode", L"copy");
+        nextCfg.mode = shelf::modeFromString(modeStr);
         nextCfg.maxItems = static_cast<size_t>(
             std::clamp(scfg.GetNamedNumber(L"maxItems", static_cast<double>(shelf::kDefaultMaxItems)),
                        static_cast<double>(shelf::kMinMaxItems), static_cast<double>(shelf::kMaxMaxItems)));
-        nextCfg.ttlMinutes = static_cast<uint32_t>(
-            std::clamp(scfg.GetNamedNumber(L"ttlMinutes", 0.), 0., static_cast<double>(shelf::kMaxTtlMinutes)));
+        double ttlVal = 0.;
+        if (scfg.HasKey(L"ttlMinutes") && scfg.Lookup(L"ttlMinutes").ValueType() == JsonValueType::Number) {
+            ttlVal = scfg.GetNamedNumber(L"ttlMinutes", 0.);
+        } else if (scfg.HasKey(L"autoExpireMinutes") &&
+                   scfg.Lookup(L"autoExpireMinutes").ValueType() == JsonValueType::Number) {
+            ttlVal = scfg.GetNamedNumber(L"autoExpireMinutes", 0.);
+        }
+        nextCfg.ttlMinutes = static_cast<uint32_t>(std::clamp(ttlVal, 0., static_cast<double>(shelf::kMaxTtlMinutes)));
         if (scfg.HasKey(L"clearOnExit") && scfg.Lookup(L"clearOnExit").ValueType() == JsonValueType::Boolean) {
             nextCfg.clearOnExit = scfg.GetNamedBoolean(L"clearOnExit", true);
             nextCfg.persistOnExit = !nextCfg.clearOnExit;
@@ -5483,6 +5597,7 @@ void Model::loadShelf() {
             nextCfg.persistOnExit = scfg.GetNamedBoolean(L"persist", false);
             nextCfg.clearOnExit = !nextCfg.persistOnExit;
         }
+        nextCfg.showPreviewBadge = scfg.GetNamedBoolean(L"showPreviewBadge", true);
         shelfStore.setConfig(nextCfg);
     }
     if (!shelfStore.config().persistOnExit || directory.empty()) return;
@@ -6076,92 +6191,9 @@ bool Model::reloadSettingsFromDisk() {
             auto file = directory / L"settings.json";
             if (std::filesystem::exists(file)) {
                 auto stored = Object::Parse(readJson(file));
-                for (auto pair : stored) {
-                    if (pair.Value().ValueType() == JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource"))
-                        continue;
-                    if (pair.Key() == L"IslandModuleOrder") {
-                        try {
-                            if (pair.Value().ValueType() != JsonValueType::Null) {
-                                validateOrder(pair.Value().GetArray());
-                                next.SetNamedValue(pair.Key(), normalizeOrder(pair.Value().GetArray()));
-                                continue;
-                            }
-                        } catch (...) {
-                            continue;
-                        }
-                    } else if (pair.Key() == L"CapsuleCornerRadius" &&
-                               pair.Value().ValueType() == JsonValueType::Null) {
-                        continue;
-                    } else if (next.HasKey(pair.Key()) &&
-                               next.Lookup(pair.Key()).ValueType() != pair.Value().ValueType()) {
-                        continue;
-                    }
-                    next.SetNamedValue(pair.Key(), pair.Value());
-                }
-                try {
-                    Sounds::migrate(next, stored);
-                } catch (...) {}
-                try {
-                    migrateMedia(next);
-                } catch (...) {}
-                auto motion = next.GetNamedObject(L"Motion", defaults().GetNamedObject(L"Motion"));
-                try {
-                    next.SetNamedValue(L"TransportTheme", str(transportTheme(field(next, L"TransportTheme"))));
-                } catch (...) {
-                    next.SetNamedValue(L"TransportTheme", str(L"Layered"));
-                }
-                if (auto style = field(next, L"TaskbarStyle"); style != L"Transparent" && style != L"Pill")
-                    next.SetNamedValue(L"TaskbarStyle", str(L"Transparent"));
-                if (auto align = field(next, L"TaskbarDockAlign");
-                    align != L"Free" && align != L"Auto" && align != L"Left" && align != L"Right")
-                    next.SetNamedValue(L"TaskbarDockAlign", str(L"Free"));
-                if (auto hidden = field(next, L"HiddenDisplay");
-                    hidden != L"None" && hidden != L"Strip" && hidden != L"Mini")
-                    next.SetNamedValue(L"HiddenDisplay", str(L"None"));
-                next.SetNamedValue(L"TaskbarPosition",
-                                   num(std::clamp(next.GetNamedNumber(L"TaskbarPosition", 18.), 0., 100.)));
-                next.SetNamedValue(L"TaskbarWidth",
-                                   num(std::clamp(next.GetNamedNumber(L"TaskbarWidth", 340.), 220., 640.)));
-                double capRadius = next.GetNamedNumber(L"CapsuleCornerRadius", 21.);
-                next.SetNamedValue(L"CapsuleCornerRadius", num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
-                next.SetNamedValue(L"AlertTimingMultiplier", num(a11y::clampTimingMultiplier(
-                                                                 next.GetNamedNumber(L"AlertTimingMultiplier", 1.0))));
-                try {
-                    validateLayout(next.GetNamedObject(L"MusicCustomLayout"));
-                } catch (...) {
-                    next.SetNamedValue(L"MusicCustomLayout", defaultLayout());
-                }
-                try {
-                    curveOf(motion.TryLookup(L"Curve"));
-                } catch (...) {
-                    motion.SetNamedValue(L"Curve", nil());
-                }
-                auto spring = motion.GetNamedObject(L"Spring", Object{});
-                for (auto key : {L"Radius", L"Duration", L"CollapseDuration"})
-                    if (motion.HasKey(key)) {
-                        try {
-                            motion.GetNamedNumber(key);
-                        } catch (...) {
-                            motion.Remove(key);
-                        }
-                    }
-                for (auto key : {L"Stiffness", L"Damping", L"Mass"})
-                    if (spring.HasKey(key)) {
-                        try {
-                            spring.GetNamedNumber(key);
-                        } catch (...) {
-                            spring.Remove(key);
-                        }
-                    }
-                bool quotaCfgMigrated = false;
-                bool quotaProfilesMigrated = false;
-                auto protectedQuotaCfg = AiQuotaMonitor::protectConfigSecrets(
-                    next.GetNamedObject(L"AiQuotaMonitor", Object{}), &quotaCfgMigrated);
-                auto protectedQuotaSources = AiQuotaMonitor::protectProfilesSecrets(
-                    next.GetNamedArray(L"AiQuotaSources", Array{}), &quotaProfilesMigrated);
-                if (quotaCfgMigrated || quotaProfilesMigrated) {
-                    next.SetNamedValue(L"AiQuotaMonitor", protectedQuotaCfg);
-                    next.SetNamedValue(L"AiQuotaSources", protectedQuotaSources);
+                bool needsPersist = false;
+                loadAndNormalizeSettings(stored, next, needsPersist);
+                if (needsPersist) {
                     try {
                         saveJson(file, next);
                     } catch (...) {}

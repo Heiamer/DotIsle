@@ -140,11 +140,46 @@ func TestImAggregatorAndFileShelfWiring(t *testing.T) {
 	}
 
 	fs := app.fileShelfConfig()
-	fs.TransferMode = "move"
+	fs.Mode = "move"
 	fs.MaxItems = 64
 	app.saveFileShelfConfig(fs)
-	if cmds[len(cmds)-1] != "setShelfConfig" || lastPayload["transferMode"] != "move" || lastPayload["maxItems"] != 64 {
+	if cmds[len(cmds)-1] != "setShelfConfig" || lastPayload["mode"] != "move" || lastPayload["maxItems"] != 64 || lastPayload["showPreviewBadge"] != true {
 		t.Fatalf("unexpected setShelfConfig command/payload: %v %#v", cmds, lastPayload)
+	}
+}
+
+func TestSavePrefsSkipsOverwriteWhenInvalidPrefs(t *testing.T) {
+	app := newTestApp(t)
+	app.Data = t.TempDir()
+	app.InvalidPrefs = true
+	prefsPath, _, _ := prefs.Paths(app.Data)
+	corrupt := []byte("{broken preferences json")
+	if err := os.WriteFile(prefsPath, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.Prefs.Dark = true
+	app.savePrefs()
+
+	got, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(corrupt) {
+		t.Fatalf("corrupted preferences.json was overwritten: got %q, want %q", got, corrupt)
+	}
+}
+
+func TestLoadStartupSettingsWithUTF8BOM(t *testing.T) {
+	app := newTestApp(t)
+	app.Data = t.TempDir()
+	app.startupSettingsLoaded = false
+	raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"StartupSignatureEnabled":false,"WidgetSystemEnabled":false}`)...)
+	if err := os.WriteFile(filepath.Join(app.Data, "settings.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.LoadStartupSettings()
+	if app.startupSignatureEnabled || !app.startupWidgetsOff {
+		t.Fatalf("LoadStartupSettings with UTF-8 BOM failed: sig=%v widgetsOff=%v", app.startupSignatureEnabled, app.startupWidgetsOff)
 	}
 }
 

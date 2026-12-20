@@ -384,7 +384,6 @@ var islandSearchCategory = settingCategory{
 				{131, "MusicGlowMode", "音乐光晕方式", "柔和呼吸 音乐律动 glow mode", "MusicGlowMode", 0},
 				{131, "MotionDuration", "动效时长", "动画时长 duration", "MotionDuration", 0},
 				{131, "MotionCollapseDuration", "收起时长", "收起动画 collapse duration", "MotionCollapseDuration", 0},
-				{131, "MotionGap", "卡片间距", "间距 motion gap", "MotionGap", 0},
 				{131, "SpringMass", "弹簧质量", "物理 弹簧 mass", "SpringMass", 0},
 				{131, "SpringStiffness", "弹簧刚度", "物理 弹簧 stiffness", "SpringStiffness", 0},
 				{131, "SpringDamping", "弹簧阻尼", "物理 弹簧 damping", "SpringDamping", 0},
