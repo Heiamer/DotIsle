@@ -179,6 +179,10 @@ func TestCalendarSyncWiringAndValidation(t *testing.T) {
 }
 
 func TestConfigBackupImportAndResetTriggerReloadSettings(t *testing.T) {
+	prevLang := i18n.Locale()
+	t.Cleanup(func() {
+		i18n.SetLanguage(prevLang)
+	})
 	app := newTestApp(t)
 	app.Data = t.TempDir()
 	settingsPath := filepath.Join(app.Data, "settings.json")
