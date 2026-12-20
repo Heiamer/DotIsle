@@ -1,0 +1,1112 @@
+#!/usr/bin/env python3
+r"""DotIsle 全链路最严格实机 E2E 校验套件（支持 Windows CI 实跑与跨平台单测）。
+
+核心校验维度：
+1. 三态启动真进程 E2E（LyricIsland.exe 及可选/必需 LyricIsland.Center.exe）：
+   - 状态 A：全新零配置（隔离空目录启动存活、无崩溃退出码、优雅退出）；
+   - 状态 B：旧版配置升级（预置旧版 settings.json，平滑加载且保留用户关键配置）；
+   - 状态 C：畸形/损坏 settings.json（容错启动不崩溃，退出前后损坏文件 SHA-256 与字节内容 100% 不变）。
+2. 双进程真机联调（当提供 --center-exe 或开启 --require-center 时执行）：
+   - LyricIsland.Center.exe --lyrics-worker 无头模式启动、存活与优雅退出；
+   - LyricIsland.Center.exe --page=<route>（默认 general 等多路由）启动与优雅退出；
+   - 同时拉起 LyricIsland.exe 与 LyricIsland.Center.exe，校验 Named Pipe
+     （默认 \\.\pipe\LyricIsland.Native.Settings.v1）连接探测/双向配置同步与双进程零僵尸残留优雅退出。
+3. 打包产物完整性与零残留门禁：
+   - 校验产物目录必需二进制、Assets/Locales/ 有效 JSON、Assets/ 字体与图标资源；
+   - 严禁产物中残留 DotIsle.Center.Native.exe 或 yoga 动态库/残留文件；
+   - 可选 --check-repo-zero-residue 扫描仓库源码/构建/CI 是否残留历史原生控制中心或 Yoga 依赖（默认关闭）。
+4. 自动输出 Markdown 详细报告到 --summary-out 与 GITHUB_STEP_SUMMARY。
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PIPE_NAME = "LyricIsland.Native.Settings.v1"
+DEFAULT_CENTER_ROUTES = ("general", "appearance", "lyrics")
+
+LEGACY_SETTINGS_SEED: dict[str, Any] = {
+    "SettingsTheme": "Dark",
+    "Language": "zh-CN",
+    "OffsetMilliseconds": -250,
+    "IslandSizeMode": "Compact",
+    "AutoStart": False,
+    "AutoCheckUpdatesEnabled": False,
+    "GestureTutorialSeen": True,
+    "LegacyCompatibilityMarker": "v5.5-user-pref",
+}
+
+LEGACY_PRESERVED_KEYS: tuple[str, ...] = (
+    "SettingsTheme",
+    "OffsetMilliseconds",
+    "IslandSizeMode",
+    "AutoStart",
+)
+
+CORRUPT_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "OffsetMilliseconds": [corrupted_json\x00\xff\n'
+
+ARTIFACT_FORBIDDEN_NAME_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("DotIsle.Center.Native", re.compile(r"dotisle\.center\.native", re.IGNORECASE)),
+    ("yoga library/residue", re.compile(r"(^|[._-])yoga([._-]|core|\.dll|\.lib|\.pdb|\.exe|$)", re.IGNORECASE)),
+)
+
+REPO_RESIDUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Cpp/control-center", re.compile(r"Cpp[/\\]control-center", re.IGNORECASE)),
+    ("DotIsle.Center.Native", re.compile(r"DotIsle\.Center\.Native", re.IGNORECASE)),
+    ("facebook/yoga", re.compile(r"facebook/yoga", re.IGNORECASE)),
+    ("yoga::yogacore", re.compile(r"yoga::yogacore", re.IGNORECASE)),
+    ("YGNode", re.compile(r"\bYGNode\w*")),
+    ("find_package(yoga", re.compile(r"find_package\s*\(\s*yoga\b", re.IGNORECASE)),
+    ("FetchContent_Declare(yoga", re.compile(r"FetchContent_Declare\s*\(\s*yoga\b", re.IGNORECASE)),
+)
+
+REPO_RESIDUE_EXEMPT_FILES: frozenset[str] = frozenset(
+    {
+        "tools/pr_gate.py",
+        "tests/test_pr_gate.py",
+        "tests/qa_full_e2e_gate.py",
+        "tests/test_qa_full_e2e_gate.py",
+    }
+)
+
+REPO_SCAN_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".py",
+        ".yml",
+        ".yaml",
+        ".cmake",
+        ".txt",
+        ".json",
+        ".cmd",
+        ".bat",
+        ".ps1",
+        ".sh",
+        ".go",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".cxx",
+        ".h",
+        ".hpp",
+    }
+)
+
+REPO_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "__pycache__",
+        "node_modules",
+        "build-native",
+        "build-ninja",
+        "publish",
+    }
+)
+
+FONT_EXTENSIONS: frozenset[str] = frozenset({".ttf", ".otf", ".ttc", ".woff", ".woff2"})
+ICON_EXTENSIONS: frozenset[str] = frozenset({".ico", ".png", ".svg"})
+
+
+class ManagedProcess(Protocol):
+    pid: int
+
+    def poll(self) -> int | None: ...
+
+    def terminate(self) -> None: ...
+
+    def kill(self) -> None: ...
+
+    def wait(self, timeout: float | None = None) -> int: ...
+
+
+ProcessLauncher = Callable[[list[str], dict[str, str], Path | None], ManagedProcess]
+PipeRequester = Callable[[str, str, Any, float], dict[str, Any]]
+
+
+@dataclass
+class CaseResult:
+    case_id: str
+    category: str
+    status: str  # "PASS", "FAIL", "SKIP"
+    duration_s: float
+    detail: str = ""
+
+
+@dataclass
+class GateConfig:
+    island_exe: Path | None = None
+    center_exe: Path | None = None
+    require_center: bool = False
+    artifact_dir: Path | None = None
+    pipe_name: str = DEFAULT_PIPE_NAME
+    center_routes: tuple[str, ...] = DEFAULT_CENTER_ROUTES
+    startup_hold_s: float = 2.5
+    shutdown_timeout_s: float = 6.0
+    pipe_timeout_s: float = 8.0
+    check_repo_zero_residue: bool = False
+    repo_root: Path = REPO_ROOT
+    summary_out: Path | None = None
+    work_dir: Path | None = None
+
+
+@dataclass
+class SuiteReport:
+    results: list[CaseResult] = field(default_factory=list)
+    total_duration_s: float = 0.0
+    environment: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def passed_count(self) -> int:
+        return sum(1 for r in self.results if r.status == "PASS")
+
+    @property
+    def failed_count(self) -> int:
+        return sum(1 for r in self.results if r.status == "FAIL")
+
+    @property
+    def skipped_count(self) -> int:
+        return sum(1 for r in self.results if r.status == "SKIP")
+
+    @property
+    def passed(self) -> bool:
+        return self.failed_count == 0
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    return sha256_bytes(path.read_bytes())
+
+
+def default_process_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> ManagedProcess:
+    kwargs: dict[str, Any] = {
+        "env": env,
+        "cwd": str(cwd) if cwd else None,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def default_pipe_request(pipe_path: str, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+    """通过 Windows Named Pipe 发送换行分隔 JSON 请求并返回应答。"""
+    if sys.platform != "win32":
+        raise RuntimeError(f"Named Pipe IPC 仅支持在 Windows 平台执行：{pipe_path}")
+
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    kernel.WaitNamedPipeW.restype = wintypes.BOOL
+    kernel.PeekNamedPipe.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel.PeekNamedPipe.restype = wintypes.BOOL
+
+    deadline = time.monotonic() + timeout_s
+    stream = None
+    while True:
+        if kernel.WaitNamedPipeW(pipe_path, 150):
+            try:
+                stream = open(pipe_path, "r+b", buffering=0)
+                break
+            except OSError:
+                pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"无法连接 Named Pipe：{pipe_path}（命令 {command}）")
+        time.sleep(0.05)
+
+    with stream:
+        packet = json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False) + "\n"
+        stream.write(packet.encode("utf-8"))
+        response = bytearray()
+        read_deadline = time.monotonic() + timeout_s
+        while time.monotonic() < read_deadline:
+            available = ctypes.c_ulong()
+            if not kernel.PeekNamedPipe(
+                msvcrt.get_osfhandle(stream.fileno()),
+                None,
+                0,
+                None,
+                ctypes.byref(available),
+                None,
+            ):
+                err = ctypes.get_last_error()
+                raise OSError(err, f"PeekNamedPipe failed with Win32 error {err}")
+            if available.value:
+                chunk = stream.read(min(available.value, 65536))
+                if chunk:
+                    response.extend(chunk)
+                    if b"\n" in response:
+                        line = response.split(b"\n", 1)[0]
+                        return json.loads(line.decode("utf-8", "replace"))
+            time.sleep(0.01)
+
+    raise TimeoutError(f"等待 Named Pipe 应答超时：{pipe_path}（命令 {command}）")
+
+
+def _build_isolated_env(data_dir: Path, pipe_name: str) -> dict[str, str]:
+    env = dict(os.environ)
+    env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
+    env["LYRICISLAND_TEST_PIPE"] = pipe_name
+    env["DOTISLE_CENTER_IDLE_EXIT"] = "1"
+    return env
+
+
+def _is_crash_exit_code(code: int | None) -> bool:
+    if code is None or code == 0:
+        return False
+    # Windows NTSTATUS crash codes (0xC0000005 etc.) appear as large unsigned or negative ints
+    if code < 0:
+        return True
+    if code >= 0x80000000:
+        return True
+    return code != 0
+
+
+def _graceful_stop(proc: ManagedProcess, timeout_s: float) -> tuple[bool, int | None, str]:
+    """优雅终止进程并确认无僵尸残留。"""
+    if proc.poll() is not None:
+        return True, proc.poll(), "进程在终止前已自行退出"
+
+    try:
+        proc.terminate()
+    except OSError as exc:
+        return False, proc.poll(), f"terminate() 失败：{exc}"
+
+    try:
+        rc = proc.wait(timeout=timeout_s)
+        return True, rc, f"优雅退出完成（exit={rc}）"
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            rc = proc.wait(timeout=3.0)
+            return False, rc, f"超过 {timeout_s:.1f}s 未优雅退出，已强制 kill（exit={rc}）"
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            return False, proc.poll(), f"强制 kill 后仍存在残留：{exc}"
+
+
+def _run_process_lifecycle(
+    *,
+    cmd: list[str],
+    env: dict[str, str],
+    cwd: Path | None,
+    hold_s: float,
+    shutdown_timeout_s: float,
+    launcher: ProcessLauncher,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[bool, str]:
+    proc = launcher(cmd, env, cwd)
+    try:
+        deadline = time.monotonic() + max(0.0, hold_s)
+        step = min(0.1, max(0.01, hold_s / 5.0)) if hold_s > 0 else 0.0
+        while True:
+            early_rc = proc.poll()
+            if early_rc is not None:
+                if _is_crash_exit_code(early_rc):
+                    return False, f"进程启动后异常提前退出（exit={early_rc}）"
+                return False, f"进程未持续存活即退出（exit={early_rc}）"
+            if time.monotonic() >= deadline:
+                break
+            sleep_fn(step)
+
+        stopped_cleanly, rc, stop_note = _graceful_stop(proc, shutdown_timeout_s)
+        if not stopped_cleanly:
+            return False, stop_note
+        if proc.poll() is None:
+            return False, "退出后进程仍处于存活/僵尸残留状态"
+        return True, f"存活 {hold_s:.2f}s 无崩溃，{stop_note}（pid={proc.pid}, rc={rc}）"
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+
+
+def prepare_state_a_dir(base_dir: Path) -> Path:
+    """状态 A：全新零配置隔离目录。"""
+    state_dir = base_dir / "state_a_zero_config"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    return state_dir
+
+
+def prepare_state_b_dir(base_dir: Path, seed: dict[str, Any] | None = None) -> tuple[Path, Path, dict[str, Any]]:
+    """状态 B：旧版配置升级隔离目录。"""
+    state_dir = base_dir / "state_b_legacy_upgrade"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    payload = dict(seed if seed is not None else LEGACY_SETTINGS_SEED)
+    settings_path = state_dir / "settings.json"
+    settings_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return state_dir, settings_path, payload
+
+
+def prepare_state_c_dir(base_dir: Path, raw_bytes: bytes = CORRUPT_SETTINGS_BYTES) -> tuple[Path, Path, str]:
+    """状态 C：畸形/损坏 settings.json 隔离目录，返回 (dir, settings_path, expected_sha256)。"""
+    state_dir = base_dir / "state_c_corrupt_settings"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = state_dir / "settings.json"
+    settings_path.write_bytes(raw_bytes)
+    return state_dir, settings_path, sha256_bytes(raw_bytes)
+
+
+def verify_corrupt_settings_untouched(
+    settings_path: Path, expected_bytes: bytes, expected_sha256: str
+) -> tuple[bool, str]:
+    if not settings_path.is_file():
+        return False, f"损坏配置文件在运行后被删除：{settings_path}"
+    actual_bytes = settings_path.read_bytes()
+    actual_sha256 = sha256_bytes(actual_bytes)
+    if actual_sha256 != expected_sha256 or actual_bytes != expected_bytes:
+        return (
+            False,
+            f"损坏配置文件被覆写！预期 SHA-256={expected_sha256}（{len(expected_bytes)}B），"
+            f"实际 SHA-256={actual_sha256}（{len(actual_bytes)}B）",
+        )
+    return True, f"损坏文件 SHA-256 与字节内容 100% 保持原样（{actual_sha256[:16]}..., {len(actual_bytes)}B）"
+
+
+def verify_legacy_settings_preserved(settings_path: Path, expected_seed: dict[str, Any]) -> tuple[bool, str]:
+    if not settings_path.is_file():
+        return False, f"旧版配置文件升级后丢失：{settings_path}"
+    try:
+        loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, f"旧版配置文件升级后无法解析为合法 JSON：{exc}"
+    if not isinstance(loaded, dict):
+        return False, "旧版配置文件升级后根结构不再是 JSON 对象"
+
+    missing_or_changed: list[str] = []
+    for key in LEGACY_PRESERVED_KEYS:
+        if key not in expected_seed:
+            continue
+        if loaded.get(key) != expected_seed[key]:
+            missing_or_changed.append(f"{key}: expected={expected_seed[key]!r}, actual={loaded.get(key)!r}")
+    if missing_or_changed:
+        return False, "旧版用户关键配置未保留：" + "; ".join(missing_or_changed)
+    return True, f"旧版配置平滑升级且 {len(LEGACY_PRESERVED_KEYS)} 项关键用户配置完好保留"
+
+
+def run_three_state_startup_checks(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[CaseResult]:
+    results: list[CaseResult] = []
+    if config.island_exe is None:
+        results.append(
+            CaseResult(
+                case_id="startup-three-state",
+                category="三态启动 E2E",
+                status="SKIP",
+                duration_s=0.0,
+                detail="未指定 --island-exe，跳过三态启动真进程校验",
+            )
+        )
+        return results
+
+    if not config.island_exe.is_file():
+        results.append(
+            CaseResult(
+                case_id="startup-three-state",
+                category="三态启动 E2E",
+                status="FAIL",
+                duration_s=0.0,
+                detail=f"指定的 LyricIsland.exe 不存在：{config.island_exe}",
+            )
+        )
+        return results
+
+    exe = config.island_exe
+    cwd = exe.parent
+
+    # 状态 A：全新零配置
+    t0 = time.monotonic()
+    state_a_dir = prepare_state_a_dir(work_dir)
+    env_a = _build_isolated_env(state_a_dir, f"{config.pipe_name}.StateA.{os.getpid()}")
+    ok_a, detail_a = _run_process_lifecycle(
+        cmd=[str(exe), "--startup"],
+        env=env_a,
+        cwd=cwd,
+        hold_s=config.startup_hold_s,
+        shutdown_timeout_s=config.shutdown_timeout_s,
+        launcher=launcher,
+        sleep_fn=sleep_fn,
+    )
+    results.append(
+        CaseResult(
+            case_id="startup-state-a-zero-config",
+            category="三态启动 E2E",
+            status="PASS" if ok_a else "FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=detail_a,
+        )
+    )
+
+    # 状态 B：旧版配置升级
+    t0 = time.monotonic()
+    state_b_dir, settings_b, seed_b = prepare_state_b_dir(work_dir)
+    env_b = _build_isolated_env(state_b_dir, f"{config.pipe_name}.StateB.{os.getpid()}")
+    ok_b_run, detail_b_run = _run_process_lifecycle(
+        cmd=[str(exe), "--startup"],
+        env=env_b,
+        cwd=cwd,
+        hold_s=config.startup_hold_s,
+        shutdown_timeout_s=config.shutdown_timeout_s,
+        launcher=launcher,
+        sleep_fn=sleep_fn,
+    )
+    if ok_b_run:
+        ok_b_preserve, detail_b_preserve = verify_legacy_settings_preserved(settings_b, seed_b)
+        ok_b = ok_b_preserve
+        detail_b = f"{detail_b_run}；{detail_b_preserve}"
+    else:
+        ok_b = False
+        detail_b = detail_b_run
+    results.append(
+        CaseResult(
+            case_id="startup-state-b-legacy-upgrade",
+            category="三态启动 E2E",
+            status="PASS" if ok_b else "FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=detail_b,
+        )
+    )
+
+    # 状态 C：畸形/损坏 settings.json
+    t0 = time.monotonic()
+    state_c_dir, settings_c, expected_sha = prepare_state_c_dir(work_dir, CORRUPT_SETTINGS_BYTES)
+    env_c = _build_isolated_env(state_c_dir, f"{config.pipe_name}.StateC.{os.getpid()}")
+    ok_c_run, detail_c_run = _run_process_lifecycle(
+        cmd=[str(exe), "--startup"],
+        env=env_c,
+        cwd=cwd,
+        hold_s=config.startup_hold_s,
+        shutdown_timeout_s=config.shutdown_timeout_s,
+        launcher=launcher,
+        sleep_fn=sleep_fn,
+    )
+    ok_c_hash, detail_c_hash = verify_corrupt_settings_untouched(settings_c, CORRUPT_SETTINGS_BYTES, expected_sha)
+    ok_c = ok_c_run and ok_c_hash
+    detail_c = f"{detail_c_run}；{detail_c_hash}"
+    results.append(
+        CaseResult(
+            case_id="startup-state-c-corrupt-immutable",
+            category="三态启动 E2E",
+            status="PASS" if ok_c else "FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=detail_c,
+        )
+    )
+
+    return results
+
+
+def run_dual_process_checks(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    pipe_requester: PipeRequester = default_pipe_request,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[CaseResult]:
+    results: list[CaseResult] = []
+    if config.center_exe is None:
+        if config.require_center:
+            results.append(
+                CaseResult(
+                    case_id="dual-center-required",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=0.0,
+                    detail="已开启 --require-center 但未提供 --center-exe",
+                )
+            )
+        else:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-suite",
+                    category="双进程真机联调",
+                    status="SKIP",
+                    duration_s=0.0,
+                    detail="未提供 --center-exe 且未开启 --require-center，跳过双进程联调",
+                )
+            )
+        return results
+
+    if not config.center_exe.is_file():
+        results.append(
+            CaseResult(
+                case_id="dual-center-exists",
+                category="双进程真机联调",
+                status="FAIL",
+                duration_s=0.0,
+                detail=f"指定的 LyricIsland.Center.exe 不存在：{config.center_exe}",
+            )
+        )
+        return results
+
+    center_exe = config.center_exe
+    center_cwd = center_exe.parent
+
+    # 2a. --lyrics-worker 无头模式
+    t0 = time.monotonic()
+    worker_dir = work_dir / "center_lyrics_worker"
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    worker_env = _build_isolated_env(worker_dir, f"{config.pipe_name}.Worker.{os.getpid()}")
+    ok_w, detail_w = _run_process_lifecycle(
+        cmd=[str(center_exe), "--lyrics-worker"],
+        env=worker_env,
+        cwd=center_cwd,
+        hold_s=config.startup_hold_s,
+        shutdown_timeout_s=config.shutdown_timeout_s,
+        launcher=launcher,
+        sleep_fn=sleep_fn,
+    )
+    results.append(
+        CaseResult(
+            case_id="center-lyrics-worker",
+            category="双进程真机联调",
+            status="PASS" if ok_w else "FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=detail_w,
+        )
+    )
+
+    # 2b. --page=<route> 多路由拉起与优雅退出
+    for route in config.center_routes:
+        t0 = time.monotonic()
+        route_dir = work_dir / f"center_page_{route}"
+        route_dir.mkdir(parents=True, exist_ok=True)
+        route_env = _build_isolated_env(route_dir, f"{config.pipe_name}.Page.{route}.{os.getpid()}")
+        ok_r, detail_r = _run_process_lifecycle(
+            cmd=[str(center_exe), f"--page={route}"],
+            env=route_env,
+            cwd=center_cwd,
+            hold_s=config.startup_hold_s,
+            shutdown_timeout_s=config.shutdown_timeout_s,
+            launcher=launcher,
+            sleep_fn=sleep_fn,
+        )
+        results.append(
+            CaseResult(
+                case_id=f"center-page-{route}",
+                category="双进程真机联调",
+                status="PASS" if ok_r else "FAIL",
+                duration_s=time.monotonic() - t0,
+                detail=detail_r,
+            )
+        )
+
+    # 2c. 双进程同时拉起 + Named Pipe 探测/双向配置同步 + 无僵尸残留
+    if config.island_exe is None or not config.island_exe.is_file():
+        results.append(
+            CaseResult(
+                case_id="dual-process-named-pipe-sync",
+                category="双进程真机联调",
+                status="SKIP" if not config.require_center else "FAIL",
+                duration_s=0.0,
+                detail="缺少有效的 --island-exe，无法执行双进程 Named Pipe 联调",
+            )
+        )
+        return results
+
+    t0 = time.monotonic()
+    dual_dir = work_dir / "dual_process_ipc"
+    dual_dir.mkdir(parents=True, exist_ok=True)
+    pipe_name = config.pipe_name
+    pipe_path = f"\\\\.\\pipe\\{pipe_name}"
+    dual_env = _build_isolated_env(dual_dir, pipe_name)
+
+    island_proc: ManagedProcess | None = None
+    center_proc: ManagedProcess | None = None
+    try:
+        island_proc = launcher([str(config.island_exe), "--startup"], dual_env, config.island_exe.parent)
+        sleep_fn(min(1.0, config.startup_hold_s))
+        if island_proc.poll() is not None:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=time.monotonic() - t0,
+                    detail=f"LyricIsland.exe 在双进程联调阶段提前退出（exit={island_proc.poll()}）",
+                )
+            )
+            return results
+
+        center_proc = launcher([str(center_exe), "--page=general"], dual_env, center_cwd)
+        sleep_fn(min(1.0, config.startup_hold_s))
+        if center_proc.poll() is not None:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=time.monotonic() - t0,
+                    detail=f"LyricIsland.Center.exe 在双进程联调阶段提前退出（exit={center_proc.poll()}）",
+                )
+            )
+            return results
+
+        # Named Pipe state 探测与双向配置同步
+        state_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
+        if not isinstance(state_resp, dict) or state_resp.get("success") is not True:
+            raise RuntimeError(f"Named Pipe state 探测失败：{state_resp}")
+
+        upd_resp = pipe_requester(
+            pipe_path,
+            "update",
+            {"key": "SettingsTheme", "value": "Dark"},
+            config.pipe_timeout_s,
+        )
+        if not isinstance(upd_resp, dict) or upd_resp.get("success") is not True:
+            raise RuntimeError(f"Named Pipe update 双向配置同步失败：{upd_resp}")
+
+        verify_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
+        synced_theme = (
+            (verify_resp.get("settings") or {}).get("SettingsTheme") if isinstance(verify_resp, dict) else None
+        )
+        if synced_theme != "Dark":
+            raise RuntimeError(f"双向配置同步回读不一致：expected='Dark', actual={synced_theme!r}")
+
+        ok_stop_center, rc_c, note_c = _graceful_stop(center_proc, config.shutdown_timeout_s)
+        ok_stop_island, rc_i, note_i = _graceful_stop(island_proc, config.shutdown_timeout_s)
+        if not (ok_stop_center and ok_stop_island):
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=time.monotonic() - t0,
+                    detail=f"双进程优雅退出异常：center=({note_c}), island=({note_i})",
+                )
+            )
+        else:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="PASS",
+                    duration_s=time.monotonic() - t0,
+                    detail=(
+                        f"Named Pipe `{pipe_path}` 探测与 SettingsTheme='Dark' 双向同步通过，"
+                        f"双进程优雅退出无残留（center_rc={rc_c}, island_rc={rc_i}）"
+                    ),
+                )
+            )
+    except Exception as exc:
+        results.append(
+            CaseResult(
+                case_id="dual-process-named-pipe-sync",
+                category="双进程真机联调",
+                status="FAIL",
+                duration_s=time.monotonic() - t0,
+                detail=f"双进程 Named Pipe 联调异常：{exc}",
+            )
+        )
+    finally:
+        for proc in (center_proc, island_proc):
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+
+    return results
+
+
+def run_artifact_integrity_checks(config: GateConfig) -> list[CaseResult]:
+    results: list[CaseResult] = []
+    if config.artifact_dir is None:
+        results.append(
+            CaseResult(
+                case_id="artifact-integrity",
+                category="产物完整性与零残留",
+                status="SKIP",
+                duration_s=0.0,
+                detail="未指定 --artifact-dir，跳过打包产物完整性校验",
+            )
+        )
+        return results
+
+    artifact_dir = config.artifact_dir
+    if not artifact_dir.is_dir():
+        results.append(
+            CaseResult(
+                case_id="artifact-dir-exists",
+                category="产物完整性与零残留",
+                status="FAIL",
+                duration_s=0.0,
+                detail=f"指定的产物目录不存在：{artifact_dir}",
+            )
+        )
+        return results
+
+    # 3a. 必需二进制检查
+    t0 = time.monotonic()
+    missing_bins: list[str] = []
+    island_bin = artifact_dir / "LyricIsland.exe"
+    if not island_bin.is_file() or island_bin.stat().st_size == 0:
+        missing_bins.append("LyricIsland.exe")
+    center_bin = artifact_dir / "LyricIsland.Center.exe"
+    if config.require_center and (not center_bin.is_file() or center_bin.stat().st_size == 0):
+        missing_bins.append("LyricIsland.Center.exe")
+
+    if missing_bins:
+        results.append(
+            CaseResult(
+                case_id="artifact-required-binaries",
+                category="产物完整性与零残留",
+                status="FAIL",
+                duration_s=time.monotonic() - t0,
+                detail="产物目录缺少必需可执行文件或文件为空：" + ", ".join(missing_bins),
+            )
+        )
+    else:
+        present = ["LyricIsland.exe"]
+        if center_bin.is_file() and center_bin.stat().st_size > 0:
+            present.append("LyricIsland.Center.exe")
+        results.append(
+            CaseResult(
+                case_id="artifact-required-binaries",
+                category="产物完整性与零残留",
+                status="PASS",
+                duration_s=time.monotonic() - t0,
+                detail="必需二进制完整：" + ", ".join(present),
+            )
+        )
+
+    # 3b. Assets/Locales/ JSON 校验
+    t0 = time.monotonic()
+    locales_dir = artifact_dir / "Assets" / "Locales"
+    locale_errors: list[str] = []
+    valid_locales: list[str] = []
+    if not locales_dir.is_dir():
+        locale_errors.append(f"缺少目录：{locales_dir}")
+    else:
+        json_files = sorted(locales_dir.glob("*.json"))
+        if not json_files:
+            locale_errors.append("Assets/Locales/ 下未发现任何 .json 语言包")
+        for jf in json_files:
+            try:
+                parsed = json.loads(jf.read_text(encoding="utf-8"))
+                if not isinstance(parsed, dict) or not parsed:
+                    locale_errors.append(f"{jf.name} 不是非空 JSON 对象")
+                else:
+                    valid_locales.append(f"{jf.name}({len(parsed)} keys)")
+            except (OSError, json.JSONDecodeError) as exc:
+                locale_errors.append(f"{jf.name} JSON 解析失败：{exc}")
+
+    results.append(
+        CaseResult(
+            case_id="artifact-locales-json",
+            category="产物完整性与零残留",
+            status="PASS" if not locale_errors else "FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=("语言包校验通过：" + ", ".join(valid_locales)) if not locale_errors else "; ".join(locale_errors),
+        )
+    )
+
+    # 3c. Assets/ 字体与图标资源检查
+    t0 = time.monotonic()
+    assets_dir = artifact_dir / "Assets"
+    fonts: list[str] = []
+    icons: list[str] = []
+    if assets_dir.is_dir():
+        for item in assets_dir.rglob("*"):
+            if not item.is_file():
+                continue
+            ext = item.suffix.lower()
+            if ext in FONT_EXTENSIONS:
+                fonts.append(str(item.relative_to(artifact_dir)))
+            if ext in ICON_EXTENSIONS:
+                icons.append(str(item.relative_to(artifact_dir)))
+
+    asset_missing: list[str] = []
+    if not fonts:
+        asset_missing.append("Assets/ 下未发现字体资源（.ttf/.otf/.ttc/.woff/.woff2）")
+    if not icons:
+        asset_missing.append("Assets/ 下未发现图标资源（.ico/.png/.svg）")
+
+    results.append(
+        CaseResult(
+            case_id="artifact-fonts-and-icons",
+            category="产物完整性与零残留",
+            status="PASS" if not asset_missing else "FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=(
+                f"资源完备：字体 {len(fonts)} 个，图标 {len(icons)} 个"
+                if not asset_missing
+                else "; ".join(asset_missing)
+            ),
+        )
+    )
+
+    # 3d. 产物零残留门禁（严禁 DotIsle.Center.Native.exe 或 yoga 动态库/残留文件）
+    t0 = time.monotonic()
+    residues: list[str] = []
+    for item in sorted(artifact_dir.rglob("*")):
+        rel = item.relative_to(artifact_dir).as_posix()
+        name = item.name
+        for label, pattern in ARTIFACT_FORBIDDEN_NAME_PATTERNS:
+            if pattern.search(name) or pattern.search(rel):
+                residues.append(f"{rel}（命中 {label}）")
+                break
+
+    results.append(
+        CaseResult(
+            case_id="artifact-zero-residue",
+            category="产物完整性与零残留",
+            status="PASS" if not residues else "FAIL",
+            duration_s=time.monotonic() - t0,
+            detail=(
+                "产物目录零历史残留（无 DotIsle.Center.Native 或 yoga 相关文件）"
+                if not residues
+                else "检测到禁止残留文件：" + ", ".join(residues)
+            ),
+        )
+    )
+
+    return results
+
+
+def run_repo_zero_residue_check(config: GateConfig) -> CaseResult:
+    if not config.check_repo_zero_residue:
+        return CaseResult(
+            case_id="repo-zero-residue",
+            category="仓库源码零残留扫描",
+            status="SKIP",
+            duration_s=0.0,
+            detail="未开启 --check-repo-zero-residue（默认关闭，待 PR #181 合入后由 CI 开启）",
+        )
+
+    t0 = time.monotonic()
+    root = config.repo_root
+    findings: list[str] = []
+
+    cc_dir = root / "Cpp" / "control-center"
+    if cc_dir.exists():
+        findings.append("目录仍存在：Cpp/control-center/")
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in REPO_SKIP_DIRS]
+        base = Path(dirpath)
+        for fname in filenames:
+            fpath = base / fname
+            rel = fpath.relative_to(root).as_posix()
+            if rel in REPO_RESIDUE_EXEMPT_FILES:
+                continue
+            if fpath.suffix.lower() not in REPO_SCAN_EXTENSIONS and fname != "CMakeLists.txt":
+                continue
+            try:
+                content = fpath.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for label, pattern in REPO_RESIDUE_PATTERNS:
+                if pattern.search(content):
+                    findings.append(f"{rel}（命中 {label}）")
+                    break
+
+    return CaseResult(
+        case_id="repo-zero-residue",
+        category="仓库源码零残留扫描",
+        status="PASS" if not findings else "FAIL",
+        duration_s=time.monotonic() - t0,
+        detail=(
+            "仓库源码/构建/CI 零历史残留"
+            if not findings
+            else f"检测到 {len(findings)} 处历史残留：" + "; ".join(findings[:20])
+        ),
+    )
+
+
+def run_full_e2e_suite(
+    config: GateConfig,
+    *,
+    launcher: ProcessLauncher = default_process_launcher,
+    pipe_requester: PipeRequester = default_pipe_request,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> SuiteReport:
+    started = time.monotonic()
+    env_info = {
+        "平台": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "Python": platform.python_version(),
+        "执行时间 (UTC)": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "LyricIsland.exe": str(config.island_exe) if config.island_exe else "(未指定)",
+        "LyricIsland.Center.exe": str(config.center_exe) if config.center_exe else "(未指定)",
+        "产物目录": str(config.artifact_dir) if config.artifact_dir else "(未指定)",
+    }
+
+    results: list[CaseResult] = []
+
+    if config.work_dir is not None:
+        config.work_dir.mkdir(parents=True, exist_ok=True)
+        work_root = config.work_dir
+        results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
+        results.extend(
+            run_dual_process_checks(
+                config,
+                work_root,
+                launcher=launcher,
+                pipe_requester=pipe_requester,
+                sleep_fn=sleep_fn,
+            )
+        )
+    else:
+        with tempfile.TemporaryDirectory(prefix="dotisle-full-e2e-") as tmp:
+            work_root = Path(tmp)
+            results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
+            results.extend(
+                run_dual_process_checks(
+                    config,
+                    work_root,
+                    launcher=launcher,
+                    pipe_requester=pipe_requester,
+                    sleep_fn=sleep_fn,
+                )
+            )
+
+    results.extend(run_artifact_integrity_checks(config))
+    results.append(run_repo_zero_residue_check(config))
+
+    return SuiteReport(
+        results=results,
+        total_duration_s=time.monotonic() - started,
+        environment=env_info,
+    )
+
+
+def render_markdown_summary(report: SuiteReport) -> str:
+    verdict = "PASSED（全链路 E2E 校验通过）" if report.passed else "FAILED（存在失败用例）"
+    lines: list[str] = [
+        "## DotIsle 全链路实机 E2E 校验报告",
+        "",
+        f"- **总结论**: {verdict}",
+        f"- **统计**: 通过 `{report.passed_count}` / 失败 `{report.failed_count}` / 跳过 `{report.skipped_count}` / 总计 `{len(report.results)}`",
+        f"- **总耗时**: `{report.total_duration_s:.2f}s`",
+        "",
+        "### 执行环境",
+        "",
+    ]
+    for k, v in report.environment.items():
+        lines.append(f"- **{k}**: `{v}`")
+
+    lines.extend(
+        [
+            "",
+            "### 逐项用例矩阵",
+            "",
+            "| 用例编号 | 类别 | 状态 | 耗时 (s) | 实测详情 |",
+            "| --- | --- | --- | ---: | --- |",
+        ]
+    )
+    for item in report.results:
+        safe_detail = item.detail.replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| `{item.case_id}` | {item.category} | {item.status} | {item.duration_s:.2f} | {safe_detail} |")
+
+    return "\n".join(lines) + "\n"
+
+
+def write_summary_files(markdown: str, *, summary_out: Path | None, github_step_summary: str | None) -> None:
+    if summary_out is not None:
+        summary_out.parent.mkdir(parents=True, exist_ok=True)
+        summary_out.write_text(markdown, encoding="utf-8")
+    if github_step_summary:
+        step_path = Path(github_step_summary)
+        step_path.parent.mkdir(parents=True, exist_ok=True)
+        with step_path.open("a", encoding="utf-8") as fh:
+            fh.write(markdown)
+            if not markdown.endswith("\n"):
+                fh.write("\n")
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="DotIsle 全链路最严格实机 E2E 校验套件")
+    parser.add_argument("--island-exe", type=Path, default=None, help="LyricIsland.exe 路径")
+    parser.add_argument("--center-exe", type=Path, default=None, help="LyricIsland.Center.exe 路径")
+    parser.add_argument(
+        "--require-center", action="store_true", help="强制要求 LyricIsland.Center.exe 存在并完成双进程联调"
+    )
+    parser.add_argument("--artifact-dir", type=Path, default=None, help="打包/发布产物目录路径")
+    parser.add_argument("--pipe", default=DEFAULT_PIPE_NAME, help=f"Named Pipe 名称（默认 {DEFAULT_PIPE_NAME}）")
+    parser.add_argument(
+        "--center-routes",
+        default=",".join(DEFAULT_CENTER_ROUTES),
+        help="控制中心 --page=<route> 逗号分隔路由列表",
+    )
+    parser.add_argument("--startup-hold-seconds", type=float, default=2.5, help="进程启动后存活观察秒数")
+    parser.add_argument("--shutdown-timeout-seconds", type=float, default=6.0, help="优雅退出超时秒数")
+    parser.add_argument("--pipe-timeout-seconds", type=float, default=8.0, help="Named Pipe 探测超时秒数")
+    parser.add_argument(
+        "--check-repo-zero-residue",
+        action="store_true",
+        help="扫描仓库源码/构建/CI 是否残留 Cpp/control-center、DotIsle.Center.Native 或 yoga（默认关闭）",
+    )
+    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="仓库根目录")
+    parser.add_argument("--summary-out", type=Path, default=None, help="输出 Markdown 详细报告路径")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    routes = tuple(r.strip() for r in args.center_routes.split(",") if r.strip()) or DEFAULT_CENTER_ROUTES
+
+    config = GateConfig(
+        island_exe=args.island_exe,
+        center_exe=args.center_exe,
+        require_center=args.require_center,
+        artifact_dir=args.artifact_dir,
+        pipe_name=args.pipe,
+        center_routes=routes,
+        startup_hold_s=args.startup_hold_seconds,
+        shutdown_timeout_s=args.shutdown_timeout_seconds,
+        pipe_timeout_s=args.pipe_timeout_seconds,
+        check_repo_zero_residue=args.check_repo_zero_residue,
+        repo_root=args.repo_root,
+        summary_out=args.summary_out,
+    )
+
+    report = run_full_e2e_suite(config)
+    markdown = render_markdown_summary(report)
+    sys.stdout.write(markdown)
+    write_summary_files(
+        markdown,
+        summary_out=config.summary_out,
+        github_step_summary=os.environ.get("GITHUB_STEP_SUMMARY"),
+    )
+    return 0 if report.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

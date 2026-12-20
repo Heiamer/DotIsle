@@ -1,5 +1,6 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
+#include "activity.h"
 #include "music.h"
 #define DOTISLE_SINGLE_POINTER_EMBEDDED_TEST
 #include "single_pointer_test.cpp"
@@ -22,6 +23,7 @@ int main() {
     // 验收 1：紧凑模式尺寸不越界（同时开启全部 6 个微件，收起态宽度严格 <= 288px，高度锁死 42px）
     {
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::CompactPager;
         cfg.idleContent = IdleContent::WidgetPager;
         for (auto& w : cfg.widgets)
@@ -41,6 +43,7 @@ int main() {
     // 验收 2：长条模式上限与溢出（开启全部 6 个微件，最多渲染 strip_max_tiles 格，总宽 <= min(520, W*0.38)，多余项显示 +N）
     {
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripMaxTiles = 4;
         for (auto& w : cfg.widgets)
@@ -82,6 +85,7 @@ int main() {
     // 验收 4：长条媒体让位（播放音乐收缩为 TierS_Single 250x42；暂停 10s 后自动降级出 P2 恢复长条）
     {
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripCompressOnMedia = true;
         RuntimeInputs in;
@@ -133,6 +137,7 @@ int main() {
     {
         for (auto style : {LayoutStyle::CompactPager, LayoutStyle::InlineStrip}) {
             auto cfg = Config::defaults();
+            cfg.mode = Mode::AlwaysOn;
             cfg.layoutStyle = style;
             RuntimeInputs in;
             in.fullscreenSuppressed = true;
@@ -377,6 +382,7 @@ int main() {
               "18. parsePillBarTheme round-trip");
 
         auto cfg = Config::defaults();
+        cfg.mode = Mode::AlwaysOn;
         cfg.layoutStyle = LayoutStyle::InlineStrip;
         cfg.stripStyle = StripStyle::PillGrouped;
         PillBarMetrics metrics{};
@@ -506,10 +512,95 @@ int main() {
               "21. light Monet tints pastel background while preserving high-contrast dark text");
     }
 
+    // 验收 22：默认 ActiveOnly 空载隐藏，有音乐活动时立即显现
+    {
+        Config defaultConstructed{};
+        auto cfg = Config::defaults();
+        CHECK(defaultConstructed.mode == Mode::ActiveOnly, "22. Config{} defaults to ActiveOnly");
+        CHECK(cfg.mode == Mode::ActiveOnly, "22. Config::defaults() defaults to ActiveOnly");
+
+        RuntimeInputs idleIn{};
+        auto fpIdle = resolveIslandFrameState(1000, idleIn, cfg);
+        CHECK(fpIdle.shape == Shape::Hidden && fpIdle.pacing == Pacing::Stopped,
+              "22. ActiveOnly hides and stops when idle");
+
+        RuntimeInputs activeIn{};
+        activeIn.liveActivities.push_back(
+            LiveActivity{L"m1", L"music", L"Song", L"Artist", 20, true, true, true, 0, 0.25f});
+        auto fpActive = resolveIslandFrameState(1000, activeIn, cfg);
+        CHECK(fpActive.shape == Shape::TierS_Single && fpActive.targetWidthDip == 250.f &&
+                  fpActive.targetHeightDip == 42.f,
+              "22. ActiveOnly reveals TierS_Single 250x42 immediately on active music");
+    }
+
+    // 验收 23：复用 satellite_policy.h 的 hasValidSatelliteContent 与 Activity::hasSatellite 拦截空卫星并放行有效卫星
+    {
+        using island::Activity;
+        using island::hasValidSatelliteContent;
+
+        // 拦截：resident / 空 inbox / clipboard / 空 quota / 空 secondary
+        CHECK(!hasValidSatelliteContent(L"", L"1", 50, 50), "23. empty secondary rejected");
+        CHECK(!hasValidSatelliteContent(L"resident", L"CPU", 40, -1), "23. resident satellite rejected");
+        CHECK(!hasValidSatelliteContent(L"inbox", L"", -1, -1), "23. empty inbox satellite rejected");
+        CHECK(!hasValidSatelliteContent(L"clipboard", L"3", -1, -1), "23. clipboard satellite rejected");
+        CHECK(!hasValidSatelliteContent(L"quota", L"", -1, -1), "23. empty quota satellite rejected");
+
+        // 放行：有效 quota / inbox / music
+        CHECK(hasValidSatelliteContent(L"quota", L"AI", 42, 42), "23. quota with label and percent accepted");
+        CHECK(hasValidSatelliteContent(L"quota", L"", -1, 65), "23. quota with residentQuotaPct accepted");
+        CHECK(hasValidSatelliteContent(L"inbox", L"5", -1, -1), "23. inbox with unread count accepted");
+        CHECK(hasValidSatelliteContent(L"music", L"", -1, -1), "23. music satellite accepted");
+
+        // Activity::hasSatellite() 端到端一致性校验
+        Activity act{};
+        act.satelliteEnabled = true;
+        act.mini = false;
+
+        act.secondary = L"resident";
+        act.satelliteLabel = L"12:00";
+        act.satellitePercent = 50;
+        CHECK(!act.hasSatellite(), "23. Activity::hasSatellite rejects resident");
+
+        act.secondary = L"inbox";
+        act.satelliteLabel.clear();
+        act.satellitePercent = -1;
+        CHECK(!act.hasSatellite(), "23. Activity::hasSatellite rejects empty inbox");
+
+        act.secondary = L"clipboard";
+        act.satelliteLabel = L"2";
+        CHECK(!act.hasSatellite(), "23. Activity::hasSatellite rejects clipboard");
+
+        act.secondary = L"quota";
+        act.satelliteLabel.clear();
+        act.satellitePercent = -1;
+        act.residentQuotaPct = -1;
+        CHECK(!act.hasSatellite(), "23. Activity::hasSatellite rejects empty quota");
+
+        act.residentQuotaPct = 42;
+        act.satellitePercent = 42;
+        act.satelliteLabel = L"AI";
+        CHECK(act.hasSatellite(), "23. Activity::hasSatellite accepts valid quota");
+
+        act.secondary = L"inbox";
+        act.satelliteLabel = L"3";
+        act.satellitePercent = -1;
+        CHECK(act.hasSatellite(), "23. Activity::hasSatellite accepts valid inbox");
+
+        act.secondary = L"music";
+        act.satelliteLabel.clear();
+        CHECK(act.hasSatellite(), "23. Activity::hasSatellite accepts valid music");
+
+        act.mini = true;
+        CHECK(!act.hasSatellite(), "23. Activity::hasSatellite disabled in mini mode");
+        act.mini = false;
+        act.satelliteEnabled = false;
+        CHECK(!act.hasSatellite(), "23. Activity::hasSatellite disabled when satelliteEnabled=false");
+    }
+
     g_failures += runSinglePointerTests();
 
     if (g_failures == 0) {
-        std::puts("[PASS] All 21 DotIsle persistent mode and Plan A pill-bar acceptance checks passed.");
+        std::puts("[PASS] All 23 DotIsle persistent mode, Plan A pill-bar, and satellite acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

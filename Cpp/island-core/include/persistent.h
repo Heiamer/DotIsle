@@ -87,7 +87,7 @@ struct PillBarConfig {
 };
 
 struct Config {
-    Mode mode = Mode::AlwaysOn;
+    Mode mode = Mode::ActiveOnly;
     LayoutStyle layoutStyle = LayoutStyle::InlineStrip;
     StripStyle stripStyle = StripStyle::Stacked;
     EdgeAnchor edgePeekAnchor = EdgeAnchor::Top;
