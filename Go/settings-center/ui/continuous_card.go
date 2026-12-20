@@ -43,7 +43,7 @@ func continuousCardStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) 
 	fill := Col(0xFFFFFF)
 	border := AlphaCol(0x000000, 0.04)
 	if dark {
-		fill = Col(0x1C1C1E)
+		fill = Col(0x1A1A1A)
 		border = AlphaCol(0xFFFFFF, 0.13)
 	}
 	if highContrast {

@@ -141,7 +141,9 @@ func (a *App) applyPendingSettingScroll(c *ui.Context, viewportH float32) {
 }
 
 // settingsInShellView renders System Settings integrated inside the main
-// Shell60 content region so the persistent sidebar and header stay visible.
+// Shell60 content region as a flattened ColorOS 17 (suqi8/coui) single-column
+// workspace: 40dp full-pill search capsule + flat category/subcategory pills
+// + single-column grouped cards (no nested dual-sidebar).
 func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 	p := a.Palette
 	s := &p.Scheme
@@ -153,54 +155,136 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 	state := &a.settingsPanel
 	category, group, section := settingGroupForTab(settingLeaf(a.SettingsTab))
 	ts := textScale(c)
-	navW := min(float32(188)*min(ts, 1.3), max(float32(132), w*.26))
-	if w < 520 {
-		navW = min(navW, max(float32(124), w*.34))
-	}
+
 	panel := ui.Box(c).Key("settings-in-shell").Absolute().Left(0).Top(0).Width(w).Height(h).Label("点屿设置视图")
 	panel.Children(func() {
-		navBg := ui.Box(c).Absolute().Left(0).Top(0).Width(navW).Height(h).Radius(themes.RadiusCard60).
-			Background(Col(t.sidebar)).IgnoreInput(true)
-		if p.HighContrast {
-			navBg.Border(1, Col(t.border))
-		} else if t.dark {
-			navBg.Border(1, AlphaCol(0xFFFFFF, 0.13))
-		} else {
-			navBg.Border(1, AlphaCol(0x000000, 0.04))
-		}
-		a.settingsSidebar(c, t, navW, h, category, true)
+		top := float32(0)
 
-		x := navW + 20
-		if w < 520 {
-			x = navW + 12
+		// 1. 40dp full-pill COUI 17 search capsule (zero shadow, instant cross-category search).
+		searchH := max(themes.SearchCapsuleH60, LineHeight(themes.FontBodyM*ts)+14)
+		searchBox := ui.Box(c).Absolute().Left(0).Top(top).Width(w).Height(searchH).Radius(searchH / 2).
+			Background(Col(t.surface)).NoShadow().IgnoreInput(true)
+		if a.Palette.HighContrast {
+			searchBox.Border(1, Col(t.border))
+		} else if t.dark {
+			searchBox.Background(Col(t.inset)).Border(1, AlphaCol(0xFFFFFF, 0.12))
+		} else {
+			searchBox.Border(1, AlphaCol(0x000000, 0.05))
 		}
-		bodyW := max(float32(140), w-x)
-		top := float32(4)
-		subY := top + 26
-		nextTop := top + 54
-		if ts > 1.01 {
-			subY = top + LineHeight(16*ts) + 6
-			nextTop = subY + LineHeight(12*ts) + 12
+		icon60(c, "search", 16, top+(searchH-16)/2, 16, t.secondary).IgnoreInput(true)
+		old := state.query
+		inputH := max(float32(20), LineHeight(themes.FontBodyM*ts))
+		searchPh := i18n.Tr("搜索设置")
+		MinHitTarget(ui.TextInputBase(c, &state.query).Absolute().Left(40).Top(top).Width(max(float32(80), w-56)).Height(searchH).FixedLineHeight(inputH).
+			Placeholder(searchPh).Font(textFamily60(searchPh)).FontSize(themes.FontBodyM*ts).TextColor(Col(t.text)).Background(ui.Transparent).
+			Border(0, ui.Transparent).Label(searchPh).OnTextKey(func(k ui.TextKey) bool {
+			if k.Mods != 0 || k.Key != ui.KeyEnter {
+				return false
+			}
+			query := strings.TrimSpace(k.Text())
+			if items := a.searchSettingsItems(query); query != "" && len(items) != 0 {
+				state.query = ""
+				if items[0].targetID != "" {
+					a.openSettingsTarget(items[0].tab, items[0].targetID)
+				} else {
+					a.openSettings(items[0].tab)
+				}
+				return true
+			}
+			return false
+		}))
+		if old != state.query {
+			state.navScroll = ui.ScrollState{}
 		}
-		heading60(c, group.name, x, top, 16, t.text, bodyW)
-		label60(c, section.detail, x, subY, 12, t.secondary, 400, bodyW)
-		top = nextTop
+		top += searchH + 12
+
+		query := strings.TrimSpace(state.query)
+		if query != "" {
+			items := a.searchSettingsItems(query)
+			resultsH := max(float32(60), h-top)
+			ui.Scroll(c.Key("settings-search-results")).Absolute().Left(0).Top(top).Width(w).Height(resultsH).
+				Scrollbars(true).TrackScroll(&state.navScroll).Label("设置搜索结果").Children(func() {
+				if len(items) == 0 {
+					card60(c, t, 0, 0, w, 64, themes.RadiusCard60)
+					label60(c, "没有匹配的设置", 20, 22, themes.FontBodyM, t.secondary, 400, max(float32(80), w-40))
+					return
+				}
+				rowH := max(float32(52), LineHeight(themes.FontBodyM*ts)+26)
+				cardH := float32(len(items))*rowH + 12
+				ui.Box(c).Width(w).Height(cardH + 16).Role(ui.RoleNavigation).Label("设置搜索结果").Children(func() {
+					card60(c, t, 0, 0, w, cardH, themes.RadiusCard60)
+					for i, item := range items {
+						item := item
+						ry := float32(6) + float32(i)*rowH
+						if i > 0 {
+							rule60(c, t, 16, ry, w-32)
+						}
+						key := "settings-search-sec-" + strconv.Itoa(int(item.tab))
+						if item.targetID != "" {
+							key = "settings-search-ctrl-" + item.targetID
+						}
+						btn := ui.ButtonBase(c.Key(key)).Absolute().Left(6).Top(ry).Width(w - 12).Height(rowH).Radius(14).
+							Label("设置搜索结果 " + item.title).Cursor(ui.CursorPointer)
+						if btn.Hovered() {
+							btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+						}
+						couiPressMotion(c, t.reducedMotion, &btn, true, false, (w-12)*rowH)
+						if btn.Clicked() {
+							state.query = ""
+							if item.targetID != "" {
+								a.openSettingsTarget(item.tab, item.targetID)
+							} else {
+								a.openSettings(item.tab)
+							}
+						}
+						btn.Children(func() {
+							icon60(c, item.icon, 14, (rowH-16)/2, 16, t.blue).IgnoreInput(true)
+							subW := min((w-12)*0.40, textWidth60(item.subtitle, themes.FontBodyS*ts)+12)
+							rightLabel60(c, item.subtitle, (w-12)-34-subW, (rowH-LineHeight(themes.FontBodyS*ts))/2, subW, themes.FontBodyS, t.secondary, false).IgnoreInput(true)
+							ui.Box(c).Absolute().Left((w - 12) - 26).Top(0).Width(16).Height(rowH).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+								ui.Text(c, "›").FontSize(16 * ts).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
+							})
+							titleW := max(float32(80), (w-12)-42-34-subW-8)
+							label60(c, item.title, 40, (rowH-LineHeight(themes.FontBodyM*ts))/2, themes.FontBodyM, t.text, 500, titleW).IgnoreInput(true)
+						})
+					}
+				})
+			})
+			return
+		}
+
+		// 2. Flat COUI 17 category pill bar (eliminates nested dual-sidebar).
+		top = a.settingsCategoryBar(c, t, category, 0, top, w) + 10
+
+		// 3. Flat subcategory pill bar when category has multiple sections.
 		if len(group.sections) > 1 {
-			top = a.settingsSubcategories(c, t, group.sections, section.tab, x, top, bodyW) + 12
+			top = a.settingsSubcategories(c, t, group.sections, section.tab, 0, top, w) + 10
 		}
+
+		// 4. COUI 17 PreferenceCategory header + subtitle.
+		subY := top + 24
+		nextTop := top + 46
+		if ts > 1.01 {
+			subY = top + LineHeight(themes.FontHeadlineXS*ts) + 4
+			nextTop = subY + LineHeight(themes.FontBodyXS*ts) + 10
+		}
+		heading60(c, group.name+" · "+section.name, 4, top, themes.FontHeadlineXS, t.text, max(float32(120), w-8))
+		label60(c, section.detail, 4, subY, themes.FontBodyXS, t.secondary, 400, max(float32(120), w-8))
+		top = nextTop
+
 		bodyBottom := h
 		if section.tab == tabExtensions {
 			bodyBottom = h - extensionFooterHeight + 20
 		}
 		viewportH := max(0, bodyBottom-top)
 		clipH = float64(viewportH)
-		ui.Scroll(c.Key("settings-body-" + strconv.Itoa(int(section.tab)))).Absolute().Left(x - 3).Top(top).
-			Width(bodyW + 6).Height(viewportH).Scrollbars(true).TrackScroll(&state.scroll).
+		ui.Scroll(c.Key("settings-body-" + strconv.Itoa(int(section.tab)))).Absolute().Left(-3).Top(top).
+			Width(w + 6).Height(viewportH).Scrollbars(true).TrackScroll(&state.scroll).
 			Label("设置选项").Children(func() {
-			ui.Box(c).Width(bodyW + 3).Height(state.bodyHeight).Children(func() {
+			ui.Box(c).Width(w + 3).Height(state.bodyHeight).Children(func() {
 				clear(state.targetY)
 				clear(state.targetH)
-				height := a.settingsBody(c, &p, section.tab, 3, 5, bodyW-6) + 16
+				height := a.settingsBody(c, &p, section.tab, 3, 5, w-6) + 16
 				if state.bodyHeight != height {
 					state.bodyHeight = height
 					c.AnimationFrame()
@@ -209,9 +293,64 @@ func (a *App) settingsInShellView(c *ui.Context, t *tokens60, w, h float32) {
 			})
 		})
 		if section.tab == tabExtensions {
-			a.extensionFooter(c, t, x, bodyBottom, bodyW)
+			a.extensionFooter(c, t, 0, bodyBottom, w)
 		}
 	})
+}
+
+func (a *App) settingsCategoryBar(c *ui.Context, t *tokens60, active int, x, y, w float32) float32 {
+	ts := textScale(c)
+	pillH := max(float32(34), LineHeight(themes.FontBodyS*ts)+12)
+	left := x
+	hc := c.Preferences().HighContrast || a.Palette.HighContrast || t.spec.BorderSurface.Alpha >= 0.99
+	for i, cat := range settingsCategories {
+		tab := cat.sections[0].tab
+		selected := i == active
+		labelText := cat.name
+		bw := min(w, textWidth60(labelText, themes.FontBodyS*ts)+42)
+		if left > x && left+bw > x+w {
+			left, y = x, y+pillH+6
+		}
+		e := ui.ButtonBase(c.Key("settings-cat-" + strconv.Itoa(i))).Absolute().Left(left).Top(y).
+			Width(bw).Height(pillH).Radius(pillH / 2).Role(ui.RoleTab).
+			Label("设置分类 " + cat.name).AccessSelected(selected).Cursor(ui.CursorPointer)
+		if selected {
+			e.Current(ui.CurrentPage)
+			if hc {
+				e.Background(Col(t.controlSelected)).Border(1, Col(t.border))
+			} else {
+				e.Background(Col(t.surface)).Border(1, AlphaCol(t.blue, 0.35))
+			}
+		} else if e.Hovered() {
+			e.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		} else {
+			e.Background(Col(t.surface))
+			if hc {
+				e.Border(1, Col(t.border))
+			} else if t.dark {
+				e.Border(1, AlphaCol(0xFFFFFF, 0.10))
+			} else {
+				e.Border(1, AlphaCol(0x000000, 0.04))
+			}
+		}
+		couiPressMotion(c, t.reducedMotion, &e, true, true, bw*pillH)
+		if e.Clicked() && !selected {
+			a.openSettings(tab)
+		}
+		ink, weight := t.secondary, 500
+		if selected {
+			ink, weight = t.blue, 600
+		} else if e.Hovered() {
+			ink = t.text
+		}
+		e.Children(func() {
+			icon60(c, cat.icon, 12, (pillH-15)/2, 15, ink).IgnoreInput(true)
+			labelY := max(float32(3), (pillH-LineHeight(themes.FontBodyS*ts))/2)
+			label60(c, labelText, 32, labelY, themes.FontBodyS, ink, weight, max(float32(40), bw-40)).IgnoreInput(true)
+		})
+		left += bw + 6
+	}
+	return y + pillH
 }
 
 func (a *App) settingsSidebar(c *ui.Context, t *tokens60, w, h float32, active int, compact bool) {

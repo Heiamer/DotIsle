@@ -11,13 +11,13 @@ import (
 
 const (
 	UIFont                = "Segoe UI Variable, Segoe UI Variable Text, Segoe UI, Noto Sans SC, Microsoft YaHei UI, sans-serif"
-	CardRadius    float32 = 20
+	CardRadius    float32 = 24
 	FieldRadius   float32 = 12
 	ButtonRadius  float32 = 20
-	OverlayRadius float32 = 20
+	OverlayRadius float32 = 24
 )
 
-// surfaceStyle 将常规控件、小卡片与文本框统一为 ColorOS 17 零阴影分层表面。
+// surfaceStyle 将常规控件、小卡片与文本框统一为 ColorOS 17 (suqi8/coui) 零阴影分层表面。
 func surfaceStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) {
 	e.Radius(radius).NoShadow()
 	if p != nil && p.HighContrast {
@@ -33,13 +33,13 @@ func surfaceStyle(e *ui.Element, p *Palette, rgb uint32, radius float32) {
 	} else {
 		fill := Col(rgb)
 		if p != nil && rgb == p.Scheme.Container {
-			fill = Col(0x1C1C1E)
+			fill = Col(0x1A1A1A)
 		}
 		e.Background(fill).Border(1, AlphaCol(0xFFFFFF, 0.13))
 	}
 }
 
-// overlayStyle 为弹窗、悬浮面板提供 ColorOS 17 洁净浮层表面。
+// overlayStyle 为弹窗、悬浮面板提供 ColorOS 17 (suqi8/coui) 洁净浮层表面（浅 #FFFFFF / 深 #1E1E1E）。
 func overlayStyle(e *ui.Element, p *Palette) {
 	e.Radius(OverlayRadius).NoShadow()
 	elevationStyle(e, p, elevationDialog)
@@ -48,7 +48,7 @@ func overlayStyle(e *ui.Element, p *Palette) {
 		return
 	}
 	if p != nil && p.Dark {
-		e.Background(Col(0x1C1C1E)).Border(1, AlphaCol(0xFFFFFF, 0.14))
+		e.Background(Col(0x1E1E1E)).Border(1, AlphaCol(0xFFFFFF, 0.14))
 	} else {
 		e.Background(Col(0xFFFFFF)).Border(1, AlphaCol(0x000000, 0.06))
 	}
@@ -61,9 +61,9 @@ func setupDialogStyle(e *ui.Element, p *Palette) {
 	if p.HighContrast {
 		return
 	}
-	fill := uint32(0xF6F7FA)
+	fill := uint32(0xFAFAFA)
 	if p.Dark {
-		fill = 0x15171D
+		fill = 0x1E1E1E
 	}
 	e.Background(Col(fill))
 }
@@ -73,9 +73,9 @@ func fieldStyle(e *ui.Element, p *Palette) {
 	if p != nil && p.HighContrast {
 		e.Background(Col(p.Scheme.Container)).Border(1, Col(p.Scheme.Outline))
 	} else if p != nil && p.Dark {
-		e.Background(Col(0x262629)).Border(1, AlphaCol(0xFFFFFF, 0.10))
+		e.Background(Col(0x242426)).Border(1, AlphaCol(0xFFFFFF, 0.10))
 	} else {
-		e.Background(Col(0xF0F1F3)).Border(0, ui.Transparent)
+		e.Background(Col(0xF0F1F2)).Border(0, ui.Transparent)
 	}
 	e.Font(UIFont).FontSize(14).TextColor(Col(p.Scheme.OnSurface)).
 		FocusRingColor(Col(p.Scheme.Primary)).FocusRingOffset(2)
@@ -88,7 +88,7 @@ func sliderVisual(c *ui.Context, p *Palette, w, h float32, fraction float64, ena
 	fillRGB := s.Primary
 	if !p.HighContrast {
 		if p.Dark {
-			trackFill = Col(0x262629)
+			trackFill = Col(0x242426)
 		} else {
 			trackFill = Col(0xE6E8EC)
 		}
@@ -138,7 +138,7 @@ func SegmentedKeyed(c *ui.Context, p *Palette, id string, x, y, w float32, label
 	if p.HighContrast {
 		track.Background(Col(s.SecondaryContainer)).Border(1, Col(s.Outline))
 	} else if p.Dark {
-		track.Background(Col(0x1C1C1E)).Border(1, AlphaCol(0xFFFFFF, 0.10))
+		track.Background(Col(0x1A1A1A)).Border(1, AlphaCol(0xFFFFFF, 0.10))
 	} else {
 		track.Background(Col(0xE5E7EB))
 	}

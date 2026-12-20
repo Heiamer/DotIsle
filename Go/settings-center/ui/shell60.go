@@ -502,9 +502,9 @@ func (a *App) header60(c *ui.Context, t *tokens60, sideW, contentLeft, w, h floa
 	title, subtitle := a.title60(page)
 	titleW := textWidth60(title, 21*ts)
 
-	searchW := float32(142)
+	searchW := float32(156)
 	if ts > 1.01 {
-		searchW = min(float32(240), max(float32(142), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
+		searchW = min(float32(248), max(float32(156), textWidth60("搜索", 13*ts)+textWidth60("Ctrl+K", 12*ts)+60))
 	}
 	right := w - 110
 	searchLeft := right - searchW
@@ -595,13 +595,13 @@ func (a *App) title60(page int) (string, string) {
 func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32, showPageActions bool) {
 	ts := textScale(c)
 	right := w - 110
-	searchW := float32(142)
-	searchH := float32(34)
+	searchW := float32(156)
+	searchH := themes.SearchCapsuleH60
 	if ts > 1.01 {
-		searchW = min(float32(240), max(float32(142), textWidth60("搜索", 12*ts)+textWidth60("Ctrl+K", 12*ts)+56))
-		searchH = max(float32(34), LineHeight(12*ts)+12)
+		searchW = min(float32(248), max(float32(156), textWidth60("搜索", 13*ts)+textWidth60("Ctrl+K", 12*ts)+60))
+		searchH = max(themes.SearchCapsuleH60, LineHeight(13*ts)+14)
 	}
-	a.headerSearchButton60(c, t, right-searchW, 15, searchW, searchH)
+	a.headerSearchButton60(c, t, right-searchW, 13, searchW, searchH)
 	if !showPageActions {
 		return
 	}
@@ -862,21 +862,68 @@ func textFamily60(_ string) string {
 }
 
 func card60(c *ui.Context, t *tokens60, x, y, w, h, radius float32) *ui.Element {
-	// ColorOS 17 grouped card: 20px super-rounded corners, zero shadow.
-	if radius <= 0 || radius <= 16 {
+	// ColorOS 17 (suqi8/coui) grouped card: 24dp super-rounded corners, zero shadow.
+	if radius <= 0 || radius <= 20 {
 		radius = themes.RadiusCard60
 	}
 	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(t.surface)).NoShadow()
 	if c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99 {
 		card.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	} else if t.dark {
-		// AMOLED Dark matte card: 1px subtle inner stroke (#21FFFFFF, in #1EFFFFFF-#24FFFFFF).
+		// AMOLED Dark matte card (#1A1A1A over #000000): 1px subtle inner stroke.
 		card.Border(1, AlphaCol(0xFFFFFF, 0.13))
 	} else {
-		// Light pure white card on #F0F1F3 canvas: ultra-clean subtle hairline, zero shadow.
+		// Light pure white card on #F0F1F2 canvas: ultra-clean subtle hairline, zero shadow.
 		card.Border(1, AlphaCol(0x000000, 0.04))
 	}
 	return &card
+}
+
+// preferenceCategory60 renders a ColorOS 17 (suqi8/coui) PreferenceCategory header
+// with 13sp secondary label and 8dp bottom rhythm before the grouped card.
+func preferenceCategory60(c *ui.Context, t *tokens60, title string, x, y, w float32) float32 {
+	ts := textScale(c)
+	label60(c, title, x+themes.CardMarginH60, y, themes.FontBodyS, t.secondary, 500, max(float32(80), w-themes.CardMarginH60*2))
+	return y + LineHeight(themes.FontBodyS*ts) + themes.PrefCategoryBottom60
+}
+
+// preferenceNavRow60 renders a ColorOS 17 single-row preference item with right-aligned
+// 13sp labelSecondary assignment value and optional chevron '›' (for sub-page rows only).
+func preferenceNavRow60(c *ui.Context, t *tokens60, key, title, assignment string, x, y, w, h float32, showChevron bool, onClick func()) {
+	ts := textScale(c)
+	btn := ui.ButtonBase(c.Key(key)).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).
+		Label(title).Cursor(ui.CursorPointer)
+	if btn.Pressed() {
+		if t.dark {
+			btn.Background(AlphaCol(0xFFFFFF, 0.20))
+		} else {
+			btn.Background(AlphaCol(0x000000, 0.12))
+		}
+	} else if btn.Hovered() {
+		btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+	}
+	couiPressMotion(c, t.reducedMotion, &btn, true, false, w*h)
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+	btn.Children(func() {
+		rightPad := float32(16)
+		if showChevron {
+			ui.Box(c).Absolute().Left(w - 28).Top(0).Width(16).Height(h).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+				ui.Text(c, "›").FontSize(16 * ts).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
+			})
+			rightPad = 32
+		}
+		assignW := float32(0)
+		if assignment != "" {
+			assignW = min(w*0.42, textWidth60(assignment, themes.FontBodyS*ts)+12)
+			assignY := max(float32(2), (h-LineHeight(themes.FontBodyS*ts))/2)
+			rightLabel60(c, assignment, w-rightPad-assignW, assignY, assignW, themes.FontBodyS, t.secondary, false).IgnoreInput(true)
+		}
+		titleW := max(float32(60), w-16-rightPad-assignW-8)
+		titleY := max(float32(2), (h-LineHeight(themes.FontBodyM*ts))/2)
+		label60(c, title, 16, titleY, themes.FontBodyM, t.text, 500, titleW).IgnoreInput(true)
+	})
 }
 
 func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
@@ -889,7 +936,11 @@ func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
 }
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
-	panel.Radius(themes.RadiusCard60).Background(Col(t.surface))
+	surface := t.surface
+	if t.dark && t.spec.BorderSurface.Alpha < 0.99 {
+		surface = 0x1E1E1E
+	}
+	panel.Radius(themes.RadiusCard60).Background(Col(surface))
 	if t.spec.BorderSurface.Alpha >= 0.99 {
 		panel.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).NoShadow()
 		return

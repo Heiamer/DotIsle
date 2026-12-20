@@ -2395,5 +2395,13 @@
   "center.file_shelf.preview_badge_desc": "在灵动岛紧凑态提示当前暂存文件数量。",
   "center.file_shelf.transfer_mode": "默认文件传输方式",
   "center.file_shelf.mode_copy": "复制文件",
-  "center.file_shelf.mode_move": "移动文件"
+  "center.file_shelf.mode_move": "移动文件",
+  "center.overview.status_running_strip": "灵动岛运行中 · 屏幕小条已开启",
+  "center.overview.status_running_idle": "灵动岛运行中 · 随时待命",
+  "center.overview.quick_all_settings": "全部设置",
+  "center.overview.quick_island_config": "灵动岛配置",
+  "center.overview.quick_theme_light": "浅色外观",
+  "center.overview.quick_theme_dark": "深色外观",
+  "center.overview.quick_strip_toggle": "常驻小条",
+  "center.persistent.allow_click_interact": "允许点击灵动岛交互"
 }

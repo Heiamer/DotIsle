@@ -266,6 +266,7 @@ func persistent60CardHeight(mode string, widgetCount int) float32 {
 	h += 56 + 14               // 总开关
 	h += 54 + 6 + 16 + 16      // 小条预览 + 说明
 	if mode != "active_only" {
+		h += 56 + 14                                              // 允许点击灵动岛交互开关
 		h += 22 + 22 + float32(widgetCount)*52 + 8 + 10 + 16 + 16 // 显示什么 + 排序说明 + 列表 + 提示
 		h += 22 + 36 + 8 + 16 + 16                                // 怎么显示
 		h += 22 + 36 + 8 + 16 + 16                                // 怎么打开待办和 AI 额度
@@ -336,6 +337,15 @@ func (a *App) islandPersistent60(c *ui.Context, t *tokens60, x, y, w float32) fl
 	iy += 16 + 16
 
 	if on {
+		// 2.5. 全局交互防误触开关（整合原三选一模式，默认开启点击交互，关闭则鼠标完全穿透）
+		allowClick := !persistentBool(cfg, "global_click_through", false)
+		persistentSwitchRow60(c, t, "pm-allow-click", "允许点击灵动岛交互", ix, iy, innerW, 56, allowClick, func() {
+			cfg["global_click_through"] = allowClick
+			persistentNormalizeWidgetModes(cfg)
+			a.commitPersistentConfig(cfg)
+		})
+		iy += 56 + 14
+
 		// 3. 显示什么？
 		label60(c, "小条上显示什么？", ix, iy, 13, t.text, 500, innerW)
 		iy += 22

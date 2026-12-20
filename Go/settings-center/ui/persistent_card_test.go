@@ -244,6 +244,25 @@ func TestIslandPersistent60CardDirectAccess(t *testing.T) {
 		t.Fatalf("todo enabled after second toggle = %v (found=%v), want false", enabled, ok)
 	}
 
+	// 全局防误触开关：默认允许点击交互（global_click_through=false），点击一次切换为穿透，再点恢复。
+	if persistentBool(app.persistentConfigSnapshot(), "global_click_through", true) {
+		t.Fatalf("expected global_click_through=false by default")
+	}
+	if err := tt.Click("允许点击灵动岛交互"); err != nil {
+		t.Fatalf("click allow click interact off: %v", err)
+	}
+	tt.Frame()
+	if !persistentBool(app.persistentConfigSnapshot(), "global_click_through", false) {
+		t.Fatalf("expected global_click_through=true after disabling click interaction")
+	}
+	if err := tt.Click("允许点击灵动岛交互"); err != nil {
+		t.Fatalf("click allow click interact on: %v", err)
+	}
+	tt.Frame()
+	if persistentBool(app.persistentConfigSnapshot(), "global_click_through", true) {
+		t.Fatalf("expected global_click_through=false after re-enabling click interaction")
+	}
+
 	// 总开关：点一下整行就能关闭，再点一下重新打开。
 	if err := tt.Click("在屏幕上显示小条"); err != nil {
 		t.Fatalf("click master switch off: %v", err)

@@ -66,7 +66,7 @@ func (a *App) paletteView(c *ui.Context, w, h float32) {
 			matches := a.paletteMatches()
 			ph := float32(68) + float32(max(1, min(maxVisible, len(matches))))*rowPitch
 			panel := ui.Box(c).Key("search-card").Absolute().Left(px).Top(py).Width(pw).Height(ph).Label("搜索卡片")
-			opticalOverlayStyle(c, &panel, &a.Palette, 20, false, a.opticalFlowAngle(315))
+			opticalOverlayStyle(c, &panel, &a.Palette, 24, false, a.opticalFlowAngle(315))
 			elevationStyle(&panel, &a.Palette, elevationPopover)
 			popoverMotion(c, &a.Palette, &panel)
 			_ = panel.Clicked()

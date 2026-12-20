@@ -77,8 +77,8 @@ func TestThemeDarkToggle(t *testing.T) {
 func TestPaletteOverride(t *testing.T) {
 	app := newTestApp(t)
 	pal := BuildPalette(&app.Prefs, app.settings(), app.State)
-	if pal.Scheme.Surface != 0xF0F1F3 {
-		t.Errorf("light surface = %06X, want F0F1F3", pal.Scheme.Surface)
+	if pal.Scheme.Surface != 0xF0F1F2 {
+		t.Errorf("light surface = %06X, want F0F1F2", pal.Scheme.Surface)
 	}
 	app.Prefs.Dark = true
 	pal = BuildPalette(&app.Prefs, app.settings(), app.State)

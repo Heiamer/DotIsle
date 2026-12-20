@@ -2395,5 +2395,13 @@
   "center.file_shelf.preview_badge_desc": "Display the staged file count badge on the compact island.",
   "center.file_shelf.transfer_mode": "Default Transfer Mode",
   "center.file_shelf.mode_copy": "Copy Files",
-  "center.file_shelf.mode_move": "Move Files"
+  "center.file_shelf.mode_move": "Move Files",
+  "center.overview.status_running_strip": "Island Active · Persistent Strip On",
+  "center.overview.status_running_idle": "Island Active · Ready",
+  "center.overview.quick_all_settings": "All Settings",
+  "center.overview.quick_island_config": "Island Setup",
+  "center.overview.quick_theme_light": "Light Mode",
+  "center.overview.quick_theme_dark": "Dark Mode",
+  "center.overview.quick_strip_toggle": "Status Strip",
+  "center.persistent.allow_click_interact": "Allow Clicking Island to Interact"
 }
