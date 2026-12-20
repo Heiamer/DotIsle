@@ -125,10 +125,14 @@ func TestLayoutGeometryMatrixPages(t *testing.T) {
 						subName := fmt.Sprintf("%s/%s/%s", pg.name, sc.name, vp.name)
 						t.Run(subName, func(t *testing.T) {
 							a := newLayoutInvariantApp(t, pg)
-							tt := ui.NewTester(a.View, vp.w, vp.h)
+							tt := ui.NewTesterWith(a.View, vp.w, vp.h, ui.TesterOptions{
+								Preferences: ui.Preferences{
+									TextScale:    sc.scale,
+									ReduceMotion: true,
+								},
+							})
 							tt.SetLocale(locale)
 							tt.SetScale(sc.scale)
-							tt.SetPreferences(ui.Preferences{TextScale: sc.scale})
 							// Two frames allow measured contentH/bodyHeight to settle into scroll containers.
 							tt.Frame()
 							tt.Frame()
@@ -361,10 +365,14 @@ func TestLayoutGeometryMatrixModals(t *testing.T) {
 								})
 							}
 
-							tt := ui.NewTester(modalHostView, vp.w, vp.h)
+							tt := ui.NewTesterWith(modalHostView, vp.w, vp.h, ui.TesterOptions{
+								Preferences: ui.Preferences{
+									TextScale:    sc.scale,
+									ReduceMotion: true,
+								},
+							})
 							tt.SetLocale(locale)
 							tt.SetScale(sc.scale)
-							tt.SetPreferences(ui.Preferences{TextScale: sc.scale})
 							tt.Frame()
 							tt.Frame()
 
