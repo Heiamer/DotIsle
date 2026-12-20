@@ -78,15 +78,26 @@ void testExtractShaForAsset() {
     using namespace island::updater_manifest;
     const std::string sha1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const std::string sha2 = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
-    const std::string manifest = "# DotIsle release checksums\n" + sha1 + "  DotIsle-5.6.3-Portable.7z\r\n" + sha2 +
-                                 " *publish/DotIsle-5.6.3-Setup.exe\n"
+    const std::string sha3 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    // First line starts with UTF-8 BOM (EF BB BF).
+    const std::string manifest = "\xEF\xBB\xBF" + sha1 + "  DotIsle-5.6.3-Portable.7z\r\n" + sha2 +
+                                 " *DotIsle-5.6.3-Setup.exe\n" + sha3 + "  \xE7\x82\xB9\xE5\xB1\xBF-5.6.3.7z\n" +
                                  "notahash  DotIsle-5.6.3-Broken.zip\n";
 
+    // UTF-8 BOM on first line must not break parsing.
     const auto got1 = extractShaForAsset(manifest, L"DotIsle-5.6.3-Portable.7z");
     CHECK(got1 == L"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 
-    const auto got2 = extractShaForAsset(manifest, L"dotisle-5.6.3-setup.exe");
+    // Exact filename match with leading '*' binary marker; uppercase SHA normalized to lowercase.
+    const auto got2 = extractShaForAsset(manifest, L"DotIsle-5.6.3-Setup.exe");
     CHECK(got2 == L"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+
+    // Case mismatch must not match (aligned with updater_sec::extractShaForAssetUtf8 exact match).
+    CHECK(extractShaForAsset(manifest, L"dotisle-5.6.3-setup.exe").empty());
+
+    // Non-ASCII UTF-8 asset name must round-trip cleanly.
+    const auto got3 = extractShaForAsset(manifest, L"点屿-5.6.3.7z");
+    CHECK(got3 == L"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210");
 
     CHECK(extractShaForAsset(manifest, L"DotIsle-5.6.3-Broken.zip").empty());
     CHECK(extractShaForAsset(manifest, L"Missing.7z").empty());

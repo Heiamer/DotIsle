@@ -112,6 +112,31 @@ void testRegistryLoader() {
     const auto badPathRes = loadExtensionsRegistry(baseDir);
     CHECK(!badPathRes.ok && badPathRes.entries.empty());
 
+    // 6. Chinese (UTF-8 multi-byte) path in extensions-v1.json must decode accurately without mojibake.
+    {
+        std::ofstream f(baseDir / "extensions-v1.json", std::ios::binary | std::ios::trunc);
+        f << R"({"plugins":[{"id":"com.dotisle.cn","path":"C:\\)"
+          << "\xE6\x8F\x92\xE4\xBB\xB6\\\\\xE7\x82\xB9\xE5\xB1\xBF\xE5\xB7\xA5\xE5\x85\xB7" << R"(","enabled":true}]})";
+    }
+    const auto cnRes = loadExtensionsRegistry(baseDir);
+    CHECK(cnRes.ok && cnRes.filePresent && cnRes.entries.size() == 1u);
+    CHECK(cnRes.entries[0].id == L"com.dotisle.cn");
+    CHECK(cnRes.entries[0].path == L"C:\\插件\\点屿工具");
+    CHECK(cnRes.entries[0].enabled);
+
+    // 7. utf8ToWide handles 4-byte emoji (UTF-16 surrogate pair / UTF-32) and replaces invalid sequences safely.
+    const std::wstring emoji = utf8ToWide("\xF0\x9F\x8E\xB5");
+    if constexpr (sizeof(wchar_t) == 2) {
+        CHECK(emoji.size() == 2u && emoji[0] == static_cast<wchar_t>(0xD83Du) &&
+              emoji[1] == static_cast<wchar_t>(0xDFB5u));
+    } else {
+        CHECK(emoji.size() == 1u && emoji[0] == static_cast<wchar_t>(0x1F3B5u));
+    }
+    const std::wstring badUtf8 = utf8ToWide(std::string_view("\xFF\xFE"
+                                                             "ok",
+                                                             4u));
+    CHECK(badUtf8 == L"\uFFFD\uFFFDok");
+
     std::filesystem::remove_all(baseDir, ec);
 }
 

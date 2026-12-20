@@ -191,8 +191,45 @@ inline bool parseUrl(const std::wstring& url, std::wstring& host, uint16_t& port
     return !host.empty();
 }
 
+inline std::string wideToUtf8(std::wstring_view wide) {
+    std::string out;
+    out.reserve(wide.size());
+    auto appendUtf8 = [&](uint32_t cp) {
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0x10FFFFu) {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    };
+    for (size_t i = 0; i < wide.size(); ++i) {
+        uint32_t cp = static_cast<uint32_t>(wide[i]);
+        if constexpr (sizeof(wchar_t) == 2) {
+            cp &= 0xFFFFu;
+            if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1u < wide.size()) {
+                const uint32_t lo = static_cast<uint32_t>(wide[i + 1u]) & 0xFFFFu;
+                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                    cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                    ++i;
+                }
+            }
+        }
+        appendUtf8(cp);
+    }
+    return out;
+}
+
 inline std::string extractShaForAssetUtf8(std::string_view manifest, std::string_view assetName) {
-    if (assetName.empty()) return {};
+    if (manifest.empty() || assetName.empty()) return {};
     auto isHex64 = [](std::string_view s) noexcept -> bool {
         if (s.size() != 64u) return false;
         for (char c : s) {
@@ -201,14 +238,7 @@ inline std::string extractShaForAssetUtf8(std::string_view manifest, std::string
         }
         return true;
     };
-    auto lowerAscii = [](std::string_view s) {
-        std::string out(s);
-        for (char& c : out) {
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        }
-        return out;
-    };
-    const std::string targetLower = lowerAscii(assetName);
+    auto isSpace = [](char c) noexcept -> bool { return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f'; };
 
     size_t start = 0;
     while (start < manifest.size()) {
@@ -216,39 +246,45 @@ inline std::string extractShaForAssetUtf8(std::string_view manifest, std::string
         if (end == std::string_view::npos) end = manifest.size();
         std::string_view line = manifest.substr(start, end - start);
         start = (end < manifest.size()) ? (end + 1u) : manifest.size();
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
-            line.remove_suffix(1);
-        while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
-            line.remove_prefix(1);
-        if (line.empty() || line.front() == '#') continue;
+
+        // Strip UTF-8 BOM (EF BB BF) to match updater_sec::extractShaForAssetUtf8.
+        if (line.size() >= 3u && static_cast<unsigned char>(line[0]) == 0xEFu &&
+            static_cast<unsigned char>(line[1]) == 0xBBu && static_cast<unsigned char>(line[2]) == 0xBFu) {
+            line.remove_prefix(3u);
+        }
+
+        while (!line.empty() && isSpace(line.front()))
+            line.remove_prefix(1u);
+        if (line.empty()) continue;
 
         size_t sep = 0;
-        while (sep < line.size() && line[sep] != ' ' && line[sep] != '\t')
+        while (sep < line.size() && !isSpace(line[sep]))
             ++sep;
         const std::string_view hash = line.substr(0, sep);
-        if (!isHex64(hash)) continue;
         std::string_view rest = line.substr(sep);
-        while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
-            rest.remove_prefix(1);
-        if (!rest.empty() && rest.front() == '*') rest.remove_prefix(1);
+        while (!rest.empty() && isSpace(rest.front()))
+            rest.remove_prefix(1u);
         if (rest.empty()) continue;
 
-        const size_t slash = rest.find_last_of("/\\");
-        const std::string_view fileName = (slash == std::string_view::npos) ? rest : rest.substr(slash + 1u);
-        if (lowerAscii(fileName) == targetLower) {
-            return lowerAscii(hash);
+        size_t nameEnd = 0;
+        while (nameEnd < rest.size() && !isSpace(rest[nameEnd]))
+            ++nameEnd;
+        std::string_view name = rest.substr(0, nameEnd);
+        if (!name.empty() && name.front() == '*') name.remove_prefix(1u);
+
+        if (name == assetName && isHex64(hash)) {
+            std::string out(hash);
+            for (char& c : out) {
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            }
+            return out;
         }
     }
     return {};
 }
 
 inline std::wstring extractShaForAsset(const std::string& manifest, const std::wstring& assetName) {
-    std::string utf8Name;
-    utf8Name.reserve(assetName.size());
-    for (wchar_t ch : assetName) {
-        if (ch < 0 || ch > 0x7F) return {};
-        utf8Name.push_back(static_cast<char>(ch));
-    }
+    const std::string utf8Name = wideToUtf8(assetName);
     const std::string hex = extractShaForAssetUtf8(manifest, utf8Name);
     std::wstring out;
     out.reserve(hex.size());

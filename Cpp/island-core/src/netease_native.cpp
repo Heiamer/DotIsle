@@ -1396,10 +1396,6 @@ std::optional<ModuleInfo> findCloudMusicDll(const NeteaseTarget& target) {
     return found[0];
 }
 
-std::optional<std::string> parsePlayId(std::span<const uint8_t> data, size_t ptrSize, const ProcessHandle& proc) {
-    return netease_pe::parsePlayId(data, ptrSize, proc);
-}
-
 struct Reader {
     NeteaseTarget target;
     ProcessHandle process;

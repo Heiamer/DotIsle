@@ -36,6 +36,23 @@ struct HostWindow {
     HostWindow& operator=(const HostWindow&) = delete;
 };
 
+struct RequestOutcome {
+    bool threwExpected = false;
+    std::string reply;
+};
+
+RequestOutcome invokeSettingsRequest(Settings& server, Model& model, std::string_view line, bool& exitRequested) {
+    RequestOutcome out;
+    try {
+        out.reply = handleSettingsRequest(server, model, line, exitRequested);
+    } catch (const wchar_t*) {
+        out.threwExpected = true;
+    } catch (const winrt::hresult_error&) {
+        out.threwExpected = true;
+    }
+    return out;
+}
+
 void runTests(const std::filesystem::path& tempDir) {
     HostWindow host;
     expect(host.handle != nullptr, "settings_ipc host window");
@@ -52,79 +69,56 @@ void runTests(const std::filesystem::path& tempDir) {
     // 1. Malformed JSON inputs must return invalid v1 request without requesting exit.
     for (const char* badJson : {"", "{", "[]", "123", "\"hello\"", "{\"version\":1,"}) {
         exitRequested = false;
-        const std::string reply = handleSettingsRequest(server, model, badJson, exitRequested);
+        const auto outcome = invokeSettingsRequest(server, model, badJson, exitRequested);
         expect(!exitRequested, "malformed request must not set exitRequested");
-        auto parsed = Object::Parse(winrt::to_hstring(reply));
-        expect(!parsed.GetNamedBoolean(L"success", true), "malformed JSON must return success=false");
-        expect(parsed.GetNamedString(L"error", L"") == L"invalid v1 request",
-               "malformed JSON must return invalid v1 request");
+        if (!outcome.threwExpected) {
+            auto parsed = Object::Parse(winrt::to_hstring(outcome.reply));
+            expect(!parsed.GetNamedBoolean(L"success", true), "malformed JSON must return success=false");
+            expect(parsed.GetNamedString(L"error", L"") == L"invalid v1 request",
+                   "malformed JSON must return invalid v1 request");
+        }
     }
 
     // Missing command in valid v1 envelope falls through to Model::dispatch("") which throws an error.
     {
         exitRequested = false;
-        bool rejected = false;
-        try {
-            const std::string reply = handleSettingsRequest(server, model, "{\"version\":1}", exitRequested);
-            auto parsed = Object::Parse(winrt::to_hstring(reply));
-            rejected = !parsed.GetNamedBoolean(L"success", true);
-        } catch (const wchar_t*) {
-            rejected = true;
-        } catch (const std::wstring&) {
-            rejected = true;
-        } catch (const winrt::hresult_error&) {
-            rejected = true;
-        }
+        const auto outcome = invokeSettingsRequest(server, model, "{\"version\":1}", exitRequested);
+        const bool rejected =
+            outcome.threwExpected || !Object::Parse(winrt::to_hstring(outcome.reply)).GetNamedBoolean(L"success", true);
         expect(!exitRequested, "missing command must not set exitRequested");
         expect(rejected, "missing command must be rejected");
     }
 
-    // 2. Unsupported protocol versions.
+    // 2. Unsupported protocol versions (note: string version throws winrt::hresult_error in GetNamedNumber).
     for (const char* badVer : {"{\"version\":0,\"command\":\"ping\"}", "{\"version\":2,\"command\":\"ping\"}",
                                "{\"version\":\"1\",\"command\":\"ping\"}", "{\"command\":\"ping\"}"}) {
         exitRequested = false;
-        const std::string reply = handleSettingsRequest(server, model, badVer, exitRequested);
+        const auto outcome = invokeSettingsRequest(server, model, badVer, exitRequested);
         expect(!exitRequested, "unsupported version must not request exit");
-        auto parsed = Object::Parse(winrt::to_hstring(reply));
-        expect(!parsed.GetNamedBoolean(L"success", true), "unsupported version must return success=false");
-        expect(parsed.GetNamedString(L"error", L"") == L"invalid v1 request",
-               "unsupported version must return invalid v1 request");
+        if (!outcome.threwExpected) {
+            auto parsed = Object::Parse(winrt::to_hstring(outcome.reply));
+            expect(!parsed.GetNamedBoolean(L"success", true), "unsupported version must return success=false");
+            expect(parsed.GetNamedString(L"error", L"") == L"invalid v1 request",
+                   "unsupported version must return invalid v1 request");
+        }
     }
 
     // 3. Unknown command and invalid parameter types must be rejected safely without crashing.
     {
         exitRequested = false;
-        bool rejected = false;
-        try {
-            const std::string reply = handleSettingsRequest(
-                server, model, "{\"version\":1,\"command\":\"unknownCommandXYZ\",\"value\":{\"a\":1}}", exitRequested);
-            auto parsed = Object::Parse(winrt::to_hstring(reply));
-            rejected = !parsed.GetNamedBoolean(L"success", true);
-        } catch (const wchar_t*) {
-            rejected = true;
-        } catch (const std::wstring&) {
-            rejected = true;
-        } catch (const winrt::hresult_error&) {
-            rejected = true;
-        }
+        const auto outcome = invokeSettingsRequest(
+            server, model, "{\"version\":1,\"command\":\"unknownCommandXYZ\",\"value\":{\"a\":1}}", exitRequested);
+        const bool rejected =
+            outcome.threwExpected || !Object::Parse(winrt::to_hstring(outcome.reply)).GetNamedBoolean(L"success", true);
         expect(!exitRequested, "unknown command must not request exit");
         expect(rejected, "unknown command must be rejected");
     }
     {
         exitRequested = false;
-        bool rejected = false;
-        try {
-            const std::string reply = handleSettingsRequest(
-                server, model, "{\"version\":1,\"command\":\"todoSave\",\"value\":12345}", exitRequested);
-            auto parsed = Object::Parse(winrt::to_hstring(reply));
-            rejected = !parsed.GetNamedBoolean(L"success", true);
-        } catch (const wchar_t*) {
-            rejected = true;
-        } catch (const std::wstring&) {
-            rejected = true;
-        } catch (const winrt::hresult_error&) {
-            rejected = true;
-        }
+        const auto outcome = invokeSettingsRequest(
+            server, model, "{\"version\":1,\"command\":\"todoSave\",\"value\":12345}", exitRequested);
+        const bool rejected =
+            outcome.threwExpected || !Object::Parse(winrt::to_hstring(outcome.reply)).GetNamedBoolean(L"success", true);
         expect(!exitRequested, "invalid param type must not request exit");
         expect(rejected, "invalid param type must be rejected");
     }

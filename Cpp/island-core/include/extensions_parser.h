@@ -110,8 +110,72 @@ struct RegistryLoadResult {
 inline std::wstring utf8ToWide(std::string_view s) {
     std::wstring out;
     out.reserve(s.size());
-    for (unsigned char ch : s) {
-        out.push_back(static_cast<wchar_t>(ch));
+    auto appendCodePoint = [&](uint32_t cp) {
+        if constexpr (sizeof(wchar_t) == 2) {
+            if (cp <= 0xFFFFu) {
+                out.push_back(static_cast<wchar_t>(cp));
+            } else {
+                const uint32_t v = cp - 0x10000u;
+                out.push_back(static_cast<wchar_t>(0xD800u + (v >> 10)));
+                out.push_back(static_cast<wchar_t>(0xDC00u + (v & 0x3FFu)));
+            }
+        } else {
+            out.push_back(static_cast<wchar_t>(cp));
+        }
+    };
+    auto isCont = [](unsigned char b) noexcept -> bool { return (b & 0xC0u) == 0x80u; };
+
+    size_t i = 0;
+    while (i < s.size()) {
+        const auto b0 = static_cast<unsigned char>(s[i]);
+        if (b0 < 0x80u) {
+            appendCodePoint(b0);
+            ++i;
+        } else if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1u < s.size() && isCont(static_cast<unsigned char>(s[i + 1u]))) {
+                const uint32_t cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1u]) & 0x3Fu);
+                appendCodePoint(cp);
+                i += 2u;
+            } else {
+                appendCodePoint(0xFFFDu);
+                ++i;
+            }
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2u < s.size()) {
+                const auto b1 = static_cast<unsigned char>(s[i + 1u]);
+                const auto b2 = static_cast<unsigned char>(s[i + 2u]);
+                if (isCont(b1) && isCont(b2)) {
+                    const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+                    if (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
+                        appendCodePoint(cp);
+                        i += 3u;
+                        continue;
+                    }
+                }
+            }
+            appendCodePoint(0xFFFDu);
+            ++i;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3u < s.size()) {
+                const auto b1 = static_cast<unsigned char>(s[i + 1u]);
+                const auto b2 = static_cast<unsigned char>(s[i + 2u]);
+                const auto b3 = static_cast<unsigned char>(s[i + 3u]);
+                if (isCont(b1) && isCont(b2) && isCont(b3)) {
+                    const uint32_t cp =
+                        ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+                    if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+                        appendCodePoint(cp);
+                        i += 4u;
+                        continue;
+                    }
+                }
+            }
+            appendCodePoint(0xFFFDu);
+            ++i;
+        } else {
+            appendCodePoint(0xFFFDu);
+            ++i;
+        }
     }
     return out;
 }

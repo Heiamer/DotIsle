@@ -681,8 +681,9 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
                                 if (!gVal.isObject()) continue;
                                 const auto* typeVal = gVal.find("type");
                                 if (!typeVal || !typeVal->isNumber()) continue;
-                                const int kind = static_cast<int>(typeVal->asNumber());
-                                if (kind != 0 && kind != 1) continue;
+                                const double kindNum = typeVal->asNumber();
+                                if (!std::isfinite(kindNum) || (kindNum != 0.0 && kindNum != 1.0)) continue;
+                                const int kind = static_cast<int>(kindNum);
                                 const auto* rowsVal = gVal.find("lyricContent");
                                 if (!rowsVal || !rowsVal->isArray()) continue;
                                 const auto& rows = rowsVal->asArray();
