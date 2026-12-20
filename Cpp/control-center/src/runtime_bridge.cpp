@@ -514,9 +514,38 @@ ControlCenterLaunchOptions parseControlCenterArgs(const std::vector<std::string>
             opts.dataDir = std::filesystem::path(args[++i]);
         } else if (arg.starts_with("--data-dir=")) {
             opts.dataDir = std::filesystem::path(arg.substr(11));
+        } else if (arg == "--page" && i + 1 < args.size()) {
+            opts.initialPage = args[++i];
+        } else if (arg.starts_with("--page=")) {
+            opts.initialPage = std::string(arg.substr(7));
         }
     }
     return opts;
+}
+
+InitialWindowSizePx computeInitialWindowClientSizePx(float dpi, int workAreaWidthPx, int workAreaHeightPx) noexcept {
+    constexpr float kDefaultDipW = 1200.0f;
+    constexpr float kDefaultDipH = 780.0f;
+    constexpr float kMinDipW = 680.0f;
+    constexpr float kMinDipH = 500.0f;
+
+    const float scale = std::max(96.0f, dpi) / 96.0f;
+    int width = static_cast<int>(std::lround(kDefaultDipW * scale));
+    int height = static_cast<int>(std::lround(kDefaultDipH * scale));
+    const int minW = static_cast<int>(std::lround(kMinDipW * scale));
+    const int minH = static_cast<int>(std::lround(kMinDipH * scale));
+
+    if (workAreaWidthPx > 0) {
+        const int maxW = std::max(1, workAreaWidthPx - static_cast<int>(std::lround(48.0f * scale)));
+        width = std::min(width, maxW);
+        if (maxW >= minW) width = std::max(width, minW);
+    }
+    if (workAreaHeightPx > 0) {
+        const int maxH = std::max(1, workAreaHeightPx - static_cast<int>(std::lround(64.0f * scale)));
+        height = std::min(height, maxH);
+        if (maxH >= minH) height = std::max(height, minH);
+    }
+    return InitialWindowSizePx{std::max(1, width), std::max(1, height)};
 }
 
 PendingPageRoute resolvePendingPageRoute(std::string_view pendingPage) noexcept {
@@ -888,7 +917,7 @@ bool RuntimeBridge::refreshFromServer() {
     return applyPolledResponse(ipcSend_("state", JsonValue(nullptr)));
 }
 
-void RuntimeBridge::bootstrap(bool queryServerSync) {
+void RuntimeBridge::bootstrap(bool queryServerSync, std::string_view initialPageOverride) {
     // 1. Load local Data/settings.json first so offline startup has real persisted state.
     if (!dataDir_.empty()) {
         const auto localFile = dataDir_ / "settings.json";
@@ -930,7 +959,10 @@ void RuntimeBridge::bootstrap(bool queryServerSync) {
         state_.imapAddressInput.setText(state_.store.settings().imapAccount.address);
     }
     refreshBackupSummary();
-    const auto startRoute = resolvePendingPageRoute(state_.store.settings().controlCenterStartPage);
+    const std::string_view startPage = !initialPageOverride.empty()
+                                           ? initialPageOverride
+                                           : std::string_view(state_.store.settings().controlCenterStartPage);
+    const auto startRoute = resolvePendingPageRoute(startPage);
     state_.activePage = startRoute.page;
     if (startRoute.inboxFilter.has_value()) {
         state_.inboxFilter = *startRoute.inboxFilter;

@@ -189,6 +189,8 @@ void StartupSignatureOverlay::releaseGpuResources() {
     bgGlyphAtlas_.Reset();
     logoGlyphAtlas_.Reset();
     scrambleGlyphAtlas_.Reset();
+    pillClipGeo_.Reset();
+    surfaceBrush_.Reset();
     logoBrush_.Reset();
     targetBitmap_.Reset();
     if (dc_) {
@@ -219,16 +221,34 @@ LRESULT CALLBACK StartupSignatureOverlay::wndProc(HWND hwnd, UINT message, WPARA
                 return 0;
             }
             break;
-        case WM_LBUTTONDOWN:
-        case WM_RBUTTONDOWN:
-            self->skip();
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;
+        case WM_DPICHANGED: {
+            const UINT newDpi = HIWORD(wp);
+            const UINT effectiveDpi = newDpi >= 96u ? newDpi : 96u;
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (mon && GetMonitorInfoW(mon, &mi)) {
+                const MonitorBoundsPx work{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+                const OverlayRectPx rect = computeCompactOverlayRect(work, effectiveDpi);
+                SetWindowPos(hwnd, HWND_TOPMOST, rect.left, rect.top, rect.width, rect.height,
+                             SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                if (self->dc_ && !self->rebuildSizeDependentResources(static_cast<UINT>(rect.width),
+                                                                      static_cast<UINT>(rect.height), effectiveDpi)) {
+                    self->destroy();
+                }
+            }
             return 0;
+        }
         case WM_SIZE: {
             const UINT newW = LOWORD(lp);
             const UINT newH = HIWORD(lp);
             if (newW > 0 && newH > 0 && (newW != self->pxWidth_ || newH != self->pxHeight_) && self->dc_) {
                 const UINT newDpi = GetDpiForWindow(hwnd);
-                self->rebuildSizeDependentResources(newW, newH, newDpi > 0 ? newDpi : 96u);
+                if (!self->rebuildSizeDependentResources(newW, newH, newDpi > 0 ? newDpi : 96u)) {
+                    self->destroy();
+                }
             }
             return 0;
         }
@@ -259,24 +279,32 @@ bool StartupSignatureOverlay::createOverlayWindow() {
     HMONITOR primary = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
-    RECT bounds{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    RECT workRect{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     if (primary && GetMonitorInfoW(primary, &mi)) {
-        bounds = mi.rcMonitor;
+        workRect = mi.rcWork;
     }
 
-    const int width = std::max<int>(1, bounds.right - bounds.left);
-    const int height = std::max<int>(1, bounds.bottom - bounds.top);
+    const MonitorBoundsPx workArea{workRect.left, workRect.top, workRect.right, workRect.bottom};
+    OverlayRectPx overlayRect = computeCompactOverlayRect(workArea, 96u);
 
-    hwnd_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                            kOverlayClassName, L"点屿 · DotIsle", WS_POPUP, bounds.left, bounds.top, width, height,
-                            nullptr, nullptr, instance, nullptr);
+    constexpr DWORD kExStyle =
+        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+    hwnd_ = CreateWindowExW(kExStyle, kOverlayClassName, L"点屿 · DotIsle", WS_POPUP, overlayRect.left, overlayRect.top,
+                            overlayRect.width, overlayRect.height, nullptr, nullptr, instance, nullptr);
     if (!hwnd_) return false;
 
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     dpi_ = GetDpiForWindow(hwnd_);
     if (dpi_ == 0) dpi_ = 96;
-    pxWidth_ = static_cast<UINT>(width);
-    pxHeight_ = static_cast<UINT>(height);
+
+    if (dpi_ != 96u) {
+        overlayRect = computeCompactOverlayRect(workArea, dpi_);
+        SetWindowPos(hwnd_, HWND_TOPMOST, overlayRect.left, overlayRect.top, overlayRect.width, overlayRect.height,
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
+    pxWidth_ = static_cast<UINT>(std::max(1, overlayRect.width));
+    pxHeight_ = static_cast<UINT>(std::max(1, overlayRect.height));
     return true;
 }
 
@@ -328,6 +356,7 @@ bool StartupSignatureOverlay::initDeviceAndTargets() {
     if (FAILED(dcompDevice_->Commit())) return false;
 
     if (FAILED(dc_->CreateSolidColorBrush(toD2DColor(palette_.logo), &logoBrush_))) return false;
+    if (FAILED(dc_->CreateSolidColorBrush(toD2DColor(palette_.bg), &surfaceBrush_))) return false;
     if (!buildWordmarkGeometries()) return false;
 
     return rebuildSizeDependentResources(pxWidth_, pxHeight_, dpi_);
@@ -367,6 +396,19 @@ bool StartupSignatureOverlay::rebuildSizeDependentResources(UINT pxW, UINT pxH, 
     dipHeight_ = static_cast<float>(pxHeight_) / scale;
     targetRect_ = computeTargetRect(dipWidth_, dipHeight_);
     grid_ = computeGridMetrics(dipWidth_, dipHeight_);
+
+    pillClipGeo_.Reset();
+    if (d2dFactory_) {
+        const float inset = 2.0f;
+        const float radius = std::min(24.0f, std::min(dipWidth_, dipHeight_) * 0.35f);
+        const D2D1_ROUNDED_RECT pillRect =
+            D2D1::RoundedRect(D2D1::RectF(inset, inset, std::max(inset + 1.0f, dipWidth_ - inset),
+                                          std::max(inset + 1.0f, dipHeight_ - inset)),
+                              radius, radius);
+        if (FAILED(d2dFactory_->CreateRoundedRectangleGeometry(pillRect, &pillClipGeo_))) {
+            return false;
+        }
+    }
 
     if (!bakeGlyphAtlases()) return false;
     if (!buildGridMask()) return false;
@@ -518,56 +560,84 @@ bool StartupSignatureOverlay::buildGridMask() {
 }
 
 bool StartupSignatureOverlay::renderFrame(const TimelineState& timeline) {
-    if (!dc_ || !swapChain_ || !logoBrush_) return false;
+    if (!dc_ || !swapChain_ || !logoBrush_ || !surfaceBrush_) return false;
 
     dc_->BeginDraw();
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
 
-    // Premultiplied alpha background fade-out for seamless transition to the Dynamic Island
-    const float bgA = std::clamp(timeline.globalAlpha, 0.0f, 1.0f);
-    dc_->Clear(D2D1::ColorF(palette_.bg.r * bgA, palette_.bg.g * bgA, palette_.bg.b * bgA, bgA));
+    // Always clear to fully transparent premultiplied alpha so the desktop stays unobstructed.
+    dc_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
-    // Layer 1: Fullscreen uniform character field + glyph-assembled Rossela wordmark (zero COM allocations)
-    if (timeline.glyphAlpha > 0.002f) {
-        logoBrush_->SetColor(toD2DColor(palette_.logo));
-        logoBrush_->SetOpacity(timeline.glyphAlpha);
-        const float halfSlot = slotDip_ * 0.5f;
-        const float halfCell = grid_.cell * 0.5f;
-        const float blockSide = std::max(1.0f, grid_.cell - grid_.blockPad * 2.0f);
+    const float alpha = std::clamp(timeline.globalAlpha, 0.0f, 1.0f);
+    if (alpha > 0.002f) {
+        const float inset = 2.0f;
+        const float radius = std::min(24.0f, std::min(dipWidth_, dipHeight_) * 0.35f);
+        const D2D1_ROUNDED_RECT pillRect =
+            D2D1::RoundedRect(D2D1::RectF(inset, inset, std::max(inset + 1.0f, dipWidth_ - inset),
+                                          std::max(inset + 1.0f, dipHeight_ - inset)),
+                              radius, radius);
 
-        for (const auto& cell : cells_) {
-            const CellRenderOp op = evaluateCell(cell, timeline, config_.lockStyle);
-            if (op.drawBlock) {
-                const float left = cell.cx - halfCell + grid_.blockPad;
-                const float top = cell.cy - halfCell + grid_.blockPad;
-                dc_->FillRectangle(D2D1::RectF(left, top, left + blockSide, top + blockSide), logoBrush_.Get());
-            } else {
-                ID2D1Bitmap1* atlas = bgGlyphAtlas_.Get();
-                if (op.color == CellColorSlot::Logo) {
-                    atlas = logoGlyphAtlas_.Get();
-                } else if (op.color == CellColorSlot::ScrambleHighlight) {
-                    atlas = scrambleGlyphAtlas_.Get();
+        // Compact floating pill surface with translucent theme-aware tint (never fullscreen).
+        const float surfaceOpacity = (palette_.resolvedTheme == ThemeMode::Light ? 0.84f : 0.78f) * alpha;
+        surfaceBrush_->SetColor(toD2DColor(palette_.bg, surfaceOpacity));
+        dc_->FillRoundedRectangle(pillRect, surfaceBrush_.Get());
+
+        const bool clipped = static_cast<bool>(pillClipGeo_);
+        if (clipped) {
+            dc_->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), pillClipGeo_.Get()), nullptr);
+        }
+
+        // Layer 1: Compact character field + glyph-assembled Rossela wordmark inside the floating pill
+        if (timeline.glyphAlpha > 0.002f) {
+            logoBrush_->SetColor(toD2DColor(palette_.logo));
+            logoBrush_->SetOpacity(timeline.glyphAlpha);
+            const float halfSlot = slotDip_ * 0.5f;
+            const float halfCell = grid_.cell * 0.5f;
+            const float blockSide = std::max(1.0f, grid_.cell - grid_.blockPad * 2.0f);
+
+            for (const auto& cell : cells_) {
+                const CellRenderOp op = evaluateCell(cell, timeline, config_.lockStyle);
+                if (op.drawBlock) {
+                    const float left = cell.cx - halfCell + grid_.blockPad;
+                    const float top = cell.cy - halfCell + grid_.blockPad;
+                    dc_->FillRectangle(D2D1::RectF(left, top, left + blockSide, top + blockSide), logoBrush_.Get());
+                } else {
+                    ID2D1Bitmap1* atlas = bgGlyphAtlas_.Get();
+                    if (op.color == CellColorSlot::Logo) {
+                        atlas = logoGlyphAtlas_.Get();
+                    } else if (op.color == CellColorSlot::ScrambleHighlight) {
+                        atlas = scrambleGlyphAtlas_.Get();
+                    }
+                    if (!atlas) continue;
+                    const float srcLeft = static_cast<float>(op.glyphIdx) * slotDip_;
+                    const D2D1_RECT_F srcRect = D2D1::RectF(srcLeft, 0.0f, srcLeft + slotDip_, slotDip_);
+                    const D2D1_RECT_F dstRect = D2D1::RectF(cell.cx - halfSlot, cell.cy - halfSlot + 0.4f,
+                                                            cell.cx + halfSlot, cell.cy + halfSlot + 0.4f);
+                    dc_->DrawBitmap(atlas, dstRect, timeline.glyphAlpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                    srcRect);
                 }
-                if (!atlas) continue;
-                const float srcLeft = static_cast<float>(op.glyphIdx) * slotDip_;
-                const D2D1_RECT_F srcRect = D2D1::RectF(srcLeft, 0.0f, srcLeft + slotDip_, slotDip_);
-                const D2D1_RECT_F dstRect = D2D1::RectF(cell.cx - halfSlot, cell.cy - halfSlot + 0.4f,
-                                                        cell.cx + halfSlot, cell.cy + halfSlot + 0.4f);
-                dc_->DrawBitmap(atlas, dstRect, timeline.glyphAlpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, srcRect);
             }
         }
-    }
 
-    // Layer 2: Crisp verbatim vector Rossela Dotisle wordmark morphing 1:1 on identical targetRect
-    if (timeline.vectorAlpha > 0.002f) {
-        logoBrush_->SetColor(toD2DColor(palette_.logo));
-        logoBrush_->SetOpacity(timeline.vectorAlpha);
-        dc_->SetTransform(D2D1::Matrix3x2F::Scale(targetRect_.scale, targetRect_.scale) *
-                          D2D1::Matrix3x2F::Translation(targetRect_.tx, targetRect_.ty));
-        for (const auto& geo : wordmarkGeos_) {
-            if (geo) dc_->FillGeometry(geo.Get(), logoBrush_.Get());
+        // Layer 2: Crisp verbatim vector Rossela Dotisle wordmark morphing 1:1 on identical targetRect
+        if (timeline.vectorAlpha > 0.002f) {
+            logoBrush_->SetColor(toD2DColor(palette_.logo));
+            logoBrush_->SetOpacity(timeline.vectorAlpha);
+            dc_->SetTransform(D2D1::Matrix3x2F::Scale(targetRect_.scale, targetRect_.scale) *
+                              D2D1::Matrix3x2F::Translation(targetRect_.tx, targetRect_.ty));
+            for (const auto& geo : wordmarkGeos_) {
+                if (geo) dc_->FillGeometry(geo.Get(), logoBrush_.Get());
+            }
+            dc_->SetTransform(D2D1::Matrix3x2F::Identity());
         }
-        dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+
+        if (clipped) {
+            dc_->PopLayer();
+        }
+
+        // Subtle crisp pill border
+        surfaceBrush_->SetColor(toD2DColor(palette_.logo, 0.16f * alpha));
+        dc_->DrawRoundedRectangle(pillRect, surfaceBrush_.Get(), 1.0f);
     }
 
     const HRESULT endHr = dc_->EndDraw();

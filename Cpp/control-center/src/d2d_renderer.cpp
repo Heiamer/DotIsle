@@ -537,7 +537,13 @@ bool D2DRenderer::resize(UINT width, UINT height, float dpi) {
     if (FAILED(swapChain_->ResizeBuffers(0, width_, height_, DXGI_FORMAT_UNKNOWN, 0))) {
         return false;
     }
-    return bindSwapChainBitmap();
+    if (!bindSwapChainBitmap()) {
+        return false;
+    }
+    if (dcompDevice_) {
+        dcompDevice_->Commit();
+    }
+    return true;
 }
 
 ID2D1PathGeometry* D2DRenderer::cachedSquircle(float width, float height, float radius) {

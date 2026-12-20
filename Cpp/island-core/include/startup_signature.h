@@ -100,6 +100,24 @@ struct TargetRect {
     float ty = 0.0f;
 };
 
+struct MonitorBoundsPx {
+    int left = 0;
+    int top = 0;
+    int right = 0;
+    int bottom = 0;
+};
+
+struct OverlayRectPx {
+    int left = 0;
+    int top = 0;
+    int width = 0;
+    int height = 0;
+};
+
+// Computes a compact, non-fullscreen floating overlay window rectangle anchored near the top-center
+// Dynamic Island region of the monitor work area, scaled cleanly by monitor DPI.
+OverlayRectPx computeCompactOverlayRect(const MonitorBoundsPx& workArea, uint32_t dpi) noexcept;
+
 struct GridMetrics {
     float width = 0.0f;
     float height = 0.0f;

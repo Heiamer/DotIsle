@@ -907,6 +907,41 @@ int main() {
         CC_CHECK(st.store.settings().gesturePracticeSeen);
     }
 
+    // 11. CLI --page parsing, bootstrap initialPageOverride, and high-DPI initial window sizing
+    {
+        const auto optsEq = parseControlCenterArgs({"--warm", "--page=widgets", "--data-dir=C:\\DotIsle\\Data"});
+        CC_CHECK(optsEq.warm);
+        CC_CHECK(optsEq.initialPage == "widgets");
+        CC_CHECK(optsEq.dataDir == std::filesystem::path("C:\\DotIsle\\Data"));
+
+        const auto optsSep = parseControlCenterArgs({"--page", "todos"});
+        CC_CHECK(!optsSep.warm);
+        CC_CHECK(optsSep.initialPage == "todos");
+
+        ControlCenterState st{};
+        RuntimeBridge bridge(st, nullptr, root / "cli-page-test", PlatformOps{});
+        bridge.bootstrap(false, "widgets");
+        CC_CHECK(st.activePage == PageId::Widgets);
+
+        bridge.bootstrap(false, "todos");
+        CC_CHECK(st.activePage == PageId::FocusClipboard);
+        CC_CHECK(st.inboxFilter == InboxFilter::Todo);
+
+        // High-DPI window sizing scales 1200x780 DIP and clamps safely to monitor work area
+        const auto sz100 = computeInitialWindowClientSizePx(96.0f, 1920, 1040);
+        CC_CHECK(sz100.width == 1200 && sz100.height == 780);
+
+        const auto sz150 = computeInitialWindowClientSizePx(144.0f, 2560, 1400);
+        CC_CHECK(sz150.width == 1800 && sz150.height == 1170);
+
+        const auto sz200 = computeInitialWindowClientSizePx(192.0f, 3840, 2100);
+        CC_CHECK(sz200.width == 2400 && sz200.height == 1560);
+
+        const auto szSmall = computeInitialWindowClientSizePx(96.0f, 1280, 720);
+        CC_CHECK(szSmall.width <= 1280 - 48 && szSmall.height <= 720 - 64);
+        CC_CHECK(szSmall.width >= 680 && szSmall.height >= 500);
+    }
+
     fs::remove_all(root, ec);
     std::cout << "runtime_bridge_test PASSED\n";
     return 0;
