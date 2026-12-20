@@ -805,7 +805,7 @@ class QaFullE2eGateTests(unittest.TestCase):
                 [
                     "launch:island",
                     "pipe:state",
-                    "launch:center:--page=appearance",
+                    "launch:center:--page=settings",
                     "pipe:state",
                     "pipe:update",
                     "pipe:state",
@@ -1130,7 +1130,7 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertEqual(len(set(seen_data_dirs)), 1)
             self.assertEqual(
                 [cmd[1] for cmd in seen_cmds],
-                ["--startup", "--page=appearance", "--startup", "--page=appearance"],
+                ["--startup", "--page=settings", "--startup", "--page=settings"],
             )
             self.assertEqual(
                 probe_calls,
@@ -1340,6 +1340,416 @@ class QaFullE2eGateTests(unittest.TestCase):
                 self.assertEqual(res.status, "FAIL", f"{scenario} unexpectedly passed: {res.detail}")
                 for p in procs:
                     self.assertIsNotNone(p.poll(), f"场景 {scenario} 失败后进程 pid={p.pid} 存在残留")
+
+    def test_default_center_routes_match_all_9_canonical_pages60_routes(self) -> None:
+        self.assertEqual(
+            e2e.DEFAULT_CENTER_ROUTES,
+            ("overview", "island", "focus_todos", "widgets", "settings", "ai_quota", "mail", "hydration", "sedentary"),
+        )
+
+    def test_graceful_stop_tries_pipe_exit_first_and_catches_exit_time_crash(self) -> None:
+        # 1. Named Pipe exit 正常以 exit=0 退出
+        proc_ok = FakeProcess(pid=7101)
+        seen_cmds: list[str] = []
+
+        def pipe_clean(pipe_path: str, cmd: str, val: Any, timeout_s: float) -> dict[str, Any]:
+            seen_cmds.append(cmd)
+            proc_ok._returncode = 0
+            return {"success": True}
+
+        ok, rc, note = e2e._graceful_stop(
+            proc_ok,
+            2.0,
+            is_windows=True,
+            pipe_path=r"\\.\pipe\DotIsle.Test",
+            pipe_requester=pipe_clean,
+        )
+        self.assertTrue(ok, note)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_cmds, ["exit"])
+        self.assertIn("Named Pipe exit", note)
+
+        # 2. Named Pipe exit 触发退出期崩溃（0xC0000005）-> 必须捕获并判 FAIL
+        proc_crash = FakeProcess(pid=7102)
+
+        def pipe_crash(pipe_path: str, cmd: str, val: Any, timeout_s: float) -> dict[str, Any]:
+            proc_crash._returncode = 0xC0000005
+            return {"success": True}
+
+        ok_c, rc_c, note_c = e2e._graceful_stop(
+            proc_crash,
+            2.0,
+            is_windows=True,
+            pipe_path=r"\\.\pipe\DotIsle.Test",
+            pipe_requester=pipe_crash,
+        )
+        self.assertFalse(ok_c)
+        self.assertEqual(rc_c, 0xC0000005)
+        self.assertIn("崩溃", note_c)
+
+        # 3. Win32 WM_CLOSE 路径优先且同样捕获退出期崩溃
+        proc_wm = FakeProcess(pid=7103)
+
+        def wm_close_crash(_pid: int) -> int:
+            proc_wm._returncode = 0xC0000409
+            return 1
+
+        ok_w, rc_w, note_w = e2e._graceful_stop(proc_wm, 2.0, is_windows=True, wm_close_fn=wm_close_crash)
+        self.assertFalse(ok_w)
+        self.assertEqual(rc_w, 0xC0000409)
+        self.assertIn("WM_CLOSE", note_w)
+
+        # 4. 托盘常驻模式（LyricIsland.Center.exe）：WM_CLOSE 隐藏后进程仍存活 -> 视为预期并安全终止进程树（PASS）
+        proc_tray = FakeProcess(pid=7104, ignore_terminate=True)
+        taskkill_cmds: list[list[str]] = []
+
+        def fake_taskkill_tray(cmd: list[str]) -> int:
+            taskkill_cmds.append(cmd)
+            proc_tray._returncode = 1
+            return 0
+
+        ok_t, rc_t, note_t = e2e._graceful_stop(
+            proc_tray,
+            0.05,
+            is_windows=True,
+            wm_close_fn=lambda _pid: 1,
+            taskkill_runner=fake_taskkill_tray,
+            tray_resident_on_wm_close=True,
+        )
+        self.assertTrue(ok_t, note_t)
+        self.assertEqual(rc_t, 1)
+        self.assertIn("托盘常驻", note_t)
+        self.assertEqual(taskkill_cmds, [["taskkill", "/PID", "7104", "/T", "/F"]])
+
+        # 5. 托盘常驻模式下若收到 WM_CLOSE 发生崩溃退出（0xC0000005），仍必须判 FAIL
+        proc_tray_crash = FakeProcess(pid=7105)
+
+        def wm_close_tray_crash(_pid: int) -> int:
+            proc_tray_crash._returncode = 0xC0000005
+            return 1
+
+        ok_tc, rc_tc, note_tc = e2e._graceful_stop(
+            proc_tray_crash,
+            2.0,
+            is_windows=True,
+            wm_close_fn=wm_close_tray_crash,
+            tray_resident_on_wm_close=True,
+        )
+        self.assertFalse(ok_tc)
+        self.assertEqual(rc_tc, 0xC0000005)
+        self.assertIn("崩溃", note_tc)
+
+    def test_enforce_fail_closed_gate_blocks_silent_skips_and_missing_required_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            island = root / "LyricIsland.exe"
+            center = root / "LyricIsland.Center.exe"
+            island.write_bytes(b"MZ")
+            center.write_bytes(b"MZ")
+            config = e2e.GateConfig(
+                island_exe=island,
+                center_exe=center,
+                require_center=True,
+                expect_center_gui=True,
+                artifact_dir=root,
+            )
+            results = [
+                e2e.CaseResult("startup-state-a-zero-config", "三态启动 E2E", "PASS", 0.1, "ok"),
+                e2e.CaseResult("legacy-e2e-batch1", "Batch 1", "SKIP", 0.0, "skipped silently"),
+            ]
+            audit = e2e.enforce_fail_closed_gate(results, config, is_windows=True)
+            self.assertEqual(audit.status, "FAIL")
+            self.assertIn("禁止静默 SKIP", audit.detail)
+            self.assertIn("缺少", audit.detail)
+
+            # 补齐除 OTA 两项外的全部必检用例时，必须精准报错缺少 ota-updater-negative-security 与 ota-updater-inplace-upgrade
+            base_required = [
+                "artifact-required-binaries",
+                "artifact-locales-json",
+                "artifact-fonts-and-icons",
+                "artifact-zero-residue",
+                "post-package-zip-integrity",
+                "startup-state-a-zero-config",
+                "startup-state-b-legacy-upgrade",
+                "startup-state-c-corrupt-immutable",
+                "center-lyrics-worker",
+                "dual-process-named-pipe-sync",
+                *(f"center-page-{route}" for route in config.center_routes),
+                "uia-island-window-and-tree",
+                "dual-process-persist-sync-restart-retention",
+                *(f"uia-center-page-{route}" for route in config.uia_center_routes),
+                "soak-resource-gate",
+                *(spec.case_id for spec in e2e.legacy_runner.BATCH1_LEGACY_CASES),
+            ]
+            without_ota = [e2e.CaseResult(cid, "cat", "PASS", 0.1, "ok") for cid in base_required]
+            audit_missing_ota = e2e.enforce_fail_closed_gate(without_ota, config, is_windows=True)
+            self.assertEqual(audit_missing_ota.status, "FAIL")
+            self.assertIn("ota-updater-negative-security", audit_missing_ota.detail)
+            self.assertIn("ota-updater-inplace-upgrade", audit_missing_ota.detail)
+            self.assertNotIn("ota-upgrade-live-self-update", audit_missing_ota.detail)
+
+            with_ota = without_ota + [
+                e2e.CaseResult("ota-updater-negative-security", "OTA", "PASS", 0.1, "ok"),
+                e2e.CaseResult("ota-updater-inplace-upgrade", "OTA", "PASS", 0.1, "ok"),
+            ]
+            audit_ok = e2e.enforce_fail_closed_gate(with_ota, config, is_windows=True)
+            self.assertEqual(audit_ok.status, "PASS", audit_ok.detail)
+
+    def test_run_legacy_batch1_e2e_checks_blocks_on_failure_and_preserves_attribution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = _create_valid_artifact_bundle(root / "runtime")
+            config = e2e.GateConfig(
+                island_exe=runtime / "LyricIsland.exe",
+                artifact_dir=runtime,
+                legacy_e2e_evidence_dir=root / "evidence",
+            )
+
+            def fake_exec(
+                cmd: list[str], env: dict[str, str], cwd: Path, timeout_s: float
+            ) -> e2e.legacy_runner.SubprocessOutcome:
+                if Path(cmd[1]).name == "verify_unified_center.py":
+                    return e2e.legacy_runner.SubprocessOutcome(
+                        returncode=1,
+                        stdout="",
+                        stderr="AssertionError: unified center pipe unresponsive",
+                        duration_s=0.4,
+                    )
+                return e2e.legacy_runner.SubprocessOutcome(returncode=0, stdout="ok", stderr="", duration_s=0.2)
+
+            cases = e2e.run_legacy_batch1_e2e_checks(
+                config,
+                root / "work",
+                legacy_executor=fake_exec,
+                is_windows=True,
+                node_exe="/usr/bin/node",
+                holder_exe=sys.executable,
+            )
+            self.assertEqual(len(cases), 10)
+            failed = [c for c in cases if c.status == "FAIL"]
+            self.assertEqual(len(failed), 1)
+            self.assertEqual(failed[0].case_id, "legacy-verify-unified-center")
+            self.assertIn("[APP_DEFECT]", failed[0].detail)
+
+    def test_full_e2e_suite_detects_temp_dir_handle_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = _create_valid_artifact_bundle(Path(tmp) / "runtime")
+            config = e2e.GateConfig(artifact_dir=runtime)
+
+            def locked_cleanup(_path: Path) -> None:
+                raise PermissionError("WinError 32: file locked by leaked handle")
+
+            report = e2e.run_full_e2e_suite(
+                config,
+                dir_cleanup_fn=locked_cleanup,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertFalse(report.passed)
+            leak_case = next(r for r in report.results if r.case_id == "temp-dir-handle-leak-check")
+            self.assertEqual(leak_case.status, "FAIL")
+            self.assertIn("句柄泄漏", leak_case.detail)
+
+    def test_dual_process_persist_sync_restart_splash_wait_and_single_retry(self) -> None:
+        scenarios = (
+            ("transient-splash-passes-on-retry", "PASS", 3),
+            ("persistent-splash-fails-after-one-retry", "FAIL", 3),
+            ("non-splash-overlap-fails-without-retry", "FAIL", 2),
+        )
+        for scenario, expected_status, expected_center_probes in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                island_exe = tmp_dir / "LyricIsland.exe"
+                center_exe = tmp_dir / "LyricIsland.Center.exe"
+                island_exe.write_bytes(b"fake-island")
+                center_exe.write_bytes(b"fake-center")
+
+                procs: list[FakeProcess] = []
+                data_dir_ref: list[Path] = []
+                pipe_state: dict[str, Any] = {"SettingsTheme": "System"}
+                sleep_calls: list[float] = []
+
+                def fake_launcher(cmd: list[str], env: dict[str, str], cwd: Path | None) -> FakeProcess:
+                    data_dir_ref.append(Path(env["LYRICISLAND_NATIVE_DATA"]))
+                    p = FakeProcess(pid=7600 + len(procs))
+                    procs.append(p)
+                    return p
+
+                def fake_pipe(pipe_path: str, command: str, value: Any, timeout_s: float) -> dict[str, Any]:
+                    if command == "state":
+                        return {"success": True, "settings": dict(pipe_state)}
+                    if command == "update":
+                        pipe_state[value["key"]] = value["value"]
+                        (data_dir_ref[-1] / "settings.json").write_text(
+                            json.dumps({"SettingsTheme": value["value"]}), encoding="utf-8"
+                        )
+                        return {"success": True}
+                    if command == "exit":
+                        for proc in procs:
+                            if proc.poll() is None:
+                                proc._returncode = 0
+                        return {"success": True}
+                    return {"success": False}
+
+                center_probe_calls = 0
+
+                def make_overlap_nodes(second_name: str) -> list[dict[str, Any]]:
+                    return [
+                        {
+                            "name": "上手引导",
+                            "automation_id": "guide",
+                            "control_type": "ControlType.Button",
+                            "depth": 1,
+                            "parent_index": 0,
+                            "offscreen": False,
+                            "bounding_rect": {
+                                "left": 120,
+                                "top": 120,
+                                "right": 320,
+                                "bottom": 180,
+                                "width": 200,
+                                "height": 60,
+                            },
+                        },
+                        {
+                            "name": second_name,
+                            "automation_id": "overlay",
+                            "control_type": "ControlType.Button",
+                            "depth": 1,
+                            "parent_index": 0,
+                            "offscreen": False,
+                            "bounding_rect": {
+                                "left": 100,
+                                "top": 80,
+                                "right": 1100,
+                                "bottom": 800,
+                                "width": 1000,
+                                "height": 720,
+                            },
+                        },
+                    ]
+
+                def fake_uia_probe(pid: int, **kwargs: Any) -> e2e.uia_e2e.ProcessUiaProbeResult:
+                    nonlocal center_probe_calls
+                    mode = str(kwargs.get("mode", "center"))
+                    interact = bool(kwargs.get("interact", False))
+                    if mode == "center":
+                        center_probe_calls += 1
+                        uia_nodes: list[dict[str, Any]] = []
+                        if center_probe_calls == 2:
+                            if scenario in (
+                                "transient-splash-passes-on-retry",
+                                "persistent-splash-fails-after-one-retry",
+                            ):
+                                uia_nodes = make_overlap_nodes("跳过开屏动画")
+                            else:
+                                uia_nodes = make_overlap_nodes("常规按钮")
+                        elif center_probe_calls == 3 and scenario == "persistent-splash-fails-after-one-retry":
+                            uia_nodes = make_overlap_nodes("跳过开屏动画")
+                        payload = {
+                            "pid": pid,
+                            "probe_error": "",
+                            "windows": [
+                                {
+                                    "hwnd": 0x4200,
+                                    "hwnd_hex": "0x4200",
+                                    "pid": pid,
+                                    "class_name": "MyGoWindowClass",
+                                    "title": "点屿 · 控制中心",
+                                    "visible": True,
+                                    "minimized": False,
+                                    "ex_style": 0,
+                                    "rect": {
+                                        "left": 100,
+                                        "top": 80,
+                                        "right": 1300,
+                                        "bottom": 840,
+                                        "width": 1200,
+                                        "height": 760,
+                                    },
+                                    "responsive_before": True,
+                                    "responsive_after": True,
+                                    "uia_root": {
+                                        "name": "点屿 · 控制中心",
+                                        "control_type": "ControlType.Window",
+                                        "depth": 0,
+                                    },
+                                    "uia_nodes": uia_nodes,
+                                    "interaction": {
+                                        "performed": interact,
+                                        "post_wm_null_responsive": True,
+                                        "control_action": {
+                                            "attempted": interact,
+                                            "succeeded": interact,
+                                            "probe_kind": "uia_toggle" if interact else "",
+                                            "pattern": "TogglePattern" if interact else "",
+                                            "control_name": "深色模式" if interact else "",
+                                            "control_type": "ControlType.CheckBox" if interact else "",
+                                            "state_before": "Off" if interact else "",
+                                            "state_after": "On" if interact else "",
+                                            "fallback_used": False,
+                                        },
+                                    },
+                                }
+                            ],
+                        }
+                    else:
+                        payload = {
+                            "pid": pid,
+                            "probe_error": "",
+                            "windows": [
+                                {
+                                    "hwnd": 0x3200,
+                                    "hwnd_hex": "0x3200",
+                                    "pid": pid,
+                                    "class_name": "LyricIslandHostWindow",
+                                    "title": "点屿 · DotIsle",
+                                    "visible": True,
+                                    "rect": {
+                                        "left": 700,
+                                        "top": 12,
+                                        "right": 1100,
+                                        "bottom": 52,
+                                        "width": 400,
+                                        "height": 40,
+                                    },
+                                    "responsive_before": True,
+                                    "uia_root": {
+                                        "name": "点屿 · DotIsle",
+                                        "control_type": "ControlType.Window",
+                                        "depth": 0,
+                                    },
+                                    "uia_nodes": [],
+                                }
+                            ],
+                        }
+                    return e2e.uia_e2e.parse_uia_probe_json(json.dumps(payload, ensure_ascii=False), pid=pid)
+
+                config = e2e.GateConfig(
+                    island_exe=island_exe,
+                    center_exe=center_exe,
+                    require_center=True,
+                    expect_center_gui=True,
+                    startup_hold_s=0.01,
+                    shutdown_timeout_s=1.0,
+                )
+                res = e2e.run_dual_process_persist_sync_restart_check(
+                    config,
+                    tmp_dir / "work",
+                    launcher=fake_launcher,
+                    pipe_requester=fake_pipe,
+                    sleep_fn=sleep_calls.append,
+                    uia_probe=fake_uia_probe,
+                    is_windows=True,
+                )
+                self.assertEqual(res.status, expected_status, res.detail)
+                self.assertEqual(center_probe_calls, expected_center_probes)
+                self.assertIn(2.2, sleep_calls)
+                if expected_center_probes == 3:
+                    self.assertIn(1.0, sleep_calls)
+                else:
+                    self.assertNotIn(1.0, sleep_calls)
+                for p in procs:
+                    self.assertIsNotNone(p.poll(), f"场景 {scenario} 后进程 pid={p.pid} 存在残留")
 
 
 if __name__ == "__main__":

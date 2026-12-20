@@ -26,11 +26,11 @@ class Runtime:
         self.process = None
         self.log = None
 
-    def start(self, preserve_settings=False):
+    def start(self, preserve_settings=False, *, env=None):
         self.data.mkdir(parents=True, exist_ok=True)
         if not preserve_settings:
             self.write_settings()
-        return self.launch()
+        return self.launch(env=env)
 
     def write_settings(self):
         # Isolated test data only; production consent is exercised separately.
@@ -59,8 +59,18 @@ class Runtime:
                 time.sleep(0.1)
         raise TimeoutError('Native test pipe did not start')
 
-    def request(self, command, value=None):
-        return pipe_request(self.pipe, command, value)
+    def request(self, command, value=None, *, allow_closed=False):
+        return pipe_request(self.pipe, command, value, allow_closed=allow_closed)
+
+    def request_exit(self, command='prepareUpdateExit', *, timeout=20):
+        """Send a shutdown pipe command, tolerating server pipe disconnect only when process exits cleanly (rc == 0)."""
+        reply = pipe_request(self.pipe, command, None, allow_closed=True)
+        if reply is not None:
+            assert reply.get('success'), reply
+        if self.process is not None:
+            rc = self.process.wait(timeout=timeout)
+            assert rc == 0, f'{command} exited with non-zero code: {rc}'
+        return reply or {'success': True, 'pipeClosedOnExit': True}
 
     def create(self, value):
         reply = self.request('timerCreate', value)

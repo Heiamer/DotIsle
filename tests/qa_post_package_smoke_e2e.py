@@ -21,6 +21,7 @@ import ctypes
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,17 @@ REQUIRED_CORE_FILES: tuple[str, ...] = (
 
 CENTER_BINARY_NAME = "LyricIsland.Center.exe"
 UPDATER_BINARY_NAME = "DotIsle.Updater.exe"
+
+DESKTOP_DLL_NAME = "dotisle_desktop.dll"
+REQUIRED_DESKTOP_DLL_EXPORTS: tuple[str, ...] = (
+    "dotisle_desktop_run",
+    "dotisle_desktop_snapshot",
+    "dotisle_desktop_stop",
+    "dotisle_desktop_layout",
+    "dotisle_desktop_verify",
+    "dotisle_desktop_abi",
+    "dotisle_desktop_preview",
+)
 
 FONT_EXTENSIONS: frozenset[str] = frozenset({".ttf", ".otf", ".ttc", ".woff", ".woff2"})
 
@@ -71,6 +83,7 @@ class ManagedProcess(Protocol):
 ProcessLauncher = Callable[[list[str], dict[str, str], Path | None], ManagedProcess]
 PipeRequester = Callable[[str, str, Any, float], dict[str, Any]]
 DialogChecker = Callable[[int], list[str]]
+DllLoader = Callable[[str], Any]
 
 
 @dataclass
@@ -368,6 +381,325 @@ def _stop_process_tree(proc: ManagedProcess, timeout_s: float = 6.0) -> tuple[bo
         return False, proc.poll(), f"terminate 失败：{exc}"
 
 
+def parse_pe_export_names(pe_bytes: bytes) -> list[str]:
+    """纯 Python 解析 PE32/PE32+ DLL 导出符号表（跨平台可用，零外部依赖）。"""
+    if len(pe_bytes) < 0x40 or pe_bytes[:2] != b"MZ":
+        raise ValueError("不是有效的 MZ/PE 二进制文件")
+    pe_offset = struct.unpack_from("<I", pe_bytes, 0x3C)[0]
+    if pe_offset + 24 > len(pe_bytes) or pe_bytes[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+        raise ValueError("缺少有效 PE 头部签名")
+
+    num_sections = struct.unpack_from("<H", pe_bytes, pe_offset + 6)[0]
+    opt_header_size = struct.unpack_from("<H", pe_bytes, pe_offset + 20)[0]
+    opt_offset = pe_offset + 24
+    if opt_offset + opt_header_size > len(pe_bytes) or opt_header_size < 2:
+        raise ValueError("PE Optional Header 越界")
+
+    magic = struct.unpack_from("<H", pe_bytes, opt_offset)[0]
+    if magic == 0x10B:  # PE32
+        data_dir_offset = opt_offset + 96
+    elif magic == 0x20B:  # PE32+
+        data_dir_offset = opt_offset + 112
+    else:
+        raise ValueError(f"不支持的 PE Optional Header magic=0x{magic:X}")
+
+    if data_dir_offset + 8 > len(pe_bytes):
+        raise ValueError("PE Export DataDirectory 越界")
+    export_rva, export_size = struct.unpack_from("<II", pe_bytes, data_dir_offset)
+    if export_rva == 0 or export_size == 0:
+        return []
+
+    sec_table_offset = opt_offset + opt_header_size
+    sections: list[tuple[int, int, int, int]] = []
+    for idx in range(num_sections):
+        sec_off = sec_table_offset + idx * 40
+        if sec_off + 40 > len(pe_bytes):
+            break
+        virt_size, virt_addr, raw_size, raw_ptr = struct.unpack_from("<IIII", pe_bytes, sec_off + 8)
+        sections.append((virt_addr, max(virt_size, raw_size), raw_ptr, raw_size))
+
+    def _rva_to_offset(rva: int) -> int | None:
+        for virt_addr, span, raw_ptr, raw_size in sections:
+            if virt_addr <= rva < virt_addr + span:
+                delta = rva - virt_addr
+                if delta < raw_size and raw_ptr + delta < len(pe_bytes):
+                    return raw_ptr + delta
+        return None
+
+    exp_off = _rva_to_offset(export_rva)
+    if exp_off is None or exp_off + 40 > len(pe_bytes):
+        raise ValueError("无法将 PE Export Directory RVA 映射到文件偏移")
+
+    num_names = struct.unpack_from("<I", pe_bytes, exp_off + 24)[0]
+    names_rva = struct.unpack_from("<I", pe_bytes, exp_off + 32)[0]
+    names_off = _rva_to_offset(names_rva)
+    if names_off is None:
+        return []
+
+    exports: list[str] = []
+    for idx in range(num_names):
+        entry_off = names_off + idx * 4
+        if entry_off + 4 > len(pe_bytes):
+            break
+        name_rva = struct.unpack_from("<I", pe_bytes, entry_off)[0]
+        name_off = _rva_to_offset(name_rva)
+        if name_off is None:
+            continue
+        end = pe_bytes.find(b"\x00", name_off)
+        if end == -1:
+            continue
+        exports.append(pe_bytes[name_off:end].decode("ascii", errors="replace"))
+    return exports
+
+
+_DESKTOP_DLL_SUBPROCESS_PROBE = """
+import ctypes
+import json
+import os
+import sys
+from pathlib import Path
+
+dll_path = Path(sys.argv[1])
+required_exports = json.loads(sys.argv[2])
+added_dir_handle = None
+lib = None
+try:
+    if hasattr(os, "add_dll_directory"):
+        added_dir_handle = os.add_dll_directory(str(dll_path.parent))
+    try:
+        lib = ctypes.WinDLL(str(dll_path))
+    except OSError as exc:
+        print(json.dumps({"ok": False, "stage": "load", "error": str(exc)}, ensure_ascii=False))
+        sys.exit(2)
+    except Exception as exc:
+        print(json.dumps({"ok": False, "stage": "load_exc", "error": str(exc)}, ensure_ascii=False))
+        sys.exit(3)
+
+    missing_syms = [sym for sym in required_exports if not hasattr(lib, sym)]
+    if missing_syms:
+        print(json.dumps({"ok": False, "stage": "exports", "missing": missing_syms}, ensure_ascii=False))
+        sys.exit(4)
+
+    abi_ver = None
+    abi_fn = getattr(lib, "dotisle_desktop_abi", None)
+    if callable(abi_fn):
+        try:
+            if hasattr(abi_fn, "restype"):
+                abi_fn.restype = ctypes.c_uint32
+            abi_ver = int(abi_fn())
+        except Exception as exc:
+            print(json.dumps({"ok": False, "stage": "abi_call", "error": str(exc)}, ensure_ascii=False))
+            sys.exit(5)
+        if abi_ver <= 0:
+            print(json.dumps({"ok": False, "stage": "abi_value", "abi": abi_ver}, ensure_ascii=False))
+            sys.exit(6)
+
+    print(json.dumps({"ok": True, "abi": abi_ver}, ensure_ascii=False))
+finally:
+    if lib is not None:
+        handle = getattr(lib, "_handle", None)
+        if isinstance(handle, int) and not isinstance(handle, bool) and handle:
+            try:
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
+                kernel32.FreeLibrary.restype = ctypes.c_int
+                kernel32.FreeLibrary(ctypes.c_void_p(handle))
+            except Exception:
+                pass
+    if added_dir_handle is not None:
+        try:
+            added_dir_handle.close()
+        except Exception:
+            pass
+""".strip()
+
+
+def _free_windows_dll_handle(lib: Any) -> None:
+    """在 Windows 下安全释放 ctypes DLL 的模块句柄，避免临时目录清理触发 WinError 5。"""
+    if sys.platform != "win32":
+        return
+    handle = getattr(lib, "_handle", None)
+    if isinstance(handle, int) and not isinstance(handle, bool) and handle:
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
+            kernel32.FreeLibrary.restype = ctypes.c_int
+            kernel32.FreeLibrary(ctypes.c_void_p(handle))
+        except Exception:
+            pass
+
+
+def _parse_probe_json(stdout: str) -> dict[str, Any] | None:
+    lines = [line.strip() for line in (stdout or "").splitlines() if line.strip()]
+    for line in reversed(lines):
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _verify_desktop_dll_via_subprocess(
+    dll_path: Path,
+    required_exports: Sequence[str],
+    *,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    timeout_s: float = 30.0,
+) -> tuple[bool, str]:
+    runner = subprocess_runner if subprocess_runner is not None else subprocess.run
+    cmd = [
+        sys.executable,
+        "-c",
+        _DESKTOP_DLL_SUBPROCESS_PROBE,
+        str(dll_path),
+        json.dumps(list(required_exports), ensure_ascii=False),
+    ]
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout_s,
+        "check": False,
+    }
+    if sys.platform == "win32":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    try:
+        proc = runner(cmd, **run_kwargs)
+    except subprocess.TimeoutExpired:
+        return False, f"ctypes.WinDLL 子进程校验 {DESKTOP_DLL_NAME} 超时（>{timeout_s:.1f}s）"
+    except OSError as exc:
+        return False, f"启动 {DESKTOP_DLL_NAME} WinDLL 校验子进程失败：{exc}"
+
+    payload = _parse_probe_json(proc.stdout or "")
+    if proc.returncode != 0:
+        if payload is not None:
+            stage = payload.get("stage")
+            if stage == "load":
+                return (
+                    False,
+                    f"ctypes.WinDLL 加载 {DESKTOP_DLL_NAME} 失败（可能缺失依赖 DLL）：{payload.get('error', '')}",
+                )
+            if stage == "load_exc":
+                return False, f"加载 {DESKTOP_DLL_NAME} 异常：{payload.get('error', '')}"
+            if stage == "exports":
+                missing = payload.get("missing") or []
+                return False, f"{DESKTOP_DLL_NAME} 运行期缺少必需 ABI 导出符号：{', '.join(str(s) for s in missing)}"
+            if stage == "abi_call":
+                return False, f"调用 {DESKTOP_DLL_NAME} dotisle_desktop_abi() 失败：{payload.get('error', '')}"
+            if stage == "abi_value":
+                return False, f"{DESKTOP_DLL_NAME} dotisle_desktop_abi() 返回非法版本号：{payload.get('abi')}"
+        err_text = (proc.stderr or proc.stdout or "").strip()
+        suffix = f"：{err_text}" if err_text else ""
+        return False, f"ctypes.WinDLL 子进程校验 {DESKTOP_DLL_NAME} 失败（exit={proc.returncode}）{suffix}"
+
+    if payload is None or payload.get("ok") is not True:
+        return False, f"ctypes.WinDLL 子进程校验 {DESKTOP_DLL_NAME} 输出格式非法：{(proc.stdout or '').strip()!r}"
+
+    abi_note = ""
+    abi_ver = payload.get("abi")
+    if abi_ver is not None:
+        if not isinstance(abi_ver, int) or isinstance(abi_ver, bool) or abi_ver <= 0:
+            return False, f"{DESKTOP_DLL_NAME} dotisle_desktop_abi() 返回非法版本号：{abi_ver}"
+        abi_note = f", abi={abi_ver}"
+    elif "dotisle_desktop_abi" in required_exports:
+        return False, f"{DESKTOP_DLL_NAME} 子进程未返回有效 dotisle_desktop_abi() 版本号"
+
+    return (
+        True,
+        f"{DESKTOP_DLL_NAME} WinDLL 加载与 {len(required_exports)} 项 C ABI 导出校验通过{abi_note}",
+    )
+
+
+def verify_desktop_dll_abi(
+    dll_path: Path,
+    *,
+    required_exports: Sequence[str] = REQUIRED_DESKTOP_DLL_EXPORTS,
+    dll_loader: DllLoader | None = None,
+    is_windows: bool | None = None,
+    subprocess_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    timeout_s: float = 30.0,
+) -> tuple[bool, str]:
+    """校验 dotisle_desktop.dll 的 C ABI 导出符号完整性及 Windows WinDLL 加载依赖无缺失。"""
+    if not dll_path.is_file():
+        return False, f"缺少 {DESKTOP_DLL_NAME}：{dll_path}"
+    try:
+        raw_bytes = dll_path.read_bytes()
+    except OSError as exc:
+        return False, f"无法读取 {DESKTOP_DLL_NAME}：{exc}"
+    if not raw_bytes:
+        return False, f"{DESKTOP_DLL_NAME} 为空文件：{dll_path}"
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    pe_exports: list[str] | None = None
+    pe_parse_err = ""
+    if len(raw_bytes) >= 0x40 and raw_bytes[:2] == b"MZ":
+        try:
+            pe_exports = parse_pe_export_names(raw_bytes)
+        except ValueError as exc:
+            pe_parse_err = str(exc)
+    else:
+        pe_parse_err = "文件头缺少 MZ 魔数"
+
+    if pe_exports is not None:
+        missing_pe = [sym for sym in required_exports if sym not in pe_exports]
+        if missing_pe:
+            return False, f"{DESKTOP_DLL_NAME} PE 导出表缺少必需 C ABI 符号：{', '.join(missing_pe)}"
+
+    # 在 Windows 默认路径下通过短生命周期子进程执行 WinDLL 加载与 ABI 校验，
+    # 退出后由 OS 100% 释放 DLL 映射句柄，彻底杜绝临时目录清理触发 WinError 5。
+    if win and dll_loader is None:
+        return _verify_desktop_dll_via_subprocess(
+            dll_path,
+            required_exports,
+            subprocess_runner=subprocess_runner,
+            timeout_s=timeout_s,
+        )
+
+    # 外部单测注入自定义 dll_loader 时保持原注入接口兼容，并在 Windows 下安全释放 _handle
+    if dll_loader is not None:
+        lib: Any = None
+        try:
+            try:
+                lib = dll_loader(str(dll_path))
+            except OSError as exc:
+                return False, f"ctypes.WinDLL 加载 {DESKTOP_DLL_NAME} 失败（可能缺失依赖 DLL）：{exc}"
+            except Exception as exc:
+                return False, f"加载 {DESKTOP_DLL_NAME} 异常：{exc}"
+
+            missing_syms = [sym for sym in required_exports if not hasattr(lib, sym)]
+            if missing_syms:
+                return False, f"{DESKTOP_DLL_NAME} 运行期缺少必需 ABI 导出符号：{', '.join(missing_syms)}"
+
+            abi_note = ""
+            abi_fn = getattr(lib, "dotisle_desktop_abi", None)
+            if callable(abi_fn):
+                try:
+                    if hasattr(abi_fn, "restype"):
+                        abi_fn.restype = ctypes.c_uint32
+                    abi_ver = int(abi_fn())
+                    if abi_ver <= 0:
+                        return False, f"{DESKTOP_DLL_NAME} dotisle_desktop_abi() 返回非法版本号：{abi_ver}"
+                    abi_note = f", abi={abi_ver}"
+                except Exception as exc:
+                    return False, f"调用 {DESKTOP_DLL_NAME} dotisle_desktop_abi() 失败：{exc}"
+            return (
+                True,
+                f"{DESKTOP_DLL_NAME} WinDLL 加载与 {len(required_exports)} 项 C ABI 导出校验通过{abi_note}",
+            )
+        finally:
+            if lib is not None:
+                _free_windows_dll_handle(lib)
+
+    if pe_exports is None:
+        return False, f"{DESKTOP_DLL_NAME} PE 导出表校验失败：{pe_parse_err}"
+    return (
+        True,
+        f"{DESKTOP_DLL_NAME} PE 导出表 {len(required_exports)} 项 C ABI 符号全部齐全",
+    )
+
+
 def run_post_package_smoke_suite(
     *,
     artifact_dir: Path,
@@ -383,6 +715,8 @@ def run_post_package_smoke_suite(
     launcher: ProcessLauncher = _default_launcher,
     pipe_requester: PipeRequester | None = None,
     dialog_checker: DialogChecker = check_process_dialogs_win32,
+    dll_loader: DllLoader | None = None,
+    is_windows: bool | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     forbidden_patterns: Sequence[tuple[str, re.Pattern[str]]] = DEFAULT_FORBIDDEN_ZIP_PATTERNS,
 ) -> list[PostPackageOutcome]:
@@ -440,7 +774,24 @@ def run_post_package_smoke_suite(
         )
     )
 
+    win = (sys.platform == "win32") if is_windows is None else is_windows
     if not run_live_launch or pipe_requester is None:
+        if win or dll_loader is not None:
+            t_abi = time.monotonic()
+            abi_ok, abi_detail = verify_desktop_dll_abi(
+                artifact_dir / DESKTOP_DLL_NAME,
+                dll_loader=dll_loader,
+                is_windows=win,
+            )
+            outcomes.append(
+                PostPackageOutcome(
+                    case_id="post-package-desktop-dll-abi",
+                    category=category,
+                    passed=abi_ok,
+                    duration_s=time.monotonic() - t_abi,
+                    detail=abi_detail,
+                )
+            )
         return outcomes
 
     # 2. 解压到全新空白隔离临时目录并从解压目录实机启动双进程 + Named Pipe 握手
@@ -452,6 +803,27 @@ def run_post_package_smoke_suite(
         sandbox_dir = Path(extract_tmp) / "sandbox"
         try:
             runtime_root = extract_zip_safely(zip_path, extract_root)
+
+            # 2a. 解压目录内 dotisle_desktop.dll ABI 与依赖完整性校验
+            if win or dll_loader is not None:
+                t_abi = time.monotonic()
+                abi_ok, abi_detail = verify_desktop_dll_abi(
+                    runtime_root / DESKTOP_DLL_NAME,
+                    dll_loader=dll_loader,
+                    is_windows=win,
+                )
+                outcomes.append(
+                    PostPackageOutcome(
+                        case_id="post-package-desktop-dll-abi",
+                        category=category,
+                        passed=abi_ok,
+                        duration_s=time.monotonic() - t_abi,
+                        detail=abi_detail,
+                    )
+                )
+                if not abi_ok:
+                    return outcomes
+
             extracted_island = runtime_root / "LyricIsland.exe"
             extracted_center = runtime_root / CENTER_BINARY_NAME
             if not extracted_island.is_file():

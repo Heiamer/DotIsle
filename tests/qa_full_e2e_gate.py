@@ -27,6 +27,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,17 +38,20 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 try:
+    import qa_legacy_e2e_runner as legacy_runner
     import qa_ota_upgrade_e2e as ota_e2e
     import qa_post_package_smoke_e2e as post_pkg_e2e
     import qa_windows_uia_e2e as uia_e2e
 except ImportError:  # pragma: no cover - imported via package path tests.qa_full_e2e_gate
+    from tests import qa_legacy_e2e_runner as legacy_runner
     from tests import qa_ota_upgrade_e2e as ota_e2e
     from tests import qa_post_package_smoke_e2e as post_pkg_e2e
     from tests import qa_windows_uia_e2e as uia_e2e
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PIPE_NAME = "LyricIsland.Native.Settings.v1"
-DEFAULT_CENTER_ROUTES = ("general", "appearance", "lyrics")
+DEFAULT_CENTER_ROUTES: tuple[str, ...] = uia_e2e.DEFAULT_UIA_CENTER_ROUTES
+WM_CLOSE = 0x0010
 
 LEGACY_SETTINGS_SEED: dict[str, Any] = {
     "SettingsTheme": "Dark",
@@ -229,6 +233,8 @@ class GateConfig:
     skip_post_package_smoke: bool = False
     skip_ota_upgrade: bool = False
     skip_soak_metrics: bool = False
+    skip_legacy_e2e: bool = False
+    legacy_e2e_evidence_dir: Path | None = None
     soak_seconds: float = DEFAULT_SOAK_SECONDS
     soak_sample_interval_s: float = DEFAULT_SOAK_SAMPLE_INTERVAL_S
     soak_warmup_s: float = DEFAULT_SOAK_WARMUP_S
@@ -490,21 +496,133 @@ def _wait_for_dir_unlocked(
         sleep_fn(0.05)
 
 
+def _post_wm_close_to_pid(pid: int) -> int:
+    """在 Windows 上向指定 PID 拥有的所有顶层窗口投递 WM_CLOSE，返回投递数量。"""
+    if sys.platform != "win32":
+        return 0
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
+
+    posted = 0
+
+    def _callback(hwnd: int, _lparam: int) -> bool:
+        nonlocal posted
+        win_pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+        if int(win_pid.value) == pid:
+            if user32.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+                posted += 1
+        return True
+
+    callback = enum_proc_type(_callback)
+    user32.EnumWindows(callback, 0)
+    return posted
+
+
+def verify_temp_dir_removable(
+    target_dir: Path,
+    *,
+    timeout_s: float = 3.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    rmtree_fn: Callable[[Path], Any] = shutil.rmtree,
+) -> tuple[bool, str]:
+    """进程退出后验证临时数据目录可被彻底删除，用于捕获残留文件句柄锁/句柄泄漏。"""
+    if not target_dir.exists():
+        return True, f"临时数据目录已清理：{target_dir}"
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    last_err: Exception | None = None
+    while True:
+        try:
+            rmtree_fn(target_dir)
+            if not target_dir.exists():
+                return True, f"临时数据目录已干净删除，无文件句柄泄漏：{target_dir}"
+            last_err = OSError(f"删除后目录仍存在：{target_dir}")
+        except (PermissionError, OSError) as exc:
+            last_err = exc
+        if time.monotonic() >= deadline:
+            return (
+                False,
+                f"进程退出后临时数据目录无法删除（存在残留文件句柄锁/句柄泄漏）：{target_dir} ({last_err})",
+            )
+        sleep_fn(0.05)
+
+
 def _graceful_stop(
     proc: ManagedProcess,
     timeout_s: float,
     *,
     is_windows: bool | None = None,
     taskkill_runner: TaskkillRunner | None = None,
+    pipe_path: str | None = None,
+    pipe_requester: PipeRequester | None = None,
+    wm_close_fn: Callable[[int], int] | None = None,
+    tray_resident_on_wm_close: bool = False,
 ) -> tuple[bool, int | None, str]:
-    """终止进程（Windows 上同步回收整个进程树）并确认无僵尸残留。"""
-    if proc.poll() is not None:
-        return True, proc.poll(), "进程在终止前已自行退出"
+    """优先尝试优雅退出（Named Pipe `exit` 或 Win32 `WM_CLOSE`）并检查退出码，超时再强制回收进程树。
+
+    当 ``tray_resident_on_wm_close=True``（仅用于 ``LyricIsland.Center.exe`` 托盘常驻进程）时，
+    若 ``WM_CLOSE`` 隐藏窗口后进程仍正常存活，视为预期托盘常驻行为并安全终止进程树；
+    若进程在停机前或收到 ``WM_CLOSE`` 后发生崩溃/非零退出，仍严格判定失败。
+    """
+    existing_rc = proc.poll()
+    if existing_rc is not None:
+        if _is_crash_exit_code(existing_rc):
+            return False, existing_rc, f"进程在终止前以异常/崩溃退出码退出（exit={existing_rc}）"
+        return True, existing_rc, "进程在终止前已自行退出"
 
     win = (sys.platform == "win32") if is_windows is None else is_windows
+
+    # 1. 优先尝试优雅退出（Named Pipe exit -> Win32 WM_CLOSE），并校验退出码以捕获退出期崩溃
+    graceful_channel: str | None = None
+    if pipe_path is not None and (win or (pipe_requester is not None and pipe_requester is not default_pipe_request)):
+        req = default_pipe_request if pipe_requester is None else pipe_requester
+        try:
+            req(pipe_path, "exit", None, min(3.0, max(0.5, timeout_s)))
+            graceful_channel = "Named Pipe exit"
+        except Exception:
+            # 收到 exit 后服务端可能立刻关闭管道；若进程已开始退出仍进入 wait 校验退出码
+            graceful_channel = "Named Pipe exit"
+    elif wm_close_fn is not None or (win and isinstance(proc, subprocess.Popen)):
+        closer = _post_wm_close_to_pid if wm_close_fn is None else wm_close_fn
+        try:
+            if closer(proc.pid) > 0:
+                graceful_channel = "Win32 WM_CLOSE"
+        except Exception:
+            graceful_channel = None
+
+    if graceful_channel is not None:
+        wait_s = (
+            min(1.5, timeout_s) if (tray_resident_on_wm_close and graceful_channel == "Win32 WM_CLOSE") else timeout_s
+        )
+        try:
+            rc = proc.wait(timeout=wait_s)
+            if _is_crash_exit_code(rc):
+                return False, rc, f"{graceful_channel} 优雅退出捕获到退出期崩溃/非零退出码（exit={rc}）"
+            return True, rc, f"{graceful_channel} 优雅退出完成（exit={rc}）"
+        except subprocess.TimeoutExpired:
+            if tray_resident_on_wm_close and graceful_channel == "Win32 WM_CLOSE":
+                rc = _kill_process_tree(
+                    proc,
+                    wait_timeout_s=max(3.0, timeout_s),
+                    is_windows=win,
+                    taskkill_runner=taskkill_runner,
+                )
+                if proc.poll() is None:
+                    return False, rc, f"{graceful_channel} 后托盘常驻进程安全终止失败，仍有残留（exit={rc}）"
+                return True, rc, f"{graceful_channel} 后托盘常驻进程按预期隐藏存活，已安全终止进程树（exit={rc}）"
+            # 优雅退出超时，回退到强杀路径
+            pass
+
+    # 2. 兜底路径：Windows 上通过 taskkill /PID <pid> /T /F 回收整个进程树
     if win and (taskkill_runner is not None or isinstance(proc, subprocess.Popen)):
-        # Windows 上 proc.terminate() 仅 TerminateProcess 父 PID，会遗留 Center --warm / --desktop-widget-host 子进程；
-        # 必须在父 PID 退出前通过 taskkill /PID <pid> /T /F 完整回收整棵进程树，再 wait() 确认退出。
         runner = _default_taskkill_runner if taskkill_runner is None else taskkill_runner
         try:
             runner(["taskkill", "/PID", str(proc.pid), "/T", "/F"])
@@ -515,6 +633,8 @@ def _graceful_stop(
                 return False, proc.poll(), f"terminate() 失败：{exc}"
         try:
             rc = proc.wait(timeout=timeout_s)
+            if graceful_channel is not None:
+                return False, rc, f"{graceful_channel} 超过 {timeout_s:.1f}s 未退出，已强制终止进程树（exit={rc}）"
             return True, rc, f"进程树终止完成（exit={rc}）"
         except subprocess.TimeoutExpired:
             rc = _kill_process_tree(proc, wait_timeout_s=3.0, is_windows=True, taskkill_runner=runner)
@@ -527,6 +647,8 @@ def _graceful_stop(
 
     try:
         rc = proc.wait(timeout=timeout_s)
+        if _is_crash_exit_code(rc):
+            return False, rc, f"退出期捕获到非零/崩溃退出码（exit={rc}）"
         return True, rc, f"优雅退出完成（exit={rc}）"
     except subprocess.TimeoutExpired:
         try:
@@ -547,6 +669,9 @@ def _run_process_lifecycle(
     sleep_fn: Callable[[float], None] = time.sleep,
     allow_clean_early_exit: bool = False,
     allow_shim_diagnostic_exit: bool = False,
+    pipe_path: str | None = None,
+    pipe_requester: PipeRequester | None = None,
+    tray_resident_on_wm_close: bool = False,
 ) -> tuple[bool, str]:
     stderr_file: Any | None = None
     if allow_shim_diagnostic_exit and launcher is default_process_launcher:
@@ -572,7 +697,13 @@ def _run_process_lifecycle(
                 break
             sleep_fn(step)
 
-        stopped_cleanly, rc, stop_note = _graceful_stop(proc, shutdown_timeout_s)
+        stopped_cleanly, rc, stop_note = _graceful_stop(
+            proc,
+            shutdown_timeout_s,
+            pipe_path=pipe_path,
+            pipe_requester=pipe_requester,
+            tray_resident_on_wm_close=tray_resident_on_wm_close,
+        )
         if not stopped_cleanly:
             return False, stop_note
         if proc.poll() is None:
@@ -829,7 +960,8 @@ def run_three_state_startup_checks(
     # 状态 A：全新零配置（无 settings.json，预写合法 consent.json 避免无头环境被首次同意模态弹窗阻塞）
     t0 = time.monotonic()
     state_a_dir = prepare_state_a_dir(work_dir, seed_consent=True)
-    env_a = _build_isolated_env(state_a_dir, f"{config.pipe_name}.StateA.{os.getpid()}")
+    pipe_a = f"{config.pipe_name}.StateA.{os.getpid()}"
+    env_a = _build_isolated_env(state_a_dir, pipe_a)
     ok_a, detail_a = _run_process_lifecycle(
         cmd=[str(exe), "--startup"],
         env=env_a,
@@ -838,6 +970,7 @@ def run_three_state_startup_checks(
         shutdown_timeout_s=config.shutdown_timeout_s,
         launcher=launcher,
         sleep_fn=sleep_fn,
+        pipe_path=f"\\\\.\\pipe\\{pipe_a}",
     )
     results.append(
         CaseResult(
@@ -852,7 +985,8 @@ def run_three_state_startup_checks(
     # 状态 B：旧版配置升级
     t0 = time.monotonic()
     state_b_dir, settings_b, seed_b = prepare_state_b_dir(work_dir)
-    env_b = _build_isolated_env(state_b_dir, f"{config.pipe_name}.StateB.{os.getpid()}")
+    pipe_b = f"{config.pipe_name}.StateB.{os.getpid()}"
+    env_b = _build_isolated_env(state_b_dir, pipe_b)
     ok_b_run, detail_b_run = _run_process_lifecycle(
         cmd=[str(exe), "--startup"],
         env=env_b,
@@ -861,6 +995,7 @@ def run_three_state_startup_checks(
         shutdown_timeout_s=config.shutdown_timeout_s,
         launcher=launcher,
         sleep_fn=sleep_fn,
+        pipe_path=f"\\\\.\\pipe\\{pipe_b}",
     )
     if ok_b_run:
         ok_b_preserve, detail_b_preserve = verify_legacy_settings_preserved(settings_b, seed_b)
@@ -882,7 +1017,8 @@ def run_three_state_startup_checks(
     # 状态 C：畸形/损坏 settings.json
     t0 = time.monotonic()
     state_c_dir, settings_c, expected_sha = prepare_state_c_dir(work_dir, CORRUPT_SETTINGS_BYTES)
-    env_c = _build_isolated_env(state_c_dir, f"{config.pipe_name}.StateC.{os.getpid()}")
+    pipe_c = f"{config.pipe_name}.StateC.{os.getpid()}"
+    env_c = _build_isolated_env(state_c_dir, pipe_c)
     ok_c_run, detail_c_run = _run_process_lifecycle(
         cmd=[str(exe), "--startup"],
         env=env_c,
@@ -891,6 +1027,7 @@ def run_three_state_startup_checks(
         shutdown_timeout_s=config.shutdown_timeout_s,
         launcher=launcher,
         sleep_fn=sleep_fn,
+        pipe_path=f"\\\\.\\pipe\\{pipe_c}",
     )
     ok_c_hash, detail_c_hash = verify_corrupt_settings_untouched(settings_c, CORRUPT_SETTINGS_BYTES, expected_sha)
     ok_c = ok_c_run and ok_c_hash
@@ -995,6 +1132,7 @@ def run_dual_process_checks(
             sleep_fn=sleep_fn,
             allow_clean_early_exit=not config.expect_center_gui,
             allow_shim_diagnostic_exit=not config.expect_center_gui,
+            tray_resident_on_wm_close=True,
         )
         results.append(
             CaseResult(
@@ -1083,10 +1221,10 @@ def run_dual_process_checks(
 
         if launcher is default_process_launcher:
             center_proc, center_stderr_file = _launch_with_captured_stderr(
-                [str(center_exe), "--page=appearance"], dual_env, center_cwd
+                [str(center_exe), "--page=settings"], dual_env, center_cwd
             )
         else:
-            center_proc = launcher([str(center_exe), "--page=appearance"], dual_env, center_cwd)
+            center_proc = launcher([str(center_exe), "--page=settings"], dual_env, center_cwd)
         sleep_fn(min(1.0, config.startup_hold_s))
         if island_proc.poll() is not None:
             results.append(
@@ -1101,11 +1239,12 @@ def run_dual_process_checks(
             return results
 
         center_early_rc = center_proc.poll()
+        center_is_shim_diag = False
         if center_early_rc is not None:
-            is_shim_diag = not config.expect_center_gui and _is_center_shim_disabled_exit(
+            center_is_shim_diag = not config.expect_center_gui and _is_center_shim_disabled_exit(
                 center_early_rc, _read_stderr_text(center_proc, center_stderr_file)
             )
-            if not is_shim_diag and _is_crash_exit_code(center_early_rc):
+            if not center_is_shim_diag and _is_crash_exit_code(center_early_rc):
                 results.append(
                     CaseResult(
                         case_id="dual-process-named-pipe-sync",
@@ -1158,8 +1297,18 @@ def run_dual_process_checks(
             if disk_theme != "Dark":
                 raise RuntimeError(f"磁盘 settings.json 同步不一致：expected='Dark', actual={disk_theme!r}")
 
-        ok_stop_center, rc_c, note_c = _graceful_stop(center_proc, config.shutdown_timeout_s)
-        ok_stop_island, rc_i, note_i = _graceful_stop(island_proc, config.shutdown_timeout_s)
+        if center_is_shim_diag:
+            ok_stop_center, rc_c, note_c = True, center_early_rc, "无 GUI 垫片模式已按预期返回诊断并退出（rc=1）"
+        else:
+            ok_stop_center, rc_c, note_c = _graceful_stop(
+                center_proc, config.shutdown_timeout_s, tray_resident_on_wm_close=True
+            )
+        ok_stop_island, rc_i, note_i = _graceful_stop(
+            island_proc,
+            config.shutdown_timeout_s,
+            pipe_path=pipe_path if (sys.platform == "win32" or launcher is default_process_launcher) else None,
+            pipe_requester=pipe_requester,
+        )
         if not (ok_stop_center and ok_stop_island):
             results.append(
                 CaseResult(
@@ -1769,7 +1918,12 @@ def run_soak_resource_checks(
                 break
             sleep_fn(min(interval, max(0.0, target_duration - elapsed)))
 
-        ok_stop, stop_rc, stop_note = _graceful_stop(proc, config.shutdown_timeout_s)
+        ok_stop, stop_rc, stop_note = _graceful_stop(
+            proc,
+            config.shutdown_timeout_s,
+            pipe_path=pipe_path if (win or launcher is default_process_launcher) else None,
+            pipe_requester=pipe_requester,
+        )
         passed, summary, errors = evaluate_soak_resource_samples(
             samples,
             warmup_s=config.soak_warmup_s,
@@ -2061,7 +2215,7 @@ def run_dual_process_persist_sync_restart_check(
     center_proc_2: ManagedProcess | None = None
 
     try:
-        # 1. 首次在独立临时沙箱目录同时拉起 LyricIsland.exe 与 LyricIsland.Center.exe --page=appearance
+        # 1. 首次在独立临时沙箱目录同时拉起 LyricIsland.exe 与 LyricIsland.Center.exe --page=settings
         island_proc_1 = gui_launcher([str(config.island_exe), "--startup"], env_phase1, config.island_exe.parent)
         if island_proc_1.poll() is not None:
             raise RuntimeError(f"首次启动 LyricIsland.exe 提前退出（exit={island_proc_1.poll()}）")
@@ -2070,9 +2224,7 @@ def run_dual_process_persist_sync_restart_check(
         if not isinstance(ready_resp_1, dict) or ready_resp_1.get("success") is not True:
             raise RuntimeError(f"首次启动 LyricIsland.exe Named Pipe state 探测失败：{ready_resp_1}")
 
-        center_proc_1 = gui_launcher(
-            [str(config.center_exe), "--page=appearance"], env_phase1, config.center_exe.parent
-        )
+        center_proc_1 = gui_launcher([str(config.center_exe), "--page=settings"], env_phase1, config.center_exe.parent)
         sleep_fn(min(1.0, config.startup_hold_s))
         if island_proc_1.poll() is not None:
             raise RuntimeError(f"首次拉起控制中心后 LyricIsland.exe 异常退出（exit={island_proc_1.poll()}）")
@@ -2089,7 +2241,7 @@ def run_dual_process_persist_sync_restart_check(
             interact=True,
         )
         ok_center_1, detail_center_1 = uia_e2e.evaluate_center_uia_probe(
-            "appearance",
+            "settings",
             center_probe_1,
             process_exit_code=center_proc_1.poll(),
             require_interaction=True,
@@ -2144,8 +2296,15 @@ def run_dual_process_persist_sync_restart_check(
             )
 
         # 3. 优雅停止双进程并确认二者均已完全退出
-        ok_stop_c1, rc_c1, note_c1 = _graceful_stop(center_proc_1, config.shutdown_timeout_s)
-        ok_stop_i1, rc_i1, note_i1 = _graceful_stop(island_proc_1, config.shutdown_timeout_s)
+        ok_stop_c1, rc_c1, note_c1 = _graceful_stop(
+            center_proc_1, config.shutdown_timeout_s, tray_resident_on_wm_close=True
+        )
+        ok_stop_i1, rc_i1, note_i1 = _graceful_stop(
+            island_proc_1,
+            config.shutdown_timeout_s,
+            pipe_path=pipe_path_1 if (win or launcher is default_process_launcher) else None,
+            pipe_requester=pipe_requester,
+        )
         if not (ok_stop_c1 and ok_stop_i1) or center_proc_1.poll() is None or island_proc_1.poll() is None:
             raise RuntimeError(
                 f"首次停止双进程异常：center=({note_c1}, poll={center_proc_1.poll()}), "
@@ -2175,10 +2334,8 @@ def run_dual_process_persist_sync_restart_check(
                 f"expected='Dark', actual={restarted_theme!r}, resp={restart_state_resp}"
             )
 
-        center_proc_2 = gui_launcher(
-            [str(config.center_exe), "--page=appearance"], env_phase2, config.center_exe.parent
-        )
-        sleep_fn(min(1.0, config.startup_hold_s))
+        center_proc_2 = gui_launcher([str(config.center_exe), "--page=settings"], env_phase2, config.center_exe.parent)
+        sleep_fn(max(2.2, min(2.5, config.startup_hold_s)))
         if island_proc_2.poll() is not None:
             raise RuntimeError(f"重启拉起控制中心后 LyricIsland.exe 异常退出（exit={island_proc_2.poll()}）")
         if center_proc_2.poll() is not None:
@@ -2204,11 +2361,27 @@ def run_dual_process_persist_sync_restart_check(
             interact=False,
         )
         ok_center_2, detail_center_2 = uia_e2e.evaluate_center_uia_probe(
-            "appearance",
+            "settings",
             center_probe_2,
             process_exit_code=center_proc_2.poll(),
             require_interaction=False,
         )
+        if not ok_center_2 and "跳过开屏动画" in detail_center_2:
+            sleep_fn(1.0)
+            center_probe_2 = probe_fn(
+                center_proc_2.pid,
+                mode="center",
+                wait_timeout_s=wait_timeout_s,
+                min_width=uia_e2e.CENTER_MIN_WIDTH,
+                min_height=uia_e2e.CENTER_MIN_HEIGHT,
+                interact=False,
+            )
+            ok_center_2, detail_center_2 = uia_e2e.evaluate_center_uia_probe(
+                "settings",
+                center_probe_2,
+                process_exit_code=center_proc_2.poll(),
+                require_interaction=False,
+            )
         if not ok_center_2:
             raise RuntimeError(f"重启后控制中心 UIA 窗口发现校验失败：{detail_center_2}")
 
@@ -2226,8 +2399,15 @@ def run_dual_process_persist_sync_restart_check(
             raise RuntimeError(f"重启后 LyricIsland.exe UIA/弹窗校验失败：{detail_island_2}")
 
         # 6. 结束用例并优雅清理双进程，确认零进程残留
-        ok_stop_c2, rc_c2, note_c2 = _graceful_stop(center_proc_2, config.shutdown_timeout_s)
-        ok_stop_i2, rc_i2, note_i2 = _graceful_stop(island_proc_2, config.shutdown_timeout_s)
+        ok_stop_c2, rc_c2, note_c2 = _graceful_stop(
+            center_proc_2, config.shutdown_timeout_s, tray_resident_on_wm_close=True
+        )
+        ok_stop_i2, rc_i2, note_i2 = _graceful_stop(
+            island_proc_2,
+            config.shutdown_timeout_s,
+            pipe_path=pipe_path_2 if (win or launcher is default_process_launcher) else None,
+            pipe_requester=pipe_requester,
+        )
         if not (ok_stop_c2 and ok_stop_i2) or center_proc_2.poll() is None or island_proc_2.poll() is None:
             raise RuntimeError(
                 f"结束清理双进程异常：center=({note_c2}, poll={center_proc_2.poll()}), "
@@ -2337,6 +2517,189 @@ def run_windows_uia_gui_checks(
     ]
 
 
+def run_legacy_batch1_e2e_checks(
+    config: GateConfig,
+    work_dir: Path,
+    *,
+    legacy_executor: legacy_runner.CommandExecutor | None = None,
+    is_windows: bool | None = None,
+    node_exe: str | None = None,
+    holder_exe: str | None = None,
+) -> list[CaseResult]:
+    """默认纳入 Batch 1（10 支历史实机 E2E/Benchmark 脚本）作为每个 PR 必跑硬门禁，零静默跳过。"""
+    category = "Batch 1 历史实机 E2E 回归"
+    if config.skip_legacy_e2e:
+        return [
+            CaseResult(
+                case_id="legacy-e2e-batch1",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail="已显式开启 --skip-legacy-e2e，跳过 Batch 1 历史实机 E2E 回归",
+            )
+        ]
+
+    if config.island_exe is None and legacy_executor is None:
+        return []
+
+    runtime_dir: Path | None = None
+    if config.artifact_dir is not None and config.artifact_dir.is_dir():
+        runtime_dir = config.artifact_dir
+    elif config.island_exe is not None and config.island_exe.parent.is_dir():
+        runtime_dir = config.island_exe.parent
+
+    if runtime_dir is None:
+        return [
+            CaseResult(
+                case_id="legacy-e2e-batch1",
+                category=category,
+                status="FAIL",
+                duration_s=0.0,
+                detail="缺少有效的运行产物目录（--artifact-dir 或 --island-exe 所在目录），无法执行 Batch 1 历史实机 E2E",
+            )
+        ]
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if not win and legacy_executor is None:
+        return [
+            CaseResult(
+                case_id="legacy-e2e-batch1",
+                category=category,
+                status="SKIP",
+                duration_s=0.0,
+                detail=f"当前平台为 {sys.platform}，非 Windows 环境且未注入执行器，无法运行 Batch 1 实机 E2E",
+            )
+        ]
+
+    evidence_dir = (
+        config.legacy_e2e_evidence_dir
+        if config.legacy_e2e_evidence_dir is not None
+        else (config.summary_out.parent if config.summary_out is not None else work_dir)
+    )
+    outcomes = legacy_runner.run_legacy_e2e_batch(
+        runtime_dir=runtime_dir,
+        work_dir=work_dir,
+        evidence_dir=evidence_dir,
+        repo_root=config.repo_root,
+        executor=legacy_executor if legacy_executor is not None else legacy_runner.default_command_executor,
+        node_exe=node_exe,
+        holder_exe=holder_exe,
+    )
+    mapped: list[CaseResult] = []
+    for item in outcomes:
+        detail = item.detail
+        if item.log_path:
+            detail = f"{detail} | log={item.log_path}"
+        mapped.append(
+            CaseResult(
+                case_id=item.case_id,
+                category=category,
+                status="PASS" if item.passed else "FAIL",
+                duration_s=item.duration_s,
+                detail=detail,
+            )
+        )
+    return mapped
+
+
+def enforce_fail_closed_gate(
+    results: list[CaseResult],
+    config: GateConfig,
+    *,
+    is_windows: bool | None = None,
+) -> CaseResult:
+    """Fail-Closed 门禁审计：严禁任何必需子项静默 SKIP（skipped > 0）或必检用例缺失。"""
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    full_e2e_mode = config.island_exe is not None or config.require_center or config.expect_center_gui
+    present_ids = {r.case_id for r in results}
+
+    allowed_skips: set[str] = set()
+    if not config.check_repo_zero_residue:
+        allowed_skips.add("repo-zero-residue")
+    if config.artifact_dir is None:
+        allowed_skips.update({"artifact-integrity", "post-package-smoke", "ota-upgrade-suite"})
+    if not full_e2e_mode:
+        # 仅产物静态校验模式（未传 --island-exe / --require-center / --expect-center-gui）
+        allowed_skips.update(
+            {
+                "startup-three-state",
+                "dual-process-suite",
+                "soak-resource-gate",
+                "ota-upgrade-suite",
+                "uia-gui-suite",
+                "legacy-e2e-batch1",
+            }
+        )
+    elif not win:
+        # 非 Windows 平台（如 Linux 跨平台单测）未注入 Windows 探针/采样器/执行器时，仅豁免 Windows 专属硬件采集项
+        if not config.skip_soak_metrics:
+            allowed_skips.add("soak-resource-gate")
+        if not config.skip_legacy_e2e:
+            allowed_skips.add("legacy-e2e-batch1")
+        if not config.skip_ota_upgrade:
+            allowed_skips.add("ota-upgrade-suite")
+
+    forbidden_skips = [
+        f"{r.case_id} ({r.detail})" for r in results if r.status == "SKIP" and r.case_id not in allowed_skips
+    ]
+
+    required_ids: list[str] = []
+    if config.artifact_dir is not None:
+        required_ids.extend(
+            [
+                "artifact-required-binaries",
+                "artifact-locales-json",
+                "artifact-fonts-and-icons",
+                "artifact-zero-residue",
+                "post-package-zip-integrity",
+            ]
+        )
+
+    if config.island_exe is not None:
+        required_ids.extend(
+            [
+                "startup-state-a-zero-config",
+                "startup-state-b-legacy-upgrade",
+                "startup-state-c-corrupt-immutable",
+            ]
+        )
+    if config.require_center:
+        required_ids.extend(["center-lyrics-worker", "dual-process-named-pipe-sync"])
+        required_ids.extend(f"center-page-{route}" for route in config.center_routes)
+    if config.expect_center_gui:
+        required_ids.extend(["uia-island-window-and-tree", "dual-process-persist-sync-restart-retention"])
+        required_ids.extend(f"uia-center-page-{route}" for route in config.uia_center_routes)
+    if win and config.island_exe is not None:
+        required_ids.append("soak-resource-gate")
+        if config.artifact_dir is not None:
+            required_ids.extend(["ota-updater-negative-security", "ota-updater-inplace-upgrade"])
+        required_ids.extend(spec.case_id for spec in legacy_runner.BATCH1_LEGACY_CASES)
+
+    missing_required = [cid for cid in required_ids if cid not in present_ids]
+
+    violations: list[str] = []
+    if forbidden_skips:
+        violations.append(f"检测到 {len(forbidden_skips)} 项禁止静默 SKIP：{'; '.join(forbidden_skips[:10])}")
+    if missing_required:
+        violations.append(f"缺少 {len(missing_required)} 项必检用例：{', '.join(missing_required[:12])}")
+
+    if violations:
+        return CaseResult(
+            case_id="gate-fail-closed-audit",
+            category="Fail-Closed 门禁审计",
+            status="FAIL",
+            duration_s=0.0,
+            detail=" | ".join(violations),
+        )
+    return CaseResult(
+        case_id="gate-fail-closed-audit",
+        category="Fail-Closed 门禁审计",
+        status="PASS",
+        duration_s=0.0,
+        detail=f"Fail-Closed 审计通过：零静默 SKIP，全部 {len(required_ids)} 项必检用例齐全",
+    )
+
+
 def run_full_e2e_suite(
     config: GateConfig,
     *,
@@ -2345,6 +2708,8 @@ def run_full_e2e_suite(
     sleep_fn: Callable[[float], None] = time.sleep,
     uia_probe: uia_e2e.UiaProbeRunner | None = None,
     resource_sampler: ResourceSampler | None = None,
+    legacy_executor: legacy_runner.CommandExecutor | None = None,
+    dir_cleanup_fn: Callable[[Path], Any] = shutil.rmtree,
     clock_fn: Callable[[], float] = time.monotonic,
     is_windows: bool | None = None,
 ) -> SuiteReport:
@@ -2429,20 +2794,44 @@ def run_full_e2e_suite(
                 is_windows=is_windows,
             )
         )
+        results.extend(
+            run_legacy_batch1_e2e_checks(
+                config,
+                work_root,
+                legacy_executor=legacy_executor,
+                is_windows=is_windows,
+            )
+        )
 
     if config.work_dir is not None:
         config.work_dir.mkdir(parents=True, exist_ok=True)
         _run_work_dir_stages(config.work_dir)
     else:
-        with tempfile.TemporaryDirectory(prefix="dotisle-full-e2e-") as tmp:
-            work_root = Path(tmp)
-            try:
-                _run_work_dir_stages(work_root)
-            finally:
-                _wait_for_dir_unlocked(work_root, timeout_s=3.0, sleep_fn=sleep_fn)
+        work_root = Path(tempfile.mkdtemp(prefix="dotisle-full-e2e-"))
+        try:
+            _run_work_dir_stages(work_root)
+        finally:
+            _wait_for_dir_unlocked(work_root, timeout_s=3.0, sleep_fn=sleep_fn)
+            rm_t0 = time.monotonic()
+            rm_ok, rm_detail = verify_temp_dir_removable(
+                work_root,
+                timeout_s=3.0,
+                sleep_fn=sleep_fn,
+                rmtree_fn=dir_cleanup_fn,
+            )
+            results.append(
+                CaseResult(
+                    case_id="temp-dir-handle-leak-check",
+                    category="资源与句柄释放校验",
+                    status="PASS" if rm_ok else "FAIL",
+                    duration_s=time.monotonic() - rm_t0,
+                    detail=rm_detail,
+                )
+            )
 
     results.extend(run_artifact_integrity_checks(config))
     results.append(run_repo_zero_residue_check(config))
+    results.append(enforce_fail_closed_gate(results, config, is_windows=is_windows))
 
     return SuiteReport(
         results=results,
@@ -2573,6 +2962,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="显式跳过 30s Soak 稳态空闲 CPU% 与内存增长斜率硬门禁",
     )
     parser.add_argument(
+        "--skip-legacy-e2e",
+        action="store_true",
+        help="显式跳过 Batch 1（10 支历史实机 E2E/Benchmark 脚本）硬门禁（注意：全链路 Fail-Closed 审计下跳过将阻断门禁）",
+    )
+    parser.add_argument(
+        "--legacy-e2e-evidence-dir",
+        type=Path,
+        default=None,
+        help="Batch 1 历史实机 E2E 完整日志落盘根目录（默认写入 --summary-out 同级目录或临时工作目录的 legacy-e2e/）",
+    )
+    parser.add_argument(
         "--soak-seconds",
         type=float,
         default=DEFAULT_SOAK_SECONDS,
@@ -2643,6 +3043,8 @@ def main(argv: list[str] | None = None) -> int:
         skip_post_package_smoke=args.skip_post_package_smoke,
         skip_ota_upgrade=args.skip_ota_upgrade,
         skip_soak_metrics=args.skip_soak_metrics,
+        skip_legacy_e2e=args.skip_legacy_e2e,
+        legacy_e2e_evidence_dir=args.legacy_e2e_evidence_dir,
         soak_seconds=args.soak_seconds,
         soak_sample_interval_s=args.soak_sample_interval_seconds,
         soak_warmup_s=args.soak_warmup_seconds,

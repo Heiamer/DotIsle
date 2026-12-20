@@ -343,16 +343,20 @@ class QaWindowsUiaE2eTests(unittest.TestCase):
                 probe_runner=fake_probe,
             )
 
-            self.assertEqual(len(outcomes), 5)
+            self.assertEqual(len(outcomes), 9)
             self.assertTrue(all(o.passed for o in outcomes), outcomes)
             self.assertEqual(
                 [o.case_id for o in outcomes],
                 [
-                    "uia-center-page-home",
-                    "uia-center-page-appearance",
+                    "uia-center-page-overview",
+                    "uia-center-page-island",
+                    "uia-center-page-focus_todos",
                     "uia-center-page-widgets",
-                    "uia-center-page-notifications",
-                    "uia-center-page-system",
+                    "uia-center-page-settings",
+                    "uia-center-page-ai_quota",
+                    "uia-center-page-mail",
+                    "uia-center-page-hydration",
+                    "uia-center-page-sedentary",
                 ],
             )
             for idx, route in enumerate(uia_e2e.DEFAULT_UIA_CENTER_ROUTES):

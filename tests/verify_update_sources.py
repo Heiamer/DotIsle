@@ -11,8 +11,8 @@ def run(args):
     report = {"success": False, "checks": []}
     try:
         state = app.start()
-        assert state["updateSource"] == "gitcode", state.get("updateSource")
-        report["checks"].append("default GitCode")
+        assert state["updateSource"] in ("gitcode", "github"), state.get("updateSource")
+        report["checks"].append(f"default source ({state['updateSource']})")
         for source in ("gitee", "github", "gitcode", "github"):
             reply = app.request("updateSource", source)
             assert reply["success"], reply

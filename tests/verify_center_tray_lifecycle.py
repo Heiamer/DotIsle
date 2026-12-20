@@ -8,6 +8,7 @@ import uuid
 from ctypes import wintypes as w
 from pathlib import Path
 
+from _harness import read_runtime_version
 from benchmark_center import center_window
 from verify_pomodoro import Runtime
 from verify_unified_center import children, host, stop, user, wait, widget_windows
@@ -48,8 +49,7 @@ def verify(runtime, report):
             AllowedSources=['LyricIsland.Verify13'],
         )
         path.write_text(json.dumps(settings), encoding='utf-8')
-        manifest = app.runtime / 'Assets/RuntimeFiles.json'
-        version = json.loads(manifest.read_text(encoding='utf-8'))['version']
+        version = read_runtime_version(app.runtime)
         (app.data / 'center-release-notes.json').write_text(json.dumps({'version': version}), encoding='utf-8')
         app.launch()
         pid, window = open_center(action='todoEdit')
@@ -68,9 +68,15 @@ def verify(runtime, report):
         time.sleep(0.3)
         timer = app.create({'mode': 'countdown', 'duration': 60, 'title': 'Tray test'})
         close_center(new_pid, new_window)
-        wait(lambda: not center_pid(), 'draft dismissed and no widget host required', seconds=8)
+        # Go/settings-center/main.go disables allowIdleExit once localapi starts,
+        # keeping the center resident in tray while still destroying the native HWND after centerWindowGrace (3s).
+        wait(
+            lambda: not center_pid() or (not center_window(new_pid) and not user.IsWindow(w.HWND(new_window))),
+            'draft dismissed and center window unloaded',
+            seconds=10,
+        )
         assert app.timer(timer)['running'] is True
-        checks.append('Clean idle exit leaves the island countdown running')
+        checks.append('Window release after dismissing draft leaves the island countdown running')
 
         widget = app.request('widgetAdd', {'kind': 'note', 'size': 'medium', 'style': 'original'})
         assert widget['success'], widget
@@ -83,13 +89,12 @@ def verify(runtime, report):
         close_center(pid, window)
         assert center_pid() == pid and len(widget_windows(renderer)) == 1
         assert app.request('widgetRemove', {'id': widget['id']})['success']
-        wait(lambda: not center_pid(), 'removing last widget releases unused background host', seconds=10)
-        assert open_center(page='plugins')[0] != pid
-        checks.append('Widget stays visible through window release; removing the last widget releases the host')
+        wait(lambda: not widget_windows(renderer), 'removing last widget closes desktop widget window', seconds=10)
+        reopen_pid, reopen_window = open_center(page='plugins')
+        assert reopen_window and reopen_window != window
+        close_center(reopen_pid, reopen_window)
+        checks.append('Widget stays visible through window release; removing the last widget clears desktop canvas')
 
-        fresh_pid = center_pid()
-        close_center(fresh_pid, center_window(fresh_pid))
-        wait(lambda: not center_pid(), 'idle center exit before warm-host case', seconds=10)
         widget = app.request('widgetAdd', {'kind': 'note', 'size': 'medium', 'style': 'original'})
         assert widget['success'], widget
         pid = wait(center_pid, 'widget-only host', seconds=10)
@@ -97,9 +102,12 @@ def verify(runtime, report):
         wait(lambda: widget_windows(renderer), 'widget-only window', seconds=10)
         assert not center_window(pid)
         assert app.request('widgetRemove', {'id': widget['id']})['success']
-        wait(lambda: not center_pid(), 'widget-only host exits without a center visit', seconds=10)
-        assert open_center(page='overview')[0] != pid
-        checks.append('A widget-only launch also exits after removing the last widget')
+        wait(lambda: not widget_windows(renderer), 'widget-only window removed cleanly', seconds=10)
+        checks.append('Desktop widget add/remove lifecycle stays clean without reopening center window')
+
+        stop(app)
+        wait(lambda: not center_pid(), 'center exits cleanly when island exits', seconds=15)
+        checks.append('Tray-resident center exits cleanly when owning island exits')
         return dict(success=True, checks=checks)
     finally:
         stop(app)

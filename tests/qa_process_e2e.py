@@ -90,6 +90,7 @@ CORRUPT_SETTINGS_BYTES: bytes = b"{ broken json"
 
 # Win32 常量
 WM_NULL = 0x0000
+WM_CLOSE = 0x0010
 SMTO_ABORTIFHUNG = 0x0002
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020
@@ -279,8 +280,67 @@ def _read_tail(path: Path | None, max_chars: int = 2000) -> str:
         return ""
 
 
+def _post_wm_close_to_pid(pid: int) -> int:
+    """在 Windows 上向指定 PID 的所有顶层窗口投递 WM_CLOSE，返回投递窗口数量。"""
+    if os.name != "nt":
+        return 0
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
+
+    posted = 0
+
+    def _callback(hwnd: int, _lparam: int) -> bool:
+        nonlocal posted
+        win_pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+        if int(win_pid.value) == pid:
+            if user32.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+                posted += 1
+        return True
+
+    callback = enum_proc_type(_callback)
+    user32.EnumWindows(callback, 0)
+    return posted
+
+
+def verify_temp_dir_removable(
+    data_dir: Path,
+    *,
+    timeout_s: float = 3.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    rmtree_fn: Callable[[Path], Any] = shutil.rmtree,
+) -> tuple[bool, str]:
+    """进程退出后尝试彻底删除临时数据目录，若存在残留文件句柄锁则直接判 FAIL。"""
+    if not data_dir.exists():
+        return True, f"临时数据目录已清理: {data_dir}"
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    last_err: Exception | None = None
+    while True:
+        try:
+            rmtree_fn(data_dir)
+            if not data_dir.exists():
+                return True, f"临时数据目录已干净删除，无文件句柄泄漏: {data_dir}"
+            last_err = OSError(f"删除后目录仍存在: {data_dir}")
+        except (PermissionError, OSError) as exc:
+            last_err = exc
+        if time.monotonic() >= deadline:
+            return (
+                False,
+                f"进程退出后临时数据目录无法删除（疑似文件句柄泄漏或锁未释放）: {data_dir} ({last_err})",
+            )
+        sleep_fn(0.05)
+
+
 class ManagedProcess:
-    """带可靠清理保障的子进程句柄，确保绝不遗留僵尸进程。"""
+    """带可靠清理保障的子进程句柄，确保优先优雅退出、捕获退出崩溃且绝不遗留僵尸进程。"""
 
     def __init__(
         self,
@@ -314,19 +374,60 @@ class ManagedProcess:
     def wait(self, timeout: float) -> int:
         return self.proc.wait(timeout=timeout)
 
-    def terminate_and_cleanup(self, grace_timeout: float = 3.0) -> None:
-        """若进程仍存活则先 terminate 再 kill，并关闭重定向文件句柄。"""
+    def terminate_and_cleanup(
+        self,
+        grace_timeout: float = 3.0,
+        *,
+        pipe_client: PipeClient | None = None,
+        wm_close_fn: Callable[[int], int] | None = None,
+    ) -> tuple[bool, int | None, str]:
+        """优先尝试优雅退出（Named Pipe exit / Win32 WM_CLOSE）并检查退出码，超时再 terminate/kill，最后关闭句柄。"""
+        stopped_cleanly = True
+        exit_code = self.proc.poll()
+        detail = "进程在清理前已退出"
         try:
-            if self.proc.poll() is None:
-                self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=grace_timeout)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
+            if exit_code is None:
+                graceful_sent = False
+                if pipe_client is not None:
                     try:
-                        self.proc.wait(timeout=3.0)
-                    except subprocess.TimeoutExpired:
+                        pipe_client.request("exit", timeout_s=min(2.0, grace_timeout), allow_closed=True)
+                        graceful_sent = True
+                    except Exception:
                         pass
+                if not graceful_sent:
+                    closer = _post_wm_close_to_pid if wm_close_fn is None else wm_close_fn
+                    try:
+                        graceful_sent = closer(self.proc.pid) > 0
+                    except Exception:
+                        graceful_sent = False
+
+                if graceful_sent:
+                    try:
+                        exit_code = self.proc.wait(timeout=grace_timeout)
+                        if exit_code == 0:
+                            detail = "优雅退出完成 (exit=0)"
+                        else:
+                            stopped_cleanly = False
+                            detail = f"优雅退出捕获到非零/崩溃退出码 (exit={exit_code})"
+                    except subprocess.TimeoutExpired:
+                        exit_code = None
+
+                if exit_code is None and self.proc.poll() is None:
+                    stopped_cleanly = False
+                    self.proc.terminate()
+                    try:
+                        exit_code = self.proc.wait(timeout=grace_timeout)
+                        detail = f"优雅退出超时，回退 terminate 后退出 (exit={exit_code})"
+                    except subprocess.TimeoutExpired:
+                        self.proc.kill()
+                        try:
+                            exit_code = self.proc.wait(timeout=3.0)
+                        except subprocess.TimeoutExpired:
+                            exit_code = self.proc.poll()
+                        detail = f"terminate 超时，已强制 kill (exit={exit_code})"
+            elif exit_code != 0:
+                stopped_cleanly = False
+                detail = f"进程退出码非零/疑似崩溃 (exit={exit_code})"
         finally:
             if not self._closed:
                 for fh in (self._stdout_fh, self._stderr_fh):
@@ -336,6 +437,7 @@ class ManagedProcess:
                     except OSError:
                         pass
                 self._closed = True
+        return stopped_cleanly, exit_code, detail
 
     def diagnostics(self) -> ProcessDiagnostics:
         for fh in (self._stdout_fh, self._stderr_fh):
@@ -703,7 +805,7 @@ def stage_1_artifact_integrity(
         else f"缺少 Assets/Fonts 或无 .ttf/.otf 字体: {fonts_dir}",
     )
 
-    # 1.4 Assets/DemoCover.png 与 Locales/（若仓库构建产出则校验非空/有效）
+    # 1.4 Assets/DemoCover.png 与 Locales/（必需产物，缺失直接 fail-closed，严禁静默 SKIP）
     demo_cover = build_dir / "Assets" / "DemoCover.png"
     if demo_cover.exists():
         cover_ok = demo_cover.is_file() and demo_cover.stat().st_size > 0
@@ -715,9 +817,8 @@ def stage_1_artifact_integrity(
     else:
         report.add_check(
             "Assets/DemoCover.png 资源校验",
-            True,
-            "当前构建目录未产出 Assets/DemoCover.png（按可选产物跳过）",
-            skipped=True,
+            False,
+            f"缺少必需资源文件 Assets/DemoCover.png（禁止静默跳过）: {demo_cover}",
         )
 
     locales_candidates = [build_dir / "Locales", build_dir / "Assets" / "Locales"]
@@ -733,9 +834,8 @@ def stage_1_artifact_integrity(
     else:
         report.add_check(
             "Locales 语言包目录校验",
-            True,
-            "当前构建目录未产出 Locales/ 或 Assets/Locales/（按可选产物跳过）",
-            skipped=True,
+            False,
+            f"缺少必需语言包目录 Locales/ 或 Assets/Locales/（禁止静默跳过）: {build_dir}",
         )
 
     # 1.5 crystal.hlsl 锁定 SHA-256 校验（若在仓库根目录运行）
@@ -935,6 +1035,8 @@ def stage_2_fresh_cold_start(
         if proc is not None:
             proc.terminate_and_cleanup()
             report.diagnostics.append(asdict(proc.diagnostics()))
+        rm_ok, rm_detail = verify_temp_dir_removable(data_dir)
+        report.add_check("状态 A 退出后临时数据目录可干净删除（无句柄锁）", rm_ok, rm_detail)
 
     report.duration_ms = round((time.monotonic() - t0) * 1000, 2)
     return report
@@ -1050,6 +1152,8 @@ def stage_3_legacy_upgrade_start(
         if proc is not None:
             proc.terminate_and_cleanup()
             report.diagnostics.append(asdict(proc.diagnostics()))
+        rm_ok, rm_detail = verify_temp_dir_removable(data_dir)
+        report.add_check("状态 B 退出后临时数据目录可干净删除（无句柄锁）", rm_ok, rm_detail)
 
     report.duration_ms = round((time.monotonic() - t0) * 1000, 2)
     return report
@@ -1130,6 +1234,8 @@ def stage_4_corrupt_settings_start(
         if proc is not None:
             proc.terminate_and_cleanup()
             report.diagnostics.append(asdict(proc.diagnostics()))
+        rm_ok, rm_detail = verify_temp_dir_removable(data_dir)
+        report.add_check("状态 C 退出后临时数据目录可干净删除（无句柄锁）", rm_ok, rm_detail)
 
     report.duration_ms = round((time.monotonic() - t0) * 1000, 2)
     return report
@@ -1355,6 +1461,8 @@ def stage_5_ipc_business_regression(
         if proc is not None:
             proc.terminate_and_cleanup()
             report.diagnostics.append(asdict(proc.diagnostics()))
+        rm_ok, rm_detail = verify_temp_dir_removable(data_dir)
+        report.add_check("阶段 5 退出后临时数据目录可干净删除（无句柄锁）", rm_ok, rm_detail)
 
     report.duration_ms = round((time.monotonic() - t0) * 1000, 2)
     return report

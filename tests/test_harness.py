@@ -263,6 +263,38 @@ class ConsentAndSettingsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 write_consent(minimal_dir)
 
+    def test_write_consent_degrades_gracefully_without_runtime_files_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "nested" / "data"
+            runtime = root / "runtime_no_manifest"
+            runtime.mkdir(parents=True)
+
+            # 无 Assets/RuntimeFiles.json 时不得抛 FileNotFoundError，应自动回退读取仓库 VERSION/默认版本
+            path = write_consent(data, runtime)
+            self.assertTrue(path.is_file())
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            self.assertTrue(payload["accepted"])
+            self.assertTrue(payload["appVersion"])
+            self.assertEqual(payload["revision"], CONSENT_REVISION)
+
+            # read_runtime_version 回退链路：RuntimeFiles.json -> VERSION -> CMakeLists.txt -> default
+            fake_repo = root / "fake_repo"
+            fake_repo.mkdir()
+            self.assertEqual(_harness.read_runtime_version(runtime, repo_root=fake_repo, default="9.9.9"), "9.9.9")
+
+            cmake = fake_repo / "Cpp" / "island-core" / "CMakeLists.txt"
+            cmake.parent.mkdir(parents=True)
+            cmake.write_text("project(island_core VERSION 5.7.1 LANGUAGES CXX)\n", encoding="utf-8")
+            self.assertEqual(_harness.read_runtime_version(runtime, repo_root=fake_repo), "5.7.1")
+
+            (fake_repo / "VERSION").write_text("5.8.2\n", encoding="utf-8")
+            self.assertEqual(_harness.read_runtime_version(runtime, repo_root=fake_repo), "5.8.2")
+
+            (runtime / "Assets").mkdir(parents=True)
+            (runtime / "Assets" / "RuntimeFiles.json").write_text(json.dumps({"version": "5.9.0"}), encoding="utf-8")
+            self.assertEqual(_harness.read_runtime_version(runtime, repo_root=fake_repo), "5.9.0")
+
     def test_write_baseline_settings_and_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
