@@ -1,6 +1,6 @@
 {
   "version": "5.6.3-rc1",
-  "publish": true,
+  "publish": false,
   "verify_only": false,
   "replace_existing": false
 }
