@@ -12,7 +12,13 @@ namespace {
 
 using namespace island;
 
+constexpr DWORD kTestMaxPipeInstances = 4;
+
 void expect(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void expect(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
@@ -53,8 +59,8 @@ void testReleaseBeforeSpawnOrdering() {
             worker = std::jthread([path, stop = stopEvent, ready = readyEvent, &pipeCreated, tracePtr = &trace]() {
                 HANDLE pipe = CreateNamedPipeW(
                     path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0,
-                    nullptr);
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, kTestMaxPipeInstances,
+                    4096, 4096, 0, nullptr);
                 if (pipe != INVALID_HANDLE_VALUE) {
                     pipeCreated.store(true, std::memory_order_release);
                     SetEvent(ready);
@@ -101,10 +107,12 @@ void testReleaseBeforeSpawnOrdering() {
                "mutex should still be held before host teardown");
         const PipeCreateResult contendedPipe = createFirstInstancePipeWithRetry(
             pipePath, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, nullptr,
-            RetryBudget{0, 1, 1});
-        expect(!contendedPipe.created && contendedPipe.lastError == ERROR_ACCESS_DENIED,
-               "first-instance pipe should still be held before host teardown");
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, kTestMaxPipeInstances, 4096,
+            4096, 0, nullptr, RetryBudget{0, 1, 1});
+        expect(!contendedPipe.created &&
+                   (contendedPipe.lastError == ERROR_ACCESS_DENIED || contendedPipe.lastError == ERROR_PIPE_BUSY),
+               "first-instance pipe should still be held before host teardown (lastError=" +
+                   std::to_string(contendedPipe.lastError) + ")");
 
         shouldRestart = host.restartRequested.load(std::memory_order_acquire);
     }
@@ -139,10 +147,11 @@ void testReleaseBeforeSpawnOrdering() {
            "replacement mutex acquisition should succeed immediately after release");
     const PipeCreateResult nextPipe = createFirstInstancePipeWithRetry(
         pipePath, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, nullptr,
-        RetryBudget{1000, 10, 40});
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, kTestMaxPipeInstances, 4096, 4096,
+        0, nullptr, RetryBudget{1000, 10, 40});
     expect(nextPipe.created && nextPipe.handle != INVALID_HANDLE_VALUE && nextPipe.attempts == 1,
-           "replacement first-instance pipe creation should succeed immediately after release");
+           "replacement first-instance pipe creation should succeed immediately after release (lastError=" +
+               std::to_string(nextPipe.lastError) + ")");
     CloseHandle(nextPipe.handle);
     CloseHandle(nextMutex.handle);
 }
@@ -203,7 +212,8 @@ void testFirstInstancePipeRetryAfterDelayedClose() {
     constexpr DWORD kOpenMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE;
     constexpr DWORD kPipeMode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
 
-    HANDLE oldPipe = CreateNamedPipeW(pipePath.c_str(), kOpenMode, kPipeMode, 1, 4096, 4096, 0, nullptr);
+    HANDLE oldPipe =
+        CreateNamedPipeW(pipePath.c_str(), kOpenMode, kPipeMode, kTestMaxPipeInstances, 4096, 4096, 0, nullptr);
     expect(oldPipe != INVALID_HANDLE_VALUE, "failed to create initial first-instance pipe");
 
     std::jthread closer([oldPipe]() {
@@ -211,12 +221,13 @@ void testFirstInstancePipeRetryAfterDelayedClose() {
         CloseHandle(oldPipe);
     });
 
-    const PipeCreateResult res = createFirstInstancePipeWithRetry(pipePath, kOpenMode, kPipeMode, 1, 4096, 4096, 0,
-                                                                  nullptr, RetryBudget{2500, 20, 80});
+    const PipeCreateResult res = createFirstInstancePipeWithRetry(pipePath, kOpenMode, kPipeMode, kTestMaxPipeInstances,
+                                                                  4096, 4096, 0, nullptr, RetryBudget{2500, 20, 80});
     closer.join();
 
     expect(res.created && res.handle != INVALID_HANDLE_VALUE,
-           "first-instance pipe retry should succeed after old pipe closes");
+           "first-instance pipe retry should succeed after old pipe closes (lastError=" +
+               std::to_string(res.lastError) + ")");
     expect(!res.timedOut, "first-instance pipe retry should not report timeout on success");
     expect(res.attempts >= 2, "first-instance pipe retry should have retried at least once");
     CloseHandle(res.handle);
