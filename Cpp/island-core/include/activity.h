@@ -194,6 +194,7 @@ struct Activity {
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
     unsigned residentPage = 0;
+    bool residentShowSystem = false;
     std::wstring residentClock, residentDate, residentDeviceName;
     int residentCpu = -1, residentMem = -1, residentDeviceBattery = -1;
     double residentCpuFreqGhz = -1.0, residentMemUsedGib = -1.0;

@@ -1,10 +1,13 @@
 #pragma once
 #include <windows.h>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <optional>
 #include <string_view>
 #include <utility>
 #include "activity.h"
+#include "handles.h"
 #include "music.h"
 
 namespace island {
@@ -90,6 +93,105 @@ DockPlacement computeDockPlacement(const TaskbarProbe& probe, std::wstring_view 
 /// 根据停靠参数生成画布内微条（含 0px 贴边命中盒）和展开卡矩形。
 TaskbarGeometry computeTaskbarGeometry(const DockPlacement& dock, bool isTopDock, float capsuleWidthDp,
                                        float cardWidthDp = 404.f, float cardHeightDp = 168.f);
+
+/// 任务栏悬停展开/离开收起默认延时（与侧边停靠保持一致：150ms 展开 / 380ms 收起）。
+inline constexpr auto kTaskbarHoverExpandDelay = std::chrono::milliseconds(150);
+inline constexpr auto kTaskbarHoverCollapseDelay = std::chrono::milliseconds(380);
+
+enum class TaskbarHoverAction { None, Expand, Collapse };
+
+/// 纯 C++ 可单测的任务栏悬停计时控制器（150ms 展开、380ms 离开收起、指针重入取消、Click/按压/键盘聚焦保护）。
+struct TaskbarHoverState {
+    bool hoverEntering = false;
+    bool hoverLeaving = false;
+    std::chrono::steady_clock::time_point hoverEnterAt{};
+    std::chrono::steady_clock::time_point hoverLeaveAt{};
+
+    void reset() noexcept {
+        hoverEntering = false;
+        hoverLeaving = false;
+        hoverEnterAt = {};
+        hoverLeaveAt = {};
+    }
+
+    void onPointerEnter(bool inCapsule, bool expanded, std::wstring_view expandTrigger,
+                        std::chrono::steady_clock::time_point now) noexcept {
+        hoverLeaving = false;
+        if (inCapsule && !expanded && expandTrigger == L"Hover") {
+            hoverEntering = true;
+            hoverEnterAt = now;
+        }
+    }
+
+    void onPointerLeave(bool expanded, std::wstring_view expandTrigger, bool pointerPressed, bool keyboardFocused,
+                        std::chrono::steady_clock::time_point now) noexcept {
+        hoverEntering = false;
+        if (expanded && expandTrigger == L"Hover" && !pointerPressed && !keyboardFocused) {
+            hoverLeaving = true;
+            hoverLeaveAt = now;
+        } else {
+            hoverLeaving = false;
+        }
+    }
+
+    [[nodiscard]] TaskbarHoverAction poll(std::chrono::steady_clock::time_point now, bool hovered, unsigned currentTier,
+                                          std::wstring_view expandTrigger, bool pointerPressed,
+                                          bool keyboardFocused) noexcept {
+        if (hoverEntering && now - hoverEnterAt >= kTaskbarHoverExpandDelay) {
+            hoverEntering = false;
+            if (hovered && currentTier == 0 && expandTrigger == L"Hover") {
+                return TaskbarHoverAction::Expand;
+            }
+        }
+        if (hoverLeaving && now - hoverLeaveAt >= kTaskbarHoverCollapseDelay) {
+            hoverLeaving = false;
+            if (!hovered && currentTier != 0 && expandTrigger == L"Hover" && !pointerPressed && !keyboardFocused) {
+                return TaskbarHoverAction::Collapse;
+            }
+        }
+        return TaskbarHoverAction::None;
+    }
+
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> nextDeadline() const noexcept {
+        std::optional<std::chrono::steady_clock::time_point> earliest;
+        if (hoverEntering) {
+            earliest = hoverEnterAt + kTaskbarHoverExpandDelay;
+        }
+        if (hoverLeaving) {
+            const auto leaveDue = hoverLeaveAt + kTaskbarHoverCollapseDelay;
+            if (!earliest || leaveDue < *earliest) earliest = leaveDue;
+        }
+        return earliest;
+    }
+};
+
+/// 将 DIP 坐标的 TaskbarGeometry 按目标 DPI 转换为物理像素 WindowRegionKey（供 SetWindowRgn 去重与单测）。
+[[nodiscard]] inline WindowRegionKey buildTaskbarInputRegionKey(const TaskbarGeometry& geom, UINT dpi,
+                                                                bool isExpanded) noexcept {
+    constexpr int guard = 2;
+    const UINT safeDpi = dpi ? dpi : 96u;
+    const float scale = static_cast<float>(safeDpi) / 96.f;
+    // 费茨定律修复：底部任务栏命中区下沿延伸至任务栏最底边 0px（顶部任务栏上沿延伸至 0px）
+    const Box hitCapsule = geom.capsuleHit.width > 0.f ? geom.capsuleHit : geom.capsule;
+    WindowRegionKey key{};
+    key.valid = true;
+    key.l1 = static_cast<int>(std::floor(hitCapsule.left * scale)) - guard;
+    key.t1 = geom.topDock ? 0 : (static_cast<int>(std::floor(hitCapsule.top * scale)) - guard);
+    key.r1 = static_cast<int>(std::ceil((hitCapsule.left + hitCapsule.width) * scale)) + guard;
+    key.b1 = geom.topDock ? (static_cast<int>(std::ceil((hitCapsule.top + hitCapsule.height) * scale)) + guard)
+                          : static_cast<int>(std::ceil(taskbarCanvasHeight * scale));
+    key.d1 = static_cast<int>(std::lround(6.f * 2.f * scale)) + 2 * guard;
+    if (isExpanded) {
+        key.hasSecond = true;
+        key.secondElliptic = false;
+        key.l2 = static_cast<int>(std::floor(geom.card.left * scale)) - guard;
+        key.t2 = static_cast<int>(std::floor(geom.card.top * scale)) - guard;
+        key.r2 = static_cast<int>(std::ceil((geom.card.left + geom.card.width) * scale)) + guard;
+        key.b2 = static_cast<int>(std::ceil((geom.card.top + geom.card.height) * scale)) + guard;
+        key.d2 = static_cast<int>(std::lround(24.f * 2.f * scale)) + 2 * guard;
+    }
+    return key;
+}
 
 /// 返回任务栏微条右侧三枚媒体微控制按钮（上一首、播放/暂停、下一首）的局部坐标盒。
 std::array<std::pair<Control, Box>, 3> taskbarWidgetButtons(const Box& capsule);

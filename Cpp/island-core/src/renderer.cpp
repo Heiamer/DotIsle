@@ -187,6 +187,7 @@ struct Renderer::Resources {
         int residentQuotaPct = -1;
         int residentCpu = -1;
         int residentMem = -1;
+        bool residentShowSystem = false;
         bool operator==(const SatelliteCacheKey&) const = default;
     };
     std::optional<SatelliteCacheKey> satelliteKey;
@@ -3775,6 +3776,9 @@ struct Renderer::Resources {
     void satelliteMark(const Frame& frame, float x, float y, bool side, float alpha) {
         const auto& card = *frame.activity;
         const auto& task = card.secondary;
+        if (task == L"resident" && (!card.residentShowSystem || card.residentCpu < 0)) {
+            return;
+        }
         const bool timer = task.starts_with(L"timer:");
         const bool calendar = task == L"calendar:reminder";
         const bool music = task == L"music";
@@ -3897,6 +3901,7 @@ struct Renderer::Resources {
             card.residentQuotaPct,
             card.residentCpu,
             card.residentMem,
+            card.residentShowSystem,
         };
         if (satellite && !musicAnimating && !updateGlowAnimating && satelliteKey && *satelliteKey == key) {
             return;

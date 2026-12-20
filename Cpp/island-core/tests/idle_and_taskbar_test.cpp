@@ -1,5 +1,6 @@
 #include "idle_fallback.h"
 #include "taskbar.h"
+#include "surface_visibility.h"
 #include "sidedock.h"
 #include "handles.h"
 #include "loop_cache.h"
@@ -463,11 +464,224 @@ static void testLoopCachesAndGates() {
     TEST_CHECK(springGate.needsStep(0.f, 16.f, 36.f, 168.f, 18.0, 0.0, 0.0, true, false));
 }
 
+static void testUnifiedIdleVisibilityAndNoticeOverride() {
+    // 1. Unified 3-mode idle auto-hide when IslandKeepVisibleEnabled == false (passive clock / collapsed clipboard / idle music)
+    for (Card passiveCard : {Card::music, Card::clock, Card::clipboard}) {
+        SurfaceVisibilityInputs in{};
+        in.card = passiveCard;
+        in.cardId =
+            (passiveCard == Card::clock) ? L"resident" : (passiveCard == Card::clipboard ? L"clipboard" : L"music");
+        in.tier = 0;
+        in.keepVisible = false;
+        in.persistentMode = persistent::Mode::AlwaysOn;
+        in.hasMediaService = true;
+        in.liveReady = true;
+        in.liveHasTrack = false;
+        in.playing = false;
+        in.idlePhase = idle::Phase::Idle;
+        in.idleActiveSource = idle::Source::None;
+        in.taskbarEnabled = true;
+        in.taskbarAlwaysShow = false;
+        in.sideDockActive = true;
+        in.sideModeActive = true;
+
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(!vis.residentEnabled);
+        TEST_CHECK(vis.idleEligibleCard);
+        TEST_CHECK(vis.topQuiet);
+        TEST_CHECK(vis.islandQuietHidden);
+        TEST_CHECK(vis.tbQuiet);
+        TEST_CHECK(vis.sideIdleHidden);
+        TEST_CHECK(vis.paused);
+        TEST_CHECK(vis.renderPaused);
+    }
+
+    // 2. ActiveOnly mode with keepVisible == true still auto-hides Top / SideDock / Taskbar
+    {
+        SurfaceVisibilityInputs in{};
+        in.card = Card::clock;
+        in.cardId = L"resident";
+        in.tier = 0;
+        in.keepVisible = true;
+        in.persistentMode = persistent::Mode::ActiveOnly;
+        in.hasMediaService = true;
+        in.liveReady = true;
+        in.liveHasTrack = false;
+        in.idlePhase = idle::Phase::Idle;
+        in.idleActiveSource = idle::Source::None;
+        in.taskbarEnabled = true;
+        in.taskbarAlwaysShow = false;
+        in.sideDockActive = true;
+        in.sideModeActive = true;
+
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(!vis.residentEnabled);
+        TEST_CHECK(vis.islandQuietHidden);
+        TEST_CHECK(vis.tbQuiet);
+        TEST_CHECK(vis.sideIdleHidden);
+    }
+
+    // 3. Real active foreground tasks (timer / todo / aiSession / im / shelf / extension / practice) never idle-hide
+    for (Card activeCard :
+         {Card::timer, Card::todo, Card::aiSession, Card::im, Card::shelf, Card::extension, Card::quota, Card::inbox}) {
+        SurfaceVisibilityInputs in{};
+        in.card = activeCard;
+        in.tier = 0;
+        in.keepVisible = false;
+        in.persistentMode = persistent::Mode::ActiveOnly;
+        in.hasMediaService = true;
+        in.liveReady = true;
+        in.liveHasTrack = false;
+        in.idlePhase = idle::Phase::Idle;
+        in.idleActiveSource = idle::Source::None;
+        in.idleHideCapsule = true;
+        in.sideDockActive = true;
+        in.sideModeActive = true;
+
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(!vis.idleEligibleCard);
+        TEST_CHECK(!vis.topQuiet);
+        TEST_CHECK(!vis.islandQuietHidden);
+        TEST_CHECK(!vis.tbQuiet);
+        TEST_CHECK(!vis.sideIdleHidden);
+    }
+    {
+        // Practice tutorial uses Card::clock with id "practice:first" -> never idle-hidden
+        SurfaceVisibilityInputs in{};
+        in.card = Card::clock;
+        in.cardId = L"practice:first";
+        in.keepVisible = false;
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(!vis.idleEligibleCard);
+        TEST_CHECK(!vis.islandQuietHidden);
+    }
+
+    // 4. Taskbar tbQuiet + residentEnabled == true: primary top island MUST stay hidden (no resurrection!)
+    {
+        SurfaceVisibilityInputs in{};
+        in.card = Card::music;
+        in.cardId = L"music";
+        in.tier = 0;
+        in.keepVisible = true;
+        in.persistentMode = persistent::Mode::AlwaysOn;
+        in.hasMediaService = true;
+        in.liveReady = true;
+        in.liveHasTrack = false;
+        in.playing = false;
+        in.idlePhase = idle::Phase::Idle;
+        in.idleActiveSource = idle::Source::None;
+        in.idleHideCapsule = false;
+        in.taskbarEnabled = true;
+        in.taskbarAlwaysShow = false;
+        in.taskbarShown = false; // taskbar.clear() hid the taskbar window
+
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(vis.residentEnabled);
+        TEST_CHECK(!vis.islandQuietHidden);
+        TEST_CHECK(vis.tbQuiet);
+        TEST_CHECK(vis.mainHiddenForTaskbar);
+        TEST_CHECK(vis.paused);
+        TEST_CHECK(vis.renderPaused);
+        TEST_CHECK(vis.secondarySuspended);
+    }
+
+    // 5. Card::notice penetrates Taskbar and SideDock suppression to display high-priority alerts on primary island
+    {
+        SurfaceVisibilityInputs in{};
+        in.card = Card::notice;
+        in.cardId = L"notice";
+        in.keepVisible = true;
+        in.persistentMode = persistent::Mode::AlwaysOn;
+        in.taskbarEnabled = true;
+        in.taskbarShown = true;
+        in.sideDockActive = true;
+        in.sideShown = true;
+
+        const auto vis = evaluateSurfaceVisibility(in);
+        TEST_CHECK(!vis.mainHiddenForTaskbar);
+        TEST_CHECK(!vis.mainHiddenForSide);
+        TEST_CHECK(!vis.paused);
+        TEST_CHECK(!vis.renderPaused);
+    }
+}
+
+static void testTaskbarHoverCollapseAndDpiRegion() {
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    TaskbarHoverState hs{};
+
+    // 1. 150ms hover expand
+    hs.onPointerEnter(true, false, L"Hover", t0);
+    TEST_CHECK(hs.hoverEntering && !hs.hoverLeaving);
+    TEST_CHECK(hs.nextDeadline().has_value() && *hs.nextDeadline() == t0 + std::chrono::milliseconds(150));
+    TEST_CHECK(hs.poll(t0 + std::chrono::milliseconds(149), true, 0u, L"Hover", false, false) ==
+               TaskbarHoverAction::None);
+    TEST_CHECK(hs.poll(t0 + std::chrono::milliseconds(150), true, 0u, L"Hover", false, false) ==
+               TaskbarHoverAction::Expand);
+    TEST_CHECK(!hs.hoverEntering);
+
+    // 2. 380ms leave collapse
+    const auto tLeave = t0 + std::chrono::milliseconds(500);
+    hs.onPointerLeave(true, L"Hover", false, false, tLeave);
+    TEST_CHECK(hs.hoverLeaving && !hs.hoverEntering);
+    TEST_CHECK(hs.nextDeadline().has_value() && *hs.nextDeadline() == tLeave + std::chrono::milliseconds(380));
+    TEST_CHECK(hs.poll(tLeave + std::chrono::milliseconds(379), false, 2u, L"Hover", false, false) ==
+               TaskbarHoverAction::None);
+    TEST_CHECK(hs.poll(tLeave + std::chrono::milliseconds(380), false, 2u, L"Hover", false, false) ==
+               TaskbarHoverAction::Collapse);
+    TEST_CHECK(!hs.hoverLeaving);
+
+    // 3. Pointer re-entry before 380ms cancels collapse
+    hs.onPointerLeave(true, L"Hover", false, false, tLeave);
+    TEST_CHECK(hs.hoverLeaving);
+    hs.onPointerEnter(false, true, L"Hover", tLeave + std::chrono::milliseconds(200));
+    TEST_CHECK(!hs.hoverLeaving);
+    TEST_CHECK(!hs.nextDeadline().has_value());
+    TEST_CHECK(hs.poll(tLeave + std::chrono::milliseconds(500), false, 2u, L"Hover", false, false) ==
+               TaskbarHoverAction::None);
+
+    // 4. Click mode / pointer pressed / keyboard focus protection
+    hs.reset();
+    hs.onPointerEnter(true, false, L"Click", t0);
+    TEST_CHECK(!hs.hoverEntering);
+    hs.onPointerLeave(true, L"Click", false, false, t0);
+    TEST_CHECK(!hs.hoverLeaving);
+    hs.onPointerLeave(true, L"Hover", true, false, t0); // pointer pressed
+    TEST_CHECK(!hs.hoverLeaving);
+    hs.onPointerLeave(true, L"Hover", false, true, t0); // keyboard focused
+    TEST_CHECK(!hs.hoverLeaving);
+
+    // 5. Physical-pixel HRGN WindowRegionKey updates across 100% (96), 125% (120), 150% (144) DPI
+    TaskbarProbe probe{};
+    probe.taskbar = {0, 1032, 1920, 1080};
+    probe.tray = RECT{1720, 1032, 1920, 1080};
+    probe.appIcons = RECT{700, 1032, 1220, 1080};
+    probe.centered = true;
+    const auto dock = computeDockPlacement(probe, L"Auto", 0.0, taskbarCanvasWidth, 340.0, 404.0, 1.0, true);
+    const auto geom = computeTaskbarGeometry(dock, false, 340.0f);
+
+    const WindowRegionKey key96Collapsed = buildTaskbarInputRegionKey(geom, 96u, false);
+    const WindowRegionKey key120Collapsed = buildTaskbarInputRegionKey(geom, 120u, false);
+    const WindowRegionKey key144Collapsed = buildTaskbarInputRegionKey(geom, 144u, false);
+    TEST_CHECK(key96Collapsed.valid && !key96Collapsed.hasSecond);
+    TEST_CHECK(key120Collapsed.valid && key120Collapsed != key96Collapsed);
+    TEST_CHECK(key144Collapsed.valid && key144Collapsed != key120Collapsed);
+    TEST_CHECK(key96Collapsed.b1 < key120Collapsed.b1 && key120Collapsed.b1 < key144Collapsed.b1);
+    TEST_CHECK(key96Collapsed.r1 < key120Collapsed.r1 && key120Collapsed.r1 < key144Collapsed.r1);
+
+    const WindowRegionKey key96Expanded = buildTaskbarInputRegionKey(geom, 96u, true);
+    const WindowRegionKey key144Expanded = buildTaskbarInputRegionKey(geom, 144u, true);
+    TEST_CHECK(key96Expanded.hasSecond && key144Expanded.hasSecond);
+    TEST_CHECK(key144Expanded.r2 > key96Expanded.r2 && key144Expanded.b2 > key96Expanded.b2);
+}
+
 int main() {
     testIdleStateMachineAndFallback();
     testTaskbarFittsAndAvoidance();
     testSideDockLayoutAndLatin();
     testLoopCachesAndGates();
+    testUnifiedIdleVisibilityAndNoticeOverride();
+    testTaskbarHoverCollapseAndDpiRegion();
     testHandleLeakZeroRegression();
     std::puts("idle_and_taskbar_test: ALL PASS");
     return 0;
