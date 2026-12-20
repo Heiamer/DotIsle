@@ -416,11 +416,11 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			en := persistentBool(item, "enabled", false)
 			ry := iy + 4 + float32(idx)*52
 
-			Label(c, persistentWidgetLabel(wid), ix+14, ry+8, 13, s.OnSurface, true, innerW-136)
-			Label(c, persistentWidgetDesc(wid), ix+14, ry+27, 11, s.OnSurfaceVariant, false, innerW-136)
+			Label(c, persistentWidgetLabel(wid), ix+14, ry+8, 13, s.OnSurface, true, innerW-140)
+			Label(c, persistentWidgetDesc(wid), ix+14, ry+27, 11, s.OnSurfaceVariant, false, innerW-140)
 
 			// 上移 / 下移排序按钮
-			upBtn := ui.ButtonBase(c.Key("pm-up-" + wid)).Absolute().Left(ix + innerW - 112).Top(ry + 14).Width(24).Height(24).Radius(12).Label("上移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
+			upBtn := ui.ButtonBase(c.Key("pm-up-" + wid)).Absolute().Left(ix + innerW - 116).Top(ry + 14).Width(24).Height(24).Radius(12).Label("上移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if idx == 0 {
 				upBtn.Disabled(true).Opacity(0.35)
 			}
@@ -431,7 +431,7 @@ func (a *App) persistentModeCard(c *ui.Context, p *Palette, x, y, w float32) flo
 			}
 			upBtn.Children(func() { CenteredText(c, "↑", 0, 0, 24, 24, 12, s.OnSurfaceVariant, true).IgnoreInput(true) })
 
-			dnBtn := ui.ButtonBase(c.Key("pm-dn-" + wid)).Absolute().Left(ix + innerW - 86).Top(ry + 14).Width(24).Height(24).Radius(12).Label("下移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
+			dnBtn := ui.ButtonBase(c.Key("pm-dn-" + wid)).Absolute().Left(ix + innerW - 90).Top(ry + 14).Width(24).Height(24).Radius(12).Label("下移 " + persistentWidgetLabel(wid)).Cursor(ui.CursorPointer)
 			if idx == len(widgets)-1 {
 				dnBtn.Disabled(true).Opacity(0.35)
 			}

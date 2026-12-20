@@ -273,6 +273,17 @@ type couiMenuLocal struct {
 // couiPopoverMotion applies ColorOS 17 3-channel (scale, opacity, offsetY)
 // spring entrance to popovers, dropdown menus, and the search capsule.
 func couiPopoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
+	couiEntranceSpring(c, p, e, 0.90)
+}
+
+// couiModalMotion applies ColorOS 17 3-channel spring entrance to large modal
+// dialogs with a restrained 0.985->1.0 scale so form field geometry stays crisp
+// and well-separated on frame 0.
+func couiModalMotion(c *ui.Context, p *Palette, e *ui.Element) {
+	couiEntranceSpring(c, p, e, 0.985)
+}
+
+func couiEntranceSpring(c *ui.Context, p *Palette, e *ui.Element, minScale float32) {
 	if c == nil || e == nil {
 		return
 	}
@@ -299,12 +310,14 @@ func couiPopoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
 		}
 	}
 	if st.m.IsActive() {
-		sc := float32(st.m.Scale.Value)
-		if sc > 1.0 {
-			sc = 1.0
-		} else if sc < 0.90 {
-			sc = 0.90
+		raw := float32(st.m.Scale.Value)
+		if raw > 1.0 {
+			raw = 1.0
+		} else if raw < 0.90 {
+			raw = 0.90
 		}
+		progress := (raw - 0.90) / 0.10
+		sc := minScale + (1.0-minScale)*progress
 		op := float32(0.85 + 0.15*clamp01(st.m.Opacity.Value))
 		e.Translate(0, float32(st.m.OffsetY.Value)*0.6).Scale(sc, sc).Opacity(op)
 		c.AnimationFrame()

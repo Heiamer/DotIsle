@@ -137,3 +137,23 @@ func TestCouiSwitchWakeAfterIdleStartsAtFrameZero(t *testing.T) {
 		t.Fatalf("expected settled progress=1 after 800ms, got %v", lastProgress)
 	}
 }
+
+func TestCouiModalMotionPreservesFormSpacingAndSettles(t *testing.T) {
+	p := &Palette{}
+	view := func(c *ui.Context) {
+		dialog := ui.Box(c.Key("modal-dialog")).Absolute().Left(100).Top(100).Width(480).Height(400).Label("模态框")
+		couiModalMotion(c, p, &dialog)
+	}
+	tt := ui.NewTester(view, 1200, 800)
+	tt.Frame()
+	early, ok := tt.Find("模态框")
+	if !ok || early.H >= 400 || early.H < 400*0.984 {
+		t.Fatalf("expected restrained >=0.985 modal scale on frame 0, got ok=%v rect=%+v", ok, early)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	settled, ok := tt.Find("模态框")
+	if !ok || settled.W != 480 || settled.H != 400 {
+		t.Fatalf("expected exact 480x400 modal bounds after 400ms settle, got ok=%v rect=%+v", ok, settled)
+	}
+}

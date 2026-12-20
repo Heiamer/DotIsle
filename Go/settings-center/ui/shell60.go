@@ -932,7 +932,7 @@ func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
 	}
 	exit := ui.CubicBezier(.4, 0, 1, 1)
 	backdrop.Transition(ui.ElementTransition{Duration: motionSettle, Ease: motionEase, ExitDuration: motionQuick, ExitEase: exit, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
-	couiPopoverMotion(c, &Palette{ReducedMotion: t.reducedMotion}, panel)
+	couiModalMotion(c, &Palette{ReducedMotion: t.reducedMotion}, panel)
 }
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
