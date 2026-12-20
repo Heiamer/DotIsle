@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -381,51 +382,256 @@ void testPipeNameValidation() {
 void testTempUpdaterCopyAndRollbackStatus() {
     namespace fs = std::filesystem;
 
-    // 13a. PID-unique temporary updater copy path stays inside stagedDir and never falls back to targetDir.
-    const fs::path stagedDir = fs::temp_directory_path() / L"dotisle_updater_sec_staged";
-    const fs::path targetDir = fs::temp_directory_path() / L"dotisle_updater_sec_target";
+    auto writeTextFile = [](const fs::path& path, const std::string& content) -> bool {
+        std::error_code ec;
+        fs::create_directories(path.parent_path(), ec);
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+        return ofs.good();
+    };
+    auto readTextFile = [](const fs::path& path) -> std::string {
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs) return {};
+        return std::string((std::istreambuf_iterator<char>(ifs)), {});
+    };
+
+    const fs::path root = fs::temp_directory_path() / L"dotisle_updater_sec_rollback_test";
+    const fs::path stagedDir = root / L"staged";
+    const fs::path targetDir = root / L"target";
     std::error_code ec;
-    fs::remove_all(stagedDir, ec);
-    fs::remove_all(targetDir, ec);
+    fs::remove_all(root, ec);
     fs::create_directories(stagedDir, ec);
     fs::create_directories(targetDir, ec);
 
+    // 13a. PID-unique temporary updater copy path stays inside stagedDir and never falls back to targetDir.
     auto makeTempUpdaterPath = [](const fs::path& dir, uint32_t pid) -> fs::path {
         return dir / (L"DotIsle.Updater.run-" + std::to_wstring(pid) + L".exe");
     };
 
     const fs::path tempPid1 = makeTempUpdaterPath(stagedDir, 1001);
     const fs::path tempPid2 = makeTempUpdaterPath(stagedDir, 2002);
-    CHECK(island::isDirectChildPath(stagedDir, tempPid1), "13. PID-unique temp updater path is direct child");
-    CHECK(tempPid1 != tempPid2, "13. distinct PIDs produce distinct temp updater filenames");
-    CHECK(tempPid1 != (targetDir / L"DotIsle.Updater.exe"), "13. temp updater path never aliases targetDir exe");
+    CHECK(island::isDirectChildPath(stagedDir, tempPid1), "13a. PID-unique temp updater path is direct child");
+    CHECK(tempPid1 != tempPid2, "13a. distinct PIDs produce distinct temp updater filenames");
+    CHECK(tempPid1 != (targetDir / L"DotIsle.Updater.exe"), "13a. temp updater path never aliases targetDir exe");
 
     // Fail-closed copy: copying missing updaterExe fails without falling back to targetDir.
-    const fs::path missingUpdaterExe = targetDir / L"DotIsle.Updater.exe";
+    const fs::path updaterExe = targetDir / L"DotIsle.Updater.exe";
     ec.clear();
-    fs::copy_file(missingUpdaterExe, tempPid1, fs::copy_options::overwrite_existing, ec);
-    const bool copiedTemp = !ec;
-    CHECK(!copiedTemp, "13. copying missing updaterExe must fail closed instead of falling back to targetDir");
+    fs::copy_file(updaterExe, tempPid1, fs::copy_options::overwrite_existing, ec);
+    CHECK(static_cast<bool>(ec), "13a. copying missing updaterExe must fail closed instead of falling back");
 
-    // 13b. Rollback status returns true only when every changed file restores/removes cleanly.
-    struct RollbackEntry {
+    // Positive copy: when updaterExe exists, PID-unique copy succeeds inside stagedDir.
+    CHECK(writeTextFile(updaterExe, "updater-binary-v1"), "13a. create mock updaterExe");
+    ec.clear();
+    fs::copy_file(updaterExe, tempPid1, fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec && fs::is_regular_file(tempPid1, ec) && readTextFile(tempPid1) == "updater-binary-v1",
+          "13a. copying existing updaterExe to PID-unique temp path succeeds");
+
+    // 13b. Real filesystem rollbackFiles simulation matching updater_app.cpp semantics.
+    struct TestChangedFile {
+        fs::path rel;
         bool existed = false;
-        bool opOk = true;
     };
-    auto evaluateRollback = [](const std::vector<RollbackEntry>& entries) -> bool {
+
+    auto testCopyReplace = [](const fs::path& src, const fs::path& dst, std::wstring& err) -> bool {
+        std::error_code localEc;
+        fs::create_directories(dst.parent_path(), localEc);
+        const fs::path temp = dst.parent_path() / (dst.filename().wstring() + L".dotisle-new-test");
+        fs::remove(temp, localEc);
+        localEc.clear();
+        fs::copy_file(src, temp, fs::copy_options::overwrite_existing, localEc);
+        if (localEc) {
+            err = L"无法写入临时文件：" + dst.filename().wstring();
+            return false;
+        }
+#ifdef _WIN32
+        for (int retry = 0; retry < 2; ++retry) {
+            if (MoveFileExW(temp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+            const DWORD code = GetLastError();
+            if (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION) break;
+            Sleep(10);
+        }
+        fs::remove(temp, localEc);
+        err = L"无法替换文件：" + dst.filename().wstring();
+        return false;
+#else
+        localEc.clear();
+        fs::rename(temp, dst, localEc);
+        if (!localEc) return true;
+        fs::remove(temp, localEc);
+        err = L"无法替换文件：" + dst.filename().wstring();
+        return false;
+#endif
+    };
+
+    auto testRollbackFiles = [&](const fs::path& tDir, const fs::path& bDir,
+                                 const std::vector<TestChangedFile>& changed,
+                                 std::vector<std::wstring>& diagLogs) -> bool {
         bool allRestored = true;
-        for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-            if (!it->opOk) allRestored = false;
+        for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
+            std::error_code localEc;
+            const fs::path dst = tDir / it->rel;
+            if (it->existed) {
+                std::wstring err;
+                if (testCopyReplace(bDir / it->rel, dst, err)) {
+                    diagLogs.push_back(L"已回滚文件：" + it->rel.wstring());
+                } else {
+                    allRestored = false;
+                    diagLogs.push_back(L"回滚文件失败：" + it->rel.wstring() + L" " + err);
+                }
+            } else {
+                localEc.clear();
+                fs::remove(dst, localEc);
+                if (localEc) {
+                    allRestored = false;
+                    diagLogs.push_back(L"回滚删除失败：" + it->rel.wstring());
+                } else {
+                    diagLogs.push_back(L"已移除新文件：" + it->rel.wstring());
+                }
+            }
         }
         return allRestored;
     };
 
-    CHECK(evaluateRollback({{true, true}, {false, true}}), "13. full rollback returns true");
-    CHECK(!evaluateRollback({{true, true}, {true, false}}), "13. failed restore returns false");
-    CHECK(!evaluateRollback({{false, false}, {true, true}}), "13. failed new-file removal returns false");
+    auto diagnosticStatusKey = [](bool rolledBackOk) -> std::string_view {
+        return rolledBackOk ? "updater.err_rolled_back" : "updater.err_rollback_partial";
+    };
 
-    fs::remove_all(stagedDir, ec);
-    fs::remove_all(targetDir, ec);
+    // Scenario 1: Full rollback success (restores overwritten existing files & deletes newly added file).
+    {
+        const fs::path sTarget = root / L"s1_target";
+        const fs::path sBackup = root / L"s1_backup";
+        CHECK(writeTextFile(sTarget / L"LyricIsland.exe", "v2-new-bin"), "13b-1. write overwritten exe");
+        CHECK(writeTextFile(sTarget / L"Assets" / L"theme.json", "v2-new-theme"), "13b-1. write overwritten asset");
+        CHECK(writeTextFile(sTarget / L"Assets" / L"v2_only.dat", "v2-added-file"), "13b-1. write newly added file");
+        CHECK(writeTextFile(sBackup / L"LyricIsland.exe", "v1-old-bin"), "13b-1. write backup exe");
+        CHECK(writeTextFile(sBackup / L"Assets" / L"theme.json", "v1-old-theme"), "13b-1. write backup asset");
+
+        const std::vector<TestChangedFile> changed = {
+            {fs::path(L"LyricIsland.exe"), true},
+            {fs::path(L"Assets") / L"theme.json", true},
+            {fs::path(L"Assets") / L"v2_only.dat", false},
+        };
+        std::vector<std::wstring> logs;
+        const bool ok = testRollbackFiles(sTarget, sBackup, changed, logs);
+        CHECK(ok, "13b-1. full filesystem rollback returns true");
+        CHECK(diagnosticStatusKey(ok) == "updater.err_rolled_back",
+              "13b-1. full rollback selects updater.err_rolled_back");
+        CHECK(readTextFile(sTarget / L"LyricIsland.exe") == "v1-old-bin", "13b-1. exe restored to v1");
+        CHECK(readTextFile(sTarget / L"Assets" / L"theme.json") == "v1-old-theme", "13b-1. asset restored to v1");
+        ec.clear();
+        CHECK(!fs::exists(sTarget / L"Assets" / L"v2_only.dat", ec), "13b-1. newly added file deleted on rollback");
+        CHECK(logs.size() == 3, "13b-1. diagnostic log records all 3 rollback entries");
+    }
+
+    // Scenario 2: Partial rollback failure when a locked/read-only existing file cannot be restored.
+    {
+        const fs::path sTarget = root / L"s2_target";
+        const fs::path sBackup = root / L"s2_backup";
+        const fs::path lockedDir = sTarget / L"locked";
+        const fs::path lockedFile = lockedDir / L"b.dll";
+        CHECK(writeTextFile(sTarget / L"a.dll", "v2-a"), "13b-2. write a.dll");
+        CHECK(writeTextFile(lockedFile, "v2-b-locked"), "13b-2. write locked b.dll");
+        CHECK(writeTextFile(sTarget / L"added_ok.dll", "v2-added"), "13b-2. write added_ok.dll");
+        CHECK(writeTextFile(sBackup / L"a.dll", "v1-a"), "13b-2. write backup a.dll");
+        CHECK(writeTextFile(sBackup / L"locked" / L"b.dll", "v1-b"), "13b-2. write backup b.dll");
+
+#ifdef _WIN32
+        HANDLE lockHandle = CreateFileW(lockedFile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(lockHandle != INVALID_HANDLE_VALUE, "13b-2. acquire exclusive Win32 lock on b.dll");
+#else
+        ec.clear();
+        fs::permissions(lockedDir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace, ec);
+        CHECK(!ec, "13b-2. mark locked directory read-only on POSIX");
+#endif
+
+        const std::vector<TestChangedFile> changed = {
+            {fs::path(L"a.dll"), true},
+            {fs::path(L"locked") / L"b.dll", true},
+            {fs::path(L"added_ok.dll"), false},
+        };
+        std::vector<std::wstring> logs;
+        const bool ok = testRollbackFiles(sTarget, sBackup, changed, logs);
+
+#ifdef _WIN32
+        if (lockHandle != INVALID_HANDLE_VALUE) CloseHandle(lockHandle);
+#else
+        ec.clear();
+        fs::permissions(lockedDir, fs::perms::owner_all, fs::perm_options::replace, ec);
+#endif
+
+        CHECK(!ok, "13b-2. locked existing file triggers partial rollback failure (returns false)");
+        CHECK(diagnosticStatusKey(ok) == "updater.err_rollback_partial",
+              "13b-2. partial failure selects updater.err_rollback_partial");
+        CHECK(readTextFile(sTarget / L"a.dll") == "v1-a",
+              "13b-2. best-effort rollback still restores unlocked a.dll to v1");
+        ec.clear();
+        CHECK(!fs::exists(sTarget / L"added_ok.dll", ec),
+              "13b-2. best-effort rollback still removes unlocked added_ok.dll");
+        CHECK(readTextFile(lockedFile) == "v2-b-locked", "13b-2. locked b.dll remains untouched");
+        bool sawRestoreFailLog = false;
+        for (const auto& entry : logs) {
+            if (entry.find(L"回滚文件失败") != std::wstring::npos && entry.find(L"b.dll") != std::wstring::npos) {
+                sawRestoreFailLog = true;
+            }
+        }
+        CHECK(sawRestoreFailLog, "13b-2. diagnostic log explicitly records restore failure for b.dll");
+    }
+
+    // Scenario 3: Partial rollback failure when a locked/read-only newly added file cannot be removed.
+    {
+        const fs::path sTarget = root / L"s3_target";
+        const fs::path sBackup = root / L"s3_backup";
+        const fs::path lockedDir = sTarget / L"locked";
+        const fs::path lockedNewFile = lockedDir / L"new_locked.dll";
+        CHECK(writeTextFile(sTarget / L"core.dll", "v2-core"), "13b-3. write core.dll");
+        CHECK(writeTextFile(lockedNewFile, "v2-new-locked"), "13b-3. write locked new file");
+        CHECK(writeTextFile(sBackup / L"core.dll", "v1-core"), "13b-3. write backup core.dll");
+
+#ifdef _WIN32
+        HANDLE lockHandle = CreateFileW(lockedNewFile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(lockHandle != INVALID_HANDLE_VALUE, "13b-3. acquire exclusive Win32 lock on new_locked.dll");
+#else
+        ec.clear();
+        fs::permissions(lockedDir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace, ec);
+        CHECK(!ec, "13b-3. mark locked directory read-only on POSIX");
+#endif
+
+        const std::vector<TestChangedFile> changed = {
+            {fs::path(L"core.dll"), true},
+            {fs::path(L"locked") / L"new_locked.dll", false},
+        };
+        std::vector<std::wstring> logs;
+        const bool ok = testRollbackFiles(sTarget, sBackup, changed, logs);
+
+#ifdef _WIN32
+        if (lockHandle != INVALID_HANDLE_VALUE) CloseHandle(lockHandle);
+#else
+        ec.clear();
+        fs::permissions(lockedDir, fs::perms::owner_all, fs::perm_options::replace, ec);
+#endif
+
+        CHECK(!ok, "13b-3. locked newly added file triggers partial rollback failure (returns false)");
+        CHECK(diagnosticStatusKey(ok) == "updater.err_rollback_partial",
+              "13b-3. partial removal failure selects updater.err_rollback_partial");
+        CHECK(readTextFile(sTarget / L"core.dll") == "v1-core",
+              "13b-3. best-effort rollback still restores core.dll after removal failure");
+        ec.clear();
+        CHECK(fs::exists(lockedNewFile, ec), "13b-3. locked new_locked.dll still exists on disk");
+        bool sawRemoveFailLog = false;
+        for (const auto& entry : logs) {
+            if (entry.find(L"回滚删除失败") != std::wstring::npos &&
+                entry.find(L"new_locked.dll") != std::wstring::npos) {
+                sawRemoveFailLog = true;
+            }
+        }
+        CHECK(sawRemoveFailLog, "13b-3. diagnostic log explicitly records removal failure for new_locked.dll");
+    }
+
+    fs::remove_all(root, ec);
 }
 
 } // namespace
