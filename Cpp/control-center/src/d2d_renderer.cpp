@@ -1886,7 +1886,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             drawText(displayText, Rect{textX, r.y, textW, r.h}, 12.5f, DWRITE_FONT_WEIGHT_REGULAR, textColor,
                      DWRITE_TEXT_ALIGNMENT_LEADING);
 
-            if (focused && dwrite_) {
+            if (focused && state.caretVisible && dwrite_) {
                 float caretOffset = 0.0f;
                 const std::size_t prefixBytes = std::min(item.cursorByte, item.title.size());
                 if (prefixBytes > 0) {
@@ -1935,7 +1935,7 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
         }
         }
 
-        if (focused && item.interactive) {
+        if (focused && state.focusVisible && item.interactive) {
             drawFocusRing(r, item.radius, theme);
         }
 
@@ -1992,6 +1992,30 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
     }
     dc_->PopAxisAlignedClip();
 
+    // Auto-hiding COUI overlay scrollbar (coordinated with CouiOverscroll)
+    if (state.maxScrollY > 0.5f) {
+        const float sbAlpha = motion ? motion->scrollbarOpacity() : (state.scrollbarHovered ? 1.0f : 0.0f);
+        if (sbAlpha > 0.01f) {
+            const float sbWidth =
+                motion ? motion->scrollbarWidth() : ((state.scrollbarHovered || state.draggingScrollbar) ? 7.0f : 4.0f);
+            const float over = motion ? motion->overscrollOffset() : 0.0f;
+            const ScrollbarGeometry sb = computeScrollbarGeometry(tree, state, over, sbWidth);
+            if (sb.visible) {
+                if (state.scrollbarHovered || state.draggingScrollbar) {
+                    const Color trackCol = (theme.mode == ThemeMode::Dark) ? Color::fromHex(0xFFFFFFu, 0.06f * sbAlpha)
+                                                                           : Color::fromHex(0x0F172Au, 0.05f * sbAlpha);
+                    drawSquircleFilled(sb.trackRect, sb.trackRect.w * 0.5f, trackCol);
+                }
+                const float thumbBaseAlpha = state.draggingScrollbar ? 0.56f : (state.scrollbarHovered ? 0.42f : 0.28f);
+                const Color thumbCol = theme.highContrast ? theme.focusRing.withAlpha(sbAlpha)
+                                                          : ((theme.mode == ThemeMode::Dark)
+                                                                 ? Color::fromHex(0xE2E8F0u, thumbBaseAlpha * sbAlpha)
+                                                                 : Color::fromHex(0x334155u, thumbBaseAlpha * sbAlpha));
+                drawSquircleFilled(sb.thumbRect, sb.thumbRect.w * 0.5f, thumbCol);
+            }
+        }
+    }
+
     const HRESULT endHr = dc_->EndDraw();
     const HRESULT presentHr = swapChain_->Present(1, 0);
     if (endHr == D2DERR_RECREATE_TARGET || presentHr == DXGI_ERROR_DEVICE_REMOVED ||
@@ -2002,6 +2026,111 @@ void D2DRenderer::render(const ControlCenterState& state, const LayoutTree& tree
             releaseDeviceResources();
         }
     }
+}
+
+std::size_t D2DRenderer::hitTestTextInputCaret(const LayoutItem& item, float clickX, float textScaleFactor) {
+    if (item.title.empty()) return 0;
+    const float textX = item.rect.x + 32.0f;
+    const float relX = clickX - textX;
+    if (relX <= 0.0f) return 0;
+
+    if (!dwrite_) {
+        return item.title.size();
+    }
+
+    std::string displayText;
+    if (item.password) {
+        const std::size_t cpCount = utf8CodePointCount(item.title);
+        displayText.reserve(cpCount * 3);
+        for (std::size_t k = 0; k < cpCount; ++k) {
+            displayText += "\xE2\x80\xA2";
+        }
+    } else {
+        displayText = item.title;
+    }
+
+    const float scaledFontSize = 12.5f * std::clamp(textScaleFactor, 1.0f, 2.0f);
+    auto* fmt = cachedTextFormat(scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!fmt) {
+        return item.title.size();
+    }
+
+    const std::wstring wText = utf8ToWide(displayText);
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(dwrite_->CreateTextLayout(wText.c_str(), static_cast<UINT32>(wText.size()), fmt, 4096.0f,
+                                         std::max(16.0f, item.rect.h), &layout)) ||
+        !layout) {
+        return item.title.size();
+    }
+
+    BOOL isTrailingHit = FALSE;
+    BOOL isInside = FALSE;
+    DWRITE_HIT_TEST_METRICS metrics{};
+    if (FAILED(layout->HitTestPoint(relX, item.rect.h * 0.5f, &isTrailingHit, &isInside, &metrics))) {
+        return item.title.size();
+    }
+
+    const UINT32 targetUtf16 = metrics.textPosition + (isTrailingHit ? metrics.length : 0u);
+    if (item.password) {
+        std::size_t pos = 0;
+        UINT32 cpIdx = 0;
+        while (pos < item.title.size() && cpIdx < targetUtf16) {
+            pos = utf8NextCharEnd(item.title, pos);
+            ++cpIdx;
+        }
+        return pos;
+    }
+
+    std::size_t bytePos = 0;
+    UINT32 u16Pos = 0;
+    while (bytePos < item.title.size() && u16Pos < targetUtf16) {
+        const std::size_t next = utf8NextCharEnd(item.title, bytePos);
+        const std::size_t byteLen = next - bytePos;
+        u16Pos += (byteLen == 4) ? 2u : 1u;
+        bytePos = next;
+    }
+    return bytePos;
+}
+
+std::optional<Rect> D2DRenderer::activeCaretRect(const ControlCenterState& state, const LayoutTree& tree) {
+    if (state.focusedId.empty()) return std::nullopt;
+    const auto* item = tree.findById(state.focusedId);
+    if (!item || item->kind != LayoutItemKind::TextInput) return std::nullopt;
+
+    const Rect& r = item->rect;
+    const float textX = r.x + 32.0f;
+    const float textW = std::max(24.0f, r.right() - 12.0f - textX);
+    float caretOffset = 0.0f;
+
+    const std::size_t prefixBytes = std::min(item->cursorByte, item->title.size());
+    if (prefixBytes > 0 && dwrite_) {
+        std::string prefixDisplay;
+        if (item->password) {
+            const std::size_t cpCount = utf8CodePointCount(std::string_view(item->title).substr(0, prefixBytes));
+            prefixDisplay.reserve(cpCount * 3);
+            for (std::size_t k = 0; k < cpCount; ++k) {
+                prefixDisplay += "\xE2\x80\xA2";
+            }
+        } else {
+            prefixDisplay = item->title.substr(0, prefixBytes);
+        }
+        const float scaledFontSize = 12.5f * std::clamp(state.textScaleFactor, 1.0f, 2.0f);
+        if (auto* fmt = cachedTextFormat(scaledFontSize, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_TEXT_ALIGNMENT_LEADING)) {
+            const std::wstring wPrefix = utf8ToWide(prefixDisplay);
+            ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(dwrite_->CreateTextLayout(wPrefix.c_str(), static_cast<UINT32>(wPrefix.size()), fmt, 4096.0f,
+                                                    r.h, &layout)) &&
+                layout) {
+                DWRITE_TEXT_METRICS metrics{};
+                if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                    caretOffset = metrics.widthIncludingTrailingWhitespace;
+                }
+            }
+        }
+    }
+
+    const float caretX = std::clamp(textX + caretOffset, textX, textX + textW - 2.0f);
+    return Rect{caretX, r.y + 7.0f, 2.0f, std::max(12.0f, r.h - 14.0f)};
 }
 
 } // namespace dotisle::cc

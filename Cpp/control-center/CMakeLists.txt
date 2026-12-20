@@ -61,6 +61,9 @@ target_include_directories(control_center_core
     "${ISLAND_CORE_INCLUDE}")
 
 target_link_libraries(control_center_core PUBLIC yogacore)
+if(WIN32)
+  target_link_libraries(control_center_core PUBLIC ole32 shell32)
+endif()
 
 if(MSVC)
   target_compile_options(control_center_core PRIVATE /W4)
@@ -95,7 +98,7 @@ if(WIN32)
     oleaut32
     uiautomationcore
     advapi32
-    comdlg32)
+    imm32)
   if(MSVC)
     target_compile_options(DotIsle.Center.Native PRIVATE /W4)
   endif()

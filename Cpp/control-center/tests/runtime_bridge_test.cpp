@@ -1,4 +1,5 @@
 #include "cc/runtime_bridge.h"
+#include "cc/i18n.h"
 
 #include "test_check.h"
 #include <filesystem>
@@ -15,6 +16,34 @@ std::string readFileText(const std::filesystem::path& path) {
     std::ostringstream ss;
     ss << ifs.rdbuf();
     return ss.str();
+}
+
+std::filesystem::path locateRepoLocalesDir() {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::path(__FILE__).parent_path();
+    for (int i = 0; i < 6 && !dir.empty(); ++i) {
+        fs::path candidate = dir / "Assets" / "Locales";
+        if (fs::exists(candidate / "zh-CN.json") && fs::exists(candidate / "en-US.json")) {
+            return candidate;
+        }
+        dir = dir.parent_path();
+    }
+    return {};
+}
+
+bool containsCjk(std::string_view utf8) {
+    for (std::size_t i = 0; i + 2 < utf8.size(); ++i) {
+        const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
+        const unsigned char b1 = static_cast<unsigned char>(utf8[i + 1]);
+        const unsigned char b2 = static_cast<unsigned char>(utf8[i + 2]);
+        if ((b0 & 0xF0u) == 0xE0u && (b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+            const unsigned int cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+            if ((cp >= 0x4E00u && cp <= 0x9FFFu) || (cp >= 0x3400u && cp <= 0x4DBFu)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -171,6 +200,7 @@ int main() {
         {
             std::ofstream ofs(offlineData / "settings.json");
             ofs << R"({
+                "Language": "zh-CN",
                 "SettingsTheme": "Dark",
                 "ControlCenterStartPage": "settings",
                 "AutoStart": false,
@@ -584,6 +614,69 @@ int main() {
         CC_CHECK(state.live.title.empty());
         CC_CHECK(!state.live.isPlaying);
         CC_CHECK(!state.live.renderHealth.tripped);
+    }
+
+    // 8. en-US localization of runtime banners & feedback (zero CJK leakage)
+    {
+        const fs::path localesDir = locateRepoLocalesDir();
+        CC_CHECK(!localesDir.empty());
+        CC_CHECK(i18n::loadFromLocalesDir(localesDir));
+
+        const fs::path enData = root / "en_us_data";
+        fs::create_directories(enData, ec);
+        {
+            std::ofstream ofs(enData / "settings.json");
+            ofs << R"({"Language": "en-US", "SettingsTheme": "Light"})";
+        }
+
+        PlatformOps ops{};
+        ops.writeAutoStart = [](bool) { return true; };
+        ops.readAutoStart = []() -> std::optional<bool> { return false; };
+        ops.launchIsland = [](std::string&) { return true; };
+        ops.pickBackupSavePath = [&](const fs::path&, const std::string&) -> std::optional<fs::path> {
+            return enData / "exported_backup.json";
+        };
+
+        ControlCenterState state{};
+        RuntimeBridge bridge(
+            state,
+            [](std::string_view, const JsonValue&) { return IpcResponse{false, "offline", JsonValue::object(), true}; },
+            enData, ops);
+        bridge.bootstrap();
+        CC_CHECK(state.store.settings().language == "en-US");
+        CC_CHECK(i18n::currentLocale() == "en-US");
+
+        auto cb = bridge.makeCallbacks();
+
+        // AutoStart offline banner
+        state.store.settings().autoStart = true;
+        cb.onSettingChanged("AutoStart", JsonValue(true));
+        CC_CHECK(!state.systemStatusBanner.empty() && !containsCjk(state.systemStatusBanner));
+
+        // Diagnostics export offline banner
+        cb.onSystemCommand("collectLogs", JsonValue(nullptr));
+        CC_CHECK(!state.systemStatusBanner.empty() && !containsCjk(state.systemStatusBanner));
+
+        // Launch island banner
+        cb.onSystemCommand("launchIsland", JsonValue(nullptr));
+        CC_CHECK(!state.systemStatusBanner.empty() && !containsCjk(state.systemStatusBanner));
+
+        // Backup export banner
+        cb.onSystemCommand("backupExport", JsonValue(nullptr));
+        CC_CHECK(!state.backupStatusMessage.empty() && !containsCjk(state.backupStatusMessage));
+
+        // AI session offline focus feedback
+        JsonValue focusPayload = JsonValue::object();
+        focusPayload.set("sessionId", "sess-en-1");
+        cb.onExtensionCommand("aiSessionFocusWindow", focusPayload);
+        CC_CHECK(!state.live.aiSessionFeedback.empty() && !containsCjk(state.live.aiSessionFeedback));
+
+        // IM aggregator offline focus feedback
+        JsonValue imFocus = JsonValue::object();
+        imFocus.set("id", "wechat:bob");
+        imFocus.set("source", "wechat");
+        cb.onExtensionCommand("imAggregatorFocusWindow", imFocus);
+        CC_CHECK(!state.live.imFeedback.empty() && !containsCjk(state.live.imFeedback));
     }
 
     fs::remove_all(root, ec);

@@ -781,4 +781,47 @@ LayoutTree computeLayout(const ControlCenterState& state, const ThemeTokens& the
     return tree;
 }
 
+ScrollbarGeometry computeScrollbarGeometry(const LayoutTree& tree, const ControlCenterState& state,
+                                           float overscrollOffset, float visualWidth) noexcept {
+    ScrollbarGeometry geom{};
+    const Rect& vp = tree.contentViewportRect;
+    const float visibleH = (vp.h > 1.0f) ? vp.h : tree.viewportHeight;
+    const float computedMaxScroll = std::max(0.0f, tree.contentTotalHeight - visibleH);
+    const float maxScroll = (state.maxScrollY > 0.5f) ? state.maxScrollY : computedMaxScroll;
+    if (maxScroll <= 0.5f || vp.w <= 24.0f || vp.h <= 24.0f) {
+        return geom;
+    }
+
+    const float padTop = 8.0f;
+    const float padBottom = 8.0f;
+    const float rightMargin = 4.0f;
+    const float trackH = std::max(24.0f, vp.h - padTop - padBottom);
+    const float w = std::clamp(visualWidth, 3.0f, 10.0f);
+    const float hitW = 14.0f;
+
+    geom.visible = true;
+    geom.trackRect = Rect{vp.right() - rightMargin - w, vp.y + padTop, w, trackH};
+    geom.hitTrackRect = Rect{vp.right() - rightMargin - hitW, vp.y + padTop, hitW + rightMargin, trackH};
+
+    const float totalH = std::max(visibleH + maxScroll, tree.contentTotalHeight);
+    float thumbH = std::clamp(trackH * (visibleH / std::max(1.0f, totalH)), 36.0f, trackH);
+
+    // Coordinate with CouiOverscroll: gently compress thumb while rubber-banding at top/bottom.
+    const float absOver = std::abs(overscrollOffset);
+    if (absOver > 0.5f) {
+        const float compress = std::clamp(1.0f - (absOver / std::max(120.0f, visibleH)) * 0.45f, 0.55f, 1.0f);
+        thumbH = std::max(24.0f, thumbH * compress);
+    }
+
+    const float scrollRatio = std::clamp(state.scrollOffsetY / maxScroll, 0.0f, 1.0f);
+    float thumbY = geom.trackRect.y + (trackH - thumbH) * scrollRatio;
+    if (overscrollOffset < -0.5f) {
+        thumbY = geom.trackRect.y;
+    } else if (overscrollOffset > 0.5f) {
+        thumbY = geom.trackRect.bottom() - thumbH;
+    }
+    geom.thumbRect = Rect{geom.trackRect.x, thumbY, w, thumbH};
+    return geom;
+}
+
 } // namespace dotisle::cc

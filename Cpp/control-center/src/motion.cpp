@@ -523,6 +523,69 @@ void CouiMotionEngine::onWheelOverscroll(float residualDelta, float viewportHeig
     overscroll_.applyOverscrollDelta(residualDelta, viewportHeight);
 }
 
+void CouiMotionEngine::resetOverscroll() noexcept {
+    overscroll_.reset();
+}
+
+void CouiMotionEngine::notifyScrollActivity() noexcept {
+    if (!scrollbarInitialized_) {
+        scrollbarInitialized_ = true;
+        scrollbarOpacity_.posEpsilon = 0.004f;
+        scrollbarOpacity_.velEpsilon = 0.01f;
+        scrollbarOpacity_.snap(0.0f);
+        scrollbarWidth_.posEpsilon = 0.02f;
+        scrollbarWidth_.velEpsilon = 0.08f;
+        scrollbarWidth_.snap(4.0f);
+    }
+    scrollbarHoldTimer_ = 1.2f;
+    scrollbarOpacity_.setTarget(1.0f, CouiSpringParams{0.18f, 0.0f});
+    scrollbarWidth_.setTarget((scrollbarHovered_ || scrollbarDragging_) ? 7.0f : 4.0f, CouiSpringParams{0.20f, 0.0f});
+}
+
+void CouiMotionEngine::setScrollbarHovered(bool hovered) noexcept {
+    if (!scrollbarInitialized_) {
+        scrollbarInitialized_ = true;
+        scrollbarOpacity_.posEpsilon = 0.004f;
+        scrollbarOpacity_.velEpsilon = 0.01f;
+        scrollbarOpacity_.snap(0.0f);
+        scrollbarWidth_.posEpsilon = 0.02f;
+        scrollbarWidth_.velEpsilon = 0.08f;
+        scrollbarWidth_.snap(4.0f);
+    }
+    if (scrollbarHovered_ == hovered) return;
+    scrollbarHovered_ = hovered;
+    if (hovered || scrollbarDragging_) {
+        scrollbarHoldTimer_ = 1.2f;
+        scrollbarOpacity_.setTarget(1.0f, CouiSpringParams{0.18f, 0.0f});
+        scrollbarWidth_.setTarget(7.0f, CouiSpringParams{0.20f, 0.0f});
+    } else {
+        scrollbarHoldTimer_ = 0.65f;
+        scrollbarWidth_.setTarget(4.0f, CouiSpringParams{0.24f, 0.0f});
+    }
+}
+
+void CouiMotionEngine::setScrollbarDragging(bool dragging) noexcept {
+    if (!scrollbarInitialized_) {
+        scrollbarInitialized_ = true;
+        scrollbarOpacity_.posEpsilon = 0.004f;
+        scrollbarOpacity_.velEpsilon = 0.01f;
+        scrollbarOpacity_.snap(0.0f);
+        scrollbarWidth_.posEpsilon = 0.02f;
+        scrollbarWidth_.velEpsilon = 0.08f;
+        scrollbarWidth_.snap(4.0f);
+    }
+    if (scrollbarDragging_ == dragging) return;
+    scrollbarDragging_ = dragging;
+    if (dragging) {
+        scrollbarHoldTimer_ = 1.2f;
+        scrollbarOpacity_.setTarget(1.0f, CouiSpringParams{0.16f, 0.0f});
+        scrollbarWidth_.setTarget(7.0f, CouiSpringParams{0.18f, 0.0f});
+    } else if (!scrollbarHovered_) {
+        scrollbarHoldTimer_ = 0.85f;
+        scrollbarWidth_.setTarget(4.0f, CouiSpringParams{0.24f, 0.0f});
+    }
+}
+
 bool CouiMotionEngine::tick(float dt) {
     const float clampedDt = std::clamp(dt, 0.0f, 0.05f);
     bool anyActive = false;
@@ -562,12 +625,30 @@ bool CouiMotionEngine::tick(float dt) {
     anyActive = navPill_.step(clampedDt) || anyActive;
     anyActive = pageTransition_.step(clampedDt) || anyActive;
     anyActive = overscroll_.step(clampedDt) || anyActive;
+
+    if (scrollbarInitialized_) {
+        if (!scrollbarHovered_ && !scrollbarDragging_ && scrollbarHoldTimer_ > 0.0f) {
+            scrollbarHoldTimer_ = std::max(0.0f, scrollbarHoldTimer_ - clampedDt);
+            if (scrollbarHoldTimer_ <= 0.0f) {
+                scrollbarOpacity_.setTarget(0.0f, CouiSpringParams{0.28f, 0.0f});
+                scrollbarWidth_.setTarget(4.0f, CouiSpringParams{0.24f, 0.0f});
+            }
+            anyActive = true;
+        }
+        anyActive = scrollbarOpacity_.step(clampedDt) || anyActive;
+        anyActive = scrollbarWidth_.step(clampedDt) || anyActive;
+    }
+
     return anyActive;
 }
 
 bool CouiMotionEngine::hasActiveAnimations() const noexcept {
     if (navPill_.isActive() || pageTransition_.active || overscroll_.isActive()) {
         return true;
+    }
+    if (scrollbarInitialized_) {
+        if (scrollbarOpacity_.active || scrollbarWidth_.active) return true;
+        if (!scrollbarHovered_ && !scrollbarDragging_ && scrollbarHoldTimer_ > 0.0f) return true;
     }
     for (const auto& [id, pm] : pressMotions_) {
         if (pm.isActive()) return true;
@@ -585,6 +666,16 @@ bool CouiMotionEngine::hasActiveAnimations() const noexcept {
         if (pop.isActive()) return true;
     }
     return false;
+}
+
+float CouiMotionEngine::scrollbarOpacity() const noexcept {
+    if (!scrollbarInitialized_) return 0.0f;
+    return std::clamp(scrollbarOpacity_.value, 0.0f, 1.0f);
+}
+
+float CouiMotionEngine::scrollbarWidth() const noexcept {
+    if (!scrollbarInitialized_) return 4.0f;
+    return std::clamp(scrollbarWidth_.value, 4.0f, 7.0f);
 }
 
 float CouiMotionEngine::pressScaleFor(std::string_view id) const noexcept {

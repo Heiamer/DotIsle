@@ -78,12 +78,23 @@ int main() {
         "cc.integrations.notif_add_app",
         "cc.integrations.quota_custom_title",
         "cc.integrations.imap_title",
+        "cc.dialog.backup_save_title",
+        "cc.dialog.backup_open_title",
+        "cc.dialog.filter_backup_json",
+        "cc.dialog.filter_all_files",
+        "cc.runtime.offline_autostart_enabled",
+        "cc.runtime.offline_diag_exported",
+        "cc.runtime.island_launching",
+        "cc.runtime.backup_export_ok",
+        "cc.runtime.offline_ai_focus_unavailable",
+        "cc.runtime.offline_im_focus_unavailable",
     };
     for (const char* k : requiredKeys) {
         CC_CHECK(i18n::hasKey("zh-CN", k));
         CC_CHECK(i18n::hasKey("en-US", k));
         CC_CHECK(!i18n::trFor("zh-CN", k).empty());
         CC_CHECK(!i18n::trFor("en-US", k).empty());
+        CC_CHECK(!containsCjk(i18n::trFor("en-US", k)));
     }
 
     // 2. Normalization & "auto" system locale resolution

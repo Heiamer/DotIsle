@@ -217,6 +217,76 @@ const LayoutItem* Controller::hitTest(const LayoutTree& tree, float x, float y) 
     return nullptr;
 }
 
+CursorKind Controller::cursorKindAt(float x, float y) const {
+    const auto& tree = cachedLayout();
+    if (state_.draggingScrollbar) {
+        return CursorKind::Hand;
+    }
+    if (state_.maxScrollY > 0.5f) {
+        const auto sb = computeScrollbarGeometry(tree, state_, motion_.overscrollOffset(), motion_.scrollbarWidth());
+        if (sb.visible && sb.hitTrackRect.contains(x, y)) {
+            return CursorKind::Hand;
+        }
+    }
+    if (const auto* hit = hitTest(tree, x, y)) {
+        if (hit->kind == LayoutItemKind::TextInput) {
+            return CursorKind::IBeam;
+        }
+        return CursorKind::Hand;
+    }
+    return CursorKind::Arrow;
+}
+
+std::size_t Controller::hitTestTextInputCaret(const LayoutItem& item, float clickX) const {
+    if (item.title.empty()) return 0;
+    const float textScale = std::clamp(state_.textScaleFactor, 1.0f, 2.0f);
+    if (textCaretHitTest_) {
+        std::size_t pos = std::min(textCaretHitTest_(item, clickX, textScale), item.title.size());
+        while (pos > 0 && pos < item.title.size() && (static_cast<unsigned char>(item.title[pos]) & 0xC0u) == 0x80u) {
+            --pos;
+        }
+        return pos;
+    }
+    // Deterministic headless fallback: walk UTF-8 codepoints using approximate glyph advances.
+    const float textX = item.rect.x + 32.0f;
+    const float relX = clickX - textX;
+    if (relX <= 0.0f) return 0;
+
+    float accumX = 0.0f;
+    std::size_t pos = 0;
+    while (pos < item.title.size()) {
+        const std::size_t next = utf8NextCharEnd(item.title, pos);
+        const std::size_t byteLen = next - pos;
+        float charW = 7.2f * textScale;
+        if (item.password) {
+            charW = 7.5f * textScale;
+        } else if (byteLen >= 3) {
+            charW = 12.5f * textScale;
+        } else if (byteLen == 1) {
+            const char ch = item.title[pos];
+            if (ch == 'i' || ch == 'l' || ch == 'I' || ch == '.' || ch == ':' || ch == ' ') {
+                charW = 4.2f * textScale;
+            } else if (ch == 'm' || ch == 'w' || ch == 'M' || ch == 'W') {
+                charW = 10.2f * textScale;
+            }
+        }
+        if (relX < accumX + charW * 0.5f) {
+            return pos;
+        }
+        accumX += charW;
+        pos = next;
+    }
+    return item.title.size();
+}
+
+void Controller::placeTextInputCaretAtX(const LayoutItem& item, float clickX) {
+    if (auto* inp = resolveTextInput(item.id)) {
+        inp->selectAll = false;
+        inp->cursorByte = hitTestTextInputCaret(item, clickX);
+        inp->clampCursor();
+    }
+}
+
 void Controller::flushPendingDragEmissions(bool force) {
     if (pendingDragSettings_.empty() && !pendingDragWidgetCmd_ && !pendingDragExtensionCmd_) {
         return;
@@ -527,10 +597,7 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
         return false;
     }
     if (item.kind == LayoutItemKind::TextInput) {
-        if (auto* inp = resolveTextInput(item.id)) {
-            inp->selectAll = false;
-            inp->moveEnd();
-        }
+        placeTextInputCaretAtX(item, clickX);
         state_.focusedId = item.id;
         return true;
     }
@@ -2102,16 +2169,17 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     }
 
     // Config Backup, Import/Export & Factory Reset (Step 4)
+    const std::string locBanner = i18n::resolveLocale(s.language);
     if (item.id == "btn_sys_backup_export") {
         state_.confirmFactoryResetPending = false;
-        state_.backupStatusMessage = "正在导出配置备份…";
+        state_.backupStatusMessage = i18n::trFor(locBanner, "cc.banner.backup_exporting", "正在导出配置备份…");
         state_.systemStatusBanner = state_.backupStatusMessage;
         emitSystemCommand("backupExport", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_sys_backup_import") {
         state_.confirmFactoryResetPending = false;
-        state_.backupStatusMessage = "正在选择并导入配置备份…";
+        state_.backupStatusMessage = i18n::trFor(locBanner, "cc.banner.backup_importing", "正在选择并导入配置备份…");
         state_.systemStatusBanner = state_.backupStatusMessage;
         emitSystemCommand("backupImport", JsonValue(nullptr));
         return true;
@@ -2119,7 +2187,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "btn_sys_backup_restore_latest") {
         state_.confirmFactoryResetPending = false;
         if (state_.autoBackupCount <= 0) return false;
-        state_.backupStatusMessage = "正在恢复最近一次历史备份…";
+        state_.backupStatusMessage =
+            i18n::trFor(locBanner, "cc.banner.backup_restoring_latest", "正在恢复最近一次历史备份…");
         state_.systemStatusBanner = state_.backupStatusMessage;
         emitSystemCommand("backupRestoreLatest", JsonValue(nullptr));
         return true;
@@ -2127,19 +2196,22 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
     if (item.id == "btn_sys_factory_reset") {
         if (!state_.confirmFactoryResetPending) {
             state_.confirmFactoryResetPending = true;
-            state_.backupStatusMessage = "二次确认：再次点击「确认恢复默认？」将重置全部配置（重置前自动生成保护备份）";
+            state_.backupStatusMessage =
+                i18n::trFor(locBanner, "cc.banner.reset_confirm_prompt",
+                            "二次确认：再次点击「确认恢复默认？」将重置全部配置（重置前自动生成保护备份）");
             state_.systemStatusBanner = state_.backupStatusMessage;
             return true;
         }
         state_.confirmFactoryResetPending = false;
-        state_.backupStatusMessage = "正在生成保护备份并恢复出厂默认配置…";
+        state_.backupStatusMessage =
+            i18n::trFor(locBanner, "cc.banner.resetting_defaults", "正在生成保护备份并恢复出厂默认配置…");
         state_.systemStatusBanner = state_.backupStatusMessage;
         emitSystemCommand("backupResetDefaults", JsonValue(nullptr));
         return true;
     }
     if (item.id == "btn_sys_factory_reset_cancel") {
         state_.confirmFactoryResetPending = false;
-        state_.backupStatusMessage = "已取消恢复默认操作";
+        state_.backupStatusMessage = i18n::trFor(locBanner, "cc.banner.reset_cancelled", "已取消恢复默认操作");
         state_.systemStatusBanner = state_.backupStatusMessage;
         return true;
     }
@@ -2201,7 +2273,8 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
                     }
                     candidate = nextPresetHotkeyForKey(item.widgetId, candidate);
                 }
-                state_.hotkeyConflictMessage = "预设组合均与其他槽位冲突，请直接按下自定义快捷键";
+                state_.hotkeyConflictMessage = i18n::trFor(locBanner, "cc.banner.hotkey_presets_conflict",
+                                                           "预设组合均与其他槽位冲突，请直接按下自定义快捷键");
                 return true;
             }
         } else {
@@ -2215,6 +2288,26 @@ bool Controller::activateItem(const LayoutItem& item, float clickX) {
 
 bool Controller::onPointerMove(float x, float y) {
     const auto& tree = cachedLayout();
+    if (state_.draggingScrollbar) {
+        const auto sb = computeScrollbarGeometry(tree, state_, 0.0f, motion_.scrollbarWidth());
+        if (sb.visible && state_.maxScrollY > 0.5f) {
+            const float travel = std::max(1.0f, sb.trackRect.h - sb.thumbRect.h);
+            const float thumbTop = std::clamp(y - scrollbarDragGrabOffset_, sb.trackRect.y, sb.trackRect.y + travel);
+            const float ratio = std::clamp((thumbTop - sb.trackRect.y) / travel, 0.0f, 1.0f);
+            const float nextScroll = ratio * state_.maxScrollY;
+            const bool changed = std::abs(nextScroll - state_.scrollOffsetY) > 0.01f;
+            state_.scrollOffsetY = nextScroll;
+            clampScroll(tree);
+            motion_.resetOverscroll();
+            motion_.notifyScrollActivity();
+            if (changed) {
+                layoutDirty_ = true;
+                (void)cachedLayout();
+            }
+            return changed;
+        }
+        return false;
+    }
     if (!state_.draggingSliderId.empty()) {
         if (const auto* sl = tree.findById(state_.draggingSliderId)) {
             const LayoutItem sliderCopy = *sl;
@@ -2229,21 +2322,59 @@ bool Controller::onPointerMove(float x, float y) {
             return changed;
         }
     }
-    const auto* hit = hitTest(tree, x, y);
+    bool scrollbarHoverChanged = false;
+    bool nextScrollbarHover = false;
+    if (state_.maxScrollY > 0.5f) {
+        const auto sb = computeScrollbarGeometry(tree, state_, motion_.overscrollOffset(), motion_.scrollbarWidth());
+        nextScrollbarHover = sb.visible && sb.hitTrackRect.contains(x, y);
+    }
+    if (nextScrollbarHover != state_.scrollbarHovered) {
+        state_.scrollbarHovered = nextScrollbarHover;
+        motion_.setScrollbarHovered(nextScrollbarHover);
+        scrollbarHoverChanged = true;
+    }
+    const auto* hit = nextScrollbarHover ? nullptr : hitTest(tree, x, y);
     const std::string nextHover = hit ? hit->id : std::string{};
     if (nextHover != state_.hoveredId) {
         state_.hoveredId = nextHover;
         motion_.syncFromLayout(tree, state_);
         return true;
     }
-    return false;
+    return scrollbarHoverChanged;
 }
 
 bool Controller::onPointerDown(float x, float y) {
     const auto& tree = cachedLayout();
+    const bool focusVisChanged = state_.focusVisible;
+    state_.focusVisible = false;
+
+    if (state_.maxScrollY > 0.5f) {
+        const auto sb = computeScrollbarGeometry(tree, state_, motion_.overscrollOffset(), motion_.scrollbarWidth());
+        if (sb.visible && sb.hitTrackRect.contains(x, y)) {
+            state_.scrollbarHovered = true;
+            state_.draggingScrollbar = true;
+            motion_.resetOverscroll();
+            motion_.setScrollbarHovered(true);
+            motion_.setScrollbarDragging(true);
+            if (y >= sb.thumbRect.y && y <= sb.thumbRect.bottom()) {
+                scrollbarDragGrabOffset_ = y - sb.thumbRect.y;
+            } else {
+                // Track click: jump thumb center to click position and allow continued drag.
+                const float travel = std::max(1.0f, sb.trackRect.h - sb.thumbRect.h);
+                const float targetTop = std::clamp(y - sb.thumbRect.h * 0.5f, sb.trackRect.y, sb.trackRect.y + travel);
+                const float ratio = std::clamp((targetTop - sb.trackRect.y) / travel, 0.0f, 1.0f);
+                state_.scrollOffsetY = ratio * state_.maxScrollY;
+                clampScroll(tree);
+                scrollbarDragGrabOffset_ = sb.thumbRect.h * 0.5f;
+                layoutDirty_ = true;
+                (void)cachedLayout();
+            }
+            return true;
+        }
+    }
+
     const auto* hit = hitTest(tree, x, y);
     if (!hit) {
-        const bool hadFocus = !state_.focusedId.empty();
         if (!state_.pressedId.empty()) {
             motion_.onPointerUp(state_.pressedId);
         }
@@ -2254,7 +2385,7 @@ bool Controller::onPointerDown(float x, float y) {
             motion_.syncFromLayout(tree, state_);
             return true;
         }
-        return hadFocus && false;
+        return focusVisChanged;
     }
     const bool focusChanged = (state_.focusedId != hit->id);
     const LayoutItem hitCopy = *hit;
@@ -2262,13 +2393,8 @@ bool Controller::onPointerDown(float x, float y) {
     state_.focusedId = hitCopy.id;
     motion_.onPointerDown(hitCopy);
     if (hitCopy.kind == LayoutItemKind::TextInput) {
-        if (auto* inp = resolveTextInput(hitCopy.id)) {
-            inp->selectAll = false;
-            inp->moveEnd();
-        }
-        if (focusChanged) {
-            layoutDirty_ = true;
-        }
+        placeTextInputCaretAtX(hitCopy, x);
+        layoutDirty_ = true;
         motion_.syncFromLayout(tree, state_);
         return true;
     }
@@ -2284,7 +2410,7 @@ bool Controller::onPointerDown(float x, float y) {
         } else {
             motion_.syncFromLayout(tree, state_);
         }
-        return changed;
+        return changed || focusVisChanged;
     }
     if (focusChanged) {
         motion_.syncFromLayout(tree, state_);
@@ -2294,6 +2420,15 @@ bool Controller::onPointerDown(float x, float y) {
 
 bool Controller::onPointerUp(float x, float y) {
     const auto& tree = cachedLayout();
+    if (state_.draggingScrollbar) {
+        state_.draggingScrollbar = false;
+        const auto sb = computeScrollbarGeometry(tree, state_, motion_.overscrollOffset(), motion_.scrollbarWidth());
+        const bool stillHovered = sb.visible && sb.hitTrackRect.contains(x, y);
+        state_.scrollbarHovered = stillHovered;
+        motion_.setScrollbarDragging(false);
+        motion_.setScrollbarHovered(stillHovered);
+        return true;
+    }
     if (!state_.draggingSliderId.empty()) {
         const auto* sl = tree.findById(state_.draggingSliderId);
         bool changed = false;
@@ -2343,6 +2478,16 @@ bool Controller::onPointerLeave() {
         state_.hoveredId.clear();
         changed = true;
     }
+    if (state_.scrollbarHovered) {
+        state_.scrollbarHovered = false;
+        motion_.setScrollbarHovered(false);
+        changed = true;
+    }
+    if (state_.draggingScrollbar) {
+        state_.draggingScrollbar = false;
+        motion_.setScrollbarDragging(false);
+        changed = true;
+    }
     if (!state_.pressedId.empty()) {
         const std::string prevPressed = state_.pressedId;
         state_.pressedId.clear();
@@ -2377,6 +2522,9 @@ bool Controller::onWheel(float deltaY) {
         motion_.onWheelOverscroll(residual, visibleH);
     }
     const bool changed = std::abs(state_.scrollOffsetY - prev) > 0.01f;
+    if (state_.maxScrollY > 0.5f && (changed || std::abs(residual) > 0.01f)) {
+        motion_.notifyScrollActivity();
+    }
     if (changed) {
         layoutDirty_ = true;
     }
@@ -2390,7 +2538,9 @@ bool Controller::onHotkeyCaptured(std::string_view rawCombo) {
 
     const auto normalized = normalizeHotkeyCombo(rawCombo);
     if (!normalized) {
-        state_.hotkeyConflictMessage = "无效快捷键组合，请包含修饰键（Ctrl / Alt / Shift / Win）与主键";
+        const std::string loc = i18n::resolveLocale(s.language);
+        state_.hotkeyConflictMessage = i18n::trFor(loc, "cc.banner.hotkey_invalid",
+                                                   "无效快捷键组合，请包含修饰键（Ctrl / Alt / Shift / Win）与主键");
         layoutDirty_ = true;
         return true;
     }
@@ -2450,6 +2600,27 @@ TextInputState* Controller::resolveTextInput(std::string_view id) noexcept {
 
 bool Controller::isTextInputFocused() const noexcept {
     return const_cast<Controller*>(this)->resolveTextInput(state_.focusedId) != nullptr;
+}
+
+std::string Controller::copyFocusedTextInput() const {
+    if (state_.focusedId == "input_imap_password" || state_.focusedId == "input_quota_source_key") {
+        return {};
+    }
+    const auto* inp = const_cast<Controller*>(this)->resolveTextInput(state_.focusedId);
+    if (!inp) return {};
+    return inp->value;
+}
+
+std::string Controller::cutFocusedTextInput() {
+    if (state_.focusedId == "input_imap_password" || state_.focusedId == "input_quota_source_key") {
+        return {};
+    }
+    auto* inp = resolveTextInput(state_.focusedId);
+    if (!inp || inp->value.empty()) return {};
+    std::string cut = inp->value;
+    inp->clear();
+    layoutDirty_ = true;
+    return cut;
 }
 
 bool Controller::onTextInput(std::string_view utf8) {
@@ -2589,6 +2760,7 @@ bool Controller::submitImapAccount() {
 
 bool Controller::focusSearch() {
     state_.focusedId = "input_settings_search";
+    state_.focusVisible = true;
     if (!state_.searchInput.value.empty()) {
         state_.searchInput.selectAllText();
     } else {
@@ -2715,7 +2887,8 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
 
     if (key == KeyCode::Escape && state_.confirmFactoryResetPending) {
         state_.confirmFactoryResetPending = false;
-        state_.backupStatusMessage = "已取消恢复默认操作";
+        const std::string loc = i18n::resolveLocale(state_.store.settings().language);
+        state_.backupStatusMessage = i18n::trFor(loc, "cc.banner.reset_cancelled", "已取消恢复默认操作");
         layoutDirty_ = true;
         return true;
     }
@@ -2767,6 +2940,7 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
         currentIdx = found ? ((currentIdx + 1) % focusable.size()) : 0;
         const LayoutItem targetCopy = *focusable[currentIdx];
         state_.focusedId = targetCopy.id;
+        state_.focusVisible = true;
         scrollFocusedIntoView(targetCopy);
         return true;
     }
@@ -2774,12 +2948,14 @@ bool Controller::onKeyDown(KeyCode key, bool reverse) {
         currentIdx = found ? ((currentIdx + focusable.size() - 1) % focusable.size()) : (focusable.size() - 1);
         const LayoutItem targetCopy = *focusable[currentIdx];
         state_.focusedId = targetCopy.id;
+        state_.focusVisible = true;
         scrollFocusedIntoView(targetCopy);
         return true;
     }
 
     const LayoutItem currentCopy = *focusable[currentIdx];
     if (key == KeyCode::Left || key == KeyCode::Right) {
+        state_.focusVisible = true;
         const float dir = (key == KeyCode::Right) ? 1.0f : -1.0f;
         if (currentCopy.kind == LayoutItemKind::ThickSlider) {
             const float step = std::max(1.0f, (currentCopy.maxValue - currentCopy.minValue) * 0.05f);

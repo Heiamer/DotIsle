@@ -2223,7 +2223,7 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         }
         }
 
-        if (!state.focusedId.empty() && state.focusedId == item.id && item.interactive) {
+        if (!state.focusedId.empty() && state.focusVisible && state.focusedId == item.id && item.interactive) {
             const float baseRad = (item.radius > 0.0f) ? item.radius : 8.0f;
             const float outset = theme.highContrast ? 3.0f : 2.0f;
             const float strokeW = theme.highContrast ? 3.0f : 2.2f;
@@ -2250,6 +2250,19 @@ std::string renderControlCenterSvg(const ControlCenterState& state, const Layout
         if (item.scrollable) renderItem(item);
     }
     out << "</g>\n";
+
+    // Draw subtle COUI overlay scrollbar on tall pages so HiDPI previews reflect scrollbar geometry
+    const ScrollbarGeometry sb =
+        computeScrollbarGeometry(tree, state, 0.0f, (state.scrollbarHovered || state.draggingScrollbar) ? 7.0f : 4.0f);
+    if (sb.visible) {
+        const Color thumbCol = theme.highContrast
+                                   ? theme.focusRing
+                                   : ((theme.mode == ThemeMode::Dark) ? Color::fromHex(0xE2E8F0u, 0.34f)
+                                                                      : Color::fromHex(0x334155u, 0.28f));
+        out << "<rect x=\"" << fmtF(sb.thumbRect.x) << "\" y=\"" << fmtF(sb.thumbRect.y) << "\" width=\""
+            << fmtF(sb.thumbRect.w) << "\" height=\"" << fmtF(sb.thumbRect.h) << "\" rx=\""
+            << fmtF(sb.thumbRect.w * 0.5f) << "\" fill=\"" << thumbCol.toCssRgba() << "\"/>\n";
+    }
 
     out << "</svg>\n";
     return out.str();

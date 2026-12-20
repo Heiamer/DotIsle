@@ -35,6 +35,14 @@ enum class KeyCode {
     SearchFocus,
 };
 
+enum class CursorKind {
+    Arrow,
+    Hand,
+    IBeam,
+};
+
+using TextCaretHitTestFn = std::function<std::size_t(const LayoutItem& item, float clickX, float textScaleFactor)>;
+
 struct ControllerCallbacks {
     std::function<void(std::string_view key, const JsonValue& value)> onSettingChanged;
     std::function<void(std::string_view command)> onActionCommand;
@@ -56,6 +64,7 @@ public:
     // Configures the minimum interval (ms) between setting emissions while dragging a slider.
     // Final slider values are always flushed immediately on pointer release.
     void setSliderDragThrottleMs(int ms) noexcept { sliderDragThrottle_ = std::chrono::milliseconds(ms < 0 ? 0 : ms); }
+    void setTextCaretHitTest(TextCaretHitTestFn fn) { textCaretHitTest_ = std::move(fn); }
 
     bool onPointerMove(float x, float y);
     bool onPointerDown(float x, float y);
@@ -65,6 +74,9 @@ public:
     bool onKeyDown(KeyCode key, bool reverse = false);
     bool onTextInput(std::string_view utf8);
     [[nodiscard]] bool isTextInputFocused() const noexcept;
+    [[nodiscard]] std::string copyFocusedTextInput() const;
+    [[nodiscard]] std::string cutFocusedTextInput();
+    [[nodiscard]] CursorKind cursorKindAt(float x, float y) const;
     bool focusSearch();
     bool onHotkeyCaptured(std::string_view rawCombo);
 
@@ -179,6 +191,8 @@ private:
     mutable CouiMotionEngine motion_{};
 
     bool deferringSliderDrag_ = false;
+    float scrollbarDragGrabOffset_ = 0.0f;
+    TextCaretHitTestFn textCaretHitTest_{};
     std::chrono::milliseconds sliderDragThrottle_{50};
     Clock::time_point lastDragFlushAt_{};
     std::vector<std::pair<std::string, JsonValue>> pendingDragSettings_{};
@@ -189,6 +203,8 @@ private:
     void ensureLayout() const;
     void flushPendingDragEmissions(bool force);
     [[nodiscard]] const LayoutItem* hitTest(const LayoutTree& tree, float x, float y) const;
+    [[nodiscard]] std::size_t hitTestTextInputCaret(const LayoutItem& item, float clickX) const;
+    void placeTextInputCaretAtX(const LayoutItem& item, float clickX);
     bool updateSliderFromX(const LayoutItem& slider, float x);
     bool activateItem(const LayoutItem& item, float clickX);
     [[nodiscard]] TextInputState* resolveTextInput(std::string_view id) noexcept;

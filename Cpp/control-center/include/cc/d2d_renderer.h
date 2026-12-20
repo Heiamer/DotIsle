@@ -25,6 +25,7 @@
 #include "cc/theme.h"
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -43,6 +44,10 @@ public:
     // Reusable M3E Expressive primitive (12px round-cap circular progress ring with tabular numerals).
     void drawCircularProgressRing(const Rect& bounds, float progress, std::string_view valueText,
                                   std::string_view label, const ThemeTokens& theme, float strokeWidth = 12.0f);
+
+    // DirectWrite hit-testing for click-to-caret placement and IME composition/candidate anchoring.
+    [[nodiscard]] std::size_t hitTestTextInputCaret(const LayoutItem& item, float clickX, float textScaleFactor);
+    [[nodiscard]] std::optional<Rect> activeCaretRect(const ControlCenterState& state, const LayoutTree& tree);
 
 private:
     struct CachedIconPrimitive {
