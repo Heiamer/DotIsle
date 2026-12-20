@@ -3,7 +3,6 @@ $ErrorActionPreference = 'Stop'
 if ($Build -notmatch '^build[-a-zA-Z0-9]*$') { throw 'Use a build directory under island-core' }
 $binary = Join-Path $PSScriptRoot $Build
 $center = (Resolve-Path "$PSScriptRoot\..\..\Go\settings-center").Path
-$mod = Join-Path $binary 'center-mod\center.mod'
 $name = 'DotIsle-Native-Activities-x64-preview'
 $stage = Join-Path $binary ('package-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $runtime = Join-Path $stage $name
@@ -24,15 +23,11 @@ ctest --test-dir $binary -C Release --output-on-failure
 Check 'native tests'
 cmake --install $binary --config Release --prefix $runtime
 Check 'install'
-go -C $center run ./cmd/mygo-patch -out $mod
-Check 'Go renderer patch'
-go -C $center vet "-modfile=$mod" -tags=dotisle_mygo_fontfile ./...
+go -C $center vet ./...
 Check 'Go vet'
-go -C $center test "-modfile=$mod" -tags=dotisle_mygo_fontfile -count=1 -timeout=90s ./...
+go -C $center test -count=1 -timeout=90s ./...
 Check 'Go tests'
-go -C $center test "-modfile=$mod" -count=1 -timeout=30s github.com/egoist/mygo/ui -run TestDotIsleHardwareOnly
-Check 'MyGo hardware test'
-go -C $center build "-modfile=$mod" -tags=dotisle_mygo_fontfile -trimpath -ldflags '-s -w -H=windowsgui' -o "$runtime\LyricIsland.Center.exe" .
+go -C $center build -trimpath -ldflags '-s -w -H=windowsgui' -o "$runtime\LyricIsland.Center.exe" .
 Check 'Go center build'
 $expected = 'LyricIsland.exe','DotIsle.Updater.exe','dotisle_core.dll','dotisle_desktop.dll','LyricIsland.Center.exe'
 $images = Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object Extension -In '.exe','.dll'
@@ -47,8 +42,6 @@ foreach ($file in Get-ChildItem -LiteralPath $runtime -File -Recurse) {
     $relative = $file.FullName.Substring($runtime.Length+1)
     if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $copy $relative)).Hash) { throw "Hash mismatch $relative" }
 }
-$probe = Start-Process -FilePath "$copy\LyricIsland.Center.exe" -ArgumentList '--check-renderer-build' -Wait -PassThru -WindowStyle Hidden
-if ($probe.ExitCode) { throw 'Hardware renderer missing' }
 go -C $center run -mod=readonly "$PSScriptRoot\tests\activities.go" "$copy\LyricIsland.exe"
 Check 'activity protocol'
 powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\smoke.ps1" -Build $Build -Launcher -Idle -Edges -GoClient

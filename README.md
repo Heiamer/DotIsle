@@ -9,10 +9,9 @@
 
 **把音乐、专注、硬件遥测与日常提醒，轻放在桌面上的一座小岛。**
 
-*Windows 10 / 11 · x64 · 纯 C++23 原生内核 + Go/MyGo 硬件控制中心 · 零 WebView*
+*Windows 10 / 11 · x64 · 纯 C++23 原生内核与原生控制中心 · 零 WebView*
 
 <p>
-  <a href="https://awesomemygo.dev/apps/dotisle"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/github/v/release/Heiamer/DotIsle?style=flat-square&color=111827&label=Release" alt="Latest Release"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Heiamer/DotIsle?style=flat-square&color=64748b" alt="MIT License"></a>
@@ -45,7 +44,7 @@
 - **🌊 8 轴解析式弹簧物理 & 自由曲率视觉**：全链路连续可打断的弹簧形变引擎，无论是右键收起成顶部蓝条 / 迷你胶囊、左键点击蓝条一气呵成展开大卡片，还是胶囊左右滑动切卡，均具备丝滑顺畅的物理回弹；展开卡片与弹窗统一采用 G2 连续自由曲率超椭圆（Squircle）与精调深色烟熏水晶光学材质。
 - **📊 全新常驻自由拼接长条（Strip）**：空闲待机不再单调——支持将 **时间日期、CPU（占用 + 频率）、GPU（占用 + 显存）、内存（占用 + 已用容量）、实时网速、按需磁盘读写、本机电量、在线无线外设、麦克风一键静音、多环 AI 额度、待办与置顶图钉** 自由开关与排序拼接为双行精致彩色进度环长条；支持窗口最大化自动降透明、按需采样零空转与右侧双活动卫星岛。
 - **🧩 42 款全新网格桌面小组件**：按严格半格几何网格全面重构桌面小组件系统（纯黑曜石 / 纯白极简两档哑光表面，零糊屏），内置核心文字锐化渲染补丁与控制中心预览隐私隔离，涵盖效率日程、音乐桌搭与硬件监控三大类别共 42 款实用组件。
-- **🔄 原生 Win32 更新器 & 独立控制中心**：全新 C++23 原生更新器支持 **GitHub / GitCode** 双公开渠道与 SHA-256 原子校验回滚；控制中心基于 Go/MyGo Direct3D 11 硬件渲染，侧边栏底部内置快捷赞助入口与运行状态指示。
+- **🔄 原生 Win32 更新器 & 独立控制中心**：全新 C++23 原生更新器支持 **GitHub / GitCode** 双公开渠道与 SHA-256 原子校验回滚；控制中心基于纯 C++23 原生渲染（`DotIsle.Center.Native.exe`），侧边栏底部内置快捷赞助入口与运行状态指示。
 
 ---
 
@@ -90,7 +89,7 @@ gh attestation verify <file> --repo Heiamer/DotIsle
 3. **自由定制**：进入 **控制中心 → 灵动岛 → 常驻与待机** 自由勾选并排序你的顶部状态长条；进入 **桌面组件** 挑选喜欢的组件添加到桌面。
 
 > [!NOTE]
-> 运行发行包**无需**安装任何额外的 C++ / Go / Python / .NET 运行时。完整运行时包含 6 个核心原生二进制文件：`LyricIsland.exe`、`DotIsle.Center.Native.exe`（默认 C++23 原生控制中心）、`LyricIsland.Center.exe`（Go/MyGo 兼容回退入口，可通过 `--legacy-center` 或 `DOTISLE_LEGACY_CENTER=1` 切换）、`DotIsle.Updater.exe`、`dotisle_core.dll`、`dotisle_desktop.dll`。请保留程序同级目录下的所有 DLL 与 `Assets/` 资源目录。
+> 运行发行包**无需**安装任何额外的 C++ / Go / Python / .NET 运行时。完整运行时包含 6 个核心原生二进制文件：`LyricIsland.exe`、`DotIsle.Center.Native.exe`（纯 C++23 原生控制中心）、`LyricIsland.Center.exe`（无头 `--lyrics-worker` 在线歌词工作进程与 `DotIsle.Center.Native.exe` 轻量级转发垫片）、`DotIsle.Updater.exe`、`dotisle_core.dll`、`dotisle_desktop.dll`。请保留程序同级目录下的所有 DLL 与 `Assets/` 资源目录。
 
 ---
 
@@ -113,7 +112,8 @@ gh attestation verify <file> --repo Heiamer/DotIsle
 
 - **灵动岛内核、渲染与桌面小组件桥**：`C++23` · Win32 · DirectComposition · Direct2D · DirectWrite · HLSL (`Cpp/island-core`)
 - **原生 OTA 更新器**：`C++23` · Win32 · Direct2D (`DotIsle.Updater.exe`)
-- **统一控制中心**：`Go` · MyGo · Direct3D 11 硬件渲染 (`Go/settings-center`)
+- **原生控制中心**：`C++23` · Win32 · Direct2D / DirectWrite (`Cpp/control-center`)
+- **在线歌词工作进程与转发垫片**：`Go` 无头 `--lyrics-worker` + 轻量级转发垫片 (`Go/settings-center`)
 
 ### 本地构建与 E2E 验收
 
@@ -123,7 +123,7 @@ cmake -S Cpp/island-core -B Cpp/island-core/build-native -G "Visual Studio 17 20
 cmake --build Cpp/island-core/build-native --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test
 ctest --test-dir Cpp/island-core/build-native -C Release --output-on-failure
 
-# 2. 编译 Go/MyGo 硬件渲染控制中心（必须通过 build.cmd，严禁裸 go build）
+# 2. 编译 Go 无头歌词工作进程与控制中心转发垫片
 cmd /c "cd /d Go\settings-center && build.cmd"
 
 # 3. 组装运行时并执行 C++ 3.0 全链路 E2E 门禁验收

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-点屿 DotIsle v3.0（纯 C++23 原生内核 + Go/MyGo 硬件控制中心）全链路发布 E2E 验收脚本。
+点屿 DotIsle v3.0（纯 C++23 原生内核与原生控制中心 + Go 歌词工作进程/转发垫片）全链路发布 E2E 验收脚本。
 
 验收覆盖：
 1. 源码与着色器锁：核对 CMakeLists.txt 版本、git HEAD、crystal.hlsl 锁定 SHA-256；
@@ -40,7 +40,7 @@ import sign_manifest  # noqa: E402
 # 锁定的 crystal.hlsl SHA-256（严禁修改）
 CRYSTAL_HLSL_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
 
-# 正式交付包允许且必需的 6 个二进制文件（原生 C++23 控制中心默认 + Go/MyGo 控制中心兼容回退）
+# 正式交付包允许且必需的 6 个二进制文件（原生 C++23 控制中心 + 无头歌词工作进程/转发垫片）
 REQUIRED_BINARIES = {
     "LyricIsland.exe",
     "DotIsle.Center.Native.exe",

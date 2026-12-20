@@ -49,9 +49,10 @@ struct CenterLaunchPlan {
 };
 
 // Resolves which Control Center executable island-core should launch:
-// 1. If legacyRequested is true (--legacy-center or DOTISLE_LEGACY_CENTER=1), select LyricIsland.Center.exe.
+// 1. If legacyRequested is true (--legacy-center or DOTISLE_LEGACY_CENTER=1), select LyricIsland.Center.exe
+//    (the lightweight compatibility shim that forwards to DotIsle.Center.Native.exe).
 // 2. Otherwise, default to DotIsle.Center.Native.exe when present in baseDir.
-// 3. If DotIsle.Center.Native.exe is absent, fall back seamlessly to LyricIsland.Center.exe.
+// 3. If DotIsle.Center.Native.exe is absent, fall back to LyricIsland.Center.exe.
 inline CenterLaunchPlan resolveControlCenterExecutable(const std::filesystem::path& baseDir, bool legacyRequested,
                                                        bool nativeExists) {
     const auto nativePath = baseDir / kNativeControlCenterExe;
