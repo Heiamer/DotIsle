@@ -56,7 +56,8 @@ public:
     void tick();
     void input();
     void hotkey();
-    void flush();
+    void flush(bool shutdown = true);
+    void flushPeriodic() { flush(false); }
     DWORD delay() const;
     uint64_t refreshStateRevision();
     uint64_t stateRevision() const { return revisions.state; }
@@ -225,6 +226,7 @@ private:
     a11y::AlertTimer noticeTimer;
     a11y::TimingConfig timingConfig() const;
     void publish(bool animate = false);
+    void persistSettings(const Object& value) const;
     void applyClipboardPolicy();
     void saveClipboardPins();
     void drainClipboardCaptured();
