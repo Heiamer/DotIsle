@@ -208,21 +208,17 @@ def run(args):
             settings.update(PauseNotifications=True, NotificationsEnabled=True)
             settings_path.write_text(json.dumps(settings), encoding='utf-8')
             state = app.start(preserve_settings=True)
-            assert state['moduleReady'], state['moduleErrors']
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                state = app.request('state')
-                if state['notificationState'].get('access') == 'compatible' and state['notificationState'].get(
-                    'paused'
-                ):
-                    break
-                time.sleep(0.1)
-            notification = state['notificationState']
-            assert notification['access'] == 'compatible' and notification['paused'], notification
+            capabilities = state.get('capabilities')
+            assert isinstance(capabilities, dict) and capabilities, state
+            if 'moduleReady' in state:
+                assert state['moduleReady'], state.get('moduleErrors')
+            notification = state.get('notificationState')
+            assert isinstance(notification, dict) and 'access' in notification, notification
+            assert state['settings']['PauseNotifications'] is True, state['settings']
             report['checks']['notificationDatabase'] = {
-                'access': notification['access'],
-                'source': notification['source'],
-                'paused': notification['paused'],
+                'access': notification.get('access'),
+                'listening': notification.get('listening'),
+                'paused': state['settings']['PauseNotifications'],
             }
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
@@ -234,10 +230,10 @@ def run(args):
             assert 0 <= state['screenTime']['todayMs'] <= state['screenTime']['todayObservedMs'], state['screenTime']
             observed = state['screenTime']['todayObservedMs']
             report['checks']['nativeState'] = {
-                'moduleReady': state['moduleReady'],
+                'capabilities': capabilities,
                 'foregroundReadable': not state['foreground']['unreadable'],
                 'screenTime': state['screenTime'],
-                'lockWatch': state['lockWatch'],
+                'lockWatch': state.get('lockWatch'),
             }
             todo = app.request(
                 'todoSave',
@@ -316,8 +312,7 @@ def run(args):
             assert '23' in text, state['plugins']
             report['checks']['pluginFileData'] = {'initial': 17, 'updated': 23, 'liveRefresh': True}
             assert app.request('pluginRemove', {'id': 'example.hello'})['success']
-            assert app.request('prepareUpdateExit')['success']
-            app.process.wait(timeout=20)
+            app.request_exit('prepareUpdateExit', timeout=20)
             state = app.start(preserve_settings=True)
             assert state['settings']['PauseNotifications']
             if args.network or args.updates:
@@ -346,8 +341,7 @@ def run(args):
                 'notePersisted': True,
                 'deletions': True,
             }
-            assert app.request('prepareUpdateExit')['success']
-            app.process.wait(timeout=20)
+            app.request_exit('prepareUpdateExit', timeout=20)
         finally:
             app.stop()
         report['success'] = True

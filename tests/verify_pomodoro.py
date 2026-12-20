@@ -59,8 +59,18 @@ class Runtime:
                 time.sleep(0.1)
         raise TimeoutError('Native test pipe did not start')
 
-    def request(self, command, value=None):
-        return pipe_request(self.pipe, command, value)
+    def request(self, command, value=None, *, allow_closed=False):
+        return pipe_request(self.pipe, command, value, allow_closed=allow_closed)
+
+    def request_exit(self, command='prepareUpdateExit', *, timeout=20):
+        """Send a shutdown pipe command, tolerating server pipe disconnect only when process exits cleanly (rc == 0)."""
+        reply = pipe_request(self.pipe, command, None, allow_closed=True)
+        if reply is not None:
+            assert reply.get('success'), reply
+        if self.process is not None:
+            rc = self.process.wait(timeout=timeout)
+            assert rc == 0, f'{command} exited with non-zero code: {rc}'
+        return reply or {'success': True, 'pipeClosedOnExit': True}
 
     def create(self, value):
         reply = self.request('timerCreate', value)

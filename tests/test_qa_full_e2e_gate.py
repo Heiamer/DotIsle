@@ -1399,6 +1399,46 @@ class QaFullE2eGateTests(unittest.TestCase):
         self.assertEqual(rc_w, 0xC0000409)
         self.assertIn("WM_CLOSE", note_w)
 
+        # 4. 托盘常驻模式（LyricIsland.Center.exe）：WM_CLOSE 隐藏后进程仍存活 -> 视为预期并安全终止进程树（PASS）
+        proc_tray = FakeProcess(pid=7104, ignore_terminate=True)
+        taskkill_cmds: list[list[str]] = []
+
+        def fake_taskkill_tray(cmd: list[str]) -> int:
+            taskkill_cmds.append(cmd)
+            proc_tray._returncode = 1
+            return 0
+
+        ok_t, rc_t, note_t = e2e._graceful_stop(
+            proc_tray,
+            0.05,
+            is_windows=True,
+            wm_close_fn=lambda _pid: 1,
+            taskkill_runner=fake_taskkill_tray,
+            tray_resident_on_wm_close=True,
+        )
+        self.assertTrue(ok_t, note_t)
+        self.assertEqual(rc_t, 1)
+        self.assertIn("托盘常驻", note_t)
+        self.assertEqual(taskkill_cmds, [["taskkill", "/PID", "7104", "/T", "/F"]])
+
+        # 5. 托盘常驻模式下若收到 WM_CLOSE 发生崩溃退出（0xC0000005），仍必须判 FAIL
+        proc_tray_crash = FakeProcess(pid=7105)
+
+        def wm_close_tray_crash(_pid: int) -> int:
+            proc_tray_crash._returncode = 0xC0000005
+            return 1
+
+        ok_tc, rc_tc, note_tc = e2e._graceful_stop(
+            proc_tray_crash,
+            2.0,
+            is_windows=True,
+            wm_close_fn=wm_close_tray_crash,
+            tray_resident_on_wm_close=True,
+        )
+        self.assertFalse(ok_tc)
+        self.assertEqual(rc_tc, 0xC0000005)
+        self.assertIn("崩溃", note_tc)
+
     def test_enforce_fail_closed_gate_blocks_silent_skips_and_missing_required_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1421,6 +1461,39 @@ class QaFullE2eGateTests(unittest.TestCase):
             self.assertEqual(audit.status, "FAIL")
             self.assertIn("禁止静默 SKIP", audit.detail)
             self.assertIn("缺少", audit.detail)
+
+            # 补齐除 OTA 两项外的全部必检用例时，必须精准报错缺少 ota-updater-negative-security 与 ota-updater-inplace-upgrade
+            base_required = [
+                "artifact-required-binaries",
+                "artifact-locales-json",
+                "artifact-fonts-and-icons",
+                "artifact-zero-residue",
+                "post-package-zip-integrity",
+                "startup-state-a-zero-config",
+                "startup-state-b-legacy-upgrade",
+                "startup-state-c-corrupt-immutable",
+                "center-lyrics-worker",
+                "dual-process-named-pipe-sync",
+                *(f"center-page-{route}" for route in config.center_routes),
+                "uia-island-window-and-tree",
+                "dual-process-persist-sync-restart-retention",
+                *(f"uia-center-page-{route}" for route in config.uia_center_routes),
+                "soak-resource-gate",
+                *(spec.case_id for spec in e2e.legacy_runner.BATCH1_LEGACY_CASES),
+            ]
+            without_ota = [e2e.CaseResult(cid, "cat", "PASS", 0.1, "ok") for cid in base_required]
+            audit_missing_ota = e2e.enforce_fail_closed_gate(without_ota, config, is_windows=True)
+            self.assertEqual(audit_missing_ota.status, "FAIL")
+            self.assertIn("ota-updater-negative-security", audit_missing_ota.detail)
+            self.assertIn("ota-updater-inplace-upgrade", audit_missing_ota.detail)
+            self.assertNotIn("ota-upgrade-live-self-update", audit_missing_ota.detail)
+
+            with_ota = without_ota + [
+                e2e.CaseResult("ota-updater-negative-security", "OTA", "PASS", 0.1, "ok"),
+                e2e.CaseResult("ota-updater-inplace-upgrade", "OTA", "PASS", 0.1, "ok"),
+            ]
+            audit_ok = e2e.enforce_fail_closed_gate(with_ota, config, is_windows=True)
+            self.assertEqual(audit_ok.status, "PASS", audit_ok.detail)
 
     def test_run_legacy_batch1_e2e_checks_blocks_on_failure_and_preserves_attribution(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -49,6 +49,8 @@ def bench(runtime, scratch, seconds, *, warmup_seconds=7, post_wait_seconds=24):
         path = app.data / 'settings.json'
         settings = json.loads(path.read_text(encoding='utf-8'))
         settings.update(
+            NotificationsEnabled=True,
+            PauseNotifications=False,
             StartupSignatureEnabled=False,
             StartupGreetingEnabled=False,
             WeatherAlertsEnabled=False,
@@ -72,7 +74,10 @@ def bench(runtime, scratch, seconds, *, warmup_seconds=7, post_wait_seconds=24):
             workingSetBytes=working_set,
             renderedFrames=last['renderFrames'] - first['renderFrames'],
         )
-        assert app.request('notificationPreview')['success']
+        preview_reply = app.request('notificationPreview')
+        assert preview_reply.get('success'), (
+            f'notificationPreview failed: {json.dumps(preview_reply, ensure_ascii=False)}'
+        )
         active = app.request('state')
         assert active['notificationVisible'], active
         deadline = time.monotonic() + 20
@@ -91,7 +96,10 @@ def bench(runtime, scratch, seconds, *, warmup_seconds=7, post_wait_seconds=24):
             rendererLoaded=idle.get('rendererLoaded', idle['rendererGeneration'] == active['rendererGeneration']),
         )
         assert not idle['islandVisible'], idle
-        assert app.request('notificationPreview')['success']
+        resume_reply = app.request('notificationPreview')
+        assert resume_reply.get('success'), (
+            f'notificationPreview (resume) failed: {json.dumps(resume_reply, ensure_ascii=False)}'
+        )
         resumed = app.request('state')
         assert resumed['notificationVisible'] and resumed['renderFrames'] > idle['renderFrames'], resumed
         return dict(cold=cold, after24SecondsHidden=warmed)

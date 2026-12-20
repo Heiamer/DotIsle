@@ -134,6 +134,9 @@ def pipe_request(
                 None,
             ):
                 error = _get_last_error()
+                if b"\n" in response:
+                    line = response.split(b"\n", 1)[0]
+                    return json.loads(line.decode("utf-8", "replace"))
                 if allow_closed and error in PIPE_CLOSED_ERRORS:
                     return None
                 _raise_win_error(error)

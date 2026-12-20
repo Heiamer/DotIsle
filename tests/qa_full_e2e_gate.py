@@ -564,8 +564,14 @@ def _graceful_stop(
     pipe_path: str | None = None,
     pipe_requester: PipeRequester | None = None,
     wm_close_fn: Callable[[int], int] | None = None,
+    tray_resident_on_wm_close: bool = False,
 ) -> tuple[bool, int | None, str]:
-    """优先尝试优雅退出（Named Pipe `exit` 或 Win32 `WM_CLOSE`）并检查退出码，超时再强制回收进程树。"""
+    """优先尝试优雅退出（Named Pipe `exit` 或 Win32 `WM_CLOSE`）并检查退出码，超时再强制回收进程树。
+
+    当 ``tray_resident_on_wm_close=True``（仅用于 ``LyricIsland.Center.exe`` 托盘常驻进程）时，
+    若 ``WM_CLOSE`` 隐藏窗口后进程仍正常存活，视为预期托盘常驻行为并安全终止进程树；
+    若进程在停机前或收到 ``WM_CLOSE`` 后发生崩溃/非零退出，仍严格判定失败。
+    """
     existing_rc = proc.poll()
     if existing_rc is not None:
         if _is_crash_exit_code(existing_rc):
@@ -593,12 +599,25 @@ def _graceful_stop(
             graceful_channel = None
 
     if graceful_channel is not None:
+        wait_s = (
+            min(1.5, timeout_s) if (tray_resident_on_wm_close and graceful_channel == "Win32 WM_CLOSE") else timeout_s
+        )
         try:
-            rc = proc.wait(timeout=timeout_s)
+            rc = proc.wait(timeout=wait_s)
             if _is_crash_exit_code(rc):
                 return False, rc, f"{graceful_channel} 优雅退出捕获到退出期崩溃/非零退出码（exit={rc}）"
             return True, rc, f"{graceful_channel} 优雅退出完成（exit={rc}）"
         except subprocess.TimeoutExpired:
+            if tray_resident_on_wm_close and graceful_channel == "Win32 WM_CLOSE":
+                rc = _kill_process_tree(
+                    proc,
+                    wait_timeout_s=max(3.0, timeout_s),
+                    is_windows=win,
+                    taskkill_runner=taskkill_runner,
+                )
+                if proc.poll() is None:
+                    return False, rc, f"{graceful_channel} 后托盘常驻进程安全终止失败，仍有残留（exit={rc}）"
+                return True, rc, f"{graceful_channel} 后托盘常驻进程按预期隐藏存活，已安全终止进程树（exit={rc}）"
             # 优雅退出超时，回退到强杀路径
             pass
 
@@ -652,6 +671,7 @@ def _run_process_lifecycle(
     allow_shim_diagnostic_exit: bool = False,
     pipe_path: str | None = None,
     pipe_requester: PipeRequester | None = None,
+    tray_resident_on_wm_close: bool = False,
 ) -> tuple[bool, str]:
     stderr_file: Any | None = None
     if allow_shim_diagnostic_exit and launcher is default_process_launcher:
@@ -682,6 +702,7 @@ def _run_process_lifecycle(
             shutdown_timeout_s,
             pipe_path=pipe_path,
             pipe_requester=pipe_requester,
+            tray_resident_on_wm_close=tray_resident_on_wm_close,
         )
         if not stopped_cleanly:
             return False, stop_note
@@ -1111,6 +1132,7 @@ def run_dual_process_checks(
             sleep_fn=sleep_fn,
             allow_clean_early_exit=not config.expect_center_gui,
             allow_shim_diagnostic_exit=not config.expect_center_gui,
+            tray_resident_on_wm_close=True,
         )
         results.append(
             CaseResult(
@@ -1278,7 +1300,9 @@ def run_dual_process_checks(
         if center_is_shim_diag:
             ok_stop_center, rc_c, note_c = True, center_early_rc, "无 GUI 垫片模式已按预期返回诊断并退出（rc=1）"
         else:
-            ok_stop_center, rc_c, note_c = _graceful_stop(center_proc, config.shutdown_timeout_s)
+            ok_stop_center, rc_c, note_c = _graceful_stop(
+                center_proc, config.shutdown_timeout_s, tray_resident_on_wm_close=True
+            )
         ok_stop_island, rc_i, note_i = _graceful_stop(
             island_proc,
             config.shutdown_timeout_s,
@@ -2272,7 +2296,9 @@ def run_dual_process_persist_sync_restart_check(
             )
 
         # 3. 优雅停止双进程并确认二者均已完全退出
-        ok_stop_c1, rc_c1, note_c1 = _graceful_stop(center_proc_1, config.shutdown_timeout_s)
+        ok_stop_c1, rc_c1, note_c1 = _graceful_stop(
+            center_proc_1, config.shutdown_timeout_s, tray_resident_on_wm_close=True
+        )
         ok_stop_i1, rc_i1, note_i1 = _graceful_stop(
             island_proc_1,
             config.shutdown_timeout_s,
@@ -2357,7 +2383,9 @@ def run_dual_process_persist_sync_restart_check(
             raise RuntimeError(f"重启后 LyricIsland.exe UIA/弹窗校验失败：{detail_island_2}")
 
         # 6. 结束用例并优雅清理双进程，确认零进程残留
-        ok_stop_c2, rc_c2, note_c2 = _graceful_stop(center_proc_2, config.shutdown_timeout_s)
+        ok_stop_c2, rc_c2, note_c2 = _graceful_stop(
+            center_proc_2, config.shutdown_timeout_s, tray_resident_on_wm_close=True
+        )
         ok_stop_i2, rc_i2, note_i2 = _graceful_stop(
             island_proc_2,
             config.shutdown_timeout_s,
@@ -2628,7 +2656,7 @@ def enforce_fail_closed_gate(
     if win and config.island_exe is not None:
         required_ids.append("soak-resource-gate")
         if config.artifact_dir is not None:
-            required_ids.append("ota-upgrade-live-self-update")
+            required_ids.extend(["ota-updater-negative-security", "ota-updater-inplace-upgrade"])
         required_ids.extend(spec.case_id for spec in legacy_runner.BATCH1_LEGACY_CASES)
 
     missing_required = [cid for cid in required_ids if cid not in present_ids]

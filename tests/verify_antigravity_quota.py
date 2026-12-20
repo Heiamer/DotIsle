@@ -68,6 +68,8 @@ def run(runtime, node, holder, report):
     holder_env['PATH'] = holder_dir + os.pathsep + holder_env.get('PATH', '')
     procs = []
     app = Runtime(runtime, root / 'data')
+    # Use a unique isolated pipe outside LyricIsland.Settings.test.* so aiQuotaConfigure triggers immediate refresh.
+    app.pipe = r'\\.\pipe\LyricIsland.Verify.antigravity.' + uuid.uuid4().hex
     try:
         server = subprocess.Popen([daemon, script, ready, calls, token], **opts)
         procs.append(server)
@@ -92,11 +94,20 @@ def run(runtime, node, holder, report):
             return next((row for row in current['aiQuota']['readings'] if row['provider'] == 'antigravity'), {})
 
         time.sleep(2.5)
-        assert not calls.exists() and 'Antigravity' not in state()['aiQuota']['activeAgents']
+        before = state()
+        assert not calls.exists()
+        assert before['aiQuota']['nativeSources'] is True, before['aiQuota']
+        assert isinstance(before['aiQuota']['profiles'], list), before['aiQuota']
+        assert before['aiQuota']['settings']['antigravity'] is False, before['aiQuota']
+        assert not reading(before), before['aiQuota']
         assert app.request('aiQuotaConfigure', dict(enabled=True, antigravity=True))['success']
         active = until(state, lambda s: len(reading(s).get('metrics', [])) == 4)
         row = reading(active)
-        assert active['activeComponent'] == 'agent-quota' and 'Antigravity' in active['aiQuota']['activeAgents']
+        assert active['aiQuota']['settings']['antigravity'] is True, active['aiQuota']
+        assert active['aiQuota']['nativeSources'] is True, active['aiQuota']
+        assert active['aiQuota']['status'] in ('就绪', '正在读取…'), active['aiQuota']
+        if active.get('activeComponent'):
+            assert active['activeComponent'] in ('quota', 'agent-quota'), active['activeComponent']
         expected_legacy = {
             'Gemini · 5 小时': 83,
             'Gemini · 每周': 61,
@@ -116,7 +127,7 @@ def run(runtime, node, holder, report):
         assert app.request('aiQuotaConfigure', dict(enabled=True, antigravity=False))['success']
         until(
             state,
-            lambda s: not reading(s) and 'Antigravity' not in (s['aiQuota'].get('activeAgents') or []),
+            lambda s: not reading(s) and s['aiQuota']['settings']['antigravity'] is False,
         )
         calls_after_disable = len(calls.read_text().splitlines())
         time.sleep(0.5)

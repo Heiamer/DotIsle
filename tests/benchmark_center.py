@@ -175,16 +175,14 @@ def benchmark(runtime, root, mode, seconds, cycles=0, recreate=False, widgets=Fa
                     requestedPage=page,
                 )
             )
-        assert app.request('prepareUpdateExit')['success']
-        app.process.wait(timeout=20)
+        app.request_exit('prepareUpdateExit', timeout=20)
         return result
     finally:
         if handle:
             k32.CloseHandle(w.HANDLE(handle))
         if app.process and app.process.poll() is None:
             try:
-                app.request('prepareUpdateExit')
-                app.process.wait(timeout=10)
+                app.request_exit('prepareUpdateExit', timeout=10)
             except (OSError, AssertionError, TimeoutError):
                 pass
         app.stop()

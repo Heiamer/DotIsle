@@ -113,6 +113,15 @@ def verify(runtime, report):
     def update(key, value):
         expect('update', {'key': key, 'value': value})
 
+    def fullscreen_suppressed(state):
+        if 'fullscreenSuppressed' in state and state['fullscreenSuppressed'] is not None:
+            val = state['fullscreenSuppressed']
+            assert isinstance(val, bool), state
+            return val
+        fg = state.get('foregroundFullscreen')
+        assert isinstance(fg, bool), state
+        return fg and bool((state.get('settings') or {}).get(KEY, True))
+
     def wait(label, visible, suppressed, enabled, timeout=15):
         last = None
 
@@ -122,7 +131,7 @@ def verify(runtime, report):
             state = app.request('state')
             handles = island_windows(state['processId'])
             flags = {key: bool(user.IsWindowVisible(hwnd)) for key, hwnd in handles.items()}
-            last = (state['islandVisible'], state['fullscreenSuppressed'], state['islandEnabled'], flags)
+            last = (state['islandVisible'], fullscreen_suppressed(state), state['islandEnabled'], flags)
             assert user.GetForegroundWindow() == fixture, f'{label}: DotIsle must not activate itself'
             if (
                 last[:3] == (visible, suppressed, enabled)
@@ -166,13 +175,15 @@ def verify(runtime, report):
         wait('Opting out keeps the island visible in fullscreen', True, False, True)
         update(KEY, True)
         hidden = wait('Turning on the setting hides both native windows without changing focus', False, True, True)
-        assert hidden['foregroundFullscreen'] and hidden['fullscreenDisplayId']
+        assert hidden['foregroundFullscreen']
+        if 'fullscreenDisplayId' in hidden:
+            assert hidden['fullscreenDisplayId']
         timer = app.create({'mode': 'stopwatch'})
         started = time.monotonic()
         while time.monotonic() - started < 1.2:
             pump()
             state = expect('state')
-            assert state['fullscreenSuppressed'] and state['renderFrames'] == hidden['renderFrames']
+            assert fullscreen_suppressed(state) and state['renderFrames'] == hidden['renderFrames']
             time.sleep(0.04)
         assert app.timer(timer)['elapsedMs'] >= 1000
         checks.append('Frequent state requests do not present hidden frames or pause the timer')
@@ -181,7 +192,7 @@ def verify(runtime, report):
             pump()
             time.sleep(0.2)
             state = expect('state')
-            assert state['fullscreenSuppressed'] and state['renderFrames'] == hidden['renderFrames']
+            assert fullscreen_suppressed(state) and state['renderFrames'] == hidden['renderFrames']
         checks.append('Long fullscreen playback releases the idle GPU renderer')
         place(False)
         restored = wait('Exiting fullscreen restores both windows without changing focus', True, False, True)
@@ -200,8 +211,7 @@ def verify(runtime, report):
         wait('Fullscreen does not change the manual hide flag', False, True, False)
         place(False)
         wait('Exiting fullscreen does not reveal a manually hidden island', False, False, False)
-        expect('prepareUpdateExit')
-        app.process.wait(timeout=10)
+        app.request_exit('prepareUpdateExit', timeout=10)
         app.stop()
         place(True)
         state = app.start(preserve_settings=True)

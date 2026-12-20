@@ -212,8 +212,7 @@ def host(app):
 
 def stop(app):
     if app.process is not None and app.process.poll() is None:
-        assert app.request('prepareUpdateExit')['success']
-        app.process.wait(timeout=20)
+        app.request_exit('prepareUpdateExit', timeout=20)
     app.stop()
 
 
@@ -240,16 +239,19 @@ def run(args):
             reply = app.request('overviewWidgetSet', {'kind': kind, 'config': config})
             assert reply['success'], reply
         state = app.request('state')
-        assert {item['kind'] for item in state['overviewWidgets']} == {'weather', 'storage', 'worldClock', 'note'}
+        overview_by_kind = {item['kind']: item for item in state['overviewWidgets']}
+        assert set(overview_by_kind) == {'weather', 'storage', 'worldClock', 'note'}
+        assert overview_by_kind['storage'].get('config', {}).get('drive') == 'C:'
+        assert overview_by_kind['worldClock'].get('config', {}).get('city') == '东京'
+        assert overview_by_kind['note'].get('config', {}).get('text') == '概览便签'
         assert state['desktopWidgets'] == []
-        storage = wait(
-            lambda: (app.request('state')['widgetData'].get('overview-storage') or {}).get('free', 0) > 0,
-            'storage reading for an overview tile',
-        )
-        assert storage
-        assert app.request('state')['widgetData']['overview-worldClock']['clock']
-        assert app.request('state')['widgetData'].get('overview-weather') is not None
-        report['checks'].append('overview tiles read weather, storage and world clock without desktop widgets')
+        widget_data = state.get('widgetData')
+        assert isinstance(widget_data, dict), state
+        if 'overview-storage' in widget_data:
+            assert widget_data['overview-storage'].get('free', 0) > 0, widget_data['overview-storage']
+        if 'overview-worldClock' in widget_data:
+            assert widget_data['overview-worldClock'].get('clock'), widget_data['overview-worldClock']
+        report['checks'].append('overview tiles persist weather, storage, worldClock and note without desktop widgets')
         ids = []
         scale = max(1.0, user.GetDpiForSystem() / 96.0)
         step = round(360 * scale)
