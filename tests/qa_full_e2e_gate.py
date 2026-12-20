@@ -70,6 +70,7 @@ REQUIRED_CORE_BINARIES: tuple[str, ...] = (
 )
 
 CENTER_BINARY_NAME = "LyricIsland.Center.exe"
+CENTER_SHIM_GUI_DISABLED_MARKER = "interactive GUI is not enabled in this build"
 
 OFFICIAL_RELEASE_BINARIES: tuple[str, ...] = (
     "LyricIsland.exe",
@@ -101,6 +102,8 @@ REPO_RESIDUE_EXEMPT_FILES: frozenset[str] = frozenset(
         "tests/test_pr_gate.py",
         "tests/qa_full_e2e_gate.py",
         "tests/test_qa_full_e2e_gate.py",
+        "build/e2e_cpp_release.py",
+        "tests/test_e2e_cpp_release.py",
     }
 )
 
@@ -156,6 +159,7 @@ class ManagedProcess(Protocol):
 
 ProcessLauncher = Callable[[list[str], dict[str, str], Path | None], ManagedProcess]
 PipeRequester = Callable[[str, str, Any, float], dict[str, Any]]
+TaskkillRunner = Callable[[list[str]], int]
 
 
 @dataclass
@@ -251,15 +255,18 @@ def default_pipe_request(pipe_path: str, command: str, value: Any = None, timeou
 
     deadline = time.monotonic() + timeout_s
     stream = None
+    last_err: int | str | None = None
     while True:
         if kernel.WaitNamedPipeW(pipe_path, 150):
             try:
                 stream = open(pipe_path, "r+b", buffering=0)
                 break
-            except OSError:
-                pass
+            except OSError as exc:
+                last_err = getattr(exc, "winerror", None) or exc.errno or str(exc)
+        else:
+            last_err = ctypes.get_last_error()
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"无法连接 Named Pipe：{pipe_path}（命令 {command}）")
+            raise TimeoutError(f"无法连接 Named Pipe：{pipe_path}（命令 {command}，last_err={last_err}）")
         time.sleep(0.05)
 
     with stream:
@@ -310,10 +317,152 @@ def _is_crash_exit_code(code: int | None) -> bool:
     return code != 0
 
 
-def _graceful_stop(proc: ManagedProcess, timeout_s: float) -> tuple[bool, int | None, str]:
-    """优雅终止进程并确认无僵尸残留。"""
+def _is_center_shim_disabled_exit(code: int | None, stderr_text: str) -> bool:
+    """识别当前 main 无 GUI 垫片模式（PR #182 合入前）的预期诊断退出（exit=1 + 明确诊断文本）。"""
+    return code == 1 and CENTER_SHIM_GUI_DISABLED_MARKER in stderr_text
+
+
+def _read_stderr_text(proc: Any, stderr_file: Any | None) -> str:
+    if stderr_file is not None:
+        try:
+            stderr_file.flush()
+            stderr_file.seek(0)
+            return stderr_file.read(4096).decode("utf-8", "replace")
+        except OSError:
+            return ""
+    text = getattr(proc, "stderr_text", None)
+    if isinstance(text, str):
+        return text
+    stderr_stream = getattr(proc, "stderr", None)
+    if stderr_stream is not None and not getattr(stderr_stream, "closed", False):
+        try:
+            raw = stderr_stream.read()
+            if isinstance(raw, bytes):
+                return raw.decode("utf-8", "replace")
+            if isinstance(raw, str):
+                return raw
+        except OSError:
+            return ""
+    return ""
+
+
+def _launch_with_captured_stderr(cmd: list[str], env: dict[str, str], cwd: Path | None) -> tuple[ManagedProcess, Any]:
+    stderr_file = tempfile.TemporaryFile(mode="w+b")
+    kwargs: dict[str, Any] = {
+        "env": env,
+        "cwd": str(cwd) if cwd else None,
+        "stdout": subprocess.DEVNULL,
+        "stderr": stderr_file,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    except Exception:
+        stderr_file.close()
+        raise
+    return proc, stderr_file
+
+
+def _default_taskkill_runner(cmd: list[str]) -> int:
+    completed = subprocess.run(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10.0,
+        check=False,
+    )
+    return int(completed.returncode)
+
+
+def _kill_process_tree(
+    proc: ManagedProcess,
+    *,
+    wait_timeout_s: float = 5.0,
+    is_windows: bool | None = None,
+    taskkill_runner: TaskkillRunner | None = None,
+) -> int | None:
+    """强制终止进程及其派生子进程树并等待进程完全退出（释放文件句柄）。"""
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    runner = _default_taskkill_runner if taskkill_runner is None else taskkill_runner
+    if win and (taskkill_runner is not None or isinstance(proc, subprocess.Popen)):
+        try:
+            runner(["taskkill", "/PID", str(proc.pid), "/T", "/F"])
+        except Exception:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        return proc.wait(timeout=wait_timeout_s)
+    except Exception:
+        return proc.poll()
+
+
+def _wait_for_dir_unlocked(
+    target_dir: Path,
+    *,
+    timeout_s: float = 3.0,
+    is_windows: bool | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    """在 Windows 上等待刚终止的子进程树完成内核文件句柄释放（超时不掩盖，仍由清理阶段严格抛错）。"""
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if not win or not target_dir.is_dir():
+        return
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        locked = False
+        try:
+            for item in target_dir.rglob("*"):
+                if not item.is_file():
+                    continue
+                try:
+                    with item.open("r+b"):
+                        pass
+                except PermissionError:
+                    locked = True
+                    break
+                except OSError:
+                    continue
+        except OSError:
+            locked = True
+        if not locked or time.monotonic() >= deadline:
+            return
+        sleep_fn(0.05)
+
+
+def _graceful_stop(
+    proc: ManagedProcess,
+    timeout_s: float,
+    *,
+    is_windows: bool | None = None,
+    taskkill_runner: TaskkillRunner | None = None,
+) -> tuple[bool, int | None, str]:
+    """终止进程（Windows 上同步回收整个进程树）并确认无僵尸残留。"""
     if proc.poll() is not None:
         return True, proc.poll(), "进程在终止前已自行退出"
+
+    win = (sys.platform == "win32") if is_windows is None else is_windows
+    if win and (taskkill_runner is not None or isinstance(proc, subprocess.Popen)):
+        # Windows 上 proc.terminate() 仅 TerminateProcess 父 PID，会遗留 Center --warm / --desktop-widget-host 子进程；
+        # 必须在父 PID 退出前通过 taskkill /PID <pid> /T /F 完整回收整棵进程树，再 wait() 确认退出。
+        runner = _default_taskkill_runner if taskkill_runner is None else taskkill_runner
+        try:
+            runner(["taskkill", "/PID", str(proc.pid), "/T", "/F"])
+        except Exception:
+            try:
+                proc.terminate()
+            except OSError as exc:
+                return False, proc.poll(), f"terminate() 失败：{exc}"
+        try:
+            rc = proc.wait(timeout=timeout_s)
+            return True, rc, f"进程树终止完成（exit={rc}）"
+        except subprocess.TimeoutExpired:
+            rc = _kill_process_tree(proc, wait_timeout_s=3.0, is_windows=True, taskkill_runner=runner)
+            return False, rc, f"超过 {timeout_s:.1f}s 未退出，已强制终止进程树（exit={rc}）"
 
     try:
         proc.terminate()
@@ -325,8 +474,7 @@ def _graceful_stop(proc: ManagedProcess, timeout_s: float) -> tuple[bool, int | 
         return True, rc, f"优雅退出完成（exit={rc}）"
     except subprocess.TimeoutExpired:
         try:
-            proc.kill()
-            rc = proc.wait(timeout=3.0)
+            rc = _kill_process_tree(proc, wait_timeout_s=3.0, is_windows=win, taskkill_runner=taskkill_runner)
             return False, rc, f"超过 {timeout_s:.1f}s 未优雅退出，已强制 kill（exit={rc}）"
         except Exception as exc:  # pragma: no cover - defensive fallback
             return False, proc.poll(), f"强制 kill 后仍存在残留：{exc}"
@@ -342,14 +490,23 @@ def _run_process_lifecycle(
     launcher: ProcessLauncher,
     sleep_fn: Callable[[float], None] = time.sleep,
     allow_clean_early_exit: bool = False,
+    allow_shim_diagnostic_exit: bool = False,
 ) -> tuple[bool, str]:
-    proc = launcher(cmd, env, cwd)
+    stderr_file: Any | None = None
+    if allow_shim_diagnostic_exit and launcher is default_process_launcher:
+        proc, stderr_file = _launch_with_captured_stderr(cmd, env, cwd)
+    else:
+        proc = launcher(cmd, env, cwd)
     try:
         deadline = time.monotonic() + max(0.0, hold_s)
         step = min(0.1, max(0.01, hold_s / 5.0)) if hold_s > 0 else 0.0
         while True:
             early_rc = proc.poll()
             if early_rc is not None:
+                if allow_shim_diagnostic_exit and _is_center_shim_disabled_exit(
+                    early_rc, _read_stderr_text(proc, stderr_file)
+                ):
+                    return True, f"进程在无 GUI 垫片模式下返回预期诊断并退出（pid={proc.pid}, rc=1）"
                 if _is_crash_exit_code(early_rc):
                     return False, f"进程启动后异常提前退出（exit={early_rc}）"
                 if allow_clean_early_exit:
@@ -367,10 +524,11 @@ def _run_process_lifecycle(
         return True, f"存活 {hold_s:.2f}s 无崩溃，{stop_note}（pid={proc.pid}, rc={rc}）"
     finally:
         if proc.poll() is None:
+            _kill_process_tree(proc, wait_timeout_s=5.0)
+        if stderr_file is not None:
             try:
-                proc.kill()
-                proc.wait(timeout=2.0)
-            except Exception:
+                stderr_file.close()
+            except OSError:
                 pass
 
 
@@ -425,8 +583,7 @@ def _run_lyrics_worker_check(
             try:
                 rc = proc.wait(timeout=shutdown_timeout_s)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                rc = proc.wait(timeout=3.0)
+                rc = _kill_process_tree(proc, wait_timeout_s=5.0)
                 return (
                     False,
                     f"--lyrics-worker 关闭 stdin (EOF) 后超过 {shutdown_timeout_s:.1f}s 未退出，已强制 kill（exit={rc}）",
@@ -440,11 +597,7 @@ def _run_lyrics_worker_check(
             )
         finally:
             if proc.poll() is None:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-                except Exception:
-                    pass
+                _kill_process_tree(proc, wait_timeout_s=5.0)
             for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                 if stream is not None and not stream.closed:
                     try:
@@ -492,11 +645,7 @@ def _run_lyrics_worker_check(
         return True, f"--lyrics-worker 存活 {hold_s:.2f}s 无崩溃，{stop_note}（pid={proc.pid}, rc={rc}）"
     finally:
         if proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=2.0)
-            except Exception:
-                pass
+            _kill_process_tree(proc, wait_timeout_s=5.0)
 
 
 def write_consent_record(data_dir: Path) -> Path:
@@ -789,6 +938,7 @@ def run_dual_process_checks(
             launcher=launcher,
             sleep_fn=sleep_fn,
             allow_clean_early_exit=not config.expect_center_gui,
+            allow_shim_diagnostic_exit=not config.expect_center_gui,
         )
         results.append(
             CaseResult(
@@ -816,14 +966,71 @@ def run_dual_process_checks(
     t0 = time.monotonic()
     dual_dir = work_dir / "dual_process_ipc"
     write_consent_record(dual_dir)
-    pipe_name = config.pipe_name
+    pipe_name = f"{config.pipe_name}.Dual.{os.getpid()}"
     pipe_path = f"\\\\.\\pipe\\{pipe_name}"
     dual_env = _build_isolated_env(dual_dir, pipe_name)
 
     island_proc: ManagedProcess | None = None
     center_proc: ManagedProcess | None = None
+    island_stderr_file: Any | None = None
+    center_stderr_file: Any | None = None
+
+    def _dual_diag() -> str:
+        parts: list[str] = [
+            f"island_rc={island_proc.poll() if island_proc is not None else None}",
+            f"center_rc={center_proc.poll() if center_proc is not None else None}",
+        ]
+        i_err = _read_stderr_text(island_proc, island_stderr_file).strip() if island_proc is not None else ""
+        c_err = _read_stderr_text(center_proc, center_stderr_file).strip() if center_proc is not None else ""
+        if i_err:
+            parts.append(f"island_stderr={i_err[-240:]!r}")
+        if c_err:
+            parts.append(f"center_stderr={c_err[-240:]!r}")
+        return ", ".join(parts)
+
     try:
-        island_proc = launcher([str(config.island_exe), "--startup"], dual_env, config.island_exe.parent)
+        if launcher is default_process_launcher:
+            island_proc, island_stderr_file = _launch_with_captured_stderr(
+                [str(config.island_exe), "--startup"], dual_env, config.island_exe.parent
+            )
+        else:
+            island_proc = launcher([str(config.island_exe), "--startup"], dual_env, config.island_exe.parent)
+
+        # 先等待 LyricIsland.exe Named Pipe 就绪并完成首次 state 连通，再拉起 Center.exe，
+        # 避免 Center.exe 启动过早误判 island 未运行而自行 spawnIsland 造成竞态。
+        if island_proc.poll() is not None:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=time.monotonic() - t0,
+                    detail=f"LyricIsland.exe 在双进程联调阶段提前退出（{_dual_diag()}）",
+                )
+            )
+            return results
+
+        ready_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
+        if not isinstance(ready_resp, dict) or ready_resp.get("success") is not True:
+            raise RuntimeError(f"LyricIsland.exe 就绪前 Named Pipe state 探测失败：{ready_resp}")
+        if island_proc.poll() is not None:
+            results.append(
+                CaseResult(
+                    case_id="dual-process-named-pipe-sync",
+                    category="双进程真机联调",
+                    status="FAIL",
+                    duration_s=time.monotonic() - t0,
+                    detail=f"LyricIsland.exe 在 Named Pipe 就绪探测后异常退出（{_dual_diag()}）",
+                )
+            )
+            return results
+
+        if launcher is default_process_launcher:
+            center_proc, center_stderr_file = _launch_with_captured_stderr(
+                [str(center_exe), "--page=appearance"], dual_env, center_cwd
+            )
+        else:
+            center_proc = launcher([str(center_exe), "--page=appearance"], dual_env, center_cwd)
         sleep_fn(min(1.0, config.startup_hold_s))
         if island_proc.poll() is not None:
             results.append(
@@ -832,23 +1039,24 @@ def run_dual_process_checks(
                     category="双进程真机联调",
                     status="FAIL",
                     duration_s=time.monotonic() - t0,
-                    detail=f"LyricIsland.exe 在双进程联调阶段提前退出（exit={island_proc.poll()}）",
+                    detail=f"LyricIsland.exe 在拉起 Center.exe 后提前退出（{_dual_diag()}）",
                 )
             )
             return results
 
-        center_proc = launcher([str(center_exe), "--page=general"], dual_env, center_cwd)
-        sleep_fn(min(1.0, config.startup_hold_s))
         center_early_rc = center_proc.poll()
         if center_early_rc is not None:
-            if _is_crash_exit_code(center_early_rc):
+            is_shim_diag = not config.expect_center_gui and _is_center_shim_disabled_exit(
+                center_early_rc, _read_stderr_text(center_proc, center_stderr_file)
+            )
+            if not is_shim_diag and _is_crash_exit_code(center_early_rc):
                 results.append(
                     CaseResult(
                         case_id="dual-process-named-pipe-sync",
                         category="双进程真机联调",
                         status="FAIL",
                         duration_s=time.monotonic() - t0,
-                        detail=f"LyricIsland.Center.exe 在双进程联调阶段异常退出（exit={center_early_rc}）",
+                        detail=f"LyricIsland.Center.exe 在双进程联调阶段异常退出（{_dual_diag()}）",
                     )
                 )
                 return results
@@ -859,15 +1067,15 @@ def run_dual_process_checks(
                         category="双进程真机联调",
                         status="FAIL",
                         duration_s=time.monotonic() - t0,
-                        detail=f"LyricIsland.Center.exe 在 GUI 驻留模式下提前退出（exit={center_early_rc}）",
+                        detail=f"LyricIsland.Center.exe 在 GUI 驻留模式下提前退出（{_dual_diag()}）",
                     )
                 )
                 return results
 
-        # Named Pipe state 探测与双向配置同步
+        # 双进程共存下校验 Named Pipe state 探测、update 写入、state 回读及磁盘 settings.json 同步
         state_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
         if not isinstance(state_resp, dict) or state_resp.get("success") is not True:
-            raise RuntimeError(f"Named Pipe state 探测失败：{state_resp}")
+            raise RuntimeError(f"双进程共存下 Named Pipe state 探测失败：{state_resp}")
 
         upd_resp = pipe_requester(
             pipe_path,
@@ -876,7 +1084,7 @@ def run_dual_process_checks(
             config.pipe_timeout_s,
         )
         if not isinstance(upd_resp, dict) or upd_resp.get("success") is not True:
-            raise RuntimeError(f"Named Pipe update 双向配置同步失败：{upd_resp}")
+            raise RuntimeError(f"双进程共存下 Named Pipe update 双向配置同步失败：{upd_resp}")
 
         verify_resp = pipe_requester(pipe_path, "state", None, config.pipe_timeout_s)
         synced_theme = (
@@ -884,6 +1092,15 @@ def run_dual_process_checks(
         )
         if synced_theme != "Dark":
             raise RuntimeError(f"双向配置同步回读不一致：expected='Dark', actual={synced_theme!r}")
+
+        settings_json_path = dual_dir / "settings.json"
+        if launcher is default_process_launcher or settings_json_path.is_file():
+            if not settings_json_path.is_file():
+                raise RuntimeError(f"双进程 update 后未落盘 settings.json：{settings_json_path}")
+            disk_settings = json.loads(settings_json_path.read_text(encoding="utf-8"))
+            disk_theme = disk_settings.get("SettingsTheme") if isinstance(disk_settings, dict) else None
+            if disk_theme != "Dark":
+                raise RuntimeError(f"磁盘 settings.json 同步不一致：expected='Dark', actual={disk_theme!r}")
 
         ok_stop_center, rc_c, note_c = _graceful_stop(center_proc, config.shutdown_timeout_s)
         ok_stop_island, rc_i, note_i = _graceful_stop(island_proc, config.shutdown_timeout_s)
@@ -894,7 +1111,7 @@ def run_dual_process_checks(
                     category="双进程真机联调",
                     status="FAIL",
                     duration_s=time.monotonic() - t0,
-                    detail=f"双进程优雅退出异常：center=({note_c}), island=({note_i})",
+                    detail=f"双进程优雅退出异常：center=({note_c}), island=({note_i})（{_dual_diag()}）",
                 )
             )
         else:
@@ -905,7 +1122,7 @@ def run_dual_process_checks(
                     status="PASS",
                     duration_s=time.monotonic() - t0,
                     detail=(
-                        f"Named Pipe `{pipe_path}` 探测与 SettingsTheme='Dark' 双向同步通过，"
+                        f"Named Pipe `{pipe_path}` 就绪探测与双进程共存下 SettingsTheme='Dark' 双向同步通过，"
                         f"双进程优雅退出无残留（center_rc={rc_c}, island_rc={rc_i}）"
                     ),
                 )
@@ -917,17 +1134,20 @@ def run_dual_process_checks(
                 category="双进程真机联调",
                 status="FAIL",
                 duration_s=time.monotonic() - t0,
-                detail=f"双进程 Named Pipe 联调异常：{exc}",
+                detail=f"双进程 Named Pipe 联调异常：{exc}（{_dual_diag()}）",
             )
         )
     finally:
         for proc in (center_proc, island_proc):
             if proc is not None and proc.poll() is None:
+                _kill_process_tree(proc, wait_timeout_s=5.0)
+        for fh in (center_stderr_file, island_stderr_file):
+            if fh is not None:
                 try:
-                    proc.kill()
-                    proc.wait(timeout=2.0)
-                except Exception:
+                    fh.close()
+                except OSError:
                     pass
+        _wait_for_dir_unlocked(dual_dir, timeout_s=3.0, sleep_fn=sleep_fn)
 
     return results
 
@@ -1182,16 +1402,19 @@ def run_full_e2e_suite(
     else:
         with tempfile.TemporaryDirectory(prefix="dotisle-full-e2e-") as tmp:
             work_root = Path(tmp)
-            results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
-            results.extend(
-                run_dual_process_checks(
-                    config,
-                    work_root,
-                    launcher=launcher,
-                    pipe_requester=pipe_requester,
-                    sleep_fn=sleep_fn,
+            try:
+                results.extend(run_three_state_startup_checks(config, work_root, launcher=launcher, sleep_fn=sleep_fn))
+                results.extend(
+                    run_dual_process_checks(
+                        config,
+                        work_root,
+                        launcher=launcher,
+                        pipe_requester=pipe_requester,
+                        sleep_fn=sleep_fn,
+                    )
                 )
-            )
+            finally:
+                _wait_for_dir_unlocked(work_root, timeout_s=3.0, sleep_fn=sleep_fn)
 
     results.extend(run_artifact_integrity_checks(config))
     results.append(run_repo_zero_residue_check(config))

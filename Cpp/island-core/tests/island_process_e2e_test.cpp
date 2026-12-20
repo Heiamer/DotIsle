@@ -246,6 +246,33 @@ void runCleanInstallCase(const fs::path& exePath) {
     check(pingRaw.has_value() && pingRaw->find("\"success\":true") != std::string::npos,
           "clean: LyricIsland.exe remains responsive to ping after observation window");
 
+    // Verify concurrent clients: hold one persistent pipe handle open (like LyricIsland.Center.exe)
+    // and ensure a second client can still connect and receive a valid ping response without starvation.
+    {
+        const std::wstring fullPath = L"\\\\.\\pipe\\" + pipeName;
+        HANDLE persistentPipe =
+            CreateFileW(fullPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        const bool openedPersistent = persistentPipe != INVALID_HANDLE_VALUE;
+        check(openedPersistent, "clean: opened persistent named pipe connection");
+        if (openedPersistent) {
+            const std::string pingMsg = "{\"version\":1,\"command\":\"ping\"}\n";
+            DWORD written = 0;
+            char replyBuf[512]{};
+            DWORD readBytes = 0;
+            const bool persistentOk =
+                WriteFile(persistentPipe, pingMsg.data(), static_cast<DWORD>(pingMsg.size()), &written, nullptr) &&
+                ReadFile(persistentPipe, replyBuf, sizeof(replyBuf) - 1, &readBytes, nullptr) && readBytes > 0 &&
+                std::string_view(replyBuf, readBytes).find("\"success\":true") != std::string_view::npos;
+            check(persistentOk, "clean: persistent client received ping reply and kept pipe open");
+
+            auto concurrentPing =
+                sendPipeCommand(pipeName, R"({"version":1,"command":"ping"})", proc.pi.hProcess, 3000);
+            check(concurrentPing.has_value() && concurrentPing->find("\"success\":true") != std::string::npos,
+                  "clean: second concurrent client succeeds while persistent client holds pipe open");
+            CloseHandle(persistentPipe);
+        }
+    }
+
     auto parsed = island::json_util::parseJson(*stateRaw);
     if (check(parsed.has_value() && parsed->isObject(), "clean: state response is valid JSON object")) {
         const JsonValue* ok = parsed->find("success");
