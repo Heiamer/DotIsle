@@ -13,15 +13,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def _make_build_dir(
     root: Path,
     *,
+    include_center: bool = True,
     include_demo_cover: bool = True,
     include_locales: bool = True,
     include_legacy_cc: bool = False,
+    legacy_files: tuple[str, ...] = (),
     omit_files: set[str] | None = None,
 ) -> Path:
     omit = omit_files or set()
     build_dir = root / "Release"
     build_dir.mkdir(parents=True, exist_ok=True)
-    for name in qa.REQUIRED_CORE_FILES:
+    binaries = qa.OFFICIAL_RELEASE_BINARIES if include_center else qa.REQUIRED_CORE_FILES
+    for name in binaries:
         if name not in omit:
             (build_dir / name).write_bytes(b"MZ" + b"\x00" * 64)
     if "Assets/Fonts" not in omit:
@@ -36,8 +39,12 @@ def _make_build_dir(
         locales.mkdir(parents=True, exist_ok=True)
         (locales / "zh-CN.json").write_text('{"app.name": "点屿"}\n', encoding="utf-8")
     if include_legacy_cc:
+        deprecated_native = ".".join(("DotIsle", "Center", "Native", "exe"))
+        (build_dir / deprecated_native).write_bytes(b"MZlegacy")
         (build_dir / "DotIsle.ControlCenter.exe").write_bytes(b"MZlegacy")
         (build_dir / "yoga.dll").write_bytes(b"MZlegacy")
+    for fname in legacy_files:
+        (build_dir / fname).write_bytes(b"MZlegacy")
     return build_dir
 
 
@@ -329,6 +336,7 @@ class ArgParsingTests(unittest.TestCase):
                 "rep/out.json",
                 "--timeout",
                 "45",
+                "--require-center",
                 "--allow-legacy-cc",
             ]
         )
@@ -337,6 +345,7 @@ class ArgParsingTests(unittest.TestCase):
         self.assertEqual(args.report_md, "rep/out.md")
         self.assertEqual(args.report_json, "rep/out.json")
         self.assertEqual(args.timeout, 45.0)
+        self.assertTrue(args.require_center)
         self.assertTrue(args.allow_legacy_cc)
 
     def test_resolve_paths_variants_and_missing_error(self):
@@ -363,12 +372,13 @@ class ArtifactIntegrityTests(unittest.TestCase):
 
     def test_stage_1_passes_for_complete_build_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
-            build_dir = _make_build_dir(Path(tmp))
+            build_dir = _make_build_dir(Path(tmp), include_center=True)
             exe_path = build_dir / "LyricIsland.exe"
             stage = qa.stage_1_artifact_integrity(
                 exe_path,
                 build_dir,
                 repo_root=REPO_ROOT,
+                require_center=True,
                 run_module_check=lambda *_: subprocess.CompletedProcess(
                     args=["LyricIsland.exe", "--module-check"],
                     returncode=0,
@@ -377,6 +387,54 @@ class ArtifactIntegrityTests(unittest.TestCase):
                 ),
             )
             self.assertTrue(stage.passed, [c for c in stage.checks if not c.passed])
+            self.assertEqual(set(stage.metadata["core_binary_sizes"].keys()), set(qa.OFFICIAL_RELEASE_BINARIES))
+
+    def test_stage_1_cpp_only_build_dir_compat_and_require_center_enforcement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build_dir = _make_build_dir(Path(tmp), include_center=False)
+            mc = lambda *_: subprocess.CompletedProcess([], 0, "module ready", "")
+
+            # 默认不要求 Go 产物：仅含 4 个 C++ 核心产物应通过（兼容 cpp-build-test）
+            cpp_only_stage = qa.stage_1_artifact_integrity(
+                build_dir / "LyricIsland.exe",
+                build_dir,
+                repo_root=None,
+                require_center=False,
+                run_module_check=mc,
+            )
+            self.assertTrue(cpp_only_stage.passed, [c for c in cpp_only_stage.checks if not c.passed])
+            self.assertEqual(set(cpp_only_stage.metadata["core_binary_sizes"].keys()), set(qa.REQUIRED_CORE_FILES))
+
+            # 开启 --require-center 后缺少 LyricIsland.Center.exe 必须失败
+            strict_center_stage = qa.stage_1_artifact_integrity(
+                build_dir / "LyricIsland.exe",
+                build_dir,
+                repo_root=None,
+                require_center=True,
+                run_module_check=mc,
+            )
+            self.assertFalse(strict_center_stage.passed)
+            core_check = next(c for c in strict_center_stage.checks if c.name == "核心运行产物清单校验")
+            self.assertFalse(core_check.passed)
+            self.assertIn("LyricIsland.Center.exe", core_check.detail)
+
+    def test_stage_1_rejects_deprecated_native_and_controlcenter_residues(self):
+        deprecated_native = ".".join(("DotIsle", "Center", "Native", "exe"))
+        for residue in (deprecated_native, "dotisle.controlcenter.exe"):
+            with self.subTest(residue=residue), tempfile.TemporaryDirectory() as tmp:
+                build_dir = _make_build_dir(Path(tmp), include_center=True, legacy_files=(residue,))
+                stage = qa.stage_1_artifact_integrity(
+                    build_dir / "LyricIsland.exe",
+                    build_dir,
+                    repo_root=None,
+                    require_center=True,
+                    allow_legacy_cc=False,
+                    run_module_check=lambda *_: subprocess.CompletedProcess([], 0, "ok", ""),
+                )
+                self.assertFalse(stage.passed)
+                legacy_check = next(c for c in stage.checks if c.name == "旧版控制中心残留排查")
+                self.assertFalse(legacy_check.passed)
+                self.assertIn(residue, legacy_check.detail)
 
     def test_stage_1_detects_missing_core_binary_and_fonts(self):
         with tempfile.TemporaryDirectory() as tmp:

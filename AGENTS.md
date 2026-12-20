@@ -25,6 +25,21 @@ Instructions for contributors and coding agents working in `Heiamer/DotIsle`. Th
 - Do **not** reformat `Cpp/island-core/third_party/` or untracked Go A/B render directories (`text-super`, `font-ab`, `text-macos-ab`).
 - Keep `Go/**/*.go` line endings as LF (enforced by `.gitattributes` and `.editorconfig`).
 
+## 高危代码模式门禁与防回归规范
+
+`tools/pr_gate.py` 中的 `high-risk-code-patterns` 规则会对本次 PR Diff 中 `Cpp/` 目录下**非测试文件**的新增代码行（自动跳过 `Cpp/*/tests/`、`*test*.cpp`、`*test*.h`、删除行 `-` 与单行 `//` 注释）执行静态扫描，防止高危 C++ 模式回归：
+
+- **阻断级红线（`FAIL`，硬拦截合入）**：
+  - `CreateProcessW` / `CreateProcessA` 调用中显式传入 `bInheritHandles = TRUE`（存在跨进程句柄继承泄漏风险）。
+    - **推荐替代写法**：显式传入 `/*bInheritHandles=*/FALSE`；仅在确需定向继承且配合 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 白名单时单独评审。
+  - 无边界不安全 C 字符串函数：`gets(`、`sprintf(`、`strcpy(`、`strcat(`（含 `std::` 前缀，不含 `snprintf`/`strncpy`/`strncat`）。
+    - **推荐替代写法**：优先使用 `std::format`、`std::string` / `std::wstring`，或带显式缓冲区长度校验的安全封装。
+- **告警级提醒（`WARN`，在 `GITHUB_STEP_SUMMARY` 与 PR 评论中高亮提示但不阻塞合入；传入 `--strict-high-risk-patterns` 时升级为 `FAIL`）**：
+  - 新增 `std::snprintf(` / `snprintf(` 调用。
+    - **推荐替代写法**：优先使用 `std::format` 或安全字符串封装；若必须使用 `snprintf`，务必校验返回值（`ret < 0 || ret >= buf_size`）以防静默截断。
+  - 新增裸 `std::thread` 构造且邻近上下文未见 `try` 异常保护（后台线程未捕获异常会直接触发 `std::terminate` 进程崩溃）。
+    - **推荐替代写法**：在线程入口 Lambda / 函数最外层使用 `try { ... } catch (const std::exception& e) { ... } catch (...) { ... }` 兜底记录日志，避免异常逃逸。
+
 ---
 
 ## Pre-commit Hooks
