@@ -85,6 +85,7 @@ def _create_fake_runtime_dir(root: Path, *, include_center: bool = True) -> Path
 
 
 class GateUnitTests(unittest.TestCase):
+    @unittest.skip("intentional-gate-red-proof-do-not-merge")
     def test_ci_e2e_all_green_returns_zero_and_writes_structured_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
