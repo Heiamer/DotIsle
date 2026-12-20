@@ -120,8 +120,16 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 	p := a.fontPicker
 	s := &a.Palette.Scheme
 	ringColor := paletteFocusRingColor(&a.Palette)
-	const dw, dh = float32(780), float32(588)
-	const listTop, listH, rowPitch float32 = 138, 374, 34
+	dw := min(float32(780), max(float32(360), w-32))
+	dh := min(float32(588), max(float32(420), h-32))
+	narrow := dw < 640
+	const listTop, rowPitch float32 = 138, 34
+	listW := float32(420)
+	listH := max(float32(160), dh-listTop-76)
+	if narrow {
+		listW = dw - 56
+		listH = max(float32(140), dh-listTop-214)
+	}
 	const pageStep = 9
 
 	open := true
@@ -130,14 +138,14 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 		panel.Key("font-picker-dialog").Width(dw).Height(dh).Label("选择字体 · 灵动岛")
 		overlayStyle(&panel, &a.Palette)
 		panel.Children(func() {
-			Label(c, "选择字体 · 灵动岛", 28, 20, 24, s.OnSurface, true, 480)
+			Label(c, "选择字体 · 灵动岛", 28, 20, 24, s.OnSurface, true, dw-100)
 			IconButton(c, &a.Palette, "取消选择字体", dw-64, 16, 44, 44, "close", false, true, func() {
 				open = false
 			})
 			Label(c, "搜索本机已安装的字体；方向键浏览，回车选中预览，确认后应用。", 28, 58, 12, s.OnSurfaceVariant, false, dw-56)
 
 			// Search field with outer-shell focus ring.
-			searchShell := ui.Box(c).Key("font-search-shell").Absolute().Left(28).Top(84).Width(420).Height(46).
+			searchShell := ui.Box(c).Key("font-search-shell").Absolute().Left(28).Top(84).Width(listW).Height(46).
 				Radius(12).Background(Col(s.High)).Border(1, AlphaCol(s.OnSurface, 0.14)).IgnoreInput(true)
 
 			rows := fontPickerRows(p.query)
@@ -158,7 +166,7 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 				return false
 			}
 
-			searchInput := ui.TextInput(c.Key("font-search-input"), &p.query).Absolute().Left(42).Top(90).Width(392).Height(34).
+			searchInput := ui.TextInput(c.Key("font-search-input"), &p.query).Absolute().Left(42).Top(90).Width(listW-28).Height(34).
 				FontSize(16).TextColor(Col(s.OnSurface)).Placeholder("搜索字体名称").
 				Background(ui.Transparent).Border(0, ui.Transparent).AutoFocus().Label("搜索字体名称").
 				OnTextKey(func(k ui.TextKey) bool {
@@ -190,7 +198,7 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 			}
 
 			// Scrollable family list backed by ui.ScrollState (all installed fonts reachable).
-			list := ui.Scroll(c).Key("font-picker-list").Absolute().Left(28).Top(listTop).Width(420).Height(listH).
+			list := ui.Scroll(c).Key("font-picker-list").Absolute().Left(28).Top(listTop).Width(listW).Height(listH).
 				TrackScroll(&p.scroll).Label("字体列表").HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind != ui.InputKeyDown {
 					return false
@@ -199,7 +207,7 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 			})
 			list.Children(func() {
 				contentH := max(listH, float32(len(rows))*rowPitch)
-				ui.Box(c).Width(420).Height(contentH).Children(func() {
+				ui.Box(c).Width(listW).Height(contentH).Children(func() {
 					for i, family := range rows {
 						idx := i
 						fam := family
@@ -212,7 +220,7 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 						} else if highlighted {
 							rowBase = AlphaCol(s.OnSurface, 0.06)
 						}
-						row := ui.ButtonBase(c).Key("font-row-" + fam).Absolute().Left(0).Top(rowY).Width(420).Height(30).
+						row := ui.ButtonBase(c).Key("font-row-" + fam).Absolute().Left(0).Top(rowY).Width(listW).Height(30).
 							Radius(10).Background(rowBase).Label("字体 " + fam)
 						applyFocusRing(&row, ringColor, 1)
 						hoverLayer(&row, rowBase, s.OnSurface, true)
@@ -237,11 +245,11 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 							ink = s.OnSecondaryContainer
 						}
 						row.Children(func() {
-							Label(c, fam, 14, 7, 15, ink, chosen || highlighted, 380)
+							Label(c, fam, 14, 7, 15, ink, chosen || highlighted, listW-40)
 							if chosen {
 								if svg := Symbol("check"); svg != nil {
 									ui.Icon(c, svg).FontSize(16).TextColor(Col(s.Primary)).
-										Absolute().Left(392).Top(8)
+										Absolute().Left(listW - 28).Top(8)
 								}
 							}
 						})
@@ -249,49 +257,76 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 				})
 			})
 			if len(rows) == 0 {
-				Label(c, "没有匹配的字体", 42, listTop+10, 14, s.OnSurfaceVariant, false, 392)
+				Label(c, "没有匹配的字体", 42, listTop+10, 14, s.OnSurfaceVariant, false, listW-28)
 			}
 
 			// Preview pane.
 			family := a.fontPickerPreviewFamily()
 			ensurePreviewFont(family)
-			rx := float32(472)
-			rw := dw - 500
-			Label(c, "预览", rx, 84, 13, s.OnSurfaceVariant, true, rw)
-			Panel(c, &a.Palette, rx, 104, rw, 176, s.Container)
-			ui.Box(c).Absolute().Left(rx + 14).Top(122).Width(rw - 28).Height(44).
-				Radius(10).Background(Col(s.High)).Children(func() {
-				ui.Box(c).Absolute().Left(12).Top(0).Width(rw - 52).Height(44).Justify(ui.Center).AlignItems(ui.Center).Children(func() { ui.Text(c, fontSample).Font(family).FontSize(19).TextColor(Col(s.OnSurface)).SingleLine() })
-			})
-			Label(c, "示例文字", rx+14, 180, 11, s.OnSurfaceVariant, false, rw-28)
 			name := p.selected
 			if name == "" {
 				name = map[bool]string{true: p.current, false: "默认字体"}[p.current != defaultIslandFont]
 			}
-			ui.Box(c).Absolute().Left(rx + 14).Top(204).Width(rw - 28).Height(40).Children(func() {
-				CenteredText(c, name, 0, 0, rw-28, 40, 22, s.Primary, true)
-			})
-			Label(c, "字体名称", rx+14, 246, 11, s.OnSurfaceVariant, false, rw-28)
-			Label(c, "选择只会预览；点确认更换后才会应用到灵动岛。", rx, 300, 11, s.OnSurfaceVariant, false, rw)
-			if p.selected != "" {
-				Label(c, "确认后会立即重新排版展开卡片与胶囊。", rx, 320, 11, s.OnSurfaceVariant, false, rw)
-			}
-
-			// Actions: reset / cancel / confirm (font_picker.rs panel tail).
-			Button(c, &a.Palette, "恢复默认", 28, dh-62, 150, 44, "恢复默认", "", true, true, func() {
-				a.pushNative("IslandFontFamily", defaultIslandFont)
-				a.pushToast("已恢复默认字体")
-				open = false
-			})
-			Button(c, &a.Palette, "取消", dw-256, dh-62, 100, 44, "取消", "", true, true, func() {
-				open = false
-			})
-			Button(c, &a.Palette, "确认更换", dw-142, dh-62, 114, 44, "确认更换", "", false,
-				p.selected != "", func() {
-					a.pushNative("IslandFontFamily", p.selected)
-					a.pushToast(i18n.Tf("center.toast.island_font_switched", p.selected))
+			if narrow {
+				py := listTop + listH + 12
+				rw := dw - 56
+				Panel(c, &a.Palette, 28, py, rw, 122, s.Container)
+				ui.Box(c).Absolute().Left(42).Top(py + 14).Width(rw - 28).Height(44).
+					Radius(10).Background(Col(s.High)).Children(func() {
+					ui.Box(c).Absolute().Left(12).Top(0).Width(rw - 52).Height(44).Justify(ui.Center).AlignItems(ui.Center).Children(func() { ui.Text(c, fontSample).Font(family).FontSize(19).TextColor(Col(s.OnSurface)).SingleLine() })
+				})
+				ui.Box(c).Absolute().Left(42).Top(py + 68).Width(rw - 28).Height(38).Children(func() {
+					CenteredText(c, name, 0, 0, rw-28, 38, 18, s.Primary, true)
+				})
+				Button(c, &a.Palette, "恢复默认", 28, dh-62, 124, 44, "恢复默认", "", true, true, func() {
+					a.pushNative("IslandFontFamily", defaultIslandFont)
+					a.pushToast("已恢复默认字体")
 					open = false
 				})
+				Button(c, &a.Palette, "取消", dw-224, dh-62, 84, 44, "取消", "", true, true, func() {
+					open = false
+				})
+				Button(c, &a.Palette, "确认更换", dw-132, dh-62, 104, 44, "确认更换", "", false,
+					p.selected != "", func() {
+						a.pushNative("IslandFontFamily", p.selected)
+						a.pushToast(i18n.Tf("center.toast.island_font_switched", p.selected))
+						open = false
+					})
+			} else {
+				rx := float32(472)
+				rw := dw - 500
+				Label(c, "预览", rx, 84, 13, s.OnSurfaceVariant, true, rw)
+				Panel(c, &a.Palette, rx, 104, rw, 176, s.Container)
+				ui.Box(c).Absolute().Left(rx + 14).Top(122).Width(rw - 28).Height(44).
+					Radius(10).Background(Col(s.High)).Children(func() {
+					ui.Box(c).Absolute().Left(12).Top(0).Width(rw - 52).Height(44).Justify(ui.Center).AlignItems(ui.Center).Children(func() { ui.Text(c, fontSample).Font(family).FontSize(19).TextColor(Col(s.OnSurface)).SingleLine() })
+				})
+				Label(c, "示例文字", rx+14, 180, 11, s.OnSurfaceVariant, false, rw-28)
+				ui.Box(c).Absolute().Left(rx + 14).Top(204).Width(rw - 28).Height(40).Children(func() {
+					CenteredText(c, name, 0, 0, rw-28, 40, 22, s.Primary, true)
+				})
+				Label(c, "字体名称", rx+14, 246, 11, s.OnSurfaceVariant, false, rw-28)
+				Label(c, "选择只会预览；点确认更换后才会应用到灵动岛。", rx, 300, 11, s.OnSurfaceVariant, false, rw)
+				if p.selected != "" {
+					Label(c, "确认后会立即重新排版展开卡片与胶囊。", rx, 320, 11, s.OnSurfaceVariant, false, rw)
+				}
+
+				// Actions: reset / cancel / confirm (font_picker.rs panel tail).
+				Button(c, &a.Palette, "恢复默认", 28, dh-62, 150, 44, "恢复默认", "", true, true, func() {
+					a.pushNative("IslandFontFamily", defaultIslandFont)
+					a.pushToast("已恢复默认字体")
+					open = false
+				})
+				Button(c, &a.Palette, "取消", dw-256, dh-62, 100, 44, "取消", "", true, true, func() {
+					open = false
+				})
+				Button(c, &a.Palette, "确认更换", dw-142, dh-62, 114, 44, "确认更换", "", false,
+					p.selected != "", func() {
+						a.pushNative("IslandFontFamily", p.selected)
+						a.pushToast(i18n.Tf("center.toast.island_font_switched", p.selected))
+						open = false
+					})
+			}
 		})
 	})
 	if !open {

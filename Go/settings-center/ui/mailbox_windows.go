@@ -26,9 +26,12 @@ func (a *App) mailDialog(c *ui.Context) {
 	m, p := &a.mail, &a.Palette
 	t := theme60(p)
 	open := true
+	winW, winH := c.Size()
+	dw := min(mailDialogWidth, max(float32(360), winW-32))
+	dh := min(mailDialogHeight, max(float32(320), winH-32))
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, .42))
-		panel.Width(mailDialogWidth).Height(mailDialogHeight)
+		panel.Width(dw).Height(dh)
 		modalSurface60(&panel, &t)
 		modalMotion60(c, &t, &backdrop, &panel)
 		panel.Children(func() {
@@ -39,18 +42,18 @@ func (a *App) mailDialog(c *ui.Context) {
 			case m.adding || m.active() == nil && !m.unreadable:
 				title = "添加邮箱"
 			}
-			heading60(c, title, 24, 22, 21, t.text, mailDialogWidth-110)
-			iconButton60(c, &t, "关闭邮箱", mailDialogWidth-67, 14, 44, 44, "close", false, !m.working, func() { open = false })
+			heading60(c, title, 24, 22, 21, t.text, dw-110)
+			iconButton60(c, &t, "关闭邮箱", dw-67, 14, 44, 44, "close", false, !m.working, func() { open = false })
 			switch {
 			case m.unreadable:
-				label60(c, "本机邮箱凭据不可读取，未改动原文件。", 24, 60, 12, t.secondary, 400, mailDialogWidth-48)
-				a.mailRemoveActions(c, nil)
+				label60(c, "本机邮箱凭据不可读取，未改动原文件。", 24, 60, 12, t.secondary, 400, dw-48)
+				a.mailRemoveActions(c, nil, dw, dh)
 			case m.adding || m.active() == nil:
-				a.mailAddForm(c)
+				a.mailAddForm(c, dw, dh)
 			case m.managing:
-				a.mailAccountPicker(c)
+				a.mailAccountPicker(c, dw)
 			default:
-				a.mailInbox(c, m.active())
+				a.mailInbox(c, m.active(), dw, dh)
 			}
 		})
 	})
@@ -59,10 +62,9 @@ func (a *App) mailDialog(c *ui.Context) {
 	}
 }
 
-func (a *App) mailAddForm(c *ui.Context) {
+func (a *App) mailAddForm(c *ui.Context, w, h float32) {
 	m, p := &a.mail, &a.Palette
 	t := theme60(p)
-	const w, h = mailDialogWidth, mailDialogHeight
 	const formTop, gap = 96, 12
 	status := m.status
 	if status == "" {
@@ -84,10 +86,9 @@ func (a *App) mailAddForm(c *ui.Context) {
 	Button60(c, &t, "连接邮箱", w-159, h-62, 135, 38, "连接邮箱", "", 0, !m.working, a.connectMail)
 }
 
-func (a *App) mailAccountPicker(c *ui.Context) {
+func (a *App) mailAccountPicker(c *ui.Context, w float32) {
 	m, p := &a.mail, &a.Palette
 	t := theme60(p)
-	const w = mailDialogWidth
 	label60(c, "每个邮箱独立收信和检测新验证码。", 24, 60, 12, t.secondary, 400, w-48)
 	Button60(c, &t, "返回收件箱", 24, 84, 120, 36, "返回收件箱", "", 1, true, func() { m.selectAccount(m.activeID); a.Refresh() })
 	Button60(c, &t, "添加邮箱", w-144, 84, 120, 36, "添加邮箱", "", 0, len(m.accounts) < mailbox.MaxAccounts, func() {
@@ -119,10 +120,9 @@ func (a *App) mailPageButtons(c *ui.Context, kind string, page, count int, setPa
 	}
 }
 
-func (a *App) mailInbox(c *ui.Context, entry *mailAccountState) {
+func (a *App) mailInbox(c *ui.Context, entry *mailAccountState, w, h float32) {
 	m, p := &a.mail, &a.Palette
 	t := theme60(p)
-	const w = mailDialogWidth
 	if m.read != nil {
 		read := m.read
 		Button60(c, &t, "返回收件箱", 24, 86, 120, 36, "返回收件箱", "", 1, true, func() { m.closeRead(); a.Refresh() })
@@ -137,7 +137,7 @@ func (a *App) mailInbox(c *ui.Context, entry *mailAccountState) {
 			defer clear(runes)
 			const previewTop, previewBottom float32 = 205, 24
 			previewW := w - 48
-			previewH := mailDialogHeight - previewTop - previewBottom
+			previewH := h - previewTop - previewBottom
 			ui.Scroll(c).Scrollbars(false).Key("mail-preview-body").Absolute().Left(24).Top(previewTop).Width(previewW).Height(previewH).
 				TrackScroll(&read.scroll).Label("邮件正文预览").Children(func() {
 				ui.Box(c).Width(previewW - 8).Gap(4).Children(func() {
@@ -201,7 +201,7 @@ func (a *App) mailInbox(c *ui.Context, entry *mailAccountState) {
 	if !m.confirming {
 		a.mailPageButtons(c, "邮件", entry.page, len(entry.messages), func(page int) { entry.page = page })
 	}
-	a.mailRemoveActions(c, entry)
+	a.mailRemoveActions(c, entry, w, h)
 }
 
 func mailSubject(msg mailbox.Message) string {
@@ -211,12 +211,13 @@ func mailSubject(msg mailbox.Message) string {
 	return msg.Subject
 }
 
-func (a *App) mailRemoveActions(c *ui.Context, entry *mailAccountState) {
+func (a *App) mailRemoveActions(c *ui.Context, entry *mailAccountState, w, h float32) {
 	m, p := &a.mail, &a.Palette
 	t := theme60(p)
-	const x, y = 24, mailDialogHeight - 49
+	const x = 24
+	y := h - 49
 	if m.unreadable && m.status != "" {
-		label60(c, m.status, x, 94, 12, t.secondary, 400, mailDialogWidth-48)
+		label60(c, m.status, x, 94, 12, t.secondary, 400, w-48)
 	}
 	if m.confirming {
 		Button60(c, &t, "取消移除", x, y, 102, 32, "取消", "", 1, true, func() { m.confirming, m.status = false, ""; a.Refresh() }).Label("取消移除")
