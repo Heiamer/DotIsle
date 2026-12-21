@@ -46,87 +46,91 @@ type Palette60 struct {
 	SemMusic    uint32 // 歌词高亮、音浪
 }
 
-// 间距与布局常量（§2.3 与 §6.0），单位为 DIP。
+// 间距与布局常量（严格对齐 ColorOS 17 / COUI 17 设计规范），单位为 DIP。
 const (
 	Grid60       float32 = 4
 	CardPad60    float32 = 20
 	CardGap60    float32 = 16
-	PageX60      float32 = 28
-	PageTop60    float32 = 20
+	PageX60      float32 = 24
+	PageTop60    float32 = 16
 	PageBottom60 float32 = 24
-	RowHeight44  float32 = 44
-	RowHeight56  float32 = 56
+	RowHeight44  float32 = 48
+	RowHeight56  float32 = 58
 
-	RadiusCard60    float32 = 16
-	RadiusControl60 float32 = 10
-	RadiusSegment60 float32 = 8
-	RadiusTag60     float32 = 6
+	// COUI 17 COUIRoundCorner 圆角阶梯：卡片 XXL=24dp，内嵌容器 L=16dp，
+	// 控件/导航项 M=12dp（按钮与分段控件在渲染层自动使用全胶囊 h/2），标签 S=8dp。
+	RadiusCard60    float32 = 24
+	RadiusInset60   float32 = 16
+	RadiusControl60 float32 = 12
+	RadiusSegment60 float32 = 12
+	RadiusTag60     float32 = 8
 
 	MinFontSize60  float32 = 12
 	CJKMaxWeight60 int     = 600
 )
 
-// Tokens60 返回指定主题（浅色或暗色）对应的权威设计令牌集合。
+// Tokens60 返回指定主题（浅色或暗色）对应的权威 COUI 17 设计令牌集合，
+// 色值严格对齐 ItosEO/COUI-Kit 的 CouiPresets / CouiColor / CouiSwitchDefaults / CouiButtonDefaults。
 func Tokens60(dark bool) Palette60 {
 	if dark {
 		return Palette60{
 			Dark:              true,
-			BgSidebar:         0x121316,
-			BgCanvas:          0x0E0F11,
-			BgSurface:         0x1A1B1F,
+			BgSidebar:         0x1E1E1E, // COUI-Kit Dark.surface #1E1E1E
+			BgCanvas:          0x000000, // COUI-Kit Dark.background #000000
+			BgSurface:         0x1A1A1A, // COUI-Kit Dark.card (#1AFFFFFF over #000000)
 			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.06},
 			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
 			HasSurfaceShadow:  false,
-			BgInset:           0x232429,
-			BgControl:         0x2A2B31,
-			BgControlSelected: 0x3A3B42,
+			BgInset:           0x262626, // COUI-Kit 内嵌容器
+			BgControl:         0x333333, // COUI-Kit Dark.container #333333
+			BgControlSelected: 0x454545, // COUI-Kit indicatorColor (#33FFFFFF over card)
 			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
 			HasSelectedShadow: false,
-			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.04},
-			BgRowActive:       AlphaColor60{RGB: 0x0A84FF, Alpha: 0.12},
-			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.06},
-			SwitchTrackOff:    0x3A3B42,
-			TextPrimary:       0xF2F3F5,
-			TextSecondary:     0xA1A4AB,
-			TextTertiary:      0x6E7179,
-			Accent:            0x0A84FF,
-			AccentTextOn:      0xFFFFFF,
-			SemFocus:          0x5E5CE6,
-			SemWater:          0x64D2FF,
-			SemHealth:         0x30D158,
-			SemWarning:        0xFF9F0A,
-			SemCritical:       0xFF453A,
-			SemMusic:          0xFFE0A8,
+			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.08},
+			BgRowActive:       AlphaColor60{RGB: 0x1A8CFF, Alpha: 0.22},
+			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.16}, // COUI-Kit Dark.outlineVariant
+			SwitchTrackOff:    0x404040,                                 // COUI-Kit Switch uncheckedTrack (#40FFFFFF)
+			TextPrimary:       0xE6E6E6,                                 // COUI-Kit Dark.onSurface #E6FFFFFF
+			TextSecondary:     0x8A8A8A,                                 // COUI-Kit Dark.onSurfaceVariant #8AFFFFFF
+			TextTertiary:      0x595959,                                 // COUI-Kit disabled
+			Accent:            0x1A8CFF,                                 // COUI-Kit Night.BLUE #1A8CFF
+			AccentTextOn:      0xFFFFFF,                                 // COUI-Kit onAccent
+			SemFocus:          0x7161FF,                                 // 专注紫
+			SemWater:          0x00A1FF,                                 // COUI-Kit CYAN_BLUE #00A1FF
+			SemHealth:         0x24B232,                                 // COUI-Kit Night.GREEN #24B232
+			SemWarning:        0xF08222,                                 // COUI-Kit Night.ORANGE #F08222
+			SemCritical:       0xEB493D,                                 // COUI-Kit Night.RED #EB493D
+			SemMusic:          0xE5A100,                                 // COUI-Kit Night.YELLOW #E5A100
 		}
 	}
 	return Palette60{
 		Dark:              false,
-		BgSidebar:         0xECEEF2,
-		BgCanvas:          0xF5F6F8,
-		BgSurface:         0xFFFFFF,
-		BorderSurface:     AlphaColor60{RGB: 0x0F172A, Alpha: 0.06},
-		ShadowSurface:     AlphaColor60{RGB: 0x0F172A, Alpha: 0.04},
+		BgSidebar:         0xFAFAFA, // COUI-Kit 浅色侧栏
+		BgCanvas:          0xF0F1F2, // COUI-Kit Light.background #F0F1F2
+		BgSurface:         0xFFFFFF, // COUI-Kit Light.card #FFFFFF
+		BorderSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.04},
+		ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.03},
 		HasSurfaceShadow:  true,
-		BgInset:           0xF3F4F7,
-		BgControl:         0xECEDF1,
-		BgControlSelected: 0xFFFFFF,
+		BgInset:           0xF2F3F5, // COUI-Kit 内嵌软槽
+		BgControl:         0xEBEBEB, // COUI-Kit secondaryColors (#14000000 over #FFFFFF)
+		BgControlSelected: 0xFFFFFF, // COUI-Kit indicatorColor
 		ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0.08},
 		HasSelectedShadow: true,
-		BgRowHover:        AlphaColor60{RGB: 0x0F172A, Alpha: 0.04},
-		BgRowActive:       AlphaColor60{RGB: 0x0088FF, Alpha: 0.06},
-		Divider:           AlphaColor60{RGB: 0x0F172A, Alpha: 0.06},
-		SwitchTrackOff:    0xE3E4E8,
-		TextPrimary:       0x14171F,
-		TextSecondary:     0x636366,
-		TextTertiary:      0x8E8E93,
-		Accent:            0x0088FF,
-		AccentTextOn:      0xFFFFFF,
-		SemFocus:          0x5856D6,
-		SemWater:          0x32ADE6,
-		SemHealth:         0x34C759,
-		SemWarning:        0xFF8D28,
-		SemCritical:       0xFF383C,
-		SemMusic:          0xFFE0A8,
+		BgRowHover:        AlphaColor60{RGB: 0x000000, Alpha: 0.05},
+		BgRowActive:       AlphaColor60{RGB: 0x0080FF, Alpha: 0.12},
+		Divider:           AlphaColor60{RGB: 0x000000, Alpha: 0.12}, // COUI-Kit Light.outlineVariant #1F000000
+		SwitchTrackOff:    0xD6D6D6,                                 // COUI-Kit Switch uncheckedTrack (#29000000)
+		TextPrimary:       0x191919,                                 // COUI-Kit Light.onSurface #E6000000
+		TextSecondary:     0x757575,                                 // COUI-Kit Light.onSurfaceVariant #8A000000
+		TextTertiary:      0xA8A8A8,                                 // COUI-Kit disabled
+		Accent:            0x0080FF,                                 // COUI-Kit Day.BLUE #0080FF
+		AccentTextOn:      0xFFFFFF,                                 // COUI-Kit onAccent
+		SemFocus:          0x5A47FF,                                 // 专注紫
+		SemWater:          0x00A1FF,                                 // COUI-Kit Day.CYAN_BLUE #00A1FF
+		SemHealth:         0x00BD13,                                 // COUI-Kit Day.GREEN #00BD13
+		SemWarning:        0xFF7700,                                 // COUI-Kit Day.ORANGE #FF7700
+		SemCritical:       0xEB3B2F,                                 // COUI-Kit Day.RED #EB3B2F
+		SemMusic:          0xFFB200,                                 // COUI-Kit Day.YELLOW #FFB200
 	}
 }
 

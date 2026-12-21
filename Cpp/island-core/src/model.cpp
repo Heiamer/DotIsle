@@ -1,8 +1,11 @@
 #include "model.h"
+#include "config_backup.h"
 #include <shellapi.h>
 #include "renderer.h"
 #include "media.h"
+#include "media_fallback.h"
 #include "displays.h"
+#include "multi_monitor.h"
 #include "sources.h"
 #include "activation.h"
 #include <wincodec.h>
@@ -119,20 +122,271 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
     policy->browser = config.GetNamedBoolean(L"BrowserMediaEnabled");
     policy->selectedOnly = field(config,L"PlayerResponseMode")==L"Selected";
     policy->onlineLyrics = config.GetNamedBoolean(L"OnlineSongInfo",true);
+    {
+        auto rawPort = field(config, L"NeteaseCdpPort", L"9223");
+        int parsedPort = 9223;
+        try {
+            if (!rawPort.empty()) {
+                size_t consumed = 0;
+                int v = std::stoi(rawPort, &consumed);
+                if (consumed == rawPort.size()) parsedPort = v;
+            }
+        } catch (...) {
+            parsedPort = 9223;
+        }
+        policy->neteaseCdpPort = (parsedPort >= 1 && parsedPort <= 65535)
+            ? static_cast<uint16_t>(parsedPort)
+            : uint16_t{9223};
+    }
     for (auto entry : config.GetNamedArray(L"SelectedSources")) policy->selected.emplace_back(entry.GetString());
     for (auto entry : config.GetNamedArray(L"IgnoredSources")) policy->ignored.emplace_back(entry.GetString());
     for (auto entry : config.GetNamedArray(L"LocalFolders")) policy->folders.emplace_back(entry.GetString());
     return policy;
 }
 
+static im::ImConfig imConfigFromSettings(const Object& config) {
+    im::ImConfig cfg;
+    auto readBool = [](const Object& obj, std::wstring_view key, bool fallback) {
+        auto v = obj.TryLookup(key);
+        return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : fallback;
+    };
+    auto readInt = [](const Object& obj, std::wstring_view key, int fallback) {
+        auto v = obj.TryLookup(key);
+        if (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+            return static_cast<int>(std::lround(v.GetNumber()));
+        }
+        return fallback;
+    };
+    cfg.wechat = readBool(config, L"WeChatMessageHintsEnabled", cfg.wechat);
+    cfg.wecom = readBool(config, L"WeComMessageHintsEnabled", cfg.wecom);
+    cfg.feishu = readBool(config, L"FeishuMessageHintsEnabled", cfg.feishu);
+    cfg.dingtalk = readBool(config, L"DingTalkMessageHintsEnabled", cfg.dingtalk);
+    if (auto raw = config.TryLookup(L"ImAggregator"); raw && raw.ValueType() == JsonValueType::Object) {
+        auto o = raw.GetObject();
+        cfg.enabled = readBool(o, L"enabled", cfg.enabled);
+        cfg.uiaReadBody = readBool(o, L"uiaReadBody", cfg.uiaReadBody);
+        cfg.wechat = readBool(o, L"wechat", cfg.wechat);
+        cfg.qq = readBool(o, L"qq", cfg.qq);
+        cfg.discord = readBool(o, L"discord", cfg.discord);
+        cfg.telegram = readBool(o, L"telegram", cfg.telegram);
+        cfg.dingtalk = readBool(o, L"dingtalk", cfg.dingtalk);
+        cfg.feishu = readBool(o, L"feishu", cfg.feishu);
+        cfg.wecom = readBool(o, L"wecom", cfg.wecom);
+        cfg.dedupeWindowSeconds = readInt(o, L"dedupeWindowSeconds", cfg.dedupeWindowSeconds);
+        cfg.uiaTimeoutMs = readInt(o, L"uiaTimeoutMs", cfg.uiaTimeoutMs);
+        cfg.uiaThrottleMs = readInt(o, L"uiaThrottleMs", cfg.uiaThrottleMs);
+        cfg.maxConversations = readInt(o, L"maxConversations", cfg.maxConversations);
+    }
+    cfg.normalize();
+    return cfg;
+}
+
+static Object imConfigToJson(const im::ImConfig& cfg) {
+    Object o;
+    o.SetNamedValue(L"enabled", flag(cfg.enabled));
+    o.SetNamedValue(L"uiaReadBody", flag(cfg.uiaReadBody));
+    o.SetNamedValue(L"wechat", flag(cfg.wechat));
+    o.SetNamedValue(L"qq", flag(cfg.qq));
+    o.SetNamedValue(L"discord", flag(cfg.discord));
+    o.SetNamedValue(L"telegram", flag(cfg.telegram));
+    o.SetNamedValue(L"dingtalk", flag(cfg.dingtalk));
+    o.SetNamedValue(L"feishu", flag(cfg.feishu));
+    o.SetNamedValue(L"wecom", flag(cfg.wecom));
+    o.SetNamedValue(L"dedupeWindowSeconds", num(cfg.dedupeWindowSeconds));
+    o.SetNamedValue(L"uiaTimeoutMs", num(cfg.uiaTimeoutMs));
+    o.SetNamedValue(L"uiaThrottleMs", num(cfg.uiaThrottleMs));
+    o.SetNamedValue(L"maxConversations", num(cfg.maxConversations));
+    return o;
+}
+
+static Object imSnapshotToJson(const im::ImSnapshot& snap) {
+    Object o;
+    o.SetNamedValue(L"settings", imConfigToJson(snap.config));
+    o.SetNamedValue(L"totalUnread", num(snap.totalUnread));
+    o.SetNamedValue(L"uiaStatus", str(im::uiaStatusKey(snap.uiaLastStatus)));
+    o.SetNamedValue(L"uiaReason", str(snap.uiaLastReason));
+    Array list;
+    for (const auto& c : snap.conversations) {
+        Object item;
+        item.SetNamedValue(L"id", str(c.id));
+        item.SetNamedValue(L"platform", str(c.platformKey));
+        item.SetNamedValue(L"platformName", str(c.platformName));
+        item.SetNamedValue(L"sender", str(c.sender));
+        item.SetNamedValue(L"body", str(c.body));
+        item.SetNamedValue(L"bodySource", str(im::bodySourceKey(c.bodySource)));
+        item.SetNamedValue(L"uiaStatus", str(im::uiaStatusKey(c.uiaStatus)));
+        item.SetNamedValue(L"uiaReason", str(c.uiaReason));
+        item.SetNamedValue(L"unreadCount", num(c.unreadCount));
+        item.SetNamedValue(L"timestampMs", num(static_cast<double>(c.lastTimestampMs)));
+        item.SetNamedValue(L"appId", str(c.appId));
+        item.SetNamedValue(L"canFocus", flag(c.canFocus));
+        list.Append(item);
+    }
+    o.SetNamedValue(L"conversations", list);
+    return o;
+}
+
+static multi_monitor::Config parseMultiMonitorConfigSafe(const Object& raw) {
+    multi_monitor::Config cfg;
+    if (!raw) return cfg;
+    if (auto v = raw.TryLookup(L"enabled"); v && v.ValueType() == JsonValueType::Boolean) {
+        cfg.enabled = v.GetBoolean();
+    }
+    cfg.routingMode = multi_monitor::routingModeFromString(field(raw, L"routingMode", L"Mirror"));
+    if (auto v = raw.TryLookup(L"perMonitorFullscreenHide"); v && v.ValueType() == JsonValueType::Boolean) {
+        cfg.perMonitorFullscreenHide = v.GetBoolean();
+    }
+    if (auto arr = raw.TryLookup(L"enabledDisplays"); arr && arr.ValueType() == JsonValueType::Array) {
+        for (auto item : arr.GetArray()) {
+            if (item.ValueType() == JsonValueType::String) {
+                cfg.enabledDisplays.emplace_back(item.GetString());
+            }
+        }
+    }
+    return multi_monitor::sanitizeConfig(cfg);
+}
+
+static Object normalizeMultiMonitorJson(const Object& raw) {
+    const auto cfg = parseMultiMonitorConfigSafe(raw);
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"routingMode", str(multi_monitor::routingModeToString(cfg.routingMode)));
+    out.SetNamedValue(L"perMonitorFullscreenHide", flag(cfg.perMonitorFullscreenHide));
+    Array list;
+    for (const auto& id : cfg.enabledDisplays) list.Append(str(id));
+    out.SetNamedValue(L"enabledDisplays", list);
+    return out;
+}
+
+static plugin_cards::Config parsePluginCardsConfigSafe(const Object& raw, bool strict) {
+    plugin_cards::Config cfg;
+    if (!raw) return cfg;
+    if (auto v = raw.TryLookup(L"enabled"); v) {
+        if (strict) require(v.ValueType() == JsonValueType::Boolean, L"插件卡片启用状态无效");
+        if (v.ValueType() == JsonValueType::Boolean) cfg.enabled = v.GetBoolean();
+    }
+    auto rawDir = winrt::to_string(field(raw, L"directory", L""));
+    if (strict) {
+        require(plugin_cards::isSafeDirectoryPath(rawDir), L"插件卡片目录路径不安全");
+    }
+    cfg.directory = rawDir;
+    if (auto v = raw.TryLookup(L"maxCards"); v) {
+        if (strict) require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"插件卡片数量上限无效");
+        if (v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+            cfg.maxCards = static_cast<int>(std::lround(std::clamp(v.GetNumber(), 1.0, 100.0)));
+        }
+    }
+    if (auto v = raw.TryLookup(L"refreshIntervalMs"); v) {
+        if (strict) require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"插件卡片刷新间隔无效");
+        if (v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+            cfg.refreshIntervalMs = static_cast<int>(std::lround(std::clamp(v.GetNumber(), 500.0, 60000.0)));
+        }
+    }
+    return plugin_cards::sanitizeConfig(cfg);
+}
+
+static Object normalizePluginCardsJson(const Object& raw, bool strict) {
+    const auto cfg = parsePluginCardsConfigSafe(raw, strict);
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"directory", JsonValue::CreateStringValue(winrt::to_hstring(cfg.directory)));
+    out.SetNamedValue(L"maxCards", num(static_cast<double>(cfg.maxCards)));
+    out.SetNamedValue(L"refreshIntervalMs", num(static_cast<double>(cfg.refreshIntervalMs)));
+    return out;
+}
+
+static Object pluginCardsSnapshotObject(const plugin_cards::Registry& registry) {
+    const auto& cfg = registry.config();
+    const auto& res = registry.lastResult();
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"directory", JsonValue::CreateStringValue(winrt::to_hstring(plugin_cards::pathToUtf8(registry.activeRoot()))));
+    out.SetNamedValue(L"maxCards", num(static_cast<double>(cfg.maxCards)));
+    out.SetNamedValue(L"refreshIntervalMs", num(static_cast<double>(cfg.refreshIntervalMs)));
+    out.SetNamedValue(L"discoveredPlugins", num(static_cast<double>(res.discoveredPlugins)));
+    out.SetNamedValue(L"validPlugins", num(static_cast<double>(res.validPlugins)));
+    out.SetNamedValue(L"rejectedPlugins", num(static_cast<double>(res.rejectedPlugins)));
+    Array cards;
+    for (const auto& c : res.cards) {
+        Object row;
+        row.SetNamedValue(L"pluginId", JsonValue::CreateStringValue(winrt::to_hstring(c.pluginId)));
+        row.SetNamedValue(L"pluginName", JsonValue::CreateStringValue(winrt::to_hstring(c.pluginName)));
+        row.SetNamedValue(L"version", JsonValue::CreateStringValue(winrt::to_hstring(c.version)));
+        row.SetNamedValue(L"title", JsonValue::CreateStringValue(winrt::to_hstring(c.title)));
+        row.SetNamedValue(L"subtitle", JsonValue::CreateStringValue(winrt::to_hstring(c.subtitle)));
+        row.SetNamedValue(L"value", JsonValue::CreateStringValue(winrt::to_hstring(c.value)));
+        row.SetNamedValue(L"detail", JsonValue::CreateStringValue(winrt::to_hstring(c.detail)));
+        row.SetNamedValue(L"accentColor", JsonValue::CreateStringValue(winrt::to_hstring(c.accentColor)));
+        row.SetNamedValue(L"icon", JsonValue::CreateStringValue(winrt::to_hstring(c.icon)));
+        if (c.progress.has_value()) row.SetNamedValue(L"progress", num(*c.progress));
+        Array lines;
+        for (const auto& line : c.lines) lines.Append(JsonValue::CreateStringValue(winrt::to_hstring(line)));
+        row.SetNamedValue(L"lines", lines);
+        cards.Append(row);
+    }
+    out.SetNamedValue(L"cards", cards);
+    Array diags;
+    for (const auto& d : res.diagnostics) {
+        Object row;
+        row.SetNamedValue(L"pluginId", JsonValue::CreateStringValue(winrt::to_hstring(d.pluginId)));
+        row.SetNamedValue(L"code", JsonValue::CreateStringValue(winrt::to_hstring(d.code)));
+        row.SetNamedValue(L"message", JsonValue::CreateStringValue(winrt::to_hstring(d.message)));
+        diags.Append(row);
+    }
+    out.SetNamedValue(L"diagnostics", diags);
+    return out;
+}
+
+static Text utf8ToWidePlugin(const std::string& s) {
+    auto h = winrt::to_hstring(s);
+    return Text(h.c_str(), h.size());
+}
+
+static bool presentPluginCard(const plugin_cards::Registry& registry, View component, Activity& card) {
+    if (!registry.config().enabled || !component.starts_with(L"plugincard:")) return false;
+    const auto targetId = winrt::to_string(component.substr(11));
+    if (targetId.empty()) return false;
+    for (const auto& item : registry.lastResult().cards) {
+        if (item.pluginId != targetId) continue;
+        card.card = Card::extension;
+        card.id = Text(component);
+        const std::string& resolvedTitle = item.title.empty() ? item.pluginName : item.title;
+        card.title = utf8ToWidePlugin(resolvedTitle);
+        card.value = utf8ToWidePlugin(item.value);
+        const std::string& resolvedDetail = !item.detail.empty() ? item.detail : item.subtitle;
+        card.detail = utf8ToWidePlugin(resolvedDetail);
+        // 显式清空上一个活动的扩展字段，杜绝按钮/链接/进度残留
+        card.buttons.clear();
+        card.displayLink.clear();
+        card.displayIcon = item.icon.empty() ? Text{} : (L"builtin:" + utf8ToWidePlugin(item.icon));
+        card.displayProgress = item.progress.has_value()
+            ? static_cast<float>(std::clamp(*item.progress, 0.0, 1.0))
+            : -1.f;
+        card.displayIndeterminate = false;
+        card.blocks.clear();
+        if (!item.value.empty() && item.lines.empty()) {
+            card.blocks.push_back({L"text", card.value, utf8ToWidePlugin(item.subtitle), 0.f});
+        }
+        for (const auto& line : item.lines) {
+            if (card.blocks.size() >= plugin_cards::kMaxLinesPerCard) break;
+            card.blocks.push_back({L"text", utf8ToWidePlugin(line), L"", 0.f});
+        }
+        return true;
+    }
+    return false;
+}
+
 static Object defaults() {
     auto result = Object::Parse(LR"({
+        "Language":"zh-CN",
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
         "ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
         "AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
         "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
         "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
         "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
+        "MultiMonitor":{"enabled":false,"routingMode":"Mirror","perMonitorFullscreenHide":true,"enabledDisplays":[]},
+        "PluginCards":{"enabled":true,"directory":"","maxCards":8,"refreshIntervalMs":2000},
         "dockMode":"Top","dragToSideDock":true,
         "sideDock":{"edge":"Left","yRatio":0.45,"expandTrigger":"Click","coverProgressStyle":"Stroke","englishRotate90":true},
         "taskbar":{"autoAvoidIcons":true,"alignMode":"Auto","positionPct":0,"expandTrigger":"Click","showPlayerBadge":true,"coverProgressStyle":"Stroke","noLyricDisplay":{"searching":"Title","instrumental":"Title","notFound":"Title","customText":"","hideSearchingHint":false}},
@@ -154,8 +408,12 @@ static Object defaults() {
         "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
+        "CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
+        "CalendarSources":[],
+        "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"allowApproval":true,"jumpToWindow":true},
         "DesktopWidgets":[],
-        "WeChatMessageHintsEnabled":true,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
+        "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
+        "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
         "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
         "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
@@ -172,6 +430,9 @@ static Object defaults() {
         "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
         "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
         "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
+        "FileShelfEnabled":true,"FileShelfMaxItems":24,
+        "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
+        "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
         "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
         "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
         "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
@@ -181,6 +442,311 @@ static Object defaults() {
     result.SetNamedValue(L"MusicCustomLayout",defaultLayout());
     Sounds::defaults(result);
     return result;
+}
+
+static std::string wideToUtf8Model(std::wstring_view w) {
+    if (w.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+static std::wstring utf8ToWideModel(std::string_view s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+static int64_t unixNowModel() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+static calendar::CalendarConfig calendarConfigFromJson(const Object& config) {
+    calendar::CalendarConfig cfg;
+    auto rawVal = config.TryLookup(L"CalendarSync");
+    if (!rawVal || rawVal.ValueType() != JsonValueType::Object) return cfg;
+    auto obj = rawVal.GetObject();
+    if (auto v = obj.TryLookup(L"enabled"); v && v.ValueType() == JsonValueType::Boolean) {
+        cfg.enabled = v.GetBoolean();
+    }
+    if (auto v = obj.TryLookup(L"refreshMinutes"); v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+        cfg.refreshMinutes = static_cast<int>(std::lround(v.GetNumber()));
+    }
+    if (auto v = obj.TryLookup(L"leadMinutes"); v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+        cfg.leadMinutes = static_cast<int>(std::lround(v.GetNumber()));
+    }
+    cfg.clamp();
+    return cfg;
+}
+
+static std::vector<calendar::CalendarSource> calendarSourcesFromJson(const Object& config, const Path& dataDir, bool checkCredentials = false) {
+    std::vector<calendar::CalendarSource> out;
+    auto rawArr = config.TryLookup(L"CalendarSources");
+    if (!rawArr || rawArr.ValueType() != JsonValueType::Array) return out;
+    auto arr = rawArr.GetArray();
+    for (unsigned i = 0; i < arr.Size() && out.size() < calendar::kMaxCalendarSources; ++i) {
+        if (arr.GetAt(i).ValueType() != JsonValueType::Object) continue;
+        auto o = arr.GetObjectAt(i);
+        calendar::CalendarSource src;
+        src.id = wideToUtf8Model(field(o, L"id"));
+        src.name = wideToUtf8Model(field(o, L"name"));
+        src.url = wideToUtf8Model(field(o, L"url"));
+        auto kind = calendar::parseSourceKind(wideToUtf8Model(field(o, L"kind", L"ics")));
+        if (!calendar::isValidSourceId(src.id) || src.name.empty() || !kind) continue;
+        if (*kind == calendar::SourceKind::LocalFile) {
+            if (!calendar::validateLocalIcsPath(src.url)) continue;
+        } else {
+            src.url = calendar::normalizeCalendarUrl(src.url);
+            if (!calendar::validateCalendarUrl(src.url)) continue;
+        }
+        src.kind = *kind;
+        src.username = wideToUtf8Model(field(o, L"username"));
+        auto enVal = o.TryLookup(L"enabled");
+        src.enabled = (!enVal || enVal.ValueType() != JsonValueType::Boolean) ? true : enVal.GetBoolean();
+        src.hasCredential = checkCredentials && calendar::hasCalendarCredentialDpapi(dataDir, src.id);
+        out.push_back(std::move(src));
+    }
+    return out;
+}
+
+static Object calendarCountdownToJson(const calendar::CalendarCountdown& cd) {
+    Object o;
+    o.SetNamedValue(L"uid", str(utf8ToWideModel(cd.uid)));
+    o.SetNamedValue(L"sourceId", str(utf8ToWideModel(cd.sourceId)));
+    o.SetNamedValue(L"sourceName", str(utf8ToWideModel(cd.sourceName)));
+    o.SetNamedValue(L"summary", str(utf8ToWideModel(cd.summary)));
+    o.SetNamedValue(L"location", str(utf8ToWideModel(cd.location)));
+    o.SetNamedValue(L"meetingUrl", str(utf8ToWideModel(cd.meetingUrl)));
+    o.SetNamedValue(L"startSec", num(static_cast<double>(cd.startSec)));
+    o.SetNamedValue(L"endSec", num(static_cast<double>(cd.endSec)));
+    o.SetNamedValue(L"allDay", flag(cd.allDay));
+    o.SetNamedValue(L"ongoing", flag(cd.ongoing));
+    o.SetNamedValue(L"remainingSec", num(static_cast<double>(cd.remainingSec)));
+    o.SetNamedValue(L"countdown", str(utf8ToWideModel(calendar::formatCountdownCompact(cd))));
+    o.SetNamedValue(L"timeRange", str(utf8ToWideModel(calendar::formatTimeRange(cd.startSec, cd.endSec, cd.allDay))));
+    o.SetNamedValue(L"progress", num(static_cast<double>(cd.progress)));
+    return o;
+}
+
+static Object calendarSnapshotJson(
+    const calendar::CalendarSyncMonitor& monitor,
+    const Object& config,
+    const Path& dataDir) {
+    auto cfg = calendarConfigFromJson(config);
+    auto sources = calendarSourcesFromJson(config, dataDir, true);
+    auto snap = monitor.snapshot(cfg, unixNowModel());
+
+    Object root;
+    Object cfgObj;
+    cfgObj.SetNamedValue(L"enabled", flag(cfg.enabled));
+    cfgObj.SetNamedValue(L"refreshMinutes", num(cfg.refreshMinutes));
+    cfgObj.SetNamedValue(L"leadMinutes", num(cfg.leadMinutes));
+    root.SetNamedValue(L"settings", cfgObj);
+
+    Array srcArr;
+    for (const auto& s : sources) {
+        Object so;
+        so.SetNamedValue(L"id", str(utf8ToWideModel(s.id)));
+        so.SetNamedValue(L"name", str(utf8ToWideModel(s.name)));
+        so.SetNamedValue(L"url", str(utf8ToWideModel(s.url)));
+        so.SetNamedValue(L"kind", str(utf8ToWideModel(calendar::sourceKindToString(s.kind))));
+        so.SetNamedValue(L"username", str(utf8ToWideModel(s.username)));
+        so.SetNamedValue(L"enabled", flag(s.enabled));
+        so.SetNamedValue(L"hasCredential", flag(s.hasCredential));
+        srcArr.Append(so);
+    }
+    root.SetNamedValue(L"sources", srcArr);
+
+    Array stArr;
+    for (const auto& st : snap.statuses) {
+        Object sto;
+        sto.SetNamedValue(L"id", str(utf8ToWideModel(st.id)));
+        sto.SetNamedValue(L"name", str(utf8ToWideModel(st.name)));
+        sto.SetNamedValue(L"kind", str(utf8ToWideModel(calendar::sourceKindToString(st.kind))));
+        sto.SetNamedValue(L"enabled", flag(st.enabled));
+        sto.SetNamedValue(L"ok", flag(st.ok));
+        sto.SetNamedValue(L"eventCount", num(static_cast<double>(st.eventCount)));
+        sto.SetNamedValue(L"lastSyncSec", num(static_cast<double>(st.lastSyncSec)));
+        sto.SetNamedValue(L"error", str(utf8ToWideModel(st.error)));
+        stArr.Append(sto);
+    }
+    root.SetNamedValue(L"statuses", stArr);
+    root.SetNamedValue(L"pending", flag(snap.pending));
+    root.SetNamedValue(L"lastSyncSec", num(static_cast<double>(snap.lastSyncSec)));
+    root.SetNamedValue(L"lastError", str(utf8ToWideModel(snap.lastError)));
+    if (snap.activeEvent) root.SetNamedValue(L"activeEvent", calendarCountdownToJson(*snap.activeEvent));
+    else root.SetNamedValue(L"activeEvent", nil());
+
+    Array upArr;
+    for (const auto& ev : snap.upcomingEvents) {
+        upArr.Append(calendarCountdownToJson(ev));
+    }
+    root.SetNamedValue(L"upcomingEvents", upArr);
+    return root;
+}
+
+static ai_session::Config aiSessionConfigFrom(const Object& config) {
+    ai_session::Config cfg;
+    auto rawVal = config.TryLookup(L"AiSessionMonitor");
+    if (!rawVal || rawVal.ValueType() != JsonValueType::Object) return cfg;
+    auto obj = rawVal.GetObject();
+    auto readBool = [&](const wchar_t* k, bool def) {
+        auto v = obj.TryLookup(k);
+        return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
+    };
+    cfg.enabled = readBool(L"enabled", false);
+    cfg.claude = readBool(L"claude", true);
+    cfg.codex = readBool(L"codex", true);
+    cfg.gemini = readBool(L"gemini", true);
+    auto winVal = obj.TryLookup(L"activeWindowSec");
+    double winNum = (winVal && winVal.ValueType() == JsonValueType::Number && std::isfinite(winVal.GetNumber()))
+        ? winVal.GetNumber() : 600.0;
+    cfg.activeWindowSec = std::clamp<int64_t>(static_cast<int64_t>(winNum), 30, 3600);
+    cfg.allowApproval = readBool(L"allowApproval", true);
+    cfg.jumpToWindow = readBool(L"jumpToWindow", true);
+    return cfg;
+}
+
+static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
+    auto cfg = tracker.config();
+    auto listSnapshot = tracker.sessions();
+    Object s;
+    s.SetNamedValue(L"enabled", flag(cfg.enabled));
+    s.SetNamedValue(L"claude", flag(cfg.claude));
+    s.SetNamedValue(L"codex", flag(cfg.codex));
+    s.SetNamedValue(L"gemini", flag(cfg.gemini));
+    s.SetNamedValue(L"activeWindowSec", num(static_cast<double>(cfg.activeWindowSec)));
+    s.SetNamedValue(L"allowApproval", flag(cfg.allowApproval));
+    s.SetNamedValue(L"jumpToWindow", flag(cfg.jumpToWindow));
+
+    Array list;
+    unsigned pendingApprovals = 0;
+    for (const auto& item : listSnapshot) {
+        Object row;
+        row.SetNamedValue(L"id", str(winrt::to_hstring(item.id)));
+        row.SetNamedValue(L"agent", str(winrt::to_hstring(item.agentId)));
+        row.SetNamedValue(L"name", str(winrt::to_hstring(item.displayName)));
+        row.SetNamedValue(L"project", str(winrt::to_hstring(item.project)));
+        row.SetNamedValue(L"status", str(winrt::to_hstring(item.statusText)));
+        row.SetNamedValue(L"promptKind", str(winrt::to_hstring(ai_session::promptKindString(item.promptKind))));
+        row.SetNamedValue(L"hookWaiting", flag(item.hookWaiting));
+        row.SetNamedValue(L"currentTool", str(winrt::to_hstring(item.currentTool)));
+        row.SetNamedValue(L"approvalId", str(winrt::to_hstring(item.approvalId)));
+        row.SetNamedValue(L"approvalPrompt", str(winrt::to_hstring(item.approvalPrompt)));
+        if (!item.questionHeader.empty()) row.SetNamedValue(L"questionHeader", str(winrt::to_hstring(item.questionHeader)));
+        if (!item.questionText.empty()) row.SetNamedValue(L"questionText", str(winrt::to_hstring(item.questionText)));
+        if (!item.options.empty()) {
+            Array opts;
+            for (const auto& opt : item.options) {
+                Object o;
+                o.SetNamedValue(L"label", str(winrt::to_hstring(opt.label)));
+                if (!opt.description.empty()) o.SetNamedValue(L"description", str(winrt::to_hstring(opt.description)));
+                opts.Append(o);
+            }
+            row.SetNamedValue(L"options", opts);
+        }
+        row.SetNamedValue(L"pid", num(static_cast<double>(item.pid)));
+        row.SetNamedValue(L"lastActivitySec", num(static_cast<double>(item.lastActivitySec)));
+        bool waiting = item.status == ai_session::SessionStatus::WaitingApproval;
+        if (waiting) ++pendingApprovals;
+        row.SetNamedValue(L"canApprove", flag(cfg.allowApproval && waiting));
+        row.SetNamedValue(L"canFocus", flag(cfg.jumpToWindow));
+        if (!item.lastFeedback.empty()) {
+            row.SetNamedValue(L"lastFeedback", str(winrt::to_hstring(item.lastFeedback)));
+        }
+        list.Append(row);
+    }
+
+    Object out;
+    out.SetNamedValue(L"settings", s);
+    out.SetNamedValue(L"sessions", list);
+    out.SetNamedValue(L"activeCount", num(static_cast<double>(listSnapshot.size())));
+    out.SetNamedValue(L"pendingApprovals", num(static_cast<double>(pendingApprovals)));
+    return out;
+}
+
+static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, View component, Activity& next) {
+    if (!component.starts_with(L"ai_session:")) return false;
+    auto sid = winrt::to_string(component.substr(11));
+    auto found = tracker.findSession(sid);
+    if (!found) return false;
+
+    const auto& s = *found;
+    const auto cfg = tracker.config();
+    next.card = Card::extension;
+    next.id = Text(component);
+    Text title = Text(winrt::to_hstring(s.displayName));
+    if (!s.project.empty()) title += L" · " + Text(winrt::to_hstring(s.project));
+    next.title = title;
+
+    bool waiting = s.status == ai_session::SessionStatus::WaitingApproval;
+    bool isQuestion = waiting && s.promptKind == ai_session::PromptKind::Question;
+    if (isQuestion) next.value = L"等待回复";
+    else if (waiting) next.value = L"等待审批";
+    else if (s.status == ai_session::SessionStatus::ToolUse) next.value = L"执行工具";
+    else if (s.status == ai_session::SessionStatus::Thinking) next.value = L"思考中";
+    else next.value = L"运行中";
+
+    if (isQuestion && !s.questionText.empty()) {
+        next.detail = Text(winrt::to_hstring(s.questionText));
+    } else if (!s.approvalPrompt.empty() && waiting) {
+        next.detail = Text(winrt::to_hstring(s.approvalPrompt));
+    } else if (!s.currentTool.empty()) {
+        next.detail = L"当前工具：" + Text(winrt::to_hstring(s.currentTool));
+    } else {
+        next.detail = L"AI 编码会话运行中";
+    }
+
+    next.blocks.clear();
+    if (isQuestion) {
+        Text qLabel = s.questionHeader.empty() ? L"提问" : Text(winrt::to_hstring(s.questionHeader));
+        Text qBody = Text(winrt::to_hstring(s.questionText.empty() ? s.approvalPrompt : s.questionText));
+        next.blocks.push_back({L"text", qBody, qLabel, 0.f});
+        const size_t previewCount = std::min<size_t>(s.options.size(), 2);
+        for (size_t i = 0; i < previewCount; ++i) {
+            Text optLine = Text(winrt::to_hstring(s.options[i].label));
+            if (!s.options[i].description.empty()) {
+                optLine += L" · " + Text(winrt::to_hstring(s.options[i].description));
+            }
+            next.blocks.push_back({L"text", optLine, std::to_wstring(i + 1) + L".", 0.f});
+        }
+    } else {
+        if (!s.currentTool.empty()) {
+            next.blocks.push_back({L"text", L"工具：" + Text(winrt::to_hstring(s.currentTool)), L"工具", 0.f});
+        }
+        if (waiting && !s.approvalPrompt.empty()) {
+            next.blocks.push_back({L"text", Text(winrt::to_hstring(s.approvalPrompt)), L"待确认", 0.f});
+        }
+    }
+
+    next.buttons.clear();
+    if (isQuestion && cfg.allowApproval && !s.options.empty()) {
+        // 借鉴 CodeIsland：将多选项直接映射为灵动岛底部一键回复按钮（最多 3 个选项 + 跳过）
+        const size_t maxOpts = std::min<size_t>(s.options.size(), 3);
+        for (size_t i = 0; i < maxOpts; ++i) {
+            Text lbl = Text(winrt::to_hstring(s.options[i].label));
+            if (lbl.size() > 8) lbl = lbl.substr(0, 7) + L"…";
+            next.buttons.push_back({L"opt:" + std::to_wstring(i), std::to_wstring(i + 1) + L". " + lbl, true});
+        }
+        next.buttons.push_back({L"skip", L"跳过", true});
+    } else if (waiting && cfg.allowApproval) {
+        next.buttons.push_back({L"approve", L"批准", true});
+        next.buttons.push_back({L"reject", L"拒绝", true});
+        if (cfg.jumpToWindow) next.buttons.push_back({L"jump", L"跳回窗口", true});
+    } else if (cfg.jumpToWindow) {
+        next.buttons.push_back({L"jump", L"跳回窗口", true});
+    }
+    if (!s.lastFeedback.empty()) {
+        next.extensionFeedback = Text(winrt::to_hstring(s.lastFeedback));
+    }
+    return true;
 }
 
 Model::Model(Settings& settings,HWND host) : server(settings),window(host),config(defaults()) {
@@ -219,6 +785,15 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                 config.SetNamedValue(L"TaskbarWidth",num(std::clamp(config.GetNamedNumber(L"TaskbarWidth",340.),220.,640.)));
                 double capRadius = config.GetNamedNumber(L"CapsuleCornerRadius",21.);
                 config.SetNamedValue(L"CapsuleCornerRadius",num(capRadius <= 0 ? 21. : std::clamp(capRadius,8.,32.)));
+                auto clampNumKey = [&](std::wstring_view k, double def, auto fn) {
+                    auto v = config.TryLookup(k);
+                    double raw = (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
+                    config.SetNamedValue(k, num(static_cast<double>(fn(raw))));
+                };
+                clampNumKey(L"FileShelfMaxItems", 24.0, FileShelf::clampMaxItems);
+                clampNumKey(L"ClipboardMaxItems", 50.0, ClipboardHistory::clampMaxItems);
+                clampNumKey(L"ClipboardMaxItemBytes", 65536.0, ClipboardHistory::clampMaxItemBytes);
+                clampNumKey(L"NotificationInboxMaxItems", 80.0, NotificationInbox::clampMaxItems);
                 try { validateLayout(config.GetNamedObject(L"MusicCustomLayout")); }
                 catch (...) { config.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
                 try { curveOf(motion.TryLookup(L"Curve")); }
@@ -226,6 +801,16 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                 auto spring = motion.GetNamedObject(L"Spring",Object{});
                 for (auto key : {L"Radius",L"Duration",L"CollapseDuration"}) if (motion.HasKey(key)) { try { motion.GetNamedNumber(key); } catch (...) { motion.Remove(key); } }
                 for (auto key : {L"Stiffness",L"Damping",L"Mass"}) if (spring.HasKey(key)) { try { spring.GetNamedNumber(key); } catch (...) { spring.Remove(key); } }
+                // 5.6.2 升级兼容：若旧 settings.json 缺少 ImAggregator，自动结合旧 *MessageHintsEnabled 布尔键补全默认值
+                if (!stored.HasKey(L"ImAggregator")) {
+                    config.Remove(L"ImAggregator");
+                }
+                auto migratedIm = imConfigFromSettings(config);
+                config.SetNamedValue(L"ImAggregator", imConfigToJson(migratedIm));
+                auto mmRaw = config.TryLookup(L"MultiMonitor");
+                config.SetNamedValue(L"MultiMonitor", normalizeMultiMonitorJson(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{}));
+                auto pcRaw = config.TryLookup(L"PluginCards");
+                config.SetNamedValue(L"PluginCards", normalizePluginCardsJson(pcRaw && pcRaw.ValueType() == JsonValueType::Object ? pcRaw.GetObject() : Object{}, false));
             }
         } catch (...) {
             invalidSettings = true;
@@ -233,18 +818,39 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             error = L"settings.json 读取失败，原文件已保留";
         }
     }
+    imAggregator.configure(imConfigFromSettings(config));
     server.mediaPolicy.store(policyOf(config));
     if (server.media && !testPipe()) {
         try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
         catch (const wchar_t* message) { error = message; }
     }
     extensions.load(directory);
+    configurePluginCards();
+    pluginCards.refresh(GetTickCount64(), true);
     focus.load(directory);
     tasks.load(directory);
     stats.load(directory,tasks.today);
     automation.load(directory,tasks.today);
     if (!stats.error.empty()) error = stats.error;
     notifications.load(directory,static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"),1.,30.)));
+    {
+        auto safeN = [&](std::wstring_view k, double def) {
+            auto v = config.TryLookup(k);
+            return (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
+        };
+        auto safeB = [&](std::wstring_view k, bool def) {
+            auto v = config.TryLookup(k);
+            return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
+        };
+        fileShelf.load(directory, FileShelf::clampMaxItems(safeN(L"FileShelfMaxItems", 24.)));
+        clipboardHistory.load(directory,
+            ClipboardHistory::clampMaxItems(safeN(L"ClipboardMaxItems", 50.)),
+            ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
+            safeB(L"ClipboardExcludeSensitive", true));
+        server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        notificationInbox.load(directory, NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
+        notificationInbox.syncFromNotifications(notifications);
+    }
     nextPrune = GetTickCount64()+3600000;
     refreshDisplays();
     updater.configure(directory, [settings = &server]() {
@@ -254,6 +860,19 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
+    aiSessions.setConfig(aiSessionConfigFrom(config));
+    aiSessions.setSearchPaths(ai_session::defaultSearchPaths(directory));
+    aiSessions.startBackground([this] {
+        aiSessionsDirty.store(true, std::memory_order_relaxed);
+        SetEvent(server.wake.value);
+    });
+    const Text hookPipe = testPipe()
+        ? (L"\\\\.\\pipe\\" + server.name + L".AgentHook")
+        : Text(L"\\\\.\\pipe\\DotIsle.AgentHook");
+    aiSessions.startHookServer(hookPipe, [this] {
+        aiSessionsDirty.store(true, std::memory_order_relaxed);
+        SetEvent(server.wake.value);
+    });
     metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
     publish();
     // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
@@ -288,6 +907,116 @@ void Model::stopPractice() {
     practice.index = 0;
     publish(false);
     SetEvent(server.wake.value);
+}
+
+void Model::markStateChanged() {
+    // 使用独立 stateGeneration，绝不污染锁屏专注状态机的 generation 代次
+    stateGeneration += 1.0;
+    server.generation.fetch_add(1, std::memory_order_relaxed);
+    centerSettings = nullptr;
+    if (server.wake.value) SetEvent(server.wake.value);
+}
+
+bool Model::reloadSettings(Text* outError) {
+    Object next = defaults();
+    auto safeNum = [](const Object& obj, std::wstring_view key, double fallback) {
+        auto v = obj.TryLookup(key);
+        if (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+            return v.GetNumber();
+        }
+        return fallback;
+    };
+    if (!directory.empty()) {
+        try {
+            auto file = directory / L"settings.json";
+            std::error_code ec;
+            if (std::filesystem::exists(file, ec) && !ec) {
+                auto stored = Object::Parse(readJson(file));
+                for (auto pair : stored) {
+                    if (pair.Value().ValueType()==JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource")) continue;
+                    if (pair.Key()==L"IslandModuleOrder") {
+                        try {
+                            if (pair.Value().ValueType()!=JsonValueType::Null) validateOrder(pair.Value().GetArray());
+                        } catch (...) { continue; }
+                    } else if (pair.Key()==L"CapsuleCornerRadius" && pair.Value().ValueType()==JsonValueType::Null) {
+                        continue;
+                    } else if (next.HasKey(pair.Key()) && next.Lookup(pair.Key()).ValueType()!=pair.Value().ValueType()) {
+                        continue;
+                    }
+                    next.SetNamedValue(pair.Key(), pair.Value());
+                }
+                try { Sounds::migrate(next, stored); } catch (...) {}
+                try { migrateMedia(next); } catch (...) {}
+                auto motionVal = next.TryLookup(L"Motion");
+                auto motion = (motionVal && motionVal.ValueType() == JsonValueType::Object)
+                    ? motionVal.GetObject()
+                    : defaults().GetNamedObject(L"Motion");
+                try { next.SetNamedValue(L"TransportTheme", str(transportTheme(field(next, L"TransportTheme")))); }
+                catch (...) { next.SetNamedValue(L"TransportTheme", str(L"Layered")); }
+                if (auto style = field(next, L"TaskbarStyle"); style!=L"Transparent" && style!=L"Pill") next.SetNamedValue(L"TaskbarStyle", str(L"Transparent"));
+                if (auto align = field(next, L"TaskbarDockAlign"); align!=L"Free" && align!=L"Auto" && align!=L"Left" && align!=L"Right") next.SetNamedValue(L"TaskbarDockAlign", str(L"Auto"));
+                if (auto hidden = field(next, L"HiddenDisplay"); hidden!=L"None" && hidden!=L"Strip" && hidden!=L"Mini") next.SetNamedValue(L"HiddenDisplay", str(L"Strip"));
+                next.SetNamedValue(L"TaskbarPosition", num(std::clamp(safeNum(next, L"TaskbarPosition", 0.), 0., 100.)));
+                next.SetNamedValue(L"TaskbarWidth", num(std::clamp(safeNum(next, L"TaskbarWidth", 340.), 220., 640.)));
+                double capRadius = safeNum(next, L"CapsuleCornerRadius", 21.);
+                next.SetNamedValue(L"CapsuleCornerRadius", num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
+                try { validateLayout(next.GetNamedObject(L"MusicCustomLayout")); }
+                catch (...) { next.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
+                try { curveOf(motion.TryLookup(L"Curve")); }
+                catch (...) { motion.SetNamedValue(L"Curve", nil()); }
+                auto springVal = motion.TryLookup(L"Spring");
+                auto spring = (springVal && springVal.ValueType() == JsonValueType::Object) ? springVal.GetObject() : Object{};
+                for (auto key : {L"Radius",L"Duration",L"CollapseDuration"}) if (motion.HasKey(key)) { try { motion.GetNamedNumber(key); } catch (...) { motion.Remove(key); } }
+                for (auto key : {L"Stiffness",L"Damping",L"Mass"}) if (spring.HasKey(key)) { try { spring.GetNamedNumber(key); } catch (...) { spring.Remove(key); } }
+                // 5.6.3 全量子系统配置归一化
+                if (!stored.HasKey(L"ImAggregator")) {
+                    next.Remove(L"ImAggregator");
+                }
+                next.SetNamedValue(L"ImAggregator", imConfigToJson(imConfigFromSettings(next)));
+                auto mmRaw = next.TryLookup(L"MultiMonitor");
+                next.SetNamedValue(L"MultiMonitor", normalizeMultiMonitorJson(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{}));
+                auto pcRaw = next.TryLookup(L"PluginCards");
+                next.SetNamedValue(L"PluginCards", normalizePluginCardsJson(pcRaw && pcRaw.ValueType() == JsonValueType::Object ? pcRaw.GetObject() : Object{}, false));
+            }
+        } catch (...) {
+            invalidSettings = true;
+            error = L"settings.json 读取失败，原文件已保留";
+            if (outError) *outError = error;
+            return false;
+        }
+    }
+    invalidSettings = false;
+    error.clear();
+    config = next;
+    server.mediaPolicy.store(policyOf(config));
+    hydrationDate = field(config, L"WaterDate");
+    hydrationDrankMl = static_cast<int>(std::lround(std::clamp(safeNum(config, L"WaterMl", 0.0), 0.0, 50000.0)));
+    // 5.6.3 全量子系统热重载
+    imAggregator.configure(imConfigFromSettings(config));
+    configurePluginCards();
+    pluginCards.refresh(GetTickCount64(), true);
+    aiSessions.setConfig(aiSessionConfigFrom(config));
+    {
+        auto safeB = [&](std::wstring_view k, bool def) {
+            auto v = config.TryLookup(k);
+            return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
+        };
+        fileShelf.setMaxItems(FileShelf::clampMaxItems(safeNum(config, L"FileShelfMaxItems", 24.)));
+        clipboardHistory.configure(
+            ClipboardHistory::clampMaxItems(safeNum(config, L"ClipboardMaxItems", 50.)),
+            ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.)),
+            safeB(L"ClipboardExcludeSensitive", true));
+        server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.)));
+        notificationInbox.syncFromNotifications(notifications);
+    }
+    if (server.media && !testPipe()) {
+        try { binding.change(Shortcut::parse(field(config, L"QuickReminderHotkey"))); } catch (...) {}
+    }
+    refreshWidgetSources();
+    markStateChanged();
+    publish(false);
+    return true;
 }
 
 void Model::refreshDisplays() {
@@ -382,6 +1111,23 @@ bool Model::configure(View command,const Object& value) {
             if (key==L"LocalFolders") next.SetNamedValue(L"LocalFoldersConfigured",flag(true));
         }
         else if (key==L"Display") data = str(clean(Text(data.GetString()),256));
+        else if (key==L"MultiMonitor") {
+            require(data.ValueType() == JsonValueType::Object, L"多屏配置必须为对象");
+            auto mm = data.GetObject();
+            bool validMode = true;
+            if (auto rm = mm.TryLookup(L"routingMode"); rm) {
+                require(rm.ValueType() == JsonValueType::String, L"多屏路由模式无效");
+                multi_monitor::routingModeFromString(field(mm, L"routingMode", L""), &validMode);
+                require(validMode, L"多屏路由模式无效");
+            }
+            if (auto en = mm.TryLookup(L"enabled"); en) require(en.ValueType() == JsonValueType::Boolean, L"多屏开关参数无效");
+            if (auto pm = mm.TryLookup(L"perMonitorFullscreenHide"); pm) require(pm.ValueType() == JsonValueType::Boolean, L"逐屏全屏隐藏参数无效");
+            data = normalizeMultiMonitorJson(mm);
+        }
+        else if (key==L"PluginCards") {
+            require(data.ValueType() == JsonValueType::Object, L"插件卡片配置必须为对象");
+            data = normalizePluginCardsJson(data.GetObject(), true);
+        }
         else if (key==L"TransportTheme") data = str(transportTheme(data.GetString()));
         else if (key==L"MusicExpandedLayout") {
             auto ml = data.GetString();
@@ -516,6 +1262,10 @@ bool Model::configure(View command,const Object& value) {
         else if (key==L"FontSize") require(data.GetNumber()>=11 && data.GetNumber()<=20,L"无效字号");
         else if (key==L"CompactWidth" || key==L"AutoCompactMaxWidth") require(data.GetNumber()>=140 && data.GetNumber()<=480,L"胶囊宽度须在 140 和 480 之间");
         else if (key==L"OffsetMilliseconds") require(std::abs(data.GetNumber())<=5000,L"偏移量过大");
+        else if (key==L"FileShelfMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=FileShelf::kMinItems && data.GetNumber()<=FileShelf::kMaxItems,L"暂存架上限须在 5 和 100 之间");
+        else if (key==L"ClipboardMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItems && data.GetNumber()<=ClipboardHistory::kMaxItems,L"剪贴板条数上限须在 5 和 200 之间");
+        else if (key==L"ClipboardMaxItemBytes") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=ClipboardHistory::kMinItemBytes && data.GetNumber()<=ClipboardHistory::kMaxItemBytes,L"单条剪贴板大小须在 1024 和 262144 字节之间");
+        else if (key==L"NotificationInboxMaxItems") require(std::isfinite(data.GetNumber()) && data.GetNumber()>=NotificationInbox::kMinItems && data.GetNumber()<=NotificationInbox::kMaxItems,L"收件箱上限须在 10 和 200 之间");
         if (!motion) next.SetNamedValue(key,data);
         auto layout = next.GetNamedObject(L"MusicCustomLayout");
         constexpr std::pair<View,View> styles[]{{L"TransportTheme",L"transportTheme"},{L"ProgressBarStyle",L"barStyle"},{L"ProgressBarThumb",L"thumbStyle"},
@@ -535,13 +1285,13 @@ bool Model::configure(View command,const Object& value) {
     if (!directory.empty()) saveJson(directory/L"settings.json",next);
     if (noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")!=field(next,L"SystemStateHintPlacement")) noticeUntil = 0;
     auto setting = field(value,L"key");
-    if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory")) || next.GetNamedBoolean(L"NotificationsEnabled")!=config.GetNamedBoolean(L"NotificationsEnabled") ||
+    if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory") && !setting.starts_with(L"NotificationInbox")) || next.GetNamedBoolean(L"NotificationsEnabled")!=config.GetNamedBoolean(L"NotificationsEnabled") ||
         next.GetNamedBoolean(L"PauseNotifications")!=config.GetNamedBoolean(L"PauseNotifications")) {
         notifications.stop();
         if (noticeKind==L"notice" || noticeKind==L"notificationPreview") noticeUntil = 0;
     }
     if (setting==L"DeviceRemindersEnabled" || setting==L"TodoRemindersEnabled" || setting==L"NotificationsEnabled") sounds.poll(false);
-    if (setting==L"SelectedSources" || setting==L"IgnoredSources" || setting==L"PlayerResponseMode" || setting==L"BrowserMediaEnabled" || setting==L"LocalFolders" || setting==L"OnlineSongInfo") {
+    if (setting==L"SelectedSources" || setting==L"IgnoredSources" || setting==L"PlayerResponseMode" || setting==L"BrowserMediaEnabled" || setting==L"LocalFolders" || setting==L"OnlineSongInfo" || setting==L"NeteaseCdpPort") {
         auto policy = policyOf(next);
         if (*policy!=*server.mediaPolicy.load()) server.mediaPolicy.store(std::move(policy));
         config = next;
@@ -553,6 +1303,23 @@ bool Model::configure(View command,const Object& value) {
         if (notice.device!=DeviceKind::none) noticeUntil = 0;
     }
     config = next;
+    {
+        auto safeN = [&](std::wstring_view k, double def) {
+            auto v = config.TryLookup(k);
+            return (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
+        };
+        auto safeB = [&](std::wstring_view k, bool def) {
+            auto v = config.TryLookup(k);
+            return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
+        };
+        fileShelf.setMaxItems(FileShelf::clampMaxItems(safeN(L"FileShelfMaxItems", 24.)));
+        clipboardHistory.configure(
+            ClipboardHistory::clampMaxItems(safeN(L"ClipboardMaxItems", 50.)),
+            ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
+            safeB(L"ClipboardExcludeSensitive", true));
+        server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
+    }
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
     if (field(value,L"key")==L"NotificationHistoryDays") notifications.prune(integer(config,L"NotificationHistoryDays",7,1,30));
     if (resetRules) {
@@ -565,7 +1332,18 @@ bool Model::configure(View command,const Object& value) {
         system.poll(false);
     }
     if (config.GetNamedBoolean(L"PauseNotifications") && noticeKind==L"notificationPreview") noticeUntil = 0;
+    if (setting == L"PluginCards") {
+        configurePluginCards();
+        pluginCards.refresh(GetTickCount64(), true);
+    }
     return true;
+}
+
+void Model::configurePluginCards() {
+    auto pcRaw = config.TryLookup(L"PluginCards");
+    auto cfg = parsePluginCardsConfigSafe(pcRaw && pcRaw.ValueType() == JsonValueType::Object ? pcRaw.GetObject() : Object{}, false);
+    const Path defaultDir = directory.empty() ? Path{} : (directory / L"PluginCards");
+    pluginCards.configure(defaultDir, cfg);
 }
 
 static Text centerEnvironment(const Settings& server) {
@@ -626,11 +1404,11 @@ bool Model::testPipe() const {
     return server.name.starts_with(L"LyricIsland.Settings.test.");
 }
 
-void Model::track(View kind,const Activity& card) {
+void Model::track(View kind,const Activity& card,bool allowRecord) {
     if (!allowAlerts()) return;
     if (deliveries.size()>=16) deliveries.pop_front();
     presenting = ++sequence;
-    deliveries.push_back({presenting,Text(kind),card,config.GetNamedBoolean(L"NotificationHistoryEnabled")});
+    deliveries.push_back({presenting,Text(kind),card,allowRecord && config.GetNamedBoolean(L"NotificationHistoryEnabled")});
 }
 
 static Object widgetOptions(const Object& item) {
@@ -707,7 +1485,32 @@ void Model::publish(bool animate) {
          quotaCfg.GetNamedBoolean(L"antigravity",false) || quotaCfg.GetNamedBoolean(L"cursor",false) ||
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
+    auto calCfg = calendarConfigFromJson(config);
+    auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
+    hasActiveCalendar = activeCal.has_value();
+    if (activeCal) components.push_back(L"calendar");
+    for (const auto& s : aiSessions.sessions()) {
+        components.push_back(L"ai_session:" + Text(winrt::to_hstring(s.id)));
+    }
     extensions.appendComponents(components);
+    Activity shelfCard, clipboardCard, inboxCard;
+    auto safeFlag = [&](std::wstring_view k, bool def) {
+        auto v = config.TryLookup(k);
+        return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
+    };
+    const bool hasShelfCard = fileShelf.presentCard(shelfCard, safeFlag(L"FileShelfEnabled", true), shelfDragHover);
+    const bool hasClipboardCard = clipboardHistory.presentCard(clipboardCard, safeFlag(L"ClipboardHistoryEnabled", false));
+    const bool hasInboxCard = notificationInbox.presentCard(inboxCard, safeFlag(L"NotificationInboxEnabled", true));
+    if (hasShelfCard) components.push_back(L"shelf:main");
+    if (hasClipboardCard) components.push_back(L"clipboard:main");
+    if (hasInboxCard) components.push_back(L"inbox:main");
+    if (pluginCards.config().enabled) {
+        for (const auto& card : pluginCards.lastResult().cards) {
+            if (!card.pluginId.empty()) {
+                components.push_back(L"plugincard:" + utf8ToWidePlugin(card.pluginId));
+            }
+        }
+    }
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
     if (showResident) components.push_back(L"resident");
@@ -745,6 +1548,24 @@ void Model::publish(bool animate) {
         next.taskbar.enabled = false;
         next.persistent.mode = persistent::Mode::ActiveOnly;
     } else if (selected==L"todos") next = todo;
+    else if (selected==L"calendar" && activeCal) {
+        next.card = Card::calendar;
+        next.id = L"calendar:" + utf8ToWideModel(activeCal->uid);
+        next.title = utf8ToWideModel(activeCal->summary);
+        next.value = utf8ToWideModel(calendar::formatCountdownCompact(*activeCal));
+        next.calendarRange = utf8ToWideModel(calendar::formatTimeRange(activeCal->startSec, activeCal->endSec, activeCal->allDay));
+        next.calendarLocation = utf8ToWideModel(activeCal->location);
+        next.calendarOngoing = activeCal->ongoing;
+        next.displayLink = utf8ToWideModel(activeCal->meetingUrl);
+        next.detail = next.calendarRange;
+        if (!next.calendarLocation.empty()) {
+            if (!next.detail.empty()) next.detail += L" · ";
+            next.detail += next.calendarLocation;
+        }
+        next.progress = activeCal->progress;
+        next.primary = next.displayLink.empty() ? L"calendarRefresh" : L"calendarOpenMeeting";
+        next.auxiliary = L"settingsCalendar";
+    }
     else if (selected==L"quota") {
         next.card = Card::quota;
         next.id = L"quota";
@@ -776,6 +1597,7 @@ void Model::publish(bool animate) {
                 row.detail = buf;
                 if (row.percent < lowestPct) {
                     lowestPct = row.percent;
+                    next.quotaFocus = next.quotaRows.size();
                     next.title = row.name;
                     next.value = row.detail;
                     next.progress = row.percent / 100.f;
@@ -795,6 +1617,9 @@ void Model::publish(bool animate) {
         }
     }
     else if (selected.starts_with(L"timer:")) focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,selected.substr(6))),next);
+    else if (selected==L"shelf:main" && hasShelfCard) next = shelfCard;
+    else if (selected==L"clipboard:main" && hasClipboardCard) next = clipboardCard;
+    else if (selected==L"inbox:main" && hasInboxCard) next = inboxCard;
     else if (selected==L"resident") {
         next.card = Card::clock;
         SYSTEMTIME st{};
@@ -832,8 +1657,13 @@ void Model::publish(bool animate) {
             next.detail = tasks.today;
         }
     }
-    if (!practice.active && extensions.present(selected,next) && selected == extensionFeedbackId && extensionFeedbackUntil)
+    if (!practice.active && presentAiSessionCard(aiSessions, selected, next)) {
+        if (selected == extensionFeedbackId && extensionFeedbackUntil) next.extensionFeedback = extensionFeedback;
+    } else if (!practice.active && extensions.present(selected,next) && selected == extensionFeedbackId && extensionFeedbackUntil)
         next.extensionFeedback = extensionFeedback;
+    if (!practice.active && selected.starts_with(L"plugincard:")) {
+        presentPluginCard(pluginCards, selected, next);
+    }
     if (!enabled || server.manual || server.fullscreen || server.locked || GetTickCount64()>=noticeUntil) { noticeKind.clear(); noticeUntil=0; }
     bool bottom = noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")==L"Bottom";
     if (bottom) animate = false;
@@ -852,6 +1682,10 @@ void Model::publish(bool animate) {
     }
     next.topmost = config.GetNamedBoolean(L"AlwaysOnTop");
     next.display = field(config,L"Display");
+    {
+        auto mmRaw = config.TryLookup(L"MultiMonitor");
+        next.multiMonitor = parseMultiMonitorConfigSafe(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{});
+    }
     next.floating = config.GetNamedBoolean(L"Floating");
     next.dockMode = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
     if (next.dockMode != L"Top" && next.dockMode != L"Side" && next.dockMode != L"Taskbar") next.dockMode = L"Top";
@@ -1060,15 +1894,19 @@ void Model::publish(bool animate) {
             next.residentDeviceBattery = batteries.front().percent;
         }
         next.residentBatteryCharging = metrics.hostBatteryCharging;
-        next.residentQuotaPcts.clear();
-        if (!next.quotaRows.empty()) {
-            int minPct = 100;
-            for (const auto& q : next.quotaRows) {
-                int p = std::clamp(static_cast<int>(std::lround(std::min(q.hourPct, q.weekPct))), 0, 100);
-                minPct = std::min(minPct, p);
-                if (next.residentQuotaPcts.size() < 3) next.residentQuotaPcts.push_back(p);
+        auto addGauge = [&](std::wstring provider, int percent) {
+            if (percent < 0 || percent > 100) return;
+            if (next.residentQuotaPct < 0 || percent < next.residentQuotaPct) {
+                next.residentQuotaPct = percent;
+                next.residentQuotaProvider = provider;
             }
-            next.residentQuotaPct = std::clamp(minPct, 0, 100);
+            if (next.residentGauges.size() < 3) next.residentGauges.push_back({std::move(provider), percent});
+        };
+        if (!next.quotaRows.empty()) {
+            for (const auto& q : next.quotaRows) {
+                const float pct = q.hourPct < 0 ? q.weekPct : q.weekPct < 0 ? q.hourPct : std::min(q.hourPct, q.weekPct);
+                addGauge(q.provider, static_cast<int>(std::lround(pct)));
+            }
         } else if (!testPipe()) {
             auto qSnap = quotaMonitor.snapshot(
                 config.GetNamedObject(L"AiQuotaMonitor", Object{}),
@@ -1076,7 +1914,6 @@ void Model::publish(bool animate) {
                 directory);
             if (qSnap && qSnap.HasKey(L"readings") && qSnap.Lookup(L"readings").ValueType() == JsonValueType::Array) {
                 auto readings = qSnap.GetNamedArray(L"readings");
-                int minPct = 101;
                 for (uint32_t i = 0; i < readings.Size(); ++i) {
                     if (readings.GetAt(i).ValueType() != JsonValueType::Object) continue;
                     auto r = readings.GetObjectAt(i);
@@ -1087,13 +1924,8 @@ void Model::publish(bool animate) {
                     if (r.HasKey(L"weekly") && r.Lookup(L"weekly").ValueType() == JsonValueType::Number) {
                         rowMin = std::min(rowMin, static_cast<int>(std::lround(r.GetNamedNumber(L"weekly"))));
                     }
-                    if (rowMin <= 100) {
-                        int clamped = std::clamp(rowMin, 0, 100);
-                        minPct = std::min(minPct, clamped);
-                        if (next.residentQuotaPcts.size() < 3) next.residentQuotaPcts.push_back(clamped);
-                    }
+                    addGauge(field(r, L"provider", L""), rowMin);
                 }
-                if (minPct <= 100) next.residentQuotaPct = std::clamp(minPct, 0, 100);
             }
         }
     }
@@ -1112,10 +1944,31 @@ void Model::publish(bool animate) {
     if (noticeKind.empty() && components.size()>1) {
         auto index = std::ranges::find(components,selected)-components.begin();
         next.secondary = components[(index+1)%components.size()];
-        if (next.satelliteEnabled && !next.mini && next.secondary.starts_with(L"timer:")) {
-            auto timer = focus.timers.items.GetObjectAt(locate(focus.timers.items,next.secondary.substr(6)));
-            if (timer.GetNamedBoolean(L"running") && next.animation)
-                next.secondarySecond = static_cast<unsigned>(std::fmod(timer.GetNamedNumber(L"elapsedMs")/1000.,60.));
+        if (next.hasSatellite() && next.secondary.starts_with(L"timer:")) {
+            Activity timer;
+            focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,next.secondary.substr(6))),timer);
+            next.satelliteLabel = timer.value;
+            if (!timer.timerIndefinite) next.satellitePercent = static_cast<int>(std::lround(timer.progress*100));
+            next.satellitePaused = !timer.running && timer.primary==L"resume";
+        } else if (next.hasSatellite() && next.secondary==L"todos") {
+            const unsigned done = std::min(todo.todoTotalCount,todo.todoDoneCount);
+            const auto left = todo.todoTotalCount-done;
+            next.satelliteLabel = left>99 ? L"99+" : std::to_wstring(left);
+            if (todo.todoTotalCount) next.satellitePercent = static_cast<int>(100.*done/todo.todoTotalCount);
+        } else if (next.hasSatellite() && next.secondary.starts_with(L"practice:")) {
+            next.satelliteLabel = next.secondary==L"practice:first" ? L"A" : L"B";
+        } else if (next.hasSatellite() && (next.secondary.starts_with(L"plugin:") || next.secondary.starts_with(L"api:"))) {
+            Activity extra;
+            if (extensions.present(next.secondary,extra) || presentPluginCard(pluginCards, next.secondary, extra)) {
+                next.satelliteLabel = next.secondary.starts_with(L"plugin:") ? L"插件" : L"API";
+                if (!extra.title.empty() && extra.title.front()>=0x4e00 && extra.title.front()<=0x9fff)
+                    next.satelliteLabel = extra.title.substr(0,1);
+                float progress = extra.displayIndeterminate ? -1.f : extra.displayProgress;
+                for (const auto& block : extra.blocks) {
+                    if (block.kind == L"progress") { progress = block.value; break; }
+                }
+                if (progress>=0) next.satellitePercent = static_cast<int>(std::lround(std::min(1.f,progress)*100));
+            }
         }
     }
     server.osdEnabled = config.GetNamedBoolean(L"SystemStateHintsEnabled") && !config.GetNamedBoolean(L"PauseNotifications");
@@ -1130,6 +1983,8 @@ void Model::publish(bool animate) {
 
 void Model::snapshot(const Object& state) {
     extensions.snapshot(state);
+    pluginCards.refresh(GetTickCount64(), false);
+    state.SetNamedValue(L"pluginCards", pluginCardsSnapshotObject(pluginCards));
     if (!centerSettings) {
         Object settings;
         for (auto pair : config) settings.SetNamedValue(pair.Key(),pair.Value());
@@ -1207,6 +2062,9 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"timerError",focus.timers.error.empty() ? nil() : str(focus.timers.error));
     state.SetNamedValue(L"todoError",tasks.todos.error.empty() ? nil() : str(tasks.todos.error));
     state.SetNamedValue(L"workflowTemplateError",focus.templates.error.empty() ? nil() : str(focus.templates.error));
+    state.SetNamedValue(L"fileShelf",fileShelf.snapshot());
+    state.SetNamedValue(L"clipboardHistory",clipboardHistory.snapshot());
+    state.SetNamedValue(L"notificationInbox",notificationInbox.snapshot());
     state.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
     state.SetNamedValue(L"activeComponent",str(components.empty() ? L"" : selected));
     auto activity = server.activity.load();
@@ -1252,7 +2110,8 @@ void Model::snapshot(const Object& state) {
     bool measured = music && (live || !activity->autoCompact);
     state.SetNamedValue(L"compactTargetWidth",num(measured ? server.compactTarget.load() : nominal));
     state.SetNamedValue(L"compactWidth",num(measured ? server.compactWidth.load() : nominal));
-    state.SetNamedValue(L"compactSecondary",str(music && live && !live->line.empty() && activity->compactTranslation && !activity->mini ? View(live->translation) : View{}));
+    state.SetNamedValue(L"compactSecondary",str(music && live && !activity->mini ?
+        live->secondaryLyric(activity->compactTranslation, activity->chineseTwoLine) : View{}));
     state.SetNamedValue(L"compactHeight",num(activity->mini ? 14 : 42));
     Array list;
     for (auto& component : components) list.Append(str(component));
@@ -1304,6 +2163,8 @@ void Model::snapshot(const Object& state) {
         config.GetNamedObject(L"AiQuotaMonitor",Object{}),
         config.GetNamedArray(L"AiQuotaSources",Array{}),
         testPipe() ? Path{} : directory));
+    state.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
+    state.SetNamedValue(L"calendarSync", calendarSnapshotJson(calendarSync, config, testPipe() ? Path{} : directory));
     auto desktop = config.GetNamedArray(L"DesktopWidgets",Array{});
     auto overview = config.GetNamedArray(L"OverviewWidgets",Array{});
     // Older centers look up weather by tile ID even for a global city.
@@ -1374,8 +2235,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.2"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.2"));
+    state.SetNamedValue(L"version",str(L"5.6.3"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.6.3"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -1385,6 +2246,12 @@ void Model::snapshot(const Object& state) {
         state.SetNamedValue(L"gesturePractice",practice.state());
     }
     auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
+    const auto liveSnap = server.live.load();
+    const bool gsmtcOk = liveSnap ? liveSnap->gsmtcAvailable : true;
+    const auto activePolicy = server.mediaPolicy.load();
+    const bool exclusiveOk = hasExclusiveFallbackAdapters(activePolicy.get(), environment(L"DOTISLE_POC_SOURCE"));
+    caps.SetNamedValue(L"gsmtc", flag(gsmtcOk));
+    caps.SetNamedValue(L"exclusiveAdapters", flag(exclusiveOk));
     state.SetNamedValue(L"capabilities",caps);
     state.SetNamedValue(L"deviceMonitoring",flag(devices.active()));
     state.SetNamedValue(L"deviceVisible",flag(notice.device!=DeviceKind::none && !noticeKind.empty() && server.visible));
@@ -1392,6 +2259,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"notificationVisible",flag((noticeKind==L"notificationPreview" || noticeKind==L"notice") && server.visible));
     state.SetNamedValue(L"notificationState",notifications.status());
     state.SetNamedValue(L"notificationHistory",notifications.list());
+    state.SetNamedValue(L"imMessages",imSnapshotToJson(imAggregator.snapshot()));
     auto historyError = notifications.history.error.empty() ? notifications.failure : notifications.history.error;
     state.SetNamedValue(L"historyError",historyError.empty() ? nil() : str(historyError));
     state.SetNamedValue(L"capsuleAlertVisible",flag((noticeKind==L"devicePreview" || noticeKind==L"device") && server.visible));
@@ -1511,8 +2379,170 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         SetEvent(server.wake.value);
         return;
     }
+    if (command == L"pluginCardsRefresh") {
+        configurePluginCards();
+        pluginCards.refresh(GetTickCount64(), true);
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshotObject(pluginCards));
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
     if (command == L"pluginInstall" || command == L"pluginEnable" || command == L"pluginRemove") {
         extensions.change(command, value, response);
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfAdd") {
+        auto en = config.TryLookup(L"FileShelfEnabled");
+        require(!en || en.ValueType() != JsonValueType::Boolean || en.GetBoolean(), L"文件暂存架已关闭");
+        auto id = fileShelf.addPath(field(value, L"path"));
+        response.SetNamedValue(L"id", str(id));
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfRemove") {
+        require(fileShelf.remove(field(value, L"id")), L"未找到对应的暂存文件");
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfClear") {
+        fileShelf.clear();
+        response.SetNamedValue(L"message", str(L"已清空文件暂存架"));
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfOpen") {
+        fileShelf.openItem(field(value, L"id"));
+        response.SetNamedValue(L"message", str(L"已打开文件"));
+        return;
+    }
+    if (command == L"shelfReveal") {
+        fileShelf.revealItem(field(value, L"id"));
+        response.SetNamedValue(L"message", str(L"已在资源管理器中定位"));
+        return;
+    }
+    if (command == L"shelfDragOut") {
+        auto paths = fileShelf.collectDraggablePaths(field(value, L"id"));
+        require(!paths.empty(), L"没有可拖出的有效本地文件");
+        server.pendingShelfDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+        PostMessageW(window, Settings::shelfDragStart, 0, 0);
+        response.SetNamedValue(L"message", str(L"已发起拖出"));
+        return;
+    }
+    if (command == L"clipboardCapture") {
+        auto en = config.TryLookup(L"ClipboardHistoryEnabled");
+        require(en && en.ValueType() == JsonValueType::Boolean && en.GetBoolean(), L"剪贴板历史已关闭");
+        bool isSens = false;
+        if (auto sv = value.TryLookup(L"sensitive"); sv) {
+            require(sv.ValueType() == JsonValueType::Boolean, L"sensitive 参数类型无效");
+            isSens = sv.GetBoolean();
+        }
+        auto res = value.HasKey(L"text")
+            ? clipboardHistory.recordText(field(value, L"text"), isSens)
+            : clipboardHistory.captureFromSystemClipboard(window);
+        response.SetNamedValue(L"captured", flag(res.captured));
+        response.SetNamedValue(L"excludedForPrivacy", flag(res.excludedForPrivacy));
+        response.SetNamedValue(L"duplicate", flag(res.duplicate));
+        if (!res.id.empty()) response.SetNamedValue(L"id", str(res.id));
+        if (!res.reason.empty()) response.SetNamedValue(L"message", str(res.reason));
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"clipboardCopy") {
+        require(clipboardHistory.copyBackToSystemClipboard(field(value, L"id"), window), L"剪贴板回写失败");
+        response.SetNamedValue(L"message", str(L"已回写到系统剪贴板"));
+        return;
+    }
+    if (command == L"clipboardPin") {
+        bool ok = false;
+        if (auto pv = value.TryLookup(L"pinned"); pv) {
+            require(pv.ValueType() == JsonValueType::Boolean, L"pinned 参数类型无效");
+            ok = clipboardHistory.setPinned(field(value, L"id"), pv.GetBoolean());
+        } else {
+            ok = clipboardHistory.togglePin(field(value, L"id"));
+        }
+        require(ok, L"未找到对应的剪贴板记录");
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"clipboardRemove") {
+        require(clipboardHistory.remove(field(value, L"id")), L"未找到对应的剪贴板记录");
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"clipboardClear") {
+        bool incPinned = false;
+        if (auto iv = value.TryLookup(L"includePinned"); iv) {
+            require(iv.ValueType() == JsonValueType::Boolean, L"includePinned 参数类型无效");
+            incPinned = iv.GetBoolean();
+        }
+        clipboardHistory.clear(incPinned);
+        response.SetNamedValue(L"message", str(incPinned ? L"已清空全部剪贴板历史" : L"已清空非置顶剪贴板历史"));
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxMarkRead") {
+        bool readVal = true;
+        if (auto rv = value.TryLookup(L"read"); rv) {
+            require(rv.ValueType() == JsonValueType::Boolean, L"read 参数类型无效");
+            readVal = rv.GetBoolean();
+        }
+        require(notificationInbox.markRead(field(value, L"id"), readVal), L"未找到对应的通知条目");
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxMarkAllRead") {
+        notificationInbox.markAllRead();
+        response.SetNamedValue(L"message", str(L"通知收件箱已全部标记已读"));
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxRemove") {
+        require(notificationInbox.remove(field(value, L"id")), L"未找到对应的通知条目");
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxClear") {
+        notificationInbox.clear();
+        response.SetNamedValue(L"message", str(L"已清空通知收件箱"));
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxAction") {
+        auto msg = notificationInbox.invokeAction(field(value, L"id"), field(value, L"action"), window, !testPipe());
+        response.SetNamedValue(L"message", str(msg));
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxRefresh") {
+        notificationInbox.syncFromNotifications(notifications);
+        response.SetNamedValue(L"message", str(L"已刷新通知收件箱"));
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
         SetEvent(server.wake.value);
         return;
@@ -1718,6 +2748,19 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     else if (command==L"settings") showCenter(value);
     else if (command==L"settingsFocus") showCenter(Object::Parse(LR"({"page":"focus"})"));
+    else if (command==L"settingsCalendar") showCenter(Object::Parse(LR"({"page":"calendar"})"));
+    else if (command==L"calendarOpenMeeting") {
+        std::string urlUtf8 = wideToUtf8Model(clean(field(value, L"url"), 2048));
+        if (urlUtf8.empty()) {
+            auto calCfg = calendarConfigFromJson(config);
+            auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
+            if (activeCal) urlUtf8 = activeCal->meetingUrl;
+        }
+        require(!urlUtf8.empty() && calendar::validateCalendarUrl(urlUtf8), L"会议链接无效或不安全（仅允许公网 https:// 地址）");
+        auto urlW = utf8ToWideModel(urlUtf8);
+        require(reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", urlW.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32, L"无法打开会议链接");
+        response.SetNamedValue(L"message", str(L"已打开会议链接"));
+    }
     else if (command==L"pageSeen") {
         if (value.GetNamedNumber(L"requestId",pendingId)==pendingId) { pendingPage.clear(); pendingAction = nullptr; }
     } else if (command==L"pendingActionSeen") {
@@ -1731,9 +2774,108 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         refreshDisplays();
         metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
         response.SetNamedValue(L"synchronized",flag(true));
+    } else if (command==L"reloadSettings") {
+        Text reloadErr;
+        if (!reloadSettings(&reloadErr)) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
+            response.SetNamedValue(L"message", str(reloadErr.empty() ? L"重新加载配置失败，原文件已保留" : reloadErr));
+            return;
+        }
+        response.SetNamedValue(L"reloaded", flag(true));
+        response.SetNamedValue(L"stateGeneration", num(stateGeneration));
+        return;
+    } else if (command==L"exportConfigBackup") {
+        std::filesystem::path dest;
+        auto destStr = field(value, L"path");
+        if (!destStr.empty()) dest = Path(destStr);
+        backup::JsonValue currentJson;
+        const std::string configUtf8 = winrt::to_string(config.Stringify());
+        const backup::JsonValue* overridePtr = nullptr;
+        if (!invalidSettings && backup::parseJsonStrict(configUtf8, currentJson, nullptr) && currentJson.isObject()) {
+            overridePtr = &currentJson;
+        }
+        auto exp = backup::exportConfigBackup(directory, dest, overridePtr);
+        if (!exp.success) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(exp.error.code)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(exp.error.messageZh)));
+            return;
+        }
+        response.SetNamedValue(L"schemaVersion", num(exp.bundle.schemaVersion));
+        response.SetNamedValue(L"appVersion", str(winrt::to_hstring(exp.bundle.appVersion)));
+        response.SetNamedValue(L"exportedAt", str(winrt::to_hstring(exp.bundle.exportedAt)));
+        response.SetNamedValue(L"checksum", str(winrt::to_hstring(exp.bundle.checksum)));
+        response.SetNamedValue(L"strippedCount", num(static_cast<double>(exp.strippedSensitiveCount)));
+        if (!exp.outputPath.empty()) {
+            response.SetNamedValue(L"path", str(exp.outputPath.wstring()));
+        } else {
+            Object parsedBackup{nullptr};
+            if (Object::TryParse(winrt::to_hstring(exp.json), parsedBackup)) {
+                response.SetNamedValue(L"backup", parsedBackup);
+            }
+        }
+        return;
+    } else if (command==L"importConfigBackup") {
+        require(!directory.empty(), L"未启用持久化数据目录");
+        backup::ImportResult imp;
+        auto srcPath = field(value, L"path");
+        auto rawJson = field(value, L"json");
+        if (!srcPath.empty()) {
+            imp = backup::importConfigBackupFile(directory, Path(srcPath));
+        } else if (!rawJson.empty()) {
+            imp = backup::importConfigBackupBytes(directory, winrt::to_string(rawJson));
+        } else if (auto bk = value.TryLookup(L"backup"); bk && bk.ValueType()==JsonValueType::Object) {
+            imp = backup::importConfigBackupBytes(directory, winrt::to_string(bk.Stringify()));
+        } else {
+            imp.error = {"MISSING_INPUT", "缺少备份文件路径或 JSON 内容", "Missing backup path or JSON payload"};
+        }
+        if (!imp.success) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(imp.error.code)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(imp.error.messageZh)));
+            return;
+        }
+        Text reloadErr;
+        if (!reloadSettings(&reloadErr)) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
+            response.SetNamedValue(L"message", str(reloadErr.empty() ? L"导入后热重载失败" : reloadErr));
+            return;
+        }
+        response.SetNamedValue(L"reloaded", flag(true));
+        response.SetNamedValue(L"schemaVersion", num(imp.schemaVersion));
+        response.SetNamedValue(L"appVersion", str(winrt::to_hstring(imp.appVersion)));
+        response.SetNamedValue(L"checksum", str(winrt::to_hstring(imp.checksum)));
+        response.SetNamedValue(L"strippedCount", num(static_cast<double>(imp.strippedSensitiveCount)));
+        if (!imp.rollbackPath.empty()) response.SetNamedValue(L"rollbackPath", str(imp.rollbackPath.wstring()));
+        response.SetNamedValue(L"stateGeneration", num(stateGeneration));
+        return;
+    } else if (command==L"factoryResetConfig") {
+        require(!directory.empty(), L"未启用持久化数据目录");
+        auto confVal = value.TryLookup(L"confirmed");
+        const bool confirmed = (confVal && confVal.ValueType() == JsonValueType::Boolean && confVal.GetBoolean());
+        auto res = backup::factoryResetConfig(directory, confirmed);
+        if (!res.success) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(res.error.code)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(res.error.messageZh)));
+            return;
+        }
+        Text reloadErr;
+        if (!reloadSettings(&reloadErr)) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
+            response.SetNamedValue(L"message", str(reloadErr.empty() ? L"重置后热重载失败" : reloadErr));
+            return;
+        }
+        response.SetNamedValue(L"reset", flag(true));
+        if (!res.rollbackPath.empty()) response.SetNamedValue(L"rollbackPath", str(res.rollbackPath.wstring()));
+        response.SetNamedValue(L"stateGeneration", num(stateGeneration));
+        return;
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.2"));
+        diag.SetNamedValue(L"version",str(L"5.6.3"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
@@ -1776,6 +2918,111 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"activated",flag(activateApplication(source)));
         }
         return;
+    } else if (command==L"imConfigure") {
+        require(!invalidSettings,L"设置文件异常，原文件已保留");
+        auto next = Object::Parse(config.Stringify());
+        auto cfg = imConfigFromSettings(next);
+        auto applyBool = [&](std::wstring_view key, bool& dst) {
+            if (auto v = value.TryLookup(key); v) {
+                require(v.ValueType() == JsonValueType::Boolean, L"IM 聚合参数类型无效");
+                dst = v.GetBoolean();
+            }
+        };
+        auto applyInt = [&](std::wstring_view key, int& dst) {
+            if (auto v = value.TryLookup(key); v) {
+                require(v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber()), L"IM 聚合数值参数无效");
+                dst = static_cast<int>(std::lround(v.GetNumber()));
+            }
+        };
+        applyBool(L"enabled", cfg.enabled);
+        applyBool(L"uiaReadBody", cfg.uiaReadBody);
+        applyBool(L"wechat", cfg.wechat);
+        applyBool(L"qq", cfg.qq);
+        applyBool(L"discord", cfg.discord);
+        applyBool(L"telegram", cfg.telegram);
+        applyBool(L"dingtalk", cfg.dingtalk);
+        applyBool(L"feishu", cfg.feishu);
+        applyBool(L"wecom", cfg.wecom);
+        applyInt(L"dedupeWindowSeconds", cfg.dedupeWindowSeconds);
+        applyInt(L"uiaTimeoutMs", cfg.uiaTimeoutMs);
+        applyInt(L"uiaThrottleMs", cfg.uiaThrottleMs);
+        applyInt(L"maxConversations", cfg.maxConversations);
+        cfg.normalize();
+        next.SetNamedValue(L"ImAggregator", imConfigToJson(cfg));
+        next.SetNamedValue(L"WeChatMessageHintsEnabled", flag(cfg.wechat));
+        next.SetNamedValue(L"WeComMessageHintsEnabled", flag(cfg.wecom));
+        next.SetNamedValue(L"FeishuMessageHintsEnabled", flag(cfg.feishu));
+        next.SetNamedValue(L"DingTalkMessageHintsEnabled", flag(cfg.dingtalk));
+        if (!directory.empty()) saveJson(directory/L"settings.json", next);
+        config = next;
+        centerSettings = nullptr;
+        imAggregator.configure(cfg);
+        publish(false);
+        SetEvent(server.wake.value);
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+        return;
+    } else if (command==L"imRefresh") {
+        imAggregator.pollUiaResults();
+        auto snap = imAggregator.snapshot();
+        if (!testPipe() && snap.config.enabled && snap.config.uiaReadBody) {
+            const int64_t nowMs = static_cast<int64_t>(GetTickCount64());
+            for (const auto& conv : snap.conversations) {
+                if (conv.body.empty()) {
+                    imAggregator.requestUiaProbeAsync(conv.id, nowMs);
+                }
+            }
+        }
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+        return;
+    } else if (command==L"imFocus") {
+        auto id = field(value, L"id");
+        if (id.empty() && payload && payload.ValueType() == JsonValueType::String) id = Text(payload.GetString());
+        auto platform = field(value, L"platform");
+        require(!id.empty() || !platform.empty(), L"缺少目标会话或平台标识");
+        if (testPipe()) {
+            auto found = !id.empty() ? imAggregator.findConversation(id) : std::nullopt;
+            if (!id.empty() && !found.has_value()) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"focused", flag(false));
+                response.SetNamedValue(L"message", str(L"未找到目标会话"));
+            } else {
+                response.SetNamedValue(L"focused", flag(false));
+                response.SetNamedValue(L"skippedForTest", flag(true));
+                response.SetNamedValue(L"message", str(L"测试管道下跳过真实窗口置前"));
+            }
+            response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+            return;
+        }
+        auto res = !id.empty() ? imAggregator.focusConversation(id) : imAggregator.focusByAppOrId(platform);
+        if (!res.success && !platform.empty()) {
+            bool act = activateApplication(platform);
+            if (act) res = {true, L"已激活目标 IM 应用"};
+        }
+        response.SetNamedValue(L"success", flag(res.success));
+        response.SetNamedValue(L"focused", flag(res.success));
+        response.SetNamedValue(L"message", str(res.message));
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+        return;
+    } else if (command==L"imDismiss") {
+        auto id = field(value, L"id");
+        if (id.empty() && payload && payload.ValueType() == JsonValueType::String) id = Text(payload.GetString());
+        bool allFlag = false;
+        if (auto v = value.TryLookup(L"all"); v) {
+            require(v.ValueType() == JsonValueType::Boolean, L"all 参数类型无效");
+            allFlag = v.GetBoolean();
+        }
+        bool all = allFlag || id.empty();
+        if (all) {
+            imAggregator.dismissAll();
+            if (noticeKind == L"notice") { noticeUntil = 0; noticeKind.clear(); }
+        } else {
+            imAggregator.dismiss(id);
+            if (noticeKind == L"notice" && notice.id == id) { noticeUntil = 0; noticeKind.clear(); }
+        }
+        publish(false);
+        SetEvent(server.wake.value);
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+        return;
     } else if (command==L"notificationSourceIcon") {
         auto source = field(value,L"appId");
         if (source.empty()) source = field(value,L"sourceId");
@@ -1798,6 +3045,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto q = next.GetNamedObject(L"AiQuotaMonitor",Object{});
             q.SetNamedValue(L"enabled",flag(on));
             next.SetNamedValue(L"AiQuotaMonitor",q);
+        } else if (extId==L"calendar") {
+            auto cur = calendarConfigFromJson(next);
+            cur.enabled = on;
+            Object c;
+            c.SetNamedValue(L"enabled", flag(cur.enabled));
+            c.SetNamedValue(L"refreshMinutes", num(cur.refreshMinutes));
+            c.SetNamedValue(L"leadMinutes", num(cur.leadMinutes));
+            next.SetNamedValue(L"CalendarSync", c);
         } else if (extId==L"hydration" || extId==L"sedentary") {
             auto rp = next.GetNamedObject(L"ReminderPlugins",Object{});
             auto item = rp.GetNamedObject(extId,Object{});
@@ -1816,6 +3071,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             quotaMonitor.triggerRefresh(config.GetNamedObject(L"AiQuotaMonitor",Object{}),
                                         config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
         }
+        if (extId==L"calendar" && !testPipe()) {
+            auto calCfg = calendarConfigFromJson(config);
+            calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory, false), directory, true);
+        }
+        response.SetNamedValue(L"calendarSync", calendarSnapshotJson(calendarSync, config, testPipe() ? Path{} : directory));
         response.SetNamedValue(L"aiQuota",quotaMonitor.snapshot(
             config.GetNamedObject(L"AiQuotaMonitor",Object{}),
             config.GetNamedArray(L"AiQuotaSources",Array{}),
@@ -1964,6 +3224,201 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             config.GetNamedArray(L"AiQuotaSources",Array{}),
             testPipe() ? Path{} : directory));
         response.SetNamedValue(L"message",str(replyMsg));
+    } else if (command==L"aiSessionConfigure" || command==L"aiSessionRefresh" ||
+               command==L"aiSessionRespond" || command==L"aiSessionFocus") {
+        std::wstring replyMsg = L"已更新 AI 会话状态";
+        if (command==L"aiSessionConfigure") {
+            require(!invalidSettings,L"设置文件异常，原文件已保留");
+            auto next = Object::Parse(config.Stringify());
+            auto merged = Object{};
+            if (auto cur = next.TryLookup(L"AiSessionMonitor"); cur && cur.ValueType() == JsonValueType::Object) {
+                merged = cur.GetObject();
+            }
+            for (const auto& kv : value) {
+                auto k = kv.Key();
+                auto v = kv.Value();
+                if (k == L"enabled" || k == L"claude" || k == L"codex" || k == L"gemini" ||
+                    k == L"allowApproval" || k == L"jumpToWindow") {
+                    if (v && v.ValueType() == JsonValueType::Boolean) merged.SetNamedValue(k, v);
+                } else if (k == L"activeWindowSec") {
+                    if (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+                        double clamped = std::clamp(v.GetNumber(), 30.0, 3600.0);
+                        merged.SetNamedValue(k, num(clamped));
+                    }
+                }
+            }
+            next.SetNamedValue(L"AiSessionMonitor",merged);
+            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            config = next;
+            centerSettings = nullptr;
+            aiSessions.setConfig(aiSessionConfigFrom(config));
+            aiSessions.triggerAsyncPoll();
+            publish(false);
+            SetEvent(server.wake.value);
+            replyMsg = L"已保存 AI 会话追踪设置";
+        } else if (command==L"aiSessionRefresh") {
+            aiSessions.triggerAsyncPoll();
+            publish(false);
+            SetEvent(server.wake.value);
+        } else if (command==L"aiSessionRespond") {
+            auto sid = winrt::to_string(field(value,L"sessionId"));
+            auto act = winrt::to_string(field(value,L"action"));
+            auto replyText = winrt::to_string(field(value,L"reply"));
+            auto res = aiSessions.respond(sid, act, replyText, 0);
+            if (!res.ok) {
+                response.SetNamedValue(L"success", flag(false));
+                replyMsg = res.message.empty() ? L"审批操作失败" : Text(winrt::to_hstring(res.message));
+            } else {
+                replyMsg = Text(winrt::to_hstring(res.message));
+                extensionFeedbackId = L"ai_session:" + field(value,L"sessionId");
+                extensionFeedback = replyMsg;
+                extensionFeedbackUntil = GetTickCount64() + 2600;
+                publish(false);
+                SetEvent(server.wake.value);
+            }
+        } else if (command==L"aiSessionFocus") {
+            auto sid = winrt::to_string(field(value,L"sessionId"));
+            auto res = aiSessions.focusWindow(sid);
+            response.SetNamedValue(L"focused", flag(res.ok));
+            response.SetNamedValue(L"targetPid", num(static_cast<double>(res.targetPid)));
+            if (!res.ok) {
+                response.SetNamedValue(L"success", flag(false));
+            }
+            replyMsg = Text(winrt::to_hstring(res.message));
+        }
+        response.SetNamedValue(L"aiSessions", aiSessionsToJson(aiSessions));
+        response.SetNamedValue(L"message", str(replyMsg));
+    } else if (command==L"calendarConfigure" || command==L"calendarRefresh" ||
+               command==L"calendarSourceAdd" || command==L"calendarSourceRemove") {
+        std::wstring replyMsg = L"已更新日历同步配置";
+        if (command==L"calendarConfigure") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto next = Object::Parse(config.Stringify());
+            auto cur = calendarConfigFromJson(next);
+            if (auto v = value.TryLookup(L"enabled"); v && v.ValueType()==JsonValueType::Boolean) {
+                cur.enabled = v.GetBoolean();
+            }
+            if (auto v = value.TryLookup(L"refreshMinutes"); v && v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber())) {
+                double m = v.GetNumber();
+                require(m >= calendar::kMinRefreshMinutes && m <= calendar::kMaxRefreshMinutes, L"刷新间隔须在 1 到 1440 分钟之间");
+                cur.refreshMinutes = static_cast<int>(std::lround(m));
+            }
+            if (auto v = value.TryLookup(L"leadMinutes"); v && v.ValueType()==JsonValueType::Number && std::isfinite(v.GetNumber())) {
+                double l = v.GetNumber();
+                require(l >= calendar::kMinLeadMinutes && l <= calendar::kMaxLeadMinutes, L"提前提醒阈值须在 1 到 180 分钟之间");
+                cur.leadMinutes = static_cast<int>(std::lround(l));
+            }
+            cur.clamp();
+            Object merged;
+            merged.SetNamedValue(L"enabled", flag(cur.enabled));
+            merged.SetNamedValue(L"refreshMinutes", num(cur.refreshMinutes));
+            merged.SetNamedValue(L"leadMinutes", num(cur.leadMinutes));
+            next.SetNamedValue(L"CalendarSync", merged);
+            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+            if (!testPipe()) {
+                calendarSync.triggerRefresh(cur, calendarSourcesFromJson(config, directory, false), directory, true);
+            }
+        } else if (command==L"calendarRefresh") {
+            auto calCfg = calendarConfigFromJson(config);
+            if (!testPipe()) {
+                calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory, false), directory, true);
+            }
+            replyMsg = L"已触发日历同步";
+        } else if (command==L"calendarSourceAdd") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto idW = clean(field(value, L"id"), 64);
+            auto nameW = clean(field(value, L"name"), 80);
+            auto urlW = clean(field(value, L"url"), 2048);
+            auto kindW = clean(field(value, L"kind", L"ics"), 16);
+            auto userW = clean(field(value, L"username"), 160);
+            auto enVal = value.TryLookup(L"enabled");
+            bool srcEnabled = (!enVal || enVal.ValueType() != JsonValueType::Boolean) ? true : enVal.GetBoolean();
+
+            std::string idUtf8 = wideToUtf8Model(idW);
+            std::string urlUtf8 = wideToUtf8Model(urlW);
+            auto kindOpt = calendar::parseSourceKind(wideToUtf8Model(kindW));
+            require(calendar::isValidSourceId(idUtf8), L"日历源 ID 无效");
+            require(!nameW.empty(), L"日历源名称不能为空");
+            require(kindOpt.has_value(), L"日历源类型必须为 ics、caldav 或 file");
+            std::string urlErr;
+            if (*kindOpt == calendar::SourceKind::LocalFile) {
+                if (!calendar::validateLocalIcsPath(urlUtf8, &urlErr)) {
+                    throw L"本地 .ics 日历文件无效或不存在";
+                }
+            } else {
+                urlUtf8 = calendar::normalizeCalendarUrl(urlUtf8);
+                urlW = utf8ToWideModel(urlUtf8);
+                if (!calendar::validateCalendarUrl(urlUtf8, &urlErr)) {
+                    throw L"日历地址不安全或无效（仅允许公网 https:// 或 webcal:// 地址）";
+                }
+            }
+
+            auto next = Object::Parse(config.Stringify());
+            Array updated;
+            if (auto listVal = next.TryLookup(L"CalendarSources"); listVal && listVal.ValueType() == JsonValueType::Array) {
+                for (const auto& item : listVal.GetArray()) {
+                    if (item.ValueType()==JsonValueType::Object && field(item.GetObject(), L"id")!=idW) {
+                        updated.Append(item);
+                    }
+                }
+            }
+            require(updated.Size() < calendar::kMaxCalendarSources, L"最多可配置 16 个日历源");
+
+            // 若随命令传入凭据，立即使用 Windows DPAPI 加密落盘并立即安全清零临时内存，绝不写入 settings.json
+            if (auto secretW = field(value, L"secret"); !secretW.empty() && !directory.empty()) {
+                std::string secretUtf8 = wideToUtf8Model(secretW);
+                std::string credErr;
+                bool saved = calendar::saveCalendarCredentialDpapi(directory, idUtf8, wideToUtf8Model(userW), secretUtf8, &credErr);
+                if (!secretUtf8.empty()) SecureZeroMemory(secretUtf8.data(), secretUtf8.size());
+                if (!secretW.empty()) SecureZeroMemory(secretW.data(), secretW.size() * sizeof(wchar_t));
+                require(saved, L"日历凭据 DPAPI 加密保存失败");
+            }
+
+            Object entry;
+            entry.SetNamedValue(L"id", str(idW));
+            entry.SetNamedValue(L"name", str(nameW));
+            entry.SetNamedValue(L"url", str(urlW));
+            entry.SetNamedValue(L"kind", str(utf8ToWideModel(calendar::sourceKindToString(*kindOpt))));
+            if (!userW.empty()) entry.SetNamedValue(L"username", str(userW));
+            entry.SetNamedValue(L"enabled", flag(srcEnabled));
+            updated.Append(entry);
+            next.SetNamedValue(L"CalendarSources", updated);
+            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+            if (!testPipe() || *kindOpt == calendar::SourceKind::LocalFile) {
+                auto calCfg = calendarConfigFromJson(config);
+                if (testPipe() && *kindOpt == calendar::SourceKind::LocalFile) {
+                    calendarSync.syncOnceForTesting(calCfg, calendarSourcesFromJson(config, directory, false), directory, unixNowModel());
+                } else {
+                    calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory, false), directory, true);
+                }
+            }
+            replyMsg = L"已保存日历源";
+        } else if (command==L"calendarSourceRemove") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto idW = clean(field(value, L"id"), 64);
+            require(!idW.empty(), L"缺少日历源 ID");
+            auto next = Object::Parse(config.Stringify());
+            Array updated;
+            if (auto listVal = next.TryLookup(L"CalendarSources"); listVal && listVal.ValueType() == JsonValueType::Array) {
+                for (const auto& item : listVal.GetArray()) {
+                    if (item.ValueType()==JsonValueType::Object && field(item.GetObject(), L"id")!=idW) {
+                        updated.Append(item);
+                    }
+                }
+            }
+            next.SetNamedValue(L"CalendarSources", updated);
+            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+            calendarSync.removeSource(wideToUtf8Model(idW), directory);
+            replyMsg = L"已移除日历源";
+        }
+        response.SetNamedValue(L"calendarSync", calendarSnapshotJson(calendarSync, config, testPipe() ? Path{} : directory));
+        response.SetNamedValue(L"message", str(replyMsg));
     } else if (command==L"mailOtp") {
         auto code = clean(field(value,L"code"),16);
         auto sender = clean(field(value,L"from",L"邮箱验证码"),80);
@@ -1975,6 +3430,20 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             notice.detail = L"邮箱验证码 · 点击复制";
             noticeKind = L"notice";
             noticeUntil = GetTickCount64()+8000;
+            track(L"notice",notice);
+        }
+    } else if (command==L"mailNotify") {
+        auto sender = clean(field(value,L"from",L"新邮件"),80);
+        auto subject = clean(field(value,L"subject",L"收到一封新邮件"),120);
+        auto account = clean(field(value,L"account"),80);
+        if (!subject.empty() && config.GetNamedBoolean(L"MailExtensionEnabled") && allowAlerts()) {
+            notice = Activity{};
+            notice.card = Card::notice;
+            notice.title = sender;
+            notice.value = L"新邮件";
+            notice.detail = account.empty() ? subject : (subject + L" · " + account);
+            noticeKind = L"notice";
+            noticeUntil = GetTickCount64()+6000;
             track(L"notice",notice);
         }
     } else if (command==L"widgetAdd" || command==L"widgetUpdate" || command==L"widgetRemove" ||
@@ -2257,16 +3726,29 @@ void Model::input() {
                 publish(false);
             }
             else if (event.command==L"sideDockSnap") {
-                if (!config.GetNamedBoolean(L"Floating", false) && config.GetNamedBoolean(L"dragToSideDock", true)) {
-                    auto sd = config.GetNamedObject(L"sideDock", Object{});
-                    sd.SetNamedValue(L"edge", str(event.id == L"Right" ? L"Right" : L"Left"));
-                    if (event.revision >= 0.0 && event.revision <= 1.0) sd.SetNamedValue(L"yRatio", num(event.revision));
-                    config.SetNamedValue(L"sideDock", sd);
-                    config.SetNamedValue(L"dockMode", str(L"Side"));
-                    config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
-                    if (!directory.empty()) saveJson(directory/L"settings.json", config);
-                    publish(true);
+                auto sd = config.GetNamedObject(L"sideDock", Object{});
+                sd.SetNamedValue(L"edge", str(event.id == L"Right" ? L"Right" : L"Left"));
+                if (event.revision >= 0.0 && event.revision <= 1.0) sd.SetNamedValue(L"yRatio", num(event.revision));
+                config.SetNamedValue(L"sideDock", sd);
+                config.SetNamedValue(L"dockMode", str(L"Side"));
+                config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
+                config.SetNamedValue(L"Floating", flag(false));
+                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                publish(true);
+            }
+            else if (event.command==L"taskbarSnap") {
+                config.SetNamedValue(L"dockMode", str(L"Taskbar"));
+                config.SetNamedValue(L"TaskbarModeEnabled", flag(true));
+                config.SetNamedValue(L"Floating", flag(false));
+                if (event.revision >= 0.0 && event.revision <= 100.0) {
+                    const double pct = std::clamp(event.revision, 0.0, 100.0);
+                    config.SetNamedValue(L"TaskbarPosition", num(pct));
+                    auto tb = config.GetNamedObject(L"taskbar", Object{});
+                    tb.SetNamedValue(L"positionPct", num(pct));
+                    config.SetNamedValue(L"taskbar", tb);
                 }
+                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                publish(true);
             }
             else if (event.command==L"sideDockDetach" || event.command==L"sideDockToTop") {
                 config.SetNamedValue(L"dockMode", str(L"Top"));
@@ -2292,25 +3774,132 @@ void Model::input() {
                 publish(false);
             }
             else if (event.command==L"activateApp") {
-                if (!testPipe() && !event.id.empty()) activateApplication(event.id);
+                if (!testPipe() && !event.id.empty()) {
+                    auto imRes = imAggregator.focusByAppOrId(event.id);
+                    if (!imRes.success) activateApplication(event.id);
+                }
             }
             else if (event.command==L"favoriteTrack") {
                 if (!testPipe()) {
                     if (auto live = server.live.load()) favoriteNeteaseTrack(live->title, live->source, true);
                 }
             }
+            else if (event.command==L"shelfDragHover") {
+                auto en = config.TryLookup(L"FileShelfEnabled");
+                if (!en || en.ValueType() != JsonValueType::Boolean || en.GetBoolean()) {
+                    const bool entering = (event.id == L"1");
+                    if (entering) {
+                        if (!shelfDragHover) shelfPrevSelected = selected;
+                        shelfDragHover = true;
+                        selected = L"shelf:main";
+                    } else {
+                        shelfDragHover = false;
+                        if (fileShelf.items().empty() && selected == L"shelf:main") {
+                            selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                        }
+                    }
+                    publish(true);
+                    SetEvent(server.wake.value);
+                }
+            }
+            else if (event.command==L"shelfRemove") {
+                if (!event.id.empty()) {
+                    try {
+                        fileShelf.remove(event.id);
+                        if (fileShelf.items().empty() && !shelfDragHover && selected == L"shelf:main") {
+                            selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                        }
+                        publish(true);
+                        SetEvent(server.wake.value);
+                    } catch (const wchar_t* message) { error = message; }
+                      catch (...) {}
+                }
+            }
+            else if (event.command==L"shelfClear") {
+                try {
+                    fileShelf.clear();
+                    if (!shelfDragHover && selected == L"shelf:main") {
+                        selected = shelfPrevSelected.empty() ? L"music" : shelfPrevSelected;
+                    }
+                    publish(true);
+                    SetEvent(server.wake.value);
+                } catch (const wchar_t* message) { error = message; }
+                  catch (...) {}
+            }
+            else if (event.command==L"shelfDrop") {
+                auto en = config.TryLookup(L"FileShelfEnabled");
+                if (!en || en.ValueType() != JsonValueType::Boolean || en.GetBoolean()) {
+                    try {
+                        fileShelf.addPath(event.id);
+                        shelfDragHover = false;
+                        selected = L"shelf:main";
+                        publish(true);
+                        SetEvent(server.wake.value);
+                    } catch (const wchar_t* message) { error = message; }
+                      catch (...) {}
+                }
+            }
+            else if (event.command==L"clipboardUpdate") {
+                auto en = config.TryLookup(L"ClipboardHistoryEnabled");
+                if (en && en.ValueType() == JsonValueType::Boolean && en.GetBoolean() && !testPipe()) {
+                    auto res = clipboardHistory.captureFromSystemClipboard(window);
+                    if (res.captured) {
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
+                }
+            }
             else if (event.command==L"pluginCardClick") {
                 auto separator = event.id.find(L'/');
-                if (separator == Text::npos || selected != L"plugin:"+event.id.substr(0,separator)) continue;
-                value.SetNamedValue(L"pluginId",str(event.id.substr(0,separator)));
+                if (separator == Text::npos) continue;
+                const auto cardKey = event.id.substr(0, separator);
+                const auto actionKey = event.id.substr(separator + 1);
+                if (cardKey == L"shelf:main" || cardKey == L"clipboard:main" || cardKey == L"inbox:main") {
+                    if (selected != cardKey) continue;
+                    try {
+                        if (cardKey == L"shelf:main") {
+                            if (actionKey == L"clear") fileShelf.clear();
+                            else if (actionKey.starts_with(L"open:")) fileShelf.openItem(actionKey.substr(5));
+                            else if (actionKey.starts_with(L"reveal:")) fileShelf.revealItem(actionKey.substr(7));
+                            else if (actionKey.starts_with(L"drag:")) {
+                                auto paths = fileShelf.collectDraggablePaths(actionKey.substr(5));
+                                if (!paths.empty()) {
+                                    server.pendingShelfDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+                                    PostMessageW(window, Settings::shelfDragStart, 0, 0);
+                                }
+                            }
+                        } else if (cardKey == L"clipboard:main") {
+                            if (actionKey == L"clear") clipboardHistory.clear(false);
+                            else if (actionKey.starts_with(L"copy:")) clipboardHistory.copyBackToSystemClipboard(actionKey.substr(5), window);
+                            else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
+                            else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
+                        } else if (cardKey == L"inbox:main") {
+                            if (actionKey == L"clear") notificationInbox.clear();
+                            else if (actionKey == L"markAllRead") notificationInbox.markAllRead();
+                            else if (actionKey == L"refresh") notificationInbox.syncFromNotifications(notifications);
+                            else if (actionKey.starts_with(L"markRead:")) notificationInbox.markRead(actionKey.substr(9), true);
+                            else if (actionKey.starts_with(L"copyCode:")) notificationInbox.invokeAction(actionKey.substr(9), L"copyCode", window, !testPipe());
+                            else if (actionKey.starts_with(L"remove:")) notificationInbox.remove(actionKey.substr(7));
+                        }
+                        extensionFeedback = L"操作已完成";
+                    } catch (const wchar_t* message) { extensionFeedback = message; }
+                      catch (...) { extensionFeedback = L"操作失败"; }
+                    extensionFeedbackId = cardKey;
+                    extensionFeedbackUntil = GetTickCount64()+2600;
+                    publish(false);
+                    SetEvent(server.wake.value);
+                    continue;
+                }
+                if (selected != L"plugin:"+cardKey) continue;
+                value.SetNamedValue(L"pluginId",str(cardKey));
                 value.SetNamedValue(L"surface",str(L"island"));
-                value.SetNamedValue(L"actionId",str(event.id.substr(separator+1)));
+                value.SetNamedValue(L"actionId",str(actionKey));
                 try {
                     dispatch(L"pluginActionInvoke",value,response);
                     extensionFeedback = L"操作已提交";
                 } catch (const wchar_t* message) { extensionFeedback = message; }
                   catch (...) { extensionFeedback = L"插件操作失败"; }
-                extensionFeedbackId = L"plugin:" + event.id.substr(0,separator);
+                extensionFeedbackId = L"plugin:" + cardKey;
                 extensionFeedbackUntil = GetTickCount64()+2600;
                 publish(false);
                 SetEvent(server.wake.value);
@@ -2328,6 +3917,50 @@ void Model::input() {
                 server.tier = 2;
                 publish(false);
                 SetEvent(server.wake.value);
+            }
+            else if (event.command==L"aiSessionAction") {
+                auto separator = event.id.rfind(L'/');
+                if (separator == Text::npos || separator == 0) continue;
+                auto sid = event.id.substr(0, separator);
+                auto act = event.id.substr(separator + 1);
+                if (act == L"jump") {
+                    value.SetNamedValue(L"sessionId", str(sid));
+                    dispatch(L"aiSessionFocus", value, response);
+                } else {
+                    value.SetNamedValue(L"sessionId", str(sid));
+                    if (act.starts_with(L"opt:")) {
+                        size_t idx = 0;
+                        try { idx = std::stoul(act.substr(4)); } catch (...) { idx = 0; }
+                        std::wstring chosen;
+                        if (auto sess = aiSessions.findSession(winrt::to_string(sid))) {
+                            if (idx < sess->options.size()) {
+                                chosen = Text(winrt::to_hstring(sess->options[idx].label));
+                            }
+                        }
+                        value.SetNamedValue(L"action", str(L"reply"));
+                        value.SetNamedValue(L"reply", str(chosen.empty() ? act : chosen));
+                    } else if (act == L"skip") {
+                        value.SetNamedValue(L"action", str(L"reject"));
+                        value.SetNamedValue(L"reply", str(L"skipped"));
+                    } else {
+                        value.SetNamedValue(L"action", str(act));
+                    }
+                    try {
+                        dispatch(L"aiSessionRespond", value, response);
+                    } catch (const wchar_t* message) {
+                        extensionFeedbackId = L"ai_session:" + sid;
+                        extensionFeedback = message;
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
+                }
+            }
+            else if (event.command==L"aiSessionFocus") {
+                if (!event.id.empty()) {
+                    value.SetNamedValue(L"sessionId", str(event.id));
+                    dispatch(L"aiSessionFocus", value, response);
+                }
             }
             else if (event.command==L"apiDisplayChoice") {
                 auto separator = event.id.rfind(L'/');
@@ -2381,6 +4014,7 @@ void Model::input() {
 }
 
 void Model::flush() {
+    imAggregator.stopWorker();
     if (dirtyTimers && focus.timers.error.empty()) {
         focus.timers.commit(focus.timers.items);
         dirtyTimers = false;
@@ -2397,7 +4031,12 @@ void Model::tick() {
     auto tickTime = GetTickCount64();
     bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
     if (feedbackExpired) extensionFeedbackUntil = 0;
-    if (extensions.refresh(tickTime) || feedbackExpired) {
+    const bool pluginCardsChanged = pluginCards.refresh(tickTime);
+    if (extensions.refresh(tickTime) || pluginCardsChanged || feedbackExpired) {
+        publish(false);
+        SetEvent(server.wake.value);
+    }
+    if (aiSessionsDirty.exchange(false, std::memory_order_relaxed)) {
         publish(false);
         SetEvent(server.wake.value);
     }
@@ -2423,6 +4062,21 @@ void Model::tick() {
     }
     if (weather.poll(now,production)) changed = true;
     for (auto& [city,source] : otherCities) if (source.poll(now,production)) changed = true;
+    {
+        auto calCfg = calendarConfigFromJson(config);
+        const int64_t nowUnix = unixNowModel();
+        // 零主线程磁盘 IO：仅在无锁周期到期时才构造源列表并唤醒后台线程
+        if (production && calendarSync.shouldPoll(calCfg, nowUnix)) {
+            calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory, false), directory, false);
+        }
+        if (now - lastCalendarTick >= 1000) {
+            lastCalendarTick = now;
+            bool nowActive = calCfg.enabled && calendarSync.activeCountdown(calCfg, nowUnix).has_value();
+            if (nowActive || hasActiveCalendar) {
+                changed = true;
+            }
+        }
+    }
     // 按需硬件遥测采样：仅在岛可见且相关模块开启时采集，磁盘 PDH 严格按需
     const bool islandVisible = enabled && !server.manual && !server.fullscreen && !server.locked;
     bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false, wantMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
@@ -2474,6 +4128,7 @@ void Model::tick() {
     }
     if (allow && production && config.GetNamedBoolean(L"NotificationsEnabled")) notifications.poll(config,now);
     else notifications.stop();
+    notificationInbox.syncFromNotifications(notifications);
     devices.poll(window,config,allow && production,now);
     if (allow && !noticeUntil && !transitions.empty()) {
         auto found = std::ranges::find_if(transitions,[&](const auto& item){return selected==L"timer:"+item.id;});
@@ -2517,13 +4172,70 @@ void Model::tick() {
         track(L"notice",notice);
         changed = true;
     }
+    while (!notifications.imSignals.empty()) {
+        auto ev = std::move(notifications.imSignals.front());
+        notifications.imSignals.pop_front();
+        auto ing = imAggregator.ingest(ev);
+        if (ing.shouldProbeUia && production) {
+            imAggregator.requestUiaProbeAsync(ing.conversationId, static_cast<int64_t>(now));
+        }
+        if (ing.shouldPopup && allow && !phase && !noticeUntil) {
+            if (auto conv = imAggregator.findConversation(ing.conversationId)) {
+                Activity card;
+                card.card = Card::notice;
+                card.id = conv->id;
+                card.title = (conv->sender.empty() || conv->sender == conv->platformName)
+                    ? conv->platformName
+                    : (conv->platformName + L" · " + conv->sender);
+                card.detail = !conv->body.empty()
+                    ? conv->body
+                    : (conv->unreadCount > 1 ? (L"有 " + std::to_wstring(conv->unreadCount) + L" 条未读消息") : L"收到新消息");
+                card.value = tasks.now;
+                notice = std::move(card);
+                noticeKind = L"notice";
+                noticeUntil = now + 5000;
+                // 隐私保护：IM 聊天正文严禁落盘 history.json（allowRecord = false）
+                track(L"notice", notice, false);
+                changed = true;
+            }
+        }
+    }
+    if (auto uiaUpdated = imAggregator.pollUiaUpdates(); !uiaUpdated.empty()) {
+        for (const auto& cid : uiaUpdated) {
+            if (noticeKind == L"notice" && notice.id == cid) {
+                if (auto conv = imAggregator.findConversation(cid); conv && !conv->body.empty()) {
+                    notice.title = (conv->sender.empty() || conv->sender == conv->platformName)
+                        ? conv->platformName
+                        : (conv->platformName + L" · " + conv->sender);
+                    notice.detail = conv->body;
+                }
+            } else if (allow && !phase && !noticeUntil) {
+                if (auto conv = imAggregator.findConversation(cid); conv && !conv->body.empty()) {
+                    Activity card;
+                    card.card = Card::notice;
+                    card.id = conv->id;
+                    card.title = (conv->sender.empty() || conv->sender == conv->platformName)
+                        ? conv->platformName
+                        : (conv->platformName + L" · " + conv->sender);
+                    card.detail = conv->body;
+                    card.value = tasks.now;
+                    notice = std::move(card);
+                    noticeKind = L"notice";
+                    noticeUntil = now + 5000;
+                    track(L"notice", notice, false);
+                }
+            }
+        }
+        changed = true;
+    }
     auto hint = system.poll(production && enabled && !server.manual && server.osdEnabled && !server.locked && !server.fullscreen);
     if (!hint.empty()) {
+        const bool isMic = (hint == L"mic" || hint == L"micMuted" || hint == L"micLive");
         notice = Activity{};
         notice.card = Card::notice;
-        notice.title = hint==L"mic" ? L"麦克风" : L"触控板";
-        notice.running = hint==L"mic" ? *system.microphone : *system.touchpad;
-        notice.value = hint==L"mic" ? (*system.microphone ? L"已静音" : L"未静音") : (*system.touchpad ? L"已开启" : L"已关闭");
+        notice.title = isMic ? L"麦克风" : L"触控板";
+        notice.running = isMic ? system.microphone.value_or(false) : system.touchpad.value_or(false);
+        notice.value = isMic ? (notice.running ? L"已静音" : L"未静音") : (notice.running ? L"已开启" : L"已关闭");
         notice.detail = L"系统状态";
         noticeKind = L"osdPreview";
         noticeUntil = now+2500;

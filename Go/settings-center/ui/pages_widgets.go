@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/desktop"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
@@ -250,8 +251,21 @@ var widgetSizes = []struct {
 	{"large", "特大", 340, 340},
 }
 
-// widgetKindDefaultSize mirrors Kind::default_size: the six square-first kinds open
-// at 1×1, everything else at 2×1.
+func widgetSizeOptions(kind string) int {
+	switch kind {
+	case "clock", "calendar", "weather", "music", "system", "systemPro", "todos", "note", "worldClock", "aiQuota", "photoFrame", "appFolder", "plugin":
+		return len(widgetSizes)
+	}
+	return 2
+}
+
+func resolvedWidgetSize(kind, size string) string {
+	if size == "large" || size == "Large" || size == "4x4" {
+		return widgetSizes[widgetSizeOptions(kind)-1].key
+	}
+	return size
+}
+
 func widgetKindDefaultSize(kind string) string {
 	switch kind {
 	case "clock", "calendar", "photoFrame", "analogClock", "activityRings", "appFolder", "volumeSlider":
@@ -381,17 +395,18 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 	}
 
 	colGap := float32(26)
-	leftW := (w - 48 - colGap) / 2
+	leftW := desktop.Grid{Width: w, Left: 24, Right: 24, Gap: colGap, Columns: 2}.Resolve().Width
 	rightX := x + 24 + leftW + colGap
 	rightW := w - 24 - (rightX - x)
 
-	Label(c, "尺寸规格（Apple 半格网格 · R38）", x+24, y+106, 12, s.OnSurface, true, leftW)
-	cardW := (leftW - 20) / 3
-	for i, sz := range widgetSizes {
+	Label(c, "组件尺寸", x+24, y+106, 12, s.OnSurface, true, leftW)
+	count := widgetSizeOptions(selectedKind)
+	cardW := desktop.Grid{Width: leftW, Gap: 10, Columns: uint32(count)}.Resolve().Width
+	for i, sz := range widgetSizes[:count] {
 		sz := sz
 		bx := x + 24 + float32(i)*(cardW+10)
 		by := y + 128
-		selected := a.widgetLibrarySize() == sz.key
+		selected := resolvedWidgetSize(selectedKind, a.widgetLibrarySize()) == sz.key
 		card := ui.ButtonBase(c).Key("wl-size-" + sz.key).Absolute().Left(bx).Top(by).Width(cardW).Height(80).
 			Radius(12).Background(Col(s.High)).Label(sz.label + " " + widgetSizeGrid(sz.key)).Cursor(ui.CursorPointer)
 		if selected {
@@ -433,7 +448,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 		})
 	Label(c, fmt.Sprintf("%d%%", int(math.Round(opacity*100))), rightX+rightW-40, y+176, 11, s.OnSurfaceVariant, true, 36)
 
-	Label(c, "右键编辑数值与外观，拖动可调整位置", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
+	Label(c, "拖动松开后自动对齐，右键可整理当前屏幕", x+24, y+panelH-36, 11, s.OnSurfaceVariant, false, w-260)
 	if w >= 560 {
 		Label(c, selectedLabel, x+w-24-132-12-160, y+panelH-68, 10.5, s.OnSurfaceVariant, false, 160)
 	}
@@ -444,7 +459,7 @@ func (a *App) widgetLibraryPanel(c *ui.Context, p *Palette, x, y, w float32) flo
 				return
 			}
 			a.command("widgetAdd", map[string]any{
-				"kind": kind, "size": a.widgetLibrarySize(), "style": "original",
+				"kind": kind, "size": resolvedWidgetSize(kind, a.widgetLibrarySize()), "style": "original",
 				"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
 			})
 		})
@@ -462,11 +477,11 @@ func boolColor(flag bool, a, b uint32) uint32 {
 func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	Label(c, "两档材质对比", x, y, 14, s.OnSurface, true, w)
-	Label(c, "切换下方组件的预览外观。", x, y+24, 11, s.OnSurfaceVariant, false, w)
+	Label(c, "选择深浅底色，组件会根据内容调整色调。", x, y+24, 11, s.OnSurfaceVariant, false, w)
 	top := y + 44
 	stageH := float32(122)
 	pad := float32(0)
-	cardW := (w - pad*2 - 12) / 2
+	cardW := desktop.Grid{Width: w, Left: pad, Right: pad, Gap: 12, Columns: 2}.Resolve().Width
 	cardTop := top + 10
 	cardH := float32(102)
 	type swatch struct {
@@ -493,9 +508,13 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 			a.setWidgetLibraryValue("_material", sw.mat)
 		}
 		btn.Children(func() {
-			Label(c, a.now60().Format("15:04"), 16, 10, 27, sw.ink, true, cardW-44).IgnoreInput(true)
-			Label(c, widgetMaterialLabel(sw.mat), 16, 51, 13, sw.ink, true, cardW-32).IgnoreInput(true)
-			Label(c, widgetMaterialEnglish(sw.mat), 16, 73, 11, sw.sub, false, cardW-32).IgnoreInput(true)
+			labelX := float32(16)
+			if cardW >= 224 && a.Win != nil {
+				a.widgetPreviewWithMaterial(c, "clock", "small", sw.mat, 8, 8, 86, 86)
+				labelX = 106
+			}
+			Label(c, widgetMaterialLabel(sw.mat), labelX, 28, 14, sw.ink, true, cardW-labelX-16).IgnoreInput(true)
+			Label(c, widgetMaterialEnglish(sw.mat), labelX, 53, 11, sw.sub, false, cardW-labelX-16).IgnoreInput(true)
 			if on {
 				ui.Box(c).Absolute().Left(cardW - 26).Top(10).Width(16).Height(16).Radius(8).
 					Background(Col(0x0088FF)).IgnoreInput(true)
@@ -1341,7 +1360,7 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		}
 		id, _ := widget["id"].(string)
 		kind := stateString(widget, "", "kind")
-		size := stateString(widget, "medium", "size")
+		size := resolvedWidgetSize(kind, stateString(widget, "medium", "size"))
 		curMat := normalizeWidgetMaterial(stateString(widget, "", "material"), a.Prefs.Dark)
 		opacity := 1.0
 		if v, ok := stateFloat(widget, "opacity"); ok {
@@ -1369,7 +1388,7 @@ func (a *App) widgetRows(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		Switch(c, p, "显示桌面组件 "+id, x+w-78, y+18, !hidden, func() {
 			a.command("widgetUpdate", map[string]any{"id": id, "hidden": !hidden})
 		})
-		for i, sz := range widgetSizes {
+		for i, sz := range widgetSizes[:widgetSizeOptions(kind)] {
 			sz := sz
 			Chip(c, p, "wr-"+id+sz.key, x+22+float32(i)*78, y+82, 72, 32, sz.label,
 				size == sz.key, func() {

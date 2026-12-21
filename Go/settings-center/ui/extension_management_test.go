@@ -79,7 +79,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	reminders["hydration"] = map[string]any{"enabled": true}
 	a.ApplyPacket(packet, true, "")
 	tt.Frame()
-	if err := tt.Click("喝水提醒"); err != nil {
+	if err := tt.Click("健康提醒"); err != nil {
 		t.Fatal(err)
 	}
 	if a.Page != PageHydration60 {

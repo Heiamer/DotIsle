@@ -1,0 +1,9 @@
+// Generated from the same two-column (light, dark) atlas embedded in the Go center.
+namespace {
+BYTE quotaPng[] = {
+@quota_bytes@
+};
+constexpr unsigned quotaRows = @quota_rows@;
+constexpr struct { const wchar_t* id; unsigned row; } quotaProviders[] = {
+@quota_ids@};
+}

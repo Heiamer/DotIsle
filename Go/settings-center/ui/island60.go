@@ -344,7 +344,7 @@ func (a *App) syncIslandNative60(d *islandDraft60) {
 }
 
 func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
-	Button60(c, t, "重置默认", right-210, 16, 96, 32, "重置默认", "", 1, true, func() {
+	Button60(c, t, "重置默认", right-216, 18, 96, 34, "重置默认", "", 1, true, func() {
 		d := a.islandDraft
 		d.sizeMode = "classic"
 		d.topGap = 3
@@ -356,25 +356,140 @@ func (a *App) islandHeader60(c *ui.Context, t *tokens60, right float32) {
 		d.dirty = true
 		a.islandDraft = d
 	})
-	Button60(c, t, "应用更改", right-106, 16, 106, 32, "应用更改", "", 0, true, a.applyIsland60)
+	Button60(c, t, "应用更改", right-110, 18, 110, 34, "应用更改", "", 0, true, a.applyIsland60)
 }
 
 func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 	a.ensureIslandDraft60()
 	t := theme60(&a.Palette)
+	const verticalGap float32 = 16
+	const columnGap float32 = 16
+	cursor := y
+
+	// 分区 1：新手快速上手与交互速查（直击 Issue #30 痛点：解决初次上手懵懂与找不到教程问题）
+	cursor = couiCategory60(c, &t, "快速上手与交互指南", x, cursor, w)
+	cursor = a.islandQuickGuide60(c, &t, x, cursor, w) + verticalGap
+
+	// 分区 2：灵动岛实时预览与屏幕小条
+	cursor = couiCategory60(c, &t, "灵动岛实时预览与屏幕常驻", x, cursor, w)
 	previewH := float32(208)
-	verticalGap := float32(16)
-	columnGap := float32(16)
+	a.islandPreviewCard60(c, &t, x, cursor, w, previewH)
+	cursor += previewH + verticalGap
+	cursor = a.islandPersistent60(c, &t, x, cursor, w) + verticalGap
+
+	// 分区 3：媒体播放与实时状态（从原概览页拆入，与灵动岛自然联动）
+	cursor = couiCategory60(c, &t, "媒体播放与系统状态", x, cursor, w)
+	const mediaH float32 = 246
+	if w >= 720 {
+		musicW := (w - columnGap) * 580 / 950
+		statusW := w - columnGap - musicW
+		a.musicCard60(c, &t, x, cursor, musicW, mediaH)
+		a.islandLiveStatusCard60(c, &t, x+musicW+columnGap, cursor, statusW, mediaH)
+		cursor += mediaH + verticalGap
+	} else {
+		a.musicCard60(c, &t, x, cursor, w, mediaH)
+		cursor += mediaH + verticalGap
+		a.islandLiveStatusCard60(c, &t, x, cursor, w, mediaH)
+		cursor += mediaH + verticalGap
+	}
+
+	// 分区 4：形态外观与上岛模块编排
+	cursor = couiCategory60(c, &t, "外观样式与模块编排", x, cursor, w)
 	lowerH := float32(450)
 	leftW := (w - columnGap) * 570 / 950
 	rightW := w - columnGap - leftW
-	a.islandPreviewCard60(c, &t, x, y, w, previewH)
-	// 屏幕小条紧跟预览，打开灵动岛页就能看到，不用往下翻才知道还有设置。
-	persistentY := y + previewH + verticalGap
-	lowerY := a.islandPersistent60(c, &t, x, persistentY, w) + verticalGap
-	a.islandAppearance60(c, &t, x, lowerY, leftW, lowerH)
-	a.islandModules60(c, &t, x+leftW+columnGap, lowerY, rightW, lowerH)
-	return lowerY + lowerH
+	a.islandAppearance60(c, &t, x, cursor, leftW, lowerH)
+	a.islandModules60(c, &t, x+leftW+columnGap, cursor, rightW, lowerH)
+	return cursor + lowerH
+}
+
+// islandQuickGuide60 渲染 COUI 17 风格的新手速查与实操引导卡（支持展开/收起）。
+func (a *App) islandQuickGuide60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	if a.guideCollapsed60 {
+		const compactH float32 = 60
+		card60(c, t, x, y, w, compactH, themes.RadiusCard60)
+		ui.Box(c).Absolute().Left(x + 18).Top(y + 14).Width(32).Height(32).Radius(16).
+			Background(Col(t.rowActive)).IgnoreInput(true).Children(func() {
+			icon60(c, "play_arrow", 8, 8, 16, t.blue)
+		})
+		heading60(c, "交互速查与 30 秒实操教程", x+60, y+12, 14, t.text, max(120, w-290))
+		label60(c, "点击/悬停展开 · 滚轮切活动 · 拖向屏边贴边 · 右键隐藏", x+60, y+34, 12, t.secondary, 400, max(120, w-290)).Clip()
+		Button60(c, t, "展开指南", x+w-206, y+14, 78, 32, "展开指南", "", 1, true, func() {
+			a.guideCollapsed60 = false
+		})
+		Button60(c, t, "实操教程", x+w-120, y+14, 102, 32, "实操教程", "play_arrow", 0, true, func() {
+			a.startGestureTutorial()
+			a.Refresh()
+		})
+		return y + compactH
+	}
+
+	const guideH float32 = 166
+	card60(c, t, x, y, w, guideH, themes.RadiusCard60)
+	ui.Box(c).Absolute().Left(x + 20).Top(y + 18).Width(36).Height(36).Radius(18).
+		Background(Col(t.rowActive)).IgnoreInput(true).Children(func() {
+		icon60(c, "play_arrow", 10, 10, 16, t.blue)
+	})
+	heading60(c, "不知道怎么用？30 秒看懂点屿全部手势", x+66, y+16, 15, t.text, max(140, w-320))
+	label60(c, "所有修改实时生效于屏幕顶部灵动岛，点击右侧按钮可直接真机演练", x+66, y+38, 12, t.secondary, 400, max(140, w-320)).Clip()
+
+	Button60(c, t, "收起指南", x+w-226, y+18, 72, 34, "收起", "", 1, true, func() {
+		a.guideCollapsed60 = true
+	})
+	Button60(c, t, "开始 30 秒教程", x+w-146, y+18, 126, 34, "30 秒教程", "play_arrow", 0, true, func() {
+		a.startGestureTutorial()
+		a.Refresh()
+	})
+
+	steps := [3]struct {
+		badge, title, detail string
+		color                uint32
+	}{
+		{"① 展开控制", "点击或悬停顶部胶囊", "展开后可直接切歌、拖进度条、调音量或切换播放器", t.blue},
+		{"② 切换活动", "胶囊上滚动鼠标滚轮", "在音乐、番茄钟、待办与常驻微件间极速切换", t.focus},
+		{"③ 贴边与隐藏", "拖向屏边 / 右键隐藏", "拖到左右屏边变身侧边歌词岛；右键暂时收起防遮挡", t.green},
+	}
+	const gap float32 = 12
+	stepW := (w - 40 - gap*2) / 3
+	stepY := y + 68
+	const stepH float32 = 80
+	for i, step := range steps {
+		sx := x + 20 + float32(i)*(stepW+gap)
+		ui.Box(c).Absolute().Left(sx).Top(stepY).Width(stepW).Height(stepH).Radius(themes.RadiusInset60).
+			Background(Col(t.inset)).IgnoreInput(true)
+		chip60(c, t, step.badge, sx+12, stepY+10, 82, 22, step.color, false)
+		heading60(c, step.title, sx+12, stepY+36, 13, t.text, stepW-24)
+		label60(c, step.detail, sx+12, stepY+56, 12, t.secondary, 400, stepW-24).Clip()
+	}
+	return y + guideH
+}
+
+// islandLiveStatusCard60 承接原概览页的系统实时状态（天气、电池、连接）并提供直达常用设置的快捷胶囊。
+func (a *App) islandLiveStatusCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, themes.RadiusCard60)
+	heading60(c, "系统实时状态", x+20, y+18, 15, t.text, w-120)
+	Button60(c, t, "更多设置", x+w-92, y+14, 72, 28, "设置 ›", "", 2, true, func() {
+		a.openSettings(TabRoot)
+	})
+
+	// 复用原概览页实时状态主体（天气 / 电量 / 运行连接）
+	ui.Box(c).Absolute().Left(x + 16).Top(y + 52).Width(w - 32).Height(136).Radius(themes.RadiusInset60).
+		Background(Col(t.inset)).IgnoreInput(true)
+	a.statusBody60(c, t, x+16, y+52, w-32, 136)
+
+	// 底部快捷跳转胶囊：消除找不到音乐/通知/外观设置的困扰
+	btnY := y + h - 46
+	const gap float32 = 8
+	bw := (w - 32 - gap*2) / 3
+	Button60(c, t, "音乐与歌词设置", x+16, btnY, bw, 32, "音乐歌词", "", 1, true, func() {
+		a.openSettings(132)
+	})
+	Button60(c, t, "通知与提醒设置", x+16+bw+gap, btnY, bw, 32, "通知提醒", "", 1, true, func() {
+		a.openSettings(2)
+	})
+	Button60(c, t, "灵动岛高级设置", x+16+(bw+gap)*2, btnY, bw, 32, "高级设置", "", 1, true, func() {
+		a.openSettings(128)
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -580,14 +695,21 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 	st.prev = st.frac
 	st.hadPrev = true
 	knob.Children(func() {
-		trackY := (h - 4) / 2
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(4).Radius(2).Background(Col(t.inset)).IgnoreInput(true)
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w * float32(st.frac)).Height(4).Radius(2).Background(Col(t.blue)).IgnoreInput(true)
-		kx := float32(st.frac) * (w - 18)
-		knobDot := ui.Box(c).Absolute().Left(kx).Top((h - 18) / 2).Width(18).Height(18).Radius(9).Background(Col(0xFFFFFF)).IgnoreInput(true)
-		knobDot.Border(1, AlphaCol(0x000000, .08))
+		// COUI 17 招牌粗胶囊大滑块：饱满胶囊轨道 + 主题色胶囊填充 + 内嵌纯白带投影圆滑块
+		trackH := min(float32(24), max(float32(20), h))
+		trackY := (h - trackH) / 2
+		trackBg := uint32(0xE5E6E8)
+		if t.dark {
+			trackBg = 0x2C2C2E
+		}
+		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(Col(trackBg)).IgnoreInput(true)
+		fillW := trackH + float32(st.frac)*max(float32(0), w-trackH)
+		ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackH / 2).Background(Col(t.blue)).IgnoreInput(true)
+		dotSize := trackH - 6
+		kx := fillW - 3 - dotSize
+		knobDot := ui.Box(c).Absolute().Left(kx).Top(trackY + 3).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(Col(0xFFFFFF)).IgnoreInput(true)
 		if !t.dark {
-			knobDot.Shadow(0, 1, 4, 0, AlphaCol(0x111827, .18))
+			knobDot.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
 		}
 	})
 }

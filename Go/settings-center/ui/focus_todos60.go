@@ -22,14 +22,13 @@ func (a *App) currentGoTimer60() (goTimer, bool) {
 }
 
 func (a *App) focusTodosHeader60(c *ui.Context, t *tokens60, right float32) {
-	// §6.3 删除分段控件，改为文字按钮“本周概览 ›”与主按钮“+ 新建待办”，右缘对齐 right (<=1068)
-	addW := float32(112)
-	weekW := float32(96)
-	weekLabel := "本周概览 ›"
+	addW := float32(114)
+	weekW := float32(98)
+	weekLabel := "本周复盘 ›"
 	if a.focusView60 == 1 {
 		weekLabel = "返回今日 ›"
 	}
-	Button60(c, t, "本周概览", right-addW-12-weekW, 16, weekW, 32, weekLabel, "", 2, true, func() {
+	Button60(c, t, "本周概览", right-addW-12-weekW, 18, weekW, 34, weekLabel, "", 1, true, func() {
 		if a.focusView60 == 1 {
 			a.focusView60 = 0
 			a.todoFilter60 = 0
@@ -37,20 +36,40 @@ func (a *App) focusTodosHeader60(c *ui.Context, t *tokens60, right float32) {
 			a.focusView60 = 1
 		}
 	})
-	Button60(c, t, "新建待办", right-addW, 16, addW, 32, "新建待办", "add", 0, true, func() {
+	Button60(c, t, "新建待办", right-addW, 18, addW, 34, "新建待办", "add", 0, true, func() {
 		a.openTodoDialog("")
 	})
 }
 
 func (a *App) focusTodos60Page(c *ui.Context, x, y, w float32) float32 {
+	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
-	gap := float32(16)
+	const gap float32 = 16
+	cursor := y
+
+	// 分区 1：专注计时与待办清单（COUI 17 分类标题 + 双列 24dp 大圆角卡）
+	cursor = couiCategory60(c, &t, "专注计时与待办清单", x, cursor, w)
 	leftW := (w - gap) * 380 / 950
 	rightW := w - leftW - gap
 	const cardH = 670
-	a.focusSessionCard60(c, &t, x, y, leftW, cardH)
-	a.todoListCard60(c, &t, x+leftW+gap, y, rightW, cardH)
-	return y + cardH
+	a.focusSessionCard60(c, &t, x, cursor, leftW, cardH)
+	a.todoListCard60(c, &t, x+leftW+gap, cursor, rightW, cardH)
+	cursor += cardH + gap
+
+	// 分区 2：用机时长与日程日历（从原概览页完整拆入，与专注和待办形成闭环）
+	cursor = couiCategory60(c, &t, "用机时长与日程日历", x, cursor, w)
+	const lowerH float32 = 256
+	if w >= 720 {
+		usageW := (w - gap) * 560 / 950
+		calW := w - gap - usageW
+		a.usageCard60(c, &t, x, cursor, usageW, lowerH)
+		a.calendarCard60(c, &t, x+usageW+gap, cursor, calW, lowerH)
+		return cursor + lowerH
+	}
+	a.usageCard60(c, &t, x, cursor, w, lowerH)
+	cursor += lowerH + gap
+	a.calendarCard60(c, &t, x, cursor, w, lowerH)
+	return cursor + lowerH
 }
 
 // ---------------------------------------------------------------------------

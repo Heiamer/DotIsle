@@ -65,7 +65,7 @@ func (a *App) configuredWeatherCity() string {
 }
 
 func (a *App) maybePromptCity() {
-	if a.Shell60 && (a.Page != PageHome && a.Page != PageOverview60 || a.layoutEdit60) {
+	if a.Shell60 && (a.Page != PageIsland60 && a.Page != PageHome && a.Page != PageOverview60 || a.layoutEdit60) {
 		return
 	}
 	if !a.EnableCityPrompt || !a.centerVisible || !a.Connected || a.cityPromptAsked || a.cityPrompt != nil || a.mailOpen {

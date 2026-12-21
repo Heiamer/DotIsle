@@ -18,7 +18,7 @@ func main() {
 			panic(fmt.Sprintf("%s: %v %v", command, reply, err))
 		}
 		if command == "state" {
-			if reply["renderer"] != "Direct2D 1.1 POC" || reply["version"] != "5.6.2" || fmt.Sprint(reply["processId"]) != os.Args[1] || !island.SameDataDir(reply["dataDirectory"].(string), os.Args[2]) {
+			if reply["renderer"] != "Direct2D 1.1 POC" || reply["version"] != "5.6.3" || fmt.Sprint(reply["processId"]) != os.Args[1] || !island.SameDataDir(reply["dataDirectory"].(string), os.Args[2]) {
 				panic("unexpected state")
 			}
 		}

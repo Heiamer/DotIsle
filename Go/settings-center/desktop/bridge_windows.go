@@ -69,6 +69,39 @@ func load() error {
 	return nil
 }
 
+// Grid describes a content viewport with equal-width columns in logical units.
+type Grid struct {
+	Width, Height, Left, Right, Top, Bottom, Gap float32
+	Columns                                      uint32
+}
+
+type Bounds struct{ X, Width, Y, Height float32 }
+
+var nativeGrid = sync.OnceValue(func() *windows.Proc {
+	if load() != nil {
+		return nil
+	}
+	proc, _ := library.dll.FindProc("dotisle_surface_grid_v1")
+	return proc
+})
+
+// Resolve returns the first column and the clipped content height. Older
+// desktop DLLs can still open the center using the same equal-column rule.
+func (g Grid) Resolve() Bounds {
+	count := max(g.Columns, 1)
+	if proc := nativeGrid(); proc != nil {
+		input := [8]float32{g.Width, g.Left, g.Right, g.Gap, g.Height, g.Top, g.Bottom, 0}
+		var result Bounds
+		ok, _, _ := proc.Call(uintptr(unsafe.Pointer(&input)), uintptr(count), uintptr(unsafe.Pointer(&result)))
+		runtime.KeepAlive(input)
+		if ok != 0 {
+			return result
+		}
+	}
+	width := max(0, g.Width-g.Left-g.Right-float32(count-1)*g.Gap) / float32(count)
+	return Bounds{min(g.Left, g.Width), width, min(g.Top, g.Height), max(0, g.Height-g.Top-g.Bottom)}
+}
+
 // Preview draws a single library entry through the desktop card renderer.
 func Preview(value any) (image.Image, error) {
 	if err := load(); err != nil {
@@ -203,7 +236,7 @@ func (h *Host) start() error {
 				break
 			}
 			switch request.Command {
-			case "widgetUpdate", "widgetRemove", "pluginActionInvoke", "settings", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media":
+			case "widgetUpdate", "widgetRemove", "pluginActionInvoke", "settings", "todoComplete", "hydrationRecord", "timerCreate", "timerAction", "weatherRefresh", "widgetVolume", "media":
 				reply, err := island.Request(request.Command, request.Value)
 				if err != nil || reply["success"] != true {
 					fmt.Fprintln(os.Stderr, "桌面组件操作失败", request.Command, err, reply["message"])
