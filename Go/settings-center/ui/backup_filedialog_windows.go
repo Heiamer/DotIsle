@@ -1,0 +1,53 @@
+//go:build windows
+
+package ui
+
+import (
+	"syscall"
+	"unicode/utf16"
+	"unsafe"
+)
+
+const ofnOverwritePrompt = 0x00000002
+
+var procGetSaveFileName = comdlg32.NewProc("GetSaveFileNameW")
+
+// saveBackupFileDialog 打开 Windows 原生保存对话框，返回所选 .json 路径；取消返回空字符串。
+func saveBackupFileDialog(owner uintptr, title, filter, defaultName, initialDir string) string {
+	utf16Ptr := func(s string) *uint16 {
+		p, _ := syscall.UTF16PtrFromString(s)
+		return p
+	}
+	filterBuf := utf16.Encode([]rune(filter))
+	if len(filterBuf) < 2 || filterBuf[len(filterBuf)-1] != 0 || filterBuf[len(filterBuf)-2] != 0 {
+		filterBuf = append(filterBuf, 0, 0)
+	}
+	fileBuf := make([]uint16, 1024)
+	if defaultName != "" {
+		encoded := utf16.Encode([]rune(defaultName))
+		if len(encoded) < len(fileBuf) {
+			copy(fileBuf, encoded)
+		}
+	}
+	var initPtr *uint16
+	if initialDir != "" {
+		initPtr = utf16Ptr(initialDir)
+	}
+	defExt := utf16Ptr("json")
+	ofn := openFileName{
+		StructSize: uint32(unsafe.Sizeof(openFileName{})),
+		Owner:      owner,
+		Filter:     &filterBuf[0],
+		File:       &fileBuf[0],
+		MaxFile:    uint32(len(fileBuf)),
+		InitialDir: initPtr,
+		Title:      utf16Ptr(title),
+		DefExt:     defExt,
+		Flags:      ofnExplorer | ofnPathMustExist | ofnOverwritePrompt | ofnHideReadOnly,
+	}
+	r, _, _ := procGetSaveFileName.Call(uintptr(unsafe.Pointer(&ofn)))
+	if r == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(fileBuf)
+}

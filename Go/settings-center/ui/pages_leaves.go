@@ -67,8 +67,13 @@ func (a *App) leafToggles(c *ui.Context, p *Palette, x, y, w float32, rows []lea
 			settingSeparator(c, p, x+16, top, w-32)
 		}
 		settingToggleRow(c, p, row.key, row.title, row.detail, x+16, top, w-32, on, func() {
-			if row.key == wechatHintsKey && !on {
-				a.openWechatWarning()
+			if row.key == wechatHintsKey {
+				if !on {
+					a.openWechatWarning()
+					return
+				}
+				a.pushNative(row.key, false)
+				a.command("imConfigure", map[string]any{"wechat": false})
 				return
 			}
 			a.pushNative(row.key, !on)
@@ -616,8 +621,10 @@ func (a *App) notificationPrefsBody(c *ui.Context, p *Palette, x, y, w float32) 
 		a.command("notificationPreview", nil)
 	})
 	y = leafHeading(c, p, "消息灵动岛", x, y, w)
+	t60 := theme60(p)
+	y += a.imAggregatorCard60(c, &t60, x, y, w) + 16
 	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
-		{"微信", "默认关闭；确认警告后才启用任务栏闪烁提醒。", wechatHintsKey, false},
+		{"微信", "默认关闭；存在账号风控风险，开启前需阅读并确认风控警告。", wechatHintsKey, false},
 		{"飞书", "需在飞书中开启 Windows 系统通知。", "FeishuMessageHintsEnabled", true},
 		{"钉钉", "需在钉钉中开启 Windows 系统通知。", "DingTalkMessageHintsEnabled", true},
 		{"企业微信", "仅提醒有新消息，不读取聊天内容。", "WeComMessageHintsEnabled", true},
@@ -694,7 +701,7 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafHeading(c, p, "启动与窗口", x, y, w)
 	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
 		{"开机启动", "登录 Windows 后驻留托盘。", "AutoStart", true},
-		{"设置开场动画", "Rossela 字标落墨入场，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
+		{"设置开场动画", "全屏字符矩阵解码拼字并变身 Rossela 字标，随后淡入控制中心；点击可跳过。", "StartupSignatureEnabled", true},
 		{"开机问候", "启动时显示昨日用机时长和今日天气。", "StartupGreetingEnabled", true},
 	})
 	y = leafHeading(c, p, "天气与日常", x, y, w)
@@ -762,6 +769,7 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	}
 	Label(c, "换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
 	y += 148
+	y = a.backupSettingsSection(c, p, x, y, w)
 	return y
 }
 

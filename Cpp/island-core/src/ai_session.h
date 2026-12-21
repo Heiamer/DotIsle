@@ -1,0 +1,231 @@
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+namespace island::ai_session {
+
+enum class AgentKind {
+    Claude,
+    Codex,
+    Gemini,
+    Antigravity,
+    Cursor,
+};
+
+enum class SessionStatus {
+    Running,
+    Thinking,
+    ToolUse,
+    WaitingApproval,
+};
+
+enum class PromptKind {
+    None,
+    Permission,
+    Question,
+};
+
+struct QuestionOption {
+    std::string label;
+    std::string description;
+
+    bool operator==(const QuestionOption&) const = default;
+};
+
+struct RunningProcess {
+    uint32_t pid = 0;
+    uint32_t parentPid = 0;
+    std::string exeName;
+    std::string commandLine;
+    std::string windowTitle;
+};
+
+struct AiSession {
+    std::string id;
+    AgentKind agent = AgentKind::Claude;
+    std::string agentId;       // "claude" | "codex" | "gemini" | "antigravity" | "cursor"
+    std::string displayName;   // "Claude Code" | "Codex CLI" | "Gemini CLI" | "Antigravity" | "Cursor"
+    std::string project;       // workspace/project folder name (if present)
+    std::string gitBranch;     // git branch name (if present)
+    SessionStatus status = SessionStatus::Running;
+    std::string statusText;    // "running" | "thinking" | "tool_use" | "waiting_approval"
+    PromptKind promptKind = PromptKind::None;
+    std::string currentTool;
+    std::string approvalId;
+    std::string approvalPrompt;
+    std::string questionHeader;
+    std::string questionText;
+    std::vector<QuestionOption> options;
+    bool hookWaiting = false;
+    std::string hookEventName;
+    std::filesystem::path sessionFile;
+    std::filesystem::path responseFile;
+    uint32_t pid = 0;
+    uint32_t parentPid = 0;
+    std::string windowTitle;
+    int64_t lastActivitySec = 0;
+    std::string lastFeedback;
+    int64_t lastFeedbackAtSec = 0;
+    bool approvalResolved = false;
+
+    bool operator==(const AiSession&) const = default;
+};
+
+struct Config {
+    bool enabled = false;
+    bool claude = true;
+    bool codex = true;
+    bool gemini = true;
+    int64_t activeWindowSec = 600;
+    bool allowApproval = true;
+    bool jumpToWindow = true;
+
+    bool operator==(const Config&) const = default;
+};
+
+struct SearchPaths {
+    std::filesystem::path claudeRoot; // e.g. ~/.claude
+    std::filesystem::path codexRoot;  // e.g. ~/.codex
+    std::filesystem::path geminiRoot; // e.g. ~/.gemini
+    std::filesystem::path dataDir;    // DotIsle Data dir for approval responses
+};
+
+struct ApprovalResult {
+    bool ok = false;
+    std::string sessionId;
+    std::string action;
+    std::string message;
+    std::filesystem::path responseFile;
+};
+
+struct FocusResult {
+    bool ok = false;
+    std::string sessionId;
+    uint32_t targetPid = 0;
+    std::string message;
+};
+
+using ProcessProbe = std::function<std::vector<RunningProcess>()>;
+using WindowFocusCallback = std::function<bool(uint32_t pid, uint32_t parentPid, const std::string& windowTitleHint)>;
+using ApprovalCallback = std::function<bool(const AiSession& session, const std::string& action, const std::string& reply)>;
+
+/// Strictly parses an ISO-8601 timestamp or Unix epoch (sec/ms) >= 2020-01-01T00:00:00Z.
+/// NEVER falls back to current time. Returns std::nullopt on missing/invalid values.
+std::optional<int64_t> parseStrictTimestampSec(std::string_view raw);
+std::optional<int64_t> parseStrictEpochNumber(double raw);
+
+/// Matches a running process against a specific AI coding agent.
+bool processMatchesAgent(const RunningProcess& proc, AgentKind agent);
+
+/// Default OS process probe (Win32 CreateToolhelp32Snapshot + EnumWindows on Windows).
+std::vector<RunningProcess> defaultProcessProbe();
+
+/// Default OS window focus & restore (Win32 ShowWindow(SW_RESTORE) + SetForegroundWindow on Windows).
+bool defaultFocusWindow(uint32_t pid, uint32_t parentPid, const std::string& windowTitleHint);
+
+/// Default search paths derived from environment variables (or DOTISLE_AI_SESSION_ROOT override).
+SearchPaths defaultSearchPaths(const std::filesystem::path& dataDir = {});
+
+std::string agentIdString(AgentKind agent);
+std::string agentDisplayName(AgentKind agent);
+std::string statusString(SessionStatus status);
+std::string promptKindString(PromptKind kind);
+
+/// 按竞品 CodeIsland 协议生成各 Agent 标准 Hook 决策回复 JSON（绝不返回空串，避免上游 JSON 解析崩）。
+std::string buildHookDecisionJson(const AiSession& session, std::string_view action, std::string_view reply);
+
+class AiSessionTracker {
+public:
+    AiSessionTracker() = default;
+    ~AiSessionTracker();
+
+    AiSessionTracker(const AiSessionTracker&) = delete;
+    AiSessionTracker& operator=(const AiSessionTracker&) = delete;
+
+    void setConfig(const Config& cfg);
+    Config config() const;
+
+    void setSearchPaths(SearchPaths paths);
+    void setProcessProbe(ProcessProbe probe);
+    void setWindowFocusCallback(WindowFocusCallback cb);
+    void setApprovalCallback(ApprovalCallback cb);
+
+    /// 启动独立后台轮询线程（避免主线程同步扫盘与进程枚举阻塞 UI），变更时触发 onChanged 回调。
+    void startBackground(std::function<void()> onChanged);
+    /// 停止后台轮询线程。
+    void stopBackground();
+    /// 唤醒后台线程立即执行一次探测（非阻塞）。
+    void triggerAsyncPoll();
+
+    /// 启动 Windows 命名管道实时阻塞 Hook 服务（默认 \\.\pipe\DotIsle.AgentHook），支持 Claude / Codex / Gemini / Antigravity 双向问答与审批。
+    void startHookServer(std::wstring pipeName, std::function<void()> onChanged);
+    /// 停止命名管道 Hook 服务并向所有挂起连接优雅返回 "{}"。
+    void stopHookServer();
+
+    /// Polls running processes and local agent session files with strict dual verification.
+    /// Returns true if the active session list changed compared to the previous poll.
+    bool poll(int64_t nowSec);
+
+    std::vector<AiSession> sessions() const;
+    std::optional<AiSession> findSession(std::string_view sessionId) const;
+
+    /// Executes an interactive approval action ("approve" | "reject" | "reply") for an active session.
+    ApprovalResult respond(std::string_view sessionId, std::string_view action, std::string_view reply = {}, int64_t nowSec = 0);
+
+    /// Brings the terminal/IDE window hosting the agent back to the foreground.
+    FocusResult focusWindow(std::string_view sessionId);
+
+private:
+    struct CachedFileEntry;
+
+    mutable std::mutex mutex_;
+    Config config_{};
+    SearchPaths paths_{};
+    bool customPaths_ = false;
+    ProcessProbe processProbe_;
+    WindowFocusCallback focusCallback_;
+    ApprovalCallback approvalCallback_;
+    std::vector<AiSession> sessions_;
+    std::vector<std::pair<std::string, std::string>> resolvedApprovals_; // (sessionId, approvalKey)
+    std::vector<std::tuple<std::string, std::string, int64_t>> feedbackCache_; // (sessionId, feedback, atSec)
+    std::unordered_map<std::wstring, std::tuple<std::filesystem::file_time_type, uintmax_t, std::optional<AiSession>>> fileCache_;
+
+    struct PendingHookRequest {
+        std::string token;
+        std::string sessionId;
+        AiSession session;
+        bool decided = false;
+        std::string responseJson;
+        std::condition_variable cv;
+        std::mutex mtx;
+    };
+
+    void handleHookClient(void* pipeHandle);
+
+    std::mutex bgMutex_;
+    std::condition_variable_any bgCv_;
+    bool bgPollRequested_ = false;
+    std::jthread bgWorker_;
+
+    std::wstring hookPipeName_;
+    std::function<void()> hookOnChanged_;
+    std::atomic<bool> hookStop_{false};
+    std::thread hookAcceptThread_;
+    std::unordered_map<std::string, std::shared_ptr<PendingHookRequest>> pendingHooks_;
+    std::unordered_map<std::string, AiSession> hookSessions_;
+};
+
+} // namespace island::ai_session

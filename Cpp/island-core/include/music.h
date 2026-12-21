@@ -1,5 +1,6 @@
 #pragma once
 #include "activity.h"
+#include "surface_layout.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,14 +14,22 @@ struct Artwork {
 };
 
 struct Playback {
-    std::wstring key, source, title, artist, line, translation, nextLine;
+    std::wstring key, source, title, artist, line, translation, nextLine, backend;
     unsigned wordStart = 0, wordEnd = 0;
     double wordFraction = 0, wordDuration = 0;
     std::shared_ptr<const Artwork> artwork;
     double position = 0, duration = 0, coverVersion = 0, rate = 1;
     unsigned sessionCount = 0, sessionIndex = 0;
     bool playing = false, canSeek = false, ready = false, failed = false;
+    bool gsmtcAvailable = true, fallbackActive = false;
     bool operator==(const Playback&) const = default;
+
+    std::wstring_view secondaryLyric(bool showTranslation, bool showNext) const {
+        if (line.empty()) return {};
+        if (showTranslation && !translation.empty() && translation != line) return translation;
+        if (showNext && nextLine != line) return nextLine;
+        return {};
+    }
 };
 
 enum class Control {
@@ -39,8 +48,8 @@ inline Control panelHit(const PanelGeometry& panel,float xpos,float ypos) {
 
 inline Box extensionButtonBox(float w, float h, unsigned index, unsigned count) {
     if (count == 0 || index >= count || w < 72.f || h < 76.f) return {};
-    const float width = (w-36.f-8.f*(count-1))/count;
-    return {18.f+index*(width+8.f), h-43.f, width, 32.f};
+    const auto track = surface_layout::action(w,count,index);
+    return {track.start, h-43.f, track.length, 32.f};
 }
 
 inline Control extensionButtonControl(unsigned index) {
@@ -67,10 +76,18 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
     if (index < 0 || static_cast<size_t>(index) >= card.buttons.size() || !card.buttons[static_cast<size_t>(index)].enabled) return {};
     if (card.id.starts_with(L"plugin:")) return card.id.substr(7)+L"/"+card.buttons[static_cast<size_t>(index)].id;
     if (card.id.starts_with(L"api:")) return card.id.substr(4)+L"/"+std::to_wstring(index);
+    if (card.id.starts_with(L"ai_session:")) return card.id.substr(11)+L"/"+card.buttons[static_cast<size_t>(index)].id;
+    if (card.id.starts_with(L"shelf:") || card.id.starts_with(L"clipboard:") || card.id.starts_with(L"inbox:"))
+        return card.id+L"/"+card.buttons[static_cast<size_t>(index)].id;
     return {};
 }
 
 struct ActivityLayout {
+    static constexpr float width = 404.f, height = 168.f;
+    static float fitScale(float w, float h) {
+        return surface_layout::fit(w,h,width,height);
+    }
+
     static Control hit(const Activity& card, float w, float h, float x, float y) {
         for (unsigned index = 0; index < card.buttons.size(); ++index) {
             if (extensionButtonBox(w,h,index,static_cast<unsigned>(card.buttons.size())).contains(x,y))
@@ -79,14 +96,33 @@ struct ActivityLayout {
         return hit(card.card,w,h,x,y,!card.primary.empty());
     }
     static Box closeBox(float w) { return {w - 40.f, 12.f, 22.f, 22.f}; }
+    static Box shelfClearBox(float w) { return {w - 94.f, 12.f, 48.f, 22.f}; }
     static Box todoNewBox(float w) { return {w - 98.f, 12.f, 52.f, 22.f}; }
+
+    // 文件中转站横向卡片布局（渲染器与鼠标命中/删除/拖出 100% 共享坐标）
+    struct ShelfGrid {
+        static constexpr float left = 18.f, top = 46.f, cardW = 84.f, cardH = 92.f, gap = 8.f;
+        static constexpr float step = cardW + gap;
+        static float viewportW(float w) { return std::max(84.f, w - 36.f); }
+        static float maxScroll(float w, size_t count) {
+            if (count == 0) return 0.f;
+            float total = static_cast<float>(count) * step - gap;
+            return std::max(0.f, total - viewportW(w));
+        }
+        static Box cardBox(size_t index, float scrollX) {
+            return {left + static_cast<float>(index) * step - scrollX, top + 2.f, cardW, cardH};
+        }
+        static Box deleteBox(const Box& card) {
+            return {card.left + card.width - 19.f, card.top + 3.f, 16.f, 16.f};
+        }
+    };
     static Box todoFooterBox(float w, float h) { return {w - 98.f, h - 28.f, 80.f, 20.f}; }
     static Box todoViewport(float w, float h) { return {18.f, 40.f, std::max(80.f, w - 36.f), std::max(64.f, h - 72.f)}; }
 
     static std::array<std::pair<Control, Box>, 3> timerButtons(float w, float h) {
-        float x0 = std::min(146.f, w * 0.36f);
-        float avail = std::max(160.f, w - 20.f - x0);
-        float gap = 8.f;
+        constexpr float x0 = surface_layout::cardInset;
+        float avail = w - 2 * x0;
+        constexpr float gap = surface_layout::actionGap;
         float primaryW = std::max(64.f, std::round((avail - gap * 2.f) * 0.44f));
         float sideW = std::max(44.f, std::floor((avail - primaryW - gap * 2.f) * 0.5f));
         float y = std::max(96.f, h - 16.f - 34.f);
@@ -94,20 +130,23 @@ struct ActivityLayout {
         return {{
             {Control::primary, {x0, y, primaryW, 34.f}},
             {Control::auxiliary, {x0 + primaryW + gap, y, sideW, 34.f}},
-            {Control::settings, {thirdX, y, std::max(44.f, w - 20.f - thirdX), 34.f}}
+            {Control::settings, {thirdX, y, w - x0 - thirdX, 34.f}}
         }};
     }
 
+    static std::array<Box, 2> quotaButtons(float w, float h) {
+        const auto left = surface_layout::action(w,2,0);
+        const auto right = surface_layout::action(w,2,1);
+        return {{{left.start,h-48.f,left.length,34.f}, {right.start,h-48.f,right.length,34.f}}};
+    }
+
     static std::array<std::pair<Control, Box>, 3> residentButtons(float w, float h) {
-        float gap = 8.f;
-        float bw = std::floor((w - 36.f - gap * 2.f) / 3.f);
-        float y = h - 14.f - 34.f;
-        float thirdX = 18.f + (bw + gap) * 2.f;
-        return {{
-            {Control::residentFocus, {18.f, y, bw, 34.f}},
-            {Control::residentTodo, {18.f + bw + gap, y, bw, 34.f}},
-            {Control::residentCenter, {thirdX, y, w - 18.f - thirdX, 34.f}}
-        }};
+        auto button = [=](unsigned i) {
+            auto track = surface_layout::action(w,3,i);
+            return Box{track.start,h-48.f,track.length,34.f};
+        };
+        return {{{Control::residentFocus,button(0)}, {Control::residentTodo,button(1)},
+                 {Control::residentCenter,button(2)}}};
     }
 
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive) {
@@ -131,11 +170,11 @@ struct ActivityLayout {
             }
             return Control::surface;
         }
-        if (card == Card::quota) {
+        if (card == Card::quota || card == Card::calendar) {
             if (closeBox(w).contains(xpos, ypos)) return Control::close;
-            auto btns = residentButtons(w, h);
-            if (btns[0].second.contains(xpos, ypos)) return Control::primary;
-            if (btns[2].second.contains(xpos, ypos)) return Control::auxiliary;
+            auto btns = quotaButtons(w, h);
+            if (btns[0].contains(xpos, ypos)) return Control::primary;
+            if (btns[1].contains(xpos, ypos)) return Control::auxiliary;
             return Control::surface;
         }
         return Control::surface;

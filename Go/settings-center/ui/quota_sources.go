@@ -23,7 +23,7 @@ type quotaSourcePanel struct {
 	cancel                                                             context.CancelFunc
 	open, busy                                                         bool
 	page, triggerPage                                                  int
-	editingTrigger, trigger, suggestedAgent                            string
+	editingTrigger, editingProvider, trigger, suggestedAgent           string
 	selected, mode, title, name, site, accessKey, secret, code, status string
 }
 
@@ -288,7 +288,8 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					v.editingTrigger, v.trigger = "", ""
 					a.Refresh()
 				})
-				Label(c, v.title, 24, 124, 17, s.OnSurface, true, w-240)
+				quotaLogo(c, p.Dark, 24, 121, 26, v.editingProvider)
+				Label(c, v.title, 60, 124, 17, s.OnSurface, true, w-276)
 				if v.suggestedAgent != "" {
 					Button(c, p, "跟随本渠道客户端", w-193, 111, 169, 34, "跟随本渠道客户端", "", false, a.Connected, func() {
 						v.trigger = v.suggestedAgent
@@ -314,7 +315,8 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					v.status = ""
 					a.Refresh()
 				})
-				Label(c, v.title, 24, 124, 17, s.OnSurface, true, w-48)
+				quotaLogo(c, p.Dark, 24, 121, 26, v.selected)
+				Label(c, v.title, 60, 124, 17, s.OnSurface, true, w-84)
 				if v.mode == "custom" {
 					Label(c, "只运行你信任的脚本；脚本只看指定接口的 JSON，不读取密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
 					const firstFieldY float32 = 175
@@ -387,8 +389,8 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				Label(c, "全部来源目录 · 选择渠道配置；只读取已启用并授权的来源。", 24, 61, 12, s.OnSurfaceVariant, false, w-48)
 			}
 			type item struct {
-				id, title, kind, agent, suggested string
-				configured                        bool
+				id, provider, title, kind, agent, suggested string
+				configured                                  bool
 			}
 			rows := make([]item, 0, len(profiles)+len(catalog))
 			names := make(map[string]string, len(catalog))
@@ -402,32 +404,34 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 			for _, raw := range profiles {
 				row, _ := raw.(map[string]any)
 				key := stateString(row, "", "provider")
-				rows = append(rows, item{id: stateString(row, "", "id"), title: stateString(row, names[key], "name"), kind: "saved", agent: stateString(row, "", "agent"), suggested: suggested[key], configured: true})
+				rows = append(rows, item{id: stateString(row, "", "id"), provider: key, title: stateString(row, names[key], "name"), kind: "saved", agent: stateString(row, "", "agent"), suggested: suggested[key], configured: true})
 			}
 			for _, raw := range catalog {
 				row, _ := raw.(map[string]any)
-				rows = append(rows, item{id: stateString(row, "", "id"), title: stateString(row, "额度来源", "name"), kind: stateString(row, "pending", "mode")})
+				rows = append(rows, item{id: stateString(row, "", "id"), provider: stateString(row, "", "id"), title: stateString(row, "额度来源", "name"), kind: stateString(row, "pending", "mode")})
 			}
 			const perPage = 7
 			lastPage := max(len(rows)-1, 0) / perPage
 			page := min(max(v.page, 0), lastPage)
 			for i, entry := range rows[min(page*perPage, len(rows)):min((page+1)*perPage, len(rows))] {
 				y := float32(102 + i*49)
+				quotaLogo(c, p.Dark, 24, y+4, 27, entry.provider)
 				if entry.configured {
-					Label(c, entry.title, 24, y-1, 14, s.OnSurface, true, w-297)
+					Label(c, entry.title, 61, y-1, 14, s.OnSurface, true, w-334)
 					summary := "定时检测 · 不上岛"
 					if entry.agent != "" {
 						summary = quotaAgentName(entry.agent) + " · 启动时上岛"
 					}
-					Label(c, summary, 24, y+20, 12, s.OnSurfaceVariant, false, w-297)
+					Label(c, summary, 61, y+20, 12, s.OnSurfaceVariant, false, w-334)
 				} else {
-					Label(c, entry.title, 24, y+9, 14, s.OnSurface, true, w-194)
+					Label(c, entry.title, 61, y+9, 14, s.OnSurface, true, w-231)
 				}
 				switch entry.kind {
 				case "saved":
 					{
 						Button(c, p, "修改检测方式 "+entry.title, w-254, y, 110, 35, "检测方式", "", false, a.Connected, func() {
 							v.editingTrigger, v.trigger, v.title = entry.id, entry.agent, entry.title
+							v.editingProvider = entry.provider
 							v.suggestedAgent = entry.suggested
 							v.triggerPage = quotaAgentPage(v.trigger)
 							a.Refresh()
