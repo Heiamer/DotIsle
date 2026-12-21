@@ -9,6 +9,7 @@
 #include <tlhelp32.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "updater_security.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -325,14 +326,15 @@ void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw,
     bmp->CopyPixels(&rc, ctx.pxW * 4, static_cast<UINT>(pixels.size()), pixels.data());
 }
 
-bool runCommandWait(const std::wstring& cmdLine) {
+bool runCommandWait(const std::wstring& appPath, const std::wstring& cmdLine) {
     std::wstring mutableCmd = cmdLine;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    const wchar_t* application = appPath.empty() ? nullptr : appPath.c_str();
+    if (!CreateProcessW(application, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         return false;
     }
     WaitForSingleObject(pi.hProcess, 120000);
@@ -388,14 +390,18 @@ std::wstring normalizeRelative(const std::wstring& name) {
 class UpdateLog {
 public:
     void open(const fs::path& targetDir, const std::wstring& version) {
+        if (!island::updater_sec::isStrictSemver(version)) return;
         std::error_code ec;
         fs::path dir = targetDir / L"Logs" / L"Update";
         fs::create_directories(dir, ec);
+        if (ec) return;
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        wchar_t name[128]{};
-        swprintf_s(name, L"updater-%s-%04u%02u%02u-%02u%02u%02u.log", version.c_str(), st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-        path = dir / name;
+        const std::wstring fileName = std::format(L"updater-{}-{:04}{:02}{:02}-{:02}{:02}{:02}.log",
+                                                  version, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        const fs::path candidate = dir / fileName;
+        if (!island::updater_sec::isPathWithinDirectory(candidate, dir)) return;
+        path = candidate;
     }
     void write(const std::wstring& text) {
         std::scoped_lock lock(mu);
@@ -842,7 +848,7 @@ std::wstring systemTarPath() {
 bool launchApp(const fs::path& exe, const fs::path& cwd, UpdateLog& log, bool confirm, std::wstring& err) {
     std::error_code ec;
     if (!fs::is_regular_file(exe, ec)) { err = L"找不到启动程序"; return false; }
-    std::wstring command = L"\"" + exe.wstring() + L"\"";
+    std::wstring command = island::updater_sec::quoteWinArg(exe.wstring());
     std::vector<wchar_t> buffer(command.begin(), command.end());
     buffer.push_back(L'\0');
     STARTUPINFOW si{};
@@ -878,7 +884,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool previewMode = false;
     bool applyMode = false;
     DWORD parentPid = 0;
-    fs::path targetDir, packageFile;
+    fs::path targetDir, packageFile, manifestFile, sigFile;
     std::wstring version = L"5.6.2", expectedSha;
 
     for (int i = 1; i < argc; ++i) {
@@ -890,10 +896,27 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         else if (a == L"--package" && i + 1 < argc) packageFile = argv[++i];
         else if (a == L"--version" && i + 1 < argc) version = argv[++i];
         else if (a == L"--sha256" && i + 1 < argc) expectedSha = argv[++i];
+        else if (a == L"--manifest" && i + 1 < argc) manifestFile = argv[++i];
+        else if (a == L"--sig" && i + 1 < argc) sigFile = argv[++i];
     }
     if (argv) LocalFree(argv);
 
     if (!applyMode && !previewMode) previewMode = true;
+
+    if (!island::updater_sec::isStrictSemver(version)) {
+        CoUninitialize();
+        return 1;
+    }
+    if (applyMode) {
+        if (targetDir.empty() || packageFile.empty() ||
+            island::updater_sec::hasControlOrNul(targetDir.wstring()) ||
+            island::updater_sec::hasControlOrNul(packageFile.wstring()) ||
+            island::updater_sec::hasControlOrNul(manifestFile.wstring()) ||
+            island::updater_sec::hasControlOrNul(sigFile.wstring())) {
+            CoUninitialize();
+            return 1;
+        }
+    }
 
     AppCtx ctx;
     ctx.startMs = GetTickCount64();
@@ -976,6 +999,43 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             }
             log.write(L"更新包 SHA-256 校验通过");
 
+            // 2b. 若已配置固定公钥，则强制校验证书/清单签名（fail-closed）
+            const auto keyCfg = island::updater_sec::loadPinnedPublicKeys();
+            if (keyCfg.enforced) {
+                const fs::path cacheRootForSig = packageFile.parent_path();
+                const fs::path effectiveManifest =
+                    manifestFile.empty() ? (cacheRootForSig / (L"DotIsle-" + version + L"-SHA256.txt")) : manifestFile;
+                const fs::path effectiveSig =
+                    sigFile.empty() ? (cacheRootForSig / (L"DotIsle-" + version + L"-SHA256.txt.sig")) : sigFile;
+
+                auto readBoundedFile = [](const fs::path& filePath, size_t maxBytes, std::string& outBytes) -> bool {
+                    std::error_code fileEc;
+                    if (!fs::is_regular_file(filePath, fileEc)) return false;
+                    const auto sz = fs::file_size(filePath, fileEc);
+                    if (fileEc || sz == 0 || sz > maxBytes) return false;
+                    std::ifstream ifs(filePath, std::ios::binary);
+                    if (!ifs) return false;
+                    outBytes.assign(static_cast<size_t>(sz), '\0');
+                    ifs.read(outBytes.data(), static_cast<std::streamsize>(sz));
+                    return ifs.gcount() == static_cast<std::streamsize>(sz);
+                };
+
+                std::string manifestBytes, sigBytes;
+                if (!readBoundedFile(effectiveManifest, 256 * 1024, manifestBytes) ||
+                    !readBoundedFile(effectiveSig, 16 * 1024, sigBytes) ||
+                    !island::updater_sec::verifyManifestWithPinnedKeysCng(manifestBytes, sigBytes, keyCfg.keys)) {
+                    fail(L"签名校验失败", L"更新清单签名缺失或无效，原程序保持不变", L"更新清单 CNG 签名校验失败", 3500);
+                    return;
+                }
+                const std::string signedAssetName = "LyricIsland-" + toUtf8(version) + "-Portable.zip";
+                const std::string signedSha = island::updater_sec::extractSha256FromManifest(manifestBytes, signedAssetName);
+                if (signedSha.empty() || _wcsicmp(fromUtf8(signedSha).c_str(), expectedSha.c_str()) != 0) {
+                    fail(L"签名校验失败", L"已签名清单与更新包摘要不符，原程序保持不变", L"已签名清单与更新包 SHA-256 不一致", 3500);
+                    return;
+                }
+                log.write(L"更新清单 CNG 签名校验通过");
+            }
+
             // 3. 关闭同安装目录下的点屿进程（不影响其他目录的便携副本）
             setUi(L"正在准备安装 v" + version, L"正在关闭同目录的点屿进程…", L"", -1.f);
             std::wstring stopError;
@@ -986,12 +1046,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 4. 解压更新包到临时目录
             setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
-            const fs::path stageDir = packageFile.parent_path() / (L"stage-" + version);
+            const fs::path cacheRoot = packageFile.parent_path();
+            const fs::path stageDir = cacheRoot / (L"stage-" + version);
+            if (!island::updater_sec::isPathWithinDirectory(stageDir, cacheRoot)) {
+                fail(L"路径校验失败", L"更新临时目录超出安全边界，原程序保持不变", L"stageDir 超出缓存目录边界", 3500);
+                return;
+            }
             std::error_code ec;
             fs::remove_all(stageDir, ec);
             fs::create_directories(stageDir, ec);
-            const std::wstring extractCmd = std::format(L"\"{}\" -xf \"{}\" -C \"{}\"", systemTarPath(), packageFile.wstring(), stageDir.wstring());
-            if (!runCommandWait(extractCmd)) {
+            const std::wstring tarPath = systemTarPath();
+            const std::wstring extractCmd = island::updater_sec::quoteWinArg(tarPath) + L" -xf " +
+                                            island::updater_sec::quoteWinArg(packageFile.wstring()) + L" -C " +
+                                            island::updater_sec::quoteWinArg(stageDir.wstring());
+            if (!runCommandWait(tarPath, extractCmd)) {
                 fs::remove_all(stageDir, ec);
                 fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
                 return;
@@ -1017,7 +1085,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
             // 5. 备份并替换文件（保留用户 Data/ 目录）
             setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
-            const fs::path backupDir = packageFile.parent_path() / (L"backup-" + version);
+            const fs::path backupDir = cacheRoot / (L"backup-" + version);
+            if (!island::updater_sec::isPathWithinDirectory(backupDir, cacheRoot)) {
+                fs::remove_all(stageDir, ec);
+                fail(L"路径校验失败", L"更新备份目录超出安全边界，原程序保持不变", L"backupDir 超出缓存目录边界", 3500);
+                return;
+            }
             fs::remove_all(backupDir, ec);
             fs::create_directories(backupDir, ec);
             std::vector<ChangedFile> changed;
