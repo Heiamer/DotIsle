@@ -80,8 +80,10 @@ func centerColorSeed(settings, state map[string]any, dark bool) uint32 {
 		if value, ok := stateFloat(state, "artworkSeed"); ok && value >= 0 && value <= 0xffffffff {
 			return uint32(value) & 0xffffff
 		}
-		if (&App{State: state}).coverBitmap() != nil && coverCache.seed != 0 {
-			return coverCache.seed
+		if (&App{State: state}).coverBitmap() != nil {
+			if seed := coverSeedColor(); seed != 0 {
+				return seed
+			}
 		}
 	}
 	if value, ok := stateFloat(state, "systemAccent"); ok && value >= 0 && value <= 0xffffffff {

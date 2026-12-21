@@ -3,7 +3,13 @@ package ui
 import (
 	"image"
 	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -34,4 +40,428 @@ func TestAlbumMaterialHasNoWhiteCornerCrescents(t *testing.T) {
 			t.Fatalf("bright corner crescent at %v: %d/%d/%d", pt, r, g, b)
 		}
 	}
+}
+
+func resetCoverHooksForTest(tb testing.TB) func() {
+	tb.Helper()
+	clearCoverCache()
+	origRunOnMain := coverRunOnMain
+	origNow := coverNow
+	origStat := coverStatFile
+	origOpen := coverOpenFile
+	origNotify := coverNotifyRefresh
+
+	coverRunOnMain = func(fn func()) { fn() }
+
+	return func() {
+		clearCoverCache()
+		coverRunOnMain = origRunOnMain
+		coverNow = origNow
+		coverStatFile = origStat
+		coverOpenFile = origOpen
+		coverNotifyRefresh = origNotify
+	}
+}
+
+func waitAppAsyncIdle(tb testing.TB, a *App) {
+	tb.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for a.asyncRequests.Load() > 0 {
+		if time.Now().After(deadline) {
+			tb.Fatalf("timed out waiting for %d async cover worker(s)", a.asyncRequests.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func writeSolidCoverPNG(tb testing.TB, path string, w, h int, c color.NRGBA) {
+	tb.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		tb.Fatalf("create cover png: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		tb.Fatalf("encode cover png: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		tb.Fatalf("close cover png: %v", err)
+	}
+}
+
+func TestCoverBitmapMissingFileNegativeCacheAndRecovery(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	coverNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var statCalls, openCalls, refreshCalls atomic.Int32
+	coverStatFile = func(name string) (os.FileInfo, error) {
+		statCalls.Add(1)
+		return os.Stat(name)
+	}
+	coverOpenFile = func(name string) (*os.File, error) {
+		openCalls.Add(1)
+		return os.Open(name)
+	}
+	coverNotifyRefresh = func(*App) {
+		refreshCalls.Add(1)
+	}
+
+	a := newTestApp(t)
+	missingPath := filepath.Join(t.TempDir(), "missing-cover.png")
+	a.State["musicPreview"] = map[string]any{"coverPath": missingPath}
+
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected nil on initial missing cover miss, got %v", bmp)
+	}
+	waitAppAsyncIdle(t, a)
+	if statCalls.Load() != 1 || openCalls.Load() != 0 {
+		t.Fatalf("initial missing cover I/O = stat:%d open:%d, want stat:1 open:0", statCalls.Load(), openCalls.Load())
+	}
+
+	// Simulate 10 consecutive 90ms playback refreshes (900ms < 1s retry window).
+	for i := 0; i < 10; i++ {
+		advance(90 * time.Millisecond)
+		if bmp := a.coverBitmap(); bmp != nil {
+			t.Fatalf("expected nil during negative-cache window at step %d", i)
+		}
+	}
+	waitAppAsyncIdle(t, a)
+	if statCalls.Load() != 1 || openCalls.Load() != 0 {
+		t.Fatalf("90ms polling triggered repeated disk I/O: stat:%d open:%d, want stat:1 open:0", statCalls.Load(), openCalls.Load())
+	}
+	if refreshCalls.Load() != 0 {
+		t.Fatalf("expected 0 refreshes for missing cover, got %d", refreshCalls.Load())
+	}
+
+	// File appears on disk; once retry window elapses it must recover automatically.
+	writeSolidCoverPNG(t, missingPath, 64, 64, color.NRGBA{R: 220, G: 70, B: 90, A: 255})
+	advance(200 * time.Millisecond) // total elapsed = 1100ms > 1s
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected non-blocking nil while recovery decode runs")
+	}
+	waitAppAsyncIdle(t, a)
+
+	if bmp := a.coverBitmap(); bmp == nil {
+		t.Fatal("expected valid bitmap after missing file was created and decoded")
+	}
+	if coverFrostBitmap() == nil {
+		t.Fatal("expected frosted bitmap after recovery")
+	}
+	if coverSeedColor() == 0 {
+		t.Fatal("expected non-zero album seed after recovery")
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected 1 refresh after recovery, got %d", refreshCalls.Load())
+	}
+}
+
+func TestCoverBitmapCorruptFileNegativeCacheAndRecovery(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	coverNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var statCalls, openCalls, refreshCalls atomic.Int32
+	coverStatFile = func(name string) (os.FileInfo, error) {
+		statCalls.Add(1)
+		return os.Stat(name)
+	}
+	coverOpenFile = func(name string) (*os.File, error) {
+		openCalls.Add(1)
+		return os.Open(name)
+	}
+	coverNotifyRefresh = func(*App) {
+		refreshCalls.Add(1)
+	}
+
+	a := newTestApp(t)
+	corruptPath := filepath.Join(t.TempDir(), "corrupt-cover.png")
+	if err := os.WriteFile(corruptPath, []byte("not-a-valid-image"), 0644); err != nil {
+		t.Fatalf("write corrupt cover: %v", err)
+	}
+	a.State["musicPreview"] = map[string]any{"coverPath": corruptPath}
+
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected nil on initial corrupt cover miss, got %v", bmp)
+	}
+	waitAppAsyncIdle(t, a)
+	if statCalls.Load() != 1 || openCalls.Load() != 1 {
+		t.Fatalf("initial corrupt cover I/O = stat:%d open:%d, want stat:1 open:1", statCalls.Load(), openCalls.Load())
+	}
+
+	// Simulate 10 consecutive 90ms updates within negative-cache window.
+	for i := 0; i < 10; i++ {
+		advance(90 * time.Millisecond)
+		if bmp := a.coverBitmap(); bmp != nil {
+			t.Fatalf("expected nil during corrupt negative-cache window at step %d", i)
+		}
+	}
+	waitAppAsyncIdle(t, a)
+	if statCalls.Load() != 1 || openCalls.Load() != 1 {
+		t.Fatalf("90ms polling repeated disk reads on corrupt cover: stat:%d open:%d, want stat:1 open:1", statCalls.Load(), openCalls.Load())
+	}
+
+	// Retry window expires, but corrupt file metadata is unchanged: must NOT re-open/decode.
+	advance(200 * time.Millisecond)
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected nil when rechecking unchanged corrupt file")
+	}
+	waitAppAsyncIdle(t, a)
+	if statCalls.Load() != 2 || openCalls.Load() != 1 {
+		t.Fatalf("unchanged corrupt cover re-opened file: stat:%d open:%d, want stat:2 open:1", statCalls.Load(), openCalls.Load())
+	}
+
+	// Replace corrupt file with a valid PNG and advance past retry window.
+	writeSolidCoverPNG(t, corruptPath, 64, 64, color.NRGBA{R: 50, G: 180, B: 120, A: 255})
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(corruptPath, future, future)
+	advance(coverNegativeRetryWindow + 50*time.Millisecond)
+
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected non-blocking nil while valid replacement decodes")
+	}
+	waitAppAsyncIdle(t, a)
+
+	if bmp := a.coverBitmap(); bmp == nil {
+		t.Fatal("expected valid bitmap after corrupt file was replaced")
+	}
+	if openCalls.Load() != 2 {
+		t.Fatalf("expected openCalls=2 after replacement, got %d", openCalls.Load())
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected 1 refresh after recovery, got %d", refreshCalls.Load())
+	}
+}
+
+func TestCoverBitmapRapidTrackSwitchDropsStaleGeneration(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	dir := t.TempDir()
+	coverA := filepath.Join(dir, "track-a.png")
+	coverB := filepath.Join(dir, "track-b.png")
+	writeSolidCoverPNG(t, coverA, 64, 64, color.NRGBA{R: 230, G: 40, B: 40, A: 255})
+	writeSolidCoverPNG(t, coverB, 64, 64, color.NRGBA{R: 40, G: 90, B: 230, A: 255})
+
+	expectedB := decodeCoverAsync(coverB, false, false, 0, time.Time{})
+	if !expectedB.ok || expectedB.seed == 0 {
+		t.Fatal("failed to prepare expected coverB seed")
+	}
+
+	enteredA := make(chan struct{})
+	releaseA := make(chan struct{})
+	var refreshCalls atomic.Int32
+	coverNotifyRefresh = func(*App) {
+		refreshCalls.Add(1)
+	}
+	coverOpenFile = func(name string) (*os.File, error) {
+		if name == coverA {
+			close(enteredA)
+			<-releaseA
+		}
+		return os.Open(name)
+	}
+
+	a := newTestApp(t)
+	a.State["musicPreview"] = map[string]any{"coverPath": coverA}
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatal("expected nil on coverA miss")
+	}
+	<-enteredA
+
+	// Switch rapidly to track B before track A finishes decoding.
+	a.State["musicPreview"] = map[string]any{"coverPath": coverB}
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatal("expected nil on coverB miss")
+	}
+
+	// Wait for coverB to finish while coverA is still blocked.
+	deadline := time.Now().Add(5 * time.Second)
+	for a.coverBitmap() == nil {
+		if time.Now().After(deadline) {
+			close(releaseA)
+			t.Fatal("timed out waiting for coverB decode")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := coverSeedColor(); got != expectedB.seed {
+		close(releaseA)
+		t.Fatalf("seed after coverB = %#x, want %#x", got, expectedB.seed)
+	}
+
+	// Release stale worker A and confirm its result is dropped.
+	close(releaseA)
+	waitAppAsyncIdle(t, a)
+
+	coverCacheMu.Lock()
+	cachedPath := coverCache.path
+	coverCacheMu.Unlock()
+	if cachedPath != coverB {
+		t.Fatalf("stale coverA overwrote coverCache.path: got %q, want %q", cachedPath, coverB)
+	}
+	if got := coverSeedColor(); got != expectedB.seed {
+		t.Fatalf("stale coverA overwrote seed: got %#x, want %#x", got, expectedB.seed)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("stale coverA triggered extra refresh: got %d, want 1", refreshCalls.Load())
+	}
+}
+
+func TestCoverBitmapValidOutputPreservesCapAndSeed(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	path := filepath.Join(t.TempDir(), "large-cover.png")
+	writeSolidCoverPNG(t, path, 1400, 700, color.NRGBA{R: 60, G: 130, B: 220, A: 255})
+
+	res := decodeCoverAsync(path, false, false, 0, time.Time{})
+	if !res.ok {
+		t.Fatal("expected decodeCoverAsync to succeed")
+	}
+	if res.coverPixels.Bounds().Dx() != 1024 || res.coverPixels.Bounds().Dy() != 512 {
+		t.Fatalf("cover cap = %dx%d, want 1024x512", res.coverPixels.Bounds().Dx(), res.coverPixels.Bounds().Dy())
+	}
+	if res.frostPixels.Bounds().Dx() != 512 || res.frostPixels.Bounds().Dy() != 256 {
+		t.Fatalf("frost cap = %dx%d, want 512x256", res.frostPixels.Bounds().Dx(), res.frostPixels.Bounds().Dy())
+	}
+	_, wantSeed := prepareFrostPixels(res.coverPixels)
+	if res.seed != wantSeed || res.seed == 0 {
+		t.Fatalf("seed = %#x, want non-zero %#x", res.seed, wantSeed)
+	}
+}
+
+func TestCoverBitmapConcurrentAccessRaceFree(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	dir := t.TempDir()
+	validPath := filepath.Join(dir, "valid.png")
+	corruptPath := filepath.Join(dir, "corrupt.png")
+	missingPath := filepath.Join(dir, "missing.png")
+	writeSolidCoverPNG(t, validPath, 64, 64, color.NRGBA{R: 100, G: 160, B: 210, A: 255})
+	if err := os.WriteFile(corruptPath, []byte("bad"), 0644); err != nil {
+		t.Fatalf("write corrupt: %v", err)
+	}
+
+	paths := []string{validPath, corruptPath, missingPath}
+	var wg sync.WaitGroup
+	apps := make([]*App, len(paths))
+	for i, p := range paths {
+		a := newTestApp(t)
+		a.State["musicPreview"] = map[string]any{"coverPath": p}
+		apps[i] = a
+		wg.Add(1)
+		go func(app *App) {
+			defer wg.Done()
+			for j := 0; j < 40; j++ {
+				_ = app.coverBitmap()
+				_ = coverFrostBitmap()
+				_ = coverSeedColor()
+				if j%15 == 0 {
+					clearCoverCache()
+				}
+			}
+		}(a)
+	}
+	wg.Wait()
+	for _, a := range apps {
+		waitAppAsyncIdle(t, a)
+	}
+}
+
+func BenchmarkCoverBitmapCacheMissAndFailedPath(b *testing.B) {
+	restore := resetCoverHooksForTest(b)
+	defer restore()
+
+	dir := b.TempDir()
+	validPath := filepath.Join(dir, "valid-bench.png")
+	corruptPath := filepath.Join(dir, "corrupt-bench.png")
+	missingPath := filepath.Join(dir, "missing-bench.png")
+	writeSolidCoverPNG(b, validPath, 256, 256, color.NRGBA{R: 80, G: 120, B: 200, A: 255})
+	if err := os.WriteFile(corruptPath, []byte("corrupt-bench-data"), 0644); err != nil {
+		b.Fatalf("write corrupt bench file: %v", err)
+	}
+
+	newBenchApp := func(coverPath string) *App {
+		return &App{
+			State: map[string]any{
+				"musicPreview": map[string]any{"coverPath": coverPath},
+			},
+		}
+	}
+
+	b.Run("CacheMissInFlight", func(b *testing.B) {
+		clearCoverCache()
+		block := make(chan struct{})
+		origOpen := coverOpenFile
+		coverOpenFile = func(name string) (*os.File, error) {
+			<-block
+			return origOpen(name)
+		}
+		a := newBenchApp(validPath)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_ = a.coverBitmap()
+		}
+		b.StopTimer()
+		close(block)
+		waitAppAsyncIdle(b, a)
+		coverOpenFile = origOpen
+	})
+
+	b.Run("FailedPathMissing", func(b *testing.B) {
+		clearCoverCache()
+		a := newBenchApp(missingPath)
+		_ = a.coverBitmap()
+		waitAppAsyncIdle(b, a)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_ = a.coverBitmap()
+		}
+		b.StopTimer()
+		waitAppAsyncIdle(b, a)
+	})
+
+	b.Run("FailedPathCorrupt", func(b *testing.B) {
+		clearCoverCache()
+		a := newBenchApp(corruptPath)
+		_ = a.coverBitmap()
+		waitAppAsyncIdle(b, a)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			_ = a.coverBitmap()
+		}
+		b.StopTimer()
+		waitAppAsyncIdle(b, a)
+	})
 }
