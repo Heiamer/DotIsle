@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""DotIsle 5.6.2 实机 .exe 进程级 E2E 校验脚本。
+"""DotIsle 5.6.3 实机 .exe 进程级 E2E 校验脚本。
 
-严格对齐 bb4b6331 源码契约：
+严格对齐 v5.6.3 源码契约：
 - 可执行文件：LyricIsland.exe（同目录需具备 dotisle_core.dll 与 Assets/）
 - 隔离启动参数：`LyricIsland.exe --demo --data-dir <dir>`
 - 隔离环境变量：
@@ -51,7 +51,7 @@ def configure_utf8_io() -> None:
 configure_utf8_io()
 
 TEST_PIPE_PREFIX = "LyricIsland.Settings.test.cpp."
-EXPECTED_APP_VERSION = "5.6.2"
+EXPECTED_APP_VERSION = "5.6.3"
 CORRUPTED_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "CompactWidth": 320, CORRUPTED_TAIL_DO_NOT_OVERWRITE\n'
 
 
@@ -348,7 +348,11 @@ def verify_upgrade_contract(
     result.record("upgrade: settings.json 落盘一致", float(disk.get("CompactWidth", -1)) == 360.0, f"disk={disk.get('CompactWidth')!r}")
 
 
-def run_clean_install_scenario(exe: Path, work_root: Path) -> ScenarioResult:
+def run_clean_install_scenario(
+    exe: Path,
+    work_root: Path,
+    expected_version: str = EXPECTED_APP_VERSION,
+) -> ScenarioResult:
     res = ScenarioResult(scenario="clean_install", passed=True)
     data_dir = work_root / "clean-data"
     pipe1 = make_test_pipe_name("clean1")
@@ -357,7 +361,11 @@ def run_clean_install_scenario(exe: Path, work_root: Path) -> ScenarioResult:
         proc1.start()
         state = proc1.client.request("state")
         res.record("clean: state 应答成功", state.get("success") is True, str(state)[:180])
-        res.record("clean: version 为 5.6.2", state.get("version") == EXPECTED_APP_VERSION, f"got={state.get('version')!r}")
+        res.record(
+            f"clean: version 为 {expected_version}",
+            state.get("version") == expected_version,
+            f"got={state.get('version')!r}",
+        )
         res.record(
             "clean: processId 与子进程 PID 一致",
             proc1.proc is not None and int(state.get("processId", -1)) == proc1.proc.pid,
@@ -459,11 +467,13 @@ def run_process_e2e_suite(
     exe: Path,
     scenarios: list[str] | None = None,
     keep_temp: bool = False,
+    expected_version: str = EXPECTED_APP_VERSION,
 ) -> dict[str, Any]:
     selected = scenarios or ["clean_install", "upgrade", "corrupted"]
     report: dict[str, Any] = {
         "ok": False,
         "exe": str(exe),
+        "expected_version": expected_version,
         "platform": sys.platform,
         "scenarios": [],
         "errors": [],
@@ -484,7 +494,11 @@ def run_process_e2e_suite(
 
     work_root = Path(tempfile.mkdtemp(prefix="dotisle-proc-e2e-"))
     runners = {
-        "clean_install": run_clean_install_scenario,
+        "clean_install": lambda target_exe, root: run_clean_install_scenario(
+            target_exe,
+            root,
+            expected_version=expected_version,
+        ),
         "upgrade": run_upgrade_scenario,
         "corrupted": run_corrupted_scenario,
     }
@@ -511,7 +525,8 @@ def run_process_e2e_suite(
 
 
 def print_suite_summary(report: dict[str, Any]) -> None:
-    print("=== DotIsle 5.6.2 实机进程级 E2E 报告 ===")
+    version = report.get("expected_version", EXPECTED_APP_VERSION)
+    print(f"=== DotIsle {version} 实机进程级 E2E 报告 ===")
     print(f"目标产物: {report.get('exe')}")
     for err in report.get("errors", []):
         print(f"[FAIL] 全局错误: {err}")
@@ -535,8 +550,13 @@ def print_suite_summary(report: dict[str, Any]) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DotIsle 5.6.2 实机 .exe 进程级三态 E2E 校验")
+    parser = argparse.ArgumentParser(description="DotIsle 5.6.3 实机 .exe 进程级三态 E2E 校验")
     parser.add_argument("--exe", type=Path, required=True, help="LyricIsland.exe 路径")
+    parser.add_argument(
+        "--expected-version",
+        default=EXPECTED_APP_VERSION,
+        help=f"期望应用版本号（默认 {EXPECTED_APP_VERSION}）",
+    )
     parser.add_argument(
         "--scenarios",
         nargs="+",
@@ -551,7 +571,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
-    report = run_process_e2e_suite(args.exe.resolve(), scenarios=args.scenarios, keep_temp=args.keep_temp)
+    report = run_process_e2e_suite(
+        args.exe.resolve(),
+        scenarios=args.scenarios,
+        keep_temp=args.keep_temp,
+        expected_version=args.expected_version,
+    )
     print_suite_summary(report)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
