@@ -50,6 +50,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
                  "resetSettingsColors", "toggleAutoStart"),
     "extensions": ("extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure",
                    "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
+                   "aiSessionConfigure", "aiSessionRefresh", "aiSessionRespond", "aiSessionFocus",
                    "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
     "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet",
                 "overviewWidgetRemove"),

@@ -938,8 +938,11 @@ struct Host {
         case Control::residentFocus: settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::cycle: pendingSwitchDir = 1; settings.send(L"islandCycle"); break;
         case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
-            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit))
-                settings.send(card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick",pressedAction);
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) {
+                auto cmd = card.id.starts_with(L"ai_session:") ? L"aiSessionAction"
+                    : (card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick");
+                settings.send(cmd, pressedAction);
+            }
             break;
         case Control::primary: case Control::auxiliary:
             settings.send(hit==Control::primary ? card.primary : card.auxiliary,card.id,card.revision);
@@ -952,6 +955,10 @@ struct Host {
         case Control::play: action(6); break;
         case Control::audio: if (media) audio(0,true); else action(8); break;
         case Control::surface:
+            if (settings.tier==2 && card.card==Card::extension && card.id.starts_with(L"ai_session:")) {
+                settings.send(L"aiSessionFocus", card.id.substr(11));
+                break;
+            }
             if (settings.tier==2 && card.card==Card::extension && card.id.starts_with(L"api:") && !card.displayLink.empty()) {
                 settings.send(L"apiDisplayOpen",card.id.substr(4));
                 break;
@@ -2143,8 +2150,11 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
-            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit))
-                host.settings.send(card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick",pressedAction);
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) {
+                auto cmd = card.id.starts_with(L"ai_session:") ? L"aiSessionAction"
+                    : (card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick");
+                host.settings.send(cmd, pressedAction);
+            }
             break;
         case Control::primary:
         case Control::auxiliary:
@@ -2161,7 +2171,13 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                 else if (!host.frame.live->source.empty()) host.settings.send(L"activateApp", host.frame.live->source);
             }
             break;
-        case Control::surface: host.action(1); break;
+        case Control::surface:
+            if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
+                host.settings.send(L"aiSessionFocus", card.id.substr(11));
+            } else {
+                host.action(1);
+            }
+            break;
         default: break;
         }
         return 0;
@@ -2383,8 +2399,11 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         case Control::todoNew: case Control::residentTodo: PostMessageW(host.window, Settings::quickOpen, 0, 0); break;
         case Control::residentFocus: host.settings.send(L"timerCreate", L"pomodoro"); break;
         case Control::extensionFirst: case Control::extensionSecond: case Control::extensionThird: case Control::extensionFourth:
-            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit))
-                host.settings.send(card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick",pressedAction);
+            if (!pressedAction.empty() && pressedAction == pluginActionKey(card,hit)) {
+                auto cmd = card.id.starts_with(L"ai_session:") ? L"aiSessionAction"
+                    : (card.id.starts_with(L"api:") ? L"apiDisplayChoice" : L"pluginCardClick");
+                host.settings.send(cmd, pressedAction);
+            }
             break;
         case Control::primary:
         case Control::auxiliary:
@@ -2401,7 +2420,13 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                 else if (!host.frame.live->source.empty()) host.settings.send(L"activateApp", host.frame.live->source);
             }
             break;
-        case Control::surface: host.action(1); break;
+        case Control::surface:
+            if (card.card == Card::extension && card.id.starts_with(L"ai_session:")) {
+                host.settings.send(L"aiSessionFocus", card.id.substr(11));
+            } else {
+                host.action(1);
+            }
+            break;
         default: break;
         }
         return 0;

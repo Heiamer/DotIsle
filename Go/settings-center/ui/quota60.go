@@ -70,14 +70,25 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	tableY := y + 46
 	tableH := max(float32(628), float32(115)+float32(len(readings))*52)
 	showAgentCards := w >= 840
+	bottomY := tableY + tableH
 	if showAgentCards {
 		leftW := (w - 16) * 320 / 950
 		a.quotaAgents60(c, &t, x, tableY, leftW, settings, all)
 		a.quotaRules60(c, &t, x, tableY+299, leftW, settings)
+		sessionBottom := a.quotaSessions60(c, &t, x, tableY+561, leftW)
+		if sessionBottom > bottomY {
+			bottomY = sessionBottom
+		}
 		x, w = x+leftW+16, w-leftW-16
 	}
 	a.quotaSourcesCard60(c, &t, x, tableY, w, tableH, state, settings, readings, !showAgentCards)
-	return tableY + tableH
+	if !showAgentCards {
+		sessionBottom := a.quotaSessions60(c, &t, x, tableY+tableH+14, w)
+		if sessionBottom > bottomY {
+			bottomY = sessionBottom
+		}
+	}
+	return bottomY
 }
 
 func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, settings map[string]any, readings []map[string]any) {
@@ -170,6 +181,167 @@ func (a *App) sendQuotaConfig60(settings map[string]any, overrides map[string]an
 		payload[key] = value
 	}
 	a.command("aiQuotaConfigure", payload)
+}
+
+func (a *App) aiSessionsState60() (map[string]any, map[string]any, []map[string]any) {
+	state, _ := a.State["aiSessions"].(map[string]any)
+	settings, _ := state["settings"].(map[string]any)
+	raw, _ := state["sessions"].([]any)
+	sessions := make([]map[string]any, 0, len(raw))
+	for _, entry := range raw {
+		if row, ok := entry.(map[string]any); ok {
+			sessions = append(sessions, row)
+		}
+	}
+	return state, settings, sessions
+}
+
+func (a *App) sendAiSessionConfig60(settings map[string]any, overrides map[string]any) {
+	boolOr := func(key string, fallback bool) bool {
+		if v, ok := settings[key].(bool); ok {
+			return v
+		}
+		return fallback
+	}
+	activeWindow := 600
+	if v, ok := stateFloat(settings, "activeWindowSec"); ok && v >= 30 {
+		activeWindow = int(math.Round(v))
+	}
+	payload := map[string]any{
+		"enabled":         boolOr("enabled", false),
+		"claude":          boolOr("claude", true),
+		"codex":           boolOr("codex", true),
+		"gemini":          boolOr("gemini", true),
+		"activeWindowSec": activeWindow,
+		"allowApproval":   boolOr("allowApproval", true),
+		"jumpToWindow":    boolOr("jumpToWindow", true),
+	}
+	for k, v := range overrides {
+		payload[k] = v
+	}
+	a.command("aiSessionConfigure", payload)
+}
+
+// quotaSessions60 呈现「AI 会话追踪」配置与实时运行会话卡片（沿用既有 card60/toggle60 控件风格）。
+func (a *App) quotaSessions60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	_, settings, sessions := a.aiSessionsState60()
+	boolOr := func(key string, fallback bool) bool {
+		if v, ok := settings[key].(bool); ok {
+			return v
+		}
+		return fallback
+	}
+	enabled := boolOr("enabled", false)
+	allowApproval := boolOr("allowApproval", true)
+	jumpToWindow := boolOr("jumpToWindow", true)
+	available := a.Connected || a.onCommand != nil
+
+	visibleSessions := min(len(sessions), 2)
+	cardH := float32(256)
+	if visibleSessions > 0 {
+		cardH += float32(visibleSessions) * 58
+	} else {
+		cardH += 34
+	}
+	card60(c, t, x, y, w, cardH, 14)
+	heading60(c, "AI 会话追踪", x+20, y+18, 14, t.text, w-40)
+	label60(c, "仅真实运行中 Agent 上岛，退出即自动隐藏", x+20, y+38, 12, t.secondary, 400, w-40).Clip()
+
+	rows := []struct {
+		title, detail, key string
+		on                 bool
+	}{
+		{"启用 AI 会话追踪", "校验进程存活与近期活动", "enabled", enabled},
+		{"灵动岛交互审批", "支持在岛体直接批准或拒绝", "allowApproval", allowApproval},
+		{"点击跳回窗口", "恢复并置前终端/IDE 窗口", "jumpToWindow", jumpToWindow},
+	}
+	for i, row := range rows {
+		rowY := y + 64 + float32(i)*46
+		label60(c, row.title, x+20, rowY, 13, t.text, 500, w-84)
+		label60(c, row.detail, x+20, rowY+19, 11, t.secondary, 400, w-84).Clip()
+		key, cur := row.key, row.on
+		toggle60(c, t, x+w-60, rowY+5, cur, func() {
+			if !available {
+				return
+			}
+			a.sendAiSessionConfig60(settings, map[string]any{key: !cur})
+		}).Label(row.title).Disabled(!available)
+	}
+
+	// Agent 追踪范围快捷按钮（Claude / Codex / Gemini）
+	chipY := y + 206
+	agentChips := []struct{ key, label string }{
+		{"claude", "Claude"},
+		{"codex", "Codex"},
+		{"gemini", "Gemini"},
+	}
+	chipGap := float32(8)
+	chipW := (w - 40 - chipGap*2) / 3
+	for i, ch := range agentChips {
+		on := boolOr(ch.key, true)
+		key := ch.key
+		cx := x + 20 + float32(i)*(chipW+chipGap)
+		style := 2
+		if on {
+			style = 0
+		}
+		Button60(c, t, "追踪 "+ch.label, cx, chipY, chipW, 28, ch.label, "", style, available, func() {
+			a.sendAiSessionConfig60(settings, map[string]any{key: !on})
+		})
+	}
+
+	listY := y + 246
+	rule60(c, t, x+20, listY, w-40)
+	if visibleSessions == 0 {
+		label60(c, "未检测到运行中的本地 AI 编码 Agent", x+20, listY+12, 12, t.secondary, 400, w-40).Clip()
+		return y + cardH
+	}
+	for i := 0; i < visibleSessions; i++ {
+		s := sessions[i]
+		ry := listY + 10 + float32(i)*56
+		sid := stateString(s, "", "id")
+		name := stateString(s, "AI Agent", "name")
+		proj := stateString(s, "", "project")
+		if proj != "" {
+			name += " · " + proj
+		}
+		status := stateString(s, "running", "status")
+		tool := stateString(s, "", "currentTool")
+		sub := "运行中"
+		subColor := t.secondary
+		if status == "waiting_approval" {
+			sub, subColor = "等待审批", t.orange
+		} else if status == "tool_use" {
+			sub = "执行工具"
+		} else if status == "thinking" {
+			sub = "思考中"
+		}
+		if tool != "" {
+			sub += " · " + tool
+		}
+		label60(c, name, x+20, ry, 12, t.text, 600, w-40).Clip()
+		label60(c, sub, x+20, ry+18, 11, subColor, 400, w-160).Clip()
+		bx := x + w - 20
+		if jumpToWindow && sid != "" {
+			bx -= 48
+			id := sid
+			Button60(c, t, "跳回 "+name, bx, ry+22, 48, 24, "跳回", "", 2, available, func() {
+				a.command("aiSessionFocus", map[string]any{"sessionId": id})
+			})
+		}
+		if status == "waiting_approval" && allowApproval && sid != "" {
+			bx -= 52
+			id := sid
+			Button60(c, t, "拒绝 "+name, bx, ry+22, 46, 24, "拒绝", "", 2, available, func() {
+				a.command("aiSessionRespond", map[string]any{"sessionId": id, "action": "reject"})
+			})
+			bx -= 52
+			Button60(c, t, "批准 "+name, bx, ry+22, 46, 24, "批准", "", 0, available, func() {
+				a.command("aiSessionRespond", map[string]any{"sessionId": id, "action": "approve"})
+			})
+		}
+	}
+	return y + cardH
 }
 
 // ---------------------------------------------------------------------------

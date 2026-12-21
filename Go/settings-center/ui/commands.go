@@ -55,6 +55,12 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.pushToast("插件已导入")
 	case "aiQuotaSourceTrigger":
 		a.pushToast(stateString(reply, "余额检测方式已保存", "message"))
+	case "aiSessionConfigure":
+		a.pushToast(stateString(reply, "已保存 AI 会话追踪设置", "message"))
+	case "aiSessionRespond":
+		a.pushToast(stateString(reply, "审批操作已提交", "message"))
+	case "aiSessionFocus":
+		a.pushToast(stateString(reply, "已切换到目标窗口", "message"))
 	case "updateReview":
 		version, channel := stateString(reply, "", "version"), stateString(reply, "", "channel")
 		if version == "" || (channel != "stable" && channel != "beta") {
@@ -92,6 +98,18 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		}
 		a.State["hydrationToday"] = today
 		a.pushToast(stateString(reply, "已记录喝水", "message"))
+	}
+	if quota, ok := reply["aiQuota"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["aiQuota"] = quota
+	}
+	if sessions, ok := reply["aiSessions"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["aiSessions"] = sessions
 	}
 	return name == "moduleApply"
 }

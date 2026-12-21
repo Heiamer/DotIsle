@@ -67,6 +67,7 @@ inline std::wstring pluginActionKey(const Activity& card, Control control) {
     if (index < 0 || static_cast<size_t>(index) >= card.buttons.size() || !card.buttons[static_cast<size_t>(index)].enabled) return {};
     if (card.id.starts_with(L"plugin:")) return card.id.substr(7)+L"/"+card.buttons[static_cast<size_t>(index)].id;
     if (card.id.starts_with(L"api:")) return card.id.substr(4)+L"/"+std::to_wstring(index);
+    if (card.id.starts_with(L"ai_session:")) return card.id.substr(11)+L"/"+card.buttons[static_cast<size_t>(index)].id;
     return {};
 }
 

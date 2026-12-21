@@ -1,10 +1,11 @@
 #include "ai_quota.h"
+#include "ai_quota_core.h"
 #include <windows.h>
 #undef GetObject
 #include <wincrypt.h>
 #include <winhttp.h>
 #include "handles.h"
-#include <roapi.h>
+#include <winrt/base.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
 #include <chrono>
@@ -60,6 +61,9 @@ constexpr SourceTypeInfo kRegistry[] = {
     {L"mimo-api", L"Xiaomi MiMo API", L"key", nullptr},
     {L"mimo-token-plan", L"Xiaomi MiMo Token Plan", L"key", nullptr},
     {L"deepseek", L"DeepSeek", L"key", nullptr},
+    {L"anthropic", L"Anthropic API", L"key", nullptr},
+    {L"openai", L"OpenAI API", L"key", nullptr},
+    {L"gemini", L"Gemini API", L"key", nullptr},
     {L"kimi-api", L"Kimi Code API", L"key", nullptr},
     {L"kimi-platform", L"Kimi 开放平台", L"key", nullptr},
     {L"opencode-go", L"OpenCode Go", L"key", nullptr},
@@ -180,10 +184,17 @@ std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
 
 // ---------- WinHTTP 轻量请求（用于外部 API 与 Antigravity 本机守护进程） ----------
 
-std::optional<std::string> httpRequest(const std::wstring& url, const std::wstring& method,
-                                       const std::vector<std::pair<std::wstring, std::wstring>>& headers,
-                                       const std::string& body, bool ignoreSelfSigned = false,
-                                       int timeoutMs = 2500) {
+struct HttpResponse {
+    bool transportOk = false;
+    int statusCode = 0;
+    std::string body;
+};
+
+HttpResponse httpRequestDetailed(const std::wstring& url, const std::wstring& method,
+                                 const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                                 const std::string& body, bool ignoreSelfSigned = false,
+                                 int timeoutMs = 2500) {
+    HttpResponse res;
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -192,20 +203,20 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     uc.dwHostNameLength = ARRAYSIZE(host);
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = ARRAYSIZE(path);
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return res;
 
     UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!hSession) return std::nullopt;
+    if (!hSession) return res;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
 
     UniqueWinHttp hConnect(WinHttpConnect(hSession.get(), host, uc.nPort, 0));
-    if (!hConnect) return std::nullopt;
+    if (!hConnect) return res;
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr,
                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-    if (!hReq) return std::nullopt;
+    if (!hReq) return res;
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(hReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
@@ -225,11 +236,12 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
                                  static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);
     if (ok) ok = WinHttpReceiveResponse(hReq.get(), nullptr);
 
-    std::optional<std::string> out;
     if (ok) {
+        res.transportOk = true;
         DWORD statusCode = 0, statusSize = sizeof(statusCode);
         WinHttpQueryHeaders(hReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+        res.statusCode = static_cast<int>(statusCode);
         if (statusCode >= 200 && statusCode < 300) {
             std::string resp;
             for (;;) {
@@ -243,10 +255,21 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
                 resp.resize(cur + got);
                 if (got == 0) break;
             }
-            out = std::move(resp);
+            res.body = std::move(resp);
         }
     }
-    return out;
+    return res;
+}
+
+std::optional<std::string> httpRequest(const std::wstring& url, const std::wstring& method,
+                                       const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                                       const std::string& body, bool ignoreSelfSigned = false,
+                                       int timeoutMs = 2500) {
+    auto res = httpRequestDetailed(url, method, headers, body, ignoreSelfSigned, timeoutMs);
+    if (res.transportOk && res.statusCode >= 200 && res.statusCode < 300) {
+        return res.body;
+    }
+    return std::nullopt;
 }
 
 // ---------- DPAPI 凭证解密（对照 ai_quota_sources.rs） ----------
@@ -873,6 +896,57 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
         return r;
     }
 
+    if (provider == L"openai") {
+        auto resp = httpRequestDetailed(L"https://api.openai.com/v1/dashboard/billing/credit_grants", L"GET",
+                                        {{L"Authorization", bearer}}, "");
+        auto statusEval = ai_quota::evaluateHttpFailure(resp.transportOk, resp.statusCode);
+        if (!statusEval.ok) {
+            r.status = utf8ToWide(statusEval.status);
+            return r;
+        }
+        auto parsed = ai_quota::parseOpenAiQuotaJson(resp.body);
+        r.status = utf8ToWide(parsed.status);
+        if (parsed.remainingPct >= 0.0) r.fiveHour = parsed.remainingPct;
+        for (const auto& m : parsed.metrics) {
+            r.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), 0, 0, m.remainingPct});
+        }
+        return r;
+    }
+
+    if (provider == L"anthropic") {
+        auto resp = httpRequestDetailed(L"https://api.anthropic.com/v1/models", L"GET",
+                                        {{L"x-api-key", cred->token}, {L"anthropic-version", L"2023-06-01"}}, "");
+        auto statusEval = ai_quota::evaluateHttpFailure(resp.transportOk, resp.statusCode);
+        if (!statusEval.ok) {
+            r.status = utf8ToWide(statusEval.status);
+            return r;
+        }
+        auto parsed = ai_quota::parseAnthropicQuotaJson(resp.body);
+        r.status = utf8ToWide(parsed.status);
+        if (parsed.remainingPct >= 0.0) r.fiveHour = parsed.remainingPct;
+        for (const auto& m : parsed.metrics) {
+            r.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), 0, 0, m.remainingPct});
+        }
+        return r;
+    }
+
+    if (provider == L"gemini") {
+        auto resp = httpRequestDetailed(L"https://generativelanguage.googleapis.com/v1beta/models", L"GET",
+                                        {{L"x-goog-api-key", cred->token}}, "");
+        auto statusEval = ai_quota::evaluateHttpFailure(resp.transportOk, resp.statusCode);
+        if (!statusEval.ok) {
+            r.status = utf8ToWide(statusEval.status);
+            return r;
+        }
+        auto parsed = ai_quota::parseGeminiQuotaJson(resp.body);
+        r.status = utf8ToWide(parsed.status);
+        if (parsed.remainingPct >= 0.0) r.fiveHour = parsed.remainingPct;
+        for (const auto& m : parsed.metrics) {
+            r.metrics.push_back({utf8ToWide(m.label), utf8ToWide(m.value), 0, 0, m.remainingPct});
+        }
+        return r;
+    }
+
     if (provider == L"newapi" || provider == L"sub2api") {
         std::wstring base = site;
         while (!base.empty() && base.back() == L'/') base.pop_back();
@@ -1034,7 +1108,11 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
 }
 
 void AiQuotaMonitor::workerLoop(std::stop_token stop) {
-    const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+    bool apartmentInit = false;
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        apartmentInit = true;
+    } catch (...) {}
     uint64_t doneGen = 0;
     while (!stop.stop_requested()) {
         Job job;
@@ -1114,7 +1192,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             }
         }
     }
-    if (SUCCEEDED(hr)) RoUninitialize();
+    if (apartmentInit) winrt::uninit_apartment();
 }
 
 AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const Array& profilesArr,
@@ -1151,7 +1229,19 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false) ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     out.SetNamedValue(L"catalog", catalog());
-    out.SetNamedValue(L"profiles", profilesArr ? profilesArr : Array{});
+    Array annotatedProfiles;
+    if (profilesArr) {
+        for (const auto& item : profilesArr) {
+            if (item.ValueType() != JsonValueType::Object) continue;
+            auto copy = Object::Parse(item.GetObject().Stringify());
+            auto id = jsonStr(copy, L"id");
+            bool hasCred = !dataDir.empty() && ai_quota::hasCredentialFile(dataDir, wideToUtf8(id));
+            copy.SetNamedValue(L"hasCredential", JsonValue::CreateBooleanValue(hasCred));
+            copy.SetNamedValue(L"credentialMask", JsonValue::CreateStringValue(hasCred ? L"已通过 DPAPI 加密保存" : L"未配置凭据"));
+            annotatedProfiles.Append(copy);
+        }
+    }
+    out.SetNamedValue(L"profiles", annotatedProfiles);
     return out;
 }
 

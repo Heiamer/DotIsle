@@ -9,6 +9,7 @@
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
+#include "ai_session.h"
 #include "updater.h"
 #include "weather.h"
 #include <map>
@@ -37,6 +38,8 @@ private:
     Sounds sounds;
     QuickBinding binding;
     AiQuotaMonitor quotaMonitor;
+    ai_session::AiSessionTracker aiSessions;
+    ULONGLONG nextAiSessionPoll = 0;
     UpdaterService updater;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
     std::deque<Delivery> deliveries;

@@ -387,8 +387,8 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				Label(c, "全部来源目录 · 选择渠道配置；只读取已启用并授权的来源。", 24, 61, 12, s.OnSurfaceVariant, false, w-48)
 			}
 			type item struct {
-				id, title, kind, agent, suggested string
-				configured                        bool
+				id, title, kind, agent, suggested, credMask string
+				configured                                  bool
 			}
 			rows := make([]item, 0, len(profiles)+len(catalog))
 			names := make(map[string]string, len(catalog))
@@ -402,7 +402,8 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 			for _, raw := range profiles {
 				row, _ := raw.(map[string]any)
 				key := stateString(row, "", "provider")
-				rows = append(rows, item{id: stateString(row, "", "id"), title: stateString(row, names[key], "name"), kind: "saved", agent: stateString(row, "", "agent"), suggested: suggested[key], configured: true})
+				mask := stateString(row, "", "credentialMask")
+				rows = append(rows, item{id: stateString(row, "", "id"), title: stateString(row, names[key], "name"), kind: "saved", agent: stateString(row, "", "agent"), suggested: suggested[key], credMask: mask, configured: true})
 			}
 			for _, raw := range catalog {
 				row, _ := raw.(map[string]any)
@@ -418,6 +419,9 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					summary := "定时检测 · 不上岛"
 					if entry.agent != "" {
 						summary = quotaAgentName(entry.agent) + " · 启动时上岛"
+					}
+					if entry.credMask != "" {
+						summary += " · " + entry.credMask
 					}
 					Label(c, summary, 24, y+20, 12, s.OnSurfaceVariant, false, w-297)
 				} else {
