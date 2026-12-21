@@ -267,4 +267,52 @@ inline uint32_t computeWaitTimeoutMs(const WidgetScheduleInputs& in) noexcept {
     return static_cast<uint32_t>(std::min<uint64_t>(remaining, static_cast<uint64_t>(kInfiniteWaitMs - 1u)));
 }
 
+struct WidgetHitRect {
+    float left = 0.f;
+    float top = 0.f;
+    float width = 0.f;
+    float height = 0.f;
+    float radius = 0.f;
+
+    bool contains(float px, float py) const noexcept {
+        return width > 0.f && height > 0.f && px >= left && px < left + width && py >= top && py < top + height;
+    }
+
+    bool containsInclusive(float px, float py) const noexcept {
+        return width > 0.f && height > 0.f && px >= left && px <= left + width && py >= top && py <= top + height;
+    }
+};
+
+// Focus / Pomodoro start-pause button hit box.
+// Small (< 260 DIP wide) COUI focus cards render only the timer and capsule progress bar (no button),
+// so they must return std::nullopt instead of falling through to the classic (42, 124, 80, 26) box.
+inline std::optional<WidgetHitRect> focusToggleActionHit(bool coui, float cardWidth, float px, float py) noexcept {
+    if (coui) {
+        if (cardWidth >= 260.f) {
+            const WidgetHitRect box{cardWidth - 16.f - 96.f, 48.f, 96.f, 36.f, 18.f};
+            if (box.contains(px, py)) return box;
+        }
+        return std::nullopt;
+    }
+    const WidgetHitRect box{cardWidth < 260.f ? 42.f : 166.f, cardWidth < 260.f ? 124.f : 102.f, 80.f, 26.f, 13.f};
+    if (box.contains(px, py)) return box;
+    return std::nullopt;
+}
+
+// Dropzone mode toggle pill hit box (>= 24 DIP tall per WCAG 2.2 SC 2.5.8, centered over the 22 DIP visual pill).
+inline WidgetHitRect dropzoneModeToggleRect(float cardWidth, float cardHeight) noexcept {
+    if (cardWidth < 240.f) {
+        return {cardWidth * 0.5f - 34.f, 115.f, 68.f, 24.f, 12.f};
+    }
+    const float pillHitTop = cardHeight - 43.f;
+    return {164.f, pillHitTop, 64.f, 24.f, 12.f};
+}
+
+inline std::optional<WidgetHitRect> dropzoneModeToggleHit(float cardWidth, float cardHeight, float px,
+                                                          float py) noexcept {
+    const WidgetHitRect box = dropzoneModeToggleRect(cardWidth, cardHeight);
+    if (box.containsInclusive(px, py)) return box;
+    return std::nullopt;
+}
+
 } // namespace island::widget_interaction

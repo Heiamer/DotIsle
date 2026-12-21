@@ -209,6 +209,54 @@ void testWidgetRenderCircuitBreakerRecovery() {
     expect(!breaker.isTripped() && breaker.failures() == 0, "breaker should be clean after reset");
 }
 
+void testSmallCouiFocusZeroPhantomHitAndDropzoneTargets() {
+    using namespace island::widget_interaction;
+
+    // Small (164x164) COUI focus/pomodoro cards render no button; never fall through to classic (42, 124, 80, 26).
+    for (float y = 0.f; y < 164.f; y += 4.f) {
+        for (float x = 0.f; x < 164.f; x += 4.f) {
+            expect(!focusToggleActionHit(true, 164.f, x, y).has_value(),
+                   "small COUI focus card must have zero phantom hit targets");
+        }
+    }
+    expect(!focusToggleActionHit(true, 164.f, 82.f, 136.f).has_value(),
+           "small COUI focus card must not hit classic (42,124,80,26) region");
+
+    // Wide (340x164) COUI focus/pomodoro card retains its right-aligned 96x36 pill button.
+    const auto wideCouiHit = focusToggleActionHit(true, 340.f, 260.f, 66.f);
+    expect(wideCouiHit.has_value() && wideCouiHit->width == 96.f && wideCouiHit->height == 36.f,
+           "wide COUI focus card hits 96x36 action button");
+    expect(!focusToggleActionHit(true, 340.f, 180.f, 110.f).has_value(),
+           "wide COUI focus card does not fall through to classic button box");
+
+    // Classic non-COUI focus/pomodoro cards preserve their original (42,124,80,26) and (166,102,80,26) hit boxes.
+    const auto smallClassicHit = focusToggleActionHit(false, 164.f, 82.f, 136.f);
+    expect(smallClassicHit.has_value() && smallClassicHit->left == 42.f && smallClassicHit->top == 124.f &&
+               smallClassicHit->width == 80.f && smallClassicHit->height == 26.f,
+           "classic small focus card preserves (42,124,80,26) hit box");
+    const auto wideClassicHit = focusToggleActionHit(false, 340.f, 200.f, 115.f);
+    expect(wideClassicHit.has_value() && wideClassicHit->left == 166.f && wideClassicHit->top == 102.f &&
+               wideClassicHit->width == 80.f && wideClassicHit->height == 26.f,
+           "classic wide focus card preserves (166,102,80,26) hit box");
+
+    // Dropzone mode toggle pills meet >= 24x24 DIP target sizing across small, medium, and large cards.
+    const auto dzSmall = dropzoneModeToggleRect(164.f, 164.f);
+    expect(dzSmall.width >= 24.f && dzSmall.height >= 24.f, "small dropzone mode toggle pill is >= 24x24 DIP");
+    expect(dzSmall.top > 112.f, "small dropzone mode toggle pill does not overlap drag-all area (y <= 112)");
+    expect(dropzoneModeToggleHit(164.f, 164.f, 82.f, 115.f).has_value() &&
+               dropzoneModeToggleHit(164.f, 164.f, 82.f, 139.f).has_value(),
+           "small dropzone mode toggle pill hits full 24 DIP vertical span");
+
+    const auto dzMedium = dropzoneModeToggleRect(340.f, 164.f);
+    expect(dzMedium.width >= 24.f && dzMedium.height >= 24.f, "medium dropzone mode toggle pill is >= 24x24 DIP");
+    expect(dropzoneModeToggleHit(340.f, 164.f, 196.f, dzMedium.top).has_value() &&
+               dropzoneModeToggleHit(340.f, 164.f, 196.f, dzMedium.top + 24.f).has_value(),
+           "medium dropzone mode toggle pill hits full 24 DIP vertical span");
+
+    const auto dzLarge = dropzoneModeToggleRect(340.f, 344.f);
+    expect(dzLarge.width >= 24.f && dzLarge.height >= 24.f, "large dropzone mode toggle pill is >= 24x24 DIP");
+}
+
 } // namespace
 
 int main() {
@@ -219,6 +267,7 @@ int main() {
     testBatch4RefreshCadenceAndDateRollover();
     testReducedMotionAndWaterGoalResolution();
     testWidgetRenderCircuitBreakerRecovery();
+    testSmallCouiFocusZeroPhantomHitAndDropzoneTargets();
     std::cout << "[PASS] widget_interaction_test\n";
     return 0;
 }
