@@ -3,10 +3,13 @@ package ui
 
 import (
 	"dotisle/settings/island"
+	"errors"
 	"image"
 	"os"
+	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,26 +17,144 @@ import (
 // control center shows it is a 300 DIP card, 600 pixels on a 200% display, so
 // 1024 stays sharp there while a 3000×3000 cover no longer costs ~48 MB of
 // pixels and halved levels.
-const coverCacheMax = 1024
+const (
+	coverCacheMax            = 1024
+	coverNegativeRetryWindow = time.Second
+)
 
-var coverCache = struct {
-	path  string
-	bmp   *ui.Bitmap
-	frost *ui.Bitmap
-	seed  uint32
-	at    time.Time
-}{}
+var (
+	coverCacheMu sync.Mutex
+	coverCache   = struct {
+		path          string
+		reqPath       string
+		gen           uint64
+		inFlight      bool
+		refreshApp    *App
+		bmp           *ui.Bitmap
+		frost         *ui.Bitmap
+		seed          uint32
+		at            time.Time
+		failed        bool
+		failedPath    string
+		failedMissing bool
+		failedSize    int64
+		failedModTime time.Time
+		nextRetryAt   time.Time
+	}{}
 
-// clearCoverCache drops the decoded cover and its frost, for when no cover
-// should show: the island reports no track, or the file cannot be read.
-func clearCoverCache() {
-	coverCache.path, coverCache.bmp, coverCache.frost = "", nil, nil
-	coverCache.seed = 0
+	coverRunOnMain     = mygo.RunOnMain
+	coverNow           = time.Now
+	coverStatFile      = os.Stat
+	coverOpenFile      = os.Open
+	coverNotifyRefresh = func(a *App) {
+		if a != nil {
+			a.Refresh()
+		}
+	}
+)
+
+type coverDecodeResult struct {
+	ok          bool
+	coverPixels *image.NRGBA
+	frostPixels *image.NRGBA
+	seed        uint32
+	missing     bool
+	size        int64
+	modTime     time.Time
 }
 
-// coverBitmap loads the island's cover preview, refreshed when the path changes.
+func coverFrostBitmap() *ui.Bitmap {
+	coverCacheMu.Lock()
+	defer coverCacheMu.Unlock()
+	return coverCache.frost
+}
+
+func coverSeedColor() uint32 {
+	coverCacheMu.Lock()
+	defer coverCacheMu.Unlock()
+	return coverCache.seed
+}
+
+// clearCoverCache drops the decoded cover and its frost, for when no cover
+// should show: the island reports no track, or the cover path is empty.
+func clearCoverCache() {
+	coverCacheMu.Lock()
+	if coverCache.path != "" || coverCache.reqPath != "" || coverCache.bmp != nil ||
+		coverCache.frost != nil || coverCache.seed != 0 || coverCache.inFlight ||
+		coverCache.failed || coverCache.refreshApp != nil {
+		coverCache.gen++
+	}
+	coverCache.path, coverCache.reqPath = "", ""
+	coverCache.bmp, coverCache.frost = nil, nil
+	coverCache.seed = 0
+	coverCache.inFlight = false
+	coverCache.refreshApp = nil
+	coverCache.failed = false
+	coverCache.failedPath = ""
+	coverCache.failedMissing = false
+	coverCache.failedSize = 0
+	coverCache.failedModTime = time.Time{}
+	coverCache.nextRetryAt = time.Time{}
+	coverCacheMu.Unlock()
+}
+
+func decodeCoverAsync(path string, prevFailed, prevMissing bool, prevSize int64, prevModTime time.Time) coverDecodeResult {
+	info, err := coverStatFile(path)
+	if err != nil {
+		return coverDecodeResult{
+			missing: errors.Is(err, os.ErrNotExist),
+		}
+	}
+	size := info.Size()
+	modTime := info.ModTime()
+	if prevFailed && !prevMissing && size == prevSize && modTime.Equal(prevModTime) {
+		return coverDecodeResult{
+			missing: false,
+			size:    size,
+			modTime: modTime,
+		}
+	}
+	file, err := coverOpenFile(path)
+	if err != nil {
+		return coverDecodeResult{
+			missing: errors.Is(err, os.ErrNotExist),
+			size:    size,
+			modTime: modTime,
+		}
+	}
+	defer file.Close()
+	src, _, err := image.Decode(file)
+	if err != nil {
+		return coverDecodeResult{
+			missing: false,
+			size:    size,
+			modTime: modTime,
+		}
+	}
+	w, h := fitWithin(src.Bounds().Dx(), src.Bounds().Dy(), coverCacheMax, coverCacheMax)
+	if w <= 0 || h <= 0 {
+		return coverDecodeResult{
+			missing: false,
+			size:    size,
+			modTime: modTime,
+		}
+	}
+	pixels := scaledImage(src, w, h)
+	frostPixels, seed := prepareFrostPixels(pixels)
+	return coverDecodeResult{
+		ok:          true,
+		coverPixels: pixels,
+		frostPixels: frostPixels,
+		seed:        seed,
+		size:        size,
+		modTime:     modTime,
+	}
+}
+
+// coverBitmap returns the cached cover preview immediately, or schedules a
+// background decode on cache miss without blocking the UI thread.
 func (a *App) coverBitmap() *ui.Bitmap {
-	if a.State == nil {
+	if a == nil || a.State == nil {
 		return nil
 	}
 	preview, _ := a.State["musicPreview"].(map[string]any)
@@ -46,26 +167,95 @@ func (a *App) coverBitmap() *ui.Bitmap {
 		clearCoverCache()
 		return nil
 	}
+
+	now := coverNow()
+
+	coverCacheMu.Lock()
 	if coverCache.path == path && coverCache.bmp != nil {
-		return coverCache.bmp
+		bmp := coverCache.bmp
+		coverCacheMu.Unlock()
+		return bmp
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		clearCoverCache()
+	if coverCache.inFlight && coverCache.reqPath == path {
+		if a.Win != nil || coverCache.refreshApp == nil {
+			coverCache.refreshApp = a
+		}
+		coverCacheMu.Unlock()
 		return nil
 	}
-	defer file.Close()
-	src, _, err := image.Decode(file)
-	if err != nil {
-		clearCoverCache()
+	if coverCache.failed && coverCache.failedPath == path && now.Before(coverCache.nextRetryAt) {
+		coverCacheMu.Unlock()
 		return nil
 	}
-	w, h := fitWithin(src.Bounds().Dx(), src.Bounds().Dy(), coverCacheMax, coverCacheMax)
-	pixels := scaledImage(src, w, h)
-	coverCache.path, coverCache.bmp, coverCache.at = path, ui.NewBitmap(pixels), time.Now()
-	coverCache.frost, coverCache.seed = frostPixels(pixels)
-	trimDecodedImageMemory()
-	return coverCache.bmp
+
+	prevFailed := coverCache.failed && coverCache.failedPath == path
+	prevMissing := coverCache.failedMissing
+	prevSize := coverCache.failedSize
+	prevModTime := coverCache.failedModTime
+
+	coverCache.gen++
+	gen := coverCache.gen
+	coverCache.path = ""
+	coverCache.bmp = nil
+	coverCache.frost = nil
+	coverCache.seed = 0
+	coverCache.reqPath = path
+	coverCache.inFlight = true
+	coverCache.refreshApp = a
+	if !prevFailed {
+		coverCache.failed = false
+		coverCache.failedPath = ""
+		coverCache.failedMissing = false
+		coverCache.failedSize = 0
+		coverCache.failedModTime = time.Time{}
+		coverCache.nextRetryAt = time.Time{}
+	}
+	coverCacheMu.Unlock()
+
+	a.startAsync(func() {
+		res := decodeCoverAsync(path, prevFailed, prevMissing, prevSize, prevModTime)
+		coverRunOnMain(func() {
+			var refreshApp *App
+			coverCacheMu.Lock()
+			if coverCache.gen != gen || coverCache.reqPath != path {
+				coverCacheMu.Unlock()
+				return
+			}
+			coverCache.inFlight = false
+			if res.ok {
+				coverCache.path = path
+				coverCache.bmp = ui.NewBitmap(res.coverPixels)
+				coverCache.frost = ui.NewBitmap(res.frostPixels)
+				coverCache.seed = res.seed
+				coverCache.at = coverNow()
+				coverCache.failed = false
+				coverCache.failedPath = ""
+				coverCache.failedMissing = false
+				coverCache.failedSize = 0
+				coverCache.failedModTime = time.Time{}
+				coverCache.nextRetryAt = time.Time{}
+				refreshApp = coverCache.refreshApp
+				coverCache.refreshApp = nil
+				coverCacheMu.Unlock()
+				trimDecodedImageMemory()
+				coverNotifyRefresh(refreshApp)
+				return
+			}
+			coverCache.path = ""
+			coverCache.bmp = nil
+			coverCache.frost = nil
+			coverCache.seed = 0
+			coverCache.failed = true
+			coverCache.failedPath = path
+			coverCache.failedMissing = res.missing
+			coverCache.failedSize = res.size
+			coverCache.failedModTime = res.modTime
+			coverCache.nextRetryAt = coverNow().Add(coverNegativeRetryWindow)
+			coverCache.refreshApp = nil
+			coverCacheMu.Unlock()
+		})
+	})
+	return nil
 }
 
 func (a *App) str(stateKey ...string) string {
