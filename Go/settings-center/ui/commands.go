@@ -44,7 +44,17 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		return false
 	}
 	if reply["success"] != true {
-		message := stateString(reply, "操作未成功，请重试。", "message")
+		if imMessages, ok := reply["imMessages"]; ok {
+			if a.State == nil {
+				a.State = map[string]any{}
+			}
+			a.State["imMessages"] = imMessages
+			a.Refresh()
+		}
+		message := stateString(reply, "", "message")
+		if message == "" {
+			message = stateString(reply, "操作未成功，请重试。", "error")
+		}
 		a.pushToast(fmt.Sprintf("操作失败：%s", message))
 		return false
 	}
@@ -53,8 +63,28 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.pushToast(stateString(reply, "插件操作已提交", "message"))
 	case "pluginInstall":
 		a.pushToast("插件已导入")
+	case "pluginCardsRefresh":
+		a.pushToast(stateString(reply, "已重新扫描轻量插件卡片", "message"))
 	case "aiQuotaSourceTrigger":
 		a.pushToast(stateString(reply, "余额检测方式已保存", "message"))
+	case "aiSessionConfigure":
+		a.pushToast(stateString(reply, "已保存 AI 会话追踪设置", "message"))
+	case "aiSessionRespond":
+		a.pushToast(stateString(reply, "审批操作已提交", "message"))
+	case "aiSessionFocus":
+		a.pushToast(stateString(reply, "已切换到目标窗口", "message"))
+	case "calendarConfigure", "calendarRefresh", "calendarSourceAdd", "calendarSourceRemove", "calendarOpenMeeting":
+		a.pushToast(stateString(reply, "已更新日历同步配置", "message"))
+	case "imConfigure":
+		a.pushToast(stateString(reply, "已保存 IM 消息聚合设置", "message"))
+	case "imRefresh":
+		a.pushToast(stateString(reply, "已刷新 IM 消息聚合状态", "message"))
+	case "imFocus":
+		a.pushToast(stateString(reply, "已跳回原窗口", "message"))
+	case "imDismiss":
+		a.pushToast(stateString(reply, "已标记未读会话为已读", "message"))
+	case "shelfClear", "clipboardClear", "inboxMarkAllRead", "inboxRefresh", "inboxClear":
+		a.pushToast(stateString(reply, "操作已完成", "message"))
 	case "updateReview":
 		version, channel := stateString(reply, "", "version"), stateString(reply, "", "channel")
 		if version == "" || (channel != "stable" && channel != "beta") {
@@ -92,6 +122,47 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		}
 		a.State["hydrationToday"] = today
 		a.pushToast(stateString(reply, "已记录喝水", "message"))
+	}
+	if quota, ok := reply["aiQuota"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["aiQuota"] = quota
+	}
+	if sessions, ok := reply["aiSessions"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["aiSessions"] = sessions
+	}
+	if cal, ok := reply["calendarSync"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["calendarSync"] = cal
+	}
+	if imMessages, ok := reply["imMessages"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["imMessages"] = imMessages
+		a.Refresh()
+	}
+	if pluginCards, ok := reply["pluginCards"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["pluginCards"] = pluginCards
+		a.Refresh()
+	}
+	for _, key := range []string{"fileShelf", "clipboardHistory", "notificationInbox"} {
+		if snap, ok := reply[key]; ok {
+			if a.State == nil {
+				a.State = map[string]any{}
+			}
+			a.State[key] = snap
+			a.Refresh()
+		}
 	}
 	return name == "moduleApply"
 }

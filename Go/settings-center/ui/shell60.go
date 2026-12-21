@@ -8,21 +8,22 @@ import (
 	"dotisle/settings/themes"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
 const (
-	sidebarW60     float32 = 201
-	contentX60     float32 = sidebarW60 + 26
-	contentTop60   float32 = 66
-	contentEnd60   float32 = 27
-	sidebarItemH60 float32 = 32
-	sidebarPitch60 float32 = 36
+	sidebarW60     float32 = 220
+	contentX60     float32 = sidebarW60 + 24
+	contentTop60   float32 = 72
+	contentEnd60   float32 = 24
+	sidebarItemH60 float32 = 40
+	sidebarPitch60 float32 = 44
 )
 
-// tokens60 从 themes.Tokens60 派生控制中心 B-E 与公共外壳所需的全部语义与中性色令牌。
+// tokens60 从 themes.Tokens60 派生 COUI 17 (ColorOS 17) 控制中心所需的全部语义与中性色令牌。
 type tokens60 struct {
 	canvas, sidebar, surface, inset, control, controlSelected uint32
 	text, secondary, muted                                    uint32
@@ -35,21 +36,14 @@ type tokens60 struct {
 
 func theme60(p *Palette) tokens60 {
 	spec := themes.Tokens60(p.Dark)
-	border := uint32(0xEBEBEB)
-	hover := uint32(0xF0F0F0)
-	rowActive := uint32(0xF0F7FD)
-	if !spec.Dark {
-		// The B–E frames composite their black labels and sidebar over white.
-		spec.BgCanvas, spec.BgSidebar = 0xFFFFFF, 0xF7F7F7
-		spec.BgInset, spec.BgControl = 0xF0F0F0, 0xE5E5E5
-		spec.TextPrimary, spec.TextSecondary, spec.TextTertiary = 0x262626, 0x7F7F7F, 0x999999
-		spec.BorderSurface = themes.AlphaColor60{RGB: 0x000000, Alpha: .08}
-		spec.Divider = themes.AlphaColor60{RGB: 0x000000, Alpha: .05}
-	}
+	// 严格对齐 COUI 17 lightColorScheme / darkColorScheme（suqi8/coui Colors.kt）
+	border := uint32(0xE8E9EB)
+	hover := uint32(0xEAEBED)
+	rowActive := uint32(0xE5F2FF) // COUI containerThemeHalftone (#260080FF over #FAFAFA)
 	if spec.Dark {
-		border = 0x2A2B31
-		hover = 0x26282E
-		rowActive = 0x1D2D44
+		border = 0x262626
+		hover = 0x242424
+		rowActive = 0x162C46 // COUI containerThemeHalftone_dark (#401A8CFF over #141414)
 	}
 	if p.DynamicColor || p.HighContrast {
 		s := p.Scheme
@@ -140,8 +134,8 @@ func (a *App) view60(c *ui.Context) {
 			page.Children(func() {
 				ui.Box(c).Fill().Background(Col(t.canvas)).IgnoreInput(true)
 				if a.Page != PageSettings {
-					a.sidebar60(c, &t, w, h)
-					a.header60(c, &t, w, h)
+					a.couiDesktopSidebar20(c, &t, h)
+					a.couiDesktopHeader20(c, &t, w)
 					a.content60(c, &t, w, h)
 				}
 			})
@@ -185,16 +179,53 @@ func (a *App) navSelected60(page int) bool {
 	if page == PageFocus60 {
 		return a.Page == PageFocus60 || a.Page == PageFocus || a.Page == PageTodos
 	}
+	if page == PageHydration60 {
+		return a.Page == PageHydration60 || a.Page == PageSedentary60
+	}
 	return a.Page == page
 }
 
 func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	ui.Box(c).Absolute().Left(0).Top(0).Width(sidebarW60).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
-	// 侧边栏与画布之间的 1px 柔和分割线
+	// COUI 17 侧边栏与画布之间的柔和 1px 分隔线
 	ui.Box(c).Absolute().Left(sidebarW60 - 1).Top(0).Width(1).Height(h).Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)).IgnoreInput(true)
 
+	// 顶部品牌标识区（支持拖动窗口）
+	ui.Box(c).Absolute().Left(0).Top(0).Width(sidebarW60).Height(56).DragWindow()
+	ui.Box(c).Absolute().Left(18).Top(20).Width(24).Height(24).Radius(8).Background(Col(t.blue)).IgnoreInput(true).Children(func() {
+		icon60(c, "island", 4, 4, 16, 0xFFFFFF)
+	})
+	heading60(c, "点屿 DotIsle", 50, 21, 15, t.text, 148)
+
+	// COUI 17 TopAppBarSearchSlot 风格全局搜索胶囊：随时搜索功能、设置项或教程，解决 Issue #30 找不到入口的痛点
+	searchBtn := ui.ButtonBase(c).Key("sidebar-search-capsule").Absolute().Left(14).Top(58).Width(sidebarW60 - 28).Height(36).
+		Radius(18).Label("搜索功能与设置").Cursor(ui.CursorPointer)
+	searchBg := t.inset
+	if t.dark {
+		searchBg = t.surface
+	} else {
+		searchBg = 0xEFEFF1
+	}
+	if searchBtn.Hovered() {
+		searchBtn.Background(Col(mix(searchBg, t.text, .05)))
+	} else {
+		searchBtn.Background(Col(searchBg))
+	}
+	if searchBtn.Clicked() {
+		a.paletteOpen = true
+		a.paletteQuery = ""
+		a.paletteSelected = 0
+		a.Refresh()
+	}
+	searchBtn.Children(func() {
+		icon60(c, "search", 13, 10.5, 15, t.secondary)
+		label60(c, "搜索功能与设置", 34, 9, 12, t.secondary, 400, 108).IgnoreInput(true)
+		rightLabel60(c, "Ctrl+K", sidebarW60-28-56, 9, 44, 12, t.muted, false).IgnoreInput(true)
+	})
+
+	// 核心功能分组（已彻底移除「概览」，原概览功能拆分融入灵动岛与专注待办）
+	label60(c, "核心功能", 22, 108, 12, t.muted, 500, 120)
 	items := []navItem60{
-		{PageOverview60, "概览", "overview", ""},
 		{PageIsland60, "灵动岛", "island", ""},
 		{PageFocus60, "专注与待办", "timer", ""},
 	}
@@ -202,8 +233,9 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 		items = append(items, navItem60{PageWidgets, "桌面组件", "folder", ""})
 	}
 	items = append(items, navItem60{PageSettings, "系统设置", "settings", ""})
-	y := float32(16)
+	y := float32(130)
 	a.navItems60(c, t, items, y)
+
 	var ext []navItem60
 	for _, extension := range extensions60 {
 		if extension.page == PageWidgets || !a.extensionEnabled(extension.page) {
@@ -217,55 +249,77 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	}
 	if len(ext) > 0 {
 		y += float32(len(items))*sidebarPitch60 + 10
-		rule60(c, t, 24, y, 148)
-		label60(c, "扩展模块", 24, y+10, 12, t.muted, 500, 120)
-		a.navItems60(c, t, ext, y+34)
+		rule60(c, t, 20, y, sidebarW60-40)
+		label60(c, "扩展模块", 22, y+10, 12, t.muted, 500, 120)
+		a.navItems60(c, t, ext, y+32)
 	}
 
-	// 侧边栏底部赞助支持按钮（贴合 macOS 15 侧边栏极简材质，位于运行状态上方）
-	dotY := h - 30
-	sponsorY := dotY - 50
-	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(174).Height(34).
-		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
-	if t.dark {
-		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(0xFFFFFF, 0.08))
+	// 侧边栏底部：新手实操教程快捷入口（直击 Issue #30）+ 赞助支持 + 运行状态
+	dotY := h - 26
+	sponsorY := dotY - 46
+	guideY := sponsorY - 44
+
+	guideBtn := ui.ButtonBase(c).Key("sidebar-gesture-guide").Absolute().Left(14).Top(guideY).Width(sidebarW60 - 28).Height(36).
+		Radius(18).Label("30 秒交互实操教程").Cursor(ui.CursorPointer)
+	if guideBtn.Hovered() {
+		guideBtn.Background(AlphaCol(t.blue, 0.20))
 	} else {
-		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+		guideBtn.Background(Col(t.rowActive))
+	}
+	if guideBtn.Clicked() {
+		a.startGestureTutorial()
+		a.Refresh()
+	}
+	guideBtn.Children(func() {
+		icon60(c, "play_arrow", 14, 10, 16, t.blue)
+		label60(c, "30 秒实操教程", 36, 9, 13, t.blue, 600, 118).IgnoreInput(true)
+		rightLabel60(c, "›", sidebarW60-28-24, 9, 12, 13, t.blue, true).IgnoreInput(true)
+	})
+
+	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(14).Top(sponsorY).Width(sidebarW60 - 28).Height(36).
+		Radius(18).Label("赞助支持点屿").Cursor(ui.CursorPointer)
+	if t.dark {
+		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.08))
+	} else {
+		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	}
 	if sponsorBtn.Clicked() {
-		_ = quotaOpenLogin("https://afdian.com/a/Dotisle")
+		a.showSponsorDialog = true
+		a.Refresh()
 	}
 	sponsorBtn.Children(func() {
-		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(34).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(36).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
 			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
 		})
-		ui.Box(c).Absolute().Left(36).Top(0).Width(96).Height(34).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
+		ui.Box(c).Absolute().Left(36).Top(0).Width(104).Height(36).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
 			ui.Text(c, "赞助支持").FontSize(13).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
 		})
-		ui.Box(c).Absolute().Left(146).Top(0).Width(18).Height(34).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-			ui.Text(c, "↗").FontSize(12).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(sidebarW60 - 28 - 26).Top(0).Width(18).Height(36).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+			ui.Text(c, "›").FontSize(13).FontWeight(500).TextColor(Col(t.muted)).IgnoreInput(true)
 		})
 	})
 
-	// Resident island status, bottom-left.
-	ui.Box(c).Absolute().Left(22).Top(dotY).Width(7).Height(7).Radius(3.5).Background(Col(t.green)).IgnoreInput(true)
-	label60(c, "灵动岛运行中", 36, dotY-5, 12, t.secondary, 400, 150)
+	// 底部常驻运行状态指示
+	dotColor := t.green
+	statusText := "灵动岛运行中"
+	if !a.Connected {
+		dotColor = t.orange
+		statusText = "等待连接灵动岛"
+	}
+	ui.Box(c).Absolute().Left(22).Top(dotY).Width(7).Height(7).Radius(3.5).Background(Col(dotColor)).IgnoreInput(true)
+	label60(c, statusText, 36, dotY-5, 12, t.secondary, 400, 160)
 }
 
 func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float32) {
+	itemW := sidebarW60 - 28
 	for i, item := range items {
 		top := y + float32(i)*sidebarPitch60
 		selected := a.navSelected60(item.page)
-		btn := ui.ButtonBase(c).Absolute().Left(13).Top(top).Width(174).Height(sidebarItemH60).
-			Radius(8).Label(item.label).Cursor(ui.CursorPointer)
+		// COUI 17 SideNavigationBar 胶囊圆角导航项：选中态采用柔和主色浅底 (containerThemeHalftone) + 主色字标
+		btn := ui.ButtonBase(c).Absolute().Left(14).Top(top).Width(itemW).Height(sidebarItemH60).
+			Radius(sidebarItemH60 / 2).Label(item.label).Cursor(ui.CursorPointer)
 		if selected {
-			if t.dark {
-				btn.Background(Col(t.control))
-			} else {
-				btn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-					Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
-			}
+			btn.Background(Col(t.rowActive))
 		} else {
 			btn.Background(ui.Transparent)
 		}
@@ -279,27 +333,29 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float3
 				a.navigate(item.page)
 			}
 		}
-		ink := t.secondary
+		ink := t.text
 		iconInk := t.secondary
+		weight := 500
 		if selected {
 			ink = t.blue
 			iconInk = t.blue
+			weight = 600
 		}
 		btn.Children(func() {
-			icon60(c, item.icon, 12, (sidebarItemH60-15)/2, 15, iconInk)
-			titleBox := ui.Box(c).Absolute().Left(34).Top(0).Width(106).Height(sidebarItemH60).
+			icon60(c, item.icon, 14, (sidebarItemH60-16)/2, 16, iconInk)
+			titleBox := ui.Box(c).Absolute().Left(38).Top(0).Width(itemW - 82).Height(sidebarItemH60).
 				Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true)
 			titleBox.Children(func() {
-				ui.Text(c, item.label).Font(textFamily60(item.label)).FontSize(13).FixedLineHeight(17).
-					TextColor(Col(ink)).FontWeight(500).SingleLine()
+				ui.Text(c, item.label).Font(textFamily60(item.label)).FontSize(14).FixedLineHeight(18).
+					TextColor(Col(ink)).FontWeight(weight).SingleLine()
 			})
 			if item.badge != "" {
-				tagW := float32(38)
-				tagX := 174 - tagW - 6
+				tagW := float32(40)
+				tagX := itemW - tagW - 8
 				tagY := (sidebarItemH60 - 22) / 2
-				ui.Box(c).Absolute().Left(tagX).Top(tagY).Width(tagW).Height(22).Radius(themes.RadiusTag60).
-					Background(Col(t.inset)).IgnoreInput(true)
-				centered60(c, item.badge, tagX, tagY, tagW, 22, 12, t.secondary, 500).IgnoreInput(true)
+				ui.Box(c).Absolute().Left(tagX).Top(tagY).Width(tagW).Height(22).Radius(11).
+					Background(AlphaCol(t.green, t.spec.SemTagBgAlpha())).IgnoreInput(true)
+				centered60(c, item.badge, tagX, tagY, tagW, 22, 12, t.green, 500).IgnoreInput(true)
 			}
 		})
 	}
@@ -312,13 +368,13 @@ func (a *App) header60(c *ui.Context, t *tokens60, w, h float32) {
 	// Drag strip sits under the controls; later children win input.
 	dragY := float32(0)
 	if a.Page != PageSettings {
-		ui.Box(c).Absolute().Left(sidebarW60).Top(dragY).Width(w - sidebarW60).Height(62).DragWindow()
+		ui.Box(c).Absolute().Left(sidebarW60).Top(dragY).Width(w - sidebarW60).Height(68).DragWindow()
 	}
 	page := a.Page
 	title, subtitle := a.title60(page)
-	heading60(c, title, contentX60, 23, 17, t.text, 360)
-	titleW := textWidth60(title, 17)
-	label60(c, subtitle, contentX60+titleW+12, 27, 12, t.secondary, 400, max(80, w-contentX60-titleW-450)).Clip()
+	// COUI 17 TopAppBar 醒目主标题 + 清晰场景副标题
+	heading60(c, title, contentX60, 18, 22, t.text, 360)
+	label60(c, subtitle, contentX60, 46, 12, t.secondary, 400, max(160, w-contentX60-360)).Clip()
 
 	a.headerActions60(c, t, w)
 	a.captionButtons60(c, t, w)
@@ -346,12 +402,12 @@ func (a *App) title60(page int) (string, string) {
 	date := fmt.Sprintf("%d月%d日 %s", int(today.Month()), today.Day(), weekdays[int(today.Weekday())])
 	switch page {
 	case PageHome, PageOverview60:
-		return "概览", date
+		return "概览", fmt.Sprintf("%s · 音乐控制、待办专注、用机时长与系统状态一览", date)
 	case PageIsland60:
-		return "灵动岛", "独立悬浮形态与模块编排"
+		return "灵动岛", "实时预览、外观圆角、屏幕常驻与上岛模块编排"
 	case PageFocus60, PageFocus, PageTodos:
 		total := len(a.todayTodos60())
-		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进", total)
+		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进 · 番茄钟与待办清单", total)
 	case PageQuota60:
 		state, settings := a.quotaState60()
 		readings := quotaReadings60(state)
@@ -360,15 +416,20 @@ func (a *App) title60(page int) (string, string) {
 			return "AI 额度", fmt.Sprintf("可选扩展模块，已接入 %d / %d 个来源", len(readings), len(catalog))
 		}
 		return "AI 额度", "可选扩展模块 · 默认关闭"
+	case PageCalendar60:
+		calState, calCfg := a.calendarState60()
+		sources := calendarList60(calState, "sources")
+		if calCfg["enabled"] == true {
+			return "日历同步", fmt.Sprintf("已接入 %d 个 ICS / CalDAV 日历源，临近日程自动上岛倒计时", len(sources))
+		}
+		return "日历同步", "支持公网 HTTPS 的 ICS 订阅与 CalDAV 日历同步"
 	case PageMail60:
 		if len(a.mail.accounts) > 0 {
 			return "邮箱验证", fmt.Sprintf("已接入 %d 个 IMAP 账户，自动捕捉收件箱新验证码", len(a.mail.accounts))
 		}
 		return "邮箱验证", "登录常用 IMAP 邮箱，验证码即时弹窗到灵动岛"
-	case PageHydration60:
-		return "喝水提醒", "累计电脑前活跃用机时长，规律补水"
-	case PageSedentary60:
-		return "久坐提醒", "连续用机定时提醒起身放松，离席自动重计"
+	case PageHydration60, PageSedentary60:
+		return "健康提醒", "喝水打卡与久坐起身守护，活跃用机自动计时"
 	case PageWidgets:
 		return "桌面组件", pageDescription(PageWidgets)
 	case PageNotifications:
@@ -384,9 +445,7 @@ func (a *App) title60(page int) (string, string) {
 func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 	right := w - 108
 	switch a.Page {
-	case PageHome, PageOverview60:
-		a.overviewHeader60(c, t, right)
-	case PageIsland60:
+	case PageHome, PageOverview60, PageIsland60:
 		a.islandHeader60(c, t, right)
 	case PageQuota60:
 		a.quotaHeader60(c, t, right)
@@ -461,17 +520,15 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool
 
 func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
 	base := a.centerPage()
-	clipTop, clipBottom := contentTop60, h-22
-	if base == PageIsland60 || base == PageQuota60 {
-		clipTop = 63
-	}
-	clipH = float64(clipBottom - clipTop)
-	bodyW := w - contentX60 - contentEnd60
+	// 桌面端高屏效工作台：紧贴 208dp 侧栏与 60dp 单行顶栏，铺满可用宽度（留 22dp 舒适边距）
+	bodyX := couiDesktopSideW + couiDesktopPadX
+	bodyW := max(float32(520), w-bodyX-couiDesktopPadX)
+	clipTop := couiDesktopTopH
+	clipHeight := max(float32(200), h-clipTop-14)
+	clipH = float64(clipHeight)
+
 	route := fmt.Sprintf("content60-%d", base)
-	if base == PageHome || base == PageOverview60 {
-		route += fmt.Sprintf("-%d", a.homeView60)
-	}
-	body := ui.Box(c).Key(route).Absolute().Left(contentX60).Top(clipTop).Width(bodyW).Height(clipBottom - clipTop)
+	body := ui.Box(c).Key(route).Absolute().Left(bodyX).Top(clipTop).Width(bodyW).Height(clipHeight)
 	initial := float32(1)
 	if a.contentMounted {
 		initial = 0
@@ -484,14 +541,18 @@ func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
 			page.Children(func() {
-				measured := a.pageBody60(c, bodyW, base) + 20
+				var measured float32
+				if strings.TrimSpace(a.topSearchQuery20) != "" {
+					measured = a.couiSearchResultsView20(c, t, 0, 4, bodyW) + 24
+				} else {
+					measured = a.pageBody60WithTop(c, bodyW, base, 4) + 24
+				}
 				if measured != a.contentH[base] {
 					a.contentH[base] = measured
 					c.AnimationFrame()
 				}
 			})
 		})
-		scrollEdges60(c, t, &a.Scroll[base], bodyW, clipBottom-clipTop)
 	})
 }
 
@@ -507,30 +568,34 @@ func scrollEdges60(c *ui.Context, t *tokens60, scroll *ui.ScrollState, w, h floa
 }
 
 func (a *App) pageBody60(c *ui.Context, w float32, page int) float32 {
-	x, y := float32(0), float32(0)
+	return a.pageBody60WithTop(c, w, page, 0)
+}
+
+func (a *App) pageBody60WithTop(c *ui.Context, w float32, page int, y float32) float32 {
+	x := float32(0)
 	switch page {
 	case PageHome, PageOverview60:
 		return a.overview60Page(c, x, y, w)
 	case PageIsland60:
-		return a.island60Page(c, x, y, w)
+		return a.island20Page(c, x, y, w)
 	case PageFocus60, PageFocus, PageTodos:
-		return a.focusTodos60Page(c, x, y, w)
+		return a.focus20Page(c, x, y, w)
 	case PageQuota60:
-		return a.quota60Page(c, x, y, w)
+		return a.quota20Page(c, x, y, w)
+	case PageCalendar60:
+		return a.calendar60Page(c, x, y, w)
 	case PageMail60:
-		return a.mail60Page(c, x, y, w)
-	case PageHydration60:
-		return a.hydration60Page(c, x, y, w)
-	case PageSedentary60:
-		return a.sedentary60Page(c, x, y, w)
+		return a.mail20Page(c, x, y, w)
+	case PageHydration60, PageSedentary60:
+		return a.health20Page(c, x, y, w)
 	case PageWidgets:
-		return a.widgetsPage(c, 4, 9, w-8)
+		return a.widgetsPage(c, 4, y+6, w-8)
 	case PageNotifications:
-		return a.notificationsPage(c, 4, 9, w-8)
+		return a.notificationsPage(c, 4, y+6, w-8)
 	case PagePlugins:
-		return a.pluginsPage(c, 4, 9, w-8)
+		return a.pluginsPage(c, 4, y+6, w-8)
 	}
-	return 0
+	return y
 }
 
 // ---------------------------------------------------------------------------
@@ -558,18 +623,20 @@ func textFamily60(_ string) string {
 	return UIFont
 }
 
+// couiCategory60 绘制 COUI 17 PreferenceCategory 分类标题（左缩进 16dp，labelSecondary，13px Medium）。
+func couiCategory60(c *ui.Context, t *tokens60, title string, x, y, w float32) float32 {
+	label60(c, title, x+16, y, 13, t.secondary, 500, max(60, w-32))
+	return y + 26
+}
+
 func card60(c *ui.Context, t *tokens60, x, y, w, h, radius float32) *ui.Element {
-	if radius <= 0 {
+	// 正宗 COUI 17 Flat Card：24dp (COUIRoundCorner.XXL) 大圆角、纯白/深灰无生硬描边
+	if radius <= 0 || radius == 14 || radius == 16 {
 		radius = themes.RadiusCard60
 	}
-	// The flagship pages use 14 DIP corners on their primary surfaces.
-	if radius == themes.RadiusCard60 {
-		radius = 14
-	}
-	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(t.surface)).
-		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(t.surface))
 	if !t.dark && t.spec.HasSurfaceShadow {
-		card.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+		card.Shadow(0, 2, 10, 0, AlphaCol(0x000000, 0.03))
 	}
 	return &card
 }
@@ -584,9 +651,9 @@ func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
 }
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
-	panel.Radius(14).Background(Col(t.surface)).
+	panel.Radius(themes.RadiusCard60).Background(Col(t.surface)).
 		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-		Shadow(0, 12, 36, 0, AlphaCol(0, .22))
+		Shadow(0, 12, 36, 0, AlphaCol(0, .24))
 }
 
 func rightLabel60(c *ui.Context, text string, x, y, w, size float32, rgb uint32, bold bool) *ui.Element {
@@ -654,104 +721,45 @@ func textWidth60(text string, size float32) float32 {
 }
 
 func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Element {
-	// 概览菜单专用 2×2 圆角四宫格图标，避免复用带竖线分隔的桌面组件库 SVG
-	if name == "overview" {
-		e := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true)
-		e.Children(func() {
-			sq := float32(4.8)
-			gap := float32(2.2)
-			pad := (size - (sq*2 + gap)) / 2
-			for row := 0; row < 2; row++ {
-				for col := 0; col < 2; col++ {
-					ui.Box(c).Absolute().Left(pad + float32(col)*(sq+gap)).Top(pad + float32(row)*(sq+gap)).
-						Width(sq).Height(sq).Radius(1.3).Background(Col(rgb))
-				}
-			}
-		})
-		return &e
-	}
-	if name == "island" {
-		e := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true)
-		e.Children(func() {
-			ui.Box(c).Absolute().Left(1).Top(size/2-4).Width(size-2).Height(8).Radius(4).
-				Border(1.4, Col(rgb))
-			ui.Box(c).Absolute().Left(size/2 - 1.5).Top(size/2 - 1.5).Width(3).Height(3).Radius(1.5).Background(Col(rgb))
-		})
-		return &e
-	}
+	// 全部通用图标（含 overview / plus / mail / water / stand）100% 走 Lucide 官方原版 SVG
 	if name == "plus" {
-		// 精确像素级居中矢量十字（避免字符 '+' 因字体基线而偏高偏低）
-		e := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			arm := min(r.W, r.H) * 0.34
-			var path ui.Path
-			path.MoveTo(cx-arm, cy)
-			path.LineTo(cx+arm, cy)
-			path.MoveTo(cx, cy-arm)
-			path.LineTo(cx, cy+arm)
-			pc.StrokePath(&path, max(1.4, min(r.W, r.H)*0.11), Col(rgb))
-		})
-		return &e
+		return Icon(c, "add", x, y, size, rgb)
 	}
-	if name == "mail" {
-		e := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			bw, bh := r.W*0.78, r.H*0.58
-			bx, by := cx-bw/2, cy-bh/2
-			pc.Stroke(ui.Rect{X: bx, Y: by, W: bw, H: bh}, Col(rgb), 3, 1.45)
-			var flap ui.Path
-			flap.MoveTo(bx+1.2, by+1.6)
-			flap.LineTo(cx, cy+bh*0.12)
-			flap.LineTo(bx+bw-1.2, by+1.6)
-			pc.StrokePath(&flap, 1.4, Col(rgb))
-		})
-		return &e
+	if name == "overview" || name == "mail" || name == "water" || name == "stand" {
+		return Icon(c, name, x, y, size, rgb)
 	}
-	if name == "water" {
+	// 仅 island 为 DotIsle 专属灵动岛胶囊，按 Lucide 2/24 圆帽规范绘制
+	if name == "island" {
 		e := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			u := min(r.W, r.H)
-			var drop ui.Path
-			drop.MoveTo(cx, cy-u*0.37)
-			drop.CubeTo(cx+u*0.18, cy-u*0.12, cx+u*0.30, cy+u*0.04, cx+u*0.30, cy+u*0.14)
-			drop.CubeTo(cx+u*0.30, cy+u*0.29, cx+u*0.17, cy+u*0.38, cx, cy+u*0.38)
-			drop.CubeTo(cx-u*0.17, cy+u*0.38, cx-u*0.30, cy+u*0.29, cx-u*0.30, cy+u*0.14)
-			drop.CubeTo(cx-u*0.30, cy+u*0.04, cx-u*0.18, cy-u*0.12, cx, cy-u*0.37)
-			drop.Close()
-			pc.StrokePath(&drop, 1.5, Col(rgb))
-		})
-		return &e
-	}
-	if name == "stand" {
-		e := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			u := min(r.W, r.H)
-			var head ui.Path
-			head.Circle(cx, cy-u*0.26, u*0.095)
-			pc.FillPath(&head, Col(rgb))
-			var body ui.Path
-			body.MoveTo(cx-u*0.22, cy-u*0.02)
-			body.LineTo(cx, cy-u*0.12)
-			body.LineTo(cx+u*0.22, cy-u*0.02)
-			body.MoveTo(cx, cy-u*0.12)
-			body.LineTo(cx, cy+u*0.14)
-			body.LineTo(cx-u*0.15, cy+u*0.35)
-			body.MoveTo(cx, cy+u*0.14)
-			body.LineTo(cx+u*0.15, cy+u*0.35)
-			pc.StrokePath(&body, 1.5, Col(rgb))
+			bw := u * 0.86
+			bh := u * 0.44
+			bx := r.X + (r.W-bw)/2
+			by := r.Y + (r.H-bh)/2
+			rad := bh / 2
+			sw := max(1.4, u*(2.0/24.0))
+			pc.Stroke(ui.Rect{X: bx, Y: by, W: bw, H: bh}, Col(rgb), rad, sw)
+			dotR := max(1.4, bh*0.20)
+			pc.Fill(ui.Rect{X: r.X + r.W*0.36 - dotR, Y: r.Y + r.H/2 - dotR, W: dotR * 2, H: dotR * 2}, Col(rgb), dotR)
+			pillW := bw * 0.24
+			pillH := dotR * 1.25
+			pc.Fill(ui.Rect{X: r.X + r.W*0.54, Y: r.Y + r.H/2 - pillH/2, W: pillW, H: pillH}, Col(rgb), pillH/2)
 		})
 		return &e
 	}
 	return Icon(c, name, x, y, size, rgb)
 }
 
-// Button60 按 §2.5 组件规格渲染控制中心按钮：
-// kind 0 = 主按钮 (accent r=10 13/500), kind 1 = 次按钮 (bg.control r=10 text.primary),
-// kind 2 = 文字按钮 (无底 accent 字), kind 3 = 软嵌槽按钮 (bg.inset).
+// Button60 按 COUI 17 COUIButton 规格渲染全胶囊按钮：
+// kind 0 = 主按钮 (COUI primary 实心胶囊), kind 1 = 次按钮 (COUI secondaryButton 胶囊),
+// kind 2 = 文字按钮 (无底 primary 字), kind 3 = 软嵌槽按钮 (COUI container4 胶囊).
 func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
 	var bg ui.Color = ui.Transparent
 	ink := t.blue
-	radius := themes.RadiusControl60
+	radius := h / 2 // COUI 17 默认软胶囊圆角 (drawableRadius = -1)
+	if radius < 10 {
+		radius = 10
+	}
 	switch kind {
 	case 0:
 		bg = Col(t.blue)
@@ -822,7 +830,8 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 }
 
 func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(40).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
+	// 严格对齐 ItosEO/COUI-Kit CouiSwitchDefaults: width=44dp, height=24dp, thumbSize=18dp, thumbPadding=3dp
+	btn := ui.ButtonBase(c).Absolute().Left(x - 4).Top(y).Width(44).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
 	track := t.switchOff
 	if on {
 		track = t.blue
@@ -832,13 +841,13 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 		onClick()
 	}
 	btn.Children(func() {
-		knobX := float32(2)
+		knobX := float32(3)
 		if on {
-			knobX = 18
+			knobX = 23
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
-			Background(Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20)).IgnoreInput(true)
+		ui.Box(c).Absolute().Left(knobX).Top(3).Width(18).Height(18).Radius(9).
+			Background(Col(0xFFFFFF)).Shadow(0, 1, 3, 0, AlphaCol(0x000000, .22)).IgnoreInput(true)
 	})
 	return &btn
 }
@@ -849,16 +858,19 @@ func switchRow60(c *ui.Context, t *tokens60, label string, x, y, w float32, on b
 }
 
 func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32, selected int, onSelect func(int)) {
-	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusControl60).Background(Col(t.control)).IgnoreInput(true)
+	// COUI 17 SegmentButton：全胶囊轨道 + 全胶囊选中滑块
+	outerR := h / 2
+	innerR := max(float32(6), (h-4)/2)
+	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(outerR).Background(Col(t.control)).IgnoreInput(true)
 	segW := (w - 4) / float32(len(labels))
 	position := appSpringValue(c, track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-	selectedBack := ui.Box(c).Absolute().Left(x + 2 + position*segW).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Background(Col(t.controlSelected)).IgnoreInput(true)
+	selectedBack := ui.Box(c).Absolute().Left(x + 2 + position*segW).Top(y + 2).Width(segW).Height(h - 4).Radius(innerR).Background(Col(t.controlSelected)).IgnoreInput(true)
 	if t.spec.HasSelectedShadow {
 		selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
 	}
 	for i, label := range labels {
 		left := x + 2 + float32(i)*segW
-		btn := ui.ButtonBase(c).Absolute().Left(left).Top(y + 2).Width(segW).Height(h - 4).Radius(themes.RadiusSegment60).Label(label).Cursor(ui.CursorPointer)
+		btn := ui.ButtonBase(c).Absolute().Left(left).Top(y + 2).Width(segW).Height(h - 4).Radius(innerR).Label(label).Cursor(ui.CursorPointer)
 		if i != selected && btn.Hovered() {
 			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
 		}
@@ -870,7 +882,7 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 			weight := 400
 			if i == selected {
 				ink = t.text
-				weight = 500
+				weight = 600
 			}
 			centered60(c, label, 0, 0, segW, h-4, 13, ink, weight)
 		})

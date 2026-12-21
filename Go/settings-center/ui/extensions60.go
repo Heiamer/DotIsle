@@ -10,20 +10,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// chipSelectRow60 绘制一行 6.0 风格的快捷筛选/时长胶囊选项，选中态采用点屿蓝描边与浅蓝高亮底。
+// chipSelectRow60 绘制一行 COUI 17 风格的快捷筛选/时长胶囊选项，选中态采用主色浅底与胶囊高亮。
 func chipSelectRow60(c *ui.Context, t *tokens60, prefix string, labels []string, selected int, x, y, w, h float32, gap float32, onPick func(int)) {
 	if len(labels) == 0 {
 		return
 	}
 	cw := (w - gap*float32(len(labels)-1)) / float32(len(labels))
+	r := h / 2
 	for i, lbl := range labels {
 		i := i
 		bx := x + float32(i)*(cw+gap)
 		on := i == selected
 		btn := ui.ButtonBase(c).Key(prefix + "-" + strconv.Itoa(i)).Absolute().Left(bx).Top(y).Width(cw).Height(h).
-			Radius(themesRadiusTagSafe()).Label(lbl).Cursor(ui.CursorPointer)
+			Radius(r).Label(lbl).Cursor(ui.CursorPointer)
 		if on {
-			btn.Background(AlphaCol(t.blue, 0.14)).Border(1, Col(t.blue))
+			btn.Background(Col(t.rowActive))
 		} else {
 			btn.Background(Col(t.inset))
 			if btn.Hovered() {

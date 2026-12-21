@@ -126,6 +126,14 @@ QQ 音乐的本机媒体订阅及消息解析移植自同一提交的 `src/BrimD
 
 钉钉、飞书使用点屿既有 Windows 通知与 Shell Hook 机制，不引入第三方客户端源码；天气定位调用项目已用的 wttr.in 服务，不打包其源码。
 
+## AI 额度来源图标
+
+`Go/settings-center/ui/quota_logos/brands.png` 由控制中心、灵动岛和桌面组件共用，按来源标识匹配。图标经裁边、缩放后合并为浅色与深色两栏，商标归各权利人所有。
+
+- [Lobe Icons](https://github.com/lobehub/lobe-icons)，@lobehub/icons-static-png 2.13.0，Copyright (c) 2023 LobeHub，见 licenses/LobeIcons-MIT.txt。
+- [ZCode](https://zcode.z.ai/)、[Dola](https://www.dola.com/)、[BytePlus](https://www.byteplus.com/) 使用各产品网站公开的应用图标。
+- 编程与脚本通用图标取自 [Google Material Design Icons](https://github.com/google/material-design-icons) 的 code、javascript（Round），已适配深浅色。Apache License 2.0，见 licenses/MaterialSymbols-Apache-2.0.txt。
+
 ## QuotaView Windows 快捷问答（历史 MIT 版本）
 
-`Duoasa/QuotaView` 的 `v0.8.3-win.13`（提交 `7c163500afb7a75ce6fe48e54664abe83d038870`）。将 `Windows/windows/src/core/codex-desktop.cjs`、`codex-desktop-state.cjs` 中跟随会话和结构化问答的部分逻辑，以及 `Windows/webview2/native/CodexDesktopPipe.cs` 的连接校验移植到 Rust `agent_desktop.rs`。保留上游署名和 MIT 许可全文（`licenses/QuotaView-Windows-MIT.txt`）。圆环 UI 和图标由点屿原生绘制；没有引入 QuotaView 资源、运行时或现行 GPL-3.0-only 分支的实现。BrimDeck 部分仍按原 Apache-2.0 条目处理。
+`Duoasa/QuotaView` 的 `v0.8.3-win.13`（提交 `7c163500afb7a75ce6fe48e54664abe83d038870`）。将 `Windows/windows/src/core/codex-desktop.cjs`、`codex-desktop-state.cjs` 中跟随会话和结构化问答的部分逻辑，以及 `Windows/webview2/native/CodexDesktopPipe.cs` 的连接校验移植到 Rust `agent_desktop.rs`。保留上游署名和 MIT 许可全文（`licenses/QuotaView-Windows-MIT.txt`）。圆环 UI 由点屿原生绘制；没有引入 QuotaView 资源、运行时或现行 GPL-3.0-only 分支的实现。BrimDeck 部分仍按原 Apache-2.0 条目处理。

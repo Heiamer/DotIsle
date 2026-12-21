@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dotisle/settings/desktop"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
@@ -19,9 +20,8 @@ import (
 // production control center migrates in vertical slices.
 var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置", "插件"}
 
-// Pages60 are the DotIsle 1.0 routes shown by the persistent sidebar. The page
-// constants after PagePlugins index this list through the modern shell only.
-var Pages60 = []string{"概览", "灵动岛", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
+// Pages60 为 COUI 17 2.0 控制中心导航轨路由列表。
+var Pages60 = []string{"概览", "灵动岛", "专注待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒", "日历同步"}
 
 const (
 	PageHome = iota
@@ -38,36 +38,39 @@ const (
 	PageMail60
 	PageHydration60
 	PageSedentary60
+	PageCalendar60
 )
 
 // App is the whole control center state; the view reads it, click handlers and
 // the island pump mutate it on the main thread through Window.Update.
 type App struct {
-	mailOtpEnabled atomic.Bool
-	mail           mailState
-	mailOpen       bool
-	quotaFields    quotaFields
-	quotaSources   quotaSourcePanel
-	Prefs          prefs.Preferences
-	Data           string
-	State          map[string]any
-	packetAt       time.Time
-	Connected      bool
-	ConnErr        string
-	Page           int
-	SettingsTab    uint8
-	settingsPanel  settingsPanelState
-	IslandTab      uint8
-	Scroll         [16]ui.ScrollState
-	contentH       [16]float32 // measured page content height, drives the scroll bounds
-	Palette        Palette
-	Win            *mygo.Window
-	ShowCenter     func() // Restores the resident window or recreates it after idle release.
-	asyncRequests  atomic.Int32
-	overview       overviewState
-	layout         prefs.CenterLayout
-	layoutLoaded   bool
-	navigationOpen bool
+	mailOtpEnabled  atomic.Bool
+	mailNotifyMuted atomic.Bool
+	mail            mailState
+	mailOpen        bool
+	calendarForm    calendarFormState
+	quotaFields     quotaFields
+	quotaSources    quotaSourcePanel
+	Prefs           prefs.Preferences
+	Data            string
+	State           map[string]any
+	packetAt        time.Time
+	Connected       bool
+	ConnErr         string
+	Page            int
+	SettingsTab     uint8
+	settingsPanel   settingsPanelState
+	IslandTab       uint8
+	Scroll          [20]ui.ScrollState
+	contentH        [20]float32 // measured page content height, drives the scroll bounds
+	Palette         Palette
+	Win             *mygo.Window
+	ShowCenter      func() // Restores the resident window or recreates it after idle release.
+	asyncRequests   atomic.Int32
+	overview        overviewState
+	layout          prefs.CenterLayout
+	layoutLoaded    bool
+	navigationOpen  bool
 
 	pluginImporting   bool
 	extensionPending  map[string]bool
@@ -94,6 +97,8 @@ type App struct {
 	layoutEdit60          bool
 	layoutDraft60         []string
 	calendarMonthOffset60 int
+	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
+	topSearchQuery20      string // COUI 17 TopAppBarSearchBar 顶栏联动搜索词
 
 	todoDialog  bool
 	editTodoID  string
@@ -129,6 +134,7 @@ type App struct {
 	// Dialog switches owned by the page layer.
 	showQuickReminder   bool
 	showRuleDialog      bool
+	showSponsorDialog   bool
 	ruleEditID          string
 	fontPicker          *fontPickerState
 	EnableCityPrompt    bool
@@ -136,6 +142,7 @@ type App struct {
 	cityPromptAsked     bool
 	cityPrompt          *cityPromptState
 	wechatWarning       *wechatWarning
+	backup              backupPanelState
 	updateNotes         *updateNotes
 	notesCheckedVersion string
 	updateReviewLoading bool
@@ -150,6 +157,7 @@ type App struct {
 	signatureStart          time.Time
 	signaturePending        bool
 	openingCanvas           *ui.Canvas
+	openingMatrix           *openingMatrixCache
 	openingLightValid       bool
 	openingLightDark        bool
 	openingLightBase        uint32
@@ -771,16 +779,15 @@ func islandToggleText(p *prefs.Preferences) string {
 
 // content reserves the sidebar and gives every page a bounded scroll viewport.
 func (a *App) content(c *ui.Context, w, h float32) {
-	clipTop, clipBottom := float32(ContentTop), h-24
-	clipH = float64(clipBottom - clipTop)
-	side := a.sidebarWidth(w)
-	bodyW := w - side - 56
+	frame := desktop.Grid{Width: w, Height: h, Left: a.sidebarWidth(w) + 28, Right: 28, Top: ContentTop, Bottom: 24}.Resolve()
+	clipH = float64(frame.Height)
+	bodyW := frame.Width
 	base := a.centerPage()
 	route := fmt.Sprintf("content-%d", base)
 	if base == PageHome {
 		route += "-" + a.overview.config.View
 	}
-	body := ui.Box(c).Key(route).Absolute().Left(side + 28).Top(clipTop).Width(bodyW).Height(clipBottom - clipTop)
+	body := ui.Box(c).Key(route).Absolute().Left(frame.X).Top(frame.Y).Width(bodyW).Height(frame.Height)
 	initial := float32(1)
 	if a.contentMounted {
 		initial = 0
