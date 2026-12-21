@@ -1538,7 +1538,7 @@ void Model::publish(bool animate) {
         std::stable_sort(components.begin(), components.end(),
                          [&](auto& left, auto& right) { return rank(left) < rank(right); });
     }
-    if (std::ranges::find(components, selected) == components.end())
+    if (!practice.active && std::ranges::find(components, selected) == components.end())
         selected = components.empty() ? L"music" : components.front();
     if (practice.active) {
         components.clear();

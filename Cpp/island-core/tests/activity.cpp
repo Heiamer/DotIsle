@@ -2208,6 +2208,105 @@ static void checkDateOnlyTodoSnoozeAndToastOtp() {
     }
 }
 
+static void checkGesturePracticeCyclePreservesSelection() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-gesture-practice-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+    } envReset;
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "gesturePractice test host");
+    struct HostCleanup {
+        HWND hwnd;
+        ~HostCleanup() { DestroyWindow(hwnd); }
+    } hostCleanup{host};
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.practice";
+    server.data = root;
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    Model model(server, host);
+
+    Object initialState;
+    model.snapshot(initialState);
+    const auto initialActive = field(initialState, L"activeComponent");
+
+    Object resp;
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle-test","action":"start"})"), resp);
+    {
+        Object state;
+        model.snapshot(state);
+        expect(field(state, L"activeComponent") == L"practice:first",
+               "gesturePractice start must select practice:first");
+        auto act = server.activity.load();
+        expect(act && act->id == L"practice:first", "initial practice activity must be practice:first");
+    }
+
+    // Advance clickExpand -> clickCollapse -> swipe so islandCycle triggers advancePractice(L"swipe").
+    model.dispatch(L"practiceClickExpand", Object{}, resp);
+    model.dispatch(L"practiceClickCollapse", Object{}, resp);
+    {
+        Object state;
+        model.snapshot(state);
+        expect(field(state.GetNamedObject(L"gesturePractice"), L"step") == L"swipe",
+               "gesturePractice must reach swipe step before cycling");
+    }
+
+    model.dispatch(L"islandCycle", num(1), resp);
+    {
+        Object state;
+        model.snapshot(state);
+        expect(field(state.GetNamedObject(L"gesturePractice"), L"step") == L"hide",
+               "islandCycle during swipe step must advance gesturePractice to hide");
+        expect(field(state, L"activeComponent") == L"practice:second",
+               "islandCycle in gesturePractice must keep practice:second selected after publish()");
+        auto act = server.activity.load();
+        expect(act && act->id == L"practice:second" && act->secondary == L"practice:first",
+               "published practice activity must switch to practice:second with practice:first satellite");
+    }
+
+    // Subsequent publish() via refresh must continue preserving practice:second.
+    server.send(L"refresh");
+    model.input();
+    {
+        Object state;
+        model.snapshot(state);
+        expect(field(state, L"activeComponent") == L"practice:second",
+               "subsequent publish() during gesturePractice must preserve practice:second");
+        auto act = server.activity.load();
+        expect(act && act->id == L"practice:second", "published activity must remain practice:second after refresh");
+    }
+
+    // Cycling again wraps back to practice:first.
+    model.dispatch(L"islandCycle", num(1), resp);
+    {
+        Object state;
+        model.snapshot(state);
+        expect(field(state, L"activeComponent") == L"practice:first",
+               "second islandCycle in gesturePractice must wrap back to practice:first");
+    }
+
+    // Canceling gesturePractice exits practice mode and restores the original selection.
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle-test","action":"cancel"})"), resp);
+    {
+        Object state;
+        model.snapshot(state);
+        expect(!state.HasKey(L"gesturePractice"), "cancel must clear gesturePractice state");
+        expect(field(state, L"activeComponent") == initialActive,
+               "cancel must restore activeComponent to pre-practice selection");
+    }
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -2217,6 +2316,7 @@ int main() {
         checkClipboardLifecycleAndSatellites();
         checkModelFlushPeriodicVsShutdown();
         checkInvalidSettingsWriteProtection();
+        checkGesturePracticeCyclePreservesSelection();
         checkRendererOffscreenAndRecovery();
         checkDateOnlyTodoSnoozeAndToastOtp();
         checkSurfaceLayout();
