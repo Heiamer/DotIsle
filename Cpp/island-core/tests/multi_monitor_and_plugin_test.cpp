@@ -569,6 +569,35 @@ void testPerMonitorFullscreenDetectionAndIsolation() {
     TEST_CHECK(!planB.findInstance("mon-1")->hiddenByFullscreen);
     TEST_CHECK(!planB.findInstance("mon-2")->visible);
     TEST_CHECK(planB.findInstance("mon-2")->hiddenByFullscreen);
+
+    // Scenario C: Primary fullscreen + visible secondary island -> keep media & telemetry active
+    TEST_CHECK(island::hasVisibleSecondaryIsland(&planA));
+    TEST_CHECK(island::hasVisibleSecondaryIsland(&planA, std::wstring_view(L"mon-1")));
+    TEST_CHECK(!island::shouldSuspendMedia(/*globalSuspended=*/false, /*primaryFullscreenSuspended=*/true,
+                                           /*secondarySuspended=*/false, island::hasVisibleSecondaryIsland(&planA)));
+    TEST_CHECK(island::isTelemetrySurfaceVisible(/*locked=*/false, /*primaryFullscreen=*/true,
+                                                 /*hasVisibleSecondary=*/true));
+
+    // Scenario D: Primary fullscreen + secondary also fullscreen (or PrimaryOnly) -> suspend media & telemetry
+    auto planBothFs = coord.updateTopology({mPrimaryFs, mSecondaryFs});
+    TEST_CHECK(!island::hasVisibleSecondaryIsland(&planBothFs));
+    TEST_CHECK(island::shouldSuspendMedia(/*globalSuspended=*/false, /*primaryFullscreenSuspended=*/true,
+                                          /*secondarySuspended=*/false,
+                                          island::hasVisibleSecondaryIsland(&planBothFs)));
+    TEST_CHECK(!island::isTelemetrySurfaceVisible(/*locked=*/false, /*primaryFullscreen=*/true,
+                                                  /*hasVisibleSecondary=*/false));
+
+    // Scenario E: Unlocked non-fullscreen keeps telemetry active; single-monitor fullscreen & lock screen gate it off
+    TEST_CHECK(island::isTelemetrySurfaceVisible(/*locked=*/false, /*primaryFullscreen=*/false,
+                                                 /*hasVisibleSecondary=*/false));
+    TEST_CHECK(!island::isTelemetrySurfaceVisible(/*locked=*/true, /*primaryFullscreen=*/false,
+                                                  /*hasVisibleSecondary=*/true));
+
+    // Scenario F: Global suspend or secondarySuspended still suspends media even with visible secondary plan
+    TEST_CHECK(island::shouldSuspendMedia(/*globalSuspended=*/true, /*primaryFullscreenSuspended=*/true,
+                                          /*secondarySuspended=*/false, true));
+    TEST_CHECK(island::shouldSuspendMedia(/*globalSuspended=*/false, /*primaryFullscreenSuspended=*/true,
+                                          /*secondarySuspended=*/true, true));
 }
 
 } // namespace

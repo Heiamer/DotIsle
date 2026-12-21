@@ -1,4 +1,4 @@
-"""Release service workflows exercised via isolated inputs and the real settings pipe."""
+"""[Category C · 本地手动专项脚本] Release service workflows exercised via isolated inputs and Pillow window captures."""
 
 import base64
 import os

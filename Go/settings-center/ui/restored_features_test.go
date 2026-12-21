@@ -482,3 +482,86 @@ func TestLanguageSyncGuardStartupAndImport(t *testing.T) {
 		}
 	})
 }
+
+func TestExecuteFactoryResetRepairsCorruptPreferencesAndClearsPendingLang(t *testing.T) {
+	prevLang := i18n.Locale()
+	t.Cleanup(func() {
+		i18n.SetLanguage(prevLang)
+	})
+	app := newTestApp(t)
+	app.Data = t.TempDir()
+	app.InvalidPrefs = true
+	app.pendingLang = i18n.LangEnUS
+	app.pendingLangUntil = time.Now().Add(5 * time.Second)
+
+	var cmds []string
+	app.onCommand = func(name string, _ any) {
+		cmds = append(cmds, name)
+	}
+
+	prefsPath, _, _ := prefs.Paths(app.Data)
+	corruptRaw := []byte("{corrupt preferences json")
+	if err := os.WriteFile(prefsPath, corruptRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := app.executeFactoryReset()
+	if !res.Success {
+		t.Fatalf("executeFactoryReset failed: %+v", res)
+	}
+	if app.InvalidPrefs {
+		t.Fatalf("expected InvalidPrefs to be cleared after factory reset")
+	}
+	if app.pendingLang != "" || !app.pendingLangUntil.IsZero() {
+		t.Fatalf("expected pendingLang guard to be cleared, got lang=%q until=%v", app.pendingLang, app.pendingLangUntil)
+	}
+	if len(app.errorHistory) != 0 {
+		t.Fatalf("expected no error recorded after factory reset, got %+v", app.errorHistory)
+	}
+
+	loaded, err := prefs.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("expected repaired valid preferences.json after factory reset, got err: %v", err)
+	}
+	if loaded.Language != prefs.Default().Language {
+		t.Fatalf("repaired preferences Language = %q, want %q", loaded.Language, prefs.Default().Language)
+	}
+
+	entries, err := os.ReadDir(prefs.BackupDirectoryFor(app.Data))
+	if err != nil {
+		t.Fatalf("ReadDir backup dir: %v", err)
+	}
+	foundCorruptBackup := false
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(prefs.BackupDirectoryFor(app.Data), entry.Name()))
+		if readErr == nil && string(raw) == string(corruptRaw) {
+			foundCorruptBackup = true
+			break
+		}
+	}
+	if !foundCorruptBackup {
+		t.Fatalf("expected corrupt preferences.json raw bytes to be backed up under %s", prefs.BackupDirectoryFor(app.Data))
+	}
+
+	foundReload := false
+	for _, c := range cmds {
+		if c == "reloadSettings" {
+			foundReload = true
+			break
+		}
+	}
+	if !foundReload {
+		t.Fatalf("expected reloadSettings command after factory reset, got %v", cmds)
+	}
+
+	// Verify ApplyPacket immediately accepts default "auto" language without pendingLang interception.
+	app.ApplyPacket(map[string]any{
+		"settings": map[string]any{"Language": i18n.LangAuto},
+	}, true, "")
+	if app.Prefs.Language != i18n.LangAuto {
+		t.Fatalf("expected ApplyPacket to accept auto language after reset, got %q", app.Prefs.Language)
+	}
+}

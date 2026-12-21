@@ -157,3 +157,34 @@ func TestCouiModalMotionPreservesFormSpacingAndSettles(t *testing.T) {
 		t.Fatalf("expected exact 480x400 modal bounds after 400ms settle, got ok=%v rect=%+v", ok, settled)
 	}
 }
+
+func TestDashboardFocusPresetsRespectPaletteReducedMotion(t *testing.T) {
+	a := newTestApp(t)
+	a.Prefs.ReducedMotion = false
+	a.State["settings"] = map[string]any{"Animation": false}
+	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	if !a.Palette.ReducedMotion {
+		t.Fatalf("expected BuildPalette to set ReducedMotion=true when settings Animation=false")
+	}
+
+	view := func(c *ui.Context) {
+		a.dashboardFocus(c, overviewRect{x: 20, y: 20, w: 320, h: 260})
+	}
+	tt := ui.NewTester(view, 400, 320)
+	tt.Frame()
+	idle, ok := tt.Find("概览专注 25 分钟")
+	if !ok || idle.W <= 0 || idle.H <= 0 {
+		t.Fatalf("expected 25-min focus preset chip to render, got ok=%v rect=%+v", ok, idle)
+	}
+
+	tt.Press(idle.X+idle.W/2, idle.Y+idle.H/2)
+	tt.Advance(32 * time.Millisecond)
+	tt.Frame()
+	pressed, ok := tt.Find("概览专注 25 分钟")
+	if !ok {
+		t.Fatalf("expected 25-min focus preset chip to remain present while pressed")
+	}
+	if math.Abs(float64(pressed.W-idle.W)) > 0.01 || math.Abs(float64(pressed.H-idle.H)) > 0.01 {
+		t.Fatalf("expected no press scale compression when Palette.ReducedMotion=true: idle=%+v pressed=%+v", idle, pressed)
+	}
+}

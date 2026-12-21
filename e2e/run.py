@@ -1,4 +1,9 @@
-"""Run DotIsle's Windows release acceptance cases in separate scratch directories."""
+"""[Category C · 本地手动专项脚本] Run DotIsle's Windows release acceptance cases in separate scratch directories.
+
+本套件依赖解锁交互式 Windows 桌面、Pillow `ImageGrab`、物理键鼠输入（Ctrl+K/拖拽）、
+多屏环境以及本地发布包目录，属于本地手工验收专项套件；每 PR headless CI 门禁由
+`tests/qa_full_e2e_gate.py` 与 `tests/qa_legacy_e2e_runner.py` 覆盖。
+"""
 
 import argparse
 import sys
@@ -13,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I removes th
 import desktop_cases
 import service_cases
 import source_cases
-from rig import ROOT, Rig, write
+from rig import ROOT, Rig, read_runtime_version, write
 from scenarios import CASES, Release
 
 
@@ -85,7 +90,7 @@ def report(output, release, results, elapsed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', type=Path, default=ROOT / 'publish/local-20261206')
-    parser.add_argument('--version', default='5.5.6')
+    parser.add_argument('--version', default=read_runtime_version())
     parser.add_argument('--filter', action='append', default=[], help='Case or module substring, repeatable')
     parser.add_argument('--list', action='store_true')
     args = parser.parse_args()

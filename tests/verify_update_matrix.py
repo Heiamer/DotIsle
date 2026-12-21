@@ -1,7 +1,14 @@
-"""DotIsle 3.0 update acceptance matrix (isolated copies only).
+"""[Category C · 本地手动专项脚本] DotIsle 3.0 update acceptance matrix (isolated copies only).
 
-Covers real upgrades from older C++ releases (5.6.0 / 5.6.1 -> 5.6.3), an
-in-app update using the 5.6.3 transactional updater against a synthetic newer
+手动本地专项脚本说明：
+- 本脚本依赖本地预构建的历史版本发布包（`dist-test/update-tests/old` 中的 5.6.0/5.6.1
+  旧包以及 `publish/release-output/DotIsle-<ver>` / `LyricIsland-<ver>-Portable.zip`），
+  无法在无历史发布包资产的 headless `windows-latest` CI 中直接运行。
+- 每 PR 自动门禁中的 OTA 负向安全校验（路径穿越/篡改清单/错误哈希/签名校验）与原地
+  升级/回滚闭环已由 `tests/qa_ota_upgrade_e2e.py`（随 `full-e2e-gate` 执行）覆盖。
+
+Covers real upgrades from older C++ releases (5.6.0 / 5.6.1 -> current), an
+in-app update using the transactional updater against a synthetic newer
 package, downgrade handling (in-app refusal + forced rollback install), stale
 Center lock handling, isolation from other portable copies, and failure /
 rollback / diagnostic-log paths.
@@ -35,6 +42,7 @@ from _harness import (
 )
 from _harness import (
     poll_until,
+    read_runtime_version,
     write_baseline_settings,
 )
 from _harness import (
@@ -45,12 +53,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "build"))
 import sign_manifest as _sign_manifest  # noqa: E402
 
+VERSION = read_runtime_version()
 RELEASE_OUT = ROOT / "publish" / "release-output"
-RELEASE_RUNTIME = RELEASE_OUT / "DotIsle-5.6.3"
-RELEASE_ZIP = RELEASE_OUT / "LyricIsland-5.6.3-Portable.zip"
+RELEASE_RUNTIME = RELEASE_OUT / f"DotIsle-{VERSION}"
+RELEASE_ZIP = RELEASE_OUT / f"LyricIsland-{VERSION}-Portable.zip"
 OLD = ROOT / "dist-test" / "update-tests" / "old"
 OLD_ZIPS = ROOT / "dist-test" / "update-tests" / "releases"
-VERSION = "5.6.3"
 REQUIRED_BINS = [
     "LyricIsland.exe",
     "LyricIsland.Center.exe",

@@ -231,7 +231,7 @@ func (a *App) dashboardFocus(c *ui.Context, r overviewRect) {
 			}
 			button.Background(bg)
 			hoverLayer(&button, bg, s.OnSurface, true)
-			couiPressMotion(c, a.Prefs.ReducedMotion, &button, true, true, chipW*30)
+			couiPressMotion(c, p.ReducedMotion, &button, true, true, chipW*30)
 			if button.Clicked() {
 				deckMinutes = minutes
 			}

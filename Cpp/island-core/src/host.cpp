@@ -5265,16 +5265,22 @@ struct Host {
             } else {
                 tbAnimate = false;
             }
-            if (media && mediaPaused != suspended) {
-                mediaPaused = suspended;
-                media->suspend(suspended);
+            const auto mmPlan = settings.multiMonitorPlan.load();
+            const bool hasVisibleSecondary =
+                hasVisibleSecondaryIsland(mmPlan.get(), std::wstring_view(primaryDisplayId)) ||
+                (!vis.secondarySuspended && !secondaryIslands.slots.empty());
+            const bool mediaShouldSuspend = shouldSuspendMedia(globalSuspended, primaryFullscreenSuspended,
+                                                               vis.secondarySuspended, hasVisibleSecondary);
+            if (media && mediaPaused != mediaShouldSuspend) {
+                mediaPaused = mediaShouldSuspend;
+                media->suspend(mediaShouldSuspend);
             }
             const bool renderPaused = vis.renderPaused;
             // 延后至 renderPaused 计算完成之后、reset 清零之前更新副屏顶岛，确保停靠/空闲/熔断态副屏同步隐藏不留幽灵残影
             try {
-                secondaryIslands.update(
-                    cachedDisplays(), settings.multiMonitorPlan.load().get(), primaryDisplayId, frame, renderer,
-                    shouldSuspendSecondaryIslands(vis.secondarySuspended, now < renderRetry, renderer.active()));
+                secondaryIslands.update(cachedDisplays(), mmPlan.get(), primaryDisplayId, frame, renderer,
+                                        shouldSuspendSecondaryIslands(vis.secondarySuspended, now < renderRetry,
+                                                                      renderer.active(), primaryFullscreenSuspended));
             } catch (...) {
                 secondaryIslands.clear();
             }

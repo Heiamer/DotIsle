@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -58,6 +59,24 @@ func (a *App) executeFactoryReset() prefs.BackupOperationResult {
 	a.confirmFactoryReset = false
 	res := prefs.ResetToFactoryDefaults(a.Data)
 	if res.Success {
+		if a.InvalidPrefs {
+			prefsPath, _, _ := prefs.Paths(a.Data)
+			if raw, err := os.ReadFile(prefsPath); err == nil {
+				backupDir := prefs.BackupDirectoryFor(a.Data)
+				if mkErr := os.MkdirAll(backupDir, 0o755); mkErr == nil {
+					backupName := fmt.Sprintf("corrupt-preferences-%s.json", time.Now().UTC().Format("20060102-150405"))
+					backupPath := filepath.Join(backupDir, backupName)
+					if _, statErr := os.Stat(backupPath); statErr == nil {
+						backupName = fmt.Sprintf("corrupt-preferences-%s.json", time.Now().UTC().Format("20060102-150405.000000000"))
+						backupPath = filepath.Join(backupDir, backupName)
+					}
+					_ = os.WriteFile(backupPath, raw, 0o600)
+				}
+			}
+			a.InvalidPrefs = false
+		}
+		a.pendingLang = ""
+		a.pendingLangUntil = time.Time{}
 		a.Prefs = prefs.Default()
 		a.savePrefs()
 		i18n.SetLanguage(a.Prefs.Language)

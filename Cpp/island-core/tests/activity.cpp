@@ -2209,7 +2209,7 @@ static void checkDateOnlyTodoSnoozeAndToastOtp() {
 }
 
 static void checkGesturePracticeCyclePreservesSelection() {
-    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-gesture-practice-");
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-practice-cycle-");
     struct Cleanup {
         Path path;
         ~Cleanup() {
@@ -2224,7 +2224,7 @@ static void checkGesturePracticeCyclePreservesSelection() {
     } envReset;
     auto host =
         CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
-    expect(host != nullptr, "gesturePractice test host");
+    expect(host != nullptr, "practice cycle test host");
     struct HostCleanup {
         HWND hwnd;
         ~HostCleanup() { DestroyWindow(hwnd); }
@@ -2237,17 +2237,22 @@ static void checkGesturePracticeCyclePreservesSelection() {
     server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     Model model(server, host);
 
+    Object resp;
+    model.dispatch(L"update", Object::Parse(LR"({"key":"ClickAnywhereExpand","value":true})"), resp);
+    model.dispatch(L"update", Object::Parse(LR"({"key":"HoverExpand","value":false})"), resp);
+    model.dispatch(L"update", Object::Parse(LR"({"key":"SwipeActivities","value":true})"), resp);
+
     Object initialState;
     model.snapshot(initialState);
     const auto initialActive = field(initialState, L"activeComponent");
 
-    Object resp;
-    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle-test","action":"start"})"), resp);
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle","action":"start"})"), resp);
     {
         Object state;
         model.snapshot(state);
-        expect(field(state, L"activeComponent") == L"practice:first",
-               "gesturePractice start must select practice:first");
+        expect(field(state, L"activeComponent") == L"practice:first", "practice starts on practice:first");
+        expect(field(state.GetNamedObject(L"gesturePractice"), L"step") == L"clickExpand",
+               "practice starts at clickExpand");
         auto act = server.activity.load();
         expect(act && act->id == L"practice:first", "initial practice activity must be practice:first");
     }
@@ -2266,10 +2271,10 @@ static void checkGesturePracticeCyclePreservesSelection() {
     {
         Object state;
         model.snapshot(state);
-        expect(field(state.GetNamedObject(L"gesturePractice"), L"step") == L"hide",
-               "islandCycle during swipe step must advance gesturePractice to hide");
         expect(field(state, L"activeComponent") == L"practice:second",
-               "islandCycle in gesturePractice must keep practice:second selected after publish()");
+               "islandCycle during practice must keep activeComponent at practice:second");
+        expect(field(state.GetNamedObject(L"gesturePractice"), L"step") == L"hide",
+               "islandCycle during practice must advance step to hide");
         auto act = server.activity.load();
         expect(act && act->id == L"practice:second" && act->secondary == L"practice:first",
                "published practice activity must switch to practice:second with practice:first satellite");
@@ -2287,22 +2292,42 @@ static void checkGesturePracticeCyclePreservesSelection() {
         expect(act && act->id == L"practice:second", "published activity must remain practice:second after refresh");
     }
 
-    // Cycling again wraps back to practice:first.
+    // Cycling again wraps back to practice:first without prematurely advancing the hide step.
     model.dispatch(L"islandCycle", num(1), resp);
     {
         Object state;
         model.snapshot(state);
         expect(field(state, L"activeComponent") == L"practice:first",
                "second islandCycle in gesturePractice must wrap back to practice:first");
+        expect(field(state.GetNamedObject(L"gesturePractice"), L"step") == L"hide",
+               "second islandCycle must keep gesturePractice at hide step");
+    }
+
+    model.dispatch(L"toggleVisibility", Object{}, resp);
+    {
+        Object afterHide;
+        model.snapshot(afterHide);
+        expect(!afterHide.GetNamedBoolean(L"islandEnabled"), "first toggleVisibility hides island");
+        expect(field(afterHide.GetNamedObject(L"gesturePractice"), L"step") == L"recover",
+               "hide step advances to recover");
+    }
+
+    model.dispatch(L"toggleVisibility", Object{}, resp);
+    {
+        Object afterRecover;
+        model.snapshot(afterRecover);
+        expect(afterRecover.GetNamedBoolean(L"islandEnabled"), "second toggleVisibility restores island");
+        expect(field(afterRecover.GetNamedObject(L"gesturePractice"), L"step") == L"done",
+               "recover step advances to done");
     }
 
     // Canceling gesturePractice exits practice mode and restores the original selection.
-    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle-test","action":"cancel"})"), resp);
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle","action":"cancel"})"), resp);
     {
-        Object state;
-        model.snapshot(state);
-        expect(!state.HasKey(L"gesturePractice"), "cancel must clear gesturePractice state");
-        expect(field(state, L"activeComponent") == initialActive,
+        Object afterCancel;
+        model.snapshot(afterCancel);
+        expect(!afterCancel.HasKey(L"gesturePractice"), "cancel clears gesturePractice from state");
+        expect(field(afterCancel, L"activeComponent") == initialActive,
                "cancel must restore activeComponent to pre-practice selection");
     }
 }
