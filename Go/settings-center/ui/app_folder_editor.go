@@ -90,14 +90,14 @@ func readAppFolderPreviewBitmap(path string) *ui.Bitmap {
 	return bitmap
 }
 
-func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorState, y float32) {
+func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorState, y, innerW float32) {
 	state := &e.appFolder
 	s := &p.Scheme
-	Label(c, "应用条目 · 每行一条，图标路径可省略", 28, y, 12, s.OnSurfaceVariant, true, 504)
-	Label(c, "名称|目标|图标路径", 28, y+18, 11, s.OnSurfaceVariant, false, 504)
-	field := ui.Box(c).Absolute().Left(28).Top(y + 38).Width(504).Height(88)
+	Label(c, "应用条目 · 每行一条，图标路径可省略", 28, y, 12, s.OnSurfaceVariant, true, innerW)
+	Label(c, "名称|目标|图标路径", 28, y+18, 11, s.OnSurfaceVariant, false, innerW)
+	field := ui.Box(c).Absolute().Left(28).Top(y + 38).Width(innerW).Height(88)
 	surfaceStyle(&field, p, s.Container, FieldRadius)
-	ui.TextAreaBase(c, &state.items).Absolute().Left(40).Top(y + 46).Width(480).Height(72).
+	ui.TextAreaBase(c, &state.items).Absolute().Left(40).Top(y + 46).Width(innerW - 24).Height(72).
 		Font(UIFont).FontSize(13).TextColor(Col(s.OnSurface)).MaxLength(16*1024 + 15)
 
 	items, _ := parseAppFolderEditorItems(state.items)
@@ -144,6 +144,6 @@ func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorSt
 		x += 38
 	}
 	if x > 28 {
-		Label(c, "图片预览支持 PNG、JPEG、BMP · 系统图标在桌面显示", 28, previewY-20, 11, s.OnSurfaceVariant, false, 504)
+		Label(c, "图片预览支持 PNG、JPEG、BMP · 系统图标在桌面显示", 28, previewY-20, 11, s.OnSurfaceVariant, false, innerW)
 	}
 }

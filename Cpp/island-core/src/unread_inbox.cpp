@@ -38,6 +38,8 @@ std::string serializeConfigJson(const UnreadInboxConfig& cfg) {
     out += "\"enabled\":";
     out += c.enabled ? "true" : "false";
     out += ",\"maxItems\":" + std::to_string(c.maxItems);
+    out += ",\"autoMarkReadOnClick\":";
+    out += c.autoMarkReadOnClick ? "true" : "false";
     out += ",\"includeIm\":";
     out += c.includeIm ? "true" : "false";
     out += ",\"includeSystem\":";
@@ -72,6 +74,10 @@ bool parseConfigObject(std::string_view objJson, UnreadInboxConfig& cfg) {
             int64_t v = 100;
             if (!scan.parseInt64(v)) return false;
             cfg.maxItems = v < 0 ? 0 : static_cast<size_t>(v);
+        } else if (key == "autoMarkReadOnClick") {
+            bool v = true;
+            if (!scan.parseBool(v)) return false;
+            cfg.autoMarkReadOnClick = v;
         } else if (key == "includeIm") {
             bool v = true;
             if (!scan.parseBool(v)) return false;
@@ -216,14 +222,18 @@ bool loadConfigFromSettingsJson(const std::filesystem::path& settingsPath, Unrea
 }
 
 bool saveConfigToSettingsJson(const std::filesystem::path& settingsPath, const UnreadInboxConfig& config) {
+    std::error_code existsEc;
+    const bool fileExists = std::filesystem::exists(settingsPath, existsEc);
+    if (existsEc) return false;
+
     std::string raw;
-    {
+    if (fileExists) {
         std::ifstream ifs(settingsPath, std::ios::binary);
-        if (ifs) {
-            std::ostringstream ss;
-            ss << ifs.rdbuf();
-            raw = ss.str();
-        }
+        if (!ifs) return false;
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        raw = ss.str();
+        if (raw.empty()) return false;
     }
 
     const std::string serialized = serializeConfigJson(config);
@@ -231,53 +241,55 @@ bool saveConfigToSettingsJson(const std::filesystem::path& settingsPath, const U
     bool replaced = false;
     bool parsedExisting = false;
 
-    if (!raw.empty()) {
+    if (fileExists) {
         JsonScan scan{raw, 0};
-        if (scan.consume('{')) {
-            parsedExisting = true;
-            if (scan.consume('}')) {
-                updated = "{\"UnreadInbox\":" + serialized + "}\n";
-                replaced = true;
-            } else {
-                size_t closePos = std::string::npos;
-                for (;;) {
-                    std::string key;
-                    if (!scan.parseString(key) || !scan.consume(':')) {
-                        parsedExisting = false;
-                        break;
-                    }
-                    scan.skipWs();
-                    const size_t valStart = scan.pos;
-                    if (!scan.skipValue()) {
-                        parsedExisting = false;
-                        break;
-                    }
-                    const size_t valEnd = scan.pos;
-                    if (key == "UnreadInbox") {
-                        updated = raw.substr(0, valStart) + serialized + raw.substr(valEnd);
-                        replaced = true;
-                        break;
-                    }
-                    scan.skipWs();
-                    if (scan.pos < raw.size() && raw[scan.pos] == '}') {
-                        closePos = scan.pos;
-                        break;
-                    }
-                    if (!scan.consume(',')) {
-                        parsedExisting = false;
-                        break;
-                    }
+        if (!scan.consume('{')) return false;
+        parsedExisting = true;
+        if (scan.consume('}')) {
+            scan.skipWs();
+            if (scan.pos != raw.size()) return false;
+            updated = "{\"UnreadInbox\":" + serialized + "}\n";
+            replaced = true;
+        } else {
+            size_t closePos = std::string::npos;
+            for (;;) {
+                std::string key;
+                if (!scan.parseString(key) || !scan.consume(':')) {
+                    parsedExisting = false;
+                    break;
                 }
-                if (parsedExisting && !replaced && closePos != std::string::npos) {
-                    updated = raw.substr(0, closePos) + ",\"UnreadInbox\":" + serialized + raw.substr(closePos);
+                scan.skipWs();
+                const size_t valStart = scan.pos;
+                if (!scan.skipValue()) {
+                    parsedExisting = false;
+                    break;
+                }
+                const size_t valEnd = scan.pos;
+                if (key == "UnreadInbox") {
+                    updated = raw.substr(0, valStart) + serialized + raw.substr(valEnd);
                     replaced = true;
+                    break;
+                }
+                scan.skipWs();
+                if (scan.pos < raw.size() && raw[scan.pos] == '}') {
+                    closePos = scan.pos;
+                    break;
+                }
+                if (!scan.consume(',')) {
+                    parsedExisting = false;
+                    break;
                 }
             }
+            if (parsedExisting && !replaced && closePos != std::string::npos) {
+                JsonScan tail{raw, closePos + 1};
+                tail.skipWs();
+                if (tail.pos != raw.size()) return false;
+                updated = raw.substr(0, closePos) + ",\"UnreadInbox\":" + serialized + raw.substr(closePos);
+                replaced = true;
+            }
         }
-    }
-
-    if (!replaced) {
-        if (parsedExisting) return false;
+        if (!parsedExisting || !replaced) return false;
+    } else {
         updated = "{\"UnreadInbox\":" + serialized + "}\n";
     }
 

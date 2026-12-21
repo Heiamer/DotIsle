@@ -3,6 +3,7 @@
 package island
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -497,5 +498,177 @@ func TestStartIslandReleasesProcessHandle(t *testing.T) {
 	}
 	if err := released.Release(); err == nil {
 		t.Fatal("expected second Release() to fail because process handle was already released")
+	}
+}
+
+func TestPumpLoopLazyOpenWakeRecovery(t *testing.T) {
+	ev, err := windows.CreateEvent(nil, 0, 0, nil)
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	var openWakeCalls atomic.Int32
+	var closedHandles atomic.Int32
+	var waitMultiCalls atomic.Int32
+	var stepCount atomic.Int32
+
+	ownerEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(ev)
+		t.Fatalf("CreateEvent owner: %v", err)
+	}
+
+	hooks := workerHooks{
+		requestRaw: func(command string, value any) (map[string]any, json.RawMessage, error) {
+			n := stepCount.Add(1)
+			raw := json.RawMessage(fmt.Sprintf(`{"success":true,"processId":4242,"stateRevision":%d}`, n))
+			return map[string]any{
+				"success":       true,
+				"processId":     float64(4242),
+				"stateRevision": float64(n),
+			}, raw, nil
+		},
+		openWake: func() windows.Handle {
+			if openWakeCalls.Add(1) == 1 {
+				// Simulate startup race before native island creates the wake event.
+				return 0
+			}
+			return ev
+		},
+		openOwnerProcess: func(pid uint32) (windows.Handle, error) {
+			return ownerEv, nil
+		},
+		closeHandle: func(h windows.Handle) error {
+			closedHandles.Add(1)
+			return windows.CloseHandle(h)
+		},
+		waitForMultipleObjects: func(handles []windows.Handle, waitAll bool, waitMilliseconds uint32) (uint32, error) {
+			call := waitMultiCalls.Add(1)
+			if call == 1 {
+				// Wake event signaled immediately.
+				_ = windows.SetEvent(ev)
+				return windows.WaitForMultipleObjects(handles, waitAll, 500)
+			}
+			// Second wait: signal owner exit.
+			_ = windows.SetEvent(ownerEv)
+			return windows.WaitForMultipleObjects(handles, waitAll, 500)
+		},
+		waitForSingleObject: windows.WaitForSingleObject,
+		sleep:               func(time.Duration) {},
+		activity:            func() PollActivity { return PollActivity{} },
+	}
+
+	out := make(chan *State, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pumpLoop(t.TempDir(), 0, "", "", out, hooks)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pumpLoop did not exit after owner handle signaled")
+	}
+
+	if got := openWakeCalls.Load(); got != 2 {
+		t.Fatalf("expected openWake to fail once and succeed on lazy retry (2 calls), got %d", got)
+	}
+	if got := waitMultiCalls.Load(); got != 2 {
+		t.Fatalf("expected WaitForMultipleObjects to be used after lazy wake recovery (2 calls), got %d", got)
+	}
+	if got := closedHandles.Load(); got != 2 {
+		t.Fatalf("expected both owner and wake handles to be closed cleanly, got %d closes", got)
+	}
+
+	var sawExited bool
+	for len(out) > 0 {
+		st := <-out
+		if st.Exited {
+			sawExited = true
+		}
+	}
+	if !sawExited {
+		t.Fatal("expected pumpLoop to emit Exited state when owner signaled")
+	}
+}
+
+func TestPumpLoopSingleOwnerHandleExitDetection(t *testing.T) {
+	ownerEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		t.Fatalf("CreateEvent owner: %v", err)
+	}
+	wakeEv, err := windows.CreateEvent(nil, 0, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(ownerEv)
+		t.Fatalf("CreateEvent wake: %v", err)
+	}
+
+	var openOwnerCalls atomic.Int32
+	var closedHandles atomic.Int32
+	var pollCycles atomic.Int32
+
+	hooks := workerHooks{
+		requestRaw: func(command string, value any) (map[string]any, json.RawMessage, error) {
+			n := pollCycles.Add(1)
+			if n == 1 {
+				raw := json.RawMessage(`{"success":true,"processId":7788,"stateRevision":1}`)
+				return map[string]any{"success": true, "processId": float64(7788), "stateRevision": float64(1)}, raw, nil
+			}
+			raw := json.RawMessage(`{"success":true,"unchanged":true,"stateRevision":1}`)
+			return map[string]any{"success": true, "unchanged": true, "stateRevision": float64(1)}, raw, nil
+		},
+		openWake: func() windows.Handle {
+			return wakeEv
+		},
+		openOwnerProcess: func(pid uint32) (windows.Handle, error) {
+			if pid != 7788 {
+				t.Errorf("unexpected pid %d", pid)
+			}
+			openOwnerCalls.Add(1)
+			return ownerEv, nil
+		},
+		closeHandle: func(h windows.Handle) error {
+			closedHandles.Add(1)
+			return windows.CloseHandle(h)
+		},
+		waitForMultipleObjects: func(handles []windows.Handle, waitAll bool, waitMilliseconds uint32) (uint32, error) {
+			if len(handles) != 2 || handles[0] != ownerEv || handles[1] != wakeEv {
+				t.Errorf("unexpected wait handles: %v", handles)
+			}
+			if pollCycles.Load() < 4 {
+				// Simulate wake event arriving across multiple poll cycles.
+				_ = windows.SetEvent(wakeEv)
+				return windows.WaitForMultipleObjects(handles, waitAll, 500)
+			}
+			// Simulate owner process exiting on cycle 4.
+			_ = windows.SetEvent(ownerEv)
+			return windows.WaitForMultipleObjects(handles, waitAll, 500)
+		},
+		waitForSingleObject: windows.WaitForSingleObject,
+		sleep:               func(time.Duration) {},
+		activity:            func() PollActivity { return PollActivity{} },
+	}
+
+	out := make(chan *State, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pumpLoop(t.TempDir(), 7788, "", "", out, hooks)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pumpLoop did not exit promptly on owner handle signal")
+	}
+
+	if got := pollCycles.Load(); got != 4 {
+		t.Fatalf("expected 4 poll cycles before owner exit, got %d", got)
+	}
+	if got := openOwnerCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 OpenProcess call across all poll cycles, got %d", got)
+	}
+	if got := closedHandles.Load(); got != 2 {
+		t.Fatalf("expected both owner and wake handles closed on exit, got %d", got)
 	}
 }

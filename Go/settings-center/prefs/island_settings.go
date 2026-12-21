@@ -605,26 +605,34 @@ func DiscoverLocalPlugins(dataDir string, settings PluginCardSettings) []LocalPl
 // ---- 6. File Shelf & Unread Inbox (settings.json -> "FileShelf", "UnreadInbox")
 
 type FileShelfSettings struct {
-	Enabled           bool   `json:"enabled"`
-	TransferMode      string `json:"transferMode"` // "copy" | "move"
-	MaxItems          int    `json:"maxItems"`
-	AutoExpireMinutes int    `json:"autoExpireMinutes"`
-	ShowPreviewBadge  bool   `json:"showPreviewBadge"`
+	Enabled          bool   `json:"enabled"`
+	AutoExpandOnDrag bool   `json:"autoExpandOnDrag"`
+	Mode             string `json:"mode"` // "copy" | "move"
+	MaxItems         int    `json:"maxItems"`
+	TtlMinutes       int    `json:"ttlMinutes"`
+	ClearOnExit      bool   `json:"clearOnExit"`
+	Persist          bool   `json:"persist"`
+	ShowPreviewBadge bool   `json:"showPreviewBadge"`
 }
 
 func DefaultFileShelf() FileShelfSettings {
 	return FileShelfSettings{
-		Enabled:           true,
-		TransferMode:      "copy",
-		MaxItems:          20,
-		AutoExpireMinutes: 60,
-		ShowPreviewBadge:  true,
+		Enabled:          true,
+		AutoExpandOnDrag: true,
+		Mode:             "copy",
+		MaxItems:         20,
+		TtlMinutes:       0,
+		ClearOnExit:      true,
+		Persist:          false,
+		ShowPreviewBadge: true,
 	}
 }
 
 func (s *FileShelfSettings) Clamp() {
-	if s.TransferMode != "move" {
-		s.TransferMode = "copy"
+	if strings.EqualFold(strings.TrimSpace(s.Mode), "move") {
+		s.Mode = "move"
+	} else {
+		s.Mode = "copy"
 	}
 	if s.MaxItems < 1 {
 		s.MaxItems = 1
@@ -632,22 +640,25 @@ func (s *FileShelfSettings) Clamp() {
 	if s.MaxItems > 100 {
 		s.MaxItems = 100
 	}
-	if s.AutoExpireMinutes < 0 {
-		s.AutoExpireMinutes = 0
+	if s.TtlMinutes < 0 {
+		s.TtlMinutes = 0
 	}
-	if s.AutoExpireMinutes > 1440 {
-		s.AutoExpireMinutes = 1440
+	if s.TtlMinutes > 1440 {
+		s.TtlMinutes = 1440
 	}
 }
 
 func (s FileShelfSettings) ToMap() map[string]any {
 	s.Clamp()
 	return map[string]any{
-		"enabled":           s.Enabled,
-		"transferMode":      s.TransferMode,
-		"maxItems":          s.MaxItems,
-		"autoExpireMinutes": s.AutoExpireMinutes,
-		"showPreviewBadge":  s.ShowPreviewBadge,
+		"enabled":          s.Enabled,
+		"autoExpandOnDrag": s.AutoExpandOnDrag,
+		"mode":             s.Mode,
+		"maxItems":         s.MaxItems,
+		"ttlMinutes":       s.TtlMinutes,
+		"clearOnExit":      s.ClearOnExit,
+		"persist":          s.Persist,
+		"showPreviewBadge": s.ShowPreviewBadge,
 	}
 }
 
@@ -658,9 +669,25 @@ func ParseFileShelf(raw any) FileShelfSettings {
 		return out
 	}
 	out.Enabled = readMapBool(m, "enabled", out.Enabled)
-	out.TransferMode = readMapString(m, "transferMode", readMapString(m, "mode", out.TransferMode))
+	out.AutoExpandOnDrag = readMapBool(m, "autoExpandOnDrag", out.AutoExpandOnDrag)
+	if _, hasMode := m["mode"]; hasMode {
+		out.Mode = readMapString(m, "mode", out.Mode)
+	} else {
+		out.Mode = readMapString(m, "transferMode", out.Mode)
+	}
 	out.MaxItems = readMapInt(m, "maxItems", out.MaxItems)
-	out.AutoExpireMinutes = readMapInt(m, "autoExpireMinutes", out.AutoExpireMinutes)
+	if _, hasTTL := m["ttlMinutes"]; hasTTL {
+		out.TtlMinutes = readMapInt(m, "ttlMinutes", out.TtlMinutes)
+	} else {
+		out.TtlMinutes = readMapInt(m, "autoExpireMinutes", out.TtlMinutes)
+	}
+	if v, ok := m["clearOnExit"].(bool); ok {
+		out.ClearOnExit = v
+		out.Persist = !v
+	} else if v, ok := m["persist"].(bool); ok {
+		out.Persist = v
+		out.ClearOnExit = !v
+	}
 	out.ShowPreviewBadge = readMapBool(m, "showPreviewBadge", out.ShowPreviewBadge)
 	out.Clamp()
 	return out
@@ -670,24 +697,34 @@ type UnreadInboxSettings struct {
 	Enabled             bool     `json:"enabled"`
 	MaxItems            int      `json:"maxItems"`
 	AutoMarkReadOnClick bool     `json:"autoMarkReadOnClick"`
+	IncludeIm           bool     `json:"includeIm"`
+	IncludeSystem       bool     `json:"includeSystem"`
+	IncludeMail         bool     `json:"includeMail"`
+	IncludePlugin       bool     `json:"includePlugin"`
+	CollectDuringDnd    bool     `json:"collectDuringDnd"`
 	MutedSources        []string `json:"mutedSources"`
 }
 
 func DefaultUnreadInbox() UnreadInboxSettings {
 	return UnreadInboxSettings{
 		Enabled:             true,
-		MaxItems:            50,
+		MaxItems:            100,
 		AutoMarkReadOnClick: true,
+		IncludeIm:           true,
+		IncludeSystem:       true,
+		IncludeMail:         true,
+		IncludePlugin:       true,
+		CollectDuringDnd:    true,
 		MutedSources:        []string{},
 	}
 }
 
 func (s *UnreadInboxSettings) Clamp() {
-	if s.MaxItems < 5 {
-		s.MaxItems = 5
+	if s.MaxItems < 10 {
+		s.MaxItems = 10
 	}
-	if s.MaxItems > 200 {
-		s.MaxItems = 200
+	if s.MaxItems > 500 {
+		s.MaxItems = 500
 	}
 	if s.MutedSources == nil {
 		s.MutedSources = []string{}
@@ -700,6 +737,11 @@ func (s UnreadInboxSettings) ToMap() map[string]any {
 		"enabled":             s.Enabled,
 		"maxItems":            s.MaxItems,
 		"autoMarkReadOnClick": s.AutoMarkReadOnClick,
+		"includeIm":           s.IncludeIm,
+		"includeSystem":       s.IncludeSystem,
+		"includeMail":         s.IncludeMail,
+		"includePlugin":       s.IncludePlugin,
+		"collectDuringDnd":    s.CollectDuringDnd,
 		"mutedSources":        s.MutedSources,
 	}
 }
@@ -713,6 +755,11 @@ func ParseUnreadInbox(raw any) UnreadInboxSettings {
 	out.Enabled = readMapBool(m, "enabled", out.Enabled)
 	out.MaxItems = readMapInt(m, "maxItems", out.MaxItems)
 	out.AutoMarkReadOnClick = readMapBool(m, "autoMarkReadOnClick", out.AutoMarkReadOnClick)
+	out.IncludeIm = readMapBool(m, "includeIm", out.IncludeIm)
+	out.IncludeSystem = readMapBool(m, "includeSystem", out.IncludeSystem)
+	out.IncludeMail = readMapBool(m, "includeMail", out.IncludeMail)
+	out.IncludePlugin = readMapBool(m, "includePlugin", out.IncludePlugin)
+	out.CollectDuringDnd = readMapBool(m, "collectDuringDnd", out.CollectDuringDnd)
 	out.MutedSources = readMapStringSlice(m, "mutedSources")
 	out.Clamp()
 	return out
@@ -753,6 +800,39 @@ func migrateLegacyMaterialValue(raw any) (string, bool) {
 	}
 }
 
+// MigrateLegacySettingsMap performs an in-place migration of legacy
+// m3eLight/m3eDark widget material keys on a decoded settings.json root map,
+// returning true if any field was updated.
+func MigrateLegacySettingsMap(root map[string]any) bool {
+	if root == nil {
+		return false
+	}
+	migrated := false
+	for _, key := range []string{"DesktopWidgetMaterial", "WidgetMaterial"} {
+		if next, ok := migrateLegacyMaterialValue(root[key]); ok {
+			root[key] = next
+			migrated = true
+		}
+	}
+	for _, listKey := range []string{"DesktopWidgets", "OverviewWidgets"} {
+		if items, ok := root[listKey].([]any); ok {
+			for _, item := range items {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				for _, field := range []string{"material", "Material"} {
+					if next, changed := migrateLegacyMaterialValue(m[field]); changed {
+						m[field] = next
+						migrated = true
+					}
+				}
+			}
+		}
+	}
+	return migrated
+}
+
 // MigrateLegacySettingsFile performs an in-place, lossless migration of legacy
 // m3eLight/m3eDark widget material keys in <dataDir>/settings.json to
 // couiLight/couiDark. Missing files are a no-op (migrated=false, err=nil);
@@ -771,37 +851,72 @@ func MigrateLegacySettingsFile(dataDir string) (bool, error) {
 		return false, ErrPrefs("settings.json 超过大小上限，原文件已保留")
 	}
 	var root map[string]any
-	if err := json.Unmarshal(raw, &root); err != nil {
+	if err := json.Unmarshal(StripUTF8BOM(raw), &root); err != nil {
 		return false, err
 	}
-	migrated := false
-	for _, key := range []string{"DesktopWidgetMaterial", "WidgetMaterial"} {
-		if next, ok := migrateLegacyMaterialValue(root[key]); ok {
-			root[key] = next
-			migrated = true
-		}
+	if root == nil {
+		return false, ErrPrefs("settings.json 不是合法的 JSON 对象，原文件已保留")
 	}
-	if items, ok := root["DesktopWidgets"].([]any); ok {
-		for _, item := range items {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			for _, field := range []string{"material", "Material"} {
-				if next, changed := migrateLegacyMaterialValue(m[field]); changed {
-					m[field] = next
-					migrated = true
-				}
-			}
-		}
-	}
-	if !migrated {
+	if !MigrateLegacySettingsMap(root) {
 		return false, nil
 	}
 	if err := atomicSave(settingsPath, root); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// ReadLanguageSetting reads the persisted "Language" field from
+// <dataDir>/settings.json, returning ("", false) if missing, oversized, or invalid.
+func ReadLanguageSetting(dataDir string) (string, bool) {
+	if strings.TrimSpace(dataDir) == "" {
+		return "", false
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil || len(raw) > 2*1024*1024 {
+		return "", false
+	}
+	var root map[string]any
+	if err := json.Unmarshal(StripUTF8BOM(raw), &root); err != nil || root == nil {
+		return "", false
+	}
+	lang, ok := root["Language"].(string)
+	if !ok || strings.TrimSpace(lang) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(lang), true
+}
+
+// SaveLanguageSetting atomically updates "Language" in <dataDir>/settings.json
+// when LyricIsland.exe is offline. Missing files are initialized from
+// DefaultIslandSettingsMap(); corrupted or oversized files are left untouched
+// and return an error.
+func SaveLanguageSetting(dataDir, lang string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return ErrPrefs("数据目录为空，无法写入语言设置")
+	}
+	settingsPath := filepath.Join(dataDir, "settings.json")
+	raw, err := os.ReadFile(settingsPath)
+	var root map[string]any
+	switch {
+	case os.IsNotExist(err):
+		root = DefaultIslandSettingsMap()
+	case err != nil:
+		return err
+	default:
+		if len(raw) > 2*1024*1024 {
+			return ErrPrefs("settings.json 超过大小上限，原文件已保留")
+		}
+		if err := json.Unmarshal(StripUTF8BOM(raw), &root); err != nil {
+			return err
+		}
+		if root == nil {
+			return ErrPrefs("settings.json 不是合法的 JSON 对象，原文件已保留")
+		}
+	}
+	root["Language"] = strings.TrimSpace(lang)
+	return atomicSave(settingsPath, root)
 }
 
 // ---- internal map helpers ---------------------------------------------------

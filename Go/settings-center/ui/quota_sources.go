@@ -273,13 +273,15 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 	catalog, _ := state["catalog"].([]any)
 	profiles, _ := state["profiles"].([]any)
 	open := true
-	const w float32 = 660
+	winW, winH := c.Size()
+	w := min(float32(660), max(float32(360), winW-32))
 	h := float32(514)
 	if v.selected != "" && (v.mode == "custom" || quotaRelaySource(v.selected, v.mode)) {
 		h = 616
 	} else if v.editingTrigger != "" {
 		h = 402
 	}
+	h = min(h, max(float32(320), winH-32))
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, .42))
 		panel.Width(w).Height(h)

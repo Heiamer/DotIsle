@@ -79,9 +79,9 @@ func TestSettingsJsonFullSchemaBackupRestoreResetE2E(t *testing.T) {
 
 	shelf := DefaultFileShelf()
 	shelf.Enabled = true
-	shelf.TransferMode = "move"
+	shelf.Mode = "move"
 	shelf.MaxItems = 48
-	shelf.AutoExpireMinutes = 60
+	shelf.TtlMinutes = 60
 	shelf.ShowPreviewBadge = true
 
 	inbox := DefaultUnreadInbox()
@@ -168,7 +168,7 @@ func TestSettingsJsonFullSchemaBackupRestoreResetE2E(t *testing.T) {
 		t.Fatalf("plugins round-trip mismatch: got %+v", gotPlugs)
 	}
 	gotShelf := ParseFileShelf(restored["FileShelf"])
-	if !gotShelf.Enabled || gotShelf.TransferMode != "move" || gotShelf.MaxItems != 48 {
+	if !gotShelf.Enabled || gotShelf.Mode != "move" || gotShelf.MaxItems != 48 || gotShelf.TtlMinutes != 60 {
 		t.Fatalf("FileShelf round-trip mismatch: got %+v", gotShelf)
 	}
 	if restored["DesktopWidgetMaterial"] != "couiLight" {

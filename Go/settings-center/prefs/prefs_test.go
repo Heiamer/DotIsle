@@ -63,3 +63,18 @@ func TestLanguageDefaultsToAutoAndRoundTrips(t *testing.T) {
 		t.Fatalf("round-tripped language = %q, want en-US", got.Language)
 	}
 }
+
+func TestLoadWithUTF8BOM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	payload := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"schema":3,"dark":true,"language":"en-US"}`)...)
+	if err := os.WriteFile(path, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load with UTF-8 BOM failed: %v", err)
+	}
+	if !got.Dark || got.Language != "en-US" {
+		t.Fatalf("Load with UTF-8 BOM got %+v, want Dark=true Language=en-US", got)
+	}
+}

@@ -66,10 +66,15 @@ func ProjectSnapshot(state map[string]any) map[string]any {
 			}
 		}
 		if persistent, ok := settings["persistent"].(map[string]any); ok {
+			projectedPersistent := map[string]any{}
+			if reducedMotion, exists := persistent["reduced_motion"]; exists {
+				projectedPersistent["reduced_motion"] = reducedMotion
+			}
 			if reducedMotion, exists := persistent["reducedMotion"]; exists {
-				projectedSettings["persistent"] = map[string]any{
-					"reducedMotion": reducedMotion,
-				}
+				projectedPersistent["reducedMotion"] = reducedMotion
+			}
+			if len(projectedPersistent) > 0 {
+				projectedSettings["persistent"] = projectedPersistent
 			}
 		}
 	}

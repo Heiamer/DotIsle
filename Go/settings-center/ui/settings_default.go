@@ -63,11 +63,13 @@ func (a *App) appearanceBody(c *ui.Context, p *Palette, x, y, w float32) float32
 	contrast := a.leafBool("DynamicColorHighContrast", false)
 	appearanceToggleRow(c, p, "增强颜色对比", x, y, w, 82, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() { a.pushNative("DynamicColorHighContrast", !contrast) })
 	a.markSettingControl(c, p, "DynamicColorHighContrast", x, y, w, 82)
-	animationOn := a.leafBool("Animation", !a.Prefs.ReducedMotion)
-	appearanceToggleRow(c, p, "减少动态效果", x, y+82, w, 82, "减少动态效果", "减少弹性与过渡，保留状态反馈", !animationOn, func() {
-		a.Prefs.ReducedMotion = animationOn
+	reduced := a.reducedMotion()
+	appearanceToggleRow(c, p, "减少动态效果", x, y+82, w, 82, "减少动态效果", "减少弹性与过渡，保留状态反馈", reduced, func() {
+		nextReduced := !reduced
+		a.Prefs.ReducedMotion = nextReduced
 		a.savePrefs()
-		a.pushNative("Animation", !animationOn)
+		a.pushNative("ReduceMotionEnabled", nextReduced)
+		a.pushNative("Animation", !nextReduced)
 	})
 	a.markSettingControl(c, p, "Animation", x, y+82, w, 82)
 	y += 184

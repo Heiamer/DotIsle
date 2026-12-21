@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -410,5 +411,133 @@ func TestPollTrackerPreservesRawJSON(t *testing.T) {
 	}
 	if !bytes.Equal(emit2.RawJSON, raw2) {
 		t.Fatalf("step 4 RawJSON mismatch: got %q, want %q", emit2.RawJSON, raw2)
+	}
+}
+
+func TestPollIntervalResidencyBackoff(t *testing.T) {
+	playing := map[string]any{"isPlaying": true}
+	timerRunning := map[string]any{"timers": []any{map[string]any{"running": true}}}
+	idle := map[string]any{}
+	fullscreenPlaying := map[string]any{"foregroundFullscreen": true, "isPlaying": true}
+	fullscreenIdle := map[string]any{"foregroundFullscreen": true}
+
+	tests := []struct {
+		name     string
+		state    map[string]any
+		activity PollActivity
+		want     time.Duration
+	}{
+		{"playing_visible", playing, PollActivity{WindowVisible: true}, 90 * time.Millisecond},
+		{"playing_hidden", playing, PollActivity{}, 90 * time.Millisecond},
+		{"timer_visible", timerRunning, PollActivity{WindowVisible: true}, 150 * time.Millisecond},
+		{"timer_hidden", timerRunning, PollActivity{}, 150 * time.Millisecond},
+		{"idle_visible", idle, PollActivity{WindowVisible: true}, 5 * time.Second},
+		{"idle_streaming", idle, PollActivity{StreamSubscribers: 1}, 5 * time.Second},
+		{"idle_hidden", idle, PollActivity{}, 30 * time.Second},
+		{"fullscreen_playing_hidden", fullscreenPlaying, PollActivity{}, 30 * time.Second},
+		{"fullscreen_idle_hidden", fullscreenIdle, PollActivity{}, 30 * time.Second},
+		{"fullscreen_idle_visible", fullscreenIdle, PollActivity{WindowVisible: true}, 5 * time.Second},
+		{"fullscreen_idle_streaming", fullscreenIdle, PollActivity{StreamSubscribers: 2}, 5 * time.Second},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pollInterval(tc.state, tc.activity); got != tc.want {
+				t.Fatalf("pollInterval(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestActivityTrackerWakeTransitionsAndConcurrency(t *testing.T) {
+	var wakes atomic.Int32
+	tracker := &activityTracker{
+		onWake: func() { wakes.Add(1) },
+	}
+
+	// Hidden -> visible triggers exactly one wake.
+	tracker.setWindowVisible(true)
+	if got := wakes.Load(); got != 1 {
+		t.Fatalf("expected 1 wake on hidden->visible, got %d", got)
+	}
+	// Already active -> adding subscriber or re-setting visible must not spuriously wake.
+	tracker.setWindowVisible(true)
+	tracker.adjustStreamSubscribers(1)
+	if got := wakes.Load(); got != 1 {
+		t.Fatalf("expected no extra wake while already active, got %d", got)
+	}
+	// Dropping back to hidden idle must not wake.
+	tracker.setWindowVisible(false)
+	tracker.adjustStreamSubscribers(-1)
+	if got := wakes.Load(); got != 1 {
+		t.Fatalf("expected no wake on active->hidden, got %d", got)
+	}
+	// Hidden -> streaming triggers wake.
+	tracker.adjustStreamSubscribers(1)
+	if got := wakes.Load(); got != 2 {
+		t.Fatalf("expected wake on hidden->streaming, got %d", got)
+	}
+	// Clamping negative subscriber count to zero.
+	if rem := tracker.adjustStreamSubscribers(-5); rem != 0 {
+		t.Fatalf("expected subscriber count clamped to 0, got %d", rem)
+	}
+
+	// Concurrent stress test under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				tracker.setWindowVisible((id+j)%2 == 0)
+				tracker.adjustStreamSubscribers(1)
+				_ = tracker.snapshot()
+				tracker.adjustStreamSubscribers(-1)
+				tracker.notify()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := tracker.snapshot().StreamSubscribers; got != 0 {
+		t.Fatalf("expected balanced stream subscribers (0), got %d", got)
+	}
+}
+
+func TestPollTrackerRespectsDynamicActivity(t *testing.T) {
+	activity := PollActivity{}
+	tracker := pollTracker{
+		activityFn: func() PollActivity { return activity },
+	}
+
+	idleRaw := json.RawMessage(`{"success":true,"processId":100,"stateRevision":1}`)
+	idleState := map[string]any{"success": true, "processId": float64(100), "stateRevision": float64(1)}
+	unchangedRaw := json.RawMessage(`{"success":true,"unchanged":true,"stateRevision":1}`)
+	unchangedState := map[string]any{"success": true, "unchanged": true, "stateRevision": float64(1)}
+
+	calls := 0
+	reqFn := func(string, any) (map[string]any, json.RawMessage, error) {
+		calls++
+		if calls == 1 {
+			return idleState, idleRaw, nil
+		}
+		return unchangedState, unchangedRaw, nil
+	}
+
+	_, _, delay1, _, err := tracker.step(reqFn)
+	if err != nil || delay1 != 30*time.Second {
+		t.Fatalf("hidden idle step: delay=%v err=%v, want 30s", delay1, err)
+	}
+
+	activity.WindowVisible = true
+	_, _, delay2, unchanged, err := tracker.step(reqFn)
+	if err != nil || !unchanged || delay2 != 5*time.Second {
+		t.Fatalf("visible idle unchanged step: delay=%v unchanged=%v err=%v, want 5s", delay2, unchanged, err)
+	}
+
+	activity.WindowVisible = false
+	activity.StreamSubscribers = 1
+	_, _, delay3, unchanged, err := tracker.step(reqFn)
+	if err != nil || !unchanged || delay3 != 5*time.Second {
+		t.Fatalf("streaming idle unchanged step: delay=%v unchanged=%v err=%v, want 5s", delay3, unchanged, err)
 	}
 }

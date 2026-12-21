@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"dotisle/settings/island"
 	"golang.org/x/net/websocket"
 )
 
@@ -104,7 +105,11 @@ func (s *Server) PublishRaw(raw json.RawMessage) {
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	select {
 	case s.sockets <- struct{}{}:
-		defer func() { <-s.sockets }()
+		island.AddStreamSubscriber()
+		defer func() {
+			island.RemoveStreamSubscriber()
+			<-s.sockets
+		}()
 	default:
 		fail(w, 429, "WebSocket connection limit reached")
 		return

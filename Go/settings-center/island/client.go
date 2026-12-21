@@ -198,6 +198,138 @@ func stateRevisionOf(m map[string]any) (uint64, bool) {
 	return uint64(v), true
 }
 
+// PollActivity describes whether any local consumer (the control center window
+// or an active localapi stream subscriber) needs responsive background updates.
+type PollActivity struct {
+	WindowVisible     bool
+	StreamSubscribers int
+}
+
+// Active reports whether either the control center window is visible or at
+// least one localapi stream client is connected.
+func (a PollActivity) Active() bool {
+	return a.WindowVisible || a.StreamSubscribers > 0
+}
+
+const (
+	pollIntervalPlayback     = 90 * time.Millisecond
+	pollIntervalTimer        = 150 * time.Millisecond
+	pollIntervalActiveIdle   = 5 * time.Second
+	pollIntervalHiddenIdle   = 30 * time.Second
+	pollIntervalErrorBackoff = 600 * time.Millisecond
+)
+
+type activityTracker struct {
+	mu                sync.Mutex
+	windowVisible     bool
+	streamSubscribers int
+	onWake            func()
+}
+
+func (t *activityTracker) snapshot() PollActivity {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return PollActivity{
+		WindowVisible:     t.windowVisible,
+		StreamSubscribers: t.streamSubscribers,
+	}
+}
+
+func (t *activityTracker) setWindowVisible(visible bool) {
+	t.mu.Lock()
+	wasActive := t.windowVisible || t.streamSubscribers > 0
+	t.windowVisible = visible
+	nowActive := t.windowVisible || t.streamSubscribers > 0
+	wake := t.onWake
+	t.mu.Unlock()
+	if !wasActive && nowActive && wake != nil {
+		wake()
+	}
+}
+
+func (t *activityTracker) setStreamSubscribers(count int) {
+	if count < 0 {
+		count = 0
+	}
+	t.mu.Lock()
+	wasActive := t.windowVisible || t.streamSubscribers > 0
+	t.streamSubscribers = count
+	nowActive := t.windowVisible || t.streamSubscribers > 0
+	wake := t.onWake
+	t.mu.Unlock()
+	if !wasActive && nowActive && wake != nil {
+		wake()
+	}
+}
+
+func (t *activityTracker) adjustStreamSubscribers(delta int) int {
+	t.mu.Lock()
+	wasActive := t.windowVisible || t.streamSubscribers > 0
+	next := t.streamSubscribers + delta
+	if next < 0 {
+		next = 0
+	}
+	t.streamSubscribers = next
+	nowActive := t.windowVisible || t.streamSubscribers > 0
+	wake := t.onWake
+	t.mu.Unlock()
+	if !wasActive && nowActive && wake != nil {
+		wake()
+	}
+	return next
+}
+
+func (t *activityTracker) notify() {
+	t.mu.Lock()
+	wake := t.onWake
+	t.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+func (t *activityTracker) setWakeHandler(fn func()) {
+	t.mu.Lock()
+	t.onWake = fn
+	t.mu.Unlock()
+}
+
+var defaultActivity = &activityTracker{}
+
+// CurrentActivity returns a thread-safe snapshot of the current residency activity.
+func CurrentActivity() PollActivity {
+	return defaultActivity.snapshot()
+}
+
+// SetWindowVisible updates whether the control center window is currently visible.
+// Transitioning from hidden idle to active signals the wake event immediately.
+func SetWindowVisible(visible bool) {
+	defaultActivity.setWindowVisible(visible)
+}
+
+// SetStreamSubscribers sets the number of active localapi stream subscribers.
+// Transitioning from hidden idle to active signals the wake event immediately.
+func SetStreamSubscribers(count int) {
+	defaultActivity.setStreamSubscribers(count)
+}
+
+// AddStreamSubscriber increments the active localapi stream subscriber count and
+// signals the wake event when leaving hidden idle.
+func AddStreamSubscriber() int {
+	return defaultActivity.adjustStreamSubscribers(1)
+}
+
+// RemoveStreamSubscriber decrements the active localapi stream subscriber count.
+func RemoveStreamSubscriber() int {
+	return defaultActivity.adjustStreamSubscribers(-1)
+}
+
+// NotifyActivity wakes the state pump so an interactive local API request sees
+// fresh state without waiting for the idle fallback timeout.
+func NotifyActivity() {
+	defaultActivity.notify()
+}
+
 // pollTracker holds the incremental state-poll cursor used by worker().
 type pollTracker struct {
 	previous          map[string]any
@@ -206,6 +338,14 @@ type pollTracker struct {
 	hasRevision       bool
 	lastError         string
 	sameSnapshotCalls int
+	activityFn        func() PollActivity
+}
+
+func (p *pollTracker) currentActivity() PollActivity {
+	if p.activityFn != nil {
+		return p.activityFn()
+	}
+	return CurrentActivity()
 }
 
 // step executes one "state" poll, passing sinceRevision when known and skipping
@@ -219,7 +359,7 @@ func (p *pollTracker) step(reqFn func(command string, value any) (map[string]any
 	state, rawJSON, err := reqFn("state", reqValue)
 	if err != nil {
 		p.hasRevision = false
-		delay = 600 * time.Millisecond
+		delay = pollIntervalErrorBackoff
 		if p.lastError != err.Error() {
 			emit = &State{Err: err.Error()}
 		}
@@ -231,7 +371,7 @@ func (p *pollTracker) step(reqFn func(command string, value any) (map[string]any
 			p.lastRevision = rev
 			p.hasRevision = true
 		}
-		delay = pollInterval(p.previous)
+		delay = pollInterval(p.previous, p.currentActivity())
 		if p.lastError != "" {
 			emit = decode(p.previous, p.previousRaw)
 			p.lastError = ""
@@ -244,7 +384,7 @@ func (p *pollTracker) step(reqFn func(command string, value any) (map[string]any
 	} else {
 		p.hasRevision = false
 	}
-	delay = pollInterval(state)
+	delay = pollInterval(state, p.currentActivity())
 	p.sameSnapshotCalls++
 	if p.lastError != "" || !sameSnapshot(p.previous, state) {
 		emit = decode(state, rawJSON)
@@ -280,19 +420,23 @@ func sameSnapshot(previous, next map[string]any) bool {
 	return true
 }
 
-func pollInterval(state map[string]any) time.Duration {
+func pollInterval(state map[string]any, activity PollActivity) time.Duration {
+	idleFallback := pollIntervalHiddenIdle
+	if activity.Active() {
+		idleFallback = pollIntervalActiveIdle
+	}
 	if state["foregroundFullscreen"] == true {
-		return 500 * time.Millisecond
+		return idleFallback
 	}
 	if playing, _ := state["isPlaying"].(bool); playing {
-		return 90 * time.Millisecond
+		return pollIntervalPlayback
 	}
 	if timers, ok := state["timers"].([]any); ok {
 		for _, raw := range timers {
 			if item, ok := raw.(map[string]any); ok && item["running"] == true {
-				return 150 * time.Millisecond
+				return pollIntervalTimer
 			}
 		}
 	}
-	return 600 * time.Millisecond
+	return idleFallback
 }

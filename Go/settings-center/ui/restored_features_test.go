@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
@@ -72,18 +73,27 @@ func TestAiSessionMonitorWiringAndIPC(t *testing.T) {
 		t.Fatalf("unexpected aiSessionConfigure payload: %#v", payloads[0])
 	}
 
-	// Render panel with an awaiting-approval session and click approve + jump buttons.
+	// Render panel with an awaiting-approval session using C++ aiSessionSnapshot() object shape.
 	app.Connected = true
-	app.State["aiSessions"] = []any{
-		map[string]any{
-			"id":         "sess-1",
-			"provider":   "Claude Code",
-			"status":     "awaiting_approval",
-			"approvalId": "appr-1",
-			"title":      "Refactor build.go",
-			"workspace":  `C:\repo\dotisle`,
-			"summary":    "Run go test",
-			"hwnd":       float64(12345),
+	app.State["aiSessions"] = map[string]any{
+		"settings": prefs.DefaultAiSessionMonitor().ToMap(),
+		"status":   "awaiting_approval",
+		"summary": map[string]any{
+			"total":            1,
+			"active":           1,
+			"awaitingApproval": 1,
+		},
+		"sessions": []any{
+			map[string]any{
+				"id":         "sess-1",
+				"provider":   "Claude Code",
+				"status":     "awaiting_approval",
+				"approvalId": "appr-1",
+				"title":      "Refactor build.go",
+				"workspace":  `C:\repo\dotisle`,
+				"summary":    "Run go test",
+				"hwnd":       float64(12345),
+			},
 		},
 	}
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
@@ -114,6 +124,52 @@ func TestAiSessionMonitorWiringAndIPC(t *testing.T) {
 	}
 }
 
+func TestLiveAiSessionsSnapshotShapes(t *testing.T) {
+	// 1. Nil State must not panic and returns empty slice.
+	app := &App{}
+	if got := app.liveAiSessions(); len(got) != 0 {
+		t.Fatalf("nil State: got %d sessions, want 0", len(got))
+	}
+
+	// 2. C++ nested object shape with malformed entries skipped.
+	app.State = map[string]any{
+		"aiSessions": map[string]any{
+			"settings": map[string]any{"enabled": true},
+			"summary":  map[string]any{"total": 2},
+			"status":   "running",
+			"sessions": []any{
+				map[string]any{"id": "s1", "provider": "Codex"},
+				"malformed-entry",
+				42,
+				map[string]any{"id": "s2", "provider": "Claude Code"},
+			},
+		},
+	}
+	got := app.liveAiSessions()
+	if len(got) != 2 || got[0]["id"] != "s1" || got[1]["id"] != "s2" {
+		t.Fatalf("nested object shape: got %#v, want 2 sessions [s1, s2]", got)
+	}
+
+	// 3. Empty nested sessions array.
+	app.State["aiSessions"] = map[string]any{
+		"settings": map[string]any{"enabled": true},
+		"sessions": []any{},
+	}
+	if got := app.liveAiSessions(); len(got) != 0 {
+		t.Fatalf("empty nested sessions: got %d, want 0", len(got))
+	}
+
+	// 4. Bare []any fallback compatibility.
+	app.State["aiSessions"] = []any{
+		map[string]any{"id": "legacy-1"},
+		"ignored",
+	}
+	got = app.liveAiSessions()
+	if len(got) != 1 || got[0]["id"] != "legacy-1" {
+		t.Fatalf("bare []any fallback: got %#v, want [legacy-1]", got)
+	}
+}
+
 func TestImAggregatorAndFileShelfWiring(t *testing.T) {
 	app := newTestApp(t)
 	var cmds []string
@@ -140,11 +196,46 @@ func TestImAggregatorAndFileShelfWiring(t *testing.T) {
 	}
 
 	fs := app.fileShelfConfig()
-	fs.TransferMode = "move"
+	fs.Mode = "move"
 	fs.MaxItems = 64
 	app.saveFileShelfConfig(fs)
-	if cmds[len(cmds)-1] != "setShelfConfig" || lastPayload["transferMode"] != "move" || lastPayload["maxItems"] != 64 {
+	if cmds[len(cmds)-1] != "setShelfConfig" || lastPayload["mode"] != "move" || lastPayload["maxItems"] != 64 || lastPayload["showPreviewBadge"] != true {
 		t.Fatalf("unexpected setShelfConfig command/payload: %v %#v", cmds, lastPayload)
+	}
+}
+
+func TestSavePrefsSkipsOverwriteWhenInvalidPrefs(t *testing.T) {
+	app := newTestApp(t)
+	app.Data = t.TempDir()
+	app.InvalidPrefs = true
+	prefsPath, _, _ := prefs.Paths(app.Data)
+	corrupt := []byte("{broken preferences json")
+	if err := os.WriteFile(prefsPath, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.Prefs.Dark = true
+	app.savePrefs()
+
+	got, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(corrupt) {
+		t.Fatalf("corrupted preferences.json was overwritten: got %q, want %q", got, corrupt)
+	}
+}
+
+func TestLoadStartupSettingsWithUTF8BOM(t *testing.T) {
+	app := newTestApp(t)
+	app.Data = t.TempDir()
+	app.startupSettingsLoaded = false
+	raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"StartupSignatureEnabled":false,"WidgetSystemEnabled":false}`)...)
+	if err := os.WriteFile(filepath.Join(app.Data, "settings.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.LoadStartupSettings()
+	if app.startupSignatureEnabled || !app.startupWidgetsOff {
+		t.Fatalf("LoadStartupSettings with UTF-8 BOM failed: sig=%v widgetsOff=%v", app.startupSignatureEnabled, app.startupWidgetsOff)
 	}
 }
 
@@ -274,4 +365,120 @@ func TestMultiMonitorAndLightweightPluginsWiring(t *testing.T) {
 	if !seenMM || !seenPol || !seenReload {
 		t.Fatalf("missing expected IPC commands, got %v", cmds)
 	}
+}
+
+func TestReduceMotionEnabledWiring(t *testing.T) {
+	app := newTestApp(t)
+	app.State["settings"] = map[string]any{
+		"Animation":           true,
+		"ReduceMotionEnabled": true,
+	}
+	if !app.reducedMotion() {
+		t.Fatal("expected reducedMotion() == true when ReduceMotionEnabled=true")
+	}
+	pal := BuildPalette(&app.Prefs, app.settings(), app.State)
+	if !pal.ReducedMotion {
+		t.Fatal("expected BuildPalette.ReducedMotion == true when ReduceMotionEnabled=true")
+	}
+
+	// Legacy fallback when ReduceMotionEnabled is absent: uses !Animation.
+	delete(app.settings(), "ReduceMotionEnabled")
+	app.settings()["Animation"] = false
+	if !app.reducedMotion() {
+		t.Fatal("expected reducedMotion() == true when Animation=false and ReduceMotionEnabled is absent")
+	}
+	pal = BuildPalette(&app.Prefs, app.settings(), app.State)
+	if !pal.ReducedMotion {
+		t.Fatal("expected BuildPalette.ReducedMotion == true when Animation=false")
+	}
+}
+
+func TestLanguageSyncGuardStartupAndImport(t *testing.T) {
+	defer i18n.SetLanguage(i18n.LangZhCN)
+
+	t.Run("LoadStartupSettingsReconcilesLanguage", func(t *testing.T) {
+		app := newTestApp(t)
+		app.Data = t.TempDir()
+		app.Prefs.Language = i18n.LangZhCN
+		if err := os.WriteFile(filepath.Join(app.Data, "settings.json"), []byte(`{"Language":"en-US"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		app.startupSettingsLoaded = false
+		app.LoadStartupSettings()
+		if app.Prefs.Language != i18n.LangEnUS {
+			t.Fatalf("Prefs.Language = %q, want %q", app.Prefs.Language, i18n.LangEnUS)
+		}
+		if got := i18n.Locale(); got != i18n.LangEnUS {
+			t.Fatalf("i18n.Locale() = %q, want %q", got, i18n.LangEnUS)
+		}
+	})
+
+	t.Run("ApplyPacketPersistsPrefsAndGuardsInFlightSwitch", func(t *testing.T) {
+		app := newTestApp(t)
+		app.Data = t.TempDir()
+		app.Prefs.Language = i18n.LangZhCN
+		i18n.SetLanguage(i18n.LangZhCN)
+
+		// Active in-flight switch to en-US ignores stale zh-CN snapshot.
+		app.Prefs.Language = i18n.LangEnUS
+		i18n.SetLanguage(i18n.LangEnUS)
+		app.pendingLang = i18n.LangEnUS
+		app.pendingLangUntil = time.Now().Add(5 * time.Second)
+		app.ApplyPacket(map[string]any{
+			"settings": map[string]any{"Language": "zh-CN"},
+		}, true, "")
+		if app.Prefs.Language != i18n.LangEnUS || i18n.Locale() != i18n.LangEnUS {
+			t.Fatalf("stale snapshot overwrote in-flight language: prefs=%q locale=%q", app.Prefs.Language, i18n.Locale())
+		}
+
+		// Matching snapshot clears guard.
+		app.ApplyPacket(map[string]any{
+			"settings": map[string]any{"Language": "en-US"},
+		}, true, "")
+		if app.pendingLang != "" {
+			t.Fatalf("expected pendingLang to clear on matching snapshot, got %q", app.pendingLang)
+		}
+
+		// Subsequent non-stale snapshot updates Prefs.Language and persists preferences.json.
+		app.ApplyPacket(map[string]any{
+			"settings": map[string]any{"Language": "zh-CN"},
+		}, true, "")
+		if app.Prefs.Language != i18n.LangZhCN {
+			t.Fatalf("Prefs.Language = %q, want %q", app.Prefs.Language, i18n.LangZhCN)
+		}
+		prefsPath, _, _ := prefs.Paths(app.Data)
+		saved, err := prefs.Load(prefsPath)
+		if err != nil {
+			t.Fatalf("prefs.Load after ApplyPacket: %v", err)
+		}
+		if saved.Language != i18n.LangZhCN {
+			t.Fatalf("persisted preferences.json Language = %q, want %q", saved.Language, i18n.LangZhCN)
+		}
+	})
+
+	t.Run("ImportConfigBackupRefreshesLocaleBeforeToast", func(t *testing.T) {
+		app := newTestApp(t)
+		app.Data = t.TempDir()
+		app.Prefs.Language = i18n.LangZhCN
+		i18n.SetLanguage(i18n.LangZhCN)
+
+		backupPath := filepath.Join(t.TempDir(), "en-backup.json")
+		enSettings := prefs.DefaultIslandSettingsMap()
+		enSettings["Language"] = "en-US"
+		exp := prefs.ExportConfigBackup(app.Data, backupPath, enSettings, "test")
+		if !exp.Success {
+			t.Fatalf("ExportConfigBackup failed: %s", exp.Error)
+		}
+
+		res := app.importConfigBackupFrom(backupPath)
+		if !res.Success {
+			t.Fatalf("importConfigBackupFrom failed: %s", res.Error)
+		}
+		if app.Prefs.Language != i18n.LangEnUS || i18n.Locale() != i18n.LangEnUS {
+			t.Fatalf("after backup import: prefs=%q locale=%q, want en-US", app.Prefs.Language, i18n.Locale())
+		}
+		if want := i18n.T("center.backup.import_ok"); app.backupStatusMsg != want {
+			t.Fatalf("backupStatusMsg = %q, want %q", app.backupStatusMsg, want)
+		}
+	})
 }

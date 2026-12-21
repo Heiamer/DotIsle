@@ -371,19 +371,18 @@ func (a *App) islandTabMotion(c *ui.Context, p *Palette, x, y, w float32) float3
 	y += 80
 	if expanded {
 		y = a.motionCurveEditor(c, p, x, y, w)
-		// def/min/max mirror island_settings.rs motion rows; the ranges must stay
-		// inside config.rs validate_setting or the island silently rejects the commit
-		// and the knob snaps back (MotionDuration 250–1200, Collapse 150–700, Gap 0–24,
-		// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 8–48; 0 used to square
+		// def/min/max mirror island-core validation; the ranges must stay inside
+		// model.cpp validate or the island silently rejects the commit and the
+		// knob snaps back (MotionDuration 250–1200, Collapse 150–700,
+		// Spring* 100–1000/10–80/0.3–2, CapsuleCornerRadius 8–32; 0 used to square
 		// the collapsed capsule and is now rejected natively, so the knob must not
 		// offer it).
 		y = a.islandRange(c, p, x, y, w, "动效时长", "MotionDuration", 480, 250, 1200, "ms")
 		y = a.islandRange(c, p, x, y, w, "收起时长", "MotionCollapseDuration", 440, 150, 700, "ms")
-		y = a.islandRange(c, p, x, y, w, "卡片间距", "MotionGap", 8, 0, 24, "px")
 		y = a.islandRange(c, p, x, y, w, "弹簧质量", "SpringMass", 0.8, 0.3, 2, "")
-		y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 420, 100, 1000, "")
-		y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 30, 10, 80, "")
-		y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 20, 8, 48, "px")
+		y = a.islandRange(c, p, x, y, w, "弹簧刚度", "SpringStiffness", 380, 100, 1000, "")
+		y = a.islandRange(c, p, x, y, w, "弹簧阻尼", "SpringDamping", 28, 10, 80, "")
+		y = a.islandRange(c, p, x, y, w, "胶囊圆角", "CapsuleCornerRadius", 21, 8, 32, "px")
 	}
 	return y
 }
@@ -401,8 +400,8 @@ func (a *App) islandSpringPresets(c *ui.Context, p *Palette, x, y, w float32) fl
 		{label: "轻快跟手", mass: 0.6, stiffness: 620, damping: 36},
 	}
 	curMass := a.islandFloat("SpringMass", 0.8)
-	curStiff := a.islandFloat("SpringStiffness", 420)
-	curDamp := a.islandFloat("SpringDamping", 30)
+	curStiff := a.islandFloat("SpringStiffness", 380)
+	curDamp := a.islandFloat("SpringDamping", 28)
 
 	settingCard(c, x, y, w, 122, p.Scheme.Container)
 	Label(c, "弹性手感预设", x+24, y+16, 15, p.Scheme.OnSurface, true, w-200)

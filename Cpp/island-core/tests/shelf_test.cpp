@@ -41,6 +41,7 @@ int main() {
         CHECK(store.config().mode == TransferMode::Copy, "default mode is Copy");
         CHECK(store.config().maxItems == kDefaultMaxItems, "default maxItems is 20");
         CHECK(!store.config().persistOnExit, "default persistOnExit is false");
+        CHECK(store.config().showPreviewBadge, "default showPreviewBadge is true");
 
         size_t added = store.addPaths({fileA.wstring(), fileB.wstring(), subDir.wstring()});
         CHECK(added == 3, "adds 3 paths");

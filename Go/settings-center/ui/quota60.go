@@ -255,16 +255,16 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	if showAgentCards {
 		leftW := (w - 16) * 320 / 950
 		a.quotaAgents60(c, &t, x, tableY, leftW, settings, all)
-		a.quotaRules60(c, &t, x, tableY+299, leftW, settings)
+		rulesH := a.quotaRules60(c, &t, x, tableY+299, leftW, settings)
 		x, w = x+leftW+16, w-leftW-16
 		a.quotaSourcesCard60(c, &t, x, tableY, w, tableH, state, total, settings, readings, false)
-		return tableY + tableH
+		return max(tableY+tableH, tableY+299+rulesH)
 	}
 	// Narrow or zoomed viewport: stack cards in a single vertical scroll flow.
 	a.quotaAgents60(c, &t, x, tableY, w, settings, all)
 	rulesY := tableY + 299
-	a.quotaRules60(c, &t, x, rulesY, w, settings)
-	sourcesY := rulesY + 264
+	rulesH := a.quotaRules60(c, &t, x, rulesY, w, settings)
+	sourcesY := rulesY + rulesH + 16
 	a.quotaSourcesCard60(c, &t, x, sourcesY, w, tableH, state, total, settings, readings, true)
 	return sourcesY + tableH
 }
@@ -297,8 +297,15 @@ func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, setting
 	}
 }
 
-func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings map[string]any) {
-	card60(c, t, x, y, w, 248, 14)
+func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings map[string]any) float32 {
+	ts := textScale(c)
+	stepBtnH := float32(24)
+	if ts > 1.01 {
+		stepBtnH = max(stepBtnH, LineHeight(13*ts)+10)
+	}
+	stepPitch := max(float32(30), stepBtnH+8)
+	cardH := max(float32(248), 179+stepPitch+stepBtnH+15)
+	card60(c, t, x, y, w, cardH, 14)
 	heading60(c, "上岛状态", x+20, y+18, 14, t.text, w-40)
 	rules := []struct{ title, detail, key string }{
 		{"AI 额度监控", "统计已接入来源的余量并允许上岛", "enabled"},
@@ -331,21 +338,24 @@ func (a *App) quotaRules60(c *ui.Context, t *tokens60, x, y, w float32, settings
 		week = int(math.Round(v))
 	}
 	// 5 小时阈值调节
-	label60(c, fmt.Sprintf("5 小时 ≤ %d%%", soon), x+20, y+184, 12, detailInk, 400, 120)
-	Button60(c, t, "5h减", x+w-88, y+179, 30, 24, "-", "", 0, a.Connected && soon > 5, func() {
+	row1Y := y + 179
+	label60(c, fmt.Sprintf("5 小时 ≤ %d%%", soon), x+20, row1Y+max(float32(5), (stepBtnH-14)/2), 12, detailInk, 400, 120)
+	Button60(c, t, "5h减", x+w-88, row1Y, 30, 24, "-", "", 0, a.Connected && soon > 5, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": max(5, soon-5)})
 	})
-	Button60(c, t, "5h加", x+w-52, y+179, 30, 24, "+", "", 0, a.Connected && soon < 95, func() {
+	Button60(c, t, "5h加", x+w-52, row1Y, 30, 24, "+", "", 0, a.Connected && soon < 95, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"fiveHour": min(95, soon+5)})
 	})
 	// 每周阈值调节
-	label60(c, fmt.Sprintf("每周 ≤ %d%%", week), x+20, y+214, 12, detailInk, 400, 120)
-	Button60(c, t, "周减", x+w-88, y+209, 30, 24, "-", "", 0, a.Connected && week > 5, func() {
+	row2Y := row1Y + stepPitch
+	label60(c, fmt.Sprintf("每周 ≤ %d%%", week), x+20, row2Y+max(float32(5), (stepBtnH-14)/2), 12, detailInk, 400, 120)
+	Button60(c, t, "周减", x+w-88, row2Y, 30, 24, "-", "", 0, a.Connected && week > 5, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"weekly": max(5, week-5)})
 	})
-	Button60(c, t, "周加", x+w-52, y+209, 30, 24, "+", "", 0, a.Connected && week < 95, func() {
+	Button60(c, t, "周加", x+w-52, row2Y, 30, 24, "+", "", 0, a.Connected && week < 95, func() {
 		a.sendQuotaConfig60(settings, map[string]any{"weekly": min(95, week+5)})
 	})
+	return cardH
 }
 
 func (a *App) sendQuotaConfig60(settings map[string]any, overrides map[string]any) {

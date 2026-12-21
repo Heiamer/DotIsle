@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"dotisle/settings/i18n"
+	"dotisle/settings/prefs"
 	"golang.org/x/sys/windows"
 )
 
@@ -70,7 +71,7 @@ func accepted(data string) bool {
 	}
 	var r record
 	// Consent is a one-time local decision; upgrades and document edits keep it.
-	return json.Unmarshal(b, &r) == nil && r.Accepted && r.AcceptedAt > 0
+	return json.Unmarshal(prefs.StripUTF8BOM(b), &r) == nil && r.Accepted && r.AcceptedAt > 0
 }
 func save(data string) error {
 	if err := os.MkdirAll(data, 0700); err != nil {

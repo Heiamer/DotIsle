@@ -219,6 +219,11 @@ func (a *App) widgetEditorView(c *ui.Context) {
 	s := &p.Scheme
 	open := true
 	const configTop float32 = 158
+	winW, winH := c.Size()
+	dw := min(float32(560), max(float32(360), winW-32))
+	innerW := dw - 56
+	halfW := (innerW - 16) / 2
+	rightX := 28 + halfW + 16
 	height, errorTop := float32(416), float32(298)
 	if e.kind == "appFolder" {
 		height, errorTop = 540, 440
@@ -227,48 +232,52 @@ func (a *App) widgetEditorView(c *ui.Context) {
 	}
 	height += 78
 	errorTop += 78
+	height = min(height, max(float32(360), winH-32))
+	errorTop = min(errorTop, height-118)
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, .4))
-		panel.Width(560).Height(height)
+		panel.Width(dw).Height(height)
 		if e.kind == "appFolder" {
 			setupDialogStyle(&panel, p)
 		} else {
 			overlayStyle(&panel, p)
 		}
 		panel.Children(func() {
-			Label(c, "编辑"+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, 480)
-			a.dialogField(c, p, 28, 78, 504, "标题", &e.title, 60)
+			Label(c, "编辑"+widgetKindLabel(e.kind), 28, 24, 20, s.OnSurface, true, innerW)
+			a.dialogField(c, p, 28, 78, innerW, "标题", &e.title, 60)
 			if e.field == "text" {
-				field := ui.Box(c).Absolute().Left(28).Top(158).Width(504).Height(122)
+				field := ui.Box(c).Absolute().Left(28).Top(158).Width(innerW).Height(122)
 				surfaceStyle(&field, p, s.Container, FieldRadius)
-				Label(c, e.label, 42, 166, 12, s.OnSurfaceVariant, true, 476)
-				ui.TextAreaBase(c, &e.value).Absolute().Left(42).Top(190).Width(476).Height(78).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).MaxLength(e.limit)
+				Label(c, e.label, 42, 166, 12, s.OnSurfaceVariant, true, innerW-28)
+				ui.TextAreaBase(c, &e.value).Absolute().Left(42).Top(190).Width(innerW - 28).Height(78).Font(UIFont).FontSize(14).TextColor(Col(s.OnSurface)).MaxLength(e.limit)
 			} else if e.field != "" {
-				a.dialogField(c, p, 28, configTop, 504, e.label, &e.value, e.limit)
+				a.dialogField(c, p, 28, configTop, innerW, e.label, &e.value, e.limit)
 			}
 			if e.kind == "appFolder" {
-				a.appFolderEditorFields(c, p, e, configTop+dialogFieldHeight+14)
+				a.appFolderEditorFields(c, p, e, configTop+dialogFieldHeight+14, innerW)
 			}
 			if e.kind == "dropzone" {
 				y := configTop + dialogFieldHeight + 14
-				Label(c, "默认拖出模式", 28, y, 12, s.OnSurfaceVariant, true, 160)
-				Button(c, p, "暂存复制模式", 28, y+22, 114, 34, "复制 (Copy)", "", e.dropzoneMode != "copy", !e.saving, func() { e.dropzoneMode = "copy" })
-				Button(c, p, "暂存移动模式", 150, y+22, 114, 34, "移动 (Move)", "", e.dropzoneMode != "move", !e.saving, func() { e.dropzoneMode = "move" })
-				a.dialogField(c, p, 288, y, 244, "暂存上限（1–100 项）", &e.dropzoneMax, 3)
+				modeBtnW := (halfW - 8) / 2
+				Label(c, "默认拖出模式", 28, y, 12, s.OnSurfaceVariant, true, halfW)
+				Button(c, p, "暂存复制模式", 28, y+22, modeBtnW, 34, "复制 (Copy)", "", e.dropzoneMode != "copy", !e.saving, func() { e.dropzoneMode = "copy" })
+				Button(c, p, "暂存移动模式", 28+modeBtnW+8, y+22, modeBtnW, 34, "移动 (Move)", "", e.dropzoneMode != "move", !e.saving, func() { e.dropzoneMode = "move" })
+				a.dialogField(c, p, rightX, y, halfW, "暂存上限（1–100 项）", &e.dropzoneMax, 3)
 
 				y2 := y + 72
-				Label(c, "拖入目标目录行为", 28, y2, 12, s.OnSurfaceVariant, true, 240)
-				Button(c, p, "仅暂存引用", 28, y2+22, 158, 34, "仅暂存引用", "", e.dropzoneAction != "stage", !e.saving, func() { e.dropzoneAction = "stage" })
-				Button(c, p, "自动复制到目录", 198, y2+22, 160, 34, "复制到目标目录", "", e.dropzoneAction != "copy", !e.saving, func() { e.dropzoneAction = "copy" })
-				Button(c, p, "自动移动到目录", 370, y2+22, 162, 34, "移动到目标目录", "", e.dropzoneAction != "move", !e.saving, func() { e.dropzoneAction = "move" })
+				actW := (innerW - 24) / 3
+				Label(c, "拖入目标目录行为", 28, y2, 12, s.OnSurfaceVariant, true, innerW)
+				Button(c, p, "仅暂存引用", 28, y2+22, actW, 34, "仅暂存引用", "", e.dropzoneAction != "stage", !e.saving, func() { e.dropzoneAction = "stage" })
+				Button(c, p, "自动复制到目录", 28+actW+12, y2+22, actW, 34, "复制到目标目录", "", e.dropzoneAction != "copy", !e.saving, func() { e.dropzoneAction = "copy" })
+				Button(c, p, "自动移动到目录", 28+2*(actW+12), y2+22, actW, 34, "移动到目标目录", "", e.dropzoneAction != "move", !e.saving, func() { e.dropzoneAction = "move" })
 			}
-			a.dialogField(c, p, 28, errorTop-76, 244, "不透明度（5–100%）", &e.opacity, 3)
-			a.dialogField(c, p, 288, errorTop-76, 244, "缩放（75–200%）", &e.scale, 3)
+			a.dialogField(c, p, 28, errorTop-76, halfW, "不透明度（5–100%）", &e.opacity, 3)
+			a.dialogField(c, p, rightX, errorTop-76, halfW, "缩放（75–200%）", &e.scale, 3)
 			if e.err != "" {
-				Label(c, e.err, 28, errorTop, 12, s.Error, false, 504)
+				Label(c, e.err, 28, errorTop, 12, s.Error, false, innerW)
 			}
-			Button(c, p, "取消编辑组件", 316, height-68, 96, 40, "取消", "", true, !e.saving, func() { open = false })
-			Button(c, p, "保存桌面组件", 424, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
+			Button(c, p, "取消编辑组件", dw-244, height-68, 96, 40, "取消", "", true, !e.saving, func() { open = false })
+			Button(c, p, "保存桌面组件", dw-136, height-68, 108, 40, "保存", "", false, !e.saving && a.Connected, func() { a.saveWidgetEditor(e) })
 		})
 	})
 	if !open && !e.saving {

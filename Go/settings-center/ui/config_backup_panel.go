@@ -6,6 +6,7 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
@@ -31,6 +32,17 @@ func (a *App) exportConfigBackupTo(targetPath string) prefs.BackupOperationResul
 func (a *App) importConfigBackupFrom(sourcePath string) prefs.BackupOperationResult {
 	res := prefs.ImportConfigBackup(a.Data, sourcePath)
 	if res.Success {
+		importedLang := i18n.LangAuto
+		if lang, ok := prefs.ReadLanguageSetting(a.Data); ok {
+			importedLang = i18n.NormalizeLanguageSetting(lang)
+		}
+		a.pendingLang = ""
+		a.pendingLangUntil = time.Time{}
+		if a.Prefs.Language != importedLang {
+			a.Prefs.Language = importedLang
+			a.savePrefs()
+		}
+		i18n.SetLanguage(importedLang)
 		a.backupStatusMsg = i18n.T("center.backup.import_ok")
 		a.command("reloadSettings", nil)
 		a.pushToast(a.backupStatusMsg)

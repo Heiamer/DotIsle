@@ -117,16 +117,19 @@ func main() {
 	}
 	prefsPath, _, _ := prefs.Paths(data)
 	p, err := prefs.Load(prefsPath)
+	invalidPrefs := false
 	if err != nil {
 		log.Printf("preferences: %v", err)
 		p = prefs.Default()
+		invalidPrefs = true
 	}
 	i18n.SetLanguage(p.Language)
 
-	if _, err := prefs.MigrateLegacySettingsFile(data); err != nil {
+	migratedLegacySettings, err := prefs.MigrateLegacySettingsFile(data)
+	if err != nil {
 		log.Printf("settings migration: %v", err)
 	}
-	app := &ui.App{Prefs: p, Data: data, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
+	app := &ui.App{Prefs: p, InvalidPrefs: invalidPrefs, Data: data, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
 	if initialRoute != "" {
 		app.NavigateRoute(initialRoute)
 	}
@@ -198,6 +201,18 @@ func main() {
 	// Connect while the native window and fonts initialize. The buffered pump
 	// retains its first snapshot until the UI thread can apply it.
 	snapshots := island.Run(data)
+	pendingMigrationReload := migratedLegacySettings
+	dispatchMigrationReload := func() {
+		if !pendingMigrationReload {
+			return
+		}
+		pendingMigrationReload = false
+		go func() {
+			if _, err := island.Request("reloadSettings", nil); err != nil {
+				log.Printf("settings migration reload: %v", err)
+			}
+		}()
+	}
 	// A missing settings pipe can take several retries. Watch the original owner
 	// independently so closing the island releases the singleton immediately.
 	watching := false
@@ -253,6 +268,7 @@ func main() {
 					watchOwner(initial.ProcessID)
 					publishAPI(initial)
 					app.ApplyPacket(maps.Clone(initial.Raw), true, "")
+					dispatchMigrationReload()
 					startupMark("first-state")
 				} else {
 					app.ApplyPacket(nil, false, initial.Err)
@@ -302,6 +318,7 @@ func main() {
 						watchOwner(st.ProcessID)
 						publishAPI(st)
 						app.ApplyPacket(maps.Clone(st.Raw), true, "")
+						dispatchMigrationReload()
 						if firstState {
 							startupMark("first-state")
 							firstState = false

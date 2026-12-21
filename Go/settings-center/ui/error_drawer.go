@@ -9,6 +9,7 @@ import (
 
 	"dotisle/settings/applog"
 	"dotisle/settings/diagnostics"
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
 )
@@ -391,7 +392,7 @@ func (a *App) copyAllErrors() {
 		a.pushToast(ue.Summary)
 		return
 	}
-	a.pushToast(fmt.Sprintf("已复制 %d 条错误记录", len(lines)))
+	a.pushToast(i18n.Tf("center.toast.copied_error_count", len(lines)))
 }
 
 func (a *App) resolvedDataDir() string {
@@ -456,7 +457,7 @@ func (a *App) exportDiagnosticsBundle() {
 			a.pushToast(msg)
 			return
 		}
-		a.pushToast("诊断包已导出：" + filepath.Base(zipPath))
+		a.pushToast(i18n.Tf("center.toast.diag_exported", filepath.Base(zipPath)))
 	}
 
 	run := func() (string, error) {

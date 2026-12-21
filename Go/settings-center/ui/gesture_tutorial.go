@@ -233,7 +233,7 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 				proTipText := i18n.Tr(copy.proTip)
 				label60(c, heading, 24, 22, 13, colors.blue, 600, pw-84)
 				closeBtn := ui.ButtonBase(c).Key("gesture-tutorial-close").Absolute().Left(pw - 52).Top(16).Width(28).Height(28).
-					Radius(8).Background(Col(colors.inset)).Label(i18n.Tr("关闭手势教程")).Cursor(ui.CursorPointer)
+					Radius(8).Background(Col(colors.inset)).Label(i18n.T("center.tutorial.close")).Cursor(ui.CursorPointer)
 				if closeBtn.Hovered() {
 					closeBtn.Background(Col(colors.control))
 				}

@@ -25,6 +25,7 @@ enum class InboxSource : uint8_t {
 struct UnreadInboxConfig {
     bool enabled = true;
     size_t maxItems = 100; // 10..500
+    bool autoMarkReadOnClick = true;
     bool includeIm = true;
     bool includeSystem = true;
     bool includeMail = true;

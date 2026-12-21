@@ -388,12 +388,13 @@ def main():
         gone = all(x.get("id") != widget_id for x in (st.get("desktopWidgets") or []))
         t.check("widgetRemove", gone, "")
 
-    # ---- 8. 应答型命令（无崩溃即过） ------------------------------------------
+    # ---- 8. 能力声明与应答型命令（无崩溃即过） ----------------------------------
+    caps = (st.get("capabilities") or {}) if isinstance(st, dict) else {}
+    t.check("capabilities.moduleManagement == False", caps.get("moduleManagement") is False, str(caps))
     for name, cmd, value in [
         ("media toggle", "media", {"action": "toggle"}),
         ("notificationPreview", "notificationPreview", None),
         ("historyClear", "historyClear", None),
-        ("moduleRefresh", "moduleRefresh", None),
         ("pageSeen", "pageSeen", None),
         ("soundPreview", "soundPreview", None),
         ("islandSelect", "islandSelect", {"page": "music"}),
