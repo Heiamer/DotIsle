@@ -125,7 +125,7 @@ jobs:
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-release-build'
           cmake -S $cpp -B $bld -A x64
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
-          cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
           ctest --test-dir $bld -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'CTest Release failed' }
@@ -163,7 +163,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS_DEBUG="/DEBUG /INCREMENTAL:NO" `
             -DCMAKE_SHARED_LINKER_FLAGS_DEBUG="/DEBUG /INCREMENTAL:NO"
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
-          cmake --build $bld --config Debug --target LyricIsland dotisle_core lyrics_test activity_test persistent_test idle_and_taskbar_test
+          cmake --build $bld --config Debug --parallel --target LyricIsland dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ ASan build failed' }
           ctest --test-dir $bld -C Debug --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'CTest ASan failed' }
@@ -202,7 +202,7 @@ jobs:
           New-Item -ItemType Directory -Force validation | Out-Null
           python tests/qa_full_e2e_gate.py `
             --repo "$env:GITHUB_WORKSPACE" `
-            --version "5.6.2" `
+            --version "5.6.3" `
             --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
             --report "validation/qa-full-e2e-report.json"
           if ($LASTEXITCODE -ne 0) { throw 'Full E2E gate failed' }

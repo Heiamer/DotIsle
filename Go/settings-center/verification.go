@@ -10,14 +10,19 @@ import (
 	"dotisle/settings/ui"
 )
 
+var (
+	layoutHealthCheck = desktop.Layout
+	themeHealthCheck  = themes.SchemeOf
+)
+
 // Health runs before the single-instance gate and never starts the UI or core.
 func verifyCenter(output string, capture bool) error {
 	if err := os.MkdirAll(output, 0755); err != nil {
 		return err
 	}
-	_, err := desktop.Layout(nil)
+	_, err := layoutHealthCheck(map[string]any{})
 	if err == nil {
-		_, err = themes.SchemeOf(0x0088ff, false)
+		_, err = themeHealthCheck(0x0088ff, false)
 	}
 	if err == nil && capture {
 		err = ui.Verify(filepath.Join(output, "control-center"))
