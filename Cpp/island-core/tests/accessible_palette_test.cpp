@@ -203,18 +203,18 @@ int main() {
               wCouiLight.floatingBg == 0xffffffu && wCouiLight.surfaceContainer == 0xf0f1f2u &&
               wCouiLight.surfaceContainerArgb == 0xfff0f1f2u && wCouiLight.primaryContainer == 0xd9ecffu &&
               wCouiLight.primaryContainerArgb == 0x260080ffu && wCouiLight.accent == 0x0080ffu &&
-              wCouiLight.accentSolid == 0x0080ffu && wCouiLight.sliderTrack == 0xe5e6eau &&
-              wCouiLight.sliderFill == 0x0080ffu && wCouiLight.border == 0x000000u &&
-              std::fabs(wCouiLight.borderAlpha - 20.0f / 255.0f) < 1e-4f,
-          "couiLight palette, #FFFFFF/#F0F1F2 surfaces, #0080FF primary, and #260080FF tertiaryContainer match "
-          "suqi8/coui");
+              wCouiLight.accentText == 0x0066ccu && wCouiLight.accentSolid == 0x0080ffu &&
+              wCouiLight.sliderTrack == 0xe5e6eau && wCouiLight.sliderFill == 0x0080ffu &&
+              wCouiLight.border == 0x000000u && std::fabs(wCouiLight.borderAlpha - 20.0f / 255.0f) < 1e-4f,
+          "couiLight palette, #FFFFFF/#F0F1F2 surfaces, #0080FF primary, #0066CC accentText, and #260080FF "
+          "tertiaryContainer match suqi8/coui + WCAG AA");
     CHECK(wCouiLight.textPrimaryArgb == 0xe6000000u && wCouiLight.textPrimary == 0x191919u &&
               wCouiLight.textSecondaryArgb == 0x8a000000u && wCouiLight.textSecondary == 0x757575u &&
-              wCouiLight.textTertiaryArgb == 0x42000000u && wCouiLight.textTertiary == 0xbdbdbdu &&
+              wCouiLight.textTertiaryArgb == 0x89000000u && wCouiLight.textTertiary == 0x767676u &&
               std::fabs(wCouiLight.textPrimaryAlpha - 230.0f / 255.0f) < 1e-4f &&
               std::fabs(wCouiLight.textSecondaryAlpha - 138.0f / 255.0f) < 1e-4f &&
-              std::fabs(wCouiLight.textTertiaryAlpha - 66.0f / 255.0f) < 1e-4f,
-          "couiLight label alpha hierarchy (#E6/#8A/#42 black) matches suqi8/coui");
+              std::fabs(wCouiLight.textTertiaryAlpha - 137.0f / 255.0f) < 1e-4f,
+          "couiLight label alpha hierarchy (#E6/#8A/#89 black) meets WCAG AA");
     CHECK(wCouiLight.hoverOverlay == 0x000000u && wCouiLight.hoverOverlayArgb == 0x14000000u &&
               std::fabs(wCouiLight.hoverOverlayAlpha - 20.0f / 255.0f) < 1e-4f &&
               wCouiLight.pressOverlay == 0x000000u && wCouiLight.pressOverlayArgb == 0x1f000000u &&
@@ -226,19 +226,19 @@ int main() {
               wCouiDark.floatingBg == 0x1e1e1eu && wCouiDark.surfaceContainer == 0x141414u &&
               wCouiDark.surfaceContainerArgb == 0x14ffffffu && wCouiDark.primaryContainer == 0x1a3753u &&
               wCouiDark.primaryContainerArgb == 0x401a8cffu && wCouiDark.onPrimaryContainer == 0x5c9dffu &&
-              wCouiDark.accent == 0x5c9dffu && wCouiDark.accentSolid == 0x1a8cffu &&
-              wCouiDark.sliderTrack == 0x2c2c2eu && wCouiDark.sliderFill == 0x1a8cffu &&
-              wCouiDark.border == 0xffffffu && wCouiDark.borderAlpha >= 26.0f / 255.0f &&
-              wCouiDark.borderAlpha <= 36.0f / 255.0f,
+              wCouiDark.accent == 0x5c9dffu && wCouiDark.accentText == 0x5c9dffu &&
+              wCouiDark.accentSolid == 0x1a8cffu && wCouiDark.sliderTrack == 0x2c2c2eu &&
+              wCouiDark.sliderFill == 0x1a8cffu && wCouiDark.border == 0xffffffu &&
+              wCouiDark.borderAlpha >= 26.0f / 255.0f && wCouiDark.borderAlpha <= 36.0f / 255.0f,
           "couiDark palette, #1AFFFFFF(#1A1A1A) card, #1E1E1E floating, #14FFFFFF groove, #1A8CFF/#5C9DFF primary "
           "match suqi8/coui");
     CHECK(wCouiDark.textPrimaryArgb == 0xe6ffffffu && wCouiDark.textPrimary == 0xe9e9e9u &&
               wCouiDark.textSecondaryArgb == 0x8affffffu && wCouiDark.textSecondary == 0x969696u &&
-              wCouiDark.textTertiaryArgb == 0x4dffffffu && wCouiDark.textTertiary == 0x5f5f5fu &&
+              wCouiDark.textTertiaryArgb == 0x78ffffffu && wCouiDark.textTertiary == 0x868686u &&
               std::fabs(wCouiDark.textPrimaryAlpha - 230.0f / 255.0f) < 1e-4f &&
               std::fabs(wCouiDark.textSecondaryAlpha - 138.0f / 255.0f) < 1e-4f &&
-              std::fabs(wCouiDark.textTertiaryAlpha - 77.0f / 255.0f) < 1e-4f,
-          "couiDark label alpha hierarchy (#E6/#8A/#4D white) matches suqi8/coui");
+              std::fabs(wCouiDark.textTertiaryAlpha - 120.0f / 255.0f) < 1e-4f,
+          "couiDark label alpha hierarchy (#E6/#8A/#78 white) meets WCAG AA");
     CHECK(wCouiDark.hoverOverlay == 0xffffffu && wCouiDark.hoverOverlayArgb == 0x26ffffffu &&
               std::fabs(wCouiDark.hoverOverlayAlpha - 38.0f / 255.0f) < 1e-4f && wCouiDark.pressOverlay == 0xffffffu &&
               wCouiDark.pressOverlayArgb == 0x33ffffffu &&
@@ -246,10 +246,21 @@ int main() {
           "couiDark hover (#26FFFFFF) and press (#33FFFFFF) interaction states match suqi8/coui");
 
     const RgbF kCouiLightCard = unpackRgb(wCouiLight.cardBg);
+    const RgbF kCouiLightFloat = unpackRgb(wCouiLight.floatingBg);
     const RgbF kCouiLightSub = unpackRgb(wCouiLight.surfaceContainer);
     const RgbF kCouiLightPri = unpackRgb(wCouiLight.primaryContainer);
     CHECK_CONTRAST("14d. COUI Light textPrimary on card", unpackRgb(wCouiLight.textPrimary), kCouiLightCard, 4.5);
     CHECK_CONTRAST("14e. COUI Light textSecondary on card", unpackRgb(wCouiLight.textSecondary), kCouiLightCard, 4.5);
+    CHECK_CONTRAST("14e2. COUI Light textTertiary on card (WCAG 2.2 AA)", unpackRgb(wCouiLight.textTertiary),
+                   kCouiLightCard, 4.5);
+    CHECK_CONTRAST("14e3. COUI Light textTertiary on floatingBg (WCAG 2.2 AA)", unpackRgb(wCouiLight.textTertiary),
+                   kCouiLightFloat, 4.5);
+    CHECK_CONTRAST("14e4. COUI Light accentText on card (WCAG 2.2 AA)", unpackRgb(wCouiLight.accentText),
+                   kCouiLightCard, 4.5);
+    CHECK_CONTRAST("14e5. COUI Light accentText on floatingBg (WCAG 2.2 AA)", unpackRgb(wCouiLight.accentText),
+                   kCouiLightFloat, 4.5);
+    CHECK_CONTRAST("14e6. COUI Light accentText on surfaceContainer (WCAG 2.2 AA)", unpackRgb(wCouiLight.accentText),
+                   kCouiLightSub, 4.5);
     CHECK(contrastRatio(unpackRgb(wCouiLight.textPrimary), kCouiLightCard) >
                   contrastRatio(unpackRgb(wCouiLight.textSecondary), kCouiLightCard) &&
               contrastRatio(unpackRgb(wCouiLight.textSecondary), kCouiLightCard) >
@@ -267,10 +278,21 @@ int main() {
                    unpackRgb(wCouiLight.sliderTrack), 3.0);
 
     const RgbF kCouiDarkCard = unpackRgb(wCouiDark.cardBg);
+    const RgbF kCouiDarkFloat = unpackRgb(wCouiDark.floatingBg);
     const RgbF kCouiDarkSub = unpackRgb(wCouiDark.surfaceContainer);
     const RgbF kCouiDarkPri = unpackRgb(wCouiDark.primaryContainer);
     CHECK_CONTRAST("14l. COUI Dark textPrimary on card", unpackRgb(wCouiDark.textPrimary), kCouiDarkCard, 4.5);
     CHECK_CONTRAST("14m. COUI Dark textSecondary on card", unpackRgb(wCouiDark.textSecondary), kCouiDarkCard, 4.5);
+    CHECK_CONTRAST("14m2. COUI Dark textTertiary on card (WCAG 2.2 AA)", unpackRgb(wCouiDark.textTertiary),
+                   kCouiDarkCard, 4.5);
+    CHECK_CONTRAST("14m3. COUI Dark textTertiary on floatingBg (WCAG 2.2 AA)", unpackRgb(wCouiDark.textTertiary),
+                   kCouiDarkFloat, 4.5);
+    CHECK_CONTRAST("14m4. COUI Dark accentText on card (WCAG 2.2 AA)", unpackRgb(wCouiDark.accentText), kCouiDarkCard,
+                   4.5);
+    CHECK_CONTRAST("14m5. COUI Dark accentText on floatingBg (WCAG 2.2 AA)", unpackRgb(wCouiDark.accentText),
+                   kCouiDarkFloat, 4.5);
+    CHECK_CONTRAST("14m6. COUI Dark accentText on surfaceContainer (WCAG 2.2 AA)", unpackRgb(wCouiDark.accentText),
+                   kCouiDarkSub, 4.5);
     CHECK(contrastRatio(unpackRgb(wCouiDark.textPrimary), kCouiDarkCard) >
                   contrastRatio(unpackRgb(wCouiDark.textSecondary), kCouiDarkCard) &&
               contrastRatio(unpackRgb(wCouiDark.textSecondary), kCouiDarkCard) >

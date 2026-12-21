@@ -100,7 +100,7 @@ struct A11yNode {
     double rangeStep = 5.0;
     bool valueReadOnly = true;
 
-    bool isKeyboardFocusable() const noexcept { return enabled && focusable && !offscreen; }
+    bool isKeyboardFocusable() const noexcept { return enabled && focusable; }
     bool operator==(const A11yNode&) const = default;
 };
 

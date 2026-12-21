@@ -447,6 +447,7 @@ struct WidgetTokens {
     uint32_t primaryContainerArgb = 0xff3a3a3cu;
     uint32_t onPrimaryContainer = 0xffffffu;
     uint32_t accent = 0x4da3ffu;
+    uint32_t accentText = 0x4da3ffu;
     uint32_t accentSolid = 0x2b59ffu;
     uint32_t onAccent = 0xffffffu;
     uint32_t stopIndicator = 0x4da3ffu;
@@ -501,6 +502,7 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
         t.primaryContainer = hc.highlightBg;
         t.onPrimaryContainer = hc.highlightText;
         t.accent = hc.highlightBg;
+        t.accentText = hc.highlightBg;
         t.accentSolid = hc.highlightBg;
         t.onAccent = hc.highlightText;
         t.stopIndicator = hc.highlightBg;
@@ -542,6 +544,7 @@ inline WidgetTokens widgetTokens(bool light, float requestedOpacity, const HighC
         t.primaryContainer = 0xe5f0ffu;
         t.onPrimaryContainer = 0x004fa6u;
         t.accent = 0x0062ccu;
+        t.accentText = 0x0062ccu;
         t.accentSolid = 0x0062ccu;
         t.onAccent = 0xffffffu;
         t.stopIndicator = 0x0062ccu;
@@ -605,8 +608,9 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
         t.primaryContainerArgb = 0x260080ffu;
         t.primaryContainer = compositeArgbOver(t.primaryContainerArgb, t.cardBg); // #D9ECFF
         t.onPrimaryContainer = 0x0052b4u;                                         // 6.07:1 on #D9ECFF
-        t.accent = 0x0080ffu;                                                     // suqi8/coui primary #0080FF
-        t.accentSolid = 0x0080ffu;                                                // suqi8/coui primary #0080FF
+        t.accent = 0x0080ffu;      // suqi8/coui primary #0080FF (3.80:1 on #FFFFFF, >= 3.0:1 non-text UI)
+        t.accentText = 0x0066ccu;  // WCAG 2.2 AA accent text (5.57:1 on #FFFFFF, 4.92:1 on #F0F1F2)
+        t.accentSolid = 0x0080ffu; // suqi8/coui primary #0080FF
         t.onAccent = 0xffffffu;
         t.stopIndicator = 0x0080ffu;
         t.border = 0x000000u;
@@ -617,9 +621,9 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
         t.textSecondaryArgb = 0x8a000000u;
         t.textSecondary = compositeArgbOver(t.textSecondaryArgb, t.cardBg); // #757575 (4.61:1 on #FFFFFF)
         t.textSecondaryAlpha = 138.0f / 255.0f;
-        t.textTertiaryArgb = 0x42000000u;
-        t.textTertiary = compositeArgbOver(t.textTertiaryArgb, t.cardBg); // #BDBDBD (suqi8/coui labelTertiary)
-        t.textTertiaryAlpha = 66.0f / 255.0f;
+        t.textTertiaryArgb = 0x89000000u;
+        t.textTertiary = compositeArgbOver(t.textTertiaryArgb, t.cardBg); // #767676 (4.54:1 on #FFFFFF, WCAG AA)
+        t.textTertiaryAlpha = 137.0f / 255.0f;
         t.hoverOverlay = 0x000000u;
         t.hoverOverlayAlpha = 20.0f / 255.0f; // #14000000
         t.hoverOverlayArgb = 0x14000000u;
@@ -663,6 +667,7 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
     t.primaryContainer = compositeArgbOver(t.primaryContainerArgb, t.cardBg); // #1A3753
     t.onPrimaryContainer = 0x5c9dffu;                                         // 4.52:1 on #1A3753
     t.accent = 0x5c9dffu;                                                     // 6.40:1 on #1A1A1A, 6.77:1 on #141414
+    t.accentText = 0x5c9dffu;                                                 // 6.40:1 on #1A1A1A, 6.08:1 on #1E1E1E
     t.accentSolid = 0x1a8cffu;                                                // 5.44:1 with #001433
     t.onAccent = 0x001433u;
     t.stopIndicator = 0x1a8cffu;
@@ -674,9 +679,9 @@ inline WidgetTokens widgetTokens(WidgetTheme theme, float requestedOpacity, cons
     t.textSecondaryArgb = 0x8affffffu;
     t.textSecondary = compositeArgbOver(t.textSecondaryArgb, t.cardBg); // #969696 (5.88:1 on #1A1A1A)
     t.textSecondaryAlpha = 138.0f / 255.0f;
-    t.textTertiaryArgb = 0x4dffffffu;
-    t.textTertiary = compositeArgbOver(t.textTertiaryArgb, t.cardBg); // #5F5F5F (suqi8/coui labelTertiary)
-    t.textTertiaryAlpha = 77.0f / 255.0f;
+    t.textTertiaryArgb = 0x78ffffffu;
+    t.textTertiary = compositeArgbOver(t.textTertiaryArgb, t.cardBg); // #868686 (4.78:1 on #1A1A1A, 4.58:1 on #1E1E1E)
+    t.textTertiaryAlpha = 120.0f / 255.0f;
     t.hoverOverlay = 0xffffffu;
     t.hoverOverlayAlpha = 38.0f / 255.0f; // #26FFFFFF
     t.hoverOverlayArgb = 0x26ffffffu;

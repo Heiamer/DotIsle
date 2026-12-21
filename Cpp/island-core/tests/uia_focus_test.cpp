@@ -107,6 +107,35 @@ void testFocusOrderTraversal() {
 
     auto rEsc = fm.handleKey(KeyAction::Escape);
     CHECK(rEsc.handled && rEsc.exitedFocusMode && !fm.isActive() && fm.focusedId().empty(), "Escape exits focus mode");
+
+    // Offscreen scrollable popover actions (e.g. Lock, Open Control Center, Delete) remain keyboard-focusable
+    // so keyboard navigation and UIA SetFocus can reach and scroll them into view, while hitTestScreen skips them.
+    A11yNode onScreenAction = makeButton(L"action_35", L"100% 不透明", {12.f, 300.f, 256.f, 32.f});
+    A11yNode offscreenLock = makeButton(L"action_36", L"锁定位置", {12.f, 560.f, 256.f, 32.f});
+    offscreenLock.offscreen = true;
+    A11yNode offscreenDelete = makeButton(L"action_38", L"移除小组件", {12.f, 628.f, 256.f, 32.f});
+    offscreenDelete.offscreen = true;
+
+    CHECK(offscreenLock.isKeyboardFocusable(), "enabled & focusable offscreen action row is keyboard focusable");
+
+    SurfaceAccessibilityState popState;
+    A11yTreeSnapshot popSnap{};
+    popSnap.surface = SurfaceKind::DesktopWidget;
+    popSnap.rootName = L"小组件弹窗";
+    popSnap.dpiScale = 1.0f;
+    popSnap.nodes = {onScreenAction, offscreenLock, offscreenDelete};
+    popState.updateSnapshot(popSnap);
+
+    CHECK(popState.enterFocusMode(L"action_35"), "enter focus mode on first action row");
+    const auto stepToLock = popState.handleKey(KeyAction::Tab);
+    CHECK(stepToLock.handled && stepToLock.focusChanged && popState.focusedId() == L"action_36",
+          "Tab reaches scrolled-off Lock action row");
+    const auto jumpToDelete = popState.handleKey(KeyAction::End);
+    CHECK(jumpToDelete.handled && jumpToDelete.focusChanged && popState.focusedId() == L"action_38",
+          "End reaches scrolled-off Delete action row");
+    CHECK(!popState.hitTestScreen(40.0, 640.0).has_value(), "hitTestScreen ignores offscreen action rows");
+    CHECK(popState.hitTestScreen(40.0, 316.0).has_value() && popState.hitTestScreen(40.0, 316.0)->id == L"action_35",
+          "hitTestScreen still hits visible on-screen action rows");
 }
 
 void testSliderKeyboardStepping() {

@@ -395,6 +395,87 @@ void testCouiPopoverSurfaceAndRadius() {
     EXPECT(std::fabs(popoverBorderAlpha(couiHc) - 1.0f) < 1e-5f);
 }
 
+void testPopoverTargetSizesAndKeyboardAutoScroll() {
+    using namespace island::widget_popover;
+
+    PopoverLayoutInput in{};
+    in.supportsLarge = true;
+    in.size = L"medium";
+    in.theme = island::accessible::WidgetTheme::CouiLight;
+    in.quickEditExpanded = true;
+    in.quickEditHasHintOrError = true;
+    in.quickEditShowWorldCityPresets = true;
+    in.quickEditCurrentValue = L"Tokyo";
+    in.maxHeightDip = 520.f;
+    for (int i = 0; i < 10; ++i) {
+        in.actions.push_back({30 + i, L"action_" + std::to_wstring(30 + i), L"Action " + std::to_wstring(i), false,
+                              i == 9, false, i == 6});
+    }
+
+    const auto lo = PopoverLayout::build(in);
+
+    // WCAG 2.2 SC 2.5.8: every interactive control in the popover must be >= 24x24 DIP.
+    EXPECT(lo.closeBtnRect.width() >= 24.f && lo.closeBtnRect.height() >= 24.f);
+    EXPECT(lo.scaleTrackRect.width() >= 24.f && lo.scaleTrackRect.height() >= 24.f);
+    EXPECT(lo.opacityTrackRect.width() >= 24.f && lo.opacityTrackRect.height() >= 24.f);
+    EXPECT(lo.quickEditCancelRect.width() >= 24.f && lo.quickEditCancelRect.height() >= 24.f);
+    EXPECT(lo.quickEditSaveRect.width() >= 24.f && lo.quickEditSaveRect.height() >= 24.f);
+    for (const auto& chip : lo.quickEditPresetChips) {
+        EXPECT(chip.rect.width() >= 24.f && chip.rect.height() >= 24.f);
+    }
+    for (const auto& pill : lo.sizePills) {
+        EXPECT(pill.rect.width() >= 24.f && pill.rect.height() >= 24.f);
+    }
+    for (const auto& pill : lo.themePills) {
+        EXPECT(pill.rect.width() >= 24.f && pill.rect.height() >= 24.f);
+    }
+    for (const auto& btn : lo.moveButtons) {
+        EXPECT(btn.rect.width() >= 24.f && btn.rect.height() >= 24.f);
+    }
+    for (const auto& row : lo.actionRows) {
+        EXPECT(row.rect.width() >= 24.f && row.rect.height() >= 24.f);
+    }
+
+    // Action row identification distinguishes scrollable rows from header/slider controls.
+    EXPECT(lo.isActionRowId(L"action_30", in.actions));
+    EXPECT(lo.isActionRowId(L"action_39", in.actions));
+    EXPECT(!lo.isActionRowId(L"popover_close", in.actions));
+    EXPECT(!lo.isActionRowId(L"slider_scale", in.actions));
+
+    // Focusing an offscreen bottom action row computes a scroll offset that brings it completely inside the viewport.
+    EXPECT(lo.maxScrollDip > 0.f);
+    EXPECT(!lo.actionRows.back().visible);
+    const auto scrollToLast = lo.scrollOffsetToRevealAction(L"action_39", in.actions);
+    EXPECT(scrollToLast.has_value() && *scrollToLast > 0.f && *scrollToLast <= lo.maxScrollDip + 0.5f);
+
+    auto scrolledDownIn = in;
+    scrolledDownIn.scrollOffsetDip = scrollToLast.value_or(0.f);
+    const auto scrolledDownLo = PopoverLayout::build(scrolledDownIn);
+    EXPECT(scrolledDownLo.actionRows.back().visible);
+    EXPECT(scrolledDownLo.actionRows.back().rect.top >= scrolledDownLo.actionsViewportRect.top - 0.5f);
+    EXPECT(scrolledDownLo.actionRows.back().rect.bottom <= scrolledDownLo.actionsViewportRect.bottom + 0.5f);
+    // Already-visible row needs no scroll adjustment.
+    EXPECT(!scrolledDownLo.scrollOffsetToRevealAction(L"action_39", in.actions).has_value());
+
+    // Focusing the first row while scrolled down scrolls back up to reveal it completely.
+    EXPECT(!scrolledDownLo.actionRows.front().visible);
+    const auto scrollToFirst = scrolledDownLo.scrollOffsetToRevealAction(L"action_30", in.actions);
+    EXPECT(scrollToFirst.has_value() && *scrollToFirst < scrolledDownLo.scrollOffsetDip);
+    auto scrolledUpIn = in;
+    scrolledUpIn.scrollOffsetDip = scrollToFirst.value_or(0.f);
+    const auto scrolledUpLo = PopoverLayout::build(scrolledUpIn);
+    EXPECT(scrolledUpLo.actionRows.front().visible);
+    EXPECT(scrolledUpLo.actionRows.front().rect.top >= scrolledUpLo.actionsViewportRect.top - 0.5f);
+
+    // PageDown (VK_NEXT) and PageUp (VK_PRIOR) scroll within [0, maxScrollDip].
+    const float pagedDown = lo.computePageScrollOffset(1);
+    EXPECT(pagedDown > lo.scrollOffsetDip && pagedDown <= lo.maxScrollDip);
+    const float pagedUpFromTop = lo.computePageScrollOffset(-1);
+    EXPECT(std::fabs(pagedUpFromTop - 0.f) < 1e-4f);
+    const float pagedUpFromBottom = scrolledDownLo.computePageScrollOffset(-1);
+    EXPECT(pagedUpFromBottom < scrolledDownLo.scrollOffsetDip && pagedUpFromBottom >= 0.f);
+}
+
 } // namespace
 
 int main() {
@@ -411,6 +492,7 @@ int main() {
     testMotionPolicyStaticFallback();
     testDeleteConfirmationAndWorldCityChips();
     testCouiPopoverSurfaceAndRadius();
+    testPopoverTargetSizesAndKeyboardAutoScroll();
 
     island::i18n::setSystemLocaleOverrideForTest("");
     if (gFailures > 0) {

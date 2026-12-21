@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cwctype>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -386,10 +387,10 @@ struct PopoverLayout {
         const float innerW = lo.widthDip - pad * 2.f;
         float y = pad;
 
-        // Header row
-        lo.headerRect = {pad, y, lo.widthDip - pad - 28.f, y + 22.f};
-        lo.closeBtnRect = {lo.widthDip - pad - 22.f, y, lo.widthDip - pad, y + 22.f};
-        y += 28.f;
+        // Header row (close button >= 24x24 DIP per WCAG 2.2 SC 2.5.8)
+        lo.headerRect = {pad, y, lo.widthDip - pad - 28.f, y + 24.f};
+        lo.closeBtnRect = {lo.widthDip - pad - 24.f, y, lo.widthDip - pad, y + 24.f};
+        y += 30.f;
 
         // Inline action error banner (shown when target validation or ShellExecuteW fails)
         if (in.hasActionError) {
@@ -413,7 +414,7 @@ struct PopoverLayout {
                 constexpr int cols = 3;
                 const float chipGap = 4.f;
                 const float chipW = (qw - chipGap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
-                const float chipH = 22.f;
+                const float chipH = 24.f;
                 const int rows =
                     static_cast<int>((presets.size() + static_cast<size_t>(cols) - 1u) / static_cast<size_t>(cols));
                 for (size_t i = 0; i < presets.size(); ++i) {
@@ -502,19 +503,19 @@ struct PopoverLayout {
             y += pillH * 2.f + gap + 5.f;
         }
 
-        // Scale live slider (75%-200%)
+        // Scale live slider (75%-200%, 24 DIP hit target with centered visual track)
         lo.scaleLabelRect = {pad, y, pad + innerW - 52.f, y + 14.f};
         lo.scaleValueRect = {pad + innerW - 52.f, y, pad + innerW, y + 14.f};
         y += 16.f;
-        lo.scaleTrackRect = {pad, y, pad + innerW, y + 18.f};
-        y += 23.f;
+        lo.scaleTrackRect = {pad, y, pad + innerW, y + 24.f};
+        y += 27.f;
 
-        // Opacity live slider (5%-100%)
+        // Opacity live slider (5%-100%, 24 DIP hit target with centered visual track)
         lo.opacityLabelRect = {pad, y, pad + innerW - 52.f, y + 14.f};
         lo.opacityValueRect = {pad + innerW - 52.f, y, pad + innerW, y + 14.f};
         y += 16.f;
-        lo.opacityTrackRect = {pad, y, pad + innerW, y + 18.f};
-        y += 23.f;
+        lo.opacityTrackRect = {pad, y, pad + innerW, y + 24.f};
+        y += 27.f;
 
         // Compact Move & Snap bar (8 buttons: 4 nudge + 4 corner snap)
         lo.moveLabelRect = {pad, y, pad + innerW, y + 14.f};
@@ -580,6 +581,49 @@ struct PopoverLayout {
 
         lo.heightDip = lo.actionsViewportRect.bottom + pad;
         return lo;
+    }
+
+    bool isActionRowId(std::wstring_view id, const std::vector<PopoverActionItem>& actions) const noexcept {
+        if (id.empty()) return false;
+        for (const auto& row : actionRows) {
+            if (row.itemIndex < 0 || static_cast<size_t>(row.itemIndex) >= actions.size()) continue;
+            if (actions[static_cast<size_t>(row.itemIndex)].id == id) return true;
+        }
+        return false;
+    }
+
+    float computeScrollOffsetForRect(const RectF& rowRect) const noexcept {
+        if (maxScrollDip <= 0.f) return 0.f;
+        float next = scrollOffsetDip;
+        if (rowRect.top < actionsViewportRect.top) {
+            next -= (actionsViewportRect.top - rowRect.top);
+        } else if (rowRect.bottom > actionsViewportRect.bottom) {
+            next += (rowRect.bottom - actionsViewportRect.bottom);
+        }
+        return std::clamp(next, 0.f, maxScrollDip);
+    }
+
+    std::optional<float> scrollOffsetToRevealAction(std::wstring_view id,
+                                                    const std::vector<PopoverActionItem>& actions) const noexcept {
+        if (id.empty() || maxScrollDip <= 0.f) return std::nullopt;
+        for (const auto& row : actionRows) {
+            if (row.itemIndex < 0 || static_cast<size_t>(row.itemIndex) >= actions.size()) continue;
+            if (actions[static_cast<size_t>(row.itemIndex)].id == id) {
+                const float next = computeScrollOffsetForRect(row.rect);
+                if (std::fabs(next - scrollOffsetDip) > 0.5f) {
+                    return next;
+                }
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+
+    float computePageScrollOffset(int direction) const noexcept {
+        if (maxScrollDip <= 0.f || direction == 0) return scrollOffsetDip;
+        const float pageStep = std::max(kActionRowHeightDip, actionsViewportRect.height() - kActionRowHeightDip);
+        const float delta = (direction > 0) ? pageStep : -pageStep;
+        return std::clamp(scrollOffsetDip + delta, 0.f, maxScrollDip);
     }
 
     PopoverHitResult hitTest(float dipX, float dipY) const noexcept {

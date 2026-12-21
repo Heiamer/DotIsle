@@ -5179,14 +5179,10 @@ struct WidgetWindow {
             return code;
         };
         if (kind == L"focus" || kind == L"pomodoro") {
-            if (coui && w >= 260) {
-                const float left = static_cast<float>(w) - 16.f - 96.f;
-                if (px >= left && px < left + 96.f && py >= 48.f && py < 84.f)
-                    return hit(left, 48.f, 96.f, 36.f, 18.f, 6);
-                return 0;
+            if (const auto box = widget_interaction::focusToggleActionHit(coui, static_cast<float>(w), px, py)) {
+                return hit(box->left, box->top, box->width, box->height, box->radius, 6);
             }
-            const float left = w < 260 ? 42.f : 166.f, top = w < 260 ? 124.f : 102.f;
-            if (px >= left && px < left + 80 && py >= top && py < top + 26) return hit(left, top, 80.f, 26.f, 13.f, 6);
+            return 0;
         }
         if (kind == L"quickDock" || kind == L"shortcuts") {
             constexpr int quick[]{16, 17, 14, 22}, shortcuts[]{15, 21, 22, 23};
@@ -6090,7 +6086,7 @@ struct WidgetPopoverWindow {
         snap.rootBounds = a11y::DipRect{0.f, 0.f, layout.widthDip, layout.heightDip};
 
         auto addBtn = [&](std::wstring id, std::wstring name, const widget_popover::RectF& rc, float cr,
-                          bool enabled = true, bool toggle = false, bool checked = false) {
+                          bool enabled = true, bool toggle = false, bool checked = false, bool offscreen = false) {
             a11y::A11yNode node{};
             node.id = std::move(id);
             node.name = std::move(name);
@@ -6101,10 +6097,11 @@ struct WidgetPopoverWindow {
             node.cornerRadius = cr;
             node.enabled = enabled;
             node.focusable = enabled;
+            node.offscreen = offscreen;
             snap.nodes.push_back(std::move(node));
         };
 
-        addBtn(L"popover_close", i18n::tr("widgets.popover.close"), layout.closeBtnRect, 11.f);
+        addBtn(L"popover_close", i18n::tr("widgets.popover.close"), layout.closeBtnRect, 12.f);
 
         if (layout.quickEditExpanded) {
             a11y::A11yNode input{};
@@ -6180,9 +6177,9 @@ struct WidgetPopoverWindow {
         }
 
         for (const auto& row : layout.actionRows) {
-            if (!row.visible || row.itemIndex < 0 || static_cast<size_t>(row.itemIndex) >= actions.size()) continue;
+            if (row.itemIndex < 0 || static_cast<size_t>(row.itemIndex) >= actions.size()) continue;
             const auto& item = actions[static_cast<size_t>(row.itemIndex)];
-            addBtn(item.id, item.label, row.rect, 8.f, true, item.checked, item.checked);
+            addBtn(item.id, item.label, row.rect, 8.f, true, item.checked, item.checked, !row.visible);
         }
 
         uia.syncSnapshot(std::move(snap));
@@ -6209,6 +6206,11 @@ struct WidgetPopoverWindow {
                               [this](const std::wstring& id) {
                                   keyboardFocused = true;
                                   uia.state().setFocusById(id);
+                                  if (auto nextScroll = layout.scrollOffsetToRevealAction(id, actions);
+                                      nextScroll.has_value()) {
+                                      scrollOffsetDip = *nextScroll;
+                                      rebuildLayoutAndPosition(false);
+                                  }
                                   uia.notifyFocusChanged();
                                   dirty = true;
                                   wakeWidgetLoop();
@@ -6399,7 +6401,7 @@ struct WidgetPopoverWindow {
             const D2D1_RECT_F cb = toD2dRect(layout.closeBtnRect);
             if (isHov || isPrs) {
                 brush->SetColor(D2D1::ColorF(hoverRgb, (isPrs ? pressAlpha : hoverAlpha) * animAlpha));
-                rt->FillRoundedRectangle(D2D1::RoundedRect(cb, 11.f, 11.f), brush.Get());
+                rt->FillRoundedRectangle(D2D1::RoundedRect(cb, 12.f, 12.f), brush.Get());
             }
             drawText(rt.Get(), brush.Get(), fmtGlyph.Get(), L"\u00D7", cb, tk.textSecondary, animAlpha);
         }
@@ -6666,16 +6668,24 @@ struct WidgetPopoverWindow {
                 rt->FillRoundedRectangle(D2D1::RoundedRect(rc, 8.f, 8.f), brush.Get());
             }
             const D2D1_RECT_F labelRc = D2D1::RectF(rc.left + 10.f, rc.top, rc.right - 26.f, rc.bottom);
-            const uint32_t fgRgb = item.destructive ? tk.red : (item.isQuickEditTrigger ? tk.accent : tk.textPrimary);
+            const uint32_t fgRgb =
+                item.destructive ? tk.red : (item.isQuickEditTrigger ? tk.accentText : tk.textPrimary);
             drawText(rt.Get(), brush.Get(), ((item.isQuickEditTrigger || item.armed) ? fmtRowBold.Get() : fmtRow.Get()),
                      item.label, labelRc, fgRgb, animAlpha);
             if (item.checked) {
                 drawText(rt.Get(), brush.Get(), fmtGlyph.Get(), L"\u2713",
-                         D2D1::RectF(rc.right - 24.f, rc.top, rc.right - 6.f, rc.bottom), tk.accent, animAlpha);
+                         D2D1::RectF(rc.right - 24.f, rc.top, rc.right - 6.f, rc.bottom), tk.accentText, animAlpha);
             } else if (item.isQuickEditTrigger) {
                 drawText(rt.Get(), brush.Get(), fmtGlyph.Get(), quickEditExpanded ? L"\u25B4" : L"\u25BE",
-                         D2D1::RectF(rc.right - 24.f, rc.top, rc.right - 6.f, rc.bottom), tk.accent, animAlpha);
+                         D2D1::RectF(rc.right - 24.f, rc.top, rc.right - 6.f, rc.bottom), tk.accentText, animAlpha);
             }
+        }
+        const auto focusedOpt = keyboardFocused ? uia.state().focusedNode() : std::nullopt;
+        const bool focusedIsActionRow =
+            focusedOpt && !focusedOpt->bounds.empty() && layout.isActionRowId(focusedOpt->id, actions);
+        if (focusedIsActionRow) {
+            island::a11y::drawFocusRing(rt.Get(), brush.Get(), focusedOpt->bounds, focusedOpt->cornerRadius,
+                                        island::a11y::cachedSystemFocusRingStyle());
         }
         rt->PopAxisAlignedClip();
 
@@ -6690,12 +6700,10 @@ struct WidgetPopoverWindow {
             rt->FillRoundedRectangle(D2D1::RoundedRect(sb, 1.5f, 1.5f), brush.Get());
         }
 
-        // WCAG 2.2 keyboard focus ring
-        if (keyboardFocused) {
-            if (auto focusedOpt = uia.state().focusedNode(); focusedOpt && !focusedOpt->bounds.empty()) {
-                island::a11y::drawFocusRing(rt.Get(), brush.Get(), focusedOpt->bounds, focusedOpt->cornerRadius,
-                                            island::a11y::cachedSystemFocusRingStyle());
-            }
+        // WCAG 2.2 keyboard focus ring (non-action-row controls stay unclipped outside actionsViewportRect)
+        if (focusedOpt && !focusedOpt->bounds.empty() && !focusedIsActionRow) {
+            island::a11y::drawFocusRing(rt.Get(), brush.Get(), focusedOpt->bounds, focusedOpt->cornerRadius,
+                                        island::a11y::cachedSystemFocusRingStyle());
         }
 
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -7024,6 +7032,19 @@ LRESULT CALLBACK popoverWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             self->handleQuickEditKeyDown(wp);
             return 0;
         }
+        if (wp == VK_PRIOR || wp == VK_NEXT) {
+            if (self->layout.maxScrollDip > 0.5f) {
+                const int dir = (wp == VK_NEXT) ? 1 : -1;
+                const float next = self->layout.computePageScrollOffset(dir);
+                if (std::fabs(next - self->scrollOffsetDip) > 0.5f) {
+                    self->scrollOffsetDip = next;
+                    self->deleteConfirm.disarm();
+                    self->rebuildLayoutAndPosition(false);
+                    wakeWidgetLoop();
+                }
+            }
+            return 0;
+        }
         const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool isSlider = (focusedId == L"slider_scale" || focusedId == L"slider_opacity");
         const auto action = a11y::translateWin32Key(wp, shiftDown, isSlider);
@@ -7044,6 +7065,11 @@ LRESULT CALLBACK popoverWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (res.focusChanged) {
             self->keyboardFocused = true;
+            if (auto nextScroll = self->layout.scrollOffsetToRevealAction(self->uia.state().focusedId(), self->actions);
+                nextScroll.has_value()) {
+                self->scrollOffsetDip = *nextScroll;
+                self->rebuildLayoutAndPosition(false);
+            }
             self->uia.notifyFocusChanged();
             self->dirty = true;
             wakeWidgetLoop();
@@ -7148,15 +7174,14 @@ int dropzoneHitTest(const WidgetWindow& widget, LPARAM position, WidgetHoverTarg
         if (hitBoxOut) *hitBoxOut = WidgetHoverTarget{left, top, width, height, rad, false};
         return code;
     };
+    if (const auto pillBox = widget_interaction::dropzoneModeToggleHit(w, h, x, y)) {
+        return hit(pillBox->left, pillBox->top, pillBox->width, pillBox->height, pillBox->radius, -3);
+    }
     if (isSmall) {
-        if (x >= w * 0.5f - 34.f && x <= w * 0.5f + 34.f && y >= 116.f && y <= 138.f)
-            return hit(w * 0.5f - 34.f, 116.f, 68.f, 22.f, 11.f, -3);
         if (!widget.shelfItems.empty() && x >= 18.f && x <= w - 18.f && y >= 24.f && y <= 112.f)
             return hit(18.f, 24.f, w - 36.f, 88.f, 12.f, -2);
         return -1;
     }
-    const float pillY = h - 42.f;
-    if (x >= 164.f && x <= 228.f && y >= pillY && y <= pillY + 22.f) return hit(164.f, pillY, 64.f, 22.f, 11.f, -3);
     if (!widget.shelfItems.empty()) {
         const size_t maxRows = (h >= 240.f) ? 5u : 2u;
         const size_t show = std::min<size_t>(widget.shelfItems.size(), maxRows);
