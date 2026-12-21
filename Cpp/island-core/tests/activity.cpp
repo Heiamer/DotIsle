@@ -458,13 +458,16 @@ static void checkPluginButtons() {
 }
 
 static void checkWidgetTargetSecurity() {
-    // Valid display links
+    // Valid display links (strictly https:// and mailto: only, including valid IPv6 and ports)
     expect(isSafeDisplayLink(L"https://dotisle.app"), "https display link accepted");
     expect(isSafeDisplayLink(L"HTTPS://DotIsle.App:443/docs?tab=1#top"), "uppercase https display link accepted");
+    expect(isSafeDisplayLink(L"https://[::1]/"), "ipv6 https display link accepted");
+    expect(isSafeDisplayLink(L"https://[::1]:8443/docs"), "ipv6 with port https display link accepted");
+    expect(isSafeDisplayLink(L"https://dotisle.app:65535/"), "max valid port accepted");
     expect(isSafeDisplayLink(L"mailto:support@dotisle.app"), "mailto display link accepted");
     expect(isSafeDisplayLink(L"MAILTO:team@dotisle.app?subject=Hello"), "uppercase mailto display link accepted");
 
-    // Blocked display links
+    // Blocked display links (including malformed IPv6 bracket tails and invalid ports)
     const std::wstring nulUrl(L"https://dotisle.app\0evil", 24);
     for (std::wstring_view badLink : {
              std::wstring_view{L""},
@@ -472,6 +475,17 @@ static void checkWidgetTargetSecurity() {
              std::wstring_view{L"https://"},
              std::wstring_view{L"https:///path"},
              std::wstring_view{L"https://:443/path"},
+             std::wstring_view{L"https://[::1]garbage/"},
+             std::wstring_view{L"https://[::1]:99999/"},
+             std::wstring_view{L"https://[::1]:65536/"},
+             std::wstring_view{L"https://[::1]:0/"},
+             std::wstring_view{L"https://[::1]:/"},
+             std::wstring_view{L"https://[::1]:abc/"},
+             std::wstring_view{L"https://[::1]:80:80/"},
+             std::wstring_view{L"https://[]/"},
+             std::wstring_view{L"https://dotisle.app:99999/"},
+             std::wstring_view{L"https://dotisle.app:0/"},
+             std::wstring_view{L"https://dotisle.app:abc/"},
              std::wstring_view{L" https://dotisle.app"},
              std::wstring_view{L"https://dotisle.app "},
              std::wstring_view{L"https://dotisle.app\r\n"},
@@ -489,25 +503,38 @@ static void checkWidgetTargetSecurity() {
         expect(!isSafeDisplayLink(badLink), "unsafe display link rejected");
     }
 
-    // Valid widget targets
+    // Valid widget targets (launcher / appFolder allow https://, mailto:, safe local paths, .exe, and .lnk)
     for (std::wstring_view okTarget : {
              std::wstring_view{L"https://dotisle.app/guide"},
+             std::wstring_view{L"https://[::1]:8443/"},
+             std::wstring_view{L"mailto:support@dotisle.app"},
              std::wstring_view{L"C:\\"},
              std::wstring_view{L"C:\\Users\\Public\\Documents"},
              std::wstring_view{L"D:/Notes/readme.md"},
              std::wstring_view{L"C:\\Users\\Public\\photo.png"},
+             std::wstring_view{L"C:\\Windows\\explorer.exe"},
+             std::wstring_view{L"C:/Windows/System32/calc.exe"},
+             std::wstring_view{L"C:\\Tools\\应用.lnk"},
          }) {
         expect(isSafeWidgetTarget(okTarget), "safe widget target accepted");
     }
 
-    // Blocked widget targets (UNC, device/extended, relative, traversal, ADS, trailing dot/space, executables/scripts)
+    // Strict local path (photo/folder/icon) must still reject .exe and .lnk
+    expect(isSafeLocalPath(L"C:\\Images\\图标.png"), "safe local icon path accepted");
+    expect(isSafeLocalPath(L"C:\\Users\\Public\\Photos"), "safe local folder accepted");
+    expect(!isSafeLocalPath(L"C:\\Windows\\explorer.exe"), "local folder/icon rejects .exe");
+    expect(!isSafeLocalPath(L"C:\\Tools\\应用.lnk"), "local folder/icon rejects .lnk");
+
+    // Blocked widget targets (UNC, device/extended, relative, traversal, ADS, trailing dot/space, dangerous scripts)
     const std::wstring nulPath(L"C:\\Users\\Public\\a.txt\0.exe", 26);
     for (std::wstring_view badTarget : {
              std::wstring_view{L""},
              std::wstring_view{L"http://dotisle.app"},
-             std::wstring_view{L"mailto:support@dotisle.app"},
+             std::wstring_view{L"https://[::1]garbage/"},
+             std::wstring_view{L"https://[::1]:99999/"},
              std::wstring_view{L"file:///C:/Users/Public/readme.txt"},
              std::wstring_view{L"\\\\127.0.0.1\\share\\marker.bat"},
+             std::wstring_view{L"\\\\127.0.0.1\\share\\app.exe"},
              std::wstring_view{L"\\\\server\\share\\readme.txt"},
              std::wstring_view{L"//server/share/a"},
              std::wstring_view{L"\\\\?\\C:\\Users\\Public\\readme.txt"},
@@ -522,11 +549,12 @@ static void checkWidgetTargetSecurity() {
              std::wstring_view{L"C:\\Users\\Public\\a.txt:stream"},
              std::wstring_view{L"C:\\Users\\Public\\marker.bat."},
              std::wstring_view{L"C:\\Users\\Public\\marker.bat.."},
+             std::wstring_view{L"C:\\Users\\Public\\marker.exe."},
              std::wstring_view{L"C:\\Users\\Public\\marker.exe "},
+             std::wstring_view{L"C:\\Users\\Public\\marker.lnk."},
              std::wstring_view{L" C:\\Users\\Public\\readme.txt"},
              std::wstring_view{L"C:\\Users\\Public\\a\x01.txt"},
              std::wstring_view{L"C:\\Users\\Public\\a\x7f.txt"},
-             std::wstring_view{L"C:\\Windows\\System32\\notepad.exe"},
              std::wstring_view{L"C:\\Users\\Public\\marker.BAT"},
              std::wstring_view{L"C:\\Users\\Public\\run.cmd"},
              std::wstring_view{L"C:\\Users\\Public\\run.ps1"},
@@ -544,7 +572,6 @@ static void checkWidgetTargetSecurity() {
              std::wstring_view{L"C:\\Users\\Public\\run.msp"},
              std::wstring_view{L"C:\\Users\\Public\\run.msc"},
              std::wstring_view{L"C:\\Users\\Public\\run.cpl"},
-             std::wstring_view{L"C:\\Users\\Public\\run.lnk"},
              std::wstring_view{L"C:\\Users\\Public\\run.reg"},
              std::wstring_view{L"C:\\Users\\Public\\run.jar"},
              std::wstring_view{L"C:\\Users\\Public\\run.py"},
@@ -559,11 +586,47 @@ static void checkWidgetTargetSecurity() {
         expect(!isSafeWidgetTarget(badTarget), "unsafe widget target rejected");
     }
 
+    // appFolder pipe-delimited item parsing (1, 2, 3 segments & invalid forms)
+    {
+        auto one = parseAppFolderItem(L"C:\\Windows\\explorer.exe");
+        expect(one.has_value() && one->name.empty() && one->target == L"C:\\Windows\\explorer.exe" && one->icon.empty() &&
+               isSafeWidgetTarget(one->target), "appFolder 1-segment item");
+
+        auto two = parseAppFolderItem(L"Explorer|C:\\Windows\\explorer.exe");
+        expect(two.has_value() && two->name == L"Explorer" && two->target == L"C:\\Windows\\explorer.exe" && two->icon.empty() &&
+               isSafeWidgetTarget(two->target), "appFolder 2-segment item");
+
+        auto three = parseAppFolderItem(L"图标|C:\\Tools\\应用.lnk|C:\\Images\\图标.png");
+        expect(three.has_value() && three->name == L"图标" && three->target == L"C:\\Tools\\应用.lnk" &&
+               three->icon == L"C:\\Images\\图标.png" && isSafeWidgetTarget(three->target) && isSafeLocalPath(three->icon),
+               "appFolder 3-segment item");
+
+        const std::wstring nulItem(L"Explorer|C:\\Windows\\explorer.exe\0bad", 37);
+        for (std::wstring_view badItem : {
+                 std::wstring_view{L""},
+                 std::wstring_view{L"   "},
+                 std::wstring_view{L"Explorer|"},
+                 std::wstring_view{L"Explorer| |C:\\Images\\图标.png"},
+                 std::wstring_view{L"A|B|C|D"},
+                 std::wstring_view{L"Explorer|C:\\Windows\\explorer.exe\n"},
+                 std::wstring_view{nulItem},
+             }) {
+            expect(!parseAppFolderItem(badItem).has_value(), "malformed appFolder item rejected");
+        }
+
+        auto badIcon = parseAppFolderItem(L"图标|C:\\Tools\\应用.lnk|C:\\Windows\\explorer.exe");
+        expect(badIcon.has_value() && !isSafeLocalPath(badIcon->icon), "appFolder icon rejects .exe");
+
+        auto badScript = parseAppFolderItem(L"脚本|C:\\Users\\Public\\run.ps1");
+        expect(badScript.has_value() && !isSafeWidgetTarget(badScript->target), "appFolder target rejects .ps1");
+    }
+
     // Integration check on Extensions::display (apiDisplaySet)
     Extensions ext;
     Object reply;
     for (auto badLink : {L"C:\\Windows\\System32\\notepad.exe", L"C:\\Users\\Public\\marker.bat",
-                         L"C:\\Users\\Public\\marker.hta", L"\\\\127.0.0.1\\share\\x", L"http://dotisle.app"}) {
+                         L"C:\\Users\\Public\\marker.hta", L"\\\\127.0.0.1\\share\\x", L"http://dotisle.app",
+                         L"https://[::1]garbage/", L"https://[::1]:99999/"}) {
         Object args;
         args.SetNamedValue(L"id", str(L"sec.test"));
         args.SetNamedValue(L"title", str(L"Security"));
@@ -572,13 +635,52 @@ static void checkWidgetTargetSecurity() {
         try { ext.display(L"apiDisplaySet", args, reply); } catch (const wchar_t*) { rejected = true; }
         expect(rejected, "apiDisplaySet rejected unsafe link");
     }
-    for (auto okLink : {L"https://dotisle.app", L"mailto:support@dotisle.app"}) {
+    for (auto okLink : {L"https://dotisle.app", L"https://[::1]:8443/docs", L"mailto:support@dotisle.app"}) {
         Object args;
         args.SetNamedValue(L"id", str(L"sec.ok"));
         args.SetNamedValue(L"title", str(L"Security OK"));
         args.SetNamedValue(L"link", str(okLink));
         ext.display(L"apiDisplaySet", args, reply);
         expect(ext.displayLink(L"sec.ok") == okLink, "apiDisplaySet accepted safe link");
+    }
+
+    // Integration check: Model::dispatch must reject generic update overwriting DesktopWidgets / OverviewWidgets
+    // and enforce validateWidgetConfig on widgetAdd (allowing launcher .exe/.lnk & appFolder 1/2/3-segment items, rejecting scripts/UNC/bad icons)
+    {
+        Settings server;
+        server.name = L"LyricIsland.Settings.test.security";
+        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+        expect(host != nullptr, "security model host");
+        Model model(server, host);
+        for (auto blockedKey : {L"DesktopWidgets", L"OverviewWidgets"}) {
+            Object payload;
+            payload.SetNamedValue(L"key", str(blockedKey));
+            payload.SetNamedValue(L"value", Array::Parse(LR"([{"id":"bypass","kind":"launcher","config":{"target":"\\\\127.0.0.1\\share\\marker.bat"}}])"));
+            Object res;
+            bool rejected = false;
+            try { model.dispatch(L"update", payload, res); } catch (const wchar_t*) { rejected = true; }
+            expect(rejected, "generic update rejected widget array overwrite");
+        }
+        {
+            Object res;
+            model.dispatch(L"widgetAdd", Object::Parse(LR"({"kind":"launcher","config":{"target":"C:\\Windows\\explorer.exe"}})"), res);
+            model.dispatch(L"widgetAdd", Object::Parse(LR"({"kind":"appFolder","config":{"items":["C:\\Windows\\explorer.exe","Explorer|C:\\Windows\\explorer.exe","图标|C:\\Tools\\应用.lnk|C:\\Images\\图标.png"]}})"), res);
+        }
+        for (auto badWidgetJson : {
+                 LR"({"kind":"launcher","config":{"target":"C:\\Users\\Public\\marker.bat"}})",
+                 LR"({"kind":"launcher","config":{"target":"\\\\127.0.0.1\\share\\app.exe"}})",
+                 LR"({"kind":"photoFrame","config":{"folder":"C:\\Windows\\explorer.exe"}})",
+                 LR"({"kind":"appFolder","config":{"items":["脚本|C:\\Users\\Public\\run.ps1"]}})",
+                 LR"({"kind":"appFolder","config":{"items":["图标|C:\\Tools\\应用.lnk|C:\\Windows\\explorer.exe"]}})",
+             }) {
+            Object res;
+            bool rejected = false;
+            try { model.dispatch(L"widgetAdd", Object::Parse(badWidgetJson), res); } catch (const wchar_t*) { rejected = true; }
+            expect(rejected, "widgetAdd rejected unsafe widget config");
+        }
+        DestroyWindow(host);
     }
 }
 

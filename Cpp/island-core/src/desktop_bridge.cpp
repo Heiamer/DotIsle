@@ -2952,7 +2952,16 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     if (!target.empty()) add(24,L"打开  "+target);
     auto items=namedArr(widget.config,L"items");
     if (kind==L"appFolder" && items) {
-        for (unsigned i=0; i<std::min(9u,items.Size()); ++i) add(100+i,Path(Text(items.GetStringAt(i))).filename().wstring());
+        for (unsigned i=0; i<std::min(9u,items.Size()); ++i) {
+            auto parsed = parseAppFolderItem(Text(items.GetStringAt(i)));
+            if (!parsed) continue;
+            auto label = parsed->name;
+            if (label.empty()) {
+                label = Path(parsed->target).filename().wstring();
+                if (label.empty()) label = parsed->target;
+            }
+            add(100+i,label);
+        }
     }
     separator();
     add(30,L"小号",widget.size==L"small");
@@ -3019,7 +3028,12 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
         return sendWidgetCommand(L"media",value);
     }
     if ((choice>=14 && choice<=24) || (choice>=100 && choice<=108)) {
-        if (choice>=100) target=items.GetStringAt(choice-100);
+        if (choice>=100) {
+            auto parsed = parseAppFolderItem(Text(items.GetStringAt(choice-100)));
+            if (!parsed) return;
+            if (!parsed->icon.empty() && !isSafeLocalPath(parsed->icon)) return;
+            target = parsed->target;
+        }
         if (choice==14) target=L"ms-settings:display";
         if (choice==15) target=L"ms-settings:";
         if (choice==16) target=L"ms-settings:network";
@@ -3031,7 +3045,11 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
             GetSystemDirectoryW(dir,MAX_PATH);
             target=(Path(dir)/L"Taskmgr.exe").wstring();
         }
-        if (choice>=24 && !isSafeWidgetTarget(target)) return;
+        if (choice==24) {
+            if (kind==L"launcher" ? !isSafeWidgetTarget(target) : !isSafeLocalPath(target)) return;
+        } else if (choice>=100 && !isSafeWidgetTarget(target)) {
+            return;
+        }
         ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         return;
     }

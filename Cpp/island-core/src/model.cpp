@@ -373,6 +373,7 @@ bool Model::configure(View command,const Object& value) {
     } else {
         auto key = field(value,L"key");
         auto data = value.Lookup(L"value");
+        require(key!=L"DesktopWidgets" && key!=L"OverviewWidgets",L"组件配置请使用专用接口修改");
         bool motion = key.starts_with(L"Motion") || key.starts_with(L"Spring");
         bool capNull = key==L"CapsuleCornerRadius" && data.ValueType()==JsonValueType::Null;
         require(motion || capNull || key==L"IslandModuleOrder" || (key!=L"SoundLibraryVersion" && base.HasKey(key) && base.Lookup(key).ValueType()==data.ValueType()),L"不支持的设置或类型错误");
@@ -640,14 +641,24 @@ static Object widgetOptions(const Object& item) {
 }
 
 static void validateWidgetConfig(const Object& options) {
-    for (auto key : {L"target", L"folder"}) {
-        if (!options.HasKey(key)) continue;
-        auto raw = options.Lookup(key);
-        if (!raw || raw.ValueType()==JsonValueType::Null) continue;
-        require(raw.ValueType()==JsonValueType::String, L"快捷入口目标无效");
-        auto value = Text(raw.GetString());
-        if (!value.empty()) {
-            require(isSafeWidgetTarget(value), L"快捷入口目标无效，仅允许 HTTPS 网址或安全的本地路径");
+    if (options.HasKey(L"target")) {
+        auto raw = options.Lookup(L"target");
+        if (raw && raw.ValueType()!=JsonValueType::Null) {
+            require(raw.ValueType()==JsonValueType::String, L"快捷入口目标无效");
+            auto value = Text(raw.GetString());
+            if (!value.empty()) {
+                require(isSafeWidgetTarget(value), L"快捷入口目标无效，仅允许 HTTPS/Mailto 链接或安全的本地路径");
+            }
+        }
+    }
+    if (options.HasKey(L"folder")) {
+        auto raw = options.Lookup(L"folder");
+        if (raw && raw.ValueType()!=JsonValueType::Null) {
+            require(raw.ValueType()==JsonValueType::String, L"目录路径无效");
+            auto value = Text(raw.GetString());
+            if (!value.empty()) {
+                require(isSafeLocalPath(value), L"目录路径无效，仅允许安全的本地绝对路径");
+            }
         }
     }
     if (options.HasKey(L"items")) {
@@ -656,7 +667,11 @@ static void validateWidgetConfig(const Object& options) {
             require(raw.ValueType()==JsonValueType::Array, L"应用列表格式无效");
             for (auto entry : raw.GetArray()) {
                 require(entry && entry.ValueType()==JsonValueType::String, L"应用列表项必须为字符串路径");
-                require(isSafeWidgetTarget(Text(entry.GetString())), L"应用列表包含不安全或无效的目标路径");
+                auto parsed = parseAppFolderItem(Text(entry.GetString()));
+                require(parsed.has_value() && isSafeWidgetTarget(parsed->target), L"应用列表包含不安全或无效的目标路径");
+                if (!parsed->icon.empty()) {
+                    require(isSafeLocalPath(parsed->icon), L"应用列表图标路径无效");
+                }
             }
         }
     }
@@ -2016,9 +2031,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 if (index == widgets.Size()) continue;
                 auto item = widgets.GetObjectAt(index);
                 require(field(item,L"kind") == L"launcher",L"该组件不支持启动");
-                auto target = field(widgetOptions(item),L"target");
-                require(isSafeWidgetTarget(target),L"快捷入口目标无效");
-                require(isSafeHttpsUrl(target) || std::filesystem::exists(Path(target)),L"快捷入口目标无效");
+                auto rawTarget = field(widgetOptions(item),L"target");
+                auto parsed = parseAppFolderItem(rawTarget);
+                require(parsed.has_value() && isSafeWidgetTarget(parsed->target),L"快捷入口目标无效");
+                if (!parsed->icon.empty()) require(isSafeLocalPath(parsed->icon),L"快捷入口图标路径无效");
+                const auto& target = parsed->target;
+                require(isSafeDisplayLink(target) || std::filesystem::exists(Path(target)),L"快捷入口目标无效");
                 require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) > 32,L"无法打开快捷入口");
                 return;
             }
