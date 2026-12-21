@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""tests/qa_process_e2e.py 与 tests/qa_full_e2e_gate.py 跨平台单元测试。"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TESTS_DIR = REPO_ROOT / "tests"
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+import qa_full_e2e_gate
+import qa_process_e2e
+
+
+def create_valid_runtime_fixture(root: Path) -> None:
+    """构造满足 DotIsle 5.6.2 完整性契约的最小模拟运行时目录。"""
+    root.mkdir(parents=True, exist_ok=True)
+    for binary in qa_full_e2e_gate.REQUIRED_BINARIES:
+        (root / binary).write_bytes(b"MZ-stub-" + binary.encode("ascii"))
+
+    files = [
+        "Portable.json",
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
+        "Assets/UpdateSources.json",
+        "Assets/DotIsle-Tray.ico",
+        "Assets/DemoCover.png",
+        "Assets/Fonts/NotoSansSC.ttf",
+        "Assets/Fonts/NotoSansJP.ttf",
+        "Assets/MaterialSymbols/play_arrow.svg",
+        "Assets/MaterialSymbols/pause.svg",
+        "Assets/MaterialSymbols/skip_previous.svg",
+        "Assets/MaterialSymbols/skip_next.svg",
+        "Assets/Sounds/notify.wav",
+        "Assets/TransportIcons/default.png",
+        "Assets/DeviceIcons/headphones.png",
+        "licenses/MIT.txt",
+    ]
+    for rel in files:
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"fixture-data")
+
+
+class MockCorruptedPipe:
+    """模拟损坏 settings.json 状态下的 LyricIsland.exe 命名管道行为。"""
+
+    def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+        if command == "state":
+            return {
+                "success": True,
+                "version": "5.6.2",
+                "error": "settings.json 读取失败，原文件已保留",
+                "settings": {"SettingsTheme": "System"},
+            }
+        if command == "update":
+            return {"success": False, "message": "设置文件异常，原文件已保留"}
+        return {"success": True}
+
+
+class MockUpgradePipe:
+    """模拟旧配置升级并规范化后的 LyricIsland.exe 命名管道行为。"""
+
+    def __init__(self, settings_path: Path) -> None:
+        self.settings_path = settings_path
+        self.cfg = {
+            "SettingsTheme": "Dark",
+            "CompactWidth": 340,
+            "FontSize": 18.0,
+            "TaskbarPosition": 100,
+            "TaskbarWidth": 220,
+            "CapsuleCornerRadius": 21,
+            "TaskbarStyle": "Transparent",
+        }
+
+    def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+        if command == "state":
+            return {"success": True, "version": "5.6.2", "settings": dict(self.cfg)}
+        if command == "update" and isinstance(value, dict):
+            self.cfg[value["key"]] = value["value"]
+            self.settings_path.write_text(json.dumps(self.cfg, ensure_ascii=False), encoding="utf-8")
+            return {"success": True}
+        return {"success": True}
+
+
+class ProcessE2eScriptTests(unittest.TestCase):
+    def test_pipe_name_and_isolated_env_contract(self) -> None:
+        pipe = qa_process_e2e.make_test_pipe_name("clean")
+        self.assertTrue(pipe.startswith("LyricIsland.Settings.test.cpp."))
+        qa_process_e2e.validate_test_pipe_name(pipe)
+
+        with self.assertRaises(ValueError):
+            qa_process_e2e.validate_test_pipe_name("LyricIsland.Native.Settings.v1")
+
+        data_dir = Path("/tmp/dotisle-test-data")
+        env = qa_process_e2e.build_isolated_env(data_dir, pipe, base_env={})
+        self.assertEqual(env["DOTISLE_POC_MEDIA"], "0")
+        self.assertEqual(env["DOTISLE_TEST_STORE"], "1")
+        self.assertEqual(env["LYRICISLAND_TEST_PIPE"], pipe)
+        self.assertEqual(env["LYRICISLAND_NATIVE_DATA"], str(data_dir))
+
+    def test_corrupted_settings_contract_preserves_bytes_and_rejects_write(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-corrupted-") as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_bytes(qa_process_e2e.CORRUPTED_SETTINGS_BYTES)
+            result = qa_process_e2e.ScenarioResult(scenario="corrupted", passed=True)
+
+            qa_process_e2e.verify_corrupted_contract(
+                MockCorruptedPipe(),
+                settings_path,
+                qa_process_e2e.CORRUPTED_SETTINGS_BYTES,
+                result,
+            )
+            self.assertTrue(result.passed, msg=str(result.to_dict()))
+            self.assertEqual(settings_path.read_bytes(), qa_process_e2e.CORRUPTED_SETTINGS_BYTES)
+
+    def test_corrupted_contract_fails_if_file_is_silently_overwritten(self) -> None:
+        class OverwritingPipe(MockCorruptedPipe):
+            def __init__(self, path: Path) -> None:
+                self.path = path
+
+            def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+                if command == "update":
+                    self.path.write_text('{"SettingsTheme": "Light"}', encoding="utf-8")
+                    return {"success": True}
+                return super().request(command, value, timeout_s)
+
+        with tempfile.TemporaryDirectory(prefix="e2e-corrupted-bad-") as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_bytes(qa_process_e2e.CORRUPTED_SETTINGS_BYTES)
+            result = qa_process_e2e.ScenarioResult(scenario="corrupted", passed=True)
+
+            qa_process_e2e.verify_corrupted_contract(
+                OverwritingPipe(settings_path),
+                settings_path,
+                qa_process_e2e.CORRUPTED_SETTINGS_BYTES,
+                result,
+            )
+            self.assertFalse(result.passed)
+
+    def test_upgrade_contract_validates_normalization_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-upgrade-") as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_text(
+                json.dumps(qa_process_e2e.build_legacy_upgrade_settings()),
+                encoding="utf-8",
+            )
+            result = qa_process_e2e.ScenarioResult(scenario="upgrade", passed=True)
+            qa_process_e2e.verify_upgrade_contract(MockUpgradePipe(settings_path), settings_path, result)
+            self.assertTrue(result.passed, msg=str(result.to_dict()))
+
+    def test_missing_exe_or_non_windows_fails_explicitly_without_soft_pass(self) -> None:
+        report = qa_process_e2e.run_process_e2e_suite(Path("/nonexistent/LyricIsland.exe"))
+        self.assertFalse(report["ok"])
+        self.assertTrue(len(report["errors"]) > 0)
+
+    def test_cli_arg_parsing(self) -> None:
+        parser = qa_process_e2e.build_arg_parser()
+        args = parser.parse_args(["--exe", "LyricIsland.exe", "--scenarios", "clean_install", "corrupted"])
+        self.assertEqual(args.exe, Path("LyricIsland.exe"))
+        self.assertEqual(args.scenarios, ["clean_install", "corrupted"])
+
+
+class FullE2eGateScriptTests(unittest.TestCase):
+    def test_source_gate_passes_on_real_repo_562(self) -> None:
+        res = qa_full_e2e_gate.check_source_gate(REPO_ROOT, "5.6.2")
+        self.assertTrue(res["ok"], msg=str(res))
+        self.assertEqual(res["cmake_version"], "5.6.2")
+        self.assertEqual(res["crystal_hlsl_sha256"], qa_full_e2e_gate.CRYSTAL_HLSL_SHA256)
+
+    def test_runtime_directory_completeness_valid_and_negative_cases(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gate-runtime-") as tmp:
+            runtime = Path(tmp) / "DotIsle-5.6.2"
+            create_valid_runtime_fixture(runtime)
+
+            ok_res = qa_full_e2e_gate.check_runtime_directory(runtime)
+            self.assertTrue(ok_res["ok"], msg=str(ok_res))
+
+            # 负向 1：发现旧架构残留二进制
+            (runtime / "e_sqlite3.dll").write_bytes(b"legacy")
+            bad_legacy = qa_full_e2e_gate.check_runtime_directory(runtime)
+            self.assertFalse(bad_legacy["ok"])
+            self.assertTrue(any("禁止" in e for e in bad_legacy["errors"]))
+            (runtime / "e_sqlite3.dll").unlink()
+
+            # 负向 2：Data/settings.json 私有数据泄漏
+            leaked = runtime / "Data" / "settings.json"
+            leaked.parent.mkdir(parents=True, exist_ok=True)
+            leaked.write_text("{}", encoding="utf-8")
+            bad_leak = qa_full_e2e_gate.check_runtime_directory(runtime)
+            self.assertFalse(bad_leak["ok"])
+            self.assertTrue(any("泄漏" in e for e in bad_leak["errors"]))
+            leaked.unlink()
+
+            # 负向 3：缺少必需二进制
+            (runtime / "DotIsle.Updater.exe").unlink()
+            bad_missing = qa_full_e2e_gate.check_runtime_directory(runtime)
+            self.assertFalse(bad_missing["ok"])
+            self.assertTrue(any("DotIsle.Updater.exe" in e for e in bad_missing["errors"]))
+
+    def test_package_zip_verification_and_package_only_cli(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gate-zip-") as tmp:
+            tmp_dir = Path(tmp)
+            runtime = tmp_dir / "DotIsle-5.6.2"
+            create_valid_runtime_fixture(runtime)
+
+            zip_path = tmp_dir / "DotIsle-5.6.2-Portable.zip"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for p in runtime.rglob("*"):
+                    if p.is_file():
+                        zf.write(p, f"DotIsle-5.6.2/{p.relative_to(runtime).as_posix()}")
+
+            report_path = tmp_dir / "gate-report.json"
+            rc = qa_full_e2e_gate.main(
+                [
+                    "--repo",
+                    str(REPO_ROOT),
+                    "--version",
+                    "5.6.2",
+                    "--package-zip",
+                    str(zip_path),
+                    "--package-only",
+                    "--report",
+                    str(report_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            saved = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertTrue(saved["ok"])
+            self.assertTrue(saved["gates"]["package_zip"]["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
