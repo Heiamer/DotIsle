@@ -1,0 +1,216 @@
+name: DotIsle PR CI (Windows C++23 + Go + ASan + Process E2E)
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dotisle-pr-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-python-tests:
+    name: Lint, YAML & Python Unit Tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python lint and YAML tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pyyaml
+
+      - name: Verify locked crystal.hlsl shader SHA-256
+        run: |
+          $hash = (Get-FileHash 'Cpp/island-core/shaders/crystal.hlsl' -Algorithm SHA256).Hash
+          Write-Host "CRYSTAL_SHA256=$hash"
+          if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3') {
+            throw "crystal.hlsl checksum mismatch: $hash"
+          }
+
+      - name: Python syntax and Ruff lint check
+        run: |
+          python -m py_compile tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py
+          if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
+          ruff check tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py
+          if ($LASTEXITCODE -ne 0) { throw 'ruff check failed' }
+
+      - name: Validate CI workflow templates YAML
+        run: |
+          python -c "import pathlib, yaml; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in pathlib.Path('tools/ci-templates').glob('*.yml')]; print('YAML templates OK')"
+          if ($LASTEXITCODE -ne 0) { throw 'YAML template validation failed' }
+
+      - name: Run Python unit tests
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Python unit tests failed' }
+
+  go-test-and-build:
+    name: Go 1.27.3 Settings Center Test & Build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go 1.27.3 and verify checksum
+        run: |
+          $goZip = Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
+          Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
+          $hash = (Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
+            throw "Go toolchain checksum mismatch: $hash"
+          }
+          Expand-Archive $goZip (Join-Path $env:RUNNER_TEMP 'go') -Force
+          "GO_EXE=$(Join-Path $env:RUNNER_TEMP 'go/go/bin/go.exe')" >> $env:GITHUB_ENV
+          "GOFMT_EXE=$(Join-Path $env:RUNNER_TEMP 'go/go/bin/gofmt.exe')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOTOOLCHAIN=local" >> $env:GITHUB_ENV
+
+      - name: Run gofmt, mygo-patch, go vet, go test and build LyricIsland.Center.exe
+        working-directory: Go/settings-center
+        run: |
+          $unformatted = @(& $env:GOFMT_EXE -l .)
+          if ($LASTEXITCODE -ne 0) { throw 'gofmt failed' }
+          if ($unformatted.Count -ne 0) { throw "gofmt would rewrite: $($unformatted -join ', ')" }
+          $modFile = Join-Path $env:RUNNER_TEMP 'dotisle-center/center.mod'
+          & $env:GO_EXE run ./cmd/mygo-patch -go $env:GO_EXE -out $modFile
+          if ($LASTEXITCODE -ne 0) { throw 'MyGo hardware renderer patch failed' }
+          $buildFlags = @("-modfile=$modFile", '-tags=dotisle_mygo_fontfile')
+          & $env:GO_EXE vet @buildFlags ./...
+          if ($LASTEXITCODE -ne 0) { throw 'go vet failed' }
+          & $env:GO_EXE test @buildFlags -count=1 -timeout=120s ./...
+          if ($LASTEXITCODE -ne 0) { throw 'go test failed' }
+          $dst = Join-Path $env:RUNNER_TEMP 'center-out/LyricIsland.Center.exe'
+          New-Item -ItemType Directory -Force (Split-Path -LiteralPath $dst) | Out-Null
+          & $env:GO_EXE build @buildFlags -trimpath -ldflags "-s -w -H=windowsgui" -o $dst .
+          if ($LASTEXITCODE -ne 0) { throw 'Go center build failed' }
+          "CENTER_EXE=$dst" >> $env:GITHUB_ENV
+
+      - name: Upload LyricIsland.Center.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: center-binary
+          path: ${{ env.CENTER_EXE }}
+          retention-days: 3
+
+  cpp-release-build-and-test:
+    name: C++23 Release Build & CTest
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure, build Release and run CTest
+        run: |
+          $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
+          $bld = Join-Path $env:RUNNER_TEMP 'cpp-release-build'
+          cmake -S $cpp -B $bld -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+          if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
+          ctest --test-dir $bld -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'CTest Release failed' }
+          $runtime = Join-Path $env:RUNNER_TEMP 'cpp-runtime'
+          cmake --install $bld --config Release --prefix $runtime
+          if ($LASTEXITCODE -ne 0) { throw 'cmake --install failed' }
+          if (Test-Path (Join-Path $runtime 'Data')) {
+            Remove-Item (Join-Path $runtime 'Data') -Recurse -Force
+          }
+          "CPP_RUNTIME_DIR=$runtime" >> $env:GITHUB_ENV
+
+      - name: Upload C++ runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpp-runtime
+          path: ${{ env.CPP_RUNTIME_DIR }}
+          retention-days: 3
+
+  cpp-asan-build-and-test:
+    name: C++23 MSVC ASan Build & CTest
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure, build MSVC ASan (/fsanitize=address /Zi /DEBUG) and run CTest
+        run: |
+          $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
+          $bld = Join-Path $env:RUNNER_TEMP 'cpp-asan-build'
+          cmake -S $cpp -B $bld -A x64 `
+            -DCMAKE_CXX_FLAGS_DEBUG="/Zi /Od /Ob0" `
+            -DCMAKE_EXE_LINKER_FLAGS_DEBUG="/DEBUG /INCREMENTAL:NO" `
+            -DCMAKE_SHARED_LINKER_FLAGS_DEBUG="/DEBUG /INCREMENTAL:NO"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
+          cmake --build $bld --config Debug --target LyricIsland dotisle_core lyrics_test activity_test persistent_test idle_and_taskbar_test
+          if ($LASTEXITCODE -ne 0) { throw 'C++ ASan build failed' }
+          ctest --test-dir $bld -C Debug --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'CTest ASan failed' }
+
+  windows-full-e2e-gate:
+    name: Real Process E2E & Full Runtime Gate
+    needs:
+      - go-test-and-build
+      - cpp-release-build-and-test
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download C++ runtime and Go center binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cpp-runtime
+          path: ${{ runner.temp }}/dotisle-runtime
+
+      - name: Download LyricIsland.Center.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: center-binary
+          path: ${{ runner.temp }}/dotisle-runtime
+
+      - name: Run full process-level E2E gate
+        run: |
+          New-Item -ItemType Directory -Force validation | Out-Null
+          python tests/qa_full_e2e_gate.py `
+            --repo "$env:GITHUB_WORKSPACE" `
+            --version "5.6.2" `
+            --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
+            --report "validation/qa-full-e2e-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Full E2E gate failed' }
+
+      - name: Upload E2E report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-full-e2e-report
+          path: validation/qa-full-e2e-report.json
+          retention-days: 7
