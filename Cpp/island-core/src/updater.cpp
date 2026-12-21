@@ -350,9 +350,14 @@ Object UpdaterService::releaseNotesReply() const {
 }
 
 bool UpdaterService::querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out, std::wstring& err) const {
+    std::wstring localTestEndpoint;
+    {
+        std::scoped_lock lock(mu);
+        localTestEndpoint = testEndpoint;
+    }
     std::string body;
-    const bool allowLoopback = !testEndpoint.empty();
-    auto endpoint = allowLoopback ? testEndpoint : repoEndpointFor(source, executableDir());
+    const bool allowLoopback = !localTestEndpoint.empty();
+    auto endpoint = allowLoopback ? localTestEndpoint : repoEndpointFor(source, executableDir());
     if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback)) {
         // GitHub's anonymous API quota is shared across a public IP. The public
         // stable release permalink redirects to the published tag independently.
@@ -508,6 +513,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     if (workerRunning.load(std::memory_order_acquire)) return;
     std::wstring pkgUrl, shaUrl, pkgName, ver;
     Path cacheDir;
+    bool allowLoopback = false;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"applying") return;
@@ -516,6 +522,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         pkgName = st.packageName;
         ver = st.version;
         cacheDir = dataDir.empty() ? (executableDir() / L"Data" / L"UpdateCache") : (dataDir / L"Cache" / L"Updates");
+        allowLoopback = !testEndpoint.empty();
     }
     if (pkgUrl.empty()) {
         checkAsync(std::move(channel), std::move(source));
@@ -537,7 +544,6 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     notify();
 
     workerRunning.store(true, std::memory_order_release);
-    const bool allowLoopback = !testEndpoint.empty();
     worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen, allowLoopback]() {
         WorkerDone finished{workerRunning};
         auto failDownload = [&](const std::wstring& message) {
