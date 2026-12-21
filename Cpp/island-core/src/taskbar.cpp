@@ -2,6 +2,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cwchar>
 
@@ -237,7 +238,17 @@ bool isTaskbarCentered() {
     return status == ERROR_SUCCESS ? (val != 0) : true;
 }
 
+namespace {
+std::atomic<int> gSystemLightTaskbarCache{-1};
+}
+
+void invalidateSystemLightTaskbarCache() noexcept {
+    gSystemLightTaskbarCache.store(-1, std::memory_order_release);
+}
+
 bool isSystemLightTaskbar() {
+    const int cached = gSystemLightTaskbarCache.load(std::memory_order_acquire);
+    if (cached >= 0) return cached != 0;
     DWORD val = 0, size = sizeof(val);
     auto status = RegGetValueW(
         HKEY_CURRENT_USER,
@@ -247,7 +258,9 @@ bool isSystemLightTaskbar() {
         nullptr,
         &val,
         &size);
-    return status == ERROR_SUCCESS && val != 0;
+    const bool light = (status == ERROR_SUCCESS && val != 0);
+    gSystemLightTaskbarCache.store(light ? 1 : 0, std::memory_order_release);
+    return light;
 }
 
 namespace {

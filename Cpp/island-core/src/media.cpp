@@ -590,9 +590,8 @@ struct Backend {
             }
             if (fallbackDur > 0.0) synthPosition = std::clamp(synthPosition, 0.0, fallbackDur);
             sample.position = synthPosition;
-            if (!testMode && pinned.empty() && fallbackDur > 0.0) sample.canSeek = true;
+            sample.canSeek = false;
         }
-        if (!testMode && pinned.empty() && sample.duration > 0.0) sample.canSeek = true;
         sample.playing = playing;
         sample.rate = rate;
         auto cue = lyrics.at(sample.position+settings.offset.load()/1000.);
@@ -656,11 +655,6 @@ struct Backend {
                     if (isNetease) refreshNeteaseTimelineAfterSeek();
                     return true;
                 }
-            }
-            if (!testMode && pinned.empty()) {
-                synthPosition = seconds;
-                synthAnchor = Clock::now();
-                return true;
             }
             return false;
         }

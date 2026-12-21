@@ -4,15 +4,28 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <string_view>
 
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     int count{};
     std::unique_ptr<LPWSTR,decltype(&LocalFree)> args(CommandLineToArgvW(GetCommandLineW(),&count),LocalFree);
     bool check = false;
+    std::wstring restartWaitPid;
     for (int index=1; args && index<count; ++index) {
         const std::wstring_view option(args.get()[index]);
         if (option==L"--module-check") check = true;
-        if (option==L"--demo") SetEnvironmentVariableW(L"DOTISLE_POC_MEDIA",L"0");
+        else if (option==L"--demo") SetEnvironmentVariableW(L"DOTISLE_POC_MEDIA",L"0");
+        else if (option==L"--restart-wait-pid" && index+1<count && args.get()[index+1]) {
+            restartWaitPid = args.get()[++index];
+        } else if (option.starts_with(L"--restart-wait-pid=")) {
+            restartWaitPid = std::wstring(option.substr(19));
+        }
+    }
+    if (!restartWaitPid.empty()) {
+        SetEnvironmentVariableW(L"DOTISLE_RESTART_WAIT_PID", restartWaitPid.c_str());
+    } else {
+        SetEnvironmentVariableW(L"DOTISLE_RESTART_WAIT_PID", nullptr);
     }
     auto fail = [check](const wchar_t* message) {
         if (!check) MessageBoxW(nullptr,message,L"点屿 · Native",MB_OK|MB_ICONERROR);

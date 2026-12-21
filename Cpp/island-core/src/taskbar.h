@@ -92,8 +92,30 @@ std::array<std::pair<Control, Box>, 3> taskbarWidgetButtons(const Box& capsule);
 /// 读取 Windows 11 任务栏是否居中对齐（TaskbarAl，默认 true）。
 bool isTaskbarCentered();
 
-/// 读取 Windows 任务栏是否为浅色主题（SystemUsesLightTheme）。
+/// 读取 Windows 任务栏是否为浅色主题（SystemUsesLightTheme，带事件失效缓存）。
 bool isSystemLightTaskbar();
+
+/// 失效任务栏浅色主题缓存（在 WM_SETTINGCHANGE / TaskbarCreated / 设备重建时调用）。
+void invalidateSystemLightTaskbarCache() noexcept;
+
+inline bool sameRect(const RECT& a, const RECT& b) noexcept {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
+inline bool sameOptionalRect(const std::optional<RECT>& a, const std::optional<RECT>& b) noexcept {
+    if (a.has_value() != b.has_value()) return false;
+    return !a.has_value() || sameRect(*a, *b);
+}
+
+inline bool sameTaskbarProbe(const std::optional<TaskbarProbe>& a, const std::optional<TaskbarProbe>& b) noexcept {
+    if (a.has_value() != b.has_value()) return false;
+    if (!a.has_value()) return true;
+    return a->hwnd == b->hwnd &&
+        a->centered == b->centered &&
+        sameRect(a->taskbar, b->taskbar) &&
+        sameOptionalRect(a->tray, b->tray) &&
+        sameOptionalRect(a->appIcons, b->appIcons);
+}
 
 /// 探测指定显示器上的主/副屏任务栏窗口、托盘矩形与应用图标区矩形。
 std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor);

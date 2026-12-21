@@ -2,9 +2,12 @@
 #include "taskbar.h"
 #include "sidedock.h"
 #include "handles.h"
+#include "host.h"
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 
 using namespace island;
 
@@ -268,10 +271,142 @@ static void testSideDockLayoutAndLatin() {
     assert(botRight.winY + botRight.winH <= work.bottom);
 }
 
+static void testRestartArgsAndWakeEvent() {
+    // 1. 正整数 PID 解析边界
+    assert(!parsePositivePid(L"").has_value());
+    assert(!parsePositivePid(L"0").has_value());
+    assert(!parsePositivePid(L"-12").has_value());
+    assert(!parsePositivePid(L"123abc").has_value());
+    assert(!parsePositivePid(L"99999999999999999999").has_value());
+    assert(parsePositivePid(L"4242").value_or(0) == 4242u);
+
+    // 2. --restart-wait-pid <pid> 与 --restart-wait-pid=<pid> 解析
+    const wchar_t* argvSplit[] = {L"LyricIsland.exe", L"--restart-wait-pid", L"8812"};
+    assert(parseRestartWaitPid(3, argvSplit).value_or(0) == 8812u);
+
+    const wchar_t* argvEq[] = {L"LyricIsland.exe", L"--demo", L"--restart-wait-pid=9901"};
+    assert(parseRestartWaitPid(3, argvEq).value_or(0) == 9901u);
+
+    const wchar_t* argvMissing[] = {L"LyricIsland.exe", L"--restart-wait-pid"};
+    assert(!parseRestartWaitPid(2, argvMissing).has_value());
+
+    const wchar_t* argvBad[] = {L"LyricIsland.exe", L"--restart-wait-pid", L"0"};
+    assert(!parseRestartWaitPid(3, argvBad).has_value());
+
+    // 3. 安全引号重启命令行构造
+    const std::wstring cmd = buildRestartCommandLine(L"C:\\Program Files\\DotIsle\\LyricIsland.exe", 5520);
+    assert(cmd == L"\"C:\\Program Files\\DotIsle\\LyricIsland.exe\" --restart-wait-pid 5520");
+
+    // 4. 生产/测试管道唤醒事件名隔离
+    assert(instanceWakeEventName(L"LyricIsland.Native.Settings.v1") == L"Local\\DotIsle.Island.Wake");
+    assert(instanceWakeEventName(L"LyricIsland.Settings.test.cpp.123") ==
+        L"Local\\DotIsle.Island.Wake.LyricIsland.Settings.test.cpp.123");
+}
+
+static void testCanSeekAndHitGating() {
+    // 1. 演示模式（无媒体后端）允许拖动
+    assert(isMediaSeekAllowed(false, nullptr));
+
+    // 2. 真实媒体后端：无快照或 canSeek==false（即使 duration > 0）严禁拖动
+    assert(!isMediaSeekAllowed(true, nullptr));
+    auto live = std::make_shared<Playback>();
+    live->key = L"track-1";
+    live->duration = 240.0;
+    live->canSeek = false; // 例如直播流、合成时间轴或 IsPlaybackPositionEnabled()==false
+    assert(!isMediaSeekAllowed(true, live));
+    assert(filterMusicHit(Control::seek, true, true, live, false, true) == Control::none);
+    assert(filterMusicHit(Control::seek, true, true, live, false, false) == Control::none);
+    // 非 seek 控件（播放/切歌）仍正常放行
+    assert(filterMusicHit(Control::play, true, true, live, false, false) == Control::play);
+
+    // 3. 真实可拖动播放器（canSeek==true）允许 Top / Taskbar / SideDock 三处拖动
+    live->canSeek = true;
+    assert(isMediaSeekAllowed(true, live));
+    assert(filterMusicHit(Control::seek, true, true, live, false, true) == Control::seek);
+    assert(filterMusicHit(Control::seek, true, true, live, false, false) == Control::seek);
+
+    // 4. 空曲目 key 时禁用全部媒体控制
+    auto emptyTrack = std::make_shared<Playback>();
+    emptyTrack->canSeek = true;
+    assert(filterMusicHit(Control::seek, true, true, emptyTrack, false, false) == Control::none);
+    assert(filterMusicHit(Control::play, true, true, emptyTrack, false, false) == Control::none);
+    assert(filterMusicHit(Control::surface, true, true, emptyTrack, false, false) == Control::surface);
+}
+
+static void testFramePacerAndDockDirtyGuards() {
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    FramePacer pacer;
+
+    // 1. 静止态：不装填定时器（waitDue100ns == 0），零 -1 忙等钳制
+    pacer.schedule(t0, PaceTier::Idle);
+    assert(!pacer.armed);
+    assert(pacer.waitDue100ns(t0) == 0);
+    assert(pacer.clampCount == 0);
+
+    // 2. Taskbar / SideDock 展开 30Hz 连续步进：每次推进 next > now，永不触发 -1 钳制
+    auto now = t0;
+    for (int step = 0; step < 60; ++step) {
+        pacer.schedule(now, PaceTier::Hz30);
+        assert(pacer.armed);
+        const int64_t due = pacer.waitDue100ns(now);
+        assert(due < -10000); // > 1ms，绝非 -1 (100ns)
+        now = pacer.next;
+    }
+    assert(pacer.clampCount == 0);
+
+    // 3. 1Hz 时钟模式中途 200ms 探针唤醒：pacer.due() 为 false（跳过 D2D 重绘），且不提前推移 deadline
+    pacer.schedule(now, PaceTier::Hz1, true);
+    const auto target1Hz = pacer.next;
+    const auto midWake = now + std::chrono::milliseconds(200);
+    assert(!pacer.due(midWake));
+    pacer.schedule(midWake, PaceTier::Hz1);
+    assert(pacer.next == target1Hz);
+    assert(pacer.waitDue100ns(midWake) < -7000000); // 约剩 800ms
+
+    // 4. 从 1Hz 切入 120Hz Morph：立刻收紧 deadline 至 ~8.33ms
+    pacer.schedule(midWake, PaceTier::Hz120);
+    assert(pacer.next <= midWake + std::chrono::milliseconds(9));
+    assert(pacer.waitDue100ns(midWake) < -10000);
+    assert(pacer.clampCount == 0);
+
+    // 5. 动画结束后回到 Idle：立即解除定时器
+    pacer.schedule(pacer.next, PaceTier::Idle);
+    assert(!pacer.armed);
+    assert(pacer.waitDue100ns(midWake) == 0);
+
+    // 6. SetWindowPos 坐标/尺寸/可见性去重守卫 + Z-Order 覆盖
+    WindowBoundsState bounds{};
+    assert(shouldApplyWindowPos(bounds, 100, 200, 720, 260, true));
+    bounds = {true, 100, 200, 720, 260, true};
+    assert(!shouldApplyWindowPos(bounds, 100, 200, 720, 260, true, false));
+    assert(shouldApplyWindowPos(bounds, 100, 200, 720, 260, true, true)); // Z-order 需置顶
+    assert(shouldApplyWindowPos(bounds, 104, 200, 720, 260, true, false)); // 坐标变化
+
+    // 7. SystemUsesLightTheme 缓存失效与读取稳定性
+    invalidateSystemLightTaskbarCache();
+    const bool firstLight = isSystemLightTaskbar();
+    const bool secondLight = isSystemLightTaskbar();
+    assert(firstLight == secondLight);
+    invalidateSystemLightTaskbarCache();
+    const bool thirdLight = isSystemLightTaskbar();
+    assert(thirdLight == firstLight);
+
+    // 8. TaskbarProbe 相等性比较（用于 200ms 探针变更置脏）
+    std::optional<TaskbarProbe> p1 = TaskbarProbe{nullptr, RECT{0, 1032, 1920, 1080}, RECT{1720, 1032, 1920, 1080}, true, std::nullopt};
+    std::optional<TaskbarProbe> p2 = p1;
+    assert(sameTaskbarProbe(p1, p2));
+    p2->centered = false;
+    assert(!sameTaskbarProbe(p1, p2));
+}
+
 int main() {
     testIdleStateMachineAndFallback();
     testTaskbarFittsAndAvoidance();
     testSideDockLayoutAndLatin();
+    testRestartArgsAndWakeEvent();
+    testCanSeekAndHitGating();
+    testFramePacerAndDockDirtyGuards();
     testHandleLeakZeroRegression();
     std::puts("idle_and_taskbar_test: ALL PASS");
     return 0;

@@ -1,9 +1,22 @@
 #include "displays.h"
 #include "renderer.h"
 #include <shellscalingapi.h>
+#include <algorithm>
 #include <format>
+#include <mutex>
 
 namespace island {
+namespace {
+std::mutex gDisplayCacheMutex;
+std::vector<Display> gDisplayCache;
+bool gDisplayCacheValid = false;
+}
+
+void invalidateDisplaysCache() noexcept {
+    std::lock_guard lock(gDisplayCacheMutex);
+    gDisplayCacheValid = false;
+}
+
 static BOOL CALLBACK enumerate(HMONITOR monitor,HDC,LPRECT,LPARAM payload) {
     MONITORINFOEXW info{};
     info.cbSize = sizeof(info);
@@ -33,11 +46,20 @@ static BOOL CALLBACK enumerate(HMONITOR monitor,HDC,LPRECT,LPARAM payload) {
 }
 
 std::vector<Display> displays() {
+    {
+        std::lock_guard lock(gDisplayCacheMutex);
+        if (gDisplayCacheValid) return gDisplayCache;
+    }
     std::vector<Display> result;
     EnumDisplayMonitors(nullptr,nullptr,enumerate,reinterpret_cast<LPARAM>(&result));
     std::ranges::sort(result,[](const auto& left,const auto& right){
         return left.primary==right.primary ? left.device<right.device : left.primary;
     });
+    if (!result.empty()) {
+        std::lock_guard lock(gDisplayCacheMutex);
+        gDisplayCache = result;
+        gDisplayCacheValid = true;
+    }
     return result;
 }
 

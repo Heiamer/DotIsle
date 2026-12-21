@@ -42,7 +42,7 @@ static fs::path dataDirectory() {
     return fs::path(environment(L"APPDATA")) / L"DotIsle" / L"V3";
 }
 
-static std::string reply(const Settings& server, Model& model, std::string_view line, bool& exitRequested) {
+static std::string reply(Settings& server, Model& model, std::string_view line, bool& exitRequested) {
     JsonObject request{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(line),request) || request.GetNamedNumber(L"version",0) != 1)
         return "{\"success\":false,\"error\":\"invalid v1 request\",\"message\":\"invalid v1 request\"}\n";
@@ -58,17 +58,13 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
             return "{\"success\":true,\"restarted\":false,\"skippedForTest\":true}\n";
         }
         wchar_t exe[32768]{};
-        GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
-        STARTUPINFOW si{sizeof(si)};
-        PROCESS_INFORMATION pi{};
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
-        if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            exitRequested = true;
-            return "{\"success\":true,\"restarted\":true}\n";
+        const DWORD len = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+        if (len == 0 || len >= ARRAYSIZE(exe)) {
+            return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法定位程序路径\"}\n";
         }
-        return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法启动新实例\"}\n";
+        server.restartRequested.store(true);
+        exitRequested = true;
+        return "{\"success\":true,\"restarted\":true}\n";
     }
     JsonObject state;
     state.SetNamedValue(L"success",JsonValue::CreateBooleanValue(true));
@@ -141,6 +137,10 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
     state.SetNamedValue(L"pocMuted",JsonValue::CreateBooleanValue(server.muted.load()));
     state.SetNamedValue(L"rendererGeneration",JsonValue::CreateNumberValue(server.generation.load()));
     state.SetNamedValue(L"renderFrames",JsonValue::CreateNumberValue(static_cast<double>(server.frames.load())));
+    state.SetNamedValue(L"loopWakeups",JsonValue::CreateNumberValue(static_cast<double>(server.loopWakeups.load())));
+    state.SetNamedValue(L"timerClamps",JsonValue::CreateNumberValue(static_cast<double>(server.timerClamps.load())));
+    state.SetNamedValue(L"taskbarFrames",JsonValue::CreateNumberValue(static_cast<double>(server.taskbarFrames.load())));
+    state.SetNamedValue(L"sideDockFrames",JsonValue::CreateNumberValue(static_cast<double>(server.sideDockFrames.load())));
     return winrt::to_string(state.Stringify()) + "\n";
 }
 
@@ -246,12 +246,63 @@ bool Settings::send(std::wstring command,std::wstring id,double revision) {
 
 bool consent(const Path& data);
 
+static std::optional<DWORD> resolveRestartWaitPid() {
+    int count = 0;
+    std::unique_ptr<LPWSTR,decltype(&LocalFree)> args(CommandLineToArgvW(GetCommandLineW(),&count),LocalFree);
+    if (args) {
+        if (auto parsed = parseRestartWaitPid(count, args.get())) return parsed;
+    }
+    auto env = environment(L"DOTISLE_RESTART_WAIT_PID");
+    if (!env.empty()) return parsePositivePid(env);
+    return std::nullopt;
+}
+
 bool Settings::start(HWND window, bool standalone) {
     name = environment(L"LYRICISLAND_TEST_PIPE");
     if (name.empty()) name = standalone ? L"LyricIsland.Settings.test.cpp." + std::to_wstring(GetCurrentProcessId()) : L"LyricIsland.Native.Settings.v1";
-    std::wstring key = name.starts_with(L"LyricIsland.Settings.test.") ? L"Local.LyricIsland.Native.Test." + name : L"Local.LyricIsland.Native.Vello.v3";
-    mutex.value = CreateMutexW(nullptr,FALSE,key.c_str());
-    if (!mutex.value || GetLastError()==ERROR_ALREADY_EXISTS) throw HRESULT_FROM_WIN32(GetLastError());
+    const std::wstring key = name.starts_with(L"LyricIsland.Settings.test.") ? L"Local.LyricIsland.Native.Test." + name : L"Local.LyricIsland.Native.Vello.v3";
+    const std::wstring wakeName = instanceWakeEventName(name);
+
+    const auto waitPid = resolveRestartWaitPid();
+    const bool waitingRestart = waitPid.has_value() && *waitPid != GetCurrentProcessId();
+    if (waitingRestart) {
+        constexpr DWORD kRestartWaitTimeoutMs = 5000;
+        const ULONGLONG deadline = GetTickCount64() + kRestartWaitTimeoutMs;
+        Handle parent(OpenProcess(SYNCHRONIZE, FALSE, *waitPid));
+        if (parent.value) {
+            const DWORD waitRes = WaitForSingleObject(parent.value, kRestartWaitTimeoutMs);
+            if (waitRes == WAIT_FAILED) throw HRESULT_FROM_WIN32(GetLastError());
+            // 若超时仍未退出，后续重试 CreateMutexW 若依旧被占用会返回真实错误，绝不静默假装成功
+        }
+        while (true) {
+            HANDLE attempt = CreateMutexW(nullptr, FALSE, key.c_str());
+            const DWORD err = GetLastError();
+            if (!attempt) throw HRESULT_FROM_WIN32(err);
+            if (err != ERROR_ALREADY_EXISTS) {
+                mutex.value = attempt;
+                break;
+            }
+            CloseHandle(attempt);
+            if (GetTickCount64() >= deadline) {
+                throw HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+            }
+            Sleep(50);
+        }
+    } else {
+        HANDLE attempt = CreateMutexW(nullptr, FALSE, key.c_str());
+        const DWORD err = GetLastError();
+        if (!attempt) throw HRESULT_FROM_WIN32(err);
+        if (err == ERROR_ALREADY_EXISTS) {
+            CloseHandle(attempt);
+            Handle existingWake(OpenEventW(EVENT_MODIFY_STATE, FALSE, wakeName.c_str()));
+            if (existingWake.value && SetEvent(existingWake.value)) {
+                return false;
+            }
+            throw HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+        }
+        mutex.value = attempt;
+    }
+
     data = fs::absolute(dataDirectory()).wstring();
     auto mode = environment(L"DOTISLE_POC_MEDIA");
     if (mode==L"1" || (!standalone && mode.empty())) {
@@ -260,10 +311,11 @@ bool Settings::start(HWND window, bool standalone) {
         live.store(std::make_shared<Playback>());
         media = std::make_shared<Media>();
     }
+    instanceWake.value = CreateEventW(nullptr, FALSE, FALSE, wakeName.c_str());
     wake.value = CreateEventW(nullptr,FALSE,FALSE,(L"Local\\DotIsle.SettingsWake."+name).c_str());
     stop.value = CreateEventW(nullptr,TRUE,FALSE,nullptr);
     inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    if (!wake.value || !stop.value || !inputReady.value) throw E_FAIL;
+    if (!instanceWake.value || !wake.value || !stop.value || !inputReady.value) throw E_FAIL;
     std::promise<void> started;
     auto future = started.get_future();
     worker = std::jthread([this,window,started=std::move(started)]() mutable {
