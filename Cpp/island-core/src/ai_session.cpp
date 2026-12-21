@@ -808,6 +808,7 @@ bool processMatchesAgent(const RunningProcess& proc, AgentKind agent) {
     if (proc.pid == 0) return false;
     auto exe = toLowerAscii(proc.exeName);
     auto cmd = toLowerAscii(proc.commandLine);
+    std::replace(cmd.begin(), cmd.end(), '\\', '/');
     auto title = toLowerAscii(proc.windowTitle);
 
     switch (agent) {
@@ -828,7 +829,8 @@ bool processMatchesAgent(const RunningProcess& proc, AgentKind agent) {
             containsToken(cmd, "codex.js") || containsToken(cmd, "codex.mjs") || containsToken(cmd, "codex.cmd")) {
             return true;
         }
-        if ((exe == "node.exe" || exe == "node" || exe == "bun.exe") && containsToken(cmd, "codex")) {
+        if ((exe == "node.exe" || exe == "node" || exe == "bun.exe" || exe == "deno.exe") &&
+            containsToken(cmd, "codex")) {
             return true;
         }
         return false;
@@ -838,7 +840,8 @@ bool processMatchesAgent(const RunningProcess& proc, AgentKind agent) {
             containsToken(cmd, "gemini.js") || containsToken(cmd, "gemini.mjs") || containsToken(cmd, "gemini.cmd")) {
             return true;
         }
-        if ((exe == "node.exe" || exe == "node" || exe == "bun.exe") && containsToken(cmd, "gemini")) {
+        if ((exe == "node.exe" || exe == "node" || exe == "bun.exe" || exe == "deno.exe") &&
+            containsToken(cmd, "gemini")) {
             return true;
         }
         return false;
@@ -850,6 +853,24 @@ bool processMatchesAgent(const RunningProcess& proc, AgentKind agent) {
 #ifdef _WIN32
 namespace {
 
+struct UNICODE_STRING_LOCAL {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+};
+
+using NtQueryInformationProcessFn = LONG(WINAPI*)(HANDLE ProcessHandle,
+                                                  ULONG ProcessInformationClass,
+                                                  PVOID ProcessInformation,
+                                                  ULONG ProcessInformationLength,
+                                                  PULONG ReturnLength);
+
+constexpr ULONG kProcessCommandLineInformation = 60;
+constexpr LONG kStatusBufferTooSmall = static_cast<LONG>(0xC0000023UL);
+constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004UL);
+constexpr LONG kStatusBufferOverflow = static_cast<LONG>(0x80000005UL);
+constexpr ULONG kMaxCommandLineBufferBytes = 128 * 1024;
+
 std::string wideToUtf8Local(std::wstring_view w) {
     if (w.empty()) return {};
     int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -857,6 +878,51 @@ std::string wideToUtf8Local(std::wstring_view w) {
     std::string out(static_cast<size_t>(n), '\0');
     WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
     return out;
+}
+
+NtQueryInformationProcessFn loadNtQueryInformationProcess() {
+    static NtQueryInformationProcessFn fn = []() -> NtQueryInformationProcessFn {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (!ntdll) return nullptr;
+        return reinterpret_cast<NtQueryInformationProcessFn>(GetProcAddress(ntdll, "NtQueryInformationProcess"));
+    }();
+    return fn;
+}
+
+bool isScriptHostExe(std::string_view exeLower) {
+    return exeLower == "node.exe" || exeLower == "bun.exe" || exeLower == "deno.exe" || exeLower == "cmd.exe" ||
+           exeLower == "pwsh.exe" || exeLower == "powershell.exe" || exeLower == "python.exe";
+}
+
+std::string queryProcessCommandLineUtf8(DWORD pid, NtQueryInformationProcessFn queryFn) {
+    if (pid == 0 || !queryFn) return {};
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return {};
+
+    std::vector<uint8_t> buf(4096);
+    ULONG retLen = 0;
+    LONG status = queryFn(proc, kProcessCommandLineInformation, buf.data(), static_cast<ULONG>(buf.size()), &retLen);
+    if ((status == kStatusBufferTooSmall || status == kStatusInfoLengthMismatch || status == kStatusBufferOverflow) &&
+        retLen > buf.size() && retLen <= kMaxCommandLineBufferBytes) {
+        buf.resize(retLen);
+        status = queryFn(proc, kProcessCommandLineInformation, buf.data(), static_cast<ULONG>(buf.size()), &retLen);
+    }
+    CloseHandle(proc);
+
+    if (status < 0 || buf.size() < sizeof(UNICODE_STRING_LOCAL)) return {};
+    const auto* us = reinterpret_cast<const UNICODE_STRING_LOCAL*>(buf.data());
+    if (!us->Buffer || us->Length == 0) return {};
+
+    const auto bufStart = reinterpret_cast<uintptr_t>(buf.data());
+    const auto bufEnd = bufStart + buf.size();
+    const auto strStart = reinterpret_cast<uintptr_t>(us->Buffer);
+    if (strStart < bufStart || strStart > bufEnd) return {};
+    const size_t availBytes = static_cast<size_t>(bufEnd - strStart);
+    const size_t byteLen = std::min<size_t>(us->Length, availBytes);
+    const size_t wcharCount = byteLen / sizeof(wchar_t);
+    if (wcharCount == 0) return {};
+
+    return wideToUtf8Local(std::wstring_view(us->Buffer, wcharCount));
 }
 
 struct WindowCollectCtx {
@@ -930,6 +996,8 @@ std::vector<RunningProcess> defaultProcessProbe() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return out;
 
+    const auto queryFn = loadNtQueryInformationProcess();
+
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(pe);
     if (Process32FirstW(snap, &pe)) {
@@ -938,6 +1006,9 @@ std::vector<RunningProcess> defaultProcessProbe() {
             p.pid = pe.th32ProcessID;
             p.parentPid = pe.th32ParentProcessID;
             p.exeName = wideToUtf8Local(pe.szExeFile);
+            if (isScriptHostExe(toLowerAscii(p.exeName))) {
+                p.commandLine = queryProcessCommandLineUtf8(p.pid, queryFn);
+            }
             if (auto it = wctx.titles.find(p.pid); it != wctx.titles.end()) {
                 p.windowTitle = it->second;
             }

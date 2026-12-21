@@ -223,6 +223,66 @@ void testLiveProcessLifecycleApprovalJumpAndAutoHideOnExit() {
     CHECK(!tracker.respond("claude-sess-42", "reject", "", kNow + 5).ok);
 }
 
+void testScriptHostProcessMatching() {
+    // Plain node.exe (empty commandLine or unrelated script) MUST NEVER match any AI agent.
+    RunningProcess nodeEmpty{6001, 100, "node.exe", "", ""};
+    CHECK(!processMatchesAgent(nodeEmpty, AgentKind::Claude));
+    CHECK(!processMatchesAgent(nodeEmpty, AgentKind::Codex));
+    CHECK(!processMatchesAgent(nodeEmpty, AgentKind::Gemini));
+
+    RunningProcess nodeServer{6002, 100, "node.exe", "node server.js", ""};
+    CHECK(!processMatchesAgent(nodeServer, AgentKind::Claude));
+    CHECK(!processMatchesAgent(nodeServer, AgentKind::Codex));
+    CHECK(!processMatchesAgent(nodeServer, AgentKind::Gemini));
+
+    RunningProcess nodeServerWin{6003, 100, "node.exe",
+                                 R"("C:\Program Files\nodejs\node.exe" server.js --port 3000)", ""};
+    CHECK(!processMatchesAgent(nodeServerWin, AgentKind::Claude));
+    CHECK(!processMatchesAgent(nodeServerWin, AgentKind::Codex));
+    CHECK(!processMatchesAgent(nodeServerWin, AgentKind::Gemini));
+
+    RunningProcess bunUnrelated{6004, 100, "bun.exe", "bun run dev", ""};
+    CHECK(!processMatchesAgent(bunUnrelated, AgentKind::Claude));
+    CHECK(!processMatchesAgent(bunUnrelated, AgentKind::Codex));
+    CHECK(!processMatchesAgent(bunUnrelated, AgentKind::Gemini));
+
+    // Real Windows npm-installed Claude Code / Codex CLI / Gemini CLI command lines match ONLY their respective agent.
+    RunningProcess nodeClaude{
+        6010, 100, "node.exe",
+        R"("C:\Program Files\nodejs\node.exe" "C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js")",
+        ""};
+    CHECK(processMatchesAgent(nodeClaude, AgentKind::Claude));
+    CHECK(!processMatchesAgent(nodeClaude, AgentKind::Codex));
+    CHECK(!processMatchesAgent(nodeClaude, AgentKind::Gemini));
+
+    RunningProcess nodeCodex{
+        6011, 100, "node.exe",
+        R"("C:\Program Files\nodejs\node.exe" "C:\Users\dev\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js")",
+        ""};
+    CHECK(!processMatchesAgent(nodeCodex, AgentKind::Claude));
+    CHECK(processMatchesAgent(nodeCodex, AgentKind::Codex));
+    CHECK(!processMatchesAgent(nodeCodex, AgentKind::Gemini));
+
+    RunningProcess nodeGemini{
+        6012, 100, "node.exe",
+        R"("C:\Program Files\nodejs\node.exe" "C:\Users\dev\AppData\Roaming\npm\node_modules\@google\gemini-cli\dist\index.js")",
+        ""};
+    CHECK(!processMatchesAgent(nodeGemini, AgentKind::Claude));
+    CHECK(!processMatchesAgent(nodeGemini, AgentKind::Codex));
+    CHECK(processMatchesAgent(nodeGemini, AgentKind::Gemini));
+
+    // Also verify POSIX-style slashes and bun/deno hosts.
+    RunningProcess bunCodex{6013, 100, "bun.exe", "bun /home/dev/.bun/node_modules/@openai/codex/dist/cli.js", ""};
+    CHECK(!processMatchesAgent(bunCodex, AgentKind::Claude));
+    CHECK(processMatchesAgent(bunCodex, AgentKind::Codex));
+    CHECK(!processMatchesAgent(bunCodex, AgentKind::Gemini));
+
+    RunningProcess denoGemini{6014, 100, "deno.exe", "deno run npm:@google/gemini-cli", ""};
+    CHECK(!processMatchesAgent(denoGemini, AgentKind::Claude));
+    CHECK(!processMatchesAgent(denoGemini, AgentKind::Codex));
+    CHECK(processMatchesAgent(denoGemini, AgentKind::Gemini));
+}
+
 void testDisabledConfigClearsSessionsImmediately() {
     TempDir tmp("disabled_clear");
     constexpr int64_t kNow = 1797795000LL;
@@ -255,7 +315,8 @@ int main() {
     testStaleAndDirtyFilesNeverAppearOnIsland();
     testFreshTimestampWithoutLiveProcessIsHidden();
     testLiveProcessLifecycleApprovalJumpAndAutoHideOnExit();
+    testScriptHostProcessMatching();
     testDisabledConfigClearsSessionsImmediately();
-    std::printf("ai_session_test: ALL 5 TEST GROUPS PASSED\n");
+    std::printf("ai_session_test: ALL 6 TEST GROUPS PASSED\n");
     return 0;
 }
