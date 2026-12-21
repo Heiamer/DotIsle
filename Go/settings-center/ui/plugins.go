@@ -83,6 +83,7 @@ func (a *App) pluginsPage(c *ui.Context, x, y, w float32) float32 {
 	if !a.Shell60 || a.extensionEnabled(PageMail60) {
 		y = a.mailPluginRow(c, x, y, w)
 	}
+	y = a.pluginCardsSection60(c, x, y, w)
 	Label(c, "插件积木", x, y, 24, s.OnSurface, true, w-170)
 	Button(c, p, "安装插件", x+w-150, y, 150, 38, "添加本地插件", "add", true, a.Connected, func() {
 		a.choosePluginFolder()

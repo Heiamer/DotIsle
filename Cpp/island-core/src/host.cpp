@@ -6,6 +6,7 @@
 #include "renderer.h"
 #include "system.h"
 #include "displays.h"
+#include "multi_monitor.h"
 #include "quick.h"
 #include "taskbar.h"
 #include "sidedock.h"
@@ -428,6 +429,7 @@ struct Host {
     double snapPreviewTopX = 0.5;
     Settings settings;
     QuickDialog quick{settings};
+    multi_monitor::SecondaryHostManager secondaryIslands;
     std::shared_ptr<Media>& media = settings.media;
     Frame frame;
     Spring width{250},height{42},radius{21},posY{top};
@@ -1726,6 +1728,15 @@ struct Host {
                     renderer.ResetRenderer();
                     taskbar.clear(true);
                     sideDock.clear(true);
+                    secondaryIslands.clearAll();
+                }
+                const bool globalSuspended = manual || settings.locked || !card.enabled || isSideMode || card.taskbar.enabled;
+                if (!reset && paused) {
+                    if (card.multiMonitor.enabled && !globalSuspended && settings.fullscreen && card.hideFullscreen && card.multiMonitor.perMonitorFullscreenHide) {
+                        secondaryIslands.sync(card, frame, renderer, window, false, false);
+                    } else {
+                        secondaryIslands.clearAll();
+                    }
                 }
                 reset = false;
             }
@@ -1947,6 +1958,7 @@ struct Host {
                         ++settings.frames;
                         failures = 0;
                     }
+                    secondaryIslands.sync(card, frame, renderer, window, manual || settings.locked || !card.enabled || isSideMode || card.taskbar.enabled, reset);
                     if (presented && !settings.visible.exchange(true)) {
                         ShowWindow(window,SW_SHOWNOACTIVATE);
                         SetEvent(settings.wake.value);

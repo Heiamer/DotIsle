@@ -1,6 +1,7 @@
 #pragma once
 #include "persistent.h"
 #include "idle_fallback.h"
+#include "multi_monitor.h"
 #include <string>
 #include <array>
 #include <optional>
@@ -110,6 +111,7 @@ struct Activity {
     bool musicGlow = false, timerGlow = false, updateGlow = false;
     std::wstring musicGlowMode = L"Breath";
     std::wstring display;
+    multi_monitor::Config multiMonitor;
     bool floating = false, swipe = true;
     double topFraction = 0.015;
     Card card = Card::music;

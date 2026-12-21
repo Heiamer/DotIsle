@@ -1,0 +1,466 @@
+#include "multi_monitor.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cwctype>
+#include <ranges>
+#include <set>
+
+#ifdef _WIN32
+#include "activity.h"
+#include "renderer.h"
+#include <shellscalingapi.h>
+#include <format>
+#endif
+
+namespace island::multi_monitor {
+namespace {
+
+constexpr std::size_t kMaxEnabledDisplays = 16;
+constexpr std::size_t kMaxDisplayIdLength = 256;
+
+bool equalsIgnoreCase(const std::wstring& a, const std::wstring& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(b[i])) return false;
+    }
+    return true;
+}
+
+std::wstring cleanDisplayId(std::wstring raw) {
+    std::erase_if(raw, [](wchar_t ch) { return std::iswcntrl(ch) != 0; });
+    while (!raw.empty() && std::iswspace(raw.front())) raw.erase(raw.begin());
+    while (!raw.empty() && std::iswspace(raw.back())) raw.pop_back();
+    if (raw.size() > kMaxDisplayIdLength) raw.resize(kMaxDisplayIdLength);
+    return raw;
+}
+
+} // namespace
+
+std::wstring routingModeToString(RoutingMode mode) {
+    switch (mode) {
+    case RoutingMode::Mirror: return L"Mirror";
+    case RoutingMode::PrimaryOnly: return L"PrimaryOnly";
+    case RoutingMode::ActiveMonitor: return L"ActiveMonitor";
+    }
+    return L"Mirror";
+}
+
+RoutingMode routingModeFromString(const std::wstring& value, bool* valid) {
+    if (value == L"Mirror") {
+        if (valid) *valid = true;
+        return RoutingMode::Mirror;
+    }
+    if (value == L"PrimaryOnly") {
+        if (valid) *valid = true;
+        return RoutingMode::PrimaryOnly;
+    }
+    if (value == L"ActiveMonitor") {
+        if (valid) *valid = true;
+        return RoutingMode::ActiveMonitor;
+    }
+    if (valid) *valid = false;
+    return RoutingMode::Mirror;
+}
+
+unsigned clampDpi(unsigned dpi) {
+    if (dpi == 0) return 96;
+    return std::clamp(dpi, 96u, 480u);
+}
+
+Config sanitizeConfig(const Config& raw) {
+    Config out;
+    out.enabled = raw.enabled;
+    out.routingMode = raw.routingMode;
+    out.perMonitorFullscreenHide = raw.perMonitorFullscreenHide;
+    for (const auto& entry : raw.enabledDisplays) {
+        if (out.enabledDisplays.size() >= kMaxEnabledDisplays) break;
+        auto cleaned = cleanDisplayId(entry);
+        if (cleaned.empty()) continue;
+        bool duplicate = false;
+        for (const auto& existing : out.enabledDisplays) {
+            if (equalsIgnoreCase(existing, cleaned)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) out.enabledDisplays.push_back(std::move(cleaned));
+    }
+    return out;
+}
+
+bool displayListContains(const std::vector<std::wstring>& list, const std::wstring& id, const std::wstring& device) {
+    for (const auto& entry : list) {
+        if (!id.empty() && equalsIgnoreCase(entry, id)) return true;
+        if (!device.empty() && equalsIgnoreCase(entry, device)) return true;
+    }
+    return false;
+}
+
+Rect computeMonitorPlacement(const Rect& workArea, unsigned dpi, const PlacementParams& params) {
+    if (!workArea.valid()) return {};
+    const double scale = static_cast<double>(clampDpi(dpi)) / 96.0;
+    const long width = std::max(1L, std::lround(params.canvasWidth * scale));
+    const long height = std::max(1L, std::lround(params.canvasHeight * scale));
+    const long workWidth = workArea.width();
+    const long workHeight = workArea.height();
+
+    const double centerRatio = std::clamp(params.floating ? params.center : 0.5, 0.0, 1.0);
+    const long rawLeft = workArea.left + std::lround(static_cast<double>(workWidth) * centerRatio - static_cast<double>(width) * 0.5);
+    const long maxLeft = std::max(workArea.left, workArea.right - width);
+    const long left = std::clamp(rawLeft, workArea.left, maxLeft);
+
+    long upper = workArea.top + std::lround((params.gap - params.topOffset) * scale);
+    if (params.floating) {
+        const double frac = std::clamp(params.topFraction, 0.0, 1.0);
+        const long rawTop = workArea.top + std::lround((static_cast<double>(workHeight) - 40.0 * scale) * frac - 24.0 * scale);
+        const long maxTop = std::max(workArea.top, workArea.bottom - height);
+        upper = std::clamp(rawTop, workArea.top, maxTop);
+    } else {
+        const long minTop = workArea.top - std::lround(params.topOffset * scale);
+        const long maxTop = std::max(minTop, workArea.bottom - height);
+        upper = std::clamp(upper, minTop, maxTop);
+    }
+    return {left, upper, left + width, upper + height};
+}
+
+std::vector<SecondaryIslandPlan> planSecondaryIslands(
+    const std::vector<MonitorInfo>& monitors,
+    const std::wstring& primaryMonitorId,
+    const Config& rawConfig,
+    const std::wstring& activeMonitorId,
+    const std::map<std::wstring, bool>& fullscreenByMonitorId,
+    const PlacementParams& params) {
+    std::vector<SecondaryIslandPlan> plans;
+    const Config config = sanitizeConfig(rawConfig);
+
+    // Zero ghost islands: disabled, single monitor, or no enabled secondary displays -> empty plan.
+    if (!config.enabled || monitors.size() <= 1 || config.enabledDisplays.empty()) {
+        return plans;
+    }
+
+    // Identify the main island monitor (explicit primaryMonitorId if found, otherwise primary flag or first).
+    std::wstring resolvedMainId;
+    if (!primaryMonitorId.empty()) {
+        for (const auto& m : monitors) {
+            if (equalsIgnoreCase(m.id, primaryMonitorId) || equalsIgnoreCase(m.device, primaryMonitorId)) {
+                resolvedMainId = m.id;
+                break;
+            }
+        }
+    }
+    if (resolvedMainId.empty()) {
+        for (const auto& m : monitors) {
+            if (m.primary) {
+                resolvedMainId = m.id;
+                break;
+            }
+        }
+    }
+    if (resolvedMainId.empty()) {
+        resolvedMainId = monitors.front().id;
+    }
+
+    for (const auto& monitor : monitors) {
+        if (!monitor.workArea.valid() || monitor.id.empty()) continue;
+        if (equalsIgnoreCase(monitor.id, resolvedMainId)) continue;
+        if (!displayListContains(config.enabledDisplays, monitor.id, monitor.device)) continue;
+
+        bool monitorFullscreen = false;
+        if (config.perMonitorFullscreenHide) {
+            for (const auto& [fsId, isFull] : fullscreenByMonitorId) {
+                if (isFull && (equalsIgnoreCase(fsId, monitor.id) || equalsIgnoreCase(fsId, monitor.device))) {
+                    monitorFullscreen = true;
+                    break;
+                }
+            }
+        }
+
+        bool routedActive = false;
+        switch (config.routingMode) {
+        case RoutingMode::Mirror:
+            routedActive = true;
+            break;
+        case RoutingMode::PrimaryOnly:
+            routedActive = false;
+            break;
+        case RoutingMode::ActiveMonitor:
+            routedActive = !activeMonitorId.empty() &&
+                (equalsIgnoreCase(activeMonitorId, monitor.id) || equalsIgnoreCase(activeMonitorId, monitor.device));
+            break;
+        }
+
+        SecondaryIslandPlan plan;
+        plan.monitor = monitor;
+        plan.bounds = computeMonitorPlacement(monitor.workArea, monitor.dpi, params);
+        plan.fullscreenHidden = monitorFullscreen;
+        plan.routedActive = routedActive;
+        plan.visible = plan.bounds.valid() && !monitorFullscreen;
+        plans.push_back(std::move(plan));
+    }
+
+    return plans;
+}
+
+#ifdef _WIN32
+
+namespace {
+
+BOOL CALLBACK enumMonitorProc(HMONITOR monitor, HDC, LPRECT, LPARAM payload) {
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info) || !info.szDevice[0]) return TRUE;
+    const Rect workArea{info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom};
+    if (!workArea.valid()) return TRUE;
+
+    MonitorInfo item;
+    item.nativeHandle = reinterpret_cast<std::uintptr_t>(monitor);
+    item.workArea = workArea;
+    item.monitorBounds = {info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom};
+    item.device = info.szDevice;
+    item.primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+
+    const long width = item.monitorBounds.width();
+    const long height = item.monitorBounds.height();
+    const auto index = item.device.rfind(L"DISPLAY");
+    item.label = std::format(L"显示器 {}{} ({}×{})",
+        index == std::wstring::npos ? item.device : item.device.substr(index + 7),
+        item.primary ? L" · 主屏" : L"", width, height);
+
+    UINT horizontal = 96;
+    UINT vertical = 96;
+    if (SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &horizontal, &vertical)) && horizontal > 0) {
+        item.dpi = clampDpi(horizontal);
+    } else {
+        item.dpi = 96;
+    }
+
+    DISPLAY_DEVICEW adapter{};
+    adapter.cb = sizeof(adapter);
+    for (DWORD number = 0; EnumDisplayDevicesW(info.szDevice, number, &adapter, EDD_GET_DEVICE_INTERFACE_NAME); ++number) {
+        if ((adapter.StateFlags & DISPLAY_DEVICE_ACTIVE) && adapter.DeviceID[0]) {
+            item.id = adapter.DeviceID;
+            break;
+        }
+    }
+    if (item.id.empty()) {
+        item.id = std::format(L"{}@{},{}:{}x{}", item.device, item.monitorBounds.left, item.monitorBounds.top, width, height);
+    }
+
+    reinterpret_cast<std::vector<MonitorInfo>*>(payload)->push_back(std::move(item));
+    return TRUE;
+}
+
+} // namespace
+
+std::vector<MonitorInfo> enumeratePhysicalMonitors() {
+    std::vector<MonitorInfo> result;
+    EnumDisplayMonitors(nullptr, nullptr, enumMonitorProc, reinterpret_cast<LPARAM>(&result));
+    std::ranges::sort(result, [](const MonitorInfo& left, const MonitorInfo& right) {
+        return left.primary == right.primary ? left.device < right.device : left.primary;
+    });
+    return result;
+}
+
+bool isFullscreenOnMonitor(HMONITOR monitor, HWND ignoredWindow) {
+    if (!monitor) return false;
+    HWND foreground = GetForegroundWindow();
+    if (!foreground || foreground == ignoredWindow || foreground == GetShellWindow() || IsIconic(foreground)) {
+        return false;
+    }
+    wchar_t className[128]{};
+    GetClassNameW(foreground, className, ARRAYSIZE(className));
+    if (!wcscmp(className, L"Progman") || !wcscmp(className, L"WorkerW") || !wcscmp(className, L"Shell_TrayWnd")) {
+        return false;
+    }
+    HMONITOR fgMonitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL);
+    if (fgMonitor != monitor) return false;
+
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    RECT rect{};
+    if (!GetMonitorInfoW(monitor, &info) || !GetClientRect(foreground, &rect)) return false;
+    MapWindowPoints(foreground, nullptr, reinterpret_cast<POINT*>(&rect), 2);
+    const RECT bounds = info.rcMonitor;
+    return rect.left <= bounds.left && rect.top <= bounds.top && rect.right >= bounds.right && rect.bottom >= bounds.bottom;
+}
+
+std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors) {
+    HWND foreground = GetForegroundWindow();
+    if (!foreground) return {};
+    HMONITOR fgMonitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL);
+    if (!fgMonitor) return {};
+    const auto handle = reinterpret_cast<std::uintptr_t>(fgMonitor);
+    for (const auto& m : monitors) {
+        if (m.nativeHandle == handle) return m.id;
+    }
+    return {};
+}
+
+struct SecondaryHostManager::Impl {
+    struct Instance {
+        HWND window{};
+        Renderer renderer;
+        UINT dpi = 96;
+        Rect lastBounds{};
+        bool visible = false;
+
+        void destroy() {
+            if (window) {
+                ShowWindow(window, SW_HIDE);
+                renderer.ResetRenderer();
+                DestroyWindow(window);
+                window = nullptr;
+            }
+            visible = false;
+            lastBounds = {};
+        }
+
+        ~Instance() { destroy(); }
+    };
+
+    std::map<std::wstring, std::unique_ptr<Instance>> instances;
+};
+
+SecondaryHostManager::SecondaryHostManager() : impl_(std::make_unique<Impl>()) {}
+SecondaryHostManager::~SecondaryHostManager() { clearAll(); }
+
+void SecondaryHostManager::clearAll() {
+    if (!impl_) return;
+    impl_->instances.clear();
+}
+
+std::size_t SecondaryHostManager::activeWindowCount() const {
+    if (!impl_) return 0;
+    return impl_->instances.size();
+}
+
+void SecondaryHostManager::sync(
+    const Activity& card,
+    const Frame& baseFrame,
+    const Renderer& mainRenderer,
+    HWND primaryWindow,
+    bool primarySuspended,
+    bool forceReset) {
+    if (!impl_) return;
+
+    // Never create secondary islands when disabled, hidden, or in taskbar/side-only suspended state.
+    if (!card.multiMonitor.enabled || !card.enabled || primarySuspended) {
+        clearAll();
+        return;
+    }
+
+    const auto monitors = enumeratePhysicalMonitors();
+    if (monitors.size() <= 1) {
+        clearAll();
+        return;
+    }
+
+    std::map<std::wstring, bool> fullscreenMap;
+    for (const auto& monitor : monitors) {
+        HWND ignore = primaryWindow;
+        if (auto it = impl_->instances.find(monitor.id); it != impl_->instances.end() && it->second && it->second->window) {
+            ignore = it->second->window;
+        }
+        fullscreenMap[monitor.id] = isFullscreenOnMonitor(reinterpret_cast<HMONITOR>(monitor.nativeHandle), ignore);
+    }
+
+    PlacementParams params;
+    params.canvasWidth = static_cast<double>(canvasWidth);
+    params.canvasHeight = static_cast<double>(canvasHeight);
+    params.topOffset = static_cast<double>(top);
+    params.floating = card.floating;
+    params.center = card.center;
+    params.topFraction = card.topFraction;
+    params.gap = card.gap;
+
+    const auto activeMonId = foregroundMonitorId(monitors);
+    const auto plans = planSecondaryIslands(monitors, card.display, card.multiMonitor, activeMonId, fullscreenMap, params);
+    if (plans.empty()) {
+        clearAll();
+        return;
+    }
+
+    std::set<std::wstring> activeIds;
+    for (const auto& plan : plans) activeIds.insert(plan.monitor.id);
+
+    // Immediately destroy windows for removed/unplugged/disabled monitors.
+    for (auto it = impl_->instances.begin(); it != impl_->instances.end();) {
+        if (!activeIds.contains(it->first)) {
+            it = impl_->instances.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    for (const auto& plan : plans) {
+        auto& slot = impl_->instances[plan.monitor.id];
+        if (!plan.visible) {
+            if (slot && slot->window && slot->visible) {
+                ShowWindow(slot->window, SW_HIDE);
+                slot->renderer.PauseRenderer();
+                slot->visible = false;
+            }
+            continue;
+        }
+
+        if (!slot) slot = std::make_unique<Impl::Instance>();
+
+        const UINT targetDpi = plan.monitor.dpi;
+        if (slot->window && (forceReset || slot->dpi != targetDpi)) {
+            slot->destroy();
+        }
+
+        if (!slot->window) {
+            slot->window = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+                L"STATIC",
+                L"点屿 · 副屏灵动岛",
+                WS_POPUP,
+                static_cast<int>(plan.bounds.left),
+                static_cast<int>(plan.bounds.top),
+                static_cast<int>(plan.bounds.width()),
+                static_cast<int>(plan.bounds.height()),
+                nullptr,
+                nullptr,
+                GetModuleHandleW(nullptr),
+                nullptr);
+            if (!slot->window) continue;
+            slot->dpi = targetDpi;
+            slot->renderer.ResumeRenderer(slot->window, targetDpi, &mainRenderer);
+            slot->lastBounds = plan.bounds;
+        } else if (slot->lastBounds != plan.bounds) {
+            SetWindowPos(
+                slot->window,
+                card.topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                static_cast<int>(plan.bounds.left),
+                static_cast<int>(plan.bounds.top),
+                static_cast<int>(plan.bounds.width()),
+                static_cast<int>(plan.bounds.height()),
+                SWP_NOACTIVATE);
+            slot->lastBounds = plan.bounds;
+        }
+
+        Frame secondaryFrame = baseFrame;
+        secondaryFrame.taskbar = false;
+        secondaryFrame.sideDock = false;
+        secondaryFrame.hiddenStrip = false;
+        if (slot->renderer.draw(secondaryFrame)) {
+            if (!slot->visible) {
+                SetWindowPos(
+                    slot->window,
+                    card.topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                    static_cast<int>(plan.bounds.left),
+                    static_cast<int>(plan.bounds.top),
+                    static_cast<int>(plan.bounds.width()),
+                    static_cast<int>(plan.bounds.height()),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                slot->visible = true;
+            }
+        }
+    }
+}
+
+#endif
+
+} // namespace island::multi_monitor

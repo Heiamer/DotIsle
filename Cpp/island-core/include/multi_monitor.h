@@ -1,0 +1,129 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace island::multi_monitor {
+
+struct Rect {
+    long left = 0;
+    long top = 0;
+    long right = 0;
+    long bottom = 0;
+
+    long width() const { return right - left; }
+    long height() const { return bottom - top; }
+    bool valid() const { return right > left && bottom > top; }
+    bool operator==(const Rect&) const = default;
+};
+
+struct MonitorInfo {
+    std::wstring id;
+    std::wstring device;
+    std::wstring label;
+    Rect workArea{};
+    Rect monitorBounds{};
+    unsigned dpi = 96;
+    bool primary = false;
+    std::uintptr_t nativeHandle = 0;
+
+    bool operator==(const MonitorInfo&) const = default;
+};
+
+enum class RoutingMode {
+    Mirror,
+    PrimaryOnly,
+    ActiveMonitor,
+};
+
+struct Config {
+    bool enabled = false;
+    RoutingMode routingMode = RoutingMode::Mirror;
+    bool perMonitorFullscreenHide = true;
+    std::vector<std::wstring> enabledDisplays;
+
+    bool operator==(const Config&) const = default;
+};
+
+struct PlacementParams {
+    double canvasWidth = 440.0;
+    double canvasHeight = 320.0;
+    double topOffset = 10.0;
+    bool floating = false;
+    double center = 0.5;
+    double topFraction = 0.015;
+    double gap = 3.0;
+};
+
+struct SecondaryIslandPlan {
+    MonitorInfo monitor;
+    Rect bounds{};
+    bool fullscreenHidden = false;
+    bool routedActive = false;
+    bool visible = false;
+
+    bool operator==(const SecondaryIslandPlan&) const = default;
+};
+
+std::wstring routingModeToString(RoutingMode mode);
+RoutingMode routingModeFromString(const std::wstring& value, bool* valid = nullptr);
+
+unsigned clampDpi(unsigned dpi);
+Config sanitizeConfig(const Config& raw);
+bool displayListContains(const std::vector<std::wstring>& list, const std::wstring& id, const std::wstring& device);
+
+Rect computeMonitorPlacement(const Rect& workArea, unsigned dpi, const PlacementParams& params);
+
+std::vector<SecondaryIslandPlan> planSecondaryIslands(
+    const std::vector<MonitorInfo>& monitors,
+    const std::wstring& primaryMonitorId,
+    const Config& config,
+    const std::wstring& activeMonitorId,
+    const std::map<std::wstring, bool>& fullscreenByMonitorId,
+    const PlacementParams& params);
+
+} // namespace island::multi_monitor
+
+#ifdef _WIN32
+#include <windows.h>
+#include <memory>
+
+namespace island {
+struct Activity;
+struct Frame;
+class Renderer;
+} // namespace island
+
+namespace island::multi_monitor {
+
+std::vector<MonitorInfo> enumeratePhysicalMonitors();
+bool isFullscreenOnMonitor(HMONITOR monitor, HWND ignoredWindow);
+std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors);
+
+class SecondaryHostManager {
+public:
+    SecondaryHostManager();
+    ~SecondaryHostManager();
+
+    SecondaryHostManager(const SecondaryHostManager&) = delete;
+    SecondaryHostManager& operator=(const SecondaryHostManager&) = delete;
+
+    void clearAll();
+    void sync(
+        const Activity& card,
+        const Frame& baseFrame,
+        const Renderer& mainRenderer,
+        HWND primaryWindow,
+        bool primarySuspended,
+        bool forceReset);
+    std::size_t activeWindowCount() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace island::multi_monitor
+#endif

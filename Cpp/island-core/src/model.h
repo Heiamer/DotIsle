@@ -1,6 +1,7 @@
 #pragma once
 #include "store.h"
 #include "extensions.h"
+#include "plugin_cards.h"
 #include "system.h"
 #include "tracking.h"
 #include "notifications.h"
@@ -63,6 +64,8 @@ private:
     Text hydrationDate;
     Tasks tasks;
     Extensions extensions;
+    plugin_cards::Registry pluginCards;
+    void configurePluginCards();
     Text extensionFeedbackId, extensionFeedback;
     ULONGLONG extensionFeedbackUntil = 0;
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};

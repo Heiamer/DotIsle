@@ -374,7 +374,8 @@ func (a *App) island60Page(c *ui.Context, x, y, w float32) float32 {
 	lowerY := a.islandPersistent60(c, &t, x, persistentY, w) + verticalGap
 	a.islandAppearance60(c, &t, x, lowerY, leftW, lowerH)
 	a.islandModules60(c, &t, x+leftW+columnGap, lowerY, rightW, lowerH)
-	return lowerY + lowerH
+	mmY := lowerY + lowerH + verticalGap
+	return a.islandMultiMonitor60(c, &t, x, mmY, w)
 }
 
 // ---------------------------------------------------------------------------

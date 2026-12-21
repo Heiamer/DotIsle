@@ -3,6 +3,7 @@
 #include "renderer.h"
 #include "media.h"
 #include "displays.h"
+#include "multi_monitor.h"
 #include "sources.h"
 #include "activation.h"
 #include <wincodec.h>
@@ -125,6 +126,105 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
     return policy;
 }
 
+static Object normalizeMultiMonitorJson(const Object& raw) {
+    multi_monitor::Config cfg;
+    cfg.enabled = raw.GetNamedBoolean(L"enabled", false);
+    cfg.routingMode = multi_monitor::routingModeFromString(field(raw, L"routingMode", L"Mirror"));
+    cfg.perMonitorFullscreenHide = raw.GetNamedBoolean(L"perMonitorFullscreenHide", true);
+    if (auto arr = raw.TryLookup(L"enabledDisplays"); arr && arr.ValueType() == JsonValueType::Array) {
+        for (auto item : arr.GetArray()) {
+            if (item.ValueType() == JsonValueType::String) {
+                cfg.enabledDisplays.emplace_back(item.GetString());
+            }
+        }
+    }
+    cfg = multi_monitor::sanitizeConfig(cfg);
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"routingMode", str(multi_monitor::routingModeToString(cfg.routingMode)));
+    out.SetNamedValue(L"perMonitorFullscreenHide", flag(cfg.perMonitorFullscreenHide));
+    Array list;
+    for (const auto& id : cfg.enabledDisplays) list.Append(str(id));
+    out.SetNamedValue(L"enabledDisplays", list);
+    return out;
+}
+
+static multi_monitor::Config parseMultiMonitorConfig(const Object& raw) {
+    multi_monitor::Config cfg;
+    cfg.enabled = raw.GetNamedBoolean(L"enabled", false);
+    cfg.routingMode = multi_monitor::routingModeFromString(field(raw, L"routingMode", L"Mirror"));
+    cfg.perMonitorFullscreenHide = raw.GetNamedBoolean(L"perMonitorFullscreenHide", true);
+    if (auto arr = raw.TryLookup(L"enabledDisplays"); arr && arr.ValueType() == JsonValueType::Array) {
+        for (auto item : arr.GetArray()) {
+            if (item.ValueType() == JsonValueType::String) {
+                cfg.enabledDisplays.emplace_back(item.GetString());
+            }
+        }
+    }
+    return multi_monitor::sanitizeConfig(cfg);
+}
+
+static Object normalizePluginCardsJson(const Object& raw, bool strict) {
+    plugin_cards::Config cfg;
+    cfg.enabled = raw.GetNamedBoolean(L"enabled", true);
+    auto rawDir = winrt::to_string(field(raw, L"directory", L""));
+    if (strict) {
+        require(plugin_cards::isSafeDirectoryPath(rawDir), L"插件卡片目录路径不安全");
+    }
+    cfg.directory = rawDir;
+    cfg.maxCards = static_cast<int>(std::lround(raw.GetNamedNumber(L"maxCards", 8.0)));
+    cfg.refreshIntervalMs = static_cast<int>(std::lround(raw.GetNamedNumber(L"refreshIntervalMs", 2000.0)));
+    cfg = plugin_cards::sanitizeConfig(cfg);
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"directory", JsonValue::CreateStringValue(winrt::to_hstring(cfg.directory)));
+    out.SetNamedValue(L"maxCards", num(static_cast<double>(cfg.maxCards)));
+    out.SetNamedValue(L"refreshIntervalMs", num(static_cast<double>(cfg.refreshIntervalMs)));
+    return out;
+}
+
+static Object pluginCardsSnapshotObject(const plugin_cards::Registry& registry) {
+    const auto& cfg = registry.config();
+    const auto& res = registry.lastResult();
+    Object out;
+    out.SetNamedValue(L"enabled", flag(cfg.enabled));
+    out.SetNamedValue(L"directory", JsonValue::CreateStringValue(winrt::to_hstring(registry.activeRoot().string())));
+    out.SetNamedValue(L"maxCards", num(static_cast<double>(cfg.maxCards)));
+    out.SetNamedValue(L"refreshIntervalMs", num(static_cast<double>(cfg.refreshIntervalMs)));
+    out.SetNamedValue(L"discoveredPlugins", num(static_cast<double>(res.discoveredPlugins)));
+    out.SetNamedValue(L"validPlugins", num(static_cast<double>(res.validPlugins)));
+    out.SetNamedValue(L"rejectedPlugins", num(static_cast<double>(res.rejectedPlugins)));
+    Array cards;
+    for (const auto& c : res.cards) {
+        Object row;
+        row.SetNamedValue(L"pluginId", JsonValue::CreateStringValue(winrt::to_hstring(c.pluginId)));
+        row.SetNamedValue(L"pluginName", JsonValue::CreateStringValue(winrt::to_hstring(c.pluginName)));
+        row.SetNamedValue(L"version", JsonValue::CreateStringValue(winrt::to_hstring(c.version)));
+        row.SetNamedValue(L"title", JsonValue::CreateStringValue(winrt::to_hstring(c.title)));
+        row.SetNamedValue(L"subtitle", JsonValue::CreateStringValue(winrt::to_hstring(c.subtitle)));
+        row.SetNamedValue(L"value", JsonValue::CreateStringValue(winrt::to_hstring(c.value)));
+        row.SetNamedValue(L"detail", JsonValue::CreateStringValue(winrt::to_hstring(c.detail)));
+        row.SetNamedValue(L"accentColor", JsonValue::CreateStringValue(winrt::to_hstring(c.accentColor)));
+        row.SetNamedValue(L"icon", JsonValue::CreateStringValue(winrt::to_hstring(c.icon)));
+        if (c.progress.has_value()) row.SetNamedValue(L"progress", num(*c.progress));
+        Array lines;
+        for (const auto& line : c.lines) lines.Append(JsonValue::CreateStringValue(winrt::to_hstring(line)));
+        row.SetNamedValue(L"lines", lines);
+        cards.Append(row);
+    }
+    out.SetNamedValue(L"cards", cards);
+    Array diags;
+    for (const auto& d : res.diagnostics) {
+        Object row;
+        row.SetNamedValue(L"pluginId", JsonValue::CreateStringValue(winrt::to_hstring(d.pluginId)));
+        row.SetNamedValue(L"code", JsonValue::CreateStringValue(winrt::to_hstring(d.code)));
+        row.SetNamedValue(L"message", JsonValue::CreateStringValue(winrt::to_hstring(d.message)));
+        diags.Append(row);
+    }
+    out.SetNamedValue(L"diagnostics", diags);
+    return out;
+}
+
 static Object defaults() {
     auto result = Object::Parse(LR"({
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
@@ -133,6 +233,8 @@ static Object defaults() {
         "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
         "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
         "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
+        "MultiMonitor":{"enabled":false,"routingMode":"Mirror","perMonitorFullscreenHide":true,"enabledDisplays":[]},
+        "PluginCards":{"enabled":true,"directory":"","maxCards":8,"refreshIntervalMs":2000},
         "dockMode":"Top","dragToSideDock":true,
         "sideDock":{"edge":"Left","yRatio":0.45,"expandTrigger":"Click","coverProgressStyle":"Stroke","englishRotate90":true},
         "taskbar":{"autoAvoidIcons":true,"alignMode":"Auto","positionPct":0,"expandTrigger":"Click","showPlayerBadge":true,"coverProgressStyle":"Stroke","noLyricDisplay":{"searching":"Title","instrumental":"Title","notFound":"Title","customText":"","hideSearchingHint":false}},
@@ -226,6 +328,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                 auto spring = motion.GetNamedObject(L"Spring",Object{});
                 for (auto key : {L"Radius",L"Duration",L"CollapseDuration"}) if (motion.HasKey(key)) { try { motion.GetNamedNumber(key); } catch (...) { motion.Remove(key); } }
                 for (auto key : {L"Stiffness",L"Damping",L"Mass"}) if (spring.HasKey(key)) { try { spring.GetNamedNumber(key); } catch (...) { spring.Remove(key); } }
+                config.SetNamedValue(L"MultiMonitor", normalizeMultiMonitorJson(config.GetNamedObject(L"MultiMonitor", Object{})));
+                config.SetNamedValue(L"PluginCards", normalizePluginCardsJson(config.GetNamedObject(L"PluginCards", Object{}), false));
             }
         } catch (...) {
             invalidSettings = true;
@@ -239,6 +343,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         catch (const wchar_t* message) { error = message; }
     }
     extensions.load(directory);
+    configurePluginCards();
+    pluginCards.refresh(GetTickCount64(), true);
     focus.load(directory);
     tasks.load(directory);
     stats.load(directory,tasks.today);
@@ -382,6 +488,18 @@ bool Model::configure(View command,const Object& value) {
             if (key==L"LocalFolders") next.SetNamedValue(L"LocalFoldersConfigured",flag(true));
         }
         else if (key==L"Display") data = str(clean(Text(data.GetString()),256));
+        else if (key==L"MultiMonitor") {
+            auto mm = data.GetObject();
+            bool validMode = true;
+            if (mm.HasKey(L"routingMode")) {
+                multi_monitor::routingModeFromString(field(mm, L"routingMode", L""), &validMode);
+                require(validMode, L"多屏路由模式无效");
+            }
+            data = normalizeMultiMonitorJson(mm);
+        }
+        else if (key==L"PluginCards") {
+            data = normalizePluginCardsJson(data.GetObject(), true);
+        }
         else if (key==L"TransportTheme") data = str(transportTheme(data.GetString()));
         else if (key==L"MusicExpandedLayout") {
             auto ml = data.GetString();
@@ -565,7 +683,22 @@ bool Model::configure(View command,const Object& value) {
         system.poll(false);
     }
     if (config.GetNamedBoolean(L"PauseNotifications") && noticeKind==L"notificationPreview") noticeUntil = 0;
+    if (setting == L"PluginCards") {
+        configurePluginCards();
+        pluginCards.refresh(GetTickCount64(), true);
+    }
     return true;
+}
+
+void Model::configurePluginCards() {
+    auto raw = config.GetNamedObject(L"PluginCards", Object{});
+    plugin_cards::Config cfg;
+    cfg.enabled = raw.GetNamedBoolean(L"enabled", true);
+    cfg.directory = winrt::to_string(field(raw, L"directory", L""));
+    cfg.maxCards = static_cast<int>(std::lround(raw.GetNamedNumber(L"maxCards", 8.0)));
+    cfg.refreshIntervalMs = static_cast<int>(std::lround(raw.GetNamedNumber(L"refreshIntervalMs", 2000.0)));
+    const Path defaultDir = directory.empty() ? Path{} : (directory / L"PluginCards");
+    pluginCards.configure(defaultDir, cfg);
 }
 
 static Text centerEnvironment(const Settings& server) {
@@ -852,6 +985,7 @@ void Model::publish(bool animate) {
     }
     next.topmost = config.GetNamedBoolean(L"AlwaysOnTop");
     next.display = field(config,L"Display");
+    next.multiMonitor = parseMultiMonitorConfig(config.GetNamedObject(L"MultiMonitor", Object{}));
     next.floating = config.GetNamedBoolean(L"Floating");
     next.dockMode = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
     if (next.dockMode != L"Top" && next.dockMode != L"Side" && next.dockMode != L"Taskbar") next.dockMode = L"Top";
@@ -1130,6 +1264,8 @@ void Model::publish(bool animate) {
 
 void Model::snapshot(const Object& state) {
     extensions.snapshot(state);
+    pluginCards.refresh(GetTickCount64(), false);
+    state.SetNamedValue(L"pluginCards", pluginCardsSnapshotObject(pluginCards));
     if (!centerSettings) {
         Object settings;
         for (auto pair : config) settings.SetNamedValue(pair.Key(),pair.Value());
@@ -1508,6 +1644,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     if (command == L"apiDisplayChoice") {
         extensions.chooseDisplay(value, response);
         response.SetNamedValue(L"message", str(L"已记录选项"));
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"pluginCardsRefresh") {
+        configurePluginCards();
+        pluginCards.refresh(GetTickCount64(), true);
+        response.SetNamedValue(L"pluginCards", pluginCardsSnapshotObject(pluginCards));
+        publish(false);
         SetEvent(server.wake.value);
         return;
     }
