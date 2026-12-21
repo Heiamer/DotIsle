@@ -1,4 +1,5 @@
 #include "calendar_sync.h"
+#include "calendar_duration.h"
 
 #include <cmath>
 #include <cstdio>
@@ -475,6 +476,100 @@ void testWebcalNormalizationAndLocalIcsFileSource() {
     std::filesystem::remove_all(tmpDir, ec);
 }
 
+void testIcsDurationOverflowAndEdgeCases() {
+    int64_t sec = 0;
+
+    // 1. 合法正向与负向持续时间
+    CHECK(parseIcsDuration("PT45M", sec) && sec == 45 * 60);
+    CHECK(parseIcsDuration("PT30M", sec) && sec == 30 * 60);
+    CHECK(parseIcsDuration("P1D", sec) && sec == 86400);
+    CHECK(parseIcsDuration("P2W", sec) && sec == 2 * 7 * 86400);
+    CHECK(parseIcsDuration("P1DT2H30M15S", sec) && sec == 86400 + 2 * 3600 + 30 * 60 + 15);
+    CHECK(parseIcsDuration("+PT1H", sec) && sec == 3600);
+    CHECK(parseIcsDuration("-PT15M", sec) && sec == -900);
+    CHECK(parseIcsDuration("PT0S", sec) && sec == 0);
+    CHECK(parseIcsDuration("-PT0S", sec) && sec == 0);
+    CHECK(parseIcsDuration("  \tp1dt2h\r\n", sec) && sec == 86400 + 2 * 3600);
+
+    // 2. 精确安全上限边界（kMaxIcsDurationSeconds = 1000 * 366 * 86400 = 52285W + 5D）
+    CHECK(parseIcsDuration("P52285W5D", sec) && sec == kMaxIcsDurationSeconds);
+    CHECK(parseIcsDuration("-P52285W5D", sec) && sec == -kMaxIcsDurationSeconds);
+
+    // 3. 溢出与超长重复片段必须严格拒绝，且不得篡改 outSec（零伪造回退）
+    const int64_t kSentinel = -123456789LL;
+    auto expectReject = [&](std::string_view input) {
+        int64_t out = kSentinel;
+        CHECK(!parseIcsDuration(input, out));
+        CHECK(out == kSentinel);
+    };
+
+    // 16,000 个 999999999W 重复拼接（原实现触发有符号 64 位整数溢出 UB 并回绕为负数）
+    std::string maliciousRepeat = "P";
+    maliciousRepeat.reserve(1 + 16000 * 10);
+    for (int i = 0; i < 16000; ++i) {
+        maliciousRepeat += "999999999W";
+    }
+    expectReject(maliciousRepeat);
+
+    // 单项乘法越界 / 累加越界 / 超大数字
+    expectReject("P999999999W");
+    expectReject("P52286W");
+    expectReject("P52285W6D");
+    expectReject("P52285W5DT1S");
+    expectReject("-P52285W5DT1S");
+    expectReject("PT999999999999999999999999S");
+    expectReject("P999999999999999999D");
+
+    // 4. 空串、符号异常、重复单位、重复/孤立 T 及非法单位必须拒绝
+    expectReject("");
+    expectReject("   \t\r\n");
+    expectReject("P");
+    expectReject("+P");
+    expectReject("-P");
+    expectReject("PT");
+    expectReject("P1DT");
+    expectReject("PT1HT2M");
+    expectReject("P1W1W");
+    expectReject("P1D2D");
+    expectReject("PT1H2H");
+    expectReject("PT1M2M");
+    expectReject("PT1S2S");
+    expectReject("--PT1M");
+    expectReject("+-PT1M");
+    expectReject("-+PT1M");
+    expectReject("PT-1M");
+    expectReject("PT+1M");
+    expectReject("P1H");
+    expectReject("PT1D");
+    expectReject("PT1W");
+    expectReject("P1Y");
+    expectReject("P1X");
+    expectReject("PT1M2");
+    expectReject("1D");
+
+    // 5. 端到端 ICS 解析：恶意溢出 DURATION 不触发 UB，也不回绕为负时长
+    const int64_t dayStartUtc = 1781481600; // 2026-06-15 00:00:00Z
+    std::string maliciousIcs =
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:evt-overflow-dur\r\n"
+        "SUMMARY:Overflow Duration Event\r\n"
+        "DTSTART:20260615T010000Z\r\n"
+        "DURATION:" + maliciousRepeat + "\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n";
+    std::string err;
+    auto events = parseIcsEvents(maliciousIcs, "src-overflow", "SecTest", dayStartUtc, dayStartUtc + 86400, &err);
+    CHECK(err.empty());
+    CHECK(events.size() == 1);
+    if (events.size() == 1) {
+        // 溢出 DURATION 被安全拒绝后未采纳非法值，不会产生负时长或回绕 endSec
+        CHECK(events[0].startSec == dayStartUtc + 3600);
+        CHECK(events[0].endSec == events[0].startSec);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -484,6 +579,7 @@ int main() {
     testRruleExdateAndRecurrenceId();
     testCalDavXmlAndCountdownLifecycle();
     testWebcalNormalizationAndLocalIcsFileSource();
+    testIcsDurationOverflowAndEdgeCases();
     std::printf("calendar_sync_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }

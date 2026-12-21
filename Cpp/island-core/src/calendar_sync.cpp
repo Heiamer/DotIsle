@@ -1,4 +1,5 @@
 #include "calendar_sync.h"
+#include "calendar_duration.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -354,6 +355,17 @@ std::vector<std::string> systemDnsResolve(const std::string& host, std::string* 
     return ips;
 }
 
+void zeroString(std::string& s) {
+    if (s.empty()) return;
+#ifdef _WIN32
+    SecureZeroMemory(s.data(), s.size());
+#else
+    volatile char* p = s.data();
+    for (size_t i = 0; i < s.size(); ++i) p[i] = '\0';
+#endif
+    s.clear();
+}
+
 #ifdef _WIN32
 std::wstring utf8ToWide(std::string_view s) {
     if (s.empty()) return {};
@@ -373,17 +385,6 @@ std::string wideToUtf8(std::wstring_view w) {
     return out;
 }
 
-void zeroString(std::string& s) {
-    if (s.empty()) return;
-#ifdef _WIN32
-    SecureZeroMemory(s.data(), s.size());
-#else
-    volatile char* p = s.data();
-    for (size_t i = 0; i < s.size(); ++i) p[i] = '\0';
-#endif
-    s.clear();
-}
-
 void zeroWString(std::wstring& s) {
     if (s.empty()) return;
 #ifdef _WIN32
@@ -395,8 +396,50 @@ void zeroWString(std::wstring& s) {
     s.clear();
 }
 
-struct WinHttpSsrfGuard {
+// 严格单所有权 WinHTTP 请求句柄守卫：
+// 防止 SSRF 回调关闭句柄后外层再次调用 WinHttpSetStatusCallback 或析构二次 WinHttpCloseHandle。
+struct WinHttpRequestGuard {
+    std::atomic<HINTERNET> handle{nullptr};
     std::atomic<bool> blocked{false};
+
+    explicit WinHttpRequestGuard(HINTERNET h) noexcept : handle(h) {}
+    ~WinHttpRequestGuard() noexcept { closeOnce(); }
+
+    WinHttpRequestGuard(const WinHttpRequestGuard&) = delete;
+    WinHttpRequestGuard& operator=(const WinHttpRequestGuard&) = delete;
+
+    HINTERNET get() const noexcept {
+        return handle.load(std::memory_order_acquire);
+    }
+
+    explicit operator bool() const noexcept {
+        return get() != nullptr;
+    }
+
+    bool closeOnce() noexcept {
+        HINTERNET h = handle.exchange(nullptr, std::memory_order_acq_rel);
+        if (h != nullptr) {
+            WinHttpCloseHandle(h);
+            return true;
+        }
+        return false;
+    }
+
+    void clearCallbackIfOpen() noexcept {
+        HINTERNET h = handle.load(std::memory_order_acquire);
+        if (h != nullptr) {
+            WinHttpSetStatusCallback(h, nullptr, 0, 0);
+        }
+    }
+
+    void abortForSsrf(HINTERNET callbackHandle) noexcept {
+        blocked.store(true, std::memory_order_release);
+        HINTERNET expected = callbackHandle;
+        if (expected != nullptr &&
+            handle.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            WinHttpCloseHandle(expected);
+        }
+    }
 };
 
 void CALLBACK winHttpSsrfCallback(
@@ -408,14 +451,13 @@ void CALLBACK winHttpSsrfCallback(
     if (dwInternetStatus != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER || dwContext == 0 || !lpvStatusInformation) {
         return;
     }
-    auto* guard = reinterpret_cast<WinHttpSsrfGuard*>(dwContext);
+    auto* guard = reinterpret_cast<WinHttpRequestGuard*>(dwContext);
     size_t wlen = dwStatusInformationLength / sizeof(wchar_t);
     std::wstring_view ipWide(reinterpret_cast<const wchar_t*>(lpvStatusInformation), wlen);
     while (!ipWide.empty() && ipWide.back() == L'\0') ipWide.remove_suffix(1);
     std::string ipUtf8 = wideToUtf8(ipWide);
     if (ipUtf8.empty() || !isPublicIpAddress(ipUtf8)) {
-        guard->blocked.store(true, std::memory_order_release);
-        WinHttpCloseHandle(hInternet);
+        guard->abortForSsrf(hInternet);
     }
 }
 
@@ -450,7 +492,7 @@ HttpResponse winHttpRequest(
         return resp;
     }
 
-    island::UniqueWinHttp req(WinHttpOpenRequest(
+    WinHttpRequestGuard req(WinHttpOpenRequest(
         connect.get(),
         wMethod.c_str(),
         wPath.c_str(),
@@ -464,8 +506,14 @@ HttpResponse winHttpRequest(
     }
 
     // 建连瞬间二次校验实际对端 IP，彻底封堵 DNS Rebinding TOCTOU 绕过
-    WinHttpSsrfGuard ssrfGuard;
-    WinHttpSetStatusCallback(req.get(), winHttpSsrfCallback, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, 0);
+    if (WinHttpSetStatusCallback(
+            req.get(),
+            winHttpSsrfCallback,
+            WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER,
+            0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+        resp.error = "初始化 SSRF 状态回调失败";
+        return resp;
+    }
 
     // 禁用自动重定向，确保每一跳重定向都重新执行 HTTPS + SSRF/DNS 校验。
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
@@ -491,10 +539,10 @@ HttpResponse winHttpRequest(
         bodyPtr,
         bodyLen,
         bodyLen,
-        reinterpret_cast<DWORD_PTR>(&ssrfGuard));
+        reinterpret_cast<DWORD_PTR>(&req));
     zeroWString(headerBlock);
-    WinHttpSetStatusCallback(req.get(), nullptr, 0, 0);
-    if (ssrfGuard.blocked.load(std::memory_order_acquire)) {
+    req.clearCallbackIfOpen();
+    if (req.blocked.load(std::memory_order_acquire)) {
         resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
         return resp;
     }
@@ -777,53 +825,6 @@ bool parseIcsTimestamp(
     out.allDay = false;
     out.tzOffsetSec = offset;
     out.epochSec = civilSec - offset;
-    return true;
-}
-
-bool parseIcsDuration(std::string_view raw, int64_t& outSec) {
-    std::string s = asciiUpper(trimAscii(raw));
-    if (s.empty()) return false;
-    bool negative = false;
-    size_t idx = 0;
-    if (s[idx] == '+') {
-        ++idx;
-    } else if (s[idx] == '-') {
-        negative = true;
-        ++idx;
-    }
-    if (idx >= s.size() || s[idx] != 'P') return false;
-    ++idx;
-    if (idx >= s.size()) return false;
-
-    bool inTime = false;
-    int64_t total = 0;
-    bool sawAny = false;
-    while (idx < s.size()) {
-        if (s[idx] == 'T') {
-            inTime = true;
-            ++idx;
-            continue;
-        }
-        size_t numStart = idx;
-        while (idx < s.size() && std::isdigit(static_cast<unsigned char>(s[idx]))) ++idx;
-        if (idx == numStart || idx >= s.size()) return false;
-        int val = 0;
-        if (!parseUnsignedInt(std::string_view(s).substr(numStart, idx - numStart), val)) return false;
-        char unit = s[idx++];
-        sawAny = true;
-        if (!inTime) {
-            if (unit == 'W') total += static_cast<int64_t>(val) * 7 * kSecondsPerDay;
-            else if (unit == 'D') total += static_cast<int64_t>(val) * kSecondsPerDay;
-            else return false;
-        } else {
-            if (unit == 'H') total += static_cast<int64_t>(val) * kSecondsPerHour;
-            else if (unit == 'M') total += static_cast<int64_t>(val) * kSecondsPerMinute;
-            else if (unit == 'S') total += static_cast<int64_t>(val);
-            else return false;
-        }
-    }
-    if (!sawAny) return false;
-    outSec = negative ? -total : total;
     return true;
 }
 
