@@ -1565,7 +1565,7 @@ struct Host {
             settings.worker.join();
         }
         media.reset();
-        renderer.SuspendRenderer();
+        renderer.ResetRenderer();
         if (window) {
             if (clipboardListening) {
                 RemoveClipboardFormatListener(window);
@@ -2915,6 +2915,7 @@ int run(bool standalone) noexcept {
     } catch (HRESULT result) { error = result; }
       catch (const winrt::hresult_error& exception) { error = exception.code(); }
       catch (...) { error = E_FAIL; }
+    Renderer::shutdownThreadDispatcherQueue();
     if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
     if (FAILED(error)) {

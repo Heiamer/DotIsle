@@ -39,6 +39,10 @@ using Microsoft::WRL::ComPtr;
 using namespace D2D1;
 namespace fs = std::filesystem;
 
+namespace {
+thread_local winrt::Windows::System::DispatcherQueueController g_threadDqController{nullptr};
+}
+
 struct Renderer::Device {
     ComPtr<ID3D11Device> gpu;
     ComPtr<IDCompositionDevice> composition;
@@ -410,8 +414,7 @@ struct Renderer::Resources {
     }
 
     static bool ensureThreadDispatcherQueue() {
-        thread_local winrt::Windows::System::DispatcherQueueController dqController{nullptr};
-        if (dqController) return true;
+        if (g_threadDqController) return true;
         if (winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) return true;
         HMODULE mod = LoadLibraryW(L"CoreMessaging.dll");
         if (!mod) return false;
@@ -424,8 +427,8 @@ struct Renderer::Resources {
         opts.apartmentType = DQTAT_COM_NONE;
         ABI::Windows::System::IDispatcherQueueController* raw = nullptr;
         if (FAILED(fn(opts, &raw)) || !raw) return false;
-        winrt::attach_abi(dqController, raw);
-        return static_cast<bool>(dqController);
+        winrt::attach_abi(g_threadDqController, raw);
+        return static_cast<bool>(g_threadDqController);
     }
 
     void updateWucBackdrop(bool visible, float xDp, float yDp, float wDp, float hDp, float radiusDp) {
@@ -626,11 +629,23 @@ struct Renderer::Resources {
         check(dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(),Point2F(1,0)),gradient.Get(),&fill));
     }
 
-    ~Resources() {
+    ~Resources() noexcept {
         if (dc) dc->SetTarget(nullptr);
         if (visual) visual->SetContent(nullptr);
         if (target) target->SetRoot(nullptr);
         if (composition) composition->Commit();
+        try {
+            if (wucTarget) wucTarget.Root(nullptr);
+            wucBackdropGeom = nullptr;
+            wucBackdropVisual = nullptr;
+            wucContentVisual = nullptr;
+            wucRoot = nullptr;
+            wucTarget = nullptr;
+            if (wucCompositor) {
+                wucCompositor.Close();
+                wucCompositor = nullptr;
+            }
+        } catch (...) {}
     }
 
     ComPtr<ID2D1Bitmap1> loadBitmap(const fs::path& path,UINT size) {
@@ -4950,6 +4965,31 @@ void Renderer::ResetRenderer() {
     resources.reset();
     retainedDevice.reset();
     paused = false;
+}
+void Renderer::shutdownThreadDispatcherQueue() noexcept {
+    auto controller = std::move(g_threadDqController);
+    g_threadDqController = nullptr;
+    if (!controller) return;
+    try {
+        auto async = controller.ShutdownQueueAsync();
+        const ULONGLONG deadline = GetTickCount64() + 1000ULL;
+        while (async && async.Status() == winrt::Windows::Foundation::AsyncStatus::Started) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (async.Status() != winrt::Windows::Foundation::AsyncStatus::Started) break;
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline) break;
+            const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(20ULL, deadline - now));
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, waitMs, QS_ALLINPUT);
+        }
+        async = nullptr;
+    } catch (...) {}
+    try {
+        controller = nullptr;
+    } catch (...) {}
 }
 void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float surfaceWidth,float surfaceHeight) {
     if ((!anchor || !anchor->resources) && !retainedDevice) retainedDevice = std::make_unique<Device>();
