@@ -109,7 +109,29 @@ struct Notifications::Listener {
     }
 };
 
-static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName, std::wstring& settingKey) {
+static int64_t realEpochMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+static bool imPlatformEnabledInConfig(const Object& config, im::ImPlatform platform) {
+    if (config.HasKey(L"ImAggregator") && config.Lookup(L"ImAggregator").ValueType() == JsonValueType::Object) {
+        auto imObj = config.GetNamedObject(L"ImAggregator");
+        if (!imObj.GetNamedBoolean(L"enabled", true)) return false;
+        auto key = im::platformKey(platform);
+        if (imObj.HasKey(key) && imObj.Lookup(key).ValueType() == JsonValueType::Boolean) {
+            return imObj.GetNamedBoolean(key);
+        }
+        return true;
+    }
+    auto legacyKey = im::platformLegacySettingKey(platform);
+    if (!legacyKey.empty() && config.HasKey(legacyKey)) {
+        return config.GetNamedBoolean(legacyKey);
+    }
+    return true;
+}
+
+static bool identifyImExe(HWND hwnd, im::ImPlatform& platform, std::wstring& appId, std::wstring& appName, std::wstring& windowTitle) {
     if (!hwnd) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -122,31 +144,25 @@ static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName,
     CloseHandle(proc);
     if (!ok || len == 0) return false;
     std::wstring full(path, len);
+    platform = im::identifyPlatform(full);
+    if (platform == im::ImPlatform::Unknown) return false;
     auto slash = full.find_last_of(L"\\/");
-    std::wstring file = slash == std::wstring::npos ? full : full.substr(slash + 1);
-    std::ranges::transform(file, file.begin(), towlower);
-    if (file == L"wechat.exe" || file == L"weixin.exe") {
-        appId = L"WeChat"; appName = L"微信"; settingKey = L"WeChatMessageHintsEnabled"; return true;
-    }
-    if (file == L"wxwork.exe") {
-        appId = L"WXWork"; appName = L"企业微信"; settingKey = L"WeComMessageHintsEnabled"; return true;
-    }
-    if (file == L"feishu.exe" || file == L"lark.exe") {
-        appId = L"Feishu"; appName = L"飞书"; settingKey = L"FeishuMessageHintsEnabled"; return true;
-    }
-    if (file == L"dingtalk.exe") {
-        appId = L"DingTalk"; appName = L"钉钉"; settingKey = L"DingTalkMessageHintsEnabled"; return true;
-    }
-    return false;
+    appId = (slash == std::wstring::npos) ? full : full.substr(slash + 1);
+    appName = std::wstring(im::platformDisplayName(platform));
+    wchar_t titleBuf[256]{};
+    int titleLen = GetWindowTextW(hwnd, titleBuf, ARRAYSIZE(titleBuf));
+    windowTitle = (titleLen > 0) ? std::wstring(titleBuf, static_cast<size_t>(titleLen)) : std::wstring{};
+    return true;
 }
 
 Notifications::Notifications() = default;
 Notifications::~Notifications() = default;
 
 void Notifications::stop() {
-    if (!listener && !retry && queue.empty() && access==L"off") return;
+    if (!listener && !retry && queue.empty() && imSignals.empty() && access==L"off") return;
     listener.reset();
     queue.clear();
+    imSignals.clear();
     access = L"off";
     message = L"应用通知已暂停";
     retry = 0;
@@ -216,19 +232,20 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
     if (!listener) {
         try { listener = std::make_unique<Listener>(); } catch (...) {}
     }
-    // 1. 优先消费 Windows 任务栏闪烁信号（HSHELL_FLASH = 0x8006），支持微信 / 企业微信 / 飞书 / 钉钉免 MSIX 消息提醒
+    // 1. 优先消费 Windows 任务栏闪烁信号（HSHELL_FLASH = 0x8006），支持 6 大 IM 平台 + 企业微信免 MSIX 提醒与聚合
     if (listener && listener->shellWindow) {
         MSG msg{};
         for (int i = 0; i < 64 && PeekMessageW(&msg, listener->shellWindow, 0, 0, PM_REMOVE); ++i) {
             if (msg.message == listener->shellMessage && msg.wParam == 0x8006) {
                 HWND target = reinterpret_cast<HWND>(msg.lParam);
-                std::wstring imId, imName, imKey;
-                if (identifyImExe(target, imId, imName, imKey)) {
-                    bool enabled = config.HasKey(imKey) && config.GetNamedBoolean(imKey);
+                im::ImPlatform platform = im::ImPlatform::Unknown;
+                std::wstring imId, imName, winTitle;
+                if (identifyImExe(target, platform, imId, imName, winTitle)) {
+                    bool enabled = imPlatformEnabledInConfig(config, platform);
                     bool fg = (GetForegroundWindow() == target);
                     auto it = listener->lastImEmit.find(imId);
-                    bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);
-                    if (enabled && !fg && cooled && queue.size() < 8 && allows(config, imId, imName)) {
+                    bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 2000);
+                    if (enabled && !fg && cooled && imSignals.size() < 32 && allows(config, imId, imName)) {
                         if (listener->lastImEmit.size() > 128) {
                             for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
                                 if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
@@ -236,12 +253,14 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                             }
                         }
                         listener->lastImEmit[imId] = now;
-                        Activity card;
-                        card.card = Card::notice;
-                        card.id = imId;
-                        card.title = imName;
-                        card.detail = L"有新消息";
-                        queue.push_back(std::move(card));
+                        im::ImRawEvent ev;
+                        ev.platform = platform;
+                        ev.appId = imId;
+                        ev.appName = imName;
+                        ev.windowTitle = winTitle;
+                        ev.timestampMs = realEpochMs();
+                        ev.windowHandle = reinterpret_cast<uintptr_t>(target);
+                        imSignals.push_back(std::move(ev));
                     }
                 }
             }
@@ -298,6 +317,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 card.id = source;
                 card.title = label;
                 card.detail = L"收到一条新通知";
+                Text toastTitle, toastBody;
                 try {
                     if (auto visual = item.Notification().Visual()) {
                         if (auto binding = visual.GetBinding(KnownNotificationBindings::ToastGeneric())) {
@@ -306,6 +326,12 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                             for (unsigned t = 0; t < std::min(3u, texts.Size()); ++t) {
                                 auto piece = clean(Text(texts.GetAt(t).Text()), 120);
                                 if (piece.empty()) continue;
+                                if (t == 0) {
+                                    toastTitle = piece;
+                                } else {
+                                    if (!toastBody.empty()) toastBody += L" · ";
+                                    toastBody += piece;
+                                }
                                 if (!summary.empty()) summary += L" · ";
                                 summary += piece;
                             }
@@ -319,7 +345,25 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                         }
                     }
                 } catch (...) {}
-                queue.push_back(std::move(card));
+                auto imPlat = im::identifyPlatform(source, label);
+                if (imPlat != im::ImPlatform::Unknown && imPlatformEnabledInConfig(config, imPlat) && imSignals.size() < 32) {
+                    auto createdSys = winrt::clock::to_sys(item.CreationTime());
+                    int64_t createdMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        createdSys.time_since_epoch()).count();
+                    im::ImRawEvent ev;
+                    ev.platform = imPlat;
+                    ev.appId = source;
+                    ev.appName = label;
+                    ev.sender = toastTitle;
+                    ev.toastBody = toastBody;
+                    ev.timestampMs = createdMs > 0 ? createdMs : realEpochMs();
+                    imSignals.push_back(std::move(ev));
+                    if (!card.value.empty()) {
+                        queue.push_back(std::move(card));
+                    }
+                } else {
+                    queue.push_back(std::move(card));
+                }
             } catch (const winrt::hresult_error&) {} catch (const wchar_t*) {}
         }
         listener->seen.swap(current);

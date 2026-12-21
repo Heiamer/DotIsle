@@ -125,6 +125,73 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
     return policy;
 }
 
+static im::ImConfig imConfigFromSettings(const Object& config) {
+    im::ImConfig cfg;
+    if (config.HasKey(L"WeChatMessageHintsEnabled")) cfg.wechat = config.GetNamedBoolean(L"WeChatMessageHintsEnabled", cfg.wechat);
+    if (config.HasKey(L"WeComMessageHintsEnabled")) cfg.wecom = config.GetNamedBoolean(L"WeComMessageHintsEnabled", cfg.wecom);
+    if (config.HasKey(L"FeishuMessageHintsEnabled")) cfg.feishu = config.GetNamedBoolean(L"FeishuMessageHintsEnabled", cfg.feishu);
+    if (config.HasKey(L"DingTalkMessageHintsEnabled")) cfg.dingtalk = config.GetNamedBoolean(L"DingTalkMessageHintsEnabled", cfg.dingtalk);
+    if (config.HasKey(L"ImAggregator") && config.Lookup(L"ImAggregator").ValueType() == JsonValueType::Object) {
+        auto o = config.GetNamedObject(L"ImAggregator");
+        cfg.enabled = o.GetNamedBoolean(L"enabled", cfg.enabled);
+        cfg.uiaReadBody = o.GetNamedBoolean(L"uiaReadBody", cfg.uiaReadBody);
+        cfg.wechat = o.GetNamedBoolean(L"wechat", cfg.wechat);
+        cfg.qq = o.GetNamedBoolean(L"qq", cfg.qq);
+        cfg.discord = o.GetNamedBoolean(L"discord", cfg.discord);
+        cfg.telegram = o.GetNamedBoolean(L"telegram", cfg.telegram);
+        cfg.dingtalk = o.GetNamedBoolean(L"dingtalk", cfg.dingtalk);
+        cfg.feishu = o.GetNamedBoolean(L"feishu", cfg.feishu);
+        cfg.wecom = o.GetNamedBoolean(L"wecom", cfg.wecom);
+        cfg.dedupeWindowSeconds = static_cast<int>(o.GetNamedNumber(L"dedupeWindowSeconds", cfg.dedupeWindowSeconds));
+        cfg.uiaTimeoutMs = static_cast<int>(o.GetNamedNumber(L"uiaTimeoutMs", cfg.uiaTimeoutMs));
+    }
+    cfg.normalize();
+    return cfg;
+}
+
+static Object imConfigToJson(const im::ImConfig& cfg) {
+    Object o;
+    o.SetNamedValue(L"enabled", flag(cfg.enabled));
+    o.SetNamedValue(L"uiaReadBody", flag(cfg.uiaReadBody));
+    o.SetNamedValue(L"wechat", flag(cfg.wechat));
+    o.SetNamedValue(L"qq", flag(cfg.qq));
+    o.SetNamedValue(L"discord", flag(cfg.discord));
+    o.SetNamedValue(L"telegram", flag(cfg.telegram));
+    o.SetNamedValue(L"dingtalk", flag(cfg.dingtalk));
+    o.SetNamedValue(L"feishu", flag(cfg.feishu));
+    o.SetNamedValue(L"wecom", flag(cfg.wecom));
+    o.SetNamedValue(L"dedupeWindowSeconds", num(cfg.dedupeWindowSeconds));
+    o.SetNamedValue(L"uiaTimeoutMs", num(cfg.uiaTimeoutMs));
+    return o;
+}
+
+static Object imSnapshotToJson(const im::ImSnapshot& snap) {
+    Object o;
+    o.SetNamedValue(L"settings", imConfigToJson(snap.config));
+    o.SetNamedValue(L"totalUnread", num(snap.totalUnread));
+    o.SetNamedValue(L"uiaStatus", str(im::uiaStatusKey(snap.uiaLastStatus)));
+    o.SetNamedValue(L"uiaReason", str(snap.uiaLastReason));
+    Array list;
+    for (const auto& c : snap.conversations) {
+        Object item;
+        item.SetNamedValue(L"id", str(c.id));
+        item.SetNamedValue(L"platform", str(c.platformKey));
+        item.SetNamedValue(L"platformName", str(c.platformName));
+        item.SetNamedValue(L"sender", str(c.sender));
+        item.SetNamedValue(L"body", str(c.body));
+        item.SetNamedValue(L"bodySource", str(im::bodySourceKey(c.bodySource)));
+        item.SetNamedValue(L"uiaStatus", str(im::uiaStatusKey(c.uiaStatus)));
+        item.SetNamedValue(L"uiaReason", str(c.uiaReason));
+        item.SetNamedValue(L"unreadCount", num(c.unreadCount));
+        item.SetNamedValue(L"timestampMs", num(static_cast<double>(c.lastTimestampMs)));
+        item.SetNamedValue(L"appId", str(c.appId));
+        item.SetNamedValue(L"canFocus", flag(c.canFocus));
+        list.Append(item);
+    }
+    o.SetNamedValue(L"conversations", list);
+    return o;
+}
+
 static Object defaults() {
     auto result = Object::Parse(LR"({
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
@@ -155,6 +222,7 @@ static Object defaults() {
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
         "DesktopWidgets":[],
+        "ImAggregator":{"enabled":true,"uiaReadBody":false,"wechat":true,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350},
         "WeChatMessageHintsEnabled":true,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
         "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
@@ -226,6 +294,12 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                 auto spring = motion.GetNamedObject(L"Spring",Object{});
                 for (auto key : {L"Radius",L"Duration",L"CollapseDuration"}) if (motion.HasKey(key)) { try { motion.GetNamedNumber(key); } catch (...) { motion.Remove(key); } }
                 for (auto key : {L"Stiffness",L"Damping",L"Mass"}) if (spring.HasKey(key)) { try { spring.GetNamedNumber(key); } catch (...) { spring.Remove(key); } }
+                // 5.6.2 升级兼容：若旧 settings.json 缺少 ImAggregator，自动结合旧 *MessageHintsEnabled 布尔键补全默认值
+                if (!stored.HasKey(L"ImAggregator")) {
+                    config.Remove(L"ImAggregator");
+                }
+                auto migratedIm = imConfigFromSettings(config);
+                config.SetNamedValue(L"ImAggregator", imConfigToJson(migratedIm));
             }
         } catch (...) {
             invalidSettings = true;
@@ -233,6 +307,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             error = L"settings.json 读取失败，原文件已保留";
         }
     }
+    imAggregator.configure(imConfigFromSettings(config));
     server.mediaPolicy.store(policyOf(config));
     if (server.media && !testPipe()) {
         try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
@@ -1392,6 +1467,7 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"notificationVisible",flag((noticeKind==L"notificationPreview" || noticeKind==L"notice") && server.visible));
     state.SetNamedValue(L"notificationState",notifications.status());
     state.SetNamedValue(L"notificationHistory",notifications.list());
+    state.SetNamedValue(L"imMessages",imSnapshotToJson(imAggregator.snapshot()));
     auto historyError = notifications.history.error.empty() ? notifications.failure : notifications.history.error;
     state.SetNamedValue(L"historyError",historyError.empty() ? nil() : str(historyError));
     state.SetNamedValue(L"capsuleAlertVisible",flag((noticeKind==L"devicePreview" || noticeKind==L"device") && server.visible));
@@ -1775,6 +1851,92 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else {
             response.SetNamedValue(L"activated",flag(activateApplication(source)));
         }
+        return;
+    } else if (command==L"imConfigure") {
+        require(!invalidSettings,L"设置文件异常，原文件已保留");
+        auto next = Object::Parse(config.Stringify());
+        auto cfg = imConfigFromSettings(next);
+        if (value.HasKey(L"enabled")) cfg.enabled = value.GetNamedBoolean(L"enabled");
+        if (value.HasKey(L"uiaReadBody")) cfg.uiaReadBody = value.GetNamedBoolean(L"uiaReadBody");
+        if (value.HasKey(L"wechat")) cfg.wechat = value.GetNamedBoolean(L"wechat");
+        if (value.HasKey(L"qq")) cfg.qq = value.GetNamedBoolean(L"qq");
+        if (value.HasKey(L"discord")) cfg.discord = value.GetNamedBoolean(L"discord");
+        if (value.HasKey(L"telegram")) cfg.telegram = value.GetNamedBoolean(L"telegram");
+        if (value.HasKey(L"dingtalk")) cfg.dingtalk = value.GetNamedBoolean(L"dingtalk");
+        if (value.HasKey(L"feishu")) cfg.feishu = value.GetNamedBoolean(L"feishu");
+        if (value.HasKey(L"wecom")) cfg.wecom = value.GetNamedBoolean(L"wecom");
+        if (value.HasKey(L"dedupeWindowSeconds")) {
+            cfg.dedupeWindowSeconds = static_cast<int>(value.GetNamedNumber(L"dedupeWindowSeconds"));
+        }
+        if (value.HasKey(L"uiaTimeoutMs")) {
+            cfg.uiaTimeoutMs = static_cast<int>(value.GetNamedNumber(L"uiaTimeoutMs"));
+        }
+        cfg.normalize();
+        next.SetNamedValue(L"ImAggregator", imConfigToJson(cfg));
+        next.SetNamedValue(L"WeChatMessageHintsEnabled", flag(cfg.wechat));
+        next.SetNamedValue(L"WeComMessageHintsEnabled", flag(cfg.wecom));
+        next.SetNamedValue(L"FeishuMessageHintsEnabled", flag(cfg.feishu));
+        next.SetNamedValue(L"DingTalkMessageHintsEnabled", flag(cfg.dingtalk));
+        if (!directory.empty()) saveJson(directory/L"settings.json", next);
+        config = next;
+        centerSettings = nullptr;
+        imAggregator.configure(cfg);
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+        return;
+    } else if (command==L"imRefresh") {
+        imAggregator.pollUiaResults();
+        auto snap = imAggregator.snapshot();
+        if (!testPipe() && snap.config.enabled && snap.config.uiaReadBody) {
+            const int64_t nowMs = static_cast<int64_t>(GetTickCount64());
+            for (const auto& conv : snap.conversations) {
+                if (conv.body.empty()) {
+                    imAggregator.requestUiaProbeAsync(conv.id, nowMs);
+                }
+            }
+        }
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+        return;
+    } else if (command==L"imFocus") {
+        auto id = field(value, L"id");
+        if (id.empty() && payload && payload.ValueType() == JsonValueType::String) id = Text(payload.GetString());
+        auto platform = field(value, L"platform");
+        require(!id.empty() || !platform.empty(), L"缺少目标会话或平台标识");
+        if (testPipe()) {
+            auto found = !id.empty() ? imAggregator.findConversation(id) : std::nullopt;
+            if (!id.empty() && !found.has_value()) {
+                response.SetNamedValue(L"success", flag(false));
+                response.SetNamedValue(L"focused", flag(false));
+                response.SetNamedValue(L"message", str(L"未找到目标会话"));
+            } else {
+                response.SetNamedValue(L"focused", flag(false));
+                response.SetNamedValue(L"skippedForTest", flag(true));
+                response.SetNamedValue(L"message", str(L"测试管道下跳过真实窗口置前"));
+            }
+            response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+            return;
+        }
+        auto res = !id.empty() ? imAggregator.focusConversation(id) : imAggregator.focusByAppOrId(platform);
+        if (!res.success && !platform.empty()) {
+            bool act = activateApplication(platform);
+            if (act) res = {true, L"已激活目标 IM 应用"};
+        }
+        response.SetNamedValue(L"success", flag(res.success));
+        response.SetNamedValue(L"focused", flag(res.success));
+        response.SetNamedValue(L"message", str(res.message));
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
+        return;
+    } else if (command==L"imDismiss") {
+        auto id = field(value, L"id");
+        if (id.empty() && payload && payload.ValueType() == JsonValueType::String) id = Text(payload.GetString());
+        bool all = value.GetNamedBoolean(L"all", false) || id.empty();
+        if (all) {
+            imAggregator.dismissAll();
+            if (noticeKind == L"notice") { noticeUntil = 0; noticeKind.clear(); }
+        } else {
+            imAggregator.dismiss(id);
+            if (noticeKind == L"notice" && notice.id == id) { noticeUntil = 0; noticeKind.clear(); }
+        }
+        response.SetNamedValue(L"imMessages", imSnapshotToJson(imAggregator.snapshot()));
         return;
     } else if (command==L"notificationSourceIcon") {
         auto source = field(value,L"appId");
@@ -2292,7 +2454,10 @@ void Model::input() {
                 publish(false);
             }
             else if (event.command==L"activateApp") {
-                if (!testPipe() && !event.id.empty()) activateApplication(event.id);
+                if (!testPipe() && !event.id.empty()) {
+                    auto imRes = imAggregator.focusByAppOrId(event.id);
+                    if (!imRes.success) activateApplication(event.id);
+                }
             }
             else if (event.command==L"favoriteTrack") {
                 if (!testPipe()) {
@@ -2515,6 +2680,39 @@ void Model::tick() {
         noticeKind = L"notice";
         noticeUntil = now+5000;
         track(L"notice",notice);
+        changed = true;
+    }
+    while (!notifications.imSignals.empty()) {
+        auto ev = std::move(notifications.imSignals.front());
+        notifications.imSignals.pop_front();
+        auto ing = imAggregator.ingest(ev);
+        if (ing.shouldProbeUia && production) {
+            imAggregator.requestUiaProbeAsync(ing.conversationId, static_cast<int64_t>(now));
+        }
+        if (ing.shouldPopup && allow && !phase && !noticeUntil) {
+            if (auto conv = imAggregator.findConversation(ing.conversationId)) {
+                Activity card;
+                card.card = Card::notice;
+                card.id = conv->id;
+                card.title = conv->platformName + L" · " + conv->sender;
+                card.detail = !conv->body.empty()
+                    ? conv->body
+                    : (conv->unreadCount > 1 ? (L"有 " + std::to_wstring(conv->unreadCount) + L" 条未读消息") : L"收到新消息");
+                card.value = tasks.now;
+                notice = std::move(card);
+                noticeKind = L"notice";
+                noticeUntil = now + 5000;
+                track(L"notice", notice);
+                changed = true;
+            }
+        }
+    }
+    if (imAggregator.pollUiaResults() > 0) {
+        if (noticeKind == L"notice" && !notice.id.empty()) {
+            if (auto conv = imAggregator.findConversation(notice.id); conv && !conv->body.empty()) {
+                notice.detail = conv->body;
+            }
+        }
         changed = true;
     }
     auto hint = system.poll(production && enabled && !server.manual && server.osdEnabled && !server.locked && !server.fullscreen);

@@ -4,6 +4,7 @@
 #include "system.h"
 #include "tracking.h"
 #include "notifications.h"
+#include "im_aggregator.h"
 #include "devices.h"
 #include "battery.h"
 #include "sound.h"
@@ -33,6 +34,7 @@ private:
     Statistics stats;
     Rules automation;
     Notifications notifications;
+    im::ImAggregator imAggregator;
     DeviceWatch devices;
     Sounds sounds;
     QuickBinding binding;

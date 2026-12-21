@@ -43,7 +43,7 @@ COMMANDS: dict[str, tuple[str, ...]] = {
     "notifications": ("toggleNotifications", "notificationPreview", "notificationSourceIcon", "historyClear",
                       "historyOpen", "soundPreview", "deviceSoundPreview", "devicePreview", "osdPreview",
                       "soundSelect", "resetBuiltinSounds", "appRuleSave", "appRuleAction",
-                      "appRuleClearUsage", "foregroundInfo"),
+                      "appRuleClearUsage", "foregroundInfo", "imConfigure", "imRefresh", "imFocus", "imDismiss"),
     "system": ("toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh",
                "collectLogs", "synchronize", "clearError"),
     "settings": ("settings", "settingsFocus", "update", "resetMotion", "resetAppearance",
@@ -442,6 +442,23 @@ class DotIsleClient:
 
     def history_open(self, history_id: str | None = None, source_id: str | None = None) -> dict[str, Any]:
         return self.command("historyOpen", _compact({"id": history_id, "sourceId": source_id}) or {})
+
+    def im_configure(self, **settings: Any) -> dict[str, Any]:
+        """更新 IM 消息聚合与 UIA 正文读取配置。"""
+        return self.command("imConfigure", settings)
+
+    def im_refresh(self) -> dict[str, Any]:
+        """刷新 IM 消息聚合快照并按需触发非阻塞 UIA 正文探测。"""
+        return self.command("imRefresh")
+
+    def im_focus(self, conversation_id: str | None = None, platform: str | None = None) -> dict[str, Any]:
+        """跳回原 IM 会话或平台窗口。"""
+        return self.command("imFocus", _compact({"id": conversation_id, "platform": platform}) or {})
+
+    def im_dismiss(self, conversation_id: str | None = None, *, clear_all: bool = False) -> dict[str, Any]:
+        """已读/清除指定或全部 IM 聚合会话。"""
+        payload: dict[str, Any] = {"all": True} if (clear_all or not conversation_id) else {"id": conversation_id}
+        return self.command("imDismiss", payload)
 
     def sound_preview(self, todo: bool = False) -> dict[str, Any]:
         return self.command("soundPreview", {"todo": bool(todo)})

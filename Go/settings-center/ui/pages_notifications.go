@@ -94,6 +94,8 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 		}
 	}
 	bottom := float32(56 + 56)
+	imCardH := a.imAggregatorCardHeight()
+	bottom += imCardH + 16
 	if banner {
 		bottom += 90
 	}
@@ -137,6 +139,8 @@ func (a *App) notificationsPage(c *ui.Context, x, y, w float32) float32 {
 			}
 		})
 		ly = 56
+		t60 := theme60(p)
+		ly += a.imAggregatorCard60(c, &t60, 0, ly, w) + 16
 		Segmented(c, p, 0, ly, w, []string{"全部", "应用通知", "待办", "计时", "设备"}, int(noticeFilter), func(index int) { noticeFilter = uint8(index) })
 		ly += 56
 		if banner {

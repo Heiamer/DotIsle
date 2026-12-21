@@ -93,5 +93,15 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		a.State["hydrationToday"] = today
 		a.pushToast(stateString(reply, "已记录喝水", "message"))
 	}
+	if imMessages, ok := reply["imMessages"]; ok {
+		if a.State == nil {
+			a.State = map[string]any{}
+		}
+		a.State["imMessages"] = imMessages
+		if name == "imFocus" {
+			a.pushToast(stateString(reply, "已跳回原窗口", "message"))
+		}
+		a.Refresh()
+	}
 	return name == "moduleApply"
 }
