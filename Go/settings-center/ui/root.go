@@ -4,6 +4,9 @@ package ui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -213,6 +216,27 @@ func logPanic(r any) {
 	}
 }
 
+// formatAsyncPanicSummary formats a recovered async goroutine panic with a bounded stack summary.
+func formatAsyncPanicSummary(r any, stack []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(stack)), "\n")
+	const maxLines = 12
+	if len(lines) > maxLines {
+		lines = append(lines[:maxLines], "... (truncated)")
+	}
+	return fmt.Sprintf("[%s] async panic: %v\n%s\n", time.Now().Format(time.RFC3339), r, strings.Join(lines, "\n"))
+}
+
+// logAsyncPanic writes a recovered background goroutine panic with stack summary to the temp dir.
+func logAsyncPanic(r any, stack []byte) {
+	msg := formatAsyncPanicSummary(r, stack)
+	traceEvent("async panic: %v", r)
+	path := filepath.Join(os.TempDir(), "async-panic.txt")
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		_, _ = f.WriteString(msg)
+		_ = f.Close()
+	}
+}
+
 // applyPendingPage routes the island's pendingPage request, exactly like
 // native_sync.rs: timers→Focus, island→Settings tab128, and pageSeen ack.
 func (a *App) applyPendingPage() {
@@ -393,9 +417,17 @@ func (a *App) applyAsync(fn func()) {
 }
 
 func (a *App) startAsync(fn func()) {
+	if fn == nil {
+		return
+	}
 	a.asyncRequests.Add(1)
 	go func() {
 		defer a.asyncRequests.Add(-1)
+		defer func() {
+			if r := recover(); r != nil {
+				logAsyncPanic(r, debug.Stack())
+			}
+		}()
 		fn()
 	}()
 }
