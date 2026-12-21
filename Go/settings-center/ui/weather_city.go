@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -100,15 +101,20 @@ func (a *App) applyCitySaveReply(draft *cityPromptState, reply map[string]any, e
 		return
 	}
 	// Update the visible snapshot only after the backend confirms persistence.
-	if a.State == nil {
-		a.State = map[string]any{}
+	// Copy-on-write both the snapshot map and nested settings map so any other
+	// consumer holding a previous snapshot reference never observes a mutation.
+	nextState := maps.Clone(a.State)
+	if nextState == nil {
+		nextState = map[string]any{}
 	}
-	settings, _ := a.State["settings"].(map[string]any)
-	if settings == nil {
-		settings = map[string]any{}
-		a.State["settings"] = settings
+	existingSettings, _ := nextState["settings"].(map[string]any)
+	nextSettings := maps.Clone(existingSettings)
+	if nextSettings == nil {
+		nextSettings = map[string]any{}
 	}
-	settings["WeatherCity"] = draft.sent
+	nextSettings["WeatherCity"] = draft.sent
+	nextState["settings"] = nextSettings
+	a.State = nextState
 	a.cityPrompt = nil
 	a.pushToast("城市已保存")
 }

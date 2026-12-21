@@ -6,7 +6,6 @@ package main
 import (
 	"flag"
 	"log"
-	"maps"
 	"os"
 	"runtime/debug"
 	"time"
@@ -116,7 +115,7 @@ func main() {
 			api = service
 			center.allowIdleExit = false
 		}
-		api.Publish(maps.Clone(state.Raw))
+		api.Publish(cloneSnapshot(state.Raw))
 	}
 	defer closeAPI()
 	// Connect while the native window and fonts initialize. The buffered pump
@@ -174,7 +173,7 @@ func main() {
 				if initial.Err == "" {
 					watchOwner(initial.ProcessID)
 					publishAPI(initial)
-					app.ApplyPacket(maps.Clone(initial.Raw), true, "")
+					app.ApplyPacket(cloneSnapshot(initial.Raw), true, "")
 					startupMark("first-state")
 				} else {
 					app.ApplyPacket(nil, false, initial.Err)
@@ -217,7 +216,7 @@ func main() {
 					} else {
 						watchOwner(st.ProcessID)
 						publishAPI(st)
-						app.ApplyPacket(maps.Clone(st.Raw), true, "")
+						app.ApplyPacket(cloneSnapshot(st.Raw), true, "")
 						if firstState {
 							startupMark("first-state")
 							firstState = false
