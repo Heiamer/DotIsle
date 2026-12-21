@@ -166,7 +166,8 @@ void testWarpFallbackAndForcedRecoveryPolicies() {
     expect(island::classifyWtsSessionChange(0xFFu) == island::WtsSessionAction::Ignore,
            "unknown WTS event should be ignored");
 
-    // Secondary islands must suspend during main backoff or inactive main renderer.
+    // Secondary islands must suspend during main backoff or inactive main renderer,
+    // except when primaryFullscreenSuspended is the sole reason main renderer is inactive.
     expect(!island::shouldSuspendSecondaryIslands(false, false, true),
            "secondary islands allowed when main is healthy and active");
     expect(island::shouldSuspendSecondaryIslands(true, false, true),
@@ -174,7 +175,14 @@ void testWarpFallbackAndForcedRecoveryPolicies() {
     expect(island::shouldSuspendSecondaryIslands(false, true, true),
            "secondary islands suspended during main retry backoff");
     expect(island::shouldSuspendSecondaryIslands(false, false, false),
-           "secondary islands suspended when main renderer is inactive");
+           "secondary islands suspended when main renderer is inactive without primary fullscreen");
+    expect(!island::shouldSuspendSecondaryIslands(false, false, false, true),
+           "secondary islands stay active when main renderer is inactive solely due to primary fullscreen");
+    expect(
+        island::shouldSuspendSecondaryIslands(true, false, false, true),
+        "secondary islands still suspended when global/breaker secondarySuspended is true during primary fullscreen");
+    expect(island::shouldSuspendSecondaryIslands(false, true, false, true),
+           "secondary islands still suspended during main retry backoff even when primary is fullscreen");
 }
 
 void testDockedSurfaceRecoveryAndDpiRebuild() {
