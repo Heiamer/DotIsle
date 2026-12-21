@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""DotIsle 5.6.2 实机 .exe 进程级 E2E 校验脚本。
+
+严格对齐 bb4b6331 源码契约：
+- 可执行文件：LyricIsland.exe（同目录需具备 dotisle_core.dll 与 Assets/）
+- 隔离启动参数：`LyricIsland.exe --demo --data-dir <dir>`
+- 隔离环境变量：
+  - `DOTISLE_POC_MEDIA=0`（无头演示模式，不弹出免责声明窗口）
+  - `DOTISLE_TEST_STORE=1`（启用 settings.json 持久化读写，见 model.cpp:190）
+  - `LYRICISLAND_TEST_PIPE=LyricIsland.Settings.test.cpp.<id>`（隔离命名管道与单实例互斥锁，见 settings.cpp:250）
+  - `LYRICISLAND_NATIVE_DATA=<dir>`（对齐 Go/C++ 数据目录解析优先级）
+- 三态实机校验：
+  1. clean_install：全新空目录启动 -> ping/state/update -> settings.json 落盘 -> 优雅 exit -> 二次重启回读校验；
+  2. upgrade：预置旧版配置（含越界字段）-> 启动并校验用户偏好保留 + 越界字段规范化 -> update 写入 -> 优雅 exit；
+  3. corrupted：预置损坏字节流 settings.json -> 启动不崩溃 -> state 返回失败提示 -> update 被显式拒绝 ->
+     退出前后原损坏文件逐字节 SHA-256 保持一致（绝不静默覆盖）。
+- 零偷懒原则：
+  - 缺少必要产物、非 Windows 环境实机运行或断言失败时显式 FAIL，绝不 soft-pass；
+  - 绝不使用盲目强制查杀或 ignore_errors 掩盖退出崩溃与句柄泄漏。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+
+def configure_utf8_io() -> None:
+    """确保 Windows 默认非 UTF-8 控制台下输出中文不触发 UnicodeEncodeError。"""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+configure_utf8_io()
+
+TEST_PIPE_PREFIX = "LyricIsland.Settings.test.cpp."
+EXPECTED_APP_VERSION = "5.6.2"
+CORRUPTED_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "CompactWidth": 320, CORRUPTED_TAIL_DO_NOT_OVERWRITE\n'
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest().upper()
+
+
+def sha256_file(path: Path) -> str:
+    return sha256_bytes(path.read_bytes())
+
+
+def make_test_pipe_name(tag: str) -> str:
+    safe_tag = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in tag)
+    suffix = f"{safe_tag}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    return f"{TEST_PIPE_PREFIX}{suffix}"
+
+
+def validate_test_pipe_name(pipe_name: str) -> None:
+    if not pipe_name.startswith(TEST_PIPE_PREFIX):
+        raise ValueError(
+            f"测试管道名必须以 {TEST_PIPE_PREFIX!r} 开头以激活 DOTISLE_TEST_STORE 隔离存储，实际值: {pipe_name!r}"
+        )
+
+
+def build_isolated_env(
+    data_dir: Path,
+    pipe_name: str,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    validate_test_pipe_name(pipe_name)
+    env = dict(os.environ if base_env is None else base_env)
+    env["DOTISLE_POC_MEDIA"] = "0"
+    env["DOTISLE_TEST_STORE"] = "1"
+    env["LYRICISLAND_TEST_PIPE"] = pipe_name
+    env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
+    return env
+
+
+def build_legacy_upgrade_settings() -> dict[str, Any]:
+    """构造旧版本升级测试夹具（含合法用户偏好 + 越界边界字段）。"""
+    return {
+        "SettingsTheme": "Dark",
+        "CompactWidth": 340,
+        "FontSize": 18.0,
+        "OffsetMilliseconds": -200,
+        "TaskbarPosition": 150,
+        "TaskbarWidth": 100,
+        "CapsuleCornerRadius": 0,
+        "TaskbarStyle": "InvalidLegacyStyle",
+        "HiddenDisplay": "InvalidLegacyHidden",
+    }
+
+
+def strict_rmtree(path: Path, timeout_s: float = 4.0) -> None:
+    """带有限等待的严格目录清理：绝不使用 ignore_errors 掩盖句柄泄漏。"""
+    if not path.exists():
+        return
+    deadline = time.monotonic() + timeout_s
+    last_exc: OSError | None = None
+    while True:
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"清理测试目录失败（疑似句柄泄漏或进程未释放文件）: {path} -> {last_exc}") from last_exc
+            time.sleep(0.15)
+
+
+class PipeTransport(Protocol):
+    def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]: ...
+
+
+class WindowsNamedPipeClient:
+    """换行分隔 JSON v1 命名管道客户端（对齐 Cpp/island-core/src/settings.cpp）。"""
+
+    def __init__(self, pipe_name: str, connect_timeout_s: float = 12.0) -> None:
+        self.pipe_name = pipe_name
+        self.pipe_path = "\\\\.\\pipe\\" + pipe_name
+        self.connect_timeout_s = connect_timeout_s
+
+    def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+        deadline = time.monotonic() + self.connect_timeout_s
+        last_err: OSError | None = None
+        payload = (
+            json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
+            + b"\n"
+        )
+        while time.monotonic() < deadline:
+            try:
+                with Path(self.pipe_path).open("r+b", buffering=0) as handle:
+                    handle.write(payload)
+                    return self._read_line(handle, timeout_s)
+            except OSError as exc:
+                last_err = exc
+                time.sleep(0.12)
+        raise ConnectionError(f"无法连接命名管道 {self.pipe_path}: {last_err}")
+
+    @staticmethod
+    def _read_line(handle: Any, timeout_s: float) -> dict[str, Any]:
+        box: dict[str, bytes | None] = {"line": None}
+        err_box: dict[str, Exception | None] = {"exc": None}
+
+        def reader() -> None:
+            buf = bytearray()
+            try:
+                while b"\n" not in buf:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > 2 * 1024 * 1024:
+                        break
+                box["line"] = bytes(buf)
+            except OSError as exc:
+                err_box["exc"] = exc
+
+        worker = threading.Thread(target=reader, daemon=True)
+        worker.start()
+        worker.join(timeout_s)
+        if worker.is_alive():
+            raise TimeoutError(f"等待命名管道响应超时（>{timeout_s:.1f}s）")
+        if err_box["exc"] is not None:
+            raise ConnectionError(f"读取命名管道响应失败: {err_box['exc']}") from err_box["exc"]
+        raw = box["line"]
+        if not raw or b"\n" not in raw:
+            raise ConnectionError("命名管道对端在返回完整 JSON 行前关闭连接")
+        first_line = raw.split(b"\n", 1)[0].decode("utf-8", errors="replace")
+        parsed = json.loads(first_line)
+        if not isinstance(parsed, dict):
+            raise TypeError(f"管道返回非 JSON 对象: {parsed!r}")
+        return parsed
+
+
+@dataclass
+class CaseCheck:
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+@dataclass
+class ScenarioResult:
+    scenario: str
+    passed: bool
+    checks: list[CaseCheck] = field(default_factory=list)
+    error: str = ""
+
+    def record(self, name: str, condition: bool, detail: str = "") -> None:
+        self.checks.append(CaseCheck(name=name, passed=bool(condition), detail=detail))
+        if not condition:
+            self.passed = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scenario": self.scenario,
+            "passed": self.passed,
+            "error": self.error,
+            "checks": [
+                {"name": c.name, "passed": c.passed, "detail": c.detail}
+                for c in self.checks
+            ],
+        }
+
+
+class ManagedIslandProcess:
+    """受控 LyricIsland.exe 进程包装器：先验证 IPC 优雅退出，失败时如实记 FAIL。"""
+
+    def __init__(self, exe: Path, data_dir: Path, pipe_name: str, startup_timeout_s: float = 15.0) -> None:
+        self.exe = exe
+        self.data_dir = data_dir
+        self.pipe_name = pipe_name
+        self.startup_timeout_s = startup_timeout_s
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.client = WindowsNamedPipeClient(pipe_name, connect_timeout_s=startup_timeout_s)
+
+    def start(self) -> dict[str, Any]:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        env = build_isolated_env(self.data_dir, self.pipe_name)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.proc = subprocess.Popen(
+            [str(self.exe), "--demo", "--data-dir", str(self.data_dir)],
+            cwd=str(self.exe.parent),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=creationflags,
+        )
+        deadline = time.monotonic() + self.startup_timeout_s
+        last_err: Exception | None = None
+        while time.monotonic() < deadline:
+            exit_code = self.proc.poll()
+            if exit_code is not None:
+                _, stderr_data = self.proc.communicate(timeout=3)
+                stderr_text = stderr_data.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"LyricIsland.exe 启动阶段异常退出 (exit={exit_code}): {stderr_text}")
+            try:
+                reply = self.client.request("ping", timeout_s=3.0)
+                if reply.get("success") is True:
+                    return reply
+                last_err = RuntimeError(f"ping 返回失败: {reply}")
+            except (OSError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+                last_err = exc
+                time.sleep(0.2)
+        raise TimeoutError(f"等待 LyricIsland.exe 命名管道就绪超时: {last_err}")
+
+    def graceful_stop(self, timeout_s: float = 10.0) -> tuple[bool, str]:
+        if self.proc is None:
+            return True, "进程未启动"
+        if self.proc.poll() is not None:
+            code = self.proc.returncode
+            return code == 0, f"进程在发送 exit 前已退出 (exit={code})"
+        try:
+            reply = self.client.request("exit", timeout_s=5.0)
+            if reply.get("success") is not True:
+                return False, f"exit 指令返回失败: {reply}"
+        except (OSError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+            self._force_reap_after_failure()
+            return False, f"发送 exit 指令失败: {exc}"
+
+        try:
+            exit_code = self.proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            self._force_reap_after_failure()
+            return False, f"发送 exit 后 {timeout_s:.1f}s 内未优雅退出"
+
+        if exit_code != 0:
+            return False, f"进程优雅退出但返回非零退出码: {exit_code}"
+        return True, "exit_code=0"
+
+    def _force_reap_after_failure(self) -> None:
+        """仅在优雅退出已判定失败后回收孤儿进程，避免污染后续用例，绝不掩盖失败结论。"""
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=4)
+
+
+def verify_corrupted_contract(
+    client: PipeTransport,
+    settings_path: Path,
+    original_bytes: bytes,
+    result: ScenarioResult,
+) -> None:
+    """核心损坏配置契约校验（可被实机与单测复用）。"""
+    original_sha = sha256_bytes(original_bytes)
+    state = client.request("state")
+    result.record("corrupted: state 应答成功", state.get("success") is True, str(state)[:180])
+    error_text = str(state.get("error") or state.get("lastError") or "")
+    result.record(
+        "corrupted: state 报告损坏保留提示",
+        ("settings.json" in error_text) or ("原文件已保留" in error_text),
+        f"error={error_text!r}",
+    )
+
+    upd = client.request("update", {"key": "SettingsTheme", "value": "Light"})
+    result.record(
+        "corrupted: 非法管道 update 被显式拒绝",
+        upd.get("success") is False,
+        f"reply={upd!r}",
+    )
+
+    after_bytes = settings_path.read_bytes()
+    result.record(
+        "corrupted: 原损坏 settings.json 逐字节未改动",
+        after_bytes == original_bytes and sha256_bytes(after_bytes) == original_sha,
+        f"before={original_sha[:16]} after={sha256_bytes(after_bytes)[:16]}",
+    )
+
+
+def verify_upgrade_contract(
+    client: PipeTransport,
+    settings_path: Path,
+    result: ScenarioResult,
+) -> None:
+    """核心升级契约校验（可被实机与单测复用）。"""
+    state = client.request("state")
+    result.record("upgrade: state 应答成功", state.get("success") is True, str(state)[:180])
+    cfg = state.get("settings") or {}
+    result.record("upgrade: 保留 SettingsTheme=Dark", cfg.get("SettingsTheme") == "Dark", f"got={cfg.get('SettingsTheme')!r}")
+    result.record("upgrade: 保留 CompactWidth=340", float(cfg.get("CompactWidth", -1)) == 340.0, f"got={cfg.get('CompactWidth')!r}")
+    result.record("upgrade: 规范化 TaskbarPosition<=100", float(cfg.get("TaskbarPosition", -1)) == 100.0, f"got={cfg.get('TaskbarPosition')!r}")
+    result.record("upgrade: 规范化 TaskbarWidth>=220", float(cfg.get("TaskbarWidth", -1)) == 220.0, f"got={cfg.get('TaskbarWidth')!r}")
+    result.record("upgrade: 规范化 CapsuleCornerRadius=21", float(cfg.get("CapsuleCornerRadius", -1)) == 21.0, f"got={cfg.get('CapsuleCornerRadius')!r}")
+    result.record("upgrade: 修正无效 TaskbarStyle", cfg.get("TaskbarStyle") == "Transparent", f"got={cfg.get('TaskbarStyle')!r}")
+
+    upd = client.request("update", {"key": "CompactWidth", "value": 360})
+    result.record("upgrade: 升级后 update 写入成功", upd.get("success") is True, f"reply={upd!r}")
+    disk = json.loads(settings_path.read_text(encoding="utf-8"))
+    result.record("upgrade: settings.json 落盘一致", float(disk.get("CompactWidth", -1)) == 360.0, f"disk={disk.get('CompactWidth')!r}")
+
+
+def run_clean_install_scenario(exe: Path, work_root: Path) -> ScenarioResult:
+    res = ScenarioResult(scenario="clean_install", passed=True)
+    data_dir = work_root / "clean-data"
+    pipe1 = make_test_pipe_name("clean1")
+    proc1 = ManagedIslandProcess(exe, data_dir, pipe1)
+    try:
+        proc1.start()
+        state = proc1.client.request("state")
+        res.record("clean: state 应答成功", state.get("success") is True, str(state)[:180])
+        res.record("clean: version 为 5.6.2", state.get("version") == EXPECTED_APP_VERSION, f"got={state.get('version')!r}")
+        res.record(
+            "clean: processId 与子进程 PID 一致",
+            proc1.proc is not None and int(state.get("processId", -1)) == proc1.proc.pid,
+            f"state_pid={state.get('processId')} proc_pid={proc1.proc.pid if proc1.proc else None}",
+        )
+
+        for key, value in [("SettingsTheme", "Dark"), ("CompactWidth", 320), ("OffsetMilliseconds", -150)]:
+            reply = proc1.client.request("update", {"key": key, "value": value})
+            res.record(f"clean: update {key}={value!r}", reply.get("success") is True, str(reply)[:160])
+
+        settings_path = data_dir / "settings.json"
+        res.record("clean: settings.json 已落盘", settings_path.is_file(), str(settings_path))
+        if settings_path.is_file():
+            disk = json.loads(settings_path.read_text(encoding="utf-8"))
+            res.record("clean: 落盘 SettingsTheme=Dark", disk.get("SettingsTheme") == "Dark", f"disk={disk.get('SettingsTheme')!r}")
+            res.record("clean: 落盘 CompactWidth=320", float(disk.get("CompactWidth", -1)) == 320.0, f"disk={disk.get('CompactWidth')!r}")
+            res.record("clean: 落盘 OffsetMilliseconds=-150", float(disk.get("OffsetMilliseconds", 0)) == -150.0, f"disk={disk.get('OffsetMilliseconds')!r}")
+
+        ok_stop, stop_detail = proc1.graceful_stop()
+        res.record("clean: 首次运行优雅退出 (exit=0)", ok_stop, stop_detail)
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc1._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+        return res
+
+    # 二次重启验证持久化回读
+    pipe2 = make_test_pipe_name("clean2")
+    proc2 = ManagedIslandProcess(exe, data_dir, pipe2)
+    try:
+        proc2.start()
+        state2 = proc2.client.request("state")
+        cfg2 = state2.get("settings") or {}
+        res.record("clean-restart: 回读 SettingsTheme=Dark", cfg2.get("SettingsTheme") == "Dark", f"got={cfg2.get('SettingsTheme')!r}")
+        res.record("clean-restart: 回读 CompactWidth=320", float(cfg2.get("CompactWidth", -1)) == 320.0, f"got={cfg2.get('CompactWidth')!r}")
+        res.record("clean-restart: 回读 OffsetMilliseconds=-150", float(cfg2.get("OffsetMilliseconds", 0)) == -150.0, f"got={cfg2.get('OffsetMilliseconds')!r}")
+        ok_stop2, stop_detail2 = proc2.graceful_stop()
+        res.record("clean-restart: 二次运行优雅退出 (exit=0)", ok_stop2, stop_detail2)
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc2._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+    return res
+
+
+def run_upgrade_scenario(exe: Path, work_root: Path) -> ScenarioResult:
+    res = ScenarioResult(scenario="upgrade", passed=True)
+    data_dir = work_root / "upgrade-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = data_dir / "settings.json"
+    settings_path.write_text(
+        json.dumps(build_legacy_upgrade_settings(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    pipe = make_test_pipe_name("upgrade")
+    proc = ManagedIslandProcess(exe, data_dir, pipe)
+    try:
+        proc.start()
+        verify_upgrade_contract(proc.client, settings_path, res)
+        ok_stop, stop_detail = proc.graceful_stop()
+        res.record("upgrade: 优雅退出 (exit=0)", ok_stop, stop_detail)
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+    return res
+
+
+def run_corrupted_scenario(exe: Path, work_root: Path) -> ScenarioResult:
+    res = ScenarioResult(scenario="corrupted", passed=True)
+    data_dir = work_root / "corrupted-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = data_dir / "settings.json"
+    settings_path.write_bytes(CORRUPTED_SETTINGS_BYTES)
+    original_sha = sha256_bytes(CORRUPTED_SETTINGS_BYTES)
+
+    pipe = make_test_pipe_name("corrupted")
+    proc = ManagedIslandProcess(exe, data_dir, pipe)
+    try:
+        proc.start()
+        verify_corrupted_contract(proc.client, settings_path, CORRUPTED_SETTINGS_BYTES, res)
+        ok_stop, stop_detail = proc.graceful_stop()
+        res.record("corrupted: 优雅退出 (exit=0)", ok_stop, stop_detail)
+        post_exit_bytes = settings_path.read_bytes()
+        res.record(
+            "corrupted: 优雅退出 flush 后损坏文件仍逐字节保留",
+            post_exit_bytes == CORRUPTED_SETTINGS_BYTES and sha256_bytes(post_exit_bytes) == original_sha,
+            f"sha256={sha256_bytes(post_exit_bytes)[:16]}",
+        )
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+    return res
+
+
+def run_process_e2e_suite(
+    exe: Path,
+    scenarios: list[str] | None = None,
+    keep_temp: bool = False,
+) -> dict[str, Any]:
+    selected = scenarios or ["clean_install", "upgrade", "corrupted"]
+    report: dict[str, Any] = {
+        "ok": False,
+        "exe": str(exe),
+        "platform": sys.platform,
+        "scenarios": [],
+        "errors": [],
+    }
+
+    if os.name != "nt":
+        report["errors"].append(f"实机进程级 E2E 仅支持 Windows（当前平台: {sys.platform}），拒绝静默跳过")
+        return report
+
+    if not exe.is_file():
+        report["errors"].append(f"缺少可执行文件 LyricIsland.exe: {exe}")
+        return report
+
+    core_dll = exe.parent / "dotisle_core.dll"
+    if not core_dll.is_file():
+        report["errors"].append(f"缺少同目录核心模块 dotisle_core.dll: {core_dll}")
+        return report
+
+    work_root = Path(tempfile.mkdtemp(prefix="dotisle-proc-e2e-"))
+    runners = {
+        "clean_install": run_clean_install_scenario,
+        "upgrade": run_upgrade_scenario,
+        "corrupted": run_corrupted_scenario,
+    }
+
+    try:
+        results: list[ScenarioResult] = []
+        for name in selected:
+            if name not in runners:
+                raise ValueError(f"未知测试场景: {name}")
+            results.append(runners[name](exe, work_root))
+        report["scenarios"] = [r.to_dict() for r in results]
+        cleanup_ok = True
+        if not keep_temp:
+            try:
+                strict_rmtree(work_root)
+            except (OSError, RuntimeError) as exc:
+                cleanup_ok = False
+                report["errors"].append(str(exc))
+        report["ok"] = all(r.passed for r in results) and cleanup_ok and not report["errors"]
+    except (OSError, ValueError, RuntimeError) as exc:
+        report["errors"].append(str(exc))
+        report["ok"] = False
+    return report
+
+
+def print_suite_summary(report: dict[str, Any]) -> None:
+    print("=== DotIsle 5.6.2 实机进程级 E2E 报告 ===")
+    print(f"目标产物: {report.get('exe')}")
+    for err in report.get("errors", []):
+        print(f"[FAIL] 全局错误: {err}")
+    total_checks = 0
+    passed_checks = 0
+    for sc in report.get("scenarios", []):
+        sc_status = "PASS" if sc.get("passed") else "FAIL"
+        print(f"[{sc_status}] 场景: {sc.get('scenario')}")
+        if sc.get("error"):
+            print(f"       错误: {sc['error']}")
+        for chk in sc.get("checks", []):
+            total_checks += 1
+            if chk["passed"]:
+                passed_checks += 1
+            mark = "PASS" if chk["passed"] else "FAIL"
+            detail = f" ({chk['detail']})" if chk.get("detail") else ""
+            print(f"       - [{mark}] {chk['name']}{detail}")
+    failed_checks = total_checks - passed_checks
+    print(f"汇总: 通过 {passed_checks} 项，失败 {failed_checks} 项")
+    print(f"最终结论: {'PASS' if report.get('ok') else 'FAIL'}")
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="DotIsle 5.6.2 实机 .exe 进程级三态 E2E 校验")
+    parser.add_argument("--exe", type=Path, required=True, help="LyricIsland.exe 路径")
+    parser.add_argument(
+        "--scenarios",
+        nargs="+",
+        choices=["clean_install", "upgrade", "corrupted"],
+        default=["clean_install", "upgrade", "corrupted"],
+        help="要运行的 E2E 场景列表",
+    )
+    parser.add_argument("--report", type=Path, help="输出 JSON 报告路径")
+    parser.add_argument("--keep-temp", action="store_true", help="保留临时数据目录用于排障")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    report = run_process_e2e_suite(args.exe.resolve(), scenarios=args.scenarios, keep_temp=args.keep_temp)
+    print_suite_summary(report)
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
