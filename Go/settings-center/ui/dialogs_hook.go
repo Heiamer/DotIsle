@@ -4,6 +4,8 @@ package ui
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,9 +78,30 @@ func (a *App) localLyricFolders() []string {
 		}
 		return folders
 	case []string:
-		return rows
+		return slices.Clone(rows)
 	default:
-		return a.Prefs.LocalFolders
+		return slices.Clone(a.Prefs.LocalFolders)
+	}
+}
+
+func (a *App) applyLocalLyricFoldersReply(folders []string, reply map[string]any, err error) {
+	a.localFoldersPending = false
+	a.applyCommandReply("update", reply, err)
+	if err == nil && reply["success"] == true {
+		nextState := maps.Clone(a.State)
+		if nextState == nil {
+			nextState = map[string]any{}
+		}
+		existingSettings, _ := nextState["settings"].(map[string]any)
+		nextSettings := maps.Clone(existingSettings)
+		if nextSettings == nil {
+			nextSettings = map[string]any{}
+		}
+		nextSettings["LocalFolders"] = slices.Clone(folders)
+		nextState["settings"] = nextSettings
+		a.State = nextState
+		a.Prefs.LocalFolders = slices.Clone(folders)
+		a.savePrefs()
 	}
 }
 
@@ -86,17 +109,12 @@ func (a *App) setLocalLyricFolders(folders []string) {
 	if a.localFoldersPending || a.Win == nil {
 		return
 	}
+	foldersCopy := slices.Clone(folders)
 	a.localFoldersPending = true
 	a.startAsync(func() {
-		reply, err := island.Request("update", map[string]any{"key": "LocalFolders", "value": folders})
+		reply, err := island.Request("update", map[string]any{"key": "LocalFolders", "value": foldersCopy})
 		a.applyAsync(func() {
-			a.localFoldersPending = false
-			a.applyCommandReply("update", reply, err)
-			if err == nil && reply["success"] == true {
-				a.settings()["LocalFolders"] = folders
-				a.Prefs.LocalFolders = folders
-				a.savePrefs()
-			}
+			a.applyLocalLyricFoldersReply(foldersCopy, reply, err)
 		})
 	})
 }
