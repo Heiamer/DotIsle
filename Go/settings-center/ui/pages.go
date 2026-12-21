@@ -24,6 +24,8 @@ func settingsHubName(tab uint8) string {
 		return "按应用提醒"
 	case 8:
 		return "计时与待办偏好"
+	case tabShelfClipboardInbox:
+		return "暂存架与剪贴板"
 	case 128:
 		return "灵动岛尺寸与排版"
 	case 129:

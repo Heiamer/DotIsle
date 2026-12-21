@@ -172,6 +172,9 @@ static Object defaults() {
         "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
         "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
         "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
+        "FileShelfEnabled":true,"FileShelfMaxItems":24,
+        "ClipboardHistoryEnabled":true,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
+        "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
         "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
         "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
         "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
@@ -219,6 +222,10 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                 config.SetNamedValue(L"TaskbarWidth",num(std::clamp(config.GetNamedNumber(L"TaskbarWidth",340.),220.,640.)));
                 double capRadius = config.GetNamedNumber(L"CapsuleCornerRadius",21.);
                 config.SetNamedValue(L"CapsuleCornerRadius",num(capRadius <= 0 ? 21. : std::clamp(capRadius,8.,32.)));
+                config.SetNamedValue(L"FileShelfMaxItems",num(static_cast<double>(FileShelf::clampMaxItems(config.GetNamedNumber(L"FileShelfMaxItems",24.)))));
+                config.SetNamedValue(L"ClipboardMaxItems",num(static_cast<double>(ClipboardHistory::clampMaxItems(config.GetNamedNumber(L"ClipboardMaxItems",50.)))));
+                config.SetNamedValue(L"ClipboardMaxItemBytes",num(static_cast<double>(ClipboardHistory::clampMaxItemBytes(config.GetNamedNumber(L"ClipboardMaxItemBytes",65536.)))));
+                config.SetNamedValue(L"NotificationInboxMaxItems",num(static_cast<double>(NotificationInbox::clampMaxItems(config.GetNamedNumber(L"NotificationInboxMaxItems",80.)))));
                 try { validateLayout(config.GetNamedObject(L"MusicCustomLayout")); }
                 catch (...) { config.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
                 try { curveOf(motion.TryLookup(L"Curve")); }
@@ -245,6 +252,13 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     automation.load(directory,tasks.today);
     if (!stats.error.empty()) error = stats.error;
     notifications.load(directory,static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"),1.,30.)));
+    fileShelf.load(directory,FileShelf::clampMaxItems(config.GetNamedNumber(L"FileShelfMaxItems",24.)));
+    clipboardHistory.load(directory,
+        ClipboardHistory::clampMaxItems(config.GetNamedNumber(L"ClipboardMaxItems",50.)),
+        ClipboardHistory::clampMaxItemBytes(config.GetNamedNumber(L"ClipboardMaxItemBytes",65536.)),
+        config.GetNamedBoolean(L"ClipboardExcludeSensitive",true));
+    notificationInbox.load(directory,NotificationInbox::clampMaxItems(config.GetNamedNumber(L"NotificationInboxMaxItems",80.)));
+    notificationInbox.syncFromNotifications(notifications);
     nextPrune = GetTickCount64()+3600000;
     refreshDisplays();
     updater.configure(directory, [settings = &server]() {
@@ -516,6 +530,10 @@ bool Model::configure(View command,const Object& value) {
         else if (key==L"FontSize") require(data.GetNumber()>=11 && data.GetNumber()<=20,L"无效字号");
         else if (key==L"CompactWidth" || key==L"AutoCompactMaxWidth") require(data.GetNumber()>=140 && data.GetNumber()<=480,L"胶囊宽度须在 140 和 480 之间");
         else if (key==L"OffsetMilliseconds") require(std::abs(data.GetNumber())<=5000,L"偏移量过大");
+        else if (key==L"FileShelfMaxItems") require(data.GetNumber()>=FileShelf::kMinItems && data.GetNumber()<=FileShelf::kMaxItems,L"暂存架上限须在 5 和 100 之间");
+        else if (key==L"ClipboardMaxItems") require(data.GetNumber()>=ClipboardHistory::kMinItems && data.GetNumber()<=ClipboardHistory::kMaxItems,L"剪贴板条数上限须在 5 和 200 之间");
+        else if (key==L"ClipboardMaxItemBytes") require(data.GetNumber()>=ClipboardHistory::kMinItemBytes && data.GetNumber()<=ClipboardHistory::kMaxItemBytes,L"单条剪贴板大小须在 1024 和 262144 字节之间");
+        else if (key==L"NotificationInboxMaxItems") require(data.GetNumber()>=NotificationInbox::kMinItems && data.GetNumber()<=NotificationInbox::kMaxItems,L"收件箱上限须在 10 和 200 之间");
         if (!motion) next.SetNamedValue(key,data);
         auto layout = next.GetNamedObject(L"MusicCustomLayout");
         constexpr std::pair<View,View> styles[]{{L"TransportTheme",L"transportTheme"},{L"ProgressBarStyle",L"barStyle"},{L"ProgressBarThumb",L"thumbStyle"},
@@ -535,7 +553,7 @@ bool Model::configure(View command,const Object& value) {
     if (!directory.empty()) saveJson(directory/L"settings.json",next);
     if (noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")!=field(next,L"SystemStateHintPlacement")) noticeUntil = 0;
     auto setting = field(value,L"key");
-    if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory")) || next.GetNamedBoolean(L"NotificationsEnabled")!=config.GetNamedBoolean(L"NotificationsEnabled") ||
+    if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory") && !setting.starts_with(L"NotificationInbox")) || next.GetNamedBoolean(L"NotificationsEnabled")!=config.GetNamedBoolean(L"NotificationsEnabled") ||
         next.GetNamedBoolean(L"PauseNotifications")!=config.GetNamedBoolean(L"PauseNotifications")) {
         notifications.stop();
         if (noticeKind==L"notice" || noticeKind==L"notificationPreview") noticeUntil = 0;
@@ -553,6 +571,12 @@ bool Model::configure(View command,const Object& value) {
         if (notice.device!=DeviceKind::none) noticeUntil = 0;
     }
     config = next;
+    fileShelf.setMaxItems(FileShelf::clampMaxItems(config.GetNamedNumber(L"FileShelfMaxItems",24.)));
+    clipboardHistory.configure(
+        ClipboardHistory::clampMaxItems(config.GetNamedNumber(L"ClipboardMaxItems",50.)),
+        ClipboardHistory::clampMaxItemBytes(config.GetNamedNumber(L"ClipboardMaxItemBytes",65536.)),
+        config.GetNamedBoolean(L"ClipboardExcludeSensitive",true));
+    notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(config.GetNamedNumber(L"NotificationInboxMaxItems",80.)));
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
     if (field(value,L"key")==L"NotificationHistoryDays") notifications.prune(integer(config,L"NotificationHistoryDays",7,1,30));
     if (resetRules) {
@@ -708,6 +732,13 @@ void Model::publish(bool animate) {
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
     extensions.appendComponents(components);
+    Activity shelfCard, clipboardCard, inboxCard;
+    const bool hasShelfCard = fileShelf.presentCard(shelfCard, config.GetNamedBoolean(L"FileShelfEnabled", true));
+    const bool hasClipboardCard = clipboardHistory.presentCard(clipboardCard, config.GetNamedBoolean(L"ClipboardHistoryEnabled", true));
+    const bool hasInboxCard = notificationInbox.presentCard(inboxCard, config.GetNamedBoolean(L"NotificationInboxEnabled", true));
+    if (hasShelfCard) components.push_back(L"shelf:main");
+    if (hasClipboardCard) components.push_back(L"clipboard:main");
+    if (hasInboxCard) components.push_back(L"inbox:main");
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
     if (showResident) components.push_back(L"resident");
@@ -795,6 +826,9 @@ void Model::publish(bool animate) {
         }
     }
     else if (selected.starts_with(L"timer:")) focus.present(focus.timers.items.GetObjectAt(locate(focus.timers.items,selected.substr(6))),next);
+    else if (selected==L"shelf:main" && hasShelfCard) next = shelfCard;
+    else if (selected==L"clipboard:main" && hasClipboardCard) next = clipboardCard;
+    else if (selected==L"inbox:main" && hasInboxCard) next = inboxCard;
     else if (selected==L"resident") {
         next.card = Card::clock;
         SYSTEMTIME st{};
@@ -1207,6 +1241,9 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"timerError",focus.timers.error.empty() ? nil() : str(focus.timers.error));
     state.SetNamedValue(L"todoError",tasks.todos.error.empty() ? nil() : str(tasks.todos.error));
     state.SetNamedValue(L"workflowTemplateError",focus.templates.error.empty() ? nil() : str(focus.templates.error));
+    state.SetNamedValue(L"fileShelf",fileShelf.snapshot());
+    state.SetNamedValue(L"clipboardHistory",clipboardHistory.snapshot());
+    state.SetNamedValue(L"notificationInbox",notificationInbox.snapshot());
     state.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
     state.SetNamedValue(L"activeComponent",str(components.empty() ? L"" : selected));
     auto activity = server.activity.load();
@@ -1513,6 +1550,134 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     if (command == L"pluginInstall" || command == L"pluginEnable" || command == L"pluginRemove") {
         extensions.change(command, value, response);
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfAdd") {
+        require(config.GetNamedBoolean(L"FileShelfEnabled", true), L"文件暂存架已关闭");
+        auto id = fileShelf.addPath(field(value, L"path"));
+        response.SetNamedValue(L"id", str(id));
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfRemove") {
+        require(fileShelf.remove(field(value, L"id")), L"未找到对应的暂存文件");
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfClear") {
+        fileShelf.clear();
+        response.SetNamedValue(L"fileShelf", fileShelf.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"shelfOpen") {
+        fileShelf.openItem(field(value, L"id"));
+        response.SetNamedValue(L"message", str(L"已打开文件"));
+        return;
+    }
+    if (command == L"shelfReveal") {
+        fileShelf.revealItem(field(value, L"id"));
+        response.SetNamedValue(L"message", str(L"已在资源管理器中定位"));
+        return;
+    }
+    if (command == L"shelfDragOut") {
+        auto paths = fileShelf.collectDraggablePaths(field(value, L"id"));
+        require(!paths.empty(), L"没有可拖出的有效本地文件");
+        server.pendingShelfDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+        PostMessageW(window, Settings::shelfDragStart, 0, 0);
+        response.SetNamedValue(L"message", str(L"已发起拖出"));
+        return;
+    }
+    if (command == L"clipboardCapture") {
+        require(config.GetNamedBoolean(L"ClipboardHistoryEnabled", true), L"剪贴板历史已关闭");
+        auto res = value.HasKey(L"text")
+            ? clipboardHistory.recordText(field(value, L"text"), value.GetNamedBoolean(L"sensitive", false))
+            : clipboardHistory.captureFromSystemClipboard(window);
+        response.SetNamedValue(L"captured", flag(res.captured));
+        response.SetNamedValue(L"excludedForPrivacy", flag(res.excludedForPrivacy));
+        response.SetNamedValue(L"duplicate", flag(res.duplicate));
+        if (!res.id.empty()) response.SetNamedValue(L"id", str(res.id));
+        if (!res.reason.empty()) response.SetNamedValue(L"message", str(res.reason));
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"clipboardCopy") {
+        require(clipboardHistory.copyBackToSystemClipboard(field(value, L"id"), window), L"剪贴板回写失败");
+        response.SetNamedValue(L"message", str(L"已回写到系统剪贴板"));
+        return;
+    }
+    if (command == L"clipboardPin") {
+        bool ok = value.HasKey(L"pinned")
+            ? clipboardHistory.setPinned(field(value, L"id"), value.GetNamedBoolean(L"pinned"))
+            : clipboardHistory.togglePin(field(value, L"id"));
+        require(ok, L"未找到对应的剪贴板记录");
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"clipboardRemove") {
+        require(clipboardHistory.remove(field(value, L"id")), L"未找到对应的剪贴板记录");
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"clipboardClear") {
+        clipboardHistory.clear(value.GetNamedBoolean(L"includePinned", false));
+        response.SetNamedValue(L"clipboardHistory", clipboardHistory.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxMarkRead") {
+        require(notificationInbox.markRead(field(value, L"id"), value.GetNamedBoolean(L"read", true)), L"未找到对应的通知条目");
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxMarkAllRead") {
+        notificationInbox.markAllRead();
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxRemove") {
+        require(notificationInbox.remove(field(value, L"id")), L"未找到对应的通知条目");
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxClear") {
+        notificationInbox.clear();
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxAction") {
+        auto msg = notificationInbox.invokeAction(field(value, L"id"), field(value, L"action"), window, !testPipe());
+        response.SetNamedValue(L"message", str(msg));
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
+        publish(false);
+        SetEvent(server.wake.value);
+        return;
+    }
+    if (command == L"inboxRefresh") {
+        notificationInbox.syncFromNotifications(notifications);
+        response.SetNamedValue(L"notificationInbox", notificationInbox.snapshot());
         publish(false);
         SetEvent(server.wake.value);
         return;
@@ -2299,18 +2464,76 @@ void Model::input() {
                     if (auto live = server.live.load()) favoriteNeteaseTrack(live->title, live->source, true);
                 }
             }
+            else if (event.command==L"shelfDrop") {
+                if (config.GetNamedBoolean(L"FileShelfEnabled", true)) {
+                    try {
+                        fileShelf.addPath(event.id);
+                        selected = L"shelf:main";
+                        publish(true);
+                        SetEvent(server.wake.value);
+                    } catch (const wchar_t* message) { error = message; }
+                      catch (...) {}
+                }
+            }
+            else if (event.command==L"clipboardUpdate") {
+                if (config.GetNamedBoolean(L"ClipboardHistoryEnabled", true) && !testPipe()) {
+                    auto res = clipboardHistory.captureFromSystemClipboard(window);
+                    if (res.captured) {
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
+                }
+            }
             else if (event.command==L"pluginCardClick") {
                 auto separator = event.id.find(L'/');
-                if (separator == Text::npos || selected != L"plugin:"+event.id.substr(0,separator)) continue;
-                value.SetNamedValue(L"pluginId",str(event.id.substr(0,separator)));
+                if (separator == Text::npos) continue;
+                const auto cardKey = event.id.substr(0, separator);
+                const auto actionKey = event.id.substr(separator + 1);
+                if (cardKey == L"shelf:main" || cardKey == L"clipboard:main" || cardKey == L"inbox:main") {
+                    try {
+                        if (cardKey == L"shelf:main") {
+                            if (actionKey == L"clear") fileShelf.clear();
+                            else if (actionKey.starts_with(L"open:")) fileShelf.openItem(actionKey.substr(5));
+                            else if (actionKey.starts_with(L"reveal:")) fileShelf.revealItem(actionKey.substr(7));
+                            else if (actionKey.starts_with(L"drag:")) {
+                                auto paths = fileShelf.collectDraggablePaths(actionKey.substr(5));
+                                if (!paths.empty()) {
+                                    server.pendingShelfDrag.store(std::make_shared<std::vector<std::wstring>>(std::move(paths)));
+                                    PostMessageW(window, Settings::shelfDragStart, 0, 0);
+                                }
+                            }
+                        } else if (cardKey == L"clipboard:main") {
+                            if (actionKey == L"clear") clipboardHistory.clear(false);
+                            else if (actionKey.starts_with(L"copy:")) clipboardHistory.copyBackToSystemClipboard(actionKey.substr(5), window);
+                            else if (actionKey.starts_with(L"pin:")) clipboardHistory.togglePin(actionKey.substr(4));
+                            else if (actionKey.starts_with(L"remove:")) clipboardHistory.remove(actionKey.substr(7));
+                        } else if (cardKey == L"inbox:main") {
+                            if (actionKey == L"clear") notificationInbox.clear();
+                            else if (actionKey == L"markAllRead") notificationInbox.markAllRead();
+                            else if (actionKey == L"refresh") notificationInbox.syncFromNotifications(notifications);
+                            else if (actionKey.starts_with(L"markRead:")) notificationInbox.markRead(actionKey.substr(9), true);
+                            else if (actionKey.starts_with(L"copyCode:")) notificationInbox.invokeAction(actionKey.substr(9), L"copyCode", window, !testPipe());
+                            else if (actionKey.starts_with(L"remove:")) notificationInbox.remove(actionKey.substr(7));
+                        }
+                        extensionFeedback = L"操作已完成";
+                    } catch (const wchar_t* message) { extensionFeedback = message; }
+                      catch (...) { extensionFeedback = L"操作失败"; }
+                    extensionFeedbackId = cardKey;
+                    extensionFeedbackUntil = GetTickCount64()+2600;
+                    publish(false);
+                    SetEvent(server.wake.value);
+                    continue;
+                }
+                if (selected != L"plugin:"+cardKey) continue;
+                value.SetNamedValue(L"pluginId",str(cardKey));
                 value.SetNamedValue(L"surface",str(L"island"));
-                value.SetNamedValue(L"actionId",str(event.id.substr(separator+1)));
+                value.SetNamedValue(L"actionId",str(actionKey));
                 try {
                     dispatch(L"pluginActionInvoke",value,response);
                     extensionFeedback = L"操作已提交";
                 } catch (const wchar_t* message) { extensionFeedback = message; }
                   catch (...) { extensionFeedback = L"插件操作失败"; }
-                extensionFeedbackId = L"plugin:" + event.id.substr(0,separator);
+                extensionFeedbackId = L"plugin:" + cardKey;
                 extensionFeedbackUntil = GetTickCount64()+2600;
                 publish(false);
                 SetEvent(server.wake.value);
@@ -2474,6 +2697,7 @@ void Model::tick() {
     }
     if (allow && production && config.GetNamedBoolean(L"NotificationsEnabled")) notifications.poll(config,now);
     else notifications.stop();
+    notificationInbox.syncFromNotifications(notifications);
     devices.poll(window,config,allow && production,now);
     if (allow && !noticeUntil && !transitions.empty()) {
         auto found = std::ranges::find_if(transitions,[&](const auto& item){return selected==L"timer:"+item.id;});

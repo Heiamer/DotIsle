@@ -11,6 +11,9 @@
 #include "ai_quota.h"
 #include "updater.h"
 #include "weather.h"
+#include "file_shelf.h"
+#include "clipboard_history.h"
+#include "notification_inbox.h"
 #include <map>
 
 namespace island {
@@ -38,6 +41,9 @@ private:
     QuickBinding binding;
     AiQuotaMonitor quotaMonitor;
     UpdaterService updater;
+    FileShelf fileShelf;
+    ClipboardHistory clipboardHistory;
+    NotificationInbox notificationInbox;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
     std::deque<Delivery> deliveries;
     unsigned sequence = 0, presenting = 0, mutedCues = 0;

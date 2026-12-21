@@ -51,6 +51,7 @@ var settingsCategories = []settingCategory{
 	}},
 	{"扩展管理", "puzzle", []settingSection{
 		{tabExtensions, "扩展管理", "关闭后隐藏扩展入口并停止后台运行。", "插件 AI 额度 邮箱验证 喝水提醒 久坐提醒"},
+		{tabShelfClipboardInbox, "暂存架与剪贴板", "配置文件暂存架（OLE 拖拽）、剪贴板历史与通知收件箱。", "文件暂存架 拖拽 OLE 剪贴板 隐私 密码管理器 通知收件箱"},
 	}},
 	{"关于与更新", "download", []settingSection{
 		{3, "关于与更新", "查看版本、更新说明，管理更新源与渠道。", "检查更新 OTA 正式版 测试版 Gitee GitCode GitHub"},
@@ -299,6 +300,8 @@ func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32
 	switch {
 	case tab == tabExtensions:
 		return a.extensionSettings(c, p, x, y, w)
+	case tab == tabShelfClipboardInbox:
+		return a.shelfClipboardInboxSettings(c, p, x, y, w)
 	case tab == TabLayoutEditor:
 		return a.musicLayoutEditor(c, p, x, y, w)
 	case tab >= TabIslandFirst && tab <= TabIslandLast:

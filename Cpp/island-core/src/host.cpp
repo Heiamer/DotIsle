@@ -9,6 +9,7 @@
 #include "quick.h"
 #include "taskbar.h"
 #include "sidedock.h"
+#include "file_shelf.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -443,6 +444,8 @@ struct Host {
     Clock::time_point activity = Clock::now(), track = activity-std::chrono::seconds(2);
     Clock::time_point sampled = activity;
     Clock::time_point missing = activity;
+    IDropTarget* dropTarget = nullptr;
+    bool clipboardListening = false;
 
     void preview() {
         auto request = settings.preview.exchange(nullptr);
@@ -1038,6 +1041,15 @@ struct Host {
                 if (!host->settings.locked && !host->settings.fullscreen && !host->manual) host->quick.open();
                 return 0;
             case Settings::quickReady: host->quick.receive(); return 0;
+            case Settings::shelfDragStart: {
+                auto paths = host->settings.pendingShelfDrag.exchange(nullptr);
+                if (paths && !paths->empty()) FileShelf::startOleDrag(*paths);
+                return 0;
+            }
+            case WM_CLIPBOARDUPDATE:
+                host->settings.send(L"clipboardUpdate");
+                SetEvent(host->settings.wake.value);
+                return 0;
             case Settings::previewMessage: host->preview(); return 0;
             case WM_POWERBROADCAST:
                 if (key==PBT_APMRESUMEAUTOMATIC) host->settings.send(L"devicesReset");
@@ -1214,6 +1226,15 @@ struct Host {
         if (!settings.start(window,standalone)) { closing = true; return; }
         refreshActivity(false);
         WTSRegisterSessionNotification(window,NOTIFY_FOR_THIS_SESSION);
+        dropTarget = FileShelf::createDropTarget([this](std::vector<std::wstring> paths) {
+            for (const auto& p : paths) settings.send(L"shelfDrop", p);
+            SetEvent(settings.wake.value);
+        });
+        if (dropTarget && FAILED(RegisterDragDrop(window, dropTarget))) {
+            dropTarget->Release();
+            dropTarget = nullptr;
+        }
+        clipboardListening = AddClipboardFormatListener(window) != FALSE;
         if (!settings.name.starts_with(L"LyricIsland.Settings.test.")) {
             icon.cbSize = sizeof(icon);
             icon.uID = 1;
@@ -1257,6 +1278,15 @@ struct Host {
         media.reset();
         renderer.SuspendRenderer();
         if (window) {
+            if (clipboardListening) {
+                RemoveClipboardFormatListener(window);
+                clipboardListening = false;
+            }
+            if (dropTarget) {
+                RevokeDragDrop(window);
+                dropTarget->Release();
+                dropTarget = nullptr;
+            }
             trayIcon.reset();
             WTSUnRegisterSessionNotification(window);
             for (int id=1; id<=5; ++id) UnregisterHotKey(window,id);
@@ -2413,7 +2443,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
 int run(bool standalone) noexcept {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HRESULT init = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    HRESULT init = OleInitialize(nullptr);
     HRESULT error = S_OK;
     try {
         check(init);
@@ -2423,7 +2453,7 @@ int run(bool standalone) noexcept {
     } catch (HRESULT result) { error = result; }
       catch (const winrt::hresult_error& exception) { error = exception.code(); }
       catch (...) { error = E_FAIL; }
-    if (SUCCEEDED(init)) CoUninitialize();
+    if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
     if (FAILED(error)) {
         char line[128];
