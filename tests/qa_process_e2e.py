@@ -1241,7 +1241,7 @@ def stage_4_corrupt_settings_start(
     return report
 
 
-def run_ipc_business_matrix(client: PipeClient, report: StageReport) -> None:
+def run_ipc_business_matrix(client: PipeClient, report: StageReport, *, data_dir: Path | None = None) -> None:
     """执行与 tests/dotisle_e2e.py 对齐的跨进程 Named Pipe 全链路业务回归矩阵。"""
 
     def wait_state(delay_s: float = 0.15) -> dict[str, Any]:
@@ -1426,6 +1426,75 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport) -> None:
         ),
     )
 
+    # 8. AI 会话防陈年历史常驻与关闭自动隐藏验证（真实进程 state 包含 aiSessions 且提供 data_dir 时执行）
+    if data_dir is not None and isinstance(wait_state(0.0).get("aiSessions"), dict):
+        watch_dir = data_dir / "ai-sessions"
+        watch_dir.mkdir(parents=True, exist_ok=True)
+        stale_file = watch_dir / "stale_no_ts.json"
+        active_file = watch_dir / "live_agent.json"
+        try:
+            # 8a. 写入陈年无时间戳文件（mtime 回拨 48 小时）-> 绝不上岛
+            stale_file.write_text(
+                json.dumps(
+                    {
+                        "id": "qa-stale-no-ts",
+                        "source": "claude-code",
+                        "title": "陈年历史会话",
+                        "status": "running",
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            old_ts = time.time() - 48 * 3600
+            os.utime(stale_file, (old_ts, old_ts))
+            client.request("aiSessionRefresh")
+            st_stale = wait_state(0.35)
+            stale_sessions = ((st_stale.get("aiSessions") or {}).get("sessions")) or []
+            stale_blocked = all(s.get("id") != "qa-stale-no-ts" for s in stale_sessions)
+
+            # 8b. 写入近期活跃会话 -> 正常上岛
+            active_file.write_text(
+                json.dumps(
+                    {
+                        "id": "qa-live-agent",
+                        "source": "cursor",
+                        "title": "实时活跃会话",
+                        "status": "running",
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            client.request("aiSessionRefresh")
+            live_shown = False
+            for _ in range(10):
+                st_live = wait_state(0.25)
+                live_sessions = ((st_live.get("aiSessions") or {}).get("sessions")) or []
+                if any(s.get("id") == "qa-live-agent" for s in live_sessions):
+                    live_shown = True
+                    break
+
+            # 8c. 删除活跃会话文件模拟关闭 -> 下次轮询自动隐藏移除
+            active_file.unlink(missing_ok=True)
+            client.request("aiSessionRefresh")
+            auto_hidden = False
+            for _ in range(10):
+                st_closed = wait_state(0.25)
+                closed_sessions = ((st_closed.get("aiSessions") or {}).get("sessions")) or []
+                if all(s.get("id") != "qa-live-agent" for s in closed_sessions):
+                    auto_hidden = True
+                    break
+
+            report.add_check(
+                "AI 会话防陈年历史常驻与关闭自动隐藏 (E2E)",
+                stale_blocked and live_shown and auto_hidden,
+                f"stale_blocked={stale_blocked}, live_shown={live_shown}, auto_hidden={auto_hidden}",
+            )
+        finally:
+            stale_file.unlink(missing_ok=True)
+            active_file.unlink(missing_ok=True)
+
 
 def stage_5_ipc_business_regression(
     exe_path: Path,
@@ -1450,7 +1519,7 @@ def stage_5_ipc_business_regression(
         client = pipe_factory(pipe_name)
 
         _wait_for_state(client, proc, timeout_s=timeout_s)
-        run_ipc_business_matrix(client, report)
+        run_ipc_business_matrix(client, report, data_dir=data_dir)
 
         report.add_check("业务回归全程进程存活无崩溃", proc.poll() is None, f"pid={proc.pid}")
         exit_ok, exit_detail = _graceful_exit(client, proc, timeout_s=5.0)

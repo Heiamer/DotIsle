@@ -1,3 +1,17 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#elif defined(__linux__)
+#include <cerrno>
+#include <csignal>
+#endif
+
 #include "ai_session.h"
 #include "json_util.h"
 
@@ -23,7 +37,35 @@ constexpr size_t kMaxFileBytes = 512 * 1024;
 constexpr size_t kMaxScanFilesPerSource = 32;
 constexpr int kMaxJsonDepth = 32;
 constexpr int64_t kCliActiveGraceSec = 300;
-constexpr int64_t kCliFreshWindowSec = 6 * 3600;
+constexpr int64_t kWatchFileFreshWindowSec = 300;
+
+int64_t currentUnixSec() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+int64_t fileTimeToUnixSec(std::filesystem::file_time_type ft) noexcept {
+    try {
+        const auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+            ft - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+        return std::chrono::duration_cast<std::chrono::seconds>(sctp.time_since_epoch()).count();
+    } catch (...) {
+        return 0;
+    }
+}
+
+int64_t computeFileAgeSec(int64_t fileMtimeSec, int64_t nowSec, int64_t realNowSec) noexcept {
+    if (fileMtimeSec <= 0) return std::numeric_limits<int64_t>::max();
+    const int64_t ageReal = realNowSec - fileMtimeSec;
+    if (nowSec > 0) {
+        return std::max(nowSec - fileMtimeSec, ageReal);
+    }
+    return ageReal;
+}
+
+bool isCliOrigin(SessionOrigin origin) noexcept {
+    return origin == SessionOrigin::ClaudeCode || origin == SessionOrigin::Codex || origin == SessionOrigin::GeminiCli;
+}
 
 std::string toLowerAscii(std::string_view s) {
     std::string out;
@@ -587,6 +629,135 @@ bool canSessionFocusWindow(const Session& session) noexcept {
            !session.workspace.empty() || !session.title.empty();
 }
 
+bool matchesAgentProcessName(SessionOrigin origin, std::string_view processName) noexcept {
+    std::string norm = toLowerAscii(trimAscii(processName));
+    if (norm.empty()) return false;
+    if (const size_t slash = norm.find_last_of("/\\"); slash != std::string::npos) {
+        norm.erase(0, slash + 1);
+    }
+    if (norm.size() > 4 && norm.ends_with(".exe")) {
+        norm.resize(norm.size() - 4);
+    }
+    switch (origin) {
+    case SessionOrigin::ClaudeCode:
+        return norm == "claude" || norm == "claude-code" || norm == "claude_code";
+    case SessionOrigin::Codex:
+        return norm == "codex" || norm == "codex-cli" || norm == "codex_cli" || norm == "openai-codex";
+    case SessionOrigin::GeminiCli:
+        return norm == "gemini" || norm == "gemini-cli" || norm == "gemini_cli";
+    default:
+        return false;
+    }
+}
+
+bool shouldShowOnIsland(const UnifiedSnapshot& snapshot) noexcept {
+    if (snapshot.activeCount > 0 || snapshot.awaitingApprovalCount > 0) {
+        return true;
+    }
+    for (const auto& s : snapshot.sessions) {
+        if (s.dismissed || s.status == SessionStatus::Idle) continue;
+        if (s.status == SessionStatus::Running || s.status == SessionStatus::AwaitingApproval) {
+            return true;
+        }
+        if (!s.acknowledged && (s.status == SessionStatus::Completed || s.status == SessionStatus::Failed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
+
+class SystemProcessLivenessProbe final : public IProcessLivenessProbe {
+public:
+    bool isAgentRunning(SessionOrigin origin) const override {
+        if (!isCliOrigin(origin)) return true;
+#ifdef _WIN32
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return false;
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        bool found = false;
+        if (Process32FirstW(snap, &entry)) {
+            do {
+                std::string exeAscii;
+                for (const wchar_t* p = entry.szExeFile; *p != L'\0'; ++p) {
+                    if (*p < 0x80) {
+                        exeAscii.push_back(static_cast<char>(*p));
+                    } else {
+                        exeAscii.clear();
+                        break;
+                    }
+                }
+                if (!exeAscii.empty() && matchesAgentProcessName(origin, exeAscii)) {
+                    found = true;
+                    break;
+                }
+            } while (Process32NextW(snap, &entry));
+        }
+        CloseHandle(snap);
+        return found;
+#elif defined(__linux__)
+        std::error_code ec;
+        std::filesystem::directory_iterator it("/proc", std::filesystem::directory_options::skip_permission_denied, ec);
+        std::filesystem::directory_iterator end;
+        for (; !ec && it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            if (name.empty() ||
+                !std::all_of(name.begin(), name.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; })) {
+                continue;
+            }
+            std::ifstream commFile(it->path() / "comm");
+            if (!commFile) continue;
+            std::string comm;
+            if (std::getline(commFile, comm) && matchesAgentProcessName(origin, comm)) {
+                return true;
+            }
+        }
+        return false;
+#else
+        return false;
+#endif
+    }
+
+    bool isPidRunning(uint32_t pid) const override {
+        if (pid == 0) return false;
+#ifdef _WIN32
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+        if (!hProc) {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        DWORD exitCode = 0;
+        const BOOL ok = GetExitCodeProcess(hProc, &exitCode);
+        CloseHandle(hProc);
+        return ok != FALSE && exitCode == STILL_ACTIVE;
+#elif defined(__linux__)
+        if (::kill(static_cast<pid_t>(pid), 0) != 0 && errno != EPERM) {
+            return false;
+        }
+        std::ifstream statFile("/proc/" + std::to_string(pid) + "/stat");
+        if (statFile) {
+            std::string line;
+            if (std::getline(statFile, line)) {
+                if (const size_t rp = line.rfind(')'); rp != std::string::npos && rp + 2 < line.size()) {
+                    if (line[rp + 2] == 'Z') return false;
+                }
+            }
+        }
+        return true;
+#else
+        return false;
+#endif
+    }
+};
+
+} // namespace
+
+const IProcessLivenessProbe& defaultProcessLivenessProbe() noexcept {
+    static const SystemProcessLivenessProbe kProbe{};
+    return kProbe;
+}
+
 CascadingWindowFocusAdapter::CascadingWindowFocusAdapter(std::shared_ptr<IWindowSystemProbe> probe)
     : probe_(std::move(probe)) {}
 
@@ -802,13 +973,14 @@ int statusPriority(SessionStatus status, bool acknowledged) noexcept {
     return 0;
 }
 
-std::vector<Session> parseGenericSessionJson(std::string_view jsonText, SessionOrigin origin, int64_t fallbackNowSec) {
+std::vector<Session> parseGenericSessionJson(std::string_view jsonText, SessionOrigin origin,
+                                             int64_t fallbackTimestampSec) {
     std::vector<Session> out;
     auto root = parseJson(jsonText);
     if (!root) return out;
     if (root->isArray()) {
         for (const auto& item : root->asArray()) {
-            if (auto s = parseSessionObject(item, origin, fallbackNowSec)) {
+            if (auto s = parseSessionObject(item, origin, fallbackTimestampSec)) {
                 out.push_back(std::move(*s));
             }
         }
@@ -817,13 +989,13 @@ std::vector<Session> parseGenericSessionJson(std::string_view jsonText, SessionO
     if (root->isObject()) {
         if (const auto* arr = root->find("sessions"); arr && arr->isArray()) {
             for (const auto& item : arr->asArray()) {
-                if (auto s = parseSessionObject(item, origin, fallbackNowSec)) {
+                if (auto s = parseSessionObject(item, origin, fallbackTimestampSec)) {
                     out.push_back(std::move(*s));
                 }
             }
             return out;
         }
-        if (auto s = parseSessionObject(*root, origin, fallbackNowSec)) {
+        if (auto s = parseSessionObject(*root, origin, fallbackTimestampSec)) {
             out.push_back(std::move(*s));
         }
     }
@@ -831,17 +1003,21 @@ std::vector<Session> parseGenericSessionJson(std::string_view jsonText, SessionO
 }
 
 std::optional<Session> parseClaudeCodeSessionContent(std::string_view content, std::string_view fallbackId,
-                                                     int64_t fallbackNowSec) {
+                                                     int64_t nowSec, int64_t fileMtimeSec) {
     std::string trimmed = trimAscii(content);
     if (trimmed.empty()) return std::nullopt;
 
     // 优先尝试单 JSON 对象（Claude Code hooks / status JSON）
     if (trimmed.front() == '{' && !trimmed.contains('\n')) {
-        auto parsed = parseGenericSessionJson(trimmed, SessionOrigin::ClaudeCode, fallbackNowSec);
+        auto parsed = parseGenericSessionJson(trimmed, SessionOrigin::ClaudeCode, fileMtimeSec);
         if (!parsed.empty()) {
             auto s = std::move(parsed.front());
             if (s.source == "custom" || s.source.empty()) s.source = "claude-code";
             if (s.provider.empty() || s.provider == "custom") s.provider = "claude";
+            if (s.status == SessionStatus::Running &&
+                (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
+                s.status = SessionStatus::Idle;
+            }
             return s;
         }
     }
@@ -915,19 +1091,20 @@ std::optional<Session> parseClaudeCodeSessionContent(std::string_view content, s
     }
 
     if (!sawAny || s.id.empty()) return std::nullopt;
-    if (s.updatedAt <= 0) s.updatedAt = fallbackNowSec;
+    // 严禁用当前时间 nowSec 伪造缺失时间戳：仅允许回退到文件真实 last_write_time
+    if (s.updatedAt <= 0 && fileMtimeSec > 0) s.updatedAt = fileMtimeSec;
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
     if (s.updatedAt > s.startedAt) s.elapsedSec = s.updatedAt - s.startedAt;
     if (s.title.empty()) s.title = !s.workspace.empty() ? ("Claude · " + s.workspace) : "Claude Code 会话";
-    if (s.status == SessionStatus::Running && fallbackNowSec > 0 && s.updatedAt > 0 &&
-        (fallbackNowSec - s.updatedAt) > kCliActiveGraceSec) {
+    if (s.status == SessionStatus::Running &&
+        (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
         s.status = SessionStatus::Idle;
     }
     return s;
 }
 
-std::optional<Session> parseCodexRolloutContent(std::string_view content, std::string_view fallbackId,
-                                                int64_t fallbackNowSec) {
+std::optional<Session> parseCodexRolloutContent(std::string_view content, std::string_view fallbackId, int64_t nowSec,
+                                                int64_t fileMtimeSec) {
     Session s;
     s.id = std::string(fallbackId);
     s.source = "codex";
@@ -991,29 +1168,34 @@ std::optional<Session> parseCodexRolloutContent(std::string_view content, std::s
     }
 
     if (!sawAny || s.id.empty()) return std::nullopt;
-    if (s.updatedAt <= 0) s.updatedAt = fallbackNowSec;
+    // 严禁用当前时间 nowSec 伪造缺失时间戳：仅允许回退到文件真实 last_write_time
+    if (s.updatedAt <= 0 && fileMtimeSec > 0) s.updatedAt = fileMtimeSec;
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
     if (s.updatedAt > s.startedAt) s.elapsedSec = s.updatedAt - s.startedAt;
     if (s.title.empty()) s.title = !s.workspace.empty() ? ("Codex · " + s.workspace) : "Codex 会话";
-    if (s.status == SessionStatus::Running && fallbackNowSec > 0 && s.updatedAt > 0 &&
-        (fallbackNowSec - s.updatedAt) > kCliActiveGraceSec) {
+    if (s.status == SessionStatus::Running &&
+        (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
         s.status = SessionStatus::Idle;
     }
     return s;
 }
 
-std::optional<Session> parseGeminiSessionContent(std::string_view content, std::string_view fallbackId,
-                                                 int64_t fallbackNowSec) {
+std::optional<Session> parseGeminiSessionContent(std::string_view content, std::string_view fallbackId, int64_t nowSec,
+                                                 int64_t fileMtimeSec) {
     auto root = parseJson(content);
     if (!root || !root->isObject()) return std::nullopt;
 
-    // 若为标准自定义状态格式直接复用
+    // 若为标准自定义状态格式直接复用（仅使用文件真实 mtime 兜底，严禁用 nowSec）
     if (root->find("status") || root->find("state")) {
-        auto parsed = parseGenericSessionJson(content, SessionOrigin::GeminiCli, fallbackNowSec);
+        auto parsed = parseGenericSessionJson(content, SessionOrigin::GeminiCli, fileMtimeSec);
         if (!parsed.empty()) {
             auto s = std::move(parsed.front());
             if (s.source == "custom" || s.source.empty()) s.source = "gemini-cli";
             if (s.provider.empty() || s.provider == "custom") s.provider = "antigravity";
+            if (s.status == SessionStatus::Running &&
+                (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
+                s.status = SessionStatus::Idle;
+            }
             return s;
         }
     }
@@ -1053,7 +1235,8 @@ std::optional<Session> parseGeminiSessionContent(std::string_view content, std::
         s.status = SessionStatus::Idle;
     }
 
-    if (s.updatedAt <= 0) s.updatedAt = fallbackNowSec;
+    // 严禁用当前时间 nowSec 伪造缺失时间戳：仅允许回退到文件真实 last_write_time
+    if (s.updatedAt <= 0 && fileMtimeSec > 0) s.updatedAt = fileMtimeSec;
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
     if (s.updatedAt > s.startedAt) s.elapsedSec = s.updatedAt - s.startedAt;
     if (s.title.empty()) s.title = !s.workspace.empty() ? ("Gemini · " + s.workspace) : "Gemini CLI 会话";
@@ -1078,6 +1261,10 @@ void SessionTracker::setDecisionDirectory(std::filesystem::path dir) {
 
 void SessionTracker::setWindowFocusAdapter(std::shared_ptr<IWindowFocusAdapter> adapter) {
     windowFocusAdapter_ = std::move(adapter);
+}
+
+void SessionTracker::setProcessLivenessProbe(std::shared_ptr<IProcessLivenessProbe> probe) {
+    processLivenessProbe_ = std::move(probe);
 }
 
 bool SessionTracker::shouldNotify(SessionStatus status) const noexcept {
@@ -1220,12 +1407,28 @@ bool SessionTracker::dismiss(std::string_view sessionId) {
 }
 
 bool SessionTracker::pruneExpired(int64_t nowSec) {
-    if (config_.autoHideCompletedSeconds <= 0) return false;
+    const IProcessLivenessProbe& probe = processLivenessProbe_ ? *processLivenessProbe_ : defaultProcessLivenessProbe();
     bool changed = false;
     for (auto it = sessions_.begin(); it != sessions_.end();) {
         const auto& s = it->second;
-        if ((s.status == SessionStatus::Completed || s.status == SessionStatus::Failed) && s.completedAt > 0 &&
-            (nowSec - s.completedAt) >= config_.autoHideCompletedSeconds) {
+        bool shouldErase = false;
+        if (s.status == SessionStatus::Idle) {
+            shouldErase = true;
+        } else if (isCliOrigin(s.origin) && !probe.isAgentRunning(s.origin)) {
+            shouldErase = true;
+        } else if (s.origin != SessionOrigin::Ipc && s.approval.pid > 0 && !probe.isPidRunning(s.approval.pid)) {
+            shouldErase = true;
+        } else if ((s.status == SessionStatus::Completed || s.status == SessionStatus::Failed) &&
+                   config_.autoHideCompletedSeconds > 0 && s.completedAt > 0 &&
+                   (nowSec - s.completedAt) >= config_.autoHideCompletedSeconds) {
+            shouldErase = true;
+        } else if ((s.status == SessionStatus::Running || s.status == SessionStatus::AwaitingApproval) &&
+                   isCliOrigin(s.origin) &&
+                   (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
+            shouldErase = true;
+        }
+
+        if (shouldErase) {
             it = sessions_.erase(it);
             changed = true;
         } else {
@@ -1263,15 +1466,30 @@ void SessionTracker::syncOriginFileSessions(const std::string& originKey, std::v
 }
 
 ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int64_t nowSec,
-                           std::map<std::string, FileStamp, std::less<>>& fileStamps) {
+                           std::map<std::string, FileStamp, std::less<>>& fileStamps,
+                           const IProcessLivenessProbe* processProbe) {
     ScanBatch batch;
     batch.scannedAtSec = nowSec;
     if (!cfg.enabled) return batch;
     batch.valid = true;
+    const IProcessLivenessProbe& probe = processProbe ? *processProbe : defaultProcessLivenessProbe();
+    const int64_t realNowSec = currentUnixSec();
     std::error_code ec;
 
-    auto processFile = [&](const std::filesystem::path& filePath, const std::string& key,
-                           const std::function<std::vector<Session>(std::string_view)>& parser) {
+    auto isSessionFreshAndLive = [&](const Session& s, int64_t freshWindowSec) -> bool {
+        if (s.status == SessionStatus::Idle) return false;
+        if (s.updatedAt <= 0) return false;
+        if (nowSec > 0 && (nowSec - s.updatedAt) > freshWindowSec) return false;
+        if ((s.status == SessionStatus::Completed || s.status == SessionStatus::Failed) &&
+            cfg.autoHideCompletedSeconds > 0 && nowSec > 0 && (nowSec - s.updatedAt) >= cfg.autoHideCompletedSeconds) {
+            return false;
+        }
+        if (s.approval.pid > 0 && !probe.isPidRunning(s.approval.pid)) return false;
+        return true;
+    };
+
+    auto processFile = [&](const std::filesystem::path& filePath, const std::string& key, int64_t fileMtimeSec,
+                           const std::function<std::vector<Session>(std::string_view, int64_t)>& parser) {
         batch.seenKeys.insert(key);
         auto wt = std::filesystem::last_write_time(filePath, ec);
         if (ec) return;
@@ -1283,8 +1501,13 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
 
         auto content = readTailBytes(filePath);
         if (!content) return;
-        fileStamps[key] = stamp;
-        batch.updatedOrigins[key] = parser(*content);
+        auto parsed = parser(*content, fileMtimeSec);
+        if (!parsed.empty()) {
+            fileStamps[key] = stamp;
+        } else {
+            fileStamps.erase(key);
+        }
+        batch.updatedOrigins[key] = std::move(parsed);
     };
 
     auto safeDirectoryWalk = [](const std::filesystem::path& dir, auto&& onEntry) {
@@ -1333,28 +1556,45 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
 
     // 1. 本地状态目录 JSON 监听（Data/ai-sessions/*.json）
     if (cfg.watchDirectoryEnabled && !paths.watchDir.empty() && std::filesystem::is_directory(paths.watchDir, ec)) {
-        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+        const int64_t watchWindowSec =
+            std::max<int64_t>(kWatchFileFreshWindowSec, static_cast<int64_t>(cfg.autoHideCompletedSeconds));
+        std::vector<std::tuple<std::filesystem::file_time_type, int64_t, std::filesystem::path>> files;
         safeDirectoryWalk(paths.watchDir, [&](const std::filesystem::directory_entry& entry) {
             std::error_code entryEc;
             if (!entry.is_regular_file(entryEc) || entryEc) return true;
             auto ext = toLowerAscii(pathToUtf8(entry.path().extension()));
             if (ext != ".json") return true;
             auto wt = entry.last_write_time(entryEc);
-            if (!entryEc) files.emplace_back(wt, entry.path());
+            if (entryEc) return true;
+            const int64_t mtimeSec = fileTimeToUnixSec(wt);
+            if (computeFileAgeSec(mtimeSec, nowSec, realNowSec) > watchWindowSec) return true;
+            files.emplace_back(wt, mtimeSec, entry.path());
             return true;
         });
-        std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::sort(files.begin(), files.end(),
+                  [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
         for (size_t i = 0; i < files.size() && i < kMaxScanFilesPerSource; ++i) {
-            std::string key = "watch:" + pathToUtf8(files[i].second);
-            processFile(files[i].second, key, [nowSec](std::string_view text) {
-                return parseGenericSessionJson(text, SessionOrigin::WatchFile, nowSec);
+            const auto& [wt, mtimeSec, filePath] = files[i];
+            (void)wt;
+            std::string key = "watch:" + pathToUtf8(filePath);
+            processFile(filePath, key, mtimeSec, [&](std::string_view text, int64_t fileMtime) {
+                auto parsed = parseGenericSessionJson(text, SessionOrigin::WatchFile, fileMtime);
+                std::vector<Session> live;
+                live.reserve(parsed.size());
+                for (auto& s : parsed) {
+                    if (isSessionFreshAndLive(s, watchWindowSec)) {
+                        live.push_back(std::move(s));
+                    }
+                }
+                return live;
             });
         }
     }
 
-    // 2. Claude Code 适配器
-    if (cfg.claudeCode && !paths.claudeDir.empty() && std::filesystem::is_directory(paths.claudeDir, ec)) {
-        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+    // 2. Claude Code 适配器（仅当本机 claude 进程存活且文件在近期活跃窗口内才读取）
+    if (cfg.claudeCode && !paths.claudeDir.empty() && probe.isAgentRunning(SessionOrigin::ClaudeCode) &&
+        std::filesystem::is_directory(paths.claudeDir, ec)) {
+        std::vector<std::tuple<std::filesystem::file_time_type, int64_t, std::filesystem::path>> files;
         auto collectDir = [&](const std::filesystem::path& dir) {
             safeRecursiveWalk(dir, [&](const std::filesystem::directory_entry& entry) {
                 std::error_code entryEc;
@@ -1362,20 +1602,26 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
                 auto ext = toLowerAscii(pathToUtf8(entry.path().extension()));
                 if (ext != ".jsonl" && ext != ".json") return true;
                 auto wt = entry.last_write_time(entryEc);
-                if (!entryEc) files.emplace_back(wt, entry.path());
+                if (entryEc) return true;
+                const int64_t mtimeSec = fileTimeToUnixSec(wt);
+                if (computeFileAgeSec(mtimeSec, nowSec, realNowSec) > kCliActiveGraceSec) return true;
+                files.emplace_back(wt, mtimeSec, entry.path());
                 return files.size() < 128;
             });
         };
         collectDir(paths.claudeDir / "projects");
         collectDir(paths.claudeDir / "sessions");
-        std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::sort(files.begin(), files.end(),
+                  [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
         for (size_t i = 0; i < files.size() && i < 8; ++i) {
-            std::string key = "claude:" + pathToUtf8(files[i].second);
-            std::string stem = pathToUtf8(files[i].second.stem());
-            processFile(files[i].second, key, [stem, nowSec](std::string_view text) {
+            const auto& [wt, mtimeSec, filePath] = files[i];
+            (void)wt;
+            std::string key = "claude:" + pathToUtf8(filePath);
+            std::string stem = pathToUtf8(filePath.stem());
+            processFile(filePath, key, mtimeSec, [&, stem](std::string_view text, int64_t fileMtime) {
                 std::vector<Session> res;
-                if (auto s = parseClaudeCodeSessionContent(text, "claude-" + stem, nowSec)) {
-                    if (nowSec <= 0 || s->updatedAt <= 0 || (nowSec - s->updatedAt) <= kCliFreshWindowSec) {
+                if (auto s = parseClaudeCodeSessionContent(text, "claude-" + stem, nowSec, fileMtime)) {
+                    if (isSessionFreshAndLive(*s, kCliActiveGraceSec)) {
                         res.push_back(std::move(*s));
                     }
                 }
@@ -1384,9 +1630,10 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
         }
     }
 
-    // 3. Codex 适配器（~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl）
-    if (cfg.codex && !paths.codexDir.empty() && std::filesystem::is_directory(paths.codexDir, ec)) {
-        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+    // 3. Codex 适配器（~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl，需本机 codex 进程存活且近期写入）
+    if (cfg.codex && !paths.codexDir.empty() && probe.isAgentRunning(SessionOrigin::Codex) &&
+        std::filesystem::is_directory(paths.codexDir, ec)) {
+        std::vector<std::tuple<std::filesystem::file_time_type, int64_t, std::filesystem::path>> files;
         auto sessDir = paths.codexDir / "sessions";
         safeRecursiveWalk(sessDir, [&](const std::filesystem::directory_entry& entry) {
             std::error_code entryEc;
@@ -1394,19 +1641,25 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
             auto fn = pathToUtf8(entry.path().filename());
             if (fn.starts_with("rollout-") && fn.ends_with(".jsonl")) {
                 auto wt = entry.last_write_time(entryEc);
-                if (!entryEc) files.emplace_back(wt, entry.path());
+                if (entryEc) return true;
+                const int64_t mtimeSec = fileTimeToUnixSec(wt);
+                if (computeFileAgeSec(mtimeSec, nowSec, realNowSec) > kCliActiveGraceSec) return true;
+                files.emplace_back(wt, mtimeSec, entry.path());
                 if (files.size() >= 128) return false;
             }
             return true;
         });
-        std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::sort(files.begin(), files.end(),
+                  [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
         for (size_t i = 0; i < files.size() && i < 8; ++i) {
-            std::string key = "codex:" + pathToUtf8(files[i].second);
-            std::string stem = pathToUtf8(files[i].second.stem());
-            processFile(files[i].second, key, [stem, nowSec](std::string_view text) {
+            const auto& [wt, mtimeSec, filePath] = files[i];
+            (void)wt;
+            std::string key = "codex:" + pathToUtf8(filePath);
+            std::string stem = pathToUtf8(filePath.stem());
+            processFile(filePath, key, mtimeSec, [&, stem](std::string_view text, int64_t fileMtime) {
                 std::vector<Session> res;
-                if (auto s = parseCodexRolloutContent(text, "codex-" + stem, nowSec)) {
-                    if (nowSec <= 0 || s->updatedAt <= 0 || (nowSec - s->updatedAt) <= kCliFreshWindowSec) {
+                if (auto s = parseCodexRolloutContent(text, "codex-" + stem, nowSec, fileMtime)) {
+                    if (isSessionFreshAndLive(*s, kCliActiveGraceSec)) {
                         res.push_back(std::move(*s));
                     }
                 }
@@ -1415,9 +1668,10 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
         }
     }
 
-    // 4. Gemini CLI 适配器（~/.gemini/tmp/*/chats/session-*.json 或 ~/.gemini/sessions/*.json）
-    if (cfg.geminiCli && !paths.geminiDir.empty() && std::filesystem::is_directory(paths.geminiDir, ec)) {
-        std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+    // 4. Gemini CLI 适配器（~/.gemini/tmp/*/chats/session-*.json 或 ~/.gemini/sessions/*.json，需本机 gemini 进程存活）
+    if (cfg.geminiCli && !paths.geminiDir.empty() && probe.isAgentRunning(SessionOrigin::GeminiCli) &&
+        std::filesystem::is_directory(paths.geminiDir, ec)) {
+        std::vector<std::tuple<std::filesystem::file_time_type, int64_t, std::filesystem::path>> files;
         auto collectGemini = [&](const std::filesystem::path& dir) {
             safeRecursiveWalk(dir, [&](const std::filesystem::directory_entry& entry) {
                 std::error_code entryEc;
@@ -1425,7 +1679,10 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
                 auto fn = pathToUtf8(entry.path().filename());
                 if (fn.ends_with(".json") && (fn.starts_with("session-") || dir.filename() == "sessions")) {
                     auto wt = entry.last_write_time(entryEc);
-                    if (!entryEc) files.emplace_back(wt, entry.path());
+                    if (entryEc) return true;
+                    const int64_t mtimeSec = fileTimeToUnixSec(wt);
+                    if (computeFileAgeSec(mtimeSec, nowSec, realNowSec) > kCliActiveGraceSec) return true;
+                    files.emplace_back(wt, mtimeSec, entry.path());
                     if (files.size() >= 64) return false;
                 }
                 return true;
@@ -1433,14 +1690,17 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
         };
         collectGemini(paths.geminiDir / "tmp");
         collectGemini(paths.geminiDir / "sessions");
-        std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::sort(files.begin(), files.end(),
+                  [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
         for (size_t i = 0; i < files.size() && i < 8; ++i) {
-            std::string key = "gemini:" + pathToUtf8(files[i].second);
-            std::string stem = pathToUtf8(files[i].second.stem());
-            processFile(files[i].second, key, [stem, nowSec](std::string_view text) {
+            const auto& [wt, mtimeSec, filePath] = files[i];
+            (void)wt;
+            std::string key = "gemini:" + pathToUtf8(filePath);
+            std::string stem = pathToUtf8(filePath.stem());
+            processFile(filePath, key, mtimeSec, [&, stem](std::string_view text, int64_t fileMtime) {
                 std::vector<Session> res;
-                if (auto s = parseGeminiSessionContent(text, "gemini-" + stem, nowSec)) {
-                    if (nowSec <= 0 || s->updatedAt <= 0 || (nowSec - s->updatedAt) <= kCliFreshWindowSec) {
+                if (auto s = parseGeminiSessionContent(text, "gemini-" + stem, nowSec, fileMtime)) {
+                    if (isSessionFreshAndLive(*s, kCliActiveGraceSec)) {
                         res.push_back(std::move(*s));
                     }
                 }
@@ -1449,7 +1709,7 @@ ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int
         }
     }
 
-    // 清理缓存中不再存在的文件时间戳
+    // 清理缓存中不再存在或已过期的文件时间戳
     for (auto it = fileStamps.begin(); it != fileStamps.end();) {
         if (!batch.seenKeys.contains(it->first)) {
             it = fileStamps.erase(it);
@@ -1491,7 +1751,7 @@ bool SessionTracker::applyScanBatch(ScanBatch batch) {
 
 bool SessionTracker::scanSources(const ScanPaths& paths, int64_t nowSec) {
     if (!config_.enabled) return false;
-    auto batch = collectScanBatch(config_, paths, nowSec, fileStamps_);
+    auto batch = collectScanBatch(config_, paths, nowSec, fileStamps_, processLivenessProbe_.get());
     return applyScanBatch(std::move(batch));
 }
 
@@ -1550,6 +1810,16 @@ void SessionScanWorker::updateConfig(MonitorConfig nextConfig, ScanPaths nextPat
     if (wake) cv_.notify_one();
 }
 
+void SessionScanWorker::setProcessLivenessProbe(std::shared_ptr<IProcessLivenessProbe> probe) {
+    {
+        std::scoped_lock lock(controlLock_);
+        processProbe_ = std::move(probe);
+        configDirty_ = true;
+        if (config_.enabled) refreshRequested_ = true;
+    }
+    cv_.notify_one();
+}
+
 void SessionScanWorker::requestRefresh() {
     {
         std::scoped_lock lock(controlLock_);
@@ -1573,6 +1843,7 @@ void SessionScanWorker::run(uint32_t intervalMs, ReadyCallback onBatchReady, Sca
     while (true) {
         MonitorConfig cfgSnapshot;
         ScanPaths pathsSnapshot;
+        std::shared_ptr<IProcessLivenessProbe> probeSnapshot;
         bool resetCache = false;
         {
             std::unique_lock lock(controlLock_);
@@ -1590,18 +1861,18 @@ void SessionScanWorker::run(uint32_t intervalMs, ReadyCallback onBatchReady, Sca
             configDirty_ = false;
             cfgSnapshot = config_;
             pathsSnapshot = paths_;
+            probeSnapshot = processProbe_;
         }
 
         if (resetCache) workerStamps.clear();
         if (!cfgSnapshot.enabled) continue;
 
-        const int64_t nowUnixSec =
-            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
-                .count();
+        const int64_t nowUnixSec = currentUnixSec();
         ScanBatch batch{};
         try {
-            batch = customScanner ? customScanner(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps)
-                                  : collectScanBatch(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps);
+            batch = customScanner
+                        ? customScanner(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps)
+                        : collectScanBatch(cfgSnapshot, pathsSnapshot, nowUnixSec, workerStamps, probeSnapshot.get());
         } catch (...) {
             continue;
         }
@@ -1812,7 +2083,7 @@ UnifiedSnapshot SessionTracker::buildUnifiedSnapshot(const std::vector<QuotaSumm
     std::map<std::string, ProviderUsageSummary, std::less<>> usageMap;
 
     for (const auto& [id, orig] : sessions_) {
-        if (orig.dismissed) continue;
+        if (orig.dismissed || orig.status == SessionStatus::Idle) continue;
         Session s = orig;
         if (s.status == SessionStatus::Running && nowSec > 0 && s.startedAt > 0 && nowSec > s.startedAt) {
             s.elapsedSec = std::max(s.elapsedSec, nowSec - s.startedAt);

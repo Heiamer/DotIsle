@@ -1497,7 +1497,7 @@ void Model::publish(bool animate) {
     const auto nowUnixSec =
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     auto aiSessSnap = aiSessions.buildUnifiedSnapshot(quotaMonitor.quotaInputs(), nowUnixSec);
-    if (aiSessions.config().enabled && (!aiSessSnap.sessions.empty() || selected == L"aiSession")) {
+    if (aiSessions.config().enabled && ai_session::shouldShowOnIsland(aiSessSnap)) {
         components.push_back(L"aiSession");
     }
     auto imSnap = imAggregator.buildSnapshot();

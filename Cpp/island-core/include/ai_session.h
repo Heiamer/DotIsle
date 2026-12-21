@@ -194,6 +194,19 @@ public:
     [[nodiscard]] virtual WindowFocusResult focusWindow(const WindowFocusRequest& request) = 0;
 };
 
+/// 本机 AI Agent 进程存活探针接口（供 Windows Win32 宿主实现与跨平台单测注入）。
+class IProcessLivenessProbe {
+public:
+    virtual ~IProcessLivenessProbe() = default;
+    /// 检查指定 CLI 来源对应的本机 Agent 进程是否正在运行。
+    [[nodiscard]] virtual bool isAgentRunning(SessionOrigin origin) const = 0;
+    /// 检查指定 PID 进程是否存活。
+    [[nodiscard]] virtual bool isPidRunning(uint32_t pid) const = 0;
+};
+
+/// 返回当前平台的默认系统进程存活探针（Windows 使用 Toolhelp32/OpenProcess，Linux 使用 /proc）。
+[[nodiscard]] const IProcessLivenessProbe& defaultProcessLivenessProbe() noexcept;
+
 /// 供多级回溯聚焦适配器消费的系统窗口探针接口（便于跨平台单测完整验证回溯顺序）。
 struct WindowCandidateInfo {
     uint64_t hwnd = 0;
@@ -266,25 +279,31 @@ struct SessionCallbacks {
 [[nodiscard]] std::string formatTokenCount(uint64_t inputTokens, uint64_t outputTokens);
 [[nodiscard]] int statusPriority(SessionStatus status, bool acknowledged) noexcept;
 [[nodiscard]] bool canSessionFocusWindow(const Session& session) noexcept;
+[[nodiscard]] bool matchesAgentProcessName(SessionOrigin origin, std::string_view processName) noexcept;
+[[nodiscard]] bool shouldShowOnIsland(const UnifiedSnapshot& snapshot) noexcept;
 
 // ---------- 多源解析器（纯函数，可直接单元测试） ----------
 
 /// 解析通用 JSON 状态文件内容（支持单个对象或 {"sessions":[...]} 数组）。
 [[nodiscard]] std::vector<Session> parseGenericSessionJson(std::string_view jsonText,
                                                            SessionOrigin origin = SessionOrigin::WatchFile,
-                                                           int64_t fallbackNowSec = 0);
+                                                           int64_t fallbackTimestampSec = 0);
 
 /// 解析 Claude Code 本地会话文件（JSON 或 JSONL transcript）。
-[[nodiscard]] std::optional<Session>
-parseClaudeCodeSessionContent(std::string_view content, std::string_view fallbackId, int64_t fallbackNowSec = 0);
+/// 严禁使用 nowSec 伪造缺失时间戳：缺少内容时间戳时仅回退到 fileMtimeSec（>0 时）。
+[[nodiscard]] std::optional<Session> parseClaudeCodeSessionContent(std::string_view content,
+                                                                   std::string_view fallbackId, int64_t nowSec = 0,
+                                                                   int64_t fileMtimeSec = 0);
 
 /// 解析 Codex 本地 rollout JSONL 文件。
+/// 严禁使用 nowSec 伪造缺失时间戳：缺少内容时间戳时仅回退到 fileMtimeSec（>0 时）。
 [[nodiscard]] std::optional<Session> parseCodexRolloutContent(std::string_view content, std::string_view fallbackId,
-                                                              int64_t fallbackNowSec = 0);
+                                                              int64_t nowSec = 0, int64_t fileMtimeSec = 0);
 
 /// 解析 Gemini CLI 本地会话 JSON 文件。
+/// 严禁使用 nowSec 伪造缺失时间戳：缺少内容时间戳时仅回退到 fileMtimeSec（>0 时）。
 [[nodiscard]] std::optional<Session> parseGeminiSessionContent(std::string_view content, std::string_view fallbackId,
-                                                               int64_t fallbackNowSec = 0);
+                                                               int64_t nowSec = 0, int64_t fileMtimeSec = 0);
 
 // ---------- 无共享状态后台扫描批次与工作线程 ----------
 
@@ -302,8 +321,10 @@ struct ScanBatch {
 };
 
 /// 无共享状态的目录扫描与解析阶段（供后台线程调用，使用调用方私有 fileStamps 缓存）。
+/// processProbe 为空时默认使用当前平台系统进程存活探针。
 [[nodiscard]] ScanBatch collectScanBatch(const MonitorConfig& cfg, const ScanPaths& paths, int64_t nowSec,
-                                         std::map<std::string, FileStamp, std::less<>>& fileStamps);
+                                         std::map<std::string, FileStamp, std::less<>>& fileStamps,
+                                         const IProcessLivenessProbe* processProbe = nullptr);
 
 class SessionScanWorker {
 public:
@@ -320,6 +341,7 @@ public:
                uint32_t intervalMs = 1500, ScanHook customScanner = {});
     void stop();
     void updateConfig(MonitorConfig nextConfig, ScanPaths nextPaths);
+    void setProcessLivenessProbe(std::shared_ptr<IProcessLivenessProbe> probe);
     void requestRefresh();
     [[nodiscard]] std::optional<ScanBatch> takePendingBatch();
     [[nodiscard]] bool running() const noexcept { return thread_.joinable(); }
@@ -334,6 +356,7 @@ private:
     bool configDirty_ = false;
     MonitorConfig config_{};
     ScanPaths paths_{};
+    std::shared_ptr<IProcessLivenessProbe> processProbe_;
 
     std::mutex mailboxLock_;
     std::optional<ScanBatch> pendingBatch_;
@@ -358,6 +381,9 @@ public:
 
     /// 注入平台窗口聚焦适配器（Windows 宿主页使用 Win32 实现，单测可注入 mock）。
     void setWindowFocusAdapter(std::shared_ptr<IWindowFocusAdapter> adapter);
+
+    /// 注入本机进程存活探针（默认使用当前平台系统探针，单测可注入 mock）。
+    void setProcessLivenessProbe(std::shared_ptr<IProcessLivenessProbe> probe);
 
     /// 插入或更新会话（用于 IPC 上报与各源采集）。返回是否产生实质变化。
     bool upsert(Session session, int64_t nowSec);
@@ -417,6 +443,7 @@ private:
     SessionCallbacks callbacks_{};
     std::filesystem::path decisionDir_;
     std::shared_ptr<IWindowFocusAdapter> windowFocusAdapter_;
+    std::shared_ptr<IProcessLivenessProbe> processLivenessProbe_;
     std::map<std::string, Session, std::less<>> sessions_;
     std::vector<StatusTransitionEvent> pendingTransitions_;
     std::vector<ApprovalRecord> recentApprovals_;
