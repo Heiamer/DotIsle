@@ -3,7 +3,9 @@ package ui
 import (
 	"context"
 	"os"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"dotisle/settings/island"
@@ -13,36 +15,132 @@ import (
 
 const mailPageSize = 5
 
+// mailCodeRecord 保存本次运行期间从邮件提取到的验证码记录（仅存内存，退出即销毁，不落盘）。
+type mailCodeRecord struct {
+	Code       string
+	Subject    string
+	Account    string
+	CapturedAt time.Time
+}
+
+var (
+	mailOtpKeywordRe = regexp.MustCompile(`(?i)(验证码|校验码|动态码|安全码|口令|确认码|verification|verify|passcode|one-time|otp|security\s*code|auth\s*code|code)`)
+	mailOtpDigitRe   = regexp.MustCompile(`\b([0-9]{4,8})\b`)
+)
+
+// extractMailOtpCode 从包含验证码语义的邮件主题或正文中提取 4-8 位数字验证码。
+func extractMailOtpCode(subject, body string) string {
+	combined := strings.TrimSpace(subject + "\n" + body)
+	if combined == "" || !mailOtpKeywordRe.MatchString(combined) {
+		return ""
+	}
+	if m := mailOtpDigitRe.FindStringSubmatch(subject); len(m) == 2 {
+		return m[1]
+	}
+	if m := mailOtpDigitRe.FindStringSubmatch(body); len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
 type mailState struct {
 	ctx                                               context.Context
 	cancel                                            context.CancelFunc
 	accounts                                          []*mailAccountState
+	codes                                             []mailCodeRecord
 	activeID                                          string
 	accountPage                                       int
+	filterTab                                         int // 0=全部 1=未读 2=验证码 3=星标
+	inlineRead                                        bool
 	managing, adding, working, unreadable, confirming bool
 	address, server, secret, status                   string
 	read                                              *mailRead
 }
 
+func (m *mailState) recordCode(code, subject, account string, at time.Time) {
+	if code == "" {
+		return
+	}
+	// 避免同账户同验证码重复刷屏
+	if len(m.codes) > 0 && m.codes[0].Code == code && m.codes[0].Account == account {
+		return
+	}
+	rec := mailCodeRecord{Code: code, Subject: strings.TrimSpace(subject), Account: account, CapturedAt: at}
+	m.codes = append([]mailCodeRecord{rec}, m.codes...)
+	if len(m.codes) > 16 {
+		m.codes = m.codes[:16]
+	}
+}
+
 type mailAccountState struct {
-	account  mailbox.Account
-	ctx      context.Context
-	cancel   context.CancelFunc
-	refresh  chan struct{}
-	status   string
-	messages []mailbox.Message
-	validity uint32
-	page     int
-	loaded   bool
+	account     mailbox.Account
+	ctx         context.Context
+	cancel      context.CancelFunc
+	refresh     chan struct{}
+	status      string
+	messages    []mailbox.Message
+	unreadCount int
+	validity    uint32
+	page        int
+	loaded      bool
 }
 
 type mailRead struct {
-	account  *mailAccountState
-	message  mailbox.Message
-	validity uint32
-	cancel   context.CancelFunc
-	status   string
-	preview  *mailbox.SealedPreview
+	account       *mailAccountState
+	message       mailbox.Message
+	validity      uint32
+	cancel        context.CancelFunc
+	status        string
+	preview       *mailbox.SealedPreview
+	extractedCode string
+}
+
+func isCodeLikeMessage(msg mailbox.Message) bool {
+	return mailOtpKeywordRe.MatchString(msg.Subject)
+}
+
+func (m *mailState) totalUnread() int {
+	total := 0
+	for _, entry := range m.accounts {
+		total += entry.unreadCount
+	}
+	return total
+}
+
+func (m *mailState) filteredMessages(entry *mailAccountState) []mailbox.Message {
+	if entry == nil {
+		return nil
+	}
+	if m.filterTab == 0 {
+		return entry.messages
+	}
+	out := make([]mailbox.Message, 0, len(entry.messages))
+	for _, msg := range entry.messages {
+		switch m.filterTab {
+		case 1:
+			if msg.Unread {
+				out = append(out, msg)
+			}
+		case 2:
+			if isCodeLikeMessage(msg) {
+				out = append(out, msg)
+			}
+		case 3:
+			if msg.Flagged {
+				out = append(out, msg)
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) refreshAllMail() {
+	for _, entry := range a.mail.accounts {
+		select {
+		case entry.refresh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (m *mailState) account(id string) *mailAccountState {
@@ -57,6 +155,7 @@ func (m *mailState) account(id string) *mailAccountState {
 func (m *mailState) active() *mailAccountState { return m.account(m.activeID) }
 
 func (m *mailState) closeRead() {
+	m.inlineRead = false
 	if m.read != nil {
 		if m.read.cancel != nil {
 			m.read.cancel()
@@ -131,7 +230,7 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 	ctx, cancel := context.WithCancel(a.mail.ctx)
 	entry := &mailAccountState{account: account, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1), status: "正在检查收件箱…"}
 	if initial != nil {
-		entry.messages, entry.validity, entry.loaded = initial.Messages, initial.Validity, true
+		entry.messages, entry.unreadCount, entry.validity, entry.loaded = initial.Messages, initial.UnreadCount, initial.Validity, true
 	}
 	a.mail.accounts = append(a.mail.accounts, entry)
 	go func() {
@@ -159,26 +258,56 @@ func (a *App) watchMail(account mailbox.Account, initial *mailbox.Inbox) {
 					if a.mail.read != nil && a.mail.read.account == entry && entry.validity != inbox.Validity {
 						a.mail.closeRead()
 					}
-					entry.messages, entry.validity, entry.loaded = inbox.Messages, inbox.Validity, true
+					entry.messages, entry.unreadCount, entry.validity, entry.loaded = inbox.Messages, inbox.UnreadCount, inbox.Validity, true
 					entry.page = min(entry.page, max(0, (len(inbox.Messages)-1)/mailPageSize))
 				}
-				if a.mailOpen {
+				if a.mailOpen || a.Page == PageMail60 {
 					a.Refresh()
 				}
 			})
 			if err == nil {
 				fresh := cursor.Observe(inbox)
-				if a.mailOtpEnabled.Load() {
+				otpOn := a.mailOtpEnabled.Load()
+				notifyNewOn := !a.mailNotifyMuted.Load()
+				if otpOn || notifyNewOn {
 					for _, msg := range fresh {
-						req, cancelBody := context.WithTimeout(ctx, 12*time.Second)
-						text, _ := mailbox.Body(req, account, inbox.Validity, msg.UID)
-						cancelBody()
-						if ctx.Err() != nil || !a.mailOtpEnabled.Load() {
-							break
+						var text string
+						if otpOn {
+							req, cancelBody := context.WithTimeout(ctx, 12*time.Second)
+							text, _ = mailbox.Body(req, account, inbox.Validity, msg.UID)
+							cancelBody()
+							if ctx.Err() != nil {
+								break
+							}
 						}
-						sealed, err := mailbox.SealCodeEnvelope(msg.Subject, text)
-						if err == nil && ctx.Err() == nil {
-							_, _ = island.Request("mailOtp", map[string]any{"sealed": sealed})
+						code := ""
+						if otpOn {
+							code = extractMailOtpCode(msg.Subject, text)
+							sealed, err := mailbox.SealCodeEnvelope(msg.Subject, text)
+							if err == nil && ctx.Err() == nil {
+								payload := map[string]any{"sealed": sealed}
+								if code != "" {
+									payload["code"] = code
+									payload["from"] = mailFromShort(msg.From)
+								}
+								_, _ = island.Request("mailOtp", payload)
+							}
+							if code != "" && ctx.Err() == nil {
+								subj, addr := mailSubject(msg), account.Address
+								capturedAt := time.Now()
+								a.applyAsync(func() {
+									a.mail.recordCode(code, subj, addr, capturedAt)
+									a.Refresh()
+								})
+							}
+						}
+						// 非验证码新邮件：开启新邮件上岛提醒时推送轻量发件人+主题卡片到灵动岛
+						if code == "" && notifyNewOn && ctx.Err() == nil {
+							_, _ = island.Request("mailNotify", map[string]any{
+								"from":    mailFromShort(msg.From),
+								"subject": mailSubject(msg),
+								"account": account.Address,
+							})
 						}
 					}
 				}
@@ -273,12 +402,32 @@ func (a *App) removeMail(entry *mailAccountState) {
 	}
 }
 
+func mailFromShort(from string) string {
+	from = strings.TrimSpace(from)
+	if from == "" {
+		return "未知发件人"
+	}
+	if name, _, ok := strings.Cut(from, "<"); ok {
+		if trimmed := strings.TrimSpace(strings.Trim(name, `"`)); trimmed != "" {
+			return trimmed
+		}
+	}
+	return from
+}
+
+func (a *App) readMailInline(entry *mailAccountState, message mailbox.Message) {
+	a.mail.inlineRead = true
+	a.readMail(entry, message)
+}
+
 func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 	m := &a.mail
 	if entry != m.active() || entry.validity == 0 {
 		return
 	}
+	keepInline := m.inlineRead
 	m.closeRead()
+	m.inlineRead = keepInline
 	ctx, cancel := context.WithTimeout(entry.ctx, 14*time.Second)
 	read := &mailRead{account: entry, message: message, validity: entry.validity, cancel: cancel, status: "正在加载邮件…"}
 	m.read = read
@@ -286,20 +435,103 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 		defer cancel()
 		text, err := mailbox.Body(ctx, entry.account, read.validity, message.UID)
 		var preview *mailbox.SealedPreview
+		code := ""
 		if err == nil && text != "" {
+			code = extractMailOtpCode(message.Subject, text)
 			preview, err = mailbox.SealPreview(text)
 		}
 		a.applyAsync(func() {
-			if !a.mailOpen || !m.acceptsRead(read) {
+			if (!a.mailOpen && !m.inlineRead) || !m.acceptsRead(read) {
 				return
 			}
 			switch {
 			case err != nil:
-				read.status = "暂时无法读取正文，请返回收件箱后重试。"
+				read.status = "暂时无法读取正文，请刷新收件箱后重试。"
 			case preview == nil:
 				read.status = "这封邮件没有可显示的纯文本。"
 			default:
-				read.preview, read.status = preview, ""
+				read.preview, read.status, read.extractedCode = preview, "", code
+				if code != "" {
+					m.recordCode(code, mailSubject(message), entry.account.Address, time.Now())
+				}
+			}
+		})
+	})
+}
+
+func (a *App) toggleMailSeen(entry *mailAccountState, uid uint32, seen bool) {
+	if entry == nil || entry.validity == 0 || entry.ctx == nil {
+		return
+	}
+	validity := entry.validity
+	// 乐观更新本地状态
+	applyLocal := func(unread bool) {
+		count := 0
+		for i := range entry.messages {
+			if entry.messages[i].UID == uid {
+				entry.messages[i].Unread = unread
+			}
+			if entry.messages[i].Unread {
+				count++
+			}
+		}
+		entry.unreadCount = count
+		if a.mail.read != nil && a.mail.read.account == entry && a.mail.read.message.UID == uid {
+			a.mail.read.message.Unread = unread
+		}
+	}
+	applyLocal(!seen)
+	a.Refresh()
+	ctx, cancel := context.WithTimeout(entry.ctx, 12*time.Second)
+	a.startAsync(func() {
+		defer cancel()
+		err := mailbox.SetSeen(ctx, entry.account, validity, uid, seen)
+		a.applyAsync(func() {
+			if err != nil {
+				applyLocal(seen)
+				a.pushToast("更新已读状态失败：" + err.Error())
+				return
+			}
+			if seen {
+				a.pushToast("已标记为已读")
+			} else {
+				a.pushToast("已标记为未读")
+			}
+		})
+	})
+}
+
+func (a *App) toggleMailFlagged(entry *mailAccountState, uid uint32, flagged bool) {
+	if entry == nil || entry.validity == 0 || entry.ctx == nil {
+		return
+	}
+	validity := entry.validity
+	applyLocal := func(val bool) {
+		for i := range entry.messages {
+			if entry.messages[i].UID == uid {
+				entry.messages[i].Flagged = val
+			}
+		}
+		if a.mail.read != nil && a.mail.read.account == entry && a.mail.read.message.UID == uid {
+			a.mail.read.message.Flagged = val
+		}
+	}
+	applyLocal(flagged)
+	a.Refresh()
+	ctx, cancel := context.WithTimeout(entry.ctx, 12*time.Second)
+	a.startAsync(func() {
+		defer cancel()
+		err := mailbox.SetFlagged(ctx, entry.account, validity, uid, flagged)
+		a.applyAsync(func() {
+			if err != nil {
+				applyLocal(!flagged)
+				a.pushToast("更新星标失败：" + err.Error())
+				return
+			}
+			if flagged {
+				a.pushToast("已添加星标")
+			} else {
+				a.pushToast("已取消星标")
 			}
 		})
 	})

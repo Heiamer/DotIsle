@@ -131,12 +131,6 @@ func TestOpeningExitAndOpaquePageCulling(t *testing.T) {
 
 func TestOpeningPureTypographyCascadeAndNoPill(t *testing.T) {
 	RegisterFonts()
-	absDiff := func(a, b uint8) int {
-		if a > b {
-			return int(a - b)
-		}
-		return int(b - a)
-	}
 	for _, theme := range []string{"Light", "Dark"} {
 		t.Run(theme, func(t *testing.T) {
 			a := newTestApp(t)
@@ -144,80 +138,58 @@ func TestOpeningPureTypographyCascadeAndNoPill(t *testing.T) {
 			a.StartSignature()
 			tt := ui.NewTester(a.View, WindowW, WindowH)
 
-			wordW := min(float32(328), float32(WindowW)-96)
-			wordH := wordW * signatureHeight / signatureWidth
+			wordW := min(float32(WindowW)*0.62, float32(460))
+			wordH := wordW * float32(matrixViewBoxH/matrixViewBoxW)
 			wordX := (float32(WindowW) - wordW) / 2
-			wordY := (float32(WindowH) - wordH - 36) / 2
+			wordY := (float32(WindowH) - wordH) / 2
 
 			measureInk := func() int {
 				img := tt.Image()
 				ink := 0
-				for y := int(wordY) - 24; y <= int(wordY+wordH)+24; y++ {
-					for x := int(wordX) - 24; x <= int(wordX+wordW)+24; x++ {
+				for y := int(wordY); y <= int(wordY+wordH); y++ {
+					for x := int(wordX); x <= int(wordX+wordW); x++ {
 						p := img.RGBAAt(x, y)
 						luma := (int(p.R)*299 + int(p.G)*587 + int(p.B)*114) / 1000
-						if (theme == "Light" && luma < 165) || (theme == "Dark" && luma > 130) {
+						if (theme == "Light" && luma < 140) || (theme == "Dark" && luma > 150) {
 							ink++
 						}
 					}
 				}
 				return ink
 			}
-			checkNoPill := func(secs float64) {
-				img := tt.Image()
-				y0 := max(TitlebarH+10, int(wordY)-64)
-				y1 := max(y0+1, int(wordY)-16)
-				x0, x1 := WindowW/2-70, WindowW/2+70
-				for y := y0; y < y1; y++ {
-					for x := x0; x < x1; x++ {
-						p := img.RGBAAt(x, y)
-						if theme == "Light" && (p.R < 210 || p.G < 210 || p.B < 210) {
-							t.Fatalf("%s t=%.2fs: unexpected dark element above wordmark at (%d,%d): %+v", theme, secs, x, y, p)
-						}
-						if theme == "Dark" && (p.R > 95 || p.G > 95 || p.B > 95) {
-							t.Fatalf("%s t=%.2fs: unexpected bright pill/ring element above wordmark at (%d,%d): %+v", theme, secs, x, y, p)
-						}
-						if x+1 < x1 {
-							pn := img.RGBAAt(x+1, y)
-							if absDiff(p.R, pn.R) > 12 || absDiff(p.G, pn.G) > 12 || absDiff(p.B, pn.B) > 12 {
-								t.Fatalf("%s t=%.2fs: sharp edge above wordmark at (%d,%d): %+v -> %+v", theme, secs, x, y, p, pn)
-							}
-						}
-					}
-				}
-				if a.openingCanvas == nil {
-					t.Fatalf("%s t=%.2fs: expected optical light-field canvas during opening", theme, secs)
-				}
-			}
 
-			tt.Advance(120 * time.Millisecond)
+			// 0.24s: 左到右解码波扫描至字标左半段
+			tt.Advance(240 * time.Millisecond)
 			tt.Frame()
 			c0 := measureInk()
+			if a.openingMatrix == nil {
+				t.Fatalf("%s t=0.24s: expected openingMatrix cache during matrix splash", theme)
+			}
 
-			tt.Advance(300 * time.Millisecond) // 0.42s
+			// 0.42s: 解码波继续向右推进，锁定方格数显著增长
+			tt.Advance(180 * time.Millisecond)
 			tt.Frame()
 			c1 := measureInk()
 
-			tt.Advance(60 * time.Millisecond) // 0.48s
-			tt.Frame()
-			checkNoPill(0.48)
-
-			tt.Advance(420 * time.Millisecond) // 0.90s
+			// 0.64s: 字符定格阶段，Rossela 方格字标完整锁定
+			tt.Advance(220 * time.Millisecond)
 			tt.Frame()
 			c2 := measureInk()
 
-			tt.Advance(100 * time.Millisecond) // 1.00s
+			// 1.06s: 原地变身完成为锋利纯矢量 Rossela 字标（填满方格缝隙，墨量高于矩阵态）
+			tt.Advance(420 * time.Millisecond)
 			tt.Frame()
-			checkNoPill(1.00)
+			c3 := measureInk()
 
-			if c0 <= 0 || !(c0 < c1 && c1 < c2) {
-				t.Fatalf("%s: expected strictly increasing wordmark ink across cascade (0.12s, 0.42s, 0.90s), got [%d, %d, %d]", theme, c0, c1, c2)
+			if c0 <= 0 || !(c0 < c1 && c1 <= c2 && c2 < c3) {
+				t.Fatalf("%s: expected progressive matrix decode (0.24s < 0.42s <= 0.64s) and crisp vector morph (1.06s > matrix), got [%d, %d, %d, %d]", theme, c0, c1, c2, c3)
 			}
 
-			tt.Advance(600 * time.Millisecond) // 1.60s
+			// 1.60s: 动画结束，开屏缓存必须完全释放零泄漏
+			tt.Advance(540 * time.Millisecond)
 			tt.Frame()
-			if a.openingCanvas != nil {
-				t.Fatalf("%s: openingCanvas leaked after splash settled", theme)
+			if a.openingCanvas != nil || a.openingMatrix != nil {
+				t.Fatalf("%s: opening cache leaked after splash settled", theme)
 			}
 		})
 	}

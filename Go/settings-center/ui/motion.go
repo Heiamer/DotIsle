@@ -98,28 +98,21 @@ func (a *App) opening(c *ui.Context, w, h float32) {
 		return
 	}
 	cover.Children(func() {
-		slow := sigSlow()
-		t := elapsed / slow
-		a.paintOpeningLight(c, w, h, t, reduced)
-
-		wordW := min(float32(328), w-96)
-		wordH := wordW * signatureHeight / signatureWidth
-		wordY := (h - wordH - 36) / 2
-
-		a.drawSignature(c, (w-wordW)/2, wordY, wordW, wordH, elapsed, reduced)
-
-		versionAlpha := float32(0.78)
-		versionOffset := float32(0)
-		if !reduced {
-			vt := motionEase(float32(clampF64((t-0.66)/0.28, 0, 1)))
-			versionAlpha = vt * 0.78
-			versionOffset = 7 * (1 - vt)
-			if t > sigWrite+sigHold {
-				exitP := motionEase(float32(clampF64((t-sigWrite-sigHold)/sigExit, 0, 1)))
-				versionOffset -= 4 * exitP
-			}
+		a.paintMatrixOpening(c, w, h, elapsed, reduced)
+		wordW := min(w*0.62, float32(460))
+		wordH := wordW * float32(matrixViewBoxH/matrixViewBoxW)
+		if maxH := h * 0.66; wordH > maxH {
+			wordH = maxH
 		}
-		CenteredText(c, stateString(a.State, "1.0.0", "version"), 0, wordY+wordH+22+versionOffset, w, 24, 12, s.OnSurfaceVariant, false).Opacity(versionAlpha)
+		wordY := (h - wordH) / 2
+		versionAlpha := float32(0.72)
+		if !reduced {
+			tNorm := clampF64(elapsed/(matrixOpeningDuration*sigSlow()), 0, 1)
+			vt := float32(matrixEaseInOutCubic(clampF64((tNorm-0.45)/0.25, 0, 1)))
+			exitFade := float32(1 - clampF64((tNorm-0.84)/0.16, 0, 1))
+			versionAlpha = vt * exitFade * 0.72
+		}
+		CenteredText(c, stateString(a.State, "1.0.0", "version"), 0, wordY+wordH+20, w, 24, 12, s.OnSurfaceVariant, false).Opacity(versionAlpha)
 	})
 	c.AnimationFrame()
 }
