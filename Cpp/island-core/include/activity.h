@@ -1,13 +1,14 @@
 #pragma once
 #include "persistent.h"
 #include "idle_fallback.h"
+#include "multi_monitor.h"
 #include <string>
 #include <array>
 #include <optional>
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension };
+enum class Card { music, timer, todo, clock, notice, quota, calendar, extension };
 struct ExtensionButton {
     std::wstring id, label;
     bool enabled = true;
@@ -50,6 +51,11 @@ struct PanelGeometry {
 struct TodoRow {
     std::wstring id, title, clock;
     bool operator==(const TodoRow&) const = default;
+};
+struct ShelfTile {
+    std::wstring id, path, name, sizeText;
+    bool isDirectory = false, missing = false;
+    bool operator==(const ShelfTile&) const = default;
 };
 struct QuotaRow {
     std::wstring provider, name, status, detail;
@@ -110,20 +116,25 @@ struct Activity {
     bool musicGlow = false, timerGlow = false, updateGlow = false;
     std::wstring musicGlowMode = L"Breath";
     std::wstring display;
+    multi_monitor::Config multiMonitor;
     bool floating = false, swipe = true;
     double topFraction = 0.015;
     Card card = Card::music;
     DeviceKind device = DeviceKind::none;
     std::wstring id, title, detail, value, secondary, primary, auxiliary;
     std::vector<TodoRow> todoRows;
+    std::vector<ShelfTile> shelfTiles;
     std::vector<ExtensionBlock> blocks;
     std::vector<ExtensionButton> buttons;
     std::wstring extensionFeedback;
     // 本地 HTTP API 展示条目（api:<id>）的扩展字段：图标、进度与可点击链接。
     std::wstring displayIcon, displayLink;
+    std::wstring calendarLocation, calendarRange;
+    bool calendarOngoing = false;
     float displayProgress = -1.f;
     bool displayIndeterminate = false;
     std::vector<QuotaRow> quotaRows;
+    size_t quotaFocus = 0;
     unsigned todoDoneCount = 0, todoTotalCount = 0;
     bool timerIndefinite = false;
     unsigned residentPage = 0;
@@ -137,12 +148,20 @@ struct Activity {
     int residentHostBattery = -1;
     bool residentHostCharging = false;
     bool residentMicMuted = false, residentMicInUse = false;
-    std::vector<int> residentQuotaPcts;
+    struct QuotaGauge {
+        std::wstring provider;
+        int percent;
+        bool operator==(const QuotaGauge&) const = default;
+    };
+    std::vector<QuotaGauge> residentGauges;
+    std::wstring residentQuotaProvider;
     int residentWeatherTemp = -999, residentQuotaPct = -1;
     bool residentBatteryCharging = false;
     persistent::Config persistent = persistent::Config::defaults();
     bool satelliteEnabled = true;
-    unsigned secondarySecond = 0;
+    std::wstring satelliteLabel;
+    int satellitePercent = -1;
+    bool satellitePaused = false;
     double revision = 0;
     unsigned delivery = 0;
     float progress = 0;

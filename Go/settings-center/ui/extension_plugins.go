@@ -43,7 +43,7 @@ func (a *App) extensionPluginRows(c *ui.Context, t *tokens60, x, y, w float32) f
 	}
 	entries := a.plugins()
 	if len(entries) == 0 {
-		return y
+		return a.pluginCardsSection60(c, t, x, y+16, w)
 	}
 	y += 18
 	heading60(c, "已导入插件", x, y, 14, t.text, w)
@@ -78,7 +78,7 @@ func (a *App) extensionPluginRows(c *ui.Context, t *tokens60, x, y, w float32) f
 			a.command("pluginEnable", map[string]any{"id": id, "enabled": !enabled})
 		}).Label(name + " · " + pluginChoice(enabled, "已启用", "已停用")).Disabled(!available)
 	}
-	return y + height
+	return a.pluginCardsSection60(c, t, x, y+height+18, w)
 }
 
 // The three tabs around the tile suggest a module that snaps onto the host.

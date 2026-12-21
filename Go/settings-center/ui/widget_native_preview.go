@@ -43,11 +43,15 @@ func (a *App) previewContent(kind string) (map[string]any, map[string]any, bool)
 }
 
 func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h float32) bool {
+	return a.widgetPreviewWithMaterial(c, kind, size, a.widgetLibraryMaterial(), x, y, w, h)
+}
+
+func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material string, x, y, w, h float32) bool {
 	state := a.widgetLibraryState()
 	snapshot, source, example := a.previewContent(kind)
 	id := stateString(source, "library-"+kind, "id")
 	revision, _ := source["revision"].(float64)
-	key := widgetPreviewKey{kind, size, a.widgetLibraryMaterial(), id, a.widgetLibraryOpacity(), revision}
+	key := widgetPreviewKey{kind, size, material, id, a.widgetLibraryOpacity(), revision}
 	result, cached := state.previews[key]
 	if result.bitmap != nil {
 		ui.Image(c, result.bitmap).Absolute().Left(x).Top(y).Width(w).Height(h).Fit(ui.Contain).IgnoreInput(true)
@@ -84,7 +88,7 @@ func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h f
 			}
 			// Keep a single revision per placement and a bounded set of offscreen cards.
 			for old := range state.previews {
-				if old.source == key.source && old.size == key.size && old != key {
+				if old.source == key.source && old.size == key.size && old.material == key.material && old != key {
 					delete(state.previews, old)
 				}
 			}

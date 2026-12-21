@@ -106,7 +106,7 @@ Python 示例位于 `examples/plugins/publish.py`，使用标准库提交展示�
 
 ## SDK
 
-`sdk` 目录随发行包一同提供，版本号与 DotIsle 主程序保持一致（5.6.2），均只依赖系统自带运行时，并覆盖 `capabilities.commands` 中全部公开功能（灵动岛、媒体、计时/专注、待办/快速提醒、通知/提示/音效、系统、设置、扩展/插件、桌面与概览组件、更新）以及展示条目、状态查询和等待助手。新增公开命令时优先用通用调用 `command(name, value)` / `DotIsle-InvokeCommand`。
+`sdk` 目录随发行包一同提供，版本号与 DotIsle 主程序保持一致（5.6.3），均只依赖系统自带运行时，并覆盖 `capabilities.commands` 中全部公开功能（灵动岛、媒体、计时/专注、待办/快速提醒、通知/提示/音效、系统、设置、扩展/插件、桌面与概览组件、更新）以及展示条目、状态查询和等待助手。新增公开命令时优先用通用调用 `command(name, value)` / `DotIsle-InvokeCommand`。
 
 - **Python**（`sdk/python`，标准库，Python 3.9+）：`dotisle.DotIsleClient` 为每个公开命令提供对应方法（如 `expand()`、`media_next()`、`timer_create()`、`todo_save()`、`update_setting()`、`plugin_install()`、`widget_add()`、`update_channel()`），并提供 `capabilities()`、`status()`、`state()`、`command(name, value)`、`public_commands()`、`wait_state(predicate, timeout)`、`push(...)`、`push_message(...)`、`remove(id)`、`wait_action(display_id, after_sequence, timeout)`，以及 `COMMANDS` 目录与 `builtin_icon(name)`、`icon_from_file(path)` 辅助函数。完整方法表见 `sdk/python/README.md`。省略数据目录时依次查找 `DOTISLE_DATA`、`./Data` 与 `%APPDATA%\DotIsle\V3`。
 - **PowerShell**（`sdk/powershell/DotIsle`，兼容 5.1 与 7+）：导入 `DotIsle.psd1` 后按功能使用 `DotIsle-PushMsg`、`DotIsle-WaitAction`、`DotIsle-SetIslandState`、`DotIsle-InvokeMediaAction`、`DotIsle-NewTimer`、`DotIsle-SaveTodo`、`DotIsle-UpdateSetting`、`DotIsle-EnableExtension`、`DotIsle-AddWidget`、`DotIsle-SetUpdateChannel` 等 92 个函数，另有 `DotIsle-GetCommands`、`DotIsle-InvokeCommand`、`DotIsle-WaitState`。完整函数表见 `sdk/powershell/README.md`；`DotIsle-` 前缀会触发 PowerShell 的未批准动词提示，导入时加 `-DisableNameChecking` 即可。`DotIsle-PushMsg` 的 `-Icon`、`-Progress`、`-Indeterminate`、`-Link`、`-Options` 与 HTTP 字段一一对应。

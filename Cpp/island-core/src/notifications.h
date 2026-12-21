@@ -1,5 +1,6 @@
 #pragma once
 #include "store.h"
+#include "im_aggregator.h"
 
 namespace island {
 struct Notifications {
@@ -18,6 +19,7 @@ struct Notifications {
     void stop();
     void poll(const Object& config,ULONGLONG now);
     std::deque<Activity> queue;
+    std::deque<im::ImRawEvent> imSignals;
     DWORD delay() const;
 private:
     struct Listener;

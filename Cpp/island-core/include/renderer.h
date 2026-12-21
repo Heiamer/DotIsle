@@ -24,6 +24,8 @@ struct Frame {
     float width = 250, height = 42, radius = 21, posY = top;
     float previewGap = 0;
     float wordFraction = 0;
+    std::wstring previousClock;
+    float tickMix = 1.f;
     float age = 0, rippleAge = 2, progress = 78.f/216;
     bool alternate = false, playing = true, dual = false;
     bool liked = false, muted = false, bottom = false, layoutPreview = false;
@@ -35,6 +37,9 @@ struct Frame {
     float cursorX = 0.f, cursorY = 0.f;
     float switchOffset = 0;
     int todoScroll = 0, todoHoverRow = -1;
+    float shelfScrollX = 0.f;
+    int shelfHoverItem = -1, shelfHoverDelete = -1;
+    bool shelfDragHover = false;
     bool taskbar = false, taskbarLight = false, taskbarHovered = false, taskbarExpanded = false;
     bool taskbarShowControls = true;
     Box taskbarCapsule{}, taskbarCard{};

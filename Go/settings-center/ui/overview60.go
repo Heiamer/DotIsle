@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/desktop"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
@@ -177,7 +178,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 		for start := 0; start < len(keys); start += columns {
 			end := min(start+columns, len(keys))
 			count := end - start
-			width := (w - float32(count-1)*gap) / float32(count)
+			width := desktop.Grid{Width: w, Gap: gap, Columns: uint32(count)}.Resolve().Width
 			for index, key := range keys[start:end] {
 				a.overviewItem60(c, &t, key, x+float32(index)*(width+gap), cursor, width, group.height)
 			}
@@ -188,7 +189,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 }
 
 func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h float32) {
-	ui.Box(c).Key("overview-card-" + key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(14).Clip().Children(func() {
+	ui.Box(c).Key("overview-card-" + key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(24).Clip().Children(func() {
 		switch key {
 		case "music":
 			a.musicCard60(c, t, 0, 0, w, h)
@@ -199,15 +200,64 @@ func (a *App) overviewItem60(c *ui.Context, t *tokens60, key string, x, y, w, h 
 		case "focus":
 			a.focusCard60(c, t, 0, 0, w, h)
 		case "calendar":
-			card60(c, t, 0, 0, w, h, 14)
+			card60(c, t, 0, 0, w, h, 24)
 			a.calendarBody60(c, t, 0, 0, w, 236)
 			statusY := h - 164
-			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(10).Background(Col(t.inset)).IgnoreInput(true)
+			ui.Box(c).Absolute().Left(20).Top(statusY).Width(w - 40).Height(144).Radius(16).Background(Col(t.inset)).IgnoreInput(true)
 			a.statusBody60(c, t, 20, statusY, w-40, 144)
+		case "quick":
+			a.quickCard60(c, t, 0, 0, w, h)
 		default:
 			a.renderOverviewCard(c, overviewRect{key, 0, 0, w, h})
 		}
 	})
+}
+
+// quickCard60 以正宗 COUI 17 风格重做概览底部的「快捷设置」卡片，替代旧 5.x 黑方块样式。
+func (a *App) quickCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
+	card60(c, t, x, y, w, h, 24)
+	heading60(c, "快捷设置", x+20, y+18, 15, t.text, 140)
+	Button60(c, t, "全部设置", x+w-88, y+14, 68, 28, "设置 ›", "", 2, true, func() {
+		a.openSettings(TabRoot)
+	})
+
+	visible := a.State["islandVisible"] != false
+	notifyOn := a.settings()["SystemNotificationsEnabled"] != false
+	fullHide := a.settings()["HideIslandWhenFullscreen"] != false
+
+	rows := [3]struct {
+		title, detail, icon string
+		color               uint32
+		on                  bool
+		toggle              func()
+	}{
+		{"灵动岛显示", "在屏幕顶部悬浮显示灵动岛", "island", t.blue, visible, func() {
+			a.command("toggleVisibility", nil)
+		}},
+		{"系统通知上岛", "实时接收并柔和弹出应用消息", "bell", t.focus, notifyOn, func() {
+			a.pushNative("SystemNotificationsEnabled", !notifyOn)
+		}},
+		{"全屏自动隐藏", "全屏游戏或看视频时自动收起", "dark_mode", t.green, fullHide, func() {
+			a.pushNative("HideIslandWhenFullscreen", !fullHide)
+		}},
+	}
+
+	const rowH float32 = 66
+	startY := y + 54
+	for i, row := range rows {
+		row := row
+		ry := startY + float32(i)*rowH
+		if i > 0 {
+			rule60(c, t, x+68, ry, w-88)
+		}
+		ui.Box(c).Absolute().Left(x + 20).Top(ry + 15).Width(36).Height(36).Radius(12).
+			Background(AlphaCol(row.color, t.spec.SemIconBgAlpha())).IgnoreInput(true).Children(func() {
+			icon60(c, row.icon, 9, 9, 18, row.color)
+		})
+		label60(c, row.title, x+68, ry+14, 14, t.text, 500, w-146)
+		label60(c, row.detail, x+68, ry+36, 12, t.secondary, 400, w-146).Clip()
+		toggle60(c, t, x+w-62, ry+20, row.on, row.toggle).Label(row.title)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -493,7 +543,7 @@ func (a *App) usageCard60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	}
 
 	tileY := y + h - 58
-	tileW := (w - 52) / 2
+	tileW := desktop.Grid{Width: w, Left: 20, Right: 20, Gap: 12, Columns: 2}.Resolve().Width
 	for i := 0; i < 2; i++ {
 		ui.Box(c).Absolute().Left(x + 20 + float32(i)*(tileW+12)).Top(tileY).Width(tileW).Height(42).Radius(10).
 			Background(Col(t.inset)).IgnoreInput(true)

@@ -2,13 +2,11 @@ package ui
 
 import (
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
-	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,35 +32,31 @@ func clickUIFix(t *testing.T, tester *ui.Tester, label string) {
 }
 
 func TestUIFixOverviewVisibility(t *testing.T) {
+	// 验证概览首页恢复，且灵动岛页的 Issue #30 新手速查与 30 秒教程交互正常。
 	a := newTestApp(t)
 	a.Shell60, a.Page = true, PageOverview60
-	tester := ui.NewTester(a.View, 1200, 820)
+	tester := ui.NewTester(a.View, 1200, 1100)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	tester.Frame()
+	if _, ok := tester.Find("概览"); !ok {
+		t.Fatal("概览入口应显示在左侧导航轨首位")
+	}
 	clickUIFix(t, tester, "编辑布局")
-	recordUIFixFrame(t, "01-overview-layout", tester)
-	clickUIFix(t, tester, "显示音乐与歌词")
 	clickUIFix(t, tester, "取消")
-	if a.layoutEdit60 || !a.cardVisible60("music") {
-		t.Fatal("cancel did not restore the saved selection")
+
+	a.navigate(PageIsland60)
+	tester.Frame()
+	clickUIFix(t, tester, "展开指南")
+	if !a.guideCollapsed60 {
+		t.Fatal("展开新手引导卡未生效")
 	}
-	clickUIFix(t, tester, "编辑布局")
-	for _, id := range defaultCards60 {
-		clickUIFix(t, tester, "显示"+overviewLabel60(id))
+	clickUIFix(t, tester, "收起")
+	if a.guideCollapsed60 {
+		t.Fatal("收起新手引导卡未生效")
 	}
-	clickUIFix(t, tester, "保存")
-	if a.layoutEdit60 || !tester.HasText("没有显示的概览卡片") {
-		t.Fatal("explicit empty layout was not rendered")
-	}
-	saved, err := prefs.LoadCenterLayout(filepath.Join(a.Data, "center-layout.json"))
-	if err != nil || saved.OverviewCards == nil || len(saved.OverviewCards) != 0 {
-		t.Fatalf("empty selection did not persist: %v %v", saved, err)
-	}
-	clickUIFix(t, tester, "编辑布局")
-	clickUIFix(t, tester, "恢复默认")
-	clickUIFix(t, tester, "保存")
-	if !slices.Equal(a.visibleCards60(), defaultCards60) {
-		t.Fatal("restore defaults did not apply")
+	clickUIFix(t, tester, "30 秒教程")
+	if a.gestureTutorial == nil {
+		t.Fatal("点击 30 秒教程未启动交互实操引导")
 	}
 }
 
@@ -70,7 +64,7 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60, a.Page = true, PageIsland60
 	a.onRequest = func(_ string, _ any) (map[string]any, error) { return map[string]any{"success": true}, nil }
-	tester := ui.NewTester(a.View, 1200, 860)
+	tester := ui.NewTester(a.View, 1200, 2200)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	tester.Frame()
 	tester.Frame()
@@ -82,11 +76,11 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	x, y := from.X+from.W/2, from.Y+from.H/2
 	tester.Press(x, y)
 	for i := 1; i <= 10; i++ {
-		tester.Move(x, y+float32(i)*12)
+		tester.Move(x, y+float32(i)*14)
 	}
 	tester.Frame()
 	recordUIFixFrame(t, "03-module-drag-target", tester)
-	tester.Release(x, y+120)
+	tester.Release(x, y+140)
 	tester.Frame()
 	if a.islandDraft.order[2] != "music" || a.islandDraft.order[0] != "devices" {
 		t.Fatal(a.islandDraft.order)

@@ -1,0 +1,255 @@
+package ui
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type goImConversation struct {
+	ID           string
+	Platform     string
+	PlatformName string
+	Sender       string
+	Body         string
+	BodySource   string
+	UiaStatus    string
+	UiaReason    string
+	UnreadCount  int
+	CanFocus     bool
+}
+
+type goImPlatformItem struct {
+	Key   string
+	Label string
+}
+
+// 完整覆盖 7 大桌面 IM 平台（含企业微信）。
+var imAggregatorPlatforms = []goImPlatformItem{
+	{Key: "wechat", Label: "微信"},
+	{Key: "qq", Label: "QQ"},
+	{Key: "discord", Label: "Discord"},
+	{Key: "telegram", Label: "Telegram"},
+	{Key: "dingtalk", Label: "钉钉"},
+	{Key: "feishu", Label: "飞书"},
+	{Key: "wecom", Label: "企业微信"},
+}
+
+func (a *App) imAggregatorState() (map[string]any, map[string]any, []goImConversation) {
+	var stateMap map[string]any
+	if a.State != nil {
+		stateMap, _ = a.State["imMessages"].(map[string]any)
+	}
+	var cfgMap map[string]any
+	if stateMap != nil {
+		cfgMap, _ = stateMap["settings"].(map[string]any)
+	}
+	if cfgMap == nil {
+		if raw, ok := a.settings()["ImAggregator"].(map[string]any); ok {
+			cfgMap = raw
+		}
+	}
+	if cfgMap == nil {
+		cfgMap = map[string]any{
+			"enabled":     true,
+			"uiaReadBody": true,
+			"wechat":      false,
+			"qq":          true,
+			"discord":     true,
+			"telegram":    true,
+			"dingtalk":    true,
+			"feishu":      true,
+			"wecom":       true,
+		}
+	}
+
+	var convs []goImConversation
+	if stateMap != nil {
+		if rawList, ok := stateMap["conversations"].([]any); ok {
+			for _, entry := range rawList {
+				m, ok := entry.(map[string]any)
+				if !ok {
+					continue
+				}
+				unread := 0
+				if f, ok := m["unreadCount"].(float64); ok {
+					unread = int(f)
+				}
+				canFocus, _ := m["canFocus"].(bool)
+				convs = append(convs, goImConversation{
+					ID:           stateString(m, "", "id"),
+					Platform:     stateString(m, "", "platform"),
+					PlatformName: stateString(m, "", "platformName"),
+					Sender:       stateString(m, "", "sender"),
+					Body:         stateString(m, "", "body"),
+					BodySource:   stateString(m, "none", "bodySource"),
+					UiaStatus:    stateString(m, "uia_disabled", "uiaStatus"),
+					UiaReason:    stateString(m, "", "uiaReason"),
+					UnreadCount:  unread,
+					CanFocus:     canFocus,
+				})
+			}
+		}
+	}
+	return stateMap, cfgMap, convs
+}
+
+func imBoolSetting(cfg map[string]any, key string, fallback bool) bool {
+	if cfg == nil {
+		return fallback
+	}
+	if v, ok := cfg[key].(bool); ok {
+		return v
+	}
+	return fallback
+}
+
+func (a *App) imAggregatorCardHeight() float32 {
+	_, _, convs := a.imAggregatorState()
+	shown := len(convs)
+	hasOverflow := shown > 4
+	if shown > 4 {
+		shown = 4
+	}
+	// 2 行 7 平台胶囊区 + 标题/UIA 开关区
+	base := float32(256)
+	if shown == 0 {
+		return base + 42
+	}
+	extra := float32(12)
+	if hasOverflow {
+		extra += 36
+	}
+	return base + float32(shown)*56 + extra
+}
+
+// imAggregatorCard60 在 COUI 17 风格控制中心中渲染 IM 消息聚合与 Windows UIA 正文读取卡片。
+func (a *App) imAggregatorCard60(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	stateMap, cfgMap, convs := a.imAggregatorState()
+	enabled := imBoolSetting(cfgMap, "enabled", true)
+	uiaReadBody := imBoolSetting(cfgMap, "uiaReadBody", true)
+	uiaReason := stateString(stateMap, "", "uiaReason")
+	if !uiaReadBody {
+		uiaReason = "UIA 正文读取已关闭"
+	} else if uiaReason == "" || uiaReason == "UIA 正文读取已关闭" {
+		uiaReason = "已启用实时正文读取（仅在非免打扰新消息到达时按需触发）"
+	}
+
+	cardH := a.imAggregatorCardHeight()
+	card60(c, t, x, y, w, cardH, 14)
+
+	heading60(c, "IM 消息聚合", x+20, y+16, 15, t.text, w-200)
+	label60(c, "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持一键跳回原窗口", x+20, y+38, 12, t.secondary, 400, w-200).Clip()
+
+	c.Key("im-refresh")
+	Button60(c, t, "刷新 IM 聚合", x+w-148, y+16, 76, 30, "刷新", "restart_alt", 1, true, func() {
+		a.command("imRefresh", nil)
+	}).Label("刷新 IM 聚合").Radius(15)
+	c.Key("im-enabled-toggle")
+	toggle60(c, t, x+w-60, y+19, enabled, func() {
+		a.command("imConfigure", map[string]any{"enabled": !enabled})
+	}).Label("IM 消息聚合总开关")
+
+	rule60(c, t, x+20, y+64, w-40)
+
+	// Windows UIA 实时正文读取开关
+	label60(c, "Windows UIA 实时正文读取", x+20, y+76, 13, t.text, 600, w-100)
+	label60(c, uiaReason, x+20, y+96, 12, t.secondary, 400, w-100).Clip()
+	c.Key("im-uia-toggle")
+	toggle60(c, t, x+w-60, y+82, uiaReadBody, func() {
+		a.command("imConfigure", map[string]any{"uiaReadBody": !uiaReadBody})
+	}).Label("UIA 实时正文读取开关")
+
+	rule60(c, t, x+20, y+122, w-40)
+
+	// 7 平台自适应两行流式开关（兼容 520dp 窄宽容器）
+	label60(c, "启用平台（微信默认关闭，开启前需确认风控风险警告）", x+20, y+132, 12, t.secondary, 500, w-40).Clip()
+	const gap = float32(8)
+	const colsPerRow = 4
+	btnW := (w - 40 - float32(colsPerRow-1)*gap) / float32(colsPerRow)
+	if btnW < 72 {
+		btnW = 72
+	}
+	for i, plat := range imAggregatorPlatforms {
+		defaultOn := plat.Key != "wechat"
+		on := imBoolSetting(cfgMap, plat.Key, defaultOn)
+		row := i / colsPerRow
+		col := i % colsPerRow
+		bx := x + 20 + float32(col)*(btnW+gap)
+		by := y + 154 + float32(row)*38
+		kind := 1
+		if on && enabled {
+			kind = 0
+		}
+		key := plat.Key
+		lbl := plat.Label
+		curOn := on
+		c.Key("im-plat-" + key)
+		Button60(c, t, "IM平台 "+lbl, bx, by, btnW, 30, lbl, "", kind, enabled, func() {
+			// 合规门禁：开启微信平台时必须走 10 秒风控风险确认弹窗，严禁绕过
+			if key == "wechat" {
+				if !curOn {
+					a.openWechatWarning()
+					return
+				}
+				a.command("imConfigure", map[string]any{"wechat": false})
+				a.pushNative(wechatHintsKey, false)
+				return
+			}
+			a.command("imConfigure", map[string]any{key: !curOn})
+		}).Label("IM平台 " + lbl).Radius(15)
+	}
+
+	rule60(c, t, x+20, y+234, w-40)
+
+	// 实时聚合未读会话列表
+	rowY := y + 244
+	if len(convs) == 0 {
+		label60(c, "暂无未读 IM 聚合消息，收到新消息后可在此或灵动岛一键跳回原窗口。", x+20, rowY+6, 12, t.secondary, 400, w-40).Clip()
+		return cardH
+	}
+
+	shown := len(convs)
+	if shown > 4 {
+		shown = 4
+	}
+	for i := 0; i < shown; i++ {
+		conv := convs[i]
+		title := fmt.Sprintf("%s · %s", conv.PlatformName, conv.Sender)
+		if conv.UnreadCount > 0 {
+			title = fmt.Sprintf("%s（%d 条未读）", title, conv.UnreadCount)
+		}
+		subtitle := conv.Body
+		if subtitle == "" {
+			if conv.UiaReason != "" {
+				subtitle = "未读取到正文（" + conv.UiaReason + "）"
+			} else {
+				subtitle = "未读取到正文"
+			}
+		}
+		label60(c, title, x+20, rowY+2, 13, t.text, 600, w-220).Clip()
+		label60(c, subtitle, x+20, rowY+23, 12, t.secondary, 400, w-220).Clip()
+
+		convID := conv.ID
+		convPlat := conv.Platform
+		c.Key("im-focus-" + convID)
+		Button60(c, t, "跳回原窗口 "+convID, x+w-190, rowY+8, 102, 30, "跳回原窗口", "arrow_forward", 0, conv.CanFocus, func() {
+			a.command("imFocus", map[string]any{"id": convID, "platform": convPlat})
+		}).Label("跳回原窗口 " + convID).Radius(15)
+		c.Key("im-dismiss-" + convID)
+		Button60(c, t, "标记已读 "+convID, x+w-80, rowY+8, 60, 30, "已读", "", 1, true, func() {
+			a.command("imDismiss", map[string]any{"id": convID})
+		}).Label("标记已读 " + convID).Radius(15)
+
+		rowY += 56
+	}
+
+	if len(convs) > shown {
+		label60(c, fmt.Sprintf("共 %d 个未读会话，已展示最新 %d 个", len(convs), shown), x+20, rowY+6, 12, t.secondary, 400, w-140).Clip()
+		c.Key("im-dismiss-all")
+		Button60(c, t, "全部标记已读", x+w-116, rowY, 96, 28, "全部已读", "", 1, true, func() {
+			a.command("imDismiss", map[string]any{"all": true})
+		}).Label("全部标记已读").Radius(14)
+	}
+	return cardH
+}

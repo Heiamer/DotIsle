@@ -1,0 +1,451 @@
+// DotIsle 2.0 × COUI 17 桌面端高屏效外壳。
+// 专为 Windows 桌面宽屏（1200×800+）设计：
+// - 左侧 208dp COUI 17 SideNavigationBar（顶部品牌 + 内置实时搜索胶囊 + 胶囊导航分组 + 底部 30 秒教程/赞助/运行状态）
+// - 右侧 60dp 单行紧凑顶栏（20px 主标题 + 同行副标题 + 右侧胶囊操作按钮 + 窗口三键），把 92% 屏幕高度留给核心工作台
+// - 侧栏搜索框输入时，右侧主区实时切换为 COUI 17 CardListGroup 搜索结果列表，一键直达任何功能与设置。
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"dotisle/settings/themes"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	couiDesktopSideW float32 = 208 // 桌面端 COUI 17 侧边栏宽度
+	couiDesktopTopH  float32 = 60  // 单行紧凑顶栏高度（省出 110dp 首屏视野）
+	couiDesktopPadX  float32 = 22  // 右侧工作台左右边距
+)
+
+// couiDesktopSidebar20 渲染桌面端 COUI 17 侧边栏（含内置实时搜索胶囊、分组导航与 Issue #30 教程入口）。
+func (a *App) couiDesktopSidebar20(c *ui.Context, t *tokens60, h float32) {
+	// 侧栏与画布采用 COUI 17 bar/backgroundWithCard 柔和分层 + 1px 极淡分隔线
+	ui.Box(c).Absolute().Left(0).Top(0).Width(couiDesktopSideW).Height(h).Background(Col(t.sidebar)).IgnoreInput(true)
+	ui.Box(c).Absolute().Left(couiDesktopSideW - 1).Top(0).Width(1).Height(h).
+		Background(AlphaCol(t.spec.Divider.RGB, t.spec.Divider.Alpha)).IgnoreInput(true)
+
+	// 顶部拖拽区 + 点屿品牌徽标
+	ui.Box(c).Absolute().Left(0).Top(0).Width(couiDesktopSideW).Height(54).DragWindow()
+	ui.Box(c).Absolute().Left(16).Top(16).Width(26).Height(26).Radius(9).
+		Background(Col(t.blue)).IgnoreInput(true).Children(func() {
+		icon60(c, "island", 5, 5, 16, 0xFFFFFF)
+	})
+	heading60(c, "点屿 DotIsle", 50, 18, 15, t.text, 144)
+
+	// 内置 COUI 17 真实可输入搜索胶囊（不占用右侧内容区垂直高度！）
+	searchBg := uint32(0xEFEFF1)
+	if t.dark {
+		searchBg = 0x222224
+	}
+	searching := strings.TrimSpace(a.topSearchQuery20) != ""
+	ui.Box(c).Absolute().Left(12).Top(54).Width(couiDesktopSideW - 24).Height(34).Radius(17).
+		Background(Col(searchBg)).Children(func() {
+		icon60(c, "search", 12, 9.5, 15, t.secondary).IgnoreInput(true)
+		inputW := couiDesktopSideW - 24 - 44
+		if searching {
+			inputW -= 24
+		}
+		ui.TextInputBase(c, &a.topSearchQuery20).Absolute().Left(33).Top(7).Width(inputW).Height(20).FixedLineHeight(20).
+			Font(UIFont).FontSize(13).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
+			Placeholder("搜索功能/设置…").Label("搜索功能与设置")
+		if searching {
+			clr := ui.ButtonBase(c).Key("side-search-clear").Absolute().Left(couiDesktopSideW - 24 - 26).Top(5).
+				Width(22).Height(24).Radius(11).Label("清空搜索").Cursor(ui.CursorPointer)
+			if clr.Clicked() {
+				a.topSearchQuery20 = ""
+			}
+			clr.Children(func() {
+				centered60(c, "×", 0, 0, 22, 24, 14, t.secondary, 600).IgnoreInput(true)
+			})
+		}
+	})
+
+	// 核心功能导航（含概览、灵动岛、专注待办、桌面组件、系统设置）
+	label60(c, "工作台", 20, 100, 12, t.muted, 500, 120)
+	items := []navItem60{
+		{PageOverview60, "概览", "overview", ""},
+		{PageIsland60, "灵动岛", "island", ""},
+		{PageFocus60, "专注与待办", "timer", ""},
+	}
+	if a.extensionEnabled(PageWidgets) {
+		items = append(items, navItem60{PageWidgets, "桌面组件", "folder", ""})
+	}
+	items = append(items, navItem60{PageSettings, "系统设置", "settings", ""})
+
+	y := float32(120)
+	a.couiSideNavItems20(c, t, items, y)
+
+	// 扩展模块分组（喝水提醒与久坐提醒合并为一个「健康提醒」入口）
+	var ext []navItem60
+	healthAdded := false
+	for _, extension := range extensions60 {
+		if extension.page == PageWidgets || !a.extensionEnabled(extension.page) {
+			continue
+		}
+		if extension.page == PageHydration60 || extension.page == PageSedentary60 {
+			if !healthAdded {
+				ext = append(ext, navItem60{PageHydration60, "健康提醒", "water", ""})
+				healthAdded = true
+			}
+			continue
+		}
+		badge := ""
+		if extension.page == PageMail60 && len(a.mail.accounts) > 0 {
+			if unread := a.mail.totalUnread(); unread > 0 {
+				badge = fmt.Sprintf("%d", unread)
+			} else {
+				badge = "已连"
+			}
+		} else if extension.page == PageCalendar60 {
+			calState, _ := a.calendarState60()
+			if upcoming := calendarList60(calState, "upcomingEvents"); len(upcoming) > 0 {
+				badge = fmt.Sprintf("%d", len(upcoming))
+			}
+		}
+		ext = append(ext, navItem60{extension.page, extension.name, extension.icon, badge})
+	}
+	if len(ext) > 0 {
+		y += float32(len(items))*40 + 8
+		rule60(c, t, 18, y, couiDesktopSideW-36)
+		label60(c, "扩展模块", 20, y+10, 12, t.muted, 500, 120)
+		a.couiSideNavItems20(c, t, ext, y+30)
+	}
+
+	// 底部紧凑功能区：30 秒实操教程 + 赞助支持 + 运行绿点
+	dotY := h - 24
+	sponsorY := dotY - 42
+	guideY := sponsorY - 40
+
+	guideBtn := ui.ButtonBase(c).Key("side20-guide").Absolute().Left(12).Top(guideY).
+		Width(couiDesktopSideW - 24).Height(34).Radius(17).Label("30 秒实操教程").Cursor(ui.CursorPointer)
+	if guideBtn.Hovered() {
+		guideBtn.Background(AlphaCol(t.blue, 0.20))
+	} else {
+		guideBtn.Background(Col(t.rowActive))
+	}
+	if guideBtn.Clicked() {
+		a.startGestureTutorial()
+		a.Refresh()
+	}
+	guideBtn.Children(func() {
+		icon60(c, "play_arrow", 12, 9, 16, t.blue)
+		label60(c, "30 秒实操教程", 34, 8, 13, t.blue, 600, 118).IgnoreInput(true)
+		rightLabel60(c, "›", couiDesktopSideW-24-22, 8, 12, 13, t.blue, true).IgnoreInput(true)
+	})
+
+	sponsorBtn := ui.ButtonBase(c).Key("side20-sponsor").Absolute().Left(12).Top(sponsorY).
+		Width(couiDesktopSideW - 24).Height(34).Radius(17).Label("赞助支持点屿").Cursor(ui.CursorPointer)
+	if sponsorBtn.Hovered() {
+		sponsorBtn.Background(Col(t.hover))
+	} else {
+		sponsorBtn.Background(Col(t.surface))
+	}
+	if sponsorBtn.Clicked() {
+		a.showSponsorDialog = true
+		a.Refresh()
+	}
+	sponsorBtn.Children(func() {
+		centered60(c, "♥", 10, 0, 20, 34, 13, 0xFF4F7B, 600).IgnoreInput(true)
+		label60(c, "赞助支持", 34, 8, 13, t.text, 500, 100).IgnoreInput(true)
+		rightLabel60(c, "›", couiDesktopSideW-24-22, 8, 12, 13, t.muted, false).IgnoreInput(true)
+	})
+
+	dotColor := t.green
+	statusText := "灵动岛运行中"
+	if !a.Connected {
+		dotColor = t.orange
+		statusText = "等待连接灵动岛"
+	}
+	ui.Box(c).Absolute().Left(20).Top(dotY).Width(7).Height(7).Radius(3.5).Background(Col(dotColor)).IgnoreInput(true)
+	label60(c, statusText, 34, dotY-5, 12, t.secondary, 400, 150)
+}
+
+func (a *App) couiSideNavItems20(c *ui.Context, t *tokens60, items []navItem60, y float32) {
+	const itemH float32 = 36
+	const pitch float32 = 40
+	itemW := couiDesktopSideW - 24
+	for i, item := range items {
+		top := y + float32(i)*pitch
+		selected := a.navSelected60(item.page) && strings.TrimSpace(a.topSearchQuery20) == ""
+		btn := ui.ButtonBase(c).Key(fmt.Sprintf("side20-nav-%d", item.page)).
+			Absolute().Left(12).Top(top).Width(itemW).Height(itemH).Radius(itemH / 2).
+			Label(item.label).Cursor(ui.CursorPointer)
+		if selected {
+			btn.Background(Col(t.rowActive))
+		} else if btn.Hovered() {
+			btn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		}
+		if btn.Clicked() {
+			a.topSearchQuery20 = ""
+			if item.page == PageSettings {
+				a.openSettings(TabRoot)
+			} else {
+				a.navigate(item.page)
+			}
+		}
+		ink := t.text
+		iconInk := t.secondary
+		weight := 500
+		if selected {
+			ink = t.blue
+			iconInk = t.blue
+			weight = 600
+		}
+		btn.Children(func() {
+			icon60(c, item.icon, 13, (itemH-16)/2, 16, iconInk)
+			label60(c, item.label, 36, (itemH-18)/2, 13, ink, weight, itemW-78).IgnoreInput(true)
+			if item.badge != "" {
+				tagW := float32(36)
+				ui.Box(c).Absolute().Left(itemW - tagW - 8).Top((itemH - 20) / 2).Width(tagW).Height(20).Radius(10).
+					Background(AlphaCol(t.green, t.spec.SemTagBgAlpha())).IgnoreInput(true)
+				centered60(c, item.badge, itemW-tagW-8, (itemH-20)/2, tagW, 20, 12, t.green, 500).IgnoreInput(true)
+			}
+		})
+	}
+}
+
+// couiDesktopHeader20 渲染 60dp 单行紧凑顶栏（同行标题+副标题 + 右侧胶囊操作 + 窗口三键）。
+func (a *App) couiDesktopHeader20(c *ui.Context, t *tokens60, w float32) {
+	ui.Box(c).Absolute().Left(couiDesktopSideW).Top(0).Width(w - couiDesktopSideW).Height(couiDesktopTopH).DragWindow()
+
+	x := couiDesktopSideW + couiDesktopPadX
+	if strings.TrimSpace(a.topSearchQuery20) != "" {
+		heading60(c, "全局搜索", x, 17, 20, t.text, 160)
+		label60(c, "实时匹配功能页面、系统设置与教程", x+92, 22, 12, t.secondary, 400, max(120, w-x-340)).Clip()
+		Button60(c, t, "取消搜索", w-184, 15, 72, 30, "取消", "", 1, true, func() {
+			a.topSearchQuery20 = ""
+		})
+	} else {
+		title, subtitle := a.title60(a.Page)
+		heading60(c, title, x, 17, 20, t.text, 240)
+		tw := textWidth60(title, 20)
+		label60(c, subtitle, x+tw+14, 22, 12, t.secondary, 400, max(100, w-x-tw-420)).Clip()
+		a.couiPageActions20(c, t, a.Page, w-108, 14)
+	}
+
+	// 窗口三键
+	caption60(c, t, w-94, 16, "minimize", false, func() {
+		if a.Win != nil {
+			a.Win.Minimize()
+		}
+	})
+	caption60(c, t, w-68, 16, "maximize", false, func() {})
+	caption60(c, t, w-42, 16, "close", true, func() {
+		if a.Win != nil {
+			a.Win.Hide()
+		}
+	})
+}
+
+// couiSearchResult20 表示实时搜索命中的一条结果。
+type couiSearchResult20 struct {
+	title, detail, badge string
+	action               func()
+}
+
+// couiSearchResultsView20 在搜索激活时渲染 COUI 17 PreferenceCategory + Card + CardListGroup 结果列表。
+func (a *App) couiSearchResultsView20(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	q := strings.TrimSpace(a.topSearchQuery20)
+	results := make([]couiSearchResult20, 0, 16)
+
+	type quickEntry struct {
+		title, detail, tags, badge string
+		action                     func()
+	}
+	entries := []quickEntry{
+		{"30 秒交互实操教程", "在屏幕顶部的真实灵动岛上演练点击、滚轮、拖边与隐藏", "教程 上手 不会 懵 指南 怎么用 手势 帮助", "教程", func() {
+			a.topSearchQuery20 = ""
+			a.startGestureTutorial()
+			a.Refresh()
+		}},
+		{"概览", "音乐控制、用机时长、今日待办、专注计时与系统状态一览", "概览 首页 音乐 用机 日历 状态", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageOverview60)
+		}},
+		{"灵动岛", "实时预览、外观圆角、顶距与上岛模块编排", "灵动岛 预览 形态 迷你 圆角 顶距 全屏", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageIsland60)
+		}},
+		{"专注与待办", "番茄钟、倒计时、秒表、工作流与待办清单", "专注 番茄钟 计时 待办 统计", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageFocus60)
+		}},
+		{"IM 消息聚合", "聚合微信、QQ、Discord、Telegram、钉钉、飞书与企业微信未读，支持 Windows UIA 正文读取", "IM 消息 聚合 微信 QQ Discord Telegram 钉钉 飞书 企业微信 UIA 正文 通知", "设置", func() {
+			a.topSearchQuery20 = ""
+			a.openSettings(2)
+		}},
+		{"多显示器与副屏灵动岛", "配置副屏镜像、仅主屏通知或跟随活动屏，支持逐屏全屏自动隐藏", "多显示器 副屏 双屏 路由 全屏 隐藏 灵动岛", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageIsland60)
+		}},
+		{"轻量插件卡片", "自动扫描本地只读沙箱插件目录，查看卡片状态与安全诊断日志", "插件 卡片 扩展 沙箱 manifest state JSON", "设置", func() {
+			a.topSearchQuery20 = ""
+			a.openSettings(tabExtensions)
+		}},
+		{"配置备份与恢复", "导出脱敏 JSON 备份、SHA-256 校验恢复或带自动回滚点的恢复出厂设置", "备份 导出 导入 恢复 重置 出厂设置 回滚 JSON", "设置", func() {
+			a.topSearchQuery20 = ""
+			a.openSettings(4)
+		}},
+		{"效率工具（暂存架 / 剪贴板 / 收件箱）", "配置文件暂存架、隐私保护剪贴板历史与通知收件箱", "效率 暂存架 文件 拖放 剪贴板 历史 隐私 收件箱 通知 验证码", "设置", func() {
+			a.topSearchQuery20 = ""
+			a.openSettings(tabShelfClipboardInbox)
+		}},
+	}
+	if a.extensionEnabled(PageWidgets) {
+		entries = append(entries, quickEntry{"桌面组件", "添加与管理桌面小组件，选择纯黑/纯白材质", "桌面 组件 小组件 天气 时钟", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageWidgets)
+		}})
+	}
+	for _, ext := range extensions60 {
+		if ext.page == PageWidgets || !a.extensionEnabled(ext.page) {
+			continue
+		}
+		ext := ext
+		entries = append(entries, quickEntry{ext.name, ext.detail, ext.name + " " + ext.detail + " 扩展", "扩展", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(ext.page)
+		}})
+	}
+	for _, entry := range entries {
+		if containsFold(entry.title+" "+entry.detail+" "+entry.tags, q) {
+			results = append(results, couiSearchResult20{
+				title: entry.title, detail: entry.detail, badge: entry.badge, action: entry.action,
+			})
+		}
+	}
+
+	for _, tab := range a.searchSettings(q, nil) {
+		catIdx, sec := settingLocation(tab)
+		catName := settingsCategories[catIdx].name
+		tTab := tab
+		results = append(results, couiSearchResult20{
+			title:  sec.name,
+			detail: catName + " · " + sec.detail,
+			badge:  "设置",
+			action: func() {
+				a.topSearchQuery20 = ""
+				a.openSettings(tTab)
+			},
+		})
+	}
+
+	cursor := couiCategory60(c, t, fmt.Sprintf("搜索结果（%d 项）", len(results)), x, y, w)
+	if len(results) == 0 {
+		card60(c, t, x, cursor, w, 124, themes.RadiusCard60)
+		centered60(c, "没有找到与「"+q+"」相关的功能或设置", x, cursor+26, w, 24, 15, t.text, 500)
+		centered60(c, "试试搜索：教程、歌词、圆角、全屏隐藏、开机、番茄钟、AI 额度", x, cursor+58, w, 22, 13, t.secondary, 400)
+		return cursor + 124
+	}
+
+	const rowH float32 = 60
+	cardH := float32(len(results)) * rowH
+	card60(c, t, x, cursor, w, cardH, themes.RadiusCard60)
+	for i, res := range results {
+		ry := cursor + float32(i)*rowH
+		if i > 0 {
+			rule60(c, t, x+20, ry, w-40)
+		}
+		rowBtn := ui.ButtonBase(c).Key(fmt.Sprintf("search-res-%d", i)).
+			Absolute().Left(x).Top(ry).Width(w).Height(rowH).Radius(16).
+			Label(res.title).Cursor(ui.CursorPointer)
+		if rowBtn.Hovered() {
+			rowBtn.Background(AlphaCol(t.spec.BgRowHover.RGB, t.spec.BgRowHover.Alpha))
+		}
+		if rowBtn.Clicked() && res.action != nil {
+			res.action()
+		}
+		rowBtn.Children(func() {
+			label60(c, res.title, 20, 10, 14, t.text, 500, w-120).IgnoreInput(true)
+			label60(c, res.detail, 20, 32, 12, t.secondary, 400, w-120).Clip().IgnoreInput(true)
+			chip60(c, t, res.badge, w-86, 19, 44, 22, t.blue, false)
+			rightLabel60(c, "›", w-34, 18, 16, 16, t.muted, false).IgnoreInput(true)
+		})
+	}
+	return cursor + cardH
+}
+
+// couiPageActions20 在单行顶栏右侧放置页面主操作胶囊。
+func (a *App) couiPageActions20(c *ui.Context, t *tokens60, page int, right, y float32) {
+	switch page {
+	case PageHome, PageOverview60:
+		const buttonW, segmentW = 88, 152
+		segmented60(c, t, []string{"卡片视图", "滚动视图"}, right-buttonW-10-segmentW, y, segmentW, 32, a.homeView60, func(i int) {
+			a.homeView60 = i
+			a.layout.OverviewView = [...]string{"cards", "scroll"}[i]
+			a.saveCenterLayout60()
+		})
+		Button60(c, t, "编辑布局", right-buttonW, y, buttonW, 32, "编辑布局", "", 1, true, func() {
+			a.layoutEdit60 = true
+			a.layoutDraft60 = a.visibleCards60()
+		})
+	case PageIsland60:
+		Button60(c, t, "重置默认", right-204, y, 92, 32, "重置默认", "", 1, true, func() {
+			d := a.islandDraft
+			d.sizeMode = "classic"
+			d.topGap = 3
+			d.cornerRadius = 38
+			d.dualSatellite = true
+			d.hideFullscreen = true
+			d.modules = map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false}
+			d.order = []string{"music", "devices", "verification", "focus", "quota"}
+			d.dirty = true
+			a.islandDraft = d
+		})
+		Button60(c, t, "应用更改", right-104, y, 104, 32, "应用更改", "", 0, true, a.applyIsland60)
+	case PageFocus60, PageFocus, PageTodos:
+		weekLabel := "本周复盘 ›"
+		if a.focusView60 == 1 {
+			weekLabel = "返回今日 ›"
+		}
+		Button60(c, t, "本周概览", right-216, y, 96, 32, weekLabel, "", 1, true, func() {
+			if a.focusView60 == 1 {
+				a.focusView60 = 0
+				a.todoFilter60 = 0
+			} else {
+				a.focusView60 = 1
+			}
+		})
+		Button60(c, t, "新建待办", right-110, y, 110, 32, "新建待办", "add", 0, true, func() {
+			a.openTodoDialog("")
+		})
+	case PageQuota60:
+		state, _ := a.quotaState60()
+		const addW, searchW = 100, 200
+		sx := right - addW - 10 - searchW
+		ui.Box(c).Absolute().Left(sx).Top(y).Width(searchW).Height(32).Radius(16).
+			Background(Col(t.surface)).
+			Children(func() {
+				icon60(c, "search", 12, 8.5, 15, t.muted)
+				placeholder := fmt.Sprintf("搜索 %d 个来源…", len(quotaList60(state, "catalog")))
+				ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(32).Top(7).Width(searchW-42).Height(18).FixedLineHeight(18).
+					Font(UIFont).FontSize(12).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
+					Placeholder(placeholder).Label("搜索 AI 额度来源")
+			})
+		Button60(c, t, "添加来源", right-addW, y, addW, 32, "添加来源", "add", 0, true, func() {
+			a.quotaSources.open = true
+			a.Refresh()
+		})
+	case PageMail60:
+		label := "添加邮箱"
+		if len(a.mail.accounts) > 0 {
+			label = "管理账户"
+		}
+		Button60(c, t, "添加邮箱", right-110, y, 110, 32, label, "plus", 0, true, func() {
+			if len(a.mail.accounts) == 0 {
+				a.mail.clearForm()
+				a.mail.adding, a.mail.managing, a.mail.status = true, false, ""
+			} else {
+				a.mail.adding, a.mail.managing = false, true
+			}
+			a.mailOpen = true
+			a.Refresh()
+		})
+	case PageCalendar60:
+		a.calendarHeader60(c, t, right, y)
+	case PageHydration60, PageSedentary60:
+		a.hydrationHeader60(c, t, right)
+	}
+}
