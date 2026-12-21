@@ -156,7 +156,7 @@ std::string queryWinHttpHeaderUtf8(HINTERNET request, DWORD queryFlag) {
 class ScopedActiveWinHttpHandle {
 public:
     ScopedActiveWinHttpHandle(WinHttpCalendarFetchAdapter& owner, HINTERNET h) noexcept : owner_(&owner), handle_(h) {
-        if (handle_) {
+        if (h) {
             owner_->registerHandleSlot(&handle_);
         }
     }
@@ -166,8 +166,8 @@ public:
     ScopedActiveWinHttpHandle(const ScopedActiveWinHttpHandle&) = delete;
     ScopedActiveWinHttpHandle& operator=(const ScopedActiveWinHttpHandle&) = delete;
 
-    [[nodiscard]] explicit operator bool() const noexcept { return handle_ != nullptr; }
-    [[nodiscard]] HINTERNET get() const noexcept { return handle_; }
+    [[nodiscard]] explicit operator bool() const noexcept { return handle_.load(std::memory_order_acquire) != nullptr; }
+    [[nodiscard]] HINTERNET get() const noexcept { return handle_.load(std::memory_order_acquire); }
 
     void abort() noexcept {
         if (owner_) owner_->closeHandleSlot(&handle_);
@@ -182,7 +182,7 @@ public:
 
 private:
     WinHttpCalendarFetchAdapter* owner_ = nullptr;
-    HINTERNET handle_ = nullptr;
+    std::atomic<HINTERNET> handle_{nullptr};
 };
 #endif
 
@@ -197,23 +197,13 @@ WinHttpCalendarFetchAdapter::~WinHttpCalendarFetchAdapter() {
 #endif
 }
 
-void WinHttpCalendarFetchAdapter::registerHandleSlot(void* slot) {
-    std::lock_guard<std::mutex> lock(activeHandlesMutex_);
-    activeHandleSlots_.push_back(slot);
+void WinHttpCalendarFetchAdapter::registerHandleSlot(std::atomic<void*>* slot) {
+    activeHandles_.registerSlot(slot);
 }
 
-void WinHttpCalendarFetchAdapter::closeHandleSlot(void* slot) {
+void WinHttpCalendarFetchAdapter::closeHandleSlot(std::atomic<void*>* slot) {
 #ifdef _WIN32
-    HINTERNET toClose = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(activeHandlesMutex_);
-        if (slot) {
-            auto* hp = static_cast<HINTERNET*>(slot);
-            toClose = *hp;
-            *hp = nullptr;
-        }
-    }
-    if (toClose) {
+    if (HINTERNET toClose = static_cast<HINTERNET>(activeHandles_.takeSlot(slot))) {
         WinHttpCloseHandle(toClose);
     }
 #else
@@ -221,22 +211,9 @@ void WinHttpCalendarFetchAdapter::closeHandleSlot(void* slot) {
 #endif
 }
 
-void WinHttpCalendarFetchAdapter::unregisterAndCloseHandleSlot(void* slot) {
+void WinHttpCalendarFetchAdapter::unregisterAndCloseHandleSlot(std::atomic<void*>* slot) {
 #ifdef _WIN32
-    HINTERNET toClose = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(activeHandlesMutex_);
-        auto it = std::find(activeHandleSlots_.begin(), activeHandleSlots_.end(), slot);
-        if (it != activeHandleSlots_.end()) {
-            activeHandleSlots_.erase(it);
-        }
-        if (slot) {
-            auto* hp = static_cast<HINTERNET*>(slot);
-            toClose = *hp;
-            *hp = nullptr;
-        }
-    }
-    if (toClose) {
+    if (HINTERNET toClose = static_cast<HINTERNET>(activeHandles_.unregisterAndTakeSlot(slot))) {
         WinHttpCloseHandle(toClose);
     }
 #else
@@ -246,21 +223,9 @@ void WinHttpCalendarFetchAdapter::unregisterAndCloseHandleSlot(void* slot) {
 
 void WinHttpCalendarFetchAdapter::cancelActiveRequests() {
 #ifdef _WIN32
-    std::vector<HINTERNET> toClose;
-    {
-        std::lock_guard<std::mutex> lock(activeHandlesMutex_);
-        toClose.reserve(activeHandleSlots_.size());
-        for (void* slot : activeHandleSlots_) {
-            if (!slot) continue;
-            auto* hp = static_cast<HINTERNET*>(slot);
-            if (*hp) {
-                toClose.push_back(*hp);
-                *hp = nullptr;
-            }
-        }
-    }
-    for (HINTERNET h : toClose) {
-        WinHttpCloseHandle(h);
+    const auto toClose = activeHandles_.takeAllSlots();
+    for (void* h : toClose) {
+        WinHttpCloseHandle(static_cast<HINTERNET>(h));
     }
 #endif
 }

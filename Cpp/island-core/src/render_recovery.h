@@ -277,8 +277,11 @@ enum class WtsSessionAction {
 }
 
 [[nodiscard]] constexpr bool shouldSuspendSecondaryIslands(bool secondarySuspended, bool mainRetryBackoffActive,
-                                                           bool mainRendererActive) noexcept {
-    return secondarySuspended || mainRetryBackoffActive || !mainRendererActive;
+                                                           bool mainRendererActive,
+                                                           bool primaryFullscreenSuspended = false) noexcept {
+    if (secondarySuspended || mainRetryBackoffActive) return true;
+    if (!mainRendererActive && !primaryFullscreenSuspended) return true;
+    return false;
 }
 
 [[nodiscard]] inline bool canAttemptDockedRender(const RenderCircuitBreaker& breaker,

@@ -1,4 +1,5 @@
 #include "calendar_sync.h"
+#include "../src/calendar_fetch_win32.h"
 
 #include <atomic>
 #include <chrono>
@@ -1064,6 +1065,71 @@ void testCorruptedAndEmptySettingsPreserved() {
     fs::remove_all(tmpDir, ec);
 }
 
+void testAtomicHandleSlotRegistryConcurrentCancelOnce() {
+    constexpr int kWorkers = 4;
+    constexpr int kIterations = 250;
+    constexpr int kTotalHandles = kWorkers * kIterations;
+
+    detail::AtomicHandleSlotRegistry registry;
+    std::vector<std::atomic<int>> closeCounts(static_cast<size_t>(kTotalHandles));
+    for (auto& c : closeCounts)
+        c.store(0, std::memory_order_relaxed);
+
+    auto closeFakeHandle = [&](void* h) {
+        if (!h) return;
+        const auto idx = static_cast<size_t>(reinterpret_cast<uintptr_t>(h) - 1u);
+        closeCounts[idx].fetch_add(1, std::memory_order_relaxed);
+    };
+
+    std::atomic<bool> stopCanceller{false};
+    std::thread canceller([&]() {
+        try {
+            while (!stopCanceller.load(std::memory_order_acquire)) {
+                auto handles = registry.takeAllSlots();
+                for (void* h : handles) {
+                    closeFakeHandle(h);
+                }
+                std::this_thread::yield();
+            }
+        } catch (...) {}
+    });
+
+    std::vector<std::thread> workers;
+    workers.reserve(kWorkers);
+    for (int w = 0; w < kWorkers; ++w) {
+        workers.emplace_back([&, w]() {
+            try {
+                for (int i = 0; i < kIterations; ++i) {
+                    const uintptr_t handleId = static_cast<uintptr_t>(w * kIterations + i + 1);
+                    std::atomic<void*> slot{reinterpret_cast<void*>(handleId)};
+                    registry.registerSlot(&slot);
+                    // Simulate worker thread lock-free reads while canceller races via takeAllSlots().
+                    for (int r = 0; r < 8; ++r) {
+                        void* observed = slot.load(std::memory_order_acquire);
+                        if (!observed) break;
+                        CHECK(observed == reinterpret_cast<void*>(handleId));
+                    }
+                    if ((i & 1) == 0) {
+                        closeFakeHandle(registry.takeSlot(&slot));
+                    }
+                    closeFakeHandle(registry.unregisterAndTakeSlot(&slot));
+                    CHECK(slot.load(std::memory_order_acquire) == nullptr);
+                }
+            } catch (...) {}
+        });
+    }
+
+    for (auto& t : workers)
+        t.join();
+    stopCanceller.store(true, std::memory_order_release);
+    canceller.join();
+
+    // Every registered handle must be closed exactly once (never leaked, never double-closed).
+    for (int idx = 0; idx < kTotalHandles; ++idx) {
+        CHECK(closeCounts[static_cast<size_t>(idx)].load(std::memory_order_relaxed) == 1);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1078,6 +1144,7 @@ int main() {
     testValarmAndMalformedIcsStability();
     testCalDavXmlParsingAndDegradation();
     testConcurrentFetchStopTokenCancellation();
+    testAtomicHandleSlotRegistryConcurrentCancelOnce();
 
     if (gFailures == 0) {
         std::cout << "calendar_sync_test: ALL PASSED\n";

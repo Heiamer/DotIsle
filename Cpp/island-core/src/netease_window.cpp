@@ -135,17 +135,16 @@ public:
 
     void arm(HWND root, DWORD pid, ULONGLONG durationMs = 600) {
         std::lock_guard lock(lifecycleMutex_);
-        if (worker_.joinable() && !active_.load(std::memory_order_acquire)) {
-            worker_.join();
-        }
-        state_->untilMs.store(0, std::memory_order_release);
         state_->root.store(reinterpret_cast<intptr_t>(root), std::memory_order_release);
         state_->pid.store(pid, std::memory_order_release);
         const ULONGLONG clampedDuration = std::max<ULONGLONG>(durationMs, 1ULL);
         state_->untilMs.store(GetTickCount64() + clampedDuration, std::memory_order_release);
 
         if (worker_.joinable()) {
-            return;
+            if (active_.load(std::memory_order_acquire)) {
+                return;
+            }
+            worker_.join();
         }
         if (!stopEvent_) {
             stopEvent_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -155,7 +154,8 @@ public:
         }
         state_->stopRequested.store(false, std::memory_order_release);
         active_.store(true, std::memory_order_release);
-        worker_ = std::jthread([state = state_, stopEvent = stopEvent_.get(), active = &active_](std::stop_token st) {
+        worker_ = std::jthread([state = state_, stopEvent = stopEvent_.get(), active = &active_,
+                                lifecycleMutex = &lifecycleMutex_](std::stop_token st) {
             HWND hwnd = nullptr;
             bool hooked = false;
             try {
@@ -194,7 +194,13 @@ public:
                         const ULONGLONG now = GetTickCount64();
                         const ULONGLONG until = state->untilMs.load(std::memory_order_acquire);
                         if (now >= until) {
-                            break;
+                            std::lock_guard exitLock(*lifecycleMutex);
+                            if (st.stop_requested() || state->stopRequested.load(std::memory_order_acquire) ||
+                                GetTickCount64() >= state->untilMs.load(std::memory_order_acquire)) {
+                                active->store(false, std::memory_order_release);
+                                break;
+                            }
+                            continue;
                         }
                         const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(until - now, 60000ULL));
                         HANDLE handles[1] = {stopEvent};
@@ -213,21 +219,28 @@ public:
             if (hwnd) {
                 DestroyWindow(hwnd);
             }
-            active->store(false, std::memory_order_release);
+            if (active->load(std::memory_order_acquire)) {
+                std::lock_guard exitLock(*lifecycleMutex);
+                active->store(false, std::memory_order_release);
+            }
         });
     }
 
     void shutdown() {
-        std::lock_guard lock(lifecycleMutex_);
-        state_->stopRequested.store(true, std::memory_order_release);
-        if (stopEvent_) {
-            SetEvent(stopEvent_.get());
+        std::jthread workerToJoin;
+        {
+            std::lock_guard lock(lifecycleMutex_);
+            state_->stopRequested.store(true, std::memory_order_release);
+            if (stopEvent_) {
+                SetEvent(stopEvent_.get());
+            }
+            workerToJoin = std::move(worker_);
+            active_.store(false, std::memory_order_release);
         }
-        if (worker_.joinable()) {
-            worker_.request_stop();
-            worker_.join();
+        if (workerToJoin.joinable()) {
+            workerToJoin.request_stop();
+            workerToJoin.join();
         }
-        active_.store(false, std::memory_order_release);
     }
 
     [[nodiscard]] bool isRunning() const noexcept { return active_.load(std::memory_order_acquire); }

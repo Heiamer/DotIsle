@@ -14,6 +14,7 @@
 #include "netease_window.h"
 #include "displays.h"
 #include "sources.h"
+#include "surface_visibility.h"
 #include "activation.h"
 #include "ole_dnd.h"
 #include <wincodec.h>
@@ -645,7 +646,19 @@ TelemetryConfig Model::buildTelemetryConfig() const {
     TelemetryConfig cfg;
     const bool production = server.media && !testPipe();
     const bool allow = allowAlerts();
-    const bool surfaceVisible = !server.locked && !server.fullscreen;
+    const bool hasVisibleSecondary =
+        enabled && !server.manual && hasVisibleSecondaryIsland(&multiMonitor.currentPlan());
+    bool hasVisibleDesktopWidget = desktopGpu || desktopDisk || desktopNet || desktopAudio;
+    if (!hasVisibleDesktopWidget && config.GetNamedBoolean(L"WidgetSystemEnabled", true)) {
+        for (auto entry : config.GetNamedArray(L"DesktopWidgets", Array{})) {
+            if (entry.ValueType() == JsonValueType::Object && !entry.GetObject().GetNamedBoolean(L"hidden", false)) {
+                hasVisibleDesktopWidget = true;
+                break;
+            }
+        }
+    }
+    const bool surfaceVisible =
+        isTelemetrySurfaceVisible(server.locked, server.fullscreen, hasVisibleSecondary, hasVisibleDesktopWidget);
     const bool islandVisible = enabled && !server.manual && surfaceVisible;
     bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false;
     bool wantMetrics =

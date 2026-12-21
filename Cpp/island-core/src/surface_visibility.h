@@ -1,5 +1,7 @@
 #pragma once
 #include "activity.h"
+#include "multi_monitor.h"
+#include <cstddef>
 #include <string_view>
 
 namespace island {
@@ -120,6 +122,62 @@ evaluateSurfaceVisibility(const SurfaceVisibilityInputs& in) noexcept {
     out.renderPaused = out.paused || in.renderBreakerTripped;
     out.secondarySuspended = in.reset || globalPaused || in.renderBreakerTripped;
     return out;
+}
+
+[[nodiscard]] constexpr bool equalsAsciiWide(std::string_view narrow, std::wstring_view wide) noexcept {
+    if (narrow.size() != wide.size()) return false;
+    for (std::size_t i = 0; i < narrow.size(); ++i) {
+        if (static_cast<unsigned long>(static_cast<unsigned char>(narrow[i])) != static_cast<unsigned long>(wide[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 检查多屏独立模式下是否存在至少一个非全屏且可见的副屏灵动岛槽位。
+[[nodiscard]] inline bool hasVisibleSecondaryIsland(const multi_monitor::MonitorIslandPlan* plan,
+                                                    std::string_view primaryMonitorId = {}) noexcept {
+    if (!plan || plan->mode != multi_monitor::MultiMonitorMode::IndependentPerMonitor) return false;
+    const std::string_view primaryId =
+        primaryMonitorId.empty() ? std::string_view(plan->primaryMonitorId) : primaryMonitorId;
+    for (const auto& inst : plan->instances) {
+        if (!inst.visible || inst.hiddenByFullscreen) continue;
+        if (!primaryId.empty() && inst.monitorId == primaryId) continue;
+        return true;
+    }
+    return false;
+}
+
+/// 宽字符主屏 ID 重载，避免调用点产生窄化转换告警。
+[[nodiscard]] inline bool hasVisibleSecondaryIsland(const multi_monitor::MonitorIslandPlan* plan,
+                                                    std::wstring_view primaryMonitorId) noexcept {
+    if (!plan || plan->mode != multi_monitor::MultiMonitorMode::IndependentPerMonitor) return false;
+    for (const auto& inst : plan->instances) {
+        if (!inst.visible || inst.hiddenByFullscreen) continue;
+        if (!primaryMonitorId.empty()) {
+            if (equalsAsciiWide(inst.monitorId, primaryMonitorId)) continue;
+        } else if (!plan->primaryMonitorId.empty() && inst.monitorId == plan->primaryMonitorId) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+/// 判定媒体与歌词轮询是否应挂起：当存在非全屏可见副屏灵动岛时，仅主屏全屏不得挂起媒体服务。
+[[nodiscard]] constexpr bool shouldSuspendMedia(bool globalSuspended, bool primaryFullscreenSuspended,
+                                                bool secondarySuspended, bool hasVisibleSecondary) noexcept {
+    if (globalSuspended) return true;
+    if (!primaryFullscreenSuspended) return false;
+    return secondarySuspended || !hasVisibleSecondary;
+}
+
+/// 判定系统遥测表面是否可见：仅在锁屏或全部可见表面均被全屏遮挡/隐藏时暂停遥测。
+[[nodiscard]] constexpr bool isTelemetrySurfaceVisible(bool locked, bool primaryFullscreen, bool hasVisibleSecondary,
+                                                       bool hasVisibleDesktopWidget) noexcept {
+    if (locked) return false;
+    if (!primaryFullscreen) return true;
+    return hasVisibleSecondary || hasVisibleDesktopWidget;
 }
 
 } // namespace island
