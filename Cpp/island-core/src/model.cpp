@@ -1,4 +1,5 @@
 #include "model.h"
+#include "widget_target_security.h"
 #include <shellapi.h>
 #include "renderer.h"
 #include "media.h"
@@ -636,6 +637,29 @@ void Model::track(View kind,const Activity& card) {
 static Object widgetOptions(const Object& item) {
     auto options = item.TryLookup(L"config");
     return options && options.ValueType()==JsonValueType::Object ? options.GetObject() : Object{};
+}
+
+static void validateWidgetConfig(const Object& options) {
+    for (auto key : {L"target", L"folder"}) {
+        if (!options.HasKey(key)) continue;
+        auto raw = options.Lookup(key);
+        if (!raw || raw.ValueType()==JsonValueType::Null) continue;
+        require(raw.ValueType()==JsonValueType::String, L"快捷入口目标无效");
+        auto value = Text(raw.GetString());
+        if (!value.empty()) {
+            require(isSafeWidgetTarget(value), L"快捷入口目标无效，仅允许 HTTPS 网址或安全的本地路径");
+        }
+    }
+    if (options.HasKey(L"items")) {
+        auto raw = options.Lookup(L"items");
+        if (raw && raw.ValueType()!=JsonValueType::Null) {
+            require(raw.ValueType()==JsonValueType::Array, L"应用列表格式无效");
+            for (auto entry : raw.GetArray()) {
+                require(entry && entry.ValueType()==JsonValueType::String, L"应用列表项必须为字符串路径");
+                require(isSafeWidgetTarget(Text(entry.GetString())), L"应用列表包含不安全或无效的目标路径");
+            }
+        }
+    }
 }
 
 void Model::refreshWidgetSources() {
@@ -1993,7 +2017,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 auto item = widgets.GetObjectAt(index);
                 require(field(item,L"kind") == L"launcher",L"该组件不支持启动");
                 auto target = field(widgetOptions(item),L"target");
-                require(target.starts_with(L"https://") || (Path(target).is_absolute() && std::filesystem::exists(Path(target))),L"快捷入口目标无效");
+                require(isSafeWidgetTarget(target),L"快捷入口目标无效");
+                require(isSafeHttpsUrl(target) || std::filesystem::exists(Path(target)),L"快捷入口目标无效");
                 require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL)) > 32,L"无法打开快捷入口");
                 return;
             }
@@ -2016,13 +2041,16 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 Object item;
                 item.SetNamedValue(L"kind",str(kind));
                 item.SetNamedValue(L"id",str(!id.empty() ? id : !existingID.empty() ? existingID : uniqueId(L"overview-")));
-                item.SetNamedValue(L"config",value.GetNamedObject(L"config"));
+                auto cfg = value.GetNamedObject(L"config");
+                validateWidgetConfig(cfg);
+                item.SetNamedValue(L"config",cfg);
                 list.Append(item);
             }
         }
         if (command==L"widgetAdd") {
             require(list.Size()<16,L"最多添加 16 个桌面组件");
             Object item = Object::Parse(value.Stringify());
+            validateWidgetConfig(widgetOptions(item));
             auto id = field(item,L"id");
             if (id.empty()) { id = uniqueId(L"w-"); item.SetNamedValue(L"id",str(id)); }
             if (!item.HasKey(L"hidden")) item.SetNamedValue(L"hidden",flag(false));
@@ -2041,6 +2069,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                             existing.SetNamedValue(L"config",options);
                         } else existing.SetNamedValue(pair.Key(),pair.Value());
                     }
+                    validateWidgetConfig(widgetOptions(existing));
                     existing.SetNamedValue(L"revision",num(existing.GetNamedNumber(L"revision",0)+1));
                     list.SetAt(i, existing);
                     break;
@@ -2349,7 +2378,7 @@ void Model::input() {
             else if (event.command==L"apiDisplayOpen") {
                 if (!testPipe()) {
                     auto link = extensions.displayLink(event.id);
-                    if (!link.empty()) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    if (!link.empty() && isSafeDisplayLink(link)) ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 }
             }
             else if (event.command==L"closeTodoIsland") {

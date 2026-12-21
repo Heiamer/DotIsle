@@ -10,7 +10,7 @@ var featureCommands = map[string][]string{
 	"system":        {"toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh", "collectLogs", "synchronize", "clearError"},
 	"settings":      {"settings", "settingsFocus", "update", "resetMotion", "resetAppearance", "resetSettingsColors", "toggleAutoStart"},
 	"extensions":    {"extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure", "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"},
-	"widgets":       {"widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet", "overviewWidgetRemove"},
+	"widgets":       {"widgetAdd", "widgetUpdate", "widgetRemove", "overviewWidgetSet", "overviewWidgetRemove"},
 	"updates":       {"updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel", "updateReview", "updateInstall"},
 }
 

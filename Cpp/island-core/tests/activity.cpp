@@ -15,6 +15,7 @@
 #include "sound.h"
 #include "sources.h"
 #include "model.h"
+#include "widget_target_security.h"
 #include <bit>
 #include <cstdio>
 #include <stdexcept>
@@ -456,10 +457,136 @@ static void checkPluginButtons() {
     expect(ActivityLayout::hit(disabled,404,168,box.left+1,box.top+1)==Control::none,"disabled button never activates");
 }
 
+static void checkWidgetTargetSecurity() {
+    // Valid display links
+    expect(isSafeDisplayLink(L"https://dotisle.app"), "https display link accepted");
+    expect(isSafeDisplayLink(L"HTTPS://DotIsle.App:443/docs?tab=1#top"), "uppercase https display link accepted");
+    expect(isSafeDisplayLink(L"mailto:support@dotisle.app"), "mailto display link accepted");
+    expect(isSafeDisplayLink(L"MAILTO:team@dotisle.app?subject=Hello"), "uppercase mailto display link accepted");
+
+    // Blocked display links
+    const std::wstring nulUrl(L"https://dotisle.app\0evil", 24);
+    for (std::wstring_view badLink : {
+             std::wstring_view{L""},
+             std::wstring_view{L"http://dotisle.app"},
+             std::wstring_view{L"https://"},
+             std::wstring_view{L"https:///path"},
+             std::wstring_view{L"https://:443/path"},
+             std::wstring_view{L" https://dotisle.app"},
+             std::wstring_view{L"https://dotisle.app "},
+             std::wstring_view{L"https://dotisle.app\r\n"},
+             std::wstring_view{L"file:///C:/Windows/System32/calc.exe"},
+             std::wstring_view{L"mailto:"},
+             std::wstring_view{L"mailto:@dotisle.app"},
+             std::wstring_view{L"C:\\Windows\\System32\\notepad.exe"},
+             std::wstring_view{L"C:\\Users\\Public\\marker.bat"},
+             std::wstring_view{L"C:\\Users\\Public\\marker.hta"},
+             std::wstring_view{L"\\\\127.0.0.1\\share\\x"},
+             std::wstring_view{L"//server/share/a"},
+             std::wstring_view{L"\\\\?\\UNC\\127.0.0.1\\share\\a"},
+             std::wstring_view{nulUrl},
+         }) {
+        expect(!isSafeDisplayLink(badLink), "unsafe display link rejected");
+    }
+
+    // Valid widget targets
+    for (std::wstring_view okTarget : {
+             std::wstring_view{L"https://dotisle.app/guide"},
+             std::wstring_view{L"C:\\"},
+             std::wstring_view{L"C:\\Users\\Public\\Documents"},
+             std::wstring_view{L"D:/Notes/readme.md"},
+             std::wstring_view{L"C:\\Users\\Public\\photo.png"},
+         }) {
+        expect(isSafeWidgetTarget(okTarget), "safe widget target accepted");
+    }
+
+    // Blocked widget targets (UNC, device/extended, relative, traversal, ADS, trailing dot/space, executables/scripts)
+    const std::wstring nulPath(L"C:\\Users\\Public\\a.txt\0.exe", 26);
+    for (std::wstring_view badTarget : {
+             std::wstring_view{L""},
+             std::wstring_view{L"http://dotisle.app"},
+             std::wstring_view{L"mailto:support@dotisle.app"},
+             std::wstring_view{L"file:///C:/Users/Public/readme.txt"},
+             std::wstring_view{L"\\\\127.0.0.1\\share\\marker.bat"},
+             std::wstring_view{L"\\\\server\\share\\readme.txt"},
+             std::wstring_view{L"//server/share/a"},
+             std::wstring_view{L"\\\\?\\C:\\Users\\Public\\readme.txt"},
+             std::wstring_view{L"\\\\?\\UNC\\127.0.0.1\\share\\readme.txt"},
+             std::wstring_view{L"\\\\.\\PhysicalDrive0"},
+             std::wstring_view{L"//?/C:/Users/Public/readme.txt"},
+             std::wstring_view{L"//./pipe/test"},
+             std::wstring_view{L"relative\\path.txt"},
+             std::wstring_view{L"..\\readme.txt"},
+             std::wstring_view{L"C:\\Users\\..\\Windows\\win.ini"},
+             std::wstring_view{L"C:\\Users\\Public\\a.txt:evil.exe"},
+             std::wstring_view{L"C:\\Users\\Public\\a.txt:stream"},
+             std::wstring_view{L"C:\\Users\\Public\\marker.bat."},
+             std::wstring_view{L"C:\\Users\\Public\\marker.bat.."},
+             std::wstring_view{L"C:\\Users\\Public\\marker.exe "},
+             std::wstring_view{L" C:\\Users\\Public\\readme.txt"},
+             std::wstring_view{L"C:\\Users\\Public\\a\x01.txt"},
+             std::wstring_view{L"C:\\Users\\Public\\a\x7f.txt"},
+             std::wstring_view{L"C:\\Windows\\System32\\notepad.exe"},
+             std::wstring_view{L"C:\\Users\\Public\\marker.BAT"},
+             std::wstring_view{L"C:\\Users\\Public\\run.cmd"},
+             std::wstring_view{L"C:\\Users\\Public\\run.ps1"},
+             std::wstring_view{L"C:\\Users\\Public\\run.vbs"},
+             std::wstring_view{L"C:\\Users\\Public\\run.vbe"},
+             std::wstring_view{L"C:\\Users\\Public\\run.js"},
+             std::wstring_view{L"C:\\Users\\Public\\run.jse"},
+             std::wstring_view{L"C:\\Users\\Public\\run.wsf"},
+             std::wstring_view{L"C:\\Users\\Public\\run.wsh"},
+             std::wstring_view{L"C:\\Users\\Public\\run.hta"},
+             std::wstring_view{L"C:\\Users\\Public\\run.scr"},
+             std::wstring_view{L"C:\\Users\\Public\\run.pif"},
+             std::wstring_view{L"C:\\Users\\Public\\run.com"},
+             std::wstring_view{L"C:\\Users\\Public\\run.msi"},
+             std::wstring_view{L"C:\\Users\\Public\\run.msp"},
+             std::wstring_view{L"C:\\Users\\Public\\run.msc"},
+             std::wstring_view{L"C:\\Users\\Public\\run.cpl"},
+             std::wstring_view{L"C:\\Users\\Public\\run.lnk"},
+             std::wstring_view{L"C:\\Users\\Public\\run.reg"},
+             std::wstring_view{L"C:\\Users\\Public\\run.jar"},
+             std::wstring_view{L"C:\\Users\\Public\\run.py"},
+             std::wstring_view{L"C:\\Users\\Public\\run.pyw"},
+             std::wstring_view{L"C:\\Users\\Public\\run.sh"},
+             std::wstring_view{L"C:\\Users\\Public\\run.url"},
+             std::wstring_view{L"C:\\Users\\Public\\run.inf"},
+             std::wstring_view{L"C:\\Users\\Public\\run.scf"},
+             std::wstring_view{L"C:\\Users\\Public\\run.library-ms"},
+             std::wstring_view{nulPath},
+         }) {
+        expect(!isSafeWidgetTarget(badTarget), "unsafe widget target rejected");
+    }
+
+    // Integration check on Extensions::display (apiDisplaySet)
+    Extensions ext;
+    Object reply;
+    for (auto badLink : {L"C:\\Windows\\System32\\notepad.exe", L"C:\\Users\\Public\\marker.bat",
+                         L"C:\\Users\\Public\\marker.hta", L"\\\\127.0.0.1\\share\\x", L"http://dotisle.app"}) {
+        Object args;
+        args.SetNamedValue(L"id", str(L"sec.test"));
+        args.SetNamedValue(L"title", str(L"Security"));
+        args.SetNamedValue(L"link", str(badLink));
+        bool rejected = false;
+        try { ext.display(L"apiDisplaySet", args, reply); } catch (const wchar_t*) { rejected = true; }
+        expect(rejected, "apiDisplaySet rejected unsafe link");
+    }
+    for (auto okLink : {L"https://dotisle.app", L"mailto:support@dotisle.app"}) {
+        Object args;
+        args.SetNamedValue(L"id", str(L"sec.ok"));
+        args.SetNamedValue(L"title", str(L"Security OK"));
+        args.SetNamedValue(L"link", str(okLink));
+        ext.display(L"apiDisplaySet", args, reply);
+        expect(ext.displayLink(L"sec.ok") == okLink, "apiDisplaySet accepted safe link");
+    }
+}
+
 int main() {
     winrt::init_apartment();
     try {
         checkAbi();
+        checkWidgetTargetSecurity();
         checkPluginButtons();
         checkSounds();
         checkSources();

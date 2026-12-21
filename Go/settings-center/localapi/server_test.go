@@ -42,6 +42,7 @@ func TestRoutingAuthenticationAndNativeResponses(t *testing.T) {
 		{"GET", "/api/v1/status", "", map[string]string{"Origin": "https://example.com"}, 403, ""},
 		{"GET", "/api/v1/status", "", map[string]string{"Authorization": "Bearer wrong"}, 403, ""},
 		{"POST", "/api/v1/commands/exit", "null", nil, 404, ""},
+		{"POST", "/api/v1/commands/widgetLaunch", `{"id":"poc-launcher"}`, nil, 404, ""},
 		{"POST", "/api/v1/display", "[]", nil, 400, ""},
 		{"POST", "/api/v1/display", strings.Repeat(" ", maxBody+1), nil, 413, ""},
 		{"GET", "/api/v1/display", "", nil, 405, ""},
@@ -92,6 +93,49 @@ func TestCapabilitiesAdvertiseDisplayEnhancements(t *testing.T) {
 	}
 	if body.Display.Options["resultField"] != "apiDisplayActions" || body.Display.Icon["formats"] == nil {
 		t.Fatalf("unexpected display capabilities: %+v", body.Display)
+	}
+}
+
+func TestWidgetLaunchBlockedOnPublicLocalAPI(t *testing.T) {
+	s := &Server{address: "127.0.0.1:12345", token: "test-key", commands: make(chan struct{}, 1)}
+	called := false
+	s.bridge = func(command string, value any) (map[string]any, error) {
+		called = true
+		return map[string]any{"success": true}, nil
+	}
+
+	req := httptest.NewRequest("POST", "http://"+s.address+"/api/v1/commands/widgetLaunch", strings.NewReader(`{"id":"poc-launcher"}`))
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /api/v1/commands/widgetLaunch: status=%d want=404 body=%s", rec.Code, rec.Body.String())
+	}
+	if called {
+		t.Fatalf("bridge was unexpectedly called for widgetLaunch")
+	}
+	if !strings.Contains(rec.Body.String(), "unknown public command") {
+		t.Fatalf("unexpected 404 body: %s", rec.Body.String())
+	}
+
+	capReq := httptest.NewRequest("GET", "http://"+s.address+"/api/v1/capabilities", nil)
+	capReq.Header.Set("Authorization", "Bearer "+s.token)
+	capRec := httptest.NewRecorder()
+	s.ServeHTTP(capRec, capReq)
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("capabilities status=%d body=%s", capRec.Code, capRec.Body.String())
+	}
+	var caps struct {
+		Commands map[string][]string `json:"commands"`
+	}
+	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range caps.Commands["widgets"] {
+		if cmd == "widgetLaunch" {
+			t.Fatalf("capabilities still advertises widgetLaunch: %v", caps.Commands["widgets"])
+		}
 	}
 }
 

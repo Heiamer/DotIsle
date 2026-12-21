@@ -6,6 +6,7 @@
 // - Rule 5: 6 大空间原型（Corner-Anchored / Perimeter-Framed / Split Hero + Micro-Grid / Equal-Slot Rings / Split-Art Media / Full-Bleed Clipped Fill）
 // - Rule 6: 零杂音微可视化（Squircle 60 刻度周长表盘 / 28° 缺口进度环 / 双裁切地平线波 / 行内面积 Sparkline / 比例范围条）
 #include "store.h"
+#include "widget_target_security.h"
 #include <d2d1_1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
@@ -1144,7 +1145,7 @@ thread_local Text noiseOwner;
 thread_local std::array<std::vector<float>,3> history;
 
 bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
-    if (folder.empty()) return false;
+    if (folder.empty() || !isSafeLocalPath(folder)) return false;
     std::error_code ec;
     std::vector<Path> files;
     for (std::filesystem::directory_iterator it(Path(folder),ec),end; !ec && it!=end && files.size()<512; it.increment(ec)) {
@@ -3030,7 +3031,7 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
             GetSystemDirectoryW(dir,MAX_PATH);
             target=(Path(dir)/L"Taskmgr.exe").wstring();
         }
-        if (choice>=24 && !target.starts_with(L"https://") && !Path(target).is_absolute()) return;
+        if (choice>=24 && !isSafeWidgetTarget(target)) return;
         ShellExecuteW(widget.hwnd,L"open",target.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         return;
     }
