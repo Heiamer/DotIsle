@@ -1,6 +1,6 @@
 """DotIsle 本地 HTTP API 的 Python 客户端（覆盖全部公开功能）。
 
-模块版本与 DotIsle 主程序版本保持一致（5.6.2）。只使用标准库，适用于本机脚本。
+模块版本与 DotIsle 主程序版本保持一致（5.6.3）。只使用标准库，适用于本机脚本。
 除了按功能分组的便捷方法外，``command(name, value)`` 可调用能力表列出的任意公开命令，
 ``COMMANDS`` 与 ``public_commands()`` 提供完整命令目录。
 
@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-__version__ = "5.6.2"
+__version__ = "5.6.3"
 API_VERSION = 1
 
 # 与 Go/settings-center/localapi/commands.go 的 featureCommands 保持一致。
@@ -43,14 +43,14 @@ COMMANDS: dict[str, tuple[str, ...]] = {
     "notifications": ("toggleNotifications", "notificationPreview", "notificationSourceIcon", "historyClear",
                       "historyOpen", "soundPreview", "deviceSoundPreview", "devicePreview", "osdPreview",
                       "soundSelect", "resetBuiltinSounds", "appRuleSave", "appRuleAction",
-                      "appRuleClearUsage", "foregroundInfo"),
+                      "appRuleClearUsage", "foregroundInfo", "imConfigure", "imRefresh", "imFocus", "imDismiss"),
     "system": ("toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh",
                "collectLogs", "synchronize", "clearError"),
     "settings": ("settings", "settingsFocus", "update", "resetMotion", "resetAppearance",
                  "resetSettingsColors", "toggleAutoStart"),
     "extensions": ("extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure",
                    "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
-                   "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
+                   "pluginCardsRefresh", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
     "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet",
                 "overviewWidgetRemove"),
     "updates": ("updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel",
@@ -462,6 +462,25 @@ class DotIsleClient:
 
     def reset_builtin_sounds(self) -> dict[str, Any]:
         return self.command("resetBuiltinSounds")
+
+    def im_configure(self, **fields: Any) -> dict[str, Any]:
+        """更新 IM 消息聚合与 Windows UIA 正文读取配置。"""
+        return self.command("imConfigure", _compact(fields))
+
+    def im_refresh(self) -> dict[str, Any]:
+        """刷新 IM 聚合状态并按需触发未读会话的异步 UIA 正文读取。"""
+        return self.command("imRefresh")
+
+    def im_focus(self, conversation_id: str | None = None, platform: str | None = None) -> dict[str, Any]:
+        """跳回对应 IM 聊天窗口并标记该会话已读。"""
+        return self.command("imFocus", _compact({"id": conversation_id, "platform": platform}))
+
+    def im_dismiss(self, conversation_id: str | None = None, *, all: bool = False) -> dict[str, Any]:
+        """忽略/已读指定 IM 会话，或清空全部未读会话。"""
+        payload: dict[str, Any] = {"all": bool(all)}
+        if conversation_id:
+            payload["id"] = conversation_id
+        return self.command("imDismiss", payload)
 
     def app_rule_save(self, executable_path: str, *, name: str = "", message: str = "",
                       trigger: str = "enter", enabled: bool = True, cooldown_minutes: int = 30,

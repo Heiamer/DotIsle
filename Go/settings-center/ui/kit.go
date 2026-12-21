@@ -163,50 +163,48 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 			bgRGB, fgRGB = s.Primary, s.OnPrimary
 		}
 	}
+	radius := h / 2 // ItosEO/COUI-Kit CouiButtonDefaults.shape: 自动全胶囊圆角
+	if radius < 10 {
+		radius = 10
+	}
 	e := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(8).
-		Radius(ButtonRadius).Label(label).Cursor(ui.CursorPointer)
+		Radius(radius).Label(label).Cursor(ui.CursorPointer)
 	if !enabled {
-		e.Background(Col(bgRGB)).Disabled(true).Opacity(.5)
+		e.Background(Col(bgRGB)).Disabled(true).Opacity(.30)
 	} else if !tonal && !p.HighContrast {
-		bg := uint32(0x16181D)
+		// ItosEO/COUI-Kit CouiButtonDefaults.primaryColors: 主题强调色 + 纯白字，无硬黑块描边
+		bg := s.Primary
 		fgRGB = 0xFFFFFF
-		rim := AlphaCol(0xFFFFFF, 0.22)
+		if e.Hovered() {
+			bg = mixRGB(bg, 0xFFFFFF, 0.08)
+		}
+		if e.Pressed() {
+			bg = mixRGB(bg, 0x000000, 0.10)
+		}
+		e.Background(Col(bg))
+	} else if tonal && !p.HighContrast {
+		// ItosEO/COUI-Kit CouiButtonDefaults.secondaryColors: Light #14000000 / Dark #1AFFFFFF
+		base := AlphaCol(0x000000, 0.08)
+		fgRGB = s.OnSurface
 		if p.Dark {
-			bg, fgRGB = 0xF3F4F6, 0x111316
-			rim = AlphaCol(0xFFFFFF, 0.90)
+			base = AlphaCol(0xFFFFFF, 0.10)
 		}
 		if e.Hovered() {
 			if p.Dark {
-				bg = 0xFFFFFF
+				base = AlphaCol(0xFFFFFF, 0.15)
 			} else {
-				bg = 0x262932
+				base = AlphaCol(0x000000, 0.12)
 			}
 		}
 		if e.Pressed() {
 			if p.Dark {
-				bg = 0xD9DCE3
+				base = AlphaCol(0xFFFFFF, 0.20)
 			} else {
-				bg = 0x0B0C0F
+				base = AlphaCol(0x000000, 0.16)
 			}
 		}
-		e.Background(Col(bg)).
-			Border(1, AlphaCol(0x111827, 0.14)).
-			InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&e, p, elevationControl)
-	} else if tonal && !p.HighContrast {
-		base := AlphaCol(0xFFFFFF, 0.64)
-		border := AlphaCol(0x1E293B, 0.11)
-		rim := AlphaCol(0xFFFFFF, 0.96)
-		if p.Dark {
-			base = AlphaCol(0xFFFFFF, 0.07)
-			border = AlphaCol(0xFFFFFF, 0.10)
-			rim = AlphaCol(0xFFFFFF, 0.14)
-		}
-		e.Background(base).
-			Border(1, border).
-			InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&e, p, elevationControl)
+		e.Background(base)
 		hoverLayer(&e, base, fgRGB, true)
 	} else {
 		e.Background(Col(bgRGB))
@@ -242,22 +240,16 @@ func IconButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, ico
 	if !enabled {
 		e.Disabled(true).Opacity(.5)
 	} else if filled && !p.HighContrast {
-		fill := uint32(0x16181D)
-		fgRGB = 0xFFFFFF
-		rim := AlphaCol(0xFFFFFF, 0.20)
-		if p.Dark {
-			fill, fgRGB = 0xF3F4F6, 0x111316
-			rim = AlphaCol(0xFFFFFF, 0.90)
-		}
+		// ItosEO/COUI-Kit CouiButtonDefaults.primaryColors
+		fill := s.Primary
+		fgRGB = s.OnPrimary
 		if e.Hovered() {
-			if p.Dark {
-				fill = 0xFFFFFF
-			} else {
-				fill = 0x262932
-			}
+			fill = mixRGB(s.Primary, 0xFFFFFF, 0.10)
 		}
-		e.Background(Col(fill)).InsetShadow(0, 1, 0, 0, rim)
-		elevationStyle(&e, p, elevationControl)
+		if e.Pressed() {
+			fill = mixRGB(s.Primary, 0x000000, 0.12)
+		}
+		e.Background(Col(fill))
 	} else {
 		if !p.HighContrast && e.Hovered() {
 			glassHover := AlphaCol(0x111827, 0.055)
@@ -318,7 +310,7 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 	return &e
 }
 
-// Switch uses an optical 42x22 track with an independent key per toggle and centered 16x16 circular puck.
+// Switch 严格对齐 ItosEO/COUI-Kit CouiSwitchDefaults（44x24dp 轨道 + 18dp 纯白圆滑块 + 3dp 边距）。
 func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onClick func()) *ui.Element {
 	s := &p.Scheme
 	track := s.SecondaryContainer
@@ -326,39 +318,22 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 		track = s.Primary
 	}
 	keyBase := fmt.Sprintf("%.0f-%.0f-%s", x, y, label)
-	e := ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(x).Top(y + 2).Width(42).Height(22).
-		Radius(11).Label(label).Cursor(ui.CursorPointer)
+	e := ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(x).Top(y + 1).Width(44).Height(24).
+		Radius(12).Label(label).Cursor(ui.CursorPointer)
 	thumbCol := uint32(0xFFFFFF)
-	var borderCol ui.Color
-	hasBorder := false
 	if !p.HighContrast && on {
-		onBg := uint32(0x2563EB)
-		borderCol = AlphaCol(0x1D4ED8, 0.35)
-		if p.Dark {
-			onBg = 0x3B82F6
-			thumbCol = 0xFFFFFF
-			borderCol = AlphaCol(0x93C5FD, 0.32)
-		}
+		onBg := s.Primary
 		if e.Hovered() {
-			if p.Dark {
-				onBg = 0x60A5FA
-			} else {
-				onBg = 0x1D4ED8
-			}
+			onBg = mixRGB(s.Primary, 0xFFFFFF, 0.08)
 		}
-		e.Background(Col(onBg)).InsetShadow(0, 1, 0, 0, AlphaCol(0xFFFFFF, 0.25))
-		hasBorder = true
+		e.Background(Col(onBg))
 	} else if !p.HighContrast && !on {
-		offBg := AlphaCol(0x0F172A, 0.16)
-		borderCol = AlphaCol(0x0F172A, 0.09)
+		offBg := AlphaCol(0x000000, 0.16)
 		if p.Dark {
-			offBg = AlphaCol(0xFFFFFF, 0.14)
-			borderCol = AlphaCol(0xFFFFFF, 0.12)
-			thumbCol = 0xE5E7EB
+			offBg = AlphaCol(0xFFFFFF, 0.25)
 		}
 		e.Background(offBg)
 		hoverLayer(&e, offBg, s.OnSurface, true)
-		hasBorder = true
 	} else {
 		e.Background(Col(track))
 		hoverLayer(&e, Col(track), s.OnSurface, true)
@@ -371,16 +346,13 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 		thumbOffset = 20
 	}
 	e.Children(func() {
-		if hasBorder {
-			ui.Box(c).Absolute().Fill().Radius(11).Border(1, borderCol).IgnoreInput(true)
-		}
-		thumb := ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(3).Top(3).Width(16).Height(16).
-			Radius(8).Background(Col(thumbCol)).IgnoreInput(true)
+		thumb := ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(3).Top(3).Width(18).Height(18).
+			Radius(9).Background(Col(thumbCol)).IgnoreInput(true)
 		thumb.Translate(appSpringValue(c, thumb, "thumb-x", thumbOffset, motionSettle, p.ReducedMotion), 0)
 		if !p.Dark {
-			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x111827, .18))
+			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .14))
 		} else {
-			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .30))
+			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .28))
 		}
 	})
 	return &e

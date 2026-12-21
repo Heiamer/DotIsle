@@ -53,7 +53,7 @@ func TestOverviewSeekbar60CommitsOneBoundedSeek(t *testing.T) {
 	resetOverviewSeekSlider60()
 	defer resetOverviewSeekSlider60()
 	seeks := musicSeekCommands60(t, a)
-	tt := ui.NewTester(a.View, WindowW60, WindowH60)
+	tt := ui.NewTester(a.View, WindowW60, 1280)
 	tt.Frame()
 	r, ok := tt.Find("概览播放进度")
 	if !ok {
@@ -124,7 +124,7 @@ func TestOverviewMusic60UnsupportedControlsAreInert(t *testing.T) {
 					commands++
 				}
 			}
-			tt := ui.NewTester(a.View, WindowW60, WindowH60)
+			tt := ui.NewTester(a.View, WindowW60, 1280)
 			tt.Frame()
 			r, ok := tt.Find("概览播放进度")
 			if !ok {
@@ -166,7 +166,7 @@ func TestOverviewMusic60EmptyStatusIsNotPlaying(t *testing.T) {
 	a.Shell60 = true
 	a.Page = PageOverview60
 	a.State["pendingPage"] = ""
-	tt := ui.NewTester(a.View, WindowW60, WindowH60)
+	tt := ui.NewTester(a.View, WindowW60, 1280)
 	tt.Frame()
 	if !tt.HasText("等待播放器") || !tt.HasText("岛上无歌曲") {
 		t.Fatalf("no-track status missing: %v", tt.Texts())
@@ -198,7 +198,7 @@ func TestOverviewMusic60MediaButtonsRouteAndHeartDoesNot(t *testing.T) {
 		action, _ := payload["action"].(string)
 		actions = append(actions, action)
 	}
-	tt := ui.NewTester(a.View, WindowW60, WindowH60)
+	tt := ui.NewTester(a.View, WindowW60, 1280)
 	tt.Frame()
 	for _, label := range []string{"上一首", "暂停播放", "下一首"} {
 		r, ok := tt.Find(label)

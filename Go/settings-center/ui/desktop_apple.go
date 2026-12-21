@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/desktop"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
@@ -36,7 +37,7 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	if w < 852 {
 		columns = 1
 	}
-	cw := (w - float32(columns-1)*20) / float32(columns)
+	cw := desktop.Grid{Width: w, Gap: 20, Columns: uint32(columns)}.Resolve().Width
 	cardH := float32(266)
 	accent, stageColor := uint32(0x0088FF), uint32(0xF5F5F7)
 	if p.Dark {
@@ -68,7 +69,7 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 		for _, entry := range entries {
 			sz := widgetKindDefaultSize(entry.kind)
 			if overrideSize {
-				sz = chosenSize
+				sz = resolvedWidgetSize(entry.kind, chosenSize)
 			}
 			cards = append(cards, galleryCard{entry, sz})
 		}
@@ -80,7 +81,7 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			if yy+cardH < a.scrollY() || yy > a.scrollY()+float32(clipH) {
 				continue
 			}
-			selected := hasSelection && entry.kind == selectedKind && a.widgetSizeOf(entry.kind) == entry.size
+			selected := hasSelection && entry.kind == selectedKind && resolvedWidgetSize(entry.kind, a.widgetSizeOf(entry.kind)) == entry.size
 			ui.Box(c).Absolute().Left(xx).Top(yy).Width(cw).Height(cardH).Radius(18).
 				Background(Col(s.Container)).Border(1, AlphaCol(s.OnSurface, 0.1)).IgnoreInput(true)
 			// The preview stage is the explicit selection target; it keeps native proportions.

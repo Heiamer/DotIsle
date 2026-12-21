@@ -1,16 +1,23 @@
 #pragma once
 #include "store.h"
 #include "extensions.h"
+#include "plugin_cards.h"
 #include "system.h"
 #include "tracking.h"
 #include "notifications.h"
+#include "im_aggregator.h"
 #include "devices.h"
 #include "battery.h"
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
+#include "ai_session.h"
+#include "calendar_sync.h"
 #include "updater.h"
 #include "weather.h"
+#include "file_shelf.h"
+#include "clipboard_history.h"
+#include "notification_inbox.h"
 #include <map>
 
 namespace island {
@@ -33,16 +40,25 @@ private:
     Statistics stats;
     Rules automation;
     Notifications notifications;
+    im::ImAggregator imAggregator;
     DeviceWatch devices;
     Sounds sounds;
     QuickBinding binding;
     AiQuotaMonitor quotaMonitor;
+    ai_session::AiSessionTracker aiSessions;
+    std::atomic<bool> aiSessionsDirty{false};
+    calendar::CalendarSyncMonitor calendarSync;
+    ULONGLONG lastCalendarTick = 0;
+    bool hasActiveCalendar = false;
     UpdaterService updater;
+    FileShelf fileShelf;
+    ClipboardHistory clipboardHistory;
+    NotificationInbox notificationInbox;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
     std::deque<Delivery> deliveries;
     unsigned sequence = 0, presenting = 0, mutedCues = 0;
     ULONGLONG nextPrune = 0;
-    void track(View kind,const Activity& card);
+    void track(View kind,const Activity& card,bool allowRecord = true);
     bool allowAlerts() const;
     bool testPipe() const;
     SystemState system;
@@ -63,11 +79,14 @@ private:
     Text hydrationDate;
     Tasks tasks;
     Extensions extensions;
+    plugin_cards::Registry pluginCards;
+    void configurePluginCards();
     Text extensionFeedbackId, extensionFeedback;
     ULONGLONG extensionFeedbackUntil = 0;
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};
     Array monitors;
-    Text selected = L"music", preferred, error, pendingPage, noticeKind;
+    Text selected = L"music", preferred, error, pendingPage, noticeKind, shelfPrevSelected;
+    bool shelfDragHover = false;
     std::shared_ptr<const Artwork> lastCoverArt;
     Path lastCoverPath;
     unsigned coverSeq = 0;
@@ -95,9 +114,11 @@ private:
     GesturePractice practice;
     void advancePractice(View step);
     void stopPractice();
-    double pendingId = 0, generation = 0;
+    double pendingId = 0, generation = 0, stateGeneration = 0;
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
     void publish(bool animate = false);
+    void markStateChanged();
+    bool reloadSettings(Text* outError = nullptr);
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command,const Object& value);

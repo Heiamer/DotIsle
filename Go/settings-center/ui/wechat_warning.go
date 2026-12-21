@@ -99,7 +99,12 @@ func (a *App) confirmWechatWarning(w *wechatWarning) {
 				a.pushToast(stateString(reply, "未启用微信提醒，请重新打开警告后重试。", "message"))
 				return
 			}
-			a.pushToast("微信任务栏提醒已启用。")
+			// 同步开启 IM 消息聚合器中的微信平台，确保无需重复开启两处开关
+			_, cfgMap, _ := a.imAggregatorState()
+			if !imBoolSetting(cfgMap, "wechat", false) {
+				a.command("imConfigure", map[string]any{"wechat": true})
+			}
+			a.pushToast("微信提醒已启用（请留意账号风控风险）。")
 		})
 	})
 }
@@ -112,17 +117,18 @@ func (a *App) wechatWarningView(c *ui.Context, width, height float32) {
 		a.tickWechatWarning(w)
 	}
 	s := &p.Scheme
-	dw, dh := min(width-48, float32(536)), min(height-48, float32(280))
+	dw, dh := min(width-48, float32(552)), min(height-48, float32(304))
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(AlphaCol(0, .36))
 		panel.Width(dw).Height(dh).Label("微信提醒风险提示")
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {
-			Label(c, "微信提醒风险提示", 28, 24, 22, s.OnSurface, true, dw-56)
-			Label(c, "旧版微信正文读取可能触发账号风控、限制或封号。", 28, 76, 14, s.OnSurface, true, dw-56)
-			Label(c, "此版本只检测 Windows 任务栏闪烁，不读取正文。", 28, 106, 14, s.OnSurfaceVariant, false, dw-56)
-			Label(c, "微信提醒默认关闭。请阅读提示，等待倒计时结束后再确认。", 28, 136, 14, s.OnSurfaceVariant, false, dw-56)
+			Label(c, "微信提醒风控风险提示", 28, 24, 22, s.OnSurface, true, dw-56)
+			Label(c, "开启微信消息提醒或正文读取可能触发账号风控、限制或封号风险。", 28, 74, 14, s.OnSurface, true, dw-56)
+			Label(c, "此功能默认关闭，不注入进程、不读取微信数据库，请自行评估风险。", 28, 104, 14, s.OnSurfaceVariant, false, dw-56)
+			Label(c, "微信 4.0 最小化到托盘时仅支持闪烁提醒；保持窗口非最小化可识别正文。", 28, 134, 14, s.OnSurfaceVariant, false, dw-56)
+			Label(c, "请仔细阅读以上提示，等待倒计时结束后再确认开启。", 28, 164, 14, s.OnSurfaceVariant, false, dw-56)
 			left := w.remaining(time.Now())
 			label := "确认并启用"
 			if left != 0 {

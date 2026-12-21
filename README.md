@@ -16,12 +16,11 @@
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/github/v/release/Heiamer/DotIsle?style=flat-square&color=111827&label=Release" alt="Latest Release"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Heiamer/DotIsle?style=flat-square&color=64748b" alt="MIT License"></a>
-  <a href="https://afdian.com/a/Dotisle"><img src="https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E8%B5%9E%E5%8A%A9%E6%94%AF%E6%8C%81-946ce6?style=flat-square&logo=githubsponsors&logoColor=white" alt="爱发电赞助支持"></a>
 </p>
 
 <p>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ 下载最新正式版</strong></a> &nbsp;·&nbsp;
-  <a href="https://afdian.com/a/Dotisle"><strong>💖 爱发电赞助支持</strong></a> &nbsp;·&nbsp;
+  <a href="#-支持与赞助"><strong>💖 赞助支持</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
   <a href="https://github.com/Heiamer/DotIsle/issues">反馈问题</a> &nbsp;·&nbsp;
   <a href="docs/PLUGIN-DEVELOPMENT.md">插件开发指南</a>
@@ -34,8 +33,8 @@
 </div>
 
 > [!IMPORTANT]
-> **💖 喜欢点屿？欢迎在爱发电请作者喝杯咖啡！**
-> 点屿坚持 **100% 免费开源、无广告、零弹窗**，由个人开发者在业余时间持续迭代（V5.5.7 刚刚完成了纯 C++23 原生内核重写）。如果点屿每天都陪伴着你的桌面，欢迎前往 [**爱发电 · DotIsle 主页**](https://afdian.com/a/Dotisle) 发电支持，你的每一份鼓励都是持续更新的最大动力！
+> **💖 喜欢点屿？欢迎扫码请作者喝杯咖啡！**
+> 点屿坚持 **100% 免费开源、无广告、零弹窗**，由个人开发者在业余时间持续迭代。如果点屿每天都陪伴着你的桌面，欢迎下滑至 [**支持与赞助**](#-支持与赞助) 扫码支持。请您捐赠时备注您的id 以便我们将您登记上感谢名单，谢谢您对点屿的支持！
 
 ---
 
@@ -55,7 +54,7 @@
 
 | 模块 | 能力说明 |
 | :--- | :--- |
-| **🎵 音乐与实时歌词** | 展示歌曲封面、实时原文与翻译歌词、真实播放来源应用图标，支持超长歌词居中滚动、逐字高亮、封面莫奈取色、本地 LRC 与多源歌词匹配，以及追光进度条拖动、切歌与音频输出切换。 |
+| **🎵 音乐与实时歌词** | 展示歌曲封面、实时原文与翻译歌词、真实播放来源应用图标，支持超长歌词居中滚动、逐字高亮、封面莫奈取色、本地 LRC 与多源歌词匹配，以及追光进度条拖动、切歌与音频输出切换。在缺失 `Windows.Media.Control`（SMTC）的精简版 Windows 上自动切换至桌面播放器降级通道（支持网易云 CDP / 原生只读内存 + 窗口标题/UIA、QQ 音乐本地管道及 16+ 常见桌面播放器）；网易云通过 `--remote-debugging-port=9223`（可配置 `NeteaseCdpPort`）启动时可在降级模式下补全 `songId`、曲目/歌手/专辑、受信任 `music.126.net` 封面与播控，未监听时自动无感回退。 |
 | **📊 常驻自由拼接长条** | 待机常驻状态支持双行精致彩色进度环自由拼接，覆盖时钟、CPU 频率、GPU 显存、内存容量、实时网速、按需磁盘读写、本机电量（台式机自动隐藏）、真实在线蓝牙外设电量、麦克风占用检测与一键静音、AI 额度环与置顶防降透明图钉。 |
 | **⏱️ 专注与计时** | 内置番茄钟、倒计时、秒表与自定义多阶段流程模板，支持暂停、恢复及多项目并发，岛体与卫星岛实时呈现当前计时进度。 |
 | **✅ 待办与日常提醒** | 支持在岛体或控制中心快速新建、勾选完成、延后与管理待办事项，设定日期与时间提醒；扩展中提供喝水提醒与久坐提醒。 |
@@ -134,9 +133,22 @@ python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIs
 
 ## 💖 支持与赞助
 
-点屿是一个完全独立维护的开源桌面项目。如果它让你的 Windows 桌面变得更好看、更高效，欢迎通过以下方式支持开发：
+点屿是一个完全独立维护的开源桌面项目。如果它让你的 Windows 桌面变得更好看、更高效，欢迎扫码支持持续研发与维护：
 
-- **☕ 爱发电赞助**：[**https://afdian.com/a/Dotisle**](https://afdian.com/a/Dotisle) — 你的支持将直接用于持续功能研发、测试环境与分发维护！
+> **请您捐赠时备注您的id 以便我们将您登记上感谢名单，谢谢您对点屿的支持**
+
+| 支付宝 | 微信赞赏 |
+| :---: | :---: |
+| <img src="docs/sponsor/alipay.jpg" width="220" alt="支付宝收款码"> | <img src="docs/sponsor/wechat.jpg" width="220" alt="微信赞赏码"> |
+
+### 🙏 赞助答谢名单
+
+感谢每一位支持点屿的朋友（按登记顺序排列，捐赠时备注您的 ID 即可同步收录）：
+
+| 支持者 ID | 寄语 / 备注 |
+| :--- | :--- |
+| **爱发电用户_cd84b** | 感谢对点屿的支持与鼓励 |
+
 - **⭐ 点亮 Star**：点击页面右上角 **Star**，或分享给同样喜欢桌面美化的朋友。
 
 ---

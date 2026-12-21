@@ -1,0 +1,285 @@
+// DotIsle 2.0 × COUI 17 专注与待办页（彻底重做内部内容与排版）。
+// 告别 1.0 左窄条 670px 硬挤布局，采用 COUI 17 水平宽幅专注 Hero 大卡 + 通栏待办清单卡 +
+// 原概览拆入的「用机时长与日程日历」双列大卡。
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"dotisle/settings/themes"
+	"github.com/egoist/mygo/ui"
+)
+
+// focus20Page 渲染桌面黄金双栏 COUI 17 专注与待办工作台（一屏同框：左 42% 专注计时 + 右 58% 待办清单）。
+func (a *App) focus20Page(c *ui.Context, x, y, w float32) float32 {
+	a.usage60.observe(a.State, a.now60())
+	t := theme60(&a.Palette)
+	const gap float32 = 16
+	const cardH float32 = 668
+	if w >= 760 {
+		leftW := (w - gap) * 0.42
+		rightW := w - gap - leftW
+		a.focusSessionCard60(c, &t, x, y, leftW, cardH)
+		a.todoListCard60(c, &t, x+leftW+gap, y, rightW, cardH)
+		return y + cardH
+	}
+	cursor := a.focusHero20(c, &t, x, y, w) + gap
+	a.todoListCard60(c, &t, x, cursor, w, 460)
+	return cursor + 460
+}
+
+// focusHero20 渲染 COUI 17 水平宽幅专注 Hero 大卡（左大圆环倒计时 + 右任务/模式时长/44dp 胶囊操作组）。
+func (a *App) focusHero20(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	const h float32 = 296
+	card60(c, t, x, y, w, h, themes.RadiusCard60)
+
+	focusUI.mode = max(0, min(3, focusUI.mode))
+	if focusUI.minutes <= 0 {
+		focusUI.minutes = deckMinutes
+	}
+
+	timer, hasTimer := a.currentGoTimer60()
+	running := hasTimer && timer.Running
+	statusColor := t.green
+	statusText := "已同步到岛"
+	if hasTimer && !running {
+		statusColor = t.secondary
+		statusText = "已暂停"
+	} else if !hasTimer {
+		statusColor = t.muted
+		statusText = "等待开始"
+	}
+
+	// 顶行：COUI 17 胶囊 4 模式分段 + 右侧运行状态胶囊
+	segW := min(float32(360), w-180)
+	segmented60(c, t, []string{"番茄钟", "倒计时", "秒表", "流程"}, x+22, y+20, segW, 36, focusUI.mode, func(i int) {
+		focusUI.mode = i
+		switch i {
+		case 0:
+			if focusUI.minutes <= 0 || focusUI.minutes > 240 {
+				focusUI.minutes = 25
+			}
+			focusUI.seconds = focusUI.minutes * 60
+		case 1:
+			if focusUI.minutes <= 0 {
+				focusUI.minutes = 15
+			}
+			focusUI.seconds = focusUI.minutes * 60
+		}
+	})
+	pillW := textWidth60(statusText, 12) + 28
+	ui.Box(c).Absolute().Left(x + w - 22 - pillW).Top(y + 24).Width(pillW).Height(28).Radius(14).
+		Background(AlphaCol(statusColor, t.spec.SemTagBgAlpha())).IgnoreInput(true).Children(func() {
+		ui.Box(c).Absolute().Left(10).Top(11).Width(6).Height(6).Radius(3).Background(Col(statusColor)).IgnoreInput(true)
+		label60(c, statusText, 21, 6, 12, statusColor, 500, pillW-26).IgnoreInput(true)
+	})
+
+	// 左侧大圆环计时器
+	task, hasTask := a.focusTask60()
+	if hasTimer {
+		if linked, ok := a.todoByID60(timer.TodoID); ok {
+			task, hasTask = linked, true
+		} else if timer.Name != "" {
+			task.Title, hasTask = timer.Name, true
+		}
+	}
+	clock := fmt.Sprintf("%02d:00", focusUI.minutes)
+	subtitle := fmt.Sprintf("番茄专注 · %d 分钟", focusUI.minutes)
+	fraction := 0.0
+	switch focusUI.mode {
+	case 1:
+		mins := focusUI.minutes
+		if focusUI.seconds > 0 {
+			clock = formatTimerTime(int64(focusUI.seconds))
+			mins = max(1, focusUI.seconds/60)
+		} else {
+			clock = fmt.Sprintf("%02d:00", mins)
+		}
+		subtitle = fmt.Sprintf("自由倒计时 · %d 分钟", mins)
+	case 2:
+		clock = "00:00"
+		subtitle = "正向秒表 · 支持计次"
+	case 3:
+		totalMins := wfTotalMinutes(workflowUI.stages)
+		clock = fmt.Sprintf("%02d:00", totalMins)
+		if totalMins >= 60 {
+			clock = formatTimerTime(int64(totalMins) * 60)
+		}
+		subtitle = fmt.Sprintf("工作流 · 共 %d 个阶段", len(workflowUI.stages))
+	}
+	if hasTimer {
+		clock = timer.clock()
+		fraction = timer.progress()
+		subtitle = timer.subtitle()
+	}
+
+	const ringSize float32 = 192
+	ringX := x + 36
+	ringY := y + 78
+	a.focusRing60(c, t, ringX, ringY, ringSize, fraction)
+	centeredWeight60(c, clock, ringX, ringY+ringSize/2-38, ringSize, 52, 42, t.text, 600)
+	centered60(c, subtitle, ringX, ringY+ringSize/2+14, ringSize, 20, 12, t.secondary, 400)
+
+	// 右侧控制区（关联任务 + 模式快捷时长 + 主次胶囊按钮 + 今日统计）
+	rx := ringX + ringSize + 40
+	rw := max(240, x+w-24-rx)
+
+	// 当前关联任务槽
+	ui.Box(c).Absolute().Left(rx).Top(y + 78).Width(rw).Height(56).Radius(themes.RadiusInset60).
+		Background(Col(t.inset)).IgnoreInput(true)
+	label60(c, "当前关联任务", rx+16, y+87, 12, t.muted, 500, rw-32)
+	if hasTask {
+		label60(c, task.Title, rx+16, y+107, 14, t.text, 500, rw-32).Clip()
+	} else {
+		label60(c, "在下方待办清单点击任意任务即可关联本次专注", rx+16, y+107, 13, t.secondary, 400, rw-32).Clip()
+	}
+
+	// 模式快捷时长 / 流程编辑条
+	barY := y + 148
+	switch focusUI.mode {
+	case 0:
+		presets := []int{15, 25, 45}
+		sel := -1
+		for i, m := range presets {
+			if focusUI.minutes == m && (focusUI.seconds == 0 || focusUI.seconds == m*60) {
+				sel = i
+			}
+		}
+		chipSelectRow60(c, t, "focus-pomo-min", []string{"15 分", "25 分", "45 分"}, sel, rx, barY, rw-86, 32, 8, func(i int) {
+			focusUI.minutes = presets[i]
+			focusUI.seconds = presets[i] * 60
+		})
+		Button60(c, t, "番茄参数", rx+rw-78, barY, 78, 32, "参数", "", 1, true, a.openTimerPrefs)
+	case 1:
+		presets := []int{5, 15, 30, 60}
+		sel := -1
+		for i, m := range presets {
+			if focusUI.minutes == m && (focusUI.seconds == 0 || focusUI.seconds == m*60) {
+				sel = i
+			}
+		}
+		chipSelectRow60(c, t, "focus-cd-min", []string{"5 分", "15 分", "30 分", "60 分"}, sel, rx, barY, rw-86, 32, 8, func(i int) {
+			focusUI.minutes = presets[i]
+			focusUI.seconds = presets[i] * 60
+		})
+		Button60(c, t, "倒计时自定义", rx+rw-78, barY, 78, 32, "自定义", "", 1, true, a.openTimerPrefs)
+	case 2:
+		lapInfo := "点击开始正向计时，随时分段计次"
+		canLap := hasTimer && timer.Mode == "stopwatch" && timer.Running
+		if hasTimer && timer.Mode == "stopwatch" {
+			lapInfo = fmt.Sprintf("当前已计次 %d 段", len(timer.Laps))
+		}
+		label60(c, lapInfo, rx+4, barY+8, 13, t.secondary, 400, rw-96)
+		Button60(c, t, "秒表计次", rx+rw-84, barY, 84, 32, "计次", "", 1, canLap, func() {
+			if canLap {
+				a.timerAction(timer.ID, "lap")
+			}
+		})
+	case 3:
+		parts := make([]string, 0, min(3, len(workflowUI.stages)))
+		for i := 0; i < min(3, len(workflowUI.stages)); i++ {
+			parts = append(parts, fmt.Sprintf("%s%dm", workflowUI.stages[i].Name, workflowUI.stages[i].Minutes))
+		}
+		chain := strings.Join(parts, " → ")
+		if len(workflowUI.stages) > 3 {
+			chain += "…"
+		}
+		label60(c, chain, rx+4, barY+8, 13, t.secondary, 400, rw-150).Clip()
+		Button60(c, t, "流程模板", rx+rw-140, barY, 64, 32, "模板", "", 1, true, func() {
+			focusDialog.kind = fdTemplates
+		})
+		Button60(c, t, "流程编辑", rx+rw-68, barY, 68, 32, "编辑", "", 1, true, func() {
+			if hasTimer && timer.Mode == "workflow" {
+				a.openWorkflow60(&timer)
+			} else {
+				a.openWorkflow60(nil)
+			}
+		})
+	}
+
+	// 44dp 饱满胶囊主按钮 + 结束按钮
+	modeOf := func(m string) int {
+		switch m {
+		case "pomodoro":
+			return 0
+		case "countdown":
+			return 1
+		case "stopwatch":
+			return 2
+		case "workflow":
+			return 3
+		default:
+			return 0
+		}
+	}
+	replacingPaused := hasTimer && !timer.Running && modeOf(timer.Mode) != focusUI.mode
+	primary := []string{"开始专注", "开始倒计时", "开始秒表", "开始流程"}[focusUI.mode]
+	action := "start"
+	if hasTimer && !replacingPaused {
+		action = timer.primaryAction()
+		switch action {
+		case "pause":
+			primary = "暂停"
+		case "resume":
+			primary = "继续"
+		case "next":
+			primary = "下一阶段"
+		case "restart":
+			primary = "重新开始"
+		}
+	}
+	btnY := y + 194
+	mainW := rw - 104 - 12
+	Button60(c, t, primary, rx, btnY, mainW, 44, primary, "", 0, true, func() {
+		if !hasTimer || replacingPaused {
+			if replacingPaused {
+				a.timerAction(timer.ID, "delete")
+			}
+			switch focusUI.mode {
+			case 0:
+				secs := focusUI.seconds
+				if secs <= 0 {
+					secs = focusUI.minutes * 60
+				}
+				payload := map[string]any{"mode": "pomodoro", "duration": secs, "focus": secs, "rest": max(60, focusUI.rest), "rounds": max(1, focusUI.rounds)}
+				if hasTask {
+					payload["name"] = task.Title
+					payload["todoId"] = task.ID
+				}
+				a.sendTimerCreate(payload)
+			case 1:
+				secs := focusUI.seconds
+				if secs <= 0 {
+					secs = max(60, focusUI.minutes*60)
+				}
+				payload := map[string]any{"mode": "countdown", "duration": secs}
+				if hasTask {
+					payload["name"] = task.Title
+					payload["todoId"] = task.ID
+				}
+				a.sendTimerCreate(payload)
+			case 2:
+				payload := map[string]any{"mode": "stopwatch"}
+				if hasTask {
+					payload["name"] = task.Title
+				}
+				a.sendTimerCreate(payload)
+			case 3:
+				a.startWorkflow()
+			}
+			return
+		}
+		a.timerAction(timer.ID, action)
+	})
+	Button60(c, t, "结束", rx+rw-104, btnY, 104, 44, "结束", "", 1, hasTimer, func() {
+		if !hasTimer {
+			return
+		}
+		a.timerAction(timer.ID, "delete")
+	})
+
+	// 底部今日数据胶囊
+	a.focusStatsCard60(c, t, rx, y+248, rw, 34)
+	return y + h
+}

@@ -1,4 +1,5 @@
 #include "notifications.h"
+#include <atomic>
 #include <map>
 #include <regex>
 #include <set>
@@ -87,6 +88,25 @@ struct Notifications::Listener {
     ULONGLONG started{};
     std::set<std::pair<unsigned,int64_t>> seen;
     bool seeded = false, requested = false;
+    // 便携版免 MSIX 本地通知库（wpndatabase.db）增量只读降级状态
+    HMODULE sqliteMod{};
+    int64_t wpnLastArrival = 0;
+    ULONGLONG wpnLastWrite = 0;
+    ULONGLONG wpnLastPoll = 0;
+    bool wpnSeeded = false;
+    bool wpnActive = false;
+    bool pollWpnDatabaseFallback(const Object& config, ULONGLONG now,
+                                 std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals);
+
+    // WNF_SHEL_NOTIFICATIONS (0x0D83063EA3BC1035) 内核事件实时唤醒（参考 nodelane-island）
+    static inline std::atomic<bool> wnfDirty{false};
+    void* wnfSub{};
+    using WnfUnsubFn = LONG (NTAPI*)(void*);
+    WnfUnsubFn wnfUnsub{};
+    static LONG NTAPI onWnfNotification(uint64_t, uint32_t, const void*, uintptr_t, const void*, uint32_t) {
+        wnfDirty.store(true, std::memory_order_release);
+        return 0;
+    }
 
     Listener() {
         shellWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"DotIsle.MessageSignal",
@@ -98,18 +118,85 @@ struct Notifications::Listener {
                 shellWindow = nullptr;
             }
         }
+        if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+            using WnfCb = LONG (NTAPI*)(uint64_t, uint32_t, const void*, uintptr_t, const void*, uint32_t);
+            using WnfSubFn = LONG (NTAPI*)(void**, uint64_t, uint32_t, WnfCb, uintptr_t, const void*, uint32_t, uint32_t);
+            auto sub = reinterpret_cast<WnfSubFn>(GetProcAddress(ntdll, "RtlSubscribeWnfStateChangeNotification"));
+            auto unsub = reinterpret_cast<WnfUnsubFn>(GetProcAddress(ntdll, "RtlUnsubscribeWnfStateChangeNotification"));
+            if (sub && unsub) {
+                constexpr uint64_t kWnfShelNotifications = 0x0D83063EA3BC1035ULL;
+                if (sub(&wnfSub, kWnfShelNotifications, 0, onWnfNotification, 0, nullptr, 0, 0) == 0 && wnfSub) {
+                    wnfUnsub = unsub;
+                } else {
+                    wnfSub = nullptr;
+                }
+            }
+        }
     }
     ~Listener() {
+        if (wnfSub && wnfUnsub) {
+            wnfUnsub(wnfSub);
+            wnfSub = nullptr;
+        }
         if (pending) try { pending.Cancel(); } catch (...) {}
         if (requesting) try { requesting.Cancel(); } catch (...) {}
         if (shellWindow) {
             DeregisterShellHookWindow(shellWindow);
             DestroyWindow(shellWindow);
         }
+        if (sqliteMod) {
+            FreeLibrary(sqliteMod);
+            sqliteMod = nullptr;
+        }
     }
 };
 
-static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName, std::wstring& settingKey) {
+static int64_t realEpochMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+static bool safeJsonBool(const Object& obj, std::wstring_view key, bool fallback) {
+    auto v = obj.TryLookup(key);
+    if (v && v.ValueType() == JsonValueType::Boolean) {
+        return v.GetBoolean();
+    }
+    return fallback;
+}
+
+static bool imAggregatorEnabledInConfig(const Object& config) {
+    auto imVal = config.TryLookup(L"ImAggregator");
+    if (imVal && imVal.ValueType() == JsonValueType::Object) {
+        return safeJsonBool(imVal.GetObject(), L"enabled", false);
+    }
+    return false;
+}
+
+static bool imPlatformEnabledInConfig(const Object& config, im::ImPlatform platform) {
+    auto imVal = config.TryLookup(L"ImAggregator");
+    if (imVal && imVal.ValueType() == JsonValueType::Object) {
+        auto imObj = imVal.GetObject();
+        if (!safeJsonBool(imObj, L"enabled", false)) return false;
+        const bool defaultPlatform = (platform != im::ImPlatform::WeChat);
+        return safeJsonBool(imObj, im::platformKey(platform), defaultPlatform);
+    }
+    return false;
+}
+
+static std::wstring canonicalImAppId(im::ImPlatform platform, const std::wstring& fallbackExe) {
+    switch (platform) {
+        case im::ImPlatform::WeChat: return L"WeChat";
+        case im::ImPlatform::WeCom: return L"WXWork";
+        case im::ImPlatform::Feishu: return L"Feishu";
+        case im::ImPlatform::DingTalk: return L"DingTalk";
+        case im::ImPlatform::QQ: return L"QQ";
+        case im::ImPlatform::Discord: return L"Discord";
+        case im::ImPlatform::Telegram: return L"Telegram";
+        default: return fallbackExe;
+    }
+}
+
+static bool identifyImExe(HWND hwnd, im::ImPlatform& platform, std::wstring& appId, std::wstring& appName, std::wstring& windowTitle, std::wstring& legacySettingKey) {
     if (!hwnd) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -122,31 +209,28 @@ static bool identifyImExe(HWND hwnd, std::wstring& appId, std::wstring& appName,
     CloseHandle(proc);
     if (!ok || len == 0) return false;
     std::wstring full(path, len);
+    platform = im::identifyPlatform(full);
+    if (platform == im::ImPlatform::Unknown) return false;
     auto slash = full.find_last_of(L"\\/");
-    std::wstring file = slash == std::wstring::npos ? full : full.substr(slash + 1);
-    std::ranges::transform(file, file.begin(), towlower);
-    if (file == L"wechat.exe" || file == L"weixin.exe") {
-        appId = L"WeChat"; appName = L"微信"; settingKey = L"WeChatMessageHintsEnabled"; return true;
-    }
-    if (file == L"wxwork.exe") {
-        appId = L"WXWork"; appName = L"企业微信"; settingKey = L"WeComMessageHintsEnabled"; return true;
-    }
-    if (file == L"feishu.exe" || file == L"lark.exe") {
-        appId = L"Feishu"; appName = L"飞书"; settingKey = L"FeishuMessageHintsEnabled"; return true;
-    }
-    if (file == L"dingtalk.exe") {
-        appId = L"DingTalk"; appName = L"钉钉"; settingKey = L"DingTalkMessageHintsEnabled"; return true;
-    }
-    return false;
+    std::wstring exeName = (slash == std::wstring::npos) ? full : full.substr(slash + 1);
+    // 保留无 .exe 的规范 appId（WeChat/WXWork/Feishu/DingTalk），兼容用户既有通知黑白名单
+    appId = canonicalImAppId(platform, exeName);
+    appName = std::wstring(im::platformDisplayName(platform));
+    legacySettingKey = std::wstring(im::platformLegacySettingKey(platform));
+    wchar_t titleBuf[256]{};
+    int titleLen = GetWindowTextW(hwnd, titleBuf, ARRAYSIZE(titleBuf));
+    windowTitle = (titleLen > 0) ? std::wstring(titleBuf, static_cast<size_t>(titleLen)) : std::wstring{};
+    return true;
 }
 
 Notifications::Notifications() = default;
 Notifications::~Notifications() = default;
 
 void Notifications::stop() {
-    if (!listener && !retry && queue.empty() && access==L"off") return;
+    if (!listener && !retry && queue.empty() && imSignals.empty() && access==L"off") return;
     listener.reset();
     queue.clear();
+    imSignals.clear();
     access = L"off";
     message = L"应用通知已暂停";
     retry = 0;
@@ -162,17 +246,23 @@ bool Notifications::allows(const Object& config,View id,View name) {
         std::ranges::transform(n, n.begin(), towlower);
         return h.find(n) != std::wstring::npos;
     };
-    struct ImToggle { View key; View tokenA; View tokenB; };
+    struct ImToggle { View key; im::ImPlatform plat; View tokenA; View tokenB; View tokenC; };
     constexpr ImToggle imToggles[]{
-        {L"WeChatMessageHintsEnabled", L"wechat", L"微信"},
-        {L"WeComMessageHintsEnabled", L"wxwork", L"企业微信"},
-        {L"FeishuMessageHintsEnabled", L"feishu", L"飞书"},
-        {L"DingTalkMessageHintsEnabled", L"dingtalk", L"钉钉"},
+        {L"WeChatMessageHintsEnabled", im::ImPlatform::WeChat, L"wechat", L"weixin", L"微信"},
+        {L"WeComMessageHintsEnabled", im::ImPlatform::WeCom, L"wxwork", L"wecom", L"企业微信"},
+        {L"FeishuMessageHintsEnabled", im::ImPlatform::Feishu, L"feishu", L"lark", L"飞书"},
+        {L"DingTalkMessageHintsEnabled", im::ImPlatform::DingTalk, L"dingtalk", L"ding", L"钉钉"},
     };
+    const bool aggOn = imAggregatorEnabledInConfig(config);
     for (const auto& rule : imToggles) {
-        if (config.HasKey(rule.key) && !config.GetNamedBoolean(rule.key)) {
-            if (containsCI(id, rule.tokenA) || containsCI(name, rule.tokenA) ||
-                containsCI(id, rule.tokenB) || containsCI(name, rule.tokenB)) {
+        if (containsCI(id, rule.tokenA) || containsCI(name, rule.tokenA) ||
+            containsCI(id, rule.tokenB) || containsCI(name, rule.tokenB) ||
+            containsCI(id, rule.tokenC) || containsCI(name, rule.tokenC)) {
+            // 若新版 IM 聚合器已显式启用该平台，直接放行，不再被旧版 *MessageHintsEnabled 开关误杀
+            if (aggOn && imPlatformEnabledInConfig(config, rule.plat)) {
+                break;
+            }
+            if (config.HasKey(rule.key) && !config.GetNamedBoolean(rule.key)) {
                 return false;
             }
         }
@@ -212,36 +302,267 @@ Object Notifications::status() const {
     return status;
 }
 
+static std::wstring utf8ToWideLocal(const char* src, int len) {
+    if (!src || len == 0) return {};
+    int need = MultiByteToWideChar(CP_UTF8, 0, src, len, nullptr, 0);
+    if (need <= 0) return {};
+    std::wstring out(static_cast<size_t>(need), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, src, len, out.data(), need);
+    return out;
+}
+
+static std::string wideToUtf8Local(std::wstring_view src) {
+    if (src.empty()) return {};
+    int need = WideCharToMultiByte(CP_UTF8, 0, src.data(), static_cast<int>(src.size()), nullptr, 0, nullptr, nullptr);
+    if (need <= 0) return {};
+    std::string out(static_cast<size_t>(need), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, src.data(), static_cast<int>(src.size()), out.data(), need, nullptr, nullptr);
+    return out;
+}
+
+static std::wstring decodeXmlEntities(std::wstring s) {
+    auto replaceAll = [&](std::wstring_view from, std::wstring_view to) {
+        size_t pos = 0;
+        while ((pos = s.find(from, pos)) != std::wstring::npos) {
+            s.replace(pos, from.size(), to);
+            pos += to.size();
+        }
+    };
+    replaceAll(L"&amp;", L"&");
+    replaceAll(L"&lt;", L"<");
+    replaceAll(L"&gt;", L">");
+    replaceAll(L"&quot;", L"\"");
+    replaceAll(L"&apos;", L"'");
+    return s;
+}
+
+static std::vector<std::wstring> extractToastTextNodes(const std::wstring& xml) {
+    std::vector<std::wstring> out;
+    if (xml.find(L"<toast") == std::wstring::npos) return out;
+    size_t pos = 0;
+    while (out.size() < 3) {
+        size_t open = xml.find(L"<text", pos);
+        if (open == std::wstring::npos) break;
+        size_t gt = xml.find(L'>', open);
+        if (gt == std::wstring::npos) break;
+        if (gt > open && xml[gt - 1] == L'/') { pos = gt + 1; continue; }
+        size_t close = xml.find(L"</text>", gt + 1);
+        if (close == std::wstring::npos) break;
+        auto piece = clean(decodeXmlEntities(xml.substr(gt + 1, close - (gt + 1))), 160);
+        if (!piece.empty()) out.push_back(std::move(piece));
+        pos = close + 7;
+    }
+    return out;
+}
+
+static ULONGLONG fileWriteStamp(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    ULARGE_INTEGER uli{};
+    uli.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    uli.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    return uli.QuadPart;
+}
+
+// 便携版免 MSIX 降级通道：动态加载系统内置 winsqlite3.dll，只读增量监听 wpndatabase.db 中的真实 Toast 通知
+bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULONGLONG now,
+                                                      std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals) {
+    auto* listener = this;
+    const bool woken = wnfDirty.exchange(false, std::memory_order_acq_rel);
+    if (!woken && listener->wpnLastPoll && now - listener->wpnLastPoll < 1500) return listener->wpnActive;
+    listener->wpnLastPoll = now;
+
+    if (!listener->sqliteMod) {
+        listener->sqliteMod = LoadLibraryW(L"winsqlite3.dll");
+        if (!listener->sqliteMod) return false;
+    }
+    using fn_open_v2 = int (__cdecl*)(const char*, void**, int, const char*);
+    using fn_close = int (__cdecl*)(void*);
+    using fn_prepare_v2 = int (__cdecl*)(void*, const char*, int, void**, const char**);
+    using fn_step = int (__cdecl*)(void*);
+    using fn_finalize = int (__cdecl*)(void*);
+    using fn_col_int64 = int64_t (__cdecl*)(void*, int);
+    using fn_col_text = const unsigned char* (__cdecl*)(void*, int);
+    using fn_col_bytes = int (__cdecl*)(void*, int);
+    using fn_bind_int64 = int (__cdecl*)(void*, int, int64_t);
+
+    auto pOpen = reinterpret_cast<fn_open_v2>(GetProcAddress(listener->sqliteMod, "sqlite3_open_v2"));
+    auto pClose = reinterpret_cast<fn_close>(GetProcAddress(listener->sqliteMod, "sqlite3_close"));
+    auto pPrep = reinterpret_cast<fn_prepare_v2>(GetProcAddress(listener->sqliteMod, "sqlite3_prepare_v2"));
+    auto pStep = reinterpret_cast<fn_step>(GetProcAddress(listener->sqliteMod, "sqlite3_step"));
+    auto pFin = reinterpret_cast<fn_finalize>(GetProcAddress(listener->sqliteMod, "sqlite3_finalize"));
+    auto pInt64 = reinterpret_cast<fn_col_int64>(GetProcAddress(listener->sqliteMod, "sqlite3_column_int64"));
+    auto pText = reinterpret_cast<fn_col_text>(GetProcAddress(listener->sqliteMod, "sqlite3_column_text"));
+    auto pBytes = reinterpret_cast<fn_col_bytes>(GetProcAddress(listener->sqliteMod, "sqlite3_column_bytes"));
+    auto pBind64 = reinterpret_cast<fn_bind_int64>(GetProcAddress(listener->sqliteMod, "sqlite3_bind_int64"));
+    if (!pOpen || !pClose || !pPrep || !pStep || !pFin || !pInt64 || !pText || !pBytes || !pBind64) return false;
+
+    wchar_t localApp[MAX_PATH]{};
+    DWORD nEnv = GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, MAX_PATH);
+    if (nEnv == 0 || nEnv >= MAX_PATH) return false;
+    std::wstring dbSrc = std::wstring(localApp) + L"\\Microsoft\\Windows\\Notifications\\wpndatabase.db";
+    ULONGLONG stamp = fileWriteStamp(dbSrc) ^ (fileWriteStamp(dbSrc + L"-wal") << 1);
+    if (stamp == 0) return false;
+    if (listener->wpnSeeded && stamp == listener->wpnLastWrite) {
+        listener->wpnActive = true;
+        return true;
+    }
+
+    wchar_t tempDir[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, tempDir)) return false;
+    std::wstring tmpDb = std::wstring(tempDir) + L"dotisle_wpn_ro.db";
+    if (!CopyFileW(dbSrc.c_str(), tmpDb.c_str(), FALSE)) return listener->wpnActive;
+    CopyFileW((dbSrc + L"-wal").c_str(), (tmpDb + L"-wal").c_str(), FALSE);
+    CopyFileW((dbSrc + L"-shm").c_str(), (tmpDb + L"-shm").c_str(), FALSE);
+
+    void* db = nullptr;
+    constexpr int kReadOnly = 0x00000001;
+    std::string tmpUtf8 = wideToUtf8Local(tmpDb);
+    if (pOpen(tmpUtf8.c_str(), &db, kReadOnly, nullptr) != 0 || !db) {
+        if (db) pClose(db);
+        return listener->wpnActive;
+    }
+
+    listener->wpnLastWrite = stamp;
+    listener->wpnActive = true;
+
+    if (!listener->wpnSeeded) {
+        void* stmt = nullptr;
+        if (pPrep(db, "SELECT IFNULL(MAX(ArrivalTime), 0) FROM Notification", -1, &stmt, nullptr) == 0 && stmt) {
+            if (pStep(stmt) == 100) {
+                listener->wpnLastArrival = pInt64(stmt, 0);
+            }
+            pFin(stmt);
+        }
+        listener->wpnSeeded = true;
+        pClose(db);
+        return true;
+    }
+
+    void* stmt = nullptr;
+    const char* sql =
+        "SELECT n.ArrivalTime, h.PrimaryId, CAST(n.Payload AS TEXT) "
+        "FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId "
+        "WHERE n.ArrivalTime > ?1 ORDER BY n.ArrivalTime ASC LIMIT 16";
+    if (pPrep(db, sql, -1, &stmt, nullptr) == 0 && stmt) {
+        pBind64(stmt, 1, listener->wpnLastArrival);
+        while (pStep(stmt) == 100) {
+            int64_t arrival = pInt64(stmt, 0);
+            if (arrival > listener->wpnLastArrival) listener->wpnLastArrival = arrival;
+            const char* pidRaw = reinterpret_cast<const char*>(pText(stmt, 1));
+            int pidLen = pBytes(stmt, 1);
+            const char* payRaw = reinterpret_cast<const char*>(pText(stmt, 2));
+            int payLen = pBytes(stmt, 2);
+            if (!pidRaw || !payRaw || pidLen <= 0 || payLen <= 0) continue;
+
+            std::wstring source = clean(utf8ToWideLocal(pidRaw, pidLen), 300);
+            std::wstring payload = utf8ToWideLocal(payRaw, payLen);
+            auto texts = extractToastTextNodes(payload);
+            if (texts.empty()) continue;
+
+            auto imPlat = im::identifyPlatform(source, texts[0]);
+            std::wstring label = (imPlat != im::ImPlatform::Unknown)
+                ? std::wstring(im::platformDisplayName(imPlat))
+                : source;
+            if (label.empty() || !Notifications::allows(config, source, label)) continue;
+
+            Text toastTitle = texts[0];
+            Text toastBody;
+            Text summary;
+            for (size_t i = 0; i < texts.size(); ++i) {
+                if (i > 0) {
+                    if (!toastBody.empty()) toastBody += L" · ";
+                    toastBody += texts[i];
+                }
+                if (!summary.empty()) summary += L" · ";
+                summary += texts[i];
+            }
+
+            Text otp;
+            if (safeJsonBool(config, L"VerificationCodeEnabled", true)) {
+                otp = Notifications::extractVerificationCode(summary);
+            }
+
+            if (otp.empty() && imPlat != im::ImPlatform::Unknown && imPlatformEnabledInConfig(config, imPlat) && imSignals.size() < 32) {
+                im::ImRawEvent ev;
+                ev.platform = imPlat;
+                ev.appId = source;
+                ev.appName = label;
+                ev.toastTitle = toastTitle;
+                ev.toastBody = toastBody;
+                ev.timestampMs = realEpochMs();
+                imSignals.push_back(std::move(ev));
+            } else if (queue.size() < 8) {
+                Activity card;
+                card.card = Card::notice;
+                card.id = source;
+                card.title = label;
+                card.detail = clean(summary, 160);
+                card.value = otp;
+                queue.push_back(std::move(card));
+            }
+        }
+        pFin(stmt);
+    }
+    pClose(db);
+    return true;
+}
+
 void Notifications::poll(const Object& config,ULONGLONG now) {
     if (!listener) {
         try { listener = std::make_unique<Listener>(); } catch (...) {}
     }
-    // 1. 优先消费 Windows 任务栏闪烁信号（HSHELL_FLASH = 0x8006），支持微信 / 企业微信 / 飞书 / 钉钉免 MSIX 消息提醒
+    // 1. 优先消费 Windows 任务栏闪烁信号（HSHELL_FLASH = 0x8006），支持 7 大 IM 平台免 MSIX 聚合与老版兼容提醒
     if (listener && listener->shellWindow) {
         MSG msg{};
+        const bool aggregatorOn = imAggregatorEnabledInConfig(config);
         for (int i = 0; i < 64 && PeekMessageW(&msg, listener->shellWindow, 0, 0, PM_REMOVE); ++i) {
             if (msg.message == listener->shellMessage && msg.wParam == 0x8006) {
                 HWND target = reinterpret_cast<HWND>(msg.lParam);
-                std::wstring imId, imName, imKey;
-                if (identifyImExe(target, imId, imName, imKey)) {
-                    bool enabled = config.HasKey(imKey) && config.GetNamedBoolean(imKey);
+                im::ImPlatform platform = im::ImPlatform::Unknown;
+                std::wstring imId, imName, winTitle, legacyKey;
+                if (identifyImExe(target, platform, imId, imName, winTitle, legacyKey)) {
                     bool fg = (GetForegroundWindow() == target);
                     auto it = listener->lastImEmit.find(imId);
-                    bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);
-                    if (enabled && !fg && cooled && queue.size() < 8 && allows(config, imId, imName)) {
-                        if (listener->lastImEmit.size() > 128) {
-                            for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
-                                if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
-                                else ++mit;
+                    if (aggregatorOn) {
+                        bool enabled = imPlatformEnabledInConfig(config, platform);
+                        bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 2000);
+                        if (enabled && !fg && cooled && imSignals.size() < 32 && allows(config, imId, imName)) {
+                            if (listener->lastImEmit.size() > 128) {
+                                for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
+                                    if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
+                                    else ++mit;
+                                }
                             }
+                            listener->lastImEmit[imId] = now;
+                            im::ImRawEvent ev;
+                            ev.platform = platform;
+                            ev.appId = imId;
+                            ev.appName = imName;
+                            ev.windowTitle = winTitle;
+                            ev.timestampMs = realEpochMs();
+                            ev.windowHandle = reinterpret_cast<uintptr_t>(target);
+                            imSignals.push_back(std::move(ev));
                         }
-                        listener->lastImEmit[imId] = now;
-                        Activity card;
-                        card.card = Card::notice;
-                        card.id = imId;
-                        card.title = imName;
-                        card.detail = L"有新消息";
-                        queue.push_back(std::move(card));
+                    } else if (!legacyKey.empty()) {
+                        // IM 聚合器关闭时，平滑回退旧版轻量任务栏提醒路径
+                        bool enabled = safeJsonBool(config, legacyKey, false);
+                        bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);
+                        if (enabled && !fg && cooled && queue.size() < 8 && allows(config, imId, imName)) {
+                            if (listener->lastImEmit.size() > 128) {
+                                for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
+                                    if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
+                                    else ++mit;
+                                }
+                            }
+                            listener->lastImEmit[imId] = now;
+                            Activity card;
+                            card.card = Card::notice;
+                            card.id = imId;
+                            card.title = imName;
+                            card.detail = L"有新消息";
+                            queue.push_back(std::move(card));
+                        }
                     }
                 }
             }
@@ -249,7 +570,8 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
         }
     }
 
-    if (now<retry) return;
+    const bool wnfWoken = listener && Notifications::Listener::wnfDirty.load(std::memory_order_acquire);
+    if (!wnfWoken && now < retry) return;
     try {
         if (!listener) listener = std::make_unique<Listener>();
         if (!listener->source) listener->source = UserNotificationListener::Current();
@@ -265,9 +587,15 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 return;
             }
             if (st != UserNotificationListenerAccessStatus::Allowed) {
-                access = L"denied";
-                message = L"仅启用任务栏消息提醒（Windows 通知未授权）";
-                retry = now+30000;
+                if (listener && listener->pollWpnDatabaseFallback(config, now, queue, imSignals)) {
+                    access = L"wpn_db";
+                    message = L"便携版已启用本地通知库 + 任务栏实时监听";
+                    retry = now + 1500;
+                } else {
+                    access = L"denied";
+                    message = L"仅启用任务栏消息提醒（Windows 通知未授权）";
+                    retry = now + 15000;
+                }
                 return;
             }
             listener->started = now;
@@ -298,6 +626,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 card.id = source;
                 card.title = label;
                 card.detail = L"收到一条新通知";
+                Text toastTitle, toastBody;
                 try {
                     if (auto visual = item.Notification().Visual()) {
                         if (auto binding = visual.GetBinding(KnownNotificationBindings::ToastGeneric())) {
@@ -306,12 +635,18 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                             for (unsigned t = 0; t < std::min(3u, texts.Size()); ++t) {
                                 auto piece = clean(Text(texts.GetAt(t).Text()), 120);
                                 if (piece.empty()) continue;
+                                if (t == 0) {
+                                    toastTitle = piece;
+                                } else {
+                                    if (!toastBody.empty()) toastBody += L" · ";
+                                    toastBody += piece;
+                                }
                                 if (!summary.empty()) summary += L" · ";
                                 summary += piece;
                             }
                             if (!summary.empty()) {
                                 card.detail = clean(summary, 160);
-                                if (config.GetNamedBoolean(L"VerificationCodeEnabled")) {
+                                if (safeJsonBool(config, L"VerificationCodeEnabled", true)) {
                                     auto code = extractVerificationCode(card.detail);
                                     if (!code.empty()) card.value = code;
                                 }
@@ -319,7 +654,23 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                         }
                     }
                 } catch (...) {}
-                queue.push_back(std::move(card));
+                auto imPlat = im::identifyPlatform(source, label);
+                // 含验证码的通知走单一验证码管线（不重复入 IM 聚合器避免双弹窗与正文泄露）
+                if (card.value.empty() && imPlat != im::ImPlatform::Unknown && imPlatformEnabledInConfig(config, imPlat) && imSignals.size() < 32) {
+                    auto createdSys = winrt::clock::to_sys(item.CreationTime());
+                    int64_t createdMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        createdSys.time_since_epoch()).count();
+                    im::ImRawEvent ev;
+                    ev.platform = imPlat;
+                    ev.appId = source;
+                    ev.appName = label;
+                    ev.toastTitle = toastTitle;
+                    ev.toastBody = toastBody;
+                    ev.timestampMs = createdMs > 0 ? createdMs : realEpochMs();
+                    imSignals.push_back(std::move(ev));
+                } else {
+                    queue.push_back(std::move(card));
+                }
             } catch (const winrt::hresult_error&) {} catch (const wchar_t*) {}
         }
         listener->seen.swap(current);
@@ -333,9 +684,15 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
             listener->requesting = nullptr;
             listener->source = nullptr;
         }
-        access = L"unavailable";
-        message = L"仅启用任务栏消息提醒（Windows 通知接口不可用）";
-        retry = now+30000;
+        if (listener && listener->pollWpnDatabaseFallback(config, now, queue, imSignals)) {
+            access = L"wpn_db";
+            message = L"便携版已启用本地通知库 + 任务栏实时监听";
+            retry = now + 1500;
+        } else {
+            access = L"unavailable";
+            message = L"便携版已启用任务栏与 IM 监听（系统通知中心需 MSIX 安装）";
+            retry = now + 15000;
+        }
     }
 }
 }
