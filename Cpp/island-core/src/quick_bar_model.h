@@ -156,8 +156,44 @@ struct QuickBarLayout {
         return lo;
     }
 
+    static constexpr float kMinHitTargetDip = 24.f;
+
+    RectF closeBtnHitRect() const noexcept {
+        RectF r = closeBtnRect;
+        const float w = r.width();
+        const float h = r.height();
+        if (w <= 0.f || h <= 0.f) return {};
+        if (w < kMinHitTargetDip) {
+            const float dw = (kMinHitTargetDip - w) * 0.5f;
+            r.left -= dw;
+            r.right += dw;
+        }
+        if (h < kMinHitTargetDip) {
+            const float dh = (kMinHitTargetDip - h) * 0.5f;
+            r.top -= dh;
+            r.bottom += dh;
+        }
+        if (r.left < 0.f) {
+            r.right -= r.left;
+            r.left = 0.f;
+        }
+        if (r.right > widthDip) {
+            r.left = std::max(0.f, r.left - (r.right - widthDip));
+            r.right = widthDip;
+        }
+        if (r.top < 0.f) {
+            r.bottom -= r.top;
+            r.top = 0.f;
+        }
+        if (r.bottom > heightDip) {
+            r.top = std::max(0.f, r.top - (r.bottom - heightDip));
+            r.bottom = heightDip;
+        }
+        return r;
+    }
+
     HitTarget hitTest(float dipX, float dipY) const noexcept {
-        if (closeBtnRect.contains(dipX, dipY)) return HitTarget::CloseButton;
+        if (closeBtnHitRect().contains(dipX, dipY)) return HitTarget::CloseButton;
         if (submitBtnRect.contains(dipX, dipY)) return HitTarget::SubmitButton;
         if (cancelBtnRect.contains(dipX, dipY)) return HitTarget::CancelButton;
         if (inputRect.contains(dipX, dipY)) return HitTarget::Input;

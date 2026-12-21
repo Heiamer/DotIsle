@@ -1,4 +1,5 @@
 #include "a11y_policy.h"
+#include "music.h"
 
 #include <cmath>
 #include <cstdio>
@@ -184,10 +185,53 @@ int main() {
               "app motion enabled when user enables animation and reduce-motion is off");
     }
 
+    // 13. WCAG 2.2 SC 2.5.8 Target Size (Minimum >= 24x24 DIP) & zero overlap for expanded card controls
+    {
+        auto overlaps = [](const island::Box& a, const island::Box& b) {
+            return a.left < b.left + b.width - 0.01f && a.left + a.width > b.left + 0.01f &&
+                   a.top < b.top + b.height - 0.01f && a.top + a.height > b.top + 0.01f;
+        };
+        const float w = island::ActivityLayout::width;
+        const float h = island::ActivityLayout::height;
+        const auto closeHit = island::ActivityLayout::closeHitBox(w);
+        const auto inboxMarkHit = island::ActivityLayout::inboxMarkAllHitBox(w);
+        const auto inboxFooterHit = island::ActivityLayout::inboxFooterHitBox(w, h);
+        const auto inboxDismissHit = island::ActivityLayout::inboxRowDismissHitBox(w, 0);
+        const auto clipPauseHit = island::ActivityLayout::clipboardPauseHitBox(w);
+        const auto clipClearHit = island::ActivityLayout::clipboardClearHitBox(w);
+        const auto clipPinHit = island::ActivityLayout::clipboardPinHitBox(w, 0);
+        const auto clipDelHit = island::ActivityLayout::clipboardDeleteHitBox(w, 0);
+        const auto aiAppr = island::ActivityLayout::aiSessionRowGeometry(w, 0, true, true);
+        const auto aiNorm = island::ActivityLayout::aiSessionRowGeometry(w, 0, false, true);
+        const auto imRow = island::ActivityLayout::imRowGeometry(w, 0, true);
+        const auto shelfChip = island::ActivityLayout::shelfChipBox(w, h, 0, 4);
+        const auto shelfRemHit = island::ActivityLayout::shelfChipRemoveHitBox(shelfChip);
+
+        const island::Box targets[] = {
+            inboxMarkHit,       inboxFooterHit,       inboxDismissHit,   aiAppr.approveHitBox, aiAppr.rejectHitBox,
+            aiAppr.focusHitBox, aiNorm.dismissHitBox, imRow.focusHitBox, imRow.readHitBox,     clipPauseHit,
+            clipClearHit,       clipPinHit,           clipDelHit,        shelfRemHit};
+        for (const auto& t : targets) {
+            CHECK(t.width >= island::kMinHitTargetDip - 0.01f && t.height >= island::kMinHitTargetDip - 0.01f,
+                  "expanded card control hit box must meet WCAG 2.2 SC 2.5.8 >= 24x24 DIP");
+        }
+        CHECK(!overlaps(inboxMarkHit, closeHit), "inboxMarkAllHitBox must not overlap closeHitBox");
+        CHECK(!overlaps(clipPauseHit, clipClearHit), "clipboardPauseHitBox must not overlap clipboardClearHitBox");
+        CHECK(!overlaps(clipClearHit, closeHit), "clipboardClearHitBox must not overlap closeHitBox");
+        CHECK(!overlaps(clipPinHit, clipDelHit), "clipboardPinHitBox must not overlap clipboardDeleteHitBox");
+        CHECK(!overlaps(aiAppr.approveHitBox, aiAppr.rejectHitBox),
+              "AI Session approveHitBox must not overlap rejectHitBox");
+        CHECK(!overlaps(aiAppr.rejectHitBox, aiAppr.focusHitBox),
+              "AI Session rejectHitBox must not overlap focusHitBox");
+        CHECK(!overlaps(aiNorm.focusHitBox, aiNorm.dismissHitBox),
+              "AI Session focusHitBox must not overlap dismissHitBox");
+        CHECK(!overlaps(imRow.focusHitBox, imRow.readHitBox), "IM focusHitBox must not overlap readHitBox");
+    }
+
     if (g_failures > 0) {
         std::fprintf(stderr, "a11y_policy_test FAILED with %d failure(s)\n", g_failures);
         return 1;
     }
-    std::printf("a11y_policy_test PASSED (all 12 suites)\n");
+    std::printf("a11y_policy_test PASSED (all 13 suites)\n");
     return 0;
 }

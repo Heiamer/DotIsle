@@ -70,7 +70,14 @@ enum class Control {
     shelfModeToggle,
     shelfClear,
     shelfDragAll,
-    shelfItemRemove
+    shelfItemRemove,
+    inboxRowDismiss,
+    aiSessionRowApprove,
+    aiSessionRowReject,
+    aiSessionRowFocus,
+    aiSessionRowDismiss,
+    imRowFocus,
+    imRowMarkRead
 };
 inline constexpr float kMinHitTargetDip = 24.f;
 
@@ -372,12 +379,21 @@ struct ActivityLayout {
         const float pw = std::clamp(pills.inboxMarkAllW > 0.f ? pills.inboxMarkAllW : 68.f, 68.f, 118.f);
         return {w - 46.f - pw, 12.f, pw, 22.f};
     }
+    static Box inboxMarkAllHitBox(float w, const ActivityPillMetrics& pills = {}) {
+        return inflateHitBoxClamped(inboxMarkAllBox(w, pills), closeBox(w));
+    }
     static Box inboxFooterBox(float w, float h, const ActivityPillMetrics& pills = {}) {
         const float fw = std::clamp(pills.inboxFooterW > 0.f ? pills.inboxFooterW : 98.f, 98.f, 140.f);
         return {w - 18.f - fw, h - 28.f, fw, 20.f};
     }
+    static Box inboxFooterHitBox(float w, float h, const ActivityPillMetrics& pills = {}) {
+        return inflateHitBox(inboxFooterBox(w, h, pills));
+    }
     static Box inboxRowDismissBox(float w, int visibleRow) {
         return {w - 40.f, 40.f + visibleRow * 32.f + 5.f, 22.f, 22.f};
+    }
+    static Box inboxRowDismissHitBox(float w, int visibleRow) {
+        return inflateHitBox(inboxRowDismissBox(w, visibleRow));
     }
     enum class AiSessionRowAction { none, ack, approve, reject, focus, dismiss };
     struct AiSessionRowGeometry {
@@ -386,14 +402,18 @@ struct ActivityLayout {
         Box rejectBox{};
         Box focusBox{};
         Box dismissBox{};
+        Box approveHitBox{};
+        Box rejectHitBox{};
+        Box focusHitBox{};
+        Box dismissHitBox{};
         float textMaxWidth = 160.f;
 
         AiSessionRowAction hitTest(float x, float y) const {
             if (!rowBox.contains(x, y)) return AiSessionRowAction::none;
-            if (approveBox.width > 0.f && approveBox.contains(x, y)) return AiSessionRowAction::approve;
-            if (rejectBox.width > 0.f && rejectBox.contains(x, y)) return AiSessionRowAction::reject;
-            if (focusBox.width > 0.f && focusBox.contains(x, y)) return AiSessionRowAction::focus;
-            if (dismissBox.width > 0.f && dismissBox.contains(x, y)) return AiSessionRowAction::dismiss;
+            if (approveHitBox.width > 0.f && approveHitBox.contains(x, y)) return AiSessionRowAction::approve;
+            if (rejectHitBox.width > 0.f && rejectHitBox.contains(x, y)) return AiSessionRowAction::reject;
+            if (focusHitBox.width > 0.f && focusHitBox.contains(x, y)) return AiSessionRowAction::focus;
+            if (dismissHitBox.width > 0.f && dismissHitBox.contains(x, y)) return AiSessionRowAction::dismiss;
             return AiSessionRowAction::ack;
         }
     };
@@ -429,6 +449,14 @@ struct ActivityLayout {
         } else {
             cursorRight -= 4.f;
         }
+        const std::array<Box, 3> approveSibs{g.rejectBox, g.focusBox, g.dismissBox};
+        const std::array<Box, 3> rejectSibs{g.approveBox, g.focusBox, g.dismissBox};
+        const std::array<Box, 3> focusSibs{g.approveBox, g.rejectBox, g.dismissBox};
+        const std::array<Box, 3> dismissSibs{g.approveBox, g.rejectBox, g.focusBox};
+        g.approveHitBox = inflateHitBoxClamped(g.approveBox, std::span<const Box>{approveSibs});
+        g.rejectHitBox = inflateHitBoxClamped(g.rejectBox, std::span<const Box>{rejectSibs});
+        g.focusHitBox = inflateHitBoxClamped(g.focusBox, std::span<const Box>{focusSibs});
+        g.dismissHitBox = inflateHitBoxClamped(g.dismissBox, std::span<const Box>{dismissSibs});
         g.textMaxWidth = std::max(44.f, cursorRight - 40.f);
         return g;
     }
@@ -437,12 +465,14 @@ struct ActivityLayout {
         Box rowBox{};
         Box focusBox{};
         Box readBox{};
+        Box focusHitBox{};
+        Box readHitBox{};
         float textMaxWidth = 160.f;
 
         ImRowAction hitTest(float x, float y) const {
             if (!rowBox.contains(x, y)) return ImRowAction::none;
-            if (readBox.width > 0.f && readBox.contains(x, y)) return ImRowAction::markRead;
-            if (focusBox.width > 0.f && focusBox.contains(x, y)) return ImRowAction::focus;
+            if (readHitBox.width > 0.f && readHitBox.contains(x, y)) return ImRowAction::markRead;
+            if (focusHitBox.width > 0.f && focusHitBox.contains(x, y)) return ImRowAction::focus;
             return ImRowAction::focus;
         }
     };
@@ -463,6 +493,8 @@ struct ActivityLayout {
         }
         g.focusBox = {cursorRight - focusW, btnY, focusW, btnH};
         cursorRight = g.focusBox.left - 6.f;
+        g.focusHitBox = inflateHitBoxClamped(g.focusBox, g.readBox);
+        g.readHitBox = inflateHitBoxClamped(g.readBox, g.focusBox);
         g.textMaxWidth = std::max(44.f, cursorRight - 40.f);
         return g;
     }
@@ -475,6 +507,13 @@ struct ActivityLayout {
         const float pw = std::clamp(pills.clipboardPauseW > 0.f ? pills.clipboardPauseW : 48.f, 48.f, 84.f);
         return {clr.left - 4.f - pw, 12.f, pw, 22.f};
     }
+    static Box clipboardClearHitBox(float w, const ActivityPillMetrics& pills = {}) {
+        const std::array<Box, 2> siblings{clipboardPauseBox(w, pills), closeBox(w)};
+        return inflateHitBoxClamped(clipboardClearBox(w, pills), std::span<const Box>{siblings});
+    }
+    static Box clipboardPauseHitBox(float w, const ActivityPillMetrics& pills = {}) {
+        return inflateHitBoxClamped(clipboardPauseBox(w, pills), clipboardClearBox(w, pills));
+    }
     static Box clipboardSearchBox(float w) { return {18.f, 38.f, std::max(80.f, w - 36.f), 26.f}; }
     static constexpr float clipboardListTop = 68.f;
     static constexpr float clipboardRowHeight = 30.f;
@@ -484,6 +523,20 @@ struct ActivityLayout {
     }
     static Box clipboardDeleteBox(float w, int row) {
         return {w - 38.f, clipboardListTop + row * clipboardRowHeight + 4.f, 20.f, 22.f};
+    }
+    static Box clampClipboardRowHitBox(Box hit) {
+        const float maxBottom =
+            apple_hig::adaptiveExpandedHeight(static_cast<size_t>(clipboardVisibleRows), false, true);
+        if (hit.top + hit.height > maxBottom) {
+            hit.top = std::max(0.f, maxBottom - hit.height);
+        }
+        return hit;
+    }
+    static Box clipboardPinHitBox(float w, int row) {
+        return clampClipboardRowHitBox(inflateHitBoxClamped(clipboardPinBox(w, row), clipboardDeleteBox(w, row)));
+    }
+    static Box clipboardDeleteHitBox(float w, int row) {
+        return clampClipboardRowHitBox(inflateHitBoxClamped(clipboardDeleteBox(w, row), clipboardPinBox(w, row)));
     }
 
     static std::array<std::pair<Control, Box>, 3> timerButtons(float w, float h) {
@@ -538,6 +591,7 @@ struct ActivityLayout {
         if (chip.width < 36.f || chip.height < 18.f) return {};
         return {chip.left + chip.width - 24.f, chip.top + (chip.height - 18.f) * 0.5f, 18.f, 18.f};
     }
+    static Box shelfChipRemoveHitBox(const Box& chip) { return inflateHitBox(shelfChipRemoveBox(chip)); }
 
     static Control hit(Card card, float w, float h, float xpos, float ypos, bool interactive,
                        const ActivityPillMetrics& pills = {}) {
@@ -556,8 +610,8 @@ struct ActivityLayout {
             return Control::surface;
         }
         if (card == Card::inbox) {
-            if (inboxMarkAllBox(w, pills).contains(xpos, ypos)) return Control::inboxMarkAllRead;
-            if (inboxFooterBox(w, h, pills).contains(xpos, ypos)) return Control::inboxSettings;
+            if (inboxMarkAllHitBox(w, pills).contains(xpos, ypos)) return Control::inboxMarkAllRead;
+            if (inboxFooterHitBox(w, h, pills).contains(xpos, ypos)) return Control::inboxSettings;
             return Control::surface;
         }
         if (card == Card::clock) {
@@ -567,7 +621,7 @@ struct ActivityLayout {
             return Control::surface;
         }
         if (card == Card::quota) {
-            if (closeBox(w).contains(xpos, ypos)) return Control::close;
+            if (closeHitBox(w, pills).contains(xpos, ypos)) return Control::close;
             auto btns = quotaButtons(w, h);
             if (btns[0].contains(xpos, ypos)) return Control::primary;
             if (btns[1].contains(xpos, ypos)) return Control::auxiliary;
@@ -581,8 +635,8 @@ struct ActivityLayout {
             return Control::surface;
         }
         if (card == Card::clipboard) {
-            if (clipboardPauseBox(w, pills).contains(xpos, ypos)) return Control::clipboardPause;
-            if (clipboardClearBox(w, pills).contains(xpos, ypos)) return Control::clipboardClear;
+            if (clipboardPauseHitBox(w, pills).contains(xpos, ypos)) return Control::clipboardPause;
+            if (clipboardClearHitBox(w, pills).contains(xpos, ypos)) return Control::clipboardClear;
             if (clipboardSearchBox(w).contains(xpos, ypos)) return Control::clipboardSearch;
             return Control::surface;
         }

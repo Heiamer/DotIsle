@@ -223,12 +223,98 @@ void testIdleWaitSelection() {
     expect(overduePlan.timerDueNs == 100, "overdue deadline clamps to 100ns minimum");
 }
 
+void testRowActionButtonSprings() {
+    using namespace island::island_interaction;
+
+    island::a11y::setSystemClientAreaAnimationForTest(false);
+    const bool motionOn = island::a11y::isAppMotionAllowed(true, false, false);
+    expect(motionOn, "row action springs remain allowed when app motion is enabled");
+
+    auto makeRowKey = [](uint64_t cardTag, int visibleRow, uint64_t actionSlot) noexcept {
+        return 0x30000ull | ((cardTag & 0xFFull) << 8) | ((static_cast<uint64_t>(visibleRow) & 0xFull) << 4) |
+               (actionSlot & 0xFull);
+    };
+
+    const uint64_t aiApproveKey = makeRowKey(1, 0, 0);
+    const uint64_t aiRejectKey = makeRowKey(1, 0, 1);
+    const uint64_t imFocusKey = makeRowKey(2, 1, 0);
+    const uint64_t shelfRemoveKey = makeRowKey(3, 2, 0);
+    const uint64_t clipPinKey = makeRowKey(4, 0, 0);
+    const uint64_t clipDelKey = makeRowKey(4, 0, 1);
+    const uint64_t inboxDismissKey = makeRowKey(5, 0, 0);
+
+    // Keys must be distinct from close/pill key bases and from each other.
+    expect(aiApproveKey != aiRejectKey && aiApproveKey != imFocusKey && shelfRemoveKey != clipPinKey &&
+               clipPinKey != clipDelKey && inboxDismissKey != shelfRemoveKey,
+           "row button spring keys must be unique per card, visible row, and action");
+
+    struct RowSpringCase {
+        uint64_t key;
+        double pressedScale;
+    };
+    const RowSpringCase cases[] = {
+        {aiApproveKey, ButtonPressSpring::kPillPressedScale},
+        {imFocusKey, ButtonPressSpring::kPillPressedScale},
+        {shelfRemoveKey, ButtonPressSpring::kClosePressedScale},
+        {clipPinKey, ButtonPressSpring::kClosePressedScale},
+        {clipDelKey, ButtonPressSpring::kClosePressedScale},
+        {inboxDismissKey, ButtonPressSpring::kClosePressedScale},
+    };
+
+    ButtonSpringBank bank;
+    double t = 0.0;
+    for (const auto& c : cases) {
+        bank.beginFrame(t, motionOn);
+        const float rest = bank.sampleButton(c.key, false, c.pressedScale);
+        expect(std::fabs(rest - 1.0f) < 1e-5f, "row action button starts at rest scale 1.0");
+
+        t += 0.01;
+        bank.beginFrame(t, motionOn);
+        (void)bank.sampleButton(c.key, true, c.pressedScale);
+        expect(bank.hasActiveSprings(), "row action press activates ButtonSpringBank");
+
+        t += 0.04;
+        bank.beginFrame(t, motionOn);
+        const float mid = bank.sampleButton(c.key, true, c.pressedScale);
+        expect(mid < 0.995f && mid > static_cast<float>(c.pressedScale) - 0.01f,
+               "row action button compresses smoothly on pointer down");
+
+        t += 0.45;
+        bank.beginFrame(t, motionOn);
+        const float held = bank.sampleButton(c.key, true, c.pressedScale);
+        expect(std::fabs(held - static_cast<float>(c.pressedScale)) < 2e-3f,
+               "row action button converges to pressedScale while held");
+
+        // Release -> underdamped rebound past 1.0 and settle back to 1.0.
+        t += 0.01;
+        bank.beginFrame(t, motionOn);
+        (void)bank.sampleButton(c.key, false, c.pressedScale);
+        expect(bank.hasActiveSprings(), "row action release activates rebound spring");
+
+        bool sawOvershoot = false;
+        for (int i = 1; i <= 40; ++i) {
+            t += 0.01;
+            bank.beginFrame(t, motionOn);
+            const float sc = bank.sampleButton(c.key, false, c.pressedScale);
+            if (sc > 1.0005f) sawOvershoot = true;
+            expect(sc >= 0.85f && sc <= 1.05f, "row action rebound stays bounded");
+        }
+        expect(sawOvershoot, "row action release rebounds with gentle overshoot past 1.0");
+
+        t += 1.20;
+        bank.beginFrame(t, motionOn);
+        const float settled = bank.sampleButton(c.key, false, c.pressedScale);
+        expect(std::fabs(settled - 1.0f) < 1e-3f, "row action button settles cleanly at 1.0");
+    }
+}
+
 } // namespace
 
 int main() {
     testCursorResolution();
     testButtonPressCompressionAndRebound();
     testReducedMotionSnap();
+    testRowActionButtonSprings();
     testDwmRefreshClampingAndFallback();
     testIdleWaitSelection();
     std::cout << "[PASS] island_interaction_test\n";

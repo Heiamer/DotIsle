@@ -873,7 +873,7 @@ struct Renderer::Resources {
     }
 
     void label(size_t index, std::wstring_view rawText, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
-               float width = 230) {
+               float width = 230, bool tabularFigures = false) {
         std::wstring translated = i18n::trText(rawText);
         std::wstring_view text = translated;
         const wchar_t* resolvedFamily = (translated != rawText) ? familyOf(text) : family;
@@ -891,6 +891,16 @@ struct Renderer::Resources {
         text = text.substr(0, text.find_first_of(L"\r\n"));
         check(write->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(), width,
                                       size > 22 ? 52.f : 30.f, labels[index].ReleaseAndGetAddressOf()));
+        if (tabularFigures && !text.empty()) {
+            if (!tabularTypo && SUCCEEDED(write->CreateTypography(&tabularTypo))) {
+                DWRITE_FONT_FEATURE feat{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
+                tabularTypo->AddFontFeature(feat);
+            }
+            if (tabularTypo) {
+                (void)labels[index]->SetTypography(tabularTypo.Get(),
+                                                   DWRITE_TEXT_RANGE{0, static_cast<UINT32>(text.size())});
+            }
+        }
         ComPtr<IDWriteTextLayout1> layout;
         check(labels[index].As(&layout));
         check(layout->SetCharacterSpacing(0, size <= 14 ? size * 0.008f : 0, 0, {0, UINT32_MAX}));
@@ -1554,16 +1564,15 @@ struct Renderer::Resources {
                         bool monoDigits = false) {
         if (content.empty() || alpha <= 0.01f) return;
         invalidateLocaleCacheIfNeeded();
+        const bool useTabular = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos;
         std::wstring key = std::wstring(content) + L"|" + std::to_wstring(static_cast<int>(size * 10)) + L"|" +
                            std::to_wstring(static_cast<int>(w)) + L"|" + std::to_wstring(static_cast<int>(align)) +
                            L"|" + std::to_wstring(static_cast<int>(h * 10)) + L"|" + std::to_wstring(weight) +
-                           (monoDigits ? L"m|" : L"|") + cachedLocaleW;
+                           (useTabular ? L"t|" : L"|") + (monoDigits ? L"m|" : L"|") + cachedLocaleW;
         if (!labels[slot] || cached[slot] != key) {
             cached[slot] = key;
-            const wchar_t* fam = monoDigits || content.find_first_not_of(L"0123456789:.-/% ") == std::wstring_view::npos
-                                     ? L"Google Sans Flex"
-                                     : familyOf(content);
-            label(slot, content, fam, size, weight, std::max(8.f, w));
+            const wchar_t* fam = useTabular ? L"Google Sans Flex" : familyOf(content);
+            label(slot, content, fam, size, weight, std::max(8.f, w), useTabular);
             check(labels[slot]->SetTextAlignment(align));
             check(labels[slot]->SetMaxHeight(std::max(10.f, h)));
             check(labels[slot]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
@@ -1572,6 +1581,59 @@ struct Renderer::Resources {
         ink->SetOpacity(alpha);
         dc->DrawTextLayout(Point2F(x, y), labels[slot].Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
         ink->SetColor(ColorF(pal.textPrimary));
+    }
+
+    static constexpr uint64_t rowButtonSpringKey(uint64_t cardTag, int visibleRow, uint64_t actionSlot) noexcept {
+        return 0x30000ull | ((cardTag & 0xFFull) << 8) |
+               ((static_cast<uint64_t>(visibleRow < 0 ? 0 : visibleRow) & 0xFull) << 4) | (actionSlot & 0xFull);
+    }
+
+    void drawRowCapsuleButton(const Box& b, unsigned slot, std::wstring_view lbl, unsigned baseRgb, bool isHot,
+                              bool isPressed, float opacity, const Matrix3x2F& origin, uint64_t springKey,
+                              double pressedScale = island_interaction::ButtonPressSpring::kPillPressedScale,
+                              float fontSize = 9.8f, float cornerRadius = -1.f,
+                              DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_SEMI_BOLD, unsigned explicitLabelRgb = 0u,
+                              bool useExplicitLabelRgb = false, float restFillAlpha = 0.88f, float hotFillAlpha = 1.0f,
+                              float pressedFillAlpha = 0.78f) {
+        if (b.width <= 0.f || b.height <= 0.f) return;
+        const float cx = b.left + b.width * 0.5f;
+        const float cy = b.top + b.height * 0.5f;
+        const float sc = buttonSprings.sampleButton(springKey, isPressed, pressedScale);
+        dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(cx, cy)) * origin);
+        const float fillAlpha = isPressed ? pressedFillAlpha : (isHot ? hotFillAlpha : restFillAlpha);
+        if (fillAlpha > 0.001f) {
+            const float rad = cornerRadius >= 0.f ? cornerRadius : b.height * 0.5f;
+            ink->SetColor(ColorF(baseRgb));
+            ink->SetOpacity(fillAlpha * opacity);
+            dc->FillRoundedRectangle(RoundedRect(RectF(b.left, b.top, b.left + b.width, b.top + b.height), rad, rad),
+                                     ink.Get());
+        }
+        const unsigned labelRgb = useExplicitLabelRgb ? explicitLabelRgb : apple_hig::buttonLabelColor(baseRgb);
+        drawCachedText(slot, lbl, fontSize, weight, b.left, b.top, b.width, b.height, DWRITE_TEXT_ALIGNMENT_CENTER,
+                       labelRgb, opacity);
+        dc->SetTransform(origin);
+    }
+
+    void drawRowCloseGlyphButton(const Box& b, bool isHot, bool isPressed, unsigned bgRgb, float hotBgAlpha,
+                                 float pressedBgAlpha, float bgRadius, float restGlyphAlpha, float hotGlyphAlpha,
+                                 float pressedGlyphAlpha, float arm, float strokeW, float opacity,
+                                 const Matrix3x2F& origin, uint64_t springKey) {
+        if (b.width <= 0.f || b.height <= 0.f) return;
+        const float cx = b.left + b.width * 0.5f;
+        const float cy = b.top + b.height * 0.5f;
+        const float sc =
+            buttonSprings.sampleButton(springKey, isPressed, island_interaction::ButtonPressSpring::kClosePressedScale);
+        dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(cx, cy)) * origin);
+        if (isPressed || isHot) {
+            ink->SetColor(ColorF(bgRgb));
+            ink->SetOpacity((isPressed ? pressedBgAlpha : hotBgAlpha) * opacity);
+            dc->FillEllipse(Ellipse(Point2F(cx, cy), bgRadius, bgRadius), ink.Get());
+        }
+        ink->SetColor(ColorF(ColorF::White));
+        ink->SetOpacity((isPressed ? pressedGlyphAlpha : (isHot ? hotGlyphAlpha : restGlyphAlpha)) * opacity);
+        dc->DrawLine(Point2F(cx - arm, cy - arm), Point2F(cx + arm, cy + arm), ink.Get(), strokeW);
+        dc->DrawLine(Point2F(cx + arm, cy - arm), Point2F(cx - arm, cy + arm), ink.Get(), strokeW);
+        dc->SetTransform(origin);
     }
 
     void drawCloseButton(const Box& r, bool hot, bool pressed, float opacity, const Matrix3x2F& origin,
@@ -1809,7 +1871,8 @@ struct Renderer::Resources {
                 drawCachedText(63 + 2 * i, row.name, 12, DWRITE_FONT_WEIGHT_SEMI_BOLD, x + 42, cy - 16, lane - 50, 17,
                                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, alpha);
                 drawCachedText(64 + 2 * i, quotaSummary(row), lane < 165 ? 9.5f : 11.f, DWRITE_FONT_WEIGHT_MEDIUM,
-                               x + 42, cy + 1, lane - 50, 15, DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentLilac, alpha);
+                               x + 42, cy + 1, lane - 50, 15, DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentLilac, alpha,
+                               true);
             }
             return;
         }
@@ -2372,19 +2435,10 @@ struct Renderer::Resources {
 
                     auto dbox = ActivityLayout::inboxRowDismissBox(w, row);
                     const bool dismissHot = hot && frame.inboxHoverDismiss;
-                    if (dismissHot) {
-                        ink->SetColor(ColorF(ColorF::White));
-                        ink->SetOpacity(0.16f * ea);
-                        dc->FillEllipse(
-                            Ellipse(Point2F(dbox.left + dbox.width * 0.5f, dbox.top + dbox.height * 0.5f), 9.5f, 9.5f),
-                            ink.Get());
-                    }
-                    const float dcx = dbox.left + dbox.width * 0.5f;
-                    const float dcy = dbox.top + dbox.height * 0.5f;
-                    ink->SetColor(ColorF(ColorF::White));
-                    ink->SetOpacity((dismissHot ? 0.95f : (hot ? 0.65f : 0.32f)) * ea);
-                    dc->DrawLine(Point2F(dcx - 3.2f, dcy - 3.2f), Point2F(dcx + 3.2f, dcy + 3.2f), ink.Get(), 1.3f);
-                    dc->DrawLine(Point2F(dcx + 3.2f, dcy - 3.2f), Point2F(dcx - 3.2f, dcy + 3.2f), ink.Get(), 1.3f);
+                    const bool dismissPressed = dismissHot && frame.pressed == Control::inboxRowDismiss;
+                    drawRowCloseGlyphButton(dbox, dismissHot, dismissPressed, 0xffffffu, 0.16f, 0.28f, 9.5f,
+                                            hot ? 0.65f : 0.32f, 0.95f, 1.0f, 3.2f, 1.3f, ea, origin,
+                                            rowButtonSpringKey(5, row, 0));
                 }
                 if (maxScroll > 0) {
                     float trackH = 88.f;
@@ -2499,7 +2553,7 @@ struct Renderer::Resources {
                 drawCachedText(67 + 2 * i, row.name, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, tx, cy - 18, tw, 19,
                                DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
                 drawCachedText(68 + 2 * i, quotaSummary(row), 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, tx, cy + 1, tw, 17,
-                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentMuted, ea);
+                               DWRITE_TEXT_ALIGNMENT_LEADING, pal.accentMuted, ea, true);
             }
             auto btns = ActivityLayout::quotaButtons(w, h);
             drawPillButton(btns[0], true, frame.hover == Control::primary, frame.pressed == Control::primary,
@@ -2615,41 +2669,38 @@ struct Renderer::Resources {
                         drawCachedText(68u + static_cast<unsigned>(row) * 2u, sub, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM,
                                        40.f, ry + 15.5f, geom.textMaxWidth, 12.5f, DWRITE_TEXT_ALIGNMENT_LEADING,
                                        item.awaitingApproval ? apple_hig::kSystemOrange : apple_hig::kTextSecondary,
-                                       ea * (item.awaitingApproval ? 0.95f : 0.78f));
+                                       ea * (item.awaitingApproval ? 0.95f : 0.78f), true);
 
                         auto drawRowBtn = [&](const Box& b, unsigned slot, const std::wstring& lbl, unsigned baseRgb,
-                                              bool isHot) {
-                            if (b.width <= 0.f || b.height <= 0.f) return;
-                            ink->SetColor(ColorF(baseRgb));
-                            ink->SetOpacity((isHot ? 1.0f : 0.88f) * ea);
-                            dc->FillRoundedRectangle(
-                                RoundedRect(RectF(b.left, b.top, b.left + b.width, b.top + b.height), b.height * 0.5f,
-                                            b.height * 0.5f),
-                                ink.Get());
-                            drawCachedText(slot, lbl, 9.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, b.left, b.top, b.width,
-                                           b.height, DWRITE_TEXT_ALIGNMENT_CENTER, apple_hig::buttonLabelColor(baseRgb),
-                                           ea);
+                                              bool isHot, bool isPressed, uint64_t actionSlot,
+                                              double pressedScale =
+                                                  island_interaction::ButtonPressSpring::kPillPressedScale) {
+                            drawRowCapsuleButton(b, slot, lbl, baseRgb, isHot, isPressed, ea, origin,
+                                                 rowButtonSpringKey(1, row, actionSlot), pressedScale);
                         };
 
                         if (item.awaitingApproval) {
+                            const bool approveHot = hotAction == ActivityLayout::AiSessionRowAction::approve;
+                            const bool rejectHot = hotAction == ActivityLayout::AiSessionRowAction::reject;
                             drawRowBtn(geom.approveBox, 73u + static_cast<unsigned>(row),
                                        i18n::tr("island.card.aiSession.btn.approve", L"批准"), apple_hig::kSystemGreen,
-                                       hotAction == ActivityLayout::AiSessionRowAction::approve);
+                                       approveHot, approveHot && frame.pressed == Control::aiSessionRowApprove, 0);
                             drawRowBtn(geom.rejectBox, 76u + static_cast<unsigned>(row),
                                        i18n::tr("island.card.aiSession.btn.reject", L"拒绝"), apple_hig::kSystemRed,
-                                       hotAction == ActivityLayout::AiSessionRowAction::reject);
+                                       rejectHot, rejectHot && frame.pressed == Control::aiSessionRowReject, 1);
                         }
                         if (item.canFocus) {
+                            const bool focusHot = hotAction == ActivityLayout::AiSessionRowAction::focus;
                             drawRowBtn(geom.focusBox, 84u + static_cast<unsigned>(row),
                                        i18n::tr("island.card.aiSession.btn.focus", L"跳转"), apple_hig::kSystemBlue,
-                                       hotAction == ActivityLayout::AiSessionRowAction::focus);
+                                       focusHot, focusHot && frame.pressed == Control::aiSessionRowFocus, 2);
                         }
                         if (geom.dismissBox.width > 0.f) {
+                            const bool dismissHot = hotAction == ActivityLayout::AiSessionRowAction::dismiss;
                             drawRowBtn(geom.dismissBox, 87u + static_cast<unsigned>(row), L"×",
-                                       hotAction == ActivityLayout::AiSessionRowAction::dismiss
-                                           ? apple_hig::kSystemRed
-                                           : apple_hig::kSecondaryCapsuleHoverBg,
-                                       hotAction == ActivityLayout::AiSessionRowAction::dismiss);
+                                       dismissHot ? apple_hig::kSystemRed : apple_hig::kSecondaryCapsuleHoverBg,
+                                       dismissHot, dismissHot && frame.pressed == Control::aiSessionRowDismiss, 3,
+                                       island_interaction::ButtonPressSpring::kClosePressedScale);
                         }
                     }
                 }
@@ -2752,26 +2803,20 @@ struct Renderer::Resources {
                                        ea * (item.privacyMasked ? 0.92f : 0.78f));
 
                         auto drawImBtn = [&](const Box& b, unsigned slot, const std::wstring& lbl, unsigned baseRgb,
-                                             bool isHot) {
-                            if (b.width <= 0.f || b.height <= 0.f) return;
-                            ink->SetColor(ColorF(baseRgb));
-                            ink->SetOpacity((isHot ? 1.0f : 0.88f) * ea);
-                            dc->FillRoundedRectangle(
-                                RoundedRect(RectF(b.left, b.top, b.left + b.width, b.top + b.height), b.height * 0.5f,
-                                            b.height * 0.5f),
-                                ink.Get());
-                            drawCachedText(slot, lbl, 9.8f, DWRITE_FONT_WEIGHT_SEMI_BOLD, b.left, b.top, b.width,
-                                           b.height, DWRITE_TEXT_ALIGNMENT_CENTER, apple_hig::buttonLabelColor(baseRgb),
-                                           ea);
+                                             bool isHot, bool isPressed, uint64_t actionSlot) {
+                            drawRowCapsuleButton(b, slot, lbl, baseRgb, isHot, isPressed, ea, origin,
+                                                 rowButtonSpringKey(2, row, actionSlot));
                         };
 
+                        const bool focusHot = hotAction == ActivityLayout::ImRowAction::focus;
                         drawImBtn(geom.focusBox, 84u + static_cast<unsigned>(row),
-                                  i18n::tr("island.card.im.btn.focus", L"跳转"), apple_hig::kSystemBlue,
-                                  hotAction == ActivityLayout::ImRowAction::focus);
+                                  i18n::tr("island.card.im.btn.focus", L"跳转"), apple_hig::kSystemBlue, focusHot,
+                                  focusHot && frame.pressed == Control::imRowFocus, 0);
                         if (geom.readBox.width > 0.f) {
+                            const bool readHot = hotAction == ActivityLayout::ImRowAction::markRead;
                             drawImBtn(geom.readBox, 87u + static_cast<unsigned>(row),
-                                      i18n::tr("island.card.im.btn.read", L"已读"), apple_hig::kSystemGreen,
-                                      hotAction == ActivityLayout::ImRowAction::markRead);
+                                      i18n::tr("island.card.im.btn.read", L"已读"), apple_hig::kSystemGreen, readHot,
+                                      readHot && frame.pressed == Control::imRowMarkRead, 1);
                         }
                     }
                 }
@@ -2868,11 +2913,11 @@ struct Renderer::Resources {
                                    row.missing ? apple_hig::kSystemRed : apple_hig::kTextSecondary, ea * 0.78f);
 
                     const Box rm = ActivityLayout::shelfChipRemoveBox(chip);
-                    ink->SetColor(ColorF(0xffffffu));
-                    ink->SetOpacity((hovered ? 0.76f : 0.38f) * ea);
-                    const float cx = rm.left + rm.width * 0.5f, cy = rm.top + rm.height * 0.5f;
-                    dc->DrawLine(Point2F(cx - 3.5f, cy - 3.5f), Point2F(cx + 3.5f, cy + 3.5f), ink.Get(), 1.3f);
-                    dc->DrawLine(Point2F(cx + 3.5f, cy - 3.5f), Point2F(cx - 3.5f, cy + 3.5f), ink.Get(), 1.3f);
+                    const bool rmHot = hovered && frame.hover == Control::shelfItemRemove;
+                    const bool rmPressed = hovered && frame.pressed == Control::shelfItemRemove;
+                    drawRowCloseGlyphButton(rm, rmHot, rmPressed, 0xffffffu, 0.16f, 0.28f, 9.f, hovered ? 0.76f : 0.38f,
+                                            0.96f, 1.0f, 3.5f, 1.3f, ea, origin,
+                                            rowButtonSpringKey(3, static_cast<int>(i), 0));
                 }
                 if (shelfMaxScroll > 0) {
                     const float trackTop = 40.f;
@@ -3149,33 +3194,23 @@ struct Renderer::Resources {
                 // Pin button
                 auto pinBox = ActivityLayout::clipboardPinBox(w, row);
                 const bool pinHot = hovered && frame.clipboardHoverAction == Control::clipboardPin;
-                if (pinHot || item.pinned) {
-                    ink->SetColor(ColorF(item.pinned ? 0xf59e0bu : 0xffffffu));
-                    ink->SetOpacity((item.pinned ? 0.22f : 0.14f) * ea);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(pinBox.left, pinBox.top, pinBox.left + pinBox.width,
-                                                               pinBox.top + pinBox.height),
-                                                         6.f, 6.f),
-                                             ink.Get());
-                }
-                drawCachedText(static_cast<unsigned>(55 + row * 2), item.pinned ? L"★" : L"☆", 11.5f,
-                               DWRITE_FONT_WEIGHT_SEMI_BOLD, pinBox.left, pinBox.top, pinBox.width, pinBox.height,
-                               DWRITE_TEXT_ALIGNMENT_CENTER, item.pinned ? 0xfbbf24u : (pinHot ? 0xffffffu : 0x8d97a6u),
-                               ea);
+                const bool pinPressed = pinHot && frame.pressed == Control::clipboardPin;
+                drawRowCapsuleButton(
+                    pinBox, static_cast<unsigned>(55 + row * 2), item.pinned ? L"★" : L"☆",
+                    item.pinned ? 0xf59e0bu : 0xffffffu, pinHot, pinPressed, ea, origin, rowButtonSpringKey(4, row, 0),
+                    island_interaction::ButtonPressSpring::kClosePressedScale, 11.5f, 6.f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    item.pinned ? 0xfbbf24u : (pinHot || pinPressed ? 0xffffffu : 0x8d97a6u), true,
+                    item.pinned ? 0.22f : 0.f, item.pinned ? 0.30f : 0.14f, item.pinned ? 0.36f : 0.24f);
 
                 // Delete button
                 auto delBox = ActivityLayout::clipboardDeleteBox(w, row);
                 const bool delHot = hovered && frame.clipboardHoverAction == Control::clipboardDelete;
-                if (delHot) {
-                    ink->SetColor(ColorF(0xef4444u));
-                    ink->SetOpacity(0.24f * ea);
-                    dc->FillRoundedRectangle(RoundedRect(RectF(delBox.left, delBox.top, delBox.left + delBox.width,
-                                                               delBox.top + delBox.height),
-                                                         6.f, 6.f),
-                                             ink.Get());
-                }
-                drawCachedText(static_cast<unsigned>(56 + row * 2), L"×", 13.f, DWRITE_FONT_WEIGHT_MEDIUM, delBox.left,
-                               delBox.top, delBox.width, delBox.height, DWRITE_TEXT_ALIGNMENT_CENTER,
-                               delHot ? 0xfca5a5u : 0x8d97a6u, ea);
+                const bool delPressed = delHot && frame.pressed == Control::clipboardDelete;
+                drawRowCapsuleButton(
+                    delBox, static_cast<unsigned>(56 + row * 2), L"×", 0xef4444u, delHot, delPressed, ea, origin,
+                    rowButtonSpringKey(4, row, 1), island_interaction::ButtonPressSpring::kClosePressedScale, 13.f, 6.f,
+                    DWRITE_FONT_WEIGHT_MEDIUM, delPressed ? 0xffffffu : (delHot ? 0xfca5a5u : 0x8d97a6u), true, 0.f,
+                    0.24f, 0.38f);
             }
 
             // Thin scrollbar when filtered items exceed visible rows

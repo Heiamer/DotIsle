@@ -901,6 +901,29 @@ struct Host {
     bool shelfDragOutPending = false;
     int pressedShelfChip = -1;
     bool pressedShelfRemove = false;
+    int pressedInboxRow = -1;
+    bool pressedInboxDismiss = false;
+    int pressedAiSessionRow = -1;
+    ActivityLayout::AiSessionRowAction pressedAiSessionAction = ActivityLayout::AiSessionRowAction::none;
+    int pressedImRow = -1;
+    ActivityLayout::ImRowAction pressedImAction = ActivityLayout::ImRowAction::none;
+    int pressedClipRow = -1;
+    Control pressedClipAction = Control::none;
+
+    static Control aiSessionActionControl(ActivityLayout::AiSessionRowAction act) noexcept {
+        switch (act) {
+        case ActivityLayout::AiSessionRowAction::approve:
+            return Control::aiSessionRowApprove;
+        case ActivityLayout::AiSessionRowAction::reject:
+            return Control::aiSessionRowReject;
+        case ActivityLayout::AiSessionRowAction::focus:
+            return Control::aiSessionRowFocus;
+        case ActivityLayout::AiSessionRowAction::dismiss:
+            return Control::aiSessionRowDismiss;
+        default:
+            return Control::none;
+        }
+    }
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
     float textScale = 1.f;
@@ -1127,7 +1150,7 @@ struct Host {
                     if (geom.hitTest(xpos, ypos) != ActivityLayout::ImRowAction::none) return true;
                 }
             }
-            if (card.card == Card::clipboard && xpos >= 18.f && xpos <= frame.width - 18.f &&
+            if (card.card == Card::clipboard && xpos >= 18.f && xpos <= frame.width - 16.f &&
                 ypos >= ActivityLayout::clipboardListTop &&
                 ypos < ActivityLayout::clipboardListTop +
                            ActivityLayout::clipboardVisibleRows * ActivityLayout::clipboardRowHeight) {
@@ -2434,7 +2457,7 @@ struct Host {
         for (unsigned i = 0; i < visible; ++i) {
             const Box chip = ActivityLayout::shelfChipBox(frame.width, frame.height, i, visible);
             if (chip.contains(xpos, ypos)) {
-                if (onRemove) *onRemove = ActivityLayout::shelfChipRemoveBox(chip).contains(xpos, ypos);
+                if (onRemove) *onRemove = ActivityLayout::shelfChipRemoveHitBox(chip).contains(xpos, ypos);
                 return start + static_cast<int>(i);
             }
         }
@@ -3117,6 +3140,7 @@ struct Host {
                     pressedShelfChip = chipIdx;
                     pressedShelfRemove = onRemove;
                     shelfDragOutPending = !onRemove;
+                    if (onRemove) frame.pressed = Control::shelfItemRemove;
                 } else if (hit == Control::shelfDragAll && !card.shelfRows.empty()) {
                     pressedShelfChip = -2;
                     shelfDragOutPending = true;
@@ -3176,7 +3200,8 @@ struct Host {
             frame.todoHoverRow = todoRowHit;
             dirty = true;
         }
-        int shelfChipHit = hitShelfChip(card, xpos, ypos);
+        bool shelfRemoveHit = false;
+        int shelfChipHit = hitShelfChip(card, xpos, ypos, &shelfRemoveHit);
         if (frame.shelfHoverChip != shelfChipHit) {
             frame.shelfHoverChip = shelfChipHit;
             dirty = true;
@@ -3184,13 +3209,13 @@ struct Host {
         int inboxRowHit = -1;
         bool inboxDismissHit = false;
         if (expandedReady && card.card == Card::inbox && !card.inboxRows.empty() && xpos >= 18 &&
-            xpos <= frame.width - 18 && ypos >= 40 && ypos < cardH - 32.f) {
+            xpos <= frame.width - 16 && ypos >= 40 && ypos < cardH - 32.f) {
             int row = static_cast<int>((ypos - 40.f) / 32.f);
             int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
             int start = std::clamp(frame.inboxScroll, 0, maxScroll);
             if (row >= 0 && row < 3 && start + row < static_cast<int>(card.inboxRows.size())) {
                 inboxRowHit = row;
-                inboxDismissHit = ActivityLayout::inboxRowDismissBox(frame.width, row).contains(xpos, ypos);
+                inboxDismissHit = ActivityLayout::inboxRowDismissHitBox(frame.width, row).contains(xpos, ypos);
             }
         }
         if (frame.inboxHoverRow != inboxRowHit || frame.inboxHoverDismiss != inboxDismissHit) {
@@ -3223,6 +3248,7 @@ struct Host {
         }
         int imRowHit = -1;
         auto imActionHit = ActivityLayout::ImRowAction::none;
+        bool imFocusBtnHit = false;
         if (expandedReady && card.card == Card::im && !card.imRows.empty()) {
             int maxScroll = std::max(0, static_cast<int>(card.imRows.size()) - 3);
             int start = std::clamp(frame.imScroll, 0, maxScroll);
@@ -3234,6 +3260,8 @@ struct Host {
                 if (act != ActivityLayout::ImRowAction::none) {
                     imRowHit = row;
                     imActionHit = act;
+                    imFocusBtnHit =
+                        (act == ActivityLayout::ImRowAction::focus) && geom.focusHitBox.contains(xpos, ypos);
                     break;
                 }
             }
@@ -3250,16 +3278,16 @@ struct Host {
             int total = static_cast<int>(filtered.size());
             int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
             int start = std::clamp(frame.clipboardScroll, 0, maxScroll);
-            if (xpos >= 18.f && xpos <= frame.width - 18.f && ypos >= ActivityLayout::clipboardListTop &&
+            if (xpos >= 18.f && xpos <= frame.width - 16.f && ypos >= ActivityLayout::clipboardListTop &&
                 ypos < ActivityLayout::clipboardListTop +
                            ActivityLayout::clipboardVisibleRows * ActivityLayout::clipboardRowHeight) {
                 int row =
                     static_cast<int>((ypos - ActivityLayout::clipboardListTop) / ActivityLayout::clipboardRowHeight);
                 if (row >= 0 && row < ActivityLayout::clipboardVisibleRows && start + row < total) {
                     clipRowHit = row;
-                    if (ActivityLayout::clipboardPinBox(frame.width, row).contains(xpos, ypos))
+                    if (ActivityLayout::clipboardPinHitBox(frame.width, row).contains(xpos, ypos))
                         clipActionHit = Control::clipboardPin;
-                    else if (ActivityLayout::clipboardDeleteBox(frame.width, row).contains(xpos, ypos))
+                    else if (ActivityLayout::clipboardDeleteHitBox(frame.width, row).contains(xpos, ypos))
                         clipActionHit = Control::clipboardDelete;
                 }
             }
@@ -3268,6 +3296,67 @@ struct Host {
             frame.clipboardHoverRow = clipRowHit;
             frame.clipboardHoverAction = clipActionHit;
             dirty = true;
+        }
+        if (message == WM_LBUTTONDOWN) {
+            pressedInboxRow = -1;
+            pressedInboxDismiss = false;
+            pressedAiSessionRow = -1;
+            pressedAiSessionAction = ActivityLayout::AiSessionRowAction::none;
+            pressedImRow = -1;
+            pressedImAction = ActivityLayout::ImRowAction::none;
+            pressedClipRow = -1;
+            pressedClipAction = Control::none;
+            if (hit == Control::surface) {
+                if (inboxRowHit >= 0 && inboxDismissHit) {
+                    pressedInboxRow = inboxRowHit;
+                    pressedInboxDismiss = true;
+                    frame.pressed = Control::inboxRowDismiss;
+                } else if (aiSessionRowHit >= 0 && aiSessionActionHit != ActivityLayout::AiSessionRowAction::none &&
+                           aiSessionActionHit != ActivityLayout::AiSessionRowAction::ack) {
+                    pressedAiSessionRow = aiSessionRowHit;
+                    pressedAiSessionAction = aiSessionActionHit;
+                    frame.pressed = aiSessionActionControl(aiSessionActionHit);
+                } else if (imRowHit >= 0 && (imActionHit == ActivityLayout::ImRowAction::markRead || imFocusBtnHit)) {
+                    pressedImRow = imRowHit;
+                    pressedImAction = imActionHit;
+                    frame.pressed = (imActionHit == ActivityLayout::ImRowAction::markRead) ? Control::imRowMarkRead
+                                                                                           : Control::imRowFocus;
+                } else if (clipRowHit >= 0 &&
+                           (clipActionHit == Control::clipboardPin || clipActionHit == Control::clipboardDelete)) {
+                    pressedClipRow = clipRowHit;
+                    pressedClipAction = clipActionHit;
+                    frame.pressed = clipActionHit;
+                }
+            }
+        } else if (message == WM_MOUSEMOVE && GetCapture() == window) {
+            Control nextPressed = frame.pressed;
+            if (pressedShelfChip >= 0 && pressedShelfRemove) {
+                nextPressed =
+                    (shelfChipHit == pressedShelfChip && shelfRemoveHit) ? Control::shelfItemRemove : Control::none;
+            } else if (pressedInboxRow >= 0 && pressedInboxDismiss) {
+                nextPressed =
+                    (inboxRowHit == pressedInboxRow && inboxDismissHit) ? Control::inboxRowDismiss : Control::none;
+            } else if (pressedAiSessionRow >= 0) {
+                nextPressed = (aiSessionRowHit == pressedAiSessionRow && aiSessionActionHit == pressedAiSessionAction)
+                                  ? aiSessionActionControl(pressedAiSessionAction)
+                                  : Control::none;
+            } else if (pressedImRow >= 0) {
+                const bool stillOnImBtn = (imRowHit == pressedImRow) &&
+                                          ((pressedImAction == ActivityLayout::ImRowAction::markRead &&
+                                            imActionHit == ActivityLayout::ImRowAction::markRead) ||
+                                           (pressedImAction == ActivityLayout::ImRowAction::focus && imFocusBtnHit));
+                nextPressed = stillOnImBtn
+                                  ? ((pressedImAction == ActivityLayout::ImRowAction::markRead) ? Control::imRowMarkRead
+                                                                                                : Control::imRowFocus)
+                                  : Control::none;
+            } else if (pressedClipRow >= 0) {
+                nextPressed = (clipRowHit == pressedClipRow && clipActionHit == pressedClipAction) ? pressedClipAction
+                                                                                                   : Control::none;
+            }
+            if (nextPressed != frame.pressed) {
+                frame.pressed = nextPressed;
+                dirty = true;
+            }
         }
         if (shelfDragOutPending && GetCapture() == window && message == WM_MOUSEMOVE) {
             POINT cursor{GET_X_LPARAM(param), GET_Y_LPARAM(param)};
@@ -3361,17 +3450,21 @@ struct Host {
                 return;
             }
         }
-        if (frame.hover != hit) {
+        const Control hoverTarget = (expandedReady && card.card == Card::shelf && shelfChipHit >= 0 && shelfRemoveHit &&
+                                     hit == Control::surface)
+                                        ? Control::shelfItemRemove
+                                        : hit;
+        if (frame.hover != hoverTarget) {
             TRACKMOUSEEVENT trackMouse{sizeof(trackMouse), TME_LEAVE, window, 0};
             TrackMouseEvent(&trackMouse);
             hoverLeaving = false;
-            frame.hover = hit;
-            if (hit == Control::audio) audio(0, false);
+            frame.hover = hoverTarget;
+            if (hoverTarget == Control::audio) audio(0, false);
             dirty = true;
             const bool allowHover = card.hoverExpand &&
                                     card.persistent.expandTrigger == persistent::ExpandTrigger::Hover &&
                                     settings.tier == 0 && frame.pressed == Control::none;
-            if (message == WM_MOUSEMOVE && hit == Control::surface && allowHover) {
+            if (message == WM_MOUSEMOVE && hoverTarget == Control::surface && allowHover) {
                 hoverEntering = true;
                 hoverEnterAt = Clock::now();
             }
@@ -3388,11 +3481,80 @@ struct Host {
         auto pressedAction = std::exchange(pressedPluginAction, std::wstring{});
         const bool wasShelfRemove = std::exchange(pressedShelfRemove, false);
         const int wasShelfChip = std::exchange(pressedShelfChip, -1);
+        const int wasInboxRow = std::exchange(pressedInboxRow, -1);
+        const bool wasInboxDismiss = std::exchange(pressedInboxDismiss, false);
+        const int wasAiSessionRow = std::exchange(pressedAiSessionRow, -1);
+        const auto wasAiSessionAction = std::exchange(pressedAiSessionAction, ActivityLayout::AiSessionRowAction::none);
+        const int wasImRow = std::exchange(pressedImRow, -1);
+        const auto wasImAction = std::exchange(pressedImAction, ActivityLayout::ImRowAction::none);
+        const int wasClipRow = std::exchange(pressedClipRow, -1);
+        const Control wasClipAction = std::exchange(pressedClipAction, Control::none);
         shelfDragOutPending = false;
         const bool wasActionMenu = std::exchange(pressedActionMenu, false);
         frame.pressed = Control::none;
         ReleaseCapture();
         dirty = true;
+        if (wasInboxRow >= 0 && wasInboxDismiss) {
+            if (card.card == Card::inbox && inboxRowHit == wasInboxRow && inboxDismissHit) {
+                const int maxScroll = std::max(0, static_cast<int>(card.inboxRows.size()) - 3);
+                const int start = std::clamp(frame.inboxScroll, 0, maxScroll);
+                if (start + wasInboxRow < static_cast<int>(card.inboxRows.size())) {
+                    settings.send(L"historyDismiss", card.inboxRows[static_cast<size_t>(start + wasInboxRow)].id);
+                }
+            }
+            return;
+        }
+        if (wasAiSessionRow >= 0 && wasAiSessionAction != ActivityLayout::AiSessionRowAction::none &&
+            wasAiSessionAction != ActivityLayout::AiSessionRowAction::ack) {
+            if (card.card == Card::aiSession && aiSessionRowHit == wasAiSessionRow &&
+                aiSessionActionHit == wasAiSessionAction) {
+                const int maxScroll = std::max(0, static_cast<int>(card.aiSessionRows.size()) - 3);
+                const int start = std::clamp(frame.aiSessionScroll, 0, maxScroll);
+                if (start + wasAiSessionRow < static_cast<int>(card.aiSessionRows.size())) {
+                    const auto& row = card.aiSessionRows[static_cast<size_t>(start + wasAiSessionRow)];
+                    if (wasAiSessionAction == ActivityLayout::AiSessionRowAction::approve)
+                        settings.send(L"aiSessionApprove", row.id);
+                    else if (wasAiSessionAction == ActivityLayout::AiSessionRowAction::reject)
+                        settings.send(L"aiSessionReject", row.id);
+                    else if (wasAiSessionAction == ActivityLayout::AiSessionRowAction::focus)
+                        settings.send(L"aiSessionFocus", row.id);
+                    else if (wasAiSessionAction == ActivityLayout::AiSessionRowAction::dismiss)
+                        settings.send(L"aiSessionDismiss", row.id);
+                }
+            }
+            return;
+        }
+        if (wasImRow >= 0 && wasImAction != ActivityLayout::ImRowAction::none) {
+            const bool matchedRelease = (card.card == Card::im && imRowHit == wasImRow) &&
+                                        ((wasImAction == ActivityLayout::ImRowAction::markRead &&
+                                          imActionHit == ActivityLayout::ImRowAction::markRead) ||
+                                         (wasImAction == ActivityLayout::ImRowAction::focus && imFocusBtnHit));
+            if (matchedRelease) {
+                const int maxScroll = std::max(0, static_cast<int>(card.imRows.size()) - 3);
+                const int start = std::clamp(frame.imScroll, 0, maxScroll);
+                if (start + wasImRow < static_cast<int>(card.imRows.size())) {
+                    const auto& row = card.imRows[static_cast<size_t>(start + wasImRow)];
+                    settings.send(wasImAction == ActivityLayout::ImRowAction::markRead ? L"imMarkRead"
+                                                                                       : L"imFocusWindow",
+                                  row.id);
+                }
+            }
+            return;
+        }
+        if (wasClipRow >= 0 && (wasClipAction == Control::clipboardPin || wasClipAction == Control::clipboardDelete)) {
+            if (card.card == Card::clipboard && clipRowHit == wasClipRow && clipActionHit == wasClipAction) {
+                const auto filtered = filteredClipboardIndices();
+                const int total = static_cast<int>(filtered.size());
+                const int maxScroll = std::max(0, total - ActivityLayout::clipboardVisibleRows);
+                const int start = std::clamp(frame.clipboardScroll, 0, maxScroll);
+                if (start + wasClipRow < total) {
+                    const auto& row = card.clipboardRows[filtered[static_cast<size_t>(start + wasClipRow)]];
+                    settings.send(wasClipAction == Control::clipboardPin ? L"clipboardPin" : L"clipboardDelete",
+                                  row.id);
+                }
+            }
+            return;
+        }
         if (card.card == Card::shelf && settings.tier == 2 && wasShelfChip >= 0 &&
             static_cast<size_t>(wasShelfChip) < card.shelfRows.size()) {
             bool onRemove = false;
@@ -4214,6 +4376,14 @@ struct Host {
                 host->shelfDragOutPending = false;
                 host->pressedShelfChip = -1;
                 host->pressedShelfRemove = false;
+                host->pressedInboxRow = -1;
+                host->pressedInboxDismiss = false;
+                host->pressedAiSessionRow = -1;
+                host->pressedAiSessionAction = ActivityLayout::AiSessionRowAction::none;
+                host->pressedImRow = -1;
+                host->pressedImAction = ActivityLayout::ImRowAction::none;
+                host->pressedClipRow = -1;
+                host->pressedClipAction = Control::none;
                 host->pressedStripTile.clear();
                 host->pressedStripExpandable = false;
                 host->pressedPluginAction.clear();

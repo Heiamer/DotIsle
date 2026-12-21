@@ -319,21 +319,32 @@ void testExpandedActivityCardsInvariants(const std::filesystem::path& repoRoot) 
                 card.card = island::Card::inbox;
                 card.inboxRows.resize(3);
                 const float h = island::ActivityLayout::expandedHeight(card);
+                const auto closeHit = island::ActivityLayout::closeHitBox(w, pillsRunning);
                 const auto markAll = island::ActivityLayout::inboxMarkAllBox(w, pillsRunning);
+                const auto markAllHit = island::ActivityLayout::inboxMarkAllHitBox(w, pillsRunning);
                 const auto footer = island::ActivityLayout::inboxFooterBox(w, h, pillsRunning);
+                const auto footerHit = island::ActivityLayout::inboxFooterHitBox(w, h, pillsRunning);
                 const island::Box titleSlot{18.f, 12.f, std::max(0.f, markAll.left - 24.f), 22.f};
+                verifyMinHitTarget(baseTag + " inbox", "markAllHit", markAllHit);
+                verifyMinHitTarget(baseTag + " inbox", "footerHit", footerHit);
                 std::vector<NamedBox> boxes{
                     {"title", titleSlot}, {"markAll", markAll}, {"close", closeVis}, {"footer", footer}};
+                std::vector<NamedBox> hitBoxes{
+                    {"markAllHit", markAllHit}, {"closeHit", closeHit}, {"footerHit", footerHit}};
                 for (int r = 0; r < 3; ++r) {
                     const auto dismiss = island::ActivityLayout::inboxRowDismissBox(w, r);
+                    const auto dismissHit = island::ActivityLayout::inboxRowDismissHitBox(w, r);
+                    verifyMinHitTarget(baseTag + " inbox", "rowDismissHit_" + std::to_string(r), dismissHit);
                     const island::Box rowText{18.f, 40.f + static_cast<float>(r) * 32.f + 4.f,
                                               std::max(0.f, dismiss.left - 24.f), 24.f};
                     boxes.push_back({"rowText_" + std::to_string(r), rowText});
                     boxes.push_back({"rowDismiss_" + std::to_string(r), dismiss});
+                    hitBoxes.push_back({"rowDismissHit_" + std::to_string(r), dismissHit});
                 }
                 verifyHorizontalPositiveGaps(baseTag + " inboxHeader",
                                              {{"title", titleSlot}, {"markAll", markAll}, {"close", closeVis}});
                 verifyContainerAndNoOverlap(baseTag + " inbox", w, h, boxes);
+                verifyContainerAndNoOverlap(baseTag + " inboxHits", w, h, hitBoxes);
             }
 
             // 3c. Clipboard card (running & paused)
@@ -343,18 +354,29 @@ void testExpandedActivityCardsInvariants(const std::filesystem::path& repoRoot) 
                 card.card = island::Card::clipboard;
                 card.clipboardRows.resize(3);
                 const float h = island::ActivityLayout::expandedHeight(card);
+                const auto closeHit = island::ActivityLayout::closeHitBox(w, pm);
                 const auto pauseBox = island::ActivityLayout::clipboardPauseBox(w, pm);
+                const auto pauseHit = island::ActivityLayout::clipboardPauseHitBox(w, pm);
                 const auto clearBox = island::ActivityLayout::clipboardClearBox(w, pm);
+                const auto clearHit = island::ActivityLayout::clipboardClearHitBox(w, pm);
                 const auto searchBox = island::ActivityLayout::clipboardSearchBox(w);
+                verifyMinHitTarget(baseTag + " clipboard", "pauseHit", pauseHit);
+                verifyMinHitTarget(baseTag + " clipboard", "clearHit", clearHit);
                 const island::Box titleSlot{18.f, 12.f, std::max(0.f, pauseBox.left - 24.f), 22.f};
                 std::vector<NamedBox> boxes{{"title", titleSlot},
                                             {"pause", pauseBox},
                                             {"clear", clearBox},
                                             {"close", closeVis},
                                             {"search", searchBox}};
+                std::vector<NamedBox> hitBoxes{
+                    {"pauseHit", pauseHit}, {"clearHit", clearHit}, {"closeHit", closeHit}, {"search", searchBox}};
                 for (int r = 0; r < island::ActivityLayout::clipboardVisibleRows; ++r) {
                     const auto pin = island::ActivityLayout::clipboardPinBox(w, r);
                     const auto del = island::ActivityLayout::clipboardDeleteBox(w, r);
+                    const auto pinHit = island::ActivityLayout::clipboardPinHitBox(w, r);
+                    const auto delHit = island::ActivityLayout::clipboardDeleteHitBox(w, r);
+                    verifyMinHitTarget(baseTag + " clipboard", "pinHit_" + std::to_string(r), pinHit);
+                    verifyMinHitTarget(baseTag + " clipboard", "delHit_" + std::to_string(r), delHit);
                     const island::Box rowText{18.f,
                                               island::ActivityLayout::clipboardListTop +
                                                   static_cast<float>(r) * island::ActivityLayout::clipboardRowHeight +
@@ -365,11 +387,15 @@ void testExpandedActivityCardsInvariants(const std::filesystem::path& repoRoot) 
                     boxes.push_back({"rowText_" + std::to_string(r), rowText});
                     boxes.push_back({"pin_" + std::to_string(r), pin});
                     boxes.push_back({"del_" + std::to_string(r), del});
+                    hitBoxes.push_back({"pinHit_" + std::to_string(r), pinHit});
+                    hitBoxes.push_back({"delHit_" + std::to_string(r), delHit});
                 }
                 verifyHorizontalPositiveGaps(
                     baseTag + " clipboardHeader",
                     {{"title", titleSlot}, {"pause", pauseBox}, {"clear", clearBox}, {"close", closeVis}});
                 verifyContainerAndNoOverlap(baseTag + " clipboard(paused=" + std::to_string(paused) + ")", w, h, boxes);
+                verifyContainerAndNoOverlap(baseTag + " clipboardHits(paused=" + std::to_string(paused) + ")", w, h,
+                                            hitBoxes);
             }
 
             // 3d. Shelf card (1..4 chips)
@@ -385,16 +411,26 @@ void testExpandedActivityCardsInvariants(const std::filesystem::path& repoRoot) 
                 verifyMinHitTarget(baseTag + " shelf", "clear", btns[1].second);
                 verifyHorizontalPositiveGaps(baseTag + " shelfButtons",
                                              {{"dragAll", btns[0].second}, {"clear", btns[1].second}});
+                std::vector<NamedBox> removeHitBoxes;
                 for (unsigned i = 0; i < chipCount; ++i) {
                     const auto chip = island::ActivityLayout::shelfChipBox(w, h, i, chipCount);
                     const auto rem = island::ActivityLayout::shelfChipRemoveBox(chip);
+                    const auto remHit = island::ActivityLayout::shelfChipRemoveHitBox(chip);
+                    verifyMinHitTarget(baseTag + " shelf", "chipRemoveHit_" + std::to_string(i), remHit);
                     CHECK_MSG(isPositiveBox(rem) && rem.left >= chip.left &&
                                   rem.left + rem.width <= chip.left + chip.width && rem.top >= chip.top &&
                                   rem.top + rem.height <= chip.top + chip.height,
                               baseTag + " shelf chip remove button inside chip");
+                    CHECK_MSG(isPositiveBox(remHit) && remHit.left >= chip.left &&
+                                  remHit.left + remHit.width <= chip.left + chip.width && remHit.top >= chip.top &&
+                                  remHit.top + remHit.height <= chip.top + chip.height,
+                              baseTag + " shelf chip inflated remove hit box inside chip");
                     boxes.push_back({"chip_" + std::to_string(i), chip});
+                    removeHitBoxes.push_back({"remHit_" + std::to_string(i), remHit});
                 }
                 verifyContainerAndNoOverlap(baseTag + " shelf(n=" + std::to_string(chipCount) + ")", w, h, boxes);
+                verifyContainerAndNoOverlap(baseTag + " shelfRemoveHits(n=" + std::to_string(chipCount) + ")", w, h,
+                                            removeHitBoxes);
             }
 
             // 3e. Calendar reminder / Extension card (1..3 buttons)
@@ -430,15 +466,50 @@ void testExpandedActivityCardsInvariants(const std::filesystem::path& repoRoot) 
                 verifyMinHitTarget(baseTag + " aiSession", "footer1", footerBtns[1]);
                 std::vector<NamedBox> boxes{
                     {"close", closeVis}, {"footer0", footerBtns[0]}, {"footer1", footerBtns[1]}};
+                std::vector<NamedBox> hitBoxes{{"closeHit", island::ActivityLayout::closeHitBox(w, pillsRunning)},
+                                               {"footer0", footerBtns[0]},
+                                               {"footer1", footerBtns[1]}};
                 for (int r = 0; r < 2; ++r) {
                     const auto g =
                         island::ActivityLayout::aiSessionRowGeometry(w, r, awaitingApproval, true, pillsRunning);
                     const island::Box textSlot{g.rowBox.left + 20.f, g.rowBox.top + 4.f, g.textMaxWidth, 20.f};
                     std::vector<NamedBox> rowItems{{"text", textSlot}};
-                    if (g.approveBox.width > 0.f) rowItems.push_back({"approve", g.approveBox});
-                    if (g.rejectBox.width > 0.f) rowItems.push_back({"reject", g.rejectBox});
-                    if (g.focusBox.width > 0.f) rowItems.push_back({"focus", g.focusBox});
-                    if (g.dismissBox.width > 0.f) rowItems.push_back({"dismiss", g.dismissBox});
+                    if (g.approveBox.width > 0.f) {
+                        rowItems.push_back({"approve", g.approveBox});
+                        verifyMinHitTarget(baseTag + " aiSession", "r" + std::to_string(r) + "_approveHit",
+                                           g.approveHitBox);
+                        hitBoxes.push_back({"r" + std::to_string(r) + "_approveHit", g.approveHitBox});
+                        CHECK_MSG(g.hitTest(g.approveHitBox.left + 0.5f, g.approveHitBox.top + 0.5f) ==
+                                      island::ActivityLayout::AiSessionRowAction::approve,
+                                  baseTag + " aiSession approveHitBox edge hit");
+                    }
+                    if (g.rejectBox.width > 0.f) {
+                        rowItems.push_back({"reject", g.rejectBox});
+                        verifyMinHitTarget(baseTag + " aiSession", "r" + std::to_string(r) + "_rejectHit",
+                                           g.rejectHitBox);
+                        hitBoxes.push_back({"r" + std::to_string(r) + "_rejectHit", g.rejectHitBox});
+                        CHECK_MSG(g.hitTest(g.rejectHitBox.left + 0.5f, g.rejectHitBox.top + 0.5f) ==
+                                      island::ActivityLayout::AiSessionRowAction::reject,
+                                  baseTag + " aiSession rejectHitBox edge hit");
+                    }
+                    if (g.focusBox.width > 0.f) {
+                        rowItems.push_back({"focus", g.focusBox});
+                        verifyMinHitTarget(baseTag + " aiSession", "r" + std::to_string(r) + "_focusHit",
+                                           g.focusHitBox);
+                        hitBoxes.push_back({"r" + std::to_string(r) + "_focusHit", g.focusHitBox});
+                        CHECK_MSG(g.hitTest(g.focusHitBox.left + 0.5f, g.focusHitBox.top + 0.5f) ==
+                                      island::ActivityLayout::AiSessionRowAction::focus,
+                                  baseTag + " aiSession focusHitBox edge hit");
+                    }
+                    if (g.dismissBox.width > 0.f) {
+                        rowItems.push_back({"dismiss", g.dismissBox});
+                        verifyMinHitTarget(baseTag + " aiSession", "r" + std::to_string(r) + "_dismissHit",
+                                           g.dismissHitBox);
+                        hitBoxes.push_back({"r" + std::to_string(r) + "_dismissHit", g.dismissHitBox});
+                        CHECK_MSG(g.hitTest(g.dismissHitBox.left + 0.5f, g.dismissHitBox.top + 0.5f) ==
+                                      island::ActivityLayout::AiSessionRowAction::dismiss,
+                                  baseTag + " aiSession dismissHitBox edge hit");
+                    }
                     verifyHorizontalPositiveGaps(baseTag + " aiRow" + std::to_string(r), rowItems);
                     for (const auto& item : rowItems) {
                         boxes.push_back({"r" + std::to_string(r) + "_" + item.name, item.box});
@@ -446,6 +517,8 @@ void testExpandedActivityCardsInvariants(const std::filesystem::path& repoRoot) 
                 }
                 verifyContainerAndNoOverlap(baseTag + " aiSession(appr=" + std::to_string(awaitingApproval) + ")", w, h,
                                             boxes);
+                verifyContainerAndNoOverlap(baseTag + " aiSessionHits(appr=" + std::to_string(awaitingApproval) + ")",
+                                            w, h, hitBoxes);
             }
 
             // 3g. IM card
@@ -457,16 +530,30 @@ void testExpandedActivityCardsInvariants(const std::filesystem::path& repoRoot) 
                 const auto footerBtns = island::ActivityLayout::coreTwoButtons(w, h);
                 std::vector<NamedBox> boxes{
                     {"close", closeVis}, {"footer0", footerBtns[0]}, {"footer1", footerBtns[1]}};
+                std::vector<NamedBox> hitBoxes{{"closeHit", island::ActivityLayout::closeHitBox(w, pillsRunning)},
+                                               {"footer0", footerBtns[0]},
+                                               {"footer1", footerBtns[1]}};
                 for (int r = 0; r < 2; ++r) {
                     const auto g = island::ActivityLayout::imRowGeometry(w, r, true, pillsRunning);
+                    verifyMinHitTarget(baseTag + " im", "r" + std::to_string(r) + "_focusHit", g.focusHitBox);
+                    verifyMinHitTarget(baseTag + " im", "r" + std::to_string(r) + "_readHit", g.readHitBox);
+                    CHECK_MSG(g.hitTest(g.focusHitBox.left + 0.5f, g.focusHitBox.top + 0.5f) ==
+                                  island::ActivityLayout::ImRowAction::focus,
+                              baseTag + " im focusHitBox edge hit");
+                    CHECK_MSG(g.hitTest(g.readHitBox.left + 0.5f, g.readHitBox.top + 0.5f) ==
+                                  island::ActivityLayout::ImRowAction::markRead,
+                              baseTag + " im readHitBox edge hit");
                     const island::Box textSlot{g.rowBox.left + 20.f, g.rowBox.top + 4.f, g.textMaxWidth, 20.f};
                     verifyHorizontalPositiveGaps(baseTag + " imRow" + std::to_string(r),
                                                  {{"text", textSlot}, {"focus", g.focusBox}, {"read", g.readBox}});
                     boxes.push_back({"r" + std::to_string(r) + "_text", textSlot});
                     boxes.push_back({"r" + std::to_string(r) + "_focus", g.focusBox});
                     boxes.push_back({"r" + std::to_string(r) + "_read", g.readBox});
+                    hitBoxes.push_back({"r" + std::to_string(r) + "_focusHit", g.focusHitBox});
+                    hitBoxes.push_back({"r" + std::to_string(r) + "_readHit", g.readHitBox});
                 }
                 verifyContainerAndNoOverlap(baseTag + " im", w, h, boxes);
+                verifyContainerAndNoOverlap(baseTag + " imHits", w, h, hitBoxes);
             }
 
             // 3h. Timer, Quota, and Clock cards
@@ -533,15 +620,28 @@ void testOverlayLayoutsInvariants(const std::filesystem::path& repoRoot) {
             if (hasStatus) {
                 boxes.push_back({"status", fromOverlayRect(qb.statusRect)});
             }
+            verifyMinHitTarget(ctx, "closeHit", fromOverlayRect(qb.closeBtnHitRect()));
             verifyMinHitTarget(ctx, "input", fromOverlayRect(qb.inputRect));
             verifyMinHitTarget(ctx, "cancel", fromOverlayRect(qb.cancelBtnRect));
             verifyMinHitTarget(ctx, "submit", fromOverlayRect(qb.submitBtnRect));
+            CHECK_MSG(std::fabs(qb.closeBtnRect.width() - 22.f) < 0.01f &&
+                          std::fabs(qb.closeBtnRect.height() - 22.f) < 0.01f,
+                      ctx + " closeBtnRect visual footprint stays 22x22 DIP");
+            CHECK_MSG(qb.hitTest(qb.closeBtnRect.left - 0.5f, qb.closeBtnRect.top - 0.5f) ==
+                          island::quick_bar::HitTarget::CloseButton,
+                      ctx + " hitTest accepts off-center click inside inflated 24x24 closeBtnHitRect");
             verifyHorizontalPositiveGaps(ctx + " header", {{"header", fromOverlayRect(qb.headerRect)},
                                                            {"close", fromOverlayRect(qb.closeBtnRect)}});
+            verifyHorizontalPositiveGaps(ctx + " headerHits", {{"header", fromOverlayRect(qb.headerRect)},
+                                                               {"closeHit", fromOverlayRect(qb.closeBtnHitRect())}});
             verifyHorizontalPositiveGaps(ctx + " footer", {{"hint", fromOverlayRect(qb.hintRect)},
                                                            {"cancel", fromOverlayRect(qb.cancelBtnRect)},
                                                            {"submit", fromOverlayRect(qb.submitBtnRect)}});
             verifyContainerAndNoOverlap(ctx, qb.widthDip, qb.heightDip, boxes);
+            verifyContainerAndNoOverlap(ctx + " closeHit", qb.widthDip, qb.heightDip,
+                                        {{"header", fromOverlayRect(qb.headerRect)},
+                                         {"closeHit", fromOverlayRect(qb.closeBtnHitRect())},
+                                         {"input", fromOverlayRect(qb.inputRect)}});
         }
 
         // Floating menus (shelf, tray, island action)
