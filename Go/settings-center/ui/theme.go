@@ -108,9 +108,14 @@ func resolveSettingsDark(p *prefs.Preferences, settings map[string]any, settings
 }
 
 // BuildPalette resolves the control center's own appearance and accent source.
-func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any) Palette {
+// Optional osHighContrast flags (from c.Preferences().HighContrast) are ORed
+// with settings["DynamicColorHighContrast"].
+func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any, osHighContrast ...bool) Palette {
 	dark := resolveSettingsDark(p, settings, state["settingsDark"])
 	high, _ := settings["DynamicColorHighContrast"].(bool)
+	for _, hc := range osHighContrast {
+		high = high || hc
+	}
 	s := fallbackScheme(dark)
 	dynamic, _ := settings["ControlCenterDynamicColorEnabled"].(bool)
 	if dynamic {

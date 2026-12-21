@@ -29,29 +29,19 @@ type tokens60 struct {
 	blue, onBlue                                              uint32
 	focus, water, green, orange, red, music                   uint32
 	border, hover, rowActive, switchOff                       uint32
-	dark, reducedMotion                                       bool
+	dark, highContrast, reducedMotion                         bool
 	spec                                                      themes.Palette60
 }
 
 func theme60(p *Palette) tokens60 {
 	spec := themes.Tokens60(p.Dark)
-	border := uint32(0xEBEBEB)
-	hover := uint32(0xF0F0F0)
-	rowActive := uint32(0xF0F7FD)
-	if !spec.Dark {
-		// The B–E frames composite their black labels and sidebar over white.
-		spec.BgCanvas, spec.BgSidebar = 0xFFFFFF, 0xF7F7F7
-		spec.BgInset, spec.BgControl = 0xF0F0F0, 0xE5E5E5
-		spec.TextPrimary, spec.TextSecondary, spec.TextTertiary = 0x262626, 0x7F7F7F, 0x999999
-		spec.BorderSurface = themes.AlphaColor60{RGB: 0x000000, Alpha: .08}
-		spec.Divider = themes.AlphaColor60{RGB: 0x000000, Alpha: .05}
+	if p.HighContrast {
+		spec = themes.HighContrastTokens60(p.Dark)
 	}
-	if spec.Dark {
-		border = 0x2A2B31
-		hover = 0x26282E
-		rowActive = 0x1D2D44
-	}
-	if p.DynamicColor || p.HighContrast {
+	border := mix(spec.BgSurface, spec.BorderSurface.RGB, spec.BorderSurface.Alpha)
+	hover := mix(spec.BgSurface, spec.BgRowHover.RGB, spec.BgRowHover.Alpha)
+	rowActive := mix(spec.BgSurface, spec.BgRowActive.RGB, spec.BgRowActive.Alpha)
+	if p.DynamicColor && !p.HighContrast {
 		s := p.Scheme
 		spec.BgCanvas, spec.BgSidebar, spec.BgSurface = s.Surface, s.Container, s.Container
 		spec.BgInset, spec.BgControl, spec.BgControlSelected = s.High, s.SecondaryContainer, s.PrimaryContainer
@@ -61,9 +51,6 @@ func theme60(p *Palette) tokens60 {
 		spec.BorderSurface = themes.AlphaColor60{RGB: s.OutlineVariant, Alpha: 1}
 		spec.Divider = spec.BorderSurface
 		border, hover, rowActive = s.OutlineVariant, s.High, s.PrimaryContainer
-		if p.HighContrast {
-			spec.HasSurfaceShadow = false
-		}
 	}
 	return tokens60{
 		canvas:          spec.BgCanvas,
@@ -88,6 +75,7 @@ func theme60(p *Palette) tokens60 {
 		rowActive:       rowActive,
 		switchOff:       spec.SwitchTrackOff,
 		dark:            spec.Dark,
+		highContrast:    p.HighContrast,
 		reducedMotion:   p.ReducedMotion,
 		spec:            spec,
 	}
@@ -104,10 +92,12 @@ func (a *App) view60(c *ui.Context) {
 		a.loadOverview()
 	}
 	a.loadCenterLayout()
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	osPrefs := c.Preferences()
+	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State, osPrefs.HighContrast)
 	a.syncBackdropTheme()
 	pal := &a.Palette
-	pal.ReducedMotion = pal.ReducedMotion || c.Preferences().ReduceMotion
+	pal.ReducedMotion = pal.ReducedMotion || osPrefs.ReduceMotion
+	pal.HighContrast = pal.HighContrast || osPrefs.HighContrast
 	t := theme60(pal)
 	s := &pal.Scheme
 	w, h := c.Size()
@@ -228,17 +218,19 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(13).Top(sponsorY).Width(174).Height(34).
 		Radius(10).Label("前往爱发电赞助支持点屿").Cursor(ui.CursorPointer)
 	if t.dark {
-		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(0xFFFFFF, 0.08))
+		sponsorBtn.Background(Col(t.control)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	} else {
-		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-			Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+		if t.spec.HasSurfaceShadow {
+			sponsorBtn.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+		}
 	}
 	if sponsorBtn.Clicked() {
 		_ = quotaOpenLogin("https://afdian.com/a/Dotisle")
 	}
 	sponsorBtn.Children(func() {
 		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(34).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
+			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(t.red)).IgnoreInput(true)
 		})
 		ui.Box(c).Absolute().Left(36).Top(0).Width(96).Height(34).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
 			ui.Text(c, "赞助支持").FontSize(13).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
@@ -262,9 +254,14 @@ func (a *App) navItems60(c *ui.Context, t *tokens60, items []navItem60, y float3
 		if selected {
 			if t.dark {
 				btn.Background(Col(t.control))
+				if t.highContrast {
+					btn.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+				}
 			} else {
-				btn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-					Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+				btn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+				if t.spec.HasSurfaceShadow {
+					btn.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSurface.RGB, t.spec.ShadowSurface.Alpha))
+				}
 			}
 		} else {
 			btn.Background(ui.Transparent)
@@ -400,12 +397,11 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 }
 
 func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
-	caption60(c, t, w-93, 18, "minimize", false, func() {
+	caption60(c, t, w-69, 18, "minimize", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(c, t, w-69, 18, "maximize", false, func() {})
 	caption60(c, t, w-45, 18, "close", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
@@ -436,14 +432,6 @@ func caption60(c *ui.Context, t *tokens60, x, y float32, kind string, close bool
 				path.MoveTo(cx-5, cy)
 				path.LineTo(cx+5, cy)
 				pc.StrokePath(&path, 1.2, Col(ink))
-			case "maximize":
-				var path ui.Path
-				path.MoveTo(cx-4.5, cy-4)
-				path.LineTo(cx+4.5, cy-4)
-				path.LineTo(cx+4.5, cy+4)
-				path.LineTo(cx-4.5, cy+4)
-				path.LineTo(cx-4.5, cy-4)
-				pc.StrokePath(&path, 1.1, Col(ink))
 			case "close":
 				var path ui.Path
 				path.MoveTo(cx-4.5, cy-4.5)
@@ -585,8 +573,10 @@ func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
 	panel.Radius(14).Background(Col(t.surface)).
-		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-		Shadow(0, 12, 36, 0, AlphaCol(0, .22))
+		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	if !t.highContrast {
+		panel.Shadow(0, 12, 36, 0, AlphaCol(0, .22))
+	}
 }
 
 func rightLabel60(c *ui.Context, text string, x, y, w, size float32, rgb uint32, bold bool) *ui.Element {
@@ -837,8 +827,17 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 			knobX = 18
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
-			Background(Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20)).IgnoreInput(true)
+		knobColor := uint32(0xFFFFFF)
+		if on {
+			knobColor = t.onBlue
+		} else if t.highContrast && t.dark {
+			knobColor = t.canvas
+		}
+		knob := ui.Box(c).Absolute().Left(knobX).Top(2).Width(20).Height(20).Radius(10).
+			Background(Col(knobColor)).IgnoreInput(true)
+		if !t.highContrast {
+			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20))
+		}
 	})
 	return &btn
 }

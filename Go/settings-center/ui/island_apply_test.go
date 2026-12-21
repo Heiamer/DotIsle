@@ -54,7 +54,7 @@ func TestIslandApply60NativeAcknowledged(t *testing.T) {
 	if _, ok := sent["aiQuotaConfigure"]; ok {
 		t.Fatal("unchanged AI quota row must not be sent")
 	}
-	if want := "原生设置已应用；音乐和专注可见性保存在控制中心"; a.toast != want {
+	if want := "原生设置已应用"; a.toast != want {
 		t.Fatalf("toast = %q, want %q", a.toast, want)
 	}
 	raw, err := os.ReadFile(filepath.Join(a.Data, "island-editor.json"))

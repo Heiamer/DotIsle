@@ -595,6 +595,15 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 // ---------------------------------------------------------------------------
 // 上岛模块可见性与拖拽排序
 
+func islandModuleHasNativeToggle60(key string) bool {
+	switch key {
+	case "devices", "verification", "quota":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, themes.RadiusCard60)
 	heading60(c, "上岛模块", x+22, y+18, 15, t.text, 180)
@@ -639,13 +648,22 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 				}
 			}
 		})
-		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-118)
-		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-118)
-		on := a.islandDraft.modules[key]
-		toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+18, on, func() {
-			a.islandDraft.modules[key] = !on
-			a.islandDraft.dirty = true
-		}).Label(label[0])
+		if islandModuleHasNativeToggle60(key) {
+			label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-118)
+			label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-118)
+			on := a.islandDraft.modules[key]
+			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+18, on, func() {
+				a.islandDraft.modules[key] = !on
+				a.islandDraft.dirty = true
+			}).Label(label[0])
+		} else {
+			label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-146)
+			label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-146)
+			ui.Box(c.Key("island-module-core-"+key)).Absolute().Left(x+w-88).Top(cursor+19).Width(66).Height(22).
+				Radius(themes.RadiusTag60).Background(Col(t.inset)).
+				Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).IgnoreInput(true)
+			centered60(c, "核心常驻", x+w-88, cursor+19, 66, 22, 12, t.secondary, 500).IgnoreInput(true)
+		}
 	}
 }
 
@@ -731,9 +749,9 @@ func (a *App) applyIsland60() {
 		if sendQuota {
 			a.onCommand("aiQuotaConfigure", quotaSettings)
 		}
-		toast := "设置请求已发送；音乐和专注可见性保存在控制中心"
+		toast := "设置请求已发送"
 		if quotaFailure != "" {
-			toast = "设置请求已发送；" + quotaFailure + "；音乐和专注可见性保存在控制中心"
+			toast = "设置请求已发送；" + quotaFailure
 		}
 		a.pushToast(toast)
 		return
@@ -855,10 +873,9 @@ func (a *App) finishIslandApply60(failures []string, applied map[string]bool, se
 	if len(failures) > 0 || localErr != nil {
 		a.islandDraft.dirty = true
 	}
-	const previewOnly = "音乐和专注可见性保存在控制中心"
 	switch {
 	case len(failures) == 0 && localErr == nil:
-		a.pushToast("原生设置已应用；" + previewOnly)
+		a.pushToast("原生设置已应用")
 	case len(failures) == 0:
 		a.pushToast("原生设置已应用；本地预览保存失败：" + localErr.Error())
 	case localErr == nil:
