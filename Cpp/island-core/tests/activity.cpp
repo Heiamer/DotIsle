@@ -19,11 +19,11 @@
 #include "telemetry.h"
 #include "utf8_util.h"
 #include "widget_grid.h"
-#include "quick_bar_model.h"
 #include <dwrite.h>
 #include <wincrypt.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "quick_bar_model.h"
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -2287,10 +2287,11 @@ static void checkTabularFiguresAndInflatedHitBoxes() {
     // 1. DirectWrite tabular figures (DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES = 1) width stability
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
     expect(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                         reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))),
+                                         reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))) &&
+               dwrite != nullptr,
            "DWriteCreateFactory failed");
     Microsoft::WRL::ComPtr<IDWriteTypography> tabularTypo;
-    expect(SUCCEEDED(dwrite->CreateTypography(&tabularTypo)) && tabularTypo, "CreateTypography failed");
+    expect(SUCCEEDED(dwrite->CreateTypography(&tabularTypo)) && tabularTypo != nullptr, "CreateTypography failed");
     DWRITE_FONT_FEATURE feat{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
     expect(SUCCEEDED(tabularTypo->AddFontFeature(feat)), "AddFontFeature(TABULAR_FIGURES) failed");
 
@@ -2298,12 +2299,14 @@ static void checkTabularFiguresAndInflatedHitBoxes() {
         Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
         expect(
             SUCCEEDED(dwrite->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &fmt)),
+                                               DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &fmt)) &&
+                fmt != nullptr,
             "CreateTextFormat failed");
         expect(SUCCEEDED(fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)), "SetWordWrapping failed");
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
         expect(SUCCEEDED(dwrite->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), fmt.Get(), 512.f, 48.f,
-                                                  &layout)),
+                                                  &layout)) &&
+                   layout != nullptr,
                "CreateTextLayout failed");
         if (applyTabular && !text.empty()) {
             expect(SUCCEEDED(layout->SetTypography(tabularTypo.Get(),
