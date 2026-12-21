@@ -87,14 +87,13 @@ func fieldStyle(e *ui.Element, p *Palette) {
 		FocusRingColor(Col(p.Scheme.OnSurface)).FocusRingOffset(2)
 }
 
-// sliderVisual 绘制精密仪器推子滑块：6px 细轨 + 石墨/纯白进度 + 18px 精磨光学圆珠。
+// sliderVisual 严格对齐 ItosEO/COUI-Kit 粗胶囊大滑块：饱满中性胶囊轨 + 主题强调色填充 + 内嵌纯白带投影圆滑块。
 func sliderVisual(c *ui.Context, p *Palette, w, h float32, fraction float64, enabled, pressed bool) {
 	s := &p.Scheme
-	trackFill := AlphaCol(0x111827, 0.09)
-	fillRGB := uint32(0x16181D)
+	trackFill := AlphaCol(0x000000, 0.10)
+	fillRGB := s.Primary
 	if p.Dark {
-		trackFill = AlphaCol(0xFFFFFF, 0.14)
-		fillRGB = 0xF3F4F6
+		trackFill = AlphaCol(0xFFFFFF, 0.16)
 	}
 	if p.HighContrast {
 		trackFill = Col(s.SecondaryContainer)
@@ -105,21 +104,24 @@ func sliderVisual(c *ui.Context, p *Palette, w, h float32, fraction float64, ena
 		trackFill = AlphaCol(s.SecondaryContainer, .45)
 		fillCol = AlphaCol(fillRGB, .40)
 	}
-	cy := h / 2
+	trackH := min(float32(22), max(float32(18), h))
+	trackY := (h - trackH) / 2
 	frac := float32(clamp01(fraction))
-	knobSize := float32(18)
+	fillW := trackH + max(float32(0), w-trackH)*frac
+	dotSize := trackH - 6
 	if pressed {
-		knobSize = 16
+		dotSize = max(float32(12), dotSize-1)
 	}
-	tx := float32(9) + max(float32(0), w-18)*frac
-	ui.Box(c).Absolute().Left(0).Top(cy - 3).Width(w).Height(6).Radius(3).Background(trackFill)
-	ui.Box(c).Absolute().Left(0).Top(cy - 3).Width(tx).Height(6).Radius(3).Background(fillCol)
+	dotPad := (trackH - dotSize) / 2
+	kx := fillW - dotPad - dotSize
 
-	knob := ui.Box(c).Absolute().Left(tx-knobSize/2).Top(cy-knobSize/2).Width(knobSize).Height(knobSize).
-		Radius(knobSize/2).Background(Col(0xFFFFFF)).
-		Border(1, AlphaCol(0x111827, 0.14))
+	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(trackFill)
+	ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackH / 2).Background(fillCol)
+
+	knob := ui.Box(c).Absolute().Left(kx).Top(trackY + dotPad).Width(dotSize).Height(dotSize).
+		Radius(dotSize / 2).Background(Col(0xFFFFFF))
 	if !p.Dark {
-		knob.Shadow(0, 1, 3, 0, AlphaCol(0x111827, .18))
+		knob.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
 	} else {
 		knob.Shadow(0, 1, 4, 0, AlphaCol(0x000000, .45))
 	}
@@ -140,31 +142,26 @@ func SegmentedKeyed(c *ui.Context, p *Palette, id string, x, y, w float32, label
 	if segKey == "" {
 		segKey = strings.Join(labels, "|")
 	}
+	// 严格对齐 ItosEO/COUI-Kit CouiSegmentedControlDefaults:
+	// height=40dp, padding=4dp, containerColor=#0F000000/#1FFFFFFF, indicatorColor=#B2FFFFFF/#33FFFFFF
 	track := ui.Box(c).Key("seg-" + segKey).Absolute().Left(x).Top(y).Width(w).Height(40).Radius(20)
-	var borderCol ui.Color
 	if p.HighContrast {
-		track.Background(Col(s.SecondaryContainer))
-		borderCol = Col(s.Outline)
+		track.Background(Col(s.SecondaryContainer)).Border(1, Col(s.Outline))
 	} else if p.Dark {
-		track.Background(AlphaCol(0xFFFFFF, 0.06)).
-			InsetShadow(0, 1, 2, 0, AlphaCol(0x000000, 0.20))
-		borderCol = AlphaCol(0xFFFFFF, 0.09)
+		track.Background(AlphaCol(0xFFFFFF, 0.12))
 	} else {
-		track.Background(AlphaCol(0x111827, 0.048)).
-			InsetShadow(0, 1, 2, 0, AlphaCol(0x111827, 0.04))
-		borderCol = AlphaCol(0xFFFFFF, 0.72)
+		track.Background(AlphaCol(0x000000, 0.06))
 	}
 	track.Children(func() {
-		ui.Box(c).Absolute().Fill().Radius(20).Border(1, borderCol).IgnoreInput(true)
 		tw := (w - 8) / float32(len(labels))
 		if selected >= 0 && selected < len(labels) {
 			marker := ui.Box(c).Key("seg-marker-" + segKey).Absolute().Left(4).Top(4).Width(tw).Height(32).Radius(16).IgnoreInput(true)
 			if p.HighContrast {
 				marker.Background(Col(s.Container)).Border(1, Col(s.Outline))
 			} else if !p.Dark {
-				marker.Background(Col(0xFFFFFF)).Shadow(0, 1, 3, 0, AlphaCol(0x111827, 0.10))
+				marker.Background(AlphaCol(0xFFFFFF, 0.92)).Shadow(0, 1, 3, 0, AlphaCol(0x000000, 0.08))
 			} else {
-				marker.Background(AlphaCol(0xFFFFFF, 0.15)).Shadow(0, 1, 3, 0, AlphaCol(0x000000, 0.24))
+				marker.Background(AlphaCol(0xFFFFFF, 0.20))
 			}
 			marker.Translate(appSpringValue(c, marker, "segment-x", float32(selected)*tw, motionSettle, p.ReducedMotion), 0)
 		}

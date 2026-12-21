@@ -13,9 +13,9 @@ import (
 
 // Pure typography "Light & Refraction" entrance: directional light shaft + caustics, Snell lens refraction, chromatic dispersion convergence, internal prismatic caustic sweep, and i-dot crystal glint.
 const (
-	sigWrite      = 0.96
-	sigHold       = 0.30
-	sigExit       = 0.24
+	sigWrite      = 0.56
+	sigHold       = 0.62
+	sigExit       = 0.22
 	openingLightW = 104
 	openingLightH = 65
 )
@@ -246,6 +246,7 @@ var sigGlyphSpecs = [8]sigGlyphSpec{
 
 func (a *App) resetOpeningLight() {
 	a.openingCanvas = nil
+	a.openingMatrix = nil
 	a.openingLightValid = false
 }
 
