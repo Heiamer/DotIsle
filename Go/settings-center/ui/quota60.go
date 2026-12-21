@@ -22,22 +22,22 @@ func (a *App) quotaState60() (map[string]any, map[string]any) {
 // quotaHeader60 保持空置，将搜索框与“添加来源”按钮下沉至工具栏行以避开窗口三键。
 func (a *App) quotaHeader60(c *ui.Context, t *tokens60, right float32) {
 	state, _ := a.quotaState60()
-	const addW, searchW = 95, 210
-	sy := float32(19)
+	const addW, searchW = 104, 214
+	sy := float32(18)
 	sx := right - addW - 12 - searchW
-	ui.Box(c).Absolute().Left(sx).Top(sy).Width(searchW).Height(30).Radius(8).
+	ui.Box(c).Absolute().Left(sx).Top(sy).Width(searchW).Height(34).Radius(17).
 		Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
 		Children(func() {
-			icon60(c, "search", 11, 7.5, 15, t.muted)
+			icon60(c, "search", 13, 9.5, 15, t.muted)
 			placeholder := fmt.Sprintf("搜索 %d 个来源…", len(quotaList60(state, "catalog")))
-			ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(32).Top(6).Width(searchW-42).Height(18).FixedLineHeight(18).
+			ui.TextInputBase(c, &a.quotaSearch60).Absolute().Left(34).Top(8).Width(searchW-46).Height(18).FixedLineHeight(18).
 				Font(UIFont).FontSize(12).TextColor(Col(t.text)).Background(ui.Transparent).Border(0, ui.Transparent).
 				Placeholder(placeholder).Label("搜索 AI 额度来源")
 		})
-	Button60(c, t, "添加来源", right-addW, sy, addW, 30, "添加来源", "add", 0, true, func() {
+	Button60(c, t, "添加来源", right-addW, sy, addW, 34, "添加来源", "add", 0, true, func() {
 		a.quotaSources.open = true
 		a.Refresh()
-	}).Radius(15)
+	})
 }
 
 func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
@@ -87,7 +87,7 @@ func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, setting
 	agents := [][2]string{{"antigravity", "Antigravity"}, {"codex", "Codex CLI"}, {"claude", "Claude Code"}, {"cursor", "Cursor"}}
 	for i, agent := range agents {
 		rowY := y + 64 + float32(i)*52
-		providerBadge60(c, t, x+20, rowY+9, 28, agent[0], agent[1])
+		quotaLogo(c, t.dark, x+20, rowY+9, 28, agent[0])
 		label60(c, agent[1], x+58, rowY+4, 13, t.text, 600, w-130)
 		detail, ink := "等待连接", t.secondary
 		for _, row := range readings {
@@ -438,7 +438,7 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 	}
 
 	// 列 1：来源（28px 品牌徽标 + 13/500 名称 + 12 secondary/critical 副标题）
-	providerBadge60(c, t, rx, rowY+14, 28, provider, name)
+	quotaLogo(c, t.dark, rx, rowY+14, 28, provider)
 	sub := plan
 	if sub == "" {
 		sub = status
@@ -544,75 +544,4 @@ func (a *App) quotaIslandToggle60(c *ui.Context, t *tokens60, provider string, s
 		}
 		a.sendQuotaConfig60(settings, map[string]any{settingKey: !on, "enabled": true})
 	})
-}
-
-func providerBadge60(c *ui.Context, t *tokens60, x, y, size float32, provider, name string) {
-	colors := map[string]uint32{
-		"antigravity": 0x1E88E5, "codex": 0x1C1C1E, "claude": 0xD97757, "cursor": 0x5B5B60,
-		"gemini": 0x4285F4, "openrouter": 0x2F8F6B, "newapi": 0x7C4DFF, "deepseek": 0x4D6BFE,
-	}
-	color := colors[provider]
-	if color == 0 {
-		hash := uint32(0)
-		for _, r := range provider {
-			hash = hash*31 + uint32(r)
-		}
-		palette := []uint32{0x0A84FF, 0x30B0C7, 0xAF52DE, 0xFF9F0A, 0x34C759, 0xFF375F}
-		color = palette[int(hash)%len(palette)]
-	}
-	// P0-2：暗色模式下 Codex 徽标使用 #2C2C2E 并统一加 1px 内描边防止与背景融合
-	if t.dark && provider == "codex" {
-		color = 0x2C2C2E
-	}
-	rim := AlphaCol(0x000000, .06)
-	if t.dark {
-		rim = AlphaCol(0xFFFFFF, .12)
-	}
-	badge := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).Radius(size/2).
-		Background(Col(color)).Border(1, rim).IgnoreInput(true)
-	switch provider {
-	case "codex":
-		badge.Children(func() {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-				var mark ui.Path
-				mark.MoveTo(r.X+8, r.Y+8)
-				mark.LineTo(r.X+13, r.Y+14)
-				mark.LineTo(r.X+8, r.Y+20)
-				mark.MoveTo(r.X+14, r.Y+20)
-				mark.LineTo(r.X+20, r.Y+20)
-				pc.StrokePath(&mark, 1.8, Col(0xFFFFFF))
-			})
-		})
-	case "cursor":
-		badge.Children(func() {
-			ui.Box(c).Absolute().Left(0).Top(0).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
-				var arrow ui.Path
-				arrow.MoveTo(r.X+9, r.Y+6)
-				arrow.LineTo(r.X+9, r.Y+21)
-				arrow.LineTo(r.X+13, r.Y+17)
-				arrow.LineTo(r.X+17, r.Y+21)
-				arrow.LineTo(r.X+19, r.Y+18)
-				arrow.LineTo(r.X+15, r.Y+14)
-				arrow.LineTo(r.X+20, r.Y+12)
-				arrow.LineTo(r.X+9, r.Y+6)
-				pc.FillPath(&arrow, Col(0xFFFFFF))
-			})
-		})
-	default:
-		labels := map[string]string{
-			"antigravity": "A", "claude": "C", "gemini": "G", "openrouter": "R",
-			"newapi": "N", "deepseek": "D",
-		}
-		initial := labels[provider]
-		if initial == "" {
-			for _, r := range name {
-				initial = strings.ToUpper(string(r))
-				break
-			}
-		}
-		if initial == "" {
-			initial = "?"
-		}
-		centered60(c, initial, x, y, size, size, 13, 0xFFFFFF, 600).IgnoreInput(true)
-	}
 }

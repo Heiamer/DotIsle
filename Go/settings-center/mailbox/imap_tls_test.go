@@ -113,4 +113,38 @@ func TestReadOnlyInboxAndNewMailOnLocalTLS(t *testing.T) {
 			t.Fatal("read-only preview marked message Seen")
 		}
 	}
+
+	// 验证显式标记已读 / 星标 / 撤销写回真实本地 TLS IMAP 服务器
+	if !msg.Unread || msg.Flagged || second.UnreadCount != 12 {
+		t.Fatalf("unexpected initial flags: msg=%+v unreadCount=%d", msg, second.UnreadCount)
+	}
+	if err := storeFlagClient(connect(), second.Validity, msg.UID, imap.FlagSeen, true); err != nil {
+		t.Fatalf("mark seen failed: %v", err)
+	}
+	if err := storeFlagClient(connect(), second.Validity, msg.UID, imap.FlagFlagged, true); err != nil {
+		t.Fatalf("mark flagged failed: %v", err)
+	}
+	third, err := readRecent(connect())
+	if err != nil {
+		t.Fatalf("readRecent after flag update: %v", err)
+	}
+	if third.UnreadCount != 11 || third.Messages[0].Unread || !third.Messages[0].Flagged {
+		t.Fatalf("expected Seen+Flagged persisted, got unreadCount=%d msg=%+v", third.UnreadCount, third.Messages[0])
+	}
+	if err := storeFlagClient(connect(), second.Validity, msg.UID, imap.FlagSeen, false); err != nil {
+		t.Fatalf("unmark seen failed: %v", err)
+	}
+	if err := storeFlagClient(connect(), second.Validity, msg.UID, imap.FlagFlagged, false); err != nil {
+		t.Fatalf("unmark flagged failed: %v", err)
+	}
+	fourth, err := readRecent(connect())
+	if err != nil {
+		t.Fatalf("readRecent after revert: %v", err)
+	}
+	if fourth.UnreadCount != 12 || !fourth.Messages[0].Unread || fourth.Messages[0].Flagged {
+		t.Fatalf("expected flags reverted, got unreadCount=%d msg=%+v", fourth.UnreadCount, fourth.Messages[0])
+	}
+	if err := storeFlagClient(connect(), second.Validity+1, msg.UID, imap.FlagSeen, true); err == nil {
+		t.Fatal("storeFlagClient accepted mismatched UIDVALIDITY")
+	}
 }

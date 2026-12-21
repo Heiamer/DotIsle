@@ -67,6 +67,16 @@ std::optional<WindowTree> findWindowTree(DWORD pid) {
     return WindowTree{ctx.root, host, widget, renderer};
 }
 
+} // namespace
+
+HWND NeteaseWindow::findMainWindow(const NeteaseTarget& target) {
+    if (!target.pid) return nullptr;
+    auto tree = findWindowTree(target.pid);
+    return tree ? tree->root : nullptr;
+}
+
+namespace {
+
 // ---------- 任务栏闪烁抑制器（对应 netease_attention.rs） ----------
 
 struct AttentionState {
