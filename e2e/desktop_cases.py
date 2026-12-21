@@ -1,4 +1,4 @@
-"""Desktop behavior and captures from native windows and existing render hooks."""
+"""[Category C · 本地手动专项脚本] Desktop behavior and captures from native windows (requires unlocked interactive desktop & Pillow)."""
 
 import ctypes as c
 import time

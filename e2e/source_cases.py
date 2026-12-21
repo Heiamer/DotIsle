@@ -1,4 +1,4 @@
-"""Run existing offscreen / geometry fixtures where release hooks are absent."""
+"""[Category C · 本地手动专项脚本] Run existing offscreen / geometry Go fixtures (requires local Go toolchain & Pillow)."""
 
 import os
 import shutil

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Batch 1 老旧实机测试脚本统一调度器与防误判失败归因引擎（纯 Python 标准库）。
+"""Batch 1 + Batch 2 老旧实机测试脚本统一调度器与防误判失败归因引擎（纯 Python 标准库）。
 
 核心职责：
-1. 在隔离的临时数据与报告目录下依次调度 Batch 1（Category A）全部 10 个实机验证/基准脚本；
+1. 在隔离的临时数据与报告目录下依次调度 Batch 1（10 支）+ Batch 2（7 支）共 17 支 Category A 实机验证/基准脚本；
 2. 对每个子脚本保留完整 stdout、stderr、退出码、耗时与命令行，落盘至
    `<evidence_dir>/legacy-e2e/<case_id>.log`；
 3. 严格执行失败归因（防误判机制），明确区分：
@@ -201,6 +201,53 @@ BATCH1_LEGACY_CASES: tuple[LegacyCaseSpec, ...] = (
         timeout_s=180.0,
     ),
 )
+
+BATCH2_LEGACY_CASES: tuple[LegacyCaseSpec, ...] = (
+    LegacyCaseSpec(
+        case_id="legacy-verify-progress-preview",
+        script_rel="tests/verify_progress_preview.py",
+        description="8 种进度条样式与 16 种滑块样式原生预览渲染校验",
+        timeout_s=120.0,
+    ),
+    LegacyCaseSpec(
+        case_id="legacy-verify-gesture-practice",
+        script_rel="tests/verify_gesture_practice.py",
+        description="手势实操状态机、DotIsle.Core.Poc 窗口与重启持久化校验",
+        timeout_s=120.0,
+    ),
+    LegacyCaseSpec(
+        case_id="legacy-verify-visual-regressions",
+        script_rel="tests/verify_visual_regressions.py",
+        description="自定义布局无跳变预览、滑块白名单与发光开关持久化校验",
+        timeout_s=120.0,
+    ),
+    LegacyCaseSpec(
+        case_id="legacy-verify-reminder-plugins",
+        script_rel="tests/verify_reminder_plugins.py",
+        description="久坐/喝水提醒插件配置校验、饮水记录与重启持久化校验",
+        timeout_s=120.0,
+    ),
+    LegacyCaseSpec(
+        case_id="legacy-verify-resident",
+        script_rel="tests/verify_resident.py",
+        description="常驻模式 Classic/Mini 切换、计时器与通知交接实机校验",
+        timeout_s=150.0,
+    ),
+    LegacyCaseSpec(
+        case_id="legacy-verify-memory-budget",
+        script_rel="tests/verify_memory_budget.py",
+        description="灵动岛与 Go 控制中心多路由内存预算及 WM_CLOSE 干净退出校验",
+        timeout_s=180.0,
+    ),
+    LegacyCaseSpec(
+        case_id="legacy-verify-messages-and-mail",
+        script_rel="tests/verify_messages_and_mail.py",
+        description="邮箱验证码隐私隔离、通知暂停恢复与微信提示确认持久化校验",
+        timeout_s=120.0,
+    ),
+)
+
+ALL_LEGACY_CASES: tuple[LegacyCaseSpec, ...] = BATCH1_LEGACY_CASES + BATCH2_LEGACY_CASES
 
 
 def classify_failure(
@@ -421,7 +468,53 @@ def build_case_command(
             "8",
         ], ""
 
-    raise ValueError(f"未知的 Batch 1 用例 ID：{cid}")
+    if cid == "legacy-verify-progress-preview":
+        return [
+            python_exe,
+            str(script_path),
+            "--runtime",
+            str(runtime_dir),
+            "--scratch",
+            str(scratch_dir),
+            "--report",
+            str(report_path),
+        ], ""
+
+    if cid in (
+        "legacy-verify-gesture-practice",
+        "legacy-verify-visual-regressions",
+        "legacy-verify-reminder-plugins",
+        "legacy-verify-resident",
+        "legacy-verify-messages-and-mail",
+    ):
+        return [
+            python_exe,
+            str(script_path),
+            "--runtime",
+            str(runtime_dir),
+            "--report",
+            str(report_path),
+        ], ""
+
+    if cid == "legacy-verify-memory-budget":
+        return [
+            python_exe,
+            str(script_path),
+            "--runtime",
+            str(runtime_dir),
+            "--report",
+            str(report_path),
+            "--sample-seconds",
+            "1.0",
+            "--pages",
+            "overview",
+            "island",
+            "widgets",
+            "about",
+            "--enforce",
+        ], ""
+
+    raise ValueError(f"未知的历史实机 E2E 用例 ID：{cid}")
 
 
 def default_command_executor(
@@ -517,13 +610,13 @@ def run_legacy_e2e_batch(
     work_dir: Path,
     evidence_dir: Path,
     repo_root: Path = REPO_ROOT,
-    cases: Sequence[LegacyCaseSpec] = BATCH1_LEGACY_CASES,
+    cases: Sequence[LegacyCaseSpec] = ALL_LEGACY_CASES,
     executor: CommandExecutor = default_command_executor,
     python_exe: str = sys.executable,
     node_exe: str | None = None,
     holder_exe: str | None = None,
 ) -> list[LegacyCaseRunResult]:
-    """按顺序执行 Batch 1 全部老旧实机脚本并落盘完整归因日志。"""
+    """按顺序执行 Batch 1 + Batch 2 全部历史实机脚本并落盘完整归因日志。"""
     logs_dir = evidence_dir / "legacy-e2e"
     logs_dir.mkdir(parents=True, exist_ok=True)
 

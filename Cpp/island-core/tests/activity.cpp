@@ -2208,6 +2208,78 @@ static void checkDateOnlyTodoSnoozeAndToastOtp() {
     }
 }
 
+static void checkGesturePracticeCyclePreservesSelection() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-practice-cycle-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    std::filesystem::create_directories(root);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvReset {
+        ~EnvReset() { SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr); }
+    } envReset;
+    auto host =
+        CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "practice cycle test host");
+    struct HostCleanup {
+        HWND hwnd;
+        ~HostCleanup() { DestroyWindow(hwnd); }
+    } hostCleanup{host};
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.practice";
+    server.data = root;
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    Model model(server, host);
+
+    Object resp;
+    model.dispatch(L"update", Object::Parse(LR"({"key":"ClickAnywhereExpand","value":true})"), resp);
+    model.dispatch(L"update", Object::Parse(LR"({"key":"HoverExpand","value":false})"), resp);
+    model.dispatch(L"update", Object::Parse(LR"({"key":"SwipeActivities","value":true})"), resp);
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle","action":"start"})"), resp);
+
+    Object s1;
+    model.snapshot(s1);
+    expect(s1.GetNamedString(L"activeComponent") == L"practice:first", "practice starts on practice:first");
+    expect(s1.GetNamedObject(L"gesturePractice").GetNamedString(L"step") == L"clickExpand",
+           "practice starts at clickExpand");
+
+    model.dispatch(L"practiceClickExpand", Object{}, resp);
+    model.dispatch(L"practiceClickCollapse", Object{}, resp);
+    model.dispatch(L"islandCycle", Object{}, resp);
+
+    Object afterCycle;
+    model.snapshot(afterCycle);
+    expect(afterCycle.GetNamedString(L"activeComponent") == L"practice:second",
+           "islandCycle during practice must keep activeComponent at practice:second");
+    expect(afterCycle.GetNamedObject(L"gesturePractice").GetNamedString(L"step") == L"hide",
+           "islandCycle during practice must advance step to hide");
+
+    model.dispatch(L"toggleVisibility", Object{}, resp);
+    Object afterHide;
+    model.snapshot(afterHide);
+    expect(!afterHide.GetNamedBoolean(L"islandEnabled"), "first toggleVisibility hides island");
+    expect(afterHide.GetNamedObject(L"gesturePractice").GetNamedString(L"step") == L"recover",
+           "hide step advances to recover");
+
+    model.dispatch(L"toggleVisibility", Object{}, resp);
+    Object afterRecover;
+    model.snapshot(afterRecover);
+    expect(afterRecover.GetNamedBoolean(L"islandEnabled"), "second toggleVisibility restores island");
+    expect(afterRecover.GetNamedObject(L"gesturePractice").GetNamedString(L"step") == L"done",
+           "recover step advances to done");
+
+    model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle","action":"cancel"})"), resp);
+    Object afterCancel;
+    model.snapshot(afterCancel);
+    expect(!afterCancel.HasKey(L"gesturePractice"), "cancel clears gesturePractice from state");
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -2217,6 +2289,7 @@ int main() {
         checkClipboardLifecycleAndSatellites();
         checkModelFlushPeriodicVsShutdown();
         checkInvalidSettingsWriteProtection();
+        checkGesturePracticeCyclePreservesSelection();
         checkRendererOffscreenAndRecovery();
         checkDateOnlyTodoSnoozeAndToastOtp();
         checkSurfaceLayout();

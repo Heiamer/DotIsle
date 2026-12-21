@@ -1,32 +1,18 @@
-"""Validate production-renderer PNGs from --resident-preview (requires Pillow)."""
+"""[Category B · 已退役历史脚本] 原 `--resident-preview` 像素输出校验脚本已彻底失效并退役。
 
-import argparse
-import json
-from pathlib import Path
+失效原因：
+- 统一 C++ 架构中已移除 `--resident-preview` 命令行参数（仓库 `Cpp/` 与 `Go/` 零引用），
+  且脚本依赖 Pillow 读取该废弃参数生成的 108 张离线 PNG。
 
-from PIL import Image
+现行自动化门禁替代覆盖（每 PR `full-e2e-gate` 与 `cpp-build-test`）：
+- `tests/verify_resident.py` (`legacy-verify-resident`)
+- `Cpp/island-core` CTest `persistent_test`
+"""
 
+from __future__ import annotations
 
-def verify(directory):
-    report = json.loads((directory / 'report.json').read_text(encoding='utf-8'))
-    visible = 0
-    for case in report['cases']:
-        with Image.open(directory / case['file']) as image:
-            bounds = image.getchannel('A').getbbox()
-        assert bounds is not None, f"Resident island disappeared: {case['file']}"
-        visible += 1
-        if case['task'] in ('expanded', 'expanded-empty'):
-            assert case['deviceRows'] == (2 if case['task'] == 'expanded' else 0), case
-        assert case['activeComponent'] == ('music' if case['task'] == 'music' else 'resident'), case
-    assert visible == 108
-    return dict(success=True, visibleCases=visible)
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('directory', type=Path)
-    parser.add_argument('--report', type=Path, required=True)
-    args = parser.parse_args()
-    result = verify(args.directory)
-    args.report.write_text(json.dumps(result, indent=2), encoding='utf-8')
-    print(json.dumps(result))
+if __name__ == "__main__":
+    raise SystemExit(
+        "tests/verify_resident_pixels.py 已退役（Category B）：请使用 full-e2e-gate 中的 "
+        "legacy-verify-resident 与 C++ persistent_test。"
+    )

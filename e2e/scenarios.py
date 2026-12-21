@@ -1,4 +1,4 @@
-"""Release scenarios and their declared coverage."""
+"""[Category C · 本地手动专项脚本] Release scenarios and their declared coverage (interactive local desktop)."""
 
 import hashlib
 import shutil
