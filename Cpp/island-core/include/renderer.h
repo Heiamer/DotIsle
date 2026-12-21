@@ -76,6 +76,7 @@ public:
     void SuspendRenderer();
     void PauseRenderer();
     void ResetRenderer();
+    static void shutdownThreadDispatcherQueue() noexcept;
     bool draw(const Frame& frame);
     float compactWidth(const Frame& frame);
     std::wstring preview(const Frame& frame,const std::optional<ProgressPreview>& progress);
