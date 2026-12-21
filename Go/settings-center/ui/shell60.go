@@ -927,12 +927,42 @@ func preferenceNavRow60(c *ui.Context, t *tokens60, key, title, assignment strin
 }
 
 func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
-	if t.reducedMotion || c.Preferences().ReduceMotion {
+	if c == nil || (t != nil && t.reducedMotion) || c.Preferences().ReduceMotion {
 		return
 	}
 	exit := ui.CubicBezier(.4, 0, 1, 1)
-	backdrop.Transition(ui.ElementTransition{Duration: motionSettle, Ease: motionEase, ExitDuration: motionQuick, ExitEase: exit, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
-	couiModalMotion(c, &Palette{ReducedMotion: t.reducedMotion}, panel)
+	if backdrop != nil {
+		backdrop.Transition(ui.ElementTransition{Duration: motionSettle, Ease: motionEase, ExitDuration: motionQuick, ExitEase: exit, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
+	}
+	couiModalMotion(c, &Palette{ReducedMotion: t != nil && t.reducedMotion}, panel)
+}
+
+// dialog60 wraps ui.DialogBase with consistent backdrop fill, optional panel
+// key, and modalMotion60 spring entrance (bypassed under Reduced Motion).
+func dialog60(c *ui.Context, p *Palette, open *bool, panelKey string, backdropAlpha float64, build func(backdrop, panel ui.Element)) {
+	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
+		if panelKey != "" {
+			panel.Key(panelKey)
+		}
+		backdrop.Background(AlphaCol(0, backdropAlpha))
+		t := theme60(p)
+		modalMotion60(c, &t, &backdrop, &panel)
+		build(backdrop, panel)
+	})
+}
+
+// interactiveControl applies pointer cursor affordance and theme-aware hover/pressed
+// state layering to custom ButtonBase rows, cards, and draggable handles.
+func interactiveControl(e *ui.Element, base ui.Color, fg uint32, enabled bool) {
+	if e == nil {
+		return
+	}
+	if enabled {
+		e.Cursor(ui.CursorPointer)
+	} else {
+		e.Cursor(ui.CursorDefault)
+	}
+	hoverLayer(e, base, fg, enabled)
 }
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
@@ -1128,8 +1158,13 @@ func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Elem
 
 // Button60 按 §2.5 组件规格渲染控制中心按钮：
 // kind 0 = 主按钮 (accent r=10 13/500), kind 1 = 次按钮 (bg.control r=10 text.primary),
-// kind 2 = 文字按钮 (无底 accent 字), kind 3 = 软嵌槽按钮 (bg.inset).
+// kind 2 = 文字按钮 (无底 accent 字), kind 3 = 软嵌槽按钮 (bg.inset),
+// kind 4 = 危险确认按钮 (semantic critical red).
+const button60KindDanger = 4
+
 func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
+	rawKey := label
+	rawText := text
 	text = i18n.Tr(text)
 	label = i18n.Tr(label)
 	ts := textScale(c)
@@ -1175,8 +1210,20 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 		} else {
 			bg = Col(0xE8EAEE)
 		}
+	case button60KindDanger:
+		bg = Col(t.red)
+		ink = 0xFFFFFF
+		weight = 600
+		if hc {
+			borderCol = Col(t.border)
+			hasBorder = true
+		}
 	}
-	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
+	btnCtx := c
+	if rawKey != "" && rawKey != rawText {
+		btnCtx = c.Key(rawKey)
+	}
+	btn := ui.ButtonBase(btnCtx).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
 	couiPressMotion(c, t.reducedMotion, &btn, enabled, true, w*h)
@@ -1208,6 +1255,8 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 			btn.Background(AlphaCol(t.blue, 0.08))
 		case 3:
 			btn.Background(Col(mix(t.inset, t.text, .07)))
+		case button60KindDanger:
+			btn.Background(Col(mix(t.red, 0x000000, .14)))
 		}
 	}
 	if enabled && onClick != nil && btn.Clicked() {
@@ -1246,6 +1295,161 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 		}
 	})
 	return &btn
+}
+
+// buttonWidth60 measures a Button60 pill width so English and CJK labels never
+// clip under 100%/150%/200% DPI or narrow viewports.
+func buttonWidth60(c *ui.Context, text string, minW, maxW float32) float32 {
+	ts := textScale(c)
+	measured := textWidth60(text, 13*ts)*1.12 + 32*ts
+	w := max(minW, measured)
+	if maxW > 0 && w > maxW {
+		w = maxW
+	}
+	return w
+}
+
+type input60Options struct {
+	placeholder string
+	label       string
+	password    bool
+	maxLength   int
+}
+
+// input60 renders a themed single-line TextInput with chained c.Key, dark and
+// high-contrast surface/border/focus tokens, accessibility label, and optional
+// password masking.
+func input60(c *ui.Context, t *tokens60, id string, value *string, x, y, w, h float32, opts input60Options) ui.Element {
+	ts := textScale(c)
+	fontSize := float32(14) * ts
+	h = max(h, LineHeight(fontSize)+14)
+	placeholder := i18n.Tr(opts.placeholder)
+	a11yLabel := i18n.Tr(opts.label)
+	if a11yLabel == "" {
+		a11yLabel = placeholder
+	}
+	if a11yLabel == "" {
+		a11yLabel = id
+	}
+	inCtx := c
+	if id != "" {
+		inCtx = c.Key(id)
+	}
+	input := ui.TextInput(inCtx, value).Absolute().Left(x).Top(y).Width(w).Height(h).
+		FontSize(fontSize).TextColor(Col(t.text)).
+		Radius(min(h/2, 12)).Background(Col(t.inset)).Padding(0, 14, 0, 14).
+		Label(a11yLabel)
+	if placeholder != "" {
+		input.Placeholder(placeholder)
+	}
+	if opts.maxLength > 0 {
+		input.MaxLength(opts.maxLength)
+	}
+	if opts.password {
+		input.Password()
+	}
+	hc := c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
+	if hc || t.dark {
+		input.Border(1, Col(t.border))
+	} else {
+		input.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	}
+	if input.Focused() {
+		input.Border(1.5, Col(t.blue))
+	}
+	return input
+}
+
+type cardButton60 struct {
+	key, text string
+	kind      int
+	enabled   bool
+	minW      float32
+	onClick   func()
+}
+
+// actionCard60 renders a responsive settings action card with a title/detail
+// header and 1+ measured buttons. Buttons stay inline on wide viewports and
+// automatically wrap below the header copy on narrow viewports or high DPI.
+func actionCard60(c *ui.Context, t *tokens60, x, y, w float32, title, detail string, buttons ...cardButton60) float32 {
+	ts := textScale(c)
+	const padX float32 = 16
+	const gap float32 = 10
+	innerW := max(float32(120), w-padX*2)
+	btnH := max(float32(34), LineHeight(13*ts)+12)
+	widths := make([]float32, len(buttons))
+	totalBtnW := float32(0)
+	for i, b := range buttons {
+		minW := b.minW
+		if minW <= 0 {
+			minW = 84
+		}
+		widths[i] = buttonWidth60(c, b.text, minW, innerW)
+		totalBtnW += widths[i]
+		if i > 0 {
+			totalBtnW += gap
+		}
+	}
+	titleH := LineHeight(clampSize60(14) * ts)
+	detailH := LineHeight(clampSize60(12) * ts)
+	headerMinInline := float32(170)
+	inline := len(buttons) > 0 && ts <= 1.15 && innerW-totalBtnW-16 >= headerMinInline
+
+	if inline {
+		textW := innerW - totalBtnW - 16
+		cardH := max(float32(72), 13+titleH+6+detailH+13)
+		card60(c, t, x, y, w, cardH, themes.RadiusCard60)
+		label60(c, title, x+padX, y+13, 14, t.text, 500, textW)
+		if detail != "" {
+			label60(c, detail, x+padX, y+13+titleH+6, 12, t.secondary, 400, textW)
+		}
+		bx := x + w - padX - totalBtnW
+		by := y + (cardH-btnH)/2
+		for i, b := range buttons {
+			Button60(c, t, b.key, bx, by, widths[i], btnH, b.text, "", b.kind, b.enabled, b.onClick).
+				Label(i18n.Tr(b.text))
+			bx += widths[i] + gap
+		}
+		return y + cardH + 14
+	}
+
+	// Wrapped layout: full-width header copy, then buttons flowing across rows.
+	titleLines := max(float32(1), float32(math.Ceil(float64(textWidth60(title, clampSize60(14)*ts)/max(innerW, 1)))))
+	detailLines := float32(0)
+	if detail != "" {
+		detailLines = max(float32(1), float32(math.Ceil(float64(textWidth60(detail, clampSize60(12)*ts)/max(innerW, 1)))))
+	}
+	copyBottom := float32(14) + titleLines*titleH + 6
+	if detailLines > 0 {
+		copyBottom += detailLines*detailH + 10
+	}
+	type btnPos struct{ x, y, w float32 }
+	positions := make([]btnPos, len(buttons))
+	curX, curY := x+padX, y+copyBottom
+	for i := range buttons {
+		bw := widths[i]
+		if curX > x+padX && curX+bw > x+w-padX {
+			curX = x + padX
+			curY += btnH + 8
+		}
+		positions[i] = btnPos{x: curX, y: curY, w: bw}
+		curX += bw + gap
+	}
+	cardH := (curY - y) + btnH + 14
+	if len(buttons) == 0 {
+		cardH = copyBottom + 6
+	}
+	card60(c, t, x, y, w, cardH, themes.RadiusCard60)
+	label60(c, title, x+padX, y+14, 14, t.text, 500, innerW)
+	if detail != "" {
+		label60(c, detail, x+padX, y+14+titleLines*titleH+6, 12, t.secondary, 400, innerW)
+	}
+	for i, b := range buttons {
+		pos := positions[i]
+		Button60(c, t, b.key, pos.x, pos.y, pos.w, btnH, b.text, "", b.kind, b.enabled, b.onClick).
+			Label(i18n.Tr(b.text))
+	}
+	return y + cardH + 14
 }
 
 // iconButton60 renders an icon-only ColorOS 17 pill control with CouiPressMotion.

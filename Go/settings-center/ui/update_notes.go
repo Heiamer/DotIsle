@@ -161,8 +161,7 @@ func (a *App) updateNotesView(c *ui.Context, w, h float32) {
 			meta += "  ·  " + notes.source
 		}
 	}
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .36))
+	dialog60(c, p, &open, "", .36, func(backdrop, panel ui.Element) {
 		panel.Width(dw).Height(dh).Label(title)
 		overlayStyle(&panel, p)
 		panel.Children(func() {

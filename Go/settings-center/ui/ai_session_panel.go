@@ -166,20 +166,32 @@ func (a *App) aiSessionMonitorBody(c *ui.Context, p *Palette, x, y, w float32) f
 	})
 
 	// Quick actions: Refresh & Mark All Read
-	card60(c, &t, x, y, w, 70, themes.RadiusCard60)
 	sessions := a.liveAiSessions()
 	summary := fmt.Sprintf(i18n.T("center.ai_session.live_count"), len(sessions))
-	label60(c, i18n.T("center.ai_session.live_title"), x+16, y+13, 14, t.text, 500, w-296)
-	label60(c, summary, x+16, y+39, 12, t.secondary, 400, w-296)
-	c.Key("ai-session-ack-all")
-	Button60(c, &t, "ai-session-ack-all", x+w-268, y+17, 124, 36, i18n.T("center.ai_session.ack_all"), "", 1, a.Connected, func() {
-		a.command("aiSessionAck", map[string]any{"all": true})
-	}).Label(i18n.T("center.ai_session.ack_all"))
-	c.Key("ai-session-refresh")
-	Button60(c, &t, "ai-session-refresh", x+w-136, y+17, 120, 36, i18n.T("center.ai_session.refresh"), "", 0, a.Connected, func() {
-		a.command("aiSessionRefresh", nil)
-	}).Label(i18n.T("center.ai_session.refresh"))
-	y += 84
+	y = actionCard60(c, &t, x, y, w,
+		i18n.T("center.ai_session.live_title"),
+		summary,
+		cardButton60{
+			key:     "ai-session-ack-all",
+			text:    i18n.T("center.ai_session.ack_all"),
+			kind:    1,
+			enabled: a.Connected,
+			minW:    112,
+			onClick: func() {
+				a.command("aiSessionAck", map[string]any{"all": true})
+			},
+		},
+		cardButton60{
+			key:     "ai-session-refresh",
+			text:    i18n.T("center.ai_session.refresh"),
+			kind:    0,
+			enabled: a.Connected,
+			minW:    96,
+			onClick: func() {
+				a.command("aiSessionRefresh", nil)
+			},
+		},
+	)
 
 	// Render live sessions with approval & jump-to-IDE actions
 	for _, sess := range sessions {
@@ -196,44 +208,63 @@ func (a *App) aiSessionMonitorBody(c *ui.Context, p *Palette, x, y, w float32) f
 		if meta == "·" {
 			meta = status
 		}
-		rowH := float32(82)
-		if status == "awaiting_approval" {
-			rowH = 114
-		}
-		card60(c, &t, x, y, w, rowH, themes.RadiusCard60)
-		label60(c, title, x+16, y+14, 14, t.text, 600, w-250)
-		label60(c, meta+" · "+status, x+16, y+40, 12, t.secondary, 400, w-250)
-
 		sid := id
-		c.Key("ai-session-focus-" + sid)
-		Button60(c, &t, "ai-session-focus-"+sid, x+w-226, y+18, 124, 34, i18n.T("center.ai_session.focus_window"), "", 1, a.Connected, func() {
-			a.command("aiSessionFocusWindow", map[string]any{"sessionId": sid})
-		}).Label(i18n.T("center.ai_session.focus_window"))
-		c.Key("ai-session-dismiss-" + sid)
-		Button60(c, &t, "ai-session-dismiss-"+sid, x+w-94, y+18, 78, 34, i18n.T("center.ai_session.dismiss"), "", 1, a.Connected, func() {
-			a.command("aiSessionDismiss", map[string]any{"sessionId": sid})
-		}).Label(i18n.T("center.ai_session.dismiss"))
-
+		btns := []cardButton60{
+			{
+				key:     "ai-session-focus-" + sid,
+				text:    i18n.T("center.ai_session.focus_window"),
+				kind:    1,
+				enabled: a.Connected,
+				minW:    104,
+				onClick: func() {
+					a.command("aiSessionFocusWindow", map[string]any{"sessionId": sid})
+				},
+			},
+			{
+				key:     "ai-session-dismiss-" + sid,
+				text:    i18n.T("center.ai_session.dismiss"),
+				kind:    1,
+				enabled: a.Connected,
+				minW:    78,
+				onClick: func() {
+					a.command("aiSessionDismiss", map[string]any{"sessionId": sid})
+				},
+			},
+		}
 		if status == "awaiting_approval" {
 			aid := approvalID
-			c.Key("ai-session-approve-" + sid)
-			Button60(c, &t, "ai-session-approve-"+sid, x+16, y+68, 110, 34, i18n.T("center.ai_session.approve"), "", 0, a.Connected, func() {
-				a.command("aiSessionApprovalDecision", map[string]any{
-					"sessionId":  sid,
-					"approvalId": aid,
-					"decision":   "approve",
-				})
-			}).Label(i18n.T("center.ai_session.approve"))
-			c.Key("ai-session-reject-" + sid)
-			Button60(c, &t, "ai-session-reject-"+sid, x+134, y+68, 110, 34, i18n.T("center.ai_session.reject"), "", 1, a.Connected, func() {
-				a.command("aiSessionApprovalDecision", map[string]any{
-					"sessionId":  sid,
-					"approvalId": aid,
-					"decision":   "reject",
-				})
-			}).Label(i18n.T("center.ai_session.reject"))
+			btns = append(btns,
+				cardButton60{
+					key:     "ai-session-approve-" + sid,
+					text:    i18n.T("center.ai_session.approve"),
+					kind:    0,
+					enabled: a.Connected,
+					minW:    96,
+					onClick: func() {
+						a.command("aiSessionApprovalDecision", map[string]any{
+							"sessionId":  sid,
+							"approvalId": aid,
+							"decision":   "approve",
+						})
+					},
+				},
+				cardButton60{
+					key:     "ai-session-reject-" + sid,
+					text:    i18n.T("center.ai_session.reject"),
+					kind:    1,
+					enabled: a.Connected,
+					minW:    96,
+					onClick: func() {
+						a.command("aiSessionApprovalDecision", map[string]any{
+							"sessionId":  sid,
+							"approvalId": aid,
+							"decision":   "reject",
+						})
+					},
+				},
+			)
 		}
-		y += rowH + 10
+		y = actionCard60(c, &t, x, y, w, title, meta+" · "+status, btns...)
 	}
 
 	return y + 8

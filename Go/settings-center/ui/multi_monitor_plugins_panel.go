@@ -11,7 +11,6 @@ import (
 
 	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
-	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -107,53 +106,67 @@ func (a *App) multiMonitorBody(c *ui.Context, p *Palette, x, y, w float32) float
 
 	for _, mv := range views {
 		pol := mv.policy
-		card60(c, &t, x, y, w, 118, themes.RadiusCard60)
-		label60(c, mv.label, x+16, y+14, 14, t.text, 600, w-200)
 		detail := fmt.Sprintf("%s · %s · %s", pol.Anchor, pol.Visibility, pol.SyncMode)
-		label60(c, detail, x+16, y+38, 12, t.secondary, 400, w-200)
 
 		toggleText := i18n.T("center.common.disable")
 		if !pol.Enabled {
 			toggleText = i18n.T("center.common.enable")
 		}
-		c.Key("mm-toggle-" + mv.id)
-		Button60(c, &t, "mm-toggle-"+mv.id, x+w-102, y+16, 86, 34, toggleText, "", 1, a.Connected, func() {
-			next := pol
-			next.Enabled = !next.Enabled
-			a.saveMonitorPolicy(next)
-		}).Label(toggleText)
-
 		syncText := i18n.T("center.multimonitor.sync_independent")
 		if pol.SyncMode == "Independent" {
 			syncText = i18n.T("center.multimonitor.sync_mirror")
 		}
-		c.Key("mm-sync-" + mv.id)
-		Button60(c, &t, "mm-sync-"+mv.id, x+16, y+70, 176, 34, syncText, "", 1, a.Connected, func() {
-			next := pol
-			if next.SyncMode == "Independent" {
-				next.SyncMode = "MirrorPrimary"
-			} else {
-				next.SyncMode = "Independent"
-			}
-			a.saveMonitorPolicy(next)
-		}).Label(syncText)
-
 		visText := i18n.T("center.multimonitor.vis_always")
 		if pol.Visibility == "AlwaysShow" {
 			visText = i18n.T("center.multimonitor.vis_hide_fs")
 		}
-		c.Key("mm-vis-" + mv.id)
-		Button60(c, &t, "mm-vis-"+mv.id, x+202, y+70, 176, 34, visText, "", 1, a.Connected, func() {
-			next := pol
-			if next.Visibility == "AlwaysShow" {
-				next.Visibility = "HideOnFullscreen"
-			} else {
-				next.Visibility = "AlwaysShow"
-			}
-			a.saveMonitorPolicy(next)
-		}).Label(visText)
 
-		y += 128
+		y = actionCard60(c, &t, x, y, w, mv.label, detail,
+			cardButton60{
+				key:     "mm-toggle-" + mv.id,
+				text:    toggleText,
+				kind:    1,
+				enabled: a.Connected,
+				minW:    86,
+				onClick: func() {
+					next := pol
+					next.Enabled = !next.Enabled
+					a.saveMonitorPolicy(next)
+				},
+			},
+			cardButton60{
+				key:     "mm-sync-" + mv.id,
+				text:    syncText,
+				kind:    1,
+				enabled: a.Connected,
+				minW:    120,
+				onClick: func() {
+					next := pol
+					if next.SyncMode == "Independent" {
+						next.SyncMode = "MirrorPrimary"
+					} else {
+						next.SyncMode = "Independent"
+					}
+					a.saveMonitorPolicy(next)
+				},
+			},
+			cardButton60{
+				key:     "mm-vis-" + mv.id,
+				text:    visText,
+				kind:    1,
+				enabled: a.Connected,
+				minW:    120,
+				onClick: func() {
+					next := pol
+					if next.Visibility == "AlwaysShow" {
+						next.Visibility = "HideOnFullscreen"
+					} else {
+						next.Visibility = "AlwaysShow"
+					}
+					a.saveMonitorPolicy(next)
+				},
+			},
+		)
 	}
 
 	return y + 8
@@ -210,27 +223,38 @@ func (a *App) lightweightPluginsSection(c *ui.Context, p *Palette, x, y, w float
 	t := theme60(p)
 	y = leafHeading(c, p, i18n.T("center.plugin_cards.title"), x, y, w)
 
-	card60(c, &t, x, y, w, 72, themes.RadiusCard60)
-	label60(c, i18n.T("center.plugin_cards.subtitle"), x+16, y+13, 14, t.text, 500, w-296)
-	label60(c, i18n.T("center.plugin_cards.dir_hint"), x+16, y+39, 12, t.secondary, 400, w-296)
-	c.Key("plugin-cards-open-dir")
-	Button60(c, &t, "plugin-cards-open-dir", x+w-268, y+18, 124, 36, i18n.T("center.plugin_cards.open_dir"), "", 1, true, func() {
-		dir := filepath.Join(a.Data, "plugins")
-		if err := a.openExternalTarget(dir); err != nil {
-			a.pushToast(err.Error())
-		}
-	}).Label(i18n.T("center.plugin_cards.open_dir"))
-	c.Key("plugin-cards-reload")
-	Button60(c, &t, "plugin-cards-reload", x+w-136, y+18, 120, 36, i18n.T("center.plugin_cards.reload"), "", 0, a.Connected, func() {
-		a.command("reloadPlugins", nil)
-	}).Label(i18n.T("center.plugin_cards.reload"))
-	y += 86
+	y = actionCard60(c, &t, x, y, w,
+		i18n.T("center.plugin_cards.subtitle"),
+		i18n.T("center.plugin_cards.dir_hint"),
+		cardButton60{
+			key:     "plugin-cards-open-dir",
+			text:    i18n.T("center.plugin_cards.open_dir"),
+			kind:    1,
+			enabled: true,
+			minW:    112,
+			onClick: func() {
+				dir := filepath.Join(a.Data, "plugins")
+				if err := a.openExternalTarget(dir); err != nil {
+					a.pushToast(err.Error())
+				}
+			},
+		},
+		cardButton60{
+			key:     "plugin-cards-reload",
+			text:    i18n.T("center.plugin_cards.reload"),
+			kind:    0,
+			enabled: a.Connected,
+			minW:    112,
+			onClick: func() {
+				a.command("reloadPlugins", nil)
+			},
+		},
+	)
 
 	list := a.mergedLightweightPlugins()
 	for _, plug := range list {
 		pid := plug.ID
 		enabled := plug.Enabled
-		card60(c, &t, x, y, w, 78, themes.RadiusCard60)
 		title := plug.Name
 		if plug.Version != "" {
 			title += " · v" + plug.Version
@@ -241,17 +265,22 @@ func (a *App) lightweightPluginsSection(c *ui.Context, p *Palette, x, y, w float
 		} else if len(plug.Permissions) > 0 {
 			detail = strings.Join(plug.Permissions, ", ")
 		}
-		label60(c, title, x+16, y+14, 14, t.text, 600, w-150)
-		label60(c, detail, x+16, y+42, 12, t.secondary, 400, w-150)
 		btnLabel := i18n.T("center.common.disable")
 		if !enabled {
 			btnLabel = i18n.T("center.common.enable")
 		}
-		c.Key("plugin-card-toggle-" + pid)
-		Button60(c, &t, "plugin-card-toggle-"+pid, x+w-112, y+21, 96, 34, btnLabel, "", 1, a.Connected, func() {
-			a.command("setPluginEnabled", map[string]any{"pluginId": pid, "enabled": !enabled})
-		}).Label(btnLabel)
-		y += 88
+		y = actionCard60(c, &t, x, y, w, title, detail,
+			cardButton60{
+				key:     "plugin-card-toggle-" + pid,
+				text:    btnLabel,
+				kind:    1,
+				enabled: a.Connected,
+				minW:    88,
+				onClick: func() {
+					a.command("setPluginEnabled", map[string]any{"pluginId": pid, "enabled": !enabled})
+				},
+			},
+		)
 	}
 
 	return y + 8

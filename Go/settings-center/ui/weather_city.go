@@ -177,8 +177,7 @@ func (a *App) cityPromptView(c *ui.Context) {
 	if draft.error != "" {
 		dh += 20
 	}
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .32))
+	dialog60(c, &a.Palette, &open, "", .32, func(backdrop, panel ui.Element) {
 		panel.Width(dw).Height(dh)
 		modalSurface60(&panel, &t)
 		panel.Children(func() {
@@ -186,9 +185,7 @@ func (a *App) cityPromptView(c *ui.Context) {
 			label60(c, "填写城市后，查看当地天气和降水提醒。", 24, 49, 13, t.secondary, 400, dw-48)
 			close := ui.ButtonBase(c).Key("city-dismiss").Absolute().Left(dw - 52).Top(16).Width(28).Height(28).
 				Radius(8).Background(Col(t.inset)).Label("稍后填写城市").Disabled(draft.saving)
-			if close.Hovered() && !draft.saving {
-				close.Background(Col(t.control))
-			}
+			interactiveControl(&close, Col(t.inset), t.text, !draft.saving)
 			if close.Clicked() && !draft.saving {
 				open = false
 			}

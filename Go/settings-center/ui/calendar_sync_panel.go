@@ -201,31 +201,41 @@ func (a *App) calendarSyncBody(c *ui.Context, p *Palette, x, y, w float32) float
 		a.Refresh()
 	})
 
-	formH := float32(168)
+	ts := textScale(c)
+	inputH := max(float32(38), LineHeight(14*ts)+14)
+	inputPitch := inputH + 10
+	btnH := max(float32(36), LineHeight(13*ts)+12)
+	fieldCount := 2
 	if d.sourceType == "CalDav" {
-		formH = 264
+		fieldCount = 4
 	}
+	formH := float32(14) + float32(fieldCount)*inputPitch + 6 + btnH + 14
 	card60(c, &t, x, y, w, formH, themes.RadiusCard60)
-	c.Key("cal-src-name")
-	ui.TextInput(c, &d.name).Absolute().Left(x + 16).Top(y + 14).Width(w - 32).Height(38).
-		Placeholder(i18n.T("center.calendar.name_placeholder"))
-	c.Key("cal-src-url")
-	ui.TextInput(c, &d.url).Absolute().Left(x + 16).Top(y + 62).Width(w - 32).Height(38).
-		Placeholder(i18n.T("center.calendar.url_placeholder"))
+	input60(c, &t, "cal-src-name", &d.name, x+16, y+14, w-32, inputH, input60Options{
+		placeholder: i18n.T("center.calendar.name_placeholder"),
+		label:       i18n.T("center.calendar.name_placeholder"),
+	})
+	input60(c, &t, "cal-src-url", &d.url, x+16, y+14+inputPitch, w-32, inputH, input60Options{
+		placeholder: i18n.T("center.calendar.url_placeholder"),
+		label:       i18n.T("center.calendar.url_placeholder"),
+	})
 
-	btnY := y + 114
 	if d.sourceType == "CalDav" {
-		c.Key("cal-src-user")
-		ui.TextInput(c, &d.username).Absolute().Left(x + 16).Top(y + 110).Width(w - 32).Height(38).
-			Placeholder(i18n.T("center.calendar.username_placeholder"))
-		c.Key("cal-src-cred")
-		ui.TextInput(c, &d.credentialRef).Absolute().Left(x + 16).Top(y + 158).Width(w - 32).Height(38).
-			Placeholder(i18n.T("center.calendar.cred_placeholder"))
-		btnY = y + 210
+		input60(c, &t, "cal-src-user", &d.username, x+16, y+14+2*inputPitch, w-32, inputH, input60Options{
+			placeholder: i18n.T("center.calendar.username_placeholder"),
+			label:       i18n.T("center.calendar.username_placeholder"),
+		})
+		input60(c, &t, "cal-src-cred", &d.credentialRef, x+16, y+14+3*inputPitch, w-32, inputH, input60Options{
+			placeholder: i18n.T("center.calendar.cred_placeholder"),
+			label:       i18n.T("center.calendar.cred_placeholder"),
+			password:    true,
+		})
 	}
-	c.Key("cal-src-submit")
-	Button60(c, &t, "cal-src-submit", x+w-158, btnY, 142, 36, i18n.T("center.calendar.add_btn"), "", 0, true, a.submitCalendarSource).
-		Label(i18n.T("center.calendar.add_btn"))
+	btnY := y + 14 + float32(fieldCount)*inputPitch + 6
+	addText := i18n.T("center.calendar.add_btn")
+	addW := buttonWidth60(c, addText, 120, w-32)
+	Button60(c, &t, "cal-src-submit", x+w-16-addW, btnY, addW, btnH, addText, "", 0, true, a.submitCalendarSource).
+		Label(addText)
 	y += formH + 16
 
 	// Configured sources list
@@ -234,22 +244,32 @@ func (a *App) calendarSyncBody(c *ui.Context, p *Palette, x, y, w float32) float
 		for _, src := range cfg.Sources {
 			sid := src.ID
 			enabled := src.Enabled
-			card60(c, &t, x, y, w, 74, themes.RadiusCard60)
-			label60(c, src.Name, x+16, y+14, 14, t.text, 600, w-220)
-			label60(c, src.Type+" · "+src.URL, x+16, y+40, 12, t.secondary, 400, w-220)
 			toggleLabel := i18n.T("center.common.disable")
 			if !enabled {
 				toggleLabel = i18n.T("center.common.enable")
 			}
-			c.Key("cal-src-toggle-" + sid)
-			Button60(c, &t, "cal-src-toggle-"+sid, x+w-196, y+19, 86, 34, toggleLabel, "", 1, a.Connected, func() {
-				a.command("setCalendarSourceEnabled", map[string]any{"id": sid, "enabled": !enabled})
-			}).Label(toggleLabel)
-			c.Key("cal-src-remove-" + sid)
-			Button60(c, &t, "cal-src-remove-"+sid, x+w-102, y+19, 86, 34, i18n.T("center.common.remove"), "", 1, a.Connected, func() {
-				a.command("removeCalendarSource", map[string]any{"id": sid})
-			}).Label(i18n.T("center.common.remove"))
-			y += 84
+			y = actionCard60(c, &t, x, y, w, src.Name, src.Type+" · "+src.URL,
+				cardButton60{
+					key:     "cal-src-toggle-" + sid,
+					text:    toggleLabel,
+					kind:    1,
+					enabled: a.Connected,
+					minW:    86,
+					onClick: func() {
+						a.command("setCalendarSourceEnabled", map[string]any{"id": sid, "enabled": !enabled})
+					},
+				},
+				cardButton60{
+					key:     "cal-src-remove-" + sid,
+					text:    i18n.T("center.common.remove"),
+					kind:    1,
+					enabled: a.Connected,
+					minW:    86,
+					onClick: func() {
+						a.command("removeCalendarSource", map[string]any{"id": sid})
+					},
+				},
+			)
 		}
 	}
 

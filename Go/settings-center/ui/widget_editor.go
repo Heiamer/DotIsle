@@ -234,8 +234,7 @@ func (a *App) widgetEditorView(c *ui.Context) {
 	errorTop += 78
 	height = min(height, max(float32(360), winH-32))
 	errorTop = min(errorTop, height-118)
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .4))
+	dialog60(c, p, &open, "", .4, func(backdrop, panel ui.Element) {
 		panel.Width(dw).Height(height)
 		if e.kind == "appFolder" {
 			setupDialogStyle(&panel, p)

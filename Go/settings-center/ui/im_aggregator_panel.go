@@ -144,18 +144,30 @@ func (a *App) imAggregatorBody(c *ui.Context, p *Palette, x, y, w float32) float
 		a.saveImAggregatorConfig(next)
 	})
 
-	card60(c, &t, x, y, w, 70, themes.RadiusCard60)
-	label60(c, i18n.T("center.im_agg.actions_title"), x+16, y+13, 14, t.text, 500, w-296)
-	label60(c, i18n.T("center.im_agg.actions_desc"), x+16, y+39, 12, t.secondary, 400, w-296)
-	c.Key("im-agg-mark-all-read")
-	Button60(c, &t, "im-agg-mark-all-read", x+w-268, y+17, 124, 36, i18n.T("center.im_agg.mark_all_read"), "", 1, a.Connected, func() {
-		a.command("imAggregatorMarkAllRead", nil)
-	}).Label(i18n.T("center.im_agg.mark_all_read"))
-	c.Key("im-agg-clear-read")
-	Button60(c, &t, "im-agg-clear-read", x+w-136, y+17, 120, 36, i18n.T("center.im_agg.clear_read"), "", 1, a.Connected, func() {
-		a.command("imAggregatorClearRead", nil)
-	}).Label(i18n.T("center.im_agg.clear_read"))
-	y += 84
+	y = actionCard60(c, &t, x, y, w,
+		i18n.T("center.im_agg.actions_title"),
+		i18n.T("center.im_agg.actions_desc"),
+		cardButton60{
+			key:     "im-agg-mark-all-read",
+			text:    i18n.T("center.im_agg.mark_all_read"),
+			kind:    1,
+			enabled: a.Connected,
+			minW:    112,
+			onClick: func() {
+				a.command("imAggregatorMarkAllRead", nil)
+			},
+		},
+		cardButton60{
+			key:     "im-agg-clear-read",
+			text:    i18n.T("center.im_agg.clear_read"),
+			kind:    1,
+			enabled: a.Connected,
+			minW:    104,
+			onClick: func() {
+				a.command("imAggregatorClearRead", nil)
+			},
+		},
+	)
 
 	return y
 }

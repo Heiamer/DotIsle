@@ -81,8 +81,7 @@ func (a *App) navigation(c *ui.Context, w, h float32) {
 			// 直接绘制高密度冰白/曜石霜膜，避免动画中抓取下层画面。
 			panel := ui.Box(c).Key("navigation-panel").Absolute().Left(0).Top(0).
 				Width(panelW).Height(h).Radius(0).Clip().Label("侧边导航栏")
-			progress := appTweenValue(c, panel, "entered", 0, 1, motionStandard, a.reducedMotion())
-			panel.Translate(-24*(1-progress), 0)
+			overlayMotion(c, &a.Palette, nil, &panel)
 			p := a.Palette
 			s := &p.Scheme
 			t := theme60(&p)

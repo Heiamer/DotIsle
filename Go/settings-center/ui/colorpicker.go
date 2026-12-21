@@ -134,7 +134,8 @@ func (a *App) pickerSave() {
 }
 
 func (p *pickerState) bounds(w, h float32) ui.Rect {
-	const pw, ph = float32(360), float32(540)
+	const pw = float32(360)
+	ph := min(float32(540), max(float32(420), h-TitlebarH-24))
 	x, y := (w-pw)/2, (h-ph)/2
 	if p.anchor.W > 0 {
 		x, y = p.anchor.X+p.anchor.W-pw, p.anchor.Y+p.anchor.H+10
@@ -153,6 +154,8 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 	if p == nil {
 		return
 	}
+	t := theme60(&a.Palette)
+	hc := a.Palette.HighContrast || c.Preferences().HighContrast || t.spec.BorderSurface.Alpha >= 0.99
 	previousHSV := p.hsv
 	ui.Overlay(c, func() {
 		back := ui.Box(c).Key("color-overlay").Absolute().Left(0).Top(0).Width(w).Height(h).
@@ -170,8 +173,9 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 		back.Children(func() {
 			r := p.bounds(w, h)
 			card := ui.Box(c).Key("color-card").Absolute().Left(r.X).Top(r.Y).Width(r.W).Height(r.H).
-				Radius(32).Background(Col(0xFFFFFF)).Label("颜色卡片")
-			elevationStyle(&card, &a.Palette, elevationPopover)
+				Label("颜色卡片")
+			modalSurface60(&card, &t)
+			card.Radius(32)
 			popoverMotion(c, &a.Palette, &card)
 			_ = card.Clicked()
 			card.Children(func() {
@@ -185,8 +189,15 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 						ui.Box(c).Absolute().Left(6).Top(8).Size(24, 24).Radius(12).Background(Col(rgb)).IgnoreInput(true)
 					})
 				}
-				const padW, padH = float32(336), float32(336)
-				pad := ui.Box(c).Key("color-sv").Absolute().Left(12).Top(60).Width(padW).Height(padH).
+				const padW = float32(336)
+				const padTop = float32(60)
+				padH := max(float32(216), r.H-204)
+				hueTop := padTop + padH + 20
+				shuffleTop := padTop + padH + 11
+				errTop := hueTop + 30
+				fieldTop := padTop + padH + 72
+
+				pad := ui.Box(c).Key("color-sv").Absolute().Left(12).Top(padTop).Width(padW).Height(padH).
 					Radius(24).Clip().Focusable().Label("饱和度与明度").Cursor(ui.CursorCrosshair)
 				padClick(&pad, padW, padH, func(x, y float64) {
 					p.hsv.s, p.hsv.v = x, 1-y
@@ -218,7 +229,7 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 				})
 
 				const hueW, hueH = float32(264), float32(30)
-				hue := ui.Box(c).Key("color-hue").Absolute().Left(18).Top(416).Width(hueW).Height(hueH).
+				hue := ui.Box(c).Key("color-hue").Absolute().Left(18).Top(hueTop).Width(hueW).Height(hueH).
 					Radius(15).Clip().Focusable().Label("色相").Cursor(ui.CursorPointer)
 				padClick(&hue, hueW, hueH, func(x, _ float64) {
 					p.hsv.h = math.Mod(.94-x+1, 1)
@@ -244,19 +255,24 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 					ui.Box(c).Absolute().Left(x-11).Top(4).Size(22, 22).Radius(11).
 						Border(3.5, Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0, .16)).IgnoreInput(true)
 				})
-				shuffle := ui.ButtonBase(c).Key("color-shuffle").Absolute().Left(294).Top(407).Size(48, 48).
-					Radius(24).Background(Col(0xEEEEEF)).Label("随机颜色").Tooltip("随机颜色").Cursor(ui.CursorPointer)
-				hoverLayer(&shuffle, Col(0xEEEEEF), 0x1D1D1F, true)
+				shuffle := ui.ButtonBase(c).Key("color-shuffle").Absolute().Left(294).Top(shuffleTop).Size(48, 48).
+					Radius(24).Background(Col(t.inset)).Label("随机颜色").Tooltip("随机颜色").Cursor(ui.CursorPointer)
+				if hc {
+					shuffle.Border(1, Col(t.border))
+				}
+				hoverLayer(&shuffle, Col(t.inset), t.text, true)
 				if shuffle.Clicked() {
 					p.hsv = hsv{rand.Float64(), .5 + rand.Float64()*.4, .8 + rand.Float64()*.2}
 					p.updateHex()
 				}
-				shuffle.Children(func() { Icon(c, "shuffle", 13, 13, 22, 0x29292B) })
+				shuffle.Children(func() { Icon(c, "shuffle", 13, 13, 22, t.text) })
 
-				field := ui.Box(c).Key("color-field").Absolute().Left(18).Top(468).Width(324).Height(54).
-					Radius(18).Background(Col(0xEEEEEF))
+				field := ui.Box(c).Key("color-field").Absolute().Left(18).Top(fieldTop).Width(324).Height(54).
+					Radius(18).Background(Col(t.inset))
 				if p.err != "" {
-					field.Border(1, Col(0xE5484D))
+					field.Border(1.5, Col(t.red))
+				} else if hc || t.dark {
+					field.Border(1, Col(t.border))
 				}
 				field.Children(func() {
 					reset := ui.ButtonBase(c).Key("color-reset").Absolute().Left(8).Top(7).Size(40, 40).
@@ -269,7 +285,7 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 					})
 					previous := p.hex
 					hexInput := ui.TextInput(c, &p.hex).Absolute().Left(60).Top(8).Width(246).Height(38).
-						Font(UIFont).FontSize(21).FontWeight(400).TextColor(Col(0x1D1D1F)).
+						Font(UIFont).FontSize(21).FontWeight(400).TextColor(Col(t.text)).
 						Background(ui.Transparent).Border(0, ui.Transparent).MaxLength(7).Label("HEX 色值").
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter || k.Mods != 0 {
@@ -279,7 +295,7 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 							a.pickerSave()
 							return true
 						})
-					applyRecessedInputFocusRing(&field, &hexInput, Col(0x007AFF), p.err != "")
+					applyRecessedInputFocusRing(&field, &hexInput, Col(t.blue), p.err != "")
 					if previous != p.hex {
 						p.err = ""
 						if rgb, ok := parseHexColor(p.hex); ok {
@@ -293,7 +309,7 @@ func (a *App) colorPickerView(c *ui.Context, w, h float32) {
 					}
 				})
 				if p.err != "" {
-					ErrorAlert(c, p.err, 26, 446, 11, 0xD33139, false, 258)
+					ErrorAlert(c, p.err, 26, errTop, 11, t.red, false, 258)
 				}
 			})
 		})

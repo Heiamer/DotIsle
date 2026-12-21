@@ -282,8 +282,7 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 		h = 402
 	}
 	h = min(h, max(float32(320), winH-32))
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .42))
+	dialog60(c, p, &open, "", .42, func(backdrop, panel ui.Element) {
 		panel.Width(w).Height(h)
 		overlayStyle(&panel, p)
 		panel.Children(func() {

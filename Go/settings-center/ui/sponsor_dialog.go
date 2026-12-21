@@ -210,8 +210,7 @@ func (a *App) sponsorDialogView(c *ui.Context, width, height float32) {
 	}
 
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, 0.42))
+	dialog60(c, &a.Palette, &open, "", 0.42, func(backdrop, panel ui.Element) {
 		panel.Width(dw).Height(dh).Radius(20).Background(Col(t.surface)).
 			Border(1, surfaceBorder).
 			Label(i18n.Tr("支持与赞助"))

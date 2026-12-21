@@ -188,3 +188,174 @@ func TestDashboardFocusPresetsRespectPaletteReducedMotion(t *testing.T) {
 		t.Fatalf("expected no press scale compression when Palette.ReducedMotion=true: idle=%+v pressed=%+v", idle, pressed)
 	}
 }
+
+func TestDialog60AndOverlayMotionRespectReducedMotion(t *testing.T) {
+	// Standard mode: dialog60 applies restrained spring entrance on frame 0 and settles by 400ms.
+	open := true
+	pal := &Palette{}
+	tt := ui.NewTester(func(c *ui.Context) {
+		dialog60(c, pal, &open, "test-dialog60", 0.36, func(backdrop, panel ui.Element) {
+			panel.Width(480).Height(360).Label("标准弹窗")
+		})
+	}, 1200, 800)
+	tt.Frame()
+	early, ok := tt.Find("标准弹窗")
+	if !ok || early.H >= 360 || early.H < 360*0.984 {
+		t.Fatalf("expected restrained spring scale on frame 0 for dialog60, got ok=%v rect=%+v", ok, early)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	settled, ok := tt.Find("标准弹窗")
+	if !ok || settled.W != 480 || settled.H != 360 {
+		t.Fatalf("expected exact 480x360 settled bounds for dialog60, got ok=%v rect=%+v", ok, settled)
+	}
+
+	// Reduced Motion via Palette.ReducedMotion bypasses animation immediately on frame 0.
+	openRM := true
+	palRM := &Palette{ReducedMotion: true}
+	ttRM := ui.NewTester(func(c *ui.Context) {
+		dialog60(c, palRM, &openRM, "test-dialog60-rm", 0.36, func(backdrop, panel ui.Element) {
+			panel.Width(480).Height(360).Label("减弱动效弹窗")
+		})
+	}, 1200, 800)
+	ttRM.Frame()
+	rmRect, ok := ttRM.Find("减弱动效弹窗")
+	if !ok || rmRect.W != 480 || rmRect.H != 360 {
+		t.Fatalf("expected immediate 480x360 bounds under Palette.ReducedMotion, got ok=%v rect=%+v", ok, rmRect)
+	}
+
+	// overlayMotion: standard mode scales on frame 0 and settles; ReduceMotion preference bypasses.
+	ttOv := ui.NewTester(func(c *ui.Context) {
+		ui.Overlay(c, func() {
+			back := ui.Box(c).Key("ov-back").Absolute().Fill()
+			panel := ui.Box(c).Key("ov-panel").Absolute().Left(100).Top(100).Width(320).Height(240).Label("浮层面板")
+			overlayMotion(c, pal, &back, &panel)
+		})
+	}, 1200, 800)
+	ttOv.Frame()
+	earlyOv, ok := ttOv.Find("浮层面板")
+	if !ok || earlyOv.W >= 320 || earlyOv.H >= 240 {
+		t.Fatalf("expected scaled entrance on frame 0 for overlayMotion, got ok=%v rect=%+v", ok, earlyOv)
+	}
+	ttOv.Advance(400 * time.Millisecond)
+	ttOv.Frame()
+	settledOv, ok := ttOv.Find("浮层面板")
+	if !ok || settledOv.W != 320 || settledOv.H != 240 {
+		t.Fatalf("expected exact 320x240 settled bounds for overlayMotion, got ok=%v rect=%+v", ok, settledOv)
+	}
+
+	ttOvRM := ui.NewTester(func(c *ui.Context) {
+		ui.Overlay(c, func() {
+			back := ui.Box(c).Key("ov-back-rm").Absolute().Fill()
+			panel := ui.Box(c).Key("ov-panel-rm").Absolute().Left(100).Top(100).Width(320).Height(240).Label("浮层面板减弱动效")
+			overlayMotion(c, pal, &back, &panel)
+		})
+	}, 1200, 800)
+	ttOvRM.SetPreferences(ui.Preferences{ReduceMotion: true})
+	ttOvRM.Frame()
+	rmOv, ok := ttOvRM.Find("浮层面板减弱动效")
+	if !ok || rmOv.W != 320 || rmOv.H != 240 {
+		t.Fatalf("expected immediate 320x240 bounds under Preferences.ReduceMotion, got ok=%v rect=%+v", ok, rmOv)
+	}
+}
+
+func TestInteractiveControlsExposePointerCursorAndHoverFeedback(t *testing.T) {
+	// 1. weather_city.go: city-dismiss ButtonBase exposes CursorPointer.
+	a1 := newTestApp(t)
+	a1.cityPrompt = &cityPromptState{text: "Shanghai"}
+	tt1 := ui.NewTester(a1.View, 1200, 800)
+	tt1.Frame()
+	tt1.Advance(400 * time.Millisecond)
+	tt1.Frame()
+	dismissRect, ok := tt1.Find("稍后填写城市")
+	if !ok {
+		t.Fatal("weather city dismiss button missing")
+	}
+	tt1.Move(dismissRect.X+dismissRect.W/2, dismissRect.Y+dismissRect.H/2)
+	tt1.Frame()
+	if tt1.Cursor() != ui.CursorPointer {
+		t.Fatalf("weather_city dismiss cursor = %v, want CursorPointer", tt1.Cursor())
+	}
+
+	// 2. fontpicker.go: clickable font list rows expose CursorPointer.
+	a2 := newTestApp(t)
+	a2.fontPicker = &fontPickerState{selected: ""}
+	tt2 := ui.NewTester(a2.View, 1200, 800)
+	tt2.Frame()
+	tt2.Advance(400 * time.Millisecond)
+	tt2.Frame()
+	rows := fontPickerRows("")
+	if len(rows) > 0 {
+		rowRect, ok := tt2.Find("字体 " + rows[0])
+		if !ok {
+			t.Fatalf("font picker row missing for %q", rows[0])
+		}
+		tt2.Move(rowRect.X+rowRect.W/2, rowRect.Y+rowRect.H/2)
+		tt2.Frame()
+		if tt2.Cursor() != ui.CursorPointer {
+			t.Fatalf("fontpicker row cursor = %v, want CursorPointer", tt2.Cursor())
+		}
+	}
+
+	// 3. pages_island.go: transport theme cards expose CursorPointer and hover visual feedback.
+	a3 := newTestApp(t)
+	a3.Palette = BuildPalette(&a3.Prefs, a3.settings(), a3.State)
+	tt3 := ui.NewTester(func(c *ui.Context) {
+		transportCards(c, &a3.Palette, 20, 20, 560, "Reef", func(string) {})
+	}, 640, 420)
+	tt3.Frame()
+	sandCard, ok := tt3.Find("选择细砂主题")
+	if !ok {
+		t.Fatal("transport theme card missing")
+	}
+	beforeHover := tt3.Image().RGBAAt(int(sandCard.X+8), int(sandCard.Y+8))
+	tt3.Move(sandCard.X+sandCard.W/2, sandCard.Y+sandCard.H/2)
+	tt3.Frame()
+	if tt3.Cursor() != ui.CursorPointer {
+		t.Fatalf("pages_island transport card cursor = %v, want CursorPointer", tt3.Cursor())
+	}
+	afterHover := tt3.Image().RGBAAt(int(sandCard.X+8), int(sandCard.Y+8))
+	if beforeHover == afterHover {
+		t.Fatalf("expected hover visual feedback on unselected transport theme card, pixel stayed %+v", beforeHover)
+	}
+
+	// 4. motion_curve_editor.go: draggable bezier handles expose CursorPointer.
+	a4 := newTestApp(t)
+	a4.Palette = BuildPalette(&a4.Prefs, a4.settings(), a4.State)
+	tt4 := ui.NewTester(func(c *ui.Context) {
+		a4.motionCurveEditor(c, &a4.Palette, 20, 20, 560)
+	}, 640, 380)
+	tt4.Frame()
+	handleRect, ok := tt4.Find("曲线控制点1")
+	if !ok {
+		t.Fatal("motion curve handle 1 missing")
+	}
+	tt4.Move(handleRect.X+handleRect.W/2, handleRect.Y+handleRect.H/2)
+	tt4.Frame()
+	if tt4.Cursor() != ui.CursorPointer {
+		t.Fatalf("motion_curve_editor handle cursor = %v, want CursorPointer", tt4.Cursor())
+	}
+
+	// 5. layout_preview.go: draggable layout elements expose CursorPointer.
+	a5 := newTestApp(t)
+	a5.Palette = BuildPalette(&a5.Prefs, a5.settings(), a5.State)
+	ed := &musicEditor{
+		Height: 180,
+		Geometry: []musicElement{
+			{ID: 1, Label: "封面", X: 20, Y: 20, W: 64, H: 64},
+		},
+	}
+	tt5 := ui.NewTester(func(c *ui.Context) {
+		a5.drawLayoutPreview(c, &a5.Palette, ed, 20, 20, 560, 260)
+	}, 640, 320)
+	tt5.Frame()
+	nodeRect, ok := tt5.Find("布局元素封面")
+	if !ok {
+		t.Fatal("layout preview draggable element missing")
+	}
+	tt5.Move(nodeRect.X+nodeRect.W/2, nodeRect.Y+nodeRect.H/2)
+	tt5.Frame()
+	if tt5.Cursor() != ui.CursorPointer {
+		t.Fatalf("layout_preview draggable element cursor = %v, want CursorPointer", tt5.Cursor())
+	}
+}

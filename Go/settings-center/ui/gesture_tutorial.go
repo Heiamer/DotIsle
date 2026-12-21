@@ -218,8 +218,9 @@ func (a *App) gestureTutorialView(c *ui.Context, w, h float32) {
 			a.cancelGestureTutorial()
 		}
 		back.Children(func() {
-			panel := ui.Box(c).Absolute().Left((w - pw) / 2).Top(max(float32(16), (h-ph)/2)).Width(pw).Height(ph)
+			panel := ui.Box(c).Key("gesture-tutorial-panel").Absolute().Left((w - pw) / 2).Top(max(float32(16), (h-ph)/2)).Width(pw).Height(ph)
 			modalSurface60(&panel, &colors)
+			overlayMotion(c, &a.Palette, &back, &panel)
 			panel.Children(func() {
 				heading := i18n.Tr("点屿 DotIsle · 灵动岛实操教程")
 				if t.mandatory && t.step == "" {

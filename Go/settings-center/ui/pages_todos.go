@@ -133,8 +133,7 @@ func (a *App) todoDialogView(c *ui.Context, w, h float32) {
 	dw := min(float32(560), max(float32(360), w-32))
 	dh := min(float32(552), max(float32(420), h-32))
 	open := a.todoDialog
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, 0.5))
+	dialog60(c, p, &open, "", 0.5, func(backdrop, panel ui.Element) {
 		panel.Width(dw).Height(dh)
 		overlayStyle(&panel, p)
 		panel.Children(func() {

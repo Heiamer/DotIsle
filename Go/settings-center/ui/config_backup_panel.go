@@ -11,7 +11,6 @@ import (
 
 	"dotisle/settings/i18n"
 	"dotisle/settings/prefs"
-	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -154,32 +153,50 @@ func (a *App) configBackupBody(c *ui.Context, p *Palette, x, y, w float32) float
 
 	// Factory reset card with two-step confirmation guard
 	resetY := y
-	resetH := float32(76)
-	if a.confirmFactoryReset {
-		resetH = 112
-	}
-	card60(c, &t, x, y, w, resetH, themes.RadiusCard60)
-	label60(c, i18n.T("center.backup.reset_title"), x+16, y+13, 14, t.text, 500, w-200)
-	label60(c, i18n.T("center.backup.reset_desc"), x+16, y+39, 12, t.secondary, 400, w-200)
 	if !a.confirmFactoryReset {
-		c.Key("config-factory-reset-arm")
-		Button60(c, &t, "config-factory-reset-arm", x+w-158, y+19, 142, 36, i18n.T("center.backup.reset_btn"), "", 1, true, func() {
-			a.confirmFactoryReset = true
-			a.Refresh()
-		}).Label(i18n.T("center.backup.reset_btn"))
+		y = actionCard60(c, &t, x, y, w,
+			i18n.T("center.backup.reset_title"),
+			i18n.T("center.backup.reset_desc"),
+			cardButton60{
+				key:     "config-factory-reset-arm",
+				text:    i18n.T("center.backup.reset_btn"),
+				kind:    1,
+				enabled: true,
+				minW:    120,
+				onClick: func() {
+					a.confirmFactoryReset = true
+					a.Refresh()
+				},
+			},
+		)
 	} else {
-		c.Key("config-factory-reset-confirm")
-		Button60(c, &t, "config-factory-reset-confirm", x+16, y+66, 176, 34, i18n.T("center.backup.reset_confirm"), "", 0, true, func() {
-			a.executeFactoryReset()
-		}).Label(i18n.T("center.backup.reset_confirm"))
-		c.Key("config-factory-reset-cancel")
-		Button60(c, &t, "config-factory-reset-cancel", x+202, y+66, 96, 34, i18n.T("center.common.cancel"), "", 1, true, func() {
-			a.confirmFactoryReset = false
-			a.Refresh()
-		}).Label(i18n.T("center.common.cancel"))
+		y = actionCard60(c, &t, x, y, w,
+			i18n.T("center.backup.reset_title"),
+			i18n.T("center.backup.reset_desc"),
+			cardButton60{
+				key:     "config-factory-reset-confirm",
+				text:    i18n.T("center.backup.reset_confirm"),
+				kind:    button60KindDanger,
+				enabled: true,
+				minW:    140,
+				onClick: func() {
+					a.executeFactoryReset()
+				},
+			},
+			cardButton60{
+				key:     "config-factory-reset-cancel",
+				text:    i18n.T("center.common.cancel"),
+				kind:    1,
+				enabled: true,
+				minW:    88,
+				onClick: func() {
+					a.confirmFactoryReset = false
+					a.Refresh()
+				},
+			},
+		)
 	}
-	a.markSettingControl(c, p, "ConfigFactoryReset", x, resetY, w, resetH)
-	y += resetH + 14
+	a.markSettingControl(c, p, "ConfigFactoryReset", x, resetY, w, max(float32(72), y-resetY-14))
 
 	// Auto-backups summary & open folder
 	detail := fmt.Sprintf(i18n.T("center.backup.auto_count"), len(backups))

@@ -154,8 +154,7 @@ func (a *App) overviewEditorView(c *ui.Context) {
 	innerW := dw - 56
 	height = min(height, max(float32(360), winH-32))
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .4))
+	dialog60(c, p, &open, "", .4, func(backdrop, panel ui.Element) {
 		panel.Width(dw).Height(height)
 		overlayStyle(&panel, p)
 		panel.Children(func() {

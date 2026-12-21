@@ -707,6 +707,7 @@ func (a *App) errorDrawerView(c *ui.Context, w, h float32) {
 			panel := ui.Box(c).Key("error-drawer-panel").Absolute().Left(drawerX).Top(0).Width(drawerW).Height(h).
 				Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
 				Shadow(-8, 0, 28, 0, AlphaCol(0x000000, 0.22)).Clip()
+			overlayMotion(c, &a.Palette, &backdrop, &panel)
 			panel.Children(func() {
 				// Header
 				heading60(c, "运行状态与错误记录", 20, 20, 16, t.text, drawerW-100)

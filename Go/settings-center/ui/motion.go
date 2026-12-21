@@ -28,6 +28,26 @@ func popoverMotion(c *ui.Context, p *Palette, e *ui.Element) {
 	couiPopoverMotion(c, p, e)
 }
 
+// overlayMotion drives anchored overlays and drawers using the shared backdrop
+// fade and popoverMotion spring while respecting Reduced Motion settings.
+func overlayMotion(c *ui.Context, p *Palette, backdrop, panel *ui.Element) {
+	if c == nil || (p != nil && p.ReducedMotion) || c.Preferences().ReduceMotion {
+		return
+	}
+	if backdrop != nil {
+		exit := ui.CubicBezier(.4, 0, 1, 1)
+		backdrop.Transition(ui.ElementTransition{
+			Duration:     motionSettle,
+			Ease:         motionEase,
+			ExitDuration: motionQuick,
+			ExitEase:     exit,
+			Enter:        &ui.Motion{},
+			Exit:         &ui.Motion{},
+		})
+	}
+	popoverMotion(c, p, panel)
+}
+
 func pressMotion(c *ui.Context, p *Palette, e *ui.Element, enabled bool) {
 	reduced := p != nil && p.ReducedMotion
 	couiPressMotion(c, reduced, e, enabled, true, 4800)

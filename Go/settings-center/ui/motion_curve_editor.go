@@ -85,7 +85,7 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 	})
 	for i := 0; i < 2; i++ {
 		index := i
-		handle := ui.ButtonBase(c).Key(fmt.Sprint("curve-handle-", i)).Absolute().Left(graphX+float32(draft.points[i*2])*graphW-12).Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12).Width(24).Height(24).Radius(12).Label(fmt.Sprintf("曲线控制点%d", i+1)).Background(Col(s.Primary)).Border(5, Col(s.Container))
+		handle := ui.ButtonBase(c).Key(fmt.Sprint("curve-handle-", i)).Absolute().Left(graphX+float32(draft.points[i*2])*graphW-12).Top(graphY+(1-float32(draft.points[i*2+1]))*graphH-12).Width(24).Height(24).Radius(12).Label(fmt.Sprintf("曲线控制点%d", i+1)).Background(Col(s.Primary)).Border(5, Col(s.Container)).Cursor(ui.CursorPointer)
 		applyFocusRing(&handle, ringColor, 2)
 		handle.HandleInput(func(ev ui.InputEvent) bool {
 			return handlePointNudgeKeys(ev, draft.points[index*2], draft.points[index*2+1], func(nx, ny float64) {

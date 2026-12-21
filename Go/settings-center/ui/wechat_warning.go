@@ -114,8 +114,7 @@ func (a *App) wechatWarningView(c *ui.Context, width, height float32) {
 	s := &p.Scheme
 	dw, dh := min(width-48, float32(536)), min(height-48, float32(280))
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .36))
+	dialog60(c, p, &open, "", .36, func(backdrop, panel ui.Element) {
 		panel.Width(dw).Height(dh).Label("微信提醒风险提示")
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {

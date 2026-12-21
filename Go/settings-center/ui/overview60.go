@@ -1486,8 +1486,7 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 	const width float32 = 480
 	height := min(float32(550), h-32)
 	listH := height - 155
-	ui.DialogBase(c, &a.layoutEdit60, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .30))
+	dialog60(c, &a.Palette, &a.layoutEdit60, "", .30, func(backdrop, panel ui.Element) {
 		panel.Width(width).Height(height)
 		modalSurface60(&panel, t)
 		panel.Children(func() {

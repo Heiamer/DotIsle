@@ -124,3 +124,94 @@ func TestCompactColorPickerRejectsInvalidHexAndEscapeCancels(t *testing.T) {
 		t.Fatal("Escape did not cancel the draft")
 	}
 }
+
+func TestCompactColorPickerDarkAndHighContrastTokens(t *testing.T) {
+	// Dark mode must use theme60 dark surface tokens instead of hardcoded white.
+	a := newTestApp(t)
+	a.Prefs.Dark = true
+	a.settings()["SettingsTheme"] = "Dark"
+	tt := ui.NewTester(a.View, 1200, 800)
+	a.openPicker("TodoDefaultColor", "待办颜色", 0x0485F7, 0xF3D79B)
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+
+	card, ok := tt.Find("颜色卡片")
+	if !ok || card.W != 360 || card.H != 540 {
+		t.Fatalf("unexpected dark mode color card bounds: ok=%v rect=%+v", ok, card)
+	}
+	// Sample inside card margin (below top corner radius, left of HSV pad).
+	px := tt.Image().RGBAAt(int(card.X)+6, int(card.Y)+80)
+	if px.R > 80 || px.G > 80 || px.B > 80 {
+		t.Fatalf("expected dark surface background on color picker card, got rgba=%+v", px)
+	}
+	// Trigger invalid HEX error alert and verify error state stays visible.
+	if err := tt.Click("HEX 色值"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Type("#BAD")
+	tt.Frame()
+	tt.ClickAt(100, 400)
+	tt.Frame()
+	if a.picker == nil || a.picker.err == "" {
+		t.Fatal("expected invalid HEX error in dark mode")
+	}
+
+	// High Contrast mode must render cleanly with theme60 high-contrast surface/borders.
+	hcApp := newTestApp(t)
+	hcTT := ui.NewTester(hcApp.View, 1200, 800)
+	hcTT.SetPreferences(ui.Preferences{HighContrast: true})
+	hcApp.openPicker("TodoDefaultColor", "待办颜色", 0x0485F7, 0xF3D79B)
+	hcTT.Frame()
+	hcTT.Advance(400 * time.Millisecond)
+	hcTT.Frame()
+	hcCard, ok := hcTT.Find("颜色卡片")
+	if !ok || hcCard.W != 360 || hcCard.H != 540 {
+		t.Fatalf("unexpected high contrast color card bounds: ok=%v rect=%+v", ok, hcCard)
+	}
+	if _, ok := hcTT.Find("随机颜色"); !ok {
+		t.Fatal("shuffle button missing in high contrast mode")
+	}
+	if _, ok := hcTT.Find("HEX 色值"); !ok {
+		t.Fatal("HEX input missing in high contrast mode")
+	}
+}
+
+func TestCompactColorPickerBoundsClampedAt800x600(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.View, 800, 600)
+	a.openPicker("TodoDefaultColor", "待办颜色", 0x0485F7, 0xF3D79B)
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+
+	card, ok := tt.Find("颜色卡片")
+	if !ok {
+		t.Fatal("color card missing at 800x600")
+	}
+	wantH := min(float32(540), max(float32(420), 600-TitlebarH-24))
+	if math.Abs(float64(card.H-wantH)) > 1 {
+		t.Fatalf("expected clamped card height %.1f at 800x600, got %.1f (rect=%+v)", wantH, card.H, card)
+	}
+	if card.Y < TitlebarH+7.5 || card.Y+card.H > 600-15.5 {
+		t.Fatalf("color card violates viewport margins at 800x600: rect=%+v", card)
+	}
+
+	pad, okPad := tt.Find("饱和度与明度")
+	hue, okHue := tt.Find("色相")
+	shuffle, okShuffle := tt.Find("随机颜色")
+	hexField, okHex := tt.Find("HEX 色值")
+	if !okPad || !okHue || !okShuffle || !okHex {
+		t.Fatalf("missing child controls at 800x600: pad=%v hue=%v shuffle=%v hex=%v", okPad, okHue, okShuffle, okHex)
+	}
+	if pad.Y+pad.H >= hue.Y || pad.Y+pad.H >= shuffle.Y {
+		t.Fatalf("HSV pad overlaps lower controls at 800x600: pad=%+v hue=%+v shuffle=%+v", pad, hue, shuffle)
+	}
+	if hue.Y+hue.H >= hexField.Y || shuffle.Y+shuffle.H >= hexField.Y {
+		t.Fatalf("hue/shuffle overlaps HEX input at 800x600: hue=%+v shuffle=%+v hex=%+v", hue, shuffle, hexField)
+	}
+	if hexField.Y+hexField.H > card.Y+card.H {
+		t.Fatalf("HEX input clips past card bottom at 800x600: hex=%+v card=%+v", hexField, card)
+	}
+}

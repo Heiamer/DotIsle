@@ -133,9 +133,8 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 	const pageStep = 9
 
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, 0.5))
-		panel.Key("font-picker-dialog").Width(dw).Height(dh).Label("选择字体 · 灵动岛")
+	dialog60(c, &a.Palette, &open, "font-picker-dialog", 0.5, func(backdrop, panel ui.Element) {
+		panel.Width(dw).Height(dh).Label("选择字体 · 灵动岛")
 		overlayStyle(&panel, &a.Palette)
 		panel.Children(func() {
 			Label(c, "选择字体 · 灵动岛", 28, 20, 24, s.OnSurface, true, dw-100)
@@ -223,7 +222,7 @@ func (a *App) fontPickerView(c *ui.Context, w, h float32) {
 						row := ui.ButtonBase(c).Key("font-row-" + fam).Absolute().Left(0).Top(rowY).Width(listW).Height(30).
 							Radius(10).Background(rowBase).Label("字体 " + fam)
 						applyFocusRing(&row, ringColor, 1)
-						hoverLayer(&row, rowBase, s.OnSurface, true)
+						interactiveControl(&row, rowBase, s.OnSurface, true)
 						row.HandleInput(func(ev ui.InputEvent) bool {
 							if ev.Kind != ui.InputKeyDown {
 								return false

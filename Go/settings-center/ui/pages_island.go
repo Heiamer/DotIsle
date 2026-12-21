@@ -560,10 +560,16 @@ func transportCards(c *ui.Context, p *Palette, x, y, w float32, selected string,
 		on := selected == value
 		card := ui.ButtonBase(c).Absolute().Left(cardX).Top(cardY).Width(cw).Height(92).
 			Radius(16).Label("选择" + theme[0] + "主题")
+		cardBg := Col(s.Container)
 		if on {
-			card.Background(Col(s.PrimaryContainer)).Border(2, Col(s.Primary))
+			cardBg = Col(s.PrimaryContainer)
+			card.Background(cardBg).Border(2, Col(s.Primary))
 		} else {
-			card.Background(Col(s.Container)).Border(1, Col(s.OutlineVariant))
+			card.Background(cardBg).Border(1, Col(s.OutlineVariant))
+		}
+		interactiveControl(&card, cardBg, s.OnSurface, true)
+		if !on && (card.Hovered() || card.Pressed()) {
+			card.Border(1.5, Col(s.Primary))
 		}
 		if card.Clicked() {
 			choose(value)
