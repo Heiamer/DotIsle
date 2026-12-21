@@ -16,6 +16,7 @@ Issue #122 进程级实机 E2E 验证脚本（Windows）：
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -33,31 +35,79 @@ if hasattr(sys.stderr, "reconfigure"):
 
 
 def pipe_request(pipe_name: str, command: str, value: Any = None, timeout: float = 5.0) -> dict[str, Any]:
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.WriteFile.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+    ]
+    kernel32.WriteFile.restype = wintypes.BOOL
+    kernel32.ReadFile.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+    ]
+    kernel32.ReadFile.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    GENERIC_READ = 0x80000000
+    GENERIC_WRITE = 0x40000000
+    OPEN_EXISTING = 3
+    INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
     pipe_path = rf"\\.\pipe\{pipe_name}"
     payload = (json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False) + "\n").encode("utf-8")
     deadline = time.monotonic() + timeout
-    last_err: Exception | None = None
+    last_err = 0
+
     while time.monotonic() < deadline:
-        try:
-            with open(pipe_path, "r+b", buffering=0) as f:
-                f.write(payload)
-                raw = bytearray()
-                while True:
-                    chunk = f.read(4096)
-                    if not chunk:
-                        break
-                    raw.extend(chunk)
-                    if b"\n" in chunk:
-                        break
-                line = bytes(raw).split(b"\n", 1)[0].decode("utf-8", errors="replace")
-                resp = json.loads(line)
-                if not resp.get("success"):
-                    raise RuntimeError(f"Pipe command '{command}' failed: {line}")
-                return resp
-        except OSError as exc:
-            last_err = exc
+        handle = kernel32.CreateFileW(
+            pipe_path,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            None,
+            OPEN_EXISTING,
+            0,
+            None,
+        )
+        if handle == INVALID_HANDLE_VALUE or handle == 0:
+            last_err = ctypes.get_last_error()
             time.sleep(0.15)
-    raise RuntimeError(f"Timed out talking to pipe {pipe_path}: {last_err}")
+            continue
+        try:
+            written = wintypes.DWORD(0)
+            if not kernel32.WriteFile(handle, payload, len(payload), ctypes.byref(written), None):
+                last_err = ctypes.get_last_error()
+                time.sleep(0.15)
+                continue
+            raw = bytearray()
+            buf = ctypes.create_string_buffer(8192)
+            while True:
+                read_bytes = wintypes.DWORD(0)
+                ok = kernel32.ReadFile(handle, buf, 8192, ctypes.byref(read_bytes), None)
+                if not ok or read_bytes.value == 0:
+                    break
+                chunk = buf.raw[: read_bytes.value]
+                raw.extend(chunk)
+                if b"\n" in chunk:
+                    break
+            if not raw:
+                raise RuntimeError(f"Empty reply from pipe {pipe_path} for command '{command}'")
+            line = bytes(raw).split(b"\n", 1)[0].decode("utf-8", errors="replace")
+            resp = json.loads(line)
+            if not resp.get("success"):
+                raise RuntimeError(f"Pipe command '{command}' failed: {line}")
+            return resp
+        finally:
+            kernel32.CloseHandle(handle)
+
+    raise RuntimeError(f"Timed out talking to pipe {pipe_path}: last_win32_error={last_err}")
 
 
 def prepare_data_dir(data_dir: Path) -> None:
@@ -72,19 +122,26 @@ def prepare_data_dir(data_dir: Path) -> None:
     )
 
 
-def wait_ready_state(pipe_name: str, timeout: float = 15.0) -> dict[str, Any]:
+def wait_ready_state(proc: subprocess.Popen[bytes], pipe_name: str, timeout: float = 15.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     last_state: dict[str, Any] = {}
+    last_exc: Exception | None = None
     while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            out, err = proc.communicate(timeout=2)
+            raise RuntimeError(
+                f"LyricIsland.exe exited prematurely (code={proc.returncode}): "
+                f"stdout={out.decode('utf-8', 'replace')!r} stderr={err.decode('utf-8', 'replace')!r}"
+            )
         try:
             st = pipe_request(pipe_name, "state", timeout=2.0)
             last_state = st
             if st.get("mediaMode") != "starting":
                 return st
-        except Exception:
-            pass
+        except Exception as exc:
+            last_exc = exc
         time.sleep(0.2)
-    raise RuntimeError(f"Timed out waiting for ready state; last={last_state}")
+    raise RuntimeError(f"Timed out waiting for ready state; last_state={last_state}, last_exc={last_exc}")
 
 
 def stop_island(proc: subprocess.Popen[bytes], pipe_name: str) -> None:
@@ -131,19 +188,22 @@ DUMMY_WINDOW_SCRIPT = r"""
 import ctypes, sys, time
 from ctypes import wintypes
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 title_file = sys.argv[1]
 ready_file = sys.argv[2]
 
-WNDPROCTYPE = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+LRESULT = ctypes.c_ssize_t
+WNDPROCTYPE = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
-@WNDPROCTYPE
-def wndproc(hwnd, msg, wp, lp):
-    if msg == 0x0002:
-        user32.PostQuitMessage(0)
-        return 0
-    return user32.DefWindowProcW(hwnd, msg, wp, lp)
+kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.DefWindowProcW.restype = LRESULT
+
+user32.PostQuitMessage.argtypes = [ctypes.c_int]
+user32.PostQuitMessage.restype = None
 
 class WNDCLASSW(ctypes.Structure):
     _fields_ = [
@@ -159,13 +219,52 @@ class WNDCLASSW(ctypes.Structure):
         ("lpszClassName", wintypes.LPCWSTR),
     ]
 
+user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+user32.RegisterClassW.restype = wintypes.ATOM
+
+user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+]
+user32.CreateWindowExW.restype = wintypes.HWND
+
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wintypes.BOOL
+
+user32.UpdateWindow.argtypes = [wintypes.HWND]
+user32.UpdateWindow.restype = wintypes.BOOL
+
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
+user32.PeekMessageW.restype = wintypes.BOOL
+
+user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+user32.TranslateMessage.restype = wintypes.BOOL
+
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+user32.DispatchMessageW.restype = LRESULT
+
+user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+user32.SetWindowTextW.restype = wintypes.BOOL
+
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.DestroyWindow.restype = wintypes.BOOL
+
+@WNDPROCTYPE
+def wndproc(hwnd, msg, wp, lp):
+    if msg == 0x0002:
+        user32.PostQuitMessage(0)
+        return 0
+    return user32.DefWindowProcW(hwnd, msg, wp, lp)
+
 hinst = kernel32.GetModuleHandleW(None)
 cls_name = "DotIsleIssue122DummyPlayer"
 wc = WNDCLASSW()
 wc.lpfnWndProc = wndproc
 wc.hInstance = hinst
 wc.lpszClassName = cls_name
-user32.RegisterClassW(ctypes.byref(wc))
+if not user32.RegisterClassW(ctypes.byref(wc)):
+    raise SystemExit(f"RegisterClassW failed: {ctypes.get_last_error()}")
 
 initial_title = open(title_file, "r", encoding="utf-8").read().strip()
 hwnd = user32.CreateWindowExW(
@@ -174,6 +273,8 @@ hwnd = user32.CreateWindowExW(
     80, 80, 320, 180,
     None, None, hinst, None,
 )
+if not hwnd:
+    raise SystemExit(f"CreateWindowExW failed: {ctypes.get_last_error()}")
 user32.ShowWindow(hwnd, 5)
 user32.UpdateWindow(hwnd)
 open(ready_file, "w", encoding="utf-8").write("ready")
@@ -227,7 +328,10 @@ def spawn_silent_foobar_window(tmp_root: Path, initial_title: str) -> tuple[subp
             return proc, title_file
         if proc.poll() is not None:
             out, err = proc.communicate(timeout=2)
-            raise RuntimeError(f"Dummy foobar2000 window exited early ({proc.returncode}): {out!r} {err!r}")
+            raise RuntimeError(
+                f"Dummy foobar2000 window exited early ({proc.returncode}): "
+                f"stdout={out.decode('utf-8', 'replace')!r} stderr={err.decode('utf-8', 'replace')!r}"
+            )
         time.sleep(0.1)
     proc.terminate()
     raise RuntimeError("Timed out waiting for dummy foobar2000 window")
@@ -238,16 +342,7 @@ def assert_eq(actual: Any, expected: Any, label: str) -> None:
         raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Issue #122 real-process E2E verification")
-    parser.add_argument("--runtime", type=Path, required=True, help="Directory containing LyricIsland.exe and dotisle_core.dll")
-    parser.add_argument("--report", type=Path, default=None, help="Optional JSON report output path")
-    args = parser.parse_args()
-
-    if os.name != "nt":
-        print("This E2E script requires Windows.", file=sys.stderr)
-        return 2
-
+def run_suite(args: argparse.Namespace) -> int:
     results: dict[str, Any] = {"ok": True, "scenarios": []}
     pid = os.getpid()
 
@@ -258,7 +353,7 @@ def main() -> int:
         pipe1 = f"LyricIsland.Settings.test.issue122.s1.{pid}"
         proc1 = launch_island(args.runtime, tmp_root / "data1", pipe1, {"DOTISLE_FORCE_GSMTC_UNAVAILABLE": "1"})
         try:
-            st1 = wait_ready_state(pipe1)
+            st1 = wait_ready_state(proc1, pipe1)
             caps1 = st1.get("capabilities", {})
             assert_eq(caps1.get("gsmtc"), False, "S1 capabilities.gsmtc")
             assert_eq(caps1.get("exclusiveAdapters"), True, "S1 capabilities.exclusiveAdapters")
@@ -278,7 +373,7 @@ def main() -> int:
                 "title": st1.get("title"),
                 "canSeek": st1.get("canSeek"),
             })
-            print("[PASS] Scenario 1: Forced GSMTC unavailable standby verified")
+            print("[PASS] Scenario 1: Forced GSMTC unavailable standby verified", flush=True)
         finally:
             stop_island(proc1, pipe1)
 
@@ -287,7 +382,7 @@ def main() -> int:
         dummy_proc, title_file = spawn_silent_foobar_window(tmp_root, "foobar2000")
         proc2 = launch_island(args.runtime, tmp_root / "data2", pipe2, {"DOTISLE_FORCE_GSMTC_UNAVAILABLE": "1"})
         try:
-            st2_idle = wait_ready_state(pipe2)
+            st2_idle = wait_ready_state(proc2, pipe2)
             time.sleep(0.8)
             st2_idle = pipe_request(pipe2, "state")
             assert_eq(st2_idle.get("mediaMode"), "live", "S2-idle mediaMode")
@@ -328,7 +423,7 @@ def main() -> int:
                 "position": st2_track.get("position"),
                 "duration": st2_track.get("duration"),
             })
-            print("[PASS] Scenario 2: Silent desktop player window verified (idle filtered, isPlaying=False, canSeek=False)")
+            print("[PASS] Scenario 2: Silent desktop player window verified (idle filtered, isPlaying=False, canSeek=False)", flush=True)
         finally:
             stop_island(proc2, pipe2)
             try:
@@ -341,7 +436,7 @@ def main() -> int:
         pipe3 = f"LyricIsland.Settings.test.issue122.s3.{pid}"
         proc3 = launch_island(args.runtime, tmp_root / "data3", pipe3, {})
         try:
-            st3 = wait_ready_state(pipe3)
+            st3 = wait_ready_state(proc3, pipe3)
             caps3 = st3.get("capabilities", {})
             assert_eq(caps3.get("gsmtc"), True, "S3 capabilities.gsmtc")
             assert_eq(caps3.get("exclusiveAdapters"), True, "S3 capabilities.exclusiveAdapters")
@@ -354,7 +449,7 @@ def main() -> int:
                 "mediaBackend": st3.get("mediaBackend"),
                 "capabilities": caps3,
             })
-            print("[PASS] Scenario 3: Normal GSMTC startup zero-regression verified")
+            print("[PASS] Scenario 3: Normal GSMTC startup zero-regression verified", flush=True)
         finally:
             stop_island(proc3, pipe3)
 
@@ -362,8 +457,27 @@ def main() -> int:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print("ALL ISSUE #122 E2E SCENARIOS PASSED (3/3)")
+    print("ALL ISSUE #122 E2E SCENARIOS PASSED (3/3)", flush=True)
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Issue #122 real-process E2E verification")
+    parser.add_argument("--runtime", type=Path, required=True, help="Directory containing LyricIsland.exe and dotisle_core.dll")
+    parser.add_argument("--report", type=Path, default=None, help="Optional JSON report output path")
+    args = parser.parse_args()
+
+    if os.name != "nt":
+        print("This E2E script requires Windows.", file=sys.stderr)
+        return 2
+
+    try:
+        return run_suite(args)
+    except Exception as exc:
+        msg = f"E2E FAILED: {exc}"
+        print(f"::error::{msg}", flush=True)
+        traceback.print_exc()
+        return 1
 
 
 if __name__ == "__main__":
