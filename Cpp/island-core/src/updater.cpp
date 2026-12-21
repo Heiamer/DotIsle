@@ -1,5 +1,6 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
+#include "updater_security.h"
 #include <bcrypt.h>
 #include <roapi.h>
 #include <winhttp.h>
@@ -29,7 +30,9 @@ struct WinHttpHandle {
     operator HINTERNET() const { return h; }
 };
 
-bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, std::wstring& path, bool& isHttps) {
+bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, std::wstring& path, bool& isHttps,
+              bool allowLoopbackHttp = false) {
+    if (!isAllowedUpdaterUrl(url, allowLoopbackHttp)) return false;
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t hostBuf[256]{};
@@ -43,19 +46,23 @@ bool parseUrl(const std::wstring& url, std::wstring& host, INTERNET_PORT& port, 
     port = uc.nPort;
     path = pathBuf;
     isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    if (!isHttps) {
+        if (!allowLoopbackHttp || uc.nScheme != INTERNET_SCHEME_HTTP || host != L"127.0.0.1") return false;
+    }
     return !host.empty();
 }
 
 bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, std::wstring& err,
                   const std::atomic<bool>* cancel = nullptr,
                   const std::function<void(uint64_t, uint64_t)>& progress = nullptr,
-                  const Path* saveToFile = nullptr, std::wstring* resolvedUrl = nullptr) {
+                  const Path* saveToFile = nullptr, std::wstring* resolvedUrl = nullptr,
+                  bool allowLoopbackHttp = false) {
     if (cancel && cancel->load(std::memory_order_acquire)) { err = L"更新已取消"; return false; }
     std::wstring host, path;
     INTERNET_PORT port = 0;
     bool isHttps = true;
-    if (!parseUrl(url, host, port, path, isHttps)) {
-        err = L"更新地址无效";
+    if (!parseUrl(url, host, port, path, isHttps, allowLoopbackHttp)) {
+        err = L"更新地址无效或不在安全白名单内";
         return false;
     }
     WinHttpHandle session(WinHttpOpen(L"DotIsle-Updater/5.6.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -68,7 +75,7 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
     WinHttpHandle req(WinHttpOpenRequest(connect, resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                          WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!req) { err = L"无法创建网络请求"; return false; }
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
     const wchar_t* hdrs = L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.3\r\n";
     if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
@@ -82,10 +89,14 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
         err = L"更新源返回状态码 " + std::to_wstring(status);
         return false;
     }
+    wchar_t finalUrl[2048]{};
+    DWORD finalUrlBytes = sizeof(finalUrl);
+    if (!WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrl, &finalUrlBytes) ||
+        !isAllowedUpdaterUrl(finalUrl, allowLoopbackHttp)) {
+        err = L"更新源重定向目标不在安全白名单内";
+        return false;
+    }
     if (resolvedUrl) {
-        wchar_t finalUrl[2048]{};
-        DWORD bytes = sizeof(finalUrl);
-        if (!WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrl, &bytes)) return false;
         *resolvedUrl = finalUrl;
         return true;
     }
@@ -161,8 +172,7 @@ std::wstring sha256File(const Path& file) {
 }
 
 std::wstring normalizeVersion(std::wstring_view tag) {
-    while (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V' || tag.front() == L' ')) tag.remove_prefix(1);
-    return std::wstring(tag);
+    return sanitizeSemverVersion(tag);
 }
 
 std::vector<int> parseSemverNums(const std::wstring& v) {
@@ -320,23 +330,26 @@ Object UpdaterService::releaseNotesReply() const {
 
 bool UpdaterService::querySource(const std::wstring& source, const std::wstring& channel, ReleaseInfo& out, std::wstring& err) const {
     std::string body;
-    auto endpoint = testEndpoint.empty() ? repoEndpointFor(source,executableDir()) : testEndpoint;
-    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag)) {
+    const bool allowLoopback = !testEndpoint.empty();
+    auto endpoint = allowLoopback ? testEndpoint : repoEndpointFor(source, executableDir());
+    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback)) {
         // GitHub's anonymous API quota is shared across a public IP. The public
         // stable release permalink redirects to the published tag independently.
-        if (!testEndpoint.empty() || source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
+        if (allowLoopback || source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
         const auto repo = L"https://github.com/" + endpoint.substr(githubApi.size(), endpoint.rfind(L"/releases") - githubApi.size());
         const auto prefix = repo + L"/releases/tag/v";
         std::wstring resolved;
-        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved) ||
+        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved, false) ||
             !resolved.starts_with(prefix)) return false;
-        auto version = resolved.substr(prefix.size());
-        if (version.empty() || version.size()>24 || version.find_first_not_of(L"0123456789.")!=std::wstring::npos ||
-            std::count(version.begin(),version.end(),L'.')!=2) return false;
+        auto version = sanitizeSemverVersion(resolved.substr(prefix.size()));
+        if (version.empty() || version.find(L'-') != std::wstring::npos) return false;
         auto base = repo + L"/releases/download/v" + version + L"/";
         auto stem = L"LyricIsland-" + version;
         auto package = stem + L"-Portable.zip";
-        out = {version, L"正式版更新说明\n" + resolved, source, base + package, base + stem + L"-SHA256.txt", package};
+        const std::wstring pkgUrl = base + package;
+        const std::wstring shaUrl = base + stem + L"-SHA256.txt";
+        if (!isAllowedUpdaterUrl(pkgUrl, false) || !isAllowedUpdaterUrl(shaUrl, false)) return false;
+        out = {version, L"正式版更新说明\n" + resolved, source, pkgUrl, shaUrl, package};
         return true;
     }
 
@@ -369,7 +382,7 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
                 auto a = av.GetObject();
                 auto name = field(a, L"name");
                 auto url = field(a, L"browser_download_url");
-                if (url.empty()) continue;
+                if (url.empty() || !isAllowedUpdaterUrl(url, allowLoopback)) continue;
                 if (name == L"LyricIsland-" + tag + L"-SHA256.txt") {
                     info.shaUrl = url;
                 } else if (name == L"LyricIsland-" + tag + L"-Portable.zip") {
@@ -469,6 +482,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     if (workerRunning.load(std::memory_order_acquire)) return;
     std::wstring pkgUrl, shaUrl, pkgName, ver;
     Path cacheDir;
+    bool allowLoopback = false;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"applying") return;
@@ -476,6 +490,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         shaUrl = st.shaUrl;
         pkgName = st.packageName;
         ver = st.version;
+        allowLoopback = !testEndpoint.empty();
         cacheDir = dataDir.empty() ? (executableDir() / L"Data" / L"UpdateCache") : (dataDir / L"Cache" / L"Updates");
     }
     if (pkgUrl.empty()) {
@@ -497,19 +512,43 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     }
     notify();
 
-    workerRunning.store(true,std::memory_order_release);
-    worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen]() {
+    workerRunning.store(true, std::memory_order_release);
+    worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen, allowLoopback]() {
         WorkerDone finished{workerRunning};
         std::wstring err;
+        const std::wstring safeVer = sanitizeSemverVersion(ver);
+        if (safeVer.empty() || !isAllowedUpdaterUrl(pkgUrl, allowLoopback) ||
+            (!shaUrl.empty() && !isAllowedUpdaterUrl(shaUrl, allowLoopback))) {
+            {
+                std::scoped_lock lock(mu);
+                if (generation.load(std::memory_order_acquire) != gen) return;
+                st.phase = L"failed";
+                st.message = L"更新版本或下载地址未通过安全校验，原程序保持不变";
+            }
+            notify();
+            return;
+        }
+
+        Path dest = cacheDir / (L"DotIsle-" + safeVer + L"-update.zip");
+        if (!isPathStrictlyUnder(cacheDir, dest)) {
+            {
+                std::scoped_lock lock(mu);
+                if (generation.load(std::memory_order_acquire) != gen) return;
+                st.phase = L"failed";
+                st.message = L"更新缓存路径未通过安全校验，原程序保持不变";
+            }
+            notify();
+            return;
+        }
+
         std::wstring expectedHash;
         if (!shaUrl.empty()) {
             std::string manifest;
-            if (httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag)) {
+            if (httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback)) {
                 expectedHash = extractShaForAsset(manifest, pkgName);
             }
         }
 
-        Path dest = cacheDir / (L"DotIsle-" + ver + L"-update.zip");
         ULONGLONG lastNotify = 0;
         std::string unused;
         bool dlOk = httpGetBytes(pkgUrl, unused, 512ULL * 1024 * 1024, err, &cancelFlag,
@@ -525,7 +564,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                     }
                     notify();
                 }
-            }, &dest);
+            }, &dest, nullptr, allowLoopback);
 
         if (!dlOk) {
             std::error_code ec;
@@ -599,6 +638,11 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage)
         ver = st.version;
         sha = st.expectedSha256;
     }
+    ver = sanitizeSemverVersion(ver);
+    if (ver.empty()) {
+        outMessage = L"更新版本号未通过安全校验";
+        return false;
+    }
     Path updaterExe = appDir / L"DotIsle.Updater.exe";
     if (!std::filesystem::exists(updaterExe)) {
         outMessage = L"缺少更新程序 DotIsle.Updater.exe";
@@ -610,12 +654,14 @@ bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage)
     std::filesystem::copy_file(updaterExe, tempExe, std::filesystem::copy_options::overwrite_existing, ec);
     const Path& runExe = ec ? updaterExe : tempExe;
 
-    std::wstring cmd = std::format(L"\"{}\" --apply --pid {} --target \"{}\" --package \"{}\" --version \"{}\" --sha256 \"{}\"",
-                                   runExe.wstring(), GetCurrentProcessId(), appDir.wstring(), staged, ver, sha);
+    std::wstring cmd = std::format(L"{} --apply --pid {} --target {} --package {} --version {} --sha256 {}",
+                                   quoteWinArg(runExe.wstring()), GetCurrentProcessId(),
+                                   quoteWinArg(appDir.wstring()), quoteWinArg(staged),
+                                   quoteWinArg(ver), quoteWinArg(sha));
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, appDir.c_str(), &si, &pi)) {
+    if (!CreateProcessW(runExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, appDir.c_str(), &si, &pi)) {
         outMessage = L"无法启动点屿更新器";
         return false;
     }
