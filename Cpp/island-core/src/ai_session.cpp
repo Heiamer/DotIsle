@@ -7,6 +7,7 @@
 #endif
 #include <windows.h>
 #include <tlhelp32.h>
+#include <winternl.h>
 #elif defined(__linux__)
 #include <cerrno>
 #include <csignal>
@@ -657,6 +658,74 @@ bool matchesAgentProcessName(SessionOrigin origin, std::string_view processName)
     }
 }
 
+bool matchesAgentCommandLine(SessionOrigin origin, std::string_view commandLine) noexcept {
+    if (!isCliOrigin(origin) || commandLine.empty()) return false;
+    try {
+        std::string norm;
+        norm.reserve(commandLine.size());
+        for (unsigned char c : commandLine) {
+            if (c == '\\') {
+                norm.push_back('/');
+            } else if (c == '\0') {
+                norm.push_back(' ');
+            } else {
+                norm.push_back(static_cast<char>(std::tolower(c)));
+            }
+        }
+        auto matchesAny = [&](std::initializer_list<std::string_view> patterns) {
+            for (std::string_view pat : patterns) {
+                if (norm.contains(pat)) return true;
+            }
+            return false;
+        };
+        switch (origin) {
+        case SessionOrigin::ClaudeCode:
+            return matchesAny({
+                "@anthropic-ai/claude-code",
+                "claude-code/cli",
+                "claude-code/dist/",
+                "claude-code/bin/",
+                "/bin/claude.js",
+                "/bin/claude.mjs",
+                "/bin/claude.cjs",
+                "/bin/claude-code.js",
+                "/bin/claude-code.mjs",
+                "/bin/claude-code.cjs",
+            });
+        case SessionOrigin::Codex:
+            return matchesAny({
+                "@openai/codex",
+                "bin/codex.js",
+                "bin/codex.mjs",
+                "bin/codex.cjs",
+                "codex/bin/codex",
+                "codex/dist/",
+                "codex-cli/dist/",
+                "codex-cli/bin/",
+                "openai-codex/bin/",
+                "openai-codex/dist/",
+            });
+        case SessionOrigin::GeminiCli:
+            return matchesAny({
+                "@google/gemini-cli",
+                "gemini-cli/dist",
+                "gemini-cli/bin/",
+                "gemini-cli/bundle/",
+                "/bin/gemini.js",
+                "/bin/gemini.mjs",
+                "/bin/gemini.cjs",
+                "/bin/gemini-cli.js",
+                "/bin/gemini-cli.mjs",
+                "/bin/gemini-cli.cjs",
+            });
+        default:
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+}
+
 bool shouldShowOnIsland(const UnifiedSnapshot& snapshot) noexcept {
     if (snapshot.activeCount > 0 || snapshot.awaitingApprovalCount > 0) {
         return true;
@@ -674,6 +743,100 @@ bool shouldShowOnIsland(const UnifiedSnapshot& snapshot) noexcept {
 }
 
 namespace {
+
+constexpr size_t kMaxProcessCmdLineChars = 4096;
+
+bool isScriptRuntimeProcessName(std::string_view processName) noexcept {
+    try {
+        std::string norm = toLowerAscii(trimAscii(processName));
+        if (norm.empty()) return false;
+        if (const size_t slash = norm.find_last_of("/\\"); slash != std::string::npos) {
+            norm.erase(0, slash + 1);
+        }
+        if (norm.size() > 4 && norm.ends_with(".exe")) {
+            norm.resize(norm.size() - 4);
+        }
+        return norm == "node" || norm == "bun" || norm == "deno";
+    } catch (...) {
+        return false;
+    }
+}
+
+#ifdef _WIN32
+std::string readWindowsProcessCommandLineUtf8(DWORD pid) {
+    using NtQueryInformationProcessFn = NTSTATUS(NTAPI*)(HANDLE, PROCESSINFOCLASS, PVOID, ULONG, PULONG);
+    static const auto pNtQueryInformationProcess = []() -> NtQueryInformationProcessFn {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (!ntdll) return nullptr;
+        return reinterpret_cast<NtQueryInformationProcessFn>(GetProcAddress(ntdll, "NtQueryInformationProcess"));
+    }();
+    if (!pNtQueryInformationProcess) return {};
+
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!hProc) return {};
+    struct ScopedHandle {
+        HANDLE h = nullptr;
+        ~ScopedHandle() {
+            if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+    };
+    ScopedHandle guard{hProc};
+
+    PROCESS_BASIC_INFORMATION pbi{};
+    ULONG retLen = 0;
+    const NTSTATUS status = pNtQueryInformationProcess(hProc, ProcessBasicInformation, &pbi, sizeof(pbi), &retLen);
+    if (!NT_SUCCESS(status) || !pbi.PebBaseAddress) return {};
+
+    PEB peb{};
+    SIZE_T bytesRead = 0;
+    if (!ReadProcessMemory(hProc, pbi.PebBaseAddress, &peb, sizeof(peb), &bytesRead) || bytesRead < sizeof(peb) ||
+        !peb.ProcessParameters) {
+        return {};
+    }
+
+    RTL_USER_PROCESS_PARAMETERS params{};
+    bytesRead = 0;
+    if (!ReadProcessMemory(hProc, peb.ProcessParameters, &params, sizeof(params), &bytesRead) ||
+        bytesRead < sizeof(params)) {
+        return {};
+    }
+    if (!params.CommandLine.Buffer || params.CommandLine.Length == 0) return {};
+
+    const size_t charCount = std::min<size_t>(params.CommandLine.Length / sizeof(wchar_t), kMaxProcessCmdLineChars);
+    if (charCount == 0) return {};
+
+    std::wstring wideBuf(charCount, L'\0');
+    bytesRead = 0;
+    if (!ReadProcessMemory(hProc, params.CommandLine.Buffer, wideBuf.data(), charCount * sizeof(wchar_t), &bytesRead) ||
+        bytesRead < sizeof(wchar_t)) {
+        return {};
+    }
+    wideBuf.resize(bytesRead / sizeof(wchar_t));
+
+    const int utf8Len =
+        WideCharToMultiByte(CP_UTF8, 0, wideBuf.data(), static_cast<int>(wideBuf.size()), nullptr, 0, nullptr, nullptr);
+    if (utf8Len <= 0) return {};
+    std::string utf8(static_cast<size_t>(utf8Len), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, wideBuf.data(), static_cast<int>(wideBuf.size()), utf8.data(), utf8Len, nullptr,
+                            nullptr) <= 0) {
+        return {};
+    }
+    return utf8;
+}
+#elif defined(__linux__)
+std::string readLinuxProcessCommandLine(const std::filesystem::path& procPidDir) {
+    std::ifstream cmdFile(procPidDir / "cmdline", std::ios::binary);
+    if (!cmdFile) return {};
+    std::string buf(kMaxProcessCmdLineChars, '\0');
+    cmdFile.read(buf.data(), static_cast<std::streamsize>(kMaxProcessCmdLineChars));
+    const auto got = static_cast<size_t>(std::max<std::streamsize>(0, cmdFile.gcount()));
+    buf.resize(got);
+    for (char& ch : buf) {
+        if (ch == '\0') ch = ' ';
+    }
+    return buf;
+}
+#endif
 
 class SystemProcessLivenessProbe final : public IProcessLivenessProbe {
 public:
@@ -696,9 +859,18 @@ public:
                         break;
                     }
                 }
-                if (!exeAscii.empty() && matchesAgentProcessName(origin, exeAscii)) {
-                    found = true;
-                    break;
+                if (!exeAscii.empty()) {
+                    if (matchesAgentProcessName(origin, exeAscii)) {
+                        found = true;
+                        break;
+                    }
+                    if (isScriptRuntimeProcessName(exeAscii)) {
+                        const std::string cmdLine = readWindowsProcessCommandLineUtf8(entry.th32ProcessID);
+                        if (!cmdLine.empty() && matchesAgentCommandLine(origin, cmdLine)) {
+                            found = true;
+                            break;
+                        }
+                    }
                 }
             } while (Process32NextW(snap, &entry));
         }
@@ -717,8 +889,15 @@ public:
             std::ifstream commFile(it->path() / "comm");
             if (!commFile) continue;
             std::string comm;
-            if (std::getline(commFile, comm) && matchesAgentProcessName(origin, comm)) {
+            if (!std::getline(commFile, comm)) continue;
+            if (matchesAgentProcessName(origin, comm)) {
                 return true;
+            }
+            if (isScriptRuntimeProcessName(comm)) {
+                const std::string cmdLine = readLinuxProcessCommandLine(it->path());
+                if (!cmdLine.empty() && matchesAgentCommandLine(origin, cmdLine)) {
+                    return true;
+                }
             }
         }
         return false;

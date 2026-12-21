@@ -280,6 +280,7 @@ struct SessionCallbacks {
 [[nodiscard]] int statusPriority(SessionStatus status, bool acknowledged) noexcept;
 [[nodiscard]] bool canSessionFocusWindow(const Session& session) noexcept;
 [[nodiscard]] bool matchesAgentProcessName(SessionOrigin origin, std::string_view processName) noexcept;
+[[nodiscard]] bool matchesAgentCommandLine(SessionOrigin origin, std::string_view commandLine) noexcept;
 [[nodiscard]] bool shouldShowOnIsland(const UnifiedSnapshot& snapshot) noexcept;
 
 // ---------- 多源解析器（纯函数，可直接单元测试） ----------

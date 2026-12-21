@@ -1066,6 +1066,44 @@ void testIslandVisibilityPredicateAndProcessNameMatching() {
     TEST_CHECK(!matchesAgentProcessName(SessionOrigin::Codex, "chrome.exe"));
     TEST_CHECK(!matchesAgentProcessName(SessionOrigin::GeminiCli, ""));
 
+    // 1b. npm/bun/deno 启动的 CLI 命令行特征匹配（覆盖 Windows 反斜杠路径、Linux 路径与反例防误报）
+    TEST_CHECK(matchesAgentCommandLine(
+        SessionOrigin::ClaudeCode,
+        R"("C:\Program Files\nodejs\node.exe" "C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js")"));
+    TEST_CHECK(
+        matchesAgentCommandLine(SessionOrigin::ClaudeCode,
+                                "/usr/bin/node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume"));
+    TEST_CHECK(matchesAgentCommandLine(SessionOrigin::ClaudeCode, "bun /opt/tools/claude-code/cli.mjs"));
+    TEST_CHECK(!matchesAgentCommandLine(
+        SessionOrigin::Codex,
+        R"("C:\Program Files\nodejs\node.exe" "C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js")"));
+
+    TEST_CHECK(matchesAgentCommandLine(
+        SessionOrigin::Codex,
+        R"(C:\Program Files\nodejs\node.exe C:\Users\dev\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js)"));
+    TEST_CHECK(matchesAgentCommandLine(SessionOrigin::Codex, "/usr/local/bin/node /home/dev/.nvm/bin/codex.js"));
+    TEST_CHECK(matchesAgentCommandLine(SessionOrigin::Codex, "bun.exe C:\\tools\\codex-cli\\dist\\index.js"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::ClaudeCode, "/usr/local/bin/node /home/dev/.nvm/bin/codex.js"));
+
+    TEST_CHECK(matchesAgentCommandLine(
+        SessionOrigin::GeminiCli,
+        R"("C:\Program Files\nodejs\node.exe" "C:\Users\dev\AppData\Roaming\npm\node_modules\@google\gemini-cli\dist\index.js")"));
+    TEST_CHECK(matchesAgentCommandLine(SessionOrigin::GeminiCli,
+                                       "/usr/bin/node /usr/local/lib/node_modules/gemini-cli/dist/index.js"));
+    TEST_CHECK(matchesAgentCommandLine(SessionOrigin::GeminiCli, "deno /opt/gemini-cli/bundle/gemini.js"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::GeminiCli,
+                                        R"(C:\Program Files\nodejs\node.exe C:\Users\dev\bin\codex.js)"));
+
+    // 普通 node/bun/deno 进程、无关目录名与非 CLI 来源绝不得误报
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::ClaudeCode, "node.exe server.js"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::Codex, "node.exe server.js"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::GeminiCli, "node.exe server.js"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::ClaudeCode, "node /home/dev/my-claude-app/index.js"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::Codex, R"(node.exe C:\work\codex-docs\build.js)"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::GeminiCli, "node /home/dev/gemini-demo/server.js"));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::ClaudeCode, ""));
+    TEST_CHECK(!matchesAgentCommandLine(SessionOrigin::WatchFile, "@anthropic-ai/claude-code"));
+
     // 2. model.cpp 灵动岛组件激活条件 shouldShowOnIsland 验证
     UnifiedSnapshot emptySnap{};
     TEST_CHECK(!shouldShowOnIsland(emptySnap));
