@@ -23,6 +23,7 @@ from verify_calendar_e2e import (
     run_clean_install_calendar_checks,
     run_corrupted_calendar_checks,
     run_upgrade_calendar_checks,
+    verify_clean_restart_persistence,
 )
 
 
@@ -125,30 +126,25 @@ class TestCalendarE2ELogic(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             data_dir = Path(td)
             t1 = _InMemoryCalendarIsland(data_dir)
-            # 先执行配置与写入，再创建重启实例回读
-            res1 = run_clean_install_calendar_checks(
-                t1, data_dir, restart_transport=None
+            # 先执行配置与写入（保留 work-ics），再创建重启实例回读验证 CalendarSync 与 CalendarSources 均跨重启持久化
+            res = run_clean_install_calendar_checks(
+                t1, data_dir, restart_transport=None, remove_source=False
             )
-            self.assertTrue(res1.passed, res1.to_dict())
+            self.assertTrue(res.passed, res.to_dict())
 
             t2 = _InMemoryCalendarIsland(data_dir)
-            t2.request(
-                "calendarConfigure",
-                {"enabled": True, "refreshMinutes": 30, "leadMinutes": 10},
-            )
-            t2.request(
-                "calendarSourceAdd",
-                {
-                    "id": "work-ics",
-                    "name": "工作日程",
-                    "kind": "ics",
-                    "url": "https://calendar.example.com/work/basic.ics",
-                },
-            )
+            verify_clean_restart_persistence(t2, res)
+            self.assertTrue(res.passed, res.to_dict())
+            check_names = {c.name for c in res.checks}
+            self.assertIn("restart_reloaded_calendar_config", check_names)
+            self.assertIn("restart_reloaded_calendar_sources", check_names)
+            self.assertIn("calendar_source_removed_from_state", check_names)
+
+            # 再次重启后确认已移除的源不会复现
             t3 = _InMemoryCalendarIsland(data_dir)
             st3 = t3.request("state")["state"]["calendarSync"]
             self.assertTrue(st3["settings"]["enabled"])
-            self.assertEqual(len(st3["sources"]), 1)
+            self.assertEqual(len(st3["sources"]), 0)
             self.assertIsNone(st3["activeEvent"])
 
     def test_upgrade_migration(self) -> None:

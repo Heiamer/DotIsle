@@ -2143,7 +2143,6 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
     std::vector<CalendarEvent> allEvents;
     std::vector<CalendarSourceStatus> nextStatuses;
     std::string firstError;
-    size_t enabledSources = 0;
 
     for (const auto& src : job.sources) {
         CalendarSourceStatus status;
@@ -2158,7 +2157,6 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
             nextStatuses.push_back(std::move(status));
             continue;
         }
-        ++enabledSources;
 
         std::string urlErr;
         if (!validateCalendarUrl(src.url, &urlErr)) {
@@ -2241,7 +2239,7 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
     events_ = std::move(allEvents);
     statuses_ = std::move(nextStatuses);
     lastSyncSec_ = nowSec;
-    lastError_ = (enabledSources > 0 && events_.empty()) ? firstError : firstError;
+    lastError_ = firstError;
     pending_.store(false);
 }
 

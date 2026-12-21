@@ -84,10 +84,54 @@ def _has_calendar_component(state: dict[str, Any]) -> bool:
     return "calendar" in comps
 
 
+def verify_clean_restart_persistence(
+    restart_transport: PipeTransport, res: ScenarioResult
+) -> None:
+    st2_resp = restart_transport.request("state")
+    st2 = _extract_state(st2_resp)
+    cal2 = _extract_calendar(st2)
+    cal2_cfg = cal2.get("settings") if isinstance(cal2.get("settings"), dict) else {}
+    cal2_sources = cal2.get("sources") if isinstance(cal2.get("sources"), list) else []
+    res.record(
+        "restart_reloaded_calendar_config",
+        cal2_cfg.get("enabled") is True
+        and cal2_cfg.get("refreshMinutes") == 30
+        and cal2_cfg.get("leadMinutes") == 10,
+        f"cfg={cal2_cfg}",
+    )
+    res.record(
+        "restart_reloaded_calendar_sources",
+        len(cal2_sources) == 1
+        and cal2_sources[0].get("id") == "work-ics"
+        and cal2_sources[0].get("url") == "https://calendar.example.com/work/basic.ics",
+        f"sources={cal2_sources}",
+    )
+    res.record(
+        "no_fake_card_without_real_events",
+        cal2.get("activeEvent") is None and not _has_calendar_component(st2),
+        f"activeEvent={cal2.get('activeEvent')} components={st2.get('components')}",
+    )
+    rm_resp = restart_transport.request("calendarSourceRemove", {"id": "work-ics"})
+    res.record(
+        "calendar_source_remove_ok",
+        rm_resp.get("ok") is True,
+        f"err={rm_resp.get('error')}",
+    )
+    st3 = _extract_state(restart_transport.request("state"))
+    cal3 = _extract_calendar(st3)
+    cal3_sources = cal3.get("sources") if isinstance(cal3.get("sources"), list) else []
+    res.record(
+        "calendar_source_removed_from_state",
+        len(cal3_sources) == 0,
+        f"sources={cal3_sources}",
+    )
+
+
 def run_clean_install_calendar_checks(
     transport: PipeTransport,
     data_dir: Path,
     restart_transport: PipeTransport | None = None,
+    remove_source: bool = True,
 ) -> ScenarioResult:
     res = ScenarioResult(scenario="clean_install_calendar", passed=True)
     settings_path = data_dir / "settings.json"
@@ -206,35 +250,8 @@ def run_clean_install_calendar_checks(
 
     # 5. 二次重启回读校验（若提供重启后的传输句柄）
     if restart_transport is not None:
-        st2_resp = restart_transport.request("state")
-        st2 = _extract_state(st2_resp)
-        cal2 = _extract_calendar(st2)
-        cal2_cfg = (
-            cal2.get("settings") if isinstance(cal2.get("settings"), dict) else {}
-        )
-        cal2_sources = (
-            cal2.get("sources") if isinstance(cal2.get("sources"), list) else []
-        )
-        res.record(
-            "restart_reloaded_calendar_config",
-            cal2_cfg.get("enabled") is True
-            and cal2_cfg.get("refreshMinutes") == 30
-            and cal2_cfg.get("leadMinutes") == 10
-            and len(cal2_sources) == 1,
-            f"cfg={cal2_cfg} sources={len(cal2_sources)}",
-        )
-        res.record(
-            "no_fake_card_without_real_events",
-            cal2.get("activeEvent") is None and not _has_calendar_component(st2),
-            f"activeEvent={cal2.get('activeEvent')} components={st2.get('components')}",
-        )
-        rm_resp = restart_transport.request("calendarSourceRemove", {"id": "work-ics"})
-        res.record(
-            "calendar_source_remove_ok",
-            rm_resp.get("ok") is True,
-            f"err={rm_resp.get('error')}",
-        )
-    else:
+        verify_clean_restart_persistence(restart_transport, res)
+    elif remove_source:
         rm_resp = transport.request("calendarSourceRemove", {"id": "work-ics"})
         res.record(
             "calendar_source_remove_ok",
@@ -363,7 +380,7 @@ def run_live_process_e2e(exe_path: Path) -> CalendarE2EReport:
     scenarios: list[ScenarioResult] = []
     root_tmp = Path(tempfile.mkdtemp(prefix="dotisle-cal-e2e-"))
     try:
-        # 1. clean_install + 二次重启
+        # 1. clean_install + 二次重启（保留 work-ics 跨重启验证 CalendarSync 与 CalendarSources 持久化）
         clean_dir = root_tmp / "clean"
         p1 = ManagedIslandProcess(
             exe_path, clean_dir, make_test_pipe_name("cal-clean-1")
@@ -371,33 +388,17 @@ def run_live_process_e2e(exe_path: Path) -> CalendarE2EReport:
         p1.start()
         try:
             r_clean = run_clean_install_calendar_checks(
-                p1.client, clean_dir, restart_transport=None
+                p1.client, clean_dir, restart_transport=None, remove_source=False
             )
         finally:
             p1.stop_gracefully()
-        # 二次重启单独验证持久化
+        # 二次重启验证 CalendarSync 与 CalendarSources 均跨重启持久化，并在重启后移除源
         p2 = ManagedIslandProcess(
             exe_path, clean_dir, make_test_pipe_name("cal-clean-2")
         )
         p2.start()
         try:
-            st2 = _extract_state(p2.client.request("state"))
-            cal2 = _extract_calendar(st2)
-            cal2_cfg = (
-                cal2.get("settings") if isinstance(cal2.get("settings"), dict) else {}
-            )
-            r_clean.record(
-                "clean_restart_persisted",
-                cal2_cfg.get("enabled") is True
-                and cal2_cfg.get("refreshMinutes") == 30
-                and cal2_cfg.get("leadMinutes") == 10,
-                f"cfg={cal2_cfg}",
-            )
-            r_clean.record(
-                "clean_restart_no_fake_card",
-                cal2.get("activeEvent") is None and not _has_calendar_component(st2),
-                f"activeEvent={cal2.get('activeEvent')}",
-            )
+            verify_clean_restart_persistence(p2.client, r_clean)
         finally:
             p2.stop_gracefully()
         scenarios.append(r_clean)
