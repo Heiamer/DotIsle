@@ -125,9 +125,9 @@ jobs:
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-release-build'
           cmake -S $cpp -B $bld -A x64
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
-          cmake --build $bld --config Release --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
-          ctest --test-dir $bld -C Release --output-on-failure
+          ctest --test-dir $bld -C Release --output-on-failure --timeout 90
           if ($LASTEXITCODE -ne 0) { throw 'CTest Release failed' }
           $runtime = Join-Path $env:RUNNER_TEMP 'cpp-runtime'
           cmake --install $bld --config Release --prefix $runtime
@@ -156,16 +156,64 @@ jobs:
 
       - name: Configure, build MSVC ASan (/fsanitize=address /Zi /DEBUG) and run CTest
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found at $vswhere" }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vsPath)) {
+            throw 'Failed to locate Visual Studio installation with VC x64 tools'
+          }
+          $devShellDll = Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+          if (-not (Test-Path -LiteralPath $devShellDll)) { throw "Microsoft.VisualStudio.DevShell.dll not found at $devShellDll" }
+          Import-Module $devShellDll
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $ninjaDir = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+          if (Test-Path -LiteralPath (Join-Path $ninjaDir 'ninja.exe')) {
+            $env:PATH = "$ninjaDir;$env:PATH"
+          }
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            throw 'ninja.exe not found in PATH or Visual Studio CMake Ninja directory'
+          }
           $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-asan-build'
-          cmake -S $cpp -B $bld -A x64 `
-            -DCMAKE_CXX_FLAGS_DEBUG="/Zi /Od /Ob0" `
-            -DCMAKE_EXE_LINKER_FLAGS_DEBUG="/DEBUG /INCREMENTAL:NO" `
-            -DCMAKE_SHARED_LINKER_FLAGS_DEBUG="/DEBUG /INCREMENTAL:NO"
+          cmake -S $cpp -B $bld -G "Ninja Multi-Config" `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_FLAGS="/fsanitize=address /Zi" `
+            -DCMAKE_CXX_FLAGS="/fsanitize=address /Zi" `
+            -DCMAKE_EXE_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO" `
+            -DCMAKE_SHARED_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO"
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
-          cmake --build $bld --config Debug --target LyricIsland dotisle_core lyrics_test activity_test persistent_test idle_and_taskbar_test
+          cmake --build $bld --config Release --parallel --target LyricIsland dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ ASan build failed' }
-          ctest --test-dir $bld -C Debug --output-on-failure
+          $asanDll = 'clang_rt.asan_dynamic-x86_64.dll'
+          $asanFound = $null
+          foreach ($rawDir in ($env:PATH -split ';')) {
+            $dir = $rawDir.Trim().Trim('"')
+            if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+            $candidate = Join-Path $dir $asanDll
+            if (Test-Path -LiteralPath $candidate) {
+              $asanFound = $candidate
+              break
+            }
+          }
+          if (-not $asanFound) {
+            $msvcRoot = Join-Path $vsPath 'VC\Tools\MSVC'
+            if (Test-Path -LiteralPath $msvcRoot) {
+              $match = Get-ChildItem -Path $msvcRoot -Filter $asanDll -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.DirectoryName -like '*\Hostx64\x64*' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+              if ($match) {
+                $env:PATH = "$($match.DirectoryName);$env:PATH"
+                $asanFound = $match.FullName
+              }
+            }
+          }
+          if (-not $asanFound) {
+            throw "$asanDll not found in PATH or $vsPath\VC\Tools\MSVC\...\Hostx64\x64"
+          }
+          Write-Host "ASan runtime DLL verified: $asanFound"
+          ctest --test-dir $bld -C Release --output-on-failure --verbose --timeout 90
           if ($LASTEXITCODE -ne 0) { throw 'CTest ASan failed' }
 
   windows-full-e2e-gate:
@@ -202,7 +250,7 @@ jobs:
           New-Item -ItemType Directory -Force validation | Out-Null
           python tests/qa_full_e2e_gate.py `
             --repo "$env:GITHUB_WORKSPACE" `
-            --version "5.6.2" `
+            --version "5.6.3" `
             --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
             --report "validation/qa-full-e2e-report.json"
           if ($LASTEXITCODE -ne 0) { throw 'Full E2E gate failed' }
