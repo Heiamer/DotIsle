@@ -57,6 +57,7 @@ type App struct {
 	Page           int
 	SettingsTab    uint8
 	settingsPanel  settingsPanelState
+	backup         backupPanelState
 	IslandTab      uint8
 	Scroll         [16]ui.ScrollState
 	contentH       [16]float32 // measured page content height, drives the scroll bounds
@@ -336,6 +337,7 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 			a.Prefs.Island = enabled
 		}
 		a.syncExtensionPages()
+		a.syncBackupLanguage()
 		a.applyPendingPage()
 		a.syncGesturePractice(state)
 	}

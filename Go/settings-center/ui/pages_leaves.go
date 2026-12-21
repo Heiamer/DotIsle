@@ -762,6 +762,7 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	}
 	Label(c, "换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
 	y += 148
+	y = a.backupSettingsSection(c, p, x, y, w)
 	return y
 }
 

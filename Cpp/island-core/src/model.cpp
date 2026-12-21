@@ -1,4 +1,5 @@
 #include "model.h"
+#include "config_backup.h"
 #include <shellapi.h>
 #include "renderer.h"
 #include "media.h"
@@ -127,6 +128,7 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
 
 static Object defaults() {
     auto result = Object::Parse(LR"({
+        "Language":"zh-CN",
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
         "ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
         "AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
@@ -254,6 +256,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
+    syncTrayLanguage();
     metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
     publish();
     // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
@@ -288,6 +291,77 @@ void Model::stopPractice() {
     practice.index = 0;
     publish(false);
     SetEvent(server.wake.value);
+}
+
+void Model::markStateChanged() {
+    generation += 1.0;
+    server.generation.fetch_add(1, std::memory_order_relaxed);
+    centerSettings = nullptr;
+    if (server.wake.value) SetEvent(server.wake.value);
+}
+
+void Model::syncTrayLanguage() {
+    const auto lang = field(config, L"Language", L"zh-CN");
+    const bool isEnglish = (lang == L"en-US" || lang == L"en");
+    server.englishUi.store(isEnglish, std::memory_order_relaxed);
+    if (window) PostMessageW(window, Settings::trayRefresh, 0, 0);
+}
+
+bool Model::reloadSettings(Text* outError) {
+    Object next = defaults();
+    if (!directory.empty()) {
+        try {
+            auto file = directory / L"settings.json";
+            if (std::filesystem::exists(file)) {
+                auto stored = Object::Parse(readJson(file));
+                for (auto pair : stored) {
+                    if (pair.Value().ValueType()==JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource")) continue;
+                    if (pair.Key()==L"IslandModuleOrder") {
+                        try {
+                            if (pair.Value().ValueType()!=JsonValueType::Null) validateOrder(pair.Value().GetArray());
+                        } catch (...) { continue; }
+                    } else if (pair.Key()==L"CapsuleCornerRadius" && pair.Value().ValueType()==JsonValueType::Null) {
+                        continue;
+                    } else if (next.HasKey(pair.Key()) && next.Lookup(pair.Key()).ValueType()!=pair.Value().ValueType()) {
+                        continue;
+                    }
+                    next.SetNamedValue(pair.Key(), pair.Value());
+                }
+                try { Sounds::migrate(next, stored); } catch (...) {}
+                try { migrateMedia(next); } catch (...) {}
+                auto motion = next.GetNamedObject(L"Motion", defaults().GetNamedObject(L"Motion"));
+                try { next.SetNamedValue(L"TransportTheme", str(transportTheme(field(next, L"TransportTheme")))); }
+                catch (...) { next.SetNamedValue(L"TransportTheme", str(L"Layered")); }
+                if (auto style = field(next, L"TaskbarStyle"); style!=L"Transparent" && style!=L"Pill") next.SetNamedValue(L"TaskbarStyle", str(L"Transparent"));
+                if (auto align = field(next, L"TaskbarDockAlign"); align!=L"Free" && align!=L"Auto" && align!=L"Left" && align!=L"Right") next.SetNamedValue(L"TaskbarDockAlign", str(L"Auto"));
+                if (auto hidden = field(next, L"HiddenDisplay"); hidden!=L"None" && hidden!=L"Strip" && hidden!=L"Mini") next.SetNamedValue(L"HiddenDisplay", str(L"Strip"));
+                next.SetNamedValue(L"TaskbarPosition", num(std::clamp(next.GetNamedNumber(L"TaskbarPosition", 0.), 0., 100.)));
+                next.SetNamedValue(L"TaskbarWidth", num(std::clamp(next.GetNamedNumber(L"TaskbarWidth", 340.), 220., 640.)));
+                double capRadius = next.GetNamedNumber(L"CapsuleCornerRadius", 21.);
+                next.SetNamedValue(L"CapsuleCornerRadius", num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
+                try { validateLayout(next.GetNamedObject(L"MusicCustomLayout")); }
+                catch (...) { next.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
+                try { curveOf(motion.TryLookup(L"Curve")); }
+                catch (...) { motion.SetNamedValue(L"Curve", nil()); }
+            }
+        } catch (...) {
+            invalidSettings = true;
+            error = L"settings.json 读取失败，原文件已保留";
+            if (outError) *outError = error;
+            return false;
+        }
+    }
+    invalidSettings = false;
+    error.clear();
+    config = next;
+    server.mediaPolicy.store(policyOf(config));
+    hydrationDate = field(config, L"WaterDate");
+    hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl", 0));
+    refreshWidgetSources();
+    syncTrayLanguage();
+    markStateChanged();
+    publish(false);
+    return true;
 }
 
 void Model::refreshDisplays() {
@@ -553,6 +627,10 @@ bool Model::configure(View command,const Object& value) {
         if (notice.device!=DeviceKind::none) noticeUntil = 0;
     }
     config = next;
+    if (setting==L"Language") {
+        syncTrayLanguage();
+        markStateChanged();
+    }
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
     if (field(value,L"key")==L"NotificationHistoryDays") notifications.prune(integer(config,L"NotificationHistoryDays",7,1,30));
     if (resetRules) {
@@ -1731,6 +1809,107 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         refreshDisplays();
         metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
         response.SetNamedValue(L"synchronized",flag(true));
+    } else if (command==L"reloadSettings") {
+        Text reloadErr;
+        if (!reloadSettings(&reloadErr)) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
+            response.SetNamedValue(L"message", str(reloadErr.empty() ? L"重新加载配置失败，原文件已保留" : reloadErr));
+            return;
+        }
+        response.SetNamedValue(L"reloaded", flag(true));
+        response.SetNamedValue(L"language", str(field(config, L"Language", L"zh-CN")));
+        response.SetNamedValue(L"stateGeneration", num(generation));
+        return;
+    } else if (command==L"exportConfigBackup") {
+        std::filesystem::path dest;
+        auto destStr = field(value, L"path");
+        if (!destStr.empty()) dest = Path(destStr);
+        backup::JsonValue currentJson;
+        const std::string configUtf8 = winrt::to_string(config.Stringify());
+        const backup::JsonValue* overridePtr = nullptr;
+        if (!invalidSettings && backup::parseJsonStrict(configUtf8, currentJson, nullptr) && currentJson.isObject()) {
+            overridePtr = &currentJson;
+        }
+        auto exp = backup::exportConfigBackup(directory, dest, overridePtr);
+        if (!exp.success) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(exp.error.code)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(exp.error.messageZh)));
+            response.SetNamedValue(L"messageEn", str(winrt::to_hstring(exp.error.messageEn)));
+            return;
+        }
+        response.SetNamedValue(L"schemaVersion", num(exp.bundle.schemaVersion));
+        response.SetNamedValue(L"appVersion", str(winrt::to_hstring(exp.bundle.appVersion)));
+        response.SetNamedValue(L"exportedAt", str(winrt::to_hstring(exp.bundle.exportedAt)));
+        response.SetNamedValue(L"checksum", str(winrt::to_hstring(exp.bundle.checksum)));
+        response.SetNamedValue(L"strippedCount", num(static_cast<double>(exp.strippedSensitiveCount)));
+        if (!exp.outputPath.empty()) response.SetNamedValue(L"path", str(exp.outputPath.wstring()));
+        Object parsedBackup{nullptr};
+        if (Object::TryParse(winrt::to_hstring(exp.json), parsedBackup)) {
+            response.SetNamedValue(L"backup", parsedBackup);
+        }
+        return;
+    } else if (command==L"importConfigBackup") {
+        require(!directory.empty(), L"未启用持久化数据目录");
+        backup::ImportResult imp;
+        auto srcPath = field(value, L"path");
+        auto rawJson = field(value, L"json");
+        if (!srcPath.empty()) {
+            imp = backup::importConfigBackupFile(directory, Path(srcPath));
+        } else if (!rawJson.empty()) {
+            imp = backup::importConfigBackupBytes(directory, winrt::to_string(rawJson));
+        } else if (auto bk = value.TryLookup(L"backup"); bk && bk.ValueType()==JsonValueType::Object) {
+            imp = backup::importConfigBackupBytes(directory, winrt::to_string(bk.Stringify()));
+        } else {
+            imp.error = {"MISSING_INPUT", "缺少备份文件路径或 JSON 内容", "Missing backup path or JSON payload"};
+        }
+        if (!imp.success) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(imp.error.code)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(imp.error.messageZh)));
+            response.SetNamedValue(L"messageEn", str(winrt::to_hstring(imp.error.messageEn)));
+            return;
+        }
+        Text reloadErr;
+        if (!reloadSettings(&reloadErr)) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
+            response.SetNamedValue(L"message", str(reloadErr.empty() ? L"导入后热重载失败" : reloadErr));
+            return;
+        }
+        response.SetNamedValue(L"reloaded", flag(true));
+        response.SetNamedValue(L"schemaVersion", num(imp.schemaVersion));
+        response.SetNamedValue(L"appVersion", str(winrt::to_hstring(imp.appVersion)));
+        response.SetNamedValue(L"checksum", str(winrt::to_hstring(imp.checksum)));
+        response.SetNamedValue(L"language", str(winrt::to_hstring(imp.language)));
+        response.SetNamedValue(L"strippedCount", num(static_cast<double>(imp.strippedSensitiveCount)));
+        if (!imp.rollbackPath.empty()) response.SetNamedValue(L"rollbackPath", str(imp.rollbackPath.wstring()));
+        response.SetNamedValue(L"stateGeneration", num(generation));
+        return;
+    } else if (command==L"factoryResetConfig") {
+        require(!directory.empty(), L"未启用持久化数据目录");
+        const bool confirmed = value.GetNamedBoolean(L"confirmed", false);
+        auto res = backup::factoryResetConfig(directory, confirmed);
+        if (!res.success) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(winrt::to_hstring(res.error.code)));
+            response.SetNamedValue(L"message", str(winrt::to_hstring(res.error.messageZh)));
+            response.SetNamedValue(L"messageEn", str(winrt::to_hstring(res.error.messageEn)));
+            return;
+        }
+        Text reloadErr;
+        if (!reloadSettings(&reloadErr)) {
+            response.SetNamedValue(L"success", flag(false));
+            response.SetNamedValue(L"errorCode", str(L"RELOAD_FAILED"));
+            response.SetNamedValue(L"message", str(reloadErr.empty() ? L"重置后热重载失败" : reloadErr));
+            return;
+        }
+        response.SetNamedValue(L"reset", flag(true));
+        response.SetNamedValue(L"language", str(winrt::to_hstring(res.language)));
+        if (!res.rollbackPath.empty()) response.SetNamedValue(L"rollbackPath", str(res.rollbackPath.wstring()));
+        response.SetNamedValue(L"stateGeneration", num(generation));
+        return;
     } else if (command==L"collectLogs") {
         Object diag;
         diag.SetNamedValue(L"version",str(L"5.6.2"));

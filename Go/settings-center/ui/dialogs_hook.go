@@ -160,6 +160,9 @@ func (a *App) dialogViews(c *ui.Context, w, h float32) {
 	if a.fontPicker != nil {
 		a.fontPickerView(c, w, h)
 	}
+	if a.backup.confirmResetOpen {
+		a.factoryResetDialog(c, w, h)
+	}
 	a.gestureTutorialView(c, w, h)
 }
 

@@ -98,6 +98,9 @@ private:
     double pendingId = 0, generation = 0;
     ULONGLONG lastTick = GetTickCount64(), lastPaint = 0, checkpoint = lastTick, noticeUntil = 0, nextReminder = 0;
     void publish(bool animate = false);
+    void markStateChanged();
+    void syncTrayLanguage();
+    bool reloadSettings(Text* outError = nullptr);
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command,const Object& value);

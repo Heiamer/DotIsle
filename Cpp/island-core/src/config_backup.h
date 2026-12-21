@@ -1,0 +1,180 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace island::backup {
+
+inline constexpr int kBackupSchemaVersion = 1;
+inline constexpr std::string_view kBackupAppVersion = "5.6.2";
+inline constexpr std::size_t kMaxBackupBytes = 16u * 1024u * 1024u;
+
+struct JsonValue {
+  using Object = std::map<std::string, JsonValue>;
+  using Array = std::vector<JsonValue>;
+  using Storage =
+      std::variant<std::nullptr_t, bool, double, std::string, Array, Object>;
+
+  Storage data{nullptr};
+
+  JsonValue() = default;
+  JsonValue(std::nullptr_t) : data(nullptr) {}
+  JsonValue(bool value) : data(value) {}
+  JsonValue(double value) : data(value) {}
+  JsonValue(int value) : data(static_cast<double>(value)) {}
+  JsonValue(std::string value) : data(std::move(value)) {}
+  JsonValue(const char *value) : data(std::string(value ? value : "")) {}
+  JsonValue(Array value) : data(std::move(value)) {}
+  JsonValue(Object value) : data(std::move(value)) {}
+
+  bool isNull() const { return std::holds_alternative<std::nullptr_t>(data); }
+  bool isBool() const { return std::holds_alternative<bool>(data); }
+  bool isNumber() const { return std::holds_alternative<double>(data); }
+  bool isString() const { return std::holds_alternative<std::string>(data); }
+  bool isArray() const { return std::holds_alternative<Array>(data); }
+  bool isObject() const { return std::holds_alternative<Object>(data); }
+
+  bool asBool(bool fallback = false) const {
+    return isBool() ? std::get<bool>(data) : fallback;
+  }
+  double asNumber(double fallback = 0.0) const {
+    return isNumber() ? std::get<double>(data) : fallback;
+  }
+  const std::string &asString() const { return std::get<std::string>(data); }
+  const Array &asArray() const { return std::get<Array>(data); }
+  Array &asArray() { return std::get<Array>(data); }
+  const Object &asObject() const { return std::get<Object>(data); }
+  Object &asObject() { return std::get<Object>(data); }
+};
+
+struct BackupError {
+  std::string code;
+  std::string messageZh;
+  std::string messageEn;
+
+  bool ok() const { return code.empty(); }
+};
+
+struct BackupBundle {
+  int schemaVersion = kBackupSchemaVersion;
+  std::string appVersion = std::string(kBackupAppVersion);
+  std::string exportedAt;
+  std::string checksum;
+  JsonValue settings;
+  std::optional<JsonValue> preferences;
+};
+
+struct ExportResult {
+  bool success = false;
+  BackupError error;
+  BackupBundle bundle;
+  std::string json;
+  std::filesystem::path outputPath;
+  std::size_t strippedSensitiveCount = 0;
+  std::vector<std::string> strippedKeys;
+};
+
+struct ImportResult {
+  bool success = false;
+  BackupError error;
+  int schemaVersion = 0;
+  std::string appVersion;
+  std::string exportedAt;
+  std::string checksum;
+  std::string language;
+  std::filesystem::path rollbackPath;
+  std::size_t strippedSensitiveCount = 0;
+  JsonValue normalizedSettings;
+  std::optional<JsonValue> preferences;
+};
+
+struct ResetResult {
+  bool success = false;
+  BackupError error;
+  std::filesystem::path rollbackPath;
+  std::string language = "zh-CN";
+  JsonValue defaultSettings;
+};
+
+// Strips UTF-8 BOM (EF BB BF) if present.
+std::string_view stripUtf8Bom(std::string_view input);
+
+// Strict RFC-8259 JSON parser (handles UTF-8 BOM, rejects trailing
+// garbage/truncation).
+bool parseJsonStrict(std::string_view input, JsonValue &out,
+                     std::string *errorOut = nullptr);
+
+// Canonical compact JSON serializer (lexicographically sorted object keys,
+// deterministic numbers).
+std::string serializeCanonicalJson(const JsonValue &value);
+
+// Pretty-printed UTF-8 JSON serializer (2-space indent, LF newlines).
+std::string serializePrettyJson(const JsonValue &value);
+
+// Lowercase 64-char SHA-256 hex digest.
+std::string sha256Hex(std::string_view data);
+
+// Real current UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ).
+std::string currentUtcIso8601();
+
+// Returns true if a JSON object key or string value looks like a sensitive
+// credential or DPAPI blob.
+bool isSensitiveKeyName(std::string_view key);
+bool isSensitiveValueString(std::string_view value);
+
+// Recursively strips sensitive keys and DPAPI/token values from a JSON value
+// in-place.
+std::size_t
+stripSensitiveFields(JsonValue &value,
+                     std::vector<std::string> *strippedKeys = nullptr,
+                     std::string_view prefix = "");
+
+// Canonical core default settings object (aligned 1:1 with model.cpp defaults()
+// and Go DefaultIslandSettingsMap()).
+JsonValue defaultSettingsObject();
+
+// Merges a parsed settings object onto defaults and clamps out-of-range fields.
+JsonValue normalizeSettingsObject(const JsonValue &input);
+
+// Computes the deterministic SHA-256 checksum for a backup payload (settings +
+// optional preferences).
+std::string computePayloadChecksum(const JsonValue &settings,
+                                   const std::optional<JsonValue> &preferences);
+
+// Atomic write helper: writes temp file in target directory, flushes, and
+// atomically replaces destination.
+bool atomicWriteFile(const std::filesystem::path &path, std::string_view bytes,
+                     BackupError &error);
+
+// Builds and optionally writes a sanitized, checksummed backup bundle from
+// dataDir (or settingsOverride).
+ExportResult exportConfigBackup(const std::filesystem::path &dataDir,
+                                const std::filesystem::path &destPath = {},
+                                const JsonValue *settingsOverride = nullptr);
+
+// Strictly validates backup JSON bytes (UTF-8 BOM supported, rejects
+// corruption/future schema/checksum mismatch).
+bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
+                         BackupError &outError);
+
+// Transactionally imports a validated backup into dataDir (creates rollback
+// snapshot if existing settings are valid, preserves existing
+// settings/preferences byte-for-byte on any validation failure).
+ImportResult importConfigBackupBytes(const std::filesystem::path &dataDir,
+                                     std::string_view rawBytes);
+ImportResult importConfigBackupFile(const std::filesystem::path &dataDir,
+                                    const std::filesystem::path &srcPath);
+
+// Atomically resets dataDir/settings.json to canonical defaults. Requires
+// confirmed == true.
+ResetResult factoryResetConfig(const std::filesystem::path &dataDir,
+                               bool confirmed);
+
+} // namespace island::backup

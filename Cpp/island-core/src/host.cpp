@@ -1047,6 +1047,12 @@ struct Host {
                     host->settings.send(L"devicesChanged");
                 return TRUE;
             case Settings::changed: host->refreshActivity(key!=0); return 0;
+            case Settings::trayRefresh:
+                if (host->icon.hWnd) {
+                    wcscpy_s(host->icon.szTip, host->settings.englishUi.load() ? L"DotIsle" : L"点屿 · DotIsle");
+                    Shell_NotifyIconW(NIM_MODIFY, &host->icon);
+                }
+                return 0;
             case WM_WTSSESSION_CHANGE:
                 if (key==WTS_SESSION_LOCK || key==WTS_SESSION_UNLOCK) {
                     host->settings.locked = key==WTS_SESSION_LOCK;
@@ -1225,7 +1231,7 @@ struct Host {
             auto image = std::filesystem::path(path).parent_path()/L"Assets"/L"DotIsle-Tray.ico";
             trayIcon.reset(static_cast<HICON>(LoadImageW(nullptr,image.c_str(),IMAGE_ICON,0,0,LR_LOADFROMFILE|LR_DEFAULTSIZE)));
             icon.hIcon = trayIcon ? trayIcon.get() : LoadIconW(nullptr,IDI_APPLICATION);
-            wcscpy_s(icon.szTip,L"点屿 · DotIsle");
+            wcscpy_s(icon.szTip, settings.englishUi.load() ? L"DotIsle" : L"点屿 · DotIsle");
             Shell_NotifyIconW(NIM_ADD,&icon);
         }
         frame.live = settings.live.load();

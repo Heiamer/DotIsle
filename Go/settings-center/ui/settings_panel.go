@@ -24,7 +24,7 @@ const tabExtensions = 10
 
 var settingsCategories = []settingCategory{
 	{"通用与窗口", "settings", []settingSection{
-		{4, "启动与窗口", "启动行为、所在城市、快捷键和字体加载。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体"},
+		{4, "启动与窗口", "启动行为、所在城市、快捷键、字体与配置备份。", "开机 开机启动 所在城市 城市 天气 降水 问候 开场动画 托盘 关闭 隐藏 启动页 用机时长 紧凑 字体 选择字体 备份 导出 导入 恢复出厂 重置 语言 backup export import reset language"},
 	}},
 	{"控制中心外观", "light_mode", []settingSection{
 		{0, "主题与背景", "选择明暗主题、动态取色与窗口背景。", "颜色 深色 壁纸 背景 莫奈"},

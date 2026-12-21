@@ -33,7 +33,7 @@ set(disclaimer "${CMAKE_CURRENT_SOURCE_DIR}/../../Go/settings-center/consent/dis
 configure_file(src/consent.rc.in consent.rc @ONLY)
 configure_file(src/version.rc.in version.rc @ONLY)
 set(resources "${CMAKE_CURRENT_BINARY_DIR}/consent.rc")
-add_library(island_host STATIC src/host.cpp src/settings.cpp src/media.cpp src/sources.cpp src/lyrics.cpp src/online_lyrics.cpp src/qq_transport.cpp src/netease_cdp.cpp src/netease_native.cpp src/netease_window.cpp src/ai_quota.cpp src/updater.cpp third_party/qq-lyric-codec/des.c src/store.cpp src/focus.cpp src/tasks.cpp src/quick.cpp src/extensions.cpp src/model.cpp src/system.cpp src/consent.cpp src/tracking.cpp src/rules.cpp src/notifications.cpp src/layout.cpp src/devices.cpp src/displays.cpp src/sound.cpp src/taskbar.cpp src/activation.cpp src/battery.cpp)
+add_library(island_host STATIC src/host.cpp src/settings.cpp src/config_backup.cpp src/media.cpp src/sources.cpp src/lyrics.cpp src/online_lyrics.cpp src/qq_transport.cpp src/netease_cdp.cpp src/netease_native.cpp src/netease_window.cpp src/ai_quota.cpp src/updater.cpp third_party/qq-lyric-codec/des.c src/store.cpp src/focus.cpp src/tasks.cpp src/quick.cpp src/extensions.cpp src/model.cpp src/system.cpp src/consent.cpp src/tracking.cpp src/rules.cpp src/notifications.cpp src/layout.cpp src/devices.cpp src/displays.cpp src/sound.cpp src/taskbar.cpp src/activation.cpp src/battery.cpp)
 target_include_directories(island_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qq-lyric-codec")
 target_link_libraries(island_host PUBLIC island_render windowsapp psapi shell32 user32 gdi32 wtsapi32 advapi32 bcrypt cfgmgr32 bthprops powrprof pdh shcore xaudio2 dwmapi winhttp iphlpapi ws2_32 oleaut32)
 add_library(dotisle_core SHARED src/module.cpp "${resources}")
@@ -65,6 +65,10 @@ if(BUILD_TESTING)
   target_include_directories(idle_and_taskbar_test PRIVATE include src)
   target_link_libraries(idle_and_taskbar_test PRIVATE dwmapi shell32 user32 gdi32 psapi)
   add_test(NAME idle_and_taskbar COMMAND idle_and_taskbar_test)
+  add_executable(config_backup_test tests/config_backup_test.cpp src/config_backup.cpp)
+  target_include_directories(config_backup_test PRIVATE src)
+  add_dependencies(activity_test config_backup_test)
+  add_test(NAME config_backup COMMAND config_backup_test)
 endif()
 
 file(GLOB fonts CONFIGURE_DEPENDS "${assets}/Fonts/GoogleSansFlex-*.ttf")
@@ -75,6 +79,7 @@ add_custom_target(island_assets
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/TransportIcons" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/TransportIcons"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/DeviceIcons" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/DeviceIcons"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Sounds" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Sounds"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Locales" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Locales"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${symbols} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/UpdateSources.json" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/" VERBATIM)
@@ -90,6 +95,7 @@ install(FILES ${fonts} "${assets}/Fonts/NotoSansSC.ttf" "${assets}/Fonts/NotoSan
 install(DIRECTORY "${assets}/TransportIcons" DESTINATION Assets)
 install(DIRECTORY "${assets}/DeviceIcons" DESTINATION Assets FILES_MATCHING PATTERN "*.png")
 install(DIRECTORY "${assets}/Sounds" DESTINATION Assets FILES_MATCHING PATTERN "*.wav")
+install(DIRECTORY "${assets}/Locales" DESTINATION Assets FILES_MATCHING PATTERN "*.json")
 install(FILES ${symbols} DESTINATION Assets/MaterialSymbols)
 install(FILES "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/LyricIsland-v3.png" "${assets}/LyricIsland-v3.ico" "${assets}/UpdateSources.json" DESTINATION Assets)
 install(FILES Portable.json README.md ../../LICENSE ../../FONT-NOTICE.md ../../THIRD-PARTY-NOTICES.md DESTINATION .)
