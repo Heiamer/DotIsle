@@ -1163,8 +1163,6 @@ func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Elem
 const button60KindDanger = 4
 
 func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text, iconName string, kind int, enabled bool, onClick func()) *ui.Element {
-	rawKey := label
-	rawText := text
 	text = i18n.Tr(text)
 	label = i18n.Tr(label)
 	ts := textScale(c)
@@ -1219,11 +1217,7 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 			hasBorder = true
 		}
 	}
-	btnCtx := c
-	if rawKey != "" && rawKey != rawText {
-		btnCtx = c.Key(rawKey)
-	}
-	btn := ui.ButtonBase(btnCtx).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
+	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
 	couiPressMotion(c, t.reducedMotion, &btn, enabled, true, w*h)
@@ -1406,7 +1400,11 @@ func actionCard60(c *ui.Context, t *tokens60, x, y, w float32, title, detail str
 		bx := x + w - padX - totalBtnW
 		by := y + (cardH-btnH)/2
 		for i, b := range buttons {
-			Button60(c, t, b.key, bx, by, widths[i], btnH, b.text, "", b.kind, b.enabled, b.onClick).
+			btnCtx := c
+			if b.key != "" {
+				btnCtx = c.Key(b.key)
+			}
+			Button60(btnCtx, t, b.key, bx, by, widths[i], btnH, b.text, "", b.kind, b.enabled, b.onClick).
 				Label(i18n.Tr(b.text))
 			bx += widths[i] + gap
 		}
@@ -1446,7 +1444,11 @@ func actionCard60(c *ui.Context, t *tokens60, x, y, w float32, title, detail str
 	}
 	for i, b := range buttons {
 		pos := positions[i]
-		Button60(c, t, b.key, pos.x, pos.y, pos.w, btnH, b.text, "", b.kind, b.enabled, b.onClick).
+		btnCtx := c
+		if b.key != "" {
+			btnCtx = c.Key(b.key)
+		}
+		Button60(btnCtx, t, b.key, pos.x, pos.y, pos.w, btnH, b.text, "", b.kind, b.enabled, b.onClick).
 			Label(i18n.Tr(b.text))
 	}
 	return y + cardH + 14

@@ -234,7 +234,7 @@ func (a *App) calendarSyncBody(c *ui.Context, p *Palette, x, y, w float32) float
 	btnY := y + 14 + float32(fieldCount)*inputPitch + 6
 	addText := i18n.T("center.calendar.add_btn")
 	addW := buttonWidth60(c, addText, 120, w-32)
-	Button60(c, &t, "cal-src-submit", x+w-16-addW, btnY, addW, btnH, addText, "", 0, true, a.submitCalendarSource).
+	Button60(c.Key("cal-src-submit"), &t, "cal-src-submit", x+w-16-addW, btnY, addW, btnH, addText, "", 0, true, a.submitCalendarSource).
 		Label(addText)
 	y += formH + 16
 
