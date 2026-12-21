@@ -23,7 +23,7 @@ public:
     AiQuotaMonitor() = default;
     ~AiQuotaMonitor();
 
-    /// 返回全部 41 个原版来源目录（catalog）。
+    /// 返回当前已验证支持真实采集的来源目录（catalog）。
     static Array catalog();
 
     /// 构建发给 Go 控制中心的完整 state["aiQuota"] 对象（含 settings / readings / pending / nativeSources / catalog / profiles）。
@@ -45,11 +45,13 @@ public:
     struct PrimarySummary {
         bool configured = false;         // 用户已启用且至少配置了一个来源
         bool available = false;          // 当前是否满足“连续失败 < tolerance 且有可读数据”
-        std::wstring provider;           // 来源标识（codex/claude/antigravity/cursor/external）
+        std::wstring provider;           // 来源标识（codex/claude/antigravity/external）
         std::wstring name;               // 主力模型或来源展示名称
         int remainingPct = -1;           // 0..100，-1 表示未知
         std::wstring resetLabel;         // 重置倒计时短文案（如 "3h 12m"）
         int consecutiveFailures = 0;     // 最近连续失败次数
+        bool stale = false;              // 是否正在沿用失败前的缓存摘要
+        int64_t sampledAt = 0;           // 真实成功采样时间戳（Unix 秒，0 表示未知/未采样）
     };
 
     PrimarySummary primarySummary(int failureTolerance = 2) const;
@@ -73,6 +75,9 @@ private:
         double weekly = -1.0;
         int64_t sampledAt = 0;
         std::vector<Metric> metrics;
+        std::wstring errorKind;
+        bool stale = false;
+        int consecutiveFailures = 0;
     };
 
     struct Job {

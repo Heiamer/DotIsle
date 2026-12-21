@@ -1,4 +1,5 @@
 #include "ai_quota.h"
+#include "ai_quota_policy.h"
 #include <windows.h>
 #undef GetObject
 #include <wincrypt.h>
@@ -19,66 +20,9 @@ namespace island {
 namespace {
 
 using namespace winrt::Windows::Data::Json;
+using namespace island::ai_quota;
 constexpr size_t kMaxReadBytes = 2 * 1024 * 1024;
 constexpr int64_t kFreshSeconds = 6 * 3600;
-
-struct SourceTypeInfo {
-    const wchar_t* id;
-    const wchar_t* name;
-    const wchar_t* mode;
-    const wchar_t* suggestedAgent;
-};
-
-constexpr SourceTypeInfo kRegistry[] = {
-    {L"codex", L"Codex", L"local", L"codex"},
-    {L"claude", L"Claude", L"local", L"claude"},
-    {L"antigravity", L"Antigravity", L"local", L"antigravity"},
-    {L"cursor", L"Cursor", L"profile", L"cursor"},
-    {L"grokbot", L"Grok Bot", L"profile", nullptr},
-    {L"zcode", L"ZCode", L"profile", nullptr},
-    {L"dsh", L"DeepSeek Harness", L"profile", nullptr},
-    {L"kimi", L"Kimi Code", L"profile", nullptr},
-    {L"opencode", L"OpenCode", L"profile", nullptr},
-    {L"codeagent", L"CodeAgent", L"profile", nullptr},
-    {L"commandcode", L"Command Code", L"profile", nullptr},
-    {L"workbuddy", L"WorkBuddy", L"browser", nullptr},
-    {L"workbuddy-ai", L"WorkBuddy AI", L"browser", nullptr},
-    {L"mimo", L"Xiaomi MiMo 桌面订阅", L"browser", nullptr},
-    {L"mimo-linked", L"Xiaomi MiMo 已关联套餐", L"profile", nullptr},
-    {L"qoder", L"Qoder", L"profile", nullptr},
-    {L"qoder-cn", L"Qoder CN", L"profile", nullptr},
-    {L"qwenwork-cn", L"千问办公", L"profile", nullptr},
-    {L"qwenwork", L"QwenWork", L"profile", nullptr},
-    {L"trae", L"TRAE", L"profile", L"trae"},
-    {L"trae-cn", L"TRAE CN", L"profile", L"trae"},
-    {L"qianwen", L"千问", L"browser", nullptr},
-    {L"qwencloud", L"QwenCloud", L"browser", nullptr},
-    {L"doubao", L"豆包", L"browser", nullptr},
-    {L"dola", L"Dola", L"browser", nullptr},
-    {L"glm-cn", L"智谱 GLM", L"key", nullptr},
-    {L"glm-global", L"Z.ai GLM", L"key", nullptr},
-    {L"mimo-api", L"Xiaomi MiMo API", L"key", nullptr},
-    {L"mimo-token-plan", L"Xiaomi MiMo Token Plan", L"key", nullptr},
-    {L"deepseek", L"DeepSeek", L"key", nullptr},
-    {L"kimi-api", L"Kimi Code API", L"key", nullptr},
-    {L"kimi-platform", L"Kimi 开放平台", L"key", nullptr},
-    {L"opencode-go", L"OpenCode Go", L"key", nullptr},
-    {L"commandcode-api", L"Command Code API", L"key", nullptr},
-    {L"openrouter", L"OpenRouter", L"key", nullptr},
-    {L"newapi", L"New API 中转站", L"relay", nullptr},
-    {L"sub2api", L"Sub2API 中转站", L"relay", nullptr},
-    {L"volcengine-ark", L"火山方舟", L"cloud-ak", nullptr},
-    {L"byteplus-ark", L"BytePlus ModelArk", L"cloud-ak", nullptr},
-    {L"aliyun-bss", L"阿里云账户余额", L"cloud-ak", nullptr},
-    {L"custom", L"自定义 JavaScript", L"custom", nullptr},
-};
-
-const SourceTypeInfo* findProvider(std::wstring_view id) {
-    for (const auto& item : kRegistry) {
-        if (id == item.id) return &item;
-    }
-    return nullptr;
-}
 
 int64_t unixNowSec() {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -180,10 +124,17 @@ std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
 
 // ---------- WinHTTP 轻量请求（用于外部 API 与 Antigravity 本机守护进程） ----------
 
-std::optional<std::string> httpRequest(const std::wstring& url, const std::wstring& method,
-                                       const std::vector<std::pair<std::wstring, std::wstring>>& headers,
-                                       const std::string& body, bool ignoreSelfSigned = false,
-                                       int timeoutMs = 2500) {
+HttpResponse httpRequest(const std::wstring& url, const std::wstring& method,
+                         const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+                         const std::string& body, bool ignoreSelfSigned = false,
+                         int timeoutMs = 2500) {
+    HttpResponse out{};
+    auto captureErr = [&]() {
+        DWORD err = GetLastError();
+        out.transportError = (err != 0) ? static_cast<uint32_t>(err) : static_cast<uint32_t>(ERROR_WINHTTP_TIMEOUT);
+        return out;
+    };
+
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -192,20 +143,20 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     uc.dwHostNameLength = ARRAYSIZE(host);
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = ARRAYSIZE(path);
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return captureErr();
 
     UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!hSession) return std::nullopt;
+    if (!hSession) return captureErr();
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
 
     UniqueWinHttp hConnect(WinHttpConnect(hSession.get(), host, uc.nPort, 0));
-    if (!hConnect) return std::nullopt;
+    if (!hConnect) return captureErr();
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     UniqueWinHttp hReq(WinHttpOpenRequest(hConnect.get(), method.c_str(), path, nullptr,
                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-    if (!hReq) return std::nullopt;
+    if (!hReq) return captureErr();
 
     DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(hReq.get(), WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect));
@@ -224,27 +175,30 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
                                  body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data()),
                                  static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);
     if (ok) ok = WinHttpReceiveResponse(hReq.get(), nullptr);
+    if (!ok) return captureErr();
 
-    std::optional<std::string> out;
-    if (ok) {
-        DWORD statusCode = 0, statusSize = sizeof(statusCode);
-        WinHttpQueryHeaders(hReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
-        if (statusCode >= 200 && statusCode < 300) {
-            std::string resp;
-            for (;;) {
-                DWORD avail = 0;
-                if (!WinHttpQueryDataAvailable(hReq.get(), &avail) || avail == 0) break;
-                if (resp.size() + avail > 512 * 1024) break;
-                size_t cur = resp.size();
-                resp.resize(cur + avail);
-                DWORD got = 0;
-                if (!WinHttpReadData(hReq.get(), resp.data() + cur, avail, &got)) break;
-                resp.resize(cur + got);
-                if (got == 0) break;
-            }
-            out = std::move(resp);
+    DWORD statusCode = 0, statusSize = sizeof(statusCode);
+    if (!WinHttpQueryHeaders(hReq.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+        return captureErr();
+    }
+    out.statusCode = static_cast<int>(statusCode);
+    out.transportError = 0;
+
+    if (out.statusCode >= 200 && out.statusCode < 300) {
+        std::string resp;
+        for (;;) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(hReq.get(), &avail) || avail == 0) break;
+            if (resp.size() + avail > 512 * 1024) break;
+            size_t cur = resp.size();
+            resp.resize(cur + avail);
+            DWORD got = 0;
+            if (!WinHttpReadData(hReq.get(), resp.data() + cur, avail, &got)) break;
+            resp.resize(cur + got);
+            if (got == 0) break;
         }
+        out.body = std::move(resp);
     }
     return out;
 }
@@ -294,6 +248,9 @@ struct LocalReading {
     int64_t sampledAt = 0;
     struct M { std::wstring label, value; int64_t resetAt = 0; uint64_t window = 0; double remaining = -1.0; };
     std::vector<M> metrics;
+    std::wstring errorKind;
+    bool stale = false;
+    int consecutiveFailures = 0;
 };
 
 std::optional<LocalReading> parseCodexLimits(const JsonObject& limits, int64_t at, int64_t nowSec) {
@@ -500,7 +457,7 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
         }
     }
     if (best) return *best;
-    return LocalReading{L"codex-local", L"codex", L"Codex", L"暂无额度记录", L"", -1.0, -1.0, nowSec, {}};
+    return LocalReading{L"codex-local", L"codex", L"Codex", L"暂无额度记录", L"", -1.0, -1.0, 0, {}, L"", false, 0};
 }
 
 // ---------- 2. Claude 本机历史读取 ----------
@@ -566,7 +523,7 @@ LocalReading sampleClaude(int64_t nowSec) {
         }
     }
     if (best) return *best;
-    return LocalReading{L"claude-local", L"claude", L"Claude", L"暂无额度记录", L"", -1.0, -1.0, nowSec, {}};
+    return LocalReading{L"claude-local", L"claude", L"Claude", L"暂无额度记录", L"", -1.0, -1.0, 0, {}, L"", false, 0};
 }
 
 // ---------- 3. Antigravity 本机守护进程 + agy CLI 额度读取 ----------
@@ -724,7 +681,7 @@ std::optional<LocalReading> readAntigravityCli(int64_t nowSec) {
 }
 
 LocalReading sampleAntigravity(int64_t nowSec) {
-    LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"等待 Antigravity 启动", L"", -1.0, -1.0, nowSec, {}};
+    LocalReading blank{L"antigravity-local", L"antigravity", L"Antigravity", L"等待 Antigravity 启动", L"", -1.0, -1.0, 0, {}, L"", false, 0};
     auto up = envVar(L"USERPROFILE");
     if (!up.empty()) {
         std::error_code ec;
@@ -774,10 +731,10 @@ LocalReading sampleAntigravity(int64_t nowSec) {
                         {L"Connect-Protocol-Version", L"1"},
                         {L"X-Codeium-Csrf-Token", token}
                     }, "{}", true, 1200);
-                    if (!resp) continue;
+                    if (!resp.isSuccess()) continue;
                     JsonObject root{nullptr};
-                    if (!JsonObject::TryParse(utf8ToWide(*resp), root) || !root) continue;
-                    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"已连接", L"本机守护进程", -1.0, -1.0, nowSec, {}};
+                    if (!JsonObject::TryParse(utf8ToWide(resp.body), root) || !root) continue;
+                    LocalReading r{L"antigravity-local", L"antigravity", L"Antigravity", L"已连接", L"本机守护进程", -1.0, -1.0, nowSec, {}, L"", false, 0};
                     if (parseAntigravityJson(root, r)) return r;
                 }
             }
@@ -788,17 +745,22 @@ LocalReading sampleAntigravity(int64_t nowSec) {
     return blank;
 }
 
-LocalReading sampleCursor(int64_t nowSec) {
-    LocalReading r{L"cursor-local", L"cursor", L"Cursor", L"未检测到 Cursor", L"", -1.0, -1.0, nowSec, {}};
-    auto ap = envVar(L"APPDATA");
-    if (ap.empty()) return r;
-    std::error_code ec;
-    auto db = std::filesystem::path(ap) / L"Cursor" / L"User" / L"globalStorage" / L"state.vscdb";
-    if (std::filesystem::is_regular_file(db, ec)) {
-        r.status = L"已检测到本机 Cursor";
-        r.plan = L"需在来源中配置凭据";
-    }
-    return r;
+LocalReading sampleCursor(int64_t /*nowSec*/) {
+    // Cursor 尚未实现真实额度采集，对旧配置显式返回 unsupported，不伪造状态也不静默删除配置
+    return LocalReading{
+        L"cursor-local",
+        L"cursor",
+        L"Cursor",
+        formatErrorStatus(QuotaErrorKind::Unsupported),
+        L"",
+        -1.0,
+        -1.0,
+        0,
+        {},
+        std::wstring(errorKindToString(QuotaErrorKind::Unsupported)),
+        false,
+        0,
+    };
 }
 
 // ---------- 4. 外部 API Key / 中转站采样 ----------
@@ -806,22 +768,44 @@ LocalReading sampleCursor(int64_t nowSec) {
 LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider,
                                    const std::wstring& site, const std::wstring& name,
                                    const std::filesystem::path& dataDir, int64_t nowSec) {
-    auto* info = findProvider(provider);
+    const auto* info = findProvider(provider);
     std::wstring displayName = !name.empty() ? name : (info ? std::wstring(info->name) : provider);
-    LocalReading r{id, provider, displayName, L"等待检测", L"", -1.0, -1.0, nowSec, {}};
+    LocalReading r{id, provider, displayName, L"等待检测", L"", -1.0, -1.0, 0, {}, L"", false, 0};
+
+    // 升级兼容：旧配置中的非支持来源不静默删除 DPAPI 凭证，也不伪造“已配置”，显式回报 unsupported
+    if (!info || !info->supported) {
+        r.errorKind = std::wstring(errorKindToString(QuotaErrorKind::Unsupported));
+        r.status = formatErrorStatus(QuotaErrorKind::Unsupported);
+        r.sampledAt = 0;
+        return r;
+    }
 
     auto cred = readDpapiCredential(dataDir, id, provider, site);
     if (!cred) {
+        r.errorKind = std::wstring(errorKindToString(QuotaErrorKind::AuthError));
         r.status = L"未配置凭据或需重新登录";
+        r.sampledAt = 0;
         return r;
     }
+
+    auto applyHttpFailure = [&](const HttpResponse& resp) {
+        const auto kind = classifyHttpResponse(resp);
+        r.errorKind = std::wstring(errorKindToString(kind));
+        r.status = formatErrorStatus(kind, resp.statusCode);
+        r.sampledAt = 0;
+    };
+    auto applyParseFailure = [&]() {
+        r.errorKind = std::wstring(errorKindToString(QuotaErrorKind::ParseError));
+        r.status = formatErrorStatus(QuotaErrorKind::ParseError);
+        r.sampledAt = 0;
+    };
 
     auto bearer = L"Bearer " + cred->token;
     if (provider == L"deepseek") {
         auto resp = httpRequest(L"https://api.deepseek.com/user/balance", L"GET", {{L"Authorization", bearer}}, "");
-        if (!resp) { r.status = L"请求失败"; return r; }
+        if (!resp.isSuccess()) { applyHttpFailure(resp); return r; }
         JsonObject doc{nullptr};
-        if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
+        if (JsonObject::TryParse(utf8ToWide(resp.body), doc) && doc) {
             auto arrVal = doc.TryLookup(L"balance_infos");
             if (arrVal && arrVal.ValueType() == JsonValueType::Array) {
                 for (const auto& iv : arrVal.GetArray()) {
@@ -834,42 +818,49 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
                 }
             }
         }
-        r.status = r.metrics.empty() ? L"余额暂不可用" : L"已连接";
+        if (r.metrics.empty()) { applyParseFailure(); return r; }
+        r.status = L"已连接";
+        r.errorKind.clear();
+        r.sampledAt = nowSec;
         return r;
     }
 
     if (provider == L"openrouter") {
         auto resp = httpRequest(L"https://openrouter.ai/api/v1/credits", L"GET", {{L"Authorization", bearer}}, "");
-        if (resp) {
-            JsonObject doc{nullptr};
-            if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
-                auto dv = doc.TryLookup(L"data");
-                if (dv && dv.ValueType() == JsonValueType::Object) {
-                    auto total = jsonNum(dv.GetObject(), L"total_credits");
-                    auto usage = jsonNum(dv.GetObject(), L"total_usage");
-                    if (total && usage) {
-                        r.metrics.push_back({L"账户余额", formatMoney(std::max(0.0, *total - *usage), L"USD"), 0, 0, -1.0});
-                    }
+        if (!resp.isSuccess()) { applyHttpFailure(resp); return r; }
+        JsonObject doc{nullptr};
+        if (JsonObject::TryParse(utf8ToWide(resp.body), doc) && doc) {
+            auto dv = doc.TryLookup(L"data");
+            if (dv && dv.ValueType() == JsonValueType::Object) {
+                auto total = jsonNum(dv.GetObject(), L"total_credits");
+                auto usage = jsonNum(dv.GetObject(), L"total_usage");
+                if (total && usage) {
+                    r.metrics.push_back({L"账户余额", formatMoney(std::max(0.0, *total - *usage), L"USD"), 0, 0, -1.0});
                 }
             }
         }
-        r.status = r.metrics.empty() ? L"请求失败" : L"已连接";
+        if (r.metrics.empty()) { applyParseFailure(); return r; }
+        r.status = L"已连接";
+        r.errorKind.clear();
+        r.sampledAt = nowSec;
         return r;
     }
 
     if (provider == L"kimi-platform") {
         auto resp = httpRequest(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "");
-        if (resp) {
-            JsonObject doc{nullptr};
-            if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
-                auto dv = doc.TryLookup(L"data");
-                if (dv && dv.ValueType() == JsonValueType::Object) {
-                    if (auto v = jsonNum(dv.GetObject(), L"available_balance")) r.metrics.push_back({L"账户余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
-                    if (auto v = jsonNum(dv.GetObject(), L"voucher_balance")) r.metrics.push_back({L"赠送余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
-                }
+        if (!resp.isSuccess()) { applyHttpFailure(resp); return r; }
+        JsonObject doc{nullptr};
+        if (JsonObject::TryParse(utf8ToWide(resp.body), doc) && doc) {
+            auto dv = doc.TryLookup(L"data");
+            if (dv && dv.ValueType() == JsonValueType::Object) {
+                if (auto v = jsonNum(dv.GetObject(), L"available_balance")) r.metrics.push_back({L"账户余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
+                if (auto v = jsonNum(dv.GetObject(), L"voucher_balance")) r.metrics.push_back({L"赠送余额", formatMoney(*v, L"CNY"), 0, 0, -1.0});
             }
         }
-        r.status = r.metrics.empty() ? L"请求失败" : L"已连接";
+        if (r.metrics.empty()) { applyParseFailure(); return r; }
+        r.status = L"已连接";
+        r.errorKind.clear();
+        r.sampledAt = nowSec;
         return r;
     }
 
@@ -878,23 +869,29 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
         while (!base.empty() && base.back() == L'/') base.pop_back();
         if (base.ends_with(L"/v1")) base.resize(base.size() - 3);
         auto sub = httpRequest(base + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "");
+        if (!sub.isSuccess()) { applyHttpFailure(sub); return r; }
         auto usg = httpRequest(base + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "");
-        if (sub && usg) {
-            JsonObject sd{nullptr}, ud{nullptr};
-            if (JsonObject::TryParse(utf8ToWide(*sub), sd) && JsonObject::TryParse(utf8ToWide(*usg), ud)) {
-                auto limit = jsonNum(sd, L"hard_limit_usd");
-                auto usedCents = jsonNum(ud, L"total_usage");
-                if (limit && usedCents) {
-                    double left = std::max(0.0, *limit - (*usedCents / 100.0));
-                    r.metrics.push_back({L"密钥余额", formatMoney(left, L"USD"), 0, 0, -1.0});
-                }
+        if (!usg.isSuccess()) { applyHttpFailure(usg); return r; }
+        JsonObject sd{nullptr}, ud{nullptr};
+        if (JsonObject::TryParse(utf8ToWide(sub.body), sd) && sd &&
+            JsonObject::TryParse(utf8ToWide(usg.body), ud) && ud) {
+            auto limit = jsonNum(sd, L"hard_limit_usd");
+            auto usedCents = jsonNum(ud, L"total_usage");
+            if (limit && usedCents) {
+                double left = std::max(0.0, *limit - (*usedCents / 100.0));
+                r.metrics.push_back({L"密钥余额", formatMoney(left, L"USD"), 0, 0, -1.0});
             }
         }
-        r.status = r.metrics.empty() ? L"余额暂不可用" : L"已连接";
+        if (r.metrics.empty()) { applyParseFailure(); return r; }
+        r.status = L"已连接";
+        r.errorKind.clear();
+        r.sampledAt = nowSec;
         return r;
     }
 
-    r.status = L"已配置";
+    r.errorKind = std::wstring(errorKindToString(QuotaErrorKind::Unsupported));
+    r.status = formatErrorStatus(QuotaErrorKind::Unsupported);
+    r.sampledAt = 0;
     return r;
 }
 
@@ -918,12 +915,12 @@ void AiQuotaMonitor::stop() {
 
 AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
     Array arr;
-    for (const auto& item : kRegistry) {
+    for (const auto* item : supportedCatalogEntries()) {
         Object row;
-        row.SetNamedValue(L"id", JsonValue::CreateStringValue(item.id));
-        row.SetNamedValue(L"name", JsonValue::CreateStringValue(item.name));
-        row.SetNamedValue(L"mode", JsonValue::CreateStringValue(item.mode));
-        if (item.suggestedAgent) row.SetNamedValue(L"suggestedAgent", JsonValue::CreateStringValue(item.suggestedAgent));
+        row.SetNamedValue(L"id", JsonValue::CreateStringValue(item->id));
+        row.SetNamedValue(L"name", JsonValue::CreateStringValue(item->name));
+        row.SetNamedValue(L"mode", JsonValue::CreateStringValue(item->mode));
+        if (item->suggestedAgent) row.SetNamedValue(L"suggestedAgent", JsonValue::CreateStringValue(item->suggestedAgent));
         arr.Append(row);
     }
     return arr;
@@ -935,26 +932,7 @@ bool AiQuotaMonitor::validateProfile(const Object& profile, std::wstring* errorO
     auto prov = jsonStr(profile, L"provider");
     auto site = jsonStr(profile, L"site");
     auto name = jsonStr(profile, L"name");
-    if (id.size() != 32 || !std::ranges::all_of(id, [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); })) {
-        if (errorOut) *errorOut = L"来源 ID 格式无效";
-        return false;
-    }
-    auto* info = findProvider(prov);
-    if (!info) {
-        if (errorOut) *errorOut = L"不支持的来源类型";
-        return false;
-    }
-    if (name.size() > 50) {
-        if (errorOut) *errorOut = L"来源名称过长";
-        return false;
-    }
-    if (std::wstring_view(info->mode) == L"relay") {
-        if (site.empty() || (!site.starts_with(L"https://") && !site.starts_with(L"http://"))) {
-            if (errorOut) *errorOut = L"中转站地址必须以 http:// 或 https:// 开头";
-            return false;
-        }
-    }
-    return true;
+    return validateProfileFields(id, prov, site, name, errorOut);
 }
 
 AiQuotaMonitor::Object AiQuotaMonitor::readingToJson(const Reading& r) {
@@ -964,6 +942,9 @@ AiQuotaMonitor::Object AiQuotaMonitor::readingToJson(const Reading& r) {
     obj.SetNamedValue(L"name", JsonValue::CreateStringValue(r.name));
     obj.SetNamedValue(L"status", JsonValue::CreateStringValue(r.status));
     obj.SetNamedValue(L"plan", JsonValue::CreateStringValue(r.plan));
+    obj.SetNamedValue(L"errorKind", JsonValue::CreateStringValue(r.errorKind));
+    obj.SetNamedValue(L"stale", JsonValue::CreateBooleanValue(r.stale));
+    obj.SetNamedValue(L"consecutiveFailures", JsonValue::CreateNumberValue(static_cast<double>(r.consecutiveFailures)));
     if (r.fiveHour >= 0.0) obj.SetNamedValue(L"fiveHour", JsonValue::CreateNumberValue(r.fiveHour));
     if (r.weekly >= 0.0) obj.SetNamedValue(L"weekly", JsonValue::CreateNumberValue(r.weekly));
     obj.SetNamedValue(L"sampledAt", JsonValue::CreateNumberValue(static_cast<double>(r.sampledAt)));
@@ -1049,7 +1030,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
         if (job.enabled && !stop.stop_requested()) {
             int64_t nowSec = unixNowSec();
             auto convert = [](const LocalReading& lr) {
-                Reading r{lr.id, lr.provider, lr.name, lr.status, lr.plan, lr.fiveHour, lr.weekly, lr.sampledAt, {}};
+                Reading r{lr.id, lr.provider, lr.name, lr.status, lr.plan, lr.fiveHour, lr.weekly, lr.sampledAt, {}, lr.errorKind, lr.stale, lr.consecutiveFailures};
                 for (const auto& m : lr.metrics) r.metrics.push_back({m.label, m.value, m.resetAt, m.window, m.remaining});
                 return r;
             };
@@ -1068,11 +1049,22 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                 const bool configured = job.enabled &&
                     (job.codex || job.claude || job.antigravity || job.cursor || !job.profiles.empty());
                 lastConfigured = configured;
+                // 先按源 ID 与上一次读数合并，瞬态失败时保留真实历史 sampledAt 与指标并显式标记 stale=true
+                std::vector<Reading> merged;
+                merged.reserve(fresh.size());
+                for (auto& r : fresh) {
+                    const Reading* prev = nullptr;
+                    for (const auto& old : readings) {
+                        if (old.id == r.id) { prev = &old; break; }
+                    }
+                    merged.push_back(mergeReadingWithCache(prev, std::move(r)));
+                }
                 // 提取首个有效读数并更新连续失败计数（PRD §3.3）
                 PrimarySummary picked{};
                 picked.configured = configured;
                 int64_t nowSec = unixNowSec();
-                for (const auto& r : fresh) {
+                for (const auto& r : merged) {
+                    if (!r.errorKind.empty() || r.stale) continue;
                     double pct = r.fiveHour >= 0.0 ? r.fiveHour : r.weekly;
                     if (pct < 0.0) {
                         for (const auto& m : r.metrics) {
@@ -1084,6 +1076,7 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                         picked.provider = r.provider;
                         picked.name = r.name.empty() ? r.provider : r.name;
                         picked.remainingPct = static_cast<int>(std::clamp(std::lround(pct), 0l, 100l));
+                        picked.sampledAt = r.sampledAt;
                         for (const auto& m : r.metrics) {
                             if (m.resetAt > nowSec) {
                                 int64_t diff = m.resetAt - nowSec;
@@ -1104,12 +1097,14 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
                 } else if (picked.available) {
                     consecutiveFailures = 0;
                     picked.consecutiveFailures = 0;
+                    picked.stale = false;
                     lastValidSummary = picked;
                 } else {
                     consecutiveFailures = std::min(consecutiveFailures + 1, 999);
                     lastValidSummary.consecutiveFailures = consecutiveFailures;
+                    lastValidSummary.stale = lastValidSummary.available && consecutiveFailures > 0;
                 }
-                readings = std::move(fresh);
+                readings = std::move(merged);
                 pending.store(false, std::memory_order_release);
             }
         }
@@ -1141,13 +1136,19 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     Object out;
     out.SetNamedValue(L"settings", s);
     Array rArr;
+    bool summaryStale = false;
+    int summaryFailures = 0;
     {
         std::lock_guard lock(mutex);
         for (const auto& r : readings) rArr.Append(readingToJson(r));
+        summaryStale = lastValidSummary.available && consecutiveFailures > 0;
+        summaryFailures = consecutiveFailures;
     }
     const bool isPending = pending.load(std::memory_order_acquire);
     out.SetNamedValue(L"readings", rArr);
     out.SetNamedValue(L"pending", JsonValue::CreateBooleanValue(isPending));
+    out.SetNamedValue(L"stale", JsonValue::CreateBooleanValue(summaryStale));
+    out.SetNamedValue(L"consecutiveFailures", JsonValue::CreateNumberValue(static_cast<double>(summaryFailures)));
     out.SetNamedValue(L"status", JsonValue::CreateStringValue(!s.GetNamedBoolean(L"enabled", false) ? L"未启用" : (isPending ? L"正在读取…" : L"就绪")));
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     out.SetNamedValue(L"catalog", catalog());
@@ -1161,8 +1162,9 @@ AiQuotaMonitor::PrimarySummary AiQuotaMonitor::primarySummary(int failureToleran
     out.configured = lastConfigured;
     out.consecutiveFailures = consecutiveFailures;
     int tol = std::clamp(failureTolerance, 1, 10);
-    // 连续失败未达容错上限时沿用最近一次有效快照；达到上限或未配置则判定不可用
+    // 连续失败未达容错上限时沿用最近一次有效快照，并显式标记 stale=true；达到上限或未配置则判定不可用
     out.available = lastConfigured && lastValidSummary.available && (consecutiveFailures < tol);
+    out.stale = out.available && (consecutiveFailures > 0);
     return out;
 }
 

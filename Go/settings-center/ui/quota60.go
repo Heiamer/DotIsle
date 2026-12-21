@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
@@ -59,7 +60,7 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	all := quotaReadings60(state)
 	needsAuth := 0
 	for _, row := range all {
-		if quotaNeedsAuth60(stateString(row, "", "status")) {
+		if quotaNeedsAuth60(row) {
 			needsAuth++
 		}
 	}
@@ -95,8 +96,19 @@ func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, setting
 				continue
 			}
 			detail = stateString(row, detail, "plan")
-			if status := stateString(row, "", "status"); quotaNeedsAuth60(status) {
-				detail, ink = status, t.red
+			if quotaNeedsAuth60(row) {
+				_, errDetail, _ := quotaErrorDisplay60(row)
+				detail, ink = errDetail, t.red
+			} else if kind := quotaErrorKind60(row); kind != "" {
+				_, errDetail, tone := quotaErrorDisplay60(row)
+				detail = errDetail
+				if tone == "muted" {
+					ink = t.muted
+				} else {
+					ink = t.orange
+				}
+			} else if quotaIsStale60(row) {
+				detail, ink = quotaFreshnessText60(row, time.Now()), t.orange
 			}
 			break
 		}
@@ -197,13 +209,111 @@ func quotaList60(state map[string]any, key string) []map[string]any {
 	return out
 }
 
-func quotaNeedsAuth60(status string) bool {
-	for _, word := range []string{"授权", "过期", "失效", "失败", "错误"} {
-		if strings.Contains(status, word) {
+func quotaErrorKind60(row map[string]any) string {
+	if row == nil {
+		return ""
+	}
+	return strings.TrimSpace(stateString(row, "", "errorKind"))
+}
+
+// quotaNeedsAuth60 严格依据原生快照的结构化 errorKind=="auth_error" 判断，
+// 避免 429 限流、5xx 或网络超时等瞬态错误被误判为“凭证已过期”。
+func quotaNeedsAuth60(row map[string]any) bool {
+	return quotaErrorKind60(row) == "auth_error"
+}
+
+func quotaSampledAt60(row map[string]any) int64 {
+	if row == nil {
+		return 0
+	}
+	v, ok := stateFloat(row, "sampledAt")
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	return int64(v)
+}
+
+func quotaIsStale60(row map[string]any) bool {
+	if row == nil {
+		return false
+	}
+	if stale, ok := row["stale"].(bool); ok && stale {
+		return true
+	}
+	if quotaErrorKind60(row) != "" && quotaSampledAt60(row) > 0 {
+		if _, hasPct := quotaPercentValue60(row); hasPct {
+			return true
+		}
+		if metrics, ok := row["metrics"].([]any); ok && len(metrics) > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+func quotaErrorDisplay60(row map[string]any) (badge string, detail string, tone string) {
+	status := strings.TrimSpace(stateString(row, "", "status"))
+	switch quotaErrorKind60(row) {
+	case "auth_error":
+		if status == "" {
+			status = "凭证已失效，需重新授权"
+		}
+		return "凭证失效", status, "critical"
+	case "rate_limited":
+		if status == "" {
+			status = "触发限流（HTTP 429），请稍后重试"
+		}
+		return "触发限流", status, "warning"
+	case "server_error":
+		if status == "" {
+			status = "上游服务异常，请稍后重试"
+		}
+		return "服务异常", status, "warning"
+	case "network_timeout":
+		if status == "" {
+			status = "网络超时或连接失败"
+		}
+		return "网络超时", status, "warning"
+	case "parse_error":
+		if status == "" {
+			status = "响应格式异常，无法解析额度"
+		}
+		return "解析异常", status, "warning"
+	case "unsupported":
+		if status == "" {
+			status = "暂不支持实时采集"
+		}
+		return "暂不支持", status, "muted"
+	default:
+		return "", "", ""
+	}
+}
+
+func quotaFormatSampledAt60(sampledAt int64, now time.Time) string {
+	if sampledAt <= 0 {
+		return "未采样"
+	}
+	ts := time.Unix(sampledAt, 0).In(now.Location())
+	if ts.Year() == now.Year() && ts.YearDay() == now.YearDay() {
+		return ts.Format("15:04:05")
+	}
+	return ts.Format("01-02 15:04")
+}
+
+func quotaFreshnessText60(row map[string]any, now time.Time) string {
+	sampledAt := quotaSampledAt60(row)
+	stale := quotaIsStale60(row)
+	if sampledAt <= 0 {
+		if stale {
+			return "缓存已陈旧 · 采样时间未知"
+		}
+		return "未采样"
+	}
+	formatted := quotaFormatSampledAt60(sampledAt, now)
+	if stale {
+		return "已陈旧 · 缓存于 " + formatted
+	}
+	return "采样于 " + formatted
 }
 
 func quotaPercentValue60(row map[string]any) (int, bool) {
@@ -424,7 +534,11 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 	name := stateString(row, "未命名来源", "name")
 	plan := stateString(row, "", "plan")
 	status := stateString(row, "等待更新", "status")
-	statusBad := quotaNeedsAuth60(status)
+	errorKind := quotaErrorKind60(row)
+	statusBad := quotaNeedsAuth60(row)
+	stale := quotaIsStale60(row)
+	errBadge, errDetail, errTone := quotaErrorDisplay60(row)
+	freshness := quotaFreshnessText60(row, time.Now())
 
 	// 点击列 1-3 整行区域亦可进入来源配置弹窗
 	rowHit := ui.ButtonBase(c).Absolute().Left(rx - 8).Top(rowY + 2).Width(cols.c1 + cols.c2 + cols.c3 - 4).Height(rowH - 4).
@@ -437,48 +551,70 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 		a.Refresh()
 	}
 
-	// 列 1：来源（28px 品牌徽标 + 13/500 名称 + 12 secondary/critical 副标题）
+	// 列 1：来源（28px 品牌徽标 + 13/500 名称 + 12 secondary/warning/critical 副标题与采样时间）
 	providerBadge60(c, t, rx, rowY+14, 28, provider, name)
 	sub := plan
-	if sub == "" {
-		sub = status
-	}
 	subColor := t.secondary
-	if statusBad {
-		sub = status
-		if sub == "" {
-			sub = "登录凭证失效，需重新授权"
-		}
+	switch {
+	case statusBad:
+		sub = errDetail
 		subColor = t.red
+	case errorKind == "unsupported":
+		sub = errDetail + " · 可在右侧移除"
+		subColor = t.muted
+	case errorKind != "":
+		sub = errDetail + " · " + freshness
+		subColor = t.orange
+	case stale:
+		sub = freshness
+		subColor = t.orange
+	case plan != "" && quotaSampledAt60(row) > 0:
+		sub = plan + " · " + freshness
+	case quotaSampledAt60(row) > 0:
+		sub = freshness
+	case sub == "":
+		sub = status
 	}
 	label60(c, name, rx+40, rowY+10, 13, t.text, 500, cols.c1-52).Clip().IgnoreInput(true)
 	label60(c, sub, rx+40, rowY+30, 12, subColor, 400, cols.c1-52).Clip().IgnoreInput(true)
 
 	// 列 2：当前余量（>=30% text+accent，10-30% warning，<10% 或失效 critical；进度条宽 240）
 	percent, known := quotaPercentValue60(row)
-	if statusBad {
+	if statusBad || errorKind == "unsupported" {
 		percent, known = 0, false
 	}
 	value := "—"
 	valueColor := t.muted
 	barColor := t.blue
 	if known {
-		value = fmt.Sprintf("%d%%", percent)
-		switch {
-		case percent < 10:
-			valueColor = t.red
-			barColor = t.red
-		case percent < 30:
+		if stale {
+			value = fmt.Sprintf("%d%%（旧）", percent)
 			valueColor = t.orange
 			barColor = t.orange
-		default:
-			valueColor = t.text
-			barColor = t.blue
+		} else {
+			value = fmt.Sprintf("%d%%", percent)
+			switch {
+			case percent < 10:
+				valueColor = t.red
+				barColor = t.red
+			case percent < 30:
+				valueColor = t.orange
+				barColor = t.orange
+			default:
+				valueColor = t.text
+				barColor = t.blue
+			}
 		}
-	}
-	if statusBad {
-		value = "凭证失效"
-		valueColor = t.red
+	} else if errBadge != "" {
+		value = errBadge
+		switch errTone {
+		case "critical":
+			valueColor = t.red
+		case "warning":
+			valueColor = t.orange
+		default:
+			valueColor = t.muted
+		}
 	}
 	col2X := rx + cols.c1
 	barW := cols.c2 + cols.c3 - 12
@@ -493,8 +629,19 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 	// 列 3：明细（12 secondary tnum 右对齐）
 	col3X := col2X + cols.c2
 	detailText := quotaDetailText60(row)
-	if statusBad {
+	switch {
+	case statusBad:
 		detailText = "已暂停同步"
+	case errorKind == "unsupported":
+		detailText = "不采集 · 可移除"
+	case stale:
+		if detailText != "" && detailText != status {
+			detailText = "缓存 · " + detailText
+		} else {
+			detailText = freshness
+		}
+	case errBadge != "" && detailText == status:
+		detailText = freshness
 	}
 	rightLabel60(c, detailText, col3X, rowY+10, cols.c3-12, 12, t.secondary, false).Clip().IgnoreInput(true)
 
@@ -504,13 +651,18 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 		a.quotaIslandToggle60(c, t, provider, settings, col4X+(cols.c4-40)/2, rowY+14)
 	}
 
-	// 列 5：操作（失效行高 28 主按钮“重新授权”，正常行 `···` 图标按钮）
+	// 列 5：操作（仅 auth_error 展示“重新授权”；旧配置 unsupported 提供显式“移除”；其余展示 `···`）
 	col5X := col4X + cols.c4
 	if statusBad {
 		btnW := min(float32(76), cols.c5)
 		Button60(c, t, "重新授权", col5X+cols.c5-btnW, rowY+14, btnW, 28, "重新授权", "", 0, true, func() {
 			a.quotaSources.open = true
 			a.Refresh()
+		})
+	} else if id := stateString(row, "", "id"); errorKind == "unsupported" && id != "" && id != "cursor-local" {
+		btnW := min(float32(60), cols.c5)
+		Button60(c, t, "移除 "+name, col5X+cols.c5-btnW, rowY+14, btnW, 28, "移除", "", 0, a.Connected, func() {
+			a.command("aiQuotaSourceRemove", map[string]any{"id": id})
 		})
 	} else {
 		more := ui.ButtonBase(c).Absolute().Left(col5X + cols.c5 - 36).Top(rowY + 14).Width(32).Height(28).
