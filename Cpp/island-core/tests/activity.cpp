@@ -2238,8 +2238,9 @@ static void checkGesturePracticeCyclePreservesSelection() {
     Model model(server, host);
 
     Object resp;
-    model.dispatch(L"update",
-                   Object::Parse(LR"({"ClickAnywhereExpand":true,"HoverExpand":false,"SwipeActivities":true})"), resp);
+    model.dispatch(L"update", Object::Parse(LR"({"key":"ClickAnywhereExpand","value":true})"), resp);
+    model.dispatch(L"update", Object::Parse(LR"({"key":"HoverExpand","value":false})"), resp);
+    model.dispatch(L"update", Object::Parse(LR"({"key":"SwipeActivities","value":true})"), resp);
     model.dispatch(L"gesturePractice", Object::Parse(LR"({"id":"practice-cycle","action":"start"})"), resp);
 
     Object s1;
