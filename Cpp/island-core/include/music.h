@@ -131,7 +131,7 @@ struct ActivityLayout {
             }
             return Control::surface;
         }
-        if (card == Card::quota) {
+        if (card == Card::quota || card == Card::calendar) {
             if (closeBox(w).contains(xpos, ypos)) return Control::close;
             auto btns = residentButtons(w, h);
             if (btns[0].second.contains(xpos, ypos)) return Control::primary;

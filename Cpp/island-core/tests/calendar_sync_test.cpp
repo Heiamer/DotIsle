@@ -1,0 +1,414 @@
+#include "calendar_sync.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int gPassed = 0;
+int gFailed = 0;
+
+void checkImpl(bool cond, const char* expr, int line) {
+    if (cond) {
+        ++gPassed;
+    } else {
+        ++gFailed;
+        std::fprintf(stderr, "[FAIL] line %d: %s\n", line, expr);
+    }
+}
+
+#define CHECK(expr) checkImpl(static_cast<bool>(expr), #expr, __LINE__)
+
+using namespace island::calendar;
+
+void testUrlAndSsrfValidation() {
+    std::string err;
+    // 合法 HTTPS URL
+    CHECK(validateCalendarUrl("https://calendar.google.com/calendar/ical/team/basic.ics", &err));
+    CHECK(validateCalendarUrl("https://caldav.icloud.com:443/12345/calendars/home/", &err));
+    CHECK(validateCalendarUrl("https://93.184.216.34/cal.ics", &err));
+    CHECK(validateCalendarUrl("https://[2606:2800:220:1:248:1893:25c8:1946]/cal.ics", &err));
+
+    // 拒绝非 HTTPS 协议
+    CHECK(!validateCalendarUrl("http://calendar.google.com/basic.ics", &err));
+    CHECK(!validateCalendarUrl("file:///C:/Windows/win.ini", &err));
+    CHECK(!validateCalendarUrl("ftp://example.com/cal.ics", &err));
+    CHECK(!validateCalendarUrl("javascript:alert(1)", &err));
+    CHECK(!validateCalendarUrl("", &err));
+
+    // 拒绝 URL 嵌入凭据、空白与控制字符
+    CHECK(!validateCalendarUrl("https://user:secret@calendar.example.com/a.ics", &err));
+    CHECK(!validateCalendarUrl("https://calendar.example.com/a.ics\r\nX-Inject: 1", &err));
+    CHECK(!validateCalendarUrl("https://calendar.example.com/a .ics", &err));
+
+    // 拒绝本机与内网域名
+    CHECK(!validateCalendarUrl("https://localhost/cal.ics", &err));
+    CHECK(!validateCalendarUrl("https://sub.localhost/cal.ics", &err));
+    CHECK(!validateCalendarUrl("https://printer.local/cal.ics", &err));
+    CHECK(!validateCalendarUrl("https://metadata.internal/cal.ics", &err));
+    CHECK(!validateCalendarUrl("https://intranet/cal.ics", &err));
+
+    // 拒绝私有 / 回环 / 链路本地 / CGNAT / 多播 / 保留 IPv4
+    CHECK(!isPublicIpAddress("127.0.0.1"));
+    CHECK(!isPublicIpAddress("127.255.255.254"));
+    CHECK(!isPublicIpAddress("10.0.0.1"));
+    CHECK(!isPublicIpAddress("172.16.0.1"));
+    CHECK(!isPublicIpAddress("172.31.255.255"));
+    CHECK(!isPublicIpAddress("192.168.1.1"));
+    CHECK(!isPublicIpAddress("169.254.169.254"));
+    CHECK(!isPublicIpAddress("100.64.0.1"));
+    CHECK(!isPublicIpAddress("0.0.0.0"));
+    CHECK(!isPublicIpAddress("224.0.0.1"));
+    CHECK(!isPublicIpAddress("255.255.255.255"));
+    CHECK(isPublicIpAddress("93.184.216.34"));
+    CHECK(isPublicIpAddress("1.1.1.1"));
+
+    // 拒绝 IPv6 回环 / 链路本地 / ULA / IPv4-mapped / NAT64 / 6to4 私网
+    CHECK(!isPublicIpAddress("::1"));
+    CHECK(!isPublicIpAddress("::"));
+    CHECK(!isPublicIpAddress("fe80::1"));
+    CHECK(!isPublicIpAddress("fc00::1"));
+    CHECK(!isPublicIpAddress("fd12:3456:789a::1"));
+    CHECK(!isPublicIpAddress("::ffff:127.0.0.1"));
+    CHECK(!isPublicIpAddress("::ffff:192.168.0.1"));
+    CHECK(!isPublicIpAddress("::ffff:10.0.0.8"));
+    CHECK(!isPublicIpAddress("64:ff9b::10.0.0.1"));
+    CHECK(!isPublicIpAddress("64:ff9b::169.254.169.254"));
+    CHECK(isPublicIpAddress("2606:2800:220:1:248:1893:25c8:1946"));
+    CHECK(isPublicIpAddress("::ffff:93.184.216.34"));
+
+    // 私有 IP 字面量 URL 直接被拒
+    CHECK(!validateCalendarUrl("https://127.0.0.1/cal.ics", &err));
+    CHECK(!validateCalendarUrl("https://169.254.169.254/latest/meta-data/", &err));
+    CHECK(!validateCalendarUrl("https://[::1]/cal.ics", &err));
+    CHECK(!validateCalendarUrl("https://[::ffff:127.0.0.1]/cal.ics", &err));
+}
+
+void testRedirectAndDnsRebindingDefense() {
+    // 1. DNS 返回混杂私有 IP 时必须拦截
+    auto badDns = [](const std::string&, std::string*) -> std::vector<std::string> {
+        return {"93.184.216.34", "10.0.0.9"};
+    };
+    bool transportCalled = false;
+    auto dummyHttp = [&](const std::string&, const ParsedUrl&, const std::string&,
+                         const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        transportCalled = true;
+        return HttpResponse{200, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "", ""};
+    };
+    auto r1 = fetchCalendarUrlSecure("GET", "https://cal.example.com/a.ics", {}, "", badDns, dummyHttp);
+    CHECK(!r1.ok());
+    CHECK(!transportCalled);
+
+    // 2. 重定向降级到 HTTP 必须拦截
+    auto goodDns = [](const std::string& host, std::string*) -> std::vector<std::string> {
+        if (host == "rebind.example.com") return {"169.254.169.254"};
+        return {"93.184.216.34"};
+    };
+    auto downgradeHttp = [](const std::string&, const ParsedUrl&, const std::string&,
+                            const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        return HttpResponse{302, "", "http://cal.example.com/insecure.ics", ""};
+    };
+    auto r2 = fetchCalendarUrlSecure("GET", "https://cal.example.com/start.ics", {}, "", goodDns, downgradeHttp);
+    CHECK(!r2.ok());
+
+    // 3. 重定向到解析为内网元数据 IP 的域名必须拦截
+    auto ssrfRedirectHttp = [](const std::string&, const ParsedUrl& url, const std::string&,
+                               const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        if (url.pathAndQuery == "/start.ics") {
+            return HttpResponse{302, "", "https://rebind.example.com/meta.ics", ""};
+        }
+        return HttpResponse{200, "SHOULD_NOT_REACH", "", ""};
+    };
+    auto r3 = fetchCalendarUrlSecure("GET", "https://cal.example.com/start.ics", {}, "", goodDns, ssrfRedirectHttp);
+    CHECK(!r3.ok());
+    CHECK(r3.body.empty());
+
+    // 4. 合法 HTTPS -> HTTPS 相对路径重定向成功，且跨跳剥离 Authorization 头
+    bool hop2SawAuth = false;
+    auto validRedirectHttp = [&](const std::string&, const ParsedUrl& url, const std::string&,
+                                 const std::vector<std::pair<std::string, std::string>>& headers, const std::string&, size_t) {
+        if (url.pathAndQuery == "/old.ics") {
+            return HttpResponse{301, "", "/new/feed.ics", ""};
+        }
+        for (const auto& [k, v] : headers) {
+            if (k == "Authorization") hop2SawAuth = true;
+        }
+        return HttpResponse{200, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "", ""};
+    };
+    auto r4 = fetchCalendarUrlSecure(
+        "GET",
+        "https://cal.example.com/old.ics",
+        {{"Authorization", "Basic dXNlcjpwYXNz"}},
+        "",
+        goodDns,
+        validRedirectHttp);
+    CHECK(r4.ok());
+    CHECK(!hop2SawAuth);
+
+    // 5. 超过最大重定向次数必须拦截
+    int hops = 0;
+    auto tooManyRedirects = [&](const std::string&, const ParsedUrl&, const std::string&,
+                                const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        ++hops;
+        return HttpResponse{302, "", "/hop" + std::to_string(hops), ""};
+    };
+    auto r5 = fetchCalendarUrlSecure("GET", "https://cal.example.com/hop0", {}, "", goodDns, tooManyRedirects, 3);
+    CHECK(!r5.ok());
+    CHECK(hops == 4);
+
+    // 6. 响应体超限必须拦截
+    auto oversizedHttp = [](const std::string&, const ParsedUrl&, const std::string&,
+                            const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        return HttpResponse{200, std::string(1024, 'A'), "", ""};
+    };
+    auto r6 = fetchCalendarUrlSecure("GET", "https://cal.example.com/big.ics", {}, "", goodDns, oversizedHttp, 3, 256);
+    CHECK(!r6.ok());
+    CHECK(r6.body.empty());
+}
+
+void testIcsParsingFoldingEscapingAndTimezones() {
+    // 2026-06-15 00:00:00Z = 1781481600
+    // 2026-06-15 10:00:00+08:00 = 2026-06-15 02:00:00Z = 1781488800
+    const int64_t dayStartUtc = 1781481600;
+    const std::string ics =
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "BEGIN:VTIMEZONE\r\n"
+        "TZID:Custom/Nepal\r\n"
+        "BEGIN:STANDARD\r\n"
+        "DTSTART:19700101T000000\r\n"
+        "TZOFFSETFROM:+0545\r\n"
+        "TZOFFSETTO:+0545\r\n"
+        "END:STANDARD\r\n"
+        "END:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:evt-shanghai\r\n"
+        "SUMMARY:DotIsle\\, 周会\\; 架构\r\n"
+        " 评审\\n二期\\\\终版\r\n"
+        "LOCATION:大会议室 A\r\n"
+        "DESCRIPTION:会议链接 https://meet.example.com/room-42 请提前入场\r\n"
+        "DTSTART;TZID=Asia/Shanghai:20260615T100000\r\n"
+        "DURATION:PT45M\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:evt-vtz\r\n"
+        "SUMMARY:Custom TZ Event\r\n"
+        "DTSTART;TZID=Custom/Nepal:20260615T074500\r\n"
+        "DTEND;TZID=Custom/Nepal:20260615T081500\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:evt-cancelled\r\n"
+        "SUMMARY:Should Be Ignored\r\n"
+        "STATUS:CANCELLED\r\n"
+        "DTSTART:20260615T030000Z\r\n"
+        "DTEND:20260615T040000Z\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:evt-allday\r\n"
+        "SUMMARY:发布日\r\n"
+        "DTSTART;VALUE=DATE;TZID=UTC:20260615\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:evt-missing-dtstart\r\n"
+        "SUMMARY:Broken Event Without Start\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:evt-malformed-dtstart\r\n"
+        "SUMMARY:Bad Date\r\n"
+        "DTSTART:20260230T100000Z\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n";
+
+    std::string err;
+    auto events = parseIcsEvents(ics, "src1", "Work", dayStartUtc - 3600, dayStartUtc + 86400, &err);
+    CHECK(err.empty());
+    // 只有 evt-allday, evt-shanghai, evt-vtz 有效（cancelled / missing / malformed 全部被拒绝）
+    CHECK(events.size() == 3);
+
+    bool foundShanghai = false;
+    bool foundVtz = false;
+    bool foundAllDay = false;
+    for (const auto& ev : events) {
+        if (ev.uid == "evt-shanghai") {
+            foundShanghai = true;
+            CHECK(ev.summary == "DotIsle, 周会; 架构评审\n二期\\终版");
+            CHECK(ev.location == "大会议室 A");
+            CHECK(ev.meetingUrl == "https://meet.example.com/room-42");
+            CHECK(ev.startSec == dayStartUtc + 2 * 3600);
+            CHECK(ev.endSec == ev.startSec + 45 * 60);
+            CHECK(!ev.allDay);
+        } else if (ev.uid == "evt-vtz") {
+            foundVtz = true;
+            // 07:45 +05:45 == 02:00Z
+            CHECK(ev.startSec == dayStartUtc + 2 * 3600);
+            CHECK(ev.endSec == dayStartUtc + 2 * 3600 + 30 * 60);
+        } else if (ev.uid == "evt-allday") {
+            foundAllDay = true;
+            CHECK(ev.allDay);
+            CHECK(ev.startSec == dayStartUtc);
+            CHECK(ev.endSec == dayStartUtc + 86400);
+        }
+    }
+    CHECK(foundShanghai);
+    CHECK(foundVtz);
+    CHECK(foundAllDay);
+
+    // 畸形与空 ICS 必须报错且返回 0 条日程
+    std::string badErr;
+    auto emptyRes = parseIcsEvents("", "s", "n", 0, 1000, &badErr);
+    CHECK(emptyRes.empty() && !badErr.empty());
+    badErr.clear();
+    auto garbageRes = parseIcsEvents("NOT AN ICS FILE", "s", "n", 0, 1000, &badErr);
+    CHECK(garbageRes.empty() && !badErr.empty());
+}
+
+void testRruleExdateAndRecurrenceId() {
+    // 2026-06-15 是星期一 (09:00Z = 1781514000)
+    const int64_t mon9z = 1781481600 + 9 * 3600;
+    const std::string ics =
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        // 每周一/三/五，共 4 次：6/15(Mon), 6/17(Wed), 6/19(Fri), 6/22(Mon)
+        // EXDATE 排除 6/17(Wed)；RECURRENCE-ID 覆盖 6/19(Fri) 改到 11:00Z
+        "BEGIN:VEVENT\r\n"
+        "UID:standup\r\n"
+        "SUMMARY:Daily Standup\r\n"
+        "DTSTART:20260615T090000Z\r\n"
+        "DURATION:PT30M\r\n"
+        "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=4\r\n"
+        "EXDATE:20260617T090000Z\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:standup\r\n"
+        "RECURRENCE-ID:20260619T090000Z\r\n"
+        "SUMMARY:Standup Moved\r\n"
+        "DTSTART:20260619T110000Z\r\n"
+        "DURATION:PT30M\r\n"
+        "END:VEVENT\r\n"
+        // 每月最后一个周五（2026-06 最后一个周五是 2026-06-26）
+        "BEGIN:VEVENT\r\n"
+        "UID:monthly-review\r\n"
+        "SUMMARY:Monthly Review\r\n"
+        "DTSTART:20260601T100000Z\r\n"
+        "DURATION:PT1H\r\n"
+        "RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=1\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n";
+
+    std::string err;
+    auto events = parseIcsEvents(ics, "src1", "Work", mon9z - 3600, mon9z + 14 * 86400, &err);
+    CHECK(err.empty());
+    // standup: 6/15(09Z), 6/19(11Z override), 6/22(09Z) -> 3 个；monthly-review: 6/26(10Z) -> 1 个
+    CHECK(events.size() == 4);
+    if (events.size() == 4) {
+        CHECK(events[0].startSec == mon9z);
+        CHECK(events[0].summary == "Daily Standup");
+        CHECK(events[1].startSec == mon9z + 4 * 86400 + 2 * 3600);
+        CHECK(events[1].summary == "Standup Moved");
+        CHECK(events[2].startSec == mon9z + 7 * 86400);
+        CHECK(events[3].uid == "monthly-review");
+        // 2026-06-26 10:00Z = mon9z + 11 days + 1 hour
+        CHECK(events[3].startSec == mon9z + 11 * 86400 + 3600);
+    }
+}
+
+void testCalDavXmlAndCountdownLifecycle() {
+    const int64_t nowSec = 1781514000; // 2026-06-15 09:00:00Z
+    const std::string caldavXml =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">"
+        "<D:response><D:propstat><D:prop><C:calendar-data>"
+        "BEGIN:VCALENDAR\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:cdav-1\r\n"
+        "SUMMARY:产品评审 &amp; 排期\r\n"
+        "DTSTART:20260615T091000Z\r\n"
+        "DTEND:20260615T094000Z\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+        "</C:calendar-data></D:prop></D:propstat></D:response>"
+        "</D:multistatus>";
+
+    auto blobs = extractCalDavCalendarData(caldavXml);
+    CHECK(blobs.size() == 1);
+
+    CalendarSyncMonitor monitor;
+    auto dns = [](const std::string&, std::string*) -> std::vector<std::string> { return {"93.184.216.34"}; };
+    auto http = [&](const std::string& method, const ParsedUrl&, const std::string&,
+                    const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        CHECK(method == "REPORT");
+        return HttpResponse{207, caldavXml, "", ""};
+    };
+    monitor.setTransportForTesting(dns, http);
+
+    CalendarConfig cfg;
+    cfg.enabled = true;
+    cfg.leadMinutes = 15;
+    cfg.refreshMinutes = 15;
+
+    CalendarSource src;
+    src.id = "work-caldav";
+    src.name = "公司日历";
+    src.url = "https://caldav.example.com/calendars/work/";
+    src.kind = SourceKind::CalDav;
+    src.enabled = true;
+
+    CHECK(monitor.syncOnceForTesting(cfg, {src}, {}, nowSec));
+
+    // 1. 提前 10 分钟（在 15 分钟窗口内）-> 展示即将开始倒计时
+    auto cdUpcoming = monitor.activeCountdown(cfg, nowSec);
+    CHECK(cdUpcoming.has_value());
+    if (cdUpcoming) {
+        CHECK(!cdUpcoming->ongoing);
+        CHECK(cdUpcoming->summary == "产品评审 & 排期");
+        CHECK(cdUpcoming->remainingSec == 600);
+        CHECK(!formatCountdownCompact(*cdUpcoming).empty());
+    }
+
+    // 2. 提前 20 分钟（超出 15 分钟窗口）-> 必须为空，不伪造
+    CHECK(!monitor.activeCountdown(cfg, nowSec - 600).has_value());
+
+    // 3. 进行中（开始后 10 分钟，共 30 分钟）-> ongoing == true, progress ~= 1/3
+    auto cdOngoing = monitor.activeCountdown(cfg, nowSec + 20 * 60);
+    CHECK(cdOngoing.has_value());
+    if (cdOngoing) {
+        CHECK(cdOngoing->ongoing);
+        CHECK(cdOngoing->remainingSec == 20 * 60);
+        CHECK(std::fabs(cdOngoing->progress - (1.0f / 3.0f)) < 0.02f);
+    }
+
+    // 4. 日程结束后（nowSec + 40m == endSec）-> 自动隐藏（std::nullopt）
+    CHECK(!monitor.activeCountdown(cfg, nowSec + 40 * 60).has_value());
+
+    // 5. 关闭开关 -> 必须为空
+    CalendarConfig offCfg = cfg;
+    offCfg.enabled = false;
+    CHECK(!monitor.activeCountdown(offCfg, nowSec).has_value());
+
+    // 6. 网络失败时不得伪造日程，且 snapshot 返回明确错误
+    auto failHttp = [](const std::string&, const ParsedUrl&, const std::string&,
+                       const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        return HttpResponse{503, "", "", ""};
+    };
+    monitor.setTransportForTesting(dns, failHttp);
+    CHECK(!monitor.syncOnceForTesting(cfg, {src}, {}, nowSec));
+    auto errSnap = monitor.snapshot(cfg, nowSec);
+    CHECK(!errSnap.activeEvent.has_value());
+    CHECK(!errSnap.lastError.empty());
+}
+
+} // namespace
+
+int main() {
+    testUrlAndSsrfValidation();
+    testRedirectAndDnsRebindingDefense();
+    testIcsParsingFoldingEscapingAndTimezones();
+    testRruleExdateAndRecurrenceId();
+    testCalDavXmlAndCountdownLifecycle();
+    std::printf("calendar_sync_test: passed=%d failed=%d\n", gPassed, gFailed);
+    return gFailed == 0 ? 0 : 1;
+}

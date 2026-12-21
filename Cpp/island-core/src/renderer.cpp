@@ -1501,6 +1501,22 @@ struct Renderer::Resources {
                 }
                 drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, textX, 0.f, std::max(1.f, w - textX - 13.f), h,
                     DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+            } else if (card.card == Card::calendar) {
+                const unsigned accent = card.calendarOngoing ? 0x10b981u : 0x38bdf8u;
+                if (card.progress > 0.005f) {
+                    float barW = std::max(0.f, (w - 36.f) * std::clamp(card.progress, 0.f, 1.f));
+                    ink->SetColor(ColorF(accent));
+                    ink->SetOpacity(0.9f * ca);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(18.f, h - 4.f, 18.f + barW, h - 2.f), 1.f, 1.f), ink.Get());
+                }
+                ink->SetColor(ColorF(accent));
+                ink->SetOpacity(ca);
+                dc->DrawRoundedRectangle(RoundedRect(RectF(14.f, cy - 6.5f, 27.f, cy + 6.5f), 2.5f, 2.5f), ink.Get(), 1.5f);
+                dc->DrawLine(Point2F(14.f, cy - 2.f), Point2F(27.f, cy - 2.f), ink.Get(), 1.3f);
+                drawCachedText(18, card.title, 13.f, DWRITE_FONT_WEIGHT_MEDIUM, 34.f, 0.f, std::max(20.f, w - 128.f), h,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ca);
+                drawCachedText(21, card.value, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 92.f, 0.f, 79.f, h,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING, accent, ca, true);
             } else if (card.card == Card::quota) {
                 // 1:1 复刻原版 Rust agent_compact：同心圆弧 + 品牌徽标 + 5h/周双行摘要
                 if (card.quotaRows.empty()) {
@@ -1794,6 +1810,59 @@ struct Renderer::Resources {
                     L"快速记待办", 61, large, origin);
                 drawPillButton(btns[2].second, false, frame.hover == Control::residentCenter, frame.pressed == Control::residentCenter,
                     L"控制中心", 62, large, origin);
+            }
+            return;
+        }
+
+        // ============ 6. 日程倒计时活动岛展开卡 ============
+        if (card.card == Card::calendar) {
+            if (ea > 0.05f) {
+                const unsigned accent = card.calendarOngoing ? 0x10b981u : 0x38bdf8u;
+                std::wstring badge = card.calendarOngoing ? L"进行中" : L"即将开始";
+                drawCachedText(65, L"日程倒计时", 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, 18.f, 12.f, 90.f, 20.f,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ea);
+                ink->SetColor(ColorF(accent));
+                ink->SetOpacity(0.18f * ea);
+                dc->FillRoundedRectangle(RoundedRect(RectF(92.f, 11.f, 152.f, 31.f), 10.f, 10.f), ink.Get());
+                drawCachedText(66, badge, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 92.f, 11.f, 60.f, 20.f,
+                    DWRITE_TEXT_ALIGNMENT_CENTER, accent, ea);
+                drawCloseButton(ActivityLayout::closeBox(w), frame.hover == Control::close, frame.pressed == Control::close, ea, origin);
+
+                drawCachedText(19, card.title, 16.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.f, 38.f, std::max(80.f, w - 136.f), 24.f,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0xffffffu, ea);
+                drawCachedText(22, card.value, 15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 116.f, 39.f, 98.f, 24.f,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING, accent, ea, true);
+
+                std::wstring sub = card.calendarRange;
+                if (!card.calendarLocation.empty()) {
+                    if (!sub.empty()) sub += L" · ";
+                    sub += card.calendarLocation;
+                } else if (!card.detail.empty() && sub.empty()) {
+                    sub = card.detail;
+                }
+                drawCachedText(20, sub, 12.f, DWRITE_FONT_WEIGHT_NORMAL, 18.f, 68.f, std::max(80.f, w - 36.f), 20.f,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, 0x9aa4b2u, ea);
+
+                if (!card.displayLink.empty()) {
+                    drawCachedText(46, L"会议链接：" + card.displayLink, 11.f, DWRITE_FONT_WEIGHT_NORMAL,
+                        18.f, 90.f, std::max(80.f, w - 36.f), 18.f, DWRITE_TEXT_ALIGNMENT_LEADING, 0x7dd3fcu, ea);
+                } else if (card.progress > 0.005f) {
+                    float trackW = std::max(40.f, w - 36.f);
+                    ink->SetColor(ColorF(0xffffffu));
+                    ink->SetOpacity(0.12f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(18.f, 97.f, 18.f + trackW, 101.f), 2.f, 2.f), ink.Get());
+                    ink->SetColor(ColorF(accent));
+                    ink->SetOpacity(0.9f * ea);
+                    dc->FillRoundedRectangle(RoundedRect(RectF(18.f, 97.f, 18.f + trackW * std::clamp(card.progress, 0.f, 1.f), 101.f), 2.f, 2.f), ink.Get());
+                }
+
+                if (large > 0.05f) {
+                    auto btns = ActivityLayout::residentButtons(w, h);
+                    drawPillButton(btns[0].second, true, frame.hover == Control::primary, frame.pressed == Control::primary,
+                        L"立即同步", 82, large, origin);
+                    drawPillButton(btns[2].second, false, frame.hover == Control::auxiliary, frame.pressed == Control::auxiliary,
+                        L"控制中心", 83, large, origin);
+                }
             }
             return;
         }
@@ -2755,7 +2824,8 @@ struct Renderer::Resources {
                     text(48, c.left + 1.f, c.top + 70.f, 0.92f * pillAlpha);
                 }
                 // 短标签
-                std::wstring tagStr = card.card == Card::timer ? L"专注" : (card.card == Card::todo ? L"待办" : L"额度");
+                std::wstring tagStr = card.card == Card::timer ? L"专注"
+                    : (card.card == Card::todo ? L"待办" : (card.card == Card::calendar ? L"日程" : L"额度"));
                 if (!labels[49] || cached[49] != tagStr) {
                     cached[49] = tagStr;
                     label(49, tagStr, L"Noto Sans SC", 9.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 2.f);

@@ -21,7 +21,7 @@ var Pages = []string{"概览", "组件", "计时", "待办", "通知", "设置",
 
 // Pages60 are the DotIsle 1.0 routes shown by the persistent sidebar. The page
 // constants after PagePlugins index this list through the modern shell only.
-var Pages60 = []string{"概览", "灵动岛", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒"}
+var Pages60 = []string{"概览", "灵动岛", "专注与待办", "桌面组件", "系统设置", "AI 额度", "邮箱验证", "喝水提醒", "久坐提醒", "日历同步"}
 
 const (
 	PageHome = iota
@@ -38,6 +38,7 @@ const (
 	PageMail60
 	PageHydration60
 	PageSedentary60
+	PageCalendar60
 )
 
 // App is the whole control center state; the view reads it, click handlers and
@@ -48,6 +49,7 @@ type App struct {
 	mailOpen       bool
 	quotaFields    quotaFields
 	quotaSources   quotaSourcePanel
+	calendarForm   calendarFormState
 	Prefs          prefs.Preferences
 	Data           string
 	State          map[string]any
@@ -257,6 +259,12 @@ func (a *App) applyPendingPage() {
 		a.openSettings(tabExtensions)
 	case "quota":
 		a.navigate(PageQuota60)
+	case "calendar":
+		if a.Shell60 {
+			a.navigate(PageCalendar60)
+		} else {
+			a.navigate(PagePlugins)
+		}
 	case "mail":
 		if a.Shell60 {
 			a.navigate(PageMail60)

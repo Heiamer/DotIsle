@@ -13,6 +13,7 @@ type extension60 struct {
 var extensions60 = [...]extension60{
 	{"quota", "AI 额度", "bolt", "检查已接入的 AI 服务额度与余额。", PageQuota60},
 	{"mail", "邮箱验证", "mail", "只读检查已连接邮箱中的新邮件。", PageMail60},
+	{"calendar", "日历同步", "calendar", "同步 ICS / CalDAV 日历并在灵动岛显示日程倒计时。", PageCalendar60},
 	{"hydration", "喝水提醒", "water", "按活跃用机时间提醒喝水，并记录饮水量。", PageHydration60},
 	{"sedentary", "久坐提醒", "stand", "达到连续用机时长后提醒起身。", PageSedentary60},
 	{"widgets", "小组件系统", "folder", "管理桌面和概览小组件。关闭后停止组件宿主。", PageWidgets},
@@ -22,6 +23,9 @@ func (a *App) extensionEnabled(page int) bool {
 	switch page {
 	case PageQuota60:
 		_, settings := a.quotaState60()
+		return settings["enabled"] == true
+	case PageCalendar60:
+		_, settings := a.calendarState60()
 		return settings["enabled"] == true
 	case PageMail60:
 		return a.settings()["MailExtensionEnabled"] != false
@@ -52,6 +56,9 @@ func (a *App) syncExtensionPages() {
 	if !a.extensionEnabled(PageQuota60) {
 		a.quotaSources = quotaSourcePanel{}
 		a.quotaSearch60 = ""
+	}
+	if !a.extensionEnabled(PageCalendar60) {
+		a.calendarForm = calendarFormState{}
 	}
 	if !a.extensionEnabled(PageWidgets) {
 		a.widgetEditor, a.overviewEditor = nil, nil

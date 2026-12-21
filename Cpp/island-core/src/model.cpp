@@ -125,6 +125,137 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
     return policy;
 }
 
+static std::string wideToUtf8Model(std::wstring_view w) {
+    if (w.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+static Text utf8ToWideModel(std::string_view s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    Text out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+static int64_t unixNowModel() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+static calendar::CalendarConfig calendarConfigFromJson(const Object& config) {
+    calendar::CalendarConfig cfg;
+    auto obj = config.GetNamedObject(L"CalendarSync", Object{});
+    cfg.enabled = obj.GetNamedBoolean(L"enabled", false);
+    cfg.refreshMinutes = static_cast<int>(std::lround(obj.GetNamedNumber(L"refreshMinutes", calendar::kDefaultRefreshMinutes)));
+    cfg.leadMinutes = static_cast<int>(std::lround(obj.GetNamedNumber(L"leadMinutes", calendar::kDefaultLeadMinutes)));
+    cfg.clamp();
+    return cfg;
+}
+
+static std::vector<calendar::CalendarSource> calendarSourcesFromJson(const Object& config, const Path& dataDir) {
+    std::vector<calendar::CalendarSource> out;
+    auto arr = config.GetNamedArray(L"CalendarSources", Array{});
+    for (unsigned i = 0; i < arr.Size() && out.size() < calendar::kMaxCalendarSources; ++i) {
+        if (arr.GetAt(i).ValueType() != JsonValueType::Object) continue;
+        auto o = arr.GetObjectAt(i);
+        calendar::CalendarSource src;
+        src.id = wideToUtf8Model(field(o, L"id"));
+        src.name = wideToUtf8Model(field(o, L"name"));
+        src.url = wideToUtf8Model(field(o, L"url"));
+        auto kind = calendar::parseSourceKind(wideToUtf8Model(field(o, L"kind", L"ics")));
+        if (!calendar::isValidSourceId(src.id) || src.name.empty() || !kind || !calendar::validateCalendarUrl(src.url)) continue;
+        src.kind = *kind;
+        src.username = wideToUtf8Model(field(o, L"username"));
+        src.enabled = o.GetNamedBoolean(L"enabled", true);
+        src.hasCredential = calendar::hasCalendarCredentialDpapi(dataDir, src.id);
+        out.push_back(std::move(src));
+    }
+    return out;
+}
+
+static Object calendarCountdownToJson(const calendar::CalendarCountdown& cd) {
+    Object o;
+    o.SetNamedValue(L"uid", str(utf8ToWideModel(cd.uid)));
+    o.SetNamedValue(L"sourceId", str(utf8ToWideModel(cd.sourceId)));
+    o.SetNamedValue(L"sourceName", str(utf8ToWideModel(cd.sourceName)));
+    o.SetNamedValue(L"summary", str(utf8ToWideModel(cd.summary)));
+    o.SetNamedValue(L"location", str(utf8ToWideModel(cd.location)));
+    o.SetNamedValue(L"meetingUrl", str(utf8ToWideModel(cd.meetingUrl)));
+    o.SetNamedValue(L"startSec", num(static_cast<double>(cd.startSec)));
+    o.SetNamedValue(L"endSec", num(static_cast<double>(cd.endSec)));
+    o.SetNamedValue(L"allDay", flag(cd.allDay));
+    o.SetNamedValue(L"ongoing", flag(cd.ongoing));
+    o.SetNamedValue(L"remainingSec", num(static_cast<double>(cd.remainingSec)));
+    o.SetNamedValue(L"countdown", str(utf8ToWideModel(calendar::formatCountdownCompact(cd))));
+    o.SetNamedValue(L"timeRange", str(utf8ToWideModel(calendar::formatTimeRange(cd.startSec, cd.endSec, cd.allDay))));
+    o.SetNamedValue(L"progress", num(static_cast<double>(cd.progress)));
+    return o;
+}
+
+static Object calendarSnapshotJson(
+    const calendar::CalendarSyncMonitor& monitor,
+    const Object& config,
+    const Path& dataDir) {
+    auto cfg = calendarConfigFromJson(config);
+    auto sources = calendarSourcesFromJson(config, dataDir);
+    auto snap = monitor.snapshot(cfg, unixNowModel());
+
+    Object root;
+    Object cfgObj;
+    cfgObj.SetNamedValue(L"enabled", flag(cfg.enabled));
+    cfgObj.SetNamedValue(L"refreshMinutes", num(cfg.refreshMinutes));
+    cfgObj.SetNamedValue(L"leadMinutes", num(cfg.leadMinutes));
+    root.SetNamedValue(L"settings", cfgObj);
+
+    Array srcArr;
+    for (const auto& s : sources) {
+        Object so;
+        so.SetNamedValue(L"id", str(utf8ToWideModel(s.id)));
+        so.SetNamedValue(L"name", str(utf8ToWideModel(s.name)));
+        so.SetNamedValue(L"url", str(utf8ToWideModel(s.url)));
+        so.SetNamedValue(L"kind", str(utf8ToWideModel(calendar::sourceKindToString(s.kind))));
+        so.SetNamedValue(L"username", str(utf8ToWideModel(s.username)));
+        so.SetNamedValue(L"enabled", flag(s.enabled));
+        so.SetNamedValue(L"hasCredential", flag(s.hasCredential));
+        srcArr.Append(so);
+    }
+    root.SetNamedValue(L"sources", srcArr);
+
+    Array stArr;
+    for (const auto& st : snap.statuses) {
+        Object sto;
+        sto.SetNamedValue(L"id", str(utf8ToWideModel(st.id)));
+        sto.SetNamedValue(L"name", str(utf8ToWideModel(st.name)));
+        sto.SetNamedValue(L"kind", str(utf8ToWideModel(calendar::sourceKindToString(st.kind))));
+        sto.SetNamedValue(L"enabled", flag(st.enabled));
+        sto.SetNamedValue(L"ok", flag(st.ok));
+        sto.SetNamedValue(L"eventCount", num(static_cast<double>(st.eventCount)));
+        sto.SetNamedValue(L"lastSyncSec", num(static_cast<double>(st.lastSyncSec)));
+        sto.SetNamedValue(L"error", str(utf8ToWideModel(st.error)));
+        stArr.Append(sto);
+    }
+    root.SetNamedValue(L"statuses", stArr);
+    root.SetNamedValue(L"pending", flag(snap.pending));
+    root.SetNamedValue(L"lastSyncSec", num(static_cast<double>(snap.lastSyncSec)));
+    root.SetNamedValue(L"lastError", str(utf8ToWideModel(snap.lastError)));
+    if (snap.activeEvent) root.SetNamedValue(L"activeEvent", calendarCountdownToJson(*snap.activeEvent));
+    else root.SetNamedValue(L"activeEvent", nil());
+
+    Array upArr;
+    for (const auto& ev : snap.upcomingEvents) {
+        upArr.Append(calendarCountdownToJson(ev));
+    }
+    root.SetNamedValue(L"upcomingEvents", upArr);
+    return root;
+}
+
 static Object defaults() {
     auto result = Object::Parse(LR"({
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
@@ -154,6 +285,8 @@ static Object defaults() {
         "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
         "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
         "AiQuotaSources":[],
+        "CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
+        "CalendarSources":[],
         "DesktopWidgets":[],
         "WeChatMessageHintsEnabled":true,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
         "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
@@ -219,6 +352,14 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
                 config.SetNamedValue(L"TaskbarWidth",num(std::clamp(config.GetNamedNumber(L"TaskbarWidth",340.),220.,640.)));
                 double capRadius = config.GetNamedNumber(L"CapsuleCornerRadius",21.);
                 config.SetNamedValue(L"CapsuleCornerRadius",num(capRadius <= 0 ? 21. : std::clamp(capRadius,8.,32.)));
+                {
+                    auto calCfg = calendarConfigFromJson(config);
+                    Object calNorm;
+                    calNorm.SetNamedValue(L"enabled", flag(calCfg.enabled));
+                    calNorm.SetNamedValue(L"refreshMinutes", num(calCfg.refreshMinutes));
+                    calNorm.SetNamedValue(L"leadMinutes", num(calCfg.leadMinutes));
+                    config.SetNamedValue(L"CalendarSync", calNorm);
+                }
                 try { validateLayout(config.GetNamedObject(L"MusicCustomLayout")); }
                 catch (...) { config.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
                 try { curveOf(motion.TryLookup(L"Curve")); }
@@ -707,6 +848,10 @@ void Model::publish(bool animate) {
          quotaCfg.GetNamedBoolean(L"antigravity",false) || quotaCfg.GetNamedBoolean(L"cursor",false) ||
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
+    auto calCfg = calendarConfigFromJson(config);
+    auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
+    hasActiveCalendar = activeCal.has_value();
+    if (activeCal) components.push_back(L"calendar");
     extensions.appendComponents(components);
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
@@ -745,6 +890,24 @@ void Model::publish(bool animate) {
         next.taskbar.enabled = false;
         next.persistent.mode = persistent::Mode::ActiveOnly;
     } else if (selected==L"todos") next = todo;
+    else if (selected==L"calendar" && activeCal) {
+        next.card = Card::calendar;
+        next.id = L"calendar:" + utf8ToWideModel(activeCal->uid);
+        next.title = utf8ToWideModel(activeCal->summary);
+        next.value = utf8ToWideModel(calendar::formatCountdownCompact(*activeCal));
+        next.calendarRange = utf8ToWideModel(calendar::formatTimeRange(activeCal->startSec, activeCal->endSec, activeCal->allDay));
+        next.calendarLocation = utf8ToWideModel(activeCal->location);
+        next.calendarOngoing = activeCal->ongoing;
+        next.displayLink = utf8ToWideModel(activeCal->meetingUrl);
+        next.detail = next.calendarRange;
+        if (!next.calendarLocation.empty()) {
+            if (!next.detail.empty()) next.detail += L" · ";
+            next.detail += next.calendarLocation;
+        }
+        next.progress = activeCal->progress;
+        next.primary = L"calendarRefresh";
+        next.auxiliary = L"settingsCalendar";
+    }
     else if (selected==L"quota") {
         next.card = Card::quota;
         next.id = L"quota";
@@ -1304,6 +1467,7 @@ void Model::snapshot(const Object& state) {
         config.GetNamedObject(L"AiQuotaMonitor",Object{}),
         config.GetNamedArray(L"AiQuotaSources",Array{}),
         testPipe() ? Path{} : directory));
+    state.SetNamedValue(L"calendarSync", calendarSnapshotJson(calendarSync, config, testPipe() ? Path{} : directory));
     auto desktop = config.GetNamedArray(L"DesktopWidgets",Array{});
     auto overview = config.GetNamedArray(L"OverviewWidgets",Array{});
     // Older centers look up weather by tile ID even for a global city.
@@ -1718,6 +1882,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     }
     else if (command==L"settings") showCenter(value);
     else if (command==L"settingsFocus") showCenter(Object::Parse(LR"({"page":"focus"})"));
+    else if (command==L"settingsCalendar") showCenter(Object::Parse(LR"({"page":"calendar"})"));
     else if (command==L"pageSeen") {
         if (value.GetNamedNumber(L"requestId",pendingId)==pendingId) { pendingPage.clear(); pendingAction = nullptr; }
     } else if (command==L"pendingActionSeen") {
@@ -1798,6 +1963,12 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto q = next.GetNamedObject(L"AiQuotaMonitor",Object{});
             q.SetNamedValue(L"enabled",flag(on));
             next.SetNamedValue(L"AiQuotaMonitor",q);
+        } else if (extId==L"calendar") {
+            auto c = next.GetNamedObject(L"CalendarSync",Object{});
+            c.SetNamedValue(L"enabled",flag(on));
+            if (!c.HasKey(L"refreshMinutes")) c.SetNamedValue(L"refreshMinutes",num(calendar::kDefaultRefreshMinutes));
+            if (!c.HasKey(L"leadMinutes")) c.SetNamedValue(L"leadMinutes",num(calendar::kDefaultLeadMinutes));
+            next.SetNamedValue(L"CalendarSync",c);
         } else if (extId==L"hydration" || extId==L"sedentary") {
             auto rp = next.GetNamedObject(L"ReminderPlugins",Object{});
             auto item = rp.GetNamedObject(extId,Object{});
@@ -1816,6 +1987,11 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             quotaMonitor.triggerRefresh(config.GetNamedObject(L"AiQuotaMonitor",Object{}),
                                         config.GetNamedArray(L"AiQuotaSources",Array{}), directory, true);
         }
+        if (extId==L"calendar" && !testPipe()) {
+            auto calCfg = calendarConfigFromJson(config);
+            calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory), directory, true);
+        }
+        response.SetNamedValue(L"calendarSync", calendarSnapshotJson(calendarSync, config, testPipe() ? Path{} : directory));
         response.SetNamedValue(L"aiQuota",quotaMonitor.snapshot(
             config.GetNamedObject(L"AiQuotaMonitor",Object{}),
             config.GetNamedArray(L"AiQuotaSources",Array{}),
@@ -1964,6 +2140,119 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             config.GetNamedArray(L"AiQuotaSources",Array{}),
             testPipe() ? Path{} : directory));
         response.SetNamedValue(L"message",str(replyMsg));
+    } else if (command==L"calendarConfigure" || command==L"calendarRefresh" ||
+               command==L"calendarSourceAdd" || command==L"calendarSourceRemove") {
+        std::wstring replyMsg = L"已更新日历同步配置";
+        if (command==L"calendarConfigure") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto next = Object::Parse(config.Stringify());
+            auto cur = calendarConfigFromJson(next);
+            if (value.HasKey(L"enabled") && value.Lookup(L"enabled").ValueType()==JsonValueType::Boolean) {
+                cur.enabled = value.GetNamedBoolean(L"enabled");
+            }
+            if (value.HasKey(L"refreshMinutes") && value.Lookup(L"refreshMinutes").ValueType()==JsonValueType::Number) {
+                double m = value.GetNamedNumber(L"refreshMinutes");
+                require(m >= calendar::kMinRefreshMinutes && m <= calendar::kMaxRefreshMinutes, L"刷新间隔须在 1 到 1440 分钟之间");
+                cur.refreshMinutes = static_cast<int>(std::lround(m));
+            }
+            if (value.HasKey(L"leadMinutes") && value.Lookup(L"leadMinutes").ValueType()==JsonValueType::Number) {
+                double l = value.GetNamedNumber(L"leadMinutes");
+                require(l >= calendar::kMinLeadMinutes && l <= calendar::kMaxLeadMinutes, L"提前提醒阈值须在 1 到 180 分钟之间");
+                cur.leadMinutes = static_cast<int>(std::lround(l));
+            }
+            cur.clamp();
+            Object merged;
+            merged.SetNamedValue(L"enabled", flag(cur.enabled));
+            merged.SetNamedValue(L"refreshMinutes", num(cur.refreshMinutes));
+            merged.SetNamedValue(L"leadMinutes", num(cur.leadMinutes));
+            next.SetNamedValue(L"CalendarSync", merged);
+            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+            if (!testPipe()) {
+                calendarSync.triggerRefresh(cur, calendarSourcesFromJson(config, directory), directory, true);
+            }
+        } else if (command==L"calendarRefresh") {
+            auto calCfg = calendarConfigFromJson(config);
+            if (!testPipe()) {
+                calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory), directory, true);
+            }
+            replyMsg = L"已触发日历同步";
+        } else if (command==L"calendarSourceAdd") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto idW = clean(field(value, L"id"), 64);
+            auto nameW = clean(field(value, L"name"), 80);
+            auto urlW = clean(field(value, L"url"), 2048);
+            auto kindW = clean(field(value, L"kind", L"ics"), 16);
+            auto userW = clean(field(value, L"username"), 160);
+            bool srcEnabled = !value.HasKey(L"enabled") || value.GetNamedBoolean(L"enabled", true);
+
+            std::string idUtf8 = wideToUtf8Model(idW);
+            std::string urlUtf8 = wideToUtf8Model(urlW);
+            auto kindOpt = calendar::parseSourceKind(wideToUtf8Model(kindW));
+            require(calendar::isValidSourceId(idUtf8), L"日历源 ID 无效");
+            require(!nameW.empty(), L"日历源名称不能为空");
+            require(kindOpt.has_value(), L"日历源类型必须为 ics 或 caldav");
+            std::string urlErr;
+            if (!calendar::validateCalendarUrl(urlUtf8, &urlErr)) {
+                throw L"日历地址不安全或无效（仅允许公网 https:// 地址）";
+            }
+
+            auto next = Object::Parse(config.Stringify());
+            auto list = next.GetNamedArray(L"CalendarSources", Array{});
+            Array updated;
+            for (const auto& item : list) {
+                if (item.ValueType()==JsonValueType::Object && field(item.GetObject(), L"id")!=idW) {
+                    updated.Append(item);
+                }
+            }
+            require(updated.Size() < calendar::kMaxCalendarSources, L"最多可配置 16 个日历源");
+
+            // 若随命令传入凭据，立即使用 Windows DPAPI 加密落盘，绝不写入 settings.json！
+            if (auto secretW = field(value, L"secret"); !secretW.empty() && !directory.empty()) {
+                std::string credErr;
+                require(calendar::saveCalendarCredentialDpapi(directory, idUtf8, wideToUtf8Model(userW), wideToUtf8Model(secretW), &credErr),
+                        L"日历凭据 DPAPI 加密保存失败");
+            }
+
+            Object entry;
+            entry.SetNamedValue(L"id", str(idW));
+            entry.SetNamedValue(L"name", str(nameW));
+            entry.SetNamedValue(L"url", str(urlW));
+            entry.SetNamedValue(L"kind", str(utf8ToWideModel(calendar::sourceKindToString(*kindOpt))));
+            if (!userW.empty()) entry.SetNamedValue(L"username", str(userW));
+            entry.SetNamedValue(L"enabled", flag(srcEnabled));
+            updated.Append(entry);
+            next.SetNamedValue(L"CalendarSources", updated);
+            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+            if (!testPipe()) {
+                auto calCfg = calendarConfigFromJson(config);
+                calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory), directory, true);
+            }
+            replyMsg = L"已保存日历源";
+        } else if (command==L"calendarSourceRemove") {
+            require(!invalidSettings, L"设置文件异常，原文件已保留");
+            auto idW = clean(field(value, L"id"), 64);
+            require(!idW.empty(), L"缺少日历源 ID");
+            auto next = Object::Parse(config.Stringify());
+            auto list = next.GetNamedArray(L"CalendarSources", Array{});
+            Array updated;
+            for (const auto& item : list) {
+                if (item.ValueType()==JsonValueType::Object && field(item.GetObject(), L"id")!=idW) {
+                    updated.Append(item);
+                }
+            }
+            next.SetNamedValue(L"CalendarSources", updated);
+            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            config = next;
+            centerSettings = nullptr;
+            calendarSync.removeSource(wideToUtf8Model(idW), directory);
+            replyMsg = L"已移除日历源";
+        }
+        response.SetNamedValue(L"calendarSync", calendarSnapshotJson(calendarSync, config, testPipe() ? Path{} : directory));
+        response.SetNamedValue(L"message", str(replyMsg));
     } else if (command==L"mailOtp") {
         auto code = clean(field(value,L"code"),16);
         auto sender = clean(field(value,L"from",L"邮箱验证码"),80);
@@ -2423,6 +2712,19 @@ void Model::tick() {
     }
     if (weather.poll(now,production)) changed = true;
     for (auto& [city,source] : otherCities) if (source.poll(now,production)) changed = true;
+    {
+        auto calCfg = calendarConfigFromJson(config);
+        if (production && calCfg.enabled) {
+            calendarSync.triggerRefresh(calCfg, calendarSourcesFromJson(config, directory), directory, false);
+        }
+        if (now - lastCalendarTick >= 1000) {
+            lastCalendarTick = now;
+            bool nowActive = calCfg.enabled && calendarSync.activeCountdown(calCfg, unixNowModel()).has_value();
+            if (nowActive || hasActiveCalendar) {
+                changed = true;
+            }
+        }
+    }
     // 按需硬件遥测采样：仅在岛可见且相关模块开启时采集，磁盘 PDH 严格按需
     const bool islandVisible = enabled && !server.manual && !server.fullscreen && !server.locked;
     bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false, wantMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");

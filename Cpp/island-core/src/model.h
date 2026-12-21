@@ -9,6 +9,7 @@
 #include "sound.h"
 #include "quick.h"
 #include "ai_quota.h"
+#include "calendar_sync.h"
 #include "updater.h"
 #include "weather.h"
 #include <map>
@@ -37,6 +38,9 @@ private:
     Sounds sounds;
     QuickBinding binding;
     AiQuotaMonitor quotaMonitor;
+    calendar::CalendarSyncMonitor calendarSync;
+    ULONGLONG lastCalendarTick = 0;
+    bool hasActiveCalendar = false;
     UpdaterService updater;
     struct Delivery { unsigned sequence; Text kind; Activity card; bool record; };
     std::deque<Delivery> deliveries;

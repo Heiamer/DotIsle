@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace island {
-enum class Card { music, timer, todo, clock, notice, quota, extension };
+enum class Card { music, timer, todo, clock, notice, quota, extension, calendar };
 struct ExtensionButton {
     std::wstring id, label;
     bool enabled = true;
@@ -121,6 +121,8 @@ struct Activity {
     std::wstring extensionFeedback;
     // 本地 HTTP API 展示条目（api:<id>）的扩展字段：图标、进度与可点击链接。
     std::wstring displayIcon, displayLink;
+    std::wstring calendarLocation, calendarRange;
+    bool calendarOngoing = false;
     float displayProgress = -1.f;
     bool displayIndeterminate = false;
     std::vector<QuotaRow> quotaRows;

@@ -365,6 +365,13 @@ func (a *App) title60(page int) (string, string) {
 			return "邮箱验证", fmt.Sprintf("已接入 %d 个 IMAP 账户，自动捕捉收件箱新验证码", len(a.mail.accounts))
 		}
 		return "邮箱验证", "登录常用 IMAP 邮箱，验证码即时弹窗到灵动岛"
+	case PageCalendar60:
+		root, settings := a.calendarState60()
+		sources := calendarMapList(root, "sources")
+		if settings["enabled"] == true {
+			return "日历同步", fmt.Sprintf("已启用日历同步 · 已配置 %d 个日历源", len(sources))
+		}
+		return "日历同步", "可选扩展模块 · 默认关闭"
 	case PageHydration60:
 		return "喝水提醒", "累计电脑前活跃用机时长，规律补水"
 	case PageSedentary60:
@@ -392,6 +399,8 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 		a.quotaHeader60(c, t, right)
 	case PageMail60:
 		a.mailHeader60(c, t, right)
+	case PageCalendar60:
+		a.calendarHeader60(c, t, right)
 	case PageHydration60:
 		a.hydrationHeader60(c, t, right)
 	case PageFocus60, PageFocus, PageTodos:
@@ -519,6 +528,8 @@ func (a *App) pageBody60(c *ui.Context, w float32, page int) float32 {
 		return a.quota60Page(c, x, y, w)
 	case PageMail60:
 		return a.mail60Page(c, x, y, w)
+	case PageCalendar60:
+		return a.calendar60Page(c, x, y, w)
 	case PageHydration60:
 		return a.hydration60Page(c, x, y, w)
 	case PageSedentary60:
@@ -690,6 +701,23 @@ func icon60(c *ui.Context, name string, x, y, size float32, rgb uint32) *ui.Elem
 			path.MoveTo(cx, cy-arm)
 			path.LineTo(cx, cy+arm)
 			pc.StrokePath(&path, max(1.4, min(r.W, r.H)*0.11), Col(rgb))
+		})
+		return &e
+	}
+	if name == "calendar" {
+		e := ui.Box(c).Absolute().Left(x).Top(y).Width(size).Height(size).IgnoreInput(true).Draw(func(pc *ui.Painter, r ui.Rect) {
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			bw, bh := r.W*0.74, r.H*0.70
+			bx, by := cx-bw/2, cy-bh/2+r.H*0.04
+			pc.Stroke(ui.Rect{X: bx, Y: by, W: bw, H: bh}, Col(rgb), 3, 1.45)
+			var bar ui.Path
+			bar.MoveTo(bx, by+bh*0.32)
+			bar.LineTo(bx+bw, by+bh*0.32)
+			bar.MoveTo(bx+bw*0.28, by-r.H*0.10)
+			bar.LineTo(bx+bw*0.28, by+r.H*0.08)
+			bar.MoveTo(bx+bw*0.72, by-r.H*0.10)
+			bar.LineTo(bx+bw*0.72, by+r.H*0.08)
+			pc.StrokePath(&bar, 1.4, Col(rgb))
 		})
 		return &e
 	}
