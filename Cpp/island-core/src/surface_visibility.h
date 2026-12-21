@@ -172,12 +172,13 @@ evaluateSurfaceVisibility(const SurfaceVisibilityInputs& in) noexcept {
     return secondarySuspended || !hasVisibleSecondary;
 }
 
-/// 判定系统遥测表面是否可见：仅在锁屏或全部可见表面均被全屏遮挡/隐藏时暂停遥测。
-[[nodiscard]] constexpr bool isTelemetrySurfaceVisible(bool locked, bool primaryFullscreen, bool hasVisibleSecondary,
-                                                       bool hasVisibleDesktopWidget) noexcept {
+/// 判定系统遥测表面是否可见：锁屏恒暂停；单屏全屏（无可见非全屏副屏灵动岛）时暂停遥测以节能；
+/// 仅当多屏独立模式下存在非全屏可见副屏灵动岛时，主屏全屏期间保持遥测活跃。
+[[nodiscard]] constexpr bool isTelemetrySurfaceVisible(bool locked, bool primaryFullscreen,
+                                                       bool hasVisibleSecondary) noexcept {
     if (locked) return false;
     if (!primaryFullscreen) return true;
-    return hasVisibleSecondary || hasVisibleDesktopWidget;
+    return hasVisibleSecondary;
 }
 
 } // namespace island

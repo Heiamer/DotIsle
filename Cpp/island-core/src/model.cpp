@@ -648,17 +648,7 @@ TelemetryConfig Model::buildTelemetryConfig() const {
     const bool allow = allowAlerts();
     const bool hasVisibleSecondary =
         enabled && !server.manual && hasVisibleSecondaryIsland(&multiMonitor.currentPlan());
-    bool hasVisibleDesktopWidget = desktopGpu || desktopDisk || desktopNet || desktopAudio;
-    if (!hasVisibleDesktopWidget && config.GetNamedBoolean(L"WidgetSystemEnabled", true)) {
-        for (auto entry : config.GetNamedArray(L"DesktopWidgets", Array{})) {
-            if (entry.ValueType() == JsonValueType::Object && !entry.GetObject().GetNamedBoolean(L"hidden", false)) {
-                hasVisibleDesktopWidget = true;
-                break;
-            }
-        }
-    }
-    const bool surfaceVisible =
-        isTelemetrySurfaceVisible(server.locked, server.fullscreen, hasVisibleSecondary, hasVisibleDesktopWidget);
+    const bool surfaceVisible = isTelemetrySurfaceVisible(server.locked, server.fullscreen, hasVisibleSecondary);
     const bool islandVisible = enabled && !server.manual && surfaceVisible;
     bool wantGpu = false, wantNet = false, wantDisk = false, wantMic = false;
     bool wantMetrics =

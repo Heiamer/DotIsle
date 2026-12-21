@@ -576,7 +576,7 @@ void testPerMonitorFullscreenDetectionAndIsolation() {
     TEST_CHECK(!island::shouldSuspendMedia(/*globalSuspended=*/false, /*primaryFullscreenSuspended=*/true,
                                            /*secondarySuspended=*/false, island::hasVisibleSecondaryIsland(&planA)));
     TEST_CHECK(island::isTelemetrySurfaceVisible(/*locked=*/false, /*primaryFullscreen=*/true,
-                                                 /*hasVisibleSecondary=*/true, /*hasVisibleDesktopWidget=*/false));
+                                                 /*hasVisibleSecondary=*/true));
 
     // Scenario D: Primary fullscreen + secondary also fullscreen (or PrimaryOnly) -> suspend media & telemetry
     auto planBothFs = coord.updateTopology({mPrimaryFs, mSecondaryFs});
@@ -585,13 +585,13 @@ void testPerMonitorFullscreenDetectionAndIsolation() {
                                           /*secondarySuspended=*/false,
                                           island::hasVisibleSecondaryIsland(&planBothFs)));
     TEST_CHECK(!island::isTelemetrySurfaceVisible(/*locked=*/false, /*primaryFullscreen=*/true,
-                                                  /*hasVisibleSecondary=*/false, /*hasVisibleDesktopWidget=*/false));
+                                                  /*hasVisibleSecondary=*/false));
 
-    // Scenario E: Primary fullscreen + desktop widgets enabled -> keep telemetry active; lock screen pauses telemetry
-    TEST_CHECK(island::isTelemetrySurfaceVisible(/*locked=*/false, /*primaryFullscreen=*/true,
-                                                 /*hasVisibleSecondary=*/false, /*hasVisibleDesktopWidget=*/true));
+    // Scenario E: Unlocked non-fullscreen keeps telemetry active; single-monitor fullscreen & lock screen gate it off
+    TEST_CHECK(island::isTelemetrySurfaceVisible(/*locked=*/false, /*primaryFullscreen=*/false,
+                                                 /*hasVisibleSecondary=*/false));
     TEST_CHECK(!island::isTelemetrySurfaceVisible(/*locked=*/true, /*primaryFullscreen=*/false,
-                                                  /*hasVisibleSecondary=*/true, /*hasVisibleDesktopWidget=*/true));
+                                                  /*hasVisibleSecondary=*/true));
 
     // Scenario F: Global suspend or secondarySuspended still suspends media even with visible secondary plan
     TEST_CHECK(island::shouldSuspendMedia(/*globalSuspended=*/true, /*primaryFullscreenSuspended=*/true,
