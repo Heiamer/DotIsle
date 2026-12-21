@@ -1,5 +1,9 @@
 #include "consent.h"
+#include "accessible_palette.h"
 #include "i18n.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -15,15 +19,20 @@ void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-Text readControlText(HWND dlg, int id) {
-    HWND ctrl = GetDlgItem(dlg, id);
-    if (!ctrl) return {};
-    int len = GetWindowTextLengthW(ctrl);
-    if (len <= 0) return {};
-    Text buf(static_cast<size_t>(len) + 1, L'\0');
-    int copied = GetDlgItemTextW(dlg, id, buf.data(), len + 1);
-    buf.resize(static_cast<size_t>(copied));
-    return buf;
+double relativeLuminance(uint32_t rgb) {
+    auto chan = [](uint32_t v) {
+        const double s = static_cast<double>(v & 0xFFu) / 255.0;
+        return s <= 0.03928 ? (s / 12.92) : std::pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * chan(rgb >> 16) + 0.7152 * chan(rgb >> 8) + 0.0722 * chan(rgb);
+}
+
+double contrastRatio(uint32_t a, uint32_t b) {
+    const double l1 = relativeLuminance(a);
+    const double l2 = relativeLuminance(b);
+    const double hi = std::max(l1, l2);
+    const double lo = std::min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
 }
 
 HWND findConsentDialog(DWORD threadId, DWORD timeoutMs = 5000) {
@@ -37,9 +46,9 @@ HWND findConsentDialog(DWORD threadId, DWORD timeoutMs = 5000) {
             threadId,
             [](HWND hwnd, LPARAM lp) -> BOOL {
                 auto* s = reinterpret_cast<Search*>(lp);
-                if (IsWindowVisible(hwnd) && GetDlgItem(hwnd, kConsentSummaryId) != nullptr &&
-                    GetDlgItem(hwnd, kConsentEditId) != nullptr && GetDlgItem(hwnd, kConsentStatusId) != nullptr &&
-                    GetDlgItem(hwnd, IDOK) != nullptr && GetDlgItem(hwnd, IDCANCEL) != nullptr) {
+                wchar_t cls[128]{};
+                if (IsWindowVisible(hwnd) && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 &&
+                    std::wstring_view(cls) == kConsentWindowClassName) {
                     s->found = hwnd;
                     return FALSE;
                 }
@@ -56,7 +65,7 @@ template <typename Fn> std::thread spawnDialogDriver(DWORD mainThreadId, std::st
     return std::thread([mainThreadId, &driverError, action = std::forward<Fn>(fn)]() mutable {
         HWND dlg = findConsentDialog(mainThreadId);
         if (!dlg) {
-            driverError = "timed out waiting for consent dialog";
+            driverError = "timed out waiting for D2D consent dialog";
             return;
         }
         try {
@@ -77,62 +86,167 @@ void checkLineEndingNormalization() {
     expect(normalizeConsentLineEndings(L"plain") == L"plain", "plain text unchanged");
 }
 
-HWND waitForFocus(DWORD threadId, HWND expected, DWORD timeoutMs = 2000) {
-    const ULONGLONG start = GetTickCount64();
-    const ULONGLONG deadline = start + timeoutMs;
-    HWND lastFocus = nullptr;
-    while (GetTickCount64() < deadline) {
-        GUITHREADINFO gti{};
-        gti.cbSize = sizeof(gti);
-        if (!GetGUIThreadInfo(threadId, &gti)) {
-            return nullptr;
-        }
-        lastFocus = gti.hwndFocus;
-        if (lastFocus == expected) return lastFocus;
-        if (lastFocus == nullptr && GetTickCount64() - start >= 50) {
-            return nullptr;
-        }
-        Sleep(10);
+void checkConsentTokensWcagContrast() {
+    accessible::HighContrastPalette noHc{};
+    accessible::HighContrastPalette hc{};
+    hc.active = true;
+    hc.windowBg = 0x000000u;
+    hc.windowText = 0xFFFFFFu;
+    hc.highlightBg = 0xFFFF00u;
+    hc.highlightText = 0x000000u;
+    hc.buttonBg = 0x000000u;
+    hc.buttonText = 0xFFFFFFu;
+    hc.border = 0xFFFFFFu;
+    hc.disabledText = 0x00FF00u;
+
+    for (const auto& [name, tok] : std::array<std::pair<const char*, accessible::ConsentTokens>, 3>{
+             std::pair{"light", accessible::consentTokens(true, noHc)},
+             std::pair{"dark", accessible::consentTokens(false, noHc)},
+             std::pair{"high-contrast", accessible::consentTokens(false, hc)},
+         }) {
+        (void)name;
+        expect(contrastRatio(tok.fg, tok.bg) >= 4.5, "consent fg/bg must meet WCAG AA 4.5:1");
+        expect(contrastRatio(tok.fg, tok.cardBg) >= 4.5, "consent fg/cardBg must meet WCAG AA 4.5:1");
+        expect(contrastRatio(tok.muted, tok.bg) >= 4.5, "consent muted/bg must meet WCAG AA 4.5:1");
+        expect(contrastRatio(tok.cancelText, tok.cancelBg) >= 4.5, "consent cancel button contrast >= 4.5:1");
+        expect(contrastRatio(tok.acceptText, tok.acceptBg) >= 4.5, "consent accept button contrast >= 4.5:1");
+        expect(contrastRatio(tok.acceptText, tok.acceptHoverBg) >= 4.5,
+               "consent accept hover button contrast >= 4.5:1");
+        expect(contrastRatio(tok.statusReady, tok.bg) >= 4.5, "consent statusReady contrast >= 4.5:1");
     }
-    return lastFocus;
+}
+
+void checkD2DWarpDpiAndThemes() {
+    Text longBody;
+    for (int i = 1; i <= 40; ++i) {
+        longBody += L"第 " + std::to_wstring(i) +
+                    L" 条：点屿免费开源，设置与记录仅保存在本机；天气、歌词与更新按需联网，用户可随时关闭。\r\n";
+    }
+
+    accessible::HighContrastPalette noHc{};
+    accessible::HighContrastPalette hc{};
+    hc.active = true;
+    hc.windowBg = 0x000000u;
+    hc.windowText = 0xFFFFFFu;
+    hc.highlightBg = 0xFFFF00u;
+    hc.highlightText = 0x000000u;
+    hc.buttonBg = 0x000000u;
+    hc.buttonText = 0xFFFFFFu;
+    hc.border = 0xFFFFFFu;
+    hc.disabledText = 0x00FF00u;
+
+    struct ThemeCase {
+        bool light;
+        accessible::HighContrastPalette hc;
+    };
+    const std::array<ThemeCase, 3> themes = {
+        ThemeCase{true, noHc},
+        ThemeCase{false, noHc},
+        ThemeCase{false, hc},
+    };
+    const std::array<float, 3> dpis = {1.0f, 1.5f, 2.0f};
+
+    for (float dpi : dpis) {
+        for (const auto& theme : themes) {
+            ConsentRenderConfig cfg{};
+            cfg.title = L"点屿 · 使用声明与免责条款";
+            cfg.summary = kConsentSummaryText;
+            cfg.body = longBody;
+            cfg.statusHint = kConsentStatusHint;
+            cfg.declineLabel = L"不同意并退出";
+            cfg.agreeLabel = L"同意并继续";
+            cfg.dpiScale = dpi;
+            cfg.textScale = 1.0f;
+            cfg.clientW = 588.f;
+            cfg.clientH = 512.f;
+            cfg.scrollY = 0.f;
+            cfg.light = theme.light;
+            cfg.hc = theme.hc;
+            cfg.focused = ConsentControlId::agree;
+            cfg.focusVisible = true;
+
+            const ConsentRenderBuffer buf = renderConsentSurfaceForTest(cfg);
+            const UINT wantW = static_cast<UINT>(std::lround(cfg.clientW * dpi));
+            const UINT wantH = static_cast<UINT>(std::lround(cfg.clientH * dpi));
+            expect(buf.width == wantW && buf.height == wantH, "D2D/WARP consent render dimensions must match DPI");
+            expect(buf.pixels.size() == static_cast<size_t>(wantW) * static_cast<size_t>(wantH) * 4u,
+                   "D2D/WARP consent pixel buffer size mismatch");
+            expect(buf.maxScrollY > 20.f, "long disclaimer must require vertical scrolling");
+
+            // Check corner background pixel luminance matches theme
+            const uint8_t bgB = buf.pixels[0];
+            const uint8_t bgG = buf.pixels[1];
+            const uint8_t bgR = buf.pixels[2];
+            const double cornerLuma = 0.2126 * bgR + 0.7152 * bgG + 0.0722 * bgB;
+            if (theme.hc.active) {
+                expect(cornerLuma < 10.0, "high-contrast corner background should match black windowBg");
+            } else if (theme.light) {
+                expect(cornerLuma > 220.0, "light theme corner background should be bright");
+            } else {
+                expect(cornerLuma < 45.0, "dark theme corner background should be dark");
+            }
+
+            // Verify rendered frame has meaningful visual diversity (card, text, buttons, focus ring)
+            size_t distinctFromBg = 0;
+            for (size_t i = 0; i + 3 < buf.pixels.size(); i += 16) {
+                const int dr = std::abs(static_cast<int>(buf.pixels[i + 2]) - static_cast<int>(bgR));
+                const int dg = std::abs(static_cast<int>(buf.pixels[i + 1]) - static_cast<int>(bgG));
+                const int db = std::abs(static_cast<int>(buf.pixels[i]) - static_cast<int>(bgB));
+                if (dr + dg + db > 18) ++distinctFromBg;
+            }
+            expect(distinctFromBg > 500, "D2D/WARP consent frame must render distinct card, text, and button pixels");
+        }
+    }
+
+    // Verify vertical scrolling updates pixels inside the document viewport
+    ConsentRenderConfig topCfg{};
+    topCfg.title = L"点屿 · 使用声明与免责条款";
+    topCfg.summary = kConsentSummaryText;
+    topCfg.body = longBody;
+    topCfg.statusHint = kConsentStatusHint;
+    topCfg.declineLabel = L"不同意并退出";
+    topCfg.agreeLabel = L"同意并继续";
+    topCfg.dpiScale = 1.0f;
+    topCfg.light = false;
+    topCfg.scrollY = 0.f;
+    const auto topBuf = renderConsentSurfaceForTest(topCfg);
+    expect(topBuf.maxScrollY > 40.f, "scroll test requires scrollable body");
+
+    ConsentRenderConfig scrolledCfg = topCfg;
+    scrolledCfg.scrollY = topBuf.maxScrollY * 0.6f;
+    const auto scrolledBuf = renderConsentSurfaceForTest(scrolledCfg);
+    expect(scrolledBuf.pixels.size() == topBuf.pixels.size(), "scrolled buffer size must match");
+    size_t diffPixels = 0;
+    for (size_t i = 0; i + 3 < topBuf.pixels.size(); i += 4) {
+        if (topBuf.pixels[i] != scrolledBuf.pixels[i] || topBuf.pixels[i + 1] != scrolledBuf.pixels[i + 1] ||
+            topBuf.pixels[i + 2] != scrolledBuf.pixels[i + 2]) {
+            ++diffPixels;
+        }
+    }
+    expect(diffPixels > 200, "scrolling must visibly update document viewport pixels");
 }
 
 void checkDialogTabOrderAndEnterAcceptance() {
     const DWORD mainThreadId = GetCurrentThreadId();
     std::string driverError;
-    auto driver = spawnDialogDriver(mainThreadId, driverError, [mainThreadId](HWND dlg) {
-        HWND edit = GetDlgItem(dlg, kConsentEditId);
-        HWND cancel = GetDlgItem(dlg, IDCANCEL);
-        HWND ok = GetDlgItem(dlg, IDOK);
+    auto driver = spawnDialogDriver(mainThreadId, driverError, [](HWND dlg) {
+        // Confirm legacy GDI dialog controls are gone
+        expect(GetDlgItem(dlg, kConsentEditId) == nullptr, "legacy EDITTEXT control must not exist");
+        expect(GetDlgItem(dlg, IDOK) == nullptr, "legacy PUSHBUTTON IDOK control must not exist");
 
-        expect(IsWindowEnabled(ok) != FALSE, "IDOK should be enabled immediately on open");
-        expect(readControlText(dlg, kConsentSummaryId) == kConsentSummaryText, "summary text displayed");
-        expect(readControlText(dlg, kConsentStatusId) == kConsentStatusHint, "status hint displayed");
-        expect(GetNextDlgTabItem(dlg, edit, FALSE) == cancel, "tab order: edit -> cancel");
-        expect(GetNextDlgTabItem(dlg, cancel, FALSE) == ok, "tab order: cancel -> ok");
-        expect(GetNextDlgTabItem(dlg, ok, FALSE) == edit, "tab order: ok -> edit");
-        expect(GetNextDlgTabItem(dlg, edit, TRUE) == ok, "shift-tab order: edit -> ok");
-
-        waitForFocus(mainThreadId, edit, 200);
-
-        PostMessageW(edit, WM_KEYDOWN, VK_TAB, 1);
-        if (HWND focused = waitForFocus(mainThreadId, cancel, 2000); focused != nullptr) {
-            expect(focused == cancel, "first Tab should move focus to IDCANCEL");
-        }
-
-        PostMessageW(cancel, WM_KEYDOWN, VK_TAB, 1);
-        if (HWND focused = waitForFocus(mainThreadId, ok, 2000); focused != nullptr) {
-            expect(focused == ok, "second Tab should move focus to IDOK");
-        }
-
-        PostMessageW(ok, WM_KEYDOWN, VK_RETURN, 1);
+        // Tab: document -> decline -> agree, then Enter accepts
+        PostMessageW(dlg, WM_KEYDOWN, VK_TAB, 1);
+        Sleep(20);
+        PostMessageW(dlg, WM_KEYDOWN, VK_TAB, 1);
+        Sleep(20);
+        PostMessageW(dlg, WM_KEYDOWN, VK_RETURN, 1);
     });
 
     Text shortText = normalizeConsentLineEndings(L"Short disclaimer line 1\nLine 2");
     INT_PTR result = showConsentDialog(GetModuleHandleW(nullptr), shortText);
     driver.join();
     expect(driverError.empty(), driverError.c_str());
-    expect(result == IDOK, "Tab + Enter should accept consent dialog");
+    expect(result == IDOK, "Tab + Tab + Enter should accept D2D consent dialog");
 }
 
 void checkLongDisclaimerScrollSpaceAcceptanceAndReceipt() {
@@ -148,32 +262,17 @@ void checkLongDisclaimerScrollSpaceAcceptanceAndReceipt() {
 
     const DWORD mainThreadId = GetCurrentThreadId();
     std::string driverError;
-    auto driver = spawnDialogDriver(mainThreadId, driverError, [mainThreadId](HWND dlg) {
-        HWND edit = GetDlgItem(dlg, kConsentEditId);
-        HWND cancel = GetDlgItem(dlg, IDCANCEL);
-        HWND ok = GetDlgItem(dlg, IDOK);
-
-        Text editText = readControlText(dlg, kConsentEditId);
-        expect(editText.find(L"\r\n") != Text::npos, "disclaimer text must use CRLF line endings");
-        expect(IsWindowEnabled(ok) != FALSE, "IDOK must be enabled immediately for non-blocking consent");
-        expect(readControlText(dlg, kConsentSummaryId) == kConsentSummaryText, "summary text on full disclaimer");
-        expect(readControlText(dlg, kConsentStatusId) == kConsentStatusHint, "status hint on full disclaimer");
-        expect(GetNextDlgTabItem(dlg, edit, FALSE) == cancel, "tab order: edit -> cancel");
-        expect(GetNextDlgTabItem(dlg, cancel, FALSE) == ok, "tab order: cancel -> ok");
-
-        // Scrolling remains available for reviewing full terms
-        SendMessageW(edit, WM_VSCROLL, SB_BOTTOM, 0);
-        expect(IsWindowEnabled(ok) != FALSE, "IDOK remains enabled after scrolling");
-
-        // Navigate via Tab -> Tab -> Space
-        waitForFocus(mainThreadId, edit, 200);
-        PostMessageW(edit, WM_KEYDOWN, VK_TAB, 1);
-        waitForFocus(mainThreadId, cancel, 2000);
-        PostMessageW(cancel, WM_KEYDOWN, VK_TAB, 1);
-        waitForFocus(mainThreadId, ok, 2000);
-        PostMessageW(ok, WM_KEYDOWN, VK_SPACE, 1);
-        Sleep(10);
-        PostMessageW(ok, WM_KEYUP, VK_SPACE, static_cast<LPARAM>(0xC0000001u));
+    auto driver = spawnDialogDriver(mainThreadId, driverError, [](HWND dlg) {
+        // Scroll document via PageDown + End, then Tab -> Tab -> Space to accept
+        PostMessageW(dlg, WM_KEYDOWN, VK_NEXT, 1);
+        Sleep(15);
+        PostMessageW(dlg, WM_KEYDOWN, VK_END, 1);
+        Sleep(15);
+        PostMessageW(dlg, WM_KEYDOWN, VK_TAB, 1);
+        Sleep(20);
+        PostMessageW(dlg, WM_KEYDOWN, VK_TAB, 1);
+        Sleep(20);
+        PostMessageW(dlg, WM_KEYDOWN, VK_SPACE, 1);
     });
 
     bool accepted = consent(root);
@@ -207,16 +306,36 @@ void checkEscapeCancelsWithoutReceipt() {
 
     const DWORD mainThreadId = GetCurrentThreadId();
     std::string driverError;
-    auto driver = spawnDialogDriver(mainThreadId, driverError, [](HWND dlg) {
-        HWND edit = GetDlgItem(dlg, kConsentEditId);
-        PostMessageW(edit, WM_KEYDOWN, VK_ESCAPE, 1);
-    });
+    auto driver =
+        spawnDialogDriver(mainThreadId, driverError, [](HWND dlg) { PostMessageW(dlg, WM_KEYDOWN, VK_ESCAPE, 1); });
 
     bool accepted = consent(root);
     driver.join();
     expect(driverError.empty(), driverError.c_str());
     expect(!accepted, "Escape should cancel consent dialog");
     expect(!std::filesystem::exists(root / L"consent.json"), "cancelled consent must not write receipt");
+}
+
+void checkCloseButtonCancelsWithoutReceipt() {
+    auto root = std::filesystem::temp_directory_path() / uniqueId(L"dotisle-consent-close-");
+    std::filesystem::create_directories(root);
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+
+    const DWORD mainThreadId = GetCurrentThreadId();
+    std::string driverError;
+    auto driver = spawnDialogDriver(mainThreadId, driverError, [](HWND dlg) { PostMessageW(dlg, WM_CLOSE, 0, 0); });
+
+    bool accepted = consent(root);
+    driver.join();
+    expect(driverError.empty(), driverError.c_str());
+    expect(!accepted, "WM_CLOSE should cancel consent dialog");
+    expect(!std::filesystem::exists(root / L"consent.json"), "WM_CLOSE must not write receipt");
 }
 
 } // namespace
@@ -226,9 +345,12 @@ int main() {
     island::i18n::setSystemLocaleOverrideForTest("zh-CN");
     try {
         checkLineEndingNormalization();
+        checkConsentTokensWcagContrast();
+        checkD2DWarpDpiAndThemes();
         checkDialogTabOrderAndEnterAcceptance();
         checkLongDisclaimerScrollSpaceAcceptanceAndReceipt();
         checkEscapeCancelsWithoutReceipt();
+        checkCloseButtonCancelsWithoutReceipt();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         winrt::uninit_apartment();
