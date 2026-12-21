@@ -256,7 +256,13 @@ std::optional<int64_t> getStamp(const JVal& obj, std::initializer_list<std::stri
     return std::nullopt;
 }
 
-std::optional<Session> parseSessionObject(const JVal& obj, SessionOrigin origin, int64_t fallbackNowSec) {
+void normalizeCliParsedFreshness(Session& s, int64_t nowSec) noexcept {
+    if (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec)) {
+        s.status = SessionStatus::Idle;
+    }
+}
+
+std::optional<Session> parseSessionObject(const JVal& obj, SessionOrigin origin, int64_t fallbackTimestampSec) {
     if (!obj.isObject()) return std::nullopt;
     Session s;
     s.origin = origin;
@@ -281,12 +287,13 @@ std::optional<Session> parseSessionObject(const JVal& obj, SessionOrigin origin,
         s.title = !s.workspace.empty() ? s.workspace : s.source;
     }
 
-    auto stStr = getStr(obj, {"status", "state"}, "running");
+    const std::string_view defaultStatus = (origin == SessionOrigin::Ipc) ? "running" : "idle";
+    auto stStr = getStr(obj, {"status", "state"}, defaultStatus);
     s.status = statusFromString(stStr);
 
     if (auto ts = getStamp(obj, {"startedAt", "started_at", "startTime"})) s.startedAt = *ts;
     if (auto ts = getStamp(obj, {"updatedAt", "updated_at", "timestamp", "ts"})) s.updatedAt = *ts;
-    if (s.updatedAt <= 0) s.updatedAt = fallbackNowSec;
+    if (s.updatedAt <= 0 && fallbackTimestampSec > 0) s.updatedAt = fallbackTimestampSec;
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
 
     if (auto el = getNum(obj, {"elapsedSec", "elapsed_sec", "elapsed", "durationSec", "duration_sec"})) {
@@ -1014,10 +1021,7 @@ std::optional<Session> parseClaudeCodeSessionContent(std::string_view content, s
             auto s = std::move(parsed.front());
             if (s.source == "custom" || s.source.empty()) s.source = "claude-code";
             if (s.provider.empty() || s.provider == "custom") s.provider = "claude";
-            if (s.status == SessionStatus::Running &&
-                (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
-                s.status = SessionStatus::Idle;
-            }
+            normalizeCliParsedFreshness(s, nowSec);
             return s;
         }
     }
@@ -1096,10 +1100,7 @@ std::optional<Session> parseClaudeCodeSessionContent(std::string_view content, s
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
     if (s.updatedAt > s.startedAt) s.elapsedSec = s.updatedAt - s.startedAt;
     if (s.title.empty()) s.title = !s.workspace.empty() ? ("Claude · " + s.workspace) : "Claude Code 会话";
-    if (s.status == SessionStatus::Running &&
-        (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
-        s.status = SessionStatus::Idle;
-    }
+    normalizeCliParsedFreshness(s, nowSec);
     return s;
 }
 
@@ -1173,10 +1174,7 @@ std::optional<Session> parseCodexRolloutContent(std::string_view content, std::s
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
     if (s.updatedAt > s.startedAt) s.elapsedSec = s.updatedAt - s.startedAt;
     if (s.title.empty()) s.title = !s.workspace.empty() ? ("Codex · " + s.workspace) : "Codex 会话";
-    if (s.status == SessionStatus::Running &&
-        (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
-        s.status = SessionStatus::Idle;
-    }
+    normalizeCliParsedFreshness(s, nowSec);
     return s;
 }
 
@@ -1192,10 +1190,7 @@ std::optional<Session> parseGeminiSessionContent(std::string_view content, std::
             auto s = std::move(parsed.front());
             if (s.source == "custom" || s.source.empty()) s.source = "gemini-cli";
             if (s.provider.empty() || s.provider == "custom") s.provider = "antigravity";
-            if (s.status == SessionStatus::Running &&
-                (s.updatedAt <= 0 || (nowSec > 0 && (nowSec - s.updatedAt) > kCliActiveGraceSec))) {
-                s.status = SessionStatus::Idle;
-            }
+            normalizeCliParsedFreshness(s, nowSec);
             return s;
         }
     }
@@ -1240,6 +1235,7 @@ std::optional<Session> parseGeminiSessionContent(std::string_view content, std::
     if (s.startedAt <= 0) s.startedAt = s.updatedAt;
     if (s.updatedAt > s.startedAt) s.elapsedSec = s.updatedAt - s.startedAt;
     if (s.title.empty()) s.title = !s.workspace.empty() ? ("Gemini · " + s.workspace) : "Gemini CLI 会话";
+    normalizeCliParsedFreshness(s, nowSec);
     return s;
 }
 
@@ -1285,7 +1281,10 @@ bool SessionTracker::upsert(Session session, int64_t nowSec) {
     if (session.id.empty()) return false;
     if (session.source.empty()) session.source = "custom";
     if (session.provider.empty()) session.provider = inferProvider(session.source, session.model);
-    if (session.updatedAt <= 0) session.updatedAt = nowSec;
+    if (session.updatedAt <= 0) {
+        if (session.origin != SessionOrigin::Ipc) return false;
+        session.updatedAt = nowSec;
+    }
     if (session.startedAt <= 0) session.startedAt = session.updatedAt;
     if (session.elapsedSec <= 0 && session.updatedAt > session.startedAt) {
         session.elapsedSec = session.updatedAt - session.startedAt;

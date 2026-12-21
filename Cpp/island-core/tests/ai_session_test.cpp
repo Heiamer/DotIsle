@@ -1,3 +1,15 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
+
 #include "ai_session.h"
 
 #include <atomic>
@@ -786,12 +798,13 @@ void testStaleHistoricalFilesNeverAppearOnIsland() {
     namespace fs = std::filesystem;
     const int64_t nowSec =
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const int64_t staleSec = nowSec - 48 * 3600;
+    const int64_t threeYearsSec = 3LL * 365 * 24 * 3600;
+    const int64_t staleSec = nowSec - threeYearsSec;
 
-    // 1. 解析器严禁用 nowSec 伪造缺失时间戳的历史文件
+    // 1. 解析器严禁用 nowSec 伪造缺失时间戳的历史文件（覆盖 Claude Code / Codex / Gemini / WatchFile 全路径）
     {
         const std::string claudeNoTs =
-            "{\"type\":\"user\",\"sessionId\":\"cl-no-ts\",\"message\":{\"content\":\"旧任务\"}}\n"
+            "{\"type\":\"user\",\"sessionId\":\"cl-no-ts\",\"message\":{\"content\":\"三年前旧任务\"}}\n"
             "{\"type\":\"assistant\",\"sessionId\":\"cl-no-ts\",\"message\":{\"stop_reason\":\"tool_use\"}}\n";
         auto parsedNoMtime = parseClaudeCodeSessionContent(claudeNoTs, "fallback", nowSec, 0);
         TEST_CHECK(parsedNoMtime.has_value());
@@ -802,6 +815,14 @@ void testStaleHistoricalFilesNeverAppearOnIsland() {
         TEST_CHECK(parsedOldMtime.has_value());
         TEST_CHECK(parsedOldMtime->updatedAt == staleSec);
         TEST_CHECK(parsedOldMtime->status == SessionStatus::Idle);
+
+        // 即使历史记录停在 permission_request，无时间戳/过期时也不得伪造活跃审批
+        const std::string claudeNoTsAppr =
+            "{\"type\":\"permission_request\",\"sessionId\":\"cl-no-ts-appr\",\"tool_name\":\"Bash\"}\n";
+        auto apprNoMtime = parseClaudeCodeSessionContent(claudeNoTsAppr, "fallback", nowSec, 0);
+        TEST_CHECK(apprNoMtime.has_value());
+        TEST_CHECK(apprNoMtime->updatedAt == 0);
+        TEST_CHECK(apprNoMtime->status == SessionStatus::Idle);
 
         const std::string codexNoTs =
             "{\"type\":\"session_meta\",\"payload\":{\"id\":\"cx-no-ts\",\"cwd\":\"/repo/old\"}}\n"
@@ -826,70 +847,99 @@ void testStaleHistoricalFilesNeverAppearOnIsland() {
         auto gmNoMtime = parseGeminiSessionContent(geminiNoTs, "fallback", nowSec, 0);
         TEST_CHECK(gmNoMtime.has_value());
         TEST_CHECK(gmNoMtime->updatedAt == 0);
+        TEST_CHECK(gmNoMtime->status == SessionStatus::Idle);
 
         auto gmOldMtime = parseGeminiSessionContent(geminiNoTs, "fallback", nowSec, staleSec);
         TEST_CHECK(gmOldMtime.has_value());
         TEST_CHECK(gmOldMtime->updatedAt == staleSec);
+        TEST_CHECK(gmOldMtime->status == SessionStatus::Idle);
+
+        // 非 IPC JSON 缺失 status 与时间戳时不得默认 running 或伪造 nowSec，且 upsert 不得接纳无时间戳非 IPC 会话
+        auto watchNoFields =
+            parseGenericSessionJson(R"({"id":"w-no-fields","source":"cursor"})", SessionOrigin::WatchFile, 0);
+        TEST_CHECK(watchNoFields.size() == 1);
+        TEST_CHECK(watchNoFields[0].updatedAt == 0);
+        TEST_CHECK(watchNoFields[0].status == SessionStatus::Idle);
+
+        SessionTracker strictTracker;
+        TEST_CHECK(!strictTracker.upsert(*parsedNoMtime, nowSec));
+        TEST_CHECK(!strictTracker.upsert(*cxNoMtime, nowSec));
+        TEST_CHECK(!strictTracker.upsert(*gmNoMtime, nowSec));
+        TEST_CHECK(!strictTracker.upsert(watchNoFields[0], nowSec));
+        TEST_CHECK(strictTracker.totalCount() == 0);
     }
 
-    // 2. 陈年历史文件（含无 timestamp/ts 字段）即使进程存活也绝不上岛
+    // 2. 真实脏环境：3 年未修改且缺少 timestamp/ts 字段的旧 .claude / .codex / .gemini / watch 文件
     const fs::path tmpRoot = fs::temp_directory_path() / "dotisle_ai_stale_history_test";
     std::error_code ec;
     fs::remove_all(tmpRoot, ec);
     fs::create_directories(tmpRoot / "watch", ec);
     fs::create_directories(tmpRoot / "claude" / "projects" / "ancient", ec);
-    fs::create_directories(tmpRoot / "codex" / "sessions" / "2024" / "01" / "01", ec);
+    fs::create_directories(tmpRoot / "codex" / "sessions" / "2023" / "01" / "01", ec);
     fs::create_directories(tmpRoot / "gemini" / "tmp" / "old" / "chats", ec);
 
-    const auto oldFileTime = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    const auto oldFileTime = fs::file_time_type::clock::now() - std::chrono::hours(24 * 365 * 3);
 
     const fs::path staleWatch = tmpRoot / "watch" / "ancient.json";
     {
         std::ofstream f(staleWatch);
-        f << R"({"id":"watch-old","source":"cursor","title":"陈年状态","status":"running"})";
+        f << R"({"id":"watch-old","source":"cursor","title":"三年前状态","status":"running"})";
     }
     fs::last_write_time(staleWatch, oldFileTime, ec);
 
     const fs::path staleClaude = tmpRoot / "claude" / "projects" / "ancient" / "old.jsonl";
     {
         std::ofstream f(staleClaude);
-        f << "{\"type\":\"user\",\"sessionId\":\"cl-ancient\",\"message\":{\"content\":\"二百年前的会话\"}}\n";
+        f << "{\"type\":\"user\",\"sessionId\":\"cl-ancient\",\"message\":{\"content\":\"三年前的会话\"}}\n";
         f << "{\"type\":\"assistant\",\"sessionId\":\"cl-ancient\",\"message\":{\"stop_reason\":\"tool_use\"}}\n";
     }
     fs::last_write_time(staleClaude, oldFileTime, ec);
 
-    const fs::path staleCodex = tmpRoot / "codex" / "sessions" / "2024" / "01" / "01" / "rollout-ancient.jsonl";
+    const fs::path staleCodex = tmpRoot / "codex" / "sessions" / "2023" / "01" / "01" / "rollout-ancient.jsonl";
     {
         std::ofstream f(staleCodex);
         f << "{\"type\":\"session_meta\",\"payload\":{\"id\":\"cx-ancient\",\"cwd\":\"/old\"}}\n";
-        f << "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"title\":\"旧任务\"}}\n";
+        f << "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"title\":\"三年前旧任务\"}}\n";
     }
     fs::last_write_time(staleCodex, oldFileTime, ec);
 
     const fs::path staleGemini = tmpRoot / "gemini" / "tmp" / "old" / "chats" / "session-ancient.json";
     {
         std::ofstream f(staleGemini);
-        f << R"({"sessionId":"gm-ancient","messages":[{"type":"user","content":"旧记录"}]})";
+        f << R"({"sessionId":"gm-ancient","messages":[{"type":"user","content":"三年前旧记录"}]})";
     }
     fs::last_write_time(staleGemini, oldFileTime, ec);
 
-    // 即使所有 Agent 进程都在运行，陈年文件仍不得上岛
-    auto probeAllAlive = std::make_shared<MockProcessLivenessProbe>();
-    probeAllAlive->runningAgents = {SessionOrigin::ClaudeCode, SessionOrigin::Codex, SessionOrigin::GeminiCli};
-
-    SessionTracker tracker;
-    tracker.setProcessLivenessProbe(probeAllAlive);
     ScanPaths paths;
     paths.watchDir = tmpRoot / "watch";
     paths.claudeDir = tmpRoot / "claude";
     paths.codexDir = tmpRoot / "codex";
     paths.geminiDir = tmpRoot / "gemini";
 
-    (void)tracker.scanSources(paths, nowSec);
-    TEST_CHECK(tracker.totalCount() == 0);
-    auto snap = tracker.buildUnifiedSnapshot({}, nowSec);
-    TEST_CHECK(snap.sessions.empty());
-    TEST_CHECK(!shouldShowOnIsland(snap));
+    // 2a. 对应进程未运行 -> 绝不上岛
+    {
+        auto probeNoneAlive = std::make_shared<MockProcessLivenessProbe>();
+        SessionTracker tracker;
+        tracker.setProcessLivenessProbe(probeNoneAlive);
+        (void)tracker.scanSources(paths, nowSec);
+        TEST_CHECK(tracker.totalCount() == 0);
+        auto snap = tracker.buildUnifiedSnapshot({}, nowSec);
+        TEST_CHECK(snap.sessions.empty());
+        TEST_CHECK(!shouldShowOnIsland(snap));
+    }
+
+    // 2b. 即使所有 Agent 进程都在运行，陈年无时间戳文件仍绝不上岛
+    {
+        auto probeAllAlive = std::make_shared<MockProcessLivenessProbe>();
+        probeAllAlive->runningAgents = {SessionOrigin::ClaudeCode, SessionOrigin::Codex, SessionOrigin::GeminiCli};
+        SessionTracker tracker;
+        tracker.setProcessLivenessProbe(probeAllAlive);
+        (void)tracker.scanSources(paths, nowSec);
+        TEST_CHECK(tracker.totalCount() == 0);
+        auto snap = tracker.buildUnifiedSnapshot({}, nowSec);
+        TEST_CHECK(snap.sessions.empty());
+        TEST_CHECK(!shouldShowOnIsland(snap));
+    }
 
     fs::remove_all(tmpRoot, ec);
 }
@@ -899,12 +949,24 @@ void testProcessLivenessGatingAndAutoHideOnExit() {
     const int64_t nowSec =
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
+    // 验证真实系统进程存活探针基础行为（当前进程必须存活，PID 0 必为未运行）
+    {
+        const auto& sysProbe = defaultProcessLivenessProbe();
+        TEST_CHECK(!sysProbe.isPidRunning(0));
+#ifdef _WIN32
+        TEST_CHECK(sysProbe.isPidRunning(static_cast<uint32_t>(GetCurrentProcessId())));
+#elif defined(__linux__)
+        TEST_CHECK(sysProbe.isPidRunning(static_cast<uint32_t>(::getpid())));
+#endif
+    }
+
     const fs::path tmpRoot = fs::temp_directory_path() / "dotisle_ai_liveness_test";
     std::error_code ec;
     fs::remove_all(tmpRoot, ec);
     fs::create_directories(tmpRoot / "watch", ec);
     fs::create_directories(tmpRoot / "claude" / "projects" / "live", ec);
     fs::create_directories(tmpRoot / "codex" / "sessions" / "2026" / "12" / "20", ec);
+    fs::create_directories(tmpRoot / "gemini" / "tmp" / "live" / "chats", ec);
 
     const fs::path claudeFile = tmpRoot / "claude" / "projects" / "live" / "sess.jsonl";
     {
@@ -922,6 +984,12 @@ void testProcessLivenessGatingAndAutoHideOnExit() {
         f << "{\"type\":\"event_msg\",\"timestamp\":" << (nowSec - 5)
           << ",\"payload\":{\"type\":\"task_started\",\"title\":\"实时修复\"}}\n";
     }
+    const fs::path geminiFile = tmpRoot / "gemini" / "tmp" / "live" / "chats" / "session-live.json";
+    {
+        std::ofstream f(geminiFile);
+        f << "{\"sessionId\":\"gm-live\",\"status\":\"running\",\"title\":\"Gemini 实时分析\",\"updatedAt\":"
+          << (nowSec - 5) << "}";
+    }
     const fs::path watchPidFile = tmpRoot / "watch" / "pid_agent.json";
     {
         std::ofstream f(watchPidFile);
@@ -936,30 +1004,35 @@ void testProcessLivenessGatingAndAutoHideOnExit() {
     paths.watchDir = tmpRoot / "watch";
     paths.claudeDir = tmpRoot / "claude";
     paths.codexDir = tmpRoot / "codex";
+    paths.geminiDir = tmpRoot / "gemini";
 
     (void)tracker.scanSources(paths, nowSec);
     TEST_CHECK(tracker.totalCount() == 0);
     TEST_CHECK(!shouldShowOnIsland(tracker.buildUnifiedSnapshot({}, nowSec)));
 
-    // 启动 Claude Code 进程与 PID 54321 -> 仅对应的活跃会话上岛，未启动的 Codex 不上岛
+    // 启动 Claude Code、Gemini CLI 与 PID 54321 -> 仅对应的活跃会话上岛，未启动的 Codex 不上岛
     probe->runningAgents.insert(SessionOrigin::ClaudeCode);
+    probe->runningAgents.insert(SessionOrigin::GeminiCli);
     probe->alivePids.insert(54321);
     TEST_CHECK(tracker.scanSources(paths, nowSec + 1));
     TEST_CHECK(tracker.find("cl-live").has_value());
+    TEST_CHECK(tracker.find("gm-live").has_value());
     TEST_CHECK(tracker.find("watch-pid").has_value());
     TEST_CHECK(!tracker.find("cx-live").has_value());
     {
         auto snap = tracker.buildUnifiedSnapshot({}, nowSec + 1);
-        TEST_CHECK(snap.sessions.size() == 2);
-        TEST_CHECK(snap.activeCount == 2);
+        TEST_CHECK(snap.sessions.size() == 3);
+        TEST_CHECK(snap.activeCount == 3);
         TEST_CHECK(shouldShowOnIsland(snap));
     }
 
-    // 关闭 Claude Code 进程并结束 PID 54321 -> 下次轮询自动从快照与灵动岛移除隐藏
+    // 关闭 Claude Code、Gemini CLI 进程并结束 PID 54321 -> 下次轮询自动从快照与灵动岛移除隐藏
     probe->runningAgents.erase(SessionOrigin::ClaudeCode);
+    probe->runningAgents.erase(SessionOrigin::GeminiCli);
     probe->alivePids.erase(54321);
     TEST_CHECK(tracker.scanSources(paths, nowSec + 2));
     TEST_CHECK(!tracker.find("cl-live").has_value());
+    TEST_CHECK(!tracker.find("gm-live").has_value());
     TEST_CHECK(!tracker.find("watch-pid").has_value());
     {
         auto snap = tracker.buildUnifiedSnapshot({}, nowSec + 2);

@@ -5747,6 +5747,10 @@ ai_session::ScanPaths Model::aiSessionScanPaths() const {
         } else if (!codexHome.empty()) {
             paths.codexDir = Path(codexHome);
         }
+    } else if (auto testHome = environment(L"DOTISLE_TEST_AI_HOME"); !testHome.empty()) {
+        paths.claudeDir = Path(testHome) / L".claude";
+        paths.geminiDir = Path(testHome) / L".gemini";
+        paths.codexDir = Path(testHome) / L".codex";
     }
     return paths;
 }

@@ -1426,34 +1426,43 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport, *, data_dir
         ),
     )
 
-    # 8. AI 会话防陈年历史常驻与关闭自动隐藏验证（真实进程 state 包含 aiSessions 且提供 data_dir 时执行）
+    # 8. AI 会话真实脏环境防陈年历史常驻与进程退出自动隐藏验证（真实进程 state 包含 aiSessions 且提供 data_dir 时执行）
     if data_dir is not None and isinstance(wait_state(0.0).get("aiSessions"), dict):
         watch_dir = data_dir / "ai-sessions"
         watch_dir.mkdir(parents=True, exist_ok=True)
         stale_file = watch_dir / "stale_no_ts.json"
         active_file = watch_dir / "live_agent.json"
+        dummy_proc: subprocess.Popen[Any] | None = None
         try:
-            # 8a. 写入陈年无时间戳文件（mtime 回拨 48 小时）-> 绝不上岛
+            # 8a. 写入 3 年未修改且无 timestamp/ts 字段的 watch 文件（连同启动前预置的 3 年旧 .claude/.codex/.gemini）-> 绝不上岛
             stale_file.write_text(
                 json.dumps(
                     {
                         "id": "qa-stale-no-ts",
                         "source": "claude-code",
-                        "title": "陈年历史会话",
+                        "title": "三年前历史会话",
                         "status": "running",
                     },
                     ensure_ascii=False,
                 ),
                 encoding="utf-8",
             )
-            old_ts = time.time() - 48 * 3600
+            old_ts = time.time() - 3 * 365 * 24 * 3600
             os.utime(stale_file, (old_ts, old_ts))
             client.request("aiSessionRefresh")
             st_stale = wait_state(0.35)
             stale_sessions = ((st_stale.get("aiSessions") or {}).get("sessions")) or []
-            stale_blocked = all(s.get("id") != "qa-stale-no-ts" for s in stale_sessions)
+            stale_ids = {"qa-stale-no-ts", "qa-stale-claude", "qa-stale-codex", "qa-stale-gemini"}
+            stale_blocked = all(s.get("id") not in stale_ids for s in stale_sessions) and (
+                st_stale.get("activeComponent") != "aiSession"
+            )
 
-            # 8b. 写入近期活跃会话 -> 正常上岛
+            # 8b. 启动真实子进程并写入带该活跃 PID 的会话 -> 正常上岛
+            dummy_proc = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             active_file.write_text(
                 json.dumps(
                     {
@@ -1461,6 +1470,7 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport, *, data_dir
                         "source": "cursor",
                         "title": "实时活跃会话",
                         "status": "running",
+                        "pid": dummy_proc.pid,
                     },
                     ensure_ascii=False,
                 ),
@@ -1475,8 +1485,15 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport, *, data_dir
                     live_shown = True
                     break
 
-            # 8c. 删除活跃会话文件模拟关闭 -> 下次轮询自动隐藏移除
-            active_file.unlink(missing_ok=True)
+            # 8c. 关闭/终止对应进程（不删除状态文件）-> 下次轮询自动隐藏移除
+            dummy_proc.terminate()
+            try:
+                dummy_proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                dummy_proc.kill()
+                dummy_proc.wait(timeout=3.0)
+            dummy_proc = None
+
             client.request("aiSessionRefresh")
             auto_hidden = False
             for _ in range(10):
@@ -1487,13 +1504,47 @@ def run_ipc_business_matrix(client: PipeClient, report: StageReport, *, data_dir
                     break
 
             report.add_check(
-                "AI 会话防陈年历史常驻与关闭自动隐藏 (E2E)",
+                "AI 会话真实脏环境防陈年历史常驻与进程退出自动隐藏 (E2E)",
                 stale_blocked and live_shown and auto_hidden,
                 f"stale_blocked={stale_blocked}, live_shown={live_shown}, auto_hidden={auto_hidden}",
             )
         finally:
+            if dummy_proc is not None and dummy_proc.poll() is None:
+                dummy_proc.kill()
+                try:
+                    dummy_proc.wait(timeout=3.0)
+                except Exception:
+                    pass
             stale_file.unlink(missing_ok=True)
             active_file.unlink(missing_ok=True)
+
+
+def _seed_dirty_ai_cli_home(ai_home: Path) -> None:
+    """预置 3 年未修改且缺失 timestamp/ts 字段的旧 .claude / .codex / .gemini 脏环境文件。"""
+    old_ts = time.time() - 3 * 365 * 24 * 3600
+    claude_file = ai_home / ".claude" / "projects" / "legacy" / "ancient.jsonl"
+    codex_file = ai_home / ".codex" / "sessions" / "2023" / "01" / "01" / "rollout-ancient.jsonl"
+    gemini_file = ai_home / ".gemini" / "tmp" / "legacy" / "chats" / "session-ancient.json"
+
+    for f in (claude_file, codex_file, gemini_file):
+        f.parent.mkdir(parents=True, exist_ok=True)
+
+    claude_file.write_text(
+        '{"type":"user","sessionId":"qa-stale-claude","message":{"content":"三年前旧会话"}}\n'
+        '{"type":"assistant","sessionId":"qa-stale-claude","message":{"stop_reason":"tool_use"}}\n',
+        encoding="utf-8",
+    )
+    codex_file.write_text(
+        '{"type":"session_meta","payload":{"id":"qa-stale-codex","cwd":"/old"}}\n'
+        '{"type":"event_msg","payload":{"type":"task_started","title":"三年前旧任务"}}\n',
+        encoding="utf-8",
+    )
+    gemini_file.write_text(
+        '{"sessionId":"qa-stale-gemini","messages":[{"type":"user","content":"三年前旧记录"}]}',
+        encoding="utf-8",
+    )
+    for f in (claude_file, codex_file, gemini_file):
+        os.utime(f, (old_ts, old_ts))
 
 
 def stage_5_ipc_business_regression(
@@ -1508,6 +1559,7 @@ def stage_5_ipc_business_regression(
     t0 = time.monotonic()
     report = StageReport(stage_id="stage_5", title="阶段 5：真实跨进程 Named Pipe 全链路业务回归")
     data_dir = work_root / "data_ipc"
+    ai_home = data_dir / "ai_home"
     log_dir = work_root / "logs"
     pipe_name = f"LyricIsland.Settings.test.qa.ipc.{uuid.uuid4().hex[:10]}"
     report.metadata["pipe_name"] = pipe_name
@@ -1515,7 +1567,15 @@ def stage_5_ipc_business_regression(
 
     proc: ManagedProcess | None = None
     try:
-        proc = launcher(exe_path, stage="stage_5_ipc", data_dir=data_dir, pipe_name=pipe_name, log_dir=log_dir)
+        _seed_dirty_ai_cli_home(ai_home)
+        proc = launcher(
+            exe_path,
+            stage="stage_5_ipc",
+            data_dir=data_dir,
+            pipe_name=pipe_name,
+            log_dir=log_dir,
+            extra_env={"DOTISLE_TEST_AI_HOME": str(ai_home)},
+        )
         client = pipe_factory(pipe_name)
 
         _wait_for_state(client, proc, timeout_s=timeout_s)
