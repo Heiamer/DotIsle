@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""DotIsle 5.6.2 PR 门禁校验脚本（UTF-8 兼容，支持 CI 与本地 CLI 模式）。
+
+核心校验维度：
+1. 中文标题与结构化测试报告完整性校验（拒绝英文标题、缺失章节、占位符与伪造声明）；
+2. Diff 与 PR 描述一致性校验（防止局部提交漏传或静默越界改动）；
+3. 零偷懒与伪降级静态扫描（拦截 fallbackNowSec、假 active 兜底、E2E 掩盖崩溃/静默跳过等）；
+4. 红线路径、着色器锁、禁止功能关键词、过时架构引用与严禁自动合并检查。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+def configure_utf8_io() -> None:
+    """确保 Windows 默认非 UTF-8 控制台下输出中文不触发 UnicodeEncodeError。"""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+configure_utf8_io()
+
+CRYSTAL_SHADER_PATH = "Cpp/island-core/shaders/crystal.hlsl"
+CRYSTAL_SHADER_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
+
+# 门禁脚本自身及其单测文件包含规则字面量，仅跳过字面量正则自触发扫描，仍受其他全部规则约束
+GATE_RULE_SELF_FILES = {
+    "tools/pr_gate.py",
+    "tests/test_pr_gate.py",
+}
+
+CODE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".go", ".py"}
+TEXT_SCAN_EXTENSIONS = CODE_EXTENSIONS | {".md", ".yml", ".yaml", ".json", ".ps1", ".cmd", ".txt"}
+
+# 仓库真实顶级模块映射（基于 bb4b6331 5.6.2 结构）
+KNOWN_MODULE_PREFIXES = (
+    "Cpp/island-core",
+    "Go/settings-center",
+    "tools",
+    "tests",
+    "build",
+    "docs",
+    "Assets",
+    "sdk",
+    "examples",
+    "e2e",
+    "release-notes",
+    ".github",
+)
+
+# 必备 PR 正文章节（与 .github/PULL_REQUEST_TEMPLATE.md 对齐）
+REQUIRED_SECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("变更摘要", re.compile(r"^#{1,3}\s*(变更摘要|变更说明)", re.MULTILINE)),
+    ("变更文件与模块", re.compile(r"^#{1,3}\s*(变更文件与模块|涉及文件与模块|修改文件)", re.MULTILINE)),
+    ("测试报告", re.compile(r"^#{1,3}\s*测试报告", re.MULTILINE)),
+    ("测试环境与执行命令", re.compile(r"(测试环境与执行命令|测试环境|执行命令)")),
+    ("覆盖矩阵", re.compile(r"(覆盖矩阵|测试矩阵)")),
+    ("逐项用例结果与通过/失败统计", re.compile(r"(逐项用例结果|通过/失败统计|统计汇总)")),
+    ("边界与异常状态验证", re.compile(r"(边界与异常状态验证|边界情况|异常状态)")),
+    ("CI 与实机验证状态", re.compile(r"(CI\s*与实机验证|CI\s*验证|GitHub Actions|CI\s*链接)")),
+    ("门禁自检清单", re.compile(r"^#{1,3}\s*门禁自检清单", re.MULTILINE)),
+]
+
+# 拒绝的空洞/占位符/伪造测试声明模式
+PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("未填写占位符 TODO/TBD/FIXME", re.compile(r"\b(TODO|TBD|FIXME|XXX)\b", re.IGNORECASE)),
+    ("中文占位符 待补充/待填写/暂略/无测试/未运行", re.compile(r"(待补充|待填写|暂略|无测试|未运行|未执行测试|跳过所有测试)")),
+    ("示例占位链接", re.compile(r"https?://(example\.com|placeholder\.invalid)", re.IGNORECASE)),
+    ("伪造统计占位（通过 X 项）", re.compile(r"通过\s*[Xx?？]\s*项|总计\s*[Xx?？]\s*项")),
+]
+
+# 零偷懒 / 伪降级静态扫描规则（仅扫描变更文件的“新增行”）
+FAKE_DEGRADATION_RULES: list[tuple[str, re.Pattern[str], set[str] | None]] = [
+    ("疑似伪降级时间兜底 fallbackNowSec", re.compile(r"\bfallbackNowSec\b"), CODE_EXTENSIONS),
+    (
+        "疑似假 active 兜底（未校验真实状态）",
+        re.compile(r"\b(fakeActive|dummyActive|mockActive)\b|isActive\s*=\s*true\s*//\s*fallback", re.IGNORECASE),
+        CODE_EXTENSIONS,
+    ),
+    (
+        "疑似假成功兜底（mockSuccess / fakePass）",
+        re.compile(r"\b(mockSuccess|fakePass|softPass)\b", re.IGNORECASE),
+        CODE_EXTENSIONS,
+    ),
+]
+
+E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("E2E 中使用 ignore_errors=True 掩盖资源泄漏或清理失败", re.compile(r"ignore_errors\s*=\s*True")),
+    (
+        "E2E 中盲目使用 taskkill /T /F 或 /F /T 掩盖退出崩溃",
+        re.compile(r"taskkill.*(/T[\s\",']+/F|/F[\s\",']+/T)", re.IGNORECASE),
+    ),
+    ("E2E 中无条件静默跳过断言", re.compile(r"except\s+Exception\s*:\s*pass\b")),
+]
+
+# 禁止功能关键词（红线功能）
+FORBIDDEN_FEATURE_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("禁止功能: Brightness HUD / 亮度浮窗", re.compile(r"brightness\s*hud|亮度浮窗|亮度\s*HUD", re.IGNORECASE)),
+    (
+        "禁止功能: Per-App Volume Mixer / 单应用音量混音器",
+        re.compile(r"per[\s-]*app\s*volume\s*mixer|单应用音量混音器|应用音量混合器", re.IGNORECASE),
+    ),
+    ("禁止功能: 隐私隐藏 / Privacy Hide / Boss Key", re.compile(r"隐私隐藏|privacy\s*hide|boss\s*key", re.IGNORECASE)),
+    (
+        "禁止功能: 摄像头/麦克风占用检测",
+        re.compile(
+            r"(摄像头|麦克风)\s*占用检测|camera\s*/\s*mic\s*privacy|camera\s*occupancy|microphone\s*occupancy",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+# 已删除架构过时引用（使用片段拼接避免误伤自身 grep，逻辑完全等价）
+_OBSOLETE_CC = "Cpp/" + "control-center"
+_OBSOLETE_COUI = "co" + "ui"
+OBSOLETE_ARCH_RULES: list[tuple[str, re.Pattern[str]]] = [
+    (f"过时架构引用: {_OBSOLETE_CC}", re.compile(re.escape(_OBSOLETE_CC), re.IGNORECASE)),
+    (f"过时架构引用: {_OBSOLETE_COUI}", re.compile(rf"\b{re.escape(_OBSOLETE_COUI)}\b", re.IGNORECASE)),
+]
+
+# 严禁自动合并规则
+AUTO_MERGE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("严禁添加 auto-merge workflow 或自动合并命令", re.compile(r"gh\s+pr\s+merge\s+[^\n]*--auto", re.IGNORECASE)),
+    ("严禁调用 enablePullRequestAutoMerge", re.compile(r"enablePullRequestAutoMerge", re.IGNORECASE)),
+    ("严禁创建 auto-merge workflow 文件", re.compile(r"auto-merge[^\s]*\.ya?ml", re.IGNORECASE)),
+]
+
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+PASS_COUNT_RE = re.compile(r"(通过\s*\d+\s*项|PASS\s*[=:]\s*\d+|\d+\s*passed|通过[：:]\s*\d+)", re.IGNORECASE)
+FAIL_COUNT_RE = re.compile(r"(失败\s*\d+\s*项|FAIL\s*[=:]\s*\d+|\d+\s*failed|失败[：:]\s*\d+)", re.IGNORECASE)
+NEGATIVE_DOC_PREFIX_RE = re.compile(r"(禁止|严禁|不得|不包含|拦截|清除|剔除|未引入|无\s*auto-merge|NO\s+AUTO-MERGE)")
+
+
+@dataclass
+class CheckResult:
+    name: str
+    passed: bool
+    details: list[str] = field(default_factory=list)
+
+
+@dataclass
+class GateReport:
+    passed: bool
+    checks: list[CheckResult] = field(default_factory=list)
+    changed_files: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "changed_files": self.changed_files,
+            "summary": {
+                "total": len(self.checks),
+                "passed": sum(1 for c in self.checks if c.passed),
+                "failed": sum(1 for c in self.checks if not c.passed),
+            },
+            "checks": [
+                {"name": c.name, "passed": c.passed, "details": c.details}
+                for c in self.checks
+            ],
+        }
+
+
+def normalize_path(path: str) -> str:
+    cleaned = path.strip().strip("`'\"()[]<>,;:").rstrip(".")
+    cleaned = cleaned.replace("\\", "/")
+    return cleaned.removeprefix("./")
+
+
+def module_of(path: str) -> str:
+    norm = normalize_path(path)
+    for prefix in KNOWN_MODULE_PREFIXES:
+        if norm == prefix or norm.startswith(prefix + "/"):
+            return prefix
+    if "/" in norm:
+        return norm.split("/", 1)[0]
+    return norm
+
+
+def extract_claimed_paths(pr_body: str) -> tuple[set[str], set[str]]:
+    """从 PR 正文中提取声称变更的文件路径与模块目录。
+
+    返回 (explicit_files, claimed_modules)。
+    仅分析“变更文件与模块”章节（若存在）以及反引号中明显的仓库相对路径，
+    避免把测试报告或自检清单中的受保护红线路径误判为“声称修改的文件”。
+    """
+    explicit_files: set[str] = set()
+    claimed_modules: set[str] = set()
+
+    # 优先定位“变更文件与模块”章节
+    section_match = re.search(
+        r"^#{1,3}\s*(变更文件与模块|涉及文件与模块|修改文件)\s*$(.*?)(?=^#{1,2}\s|\Z)",
+        pr_body,
+        re.MULTILINE | re.DOTALL,
+    )
+    scope_lines = [
+        line
+        for line in (section_match.group(2) if section_match else pr_body).splitlines()
+        if not re.search(r"(未修改|未改动|未触碰|不涉及|严禁修改)", line)
+    ]
+    scope_text = "\n".join(scope_lines)
+
+    # 匹配反引号包裹的路径或以已知目录开头的路径
+    candidates = re.findall(r"`([^`\n]+)`", scope_text)
+    for raw in candidates:
+        token = normalize_path(raw)
+        if not token or " " in token or "*" in token or token.startswith(("http://", "https://", "--", "-")):
+            continue
+        if token.endswith("/"):
+            mod = module_of(token.rstrip("/"))
+            if mod in KNOWN_MODULE_PREFIXES:
+                claimed_modules.add(mod)
+            continue
+        mod = module_of(token)
+        if mod in KNOWN_MODULE_PREFIXES or "/" in token:
+            if "." in Path(token).name or token.startswith("."):
+                explicit_files.add(token)
+            claimed_modules.add(mod)
+
+    # 同时扫描无反引号的模块前缀提及（仅在变更文件与模块章节中）
+    if section_match:
+        for prefix in KNOWN_MODULE_PREFIXES:
+            if re.search(rf"(?<![\w/.-]){re.escape(prefix)}(?:/|(?![\w.-]))", scope_text):
+                claimed_modules.add(prefix)
+
+    return explicit_files, claimed_modules
+
+
+def parse_added_lines_from_diff(diff_text: str) -> dict[str, list[tuple[int, str]]]:
+    """解析 unified diff，返回 {file_path: [(line_no, added_line_text), ...]}。"""
+    added: dict[str, list[tuple[int, str]]] = {}
+    current_file: str | None = None
+    current_line = 0
+
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith("+++ b/"):
+            current_file = normalize_path(raw_line[6:])
+            added.setdefault(current_file, [])
+            continue
+        if raw_line.startswith("+++ /dev/null"):
+            current_file = None
+            continue
+        if raw_line.startswith("@@ "):
+            m = re.search(r"\+(\d+)", raw_line)
+            if m:
+                current_line = int(m.group(1))
+            continue
+        if current_file is None:
+            continue
+        if raw_line.startswith("+") and not raw_line.startswith("+++"):
+            added[current_file].append((current_line, raw_line[1:]))
+            current_line += 1
+        elif not raw_line.startswith("-"):
+            current_line += 1
+
+    return added
+
+
+def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
+    errors: list[str] = []
+    title = pr_title.strip()
+    body = pr_body.strip()
+
+    if not title:
+        errors.append("PR 标题为空")
+    elif len(CJK_RE.findall(title)) < 4:
+        errors.append(f"PR 标题必须使用中文（当前仅检测到 {len(CJK_RE.findall(title))} 个中文字符）: {title!r}")
+
+    if not body:
+        errors.append("PR 正文为空")
+        return CheckResult("中文标题与结构化测试报告", False, errors)
+
+    if len(CJK_RE.findall(body)) < 40:
+        errors.append("PR 正文中文描述过于简略，请提供完整中文说明与测试报告")
+
+    for label, pattern in REQUIRED_SECTION_PATTERNS:
+        if not pattern.search(body):
+            errors.append(f"PR 正文缺少必备章节或字段: {label}")
+
+    if "```" not in body:
+        errors.append("测试报告缺少实际执行命令的代码块（```）")
+
+    if not PASS_COUNT_RE.search(body) or not FAIL_COUNT_RE.search(body):
+        errors.append("测试报告缺少明确的通过/失败数量统计（例如：通过 X 项，失败 0 项 或 PASS=X FAIL=0）")
+
+    # 逐行检查占位符（忽略 HTML 注释行）
+    body_no_comments = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    for label, pattern in PLACEHOLDER_PATTERNS:
+        for idx, line in enumerate(body_no_comments.splitlines(), start=1):
+            if NEGATIVE_DOC_PREFIX_RE.search(line):
+                continue
+            if pattern.search(line):
+                errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
+
+    return CheckResult("中文标题与结构化测试报告", not errors, errors)
+
+
+def check_diff_consistency(pr_body: str, changed_files: list[str]) -> CheckResult:
+    errors: list[str] = []
+    actual_files = {normalize_path(f) for f in changed_files if normalize_path(f)}
+    if not actual_files:
+        errors.append("未检测到任何变更文件（git diff 为空）")
+        return CheckResult("Diff 与 PR 描述一致性", False, errors)
+
+    actual_modules = {module_of(f) for f in actual_files}
+    claimed_files, claimed_modules = extract_claimed_paths(pr_body)
+
+    if not claimed_files and not claimed_modules:
+        errors.append("PR 正文的『变更文件与模块』章节未声明任何具体文件或模块路径")
+        return CheckResult("Diff 与 PR 描述一致性", False, errors)
+
+    # 1. 防止局部提交（PR 声称修改了某文件/模块，但实际 diff 中缺失）
+    for cf in sorted(claimed_files):
+        if cf not in actual_files:
+            errors.append(f"PR 描述声称修改了文件 `{cf}`，但实际 git diff 中不存在该文件（疑似局部提交漏传）")
+
+    for cm in sorted(claimed_modules):
+        if cm not in actual_modules:
+            errors.append(f"PR 描述声称涉及模块 `{cm}`，但实际 git diff 未包含该模块的任何改动")
+
+    # 2. 防止静默越界改动（实际 diff 修改了某已知模块，但 PR 描述只字未提）
+    for am in sorted(actual_modules):
+        if (
+            am in KNOWN_MODULE_PREFIXES
+            and am not in claimed_modules
+            and not any(module_of(cf) == am for cf in claimed_files)
+        ):
+            errors.append(f"实际 git diff 修改了模块 `{am}`，但 PR 描述的变更列表中未提及该模块")
+
+    return CheckResult("Diff 与 PR 描述一致性", not errors, errors)
+
+
+def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> CheckResult:
+    errors: list[str] = []
+    for file_path, lines in sorted(added_by_file.items()):
+        if file_path in GATE_RULE_SELF_FILES:
+            continue
+        suffix = Path(file_path).suffix.lower()
+        is_e2e_file = file_path.startswith("tests/") and suffix == ".py" and not Path(file_path).name.startswith("test_")
+
+        for line_no, text in lines:
+            for label, pattern, exts in FAKE_DEGRADATION_RULES:
+                if (exts is None or suffix in exts) and pattern.search(text):
+                    errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+            if is_e2e_file:
+                for label, pattern in E2E_LAZINESS_RULES:
+                    if pattern.search(text):
+                        errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+    return CheckResult("零偷懒与伪降级静态扫描", not errors, errors)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().upper()
+
+
+def check_redlines_and_forbidden(
+    pr_title: str,
+    pr_body: str,
+    changed_files: list[str],
+    added_by_file: dict[str, list[tuple[int, str]]],
+    repo_root: Path | None,
+) -> CheckResult:
+    errors: list[str] = []
+    actual_files = [normalize_path(f) for f in changed_files if normalize_path(f)]
+
+    # 1. 核心着色器红线与 SHA-256 锁
+    if CRYSTAL_SHADER_PATH in actual_files:
+        errors.append(f"禁止修改受保护的核心着色器: {CRYSTAL_SHADER_PATH}")
+    if repo_root is not None:
+        shader_file = repo_root / CRYSTAL_SHADER_PATH
+        if shader_file.is_file():
+            digest = sha256_file(shader_file)
+            if digest != CRYSTAL_SHADER_SHA256:
+                errors.append(
+                    f"受保护着色器 {CRYSTAL_SHADER_PATH} SHA-256 校验失败: 实际 {digest} != 锁定 {CRYSTAL_SHADER_SHA256}"
+                )
+
+    # 2. 严禁自动合并 workflow 或逻辑
+    for f in actual_files:
+        if "auto-merge" in f.lower():
+            errors.append(f"禁止新增或修改自动合并相关文件: {f}")
+
+    for file_path, lines in sorted(added_by_file.items()):
+        if file_path in GATE_RULE_SELF_FILES:
+            continue
+        suffix = Path(file_path).suffix.lower()
+        if suffix not in TEXT_SCAN_EXTENSIONS:
+            continue
+
+        for line_no, text in lines:
+            if not NEGATIVE_DOC_PREFIX_RE.search(text):
+                for label, pattern in AUTO_MERGE_PATTERNS:
+                    if pattern.search(text):
+                        errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+                for label, pattern in FORBIDDEN_FEATURE_RULES:
+                    if pattern.search(text):
+                        errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+                for label, pattern in OBSOLETE_ARCH_RULES:
+                    if pattern.search(text):
+                        errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+    # 3. PR 标题检查禁止功能与过时架构词
+    for label, pattern in FORBIDDEN_FEATURE_RULES + OBSOLETE_ARCH_RULES:
+        if pattern.search(pr_title) and not NEGATIVE_DOC_PREFIX_RE.search(pr_title):
+            errors.append(f"PR 标题命中{label}: {pr_title}")
+
+    # 4. PR 正文非自检/非否定语境中检查禁止功能与过时架构词
+    body_without_checklist = re.split(r"^#{1,3}\s*门禁自检清单", pr_body, maxsplit=1, flags=re.MULTILINE)[0]
+    for idx, line in enumerate(body_without_checklist.splitlines(), start=1):
+        if NEGATIVE_DOC_PREFIX_RE.search(line):
+            continue
+        for label, pattern in FORBIDDEN_FEATURE_RULES + OBSOLETE_ARCH_RULES:
+            if pattern.search(line):
+                errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
+
+    return CheckResult("红线路径、着色器锁与禁止项检查", not errors, errors)
+
+
+def evaluate_pr_gate(
+    *,
+    pr_title: str,
+    pr_body: str,
+    changed_files: list[str],
+    diff_text: str,
+    repo_root: Path | None = None,
+) -> GateReport:
+    added_by_file = parse_added_lines_from_diff(diff_text)
+    checks = [
+        check_chinese_title_and_report(pr_title, pr_body),
+        check_diff_consistency(pr_body, changed_files),
+        check_fake_degradation(added_by_file),
+        check_redlines_and_forbidden(pr_title, pr_body, changed_files, added_by_file, repo_root),
+    ]
+    return GateReport(
+        passed=all(c.passed for c in checks),
+        checks=checks,
+        changed_files=[normalize_path(f) for f in changed_files if normalize_path(f)],
+    )
+
+
+def git_diff_info(repo_root: Path, base_ref: str, head_ref: str) -> tuple[list[str], str]:
+    files_cmd = ["git", "diff", "--name-only", f"{base_ref}...{head_ref}"]
+    diff_cmd = ["git", "diff", "--unified=0", f"{base_ref}...{head_ref}"]
+    files_out = subprocess.check_output(files_cmd, cwd=repo_root, text=True, encoding="utf-8", errors="replace")
+    diff_out = subprocess.check_output(diff_cmd, cwd=repo_root, text=True, encoding="utf-8", errors="replace")
+    changed = [line.strip() for line in files_out.splitlines() if line.strip()]
+    return changed, diff_out
+
+
+def load_pr_metadata_from_event(event_path: Path) -> tuple[str, str]:
+    payload = json.loads(event_path.read_text(encoding="utf-8"))
+    pr = payload.get("pull_request") or {}
+    return str(pr.get("title") or ""), str(pr.get("body") or "")
+
+
+def print_report(report: GateReport) -> None:
+    print("=== DotIsle PR 门禁校验报告 ===")
+    print(f"变更文件数: {len(report.changed_files)}")
+    for c in report.checks:
+        status = "PASS" if c.passed else "FAIL"
+        print(f"[{status}] {c.name}")
+        for detail in c.details:
+            print(f"       - {detail}")
+    passed_cnt = sum(1 for c in report.checks if c.passed)
+    failed_cnt = sum(1 for c in report.checks if not c.passed)
+    print(f"汇总: 通过 {passed_cnt} 项，失败 {failed_cnt} 项")
+    print(f"最终结论: {'PASS' if report.passed else 'FAIL'}")
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="DotIsle 5.6.2 PR 门禁校验工具")
+    parser.add_argument("--event-path", type=Path, help="GitHub Actions GITHUB_EVENT_PATH JSON 路径")
+    parser.add_argument("--pr-title", default=os.environ.get("PR_TITLE", ""), help="PR 标题")
+    parser.add_argument("--pr-body-file", type=Path, help="PR 正文 Markdown 文件路径")
+    parser.add_argument("--base-ref", default="origin/main", help="Git 对比基准分支或提交（默认 origin/main）")
+    parser.add_argument("--head-ref", default="HEAD", help="Git 对比目标提交（默认 HEAD）")
+    parser.add_argument("--diff-file", type=Path, help="离线 unified diff 文件路径（提供后跳过 git diff）")
+    parser.add_argument("--changed-files", nargs="*", help="离线变更文件列表（与 --diff-file 配合用于本地测试）")
+    parser.add_argument("--repo-root", type=Path, default=Path("."), help="仓库根目录")
+    parser.add_argument("--json-out", type=Path, help="将结构化 JSON 报告写入指定路径")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    pr_title = args.pr_title
+    pr_body = ""
+
+    if args.event_path:
+        ev_title, ev_body = load_pr_metadata_from_event(args.event_path)
+        if not pr_title:
+            pr_title = ev_title
+        pr_body = ev_body
+
+    if args.pr_body_file:
+        pr_body = args.pr_body_file.read_text(encoding="utf-8")
+
+    repo_root = args.repo_root.resolve()
+
+    if args.diff_file is not None:
+        diff_text = args.diff_file.read_text(encoding="utf-8", errors="replace")
+        if args.changed_files is not None:
+            changed_files = list(args.changed_files)
+        else:
+            changed_files = sorted(parse_added_lines_from_diff(diff_text).keys())
+    elif args.changed_files is not None:
+        changed_files = list(args.changed_files)
+        diff_text = ""
+    else:
+        changed_files, diff_text = git_diff_info(repo_root, args.base_ref, args.head_ref)
+
+    report = evaluate_pr_gate(
+        pr_title=pr_title,
+        pr_body=pr_body,
+        changed_files=changed_files,
+        diff_text=diff_text,
+        repo_root=repo_root,
+    )
+    print_report(report)
+
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    return 0 if report.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
