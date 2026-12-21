@@ -16,12 +16,11 @@
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/github/v/release/Heiamer/DotIsle?style=flat-square&color=111827&label=Release" alt="Latest Release"></a>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Heiamer/DotIsle?style=flat-square&color=64748b" alt="MIT License"></a>
-  <a href="https://afdian.com/a/Dotisle"><img src="https://img.shields.io/badge/Afdian-Sponsor%20DotIsle-946ce6?style=flat-square&logo=githubsponsors&logoColor=white" alt="Sponsor on Afdian"></a>
 </p>
 
 <p>
   <a href="https://github.com/Heiamer/DotIsle/releases/latest"><strong>⬇️ Download Latest Release</strong></a> &nbsp;·&nbsp;
-  <a href="https://afdian.com/a/Dotisle"><strong>💖 Sponsor on Afdian</strong></a> &nbsp;·&nbsp;
+  <a href="#-sponsor--support"><strong>💖 Sponsor</strong></a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
   <a href="https://github.com/Heiamer/DotIsle/issues">Issues</a> &nbsp;·&nbsp;
   <a href="docs/PLUGIN-DEVELOPMENT_EN.md">Plugin Development Guide</a>
@@ -34,8 +33,8 @@
 </div>
 
 > [!IMPORTANT]
-> **💖 Enjoying DotIsle? Consider sponsoring the project on Afdian!**
-> DotIsle is **100% free, open-source, ad-free, and built independently** (with V5.5.7 freshly rewritten in pure native C++23). If DotIsle makes your Windows desktop cleaner and smarter every day, feel free to support ongoing development at [**Afdian · DotIsle**](https://afdian.com/a/Dotisle)!
+> **💖 Enjoying DotIsle? Consider supporting the project!**
+> DotIsle is **100% free, open-source, ad-free, and built independently**. If DotIsle makes your Windows desktop cleaner and smarter every day, please check the [**Sponsor & Support**](#-sponsor--support) section below. Please include your ID in the donation note so we can add you to the acknowledgments list!
 
 ---
 
@@ -111,7 +110,18 @@ python build/e2e_cpp_release.py --repo . --version 5.5.7 --runtime publish/DotIs
 
 ## 💖 Sponsor & Support
 
-- **☕ Afdian**: [**https://afdian.com/a/Dotisle**](https://afdian.com/a/Dotisle) — Support independent open-source development!
+Please include your ID in the donation note so we can register you on the acknowledgments list — thank you for supporting DotIsle!
+
+| Alipay | WeChat |
+| :---: | :---: |
+| <img src="docs/sponsor/alipay.jpg" width="220" alt="Alipay QR"> | <img src="docs/sponsor/wechat.jpg" width="220" alt="WeChat QR"> |
+
+### 🙏 Sponsor Acknowledgments
+
+| Supporter ID | Note |
+| :--- | :--- |
+| **爱发电用户_cd84b** | Thank you for supporting DotIsle |
+
 - **⭐ Star this repo** on GitHub if DotIsle brightens your desktop.
 
 ---

@@ -36,7 +36,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Cpp/island-core/package-prev
 
 ## 实播模式
 
-`LyricIsland.exe` 默认实播，`--demo` 切换示例；也可用 `DOTISLE_POC_MEDIA=1` 或 `0` 选择实播或示例。`src/media.cpp` 在工作线程通过 Windows GSMTC 枚举会话、读取媒体属性和时间轴，优先使用正在播放的当前会话，默认排除浏览器。`DOTISLE_POC_SOURCE` 可限定媒体来源。与原 Rust 系统媒体分支使用同一套 Windows 接口，不依赖原版 DLL。只支持发布系统媒体会话的播放器，未实现 QQ 音乐、网易云等专用通道。
+`LyricIsland.exe` 默认实播，`--demo` 切换示例；也可用 `DOTISLE_POC_MEDIA=1` 或 `0` 选择实播或示例。`src/media.cpp` 在工作线程优先通过 Windows GSMTC 枚举会话、读取媒体属性和时间轴，优先使用正在播放的当前会话，默认排除浏览器。`DOTISLE_POC_SOURCE` 可限定媒体来源。
+
+当精简版 Windows 镜像缺失 `Windows.Media.Control` 组件导致 `RequestAsync()` 返回永久性 COM/WinRT 错误（如 `REGDB_E_CLASSNOTREG` / `0x80040154`、`CLASS_E_CLASSNOTAVAILABLE`、`CO_E_CLASSSTRING`、`E_NOINTERFACE`），或瞬态错误连续达到阈值时，`src/media_fallback.cpp` 的 `GsmtcFallbackTracker` 会自动切换至桌面播放器降级通道（并按 30 秒低频重探 GSMTC），`capabilities.gsmtc` 与 `capabilities.exclusiveAdapters` 按真实运行状态与 `MediaPolicy` 动态上报（`exclusiveAdapters` 不依赖 GSMTC 可用，无需手动开启）。降级通道优先级为：
+
+1. **网易云音乐 CDP（`--remote-debugging-port=9223` / `NeteaseCdpPort`）**：仅限本机 `127.0.0.1` 且校验 `cloudmusic.exe` 进程身份；在降级模式下可同时提供 `songId`、曲目名、歌手、专辑、受信任域名（仅 `music.126.net` / `*.music.126.net`）封面图、真实播放状态、进度时间轴与播放/暂停/切歌/跳转控制；若网易云以默认参数启动（端口未监听），自动无感回退至原生只读内存 + 窗口标题/UIA。
+2. **网易云免参数原生只读内存 + 窗口标题/UIA**：仅使用新鲜采样的真实播放状态与时间轴。
+3. **QQ 音乐本地只读管道**：使用真实的播放状态、进度与歌词。
+4. **16+ 常见桌面播放器窗口标题降级**：过滤空闲/非播放窗口标题，并通过 Windows Core Audio WASAPI 真实探测进程音频活跃状态；无法确认正在播放音频时诚实上报 `playing=false`，无真实时间轴时不伪造递增进度或跳转能力。降级通道可用且无曲目时维持正常就绪待机（`mediaMode="live"`），不再误报「音乐模块不可用」。
 
 `src/sources.cpp` 支持全部/指定播放器、独立浏览器开关、排除列表与旧版 `AllowedSources` 迁移。`SelectedSources` 按基线以数组写入文件，管道 `update` 接收数组，`state.settings` 适配 Go 的分号文本读取方式。切换来源规则后重新选择会话。`LocalFolders` 按设置顺序在本地目录内直接匹配 LRC，最后回退至 `Data/Lyrics`。增删目录不必切歌；不递归扫描、不索引曲库。
 

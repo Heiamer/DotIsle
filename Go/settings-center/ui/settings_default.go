@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -89,118 +88,5 @@ func updateChannelLocked(phase string) bool {
 
 // Channel state is acknowledged by the native updater, never guessed locally.
 func (a *App) aboutBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
-	s := &p.Scheme
-	version := stateString(a.State, stateString(a.State, "1.0.0", "version"), "bundleVersion")
-	u, _ := a.State["softwareUpdate"].(map[string]any)
-	phase := leafStr(u["phase"], "idle")
-	channel := stateString(a.State, "stable", "updateChannel")
-	locked := updateChannelLocked(phase)
-	settingCard(c, x, y, w, 236, s.Container).Label("关于点屿品牌卡片")
-	wordW := min(float32(220), w-80)
-	drawWordmark(c, x+(w-wordW)/2, y+26, wordW, 112, s.OnSurface)
-	CenteredText(c, "版本 "+version, x+24, y+151, w-48, 24, 14, s.OnSurfaceVariant, false)
-	CenteredText(c, "界面字体 · Segoe UI Variable / Noto Sans SC", x+24, y+192, w-48, 20, 12, s.OnSurfaceVariant, false)
-	Button(c, p, "查看本版更新内容", x+w-142, y+184, 118, 34, "本次更新", "", true, a.releaseVersion() != "", a.openInstalledNotes)
-	y += 252
-	settingCard(c, x, y, w, 140, s.Container)
-	Label(c, "更新渠道", x+24, y+17, 14, s.OnSurface, true, w-48)
-	options := []struct{ title, value string }{{"正式版", "stable"}, {"测试版", "beta"}}
-	for i, option := range options {
-		cw := (w - 56) / 2
-		bg, fg := s.High, s.OnSurfaceVariant
-		if channel == option.value {
-			bg, fg = s.SecondaryContainer, s.OnSurface
-		}
-		button := ui.ButtonBase(c).Absolute().Left(x + 24 + float32(i)*(cw+8)).Top(y + 48).Width(cw).Height(40).
-			Radius(12).Background(Col(bg)).Label("更新渠道" + option.title).Disabled(locked).Cursor(ui.CursorPointer)
-		if channel == option.value {
-			button.Border(1, Col(s.Primary))
-		}
-		hoverLayer(&button, Col(bg), s.OnSurface, !locked)
-		if !locked && channel != option.value && button.Clicked() {
-			a.command("updateChannel", option.value)
-		}
-		button.Children(func() { CenteredText(c, option.title, 0, 0, cw, 40, 13, fg, channel == option.value) })
-	}
-	detail := "默认渠道 · 获取稳定的正式版本"
-	if channel == "beta" {
-		detail = "提前获取测试版本，也接收后续正式版"
-	}
-	if locked {
-		detail = "当前更新任务完成或取消后可切换渠道"
-	}
-	Label(c, detail, x+24, y+106, 12, s.OnSurfaceVariant, false, w-48)
-	y += 156
-	settingCard(c, x, y, w, 132, s.Container)
-	Label(c, "更新源", x+24, y+17, 14, s.OnSurface, true, w-48)
-	source := stateString(a.State, "gitcode", "updateSource")
-	// 仅公开展示 GitCode 与 GitHub；Gitee 保留在后端作为内置测试源，不在 UI 中显示。
-	sourceIDs := []string{"gitcode", "github"}
-	selected := 0
-	for i, id := range sourceIDs {
-		if source == id {
-			selected = i
-		}
-	}
-	SegmentedKeyed(c, p, "software-update-source", x+24, y+46, w-48, []string{"GITCODE", "GITHUB"}, selected, func(i int) {
-		if !locked && a.Connected && sourceIDs[i] != source {
-			a.command("updateSource", sourceIDs[i])
-		}
-	})
-	sourceDetail := "优先使用所选源，连接失败时自动切换 · 默认 GITCODE"
-	if locked {
-		sourceDetail = "当前更新任务完成或取消后可切换更新源"
-	}
-	Label(c, sourceDetail, x+24, y+100, 12, s.OnSurfaceVariant, false, w-48)
-	y += 148
-	settingCard(c, x, y, w, 204, s.Container)
-	title, ink := leafUpdateStatus(phase), s.OnSurface
-	if v := leafStr(u["version"], ""); v != "" && phase != "idle" {
-		title += "  " + v
-	}
-	if phase == "failed" {
-		ink = s.Error
-	}
-	Label(c, title, x+24, y+20, 18, ink, true, w-48)
-	message := leafStr(u["message"], "检查此渠道可用的新版本")
-	if message == "" {
-		message = "检查此渠道可用的新版本"
-	}
-	progressY := y + 103
-	if phase == "downloading" {
-		received, _ := stateFloat(u, "receivedBytes")
-		total, _ := stateFloat(u, "totalBytes")
-		message = fmt.Sprintf("已下载 %.1f MB", received/1048576)
-		if total > 0 {
-			message += fmt.Sprintf(" / %.1f MB", total/1048576)
-			progressLine(c, p, x+24, progressY, w-48, received/total)
-		} else {
-			Label(c, "总大小未知", x+24, progressY-4, 11, s.OnSurfaceVariant, false, w-48)
-		}
-	} else if phase == "ready" || phase == "completed" {
-		progressLine(c, p, x+24, progressY, w-48, 1)
-	}
-	Label(c, message, x+24, y+58, 12, s.OnSurfaceVariant, false, w-48)
-	if label, command := leafUpdateAction(phase); command != "" {
-		if command == "updateReview" && a.updateReviewLoading {
-			label = "正在读取…"
-		}
-		Button(c, p, "更新"+command, x+24, y+140, 164, 40, label, "", false, a.Connected && !a.updateReviewLoading, func() {
-			if command == "updateReview" {
-				a.openUpdateReview()
-			} else {
-				a.command(command, nil)
-			}
-		})
-		if phase == "ready" {
-			Button(c, p, "取消就绪的更新", x+200, y+140, 100, 40, "取消", "", true, true, func() { a.command("updateCancel", nil) })
-		}
-	} else {
-		Label(c, "正在处理，请稍候…", x+24, y+152, 12, s.OnSurfaceVariant, false, w-48)
-	}
-	y += 220
-	settingCard(c, x, y, w, 88, s.Container)
-	on := a.leafBool("AutoCheckUpdatesEnabled", true)
-	ToggleRow(c, p, "自动检查更新", x+24, y+8, w-48, "自动检查更新", "后台检查，下载和安装由你确认", on, func() { a.pushNative("AutoCheckUpdatesEnabled", !on) })
-	return y + 104
+	return a.aboutNeoSwissBody(c, p, x, y, w)
 }

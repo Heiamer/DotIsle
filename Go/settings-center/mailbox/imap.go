@@ -31,10 +31,13 @@ type Message struct {
 	UID           uint32
 	Subject, From string
 	Date          time.Time
+	Unread        bool
+	Flagged       bool
 }
 type Inbox struct {
-	Validity uint32
-	Messages []Message
+	Validity    uint32
+	Messages    []Message
+	UnreadCount int
 }
 
 func Validate(account Account) (Account, error) {
@@ -55,6 +58,14 @@ func Validate(account Account) (Account, error) {
 			account.Server = "imap.126.com"
 		case "gmail.com":
 			account.Server = "imap.gmail.com"
+		case "outlook.com", "hotmail.com", "live.com", "msn.com":
+			account.Server = "outlook.office365.com"
+		case "icloud.com", "me.com", "mac.com":
+			account.Server = "imap.mail.me.com"
+		case "sina.com", "sina.cn":
+			account.Server = "imap.sina.com"
+		case "aliyun.com":
+			account.Server = "imap.aliyun.com"
 		default:
 			return Account{}, errors.New("请填写服务商提供的 IMAP 服务器域名")
 		}
@@ -116,7 +127,7 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 	}
 	var ids imap.SeqSet
 	ids.AddRange(start, data.NumMessages)
-	rows, err := c.Fetch(ids, &imap.FetchOptions{UID: true, Envelope: true, InternalDate: true}).Collect()
+	rows, err := c.Fetch(ids, &imap.FetchOptions{UID: true, Flags: true, Envelope: true, InternalDate: true}).Collect()
 	if err != nil {
 		return Inbox{}, errors.New("无法读取最近邮件")
 	}
@@ -131,10 +142,101 @@ func readRecent(c *imapclient.Client) (Inbox, error) {
 				name = from[0].Name + " <" + name + ">"
 			}
 		}
-		out.Messages = append(out.Messages, Message{UID: uint32(row.UID), Subject: clean(row.Envelope.Subject, 180), From: clean(name, 180), Date: row.InternalDate})
+		seen, flagged := false, false
+		for _, fl := range row.Flags {
+			if fl == imap.FlagSeen {
+				seen = true
+			} else if fl == imap.FlagFlagged {
+				flagged = true
+			}
+		}
+		unread := !seen
+		if unread {
+			out.UnreadCount++
+		}
+		out.Messages = append(out.Messages, Message{
+			UID:     uint32(row.UID),
+			Subject: clean(row.Envelope.Subject, 180),
+			From:    clean(name, 180),
+			Date:    row.InternalDate,
+			Unread:  unread,
+			Flagged: flagged,
+		})
 	}
 	sort.Slice(out.Messages, func(i, j int) bool { return out.Messages[i].UID > out.Messages[j].UID })
 	return out, nil
+}
+
+// SetSeen 仅在用户主动点击「标为已读 / 标为未读」时显式更新单封邮件的 \Seen 标志。
+func SetSeen(ctx context.Context, account Account, validity, uid uint32, seen bool) error {
+	return storeFlag(ctx, account, validity, uid, imap.FlagSeen, seen)
+}
+
+// SetFlagged 仅在用户主动点击「星标 / 取消星标」时显式更新单封邮件的 \Flagged 标志。
+func SetFlagged(ctx context.Context, account Account, validity, uid uint32, flagged bool) error {
+	return storeFlag(ctx, account, validity, uid, imap.FlagFlagged, flagged)
+}
+
+func storeFlag(ctx context.Context, account Account, validity, uid uint32, flag imap.Flag, add bool) error {
+	if validity == 0 || uid == 0 {
+		return errors.New("请刷新收件箱后重试")
+	}
+	c, close, err := connect(ctx, account)
+	if err != nil {
+		return err
+	}
+	defer close()
+	return storeFlagClient(c, validity, uid, flag, add)
+}
+
+func storeFlagClient(c *imapclient.Client, validity, uid uint32, flag imap.Flag, add bool) error {
+	if validity == 0 || uid == 0 {
+		return errors.New("请刷新收件箱后重试")
+	}
+	data, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: false}).Wait()
+	if err != nil || data.UIDValidity != validity {
+		return errors.New("收件箱已变化，请刷新")
+	}
+	op := imap.StoreFlagsDel
+	if add {
+		op = imap.StoreFlagsAdd
+	}
+	if err := c.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{
+		Op:     op,
+		Silent: true,
+		Flags:  []imap.Flag{flag},
+	}, nil).Close(); err != nil {
+		return errors.New("更新邮件状态失败")
+	}
+	return nil
+}
+
+// WebmailURL 返回常用邮箱对应的网页版收件箱入口，便于一键跳转回复。
+func WebmailURL(address string) string {
+	_, domain, ok := strings.Cut(strings.ToLower(strings.TrimSpace(address)), "@")
+	if !ok {
+		return ""
+	}
+	switch domain {
+	case "qq.com", "foxmail.com":
+		return "https://mail.qq.com/"
+	case "163.com":
+		return "https://mail.163.com/"
+	case "126.com":
+		return "https://mail.126.com/"
+	case "gmail.com":
+		return "https://mail.google.com/"
+	case "outlook.com", "hotmail.com", "live.com", "msn.com":
+		return "https://outlook.live.com/mail/"
+	case "icloud.com", "me.com", "mac.com":
+		return "https://www.icloud.com/mail/"
+	case "sina.com", "sina.cn":
+		return "https://mail.sina.com.cn/"
+	case "aliyun.com":
+		return "https://mail.aliyun.com/"
+	default:
+		return ""
+	}
 }
 
 func Body(ctx context.Context, account Account, validity uint32, uid uint32) (string, error) {
