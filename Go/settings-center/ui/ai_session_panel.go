@@ -34,8 +34,16 @@ func (a *App) saveAiSessionConfig(cfg prefs.AiSessionMonitorSettings) {
 }
 
 func (a *App) liveAiSessions() []map[string]any {
-	raw, ok := a.State["aiSessions"].([]any)
-	if !ok {
+	if a.State == nil {
+		return []map[string]any{}
+	}
+	var raw []any
+	switch v := a.State["aiSessions"].(type) {
+	case map[string]any:
+		raw, _ = v["sessions"].([]any)
+	case []any:
+		raw = v
+	default:
 		if m, ok := a.State["aiSessionState"].(map[string]any); ok {
 			raw, _ = m["sessions"].([]any)
 		}

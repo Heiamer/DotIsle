@@ -3,10 +3,10 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
+	"dotisle/settings/i18n"
 	"dotisle/settings/island"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -43,7 +43,7 @@ func (a *App) pickBackgroundImage() {
 		return
 	}
 	if err := a.importBackground(path); err != nil {
-		a.pushToast(fmt.Sprintf("背景导入失败：%v", err))
+		a.pushToast(i18n.Tf("center.toast.bg_import_failed", err))
 	}
 }
 
@@ -103,6 +103,9 @@ func (a *App) setLocalLyricFolders(folders []string) {
 
 // pickModuleDLL stages a replacement module DLL (platform::choose_module flow).
 func (a *App) pickModuleDLL(id string) {
+	if !a.moduleManagementEnabled() {
+		return
+	}
 	path := openFileDialog(a.Win.NativeHandle(), "选择替换 DLL（"+id+"）", filterModuleDLL, "")
 	if path == "" {
 		return
@@ -201,6 +204,7 @@ func (a *App) toastView(c *ui.Context, p *Palette) {
 
 // pushToast records a transient message for the next frame and schedules auto-clear.
 func (a *App) pushToast(msg string) {
+	msg = i18n.Tr(msg)
 	now := time.Now()
 	a.toast = msg
 	a.toastAt = now

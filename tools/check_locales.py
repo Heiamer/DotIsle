@@ -26,12 +26,57 @@ PLACEHOLDER_RE = re.compile(
 REQUIRED_LOCALES = ("zh-CN", "en-US")
 
 
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+GO_UI_CALL_RE = re.compile(
+    r"\b(heading60|label60|pushToast|i18n\.Tr|i18n\.Trf)\s*\(\s*"
+    r"(?:[a-zA-Z_][a-zA-Z0-9_]*\s*,\s*)?"
+    r'"((?:[^"\\]|\\.)*)"'
+)
+GO_UI_KEY_RE = re.compile(r'\bi18n\.(?:T|Tf)\s*\(\s*"([^"]+)"')
+CPP_TR_KEY_RE = re.compile(r'\bi18n::tr(?:Format)?\s*\(\s*"([^"]+)"')
+
+
+def _strip_line_comments(text: str) -> str:
+    cleaned: list[str] = []
+    for line in text.splitlines():
+        in_str = False
+        esc = False
+        cut = len(line)
+        for i, ch in enumerate(line):
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+            elif not in_str and ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                cut = i
+                break
+        cleaned.append(line[:cut])
+    return "\n".join(cleaned)
+
+
 def load_catalog(path: Path) -> tuple[dict[str, str], list[str]]:
     errors: list[str] = []
+    dup_keys: list[str] = []
+
+    def detect_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj: dict[str, object] = {}
+        for k, v in pairs:
+            if k in obj:
+                dup_keys.append(k)
+            obj[k] = v
+        return obj
+
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=detect_duplicates)
     except Exception as exc:
         return {}, [f"{path.name}: invalid JSON ({exc})"]
+
+    for dup in dup_keys:
+        errors.append(f"{path.name}: duplicate key {dup!r}")
 
     if not isinstance(raw, dict):
         return {}, [f"{path.name}: root must be a JSON object"]
@@ -49,6 +94,47 @@ def load_catalog(path: Path) -> tuple[dict[str, str], list[str]]:
             continue
         catalog[k] = v
     return catalog, errors
+
+
+def check_source_mappings(repo_root: Path, base: dict[str, str]) -> list[str]:
+    errors: list[str] = []
+    base_keys = set(base.keys())
+    base_values = set(base.values())
+
+    go_ui_dir = repo_root / "Go" / "settings-center" / "ui"
+    if go_ui_dir.is_dir():
+        for path in sorted(go_ui_dir.glob("*.go")):
+            if path.name.endswith("_test.go"):
+                continue
+            cleaned = _strip_line_comments(path.read_text(encoding="utf-8"))
+            for m in GO_UI_KEY_RE.finditer(cleaned):
+                key = m.group(1)
+                if key not in base_keys:
+                    line_no = cleaned[: m.start()].count("\n") + 1
+                    errors.append(f"{path.relative_to(repo_root)}:{line_no}: missing i18n key {key!r}")
+            for m in GO_UI_CALL_RE.finditer(cleaned):
+                fn, lit = m.group(1), m.group(2)
+                try:
+                    val = json.loads(f'"{lit}"')
+                except Exception:
+                    val = lit
+                if CJK_RE.search(val) and val not in base_values:
+                    line_no = cleaned[: m.start()].count("\n") + 1
+                    errors.append(f"{path.relative_to(repo_root)}:{line_no}: unmapped CJK literal in {fn}: {val!r}")
+
+    cpp_src_dir = repo_root / "Cpp" / "island-core" / "src"
+    if cpp_src_dir.is_dir():
+        for path in sorted(cpp_src_dir.rglob("*")):
+            if path.suffix not in (".cpp", ".h", ".hpp"):
+                continue
+            cleaned = _strip_line_comments(path.read_text(encoding="utf-8", errors="ignore"))
+            for m in CPP_TR_KEY_RE.finditer(cleaned):
+                key = m.group(1)
+                if key not in base_keys:
+                    line_no = cleaned[: m.start()].count("\n") + 1
+                    errors.append(f"{path.relative_to(repo_root)}:{line_no}: missing C++ i18n key {key!r}")
+
+    return errors
 
 
 def extract_placeholders(value: str) -> Counter[str]:
@@ -111,6 +197,8 @@ def main() -> int:
                 errors.append(
                     f"Placeholder mismatch for key {key!r}: {base_name}={dict(p_base)} vs {name}={dict(p_other)}"
                 )
+
+    errors.extend(check_source_mappings(repo_root, base))
 
     if errors:
         for err in errors:

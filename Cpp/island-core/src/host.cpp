@@ -856,6 +856,7 @@ struct Host {
     static constexpr UINT trayMessage = WM_APP + 50;
     static constexpr UINT textScaleChanged = WM_APP + 60;
     NOTIFYICONDATAW icon{};
+    uint64_t lastTrayLocaleGen = 0;
     UINT trayCreated = RegisterWindowMessageW(L"TaskbarCreated");
     bool demoDual = false, hovering = false;
     Clock::time_point hoverLeaveAt{}, edgeEnterAt{}, edgeLeaveAt{}, pagerScrolledAt{}, hoverEnterAt{};
@@ -2554,7 +2555,18 @@ struct Host {
         request->image.set_value(std::move(png));
     }
 
+    void refreshTrayTooltip(bool force = false) {
+        if (!icon.hWnd) return;
+        const uint64_t gen = i18n::localeGeneration();
+        if (!force && gen == lastTrayLocaleGen) return;
+        const auto tip = i18n::tr("island.a11y.appTitle", L"点屿 · DotIsle");
+        wcsncpy_s(icon.szTip, ARRAYSIZE(icon.szTip), tip.c_str(), _TRUNCATE);
+        lastTrayLocaleGen = gen;
+        Shell_NotifyIconW(NIM_MODIFY, &icon);
+    }
+
     void refreshActivity(bool animate) {
+        refreshTrayTooltip();
         auto next = settings.activity.load();
         if (!next) return;
         auto old = frame.activity;
@@ -3798,7 +3810,12 @@ struct Host {
         auto host = reinterpret_cast<Host*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (host) {
             if (message == host->trayCreated) {
-                if (host->icon.hWnd) Shell_NotifyIconW(NIM_ADD, &host->icon);
+                if (host->icon.hWnd) {
+                    const auto tip = i18n::tr("island.a11y.appTitle", L"点屿 · DotIsle");
+                    wcsncpy_s(host->icon.szTip, ARRAYSIZE(host->icon.szTip), tip.c_str(), _TRUNCATE);
+                    host->lastTrayLocaleGen = i18n::localeGeneration();
+                    Shell_NotifyIconW(NIM_ADD, &host->icon);
+                }
                 // Explorer 重启后自动重挂任务栏宿主
                 host->taskbar.clear();
                 host->invalidateTaskbarCache();
@@ -4373,6 +4390,7 @@ struct Host {
             icon.hIcon = trayIcon ? trayIcon.get() : LoadIconW(nullptr, IDI_APPLICATION);
             const auto tip = i18n::tr("island.a11y.appTitle", L"点屿 · DotIsle");
             wcsncpy_s(icon.szTip, ARRAYSIZE(icon.szTip), tip.c_str(), _TRUNCATE);
+            lastTrayLocaleGen = i18n::localeGeneration();
             Shell_NotifyIconW(NIM_ADD, &icon);
         }
         frame.live = settings.live.load();

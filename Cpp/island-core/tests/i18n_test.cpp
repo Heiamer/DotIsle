@@ -428,6 +428,19 @@ void testCoreDynamicModulesEnUsAndZhCn() {
     EXPECT(island::i18n::tr("island.clipboard.kind.files") == L"\u6587\u4ef6");
     EXPECT(island::i18n::tr("island.shelf.type.folder") == L"\u6587\u4ef6\u5939");
     EXPECT(island::i18n::tr("island.media.idle") == L"\u6682\u65e0\u64ad\u653e");
+    EXPECT(island::i18n::tr("updater.err_copy_updater", L"") != L"");
+    const auto zhTitle = island::i18n::tr("island.a11y.appTitle", L"");
+    EXPECT(!zhTitle.empty());
+
+    // 3. Switching back to en-US bumps localeGeneration and translates tray tooltip & updater key.
+    const auto zhGen = island::i18n::localeGeneration();
+    island::i18n::setLanguage("en-US");
+    EXPECT(island::i18n::localeGeneration() > zhGen);
+    const auto enTitle = island::i18n::tr("island.a11y.appTitle", L"");
+    EXPECT(!enTitle.empty() && enTitle != zhTitle);
+    const auto enCopyErr = island::i18n::tr("updater.err_copy_updater", L"");
+    EXPECT(!enCopyErr.empty() && !hasCjkCodePoint(enCopyErr));
+
     island::i18n::setSystemLocaleOverrideForTest("");
 }
 

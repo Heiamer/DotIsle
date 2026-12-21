@@ -327,3 +327,75 @@ func TestMigrateLegacySettingsFileBOMNullAndOverviewWidgets(t *testing.T) {
 		}
 	})
 }
+
+func TestSaveAndReadLanguageSetting(t *testing.T) {
+	t.Run("CleanInstallInitializesFromDefaults", func(t *testing.T) {
+		dir := t.TempDir()
+		if lang, ok := ReadLanguageSetting(dir); ok || lang != "" {
+			t.Fatalf("missing file ReadLanguageSetting = (%q, %v), want (\"\", false)", lang, ok)
+		}
+		if err := SaveLanguageSetting(dir, "en-US"); err != nil {
+			t.Fatalf("SaveLanguageSetting on missing file: %v", err)
+		}
+		gotLang, ok := ReadLanguageSetting(dir)
+		if !ok || gotLang != "en-US" {
+			t.Fatalf("ReadLanguageSetting = (%q, %v), want (\"en-US\", true)", gotLang, ok)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("unmarshal written settings.json: %v", err)
+		}
+		if parsed["Language"] != "en-US" {
+			t.Fatalf("Language = %#v, want en-US", parsed["Language"])
+		}
+		if _, hasTheme := parsed["SettingsTheme"]; !hasTheme {
+			t.Fatal("expected clean-install settings.json to be seeded from DefaultIslandSettingsMap()")
+		}
+	})
+
+	t.Run("ExistingValidPreservesOtherKeys", func(t *testing.T) {
+		dir := t.TempDir()
+		settingsPath := filepath.Join(dir, "settings.json")
+		initial := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"Language":"zh-CN","WeatherCity":"Shanghai","CustomKey":42}`)...)
+		if err := os.WriteFile(settingsPath, initial, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveLanguageSetting(dir, "en-US"); err != nil {
+			t.Fatalf("SaveLanguageSetting on existing file: %v", err)
+		}
+		raw, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed["Language"] != "en-US" || parsed["WeatherCity"] != "Shanghai" || parsed["CustomKey"] != float64(42) {
+			t.Fatalf("unexpected settings.json after language update: %#v", parsed)
+		}
+	})
+
+	t.Run("CorruptedFileUntouched", func(t *testing.T) {
+		dir := t.TempDir()
+		settingsPath := filepath.Join(dir, "settings.json")
+		orig := []byte(`{"Language": broken json`)
+		if err := os.WriteFile(settingsPath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveLanguageSetting(dir, "en-US"); err == nil {
+			t.Fatal("expected error when settings.json is corrupted")
+		}
+		got, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(orig) {
+			t.Fatalf("corrupted settings.json was modified: got %q, want %q", got, orig)
+		}
+	})
+}

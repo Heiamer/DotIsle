@@ -142,6 +142,37 @@ func TestProjectSnapshotHandlesNilAndPartialSettings(t *testing.T) {
 	}
 }
 
+func TestProjectSnapshotPreservesReducedMotionSnakeAndCamelKeys(t *testing.T) {
+	// 1. snake_case reduced_motion only
+	snakeOnly := ProjectSnapshot(map[string]any{
+		"settings": map[string]any{
+			"persistent": map[string]any{
+				"reduced_motion": true,
+				"heavyBlob":      "drop",
+			},
+		},
+	})
+	gotSnake := snakeOnly["settings"].(map[string]any)["persistent"].(map[string]any)
+	if len(gotSnake) != 1 || gotSnake["reduced_motion"] != true {
+		t.Fatalf("snake_case only persistent = %#v, want {reduced_motion: true}", gotSnake)
+	}
+
+	// 2. Both snake_case and camelCase present: preserve both so C++ keeps snake_case precedence.
+	both := ProjectSnapshot(map[string]any{
+		"settings": map[string]any{
+			"persistent": map[string]any{
+				"reduced_motion": true,
+				"reducedMotion":  false,
+				"unrelatedKey":   123,
+			},
+		},
+	})
+	gotBoth := both["settings"].(map[string]any)["persistent"].(map[string]any)
+	if len(gotBoth) != 2 || gotBoth["reduced_motion"] != true || gotBoth["reducedMotion"] != false {
+		t.Fatalf("both keys persistent = %#v, want {reduced_motion: true, reducedMotion: false}", gotBoth)
+	}
+}
+
 func TestAllowedWidgetCommandsAndRouting(t *testing.T) {
 	allAllowed := []string{
 		"widgetUpdate",
