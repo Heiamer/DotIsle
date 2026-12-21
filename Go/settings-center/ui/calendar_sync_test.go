@@ -3,7 +3,10 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -161,5 +164,93 @@ func TestCalendarPageCOUI17HeaderAndFormSubmit(t *testing.T) {
 
 	if gotCmd != "calendarSourceAdd" || gotPayload["name"] != "研发周会" || gotPayload["url"] != "https://cal.example.com/dev.ics" {
 		t.Fatalf("unexpected calendarSourceAdd dispatch: cmd=%q payload=%+v", gotCmd, gotPayload)
+	}
+}
+
+func TestEncodeWin32FileFilterWithEmbeddedNUL(t *testing.T) {
+	const specFilter = "ICS 文件 (*.ics)\x00*.ics\x00所有文件 (*.*)\x00*.*\x00\x00"
+	gotSpec := encodeWin32FileFilter(specFilter)
+	wantSpec := utf16.Encode([]rune(specFilter))
+	if !slices.Equal(gotSpec, wantSpec) {
+		t.Fatalf("encodeWin32FileFilter(spec) mismatch:\n got=%v\nwant=%v", gotSpec, wantSpec)
+	}
+	if len(gotSpec) < 2 || gotSpec[len(gotSpec)-1] != 0 || gotSpec[len(gotSpec)-2] != 0 {
+		t.Fatalf("expected double-NUL terminator, got tail %v", gotSpec[max(0, len(gotSpec)-2):])
+	}
+
+	gotActual := encodeWin32FileFilter(calendarIcsFileFilter)
+	wantActual := utf16.Encode([]rune(calendarIcsFileFilter))
+	if !slices.Equal(gotActual, wantActual) {
+		t.Fatalf("encodeWin32FileFilter(calendarIcsFileFilter) mismatch:\n got=%v\nwant=%v", gotActual, wantActual)
+	}
+	if len(gotActual) < 2 || gotActual[len(gotActual)-1] != 0 || gotActual[len(gotActual)-2] != 0 {
+		t.Fatalf("expected double-NUL terminator for calendarIcsFileFilter")
+	}
+
+	// 单 NUL 结尾与无 NUL 结尾均应自动补齐为双 0x0000
+	singleNul := encodeWin32FileFilter("ICS 文件 (*.ics)\x00*.ics\x00")
+	wantSingle := utf16.Encode([]rune("ICS 文件 (*.ics)\x00*.ics\x00\x00"))
+	if !slices.Equal(singleNul, wantSingle) {
+		t.Fatalf("single-NUL normalization mismatch: got=%v want=%v", singleNul, wantSingle)
+	}
+
+	noNul := encodeWin32FileFilter("ICS 文件 (*.ics)\x00*.ics")
+	wantNoNul := utf16.Encode([]rune("ICS 文件 (*.ics)\x00*.ics\x00\x00"))
+	if !slices.Equal(noNul, wantNoNul) {
+		t.Fatalf("no-NUL normalization mismatch: got=%v want=%v", noNul, wantNoNul)
+	}
+
+	// 空字符串应返回双 0x0000，确保 &filter[0] 永不越界
+	empty := encodeWin32FileFilter("")
+	if !slices.Equal(empty, []uint16{0, 0}) {
+		t.Fatalf("empty filter mismatch: got=%v want=[0 0]", empty)
+	}
+}
+
+func TestStartAsyncRecoversPanicAndResetsCounter(t *testing.T) {
+	a := newTestApp(t)
+
+	// nil 任务应安全忽略且不递增计数
+	a.startAsync(nil)
+	if got := a.asyncRequests.Load(); got != 0 {
+		t.Fatalf("expected asyncRequests=0 after nil task, got %d", got)
+	}
+
+	started := make(chan struct{})
+	a.startAsync(func() {
+		close(started)
+		panic("simulated syscall.StringToUTF16 NUL panic")
+	})
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for panicking async task to start")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for a.asyncRequests.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected asyncRequests to return to 0 after panic recovery, stuck at %d", a.asyncRequests.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 捕获 panic 后后续正常后台任务仍应正常工作
+	done := make(chan struct{})
+	a.startAsync(func() {
+		close(done)
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for follow-up async task")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for a.asyncRequests.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected asyncRequests to return to 0 after normal task, stuck at %d", a.asyncRequests.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
