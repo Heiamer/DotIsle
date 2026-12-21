@@ -5,6 +5,8 @@ package ui
 import (
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // Layout constants (center_layout.rs + views.rs), logical pixels.
@@ -109,11 +111,27 @@ func resolveSettingsDark(p *prefs.Preferences, settings map[string]any, settings
 
 // BuildPalette resolves the control center's own appearance and accent source.
 func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[string]any) Palette {
+	var sys ui.Preferences
+	if state != nil {
+		if osHigh, ok := state["systemHighContrast"].(bool); ok {
+			sys.HighContrast = osHigh
+		}
+		if osReduced, ok := state["systemReduceMotion"].(bool); ok {
+			sys.ReduceMotion = osReduced
+		}
+	}
+	return BuildPaletteWithPreferences(p, settings, state, sys)
+}
+
+// BuildPaletteWithPreferences resolves the control center's palette while OR-ing
+// OS accessibility preferences (HighContrast, ReduceMotion) with saved settings.
+func BuildPaletteWithPreferences(p *prefs.Preferences, settings map[string]any, state map[string]any, sys ui.Preferences) Palette {
 	dark := resolveSettingsDark(p, settings, state["settingsDark"])
 	high, _ := settings["DynamicColorHighContrast"].(bool)
+	high = high || sys.HighContrast
 	s := fallbackScheme(dark)
 	dynamic, _ := settings["ControlCenterDynamicColorEnabled"].(bool)
-	if dynamic {
+	if dynamic && !high {
 		s = pastelScheme(centerColorSeed(settings, state, dark), dark)
 	}
 	if high {
@@ -124,6 +142,7 @@ func BuildPalette(p *prefs.Preferences, settings map[string]any, state map[strin
 	if enabled, ok := settings["Animation"].(bool); ok {
 		reduced = !enabled
 	}
+	reduced = reduced || sys.ReduceMotion
 	return Palette{Scheme: s, Dark: dark, HighContrast: high, DynamicColor: dynamic, ReducedMotion: reduced, BackgroundProminent: s}
 }
 
