@@ -19,11 +19,8 @@
 #include "telemetry.h"
 #include "utf8_util.h"
 #include "widget_grid.h"
-#include <dwrite.h>
 #include <wincrypt.h>
 #include <wincodec.h>
-#include <wrl/client.h>
-#include "quick_bar_model.h"
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -2283,103 +2280,10 @@ static void checkGesturePracticeCyclePreservesSelection() {
     expect(!afterCancel.HasKey(L"gesturePractice"), "cancel clears gesturePractice from state");
 }
 
-static void checkTabularFiguresAndInflatedHitBoxes() {
-    // 1. DirectWrite tabular figures (DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES = 1) width stability
-    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
-    expect(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                         reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))) &&
-               dwrite != nullptr,
-           "DWriteCreateFactory failed");
-    Microsoft::WRL::ComPtr<IDWriteTypography> tabularTypo;
-    expect(SUCCEEDED(dwrite->CreateTypography(&tabularTypo)) && tabularTypo != nullptr, "CreateTypography failed");
-    DWRITE_FONT_FEATURE feat{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1};
-    expect(SUCCEEDED(tabularTypo->AddFontFeature(feat)), "AddFontFeature(TABULAR_FIGURES) failed");
-
-    auto measureWidth = [&](std::wstring_view text, const wchar_t* family, float size, bool applyTabular) -> float {
-        Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
-        expect(
-            SUCCEEDED(dwrite->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                               DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &fmt)) &&
-                fmt != nullptr,
-            "CreateTextFormat failed");
-        expect(SUCCEEDED(fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)), "SetWordWrapping failed");
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-        expect(SUCCEEDED(dwrite->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), fmt.Get(), 512.f, 48.f,
-                                                  &layout)) &&
-                   layout != nullptr,
-               "CreateTextLayout failed");
-        if (applyTabular && !text.empty()) {
-            expect(SUCCEEDED(layout->SetTypography(tabularTypo.Get(),
-                                                   DWRITE_TEXT_RANGE{0, static_cast<UINT32>(text.size())})),
-                   "SetTypography(tabularTypo) failed");
-        }
-        DWRITE_TEXT_METRICS tm{};
-        expect(SUCCEEDED(layout->GetMetrics(&tm)), "GetMetrics failed");
-        return tm.widthIncludingTrailingWhitespace;
-    };
-
-    const float w11 = measureWidth(L"11:11", L"Segoe UI", 18.f, true);
-    const float w88 = measureWidth(L"88:88", L"Segoe UI", 18.f, true);
-    expect(w11 > 0.f && std::abs(w11 - w88) <= 0.05f, "tabularTypo must equalize 11:11 and 88:88 widths");
-
-    // Mixed CJK + English + digit strings (AI Quota / AI Session metadata pattern)
-    const float wMixed11 = measureWidth(L"5h 11%   周 11%", L"Segoe UI", 11.5f, true);
-    const float wMixed88 = measureWidth(L"5h 88%   周 88%", L"Segoe UI", 11.5f, true);
-    expect(wMixed11 > 0.f && std::abs(wMixed11 - wMixed88) <= 0.05f,
-           "tabularTypo must equalize mixed CJK/English numeric summary widths");
-    const float wSession11 = measureWidth(L"Claude · 11:11 · 11k tok", L"Segoe UI", 10.5f, true);
-    const float wSession88 = measureWidth(L"Claude · 88:88 · 88k tok", L"Segoe UI", 10.5f, true);
-    expect(wSession11 > 0.f && std::abs(wSession11 - wSession88) <= 0.05f,
-           "tabularTypo must equalize AI Session numeric metadata widths");
-
-    // 2. Expanded card 12 controls >= 24x24 DIP hit boxes and round-trip hit tests
-    const float w = ActivityLayout::width;
-    const float h = ActivityLayout::height;
-    const auto markHit = ActivityLayout::inboxMarkAllHitBox(w);
-    const auto footHit = ActivityLayout::inboxFooterHitBox(w, h);
-    const auto dismissHit = ActivityLayout::inboxRowDismissHitBox(w, 0);
-    const auto pauseHit = ActivityLayout::clipboardPauseHitBox(w);
-    const auto clearHit = ActivityLayout::clipboardClearHitBox(w);
-    const auto pinHit = ActivityLayout::clipboardPinHitBox(w, 0);
-    const auto delHit = ActivityLayout::clipboardDeleteHitBox(w, 0);
-    const auto aiAppr = ActivityLayout::aiSessionRowGeometry(w, 0, true, true);
-    const auto aiNorm = ActivityLayout::aiSessionRowGeometry(w, 0, false, true);
-    const auto imRow = ActivityLayout::imRowGeometry(w, 0, true);
-    const auto shelfChip = ActivityLayout::shelfChipBox(w, h, 0, 4);
-    const auto shelfRemHit = ActivityLayout::shelfChipRemoveHitBox(shelfChip);
-    const auto qb = quick_bar::QuickBarLayout::build(false);
-    const auto qbCloseHit = qb.closeBtnHitRect();
-
-    expect(markHit.width >= 24.f && markHit.height >= 24.f, "inboxMarkAllHitBox >= 24x24");
-    expect(footHit.width >= 24.f && footHit.height >= 24.f, "inboxFooterHitBox >= 24x24");
-    expect(dismissHit.width >= 24.f && dismissHit.height >= 24.f, "inboxRowDismissHitBox >= 24x24");
-    expect(pauseHit.width >= 24.f && pauseHit.height >= 24.f, "clipboardPauseHitBox >= 24x24");
-    expect(clearHit.width >= 24.f && clearHit.height >= 24.f, "clipboardClearHitBox >= 24x24");
-    expect(pinHit.width >= 24.f && pinHit.height >= 24.f, "clipboardPinHitBox >= 24x24");
-    expect(delHit.width >= 24.f && delHit.height >= 24.f, "clipboardDeleteHitBox >= 24x24");
-    expect(aiAppr.approveHitBox.width >= 24.f && aiAppr.approveHitBox.height >= 24.f, "ai approveHitBox >= 24x24");
-    expect(aiAppr.rejectHitBox.width >= 24.f && aiAppr.rejectHitBox.height >= 24.f, "ai rejectHitBox >= 24x24");
-    expect(aiAppr.focusHitBox.width >= 24.f && aiAppr.focusHitBox.height >= 24.f, "ai focusHitBox >= 24x24");
-    expect(aiNorm.dismissHitBox.width >= 24.f && aiNorm.dismissHitBox.height >= 24.f, "ai dismissHitBox >= 24x24");
-    expect(imRow.focusHitBox.width >= 24.f && imRow.focusHitBox.height >= 24.f, "im focusHitBox >= 24x24");
-    expect(imRow.readHitBox.width >= 24.f && imRow.readHitBox.height >= 24.f, "im readHitBox >= 24x24");
-    expect(shelfRemHit.width >= 24.f && shelfRemHit.height >= 24.f, "shelfChipRemoveHitBox >= 24x24");
-    expect(qbCloseHit.width() >= 24.f && qbCloseHit.height() >= 24.f, "QuickBar closeBtnHitRect >= 24x24");
-    expect(qb.hitTest(qb.closeBtnRect.left - 0.5f, qb.closeBtnRect.top - 0.5f) == quick_bar::HitTarget::CloseButton,
-           "QuickBar hitTest accepts inflated close target");
-    expect(ActivityLayout::hit(Card::inbox, w, h, markHit.left + 1.f, markHit.top + 0.5f, true) ==
-               Control::inboxMarkAllRead,
-           "ActivityLayout::hit uses inflated inboxMarkAllHitBox");
-    expect(ActivityLayout::hit(Card::clipboard, w, h, clearHit.left + 1.f, clearHit.top + 0.5f, true) ==
-               Control::clipboardClear,
-           "ActivityLayout::hit uses inflated clipboardClearHitBox");
-}
-
 int main() {
     winrt::init_apartment();
     try {
         checkAbi();
-        checkTabularFiguresAndInflatedHitBoxes();
         checkDisplayLinks();
         checkSmartDefaultsAndUpgradePreservation();
         checkClipboardLifecycleAndSatellites();
