@@ -1,9 +1,9 @@
 #include "file_shelf.h"
 #include <shellapi.h>
-#include <shlobj.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <cwctype>
 #include <set>
@@ -59,22 +59,30 @@ bool containsDangerousChars(View path) {
     return false;
 }
 
+struct DropFilesHeader {
+    DWORD pFiles;
+    POINT pt;
+    BOOL fNC;
+    BOOL fWide;
+};
+static_assert(sizeof(DropFilesHeader) == 20);
+
 HGLOBAL buildHDropGlobal(const std::vector<Text>& paths) {
     size_t totalChars = 1; // Final terminating NUL
     for (const auto& p : paths) {
         totalChars += p.size() + 1;
     }
-    const size_t totalBytes = sizeof(DROPFILES) + totalChars * sizeof(wchar_t);
+    const size_t totalBytes = sizeof(DropFilesHeader) + totalChars * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, totalBytes);
     if (!hMem) return nullptr;
-    auto* df = static_cast<DROPFILES*>(GlobalLock(hMem));
+    auto* df = static_cast<DropFilesHeader*>(GlobalLock(hMem));
     if (!df) {
         GlobalFree(hMem);
         return nullptr;
     }
-    df->pFiles = sizeof(DROPFILES);
+    df->pFiles = sizeof(DropFilesHeader);
     df->fWide = TRUE;
-    auto* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(df) + sizeof(DROPFILES));
+    auto* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(df) + sizeof(DropFilesHeader));
     for (const auto& p : paths) {
         std::memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
         dst += p.size() + 1;

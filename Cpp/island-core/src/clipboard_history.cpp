@@ -1,6 +1,7 @@
 #include "clipboard_history.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <cwctype>
 #include <set>
@@ -72,10 +73,12 @@ bool ClipboardHistory::isCurrentClipboardSensitive() {
             if (hData) {
                 const auto* flagPtr = static_cast<const DWORD*>(GlobalLock(hData));
                 DWORD allowValue = 1;
-                if (flagPtr && GlobalSize(hData) >= sizeof(DWORD)) {
-                    allowValue = *flagPtr;
+                if (flagPtr) {
+                    if (GlobalSize(hData) >= sizeof(DWORD)) {
+                        allowValue = *flagPtr;
+                    }
+                    GlobalUnlock(hData);
                 }
-                GlobalUnlock(hData);
                 if (allowValue == 0) return true;
             }
             continue;

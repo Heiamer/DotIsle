@@ -6,6 +6,7 @@
 #include <mutex>
 #include <deque>
 #include <future>
+#include <vector>
 #include "activity.h"
 #include "music.h"
 

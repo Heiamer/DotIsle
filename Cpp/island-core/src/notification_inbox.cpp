@@ -1,6 +1,7 @@
 #include "notification_inbox.h"
 #include "activation.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace island {
