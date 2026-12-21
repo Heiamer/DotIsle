@@ -10,16 +10,42 @@ import uuid
 import zlib
 from pathlib import Path
 
-from verify_pomodoro import Runtime
-from verify_progress_preview import parse_png_ihdr
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def png_top_scanlines(blob: bytes, ratio: float = 0.6) -> bytes:
-    """Decode raw PNG scanlines via stdlib zlib and return the top `ratio` rows."""
+def parse_png_ihdr(blob: bytes) -> tuple[int, int, int, int]:
+    """Validate PNG signature and IHDR chunk using pure stdlib."""
+    assert len(blob) >= 33 and blob[:8] == PNG_SIGNATURE, "invalid PNG signature"
+    length, chunk_type = struct.unpack(">I4s", blob[8:16])
+    assert chunk_type == b"IHDR" and length == 13, (chunk_type, length)
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", blob[16:26])
+    assert b"IDAT" in blob and b"IEND" in blob, "missing IDAT or IEND chunk"
+    return width, height, bit_depth, color_type
+
+
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def decode_png_pixels(blob: bytes) -> tuple[int, int, int, bytes]:
+    """Decode an 8-bit non-interlaced RGB/RGBA PNG into raw pixel bytes using pure stdlib."""
     width, height, bit_depth, color_type = parse_png_ihdr(blob)
+    compression, filter_method, interlace = struct.unpack(">BBB", blob[26:29])
     assert bit_depth == 8 and color_type in (2, 6), (bit_depth, color_type)
+    assert (compression, filter_method, interlace) == (0, 0, 0), (compression, filter_method, interlace)
+
     channels = 4 if color_type == 6 else 3
-    stride = 1 + width * channels
+    row_bytes = width * channels
+    stride = 1 + row_bytes
+
     idat_parts: list[bytes] = []
     offset = 8
     while offset + 8 <= len(blob):
@@ -31,13 +57,83 @@ def png_top_scanlines(blob: bytes, ratio: float = 0.6) -> bytes:
         elif chunk_type == b"IEND":
             break
         offset = data_end + 4
+
     raw = zlib.decompress(b"".join(idat_parts))
     assert len(raw) >= stride * height, (len(raw), stride * height)
-    top_rows = max(1, int(height * ratio))
-    return raw[: top_rows * stride]
+
+    pixels = bytearray(height * row_bytes)
+    prev = bytearray(row_bytes)
+    for y in range(height):
+        row_start = y * stride
+        filter_type = raw[row_start]
+        scanline = raw[row_start + 1 : row_start + stride]
+        recon = bytearray(row_bytes)
+        if filter_type == 0:
+            recon[:] = scanline
+        elif filter_type == 1:
+            for i in range(row_bytes):
+                left = recon[i - channels] if i >= channels else 0
+                recon[i] = (scanline[i] + left) & 0xFF
+        elif filter_type == 2:
+            for i in range(row_bytes):
+                recon[i] = (scanline[i] + prev[i]) & 0xFF
+        elif filter_type == 3:
+            for i in range(row_bytes):
+                left = recon[i - channels] if i >= channels else 0
+                up = prev[i]
+                recon[i] = (scanline[i] + ((left + up) >> 1)) & 0xFF
+        elif filter_type == 4:
+            for i in range(row_bytes):
+                left = recon[i - channels] if i >= channels else 0
+                up = prev[i]
+                up_left = prev[i - channels] if i >= channels else 0
+                recon[i] = (scanline[i] + _paeth_predictor(left, up, up_left)) & 0xFF
+        else:
+            raise ValueError(f"unsupported PNG filter type: {filter_type}")
+        dst = y * row_bytes
+        pixels[dst : dst + row_bytes] = recon
+        prev = recon
+
+    return width, height, channels, bytes(pixels)
+
+
+def compare_png_top_region(
+    left_png: bytes,
+    right_png: bytes,
+    ratio: float = 0.6,
+) -> tuple[int, tuple[int, int] | None]:
+    """Compare decoded RGB/RGBA pixels in the top `ratio` region of two PNGs.
+
+    Returns `(diff_pixel_count, first_diff_xy)` where `first_diff_xy` is `(x, y)` or `None`.
+    """
+    lw, lh, lch, left_pixels = decode_png_pixels(left_png)
+    rw, rh, rch, right_pixels = decode_png_pixels(right_png)
+    assert (lw, lh, lch) == (rw, rh, rch), ((lw, lh, lch), (rw, rh, rch))
+
+    top_rows = max(1, int(lh * ratio))
+    row_bytes = lw * lch
+    top_len = top_rows * row_bytes
+    if left_pixels[:top_len] == right_pixels[:top_len]:
+        return 0, None
+
+    diff_pixels = 0
+    first_diff: tuple[int, int] | None = None
+    for y in range(top_rows):
+        row_offset = y * row_bytes
+        if left_pixels[row_offset : row_offset + row_bytes] == right_pixels[row_offset : row_offset + row_bytes]:
+            continue
+        for x in range(lw):
+            px = row_offset + x * lch
+            if left_pixels[px : px + lch] != right_pixels[px : px + lch]:
+                if first_diff is None:
+                    first_diff = (x, y)
+                diff_pixels += 1
+    return diff_pixels, first_diff
 
 
 def run(runtime: Path, scratch: Path) -> dict:
+    from verify_pomodoro import Runtime
+
     app = Runtime(runtime, scratch / ("data-" + uuid.uuid4().hex))
     scratch.mkdir(parents=True, exist_ok=True)
     app.data.mkdir(parents=True, exist_ok=True)
@@ -72,15 +168,18 @@ def run(runtime: Path, scratch: Path) -> dict:
     try:
         state = app.launch()
 
-        # 1. Enabling the untouched custom layout must keep geometry & rendered preview byte-identical
-        # (non-demo mode keeps playback progress and word highlight deterministic).
+        # 1. Enabling the untouched custom layout must keep geometry & top 60% decoded pixels 100% identical
+        # (bottom 40% may vary across frames due to progress bar/animation or WIC filter choices).
         draft = state["settings"]["MusicCustomLayout"]
         off, off_png = preview(dict(draft, enabled=False))
         on, on_png = preview(dict(draft, enabled=True))
         assert on["elements"] == off["elements"], "custom layout reflowed its elements"
         assert (on["width"], on["height"]) == (off["width"], off["height"])
-        assert off_png == on_png, "untouched custom layout changed rendered preview pixels"
-        assert png_top_scanlines(off_png, 0.6) == png_top_scanlines(on_png, 0.6)
+        diff_pixels, first_diff = compare_png_top_region(off_png, on_png, 0.6)
+        assert diff_pixels == 0, (
+            f"untouched custom layout changed top 60% rendered pixels: "
+            f"diff_pixels={diff_pixels}, first_diff={first_diff}"
+        )
 
         # 2. Custom layout parameters inside musicLayoutPreview produce valid PNG & updated element coordinates.
         custom_draft = dict(

@@ -75,14 +75,19 @@ def verify(
         wait(lambda: app.request("state")["islandVisible"], "resident island visible", seconds=10)
         results["resident"] = measure(app.process, sample_seconds)
 
+        update("IslandKeepVisibleEnabled", False)
+        wait(lambda: not app.request("state")["islandVisible"], "resident island auto-hidden", seconds=10)
+        results["hiddenAfterResident"] = measure(app.process, sample_seconds)
+
+        update("IslandKeepVisibleEnabled", True)
         assert app.request("expand")["success"]
         wait(lambda: app.request("state")["expanded"], "expanded island", seconds=10)
         results["expanded"] = measure(app.process, sample_seconds)
 
         assert app.request("collapse")["success"]
         wait(lambda: not app.request("state")["expanded"], "island collapsed", seconds=10)
-        update("IslandKeepVisibleEnabled", False)
-        wait(lambda: not app.request("state")["islandVisible"], "hidden island", seconds=10)
+        assert app.request("toggleVisibility")["success"]
+        wait(lambda: not app.request("state")["islandVisible"], "hidden island after collapse", seconds=10)
         results["hiddenAfterCollapse"] = measure(app.process, sample_seconds)
 
         def center_child():

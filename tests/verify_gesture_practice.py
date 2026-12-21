@@ -75,7 +75,9 @@ def run(runtime: Path, scratch: Path) -> dict:
         assert hwnd, "island window handle missing"
 
         assert lesson("start")["success"]
-        s1 = step("clickExpand")
+        step("clickExpand")
+        wait(lambda: app.request("state")["islandVisible"], "practice island visible", 8)
+        s1 = app.request("state")
         assert s1["islandVisible"], s1
         assert s1["activeComponent"] == "practice:first", s1
         assert not lesson("finish")["success"], "finish must fail before completing all practice steps"
