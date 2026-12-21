@@ -1,4 +1,5 @@
 #include "online_lyrics.h"
+#include "online_lyrics_parse.h"
 #include "handles.h"
 #include <windows.h>
 #include <wincrypt.h>
@@ -28,7 +29,7 @@ namespace island {
 namespace {
 
 using namespace winrt::Windows::Data::Json;
-constexpr size_t kMaxLyricBytes = 8 * 1024 * 1024;
+using namespace island::lyrics_parse;
 
 std::string wideToUtf8(std::wstring_view w) {
     if (w.empty()) return {};
@@ -46,28 +47,6 @@ std::wstring utf8ToWide(std::string_view s) {
     std::wstring out(static_cast<size_t>(n), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
     return out;
-}
-
-std::string trimAscii(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.remove_suffix(1);
-    return std::string(s);
-}
-
-std::string stripBom(std::string_view s) {
-    if (s.size() >= 3 && static_cast<uint8_t>(s[0]) == 0xEF && static_cast<uint8_t>(s[1]) == 0xBB && static_cast<uint8_t>(s[2]) == 0xBF) {
-        s.remove_prefix(3);
-    }
-    return std::string(s);
-}
-
-void replaceAll(std::string& s, std::string_view from, std::string_view to) {
-    if (from.empty()) return;
-    size_t pos = 0;
-    while ((pos = s.find(from, pos)) != std::string::npos) {
-        s.replace(pos, from.size(), to);
-        pos += to.size();
-    }
 }
 
 std::optional<std::vector<uint8_t>> base64Decode(std::string_view input) {
@@ -343,247 +322,14 @@ std::optional<std::string> decryptQrc(std::string_view hex) {
     return zlibInflate(plain.data(), plain.size());
 }
 
-// ---------- 原版 taskbar_formats.rs 1:1 解析器 ----------
+// ---------- 原版 taskbar_formats.rs 1:1 解析器（纯 C++23 核心位于 online_lyrics_parse.h） ----------
 
-struct WordSpan {
-    uint64_t at = 0;
-    uint64_t until = 0;
-    std::string text;
-};
+std::vector<LyricLine> parseWordLinesWithKrcLang(std::string_view input, std::string_view fmt) {
+    auto out = lyrics_parse::parseWordLines(input, fmt);
 
-struct LyricLine {
-    uint64_t at = 0;
-    uint64_t until = 0;
-    std::string text;
-    std::string translation;
-    std::string romanization;
-    std::vector<WordSpan> words;
-};
-
-std::optional<uint64_t> parseStampMs(std::string_view s) {
-    auto colon = s.find(':');
-    if (colon == std::string_view::npos || colon == 0) return std::nullopt;
-    uint64_t mins = 0;
-    for (size_t i = 0; i < colon; ++i) {
-        if (s[i] < '0' || s[i] > '9') return std::nullopt;
-        mins = mins * 10 + static_cast<uint64_t>(s[i] - '0');
-    }
-    std::string_view secPart = s.substr(colon + 1);
-    while (!secPart.empty() && (secPart.front() == ' ' || secPart.front() == '\t')) secPart.remove_prefix(1);
-    if (secPart.empty()) return std::nullopt;
-    char* endPtr = nullptr;
-    std::string tmp(secPart);
-    double secs = std::strtod(tmp.c_str(), &endPtr);
-    if (endPtr == tmp.c_str() || !std::isfinite(secs)) return std::nullopt;
-    double ms = (static_cast<double>(mins) * 60.0 + secs) * 1000.0 + 0.5;
-    if (!std::isfinite(ms) || ms < 0.0 || ms > 864000000.0) return std::nullopt;
-    return static_cast<uint64_t>(ms);
-}
-
-void finishLines(std::vector<LyricLine>& lines) {
-    std::stable_sort(lines.begin(), lines.end(), [](const LyricLine& a, const LyricLine& b) { return a.at < b.at; });
-    for (size_t i = 0; i < lines.size(); ++i) {
-        uint64_t end = (i + 1 < lines.size()) ? lines[i + 1].at : (lines[i].at + 6000);
-        uint64_t wordEnd = lines[i].words.empty() ? end : lines[i].words.back().until;
-        lines[i].until = std::max(wordEnd, lines[i].at + 1);
-    }
-}
-
-std::vector<LyricLine> parseLrcLines(std::string_view input) {
-    std::vector<LyricLine> out;
-    std::string clean = stripBom(input);
-    std::string_view restAll = clean;
-    while (!restAll.empty()) {
-        auto nl = restAll.find('\n');
-        std::string_view raw = (nl == std::string_view::npos) ? restAll : restAll.substr(0, nl);
-        restAll.remove_prefix((nl == std::string_view::npos) ? restAll.size() : nl + 1);
-        if (!raw.empty() && raw.back() == '\r') raw.remove_suffix(1);
-        std::vector<uint64_t> times;
-        std::string_view r = raw;
-        while (!r.empty() && r.front() == '[') {
-            auto end = r.find(']');
-            if (end == std::string_view::npos) break;
-            auto ms = parseStampMs(r.substr(1, end - 1));
-            if (!ms) { times.clear(); break; }
-            times.push_back(*ms);
-            r.remove_prefix(end + 1);
-        }
-        while (!r.empty() && (r.front() == ' ' || r.front() == '\t')) r.remove_prefix(1);
-        while (!r.empty() && (r.back() == ' ' || r.back() == '\t')) r.remove_suffix(1);
-        if (r.empty() || times.empty()) continue;
-        for (uint64_t at : times) {
-            LyricLine ln;
-            ln.at = at;
-            ln.text = std::string(r);
-            out.push_back(std::move(ln));
-        }
-    }
-    finishLines(out);
-    return out;
-}
-
-std::string unwrapQrcXml(std::string s) {
-    s = stripBom(s);
-    if (s.find("<Lyric_1") != std::string::npos) {
-        auto pos = s.find("LyricContent=\"");
-        if (pos == std::string::npos) return {};
-        pos += 14;
-        auto end = s.find('"', pos);
-        if (end == std::string::npos) return {};
-        s = s.substr(pos, end - pos);
-        replaceAll(s, "&quot;", "\"");
-        replaceAll(s, "&apos;", "'");
-        replaceAll(s, "&lt;", "<");
-        replaceAll(s, "&gt;", ">");
-        replaceAll(s, "&amp;", "&");
-    }
-    return s;
-}
-
-std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view fmt) {
-    const bool isQrc = (fmt == "Qrc");
-    const bool isKrc = (fmt == "Krc");
-    const bool isYrc = (fmt == "Yrc");
-    std::string s = isQrc ? unwrapQrcXml(std::string(input)) : stripBom(input);
-    if (isKrc) {
-        replaceAll(s, "&apos;", "'");
-        replaceAll(s, "&quot;", "\"");
-        replaceAll(s, "&amp;", "&");
-    }
-
-    std::vector<LyricLine> out;
-    std::string_view all = s;
-    while (!all.empty()) {
-        auto nl = all.find('\n');
-        std::string_view raw = (nl == std::string_view::npos) ? all : all.substr(0, nl);
-        all.remove_prefix((nl == std::string_view::npos) ? all.size() : nl + 1);
-        if (!raw.empty() && raw.back() == '\r') raw.remove_suffix(1);
-        if (isYrc) {
-            while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
-        }
-        // 匹配行头 [at,length]
-        uint64_t at = 0, length = 0;
-        bool hasHead = false;
-        std::string_view body;
-        if (!raw.empty() && raw.front() == '[') {
-            auto close = raw.find(']');
-            if (close != std::string_view::npos) {
-                std::string_view inside = raw.substr(1, close - 1);
-                auto comma = inside.find(',');
-                if (comma != std::string_view::npos) {
-                    auto r1 = std::from_chars(inside.data(), inside.data() + comma, at);
-                    auto r2 = std::from_chars(inside.data() + comma + 1, inside.data() + inside.size(), length);
-                    if (r1.ec == std::errc{} && r1.ptr == inside.data() + comma &&
-                        r2.ec == std::errc{} && r2.ptr == inside.data() + inside.size()) {
-                        hasHead = true;
-                        body = raw.substr(close + 1);
-                    }
-                }
-            }
-        }
-        if (!hasHead) {
-            if (isYrc && !raw.empty() && raw.front() == '[') {
-                auto close = raw.find(']');
-                if (close != std::string_view::npos) {
-                    if (auto ms = parseStampMs(raw.substr(1, close - 1))) {
-                        std::string_view t = raw.substr(close + 1);
-                        while (!t.empty() && (t.back() == ' ' || t.back() == '\t')) t.remove_suffix(1);
-                        if (!t.empty()) {
-                            LyricLine ln;
-                            ln.at = *ms;
-                            ln.text = std::string(t);
-                            out.push_back(std::move(ln));
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-
-        // 解析逐字标签
-        struct Tag { size_t start, end; int64_t t1, t2; };
-        std::vector<Tag> tags;
-        const char openCh = isKrc ? '<' : '(';
-        const char closeCh = isKrc ? '>' : ')';
-        for (size_t i = 0; i < body.size(); ++i) {
-            if (body[i] != openCh) continue;
-            auto end = body.find(closeCh, i + 1);
-            if (end == std::string_view::npos) break;
-            std::string_view inside = body.substr(i + 1, end - i - 1);
-            auto c1 = inside.find(',');
-            if (c1 == std::string_view::npos) continue;
-            std::string_view s1 = inside.substr(0, c1);
-            std::string_view rest2 = inside.substr(c1 + 1);
-            auto c2 = rest2.find(',');
-            if ((isYrc || isKrc) && c2 == std::string_view::npos) continue;
-            if (isQrc && c2 != std::string_view::npos) continue;
-            std::string_view s2 = (c2 == std::string_view::npos) ? rest2 : rest2.substr(0, c2);
-            int64_t v1 = 0, v2 = 0;
-            auto p1 = std::from_chars(s1.data(), s1.data() + s1.size(), v1);
-            auto p2 = std::from_chars(s2.data(), s2.data() + s2.size(), v2);
-            if (p1.ec == std::errc{} && p1.ptr == s1.data() + s1.size() &&
-                p2.ec == std::errc{} && p2.ptr == s2.data() + s2.size()) {
-                if (isQrc && (v1 < 0 || v2 < 0)) continue;
-                tags.push_back({i, end + 1, v1, v2});
-                i = end;
-            }
-        }
-
-        LyricLine ln;
-        ln.at = at;
-        size_t pos = 0;
-        for (size_t i = 0; i < tags.size(); ++i) {
-            const auto& tg = tags[i];
-            if (!isQrc && tg.start != pos) break;
-            std::string_view token = isQrc
-                ? body.substr(pos, tg.start - pos)
-                : body.substr(tg.end, (i + 1 < tags.size() ? tags[i + 1].start : body.size()) - tg.end);
-            pos = isQrc ? tg.end : (i + 1 < tags.size() ? tags[i + 1].start : body.size());
-            if (token.empty()) continue;
-            uint64_t wStart = 0;
-            if (isKrc) {
-                int64_t sum = static_cast<int64_t>(at) + tg.t1;
-                wStart = (sum > 0) ? static_cast<uint64_t>(sum) : 0;
-            } else {
-                wStart = (tg.t1 > 0) ? static_cast<uint64_t>(tg.t1) : 0;
-            }
-            uint64_t wDur = static_cast<uint64_t>(std::max<int64_t>(tg.t2, 1));
-            ln.text.append(token);
-            ln.words.push_back(WordSpan{wStart, wStart + wDur, std::string(token)});
-        }
-
-        if (ln.words.empty() && isKrc) {
-            std::string cleaned;
-            for (size_t i = 0; i < body.size();) {
-                if (body[i] == '<') {
-                    auto end = body.find('>', i + 1);
-                    if (end == std::string_view::npos) break;
-                    i = end + 1;
-                } else {
-                    cleaned.push_back(body[i++]);
-                }
-            }
-            ln.text = trimAscii(cleaned);
-            std::wstring wtext = utf8ToWide(ln.text);
-            if (!wtext.empty()) {
-                uint64_t total = std::max<uint64_t>(length, wtext.size() * 120);
-                for (size_t i = 0; i < wtext.size(); ++i) {
-                    uint64_t st = at + i * total / wtext.size();
-                    uint64_t en = std::max(at + (i + 1) * total / wtext.size(), st + 1);
-                    ln.words.push_back(WordSpan{st, en, wideToUtf8(std::wstring_view(&wtext[i], 1))});
-                }
-            }
-        }
-        if (!isQrc) {
-            while (!ln.text.empty() && (ln.text.back() == ' ' || ln.text.back() == '\t')) ln.text.pop_back();
-        }
-        if (!ln.text.empty() && !ln.words.empty()) out.push_back(std::move(ln));
-    }
-    finishLines(out);
-
-    // KRC 内嵌 [language:base64] 翻译与音译
-    if (isKrc && !out.empty()) {
-        std::string_view all2 = s;
+    // KRC 内嵌 [language:base64] 翻译与音译（依赖 WinRT JsonObject 解析）
+    if (fmt == "Krc" && !out.empty()) {
+        std::string_view all2 = stripBomView(input);
         while (!all2.empty()) {
             auto nl = all2.find('\n');
             std::string_view line = (nl == std::string_view::npos) ? all2 : all2.substr(0, nl);
@@ -599,8 +345,9 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
                             for (const auto& gVal : groupsVal.GetArray()) {
                                 if (gVal.ValueType() != JsonValueType::Object) continue;
                                 auto g = gVal.GetObject();
-                                int kind = static_cast<int>(g.GetNamedNumber(L"type", -1));
-                                if (kind != 0 && kind != 1) continue;
+                                const double rawKind = g.GetNamedNumber(L"type", -1.0);
+                                if (!std::isfinite(rawKind) || (rawKind != 0.0 && rawKind != 1.0)) continue;
+                                const int kind = (rawKind == 0.0) ? 0 : 1;
                                 auto rowsVal = g.TryLookup(L"lyricContent");
                                 if (!rowsVal || rowsVal.ValueType() != JsonValueType::Array) continue;
                                 auto rows = rowsVal.GetArray();
@@ -615,8 +362,9 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
                                             joined.push_back(' ');
                                         }
                                         joined.append(part);
+                                        if (joined.size() >= kMaxLrcLineTextBytes) break;
                                     }
-                                    joined = trimAscii(joined);
+                                    joined = trimAscii(truncateUtf8(joined, kMaxLrcLineTextBytes));
                                     if (kind == 0) out[i].romanization = std::move(joined);
                                     else out[i].translation = std::move(joined);
                                 }
@@ -626,87 +374,6 @@ std::vector<LyricLine> parseWordLines(std::string_view input, std::string_view f
                 }
                 break;
             }
-        }
-    }
-    return out;
-}
-
-void attachSecondary(std::vector<LyricLine>& main, const std::vector<LyricLine>& extra, bool romanization) {
-    if (main.empty() || extra.empty()) return;
-    auto diff = [](uint64_t a, uint64_t b) { return a > b ? a - b : b - a; };
-    size_t cursor = 0;
-    for (const auto& e : extra) {
-        while (cursor + 1 < main.size() && diff(main[cursor + 1].at, e.at) <= diff(main[cursor].at, e.at)) {
-            ++cursor;
-        }
-        if (diff(main[cursor].at, e.at) > 1500) continue;
-        std::string& target = romanization ? main[cursor].romanization : main[cursor].translation;
-        if (target.empty()) target = e.text;
-    }
-}
-
-void alignPreview(std::vector<LyricLine>& lines, uint64_t offset, uint64_t fullDur, uint64_t playDur) {
-    if (offset == 0) return;
-    const uint64_t end = offset + playDur;
-    std::vector<uint64_t> starts;
-    starts.reserve(lines.size());
-    for (const auto& c : lines) starts.push_back(c.at);
-    std::vector<LyricLine> kept;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        auto& c = lines[i];
-        uint64_t lineEnd = !c.words.empty() ? c.words.back().until : (i + 1 < starts.size() ? starts[i + 1] : fullDur);
-        if (lineEnd <= offset || c.at >= end) continue;
-        if (!c.words.empty()) {
-            std::vector<WordSpan> wkept;
-            std::string rebuilt;
-            for (auto& w : c.words) {
-                if (w.until <= offset || w.at >= end) continue;
-                w.at = (w.at > offset) ? (w.at - offset) : 0;
-                w.until = std::min(w.until > offset ? w.until - offset : 0, playDur);
-                rebuilt.append(w.text);
-                wkept.push_back(std::move(w));
-            }
-            if (wkept.empty()) continue;
-            c.words = std::move(wkept);
-            c.text = std::move(rebuilt);
-        }
-        c.at = (c.at > offset) ? (c.at - offset) : 0;
-        c.until = std::min(lineEnd > offset ? lineEnd - offset : 0, playDur);
-        kept.push_back(std::move(c));
-    }
-    lines = std::move(kept);
-}
-
-std::string formatMsTag(uint64_t ms, char openCh, char closeCh) {
-    uint64_t mins = ms / 60000;
-    uint64_t secs = (ms % 60000) / 1000;
-    uint64_t rem = ms % 1000;
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%c%02llu:%02llu.%03llu%c", openCh, mins, secs, rem, closeCh);
-    return buf;
-}
-
-std::string serializeToEnhancedLrc(const std::vector<LyricLine>& lines) {
-    std::string out;
-    out.reserve(lines.size() * 64);
-    for (const auto& ln : lines) {
-        if (ln.text.empty()) continue;
-        std::string head = formatMsTag(ln.at, '[', ']');
-        out.append(head);
-        if (!ln.words.empty()) {
-            for (const auto& w : ln.words) {
-                out.append(formatMsTag(w.at, '<', '>'));
-                out.append(w.text);
-            }
-            out.append(formatMsTag(ln.words.back().until, '<', '>'));
-        } else {
-            out.append(ln.text);
-        }
-        out.push_back('\n');
-        if (!ln.translation.empty() && ln.translation != ln.text) {
-            out.append(head);
-            out.append(ln.translation);
-            out.push_back('\n');
         }
     }
     return out;
@@ -760,8 +427,8 @@ public:
                 killLocked();
                 return JsonObject{nullptr};
             }
-            uint64_t rid = static_cast<uint64_t>(env.GetNamedNumber(L"ID", 0));
-            if (rid != id) continue; // 丢弃已取消旧请求的迟到回复
+            auto ridOpt = safeDoubleToU64(env.GetNamedNumber(L"ID", 0.0));
+            if (!ridOpt || *ridOpt != id) continue; // 丢弃非法 ID 或已取消旧请求的迟到回复
             auto errVal = env.TryLookup(L"Error");
             if (errVal && errVal.ValueType() == JsonValueType::String && !errVal.GetString().empty()) {
                 return JsonObject{nullptr};
@@ -916,15 +583,22 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
     if (docVal && docVal.ValueType() == JsonValueType::Object) {
         auto arrVal = docVal.GetObject().TryLookup(L"lines");
         if (arrVal && arrVal.ValueType() == JsonValueType::Array) {
+            size_t totalChars = 0;
             for (const auto& itemVal : arrVal.GetArray()) {
+                if (lines.size() >= kMaxOutputLines || totalChars >= kMaxTotalOutputChars) break;
                 if (itemVal.ValueType() != JsonValueType::Object) continue;
                 auto item = itemVal.GetObject();
+                auto atOpt = safeDoubleToU64(item.GetNamedNumber(L"at", 0.0), static_cast<double>(kMaxLyricTimestampMs));
+                if (!atOpt) continue;
                 LyricLine ln;
-                ln.at = static_cast<uint64_t>(item.GetNamedNumber(L"at", 0));
-                ln.text = jsonStr(item, L"text");
-                ln.translation = jsonStr(item, L"translation");
-                ln.romanization = jsonStr(item, L"romanization");
-                if (!ln.text.empty()) lines.push_back(std::move(ln));
+                ln.at = *atOpt;
+                ln.text = std::string(truncateUtf8(jsonStr(item, L"text"), kMaxLrcLineTextBytes));
+                ln.translation = std::string(truncateUtf8(jsonStr(item, L"translation"), kMaxLrcLineTextBytes));
+                ln.romanization = std::string(truncateUtf8(jsonStr(item, L"romanization"), kMaxLrcLineTextBytes));
+                if (ln.text.empty()) continue;
+                if (ln.text.size() > kMaxTotalOutputChars - totalChars) break;
+                totalChars += ln.text.size();
+                lines.push_back(std::move(ln));
             }
             if (!lines.empty()) finishLines(lines);
         }
@@ -937,7 +611,7 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
 
     if (lines.empty()) {
         if (fmt == "Qrc") {
-            if (auto txt = decryptQrc(orig)) lines = parseWordLines(*txt, "Qrc");
+            if (auto txt = decryptQrc(orig)) lines = parseWordLinesWithKrcLang(*txt, "Qrc");
         } else if (fmt == "Krc") {
             std::string txt;
             std::string trimmed = stripBom(orig);
@@ -948,9 +622,9 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
             }
             if (alreadyPlain) txt = std::move(trimmed);
             else if (auto dec = decryptKrc(orig)) txt = std::move(*dec);
-            if (!txt.empty()) lines = parseWordLines(txt, "Krc");
+            if (!txt.empty()) lines = parseWordLinesWithKrcLang(txt, "Krc");
         } else if (fmt == "Yrc") {
-            lines = parseWordLines(orig, "Yrc");
+            lines = parseWordLinesWithKrcLang(orig, "Yrc");
             if (lines.empty() && !fallback.empty()) lines = parseLrcLines(fallback);
         } else {
             lines = parseLrcLines(orig);
@@ -960,7 +634,7 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
 
     for (auto [secText, isRoma] : {std::pair<const std::string&, bool>(trans, false), std::pair<const std::string&, bool>(roma, true)}) {
         if (secText.empty()) continue;
-        auto extra = parseWordLines(secText, "Yrc");
+        auto extra = parseWordLinesWithKrcLang(secText, "Yrc");
         if (extra.empty()) extra = parseLrcLines(secText);
         attachSecondary(lines, extra, isRoma);
     }
@@ -1015,8 +689,10 @@ struct TaskbarEngine {
         if (!pVal || pVal.ValueType() != JsonValueType::Object) return {};
         auto lines = decodePayload(pVal.GetObject(), source, hit, durationMs);
         if (!lines.empty() && hit) {
-            double dm = hit.GetNamedNumber(L"DurationMS", 0);
-            if (dm > 0) resolvedDurationSec = dm / 1000.0;
+            double dm = hit.GetNamedNumber(L"DurationMS", 0.0);
+            if (std::isfinite(dm) && dm > 0.0 && dm <= static_cast<double>(kMaxLyricTimestampMs)) {
+                resolvedDurationSec = dm / 1000.0;
+            }
         }
         return lines;
     }
@@ -1094,8 +770,9 @@ struct TaskbarEngine {
                 if (stop.stop_requested()) return {};
                 uint64_t dur = durationMs;
                 if (dur == 0) {
-                    double dm = hit.GetNamedNumber(L"DurationMS", 0);
-                    if (dm > 0) dur = static_cast<uint64_t>(dm);
+                    if (auto dmOpt = safeDoubleToU64(hit.GetNamedNumber(L"DurationMS", 0.0), static_cast<double>(kMaxLyricTimestampMs))) {
+                        dur = *dmOpt;
+                    }
                 }
                 JsonObject candReq;
                 candReq.Insert(L"Op", JsonValue::CreateStringValue(L"taskbar-kugou-candidates"));
@@ -1115,8 +792,10 @@ struct TaskbarEngine {
                             }
                         }
                         if (resolvedDurationSec <= 0.0) {
-                            double dm = hit.GetNamedNumber(L"DurationMS", 0);
-                            if (dm > 0) resolvedDurationSec = dm / 1000.0;
+                            double dm = hit.GetNamedNumber(L"DurationMS", 0.0);
+                            if (std::isfinite(dm) && dm > 0.0 && dm <= static_cast<double>(kMaxLyricTimestampMs)) {
+                                resolvedDurationSec = dm / 1000.0;
+                            }
                         }
                         return lines;
                     }
@@ -1242,10 +921,10 @@ std::string OnlineLyrics::mergeTranslatedLrc(std::string_view original, std::str
 
 std::string OnlineLyrics::parseWordToEnhancedLrc(std::string_view raw, std::string_view format,
                                                  std::string_view translation, std::string_view fallback) {
-    auto lines = parseWordLines(raw, format);
+    auto lines = parseWordLinesWithKrcLang(raw, format);
     if (lines.empty() && !fallback.empty()) lines = parseLrcLines(fallback);
     if (!lines.empty() && !translation.empty()) {
-        auto extra = parseWordLines(translation, "Yrc");
+        auto extra = parseWordLinesWithKrcLang(translation, "Yrc");
         if (extra.empty()) extra = parseLrcLines(translation);
         attachSecondary(lines, extra, false);
     }
@@ -1255,7 +934,7 @@ std::string OnlineLyrics::parseWordToEnhancedLrc(std::string_view raw, std::stri
 std::string OnlineLyrics::decodeKrcToEnhancedLrc(std::string_view rawBytes) {
     auto plain = decryptKrc(rawBytes);
     if (!plain || plain->empty()) return {};
-    auto lines = parseWordLines(*plain, "Krc");
+    auto lines = parseWordLinesWithKrcLang(*plain, "Krc");
     return serializeToEnhancedLrc(lines);
 }
 
@@ -1298,7 +977,8 @@ void OnlineLyrics::request(uint64_t generation, const std::wstring& key, const s
             engine.sourceApp = player;
             engine.songId = songId;
             engine.durationMs = (durationSeconds > 0.0 && std::isfinite(durationSeconds))
-                ? static_cast<uint64_t>(std::llround(durationSeconds * 1000.0)) : 0;
+                ? safeDoubleToU64(std::round(durationSeconds * 1000.0), static_cast<double>(kMaxLyricTimestampMs)).value_or(0)
+                : 0;
             engine.stop = stop;
 
             auto lines = engine.runOnline();
