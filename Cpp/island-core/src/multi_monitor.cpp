@@ -202,6 +202,34 @@ std::vector<SecondaryIslandPlan> planSecondaryIslands(
     return plans;
 }
 
+SecondaryRoutingDecision evaluateSecondaryRouting(
+    const SecondaryIslandPlan& plan,
+    bool isNoticeCard,
+    bool isExpanded) {
+    SecondaryRoutingDecision decision;
+    if (!plan.visible) {
+        return decision;
+    }
+    if (plan.routedActive) {
+        decision.allowRender = true;
+        decision.allowExpanded = true;
+        decision.allowNotice = true;
+        decision.clampToCompact = false;
+        return decision;
+    }
+    // PrimaryOnly or non-focused monitor in ActiveMonitor:
+    // suppress popup notices and collapse expanded interactive states to compact pill.
+    decision.allowNotice = false;
+    decision.allowExpanded = false;
+    if (isNoticeCard) {
+        decision.allowRender = false;
+        return decision;
+    }
+    decision.allowRender = true;
+    decision.clampToCompact = isExpanded;
+    return decision;
+}
+
 #ifdef _WIN32
 
 namespace {
@@ -262,10 +290,14 @@ std::vector<MonitorInfo> enumeratePhysicalMonitors() {
     return result;
 }
 
-bool isFullscreenOnMonitor(HMONITOR monitor, HWND ignoredWindow) {
+bool isFullscreenOnMonitor(HMONITOR monitor, HWND primaryWindow, HWND secondaryWindow) {
     if (!monitor) return false;
     HWND foreground = GetForegroundWindow();
-    if (!foreground || foreground == ignoredWindow || foreground == GetShellWindow() || IsIconic(foreground)) {
+    if (!foreground ||
+        (primaryWindow && foreground == primaryWindow) ||
+        (secondaryWindow && foreground == secondaryWindow) ||
+        foreground == GetShellWindow() ||
+        IsIconic(foreground)) {
         return false;
     }
     wchar_t className[128]{};
@@ -358,11 +390,12 @@ void SecondaryHostManager::sync(
 
     std::map<std::wstring, bool> fullscreenMap;
     for (const auto& monitor : monitors) {
-        HWND ignore = primaryWindow;
+        HWND secondaryWindow = nullptr;
         if (auto it = impl_->instances.find(monitor.id); it != impl_->instances.end() && it->second && it->second->window) {
-            ignore = it->second->window;
+            secondaryWindow = it->second->window;
         }
-        fullscreenMap[monitor.id] = isFullscreenOnMonitor(reinterpret_cast<HMONITOR>(monitor.nativeHandle), ignore);
+        fullscreenMap[monitor.id] = isFullscreenOnMonitor(
+            reinterpret_cast<HMONITOR>(monitor.nativeHandle), primaryWindow, secondaryWindow);
     }
 
     PlacementParams params;
@@ -395,13 +428,36 @@ void SecondaryHostManager::sync(
 
     for (const auto& plan : plans) {
         auto& slot = impl_->instances[plan.monitor.id];
-        if (!plan.visible) {
+        Frame secondaryFrame = baseFrame;
+        secondaryFrame.taskbar = false;
+        secondaryFrame.sideDock = false;
+        secondaryFrame.hiddenStrip = false;
+
+        const bool isNotice = (card.card == Card::notice);
+        const bool isExpanded = (secondaryFrame.height > 44.f || secondaryFrame.cardMix > 0.01f || secondaryFrame.morphActive);
+        const auto routing = evaluateSecondaryRouting(plan, isNotice, isExpanded);
+
+        if (!routing.allowRender) {
             if (slot && slot->window && slot->visible) {
                 ShowWindow(slot->window, SW_HIDE);
                 slot->renderer.PauseRenderer();
                 slot->visible = false;
             }
             continue;
+        }
+
+        if (routing.clampToCompact) {
+            const float compactW = std::clamp(card.compactWidth, 160.f, std::max(160.f, card.maxCompact));
+            secondaryFrame.width = std::min(secondaryFrame.width, compactW);
+            secondaryFrame.height = 42.f;
+            secondaryFrame.radius = std::min(card.capsuleRadius > 0.f ? card.capsuleRadius : 21.f, 21.f);
+            secondaryFrame.morphActive = false;
+            secondaryFrame.cardMix = 0.f;
+            secondaryFrame.cardAlpha = 0.f;
+            secondaryFrame.classicAlpha = 1.f;
+            secondaryFrame.hover = Control::none;
+            secondaryFrame.pressed = Control::none;
+            secondaryFrame.hasCursor = false;
         }
 
         if (!slot) slot = std::make_unique<Impl::Instance>();
@@ -411,6 +467,7 @@ void SecondaryHostManager::sync(
             slot->destroy();
         }
 
+        const Renderer* anchorRenderer = mainRenderer.active() ? &mainRenderer : nullptr;
         if (!slot->window) {
             slot->window = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
@@ -427,24 +484,25 @@ void SecondaryHostManager::sync(
                 nullptr);
             if (!slot->window) continue;
             slot->dpi = targetDpi;
-            slot->renderer.ResumeRenderer(slot->window, targetDpi, &mainRenderer);
+            slot->renderer.ResumeRenderer(slot->window, targetDpi, anchorRenderer);
             slot->lastBounds = plan.bounds;
-        } else if (slot->lastBounds != plan.bounds) {
-            SetWindowPos(
-                slot->window,
-                card.topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
-                static_cast<int>(plan.bounds.left),
-                static_cast<int>(plan.bounds.top),
-                static_cast<int>(plan.bounds.width()),
-                static_cast<int>(plan.bounds.height()),
-                SWP_NOACTIVATE);
-            slot->lastBounds = plan.bounds;
+        } else {
+            if (!slot->renderer.active()) {
+                slot->renderer.ResumeRenderer(slot->window, targetDpi, anchorRenderer);
+            }
+            if (slot->lastBounds != plan.bounds) {
+                SetWindowPos(
+                    slot->window,
+                    card.topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                    static_cast<int>(plan.bounds.left),
+                    static_cast<int>(plan.bounds.top),
+                    static_cast<int>(plan.bounds.width()),
+                    static_cast<int>(plan.bounds.height()),
+                    SWP_NOACTIVATE);
+                slot->lastBounds = plan.bounds;
+            }
         }
 
-        Frame secondaryFrame = baseFrame;
-        secondaryFrame.taskbar = false;
-        secondaryFrame.sideDock = false;
-        secondaryFrame.hiddenStrip = false;
         if (slot->renderer.draw(secondaryFrame)) {
             if (!slot->visible) {
                 SetWindowPos(

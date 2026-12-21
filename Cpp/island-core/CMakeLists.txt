@@ -80,6 +80,7 @@ add_custom_target(island_assets
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/TransportIcons" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/TransportIcons"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/DeviceIcons" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/DeviceIcons"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Sounds" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Sounds"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${assets}/Locales" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/Locales"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${symbols} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/MaterialSymbols"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/UpdateSources.json" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/Assets/" VERBATIM)

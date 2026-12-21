@@ -67,6 +67,15 @@ struct SecondaryIslandPlan {
     bool operator==(const SecondaryIslandPlan&) const = default;
 };
 
+struct SecondaryRoutingDecision {
+    bool allowRender = false;
+    bool allowExpanded = false;
+    bool allowNotice = false;
+    bool clampToCompact = false;
+
+    bool operator==(const SecondaryRoutingDecision&) const = default;
+};
+
 std::wstring routingModeToString(RoutingMode mode);
 RoutingMode routingModeFromString(const std::wstring& value, bool* valid = nullptr);
 
@@ -84,6 +93,11 @@ std::vector<SecondaryIslandPlan> planSecondaryIslands(
     const std::map<std::wstring, bool>& fullscreenByMonitorId,
     const PlacementParams& params);
 
+SecondaryRoutingDecision evaluateSecondaryRouting(
+    const SecondaryIslandPlan& plan,
+    bool isNoticeCard,
+    bool isExpanded);
+
 } // namespace island::multi_monitor
 
 #ifdef _WIN32
@@ -99,7 +113,7 @@ class Renderer;
 namespace island::multi_monitor {
 
 std::vector<MonitorInfo> enumeratePhysicalMonitors();
-bool isFullscreenOnMonitor(HMONITOR monitor, HWND ignoredWindow);
+bool isFullscreenOnMonitor(HMONITOR monitor, HWND primaryWindow, HWND secondaryWindow = nullptr);
 std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors);
 
 class SecondaryHostManager {

@@ -225,6 +225,43 @@ static Object pluginCardsSnapshotObject(const plugin_cards::Registry& registry) 
     return out;
 }
 
+static Text utf8ToWide(const std::string& s) {
+    auto h = winrt::to_hstring(s);
+    return Text(h.c_str(), h.size());
+}
+
+static bool presentPluginCard(const plugin_cards::Registry& registry, View component, Activity& card) {
+    if (!registry.config().enabled || !component.starts_with(L"plugincard:")) return false;
+    const auto targetId = winrt::to_string(component.substr(11));
+    if (targetId.empty()) return false;
+    for (const auto& item : registry.lastResult().cards) {
+        if (item.pluginId != targetId) continue;
+        card.card = Card::extension;
+        card.id = Text(component);
+        const std::string& resolvedTitle = item.title.empty() ? item.pluginName : item.title;
+        card.title = utf8ToWide(resolvedTitle);
+        card.value = utf8ToWide(item.value);
+        const std::string& resolvedDetail = !item.detail.empty() ? item.detail : item.subtitle;
+        card.detail = utf8ToWide(resolvedDetail);
+        if (!item.icon.empty()) {
+            card.displayIcon = L"builtin:" + utf8ToWide(item.icon);
+        }
+        if (item.progress.has_value()) {
+            card.displayProgress = static_cast<float>(std::clamp(*item.progress, 0.0, 1.0));
+        }
+        card.blocks.clear();
+        if (!item.value.empty() && item.lines.empty()) {
+            card.blocks.push_back({L"text", card.value, utf8ToWide(item.subtitle), 0.f});
+        }
+        for (const auto& line : item.lines) {
+            if (card.blocks.size() >= plugin_cards::kMaxLinesPerCard) break;
+            card.blocks.push_back({L"text", utf8ToWide(line), L"", 0.f});
+        }
+        return true;
+    }
+    return false;
+}
+
 static Object defaults() {
     auto result = Object::Parse(LR"({
         "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
@@ -841,6 +878,13 @@ void Model::publish(bool animate) {
          quotaSources.Size() > 0);
     if (showQuota) components.push_back(L"quota");
     extensions.appendComponents(components);
+    if (pluginCards.config().enabled) {
+        for (const auto& card : pluginCards.lastResult().cards) {
+            if (!card.pluginId.empty()) {
+                components.push_back(L"plugincard:" + utf8ToWide(card.pluginId));
+            }
+        }
+    }
     bool showResident = next.keepVisible && (config.GetNamedBoolean(L"IslandResidentShowTime") ||
         config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandResidentShowDevices"));
     if (showResident) components.push_back(L"resident");
@@ -967,6 +1011,9 @@ void Model::publish(bool animate) {
     }
     if (!practice.active && extensions.present(selected,next) && selected == extensionFeedbackId && extensionFeedbackUntil)
         next.extensionFeedback = extensionFeedback;
+    if (!practice.active && selected.starts_with(L"plugincard:")) {
+        presentPluginCard(pluginCards, selected, next);
+    }
     if (!enabled || server.manual || server.fullscreen || server.locked || GetTickCount64()>=noticeUntil) { noticeKind.clear(); noticeUntil=0; }
     bool bottom = noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")==L"Bottom";
     if (bottom) animate = false;
@@ -2541,7 +2588,8 @@ void Model::tick() {
     auto tickTime = GetTickCount64();
     bool feedbackExpired = extensionFeedbackUntil && tickTime >= extensionFeedbackUntil;
     if (feedbackExpired) extensionFeedbackUntil = 0;
-    if (extensions.refresh(tickTime) || feedbackExpired) {
+    const bool pluginCardsChanged = pluginCards.refresh(tickTime);
+    if (extensions.refresh(tickTime) || pluginCardsChanged || feedbackExpired) {
         publish(false);
         SetEvent(server.wake.value);
     }

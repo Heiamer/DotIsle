@@ -138,6 +138,87 @@ void testMultiMonitorZeroGhostIslandsAndFullscreenIsolation() {
     CHECK(plans[0].monitor.id == L"MON-3");
 }
 
+void testMultiMonitorRoutingModeDecisions() {
+    using namespace island::multi_monitor;
+
+    const MonitorInfo m1{L"MON-1", L"\\\\.\\DISPLAY1", L"Display 1", {0, 0, 1920, 1040}, {0, 0, 1920, 1080}, 96, true, 1};
+    const MonitorInfo m2{L"MON-2", L"\\\\.\\DISPLAY2", L"Display 2", {1920, 0, 4480, 1400}, {1920, 0, 4480, 1440}, 144, false, 2};
+    const MonitorInfo m3{L"MON-3", L"\\\\.\\DISPLAY3", L"Display 3", {-1920, 0, 0, 1040}, {-1920, 0, 0, 1080}, 120, false, 3};
+
+    PlacementParams params;
+    Config cfg;
+    cfg.enabled = true;
+    cfg.enabledDisplays = {L"MON-2", L"MON-3"};
+
+    // 1. Mirror: secondary mirrors both notices and expanded state.
+    cfg.routingMode = RoutingMode::Mirror;
+    auto mirrorPlans = planSecondaryIslands({m1, m2, m3}, L"MON-1", cfg, L"MON-1", {}, params);
+    CHECK(mirrorPlans.size() == 2);
+    for (const auto& plan : mirrorPlans) {
+        const auto noticeDecision = evaluateSecondaryRouting(plan, true, false);
+        CHECK(noticeDecision.allowRender);
+        CHECK(noticeDecision.allowNotice);
+        CHECK(noticeDecision.allowExpanded);
+        CHECK(!noticeDecision.clampToCompact);
+
+        const auto expandedDecision = evaluateSecondaryRouting(plan, false, true);
+        CHECK(expandedDecision.allowRender);
+        CHECK(expandedDecision.allowExpanded);
+        CHECK(!expandedDecision.clampToCompact);
+    }
+
+    // 2. PrimaryOnly: secondary suppresses notices and clamps expanded state to compact pill.
+    cfg.routingMode = RoutingMode::PrimaryOnly;
+    auto primaryOnlyPlans = planSecondaryIslands({m1, m2, m3}, L"MON-1", cfg, L"MON-2", {}, params);
+    CHECK(primaryOnlyPlans.size() == 2);
+    for (const auto& plan : primaryOnlyPlans) {
+        CHECK(!plan.routedActive);
+        const auto noticeDecision = evaluateSecondaryRouting(plan, true, false);
+        CHECK(!noticeDecision.allowRender);
+        CHECK(!noticeDecision.allowNotice);
+
+        const auto expandedDecision = evaluateSecondaryRouting(plan, false, true);
+        CHECK(expandedDecision.allowRender);
+        CHECK(!expandedDecision.allowExpanded);
+        CHECK(expandedDecision.clampToCompact);
+
+        const auto compactDecision = evaluateSecondaryRouting(plan, false, false);
+        CHECK(compactDecision.allowRender);
+        CHECK(!compactDecision.clampToCompact);
+    }
+
+    // 3. ActiveMonitor: only focused monitor (MON-3) receives notices and expanded state;
+    // non-focused secondary (MON-2) suppresses notices and clamps expanded state.
+    cfg.routingMode = RoutingMode::ActiveMonitor;
+    auto activePlans = planSecondaryIslands({m1, m2, m3}, L"MON-1", cfg, L"MON-3", {}, params);
+    CHECK(activePlans.size() == 2);
+    CHECK(activePlans[0].monitor.id == L"MON-2");
+    CHECK(activePlans[1].monitor.id == L"MON-3");
+
+    const auto inactiveNotice = evaluateSecondaryRouting(activePlans[0], true, false);
+    CHECK(!inactiveNotice.allowRender);
+    CHECK(!inactiveNotice.allowNotice);
+    const auto inactiveExpanded = evaluateSecondaryRouting(activePlans[0], false, true);
+    CHECK(inactiveExpanded.allowRender);
+    CHECK(inactiveExpanded.clampToCompact);
+
+    const auto focusedNotice = evaluateSecondaryRouting(activePlans[1], true, false);
+    CHECK(focusedNotice.allowRender);
+    CHECK(focusedNotice.allowNotice);
+    const auto focusedExpanded = evaluateSecondaryRouting(activePlans[1], false, true);
+    CHECK(focusedExpanded.allowRender);
+    CHECK(focusedExpanded.allowExpanded);
+    CHECK(!focusedExpanded.clampToCompact);
+
+    // 4. Fullscreen-hidden secondary never renders regardless of routing mode.
+    cfg.routingMode = RoutingMode::Mirror;
+    auto fsPlans = planSecondaryIslands({m1, m2}, L"MON-1", cfg, L"MON-2", {{L"MON-2", true}}, params);
+    CHECK(fsPlans.size() == 1);
+    CHECK(!fsPlans[0].visible);
+    const auto hiddenDecision = evaluateSecondaryRouting(fsPlans[0], false, false);
+    CHECK(!hiddenDecision.allowRender);
+}
+
 void testPluginManifestValidationAdversarial() {
     using namespace island::plugin_cards;
 
@@ -286,6 +367,7 @@ void testPluginDirectoryScanAndZeroFakeCards() {
 int main() {
     testMultiMonitorDpiAndClamping();
     testMultiMonitorZeroGhostIslandsAndFullscreenIsolation();
+    testMultiMonitorRoutingModeDecisions();
     testPluginManifestValidationAdversarial();
     testPluginDirectoryScanAndZeroFakeCards();
 
