@@ -13,13 +13,14 @@ struct Artwork {
 };
 
 struct Playback {
-    std::wstring key, source, title, artist, line, translation, nextLine;
+    std::wstring key, source, title, artist, line, translation, nextLine, backend;
     unsigned wordStart = 0, wordEnd = 0;
     double wordFraction = 0, wordDuration = 0;
     std::shared_ptr<const Artwork> artwork;
     double position = 0, duration = 0, coverVersion = 0, rate = 1;
     unsigned sessionCount = 0, sessionIndex = 0;
     bool playing = false, canSeek = false, ready = false, failed = false;
+    bool gsmtcAvailable = true, fallbackActive = false;
     bool operator==(const Playback&) const = default;
 };
 

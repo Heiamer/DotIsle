@@ -2,6 +2,7 @@
 #include <shellapi.h>
 #include "renderer.h"
 #include "media.h"
+#include "media_fallback.h"
 #include "displays.h"
 #include "sources.h"
 #include "activation.h"
@@ -119,6 +120,18 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
     policy->browser = config.GetNamedBoolean(L"BrowserMediaEnabled");
     policy->selectedOnly = field(config,L"PlayerResponseMode")==L"Selected";
     policy->onlineLyrics = config.GetNamedBoolean(L"OnlineSongInfo",true);
+    {
+        auto rawPort = field(config, L"NeteaseCdpPort", L"9223");
+        int parsedPort = 9223;
+        try {
+            if (!rawPort.empty()) parsedPort = std::stoi(rawPort);
+        } catch (...) {
+            parsedPort = 9223;
+        }
+        policy->neteaseCdpPort = (parsedPort >= 1 && parsedPort <= 65535)
+            ? static_cast<uint16_t>(parsedPort)
+            : uint16_t{9223};
+    }
     for (auto entry : config.GetNamedArray(L"SelectedSources")) policy->selected.emplace_back(entry.GetString());
     for (auto entry : config.GetNamedArray(L"IgnoredSources")) policy->ignored.emplace_back(entry.GetString());
     for (auto entry : config.GetNamedArray(L"LocalFolders")) policy->folders.emplace_back(entry.GetString());
@@ -1385,6 +1398,12 @@ void Model::snapshot(const Object& state) {
         state.SetNamedValue(L"gesturePractice",practice.state());
     }
     auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
+    const auto liveSnap = server.live.load();
+    const bool gsmtcOk = liveSnap ? liveSnap->gsmtcAvailable : true;
+    const auto activePolicy = server.mediaPolicy.load();
+    const bool exclusiveOk = hasExclusiveFallbackAdapters(activePolicy.get(), environment(L"DOTISLE_POC_SOURCE"));
+    caps.SetNamedValue(L"gsmtc", flag(gsmtcOk));
+    caps.SetNamedValue(L"exclusiveAdapters", flag(exclusiveOk));
     state.SetNamedValue(L"capabilities",caps);
     state.SetNamedValue(L"deviceMonitoring",flag(devices.active()));
     state.SetNamedValue(L"deviceVisible",flag(notice.device!=DeviceKind::none && !noticeKind.empty() && server.visible));

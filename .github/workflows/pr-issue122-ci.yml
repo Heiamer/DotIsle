@@ -1,0 +1,57 @@
+name: PR Issue #122 Windows C++23 & E2E CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-issue122-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-cpp-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify locked crystal.hlsl shader SHA-256
+        run: |
+          $hash = (Get-FileHash 'Cpp/island-core/shaders/crystal.hlsl' -Algorithm SHA256).Hash
+          Write-Host "CRYSTAL_SHA256=$hash"
+          if ($hash -ne '2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3') {
+            throw "crystal.hlsl checksum mismatch: $hash"
+          }
+
+      - name: Configure and build C++23 Release + CTest targets
+        run: |
+          $cpp = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core'
+          $bld = Join-Path $env:RUNNER_TEMP 'cpp-build'
+          cmake -S $cpp -B $bld -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test
+          if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
+          "CPP_BUILD_DIR=$bld" >> $env:GITHUB_ENV
+
+      - name: Run full CTest suite
+        run: |
+          ctest --test-dir $env:CPP_BUILD_DIR -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'CTest suite failed' }
+
+      - name: Run Issue #122 real-process E2E verification
+        run: |
+          $runtime = Join-Path $env:CPP_BUILD_DIR 'Release'
+          python build/e2e_issue122_media_fallback.py --runtime $runtime --report (Join-Path $env:RUNNER_TEMP 'issue122-e2e-report.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Issue #122 E2E failed' }
+          Get-Content (Join-Path $env:RUNNER_TEMP 'issue122-e2e-report.json') -Encoding UTF8
