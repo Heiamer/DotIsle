@@ -84,20 +84,6 @@ struct Renderer::Device {
 };
 
 struct Renderer::Resources {
-    ~Resources() noexcept {
-        try {
-            if (wucTarget) wucTarget.Root(nullptr);
-            wucBackdropGeom = nullptr;
-            wucBackdropVisual = nullptr;
-            wucContentVisual = nullptr;
-            wucRoot = nullptr;
-            wucTarget = nullptr;
-            if (wucCompositor) {
-                wucCompositor.Close();
-                wucCompositor = nullptr;
-            }
-        } catch (...) {}
-    }
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID2D1Factory1> factory;
     ComPtr<ID2D1DeviceContext> dc;
@@ -643,11 +629,23 @@ struct Renderer::Resources {
         check(dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(),Point2F(1,0)),gradient.Get(),&fill));
     }
 
-    ~Resources() {
+    ~Resources() noexcept {
         if (dc) dc->SetTarget(nullptr);
         if (visual) visual->SetContent(nullptr);
         if (target) target->SetRoot(nullptr);
         if (composition) composition->Commit();
+        try {
+            if (wucTarget) wucTarget.Root(nullptr);
+            wucBackdropGeom = nullptr;
+            wucBackdropVisual = nullptr;
+            wucContentVisual = nullptr;
+            wucRoot = nullptr;
+            wucTarget = nullptr;
+            if (wucCompositor) {
+                wucCompositor.Close();
+                wucCompositor = nullptr;
+            }
+        } catch (...) {}
     }
 
     ComPtr<ID2D1Bitmap1> loadBitmap(const fs::path& path,UINT size) {
