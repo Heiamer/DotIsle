@@ -58,6 +58,7 @@ def verify(
             StartupSignatureEnabled=False,
             StartupGreetingEnabled=False,
             IslandKeepVisibleEnabled=False,
+            HiddenDisplay="None",
             WeatherAlertsEnabled=False,
             AllowedSources=["LyricIsland.Verify13"],
         )

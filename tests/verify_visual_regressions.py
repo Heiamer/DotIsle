@@ -132,6 +132,7 @@ def compare_png_top_region(
 
 
 def run(runtime: Path, scratch: Path) -> dict:
+    from _harness import poll_until
     from verify_pomodoro import Runtime
 
     app = Runtime(runtime, scratch / ("data-" + uuid.uuid4().hex))
@@ -145,6 +146,7 @@ def run(runtime: Path, scratch: Path) -> dict:
         AutoCheckUpdatesEnabled=False,
         StartupSignatureEnabled=False,
         StartupGreetingEnabled=False,
+        IslandKeepVisibleEnabled=True,
         IslandSizeMode="Classic",
         FontSize=14,
         AutoCompactWidth=True,
@@ -167,6 +169,13 @@ def run(runtime: Path, scratch: Path) -> dict:
 
     try:
         state = app.launch()
+        # Wait for the live renderer to become active and stay resident so consecutive
+        # musicLayoutPreview calls use the same window DPI instead of racing the 144-DPI offscreen fallback.
+        poll_until(
+            lambda: app.request("state").get("islandVisible"),
+            timeout=10.0,
+            on_timeout=lambda _: AssertionError("resident island did not become visible before preview"),
+        )
 
         # 1. Enabling the untouched custom layout must keep geometry & top 60% decoded pixels 100% identical
         # (bottom 40% may vary across frames due to progress bar/animation or WIC filter choices).
