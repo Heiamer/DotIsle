@@ -1,0 +1,53 @@
+name: DotIsle PR Gate
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: dotisle-pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-gate:
+    name: PR Description, Diff & Redline Gate
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tools/pr_gate.py
+        run: |
+          New-Item -ItemType Directory -Force validation | Out-Null
+          python tools/pr_gate.py `
+            --event-path "$env:GITHUB_EVENT_PATH" `
+            --base-ref "origin/$($env:GITHUB_BASE_REF)" `
+            --head-ref "HEAD" `
+            --repo-root "$env:GITHUB_WORKSPACE" `
+            --json-out "validation/pr-gate-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'PR gate failed' }
+
+      - name: Upload PR gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-gate-report
+          path: validation/pr-gate-report.json
+          retention-days: 7
