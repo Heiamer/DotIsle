@@ -5,14 +5,21 @@ import (
 	"image"
 )
 
+// frostCoverPixels prepares the 512x512 blurred album pixels and dominant hue
+// seed off the UI thread without constructing UI bitmaps.
+func frostCoverPixels(src *image.NRGBA) (*image.NRGBA, uint32) {
+	w, h := fitWithin(src.Rect.Dx(), src.Rect.Dy(), 512, 512)
+	pixels := scaleNRGBA(src, w, h)
+	seed := albumSeed(pixels)
+	return frosted(pixels, 10, 1), seed
+}
+
 // Keep the 3.5.1 album material: frosted artwork, diagonal charcoal veil,
 // and a second lower veil behind transport. Frost is prepared once per cover,
 // from the already decoded and capped pixels the cover bitmap uses.
 func frostPixels(src *image.NRGBA) (*ui.Bitmap, uint32) {
-	w, h := fitWithin(src.Rect.Dx(), src.Rect.Dy(), 512, 512)
-	pixels := scaleNRGBA(src, w, h)
-	seed := albumSeed(pixels)
-	return ui.NewBitmap(frosted(pixels, 10, 1)), seed
+	blurred, seed := frostCoverPixels(src)
+	return ui.NewBitmap(blurred), seed
 }
 
 // Use the strongest hue cluster rather than averaging complementary colors
