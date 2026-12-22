@@ -221,9 +221,29 @@ static void checkDevices() {
         expect(sched.nextScanDueMs()==10900 + errorBackoffMs,"30s failure backoff");
         sched.stop();
         expect(!sched.isActive() && sched.onScanCompleted(*failReq,true,11000)==ScanOutcome::discardStale,"stopped scheduler ignores stale result");
+
+        // 4b. 首次基线扫描期间收到热插拔 + 连续事件流防抖上界（maxDebounceMs）
+        sched.start(20000);
+        auto init2 = sched.takeDueScan(20000);
+        expect(init2.has_value() && init2->reason==ScanReason::initial,"second initial scan");
+        sched.onDeviceChange(20050);
+        expect(sched.onScanCompleted(*init2,true,20100)==ScanOutcome::applyBaseline,"initial baseline with concurrent hotplug");
+        expect(sched.isBaselineReady() && sched.nextScanDueMs()==20050 + debounceMs,"pending hotplug preserved after initial baseline");
+        auto postInitHp = sched.takeDueScan(20050 + debounceMs);
+        expect(postInitHp.has_value() && postInitHp->reason==ScanReason::hotplugDebounce,"hotplug after initial baseline dispatched");
+        expect(sched.onScanCompleted(*postInitHp,true,20700)==ScanOutcome::reconcile,"hotplug after initial completed");
+
+        // 连续事件流每 400ms 到达一次：必须在 burstStart + maxDebounceMs 触发，不能无限饿死
+        for (uint64_t t : {30000ULL, 30400ULL, 30800ULL, 31200ULL, 31600ULL, 32000ULL, 32400ULL}) {
+            sched.onDeviceChange(t);
+        }
+        expect(sched.nextScanDueMs()==30000 + maxDebounceMs,"continuous burst clamped by maxDebounceMs");
+        auto bounded = sched.takeDueScan(30000 + maxDebounceMs);
+        expect(bounded.has_value() && bounded->reason==ScanReason::hotplugDebounce,"bounded debounce scan dispatched");
+        sched.stop();
     }
 
-    // 5. 异步工作线程生命周期、慢任务取消与析构/stop 线程安全（无死锁、无 UAF）
+    // 5. 异步工作线程生命周期、并发 stop/start、异常边界、慢阻塞任务非阻塞停机
     {
         using namespace device_hotplug;
         std::atomic<int> startHooks{0}, exitHooks{0};
@@ -253,6 +273,79 @@ static void checkDevices() {
             expect(!runner.isRunning() && !runner.takeCompleted().has_value(),"runner stopped cleanly without leaking stale snapshot");
         }
         expect(startHooks.load()==1 && exitHooks.load()==1 && sawCancel.load(),"worker thread hooks and cooperative cancel");
+
+        // 5b. 并发 stop()/start() 交错：旧 worker 延迟返回不得污染新世代 completed_
+        {
+            AsyncScanRunner<Devices> runner;
+            runner.start();
+            std::atomic<bool> entered{false};
+            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [&](const std::atomic<bool>& cancelled, Devices& out) {
+                entered.store(true, std::memory_order_release);
+                while (!cancelled.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                out.emplace(L"OLD:\\", DeviceEntry{DeviceKind::volume, L"STALE"});
+                return true;
+            }), "submit interleave task");
+            for (int wait = 0; wait < 200 && !entered.load(std::memory_order_acquire); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::thread stopper([&] { runner.stop(); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::thread starter([&] { runner.start(); });
+            stopper.join();
+            starter.join();
+            expect(runner.isRunning() && runner.generation() >= 2, "concurrent stop/start serialized");
+            expect(!runner.takeCompleted().has_value(), "old worker must not leak into new generation");
+            runner.stop();
+        }
+
+        // 5c. 异常边界：任务与钩子抛出异常转为 ok=false 退避，不触发 std::terminate
+        {
+            AsyncScanRunner<Devices> runner;
+            runner.start([] { throw std::runtime_error("start hook boom"); },
+                         [] { throw std::runtime_error("exit hook boom"); });
+            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [](const std::atomic<bool>&, Devices&) -> bool {
+                throw std::runtime_error("scan task boom");
+            }), "submit throwing task");
+            std::optional<AsyncScanRunner<Devices>::CompletedScan> done;
+            for (int wait = 0; wait < 300 && !done; ++wait) {
+                done = runner.takeCompleted();
+                if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            expect(done.has_value() && !done->ok && done->snapshot.empty(), "throwing task converted to ok=false");
+            runner.stop();
+        }
+
+        // 5d. 非阻塞停机：不响应取消的阻塞 I/O 任务在 stopWithTimeout 下快速返回且不污染新世代
+        {
+            auto entered = std::make_shared<std::atomic<bool>>(false);
+            auto finished = std::make_shared<std::atomic<bool>>(false);
+            AsyncScanRunner<Devices> runner;
+            runner.start();
+            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [entered, finished](const std::atomic<bool>&, Devices& out) {
+                entered->store(true, std::memory_order_release);
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                out.emplace(L"SLOW:\\", DeviceEntry{DeviceKind::volume, L"SLOW"});
+                finished->store(true, std::memory_order_release);
+                return true;
+            }), "submit blocking task");
+            for (int wait = 0; wait < 200 && !entered->load(std::memory_order_acquire); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            auto t0 = std::chrono::steady_clock::now();
+            bool joined = runner.stopWithTimeout(15);
+            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            expect(!joined && elapsedMs < 120, "stopWithTimeout must detach blocking task without stalling UI");
+            runner.start();
+            for (int wait = 0; wait < 300 && !finished->load(std::memory_order_acquire); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            expect(finished->load(std::memory_order_acquire) && !runner.takeCompleted().has_value(),
+                   "detached old task must not pollute restarted runner");
+            runner.stop();
+        }
     }
 
     auto window = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -263,10 +356,15 @@ static void checkDevices() {
     DeviceWatch watch;
     for (int pass=0; pass<2; ++pass) {
         watch.poll(window,config,true,GetTickCount64());
-        expect(watch.active() && watch.queue.alerts.empty(),"device baseline should be silent");
+        expect(watch.monitoring(),"device listener registered");
+        for (int wait=0; wait<600 && !watch.active(); ++wait) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            watch.poll(window,config,true,GetTickCount64());
+        }
+        expect(watch.active() && watch.baselineReady() && watch.queue.alerts.empty(),"device baseline should complete silently");
         watch.dirty();
         watch.poll(window,config,false,GetTickCount64());
-        expect(!watch.active() && watch.queue.baseline.empty() && watch.queue.alerts.empty(),"device teardown");
+        expect(!watch.monitoring() && !watch.active() && !watch.baselineReady() && watch.queue.baseline.empty() && watch.queue.alerts.empty(),"device teardown");
     }
     DestroyWindow(window);
 }
