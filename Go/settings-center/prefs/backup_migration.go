@@ -621,7 +621,9 @@ func isFlagAmbiguousValueSuffix(base string) bool {
 		"wrapped", "unwrapped", "encoded", "decoded", "hashed", "signed",
 		"salted", "unsalted", "masked", "unmasked", "decrypted",
 		"serialized", "deserialized", "dumped", "exported",
-		"ciphertext", "cipher", "hmac", "signature", "sig":
+		"ciphertext", "ciphertexts", "cipher", "ciphers",
+		"hmac", "hmacs", "signature", "signatures", "sig", "sigs",
+		"hash", "hashes", "digest", "digests":
 		return true
 	}
 	return false
@@ -733,9 +735,10 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"always", "never", "enable", "disable", "manual",
 		"unset", "unknown", "nil", "undefined", "empty", "anonymous",
 		"guest", "allow", "allowed", "deny", "denied", "forbidden",
-		"permitted", "rejected", "accepted", "approved", "blocked",
-		"unblocked", "granted", "revoked", "trusted", "untrusted",
-		"authorized", "unauthorized", "restricted", "unrestricted",
+		"permitted", "prohibited", "rejected", "accepted", "approved",
+		"unapproved", "blocked", "unblocked", "granted", "revoked",
+		"trusted", "untrusted", "authorized", "unauthorized", "restricted",
+		"unrestricted", "exempt", "bypassed",
 		"skip", "skipped", "ignore", "ignored", "force", "ask",
 		"strict", "lax", "pending", "expired", "idle", "ready",
 		"open", "closed", "ok",
@@ -751,13 +754,13 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"verified", "unverified", "healthy", "unhealthy",
 		"running", "stopped", "paused", "started", "completed", "complete",
 		"finished", "cancelled", "canceled", "aborted", "terminated",
-		"suspended", "locked", "unlocked", "queued", "waiting", "loading",
+		"suspended", "locked", "unlocked", "busy", "queued", "waiting", "loading",
 		"initializing", "initialized", "uninitialized", "configured", "unconfigured",
-		"synced", "unsynced", "cached", "fresh", "stale", "processing",
+		"synced", "unsynced", "cached", "fresh", "stale", "current", "processing",
 		"succeeded", "passed", "failed", "success", "timeout", "timedout",
 		"offline", "online", "detached", "attached", "bound", "unbound",
 		"degraded", "maintenance", "deprecated", "obsolete", "archived",
-		"deleted", "removed", "missing", "absent", "present", "found",
+		"deleted", "removed", "cleared", "reset", "missing", "absent", "present", "found",
 		"error", "warning", "info", "debug", "verbose", "quiet":
 		return true
 	}
@@ -765,7 +768,7 @@ func isLowEntropyStatusLiteral(raw string) bool {
 }
 
 func isLowEntropyNumericLiteral(raw string) bool {
-	if len(raw) == 0 || len(raw) > 24 {
+	if len(raw) == 0 || len(raw) > 20 {
 		return false
 	}
 	i := 0
@@ -857,6 +860,15 @@ func hasMetricPrefix(baseWords []string) bool {
 	return false
 }
 
+func hasPolicyPrefix(baseWords []string) bool {
+	for i := 0; i+1 < len(baseWords); i++ {
+		if baseWords[i] == "policy" {
+			return true
+		}
+	}
+	return false
+}
+
 func isSecurityCodePrefix(w string) bool {
 	switch w {
 	case "auth", "pass", "access", "secret", "oauth", "security",
@@ -918,7 +930,7 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		if !allowValueRoot && n == 1 && (last == "tokens" || last == "cookies") {
 			return 2
 		}
-		if n >= 2 && (baseWords[n-2] == "policy" || hasMetricPrefix(baseWords)) {
+		if n >= 2 && (hasPolicyPrefix(baseWords) || hasMetricPrefix(baseWords)) {
 			return 2
 		}
 		return 3
@@ -966,6 +978,11 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		case "clearance":
 			if prev == "cf" {
 				return 3
+			}
+		case "policy":
+			switch prev {
+			case "cookie", "cookies", "token", "tokens":
+				return 2
 			}
 		case "auth", "session", "sessions":
 			if hasMetricPrefix(baseWords) {
@@ -1030,11 +1047,11 @@ func isSensitiveAssignIdent(ident string) int {
 	}
 	if strippedValueSuffix {
 		if coreLevel := isSensitiveCoreWords(words[:m], baseWords[:m], true); coreLevel > 0 {
-			if isFlagAmbiguousValueSuffix(outermostSuffix) {
-				return 1
-			}
 			if coreLevel == 2 {
 				return 2
+			}
+			if isFlagAmbiguousValueSuffix(outermostSuffix) {
+				return 1
 			}
 			return 3
 		}

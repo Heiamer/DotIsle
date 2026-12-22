@@ -2271,12 +2271,15 @@ bool isSensitiveValueString(std::string_view value) {
   };
   auto isFlagAmbiguousValueSuffix = [&](std::string_view base) -> bool {
     return inList(base,
-                  {"protected", "unprotected", "encrypted", "sealed",
-                   "unsealed", "wrapped", "unwrapped", "encoded", "decoded",
-                   "hashed", "signed", "salted", "unsalted", "masked",
-                   "unmasked", "decrypted", "serialized", "deserialized",
-                   "dumped", "exported", "ciphertext", "cipher", "hmac",
-                   "signature", "sig"});
+                  {"protected",    "unprotected", "encrypted",    "sealed",
+                   "unsealed",     "wrapped",     "unwrapped",    "encoded",
+                   "decoded",      "hashed",      "signed",       "salted",
+                   "unsalted",     "masked",      "unmasked",     "decrypted",
+                   "serialized",   "deserialized","dumped",       "exported",
+                   "ciphertext",   "ciphertexts", "cipher",       "ciphers",
+                   "hmac",         "hmacs",       "signature",    "signatures",
+                   "sig",          "sigs",        "hash",         "hashes",
+                   "digest",       "digests"});
   };
   auto isChainedValueSuffixes = [&](std::string_view rest) -> bool {
     if (rest.empty())
@@ -2404,12 +2407,13 @@ bool isSensitiveValueString(std::string_view value) {
                    "empty",         "anonymous",    "guest",
                    "allow",         "allowed",      "deny",
                    "denied",        "forbidden",    "permitted",
-                   "rejected",      "accepted",     "approved",
-                   "blocked",       "unblocked",    "granted",
-                   "revoked",       "trusted",      "untrusted",
-                   "authorized",    "unauthorized", "restricted",
-                   "unrestricted",  "skip",         "skipped",
-                   "ignore",        "ignored",      "force",
+                   "prohibited",    "rejected",     "accepted",
+                   "approved",      "unapproved",   "blocked",
+                   "unblocked",     "granted",      "revoked",
+                   "trusted",       "untrusted",    "authorized",
+                   "unauthorized",  "restricted",   "unrestricted",
+                   "exempt",        "bypassed",     "skip",
+                   "skipped",       "ignore",       "ignored",      "force",
                    "ask",           "strict",       "lax",
                    "pending",       "expired",      "idle",
                    "ready",         "open",         "closed",
@@ -2434,24 +2438,26 @@ bool isSensitiveValueString(std::string_view value) {
                    "started",       "completed",    "complete",
                    "finished",      "cancelled",    "canceled",
                    "aborted",       "terminated",   "suspended",
-                   "locked",        "unlocked",     "queued",
-                   "waiting",       "loading",      "initializing",
-                   "initialized",   "uninitialized","configured",
-                   "unconfigured",  "synced",       "unsynced",
-                   "cached",        "fresh",        "stale",
-                   "processing",    "succeeded",    "passed",
-                   "failed",        "success",      "timeout",
-                   "timedout",      "offline",      "online",
-                   "detached",      "attached",     "bound",
-                   "unbound",       "degraded",     "maintenance",
-                   "deprecated",    "obsolete",     "archived",
-                   "deleted",       "removed",      "missing",
-                   "absent",        "present",      "found",
+                   "locked",        "unlocked",     "busy",
+                   "queued",        "waiting",      "loading",
+                   "initializing",  "initialized",  "uninitialized",
+                   "configured",    "unconfigured", "synced",
+                   "unsynced",      "cached",       "fresh",
+                   "stale",         "current",      "processing",
+                   "succeeded",     "passed",       "failed",
+                   "success",       "timeout",      "timedout",
+                   "offline",       "online",       "detached",
+                   "attached",      "bound",        "unbound",
+                   "degraded",      "maintenance",  "deprecated",
+                   "obsolete",      "archived",     "deleted",
+                   "removed",       "cleared",      "reset",
+                   "missing",       "absent",       "present",
+                   "found",
                    "error",         "warning",      "info",
                    "debug",         "verbose",      "quiet"});
   };
   auto isLowEntropyNumericLiteral = [](std::string_view raw) -> bool {
-    if (raw.empty() || raw.size() > 24)
+    if (raw.empty() || raw.size() > 20)
       return false;
     std::size_t i = 0;
     if (raw[i] == '+' || raw[i] == '-') {
@@ -2537,6 +2543,15 @@ bool isSensitiveValueString(std::string_view value) {
     }
     return false;
   };
+  auto hasPolicyPrefix = [&](const std::vector<std::string_view> &baseWords,
+                             std::size_t n) -> bool {
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+      if (baseWords[i] == "policy") {
+        return true;
+      }
+    }
+    return false;
+  };
   auto isSecurityCodePrefix = [&](std::string_view w) -> bool {
     return inList(w, {"auth", "pass", "access", "secret", "oauth", "security",
                       "verify", "authorization", "verification", "recovery",
@@ -2596,7 +2611,7 @@ bool isSensitiveValueString(std::string_view value) {
         return 2;
       }
       if (n >= 2 &&
-          (baseWords[n - 2] == "policy" || hasMetricPrefix(baseWords, n))) {
+          (hasPolicyPrefix(baseWords, n) || hasMetricPrefix(baseWords, n))) {
         return 2;
       }
       return 3;
@@ -2645,6 +2660,10 @@ bool isSensitiveValueString(std::string_view value) {
       } else if (last == "clearance") {
         if (prev == "cf") {
           return 3;
+        }
+      } else if (last == "policy") {
+        if (inList(prev, {"cookie", "cookies", "token", "tokens"})) {
+          return 2;
         }
       } else if (last == "auth" || last == "session" || last == "sessions") {
         if (hasMetricPrefix(baseWords, n)) {
@@ -2710,11 +2729,11 @@ bool isSensitiveValueString(std::string_view value) {
       if (const int coreLevel =
               isSensitiveCoreWords(words, baseWords, m, true);
           coreLevel > 0) {
-        if (isFlagAmbiguousValueSuffix(outermostSuffix)) {
-          return 1;
-        }
         if (coreLevel == 2) {
           return 2;
+        }
+        if (isFlagAmbiguousValueSuffix(outermostSuffix)) {
+          return 1;
         }
         return 3;
       }
