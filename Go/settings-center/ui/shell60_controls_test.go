@@ -339,6 +339,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			a.State["title"] = "Night Drive"
 			a.State["artist"] = "DotIsle"
 			a.State["playing"] = true
+			a.State["today"] = "2026-12-15"
 			todayDate, _ := a.todoNow()
 			a.State["todos"] = []any{
 				map[string]any{"id": "todo-done-1", "title": "已完成待办", "date": todayDate, "completed": true, "daily": false},
@@ -375,13 +376,14 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: Overview calendar missing month heading %q", mode.name, monthLabel)
 			}
-			// Locate the centroid of tok.blue pixels inside the calendar grid below the month heading.
+			// Locate the centroid of tok.blue pixels strictly inside calendarBody60's date grid
+			// (y+66..y+216, strictly above statusBody60 at y+245 which also draws a blue memory icon).
 			var sumX, sumY float64
 			var blueCount int
-			gridX0 := max(img.Bounds().Min.X, int(monthRect.X-24))
-			gridY0 := max(img.Bounds().Min.Y, int(monthRect.Y+40))
-			gridX1 := min(img.Bounds().Max.X, int(monthRect.X+360))
-			gridY1 := min(img.Bounds().Max.Y, int(monthRect.Y+360))
+			gridX0 := max(img.Bounds().Min.X, int(monthRect.X-20))
+			gridY0 := max(img.Bounds().Min.Y, int(monthRect.Y+45))
+			gridX1 := min(img.Bounds().Max.X, int(monthRect.X+300))
+			gridY1 := min(img.Bounds().Max.Y, int(monthRect.Y+205))
 			for y := gridY0; y < gridY1; y++ {
 				for x := gridX0; x < gridX1; x++ {
 					if rgbNear(rgbaToRGB(img.RGBAAt(x, y)), tok.blue, 14) {
