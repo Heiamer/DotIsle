@@ -165,6 +165,14 @@ func assertSliderVisualPixels(t *testing.T, img *image.RGBA, r ui.Rect, fraction
 		t.Errorf("%s: thumb (#%06X) on track (#%06X) contrast %.2f:1 < %.1f:1",
 			label, knobRGB, fillRGB, ratio, minRatio)
 	}
+	if r.W-fillW > trackH+8 {
+		unfilledX := int(math.Round(float64(r.X + fillW + (r.W-fillW)/2)))
+		unfilledRGB := rgbaToRGB(img.RGBAAt(unfilledX, midY))
+		if ratio := contrastRatioRGB(fillRGB, unfilledRGB); ratio < minRatio {
+			t.Errorf("%s: filled track (#%06X) vs unfilled track (#%06X) at (%d,%d) contrast %.2f:1 < %.1f:1",
+				label, fillRGB, unfilledRGB, unfilledX, midY, ratio, minRatio)
+		}
+	}
 }
 
 func contrastLinearChannel(c uint8) float64 {
@@ -377,6 +385,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 		minText   float64
 		minVisual float64
 	}{
+		{"Light", false, false, 4.5, 3.0},
 		{"Dark", true, false, 4.5, 3.0},
 		{"HighContrastLight", false, true, 7.0, 4.5},
 		{"HighContrastDark", true, true, 7.0, 4.5},
@@ -450,6 +459,12 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				t.Errorf("%s: Overview seekbar knob (#%06X) on rail (#%06X) contrast %.2f:1 < %.1f:1",
 					mode.name, seekKnobRGB, seekFillRGB, ratio, mode.minVisual)
 			}
+			seekUnfilledX := int(math.Round(float64(seekRect.X + 4 + seekRailW*0.75)))
+			seekUnfilledRGB := rgbaToRGB(img.RGBAAt(seekUnfilledX, seekMidY))
+			if ratio := contrastRatioRGB(seekFillRGB, seekUnfilledRGB); ratio < mode.minVisual {
+				t.Errorf("%s: Overview seekbar filled (#%06X) vs unfilled (#%06X) rail contrast %.2f:1 < %.1f:1",
+					mode.name, seekFillRGB, seekUnfilledRGB, ratio, mode.minVisual)
+			}
 
 			now := a.now60()
 			monthLabel := fmt.Sprintf("%d 年 %d 月", now.Year(), int(now.Month()))
@@ -497,14 +512,12 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			if a.Palette.HighContrast != mode.hc {
 				t.Fatalf("%s: Settings frame HighContrast=%v, want %v", mode.name, a.Palette.HighContrast, mode.hc)
 			}
-			if mode.hc {
-				if a.Palette.Scheme.Primary != tok.blue || a.Palette.Scheme.OnPrimary != tok.onBlue {
-					t.Errorf("%s: Settings Scheme Primary/OnPrimary = #%06X/#%06X, want #%06X/#%06X",
-						mode.name, a.Palette.Scheme.Primary, a.Palette.Scheme.OnPrimary, tok.blue, tok.onBlue)
-				}
-				if ratio := contrastRatioRGB(a.Palette.Scheme.OnPrimary, a.Palette.Scheme.Primary); ratio < mode.minText {
-					t.Errorf("%s: Settings Scheme OnPrimary/Primary contrast %.2f:1 < %.1f:1", mode.name, ratio, mode.minText)
-				}
+			if a.Palette.Scheme.Primary != tok.blue || a.Palette.Scheme.OnPrimary != tok.onBlue {
+				t.Errorf("%s: Settings Scheme Primary/OnPrimary = #%06X/#%06X, want #%06X/#%06X",
+					mode.name, a.Palette.Scheme.Primary, a.Palette.Scheme.OnPrimary, tok.blue, tok.onBlue)
+			}
+			if ratio := contrastRatioRGB(a.Palette.Scheme.OnPrimary, a.Palette.Scheme.Primary); ratio < mode.minText {
+				t.Errorf("%s: Settings Scheme OnPrimary/Primary contrast %.2f:1 < %.1f:1", mode.name, ratio, mode.minText)
 			}
 			settingsImg := ttSettings.Image()
 			fontBtn, ok := ttSettings.AccessByRole(ui.RoleButton, "选择字体")
@@ -548,22 +561,41 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			islandFrac := clamp01((a.islandFloat("CompactWidth", 260) - 140) / (480 - 140))
 			assertSliderVisualPixels(t, islandSettingsImg, islandSliderRect, islandFrac, tok.blue, tok.onBlue, mode.minVisual, mode.name+" Settings CompactWidth slider")
 
-			// 2c. Widgets page (PageWidgets, pages_widgets.go:445 -> default_style.go:122):
-			//     verify WidgetLibraryOpacity slider thumb uses s.OnPrimary on s.Primary fill.
+			// 2c. Widgets page (PageWidgets, pages_widgets.go:445-457 -> default_style.go / kit.go):
+			//     verify Scheme syncs tokens60, WidgetLibraryOpacity at 50% travel (filled vs thumb & unfilled),
+			//     and enabled wl-add primary button text contrast.
 			a.closeSettings()
 			a.Page = PageWidgets
+			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(0.5)))
 			ttWidgets := ui.NewTester(a.view60, 1220, 1400)
 			ttWidgets.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttWidgets.Frame()
 			ttWidgets.Frame()
 			assertNoView60Panic(t, beforePanics)
+			if a.Palette.Scheme.Primary != tok.blue || a.Palette.Scheme.OnPrimary != tok.onBlue {
+				t.Errorf("%s: PageWidgets Scheme Primary/OnPrimary = #%06X/#%06X, want #%06X/#%06X",
+					mode.name, a.Palette.Scheme.Primary, a.Palette.Scheme.OnPrimary, tok.blue, tok.onBlue)
+			}
 			widgetSliderRect, ok := ttWidgets.Find("WidgetLibraryOpacity")
 			if !ok {
 				t.Fatalf("%s: PageWidgets missing 'WidgetLibraryOpacity' slider", mode.name)
 			}
 			widgetsImg := ttWidgets.Image()
 			widgetFrac := widgetLibraryOpacityFraction(a.widgetLibraryOpacity())
-			assertSliderVisualPixels(t, widgetsImg, widgetSliderRect, widgetFrac, a.Palette.Scheme.Primary, a.Palette.Scheme.OnPrimary, mode.minVisual, mode.name+" PageWidgets WidgetLibraryOpacity slider")
+			assertSliderVisualPixels(t, widgetsImg, widgetSliderRect, widgetFrac, tok.blue, tok.onBlue, mode.minVisual, mode.name+" PageWidgets WidgetLibraryOpacity slider (50%)")
+
+			wlAddBtn, ok := ttWidgets.AccessByRole(ui.RoleButton, "wl-add")
+			if !ok {
+				t.Fatalf("%s: PageWidgets missing enabled 'wl-add' button", mode.name)
+			}
+			foundBg, maxRatio, bestRGB = bestPixelContrastInRect(widgetsImg, wlAddBtn.Bounds, 3, tok.blue, darkerOnBlue, 14)
+			if !foundBg {
+				t.Errorf("%s: PageWidgets 'wl-add' button did not render tok.blue (#%06X)", mode.name, tok.blue)
+			}
+			if maxRatio < mode.minText {
+				t.Errorf("%s: PageWidgets 'wl-add' button rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
+			}
 
 			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
 			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.

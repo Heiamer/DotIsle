@@ -85,6 +85,13 @@ func theme60(p *Palette) tokens60 {
 	}
 }
 
+func syncSchemeFromTokens60(s *themes.Scheme, t *tokens60) {
+	s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
+	s.OnSurface, s.OnSurfaceVariant, s.Outline, s.OutlineVariant = t.text, t.secondary, t.border, t.border
+	s.Primary, s.OnPrimary, s.PrimaryContainer, s.OnPrimaryContainer = t.blue, t.onBlue, t.rowActive, t.text
+	s.OnSecondaryContainer, s.TertiaryContainer, s.OnTertiaryContainer, s.Error = t.text, t.inset, t.text, t.red
+}
+
 var view60PanicCount atomic.Int64
 
 func (a *App) view60(c *ui.Context) {
@@ -106,6 +113,10 @@ func (a *App) view60(c *ui.Context) {
 	pal.HighContrast = pal.HighContrast || sysPrefs.HighContrast
 	pal.ReducedMotion = pal.ReducedMotion || sysPrefs.ReduceMotion
 	t := theme60(pal)
+	if !pal.DynamicColor || pal.HighContrast {
+		syncSchemeFromTokens60(&pal.Scheme, &t)
+		pal.BackgroundProminent = pal.Scheme
+	}
 	s := &pal.Scheme
 	w, h := c.Size()
 
