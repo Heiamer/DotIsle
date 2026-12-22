@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
+	"dotisle/settings/prefs"
 	"github.com/egoist/mygo/ui"
 )
 
-func TestBackupPanelCOUI17RenderAndTwoStepResetConfirm(t *testing.T) {
+func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Connected = true
@@ -22,7 +25,7 @@ func TestBackupPanelCOUI17RenderAndTwoStepResetConfirm(t *testing.T) {
 		}{name: name, value: value})
 	}
 
-	// 1. 验证「常规与窗口」页面真实渲染出配置备份与恢复卡片
+	// 1. 验证「常规与窗口」页面真实渲染出配置备份与恢复卡片（含剪贴板历史及图片开关）
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
 		if a.backup.confirmResetOpen {
@@ -31,7 +34,7 @@ func TestBackupPanelCOUI17RenderAndTwoStepResetConfirm(t *testing.T) {
 	}, 960, 720)
 	tt.Frame()
 
-	for _, want := range []string{"配置备份与恢复", "导出配置备份", "导入配置备份", "恢复出厂设置"} {
+	for _, want := range []string{"配置备份与恢复", "包含剪贴板历史及图片", "导出配置备份", "导入配置备份", "恢复出厂设置"} {
 		if !tt.HasText(want) {
 			t.Fatalf("backupSettingsSection missing expected text %q; got %v", want, tt.Texts())
 		}
@@ -63,10 +66,84 @@ func TestBackupPanelCOUI17RenderAndTwoStepResetConfirm(t *testing.T) {
 		t.Fatalf("expected confirmed=true payload, got: %+v", sent[0].value)
 	}
 
-	// 4. 验证导出与导入均统一通过 C++ IPC 单一真源派发
-	a.exportBackupToPath(`C:\Temp\dotisle-backup.json`)
-	a.importBackupFromPath(`C:\Temp\dotisle-backup.json`)
-	if len(sent) != 3 || sent[1].name != "exportConfigBackup" || sent[2].name != "importConfigBackup" {
-		t.Fatalf("expected exportConfigBackup & importConfigBackup IPC calls, got: %+v", sent)
+	// 4. 切换「包含剪贴板历史及图片」开关后导出必须携带 includeClipboard=true
+	if err := tt.Click("包含剪贴板历史及图片"); err != nil {
+		t.Fatalf("failed to toggle 包含剪贴板历史及图片: %v", err)
+	}
+	if !a.backup.includeClipboard {
+		t.Fatal("expected includeClipboard == true after clicking switch")
+	}
+	a.exportBackupToPath(`C:\Temp\dotisle-backup-20261221.json`)
+	if len(sent) != 2 || sent[1].name != "exportConfigBackup" {
+		t.Fatalf("expected exportConfigBackup IPC call, got: %+v", sent)
+	}
+	if payload, ok := sent[1].value.(map[string]any); !ok || payload["includeClipboard"] != true || payload["includeClipboardImages"] != true {
+		t.Fatalf("expected includeClipboard & includeClipboardImages == true, got: %+v", sent[1].value)
+	}
+
+	// 5. 导入前预检与覆盖确认提示 + 迁移后凭据重填清单渲染
+	srcDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(srcDir, "settings.json"), []byte(`{
+		"SettingsTheme": "Dark",
+		"mailAuthCode": "secret-mail-code",
+		"AiQuotaMonitor": {"enabled": true}
+	}`), 0o644)
+	backupFile := filepath.Join(srcDir, "dotisle-backup-20261221.json")
+	if _, err := prefs.ExportConfigBackup(srcDir, backupFile, prefs.ExportBackupOptions{}); err != nil {
+		t.Fatalf("ExportConfigBackup failed: %v", err)
+	}
+	a.prepareImportBackupFromPath(backupFile)
+	tt.Frame()
+	if !a.backup.confirmImportOpen {
+		t.Fatal("expected confirmImportOpen == true after valid backup inspection")
+	}
+	if !tt.HasText("确认覆盖导入该配置备份？") {
+		t.Fatalf("expected overwrite confirmation prompt in backup panel")
+	}
+	if err := tt.Click("确认覆盖导入"); err != nil {
+		t.Fatalf("failed to click 确认覆盖导入: %v", err)
+	}
+	if len(sent) != 3 || sent[2].name != "importConfigBackup" {
+		t.Fatalf("expected importConfigBackup IPC call after overwrite confirm, got: %+v", sent)
+	}
+
+	// 6. 验证凭据重填清单展示
+	a.backup.reenterCredentials = a.backup.pendingImportPreview.ReenterCredentials
+	tt.Frame()
+	if !tt.HasText("需在新电脑重新填写的凭据清单") {
+		t.Fatalf("expected credential re-entry checklist to render; got %v", tt.Texts())
+	}
+}
+
+func TestBackupPanelStartupPendingTransactionRecovery(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Data = t.TempDir()
+
+	origSettings := []byte(`{"SettingsTheme":"Light"}` + "\n")
+	bakDir := filepath.Join(a.Data, prefs.MigrationBackupDirName)
+	_ = os.MkdirAll(bakDir, 0o755)
+	_ = os.WriteFile(filepath.Join(bakDir, "bak-0.bak"), origSettings, 0o644)
+	_ = os.WriteFile(filepath.Join(a.Data, "settings.json"), []byte(`{"corrupted":`), 0o644)
+	_ = os.WriteFile(filepath.Join(a.Data, prefs.MigrationJournalFileName), []byte(`{
+		"version": 1,
+		"state": "committing",
+		"startedAt": "2026-12-21T00:00:00Z",
+		"files": [
+			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"}
+		]
+	}`), 0o644)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
+	}, 960, 720)
+	tt.Frame()
+
+	got, err := os.ReadFile(filepath.Join(a.Data, "settings.json"))
+	if err != nil || string(got) != string(origSettings) {
+		t.Fatalf("expected startup recovery in backup panel to restore settings.json, got %q err=%v", string(got), err)
+	}
+	if !tt.HasText("检测到上次配置迁移未完成，已自动回滚并恢复原有配置与数据") {
+		t.Fatalf("expected recovery notice in backup panel; got %v", tt.Texts())
 	}
 }

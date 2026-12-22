@@ -1,0 +1,252 @@
+package prefs
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDefaultBackupFilenameHasDate(t *testing.T) {
+	got := DefaultBackupFilename(time.Date(2026, 12, 21, 10, 30, 0, 0, time.UTC))
+	if got != "dotisle-backup-20261221.json" {
+		t.Fatalf("unexpected default backup filename: %q", got)
+	}
+}
+
+func TestStrictSensitiveStrippingAndCredentialHints(t *testing.T) {
+	dir := t.TempDir()
+	dirty := `{
+		"SettingsTheme": "Dark",
+		"ProgressBarThumb": "Cookie",
+		"MailExtensionEnabled": true,
+		"AiQuotaMonitor": {"enabled": true, "claude": true},
+		"mailAuthCode": "mail-secret-1234",
+		"imapPassword": "imap-secret-5678",
+		"openaiApiKey": "sk-live-secret-999999",
+		"sessionCookie": "session=abc123def; HttpOnly",
+		"dpapiCipher": "AQAAANCMnd8BFdERjHoAwE/Cl+sAAAAsecret",
+		"thirdPartyConfig": "{\"secret\":\"raw-thirdparty-cfg\"}",
+		"loginState": "secret-login-state",
+		"logPath": "C:\\Users\\demo\\AppData\\Local\\Temp\\debug.log",
+		"cacheDir": "/tmp/dotisle-cache/data",
+		"MailAccounts": [
+			{"id":"m1","name":"Work","imapHost":"imap.example.org","imapPort":993,"imapPassword":"nested-imap-pw","extraSecret":"drop-me"}
+		],
+		"AiQuotaSources": [
+			{"id":"q1","name":"MyRelay","provider":"openai","enabled":true,"url":"https://relay.example.org?api_key=url-leak","rawConfig":"drop-raw"}
+		],
+		"CalendarSources": [
+			{"id":"c1","name":"Cal","enabled":true,"url":"https://cal.example.org/private-secret/basic.ics"}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(dirty), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(dir, DefaultBackupFilename(time.Now()))
+	exp, err := ExportConfigBackup(dir, dest, ExportBackupOptions{})
+	if err != nil {
+		t.Fatalf("ExportConfigBackup failed: %v", err)
+	}
+	if exp.StrippedSensitiveCount < 13 {
+		t.Fatalf("expected >= 13 stripped items, got %d", exp.StrippedSensitiveCount)
+	}
+	body := string(exp.JSON)
+	for _, secret := range []string{
+		"mail-secret-1234", "imap-secret-5678", "sk-live-secret-999999",
+		"session=abc123def", "AQAAANCMnd8BFdERjHoAwE", "raw-thirdparty-cfg",
+		"secret-login-state", "debug.log", "/tmp/dotisle-cache",
+		"nested-imap-pw", "drop-me", "url-leak", "drop-raw", "private-secret",
+	} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("sensitive string leaked into backup JSON: %q", secret)
+		}
+	}
+	if !strings.Contains(body, `"ProgressBarThumb": "Cookie"`) {
+		t.Fatalf("benign ProgressBarThumb='Cookie' should be preserved")
+	}
+	if len(exp.StrippedCategories) == 0 {
+		t.Fatal("expected non-empty StrippedCategories")
+	}
+	if len(exp.ReenterCredentials) < 3 {
+		t.Fatalf("expected >= 3 reenter credentials, got %+v", exp.ReenterCredentials)
+	}
+}
+
+func TestClipboardModesAndImageSecurityDefenses(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(srcDir, "settings.json"), []byte(`{"SettingsTheme":"Dark"}`), 0o644)
+	clipJSON := `[
+		{"id":"c1","text":"Normal text","pinned":true,"copiedAt":1700000001},
+		{"id":"c2","text":"sk-secret-clipboard-key-12345","pinned":false,"copiedAt":1700000002},
+		{"id":"c3","text":"Image clip","imagePath":"clipboard_images/ok.png","pinned":false,"copiedAt":1700000003},
+		{"id":"c4","text":"Bad path","imagePath":"../escape.png","pinned":false,"copiedAt":1700000004}
+	]`
+	_ = os.WriteFile(filepath.Join(srcDir, "clipboard_history.json"), []byte(clipJSON), 0o644)
+	imgDir := filepath.Join(srcDir, "clipboard_images")
+	_ = os.MkdirAll(imgDir, 0o755)
+	validPNG := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 1, 2, 3}
+	_ = os.WriteFile(filepath.Join(imgDir, "ok.png"), validPNG, 0o644)
+	_ = os.WriteFile(filepath.Join(imgDir, "corrupt.png"), []byte("NOT_PNG_BYTES"), 0o644)
+	hugePNG := append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, bytes.Repeat([]byte{'X'}, MaxSingleClipboardImageBytes+64)...)
+	_ = os.WriteFile(filepath.Join(imgDir, "huge.png"), hugePNG, 0o644)
+
+	// 1. Without clipboard
+	expOff, err := ExportConfigBackup(srcDir, "", ExportBackupOptions{IncludeClipboard: false})
+	if err != nil {
+		t.Fatalf("export without clipboard failed: %v", err)
+	}
+	if strings.Contains(string(expOff.JSON), `"clipboard"`) {
+		t.Fatal("backup must not contain clipboard when IncludeClipboard=false")
+	}
+
+	// 2. With clipboard + images
+	expOn, err := ExportConfigBackup(srcDir, "", ExportBackupOptions{IncludeClipboard: true, IncludeClipboardImages: true})
+	if err != nil {
+		t.Fatalf("export with clipboard failed: %v", err)
+	}
+	if expOn.ClipboardEntryCount != 3 {
+		t.Fatalf("expected 3 sanitized clipboard entries, got %d", expOn.ClipboardEntryCount)
+	}
+	if strings.Contains(string(expOn.JSON), "sk-secret-clipboard-key-12345") {
+		t.Fatal("sensitive clipboard entry leaked")
+	}
+	if expOn.ClipboardImageCount != 1 || expOn.SkippedImageCount < 2 {
+		t.Fatalf("expected 1 valid image and >=2 skipped, got valid=%d skipped=%d", expOn.ClipboardImageCount, expOn.SkippedImageCount)
+	}
+
+	// 3. Import into dstDir
+	imp, err := ImportConfigBackupBytes(dstDir, expOn.JSON, -1)
+	if err != nil {
+		t.Fatalf("import failed: %v", err)
+	}
+	if imp.ClipboardRestoredCount != 3 || imp.ClipboardImageRestoredCount != 1 {
+		t.Fatalf("unexpected restore counts: %+v", imp)
+	}
+	gotImg, err := os.ReadFile(filepath.Join(dstDir, "clipboard_images", "ok.png"))
+	if err != nil || !bytes.Equal(gotImg, validPNG) {
+		t.Fatalf("restored PNG mismatch: err=%v", err)
+	}
+
+	// 4. Reject path traversal attack in crafted backup
+	evilSettings := map[string]any{"SettingsTheme": "Dark"}
+	evilClip := map[string]any{
+		"entries": []any{map[string]any{"id": "e1", "text": "x", "imagePath": "../pwn.png"}},
+		"images":  []any{map[string]any{"name": "../pwn.png", "dataBase64": base64.StdEncoding.EncodeToString(validPNG)}},
+	}
+	evilBundle, _ := json.Marshal(map[string]any{
+		"schemaVersion": 1,
+		"appVersion":    MigrationAppVersion,
+		"exportedAt":    "2026-12-21T00:00:00Z",
+		"checksum":      ComputeBackupPayloadChecksum(evilSettings, nil, evilClip),
+		"settings":      evilSettings,
+		"clipboard":     evilClip,
+	})
+	if _, err := ImportConfigBackupBytes(dstDir, evilBundle, -1); err == nil {
+		t.Fatal("expected path traversal backup to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "pwn.png")); !os.IsNotExist(err) {
+		t.Fatal("path traversal wrote escaped file")
+	}
+}
+
+func TestCorruptedBackupRejectionZeroDestruction(t *testing.T) {
+	dir := t.TempDir()
+	orig := []byte(`{"SettingsTheme":"Dark","CompactWidth":300}` + "\n")
+	_ = os.WriteFile(filepath.Join(dir, "settings.json"), orig, 0o644)
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"truncated", `{"schemaVersion":1,"settings":{`},
+		{"futureSchema", `{"schemaVersion":99,"appVersion":"9.0","exportedAt":"2026-12-21T00:00:00Z","checksum":"0000000000000000000000000000000000000000000000000000000000000000","settings":{}}`},
+		{"badChecksum", `{"schemaVersion":1,"appVersion":"5.6.3","exportedAt":"2026-12-21T00:00:00Z","checksum":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","settings":{"SettingsTheme":"Light"}}`},
+	}
+	for _, tc := range cases {
+		if _, err := ImportConfigBackupBytes(dir, []byte(tc.raw), -1); err == nil {
+			t.Fatalf("case %s should have been rejected", tc.name)
+		}
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if !bytes.Equal(orig, after) {
+		t.Fatalf("existing settings.json mutated after rejected imports")
+	}
+}
+
+func TestTransactionalCrashRollbackAndStartupLoadRecovery(t *testing.T) {
+	dir := t.TempDir()
+	origSettings := []byte(`{"SettingsTheme":"Light","CompactWidth":280}` + "\n")
+	origPrefs := []byte(`{"schema":3,"dark":false,"monet":true,"seed":4811605,"backgrounds":[]}` + "\n")
+	origClip := []byte(`[{"id":"old","text":"old clip"}]` + "\n")
+	_ = os.WriteFile(filepath.Join(dir, "settings.json"), origSettings, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "preferences.json"), origPrefs, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), origClip, 0o644)
+
+	srcDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(srcDir, "settings.json"), []byte(`{"SettingsTheme":"Dark","CompactWidth":380}`), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "preferences.json"), []byte(`{"schema":3,"dark":true,"monet":false,"seed":4811605}`), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "clipboard_history.json"), []byte(`[{"id":"new","text":"new clip"}]`), 0o644)
+
+	exp, err := ExportConfigBackup(srcDir, "", ExportBackupOptions{IncludeClipboard: true})
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+
+	// 1. Mid-transaction injected crash after file 0 (settings.json)
+	imp, err := ImportConfigBackupBytes(dir, exp.JSON, 1)
+	if err == nil || !imp.TransactionRolledBack {
+		t.Fatalf("expected rollback on injected mid-transaction failure, got err=%v imp=%+v", err, imp)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "settings.json")); !bytes.Equal(got, origSettings) {
+		t.Fatalf("settings.json not rolled back")
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "preferences.json")); !bytes.Equal(got, origPrefs) {
+		t.Fatalf("preferences.json not preserved")
+	}
+
+	// 2. Simulate hard crash leaving committing journal + .bak + corrupted preferences.json,
+	//    then verify prefs.Load() automatically rolls back BEFORE reading preferences.json!
+	bakDir := filepath.Join(dir, MigrationBackupDirName)
+	_ = os.MkdirAll(bakDir, 0o755)
+	_ = os.MkdirAll(filepath.Join(dir, MigrationStagingDirName), 0o755)
+	_ = os.WriteFile(filepath.Join(bakDir, "bak-0.bak"), origSettings, 0o644)
+	_ = os.WriteFile(filepath.Join(bakDir, "bak-1.bak"), origPrefs, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"corrupted_half":`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "preferences.json"), []byte(`{"corrupted_prefs":`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "clipboard_images_orphan.png"), []byte("partial"), 0o644)
+	journal := `{
+		"version": 1,
+		"state": "committing",
+		"startedAt": "2026-12-21T00:00:00Z",
+		"files": [
+			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"},
+			{"relativePath": "preferences.json", "existedBefore": true, "backupName": "bak-1.bak", "stagingName": "stage-1.bin"},
+			{"relativePath": "clipboard_images_orphan.png", "existedBefore": false, "backupName": "", "stagingName": "stage-2.bin"}
+		]
+	}`
+	_ = os.WriteFile(filepath.Join(dir, MigrationJournalFileName), []byte(journal), 0o644)
+
+	loaded, err := Load(filepath.Join(dir, "preferences.json"))
+	if err != nil {
+		t.Fatalf("prefs.Load should recover and succeed, got error: %v", err)
+	}
+	if loaded.Dark != false || loaded.Schema != 3 {
+		t.Fatalf("loaded preferences did not match rolled-back original: %+v", loaded)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "settings.json")); !bytes.Equal(got, origSettings) {
+		t.Fatalf("settings.json was not rolled back by prefs.Load startup hook")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "clipboard_images_orphan.png")); !os.IsNotExist(err) {
+		t.Fatalf("orphan partial file was not removed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, MigrationJournalFileName)); !os.IsNotExist(err) {
+		t.Fatalf("journal file was not cleaned up")
+	}
+}
