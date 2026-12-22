@@ -12,13 +12,15 @@ import time
 import uuid
 
 from verify_pomodoro import Runtime
-from verify_unified_center import WindowCallback, user
+from verify_unified_center import WindowCallback, center_children, kernel, user
 
 
 class MonitorInfo(c.Structure):
     _fields_ = [('size', w.DWORD), ('monitor', w.RECT), ('work', w.RECT), ('flags', w.DWORD)]
 
 
+kernel.GetCurrentThreadId.argtypes = []
+kernel.GetCurrentThreadId.restype = w.DWORD
 user.MonitorFromPoint.argtypes = [w.POINT, w.DWORD]
 user.MonitorFromPoint.restype = w.HANDLE
 user.GetMonitorInfoW.argtypes = [w.HANDLE, c.POINTER(MonitorInfo)]
@@ -26,8 +28,20 @@ user.GetMonitorInfoW.restype = w.BOOL
 user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, c.c_int, c.c_int,
                                  c.c_int, c.c_int, w.HWND, w.HMENU, w.HINSTANCE, c.c_void_p]
 user.CreateWindowExW.restype = w.HWND
+user.GetWindowThreadProcessId.restype = w.DWORD
+user.IsWindow.argtypes = [w.HWND]
+user.IsWindow.restype = w.BOOL
+user.IsIconic.argtypes = [w.HWND]
+user.IsIconic.restype = w.BOOL
 user.GetForegroundWindow.restype = w.HWND
 user.SetForegroundWindow.argtypes = [w.HWND]
+user.SetForegroundWindow.restype = w.BOOL
+user.BringWindowToTop.argtypes = [w.HWND]
+user.BringWindowToTop.restype = w.BOOL
+user.AllowSetForegroundWindow.argtypes = [w.DWORD]
+user.AllowSetForegroundWindow.restype = w.BOOL
+user.AttachThreadInput.argtypes = [w.DWORD, w.DWORD, w.BOOL]
+user.AttachThreadInput.restype = w.BOOL
 user.FindWindowW.argtypes = [w.LPCWSTR, w.LPCWSTR]
 user.FindWindowW.restype = w.HWND
 user.ShowWindow.argtypes = [w.HWND, c.c_int]
@@ -39,6 +53,7 @@ user.DispatchMessageW.argtypes = [c.POINTER(w.MSG)]
 
 KEY = 'HideIslandWhenFullscreen'
 ISLAND_WINDOWS = {'LyricIsland.Native.DirectComposition.v1', 'LyricIsland.Native.Visual.v1'}
+ASFW_ANY = 0xFFFFFFFF
 
 
 def island_windows(pid):
@@ -57,6 +72,52 @@ def island_windows(pid):
 
     user.EnumWindows(visit, 0)
     return handles
+
+
+def find_center_window(pid):
+    matches = []
+
+    @WindowCallback
+    def collect(hwnd, _):
+        owner = w.DWORD()
+        user.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(hwnd):
+            title = c.create_unicode_buffer(256)
+            cls = c.create_unicode_buffer(256)
+            user.GetWindowTextW(hwnd, title, len(title))
+            user.GetClassNameW(hwnd, cls, len(cls))
+            if title.value.startswith('点屿 · 控制中心') and cls.value and cls.value != '#32770':
+                matches.append(hwnd)
+        return True
+
+    user.EnumWindows(collect, 0)
+    return matches[0] if matches else 0
+
+
+def find_own_focus_window(pid):
+    visible_matches = []
+    fallback_matches = []
+
+    @WindowCallback
+    def collect(hwnd, _):
+        owner = w.DWORD()
+        user.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        if owner.value == pid and user.IsWindow(hwnd):
+            cls = c.create_unicode_buffer(128)
+            user.GetClassNameW(hwnd, cls, len(cls))
+            if cls.value and cls.value != '#32770':
+                if user.IsWindowVisible(hwnd) and not user.IsIconic(hwnd):
+                    visible_matches.append(hwnd)
+                elif cls.value in ISLAND_WINDOWS or cls.value == 'DotIsle.Core.Poc':
+                    fallback_matches.append(hwnd)
+        return True
+
+    user.EnumWindows(collect, 0)
+    if visible_matches:
+        return visible_matches[0], False
+    if fallback_matches:
+        return fallback_matches[0], True
+    raise AssertionError(f'No focusable DotIsle own window found for pid={pid}')
 
 
 def pump():
@@ -88,14 +149,57 @@ def verify(runtime, report):
     checks = []
     active_focus = fixture
 
-    def focus_window(target, x, y, width, height):
+    def switch_foreground(target, label, timeout=5.0, restore_if_iconic=False):
         nonlocal active_focus
+        assert target and user.IsWindow(target), f'{label}: invalid target HWND {target}'
+        if restore_if_iconic and user.IsIconic(target):
+            user.ShowWindow(target, 9)  # SW_RESTORE
+        user.AllowSetForegroundWindow(ASFW_ANY)
+        cur_tid = kernel.GetCurrentThreadId()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            fg = user.GetForegroundWindow()
+            if fg == target:
+                active_focus = target
+                return
+            fg_tid = user.GetWindowThreadProcessId(fg, None) if fg else 0
+            tgt_tid = user.GetWindowThreadProcessId(target, None)
+            attached_fg = bool(fg_tid and fg_tid != cur_tid and user.AttachThreadInput(cur_tid, fg_tid, True))
+            attached_tgt = bool(tgt_tid and tgt_tid != cur_tid and tgt_tid != fg_tid
+                                and user.AttachThreadInput(cur_tid, tgt_tid, True))
+            try:
+                user.BringWindowToTop(target)
+                user.SetForegroundWindow(target)
+            finally:
+                if attached_tgt:
+                    user.AttachThreadInput(cur_tid, tgt_tid, False)
+                if attached_fg:
+                    user.AttachThreadInput(cur_tid, fg_tid, False)
+            pump()
+            if user.GetForegroundWindow() == target:
+                active_focus = target
+                return
+            time.sleep(0.05)
+        raise AssertionError(
+            f'{label}: failed to switch foreground to {int(target):#x} '
+            f'(actual foreground={int(user.GetForegroundWindow() or 0):#x})'
+        )
+
+    def fixture_is_fullscreen(target=None):
+        hwnd = fixture if target is None else target
+        if not user.IsWindow(hwnd) or not user.IsWindowVisible(hwnd) or user.IsIconic(hwnd):
+            return False
+        bounds = w.RECT()
+        if not user.GetWindowRect(hwnd, c.byref(bounds)):
+            return False
+        tol = 2
+        return (bounds.left <= rect.left + tol and bounds.top <= rect.top + tol
+                and bounds.right >= rect.right - tol and bounds.bottom >= rect.bottom - tol)
+
+    def focus_window(target, x, y, width, height):
         user.ShowWindow(target, 9)  # SW_RESTORE
         assert user.SetWindowPos(target, None, x, y, width, height, 0x0040 | 0x0004)
-        user.SetForegroundWindow(target)
-        pump()
-        assert user.GetForegroundWindow() == target, 'The temporary test window could not get foreground focus'
-        active_focus = target
+        switch_foreground(target, f'The temporary test window {int(target):#x}')
 
     def place(full):
         width, height = (rect.right - rect.left, rect.bottom - rect.top) if full else (520, 360)
@@ -146,6 +250,61 @@ def verify(runtime, report):
             time.sleep(.04)
         raise AssertionError(f'{label}: {last}')
 
+    def assert_memory_held(label, expected_focus, expected_trigger, hold_seconds=0.6,
+                           require_all_windows_hidden=True):
+        # Hold across multiple 200ms probe ticks so DotIsle genuinely evaluates under expected_focus.
+        assert user.GetForegroundWindow() == expected_focus, (
+            f'{label}: expected foreground {int(expected_focus):#x}, '
+            f'got {int(user.GetForegroundWindow() or 0):#x}'
+        )
+        assert fixture_is_fullscreen(expected_trigger), (
+            f'{label}: trigger fixture {int(expected_trigger):#x} must remain fullscreen'
+        )
+        deadline = time.monotonic() + hold_seconds
+        last_state = None
+        while time.monotonic() < deadline:
+            pump()
+            assert user.GetForegroundWindow() == expected_focus, (
+                f'{label}: foreground unexpectedly moved to {int(user.GetForegroundWindow() or 0):#x}'
+            )
+            assert fixture_is_fullscreen(expected_trigger), (
+                f'{label}: trigger fixture {int(expected_trigger):#x} stopped covering monitor'
+            )
+            state = app.request('state')
+            trig_win = int(state.get('fullscreenTriggerWindow', 0))
+            trig_mon = int(state.get('fullscreenTriggerMonitor', 0))
+            assert state['fullscreenSuppressed'] is True, f'{label}: fullscreenSuppressed dropped: {state}'
+            assert state['islandVisible'] is False, f'{label}: islandVisible became True: {state}'
+            assert state['islandEnabled'] is True, f'{label}: islandEnabled became False: {state}'
+            assert trig_win == int(expected_trigger), (
+                f'{label}: remembered trigger drifted from {int(expected_trigger):#x} to {trig_win:#x}'
+            )
+            assert trig_mon != 0, f'{label}: fullscreenTriggerMonitor unexpectedly cleared'
+            if require_all_windows_hidden:
+                handles = island_windows(state['processId'])
+                flags = {key: bool(user.IsWindowVisible(hwnd)) for key, hwnd in handles.items()}
+                assert flags.keys() == ISLAND_WINDOWS and not any(flags.values()), (
+                    f'{label}: island windows must stay hidden: {flags}'
+                )
+            last_state = state
+            time.sleep(0.05)
+        checks.append(label)
+        return last_state
+
+    def launch_and_wait_center(timeout=35.0):
+        user.AllowSetForegroundWindow(ASFW_ANY)
+        expect('settings', {'page': 'overview'})
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            pump()
+            centers = center_children(app)
+            if centers:
+                center_hwnd = find_center_window(centers[0]['pid'])
+                if center_hwnd:
+                    return centers[0]['pid'], center_hwnd
+            time.sleep(0.1)
+        raise AssertionError('Timed out waiting for real ControlCenter (LyricIsland.Center.exe) window')
+
     try:
         app.data.mkdir(parents=True)
         app.write_settings()
@@ -188,39 +347,65 @@ def verify(runtime, report):
         # Trigger window memory scenarios:
         # 1. Entering fullscreen records fullscreenTriggerWindow & fullscreenTriggerMonitor.
         place(True)
-        mem_state = wait('Re-entering fullscreen remembers the primary fixture window', False, True, True)
+        wait('Re-entering fullscreen remembers the primary fixture window', False, True, True)
         wait_trigger('Primary fixture handle and monitor are recorded', fixture, True)
 
         # 2. Brief focus shift to system tray/taskbar (Shell_TrayWnd) holds suppression via memory.
         tray_hwnd = user.FindWindowW('Shell_TrayWnd', None)
-        if tray_hwnd:
-            user.SetForegroundWindow(tray_hwnd)
-            pump()
-            if user.GetForegroundWindow() == tray_hwnd:
-                active_focus = tray_hwnd
-                wait('Transient focus to system taskbar/tray keeps island hidden via trigger memory',
-                     False, True, True, expect_focus=tray_hwnd)
-                wait_trigger('Remembered trigger handle stays on primary fixture during tray focus', fixture, True)
+        assert tray_hwnd and user.IsWindow(tray_hwnd), 'Shell_TrayWnd not found for transient focus check'
+        switch_foreground(tray_hwnd, 'Shell_TrayWnd (system taskbar/tray)')
+        assert_memory_held(
+            'Transient focus to system taskbar/tray keeps island hidden via trigger memory',
+            tray_hwnd, fixture,
+        )
 
-        # 3. Brief focus shift to DotIsle own window (if focusable) holds suppression via memory.
-        own_handles = island_windows(mem_state['processId'])
-        for own_hwnd in own_handles.values():
-            user.SetForegroundWindow(own_hwnd)
-            pump()
-            if user.GetForegroundWindow() == own_hwnd:
-                active_focus = own_hwnd
-                wait('Transient focus to DotIsle own window keeps island hidden via trigger memory',
-                     False, True, True, expect_focus=own_hwnd)
-                wait_trigger('Remembered trigger handle stays on primary fixture during self focus', fixture, True)
-                break
+        # 3. Launching and focusing the real ControlCenter (LyricIsland.Center.exe) window holds memory.
+        place(True)
+        wait('Primary fullscreen fixture restored before ControlCenter check', False, True, True)
+        wait_trigger('Primary fixture still remembered before ControlCenter check', fixture, True)
+        _, center_hwnd = launch_and_wait_center()
+        try:
+            switch_foreground(center_hwnd, 'ControlCenter (LyricIsland.Center.exe)', restore_if_iconic=True)
+            assert_memory_held(
+                'Transient focus to real ControlCenter window keeps island hidden via trigger memory',
+                center_hwnd, fixture,
+            )
+        finally:
+            if user.IsWindow(center_hwnd):
+                user.ShowWindow(center_hwnd, 0)  # SW_HIDE
 
-        # 4. Switching from fullscreen to a normal non-fullscreen window on the same monitor exits fullscreen DND.
+        # 4. Focusing a real DotIsle own window (DotIsleSelf) holds suppression via memory.
+        place(True)
+        mem_state = wait('Primary fullscreen fixture restored before DotIsleSelf check', False, True, True)
+        wait_trigger('Primary fixture still remembered before DotIsleSelf check', fixture, True)
+        own_hwnd, temp_shown = find_own_focus_window(mem_state['processId'])
+        try:
+            if temp_shown:
+                user.ShowWindow(own_hwnd, 5)  # SW_SHOW so SetForegroundWindow can genuinely activate it
+                pump()
+                assert user.IsWindowVisible(own_hwnd), (
+                    f'Temporarily shown DotIsle own window {int(own_hwnd):#x} did not become visible'
+                )
+            switch_foreground(own_hwnd, 'DotIsle own window (DotIsleSelf)')
+            assert_memory_held(
+                'Transient focus to DotIsle own window keeps island hidden via trigger memory',
+                own_hwnd, fixture,
+                require_all_windows_hidden=not temp_shown,
+            )
+        finally:
+            if temp_shown and user.IsWindow(own_hwnd):
+                user.ShowWindow(own_hwnd, 0)  # SW_HIDE
+        place(True)
+        wait('Island windows remain hidden after DotIsleSelf focus check', False, True, True)
+        wait_trigger('Remembered trigger handle stays on primary fixture after DotIsleSelf check', fixture, True)
+
+        # 5. Switching from fullscreen to a normal non-fullscreen window on the same monitor exits fullscreen DND.
         focus_window(normal_window, rect.left + 80, rect.top + 80, 480, 320)
         wait('Switching to a normal non-fullscreen window on the same monitor restores the island', True, False, True)
         wait_trigger('Normal window foreground clears remembered trigger handle', 0, False)
         user.ShowWindow(normal_window, 0)  # SW_HIDE
 
-        # 5. Switching directly to another fullscreen window smoothly updates the remembered handle.
+        # 6. Switching directly to another fullscreen window smoothly updates the remembered handle.
         place(True)
         wait('Fullscreen fixture active before handoff', False, True, True)
         wait_trigger('Primary fixture recorded before handoff', fixture, True)
@@ -232,7 +417,7 @@ def verify(runtime, report):
         wait('Returning to windowed fixture after second fullscreen closes restores the island', True, False, True)
         wait_trigger('Exiting fullscreen clears remembered trigger handle', 0, False)
 
-        # 6. Minimizing the remembered fullscreen window exits fullscreen DND immediately.
+        # 7. Minimizing the remembered fullscreen window exits fullscreen DND immediately.
         place(True)
         wait('Fullscreen fixture active before minimize', False, True, True)
         wait_trigger('Primary fixture recorded before minimize', fixture, True)
@@ -242,7 +427,7 @@ def verify(runtime, report):
         wait_trigger('Minimizing remembered window clears trigger handle', 0, False)
         user.ShowWindow(normal_window, 0)  # SW_HIDE
 
-        # 7. Disabling HideIslandWhenFullscreen clears memory (keeping foregroundFullscreen true) and
+        # 8. Disabling HideIslandWhenFullscreen clears memory (keeping foregroundFullscreen true) and
         #    re-enabling after transient focus does not resurrect the stale handle.
         place(True)
         wait('Fullscreen fixture active before disable/re-enable test', False, True, True)
@@ -252,17 +437,24 @@ def verify(runtime, report):
                               True, False, True)
         assert disabled_state['foregroundFullscreen'], 'foregroundFullscreen must still reflect active fullscreen'
         wait_trigger('Disabling HideIslandWhenFullscreen clears trigger handle', 0, False)
-        if tray_hwnd:
-            user.SetForegroundWindow(tray_hwnd)
+        switch_foreground(tray_hwnd, 'Shell_TrayWnd before re-enabling HideIslandWhenFullscreen')
+        assert fixture_is_fullscreen(), 'Primary fixture must remain fullscreen during disable/re-enable check'
+        update(KEY, True)
+        wait('Re-enabling HideIslandWhenFullscreen during tray focus does not resurrect stale handle',
+             True, False, True, expect_focus=tray_hwnd)
+        # Hold across multiple 200ms probe ticks to verify stale trigger memory is never resurrected.
+        hold_deadline = time.monotonic() + 0.6
+        while time.monotonic() < hold_deadline:
             pump()
-            if user.GetForegroundWindow() == tray_hwnd:
-                active_focus = tray_hwnd
-                update(KEY, True)
-                wait('Re-enabling HideIslandWhenFullscreen during tray focus does not resurrect stale handle',
-                     True, False, True, expect_focus=tray_hwnd)
-                wait_trigger('No stale handle resurrected after re-enable', 0, False)
-        else:
-            update(KEY, True)
+            assert user.GetForegroundWindow() == tray_hwnd, 'Tray focus must remain active during non-resurrection check'
+            assert fixture_is_fullscreen(), 'Primary fixture must remain fullscreen during non-resurrection check'
+            re_state = app.request('state')
+            assert re_state['settings'][KEY] is True, re_state
+            assert re_state['islandVisible'] is True and re_state['fullscreenSuppressed'] is False, re_state
+            assert int(re_state.get('fullscreenTriggerWindow', 0)) == 0, re_state
+            assert int(re_state.get('fullscreenTriggerMonitor', 0)) == 0, re_state
+            time.sleep(0.05)
+        checks.append('No stale handle resurrected after re-enable under tray focus')
         place(False)
         update('IslandSizeMode', 'Mini')
         place(True)
