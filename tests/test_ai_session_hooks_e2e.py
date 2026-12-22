@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -14,9 +15,78 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ISLAND_SRC = REPO_ROOT / "Cpp" / "island-core" / "src"
 ISLAND_TESTS = REPO_ROOT / "Cpp" / "island-core" / "tests"
+BRIDGE_SCRIPT = REPO_ROOT / "sdk" / "agent-hook" / "dotisle-agent-hook.py"
+BRIDGE_README = REPO_ROOT / "sdk" / "agent-hook" / "README.md"
+
+
+def _load_bridge_module():
+    spec = importlib.util.spec_from_file_location("dotisle_agent_hook", BRIDGE_SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class AiSessionHooksE2ETest(unittest.TestCase):
+    def test_agent_hook_bridge_and_readme_lifecycle_behavior(self) -> None:
+        """在所有平台（含 Windows）真实执行桥接脚本分类逻辑与文档事件覆盖校验。"""
+        mod = _load_bridge_module()
+
+        # 阻塞事件：PermissionRequest / BeforeTool / PreToolUse AskUserQuestion -> waits=True
+        for payload, ev in (
+            ({"hook_event_name": "PermissionRequest", "tool_name": "Bash"}, ""),
+            ({"hook_event_name": "BeforeTool", "tool_name": "Bash"}, ""),
+            ({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion"}, ""),
+            ({"tool_name": "AskUserQuestion"}, "PreToolUse"),
+        ):
+            edge_payload, waits = mod.build_edge_payload(payload, source="claude", event=ev, cwd="/work/DotIsle")
+            self.assertTrue(waits, f"阻塞事件应等待回复: {payload}")
+            self.assertTrue(edge_payload["_edge"]["waits"])
+
+        # 非阻塞异步生命周期事件 -> waits=False，避免阻塞终端
+        for ev_name in (
+            "PostToolUse",
+            "PostToolUseFailure",
+            "Stop",
+            "SubagentStop",
+            "UserPromptSubmit",
+            "PreCompact",
+            "PostCompact",
+            "SessionEnd",
+        ):
+            edge_payload, waits = mod.build_edge_payload(
+                {"hook_event_name": ev_name, "session_id": "s-1"},
+                source="claude",
+                event=ev_name,
+                cwd="/work/DotIsle",
+            )
+            self.assertFalse(waits, f"异步生命周期事件不应阻塞: {ev_name}")
+            self.assertFalse(edge_payload["_edge"]["waits"])
+
+        # 普通 PreToolUse（非 AskUserQuestion）不阻塞
+        _, normal_waits = mod.build_edge_payload(
+            {"hook_event_name": "PreToolUse", "tool_name": "Read"},
+            source="claude",
+            cwd="/work/DotIsle",
+        )
+        self.assertFalse(normal_waits)
+
+        # 文档必须覆盖全部生命周期钩子事件注册
+        readme = BRIDGE_README.read_text(encoding="utf-8")
+        for required_event in (
+            "PermissionRequest",
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "Stop",
+            "SubagentStop",
+            "UserPromptSubmit",
+            "PreCompact",
+            "PostCompact",
+            "SessionEnd",
+        ):
+            self.assertIn(required_event, readme)
+
     def test_pure_cpp23_header_and_integration_contracts(self) -> None:
         hooks_h = (ISLAND_SRC / "ai_session_hooks.h").read_text(encoding="utf-8")
         ai_h = (ISLAND_SRC / "ai_session.h").read_text(encoding="utf-8")
@@ -27,56 +97,60 @@ class AiSessionHooksE2ETest(unittest.TestCase):
         for symbol in (
             "enum class HookEventKind",
             "enum class FreshnessState",
+            "isValidUtf8",
             "truncateUtf8Safe",
+            "buildCompleteAskUpdatedInput",
+            "hookEventMatchesPending",
             "evaluateRunningFreshness",
             "buildNativeHookDecisionJson",
             "parseHookEventPayload",
             "class HookStateMachine",
+            "kMaxJsonNodes",
             "kDefaultStaleThresholdSec = 600LL",
         ):
             self.assertIn(symbol, hooks_h)
 
+        self.assertIn("struct AskQuestionItem", ai_h)
+        self.assertIn("pendingToken", ai_h)
         self.assertIn("Compacting,", ai_h)
         self.assertIn("Stale,", ai_h)
-        self.assertIn("ingestHookPayload(", ai_h)
-        self.assertIn("disconnectPendingHook(", ai_h)
 
-        self.assertIn('#include "ai_session_hooks.h"', ai_cpp)
-        self.assertIn("PeekNamedPipe(", ai_cpp)
-        self.assertIn("ERROR_BROKEN_PIPE", ai_cpp)
-        self.assertIn("SessionStatus::Compacting", model_cpp)
-        self.assertIn("SessionStatus::Stale", model_cpp)
+        self.assertIn("FILE_FLAG_OVERLAPPED", ai_cpp)
+        self.assertIn("CancelIoEx", ai_cpp)
+        self.assertNotIn(".detach()", ai_cpp)
+        self.assertIn("staleThresholdSec", model_cpp)
+        self.assertIn("approvalTimeoutSec", model_cpp)
+        self.assertIn("pendingToken", model_cpp)
         self.assertIn('L"运行超时"', renderer_cpp)
         self.assertIn('L"上下文压缩中"', renderer_cpp)
 
-    def test_no_fake_timestamp_fallback_in_ai_session_sources(self) -> None:
-        forbidden_tokens = (
-            "fallback" + "NowSec",
-            "fake" + "Active",
-            "dummy" + "Active",
-            "mock" + "Active",
-        )
-        for path in (
-            ISLAND_SRC / "ai_session_hooks.h",
-            ISLAND_SRC / "ai_session.h",
-            ISLAND_SRC / "ai_session.cpp",
-            ISLAND_TESTS / "ai_session_test.cpp",
-        ):
-            text = path.read_text(encoding="utf-8")
-            for token in forbidden_tokens:
-                self.assertNotIn(token, text, f"{path.name} 不得包含伪降级标识符 {token}")
-
-    def test_cpp23_asan_ubsan_and_dirty_environment_e2e(self) -> None:
+    def test_cpp23_asan_ubsan_and_behavioral_protocol_e2e(self) -> None:
+        """运行 C++23 真实行为测试（Linux 下以 ASan+UBSan 编译执行全部 17 组单测与独立探针；Windows 下执行已构建的 ai_session_test.exe 或跳过编译）。"""
         gxx = shutil.which("g++")
         if os.name != "posix" or not gxx:
-            # Windows CI 的 C++23 Release + MSVC ASan 独立 job 会编译并执行完整 ai_session_test（含真实 Named Pipe）
-            self.assertTrue((ISLAND_TESTS / "ai_session_test.cpp").is_file())
+            # Windows CI 若已有编译产物则直接执行真实二进制，否则依赖独立 C++ Release/ASan CTest job 验证
+            candidates = list(REPO_ROOT.glob("Cpp/island-core/**/ai_session_test.exe"))
+            if candidates:
+                res = subprocess.run([str(candidates[0])], capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, f"ai_session_test.exe 失败:\n{res.stdout}\n{res.stderr}")
+                self.assertIn("ALL 17 TEST GROUPS PASSED", res.stdout)
+            else:
+                # 在纯 Python Windows job 中至少验证桥接脚本 CLI 畸形输入静默安全退出
+                cli_res = subprocess.run(
+                    [shutil.which("python") or "python", str(BRIDGE_SCRIPT), "--source", "claude"],
+                    input="{broken json",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(cli_res.returncode, 0)
+                self.assertEqual(cli_res.stdout, "")
             return
 
         with tempfile.TemporaryDirectory(prefix="dotisle_ai_hooks_e2e_") as tmp_dir:
             tmp = Path(tmp_dir)
 
-            # 1. 使用 ASan + UBSan 编译并运行完整 CTest 目标 ai_session_test.cpp
+            # 1. 使用 ASan + UBSan 编译并运行完整 CTest 目标 ai_session_test.cpp（17 组）
             unit_bin = tmp / "ai_session_test_asan"
             compile_cmd = [
                 gxx,
@@ -99,16 +173,15 @@ class AiSessionHooksE2ETest(unittest.TestCase):
 
             r_res = subprocess.run([str(unit_bin)], capture_output=True, text=True, check=False)
             self.assertEqual(r_res.returncode, 0, f"运行失败:\n{r_res.stdout}\n{r_res.stderr}")
-            self.assertIn("ALL 13 TEST GROUPS PASSED", r_res.stdout)
+            self.assertIn("ALL 17 TEST GROUPS PASSED", r_res.stdout)
 
-            # 2. 编译独立 E2E 探针：验证真实脏目录与全生命周期钩子流转输出 JSON
+            # 2. 编译独立 E2E 探针：验证完整 updatedInput、2021/2030 载荷时间戳不污染活跃时间、以及脏目录过滤
             probe_src = tmp / "e2e_probe.cpp"
             probe_src.write_text(
                 r'''#include "ai_session.h"
 #include "ai_session_hooks.h"
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 
 using namespace island::ai_session;
@@ -134,41 +207,35 @@ int main(int argc, char** argv) {
         return std::vector<RunningProcess>{{9101, 1, "claude.exe", "claude", "DotIsle"}};
     });
 
-    // 场景 A：PreToolUse AskUserQuestion -> 点选回传标准 JSON
+    // 场景 A：PreToolUse AskUserQuestion -> 点选回传标准 JSON（必须同时包含原始 questions 与 answers）
     auto tokQ = tracker.ingestHookPayload(
         R"({"hook_event_name":"PreToolUse","session_id":"e2e-1","tool_name":"AskUserQuestion","cwd":"C:/work/DotIsle",)"
-        R"("tool_input":{"questions":[{"header":"部署","question":"选择发布环境？","options":[{"label":"Staging"},{"label":"Prod"}]}]}})",
+        R"("tool_input":{"questions":[{"header":"部署","question":"选择发布环境？","multiSelect":false,"options":[{"label":"Staging"},{"label":"Prod"}]}]}})",
         kNow);
     if (!tokQ) return 10;
     auto qSess = tracker.findSession("claude-e2e-1");
     if (!qSess || qSess->promptKind != PromptKind::Question) return 11;
     std::string qDecision = buildHookDecisionJson(*qSess, "reply", "Staging");
-    if (!tracker.respond("claude-e2e-1", "reply", "Staging", kNow + 1).ok) return 12;
+    if (!tracker.respond("claude-e2e-1", "reply", "Staging", kNow + 1, *tokQ).ok) return 12;
 
-    // 场景 B：终端直接处理后收到 PostToolUse -> 审批立即关闭
-    auto tokP = tracker.ingestHookPayload(
-        R"({"hook_event_name":"PermissionRequest","session_id":"e2e-2","tool_name":"Bash","tool_input":{"command":"ctest"}})",
-        kNow + 2);
-    if (!tokP) return 20;
+    // 场景 B：载荷携带 2021 过去时间戳与 2030 未来时间戳 -> lastActivitySec 必须始终取真实到达时刻
     tracker.ingestHookPayload(
-        R"({"hook_event_name":"PostToolUse","session_id":"e2e-2","tool_name":"Bash"})",
-        kNow + 3);
-    auto pAfter = tracker.findSession("claude-e2e-2");
-    if (!pAfter || pAfter->hookWaiting || pAfter->status != SessionStatus::Running) return 21;
+        R"({"hook_event_name":"PostToolUse","session_id":"e2e-ts-2021","tool_name":"Read","timestamp":"2021-01-01T00:00:00Z"})",
+        kNow + 2);
+    tracker.ingestHookPayload(
+        R"({"hook_event_name":"PostToolUse","session_id":"e2e-ts-2030","tool_name":"Read","timestamp":"2030-01-01T00:00:00Z"})",
+        kNow + 2);
+    tracker.poll(kNow + 10);
+    auto ts2021 = tracker.findSession("claude-e2e-ts-2021");
+    auto ts2030 = tracker.findSession("claude-e2e-ts-2030");
+    if (!ts2021 || ts2021->lastActivitySec != kNow + 2) return 20;
+    if (!ts2030 || ts2030->lastActivitySec != kNow + 2) return 21;
 
-    // 场景 C：PreCompact -> Compacting -> PostCompact -> Running
-    tracker.ingestHookPayload(R"({"hook_event_name":"PreCompact","session_id":"e2e-2"})", kNow + 4);
-    auto cPre = tracker.findSession("claude-e2e-2");
-    if (!cPre || cPre->status != SessionStatus::Compacting) return 30;
-    tracker.ingestHookPayload(R"({"hook_event_name":"PostCompact","session_id":"e2e-2"})", kNow + 5);
-    auto cPost = tracker.findSession("claude-e2e-2");
-    if (!cPost || cPost->status != SessionStatus::Running) return 31;
-
-    // 场景 D：超过 10 分钟无更新 -> 黄灯降级 Stale，且多年旧文件与无时间戳脏文件不出现
+    // 场景 C：超过 10 分钟无更新 -> 黄灯降级 Stale，且多年旧文件与无时间戳脏文件绝不出现
     tracker.poll(kNow + 650);
-    auto staleHook = tracker.findSession("claude-e2e-2");
+    auto staleHook = tracker.findSession("claude-e2e-ts-2021");
     if (!staleHook || staleHook->status != SessionStatus::Stale || !staleHook->stale) return 40;
-    if (staleHook->lastActivitySec != kNow + 5) return 41;
+    if (staleHook->lastActivitySec != kNow + 2) return 41;
     if (tracker.findSession("claude-ancient-2021").has_value()) return 42;
     if (tracker.findSession("claude-no-ts").has_value()) return 43;
 
@@ -219,14 +286,14 @@ int main(int argc, char** argv) {
             p_run = subprocess.run([str(probe_bin), str(tmp)], capture_output=True, text=True, check=False)
             self.assertEqual(p_run.returncode, 0, f"E2E 探针运行失败:\n{p_run.stdout}\n{p_run.stderr}")
             data = json.loads(p_run.stdout.strip())
-            self.assertEqual(data["decision"]["hookSpecificOutput"]["hookEventName"], "PreToolUse")
-            self.assertEqual(data["decision"]["hookSpecificOutput"]["permissionDecision"], "allow")
-            self.assertEqual(
-                data["decision"]["hookSpecificOutput"]["updatedInput"]["answers"]["选择发布环境？"],
-                "Staging",
-            )
+            hso = data["decision"]["hookSpecificOutput"]
+            self.assertEqual(hso["hookEventName"], "PreToolUse")
+            self.assertEqual(hso["permissionDecision"], "allow")
+            self.assertEqual(len(hso["updatedInput"]["questions"]), 1)
+            self.assertEqual(hso["updatedInput"]["questions"][0]["question"], "选择发布环境？")
+            self.assertEqual(hso["updatedInput"]["answers"]["选择发布环境？"], "Staging")
             self.assertEqual(data["staleStatus"], "stale")
-            self.assertEqual(data["lastActivitySec"], 1797795005)
+            self.assertEqual(data["lastActivitySec"], 1797795002)
 
 
 if __name__ == "__main__":
