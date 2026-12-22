@@ -792,7 +792,7 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
 	btn.Background(bg)
-	if t.highContrast && (kind == 1 || kind == 3) {
+	if t.highContrast && kind != 2 {
 		btn.Border(1, Col(t.border))
 	}
 	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
