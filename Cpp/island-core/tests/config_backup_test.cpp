@@ -903,15 +903,42 @@ int main() {
           "CustomR7Payload8": "tokenDigest=\"dig-r7-real\"",
           "CustomR7StrictCore1": "password=true",
           "CustomR7StrictCore2": "apiKey=false",
-          "CustomR7StrictCore3": "apiKeyValue=false",
-          "CustomR7StrictCore4": "secretValue=true",
+          "CustomR7StrictCore3": "secret=true",
+          "CustomR7StrictCore4": "accessToken=false",
           "CustomR7StrictPin1": "pinCode=123456",
           "CustomR7StrictPin2": "otpCode=654321",
           "CustomR7BadNum1": "maxSession=\"1__000\"",
           "CustomR7BadNum2": "maxSession=\"1_.5\"",
           "CustomR7BadNum3": "maxSession=\"_1000\"",
-          "CustomR7BadNum4": "maxSession=\"0x1234abcd\"",
+          "CustomR7BadNum4": "maxSession=\"0x123456789\"",
           "CustomR7BadNum5": "maxSession=\"123456789012345678901\"",
+          "CustomR8Payload1": "apiKeyCleartext=\"real-plain-secret-r8\"",
+          "CustomR8Payload2": "passwordPlaintext=\"real-pt-secret-r8\"",
+          "CustomR8Payload3": "apiKeyClear=\"real-clr-secret-r8\"",
+          "CustomR8Payload4": "secretBodies=\"s:opaque-r8-bodies\"",
+          "CustomR8Payload5": "apiKeyValue=\"real-val-secret-r8\"",
+          "CustomR8Payload6": "secretValue=\"real-sval-secret-r8\"",
+          "CustomR8NonBoolVal1": "apiKeyCleartext=active",
+          "CustomR8NonBoolVal2": "secretBodies=enabled",
+          "CustomR8StrongStatus1": "password=kerberos",
+          "CustomR8StrongStatus2": "apiKey=ntlm",
+          "CustomR8StrongStatus3": "secret=authenticating",
+          "CustomR8StrongStatus4": "accessToken=negotiate",
+          "CustomR8BadNum1": "maxSession=\"0x0123456789abcdef\"",
+          "CustomR8BadNum2": "maxSession=\"0b10101010101010101\"",
+          "CustomR8BadNum3": "maxSession=\"0b2\"",
+          "CustomR8BadNum4": "maxSession=\"0o8\"",
+          "CustomR8BadNum5": "maxSession=\"0o777777777777\"",
+          "CustomR8BadNum6": "maxSession=\"0x10%\"",
+          "CustomR8BadNum7": "maxSession=\"1,00\"",
+          "CustomR8BadNum8": "maxSession=\"1,,000\"",
+          "CustomR8BadNum9": "maxSession=\",100\"",
+          "CustomR8BadNum10": "maxSession=\"1,0000\"",
+          "CustomR8BadNum11": "maxSession=\"1_000,000\"",
+          "CustomR8BadNum12": "maxSession=\"50%%\"",
+          "CustomR8BadNum13": "maxSession=\"1e+\"",
+          "CustomR8BadNum14": "maxSession=\"--1\"",
+          "CustomR8BadNum15": "maxSession=\"1.2.3\"",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
@@ -923,6 +950,9 @@ int main() {
           "SafeRound6MetricsStatus": "maxActiveSession=100; totalActiveSession=200; totalUserSession=300; maxConcurrentSessions=50; maxSession=3.5; timeoutSession=30; retryAuth=3; sessions=10; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom; userAuth=basic; serverAuth=remote; loginSession=static; adminSession=dynamic; guestSession=readonly; totalSession=infinite",
           "SafeRound7Flags": "apiKeyEncoded=true; apiKeyEncoded=false; tokenEncoded=true; apiKeyDecoded=true; tokenDecrypted=false; secretValueUnmasked=false; passwordUnmasked=true; apiKeySerialized=true; apiKeyCiphertext=false; passwordHmac=true; passwordHash=true; apiKeyDigest=false; tokenSignatures=true; apiKeyCiphers=false; passwordHmacs=true",
           "SafeRound7NumStatus": "maxSession=\"1e3\"; maxSession=\"1E3\"; maxActiveSession=\"2.5e3\"; maxSession=\"2.5e-3\"; maxSession=\"1e+6\"; maxSession=\".5e2\"; maxSession=\"1.e3\"; tokens=\"1e3\"; maxSession=\"1_000\"; maxSession=\"1_000_000\"; maxSession=\"1_000.5\"; maxSession=\"1_000e3\"; maxSession=1700000000000; maxSession=\".5\"; maxSession=\"-.5\"; maxSession=\"+.5\"; maxSession=\"1.\"; maxSession=\"-1.\"; maxSession=\"+1.\"; maxSession=\"10.\"; policyToken=\"strict\"; policyCookies=\"lax\"; maxCookies=50; totalCookies=10; budgetToken=500; minToken=1; maxCookieValue=512; cookies=12; userSession=revoked; basicAuth=allowed; loginSession=completed; proxyAuth=trusted; adminSession=locked; userAuth=forbidden; serverAuth=rejected; userSession=unapproved; basicAuth=prohibited; proxyAuth=exempt; loginSession=bypassed; adminSession=current; userAuth=cleared; serverAuth=reset; activeSession=busy",
+          "SafeRound8ValueCarrierFlags": "apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyValue=false; secretValue=true; apiKeyCiphertexts=false; passwordCiphers=true; passwordHmacs=true; apiKeySignatures=false; tokenSigs=false; tokenPayload=yes; secretData=off; passwordRaw=true",
+          "SafeRound8Numbers": "maxSession=\"0x10\"; maxSession=\"0xFF\"; maxSession=\"0x1000\"; maxSession=\"0xdead_beef\"; maxSession=\"0b1010\"; maxSession=\"0b1111_0000\"; maxSession=\"0o755\"; maxSession=\"0o644\"; maxSession=\"1,000\"; maxSession=\"1,000,000\"; maxSession=\"1,000.5\"; maxSession=\"+1,000\"; maxSession=\"-1,000.25\"; tokens=\"50%\"; tokens=\"99.5%\"; tokens=\"100%\"; tokens=\".5%\"; tokens=\"1,000%\"; tokens=\"1e2%\"",
+          "SafeRound8IngAuthStatus": "userSession=starting; loginSession=authenticating; loginSession=verifying; adminSession=upgrading; userSession=connecting; activeSession=refreshing; loginSession=negotiating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos; proxyAuth=spnego; userAuth=oauth2; basicAuth=oidc; serverAuth=mtls; userAuth=webauthn; serverAuth=passkey; proxyAuth=azuread; userAuth=entra",
           "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
         })");
     writeAll(
@@ -935,6 +965,7 @@ int main() {
           {"id":"s5","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
           {"id":"s6","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"},
           {"id":"s7","text":"apiKeyEncoded=true; apiKeyCiphertext=false; passwordHmac=true; maxSession=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; userSession=revoked; basicAuth=allowed; serverAuth=rejected"},
+          {"id":"s8","text":"apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; maxSession=\"0x10\"; maxSession=\"0b1010\"; maxSession=\"1,000\"; tokens=\"50%\"; userSession=starting; loginSession=authenticating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos"},
           {"id":"l1","text":"login with password=Hunter2!"},
           {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
           {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
@@ -976,7 +1007,9 @@ int main() {
           {"id":"l39","text":"accessTokenRelease2=clip-r6-rel2; accessTokenV2Beta=clip-r6-v2beta; accessTokenVersion2Patch1=clip-r6-v2p1"},
           {"id":"l40","text":"maxTokens=\"s:opaque-clip-r7-mt\"; minToken=\"s:opaque-clip-r7-mint\"; maxCookies=\"s:opaque-clip-r7-mc\""},
           {"id":"l41","text":"policyToken=\"s:opaque-clip-r7-pt\"; policyTokens=\"s:opaque-clip-r7-pts\"; totalCookies=\"s:opaque-clip-r7-tc\"; budgetToken=\"s:opaque-clip-r7-bt\""},
-          {"id":"l42","text":"maxTokenValue=\"s:opaque-clip-r7-mtv\"; maxCookieValue=\"s:opaque-clip-r7-mcv\""}
+          {"id":"l42","text":"maxTokenValue=\"s:opaque-clip-r7-mtv\"; maxCookieValue=\"s:opaque-clip-r7-mcv\""},
+          {"id":"l43","text":"apiKeyCleartext=\"clip-r8-plain-secret\"; secretBodies=\"s:opaque-clip-r8-bodies\""},
+          {"id":"l44","text":"maxSession=\"0x0123456789abcdef\"; password=kerberos"}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
@@ -1247,8 +1280,37 @@ int main() {
         "1__000",
         "1_.5",
         "_1000",
-        "0x1234abcd",
+        "0x123456789",
         "123456789012345678901",
+        "real-plain-secret-r8",
+        "real-pt-secret-r8",
+        "real-clr-secret-r8",
+        "opaque-r8-bodies",
+        "real-val-secret-r8",
+        "real-sval-secret-r8",
+        "CustomR8NonBoolVal1",
+        "CustomR8NonBoolVal2",
+        "CustomR8StrongStatus1",
+        "CustomR8StrongStatus2",
+        "CustomR8StrongStatus3",
+        "CustomR8StrongStatus4",
+        "0x0123456789abcdef",
+        "0b10101010101010101",
+        "CustomR8BadNum3",
+        "CustomR8BadNum4",
+        "0o777777777777",
+        "0x10%",
+        "CustomR8BadNum7",
+        "1,,000",
+        ",100",
+        "1,0000",
+        "1_000,000",
+        "50%%",
+        "CustomR8BadNum13",
+        "CustomR8BadNum14",
+        "1.2.3",
+        "clip-r8-plain-secret",
+        "opaque-clip-r8-bodies",
         "opaque-clip-r7-mt",
         "opaque-clip-r7-mint",
         "opaque-clip-r7-mc",
@@ -1365,6 +1427,31 @@ int main() {
               exp.json.find("userAuth=cleared") != std::string::npos &&
               exp.json.find("serverAuth=reset") != std::string::npos &&
               exp.json.find("activeSession=busy") != std::string::npos &&
+              exp.json.find("apiKeyCleartext=false") != std::string::npos &&
+              exp.json.find("passwordPlaintext=false") != std::string::npos &&
+              exp.json.find("apiKeyClear=false") != std::string::npos &&
+              exp.json.find("secretBodies=false") != std::string::npos &&
+              exp.json.find("apiKeyValue=false") != std::string::npos &&
+              exp.json.find("secretValue=true") != std::string::npos &&
+              exp.json.find("apiKeyCiphertexts=false") != std::string::npos &&
+              exp.json.find("passwordCiphers=true") != std::string::npos &&
+              exp.json.find("apiKeySignatures=false") != std::string::npos &&
+              exp.json.find("tokenSigs=false") != std::string::npos &&
+              exp.json.find("0xdead_beef") != std::string::npos &&
+              exp.json.find("0b1111_0000") != std::string::npos &&
+              exp.json.find("0o755") != std::string::npos &&
+              exp.json.find("1,000,000") != std::string::npos &&
+              exp.json.find("-1,000.25") != std::string::npos &&
+              exp.json.find("99.5%") != std::string::npos &&
+              exp.json.find("1,000%") != std::string::npos &&
+              exp.json.find("userSession=starting") != std::string::npos &&
+              exp.json.find("loginSession=authenticating") != std::string::npos &&
+              exp.json.find("loginSession=verifying") != std::string::npos &&
+              exp.json.find("adminSession=upgrading") != std::string::npos &&
+              exp.json.find("proxyAuth=negotiate") != std::string::npos &&
+              exp.json.find("userAuth=ntlm") != std::string::npos &&
+              exp.json.find("basicAuth=digest") != std::string::npos &&
+              exp.json.find("serverAuth=kerberos") != std::string::npos &&
               exp.json.find("cred-ref-001") != std::string::npos &&
               exp.json.find("tokenizer") != std::string::npos &&
               exp.json.find("releaseNotes") != std::string::npos,
@@ -1375,7 +1462,8 @@ int main() {
               exp.json.find("\"s4\"") != std::string::npos &&
               exp.json.find("\"s5\"") != std::string::npos &&
               exp.json.find("\"s6\"") != std::string::npos &&
-              exp.json.find("\"s7\"") != std::string::npos,
+              exp.json.find("\"s7\"") != std::string::npos &&
+              exp.json.find("\"s8\"") != std::string::npos,
           "12. safe clipboard entries preserved without false positives");
     CHECK(exp.json.find("\"l1\"") == std::string::npos &&
               exp.json.find("\"l6\"") == std::string::npos &&
