@@ -394,6 +394,11 @@ func leafStr(v any, def string) string {
 // backgroundSettingsBody is background.rs settings: the panel is 132 when empty and
 // 488 once a picture is loaded. Original renders slot 0 (themes.rs background_slot).
 func (a *App) backgroundSettingsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
+	// Shell60 paints an opaque canvas and never calls paintBackground; hide this
+	// dead wallpaper panel while keeping prefs.Backgrounds deserializable.
+	if a.Shell60 {
+		return y
+	}
 	s := &p.Scheme
 	const slot = 0
 	if slot >= len(a.Prefs.Backgrounds) {
@@ -747,28 +752,38 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		a.command("resetAppearance", nil)
 	})
 	y = leafHeading(c, p, "字体", x, y, w)
-	// The font scope panel (132): scope chips write the local FontScope preference.
 	family := a.leafString("IslandFontFamily", "")
 	if family == "" {
 		family = "默认字体"
 	}
-	settingCard(c, x, y, w, 132, s.Container)
-	Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
-	Label(c, fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
-	Button(c, p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
-		a.openFontPicker()
-	})
-	scopeCw := (w - 48 - 16) / 3
-	for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
-		value := opt[1]
-		Chip(c, p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
-			a.Prefs.FontScope == value, func() {
-				a.Prefs.FontScope = value
-				a.savePrefs()
-			})
+	if a.Shell60 {
+		settingCard(c, x, y, w, 84, s.Container)
+		Label(c, "灵动岛字体", x+24, y+16, 14, s.OnSurface, true, w-160)
+		Label(c, fmt.Sprintf("当前字体：%s · 仅作用于灵动岛显示", family), x+24, y+44, 12, s.OnSurfaceVariant, false, w-160)
+		Button(c, p, "选择字体", x+w-124, y+25, 100, 34, "选择字体", "", false, a.Connected, func() {
+			a.openFontPicker()
+		})
+		y += 100
+	} else {
+		// The font scope panel (132): scope chips write the local FontScope preference.
+		settingCard(c, x, y, w, 132, s.Container)
+		Label(c, "字体作用范围", x+24, y+14, 14, s.OnSurface, true, w-160)
+		Label(c, fmt.Sprintf("当前字体：%s", family), x+24, y+40, 12, s.OnSurfaceVariant, false, w-160)
+		Button(c, p, "选择字体", x+w-124, y+16, 100, 34, "选择字体", "", false, a.Connected, func() {
+			a.openFontPicker()
+		})
+		scopeCw := (w - 48 - 16) / 3
+		for i, opt := range [][2]string{{"仅灵动岛", "Island"}, {"仅控制中心", "Center"}, {"两者", "Both"}} {
+			value := opt[1]
+			Chip(c, p, "字体范围"+opt[0], x+24+float32(i)*(scopeCw+8), y+60, scopeCw, 40, opt[0],
+				a.Prefs.FontScope == value, func() {
+					a.Prefs.FontScope = value
+					a.savePrefs()
+				})
+		}
+		Label(c, "换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
+		y += 148
 	}
-	Label(c, "换字体后控制中心文字块仍锚定原基线，矩形不移动。", x+24, y+104, 11, s.OnSurfaceVariant, false, w-48)
-	y += 148
 	y = a.backupSettingsSection(c, p, x, y, w)
 	return y
 }

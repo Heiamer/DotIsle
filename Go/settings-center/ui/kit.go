@@ -175,7 +175,7 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 	} else if !tonal && !p.HighContrast {
 		// ItosEO/COUI-Kit CouiButtonDefaults.primaryColors: 主题强调色 + 纯白字，无硬黑块描边
 		bg := s.Primary
-		fgRGB = 0xFFFFFF
+		fgRGB = s.OnPrimary
 		if e.Hovered() {
 			bg = mixRGB(bg, 0xFFFFFF, 0.08)
 		}
@@ -208,6 +208,9 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 		hoverLayer(&e, base, fgRGB, true)
 	} else {
 		e.Background(Col(bgRGB))
+		if p.HighContrast {
+			e.Border(1, Col(s.Outline))
+		}
 		hoverLayer(&e, Col(bgRGB), fgRGB, true)
 	}
 	pressMotion(c, p, &e, enabled)
@@ -296,6 +299,8 @@ func Chip(c *ui.Context, p *Palette, label string, x, y, w, h float32, text stri
 		if p.Dark {
 			e.Border(1, AlphaCol(0xFFFFFF, 0.08))
 		}
+	} else {
+		e.Border(1, Col(s.Outline))
 	}
 	hoverLayer(&e, bg, s.OnSurface, true)
 	if onClick != nil && e.Clicked() {
@@ -321,6 +326,11 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 	e := ui.ButtonBase(c).Key("switch-" + keyBase).Absolute().Left(x).Top(y + 1).Width(44).Height(24).
 		Radius(12).Label(label).Cursor(ui.CursorPointer)
 	thumbCol := uint32(0xFFFFFF)
+	if on {
+		thumbCol = s.OnPrimary
+	} else if p.HighContrast {
+		thumbCol = s.OnSurface
+	}
 	if !p.HighContrast && on {
 		onBg := s.Primary
 		if e.Hovered() {
@@ -336,6 +346,7 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 		hoverLayer(&e, offBg, s.OnSurface, true)
 	} else {
 		e.Background(Col(track))
+		e.Border(1, Col(s.Outline))
 		hoverLayer(&e, Col(track), s.OnSurface, true)
 	}
 	if onClick != nil && e.Clicked() {
@@ -349,10 +360,12 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 		thumb := ui.Box(c).Key("switch-thumb-" + keyBase).Absolute().Left(3).Top(3).Width(18).Height(18).
 			Radius(9).Background(Col(thumbCol)).IgnoreInput(true)
 		thumb.Translate(appSpringValue(c, thumb, "thumb-x", thumbOffset, motionSettle, p.ReducedMotion), 0)
-		if !p.Dark {
-			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .14))
-		} else {
-			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .28))
+		if !p.HighContrast {
+			if !p.Dark {
+				thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .14))
+			} else {
+				thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .28))
+			}
 		}
 	})
 	return &e

@@ -558,7 +558,7 @@ func (a *App) todoListRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h 
 			switch {
 			case done:
 				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Background(Col(t.blue)).IgnoreInput(true)
-				icon60(c, "check", 2, 2, 12, 0xFFFFFF)
+				icon60(c, "check", 2, 2, 12, t.onBlue)
 			case active:
 				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.8, Col(t.focus)).IgnoreInput(true)
 				ui.Box(c).Absolute().Left(5).Top(5).Width(6).Height(6).Radius(3).Background(Col(t.focus)).IgnoreInput(true)

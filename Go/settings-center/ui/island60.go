@@ -698,17 +698,16 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 		// COUI 17 招牌粗胶囊大滑块：饱满胶囊轨道 + 主题色胶囊填充 + 内嵌纯白带投影圆滑块
 		trackH := min(float32(24), max(float32(20), h))
 		trackY := (h - trackH) / 2
-		trackBg := uint32(0xE5E6E8)
-		if t.dark {
-			trackBg = 0x2C2C2E
+		trackBox := ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(Col(t.control)).IgnoreInput(true)
+		if t.highContrast {
+			trackBox.Border(1, Col(t.border))
 		}
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(Col(trackBg)).IgnoreInput(true)
 		fillW := trackH + float32(st.frac)*max(float32(0), w-trackH)
 		ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackH / 2).Background(Col(t.blue)).IgnoreInput(true)
 		dotSize := trackH - 6
 		kx := fillW - 3 - dotSize
-		knobDot := ui.Box(c).Absolute().Left(kx).Top(trackY + 3).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(Col(0xFFFFFF)).IgnoreInput(true)
-		if !t.dark {
+		knobDot := ui.Box(c).Absolute().Left(kx).Top(trackY + 3).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(Col(t.onBlue)).IgnoreInput(true)
+		if !t.dark && !t.highContrast {
 			knobDot.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
 		}
 	})
@@ -716,6 +715,18 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 
 // ---------------------------------------------------------------------------
 // 上岛模块可见性与拖拽排序
+
+// islandModuleHasNativeToggle60 reports whether a module row maps to a real
+// native IPC visibility setting. Core modules (music, focus) remain draggable
+// for IslandModuleOrder without exposing placebo toggles.
+func islandModuleHasNativeToggle60(key string) bool {
+	switch key {
+	case "devices", "verification", "quota":
+		return true
+	default:
+		return false
+	}
+}
 
 func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 	card60(c, t, x, y, w, h, themes.RadiusCard60)
@@ -761,13 +772,17 @@ func (a *App) islandModules60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 				}
 			}
 		})
-		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-118)
-		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-118)
-		on := a.islandDraft.modules[key]
-		toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+18, on, func() {
-			a.islandDraft.modules[key] = !on
-			a.islandDraft.dirty = true
-		}).Label(label[0])
+		label60(c, label[0], x+46, cursor+10, 13, t.text, 500, w-138)
+		label60(c, label[1], x+46, cursor+31, 12, t.secondary, 400, w-138)
+		if islandModuleHasNativeToggle60(key) {
+			on := a.islandDraft.modules[key]
+			toggle60(c.Key("island-module-toggle-"+key), t, x+w-62, cursor+18, on, func() {
+				a.islandDraft.modules[key] = !on
+				a.islandDraft.dirty = true
+			}).Label(label[0])
+		} else {
+			chip60(c, t, "核心常驻", x+w-88, cursor+19, 66, 22, t.blue, false)
+		}
 	}
 }
 
@@ -853,9 +868,9 @@ func (a *App) applyIsland60() {
 		if sendQuota {
 			a.onCommand("aiQuotaConfigure", quotaSettings)
 		}
-		toast := "设置请求已发送；音乐和专注可见性保存在控制中心"
+		toast := "设置请求已发送"
 		if quotaFailure != "" {
-			toast = "设置请求已发送；" + quotaFailure + "；音乐和专注可见性保存在控制中心"
+			toast = "设置请求已发送；" + quotaFailure
 		}
 		a.pushToast(toast)
 		return
@@ -977,10 +992,9 @@ func (a *App) finishIslandApply60(failures []string, applied map[string]bool, se
 	if len(failures) > 0 || localErr != nil {
 		a.islandDraft.dirty = true
 	}
-	const previewOnly = "音乐和专注可见性保存在控制中心"
 	switch {
 	case len(failures) == 0 && localErr == nil:
-		a.pushToast("原生设置已应用；" + previewOnly)
+		a.pushToast("原生设置已应用")
 	case len(failures) == 0:
 		a.pushToast("原生设置已应用；本地预览保存失败：" + localErr.Error())
 	case localErr == nil:

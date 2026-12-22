@@ -54,8 +54,11 @@ func TestIslandApply60NativeAcknowledged(t *testing.T) {
 	if _, ok := sent["aiQuotaConfigure"]; ok {
 		t.Fatal("unchanged AI quota row must not be sent")
 	}
-	if want := "原生设置已应用；音乐和专注可见性保存在控制中心"; a.toast != want {
+	if want := "原生设置已应用"; a.toast != want {
 		t.Fatalf("toast = %q, want %q", a.toast, want)
+	}
+	if strings.Contains(a.toast, "保存在控制中心") {
+		t.Fatalf("toast must not contain legacy local-only suffix: %q", a.toast)
 	}
 	raw, err := os.ReadFile(filepath.Join(a.Data, "island-editor.json"))
 	if err != nil {
@@ -94,6 +97,9 @@ func TestIslandApply60PreviewOnly(t *testing.T) {
 	}
 	if !strings.Contains(a.toast, "设置请求已发送") || strings.Contains(a.toast, "原生设置已应用") {
 		t.Fatalf("preview-only toast must not claim application: %q", a.toast)
+	}
+	if strings.Contains(a.toast, "保存在控制中心") {
+		t.Fatalf("preview-only toast must not contain legacy local-only suffix: %q", a.toast)
 	}
 }
 
@@ -197,5 +203,39 @@ func TestIslandApply60QuotaChangeBlockedWithoutSnapshot(t *testing.T) {
 				t.Fatalf("blocked quota change claims success: %q", a.toast)
 			}
 		})
+	}
+}
+
+func TestIslandApply60ExactNativeKeys(t *testing.T) {
+	a := applyTestApp60(t)
+	a.islandDraft.modules["devices"] = false
+	a.islandDraft.modules["verification"] = false
+	a.islandDraft.order = []string{"focus", "music", "devices", "verification", "quota"}
+	a.islandDraft.dirty = true
+
+	got := map[string]any{}
+	a.onRequest = func(name string, value any) (map[string]any, error) {
+		if name == "update" {
+			payload := value.(map[string]any)
+			got[payload["key"].(string)] = payload["value"]
+		}
+		return map[string]any{"success": true}, nil
+	}
+	a.applyIsland60()
+
+	if got["DeviceRemindersEnabled"] != false {
+		t.Fatalf("DeviceRemindersEnabled = %#v, want false", got["DeviceRemindersEnabled"])
+	}
+	if got["VerificationCodeEnabled"] != false {
+		t.Fatalf("VerificationCodeEnabled = %#v, want false", got["VerificationCodeEnabled"])
+	}
+	order, ok := got["IslandModuleOrder"].([]string)
+	if !ok || len(order) != 5 || order[0] != "focus" || order[1] != "music" {
+		t.Fatalf("IslandModuleOrder = %#v, want 5-item reordered slice starting with focus, music", got["IslandModuleOrder"])
+	}
+	for _, forbidden := range []string{"MusicVisible", "FocusVisible", "TodoIslandEnabled"} {
+		if _, exists := got[forbidden]; exists {
+			t.Fatalf("unexpected synthetic IPC key %q in payload: %#v", forbidden, got)
+		}
 	}
 }

@@ -69,68 +69,154 @@ const (
 	CJKMaxWeight60 int     = 600
 )
 
-// Tokens60 返回指定主题（浅色或暗色）对应的权威 COUI 17 设计令牌集合，
-// 色值严格对齐 ItosEO/COUI-Kit 的 CouiPresets / CouiColor / CouiSwitchDefaults / CouiButtonDefaults。
+// BlendAlpha60 将携带透明度的前景色按标准 sRGB alpha 合成公式叠放到不透明背景色上。
+func BlendAlpha60(fg AlphaColor60, bg uint32) uint32 {
+	a := fg.Alpha
+	if a <= 0 {
+		return bg & 0xFFFFFF
+	}
+	if a >= 1 {
+		return fg.RGB & 0xFFFFFF
+	}
+	blend := func(shift uint32) uint32 {
+		f := float64((fg.RGB >> shift) & 0xFF)
+		b := float64((bg >> shift) & 0xFF)
+		v := uint32(f*a + b*(1-a) + 0.5)
+		if v > 255 {
+			v = 255
+		}
+		return v << shift
+	}
+	return blend(16) | blend(8) | blend(0)
+}
+
+// Tokens60 返回指定主题（浅色或暗色）对应的权威设计令牌集合，
+// 保留 DotIsle 中性蓝/浅暗视觉层次，并校准全部文本对 >= 4.5:1（WCAG 2.2 SC 1.4.3）
+// 及控件边框/开关轨道/焦点指示器 >= 3.0:1（WCAG 2.2 SC 1.4.11）。
 func Tokens60(dark bool) Palette60 {
 	if dark {
 		return Palette60{
 			Dark:              true,
-			BgSidebar:         0x1E1E1E, // COUI-Kit Dark.surface #1E1E1E
-			BgCanvas:          0x000000, // COUI-Kit Dark.background #000000
-			BgSurface:         0x1A1A1A, // COUI-Kit Dark.card (#1AFFFFFF over #000000)
-			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.06},
+			BgSidebar:         0x1E1E1E,
+			BgCanvas:          0x0B0B0D,
+			BgSurface:         0x1A1A1A,
+			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.44},
 			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
 			HasSurfaceShadow:  false,
-			BgInset:           0x262626, // COUI-Kit 内嵌容器
-			BgControl:         0x333333, // COUI-Kit Dark.container #333333
-			BgControlSelected: 0x454545, // COUI-Kit indicatorColor (#33FFFFFF over card)
+			BgInset:           0x242427,
+			BgControl:         0x2E2E32,
+			BgControlSelected: 0x44444A,
 			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
 			HasSelectedShadow: false,
 			BgRowHover:        AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.08},
-			BgRowActive:       AlphaColor60{RGB: 0x1A8CFF, Alpha: 0.22},
-			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.16}, // COUI-Kit Dark.outlineVariant
-			SwitchTrackOff:    0x404040,                                 // COUI-Kit Switch uncheckedTrack (#40FFFFFF)
-			TextPrimary:       0xE6E6E6,                                 // COUI-Kit Dark.onSurface #E6FFFFFF
-			TextSecondary:     0x8A8A8A,                                 // COUI-Kit Dark.onSurfaceVariant #8AFFFFFF
-			TextTertiary:      0x595959,                                 // COUI-Kit disabled
-			Accent:            0x1A8CFF,                                 // COUI-Kit Night.BLUE #1A8CFF
-			AccentTextOn:      0xFFFFFF,                                 // COUI-Kit onAccent
-			SemFocus:          0x7161FF,                                 // 专注紫
-			SemWater:          0x00A1FF,                                 // COUI-Kit CYAN_BLUE #00A1FF
-			SemHealth:         0x24B232,                                 // COUI-Kit Night.GREEN #24B232
-			SemWarning:        0xF08222,                                 // COUI-Kit Night.ORANGE #F08222
-			SemCritical:       0xEB493D,                                 // COUI-Kit Night.RED #EB493D
-			SemMusic:          0xE5A100,                                 // COUI-Kit Night.YELLOW #E5A100
+			BgRowActive:       AlphaColor60{RGB: 0x5EB0FF, Alpha: 0.16},
+			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 0.44},
+			SwitchTrackOff:    0x767880,
+			TextPrimary:       0xF0F1F3,
+			TextSecondary:     0xB8BCC4,
+			TextTertiary:      0xA2A6AE,
+			Accent:            0x5EB0FF,
+			AccentTextOn:      0x0A1018,
+			SemFocus:          0xA59BFF,
+			SemWater:          0x52C4FF,
+			SemHealth:         0x4CD964,
+			SemWarning:        0xFFA149,
+			SemCritical:       0xFF7A70,
+			SemMusic:          0xF5C242,
 		}
 	}
 	return Palette60{
 		Dark:              false,
-		BgSidebar:         0xFAFAFA, // COUI-Kit 浅色侧栏
-		BgCanvas:          0xF0F1F2, // COUI-Kit Light.background #F0F1F2
-		BgSurface:         0xFFFFFF, // COUI-Kit Light.card #FFFFFF
-		BorderSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.04},
+		BgSidebar:         0xFAFAFA,
+		BgCanvas:          0xF0F1F2,
+		BgSurface:         0xFFFFFF,
+		BorderSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.48},
 		ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0.03},
 		HasSurfaceShadow:  true,
-		BgInset:           0xF2F3F5, // COUI-Kit 内嵌软槽
-		BgControl:         0xEBEBEB, // COUI-Kit secondaryColors (#14000000 over #FFFFFF)
-		BgControlSelected: 0xFFFFFF, // COUI-Kit indicatorColor
+		BgInset:           0xF2F3F5,
+		BgControl:         0xE8E9EC,
+		BgControlSelected: 0xFFFFFF,
 		ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0.08},
 		HasSelectedShadow: true,
-		BgRowHover:        AlphaColor60{RGB: 0x000000, Alpha: 0.05},
-		BgRowActive:       AlphaColor60{RGB: 0x0080FF, Alpha: 0.12},
-		Divider:           AlphaColor60{RGB: 0x000000, Alpha: 0.12}, // COUI-Kit Light.outlineVariant #1F000000
-		SwitchTrackOff:    0xD6D6D6,                                 // COUI-Kit Switch uncheckedTrack (#29000000)
-		TextPrimary:       0x191919,                                 // COUI-Kit Light.onSurface #E6000000
-		TextSecondary:     0x757575,                                 // COUI-Kit Light.onSurfaceVariant #8A000000
-		TextTertiary:      0xA8A8A8,                                 // COUI-Kit disabled
-		Accent:            0x0080FF,                                 // COUI-Kit Day.BLUE #0080FF
-		AccentTextOn:      0xFFFFFF,                                 // COUI-Kit onAccent
-		SemFocus:          0x5A47FF,                                 // 专注紫
-		SemWater:          0x00A1FF,                                 // COUI-Kit Day.CYAN_BLUE #00A1FF
-		SemHealth:         0x00BD13,                                 // COUI-Kit Day.GREEN #00BD13
-		SemWarning:        0xFF7700,                                 // COUI-Kit Day.ORANGE #FF7700
-		SemCritical:       0xEB3B2F,                                 // COUI-Kit Day.RED #EB3B2F
-		SemMusic:          0xFFB200,                                 // COUI-Kit Day.YELLOW #FFB200
+		BgRowHover:        AlphaColor60{RGB: 0x000000, Alpha: 0.06},
+		BgRowActive:       AlphaColor60{RGB: 0x005EC4, Alpha: 0.12},
+		Divider:           AlphaColor60{RGB: 0x000000, Alpha: 0.48},
+		SwitchTrackOff:    0x83868D,
+		TextPrimary:       0x191919,
+		TextSecondary:     0x595C62,
+		TextTertiary:      0x666970,
+		Accent:            0x005EC4,
+		AccentTextOn:      0xFFFFFF,
+		SemFocus:          0x4E3CE8,
+		SemWater:          0x00669E,
+		SemHealth:         0x0B7A20,
+		SemWarning:        0xA64B00,
+		SemCritical:       0xC4231B,
+		SemMusic:          0x8F5E00,
+	}
+}
+
+// HighContrastTokens60 返回不透明高对比度调色板（文本 >= 7.0:1，边框/控件 >= 4.5:1，关闭半透明阴影）。
+func HighContrastTokens60(dark bool) Palette60 {
+	if dark {
+		return Palette60{
+			Dark:              true,
+			BgSidebar:         0x000000,
+			BgCanvas:          0x000000,
+			BgSurface:         0x000000,
+			BorderSurface:     AlphaColor60{RGB: 0xFFFFFF, Alpha: 1.0},
+			ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
+			HasSurfaceShadow:  false,
+			BgInset:           0x121212,
+			BgControl:         0x1A1A1A,
+			BgControlSelected: 0x2A2A2A,
+			ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
+			HasSelectedShadow: false,
+			BgRowHover:        AlphaColor60{RGB: 0x1F1F1F, Alpha: 1.0},
+			BgRowActive:       AlphaColor60{RGB: 0x002B5C, Alpha: 1.0},
+			Divider:           AlphaColor60{RGB: 0xFFFFFF, Alpha: 1.0},
+			SwitchTrackOff:    0xA6A6A6,
+			TextPrimary:       0xFFFFFF,
+			TextSecondary:     0xE6E6E6,
+			TextTertiary:      0xCCCCCC,
+			Accent:            0x7CC4FF,
+			AccentTextOn:      0x000000,
+			SemFocus:          0xBEB8FF,
+			SemWater:          0x7AD4FF,
+			SemHealth:         0x6EEB83,
+			SemWarning:        0xFFC078,
+			SemCritical:       0xFF9992,
+			SemMusic:          0xFFD966,
+		}
+	}
+	return Palette60{
+		Dark:              false,
+		BgSidebar:         0xFFFFFF,
+		BgCanvas:          0xFFFFFF,
+		BgSurface:         0xFFFFFF,
+		BorderSurface:     AlphaColor60{RGB: 0x000000, Alpha: 1.0},
+		ShadowSurface:     AlphaColor60{RGB: 0x000000, Alpha: 0},
+		HasSurfaceShadow:  false,
+		BgInset:           0xF5F5F5,
+		BgControl:         0xEEEEEE,
+		BgControlSelected: 0xFFFFFF,
+		ShadowSelected:    AlphaColor60{RGB: 0x000000, Alpha: 0},
+		HasSelectedShadow: false,
+		BgRowHover:        AlphaColor60{RGB: 0xE6E6E6, Alpha: 1.0},
+		BgRowActive:       AlphaColor60{RGB: 0xDCEBFF, Alpha: 1.0},
+		Divider:           AlphaColor60{RGB: 0x000000, Alpha: 1.0},
+		SwitchTrackOff:    0x595959,
+		TextPrimary:       0x000000,
+		TextSecondary:     0x262626,
+		TextTertiary:      0x3B3B3B,
+		Accent:            0x003D99,
+		AccentTextOn:      0xFFFFFF,
+		SemFocus:          0x2B1BB8,
+		SemWater:          0x004A7A,
+		SemHealth:         0x005212,
+		SemWarning:        0x7A3200,
+		SemCritical:       0x990000,
+		SemMusic:          0x6B4400,
 	}
 }
 

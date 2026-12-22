@@ -39,9 +39,14 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	}
 	cw := desktop.Grid{Width: w, Gap: 20, Columns: uint32(columns)}.Resolve().Width
 	cardH := float32(266)
-	accent, stageColor := uint32(0x0088FF), uint32(0xF5F5F7)
+	t := theme60(p)
+	accent := t.blue
+	stageColor := uint32(0xF5F5F7)
 	if p.Dark {
-		accent, stageColor = 0x0091FF, 0x161618
+		stageColor = 0x161618
+	}
+	if p.HighContrast {
+		stageColor = t.inset
 	}
 	if len(entries) == 0 {
 		// Empty search/category state: no card and no add target, never a hidden kind.
@@ -82,8 +87,12 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 				continue
 			}
 			selected := hasSelection && entry.kind == selectedKind && resolvedWidgetSize(entry.kind, a.widgetSizeOf(entry.kind)) == entry.size
+			cardBorder := AlphaCol(s.OnSurface, 0.1)
+			if p.HighContrast {
+				cardBorder = Col(t.border)
+			}
 			ui.Box(c).Absolute().Left(xx).Top(yy).Width(cw).Height(cardH).Radius(18).
-				Background(Col(s.Container)).Border(1, AlphaCol(s.OnSurface, 0.1)).IgnoreInput(true)
+				Background(Col(s.Container)).Border(1, cardBorder).IgnoreInput(true)
 			// The preview stage is the explicit selection target; it keeps native proportions.
 			size := entry.size
 			dims := widgetDims(size)
@@ -98,6 +107,8 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 				Width(cw - 24).Height(184).Radius(14).Background(Col(stageColor)).Cursor(ui.CursorPointer)
 			if selected {
 				stage.Border(2, Col(accent))
+			} else if p.HighContrast {
+				stage.Border(1, Col(t.border))
 			}
 			if stage.Clicked() {
 				a.setWidgetLibrarySelection(entry.kind)
@@ -112,28 +123,15 @@ func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 			})
 			Label(c, entry.label, xx+16, yy+209, 13, s.OnSurface, true, cw-138)
 			Label(c, detail, xx+16, yy+231, 11, s.OnSurfaceVariant, false, cw-138)
-			add := ui.ButtonBase(c).Key("add-" + entry.kind + size + "Original").Label("添加到桌面").Absolute().
-				Left(xx + cw - 116).Top(yy + 215).Width(100).Height(30).Radius(15).Cursor(ui.CursorPointer)
-			if !a.widgetLibraryCanAdd(true) {
-				add.Disabled(true).Opacity(0.45)
-			}
-			color := accent
-			if add.Pressed() {
-				color = 0x0064E1
-			} else if add.Hovered() {
-				color = 0x007AFF
-			}
-			add.Background(Col(color)).Children(func() {
-				CenteredText(c, "添加到桌面", 0, 0, 100, 30, 13, 0xFFFFFF, true).IgnoreInput(true)
-			})
-			if add.Clicked() && a.widgetLibraryCanAdd(true) {
-				a.setWidgetLibrarySelection(entry.kind)
-				a.setWidgetSize(entry.kind, size)
-				a.command("widgetAdd", map[string]any{
-					"kind": entry.kind, "size": size, "style": "original",
-					"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
+			Button60(c.Key("add-"+entry.kind+size+"Original"), &t, "add-"+entry.kind+size+"Original",
+				xx+cw-116, yy+215, 100, 30, "添加到桌面", "", 0, a.widgetLibraryCanAdd(true), func() {
+					a.setWidgetLibrarySelection(entry.kind)
+					a.setWidgetSize(entry.kind, size)
+					a.command("widgetAdd", map[string]any{
+						"kind": entry.kind, "size": size, "style": "original",
+						"scale": 1.25, "material": a.widgetLibraryMaterial(), "opacity": a.widgetLibraryOpacity(),
+					})
 				})
-			}
 		}
 		y += float32((len(cards)+columns-1)/columns)*(cardH+20) + 12
 	}

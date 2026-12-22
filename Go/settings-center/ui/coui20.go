@@ -30,18 +30,19 @@ func (a *App) couiDesktopSidebar20(c *ui.Context, t *tokens60, h float32) {
 	ui.Box(c).Absolute().Left(0).Top(0).Width(couiDesktopSideW).Height(54).DragWindow()
 	ui.Box(c).Absolute().Left(16).Top(16).Width(26).Height(26).Radius(9).
 		Background(Col(t.blue)).IgnoreInput(true).Children(func() {
-		icon60(c, "island", 5, 5, 16, 0xFFFFFF)
+		icon60(c, "island", 5, 5, 16, t.onBlue)
 	})
 	heading60(c, "点屿 DotIsle", 50, 18, 15, t.text, 144)
 
 	// 内置 COUI 17 真实可输入搜索胶囊（不占用右侧内容区垂直高度！）
-	searchBg := uint32(0xEFEFF1)
-	if t.dark {
-		searchBg = 0x222224
-	}
+	searchBg := t.inset
 	searching := strings.TrimSpace(a.topSearchQuery20) != ""
-	ui.Box(c).Absolute().Left(12).Top(54).Width(couiDesktopSideW - 24).Height(34).Radius(17).
-		Background(Col(searchBg)).Children(func() {
+	searchBox := ui.Box(c).Absolute().Left(12).Top(54).Width(couiDesktopSideW - 24).Height(34).Radius(17).
+		Background(Col(searchBg))
+	if t.highContrast {
+		searchBox.Border(1, Col(t.border))
+	}
+	searchBox.Children(func() {
 		icon60(c, "search", 12, 9.5, 15, t.secondary).IgnoreInput(true)
 		inputW := couiDesktopSideW - 24 - 44
 		if searching {
@@ -147,7 +148,11 @@ func (a *App) couiDesktopSidebar20(c *ui.Context, t *tokens60, h float32) {
 		a.Refresh()
 	}
 	sponsorBtn.Children(func() {
-		centered60(c, "♥", 10, 0, 20, 34, 13, 0xFF4F7B, 600).IgnoreInput(true)
+		heartCol := uint32(0xFF4F7B)
+		if t.highContrast {
+			heartCol = t.red
+		}
+		centered60(c, "♥", 10, 0, 20, 34, 13, heartCol, 600).IgnoreInput(true)
 		label60(c, "赞助支持", 34, 8, 13, t.text, 500, 100).IgnoreInput(true)
 		rightLabel60(c, "›", couiDesktopSideW-24-22, 8, 12, 13, t.muted, false).IgnoreInput(true)
 	})
@@ -213,25 +218,24 @@ func (a *App) couiDesktopHeader20(c *ui.Context, t *tokens60, w float32) {
 	x := couiDesktopSideW + couiDesktopPadX
 	if strings.TrimSpace(a.topSearchQuery20) != "" {
 		heading60(c, "全局搜索", x, 17, 20, t.text, 160)
-		label60(c, "实时匹配功能页面、系统设置与教程", x+92, 22, 12, t.secondary, 400, max(120, w-x-340)).Clip()
-		Button60(c, t, "取消搜索", w-184, 15, 72, 30, "取消", "", 1, true, func() {
+		label60(c, "实时匹配功能页面、系统设置与教程", x+92, 22, 12, t.secondary, 400, max(120, w-x-314)).Clip()
+		Button60(c, t, "取消搜索", w-158, 15, 72, 30, "取消", "", 1, true, func() {
 			a.topSearchQuery20 = ""
 		})
 	} else {
 		title, subtitle := a.title60(a.Page)
 		heading60(c, title, x, 17, 20, t.text, 240)
 		tw := textWidth60(title, 20)
-		label60(c, subtitle, x+tw+14, 22, 12, t.secondary, 400, max(100, w-x-tw-420)).Clip()
-		a.couiPageActions20(c, t, a.Page, w-108, 14)
+		label60(c, subtitle, x+tw+14, 22, 12, t.secondary, 400, max(100, w-x-tw-394)).Clip()
+		a.couiPageActions20(c, t, a.Page, w-82, 14)
 	}
 
-	// 窗口三键
-	caption60(c, t, w-94, 16, "minimize", false, func() {
+	// 固定尺寸窗口仅保留最小化与关闭，不渲染无效最大化按钮
+	caption60(c, t, w-68, 16, "minimize", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(c, t, w-68, 16, "maximize", false, func() {})
 	caption60(c, t, w-42, 16, "close", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
