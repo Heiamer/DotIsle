@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string_view>
 
 namespace island::fullscreen {
 
@@ -20,10 +21,10 @@ struct Rect {
 
 /// 窗口身份分类，用于区分全屏目标窗口与允许临时抢焦而不退出免打扰的窗口。
 enum class WindowRole : std::uint8_t {
-    NormalApp = 0,    ///< 常规第三方应用窗口（全屏游戏/视频或普通非全屏窗口）
+    NormalApp = 0,    ///< 常规第三方应用窗口（全屏游戏/视频、UWP 应用或普通非全屏窗口）
     DotIsleSelf,      ///< DotIsle 自身窗口（主岛、副屏岛、任务栏微条、侧边停靠、快捷面板等）
     ControlCenter,    ///< DotIsle 控制中心窗口
-    SystemTransient,  ///< 系统临时浮层、托盘弹窗、任务栏/开始菜单等
+    SystemTransient,  ///< 系统临时浮层、托盘弹窗、任务栏/开始菜单/搜索浮层等
     DesktopShell,     ///< 桌面背景壳层（不可触发全屏免打扰）
 };
 
@@ -31,9 +32,12 @@ enum class WindowRole : std::uint8_t {
 struct WindowSnapshot {
     WindowHandle handle = 0;          ///< 抽象窗口句柄（0 表示无效或无前景窗口）
     MonitorId monitor = 0;            ///< 窗口所在显示器标识（0 表示未知）
+    std::uint32_t processId = 0;      ///< 窗口所属进程 PID（0 表示未知，用于防 HWND 复用）
+    std::uint64_t processCreateTime = 0; ///< 进程创建时间（FILETIME 64位值，0 表示未知，用于防 HWND 复用）
     bool exists = false;              ///< 窗口是否仍存在（IsWindow）
     bool visible = false;             ///< 窗口是否可见（IsWindowVisible）
     bool minimized = false;           ///< 窗口是否最小化（IsIconic）
+    bool cloaked = false;             ///< 窗口是否被 DWM 隐藏（DWMWA_CLOAKED != 0，如另一虚拟桌面或挂起 UWP）
     bool captionedMaximized = false;  ///< 是否为带标题栏的普通最大化窗口
     Rect bounds{};                    ///< 窗口屏幕坐标矩形
     WindowRole role = WindowRole::NormalApp;
@@ -58,18 +62,74 @@ enum class TransitionReason : std::uint8_t {
     HeldSameTarget,               ///< 前台仍是同一记忆全屏窗口，维持免打扰
     HeldTransientFocus,           ///< 焦点短暂切至小岛/控制中心/系统临时弹窗，记忆窗口仍全屏，维持免打扰
     HeldOtherMonitorFocus,        ///< 焦点切至其他显示器，本显示器记忆窗口仍全屏，维持免打扰
-    ExitedTargetInvalid,          ///< 记忆窗口已最小化、隐藏或销毁，退出免打扰
+    ExitedTargetInvalid,          ///< 记忆窗口已最小化、隐藏、被 DWM cloak、销毁或句柄被其他进程复用，退出免打扰
     ExitedTargetNotFullscreen,    ///< 记忆窗口退出全屏尺寸或移离目标显示器，退出免打扰
     ExitedReplacedByNormalWindow, ///< 同显示器被常规非全屏前台窗口替代，退出免打扰
 };
 
-/// 单次评估结果。
+/// 单次评估结果（分离“是否应隐藏/免打扰”与“是否检测到全屏”，避免关闭免打扰时改写全屏探测语义）。
 struct EvaluationResult {
-    bool active = false;
+    bool active = false;             ///< 是否应隐藏/免打扰（仅在 enabled=true 且命中全屏或记忆维持时为 true）
+    bool fullscreenDetected = false; ///< 目标显示器是否检测到全屏（enabled=false 时仍反映前台全屏状态，但不记忆）
     WindowHandle triggerWindow = 0;
     MonitorId triggerMonitor = 0;
     TransitionReason reason = TransitionReason::Inactive;
 };
+
+namespace detail {
+constexpr wchar_t toLowerAscii(wchar_t ch) noexcept {
+    return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+}
+
+constexpr bool equalsAsciiIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (toLowerAscii(a[i]) != toLowerAscii(b[i])) return false;
+    }
+    return true;
+}
+} // namespace detail
+
+/// 纯 C++23 窗口身份分类器：按确切进程名与专用壳层类名判定角色，不把通用 Windows.UI.Core.CoreWindow 归为 SystemTransient。
+constexpr WindowRole classifyWindowRoleByIdentity(
+    std::wstring_view className,
+    std::wstring_view processFileName,
+    bool isCurrentProcess,
+    bool isShellWindow) noexcept {
+    if (isCurrentProcess) return WindowRole::DotIsleSelf;
+    if (isShellWindow || className == L"Progman" || className == L"WorkerW") {
+        return WindowRole::DesktopShell;
+    }
+    if (!processFileName.empty()) {
+        if (detail::equalsAsciiIgnoreCase(processFileName, L"LyricIsland.Center.exe")) {
+            return WindowRole::ControlCenter;
+        }
+        // 仅按确切的 Windows Shell 临时浮层宿主进程识别开始菜单/搜索/操作中心/输入法浮层
+        if (detail::equalsAsciiIgnoreCase(processFileName, L"StartMenuExperienceHost.exe") ||
+            detail::equalsAsciiIgnoreCase(processFileName, L"ShellExperienceHost.exe") ||
+            detail::equalsAsciiIgnoreCase(processFileName, L"SearchHost.exe") ||
+            detail::equalsAsciiIgnoreCase(processFileName, L"SearchApp.exe") ||
+            detail::equalsAsciiIgnoreCase(processFileName, L"SearchUI.exe") ||
+            detail::equalsAsciiIgnoreCase(processFileName, L"TextInputHost.exe")) {
+            return WindowRole::SystemTransient;
+        }
+    }
+    if (className == L"Shell_TrayWnd" ||
+        className == L"Shell_SecondaryTrayWnd" ||
+        className == L"NotifyIconOverflowWindow" ||
+        className == L"TopLevelWindowForOverflowXamlIsland" ||
+        className == L"XamlExplorerHostIslandWindow" ||
+        className == L"MultitaskingViewFrame" ||
+        className == L"TaskListThumbnailWnd" ||
+        className == L"Shell_InputSwitchTopLevelWindow" ||
+        className == L"Shell_Dim" ||
+        className == L"PopupHost" ||
+        className == L"#32768" ||
+        className == L"tooltips_class32") {
+        return WindowRole::SystemTransient;
+    }
+    return WindowRole::NormalApp;
+}
 
 /// 判断窗口矩形是否覆盖目标显示器矩形（支持容差像素）。
 constexpr bool coversMonitor(Rect bounds, Rect monitor, std::int32_t tolerancePx = 2) noexcept {
@@ -94,7 +154,7 @@ constexpr bool isEligibleFullscreenWindow(
     MonitorId targetMonitor,
     Rect targetMonitorBounds,
     std::int32_t tolerancePx = 2) noexcept {
-    if (win.handle == 0 || !win.exists || !win.visible || win.minimized) return false;
+    if (win.handle == 0 || !win.exists || !win.visible || win.minimized || win.cloaked) return false;
     if (win.role != WindowRole::NormalApp || win.captionedMaximized) return false;
     if (targetMonitor != 0 && win.monitor != targetMonitor) return false;
     return coversMonitor(win.bounds, targetMonitorBounds, tolerancePx);
@@ -106,6 +166,8 @@ public:
     constexpr void reset() noexcept {
         triggerWindow_ = 0;
         triggerMonitor_ = 0;
+        triggerProcessId_ = 0;
+        triggerProcessCreateTime_ = 0;
     }
 
     constexpr bool active() const noexcept {
@@ -120,40 +182,62 @@ public:
         return triggerMonitor_;
     }
 
+    constexpr std::uint32_t triggerProcessId() const noexcept {
+        return triggerProcessId_;
+    }
+
+    constexpr std::uint64_t triggerProcessCreateTime() const noexcept {
+        return triggerProcessCreateTime_;
+    }
+
     constexpr EvaluationResult evaluate(const EvaluationInput& in) noexcept {
+        const bool fgFullscreen = isEligibleFullscreenWindow(
+            in.foreground, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx);
+
         if (!in.enabled) {
             reset();
-            return EvaluationResult{false, 0, 0, TransitionReason::DisabledByConfig};
+            return EvaluationResult{false, fgFullscreen, 0, 0, TransitionReason::DisabledByConfig};
         }
 
         // 1. 优先检查当前前台窗口是否满足本显示器全屏条件
-        if (isEligibleFullscreenWindow(in.foreground, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx)) {
+        if (fgFullscreen) {
             const WindowHandle prev = triggerWindow_;
+            const bool sameIdentity = (prev == in.foreground.handle) &&
+                (triggerProcessId_ == 0 || in.foreground.processId == triggerProcessId_) &&
+                (triggerProcessCreateTime_ == 0 || in.foreground.processCreateTime == triggerProcessCreateTime_);
             triggerWindow_ = in.foreground.handle;
             triggerMonitor_ = in.islandMonitor != 0 ? in.islandMonitor : in.foreground.monitor;
+            triggerProcessId_ = in.foreground.processId;
+            triggerProcessCreateTime_ = in.foreground.processCreateTime;
             const TransitionReason reason = (prev == 0)
                 ? TransitionReason::EnteredFromForeground
-                : (prev == triggerWindow_ ? TransitionReason::HeldSameTarget : TransitionReason::SwitchedFullscreenTarget);
-            return EvaluationResult{true, triggerWindow_, triggerMonitor_, reason};
+                : (sameIdentity ? TransitionReason::HeldSameTarget : TransitionReason::SwitchedFullscreenTarget);
+            return EvaluationResult{true, true, triggerWindow_, triggerMonitor_, reason};
         }
 
         // 2. 当前未记忆任何全屏窗口，且前台也不是全屏窗口 -> 保持非免打扰
         if (triggerWindow_ == 0) {
-            return EvaluationResult{false, 0, 0, TransitionReason::Inactive};
+            return EvaluationResult{false, false, 0, 0, TransitionReason::Inactive};
         }
 
-        // 3. 持续校验已记忆触发窗口的实时存活与全屏状态
+        // 3. 持续校验已记忆触发窗口的实时存活、进程身份（防 HWND 复用）、可见性与 DWM cloak 状态
+        const bool pidMismatch = (triggerProcessId_ != 0 && in.remembered.processId != triggerProcessId_);
+        const bool createTimeMismatch = (triggerProcessCreateTime_ != 0 &&
+            in.remembered.processCreateTime != triggerProcessCreateTime_);
         if (in.remembered.handle != triggerWindow_ ||
+            pidMismatch ||
+            createTimeMismatch ||
             !in.remembered.exists ||
             !in.remembered.visible ||
-            in.remembered.minimized) {
+            in.remembered.minimized ||
+            in.remembered.cloaked) {
             reset();
-            return EvaluationResult{false, 0, 0, TransitionReason::ExitedTargetInvalid};
+            return EvaluationResult{false, false, 0, 0, TransitionReason::ExitedTargetInvalid};
         }
 
         if (!isEligibleFullscreenWindow(in.remembered, in.islandMonitor, in.islandMonitorBounds, in.coverTolerancePx)) {
             reset();
-            return EvaluationResult{false, 0, 0, TransitionReason::ExitedTargetNotFullscreen};
+            return EvaluationResult{false, false, 0, 0, TransitionReason::ExitedTargetNotFullscreen};
         }
 
         // 同步更新记录的显示器标识
@@ -163,22 +247,24 @@ public:
 
         // 4. 记忆窗口依然处于全屏状态，根据当前前台窗口决定维持或退出
         if (in.foreground.handle == 0 || isTransientFocusRole(in.foreground.role)) {
-            return EvaluationResult{true, triggerWindow_, triggerMonitor_, TransitionReason::HeldTransientFocus};
+            return EvaluationResult{true, true, triggerWindow_, triggerMonitor_, TransitionReason::HeldTransientFocus};
         }
 
         // 前台焦点位于另一台显示器上时，本显示器的全屏窗口并未被遮挡，继续维持免打扰
         if (in.islandMonitor != 0 && in.foreground.monitor != 0 && in.foreground.monitor != in.islandMonitor) {
-            return EvaluationResult{true, triggerWindow_, triggerMonitor_, TransitionReason::HeldOtherMonitorFocus};
+            return EvaluationResult{true, true, triggerWindow_, triggerMonitor_, TransitionReason::HeldOtherMonitorFocus};
         }
 
         // 同显示器被其他常规非全屏窗口或桌面壳层替代 -> 退出全屏免打扰并清空记忆
         reset();
-        return EvaluationResult{false, 0, 0, TransitionReason::ExitedReplacedByNormalWindow};
+        return EvaluationResult{false, false, 0, 0, TransitionReason::ExitedReplacedByNormalWindow};
     }
 
 private:
     WindowHandle triggerWindow_ = 0;
     MonitorId triggerMonitor_ = 0;
+    std::uint32_t triggerProcessId_ = 0;
+    std::uint64_t triggerProcessCreateTime_ = 0;
 };
 
 } // namespace island::fullscreen
