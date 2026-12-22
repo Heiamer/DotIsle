@@ -952,13 +952,29 @@ int main() {
           "CustomR10BadHexEd1": "passwordHash=deadbeed",
           "CustomR10BadHexEd2": "apiKeyEncrypted=feedfeed",
           "CustomR10BadMixedCase": "userSession=aBcDeFing",
+          "CustomR10BadMixedCase2": "loginSession=AbCdEfGhIng",
+          "CustomR10BadMixedCase3": "userSession=MySecretIng",
           "CustomR10BadGibberish": "userSession=xkcdqwrtying",
+          "CustomR10BadNoVowel": "loginSession=xqzpting",
+          "CustomR10BadTooLong": "userSession=verylongopaqueprocessing",
           "CustomR10BadSecretStem": "userSession=mysecreted",
+          "CustomR10BadPassStem": "userSession=passwording",
+          "CustomR10BadTokenStem": "loginSession=tokening",
+          "CustomR10BadSecStem2": "userSession=secreting",
+          "CustomR10BadApiKeyStem": "loginSession=apikeying",
+          "CustomR10BadCookieStem": "userSession=cookieing",
+          "CustomR10BadCipherStem": "loginSession=ciphering",
+          "CustomR10BadNonIng1": "userSession=mysecretpass",
+          "CustomR10BadNonIng2": "loginSession=huntertwo",
           "CustomR10BadDigitIng": "userSession=saving123",
           "CustomR10BadSepIng": "userSession=saving-MARK1",
+          "CustomR10BadSepIng2": "loginSession=s:opaque-saving",
+          "CustomR10BadSepIng3": "adminSession=tok_fetching_99",
           "CustomR10StrongSaving": "password=saving",
           "CustomR10StrongPub": "apiKey=publishing",
+          "CustomR10StrongFetch": "accessToken=fetching",
           "CustomR10CarrierSaving": "apiKeyCleartext=saving",
+          "CustomR10CarrierUpload": "passwordRaw=uploading",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
@@ -973,7 +989,7 @@ int main() {
           "SafeRound8ValueCarrierFlags": "apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyValue=false; secretValue=true; apiKeyCiphertexts=false; passwordCiphers=true; passwordHmacs=true; apiKeySignatures=false; tokenSigs=false; tokenPayload=yes; secretData=off; apiKeyRaw=false; passwordRaw=false; passwordPlain=false; apiKeyHex=false; tokenHex=true; passwordBase64=false; apiKeyB64=false; apiKeyText=false; passwordString=false; apiKeyBytes=false",
           "SafeRound8Numbers": "maxSession=\"0x10\"; maxSession=\"0xFF\"; maxSession=\"0x1000\"; maxSession=\"0xdead_beef\"; maxSession=\"0b1010\"; maxSession=\"0b1111_0000\"; maxSession=\"0o755\"; maxSession=\"0o644\"; maxSession=\"1,000\"; maxSession=\"1,000,000\"; maxSession=\"1,000.5\"; maxSession=\"+1,000\"; maxSession=\"-1,000.25\"; tokens=\"50%\"; tokens=\"99.5%\"; tokens=\"100%\"; tokens=\".5%\"; tokens=\"1,000%\"; tokens=\"1e2%\"",
           "SafeRound8IngAuthStatus": "userSession=starting; userSession=stopping; userSession=pausing; userSession=resuming; userSession=restarting; userSession=retrying; userSession=updating; loginSession=authenticating; loginSession=authorizing; loginSession=verifying; adminSession=upgrading; userSession=connecting; activeSession=refreshing; loginSession=negotiating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos; proxyAuth=spnego; userAuth=oauth2; basicAuth=oidc; serverAuth=mtls; userAuth=webauthn; serverAuth=passkey; proxyAuth=azuread; userAuth=entra; basicAuth=mutual-tls; userSession=in_progress",
-          "SafeRound10ParticipleStatus": "userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=deploying; loginSession=Saved; adminSession=PUBLISHED",
+          "SafeRound10ParticipleStatus": "loginSession=pausing; loginSession=authorizing; userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=Saving; loginSession=PUBLISHING; userSession=indexing; adminSession=archiving; loginSession=deploying; userSession=deploying; loginSession=bypassing; loginSession=Saved; adminSession=PUBLISHED",
           "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
         })");
     writeAll(
@@ -987,6 +1003,7 @@ int main() {
           {"id":"s6","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"},
           {"id":"s7","text":"apiKeyEncoded=true; apiKeyCiphertext=false; passwordHmac=true; maxSession=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; userSession=revoked; basicAuth=allowed; serverAuth=rejected"},
           {"id":"s8","text":"apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyRaw=false; apiKeyHex=false; passwordBase64=false; maxSession=\"0x10\"; maxSession=\"0b1010\"; maxSession=\"1,000\"; tokens=\"50%\"; userSession=starting; userSession=pausing; loginSession=authenticating; loginSession=authorizing; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos"},
+          {"id":"s9","text":"loginSession=pausing; loginSession=authorizing; userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=Saving; loginSession=PUBLISHING; userSession=indexing; adminSession=archiving; loginSession=deploying; loginSession=bypassing"},
           {"id":"l1","text":"login with password=Hunter2!"},
           {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
           {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
@@ -1030,7 +1047,10 @@ int main() {
           {"id":"l41","text":"policyToken=\"s:opaque-clip-r7-pt\"; policyTokens=\"s:opaque-clip-r7-pts\"; totalCookies=\"s:opaque-clip-r7-tc\"; budgetToken=\"s:opaque-clip-r7-bt\""},
           {"id":"l42","text":"maxTokenValue=\"s:opaque-clip-r7-mtv\"; maxCookieValue=\"s:opaque-clip-r7-mcv\""},
           {"id":"l43","text":"apiKeyCleartext=\"clip-r8-plain-secret\"; secretBodies=\"s:opaque-clip-r8-bodies\""},
-          {"id":"l44","text":"maxSession=\"0x0123456789abcdef\"; password=kerberos"}
+          {"id":"l44","text":"maxSession=\"0x0123456789abcdef\"; password=kerberos"},
+          {"id":"l45","text":"loginSession=AbCdEfGhIng; userSession=MySecretIng; userSession=saving123"},
+          {"id":"l46","text":"loginSession=s:opaque-saving; adminSession=tok_fetching_99; userSession=verylongopaqueprocessing; loginSession=xqzpting"},
+          {"id":"l47","text":"userSession=passwording; loginSession=tokening; userSession=mysecretpass; loginSession=huntertwo; password=saving; apiKey=authorizing; accessToken=fetching; apiKeyCleartext=saving; passwordRaw=uploading"}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
@@ -1338,20 +1358,50 @@ int main() {
         "CustomR10BadHexEd1",
         "CustomR10BadHexEd2",
         "CustomR10BadMixedCase",
+        "CustomR10BadMixedCase2",
+        "CustomR10BadMixedCase3",
         "CustomR10BadGibberish",
+        "CustomR10BadNoVowel",
+        "CustomR10BadTooLong",
         "CustomR10BadSecretStem",
+        "CustomR10BadPassStem",
+        "CustomR10BadTokenStem",
+        "CustomR10BadSecStem2",
+        "CustomR10BadApiKeyStem",
+        "CustomR10BadCookieStem",
+        "CustomR10BadCipherStem",
+        "CustomR10BadNonIng1",
+        "CustomR10BadNonIng2",
         "CustomR10BadDigitIng",
         "CustomR10BadSepIng",
+        "CustomR10BadSepIng2",
+        "CustomR10BadSepIng3",
         "CustomR10StrongSaving",
         "CustomR10StrongPub",
+        "CustomR10StrongFetch",
         "CustomR10CarrierSaving",
+        "CustomR10CarrierUpload",
         "deadbeed",
         "feedfeed",
         "aBcDeFing",
+        "AbCdEfGhIng",
+        "MySecretIng",
         "xkcdqwrtying",
+        "xqzpting",
+        "verylongopaqueprocessing",
         "mysecreted",
+        "passwording",
+        "tokening",
+        "secreting",
+        "apikeying",
+        "cookieing",
+        "ciphering",
+        "mysecretpass",
+        "huntertwo",
         "saving123",
         "saving-MARK1",
+        "s:opaque-saving",
+        "tok_fetching_99",
         "enc:r7-plural-ct-1",
         "opaque-r7-plural-hmac",
         "opaque-r7-plural-sig",
@@ -1523,6 +1573,8 @@ int main() {
               exp.json.find("serverAuth=kerberos") != std::string::npos &&
               exp.json.find("basicAuth=mutual-tls") != std::string::npos &&
               exp.json.find("userSession=in_progress") != std::string::npos &&
+              exp.json.find("loginSession=pausing") != std::string::npos &&
+              exp.json.find("loginSession=authorizing") != std::string::npos &&
               exp.json.find("userSession=saving") != std::string::npos &&
               exp.json.find("loginSession=fetching") != std::string::npos &&
               exp.json.find("adminSession=preparing") != std::string::npos &&
@@ -1532,7 +1584,13 @@ int main() {
               exp.json.find("userSession=uploading") != std::string::npos &&
               exp.json.find("adminSession=downloading") != std::string::npos &&
               exp.json.find("loginSession=publishing") != std::string::npos &&
+              exp.json.find("userSession=Saving") != std::string::npos &&
+              exp.json.find("loginSession=PUBLISHING") != std::string::npos &&
+              exp.json.find("userSession=indexing") != std::string::npos &&
+              exp.json.find("adminSession=archiving") != std::string::npos &&
+              exp.json.find("loginSession=deploying") != std::string::npos &&
               exp.json.find("userSession=deploying") != std::string::npos &&
+              exp.json.find("loginSession=bypassing") != std::string::npos &&
               exp.json.find("loginSession=Saved") != std::string::npos &&
               exp.json.find("adminSession=PUBLISHED") != std::string::npos &&
               exp.json.find("cred-ref-001") != std::string::npos &&
@@ -1546,7 +1604,8 @@ int main() {
               exp.json.find("\"s5\"") != std::string::npos &&
               exp.json.find("\"s6\"") != std::string::npos &&
               exp.json.find("\"s7\"") != std::string::npos &&
-              exp.json.find("\"s8\"") != std::string::npos,
+              exp.json.find("\"s8\"") != std::string::npos &&
+              exp.json.find("\"s9\"") != std::string::npos,
           "12. safe clipboard entries preserved without false positives");
     CHECK(exp.json.find("\"l1\"") == std::string::npos &&
               exp.json.find("\"l6\"") == std::string::npos &&
@@ -1572,7 +1631,10 @@ int main() {
               exp.json.find("\"l26\"") == std::string::npos &&
               exp.json.find("\"l27\"") == std::string::npos &&
               exp.json.find("\"l28\"") == std::string::npos &&
-              exp.json.find("\"l29\"") == std::string::npos,
+              exp.json.find("\"l29\"") == std::string::npos &&
+              exp.json.find("\"l45\"") == std::string::npos &&
+              exp.json.find("\"l46\"") == std::string::npos &&
+              exp.json.find("\"l47\"") == std::string::npos,
           "12. sensitive clipboard entries dropped completely");
     fs::remove_all(dir);
   }

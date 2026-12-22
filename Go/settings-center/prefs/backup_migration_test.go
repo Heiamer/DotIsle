@@ -564,13 +564,29 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"CustomR10BadHexEd1": "passwordHash=deadbeed",
 		"CustomR10BadHexEd2": "apiKeyEncrypted=feedfeed",
 		"CustomR10BadMixedCase": "userSession=aBcDeFing",
+		"CustomR10BadMixedCase2": "loginSession=AbCdEfGhIng",
+		"CustomR10BadMixedCase3": "userSession=MySecretIng",
 		"CustomR10BadGibberish": "userSession=xkcdqwrtying",
+		"CustomR10BadNoVowel": "loginSession=xqzpting",
+		"CustomR10BadTooLong": "userSession=verylongopaqueprocessing",
 		"CustomR10BadSecretStem": "userSession=mysecreted",
+		"CustomR10BadPassStem": "userSession=passwording",
+		"CustomR10BadTokenStem": "loginSession=tokening",
+		"CustomR10BadSecStem2": "userSession=secreting",
+		"CustomR10BadApiKeyStem": "loginSession=apikeying",
+		"CustomR10BadCookieStem": "userSession=cookieing",
+		"CustomR10BadCipherStem": "loginSession=ciphering",
+		"CustomR10BadNonIng1": "userSession=mysecretpass",
+		"CustomR10BadNonIng2": "loginSession=huntertwo",
 		"CustomR10BadDigitIng": "userSession=saving123",
 		"CustomR10BadSepIng": "userSession=saving-MARK1",
+		"CustomR10BadSepIng2": "loginSession=s:opaque-saving",
+		"CustomR10BadSepIng3": "adminSession=tok_fetching_99",
 		"CustomR10StrongSaving": "password=saving",
 		"CustomR10StrongPub": "apiKey=publishing",
+		"CustomR10StrongFetch": "accessToken=fetching",
 		"CustomR10CarrierSaving": "apiKeyCleartext=saving",
+		"CustomR10CarrierUpload": "passwordRaw=uploading",
 		"x-custom-key": "should-be-stripped-by-key-name",
 		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿",
 		"SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
@@ -585,7 +601,7 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"SafeRound8ValueCarrierFlags": "apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyValue=false; secretValue=true; apiKeyCiphertexts=false; passwordCiphers=true; passwordHmacs=true; apiKeySignatures=false; tokenSigs=false; tokenPayload=yes; secretData=off; apiKeyRaw=false; passwordRaw=false; passwordPlain=false; apiKeyHex=false; tokenHex=true; passwordBase64=false; apiKeyB64=false; apiKeyText=false; passwordString=false; apiKeyBytes=false",
 		"SafeRound8Numbers": "maxSession=\"0x10\"; maxSession=\"0xFF\"; maxSession=\"0x1000\"; maxSession=\"0xdead_beef\"; maxSession=\"0b1010\"; maxSession=\"0b1111_0000\"; maxSession=\"0o755\"; maxSession=\"0o644\"; maxSession=\"1,000\"; maxSession=\"1,000,000\"; maxSession=\"1,000.5\"; maxSession=\"+1,000\"; maxSession=\"-1,000.25\"; tokens=\"50%\"; tokens=\"99.5%\"; tokens=\"100%\"; tokens=\".5%\"; tokens=\"1,000%\"; tokens=\"1e2%\"",
 		"SafeRound8IngAuthStatus": "userSession=starting; userSession=stopping; userSession=pausing; userSession=resuming; userSession=restarting; userSession=retrying; userSession=updating; loginSession=authenticating; loginSession=authorizing; loginSession=verifying; adminSession=upgrading; userSession=connecting; activeSession=refreshing; loginSession=negotiating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos; proxyAuth=spnego; userAuth=oauth2; basicAuth=oidc; serverAuth=mtls; userAuth=webauthn; serverAuth=passkey; proxyAuth=azuread; userAuth=entra; basicAuth=mutual-tls; userSession=in_progress",
-		"SafeRound10ParticipleStatus": "userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=deploying; loginSession=Saved; adminSession=PUBLISHED",
+		"SafeRound10ParticipleStatus": "loginSession=pausing; loginSession=authorizing; userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=Saving; loginSession=PUBLISHING; userSession=indexing; adminSession=archiving; loginSession=deploying; userSession=deploying; loginSession=bypassing; loginSession=Saved; adminSession=PUBLISHED",
 		"SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
 	}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
@@ -633,6 +649,9 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c48","text":"maxTokenValue=\"s:opaque-clip-r7-mtv\"; maxCookieValue=\"s:opaque-clip-r7-mcv\""},
 		{"id":"c50","text":"apiKeyCleartext=\"clip-r8-plain-secret\"; secretBodies=\"s:opaque-clip-r8-bodies\""},
 		{"id":"c51","text":"maxSession=\"0x0123456789abcdef\"; password=kerberos"},
+		{"id":"c54","text":"loginSession=AbCdEfGhIng; userSession=MySecretIng; userSession=saving123"},
+		{"id":"c55","text":"loginSession=s:opaque-saving; adminSession=tok_fetching_99; userSession=verylongopaqueprocessing; loginSession=xqzpting"},
+		{"id":"c56","text":"userSession=passwording; loginSession=tokening; userSession=mysecretpass; loginSession=huntertwo; password=saving; apiKey=authorizing; accessToken=fetching; apiKeyCleartext=saving; passwordRaw=uploading"},
 		{"id":"c7","text":"Normal safe clipboard text 🎵"},
 		{"id":"c22","text":"key=123; value: \"ok\"; Policy: allow"},
 		{"id":"c23","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"},
@@ -640,15 +659,16 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c40","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
 		{"id":"c45","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"},
 		{"id":"c49","text":"apiKeyEncoded=true; apiKeyCiphertext=false; passwordHmac=true; maxSession=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; userSession=revoked; basicAuth=allowed; serverAuth=rejected"},
-		{"id":"c52","text":"apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyRaw=false; apiKeyHex=false; passwordBase64=false; maxSession=\"0x10\"; maxSession=\"0b1010\"; maxSession=\"1,000\"; tokens=\"50%\"; userSession=starting; userSession=pausing; loginSession=authenticating; loginSession=authorizing; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos"}
+		{"id":"c52","text":"apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyRaw=false; apiKeyHex=false; passwordBase64=false; maxSession=\"0x10\"; maxSession=\"0b1010\"; maxSession=\"1,000\"; tokens=\"50%\"; userSession=starting; userSession=pausing; loginSession=authenticating; loginSession=authorizing; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos"},
+		{"id":"c53","text":"loginSession=pausing; loginSession=authorizing; userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=Saving; loginSession=PUBLISHING; userSession=indexing; adminSession=archiving; loginSession=deploying; loginSession=bypassing"}
 	]`), 0o644)
 
 	exp, err := ExportConfigBackup(dir, "", ExportBackupOptions{IncludeClipboard: true})
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
-	if exp.ClipboardEntryCount != 8 {
-		t.Fatalf("expected 8 safe clipboard entries, got %d", exp.ClipboardEntryCount)
+	if exp.ClipboardEntryCount != 9 {
+		t.Fatalf("expected 9 safe clipboard entries, got %d", exp.ClipboardEntryCount)
 	}
 	if exp.StrippedSensitiveCount < 190 {
 		t.Fatalf("expected >= 190 stripped secrets, got %d", exp.StrippedSensitiveCount)
@@ -722,9 +742,18 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"r8-raw-secret-99", "a1b2c3d4e5f60718", "c2VjcmV0X2I2NF9yOA==",
 		"CustomR8StrongStatus5", "CustomR8StrongStatus6",
 		"CustomR10BadHexEd1", "CustomR10BadHexEd2", "CustomR10BadMixedCase",
-		"CustomR10BadGibberish", "CustomR10BadSecretStem", "CustomR10BadDigitIng",
-		"CustomR10BadSepIng", "CustomR10StrongSaving", "CustomR10StrongPub", "CustomR10CarrierSaving",
-		"deadbeed", "feedfeed", "aBcDeFing", "xkcdqwrtying", "mysecreted", "saving123", "saving-MARK1",
+		"CustomR10BadMixedCase2", "CustomR10BadMixedCase3",
+		"CustomR10BadGibberish", "CustomR10BadNoVowel", "CustomR10BadTooLong",
+		"CustomR10BadSecretStem", "CustomR10BadPassStem", "CustomR10BadTokenStem",
+		"CustomR10BadSecStem2", "CustomR10BadApiKeyStem", "CustomR10BadCookieStem", "CustomR10BadCipherStem",
+		"CustomR10BadNonIng1", "CustomR10BadNonIng2",
+		"CustomR10BadDigitIng", "CustomR10BadSepIng", "CustomR10BadSepIng2", "CustomR10BadSepIng3",
+		"CustomR10StrongSaving", "CustomR10StrongPub", "CustomR10StrongFetch",
+		"CustomR10CarrierSaving", "CustomR10CarrierUpload",
+		"deadbeed", "feedfeed", "aBcDeFing", "AbCdEfGhIng", "MySecretIng",
+		"xkcdqwrtying", "xqzpting", "verylongopaqueprocessing",
+		"mysecreted", "passwording", "tokening", "secreting", "apikeying", "cookieing", "ciphering",
+		"mysecretpass", "huntertwo", "saving123", "saving-MARK1", "s:opaque-saving", "tok_fetching_99",
 		"clip-r8-plain-secret", "opaque-clip-r8-bodies",
 		"opaque-clip-r7-mt", "opaque-clip-r7-mint", "opaque-clip-r7-mc",
 		"opaque-clip-r7-pt", "opaque-clip-r7-pts", "opaque-clip-r7-tc", "opaque-clip-r7-bt",
@@ -890,6 +919,8 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"serverAuth=kerberos",
 		"basicAuth=mutual-tls",
 		"userSession=in_progress",
+		"loginSession=pausing",
+		"loginSession=authorizing",
 		"userSession=saving",
 		"loginSession=fetching",
 		"adminSession=preparing",
@@ -899,9 +930,16 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"userSession=uploading",
 		"adminSession=downloading",
 		"loginSession=publishing",
+		"userSession=Saving",
+		"loginSession=PUBLISHING",
+		"userSession=indexing",
+		"adminSession=archiving",
+		"loginSession=deploying",
 		"userSession=deploying",
+		"loginSession=bypassing",
 		"loginSession=Saved",
 		"adminSession=PUBLISHED",
+		"\"c53\"",
 		"cred-ref-001",
 		"tokenizer",
 		"releaseNotes",

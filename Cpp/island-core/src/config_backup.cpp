@@ -2398,11 +2398,11 @@ bool isSensitiveValueString(std::string_view value) {
   };
   auto isBoundedParticipleStatusLiteral = [](std::string_view raw) -> bool {
     const std::size_t n = raw.size();
-    if (n < 5 || n > 18)
+    if (n < 5 || n > 16)
       return false;
     bool hasUpper = false;
     bool hasLower = false;
-    char buf[18];
+    char buf[16];
     for (std::size_t i = 0; i < n; ++i) {
       const char c = raw[i];
       if (c >= 'A' && c <= 'Z') {
@@ -2488,8 +2488,9 @@ bool isSensitiveValueString(std::string_view value) {
       return false;
 
     static constexpr std::string_view kBanned[] = {
-        "secret", "passwd", "password", "token",
-        "apikey", "opaque", "hunter",   "qwerty"};
+        "pass",   "pwd",    "secret", "token",  "apikey", "cookie",
+        "cred",   "bearer", "priv",   "jwt",    "key",    "cipher",
+        "digest", "hmac",   "opaque", "hunter", "qwerty"};
     for (const auto b : kBanned) {
       if (folded.find(b) != std::string_view::npos)
         return false;
@@ -2497,7 +2498,7 @@ bool isSensitiveValueString(std::string_view value) {
     return true;
   };
   auto isLowEntropyStatusLiteral = [&](std::string_view raw) -> bool {
-    if (raw.size() < 2 || raw.size() > 18)
+    if (raw.size() < 2 || raw.size() > 16)
       return false;
     std::string folded;
     folded.reserve(raw.size());
@@ -2519,7 +2520,7 @@ bool isSensitiveValueString(std::string_view value) {
                 "unknown",        "nil",            "undefined",
                 "empty",          "anonymous",      "guest",
                 "allow",          "deny",           "forbidden",
-                "exempt",
+                "exempt",         "bypassing",      "bypassed",
                 "skip",           "ignore",         "force",
                 "ask",            "strict",         "lax",
                 "idle",           "ready",          "open",
