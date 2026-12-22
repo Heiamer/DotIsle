@@ -1,8 +1,22 @@
 // DotIsle OTA 更新器 P0+P1 安全加固单元测试（跨平台纯 C++23，Release 安全 CHECK 宏，支持 Linux ASan/UBSan 与 Windows MSVC CTest）。
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include "updater_http.h"
+#endif
+
 #include "updater_security.h"
+#include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -60,29 +74,305 @@ std::vector<std::wstring> parseWinCommandLine(std::wstring_view cmd) {
     return args;
 }
 
+#ifdef _WIN32
+class LocalHttpServer {
+public:
+    using Handler = std::function<std::string(const std::string& method, const std::string& path)>;
+
+    explicit LocalHttpServer(Handler handler) : handler_(std::move(handler)) {
+        listenSock_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listenSock_ == INVALID_SOCKET) return;
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (::bind(listenSock_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+            ::listen(listenSock_, 16) != 0) {
+            ::closesocket(listenSock_);
+            listenSock_ = INVALID_SOCKET;
+            return;
+        }
+
+        int addrLen = sizeof(addr);
+        if (::getsockname(listenSock_, reinterpret_cast<sockaddr*>(&addr), &addrLen) != 0) {
+            ::closesocket(listenSock_);
+            listenSock_ = INVALID_SOCKET;
+            return;
+        }
+        port_ = ::ntohs(addr.sin_port);
+
+        worker_ = std::thread([this]() { serveLoop(); });
+    }
+
+    ~LocalHttpServer() {
+        stop_.store(true, std::memory_order_release);
+        if (worker_.joinable()) worker_.join();
+        if (listenSock_ != INVALID_SOCKET) {
+            ::closesocket(listenSock_);
+            listenSock_ = INVALID_SOCKET;
+        }
+    }
+
+    LocalHttpServer(const LocalHttpServer&) = delete;
+    LocalHttpServer& operator=(const LocalHttpServer&) = delete;
+
+    uint16_t port() const { return port_; }
+    int requestCount() const { return requests_.load(std::memory_order_acquire); }
+
+private:
+    void serveLoop() {
+        while (!stop_.load(std::memory_order_acquire)) {
+            fd_set readSet;
+            FD_ZERO(&readSet);
+            FD_SET(listenSock_, &readSet);
+            timeval tv{};
+            tv.tv_sec = 0;
+            tv.tv_usec = 50000; // 50ms poll interval for fast clean shutdown
+            const int sel = ::select(0, &readSet, nullptr, nullptr, &tv);
+            if (sel <= 0) continue;
+
+            SOCKET client = ::accept(listenSock_, nullptr, nullptr);
+            if (client == INVALID_SOCKET) continue;
+
+            DWORD timeoutMs = 2000;
+            ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+            ::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+
+            requests_.fetch_add(1, std::memory_order_acq_rel);
+
+            std::string reqData;
+            char buf[2048];
+            while (reqData.find("\r\n\r\n") == std::string::npos && reqData.size() < 16384) {
+                const int got = ::recv(client, buf, sizeof(buf), 0);
+                if (got <= 0) break;
+                reqData.append(buf, static_cast<size_t>(got));
+            }
+
+            std::string method, path;
+            {
+                std::istringstream iss(reqData);
+                iss >> method >> path;
+            }
+            const std::string resp = handler_ ? handler_(method, path) : "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            size_t sentTotal = 0;
+            while (sentTotal < resp.size()) {
+                const int sent = ::send(client, resp.data() + sentTotal,
+                                        static_cast<int>(resp.size() - sentTotal), 0);
+                if (sent <= 0) break;
+                sentTotal += static_cast<size_t>(sent);
+            }
+            ::shutdown(client, SD_SEND);
+            ::closesocket(client);
+        }
+    }
+
+    Handler handler_;
+    SOCKET listenSock_ = INVALID_SOCKET;
+    uint16_t port_ = 0;
+    std::atomic<bool> stop_{false};
+    std::atomic<int> requests_{0};
+    std::thread worker_;
+};
+
+void runWinHttpRedirectIntegrationTests() {
+    WSADATA wsa{};
+    const bool wsaOk = (::WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    CHECK(wsaOk, "WSAStartup succeeded");
+    if (!wsaOk) return;
+
+    struct WsaGuard {
+        ~WsaGuard() { ::WSACleanup(); }
+    } wsaGuard;
+
+    LocalHttpServer disallowedServer([](const std::string&, const std::string&) {
+        return std::string("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nEVIL");
+    });
+    CHECK(disallowedServer.port() != 0, "disallowedServer bound ephemeral port");
+
+    const std::string disallowedPortStr = std::to_string(disallowedServer.port());
+    const std::string payload = "DOTISLE-ZIP-OK";
+
+    LocalHttpServer primaryServer([disallowedPortStr, payload](const std::string& method, const std::string& path) -> std::string {
+        if (path == "/head-evil-https" || path == "/get-evil-https") {
+            return "HTTP/1.1 302 Found\r\nLocation: https://localhost:" + disallowedPortStr +
+                   "/evil\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (path == "/head-evil-http" || path == "/dl-evil-http") {
+            const std::string code = (path == "/dl-evil-http") ? "307 Temporary Redirect" : "302 Found";
+            return "HTTP/1.1 " + code + "\r\nLocation: http://localhost:" + disallowedPortStr +
+                   "/evil\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (path == "/releases/latest") {
+            return "HTTP/1.1 302 Found\r\nLocation: /releases/tag/v5.6.4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (path == "/releases/tag/v5.6.4") {
+            return "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (path == "/dl/start") {
+            return "HTTP/1.1 301 Moved Permanently\r\nLocation: sub/step2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (path == "/dl/sub/step2") {
+            return "HTTP/1.1 308 Permanent Redirect\r\nLocation: /final.zip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (path == "/final.zip") {
+            if (method == "HEAD") {
+                return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) +
+                       "\r\nConnection: close\r\n\r\n";
+            }
+            return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) +
+                   "\r\nConnection: close\r\n\r\n" + payload;
+        }
+        if (path == "/loop") {
+            return "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (path == "/no-loc") {
+            return "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    });
+    CHECK(primaryServer.port() != 0, "primaryServer bound ephemeral port");
+    if (primaryServer.port() == 0 || disallowedServer.port() == 0) return;
+
+    const std::wstring base = L"http://127.0.0.1:" + std::to_wstring(primaryServer.port());
+
+    // 1. HEAD 重定向到非白名单 HTTPS 主机：必须在发请求前拦截，目标主机收到 0 个请求
+    {
+        std::string body;
+        std::wstring err, resolved;
+        const bool ok = island::updaterHttpGetBytes(base + L"/head-evil-https", body, 0, err, nullptr, {}, nullptr,
+                                                    &resolved, true);
+        CHECK(!ok, "HEAD redirect to disallowed HTTPS host rejected");
+        CHECK(resolved.empty(), "HEAD disallowed redirect leaves resolvedUrl empty");
+        CHECK(disallowedServer.requestCount() == 0, "disallowed host received 0 requests on HEAD HTTPS redirect");
+    }
+
+    // 2. HEAD 重定向到非白名单 HTTP 主机：目标主机收到 0 个请求
+    {
+        std::string body;
+        std::wstring err, resolved;
+        const bool ok = island::updaterHttpGetBytes(base + L"/head-evil-http", body, 0, err, nullptr, {}, nullptr,
+                                                    &resolved, true);
+        CHECK(!ok, "HEAD redirect to disallowed HTTP host rejected");
+        CHECK(disallowedServer.requestCount() == 0, "disallowed host received 0 requests on HEAD HTTP redirect");
+    }
+
+    // 3. GET 重定向到非白名单 HTTPS 主机：目标主机收到 0 个请求
+    {
+        std::string body;
+        std::wstring err;
+        const bool ok = island::updaterHttpGetBytes(base + L"/get-evil-https", body, 65536, err, nullptr, {}, nullptr,
+                                                    nullptr, true);
+        CHECK(!ok, "GET redirect to disallowed HTTPS host rejected");
+        CHECK(body.empty(), "GET disallowed redirect yields empty body");
+        CHECK(disallowedServer.requestCount() == 0, "disallowed host received 0 requests on GET HTTPS redirect");
+    }
+
+    // 4. GET 文件下载路径重定向到非白名单主机：目标主机收到 0 个请求且不落盘
+    {
+        std::error_code ec;
+        const fs::path dlDir = fs::temp_directory_path(ec) / L"dotisle_updater_redirect_test";
+        fs::remove_all(dlDir, ec);
+        const fs::path evilDest = dlDir / L"evil.zip";
+        std::string body;
+        std::wstring err;
+        const bool ok = island::updaterHttpGetBytes(base + L"/dl-evil-http", body, 65536, err, nullptr, {}, &evilDest,
+                                                    nullptr, true);
+        CHECK(!ok, "download redirect to disallowed host rejected");
+        CHECK(!fs::exists(evilDest, ec), "disallowed download did not create local file");
+        CHECK(disallowedServer.requestCount() == 0, "disallowed host received 0 requests on download redirect");
+
+        // 5. GET 文件下载路径允许白名单内多跳相对/根相对重定向（301 -> 308 -> 200）
+        const fs::path goodDest = dlDir / L"good.zip";
+        const bool dlOk = island::updaterHttpGetBytes(base + L"/dl/start", body, 65536, err, nullptr, {}, &goodDest,
+                                                      nullptr, true);
+        CHECK(dlOk, "download allowed multi-hop relative redirect succeeded");
+        if (dlOk) {
+            std::ifstream ifs(goodDest, std::ios::binary);
+            std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            CHECK(content == payload, "downloaded payload matches after multi-hop redirect");
+        }
+        fs::remove_all(dlDir, ec);
+    }
+
+    // 6. HEAD 允许白名单内相对重定向并返回最终 URL
+    {
+        std::string body;
+        std::wstring err, resolved;
+        const bool ok = island::updaterHttpGetBytes(base + L"/releases/latest", body, 0, err, nullptr, {}, nullptr,
+                                                    &resolved, true);
+        CHECK(ok, "HEAD allowed relative redirect succeeded");
+        CHECK(resolved == base + L"/releases/tag/v5.6.4", "HEAD resolvedUrl matches final redirected URL");
+    }
+
+    // 7. 无限重定向环路触发最大跳数限制
+    {
+        std::string body;
+        std::wstring err;
+        const bool ok = island::updaterHttpGetBytes(base + L"/loop", body, 65536, err, nullptr, {}, nullptr, nullptr,
+                                                    true);
+        CHECK(!ok, "redirect loop rejected after max hops");
+    }
+
+    // 8. 缺少 Location 头的 302 响应被拒绝
+    {
+        std::string body;
+        std::wstring err;
+        const bool ok = island::updaterHttpGetBytes(base + L"/no-loc", body, 65536, err, nullptr, {}, nullptr, nullptr,
+                                                    true);
+        CHECK(!ok, "302 without Location header rejected");
+    }
+
+    CHECK(disallowedServer.requestCount() == 0, "final check: disallowed host received 0 requests across all tests");
+}
+#endif
+
 } // namespace
 
 int main() {
-    // 1. 合法 SemVer 版本号校验
+    // 1. 合法 SemVer 2.0.0 版本号校验
     {
+        CHECK(island::isValidSemverVersion(L"0.0.0"), "valid semver 0.0.0");
         CHECK(island::isValidSemverVersion(L"5.6.3"), "valid stable semver 5.6.3");
+        CHECK(island::isValidSemverVersion(L"5.6.3+build.1"), "valid semver with build metadata 5.6.3+build.1");
+        CHECK(island::isValidSemverVersion(L"5.6.3+build-1.001"), "valid semver with hyphen and leading-zero build metadata");
         CHECK(island::isValidSemverVersion(L"5.7.0-rc.1"), "valid prerelease 5.7.0-rc.1");
+        CHECK(island::isValidSemverVersion(L"5.7.0-rc-1"), "valid prerelease with hyphen 5.7.0-rc-1");
+        CHECK(island::isValidSemverVersion(L"5.7.0-rc-1+build.1"), "valid prerelease with hyphen and build metadata");
         CHECK(island::isValidSemverVersion(L"5.7.0-beta1"), "valid prerelease 5.7.0-beta1");
+        CHECK(island::isValidSemverVersion(L"1.2.3-01a"), "valid alphanumeric prerelease with leading zero");
+        CHECK(island::isValidSemverVersion(L"1.2.3-0"), "valid numeric prerelease 0");
         CHECK(island::isValidSemverVersion(L"10.20.30-alpha.1.2"), "valid multi-dot prerelease");
+        CHECK(island::isValidSemverVersion(L"999999999.0.0"), "valid 9-digit core segment");
         CHECK(island::sanitizeSemverVersion(L"v5.6.3") == L"5.6.3", "sanitize strips leading v");
-        CHECK(island::sanitizeSemverVersion(L"  V5.7.0-rc.1") == L"5.7.0-rc.1", "sanitize strips leading spaces and V");
+        CHECK(island::sanitizeSemverVersion(L"  V5.7.0-rc-1+b.1") == L"5.7.0-rc-1+b.1", "sanitize strips leading spaces and V");
+        CHECK(!island::hasSemverPrerelease(L"5.6.3+build-1"), "build metadata hyphen is not prerelease");
+        CHECK(island::hasSemverPrerelease(L"5.7.0-rc-1"), "prerelease detected");
+        CHECK(island::hasSemverPrerelease(L"5.7.0-rc-1+build.1"), "prerelease with build detected");
         const std::wstring maxLen32 = L"12345.67890.12345-rc.12345678901";
         CHECK(maxLen32.size() == 32, "boundary test string is 32 chars");
         CHECK(island::isValidSemverVersion(maxLen32), "32-char semver allowed");
     }
 
-    // 2. 恶意与非法 SemVer 版本号拒绝（路径遍历、引号逃逸、参数注入、超长字符串、控制字符）
+    // 2. 恶意与非法 SemVer 版本号拒绝（前导零、超长数字段溢出、路径遍历、引号逃逸、参数注入、超长字符串、控制字符）
     {
         CHECK(island::sanitizeSemverVersion(L"").empty(), "reject empty version");
         CHECK(island::sanitizeSemverVersion(L"v").empty(), "reject bare v");
         CHECK(island::sanitizeSemverVersion(L"5.6").empty(), "reject 2-part version");
         CHECK(island::sanitizeSemverVersion(L"5.6.3.4").empty(), "reject 4-part version");
+        CHECK(island::sanitizeSemverVersion(L"01.02.03").empty(), "reject leading zeros in core segments 01.02.03");
+        CHECK(island::sanitizeSemverVersion(L"1.02.3").empty(), "reject leading zero in minor");
+        CHECK(island::sanitizeSemverVersion(L"1.2.03").empty(), "reject leading zero in patch");
+        CHECK(island::sanitizeSemverVersion(L"1.2.3-01").empty(), "reject leading zero in numeric prerelease 1.2.3-01");
+        CHECK(island::sanitizeSemverVersion(L"1.2.3-rc.01").empty(), "reject leading zero in dotted numeric prerelease");
+        CHECK(island::sanitizeSemverVersion(L"9999999999.0.0").empty(), "reject 10-digit core segment");
+        CHECK(island::sanitizeSemverVersion(L"99999999999.0.0").empty(), "reject 11-digit overflow core segment");
+        CHECK(island::sanitizeSemverVersion(L"1.99999999999.0").empty(), "reject 11-digit overflow minor segment");
         CHECK(island::sanitizeSemverVersion(L"5.7.0-").empty(), "reject trailing dash");
+        CHECK(island::sanitizeSemverVersion(L"5.7.0+").empty(), "reject trailing plus");
+        CHECK(island::sanitizeSemverVersion(L"5.7.0+build.").empty(), "reject trailing dot in build metadata");
+        CHECK(island::sanitizeSemverVersion(L"5.7.0+.build").empty(), "reject leading dot in build metadata");
+        CHECK(island::sanitizeSemverVersion(L"5.7.0+build..1").empty(), "reject double dot in build metadata");
         CHECK(island::sanitizeSemverVersion(L"5.7.0-rc.").empty(), "reject trailing dot in prerelease");
         CHECK(island::sanitizeSemverVersion(L"5.7.0-.rc").empty(), "reject leading dot in prerelease");
         CHECK(island::sanitizeSemverVersion(L"5.7.0-rc..1").empty(), "reject double dot in prerelease");
@@ -98,6 +388,22 @@ int main() {
         CHECK(island::sanitizeSemverVersion(len33).empty(), "reject >32 char semver");
         const std::wstring len140 = L"9.9.9-" + std::wstring(134, L'a');
         CHECK(island::sanitizeSemverVersion(len140).empty(), "reject >128 char swprintf overflow payload");
+    }
+
+    // 2b. SemVer 2.0.0 版本比较器（无溢出、忽略 build metadata、支持预发布优先级）
+    {
+        CHECK(island::isNewerSemver(L"5.6.4", L"5.6.3"), "5.6.4 > 5.6.3");
+        CHECK(!island::isNewerSemver(L"5.6.3", L"5.6.3"), "5.6.3 == 5.6.3");
+        CHECK(!island::isNewerSemver(L"5.6.3+build.2", L"5.6.3+build.1"), "build metadata ignored in precedence");
+        CHECK(!island::isNewerSemver(L"5.6.3+build.1", L"5.6.3"), "5.6.3+build.1 == 5.6.3");
+        CHECK(island::isNewerSemver(L"5.7.0", L"5.7.0-rc-1"), "release > prerelease");
+        CHECK(!island::isNewerSemver(L"5.7.0-rc-1", L"5.7.0"), "prerelease < release");
+        CHECK(island::isNewerSemver(L"5.7.0-rc.10", L"5.7.0-rc.2"), "numeric prerelease 10 > 2");
+        CHECK(island::isNewerSemver(L"5.7.0-rc.1", L"5.7.0-rc"), "more prerelease fields > fewer");
+        CHECK(island::isNewerSemver(L"5.7.0-beta", L"5.7.0-1"), "alphanumeric prerelease > numeric");
+        CHECK(island::isNewerSemver(L"999999999.0.0", L"5.6.3"), "9-digit max core compares safely");
+        CHECK(!island::isNewerSemver(L"99999999999.0.0", L"5.6.3"), "overlong invalid core rejected safely");
+        CHECK(!island::isNewerSemver(L"01.02.03", L"1.2.2"), "leading-zero invalid version rejected safely");
     }
 
     // 3. CLI 路径参数控制字符校验
@@ -173,6 +479,37 @@ int main() {
               "reject CRLF in URL");
     }
 
+    // 4b. 重定向相对 Location 解析与降级识别
+    {
+        const std::wstring base = L"https://github.com/Heiamer/DotIsle/releases/latest";
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"https://objects.githubusercontent.com/asset.zip") ==
+                  L"https://objects.githubusercontent.com/asset.zip",
+              "resolve absolute HTTPS redirect");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"/Heiamer/DotIsle/releases/tag/v5.6.4") ==
+                  L"https://github.com/Heiamer/DotIsle/releases/tag/v5.6.4",
+              "resolve root-relative redirect");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"tag/v5.6.4") ==
+                  L"https://github.com/Heiamer/DotIsle/releases/tag/v5.6.4",
+              "resolve relative path redirect");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"../releases/tag/v5.6.4#notes") ==
+                  L"https://github.com/Heiamer/DotIsle/releases/tag/v5.6.4",
+              "resolve dot-dot relative redirect and strip fragment");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"//objects.githubusercontent.com/pkg.zip") ==
+                  L"https://objects.githubusercontent.com/pkg.zip",
+              "resolve scheme-relative redirect");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"?per_page=10") ==
+                  L"https://github.com/Heiamer/DotIsle/releases/latest?per_page=10",
+              "resolve query-only redirect");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"http://evil.example/x") == L"http://evil.example/x",
+              "resolve absolute HTTP redirect for subsequent downgrade rejection");
+        CHECK(island::isHttpSchemeUrl(L"http://evil.example/x"), "detect http scheme");
+        CHECK(island::isHttpSchemeUrl(L"HTTP://127.0.0.1:8080/x"), "detect uppercase HTTP scheme");
+        CHECK(!island::isHttpSchemeUrl(L"https://github.com/x"), "https is not http scheme");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"").empty(), "reject empty Location");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"/bad\\path").empty(), "reject backslash in Location");
+        CHECK(island::resolveUpdaterRedirectUrl(base, L"/bad\r\nHeader: 1").empty(), "reject CRLF in Location");
+    }
+
     // 5. 规范路径包含校验 isPathStrictlyUnder
     {
         std::error_code ec;
@@ -243,6 +580,11 @@ int main() {
             }
         }
     }
+
+#ifdef _WIN32
+    // 7. Windows 本地 WinHTTP 重定向集成测试（HEAD 与 GET/下载路径）
+    runWinHttpRedirectIntegrationTests();
+#endif
 
     if (g_failures > 0) {
         std::fprintf(stderr, "updater_security_test FAILED with %d failure(s).\n", g_failures);
