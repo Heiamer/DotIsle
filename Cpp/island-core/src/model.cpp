@@ -4200,6 +4200,9 @@ void Model::tick() {
             }
         }
     }
+    if (production) {
+        imAggregator.pollActiveWindows(static_cast<int64_t>(now));
+    }
     if (auto uiaUpdated = imAggregator.pollUiaUpdates(); !uiaUpdated.empty()) {
         for (const auto& cid : uiaUpdated) {
             if (noticeKind == L"notice" && notice.id == cid) {

@@ -14,6 +14,8 @@
 #include <oleacc.h>
 #include <oleauto.h>
 #include <uiautomation.h>
+#include <wintrust.h>
+#include <softpub.h>
 
 #include "wechat4_logic.h"
 
@@ -569,11 +571,53 @@ inline std::wstring readRegisteredWeixinProtocolCommand() {
     return result;
 }
 
-// 通过已校验的 weixin:// 协议安全唤起隐藏的微信主窗口（避免 ShowWindow 白屏与重复拉起 Weixin.exe 登录框）
+// 动态调用 wintrust.dll 校验目标可执行文件的 Authenticode 数字签名（不引入额外静态链接依赖）
+inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
+    if (exePath.empty()) {
+        return false;
+    }
+    const DWORD attrs = GetFileAttributesW(exePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+    using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
+    HMODULE wintrust = LoadLibraryW(L"wintrust.dll");
+    if (!wintrust) {
+        return false;
+    }
+    auto verifyTrust = reinterpret_cast<WinVerifyTrustFn>(GetProcAddress(wintrust, "WinVerifyTrust"));
+    bool trusted = false;
+    if (verifyTrust) {
+        WINTRUST_FILE_INFO fileInfo{};
+        fileInfo.cbStruct = sizeof(fileInfo);
+        fileInfo.pcwszFilePath = exePath.c_str();
+
+        WINTRUST_DATA trustData{};
+        trustData.cbStruct = sizeof(trustData);
+        trustData.dwUIChoice = WTD_UI_NONE;
+        trustData.fdwRevocationChecks = WTD_REVOKE_NONE;
+        trustData.dwUnionChoice = WTD_CHOICE_FILE;
+        trustData.pFile = &fileInfo;
+        trustData.dwStateAction = WTD_STATEACTION_VERIFY;
+        trustData.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+        GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        const LONG status = verifyTrust(nullptr, &action, &trustData);
+        trusted = (status == ERROR_SUCCESS);
+
+        trustData.dwStateAction = WTD_STATEACTION_CLOSE;
+        verifyTrust(nullptr, &action, &trustData);
+    }
+    FreeLibrary(wintrust);
+    return trusted;
+}
+
+// 通过可信路径与 Authenticode 签名校验后的 weixin:// 协议唤起隐藏的微信主窗口
+// （避免 ShowWindow 白屏与重复拉起 Weixin.exe 登录框；注：注册表读取与 ShellExecuteW 间仍存在理论 TOCTOU，属纵深防御）
 inline bool invokeWeixinProtocolSafely() {
     const std::wstring rawCmd = readRegisteredWeixinProtocolCommand();
     const auto validation = validateWeixinProtocolCommand(rawCmd);
-    if (!validation.valid) {
+    if (!validation.valid || !verifyAuthenticodeSignature(validation.executablePath)) {
         return false;
     }
     using ShellExecuteWFn = HINSTANCE(WINAPI*)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
@@ -592,7 +636,7 @@ inline bool invokeWeixinProtocolSafely() {
     return ok;
 }
 
-// 安全唤起微信主窗口：可见窗口直接恢复/置前，隐藏窗口仅通过已校验的 weixin:// 协议唤起
+// 安全唤起微信主窗口：可见窗口直接恢复/置前，隐藏窗口仅在协议路径与 Authenticode 校验通过后通过 weixin:// 协议唤起
 inline bool activateWeChatWindowSafely(HWND hwnd) {
     WeChatWindowState state;
     if (hwnd && IsWindow(hwnd)) {
@@ -602,7 +646,9 @@ inline bool activateWeChatWindowSafely(HWND hwnd) {
         state.isHung = IsHungAppWindow(hwnd) != FALSE;
     }
     if (!state.hasWindow || !state.isVisible) {
-        state.protocolRegisteredAndValid = validateWeixinProtocolCommand(readRegisteredWeixinProtocolCommand()).valid;
+        const auto validation = validateWeixinProtocolCommand(readRegisteredWeixinProtocolCommand());
+        state.protocolRegisteredAndValid =
+            validation.valid && verifyAuthenticodeSignature(validation.executablePath);
     }
     switch (planWeChatWindowActivation(state)) {
         case WeChatActivationAction::ForegroundOnly:

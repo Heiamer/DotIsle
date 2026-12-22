@@ -5,6 +5,8 @@
 #include <shellapi.h>
 #include <wincodec.h>
 #include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <filesystem>
@@ -75,6 +77,41 @@ std::wstring readWeixinProtocolCommandFromRegistry() {
     }
     return {};
 }
+
+bool verifyWeChatExecutableSignature(const std::wstring& exePath) {
+    if (exePath.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(exePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+    using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
+    HMODULE wintrust = LoadLibraryW(L"wintrust.dll");
+    if (!wintrust) return false;
+    auto verifyTrust = reinterpret_cast<WinVerifyTrustFn>(GetProcAddress(wintrust, "WinVerifyTrust"));
+    bool trusted = false;
+    if (verifyTrust) {
+        WINTRUST_FILE_INFO fileInfo{};
+        fileInfo.cbStruct = sizeof(fileInfo);
+        fileInfo.pcwszFilePath = exePath.c_str();
+
+        WINTRUST_DATA trustData{};
+        trustData.cbStruct = sizeof(trustData);
+        trustData.dwUIChoice = WTD_UI_NONE;
+        trustData.fdwRevocationChecks = WTD_REVOKE_NONE;
+        trustData.dwUnionChoice = WTD_CHOICE_FILE;
+        trustData.pFile = &fileInfo;
+        trustData.dwStateAction = WTD_STATEACTION_VERIFY;
+        trustData.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+        GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        trusted = (verifyTrust(nullptr, &action, &trustData) == ERROR_SUCCESS);
+
+        trustData.dwStateAction = WTD_STATEACTION_CLOSE;
+        verifyTrust(nullptr, &action, &trustData);
+    }
+    FreeLibrary(wintrust);
+    return trusted;
+}
 } // namespace
 
 bool activateApplication(std::wstring_view appId) {
@@ -102,7 +139,9 @@ bool activateApplication(std::wstring_view appId) {
         }
         if (!state.hasWindow || !state.isVisible) {
             const auto cmd = readWeixinProtocolCommandFromRegistry();
-            state.protocolRegisteredAndValid = im::wechat4::validateWeixinProtocolCommand(cmd).valid;
+            const auto validation = im::wechat4::validateWeixinProtocolCommand(cmd);
+            state.protocolRegisteredAndValid =
+                validation.valid && verifyWeChatExecutableSignature(validation.executablePath);
         }
 
         switch (im::wechat4::planWeChatWindowActivation(state)) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "wechat4_logic.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -111,6 +113,7 @@ struct ImConversation {
     bool canFocus = false;
     bool pendingFlashVerification = false;
     bool flashCreatedPlaceholder = false;
+    int pendingFlashCount = 0;
     uint64_t generation = 0;
 };
 
@@ -137,8 +140,15 @@ struct ImSnapshot {
     std::vector<ImConversation> conversations;
 };
 
+struct ActiveImWindow {
+    ImPlatform platform = ImPlatform::Unknown;
+    uintptr_t windowHandle = 0;
+    std::wstring title;
+};
+
 using UiaProbeFn = std::function<UiaProbeResult(const UiaProbeRequest&)>;
 using WindowFocusFn = std::function<FocusResult(uintptr_t windowHandle, std::wstring_view appId, ImPlatform platform)>;
+using ActiveWindowScannerFn = std::function<std::vector<ActiveImWindow>(const ImConfig&)>;
 
 // Platform helpers
 ImPlatform identifyPlatform(std::wstring_view exeOrAppId, std::wstring_view displayName = {});
@@ -157,6 +167,19 @@ std::wstring extractSenderFromMetadata(ImPlatform platform, std::wstring_view ex
 // Default platform probes/focusers (safe cross-platform stubs on non-Windows, real Win32/UIA on Windows)
 UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request);
 FocusResult defaultWindowsFocusWindow(uintptr_t windowHandle, std::wstring_view appId, ImPlatform platform);
+std::vector<ActiveImWindow> defaultActiveWindowScanner(const ImConfig& config);
+
+// 跨平台微信 4.x UIA 探测与基线交叉验证核心执行器（供 defaultWindowsUiaProbe 与集成测试共用同一生产路径）
+UiaProbeResult evaluateWeChatUiaProbe(
+    const UiaProbeRequest& request,
+    wechat4::WeChatBaselineCache& baselineCache,
+    std::mutex& baselineMu,
+    const std::function<wechat4::WeChatSessionSnapshot(uintptr_t, int)>& captureSnapshot,
+    const std::function<int64_t()>& clockMs,
+    const std::function<void(int)>& sleepMs,
+    int64_t baselineTtlMs = wechat4::WeChatBaselineCache::kDefaultTtlMs);
+void pruneWeChatBaselineCache(int64_t nowMs);
+void clearWeChatBaselineCache();
 
 // Dedicated background worker for UIA probing (strict COM/thread isolation on Windows)
 class UiaWorker {
@@ -175,7 +198,7 @@ public:
 
     void start();
     void stop();
-    bool enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs);
+    bool enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, UiaStatus* failStatusOut = nullptr);
     std::vector<CompletedProbe> drainCompleted();
     void setProbeFn(UiaProbeFn fn);
 
@@ -221,6 +244,7 @@ public:
 
     void setUiaProbeFn(UiaProbeFn fn);
     void setWindowFocusFn(WindowFocusFn fn);
+    void setActiveWindowScannerFn(ActiveWindowScannerFn fn);
 
 private:
     struct DedupeRecord {
@@ -234,6 +258,7 @@ private:
         uintptr_t windowHandle = 0;
         std::wstring appId;
         ImPlatform platform = ImPlatform::Unknown;
+        int64_t lastSeenMs = 0;
     };
 
     mutable std::mutex mu_;
@@ -241,11 +266,13 @@ private:
     std::vector<ImConversation> conversations_;
     std::vector<std::pair<std::wstring, DedupeRecord>> dedupeHistory_;
     std::unordered_map<std::wstring, ActivePollSnapshot> activePolls_;
+    std::vector<std::wstring> pendingFallbackUpdates_;
     int64_t lastActiveScanMs_ = 0;
     UiaStatus uiaLastStatus_ = UiaStatus::Disabled;
     std::wstring uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Disabled));
     uint64_t nextGeneration_ = 1;
     WindowFocusFn focusFn_;
+    ActiveWindowScannerFn windowScanner_;
     UiaWorker worker_;
 
     void sortAndTrimLocked();
