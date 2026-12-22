@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -630,20 +631,130 @@ inline std::wstring readRegisteredWeixinProtocolCommand() {
     return result;
 }
 
-// 动态调用 wintrust.dll + crypt32.dll 校验目标可执行文件的 Authenticode 信任链与腾讯签名主体
-inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
-    if (exePath.empty()) {
+// 获取 Windows 系统盘盘符（默认 'c'），用于受保护 Program Files 目录白名单校验
+inline wchar_t detectProtectedSystemDrive() {
+    wchar_t winDir[MAX_PATH]{};
+    if (GetSystemWindowsDirectoryW(winDir, static_cast<UINT>(std::size(winDir))) >= 2 &&
+        winDir[1] == L':') {
+        return winDir[0];
+    }
+    return L'c';
+}
+
+// 动态加载 version.dll 读取已锁定可执行文件的 PE VS_VERSION_INFO（用于阻止 QQ/WeMeet 等非微信腾讯程序改名绕过）
+inline bool readExecutableVersionInfo(const std::wstring& canonicalExePath, WeChatExecutableVersionInfo& outInfo) {
+    outInfo = {};
+    if (canonicalExePath.empty()) {
         return false;
     }
-    const DWORD attrs = GetFileAttributesW(exePath.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    using GetFileVersionInfoSizeWFn = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+    using GetFileVersionInfoWFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+    using VerQueryValueWFn = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+
+    HMODULE verMod = LoadLibraryW(L"version.dll");
+    if (!verMod) {
         return false;
     }
+    auto getSize = reinterpret_cast<GetFileVersionInfoSizeWFn>(GetProcAddress(verMod, "GetFileVersionInfoSizeW"));
+    auto getInfo = reinterpret_cast<GetFileVersionInfoWFn>(GetProcAddress(verMod, "GetFileVersionInfoW"));
+    auto queryVal = reinterpret_cast<VerQueryValueWFn>(GetProcAddress(verMod, "VerQueryValueW"));
+
+    bool ok = false;
+    if (getSize && getInfo && queryVal) {
+        DWORD handle = 0;
+        const DWORD sz = getSize(canonicalExePath.c_str(), &handle);
+        if (sz > 0 && sz <= 4u * 1024u * 1024u) {
+            std::vector<BYTE> buf(sz);
+            if (getInfo(canonicalExePath.c_str(), 0, sz, buf.data())) {
+                struct LangAndCodePage {
+                    WORD language;
+                    WORD codePage;
+                };
+                LPVOID transPtr = nullptr;
+                UINT transLen = 0;
+                std::vector<std::wstring> prefixes;
+                if (queryVal(buf.data(), L"\\VarFileInfo\\Translation", &transPtr, &transLen) &&
+                    transPtr && transLen >= sizeof(LangAndCodePage)) {
+                    const auto* pairs = static_cast<const LangAndCodePage*>(transPtr);
+                    const size_t count = std::min<size_t>(transLen / sizeof(LangAndCodePage), 8);
+                    for (size_t i = 0; i < count; ++i) {
+                        wchar_t pfx[48]{};
+                        std::swprintf(pfx, std::size(pfx), L"\\StringFileInfo\\%04x%04x\\",
+                                      pairs[i].language, pairs[i].codePage);
+                        prefixes.emplace_back(pfx);
+                    }
+                }
+                // 常见中英文兜底代码页
+                prefixes.emplace_back(L"\\StringFileInfo\\080404b0\\");
+                prefixes.emplace_back(L"\\StringFileInfo\\040904b0\\");
+
+                auto queryField = [&](const wchar_t* field) -> std::wstring {
+                    for (const auto& pfx : prefixes) {
+                        const std::wstring sub = pfx + field;
+                        LPVOID valPtr = nullptr;
+                        UINT valLen = 0;
+                        if (queryVal(buf.data(), sub.c_str(), &valPtr, &valLen) && valPtr && valLen > 0) {
+                            const auto* wstr = static_cast<const wchar_t*>(valPtr);
+                            size_t len = wcsnlen(wstr, valLen);
+                            if (len > 0) {
+                                return std::wstring(wstr, len);
+                            }
+                        }
+                    }
+                    return {};
+                };
+
+                outInfo.originalFilename = queryField(L"OriginalFilename");
+                outInfo.productName = queryField(L"ProductName");
+                outInfo.companyName = queryField(L"CompanyName");
+                outInfo.internalName = queryField(L"InternalName");
+                ok = !outInfo.originalFilename.empty() && !outInfo.productName.empty();
+            }
+        }
+    }
+    FreeLibrary(verMod);
+    return ok;
+}
+
+// 校验已以只读非写非删共享模式打开的文件句柄：
+// 1) 通过 GetFinalPathNameByHandleW 规范化真实最终路径并强制校验受保护 Program Files\Tencent\{Weixin,WeChat} 白名单；
+// 2) 通过 WinVerifyTrust(hFile) 校验完整 PE 镜像 Authenticode 信任链；
+// 3) 校验叶子证书 Code Signing EKU（1.3.6.1.5.5.7.3.3）、SHA-256 指纹与腾讯官方签发主体；
+// 4) 校验受签名保护的 PE VersionInfo（OriginalFilename / ProductName / CompanyName），拒绝 QQ/WeMeet 等非微信程序。
+inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile, std::wstring& outCanonicalPath) {
+    outCanonicalPath.clear();
+    if (hFile == nullptr || hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    wchar_t finalBuf[MAX_PATH * 4]{};
+    const DWORD finalLen = GetFinalPathNameByHandleW(
+        hFile,
+        finalBuf,
+        static_cast<DWORD>(std::size(finalBuf)),
+        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (finalLen == 0 || finalLen >= std::size(finalBuf)) {
+        return false;
+    }
+    std::wstring canonical(finalBuf, finalLen);
+    if (canonical.starts_with(L"\\\\?\\UNC\\") || canonical.starts_with(L"\\\\.\\")) {
+        return false;
+    }
+    if (canonical.starts_with(L"\\\\?\\")) {
+        canonical.erase(0, 4);
+    }
+    const wchar_t protectedDrive = detectProtectedSystemDrive();
+    if (!isTrustedWeChatInstallPath(canonical, protectedDrive)) {
+        return false;
+    }
+
     using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
     using ProvDataFromStateDataFn = CRYPT_PROVIDER_DATA*(WINAPI*)(HANDLE);
     using GetProvSignerFromChainFn = CRYPT_PROVIDER_SGNR*(WINAPI*)(CRYPT_PROVIDER_DATA*, DWORD, BOOL, DWORD);
     using GetProvCertFromChainFn = CRYPT_PROVIDER_CERT*(WINAPI*)(CRYPT_PROVIDER_SGNR*, DWORD);
     using CertGetNameStringWFn = DWORD(WINAPI*)(PCCERT_CONTEXT, DWORD, DWORD, void*, LPWSTR, DWORD);
+    using CertGetEnhancedKeyUsageFn = BOOL(WINAPI*)(PCCERT_CONTEXT, DWORD, PCERT_ENHKEY_USAGE, DWORD*);
+    using CertGetCertPropFn = BOOL(WINAPI*)(PCCERT_CONTEXT, DWORD, void*, DWORD*);
 
     HMODULE wintrust = LoadLibraryW(L"wintrust.dll");
     if (!wintrust) {
@@ -659,12 +770,20 @@ inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
         reinterpret_cast<GetProvCertFromChainFn>(GetProcAddress(wintrust, "WTHelperGetProvCertFromChain"));
     auto certGetNameString =
         crypt32 ? reinterpret_cast<CertGetNameStringWFn>(GetProcAddress(crypt32, "CertGetNameStringW")) : nullptr;
+    auto certGetEku =
+        crypt32 ? reinterpret_cast<CertGetEnhancedKeyUsageFn>(GetProcAddress(crypt32, "CertGetEnhancedKeyUsage"))
+                : nullptr;
+    auto certGetProp =
+        crypt32 ? reinterpret_cast<CertGetCertPropFn>(GetProcAddress(crypt32, "CertGetCertificateContextProperty"))
+                : nullptr;
 
     bool trusted = false;
-    if (verifyTrust && provDataFromState && getProvSigner && getProvCert && certGetNameString) {
+    if (verifyTrust && provDataFromState && getProvSigner && getProvCert &&
+        certGetNameString && certGetEku && certGetProp) {
         WINTRUST_FILE_INFO fileInfo{};
         fileInfo.cbStruct = sizeof(fileInfo);
-        fileInfo.pcwszFilePath = exePath.c_str();
+        fileInfo.pcwszFilePath = canonical.c_str();
+        fileInfo.hFile = hFile;
 
         WINTRUST_DATA trustData{};
         trustData.cbStruct = sizeof(trustData);
@@ -679,8 +798,9 @@ inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
         const LONG status = verifyTrust(nullptr, &action, &trustData);
         if (status == ERROR_SUCCESS && trustData.hWVTStateData != nullptr) {
             if (auto* provData = provDataFromState(trustData.hWVTStateData)) {
-                if (auto* signer = getProvSigner(provData, 0, FALSE, 0)) {
+                if (auto* signer = getProvSigner(provData, 0, FALSE, 0); signer && signer->dwError == 0) {
                     if (auto* provCert = getProvCert(signer, 0); provCert && provCert->pCert) {
+                        WeChatSignerPolicyInput policy;
                         wchar_t subjectBuf[256]{};
                         wchar_t orgBuf[256]{};
                         certGetNameString(
@@ -697,7 +817,41 @@ inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
                             const_cast<void*>(static_cast<const void*>(szOID_ORGANIZATION_NAME)),
                             orgBuf,
                             static_cast<DWORD>(std::size(orgBuf)));
-                        trusted = isTrustedTencentSignerName(subjectBuf, orgBuf);
+                        policy.subjectName = subjectBuf;
+                        policy.organizationName = orgBuf;
+
+                        // 验证证书增强密钥用法（必须明确包含 Code Signing EKU 1.3.6.1.5.5.7.3.3）
+                        DWORD ekuBytes = 0;
+                        if (certGetEku(provCert->pCert, 0, nullptr, &ekuBytes) && ekuBytes >= sizeof(CERT_ENHKEY_USAGE)) {
+                            std::vector<BYTE> ekuBuf(ekuBytes);
+                            auto* eku = reinterpret_cast<PCERT_ENHKEY_USAGE>(ekuBuf.data());
+                            if (certGetEku(provCert->pCert, 0, eku, &ekuBytes)) {
+                                for (DWORD i = 0; i < eku->cUsageIdentifier; ++i) {
+                                    if (eku->rgpszUsageIdentifier[i] &&
+                                        std::strcmp(eku->rgpszUsageIdentifier[i], szOID_PKIX_KP_CODE_SIGNING) == 0) {
+                                        policy.hasCodeSigningEku = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        // 提取叶子证书 SHA-256 指纹
+                        BYTE hashBytes[32]{};
+                        DWORD hashLen = static_cast<DWORD>(sizeof(hashBytes));
+                        if (certGetProp(provCert->pCert, CERT_SHA256_HASH_PROP_ID, hashBytes, &hashLen) &&
+                            hashLen == 32) {
+                            static constexpr wchar_t kHex[] = L"0123456789ABCDEF";
+                            policy.sha256Thumbprint.reserve(64);
+                            for (DWORD i = 0; i < hashLen; ++i) {
+                                policy.sha256Thumbprint.push_back(kHex[(hashBytes[i] >> 4) & 0x0F]);
+                                policy.sha256Thumbprint.push_back(kHex[hashBytes[i] & 0x0F]);
+                            }
+                        }
+
+                        if (readExecutableVersionInfo(canonical, policy.versionInfo)) {
+                            trusted = isTrustedWeChatSignerPolicy(policy);
+                        }
                     }
                 }
             }
@@ -710,34 +864,94 @@ inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
         FreeLibrary(crypt32);
     }
     FreeLibrary(wintrust);
+    if (trusted) {
+        outCanonicalPath = std::move(canonical);
+    }
     return trusted;
 }
 
-// 通过可信路径与 Authenticode 签名校验后的 weixin:// 协议唤起隐藏的微信主窗口
-// （避免 ShowWindow 白屏与重复拉起 Weixin.exe 登录框；注：注册表读取与 ShellExecuteW 间仍存在理论 TOCTOU，属纵深防御）
+// 以只读共享（拒绝写/删）打开目标可执行文件并执行完整规范化路径 + Authenticode + EKU + 产品信息校验
+inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
+    if (exePath.empty()) {
+        return false;
+    }
+    HANDLE hFile = CreateFileW(
+        exePath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    std::wstring canonical;
+    const bool trusted = verifyOpenWeChatExecutableHandle(hFile, canonical);
+    CloseHandle(hFile);
+    return trusted;
+}
+
+// 消除校验与启动间 TOCTOU：
+// 单次读取 HKCR\weixin\shell\open\command -> 以 FILE_SHARE_READ（拒绝写/删）打开并锁定目标 exe 句柄 ->
+// 对该句柄完成最终路径规范化 + 受保护目录白名单 + WinVerifyTrust(hFile) + EKU + 产品信息校验 ->
+// 在句柄保持锁定期间直接 CreateProcessW 拉起已验 canonicalPath 并传入 "weixin://"，不再二次调用 ShellExecuteW。
 inline bool invokeWeixinProtocolSafely() {
     const std::wstring rawCmd = readRegisteredWeixinProtocolCommand();
-    const auto validation = validateWeixinProtocolCommand(rawCmd);
-    if (!validation.valid || !verifyAuthenticodeSignature(validation.executablePath)) {
+    const wchar_t protectedDrive = detectProtectedSystemDrive();
+    const auto validation = validateWeixinProtocolCommand(rawCmd, protectedDrive);
+    if (!validation.valid) {
         return false;
     }
-    using ShellExecuteWFn = HINSTANCE(WINAPI*)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
-    HMODULE shell32 = LoadLibraryW(L"shell32.dll");
-    if (!shell32) {
+
+    HANDLE hFile = CreateFileW(
+        validation.executablePath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
         return false;
     }
-    auto shellExec = reinterpret_cast<ShellExecuteWFn>(GetProcAddress(shell32, "ShellExecuteW"));
+
     bool ok = false;
-    if (shellExec) {
-        auto res = reinterpret_cast<INT_PTR>(
-            shellExec(nullptr, L"open", L"weixin://", nullptr, nullptr, SW_SHOWNORMAL));
-        ok = (res > 32);
+    std::wstring canonicalPath;
+    if (verifyOpenWeChatExecutableHandle(hFile, canonicalPath)) {
+        const wchar_t protectedDrive = detectProtectedSystemDrive();
+        std::wstring cmdLine = buildDirectWeixinProtocolCommandLine(canonicalPath, protectedDrive);
+        if (!cmdLine.empty()) {
+            std::wstring workDir;
+            const size_t slash = canonicalPath.find_last_of(L'\\');
+            if (slash != std::wstring::npos && slash > 0) {
+                workDir = canonicalPath.substr(0, slash);
+            }
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(
+                    canonicalPath.c_str(),
+                    cmdLine.data(),
+                    nullptr,
+                    nullptr,
+                    FALSE,
+                    CREATE_DEFAULT_ERROR_MODE,
+                    nullptr,
+                    workDir.empty() ? nullptr : workDir.c_str(),
+                    &si,
+                    &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                ok = true;
+            }
+        }
     }
-    FreeLibrary(shell32);
+    CloseHandle(hFile);
     return ok;
 }
 
-// 安全唤起微信主窗口：可见窗口直接恢复/置前，隐藏窗口仅在协议路径与 Authenticode 校验通过后通过 weixin:// 协议唤起
+// 安全唤起微信主窗口：可见窗口直接恢复/置前，隐藏窗口单次解析、锁定并校验目标 exe 后直接拉起
 inline bool activateWeChatWindowSafely(HWND hwnd) {
     WeChatWindowState state;
     if (hwnd && IsWindow(hwnd)) {
@@ -746,25 +960,17 @@ inline bool activateWeChatWindowSafely(HWND hwnd) {
         state.isMinimized = IsIconic(hwnd) != FALSE;
         state.isHung = IsHungAppWindow(hwnd) != FALSE;
     }
-    if (!state.hasWindow || !state.isVisible) {
-        const auto validation = validateWeixinProtocolCommand(readRegisteredWeixinProtocolCommand());
-        state.protocolRegisteredAndValid =
-            validation.valid && verifyAuthenticodeSignature(validation.executablePath);
+    if (state.hasWindow && state.isHung) {
+        return false;
     }
-    switch (planWeChatWindowActivation(state)) {
-        case WeChatActivationAction::ForegroundOnly:
-            SetForegroundWindow(hwnd);
-            return true;
-        case WeChatActivationAction::RestoreAndForeground:
+    if (state.hasWindow && state.isVisible) {
+        if (state.isMinimized) {
             ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
-            return true;
-        case WeChatActivationAction::InvokeWeixinProtocol:
-            return invokeWeixinProtocolSafely();
-        case WeChatActivationAction::CannotActivate:
-            return false;
+        }
+        SetForegroundWindow(hwnd);
+        return true;
     }
-    return false;
+    return invokeWeixinProtocolSafely();
 }
 
 // 通过 UIA session_item_* 安全跳转到指定微信会话：

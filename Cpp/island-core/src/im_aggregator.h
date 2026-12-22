@@ -73,6 +73,8 @@ struct ImRawEvent {
     std::wstring toastBody;
     int64_t timestampMs = 0; // Must be a real positive Unix epoch timestamp in ms
     uintptr_t windowHandle = 0;
+    std::wstring sessionKey;
+    uint32_t observedUnread = 0;
 };
 
 struct UiaProbeRequest {
@@ -93,6 +95,7 @@ struct UiaProbeResult {
     std::wstring reason;
     bool hasVerifiedBody = false;
     bool suppressed = false;
+    uint32_t unreadCount = 0;
 };
 
 struct ImConversation {
@@ -117,6 +120,7 @@ struct ImConversation {
     std::vector<uint64_t> pendingFlashGenerations;
     uint64_t lastDeliveredUiaGeneration = 0;
     uint64_t generation = 0;
+    uint32_t lastObservedUiaUnread = 0;
 };
 
 struct IngestResult {
@@ -251,6 +255,8 @@ public:
 private:
     struct DedupeRecord {
         std::wstring lastBody;
+        std::wstring lastSender;
+        uint32_t lastUnread = 0;
         int64_t lastTimestampMs = 0;
     };
     struct ActivePollSnapshot {
@@ -258,6 +264,7 @@ private:
         std::wstring lastSender;
         std::wstring lastBody;
         std::wstring lastSessionKey;
+        uint32_t lastUnread = 0;
         uintptr_t windowHandle = 0;
         std::wstring appId;
         ImPlatform platform = ImPlatform::Unknown;

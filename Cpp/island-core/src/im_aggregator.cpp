@@ -833,6 +833,7 @@ UiaProbeResult evaluateWeChatUiaProbe(
                 result.sender = sanitizeText(s.title, 80);
                 result.body = sanitizeText(s.mention ? (L"[有人@我] " + s.body) : s.body, 240);
                 result.sessionKey = s.key;
+                result.unreadCount = s.unread;
                 result.reason = L"已通过微信 4.x Qt 无障碍树读取实时正文";
                 result.hasVerifiedBody = true;
                 return result;
@@ -884,6 +885,7 @@ UiaProbeResult evaluateWeChatUiaProbe(
             eval.matchedSession->mention ? (L"[有人@我] " + eval.matchedSession->body) : eval.matchedSession->body,
             240);
         result.sessionKey = eval.matchedSession->key;
+        result.unreadCount = eval.matchedSession->unread;
         result.reason = L"已通过微信 4.x UIA 交叉验证读取实时正文";
         result.hasVerifiedBody = true;
         return result;
@@ -1535,22 +1537,39 @@ static bool erasePendingFlashGeneration(ImConversation& conv, uint64_t generatio
     return erased;
 }
 
+// 优先按稳定 sessionKey/wxid 判定是否为同一会话；仅当双方都缺少 sessionKey 时才退化为 sender 比较，
+// 避免“同名不同 wxid”互相误判为重复。
+static bool sameSessionIdentity(std::wstring_view keyA,
+                                std::wstring_view senderA,
+                                std::wstring_view keyB,
+                                std::wstring_view senderB) {
+    if (!keyA.empty() || !keyB.empty()) {
+        return !keyA.empty() && !keyB.empty() && toLowerCopy(keyA) == toLowerCopy(keyB);
+    }
+    return !senderA.empty() && !senderB.empty() && toLowerCopy(senderA) == toLowerCopy(senderB);
+}
+
 static bool matchesNotifiedMessage(const ImConversation& conv,
                                    ImPlatform platform,
                                    std::wstring_view sessionKey,
                                    std::wstring_view sender,
-                                   std::wstring_view body) {
+                                   std::wstring_view body,
+                                   uint32_t observedUnread = 0) {
     if (conv.platform != platform || conv.bodySource == BodySource::None || body.empty() || conv.body != body) {
         return false;
     }
-    if (!sessionKey.empty() && !conv.sessionKey.empty() &&
-        toLowerCopy(conv.sessionKey) == toLowerCopy(sessionKey)) {
-        return true;
+    if (!sameSessionIdentity(conv.sessionKey, conv.sender, sessionKey, sender)) {
+        return false;
     }
-    if (!sender.empty() && toLowerCopy(conv.sender) == toLowerCopy(sender)) {
-        return true;
+    // 同一 sessionKey 改名时不算重复，允许刷新展示名与通知
+    if (!sender.empty() && !conv.sender.empty() && toLowerCopy(conv.sender) != toLowerCopy(sender)) {
+        return false;
     }
-    return false;
+    // 未读数上升（同人同文收到新未读）不算重复
+    if (observedUnread > 0 && observedUnread > conv.lastObservedUiaUnread) {
+        return false;
+    }
+    return true;
 }
 
 IngestResult ImAggregator::ingest(const ImRawEvent& event) {
@@ -1583,7 +1602,9 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
     const std::wstring sender = extractSenderFromMetadata(platform, event.sender, event.windowTitle, event.toastTitle);
     const std::wstring cleanBody = sanitizeText(event.toastBody, 240);
     const std::wstring cleanAppId = sanitizeText(event.appId, 160);
-    const std::wstring convId = std::wstring(platformKey(platform)) + L":" + toLowerCopy(sender);
+    const std::wstring cleanSessionKey = sanitizeText(event.sessionKey, 160);
+    const std::wstring convId =
+        std::wstring(platformKey(platform)) + L":" + toLowerCopy(!cleanSessionKey.empty() ? cleanSessionKey : sender);
 
     const int64_t dedupeWindowMs = static_cast<int64_t>(config_.dedupeWindowSeconds) * 1000LL;
     // 无正文信号（如 HSHELL_FLASH）仅做 1500ms 闪烁防抖，避免在 8~120 秒去重窗口内误吞连续新消息
@@ -1593,7 +1614,11 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
     auto* dedupe = findDedupeLocked(convId);
     if (dedupe != nullptr) {
         const int64_t delta = std::abs(event.timestampMs - dedupe->lastTimestampMs);
-        if (delta <= effectiveDedupeMs && dedupe->lastBody == cleanBody) {
+        const bool unreadIncreased =
+            (event.observedUnread > 0 && event.observedUnread > dedupe->lastUnread);
+        const bool senderChanged =
+            (!sender.empty() && !dedupe->lastSender.empty() && dedupe->lastSender != sender);
+        if (delta <= effectiveDedupeMs && dedupe->lastBody == cleanBody && !unreadIncreased && !senderChanged) {
             res.accepted = true;
             res.deduplicated = true;
             res.shouldPopup = false;
@@ -1610,12 +1635,16 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         if (event.timestampMs >= dedupe->lastTimestampMs) {
             dedupe->lastTimestampMs = event.timestampMs;
             dedupe->lastBody = cleanBody;
+            dedupe->lastSender = sender;
+            if (event.observedUnread > 0) {
+                dedupe->lastUnread = event.observedUnread;
+            }
         }
     } else {
         if (dedupeHistory_.size() >= 128) {
             dedupeHistory_.erase(dedupeHistory_.begin());
         }
-        dedupeHistory_.push_back({convId, DedupeRecord{cleanBody, event.timestampMs}});
+        dedupeHistory_.push_back({convId, DedupeRecord{cleanBody, sender, event.observedUnread, event.timestampMs}});
     }
 
     const bool deferWeChatFlash =
@@ -1630,6 +1659,7 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         conv.platformKey = std::wstring(platformKey(platform));
         conv.platformName = std::wstring(platformDisplayName(platform));
         conv.sender = sender;
+        conv.sessionKey = cleanSessionKey;
         if (!cleanBody.empty()) {
             conv.body = cleanBody;
             conv.bodySource = BodySource::Toast;
@@ -1640,6 +1670,7 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         conv.uiaStatus = config_.uiaReadBody ? UiaStatus::Unavailable : UiaStatus::Disabled;
         conv.uiaReason = std::wstring(uiaStatusDefaultReason(conv.uiaStatus));
         conv.unreadCount = 1;
+        conv.lastObservedUiaUnread = event.observedUnread;
         conv.lastTimestampMs = event.timestampMs;
         conv.appId = cleanAppId.empty() ? std::wstring(platformDisplayName(platform)) : cleanAppId;
         conv.windowHandle = event.windowHandle;
@@ -1653,7 +1684,20 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         conv.generation = gen;
         conversations_.push_back(std::move(conv));
     } else {
-        existing->unreadCount = std::min(existing->unreadCount + 1, 999);
+        const int unreadDelta =
+            (event.observedUnread > 0 && event.observedUnread > existing->lastObservedUiaUnread)
+                ? static_cast<int>(event.observedUnread - existing->lastObservedUiaUnread)
+                : 1;
+        existing->unreadCount = std::min(existing->unreadCount + unreadDelta, 999);
+        if (event.observedUnread > 0) {
+            existing->lastObservedUiaUnread = event.observedUnread;
+        }
+        if (!sender.empty()) {
+            existing->sender = sender;
+        }
+        if (!cleanSessionKey.empty()) {
+            existing->sessionKey = cleanSessionKey;
+        }
         if (event.windowHandle != 0) {
             existing->windowHandle = event.windowHandle;
             existing->canFocus = true;
@@ -1755,11 +1799,12 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
             std::wstring cleanSessionKey = sanitizeText(result.sessionKey, 160);
             const bool wasTracked = erasePendingFlashGeneration(*conv, generation);
 
-            // 跨通道去重（poll 先发、flash 后到）：若同平台已有会话通知过完全相同的 (sessionKey/sender, body)，
-            // 仅归还当前闪烁占位，不再重复弹出提醒或重复计未读。
+            // 跨通道去重（poll 先发、flash 后到）：若同平台已有会话通知过完全相同的 (sessionKey, sender, body)
+            // 且未读数未上升，仅归还当前闪烁占位，不再重复弹出提醒或重复计未读。
             const bool duplicatedByOtherConv = std::ranges::any_of(conversations_, [&](const ImConversation& other) {
                 return other.id != conv->id &&
-                       matchesNotifiedMessage(other, conv->platform, cleanSessionKey, cleanSender, sanitizedBody);
+                       matchesNotifiedMessage(
+                           other, conv->platform, cleanSessionKey, cleanSender, sanitizedBody, result.unreadCount);
             });
             if (duplicatedByOtherConv) {
                 if (wasTracked) {
@@ -1789,6 +1834,9 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
             if (!cleanSessionKey.empty()) {
                 conv->sessionKey = std::move(cleanSessionKey);
             }
+            if (result.unreadCount > 0) {
+                conv->lastObservedUiaUnread = result.unreadCount;
+            }
             conv->flashCreatedPlaceholder = false;
             if (generation != 0) {
                 conv->lastDeliveredUiaGeneration = generation;
@@ -1808,6 +1856,7 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
                 pit->second.lastSender = conv->sender;
                 pit->second.lastBody = conv->body;
                 pit->second.lastSessionKey = conv->sessionKey;
+                pit->second.lastUnread = result.unreadCount;
             }
             return true;
         }
@@ -1985,6 +2034,7 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                     it->second.lastSender.clear();
                     it->second.lastBody.clear();
                     it->second.lastSessionKey.clear();
+                    it->second.lastUnread = 0;
                 }
                 continue;
             }
@@ -1993,6 +2043,7 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
             if (body.empty()) continue;
             std::wstring sender = sanitizeText(item.result.sender, 80);
             std::wstring sessionKey = sanitizeText(item.result.sessionKey, 160);
+            const uint32_t observedUnread = item.result.unreadCount;
             ImRawEvent ev;
             bool shouldEmit = false;
             {
@@ -2007,6 +2058,7 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                     snap.lastSender = sender;
                     snap.lastBody = body;
                     snap.lastSessionKey = sessionKey;
+                    snap.lastUnread = observedUnread;
                     uiaLastStatus_ = UiaStatus::Ok;
                     uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Ok));
                     continue;
@@ -2019,33 +2071,39 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                 if (flashPendingOnWindow) {
                     continue;
                 }
+                const bool sameIdentity =
+                    sameSessionIdentity(snap.lastSessionKey, snap.lastSender, sessionKey, sender);
+                const bool unreadIncreased = (observedUnread > 0 && observedUnread > snap.lastUnread);
+                const bool senderChanged =
+                    (!sender.empty() && !snap.lastSender.empty() && toLowerCopy(snap.lastSender) != toLowerCopy(sender));
                 const bool sameAsLastPoll =
-                    (snap.lastBody == body) &&
-                    ((!sessionKey.empty() && !snap.lastSessionKey.empty() &&
-                      toLowerCopy(snap.lastSessionKey) == toLowerCopy(sessionKey)) ||
-                     (snap.lastSender == sender));
+                    sameIdentity && (snap.lastBody == body) && !unreadIncreased && !senderChanged;
                 if (sameAsLastPoll) continue;
 
-                // 跨通道指纹去重：若闪烁通道已通过 UIA 通知过相同的 (sessionKey/sender, body)，同步基线并跳过
+                // 跨通道指纹去重：若闪烁通道已通过 UIA 通知过相同的 (sessionKey, sender, body) 且未读未增加，同步基线并跳过
                 const bool alreadyNotified = std::ranges::any_of(conversations_, [&](const ImConversation& c) {
-                    return matchesNotifiedMessage(c, snap.platform, sessionKey, sender, body);
+                    return matchesNotifiedMessage(c, snap.platform, sessionKey, sender, body, observedUnread);
                 });
                 if (alreadyNotified) {
                     snap.lastSender = sender;
                     snap.lastBody = body;
                     snap.lastSessionKey = sessionKey;
+                    snap.lastUnread = observedUnread;
                     continue;
                 }
 
                 snap.lastSender = sender;
                 snap.lastBody = body;
                 snap.lastSessionKey = sessionKey;
+                snap.lastUnread = observedUnread;
                 ev.platform = snap.platform;
                 ev.appId = snap.appId;
                 ev.appName = std::wstring(platformDisplayName(snap.platform));
                 ev.sender = sender;
                 ev.toastBody = body;
                 ev.windowHandle = snap.windowHandle;
+                ev.sessionKey = sessionKey;
+                ev.observedUnread = observedUnread;
                 ev.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count();
                 shouldEmit = true;
@@ -2060,6 +2118,9 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                         conv->uiaReason = std::wstring(uiaStatusDefaultReason(UiaStatus::Ok));
                         if (!sessionKey.empty()) {
                             conv->sessionKey = sessionKey;
+                        }
+                        if (observedUnread > 0) {
+                            conv->lastObservedUiaUnread = observedUnread;
                         }
                     }
                     uiaLastStatus_ = UiaStatus::Ok;
