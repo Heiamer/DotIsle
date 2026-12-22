@@ -55,6 +55,33 @@ var (
 		"apikey":        {},
 		"csrf":          {},
 		"xsrf":          {},
+		"accesstoken":   {},
+		"refreshtoken":  {},
+		"authtoken":     {},
+		"apitoken":      {},
+		"idtoken":       {},
+		"sessiontoken":  {},
+		"csrftoken":     {},
+		"xsrftoken":     {},
+		"bearertoken":   {},
+		"clientsecret":  {},
+		"appsecret":     {},
+		"apisecret":     {},
+		"sharedsecret":  {},
+		"privatekey":    {},
+		"secretkey":     {},
+		"accesskey":     {},
+		"signingkey":    {},
+		"encryptionkey": {},
+		"masterkey":     {},
+		"sessionkey":    {},
+		"authkey":       {},
+		"clientkey":     {},
+		"userpassword":  {},
+		"dbpassword":    {},
+		"authheader":    {},
+		"passcode":      {},
+		"pincode":       {},
 	}
 
 	singleTokenAuthSchemes = map[string]struct{}{
@@ -548,27 +575,50 @@ func scanCookieHeaderValueEnd(s string, start int) int {
 	if start >= n {
 		return n
 	}
+	// Preserve idempotency when the value is already a standalone "[REDACTED]"
+	// (e.g. after a previous pass collapsed a newline before trailing text), while
+	// still redacting "[REDACTED]leak" bypasses and "[REDACTED]; more=cookie".
+	const redactedMarker = "[REDACTED]"
+	if strings.HasPrefix(s[start:], redactedMarker) {
+		after := start + len(redactedMarker)
+		if after >= n {
+			return after
+		}
+		ch := s[after]
+		if ch == '\r' || ch == '\n' {
+			if cont, ok := skipFoldedHeaderContinuation(s, after); ok {
+				start = cont
+			} else {
+				return after
+			}
+		} else if ch == ' ' || ch == '\t' || ch == '}' || ch == ']' || ch == ')' {
+			return after
+		}
+	}
 	if end, ok := scanQuotedValueEnd(s, start); ok {
-		// If the quoted segment is followed by a cookie attribute/pair separator
-		// (';'), folded continuation, or another unquoted key=val cookie segment
-		// (e.g. `Cookie: "sid=abc"; theme=mixed-H8`), continue scanning the rest
+		// If the quoted segment is followed by anything other than EOL, a new
+		// header, or a JSON/struct container delimiter (e.g. `Cookie: "sid=abc"; theme=mixed-H8`
+		// or `Cookie: "sid=abc"extra; theme=mixed-H8`), continue scanning the rest
 		// of the header instead of stopping after the first quoted value.
 		k := end
 		for k < n && (s[k] == ' ' || s[k] == '\t') {
 			k++
 		}
-		if k < n && s[k] == ';' {
+		if k >= n {
+			return end
+		}
+		if s[k] == ';' {
 			start = k
-		} else if k < n && (s[k] == '\r' || s[k] == '\n') {
+		} else if s[k] == '\r' || s[k] == '\n' {
 			if cont, ok := skipFoldedHeaderContinuation(s, k); ok {
 				start = cont
 			} else {
 				return end
 			}
-		} else if s[start] != '\\' && k < n && !hasHeaderStart(s, k) && hasKeyEqualsStart(s, k) {
-			start = k
-		} else {
+		} else if s[start] == '\\' || hasHeaderStart(s, k) || s[k] == '}' || s[k] == ']' || s[k] == ')' || s[k] == ',' {
 			return end
+		} else {
+			start = k
 		}
 	}
 	// Unquoted Cookie/Set-Cookie value: consume full multi-segment value
@@ -605,6 +655,33 @@ func scanCookieHeaderValueEnd(s string, start int) int {
 		}
 	}
 	return n
+}
+
+// hasAuthParamStart reports in O(1) whether s[pos:] begins an HTTP auth-param
+// like `username="x"` or `id=123`, explicitly rejecting Base64 token68 padding
+// such as `YWJjZGU=` or `YWJjZA==` where '=' is followed by whitespace/EOL/'='.
+func hasAuthParamStart(s string, pos int) bool {
+	n := len(s)
+	if pos >= n || !isASCIIAlpha(s[pos]) {
+		return false
+	}
+	i := pos
+	limit := i + asyncPanicMaxKeyScanLen
+	if limit > n {
+		limit = n
+	}
+	for i < limit && isFieldKeyByte(s[i]) {
+		i++
+	}
+	if i >= n || s[i] != '=' {
+		return false
+	}
+	next := i + 1
+	if next >= n {
+		return false
+	}
+	ch := s[next]
+	return ch != '=' && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n'
 }
 
 // isAuthSchemeToken reports whether tok looks like an RFC 7235 HTTP auth-scheme
@@ -675,11 +752,15 @@ func scanAuthHeaderValueEnd(s string, start int) int {
 	_, isSingleScheme := singleTokenAuthSchemes[scheme]
 	isScheme := isParamScheme || isSingleScheme || isAuthSchemeToken(tok)
 
-	// Parameterized schemes (Digest/OAuth/AWS4-HMAC-SHA256/Hawk/MAC) or any
-	// auth scheme followed by key=val auth-params: consume all comma-separated
+	// Parameterized schemes (Digest/OAuth/AWS4-HMAC-SHA256/Hawk/MAC) or unknown
+	// auth schemes followed by key=val auth-params: consume all comma-separated
 	// auth-params (including spaces around commas, quoted values, and folded
 	// continuations), stopping cleanly before trailing visible text or next header.
-	if isParamScheme || (isScheme && hasKeyEqualsStart(s, j)) {
+	// Known single-token schemes (Basic/Bearer/DPoP/SSWS/...) and parameterized
+	// schemes carrying an opaque token (no key=val) fall through to the single-token
+	// branch so Base64 '=' padding never swallows trailing text and opaque tokens
+	// never leak.
+	if isScheme && !isSingleScheme && hasAuthParamStart(s, j) {
 		lastEnd := i
 		for j < n {
 			for j < n && (s[j] == ' ' || s[j] == '\t') {
@@ -692,7 +773,7 @@ func scanAuthHeaderValueEnd(s string, start int) int {
 					return lastEnd
 				}
 			}
-			if j >= n || hasHeaderStart(s, j) || !hasKeyEqualsStart(s, j) {
+			if j >= n || hasHeaderStart(s, j) || !hasAuthParamStart(s, j) {
 				return lastEnd
 			}
 			for j < n && s[j] != '=' && s[j] != '\r' && s[j] != '\n' {
@@ -792,6 +873,20 @@ func scanKVValueEnd(s string, start int) int {
 	n := len(s)
 	if start >= n {
 		return n
+	}
+	// Preserve idempotency when the value is already a standalone "[REDACTED]"
+	// (e.g. after a previous pass collapsed a newline before trailing text), while
+	// still redacting "[REDACTED]leak-KV1" prefix bypasses.
+	const redactedMarker = "[REDACTED]"
+	if strings.HasPrefix(s[start:], redactedMarker) {
+		after := start + len(redactedMarker)
+		if after >= n {
+			return after
+		}
+		ch := s[after]
+		if ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t' || ch == ',' || ch == ';' || ch == '&' || ch == '}' || ch == ']' || ch == ')' {
+			return after
+		}
 	}
 	if end, ok := scanQuotedValueEnd(s, start); ok {
 		return end
@@ -1066,8 +1161,14 @@ func scanUnquotedPathEnd(s string, start int, openedBracket bool) int {
 				}
 				return i
 			}
-			if candidateEnd < 0 && endsWithFileExtension(s, start, i) {
-				candidateEnd = i
+			if candidateEnd < 0 {
+				checkEnd := i
+				if checkEnd > start && (s[checkEnd-1] == ',' || s[checkEnd-1] == ';') {
+					checkEnd--
+				}
+				if endsWithFileExtension(s, start, checkEnd) {
+					candidateEnd = checkEnd
+				}
 			}
 			i = j - 1
 		}
@@ -1188,14 +1289,50 @@ func asyncPanicLogPath(dataDir string) string {
 	return ""
 }
 
+// truncateUTF8Bytes truncates s to at most maxBytes bytes on a valid UTF-8
+// boundary, preserving a trailing newline when applicable.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	const suffix = "\n... (truncated)\n"
+	if maxBytes > len(suffix) {
+		cutoff := maxBytes - len(suffix)
+		for cutoff > 0 && (s[cutoff]&0xc0) == 0x80 {
+			cutoff--
+		}
+		return s[:cutoff] + suffix
+	}
+	if strings.HasSuffix(s, "\n") && maxBytes >= 1 {
+		cutoff := maxBytes - 1
+		for cutoff > 0 && (s[cutoff]&0xc0) == 0x80 {
+			cutoff--
+		}
+		return s[:cutoff] + "\n"
+	}
+	cutoff := maxBytes
+	for cutoff > 0 && (s[cutoff]&0xc0) == 0x80 {
+		cutoff--
+	}
+	return s[:cutoff]
+}
+
 // appendBoundedAsyncPanicLog appends msg to logPath under a mutex, rotating to
-// logPath+".1" once appending would exceed maxBytes.
+// logPath+".1" once appending would exceed maxBytes. Single entries exceeding
+// maxBytes are truncated on a valid UTF-8 boundary so the active log file never
+// exceeds maxBytes.
 func appendBoundedAsyncPanicLog(logPath, msg string, maxBytes int64) error {
 	if logPath == "" || msg == "" {
 		return nil
 	}
 	if maxBytes <= 0 {
 		maxBytes = asyncPanicLogMaxBytes
+	}
+	if int64(len(msg)) > maxBytes {
+		msg = truncateUTF8Bytes(msg, int(maxBytes))
 	}
 	asyncPanicLogMu.Lock()
 	defer asyncPanicLogMu.Unlock()
