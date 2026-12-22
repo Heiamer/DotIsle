@@ -1,5 +1,7 @@
 #pragma once
 
+#include "wechat4_logic.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -71,6 +73,9 @@ struct ImRawEvent {
     std::wstring toastBody;
     int64_t timestampMs = 0; // Must be a real positive Unix epoch timestamp in ms
     uintptr_t windowHandle = 0;
+    std::wstring sessionKey;
+    uint32_t observedUnread = 0;
+    uint32_t observedUnreadDelta = 0;
 };
 
 struct UiaProbeRequest {
@@ -84,11 +89,23 @@ struct UiaProbeRequest {
 };
 
 struct UiaProbeResult {
+    struct ObservedSessionState {
+        std::wstring sessionKey;
+        std::wstring sender;
+        std::wstring body;
+        uint32_t unreadCount = 0;
+    };
+
     UiaStatus status = UiaStatus::Unavailable;
     std::wstring sender;
     std::wstring body;
+    std::wstring sessionKey;
     std::wstring reason;
     bool hasVerifiedBody = false;
+    bool suppressed = false;
+    uint32_t unreadCount = 0;
+    bool hasSessionSnapshot = false;
+    std::vector<ObservedSessionState> observedSessions;
 };
 
 struct ImConversation {
@@ -98,6 +115,7 @@ struct ImConversation {
     std::wstring platformName;
     std::wstring sender;
     std::wstring body;
+    std::wstring sessionKey;
     BodySource bodySource = BodySource::None;
     UiaStatus uiaStatus = UiaStatus::Disabled;
     std::wstring uiaReason;
@@ -106,7 +124,15 @@ struct ImConversation {
     std::wstring appId;
     uintptr_t windowHandle = 0;
     bool canFocus = false;
+    bool pendingFlashVerification = false;
+    bool flashCreatedPlaceholder = false;
+    int pendingFlashCount = 0;
+    int fallbackFlashCount = 0;
+    std::vector<uint64_t> pendingFlashGenerations;
+    uint64_t lastDeliveredUiaGeneration = 0;
     uint64_t generation = 0;
+    uint32_t lastObservedUiaUnread = 0;
+    uint32_t pendingLocalUnread = 0;
 };
 
 struct IngestResult {
@@ -132,8 +158,15 @@ struct ImSnapshot {
     std::vector<ImConversation> conversations;
 };
 
+struct ActiveImWindow {
+    ImPlatform platform = ImPlatform::Unknown;
+    uintptr_t windowHandle = 0;
+    std::wstring title;
+};
+
 using UiaProbeFn = std::function<UiaProbeResult(const UiaProbeRequest&)>;
 using WindowFocusFn = std::function<FocusResult(uintptr_t windowHandle, std::wstring_view appId, ImPlatform platform)>;
+using ActiveWindowScannerFn = std::function<std::vector<ActiveImWindow>(const ImConfig&)>;
 
 // Platform helpers
 ImPlatform identifyPlatform(std::wstring_view exeOrAppId, std::wstring_view displayName = {});
@@ -152,6 +185,19 @@ std::wstring extractSenderFromMetadata(ImPlatform platform, std::wstring_view ex
 // Default platform probes/focusers (safe cross-platform stubs on non-Windows, real Win32/UIA on Windows)
 UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request);
 FocusResult defaultWindowsFocusWindow(uintptr_t windowHandle, std::wstring_view appId, ImPlatform platform);
+std::vector<ActiveImWindow> defaultActiveWindowScanner(const ImConfig& config);
+
+// 跨平台微信 4.x UIA 探测与基线交叉验证核心执行器（供 defaultWindowsUiaProbe 与集成测试共用同一生产路径）
+UiaProbeResult evaluateWeChatUiaProbe(
+    const UiaProbeRequest& request,
+    wechat4::WeChatBaselineCache& baselineCache,
+    std::mutex& baselineMu,
+    const std::function<wechat4::WeChatSessionSnapshot(uintptr_t, int)>& captureSnapshot,
+    const std::function<int64_t()>& clockMs,
+    const std::function<void(int)>& sleepMs,
+    int64_t baselineTtlMs = wechat4::WeChatBaselineCache::kDefaultTtlMs);
+void pruneWeChatBaselineCache(int64_t nowMs);
+void clearWeChatBaselineCache();
 
 // Dedicated background worker for UIA probing (strict COM/thread isolation on Windows)
 class UiaWorker {
@@ -170,7 +216,7 @@ public:
 
     void start();
     void stop();
-    bool enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs);
+    bool enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, UiaStatus* failStatusOut = nullptr);
     std::vector<CompletedProbe> drainCompleted();
     void setProbeFn(UiaProbeFn fn);
 
@@ -216,19 +262,26 @@ public:
 
     void setUiaProbeFn(UiaProbeFn fn);
     void setWindowFocusFn(WindowFocusFn fn);
+    void setActiveWindowScannerFn(ActiveWindowScannerFn fn);
 
 private:
     struct DedupeRecord {
         std::wstring lastBody;
+        std::wstring lastSender;
+        uint32_t lastUnread = 0;
         int64_t lastTimestampMs = 0;
     };
     struct ActivePollSnapshot {
         bool seeded = false;
         std::wstring lastSender;
         std::wstring lastBody;
+        std::wstring lastSessionKey;
+        uint32_t lastUnread = 0;
+        std::vector<UiaProbeResult::ObservedSessionState> lastObservedSessions;
         uintptr_t windowHandle = 0;
         std::wstring appId;
         ImPlatform platform = ImPlatform::Unknown;
+        int64_t lastSeenMs = 0;
     };
 
     mutable std::mutex mu_;
@@ -236,16 +289,26 @@ private:
     std::vector<ImConversation> conversations_;
     std::vector<std::pair<std::wstring, DedupeRecord>> dedupeHistory_;
     std::unordered_map<std::wstring, ActivePollSnapshot> activePolls_;
+    std::vector<std::wstring> pendingFallbackUpdates_;
     int64_t lastActiveScanMs_ = 0;
     UiaStatus uiaLastStatus_ = UiaStatus::Disabled;
     std::wstring uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Disabled));
     uint64_t nextGeneration_ = 1;
     WindowFocusFn focusFn_;
+    ActiveWindowScannerFn windowScanner_;
     UiaWorker worker_;
 
     void sortAndTrimLocked();
     DedupeRecord* findDedupeLocked(std::wstring_view convId);
     ImConversation* findConversationLocked(std::wstring_view convId);
+    bool applyUiaResultImpl(std::wstring_view conversationId,
+                            uint64_t generation,
+                            const UiaProbeResult& result,
+                            std::wstring* resolvedConversationIdOut = nullptr);
+    void resetConversationDedupBaselineLocked(ImPlatform platform,
+                                              std::wstring_view convId,
+                                              std::wstring_view sessionKey,
+                                              std::wstring_view sender);
 };
 
 // Portable three-state settings compatibility helper (clean / 5.6.2 upgrade / corrupted)
