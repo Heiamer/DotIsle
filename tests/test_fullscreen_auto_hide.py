@@ -179,7 +179,6 @@ class FakeWin32Environment:
         visible = self.island_enabled and not suppressed
         if visible:
             if self.renderer_paused:
-                self.renderer_generation += 1
                 self.renderer_paused = False
             self.render_frames += 1
             for hwnd in self.island_hwnds:
