@@ -59,24 +59,34 @@ func Default() Preferences {
 	}
 }
 
-// Load mirrors Preferences::load, including the repair and migration rules.
-func Load(path string) (Preferences, error) {
+// LoadWithRecovery runs startup transaction recovery before loading preferences,
+// returning both the recovery result and any recovery/load error so the UI can
+// surface recovery notices or preserve-on-failure warnings.
+func LoadWithRecovery(path string) (Preferences, MigrationRecoveryResult, error) {
+	var rec MigrationRecoveryResult
+	var recErr error
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		rec, recErr = RecoverPendingBackupTransaction(dir)
+	}
 	p := Default()
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return p, nil
+		return p, rec, recErr
 	}
 	if err != nil {
-		return p, err
+		if recErr != nil {
+			return p, rec, ErrPrefs(recErr.Error() + "；" + err.Error())
+		}
+		return p, rec, err
 	}
 	if len(raw) > 1024*1024 {
-		return p, ErrPrefs("偏好文件过大，原文件已保留")
+		return p, rec, ErrPrefs("偏好文件过大，原文件已保留")
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return Default(), ErrPrefs("偏好读取失败，原文件已保留：" + err.Error())
+		return Default(), rec, ErrPrefs("偏好读取失败，原文件已保留：" + err.Error())
 	}
 	if p.Schema != 3 {
-		return Default(), ErrPrefs("不支持此偏好版本，原文件已保留")
+		return Default(), rec, ErrPrefs("不支持此偏好版本，原文件已保留")
 	}
 	for len(p.Backgrounds) < 6 {
 		p.Backgrounds = append(p.Backgrounds, defaultBackground())
@@ -106,7 +116,13 @@ func Load(path string) (Preferences, error) {
 		p.OffsetMs = 10000
 	}
 	p.Seed &= 0xffffff
-	return p, nil
+	return p, rec, recErr
+}
+
+// Load mirrors Preferences::load, including the repair and migration rules.
+func Load(path string) (Preferences, error) {
+	p, _, err := LoadWithRecovery(path)
+	return p, err
 }
 
 // Save writes atomically: temp file + rename, like lyric-backend storage::atomic_write.
