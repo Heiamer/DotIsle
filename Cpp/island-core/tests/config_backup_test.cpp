@@ -949,6 +949,16 @@ int main() {
           "CustomR8Payload9": "passwordBase64=\"c2VjcmV0X2I2NF9yOA==\"",
           "CustomR8StrongStatus5": "password=pausing",
           "CustomR8StrongStatus6": "apiKey=authorizing",
+          "CustomR10BadHexEd1": "passwordHash=deadbeed",
+          "CustomR10BadHexEd2": "apiKeyEncrypted=feedfeed",
+          "CustomR10BadMixedCase": "userSession=aBcDeFing",
+          "CustomR10BadGibberish": "userSession=xkcdqwrtying",
+          "CustomR10BadSecretStem": "userSession=mysecreted",
+          "CustomR10BadDigitIng": "userSession=saving123",
+          "CustomR10BadSepIng": "userSession=saving-MARK1",
+          "CustomR10StrongSaving": "password=saving",
+          "CustomR10StrongPub": "apiKey=publishing",
+          "CustomR10CarrierSaving": "apiKeyCleartext=saving",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
@@ -963,6 +973,7 @@ int main() {
           "SafeRound8ValueCarrierFlags": "apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyValue=false; secretValue=true; apiKeyCiphertexts=false; passwordCiphers=true; passwordHmacs=true; apiKeySignatures=false; tokenSigs=false; tokenPayload=yes; secretData=off; apiKeyRaw=false; passwordRaw=false; passwordPlain=false; apiKeyHex=false; tokenHex=true; passwordBase64=false; apiKeyB64=false; apiKeyText=false; passwordString=false; apiKeyBytes=false",
           "SafeRound8Numbers": "maxSession=\"0x10\"; maxSession=\"0xFF\"; maxSession=\"0x1000\"; maxSession=\"0xdead_beef\"; maxSession=\"0b1010\"; maxSession=\"0b1111_0000\"; maxSession=\"0o755\"; maxSession=\"0o644\"; maxSession=\"1,000\"; maxSession=\"1,000,000\"; maxSession=\"1,000.5\"; maxSession=\"+1,000\"; maxSession=\"-1,000.25\"; tokens=\"50%\"; tokens=\"99.5%\"; tokens=\"100%\"; tokens=\".5%\"; tokens=\"1,000%\"; tokens=\"1e2%\"",
           "SafeRound8IngAuthStatus": "userSession=starting; userSession=stopping; userSession=pausing; userSession=resuming; userSession=restarting; userSession=retrying; userSession=updating; loginSession=authenticating; loginSession=authorizing; loginSession=verifying; adminSession=upgrading; userSession=connecting; activeSession=refreshing; loginSession=negotiating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos; proxyAuth=spnego; userAuth=oauth2; basicAuth=oidc; serverAuth=mtls; userAuth=webauthn; serverAuth=passkey; proxyAuth=azuread; userAuth=entra; basicAuth=mutual-tls; userSession=in_progress",
+          "SafeRound10ParticipleStatus": "userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=deploying; loginSession=Saved; adminSession=PUBLISHED",
           "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
         })");
     writeAll(
@@ -1324,6 +1335,23 @@ int main() {
         "c2VjcmV0X2I2NF9yOA==",
         "CustomR8StrongStatus5",
         "CustomR8StrongStatus6",
+        "CustomR10BadHexEd1",
+        "CustomR10BadHexEd2",
+        "CustomR10BadMixedCase",
+        "CustomR10BadGibberish",
+        "CustomR10BadSecretStem",
+        "CustomR10BadDigitIng",
+        "CustomR10BadSepIng",
+        "CustomR10StrongSaving",
+        "CustomR10StrongPub",
+        "CustomR10CarrierSaving",
+        "deadbeed",
+        "feedfeed",
+        "aBcDeFing",
+        "xkcdqwrtying",
+        "mysecreted",
+        "saving123",
+        "saving-MARK1",
         "enc:r7-plural-ct-1",
         "opaque-r7-plural-hmac",
         "opaque-r7-plural-sig",
@@ -1495,6 +1523,18 @@ int main() {
               exp.json.find("serverAuth=kerberos") != std::string::npos &&
               exp.json.find("basicAuth=mutual-tls") != std::string::npos &&
               exp.json.find("userSession=in_progress") != std::string::npos &&
+              exp.json.find("userSession=saving") != std::string::npos &&
+              exp.json.find("loginSession=fetching") != std::string::npos &&
+              exp.json.find("adminSession=preparing") != std::string::npos &&
+              exp.json.find("loginSession=installing") != std::string::npos &&
+              exp.json.find("adminSession=restoring") != std::string::npos &&
+              exp.json.find("loginSession=registering") != std::string::npos &&
+              exp.json.find("userSession=uploading") != std::string::npos &&
+              exp.json.find("adminSession=downloading") != std::string::npos &&
+              exp.json.find("loginSession=publishing") != std::string::npos &&
+              exp.json.find("userSession=deploying") != std::string::npos &&
+              exp.json.find("loginSession=Saved") != std::string::npos &&
+              exp.json.find("adminSession=PUBLISHED") != std::string::npos &&
               exp.json.find("cred-ref-001") != std::string::npos &&
               exp.json.find("tokenizer") != std::string::npos &&
               exp.json.find("releaseNotes") != std::string::npos,

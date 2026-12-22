@@ -2396,8 +2396,108 @@ bool isSensitiveValueString(std::string_view value) {
     }
     return inList(folded, {"true", "false", "yes", "no", "on", "off"});
   };
+  auto isBoundedParticipleStatusLiteral = [](std::string_view raw) -> bool {
+    const std::size_t n = raw.size();
+    if (n < 5 || n > 18)
+      return false;
+    bool hasUpper = false;
+    bool hasLower = false;
+    char buf[18];
+    for (std::size_t i = 0; i < n; ++i) {
+      const char c = raw[i];
+      if (c >= 'A' && c <= 'Z') {
+        if (i > 0 && hasLower)
+          return false;
+        hasUpper = true;
+        buf[i] = static_cast<char>(c - 'A' + 'a');
+      } else if (c >= 'a' && c <= 'z') {
+        if (i > 1 && hasUpper && !hasLower)
+          return false;
+        hasLower = true;
+        buf[i] = c;
+      } else {
+        return false;
+      }
+    }
+    const std::string_view folded(buf, n);
+
+    std::size_t stemLen = 0;
+    bool isEd = false;
+    if (folded.ends_with("ing")) {
+      stemLen = n - 3;
+      if (stemLen < 2)
+        return false;
+    } else if (folded.ends_with("ed")) {
+      stemLen = n - 2;
+      if (stemLen < 3)
+        return false;
+      isEd = true;
+    } else {
+      return false;
+    }
+
+    if (isEd) {
+      bool allHex = true;
+      for (std::size_t i = 0; i < n; ++i) {
+        if (folded[i] < 'a' || folded[i] > 'f') {
+          allHex = false;
+          break;
+        }
+      }
+      if (allHex)
+        return false;
+    }
+
+    bool stemHasVowel = false;
+    int consecSame = 1;
+    int consecCons = 0;
+    int consecVowels = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const char c = folded[i];
+      if (i > 0) {
+        if (c == folded[i - 1]) {
+          ++consecSame;
+          if (consecSame >= 4)
+            return false;
+        } else {
+          consecSame = 1;
+        }
+      }
+      const bool isStrictVowel =
+          c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
+      const bool isVowelOrY = isStrictVowel || c == 'y';
+      if (i < stemLen && isVowelOrY) {
+        stemHasVowel = true;
+      }
+      if (isVowelOrY) {
+        consecCons = 0;
+      } else {
+        ++consecCons;
+        if (consecCons >= 5)
+          return false;
+      }
+      if (isStrictVowel) {
+        ++consecVowels;
+        if (consecVowels >= 5)
+          return false;
+      } else {
+        consecVowels = 0;
+      }
+    }
+    if (!stemHasVowel)
+      return false;
+
+    static constexpr std::string_view kBanned[] = {
+        "secret", "passwd", "password", "token",
+        "apikey", "opaque", "hunter",   "qwerty"};
+    for (const auto b : kBanned) {
+      if (folded.find(b) != std::string_view::npos)
+        return false;
+    }
+    return true;
+  };
   auto isLowEntropyStatusLiteral = [&](std::string_view raw) -> bool {
-    if (raw.size() < 2 || raw.size() > 16)
+    if (raw.size() < 2 || raw.size() > 18)
       return false;
     std::string folded;
     folded.reserve(raw.size());
@@ -2407,151 +2507,86 @@ bool isSensitiveValueString(std::string_view value) {
       }
       folded.push_back(c);
     }
-    return inList(folded,
-                  {"enabled",       "disabled",     "active",
-                   "inactive",      "true",         "false",
-                   "yes",           "no",           "on",
-                   "off",           "none",         "auto",
-                   "null",          "required",     "optional",
-                   "prompt",        "default",      "inherit",
-                   "always",        "never",        "enable",
-                   "disable",       "manual",       "unset",
-                   "unknown",       "nil",          "undefined",
-                   "empty",         "anonymous",    "guest",
-                   "allow",         "allowed",      "deny",
-                   "denied",        "forbidden",    "permitted",
-                   "prohibited",    "rejected",     "accepted",
-                   "approved",      "unapproved",   "blocked",
-                   "unblocked",     "granted",      "revoked",
-                   "trusted",       "untrusted",    "authorized",
-                   "unauthorized",  "restricted",   "unrestricted",
-                   "exempt",        "bypassed",     "skip",
-                   "skipped",       "ignore",       "ignored",      "force",
-                   "ask",           "strict",       "lax",
-                   "pending",       "expired",      "idle",
-                   "ready",         "open",         "closed",
-                   "ok",            "valid",        "invalid",
-                   "automatic",     "custom",       "standard",
-                   "simple",        "normal",       "basic",
-                   "implicit",      "explicit",     "passive",
-                   "silent",        "interactive",  "public",
-                   "local",         "remote",       "static",
-                   "dynamic",       "managed",      "unmanaged",
-                   "legacy",        "system",       "builtin",
-                   "external",      "internal",     "shared",
-                   "isolated",      "readonly",     "readwrite",
-                   "persistent",    "ephemeral",    "temporary",
-                   "permanent",     "unlimited",    "infinite",
-                   "limited",       "bounded",      "unbounded",
-                   "supported",     "unsupported",  "available",
-                   "unavailable",   "connected",    "disconnected",
-                   "authenticated", "unauthenticated", "verified",
-                   "unverified",    "healthy",      "unhealthy",
-                   "running",       "stopped",      "paused",
-                   "started",       "completed",    "complete",
-                   "finished",      "cancelled",    "canceled",
-                   "aborted",       "terminated",   "suspended",
-                   "locked",        "unlocked",     "busy",
-                   "queued",        "waiting",      "loading",
-                   "initializing",  "initialized",  "uninitialized",
-                   "configured",    "unconfigured", "synced",
-                   "unsynced",      "cached",       "fresh",
-                   "stale",         "current",      "processing",
-                   "succeeded",     "passed",       "failed",
-                   "success",       "timeout",      "timedout",
-                   "offline",       "online",       "detached",
-                   "attached",      "bound",        "unbound",
-                   "degraded",      "maintenance",  "deprecated",
-                   "obsolete",      "archived",     "deleted",
-                   "removed",       "cleared",      "reset",
-                   "missing",       "absent",       "present",
-                   "found",
-                   "error",         "warning",      "info",
-                   "debug",         "verbose",      "quiet",
-                   // Progressive / lifecycle -ing forms
-                   "starting",      "stopping",     "restarting",
-                   "pausing",       "resuming",     "authenticating",
-                   "authorizing",   "verifying",    "validating",
-                   "upgrading",     "downgrading",  "connecting",
-                   "disconnecting", "reconnecting", "syncing",
-                   "refreshing",    "renewing",     "revoking",
-                   "expiring",      "closing",      "opening",
-                   "creating",      "deleting",     "updating",
-                   "checking",      "migrating",    "retrying",
-                   "throttling",    "draining",     "terminating",
-                   "suspending",    "locking",      "unlocking",
-                   "enabling",      "disabling",    "signing",
-                   "encrypting",    "decrypting",   "rotating",
-                   "provisioning",  "deprovisioning","bootstrapping",
-                   "handshaking",   "negotiating",  "reloading",
-                   "unloading",     "booting",      "rebooting",
-                   "polling",       "probing",      "fetching",
-                   "sending",       "receiving",    "uploading",
-                   "downloading",   "streaming",    "buffering",
-                   "caching",       "routing",      "proxying",
-                   "forwarding",    "redirecting",  "committing",
-                   "aborting",      "cancelling",   "canceling",
-                   "completing",    "finishing",    "failing",
-                   "recovering",    "restoring",    "healing",
-                   "warming",       "scaling",      "balancing",
-                   "registering",   "unregistering","deregistering",
-                   "subscribing",   "unsubscribing","binding",
-                   "unbinding",     "attaching",    "detaching",
-                   "activating",    "deactivating", "enrolling",
-                   "issuing",       "exchanging",   "challenging",
-                   "auditing",      "logging",      "tracing",
-                   "monitoring",    "idling",       "sleeping",
-                   "waking",        "blocking",     "unblocking",
-                   "granting",      "denying",      "allowing",
-                   "rejecting",     "accepting",    "approving",
-                   "forbidding",    "permitting",   "restricting",
-                   "bypassing",     "skipping",     "ignoring",
-                   "forcing",       "asking",       "prompting",
-                   "configuring",   "reconfiguring","cleaning",
-                   "purging",       "flushing",     "shutting",
-                   "rolling",
-                   // Standard auth protocols and schemes
-                   "negotiate",     "ntlm",         "ntlmv1",
-                   "ntlmv2",        "digest",       "kerberos",
-                   "kerberos5",     "krb5",         "spnego",
-                   "gssapi",        "oauth",        "oauth1",
-                   "oauth2",        "oidc",         "openid",
-                   "saml",          "saml1",        "saml2",
-                   "ldap",          "ldaps",        "mtls",
-                   "tls",           "ssl",          "pki",
-                   "x509",          "jwt",          "jws",
-                   "jwe",           "bearer",       "apikey",
-                   "hmac",          "scram",        "cram",
-                   "plain",         "login",        "sso",
-                   "mfa",           "2fa",          "otp",
-                   "totp",          "hotp",         "fido",
-                   "fido2",         "webauthn",     "passkey",
-                   "u2f",           "radius",       "tacacs",
-                   "pam",           "aws4",         "sigv4",
-                   "pkce",          "form",         "cookie",
-                   "session",       "token",        "certificate",
-                   "cert",          "mutual",       "delegated",
-                   "federated",     "integrated",   "windows",
-                   "ad",            "adfs",         "azuread",
-                   "entra",         "okta",         "auth0",
-                   "cognito",       "keycloak",     "cas",
-                   "wsfed",         "pap",          "chap",
-                   "eap",           "peap",         "mschap",
-                   "mschapv2",      "ssh",          "pgp",
-                   "gpg",           "hawk",         "dpop",
-                   "gnap",          "spiffe",       "spire",
-                   // Bounded compound status enums
-                   "read-only",     "read_only",    "read-write",
-                   "read_write",    "in-progress",  "in_progress",
-                   "timed-out",     "timed_out",    "not-found",
-                   "not_found",     "not-ready",    "not_ready",
-                   "not-set",       "not_set",      "opt-in",
-                   "opt_in",        "opt-out",      "opt_out",
-                   "mutual-tls",    "mutual_tls",   "client-cert",
-                   "client_cert",   "fail-open",    "fail_open",
-                   "fail-closed",   "fail_closed",  "pre-auth",
-                   "pre_auth",      "no-auth",      "no_auth",
-                   "non-interactive","non_interactive"});
+    if (inList(folded,
+               {"enabled",        "disabled",       "active",
+                "inactive",       "true",           "false",
+                "yes",            "no",             "on",
+                "off",            "none",           "auto",
+                "null",           "required",       "optional",
+                "prompt",         "default",        "inherit",
+                "always",         "never",          "enable",
+                "disable",        "manual",         "unset",
+                "unknown",        "nil",            "undefined",
+                "empty",          "anonymous",      "guest",
+                "allow",          "deny",           "forbidden",
+                "exempt",
+                "skip",           "ignore",         "force",
+                "ask",            "strict",         "lax",
+                "idle",           "ready",          "open",
+                "ok",             "valid",          "invalid",
+                "automatic",      "custom",         "standard",
+                "simple",         "normal",         "basic",
+                "implicit",       "explicit",       "passive",
+                "silent",         "interactive",    "public",
+                "local",          "remote",         "static",
+                "dynamic",        "legacy",         "system",
+                "builtin",        "external",       "internal",
+                "readonly",       "readwrite",      "persistent",
+                "ephemeral",      "temporary",      "permanent",
+                "infinite",       "available",      "unavailable",
+                "healthy",        "unhealthy",      "complete",
+                "busy",           "fresh",          "stale",
+                "current",        "success",        "timeout",
+                "timedout",       "offline",        "online",
+                "bound",          "unbound",        "maintenance",
+                "obsolete",       "reset",          "absent",
+                "present",        "found",          "error",
+                "info",           "debug",          "verbose",
+                "quiet",
+                // Standard auth protocols and schemes
+                "negotiate",      "ntlm",           "ntlmv1",
+                "ntlmv2",         "digest",         "kerberos",
+                "kerberos5",      "krb5",           "spnego",
+                "gssapi",         "oauth",          "oauth1",
+                "oauth2",         "oidc",           "openid",
+                "saml",           "saml1",          "saml2",
+                "ldap",           "ldaps",          "mtls",
+                "tls",            "ssl",            "pki",
+                "x509",           "jwt",            "jws",
+                "jwe",            "bearer",         "apikey",
+                "hmac",           "scram",          "cram",
+                "plain",          "login",          "sso",
+                "mfa",            "2fa",            "otp",
+                "totp",           "hotp",           "fido",
+                "fido2",          "webauthn",       "passkey",
+                "u2f",            "radius",         "tacacs",
+                "pam",            "aws4",           "sigv4",
+                "pkce",           "form",           "cookie",
+                "session",        "token",          "certificate",
+                "cert",           "mutual",         "windows",
+                "ad",             "adfs",           "azuread",
+                "entra",          "okta",           "auth0",
+                "cognito",        "keycloak",       "cas",
+                "wsfed",          "pap",            "chap",
+                "eap",            "peap",           "mschap",
+                "mschapv2",       "ssh",            "pgp",
+                "gpg",            "hawk",           "dpop",
+                "gnap",           "spiffe",         "spire",
+                // Bounded compound status enums
+                "read-only",      "read_only",      "read-write",
+                "read_write",     "in-progress",    "in_progress",
+                "timed-out",      "timed_out",      "not-found",
+                "not_found",      "not-ready",      "not_ready",
+                "not-set",        "not_set",        "opt-in",
+                "opt_in",         "opt-out",        "opt_out",
+                "mutual-tls",     "mutual_tls",     "client-cert",
+                "client_cert",    "fail-open",      "fail_open",
+                "fail-closed",    "fail_closed",    "pre-auth",
+                "pre_auth",       "no-auth",        "no_auth",
+                "non-interactive","non_interactive"})) {
+      return true;
+    }
+    return isBoundedParticipleStatusLiteral(raw);
   };
   auto isLowEntropyNumericLiteral = [](std::string_view raw) -> bool {
     if (raw.empty())

@@ -734,8 +734,118 @@ func isStrictBooleanLiteral(raw string) bool {
 	return false
 }
 
+func isBoundedParticipleStatusLiteral(raw string) bool {
+	n := len(raw)
+	if n < 5 || n > 18 {
+		return false
+	}
+	hasUpper := false
+	hasLower := false
+	var buf [18]byte
+	for i := 0; i < n; i++ {
+		c := raw[i]
+		if c >= 'A' && c <= 'Z' {
+			if i > 0 && hasLower {
+				return false
+			}
+			hasUpper = true
+			buf[i] = c - 'A' + 'a'
+		} else if c >= 'a' && c <= 'z' {
+			if i > 1 && hasUpper && !hasLower {
+				return false
+			}
+			hasLower = true
+			buf[i] = c
+		} else {
+			return false
+		}
+	}
+	folded := string(buf[:n])
+
+	stemLen := 0
+	isEd := false
+	if strings.HasSuffix(folded, "ing") {
+		stemLen = n - 3
+		if stemLen < 2 {
+			return false
+		}
+	} else if strings.HasSuffix(folded, "ed") {
+		stemLen = n - 2
+		if stemLen < 3 {
+			return false
+		}
+		isEd = true
+	} else {
+		return false
+	}
+
+	if isEd {
+		allHex := true
+		for i := 0; i < n; i++ {
+			if folded[i] < 'a' || folded[i] > 'f' {
+				allHex = false
+				break
+			}
+		}
+		if allHex {
+			return false
+		}
+	}
+
+	stemHasVowel := false
+	consecSame := 1
+	consecCons := 0
+	consecVowels := 0
+	for i := 0; i < n; i++ {
+		c := folded[i]
+		if i > 0 {
+			if c == folded[i-1] {
+				consecSame++
+				if consecSame >= 4 {
+					return false
+				}
+			} else {
+				consecSame = 1
+			}
+		}
+		isStrictVowel := c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
+		isVowelOrY := isStrictVowel || c == 'y'
+		if i < stemLen && isVowelOrY {
+			stemHasVowel = true
+		}
+		if isVowelOrY {
+			consecCons = 0
+		} else {
+			consecCons++
+			if consecCons >= 5 {
+				return false
+			}
+		}
+		if isStrictVowel {
+			consecVowels++
+			if consecVowels >= 5 {
+				return false
+			}
+		} else {
+			consecVowels = 0
+		}
+	}
+	if !stemHasVowel {
+		return false
+	}
+
+	for _, banned := range []string{
+		"secret", "passwd", "password", "token", "apikey", "opaque", "hunter", "qwerty",
+	} {
+		if strings.Contains(folded, banned) {
+			return false
+		}
+	}
+	return true
+}
+
 func isLowEntropyStatusLiteral(raw string) bool {
-	if len(raw) < 2 || len(raw) > 16 {
+	if len(raw) < 2 || len(raw) > 18 {
 		return false
 	}
 	switch strings.ToLower(raw) {
@@ -745,60 +855,27 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"required", "optional", "prompt", "default", "inherit",
 		"always", "never", "enable", "disable", "manual",
 		"unset", "unknown", "nil", "undefined", "empty", "anonymous",
-		"guest", "allow", "allowed", "deny", "denied", "forbidden",
-		"permitted", "prohibited", "rejected", "accepted", "approved",
-		"unapproved", "blocked", "unblocked", "granted", "revoked",
-		"trusted", "untrusted", "authorized", "unauthorized", "restricted",
-		"unrestricted", "exempt", "bypassed",
-		"skip", "skipped", "ignore", "ignored", "force", "ask",
-		"strict", "lax", "pending", "expired", "idle", "ready",
-		"open", "closed", "ok",
+		"guest", "allow", "deny", "forbidden", "exempt",
+		"skip", "ignore", "force", "ask",
+		"strict", "lax", "idle", "ready",
+		"open", "ok",
 		"valid", "invalid", "automatic", "custom", "standard", "simple",
 		"normal", "basic", "implicit", "explicit", "passive", "silent",
 		"interactive", "public", "local", "remote", "static", "dynamic",
-		"managed", "unmanaged", "legacy", "system", "builtin",
-		"external", "internal", "shared", "isolated", "readonly", "readwrite",
+		"legacy", "system", "builtin",
+		"external", "internal", "readonly", "readwrite",
 		"persistent", "ephemeral", "temporary", "permanent",
-		"unlimited", "infinite", "limited", "bounded", "unbounded",
-		"supported", "unsupported", "available", "unavailable",
-		"connected", "disconnected", "authenticated", "unauthenticated",
-		"verified", "unverified", "healthy", "unhealthy",
-		"running", "stopped", "paused", "started", "completed", "complete",
-		"finished", "cancelled", "canceled", "aborted", "terminated",
-		"suspended", "locked", "unlocked", "busy", "queued", "waiting", "loading",
-		"initializing", "initialized", "uninitialized", "configured", "unconfigured",
-		"synced", "unsynced", "cached", "fresh", "stale", "current", "processing",
-		"succeeded", "passed", "failed", "success", "timeout", "timedout",
-		"offline", "online", "detached", "attached", "bound", "unbound",
-		"degraded", "maintenance", "deprecated", "obsolete", "archived",
-		"deleted", "removed", "cleared", "reset", "missing", "absent", "present", "found",
-		"error", "warning", "info", "debug", "verbose", "quiet",
-		// Progressive / lifecycle -ing forms
-		"starting", "stopping", "restarting", "pausing", "resuming",
-		"authenticating", "authorizing", "verifying", "validating",
-		"upgrading", "downgrading", "connecting", "disconnecting",
-		"reconnecting", "syncing", "refreshing", "renewing", "revoking",
-		"expiring", "closing", "opening", "creating", "deleting", "updating",
-		"checking", "migrating", "retrying", "throttling", "draining",
-		"terminating", "suspending", "locking", "unlocking",
-		"enabling", "disabling", "signing", "encrypting", "decrypting",
-		"rotating", "provisioning", "deprovisioning", "bootstrapping",
-		"handshaking", "negotiating", "reloading", "unloading", "booting",
-		"rebooting", "polling", "probing", "fetching", "sending", "receiving",
-		"uploading", "downloading", "streaming", "buffering", "caching",
-		"routing", "proxying", "forwarding", "redirecting", "committing",
-		"aborting", "cancelling", "canceling", "completing", "finishing",
-		"failing", "recovering", "restoring", "healing", "warming", "scaling",
-		"balancing", "registering", "unregistering", "deregistering",
-		"subscribing", "unsubscribing", "binding", "unbinding", "attaching",
-		"detaching", "activating", "deactivating", "enrolling", "issuing",
-		"exchanging", "challenging", "auditing", "logging", "tracing",
-		"monitoring", "idling", "sleeping", "waking", "blocking", "unblocking",
-		"granting", "denying", "allowing", "rejecting", "accepting",
-		"approving", "forbidding", "permitting", "restricting", "bypassing",
-		"skipping", "ignoring", "forcing", "asking", "prompting",
-		"configuring", "reconfiguring", "cleaning", "purging", "flushing",
-		"shutting", "rolling",
+		"infinite",
+		"available", "unavailable",
+		"healthy", "unhealthy",
+		"complete",
+		"busy",
+		"fresh", "stale", "current",
+		"success", "timeout", "timedout",
+		"offline", "online", "bound", "unbound",
+		"maintenance", "obsolete",
+		"reset", "absent", "present", "found",
+		"error", "info", "debug", "verbose", "quiet",
 		// Standard auth protocols and schemes
 		"negotiate", "ntlm", "ntlmv1", "ntlmv2", "digest", "kerberos", "kerberos5", "krb5",
 		"spnego", "gssapi", "oauth", "oauth1", "oauth2", "oidc", "openid", "saml", "saml1", "saml2",
@@ -807,7 +884,7 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"sso", "mfa", "2fa", "otp", "totp", "hotp", "fido", "fido2", "webauthn", "passkey", "u2f",
 		"radius", "tacacs", "pam", "aws4", "sigv4", "pkce", "form",
 		"cookie", "session", "token", "certificate", "cert", "mutual",
-		"delegated", "federated", "integrated", "windows", "ad", "adfs", "azuread",
+		"windows", "ad", "adfs", "azuread",
 		"entra", "okta", "auth0", "cognito", "keycloak", "cas", "wsfed",
 		"pap", "chap", "eap", "peap", "mschap", "mschapv2", "ssh", "pgp", "gpg",
 		"hawk", "dpop", "gnap", "spiffe", "spire",
@@ -822,7 +899,7 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"non-interactive", "non_interactive":
 		return true
 	}
-	return false
+	return isBoundedParticipleStatusLiteral(raw)
 }
 
 func isLowEntropyNumericLiteral(raw string) bool {
