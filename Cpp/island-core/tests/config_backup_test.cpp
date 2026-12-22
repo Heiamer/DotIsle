@@ -1,11 +1,15 @@
 #include "config_backup.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using namespace island::backup;
 namespace fs = std::filesystem;
@@ -311,8 +315,1668 @@ int main() {
     fs::remove_all(dir);
   }
 
+  // 7. Dated filename + strict stripping of mail auth codes, IMAP passwords,
+  //    API keys, cookies, DPAPI blobs, third-party raw configs, and log/cache
+  //    paths (100% zero leakage + category summary)
+  {
+    const std::string fname = defaultBackupFilename();
+    CHECK(fname.starts_with("dotisle-backup-") && fname.ends_with(".json") &&
+              fname.size() == 28,
+          "7. defaultBackupFilename matches dotisle-backup-YYYYMMDD.json");
+
+    auto dir = makeTempDir("strict_strip");
+    const std::string dirtySettings = R"({
+      "SettingsTheme": "Dark",
+      "MailExtensionEnabled": true,
+      "AiQuotaMonitor": {"enabled": true, "claude": true},
+      "mailAuthCode": "mail-auth-secret-9988",
+      "imapPassword": "imap-pass-secret-7766",
+      "openaiApiKey": "sk-proj-secret-abcdef123456",
+      "sessionCookie": "session=xyz987654; HttpOnly",
+      "dpapiCipher": "AQAAANCMnd8BFdERjHoAwE/Cl+sAAAAdirtyblob",
+      "thirdPartyConfig": "{\"raw\":\"secret-thirdparty-payload\"}",
+      "loginState": "logged-in-secret-state",
+      "logPath": "C:\\Users\\alice\\AppData\\Local\\Temp\\dotisle-debug.log",
+      "cacheDir": "/tmp/dotisle-cache/tokens",
+      "customNote": "C:\\Users\\alice\\AppData\\Local\\Temp\\trace.log",
+      "MailAccounts": [
+        {
+          "id": "m1",
+          "name": "WorkMail",
+          "imapHost": "imap.example.org",
+          "imapPort": 993,
+          "useTls": true,
+          "imapPassword": "nested-imap-password-111",
+          "authCode": "nested-mail-auth-code-222",
+          "unexpectedSecretField": "should-be-dropped-by-allowlist"
+        }
+      ],
+      "AiQuotaSources": [
+        {
+          "id": "q1",
+          "name": "RelayOne",
+          "provider": "openai",
+          "enabled": true,
+          "url": "https://relay.example.org/v1?api_key=leaked_in_url",
+          "rawConfig": "third-party-raw-secret",
+          "customHidden": "dropped-by-allowlist"
+        }
+      ],
+      "CalendarSources": [
+        {
+          "id": "c1",
+          "name": "TeamCal",
+          "enabled": true,
+          "url": "https://cal.example.org/private-secret-token/basic.ics"
+        }
+      ]
+    })";
+    writeAll(dir / "settings.json", dirtySettings);
+
+    auto exp = exportConfigBackup(dir, dir / fname);
+    CHECK(exp.success, "7. export dirty settings succeeds");
+    CHECK(exp.strippedSensitiveCount >= 14, "7. stripped all sensitive fields");
+    const std::vector<std::string> forbidden = {
+        "mail-auth-secret-9988",
+        "imap-pass-secret-7766",
+        "sk-proj-secret-abcdef123456",
+        "session=xyz987654",
+        "AQAAANCMnd8BFdERjHoAwE",
+        "secret-thirdparty-payload",
+        "logged-in-secret-state",
+        "dotisle-debug.log",
+        "/tmp/dotisle-cache",
+        "trace.log",
+        "nested-imap-password-111",
+        "nested-mail-auth-code-222",
+        "should-be-dropped-by-allowlist",
+        "leaked_in_url",
+        "third-party-raw-secret",
+        "dropped-by-allowlist",
+        "private-secret-token"};
+    for (const auto &secret : forbidden) {
+      CHECK(exp.json.find(secret) == std::string::npos,
+            ("7. zero leakage for: " + secret).c_str());
+    }
+    CHECK(!exp.strippedCategories.empty(),
+          "7. strippedCategories populated in export result");
+    CHECK(exp.reenterCredentials.size() >= 3,
+          "7. reenterCredentials populated for mail/ai/api/calendar");
+    // Safe metadata preserved
+    const auto &mAcc =
+        exp.bundle.settings.asObject().at("MailAccounts").asArray()[0].asObject();
+    CHECK(mAcc.at("imapHost").asString() == "imap.example.org",
+          "7. safe MailAccounts imapHost preserved");
+    CHECK(!mAcc.contains("unexpectedSecretField"),
+          "7. allowlist dropped unknown MailAccounts field");
+    fs::remove_all(dir);
+  }
+
+  // 8. Clipboard history & images export/import (both modes) + corrupted/oversized
+  //    image skipping + path traversal rejection
+  {
+    auto srcDir = makeTempDir("clip_src");
+    auto dstDir = makeTempDir("clip_dst");
+    writeAll(srcDir / "settings.json",
+             R"({"SettingsTheme":"Dark","ClipboardHistoryEnabled":true})");
+    writeAll(srcDir / "clipboard_history.json",
+             R"([
+               {"id":"clip-1","text":"Hello DotIsle Migration","pinned":true,"copiedAt":1700000001},
+               {"id":"clip-2","text":"sk-live-secret-should-not-export","pinned":false,"copiedAt":1700000002},
+               {"id":"clip-3","text":"Screenshot note","imagePath":"clipboard_images/shot1.png","pinned":false,"copiedAt":1700000003},
+               {"id":"clip-4","text":"Traversal attempt","imagePath":"../evil.png","pinned":false,"copiedAt":1700000004}
+             ])");
+
+    // Valid minimal PNG header + bytes
+    const std::string validPng("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake_png_body",
+                               29);
+    writeAll(srcDir / "clipboard_images" / "shot1.png", validPng);
+    // Corrupted image (bad magic)
+    writeAll(srcDir / "clipboard_images" / "corrupt.png", "NOT_A_REAL_PNG_FILE");
+    // Oversized image (> 2 MB)
+    std::string hugePng("\x89PNG\r\n\x1a\n", 8);
+    hugePng.append(kMaxSingleClipboardImageBytes + 128, 'A');
+    writeAll(srcDir / "clipboard_images" / "huge.png", hugePng);
+
+    // 8a. Mode without clipboard
+    ExportOptions optNoClip;
+    optNoClip.includeClipboard = false;
+    optNoClip.includeClipboardImages = false;
+    auto expNo =
+        exportConfigBackupWithOptions(srcDir, srcDir / "no_clip.json", nullptr, optNoClip);
+    CHECK(expNo.success, "8a. export without clipboard succeeds");
+    CHECK(!expNo.bundle.clipboard.has_value(),
+          "8a. clipboard omitted when includeClipboard=false");
+    CHECK(expNo.clipboardEntryCount == 0 && expNo.clipboardImageCount == 0,
+          "8a. clipboard counts are 0");
+
+    // 8b. Mode with clipboard + images
+    ExportOptions optWithClip;
+    optWithClip.includeClipboard = true;
+    optWithClip.includeClipboardImages = true;
+    auto expYes = exportConfigBackupWithOptions(
+        srcDir, srcDir / "with_clip.json", nullptr, optWithClip);
+    CHECK(expYes.success, "8b. export with clipboard & images succeeds");
+    CHECK(expYes.bundle.clipboard.has_value(), "8b. clipboard present");
+    CHECK(expYes.clipboardEntryCount == 3,
+          "8b. sensitive clipboard entry skipped (3 of 4 kept)");
+    CHECK(expYes.json.find("sk-live-secret-should-not-export") ==
+              std::string::npos,
+          "8b. sensitive clipboard text not leaked");
+    CHECK(expYes.clipboardImageCount == 1,
+          "8b. only valid shot1.png packaged");
+    CHECK(expYes.skippedImageCount >= 2,
+          "8b. corrupt & huge images safely skipped");
+
+    // Import into clean dstDir and verify restoration
+    auto imp = importConfigBackupFile(dstDir, srcDir / "with_clip.json");
+    CHECK(imp.success, "8b. import with clipboard & images succeeds");
+    CHECK(imp.clipboardRestoredCount == 3, "8b. 3 clipboard entries restored");
+    CHECK(imp.clipboardImageRestoredCount == 1,
+          "8b. 1 clipboard image restored");
+    CHECK(readAll(dstDir / "clipboard_images" / "shot1.png") == validPng,
+          "8b. restored PNG bytes match original");
+
+    // 8c. Path traversal attack in backup JSON MUST be rejected with zero mutation
+    const std::string prevSettings = readAll(dstDir / "settings.json");
+    JsonValue evilClip;
+    parseJsonStrict(
+        R"({"entries":[{"id":"e1","text":"hi","imagePath":"../escape.png"}],"images":[{"name":"../escape.png","dataBase64":")" +
+            base64Encode(validPng) + R"("}]})",
+        evilClip);
+    JsonValue okSettings = defaultSettingsObject();
+    const std::string evilCs =
+        computePayloadChecksum(okSettings, std::nullopt, evilClip);
+    const std::string evilBundle =
+        R"({"schemaVersion":1,"appVersion":"5.6.3","exportedAt":"2026-12-21T00:00:00Z","checksum":")" +
+        evilCs + R"(","settings":)" + serializeCanonicalJson(okSettings) +
+        R"(,"clipboard":)" + serializeCanonicalJson(evilClip) + "}";
+    auto evilImp = importConfigBackupBytes(dstDir, evilBundle);
+    CHECK(!evilImp.success && evilImp.error.code == "UNSAFE_IMAGE_PATH",
+          "8c. path traversal in clipboard image rejected");
+    CHECK(readAll(dstDir / "settings.json") == prevSettings,
+          "8c. existing settings untouched after path traversal rejection");
+    CHECK(!fs::exists(dstDir / "escape.png"),
+          "8c. no escaped file written");
+
+    fs::remove_all(srcDir);
+    fs::remove_all(dstDir);
+  }
+
+  // 9. Two-phase transactional crash recovery & rollback
+  {
+    auto dir = makeTempDir("tx_crash");
+    const std::string origSettings =
+        "{\"SettingsTheme\":\"Light\",\"CompactWidth\":280,\"Language\":\"zh-CN\"}\n";
+    const std::string origPrefs = "{\"schema\":3,\"dark\":false}\n";
+    const std::string origClip =
+        "[{\"id\":\"old-1\",\"text\":\"original clipboard\",\"pinned\":true}]\n";
+    writeAll(dir / "settings.json", origSettings);
+    writeAll(dir / "preferences.json", origPrefs);
+    writeAll(dir / "clipboard_history.json", origClip);
+
+    // Prepare a valid new backup with settings + preferences + clipboard + image
+    auto srcDir = makeTempDir("tx_src");
+    writeAll(srcDir / "settings.json",
+             R"({"SettingsTheme":"Dark","CompactWidth":360,"Language":"en-US"})");
+    writeAll(srcDir / "preferences.json", R"({"schema":3,"dark":true})");
+    writeAll(srcDir / "clipboard_history.json",
+             R"([{"id":"new-1","text":"new clipboard","pinned":false}])");
+    const std::string newPng("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRnew_png", 24);
+    writeAll(srcDir / "clipboard_images" / "new_shot.png", newPng);
+
+    ExportOptions opts;
+    opts.includeClipboard = true;
+    opts.includeClipboardImages = true;
+    auto exp = exportConfigBackupWithOptions(srcDir, {}, nullptr, opts);
+    CHECK(exp.success, "9. source export succeeds");
+
+    // 9a. Injected mid-transaction crash after writing settings.json (index 1 = preferences.json)
+    auto failedImp = importConfigBackupBytes(dir, exp.json, /*failAfterFileIndex=*/1);
+    CHECK(!failedImp.success && failedImp.transactionRolledBack,
+          "9a. mid-transaction failure triggers immediate rollback");
+    CHECK(readAll(dir / "settings.json") == origSettings,
+          "9a. settings.json rolled back byte-identically");
+    CHECK(readAll(dir / "preferences.json") == origPrefs,
+          "9a. preferences.json preserved byte-identically");
+    CHECK(readAll(dir / "clipboard_history.json") == origClip,
+          "9a. clipboard_history.json preserved byte-identically");
+    CHECK(!fs::exists(dir / "clipboard_images" / "new_shot.png"),
+          "9a. partial new image not left behind");
+    CHECK(!fs::exists(dir / std::string(kMigrationJournalFileName)),
+          "9a. journal cleaned up after rollback");
+
+    // 9b. Simulate hard process kill mid-commit: leave committing journal, .bak files,
+    //     staging dir (with matching SHA-256 hashes), corrupted settings.json, and partial new image on disk
+    const std::string stage0 = "{\"SettingsTheme\":\"Dark\"}";
+    const std::string stage1 = "[{\"id\":\"new-1\",\"text\":\"new\"}]";
+    writeAll(dir / std::string(kMigrationBackupDirName) / "bak-0.bak",
+             origSettings);
+    writeAll(dir / std::string(kMigrationBackupDirName) / "bak-1.bak",
+             origClip);
+    writeAll(dir / std::string(kMigrationStagingDirName) / "stage-0.bin",
+             stage0);
+    writeAll(dir / std::string(kMigrationStagingDirName) / "stage-1.bin",
+             stage1);
+    writeAll(dir / std::string(kMigrationStagingDirName) / "stage-2.bin",
+             newPng);
+    writeAll(dir / "settings.json", "{\"corrupted_half_write\":");
+    writeAll(dir / "clipboard_history.json", "[{\"corrupted\":");
+    writeAll(dir / "clipboard_images" / "orphan_partial.png", newPng);
+    writeAll(
+        dir / std::string(kMigrationJournalFileName),
+        std::string(R"({
+      "version": 1,
+      "state": "committing",
+      "startedAt": "2026-12-21T00:00:00Z",
+      "files": [
+        {"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "backupSha256": ")") +
+            sha256Hex(origSettings) +
+            R"(", "stagingName": "stage-0.bin", "stagingSha256": ")" +
+            sha256Hex(stage0) + R"("},
+        {"relativePath": "clipboard_history.json", "existedBefore": true, "backupName": "bak-1.bak", "backupSha256": ")" +
+            sha256Hex(origClip) +
+            R"(", "stagingName": "stage-1.bin", "stagingSha256": ")" +
+            sha256Hex(stage1) + R"("},
+        {"relativePath": "clipboard_images/orphan_partial.png", "existedBefore": false, "backupName": "", "backupSha256": "", "stagingName": "stage-2.bin", "stagingSha256": ")" +
+            sha256Hex(newPng) + R"("}
+      ]
+    })");
+
+    auto rec = recoverPendingBackupTransaction(dir);
+    CHECK(rec.hadPendingTransaction && rec.recovered,
+          "9b. startup recovery detected and rolled back pending journal");
+    CHECK(rec.restoredFiles.size() == 2, "9b. 2 original files restored");
+    CHECK(rec.removedPartialFiles.size() == 1,
+          "9b. 1 partial new file removed");
+    CHECK(readAll(dir / "settings.json") == origSettings,
+          "9b. settings.json restored from .bak");
+    CHECK(readAll(dir / "clipboard_history.json") == origClip,
+          "9b. clipboard_history.json restored from .bak");
+    CHECK(!fs::exists(dir / "clipboard_images" / "orphan_partial.png"),
+          "9b. orphan partial image removed");
+    CHECK(!fs::exists(dir / std::string(kMigrationJournalFileName)) &&
+              !fs::exists(dir / std::string(kMigrationStagingDirName)) &&
+              !fs::exists(dir / std::string(kMigrationBackupDirName)),
+          "9b. all transaction markers cleaned up");
+
+    fs::remove_all(srcDir);
+    fs::remove_all(dir);
+  }
+
+  // 10. Post-import re-enter credential checklist accuracy
+  {
+    auto srcDir = makeTempDir("hints_src");
+    auto dstDir = makeTempDir("hints_dst");
+    writeAll(srcDir / "settings.json", R"({
+      "SettingsTheme": "Dark",
+      "MailExtensionEnabled": true,
+      "mailAuthCode": "secret-mail-code",
+      "AiQuotaMonitor": {"enabled": true, "claude": true},
+      "AiQuotaSources": [{"id":"r1","name":"MyRelay","provider":"openai","enabled":true,"apiKey":"sk-relay-999"}]
+    })");
+    auto exp = exportConfigBackup(srcDir);
+    CHECK(exp.success, "10. export succeeds");
+    auto imp = importConfigBackupBytes(dstDir, exp.json);
+    CHECK(imp.success, "10. import succeeds");
+    bool hasMail = false, hasAi = false, hasApi = false;
+    for (const auto &h : imp.reenterCredentials) {
+      if (h.id == "mail_auth_code")
+        hasMail = true;
+      if (h.id == "ai_quota_credentials")
+        hasAi = true;
+      if (h.id == "third_party_api_key")
+        hasApi = true;
+      CHECK(!h.titleZh.empty() && !h.locationZh.empty() && !h.reasonZh.empty(),
+            "10. credential hint has complete Chinese metadata");
+    }
+    CHECK(hasMail && hasAi && hasApi,
+          "10. import returned mail, AI quota, and API key re-entry hints");
+    fs::remove_all(srcDir);
+    fs::remove_all(dstDir);
+  }
+
+  // 11. 规范化 JSON（&<>、大浮点 1000000.5）与严格 Base64 填充位校验
+  {
+    fs::path dir = makeTempDir("canonical_b64");
+    writeAll(
+        dir / "settings.json",
+        R"({"SettingsTheme":"Dark","CustomNote":"a&b<c>d 🚀","LargeFloat":1000000.5,"SmallFloat":0.000001,"TinyFloat":0.0000001,"CompactWidth":300})");
+    ExportOptions opts;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, opts);
+    CHECK(exp.success, "11. export with &<> and 1000000.5 succeeded");
+    CHECK(exp.json.find("a&b<c>d") != std::string::npos,
+          "11. exported JSON preserves raw &<> without HTML escaping");
+    CHECK(exp.json.find("\\u0026") == std::string::npos &&
+              exp.json.find("\\u003c") == std::string::npos,
+          "11. exported JSON has no \\u0026/\\u003c escapes");
+    CHECK(exp.json.find("1000000.5") != std::string::npos,
+          "11. exported JSON preserves 1000000.5 without scientific notation");
+
+    // 共享黄金向量规范化序列化验证
+    JsonValue golden;
+    CHECK(parseJsonStrict(
+              R"({"note":"a&b<c>d","big":1000000.5,"small":0.000001,"tiny":0.0000001,"zero":-0.0})",
+              golden),
+          "11. parse golden vector");
+    CHECK(serializeCanonicalJson(golden) ==
+              R"({"big":1000000.5,"note":"a&b<c>d","small":0.000001,"tiny":1e-7,"zero":0})",
+          "11. canonical JSON matches cross-language golden vector");
+
+    BackupBundle bundle;
+    BackupError err;
+    CHECK(validateBackupBytes(exp.json, bundle, err),
+          "11. round-trip validateBackupBytes succeeded");
+
+    // 严格 RFC 4648 §3.5 Base64 校验：非零尾随填充位 AB== / AAB= 必须被拒绝
+    std::string decoded;
+    CHECK(!base64DecodeStrict("AB==", decoded),
+          "11. base64DecodeStrict rejects non-zero trailing bits AB==");
+    CHECK(!base64DecodeStrict("AAB=", decoded),
+          "11. base64DecodeStrict rejects non-zero trailing bits AAB=");
+    CHECK(base64DecodeStrict("AA==", decoded) && decoded.size() == 1 &&
+              decoded[0] == '\0',
+          "11. base64DecodeStrict accepts canonical AA==");
+    CHECK(base64DecodeStrict("AAA=", decoded) && decoded.size() == 2 &&
+              decoded[0] == '\0' && decoded[1] == '\0',
+          "11. base64DecodeStrict accepts canonical AAA=");
+
+    fs::remove_all(dir);
+  }
+
+  // 12. DLP 深度检测：剪贴板自由文本与普通字段中的内联凭据必须被过滤
+  {
+    fs::path dir = makeTempDir("dlp_free_text");
+    writeAll(
+        dir / "settings.json",
+        R"({
+          "SettingsTheme": "Dark",
+          "Note1": "password=Hunter2!",
+          "Note2": "Authorization: Basic dXNlcjpwYXNz",
+          "Note3": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+          "Note4": "Cookie: sid=abc123456789",
+          "Note5": "https://example.com/cb?access_token=topsecret123",
+          "Note6": "OPENAI_API_KEY=sk-proj-abc1234567890",
+          "CustomColonPwd": "password: ColonHunter2!",
+          "CustomColonApi": "api_key: plain-api-secret-123",
+          "CustomHyphenColon": "x-api-key: sk-xxx",
+          "CustomDotSecretEq": "api.secret=\"top\"",
+          "CustomHyphenEq": "x-api-key=hyphen-eq-secret-999",
+          "CustomDotQuote": "db.password: \"dot-quoted-pass\"",
+          "CustomQuotedKey": "\"client-secret\": 'quoted-client-sec'",
+          "CustomCamelCombo": "const accessToken = \"camel-access-T1\"; clientSecret: \"camel-client-T2\"; refreshToken=camel-refresh-T3; secretValue=sec-P5",
+          "CustomCamelAccess": "const accessToken = \"camel-access-single\"",
+          "CustomCamelClientSec": "clientSecret: \"camel-client-single\"",
+          "CustomCamelRefresh": "refreshToken=camel-refresh-single",
+          "CustomCamelSecVal": "secretValue=sec-single-P5",
+          "CustomCamelApiKey": "apiKey: \"camel-apikey-123\"",
+          "CustomPascalApiKey": "APIKey = \"pascal-apikey-456\"",
+          "CustomCamelAuthTok": "authToken: 'camel-authtok-789'",
+          "CustomCamelSessTok": "sessionToken=camel-sesstok-111",
+          "CustomCamelPrivKey": "privateKey: \"camel-privkey-222\"",
+          "CustomCamelUserPwd": "userPassword = \"camel-userpwd-333\"",
+          "CustomCamelDbCred": "dbCredential: \"camel-dbcred-444\"",
+          "CustomCamelBearer": "bearerToken=camel-bearer-555",
+          "CustomCamelCsrf": "csrfToken: \"camel-csrf-666\"",
+          "CustomCamelPassphrase": "sshPassphrase = \"camel-passphrase-777\"",
+          "CustomPascalOAuth": "OAuthToken: \"pascal-oauth-888\"",
+          "CustomDerivedApiKeyHash": "apiKeyHash = \"drv-apikey-hash-1\"",
+          "CustomDerivedApiKeyVal": "apiKeyValue: \"drv-apikey-val-2\"",
+          "CustomDerivedApiKeyEnc": "apiKeyEncoded=drv-apikey-enc-3",
+          "CustomDerivedApiKeyB64": "apiKeyB64: \"drv-apikey-b64-4\"",
+          "CustomDerivedApiKeyRaw": "APIKeyRaw = \"drv-apikey-raw-5\"",
+          "CustomDerivedApiKeySnake": "api_key_value=drv-apikey-snake-6",
+          "CustomDerivedApiKeyUpper": "API_KEY_HASH=drv-apikey-upper-7",
+          "CustomDerivedPrivKeyVal": "privateKeyValue: \"drv-priv-val-8\"",
+          "CustomDerivedPrivKeyHash": "privateKeyHash=drv-priv-hash-9",
+          "CustomDerivedSignKeyVal": "signingKeyValue: \"drv-sign-val-10\"",
+          "CustomDerivedEncKeyVal": "encryptionKeyValue: \"drv-enc-val-11\"",
+          "CustomDerivedAccKeyVal": "accessKeyValue: \"drv-acc-val-12\"",
+          "CustomEscJsonAccess": "{\\\"accessToken\\\":\\\"esc-json-access-1\\\"}",
+          "CustomEscJsonSecret": "{\\\"clientSecret\\\":\\\"esc-json-secret-2\\\"}",
+          "CustomEscJsonRefresh": "{\\\"refreshToken\\\":\\\"esc-json-refresh-3\\\"}",
+          "CustomEscQuoteDq": "accessToken = \"a\\\"MARK_DQ_ESC_4\"",
+          "CustomEscQuoteSq": "accessToken = 'a\\'MARK_SQ_ESC_5'",
+          "CustomVerAccess": "accessTokenV2 = \"ver-access-v2\"",
+          "CustomVerRefresh": "refreshToken_v2: \"ver-refresh-v2\"",
+          "CustomVerId": "idTokenV1=ver-id-v1",
+          "CustomVerClientSec": "clientSecretV2: \"ver-clientsec-v2\"",
+          "CustomVerApiKey": "apiKeyV2 = \"ver-apikey-v2\"",
+          "CustomVerSecVal": "secretValueV2=ver-secval-v2",
+          "CustomVerPwdHash": "passwordHashV2: \"ver-pwdhash-v2\"",
+          "CustomVerGetPwd": "getUserPasswordV2 = \"ver-getpwd-v2\"",
+          "CustomRootAuthVal": "authValue: \"root-auth-val\"",
+          "CustomRootSessVal": "sessionValue=root-sess-val",
+          "CustomRootPassHash": "passHash: \"root-pass-hash\"",
+          "CustomUnsepSecVal": "secretvalue=unsep-sec-val",
+          "CustomUnsepPwdHash": "passwordhash=unsep-pwd-hash",
+          "CustomOpOrAssign": "accessToken ||= \"op-or-assign-sec\"",
+          "CustomOpPlusAssign": "accessToken += \"op-plus-assign-sec\"",
+          "CustomVtSpace": "accessToken=a\u000bMARK_VT_SECRET_8",
+          "CustomFfSpace": "accessToken=a\u000cMARK_FF_SECRET_9",
+          "CustomWeakBasicAuthReal": "basicAuth=b64RealBasicCred99",
+          "CustomWeakUserSessReal": "userSession=sess_real_secret",
+          "CustomR5Chained1": "tokenValueHash=r5-chain-1",
+          "CustomR5Chained2": "secretValueEncoded=r5-chain-2",
+          "CustomR5Chained3": "secretValueBase64=r5-chain-3",
+          "CustomR5Chained4": "passwordHashValue=r5-chain-4",
+          "CustomR5Chained5": "passwordHashEncoded=r5-chain-5",
+          "CustomR5Chained6": "accessTokenValueHash=r5-chain-6",
+          "CustomR5Chained7": "apiKeyHashValue=r5-chain-7",
+          "CustomR5Chained8": "apiKeyValueEncoded=r5-chain-8",
+          "CustomR5Chained9": "apiKeyBase64Encoded=r5-chain-9",
+          "CustomR5Chained10": "privateKeyHashValue=r5-chain-10",
+          "CustomR5Chained11": "authValueEncoded=r5-chain-11",
+          "CustomR5Chained12": "sessionValueHash=r5-chain-12",
+          "CustomR5Chained13": "passHashValue=r5-chain-13",
+          "CustomR5Chained14": "authorizationHeaderValue=r5-chain-14",
+          "CustomR5Chained15": "cookieValueEncoded=r5-chain-15",
+          "CustomR5Chained16": "secretvaluehash=r5-chain-16",
+          "CustomR5Chained17": "apikeyValueHash=r5-chain-17",
+          "CustomR5Weak1": "activeSession=\"s:opaque-r5-w1\"",
+          "CustomR5Weak2": "currentSession=\"s:opaque-r5-w2\"",
+          "CustomR5Weak3": "lastSession=\"s:opaque-r5-w3\"",
+          "CustomR5Weak4": "newSession=\"s:opaque-r5-w4\"",
+          "CustomR5Weak5": "enableAuth=\"s:opaque-r5-w5\"",
+          "CustomR5Weak6": "useAuth=\"s:opaque-r5-w6\"",
+          "CustomR5Weak7": "autoAuth=\"s:opaque-r5-w7\"",
+          "CustomR5Weak8": "requireAuth=\"s:opaque-r5-w8\"",
+          "CustomR5Weak9": "hasSession=\"s:opaque-r5-w9\"",
+          "CustomR5Weak10": "isAuth=\"s:opaque-r5-w10\"",
+          "CustomR5StrongStatus": "password=required; apiKey=default; accessToken=always; basicAuthValue=optional; userSessionValue=prompt",
+          "CustomR5Ver1": "accessTokenVersion2=r5-ver-1",
+          "CustomR5Ver2": "accessTokenVer2=r5-ver-2",
+          "CustomR5Ver3": "accessTokenRev2=r5-ver-3",
+          "CustomR5Ver4": "accessTokenV2_0=r5-ver-4",
+          "CustomR5Ver5": "apiKeyVersion2Hash=r5-ver-5",
+          "CustomR5Ver6": "accessTokenV2.0=r5-ver-dot",
+          "CustomR5BacktickEsc": "accessToken = `a\\`MARK_BT_ESC_R5`",
+          "CustomR5Vocab1": "apiKeyEncrypted=r5-voc-1",
+          "CustomR5Vocab2": "privateKeyEncrypted=r5-voc-2",
+          "CustomR5Vocab3": "secretValueEncrypted=r5-voc-3",
+          "CustomR5Vocab4": "tokenEncrypted=r5-voc-4",
+          "CustomR5Vocab5": "apiKeyCiphertext=r5-voc-5",
+          "CustomR5Vocab6": "passwordHashProtected=r5-voc-6",
+          "CustomR5Vocab7": "authorizationCode=r5-voc-7",
+          "CustomR5Vocab8": "authorizationCodeValue=r5-voc-8",
+          "CustomR5Vocab9": "verificationCode=r5-voc-9",
+          "CustomR5Vocab10": "apiKeys=r5-voc-10",
+          "CustomR5Vocab11": "secrets=r5-voc-11",
+          "CustomR5Vocab12": "tokens=r5-voc-12",
+          "CustomR5Vocab13": "passcode=r5-voc-13",
+          "CustomR5Vocab14": "bearerJwt=r5-voc-14",
+          "CustomR5Vocab15": "bearerjwt=r5-voc-15",
+          "CustomR5Vocab16": "apiKeySealed=r5-voc-16",
+          "CustomR5Vocab17": "privateKeyWrapped=r5-voc-17",
+          "CustomR5Vocab18": "tokenHmac=r5-voc-18",
+          "CustomR5Vocab19": "secretSignature=r5-voc-19",
+          "CustomR5Vocab20": "apiKeySig=r5-voc-20",
+          "CustomR5Vocab21": "passphrases=r5-voc-21",
+          "CustomR5Vocab22": "apikeyvaluehash=r5-voc-22; authorizationheadervalue=r5-voc-23; secretvaluesealed=r5-voc-24",
+          "CustomR5Op1": "accessToken -= \"r5-op-minus\"",
+          "CustomR5Op2": "accessToken *= \"r5-op-mul\"",
+          "CustomR5Op3": "accessToken <<= \"r5-op-shl\"",
+          "CustomR5Op4": "accessToken %= \"r5-op-mod\"",
+          "CustomR6Metric1": "maxSession=\"s:opaque-r6-m1\"",
+          "CustomR6Metric2": "maxAuth=\"opaque-r6-m2\"",
+          "CustomR6Metric3": "totalSession:\"s:opaque-r6-m3\"",
+          "CustomR6Metric4": "maxActiveSession=\"s:opaque-r6-m4\"",
+          "CustomR6Metric5": "totalUserSession=\"s:opaque-r6-m5\"",
+          "CustomR6Metric6": "tokens=\"opaque-r6-tok-list\"",
+          "CustomR6Metric7": "maxTokens=\"s:opaque-r6-mt1\"",
+          "CustomR6Metric8": "totalTokens=\"opaque-r6-mt2\"",
+          "CustomR6Metric9": "maxSessions=\"s:opaque-r6-ms1\"",
+          "CustomR6Metric10": "maxConcurrentSessions=\"s:opaque-r6-ms2\"",
+          "CustomR6Metric11": "timeoutSession=\"opaque-r6-ts1\"",
+          "CustomR6Metric12": "retryAuth=\"opaque-r6-ra1\"",
+          "CustomR6ProtPayload": "passwordProtected=\"enc:r6-prot-payload\"",
+          "CustomR6Carrier1": "apiKeyDecrypted=r6-dec-1",
+          "CustomR6Carrier2": "secretValueDecrypted=r6-dec-2",
+          "CustomR6Carrier3": "passwordDecrypted=r6-dec-3",
+          "CustomR6Carrier4": "tokenDecrypted=r6-dec-4",
+          "CustomR6Carrier5": "apiKeyDecoded=r6-dec-5",
+          "CustomR6Carrier6": "tokenDecoded=r6-dec-6",
+          "CustomR6Carrier7": "secretValueUnmasked=r6-unm-1",
+          "CustomR6Carrier8": "passwordUnmasked=r6-unm-2",
+          "CustomR6Carrier9": "secretValueSerialized=r6-ser-1",
+          "CustomR6Carrier10": "passwordHashSalted=r6-salt-1",
+          "CustomR6Carrier11": "secretValueDeserialized=r6-deser-1",
+          "CustomR6Carrier12": "passwordHashUnsalted=r6-unsalt-1",
+          "CustomR6Carrier13": "apiKeyUnsealed=r6-unseal-1",
+          "CustomR6Carrier14": "privateKeyUnwrapped=r6-unwrap-1",
+          "CustomR6Carrier15": "passwordUnprotected=r6-unprot-1",
+          "CustomR6Carrier16": "apiKeyCleartext=r6-clear-1",
+          "CustomR6Carrier17": "secretBodies=r6-bodies-1",
+          "CustomR6Carrier18": "apiKeyExported=r6-exp-1",
+          "CustomR6Carrier19": "passwordDumped=r6-dump-1",
+          "CustomR6Plural1": "secretValues=r6-plu-1",
+          "CustomR6Plural2": "passwordHashes=r6-plu-2",
+          "CustomR6Plural3": "apiKeyValues=r6-plu-3",
+          "CustomR6Plural4": "tokenValues=r6-plu-4",
+          "CustomR6Code1": "backupCode=r6-code-1",
+          "CustomR6Code2": "backupCodes=r6-code-2",
+          "CustomR6Code3": "resetCode=r6-code-3",
+          "CustomR6Code4": "confirmationCode=r6-code-4",
+          "CustomR6Code5": "inviteCode=r6-code-5",
+          "CustomR6Code6": "activationCode=r6-code-6",
+          "CustomR6Code7": "unlockCode=r6-code-7",
+          "CustomR6Code8": "challengeCode=r6-code-8",
+          "CustomR6Code9": "oneTimeCode=r6-code-9",
+          "CustomR6Code10": "twoFactorCode=r6-code-10",
+          "CustomR6Code11": "2faCode=r6-code-11",
+          "CustomR6Code12": "backupcode=r6-code-12",
+          "CustomR6Code13": "resetcodes=r6-code-13",
+          "CustomR6Code14": "onetimecodes=r6-code-14",
+          "CustomR6Ver1": "accessTokenRelease2=r6-ver-rel2",
+          "CustomR6Ver2": "accessTokenBuild7=r6-ver-bld7",
+          "CustomR6Ver3": "accessTokenV2Beta=r6-ver-v2beta",
+          "CustomR6Ver4": "accessTokenVer2Final=r6-ver-v2fin",
+          "CustomR6Ver5": "accessTokenVersion2Patch1=r6-ver-v2p1",
+          "CustomR6Ver6": "accessToken_v2beta1=r6-ver-g1",
+          "CustomR6Ver7": "accessToken_ver2final=r6-ver-g2",
+          "CustomR6Ver8": "accessToken_version2patch1=r6-ver-g3",
+          "CustomR6Ver9": "accessToken_v2_0_rc1=r6-ver-g4",
+          "CustomR6Ver10": "accessToken_v2.0-beta.1=r6-ver-g5",
+          "CustomR6Ver11": "accessTokenBld7=r6-ver-g6",
+          "CustomR6Ver12": "accessTokenStable2=r6-ver-g7",
+          "CustomR7TokMetric1": "minToken=\"s:opaque-r7-mint1\"",
+          "CustomR7TokMetric2": "maxCookies=\"s:opaque-r7-mc1\"",
+          "CustomR7TokMetric3": "policyToken=\"s:opaque-r7-pt1\"",
+          "CustomR7TokMetric4": "policyTokens=\"s:opaque-r7-pt2\"",
+          "CustomR7TokMetric5": "totalCookies=\"s:opaque-r7-tc1\"",
+          "CustomR7TokMetric6": "budgetToken=\"s:opaque-r7-bt1\"",
+          "CustomR7TokMetric7": "maxTokenValue=\"s:opaque-r7-mtv1\"",
+          "CustomR7TokMetric8": "maxCookieValue=\"s:opaque-r7-mcv1\"",
+          "CustomR7TokMetric9": "maxTokenValueHash=\"s:opaque-r7-mtvh1\"",
+          "CustomR7TokMetric10": "cookies=\"s:opaque-r7-cks1\"",
+          "CustomR7TokMetric11": "policyCookie=\"s:opaque-r7-pc1\"",
+          "CustomR7TokMetric12": "policyCookies=\"s:opaque-r7-pcs1\"",
+          "CustomR7TokMetric13": "cookiePolicy=\"s:opaque-r7-cp1\"",
+          "CustomR7TokMetric14": "cookiePolicyValue=\"s:opaque-r7-cpv1\"",
+          "CustomR7Payload1": "passwordHmac=r7-hmac-secret",
+          "CustomR7Payload2": "apiKeySerialized=r7-ser-secret",
+          "CustomR7Payload3": "apiKeyEncoded=r7-enc-secret",
+          "CustomR7Payload4": "apiKeyCiphertext=\"opaque-ct-r7-1\"",
+          "CustomR7Payload5": "tokenDecrypted=\"tok-live-r7-1\"",
+          "CustomR7Payload6": "secretValueUnmasked=\"sec-unm-r7-1\"",
+          "CustomR7Payload7": "passwordHash=\"sha256-r7-real\"",
+          "CustomR7Payload8": "tokenDigest=\"dig-r7-real\"",
+          "CustomR7PluralPayload1": "apiKeyCiphertexts=\"enc:r7-plural-ct-1\"",
+          "CustomR7PluralPayload2": "passwordHmacs=\"s:opaque-r7-plural-hmac\"",
+          "CustomR7PluralPayload3": "tokenSignatures=\"s:opaque-r7-plural-sig\"",
+          "CustomR7PluralPayload4": "tokenSigs=\"s:opaque-r7-plural-sigs\"",
+          "CustomR7PluralPayload5": "apiKeyCiphers=\"enc:r7-plural-cipher-1\"",
+          "CustomR7StrictCore1": "password=true",
+          "CustomR7StrictCore2": "apiKey=false",
+          "CustomR7StrictCore3": "secret=true",
+          "CustomR7StrictCore4": "accessToken=false",
+          "CustomR7StrictPin1": "pinCode=123456",
+          "CustomR7StrictPin2": "otpCode=654321",
+          "CustomR7BadNum1": "maxSession=\"1__000\"",
+          "CustomR7BadNum2": "maxSession=\"1_.5\"",
+          "CustomR7BadNum3": "maxSession=\"_1000\"",
+          "CustomR7BadNum4": "maxSession=\"0x123456789\"",
+          "CustomR7BadNum5": "maxSession=\"123456789012345678901\"",
+          "CustomR8Payload1": "apiKeyCleartext=\"real-plain-secret-r8\"",
+          "CustomR8Payload2": "passwordPlaintext=\"real-pt-secret-r8\"",
+          "CustomR8Payload3": "apiKeyClear=\"real-clr-secret-r8\"",
+          "CustomR8Payload4": "secretBodies=\"s:opaque-r8-bodies\"",
+          "CustomR8Payload5": "apiKeyValue=\"real-val-secret-r8\"",
+          "CustomR8Payload6": "secretValue=\"real-sval-secret-r8\"",
+          "CustomR8NonBoolVal1": "apiKeyCleartext=active",
+          "CustomR8NonBoolVal2": "secretBodies=enabled",
+          "CustomR8StrongStatus1": "password=kerberos",
+          "CustomR8StrongStatus2": "apiKey=ntlm",
+          "CustomR8StrongStatus3": "secret=authenticating",
+          "CustomR8StrongStatus4": "accessToken=negotiate",
+          "CustomR8BadNum1": "maxSession=\"0x0123456789abcdef\"",
+          "CustomR8BadNum2": "maxSession=\"0b10101010101010101\"",
+          "CustomR8BadNum3": "maxSession=\"0b2\"",
+          "CustomR8BadNum4": "maxSession=\"0o8\"",
+          "CustomR8BadNum5": "maxSession=\"0o777777777777\"",
+          "CustomR8BadNum6": "maxSession=\"0x10%\"",
+          "CustomR8BadNum7": "maxSession=\"1,00\"",
+          "CustomR8BadNum8": "maxSession=\"1,,000\"",
+          "CustomR8BadNum9": "maxSession=\",100\"",
+          "CustomR8BadNum10": "maxSession=\"1,0000\"",
+          "CustomR8BadNum11": "maxSession=\"1_000,000\"",
+          "CustomR8BadNum12": "maxSession=\"50%%\"",
+          "CustomR8BadNum13": "maxSession=\"1e+\"",
+          "CustomR8BadNum14": "maxSession=\"--1\"",
+          "CustomR8BadNum15": "maxSession=\"1.2.3\"",
+          "CustomR8Payload7": "apiKeyRaw=\"r8-raw-secret-99\"",
+          "CustomR8Payload8": "tokenHex=\"a1b2c3d4e5f60718\"",
+          "CustomR8Payload9": "passwordBase64=\"c2VjcmV0X2I2NF9yOA==\"",
+          "CustomR8StrongStatus5": "password=pausing",
+          "CustomR8StrongStatus6": "apiKey=authorizing",
+          "CustomR10BadHexEd1": "passwordHash=deadbeed",
+          "CustomR10BadHexEd2": "apiKeyEncrypted=feedfeed",
+          "CustomR10BadMixedCase": "userSession=aBcDeFing",
+          "CustomR10BadMixedCase2": "loginSession=AbCdEfGhIng",
+          "CustomR10BadMixedCase3": "userSession=MySecretIng",
+          "CustomR10BadGibberish": "userSession=xkcdqwrtying",
+          "CustomR10BadNoVowel": "loginSession=xqzpting",
+          "CustomR10BadTooLong": "userSession=verylongopaqueprocessing",
+          "CustomR10BadSecretStem": "userSession=mysecreted",
+          "CustomR10BadPassStem": "userSession=passwording",
+          "CustomR10BadTokenStem": "loginSession=tokening",
+          "CustomR10BadSecStem2": "userSession=secreting",
+          "CustomR10BadApiKeyStem": "loginSession=apikeying",
+          "CustomR10BadCookieStem": "userSession=cookieing",
+          "CustomR10BadCipherStem": "loginSession=ciphering",
+          "CustomR10BadNonIng1": "userSession=mysecretpass",
+          "CustomR10BadNonIng2": "loginSession=huntertwo",
+          "CustomR10BadDigitIng": "userSession=saving123",
+          "CustomR10BadSepIng": "userSession=saving-MARK1",
+          "CustomR10BadSepIng2": "loginSession=s:opaque-saving",
+          "CustomR10BadSepIng3": "adminSession=tok_fetching_99",
+          "CustomR10StrongSaving": "password=saving",
+          "CustomR10StrongPub": "apiKey=publishing",
+          "CustomR10StrongFetch": "accessToken=fetching",
+          "CustomR10CarrierSaving": "apiKeyCleartext=saving",
+          "CustomR10CarrierUpload": "passwordRaw=uploading",
+          "x-custom-key": "should-be-stripped-by-key-name",
+          "SafeNote": "Hello DotIsle!",
+          "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
+          "SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
+          "SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
+          "SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+          "SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100; guestSession=guest; anonAuth=anonymous; emptySession=empty; laxAuth=lax; readySession=ready; openSession=open; sessionTimeout: 3600; maxSessions: 10; authRetries: 3",
+          "SafeRound6DerivedFlags": "passwordProtected=true; passwordProtected=false; passwordEncrypted=true; apiKeyEncrypted=false; secretProtected=yes; secretEncrypted=false; sessionProtected=true; sessionEncrypted=false; tokenEncrypted=true; passwordHashed=true; tokenSigned=false; secretMasked=true; apiKeyEncoded=false",
+          "SafeRound6MetricsStatus": "maxActiveSession=100; totalActiveSession=200; totalUserSession=300; maxConcurrentSessions=50; maxSession=3.5; timeoutSession=30; retryAuth=3; sessions=10; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom; userAuth=basic; serverAuth=remote; loginSession=static; adminSession=dynamic; guestSession=readonly; totalSession=infinite",
+          "SafeRound7Flags": "apiKeyEncoded=true; apiKeyEncoded=false; tokenEncoded=true; apiKeyDecoded=true; tokenDecrypted=false; secretValueUnmasked=false; passwordUnmasked=true; apiKeySerialized=true; apiKeyCiphertext=false; passwordHmac=true; passwordHash=true; apiKeyDigest=false; tokenSignatures=true; tokenSignatures=false; tokenSigs=true; apiKeyCiphers=false; passwordHmacs=true",
+          "SafeRound7NumStatus": "maxSession=\"1e3\"; maxSession=\"1E3\"; maxActiveSession=\"2.5e3\"; maxSession=\"2.5e-3\"; maxSession=\"1e+6\"; maxSession=\".5e2\"; maxSession=\"1.e3\"; tokens=\"1e3\"; maxSession=\"1_000\"; maxSession=\"1_000_000\"; maxSession=\"1_000.5\"; maxSession=\"1_000e3\"; maxSession=1700000000000; maxSession=\".5\"; maxSession=\"-.5\"; maxSession=\"+.5\"; maxSession=\"1.\"; maxSession=\"-1.\"; maxSession=\"+1.\"; maxSession=\"10.\"; policyToken=\"strict\"; policyCookies=\"lax\"; maxCookies=50; totalCookies=10; budgetToken=500; minToken=1; maxCookieValue=512; cookies=12; userSession=revoked; basicAuth=allowed; loginSession=completed; proxyAuth=trusted; adminSession=locked; userAuth=forbidden; serverAuth=rejected; userSession=unapproved; basicAuth=prohibited; proxyAuth=exempt; loginSession=bypassed; adminSession=current; userAuth=cleared; serverAuth=reset; activeSession=busy",
+          "SafeRound8ValueCarrierFlags": "apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyValue=false; secretValue=true; apiKeyCiphertexts=false; passwordCiphers=true; passwordHmacs=true; apiKeySignatures=false; tokenSigs=false; tokenPayload=yes; secretData=off; apiKeyRaw=false; passwordRaw=false; passwordPlain=false; apiKeyHex=false; tokenHex=true; passwordBase64=false; apiKeyB64=false; apiKeyText=false; passwordString=false; apiKeyBytes=false",
+          "SafeRound8Numbers": "maxSession=\"0x10\"; maxSession=\"0xFF\"; maxSession=\"0x1000\"; maxSession=\"0xdead_beef\"; maxSession=\"0b1010\"; maxSession=\"0b1111_0000\"; maxSession=\"0o755\"; maxSession=\"0o644\"; maxSession=\"1,000\"; maxSession=\"1,000,000\"; maxSession=\"1,000.5\"; maxSession=\"+1,000\"; maxSession=\"-1,000.25\"; tokens=\"50%\"; tokens=\"99.5%\"; tokens=\"100%\"; tokens=\".5%\"; tokens=\"1,000%\"; tokens=\"1e2%\"",
+          "SafeRound8IngAuthStatus": "userSession=starting; userSession=stopping; userSession=pausing; userSession=resuming; userSession=restarting; userSession=retrying; userSession=updating; loginSession=authenticating; loginSession=authorizing; loginSession=verifying; adminSession=upgrading; userSession=connecting; activeSession=refreshing; loginSession=negotiating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos; proxyAuth=spnego; userAuth=oauth2; basicAuth=oidc; serverAuth=mtls; userAuth=webauthn; serverAuth=passkey; proxyAuth=azuread; userAuth=entra; basicAuth=mutual-tls; userSession=in_progress",
+          "SafeRound10ParticipleStatus": "loginSession=pausing; loginSession=authorizing; userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=Saving; loginSession=PUBLISHING; userSession=indexing; adminSession=archiving; loginSession=deploying; userSession=deploying; loginSession=bypassing; loginSession=Saved; adminSession=PUBLISHED",
+          "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
+        })");
+    writeAll(
+        dir / "clipboard_history.json",
+        R"([
+          {"id":"s1","text":"Normal copied text"},
+          {"id":"s2","text":"key=123; value: \"ok\"; Policy: allow"},
+          {"id":"s3","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"},
+          {"id":"s4","text":"maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\""},
+          {"id":"s5","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
+          {"id":"s6","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"},
+          {"id":"s7","text":"apiKeyEncoded=true; apiKeyCiphertext=false; passwordHmac=true; maxSession=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; userSession=revoked; basicAuth=allowed; serverAuth=rejected"},
+          {"id":"s8","text":"apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyRaw=false; apiKeyHex=false; passwordBase64=false; maxSession=\"0x10\"; maxSession=\"0b1010\"; maxSession=\"1,000\"; tokens=\"50%\"; userSession=starting; userSession=pausing; loginSession=authenticating; loginSession=authorizing; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos"},
+          {"id":"s9","text":"loginSession=pausing; loginSession=authorizing; userSession=saving; loginSession=fetching; adminSession=preparing; loginSession=installing; adminSession=restoring; loginSession=registering; userSession=uploading; adminSession=downloading; loginSession=publishing; userSession=Saving; loginSession=PUBLISHING; userSession=indexing; adminSession=archiving; loginSession=deploying; loginSession=bypassing"},
+          {"id":"l1","text":"login with password=Hunter2!"},
+          {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
+          {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
+          {"id":"l4","text":"Cookie: sid=deadbeef"},
+          {"id":"l5","text":"https://x/cb?access_token=topsecret"},
+          {"id":"l6","text":"OPENAI_API_KEY=sk-1234567890abcdef"},
+          {"id":"l7","text":"password: Hunter2!"},
+          {"id":"l8","text":"api_key: plain-api-secret-123"},
+          {"id":"l9","text":"x-auth-token=hyphen-auth-tok-888"},
+          {"id":"l10","text":"service.api-key: 'dot-hyphen-secret'"},
+          {"id":"l11","text":"x-api-key: sk-xxx"},
+          {"id":"l12","text":"api.secret=\"top\""},
+          {"id":"l13","text":"const accessToken = \"camel-access-T1\"; clientSecret: \"camel-client-T2\"; refreshToken=camel-refresh-T3; secretValue=sec-P5"},
+          {"id":"l14","text":"apiKey: \"clip-camel-apikey-123\""},
+          {"id":"l15","text":"privateKey = \"clip-camel-privkey-222\""},
+          {"id":"l16","text":"userPassword: \"clip-camel-userpwd-333\""},
+          {"id":"l17","text":"dbCredential=clip-camel-dbcred-444"},
+          {"id":"l18","text":"bearerToken: \"clip-camel-bearer-555\""},
+          {"id":"l19","text":"csrfToken=clip-camel-csrf-666"},
+          {"id":"l20","text":"passphrase: \"clip-passphrase-777\""},
+          {"id":"l21","text":"apiKeyHash=clip-drv-apikey-hash; privateKeyValue: \"clip-drv-priv-val\""},
+          {"id":"l22","text":"{\\\"accessToken\\\":\\\"clip-esc-json-tok\\\"}"},
+          {"id":"l23","text":"accessToken = \"a\\\"CLIP_DQ_ESC\""},
+          {"id":"l24","text":"accessTokenV2=clip-ver-tok-v2; passwordhash=clip-unsep-pwdhash"},
+          {"id":"l25","text":"accessToken ||= \"clip-or-assign\"; accessToken += \"clip-plus-assign\""},
+          {"id":"l26","text":"accessToken=a\u000bCLIP_VT_SECRET"},
+          {"id":"l27","text":"accessToken=a\u000cCLIP_FF_SECRET"},
+          {"id":"l28","text":"basicAuth=clipRealBasicCred88"},
+          {"id":"l29","text":"userSession=clip_sess_real_secret"},
+          {"id":"l30","text":"tokenValueHash=clip-r5-chain-1; secretvaluehash=clip-r5-chain-2"},
+          {"id":"l31","text":"activeSession=\"s:opaque-clip-r5\"; enableAuth=\"s:opaque-clip-r5-auth\""},
+          {"id":"l32","text":"accessTokenVersion2=clip-r5-ver2; accessTokenV2_0=clip-r5-v20; apiKeyVersion2Hash=clip-r5-v2h"},
+          {"id":"l33","text":"accessToken = `a\\`CLIP_BT_ESC_R5`"},
+          {"id":"l34","text":"apiKeyEncrypted=clip-r5-enc; authorizationCode=clip-r5-acode; passcode=clip-r5-pcode"},
+          {"id":"l35","text":"accessToken -= \"clip-r5-minus\"; accessToken <<= \"clip-r5-shl\""},
+          {"id":"l36","text":"maxSession=\"s:opaque-clip-r6-m1\"; maxAuth=\"opaque-clip-r6-m2\"; totalSession:\"s:opaque-clip-r6-m3\""},
+          {"id":"l37","text":"apiKeyDecrypted=clip-r6-dec; secretValueUnmasked=clip-r6-unm; passwordHashSalted=clip-r6-salt"},
+          {"id":"l38","text":"secretValues=clip-r6-plu; backupCodes=clip-r6-bcode; unlockCode=clip-r6-ucode"},
+          {"id":"l39","text":"accessTokenRelease2=clip-r6-rel2; accessTokenV2Beta=clip-r6-v2beta; accessTokenVersion2Patch1=clip-r6-v2p1"},
+          {"id":"l40","text":"maxTokens=\"s:opaque-clip-r7-mt\"; minToken=\"s:opaque-clip-r7-mint\"; maxCookies=\"s:opaque-clip-r7-mc\""},
+          {"id":"l41","text":"policyToken=\"s:opaque-clip-r7-pt\"; policyTokens=\"s:opaque-clip-r7-pts\"; totalCookies=\"s:opaque-clip-r7-tc\"; budgetToken=\"s:opaque-clip-r7-bt\""},
+          {"id":"l42","text":"maxTokenValue=\"s:opaque-clip-r7-mtv\"; maxCookieValue=\"s:opaque-clip-r7-mcv\""},
+          {"id":"l43","text":"apiKeyCleartext=\"clip-r8-plain-secret\"; secretBodies=\"s:opaque-clip-r8-bodies\""},
+          {"id":"l44","text":"maxSession=\"0x0123456789abcdef\"; password=kerberos"},
+          {"id":"l45","text":"loginSession=AbCdEfGhIng; userSession=MySecretIng; userSession=saving123"},
+          {"id":"l46","text":"loginSession=s:opaque-saving; adminSession=tok_fetching_99; userSession=verylongopaqueprocessing; loginSession=xqzpting"},
+          {"id":"l47","text":"userSession=passwording; loginSession=tokening; userSession=mysecretpass; loginSession=huntertwo; password=saving; apiKey=authorizing; accessToken=fetching; apiKeyCleartext=saving; passwordRaw=uploading"}
+        ])");
+    ExportOptions opts;
+    opts.includeClipboard = true;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, opts);
+    CHECK(exp.success, "12. DLP export succeeded");
+    const std::vector<std::string> forbidden = {
+        "Hunter2!",
+        "ColonHunter2!",
+        "plain-api-secret-123",
+        "sk-xxx",
+        "CustomDotSecretEq",
+        "api.secret",
+        "hyphen-eq-secret-999",
+        "dot-quoted-pass",
+        "quoted-client-sec",
+        "camel-access-T1",
+        "camel-client-T2",
+        "camel-refresh-T3",
+        "sec-P5",
+        "camel-access-single",
+        "camel-client-single",
+        "camel-refresh-single",
+        "sec-single-P5",
+        "camel-apikey-123",
+        "pascal-apikey-456",
+        "camel-authtok-789",
+        "camel-sesstok-111",
+        "camel-privkey-222",
+        "camel-userpwd-333",
+        "camel-dbcred-444",
+        "camel-bearer-555",
+        "camel-csrf-666",
+        "camel-passphrase-777",
+        "pascal-oauth-888",
+        "drv-apikey-hash-1",
+        "drv-apikey-val-2",
+        "drv-apikey-enc-3",
+        "drv-apikey-b64-4",
+        "drv-apikey-raw-5",
+        "drv-apikey-snake-6",
+        "drv-apikey-upper-7",
+        "drv-priv-val-8",
+        "drv-priv-hash-9",
+        "drv-sign-val-10",
+        "drv-enc-val-11",
+        "drv-acc-val-12",
+        "esc-json-access-1",
+        "esc-json-secret-2",
+        "esc-json-refresh-3",
+        "MARK_DQ_ESC_4",
+        "MARK_SQ_ESC_5",
+        "ver-access-v2",
+        "ver-refresh-v2",
+        "ver-id-v1",
+        "ver-clientsec-v2",
+        "ver-apikey-v2",
+        "ver-secval-v2",
+        "ver-pwdhash-v2",
+        "ver-getpwd-v2",
+        "root-auth-val",
+        "root-sess-val",
+        "root-pass-hash",
+        "unsep-sec-val",
+        "unsep-pwd-hash",
+        "op-or-assign-sec",
+        "op-plus-assign-sec",
+        "MARK_VT_SECRET_8",
+        "MARK_FF_SECRET_9",
+        "b64RealBasicCred99",
+        "sess_real_secret",
+        "r5-chain-1",
+        "r5-chain-2",
+        "r5-chain-3",
+        "r5-chain-4",
+        "r5-chain-5",
+        "r5-chain-6",
+        "r5-chain-7",
+        "r5-chain-8",
+        "r5-chain-9",
+        "r5-chain-10",
+        "r5-chain-11",
+        "r5-chain-12",
+        "r5-chain-13",
+        "r5-chain-14",
+        "r5-chain-15",
+        "r5-chain-16",
+        "r5-chain-17",
+        "opaque-r5-w1",
+        "opaque-r5-w2",
+        "opaque-r5-w3",
+        "opaque-r5-w4",
+        "opaque-r5-w5",
+        "opaque-r5-w6",
+        "opaque-r5-w7",
+        "opaque-r5-w8",
+        "opaque-r5-w9",
+        "opaque-r5-w10",
+        "CustomR5StrongStatus",
+        "r5-ver-1",
+        "r5-ver-2",
+        "r5-ver-3",
+        "r5-ver-4",
+        "r5-ver-5",
+        "r5-ver-dot",
+        "MARK_BT_ESC_R5",
+        "r5-voc-1",
+        "r5-voc-2",
+        "r5-voc-3",
+        "r5-voc-4",
+        "r5-voc-5",
+        "r5-voc-6",
+        "r5-voc-7",
+        "r5-voc-8",
+        "r5-voc-9",
+        "r5-voc-10",
+        "r5-voc-11",
+        "r5-voc-12",
+        "r5-voc-13",
+        "r5-voc-14",
+        "r5-voc-15",
+        "r5-voc-16",
+        "r5-voc-17",
+        "r5-voc-18",
+        "r5-voc-19",
+        "r5-voc-20",
+        "r5-voc-21",
+        "r5-voc-22",
+        "r5-voc-23",
+        "r5-voc-24",
+        "r5-op-minus",
+        "r5-op-mul",
+        "r5-op-shl",
+        "r5-op-mod",
+        "opaque-r6-m1",
+        "opaque-r6-m2",
+        "opaque-r6-m3",
+        "opaque-r6-m4",
+        "opaque-r6-m5",
+        "opaque-r6-tok-list",
+        "opaque-r6-mt1",
+        "opaque-r6-mt2",
+        "opaque-r6-ms1",
+        "opaque-r6-ms2",
+        "opaque-r6-ts1",
+        "opaque-r6-ra1",
+        "r6-prot-payload",
+        "r6-dec-1",
+        "r6-dec-2",
+        "r6-dec-3",
+        "r6-dec-4",
+        "r6-dec-5",
+        "r6-dec-6",
+        "r6-unm-1",
+        "r6-unm-2",
+        "r6-ser-1",
+        "r6-salt-1",
+        "r6-deser-1",
+        "r6-unsalt-1",
+        "r6-unseal-1",
+        "r6-unwrap-1",
+        "r6-unprot-1",
+        "r6-clear-1",
+        "r6-bodies-1",
+        "r6-exp-1",
+        "r6-dump-1",
+        "r6-plu-1",
+        "r6-plu-2",
+        "r6-plu-3",
+        "r6-plu-4",
+        "r6-code-1",
+        "r6-code-2",
+        "r6-code-3",
+        "r6-code-4",
+        "r6-code-5",
+        "r6-code-6",
+        "r6-code-7",
+        "r6-code-8",
+        "r6-code-9",
+        "r6-code-10",
+        "r6-code-11",
+        "r6-code-12",
+        "r6-code-13",
+        "r6-code-14",
+        "r6-ver-rel2",
+        "r6-ver-bld7",
+        "r6-ver-v2beta",
+        "r6-ver-v2fin",
+        "r6-ver-v2p1",
+        "r6-ver-g1",
+        "r6-ver-g2",
+        "r6-ver-g3",
+        "r6-ver-g4",
+        "r6-ver-g5",
+        "r6-ver-g6",
+        "r6-ver-g7",
+        "opaque-clip-r6-m1",
+        "opaque-clip-r6-m2",
+        "opaque-clip-r6-m3",
+        "clip-r6-dec",
+        "clip-r6-unm",
+        "clip-r6-salt",
+        "clip-r6-plu",
+        "clip-r6-bcode",
+        "clip-r6-ucode",
+        "clip-r6-rel2",
+        "clip-r6-v2beta",
+        "clip-r6-v2p1",
+        "clip-camel-apikey-123",
+        "clip-camel-privkey-222",
+        "clip-camel-userpwd-333",
+        "clip-camel-dbcred-444",
+        "clip-camel-bearer-555",
+        "clip-camel-csrf-666",
+        "clip-passphrase-777",
+        "clip-drv-apikey-hash",
+        "clip-drv-priv-val",
+        "clip-esc-json-tok",
+        "CLIP_DQ_ESC",
+        "clip-ver-tok-v2",
+        "clip-unsep-pwdhash",
+        "clip-or-assign",
+        "clip-plus-assign",
+        "CLIP_VT_SECRET",
+        "CLIP_FF_SECRET",
+        "clipRealBasicCred88",
+        "clip_sess_real_secret",
+        "clip-r5-chain-1",
+        "clip-r5-chain-2",
+        "opaque-clip-r5",
+        "opaque-clip-r5-auth",
+        "clip-r5-ver2",
+        "clip-r5-v20",
+        "clip-r5-v2h",
+        "CLIP_BT_ESC_R5",
+        "clip-r5-enc",
+        "clip-r5-acode",
+        "clip-r5-pcode",
+        "clip-r5-minus",
+        "clip-r5-shl",
+        "opaque-r7-mint1",
+        "opaque-r7-mc1",
+        "opaque-r7-pt1",
+        "opaque-r7-pt2",
+        "opaque-r7-tc1",
+        "opaque-r7-bt1",
+        "opaque-r7-mtv1",
+        "opaque-r7-mcv1",
+        "opaque-r7-mtvh1",
+        "opaque-r7-cks1",
+        "opaque-r7-pc1",
+        "opaque-r7-pcs1",
+        "opaque-r7-cp1",
+        "opaque-r7-cpv1",
+        "r7-hmac-secret",
+        "r7-ser-secret",
+        "r7-enc-secret",
+        "opaque-ct-r7-1",
+        "tok-live-r7-1",
+        "sec-unm-r7-1",
+        "sha256-r7-real",
+        "dig-r7-real",
+        "CustomR7StrictCore1",
+        "CustomR7StrictCore2",
+        "CustomR7StrictCore3",
+        "CustomR7StrictCore4",
+        "123456",
+        "654321",
+        "1__000",
+        "1_.5",
+        "_1000",
+        "0x123456789",
+        "123456789012345678901",
+        "real-plain-secret-r8",
+        "real-pt-secret-r8",
+        "real-clr-secret-r8",
+        "opaque-r8-bodies",
+        "real-val-secret-r8",
+        "real-sval-secret-r8",
+        "CustomR8NonBoolVal1",
+        "CustomR8NonBoolVal2",
+        "CustomR8StrongStatus1",
+        "CustomR8StrongStatus2",
+        "CustomR8StrongStatus3",
+        "CustomR8StrongStatus4",
+        "0x0123456789abcdef",
+        "0b10101010101010101",
+        "CustomR8BadNum3",
+        "CustomR8BadNum4",
+        "0o777777777777",
+        "0x10%",
+        "CustomR8BadNum7",
+        "1,,000",
+        ",100",
+        "1,0000",
+        "1_000,000",
+        "50%%",
+        "CustomR8BadNum13",
+        "CustomR8BadNum14",
+        "1.2.3",
+        "r8-raw-secret-99",
+        "a1b2c3d4e5f60718",
+        "c2VjcmV0X2I2NF9yOA==",
+        "CustomR8StrongStatus5",
+        "CustomR8StrongStatus6",
+        "CustomR10BadHexEd1",
+        "CustomR10BadHexEd2",
+        "CustomR10BadMixedCase",
+        "CustomR10BadMixedCase2",
+        "CustomR10BadMixedCase3",
+        "CustomR10BadGibberish",
+        "CustomR10BadNoVowel",
+        "CustomR10BadTooLong",
+        "CustomR10BadSecretStem",
+        "CustomR10BadPassStem",
+        "CustomR10BadTokenStem",
+        "CustomR10BadSecStem2",
+        "CustomR10BadApiKeyStem",
+        "CustomR10BadCookieStem",
+        "CustomR10BadCipherStem",
+        "CustomR10BadNonIng1",
+        "CustomR10BadNonIng2",
+        "CustomR10BadDigitIng",
+        "CustomR10BadSepIng",
+        "CustomR10BadSepIng2",
+        "CustomR10BadSepIng3",
+        "CustomR10StrongSaving",
+        "CustomR10StrongPub",
+        "CustomR10StrongFetch",
+        "CustomR10CarrierSaving",
+        "CustomR10CarrierUpload",
+        "deadbeed",
+        "feedfeed",
+        "aBcDeFing",
+        "AbCdEfGhIng",
+        "MySecretIng",
+        "xkcdqwrtying",
+        "xqzpting",
+        "verylongopaqueprocessing",
+        "mysecreted",
+        "passwording",
+        "tokening",
+        "secreting",
+        "apikeying",
+        "cookieing",
+        "ciphering",
+        "mysecretpass",
+        "huntertwo",
+        "saving123",
+        "saving-MARK1",
+        "s:opaque-saving",
+        "tok_fetching_99",
+        "enc:r7-plural-ct-1",
+        "opaque-r7-plural-hmac",
+        "opaque-r7-plural-sig",
+        "opaque-r7-plural-sigs",
+        "enc:r7-plural-cipher-1",
+        "clip-r8-plain-secret",
+        "opaque-clip-r8-bodies",
+        "opaque-clip-r7-mt",
+        "opaque-clip-r7-mint",
+        "opaque-clip-r7-mc",
+        "opaque-clip-r7-pt",
+        "opaque-clip-r7-pts",
+        "opaque-clip-r7-tc",
+        "opaque-clip-r7-bt",
+        "opaque-clip-r7-mtv",
+        "opaque-clip-r7-mcv",
+        "should-be-stripped-by-key-name",
+        "hyphen-auth-tok-888",
+        "dot-hyphen-secret",
+        "dXNlcjpwYXNz",
+        "secret_token_xyz",
+        "deadbeef",
+        "topsecret",
+        "sk-1234567890abcdef",
+        "sk-proj-abc",
+        "eyJhbGciOiJIUzI1",
+    };
+    for (const auto &secret : forbidden) {
+      CHECK(exp.json.find(secret) == std::string::npos,
+            ("12. secret stripped from export: " + secret).c_str());
+    }
+    CHECK(exp.json.find("Hello DotIsle!") != std::string::npos,
+          "12. safe setting preserved");
+    CHECK(exp.json.find("Policy: allow") != std::string::npos &&
+              exp.json.find("shortcutKey") != std::string::npos &&
+              exp.json.find("tokenCount: 4096") != std::string::npos &&
+              exp.json.find("maxTokenValue: 4096") != std::string::npos &&
+              exp.json.find("maxTokenValueHash") != std::string::npos &&
+              exp.json.find("tokenCountValue: 128") != std::string::npos &&
+              exp.json.find("totalTokenValue: 8192") != std::string::npos &&
+              exp.json.find("cookiePolicyValue") != std::string::npos &&
+              exp.json.find("basicAuth=enabled") != std::string::npos &&
+              exp.json.find("userSession=active") != std::string::npos &&
+              exp.json.find("userSession=required") != std::string::npos &&
+              exp.json.find("proxyAuth: optional") != std::string::npos &&
+              exp.json.find("loginSession=prompt") != std::string::npos &&
+              exp.json.find("basicAuth=default") != std::string::npos &&
+              exp.json.find("userAuth=inherit") != std::string::npos &&
+              exp.json.find("serverAuth=always") != std::string::npos &&
+              exp.json.find("adminSession=never") != std::string::npos &&
+              exp.json.find("enableAuth=true") != std::string::npos &&
+              exp.json.find("activeSession=none") != std::string::npos &&
+              exp.json.find("maxSession=100") != std::string::npos &&
+              exp.json.find("guestSession=guest") != std::string::npos &&
+              exp.json.find("anonAuth=anonymous") != std::string::npos &&
+              exp.json.find("emptySession=empty") != std::string::npos &&
+              exp.json.find("laxAuth=lax") != std::string::npos &&
+              exp.json.find("readySession=ready") != std::string::npos &&
+              exp.json.find("openSession=open") != std::string::npos &&
+              exp.json.find("sessionTimeout: 3600") != std::string::npos &&
+              exp.json.find("maxSessions: 10") != std::string::npos &&
+              exp.json.find("authRetries: 3") != std::string::npos &&
+              exp.json.find("passwordProtected=true") != std::string::npos &&
+              exp.json.find("passwordProtected=false") != std::string::npos &&
+              exp.json.find("passwordEncrypted=true") != std::string::npos &&
+              exp.json.find("apiKeyEncrypted=false") != std::string::npos &&
+              exp.json.find("secretProtected=yes") != std::string::npos &&
+              exp.json.find("secretEncrypted=false") != std::string::npos &&
+              exp.json.find("sessionProtected=true") != std::string::npos &&
+              exp.json.find("sessionEncrypted=false") != std::string::npos &&
+              exp.json.find("tokenEncrypted=true") != std::string::npos &&
+              exp.json.find("passwordHashed=true") != std::string::npos &&
+              exp.json.find("tokenSigned=false") != std::string::npos &&
+              exp.json.find("secretMasked=true") != std::string::npos &&
+              exp.json.find("apiKeyEncoded=false") != std::string::npos &&
+              exp.json.find("maxActiveSession=100") != std::string::npos &&
+              exp.json.find("totalActiveSession=200") != std::string::npos &&
+              exp.json.find("totalUserSession=300") != std::string::npos &&
+              exp.json.find("maxConcurrentSessions=50") != std::string::npos &&
+              exp.json.find("maxSession=3.5") != std::string::npos &&
+              exp.json.find("timeoutSession=30") != std::string::npos &&
+              exp.json.find("retryAuth=3") != std::string::npos &&
+              exp.json.find("sessions=10") != std::string::npos &&
+              exp.json.find("tokens=100") != std::string::npos &&
+              exp.json.find("userSession=valid") != std::string::npos &&
+              exp.json.find("basicAuth=automatic") != std::string::npos &&
+              exp.json.find("proxyAuth=custom") != std::string::npos &&
+              exp.json.find("userAuth=basic") != std::string::npos &&
+              exp.json.find("serverAuth=remote") != std::string::npos &&
+              exp.json.find("loginSession=static") != std::string::npos &&
+              exp.json.find("adminSession=dynamic") != std::string::npos &&
+              exp.json.find("guestSession=readonly") != std::string::npos &&
+              exp.json.find("totalSession=infinite") != std::string::npos &&
+              exp.json.find("apiKeyEncoded=true") != std::string::npos &&
+              exp.json.find("tokenEncoded=true") != std::string::npos &&
+              exp.json.find("apiKeyDecoded=true") != std::string::npos &&
+              exp.json.find("tokenDecrypted=false") != std::string::npos &&
+              exp.json.find("secretValueUnmasked=false") != std::string::npos &&
+              exp.json.find("passwordUnmasked=true") != std::string::npos &&
+              exp.json.find("apiKeySerialized=true") != std::string::npos &&
+              exp.json.find("apiKeyCiphertext=false") != std::string::npos &&
+              exp.json.find("passwordHmac=true") != std::string::npos &&
+              exp.json.find("passwordHash=true") != std::string::npos &&
+              exp.json.find("apiKeyDigest=false") != std::string::npos &&
+              exp.json.find("tokenSignatures=true") != std::string::npos &&
+              exp.json.find("tokenSignatures=false") != std::string::npos &&
+              exp.json.find("tokenSigs=true") != std::string::npos &&
+              exp.json.find("apiKeyCiphers=false") != std::string::npos &&
+              exp.json.find("passwordHmacs=true") != std::string::npos &&
+              exp.json.find("maxTokenValueHash: 4096") != std::string::npos &&
+              exp.json.find("maxCookieValue=512") != std::string::npos &&
+              exp.json.find("maxSession=1700000000000") != std::string::npos &&
+              exp.json.find("userSession=revoked") != std::string::npos &&
+              exp.json.find("basicAuth=allowed") != std::string::npos &&
+              exp.json.find("loginSession=completed") != std::string::npos &&
+              exp.json.find("proxyAuth=trusted") != std::string::npos &&
+              exp.json.find("adminSession=locked") != std::string::npos &&
+              exp.json.find("userAuth=forbidden") != std::string::npos &&
+              exp.json.find("serverAuth=rejected") != std::string::npos &&
+              exp.json.find("userSession=unapproved") != std::string::npos &&
+              exp.json.find("basicAuth=prohibited") != std::string::npos &&
+              exp.json.find("proxyAuth=exempt") != std::string::npos &&
+              exp.json.find("loginSession=bypassed") != std::string::npos &&
+              exp.json.find("adminSession=current") != std::string::npos &&
+              exp.json.find("userAuth=cleared") != std::string::npos &&
+              exp.json.find("serverAuth=reset") != std::string::npos &&
+              exp.json.find("activeSession=busy") != std::string::npos &&
+              exp.json.find("apiKeyCleartext=false") != std::string::npos &&
+              exp.json.find("passwordPlaintext=false") != std::string::npos &&
+              exp.json.find("apiKeyClear=false") != std::string::npos &&
+              exp.json.find("secretBodies=false") != std::string::npos &&
+              exp.json.find("apiKeyValue=false") != std::string::npos &&
+              exp.json.find("secretValue=true") != std::string::npos &&
+              exp.json.find("apiKeyCiphertexts=false") != std::string::npos &&
+              exp.json.find("passwordCiphers=true") != std::string::npos &&
+              exp.json.find("apiKeySignatures=false") != std::string::npos &&
+              exp.json.find("tokenSigs=false") != std::string::npos &&
+              exp.json.find("apiKeyRaw=false") != std::string::npos &&
+              exp.json.find("passwordRaw=false") != std::string::npos &&
+              exp.json.find("passwordPlain=false") != std::string::npos &&
+              exp.json.find("apiKeyHex=false") != std::string::npos &&
+              exp.json.find("tokenHex=true") != std::string::npos &&
+              exp.json.find("passwordBase64=false") != std::string::npos &&
+              exp.json.find("apiKeyB64=false") != std::string::npos &&
+              exp.json.find("apiKeyText=false") != std::string::npos &&
+              exp.json.find("passwordString=false") != std::string::npos &&
+              exp.json.find("apiKeyBytes=false") != std::string::npos &&
+              exp.json.find("0xdead_beef") != std::string::npos &&
+              exp.json.find("0b1111_0000") != std::string::npos &&
+              exp.json.find("0o755") != std::string::npos &&
+              exp.json.find("1,000,000") != std::string::npos &&
+              exp.json.find("-1,000.25") != std::string::npos &&
+              exp.json.find("99.5%") != std::string::npos &&
+              exp.json.find("1,000%") != std::string::npos &&
+              exp.json.find("userSession=starting") != std::string::npos &&
+              exp.json.find("userSession=stopping") != std::string::npos &&
+              exp.json.find("userSession=pausing") != std::string::npos &&
+              exp.json.find("userSession=resuming") != std::string::npos &&
+              exp.json.find("userSession=restarting") != std::string::npos &&
+              exp.json.find("userSession=retrying") != std::string::npos &&
+              exp.json.find("userSession=updating") != std::string::npos &&
+              exp.json.find("loginSession=authenticating") != std::string::npos &&
+              exp.json.find("loginSession=authorizing") != std::string::npos &&
+              exp.json.find("loginSession=verifying") != std::string::npos &&
+              exp.json.find("adminSession=upgrading") != std::string::npos &&
+              exp.json.find("proxyAuth=negotiate") != std::string::npos &&
+              exp.json.find("userAuth=ntlm") != std::string::npos &&
+              exp.json.find("basicAuth=digest") != std::string::npos &&
+              exp.json.find("serverAuth=kerberos") != std::string::npos &&
+              exp.json.find("basicAuth=mutual-tls") != std::string::npos &&
+              exp.json.find("userSession=in_progress") != std::string::npos &&
+              exp.json.find("loginSession=pausing") != std::string::npos &&
+              exp.json.find("loginSession=authorizing") != std::string::npos &&
+              exp.json.find("userSession=saving") != std::string::npos &&
+              exp.json.find("loginSession=fetching") != std::string::npos &&
+              exp.json.find("adminSession=preparing") != std::string::npos &&
+              exp.json.find("loginSession=installing") != std::string::npos &&
+              exp.json.find("adminSession=restoring") != std::string::npos &&
+              exp.json.find("loginSession=registering") != std::string::npos &&
+              exp.json.find("userSession=uploading") != std::string::npos &&
+              exp.json.find("adminSession=downloading") != std::string::npos &&
+              exp.json.find("loginSession=publishing") != std::string::npos &&
+              exp.json.find("userSession=Saving") != std::string::npos &&
+              exp.json.find("loginSession=PUBLISHING") != std::string::npos &&
+              exp.json.find("userSession=indexing") != std::string::npos &&
+              exp.json.find("adminSession=archiving") != std::string::npos &&
+              exp.json.find("loginSession=deploying") != std::string::npos &&
+              exp.json.find("userSession=deploying") != std::string::npos &&
+              exp.json.find("loginSession=bypassing") != std::string::npos &&
+              exp.json.find("loginSession=Saved") != std::string::npos &&
+              exp.json.find("adminSession=PUBLISHED") != std::string::npos &&
+              exp.json.find("cred-ref-001") != std::string::npos &&
+              exp.json.find("tokenizer") != std::string::npos &&
+              exp.json.find("releaseNotes") != std::string::npos,
+          "12. non-sensitive settings preserved without false positives");
+    CHECK(exp.json.find("Normal copied text") != std::string::npos &&
+              exp.json.find("\"s2\"") != std::string::npos &&
+              exp.json.find("\"s3\"") != std::string::npos &&
+              exp.json.find("\"s4\"") != std::string::npos &&
+              exp.json.find("\"s5\"") != std::string::npos &&
+              exp.json.find("\"s6\"") != std::string::npos &&
+              exp.json.find("\"s7\"") != std::string::npos &&
+              exp.json.find("\"s8\"") != std::string::npos &&
+              exp.json.find("\"s9\"") != std::string::npos,
+          "12. safe clipboard entries preserved without false positives");
+    CHECK(exp.json.find("\"l1\"") == std::string::npos &&
+              exp.json.find("\"l6\"") == std::string::npos &&
+              exp.json.find("\"l7\"") == std::string::npos &&
+              exp.json.find("\"l8\"") == std::string::npos &&
+              exp.json.find("\"l9\"") == std::string::npos &&
+              exp.json.find("\"l10\"") == std::string::npos &&
+              exp.json.find("\"l11\"") == std::string::npos &&
+              exp.json.find("\"l12\"") == std::string::npos &&
+              exp.json.find("\"l13\"") == std::string::npos &&
+              exp.json.find("\"l14\"") == std::string::npos &&
+              exp.json.find("\"l15\"") == std::string::npos &&
+              exp.json.find("\"l16\"") == std::string::npos &&
+              exp.json.find("\"l17\"") == std::string::npos &&
+              exp.json.find("\"l18\"") == std::string::npos &&
+              exp.json.find("\"l19\"") == std::string::npos &&
+              exp.json.find("\"l20\"") == std::string::npos &&
+              exp.json.find("\"l21\"") == std::string::npos &&
+              exp.json.find("\"l22\"") == std::string::npos &&
+              exp.json.find("\"l23\"") == std::string::npos &&
+              exp.json.find("\"l24\"") == std::string::npos &&
+              exp.json.find("\"l25\"") == std::string::npos &&
+              exp.json.find("\"l26\"") == std::string::npos &&
+              exp.json.find("\"l27\"") == std::string::npos &&
+              exp.json.find("\"l28\"") == std::string::npos &&
+              exp.json.find("\"l29\"") == std::string::npos &&
+              exp.json.find("\"l45\"") == std::string::npos &&
+              exp.json.find("\"l46\"") == std::string::npos &&
+              exp.json.find("\"l47\"") == std::string::npos,
+          "12. sensitive clipboard entries dropped completely");
+    fs::remove_all(dir);
+  }
+
+  // 13. 真实模型白名单（AiQuotaSources.site/agent、CalendarSources.kind/username）与 mail-account.dpapi
+  {
+    fs::path dir = makeTempDir("real_model_allowlist");
+    writeAll(
+        dir / "settings.json",
+        R"({
+          "SettingsTheme": "Dark",
+          "AiQuotaSources": [
+            {"id":"q1","provider":"claude","site":"https://claude.ai","agent":"claude-code","enabled":true,"cookie":"secret-cookie","apiKey":"sk-secret"}
+          ],
+          "CalendarSources": [
+            {"id":"c1","kind":"caldav","name":"Work","url":"https://cal.example.com/dav","username":"alice@example.com","enabled":true,"password":"cal-secret"}
+          ]
+        })");
+    writeAll(dir / "mail-account.dpapi", "DPAPI_BLOB_SECRET_BYTES");
+    ExportOptions opts;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, opts);
+    CHECK(exp.success, "13. real model export succeeded");
+    CHECK(exp.json.find("https://claude.ai") != std::string::npos &&
+              exp.json.find("claude-code") != std::string::npos,
+          "13. AiQuotaSources site and agent preserved");
+    CHECK(exp.json.find("caldav") != std::string::npos &&
+              exp.json.find("alice@example.com") != std::string::npos,
+          "13. CalendarSources kind and username preserved");
+    CHECK(exp.json.find("secret-cookie") == std::string::npos &&
+              exp.json.find("sk-secret") == std::string::npos &&
+              exp.json.find("cal-secret") == std::string::npos &&
+              exp.json.find("DPAPI_BLOB_SECRET_BYTES") == std::string::npos,
+          "13. credentials and DPAPI bytes stripped");
+    bool hasMailHint = false;
+    for (const auto &h : exp.reenterCredentials) {
+      if (h.id == "mail_auth_code")
+        hasMailHint = true;
+    }
+    CHECK(hasMailHint,
+          "13. mail-account.dpapi presence triggered mail_auth_code hint");
+    fs::remove_all(dir);
+  }
+
+  // 14. 事务日志严格 Schema 校验与 Fail-Closed 崩溃恢复
+  {
+    // 14a. 截断损坏的 journal 必须 fail-closed：不删除 backupDir，返回 recovered=false 且有 error
+    fs::path dir = makeTempDir("corrupt_journal");
+    writeAll(dir / "settings.json", R"({"SettingsTheme":"Light"})");
+    writeAll(dir / ".dotisle-migration-backup" / "bak-0.bak",
+             R"({"SettingsTheme":"OriginalSafe"})");
+    writeAll(dir / ".dotisle-migration-journal.json", "{truncated json");
+
+    RecoveryResult rec = recoverPendingBackupTransaction(dir);
+    CHECK(!rec.recovered && !rec.error.ok(),
+          "14a. truncated journal fails closed with error");
+    CHECK(fs::exists(dir / ".dotisle-migration-journal.json"),
+          "14a. truncated journal preserved for manual inspection");
+    CHECK(fs::exists(dir / ".dotisle-migration-backup" / "bak-0.bak"),
+          "14a. backupDir preserved on corrupt journal");
+    // 在存在损坏 journal 时，导入必须中止而非覆盖
+    ImportResult imp = importConfigBackupBytes(dir, R"({"version":1})");
+    CHECK(!imp.success,
+          "14a. import aborts when pending journal recovery fails");
+    fs::remove_all(dir);
+
+    // 14b. 未知 version / 未知 state / 越权路径 innocent.txt 必须拒绝，不得删除 innocent.txt
+    fs::path dir2 = makeTempDir("malicious_journal");
+    writeAll(dir2 / "innocent.txt", "DO NOT DELETE");
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        R"({"version":999,"state":"committing","files":[{"relativePath":"innocent.txt","existedBefore":false,"backupName":"","stagingName":"stage-0.bin"}]})");
+    RecoveryResult rec2 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec2.recovered && !rec2.error.ok(),
+          "14b. unsupported journal version rejected");
+    CHECK(fs::exists(dir2 / "innocent.txt"),
+          "14b. innocent.txt untouched on bad version");
+
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        R"({"version":1,"state":"something-new","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","stagingName":"stage-0.bin"}]})");
+    RecoveryResult rec3 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec3.recovered && !rec3.error.ok(),
+          "14b. unknown journal state rejected");
+
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        R"({"version":1,"state":"committing","files":[{"relativePath":"innocent.txt","existedBefore":false,"backupName":"","stagingName":"stage-0.bin"}]})");
+    RecoveryResult rec4 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec4.recovered && !rec4.error.ok(),
+          "14b. unauthorized relativePath innocent.txt rejected");
+    CHECK(fs::exists(dir2 / "innocent.txt"),
+          "14b. innocent.txt NOT deleted by malicious journal");
+
+    // 14c. 恶意 journal 伪造 existedBefore=false 指向真实 settings.json（缺失 stage / 假 stage 哈希不符 / 编号错配）
+    const std::string realSettings = R"({"SettingsTheme":"RealUserConfig"})";
+    writeAll(dir2 / "settings.json", realSettings);
+    // Case 1: 缺失 stage-0.bin
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":")") +
+            sha256Hex("fake-stage") + R"("}]})");
+    RecoveryResult rec5 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec5.recovered && !rec5.error.ok(),
+          "14c. malicious journal missing stage-0.bin rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json NOT deleted when stage-0.bin missing");
+
+    // Case 2: stage-0.bin 存在且与 stagingSha256 匹配，但与真实 settings.json 内容不符
+    const std::string fakeStage = R"({"SettingsTheme":"AttackerStage"})";
+    writeAll(dir2 / ".dotisle-migration-staging" / "stage-0.bin", fakeStage);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":")") +
+            sha256Hex(fakeStage) + R"("}]})");
+    RecoveryResult rec6 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec6.recovered && !rec6.error.ok(),
+          "14c. forged existedBefore=false with mismatched target hash rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved when target hash != staging hash");
+
+    // Case 3: stage-0.bin 哈希被篡改
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":")") +
+            sha256Hex("wrong-hash") + R"("}]})");
+    RecoveryResult rec7 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec7.recovered && !rec7.error.ok(),
+          "14c. stage hash mismatch rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on stage hash mismatch");
+
+    // Case 4: 条目编号与文件名错配（index 0 指向 stage-1.bin）
+    writeAll(dir2 / ".dotisle-migration-staging" / "stage-1.bin", realSettings);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-1.bin","stagingSha256":")") +
+            sha256Hex(realSettings) + R"("}]})");
+    RecoveryResult rec8 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec8.recovered && !rec8.error.ok(),
+          "14c. index/filename mismatch (stage-1.bin at index 0) rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on index mismatch");
+
+    // Case 5: existedBefore=true 但 bak-0.bak 哈希不符（必须 fail-closed 保留现场与真实配置）
+    const std::string tamperedBak = R"({"SettingsTheme":"TamperedBackup"})";
+    writeAll(dir2 / ".dotisle-migration-backup" / "bak-0.bak", tamperedBak);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":true,"backupName":"bak-0.bak","backupSha256":")") +
+            sha256Hex("expected-other-bak") +
+            R"(","stagingName":"stage-0.bin","stagingSha256":")" +
+            sha256Hex(fakeStage) + R"("}]})");
+    RecoveryResult rec9 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec9.recovered && rec9.error.code == "BACKUP_HASH_MISMATCH",
+          "14c. bak-0.bak hash mismatch rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on bak hash mismatch");
+    CHECK(fs::exists(dir2 / ".dotisle-migration-journal.json") &&
+              fs::exists(dir2 / ".dotisle-migration-backup" / "bak-0.bak"),
+          "14c. journal and backup artifacts preserved on bak hash mismatch");
+
+    // Case 6: existedBefore=true 但 bak 编号错配（index 0 指向 bak-1.bak）
+    writeAll(dir2 / ".dotisle-migration-backup" / "bak-1.bak", tamperedBak);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":true,"backupName":"bak-1.bak","backupSha256":")") +
+            sha256Hex(tamperedBak) +
+            R"(","stagingName":"stage-0.bin","stagingSha256":")" +
+            sha256Hex(fakeStage) + R"("}]})");
+    RecoveryResult rec10 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec10.recovered && !rec10.error.ok(),
+          "14c. bak index/filename mismatch (bak-1.bak at index 0) rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on bak index mismatch");
+
+    fs::remove_all(dir2);
+  }
+
+  // 15. 符号链接与硬链接路径逃逸防护（目录符号链接 + 硬链接）
+  {
+#ifndef _WIN32
+    fs::path outsideDir = makeTempDir("symlink_outside");
+    fs::path srcDir = makeTempDir("symlink_src");
+    fs::path dstDir = makeTempDir("symlink_dst");
+    writeAll(srcDir / "settings.json", R"({"SettingsTheme":"Dark"})");
+    writeAll(srcDir / "clipboard_images" / "ok.png",
+             std::string_view("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 16));
+    ExportOptions expOpts;
+    expOpts.includeClipboard = true;
+    expOpts.includeClipboardImages = true;
+    ExportResult exp =
+        exportConfigBackupWithOptions(srcDir, {}, nullptr, expOpts);
+    CHECK(exp.success, "15. prepared valid clipboard backup");
+
+    // 预置 dataDir/clipboard_images 为指向 outsideDir 的符号链接
+    std::error_code ec;
+    fs::create_directory_symlink(outsideDir, dstDir / "clipboard_images", ec);
+    if (!ec) {
+      ImportResult imp = importConfigBackupBytes(dstDir, exp.json);
+      CHECK(!imp.success,
+            "15. import rejected symlinked clipboard_images directory");
+      CHECK(!fs::exists(outsideDir / "ok.png"),
+            "15. no file written outside dataDir via symlinked clipboard_images");
+    }
+
+    // 硬链接导出防护：指向外部文件的硬链接不应被导出
+    fs::path hlDir = makeTempDir("hardlink_src");
+    writeAll(hlDir / "settings.json", R"({"SettingsTheme":"Dark"})");
+    fs::create_directories(hlDir / "clipboard_images");
+    writeAll(outsideDir / "secret.png",
+             std::string_view("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRSECRET", 22));
+    fs::create_hard_link(outsideDir / "secret.png",
+                         hlDir / "clipboard_images" / "linked.png", ec);
+    if (!ec) {
+      ExportResult hlExp =
+          exportConfigBackupWithOptions(hlDir, {}, nullptr, expOpts);
+      CHECK(hlExp.success, "15. export with hardlinked image succeeded safely");
+      CHECK(hlExp.json.find("linked.png") == std::string::npos,
+            "15. hardlinked clipboard image skipped during export");
+    }
+    fs::remove_all(outsideDir);
+    fs::remove_all(srcDir);
+    fs::remove_all(dstDir);
+    fs::remove_all(hlDir);
+#endif
+  }
+
+  // 16. 导入端越界归一化
+  {
+    fs::path dir = makeTempDir("type_norm");
+    writeAll(dir / "settings.json",
+             R"({"SettingsTheme":"Dark","CompactWidth":99999,"Language":"xx"})");
+    ExportOptions expOpts;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, expOpts);
+    CHECK(exp.success, "16. export out-of-range settings succeeded");
+
+    fs::path dstDir = makeTempDir("type_norm_dst");
+    ImportResult imp = importConfigBackupBytes(dstDir, exp.json);
+    CHECK(imp.success,
+          "16. import out-of-range settings succeeded with normalization");
+    std::string written = readAll(dstDir / "settings.json");
+    CHECK(written.find("\"CompactWidth\": 420") != std::string::npos ||
+              written.find("\"CompactWidth\":420") != std::string::npos,
+          "16. CompactWidth clamped to 420");
+    CHECK(written.find("\"zh-CN\"") != std::string::npos,
+          "16. unknown Language normalized to zh-CN");
+    fs::remove_all(dir);
+    fs::remove_all(dstDir);
+  }
+
+  // 17. 空文件、>16 MiB、不可读文件场景下的备份读取与回滚安全（绝不吞错删除原文件）
+  {
+    fs::path srcDir = makeTempDir("rb_edge_src");
+    writeAll(srcDir / "settings.json",
+             R"({"SettingsTheme":"Dark","CompactWidth":300})");
+    writeAll(srcDir / "preferences.json", R"({"schema":3,"dark":true})");
+    ExportOptions expOpts;
+    ExportResult exp = exportConfigBackupWithOptions(srcDir, {}, nullptr, expOpts);
+    CHECK(exp.success, "17. prepared valid 2-file backup");
+
+    // 17a. 原 settings.json 为 0 字节空文件：导入第 2 个文件注入失败，回滚后原 0 字节文件必须完整保留
+    fs::path emptyDir = makeTempDir("rb_empty");
+    writeAll(emptyDir / "settings.json", "");
+    writeAll(emptyDir / "preferences.json", R"({"schema":3,"dark":false})");
+    ImportResult emptyImp =
+        importConfigBackupBytes(emptyDir, exp.json, /*failAfterFileIndex=*/1);
+    CHECK(!emptyImp.success && emptyImp.transactionRolledBack,
+          "17a. empty settings.json mid-transaction failure rolled back cleanly");
+    CHECK(fs::exists(emptyDir / "settings.json") &&
+              fs::file_size(emptyDir / "settings.json") == 0,
+          "17a. original 0-byte settings.json preserved (NOT deleted!)");
+    CHECK(readAll(emptyDir / "preferences.json") ==
+              R"({"schema":3,"dark":false})",
+          "17a. original preferences.json preserved");
+    fs::remove_all(emptyDir);
+
+    // 17b. 原 settings.json 超过 16 MiB：Phase 1 备份读取失败必须中止导入并保留原文件
+    fs::path bigDir = makeTempDir("rb_oversized");
+    std::string bigPayload(kMaxBackupBytes + 64, 'A');
+    writeAll(bigDir / "settings.json", bigPayload);
+    ImportResult bigImp = importConfigBackupBytes(bigDir, exp.json);
+    CHECK(!bigImp.success && bigImp.error.code == "FILE_TOO_LARGE",
+          "17b. oversized (>16 MiB) existing settings.json aborts import");
+    CHECK(fs::exists(bigDir / "settings.json") &&
+              fs::file_size(bigDir / "settings.json") == bigPayload.size(),
+          "17b. oversized original settings.json untouched");
+    fs::remove_all(bigDir);
+
+#ifndef _WIN32
+    // 17c. 原 settings.json 不可读（chmod 000）：Phase 1 必须中止导入且绝不按不存在处理
+    if (::geteuid() != 0) {
+      fs::path unreadableDir = makeTempDir("rb_unreadable");
+      writeAll(unreadableDir / "settings.json", R"({"SettingsTheme":"Keep"})");
+      std::error_code pEc;
+      fs::permissions(unreadableDir / "settings.json", fs::perms::none,
+                      fs::perm_options::replace, pEc);
+      if (!pEc) {
+        ImportResult uImp =
+            importConfigBackupBytes(unreadableDir, exp.json, /*failAfterFileIndex=*/1);
+        CHECK(!uImp.success && !uImp.transactionRolledBack,
+              "17c. unreadable existing settings.json aborts Phase 1");
+        fs::permissions(unreadableDir / "settings.json",
+                        fs::perms::owner_read | fs::perms::owner_write,
+                        fs::perm_options::replace, pEc);
+        CHECK(readAll(unreadableDir / "settings.json") ==
+                  R"({"SettingsTheme":"Keep"})",
+              "17c. unreadable original settings.json preserved intact");
+      }
+      fs::remove_all(unreadableDir);
+    }
+#endif
+    fs::remove_all(srcDir);
+  }
+
+  // 18. 1 MiB 对抗输入无 ReDoS 线性扫描性能断言
+  {
+    fs::path perfDir = makeTempDir("dlp_1mib_perf");
+    std::string chunk =
+        "maxActiveSession=1_000_000; apiKeyEncoded=false; userSession=completed; "
+        "accessTokenV2Beta1=ok; releaseNotes=v2.0-beta.1; ";
+    std::string bigSafe;
+    bigSafe.reserve(1024 * 1024 + chunk.size());
+    while (bigSafe.size() < 1024 * 1024) {
+      bigSafe += chunk;
+    }
+    writeAll(perfDir / "settings.json",
+             std::string("{\"SettingsTheme\":\"Dark\",\"SafeBlob\":\"") +
+                 bigSafe + "\"}");
+    const auto t0 = std::chrono::steady_clock::now();
+    ExportResult perfExp = exportConfigBackup(perfDir);
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0)
+            .count();
+    CHECK(perfExp.success, "18. 1 MiB adversarial DLP export succeeds");
+    CHECK(elapsedMs < 5000,
+          "18. 1 MiB adversarial DLP export completes linearly (<5000 ms)");
+    fs::remove_all(perfDir);
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 6 test suites passed.\n");
+    std::printf("[PASS] config_backup_test: all 18 test suites passed.\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",
