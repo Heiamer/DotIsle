@@ -1542,27 +1542,241 @@ bool validateCalendarUrl(std::string_view url, std::string* errorOut) {
     return true;
 }
 
-std::string resolveRedirectUrl(const ParsedUrl& current, std::string_view location) {
-    std::string loc = trimAscii(location);
-    if (loc.empty()) return {};
-    if (loc.find("://") != std::string::npos) return loc;
+namespace {
 
-    std::string hostPort = current.isIpv6Literal ? ("[" + current.host + "]") : current.host;
+struct UriReferenceParts {
+    bool hasScheme = false;
+    std::string scheme;
+    bool hasAuthority = false;
+    std::string authority;
+    std::string path;
+    bool hasQuery = false;
+    std::string query;
+    bool hasFragment = false;
+    std::string fragment;
+};
+
+constexpr bool isUriSchemeFirstChar(char ch) noexcept {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+constexpr bool isUriSchemeChar(char ch) noexcept {
+    return isUriSchemeFirstChar(ch) || (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.';
+}
+
+UriReferenceParts parseUriReference(std::string_view ref) {
+    UriReferenceParts parts;
+    std::string_view rest = ref;
+
+    // 1. 提取 fragment (#...)
+    if (const size_t hashPos = rest.find('#'); hashPos != std::string_view::npos) {
+        parts.hasFragment = true;
+        parts.fragment = std::string(rest.substr(hashPos + 1));
+        rest = rest.substr(0, hashPos);
+    }
+
+    // 2. 仅当首字符为 ALPHA 且冒号前全为合法 scheme 字符时，才识别为 scheme:
+    if (!rest.empty() && isUriSchemeFirstChar(rest[0])) {
+        size_t i = 1;
+        while (i < rest.size() && isUriSchemeChar(rest[i])) {
+            ++i;
+        }
+        if (i < rest.size() && rest[i] == ':') {
+            parts.hasScheme = true;
+            parts.scheme = std::string(rest.substr(0, i));
+            rest = rest.substr(i + 1);
+        }
+    }
+
+    // 3. 提取 query (?...)
+    if (const size_t qPos = rest.find('?'); qPos != std::string_view::npos) {
+        parts.hasQuery = true;
+        parts.query = std::string(rest.substr(qPos + 1));
+        rest = rest.substr(0, qPos);
+    }
+
+    // 4. 提取 authority (//...) 与 path
+    if (rest.starts_with("//")) {
+        parts.hasAuthority = true;
+        rest = rest.substr(2);
+        if (const size_t slashPos = rest.find('/'); slashPos != std::string_view::npos) {
+            parts.authority = std::string(rest.substr(0, slashPos));
+            parts.path = std::string(rest.substr(slashPos));
+        } else {
+            parts.authority = std::string(rest);
+            parts.path.clear();
+        }
+    } else {
+        parts.path = std::string(rest);
+    }
+
+    return parts;
+}
+
+// RFC 3986 Section 5.2.3: Merge Paths
+std::string mergeUriPaths(bool baseHasAuthority, std::string_view basePath, std::string_view refPath) {
+    if (baseHasAuthority && basePath.empty()) {
+        std::string merged;
+        merged.reserve(1 + refPath.size());
+        merged.push_back('/');
+        merged.append(refPath);
+        return merged;
+    }
+    const size_t lastSlash = basePath.rfind('/');
+    if (lastSlash == std::string_view::npos) {
+        return std::string(refPath);
+    }
+    std::string merged;
+    merged.reserve(lastSlash + 1 + refPath.size());
+    merged.append(basePath.substr(0, lastSlash + 1));
+    merged.append(refPath);
+    return merged;
+}
+
+// RFC 3986 Section 5.2.4: Remove Dot Segments
+std::string removeDotSegments(std::string_view inputPath) {
+    std::string in(inputPath);
+    std::string out;
+    out.reserve(in.size());
+
+    while (!in.empty()) {
+        if (in.starts_with("../")) {
+            in.erase(0, 3);
+        } else if (in.starts_with("./")) {
+            in.erase(0, 2);
+        } else if (in.starts_with("/./")) {
+            in.replace(0, 3, "/");
+        } else if (in == "/.") {
+            in = "/";
+        } else if (in.starts_with("/../")) {
+            in.replace(0, 4, "/");
+            if (!out.empty()) {
+                if (const size_t slash = out.rfind('/'); slash != std::string::npos) {
+                    out.resize(slash);
+                } else {
+                    out.clear();
+                }
+            }
+        } else if (in == "/..") {
+            in = "/";
+            if (!out.empty()) {
+                if (const size_t slash = out.rfind('/'); slash != std::string::npos) {
+                    out.resize(slash);
+                } else {
+                    out.clear();
+                }
+            }
+        } else if (in == "." || in == "..") {
+            in.clear();
+        } else {
+            const size_t segEnd = in.find('/', in[0] == '/' ? 1 : 0);
+            if (segEnd == std::string::npos) {
+                out.append(in);
+                in.clear();
+            } else {
+                out.append(in, 0, segEnd);
+                in.erase(0, segEnd);
+            }
+        }
+    }
+
+    return out;
+}
+
+} // namespace
+
+std::string resolveRedirectUrl(const ParsedUrl& current, std::string_view location) {
+    const std::string loc = trimAscii(location);
+    if (loc.empty()) return {};
+
+    // 拆分基址组件（Base URI）
+    UriReferenceParts base;
+    base.hasScheme = !current.scheme.empty();
+    base.scheme = current.scheme;
+    base.hasAuthority = true;
+    base.authority = current.isIpv6Literal ? ("[" + current.host + "]") : current.host;
     if (current.port != 443) {
-        hostPort += ":" + std::to_string(current.port);
+        base.authority += ":" + std::to_string(current.port);
     }
-    if (loc.starts_with("//")) {
-        return current.scheme + ":" + loc;
+    std::string_view baseRest = current.pathAndQuery;
+    if (const size_t hashPos = baseRest.find('#'); hashPos != std::string_view::npos) {
+        baseRest = baseRest.substr(0, hashPos);
     }
-    if (loc.front() == '/') {
-        return current.scheme + "://" + hostPort + loc;
+    if (const size_t qPos = baseRest.find('?'); qPos != std::string_view::npos) {
+        base.path = std::string(baseRest.substr(0, qPos));
+        base.hasQuery = true;
+        base.query = std::string(baseRest.substr(qPos + 1));
+    } else {
+        base.path = std::string(baseRest);
     }
-    std::string basePath = current.pathAndQuery;
-    if (auto q = basePath.find('?'); q != std::string::npos) basePath.resize(q);
-    auto slash = basePath.rfind('/');
-    if (slash != std::string::npos) basePath.resize(slash + 1);
-    else basePath = "/";
-    return current.scheme + "://" + hostPort + basePath + loc;
+
+    // RFC 3986 Section 5.2.2: Transform References（按 scheme: / // / / / ? / 空分派并合并规范化）
+    const UriReferenceParts ref = parseUriReference(loc);
+    UriReferenceParts target;
+
+    if (ref.hasScheme) {
+        target.hasScheme = true;
+        target.scheme = ref.scheme;
+        target.hasAuthority = ref.hasAuthority;
+        target.authority = ref.authority;
+        target.path = removeDotSegments(ref.path);
+        target.hasQuery = ref.hasQuery;
+        target.query = ref.query;
+    } else {
+        if (ref.hasAuthority) {
+            target.hasAuthority = true;
+            target.authority = ref.authority;
+            target.path = removeDotSegments(ref.path);
+            target.hasQuery = ref.hasQuery;
+            target.query = ref.query;
+        } else {
+            if (ref.path.empty()) {
+                target.path = base.path;
+                if (ref.hasQuery) {
+                    target.hasQuery = true;
+                    target.query = ref.query;
+                } else {
+                    target.hasQuery = base.hasQuery;
+                    target.query = base.query;
+                }
+            } else {
+                if (ref.path.front() == '/') {
+                    target.path = removeDotSegments(ref.path);
+                } else {
+                    target.path = removeDotSegments(mergeUriPaths(base.hasAuthority, base.path, ref.path));
+                }
+                target.hasQuery = ref.hasQuery;
+                target.query = ref.query;
+            }
+            target.hasAuthority = base.hasAuthority;
+            target.authority = base.authority;
+        }
+        target.hasScheme = base.hasScheme;
+        target.scheme = base.scheme;
+    }
+    target.hasFragment = ref.hasFragment;
+    target.fragment = ref.fragment;
+
+    // RFC 3986 Section 5.3: Component Recomposition
+    std::string result;
+    if (target.hasScheme) {
+        result.append(target.scheme);
+        result.push_back(':');
+    }
+    if (target.hasAuthority) {
+        result.append("//");
+        result.append(target.authority);
+    }
+    result.append(target.path);
+    if (target.hasQuery) {
+        result.push_back('?');
+        result.append(target.query);
+    }
+    if (target.hasFragment) {
+        result.push_back('#');
+        result.append(target.fragment);
+    }
+    return result;
 }
 
 #ifdef _WIN32
