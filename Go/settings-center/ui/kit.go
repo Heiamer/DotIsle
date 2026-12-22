@@ -173,7 +173,7 @@ func Button(c *ui.Context, p *Palette, label string, x, y, w, h float32, text, i
 	if !enabled {
 		e.Background(Col(bgRGB)).Disabled(true).Opacity(.30)
 	} else if !tonal && !p.HighContrast {
-		// ItosEO/COUI-Kit CouiButtonDefaults.primaryColors: 主题强调色 + 对应高对比前景色
+		// ItosEO/COUI-Kit CouiButtonDefaults.primaryColors: 主题强调色 + 纯白字，无硬黑块描边
 		bg := s.Primary
 		fgRGB = s.OnPrimary
 		if e.Hovered() {
