@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
@@ -912,7 +911,7 @@ func (a *App) requestIsland60(name string, value any) (map[string]any, error) {
 	if a.onRequest != nil {
 		return a.onRequest(name, value)
 	}
-	return island.Request(name, value)
+	return a.requestIslandAsync(name, value)
 }
 
 func (a *App) sendIslandApply60(updates []islandNativeUpdate60, quotaSettings map[string]any, sendQuota bool, preFailures []string) ([]string, map[string]bool) {

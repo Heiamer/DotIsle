@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 
-	"dotisle/settings/island"
 	"github.com/egoist/mygo"
 )
 
@@ -17,11 +16,11 @@ func (a *App) command(name string, value any) {
 		a.onCommand(name, value)
 		return
 	}
-	if a.Win == nil {
+	if a.Win == nil && a.onAsyncRequest == nil {
 		return
 	}
 	a.startAsync(func() {
-		reply, err := island.Request(name, value)
+		reply, err := a.requestIslandAsync(name, value)
 		a.applyAsync(func() {
 			if a.applyCommandReply(name, reply, err) {
 				mygo.App.Quit()
