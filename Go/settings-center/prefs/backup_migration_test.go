@@ -491,15 +491,30 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"CustomR6Ver10": "accessToken_v2.0-beta.1=r6-ver-g5",
 		"CustomR6Ver11": "accessTokenBld7=r6-ver-g6",
 		"CustomR6Ver12": "accessTokenStable2=r6-ver-g7",
+		"CustomR7TokMetric1": "minToken=\"s:opaque-r7-mint1\"",
+		"CustomR7TokMetric2": "maxCookies=\"s:opaque-r7-mc1\"",
+		"CustomR7TokMetric3": "policyToken=\"s:opaque-r7-pt1\"",
+		"CustomR7TokMetric4": "policyTokens=\"s:opaque-r7-pt2\"",
+		"CustomR7TokMetric5": "totalCookies=\"s:opaque-r7-tc1\"",
+		"CustomR7TokMetric6": "budgetToken=\"s:opaque-r7-bt1\"",
+		"CustomR7TokMetric7": "maxTokenValue=\"s:opaque-r7-mtv1\"",
+		"CustomR7TokMetric8": "maxCookieValue=\"s:opaque-r7-mcv1\"",
+		"CustomR7TokMetric9": "maxTokenValueHash=\"s:opaque-r7-mtvh1\"",
+		"CustomR7TokMetric10": "cookies=\"s:opaque-r7-cks1\"",
+		"CustomR7Payload1": "passwordHmac=r7-hmac-secret",
+		"CustomR7Payload2": "apiKeySerialized=r7-ser-secret",
+		"CustomR7Payload3": "apiKeyEncoded=r7-enc-secret",
 		"x-custom-key": "should-be-stripped-by-key-name",
 		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿",
 		"SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
 		"SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
 		"SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
-		"SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"h1234\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+		"SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"none\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
 		"SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100; guestSession=guest; anonAuth=anonymous; emptySession=empty; laxAuth=lax; readySession=ready; openSession=open; sessionTimeout: 3600; maxSessions: 10; authRetries: 3",
 		"SafeRound6DerivedFlags": "passwordProtected=true; passwordProtected=false; passwordEncrypted=true; apiKeyEncrypted=false; secretProtected=yes; secretEncrypted=false; sessionProtected=true; sessionEncrypted=false; tokenEncrypted=true; passwordHashed=true; tokenSigned=false; secretMasked=true; apiKeyEncoded=false",
 		"SafeRound6MetricsStatus": "maxActiveSession=100; totalActiveSession=200; totalUserSession=300; maxConcurrentSessions=50; maxSession=3.5; timeoutSession=30; retryAuth=3; sessions=10; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom; userAuth=basic; serverAuth=remote; loginSession=static; adminSession=dynamic; guestSession=readonly; totalSession=infinite",
+		"SafeRound7Flags": "apiKeyEncoded=true; apiKeyEncoded=false; tokenEncoded=true; apiKeyDecoded=true; tokenDecrypted=false; secretValueUnmasked=false; passwordUnmasked=true; apiKeySerialized=true; apiKeyCiphertext=false; passwordHmac=true",
+		"SafeRound7NumStatus": "maxSession=\"1e3\"; maxActiveSession=\"2.5e3\"; tokens=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; maxSession=\"1.\"; maxSession=\"10.\"; policyToken=\"strict\"; maxCookies=50; totalCookies=10; budgetToken=500; minToken=1; maxCookieValue=25; cookies=12; userSession=revoked; basicAuth=allowed; loginSession=completed; proxyAuth=trusted; adminSession=locked; userAuth=forbidden; serverAuth=rejected",
 		"SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
 	}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
@@ -542,23 +557,27 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c42","text":"apiKeyDecrypted=clip-r6-dec; secretValueUnmasked=clip-r6-unm; passwordHashSalted=clip-r6-salt"},
 		{"id":"c43","text":"secretValues=clip-r6-plu; backupCodes=clip-r6-bcode; unlockCode=clip-r6-ucode"},
 		{"id":"c44","text":"accessTokenRelease2=clip-r6-rel2; accessTokenV2Beta=clip-r6-v2beta; accessTokenVersion2Patch1=clip-r6-v2p1"},
+		{"id":"c46","text":"maxTokens=\"s:opaque-clip-r7-mt\"; minToken=\"s:opaque-clip-r7-mint\"; maxCookies=\"s:opaque-clip-r7-mc\""},
+		{"id":"c47","text":"policyToken=\"s:opaque-clip-r7-pt\"; policyTokens=\"s:opaque-clip-r7-pts\"; totalCookies=\"s:opaque-clip-r7-tc\"; budgetToken=\"s:opaque-clip-r7-bt\""},
+		{"id":"c48","text":"maxTokenValue=\"s:opaque-clip-r7-mtv\"; maxCookieValue=\"s:opaque-clip-r7-mcv\""},
 		{"id":"c7","text":"Normal safe clipboard text 🎵"},
 		{"id":"c22","text":"key=123; value: \"ok\"; Policy: allow"},
 		{"id":"c23","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"},
 		{"id":"c31","text":"maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\""},
 		{"id":"c40","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
-		{"id":"c45","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"}
+		{"id":"c45","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"},
+		{"id":"c49","text":"apiKeyEncoded=true; apiKeyCiphertext=false; passwordHmac=true; maxSession=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; userSession=revoked; basicAuth=allowed; serverAuth=rejected"}
 	]`), 0o644)
 
 	exp, err := ExportConfigBackup(dir, "", ExportBackupOptions{IncludeClipboard: true})
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
-	if exp.ClipboardEntryCount != 6 {
-		t.Fatalf("expected 6 safe clipboard entries, got %d", exp.ClipboardEntryCount)
+	if exp.ClipboardEntryCount != 7 {
+		t.Fatalf("expected 7 safe clipboard entries, got %d", exp.ClipboardEntryCount)
 	}
-	if exp.StrippedSensitiveCount < 175 {
-		t.Fatalf("expected >= 175 stripped secrets, got %d", exp.StrippedSensitiveCount)
+	if exp.StrippedSensitiveCount < 190 {
+		t.Fatalf("expected >= 190 stripped secrets, got %d", exp.StrippedSensitiveCount)
 	}
 	s := string(exp.JSON)
 	for _, leak := range []string{
@@ -612,6 +631,13 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"clip-r6-dec", "clip-r6-unm", "clip-r6-salt",
 		"clip-r6-plu", "clip-r6-bcode", "clip-r6-ucode",
 		"clip-r6-rel2", "clip-r6-v2beta", "clip-r6-v2p1",
+		"opaque-r7-mint1", "opaque-r7-mc1", "opaque-r7-pt1", "opaque-r7-pt2",
+		"opaque-r7-tc1", "opaque-r7-bt1", "opaque-r7-mtv1", "opaque-r7-mcv1",
+		"opaque-r7-mtvh1", "opaque-r7-cks1",
+		"r7-hmac-secret", "r7-ser-secret", "r7-enc-secret",
+		"opaque-clip-r7-mt", "opaque-clip-r7-mint", "opaque-clip-r7-mc",
+		"opaque-clip-r7-pt", "opaque-clip-r7-pts", "opaque-clip-r7-tc", "opaque-clip-r7-bt",
+		"opaque-clip-r7-mtv", "opaque-clip-r7-mcv",
 		"clip-camel-apikey-123", "clip-camel-privkey-222", "clip-camel-userpwd-333",
 		"clip-camel-dbcred-444", "clip-camel-bearer-555", "clip-camel-csrf-666",
 		"clip-passphrase-777", "clip-drv-apikey-hash", "clip-drv-priv-val",
@@ -693,6 +719,23 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"adminSession=dynamic",
 		"guestSession=readonly",
 		"totalSession=infinite",
+		"apiKeyEncoded=true",
+		"tokenEncoded=true",
+		"apiKeyDecoded=true",
+		"tokenDecrypted=false",
+		"secretValueUnmasked=false",
+		"passwordUnmasked=true",
+		"apiKeySerialized=true",
+		"apiKeyCiphertext=false",
+		"passwordHmac=true",
+		"maxSession=1700000000000",
+		"userSession=revoked",
+		"basicAuth=allowed",
+		"loginSession=completed",
+		"proxyAuth=trusted",
+		"adminSession=locked",
+		"userAuth=forbidden",
+		"serverAuth=rejected",
 		"cred-ref-001",
 		"tokenizer",
 		"releaseNotes",
