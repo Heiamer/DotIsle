@@ -163,7 +163,7 @@ class ConfigMigrationE2ETests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
                 run_res = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
                 self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
-                self.assertIn("all 17 test suites passed", run_res.stdout)
+                self.assertIn("all 18 test suites passed", run_res.stdout)
 
         # 在存在 go 工具链的环境下真实执行 Go prefs 竞态测试
         go_bin = shutil.which("go")
