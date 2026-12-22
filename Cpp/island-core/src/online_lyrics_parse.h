@@ -72,16 +72,6 @@ inline void replaceAll(std::string& s, std::string_view from, std::string_view t
     }
 }
 
-/// 按 UTF-8 字符边界安全截断，避免截断多字节序列产生损坏编码。
-inline std::string_view truncateUtf8(std::string_view s, size_t maxBytes) {
-    if (s.size() <= maxBytes) return s;
-    size_t len = maxBytes;
-    while (len > 0 && (static_cast<uint8_t>(s[len]) & 0xC0u) == 0x80u) {
-        --len;
-    }
-    return s.substr(0, len);
-}
-
 /// 根据 UTF-8 首字节返回预期字节长度（非法字节回退为 1）。
 inline size_t utf8CharLen(uint8_t lead) {
     if ((lead & 0x80u) == 0x00u) return 1;
@@ -89,6 +79,29 @@ inline size_t utf8CharLen(uint8_t lead) {
     if ((lead & 0xF0u) == 0xE0u) return 3;
     if ((lead & 0xF8u) == 0xF0u) return 4;
     return 1;
+}
+
+/// 按 UTF-8 字符边界安全截断，即使 s.size() <= maxBytes 也不保留尾部残缺的多字节序列。
+inline std::string_view truncateUtf8(std::string_view s, size_t maxBytes) {
+    size_t len = std::min(s.size(), maxBytes);
+    if (len == 0) return {};
+    size_t pos = len;
+    while (pos > 0 && (static_cast<uint8_t>(s[pos - 1]) & 0xC0u) == 0x80u) {
+        --pos;
+    }
+    if (pos == 0) {
+        return {};
+    }
+    const size_t leadIdx = pos - 1;
+    const uint8_t lead = static_cast<uint8_t>(s[leadIdx]);
+    const size_t expected = utf8CharLen(lead);
+    const size_t avail = len - leadIdx;
+    if (avail < expected) {
+        len = leadIdx;
+    } else if (avail > expected) {
+        len = leadIdx + expected;
+    }
+    return s.substr(0, len);
 }
 
 /// 纯 C++23 UTF-8 码点切分，替代 Win32 MultiByteToWideChar/WideCharToMultiByte。
