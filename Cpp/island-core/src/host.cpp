@@ -506,36 +506,26 @@ struct Host {
 
     bool shelfDropTargetHover = false;
     bool sysDragActive = false;
+    bool sysDragRejected = false;
+    bool topDragReady = false;
+    bool regionTopDrag = false;
     HWINEVENTHOOK dragCreateHook = nullptr;
     HWINEVENTHOOK dragShowHook = nullptr;
     static inline Host* g_activeHost = nullptr;
-
-    static bool isExplorerDragWindow(HWND hwnd) {
-        if (!hwnd) return false;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(hwnd, &pid);
-        if (!pid) return false;
-        Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-        if (!proc.value) return false;
-        wchar_t path[MAX_PATH]{};
-        DWORD len = ARRAYSIZE(path);
-        if (!QueryFullProcessImageNameW(proc.value, 0, path, &len) || len == 0) return false;
-        std::wstring_view sv(path, len);
-        auto slash = sv.find_last_of(L"\\/");
-        auto base = slash == std::wstring_view::npos ? sv : sv.substr(slash + 1);
-        return _wcsicmp(std::wstring(base).c_str(), L"explorer.exe") == 0;
-    }
 
     void onGlobalFileDragChanged(bool active) {
         if (settings.locked || closing || !window) return;
         if (active) {
             if (!settings.fileShelfEnabled.load(std::memory_order_relaxed)) return;
-            // 仅记录系统资源管理器正在进行文件拖拽，绝不在任意位置立刻弹出/展开灵动岛；
-            // 只有当用户主动将文件拖至顶部居中热区并由 IDropTarget::DragEnter 校验为真实文件(CF_HDROP)时才展开暂存架。
+            // 仅记录系统正在进行 OLE 拖拽，绝不在屏幕中下部立刻弹出/展开灵动岛；
+            // 当光标拖至顶部居中热区后，扩大输入区域承接 IDropTarget::DragEnter 并严格校验 CF_HDROP 真实文件。
             sysDragActive = true;
+            sysDragRejected = false;
         } else {
-            if (!sysDragActive) return;
+            if (!sysDragActive && !topDragReady) return;
             sysDragActive = false;
+            sysDragRejected = false;
+            topDragReady = false;
             if (!shelfDropTargetHover && frame.shelfDragHover) {
                 frame.shelfDragHover = false;
                 settings.send(L"shelfDragHover", L"0");
@@ -555,9 +545,7 @@ struct Host {
         if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) <= 0) return;
         if (wcscmp(cls, L"SysDragImage") != 0) return;
         if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_CREATE) {
-            if (isExplorerDragWindow(hwnd)) {
-                g_activeHost->onGlobalFileDragChanged(true);
-            }
+            g_activeHost->onGlobalFileDragChanged(true);
         } else if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY) {
             g_activeHost->onGlobalFileDragChanged(false);
         }
@@ -1402,6 +1390,25 @@ struct Host {
         const float scale = dpi/96.f;
         const int guard = needGlowPad ? static_cast<int>(std::ceil(14.f * scale)) : 2;
         regionGlow = needGlowPad;
+        regionTopDrag = topDragReady;
+        if (topDragReady && !frame.shelfDragHover) {
+            WindowRegionKey key{};
+            key.valid = true;
+            const float catchW = std::min(canvasWidth, 440.f);
+            key.l1 = static_cast<int>(std::floor((canvasWidth - catchW) * 0.5f * scale));
+            key.r1 = static_cast<int>(std::ceil((canvasWidth + catchW) * 0.5f * scale));
+            key.t1 = 0;
+            key.b1 = static_cast<int>(std::ceil(120.f * scale));
+            key.d1 = static_cast<int>(std::lround(24.f * scale));
+            applyWindowRegion(window, key, regionCache);
+            morphing = false;
+            regionDual = false;
+            regionStrip = false;
+            regionW = catchW;
+            regionH = 120.f;
+            regionY = 0.f;
+            return;
+        }
         if (frame.hiddenStrip && !frame.morphActive) {
             WindowRegionKey key{};
             key.valid = true;
@@ -1504,6 +1511,12 @@ struct Host {
                     }
                 }
                 SetEvent(settings.wake.value);
+                dirty = true;
+            },
+            [this, aliveGuard]() {
+                if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                sysDragRejected = true;
+                topDragReady = false;
                 dirty = true;
             });
         if (dropTarget && FAILED(RegisterDragDrop(window, dropTarget))) {
@@ -2041,24 +2054,36 @@ struct Host {
                 sideDock.clear();
             }
 
-            // 仅当开启文件暂存架且资源管理器正在拖文件至顶部居中极窄热区时才提前显现主岛承接 IDropTarget::DragEnter，
-            // 避免拖动浏览器标签/窗口标题栏/选中文本等无关操作误弹出灵动岛。
+            // 仅当开启文件暂存架且存在 OLE 拖拽（SysDragImage）进入顶部居中 DPI 自适应热区（440x88 DIP）时
+            // 临时准备窗口与输入区域承接 IDropTarget::DragEnter；由 DragEnter 严格校验 CF_HDROP 真实文件后才展开暂存架，
+            // 非文件拖拽（文字/链接等）被立即标记 sysDragRejected 忽略，拖动标题栏/浏览器标签或屏幕中下部拖拽零误弹。
+            const bool lbuttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (!lbuttonDown) {
+                sysDragActive = false;
+                sysDragRejected = false;
+            }
             bool externalTopDrag = false;
             if (!settings.locked && !dragging && GetCapture() != window &&
                 settings.fileShelfEnabled.load(std::memory_order_relaxed) &&
-                sysDragActive && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
+                !sysDragRejected && lbuttonDown) {
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
                     MONITORINFO mi{sizeof(mi)};
                     if (GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST), &mi)) {
+                        const float sc = std::max(1.f, dpi / 96.f);
                         const int centerX = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
-                        if (cur.y >= mi.rcMonitor.top && cur.y <= mi.rcMonitor.top + 20 &&
-                            std::abs(cur.x - centerX) <= 140) {
-                            externalTopDrag = true;
+                        if (cur.y >= mi.rcMonitor.top && cur.y <= mi.rcMonitor.top + static_cast<int>(88.f * sc) &&
+                            std::abs(cur.x - centerX) <= static_cast<int>(220.f * sc)) {
+                            if (sysDragActive || FindWindowW(L"SysDragImage", nullptr) != nullptr) {
+                                sysDragActive = true;
+                                externalTopDrag = true;
+                            }
                         }
                     }
                 }
             }
+            topDragReady = externalTopDrag;
+            if (topDragReady != regionTopDrag) dirty = true;
             const bool shelfForceShow = frame.shelfDragHover || externalTopDrag;
             // 事务化切模式：新宿主已就绪（或合法抑制/空间暂隐/空闲隐藏）时才隐藏主岛；当从侧边/任务栏拖回顶边预览或拖入文件时允许主岛显现
             bool mainHiddenForTaskbar = !shelfForceShow && !snapPreviewTop && card.taskbar.enabled && card.card != Card::notice &&
@@ -2329,7 +2354,7 @@ struct Host {
                     bool geomChanged = std::abs(frame.width - regionW) > 0.5f ||
                         std::abs(frame.height - regionH) > 0.5f ||
                         std::abs(frame.posY - regionY) > 0.5f;
-                    if (geomChanged || moving || moving!=morphing || frame.dual!=regionDual || frame.hiddenStrip!=regionStrip || needGlowPad!=regionGlow || !settings.visible || (!effectiveAnim && dirty)) updateInputRegion(moving);
+                    if (geomChanged || moving || moving!=morphing || frame.dual!=regionDual || frame.hiddenStrip!=regionStrip || needGlowPad!=regionGlow || topDragReady!=regionTopDrag || !settings.visible || (!effectiveAnim && dirty)) updateInputRegion(moving);
                     auto start = Clock::now();
                     bool presented = renderer.draw(frame);
                     if (presented) {
