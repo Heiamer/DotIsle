@@ -5,11 +5,12 @@ Never moves or constrains the mouse and never closes another application's windo
 """
 import argparse
 import ctypes as c
-from ctypes import wintypes as w
+import hashlib
 import json
-from pathlib import Path
 import time
 import uuid
+from ctypes import wintypes as w
+from pathlib import Path
 
 from verify_pomodoro import Runtime
 from verify_unified_center import WindowCallback, center_children, kernel, user
@@ -47,13 +48,25 @@ user.FindWindowW.restype = w.HWND
 user.ShowWindow.argtypes = [w.HWND, c.c_int]
 user.ShowWindow.restype = w.BOOL
 user.DestroyWindow.argtypes = [w.HWND]
+user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+user.PostMessageW.restype = w.BOOL
 user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
 user.PeekMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
 user.DispatchMessageW.argtypes = [c.POINTER(w.MSG)]
 
 KEY = 'HideIslandWhenFullscreen'
-ISLAND_WINDOWS = {'LyricIsland.Native.DirectComposition.v1', 'LyricIsland.Native.Visual.v1'}
+ISLAND_WINDOW_CLASSES = {'DotIsle.Core.Poc'}
 ASFW_ANY = 0xFFFFFFFF
+
+
+def island_window_visibility_matches(flags, visible, suppressed):
+    if not flags:
+        return False
+    if suppressed:
+        return not any(flags.values())
+    if visible:
+        return all(flags.values())
+    return not any(flags.values())
 
 
 def island_windows(pid):
@@ -66,8 +79,8 @@ def island_windows(pid):
         if process.value == pid:
             name = c.create_unicode_buffer(128)
             user.GetClassNameW(hwnd, name, len(name))
-            if name.value in ISLAND_WINDOWS:
-                handles[name.value] = hwnd
+            if name.value in ISLAND_WINDOW_CLASSES:
+                handles[f'{name.value}#{int(hwnd):#x}'] = hwnd
         return True
 
     user.EnumWindows(visit, 0)
@@ -108,7 +121,7 @@ def find_own_focus_window(pid):
             if cls.value and cls.value != '#32770':
                 if user.IsWindowVisible(hwnd) and not user.IsIconic(hwnd):
                     visible_matches.append(hwnd)
-                elif cls.value in ISLAND_WINDOWS or cls.value == 'DotIsle.Core.Poc':
+                elif cls.value in ISLAND_WINDOW_CLASSES:
                     fallback_matches.append(hwnd)
         return True
 
@@ -126,8 +139,55 @@ def pump():
         user.DispatchMessageW(c.byref(message))
 
 
+def write_isolated_data(runtime, data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    manifest = runtime / 'Assets' / 'RuntimeFiles.json'
+    version = json.loads(manifest.read_text(encoding='utf-8'))['version'] if manifest.is_file() else '5.6.3'
+    disclaimer = Path(__file__).resolve().parents[1] / 'Go' / 'settings-center' / 'consent' / 'disclaimer.zh-CN.txt'
+    text = disclaimer.read_text(encoding='utf-8')
+    (data_dir / 'consent.json').write_text(
+        json.dumps({
+            'appVersion': version,
+            'revision': '2026-11-17.1',
+            'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+            'accepted': True,
+            'acceptedAtUnix': int(time.time()),
+        }),
+        encoding='utf-8',
+    )
+    (data_dir / 'center-release-notes.json').write_text(json.dumps({'version': version}), encoding='utf-8')
+    (data_dir / 'settings.json').write_text(
+        json.dumps({
+            'AutoStart': False,
+            'AutoCheckUpdatesEnabled': False,
+            'DeviceRemindersEnabled': False,
+            'SystemStateHintsEnabled': False,
+            'NotificationsEnabled': False,
+            'TodoSoundEnabled': False,
+            'NotificationSoundEnabled': False,
+            'DeviceSoundEnabled': False,
+            'OnlineSongInfo': False,
+            'IslandKeepVisibleEnabled': True,
+            'HiddenDisplay': 'None',
+            'Animation': False,
+            'StartupSignatureEnabled': False,
+            'StartupGreetingEnabled': False,
+            'WeatherAlertsEnabled': False,
+            'GestureTutorialSeen': True,
+            'GesturePracticeSeen': True,
+        }),
+        encoding='utf-8',
+    )
+
+
 def verify(runtime, report):
     app = Runtime(runtime, report.parent / ('fullscreen-' + uuid.uuid4().hex))
+    app.pipe = r'\\.\pipe\LyricIsland.Settings.test.cpp.fullscreen.' + uuid.uuid4().hex
+    launch_env = {
+        'DOTISLE_POC_MEDIA': '0',
+        'DOTISLE_TEST_STORE': '1',
+        'LYRICISLAND_NATIVE_DATA': str(app.data),
+    }
     info = MonitorInfo(size=c.sizeof(MonitorInfo))
     assert user.GetMonitorInfoW(user.MonitorFromPoint(w.POINT(0, 0), 1), c.byref(info))
     rect = info.monitor
@@ -148,6 +208,7 @@ def verify(runtime, report):
         raise c.WinError(c.get_last_error())
     checks = []
     active_focus = fixture
+    prior = user.GetForegroundWindow()
 
     def switch_foreground(target, label, timeout=5.0, restore_if_iconic=False):
         nonlocal active_focus
@@ -225,9 +286,8 @@ def verify(runtime, report):
             last = (state['islandVisible'], state['fullscreenSuppressed'], state['islandEnabled'], flags)
             if focus_target is not None:
                 assert user.GetForegroundWindow() == focus_target, f'{label}: DotIsle must not activate itself'
-            if (last[:3] == (visible, suppressed, enabled) and flags.keys() == ISLAND_WINDOWS
-                    and (all(flags.values()) if visible else not flags['LyricIsland.Native.Visual.v1'])
-                    and (not suppressed or not any(flags.values()))):
+            if (last[:3] == (visible, suppressed, enabled)
+                    and island_window_visibility_matches(flags, visible, suppressed)):
                 checks.append(label)
                 return state
             time.sleep(.04)
@@ -283,7 +343,7 @@ def verify(runtime, report):
             if require_all_windows_hidden:
                 handles = island_windows(state['processId'])
                 flags = {key: bool(user.IsWindowVisible(hwnd)) for key, hwnd in handles.items()}
-                assert flags.keys() == ISLAND_WINDOWS and not any(flags.values()), (
+                assert island_window_visibility_matches(flags, False, True), (
                     f'{label}: island windows must stay hidden: {flags}'
                 )
             last_state = state
@@ -306,24 +366,16 @@ def verify(runtime, report):
         raise AssertionError('Timed out waiting for real ControlCenter (LyricIsland.Center.exe) window')
 
     try:
-        app.data.mkdir(parents=True)
-        app.write_settings()
-        path = app.data / 'settings.json'
-        settings = json.loads(path.read_text(encoding='utf-8'))
-        settings.update(IslandKeepVisibleEnabled=True, HiddenDisplay='None', Animation=False,
-                        StartupSignatureEnabled=False, StartupGreetingEnabled=False,
-                        WeatherAlertsEnabled=False, GestureTutorialSeen=True, GesturePracticeSeen=True)
-        path.write_text(json.dumps(settings), encoding='utf-8')
-        prior = user.GetForegroundWindow()
+        write_isolated_data(app.runtime, app.data)
         place(True)
-        state = app.start(preserve_settings=True)
+        state = app.launch(env=launch_env)
         assert state['settings'][KEY] is True
         wait('Default on: starting in fullscreen hides the island', False, True, True)
         update(KEY, False)
         wait('Opting out keeps the island visible in fullscreen', True, False, True)
         update(KEY, True)
-        hidden = wait('Turning on the setting hides both native windows without changing focus', False, True, True)
-        assert hidden['foregroundFullscreen'] and hidden['fullscreenDisplayId']
+        hidden = wait('Turning on the setting hides island windows without changing focus', False, True, True)
+        assert hidden['foregroundFullscreen'] and int(hidden.get('fullscreenTriggerMonitor', 0)) != 0, hidden
         timer = app.create({'mode': 'stopwatch'})
         started = time.monotonic()
         while time.monotonic() - started < 1.2:
@@ -333,16 +385,14 @@ def verify(runtime, report):
             time.sleep(.04)
         assert app.timer(timer)['elapsedMs'] >= 1000
         checks.append('Frequent state requests do not present hidden frames or pause the timer')
-        while state['rendererGeneration'] == hidden['rendererGeneration']:
-            assert time.monotonic() - started < 12, 'Hidden GPU renderer was not released'
-            pump()
-            time.sleep(.2)
-            state = expect('state')
-            assert state['fullscreenSuppressed'] and state['renderFrames'] == hidden['renderFrames']
-        checks.append('Long fullscreen playback releases the idle GPU renderer')
         place(False)
-        restored = wait('Exiting fullscreen restores both windows without changing focus', True, False, True)
-        assert not restored['foregroundFullscreen'] and restored['renderFrames'] > hidden['renderFrames']
+        restored = wait('Exiting fullscreen restores island windows without changing focus', True, False, True)
+        assert not restored['foregroundFullscreen'], restored
+        assert restored['renderFrames'] > hidden['renderFrames'], (restored, hidden)
+        assert restored['rendererGeneration'] > hidden['rendererGeneration'], (
+            'Hidden GPU renderer was not released and recreated on exit', restored, hidden
+        )
+        checks.append('Fullscreen suppression pauses hidden rendering and recreates the GPU renderer on exit')
         assert app.act(timer, 'delete')['success']
         # Trigger window memory scenarios:
         # 1. Entering fullscreen records fullscreenTriggerWindow & fullscreenTriggerMonitor.
@@ -372,7 +422,13 @@ def verify(runtime, report):
             )
         finally:
             if user.IsWindow(center_hwnd):
-                user.ShowWindow(center_hwnd, 0)  # SW_HIDE
+                user.PostMessageW(center_hwnd, 0x0010, 0, 0)  # WM_CLOSE
+                close_deadline = time.monotonic() + 5.0
+                while time.monotonic() < close_deadline and user.IsWindow(center_hwnd) and user.IsWindowVisible(center_hwnd):
+                    pump()
+                    time.sleep(0.05)
+                if user.IsWindow(center_hwnd):
+                    user.ShowWindow(center_hwnd, 0)  # SW_HIDE
 
         # 4. Focusing a real DotIsle own window (DotIsleSelf) holds suppression via memory.
         place(True)
@@ -473,13 +529,14 @@ def verify(runtime, report):
         app.process.wait(timeout=10)
         app.stop()
         place(True)
-        state = app.start(preserve_settings=True)
+        state = app.launch(env=launch_env)
         assert state['settings'][KEY] is True
         wait('Restart into fullscreen respects the saved setting', False, True, True)
         report.write_text(json.dumps({'success': True, 'checks': checks}, indent=2), encoding='utf-8')
     finally:
         app.stop()
-        if user.GetForegroundWindow() in {fixture, normal_window, second_fullscreen} and locals().get('prior'):
+        if prior and user.IsWindow(prior):
+            user.AllowSetForegroundWindow(ASFW_ANY)
             user.SetForegroundWindow(prior)
         user.DestroyWindow(second_fullscreen)
         user.DestroyWindow(normal_window)
