@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"dotisle/settings/island"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
@@ -158,7 +157,7 @@ func (a *App) runBackupIPC(cmd string, payload map[string]any, onDone func(reply
 		a.onCommand(cmd, payload)
 		return
 	}
-	if !a.Connected || a.Win == nil {
+	if !a.Connected || (a.Win == nil && a.onAsyncRequest == nil) {
 		a.backup.statusError = true
 		a.backup.statusText = "当前未连接到点屿核心进程，无法执行备份操作"
 		a.backup.statusDetail = ""
@@ -169,7 +168,7 @@ func (a *App) runBackupIPC(cmd string, payload map[string]any, onDone func(reply
 	a.backup.busy = true
 	a.Refresh()
 	a.startAsync(func() {
-		reply, err := island.Request(cmd, payload)
+		reply, err := a.requestIslandAsync(cmd, payload)
 		a.applyAsync(func() {
 			a.backup.busy = false
 			onDone(reply, err)

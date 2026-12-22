@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -370,36 +371,66 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		t.Fatalf("expected redaction markers in summary:\n%s", summary)
 	}
 
-	// 对抗用例：JSON 引号键值、带引号赋值、Authorization Basic/Bearer、Set-Cookie/Cookie、自定义认证头、独立 JWT
+	// 对抗用例：JSON 引号键值、转义/嵌套 JSON、下划线键名、带引号赋值、Authorization Basic/Bearer、多段 Set-Cookie/Cookie、自定义认证头、独立 JWT、path: 前缀路径
 	adversarialCases := []struct {
 		name   string
 		input  string
 		leaked []string
+		marker string
 	}{
 		{
 			name:   "json_quoted_kv",
 			input:  `{"token":"super_secret_json","client_secret": "json_client_secret_42"}`,
 			leaked: []string{"super_secret_json", "json_client_secret_42"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "escaped_and_nested_json",
+			input:  fmt.Sprintf("%q", `{"token":"escaped_tok_1","X_API_KEY":"escaped_key_2","Cookie":"sid=s1; auth=s2; csrf=s3"}`) + ` {"payload":"{\"token\":\"nested_tok_99\",\"password\":\"nested_pwd_88\"}"}`,
+			leaked: []string{"escaped_tok_1", "escaped_key_2", "sid=s1", "auth=s2", "csrf=s3", "nested_tok_99", "nested_pwd_88"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "underscore_env_keys",
+			input:  `X_API_KEY=underscore_secret_k1 MY_SECRET_TOKEN=underscore_tok_k2 DB_PASSWORD=underscore_pwd_k3 AUTH_HEADER=underscore_auth_k4`,
+			leaked: []string{"underscore_secret_k1", "underscore_tok_k2", "underscore_pwd_k3", "underscore_auth_k4"},
+			marker: "[REDACTED]",
 		},
 		{
 			name:   "quoted_assignments",
 			input:  `config password="hunter2_quoted" 'secret': 'single_quoted_val'`,
 			leaked: []string{"hunter2_quoted", "single_quoted_val"},
+			marker: "[REDACTED]",
 		},
 		{
 			name:   "authorization_basic_and_json",
 			input:  `Authorization: Basic dXNlcjpwYXNz "Authorization": "Bearer abcdef1234567890"`,
 			leaked: []string{"dXNlcjpwYXNz", "abcdef1234567890"},
+			marker: "[REDACTED]",
 		},
 		{
-			name:   "set_cookie_and_cookie",
-			input:  `Set-Cookie: session=cookie_secret_val; Path=/; HttpOnly Cookie: sid=my_sid_999; pref=dark`,
-			leaked: []string{"cookie_secret_val", "my_sid_999"},
+			name:   "multi_segment_cookie_and_set_cookie",
+			input:  `Cookie: sid=first-secret-A1; auth=second-secret-B2; csrf=third-secret-C3; extra=fourth-secret-D4` + "\n" + `Set-Cookie: session=cookie_secret_val; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/; HttpOnly` + "\n" + `X-Request-Id: req-visible-1`,
+			leaked: []string{"first-secret-A1", "second-secret-B2", "third-secret-C3", "fourth-secret-D4", "cookie_secret_val"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "inline_set_cookie_and_cookie",
+			input:  `Set-Cookie: session=cookie_secret_val; Path=/; HttpOnly Cookie: sid=my_sid_999; pref=dark; csrf=third-secret-C3`,
+			leaked: []string{"cookie_secret_val", "my_sid_999", "pref=dark", "third-secret-C3"},
+			marker: "[REDACTED]",
 		},
 		{
 			name:   "custom_headers_and_jwt",
 			input:  `X-API-Key: custom_api_key_xyz X-Auth-Token=custom_auth_tok_789 jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c`,
 			leaked: []string{"custom_api_key_xyz", "custom_auth_tok_789", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "colon_prefixed_local_paths",
+			input:  `open failed path:C:\Users\alice\secret.ics unix_path:/home/alice/private.ics`,
+			leaked: []string{`C:\Users\alice\secret.ics`, "/home/alice/private.ics", "alice"},
+			marker: "[REDACTED_PATH]",
 		},
 	}
 	for _, tc := range adversarialCases {
@@ -409,8 +440,8 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 				t.Fatalf("case %s: expected secret %q to be redacted in %q", tc.name, secret, got)
 			}
 		}
-		if !strings.Contains(got, "[REDACTED]") {
-			t.Fatalf("case %s: expected [REDACTED] marker in %q", tc.name, got)
+		if !strings.Contains(got, tc.marker) {
+			t.Fatalf("case %s: expected %s marker in %q", tc.name, tc.marker, got)
 		}
 	}
 
@@ -443,6 +474,7 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 
 func TestStartAsyncPanicResetsWorkflowCommandAndIslandState(t *testing.T) {
 	a := newTestApp(t)
+	a.Connected = true
 	var uiMu sync.Mutex
 	a.onApplyAsync = func(fn func()) {
 		uiMu.Lock()
@@ -450,6 +482,15 @@ func TestStartAsyncPanicResetsWorkflowCommandAndIslandState(t *testing.T) {
 		fn()
 	}
 	a.onAsyncPanicLog = func(string) {}
+
+	var reqMu sync.Mutex
+	var calledCmds []string
+	a.onAsyncRequest = func(name string, _ any) (map[string]any, error) {
+		reqMu.Lock()
+		calledCmds = append(calledCmds, name)
+		reqMu.Unlock()
+		panic("simulated island.Request panic for " + name)
+	}
 
 	waitZero := func(label string) {
 		t.Helper()
@@ -462,60 +503,74 @@ func TestStartAsyncPanicResetsWorkflowCommandAndIslandState(t *testing.T) {
 		}
 	}
 
-	// 1. workflow60: edit.pending 复位且给出错误提示
-	edit := &a.workflowEdit60
-	edit.pending = true
-	edit.message = ""
-	a.startAsync(func() {
-		panic("simulated workflow save panic")
-	}, func(any) {
-		edit.pending = false
-		edit.message = "保存流程时发生内部异常，请重试"
-	})
-	waitZero("workflow60")
+	// 1. 真实入口 saveWorkflow60()：触发异步 workflowTemplateSave panic，验证 edit.pending 复位且给出错误提示
+	prevWorkflowUI := workflowUI
+	t.Cleanup(func() { workflowUI = prevWorkflowUI })
+	workflowUI.templateID = "tpl-panic-test"
+	workflowUI.templateName = "测试流程"
+	workflowUI.stages = []wfStageDraft{
+		{Name: "专注", Minutes: 25},
+		{Name: "休息", Minutes: 5},
+	}
+	a.workflowEdit60 = workflowEdit60{}
+	a.saveWorkflow60()
+	waitZero("saveWorkflow60")
 	uiMu.Lock()
-	wfPending, wfMsg := edit.pending, edit.message
+	wfPending, wfMsg := a.workflowEdit60.pending, a.workflowEdit60.message
 	uiMu.Unlock()
 	if wfPending || wfMsg == "" {
-		t.Fatalf("expected workflow pending=false and error message after panic, got pending=%v msg=%q", wfPending, wfMsg)
+		t.Fatalf("expected saveWorkflow60 pending=false and error message after panic, got pending=%v msg=%q", wfPending, wfMsg)
 	}
 
-	// 2. commands: updateReviewLoading / updateDownloading 经 resetCommandState 复位
+	// 2. 真实入口 command("updateReview") 与 command("updateDownload")：验证 updateReviewLoading / updateDownloading 复位
 	a.updateReviewLoading = true
 	a.updateDownloading = true
-	a.startAsync(func() {
-		panic("simulated updateReview panic")
-	}, func(any) {
-		a.resetCommandState("updateReview")
-	})
-	waitZero("updateReview")
-	a.startAsync(func() {
-		panic("simulated updateDownload panic")
-	}, func(any) {
-		a.resetCommandState("updateDownload")
-	})
-	waitZero("updateDownload")
+	a.toast = ""
+	a.command("updateReview", nil)
+	waitZero("command(updateReview)")
+	a.command("updateDownload", nil)
+	waitZero("command(updateDownload)")
 	uiMu.Lock()
-	revLoading, dlLoading := a.updateReviewLoading, a.updateDownloading
+	revLoading, dlLoading, cmdToast := a.updateReviewLoading, a.updateDownloading, a.toast
 	uiMu.Unlock()
-	if revLoading || dlLoading {
-		t.Fatalf("expected update flags reset after panic, got review=%v downloading=%v", revLoading, dlLoading)
+	if revLoading || dlLoading || cmdToast == "" {
+		t.Fatalf("expected command() update flags reset and toast set after panic, got review=%v downloading=%v toast=%q", revLoading, dlLoading, cmdToast)
 	}
 
-	// 3. island60: applyIsland60 panic 后 finishIslandApply60 将 dirty 恢复为 true
-	a.islandDraft.dirty = false
-	d := a.islandDraft
-	a.startAsync(func() {
-		panic("simulated island apply panic")
-	}, func(any) {
-		a.finishIslandApply60([]string{"应用设置时发生内部异常"}, nil, d, nil)
-	})
-	waitZero("island60")
+	// 3. 真实入口 applyIsland60()：验证异步 sendIslandApply60 panic 后 finishIslandApply60 将 dirty 恢复为 true
+	a.toast = ""
+	a.ensureIslandDraft60()
+	a.islandDraft.dirty = true
+	a.applyIsland60()
+	waitZero("applyIsland60")
 	uiMu.Lock()
-	dirty, toast := a.islandDraft.dirty, a.toast
+	dirty, islandToast := a.islandDraft.dirty, a.toast
 	uiMu.Unlock()
-	if !dirty || toast == "" {
-		t.Fatalf("expected islandDraft.dirty=true and failure toast after panic, got dirty=%v toast=%q", dirty, toast)
+	if !dirty || islandToast == "" {
+		t.Fatalf("expected applyIsland60 islandDraft.dirty=true and failure toast after panic, got dirty=%v toast=%q", dirty, islandToast)
+	}
+
+	// 4. 真实入口 runBackupIPC()：验证异步备份请求 panic 后 backup.busy 复位且 statusError=true
+	a.backup.busy = false
+	a.backup.statusError = false
+	a.backup.statusText = ""
+	a.runBackupIPC("exportConfigBackup", map[string]any{"path": "backup.json"}, func(map[string]any, error) {})
+	waitZero("runBackupIPC")
+	uiMu.Lock()
+	bkBusy, bkErr, bkText := a.backup.busy, a.backup.statusError, a.backup.statusText
+	uiMu.Unlock()
+	if bkBusy || !bkErr || bkText == "" {
+		t.Fatalf("expected runBackupIPC busy=false, statusError=true, statusText!=empty after panic, got busy=%v err=%v text=%q", bkBusy, bkErr, bkText)
+	}
+
+	// 确认所有真实入口均确实命中了异步 island.Request 路径
+	reqMu.Lock()
+	gotCmds := slices.Clone(calledCmds)
+	reqMu.Unlock()
+	for _, want := range []string{"workflowTemplateSave", "updateReview", "updateDownload", "update", "exportConfigBackup"} {
+		if !slices.Contains(gotCmds, want) {
+			t.Fatalf("expected real entry point to invoke async request %q, got %v", want, gotCmds)
+		}
 	}
 }
 
