@@ -88,6 +88,13 @@ struct UiaProbeRequest {
 };
 
 struct UiaProbeResult {
+    struct ObservedSessionState {
+        std::wstring sessionKey;
+        std::wstring sender;
+        std::wstring body;
+        uint32_t unreadCount = 0;
+    };
+
     UiaStatus status = UiaStatus::Unavailable;
     std::wstring sender;
     std::wstring body;
@@ -96,6 +103,8 @@ struct UiaProbeResult {
     bool hasVerifiedBody = false;
     bool suppressed = false;
     uint32_t unreadCount = 0;
+    bool hasSessionSnapshot = false;
+    std::vector<ObservedSessionState> observedSessions;
 };
 
 struct ImConversation {
@@ -265,6 +274,7 @@ private:
         std::wstring lastBody;
         std::wstring lastSessionKey;
         uint32_t lastUnread = 0;
+        std::vector<UiaProbeResult::ObservedSessionState> lastObservedSessions;
         uintptr_t windowHandle = 0;
         std::wstring appId;
         ImPlatform platform = ImPlatform::Unknown;

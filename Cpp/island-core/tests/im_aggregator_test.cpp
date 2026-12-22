@@ -668,6 +668,19 @@ int main() {
                 CHECK(bodyWithTime5.has_value() && !bodyWithTime5->muted && bodyWithTime5->unread == 1 &&
                           bodyWithTime5->body == L"你好 DND 16:01 明天见" && shouldNotifyWeChatSession(*bodyWithTime5),
                       "leaf body with timestamp in the middle keeps full body and eligible=1");
+
+                // 带前导静音/DND 标记且含时间戳的普通好友正文：未读计数行之后不再识别 mute 标记，绝不吞正文
+                auto bodyLeadingMute = parseWeChat4SessionRow(
+                    L"好友\n1条未读\n静音\n16:01\n明天见", L"session_item_wxid_bt6");
+                CHECK(bodyLeadingMute.has_value() && !bodyLeadingMute->muted && bodyLeadingMute->unread == 1 &&
+                          bodyLeadingMute->body == L"静音 16:01 明天见" && shouldNotifyWeChatSession(*bodyLeadingMute),
+                      "leaf body '静音\\n16:01\\n明天见' after unread header must NOT be misclassified as muted");
+
+                auto bodyLeadingDnd = parseWeChat4SessionRow(
+                    L"好友\n1条未读\nDND\n16:01\n明天见", L"session_item_wxid_bt7");
+                CHECK(bodyLeadingDnd.has_value() && !bodyLeadingDnd->muted && bodyLeadingDnd->unread == 1 &&
+                          bodyLeadingDnd->body == L"DND 16:01 明天见" && shouldNotifyWeChatSession(*bodyLeadingDnd),
+                      "leaf body 'DND\\n16:01\\n明天见' after unread header must NOT be misclassified as muted");
             }
 
             // 个人提及边界：免打扰会话预览“有人@我们”/“有人@你们”不得误放行
@@ -1843,6 +1856,144 @@ int main() {
             CHECK(u2.size() == 1 && snapAfter.totalUnread == 1 &&
                       snapAfter.conversations.size() == 1 && snapAfter.conversations[0].unreadCount == 1,
                   "dedup4 same friend sending identical text after markRead + empty poll notifies with finalUnread=1");
+
+            // Step 4: 不调用 markRead、仅由空 poll 清除未读后再发同文 -> 重通知且不累加旧未读（unread 仍为 1 而非 2）
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions.clear();
+            }
+            fakeNowMs.store(21000);
+            agg.pollActiveWindows(21000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            CHECK(agg.pollUiaUpdates().empty() && agg.snapshot().totalUnread == 0,
+                  "empty poll without explicit markRead clears unread to 0");
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions.push_back(makeDigest(L"好友丁\n1条未读\n11:05\n收到", L"session_item_wxid_ding"));
+            }
+            fakeNowMs.store(24000);
+            agg.pollActiveWindows(24000);
+            std::vector<std::wstring> u3;
+            for (int i = 0; i < 60; ++i) {
+                u3 = agg.pollUiaUpdates();
+                if (!u3.empty()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            auto snapAfterEmpty = agg.snapshot();
+            CHECK(u3.size() == 1 && snapAfterEmpty.totalUnread == 1 &&
+                      snapAfterEmpty.conversations.size() == 1 && snapAfterEmpty.conversations[0].unreadCount == 1,
+                  "empty poll re-notification does NOT accumulate stale unread");
+            agg.stopWorker();
+        }
+
+        // 9l. dedup5 回归：其他会话 B 仍存在时，会话 A 消失后再发同文 1 条未读 -> 逐快照清零 A 基线并重新通知 A
+        {
+            WeChatBaselineCache cache;
+            std::mutex cacheMu;
+            std::atomic<int64_t> fakeNowMs{10000};
+            std::mutex snapMu;
+            WeChatSessionSnapshot currentSnap;
+            currentSnap.available = true;
+
+            ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                return evaluateWeChatUiaProbe(
+                    req,
+                    cache,
+                    cacheMu,
+                    [&](uintptr_t, int) -> WeChatSessionSnapshot {
+                        std::lock_guard<std::mutex> lk(snapMu);
+                        return currentSnap;
+                    },
+                    [&]() -> int64_t { return fakeNowMs.load(); },
+                    [](int) {},
+                    60000);
+            });
+            agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                return {ActiveImWindow{ImPlatform::WeChat, 0x7905, L"微信"}};
+            });
+
+            ImConfig cfg;
+            cfg.enabled = true;
+            cfg.wechat = true;
+            cfg.uiaReadBody = true;
+            cfg.uiaThrottleMs = 200;
+            agg.configure(cfg);
+
+            // 首 poll 建空基线
+            agg.pollActiveWindows(10000);
+            for (int i = 0; i < 40; ++i) {
+                (void)agg.pollUiaUpdates();
+                {
+                    std::lock_guard<std::mutex> lk(cacheMu);
+                    if (cache.size() == 1) break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+
+            // Step 1: A 到账（1条未读，"在吗"）
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友A\n1条未读\n12:00\n在吗", L"session_item_wxid_a")};
+            }
+            fakeNowMs.store(12000);
+            agg.pollActiveWindows(12000);
+            std::vector<std::wstring> step1;
+            for (int i = 0; i < 60; ++i) {
+                step1 = agg.pollUiaUpdates();
+                if (!step1.empty()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(step1.size() == 1 && agg.snapshot().totalUnread == 1, "dedup5 step1: A arrives with unread=1");
+
+            // Step 2: A 消失（已被用户读完），快照仅余 B（poll 非 Empty！）
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友B\n1条未读\n12:01\n晚安", L"session_item_wxid_b")};
+            }
+            fakeNowMs.store(15000);
+            agg.pollActiveWindows(15000);
+            std::vector<std::wstring> step2;
+            for (int i = 0; i < 60; ++i) {
+                step2 = agg.pollUiaUpdates();
+                if (!step2.empty()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            auto snapStep2 = agg.snapshot();
+            int aUnreadStep2 = -1;
+            int bUnreadStep2 = -1;
+            for (const auto& c : snapStep2.conversations) {
+                if (c.sessionKey == L"wxid_a") aUnreadStep2 = c.unreadCount;
+                if (c.sessionKey == L"wxid_b") bUnreadStep2 = c.unreadCount;
+            }
+            CHECK(step2.size() == 1 && aUnreadStep2 == 0 && bUnreadStep2 == 1 && snapStep2.totalUnread == 1,
+                  "dedup5 step2: B notifies while disappeared A is reconciled to unread=0 even though poll is non-Empty");
+
+            // Step 3: A 再现完全相同正文 "在吗"（1条未读），同时 B 仍存在 -> A 必须再次通知，A unread=1, totalUnread=2
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {
+                    makeDigest(L"好友A\n1条未读\n12:03\n在吗", L"session_item_wxid_a"),
+                    makeDigest(L"好友B\n1条未读\n12:01\n晚安", L"session_item_wxid_b"),
+                };
+            }
+            fakeNowMs.store(18000);
+            agg.pollActiveWindows(18000);
+            std::vector<std::wstring> step3;
+            for (int i = 0; i < 60; ++i) {
+                step3 = agg.pollUiaUpdates();
+                if (!step3.empty()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            auto snapStep3 = agg.snapshot();
+            int aUnreadStep3 = -1;
+            int bUnreadStep3 = -1;
+            for (const auto& c : snapStep3.conversations) {
+                if (c.sessionKey == L"wxid_a") aUnreadStep3 = c.unreadCount;
+                if (c.sessionKey == L"wxid_b") bUnreadStep3 = c.unreadCount;
+            }
+            CHECK(step3.size() == 1 && step3[0] == L"wechat:wxid_a" &&
+                      aUnreadStep3 == 1 && bUnreadStep3 == 1 && snapStep3.totalUnread == 2,
+                  "dedup5 step3: A reappearing with same text while B persists notifies again with A unread=1 and totalUnread=2");
             agg.stopWorker();
         }
     }
@@ -1926,6 +2077,8 @@ int main() {
                 L"\"D:\\Temp\\Weixin\\weixin.exe\" \"%1\"",
                 L"\"D:\\Users\\Alice\\Weixin\\weixin.exe\" \"%1\"",
                 L"\"D:\\Downloads\\Weixin\\weixin.exe\" \"%1\"",
+                L"\"D:\\Work\\Weixin\\Weixin.exe\" \"%1\"",
+                L"\"D:\\Games\\wechat\\WeChat.exe\" \"%1\"",
                 L"\"D:\\Evil\\weixin.exe\" \"%1\"",
                 L"\"D:\\Program Files\\Tencent\\QQ\\weixin.exe\" \"%1\"",
                 L"\"D:\\Weixin\\Weixin.exe:stream\" \"%1\"",
@@ -1965,6 +2118,14 @@ int main() {
 
             const std::wstring validThumb = L"A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90";
             const std::wstring wrongThumb = L"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF";
+            // 内置真实 DigiCert Trusted Root G4 指纹（对应腾讯官方微信 4.x 代码签名信任链）
+            const std::wstring digiCertG4Root = L"552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988";
+            const std::wstring rogueCaRoot = L"1111111111111111111111111111111111111111111111111111111111111111";
+
+            // 生产冷启动默认策略必须启用 pin 且内置非空可信指纹名单（fail-closed）
+            const auto defaultPolicy = getProductionWeChatCertPinPolicy();
+            CHECK(defaultPolicy.requirePin && !defaultPolicy.pinnedSha256Thumbprints.empty(),
+                  "production cert pin policy is enabled by default with built-in pins (fail-closed)");
 
             // 真实官方安装包样本：OriginalFilename 为空、ProductName=Weixin、CompanyName=Tencent
             WeChatSignerPolicyInput genuineWeixin4;
@@ -1975,31 +2136,59 @@ int main() {
             genuineWeixin4.versionInfo = {L"", L"Weixin", L"Tencent", L"", L"Weixin"};
             CHECK(isTrustedWeChatVersionInfo(genuineWeixin4.versionInfo),
                   "genuine official Weixin.exe with empty OriginalFilename, ProductName=Weixin, CompanyName=Tencent accepted");
+
+            // 冷启动默认 fail-closed：未命中内置证书链 pin 的任意合法格式 leaf/thumb 必须被拒绝
+            CHECK(!isTrustedWeChatSignerPolicy(genuineWeixin4),
+                  "default fail-closed production policy rejects arbitrary synthetic leaf thumbprint without pinned chain");
+
+            // 未知/自签/企业私签 CA 链变体 -> 默认策略拒绝
+            WeChatSignerPolicyInput rogueChain = genuineWeixin4;
+            rogueChain.chainSha256Thumbprints = {validThumb, rogueCaRoot};
+            CHECK(!isTrustedWeChatSignerPolicy(rogueChain),
+                  "default production policy rejects untrusted/rogue CA chain variant");
+
+            // 命中内置真实 DigiCert Trusted Root G4 链指纹 -> 默认冷启动策略放行
+            genuineWeixin4.chainSha256Thumbprints = {validThumb, digiCertG4Root};
             CHECK(isTrustedWeChatSignerPolicy(genuineWeixin4),
-                  "genuine official Weixin.exe passes full signer policy");
+                  "genuine official Weixin.exe with pinned DigiCert Trusted Root G4 chain passes default production policy");
+
+            // 运行中微信进程绑定模式（matchLeafOnly=true）：即使根 CA 相同，不同叶子指纹也必须拒绝
+            WeChatCertPinPolicy leafBoundPolicy;
+            leafBoundPolicy.pinnedSha256Thumbprints = {wrongThumb};
+            leafBoundPolicy.requirePin = true;
+            leafBoundPolicy.matchLeafOnly = true;
+            CHECK(!isTrustedWeChatSignerPolicy(genuineWeixin4, leafBoundPolicy),
+                  "leaf-bound pin policy rejects different leaf even when root CA is pinned");
 
             // 生产受控证书指纹 pin 名单接线与 fail-closed 验证
-            configureWeChatCertPinPolicy(WeChatCertPinPolicy{{validThumb}, true});
+            configureWeChatCertPinPolicy(WeChatCertPinPolicy{{validThumb}, true, true});
             CHECK(isTrustedWeChatSignerPolicy(genuineWeixin4, getProductionWeChatCertPinPolicy()),
                   "production cert pin policy accepts matching genuine Weixin thumbprint");
-            configureWeChatCertPinPolicy(WeChatCertPinPolicy{{wrongThumb}, true});
+            configureWeChatCertPinPolicy(WeChatCertPinPolicy{{wrongThumb}, true, true});
             CHECK(!isTrustedWeChatSignerPolicy(genuineWeixin4, getProductionWeChatCertPinPolicy()),
                   "production cert pin policy rejects mismatched thumbprint");
-            configureWeChatCertPinPolicy(WeChatCertPinPolicy{{}, true});
+            configureWeChatCertPinPolicy(WeChatCertPinPolicy{{}, true, true});
             CHECK(!isTrustedWeChatSignerPolicy(genuineWeixin4, getProductionWeChatCertPinPolicy()),
                   "production cert pin policy fails closed when requirePin=true and pin list is empty");
             resetWeChatCertPinPolicy();
+            CHECK(getProductionWeChatCertPinPolicy().requirePin &&
+                      !getProductionWeChatCertPinPolicy().pinnedSha256Thumbprints.empty(),
+                  "resetWeChatCertPinPolicy restores default fail-closed built-in pin policy");
 
             // 腾讯签名的 QQ.exe / WeMeetApp.exe 改名为 weixin.exe -> PE VersionInfo 拦截（即使命中 pin 也拒绝）
             WeChatSignerPolicyInput renamedQQ = genuineWeixin4;
             renamedQQ.versionInfo = {L"QQ.exe", L"QQ", L"Tencent", L"QQ", L"Tencent QQ"};
             CHECK(!isTrustedWeChatSignerPolicy(renamedQQ, {validThumb}),
                   "renamed Tencent-signed QQ.exe rejected by VersionInfo even with matching pin");
+            CHECK(!isTrustedWeChatSignerPolicy(renamedQQ),
+                  "renamed Tencent-signed QQ.exe rejected under default production pin policy");
 
             WeChatSignerPolicyInput renamedWeMeet = genuineWeixin4;
             renamedWeMeet.versionInfo = {L"", L"WeMeet", L"Tencent", L"", L"腾讯会议"};
             CHECK(!isTrustedWeChatSignerPolicy(renamedWeMeet, {validThumb}),
                   "renamed Tencent-signed WeMeet with empty OriginalFilename rejected by ProductName/FileDescription");
+            CHECK(!isTrustedWeChatSignerPolicy(renamedWeMeet),
+                  "renamed Tencent-signed WeMeet rejected under default production pin policy");
 
             // 缺少 Code Signing EKU 或非法/全零指纹 -> 拦截
             WeChatSignerPolicyInput noEku = genuineWeixin4;
@@ -2009,6 +2198,18 @@ int main() {
             WeChatSignerPolicyInput zeroThumb = genuineWeixin4;
             zeroThumb.sha256Thumbprint = std::wstring(64, L'0');
             CHECK(!isTrustedWeChatSignerPolicy(zeroThumb), "all-zero SHA-256 thumbprint rejected");
+
+            // 目录/文件受保护性策略（属主 + DACL + 重解析点）
+            CHECK(isProtectedInstallDirectorySecurity({false, true, true, false}),
+                  "protected directory (privileged owner, explicit DACL, no user write, no reparse point) accepted");
+            CHECK(!isProtectedInstallDirectorySecurity({true, true, true, false}),
+                  "directory with reparse point (junction/symlink) rejected");
+            CHECK(!isProtectedInstallDirectorySecurity({false, false, true, false}),
+                  "directory owned by non-privileged user rejected");
+            CHECK(!isProtectedInstallDirectorySecurity({false, true, false, false}),
+                  "directory with NULL DACL rejected");
+            CHECK(!isProtectedInstallDirectorySecurity({false, true, true, true}),
+                  "user-writable directory (DLL sideload risk) rejected");
         }
 
         // 10c. 微信主窗口安全唤起策略

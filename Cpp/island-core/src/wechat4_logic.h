@@ -616,25 +616,41 @@ inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
         return false;
     };
 
-    auto isHeaderMetadataLine = [](std::wstring_view ln) -> bool {
-        return isMutedMarkerLine(ln) || isPersonalMentionLine(ln) || isAllMentionLine(ln) ||
-               parseUnreadCount(ln).has_value() || isStaticSessionChromeLabel(ln);
-    };
-
     size_t timestampIdx = std::wstring::npos;
     std::wstring timestampUnreadPrefix;
-    // 只有当时间戳位于纯头部元数据之后、且其后至少存在一行聊天正文时，才认定为真正的头部/正文边界；
-    // 一旦遇到非元数据正文行立即停止扫描，绝不把正文末尾或正文中间出现的“16:01”当成边界回推前行为 mute 元数据。
+    // 严格按自顶向下头部元数据顺序 [mute?] [mention?] [unread?] [timestamp] [body...] 扫描：
+    // 1) 一旦出现未读计数行（如 "1条未读"），其后绝不再接受 mute/chrome 标记（避免好友正文 "静音\n16:01\n明天见"、"DND\n16:01\n明天见" 被误判为免打扰）；
+    // 2) 仅当时间戳之后至少存在一行正文时才认定为边界；遇到任意非头部行立即停止扫描。
+    bool seenMute = false;
+    bool seenMention = false;
+    bool seenUnread = false;
     for (size_t i = 1; i + 1 < lines.size(); ++i) {
         std::wstring prefix;
         if (splitUnreadAndTimestamp(lines[i], prefix)) {
+            if (!prefix.empty() && seenUnread) {
+                break;
+            }
             timestampIdx = i;
             timestampUnreadPrefix = std::move(prefix);
             break;
         }
-        if (!isHeaderMetadataLine(lines[i])) {
-            break;
+        const auto& ln = lines[i];
+        if (!seenUnread && !seenMute && isMutedMarkerLine(ln)) {
+            seenMute = true;
+            continue;
         }
+        if (!seenUnread && !seenMention && (isPersonalMentionLine(ln) || isAllMentionLine(ln))) {
+            seenMention = true;
+            continue;
+        }
+        if (!seenUnread && parseUnreadCount(ln).has_value()) {
+            seenUnread = true;
+            continue;
+        }
+        if (!seenUnread && isStaticSessionChromeLabel(ln)) {
+            continue;
+        }
+        break;
     }
 
     if (timestampIdx != std::wstring::npos) {
@@ -1082,8 +1098,44 @@ inline bool isValidSha256Hex(std::wstring_view hex) noexcept {
 
 struct WeChatCertPinPolicy {
     std::vector<std::wstring> pinnedSha256Thumbprints;
-    bool requirePin = false;
+    bool requirePin = true;
+    // 为 true 时仅允许叶子证书指纹匹配（如运行中微信进程证书绑定）；
+    // 为 false 时允许匹配已验证签名链中的叶子或可信 CA/根证书指纹。
+    bool matchLeafOnly = false;
 };
+
+// 内置官方微信（腾讯代码签名）可信证书链 SHA-256 指纹集合（默认启用、fail-closed）：
+// 覆盖腾讯 Windows 代码签名实际使用的 DigiCert / GlobalSign 受信根证书指纹，
+// 拒绝任何自签名、企业私签、未知 CA 或伪造指纹样本；同时支持通过 configureWeChatCertPinPolicy 叠加/收紧叶子指纹。
+inline WeChatCertPinPolicy defaultProductionWeChatCertPinPolicy() {
+    WeChatCertPinPolicy policy;
+    policy.requirePin = true;
+    policy.matchLeafOnly = false;
+    policy.pinnedSha256Thumbprints = {
+        // DigiCert Trusted Root G4 (DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1 根证书)
+        L"552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988",
+        // DigiCert High Assurance EV Root CA
+        L"7431e5f4c3c1ce4690774f0b61e05440883ba9a01ed00ba6abd7806ed3b118cf",
+        // DigiCert Assured ID Root CA
+        L"3e9099b5015e8f486c00bcea9d111ee721faba355a89bcf1df69561e3dc6325c",
+        // DigiCert Assured ID Root G2
+        L"7d05ebb682339f8c9451ee094eebfeFa7953a114edb2f44949452fab7d2fc185",
+        // DigiCert Assured ID Root G3
+        L"7e37cb8b4c47090cab36551ba6f45db840680fba166a952db100717f43053fc2",
+        // DigiCert Global Root G2
+        L"cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f",
+        // GlobalSign Code Signing Root R45
+        L"7b9d553e1c92cb6e8803e137f4f287d4363757f5d44b37d52f9fca22fb97df86",
+        // GlobalSign Root CA - R3
+        L"cbb522d7b7f127ad6a0113865bdf1cd4102e7d0759af635a7cf4720dc963c53b",
+        // GlobalSign Root R46
+        L"4fa3126d8d3a11d1c4855a4f807cbad6cf919d3a5a88b03bea2c6372d93c40c9",
+    };
+    for (auto& pin : policy.pinnedSha256Thumbprints) {
+        pin = toLowerAsciiAndWide(pin);
+    }
+    return policy;
+}
 
 namespace detail {
 inline std::mutex& productionCertPinMutex() {
@@ -1091,16 +1143,17 @@ inline std::mutex& productionCertPinMutex() {
     return mu;
 }
 inline WeChatCertPinPolicy& productionCertPinState() {
-    static WeChatCertPinPolicy policy;
+    static WeChatCertPinPolicy policy = defaultProductionWeChatCertPinPolicy();
     return policy;
 }
 } // namespace detail
 
-// 受控证书 SHA-256 指纹固定名单管理（生产验签默认读取此名单，支持受控更新与运行中微信进程证书绑定）
+// 受控证书 SHA-256 指纹固定名单管理（生产验签默认读取内置 fail-closed 名单，支持受控更新与运行中微信进程证书绑定）
 inline void configureWeChatCertPinPolicy(const WeChatCertPinPolicy& policy) {
     std::lock_guard<std::mutex> lock(detail::productionCertPinMutex());
     WeChatCertPinPolicy sanitized;
     sanitized.requirePin = policy.requirePin;
+    sanitized.matchLeafOnly = policy.matchLeafOnly;
     for (const auto& pin : policy.pinnedSha256Thumbprints) {
         if (isValidSha256Hex(pin)) {
             sanitized.pinnedSha256Thumbprints.push_back(toLowerAsciiAndWide(pin));
@@ -1116,13 +1169,14 @@ inline WeChatCertPinPolicy getProductionWeChatCertPinPolicy() {
 
 inline void resetWeChatCertPinPolicy() {
     std::lock_guard<std::mutex> lock(detail::productionCertPinMutex());
-    detail::productionCertPinState() = WeChatCertPinPolicy{};
+    detail::productionCertPinState() = defaultProductionWeChatCertPinPolicy();
 }
 
 struct WeChatSignerPolicyInput {
     std::wstring subjectName;
     std::wstring organizationName;
     std::wstring sha256Thumbprint;
+    std::vector<std::wstring> chainSha256Thumbprints;
     bool hasCodeSigningEku = false;
     WeChatExecutableVersionInfo versionInfo;
 };
@@ -1142,12 +1196,25 @@ inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input,
         if (pinPolicy.pinnedSha256Thumbprints.empty()) {
             return false; // requirePin 下空名单 fail-closed
         }
-        const std::wstring thumbLow = toLowerAsciiAndWide(input.sha256Thumbprint);
-        bool matchedPin = false;
-        for (const auto& pin : pinPolicy.pinnedSha256Thumbprints) {
-            if (isValidSha256Hex(pin) && toLowerAsciiAndWide(pin) == thumbLow) {
-                matchedPin = true;
-                break;
+        auto matchesAnyPin = [&](std::wstring_view candidate) -> bool {
+            if (!isValidSha256Hex(candidate)) {
+                return false;
+            }
+            const std::wstring low = toLowerAsciiAndWide(candidate);
+            for (const auto& pin : pinPolicy.pinnedSha256Thumbprints) {
+                if (isValidSha256Hex(pin) && toLowerAsciiAndWide(pin) == low) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        bool matchedPin = matchesAnyPin(input.sha256Thumbprint);
+        if (!matchedPin && !pinPolicy.matchLeafOnly) {
+            for (const auto& chainThumb : input.chainSha256Thumbprints) {
+                if (matchesAnyPin(chainThumb)) {
+                    matchedPin = true;
+                    break;
+                }
             }
         }
         if (!matchedPin) {
@@ -1157,12 +1224,30 @@ inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input,
     return isTrustedWeChatVersionInfo(input.versionInfo);
 }
 
+inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input) {
+    return isTrustedWeChatSignerPolicy(input, getProductionWeChatCertPinPolicy());
+}
+
 inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input,
-                                        const std::vector<std::wstring>& pinnedThumbprints = {}) {
+                                        const std::vector<std::wstring>& pinnedThumbprints) {
     WeChatCertPinPolicy policy;
     policy.pinnedSha256Thumbprints = pinnedThumbprints;
-    policy.requirePin = !pinnedThumbprints.empty();
+    policy.requirePin = true;
+    policy.matchLeafOnly = true;
     return isTrustedWeChatSignerPolicy(input, policy);
+}
+
+struct WeChatDirectorySecuritySnapshot {
+    bool hasReparsePoint = false;
+    bool ownerIsPrivileged = false;
+    bool hasDacl = false;
+    bool nonPrivilegedCanWrite = false;
+};
+
+// 目录/文件受保护性判定（用于阻止用户可写固定盘目录与 DLL 侧载）：
+// 必须无重解析点（拒绝符号链接/联接点）、属主为 SYSTEM/Administrators/TrustedInstaller、存在显式 DACL 且拒绝普通用户写入/修改。
+inline bool isProtectedInstallDirectorySecurity(const WeChatDirectorySecuritySnapshot& sec) noexcept {
+    return !sec.hasReparsePoint && sec.ownerIsPrivileged && sec.hasDacl && !sec.nonPrivilegedCanWrite;
 }
 
 // 微信安装路径可信校验：
@@ -1262,8 +1347,31 @@ inline bool isTrustedWeChatInstallPath(std::wstring_view exePath, wchar_t protec
         return true;
     }
 
-    // 非系统本地数据盘（如 D: / E:）允许合法自定义安装路径，同时拒绝危险目录段与非微信目录
+    // 非系统本地数据盘（如 D: / E:）仅允许标准受保护软件安装根目录下的微信安装路径，
+    // 拒绝任意工作/游戏/临时目录（如 D:\Work\Weixin、D:\Games\wechat）；
+    // Windows 实机路径还会进一步校验无重解析点以及目录/文件属主与 ACL（拒普通用户可写）。
     if (dirSegments.empty() || dirSegments.size() > 6) {
+        return false;
+    }
+    static constexpr std::wstring_view kAllowedCustomRoots[] = {
+        L"program files",
+        L"program files (x86)",
+        L"tencent",
+        L"software",
+        L"apps",
+        L"applications",
+        L"programs",
+        L"weixin",
+        L"wechat",
+    };
+    bool validCustomRoot = false;
+    for (auto root : kAllowedCustomRoots) {
+        if (dirSegments[0] == root) {
+            validCustomRoot = true;
+            break;
+        }
+    }
+    if (!validCustomRoot) {
         return false;
     }
     static constexpr std::wstring_view kForbiddenCustomSegments[] = {

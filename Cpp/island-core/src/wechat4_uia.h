@@ -17,6 +17,8 @@
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <softpub.h>
+#include <aclapi.h>
+#include <sddl.h>
 
 #include "wechat4_logic.h"
 
@@ -763,6 +765,172 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile,
         }
     }
 
+    // 校验可执行文件与所在目录树的受保护性：
+    // 1) 拒绝文件本体及任意祖先目录存在重解析点（符号链接/联接点）；
+    // 2) 校验目标目录与文件句柄的属主必须为 SYSTEM/Administrators/TrustedInstaller，
+    //    且显式 DACL 拒绝普通用户写入/修改（防可写自定义目录与 DLL 侧载）。
+    auto verifyProtectedDirectoryAndFile = [&](HANDLE targetHandle, const std::wstring& canonicalPath) -> bool {
+        const size_t lastSlash = canonicalPath.find_last_of(L'\\');
+        if (lastSlash == std::wstring::npos || lastSlash <= 2) {
+            return false;
+        }
+        const std::wstring exeDir = canonicalPath.substr(0, lastSlash);
+
+        // 逐级检查目标文件及所有祖先目录无重解析点
+        const DWORD fileAttrs = GetFileAttributesW(canonicalPath.c_str());
+        if (fileAttrs == INVALID_FILE_ATTRIBUTES || (fileAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return false;
+        }
+        std::wstring walk = exeDir;
+        while (walk.size() > 3) {
+            const DWORD dirAttrs = GetFileAttributesW(walk.c_str());
+            if (dirAttrs == INVALID_FILE_ATTRIBUTES || (dirAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                return false;
+            }
+            const size_t sep = walk.find_last_of(L'\\');
+            if (sep == std::wstring::npos || sep <= 2) {
+                break;
+            }
+            walk.resize(sep);
+        }
+
+        using GetNamedSecurityInfoWFn = DWORD(WINAPI*)(
+            LPCWSTR, SE_OBJECT_TYPE, SECURITY_INFORMATION, PSID*, PSID*, PACL*, PACL*, PSECURITY_DESCRIPTOR*);
+        using GetSecurityInfoFn = DWORD(WINAPI*)(
+            HANDLE, SE_OBJECT_TYPE, SECURITY_INFORMATION, PSID*, PSID*, PACL*, PACL*, PSECURITY_DESCRIPTOR*);
+        using CreateWellKnownSidFn = BOOL(WINAPI*)(WELL_KNOWN_SID_TYPE, PSID, PSID, DWORD*);
+        using ConvertStringSidToSidWFn = BOOL(WINAPI*)(LPCWSTR, PSID*);
+        using EqualSidFn = BOOL(WINAPI*)(PSID, PSID);
+        using GetAclInformationFn = BOOL(WINAPI*)(PACL, LPVOID, DWORD, ACL_INFORMATION_CLASS);
+        using GetAceFn = BOOL(WINAPI*)(PACL, DWORD, LPVOID*);
+
+        HMODULE advapi = LoadLibraryW(L"advapi32.dll");
+        if (!advapi) {
+            return false;
+        }
+        auto getNamedSecInfo =
+            reinterpret_cast<GetNamedSecurityInfoWFn>(GetProcAddress(advapi, "GetNamedSecurityInfoW"));
+        auto getSecInfo = reinterpret_cast<GetSecurityInfoFn>(GetProcAddress(advapi, "GetSecurityInfo"));
+        auto createWellKnownSid =
+            reinterpret_cast<CreateWellKnownSidFn>(GetProcAddress(advapi, "CreateWellKnownSid"));
+        auto convertStringSid =
+            reinterpret_cast<ConvertStringSidToSidWFn>(GetProcAddress(advapi, "ConvertStringSidToSidW"));
+        auto equalSid = reinterpret_cast<EqualSidFn>(GetProcAddress(advapi, "EqualSid"));
+        auto getAclInfo = reinterpret_cast<GetAclInformationFn>(GetProcAddress(advapi, "GetAclInformation"));
+        auto getAce = reinterpret_cast<GetAceFn>(GetProcAddress(advapi, "GetAce"));
+
+        bool protectedOk = false;
+        if (getNamedSecInfo && getSecInfo && createWellKnownSid && equalSid && getAclInfo && getAce) {
+            BYTE systemSidBuf[SECURITY_MAX_SID_SIZE]{};
+            DWORD systemSidSize = sizeof(systemSidBuf);
+            BYTE adminSidBuf[SECURITY_MAX_SID_SIZE]{};
+            DWORD adminSidSize = sizeof(adminSidBuf);
+            const bool hasSys =
+                createWellKnownSid(WinLocalSystemSid, nullptr, systemSidBuf, &systemSidSize) != FALSE;
+            const bool hasAdmin =
+                createWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adminSidBuf, &adminSidSize) != FALSE;
+            PSID trustedInstallerSid = nullptr;
+            if (convertStringSid) {
+                convertStringSid(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+                                 &trustedInstallerSid);
+            }
+
+            auto isPrivilegedSid = [&](PSID sid) -> bool {
+                if (!sid) return false;
+                if (hasSys && equalSid(sid, systemSidBuf)) return true;
+                if (hasAdmin && equalSid(sid, adminSidBuf)) return true;
+                if (trustedInstallerSid && equalSid(sid, trustedInstallerSid)) return true;
+                return false;
+            };
+
+            auto checkDescriptor = [&](PSID pOwner, PACL pDacl) -> bool {
+                WeChatDirectorySecuritySnapshot sec;
+                sec.hasReparsePoint = false;
+                sec.ownerIsPrivileged = (pOwner != nullptr && isPrivilegedSid(pOwner));
+                sec.hasDacl = (pDacl != nullptr);
+                if (pDacl != nullptr) {
+                    ACL_SIZE_INFORMATION aclInfo{};
+                    if (!getAclInfo(pDacl, &aclInfo, sizeof(aclInfo), AclSizeInformation)) {
+                        return false;
+                    }
+                    constexpr DWORD kWriteMask =
+                        FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
+                        FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | DELETE |
+                        WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
+                    for (DWORD ai = 0; ai < aclInfo.AceCount; ++ai) {
+                        LPVOID acePtr = nullptr;
+                        if (!getAce(pDacl, ai, &acePtr) || !acePtr) {
+                            return false;
+                        }
+                        auto* hdr = static_cast<PACE_HEADER>(acePtr);
+                        if ((hdr->AceFlags & INHERIT_ONLY_ACE) != 0) {
+                            continue;
+                        }
+                        if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+                            auto* allowed = static_cast<PACCESS_ALLOWED_ACE>(acePtr);
+                            if ((allowed->Mask & kWriteMask) != 0) {
+                                PSID aceSid = reinterpret_cast<PSID>(&allowed->SidStart);
+                                if (!isPrivilegedSid(aceSid)) {
+                                    sec.nonPrivilegedCanWrite = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                return isProtectedInstallDirectorySecurity(sec);
+            };
+
+            PSID dirOwner = nullptr;
+            PACL dirDacl = nullptr;
+            PSECURITY_DESCRIPTOR dirSd = nullptr;
+            const DWORD dirErr = getNamedSecInfo(
+                exeDir.c_str(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &dirOwner,
+                nullptr,
+                &dirDacl,
+                nullptr,
+                &dirSd);
+            const bool dirOk = (dirErr == ERROR_SUCCESS) && checkDescriptor(dirOwner, dirDacl);
+            if (dirSd) {
+                LocalFree(dirSd);
+            }
+
+            bool fileOk = false;
+            if (dirOk) {
+                PSID fileOwner = nullptr;
+                PACL fileDacl = nullptr;
+                PSECURITY_DESCRIPTOR fileSd = nullptr;
+                const DWORD fileErr = getSecInfo(
+                    targetHandle,
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    &fileOwner,
+                    nullptr,
+                    &fileDacl,
+                    nullptr,
+                    &fileSd);
+                fileOk = (fileErr == ERROR_SUCCESS) && checkDescriptor(fileOwner, fileDacl);
+                if (fileSd) {
+                    LocalFree(fileSd);
+                }
+            }
+
+            if (trustedInstallerSid) {
+                LocalFree(trustedInstallerSid);
+            }
+            protectedOk = dirOk && fileOk;
+        }
+        FreeLibrary(advapi);
+        return protectedOk;
+    };
+
+    if (!verifyProtectedDirectoryAndFile(hFile, canonical)) {
+        return false;
+    }
+
     using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
     using ProvDataFromStateDataFn = CRYPT_PROVIDER_DATA*(WINAPI*)(HANDLE);
     using GetProvSignerFromChainFn = CRYPT_PROVIDER_SGNR*(WINAPI*)(CRYPT_PROVIDER_DATA*, DWORD, BOOL, DWORD);
@@ -813,8 +981,10 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile,
         const LONG status = verifyTrust(nullptr, &action, &trustData);
         if (status == ERROR_SUCCESS && trustData.hWVTStateData != nullptr) {
             if (auto* provData = provDataFromState(trustData.hWVTStateData)) {
-                if (auto* signer = getProvSigner(provData, 0, FALSE, 0); signer && signer->dwError == 0) {
-                    if (auto* provCert = getProvCert(signer, 0); provCert && provCert->pCert) {
+                if (auto* signer = getProvSigner(provData, 0, FALSE, 0);
+                    signer && signer->dwError == 0 && signer->csCertChain >= 2) {
+                    if (auto* provCert = getProvCert(signer, 0);
+                        provCert && provCert->pCert && provCert->dwError == 0) {
                         WeChatSignerPolicyInput policy;
                         wchar_t subjectBuf[256]{};
                         wchar_t orgBuf[256]{};
@@ -851,22 +1021,45 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile,
                             }
                         }
 
-                        // 提取叶子证书 SHA-256 指纹
-                        BYTE hashBytes[32]{};
-                        DWORD hashLen = static_cast<DWORD>(sizeof(hashBytes));
-                        if (certGetProp(provCert->pCert, CERT_SHA256_HASH_PROP_ID, hashBytes, &hashLen) &&
-                            hashLen == 32) {
-                            static constexpr wchar_t kHex[] = L"0123456789ABCDEF";
-                            policy.sha256Thumbprint.reserve(64);
-                            for (DWORD i = 0; i < hashLen; ++i) {
-                                policy.sha256Thumbprint.push_back(kHex[(hashBytes[i] >> 4) & 0x0F]);
-                                policy.sha256Thumbprint.push_back(kHex[hashBytes[i] & 0x0F]);
+                        // 提取已验证签名链所有证书（叶子 + 中间 CA + 根 CA）的 SHA-256 指纹，并要求链上每个节点均无错误
+                        auto readCertSha256 = [&](PCCERT_CONTEXT certCtx) -> std::wstring {
+                            BYTE hashBytes[32]{};
+                            DWORD hashLen = static_cast<DWORD>(sizeof(hashBytes));
+                            if (!certGetProp(certCtx, CERT_SHA256_HASH_PROP_ID, hashBytes, &hashLen) ||
+                                hashLen != 32) {
+                                return {};
                             }
+                            static constexpr wchar_t kHex[] = L"0123456789ABCDEF";
+                            std::wstring out;
+                            out.reserve(64);
+                            for (DWORD bi = 0; bi < hashLen; ++bi) {
+                                out.push_back(kHex[(hashBytes[bi] >> 4) & 0x0F]);
+                                out.push_back(kHex[hashBytes[bi] & 0x0F]);
+                            }
+                            return out;
+                        };
+
+                        bool chainHealthy = true;
+                        for (DWORD ci = 0; ci < signer->csCertChain; ++ci) {
+                            auto* chainNode = getProvCert(signer, ci);
+                            if (!chainNode || !chainNode->pCert || chainNode->dwError != 0) {
+                                chainHealthy = false;
+                                break;
+                            }
+                            std::wstring certSha = readCertSha256(chainNode->pCert);
+                            if (certSha.empty()) {
+                                chainHealthy = false;
+                                break;
+                            }
+                            if (ci == 0) {
+                                policy.sha256Thumbprint = certSha;
+                            }
+                            policy.chainSha256Thumbprints.push_back(std::move(certSha));
                         }
 
                         const WeChatCertPinPolicy activePinPolicy =
                             pinPolicyOverride ? *pinPolicyOverride : getProductionWeChatCertPinPolicy();
-                        if (readExecutableVersionInfo(canonical, policy.versionInfo)) {
+                        if (chainHealthy && readExecutableVersionInfo(canonical, policy.versionInfo)) {
                             trusted = isTrustedWeChatSignerPolicy(policy, activePinPolicy);
                             if (trusted && outLeafSha256) {
                                 *outLeafSha256 = policy.sha256Thumbprint;
@@ -1009,6 +1202,7 @@ inline bool activateWeChatWindowSafely(HWND hwnd) {
                         WeChatCertPinPolicy boundPin;
                         boundPin.pinnedSha256Thumbprints.push_back(std::move(runningThumb));
                         boundPin.requirePin = true;
+                        boundPin.matchLeafOnly = true;
                         return invokeWeixinProtocolSafely(&boundPin);
                     }
                 }

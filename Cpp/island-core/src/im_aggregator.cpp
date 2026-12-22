@@ -827,13 +827,24 @@ UiaProbeResult evaluateWeChatUiaProbe(
                 std::lock_guard<std::mutex> vlock(baselineMu);
                 baselineCache.seed(request.windowHandle, snap, nowMs);
             }
+            result.hasSessionSnapshot = true;
             for (const auto& s : snap.sessions) {
                 if (!s.eligible) continue;
+                UiaProbeResult::ObservedSessionState obs;
+                obs.sessionKey = sanitizeText(s.key, 160);
+                obs.sender = sanitizeText(s.title, 80);
+                obs.body = sanitizeText(s.mention ? (L"[有人@我] " + s.body) : s.body, 240);
+                obs.unreadCount = s.unread;
+                if (obs.body.empty()) continue;
+                result.observedSessions.push_back(std::move(obs));
+            }
+            if (!result.observedSessions.empty()) {
+                const auto& first = result.observedSessions.front();
                 result.status = UiaStatus::Ok;
-                result.sender = sanitizeText(s.title, 80);
-                result.body = sanitizeText(s.mention ? (L"[有人@我] " + s.body) : s.body, 240);
-                result.sessionKey = s.key;
-                result.unreadCount = s.unread;
+                result.sender = first.sender;
+                result.body = first.body;
+                result.sessionKey = first.sessionKey;
+                result.unreadCount = first.unreadCount;
                 result.reason = L"已通过微信 4.x Qt 无障碍树读取实时正文";
                 result.hasVerifiedBody = true;
                 return result;
@@ -1587,6 +1598,9 @@ void ImAggregator::resetConversationDedupBaselineLocked(ImPlatform platform,
             pit->second.lastSessionKey.clear();
             pit->second.lastUnread = 0;
         }
+        std::erase_if(pit->second.lastObservedSessions, [&](const auto& obs) {
+            return sameSessionIdentity(obs.sessionKey, obs.sender, sessionKey, sender);
+        });
     }
 }
 
@@ -1882,6 +1896,21 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
                 pit->second.lastBody = conv->body;
                 pit->second.lastSessionKey = conv->sessionKey;
                 pit->second.lastUnread = result.unreadCount;
+                bool updatedObs = false;
+                for (auto& obs : pit->second.lastObservedSessions) {
+                    if (sameSessionIdentity(obs.sessionKey, obs.sender, conv->sessionKey, conv->sender)) {
+                        obs.sessionKey = conv->sessionKey;
+                        obs.sender = conv->sender;
+                        obs.body = conv->body;
+                        obs.unreadCount = result.unreadCount;
+                        updatedObs = true;
+                        break;
+                    }
+                }
+                if (!updatedObs) {
+                    pit->second.lastObservedSessions.push_back(
+                        UiaProbeResult::ObservedSessionState{conv->sessionKey, conv->sender, conv->body, result.unreadCount});
+                }
             }
             return true;
         }
@@ -2055,7 +2084,8 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
             if (item.result.status == UiaStatus::Empty) {
                 std::lock_guard<std::mutex> lock(mu_);
                 if (auto it = activePolls_.find(item.conversationId); it != activePolls_.end()) {
-                    // 会话消失或所有未读均已读清零时，重置 poll 与对话去重基线，确保后续新未读周期同文消息不被误判为旧消息
+                    // 所有未读均已读清零或会话消失时，重置 poll 与对话的 unread/lastObserved/dedupe 基线，
+                    // 确保后续新未读周期同文消息正常通知且绝不累加旧未读。
                     const ImPlatform plat = it->second.platform;
                     const uintptr_t pollHwnd = it->second.windowHandle;
                     it->second.seeded = true;
@@ -2063,9 +2093,11 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                     it->second.lastBody.clear();
                     it->second.lastSessionKey.clear();
                     it->second.lastUnread = 0;
+                    it->second.lastObservedSessions.clear();
                     for (auto& c : conversations_) {
-                        if (c.platform == plat &&
+                        if (c.platform == plat && !c.pendingFlashVerification &&
                             (pollHwnd == 0 || c.windowHandle == 0 || c.windowHandle == pollHwnd)) {
+                            c.unreadCount = 0;
                             c.lastObservedUiaUnread = 0;
                             std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
                         }
@@ -2074,6 +2106,175 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                 continue;
             }
             if (item.result.status != UiaStatus::Ok || !item.result.hasVerifiedBody) continue;
+
+            // 多会话快照逐会话对账路径（微信 4.x 等提供完整有效未读会话列表的平台）：
+            // 即使其他会话仍存在（poll 非 Empty），也能逐快照识别某个会话的消失/已读并清零该会话的 baseline/lastObserved/unread。
+            if (item.result.hasSessionSnapshot) {
+                std::vector<ImRawEvent> eventsToEmit;
+                const int64_t nowEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    if (!config_.enabled || !config_.uiaReadBody) continue;
+                    auto it = activePolls_.find(item.conversationId);
+                    if (it == activePolls_.end()) continue;
+                    auto& snap = it->second;
+
+                    // 先清洗本轮快照中的所有有效未读会话
+                    std::vector<UiaProbeResult::ObservedSessionState> curSessions;
+                    curSessions.reserve(item.result.observedSessions.size());
+                    for (const auto& rawObs : item.result.observedSessions) {
+                        std::wstring b = sanitizeText(rawObs.body, 240);
+                        if (b.empty()) continue;
+                        UiaProbeResult::ObservedSessionState cleanObs;
+                        cleanObs.sessionKey = sanitizeText(rawObs.sessionKey, 160);
+                        cleanObs.sender = sanitizeText(rawObs.sender, 80);
+                        cleanObs.body = std::move(b);
+                        cleanObs.unreadCount = rawObs.unreadCount;
+                        curSessions.push_back(std::move(cleanObs));
+                    }
+
+                    // 逐会话对账：若某个既有会话（无在途闪烁）已从当前有效未读快照中消失，立即清零其未读与去重基线
+                    for (auto& c : conversations_) {
+                        if (c.platform != snap.platform || c.pendingFlashVerification) continue;
+                        if (snap.windowHandle != 0 && c.windowHandle != 0 && c.windowHandle != snap.windowHandle) {
+                            continue;
+                        }
+                        const bool stillPresent = std::ranges::any_of(curSessions, [&](const auto& obs) {
+                            return sameSessionIdentity(c.sessionKey, c.sender, obs.sessionKey, obs.sender);
+                        });
+                        if (!stillPresent) {
+                            c.unreadCount = 0;
+                            c.lastObservedUiaUnread = 0;
+                            std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
+                        }
+                    }
+
+                    if (!snap.seeded) {
+                        snap.seeded = true;
+                        snap.lastObservedSessions = curSessions;
+                        if (!curSessions.empty()) {
+                            snap.lastSender = curSessions.front().sender;
+                            snap.lastBody = curSessions.front().body;
+                            snap.lastSessionKey = curSessions.front().sessionKey;
+                            snap.lastUnread = curSessions.front().unreadCount;
+                        } else {
+                            snap.lastSender.clear();
+                            snap.lastBody.clear();
+                            snap.lastSessionKey.clear();
+                            snap.lastUnread = 0;
+                        }
+                        uiaLastStatus_ = UiaStatus::Ok;
+                        uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Ok));
+                        continue;
+                    }
+
+                    // 闪烁交叉验证仍在途时抑制同窗口 poll 并发发射，避免与闪烁通道竞态重复通知
+                    const bool flashPendingOnWindow = std::ranges::any_of(conversations_, [&](const ImConversation& c) {
+                        return c.platform == snap.platform && c.pendingFlashVerification &&
+                               (snap.windowHandle == 0 || c.windowHandle == 0 || c.windowHandle == snap.windowHandle);
+                    });
+                    if (flashPendingOnWindow) {
+                        continue;
+                    }
+
+                    for (const auto& obs : curSessions) {
+                        const UiaProbeResult::ObservedSessionState* prev = nullptr;
+                        for (const auto& p : snap.lastObservedSessions) {
+                            if (sameSessionIdentity(p.sessionKey, p.sender, obs.sessionKey, obs.sender)) {
+                                prev = &p;
+                                break;
+                            }
+                        }
+                        const bool wasInPrev = (prev != nullptr);
+                        const bool unreadIncreased =
+                            (obs.unreadCount > 0 && (!wasInPrev || obs.unreadCount > prev->unreadCount));
+                        const bool bodyChanged = (!wasInPrev || prev->body != obs.body);
+                        const bool senderChanged =
+                            (wasInPrev && !obs.sender.empty() && !prev->sender.empty() &&
+                             toLowerCopy(prev->sender) != toLowerCopy(obs.sender));
+
+                        if (wasInPrev && !bodyChanged && !unreadIncreased && !senderChanged) {
+                            continue;
+                        }
+                        if (wasInPrev && !bodyChanged && !unreadIncreased && senderChanged) {
+                            // 同 key 仅改名同文且未读未增加：仅刷新显示名，不累加未读、不触发重复提醒
+                            for (auto& c : conversations_) {
+                                if (c.platform == snap.platform &&
+                                    sameSessionIdentity(c.sessionKey, c.sender, obs.sessionKey, obs.sender)) {
+                                    c.sender = obs.sender;
+                                    if (auto* d = findDedupeLocked(c.id)) {
+                                        d->lastSender = obs.sender;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+
+                        // 跨通道指纹去重（若闪烁通道已通知过且未读未增加，刷新显示名后跳过）
+                        bool alreadyNotified = false;
+                        for (auto& c : conversations_) {
+                            if (matchesNotifiedMessage(
+                                    c, snap.platform, obs.sessionKey, obs.sender, obs.body, obs.unreadCount)) {
+                                if (!obs.sender.empty() && c.sender != obs.sender) {
+                                    c.sender = obs.sender;
+                                    if (auto* d = findDedupeLocked(c.id)) {
+                                        d->lastSender = obs.sender;
+                                    }
+                                }
+                                alreadyNotified = true;
+                                break;
+                            }
+                        }
+                        if (alreadyNotified) {
+                            continue;
+                        }
+
+                        ImRawEvent ev;
+                        ev.platform = snap.platform;
+                        ev.appId = snap.appId;
+                        ev.appName = std::wstring(platformDisplayName(snap.platform));
+                        ev.sender = obs.sender;
+                        ev.toastBody = obs.body;
+                        ev.windowHandle = snap.windowHandle;
+                        ev.sessionKey = obs.sessionKey;
+                        ev.observedUnread = obs.unreadCount;
+                        ev.timestampMs = nowEpochMs;
+                        eventsToEmit.push_back(std::move(ev));
+                    }
+
+                    snap.lastObservedSessions = std::move(curSessions);
+                    if (!snap.lastObservedSessions.empty()) {
+                        snap.lastSender = snap.lastObservedSessions.front().sender;
+                        snap.lastBody = snap.lastObservedSessions.front().body;
+                        snap.lastSessionKey = snap.lastObservedSessions.front().sessionKey;
+                        snap.lastUnread = snap.lastObservedSessions.front().unreadCount;
+                    } else {
+                        snap.lastSender.clear();
+                        snap.lastBody.clear();
+                        snap.lastSessionKey.clear();
+                        snap.lastUnread = 0;
+                    }
+                }
+                for (const auto& ev : eventsToEmit) {
+                    auto ing = ingest(ev);
+                    if (ing.accepted && !ing.conversationId.empty()) {
+                        std::lock_guard<std::mutex> lock(mu_);
+                        if (auto* conv = findConversationLocked(ing.conversationId)) {
+                            conv->bodySource = BodySource::Uia;
+                            conv->uiaStatus = UiaStatus::Ok;
+                            conv->uiaReason = std::wstring(uiaStatusDefaultReason(UiaStatus::Ok));
+                            uiaLastStatus_ = UiaStatus::Ok;
+                            uiaLastReason_ = conv->uiaReason;
+                        }
+                        if (ing.shouldPopup) {
+                            pushUnique(ing.conversationId);
+                        }
+                    }
+                }
+                continue;
+            }
+
             std::wstring body = sanitizeText(item.result.body, 240);
             if (body.empty()) continue;
             std::wstring sender = sanitizeText(item.result.sender, 80);
