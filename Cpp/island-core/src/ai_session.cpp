@@ -1639,6 +1639,10 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
                 return res;
             }
             sessionCopy = (*qit)->session;
+            if (buildHookDecisionJson(sessionCopy, res.action, reply).size() > hooks::kMaxHookResponseWireBytes) {
+                res.message = "响应载荷超过原子发送上限（256 KiB），请精简回答或交还终端处理";
+                return res;
+            }
         } else {
             sessionCopy = *it;
         }
@@ -1708,6 +1712,10 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
             pendingToNotify = *qit;
             // 从匹配的那个 PendingHookRequest 重建决策载荷，绝不使用过期 sessionCopy
             hookDecisionPayload = buildHookDecisionJson(pendingToNotify->session, res.action, reply);
+            if (hookDecisionPayload.size() > hooks::kMaxHookResponseWireBytes) {
+                res.message = "响应载荷超过原子发送上限（256 KiB），请精简回答或交还终端处理";
+                return res;
+            }
             // 在 mutex_ 持锁期间原子写入 decided/responseJson，消除与 stopHookServer() 的竞态窗口
             {
                 std::lock_guard plock(pendingToNotify->mtx);
@@ -2123,7 +2131,7 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 static_cast<DWORD>(hooks::kMaxConcurrentHookClients),
-                262144, 65536, 0, nullptr);
+                static_cast<DWORD>(hooks::kMaxHookResponseWireBytes), 65536, 0, nullptr);
             if (pipe == INVALID_HANDLE_VALUE) {
                 if (stopEv) {
                     if (WaitForSingleObject(stopEv, 100) == WAIT_OBJECT_0) break;
@@ -2376,14 +2384,18 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
     auto writeBoundedAndClose = [&](std::string_view resp,
                                     DWORD timeoutMs = 1000,
                                     bool abortOnStop = true) {
-        if (resp.empty()) resp = "{}";
+        if (resp.empty() || resp.size() > hooks::kMaxHookResponseWireBytes) {
+            // 纵深防御：绝不向管道写入超过 256 KiB 原子出站缓冲配额的响应，
+            // 避免停服取消后产生半截 JSON 或 0B EOF；超限统一在发起 WriteFile 前安全退回 "{}"。
+            resp = "{}";
+        }
         size_t totalWritten = 0;
         bool peerDisconnected = false;
         // 注意：Windows npfs.sys 在 CancelIoEx 取消部分已读的 WriteFile IRP 时可能将
         // IoStatus.Information (ov.InternalHigh) 置 0；因此一旦已发起 WriteFile 且未完整写完，
         // 绝不可事后追写 "{}"，否则会在客户端已读走的响应前缀后拼接 "{}" 形成非法 JSON。
-        // 256 KiB 管道出站缓冲可原子承接绝大多数决策响应（含 120KB 级大响应）；
-        // 超过 256 KiB 的超大响应在 timeoutMs 有界预算内排空，超时则干净关闭句柄。
+        // 所有被 respond() 接受的决策均已严格校验 <= kMaxHookResponseWireBytes（256 KiB），
+        // 可在单次 WriteFile 中原子写入内核管道出站缓冲，停服时保证完整送达。
         (void)writeAllBounded(resp, timeoutMs, abortOnStop, &totalWritten, &peerDisconnected);
         closePipe();
     };
