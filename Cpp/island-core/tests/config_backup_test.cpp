@@ -788,6 +788,7 @@ int main() {
           "CustomR5Ver3": "accessTokenRev2=r5-ver-3",
           "CustomR5Ver4": "accessTokenV2_0=r5-ver-4",
           "CustomR5Ver5": "apiKeyVersion2Hash=r5-ver-5",
+          "CustomR5Ver6": "accessTokenV2.0=r5-ver-dot",
           "CustomR5BacktickEsc": "accessToken = `a\\`MARK_BT_ESC_R5`",
           "CustomR5Vocab1": "apiKeyEncrypted=r5-voc-1",
           "CustomR5Vocab2": "privateKeyEncrypted=r5-voc-2",
@@ -804,6 +805,13 @@ int main() {
           "CustomR5Vocab13": "passcode=r5-voc-13",
           "CustomR5Vocab14": "bearerJwt=r5-voc-14",
           "CustomR5Vocab15": "bearerjwt=r5-voc-15",
+          "CustomR5Vocab16": "apiKeySealed=r5-voc-16",
+          "CustomR5Vocab17": "privateKeyWrapped=r5-voc-17",
+          "CustomR5Vocab18": "tokenHmac=r5-voc-18",
+          "CustomR5Vocab19": "secretSignature=r5-voc-19",
+          "CustomR5Vocab20": "apiKeySig=r5-voc-20",
+          "CustomR5Vocab21": "passphrases=r5-voc-21",
+          "CustomR5Vocab22": "apikeyvaluehash=r5-voc-22; authorizationheadervalue=r5-voc-23; secretvaluesealed=r5-voc-24",
           "CustomR5Op1": "accessToken -= \"r5-op-minus\"",
           "CustomR5Op2": "accessToken *= \"r5-op-mul\"",
           "CustomR5Op3": "accessToken <<= \"r5-op-shl\"",
@@ -814,7 +822,7 @@ int main() {
           "SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
           "SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
           "SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"h1234\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
-          "SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100",
+          "SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100; guestSession=guest; anonAuth=anonymous; emptySession=empty; laxAuth=lax; readySession=ready; openSession=open; sessionTimeout: 3600; maxSessions: 10; authRetries: 3",
           "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\""
         })");
     writeAll(
@@ -963,6 +971,7 @@ int main() {
         "r5-ver-3",
         "r5-ver-4",
         "r5-ver-5",
+        "r5-ver-dot",
         "MARK_BT_ESC_R5",
         "r5-voc-1",
         "r5-voc-2",
@@ -979,6 +988,15 @@ int main() {
         "r5-voc-13",
         "r5-voc-14",
         "r5-voc-15",
+        "r5-voc-16",
+        "r5-voc-17",
+        "r5-voc-18",
+        "r5-voc-19",
+        "r5-voc-20",
+        "r5-voc-21",
+        "r5-voc-22",
+        "r5-voc-23",
+        "r5-voc-24",
         "r5-op-minus",
         "r5-op-mul",
         "r5-op-shl",
@@ -1052,6 +1070,15 @@ int main() {
               exp.json.find("enableAuth=true") != std::string::npos &&
               exp.json.find("activeSession=none") != std::string::npos &&
               exp.json.find("maxSession=100") != std::string::npos &&
+              exp.json.find("guestSession=guest") != std::string::npos &&
+              exp.json.find("anonAuth=anonymous") != std::string::npos &&
+              exp.json.find("emptySession=empty") != std::string::npos &&
+              exp.json.find("laxAuth=lax") != std::string::npos &&
+              exp.json.find("readySession=ready") != std::string::npos &&
+              exp.json.find("openSession=open") != std::string::npos &&
+              exp.json.find("sessionTimeout: 3600") != std::string::npos &&
+              exp.json.find("maxSessions: 10") != std::string::npos &&
+              exp.json.find("authRetries: 3") != std::string::npos &&
               exp.json.find("cred-ref-001") != std::string::npos &&
               exp.json.find("tokenizer") != std::string::npos,
           "12. non-sensitive settings preserved without false positives");

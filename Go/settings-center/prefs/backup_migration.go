@@ -526,7 +526,7 @@ func isVersionWord(w string) bool {
 
 func isBareVersionLabel(w string) bool {
 	switch w {
-	case "v", "ver", "version", "rev", "revision":
+	case "v", "ver", "version", "rev", "revision", "r":
 		return true
 	}
 	return false
@@ -561,7 +561,8 @@ func isValueSuffixWord(raw, base string) bool {
 	case "value", "val", "str", "string", "text", "data", "raw",
 		"plain", "plaintext", "body", "payload", "content", "blob",
 		"bytes", "hash", "digest", "encoded", "hex", "header", "param",
-		"encrypted", "ciphertext", "cipher", "protected":
+		"encrypted", "ciphertext", "cipher", "protected", "sealed",
+		"wrapped", "hmac", "signature", "sig":
 		return true
 	}
 	return false
@@ -572,10 +573,11 @@ func isChainedValueSuffixes(rest string) bool {
 		return false
 	}
 	suffixes := []string{
-		"plaintext", "ciphertext", "encrypted", "protected", "encoded",
-		"payload", "content", "string", "digest", "base64", "cipher",
-		"header", "value", "plain", "bytes", "param", "text", "data",
-		"body", "blob", "hash", "val", "str", "raw", "b64", "hex",
+		"plaintext", "ciphertext", "encrypted", "protected", "signature",
+		"encoded", "payload", "content", "wrapped", "string", "digest",
+		"base64", "cipher", "header", "sealed", "value", "plain", "bytes",
+		"param", "text", "data", "body", "blob", "hash", "hmac",
+		"val", "str", "raw", "b64", "hex", "sig",
 	}
 	verPrefixes := []string{"version", "revision", "ver", "rev", "v", "r"}
 	matchedSuffix := false
@@ -617,10 +619,18 @@ func isChainedValueSuffixes(rest string) bool {
 
 func isUnseparatedSensitiveCompound(raw string) bool {
 	for _, root := range []string{
-		"password", "passwd", "passphrase", "secret", "token",
-		"apikey", "privatekey", "accesskey", "signingkey", "encryptionkey",
-		"credential", "cookie", "bearer", "oauth", "jwt", "csrf",
-		"authorization", "session", "auth", "pass", "pwd",
+		"authorizationcode", "verificationcode", "encryptionkey",
+		"refreshtoken", "clientsecret", "sessiontoken",
+		"authorization", "accesstoken", "bearertoken",
+		"passphrase", "signingkey", "privatekey",
+		"credential", "oauthtoken", "authtoken",
+		"accesskey", "secretkey", "masterkey",
+		"password", "passcode", "authcode",
+		"session", "idtoken", "passwd",
+		"secret", "apikey", "cookie",
+		"bearer", "token", "oauth",
+		"auth", "pass", "csrf",
+		"jwt", "pwd",
 	} {
 		if len(raw) > len(root) && strings.HasPrefix(raw, root) {
 			if isChainedValueSuffixes(raw[len(root):]) {
@@ -638,9 +648,10 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"none", "auto", "null",
 		"required", "optional", "prompt", "default", "inherit",
 		"always", "never", "enable", "disable", "manual",
-		"unset", "unknown", "nil", "undefined", "allow", "deny",
-		"skip", "ignore", "force", "ask", "strict",
-		"expired", "closed", "idle", "pending":
+		"unset", "unknown", "nil", "undefined", "empty", "anonymous",
+		"guest", "allow", "deny", "skip", "ignore", "force", "ask",
+		"strict", "lax", "pending", "expired", "idle", "ready",
+		"open", "closed", "ok":
 		return true
 	}
 	return false
@@ -674,12 +685,12 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 
 	// Rule 1: Sensitive terminal word (with metric/count/policy-prefix guard on "token"/"tokens"/"cookie"/"cookies").
 	switch last {
-	case "password", "passwords", "passwd", "pwd", "passphrase", "passcode", "passcodes",
-		"secret", "secrets", "credential", "credentials", "apikey", "apikeys",
-		"privatekey", "privatekeys", "authcode", "sessionid", "jsessionid",
-		"csrftoken", "clientsecret", "accesstoken", "refreshtoken", "authtoken",
-		"sessiontoken", "bearertoken", "bearerjwt", "idtoken", "oauthtoken",
-		"authorization", "bearer", "jwt", "oauth", "csrf", "sid",
+	case "password", "passwords", "passwd", "pwd", "passphrase", "passphrases",
+		"passcode", "passcodes", "secret", "secrets", "credential", "credentials",
+		"apikey", "apikeys", "privatekey", "privatekeys", "authcode", "sessionid",
+		"jsessionid", "csrftoken", "clientsecret", "accesstoken", "refreshtoken",
+		"authtoken", "sessiontoken", "bearertoken", "bearerjwt", "idtoken",
+		"oauthtoken", "authorization", "bearer", "jwt", "oauth", "csrf", "sid",
 		"secretkey", "signingkey", "signingsecret", "masterkey",
 		"encryptionkey", "webhooksecret", "privatetoken":
 		return 2
@@ -712,11 +723,11 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		}
 	}
 
-	// Rule 3: Sensitive "*Code", "*Id", "cf_clearance", and context-sensitive "*Auth"/"*Session" compounds.
+	// Rule 3: Sensitive "*Code"/"*Codes", "*Id", "cf_clearance", and context-sensitive "*Auth"/"*Session" compounds.
 	if n >= 2 {
 		prev := baseWords[n-2]
 		switch last {
-		case "code":
+		case "code", "codes":
 			switch prev {
 			case "auth", "pass", "access", "secret", "oauth", "security",
 				"verify", "authorization", "verification", "recovery",
