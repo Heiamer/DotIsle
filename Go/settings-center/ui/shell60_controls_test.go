@@ -102,7 +102,7 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 	a.Shell60 = true
 	a.Page = PageIsland60
 	a.State["pendingPage"] = ""
-	tt := ui.NewTester(a.view60, 1220, 820)
+	tt := ui.NewTester(a.view60, 1220, 1200)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
@@ -118,17 +118,25 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 		t.Fatal("view60 PageIsland60 missing '核心常驻' status badge for core modules")
 	}
 
+	var devToggle ui.AccessInfo
 	for _, label := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控（可选扩展）"} {
-		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
+		info, ok := tt.AccessByRole(ui.RoleButton, label)
+		if !ok {
 			t.Errorf("view60 PageIsland60 missing native-backed module toggle %q", label)
+			continue
+		}
+		if label == "设备连接与电量" {
+			devToggle = info
 		}
 	}
 
 	// Verify clicking a real native-backed toggle updates the island draft.
-	before := a.islandDraft.modules["devices"]
-	if err := tt.Click("设备连接与电量"); err != nil {
-		t.Fatalf("clicking devices toggle failed: %v", err)
+	// Use the RoleButton bounds because label60 renders a non-interactive Text node with the same text.
+	if devToggle.Bounds.W <= 0 || devToggle.Bounds.H <= 0 {
+		t.Fatalf("devices toggle has non-visible bounds: %+v", devToggle.Bounds)
 	}
+	before := a.islandDraft.modules["devices"]
+	tt.ClickAt(devToggle.Bounds.X+devToggle.Bounds.W/2, devToggle.Bounds.Y+devToggle.Bounds.H/2)
 	tt.Frame()
 	if a.islandDraft.modules["devices"] == before {
 		t.Fatalf("clicking devices toggle did not flip draft state (remained %v)", before)
