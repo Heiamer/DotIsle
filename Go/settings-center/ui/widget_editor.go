@@ -175,6 +175,12 @@ func (a *App) saveWidgetEditor(e *widgetEditorState) {
 				a.widgetEditor = nil
 			}
 		})
+	}, func(any) {
+		if a.widgetEditor != e {
+			return
+		}
+		e.saving = false
+		e.err = "保存组件配置时发生内部异常，请重试"
 	})
 }
 

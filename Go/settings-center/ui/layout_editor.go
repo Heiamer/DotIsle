@@ -260,6 +260,9 @@ func (a *App) applyMusicLayout() {
 			e.Error = ""
 			e.Applied = true
 		})
+	}, func(any) {
+		e.Pending = false
+		e.Error = "保存布局时发生内部异常，请重试"
 	})
 }
 
