@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 
-	"dotisle/settings/island"
 	"github.com/egoist/mygo"
 )
 
@@ -17,28 +16,35 @@ func (a *App) command(name string, value any) {
 		a.onCommand(name, value)
 		return
 	}
-	if a.Win == nil {
+	if a.Win == nil && a.onAsyncRequest == nil {
 		return
 	}
 	a.startAsync(func() {
-		reply, err := island.Request(name, value)
+		reply, err := a.requestIslandAsync(name, value)
 		a.applyAsync(func() {
 			if a.applyCommandReply(name, reply, err) {
 				mygo.App.Quit()
 			}
 		})
+	}, func(any) {
+		a.resetCommandState(name)
+		a.pushToast("执行命令时发生内部异常，请重试。")
 	})
 }
 
-// applyCommandReply reports a failure and returns whether this center must exit.
-// A missing success field is not an acknowledgement of a mutation.
-func (a *App) applyCommandReply(name string, reply map[string]any, err error) bool {
+func (a *App) resetCommandState(name string) {
 	if name == "updateReview" {
 		a.updateReviewLoading = false
 	}
 	if name == "updateDownload" {
 		a.updateDownloading = false
 	}
+}
+
+// applyCommandReply reports a failure and returns whether this center must exit.
+// A missing success field is not an acknowledgement of a mutation.
+func (a *App) applyCommandReply(name string, reply map[string]any, err error) bool {
+	a.resetCommandState(name)
 	if err != nil {
 		a.pushToast("请求失败：" + err.Error())
 		return false

@@ -250,7 +250,7 @@ jobs:
           New-Item -ItemType Directory -Force validation | Out-Null
           python tests/qa_full_e2e_gate.py `
             --repo "$env:GITHUB_WORKSPACE" `
-            --version "5.6.3" `
+            --version "5.6.4" `
             --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
             --report "validation/qa-full-e2e-report.json"
           if ($LASTEXITCODE -ne 0) { throw 'Full E2E gate failed' }

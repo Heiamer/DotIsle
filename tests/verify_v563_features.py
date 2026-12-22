@@ -98,7 +98,7 @@ def run(args):
         app.data.mkdir(parents=True, exist_ok=True)
         disclaimer = (args.source_dir / "Go" / "settings-center" / "consent" / "disclaimer.zh-CN.txt").read_text(encoding="utf-8")
         runtime_files = args.binary_dir / "Assets" / "RuntimeFiles.json"
-        app_version = json.loads(runtime_files.read_text(encoding="utf-8"))["version"] if runtime_files.is_file() else "5.6.3"
+        app_version = json.loads(runtime_files.read_text(encoding="utf-8"))["version"] if runtime_files.is_file() else "5.6.4"
         (app.data / "consent.json").write_text(
             json.dumps(
                 {
@@ -409,7 +409,7 @@ def run(args):
         # 导出合法备份
         r_bk_exp = app.request("exportConfigBackup", {"path": str(backup_file)})
         assert r_bk_exp.get("success") is True, f"exportConfigBackup 失败: {r_bk_exp}"
-        assert r_bk_exp.get("appVersion") == "5.6.3" and r_bk_exp.get("schemaVersion") == 1, f"备份版本字段异常: {r_bk_exp}"
+        assert r_bk_exp.get("appVersion") == "5.6.4" and r_bk_exp.get("schemaVersion") == 1, f"备份版本字段异常: {r_bk_exp}"
         assert len(r_bk_exp.get("checksum", "")) == 64 and backup_file.is_file(), f"备份文件或校验和缺失: {r_bk_exp}"
 
         # 篡改备份文件后导入必须失败且原配置零损伤

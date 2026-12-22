@@ -541,13 +541,15 @@ struct Renderer::Resources {
                         }
                     }
                 } catch (...) {
+                    useWucHostBackdrop = false;
+                }
+                if (!useWucHostBackdrop) {
                     wucTarget = nullptr;
                     wucRoot = nullptr;
                     wucBackdropVisual = nullptr;
                     wucContentVisual = nullptr;
                     wucBackdropGeom = nullptr;
                     wucCompositor = nullptr;
-                    useWucHostBackdrop = false;
                 }
             }
             if (!useWucHostBackdrop) {

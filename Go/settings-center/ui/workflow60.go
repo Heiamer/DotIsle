@@ -77,6 +77,9 @@ func (a *App) saveWorkflow60() {
 	a.startAsync(func() {
 		reply, err := a.requestIsland60(cmd, update)
 		a.applyAsync(func() { finish(err, reply) })
+	}, func(any) {
+		edit.pending = false
+		edit.message = "保存流程时发生内部异常，请重试"
 	})
 }
 

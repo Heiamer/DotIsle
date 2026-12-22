@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DotIsle 5.6.3 全链路 E2E 验收门禁脚本。
+"""DotIsle 5.6.4 全链路 E2E 验收门禁脚本。
 
 验收层次（零静默跳过，任一必检项失败即 FAIL）：
 1. 源码与着色器锁：核对 Cpp/island-core/CMakeLists.txt 版本、crystal.hlsl SHA-256 锁；
@@ -389,7 +389,7 @@ def run_full_e2e_gate(
 
 
 def print_gate_summary(report: dict[str, Any]) -> None:
-    version = report.get("version", "5.6.3")
+    version = report.get("version", "5.6.4")
     print(f"=== DotIsle {version} 全链路 E2E 门禁报告 ===")
     gates = report.get("gates", {})
     passed_cnt = 0
@@ -408,9 +408,9 @@ def print_gate_summary(report: dict[str, Any]) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DotIsle 5.6.3 全链路实机 E2E 与打包完整性验收门禁")
+    parser = argparse.ArgumentParser(description="DotIsle 5.6.4 全链路实机 E2E 与打包完整性验收门禁")
     parser.add_argument("--repo", type=Path, default=Path("."), help="仓库根目录")
-    parser.add_argument("--version", default="5.6.3", help="目标版本号（默认 5.6.3）")
+    parser.add_argument("--version", default="5.6.4", help="目标版本号（默认 5.6.4）")
     parser.add_argument("--runtime", type=Path, help="已安装的运行时目录路径")
     parser.add_argument("--package-zip", type=Path, help="待校验的便携包 ZIP 文件路径")
     parser.add_argument("--package-only", action="store_true", help="仅校验源码锁与打包目录/ZIP 完整性（不启动实机进程）")

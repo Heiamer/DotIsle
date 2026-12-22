@@ -170,7 +170,7 @@ std::optional<JsonObject> evaluate(DWORD pid, uint16_t port, const std::string& 
     auto activePid = NeteaseCdp::findListenerPid(port);
     if (!activePid || *activePid != pid) return {};
 
-    HttpHandle session(WinHttpOpen(L"DotIsle/5.6.3 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    HttpHandle session(WinHttpOpen(L"DotIsle/5.6.4 LocalMusicControl", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session.h) return {};
     WinHttpSetTimeouts(session.h, 350, 350, 500, 700);
     HttpHandle conn(WinHttpConnect(session.h, L"127.0.0.1", port, 0));
