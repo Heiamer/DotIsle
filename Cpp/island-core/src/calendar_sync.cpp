@@ -1,6 +1,4 @@
 #include "calendar_sync.h"
-#include "calendar_duration.h"
-#include "calendar_winhttp_guard.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -26,7 +24,6 @@
 #include <fstream>
 #include <limits>
 #include <map>
-#include <memory>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -357,17 +354,6 @@ std::vector<std::string> systemDnsResolve(const std::string& host, std::string* 
     return ips;
 }
 
-void zeroString(std::string& s) {
-    if (s.empty()) return;
-#ifdef _WIN32
-    SecureZeroMemory(s.data(), s.size());
-#else
-    volatile char* p = s.data();
-    for (size_t i = 0; i < s.size(); ++i) p[i] = '\0';
-#endif
-    s.clear();
-}
-
 #ifdef _WIN32
 std::wstring utf8ToWide(std::string_view s) {
     if (s.empty()) return {};
@@ -387,6 +373,17 @@ std::string wideToUtf8(std::wstring_view w) {
     return out;
 }
 
+void zeroString(std::string& s) {
+    if (s.empty()) return;
+#ifdef _WIN32
+    SecureZeroMemory(s.data(), s.size());
+#else
+    volatile char* p = s.data();
+    for (size_t i = 0; i < s.size(); ++i) p[i] = '\0';
+#endif
+    s.clear();
+}
+
 void zeroWString(std::wstring& s) {
     if (s.empty()) return;
 #ifdef _WIN32
@@ -398,124 +395,45 @@ void zeroWString(std::wstring& s) {
     s.clear();
 }
 
-struct WinHttpCloseHandleOp {
-    bool operator()(HINTERNET h) const noexcept {
-        return WinHttpCloseHandle(h) != FALSE;
-    }
+struct WinHttpSsrfGuard {
+    std::atomic<bool> blocked{false};
 };
 
-using WinHttpAsyncContext = AsyncRequestCoordinator<HINTERNET, WinHttpCloseHandleOp>;
-
-struct WStringZeroGuard {
-    std::wstring& target;
-    ~WStringZeroGuard() noexcept { zeroWString(target); }
-};
-
-struct AsyncWinHttpCloser {
-    std::shared_ptr<WinHttpAsyncContext> ctx;
-    ~AsyncWinHttpCloser() noexcept {
-        if (ctx) {
-            ctx->requestClose();
-            ctx->waitForHandleClosing();
-        }
-    }
-};
-
-struct ConnectedIpCaptureGuard {
-    std::shared_ptr<WinHttpAsyncContext> ctx;
-    std::string* out = nullptr;
-    ~ConnectedIpCaptureGuard() noexcept {
-        if (out && ctx) {
-            *out = ctx->lastConnectedIp();
-        }
-    }
-};
-
-void CALLBACK winHttpAsyncCallback(
-    HINTERNET /*hInternet*/,
+void CALLBACK winHttpSsrfCallback(
+    HINTERNET hInternet,
     DWORD_PTR dwContext,
     DWORD dwInternetStatus,
     LPVOID lpvStatusInformation,
     DWORD dwStatusInformationLength) {
-    if (dwContext == 0) {
+    if (dwInternetStatus != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER || dwContext == 0 || !lpvStatusInformation) {
         return;
     }
-    auto* holder = reinterpret_cast<std::shared_ptr<WinHttpAsyncContext>*>(dwContext);
-    if (!holder || !(*holder)) {
-        return;
-    }
-    // 回调栈帧持有 shared_ptr 副本，确保堆上上下文在本次回调返回前绝不会被析构
-    std::shared_ptr<WinHttpAsyncContext> ctx = *holder;
-
-    switch (dwInternetStatus) {
-    case WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER: {
-        if (!lpvStatusInformation || dwStatusInformationLength == 0) {
-            ctx->onSsrfBlocked();
-            return;
-        }
-        // Microsoft Learn 规范：CONNECTED_TO_SERVER 的 dwStatusInformationLength 单位为 WCHAR 字符数（含 NUL），不是字节数
-        const std::wstring_view ipWide = extractConnectedServerIpWide(
-            reinterpret_cast<const wchar_t*>(lpvStatusInformation),
-            static_cast<size_t>(dwStatusInformationLength));
-        const std::string ipUtf8 = wideToUtf8(ipWide);
-        ctx->recordConnectedIp(ipUtf8);
-        if (ipUtf8.empty() || !isPublicIpAddress(ipUtf8)) {
-            ctx->onSsrfBlocked();
-        }
-        break;
-    }
-    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
-        ctx->onStageComplete(AsyncWinHttpStage::SendComplete);
-        break;
-    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
-        ctx->onStageComplete(AsyncWinHttpStage::HeadersAvailable);
-        break;
-    case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: {
-        DWORD avail = 0;
-        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(DWORD)) {
-            avail = *reinterpret_cast<const DWORD*>(lpvStatusInformation);
-        }
-        ctx->onStageComplete(AsyncWinHttpStage::DataAvailable, static_cast<uint32_t>(avail));
-        break;
-    }
-    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
-        ctx->onStageComplete(AsyncWinHttpStage::ReadComplete, static_cast<uint32_t>(dwStatusInformationLength));
-        break;
-    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
-        DWORD errCode = 0;
-        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(WINHTTP_ASYNC_RESULT)) {
-            errCode = reinterpret_cast<const WINHTTP_ASYNC_RESULT*>(lpvStatusInformation)->dwError;
-        }
-        ctx->onRequestError(static_cast<uint32_t>(errCode));
-        break;
-    }
-    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: {
-        // HANDLE_CLOSING 是 WinHTTP 对该句柄发出的最后一个回调：释放 dwContext 持有器并标记排空完成
-        std::unique_ptr<std::shared_ptr<WinHttpAsyncContext>> ownedHolder(holder);
-        ctx->onHandleClosing();
-        break;
-    }
-    default:
-        break;
+    auto* guard = reinterpret_cast<WinHttpSsrfGuard*>(dwContext);
+    size_t wlen = dwStatusInformationLength / sizeof(wchar_t);
+    std::wstring_view ipWide(reinterpret_cast<const wchar_t*>(lpvStatusInformation), wlen);
+    while (!ipWide.empty() && ipWide.back() == L'\0') ipWide.remove_suffix(1);
+    std::string ipUtf8 = wideToUtf8(ipWide);
+    if (ipUtf8.empty() || !isPublicIpAddress(ipUtf8)) {
+        guard->blocked.store(true, std::memory_order_release);
+        WinHttpCloseHandle(hInternet);
     }
 }
 
-HttpResponse winHttpRequestImpl(
+HttpResponse winHttpRequest(
     const std::string& method,
     const ParsedUrl& url,
+    const std::string& /*pinnedIp*/,
     const std::vector<std::pair<std::string, std::string>>& headers,
     const std::string& requestBody,
-    size_t maxResponseBytes,
-    std::string* connectedIpOut) {
+    size_t maxResponseBytes) {
     HttpResponse resp;
-    // 禁用系统代理/PAC 并启用异步模式（WINHTTP_FLAG_ASYNC）：
-    // 异步模式配合堆上 shared_ptr 上下文与 HANDLE_CLOSING 排空，确保 SSRF 中止时句柄/上下文生命周期安全。
+    // 禁用系统代理/PAC，防止出站连接绕过本地 DNS + SSRF 公网 IP 校验
     island::UniqueWinHttp session(WinHttpOpen(
         L"DotIsle-Calendar/5.6.3",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
-        WINHTTP_FLAG_ASYNC));
+        0));
     if (!session) {
         resp.error = "WinHTTP 会话初始化失败";
         return resp;
@@ -532,26 +450,28 @@ HttpResponse winHttpRequestImpl(
         return resp;
     }
 
-    HINTERNET rawReq = WinHttpOpenRequest(
+    island::UniqueWinHttp req(WinHttpOpenRequest(
         connect.get(),
         wMethod.c_str(),
         wPath.c_str(),
         nullptr,
         WINHTTP_NO_REFERER,
         WINHTTP_DEFAULT_ACCEPT_TYPES,
-        WINHTTP_FLAG_SECURE);
-    if (!rawReq) {
+        WINHTTP_FLAG_SECURE));
+    if (!req) {
         resp.error = "创建 HTTPS 请求失败";
         return resp;
     }
 
+    // 建连瞬间二次校验实际对端 IP，彻底封堵 DNS Rebinding TOCTOU 绕过
+    WinHttpSsrfGuard ssrfGuard;
+    WinHttpSetStatusCallback(req.get(), winHttpSsrfCallback, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, 0);
+
     // 禁用自动重定向，确保每一跳重定向都重新执行 HTTPS + SSRF/DNS 校验。
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
-    // headerBlock 与 body 声明在 AsyncWinHttpCloser 之前，确保析构时先等待 HANDLE_CLOSING 再清零/释放缓冲区
     std::wstring headerBlock;
-    WStringZeroGuard headerZeroer{headerBlock};
     for (const auto& [k, v] : headers) {
         if (k.find_first_of("\r\n") != std::string::npos || v.find_first_of("\r\n") != std::string::npos) {
             continue;
@@ -561,93 +481,42 @@ HttpResponse winHttpRequestImpl(
         headerBlock += utf8ToWide(v);
         headerBlock += L"\r\n";
     }
-    std::string body;
-
-    auto ctx = std::make_shared<WinHttpAsyncContext>(rawReq, WinHttpCloseHandleOp{});
-    auto* callbackHolder = new std::shared_ptr<WinHttpAsyncContext>(ctx);
-    DWORD_PTR dwCtx = reinterpret_cast<DWORD_PTR>(callbackHolder);
-    if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &dwCtx, sizeof(dwCtx))) {
-        delete callbackHolder;
-        WinHttpCloseHandle(rawReq);
-        resp.error = "初始化 WinHTTP 请求上下文失败";
-        return resp;
-    }
-
-    // 建连瞬间二次校验实际对端 IP，封堵 DNS Rebinding TOCTOU，并订阅 HANDLE_CLOSING 排空回调
-    const DWORD callbackFlags =
-        WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS |
-        WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER |
-        WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
-    if (WinHttpSetStatusCallback(rawReq, winHttpAsyncCallback, callbackFlags, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
-        DWORD_PTR zeroCtx = 0;
-        WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &zeroCtx, sizeof(zeroCtx));
-        delete callbackHolder;
-        WinHttpCloseHandle(rawReq);
-        resp.error = "初始化 SSRF 状态回调失败";
-        return resp;
-    }
-
-    // 析构顺序：先 closer（关闭句柄并等待 HANDLE_CLOSING），再 captureIp，再 body，再 headerZeroer
-    ConnectedIpCaptureGuard captureIp{ctx, connectedIpOut};
-    AsyncWinHttpCloser closer{ctx};
 
     LPVOID bodyPtr = requestBody.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(requestBody.data());
     DWORD bodyLen = static_cast<DWORD>(requestBody.size());
-    ctx->prepareStage(AsyncWinHttpStage::SendComplete);
-    const bool sendStarted = ctx->withHandle([&](HINTERNET h) {
-        return WinHttpSendRequest(
-            h,
-            headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
-            headerBlock.empty() ? 0 : static_cast<DWORD>(headerBlock.size()),
-            bodyPtr,
-            bodyLen,
-            bodyLen,
-            dwCtx) != FALSE;
-    });
-    if (!sendStarted) {
-        resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "HTTPS 请求发送失败";
-        return resp;
-    }
-    const auto sendRes = ctx->waitForStage();
-    if (sendRes.ssrfBlocked) {
+    BOOL sendOk = WinHttpSendRequest(
+        req.get(),
+        headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
+        headerBlock.empty() ? 0 : static_cast<DWORD>(headerBlock.size()),
+        bodyPtr,
+        bodyLen,
+        bodyLen,
+        reinterpret_cast<DWORD_PTR>(&ssrfGuard));
+    zeroWString(headerBlock);
+    WinHttpSetStatusCallback(req.get(), nullptr, 0, 0);
+    if (ssrfGuard.blocked.load(std::memory_order_acquire)) {
         resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
         return resp;
     }
-    if (!sendRes.completed) {
+    if (!sendOk) {
         resp.error = "HTTPS 请求发送失败";
         return resp;
     }
 
-    ctx->prepareStage(AsyncWinHttpStage::HeadersAvailable);
-    const bool recvStarted = ctx->withHandle([](HINTERNET h) {
-        return WinHttpReceiveResponse(h, nullptr) != FALSE;
-    });
-    if (!recvStarted) {
-        resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "等待日历服务器响应超时或失败";
-        return resp;
-    }
-    const auto recvRes = ctx->waitForStage();
-    if (recvRes.ssrfBlocked) {
-        resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
-        return resp;
-    }
-    if (!recvRes.completed) {
+    if (!WinHttpReceiveResponse(req.get(), nullptr)) {
         resp.error = "等待日历服务器响应超时或失败";
         return resp;
     }
 
     DWORD status = 0;
     DWORD statusSize = sizeof(status);
-    const bool statusOk = ctx->withHandle([&](HINTERNET h) {
-        return WinHttpQueryHeaders(
-            h,
+    if (!WinHttpQueryHeaders(
+            req.get(),
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             WINHTTP_HEADER_NAME_BY_INDEX,
             &status,
             &statusSize,
-            WINHTTP_NO_HEADER_INDEX) != FALSE;
-    });
-    if (!statusOk) {
+            WINHTTP_NO_HEADER_INDEX)) {
         resp.error = "读取 HTTP 状态码失败";
         return resp;
     }
@@ -655,16 +524,10 @@ HttpResponse winHttpRequestImpl(
 
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
         DWORD locSize = 0;
-        ctx->withHandle([&](HINTERNET h) {
-            WinHttpQueryHeaders(h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize, WINHTTP_NO_HEADER_INDEX);
-            return true;
-        });
+        WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize, WINHTTP_NO_HEADER_INDEX);
         if (locSize > 0 && locSize <= 16384) {
             std::wstring locBuf(locSize / sizeof(wchar_t), L'\0');
-            const bool locOk = ctx->withHandle([&](HINTERNET h) {
-                return WinHttpQueryHeaders(h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, locBuf.data(), &locSize, WINHTTP_NO_HEADER_INDEX) != FALSE;
-            });
-            if (locOk) {
+            if (WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, locBuf.data(), &locSize, WINHTTP_NO_HEADER_INDEX)) {
                 while (!locBuf.empty() && locBuf.back() == L'\0') locBuf.pop_back();
                 resp.locationHeader = wideToUtf8(locBuf);
             }
@@ -672,66 +535,30 @@ HttpResponse winHttpRequestImpl(
         return resp;
     }
 
+    std::string body;
     for (;;) {
-        ctx->prepareStage(AsyncWinHttpStage::DataAvailable);
-        const bool queryStarted = ctx->withHandle([](HINTERNET h) {
-            return WinHttpQueryDataAvailable(h, nullptr) != FALSE;
-        });
-        if (!queryStarted) {
-            resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "读取响应数据失败";
-            return resp;
-        }
-        const auto availRes = ctx->waitForStage();
-        if (availRes.ssrfBlocked) {
-            resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
-            return resp;
-        }
-        if (!availRes.completed) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(req.get(), &avail)) {
             resp.error = "读取响应数据失败";
             return resp;
         }
-        const DWORD avail = static_cast<DWORD>(availRes.value);
         if (avail == 0) break;
         if (body.size() + avail > maxResponseBytes) {
             resp.error = "日历响应体超过安全大小限制";
             return resp;
         }
-        const size_t oldSize = body.size();
+        size_t oldSize = body.size();
         body.resize(oldSize + avail);
-
-        ctx->prepareStage(AsyncWinHttpStage::ReadComplete);
-        const bool readStarted = ctx->withHandle([&](HINTERNET h) {
-            return WinHttpReadData(h, body.data() + oldSize, avail, nullptr) != FALSE;
-        });
-        if (!readStarted) {
-            resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "读取响应流中断";
-            return resp;
-        }
-        const auto readRes = ctx->waitForStage();
-        if (readRes.ssrfBlocked) {
-            resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
-            return resp;
-        }
-        if (!readRes.completed) {
+        DWORD readBytes = 0;
+        if (!WinHttpReadData(req.get(), body.data() + oldSize, avail, &readBytes)) {
             resp.error = "读取响应流中断";
             return resp;
         }
-        const DWORD readBytes = static_cast<DWORD>(readRes.value);
         body.resize(oldSize + readBytes);
         if (readBytes == 0) break;
     }
     resp.body = std::move(body);
     return resp;
-}
-
-HttpResponse winHttpRequest(
-    const std::string& method,
-    const ParsedUrl& url,
-    const std::string& /*pinnedIp*/,
-    const std::vector<std::pair<std::string, std::string>>& headers,
-    const std::string& requestBody,
-    size_t maxResponseBytes) {
-    return winHttpRequestImpl(method, url, headers, requestBody, maxResponseBytes, nullptr);
 }
 #endif
 
@@ -950,6 +777,53 @@ bool parseIcsTimestamp(
     out.allDay = false;
     out.tzOffsetSec = offset;
     out.epochSec = civilSec - offset;
+    return true;
+}
+
+bool parseIcsDuration(std::string_view raw, int64_t& outSec) {
+    std::string s = asciiUpper(trimAscii(raw));
+    if (s.empty()) return false;
+    bool negative = false;
+    size_t idx = 0;
+    if (s[idx] == '+') {
+        ++idx;
+    } else if (s[idx] == '-') {
+        negative = true;
+        ++idx;
+    }
+    if (idx >= s.size() || s[idx] != 'P') return false;
+    ++idx;
+    if (idx >= s.size()) return false;
+
+    bool inTime = false;
+    int64_t total = 0;
+    bool sawAny = false;
+    while (idx < s.size()) {
+        if (s[idx] == 'T') {
+            inTime = true;
+            ++idx;
+            continue;
+        }
+        size_t numStart = idx;
+        while (idx < s.size() && std::isdigit(static_cast<unsigned char>(s[idx]))) ++idx;
+        if (idx == numStart || idx >= s.size()) return false;
+        int val = 0;
+        if (!parseUnsignedInt(std::string_view(s).substr(numStart, idx - numStart), val)) return false;
+        char unit = s[idx++];
+        sawAny = true;
+        if (!inTime) {
+            if (unit == 'W') total += static_cast<int64_t>(val) * 7 * kSecondsPerDay;
+            else if (unit == 'D') total += static_cast<int64_t>(val) * kSecondsPerDay;
+            else return false;
+        } else {
+            if (unit == 'H') total += static_cast<int64_t>(val) * kSecondsPerHour;
+            else if (unit == 'M') total += static_cast<int64_t>(val) * kSecondsPerMinute;
+            else if (unit == 'S') total += static_cast<int64_t>(val);
+            else return false;
+        }
+    }
+    if (!sawAny) return false;
+    outSec = negative ? -total : total;
     return true;
 }
 
@@ -1542,254 +1416,28 @@ bool validateCalendarUrl(std::string_view url, std::string* errorOut) {
     return true;
 }
 
-namespace {
-
-struct UriReferenceParts {
-    bool hasScheme = false;
-    std::string scheme;
-    bool hasAuthority = false;
-    std::string authority;
-    std::string path;
-    bool hasQuery = false;
-    std::string query;
-    bool hasFragment = false;
-    std::string fragment;
-};
-
-constexpr bool isUriSchemeFirstChar(char ch) noexcept {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-}
-
-constexpr bool isUriSchemeChar(char ch) noexcept {
-    return isUriSchemeFirstChar(ch) || (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.';
-}
-
-UriReferenceParts parseUriReference(std::string_view ref) {
-    UriReferenceParts parts;
-    std::string_view rest = ref;
-
-    // 1. 提取 fragment (#...)
-    if (const size_t hashPos = rest.find('#'); hashPos != std::string_view::npos) {
-        parts.hasFragment = true;
-        parts.fragment = std::string(rest.substr(hashPos + 1));
-        rest = rest.substr(0, hashPos);
-    }
-
-    // 2. 仅当首字符为 ALPHA 且冒号前全为合法 scheme 字符时，才识别为 scheme:
-    if (!rest.empty() && isUriSchemeFirstChar(rest[0])) {
-        size_t i = 1;
-        while (i < rest.size() && isUriSchemeChar(rest[i])) {
-            ++i;
-        }
-        if (i < rest.size() && rest[i] == ':') {
-            parts.hasScheme = true;
-            parts.scheme = std::string(rest.substr(0, i));
-            rest = rest.substr(i + 1);
-        }
-    }
-
-    // 3. 提取 query (?...)
-    if (const size_t qPos = rest.find('?'); qPos != std::string_view::npos) {
-        parts.hasQuery = true;
-        parts.query = std::string(rest.substr(qPos + 1));
-        rest = rest.substr(0, qPos);
-    }
-
-    // 4. 提取 authority (//...) 与 path
-    if (rest.starts_with("//")) {
-        parts.hasAuthority = true;
-        rest = rest.substr(2);
-        if (const size_t slashPos = rest.find('/'); slashPos != std::string_view::npos) {
-            parts.authority = std::string(rest.substr(0, slashPos));
-            parts.path = std::string(rest.substr(slashPos));
-        } else {
-            parts.authority = std::string(rest);
-            parts.path.clear();
-        }
-    } else {
-        parts.path = std::string(rest);
-    }
-
-    return parts;
-}
-
-// RFC 3986 Section 5.2.3: Merge Paths
-std::string mergeUriPaths(bool baseHasAuthority, std::string_view basePath, std::string_view refPath) {
-    if (baseHasAuthority && basePath.empty()) {
-        std::string merged;
-        merged.reserve(1 + refPath.size());
-        merged.push_back('/');
-        merged.append(refPath);
-        return merged;
-    }
-    const size_t lastSlash = basePath.rfind('/');
-    if (lastSlash == std::string_view::npos) {
-        return std::string(refPath);
-    }
-    std::string merged;
-    merged.reserve(lastSlash + 1 + refPath.size());
-    merged.append(basePath.substr(0, lastSlash + 1));
-    merged.append(refPath);
-    return merged;
-}
-
-// RFC 3986 Section 5.2.4: Remove Dot Segments
-std::string removeDotSegments(std::string_view inputPath) {
-    std::string in(inputPath);
-    std::string out;
-    out.reserve(in.size());
-
-    while (!in.empty()) {
-        if (in.starts_with("../")) {
-            in.erase(0, 3);
-        } else if (in.starts_with("./")) {
-            in.erase(0, 2);
-        } else if (in.starts_with("/./")) {
-            in.replace(0, 3, "/");
-        } else if (in == "/.") {
-            in = "/";
-        } else if (in.starts_with("/../")) {
-            in.replace(0, 4, "/");
-            if (!out.empty()) {
-                if (const size_t slash = out.rfind('/'); slash != std::string::npos) {
-                    out.resize(slash);
-                } else {
-                    out.clear();
-                }
-            }
-        } else if (in == "/..") {
-            in = "/";
-            if (!out.empty()) {
-                if (const size_t slash = out.rfind('/'); slash != std::string::npos) {
-                    out.resize(slash);
-                } else {
-                    out.clear();
-                }
-            }
-        } else if (in == "." || in == "..") {
-            in.clear();
-        } else {
-            const size_t segEnd = in.find('/', in[0] == '/' ? 1 : 0);
-            if (segEnd == std::string::npos) {
-                out.append(in);
-                in.clear();
-            } else {
-                out.append(in, 0, segEnd);
-                in.erase(0, segEnd);
-            }
-        }
-    }
-
-    return out;
-}
-
-} // namespace
-
 std::string resolveRedirectUrl(const ParsedUrl& current, std::string_view location) {
-    const std::string loc = trimAscii(location);
+    std::string loc = trimAscii(location);
     if (loc.empty()) return {};
+    if (loc.find("://") != std::string::npos) return loc;
 
-    // 拆分基址组件（Base URI）
-    UriReferenceParts base;
-    base.hasScheme = !current.scheme.empty();
-    base.scheme = current.scheme;
-    base.hasAuthority = true;
-    base.authority = current.isIpv6Literal ? ("[" + current.host + "]") : current.host;
+    std::string hostPort = current.isIpv6Literal ? ("[" + current.host + "]") : current.host;
     if (current.port != 443) {
-        base.authority += ":" + std::to_string(current.port);
+        hostPort += ":" + std::to_string(current.port);
     }
-    std::string_view baseRest = current.pathAndQuery;
-    if (const size_t hashPos = baseRest.find('#'); hashPos != std::string_view::npos) {
-        baseRest = baseRest.substr(0, hashPos);
+    if (loc.starts_with("//")) {
+        return current.scheme + ":" + loc;
     }
-    if (const size_t qPos = baseRest.find('?'); qPos != std::string_view::npos) {
-        base.path = std::string(baseRest.substr(0, qPos));
-        base.hasQuery = true;
-        base.query = std::string(baseRest.substr(qPos + 1));
-    } else {
-        base.path = std::string(baseRest);
+    if (loc.front() == '/') {
+        return current.scheme + "://" + hostPort + loc;
     }
-
-    // RFC 3986 Section 5.2.2: Transform References（按 scheme: / // / / / ? / 空分派并合并规范化）
-    const UriReferenceParts ref = parseUriReference(loc);
-    UriReferenceParts target;
-
-    if (ref.hasScheme) {
-        target.hasScheme = true;
-        target.scheme = ref.scheme;
-        target.hasAuthority = ref.hasAuthority;
-        target.authority = ref.authority;
-        target.path = removeDotSegments(ref.path);
-        target.hasQuery = ref.hasQuery;
-        target.query = ref.query;
-    } else {
-        if (ref.hasAuthority) {
-            target.hasAuthority = true;
-            target.authority = ref.authority;
-            target.path = removeDotSegments(ref.path);
-            target.hasQuery = ref.hasQuery;
-            target.query = ref.query;
-        } else {
-            if (ref.path.empty()) {
-                target.path = base.path;
-                if (ref.hasQuery) {
-                    target.hasQuery = true;
-                    target.query = ref.query;
-                } else {
-                    target.hasQuery = base.hasQuery;
-                    target.query = base.query;
-                }
-            } else {
-                if (ref.path.front() == '/') {
-                    target.path = removeDotSegments(ref.path);
-                } else {
-                    target.path = removeDotSegments(mergeUriPaths(base.hasAuthority, base.path, ref.path));
-                }
-                target.hasQuery = ref.hasQuery;
-                target.query = ref.query;
-            }
-            target.hasAuthority = base.hasAuthority;
-            target.authority = base.authority;
-        }
-        target.hasScheme = base.hasScheme;
-        target.scheme = base.scheme;
-    }
-    target.hasFragment = ref.hasFragment;
-    target.fragment = ref.fragment;
-
-    // RFC 3986 Section 5.3: Component Recomposition
-    std::string result;
-    if (target.hasScheme) {
-        result.append(target.scheme);
-        result.push_back(':');
-    }
-    if (target.hasAuthority) {
-        result.append("//");
-        result.append(target.authority);
-    }
-    result.append(target.path);
-    if (target.hasQuery) {
-        result.push_back('?');
-        result.append(target.query);
-    }
-    if (target.hasFragment) {
-        result.push_back('#');
-        result.append(target.fragment);
-    }
-    return result;
+    std::string basePath = current.pathAndQuery;
+    if (auto q = basePath.find('?'); q != std::string::npos) basePath.resize(q);
+    auto slash = basePath.rfind('/');
+    if (slash != std::string::npos) basePath.resize(slash + 1);
+    else basePath = "/";
+    return current.scheme + "://" + hostPort + basePath + loc;
 }
-
-#ifdef _WIN32
-HttpResponse winHttpRequestForTesting(
-    const std::string& method,
-    const ParsedUrl& url,
-    const std::vector<std::pair<std::string, std::string>>& headers,
-    const std::string& requestBody,
-    size_t maxResponseBytes,
-    std::string* connectedIpOut) {
-    return winHttpRequestImpl(method, url, headers, requestBody, maxResponseBytes, connectedIpOut);
-}
-#endif
 
 HttpResponse fetchCalendarUrlSecure(
     const std::string& method,
