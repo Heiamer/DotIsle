@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cwctype>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -615,13 +616,23 @@ inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
         return false;
     };
 
+    auto isHeaderMetadataLine = [](std::wstring_view ln) -> bool {
+        return isMutedMarkerLine(ln) || isPersonalMentionLine(ln) || isAllMentionLine(ln) ||
+               parseUnreadCount(ln).has_value() || isStaticSessionChromeLabel(ln);
+    };
+
     size_t timestampIdx = std::wstring::npos;
     std::wstring timestampUnreadPrefix;
-    for (size_t i = 1; i < lines.size(); ++i) {
+    // 只有当时间戳位于纯头部元数据之后、且其后至少存在一行聊天正文时，才认定为真正的头部/正文边界；
+    // 一旦遇到非元数据正文行立即停止扫描，绝不把正文末尾或正文中间出现的“16:01”当成边界回推前行为 mute 元数据。
+    for (size_t i = 1; i + 1 < lines.size(); ++i) {
         std::wstring prefix;
         if (splitUnreadAndTimestamp(lines[i], prefix)) {
             timestampIdx = i;
             timestampUnreadPrefix = std::move(prefix);
+            break;
+        }
+        if (!isHeaderMetadataLine(lines[i])) {
             break;
         }
     }
@@ -776,7 +787,6 @@ inline FlashEvaluation evaluateFlashCrossValidation(
             const bool changed = isNew ||
                                  (cur.unread > it->second->unread) ||
                                  (cur.body != it->second->body) ||
-                                 (cur.title != it->second->title) ||
                                  (cur.mention && !it->second->mention) ||
                                  (cur.mentionAll && !it->second->mentionAll);
             if (!changed) {
@@ -1015,12 +1025,14 @@ inline bool isTrustedTencentSignerName(std::wstring_view subjectName, std::wstri
     return matchesOfficialTencent(subjectName) || matchesOfficialTencent(organizationName);
 }
 
-// 校验 PE VersionInfo 产品标识，阻止同为腾讯签名的其他产品（如 QQ.exe / WeMeetApp.exe 改名为 weixin.exe）绕过校验
+// 校验 PE VersionInfo 产品标识，兼容真实官方安装包（Weixin.exe 的 OriginalFilename 为空、ProductName=Weixin、CompanyName=Tencent），
+// 同时阻止同为腾讯签名的其他产品（如 QQ.exe / WeMeetApp.exe 改名为 weixin.exe）绕过校验
 struct WeChatExecutableVersionInfo {
     std::wstring originalFilename;
     std::wstring productName;
     std::wstring companyName;
     std::wstring internalName;
+    std::wstring fileDescription;
 };
 
 inline bool isTrustedWeChatVersionInfo(const WeChatExecutableVersionInfo& info) {
@@ -1028,8 +1040,10 @@ inline bool isTrustedWeChatVersionInfo(const WeChatExecutableVersionInfo& info) 
     const std::wstring prod = normalizeForMatch(info.productName);
     const std::wstring comp = normalizeForMatch(info.companyName);
     const std::wstring internal = normalizeForMatch(info.internalName);
+    const std::wstring desc = normalizeForMatch(info.fileDescription);
 
-    const bool validOrig = (orig == L"weixin.exe" || orig == L"wechat.exe");
+    // 真实官方微信 4.x（Weixin.exe）的 PE OriginalFilename 为空，仅在非空时要求必须为 weixin.exe / wechat.exe
+    const bool validOrig = orig.empty() || orig == L"weixin.exe" || orig == L"wechat.exe";
     const bool validProd = (prod == L"weixin" || prod == L"wechat" || prod == L"微信");
     const bool validInternal =
         internal.empty() || internal == L"weixin" || internal == L"wechat" || internal == L"weixin.exe" ||
@@ -1039,8 +1053,13 @@ inline bool isTrustedWeChatVersionInfo(const WeChatExecutableVersionInfo& info) 
         comp == L"tencent" || comp == L"tencent technology(shenzhen) company limited" ||
         comp == L"tencent technology (shenzhen) company limited" || comp == L"腾讯科技(深圳)有限公司" ||
         comp == L"深圳市腾讯计算机系统有限公司";
+    const bool forbiddenDesc =
+        !desc.empty() &&
+        (desc.find(L"wemeet") != std::wstring::npos || desc.find(L"腾讯会议") != std::wstring::npos ||
+         desc.find(L"wecom") != std::wstring::npos || desc.find(L"企业微信") != std::wstring::npos ||
+         desc == L"qq" || desc.find(L"tencent qq") != std::wstring::npos || desc.find(L"腾讯qq") != std::wstring::npos);
 
-    return validOrig && validProd && validInternal && validCompany;
+    return validOrig && validProd && validInternal && validCompany && !forbiddenDesc;
 }
 
 inline bool isValidSha256Hex(std::wstring_view hex) noexcept {
@@ -1061,6 +1080,45 @@ inline bool isValidSha256Hex(std::wstring_view hex) noexcept {
     return anyNonZero;
 }
 
+struct WeChatCertPinPolicy {
+    std::vector<std::wstring> pinnedSha256Thumbprints;
+    bool requirePin = false;
+};
+
+namespace detail {
+inline std::mutex& productionCertPinMutex() {
+    static std::mutex mu;
+    return mu;
+}
+inline WeChatCertPinPolicy& productionCertPinState() {
+    static WeChatCertPinPolicy policy;
+    return policy;
+}
+} // namespace detail
+
+// 受控证书 SHA-256 指纹固定名单管理（生产验签默认读取此名单，支持受控更新与运行中微信进程证书绑定）
+inline void configureWeChatCertPinPolicy(const WeChatCertPinPolicy& policy) {
+    std::lock_guard<std::mutex> lock(detail::productionCertPinMutex());
+    WeChatCertPinPolicy sanitized;
+    sanitized.requirePin = policy.requirePin;
+    for (const auto& pin : policy.pinnedSha256Thumbprints) {
+        if (isValidSha256Hex(pin)) {
+            sanitized.pinnedSha256Thumbprints.push_back(toLowerAsciiAndWide(pin));
+        }
+    }
+    detail::productionCertPinState() = std::move(sanitized);
+}
+
+inline WeChatCertPinPolicy getProductionWeChatCertPinPolicy() {
+    std::lock_guard<std::mutex> lock(detail::productionCertPinMutex());
+    return detail::productionCertPinState();
+}
+
+inline void resetWeChatCertPinPolicy() {
+    std::lock_guard<std::mutex> lock(detail::productionCertPinMutex());
+    detail::productionCertPinState() = WeChatCertPinPolicy{};
+}
+
 struct WeChatSignerPolicyInput {
     std::wstring subjectName;
     std::wstring organizationName;
@@ -1070,7 +1128,7 @@ struct WeChatSignerPolicyInput {
 };
 
 inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input,
-                                        const std::vector<std::wstring>& pinnedThumbprints = {}) {
+                                        const WeChatCertPinPolicy& pinPolicy) {
     if (!input.hasCodeSigningEku) {
         return false;
     }
@@ -1080,11 +1138,14 @@ inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input,
     if (!isValidSha256Hex(input.sha256Thumbprint)) {
         return false;
     }
-    if (!pinnedThumbprints.empty()) {
+    if (pinPolicy.requirePin || !pinPolicy.pinnedSha256Thumbprints.empty()) {
+        if (pinPolicy.pinnedSha256Thumbprints.empty()) {
+            return false; // requirePin 下空名单 fail-closed
+        }
         const std::wstring thumbLow = toLowerAsciiAndWide(input.sha256Thumbprint);
         bool matchedPin = false;
-        for (const auto& pin : pinnedThumbprints) {
-            if (toLowerAsciiAndWide(pin) == thumbLow) {
+        for (const auto& pin : pinPolicy.pinnedSha256Thumbprints) {
+            if (isValidSha256Hex(pin) && toLowerAsciiAndWide(pin) == thumbLow) {
                 matchedPin = true;
                 break;
             }
@@ -1096,8 +1157,20 @@ inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input,
     return isTrustedWeChatVersionInfo(input.versionInfo);
 }
 
-// 严格受保护系统安装目录白名单（仅接受 <SystemDrive>:\Program Files\Tencent\{Weixin,WeChat}\... 与 Program Files (x86)），
-// 拒绝一切用户可写目录、自定义可写目录、尾点/尾空格别名（如 Users. / Program Files.）、8.3 短名（~）、ADS 冒号与 UNC/设备路径。
+inline bool isTrustedWeChatSignerPolicy(const WeChatSignerPolicyInput& input,
+                                        const std::vector<std::wstring>& pinnedThumbprints = {}) {
+    WeChatCertPinPolicy policy;
+    policy.pinnedSha256Thumbprints = pinnedThumbprints;
+    policy.requirePin = !pinnedThumbprints.empty();
+    return isTrustedWeChatSignerPolicy(input, policy);
+}
+
+// 微信安装路径可信校验：
+// 1) 系统盘（如 C:）严格白名单：仅接受 <SystemDrive>:\Program Files\Tencent\{Weixin,WeChat}\... 与 Program Files (x86)；
+// 2) 非系统本地数据盘（如 D: / E:）支持合法自定义安装路径（如 D:\Program Files\Tencent\Weixin\Weixin.exe、D:\Software\Weixin\Weixin.exe、E:\WeChat\3.9.10.27\WeChat.exe），
+//    但必须位于 Weixin/WeChat 目录（含可选版本号子目录）下；
+// 3) 全盘统一拒绝尾点/尾空格别名（Users. / Program Files.）、8.3 短名（~）、ADS 冒号、UNC/设备路径，
+//    以及用户可写/临时/系统/非微信腾讯产品目录段（users/appdata/temp/tmp/downloads/desktop/documents/programdata/windows/qq/wemeet 等）。
 inline bool isTrustedWeChatInstallPath(std::wstring_view exePath, wchar_t protectedDrive = L'c') {
     // 若来自 GetFinalPathNameByHandleW 的 \\?\C:\... 规范化本地路径，先剥离 \\?\ 前缀；拒绝 \\?\UNC\ 与网络路径
     if (exePath.starts_with(L"\\\\?\\")) {
@@ -1121,9 +1194,6 @@ inline bool isTrustedWeChatInstallPath(std::wstring_view exePath, wchar_t protec
     const wchar_t expectedDrive = (protectedDrive >= L'A' && protectedDrive <= L'Z')
                                       ? static_cast<wchar_t>(protectedDrive - L'A' + L'a')
                                       : protectedDrive;
-    if (expectedDrive != L'\0' && driveLower != expectedDrive) {
-        return false;
-    }
 
     std::wstring norm;
     norm.reserve(exePath.size());
@@ -1167,26 +1237,70 @@ inline bool isTrustedWeChatInstallPath(std::wstring_view exePath, wchar_t protec
         }
         pos = next + 1;
     }
-    // 严格白名单：
-    //   [0] == "program files" 或 "program files (x86)"
-    //   [1] == "tencent"
-    //   [2] == "weixin" 或 "wechat"
-    //   [3..] 可选版本号子目录（如 4.0.3.22，最多允许 2 层子目录）
-    if (dirSegments.size() < 3 || dirSegments.size() > 5) {
+
+    const bool isSystemDrive = (expectedDrive != L'\0' && driveLower == expectedDrive);
+    if (isSystemDrive) {
+        // 系统盘严格白名单：
+        //   [0] == "program files" 或 "program files (x86)"
+        //   [1] == "tencent"
+        //   [2] == "weixin" 或 "wechat"
+        //   [3..] 可选版本号子目录（如 4.0.3.22，最多允许 2 层子目录）
+        if (dirSegments.size() < 3 || dirSegments.size() > 5) {
+            return false;
+        }
+        const bool isProtectedProgramFiles =
+            (dirSegments[0] == L"program files" || dirSegments[0] == L"program files (x86)");
+        if (!isProtectedProgramFiles) {
+            return false;
+        }
+        if (dirSegments[1] != L"tencent") {
+            return false;
+        }
+        if (dirSegments[2] != L"weixin" && dirSegments[2] != L"wechat") {
+            return false;
+        }
+        return true;
+    }
+
+    // 非系统本地数据盘（如 D: / E:）允许合法自定义安装路径，同时拒绝危险目录段与非微信目录
+    if (dirSegments.empty() || dirSegments.size() > 6) {
         return false;
     }
-    const bool isProtectedProgramFiles =
-        (dirSegments[0] == L"program files" || dirSegments[0] == L"program files (x86)");
-    if (!isProtectedProgramFiles) {
-        return false;
+    static constexpr std::wstring_view kForbiddenCustomSegments[] = {
+        L"users",       L"appdata",   L"temp",     L"tmp",      L"downloads", L"desktop",
+        L"documents",   L"programdata", L"windows", L"system32", L"syswow64",  L"public",
+        L"$recycle.bin", L"qq",       L"wemeet",   L"tim",      L"wecom",     L"wxwork",
+    };
+    for (auto seg : dirSegments) {
+        for (auto bad : kForbiddenCustomSegments) {
+            if (seg == bad) {
+                return false;
+            }
+        }
     }
-    if (dirSegments[1] != L"tencent") {
-        return false;
+    auto isWeChatFolder = [](std::wstring_view seg) noexcept {
+        return seg == L"weixin" || seg == L"wechat";
+    };
+    auto isVersionFolder = [](std::wstring_view seg) noexcept {
+        if (seg.empty()) return false;
+        bool hasDigit = false;
+        for (wchar_t ch : seg) {
+            if (ch >= L'0' && ch <= L'9') {
+                hasDigit = true;
+            } else if (ch != L'.' && ch != L'_' && ch != L'-') {
+                return false;
+            }
+        }
+        return hasDigit;
+    };
+    if (isWeChatFolder(dirSegments.back())) {
+        return true;
     }
-    if (dirSegments[2] != L"weixin" && dirSegments[2] != L"wechat") {
-        return false;
+    if (dirSegments.size() >= 2 && isWeChatFolder(dirSegments[dirSegments.size() - 2]) &&
+        isVersionFolder(dirSegments.back())) {
+        return true;
     }
-    return true;
+    return false;
 }
 
 // 构造直接拉起已验证微信可执行文件的受控命令行（单次解析后直接 CreateProcessW，消除 ShellExecuteW 二次解析 TOCTOU）

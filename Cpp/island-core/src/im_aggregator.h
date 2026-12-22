@@ -288,6 +288,10 @@ private:
     void sortAndTrimLocked();
     DedupeRecord* findDedupeLocked(std::wstring_view convId);
     ImConversation* findConversationLocked(std::wstring_view convId);
+    void resetConversationDedupBaselineLocked(ImPlatform platform,
+                                              std::wstring_view convId,
+                                              std::wstring_view sessionKey,
+                                              std::wstring_view sender);
 };
 
 // Portable three-state settings compatibility helper (clean / 5.6.2 upgrade / corrupted)

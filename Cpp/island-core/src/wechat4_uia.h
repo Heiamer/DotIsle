@@ -708,7 +708,9 @@ inline bool readExecutableVersionInfo(const std::wstring& canonicalExePath, WeCh
                 outInfo.productName = queryField(L"ProductName");
                 outInfo.companyName = queryField(L"CompanyName");
                 outInfo.internalName = queryField(L"InternalName");
-                ok = !outInfo.originalFilename.empty() && !outInfo.productName.empty();
+                outInfo.fileDescription = queryField(L"FileDescription");
+                // 真实官方 Weixin.exe 的 PE OriginalFilename 为空，而 ProductName=Weixin、CompanyName=Tencent
+                ok = !outInfo.productName.empty() && !outInfo.companyName.empty();
             }
         }
     }
@@ -717,12 +719,18 @@ inline bool readExecutableVersionInfo(const std::wstring& canonicalExePath, WeCh
 }
 
 // 校验已以只读非写非删共享模式打开的文件句柄：
-// 1) 通过 GetFinalPathNameByHandleW 规范化真实最终路径并强制校验受保护 Program Files\Tencent\{Weixin,WeChat} 白名单；
+// 1) 通过 GetFinalPathNameByHandleW 规范化真实最终路径，校验本地固定磁盘（DRIVE_FIXED）及可信微信安装目录；
 // 2) 通过 WinVerifyTrust(hFile) 校验完整 PE 镜像 Authenticode 信任链；
-// 3) 校验叶子证书 Code Signing EKU（1.3.6.1.5.5.7.3.3）、SHA-256 指纹与腾讯官方签发主体；
-// 4) 校验受签名保护的 PE VersionInfo（OriginalFilename / ProductName / CompanyName），拒绝 QQ/WeMeet 等非微信程序。
-inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile, std::wstring& outCanonicalPath) {
+// 3) 校验叶子证书 Code Signing EKU（1.3.6.1.5.5.7.3.3）、SHA-256 指纹（接入生产受控 pin 名单）与腾讯官方签发主体；
+// 4) 校验受签名保护的 PE VersionInfo（兼容官方 Weixin.exe 空 OriginalFilename，核验 ProductName / CompanyName），拒绝 QQ/WeMeet 等非微信程序。
+inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile,
+                                             std::wstring& outCanonicalPath,
+                                             const WeChatCertPinPolicy* pinPolicyOverride = nullptr,
+                                             std::wstring* outLeafSha256 = nullptr) {
     outCanonicalPath.clear();
+    if (outLeafSha256) {
+        outLeafSha256->clear();
+    }
     if (hFile == nullptr || hFile == INVALID_HANDLE_VALUE) {
         return false;
     }
@@ -746,6 +754,13 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile, std::wstring& outCano
     const wchar_t protectedDrive = detectProtectedSystemDrive();
     if (!isTrustedWeChatInstallPath(canonical, protectedDrive)) {
         return false;
+    }
+    // 仅允许本地固定磁盘（拒绝可移动 U 盘或网络映射盘）
+    if (canonical.size() >= 3 && canonical[1] == L':') {
+        const wchar_t driveRoot[4] = {canonical[0], L':', L'\\', L'\0'};
+        if (GetDriveTypeW(driveRoot) != DRIVE_FIXED) {
+            return false;
+        }
     }
 
     using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
@@ -849,8 +864,13 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile, std::wstring& outCano
                             }
                         }
 
+                        const WeChatCertPinPolicy activePinPolicy =
+                            pinPolicyOverride ? *pinPolicyOverride : getProductionWeChatCertPinPolicy();
                         if (readExecutableVersionInfo(canonical, policy.versionInfo)) {
-                            trusted = isTrustedWeChatSignerPolicy(policy);
+                            trusted = isTrustedWeChatSignerPolicy(policy, activePinPolicy);
+                            if (trusted && outLeafSha256) {
+                                *outLeafSha256 = policy.sha256Thumbprint;
+                            }
                         }
                     }
                 }
@@ -870,8 +890,10 @@ inline bool verifyOpenWeChatExecutableHandle(HANDLE hFile, std::wstring& outCano
     return trusted;
 }
 
-// 以只读共享（拒绝写/删）打开目标可执行文件并执行完整规范化路径 + Authenticode + EKU + 产品信息校验
-inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
+// 以只读共享（拒绝写/删）打开目标可执行文件并执行完整规范化路径 + Authenticode + EKU + 受控 pin + 产品信息校验
+inline bool verifyAuthenticodeSignature(const std::wstring& exePath,
+                                        const WeChatCertPinPolicy* pinPolicyOverride = nullptr,
+                                        std::wstring* outLeafSha256 = nullptr) {
     if (exePath.empty()) {
         return false;
     }
@@ -887,16 +909,16 @@ inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
         return false;
     }
     std::wstring canonical;
-    const bool trusted = verifyOpenWeChatExecutableHandle(hFile, canonical);
+    const bool trusted = verifyOpenWeChatExecutableHandle(hFile, canonical, pinPolicyOverride, outLeafSha256);
     CloseHandle(hFile);
     return trusted;
 }
 
 // 消除校验与启动间 TOCTOU：
 // 单次读取 HKCR\weixin\shell\open\command -> 以 FILE_SHARE_READ（拒绝写/删）打开并锁定目标 exe 句柄 ->
-// 对该句柄完成最终路径规范化 + 受保护目录白名单 + WinVerifyTrust(hFile) + EKU + 产品信息校验 ->
+// 对该句柄完成最终路径规范化 + 可信安装目录 + WinVerifyTrust(hFile) + EKU + 受控证书 pin + 产品信息校验 ->
 // 在句柄保持锁定期间直接 CreateProcessW 拉起已验 canonicalPath 并传入 "weixin://"，不再二次调用 ShellExecuteW。
-inline bool invokeWeixinProtocolSafely() {
+inline bool invokeWeixinProtocolSafely(const WeChatCertPinPolicy* pinPolicyOverride = nullptr) {
     const std::wstring rawCmd = readRegisteredWeixinProtocolCommand();
     const wchar_t protectedDrive = detectProtectedSystemDrive();
     const auto validation = validateWeixinProtocolCommand(rawCmd, protectedDrive);
@@ -918,8 +940,7 @@ inline bool invokeWeixinProtocolSafely() {
 
     bool ok = false;
     std::wstring canonicalPath;
-    if (verifyOpenWeChatExecutableHandle(hFile, canonicalPath)) {
-        const wchar_t protectedDrive = detectProtectedSystemDrive();
+    if (verifyOpenWeChatExecutableHandle(hFile, canonicalPath, pinPolicyOverride)) {
         std::wstring cmdLine = buildDirectWeixinProtocolCommandLine(canonicalPath, protectedDrive);
         if (!cmdLine.empty()) {
             std::wstring workDir;
@@ -951,7 +972,8 @@ inline bool invokeWeixinProtocolSafely() {
     return ok;
 }
 
-// 安全唤起微信主窗口：可见窗口直接恢复/置前，隐藏窗口单次解析、锁定并校验目标 exe 后直接拉起
+// 安全唤起微信主窗口：可见窗口直接恢复/置前，隐藏窗口单次解析、锁定并校验目标 exe 后直接拉起；
+// 若已持有运行中微信窗口句柄，额外提取并固定该已验微信进程的叶子证书 SHA-256 指纹，确保拉起目标与运行中微信同证书。
 inline bool activateWeChatWindowSafely(HWND hwnd) {
     WeChatWindowState state;
     if (hwnd && IsWindow(hwnd)) {
@@ -969,6 +991,29 @@ inline bool activateWeChatWindowSafely(HWND hwnd) {
         }
         SetForegroundWindow(hwnd);
         return true;
+    }
+    if (state.hasWindow) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != 0) {
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (hProc) {
+                wchar_t procPath[MAX_PATH * 4]{};
+                DWORD procPathLen = static_cast<DWORD>(std::size(procPath));
+                const BOOL gotPath = QueryFullProcessImageNameW(hProc, 0, procPath, &procPathLen);
+                CloseHandle(hProc);
+                if (gotPath && procPathLen > 0) {
+                    std::wstring runningThumb;
+                    if (verifyAuthenticodeSignature(std::wstring(procPath, procPathLen), nullptr, &runningThumb) &&
+                        isValidSha256Hex(runningThumb)) {
+                        WeChatCertPinPolicy boundPin;
+                        boundPin.pinnedSha256Thumbprints.push_back(std::move(runningThumb));
+                        boundPin.requirePin = true;
+                        return invokeWeixinProtocolSafely(&boundPin);
+                    }
+                }
+            }
+        }
     }
     return invokeWeixinProtocolSafely();
 }

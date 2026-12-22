@@ -1561,8 +1561,8 @@ static bool matchesNotifiedMessage(const ImConversation& conv,
     if (!sameSessionIdentity(conv.sessionKey, conv.sender, sessionKey, sender)) {
         return false;
     }
-    // 同一 sessionKey 改名时不算重复，允许刷新展示名与通知
-    if (!sender.empty() && !conv.sender.empty() && toLowerCopy(conv.sender) != toLowerCopy(sender)) {
+    // 已读/清零后进入新未读周期，不得再按旧记录判重
+    if (conv.unreadCount == 0 && observedUnread > 0) {
         return false;
     }
     // 未读数上升（同人同文收到新未读）不算重复
@@ -1570,6 +1570,24 @@ static bool matchesNotifiedMessage(const ImConversation& conv,
         return false;
     }
     return true;
+}
+
+void ImAggregator::resetConversationDedupBaselineLocked(ImPlatform platform,
+                                                        std::wstring_view convId,
+                                                        std::wstring_view sessionKey,
+                                                        std::wstring_view sender) {
+    if (!convId.empty()) {
+        std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == convId; });
+    }
+    const std::wstring pollSlot = L"poll:" + std::wstring(platformKey(platform));
+    if (auto pit = activePolls_.find(pollSlot); pit != activePolls_.end()) {
+        if (sameSessionIdentity(pit->second.lastSessionKey, pit->second.lastSender, sessionKey, sender)) {
+            pit->second.lastSender.clear();
+            pit->second.lastBody.clear();
+            pit->second.lastSessionKey.clear();
+            pit->second.lastUnread = 0;
+        }
+    }
 }
 
 IngestResult ImAggregator::ingest(const ImRawEvent& event) {
@@ -1651,6 +1669,7 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         (platform == ImPlatform::WeChat && cleanBody.empty() && config_.uiaReadBody && event.windowHandle != 0);
 
     const uint64_t gen = nextGeneration_++;
+    bool renameOnlyNoNewUnread = false;
     auto* existing = findConversationLocked(convId);
     if (existing == nullptr) {
         ImConversation conv;
@@ -1684,10 +1703,16 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         conv.generation = gen;
         conversations_.push_back(std::move(conv));
     } else {
+        // 同 key 仅改名同文且 observedUnread 未增加时，只刷新显示名，不累加未读也不触发误弹窗
+        renameOnlyNoNewUnread =
+            !cleanBody.empty() && existing->body == cleanBody &&
+            event.observedUnread > 0 && event.observedUnread <= existing->lastObservedUiaUnread;
         const int unreadDelta =
-            (event.observedUnread > 0 && event.observedUnread > existing->lastObservedUiaUnread)
-                ? static_cast<int>(event.observedUnread - existing->lastObservedUiaUnread)
-                : 1;
+            renameOnlyNoNewUnread
+                ? 0
+                : ((event.observedUnread > 0 && event.observedUnread > existing->lastObservedUiaUnread)
+                       ? static_cast<int>(event.observedUnread - existing->lastObservedUiaUnread)
+                       : 1);
         existing->unreadCount = std::min(existing->unreadCount + unreadDelta, 999);
         if (event.observedUnread > 0) {
             existing->lastObservedUiaUnread = event.observedUnread;
@@ -1733,7 +1758,7 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
 
     res.accepted = true;
     res.deduplicated = false;
-    res.shouldPopup = !deferWeChatFlash;
+    res.shouldPopup = !deferWeChatFlash && !renameOnlyNoNewUnread;
     res.shouldProbeUia = config_.uiaReadBody && cleanBody.empty() && platformAllowsUiaProbe(platform);
     res.conversationId = convId;
     res.generation = gen;
@@ -2029,12 +2054,22 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
         if (item.conversationId.starts_with(L"poll:")) {
             if (item.result.status == UiaStatus::Empty) {
                 std::lock_guard<std::mutex> lock(mu_);
-                if (auto it = activePolls_.find(item.conversationId); it != activePolls_.end() && !it->second.seeded) {
+                if (auto it = activePolls_.find(item.conversationId); it != activePolls_.end()) {
+                    // 会话消失或所有未读均已读清零时，重置 poll 与对话去重基线，确保后续新未读周期同文消息不被误判为旧消息
+                    const ImPlatform plat = it->second.platform;
+                    const uintptr_t pollHwnd = it->second.windowHandle;
                     it->second.seeded = true;
                     it->second.lastSender.clear();
                     it->second.lastBody.clear();
                     it->second.lastSessionKey.clear();
                     it->second.lastUnread = 0;
+                    for (auto& c : conversations_) {
+                        if (c.platform == plat &&
+                            (pollHwnd == 0 || c.windowHandle == 0 || c.windowHandle == pollHwnd)) {
+                            c.lastObservedUiaUnread = 0;
+                            std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
+                        }
+                    }
                 }
                 continue;
             }
@@ -2080,10 +2115,37 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                     sameIdentity && (snap.lastBody == body) && !unreadIncreased && !senderChanged;
                 if (sameAsLastPoll) continue;
 
-                // 跨通道指纹去重：若闪烁通道已通过 UIA 通知过相同的 (sessionKey, sender, body) 且未读未增加，同步基线并跳过
-                const bool alreadyNotified = std::ranges::any_of(conversations_, [&](const ImConversation& c) {
-                    return matchesNotifiedMessage(c, snap.platform, sessionKey, sender, body, observedUnread);
-                });
+                // 同 key 仅改名同文且未读未增加：仅刷新显示名与基线，不累加未读、不触发重复提醒
+                const bool renameOnly =
+                    sameIdentity && (snap.lastBody == body) && !unreadIncreased && senderChanged;
+                if (renameOnly) {
+                    snap.lastSender = sender;
+                    for (auto& c : conversations_) {
+                        if (c.platform == snap.platform &&
+                            sameSessionIdentity(c.sessionKey, c.sender, sessionKey, sender)) {
+                            c.sender = sender;
+                            if (auto* d = findDedupeLocked(c.id)) {
+                                d->lastSender = sender;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // 跨通道指纹去重：若闪烁通道已通过 UIA 通知过相同的 (sessionKey, body) 且未读未增加，刷新显示名与基线并跳过
+                bool alreadyNotified = false;
+                for (auto& c : conversations_) {
+                    if (matchesNotifiedMessage(c, snap.platform, sessionKey, sender, body, observedUnread)) {
+                        if (!sender.empty() && c.sender != sender) {
+                            c.sender = sender;
+                            if (auto* d = findDedupeLocked(c.id)) {
+                                d->lastSender = sender;
+                            }
+                        }
+                        alreadyNotified = true;
+                        break;
+                    }
+                }
                 if (alreadyNotified) {
                     snap.lastSender = sender;
                     snap.lastBody = body;
@@ -2169,6 +2231,8 @@ bool ImAggregator::markRead(std::wstring_view conversationId) {
     auto* conv = findConversationLocked(conversationId);
     if (!conv) return false;
     conv->unreadCount = 0;
+    conv->lastObservedUiaUnread = 0;
+    resetConversationDedupBaselineLocked(conv->platform, conv->id, conv->sessionKey, conv->sender);
     return true;
 }
 
@@ -2178,6 +2242,7 @@ bool ImAggregator::dismiss(std::wstring_view conversationId) {
         return c.id == conversationId;
     });
     if (it == conversations_.end()) return false;
+    resetConversationDedupBaselineLocked(it->platform, it->id, it->sessionKey, it->sender);
     conversations_.erase(it);
     return true;
 }
@@ -2185,6 +2250,13 @@ bool ImAggregator::dismiss(std::wstring_view conversationId) {
 void ImAggregator::dismissAll() {
     std::lock_guard<std::mutex> lock(mu_);
     conversations_.clear();
+    dedupeHistory_.clear();
+    for (auto& kv : activePolls_) {
+        kv.second.lastSender.clear();
+        kv.second.lastBody.clear();
+        kv.second.lastSessionKey.clear();
+        kv.second.lastUnread = 0;
+    }
 }
 
 FocusResult ImAggregator::focusConversation(std::wstring_view conversationId) {
@@ -2207,6 +2279,8 @@ FocusResult ImAggregator::focusConversation(std::wstring_view conversationId) {
         platform = conv->platform;
         fn = focusFn_;
         conv->unreadCount = 0;
+        conv->lastObservedUiaUnread = 0;
+        resetConversationDedupBaselineLocked(conv->platform, conv->id, conv->sessionKey, conv->sender);
     }
     if (!fn) {
         return {false, L"窗口跳回能力不可用"};
