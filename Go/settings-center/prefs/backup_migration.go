@@ -107,7 +107,9 @@ type migrationJournalFile struct {
 	RelativePath  string `json:"relativePath"`
 	ExistedBefore bool   `json:"existedBefore"`
 	BackupName    string `json:"backupName"`
+	BackupSHA256  string `json:"backupSha256"`
 	StagingName   string `json:"stagingName"`
+	StagingSHA256 string `json:"stagingSha256"`
 }
 
 type migrationJournal struct {
@@ -375,13 +377,20 @@ var sensitiveKeyPatterns = []string{
 }
 
 func IsSensitiveKeyName(key string) bool {
-	lower := strings.ToLower(key)
+	norm := strings.ToLower(key)
+	norm = strings.ReplaceAll(norm, "-", "_")
+	norm = strings.ReplaceAll(norm, ".", "_")
 	for _, pat := range sensitiveKeyPatterns {
-		if strings.Contains(lower, pat) {
+		if strings.Contains(norm, pat) {
 			return true
 		}
 	}
-	return lower == "auth" || lower == "key" || lower == "keys"
+	for _, suf := range []string{"_key", "_pwd", "_auth", "_sid"} {
+		if len(norm) > len(suf) && strings.HasSuffix(norm, suf) {
+			return true
+		}
+	}
+	return norm == "auth" || norm == "key" || norm == "keys" || norm == "pwd" || norm == "sid"
 }
 
 func isLocalLogOrCachePath(val string) bool {
@@ -436,21 +445,40 @@ func hasTokenPrefix(src, prefix string, minTail int) bool {
 	}
 }
 
+func isAssignIdentByte(c byte) bool {
+	return isIdentByte(c) || c == '.'
+}
+
 func isSensitiveAssignIdent(ident string) bool {
-	switch ident {
+	if ident == "" {
+		return false
+	}
+	norm := strings.ReplaceAll(ident, "-", "_")
+	norm = strings.ReplaceAll(norm, ".", "_")
+	norm = strings.Trim(norm, "_")
+	if norm == "" {
+		return false
+	}
+	switch norm {
 	case "password", "passwd", "pwd", "secret", "token", "apikey", "api_key",
-		"access_token", "refresh_token", "id_token", "auth_token", "client_secret",
-		"private_key", "auth_code", "authcode", "session", "sessionid", "jsessionid",
-		"sid", "cf_clearance", "csrf", "csrftoken", "passphrase", "bearer",
-		"cookie", "secret_key", "signing_key", "auth":
+		"api_secret", "app_secret", "app_key", "access_key", "access_token",
+		"refresh_token", "id_token", "auth_token", "client_secret",
+		"private_key", "private_token", "auth_code", "authcode",
+		"authorization", "proxy_authorization", "session", "session_id",
+		"sessionid", "jsessionid", "sid", "cf_clearance", "csrf", "csrftoken",
+		"csrf_token", "passphrase", "bearer", "cookie", "set_cookie",
+		"secret_key", "signing_key", "signing_secret", "master_key",
+		"encryption_key", "webhook_secret", "credential", "credentials",
+		"jwt", "oauth", "oauth_token", "pat", "auth":
 		return true
 	}
 	for _, suf := range []string{
 		"_key", "_apikey", "_api_key", "_token", "_secret", "_password",
-		"_passwd", "_pwd", "_auth", "_authcode", "_auth_code", "_cookie",
-		"_session", "_sid", "_credential", "_passphrase",
+		"_passwd", "_pwd", "_auth", "_authcode", "_auth_code", "_authorization",
+		"_cookie", "_session", "_session_id", "_sid", "_credential",
+		"_credentials", "_passphrase", "_bearer", "_jwt", "_oauth",
 	} {
-		if len(ident) > len(suf) && strings.HasSuffix(ident, suf) {
+		if len(norm) > len(suf) && strings.HasSuffix(norm, suf) {
 			return true
 		}
 	}
@@ -552,32 +580,54 @@ func IsSensitiveValueString(value string) bool {
 		pos = absIdx + 3
 	}
 
-	// 5. Key=Value / ENV_VAR=Value credential assignments anywhere in string
+	// 5. Key=Value / Key:Value / ENV_VAR=Value credential assignments anywhere in string
+	// Supports '=', ':', ':=', optional quotes around key/value, and '-', '_', '.' separators.
 	for i := 0; i < len(lower); i++ {
-		if lower[i] != '=' {
+		if lower[i] != '=' && lower[i] != ':' {
 			continue
+		}
+		if lower[i] == ':' && i+2 < len(lower) && lower[i+1] == '/' && lower[i+2] == '/' {
+			continue
+		}
+		assignEnd := i + 1
+		if lower[i] == ':' && i+1 < len(lower) && lower[i+1] == '=' {
+			assignEnd = i + 2
 		}
 		endIdent := i
 		for endIdent > 0 && (lower[endIdent-1] == ' ' || lower[endIdent-1] == '\t') {
 			endIdent--
 		}
+		if endIdent > 0 && (lower[endIdent-1] == '"' || lower[endIdent-1] == '\'' || lower[endIdent-1] == '`') {
+			endIdent--
+		}
 		startIdent := endIdent
-		for startIdent > 0 && isIdentByte(lower[startIdent-1]) {
+		for startIdent > 0 && isAssignIdentByte(lower[startIdent-1]) {
 			startIdent--
 		}
 		ident := lower[startIdent:endIdent]
 		if isSensitiveAssignIdent(ident) {
-			vPos := i + 1
-			for vPos < len(lower) && (lower[vPos] == ' ' || lower[vPos] == '\t' || lower[vPos] == '"' || lower[vPos] == '\'') {
+			vPos := assignEnd
+			for vPos < len(lower) && (lower[vPos] == ' ' || lower[vPos] == '\t') {
 				vPos++
 			}
+			if vPos >= len(lower) {
+				continue
+			}
 			vLen := 0
-			for vPos+vLen < len(lower) {
-				c := lower[vPos+vLen]
-				if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'' || c == '&' || c == ';' {
-					break
+			if lower[vPos] == '"' || lower[vPos] == '\'' || lower[vPos] == '`' {
+				quote := lower[vPos]
+				vPos++
+				for vPos+vLen < len(lower) && lower[vPos+vLen] != quote && lower[vPos+vLen] != '\r' && lower[vPos+vLen] != '\n' {
+					vLen++
 				}
-				vLen++
+			} else {
+				for vPos+vLen < len(lower) {
+					c := lower[vPos+vLen]
+					if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'' || c == '`' || c == '&' || c == ';' || c == ',' || c == '}' || c == ']' || c == ')' {
+						break
+					}
+					vLen++
+				}
 			}
 			if vLen >= 3 {
 				return true
@@ -1197,21 +1247,37 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 	}
 
 	filesRaw, ok := jObj["files"].([]any)
-	if !ok || len(filesRaw) > 128 {
+	if !ok || len(filesRaw) == 0 || len(filesRaw) > 128 {
 		rErr := errors.New("迁移事务日志文件列表无效，已保留备份现场")
 		res.MessageZh = rErr.Error()
 		return res, rErr
 	}
 
+	isHexSHA256 := func(s string) bool {
+		if len(s) != 64 {
+			return false
+		}
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+		return true
+	}
+
 	type validatedEntry struct {
-		rel           string
-		targetPath    string
-		existedBefore bool
-		backupName    string
-		backupPath    string
+		rel                 string
+		targetPath          string
+		existedBefore       bool
+		backupName          string
+		backupPath          string
+		backupBytes         []byte
+		shouldRemovePartial bool
 	}
 	entries := make([]validatedEntry, 0, len(filesRaw))
-	for _, item := range filesRaw {
+	seenRels := make(map[string]bool, len(filesRaw))
+	for idx, item := range filesRaw {
 		fObj, ok := item.(map[string]any)
 		if !ok {
 			rErr := errors.New("迁移事务日志条目格式非法，已保留备份现场")
@@ -1222,8 +1288,10 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 		existedBefore, ok2 := fObj["existedBefore"].(bool)
 		stgName, ok3 := fObj["stagingName"].(string)
 		bakName, ok4 := fObj["backupName"].(string)
-		if !ok1 || !ok2 || !ok3 || !ok4 {
-			rErr := errors.New("迁移事务日志条目缺少必填字段，已保留备份现场")
+		stgHashRaw, ok5 := fObj["stagingSha256"].(string)
+		bakHashRaw, _ := fObj["backupSha256"].(string)
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+			rErr := errors.New("迁移事务日志条目缺少必填字段（含内容哈希校验），已保留备份现场")
 			res.MessageZh = rErr.Error()
 			return res, rErr
 		}
@@ -1233,18 +1301,41 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 			res.MessageZh = rErr.Error()
 			return res, rErr
 		}
-		if !isValidStagingName(stgName) {
-			rErr := errors.New("迁移事务日志包含非法暂存文件名，已保留现场")
+		if seenRels[rel] {
+			rErr := errors.New("迁移事务日志包含重复目标路径，已保留现场")
 			res.MessageZh = rErr.Error()
 			return res, rErr
 		}
+		seenRels[rel] = true
+
+		expectedStageName := fmt.Sprintf("stage-%d.bin", idx)
+		if !isValidStagingName(stgName) || stgName != expectedStageName {
+			rErr := errors.New("迁移事务日志暂存文件名与条目编号不匹配，已保留现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+		expectedStgHash := strings.ToLower(stgHashRaw)
+		if !isHexSHA256(expectedStgHash) {
+			rErr := errors.New("迁移事务日志暂存文件哈希格式非法，已保留现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+
+		expectedBakName := fmt.Sprintf("bak-%d.bak", idx)
+		var expectedBakHash string
 		if existedBefore {
-			if !isValidBackupName(bakName) {
-				rErr := errors.New("迁移事务日志包含非法备份文件名，已保留现场")
+			if !isValidBackupName(bakName) || bakName != expectedBakName {
+				rErr := errors.New("迁移事务日志备份文件名与条目编号不匹配，已保留现场")
 				res.MessageZh = rErr.Error()
 				return res, rErr
 			}
-		} else if bakName != "" {
+			if !isHexSHA256(bakHashRaw) {
+				rErr := errors.New("迁移事务日志缺少合法备份文件哈希，已保留现场")
+				res.MessageZh = rErr.Error()
+				return res, rErr
+			}
+			expectedBakHash = strings.ToLower(bakHashRaw)
+		} else if bakName != "" || bakHashRaw != "" {
 			rErr := errors.New("迁移事务日志备份字段与存在标志冲突，已保留现场")
 			res.MessageZh = rErr.Error()
 			return res, rErr
@@ -1255,22 +1346,93 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 			res.MessageZh = rErr.Error()
 			return res, rErr
 		}
+		stagePath, ok := safeDataSubpath(dataDir, MigrationStagingDirName+"/"+stgName)
+		if !ok {
+			rErr := errors.New("迁移暂存路径存在符号链接或越界风险，已保留现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+
 		var bakPath string
-		if existedBefore {
-			bp, ok := safeDataSubpath(dataDir, MigrationBackupDirName+"/"+bakName)
-			if !ok {
-				rErr := errors.New("迁移备份路径存在符号链接或越界风险，已保留现场")
+		var bakBytes []byte
+		shouldRemovePartial := false
+
+		if state == "committing" {
+			stageBytes, err := readFileLimited(stagePath, MaxBackupBytes)
+			if err != nil {
+				rErr := fmt.Errorf("迁移暂存文件 %s 缺失或无法读取，拒绝执行恢复并保留现场：%w", stgName, err)
 				res.MessageZh = rErr.Error()
 				return res, rErr
 			}
-			bakPath = bp
+			stgSum := sha256.Sum256(stageBytes)
+			if hex.EncodeToString(stgSum[:]) != expectedStgHash {
+				rErr := fmt.Errorf("迁移暂存文件 %s 内容哈希与日志不符，拒绝执行恢复并保留现场", stgName)
+				res.MessageZh = rErr.Error()
+				return res, rErr
+			}
+
+			if existedBefore {
+				bp, ok := safeDataSubpath(dataDir, MigrationBackupDirName+"/"+bakName)
+				if !ok {
+					rErr := errors.New("迁移备份路径存在符号链接或越界风险，已保留现场")
+					res.MessageZh = rErr.Error()
+					return res, rErr
+				}
+				bakPath = bp
+				bb, err := readFileLimited(bakPath, MaxBackupBytes)
+				if err != nil {
+					rErr := fmt.Errorf("无法读取事务备份文件 %s，已保留备份现场以免丢失配置：%w", bakName, err)
+					res.MessageZh = rErr.Error()
+					return res, rErr
+				}
+				bakSum := sha256.Sum256(bb)
+				if hex.EncodeToString(bakSum[:]) != expectedBakHash {
+					rErr := fmt.Errorf("事务备份文件 %s 内容哈希与日志不符，已保留现场以免覆盖配置", bakName)
+					res.MessageZh = rErr.Error()
+					return res, rErr
+				}
+				bakBytes = bb
+			} else {
+				if _, err := os.Lstat(filepath.Join(backupDir, expectedBakName)); err == nil {
+					rErr := errors.New("日志声明目标原本不存在但检测到对应备份文件，已保留现场")
+					res.MessageZh = rErr.Error()
+					return res, rErr
+				}
+				if _, err := os.Lstat(targetPath); err == nil {
+					if isSymlinkOrReparsePath(targetPath) {
+						rErr := errors.New("待清理目标为符号链接/重解析点，已中止恢复并保留现场")
+						res.MessageZh = rErr.Error()
+						return res, rErr
+					}
+					curTargetBytes, rErr := readFileLimited(targetPath, MaxBackupBytes)
+					if rErr != nil {
+						errOut := fmt.Errorf("无法校验待清理目标文件内容，拒绝删除并保留现场：%w", rErr)
+						res.MessageZh = errOut.Error()
+						return res, errOut
+					}
+					curSum := sha256.Sum256(curTargetBytes)
+					if hex.EncodeToString(curSum[:]) != expectedStgHash {
+						errOut := fmt.Errorf("目标文件 %s 内容与事务暂存文件哈希不符，拒绝删除真实配置并保留现场", rel)
+						res.MessageZh = errOut.Error()
+						return res, errOut
+					}
+					shouldRemovePartial = true
+				} else if !os.IsNotExist(err) {
+					errOut := fmt.Errorf("无法检查目标文件状态，已中止恢复并保留现场：%w", err)
+					res.MessageZh = errOut.Error()
+					return res, errOut
+				}
+			}
 		}
+
 		entries = append(entries, validatedEntry{
-			rel:           rel,
-			targetPath:    targetPath,
-			existedBefore: existedBefore,
-			backupName:    bakName,
-			backupPath:    bakPath,
+			rel:                 rel,
+			targetPath:          targetPath,
+			existedBefore:       existedBefore,
+			backupName:          bakName,
+			backupPath:          bakPath,
+			backupBytes:         bakBytes,
+			shouldRemovePartial: shouldRemovePartial,
 		})
 	}
 
@@ -1283,32 +1445,24 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 
 	for _, ve := range entries {
 		if ve.existedBefore {
-			bakBytes, err := readFileLimited(ve.backupPath, MaxBackupBytes)
-			if err != nil {
-				rErr := fmt.Errorf("无法读取事务备份文件 %s，已保留备份现场以免丢失配置：%w", ve.backupName, err)
-				res.MessageZh = rErr.Error()
-				return res, rErr
-			}
-			if err := atomicWriteBytes(ve.targetPath, bakBytes); err != nil {
+			if err := atomicWriteBytes(ve.targetPath, ve.backupBytes); err != nil {
 				rErr := fmt.Errorf("恢复原文件 %s 失败，已保留备份现场：%w", ve.rel, err)
 				res.MessageZh = rErr.Error()
 				return res, rErr
 			}
 			res.RestoredFiles = append(res.RestoredFiles, ve.rel)
-		} else {
-			if _, err := os.Lstat(ve.targetPath); err == nil {
-				if isSymlinkOrReparsePath(ve.targetPath) {
-					rErr := errors.New("待清理目标为符号链接/重解析点，已中止恢复并保留现场")
-					res.MessageZh = rErr.Error()
-					return res, rErr
-				}
-				if err := os.Remove(ve.targetPath); err != nil {
-					rErr := fmt.Errorf("清理未完成迁移产生的文件 %s 失败，已保留备份现场：%w", ve.rel, err)
-					res.MessageZh = rErr.Error()
-					return res, rErr
-				}
-				res.RemovedPartialFiles = append(res.RemovedPartialFiles, ve.rel)
+		} else if ve.shouldRemovePartial {
+			if isSymlinkOrReparsePath(ve.targetPath) {
+				rErr := errors.New("待清理目标为符号链接/重解析点，已中止恢复并保留现场")
+				res.MessageZh = rErr.Error()
+				return res, rErr
 			}
+			if err := os.Remove(ve.targetPath); err != nil {
+				rErr := fmt.Errorf("清理未完成迁移产生的文件 %s 失败，已保留备份现场：%w", ve.rel, err)
+				res.MessageZh = rErr.Error()
+				return res, rErr
+			}
+			res.RemovedPartialFiles = append(res.RemovedPartialFiles, ve.rel)
 		}
 	}
 
@@ -2090,22 +2244,26 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 			return res, errors.New("迁移目标路径非法")
 		}
 		stageName := fmt.Sprintf("stage-%d.bin", i)
+		stageSum := sha256.Sum256(pf.bytes)
 		if err := atomicWriteBytes(filepath.Join(stagingDir, stageName), pf.bytes); err != nil {
 			cleanupTransactionArtifacts(dataDir)
 			return res, err
 		}
 		jf := migrationJournalFile{
-			RelativePath: pf.relPath,
-			StagingName:  stageName,
+			RelativePath:  pf.relPath,
+			StagingName:   stageName,
+			StagingSHA256: hex.EncodeToString(stageSum[:]),
 		}
 		if prevBytes, err := readFileLimited(targetPath, MaxBackupBytes); err == nil {
 			jf.ExistedBefore = true
 			jf.BackupName = fmt.Sprintf("bak-%d.bak", i)
+			bakSum := sha256.Sum256(prevBytes)
+			jf.BackupSHA256 = hex.EncodeToString(bakSum[:])
 			if err := atomicWriteBytes(filepath.Join(backupDir, jf.BackupName), prevBytes); err != nil {
 				cleanupTransactionArtifacts(dataDir)
 				return res, err
 			}
-		} else if !os.IsNotExist(err) {
+		} else if !errors.Is(err, os.ErrNotExist) {
 			cleanupTransactionArtifacts(dataDir)
 			return res, err
 		}
@@ -2123,18 +2281,39 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 
 	for i, pf := range plan {
 		if failAfterFileIndex >= 0 && i == failAfterFileIndex {
-			_, _ = RecoverPendingBackupTransaction(dataDir)
+			rec, recErr := RecoverPendingBackupTransaction(dataDir)
+			if recErr != nil || !rec.Recovered {
+				res.TransactionRolledBack = false
+				if recErr != nil {
+					return res, fmt.Errorf("配置迁移中断且回滚失败，已保留事务日志与备份现场：%w", recErr)
+				}
+				return res, errors.New("配置迁移中断且回滚失败，已保留事务日志与备份现场")
+			}
 			res.TransactionRolledBack = true
 			return res, errors.New("配置迁移写入中途发生中断，已自动回滚原配置")
 		}
 		targetPath, ok := safeDataSubpath(dataDir, pf.relPath)
 		if !ok {
-			_, _ = RecoverPendingBackupTransaction(dataDir)
+			rec, recErr := RecoverPendingBackupTransaction(dataDir)
+			if recErr != nil || !rec.Recovered {
+				res.TransactionRolledBack = false
+				if recErr != nil {
+					return res, fmt.Errorf("迁移目标路径非法且回滚失败，已保留现场：%w", recErr)
+				}
+				return res, errors.New("迁移目标路径非法且回滚失败，已保留现场")
+			}
 			res.TransactionRolledBack = true
 			return res, errors.New("迁移目标路径非法，已自动回滚")
 		}
 		if err := atomicWriteBytes(targetPath, pf.bytes); err != nil {
-			_, _ = RecoverPendingBackupTransaction(dataDir)
+			rec, recErr := RecoverPendingBackupTransaction(dataDir)
+			if recErr != nil || !rec.Recovered {
+				res.TransactionRolledBack = false
+				if recErr != nil {
+					return res, fmt.Errorf("配置迁移写入失败（%v）且回滚失败，已保留现场：%w", err, recErr)
+				}
+				return res, fmt.Errorf("配置迁移写入失败（%v）且回滚失败，已保留现场", err)
+			}
 			res.TransactionRolledBack = true
 			return res, err
 		}

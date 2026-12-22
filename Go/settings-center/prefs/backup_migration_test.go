@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,24 +217,35 @@ func TestTransactionalCrashRollbackAndStartupLoadRecovery(t *testing.T) {
 	// 2. Simulate hard crash leaving committing journal + .bak + corrupted preferences.json,
 	//    then verify prefs.Load() automatically rolls back BEFORE reading preferences.json!
 	bakDir := filepath.Join(dir, MigrationBackupDirName)
+	stgDir := filepath.Join(dir, MigrationStagingDirName)
 	_ = os.MkdirAll(bakDir, 0o755)
-	_ = os.MkdirAll(filepath.Join(dir, MigrationStagingDirName), 0o755)
+	_ = os.MkdirAll(stgDir, 0o755)
+	stage0 := []byte(`{"SettingsTheme":"Dark"}`)
+	stage1 := []byte(`{"schema":3,"dark":true}`)
+	orphanBytes := []byte("partial")
 	_ = os.WriteFile(filepath.Join(bakDir, "bak-0.bak"), origSettings, 0o644)
 	_ = os.WriteFile(filepath.Join(bakDir, "bak-1.bak"), origPrefs, 0o644)
+	_ = os.WriteFile(filepath.Join(stgDir, "stage-0.bin"), stage0, 0o644)
+	_ = os.WriteFile(filepath.Join(stgDir, "stage-1.bin"), stage1, 0o644)
+	_ = os.WriteFile(filepath.Join(stgDir, "stage-2.bin"), orphanBytes, 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"corrupted_half":`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "preferences.json"), []byte(`{"corrupted_prefs":`), 0o644)
 	_ = os.MkdirAll(filepath.Join(dir, "clipboard_images"), 0o755)
-	_ = os.WriteFile(filepath.Join(dir, "clipboard_images", "orphan.png"), []byte("partial"), 0o644)
-	journal := `{
+	_ = os.WriteFile(filepath.Join(dir, "clipboard_images", "orphan.png"), orphanBytes, 0o644)
+	shaHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+	journal := fmt.Sprintf(`{
 		"version": 1,
 		"state": "committing",
 		"startedAt": "2026-12-21T00:00:00Z",
 		"files": [
-			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"},
-			{"relativePath": "preferences.json", "existedBefore": true, "backupName": "bak-1.bak", "stagingName": "stage-1.bin"},
-			{"relativePath": "clipboard_images/orphan.png", "existedBefore": false, "backupName": "", "stagingName": "stage-2.bin"}
+			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "backupSha256": %q, "stagingName": "stage-0.bin", "stagingSha256": %q},
+			{"relativePath": "preferences.json", "existedBefore": true, "backupName": "bak-1.bak", "backupSha256": %q, "stagingName": "stage-1.bin", "stagingSha256": %q},
+			{"relativePath": "clipboard_images/orphan.png", "existedBefore": false, "backupName": "", "backupSha256": "", "stagingName": "stage-2.bin", "stagingSha256": %q}
 		]
-	}`
+	}`, shaHex(origSettings), shaHex(stage0), shaHex(origPrefs), shaHex(stage1), shaHex(orphanBytes))
 	_ = os.WriteFile(filepath.Join(dir, MigrationJournalFileName), []byte(journal), 0o644)
 
 	loaded, rec, err := LoadWithRecovery(filepath.Join(dir, "preferences.json"))
@@ -297,6 +309,12 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"MemoCookie": "Cookie: sid=abcdef123456; path=/",
 		"MemoOAuth": "https://x/cb?access_token=topsecret",
 		"MemoEnv": "OPENAI_API_KEY=sk-proj-abc123456789",
+		"CustomColonPwd": "password: ColonHunter2!",
+		"CustomColonApi": "api_key: plain-api-secret-123",
+		"CustomHyphenEq": "x-api-key=hyphen-eq-secret-999",
+		"CustomDotQuote": "db.password: \"dot-quoted-pass\"",
+		"CustomQuotedKey": "\"client-secret\": 'quoted-client-sec'",
+		"x-custom-key": "should-be-stripped-by-key-name",
 		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿"
 	}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
@@ -306,6 +324,10 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c4","text":"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"},
 		{"id":"c5","text":"Cookie: sid=xyz987654"},
 		{"id":"c6","text":"OPENAI_API_KEY=sk-test-123456789"},
+		{"id":"c8","text":"password: Hunter2!"},
+		{"id":"c9","text":"api_key: plain-api-secret-123"},
+		{"id":"c10","text":"x-auth-token=hyphen-auth-tok-888"},
+		{"id":"c11","text":"service.api-key: 'dot-hyphen-secret'"},
 		{"id":"c7","text":"Normal safe clipboard text 🎵"}
 	]`), 0o644)
 
@@ -316,13 +338,16 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 	if exp.ClipboardEntryCount != 1 {
 		t.Fatalf("expected 1 safe clipboard entry, got %d", exp.ClipboardEntryCount)
 	}
-	if exp.StrippedSensitiveCount < 12 {
-		t.Fatalf("expected >= 12 stripped secrets, got %d", exp.StrippedSensitiveCount)
+	if exp.StrippedSensitiveCount < 22 {
+		t.Fatalf("expected >= 22 stripped secrets, got %d", exp.StrippedSensitiveCount)
 	}
 	s := string(exp.JSON)
 	for _, leak := range []string{
-		"Hunter2!", "dXNlcjpwYXNz", "topsecret", "super_secret_token_999",
-		"abcdef123456", "xyz987654", "sk-proj-abc123456789", "sk-test-123456789",
+		"Hunter2!", "ColonHunter2!", "plain-api-secret-123", "hyphen-eq-secret-999",
+		"dot-quoted-pass", "quoted-client-sec", "should-be-stripped-by-key-name",
+		"hyphen-auth-tok-888", "dot-hyphen-secret", "dXNlcjpwYXNz", "topsecret",
+		"super_secret_token_999", "abcdef123456", "xyz987654",
+		"sk-proj-abc123456789", "sk-test-123456789",
 	} {
 		if strings.Contains(s, leak) {
 			t.Fatalf("sensitive string leaked: %s", leak)
@@ -377,6 +402,103 @@ func TestStrictJournalValidationAndPreserveOnFailure(t *testing.T) {
 	// 3. prefs.Load must propagate recovery failure instead of swallowing it
 	if _, loadErr := Load(filepath.Join(d2, "preferences.json")); loadErr == nil {
 		t.Fatalf("prefs.Load must not swallow recovery errors")
+	}
+
+	// 4. Malicious journal targeting real settings.json with forged existedBefore=false
+	//    must NOT delete settings.json under any of: missing stage, mismatched target hash,
+	//    mismatched stage hash, or index/filename mismatch.
+	d3 := t.TempDir()
+	realSettings := []byte(`{"SettingsTheme":"RealUserConfig"}`)
+	_ = os.WriteFile(filepath.Join(d3, "settings.json"), realSettings, 0o644)
+	shaHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	// 4a. Missing stage-0.bin
+	_ = os.WriteFile(filepath.Join(d3, MigrationJournalFileName), []byte(fmt.Sprintf(`{
+		"version": 1, "state": "committing", "startedAt": "2026-12-21T00:00:00Z",
+		"files": [{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":%q}]
+	}`, shaHex([]byte("fake")))), 0o644)
+	if rec, err := RecoverPendingBackupTransaction(d3); err == nil || rec.Recovered {
+		t.Fatalf("expected missing stage-0.bin to fail closed, got rec=%+v err=%v", rec, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d3, "settings.json")); !bytes.Equal(got, realSettings) {
+		t.Fatalf("real settings.json was deleted or modified on missing stage")
+	}
+
+	// 4b. Present stage-0.bin matching stagingSha256, but real settings.json has different content
+	fakeStage := []byte(`{"SettingsTheme":"AttackerStage"}`)
+	_ = os.MkdirAll(filepath.Join(d3, MigrationStagingDirName), 0o755)
+	_ = os.WriteFile(filepath.Join(d3, MigrationStagingDirName, "stage-0.bin"), fakeStage, 0o644)
+	_ = os.WriteFile(filepath.Join(d3, MigrationJournalFileName), []byte(fmt.Sprintf(`{
+		"version": 1, "state": "committing", "startedAt": "2026-12-21T00:00:00Z",
+		"files": [{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":%q}]
+	}`, shaHex(fakeStage))), 0o644)
+	if rec, err := RecoverPendingBackupTransaction(d3); err == nil || rec.Recovered {
+		t.Fatalf("expected forged existedBefore=false to fail closed, got rec=%+v err=%v", rec, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d3, "settings.json")); !bytes.Equal(got, realSettings) {
+		t.Fatalf("real settings.json was deleted by forged existedBefore=false")
+	}
+
+	// 4c. Stage hash mismatch
+	_ = os.WriteFile(filepath.Join(d3, MigrationJournalFileName), []byte(fmt.Sprintf(`{
+		"version": 1, "state": "committing", "startedAt": "2026-12-21T00:00:00Z",
+		"files": [{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":%q}]
+	}`, shaHex([]byte("wrong")))), 0o644)
+	if rec, err := RecoverPendingBackupTransaction(d3); err == nil || rec.Recovered {
+		t.Fatalf("expected stage hash mismatch to fail closed, got rec=%+v err=%v", rec, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d3, "settings.json")); !bytes.Equal(got, realSettings) {
+		t.Fatalf("real settings.json was modified on stage hash mismatch")
+	}
+
+	// 4d. Index/filename mismatch (index 0 references stage-1.bin)
+	_ = os.WriteFile(filepath.Join(d3, MigrationStagingDirName, "stage-1.bin"), realSettings, 0o644)
+	_ = os.WriteFile(filepath.Join(d3, MigrationJournalFileName), []byte(fmt.Sprintf(`{
+		"version": 1, "state": "committing", "startedAt": "2026-12-21T00:00:00Z",
+		"files": [{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-1.bin","stagingSha256":%q}]
+	}`, shaHex(realSettings))), 0o644)
+	if rec, err := RecoverPendingBackupTransaction(d3); err == nil || rec.Recovered {
+		t.Fatalf("expected index mismatch to fail closed, got rec=%+v err=%v", rec, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d3, "settings.json")); !bytes.Equal(got, realSettings) {
+		t.Fatalf("real settings.json was deleted on index mismatch")
+	}
+}
+
+func TestRollbackWithEmptyAndOversizedFiles(t *testing.T) {
+	srcDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(srcDir, "settings.json"), []byte(`{"SettingsTheme":"Dark","CompactWidth":300}`), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "preferences.json"), []byte(`{"schema":3,"dark":true}`), 0o644)
+	exp, err := ExportConfigBackup(srcDir, "", ExportBackupOptions{})
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+
+	// 1. Original 0-byte settings.json must survive mid-transaction rollback intact
+	emptyDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(emptyDir, "settings.json"), []byte{}, 0o644)
+	_ = os.WriteFile(filepath.Join(emptyDir, "preferences.json"), []byte(`{"schema":3,"dark":false}`), 0o644)
+	imp, err := ImportConfigBackupBytes(emptyDir, exp.JSON, 1)
+	if err == nil || !imp.TransactionRolledBack {
+		t.Fatalf("expected mid-tx rollback for empty settings.json, got imp=%+v err=%v", imp, err)
+	}
+	info, statErr := os.Stat(filepath.Join(emptyDir, "settings.json"))
+	if statErr != nil || info.Size() != 0 {
+		t.Fatalf("original 0-byte settings.json must be preserved, statErr=%v size=%v", statErr, info)
+	}
+
+	// 2. Oversized (>16 MiB) existing settings.json must abort Phase 1 without touching original file
+	bigDir := t.TempDir()
+	bigData := bytes.Repeat([]byte("A"), MaxBackupBytes+64)
+	_ = os.WriteFile(filepath.Join(bigDir, "settings.json"), bigData, 0o644)
+	if _, err := ImportConfigBackupBytes(bigDir, exp.JSON, -1); err == nil {
+		t.Fatalf("expected oversized existing settings.json to abort import")
+	}
+	if got, _ := os.Stat(filepath.Join(bigDir, "settings.json")); got == nil || got.Size() != int64(len(bigData)) {
+		t.Fatalf("oversized original settings.json was modified or deleted")
 	}
 }
 
