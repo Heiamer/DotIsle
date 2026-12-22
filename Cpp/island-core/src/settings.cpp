@@ -62,7 +62,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
         GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION pi{};
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --wait-pid " + std::to_wstring(GetCurrentProcessId());
         if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
@@ -205,7 +205,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         return winrt::to_string(state.Stringify())+"\n";
     }
-    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.3"));
+    state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.4"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId",JsonValue::CreateNumberValue(GetCurrentProcessId()));
     state.SetNamedValue(L"dataDirectory",JsonValue::CreateStringValue(server.data));
@@ -379,12 +379,48 @@ bool Settings::send(std::wstring command,std::wstring id,double revision) {
 
 bool consent(const Path& data);
 
+static DWORD parseWaitPidArg() {
+    int count = 0;
+    std::unique_ptr<LPWSTR, decltype(&LocalFree)> args(CommandLineToArgvW(GetCommandLineW(), &count), LocalFree);
+    for (int index = 1; args && index + 1 < count; ++index) {
+        if (std::wstring_view(args.get()[index]) == L"--wait-pid") {
+            wchar_t* end = nullptr;
+            unsigned long pid = std::wcstoul(args.get()[index + 1], &end, 10);
+            if (end && *end == L'\0' && pid > 0 && pid != GetCurrentProcessId()) {
+                return static_cast<DWORD>(pid);
+            }
+        }
+    }
+    return 0;
+}
+
 bool Settings::start(HWND window, bool standalone) {
     name = environment(L"LYRICISLAND_TEST_PIPE");
     if (name.empty()) name = standalone ? L"LyricIsland.Settings.test.cpp." + std::to_wstring(GetCurrentProcessId()) : L"LyricIsland.Native.Settings.v1";
     std::wstring key = name.starts_with(L"LyricIsland.Settings.test.") ? L"Local.LyricIsland.Native.Test." + name : L"Local.LyricIsland.Native.Vello.v3";
-    mutex.value = CreateMutexW(nullptr,FALSE,key.c_str());
-    if (!mutex.value || GetLastError()==ERROR_ALREADY_EXISTS) throw HRESULT_FROM_WIN32(GetLastError());
+    const DWORD waitPid = parseWaitPidArg();
+    if (waitPid != 0) {
+        Handle parent(OpenProcess(SYNCHRONIZE, FALSE, waitPid));
+        if (parent.value) {
+            WaitForSingleObject(parent.value, 10000);
+        }
+    }
+    const int maxAttempts = waitPid != 0 ? 100 : 1;
+    DWORD lastErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        HANDLE h = CreateMutexW(nullptr, FALSE, key.c_str());
+        lastErr = GetLastError();
+        if (h && lastErr != ERROR_ALREADY_EXISTS) {
+            mutex.value = h;
+            break;
+        }
+        if (h) CloseHandle(h);
+        if (lastErr != ERROR_ALREADY_EXISTS || attempt + 1 >= maxAttempts) {
+            throw HRESULT_FROM_WIN32(lastErr ? lastErr : ERROR_ALREADY_EXISTS);
+        }
+        Sleep(50);
+    }
+    if (!mutex.value) throw HRESULT_FROM_WIN32(lastErr ? lastErr : ERROR_ALREADY_EXISTS);
     data = fs::absolute(dataDirectory()).wstring();
     // 启动加载配置前，优先检测并回滚上次崩溃遗留的未提交配置迁移事务
     const auto pendingRecovery = backup::recoverPendingBackupTransaction(fs::path(data));

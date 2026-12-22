@@ -78,7 +78,7 @@ int main() {
     auto exp = exportConfigBackup(dir, exportPath);
     CHECK(exp.success, "2. export with UTF-8 BOM succeeds");
     CHECK(exp.bundle.schemaVersion == 1, "2. schemaVersion == 1");
-    CHECK(exp.bundle.appVersion == "5.6.3", "2. appVersion == 5.6.3");
+    CHECK(exp.bundle.appVersion == "5.6.4", "2. appVersion == 5.6.4");
     CHECK(exp.bundle.exportedAt.size() == 20 &&
               exp.bundle.exportedAt.back() == 'Z',
           "2. exportedAt is real UTC ISO-8601");

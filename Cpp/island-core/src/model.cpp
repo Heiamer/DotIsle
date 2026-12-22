@@ -690,12 +690,13 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
 
 static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, View component, Activity& next) {
     if (!component.starts_with(L"ai_session:")) return false;
+    const auto cfg = tracker.config();
+    if (!cfg.enabled) return false;
     auto sid = winrt::to_string(component.substr(11));
     auto found = tracker.findSession(sid);
     if (!found) return false;
 
     const auto& s = *found;
-    const auto cfg = tracker.config();
     next.card = Card::extension;
     next.id = Text(component);
     Text title = Text(winrt::to_hstring(s.displayName));
@@ -894,6 +895,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
             safeB(L"ClipboardExcludeSensitive", true));
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.load(directory, NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
         notificationInbox.syncFromNotifications(notifications);
     }
@@ -906,19 +908,22 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     refreshWidgetSources();
     hydrationDate = field(config,L"WaterDate");
     hydrationDrankMl = static_cast<int>(config.GetNamedNumber(L"WaterMl",0));
-    aiSessions.setConfig(aiSessionConfigFrom(config));
+    const auto aiCfg = aiSessionConfigFrom(config);
+    aiSessions.setConfig(aiCfg);
     aiSessions.setSearchPaths(ai_session::defaultSearchPaths(directory));
     aiSessions.startBackground([this] {
         aiSessionsDirty.store(true, std::memory_order_relaxed);
         SetEvent(server.wake.value);
     });
-    const Text hookPipe = testPipe()
-        ? (L"\\\\.\\pipe\\" + server.name + L".AgentHook")
-        : Text(L"\\\\.\\pipe\\DotIsle.AgentHook");
-    aiSessions.startHookServer(hookPipe, [this] {
-        aiSessionsDirty.store(true, std::memory_order_relaxed);
-        SetEvent(server.wake.value);
-    });
+    if (aiCfg.enabled) {
+        const Text hookPipe = testPipe()
+            ? (L"\\\\.\\pipe\\" + server.name + L".AgentHook")
+            : Text(L"\\\\.\\pipe\\DotIsle.AgentHook");
+        aiSessions.startHookServer(hookPipe, [this] {
+            aiSessionsDirty.store(true, std::memory_order_relaxed);
+            SetEvent(server.wake.value);
+        });
+    }
     metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
     publish();
     // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
@@ -1014,7 +1019,7 @@ bool Model::reloadSettings(Text* outError) {
                 auto spring = (springVal && springVal.ValueType() == JsonValueType::Object) ? springVal.GetObject() : Object{};
                 for (auto key : {L"Radius",L"Duration",L"CollapseDuration"}) if (motion.HasKey(key)) { try { motion.GetNamedNumber(key); } catch (...) { motion.Remove(key); } }
                 for (auto key : {L"Stiffness",L"Damping",L"Mass"}) if (spring.HasKey(key)) { try { spring.GetNamedNumber(key); } catch (...) { spring.Remove(key); } }
-                // 5.6.3 全量子系统配置归一化
+                // 5.6.4 全量子系统配置归一化
                 if (!stored.HasKey(L"ImAggregator")) {
                     next.Remove(L"ImAggregator");
                 }
@@ -1037,11 +1042,24 @@ bool Model::reloadSettings(Text* outError) {
     server.mediaPolicy.store(policyOf(config));
     hydrationDate = field(config, L"WaterDate");
     hydrationDrankMl = static_cast<int>(std::lround(std::clamp(safeNum(config, L"WaterMl", 0.0), 0.0, 50000.0)));
-    // 5.6.3 全量子系统热重载
+    // 5.6.4 全量子系统热重载
     imAggregator.configure(imConfigFromSettings(config));
     configurePluginCards();
     pluginCards.refresh(GetTickCount64(), true);
-    aiSessions.setConfig(aiSessionConfigFrom(config));
+    const auto prevAiCfg = aiSessions.config();
+    const auto nextAiCfg = aiSessionConfigFrom(config);
+    aiSessions.setConfig(nextAiCfg);
+    if (nextAiCfg.enabled && !prevAiCfg.enabled) {
+        const Text hookPipe = testPipe()
+            ? (L"\\\\.\\pipe\\" + server.name + L".AgentHook")
+            : Text(L"\\\\.\\pipe\\DotIsle.AgentHook");
+        aiSessions.startHookServer(hookPipe, [this] {
+            aiSessionsDirty.store(true, std::memory_order_relaxed);
+            SetEvent(server.wake.value);
+        });
+    } else if (!nextAiCfg.enabled) {
+        aiSessions.stopHookServer();
+    }
     {
         auto safeB = [&](std::wstring_view k, bool def) {
             auto v = config.TryLookup(k);
@@ -1053,6 +1071,7 @@ bool Model::reloadSettings(Text* outError) {
             ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.)),
             safeB(L"ClipboardExcludeSensitive", true));
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.)));
         notificationInbox.syncFromNotifications(notifications);
     }
@@ -1364,6 +1383,7 @@ bool Model::configure(View command,const Object& value) {
             ClipboardHistory::clampMaxItemBytes(safeN(L"ClipboardMaxItemBytes", 65536.)),
             safeB(L"ClipboardExcludeSensitive", true));
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
+        server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeN(L"NotificationInboxMaxItems", 80.)));
     }
     if (!config.GetNamedBoolean(L"NotificationHistoryEnabled")) for (auto& item : deliveries) item.record = false;
@@ -1535,8 +1555,10 @@ void Model::publish(bool animate) {
     auto activeCal = calCfg.enabled ? calendarSync.activeCountdown(calCfg, unixNowModel()) : std::nullopt;
     hasActiveCalendar = activeCal.has_value();
     if (activeCal) components.push_back(L"calendar");
-    for (const auto& s : aiSessions.sessions()) {
-        components.push_back(L"ai_session:" + Text(winrt::to_hstring(s.id)));
+    if (aiSessions.config().enabled) {
+        for (const auto& s : aiSessions.sessions()) {
+            components.push_back(L"ai_session:" + Text(winrt::to_hstring(s.id)));
+        }
     }
     extensions.appendComponents(components);
     Activity shelfCard, clipboardCard, inboxCard;
@@ -2281,8 +2303,8 @@ void Model::snapshot(const Object& state) {
         po.SetNamedValue(L"widgets", wa);
         state.SetNamedValue(L"persistent", po);
     }
-    state.SetNamedValue(L"version",str(L"5.6.3"));
-    state.SetNamedValue(L"bundleVersion",str(L"5.6.3"));
+    state.SetNamedValue(L"version",str(L"5.6.4"));
+    state.SetNamedValue(L"bundleVersion",str(L"5.6.4"));
     state.SetNamedValue(L"processId",num(GetCurrentProcessId()));
     state.SetNamedValue(L"updateChannel",str(field(config,L"UpdateChannel",L"stable")));
     state.SetNamedValue(L"updateSource",str(field(config,L"UpdateSource",L"gitcode")));
@@ -2921,7 +2943,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     } else if (command==L"collectLogs") {
         Object diag;
-        diag.SetNamedValue(L"version",str(L"5.6.3"));
+        diag.SetNamedValue(L"version",str(L"5.6.4"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
         diag.SetNamedValue(L"dataDirectory",str(server.data));
         diag.SetNamedValue(L"displays",monitors);
@@ -3315,7 +3337,20 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (!directory.empty()) saveJson(directory/L"settings.json",next);
             config = next;
             centerSettings = nullptr;
-            aiSessions.setConfig(aiSessionConfigFrom(config));
+            const auto prevAiCfg = aiSessions.config();
+            const auto nextAiCfg = aiSessionConfigFrom(config);
+            aiSessions.setConfig(nextAiCfg);
+            if (nextAiCfg.enabled && !prevAiCfg.enabled) {
+                const Text hookPipe = testPipe()
+                    ? (L"\\\\.\\pipe\\" + server.name + L".AgentHook")
+                    : Text(L"\\\\.\\pipe\\DotIsle.AgentHook");
+                aiSessions.startHookServer(hookPipe, [this] {
+                    aiSessionsDirty.store(true, std::memory_order_relaxed);
+                    SetEvent(server.wake.value);
+                });
+            } else if (!nextAiCfg.enabled) {
+                aiSessions.stopHookServer();
+            }
             aiSessions.triggerAsyncPoll();
             publish(false);
             SetEvent(server.wake.value);

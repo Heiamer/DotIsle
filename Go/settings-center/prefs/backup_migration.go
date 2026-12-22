@@ -21,7 +21,7 @@ import (
 const (
 	MigrationSchemaVersion       = 1
 	MigrationJournalVersion      = 1
-	MigrationAppVersion          = "5.6.3"
+	MigrationAppVersion          = "5.6.4"
 	MaxBackupBytes               = 16 * 1024 * 1024
 	MaxSingleClipboardImageBytes = 2 * 1024 * 1024
 	MaxTotalClipboardImagesBytes = 6 * 1024 * 1024

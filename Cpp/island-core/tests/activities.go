@@ -494,7 +494,7 @@ func main() {
 		call("update", object{"key": "MiniMaterial", "value": "SmokedCrystal"})
 		call("update", object{"key": "PopupMaterial", "value": "SmokedCrystal"})
 		call("update", object{"key": "IslandColorSource", "value": "Content"})
-		expect(call("collectLogs", nil)["diagnostics"].(object)["version"] == "5.6.3", "collectLogs failed")
+		expect(call("collectLogs", nil)["diagnostics"].(object)["version"] == "5.6.4", "collectLogs failed")
 		expect(call("restart", nil)["skippedForTest"] == true, "restart test guard failed")
 		reject("favorite", nil)
 		// 第二至五批新增设置与管道命令校验
