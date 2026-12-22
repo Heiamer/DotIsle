@@ -515,32 +515,53 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-func isVersionWord(w string) bool {
-	for _, pfx := range []string{
-		"version", "revision", "release", "preview", "hotfix", "canary",
-		"build", "patch", "alpha", "beta", "ver", "rev", "rel", "rc", "v", "r",
-	} {
-		if len(w) > len(pfx) && strings.HasPrefix(w, pfx) && isAllDigits(w[len(pfx):]) {
-			return true
-		}
-	}
-	return false
-}
-
-func isBareVersionLabel(w string) bool {
+func isPrereleaseStageWord(w string) bool {
 	switch w {
-	case "v", "ver", "version", "rev", "revision", "r",
-		"rel", "release", "build", "patch", "hotfix",
-		"rc", "alpha", "beta", "preview", "canary":
+	case "alpha", "beta", "gamma", "rc", "final", "preview", "pre",
+		"dev", "canary", "nightly", "snapshot", "ga", "lts", "stable":
 		return true
 	}
 	return false
 }
 
-func isPrereleaseStageWord(w string) bool {
+func isVersionWord(w string) bool {
+	prefixes := []string{
+		"version", "revision", "snapshot", "release", "preview", "nightly",
+		"hotfix", "canary", "stable", "build", "patch", "alpha", "gamma",
+		"final", "beta", "ver", "rev", "rel", "bld", "dev", "pre", "lts",
+		"rc", "ga", "v", "r",
+	}
+	s := w
+	for step := 0; step < 3 && len(s) > 0; step++ {
+		if step > 0 && isPrereleaseStageWord(s) {
+			return true
+		}
+		matched := false
+		for _, pfx := range prefixes {
+			if len(s) > len(pfx) && strings.HasPrefix(s, pfx) && s[len(pfx)] >= '0' && s[len(pfx)] <= '9' {
+				j := len(pfx)
+				for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+					j++
+				}
+				s = s[j:]
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return len(s) == 0
+}
+
+func isBareVersionLabel(w string) bool {
 	switch w {
-	case "alpha", "beta", "rc", "final", "preview", "pre",
-		"dev", "canary", "nightly", "snapshot", "ga", "lts":
+	case "v", "ver", "version", "rev", "revision", "r",
+		"rel", "release", "build", "bld", "patch", "hotfix",
+		"rc", "alpha", "beta", "gamma", "dev", "preview",
+		"canary", "nightly", "final", "ga", "lts", "stable",
+		"snapshot", "pre":
 		return true
 	}
 	return false
@@ -548,7 +569,7 @@ func isPrereleaseStageWord(w string) bool {
 
 // stripOneVersionSuffix strips a trailing version token, prerelease stage qualifier,
 // or multi-word version group (e.g. "v2", "ver2", "version2", "rev2", "release2",
-// "build7", "v2"+"0", "v2"+"beta", "ver2"+"final", "version2"+"patch1") from words[:n].
+// "build7", "bld7", "v2"+"0", "v2"+"beta", "v2beta1", "ver2"+"final", "version2"+"patch1") from words[:n].
 func stripOneVersionSuffix(words []string, n int) int {
 	if n < 2 {
 		return n
@@ -579,13 +600,16 @@ func isValueSuffixWord(raw, base string) bool {
 	}
 	switch base {
 	case "value", "values", "val", "vals", "str", "strs", "string", "strings",
-		"text", "texts", "data", "raw", "plain", "plaintext", "body",
-		"payload", "payloads", "content", "contents", "blob", "blobs", "bytes",
-		"hash", "hashes", "digest", "digests", "encoded", "decoded", "decrypted",
-		"unmasked", "serialized", "salted", "hex", "header", "headers",
-		"param", "params", "encrypted", "ciphertext", "ciphertexts", "cipher",
-		"ciphers", "protected", "sealed", "wrapped", "hmac", "hmacs",
-		"signature", "signatures", "sig", "sigs":
+		"text", "texts", "data", "raw", "plain", "plaintext", "clear", "cleartext",
+		"body", "bodies", "payload", "payloads", "content", "contents",
+		"blob", "blobs", "bytes", "hash", "hashes", "hashed", "digest", "digests",
+		"encoded", "decoded", "decrypted", "masked", "unmasked",
+		"serialized", "deserialized", "salted", "unsalted",
+		"hex", "header", "headers", "param", "params",
+		"encrypted", "ciphertext", "ciphertexts", "cipher", "ciphers",
+		"protected", "unprotected", "sealed", "unsealed", "wrapped", "unwrapped",
+		"hmac", "hmacs", "signature", "signatures", "signed", "sig", "sigs",
+		"dumped", "exported":
 		return true
 	}
 	return false
@@ -593,7 +617,10 @@ func isValueSuffixWord(raw, base string) bool {
 
 func isFlagAmbiguousValueSuffix(base string) bool {
 	switch base {
-	case "protected", "encrypted", "sealed", "wrapped", "salted":
+	case "protected", "unprotected", "encrypted", "sealed", "unsealed",
+		"wrapped", "unwrapped", "encoded", "decoded", "hashed", "signed",
+		"salted", "unsalted", "masked", "unmasked", "decrypted",
+		"serialized", "deserialized", "dumped", "exported":
 		return true
 	}
 	return false
@@ -604,18 +631,26 @@ func isChainedValueSuffixes(rest string) bool {
 		return false
 	}
 	suffixes := []string{
-		"ciphertexts", "serialized", "signatures", "plaintext", "ciphertext",
-		"encrypted", "protected", "decrypted", "signature", "unmasked",
-		"payloads", "contents", "encoded", "decoded", "payload", "content",
-		"wrapped", "strings", "digests", "headers", "ciphers", "string",
-		"digest", "base64", "cipher", "header", "sealed", "salted",
-		"values", "hashes", "params", "value", "plain", "bytes", "param",
+		"deserialized", "ciphertexts", "unprotected", "serialized", "signatures",
+		"plaintext", "ciphertext", "cleartext", "encrypted", "protected",
+		"decrypted", "signature", "unwrapped", "unmasked", "unsealed",
+		"unsalted", "exported", "payloads", "contents", "encoded", "decoded",
+		"payload", "content", "wrapped", "strings", "digests", "headers",
+		"ciphers", "string", "digest", "base64", "cipher", "header", "sealed",
+		"salted", "hashed", "signed", "masked", "dumped", "bodies", "values",
+		"hashes", "params", "value", "plain", "clear", "bytes", "param",
 		"texts", "blobs", "hmacs", "text", "data", "body", "blob", "hash",
 		"hmac", "vals", "strs", "sigs", "val", "str", "raw", "b64", "hex", "sig",
 	}
 	verPrefixes := []string{
-		"version", "revision", "release", "preview", "hotfix", "canary",
-		"build", "patch", "alpha", "beta", "ver", "rev", "rel", "rc", "v", "r",
+		"version", "revision", "snapshot", "release", "preview", "nightly",
+		"hotfix", "canary", "stable", "build", "patch", "alpha", "gamma",
+		"final", "beta", "ver", "rev", "rel", "bld", "dev", "pre", "lts",
+		"rc", "ga", "v", "r",
+	}
+	stageWords := []string{
+		"snapshot", "preview", "nightly", "canary", "stable", "alpha",
+		"gamma", "final", "beta", "dev", "pre", "lts", "rc", "ga",
 	}
 	matchedSuffix := false
 	s := rest
@@ -639,6 +674,12 @@ func isChainedValueSuffixes(rest string) bool {
 					j++
 				}
 				s = s[j:]
+				for _, st := range stageWords {
+					if strings.HasPrefix(s, st) {
+						s = s[len(st):]
+						break
+					}
+				}
 				matched = true
 				break
 			}
@@ -657,19 +698,18 @@ func isChainedValueSuffixes(rest string) bool {
 func isUnseparatedSensitiveCompound(raw string) bool {
 	for _, root := range []string{
 		"authorizationcode", "verificationcode", "confirmationcode",
-		"activationcode", "encryptionkey", "recoverycode",
-		"refreshtoken", "clientsecret", "sessiontoken",
-		"authorization", "accesstoken", "bearertoken",
-		"passphrase", "signingkey", "privatekey",
-		"credential", "oauthtoken", "backupcode",
-		"invitecode", "unlockcode", "authtoken",
-		"resetcode", "accesskey", "secretkey",
-		"masterkey", "password", "passcode",
-		"authcode", "session", "idtoken",
-		"passwd", "secret", "apikey",
-		"cookie", "bearer", "token",
-		"oauth", "auth", "pass",
-		"csrf", "jwt", "pwd",
+		"activationcode", "invitationcode", "enrollmentcode",
+		"encryptionkey", "twofactorcode", "challengecode", "recoverycode",
+		"securitycode", "refreshtoken", "clientsecret", "sessiontoken",
+		"authorization", "accesstoken", "bearertoken", "onetimecode",
+		"pairingcode", "passphrase", "signingkey", "privatekey",
+		"credential", "oauthtoken", "backupcode", "invitecode",
+		"unlockcode", "verifycode", "accesscode", "signincode",
+		"redeemcode", "authtoken", "resetcode", "logincode",
+		"accesskey", "secretkey", "masterkey", "password", "passcode",
+		"authcode", "2facode", "pincode", "session", "idtoken",
+		"passwd", "secret", "apikey", "cookie", "bearer", "token",
+		"oauth", "auth", "pass", "csrf", "jwt", "pwd",
 	} {
 		if len(raw) > len(root) && strings.HasPrefix(raw, root) {
 			if isChainedValueSuffixes(raw[len(root):]) {
@@ -695,10 +735,12 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"strict", "lax", "pending", "expired", "idle", "ready",
 		"open", "closed", "ok",
 		"valid", "invalid", "automatic", "custom", "standard", "simple",
-		"normal", "implicit", "explicit", "passive", "silent", "interactive",
-		"public", "local", "system", "builtin", "external", "internal",
-		"shared", "isolated", "persistent", "ephemeral", "temporary",
-		"permanent", "unlimited", "limited", "bounded", "unbounded",
+		"normal", "basic", "implicit", "explicit", "passive", "silent",
+		"interactive", "public", "local", "remote", "static", "dynamic",
+		"managed", "unmanaged", "legacy", "system", "builtin",
+		"external", "internal", "shared", "isolated", "readonly", "readwrite",
+		"persistent", "ephemeral", "temporary", "permanent",
+		"unlimited", "infinite", "limited", "bounded", "unbounded",
 		"supported", "unsupported", "available", "unavailable",
 		"connected", "disconnected", "authenticated", "unauthenticated",
 		"verified", "unverified", "healthy", "unhealthy",
@@ -735,13 +777,35 @@ func isLowEntropyNumericLiteral(raw string) bool {
 	return digits > 0
 }
 
+func isMetricWord(w string) bool {
+	switch w {
+	case "max", "min", "count", "total", "num", "avg",
+		"limit", "size", "budget", "window", "length", "len",
+		"quota", "timeout", "retries", "retry":
+		return true
+	}
+	return false
+}
+
 func hasMetricPrefix(baseWords []string) bool {
 	for i := 0; i+1 < len(baseWords); i++ {
-		switch baseWords[i] {
-		case "max", "min", "count", "total", "num", "avg",
-			"limit", "size", "budget", "window", "length", "len", "quota":
+		if isMetricWord(baseWords[i]) {
 			return true
 		}
+	}
+	return false
+}
+
+func isSecurityCodePrefix(w string) bool {
+	switch w {
+	case "auth", "pass", "access", "secret", "oauth", "security",
+		"verify", "authorization", "verification", "recovery",
+		"otp", "totp", "mfa", "backup", "reset", "confirmation",
+		"confirm", "invite", "invitation", "activation", "activate",
+		"unlock", "login", "signin", "signup", "redeem", "pin",
+		"pairing", "pair", "enroll", "enrollment", "challenge",
+		"onetime", "2fa", "twofactor":
+		return true
 	}
 	return false
 }
@@ -750,7 +814,7 @@ func hasMetricPrefix(baseWords []string) bool {
 //
 //	0 = not sensitive
 //	1 = weak/context-sensitive (*Auth / *Session / flag-ambiguous derived; stripped unless value is a low-entropy status/boolean literal)
-//	2 = weak metric-prefixed (*Auth / *Session with metric prefix, or bare plural "tokens"; stripped unless value is a low-entropy status or numeric literal)
+//	2 = weak metric-prefixed (*Auth / *Session / *Token / *Cookie with metric prefix, or bare plural "tokens"/"sessions"; stripped unless value is a low-entropy status or numeric literal)
 //	3 = strong sensitive credential key
 func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int {
 	n := len(baseWords)
@@ -764,6 +828,11 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 	if n == 1 {
 		switch last {
 		case "auth", "session", "pat":
+			return 3
+		case "sessions":
+			if !allowValueRoot {
+				return 2
+			}
 			return 3
 		}
 	}
@@ -789,16 +858,22 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 			return 2
 		}
 		if n >= 2 {
-			switch baseWords[n-2] {
-			case "max", "min", "total", "num", "avg", "count",
-				"limit", "budget", "window", "size", "length", "len",
-				"quota", "policy":
+			if baseWords[n-2] == "policy" {
 				return 0
 			}
-			if n >= 3 && hasMetricPrefix(baseWords) {
+			if hasMetricPrefix(baseWords) {
+				if allowValueRoot && isMetricWord(baseWords[n-2]) {
+					return 0
+				}
 				return 2
 			}
 		}
+		return 3
+	}
+	if strings.HasSuffix(last, "codes") && len(last) > 5 && isSecurityCodePrefix(last[:len(last)-5]) {
+		return 3
+	}
+	if strings.HasSuffix(last, "code") && len(last) > 4 && isSecurityCodePrefix(last[:len(last)-4]) {
 		return 3
 	}
 	if isUnseparatedSensitiveCompound(rawLast) {
@@ -819,18 +894,15 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		}
 	}
 
-	// Rule 3: Sensitive "*Code"/"*Codes", "*Id", "cf_clearance", and context-sensitive "*Auth"/"*Session" compounds.
+	// Rule 3: Sensitive "*Code"/"*Codes", "*Id", "cf_clearance", and context-sensitive "*Auth"/"*Session"/"*Sessions" compounds.
 	if n >= 2 {
 		prev := baseWords[n-2]
 		switch last {
 		case "code", "codes":
-			switch prev {
-			case "auth", "pass", "access", "secret", "oauth", "security",
-				"verify", "authorization", "verification", "recovery",
-				"otp", "totp", "mfa", "backup", "reset", "confirmation",
-				"confirm", "invite", "invitation", "activation", "activate",
-				"unlock", "login", "signin", "signup", "redeem", "pin",
-				"pairing", "pair", "enroll", "enrollment":
+			if isSecurityCodePrefix(prev) {
+				return 3
+			}
+			if n >= 3 && ((baseWords[n-3] == "one" && prev == "time") || (baseWords[n-3] == "two" && prev == "factor")) {
 				return 3
 			}
 		case "id":
@@ -842,7 +914,7 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 			if prev == "cf" {
 				return 3
 			}
-		case "auth", "session":
+		case "auth", "session", "sessions":
 			if hasMetricPrefix(baseWords) {
 				return 2
 			}
