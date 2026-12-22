@@ -346,6 +346,99 @@ static void checkDevices() {
                    "detached old task must not pollute restarted runner");
             runner.stop();
         }
+
+        // 5e. 并发 stopWithTimeout() 交错：原调用者超时 detach 后，并发等待者与后续调用者不得误判为已退出
+        {
+            struct Gate {
+                std::mutex m;
+                std::condition_variable cv;
+                std::atomic<bool> entered{false};
+                bool open = false;
+                std::atomic<bool> finished{false};
+            };
+            auto gate = std::make_shared<Gate>();
+            AsyncScanRunner<Devices> runner;
+            runner.start();
+            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [gate](const std::atomic<bool>&, Devices&) {
+                gate->entered.store(true, std::memory_order_release);
+                std::unique_lock lock(gate->m);
+                gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
+                gate->finished.store(true, std::memory_order_release);
+                return true;
+            }), "submit gated task for concurrent stopWithTimeout");
+            for (int wait = 0; wait < 200 && !gate->entered.load(std::memory_order_acquire); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            expect(gate->entered.load(std::memory_order_acquire), "gated task entered");
+
+            bool resA = true;
+            bool resB = true;
+            std::thread callerA([&] { resA = runner.stopWithTimeout(40); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::thread callerB([&] { resB = runner.stopWithTimeout(120); });
+            callerA.join();
+            callerB.join();
+            expect(!resA, "caller A must time out and return false");
+            expect(!resB, "concurrent caller B must not return true while detached task is still running");
+            expect(!gate->finished.load(std::memory_order_acquire), "gated task still blocked");
+            expect(!runner.stopWithTimeout(20), "subsequent stopWithTimeout must still return false before task exits");
+
+            {
+                std::lock_guard lock(gate->m);
+                gate->open = true;
+            }
+            gate->cv.notify_all();
+            expect(runner.stopWithTimeout(1000), "stopWithTimeout must return true once detached task exits");
+            expect(gate->finished.load(std::memory_order_acquire), "gated task finished");
+        }
+
+        // 5f. 普通 stop() 在 detach 后的行为：并发或后续调用 stop() 必须真实等待已 detach 任务退出后才返回
+        {
+            struct Gate {
+                std::mutex m;
+                std::condition_variable cv;
+                std::atomic<bool> entered{false};
+                bool open = false;
+                std::atomic<bool> finished{false};
+            };
+            auto gate = std::make_shared<Gate>();
+            AsyncScanRunner<Devices> runner;
+            runner.start();
+            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [gate](const std::atomic<bool>&, Devices&) {
+                gate->entered.store(true, std::memory_order_release);
+                std::unique_lock lock(gate->m);
+                gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
+                gate->finished.store(true, std::memory_order_release);
+                return true;
+            }), "submit gated task for stop after detach");
+            for (int wait = 0; wait < 200 && !gate->entered.load(std::memory_order_acquire); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            expect(gate->entered.load(std::memory_order_acquire), "gated task for stop entered");
+
+            bool resA = true;
+            std::atomic<bool> stopReturned{false};
+            std::thread callerA([&] { resA = runner.stopWithTimeout(35); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::thread callerC([&] {
+                runner.stop();
+                stopReturned.store(true, std::memory_order_release);
+            });
+            callerA.join();
+            expect(!resA, "caller A timed out and detached");
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            expect(!stopReturned.load(std::memory_order_acquire) && !gate->finished.load(std::memory_order_acquire),
+                   "ordinary stop() must wait for detached task to actually exit");
+
+            {
+                std::lock_guard lock(gate->m);
+                gate->open = true;
+            }
+            gate->cv.notify_all();
+            callerC.join();
+            expect(stopReturned.load(std::memory_order_acquire) && gate->finished.load(std::memory_order_acquire),
+                   "ordinary stop() returned after detached task exited");
+        }
     }
 
     auto window = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
