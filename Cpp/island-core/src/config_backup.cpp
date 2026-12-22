@@ -2383,6 +2383,19 @@ bool isSensitiveValueString(std::string_view value) {
     }
     return false;
   };
+  auto isStrictBooleanLiteral = [&](std::string_view raw) -> bool {
+    if (raw.size() < 2 || raw.size() > 5)
+      return false;
+    std::string folded;
+    folded.reserve(raw.size());
+    for (char c : raw) {
+      if (c >= 'A' && c <= 'Z') {
+        c = static_cast<char>(c - 'A' + 'a');
+      }
+      folded.push_back(c);
+    }
+    return inList(folded, {"true", "false", "yes", "no", "on", "off"});
+  };
   auto isLowEntropyStatusLiteral = [&](std::string_view raw) -> bool {
     if (raw.size() < 2 || raw.size() > 16)
       return false;
@@ -2454,10 +2467,45 @@ bool isSensitiveValueString(std::string_view value) {
                    "missing",       "absent",       "present",
                    "found",
                    "error",         "warning",      "info",
-                   "debug",         "verbose",      "quiet"});
+                   "debug",         "verbose",      "quiet",
+                   // Progressive / lifecycle -ing forms
+                   "starting",      "stopping",     "restarting",
+                   "authenticating","verifying",    "validating",
+                   "upgrading",     "downgrading",  "connecting",
+                   "disconnecting", "reconnecting", "syncing",
+                   "refreshing",    "renewing",     "revoking",
+                   "expiring",      "closing",      "opening",
+                   "creating",      "deleting",     "updating",
+                   "checking",      "migrating",    "retrying",
+                   "throttling",    "draining",     "terminating",
+                   "suspending",    "resuming",     "locking",
+                   "unlocking",     "enabling",     "disabling",
+                   "signing",       "encrypting",   "decrypting",
+                   "rotating",      "provisioning", "deprovisioning",
+                   "bootstrapping", "handshaking",  "negotiating",
+                   // Standard auth protocols and schemes
+                   "negotiate",     "ntlm",         "ntlmv2",
+                   "digest",        "kerberos",     "kerberos5",
+                   "spnego",        "gssapi",       "oauth",
+                   "oauth2",        "oidc",         "saml",
+                   "saml2",         "ldap",         "ldaps",
+                   "mtls",          "tls",          "ssl",
+                   "pki",           "x509",         "jwt",
+                   "bearer",        "apikey",       "hmac",
+                   "scram",         "cram",         "plain",
+                   "login",         "sso",          "mfa",
+                   "totp",          "fido",         "fido2",
+                   "webauthn",      "passkey",      "radius",
+                   "tacacs",        "pam",          "aws4",
+                   "sigv4",         "pkce",         "form",
+                   "cookie",        "session",      "token",
+                   "certificate",   "cert",         "mutual",
+                   "delegated",     "federated",    "integrated",
+                   "windows",       "ad",           "azuread",
+                   "entra"});
   };
   auto isLowEntropyNumericLiteral = [](std::string_view raw) -> bool {
-    if (raw.empty() || raw.size() > 20)
+    if (raw.empty())
       return false;
     std::size_t i = 0;
     if (raw[i] == '+' || raw[i] == '-') {
@@ -2465,33 +2513,103 @@ bool isSensitiveValueString(std::string_view value) {
     }
     if (i >= raw.size())
       return false;
+    // Standard radix integers (strictly bounded to prevent hex/binary key leaks; no '%' allowed)
+    if (i + 2 <= raw.size() && raw[i] == '0' &&
+        (raw[i + 1] == 'x' || raw[i + 1] == 'X' || raw[i + 1] == 'b' ||
+         raw[i + 1] == 'B' || raw[i + 1] == 'o' || raw[i + 1] == 'O')) {
+      const char baseChar = raw[i + 1];
+      i += 2;
+      if (i >= raw.size())
+        return false;
+      auto isRadixDigit = [baseChar](char c) -> bool {
+        if (baseChar == 'b' || baseChar == 'B') {
+          return c == '0' || c == '1';
+        }
+        if (baseChar == 'o' || baseChar == 'O') {
+          return c >= '0' && c <= '7';
+        }
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+               (c >= 'A' && c <= 'F');
+      };
+      const std::size_t maxDigits =
+          (baseChar == 'b' || baseChar == 'B')
+              ? 16
+              : ((baseChar == 'o' || baseChar == 'O') ? 11 : 8);
+      std::size_t digits = 0;
+      bool prevDigit = false;
+      while (i < raw.size()) {
+        const char c = raw[i];
+        if (isRadixDigit(c)) {
+          ++digits;
+          if (digits > maxDigits)
+            return false;
+          prevDigit = true;
+          ++i;
+        } else if (c == '_' && prevDigit && i + 1 < raw.size() &&
+                   isRadixDigit(raw[i + 1])) {
+          prevDigit = false;
+          ++i;
+        } else {
+          return false;
+        }
+      }
+      return digits >= 1 && digits <= maxDigits;
+    }
+    if (raw.size() > 20)
+      return false;
+    std::size_t end = raw.size();
+    if (end > i && raw[end - 1] == '%') {
+      --end;
+    }
+    if (i >= end)
+      return false;
     std::size_t intDigits = 0;
+    bool usedComma = false;
+    bool usedUnderscore = false;
     bool prevDigit = false;
-    while (i < raw.size()) {
+    while (i < end) {
       const char c = raw[i];
       if (c >= '0' && c <= '9') {
         ++intDigits;
         prevDigit = true;
         ++i;
-      } else if (c == '_' && prevDigit && i + 1 < raw.size() &&
+      } else if (c == '_' && !usedComma && prevDigit && i + 1 < end &&
                  raw[i + 1] >= '0' && raw[i + 1] <= '9') {
+        usedUnderscore = true;
         prevDigit = false;
         ++i;
+      } else if (c == ',' && !usedUnderscore && !usedComma && intDigits >= 1 &&
+                 intDigits <= 3) {
+        usedComma = true;
+        while (i < end && raw[i] == ',') {
+          ++i;
+          if (i + 3 > end || raw[i] < '0' || raw[i] > '9' ||
+              raw[i + 1] < '0' || raw[i + 1] > '9' || raw[i + 2] < '0' ||
+              raw[i + 2] > '9') {
+            return false;
+          }
+          i += 3;
+          intDigits += 3;
+          if (i < end && ((raw[i] >= '0' && raw[i] <= '9') || raw[i] == '_')) {
+            return false;
+          }
+        }
+        break;
       } else {
         break;
       }
     }
     std::size_t fracDigits = 0;
-    if (i < raw.size() && raw[i] == '.') {
+    if (i < end && raw[i] == '.') {
       ++i;
       prevDigit = false;
-      while (i < raw.size()) {
+      while (i < end) {
         const char c = raw[i];
         if (c >= '0' && c <= '9') {
           ++fracDigits;
           prevDigit = true;
           ++i;
-        } else if (c == '_' && prevDigit && i + 1 < raw.size() &&
+        } else if (c == '_' && !usedComma && prevDigit && i + 1 < end &&
                    raw[i + 1] >= '0' && raw[i + 1] <= '9') {
           prevDigit = false;
           ++i;
@@ -2502,20 +2620,20 @@ bool isSensitiveValueString(std::string_view value) {
     }
     if (intDigits + fracDigits == 0)
       return false;
-    if (i < raw.size() && (raw[i] == 'e' || raw[i] == 'E')) {
+    if (i < end && (raw[i] == 'e' || raw[i] == 'E')) {
       ++i;
-      if (i < raw.size() && (raw[i] == '+' || raw[i] == '-')) {
+      if (i < end && (raw[i] == '+' || raw[i] == '-')) {
         ++i;
       }
       std::size_t expDigits = 0;
       prevDigit = false;
-      while (i < raw.size()) {
+      while (i < end) {
         const char c = raw[i];
         if (c >= '0' && c <= '9') {
           ++expDigits;
           prevDigit = true;
           ++i;
-        } else if (c == '_' && prevDigit && i + 1 < raw.size() &&
+        } else if (c == '_' && !usedComma && prevDigit && i + 1 < end &&
                    raw[i + 1] >= '0' && raw[i + 1] <= '9') {
           prevDigit = false;
           ++i;
@@ -2526,7 +2644,7 @@ bool isSensitiveValueString(std::string_view value) {
       if (expDigits == 0 || expDigits > 4)
         return false;
     }
-    return i == raw.size();
+    return i == end;
   };
   auto isMetricWord = [&](std::string_view w) -> bool {
     return inList(w,
@@ -2565,8 +2683,9 @@ bool isSensitiveValueString(std::string_view value) {
   // Returns:
   //   0 = not sensitive
   //   1 = weak/context-sensitive (*Auth / *Session / flag-ambiguous derived; stripped unless value is a low-entropy status/boolean literal)
-  //   2 = weak metric-prefixed (*Auth / *Session / *Token / *Cookie with metric prefix, or bare plural "tokens"/"sessions"; stripped unless value is a low-entropy status or numeric literal)
-  //   3 = strong sensitive credential key
+  //   2 = weak metric-prefixed (*Auth / *Session / *Token / *Cookie with metric/policy prefix, or bare plural "tokens"/"cookies"/"sessions"; stripped unless value is a low-entropy status or numeric literal)
+  //   3 = strong sensitive credential key (always stripped, even for boolean literals)
+  //   4 = value-carrier-suffixed sensitive key (stripped unless value is a strict boolean literal true/false/yes/no/on/off)
   auto isSensitiveCoreWords = [&](const std::vector<std::string> &rawWords,
                                   const std::vector<std::string_view> &baseWords,
                                   std::size_t n, bool allowValueRoot) -> int {
@@ -2735,7 +2854,7 @@ bool isSensitiveValueString(std::string_view value) {
         if (isFlagAmbiguousValueSuffix(outermostSuffix)) {
           return 1;
         }
-        return 3;
+        return 4;
       }
     }
     return 0;
@@ -2872,10 +2991,14 @@ bool isSensitiveValueString(std::string_view value) {
       if (vLen >= 3) {
         const std::string_view rawVal(value.data() + valStart,
                                       valEnd - valStart);
-        if (sensLevel >= 3) {
+        if (sensLevel == 3) {
           return true;
         }
-        if (sensLevel == 2) {
+        if (sensLevel == 4) {
+          if (!isStrictBooleanLiteral(rawVal)) {
+            return true;
+          }
+        } else if (sensLevel == 2) {
           if (!isLowEntropyStatusLiteral(rawVal) &&
               !isLowEntropyNumericLiteral(rawVal)) {
             return true;
