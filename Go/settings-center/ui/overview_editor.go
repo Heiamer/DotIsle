@@ -105,6 +105,12 @@ func (a *App) saveOverviewEditor(e *overviewEditorState) {
 				a.overviewEditor = nil
 			}
 		})
+	}, func(any) {
+		if a.overviewEditor != e {
+			return
+		}
+		e.saving = false
+		e.err = "保存概览配置时发生内部异常，请重试"
 	})
 }
 

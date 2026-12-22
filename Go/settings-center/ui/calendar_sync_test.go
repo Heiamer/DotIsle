@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -209,6 +211,13 @@ func TestEncodeWin32FileFilterWithEmbeddedNUL(t *testing.T) {
 
 func TestStartAsyncRecoversPanicAndResetsCounter(t *testing.T) {
 	a := newTestApp(t)
+	var logMu sync.Mutex
+	var logged []string
+	a.onAsyncPanicLog = func(summary string) {
+		logMu.Lock()
+		logged = append(logged, summary)
+		logMu.Unlock()
+	}
 
 	// nil 任务应安全忽略且不递增计数
 	a.startAsync(nil)
@@ -236,6 +245,13 @@ func TestStartAsyncRecoversPanicAndResetsCounter(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
+	logMu.Lock()
+	logCount := len(logged)
+	logMu.Unlock()
+	if logCount != 1 {
+		t.Fatalf("expected 1 injected panic log entry, got %d", logCount)
+	}
+
 	// 捕获 panic 后后续正常后台任务仍应正常工作
 	done := make(chan struct{})
 	a.startAsync(func() {
@@ -252,5 +268,130 @@ func TestStartAsyncRecoversPanicAndResetsCounter(t *testing.T) {
 			t.Fatalf("expected asyncRequests to return to 0 after normal task, stuck at %d", a.asyncRequests.Load())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStartAsyncPanicResetsCallerBusyState(t *testing.T) {
+	a := newTestApp(t)
+	var uiMu sync.Mutex
+	a.onApplyAsync = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	a.onAsyncPanicLog = func(string) {}
+
+	waitZero := func(label string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for a.asyncRequests.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: expected asyncRequests=0 after panic, stuck at %d", label, a.asyncRequests.Load())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	// 1. 模拟日历源表单 busy=true 时后台任务 panic，验证 onPanic 经 applyAsync 复位 busy 并提示错误
+	f := &a.calendarForm
+	f.busy = true
+	f.errMsg = ""
+	a.startAsync(func() {
+		panic("simulated calendar save panic")
+	}, func(any) {
+		f.busy = false
+		f.errMsg = "保存日历源时发生内部异常，请重试"
+		a.pushToast(f.errMsg)
+	})
+	waitZero("calendarForm")
+
+	uiMu.Lock()
+	calBusy, calErr, calToast := f.busy, f.errMsg, a.toast
+	uiMu.Unlock()
+	if calBusy {
+		t.Fatal("expected calendarForm.busy to be reset to false after async panic")
+	}
+	if calErr == "" || calToast == "" {
+		t.Fatalf("expected error message and toast after calendar panic, got err=%q toast=%q", calErr, calToast)
+	}
+
+	// 2. 模拟备份面板 busy=true 时后台任务 panic，验证 onPanic 复位 backup.busy 并设置失败状态
+	a.backup.busy = true
+	a.backup.statusError = false
+	a.backup.statusText = ""
+	a.startAsync(func() {
+		panic("simulated backup IPC panic")
+	}, func(any) {
+		a.backup.busy = false
+		a.backup.statusError = true
+		a.backup.statusText = "备份操作发生内部异常，请重试"
+		a.backup.statusDetail = ""
+		a.pushToast(a.backup.statusText)
+	})
+	waitZero("backup")
+
+	uiMu.Lock()
+	bkBusy, bkErr, bkText := a.backup.busy, a.backup.statusError, a.backup.statusText
+	uiMu.Unlock()
+	if bkBusy {
+		t.Fatal("expected backup.busy to be reset to false after async panic")
+	}
+	if !bkErr || bkText == "" {
+		t.Fatalf("expected backup statusError=true and statusText after panic, got err=%v text=%q", bkErr, bkText)
+	}
+
+	// 3. 无自定义 onPanic 时仍应通过 applyAsync 提示用户已自动恢复
+	a.toast = ""
+	a.startAsync(func() {
+		panic("simulated default recovery panic")
+	})
+	waitZero("default")
+
+	uiMu.Lock()
+	defaultToast := a.toast
+	uiMu.Unlock()
+	if defaultToast == "" {
+		t.Fatal("expected fallback toast when async task panics without custom onPanic")
+	}
+}
+
+func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
+	rawPanic := "request failed for https://alice:s3cr3t@cal.example.com/feed.ics Bearer eyJhbGciOiJIUzI1NiJ9 token=super_secret_123 password:hunter2 key=sk-1234567890abcdef path=C:\\Users\\alice\\Desktop\\private.ics unix=/home/alice/.config/secret\nforged-line"
+	rawStack := []byte("goroutine 7 [running]:\n\tC:/Users/alice/DotIsle/Go/settings-center/ui/root.go:428 +0x10\n\t/home/alice/work/file.go:12 +0x20\n")
+
+	summary := formatAsyncPanicSummary(rawPanic, rawStack)
+	for _, leaked := range []string{"s3cr3t", "eyJhbGciOiJIUzI1NiJ9", "super_secret_123", "hunter2", "sk-1234567890abcdef", `C:\Users\alice\Desktop\private.ics`, "/home/alice/.config/secret", "Users/alice", "/home/alice"} {
+		if strings.Contains(summary, leaked) {
+			t.Fatalf("expected sensitive token/path %q to be redacted in summary:\n%s", leaked, summary)
+		}
+	}
+	if !strings.Contains(summary, "[REDACTED]") || !strings.Contains(summary, "[REDACTED_PATH]") || !strings.Contains(summary, "<HOME>") {
+		t.Fatalf("expected redaction markers in summary:\n%s", summary)
+	}
+
+	dir := t.TempDir()
+	logPath := asyncPanicLogPath(dir)
+	wantPath := filepath.Join(dir, "logs", "async-panic.log")
+	if logPath != wantPath {
+		t.Fatalf("asyncPanicLogPath mismatch: got %q want %q", logPath, wantPath)
+	}
+
+	const smallLimit int64 = 120
+	entry := "[2026-12-21T00:00:00Z] async panic: sample-entry-0123456789\n"
+	for i := 0; i < 4; i++ {
+		if err := appendBoundedAsyncPanicLog(logPath, entry, smallLimit); err != nil {
+			t.Fatalf("appendBoundedAsyncPanicLog(%d) failed: %v", i, err)
+		}
+	}
+
+	curInfo, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("expected active panic log file to exist: %v", err)
+	}
+	if curInfo.Size() > smallLimit {
+		t.Fatalf("expected active panic log size <= %d, got %d", smallLimit, curInfo.Size())
+	}
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("expected rotated backup log %q to exist: %v", logPath+".1", err)
 	}
 }

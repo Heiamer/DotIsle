@@ -587,6 +587,9 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 			frame.Bitmap = ui.NewBitmap(img)
 			state.frame, state.err = frame, ""
 		})
+	}, func(any) {
+		state.pending = false
+		state.err = "生成灵动岛预览时发生内部异常"
 	})
 }
 
