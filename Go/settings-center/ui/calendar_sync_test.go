@@ -465,20 +465,20 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "unquoted_closers_and_cookie_brace",
-			input:  "password=secKV4_a} tail-KV4\npassword=secKV5_d] tail-KV5\npassword=secKV6_g) tail-KV6\nCookie: sid=secH3_sid}tail-H3; theme=darkH3",
+			input:  "password=secKV4_a}tail-KV4\npassword=secKV5_d]tail-KV5\npassword=secKV6_g)tail-KV6\nCookie: sid=secH3_sid}tail-H3; theme=darkH3",
 			leaked: []string{"secKV4_a", "tail-KV4", "secKV5_d", "tail-KV5", "secKV6_g", "tail-KV6", "secH3_sid", "tail-H3", "theme=darkH3"},
 			marker: "[REDACTED]",
 		},
 		{
 			name:   "folded_cookie_continuation",
-			input:  "Cookie: sid=secFold_H5;\r\n pref=folded-H6\r\n\tauth=folded-H7\r\nX-Request-Id: req-visible-fold",
-			leaked: []string{"secFold_H5", "pref=folded-H6", "auth=folded-H7"},
+			input:  "Cookie: sid=secFold_H5;\r\n pref=folded-H6\r\n\tauth=folded-H7\r\n\tsid2:folded-colon-H8\r\nX-Request-Id: req-visible-fold",
+			leaked: []string{"secFold_H5", "pref=folded-H6", "auth=folded-H7", "folded-colon-H8"},
 			marker: "[REDACTED]",
 		},
 		{
 			name:   "paths_with_legal_punctuation",
-			input:  "open C:\\Users\\aliceP1\\Bob's FolderP1\\private-P1.ics\nopen /home/aliceP2/Bob's FolderP2/private-P2.ics\nopen C:\\Users\\aliceP4\\{GUID-P4} PrivateP4\\private-P4.ics\nopen C:\\Users\\aliceP6\\(finalP6) private-P6.ics",
-			leaked: []string{"aliceP1", "FolderP1", "private-P1.ics", "aliceP2", "FolderP2", "private-P2.ics", "aliceP4", "GUID-P4", "PrivateP4", "private-P4.ics", "aliceP6", "finalP6", "private-P6.ics"},
+			input:  "open C:\\Users\\aliceP1\\Bob's FolderP1\\private-P1.ics\nopen /home/aliceP2/Bob's FolderP2/private-P2.ics\nopen C:\\Users\\aliceP4\\{GUID-P4} PrivateP4\\private-P4.ics\nopen C:\\Users\\aliceP6\\(finalP6) private-P6.ics\nopen C:\\Users\\aliceP7\\Rock' n Roll\\disk-rock-unquoted-P7.ics",
+			leaked: []string{"aliceP1", "FolderP1", "private-P1.ics", "aliceP2", "FolderP2", "private-P2.ics", "aliceP4", "GUID-P4", "PrivateP4", "private-P4.ics", "aliceP6", "finalP6", "private-P6.ics", "aliceP7", "Roll", "disk-rock-unquoted-P7.ics"},
 			marker: "[REDACTED_PATH]",
 		},
 		{
@@ -495,20 +495,32 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "authorization_unknown_and_param_schemes",
-			input:  "Authorization: Custom supersecret-private-R5\nAuthorization: DPoP dpop-opaque-secret-R6\nAuthorization: SSWS ssws-secret-token-R7\nAuthorization: Hawk id=\"dh37fgj492je\", ts=\"1353832234\", nonce=\"j4h3g2\", mac=\"hawk-mac-secret-R8\"\nAuthorization: MAC id=\"mac-id-R9\", ts=\"1353832234\", mac=\"mac-secret-R10\"\nAuthorization: Digest username=\"digest-user-R11\" , realm=\"test\", response=\"digest-resp-secret-R12\"\nAuthorization: HOBA result=\"hoba-res-R17\", maxs=\"hoba-max-R18\"\nAuthorization: Mutual user=\"mut-user-R19\", response=\"mut-resp-R20\"\nAuthorization: SCRAM-SHA-256 data=\"scram-data-R21\", sid=\"scram-sid-R22\"\nAuthorization: AWS4-HMAC-SHA256 Credential=aws4-cred-R23, SignedHeaders=host, Signature=aws4-sig-R24\nAuthorization: Bearer\r\n folded-bearer-R13\r\nX-Request-Id: req-visible-auth",
-			leaked: []string{"supersecret-private-R5", "dpop-opaque-secret-R6", "ssws-secret-token-R7", "dh37fgj492je", "hawk-mac-secret-R8", "mac-id-R9", "mac-secret-R10", "digest-user-R11", "digest-resp-secret-R12", "hoba-res-R17", "hoba-max-R18", "mut-user-R19", "mut-resp-R20", "scram-data-R21", "scram-sid-R22", "aws4-cred-R23", "aws4-sig-R24", "folded-bearer-R13"},
+			input:  "Authorization: Custom supersecret-private-R5\nAuthorization: Custom+V1 supersecret-plus-R5p\nAuthorization: VeryLongCustomAuthSchemeNameExceeding32Bytes12345 supersecret-long-R5l\nAuthorization: DPoP dpop-opaque-secret-R6\nAuthorization: SSWS ssws-secret-token-R7\nAuthorization: Hawk id = \"dh37fgj492je\", ts = \"1353832234\", nonce = \"j4h3g2\", mac = \"hawk-mac-secret-R8\"\nAuthorization: MAC id=\"mac-id-R9\", ts=\"1353832234\", mac=\"mac-secret-R10\"\nAuthorization: Digest username = \"digest-user-R11\" , realm = \"test\", response = \"leak-digest-space-eq-S10\"\nAuthorization: HOBA result=\"hoba-res-R17\", maxs=\"hoba-max-R18\"\nAuthorization: Mutual user=\"mut-user-R19\", response=\"mut-resp-R20\"\nAuthorization: SCRAM-SHA-256 data=\"scram-data-R21\", sid=\"scram-sid-R22\"\nAuthorization: AWS4-HMAC-SHA256 Credential=aws4-cred-R23, SignedHeaders=host, Signature=aws4-sig-R24\nAuthorization: Bearer\r\n folded-bearer-R13\r\nX-Request-Id: req-visible-auth",
+			leaked: []string{"supersecret-private-R5", "supersecret-plus-R5p", "supersecret-long-R5l", "dpop-opaque-secret-R6", "ssws-secret-token-R7", "dh37fgj492je", "hawk-mac-secret-R8", "mac-id-R9", "mac-secret-R10", "digest-user-R11", "leak-digest-space-eq-S10", "hoba-res-R17", "hoba-max-R18", "mut-user-R19", "mut-resp-R20", "scram-data-R21", "scram-sid-R22", "aws4-cred-R23", "aws4-sig-R24", "folded-bearer-R13"},
 			marker: "[REDACTED]",
 		},
 		{
-			name:   "cookie_quoted_first_segment_continuation",
-			input:  "Cookie: \"sid=quoted-H8\"; theme=mixed-H8; csrf=extra-H9\nSet-Cookie: \"session=quoted-S1\"; Path=/; HttpOnly",
-			leaked: []string{"quoted-H8", "theme=mixed-H8", "extra-H9", "quoted-S1"},
+			name:   "unicode_long_s_auth_schemes",
+			input:  "Authorization: Ba\u017fic unicode-basic-secret-U1\nAuthorization: Dige\u017ft username=\"uni-user-U2\", response=\"unicode-digest-secret-U3\"\nProxy-Authorization: Ba\u017fic unicode-proxy-secret-U4\nX-Request-Id: req-visible-unicode",
+			leaked: []string{"unicode-basic-secret-U1", "uni-user-U2", "unicode-digest-secret-U3", "unicode-proxy-secret-U4"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "redacted_space_and_punct_prefix_bypass",
+			input:  "Authorization: [REDACTED] disk-auth-space-D1\nCookie: [REDACTED] disk-cookie-space-D2\npassword=[REDACTED],secret-kv-comma-D3 password=[REDACTED];secret-kv-semi-D4 password=[REDACTED]}secret-kv-brace-D5",
+			leaked: []string{"disk-auth-space-D1", "disk-cookie-space-D2", "secret-kv-comma-D3", "secret-kv-semi-D4", "secret-kv-brace-D5"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "cookie_quoted_comma_brace_and_folded_sid2",
+			input:  "Cookie: \"sid=quoted-H8\"; theme=mixed-H8; csrf=extra-H9\nCookie: \"sid=quoted-C1\", sid2=comma-secret-C1\nCookie: \"sid=quoted-C2\"}; sid2=brace-secret-C2\nCookie: \"sid=quoted-C3\"\r\n sid2:folded-secret-C3\r\nSet-Cookie: \"session=quoted-S1\"; Path=/; HttpOnly",
+			leaked: []string{"quoted-H8", "theme=mixed-H8", "extra-H9", "quoted-C1", "comma-secret-C1", "quoted-C2", "brace-secret-C2", "quoted-C3", "folded-secret-C3", "quoted-S1"},
 			marker: "[REDACTED]",
 		},
 		{
 			name:   "paths_single_quoted_apostrophe_dots_brackets_and_unix_roots",
-			input:  "open 'C:\\Users\\aliceR5\\Bob's FolderR5\\q-R5.ics'\nopen '/home/aliceR5u/Bob's FolderR5u/q-R5u.ics'\nopen C:\\Users\\aliceR5w\\archive.old private folderW\\s-R5w.ics\nopen /home/aliceR5x/archive.old private folderX/s-R5x.ics\nopen /opt/dotisleR6/archive.old private folderO/s-R6.ics\nopen /var/dotisleVar/s-R6v.ics /etc/dotisleEtc/s-R6e.ics /tmp/dotisleTmp/s-R6t.ics /srv/dotisleSrv/s-R6s.ics /mnt/dotisleMnt/s-R6m.ics /private/dotislePriv/s-R6p.ics\nopen [C:\\Users\\aliceR7\\bracket-secret-R7.ics] (C:\\Users\\aliceR8\\paren-secret-R8.ics) {/opt/dotisleR9/brace-secret-R9.ics}",
-			leaked: []string{"aliceR5", "FolderR5", "q-R5.ics", "aliceR5u", "FolderR5u", "q-R5u.ics", "aliceR5w", "folderW", "s-R5w.ics", "aliceR5x", "folderX", "s-R5x.ics", "dotisleR6", "folderO", "s-R6.ics", "dotisleVar", "s-R6v.ics", "dotisleEtc", "s-R6e.ics", "dotisleTmp", "s-R6t.ics", "dotisleSrv", "s-R6s.ics", "dotisleMnt", "s-R6m.ics", "dotislePriv", "s-R6p.ics", "aliceR7", "bracket-secret-R7.ics", "aliceR8", "paren-secret-R8.ics", "dotisleR9", "brace-secret-R9.ics"},
+			input:  "open 'C:\\Users\\aliceR5\\Bob's FolderR5\\q-R5.ics'\nopen 'C:\\Users\\aliceR5r\\Rock' n Roll\\disk-rock-D11.ics'\nopen '/home/aliceR5u/Bob's FolderR5u/q-R5u.ics'\nopen '/home/aliceR5ru/Rock' n Roll/disk-rock-D12.ics'\nopen C:\\Users\\aliceR5w\\archive.old private folderW\\s-R5w.ics\nopen /home/aliceR5x/archive.old private folderX/s-R5x.ics\nopen /opt/dotisleR6/archive.old private folderO/s-R6.ics\nopen /var/dotisleVar/s-R6v.ics /etc/dotisleEtc/s-R6e.ics /tmp/dotisleTmp/s-R6t.ics /srv/dotisleSrv/s-R6s.ics /mnt/dotisleMnt/s-R6m.ics /private/dotislePriv/s-R6p.ics\nopen [C:\\Users\\aliceR7\\bracket-secret-R7.ics] (C:\\Users\\aliceR8\\paren-secret-R8.ics) {/opt/dotisleR9/brace-secret-R9.ics}",
+			leaked: []string{"aliceR5", "FolderR5", "q-R5.ics", "aliceR5r", "disk-rock-D11.ics", "aliceR5u", "FolderR5u", "q-R5u.ics", "aliceR5ru", "disk-rock-D12.ics", "aliceR5w", "folderW", "s-R5w.ics", "aliceR5x", "folderX", "s-R5x.ics", "dotisleR6", "folderO", "s-R6.ics", "dotisleVar", "s-R6v.ics", "dotisleEtc", "s-R6e.ics", "dotisleTmp", "s-R6t.ics", "dotisleSrv", "s-R6s.ics", "dotisleMnt", "s-R6m.ics", "dotislePriv", "s-R6p.ics", "aliceR7", "bracket-secret-R7.ics", "aliceR8", "paren-secret-R8.ics", "dotisleR9", "brace-secret-R9.ics"},
 			marker: "[REDACTED_PATH]",
 		},
 		{
@@ -524,9 +536,9 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			marker: "[REDACTED]",
 		},
 		{
-			name:   "lowercase_compound_and_extended_sensitive_keys",
-			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4 cred=ext_cred_5 credential=ext_credential_6 passwd=ext_passwd_7 pwd=ext_pwd_8 signature=ext_sig_9 hmac=ext_hmac_10 csrf=ext_csrf_11 xsrf=ext_xsrf_12 session_id=ext_sid_13`,
-			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4", "ext_cred_5", "ext_credential_6", "ext_passwd_7", "ext_pwd_8", "ext_sig_9", "ext_hmac_10", "ext_csrf_11", "ext_xsrf_12", "ext_sid_13"},
+			name:   "lowercase_compound_leading_underscore_and_apostrophe_kv",
+			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4 cred=ext_cred_5 credential=ext_credential_6 passwd=ext_passwd_7 pwd=ext_pwd_8 signature=ext_sig_9 hmac=ext_hmac_10 csrf=ext_csrf_11 xsrf=ext_xsrf_12 session_id=ext_sid_13 _password=lead_under_K1 __token=lead_under_K2 _api_key=lead_under_K3 password='it's-leak-K3'`,
+			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4", "ext_cred_5", "ext_credential_6", "ext_passwd_7", "ext_pwd_8", "ext_sig_9", "ext_hmac_10", "ext_csrf_11", "ext_xsrf_12", "ext_sid_13", "lead_under_K1", "lead_under_K2", "lead_under_K3", "s-leak-K3"},
 			marker: "[REDACTED]",
 		},
 	}
@@ -559,10 +571,16 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustNot:  []string{"[REDACTED]"},
 		},
 		{
-			name:     "comma_separated_fields_not_swallowed",
-			input:    `password=abc,user=alice,role=admin`,
-			mustHave: []string{"password=[REDACTED],user=alice,role=admin"},
-			mustNot:  []string{"abc"},
+			name:     "benign_non_secret_key_names_not_redacted",
+			input:    `publicKey=pub-123 public_key=pub-456 sshPublicKey=ssh-pub-789 sortKey=asc cacheKey=k1 keyType=RSA primaryKey=pk-1`,
+			mustHave: []string{"publicKey=pub-123", "public_key=pub-456", "sshPublicKey=ssh-pub-789", "sortKey=asc", "cacheKey=k1", "keyType=RSA", "primaryKey=pk-1"},
+			mustNot:  []string{"[REDACTED]"},
+		},
+		{
+			name:     "comma_separated_fields_and_diagnostics_not_swallowed",
+			input:    `password=abc,user=alice,role=admin; password=def failed to connect to server`,
+			mustHave: []string{"password=[REDACTED],user=alice,role=admin;", "password=[REDACTED] failed to connect to server"},
+			mustNot:  []string{"abc", "def"},
 		},
 		{
 			name:     "prefix_bypass_preserves_next_comma_field",
@@ -571,57 +589,39 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustNot:  []string{"leak-KV1"},
 		},
 		{
-			name:     "path_trailing_prose_not_swallowed",
-			input:    `open C:\Users\alice\calendar.ics for import`,
-			mustHave: []string{"open [REDACTED_PATH] for import"},
-			mustNot:  []string{"alice", "calendar.ics"},
+			name:     "path_trailing_prose_and_na_not_swallowed",
+			input:    "open C:\\Users\\alice\\calendar.ics for import\nopen C:\\Users\\alice\\calendar.ics status N/A\nopen /home/alice/calendar.ics reason N/A\nopen /home/alice/calendar.ics retry 1/3\nopen (C:\\Users\\alice\\file (1).ics): N/A",
+			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] status N/A", "open [REDACTED_PATH] reason N/A", "open [REDACTED_PATH] retry 1/3", "open ([REDACTED_PATH]): N/A"},
+			mustNot:  []string{"alice", "calendar.ics", "file (1).ics"},
 		},
 		{
-			name:     "authorization_trailing_visible_not_swallowed",
-			input:    `Authorization: Basic dXNlcjpwYXNz trailing-visible`,
-			mustHave: []string{"Authorization: [REDACTED] trailing-visible"},
-			mustNot:  []string{"dXNlcjpwYXNz"},
-		},
-		{
-			name:     "authorization_prefix_bypass_preserves_trailing_visible",
-			input:    `Authorization: [REDACTED]tok-H1 trailing-visible`,
-			mustHave: []string{"Authorization: [REDACTED] trailing-visible"},
-			mustNot:  []string{"tok-H1"},
+			name:     "authorization_preserves_following_header",
+			input:    "Authorization: Basic dXNlcjpwYXNz\r\nX-Request-Id: req-visible-auth-1\nAuthorization: Custom+V1 supersecret-private-R5\r\nX-Request-Id: req-visible-auth-2\nAuthorization: Digest key = \"u1\", response = \"resp-secret\"\r\nX-Request-Id: req-visible-auth-3",
+			mustHave: []string{"Authorization: [REDACTED] X-Request-Id: req-visible-auth-1", "Authorization: [REDACTED] X-Request-Id: req-visible-auth-2", "Authorization: [REDACTED] X-Request-Id: req-visible-auth-3"},
+			mustNot:  []string{"dXNlcjpwYXNz", "supersecret-private-R5", "resp-secret"},
 		},
 		{
 			name:     "folded_cookie_preserves_following_header",
-			input:    "Cookie: sid=abc;\r\n pref=folded-H6\r\nX-Request-Id: req-visible-9",
-			mustHave: []string{"Cookie: [REDACTED]", "X-Request-Id: req-visible-9"},
-			mustNot:  []string{"sid=abc", "pref=folded-H6"},
-		},
-		{
-			name:     "custom_and_digest_auth_preserve_trailing_visible",
-			input:    "Authorization: Custom supersecret-private-R5 trailing-visible\nAuthorization: Digest username=\"u1\", response=\"resp-secret\" trailing-digest",
-			mustHave: []string{"Authorization: [REDACTED] trailing-visible", "Authorization: [REDACTED] trailing-digest"},
-			mustNot:  []string{"supersecret-private-R5", "resp-secret"},
+			input:    "Cookie: sid=abc;\r\n pref=folded-H6\r\n sid2:folded-H7\r\nX-Request-Id: req-visible-9",
+			mustHave: []string{"Cookie: [REDACTED] X-Request-Id: req-visible-9"},
+			mustNot:  []string{"sid=abc", "pref=folded-H6", "folded-H7"},
 		},
 		{
 			name:     "quoted_cookie_preserves_following_header",
 			input:    "Cookie: \"sid=abc\"; theme=mixed-H8\r\nX-Request-Id: req-visible-10",
-			mustHave: []string{"Cookie: [REDACTED]", "X-Request-Id: req-visible-10"},
+			mustHave: []string{"Cookie: [REDACTED] X-Request-Id: req-visible-10"},
 			mustNot:  []string{"sid=abc", "theme=mixed-H8"},
 		},
 		{
 			name:     "dotted_and_apostrophe_paths_preserve_trailing_prose",
-			input:    "open C:\\Users\\alice\\archive.old private folder\\s-R5.ics for import\nopen 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics' for preview",
-			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] for preview"},
-			mustNot:  []string{"alice", "archive.old", "private folder", "s-R5.ics", "Bob's", "q-R5.ics"},
+			input:    "open C:\\Users\\alice\\archive.old private folder\\s-R5.ics for import\nopen 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics' for preview\nopen 'C:\\Users\\alice\\Rock' n Roll\\disk-rock-D11.ics' N/A",
+			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] for preview", "open [REDACTED_PATH] N/A"},
+			mustNot:  []string{"alice", "archive.old", "private folder", "s-R5.ics", "Bob's", "q-R5.ics", "disk-rock-D11.ics"},
 		},
 		{
-			name:     "authorization_base64_padding_preserves_trailing",
-			input:    "Authorization: Basic YWJjZGU= trailing-visible\nAuthorization: Custom YWJjZGU= trailing-custom",
-			mustHave: []string{"Authorization: [REDACTED] trailing-visible", "Authorization: [REDACTED] trailing-custom"},
-			mustNot:  []string{"YWJjZGU="},
-		},
-		{
-			name:     "multiline_kv_and_cookie_idempotent_after_collapse",
-			input:    "password=secret-NL1\nforged-line-kv\nCookie: sid=secret-NL2\nforged-line-cookie",
-			mustHave: []string{"password=[REDACTED] forged-line-kv", "Cookie: [REDACTED] forged-line-cookie"},
+			name:     "multiline_kv_and_header_idempotent_after_collapse",
+			input:    "password=secret-NL1\nforged-line-kv\nCookie: sid=secret-NL2\nX-Request-Id: req-nl-cookie",
+			mustHave: []string{"password=[REDACTED] forged-line-kv", "Cookie: [REDACTED] X-Request-Id: req-nl-cookie"},
 			mustNot:  []string{"secret-NL1", "secret-NL2"},
 		},
 		{
@@ -674,7 +674,7 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		t.Fatalf("expected C1 controls collapsed to single space, got %q", c1Sanitized)
 	}
 
-	// 真实 startAsync panic 写盘验证：覆盖前缀绕过与 Custom/DPoP/SSWS/Hawk/MAC/Digest 认证方案落盘零泄漏
+	// 真实 startAsync panic 写盘验证：覆盖前缀绕过、Unicode ſ、带空白 Digest、Cookie 逗号/折行、内部撇号路径与 _password/单引号撇号
 	realStartAsyncCases := []struct {
 		name     string
 		payload  string
@@ -682,22 +682,40 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		mustNot  []string
 	}{
 		{
-			name:     "redacted_prefix_bypass",
-			payload:  "password=[REDACTED]disk-leak-R1,user=bob",
-			mustHave: []string{"password=[REDACTED],user=bob"},
-			mustNot:  []string{"disk-leak-R1"},
+			name:     "redacted_prefix_bypass_headers",
+			payload:  "Authorization: [REDACTED] disk-auth-space-D1\nCookie: [REDACTED] disk-cookie-space-D2\nX-Request-Id: req-disk-prefix",
+			mustHave: []string{"Authorization: [REDACTED] Cookie: [REDACTED] X-Request-Id: req-disk-prefix"},
+			mustNot:  []string{"disk-auth-space-D1", "disk-cookie-space-D2"},
 		},
 		{
-			name:     "auth_custom_dpop_ssws",
-			payload:  "Authorization: Custom disk-custom-secret-S1\nAuthorization: DPoP disk-dpop-secret-S2\nAuthorization: SSWS disk-ssws-secret-S3\nX-Request-Id: req-disk-1",
+			name:     "redacted_prefix_bypass_kv",
+			payload:  "password=[REDACTED]disk-leak-R1,user=bob password=[REDACTED],disk-leak-R2 password=[REDACTED];disk-leak-R3",
+			mustHave: []string{"password=[REDACTED],user=bob", "password=[REDACTED]"},
+			mustNot:  []string{"disk-leak-R1", "disk-leak-R2", "disk-leak-R3"},
+		},
+		{
+			name:     "auth_custom_unicode_dpop_ssws",
+			payload:  "Authorization: Custom+V1 disk-custom-secret-S1\nAuthorization: Ba\u017fic disk-unicode-basic-U1\nAuthorization: Dige\u017ft username=\"disk-uni-u\", response=\"disk-unicode-digest-U2\"\nAuthorization: DPoP disk-dpop-secret-S2\nAuthorization: SSWS disk-ssws-secret-S3\nX-Request-Id: req-disk-1",
 			mustHave: []string{"Authorization: [REDACTED]", "X-Request-Id: req-disk-1"},
-			mustNot:  []string{"disk-custom-secret-S1", "disk-dpop-secret-S2", "disk-ssws-secret-S3"},
+			mustNot:  []string{"disk-custom-secret-S1", "disk-unicode-basic-U1", "disk-uni-u", "disk-unicode-digest-U2", "disk-dpop-secret-S2", "disk-ssws-secret-S3"},
 		},
 		{
-			name:     "auth_hawk_mac_digest",
-			payload:  "Authorization: Hawk id=\"disk-hawk-id-S4\", mac=\"disk-hawk-mac-S5\"\nAuthorization: MAC id=\"disk-mac-id-S6\", mac=\"disk-mac-sig-S7\"\nAuthorization: Digest username=\"disk-digest-u-S8\", response=\"disk-digest-r-S9\", nonce=\"disk-digest-n-S10\"\nX-Request-Id: req-disk-2",
+			name:     "auth_hawk_mac_digest_bws",
+			payload:  "Authorization: Hawk id = \"disk-hawk-id-S4\", mac = \"disk-hawk-mac-S5\"\nAuthorization: MAC id=\"disk-mac-id-S6\", mac=\"disk-mac-sig-S7\"\nAuthorization: Digest key = \"disk-digest-u-S8\", response = \"leak-digest-space-eq-S10\", nonce = \"disk-digest-n-S10\"\nX-Request-Id: req-disk-2",
 			mustHave: []string{"Authorization: [REDACTED]", "X-Request-Id: req-disk-2"},
-			mustNot:  []string{"disk-hawk-id-S4", "disk-hawk-mac-S5", "disk-mac-id-S6", "disk-mac-sig-S7", "disk-digest-u-S8", "disk-digest-r-S9", "disk-digest-n-S10"},
+			mustNot:  []string{"disk-hawk-id-S4", "disk-hawk-mac-S5", "disk-mac-id-S6", "disk-mac-sig-S7", "disk-digest-u-S8", "leak-digest-space-eq-S10", "disk-digest-n-S10"},
+		},
+		{
+			name:     "cookie_comma_brace_and_folded_sid2",
+			payload:  "Cookie: \"sid=disk-c1\", sid2=disk-cookie-comma-C1\nCookie: \"sid=disk-c2\"}; sid2=disk-cookie-brace-C2\nCookie: \"sid=disk-c3\"\r\n sid2:disk-cookie-fold-C3\r\nX-Request-Id: req-disk-cookie",
+			mustHave: []string{"Cookie: [REDACTED]", "X-Request-Id: req-disk-cookie"},
+			mustNot:  []string{"disk-c1", "disk-cookie-comma-C1", "disk-c2", "disk-cookie-brace-C2", "disk-c3", "disk-cookie-fold-C3"},
+		},
+		{
+			name:     "apostrophe_path_and_kv_boundaries",
+			payload:  "open 'C:\\Users\\alice\\Rock' n Roll\\disk-rock-D11.ics' N/A _password=disk-under-K1 password='it's-leak-K3' publicKey=pub-keep-1",
+			mustHave: []string{"open [REDACTED_PATH] N/A", "_password=[REDACTED]", "password=[REDACTED]", "publicKey=pub-keep-1"},
+			mustNot:  []string{"disk-rock-D11.ics", "disk-under-K1", "s-leak-K3"},
 		},
 	}
 	for _, rc := range realStartAsyncCases {
