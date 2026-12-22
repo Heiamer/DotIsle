@@ -272,8 +272,10 @@ private:
 
 class ShelfDropTarget final : public IDropTarget {
 public:
-    ShelfDropTarget(std::function<void(std::vector<Text>)> cb, std::function<void(bool)> hoverCb)
-        : callback(std::move(cb)), hoverCallback(std::move(hoverCb)) {}
+    ShelfDropTarget(std::function<void(std::vector<Text>)> cb,
+                    std::function<void(bool)> hoverCb,
+                    std::function<void()> rejectCb)
+        : callback(std::move(cb)), hoverCallback(std::move(hoverCb)), rejectCallback(std::move(rejectCb)) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
@@ -298,7 +300,11 @@ public:
         if (!pdwEffect) return E_POINTER;
         acceptsDrop = hasHDrop(pDataObj);
         *pdwEffect = acceptsDrop ? (*pdwEffect & DROPEFFECT_COPY ? DROPEFFECT_COPY : DROPEFFECT_LINK) : DROPEFFECT_NONE;
-        if (acceptsDrop && hoverCallback) hoverCallback(true);
+        if (acceptsDrop) {
+            if (hoverCallback) hoverCallback(true);
+        } else if (rejectCallback) {
+            rejectCallback();
+        }
         return S_OK;
     }
 
@@ -368,6 +374,7 @@ private:
     bool acceptsDrop = false;
     std::function<void(std::vector<Text>)> callback;
     std::function<void(bool)> hoverCallback;
+    std::function<void()> rejectCallback;
 };
 
 } // namespace
@@ -669,8 +676,9 @@ HRESULT FileShelf::startOleDrag(const std::vector<Text>& paths, DWORD* outEffect
 }
 
 IDropTarget* FileShelf::createDropTarget(std::function<void(std::vector<Text>)> onDrop,
-                                         std::function<void(bool)> onDragHover) {
-    return new ShelfDropTarget(std::move(onDrop), std::move(onDragHover));
+                                         std::function<void(bool)> onDragHover,
+                                         std::function<void()> onRejectNonFile) {
+    return new ShelfDropTarget(std::move(onDrop), std::move(onDragHover), std::move(onRejectNonFile));
 }
 
 void FileShelf::persist() {
