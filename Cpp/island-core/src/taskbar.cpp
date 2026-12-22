@@ -3,7 +3,9 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cwchar>
+#include <string>
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -302,11 +304,56 @@ std::optional<RECT> probeAppIconsRect(HWND tbHwnd, const RECT& tbRect) {
 
 std::optional<RECT> extendedFrameBounds(HWND window) {
     RECT bounds{};
-    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)))) {
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
+        bounds.right > bounds.left && bounds.bottom > bounds.top) {
         return bounds;
     }
     if (GetWindowRect(window, &bounds)) return bounds;
     return {};
+}
+
+struct ProcessIdentity {
+    std::wstring imageBaseName;
+    std::uint64_t createTime = 0;
+};
+
+ProcessIdentity queryProcessIdentity(DWORD pid) {
+    ProcessIdentity id{};
+    if (pid == 0) return id;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return id;
+    wchar_t imagePath[MAX_PATH * 2]{};
+    DWORD len = ARRAYSIZE(imagePath);
+    if (QueryFullProcessImageNameW(proc, 0, imagePath, &len) && len > 0) {
+        const wchar_t* fileName = imagePath;
+        for (const wchar_t* p = imagePath; *p; ++p) {
+            if (*p == L'\\' || *p == L'/') fileName = p + 1;
+        }
+        id.imageBaseName = fileName;
+    }
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (GetProcessTimes(proc, &created, &exited, &kernel, &user)) {
+        id.createTime = (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) |
+                        static_cast<std::uint64_t>(created.dwLowDateTime);
+    }
+    CloseHandle(proc);
+    return id;
+}
+
+fullscreen::WindowRole classifyWindowRoleInternal(
+    HWND hwnd,
+    HWND selfWindow,
+    DWORD winPid,
+    std::wstring_view processFileName) {
+    if (!hwnd) return fullscreen::WindowRole::NormalApp;
+    const bool isSelf = (selfWindow && hwnd == selfWindow) || (winPid != 0 && winPid == GetCurrentProcessId());
+    if (isSelf) return fullscreen::WindowRole::DotIsleSelf;
+
+    const bool isShellWindow = (hwnd == GetShellWindow());
+    wchar_t cls[96]{};
+    const int clsLen = GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
+    const std::wstring_view className = (clsLen > 0) ? std::wstring_view(cls, static_cast<std::size_t>(clsLen)) : std::wstring_view{};
+    return fullscreen::classifyWindowRoleByIdentity(className, processFileName, false, isShellWindow);
 }
 } // namespace
 
@@ -338,22 +385,108 @@ std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor) {
     return {};
 }
 
-bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& probe, HWND selfWindow) {
+fullscreen::WindowRole classifyFullscreenWindowRole(HWND hwnd, HWND selfWindow) {
+    if (!hwnd) return fullscreen::WindowRole::NormalApp;
+    DWORD winPid = 0;
+    GetWindowThreadProcessId(hwnd, &winPid);
+    if ((selfWindow && hwnd == selfWindow) || (winPid != 0 && winPid == GetCurrentProcessId())) {
+        return fullscreen::WindowRole::DotIsleSelf;
+    }
+    const auto proc = queryProcessIdentity(winPid);
+    return classifyWindowRoleInternal(hwnd, selfWindow, winPid, proc.imageBaseName);
+}
+
+fullscreen::WindowSnapshot collectFullscreenWindowSnapshot(HWND hwnd, HWND selfWindow) {
+    fullscreen::WindowSnapshot snap{};
+    if (!hwnd) return snap;
+    snap.handle = static_cast<fullscreen::WindowHandle>(reinterpret_cast<std::uintptr_t>(hwnd));
+    snap.exists = (IsWindow(hwnd) != FALSE);
+    if (!snap.exists) return snap;
+
+    DWORD winPid = 0;
+    GetWindowThreadProcessId(hwnd, &winPid);
+    snap.processId = static_cast<std::uint32_t>(winPid);
+    const auto proc = queryProcessIdentity(winPid);
+    snap.processCreateTime = proc.createTime;
+
+    snap.visible = (IsWindowVisible(hwnd) != FALSE);
+    snap.minimized = (IsIconic(hwnd) != FALSE);
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+        snap.cloaked = (cloaked != 0);
+    }
+    snap.role = classifyWindowRoleInternal(hwnd, selfWindow, winPid, proc.imageBaseName);
+
+    if (HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)) {
+        snap.monitor = static_cast<fullscreen::MonitorId>(reinterpret_cast<std::uintptr_t>(mon));
+    }
+
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    snap.captionedMaximized = ((style & WS_CAPTION) == WS_CAPTION) && (IsZoomed(hwnd) != FALSE);
+    if (auto bounds = extendedFrameBounds(hwnd)) {
+        snap.bounds = {bounds->left, bounds->top, bounds->right, bounds->bottom};
+    }
+    return snap;
+}
+
+fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
+    HMONITOR monitor,
+    HWND selfWindow,
+    bool enabled,
+    fullscreen::FullscreenGuard& guard) {
+    fullscreen::EvaluationInput input{};
+    input.enabled = enabled;
+
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+        guard.reset();
+        return fullscreen::EvaluationResult{
+            false,
+            false,
+            0,
+            0,
+            enabled ? fullscreen::TransitionReason::Inactive : fullscreen::TransitionReason::DisabledByConfig,
+        };
+    }
+
+    input.islandMonitor = static_cast<fullscreen::MonitorId>(reinterpret_cast<std::uintptr_t>(monitor));
+    input.islandMonitorBounds = {
+        info.rcMonitor.left,
+        info.rcMonitor.top,
+        info.rcMonitor.right,
+        info.rcMonitor.bottom,
+    };
+    input.coverTolerancePx = 2;
+    input.foreground = collectFullscreenWindowSnapshot(GetForegroundWindow(), selfWindow);
+    if (enabled && guard.triggerWindow() != 0) {
+        HWND rememberedHwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(guard.triggerWindow()));
+        input.remembered = collectFullscreenWindowSnapshot(rememberedHwnd, selfWindow);
+    }
+    return guard.evaluate(input);
+}
+
+bool shouldSuppressTaskbar(
+    HMONITOR monitor,
+    const std::optional<TaskbarProbe>& probe,
+    HWND selfWindow,
+    fullscreen::FullscreenGuard* guard,
+    bool enableFullscreenSuppression) {
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return false;
     APPBARDATA data{};
     data.cbSize = sizeof(data);
     bool autoHide = (SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE) != 0;
     if (autoHide && (!probe || revealStrip(probe->taskbar, info.rcMonitor))) return true;
-    HWND foreground = GetForegroundWindow();
-    if (!foreground || foreground == selfWindow || IsIconic(foreground)) return false;
-    wchar_t cls[64]{};
-    GetClassNameW(foreground, cls, ARRAYSIZE(cls));
-    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")) {
+    if (!enableFullscreenSuppression) {
+        if (guard) guard->reset();
         return false;
     }
-    auto bounds = extendedFrameBounds(foreground);
-    return bounds && coversMonitor(*bounds, info.rcMonitor);
+    if (guard) {
+        return evaluateFullscreenOnMonitor(monitor, selfWindow, true, *guard).active;
+    }
+    fullscreen::FullscreenGuard statelessGuard;
+    return evaluateFullscreenOnMonitor(monitor, selfWindow, true, statelessGuard).active;
 }
 
 bool isBehindTaskbar(HWND win, HWND tbHwnd) {
