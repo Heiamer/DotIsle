@@ -495,6 +495,10 @@ void testIcsDurationOverflowAndEdgeCases() {
     CHECK(parseIcsDuration("P1D", sec) && sec == 86400);
     CHECK(parseIcsDuration("P2W", sec) && sec == 2 * 7 * 86400);
     CHECK(parseIcsDuration("P1DT2H30M15S", sec) && sec == 86400 + 2 * 3600 + 30 * 60 + 15);
+    CHECK(parseIcsDuration("PT1H0M30S", sec) && sec == 3630);
+    CHECK(parseIcsDuration("P1DT2H0M3S", sec) && sec == 86400 + 2 * 3600 + 3);
+    CHECK(parseIcsDuration("PT2M30S", sec) && sec == 150);
+    CHECK(parseIcsDuration("PT45S", sec) && sec == 45);
     CHECK(parseIcsDuration("+PT1H", sec) && sec == 3600);
     CHECK(parseIcsDuration("-PT15M", sec) && sec == -900);
     CHECK(parseIcsDuration("PT0S", sec) && sec == 0);
@@ -556,6 +560,10 @@ void testIcsDurationOverflowAndEdgeCases() {
     expectReject("PT1S1H");
     expectReject("PT1M2H");
     expectReject("PT1S1M");
+    expectReject("PT1H30S");
+    expectReject("P1DT2H3S");
+    expectReject("-PT1H30S");
+    expectReject("+P1DT2H3S");
     expectReject("P1W1W");
     expectReject("P1D2D");
     expectReject("PT1H2H");
@@ -639,6 +647,75 @@ void testWinHttpConnectedIpExtraction() {
     CHECK(extractConnectedServerIpWide(publicV4, 0).empty());
     const wchar_t onlyNul[] = L"";
     CHECK(extractConnectedServerIpWide(onlyNul, 1).empty());
+}
+
+void testRedirectUrlRfc3986Resolution() {
+    ParsedUrl base;
+    CHECK(parseHttpsUrl("https://cal.example/a/b.ics?old=1", base));
+
+    // 1. 查询相对、空查询与 fragment 相对解析（保留基址路径 /a/b.ics）
+    CHECK(resolveRedirectUrl(base, "?new=2") == "https://cal.example/a/b.ics?new=2");
+    CHECK(resolveRedirectUrl(base, "?") == "https://cal.example/a/b.ics?");
+    CHECK(resolveRedirectUrl(base, "#section") == "https://cal.example/a/b.ics?old=1#section");
+    CHECK(resolveRedirectUrl(base, "?new=2#top") == "https://cal.example/a/b.ics?new=2#top");
+    CHECK(resolveRedirectUrl(base, "c.ics#frag") == "https://cal.example/a/c.ics#frag");
+
+    // 2. 相对路径查询参数中嵌套另一个 URL（含 ://）不得误判为绝对 URL
+    CHECK(resolveRedirectUrl(base, "next?url=https://x.test/") == "https://cal.example/a/next?url=https://x.test/");
+    CHECK(resolveRedirectUrl(base, "sub/a:b.ics?redirect=https://y.test/cal") ==
+          "https://cal.example/a/sub/a:b.ics?redirect=https://y.test/cal");
+
+    // 3. 点段（. / ..）合并与 remove_dot_segments 规范化
+    CHECK(resolveRedirectUrl(base, "../c/./d.ics?k=1#f") == "https://cal.example/c/d.ics?k=1#f");
+    CHECK(resolveRedirectUrl(base, ".") == "https://cal.example/a/");
+    CHECK(resolveRedirectUrl(base, "..") == "https://cal.example/");
+    CHECK(resolveRedirectUrl(base, "../../../g.ics") == "https://cal.example/g.ics");
+    CHECK(resolveRedirectUrl(base, "/x/y/../z/./feed.ics?a=1") == "https://cal.example/x/z/feed.ics?a=1");
+
+    // 4. 协议相对（//）、绝对 URI（含点段规范化）、非 HTTPS scheme 透传与空白处理
+    CHECK(resolveRedirectUrl(base, "//cdn.example:8443/p/../q.ics?k=2#h") ==
+          "https://cdn.example:8443/q.ics?k=2#h");
+    CHECK(resolveRedirectUrl(base, "https://other.example/m/./n/../o.ics?v=1#frag") ==
+          "https://other.example/m/o.ics?v=1#frag");
+    CHECK(resolveRedirectUrl(base, "http://cal.example/insecure.ics") == "http://cal.example/insecure.ics");
+    CHECK(resolveRedirectUrl(base, "javascript:alert(1)") == "javascript:alert(1)");
+    CHECK(resolveRedirectUrl(base, "").empty());
+    CHECK(resolveRedirectUrl(base, "   \t ").empty());
+
+    // 5. IPv6 + 非默认端口基址
+    ParsedUrl ipv6Base;
+    CHECK(parseHttpsUrl("https://[2606:2800:220:1:248:1893:25c8:1946]:8443/a/b.ics?old=1", ipv6Base));
+    CHECK(resolveRedirectUrl(ipv6Base, "?new=2") ==
+          "https://[2606:2800:220:1:248:1893:25c8:1946]:8443/a/b.ics?new=2");
+
+    // 6. 端到端 fetchCalendarUrlSecure 重定向链验证：查询相对 -> 嵌套 URL 查询 -> 点段 + fragment
+    auto goodDns = [](const std::string&, std::string*) -> std::vector<std::string> {
+        return {"93.184.216.34"};
+    };
+    std::vector<std::string> seenPaths;
+    auto chainHttp = [&](const std::string&, const ParsedUrl& url, const std::string&,
+                         const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+        seenPaths.push_back(url.pathAndQuery);
+        if (url.pathAndQuery == "/a/b.ics?old=1") {
+            return HttpResponse{302, "", "?new=2", ""};
+        }
+        if (url.pathAndQuery == "/a/b.ics?new=2") {
+            return HttpResponse{302, "", "next?url=https://x.test/", ""};
+        }
+        if (url.pathAndQuery == "/a/next?url=https://x.test/") {
+            return HttpResponse{302, "", "../final/./cal.ics#sec", ""};
+        }
+        return HttpResponse{200, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "", ""};
+    };
+    auto rChain = fetchCalendarUrlSecure("GET", "https://cal.example.com/a/b.ics?old=1", {}, "", goodDns, chainHttp);
+    CHECK(rChain.ok());
+    CHECK(seenPaths.size() == 4);
+    if (seenPaths.size() == 4) {
+        CHECK(seenPaths[0] == "/a/b.ics?old=1");
+        CHECK(seenPaths[1] == "/a/b.ics?new=2");
+        CHECK(seenPaths[2] == "/a/next?url=https://x.test/");
+        CHECK(seenPaths[3] == "/final/cal.ics");
+    }
 }
 
 void testAsyncWinHttpCoordinatorConcurrency() {
@@ -827,6 +904,7 @@ int main() {
     testWebcalNormalizationAndLocalIcsFileSource();
     testIcsDurationOverflowAndEdgeCases();
     testWinHttpConnectedIpExtraction();
+    testRedirectUrlRfc3986Resolution();
     testAsyncWinHttpCoordinatorConcurrency();
 #ifdef _WIN32
     testRealWinHttpSsrfCallbackLoopback();
