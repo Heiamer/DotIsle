@@ -112,3 +112,74 @@ func TestAiSessionCardHonestEmptyState(t *testing.T) {
 		t.Fatalf("expected honest empty state copy, got: %v", tt.Texts())
 	}
 }
+
+func TestAiSessionCardCompactingStaleAndHandoff(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Connected = true
+	a.State["aiSessions"] = map[string]any{
+		"settings": map[string]any{
+			"enabled":       true,
+			"allowApproval": true,
+			"jumpToWindow":  true,
+		},
+		"sessions": []any{
+			map[string]any{
+				"id":           "claude-s-wait",
+				"agent":        "claude",
+				"name":         "Claude Code",
+				"project":      "DotIsle",
+				"status":       "waiting_approval",
+				"promptKind":   "question",
+				"pendingToken": "hook-req-7",
+				"canApprove":   true,
+				"canFocus":     true,
+			},
+			map[string]any{
+				"id":      "claude-s-compact",
+				"agent":   "claude",
+				"name":    "Claude Code",
+				"project": "Core",
+				"status":  "compacting",
+			},
+			map[string]any{
+				"id":      "claude-s-stale",
+				"agent":   "claude",
+				"name":    "Claude Code",
+				"project": "OldTask",
+				"status":  "stale",
+				"stale":   true,
+			},
+		},
+	}
+
+	var calls []struct {
+		cmd   string
+		value map[string]any
+	}
+	a.onCommand = func(name string, value any) {
+		m, _ := value.(map[string]any)
+		calls = append(calls, struct {
+			cmd   string
+			value map[string]any
+		}{cmd: name, value: m})
+	}
+
+	tkn := theme60(&a.Palette)
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.quotaSessions60(c, &tkn, 16, 16, 680)
+	}, 720, 560)
+	tt.Frame()
+
+	if !tt.HasText("等待回复") || !tt.HasText("压缩上下文") || !tt.HasText("运行超时") {
+		t.Fatalf("expected waiting question / compacting / stale labels, got: %v", tt.Texts())
+	}
+	if err := tt.Click("交还"); err != nil {
+		t.Fatalf("failed to click handoff button: %v", err)
+	}
+	tt.Frame()
+	if len(calls) != 1 || calls[0].cmd != "aiSessionRespond" ||
+		calls[0].value["action"] != "handoff" || calls[0].value["pendingToken"] != "hook-req-7" {
+		t.Fatalf("unexpected handoff command: %+v", calls)
+	}
+}

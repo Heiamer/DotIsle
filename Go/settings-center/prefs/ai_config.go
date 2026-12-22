@@ -7,13 +7,16 @@ import (
 
 // AiSessionConfig mirrors the C++ settings.json "AiSessionMonitor" object 1:1.
 type AiSessionConfig struct {
-	Enabled         bool `json:"enabled"`
-	Claude          bool `json:"claude"`
-	Codex           bool `json:"codex"`
-	Gemini          bool `json:"gemini"`
-	ActiveWindowSec int  `json:"activeWindowSec"`
-	AllowApproval   bool `json:"allowApproval"`
-	JumpToWindow    bool `json:"jumpToWindow"`
+	Enabled            bool `json:"enabled"`
+	Claude             bool `json:"claude"`
+	Codex              bool `json:"codex"`
+	Gemini             bool `json:"gemini"`
+	ActiveWindowSec    int  `json:"activeWindowSec"`
+	StaleThresholdSec  int  `json:"staleThresholdSec"`
+	StaleRetentionSec  int  `json:"staleRetentionSec"`
+	ApprovalTimeoutSec int  `json:"approvalTimeoutSec"`
+	AllowApproval      bool `json:"allowApproval"`
+	JumpToWindow       bool `json:"jumpToWindow"`
 }
 
 // AiQuotaConfig mirrors the C++ settings.json "AiQuotaMonitor" object 1:1.
@@ -39,13 +42,16 @@ type AiSettingsCompat struct {
 
 func DefaultAiSessionConfig() AiSessionConfig {
 	return AiSessionConfig{
-		Enabled:         false,
-		Claude:          true,
-		Codex:           true,
-		Gemini:          true,
-		ActiveWindowSec: 600,
-		AllowApproval:   true,
-		JumpToWindow:    true,
+		Enabled:            false,
+		Claude:             true,
+		Codex:              true,
+		Gemini:             true,
+		ActiveWindowSec:    600,
+		StaleThresholdSec:  600,
+		StaleRetentionSec:  1800,
+		ApprovalTimeoutSec: 300,
+		AllowApproval:      true,
+		JumpToWindow:       true,
 	}
 }
 
@@ -103,6 +109,24 @@ func LoadAiSettingsCompat(path string) (AiSettingsCompat, error) {
 			s.ActiveWindowSec = 30
 		} else if s.ActiveWindowSec > 3600 {
 			s.ActiveWindowSec = 3600
+		}
+		if s.StaleThresholdSec < 30 {
+			s.StaleThresholdSec = 30
+		} else if s.StaleThresholdSec > 3600 {
+			s.StaleThresholdSec = 3600
+		}
+		if s.StaleRetentionSec < 60 {
+			s.StaleRetentionSec = 60
+		} else if s.StaleRetentionSec > 7200 {
+			s.StaleRetentionSec = 7200
+		}
+		if s.StaleRetentionSec < s.StaleThresholdSec {
+			s.StaleRetentionSec = s.StaleThresholdSec
+		}
+		if s.ApprovalTimeoutSec < 5 {
+			s.ApprovalTimeoutSec = 5
+		} else if s.ApprovalTimeoutSec > 3600 {
+			s.ApprovalTimeoutSec = 3600
 		}
 		out.AiSession = s
 	}

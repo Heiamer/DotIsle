@@ -2,9 +2,10 @@
 
 // DotIsle 原生 AI 会话钩子核心（纯 C++23 跨平台头文件）
 // 职责：
-// 1. 严格解析 AI 会话钩子 JSON 载荷（含 PreToolUse/PermissionRequest/AskUserQuestion/PostToolUse/Stop/UserPromptSubmit/PreCompact/PostCompact/SessionEnd）；
-// 2. 管理审批/提问状态机、异步钩子自动消解挂起审批、审批超时与客户端断管安全回退（"{}"）；
-// 3. 管理上下文压缩状态切换与 10 分钟陈旧运行黄灯降级（严禁伪造时间戳或刷新 lastActivitySec）。
+// 1. 严格解析 AI 会话钩子 JSON 载荷（UTF-8 校验、UTF-16 代理对解码、节点/容器/解码字节配额防护）；
+// 2. 完整保留 AskUserQuestion 原始 tool_input、全部问题/选项与 multiSelect，合并回传 updatedInput；
+// 3. 管理多挂起审批队列、按 tool_use_id / 工具摘要精确匹配消解、子代理 agent_id 隔离、Stop/SessionEnd 语义区分；
+// 4. 管理上下文压缩状态切换与 10 分钟陈旧运行黄灯降级（内部 lastActivitySec 严格单调采用真实到达时间）。
 
 #include "ai_session.h"
 
@@ -32,14 +33,17 @@ inline constexpr int64_t kMaxFutureSkewSec = 300LL;
 inline constexpr int64_t kDefaultStaleThresholdSec = 600LL;  // 10 分钟无新心跳/事件 -> 黄灯降级
 inline constexpr int64_t kDefaultStaleRetentionSec = 1800LL; // 30 分钟后彻底清理陈旧会话
 inline constexpr int64_t kDefaultApprovalTimeoutSec = 300LL; // 5 分钟审批超时安全交还终端
-inline constexpr size_t kMaxHookPayloadBytes = 10 * 1024 * 1024;
-inline constexpr size_t kMaxQuestionOptions = 6;
-inline constexpr size_t kMaxHeaderBytes = 64;
-inline constexpr size_t kMaxPromptBytes = 256;
-inline constexpr size_t kMaxOptionLabelBytes = 80;
-inline constexpr size_t kMaxOptionDescBytes = 160;
+inline constexpr size_t kMaxHookPayloadBytes = 4 * 1024 * 1024;
+inline constexpr size_t kMaxJsonNodes = 16384;
+inline constexpr size_t kMaxJsonContainerElements = 4096;
+inline constexpr size_t kMaxJsonDecodedStringBytes = 2 * 1024 * 1024;
+inline constexpr int kMaxJsonDepth = 32;
+inline constexpr size_t kMaxConcurrentHookClients = 32;
+inline constexpr size_t kMaxQuestionItems = 32;
+inline constexpr size_t kMaxQuestionOptions = 64;
 inline constexpr size_t kMaxToolNameBytes = 64;
 inline constexpr size_t kMaxProjectBytes = 80;
+inline constexpr size_t kMaxDisplayPromptBytes = 256;
 
 enum class HookEventKind {
     Unknown,
@@ -83,50 +87,140 @@ inline std::string trimAscii(std::string_view s) {
 
 inline std::string sanitizeId(std::string_view raw) {
     std::string out;
-    out.reserve(std::min<size_t>(raw.size(), 64));
+    out.reserve(std::min<size_t>(raw.size(), 96));
     for (unsigned char c : raw) {
-        if (std::isalnum(c) || c == '-' || c == '_') {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == ':' || c == '.') {
             out.push_back(static_cast<char>(c));
         }
-        if (out.size() >= 64) break;
+        if (out.size() >= 96) break;
     }
     return out;
 }
 
-/// 按 UTF-8 字符边界安全截断文本，绝不把多字节 UTF-8 序列劈成非法字节。
-inline std::string truncateUtf8Safe(std::string_view s, size_t maxBytes, std::string_view ellipsis = "...") {
-    if (s.size() <= maxBytes) return std::string(s);
-    if (maxBytes == 0) return {};
-    size_t budget = maxBytes;
-    const bool useEllipsis = !ellipsis.empty() && maxBytes > ellipsis.size();
-    if (useEllipsis) budget = maxBytes - ellipsis.size();
+/// 严格校验 RFC 3629 UTF-8（拒绝过长编码、孤立/成对代理码点 U+D800..U+DFFF、超 U+10FFFF 与非法原始字节）。
+inline bool isValidUtf8(std::string_view s) {
+    size_t i = 0;
+    const size_t n = s.size();
+    while (i < n) {
+        unsigned char c0 = static_cast<unsigned char>(s[i]);
+        if (c0 < 0x80u) {
+            ++i;
+            continue;
+        }
+        if (c0 >= 0xC2u && c0 <= 0xDFu) {
+            if (i + 1 >= n) return false;
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            if ((c1 & 0xC0u) != 0x80u) return false;
+            i += 2;
+            continue;
+        }
+        if (c0 >= 0xE0u && c0 <= 0xEFu) {
+            if (i + 2 >= n) return false;
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u) return false;
+            if (c0 == 0xE0u && c1 < 0xA0u) return false; // overlong
+            if (c0 == 0xEDu && c1 >= 0xA0u) return false; // UTF-16 surrogates U+D800..U+DFFF
+            i += 3;
+            continue;
+        }
+        if (c0 >= 0xF0u && c0 <= 0xF4u) {
+            if (i + 3 >= n) return false;
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+            unsigned char c3 = static_cast<unsigned char>(s[i + 3]);
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u || (c3 & 0xC0u) != 0x80u) return false;
+            if (c0 == 0xF0u && c1 < 0x90u) return false; // overlong
+            if (c0 == 0xF4u && c1 > 0x8Fu) return false; // > U+10FFFF
+            i += 4;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
 
-    size_t cut = budget;
-    // 回退到完整 UTF-8 码点起始位置
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0u) == 0x80u) {
-        --cut;
+inline void appendUtf8CodePoint(std::string& out, uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
     }
-    // 检查 cut 处（如果回退前最后一个起始字节不完整，需要确认其总长度）
-    if (cut > 0) {
-        size_t pos = cut;
-        // 找到前一个非续字节
-        size_t lead = pos - 1;
-        while (lead > 0 && (static_cast<unsigned char>(s[lead]) & 0xC0u) == 0x80u) {
-            --lead;
+}
+
+/// 过滤非法 UTF-8 字节后按 UTF-8 字符边界安全截断文本（仅用于 UI 展示，绝不用于 wire 协议键值）。
+inline std::string truncateUtf8Safe(std::string_view s, size_t maxBytes, std::string_view ellipsis = "...") {
+    if (maxBytes == 0) return {};
+
+    // 先将输入规范为合法 UTF-8 序列（跳过非法字节）
+    std::string clean;
+    clean.reserve(std::min<size_t>(s.size(), maxBytes + 4));
+    size_t i = 0;
+    const size_t n = s.size();
+    bool truncated = false;
+    const bool useEllipsis = !ellipsis.empty() && maxBytes > ellipsis.size();
+    const size_t budget = useEllipsis ? (maxBytes - ellipsis.size()) : maxBytes;
+
+    // 第一遍判断合法 UTF-8 总字节数是否超出 maxBytes
+    std::string sanitized;
+    sanitized.reserve(s.size());
+    while (i < n) {
+        unsigned char c0 = static_cast<unsigned char>(s[i]);
+        size_t len = 0;
+        if (c0 < 0x80u) {
+            len = 1;
+        } else if (c0 >= 0xC2u && c0 <= 0xDFu && i + 1 < n &&
+                   (static_cast<unsigned char>(s[i + 1]) & 0xC0u) == 0x80u) {
+            len = 2;
+        } else if (c0 >= 0xE0u && c0 <= 0xEFu && i + 2 < n) {
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+            if ((c1 & 0xC0u) == 0x80u && (c2 & 0xC0u) == 0x80u &&
+                !(c0 == 0xE0u && c1 < 0xA0u) && !(c0 == 0xEDu && c1 >= 0xA0u)) {
+                len = 3;
+            }
+        } else if (c0 >= 0xF0u && c0 <= 0xF4u && i + 3 < n) {
+            unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+            unsigned char c3 = static_cast<unsigned char>(s[i + 3]);
+            if ((c1 & 0xC0u) == 0x80u && (c2 & 0xC0u) == 0x80u && (c3 & 0xC0u) == 0x80u &&
+                !(c0 == 0xF0u && c1 < 0x90u) && !(c0 == 0xF4u && c1 > 0x8Fu)) {
+                len = 4;
+            }
         }
-        unsigned char leadByte = static_cast<unsigned char>(s[lead]);
-        size_t expectedLen = 1;
-        if ((leadByte & 0x80u) == 0x00u) expectedLen = 1;
-        else if ((leadByte & 0xE0u) == 0xC0u) expectedLen = 2;
-        else if ((leadByte & 0xF0u) == 0xE0u) expectedLen = 3;
-        else if ((leadByte & 0xF8u) == 0xF0u) expectedLen = 4;
-        if (lead + expectedLen > budget) {
-            cut = lead;
+        if (len > 0) {
+            sanitized.append(s.substr(i, len));
+            i += len;
+        } else {
+            ++i; // 跳过非法原始字节
         }
     }
-    std::string out(s.substr(0, cut));
-    if (useEllipsis) out.append(ellipsis);
-    return out;
+
+    if (sanitized.size() <= maxBytes) return sanitized;
+
+    size_t pos = 0;
+    while (pos < sanitized.size()) {
+        unsigned char c0 = static_cast<unsigned char>(sanitized[pos]);
+        size_t len = (c0 < 0x80u) ? 1 : ((c0 & 0xE0u) == 0xC0u ? 2 : ((c0 & 0xF0u) == 0xE0u ? 3 : 4));
+        if (clean.size() + len > budget) {
+            truncated = true;
+            break;
+        }
+        clean.append(sanitized, pos, len);
+        pos += len;
+    }
+    if (truncated && useEllipsis) clean.append(ellipsis);
+    return clean;
 }
 
 inline std::string jsonEscape(std::string_view s) {
@@ -136,6 +230,8 @@ inline std::string jsonEscape(std::string_view s) {
         switch (c) {
         case '"': out += "\\\""; break;
         case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
         case '\n': out += "\\n"; break;
         case '\r': out += "\\r"; break;
         case '\t': out += "\\t"; break;
@@ -159,13 +255,14 @@ inline std::string projectBaseName(std::string_view cwd) {
     return truncateUtf8Safe(slash == std::string_view::npos ? cwd : cwd.substr(slash + 1), kMaxProjectBytes);
 }
 
-// ---------- 严格轻量 UTF-8 JSON 解析器（零外部依赖，深度限制 32） ----------
+// ---------- 严格轻量 UTF-8 JSON 解析与无损序列化器（带节点/容器/字节配额防护） ----------
 
 struct JsonNode {
     enum class Type { Null, Bool, Number, String, Array, Object };
     Type type = Type::Null;
     bool boolVal = false;
     double numVal = 0.0;
+    std::string rawNumber;
     std::string strVal;
     std::vector<JsonNode> arrVal;
     std::map<std::string, JsonNode> objVal;
@@ -192,6 +289,59 @@ struct JsonNode {
     }
 };
 
+inline void serializeJsonInto(const JsonNode& node, std::string& out) {
+    switch (node.type) {
+    case JsonNode::Type::Null:
+        out += "null";
+        break;
+    case JsonNode::Type::Bool:
+        out += node.boolVal ? "true" : "false";
+        break;
+    case JsonNode::Type::Number:
+        if (!node.rawNumber.empty()) {
+            out += node.rawNumber;
+        } else {
+            char buf[64]{};
+            std::snprintf(buf, sizeof(buf), "%.17g", node.numVal);
+            out += buf;
+        }
+        break;
+    case JsonNode::Type::String:
+        out.push_back('"');
+        out += jsonEscape(node.strVal);
+        out.push_back('"');
+        break;
+    case JsonNode::Type::Array:
+        out.push_back('[');
+        for (size_t i = 0; i < node.arrVal.size(); ++i) {
+            if (i > 0) out.push_back(',');
+            serializeJsonInto(node.arrVal[i], out);
+        }
+        out.push_back(']');
+        break;
+    case JsonNode::Type::Object:
+        out.push_back('{');
+        bool first = true;
+        for (const auto& [k, v] : node.objVal) {
+            if (!first) out.push_back(',');
+            first = false;
+            out.push_back('"');
+            out += jsonEscape(k);
+            out += "\":";
+            serializeJsonInto(v, out);
+        }
+        out.push_back('}');
+        break;
+    }
+}
+
+inline std::string serializeJson(const JsonNode& node) {
+    std::string out;
+    out.reserve(256);
+    serializeJsonInto(node, out);
+    return out;
+}
+
 class JsonParser {
 public:
     explicit JsonParser(std::string_view input) : src_(input) {}
@@ -208,6 +358,13 @@ public:
 private:
     std::string_view src_;
     size_t pos_ = 0;
+    size_t nodeCount_ = 0;
+    size_t decodedStringBytes_ = 0;
+
+    bool consumeNodeQuota() {
+        if (++nodeCount_ > kMaxJsonNodes) return false;
+        return true;
+    }
 
     void skipWs() {
         while (pos_ < src_.size() &&
@@ -216,8 +373,23 @@ private:
         }
     }
 
+    static std::optional<uint16_t> parseHex4(std::string_view src, size_t& pos) {
+        if (pos + 4 > src.size()) return std::nullopt;
+        uint16_t code = 0;
+        for (int i = 0; i < 4; ++i) {
+            char h = src[pos++];
+            code <<= 4;
+            if (h >= '0' && h <= '9') code |= static_cast<uint16_t>(h - '0');
+            else if (h >= 'a' && h <= 'f') code |= static_cast<uint16_t>(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') code |= static_cast<uint16_t>(h - 'A' + 10);
+            else return std::nullopt;
+        }
+        return code;
+    }
+
     std::optional<JsonNode> parseValue(int depth) {
-        if (depth > 32 || pos_ >= src_.size()) return std::nullopt;
+        if (depth > kMaxJsonDepth || pos_ >= src_.size()) return std::nullopt;
+        if (!consumeNodeQuota()) return std::nullopt;
         skipWs();
         if (pos_ >= src_.size()) return std::nullopt;
         char c = src_[pos_];
@@ -259,8 +431,12 @@ private:
         std::string out;
         while (pos_ < src_.size()) {
             char c = src_[pos_++];
-            if (c == '"') return out;
-            if (static_cast<unsigned char>(c) < 0x20) return std::nullopt;
+            if (c == '"') {
+                decodedStringBytes_ += out.size();
+                if (decodedStringBytes_ > kMaxJsonDecodedStringBytes) return std::nullopt;
+                return out;
+            }
+            if (static_cast<unsigned char>(c) < 0x20u) return std::nullopt;
             if (c == '\\') {
                 if (pos_ >= src_.size()) return std::nullopt;
                 char e = src_[pos_++];
@@ -274,26 +450,23 @@ private:
                 case 'r': out.push_back('\r'); break;
                 case 't': out.push_back('\t'); break;
                 case 'u': {
-                    if (pos_ + 4 > src_.size()) return std::nullopt;
-                    unsigned code = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = src_[pos_++];
-                        code <<= 4;
-                        if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
-                        else return std::nullopt;
+                    auto u1 = parseHex4(src_, pos_);
+                    if (!u1) return std::nullopt;
+                    uint32_t cp = *u1;
+                    if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                        // 必须紧跟低代理 \uDC00..\uDFFF
+                        if (pos_ + 6 > src_.size() || src_[pos_] != '\\' || src_[pos_ + 1] != 'u') {
+                            return std::nullopt;
+                        }
+                        pos_ += 2;
+                        auto u2 = parseHex4(src_, pos_);
+                        if (!u2 || *u2 < 0xDC00u || *u2 > 0xDFFFu) return std::nullopt;
+                        cp = 0x10000u + ((cp - 0xD800u) << 10) + (static_cast<uint32_t>(*u2) - 0xDC00u);
+                    } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                        // 拒绝孤立低代理
+                        return std::nullopt;
                     }
-                    if (code < 0x80) {
-                        out.push_back(static_cast<char>(code));
-                    } else if (code < 0x800) {
-                        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                    }
+                    appendUtf8CodePoint(out, cp);
                     break;
                 }
                 default: return std::nullopt;
@@ -301,6 +474,7 @@ private:
             } else {
                 out.push_back(c);
             }
+            if (decodedStringBytes_ + out.size() > kMaxJsonDecodedStringBytes) return std::nullopt;
         }
         return std::nullopt;
     }
@@ -328,6 +502,7 @@ private:
         JsonNode n;
         n.type = JsonNode::Type::Number;
         n.numVal = val;
+        n.rawNumber = std::move(token);
         return n;
     }
 
@@ -341,6 +516,7 @@ private:
             return arr;
         }
         while (pos_ < src_.size()) {
+            if (arr.arrVal.size() >= kMaxJsonContainerElements) return std::nullopt;
             auto elem = parseValue(depth);
             if (!elem) return std::nullopt;
             arr.arrVal.push_back(std::move(*elem));
@@ -366,6 +542,7 @@ private:
             return obj;
         }
         while (pos_ < src_.size()) {
+            if (obj.objVal.size() >= kMaxJsonContainerElements) return std::nullopt;
             skipWs();
             auto key = parseString();
             if (!key) return std::nullopt;
@@ -390,6 +567,7 @@ private:
 
 inline std::optional<JsonNode> parseJson(std::string_view text) {
     if (text.empty() || text.size() > kMaxHookPayloadBytes) return std::nullopt;
+    if (!isValidUtf8(text)) return std::nullopt;
     JsonParser parser(text);
     return parser.parse();
 }
@@ -453,7 +631,7 @@ inline FreshnessState evaluateRunningFreshness(int64_t lastActivitySec,
     if (lastActivitySec > nowSec + kMaxFutureSkewSec) {
         return FreshnessState::Invalid;
     }
-    const int64_t threshold = std::clamp<int64_t>(staleThresholdSec, 60, 3600);
+    const int64_t threshold = std::clamp<int64_t>(staleThresholdSec, 30, 3600);
     const int64_t retention = std::max<int64_t>(threshold, std::clamp<int64_t>(staleRetentionSec, 60, 7200));
     const int64_t age = nowSec - lastActivitySec;
     if (age <= threshold) return FreshnessState::Active;
@@ -461,10 +639,128 @@ inline FreshnessState evaluateRunningFreshness(int64_t lastActivitySec,
     return FreshnessState::Expired;
 }
 
+/// 构造 AskUserQuestion 的完整 updatedInput（保留原始 tool_input 中的 questions 及所有字段，合并 answers）。
+/// 若无法完整作答所有问题（例如多题或 multiSelect 场景只传了单字符串而非完整答案映射），返回 std::nullopt，由调用方安全交还终端 "{}"。
+inline std::optional<JsonNode> buildCompleteAskUpdatedInput(const AiSession& session, std::string_view reply) {
+    if (reply.empty()) return std::nullopt;
+
+    JsonNode answersNode;
+    answersNode.type = JsonNode::Type::Object;
+
+    const bool hasStructuredQuestions = !session.questions.empty();
+    const bool isComplexQuestion =
+        session.questions.size() > 1 || (session.questions.size() == 1 && session.questions[0].multiSelect);
+
+    // 尝试将 reply 解析为 JSON 对象（支持多题 / multiSelect 完整答案映射，键为原始问题文本）
+    std::optional<JsonNode> replyObj;
+    const std::string trimmedReply = trimAscii(reply);
+    if (!trimmedReply.empty() && trimmedReply.front() == '{') {
+        if (auto parsed = parseJson(trimmedReply); parsed && parsed->type == JsonNode::Type::Object) {
+            replyObj = std::move(*parsed);
+        }
+    }
+
+    if (hasStructuredQuestions) {
+        if (replyObj) {
+            for (const auto& q : session.questions) {
+                if (q.question.empty()) continue;
+                auto ans = replyObj->str(q.question);
+                if (!ans || trimAscii(*ans).empty()) {
+                    // 缺失任意一道问题的答案 -> 绝不以半答案 allow
+                    return std::nullopt;
+                }
+                JsonNode val;
+                val.type = JsonNode::Type::String;
+                val.strVal = *ans;
+                answersNode.objVal[q.question] = std::move(val);
+            }
+            if (answersNode.objVal.empty()) return std::nullopt;
+        } else {
+            if (isComplexQuestion) {
+                // 多题或 multiSelect 不能用单字符串直接覆盖，返回 nullopt 交还终端
+                return std::nullopt;
+            }
+            const std::string& qKey = session.questions[0].question.empty() ? session.questionText : session.questions[0].question;
+            if (qKey.empty()) return std::nullopt;
+            JsonNode val;
+            val.type = JsonNode::Type::String;
+            val.strVal = std::string(reply);
+            answersNode.objVal[qKey] = std::move(val);
+        }
+    } else {
+        const std::string qKey = session.questionText.empty() ? "question" : session.questionText;
+        JsonNode val;
+        val.type = JsonNode::Type::String;
+        val.strVal = std::string(reply);
+        answersNode.objVal[qKey] = std::move(val);
+    }
+
+    // 保留原始 tool_input 完整对象（含 questions 及所有原字段），仅合并/追加 answers
+    JsonNode updatedInput;
+    updatedInput.type = JsonNode::Type::Object;
+    if (!session.rawToolInputJson.empty()) {
+        if (auto parsedInput = parseJson(session.rawToolInputJson);
+            parsedInput && parsedInput->type == JsonNode::Type::Object) {
+            updatedInput = std::move(*parsedInput);
+        }
+    }
+    // 若原始 tool_input 缺失但 session.questions 存在，补建 questions 数组确保 updatedInput 完整
+    if (updatedInput.get("questions") == nullptr && !session.questions.empty()) {
+        JsonNode qsArr;
+        qsArr.type = JsonNode::Type::Array;
+        for (const auto& q : session.questions) {
+            JsonNode qObj;
+            qObj.type = JsonNode::Type::Object;
+            if (!q.header.empty()) {
+                JsonNode h;
+                h.type = JsonNode::Type::String;
+                h.strVal = q.header;
+                qObj.objVal["header"] = std::move(h);
+            }
+            {
+                JsonNode qt;
+                qt.type = JsonNode::Type::String;
+                qt.strVal = q.question;
+                qObj.objVal["question"] = std::move(qt);
+            }
+            {
+                JsonNode ms;
+                ms.type = JsonNode::Type::Bool;
+                ms.boolVal = q.multiSelect;
+                qObj.objVal["multiSelect"] = std::move(ms);
+            }
+            JsonNode optArr;
+            optArr.type = JsonNode::Type::Array;
+            for (const auto& opt : q.options) {
+                JsonNode oObj;
+                oObj.type = JsonNode::Type::Object;
+                JsonNode l;
+                l.type = JsonNode::Type::String;
+                l.strVal = opt.label;
+                oObj.objVal["label"] = std::move(l);
+                if (!opt.description.empty()) {
+                    JsonNode d;
+                    d.type = JsonNode::Type::String;
+                    d.strVal = opt.description;
+                    oObj.objVal["description"] = std::move(d);
+                }
+                optArr.arrVal.push_back(std::move(oObj));
+            }
+            qObj.objVal["options"] = std::move(optArr);
+            qsArr.arrVal.push_back(std::move(qObj));
+        }
+        updatedInput.objVal["questions"] = std::move(qsArr);
+    }
+
+    updatedInput.objVal["answers"] = std::move(answersNode);
+    return updatedInput;
+}
+
 /// 按 DotIsle 原生 AI 会话钩子协议生成标准决策回复 JSON（始终返回合法 JSON，绝不返回空串）。
 /// - handoff / terminal / cancel：统一返回 "{}" 安全交还终端，不阻断也不误拒；
-/// - PreToolUse：输出标准 PreToolUse hookSpecificOutput（permissionDecision + updatedInput.answers）；
-/// - PermissionRequest 及其他 Agent：保持既有兼容协议格式。
+/// - AskUserQuestion 无法完整作答全部问题时：返回 "{}" 安全交还终端，绝不以半答案 allow；
+/// - PreToolUse：输出标准 PreToolUse hookSpecificOutput（permissionDecision + 完整 updatedInput）；
+/// - PermissionRequest 及其他 Agent：保持既有兼容协议格式并保留完整 updatedInput。
 inline std::string buildNativeHookDecisionJson(const AiSession& session,
                                                std::string_view action,
                                                std::string_view reply) {
@@ -478,13 +774,21 @@ inline std::string buildNativeHookDecisionJson(const AiSession& session,
     const std::string evLower = toLowerAscii(trimAscii(session.hookEventName));
 
     if (session.agent == AgentKind::Claude) {
+        std::optional<JsonNode> updatedInput;
+        if (allow && session.promptKind == PromptKind::Question) {
+            updatedInput = buildCompleteAskUpdatedInput(session, reply);
+            if (!updatedInput) {
+                // 无法完整作答全部问题（或多选未提供完整映射）-> 安全交还终端
+                return "{}";
+            }
+        }
+
         std::ostringstream oss;
         if (evLower == "pretooluse" || evLower == "pre_tool_use") {
             oss << "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\""
                 << behavior << "\"";
-            if (allow && session.promptKind == PromptKind::Question && !reply.empty()) {
-                const std::string qKey = session.questionText.empty() ? "question" : session.questionText;
-                oss << ",\"updatedInput\":{\"answers\":{\"" << jsonEscape(qKey) << "\":\"" << jsonEscape(reply) << "\"}}";
+            if (updatedInput) {
+                oss << ",\"updatedInput\":" << serializeJson(*updatedInput);
             } else if (!allow) {
                 const std::string msg = reply.empty() ? "Denied from DotIsle" : std::string(reply);
                 oss << ",\"permissionDecisionReason\":\"" << jsonEscape(msg) << "\"";
@@ -495,9 +799,8 @@ inline std::string buildNativeHookDecisionJson(const AiSession& session,
 
         oss << "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\""
             << behavior << "\"";
-        if (allow && session.promptKind == PromptKind::Question && !reply.empty()) {
-            const std::string qKey = session.questionText.empty() ? "question" : session.questionText;
-            oss << ",\"updatedInput\":{\"answers\":{\"" << jsonEscape(qKey) << "\":\"" << jsonEscape(reply) << "\"}}";
+        if (updatedInput) {
+            oss << ",\"updatedInput\":" << serializeJson(*updatedInput);
         } else if (!allow) {
             const std::string msg = reply.empty() ? "Denied from DotIsle" : std::string(reply);
             oss << ",\"message\":\"" << jsonEscape(msg) << "\"";
@@ -529,28 +832,33 @@ struct ParsedHookEvent {
     HookEventKind kind = HookEventKind::Unknown;
     std::string eventName;
     AgentKind agent = AgentKind::Claude;
-    std::string sessionId;      // sanitized short id
-    std::string fullSessionId;  // "<agent>-<sessionId>"
+    std::string sessionId;        // sanitized short id
+    std::string fullSessionId;    // "<agent>-<sessionId>"
+    std::string subagentId;       // 非空表示来自子代理（agent_id / subagent_id），与主会话隔离
     std::string project;
     std::string toolName;
-    std::string approvalId;
+    std::string approvalId;       // tool_use_id / request_id / approval_id
+    std::string inputSummary;     // 工具输入摘要（用于无 tool_use_id 时的精确匹配）
     std::string approvalPrompt;
-    std::string questionHeader;
-    std::string questionText;
-    std::vector<QuestionOption> options;
+    std::string questionHeader;   // 首题原文标题（wire 层不截断）
+    std::string questionText;     // 首题原文问题（wire 层不截断）
+    std::vector<QuestionOption> options;       // 首题全部原文选项（wire 层不截断）
+    std::vector<AskQuestionItem> questions;    // 全部问题（含 multiSelect 与全部选项原文）
+    std::string rawToolInputJson;              // 原始 tool_input 完整 JSON（无损保存）
     bool blocking = false;
     bool isQuestion = false;
-    int64_t timestampSec = 0;   // 优先采用载荷中的真实时间戳，无显式字段时使用调用方传入的实时到达时刻
+    int64_t arrivalSec = 0;                    // 真实事件到达时刻（唯一用于内部 lastActivitySec）
+    std::optional<int64_t> payloadTimestampSec; // 载荷携带的显式时间戳（仅作展示参考，绝不覆盖 lastActivitySec）
 };
 
-inline void extractQuestionOptionsFromArray(const JsonNode& arr, std::vector<QuestionOption>& out) {
+inline void extractQuestionOptionsRaw(const JsonNode& arr, std::vector<QuestionOption>& out) {
     if (arr.type != JsonNode::Type::Array) return;
     for (const auto& opt : arr.arrVal) {
         if (out.size() >= kMaxQuestionOptions) break;
         if (opt.type == JsonNode::Type::String) {
             std::string lbl = trimAscii(opt.strVal);
             if (!lbl.empty()) {
-                out.push_back({truncateUtf8Safe(lbl, kMaxOptionLabelBytes), ""});
+                out.push_back({std::move(lbl), ""});
             }
         } else if (opt.type == JsonNode::Type::Object) {
             auto lbl = opt.str("label");
@@ -560,18 +868,26 @@ inline void extractQuestionOptionsFromArray(const JsonNode& arr, std::vector<Que
                 std::string cleanLabel = trimAscii(*lbl);
                 if (!cleanLabel.empty()) {
                     std::string cleanDesc = trimAscii(opt.str("description").value_or(""));
-                    out.push_back({
-                        truncateUtf8Safe(cleanLabel, kMaxOptionLabelBytes),
-                        truncateUtf8Safe(cleanDesc, kMaxOptionDescBytes),
-                    });
+                    out.push_back({std::move(cleanLabel), std::move(cleanDesc)});
                 }
             }
         }
     }
 }
 
+inline std::string extractToolInputSummary(const JsonNode& obj) {
+    if (const auto* ti = obj.get("tool_input"); ti && ti->type == JsonNode::Type::Object) {
+        if (auto c = ti->str("command"); c && !trimAscii(*c).empty()) return trimAscii(*c);
+        if (auto fp = ti->str("file_path"); fp && !trimAscii(*fp).empty()) return trimAscii(*fp);
+        if (auto p = ti->str("path"); p && !trimAscii(*p).empty()) return trimAscii(*p);
+        if (auto pat = ti->str("pattern"); pat && !trimAscii(*pat).empty()) return trimAscii(*pat);
+    }
+    if (auto p = obj.str("prompt"); p && !trimAscii(*p).empty()) return trimAscii(*p);
+    return {};
+}
+
 /// 解析来自管道/钩子通道的单条原始 JSON 载荷。
-/// 畸形 JSON、非对象根节点、超大载荷直接返回 std::nullopt（调用方安全返回 "{}"）。
+/// 畸形 JSON、非法 UTF-8、孤立代理、超配额或非对象根节点直接返回 std::nullopt（调用方安全返回 "{}"）。
 inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view rawJson, int64_t eventArrivalSec) {
     auto trimmed = trimAscii(rawJson);
     if (trimmed.empty() || trimmed.size() > kMaxHookPayloadBytes) return std::nullopt;
@@ -590,6 +906,7 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
     };
 
     ParsedHookEvent ev;
+    ev.arrivalSec = eventArrivalSec;
     ev.eventName = pickStr({"hook_event_name", "hookEventName", "eventName", "event"});
     if (ev.eventName.empty() && edge) {
         if (auto v = edge->str("event"); v && !v->empty()) ev.eventName = *v;
@@ -615,6 +932,13 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
     }
     ev.fullSessionId = agentIdString(ev.agent) + "-" + ev.sessionId;
 
+    // 子代理标识（非空说明该事件属于子代理，绝不干扰主会话挂起审批）
+    ev.subagentId = sanitizeId(pickStr({"agent_id", "agentId", "subagent_id", "subagentId"}));
+    if (ev.subagentId.empty() && edge) {
+        if (auto v = edge->str("agent_id"); v && !v->empty()) ev.subagentId = sanitizeId(*v);
+        else if (auto v2 = edge->str("agentId"); v2 && !v2->empty()) ev.subagentId = sanitizeId(*v2);
+    }
+
     std::string cwd = pickStr({"cwd"});
     if (cwd.empty() && edge) {
         if (auto v = edge->str("cwd"); v && !v->empty()) cwd = *v;
@@ -628,25 +952,29 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
 
     ev.toolName = truncateUtf8Safe(trimAscii(pickStr({"tool_name", "toolName"})), kMaxToolNameBytes);
     ev.approvalId = sanitizeId(pickStr({"tool_use_id", "toolUseId", "request_id", "approval_id", "approvalId"}));
+    ev.inputSummary = extractToolInputSummary(obj);
 
-    // 时间戳：优先使用载荷中严格合法的显式时间戳；实时 IPC 钩子未携带时间戳时使用调用方真实到达时刻
-    std::optional<int64_t> explicitTs;
+    // 解析载荷中的显式时间戳（仅作信息记录，绝不覆盖内部 lastActivitySec）
     for (const char* key : {"timestamp", "ts", "time", "updatedAt", "updated_at"}) {
         if (const auto* v = obj.get(key)) {
             if (v->type == JsonNode::Type::String) {
                 if (auto ts = parseStrictTimestampSec(v->strVal)) {
-                    explicitTs = ts;
+                    ev.payloadTimestampSec = ts;
                     break;
                 }
             } else if (v->type == JsonNode::Type::Number) {
                 if (auto ts = parseStrictEpochNumber(v->numVal)) {
-                    explicitTs = ts;
+                    ev.payloadTimestampSec = ts;
                     break;
                 }
             }
         }
     }
-    ev.timestampSec = explicitTs.value_or(eventArrivalSec);
+
+    const auto* ti = obj.get("tool_input");
+    if (ti && ti->type == JsonNode::Type::Object) {
+        ev.rawToolInputJson = serializeJson(*ti);
+    }
 
     const bool isPermissionEvent =
         (ev.kind == HookEventKind::PermissionRequest || ev.kind == HookEventKind::BeforeTool);
@@ -664,55 +992,65 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
                                 (ev.kind == HookEventKind::Unknown && ev.isQuestion));
 
     if (ev.isQuestion) {
-        if (hasTopQuestion) {
-            ev.questionText = truncateUtf8Safe(trimAscii(*topQuestion), kMaxPromptBytes);
-            ev.approvalPrompt = ev.questionText;
-        }
-        if (const auto* topOpts = obj.get("options")) {
-            extractQuestionOptionsFromArray(*topOpts, ev.options);
-        }
-        if (const auto* ti = obj.get("tool_input"); ti && ti->type == JsonNode::Type::Object) {
+        // 完整保留原文问题、全部 questions、全部 options 与 multiSelect（wire 层零截断）
+        if (ti && ti->type == JsonNode::Type::Object) {
             if (const auto* qs = ti->get("questions"); qs && qs->type == JsonNode::Type::Array && !qs->arrVal.empty()) {
                 for (const auto& qNode : qs->arrVal) {
+                    if (ev.questions.size() >= kMaxQuestionItems) break;
                     if (qNode.type != JsonNode::Type::Object) continue;
+                    AskQuestionItem item;
                     if (auto hdr = qNode.str("header"); hdr && !trimAscii(*hdr).empty()) {
-                        ev.questionHeader = truncateUtf8Safe(trimAscii(*hdr), kMaxHeaderBytes);
+                        item.header = trimAscii(*hdr);
                     }
                     if (auto qt = qNode.str("question"); qt && !trimAscii(*qt).empty()) {
-                        ev.questionText = truncateUtf8Safe(trimAscii(*qt), kMaxPromptBytes);
-                        ev.approvalPrompt = ev.questionText;
+                        item.question = trimAscii(*qt);
+                    }
+                    if (auto ms = qNode.flag("multiSelect")) {
+                        item.multiSelect = *ms;
+                    } else if (auto ms2 = qNode.flag("multi_select")) {
+                        item.multiSelect = *ms2;
                     }
                     if (const auto* opts = qNode.get("options")) {
-                        ev.options.clear();
-                        extractQuestionOptionsFromArray(*opts, ev.options);
+                        extractQuestionOptionsRaw(*opts, item.options);
                     }
-                    break;
+                    if (!item.question.empty() || !item.options.empty()) {
+                        ev.questions.push_back(std::move(item));
+                    }
                 }
             }
-            if (ev.questionText.empty()) {
+            if (ev.questions.empty()) {
+                AskQuestionItem single;
                 if (auto qt = ti->str("question"); qt && !trimAscii(*qt).empty()) {
-                    ev.questionText = truncateUtf8Safe(trimAscii(*qt), kMaxPromptBytes);
-                    ev.approvalPrompt = ev.questionText;
+                    single.question = trimAscii(*qt);
                 }
-            }
-            if (ev.options.empty()) {
+                if (auto ms = ti->flag("multiSelect")) single.multiSelect = *ms;
+                else if (auto ms2 = ti->flag("multi_select")) single.multiSelect = *ms2;
                 if (const auto* opts = ti->get("options")) {
-                    extractQuestionOptionsFromArray(*opts, ev.options);
+                    extractQuestionOptionsRaw(*opts, single.options);
+                }
+                if (!single.question.empty() || !single.options.empty()) {
+                    ev.questions.push_back(std::move(single));
                 }
             }
+        }
+        if (ev.questions.empty() && hasTopQuestion) {
+            AskQuestionItem single;
+            single.question = trimAscii(*topQuestion);
+            if (const auto* topOpts = obj.get("options")) {
+                extractQuestionOptionsRaw(*topOpts, single.options);
+            }
+            ev.questions.push_back(std::move(single));
+        }
+
+        if (!ev.questions.empty()) {
+            ev.questionHeader = ev.questions[0].header;
+            ev.questionText = ev.questions[0].question;
+            ev.options = ev.questions[0].options;
+            ev.approvalPrompt = ev.questions[0].question;
         }
         if (ev.approvalPrompt.empty()) ev.approvalPrompt = "等待你的选择与回复";
     } else if (ev.blocking) {
-        std::string summary;
-        if (const auto* ti = obj.get("tool_input"); ti && ti->type == JsonNode::Type::Object) {
-            if (auto c = ti->str("command"); c && !trimAscii(*c).empty()) summary = trimAscii(*c);
-            else if (auto fp = ti->str("file_path"); fp && !trimAscii(*fp).empty()) summary = trimAscii(*fp);
-            else if (auto p = ti->str("path"); p && !trimAscii(*p).empty()) summary = trimAscii(*p);
-        }
-        if (summary.empty()) {
-            if (auto p = obj.str("prompt"); p && !trimAscii(*p).empty()) summary = trimAscii(*p);
-        }
-        summary = truncateUtf8Safe(summary, 120);
+        std::string summary = truncateUtf8Safe(ev.inputSummary, 120);
         ev.approvalPrompt = summary.empty()
                                 ? ("请求执行工具：" + (ev.toolName.empty() ? std::string("Tool") : ev.toolName))
                                 : summary;
@@ -721,11 +1059,37 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
     return ev;
 }
 
-// ---------- 纯 C++23 钩子状态机（审批、异步消解、压缩、10 分钟黄灯降级） ----------
+/// 精确判定一个 PostToolUse / PostToolUseFailure 事件是否匹配某个挂起审批：
+/// 1. 双方都有 tool_use_id -> 必须严格相等；
+/// 2. 否则要求 tool_name 忽略大小写相等且非空，且若双方都有 inputSummary 则必须相等。
+inline bool hookEventMatchesPending(std::string_view pendingToolUseId,
+                                    std::string_view pendingToolName,
+                                    std::string_view pendingInputSummary,
+                                    const ParsedHookEvent& ev) {
+    if (!pendingToolUseId.empty() && !ev.approvalId.empty()) {
+        return pendingToolUseId == ev.approvalId;
+    }
+    if (!pendingToolName.empty() && !ev.toolName.empty()) {
+        if (toLowerAscii(pendingToolName) != toLowerAscii(ev.toolName)) {
+            return false;
+        }
+        if (!pendingInputSummary.empty() && !ev.inputSummary.empty()) {
+            return pendingInputSummary == ev.inputSummary;
+        }
+        return true;
+    }
+    return false;
+}
+
+// ---------- 纯 C++23 钩子状态机（多挂起队列、精确消解、子代理隔离、压缩、10 分钟黄灯降级） ----------
 
 struct PendingEntry {
     std::string token;
     std::string sessionId;
+    std::string toolUseId;
+    std::string toolName;
+    std::string inputSummary;
+    AiSession sessionSnapshot;
     int64_t createdAtSec = 0;
 };
 
@@ -744,6 +1108,7 @@ struct HookTransitionResult {
     std::string pendingToken;
     std::string immediateReply = "{}";
     std::optional<DismissedPending> dismissed;
+    std::vector<DismissedPending> dismissedAll;
     std::optional<AiSession> updatedSession;
 };
 
@@ -756,71 +1121,112 @@ struct SweepResult {
 
 class HookStateMachine {
 public:
-    HookTransitionResult applyEvent(const ParsedHookEvent& ev, int64_t nowSec) {
+    HookTransitionResult applyEvent(const ParsedHookEvent& ev, int64_t nowSec, bool allowApproval = true) {
         HookTransitionResult out;
         out.recognized = true;
         out.sessionId = ev.fullSessionId;
 
-        const int64_t activitySec = (ev.timestampSec >= kMinValidEpochSec) ? ev.timestampSec : nowSec;
-
-        auto dismissExistingPending = [&](std::string reason) {
-            auto pit = pending_.find(ev.fullSessionId);
-            if (pit != pending_.end()) {
-                out.dismissed = DismissedPending{ev.fullSessionId, pit->second.token, "{}", std::move(reason)};
-                pending_.erase(pit);
-            }
-        };
-
-        // 1. 会话结束 / 停止：立即消解挂起审批并关闭小岛上的对应卡片
-        if (ev.kind == HookEventKind::SessionEnd || ev.kind == HookEventKind::Stop ||
-            ev.kind == HookEventKind::SubagentStop) {
-            dismissExistingPending(ev.kind == HookEventKind::SessionEnd ? "会话已结束" : "终端已停止");
-            if (ev.kind == HookEventKind::SessionEnd || ev.kind == HookEventKind::Stop) {
-                sessions_.erase(ev.fullSessionId);
-                out.removedSession = true;
-                return out;
-            }
-            // SubagentStop：如存在主会话则恢复为运行态
+        // 子代理事件（带 agent_id）与 SubagentStop 绝不消解或覆盖主会话挂起审批
+        if (!ev.subagentId.empty() || ev.kind == HookEventKind::SubagentStop) {
             if (auto sit = sessions_.find(ev.fullSessionId); sit != sessions_.end()) {
-                clearPendingFields(sit->second);
-                sit->second.status = SessionStatus::Running;
-                sit->second.statusText = statusString(SessionStatus::Running);
-                sit->second.stale = false;
-                sit->second.lastActivitySec = activitySec;
-                sit->second.lastFeedback = "子任务已完成";
-                sit->second.lastFeedbackAtSec = nowSec;
+                sit->second.lastActivitySec = std::max(sit->second.lastActivitySec, nowSec);
                 out.updatedSession = sit->second;
             }
             return out;
         }
 
-        // 2. 异步活动钩子（PostToolUse / PostToolUseFailure / UserPromptSubmit）：
-        // 用户已在终端直接确认/拒绝或提交新提示 -> 立即消解挂起审批并切回正常态
-        if (ev.kind == HookEventKind::PostToolUse || ev.kind == HookEventKind::PostToolUseFailure ||
-            ev.kind == HookEventKind::UserPromptSubmit) {
-            const std::string reason = (ev.kind == HookEventKind::UserPromptSubmit)
-                                           ? "终端已提交新提示"
-                                           : "终端已处理审批";
-            dismissExistingPending(reason);
-            AiSession& sess = upsertBaseSession(ev, activitySec);
+        auto recordDismissed = [&](DismissedPending d) {
+            if (!out.dismissed) out.dismissed = d;
+            out.dismissedAll.push_back(std::move(d));
+        };
+
+        auto dismissAllForSession = [&](const std::string& sid, const std::string& reason) {
+            auto pit = pending_.find(sid);
+            if (pit == pending_.end()) return;
+            for (const auto& entry : pit->second) {
+                recordDismissed(DismissedPending{sid, entry.token, "{}", reason});
+            }
+            pending_.erase(pit);
+        };
+
+        // 1. SessionEnd：唯一删除会话并清理其全部挂起审批的事件
+        if (ev.kind == HookEventKind::SessionEnd) {
+            dismissAllForSession(ev.fullSessionId, "会话已结束");
+            sessions_.erase(ev.fullSessionId);
+            out.removedSession = true;
+            return out;
+        }
+
+        // 2. Stop：仅表示当前回合结束，置为空闲运行态并保留会话（绝不删除会话）
+        if (ev.kind == HookEventKind::Stop) {
+            dismissAllForSession(ev.fullSessionId, "当前回合已结束");
+            AiSession& sess = upsertBaseSession(ev, nowSec);
+            clearPendingFields(sess);
+            sess.status = SessionStatus::Running;
+            sess.statusText = statusString(SessionStatus::Running);
+            sess.currentTool.clear();
+            sess.stale = false;
+            sess.lastFeedback = "当前回合已结束";
+            sess.lastFeedbackAtSec = nowSec;
+            out.updatedSession = sess;
+            return out;
+        }
+
+        // 3. UserPromptSubmit：用户提交新提示 -> 消解该会话全部旧挂起并进入思考态
+        if (ev.kind == HookEventKind::UserPromptSubmit) {
+            dismissAllForSession(ev.fullSessionId, "终端已提交新提示");
+            AiSession& sess = upsertBaseSession(ev, nowSec);
             clearPendingFields(sess);
             sess.approvalResolved = true;
-            sess.status = (ev.kind == HookEventKind::UserPromptSubmit) ? SessionStatus::Thinking : SessionStatus::Running;
-            sess.statusText = statusString(sess.status);
+            sess.status = SessionStatus::Thinking;
+            sess.statusText = statusString(SessionStatus::Thinking);
+            sess.currentTool.clear();
             sess.stale = false;
-            if (ev.kind == HookEventKind::UserPromptSubmit) sess.currentTool.clear();
-            if (out.dismissed) {
-                sess.lastFeedback = reason;
+            if (!out.dismissedAll.empty()) {
+                sess.lastFeedback = "终端已提交新提示";
                 sess.lastFeedbackAtSec = nowSec;
             }
             out.updatedSession = sess;
             return out;
         }
 
-        // 3. 上下文压缩钩子（PreCompact / PostCompact）
+        // 4. PostToolUse / PostToolUseFailure：仅精确匹配 tool_use_id（无则 tool_name + inputSummary）才消解对应挂起项
+        if (ev.kind == HookEventKind::PostToolUse || ev.kind == HookEventKind::PostToolUseFailure) {
+            bool matchedAny = false;
+            if (auto pit = pending_.find(ev.fullSessionId); pit != pending_.end()) {
+                auto& queue = pit->second;
+                for (auto it = queue.begin(); it != queue.end();) {
+                    if (hookEventMatchesPending(it->toolUseId, it->toolName, it->inputSummary, ev)) {
+                        recordDismissed(DismissedPending{ev.fullSessionId, it->token, "{}", "终端已处理审批"});
+                        it = queue.erase(it);
+                        matchedAny = true;
+                    } else {
+                        ++it;
+                    }
+                }
+                if (queue.empty()) pending_.erase(pit);
+            }
+
+            AiSession& sess = upsertBaseSession(ev, nowSec);
+            syncSessionFromPending(sess, ev.fullSessionId);
+            if (!sess.hookWaiting) {
+                sess.status = SessionStatus::Running;
+                sess.statusText = statusString(SessionStatus::Running);
+                sess.stale = false;
+                if (matchedAny) {
+                    sess.approvalResolved = true;
+                    sess.lastFeedback = "终端已处理审批";
+                    sess.lastFeedbackAtSec = nowSec;
+                }
+            }
+            out.updatedSession = sess;
+            return out;
+        }
+
+        // 5. 上下文压缩钩子（PreCompact / PostCompact）
         if (ev.kind == HookEventKind::PreCompact) {
-            dismissExistingPending("进入上下文压缩");
-            AiSession& sess = upsertBaseSession(ev, activitySec);
+            dismissAllForSession(ev.fullSessionId, "进入上下文压缩");
+            AiSession& sess = upsertBaseSession(ev, nowSec);
             clearPendingFields(sess);
             sess.status = SessionStatus::Compacting;
             sess.statusText = statusString(SessionStatus::Compacting);
@@ -832,8 +1238,8 @@ public:
             return out;
         }
         if (ev.kind == HookEventKind::PostCompact) {
-            dismissExistingPending("上下文压缩完成");
-            AiSession& sess = upsertBaseSession(ev, activitySec);
+            dismissAllForSession(ev.fullSessionId, "上下文压缩完成");
+            AiSession& sess = upsertBaseSession(ev, nowSec);
             clearPendingFields(sess);
             sess.status = SessionStatus::Running;
             sess.statusText = statusString(SessionStatus::Running);
@@ -845,33 +1251,60 @@ public:
             return out;
         }
 
-        // 4. 阻塞式权限审批 / AskUserQuestion 问答
+        // 6. 阻塞式权限审批 / AskUserQuestion 问答（支持单会话并行多挂起队列；allowApproval=false 时立即放行不阻塞）
         if (ev.blocking) {
-            dismissExistingPending("新审批请求替换旧请求");
-            AiSession& sess = upsertBaseSession(ev, activitySec);
-            sess.status = SessionStatus::WaitingApproval;
-            sess.statusText = statusString(SessionStatus::WaitingApproval);
-            sess.hookWaiting = true;
-            sess.approvalResolved = false;
-            sess.stale = false;
-            sess.pendingSinceSec = nowSec;
-            sess.promptKind = ev.isQuestion ? PromptKind::Question : PromptKind::Permission;
-            sess.approvalId = ev.approvalId;
-            sess.approvalPrompt = ev.approvalPrompt;
-            sess.questionHeader = ev.questionHeader;
-            sess.questionText = ev.questionText;
-            sess.options = ev.options;
+            if (!allowApproval) {
+                AiSession& sess = upsertBaseSession(ev, nowSec);
+                if (!sess.hookWaiting) {
+                    sess.status = ev.toolName.empty() ? SessionStatus::Running : SessionStatus::ToolUse;
+                    sess.statusText = statusString(sess.status);
+                    sess.stale = false;
+                }
+                out.updatedSession = sess;
+                out.blocking = false;
+                out.immediateReply = "{}";
+                return out;
+            }
+
+            AiSession& sess = upsertBaseSession(ev, nowSec);
+            AiSession reqSnap = sess;
+            reqSnap.status = SessionStatus::WaitingApproval;
+            reqSnap.statusText = statusString(SessionStatus::WaitingApproval);
+            reqSnap.hookWaiting = true;
+            reqSnap.approvalResolved = false;
+            reqSnap.stale = false;
+            reqSnap.pendingSinceSec = nowSec;
+            reqSnap.promptKind = ev.isQuestion ? PromptKind::Question : PromptKind::Permission;
+            reqSnap.approvalId = ev.approvalId;
+            reqSnap.approvalPrompt = ev.approvalPrompt;
+            reqSnap.questionHeader = ev.questionHeader;
+            reqSnap.questionText = ev.questionText;
+            reqSnap.options = ev.options;
+            reqSnap.questions = ev.questions;
+            reqSnap.rawToolInputJson = ev.rawToolInputJson;
 
             const std::string token = "hook-" + std::to_string(++tokenSeq_);
-            pending_[ev.fullSessionId] = PendingEntry{token, ev.fullSessionId, nowSec};
+            reqSnap.pendingToken = token;
+
+            pending_[ev.fullSessionId].push_back(PendingEntry{
+                token,
+                ev.fullSessionId,
+                ev.approvalId,
+                ev.toolName,
+                ev.inputSummary,
+                reqSnap,
+                nowSec,
+            });
+            syncSessionFromPending(sess, ev.fullSessionId);
+
             out.blocking = true;
             out.pendingToken = token;
             out.updatedSession = sess;
             return out;
         }
 
-        // 5. 非阻塞 PreToolUse / Heartbeat / 其他活跃事件
-        AiSession& sess = upsertBaseSession(ev, activitySec);
+        // 7. 非阻塞 PreToolUse / Heartbeat / 其他活跃事件
+        AiSession& sess = upsertBaseSession(ev, nowSec);
         if (!sess.hookWaiting) {
             sess.status = ev.toolName.empty() ? SessionStatus::Running : SessionStatus::ToolUse;
             sess.statusText = statusString(sess.status);
@@ -881,51 +1314,71 @@ public:
         return out;
     }
 
-    /// 处理用户交互决策（approve / reject / reply / handoff / cancel）。
+    /// 处理用户交互决策（approve / reject / reply / handoff / cancel），按 expectedToken 精确消费对应挂起项。
     std::optional<DismissedPending> resolveAction(std::string_view sessionId,
                                                   std::string_view action,
                                                   std::string_view reply,
                                                   int64_t nowSec,
-                                                  AiSession* outUpdated = nullptr) {
+                                                  AiSession* outUpdated = nullptr,
+                                                  std::string_view expectedToken = {}) {
         const std::string sid(sessionId);
         auto sit = sessions_.find(sid);
         if (sit == sessions_.end()) return std::nullopt;
 
         const std::string act = toLowerAscii(trimAscii(action));
-        const std::string decisionJson = buildNativeHookDecisionJson(sit->second, act, reply);
         const std::string feedback = isHandoffOrCancelAction(act)
                                          ? "已交还终端"
                                          : (act == "approve" ? "已批准" : (act == "reject" ? "已拒绝" : "已回复"));
 
         std::optional<DismissedPending> woken;
-        if (auto pit = pending_.find(sid); pit != pending_.end()) {
-            woken = DismissedPending{sid, pit->second.token, decisionJson, feedback};
-            pending_.erase(pit);
+        if (auto pit = pending_.find(sid); pit != pending_.end() && !pit->second.empty()) {
+            auto& queue = pit->second;
+            auto matchIt = queue.begin();
+            if (!expectedToken.empty()) {
+                matchIt = std::find_if(queue.begin(), queue.end(),
+                                       [&](const PendingEntry& e) { return e.token == expectedToken; });
+                if (matchIt == queue.end()) return std::nullopt;
+            }
+            const std::string decisionJson = buildNativeHookDecisionJson(matchIt->sessionSnapshot, act, reply);
+            woken = DismissedPending{sid, matchIt->token, decisionJson, feedback};
+            queue.erase(matchIt);
+            if (queue.empty()) pending_.erase(pit);
+        } else if (!expectedToken.empty()) {
+            return std::nullopt;
         }
 
-        clearPendingFields(sit->second);
-        sit->second.approvalResolved = true;
-        sit->second.status = SessionStatus::Running;
-        sit->second.statusText = statusString(SessionStatus::Running);
-        sit->second.stale = false;
+        syncSessionFromPending(sit->second, sid);
+        if (!sit->second.hookWaiting) {
+            sit->second.approvalResolved = true;
+            sit->second.status = SessionStatus::Running;
+            sit->second.statusText = statusString(SessionStatus::Running);
+            sit->second.stale = false;
+        }
         sit->second.lastFeedback = feedback;
         sit->second.lastFeedbackAtSec = nowSec;
         if (outUpdated) *outUpdated = sit->second;
         return woken;
     }
 
-    /// 客户端退出或管道断开：仅当 token 匹配当前挂起项时安全回收，防止误删新请求。
+    /// 客户端退出或管道断开：仅按 token 精确清理对应挂起项，不误删队列中其他并发请求。
     bool onClientDisconnected(std::string_view sessionId, std::string_view token, int64_t nowSec) {
         const std::string sid(sessionId);
         auto pit = pending_.find(sid);
-        if (pit == pending_.end() || pit->second.token != token) return false;
-        pending_.erase(pit);
+        if (pit == pending_.end()) return false;
+        auto& queue = pit->second;
+        auto it = std::find_if(queue.begin(), queue.end(), [&](const PendingEntry& e) { return e.token == token; });
+        if (it == queue.end()) return false;
+        queue.erase(it);
+        if (queue.empty()) pending_.erase(pit);
+
         if (auto sit = sessions_.find(sid); sit != sessions_.end()) {
-            clearPendingFields(sit->second);
-            sit->second.status = SessionStatus::Running;
-            sit->second.statusText = statusString(SessionStatus::Running);
-            sit->second.lastFeedback = "终端连接已断开，审批已关闭";
-            sit->second.lastFeedbackAtSec = nowSec;
+            syncSessionFromPending(sit->second, sid);
+            if (!sit->second.hookWaiting) {
+                sit->second.status = SessionStatus::Running;
+                sit->second.statusText = statusString(SessionStatus::Running);
+                sit->second.lastFeedback = "终端连接已断开，审批已关闭";
+                sit->second.lastFeedbackAtSec = nowSec;
+            }
         }
         return true;
     }
@@ -939,22 +1392,34 @@ public:
         const int64_t timeout = std::clamp<int64_t>(approvalTimeoutSec, 5, 3600);
 
         // 1. 审批超时检查
-        for (auto it = pending_.begin(); it != pending_.end();) {
-            if (it->second.createdAtSec > 0 && nowSec - it->second.createdAtSec >= timeout) {
-                const std::string sid = it->first;
-                res.timedOutApprovals.push_back(
-                    DismissedPending{sid, it->second.token, "{}", "审批超时，已交还终端"});
-                it = pending_.erase(it);
-                if (auto sit = sessions_.find(sid); sit != sessions_.end()) {
-                    clearPendingFields(sit->second);
-                    sit->second.status = SessionStatus::Running;
-                    sit->second.statusText = statusString(SessionStatus::Running);
-                    sit->second.lastFeedback = "审批超时，已交还终端";
-                    sit->second.lastFeedbackAtSec = nowSec;
+        for (auto pit = pending_.begin(); pit != pending_.end();) {
+            const std::string sid = pit->first;
+            auto& queue = pit->second;
+            bool removedAny = false;
+            for (auto it = queue.begin(); it != queue.end();) {
+                if (it->createdAtSec > 0 && nowSec - it->createdAtSec >= timeout) {
+                    res.timedOutApprovals.push_back(
+                        DismissedPending{sid, it->token, "{}", "审批超时，已交还终端"});
+                    it = queue.erase(it);
+                    removedAny = true;
+                    res.changed = true;
+                } else {
+                    ++it;
                 }
-                res.changed = true;
-            } else {
-                ++it;
+            }
+            if (queue.empty()) pit = pending_.erase(pit);
+            else ++pit;
+
+            if (removedAny) {
+                if (auto sit = sessions_.find(sid); sit != sessions_.end()) {
+                    syncSessionFromPending(sit->second, sid);
+                    if (!sit->second.hookWaiting) {
+                        sit->second.status = SessionStatus::Running;
+                        sit->second.statusText = statusString(SessionStatus::Running);
+                        sit->second.lastFeedback = "审批超时，已交还终端";
+                        sit->second.lastFeedbackAtSec = nowSec;
+                    }
+                }
             }
         }
 
@@ -989,7 +1454,12 @@ public:
     }
 
     const std::unordered_map<std::string, AiSession>& sessions() const { return sessions_; }
-    const std::unordered_map<std::string, PendingEntry>& pending() const { return pending_; }
+    const std::unordered_map<std::string, std::vector<PendingEntry>>& pending() const { return pending_; }
+
+    size_t pendingCount(std::string_view sessionId) const {
+        auto it = pending_.find(std::string(sessionId));
+        return it == pending_.end() ? 0 : it->second.size();
+    }
 
     std::optional<AiSession> findSession(std::string_view sessionId) const {
         auto it = sessions_.find(std::string(sessionId));
@@ -1006,15 +1476,46 @@ private:
     static void clearPendingFields(AiSession& sess) {
         sess.hookWaiting = false;
         sess.pendingSinceSec = 0;
+        sess.pendingToken.clear();
+        sess.pendingCount = 0;
         sess.promptKind = PromptKind::None;
         sess.approvalId.clear();
         sess.approvalPrompt.clear();
         sess.questionHeader.clear();
         sess.questionText.clear();
         sess.options.clear();
+        sess.questions.clear();
+        sess.rawToolInputJson.clear();
     }
 
-    AiSession& upsertBaseSession(const ParsedHookEvent& ev, int64_t activitySec) {
+    void syncSessionFromPending(AiSession& sess, const std::string& sid) {
+        auto pit = pending_.find(sid);
+        if (pit == pending_.end() || pit->second.empty()) {
+            clearPendingFields(sess);
+            return;
+        }
+        const auto& front = pit->second.front();
+        sess.status = SessionStatus::WaitingApproval;
+        sess.statusText = statusString(SessionStatus::WaitingApproval);
+        sess.hookWaiting = true;
+        sess.approvalResolved = false;
+        sess.stale = false;
+        sess.pendingToken = front.token;
+        sess.pendingCount = pit->second.size();
+        sess.pendingSinceSec = front.createdAtSec;
+        sess.promptKind = front.sessionSnapshot.promptKind;
+        sess.currentTool = front.sessionSnapshot.currentTool;
+        sess.hookEventName = front.sessionSnapshot.hookEventName;
+        sess.approvalId = front.sessionSnapshot.approvalId;
+        sess.approvalPrompt = front.sessionSnapshot.approvalPrompt;
+        sess.questionHeader = front.sessionSnapshot.questionHeader;
+        sess.questionText = front.sessionSnapshot.questionText;
+        sess.options = front.sessionSnapshot.options;
+        sess.questions = front.sessionSnapshot.questions;
+        sess.rawToolInputJson = front.sessionSnapshot.rawToolInputJson;
+    }
+
+    AiSession& upsertBaseSession(const ParsedHookEvent& ev, int64_t nowSec) {
         auto& sess = sessions_[ev.fullSessionId];
         sess.id = ev.fullSessionId;
         sess.agent = ev.agent;
@@ -1023,13 +1524,14 @@ private:
         if (!ev.project.empty()) sess.project = ev.project;
         if (!ev.toolName.empty()) sess.currentTool = ev.toolName;
         if (!ev.eventName.empty()) sess.hookEventName = ev.eventName;
-        sess.lastActivitySec = activitySec;
+        // 严格单调采用事件真实到达时刻，绝不被载荷中的历史/未来时间戳覆盖
+        sess.lastActivitySec = std::max(sess.lastActivitySec, nowSec);
         return sess;
     }
 
     uint64_t tokenSeq_ = 0;
     std::unordered_map<std::string, AiSession> sessions_;
-    std::unordered_map<std::string, PendingEntry> pending_;
+    std::unordered_map<std::string, std::vector<PendingEntry>> pending_;
 };
 
 } // namespace island::ai_session::hooks
