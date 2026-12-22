@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -84,9 +85,12 @@ func theme60(p *Palette) tokens60 {
 	}
 }
 
+var view60PanicCount atomic.Int64
+
 func (a *App) view60(c *ui.Context) {
 	defer func() {
 		if r := recover(); r != nil {
+			view60PanicCount.Add(1)
 			logPanic(r)
 		}
 	}()
@@ -777,6 +781,9 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
 	btn.Background(bg)
+	if t.highContrast && (kind == 1 || kind == 3) {
+		btn.Border(1, Col(t.border))
+	}
 	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
 	if !enabled {
 		btn.Disabled(true).DimDisabled(false)
@@ -847,6 +854,9 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 		track = t.blue
 	}
 	btn.Background(Col(track))
+	if t.highContrast {
+		btn.Border(1, Col(t.border))
+	}
 	if btn.Clicked() && onClick != nil {
 		onClick()
 	}
