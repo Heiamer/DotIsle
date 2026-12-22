@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ CHANNELS = ("gitee", "gitcode")
 TOKEN_ENVIRON = {"gitee": "GITEE_TOKEN", "gitcode": "GITCODE_TOKEN"}
 RELEASE_NAME = "点屿 DotIsle {version}"
 DEFAULT_TIMEOUT_SECONDS = 600
+PIPE_CLEANUP_TIMEOUT_SECONDS = 0.5
 UPLOAD_ATTEMPTS = 3
 UPLOAD_BACKOFF_SECONDS = (5, 20, 60)
 TAG_SYNC_TIMEOUT_SECONDS = 20 * 60
@@ -46,6 +48,101 @@ _AUTH_HEADER_RE = re.compile(
 )
 _PRIVATE_TOKEN_HEADER_RE = re.compile(r'(?i)(PRIVATE-TOKEN\s*:\s*)[^\s\'",;)}\]]+')
 _ACCESS_TOKEN_QUERY_RE = re.compile(r'(?i)(access_token=)[^&\s\'",;)}\]]+')
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", _IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    def _win32_kernel32():
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        return kernel32
+
+    def _win32_create_kill_on_close_job():
+        kernel32 = _win32_kernel32()
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = kernel32.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            kernel32.CloseHandle(job)
+            return None
+        return job
+
+    def _win32_assign_process_to_job(job, proc):
+        if not job:
+            return False
+        kernel32 = _win32_kernel32()
+        return bool(kernel32.AssignProcessToJobObject(job, int(proc._handle)))
+
+    def _win32_terminate_job(job):
+        if not job:
+            return False
+        kernel32 = _win32_kernel32()
+        return bool(kernel32.TerminateJobObject(job, 1))
+
+    def _win32_close_handle(handle):
+        if handle:
+            with contextlib.suppress(OSError):
+                _win32_kernel32().CloseHandle(handle)
 
 
 def configure_utf8_io():
@@ -426,6 +523,98 @@ def _timeout_detail(error, secrets):
     return sanitize_text(detail, secrets)[:500]
 
 
+def _terminate_process_tree(proc, job=None, job_assigned=False):
+    if os.name == "nt":
+        terminated = False
+        if job is not None and job_assigned:
+            terminated = _win32_terminate_job(job)
+        if not terminated:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _ORIGINAL_SUBPROCESS_RUN(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=2,
+                )
+        with contextlib.suppress(OSError):
+            proc.kill()
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+
+def _run_subprocess(cmd, cwd, timeout):
+    if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+
+    popen_kwargs = {
+        "cwd": str(cwd),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "errors": "replace",
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+
+    job = _win32_create_kill_on_close_job() if os.name == "nt" else None
+    job_assigned = False
+    proc = None
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        if job is not None:
+            job_assigned = _win32_assign_process_to_job(job, proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_tree(proc, job=job, job_assigned=job_assigned)
+            partial_stdout = exc.stdout
+            partial_stderr = exc.stderr
+            try:
+                partial_stdout, partial_stderr = proc.communicate(
+                    timeout=PIPE_CLEANUP_TIMEOUT_SECONDS
+                )
+            except subprocess.TimeoutExpired:
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        with contextlib.suppress(OSError):
+                            stream.close()
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=PIPE_CLEANUP_TIMEOUT_SECONDS)
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=timeout,
+                output=partial_stdout,
+                stderr=partial_stderr,
+            ) from None
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    finally:
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+            if proc.poll() is None:
+                _terminate_process_tree(proc, job=job, job_assigned=job_assigned)
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=PIPE_CLEANUP_TIMEOUT_SECONDS)
+        if job is not None:
+            _win32_close_handle(job)
+
+
 def remote_tag_sha(source, tag, token, repo_root, timeout=None):
     url = git_push_url(source)
     cmd_timeout = request_timeout() if timeout is None else max(0.001, float(timeout))
@@ -442,14 +631,7 @@ def remote_tag_sha(source, tag, token, repo_root, timeout=None):
             f"refs/tags/{tag}^{{}}",
         ]
         try:
-            remote = subprocess.run(
-                cmd,
-                cwd=str(repo_root),
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=cmd_timeout,
-            )
+            remote = _run_subprocess(cmd, cwd=repo_root, timeout=cmd_timeout)
         except subprocess.TimeoutExpired as error:
             print(
                 f"  warning: git ls-remote {_timeout_detail(error, active_secrets(secrets))}"
@@ -512,12 +694,9 @@ def ensure_tag(channel, source, tag, token, repo_root):
         print(f"  warning: cannot reach {source['host']} (read-only?); continuing")
         return
     try:
-        local = subprocess.run(
+        local = _run_subprocess(
             ["git", "rev-parse", f"{tag}^{{}}"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            check=False,
+            cwd=repo_root,
             timeout=cmd_timeout,
         )
     except subprocess.TimeoutExpired as error:
@@ -535,14 +714,7 @@ def ensure_tag(channel, source, tag, token, repo_root):
     with git_auth_config(source, token) as auth_args:
         push_cmd = ["git", *auth_args, "push", url, f"refs/tags/{tag}"]
         try:
-            push = subprocess.run(
-                push_cmd,
-                cwd=str(repo_root),
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=cmd_timeout,
-            )
+            push = _run_subprocess(push_cmd, cwd=repo_root, timeout=cmd_timeout)
         except subprocess.TimeoutExpired as error:
             stderr_text = _timeout_detail(error, active_secrets(secrets))
             print(f"  warning: tag push was rejected: {stderr_text}")
