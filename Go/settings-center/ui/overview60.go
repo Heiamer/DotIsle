@@ -430,9 +430,9 @@ func (a *App) overviewSeekbar60(c *ui.Context, t *tokens60, x, y, w, h float32, 
 			}
 			if enabled {
 				knob := ui.Box(c).Absolute().Left(railX + float32(clamp01(frac))*(railW-10)).Top((h - 10) / 2).
-					Width(10).Height(10).Radius(5).Background(Col(0xFFFFFF)).IgnoreInput(true)
-				knob.Border(1, AlphaCol(0x0F172A, .16))
-				if !t.dark {
+					Width(10).Height(10).Radius(5).Background(Col(t.onBlue)).IgnoreInput(true)
+				knob.Border(1, Col(t.blue))
+				if !t.dark && !t.highContrast {
 					knob.Shadow(0, 1, 3, 0, AlphaCol(0x0F172A, .18))
 				}
 			}
@@ -831,7 +831,7 @@ func (a *App) todoRow60(c *ui.Context, t *tokens60, todo goTodo, x, y, w, h floa
 			switch {
 			case done:
 				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Background(Col(t.blue)).IgnoreInput(true)
-				icon60(c, "check", 2, 2, 12, 0xFFFFFF)
+				icon60(c, "check", 2, 2, 12, t.onBlue)
 			case selected:
 				ui.Box(c).Absolute().Left(0).Top(0).Width(16).Height(16).Radius(8).Border(1.8, Col(t.focus)).IgnoreInput(true)
 				ui.Box(c).Absolute().Left(5).Top(5).Width(6).Height(6).Radius(3).Background(Col(t.focus)).IgnoreInput(true)
@@ -1045,7 +1045,7 @@ func (a *App) calendarBody60(c *ui.Context, t *tokens60, x, y, w, h float32) {
 		}
 		ink, weight := t.text, 400
 		if today {
-			ink, weight = 0xFFFFFF, 600
+			ink, weight = t.onBlue, 600
 		}
 		centered60(c, fmt.Sprintf("%d", day), cx, cy, cellW, rowH, 13, ink, weight)
 	}

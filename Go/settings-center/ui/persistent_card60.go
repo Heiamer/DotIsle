@@ -77,6 +77,9 @@ func persistentEnabled60(widgets []any) []string {
 func persistentSwitchRow60(c *ui.Context, t *tokens60, key, title string, x, y, w, h float32, on bool, onClick func()) {
 	btn := ui.ButtonBase(c).Key(key).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(12).
 		Background(Col(t.inset)).Label(title).Cursor(ui.CursorPointer)
+	if t.highContrast {
+		btn.Border(1, Col(t.border))
+	}
 	if btn.Hovered() {
 		btn.Background(Col(mix(t.inset, t.text, .04)))
 	}
@@ -91,12 +94,18 @@ func persistentSwitchRow60(c *ui.Context, t *tokens60, key, title string, x, y, 
 		if on {
 			track = t.blue
 		}
-		ui.Box(c).Absolute().Left(w - 56).Top((h - 24) / 2).Width(40).Height(24).Radius(12).Background(Col(track)).IgnoreInput(true)
+		trackBox := ui.Box(c).Absolute().Left(w - 56).Top((h - 24) / 2).Width(40).Height(24).Radius(12).Background(Col(track)).IgnoreInput(true)
+		if t.highContrast {
+			trackBox.Border(1, Col(t.border))
+		}
 		knobX := float32(2)
 		if on {
 			knobX = 18
 		}
-		ui.Box(c).Absolute().Left(w-56+knobX).Top((h-24)/2+2).Width(20).Height(20).Radius(10).Background(Col(0xFFFFFF)).Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20)).IgnoreInput(true)
+		knob := ui.Box(c).Absolute().Left(w - 56 + knobX).Top((h-24)/2 + 2).Width(20).Height(20).Radius(10).Background(Col(toggleThumbColor60(t, on))).IgnoreInput(true)
+		if !t.highContrast {
+			knob.Shadow(0, 1, 2, 0, AlphaCol(0x000000, .20))
+		}
 	})
 }
 
