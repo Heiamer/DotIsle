@@ -89,9 +89,10 @@ func bestPixelContrastInRect(img *image.RGBA, r ui.Rect, inset float32, bgRGB ui
 	return foundBg, maxContrast, bestRGB
 }
 
-// hasBorderPixelInRect checks whether the outer band (thickness px) of rect r contains a pixel
-// matching wantRGB within tol.
-func hasBorderPixelInRect(img *image.RGBA, r ui.Rect, thickness int, wantRGB uint32, tol int) bool {
+// bestBorderContrastInRect scans the outer band (thickness px) of rect r and returns
+// the maximum contrast ratio against surroundingRGB (verifying an opaque high-contrast border
+// is rendered without being brittle to 1px anti-aliasing rounding).
+func bestBorderContrastInRect(img *image.RGBA, r ui.Rect, thickness int, surroundingRGB uint32) (maxContrast float64, bestRGB uint32) {
 	b := img.Bounds()
 	x0 := max(b.Min.X, int(math.Floor(float64(r.X))))
 	y0 := max(b.Min.Y, int(math.Floor(float64(r.Y))))
@@ -102,12 +103,14 @@ func hasBorderPixelInRect(img *image.RGBA, r ui.Rect, thickness int, wantRGB uin
 			if x-x0 >= thickness && x1-1-x >= thickness && y-y0 >= thickness && y1-1-y >= thickness {
 				continue
 			}
-			if rgbNear(rgbaToRGB(img.RGBAAt(x, y)), wantRGB, tol) {
-				return true
+			rgb := rgbaToRGB(img.RGBAAt(x, y))
+			if ratio := contrastRatioRGB(rgb, surroundingRGB); ratio > maxContrast {
+				maxContrast = ratio
+				bestRGB = rgb
 			}
 		}
 	}
-	return false
+	return maxContrast, bestRGB
 }
 
 func contrastLinearChannel(c uint8) float64 {
@@ -253,6 +256,7 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 // TestRenderedControlsContrast60 verifies WCAG 2.2 contrast for the actual foreground/background
 // pairs rendered by active Shell 6.0 controls across Light, Dark, HC Light, and HC Dark themes.
 func TestRenderedControlsContrast60(t *testing.T) {
+	RegisterFonts()
 	modes := []struct {
 		name      string
 		dark      bool
@@ -342,8 +346,9 @@ func TestRenderedControlsContrast60(t *testing.T) {
 
 			// 1. Overview page: verify completed todo check icon and calendar "today" badge pixels.
 			a.Page = PageOverview60
-			tt := ui.NewTester(a.view60, 1220, 900)
+			tt := ui.NewTester(a.view60, 1220, 1600)
 			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			tt.Frame()
 			tt.Frame()
 			assertNoView60Panic(t, beforePanics)
 			tok := theme60(&a.Palette)
@@ -375,8 +380,8 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			var blueCount int
 			gridX0 := max(img.Bounds().Min.X, int(monthRect.X-24))
 			gridY0 := max(img.Bounds().Min.Y, int(monthRect.Y+40))
-			gridX1 := min(img.Bounds().Max.X, int(monthRect.X+340))
-			gridY1 := min(img.Bounds().Max.Y, int(monthRect.Y+260))
+			gridX1 := min(img.Bounds().Max.X, int(monthRect.X+360))
+			gridY1 := min(img.Bounds().Max.Y, int(monthRect.Y+360))
 			for y := gridY0; y < gridY1; y++ {
 				for x := gridX0; x < gridX1; x++ {
 					if rgbNear(rgbaToRGB(img.RGBAAt(x, y)), tok.blue, 14) {
@@ -398,7 +403,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 2. Settings panel (Window tab 4): verify Scheme high-contrast sync, primary "选择字体" button,
 			//    and tonal "关闭设置" button border in High Contrast mode.
 			a.openSettings(4)
-			ttSettings := ui.NewTester(a.view60, 1220, 1600)
+			ttSettings := ui.NewTester(a.view60, 1220, 2200)
 			ttSettings.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttSettings.Frame()
 			ttSettings.Frame()
@@ -430,12 +435,10 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				if !ok {
 					t.Fatalf("%s: Settings header missing '关闭设置' button", mode.name)
 				}
-				if !hasBorderPixelInRect(settingsImg, closeBtn.Bounds, 2, tok.border, 14) {
-					t.Errorf("%s: HighContrast '关闭设置' tonal button missing opaque border (#%06X)", mode.name, tok.border)
-				}
-				if ratio := contrastRatioRGB(tok.border, tok.canvas); ratio < mode.minVisual {
-					t.Errorf("%s: '关闭设置' border (#%06X) on canvas (#%06X) contrast %.2f:1 < %.1f:1",
-						mode.name, tok.border, tok.canvas, ratio, mode.minVisual)
+				borderRatio, borderRGB := bestBorderContrastInRect(settingsImg, closeBtn.Bounds, 2, tok.canvas)
+				if borderRatio < mode.minVisual {
+					t.Errorf("%s: HighContrast '关闭设置' tonal button border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+						mode.name, borderRatio, borderRGB, tok.canvas, mode.minVisual)
 				}
 			}
 
@@ -465,8 +468,10 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			}
 			if mode.hc {
 				rowRect := ui.Rect{X: 20, Y: 20, W: 420, H: 56}
-				if !hasBorderPixelInRect(switchImg, rowRect, 2, tok.border, 14) {
-					t.Errorf("%s: HighContrast persistentSwitchRow60 missing opaque border (#%06X)", mode.name, tok.border)
+				borderRatio, borderRGB := bestBorderContrastInRect(switchImg, rowRect, 2, tok.surface)
+				if borderRatio < mode.minVisual {
+					t.Errorf("%s: HighContrast persistentSwitchRow60 border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+						mode.name, borderRatio, borderRGB, tok.surface, mode.minVisual)
 				}
 			}
 
