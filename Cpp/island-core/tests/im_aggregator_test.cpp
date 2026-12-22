@@ -681,6 +681,90 @@ int main() {
                 CHECK(bodyLeadingDnd.has_value() && !bodyLeadingDnd->muted && bodyLeadingDnd->unread == 1 &&
                           bodyLeadingDnd->body == L"DND 16:01 明天见" && shouldNotifyWeChatSession(*bodyLeadingDnd),
                       "leaf body 'DND\\n16:01\\n明天见' after unread header must NOT be misclassified as muted");
+
+                // 前导静音/DND 后紧跟时间戳、时间戳后仍有正文的普通好友叶子行：
+                // 没有未读徽章或提及线索时不得把首行静音当元数据，也不得丢掉时间戳原文。
+                auto leadingMuteTail = parseWeChat4SessionRow(
+                    L"好友\n静音\n16:01\n明天见", L"session_item_wxid_bt8");
+                CHECK(leadingMuteTail.has_value() && !leadingMuteTail->muted && leadingMuteTail->unread == 0 &&
+                          leadingMuteTail->body == L"静音 16:01 明天见",
+                      "leaf body '静音\\n16:01\\n明天见' keeps leading text and timestamp intact");
+                auto leadingDndTail = parseWeChat4SessionRow(
+                    L"好友\nDND\n16:01\n明天见", L"session_item_wxid_bt9");
+                CHECK(leadingDndTail.has_value() && !leadingDndTail->muted && leadingDndTail->unread == 0 &&
+                          leadingDndTail->body == L"DND 16:01 明天见",
+                      "leaf body 'DND\\n16:01\\n明天见' keeps leading text and timestamp intact");
+                auto leadingMuteTailWithBadge = buildWeChatSessionRowInputFromUia(
+                    L"好友\n静音\n16:01\n明天见", L"session_item_wxid_bt10", L"", L"1条未读", false, {});
+                CHECK(leadingMuteTailWithBadge.has_value(), "leaf leading mute with explicit unread metadata built");
+                auto parsedLeadingMuteTail =
+                    leadingMuteTailWithBadge ? parseWeChat4SessionRowStructured(*leadingMuteTailWithBadge) : std::nullopt;
+                CHECK(parsedLeadingMuteTail.has_value() && !parsedLeadingMuteTail->muted &&
+                          parsedLeadingMuteTail->unread == 1 &&
+                          parsedLeadingMuteTail->body == L"静音 16:01 明天见" &&
+                          shouldNotifyWeChatSession(*parsedLeadingMuteTail),
+                      "leaf leading mute body with explicit UIA unread metadata is notified, not swallowed");
+
+                // 结构化 UIA 子控件角色已经明确标明未读徽章时，兼容裸数字 "2"/"99+"；
+                // 静音图标即使 Name 为空也必须生效，不能因文本为空被忽略。
+                std::vector<WeChatUiaChildElement> numericBadgeChildren = {
+                    WeChatUiaChildElement{50020, L"session_title", L"mmui::XText", L"数字徽章好友"},
+                    WeChatUiaChildElement{50020, L"unread_badge", L"mmui::Badge", L"2"},
+                    WeChatUiaChildElement{50020, L"session_preview", L"mmui::XText", L"你好"},
+                };
+                auto builtNumericBadge = buildWeChatSessionRowInputFromUia(
+                    L"", L"session_item_wxid_numeric_badge", L"", L"", false, numericBadgeChildren);
+                CHECK(builtNumericBadge.has_value(), "structured numeric badge row built");
+                auto parsedNumericBadge =
+                    builtNumericBadge ? parseWeChat4SessionRowStructured(*builtNumericBadge) : std::nullopt;
+                CHECK(parsedNumericBadge.has_value() && !parsedNumericBadge->muted &&
+                          parsedNumericBadge->unread == 2 && parsedNumericBadge->body == L"你好" &&
+                          shouldNotifyWeChatSession(*parsedNumericBadge),
+                      "structured unread_badge child with bare '2' is counted and notified");
+                numericBadgeChildren[1].name = L"99+";
+                auto builtCappedBadge = buildWeChatSessionRowInputFromUia(
+                    L"", L"session_item_wxid_capped_badge", L"", L"", false, numericBadgeChildren);
+                auto parsedCappedBadge =
+                    builtCappedBadge ? parseWeChat4SessionRowStructured(*builtCappedBadge) : std::nullopt;
+                CHECK(parsedCappedBadge.has_value() && parsedCappedBadge->unread == 99 &&
+                          shouldNotifyWeChatSession(*parsedCappedBadge),
+                      "structured unread_badge child with bare '99+' is counted as 99");
+                std::vector<WeChatUiaChildElement> iconByRoleChildren = {
+                    WeChatUiaChildElement{50020, L"session_title", L"mmui::XText", L"空名静音群"},
+                    WeChatUiaChildElement{50006, L"mute_icon", L"mmui::XImage", L""},
+                    WeChatUiaChildElement{50020, L"unread_badge", L"mmui::Badge", L"2"},
+                    WeChatUiaChildElement{50020, L"session_preview", L"mmui::XText", L"路人: 你好"},
+                };
+                auto builtIconByRole = buildWeChatSessionRowInputFromUia(
+                    L"", L"session_item_role_mute", L"", L"", false, iconByRoleChildren);
+                auto parsedIconByRole =
+                    builtIconByRole ? parseWeChat4SessionRowStructured(*builtIconByRole) : std::nullopt;
+                CHECK(parsedIconByRole.has_value() && parsedIconByRole->muted && parsedIconByRole->unread == 2 &&
+                          !shouldNotifyWeChatSession(*parsedIconByRole),
+                      "structured mute_icon role works even when icon Name is empty");
+
+                // 真正的免打扰群：叶子 Name 带明确“消息免打扰”短语，未读徽章来自 HelpText/ItemStatus。
+                for (int source = 0; source < 2; ++source) {
+                    auto mutedWithExternalBadge = buildWeChatSessionRowInputFromUia(
+                        L"研发值班群\n消息免打扰\n14:21\n王五: 例行巡检", L"session_item_123456@chatroom",
+                        source == 0 ? L"1条未读" : L"", source == 1 ? L"1条未读" : L"", false, {});
+                    CHECK(mutedWithExternalBadge.has_value(), "muted leaf with external unread metadata built");
+                    auto parsedMutedExternal =
+                        mutedWithExternalBadge ? parseWeChat4SessionRowStructured(*mutedWithExternalBadge) : std::nullopt;
+                    CHECK(parsedMutedExternal.has_value() && parsedMutedExternal->muted &&
+                              parsedMutedExternal->unread == 1 &&
+                              parsedMutedExternal->body == L"王五: 例行巡检" &&
+                              !shouldNotifyWeChatSession(*parsedMutedExternal),
+                          "genuine muted group with HelpText/ItemStatus unread badge is filtered, not misreported");
+                }
+
+                // 普通好友正文含个人提及也不能把前导 DND 升级成静音元数据。
+                auto friendDndMention = parseWeChat4SessionRow(
+                    L"好友\nDND\n16:01\n明天见 @我", L"session_item_wxid_friend_mention");
+                CHECK(friendDndMention.has_value() && !friendDndMention->muted && friendDndMention->mention &&
+                          friendDndMention->body == L"DND 16:01 明天见 @我" &&
+                          shouldNotifyWeChatSession(*friendDndMention),
+                      "ordinary friend DND body with later @me keeps full text and is not muted");
             }
 
             // 个人提及边界：免打扰会话预览“有人@我们”/“有人@你们”不得误放行
@@ -3587,6 +3671,811 @@ int main() {
                       "probe_flash_dec9-4 flash rise 1->2 reaches conv=1, total=2, unread=2, lastObs=2");
 
                 agg.stopWorker();
+            }
+        }
+
+        // 9q. 无 sessionKey 的 Toast 与带 wxid 的 UIA poll/闪烁交叉合并，以及重叠闪烁回退后的权威计数对账
+        {
+            const int64_t wallNowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count();
+
+            // 9q-1: Toast 先到 -> poll 确认同一条消息不得拆出第二张卡/重复弹窗；
+            // 随后同文未读 1 -> 2 必须复用原卡并只补 +1。
+            {
+                std::mutex pollMu;
+                UiaProbeResult pollResult;
+                pollResult.status = UiaStatus::Empty;
+                pollResult.hasSessionSnapshot = true;
+                std::atomic<int> pollCalls{0};
+                ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                    if (req.conversationId.starts_with(L"poll:")) {
+                        ++pollCalls;
+                        std::lock_guard<std::mutex> lk(pollMu);
+                        return pollResult;
+                    }
+                    UiaProbeResult r;
+                    r.status = UiaStatus::Unavailable;
+                    return r;
+                });
+                agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                    return {ActiveImWindow{ImPlatform::WeChat, 0x9a01, L"微信"}};
+                });
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.uiaThrottleMs = 100;
+                cfg.dedupeWindowSeconds = 60;
+                agg.configure(cfg);
+
+                agg.pollActiveWindows(1000);
+                for (int i = 0; i < 200 && pollCalls.load() < 1; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                CHECK(pollCalls.load() == 1 && agg.pollUiaUpdates().empty(),
+                      "toast-poll 9q-1 empty snapshot seeds baseline");
+
+                ImRawEvent toast;
+                toast.platform = ImPlatform::WeChat;
+                toast.appId = L"Weixin.exe";
+                toast.windowTitle = L"微信";
+                toast.sender = L"好友A";
+                toast.toastBody = L"好";
+                toast.timestampMs = wallNowMs;
+                toast.windowHandle = 0x9a01;
+                auto toastIng = agg.ingest(toast);
+                CHECK(toastIng.accepted && !toastIng.deduplicated && toastIng.shouldPopup,
+                      "toast-poll 9q-1 keyless Toast accepted and popped once");
+                CHECK(agg.snapshot().totalUnread == 1 && agg.snapshot().conversations.size() == 1,
+                      "toast-poll 9q-1 Toast alone creates one card/unread");
+
+                {
+                    std::lock_guard<std::mutex> lk(pollMu);
+                    pollResult = UiaProbeResult{};
+                    pollResult.status = UiaStatus::Ok;
+                    pollResult.hasVerifiedBody = true;
+                    pollResult.hasSessionSnapshot = true;
+                    pollResult.sender = L"好友A";
+                    pollResult.body = L"好";
+                    pollResult.sessionKey = L"wxid_a";
+                    pollResult.unreadCount = 1;
+                    pollResult.observedSessions = {{L"wxid_a", L"好友A", L"好", 1}};
+                }
+                agg.pollActiveWindows(5000);
+                for (int i = 0; i < 200 && pollCalls.load() < 2; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                std::vector<std::wstring> firstPollUpdates;
+                for (int i = 0; i < 200; ++i) {
+                    auto got = agg.pollUiaUpdates();
+                    firstPollUpdates.insert(firstPollUpdates.end(), got.begin(), got.end());
+                    auto snapNow = agg.snapshot();
+                    if (snapNow.conversations.size() == 1 &&
+                        snapNow.conversations[0].lastObservedUiaUnread == 1) {
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                auto s1 = agg.snapshot();
+                CHECK(pollCalls.load() == 2 && firstPollUpdates.empty() && s1.conversations.size() == 1 &&
+                          s1.totalUnread == 1 && s1.conversations[0].id == toastIng.conversationId &&
+                          s1.conversations[0].sessionKey == L"wxid_a" && s1.conversations[0].unreadCount == 1 &&
+                          s1.conversations[0].lastObservedUiaUnread == 1,
+                      "toast-poll 9q-1 poll of same message merges into existing Toast card without duplicate popup");
+
+                {
+                    std::lock_guard<std::mutex> lk(pollMu);
+                    pollResult.unreadCount = 2;
+                    pollResult.observedSessions = {{L"wxid_a", L"好友A", L"好", 2}};
+                }
+                agg.pollActiveWindows(8000);
+                for (int i = 0; i < 200 && pollCalls.load() < 3; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                std::vector<std::wstring> secondPollUpdates;
+                for (int i = 0; i < 200; ++i) {
+                    secondPollUpdates = agg.pollUiaUpdates();
+                    if (!secondPollUpdates.empty()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                auto s2 = agg.snapshot();
+                CHECK(pollCalls.load() == 3 && secondPollUpdates.size() == 1 &&
+                          secondPollUpdates[0] == toastIng.conversationId && s2.conversations.size() == 1 &&
+                          s2.totalUnread == 2 && s2.conversations[0].unreadCount == 2 &&
+                          s2.conversations[0].lastObservedUiaUnread == 2 &&
+                          s2.conversations[0].bodySource == BodySource::Uia,
+                      "toast-poll 9q-1 same-body poll 1->2 reuses card and credits exactly +1");
+                agg.stopWorker();
+            }
+
+            // 9q-2: poll 先到（稳定 key）-> 同一 Toast 与后续新 Toast 均复用该卡，不另建 sender-only 重复卡。
+            {
+                std::mutex pollMu;
+                UiaProbeResult pollResult;
+                pollResult.status = UiaStatus::Empty;
+                pollResult.hasSessionSnapshot = true;
+                std::atomic<int> pollCalls{0};
+                ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                    if (req.conversationId.starts_with(L"poll:")) {
+                        ++pollCalls;
+                        std::lock_guard<std::mutex> lk(pollMu);
+                        return pollResult;
+                    }
+                    UiaProbeResult r;
+                    r.status = UiaStatus::Unavailable;
+                    return r;
+                });
+                agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                    return {ActiveImWindow{ImPlatform::WeChat, 0x9a02, L"微信"}};
+                });
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.uiaThrottleMs = 100;
+                cfg.dedupeWindowSeconds = 60;
+                agg.configure(cfg);
+                agg.pollActiveWindows(1000);
+                for (int i = 0; i < 200 && pollCalls.load() < 1; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                CHECK(pollCalls.load() == 1 && agg.pollUiaUpdates().empty(),
+                      "toast-poll 9q-2 empty snapshot seeds baseline");
+
+                {
+                    std::lock_guard<std::mutex> lk(pollMu);
+                    pollResult = UiaProbeResult{};
+                    pollResult.status = UiaStatus::Ok;
+                    pollResult.hasVerifiedBody = true;
+                    pollResult.hasSessionSnapshot = true;
+                    pollResult.sender = L"好友B";
+                    pollResult.body = L"收到";
+                    pollResult.sessionKey = L"wxid_b";
+                    pollResult.unreadCount = 1;
+                    pollResult.observedSessions = {{L"wxid_b", L"好友B", L"收到", 1}};
+                }
+                agg.pollActiveWindows(5000);
+                for (int i = 0; i < 200 && pollCalls.load() < 2; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                std::vector<std::wstring> pollUpdates;
+                for (int i = 0; i < 200; ++i) {
+                    pollUpdates = agg.pollUiaUpdates();
+                    if (!pollUpdates.empty()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                auto s0 = agg.snapshot();
+                CHECK(pollCalls.load() == 2 && pollUpdates.size() == 1 && pollUpdates[0] == L"wechat:wxid_b" &&
+                          s0.conversations.size() == 1 && s0.totalUnread == 1,
+                      "toast-poll 9q-2 poll first creates keyed card");
+
+                ImRawEvent toast;
+                toast.platform = ImPlatform::WeChat;
+                toast.appId = L"Weixin.exe";
+                toast.windowTitle = L"微信";
+                toast.sender = L"好友B";
+                toast.toastBody = L"收到";
+                toast.timestampMs = wallNowMs;
+                toast.windowHandle = 0x9a02;
+                auto sameToast = agg.ingest(toast);
+                CHECK(sameToast.accepted && sameToast.deduplicated && !sameToast.shouldPopup &&
+                          sameToast.conversationId == L"wechat:wxid_b",
+                      "toast-poll 9q-2 Toast for already-notified poll message is deduplicated onto keyed card");
+                auto s1 = agg.snapshot();
+                CHECK(s1.conversations.size() == 1 && s1.totalUnread == 1 &&
+                          s1.conversations[0].id == L"wechat:wxid_b",
+                      "toast-poll 9q-2 same Toast keeps single keyed card/unread");
+
+                toast.toastBody = L"新消息";
+                toast.timestampMs = wallNowMs + 5000;
+                auto nextToast = agg.ingest(toast);
+                auto s2 = agg.snapshot();
+                CHECK(nextToast.accepted && !nextToast.deduplicated && nextToast.shouldPopup &&
+                          nextToast.conversationId == L"wechat:wxid_b" && s2.conversations.size() == 1 &&
+                          s2.totalUnread == 2 && s2.conversations[0].body == L"新消息",
+                      "toast-poll 9q-2 subsequent Toast reuses keyed card and adds one unread");
+                agg.stopWorker();
+            }
+
+            // 9q-3: 首探在途 + 第二次闪烁入队被节流触发通用回退；随后首探权威结果 unread=2 到达时，
+            // 回退占位必须并入权威观测值，不能累加成 3。
+            {
+                std::mutex gateMu;
+                std::condition_variable gateCv;
+                bool entered = false;
+                bool release = false;
+                ImAggregator agg([&](const UiaProbeRequest&) -> UiaProbeResult {
+                    {
+                        std::unique_lock<std::mutex> lk(gateMu);
+                        entered = true;
+                        gateCv.notify_all();
+                        gateCv.wait(lk, [&]() { return release; });
+                    }
+                    UiaProbeResult r;
+                    r.status = UiaStatus::Ok;
+                    r.hasVerifiedBody = true;
+                    r.sender = L"好友C";
+                    r.body = L"好";
+                    r.sessionKey = L"wxid_c";
+                    r.unreadCount = 2;
+                    return r;
+                });
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.uiaThrottleMs = 5000;
+                cfg.dedupeWindowSeconds = 8;
+                agg.configure(cfg);
+
+                ImRawEvent firstFlash;
+                firstFlash.platform = ImPlatform::WeChat;
+                firstFlash.appId = L"Weixin.exe";
+                firstFlash.windowTitle = L"微信";
+                firstFlash.windowHandle = 0x9a03;
+                firstFlash.timestampMs = wallNowMs;
+                auto firstIng = agg.ingest(firstFlash);
+                CHECK(firstIng.accepted && !firstIng.shouldPopup &&
+                          agg.requestUiaProbeAsync(firstIng.conversationId, 50000),
+                      "overlap-fallback 9q-3 first flash probe queued");
+                {
+                    std::unique_lock<std::mutex> lk(gateMu);
+                    gateCv.wait_for(lk, std::chrono::seconds(2), [&]() { return entered; });
+                }
+
+                ImRawEvent secondFlash = firstFlash;
+                secondFlash.timestampMs = wallNowMs + 2200;
+                auto secondIng = agg.ingest(secondFlash);
+                CHECK(secondIng.accepted && !secondIng.shouldPopup &&
+                          !agg.requestUiaProbeAsync(secondIng.conversationId, 52200),
+                      "overlap-fallback 9q-3 second flash is throttled and uses honest fallback");
+                auto fallbackUpdates = agg.pollUiaUpdates();
+                auto sFallback = agg.snapshot();
+                CHECK(fallbackUpdates.size() == 1 && fallbackUpdates[0] == secondIng.conversationId &&
+                          sFallback.conversations.size() == 1 && sFallback.totalUnread == 2 &&
+                          sFallback.conversations[0].pendingFlashCount == 1,
+                      "overlap-fallback 9q-3 fallback notifies and keeps pending/fallback unread");
+
+                {
+                    std::lock_guard<std::mutex> lk(gateMu);
+                    release = true;
+                }
+                gateCv.notify_all();
+                std::vector<std::wstring> verifiedUpdates;
+                for (int i = 0; i < 200; ++i) {
+                    verifiedUpdates = agg.pollUiaUpdates();
+                    if (!verifiedUpdates.empty()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                auto sVerified = agg.snapshot();
+                CHECK(verifiedUpdates.size() == 1 && verifiedUpdates[0] == firstIng.conversationId &&
+                          sVerified.conversations.size() == 1 && sVerified.totalUnread == 2 &&
+                          sVerified.conversations[0].unreadCount == 2 &&
+                          sVerified.conversations[0].lastObservedUiaUnread == 2 &&
+                          sVerified.conversations[0].pendingFlashCount == 0 &&
+                          sVerified.conversations[0].body == L"好",
+                      "overlap-fallback 9q-3 verified unread=2 absorbs fallback placeholder instead of counting 3");
+                agg.stopWorker();
+            }
+
+            // 9q-4: 重叠回退后的首探权威值尚未追平回退消息（unread=1）时保留已通知的回退占位，
+            // 后续观测 1（同一回退）不得重复累加，升到 2 时才补 +1。
+            {
+                std::mutex gateMu;
+                std::condition_variable gateCv;
+                bool entered = false;
+                bool release = false;
+                ImAggregator agg([&](const UiaProbeRequest&) -> UiaProbeResult {
+                    {
+                        std::unique_lock<std::mutex> lk(gateMu);
+                        entered = true;
+                        gateCv.notify_all();
+                        gateCv.wait(lk, [&]() { return release; });
+                    }
+                    UiaProbeResult r;
+                    r.status = UiaStatus::Ok;
+                    r.hasVerifiedBody = true;
+                    r.sender = L"好友D";
+                    r.body = L"好";
+                    r.sessionKey = L"wxid_d";
+                    r.unreadCount = 1;
+                    return r;
+                });
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.uiaThrottleMs = 5000;
+                cfg.dedupeWindowSeconds = 60;
+                agg.configure(cfg);
+
+                ImRawEvent firstFlash;
+                firstFlash.platform = ImPlatform::WeChat;
+                firstFlash.appId = L"Weixin.exe";
+                firstFlash.windowTitle = L"微信";
+                firstFlash.windowHandle = 0x9a04;
+                firstFlash.timestampMs = wallNowMs;
+                auto firstIng = agg.ingest(firstFlash);
+                CHECK(agg.requestUiaProbeAsync(firstIng.conversationId, 50000),
+                      "overlap-fallback 9q-4 first flash probe queued");
+                {
+                    std::unique_lock<std::mutex> lk(gateMu);
+                    gateCv.wait_for(lk, std::chrono::seconds(2), [&]() { return entered; });
+                }
+                ImRawEvent secondFlash = firstFlash;
+                secondFlash.timestampMs = wallNowMs + 2200;
+                auto secondIng = agg.ingest(secondFlash);
+                CHECK(!agg.requestUiaProbeAsync(secondIng.conversationId, 52200) &&
+                          agg.pollUiaUpdates().size() == 1,
+                      "overlap-fallback 9q-4 second flash triggers generic fallback");
+                {
+                    std::lock_guard<std::mutex> lk(gateMu);
+                    release = true;
+                }
+                gateCv.notify_all();
+                std::vector<std::wstring> verifiedUpdates;
+                for (int i = 0; i < 200; ++i) {
+                    verifiedUpdates = agg.pollUiaUpdates();
+                    if (!verifiedUpdates.empty()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                auto s1 = agg.snapshot();
+                CHECK(verifiedUpdates.size() == 1 && s1.conversations.size() == 1 && s1.totalUnread == 2 &&
+                          s1.conversations[0].unreadCount == 2 &&
+                          s1.conversations[0].lastObservedUiaUnread == 1 &&
+                          s1.conversations[0].fallbackFlashCount == 1,
+                      "overlap-fallback 9q-4 stale authoritative unread=1 keeps already-notified fallback count=2");
+
+                ImRawEvent sameCountPoll;
+                sameCountPoll.platform = ImPlatform::WeChat;
+                sameCountPoll.appId = L"Weixin.exe";
+                sameCountPoll.windowTitle = L"微信";
+                sameCountPoll.sender = L"好友D";
+                sameCountPoll.toastBody = L"好";
+                sameCountPoll.sessionKey = L"wxid_d";
+                sameCountPoll.observedUnread = 2;
+                sameCountPoll.timestampMs = wallNowMs + 5000;
+                sameCountPoll.windowHandle = 0x9a04;
+                auto sameIng = agg.ingest(sameCountPoll);
+                CHECK(sameIng.accepted && !sameIng.shouldPopup && agg.snapshot().totalUnread == 2,
+                      "overlap-fallback 9q-4 subsequent observed=2 does not double-count the fallback message");
+
+                sameCountPoll.observedUnread = 3;
+                sameCountPoll.timestampMs = wallNowMs + 6000;
+                auto nextIng = agg.ingest(sameCountPoll);
+                CHECK(nextIng.accepted && nextIng.shouldPopup && agg.snapshot().totalUnread == 3,
+                      "overlap-fallback 9q-4 next real increment 2->3 adds exactly one unread");
+                agg.stopWorker();
+            }
+
+            // 9q-5: 两个同名但不同 wxid 的已确认联系人存在时，无 key 的 Toast 不得被猜测性并入任一会话。
+            {
+                ImAggregator agg;
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.dedupeWindowSeconds = 60;
+                agg.configure(cfg);
+                ImRawEvent first;
+                first.platform = ImPlatform::WeChat;
+                first.appId = L"Weixin.exe";
+                first.windowTitle = L"微信";
+                first.sender = L"小明";
+                first.sessionKey = L"wxid_same_name_a";
+                first.toastBody = L"甲消息";
+                first.observedUnread = 1;
+                first.timestampMs = wallNowMs;
+                auto a = agg.ingest(first);
+                ImRawEvent second = first;
+                second.sessionKey = L"wxid_same_name_b";
+                second.toastBody = L"乙消息";
+                second.timestampMs = wallNowMs + 1000;
+                auto b = agg.ingest(second);
+                ImRawEvent keyless = first;
+                keyless.sessionKey.clear();
+                keyless.observedUnread = 0;
+                keyless.toastBody = L"新Toast";
+                keyless.timestampMs = wallNowMs + 2000;
+                auto c = agg.ingest(keyless);
+                auto snap = agg.snapshot();
+                auto ca = agg.findConversation(a.conversationId);
+                auto cb = agg.findConversation(b.conversationId);
+                CHECK(c.accepted && c.conversationId != a.conversationId && c.conversationId != b.conversationId &&
+                          ca.has_value() && ca->body == L"甲消息" && ca->unreadCount == 1 && ca->sessionKey == L"wxid_same_name_a" &&
+                          cb.has_value() && cb->body == L"乙消息" && cb->unreadCount == 1 && cb->sessionKey == L"wxid_same_name_b" &&
+                          snap.conversations.size() == 3 && snap.totalUnread == 3,
+                      "ambiguous keyless Toast is not merged into either same-name keyed contact");
+            }
+
+            // 9q-6: 唯一无 key Toast 与闪烁验证结果对齐：同一条消息不重复弹窗，随后同文未读上升并入原 Toast 卡。
+            {
+                ImAggregator agg;
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.dedupeWindowSeconds = 8;
+                agg.configure(cfg);
+                ImRawEvent toast;
+                toast.platform = ImPlatform::WeChat;
+                toast.appId = L"Weixin.exe";
+                toast.windowTitle = L"微信";
+                toast.sender = L"好友E";
+                toast.toastBody = L"好";
+                toast.timestampMs = wallNowMs;
+                toast.windowHandle = 0x9a06;
+                auto ti = agg.ingest(toast);
+
+                ImRawEvent flash = toast;
+                flash.sender.clear();
+                flash.toastBody.clear();
+                flash.timestampMs = wallNowMs + 3000;
+                auto fi1 = agg.ingest(flash);
+                UiaProbeResult r1;
+                r1.status = UiaStatus::Ok;
+                r1.hasVerifiedBody = true;
+                r1.sender = L"好友E";
+                r1.body = L"好";
+                r1.sessionKey = L"wxid_e";
+                r1.unreadCount = 1;
+                CHECK(ti.accepted && ti.shouldPopup && fi1.accepted && !fi1.shouldPopup &&
+                          !agg.applyUiaResult(fi1.conversationId, fi1.generation, r1),
+                      "unique keyless Toast deduplicates matching flash verification");
+                auto s1 = agg.snapshot();
+                CHECK(s1.conversations.size() == 1 && s1.totalUnread == 1 &&
+                          s1.conversations[0].id == ti.conversationId,
+                      "Toast + matching flash keeps one card and one unread");
+
+                flash.timestampMs = wallNowMs + 6000;
+                auto fi2 = agg.ingest(flash);
+                UiaProbeResult r2 = r1;
+                r2.unreadCount = 2;
+                CHECK(fi2.accepted && agg.applyUiaResult(fi2.conversationId, fi2.generation, r2),
+                      "subsequent same-body flash unread 1->2 notifies through Toast card");
+                auto s2 = agg.snapshot();
+                CHECK(s2.conversations.size() == 1 && s2.totalUnread == 2 &&
+                          s2.conversations[0].id == ti.conversationId &&
+                          s2.conversations[0].unreadCount == 2 &&
+                          s2.conversations[0].sessionKey == L"wxid_e" &&
+                          s2.conversations[0].body == L"好",
+                      "same-body flash merges into unique Toast target and credits exactly +1");
+            }
+
+            // 9r. 复核追加：poll 已确认后新 Toast 的本地增量与下一次 poll 对账；重叠闪烁回退与 keyed 卡合并。
+            {
+                auto makeOk = [](const wchar_t* sender, const wchar_t* body, const wchar_t* key, uint32_t unread) {
+                    UiaProbeResult r;
+                    r.status = UiaStatus::Ok;
+                    r.hasVerifiedBody = true;
+                    r.sender = sender;
+                    r.body = body;
+                    r.sessionKey = key;
+                    r.unreadCount = unread;
+                    return r;
+                };
+
+                // 9r-1: poll 已确认 收到/1 → 无 key Toast 新消息（本地 unread=2, lastObs=1）
+                // → poll 确认 新消息/2：不得重复弹窗或累加到 3；真正新增到 3 时仍须通知。
+                {
+                    std::mutex pollMu;
+                    UiaProbeResult pollResult;
+                    pollResult.status = UiaStatus::Empty;
+                    pollResult.hasSessionSnapshot = true;
+                    std::atomic<int> pollCalls{0};
+                    ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                        if (req.conversationId.starts_with(L"poll:")) {
+                            ++pollCalls;
+                            std::lock_guard<std::mutex> lk(pollMu);
+                            return pollResult;
+                        }
+                        UiaProbeResult r;
+                        r.status = UiaStatus::Unavailable;
+                        return r;
+                    });
+                    agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                        return {ActiveImWindow{ImPlatform::WeChat, 0x9b01, L"微信"}};
+                    });
+                    ImConfig cfg;
+                    cfg.enabled = true;
+                    cfg.wechat = true;
+                    cfg.uiaReadBody = true;
+                    cfg.uiaThrottleMs = 100;
+                    cfg.dedupeWindowSeconds = 60;
+                    agg.configure(cfg);
+                    auto waitPoll = [&](int target) {
+                        for (int i = 0; i < 300 && pollCalls.load() < target; ++i) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    };
+                    agg.pollActiveWindows(1000);
+                    waitPoll(1);
+                    CHECK(agg.pollUiaUpdates().empty(), "poll-toast-poll 9r-1 empty baseline seeded");
+
+                    {
+                        std::lock_guard<std::mutex> lk(pollMu);
+                        pollResult = UiaProbeResult{};
+                        pollResult.status = UiaStatus::Ok;
+                        pollResult.hasVerifiedBody = true;
+                        pollResult.hasSessionSnapshot = true;
+                        pollResult.observedSessions = {{L"wxid_b", L"好友B", L"收到", 1}};
+                    }
+                    agg.pollActiveWindows(5000);
+                    waitPoll(2);
+                    std::vector<std::wstring> firstUpdates;
+                    for (int i = 0; i < 200; ++i) {
+                        firstUpdates = agg.pollUiaUpdates();
+                        if (!firstUpdates.empty()) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    CHECK(firstUpdates.size() == 1 && firstUpdates[0] == L"wechat:wxid_b" &&
+                              agg.snapshot().totalUnread == 1,
+                          "poll-toast-poll 9r-1 initial poll confirms unread=1");
+
+                    ImRawEvent toast;
+                    toast.platform = ImPlatform::WeChat;
+                    toast.appId = L"Weixin.exe";
+                    toast.windowTitle = L"微信";
+                    toast.sender = L"好友B";
+                    toast.toastBody = L"新消息";
+                    toast.timestampMs = wallNowMs + 1000;
+                    toast.windowHandle = 0x9b01;
+                    auto ti = agg.ingest(toast);
+                    auto sToast = agg.snapshot();
+                    CHECK(ti.accepted && !ti.deduplicated && ti.shouldPopup && ti.conversationId == L"wechat:wxid_b" &&
+                              sToast.conversations.size() == 1 && sToast.totalUnread == 2 &&
+                              sToast.conversations[0].lastObservedUiaUnread == 1 &&
+                              sToast.conversations[0].pendingLocalUnread == 1,
+                          "poll-toast-poll 9r-1 new Toast adds one local pending unread to keyed card");
+
+                    {
+                        std::lock_guard<std::mutex> lk(pollMu);
+                        pollResult.observedSessions = {{L"wxid_b", L"好友B", L"新消息", 2}};
+                    }
+                    agg.pollActiveWindows(9000);
+                    waitPoll(3);
+                    std::vector<std::wstring> confirmUpdates;
+                    for (int i = 0; i < 200; ++i) {
+                        auto got = agg.pollUiaUpdates();
+                        confirmUpdates.insert(confirmUpdates.end(), got.begin(), got.end());
+                        auto snapNow = agg.snapshot();
+                        if (snapNow.conversations.size() == 1 &&
+                            snapNow.conversations[0].lastObservedUiaUnread == 2) {
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    auto sConfirmed = agg.snapshot();
+                    CHECK(confirmUpdates.empty() && sConfirmed.conversations.size() == 1 &&
+                              sConfirmed.totalUnread == 2 && sConfirmed.conversations[0].unreadCount == 2 &&
+                              sConfirmed.conversations[0].lastObservedUiaUnread == 2 &&
+                              sConfirmed.conversations[0].pendingLocalUnread == 0,
+                          "poll-toast-poll 9r-1 poll confirming Toast batch does not popup or add unread again");
+
+                    {
+                        std::lock_guard<std::mutex> lk(pollMu);
+                        pollResult.observedSessions = {{L"wxid_b", L"好友B", L"新消息", 3}};
+                    }
+                    agg.pollActiveWindows(13000);
+                    waitPoll(4);
+                    std::vector<std::wstring> newUpdates;
+                    for (int i = 0; i < 200; ++i) {
+                        newUpdates = agg.pollUiaUpdates();
+                        if (!newUpdates.empty()) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    auto sNew = agg.snapshot();
+                    CHECK(newUpdates.size() == 1 && newUpdates[0] == L"wechat:wxid_b" &&
+                              sNew.conversations.size() == 1 && sNew.totalUnread == 3 &&
+                              sNew.conversations[0].unreadCount == 3 &&
+                              sNew.conversations[0].lastObservedUiaUnread == 3,
+                          "poll-toast-poll 9r-1 genuine next unread=3 still notifies and reaches total=3");
+                    agg.stopWorker();
+                }
+
+                // 9r-2: poll 已有 keyed 卡 unread=1，三个真实新消息闪烁；gen1/gen2 验证 unread=3，gen3 节流回退。
+                // 合并后必须只留 keyed 单卡 unread=3，不能残留 fallback 幽灵占位。
+                {
+                    std::mutex pollMu;
+                    UiaProbeResult pollResult;
+                    pollResult.status = UiaStatus::Empty;
+                    pollResult.hasSessionSnapshot = true;
+                    std::atomic<int> pollCalls{0};
+                    std::atomic<int> flashCalls{0};
+                    std::mutex gateMu;
+                    std::condition_variable gateCv;
+                    bool entered = false;
+                    bool release = false;
+                    ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                        if (req.conversationId.starts_with(L"poll:")) {
+                            ++pollCalls;
+                            std::lock_guard<std::mutex> lk(pollMu);
+                            return pollResult;
+                        }
+                        ++flashCalls;
+                        {
+                            std::unique_lock<std::mutex> lk(gateMu);
+                            entered = true;
+                            gateCv.notify_all();
+                            gateCv.wait(lk, [&]() { return release; });
+                        }
+                        return makeOk(L"好友P", L"新消息", L"wxid_p", 3);
+                    });
+                    agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                        return {ActiveImWindow{ImPlatform::WeChat, 0x9b02, L"微信"}};
+                    });
+                    ImConfig cfg;
+                    cfg.enabled = true;
+                    cfg.wechat = true;
+                    cfg.uiaReadBody = true;
+                    cfg.uiaThrottleMs = 200;
+                    cfg.dedupeWindowSeconds = 60;
+                    agg.configure(cfg);
+                    agg.pollActiveWindows(1000);
+                    for (int i = 0; i < 300 && pollCalls.load() < 1; ++i) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    (void)agg.pollUiaUpdates();
+                    {
+                        std::lock_guard<std::mutex> lk(pollMu);
+                        pollResult = UiaProbeResult{};
+                        pollResult.status = UiaStatus::Ok;
+                        pollResult.hasVerifiedBody = true;
+                        pollResult.hasSessionSnapshot = true;
+                        pollResult.observedSessions = {{L"wxid_p", L"好友P", L"旧消息", 1}};
+                    }
+                    agg.pollActiveWindows(5000);
+                    for (int i = 0; i < 300 && pollCalls.load() < 2; ++i) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    std::vector<std::wstring> pu;
+                    for (int i = 0; i < 200; ++i) {
+                        pu = agg.pollUiaUpdates();
+                        if (!pu.empty()) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    CHECK(pu.size() == 1 && agg.snapshot().conversations.size() == 1 &&
+                              agg.snapshot().totalUnread == 1,
+                          "merge-fallback 9r-2 poll seeds keyed card unread=1");
+
+                    ImRawEvent flash;
+                    flash.platform = ImPlatform::WeChat;
+                    flash.appId = L"Weixin.exe";
+                    flash.windowTitle = L"微信";
+                    flash.windowHandle = 0x9b02;
+                    flash.timestampMs = wallNowMs;
+                    auto f1 = agg.ingest(flash);
+                    CHECK(agg.requestUiaProbeAsync(f1.conversationId, 10000),
+                          "merge-fallback 9r-2 gen1 queued");
+                    {
+                        std::unique_lock<std::mutex> lk(gateMu);
+                        gateCv.wait_for(lk, std::chrono::seconds(2), [&]() { return entered; });
+                    }
+                    flash.timestampMs = wallNowMs + 2000;
+                    auto f2 = agg.ingest(flash);
+                    CHECK(agg.requestUiaProbeAsync(f2.conversationId, 10500),
+                          "merge-fallback 9r-2 gen2 queued");
+                    flash.timestampMs = wallNowMs + 4000;
+                    auto f3 = agg.ingest(flash);
+                    CHECK(!agg.requestUiaProbeAsync(f3.conversationId, 10600),
+                          "merge-fallback 9r-2 gen3 throttled to honest fallback");
+                    auto fallbackUpdates = agg.pollUiaUpdates();
+                    auto sFallback = agg.snapshot();
+                    CHECK(fallbackUpdates.size() == 1 && sFallback.conversations.size() == 2 &&
+                              sFallback.totalUnread == 4,
+                          "merge-fallback 9r-2 fallback notifies while keyed target and placeholder coexist");
+                    {
+                        std::lock_guard<std::mutex> lk(gateMu);
+                        release = true;
+                    }
+                    gateCv.notify_all();
+                    std::vector<std::wstring> drained;
+                    for (int i = 0; i < 400; ++i) {
+                        auto got = agg.pollUiaUpdates();
+                        drained.insert(drained.end(), got.begin(), got.end());
+                        auto snapNow = agg.snapshot();
+                        bool anyPending = std::any_of(snapNow.conversations.begin(), snapNow.conversations.end(),
+                                                      [](const ImConversation& c) { return c.pendingFlashCount > 0; });
+                        if (flashCalls.load() >= 2 && !anyPending) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                            auto tail = agg.pollUiaUpdates();
+                            drained.insert(drained.end(), tail.begin(), tail.end());
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    auto sFinal = agg.snapshot();
+                    CHECK(flashCalls.load() == 2 && sFinal.conversations.size() == 1 &&
+                              sFinal.conversations[0].id == L"wechat:wxid_p" &&
+                              sFinal.conversations[0].body == L"新消息" &&
+                              sFinal.conversations[0].pendingFlashCount == 0 &&
+                              sFinal.conversations[0].fallbackFlashCount == 0 &&
+                              sFinal.conversations[0].unreadCount == 3 && sFinal.totalUnread == 3 &&
+                              sFinal.conversations[0].lastObservedUiaUnread == 3,
+                          "merge-fallback 9r-2 keyed target absorbs fallback placeholder and ends as one card unread=3");
+                    agg.stopWorker();
+                }
+
+                // 9r-3: 无 keyed 目标的三重叠闪烁：gen3 回退后 gen1/gen2 权威依次为 1、2，
+                // 在权威追平 3 前必须保留已通知的回退未读（unread=3, lastObs=2, fallback=1）。
+                {
+                    std::atomic<int> calls{0};
+                    std::mutex gateMu;
+                    std::condition_variable gateCv;
+                    bool entered = false;
+                    bool release = false;
+                    ImAggregator agg([&](const UiaProbeRequest&) -> UiaProbeResult {
+                        const int n = ++calls;
+                        {
+                            std::unique_lock<std::mutex> lk(gateMu);
+                            entered = true;
+                            gateCv.notify_all();
+                            gateCv.wait(lk, [&]() { return release; });
+                        }
+                        return makeOk(L"好友F", L"同文", L"wxid_f", n == 1 ? 1u : 2u);
+                    });
+                    ImConfig cfg;
+                    cfg.enabled = true;
+                    cfg.wechat = true;
+                    cfg.uiaReadBody = true;
+                    cfg.uiaThrottleMs = 200;
+                    cfg.dedupeWindowSeconds = 60;
+                    agg.configure(cfg);
+                    ImRawEvent flash;
+                    flash.platform = ImPlatform::WeChat;
+                    flash.appId = L"Weixin.exe";
+                    flash.windowTitle = L"微信";
+                    flash.windowHandle = 0x9b03;
+                    flash.timestampMs = wallNowMs;
+                    auto f1 = agg.ingest(flash);
+                    CHECK(agg.requestUiaProbeAsync(f1.conversationId, 10000),
+                          "fallback-residual 9r-3 gen1 queued");
+                    {
+                        std::unique_lock<std::mutex> lk(gateMu);
+                        gateCv.wait_for(lk, std::chrono::seconds(2), [&]() { return entered; });
+                    }
+                    flash.timestampMs = wallNowMs + 2000;
+                    auto f2 = agg.ingest(flash);
+                    CHECK(agg.requestUiaProbeAsync(f2.conversationId, 10500),
+                          "fallback-residual 9r-3 gen2 queued");
+                    flash.timestampMs = wallNowMs + 4000;
+                    auto f3 = agg.ingest(flash);
+                    CHECK(!agg.requestUiaProbeAsync(f3.conversationId, 10600),
+                          "fallback-residual 9r-3 gen3 throttled to honest fallback");
+                    CHECK(agg.pollUiaUpdates().size() == 1, "fallback-residual 9r-3 fallback update emitted");
+                    {
+                        std::lock_guard<std::mutex> lk(gateMu);
+                        release = true;
+                    }
+                    gateCv.notify_all();
+                    std::vector<std::wstring> drained;
+                    for (int i = 0; i < 400; ++i) {
+                        auto got = agg.pollUiaUpdates();
+                        drained.insert(drained.end(), got.begin(), got.end());
+                        auto snapNow = agg.snapshot();
+                        if (calls.load() >= 2 && !snapNow.conversations.empty() &&
+                            snapNow.conversations[0].pendingFlashCount == 0) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                            auto tail = agg.pollUiaUpdates();
+                            drained.insert(drained.end(), tail.begin(), tail.end());
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    auto sFinal = agg.snapshot();
+                    CHECK(calls.load() == 2 && sFinal.conversations.size() == 1 &&
+                              sFinal.totalUnread == 3 && sFinal.conversations[0].unreadCount == 3 &&
+                              sFinal.conversations[0].lastObservedUiaUnread == 2 &&
+                              sFinal.conversations[0].pendingFlashCount == 0 &&
+                              sFinal.conversations[0].fallbackFlashCount == 1,
+                          "fallback-residual 9r-3 unread=1,2 results retain already-notified fallback until authority reaches 3");
+                    agg.stopWorker();
+                }
             }
         }
     }

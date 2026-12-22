@@ -141,6 +141,11 @@ inline bool isMutedMarkerLine(std::wstring_view line) {
            low == L"notifications muted" || low == L"mute notifications";
 }
 
+inline bool isAmbiguousShortMuteMarker(std::wstring_view line) {
+    const std::wstring low = normalizeForMatch(line);
+    return low == L"静音" || low == L"dnd";
+}
+
 inline bool isPersonalMentionLine(std::wstring_view line) {
     const std::wstring low = normalizeForMatch(line);
     if (low.empty()) {
@@ -492,24 +497,39 @@ inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
         std::vector<std::wstring> explicitBodyParts;
         for (const auto& ch : children) {
             const std::wstring name = trimWs(ch.name);
-            if (name.empty()) {
-                continue;
-            }
             const std::wstring aidLow = toLowerAsciiAndWide(ch.automationId);
             const std::wstring clsLow = toLowerAsciiAndWide(ch.className);
             const auto hasRoleToken = [&](std::wstring_view tok) {
                 return aidLow.find(tok) != std::wstring::npos || clsLow.find(tok) != std::wstring::npos;
             };
 
+            const bool isMuteRole =
+                hasRoleToken(L"mute") || hasRoleToken(L"dnd") || hasRoleToken(L"disturb");
+            const bool isUnreadRole =
+                hasRoleToken(L"unread") || hasRoleToken(L"badge") || hasRoleToken(L"count");
             const bool isMetadataRole =
                 (ch.controlType == kUiaImageControlType || ch.controlType == kUiaButtonControlType) ||
-                hasRoleToken(L"mute") || hasRoleToken(L"dnd") || hasRoleToken(L"disturb") ||
-                hasRoleToken(L"unread") || hasRoleToken(L"badge") || hasRoleToken(L"count") ||
+                isMuteRole || isUnreadRole ||
                 hasRoleToken(L"time") || hasRoleToken(L"pin") || hasRoleToken(L"top") ||
                 hasRoleToken(L"status") || hasRoleToken(L"icon") || hasRoleToken(L"mention") ||
                 hasRoleToken(L"at_flag");
             if (isMetadataRole) {
-                row.metadataLabels.push_back(name);
+                // 图标/徽章控件经常只暴露角色而 Name 为空，或未读徽章只暴露裸数字；
+                // 角色已经明确时按语义归一化，避免把明确未读/静音控件当成不可识别元数据丢弃。
+                if (isMuteRole) {
+                    row.metadataLabels.emplace_back(L"消息免打扰");
+                }
+                if (!name.empty()) {
+                    if (isUnreadRole && !parseUnreadCount(name).has_value() &&
+                        parseUnreadCount(name + L"条未读").has_value()) {
+                        row.metadataLabels.push_back(name + L"条未读");
+                    } else {
+                        row.metadataLabels.push_back(name);
+                    }
+                }
+                continue;
+            }
+            if (name.empty()) {
                 continue;
             }
 
@@ -655,9 +675,42 @@ inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
 
     if (timestampIdx != std::wstring::npos) {
         // 有明确时间戳边界：仅时间戳之前的行可作为头部元数据，时间戳之后的所有行一律视为聊天正文
+        bool hasAllMentionHint = false;
+        {
+            for (size_t i = timestampIdx + 1; i < lines.size(); ++i) {
+                if (detectAllMentionInPreview(lines[i])) {
+                    hasAllMentionHint = true;
+                    break;
+                }
+            }
+        }
+        bool demotedBodyBeforeTimestamp = false;
         for (size_t i = 1; i < timestampIdx; ++i) {
             const auto& ln = lines[i];
-            if (isMutedMarkerLine(ln) || isPersonalMentionLine(ln) || isAllMentionLine(ln) ||
+            if (isMutedMarkerLine(ln)) {
+                // 叶子 Name 没有角色信息：明确的免打扰短语可直接信任；短词“静音/DND”
+                // 即使后文出现个人 @我 也不能升级为元数据，否则普通好友正文会被吞。
+                // 明确未读计数/复合徽章（含 HelpText/ItemStatus 来源）或全体提及头可作补充证据。
+                const bool explicitBadgeMetadata = std::any_of(
+                    row.metadataLabels.begin(), row.metadataLabels.end(),
+                    [](const std::wstring& label) {
+                        auto count = parseUnreadCount(label);
+                        return count.has_value() && *count > 0;
+                    });
+                const bool ambiguousShort = isAmbiguousShortMuteMarker(ln);
+                const bool trustedMuteMetadata =
+                    (!ambiguousShort && (isMutedMarkerLine(ln) || explicitBadgeMetadata)) ||
+                    (ambiguousShort &&
+                     (seenUnread || !timestampUnreadPrefix.empty() || hasAllMentionHint));
+                if (trustedMuteMetadata) {
+                    row.metadataLabels.push_back(ln);
+                } else {
+                    bodyParts.push_back(ln);
+                    demotedBodyBeforeTimestamp = true;
+                }
+                continue;
+            }
+            if (isPersonalMentionLine(ln) || isAllMentionLine(ln) ||
                 parseUnreadCount(ln).has_value()) {
                 row.metadataLabels.push_back(ln);
                 continue;
@@ -669,6 +722,9 @@ inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
         }
         if (!timestampUnreadPrefix.empty()) {
             row.metadataLabels.push_back(timestampUnreadPrefix);
+        }
+        if (demotedBodyBeforeTimestamp) {
+            bodyParts.push_back(lines[timestampIdx]);
         }
         for (size_t i = timestampIdx + 1; i < lines.size(); ++i) {
             bodyParts.push_back(lines[i]);

@@ -127,10 +127,12 @@ struct ImConversation {
     bool pendingFlashVerification = false;
     bool flashCreatedPlaceholder = false;
     int pendingFlashCount = 0;
+    int fallbackFlashCount = 0;
     std::vector<uint64_t> pendingFlashGenerations;
     uint64_t lastDeliveredUiaGeneration = 0;
     uint64_t generation = 0;
     uint32_t lastObservedUiaUnread = 0;
+    uint32_t pendingLocalUnread = 0;
 };
 
 struct IngestResult {

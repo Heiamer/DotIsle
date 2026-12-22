@@ -1560,29 +1560,49 @@ static bool sameSessionIdentity(std::wstring_view keyA,
     return !senderA.empty() && !senderB.empty() && toLowerCopy(senderA) == toLowerCopy(senderB);
 }
 
+static bool sameSenderName(std::wstring_view a, std::wstring_view b) {
+    return !a.empty() && !b.empty() && toLowerCopy(a) == toLowerCopy(b);
+}
+
 static bool matchesNotifiedMessage(const ImConversation& conv,
                                    ImPlatform platform,
                                    std::wstring_view sessionKey,
                                    std::wstring_view sender,
                                    std::wstring_view body,
-                                   uint32_t observedUnread = 0) {
+                                   uint32_t observedUnread = 0,
+                                   bool allowUniqueKeylessToastBridge = false) {
     if (conv.platform != platform || conv.bodySource == BodySource::None || body.empty() || conv.body != body) {
         return false;
     }
-    if (!sameSessionIdentity(conv.sessionKey, conv.sender, sessionKey, sender)) {
+    bool sameIdentity = sameSessionIdentity(conv.sessionKey, conv.sender, sessionKey, sender);
+    if (!sameIdentity && allowUniqueKeylessToastBridge && conv.sessionKey.empty() &&
+        conv.bodySource == BodySource::Toast && !sessionKey.empty() &&
+        sameSenderName(conv.sender, sender)) {
+        sameIdentity = true;
+    }
+    if (!sameIdentity) {
         return false;
+    }
+    const uint64_t effectiveSum = static_cast<uint64_t>(conv.lastObservedUiaUnread) +
+                                  conv.pendingLocalUnread +
+                                  static_cast<uint64_t>(std::max(0, conv.fallbackFlashCount));
+    uint32_t effectiveObserved = static_cast<uint32_t>(std::min<uint64_t>(effectiveSum, 999));
+    if (effectiveObserved == 0 && conv.bodySource == BodySource::Toast && conv.unreadCount > 0) {
+        // Toast 来源的 observedUnread 未知，但本地已按每条 +1 计账；用已计未读作为有效基线，
+        // 让随后确认同一条消息的 UIA 结果按重复处理，而不是再次累加。
+        effectiveObserved = static_cast<uint32_t>(std::min(conv.unreadCount, 999));
     }
     // 已读/清零后进入新未读周期，不得再按旧记录判重
     if (conv.unreadCount == 0 && observedUnread > 0) {
         return false;
     }
     // 未读数上升（同人同文收到新未读）不算重复
-    if (observedUnread > 0 && observedUnread > conv.lastObservedUiaUnread) {
+    if (observedUnread > 0 && observedUnread > effectiveObserved) {
         return false;
     }
     // 权威未读数回落（用户部分已读，observed < lastObserved）不得当作同代重复直接吞掉，
     // 必须交给后续对账/合并分支同步下调 unreadCount、lastObservedUiaUnread 与去重/poll 基线。
-    if (observedUnread > 0 && conv.lastObservedUiaUnread > 0 && observedUnread < conv.lastObservedUiaUnread) {
+    if (observedUnread > 0 && effectiveObserved > 0 && observedUnread < effectiveObserved) {
         return false;
     }
     return true;
@@ -1642,15 +1662,41 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
     const std::wstring cleanSessionKey = sanitizeText(event.sessionKey, 160);
     std::wstring convId =
         std::wstring(platformKey(platform)) + L":" + toLowerCopy(!cleanSessionKey.empty() ? cleanSessionKey : sender);
-    // 若该会话此前由闪烁占位创建（如 wechat:微信）并在 UIA 校验后绑定了稳定 sessionKey，
-    // 后续后台 poll 按同一 sessionKey 到达时直接复用既有会话，避免拆分为两个会话或重复计未读。
-    if (!cleanSessionKey.empty() && findConversationLocked(convId) == nullptr) {
-        const std::wstring lowerKey = toLowerCopy(cleanSessionKey);
-        for (const auto& c : conversations_) {
-            if (c.platform == platform && !c.sessionKey.empty() && toLowerCopy(c.sessionKey) == lowerKey) {
-                convId = c.id;
-                break;
+    // 若该会话此前由无 key 的 Toast/闪烁占位创建，或由闪烁占位在 UIA 校验后绑定了稳定 sessionKey，
+    // 后续事件按稳定 key 复用；缺 key 的桥接只接受唯一同名候选，避免误合并同名不同联系人。
+    if (findConversationLocked(convId) == nullptr) {
+        const ImConversation* match = nullptr;
+        if (!cleanSessionKey.empty()) {
+            for (const auto& c : conversations_) {
+                if (c.platform == platform && !c.sessionKey.empty() &&
+                    toLowerCopy(c.sessionKey) == toLowerCopy(cleanSessionKey)) {
+                    match = &c;
+                    break;
+                }
             }
+            if (match == nullptr) {
+                for (const auto& c : conversations_) {
+                    if (c.platform == platform && c.sessionKey.empty() && sameSenderName(c.sender, sender)) {
+                        match = &c;
+                        break;
+                    }
+                }
+            }
+        } else {
+            const ImConversation* uniqueKeyedMatch = nullptr;
+            int keyedMatchCount = 0;
+            for (const auto& c : conversations_) {
+                if (c.platform == platform && !c.sessionKey.empty() && sameSenderName(c.sender, sender)) {
+                    uniqueKeyedMatch = &c;
+                    ++keyedMatchCount;
+                }
+            }
+            if (keyedMatchCount == 1) {
+                match = uniqueKeyedMatch;
+            }
+        }
+        if (match != nullptr) {
+            convId = match->id;
         }
     }
 
@@ -1724,6 +1770,7 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
                                       ? std::min<int>(static_cast<int>(event.observedUnread), 999)
                                       : 1);
         conv.lastObservedUiaUnread = event.observedUnread;
+        conv.pendingLocalUnread = (!deferWeChatFlash && event.observedUnread == 0) ? 1u : 0u;
         conv.lastTimestampMs = event.timestampMs;
         conv.appId = cleanAppId.empty() ? std::wstring(platformDisplayName(platform)) : cleanAppId;
         conv.windowHandle = event.windowHandle;
@@ -1737,18 +1784,26 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         conv.generation = gen;
         conversations_.push_back(std::move(conv));
     } else {
+        const uint64_t effectiveSum = static_cast<uint64_t>(existing->lastObservedUiaUnread) +
+                                      existing->pendingLocalUnread +
+                                      static_cast<uint64_t>(std::max(0, existing->fallbackFlashCount));
+        uint32_t effectiveObservedBefore = static_cast<uint32_t>(std::min<uint64_t>(effectiveSum, 999));
+        if (effectiveObservedBefore == 0 && existing->bodySource == BodySource::Toast &&
+            existing->unreadCount > 0) {
+            effectiveObservedBefore = static_cast<uint32_t>(std::min(existing->unreadCount, 999));
+        }
         // 同 key 仅改名同文且 observedUnread 未增加时，只刷新显示名，不累加未读也不触发误弹窗
         renameOnlyNoNewUnread =
             !cleanBody.empty() && existing->body == cleanBody &&
-            event.observedUnread > 0 && event.observedUnread <= existing->lastObservedUiaUnread;
+            event.observedUnread > 0 && event.observedUnread <= effectiveObservedBefore;
         int unreadDelta = 0;
         if (renameOnlyNoNewUnread) {
             unreadDelta = 0;
         } else if (event.observedUnread > 0) {
             // 权威未读数已知（observed > 0）：仅在相对既有观测值增加时按真实差值入账；
             // 同未读数仅正文/预览变化时 delta=0（不 fallback +1），待后续计数增加再补差。
-            if (event.observedUnread > existing->lastObservedUiaUnread) {
-                const uint32_t diff = event.observedUnread - existing->lastObservedUiaUnread;
+            if (event.observedUnread > effectiveObservedBefore) {
+                const uint32_t diff = event.observedUnread - effectiveObservedBefore;
                 unreadDelta = static_cast<int>(
                     (event.observedUnreadDelta > 0 && event.observedUnreadDelta < diff)
                         ? event.observedUnreadDelta
@@ -1762,11 +1817,16 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         }
         existing->unreadCount = std::min(existing->unreadCount + unreadDelta, 999);
         if (event.observedUnread > 0) {
-            if (event.observedUnread < existing->lastObservedUiaUnread &&
+            if (effectiveObservedBefore > 0 &&
+                event.observedUnread < effectiveObservedBefore &&
                 existing->unreadCount > static_cast<int>(event.observedUnread)) {
                 existing->unreadCount = static_cast<int>(event.observedUnread);
             }
             existing->lastObservedUiaUnread = event.observedUnread;
+            existing->pendingLocalUnread = 0;
+            existing->fallbackFlashCount = 0;
+        } else if (!deferWeChatFlash) {
+            existing->pendingLocalUnread = std::min<uint32_t>(existing->pendingLocalUnread + 1, 999);
         }
         if (!sender.empty()) {
             existing->sender = sender;
@@ -1884,10 +1944,15 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
 
             const bool hadPlaceholderIncrement =
                 wasTracked || (conv->bodySource == BodySource::None && conv->unreadCount > 0);
-            auto releasePlaceholderLocked = [&](ImConversation* placeholder) {
+            auto releasePlaceholderLocked = [&](ImConversation* placeholder, bool absorbFallback = false) {
                 if (!placeholder) return;
                 if (hadPlaceholderIncrement) {
                     placeholder->unreadCount = std::max(0, placeholder->unreadCount - 1);
+                }
+                if (absorbFallback && placeholder->fallbackFlashCount > 0) {
+                    const int absorbed = std::min(placeholder->unreadCount, placeholder->fallbackFlashCount);
+                    placeholder->unreadCount -= absorbed;
+                    placeholder->fallbackFlashCount = std::max(0, placeholder->fallbackFlashCount - absorbed);
                 }
                 if (placeholder->flashCreatedPlaceholder && placeholder->bodySource == BodySource::None &&
                     placeholder->unreadCount == 0 && placeholder->pendingFlashGenerations.empty()) {
@@ -1900,13 +1965,31 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
                 }
             };
 
+            // 缺 key 的 Toast 只能按唯一同名候选桥接；存在多个同名 wxid 时不猜测具体联系人。
+            std::wstring uniqueKeylessToastTargetId;
+            {
+                int keylessToastMatchCount = 0;
+                for (const auto& other : conversations_) {
+                    if (other.id != conv->id && other.platform == conv->platform &&
+                        other.sessionKey.empty() && other.bodySource == BodySource::Toast &&
+                        sameSenderName(other.sender, cleanSender)) {
+                        uniqueKeylessToastTargetId = other.id;
+                        ++keylessToastMatchCount;
+                    }
+                }
+                if (keylessToastMatchCount != 1) {
+                    uniqueKeylessToastTargetId.clear();
+                }
+            }
+
             // 跨通道去重（poll 先发、flash 后到）：若同平台已有会话通知过完全相同的 (sessionKey, sender, body)
             // 且属于同代未读（observed == lastObserved）或未知未读（observed == 0），仅归还当前闪烁占位，
             // 不再重复弹出提醒或重复计未读；权威未读回落（observed < lastObserved）则进入下方合并分支同步下调基线。
             const bool duplicatedByOtherConv = std::ranges::any_of(conversations_, [&](const ImConversation& other) {
                 return other.id != conv->id &&
                        matchesNotifiedMessage(
-                           other, conv->platform, cleanSessionKey, cleanSender, sanitizedBody, result.unreadCount);
+                           other, conv->platform, cleanSessionKey, cleanSender, sanitizedBody, result.unreadCount,
+                           other.id == uniqueKeylessToastTargetId);
             });
             if (duplicatedByOtherConv) {
                 releasePlaceholderLocked(conv);
@@ -1991,16 +2074,25 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
                     break;
                 }
             }
+            if (mergeTargetId.empty()) {
+                mergeTargetId = uniqueKeylessToastTargetId;
+            }
 
             if (!mergeTargetId.empty()) {
-                releasePlaceholderLocked(conv);
+                releasePlaceholderLocked(conv, true);
                 auto* target = findConversationLocked(mergeTargetId);
                 if (!target) {
                     return false;
                 }
                 const bool sameBodyAsTarget =
                     (target->bodySource != BodySource::None && target->body == sanitizedBody);
-                const uint32_t prevTargetObserved = target->lastObservedUiaUnread;
+                const uint64_t targetEffectiveSum = static_cast<uint64_t>(target->lastObservedUiaUnread) +
+                                                    target->pendingLocalUnread +
+                                                    static_cast<uint64_t>(std::max(0, target->fallbackFlashCount));
+                uint32_t prevTargetObserved = static_cast<uint32_t>(std::min<uint64_t>(targetEffectiveSum, 999));
+                if (prevTargetObserved == 0 && target->bodySource == BodySource::Toast && target->unreadCount > 0) {
+                    prevTargetObserved = static_cast<uint32_t>(std::min(target->unreadCount, 999));
+                }
                 const uint32_t prevObserved =
                     (foundInPollBaseline && pollBaselineUnread > prevTargetObserved)
                         ? pollBaselineUnread
@@ -2019,6 +2111,8 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
                     }
                     target->unreadCount = std::min(target->unreadCount, static_cast<int>(result.unreadCount));
                     target->lastObservedUiaUnread = result.unreadCount;
+                    target->pendingLocalUnread = 0;
+                    target->fallbackFlashCount = 0;
                     if (generation != 0 && generation > target->generation) {
                         target->generation = generation;
                     }
@@ -2068,6 +2162,8 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
                     }
                     target->unreadCount = std::min(updatedUnread, 999);
                     target->lastObservedUiaUnread = result.unreadCount;
+                    target->pendingLocalUnread = 0;
+                    target->fallbackFlashCount = 0;
                 } else {
                     target->unreadCount = std::min(target->unreadCount + 1, 999);
                 }
@@ -2167,6 +2263,8 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
                 const int baseUnread = hadPlaceholderIncrement ? std::max(0, conv->unreadCount - 1) : conv->unreadCount;
                 conv->unreadCount = std::min(baseUnread, static_cast<int>(result.unreadCount) + remainingPending);
                 conv->lastObservedUiaUnread = result.unreadCount;
+                conv->pendingLocalUnread = 0;
+                conv->fallbackFlashCount = 0;
                 if (!cleanSender.empty()) {
                     conv->sender = std::move(cleanSender);
                 }
@@ -2201,6 +2299,7 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
                 // 本次闪烁/空正文入队时 ingest() 已预先计入 1 条占位未读；
                 // 拿到权威 result.unreadCount 后先扣除本次占位，再按真实增量入账，避免重复加本次占位。
                 const int remainingPending = static_cast<int>(conv->pendingFlashGenerations.size());
+                const int fallbackBefore = conv->fallbackFlashCount;
                 const int baseUnread = hadPlaceholderIncrement ? std::max(0, conv->unreadCount - 1) : conv->unreadCount;
                 const int observedDelta =
                     (result.unreadCount > prevObserved) ? static_cast<int>(result.unreadCount - prevObserved) : 0;
@@ -2209,12 +2308,28 @@ bool ImAggregator::applyUiaResultImpl(std::wstring_view conversationId,
                     updatedUnread = std::min(updatedUnread, static_cast<int>(result.unreadCount) + remainingPending);
                 }
                 if (!foundInPollBaseline && sameConvSession) {
-                    updatedUnread = std::max(updatedUnread, static_cast<int>(result.unreadCount) + remainingPending);
+                    const int authoritativeFloor = static_cast<int>(result.unreadCount) + remainingPending;
+                    if (fallbackBefore > 0) {
+                        // 队列失败时已弹过通用回退提醒并保留占位。随后同一批闪烁的权威结果到达时，
+                        // 以 UIA 当前观测为准合并回退占位，避免把已包含在权威计数里的消息再加一遍。
+                        if (static_cast<int>(result.unreadCount) > baseUnread) {
+                            // 权威值已高于原有残留占位，说明本次快照覆盖了回退消息，吸收旧占位。
+                            updatedUnread = std::max(authoritativeFloor, updatedUnread - fallbackBefore);
+                            conv->fallbackFlashCount = 0;
+                        } else {
+                            // 快照尚未追平回退消息时保留已通知的回退占位；
+                            // 有效观测基线会把它计入，防止后续 poll/闪烁重复计数。
+                            updatedUnread = std::max(updatedUnread, authoritativeFloor);
+                        }
+                    } else {
+                        updatedUnread = std::max(updatedUnread, authoritativeFloor);
+                    }
                 } else if (updatedUnread == 0) {
                     updatedUnread = 1;
                 }
                 conv->unreadCount = std::min(updatedUnread, 999);
                 conv->lastObservedUiaUnread = result.unreadCount;
+                conv->pendingLocalUnread = 0;
             }
             conv->flashCreatedPlaceholder = false;
             if (generation != 0) {
@@ -2275,11 +2390,16 @@ bool ImAggregator::requestUiaProbeAsync(std::wstring_view conversationId, int64_
             (failedGen != 0) ? erasePendingFlashGeneration(*conv, failedGen) : conv->pendingFlashVerification;
         if (hadPending) {
             if (failedGen == 0) {
+                conv->fallbackFlashCount += static_cast<int>(conv->pendingFlashGenerations.size());
                 conv->pendingFlashGenerations.clear();
                 conv->pendingFlashCount = 0;
                 conv->pendingFlashVerification = false;
+            } else {
+                conv->fallbackFlashCount += 1;
             }
-            conv->flashCreatedPlaceholder = false;
+            if (!conv->pendingFlashVerification) {
+                conv->flashCreatedPlaceholder = false;
+            }
             if (conv->bodySource == BodySource::None) {
                 conv->body.clear();
             }
@@ -2421,6 +2541,8 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                             (pollHwnd == 0 || c.windowHandle == 0 || c.windowHandle == pollHwnd)) {
                             c.unreadCount = 0;
                             c.lastObservedUiaUnread = 0;
+                            c.pendingLocalUnread = 0;
+                            c.fallbackFlashCount = 0;
                             std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
                         }
                     }
@@ -2465,21 +2587,60 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                         if (snap.windowHandle != 0 && c.windowHandle != 0 && c.windowHandle != snap.windowHandle) {
                             continue;
                         }
-                        const auto obsIt = std::ranges::find_if(curSessions, [&](const auto& obs) {
+                        auto obsIt = std::ranges::find_if(curSessions, [&](const auto& obs) {
                             return sameSessionIdentity(c.sessionKey, c.sender, obs.sessionKey, obs.sender);
                         });
+                        if (obsIt == curSessions.end() && c.sessionKey.empty() &&
+                            c.bodySource == BodySource::Toast) {
+                            // 无 key 的 Toast 只能桥接到唯一同名会话；存在多个同名 wxid 时保持独立，
+                            // 不猜测具体联系人，也不影响其余已带 key 的会话对账。
+                            const auto* uniqueObs = static_cast<const UiaProbeResult::ObservedSessionState*>(nullptr);
+                            int sameNameCount = 0;
+                            for (const auto& obs : curSessions) {
+                                if (!obs.sessionKey.empty() && sameSenderName(c.sender, obs.sender)) {
+                                    uniqueObs = &obs;
+                                    ++sameNameCount;
+                                }
+                            }
+                            if (sameNameCount == 1) {
+                                obsIt = std::ranges::find_if(curSessions, [&](const auto& obs) {
+                                    return &obs == uniqueObs;
+                                });
+                            }
+                        }
                         if (obsIt == curSessions.end() || obsIt->unreadCount == 0) {
                             c.unreadCount = 0;
                             c.lastObservedUiaUnread = 0;
                             std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
-                        } else if (c.lastObservedUiaUnread > obsIt->unreadCount ||
-                                   c.unreadCount > static_cast<int>(obsIt->unreadCount)) {
-                            c.lastObservedUiaUnread = obsIt->unreadCount;
-                            c.unreadCount = std::min(c.unreadCount, static_cast<int>(obsIt->unreadCount));
-                            if (auto* d = findDedupeLocked(c.id)) {
-                                if (d->lastUnread > obsIt->unreadCount) {
-                                    d->lastUnread = obsIt->unreadCount;
+                        } else {
+                            if (c.sessionKey.empty() && !obsIt->sessionKey.empty()) {
+                                c.sessionKey = obsIt->sessionKey;
+                                if (!obsIt->sender.empty()) {
+                                    c.sender = obsIt->sender;
                                 }
+                                if (auto* d = findDedupeLocked(c.id)) {
+                                    if (!c.sender.empty()) d->lastSender = c.sender;
+                                }
+                            }
+                            const uint64_t effectiveSum = static_cast<uint64_t>(c.lastObservedUiaUnread) +
+                                                          c.pendingLocalUnread +
+                                                          static_cast<uint64_t>(std::max(0, c.fallbackFlashCount));
+                            uint32_t effectivePrev = static_cast<uint32_t>(std::min<uint64_t>(effectiveSum, 999));
+                            if (effectivePrev == 0 && c.bodySource == BodySource::Toast && c.unreadCount > 0) {
+                                effectivePrev = static_cast<uint32_t>(std::min(c.unreadCount, 999));
+                            }
+                            if (obsIt->unreadCount > effectivePrev) {
+                                // 权威值高于“已确认基线 + 本地待确认 Toast/回退”：保留新增量待发射，
+                                // 但先把本地待确认计数并入已确认基线，避免重复计算同一批消息。
+                                c.lastObservedUiaUnread = effectivePrev;
+                            } else {
+                                c.lastObservedUiaUnread = obsIt->unreadCount;
+                                c.unreadCount = std::min(c.unreadCount, static_cast<int>(obsIt->unreadCount));
+                            }
+                            c.pendingLocalUnread = 0;
+                            c.fallbackFlashCount = 0;
+                            if (auto* d = findDedupeLocked(c.id)) {
+                                d->lastUnread = std::min(obsIt->unreadCount, effectivePrev);
                             }
                         }
                     }
@@ -2665,10 +2826,14 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                         if (observedUnread == 0) {
                             c.unreadCount = 0;
                             c.lastObservedUiaUnread = 0;
+                            c.pendingLocalUnread = 0;
+                            c.fallbackFlashCount = 0;
                             std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
                         } else if (c.lastObservedUiaUnread > observedUnread ||
                                    c.unreadCount > static_cast<int>(observedUnread)) {
                             c.lastObservedUiaUnread = observedUnread;
+                            c.pendingLocalUnread = 0;
+                            c.fallbackFlashCount = 0;
                             c.unreadCount = std::min(c.unreadCount, static_cast<int>(observedUnread));
                             if (auto* d = findDedupeLocked(c.id)) {
                                 if (d->lastUnread > observedUnread) {
@@ -2808,6 +2973,8 @@ bool ImAggregator::markRead(std::wstring_view conversationId) {
     if (!conv) return false;
     conv->unreadCount = 0;
     conv->lastObservedUiaUnread = 0;
+    conv->pendingLocalUnread = 0;
+    conv->fallbackFlashCount = 0;
     resetConversationDedupBaselineLocked(conv->platform, conv->id, conv->sessionKey, conv->sender);
     return true;
 }
@@ -2857,6 +3024,8 @@ FocusResult ImAggregator::focusConversation(std::wstring_view conversationId) {
         fn = focusFn_;
         conv->unreadCount = 0;
         conv->lastObservedUiaUnread = 0;
+        conv->pendingLocalUnread = 0;
+        conv->fallbackFlashCount = 0;
         resetConversationDedupBaselineLocked(conv->platform, conv->id, conv->sessionKey, conv->sender);
     }
     if (!fn) {
