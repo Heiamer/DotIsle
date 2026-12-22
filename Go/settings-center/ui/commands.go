@@ -27,18 +27,25 @@ func (a *App) command(name string, value any) {
 				mygo.App.Quit()
 			}
 		})
+	}, func(any) {
+		a.resetCommandState(name)
+		a.pushToast("执行命令时发生内部异常，请重试。")
 	})
 }
 
-// applyCommandReply reports a failure and returns whether this center must exit.
-// A missing success field is not an acknowledgement of a mutation.
-func (a *App) applyCommandReply(name string, reply map[string]any, err error) bool {
+func (a *App) resetCommandState(name string) {
 	if name == "updateReview" {
 		a.updateReviewLoading = false
 	}
 	if name == "updateDownload" {
 		a.updateDownloading = false
 	}
+}
+
+// applyCommandReply reports a failure and returns whether this center must exit.
+// A missing success field is not an acknowledgement of a mutation.
+func (a *App) applyCommandReply(name string, reply map[string]any, err error) bool {
+	a.resetCommandState(name)
 	if err != nil {
 		a.pushToast("请求失败：" + err.Error())
 		return false
