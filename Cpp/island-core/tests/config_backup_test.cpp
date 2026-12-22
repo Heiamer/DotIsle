@@ -755,12 +755,66 @@ int main() {
           "CustomFfSpace": "accessToken=a\u000cMARK_FF_SECRET_9",
           "CustomWeakBasicAuthReal": "basicAuth=b64RealBasicCred99",
           "CustomWeakUserSessReal": "userSession=sess_real_secret",
+          "CustomR5Chained1": "tokenValueHash=r5-chain-1",
+          "CustomR5Chained2": "secretValueEncoded=r5-chain-2",
+          "CustomR5Chained3": "secretValueBase64=r5-chain-3",
+          "CustomR5Chained4": "passwordHashValue=r5-chain-4",
+          "CustomR5Chained5": "passwordHashEncoded=r5-chain-5",
+          "CustomR5Chained6": "accessTokenValueHash=r5-chain-6",
+          "CustomR5Chained7": "apiKeyHashValue=r5-chain-7",
+          "CustomR5Chained8": "apiKeyValueEncoded=r5-chain-8",
+          "CustomR5Chained9": "apiKeyBase64Encoded=r5-chain-9",
+          "CustomR5Chained10": "privateKeyHashValue=r5-chain-10",
+          "CustomR5Chained11": "authValueEncoded=r5-chain-11",
+          "CustomR5Chained12": "sessionValueHash=r5-chain-12",
+          "CustomR5Chained13": "passHashValue=r5-chain-13",
+          "CustomR5Chained14": "authorizationHeaderValue=r5-chain-14",
+          "CustomR5Chained15": "cookieValueEncoded=r5-chain-15",
+          "CustomR5Chained16": "secretvaluehash=r5-chain-16",
+          "CustomR5Chained17": "apikeyValueHash=r5-chain-17",
+          "CustomR5Weak1": "activeSession=\"s:opaque-r5-w1\"",
+          "CustomR5Weak2": "currentSession=\"s:opaque-r5-w2\"",
+          "CustomR5Weak3": "lastSession=\"s:opaque-r5-w3\"",
+          "CustomR5Weak4": "newSession=\"s:opaque-r5-w4\"",
+          "CustomR5Weak5": "enableAuth=\"s:opaque-r5-w5\"",
+          "CustomR5Weak6": "useAuth=\"s:opaque-r5-w6\"",
+          "CustomR5Weak7": "autoAuth=\"s:opaque-r5-w7\"",
+          "CustomR5Weak8": "requireAuth=\"s:opaque-r5-w8\"",
+          "CustomR5Weak9": "hasSession=\"s:opaque-r5-w9\"",
+          "CustomR5Weak10": "isAuth=\"s:opaque-r5-w10\"",
+          "CustomR5StrongStatus": "password=required; apiKey=default; accessToken=always; basicAuthValue=optional; userSessionValue=prompt",
+          "CustomR5Ver1": "accessTokenVersion2=r5-ver-1",
+          "CustomR5Ver2": "accessTokenVer2=r5-ver-2",
+          "CustomR5Ver3": "accessTokenRev2=r5-ver-3",
+          "CustomR5Ver4": "accessTokenV2_0=r5-ver-4",
+          "CustomR5Ver5": "apiKeyVersion2Hash=r5-ver-5",
+          "CustomR5BacktickEsc": "accessToken = `a\\`MARK_BT_ESC_R5`",
+          "CustomR5Vocab1": "apiKeyEncrypted=r5-voc-1",
+          "CustomR5Vocab2": "privateKeyEncrypted=r5-voc-2",
+          "CustomR5Vocab3": "secretValueEncrypted=r5-voc-3",
+          "CustomR5Vocab4": "tokenEncrypted=r5-voc-4",
+          "CustomR5Vocab5": "apiKeyCiphertext=r5-voc-5",
+          "CustomR5Vocab6": "passwordHashProtected=r5-voc-6",
+          "CustomR5Vocab7": "authorizationCode=r5-voc-7",
+          "CustomR5Vocab8": "authorizationCodeValue=r5-voc-8",
+          "CustomR5Vocab9": "verificationCode=r5-voc-9",
+          "CustomR5Vocab10": "apiKeys=r5-voc-10",
+          "CustomR5Vocab11": "secrets=r5-voc-11",
+          "CustomR5Vocab12": "tokens=r5-voc-12",
+          "CustomR5Vocab13": "passcode=r5-voc-13",
+          "CustomR5Vocab14": "bearerJwt=r5-voc-14",
+          "CustomR5Vocab15": "bearerjwt=r5-voc-15",
+          "CustomR5Op1": "accessToken -= \"r5-op-minus\"",
+          "CustomR5Op2": "accessToken *= \"r5-op-mul\"",
+          "CustomR5Op3": "accessToken <<= \"r5-op-shl\"",
+          "CustomR5Op4": "accessToken %= \"r5-op-mod\"",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
           "SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
           "SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
-          "SafeRound4Fp": "maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+          "SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"h1234\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+          "SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100",
           "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\""
         })");
     writeAll(
@@ -770,6 +824,7 @@ int main() {
           {"id":"s2","text":"key=123; value: \"ok\"; Policy: allow"},
           {"id":"s3","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"},
           {"id":"s4","text":"maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\""},
+          {"id":"s5","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
           {"id":"l1","text":"login with password=Hunter2!"},
           {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
           {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
@@ -798,7 +853,13 @@ int main() {
           {"id":"l26","text":"accessToken=a\u000bCLIP_VT_SECRET"},
           {"id":"l27","text":"accessToken=a\u000cCLIP_FF_SECRET"},
           {"id":"l28","text":"basicAuth=clipRealBasicCred88"},
-          {"id":"l29","text":"userSession=clip_sess_real_secret"}
+          {"id":"l29","text":"userSession=clip_sess_real_secret"},
+          {"id":"l30","text":"tokenValueHash=clip-r5-chain-1; secretvaluehash=clip-r5-chain-2"},
+          {"id":"l31","text":"activeSession=\"s:opaque-clip-r5\"; enableAuth=\"s:opaque-clip-r5-auth\""},
+          {"id":"l32","text":"accessTokenVersion2=clip-r5-ver2; accessTokenV2_0=clip-r5-v20; apiKeyVersion2Hash=clip-r5-v2h"},
+          {"id":"l33","text":"accessToken = `a\\`CLIP_BT_ESC_R5`"},
+          {"id":"l34","text":"apiKeyEncrypted=clip-r5-enc; authorizationCode=clip-r5-acode; passcode=clip-r5-pcode"},
+          {"id":"l35","text":"accessToken -= \"clip-r5-minus\"; accessToken <<= \"clip-r5-shl\""}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
@@ -869,6 +930,59 @@ int main() {
         "MARK_FF_SECRET_9",
         "b64RealBasicCred99",
         "sess_real_secret",
+        "r5-chain-1",
+        "r5-chain-2",
+        "r5-chain-3",
+        "r5-chain-4",
+        "r5-chain-5",
+        "r5-chain-6",
+        "r5-chain-7",
+        "r5-chain-8",
+        "r5-chain-9",
+        "r5-chain-10",
+        "r5-chain-11",
+        "r5-chain-12",
+        "r5-chain-13",
+        "r5-chain-14",
+        "r5-chain-15",
+        "r5-chain-16",
+        "r5-chain-17",
+        "opaque-r5-w1",
+        "opaque-r5-w2",
+        "opaque-r5-w3",
+        "opaque-r5-w4",
+        "opaque-r5-w5",
+        "opaque-r5-w6",
+        "opaque-r5-w7",
+        "opaque-r5-w8",
+        "opaque-r5-w9",
+        "opaque-r5-w10",
+        "CustomR5StrongStatus",
+        "r5-ver-1",
+        "r5-ver-2",
+        "r5-ver-3",
+        "r5-ver-4",
+        "r5-ver-5",
+        "MARK_BT_ESC_R5",
+        "r5-voc-1",
+        "r5-voc-2",
+        "r5-voc-3",
+        "r5-voc-4",
+        "r5-voc-5",
+        "r5-voc-6",
+        "r5-voc-7",
+        "r5-voc-8",
+        "r5-voc-9",
+        "r5-voc-10",
+        "r5-voc-11",
+        "r5-voc-12",
+        "r5-voc-13",
+        "r5-voc-14",
+        "r5-voc-15",
+        "r5-op-minus",
+        "r5-op-mul",
+        "r5-op-shl",
+        "r5-op-mod",
         "clip-camel-apikey-123",
         "clip-camel-privkey-222",
         "clip-camel-userpwd-333",
@@ -888,6 +1002,19 @@ int main() {
         "CLIP_FF_SECRET",
         "clipRealBasicCred88",
         "clip_sess_real_secret",
+        "clip-r5-chain-1",
+        "clip-r5-chain-2",
+        "opaque-clip-r5",
+        "opaque-clip-r5-auth",
+        "clip-r5-ver2",
+        "clip-r5-v20",
+        "clip-r5-v2h",
+        "CLIP_BT_ESC_R5",
+        "clip-r5-enc",
+        "clip-r5-acode",
+        "clip-r5-pcode",
+        "clip-r5-minus",
+        "clip-r5-shl",
         "should-be-stripped-by-key-name",
         "hyphen-auth-tok-888",
         "dot-hyphen-secret",
@@ -909,18 +1036,30 @@ int main() {
               exp.json.find("shortcutKey") != std::string::npos &&
               exp.json.find("tokenCount: 4096") != std::string::npos &&
               exp.json.find("maxTokenValue: 4096") != std::string::npos &&
+              exp.json.find("maxTokenValueHash") != std::string::npos &&
               exp.json.find("tokenCountValue: 128") != std::string::npos &&
               exp.json.find("totalTokenValue: 8192") != std::string::npos &&
               exp.json.find("cookiePolicyValue") != std::string::npos &&
               exp.json.find("basicAuth=enabled") != std::string::npos &&
               exp.json.find("userSession=active") != std::string::npos &&
+              exp.json.find("userSession=required") != std::string::npos &&
+              exp.json.find("proxyAuth: optional") != std::string::npos &&
+              exp.json.find("loginSession=prompt") != std::string::npos &&
+              exp.json.find("basicAuth=default") != std::string::npos &&
+              exp.json.find("userAuth=inherit") != std::string::npos &&
+              exp.json.find("serverAuth=always") != std::string::npos &&
+              exp.json.find("adminSession=never") != std::string::npos &&
+              exp.json.find("enableAuth=true") != std::string::npos &&
+              exp.json.find("activeSession=none") != std::string::npos &&
+              exp.json.find("maxSession=100") != std::string::npos &&
               exp.json.find("cred-ref-001") != std::string::npos &&
               exp.json.find("tokenizer") != std::string::npos,
           "12. non-sensitive settings preserved without false positives");
     CHECK(exp.json.find("Normal copied text") != std::string::npos &&
               exp.json.find("\"s2\"") != std::string::npos &&
               exp.json.find("\"s3\"") != std::string::npos &&
-              exp.json.find("\"s4\"") != std::string::npos,
+              exp.json.find("\"s4\"") != std::string::npos &&
+              exp.json.find("\"s5\"") != std::string::npos,
           "12. safe clipboard entries preserved without false positives");
     CHECK(exp.json.find("\"l1\"") == std::string::npos &&
               exp.json.find("\"l6\"") == std::string::npos &&
