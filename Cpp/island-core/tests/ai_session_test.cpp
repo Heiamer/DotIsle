@@ -1430,6 +1430,132 @@ int main() {
                                   .count();
             CHECK(dropStopMs < 1500);
         }
+
+        // 17.10 真实 Named Pipe：大响应 + 客户端先读 8192 字节后暂停 3.5s + 立即停服（连续 2 轮）
+        // 验证已交付部分前缀后被取消时，绝不再追写 "{}" 形成损坏 JSON（如 ...AAAA{}）
+        for (int round = 0; round < 2; ++round) {
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            const std::string sid = "s-large-partial-" + std::to_string(round);
+            const std::string fullSid = "claude-" + sid;
+            std::atomic<bool> respondDone{false};
+            std::string partialReply;
+            std::thread partialClient([&] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"" + sid +
+                    "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Partial\","
+                    "\"question\":\"Partial payload?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                while (!respondDone.load(std::memory_order_acquire)) Sleep(5);
+                // 先读 8192 字节前缀，然后故意暂停 3.5s 触发停服排空超时，再读完管道剩余数据
+                char buf[8192]{};
+                DWORD rd = 0;
+                if (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    partialReply.append(buf, rd);
+                }
+                Sleep(3500);
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    partialReply.append(buf, rd);
+                }
+                CloseHandle(p);
+            });
+            bool partialWaiting = false;
+            for (int i = 0; i < 80 && !partialWaiting; ++i) {
+                auto found = hookTracker.findSession(fullSid);
+                if (found && found->hookWaiting) partialWaiting = true;
+                else Sleep(20);
+            }
+            CHECK(partialWaiting);
+            auto sessBefore = hookTracker.findSession(fullSid);
+            CHECK(sessBefore.has_value());
+            const std::string expectedJson = buildHookDecisionJson(*sessBefore, "reply", kLargeAnswer);
+            CHECK(hookTracker.respond(fullSid, "reply", kLargeAnswer).ok);
+            respondDone.store(true, std::memory_order_release);
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            auto partialStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - t0)
+                                     .count();
+            partialClient.join();
+            CHECK(partialStopMs < 4500);
+            if (!expectedJson.starts_with(partialReply)) {
+                const std::string tail = partialReply.size() > 16
+                    ? partialReply.substr(partialReply.size() - 16)
+                    : partialReply;
+                std::fprintf(stderr,
+                             "17.10 round=%d corrupted partial reply: len=%zu expected=%zu tail='%s'\n",
+                             round, partialReply.size(), expectedJson.size(), tail.c_str());
+            }
+            CHECK(partialReply.size() >= 8192);
+            CHECK(expectedJson.starts_with(partialReply));
+            if (partialReply.size() < expectedJson.size()) {
+                CHECK(partialReply.size() < 2 || partialReply.substr(partialReply.size() - 2) != "{}");
+            }
+        }
+
+        // 17.11 真实 Named Pipe：大响应 + 客户端持续慢速背压读取（每 230ms 读 4096 字节）+ 立即停服（连续 2 轮）
+        // 验证持续慢读在排空预算到期中止后，绝不在已交付前缀末尾追加 "{}"
+        for (int round = 0; round < 2; ++round) {
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            const std::string sid = "s-large-slowbp-" + std::to_string(round);
+            const std::string fullSid = "claude-" + sid;
+            std::atomic<bool> respondDone{false};
+            std::string slowBpReply;
+            std::thread slowBpClient([&] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"" + sid +
+                    "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"SlowBP\","
+                    "\"question\":\"SlowBP payload?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                while (!respondDone.load(std::memory_order_acquire)) Sleep(5);
+                char buf[4096]{};
+                DWORD rd = 0;
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    slowBpReply.append(buf, rd);
+                    Sleep(230);
+                }
+                CloseHandle(p);
+            });
+            bool slowBpWaiting = false;
+            for (int i = 0; i < 80 && !slowBpWaiting; ++i) {
+                auto found = hookTracker.findSession(fullSid);
+                if (found && found->hookWaiting) slowBpWaiting = true;
+                else Sleep(20);
+            }
+            CHECK(slowBpWaiting);
+            auto sessBefore = hookTracker.findSession(fullSid);
+            CHECK(sessBefore.has_value());
+            const std::string expectedJson = buildHookDecisionJson(*sessBefore, "reply", kLargeAnswer);
+            CHECK(hookTracker.respond(fullSid, "reply", kLargeAnswer).ok);
+            respondDone.store(true, std::memory_order_release);
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            auto slowBpStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0)
+                                    .count();
+            slowBpClient.join();
+            CHECK(slowBpStopMs < 4500);
+            if (!expectedJson.starts_with(slowBpReply)) {
+                const std::string tail = slowBpReply.size() > 16
+                    ? slowBpReply.substr(slowBpReply.size() - 16)
+                    : slowBpReply;
+                std::fprintf(stderr,
+                             "17.11 round=%d corrupted slow-bp reply: len=%zu expected=%zu tail='%s'\n",
+                             round, slowBpReply.size(), expectedJson.size(), tail.c_str());
+            }
+            CHECK(slowBpReply.size() >= 4096);
+            CHECK(expectedJson.starts_with(slowBpReply));
+            if (slowBpReply.size() < expectedJson.size()) {
+                CHECK(slowBpReply.size() < 2 || slowBpReply.substr(slowBpReply.size() - 2) != "{}");
+            }
+        }
     }
 #endif
 
