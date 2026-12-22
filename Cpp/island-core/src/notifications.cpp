@@ -91,9 +91,12 @@ struct Notifications::Listener {
     std::map<std::wstring, ULONGLONG> lastImEmit;
     ULONGLONG started{};
     std::set<ToastIdentityKey> seen;
-    ToastAppIdentityCache appIdentityCache{256};
+    AppDisplayNameCache appDisplayNameCache{
+        AppDisplayNameCache::kDefaultMaxEntries,
+        AppDisplayNameCache::kDefaultTtlMs};
     WnfNotificationGate wnfGate{kDefaultWnfReconcileIntervalMs};
     WnfStampSample pendingWnfSample{};
+    WnfEnumerateReason pendingWnfReason = WnfEnumerateReason::InitialBaseline;
     bool seeded = false, requested = false;
     // 便携版免 MSIX 本地通知库（wpndatabase.db）增量只读降级状态
     HMODULE sqliteMod{};
@@ -107,9 +110,6 @@ struct Notifications::Listener {
 
     // WNF_SHEL_NOTIFICATIONS (0x0D83063EA3BC1035) 内核事件唤醒与状态戳低开销门控
     static inline std::atomic<bool> wnfDirty{false};
-    struct WnfStateName {
-        uint32_t data[2];
-    };
     using NtQueryWnfStateDataFn = LONG (NTAPI*)(
         const WnfStateName*, const void*, const void*, uint32_t*, void*, uint32_t*);
     NtQueryWnfStateDataFn queryWnfStateData{};
@@ -125,21 +125,10 @@ struct Notifications::Listener {
         if (!queryWnfStateData) {
             return {};
         }
-        constexpr WnfStateName kWnfShelNotificationsName{{0xA3BC1035u, 0x0D83063Eu}};
-        constexpr LONG kStatusSuccess = 0L;
-        constexpr LONG kStatusBufferTooSmall = static_cast<LONG>(0xC0000023UL);
-        uint32_t stamp = 0;
-        uint8_t stackBuf[256]{};
-        uint32_t bufSize = static_cast<uint32_t>(sizeof(stackBuf));
-        LONG status = queryWnfStateData(&kWnfShelNotificationsName, nullptr, nullptr, &stamp, stackBuf, &bufSize);
-        if (status == kStatusBufferTooSmall && bufSize > 0 && bufSize <= 65536u) {
-            std::vector<uint8_t> dynBuf(bufSize);
-            status = queryWnfStateData(&kWnfShelNotificationsName, nullptr, nullptr, &stamp, dynBuf.data(), &bufSize);
-        }
-        if (status != kStatusSuccess) {
-            return {};
-        }
-        return WnfStampSample{true, stamp};
+        return queryWnfStampWithRetry(
+            [this](const WnfStateName* name, uint32_t* stamp, void* buf, uint32_t* bufSize) {
+                return queryWnfStateData(name, nullptr, nullptr, stamp, buf, bufSize);
+            });
     }
 
     Listener() {
@@ -612,7 +601,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
             }
             if (st != UserNotificationListenerAccessStatus::Allowed) {
                 listener->wnfGate.reset();
-                listener->appIdentityCache.clear();
+                listener->appDisplayNameCache.clear();
                 bool wpnOk = false;
                 if (listener) {
                     try {
@@ -640,6 +629,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 return;
             }
             listener->pendingWnfSample = sample;
+            listener->pendingWnfReason = decision.reason;
             listener->started = now;
             listener->pending = listener->source.GetNotificationsAsync(NotificationKinds::Toast);
             return;
@@ -649,6 +639,8 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
         if (state!=AsyncStatus::Completed) throw L"读取 Windows 通知失败";
         auto items = listener->pending.GetResults();
         listener->pending = nullptr;
+        const auto maxToastAge = std::chrono::milliseconds(
+            listener->wnfGate.effectiveMaxToastAgeMs(now, listener->pendingWnfReason));
         std::set<ToastIdentityKey> current;
         for (unsigned index=0; index<std::min(256u,items.Size()); ++index) {
             try {
@@ -657,22 +649,16 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 current.insert(key);
                 if (!listener->seeded || listener->seen.contains(key) || queue.size()>=8) continue;
                 auto age = winrt::clock::now()-item.CreationTime();
-                if (age<std::chrono::seconds(0) || age>std::chrono::seconds(10)) continue;
-                Text source;
-                Text label;
-                if (const auto* cached = listener->appIdentityCache.find(key)) {
-                    source = cached->aumid;
-                    label = cached->displayName;
-                } else {
-                    auto info = item.AppInfo();
-                    if (!info) continue;
-                    source = clean(Text(info.AppUserModelId()), 300);
-                    label = clean(Text(info.DisplayInfo().DisplayName()), 80);
-                    if (!source.empty() && !label.empty()) {
-                        listener->appIdentityCache.put(key, source, label);
-                    }
-                }
-                if (source.empty() || label.empty() || !allows(config,source,label)) continue;
+                if (age<std::chrono::milliseconds(0) || age>maxToastAge) continue;
+                auto info = item.AppInfo();
+                if (!info) continue;
+                const Text source = clean(Text(info.AppUserModelId()), 300);
+                if (source.empty()) continue;
+                const Text label = resolveAppDisplayName(
+                    listener->appDisplayNameCache, source, now, [&]() {
+                        return clean(Text(info.DisplayInfo().DisplayName()), 80);
+                    });
+                if (label.empty() || !allows(config,source,label)) continue;
                 Activity card;
                 card.card = Card::notice;
                 card.id = source;
@@ -726,7 +712,6 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
             } catch (const winrt::hresult_error&) {} catch (const wchar_t*) {}
         }
         listener->seen.swap(current);
-        listener->appIdentityCache.pruneToActive(listener->seen);
         listener->seeded = true;
         listener->wnfGate.recordEnumerationCompleted(now, listener->pendingWnfSample);
         access = L"allowed";
@@ -738,7 +723,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
             listener->requesting = nullptr;
             listener->source = nullptr;
             listener->wnfGate.reset();
-            listener->appIdentityCache.clear();
+            listener->appDisplayNameCache.clear();
         }
         bool wpnOk = false;
         if (listener) {
