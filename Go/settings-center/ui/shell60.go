@@ -192,7 +192,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	// 顶部品牌标识区（支持拖动窗口）
 	ui.Box(c).Absolute().Left(0).Top(0).Width(sidebarW60).Height(56).DragWindow()
 	ui.Box(c).Absolute().Left(18).Top(20).Width(24).Height(24).Radius(8).Background(Col(t.blue)).IgnoreInput(true).Children(func() {
-		icon60(c, "island", 4, 4, 16, 0xFFFFFF)
+		icon60(c, "island", 4, 4, 16, t.onBlue)
 	})
 	heading60(c, "点屿 DotIsle", 50, 21, 15, t.text, 148)
 
@@ -200,10 +200,8 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	searchBtn := ui.ButtonBase(c).Key("sidebar-search-capsule").Absolute().Left(14).Top(58).Width(sidebarW60 - 28).Height(36).
 		Radius(18).Label("搜索功能与设置").Cursor(ui.CursorPointer)
 	searchBg := t.inset
-	if t.dark {
+	if t.dark && !t.highContrast {
 		searchBg = t.surface
-	} else {
-		searchBg = 0xEFEFF1
 	}
 	if searchBtn.Hovered() {
 		searchBtn.Background(Col(mix(searchBg, t.text, .05)))
@@ -277,18 +275,18 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(14).Top(sponsorY).Width(sidebarW60 - 28).Height(36).
 		Radius(18).Label("赞助支持点屿").Cursor(ui.CursorPointer)
-	if t.dark {
-		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.08))
-	} else {
-		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
-	}
+	sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	if sponsorBtn.Clicked() {
 		a.showSponsorDialog = true
 		a.Refresh()
 	}
 	sponsorBtn.Children(func() {
+		heartCol := uint32(0xFF4F7B)
+		if t.highContrast {
+			heartCol = t.red
+		}
 		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(36).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
+			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(heartCol)).IgnoreInput(true)
 		})
 		ui.Box(c).Absolute().Left(36).Top(0).Width(104).Height(36).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
 			ui.Text(c, "赞助支持").FontSize(13).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
@@ -831,6 +829,16 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	return &btn
 }
 
+func toggleThumbColor60(t *tokens60, on bool) uint32 {
+	if on {
+		return t.onBlue
+	}
+	if t.highContrast && t.dark {
+		return t.onBlue
+	}
+	return 0xFFFFFF
+}
+
 func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 	// 严格对齐 ItosEO/COUI-Kit CouiSwitchDefaults: width=44dp, height=24dp, thumbSize=18dp, thumbPadding=3dp
 	btn := ui.ButtonBase(c).Absolute().Left(x - 4).Top(y).Width(44).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
@@ -849,7 +857,7 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
 		thumb := ui.Box(c).Absolute().Left(knobX).Top(3).Width(18).Height(18).Radius(9).
-			Background(Col(0xFFFFFF)).IgnoreInput(true)
+			Background(Col(toggleThumbColor60(t, on))).IgnoreInput(true)
 		if !t.highContrast {
 			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .22))
 		}
@@ -902,7 +910,7 @@ func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color u
 	ink := color
 	if fill {
 		bg = Col(color)
-		ink = 0xFFFFFF
+		ink = t.onBlue
 	}
 	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusTag60).Background(bg).IgnoreInput(true)
 	centered60(c, text, x, y, w, h, 12, ink, 500).IgnoreInput(true)

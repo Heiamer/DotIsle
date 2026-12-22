@@ -698,17 +698,16 @@ func slider60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, valu
 		// COUI 17 招牌粗胶囊大滑块：饱满胶囊轨道 + 主题色胶囊填充 + 内嵌纯白带投影圆滑块
 		trackH := min(float32(24), max(float32(20), h))
 		trackY := (h - trackH) / 2
-		trackBg := uint32(0xE5E6E8)
-		if t.dark {
-			trackBg = 0x2C2C2E
+		trackBox := ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(Col(t.control)).IgnoreInput(true)
+		if t.highContrast {
+			trackBox.Border(1, Col(t.border))
 		}
-		ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(Col(trackBg)).IgnoreInput(true)
 		fillW := trackH + float32(st.frac)*max(float32(0), w-trackH)
 		ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackH / 2).Background(Col(t.blue)).IgnoreInput(true)
 		dotSize := trackH - 6
 		kx := fillW - 3 - dotSize
-		knobDot := ui.Box(c).Absolute().Left(kx).Top(trackY + 3).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(Col(0xFFFFFF)).IgnoreInput(true)
-		if !t.dark {
+		knobDot := ui.Box(c).Absolute().Left(kx).Top(trackY + 3).Width(dotSize).Height(dotSize).Radius(dotSize / 2).Background(Col(t.onBlue)).IgnoreInput(true)
+		if !t.dark && !t.highContrast {
 			knobDot.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
 		}
 	})
