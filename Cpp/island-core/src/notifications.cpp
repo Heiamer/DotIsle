@@ -252,10 +252,11 @@ Notifications::Notifications() = default;
 Notifications::~Notifications() = default;
 
 void Notifications::stop() {
-    if (!listener && !retry && queue.empty() && imSignals.empty() && access==L"off") return;
+    if (!listener && !retry && queue.empty() && imSignals.empty() && activatedImPlatforms.empty() && access==L"off") return;
     listener.reset();
     queue.clear();
     imSignals.clear();
+    activatedImPlatforms.clear();
     access = L"off";
     message = L"应用通知已暂停";
     retry = 0;
@@ -525,56 +526,86 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
     if (!listener) {
         try { listener = std::make_unique<Listener>(); } catch (...) {}
     }
-    // 1. 优先消费 Windows 任务栏闪烁信号（HSHELL_FLASH = 0x8006），支持 7 大 IM 平台免 MSIX 聚合与老版兼容提醒
+    // 1. 消费 Windows Shell Hook 信号：
+    //    - HSHELL_WINDOWACTIVATED (4) / HSHELL_RUDEAPPACTIVATED (0x8004)：用户切回 IM 客户端时自动清除未读提醒
+    //    - HSHELL_FLASH (0x8006)：仅对微信/钉钉/飞书/企微的合法主窗口生效（QQ/Telegram/Discord 严格走 Windows 系统通知通道，杜绝悬浮窗误报）
     if (listener && listener->shellWindow) {
         MSG msg{};
         const bool aggregatorOn = imAggregatorEnabledInConfig(config);
+        auto rootOwnerOf = [](HWND hwnd) -> HWND {
+            if (!hwnd) return nullptr;
+            HWND root = GetAncestor(hwnd, GA_ROOTOWNER);
+            return root ? root : hwnd;
+        };
+        auto isValidFlashMainWindow = [](im::ImPlatform plat, HWND hwnd) -> bool {
+            if (!hwnd) return false;
+            const bool hasOwner = GetWindow(hwnd, GW_OWNER) != nullptr;
+            const uint32_t style = static_cast<uint32_t>(GetWindowLongW(hwnd, GWL_STYLE));
+            const uint32_t exStyle = static_cast<uint32_t>(GetWindowLongW(hwnd, GWL_EXSTYLE));
+            wchar_t clsBuf[128]{};
+            int clsLen = GetClassNameW(hwnd, clsBuf, ARRAYSIZE(clsBuf));
+            std::wstring_view cls(clsBuf, clsLen > 0 ? static_cast<size_t>(clsLen) : 0u);
+            return im::isFlashMainFrameWindow(plat, cls, style, exStyle, hasOwner);
+        };
         for (int i = 0; i < 64 && PeekMessageW(&msg, listener->shellWindow, 0, 0, PM_REMOVE); ++i) {
-            if (msg.message == listener->shellMessage && msg.wParam == 0x8006) {
-                HWND target = reinterpret_cast<HWND>(msg.lParam);
+            if (msg.message == listener->shellMessage &&
+                (msg.wParam == 4 || msg.wParam == 0x8004 || msg.wParam == 0x8006)) {
+                HWND target = rootOwnerOf(reinterpret_cast<HWND>(msg.lParam));
                 im::ImPlatform platform = im::ImPlatform::Unknown;
                 std::wstring imId, imName, winTitle, legacyKey;
                 if (identifyImExe(target, platform, imId, imName, winTitle, legacyKey)) {
-                    bool fg = (GetForegroundWindow() == target);
-                    auto it = listener->lastImEmit.find(imId);
-                    if (aggregatorOn) {
-                        bool enabled = imPlatformEnabledInConfig(config, platform);
-                        bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 2000);
-                        if (enabled && !fg && cooled && imSignals.size() < 32 && allows(config, imId, imName)) {
-                            if (listener->lastImEmit.size() > 128) {
-                                for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
-                                    if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
-                                    else ++mit;
-                                }
-                            }
-                            listener->lastImEmit[imId] = now;
-                            im::ImRawEvent ev;
-                            ev.platform = platform;
-                            ev.appId = imId;
-                            ev.appName = imName;
-                            ev.windowTitle = winTitle;
-                            ev.timestampMs = realEpochMs();
-                            ev.windowHandle = reinterpret_cast<uintptr_t>(target);
-                            imSignals.push_back(std::move(ev));
+                    if (msg.wParam == 4 || msg.wParam == 0x8004) {
+                        if (activatedImPlatforms.size() < 16) {
+                            activatedImPlatforms.push_back(platform);
                         }
-                    } else if (!legacyKey.empty()) {
-                        // IM 聚合器关闭时，平滑回退旧版轻量任务栏提醒路径
-                        bool enabled = safeJsonBool(config, legacyKey, false);
-                        bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);
-                        if (enabled && !fg && cooled && queue.size() < 8 && allows(config, imId, imName)) {
-                            if (listener->lastImEmit.size() > 128) {
-                                for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
-                                    if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
-                                    else ++mit;
+                    } else if (im::platformUsesTaskbarFlash(platform) && isValidFlashMainWindow(platform, target)) {
+                        // 若当前前台窗口（或其根属主）已属于同一 IM 平台，不重复弹出闪烁提醒
+                        HWND fgRoot = rootOwnerOf(GetForegroundWindow());
+                        im::ImPlatform fgPlat = im::ImPlatform::Unknown;
+                        std::wstring fgId, fgName, fgTitle, fgLegacy;
+                        const bool samePlatformFg = (fgRoot == target) ||
+                            (fgRoot && identifyImExe(fgRoot, fgPlat, fgId, fgName, fgTitle, fgLegacy) && fgPlat == platform);
+                        auto it = listener->lastImEmit.find(imId);
+                        if (aggregatorOn) {
+                            bool enabled = imPlatformEnabledInConfig(config, platform);
+                            bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 2000);
+                            if (enabled && !samePlatformFg && cooled && imSignals.size() < 32 && allows(config, imId, imName)) {
+                                if (listener->lastImEmit.size() > 128) {
+                                    for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
+                                        if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
+                                        else ++mit;
+                                    }
                                 }
+                                listener->lastImEmit[imId] = now;
+                                im::ImRawEvent ev;
+                                ev.platform = platform;
+                                ev.appId = imId;
+                                ev.appName = imName;
+                                // 办公 IM（钉钉/飞书/企微）仅提示有新消息，不拿主窗口标题猜测联系人
+                                ev.windowTitle = (platform == im::ImPlatform::WeChat) ? winTitle : std::wstring{};
+                                ev.timestampMs = realEpochMs();
+                                ev.windowHandle = reinterpret_cast<uintptr_t>(target);
+                                imSignals.push_back(std::move(ev));
                             }
-                            listener->lastImEmit[imId] = now;
-                            Activity card;
-                            card.card = Card::notice;
-                            card.id = imId;
-                            card.title = imName;
-                            card.detail = L"有新消息";
-                            queue.push_back(std::move(card));
+                        } else if (!legacyKey.empty()) {
+                            // IM 聚合器关闭时，平滑回退旧版轻量任务栏提醒路径
+                            bool enabled = safeJsonBool(config, legacyKey, false);
+                            bool cooled = (it == listener->lastImEmit.end() || now - it->second >= 8000);
+                            if (enabled && !samePlatformFg && cooled && queue.size() < 8 && allows(config, imId, imName)) {
+                                if (listener->lastImEmit.size() > 128) {
+                                    for (auto mit = listener->lastImEmit.begin(); mit != listener->lastImEmit.end();) {
+                                        if (now - mit->second > 600000) mit = listener->lastImEmit.erase(mit);
+                                        else ++mit;
+                                    }
+                                }
+                                listener->lastImEmit[imId] = now;
+                                Activity card;
+                                card.card = Card::notice;
+                                card.id = imId;
+                                card.title = imName;
+                                card.detail = L"有新消息";
+                                queue.push_back(std::move(card));
+                            }
                         }
                     }
                 }
