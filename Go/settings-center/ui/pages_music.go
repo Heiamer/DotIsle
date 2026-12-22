@@ -2,9 +2,10 @@
 package ui
 
 import (
+	"bytes"
 	"dotisle/settings/island"
-	"errors"
 	"image"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -36,7 +37,7 @@ var (
 		at            time.Time
 		failed        bool
 		failedPath    string
-		failedMissing bool
+		failedCorrupt bool
 		failedSize    int64
 		failedModTime time.Time
 		nextRetryAt   time.Time
@@ -46,6 +47,7 @@ var (
 	coverNow           = time.Now
 	coverStatFile      = os.Stat
 	coverOpenFile      = os.Open
+	coverReadAll       = io.ReadAll
 	coverNotifyRefresh = func(a *App) {
 		if a != nil {
 			a.Refresh()
@@ -58,7 +60,7 @@ type coverDecodeResult struct {
 	coverPixels *image.NRGBA
 	frostPixels *image.NRGBA
 	seed        uint32
-	missing     bool
+	corrupt     bool
 	size        int64
 	modTime     time.Time
 }
@@ -73,6 +75,33 @@ func coverSeedColor() uint32 {
 	coverCacheMu.Lock()
 	defer coverCacheMu.Unlock()
 	return coverCache.seed
+}
+
+func cachedCoverSeed(state map[string]any) uint32 {
+	if state == nil {
+		return 0
+	}
+	preview, _ := state["musicPreview"].(map[string]any)
+	if preview == nil {
+		return 0
+	}
+	path, _ := preview["coverPath"].(string)
+	if path == "" {
+		return 0
+	}
+	coverCacheMu.Lock()
+	defer coverCacheMu.Unlock()
+	if coverCache.path == path && coverCache.bmp != nil {
+		return coverCache.seed
+	}
+	return 0
+}
+
+func (a *App) coverSeedIfLoaded() uint32 {
+	if a.coverBitmap() == nil {
+		return 0
+	}
+	return coverSeedColor()
 }
 
 // clearCoverCache drops the decoded cover and its frost, for when no cover
@@ -91,42 +120,40 @@ func clearCoverCache() {
 	coverCache.refreshApp = nil
 	coverCache.failed = false
 	coverCache.failedPath = ""
-	coverCache.failedMissing = false
+	coverCache.failedCorrupt = false
 	coverCache.failedSize = 0
 	coverCache.failedModTime = time.Time{}
 	coverCache.nextRetryAt = time.Time{}
 	coverCacheMu.Unlock()
 }
 
-func decodeCoverAsync(path string, prevFailed, prevMissing bool, prevSize int64, prevModTime time.Time) coverDecodeResult {
+func decodeCoverAsync(path string, prevCorrupt bool, prevSize int64, prevModTime time.Time) coverDecodeResult {
 	info, err := coverStatFile(path)
 	if err != nil {
-		return coverDecodeResult{
-			missing: errors.Is(err, os.ErrNotExist),
-		}
+		return coverDecodeResult{}
 	}
 	size := info.Size()
 	modTime := info.ModTime()
-	if prevFailed && !prevMissing && size == prevSize && modTime.Equal(prevModTime) {
+	if prevCorrupt && size == prevSize && modTime.Equal(prevModTime) {
 		return coverDecodeResult{
-			missing: false,
+			corrupt: true,
 			size:    size,
 			modTime: modTime,
 		}
 	}
 	file, err := coverOpenFile(path)
 	if err != nil {
-		return coverDecodeResult{
-			missing: errors.Is(err, os.ErrNotExist),
-			size:    size,
-			modTime: modTime,
-		}
+		return coverDecodeResult{}
 	}
-	defer file.Close()
-	src, _, err := image.Decode(file)
+	data, err := coverReadAll(file)
+	_ = file.Close()
+	if err != nil {
+		return coverDecodeResult{}
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return coverDecodeResult{
-			missing: false,
+			corrupt: true,
 			size:    size,
 			modTime: modTime,
 		}
@@ -134,7 +161,7 @@ func decodeCoverAsync(path string, prevFailed, prevMissing bool, prevSize int64,
 	w, h := fitWithin(src.Bounds().Dx(), src.Bounds().Dy(), coverCacheMax, coverCacheMax)
 	if w <= 0 || h <= 0 {
 		return coverDecodeResult{
-			missing: false,
+			corrupt: true,
 			size:    size,
 			modTime: modTime,
 		}
@@ -189,7 +216,7 @@ func (a *App) coverBitmap() *ui.Bitmap {
 	}
 
 	prevFailed := coverCache.failed && coverCache.failedPath == path
-	prevMissing := coverCache.failedMissing
+	prevCorrupt := prevFailed && coverCache.failedCorrupt
 	prevSize := coverCache.failedSize
 	prevModTime := coverCache.failedModTime
 
@@ -205,7 +232,7 @@ func (a *App) coverBitmap() *ui.Bitmap {
 	if !prevFailed {
 		coverCache.failed = false
 		coverCache.failedPath = ""
-		coverCache.failedMissing = false
+		coverCache.failedCorrupt = false
 		coverCache.failedSize = 0
 		coverCache.failedModTime = time.Time{}
 		coverCache.nextRetryAt = time.Time{}
@@ -213,7 +240,7 @@ func (a *App) coverBitmap() *ui.Bitmap {
 	coverCacheMu.Unlock()
 
 	a.startAsync(func() {
-		res := decodeCoverAsync(path, prevFailed, prevMissing, prevSize, prevModTime)
+		res := decodeCoverAsync(path, prevCorrupt, prevSize, prevModTime)
 		coverRunOnMain(func() {
 			var refreshApp *App
 			coverCacheMu.Lock()
@@ -230,7 +257,7 @@ func (a *App) coverBitmap() *ui.Bitmap {
 				coverCache.at = coverNow()
 				coverCache.failed = false
 				coverCache.failedPath = ""
-				coverCache.failedMissing = false
+				coverCache.failedCorrupt = false
 				coverCache.failedSize = 0
 				coverCache.failedModTime = time.Time{}
 				coverCache.nextRetryAt = time.Time{}
@@ -247,9 +274,14 @@ func (a *App) coverBitmap() *ui.Bitmap {
 			coverCache.seed = 0
 			coverCache.failed = true
 			coverCache.failedPath = path
-			coverCache.failedMissing = res.missing
-			coverCache.failedSize = res.size
-			coverCache.failedModTime = res.modTime
+			coverCache.failedCorrupt = res.corrupt
+			if res.corrupt {
+				coverCache.failedSize = res.size
+				coverCache.failedModTime = res.modTime
+			} else {
+				coverCache.failedSize = 0
+				coverCache.failedModTime = time.Time{}
+			}
 			coverCache.nextRetryAt = coverNow().Add(coverNegativeRetryWindow)
 			coverCache.refreshApp = nil
 			coverCacheMu.Unlock()
