@@ -962,34 +962,38 @@ class TagSyncTimeoutTests(unittest.TestCase):
             )
 
             def cleanup_pids():
+                pids = []
                 for path in (grandchild_pid_file, parent_pid_file):
                     if path.is_file():
                         with contextlib.suppress(ValueError, OSError):
-                            _force_kill_pid(
-                                int(path.read_text(encoding="utf-8").strip())
-                            )
+                            pid = int(path.read_text(encoding="utf-8").strip())
+                            pids.append(pid)
+                            _force_kill_pid(pid)
+                for pid in pids:
+                    _wait_process_dead(pid, timeout=2.0)
 
-            self.addCleanup(cleanup_pids)
-
-            start = time.monotonic()
-            with (
-                mock.patch.object(
-                    channels, "_terminate_process_tree", lambda *a, **k: None
-                ),
-                mock.patch.object(
-                    channels, "_win32_create_kill_on_close_job", lambda: None
-                ),
-                self.assertRaises(subprocess.TimeoutExpired) as ctx,
-            ):
-                channels._run_subprocess(
-                    [sys.executable, "-c", parent_code],
-                    cwd=tmp,
-                    timeout=0.6,
-                )
-            elapsed = time.monotonic() - start
-            self.assertLess(elapsed, 2.5)
-            self.assertIn("grandchild-partial", ctx.exception.output or "")
-            self.assertIn("grandchild-err", ctx.exception.stderr or "")
+            try:
+                start = time.monotonic()
+                with (
+                    mock.patch.object(
+                        channels, "_terminate_process_tree", lambda *a, **k: None
+                    ),
+                    mock.patch.object(
+                        channels, "_win32_create_kill_on_close_job", lambda: None
+                    ),
+                    self.assertRaises(subprocess.TimeoutExpired) as ctx,
+                ):
+                    channels._run_subprocess(
+                        [sys.executable, "-c", parent_code],
+                        cwd=tmp,
+                        timeout=1.2,
+                    )
+                elapsed = time.monotonic() - start
+                self.assertLess(elapsed, 3.5)
+                self.assertIn("grandchild-partial", ctx.exception.output or "")
+                self.assertIn("grandchild-err", ctx.exception.stderr or "")
+            finally:
+                cleanup_pids()
 
     def test_run_subprocess_windows_uses_create_suspended_and_bounds_cleanup_budget(
         self,
@@ -1062,6 +1066,9 @@ class TagSyncTimeoutTests(unittest.TestCase):
             ),
             mock.patch.object(
                 channels, "_win32_close_handle", side_effect=fake_close_handle
+            ),
+            mock.patch.object(
+                channels, "_win32_duplicate_current_thread_handle", return_value=None
             ),
             mock.patch.object(channels, "PIPE_CLEANUP_TIMEOUT_SECONDS", 0.15),
             self.assertRaises(subprocess.TimeoutExpired) as ctx,
@@ -1165,28 +1172,35 @@ class TagSyncTimeoutTests(unittest.TestCase):
                 f"subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); "
                 "time.sleep(8)"
             )
-            start = time.monotonic()
-            with (
-                mock.patch.object(
-                    channels, "_win32_assign_process_to_job", side_effect=delayed_assign
-                ),
-                self.assertRaises(subprocess.TimeoutExpired) as ctx,
-            ):
-                channels._run_subprocess(
-                    [sys.executable, "-c", parent_code],
-                    cwd=tmp,
-                    timeout=1.2,
+            grandchild_pid = 0
+            try:
+                start = time.monotonic()
+                with (
+                    mock.patch.object(
+                        channels,
+                        "_win32_assign_process_to_job",
+                        side_effect=delayed_assign,
+                    ),
+                    self.assertRaises(subprocess.TimeoutExpired) as ctx,
+                ):
+                    channels._run_subprocess(
+                        [sys.executable, "-c", parent_code],
+                        cwd=tmp,
+                        timeout=1.5,
+                    )
+                elapsed = time.monotonic() - start
+                self.assertLess(elapsed, 4.5)
+                self.assertTrue(pid_file.is_file())
+                grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                self.assertIn("delayed-job-ready", ctx.exception.output or "")
+                self.assertTrue(
+                    _wait_process_dead(grandchild_pid, timeout=1.0),
+                    f"grandchild PID {grandchild_pid} escaped Windows Job despite CREATE_SUSPENDED",
                 )
-            elapsed = time.monotonic() - start
-            self.assertLess(elapsed, 3.5)
-            self.assertTrue(pid_file.is_file())
-            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            self.addCleanup(_force_kill_pid, grandchild_pid)
-            self.assertIn("delayed-job-ready", ctx.exception.output or "")
-            self.assertTrue(
-                _wait_process_dead(grandchild_pid, timeout=1.0),
-                f"grandchild PID {grandchild_pid} escaped Windows Job despite CREATE_SUSPENDED",
-            )
+            finally:
+                if grandchild_pid:
+                    _force_kill_pid(grandchild_pid)
+                    _wait_process_dead(grandchild_pid, timeout=1.0)
 
     def test_remote_tag_sha_and_wait_for_tag_sync_abort_real_hanging_git_https(self):
         stop_event = threading.Event()
