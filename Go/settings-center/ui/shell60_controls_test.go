@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,214 @@ import (
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
+
+func contrastLinearChannel(c uint8) float64 {
+	s := float64(c) / 255.0
+	if s <= 0.04045 {
+		return s / 12.92
+	}
+	return math.Pow((s+0.055)/1.055, 2.4)
+}
+
+func contrastRelativeLuminance(rgb uint32) float64 {
+	r := uint8((rgb >> 16) & 0xFF)
+	g := uint8((rgb >> 8) & 0xFF)
+	b := uint8(rgb & 0xFF)
+	return 0.2126*contrastLinearChannel(r) + 0.7152*contrastLinearChannel(g) + 0.0722*contrastLinearChannel(b)
+}
+
+func contrastRatioRGB(fg, bg uint32) float64 {
+	l1 := contrastRelativeLuminance(fg)
+	l2 := contrastRelativeLuminance(bg)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+// TestView60ActiveHeaderOmitsMaximize exercises the real view60 entry point across
+// active desktop pages and the Settings overlay to verify no dead maximize button exists.
+func TestView60ActiveHeaderOmitsMaximize(t *testing.T) {
+	pages := []struct {
+		name string
+		page int
+	}{
+		{"PageIsland60", PageIsland60},
+		{"PageOverview60", PageOverview60},
+		{"PageFocus60", PageFocus60},
+	}
+	for _, tc := range pages {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t)
+			a.Shell60 = true
+			a.Page = tc.page
+			a.State["pendingPage"] = ""
+			tt := ui.NewTester(a.view60, 1220, 760)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			tt.Frame()
+
+			if _, ok := tt.AccessByRole(ui.RoleButton, "minimize"); !ok {
+				t.Fatalf("%s: view60 header missing minimize button", tc.name)
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, "close"); !ok {
+				t.Fatalf("%s: view60 header missing close button", tc.name)
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, "maximize"); ok {
+				t.Fatalf("%s: view60 active header must not expose dead maximize button", tc.name)
+			}
+		})
+	}
+
+	t.Run("PageSettings", func(t *testing.T) {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.Page = PageIsland60
+		a.State["pendingPage"] = ""
+		a.openSettings(TabRoot)
+		tt := ui.NewTester(a.view60, 1220, 760)
+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		tt.Frame()
+
+		if _, ok := tt.AccessByRole(ui.RoleButton, "关闭设置"); !ok {
+			t.Fatal("settings header missing 关闭设置 button")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleButton, "minimize"); !ok {
+			t.Fatal("settings header missing minimize button")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleButton, "close"); !ok {
+			t.Fatal("settings header missing close button")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleButton, "maximize"); ok {
+			t.Fatal("settings header must not expose dead maximize button")
+		}
+	})
+}
+
+// TestView60IslandPageOmitsCoreModulePlaceboToggles exercises the real view60 -> island20Page
+// -> islandModulesGroup20 path to ensure music/focus have no placebo toggles while native
+// modules keep working toggles and all modules keep drag handles.
+func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
+	a := applyTestApp60(t)
+	a.Shell60 = true
+	a.Page = PageIsland60
+	a.State["pendingPage"] = ""
+	tt := ui.NewTester(a.view60, 1220, 820)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+
+	for _, label := range []string{"音乐与歌词", "专注与喝水提醒"} {
+		if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
+			t.Errorf("view60 PageIsland60 must not expose placebo toggle button %q", label)
+		}
+		if _, ok := tt.AccessByRole(ui.RoleButton, "拖动调整"+label+"顺序"); !ok {
+			t.Errorf("view60 PageIsland60 missing drag handle for core module %q", label)
+		}
+	}
+	if !tt.HasText("核心常驻") {
+		t.Fatal("view60 PageIsland60 missing '核心常驻' status badge for core modules")
+	}
+
+	for _, label := range []string{"设备连接与电量", "验证码与消息", "AI 额度监控（可选扩展）"} {
+		if _, ok := tt.AccessByRole(ui.RoleButton, label); !ok {
+			t.Errorf("view60 PageIsland60 missing native-backed module toggle %q", label)
+		}
+	}
+
+	// Verify clicking a real native-backed toggle updates the island draft.
+	before := a.islandDraft.modules["devices"]
+	if err := tt.Click("设备连接与电量"); err != nil {
+		t.Fatalf("clicking devices toggle failed: %v", err)
+	}
+	tt.Frame()
+	if a.islandDraft.modules["devices"] == before {
+		t.Fatalf("clicking devices toggle did not flip draft state (remained %v)", before)
+	}
+	if !a.islandDraft.dirty {
+		t.Fatal("clicking devices toggle did not mark islandDraft dirty")
+	}
+}
+
+// TestRenderedControlsContrast60 verifies WCAG 2.2 contrast for the actual foreground/background
+// pairs rendered by active Shell 6.0 controls across Light, Dark, HC Light, and HC Dark themes.
+func TestRenderedControlsContrast60(t *testing.T) {
+	modes := []struct {
+		name      string
+		dark      bool
+		hc        bool
+		minText   float64
+		minVisual float64
+	}{
+		{"Light", false, false, 4.5, 3.0},
+		{"Dark", true, false, 4.5, 3.0},
+		{"HighContrastLight", false, true, 7.0, 4.5},
+		{"HighContrastDark", true, true, 7.0, 4.5},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			p := prefs.Default()
+			p.Dark = mode.dark
+			pal := BuildPaletteWithPreferences(&p, map[string]any{"DynamicColorHighContrast": false}, map[string]any{}, ui.Preferences{
+				HighContrast: mode.hc,
+				ReduceMotion: true,
+			})
+			tok := theme60(&pal)
+
+			checks := []struct {
+				name string
+				fg   uint32
+				bg   uint32
+				min  float64
+			}{
+				// coui20.go brand badge, island20.go play button, focus_todos60.go check icon, chip60 filled
+				{"onBlue_on_blue_icons_and_buttons", tok.onBlue, tok.blue, mode.minText},
+				// island60.go slider60 knob dot inside blue fill
+				{"slider60_knob_on_blue", tok.onBlue, tok.blue, mode.minVisual},
+				// shell60.go toggle60 thumb on active and inactive tracks
+				{"toggle60_thumb_on", toggleThumbColor60(&tok, true), tok.blue, mode.minVisual},
+				{"toggle60_thumb_off", toggleThumbColor60(&tok, false), tok.switchOff, mode.minVisual},
+				// coui20.go & settings_panel.go search capsule text/icon on t.inset
+				{"search_text_on_inset", tok.text, tok.inset, mode.minText},
+				{"search_icon_on_inset", tok.secondary, tok.inset, mode.minText},
+			}
+			for _, chk := range checks {
+				ratio := contrastRatioRGB(chk.fg, chk.bg)
+				if ratio < chk.min {
+					t.Errorf("%s %s (#%06X on #%06X): contrast %.2f:1 < %.1f:1",
+						mode.name, chk.name, chk.fg, chk.bg, ratio, chk.min)
+				}
+			}
+
+			// Guard specifically against the dark-mode 2.30:1 white-on-blue regression.
+			if mode.dark && !mode.hc {
+				if whiteOnBlue := contrastRatioRGB(0xFFFFFF, tok.blue); whiteOnBlue >= 3.0 {
+					t.Fatalf("expected hardcoded white on dark blue (#%06X) to be < 3.0:1, got %.2f:1", tok.blue, whiteOnBlue)
+				}
+			}
+		})
+	}
+
+	// Render real view60 frames in Dark and HighContrast Dark with active media and completed todo
+	// to verify no runtime panics or duplicate keys in active controls.
+	for _, hc := range []bool{false, true} {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.Prefs.Dark = true
+		a.Page = PageIsland60
+		a.State["pendingPage"] = ""
+		a.State["title"] = "Night Drive"
+		a.State["artist"] = "DotIsle"
+		a.State["playing"] = true
+		a.State["todos"] = []any{
+			map[string]any{"id": "todo-done-1", "title": "已完成待办", "completed": true},
+		}
+		tt := ui.NewTester(a.view60, 1220, 760)
+		tt.SetPreferences(ui.Preferences{HighContrast: hc, ReduceMotion: true})
+		tt.Frame()
+		a.Page = PageFocus60
+		tt.Frame()
+	}
+}
 
 func TestCaptionButtons60OmitsMaximize(t *testing.T) {
 	a := newTestApp(t)
