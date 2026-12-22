@@ -1005,16 +1005,19 @@ func redactKVSecrets(s string) string {
 		b.WriteString(s[pos:matchEnd])
 
 		// Skip URL schemes (e.g. https://), non-sensitive keys (e.g. author=,
-		// keyboard=, secretary=, authentic=), and header-only keys already
-		// redacted by redactHeaderValues.
+		// keyboard=, secretary=, authentic=), KV values followed by spaced colon
+		// (e.g. `tokenType=Bearer :...`), and header-only keys already redacted
+		// by redactHeaderValues.
 		if (sep == ":" && strings.HasPrefix(s[matchEnd:], "//")) ||
+			(loc[4] >= 0 && pos+loc[4] > 0 && s[pos+loc[4]-1] == '=' && loc[6] > loc[5]) ||
 			isHeaderOnlyKey(keyName) ||
 			!isSensitiveKeyName(keyName) {
 			pos = matchEnd
 			continue
 		}
 
-		valEnd, openPfx, closeSfx := scanKVValueEndWithQuotes(s, matchEnd)
+		hasSepWS := matchEnd > pos+loc[7]
+		valEnd, openPfx, closeSfx := scanKVValueEndWithQuotes(s, matchEnd, hasSepWS)
 		if valEnd > matchEnd {
 			b.WriteString(openPfx)
 			b.WriteString("[REDACTED]")
@@ -1068,10 +1071,19 @@ func isKVQuotedAfterBoundary(s string, end int) bool {
 	return false
 }
 
-func scanKVValueEndWithQuotes(s string, start int) (int, string, string) {
+func scanKVValueEndWithQuotes(s string, start int, hasSepWS bool) (int, string, string) {
 	n := len(s)
 	if start >= n {
 		return n, "", ""
+	}
+	if hasSepWS || s[start] == '\r' || s[start] == '\n' {
+		k := start
+		for k < n && (s[k] == ' ' || s[k] == '\t' || s[k] == '\r' || s[k] == '\n') {
+			k++
+		}
+		if k >= n || isKVNextBoundary(s, k) {
+			return start, "", ""
+		}
 	}
 	if s[start] == '\'' {
 		for i := start + 1; i < n; i++ {
@@ -1297,9 +1309,17 @@ func redactPaths(s string) string {
 			}
 			if isOpeningQuote {
 				if end, ok := scanQuotedPathEnd(s, qStart); ok && end > qStart {
-					b.WriteString(s[pos:qStart])
+					emitStart := qStart
+					if emitStart-pos >= len(pathMarker) && s[emitStart-len(pathMarker):emitStart] == pathMarker {
+						emitStart -= len(pathMarker)
+					}
+					nextPos := end
+					if nextPos < len(s) && (s[nextPos] == '/' || s[nextPos] == '\\') {
+						nextPos, _ = scanUnquotedPathEnd(s, nextPos, 0, 0)
+					}
+					b.WriteString(s[pos:emitStart])
 					b.WriteString(pathMarker)
-					pos = end
+					pos = nextPos
 					continue
 				}
 			}
@@ -1325,14 +1345,26 @@ func redactPaths(s string) string {
 		end, hitCloser := scanUnquotedPathEnd(s, pathStart, opener, closer)
 		if opener == '[' && hitCloser && end < len(s) && s[end] == ']' {
 			// Fold `[C:\...]` into a single `[REDACTED_PATH]` rather than `[[REDACTED_PATH]]`.
-			b.WriteString(s[pos : pathStart-1])
+			emitStart := pathStart - 1
+			if emitStart-pos >= len(pathMarker) && s[emitStart-len(pathMarker):emitStart] == pathMarker {
+				emitStart -= len(pathMarker)
+			}
+			nextPos := end + 1
+			if nextPos < len(s) && (s[nextPos] == '/' || s[nextPos] == '\\') {
+				nextPos, _ = scanUnquotedPathEnd(s, nextPos, 0, 0)
+			}
+			b.WriteString(s[pos:emitStart])
 			b.WriteString(pathMarker)
-			pos = end + 1
+			pos = nextPos
 			continue
+		}
+		nextPos := end
+		if nextPos < len(s) && (s[nextPos] == '/' || s[nextPos] == '\\') {
+			nextPos, _ = scanUnquotedPathEnd(s, nextPos, 0, 0)
 		}
 		b.WriteString(s[pos:writeStart])
 		b.WriteString(pathMarker)
-		pos = end
+		pos = nextPos
 	}
 	return b.String()
 }
@@ -1472,10 +1504,10 @@ func sanitizeAsyncPanicOnce(raw string) string {
 	if hasAnySubstring(lower, "bearer", "basic", "digest", "token") {
 		raw = redactBareAuthSchemes(raw)
 	}
-	raw = redactKVSecrets(raw)
 	if hasAnySubstring(raw, "eyJ", "AKIA", "github_pat_", "sk-", "gh", "glpat-", "AIza", "xox") {
 		raw = rePanicTokenPrefix.ReplaceAllString(raw, "[REDACTED]")
 	}
+	raw = redactKVSecrets(raw)
 	raw = redactPaths(raw)
 	return strings.Join(strings.Fields(raw), " ")
 }

@@ -959,6 +959,12 @@ func TestAsyncPanicSanitizationIdempotencyFuzz(t *testing.T) {
 		"password=abc\nuser=bob",
 		"Cookie: sid=abc\nforged-line",
 		"Cookie: sid=abc\nX-Request-Id: req-visible",
+		`[C:\Users\alice\a.ics]\`,
+		`[REDACTED_PATH][C:\Users\alice\a.ics]\<`,
+		`"/home/alice/a.ics"/tail`,
+		"token=\r\n\\Users\\alice\\a.ics",
+		"password=\r\n password=\"abc\"",
+		"tokenType=Bearer\r\n :token=",
 	}
 	for _, in := range minimal {
 		once1 := sanitizeAsyncPanicOnce(in)
