@@ -299,6 +299,10 @@ private:
     void sortAndTrimLocked();
     DedupeRecord* findDedupeLocked(std::wstring_view convId);
     ImConversation* findConversationLocked(std::wstring_view convId);
+    bool applyUiaResultImpl(std::wstring_view conversationId,
+                            uint64_t generation,
+                            const UiaProbeResult& result,
+                            std::wstring* resolvedConversationIdOut = nullptr);
     void resetConversationDedupBaselineLocked(ImPlatform platform,
                                               std::wstring_view convId,
                                               std::wstring_view sessionKey,
