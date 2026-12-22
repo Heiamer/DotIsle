@@ -10,6 +10,7 @@
 #include <ctime>
 #include <fstream>
 #include <random>
+#include <set>
 #include <sstream>
 
 #ifdef _WIN32
@@ -819,6 +820,536 @@ std::string normalizeLanguage(std::string_view lang) {
   return "zh-CN";
 }
 
+bool isSafeRelativeSubpath(std::string_view rel) {
+  if (rel.empty() || rel.size() > 260) {
+    return false;
+  }
+  if (rel[0] == '/' || rel[0] == '\\') {
+    return false;
+  }
+  if (rel.size() >= 2 && rel[1] == ':') {
+    return false;
+  }
+  for (unsigned char ch : rel) {
+    if (ch < 0x20u || ch == 0x7Fu || ch == ':' || ch == '*' || ch == '?' ||
+        ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+      return false;
+    }
+  }
+  std::size_t pos = 0;
+  while (pos < rel.size()) {
+    const std::size_t next = rel.find_first_of("/\\", pos);
+    const std::string_view seg = (next == std::string_view::npos)
+                                     ? rel.substr(pos)
+                                     : rel.substr(pos, next - pos);
+    if (seg.empty() || seg == "." || seg == "..") {
+      return false;
+    }
+    if (next == std::string_view::npos) {
+      break;
+    }
+    pos = next + 1;
+  }
+  return true;
+}
+
+std::string normalizeForwardSlashes(std::string_view input) {
+  std::string out(input);
+  for (char &ch : out) {
+    if (ch == '\\') {
+      ch = '/';
+    }
+  }
+  return out;
+}
+
+bool isAllowedImageExtension(const fs::path &p) {
+  std::string ext = toLowerAscii(p.extension().string());
+  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+         ext == ".bmp" || ext == ".gif";
+}
+
+std::string detectImageMimeFromMagic(std::string_view bytes) {
+  if (bytes.size() >= 8 &&
+      static_cast<unsigned char>(bytes[0]) == 0x89u && bytes[1] == 'P' &&
+      bytes[2] == 'N' && bytes[3] == 'G' &&
+      static_cast<unsigned char>(bytes[4]) == 0x0Du &&
+      static_cast<unsigned char>(bytes[5]) == 0x0Au &&
+      static_cast<unsigned char>(bytes[6]) == 0x1Au &&
+      static_cast<unsigned char>(bytes[7]) == 0x0Au) {
+    return "image/png";
+  }
+  if (bytes.size() >= 3 &&
+      static_cast<unsigned char>(bytes[0]) == 0xFFu &&
+      static_cast<unsigned char>(bytes[1]) == 0xD8u &&
+      static_cast<unsigned char>(bytes[2]) == 0xFFu) {
+    return "image/jpeg";
+  }
+  if (bytes.size() >= 6 &&
+      (bytes.substr(0, 6) == "GIF87a" || bytes.substr(0, 6) == "GIF89a")) {
+    return "image/gif";
+  }
+  if (bytes.size() >= 2 && bytes[0] == 'B' && bytes[1] == 'M') {
+    return "image/bmp";
+  }
+  if (bytes.size() >= 12 && bytes.substr(0, 4) == "RIFF" &&
+      bytes.substr(8, 4) == "WEBP") {
+    return "image/webp";
+  }
+  return {};
+}
+
+bool isSymlinkOrReparse(const fs::path &path) {
+  std::error_code ec;
+  const auto st = fs::symlink_status(path, ec);
+  if (!ec && fs::is_symlink(st)) {
+    return true;
+  }
+#ifdef _WIN32
+  const DWORD attrs = GetFileAttributesW(path.c_str());
+  if (attrs != INVALID_FILE_ATTRIBUTES &&
+      (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    return true;
+  }
+#endif
+  return false;
+}
+
+bool readRawFileLimited(const fs::path &path, std::size_t maxBytes,
+                        std::string &out) {
+  out.clear();
+  if (isSymlinkOrReparse(path)) {
+    return false;
+  }
+  std::error_code ec;
+  const auto st = fs::symlink_status(path, ec);
+  if (ec || !fs::exists(st) || !fs::is_regular_file(st)) {
+    return false;
+  }
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return false;
+  }
+  std::string buf(maxBytes + 1, '\0');
+  in.read(buf.data(), static_cast<std::streamsize>(maxBytes + 1));
+  if (in.bad()) {
+    return false;
+  }
+  const auto got = static_cast<std::size_t>(in.gcount());
+  if (got == 0 || got > maxBytes) {
+    return false;
+  }
+  buf.resize(got);
+  out = std::move(buf);
+  return true;
+}
+
+bool isLocalLogOrCachePath(std::string_view value) {
+  if (value.size() < 5) {
+    return false;
+  }
+  const auto lower = toLowerAscii(value);
+  const bool looksLikePath =
+      (lower.find('\\') != std::string::npos ||
+       lower.find('/') != std::string::npos);
+  if (!looksLikePath) {
+    return false;
+  }
+  if (lower.ends_with(".log") || lower.ends_with(".tmp") ||
+      lower.ends_with(".dmp")) {
+    return true;
+  }
+  static constexpr std::string_view kPathMarkers[] = {
+      "\\temp\\",       "/temp/",        "/tmp/",         "\\tmp\\",
+      "\\cache\\",      "/cache/",       "\\caches\\",    "/caches/",
+      "\\logs\\",       "/logs/",        "appdata\\local\\temp",
+      "appdata/local/temp"};
+  for (const auto marker : kPathMarkers) {
+    if (lower.find(marker) != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool isAllowedKeyForStructuredArray(std::string_view arrayName,
+                                    std::string_view key) {
+  const auto arrLower = toLowerAscii(arrayName);
+  const auto keyLower = toLowerAscii(key);
+  if (arrLower == "aiquotasources") {
+    static const std::set<std::string> kAllow = {
+        "id",       "name",    "label",   "provider", "enabled",
+        "endpoint", "baseurl", "url",     "currency", "model",
+        "fivehour", "weekly",  "refreshminutes"};
+    return kAllow.contains(keyLower);
+  }
+  if (arrLower == "calendarsources") {
+    static const std::set<std::string> kAllow = {
+        "id", "name", "label", "provider", "enabled", "url",
+        "color", "refreshminutes", "leadminutes"};
+    return kAllow.contains(keyLower);
+  }
+  if (arrLower == "mailaccounts") {
+    static const std::set<std::string> kAllow = {
+        "id",       "name",     "label",    "provider", "enabled",
+        "host",     "imaphost", "port",     "imapport", "usetls",
+        "folder",   "mailbox",  "address",  "email",    "username"};
+    return kAllow.contains(keyLower);
+  }
+  return true;
+}
+
+bool isStructuredAllowlistArray(std::string_view key) {
+  const auto lower = toLowerAscii(key);
+  return lower == "aiquotasources" || lower == "calendarsources" ||
+         lower == "mailaccounts";
+}
+
+std::string classifyStrippedKeyPath(std::string_view keyPath) {
+  const auto lower = toLowerAscii(keyPath);
+  if (lower.find("mail") != std::string::npos ||
+      lower.find("imap") != std::string::npos ||
+      lower.find("smtp") != std::string::npos ||
+      lower.find("authcode") != std::string::npos ||
+      lower.find("auth_code") != std::string::npos) {
+    return "mail_auth_code";
+  }
+  if (lower.find("dpapi") != std::string::npos ||
+      lower.find("encrypted") != std::string::npos ||
+      lower.find("protected") != std::string::npos) {
+    return "dpapi_credential";
+  }
+  if (lower.find("cookie") != std::string::npos ||
+      lower.find("session") != std::string::npos ||
+      lower.find("csrf") != std::string::npos) {
+    return "cookie_session";
+  }
+  if (lower.find("aiquota") != std::string::npos ||
+      lower.find("quota") != std::string::npos ||
+      lower.find("bearer") != std::string::npos ||
+      lower.find("oauth") != std::string::npos ||
+      lower.find("token") != std::string::npos) {
+    return "ai_quota_token";
+  }
+  if (lower.find("thirdparty") != std::string::npos ||
+      lower.find("third_party") != std::string::npos ||
+      lower.find("rawconfig") != std::string::npos ||
+      lower.find("raw_config") != std::string::npos ||
+      lower.find("loginstate") != std::string::npos ||
+      lower.find("login_state") != std::string::npos ||
+      lower.find("accountstate") != std::string::npos ||
+      lower.find("credentialsjson") != std::string::npos ||
+      lower.find("authjson") != std::string::npos) {
+    return "third_party_config";
+  }
+  if (lower.find("logpath") != std::string::npos ||
+      lower.find("logfile") != std::string::npos ||
+      lower.find("logsdir") != std::string::npos ||
+      lower.find("cache") != std::string::npos ||
+      lower.find("tempdir") != std::string::npos ||
+      lower.find("tmppath") != std::string::npos) {
+    return "log_cache_path";
+  }
+  if (lower.find("calendar") != std::string::npos) {
+    return "calendar_credential";
+  }
+  return "api_key";
+}
+
+std::string categoryLabelZh(std::string_view cat) {
+  if (cat == "mail_auth_code")
+    return "邮箱授权码 / IMAP 密码";
+  if (cat == "dpapi_credential")
+    return "本机 DPAPI 加密凭据";
+  if (cat == "cookie_session")
+    return "登录 Cookie / 会话态";
+  if (cat == "ai_quota_token")
+    return "AI 配额 Token / 鉴权令牌";
+  if (cat == "third_party_config")
+    return "第三方登录态 / 配置原文";
+  if (cat == "log_cache_path")
+    return "本机日志与临时缓存路径";
+  if (cat == "calendar_credential")
+    return "日历私有订阅凭据";
+  return "第三方 API Key / 密钥";
+}
+
+bool isSafeDataSubpath(const fs::path &dataDir, std::string_view rel,
+                       fs::path &outPath) {
+  if (!isSafeRelativeSubpath(rel)) {
+    return false;
+  }
+  const fs::path candidate = (dataDir / fs::path(rel)).lexically_normal();
+  const fs::path base = dataDir.lexically_normal();
+  const auto baseStr = normalizeForwardSlashes(base.string());
+  const auto candStr = normalizeForwardSlashes(candidate.string());
+  if (candStr.size() <= baseStr.size() ||
+      candStr.compare(0, baseStr.size(), baseStr) != 0 ||
+      candStr[baseStr.size()] != '/') {
+    return false;
+  }
+  outPath = candidate;
+  return true;
+}
+
+std::optional<JsonValue>
+collectClipboardPayload(const fs::path &dataDir, const ExportOptions &options,
+                        std::size_t &entryCount, std::size_t &imageCount,
+                        std::size_t &skippedImageCount,
+                        std::size_t &strippedCount,
+                        std::vector<std::string> &strippedKeys) {
+  entryCount = 0;
+  imageCount = 0;
+  skippedImageCount = 0;
+  if (!options.includeClipboard || dataDir.empty()) {
+    return std::nullopt;
+  }
+
+  JsonValue::Array exportedEntries;
+  std::set<std::string> referencedImageNames;
+
+  const fs::path clipPath = dataDir / "clipboard_history.json";
+  std::error_code ec;
+  if (fs::exists(clipPath, ec) && !ec) {
+    std::string rawClip;
+    BackupError ignoreErr;
+    if (readFileBytes(clipPath, rawClip, ignoreErr)) {
+      JsonValue parsedClip;
+      if (parseJsonStrict(rawClip, parsedClip, nullptr) &&
+          parsedClip.isArray()) {
+        for (std::size_t i = 0; i < parsedClip.asArray().size(); ++i) {
+          JsonValue item = parsedClip.asArray()[i];
+          if (!item.isObject()) {
+            continue;
+          }
+          auto &obj = item.asObject();
+          // 若剪贴板文本含敏感密钥/令牌/密文，导出时直接跳过该条目避免泄漏
+          if (const auto txtIt = obj.find("text");
+              txtIt != obj.end() && txtIt->second.isString() &&
+              isSensitiveValueString(txtIt->second.asString())) {
+            strippedKeys.push_back("clipboard.entries[" + std::to_string(i) +
+                                   "].text");
+            ++strippedCount;
+            continue;
+          }
+          // 校验条目引用的图片路径，拒绝路径穿越
+          if (const auto imgIt = obj.find("imagePath");
+              imgIt != obj.end() && imgIt->second.isString()) {
+            const std::string rawImg =
+                normalizeForwardSlashes(imgIt->second.asString());
+            if (!isSafeRelativeSubpath(rawImg)) {
+              ++skippedImageCount;
+              obj.erase(imgIt);
+            } else {
+              std::string fileName = fs::path(rawImg).filename().string();
+              if (!isSafeRelativeSubpath(fileName)) {
+                ++skippedImageCount;
+                obj.erase(imgIt);
+              } else {
+                imgIt->second = JsonValue("clipboard_images/" + fileName);
+                referencedImageNames.insert(fileName);
+              }
+            }
+          }
+          strippedCount += stripSensitiveFields(
+              item, &strippedKeys,
+              "clipboard.entries[" + std::to_string(i) + "]");
+          exportedEntries.push_back(std::move(item));
+        }
+      }
+    }
+  }
+  entryCount = exportedEntries.size();
+
+  JsonValue::Array exportedImages;
+  if (options.includeClipboardImages) {
+    const fs::path imgDir = dataDir / "clipboard_images";
+    if (fs::exists(imgDir, ec) && !ec && fs::is_directory(imgDir, ec) && !ec &&
+        !isSymlinkOrReparse(imgDir)) {
+      std::vector<fs::path> candidates;
+      for (const auto &entry : fs::directory_iterator(imgDir, ec)) {
+        if (ec)
+          break;
+        candidates.push_back(entry.path());
+      }
+      std::sort(candidates.begin(), candidates.end());
+      std::size_t totalBytes = 0;
+      for (const auto &p : candidates) {
+        if (exportedImages.size() >= kMaxClipboardImagesCount) {
+          ++skippedImageCount;
+          continue;
+        }
+        const std::string name = p.filename().string();
+        if (!isSafeRelativeSubpath(name) || !isAllowedImageExtension(p) ||
+            isSymlinkOrReparse(p)) {
+          ++skippedImageCount;
+          continue;
+        }
+        std::string rawImgBytes;
+        if (!readRawFileLimited(p, options.maxSingleImageBytes, rawImgBytes)) {
+          ++skippedImageCount;
+          continue;
+        }
+        const std::string mime = detectImageMimeFromMagic(rawImgBytes);
+        if (mime.empty()) {
+          // 损坏或伪造扩展名的图片文件安全跳过
+          ++skippedImageCount;
+          continue;
+        }
+        if (totalBytes + rawImgBytes.size() > options.maxTotalImageBytes) {
+          ++skippedImageCount;
+          continue;
+        }
+        totalBytes += rawImgBytes.size();
+        JsonValue::Object imgObj;
+        imgObj["name"] = JsonValue(name);
+        imgObj["mime"] = JsonValue(mime);
+        imgObj["size"] = JsonValue(static_cast<double>(rawImgBytes.size()));
+        imgObj["sha256"] = JsonValue(sha256Hex(rawImgBytes));
+        imgObj["dataBase64"] = JsonValue(base64Encode(rawImgBytes));
+        exportedImages.push_back(JsonValue(std::move(imgObj)));
+      }
+    }
+  }
+  imageCount = exportedImages.size();
+
+  JsonValue::Object clipObj;
+  clipObj["entries"] = JsonValue(std::move(exportedEntries));
+  clipObj["images"] = JsonValue(std::move(exportedImages));
+  return JsonValue(std::move(clipObj));
+}
+
+bool validateClipboardPayload(const JsonValue &clipVal, BackupError &outError) {
+  if (!clipVal.isObject()) {
+    outError = {"INVALID_CLIPBOARD", "备份文件 clipboard 字段必须是 JSON 对象",
+                "Backup clipboard must be a JSON object"};
+    return false;
+  }
+  const auto &obj = clipVal.asObject();
+  if (const auto entIt = obj.find("entries"); entIt != obj.end()) {
+    if (!entIt->second.isArray()) {
+      outError = {"INVALID_CLIPBOARD", "剪贴板历史 entries 必须是数组",
+                  "Clipboard entries must be an array"};
+      return false;
+    }
+    if (entIt->second.asArray().size() > 512) {
+      outError = {"INVALID_CLIPBOARD", "剪贴板历史条目超过上限（512）",
+                  "Clipboard entries exceed limit (512)"};
+      return false;
+    }
+    for (const auto &entry : entIt->second.asArray()) {
+      if (!entry.isObject()) {
+        outError = {"INVALID_CLIPBOARD", "剪贴板历史条目必须是对象",
+                    "Clipboard entry must be an object"};
+        return false;
+      }
+      if (const auto imgPathIt = entry.asObject().find("imagePath");
+          imgPathIt != entry.asObject().end() && imgPathIt->second.isString()) {
+        const auto norm =
+            normalizeForwardSlashes(imgPathIt->second.asString());
+        if (!isSafeRelativeSubpath(norm) ||
+            !norm.starts_with("clipboard_images/")) {
+          outError = {"UNSAFE_IMAGE_PATH",
+                      "剪贴板条目包含非法图片路径（拦截路径穿越）",
+                      "Clipboard entry contains unsafe image path"};
+          return false;
+        }
+      }
+    }
+  }
+  if (const auto imgIt = obj.find("images"); imgIt != obj.end()) {
+    if (!imgIt->second.isArray()) {
+      outError = {"INVALID_CLIPBOARD", "剪贴板图片 images 必须是数组",
+                  "Clipboard images must be an array"};
+      return false;
+    }
+    const auto &imgs = imgIt->second.asArray();
+    if (imgs.size() > kMaxClipboardImagesCount) {
+      outError = {"CLIPBOARD_IMAGES_TOO_MANY", "剪贴板图片数量超过上限",
+                  "Clipboard image count exceeds limit"};
+      return false;
+    }
+    std::size_t totalDecoded = 0;
+    std::set<std::string> seenNames;
+    for (const auto &img : imgs) {
+      if (!img.isObject()) {
+        outError = {"INVALID_CLIPBOARD_IMAGE", "剪贴板图片条目必须是对象",
+                    "Clipboard image entry must be an object"};
+        return false;
+      }
+      const auto &im = img.asObject();
+      const auto nameIt = im.find("name");
+      const auto b64It = im.find("dataBase64");
+      if (nameIt == im.end() || !nameIt->second.isString() ||
+          b64It == im.end() || !b64It->second.isString()) {
+        outError = {"INVALID_CLIPBOARD_IMAGE",
+                    "剪贴板图片缺少 name 或 dataBase64 字段",
+                    "Clipboard image missing name or dataBase64"};
+        return false;
+      }
+      const std::string &name = nameIt->second.asString();
+      if (!isSafeRelativeSubpath(name) ||
+          name.find('/') != std::string::npos ||
+          name.find('\\') != std::string::npos ||
+          !isAllowedImageExtension(fs::path(name))) {
+        outError = {"UNSAFE_IMAGE_PATH",
+                    "剪贴板图片文件名非法或存在路径穿越攻击",
+                    "Unsafe clipboard image filename or path traversal"};
+        return false;
+      }
+      if (!seenNames.insert(name).second) {
+        outError = {"INVALID_CLIPBOARD_IMAGE", "剪贴板图片存在重复文件名",
+                    "Duplicate clipboard image filename"};
+        return false;
+      }
+      std::string decoded;
+      if (!base64DecodeStrict(b64It->second.asString(), decoded)) {
+        outError = {"CORRUPTED_CLIPBOARD_IMAGE",
+                    "剪贴板图片 Base64 编码已损坏",
+                    "Clipboard image Base64 payload is corrupted"};
+        return false;
+      }
+      if (decoded.empty() || decoded.size() > kMaxSingleClipboardImageBytes) {
+        outError = {"CLIPBOARD_IMAGE_TOO_LARGE",
+                    "剪贴板单张图片体积超出安全上限",
+                    "Clipboard image exceeds size limit"};
+        return false;
+      }
+      totalDecoded += decoded.size();
+      if (totalDecoded > kMaxTotalClipboardImagesBytes) {
+        outError = {"CLIPBOARD_IMAGE_TOO_LARGE",
+                    "剪贴板图片总体积超出安全上限",
+                    "Total clipboard images exceed size limit"};
+        return false;
+      }
+      if (detectImageMimeFromMagic(decoded).empty()) {
+        outError = {"CORRUPTED_CLIPBOARD_IMAGE",
+                    "剪贴板图片文件头损坏或非合法图片格式",
+                    "Clipboard image header is corrupted or unsupported"};
+        return false;
+      }
+      if (const auto shaIt = im.find("sha256");
+          shaIt != im.end() && shaIt->second.isString() &&
+          !shaIt->second.asString().empty()) {
+        if (toLowerAscii(shaIt->second.asString()) != sha256Hex(decoded)) {
+          outError = {"CORRUPTED_CLIPBOARD_IMAGE",
+                      "剪贴板图片 SHA-256 校验和不匹配",
+                      "Clipboard image SHA-256 mismatch"};
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+void cleanupTransactionArtifacts(const fs::path &dataDir) {
+  std::error_code ec;
+  fs::remove(dataDir / std::string(kMigrationJournalFileName), ec);
+  fs::remove_all(dataDir / std::string(kMigrationStagingDirName), ec);
+  fs::remove_all(dataDir / std::string(kMigrationBackupDirName), ec);
+}
+
 } // namespace
 
 std::string_view stripUtf8Bom(std::string_view input) {
@@ -872,6 +1403,100 @@ std::string sha256Hex(std::string_view data) {
   return out;
 }
 
+std::string base64Encode(std::string_view raw) {
+  static constexpr char kTable[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((raw.size() + 2u) / 3u) * 4u);
+  std::size_t i = 0;
+  while (i + 3u <= raw.size()) {
+    const uint32_t v =
+        (static_cast<uint32_t>(static_cast<unsigned char>(raw[i])) << 16) |
+        (static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 1])) << 8) |
+        static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 2]));
+    out.push_back(kTable[(v >> 18) & 0x3Fu]);
+    out.push_back(kTable[(v >> 12) & 0x3Fu]);
+    out.push_back(kTable[(v >> 6) & 0x3Fu]);
+    out.push_back(kTable[v & 0x3Fu]);
+    i += 3u;
+  }
+  const std::size_t rem = raw.size() - i;
+  if (rem == 1u) {
+    const uint32_t v =
+        static_cast<uint32_t>(static_cast<unsigned char>(raw[i])) << 16;
+    out.push_back(kTable[(v >> 18) & 0x3Fu]);
+    out.push_back(kTable[(v >> 12) & 0x3Fu]);
+    out.push_back('=');
+    out.push_back('=');
+  } else if (rem == 2u) {
+    const uint32_t v =
+        (static_cast<uint32_t>(static_cast<unsigned char>(raw[i])) << 16) |
+        (static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 1])) << 8);
+    out.push_back(kTable[(v >> 18) & 0x3Fu]);
+    out.push_back(kTable[(v >> 12) & 0x3Fu]);
+    out.push_back(kTable[(v >> 6) & 0x3Fu]);
+    out.push_back('=');
+  }
+  return out;
+}
+
+bool base64DecodeStrict(std::string_view encoded, std::string &out) {
+  out.clear();
+  if (encoded.empty() || (encoded.size() % 4u) != 0u) {
+    return false;
+  }
+  auto decodeChar = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z')
+      return c - 'A';
+    if (c >= 'a' && c <= 'z')
+      return c - 'a' + 26;
+    if (c >= '0' && c <= '9')
+      return c - '0' + 52;
+    if (c == '+')
+      return 62;
+    if (c == '/')
+      return 63;
+    return -1;
+  };
+  out.reserve((encoded.size() / 4u) * 3u);
+  for (std::size_t i = 0; i < encoded.size(); i += 4u) {
+    const char c0 = encoded[i];
+    const char c1 = encoded[i + 1u];
+    const char c2 = encoded[i + 2u];
+    const char c3 = encoded[i + 3u];
+    const int v0 = decodeChar(c0);
+    const int v1 = decodeChar(c1);
+    if (v0 < 0 || v1 < 0) {
+      out.clear();
+      return false;
+    }
+    const bool pad2 = (c2 == '=');
+    const bool pad3 = (c3 == '=');
+    if (pad2 && !pad3) {
+      out.clear();
+      return false;
+    }
+    if ((pad2 || pad3) && (i + 4u != encoded.size())) {
+      out.clear();
+      return false;
+    }
+    const int v2 = pad2 ? 0 : decodeChar(c2);
+    const int v3 = pad3 ? 0 : decodeChar(c3);
+    if ((!pad2 && v2 < 0) || (!pad3 && v3 < 0)) {
+      out.clear();
+      return false;
+    }
+    out.push_back(static_cast<char>((v0 << 2) | (v1 >> 4)));
+    if (!pad2) {
+      out.push_back(static_cast<char>(((v1 & 0x0F) << 4) | (v2 >> 2)));
+    }
+    if (!pad3) {
+      out.push_back(static_cast<char>(((v2 & 0x03) << 6) | v3));
+    }
+  }
+  return true;
+}
+
 std::string currentUtcIso8601() {
   const auto now = std::chrono::system_clock::now();
   const std::time_t tt = std::chrono::system_clock::to_time_t(now);
@@ -888,16 +1513,45 @@ std::string currentUtcIso8601() {
   return std::string(buf);
 }
 
+std::string defaultBackupFilename() {
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::tm localTm{};
+#ifdef _WIN32
+  localtime_s(&localTm, &tt);
+#else
+  localtime_r(&tt, &localTm);
+#endif
+  char buf[64]{};
+  std::snprintf(buf, sizeof(buf), "dotisle-backup-%04d%02d%02d.json",
+                localTm.tm_year + 1900, localTm.tm_mon + 1, localTm.tm_mday);
+  return std::string(buf);
+}
+
 bool isSensitiveKeyName(std::string_view key) {
   const auto lower = toLowerAscii(key);
   static constexpr std::string_view kPatterns[] = {
-      "token",         "apikey",       "api_key",      "secret",
-      "password",      "passwd",       "cookie",       "credential",
-      "authorization", "bearer",       "dpapi",        "encrypted",
-      "privatekey",    "private_key",  "sessionkey",   "session_key",
-      "accesskey",     "access_key",   "csrf",         "authkey",
-      "auth_key",      "authheader",   "auth_header",  "oauth",
-      "passphrase",    "clientsecret", "client_secret"};
+      "token",              "apikey",          "api_key",
+      "secret",             "password",        "passwd",
+      "cookie",             "credential",      "authorization",
+      "bearer",             "dpapi",           "encrypted",
+      "protected",          "privatekey",      "private_key",
+      "sessionkey",         "session_key",     "accesskey",
+      "access_key",         "csrf",            "authkey",
+      "auth_key",           "authcode",        "auth_code",
+      "authheader",         "auth_header",     "oauth",
+      "passphrase",         "clientsecret",    "client_secret",
+      "imappass",           "smtppass",        "mailpass",
+      "rawconfig",          "raw_config",      "thirdpartyconfig",
+      "third_party_config", "loginstate",      "login_state",
+      "accountstate",       "account_state",   "sessionstate",
+      "session_state",      "authjson",        "auth_json",
+      "credentialsjson",    "credentials_json", "logpath",
+      "log_path",           "logfile",         "log_file",
+      "logsdir",            "logs_dir",        "cachepath",
+      "cache_path",         "cachedir",        "cache_dir",
+      "tempdir",            "temp_dir",        "tmppath",
+      "tmp_path"};
   for (const auto pat : kPatterns) {
     if (lower.find(pat) != std::string::npos) {
       return true;
@@ -917,35 +1571,51 @@ bool isSensitiveValueString(std::string_view value) {
       value.starts_with("gho_") || value.starts_with("ghu_") ||
       value.starts_with("github_pat_") || value.starts_with("xoxb-") ||
       value.starts_with("xoxp-") || value.starts_with("AIza") ||
-      value.starts_with("AKIA") || value.find("-----BEGIN ") != std::string_view::npos) {
+      value.starts_with("AKIA") ||
+      value.find("-----BEGIN ") != std::string_view::npos) {
+    return true;
+  }
+  if (isLocalLogOrCachePath(value)) {
     return true;
   }
   // 检测 JWT 三段式令牌
   if (value.starts_with("eyJ")) {
     const auto d1 = value.find('.');
-    if (d1 != std::string_view::npos && value.find('.', d1 + 1) != std::string_view::npos) {
+    if (d1 != std::string_view::npos &&
+        value.find('.', d1 + 1) != std::string_view::npos) {
       return true;
     }
   }
+  // 检测 Cookie 键值串（如 session=xxx; 或 sid=xxx;）
+  if ((lower.find("session=") != std::string::npos ||
+       lower.find("sessionid=") != std::string::npos ||
+       lower.find("jsessionid=") != std::string::npos ||
+       lower.find("auth_token=") != std::string::npos ||
+       lower.find("cf_clearance=") != std::string::npos) &&
+      value.find('=') != std::string_view::npos) {
+    return true;
+  }
   // 检测 URL 内嵌账号密码（://user:pass@）或私有/鉴权订阅参数
-  if (const auto schemePos = lower.find("://"); schemePos != std::string_view::npos) {
+  if (const auto schemePos = lower.find("://");
+      schemePos != std::string_view::npos) {
     const auto authStart = schemePos + 3;
     const auto slashPos = lower.find('/', authStart);
     const auto atPos = lower.find('@', authStart);
-    if (atPos != std::string_view::npos && (slashPos == std::string_view::npos || atPos < slashPos)) {
+    if (atPos != std::string_view::npos &&
+        (slashPos == std::string_view::npos || atPos < slashPos)) {
       if (lower.find(':', authStart) < atPos) {
         return true;
       }
     }
-    if (lower.find("/private-") != std::string_view::npos ||
-        lower.find("?token=") != std::string_view::npos ||
-        lower.find("&token=") != std::string_view::npos ||
-        lower.find("?key=") != std::string_view::npos ||
-        lower.find("&key=") != std::string_view::npos ||
-        lower.find("?api_key=") != std::string_view::npos ||
-        lower.find("&api_key=") != std::string_view::npos ||
-        lower.find("?secret=") != std::string_view::npos ||
-        lower.find("&secret=") != std::string_view::npos) {
+    if (lower.find("/private-") != std::string::npos ||
+        lower.find("?token=") != std::string::npos ||
+        lower.find("&token=") != std::string::npos ||
+        lower.find("?key=") != std::string::npos ||
+        lower.find("&key=") != std::string::npos ||
+        lower.find("?api_key=") != std::string::npos ||
+        lower.find("&api_key=") != std::string::npos ||
+        lower.find("?secret=") != std::string::npos ||
+        lower.find("&secret=") != std::string::npos) {
       return true;
     }
   }
@@ -962,15 +1632,46 @@ std::size_t stripSensitiveFields(JsonValue &value,
       const std::string fullPath =
           prefix.empty() ? it->first : (std::string(prefix) + "." + it->first);
       const bool keySensitive = isSensitiveKeyName(it->first);
-      const bool valSensitive = it->second.isString() &&
-                                isSensitiveValueString(it->second.asString());
+      const bool valSensitive =
+          it->second.isString() && isSensitiveValueString(it->second.asString());
       if (keySensitive || valSensitive) {
         if (strippedKeys)
           strippedKeys->push_back(fullPath);
         it = obj.erase(it);
         ++count;
       } else {
-        count += stripSensitiveFields(it->second, strippedKeys, fullPath);
+        if (it->second.isArray() && isStructuredAllowlistArray(it->first)) {
+          auto &arr = it->second.asArray();
+          for (std::size_t i = 0; i < arr.size(); ++i) {
+            if (!arr[i].isObject()) {
+              continue;
+            }
+            auto &elemObj = arr[i].asObject();
+            const std::string elemPrefix =
+                fullPath + "[" + std::to_string(i) + "]";
+            for (auto eit = elemObj.begin(); eit != elemObj.end();) {
+              const std::string fieldPath = elemPrefix + "." + eit->first;
+              const bool notAllowed =
+                  !isAllowedKeyForStructuredArray(it->first, eit->first);
+              const bool elemKeySens = isSensitiveKeyName(eit->first);
+              const bool elemValSens =
+                  eit->second.isString() &&
+                  isSensitiveValueString(eit->second.asString());
+              if (notAllowed || elemKeySens || elemValSens) {
+                if (strippedKeys)
+                  strippedKeys->push_back(fieldPath);
+                eit = elemObj.erase(eit);
+                ++count;
+              } else {
+                count += stripSensitiveFields(eit->second, strippedKeys,
+                                              fieldPath);
+                ++eit;
+              }
+            }
+          }
+        } else {
+          count += stripSensitiveFields(it->second, strippedKeys, fullPath);
+        }
         ++it;
       }
     }
@@ -991,6 +1692,91 @@ std::size_t stripSensitiveFields(JsonValue &value,
     }
   }
   return count;
+}
+
+std::vector<StrippedCategorySummary>
+summarizeStrippedCategories(const std::vector<std::string> &strippedKeys) {
+  std::map<std::string, std::size_t> counts;
+  for (const auto &kp : strippedKeys) {
+    counts[classifyStrippedKeyPath(kp)]++;
+  }
+  std::vector<StrippedCategorySummary> out;
+  out.reserve(counts.size());
+  for (const auto &[cat, cnt] : counts) {
+    out.push_back({cat, categoryLabelZh(cat), cnt});
+  }
+  return out;
+}
+
+std::vector<CredentialHint> buildReenterCredentialHints(
+    const JsonValue &settings,
+    const std::vector<StrippedCategorySummary> &stripped) {
+  std::vector<CredentialHint> hints;
+  std::set<std::string> seen;
+  auto addHint = [&](std::string id, std::string title, std::string loc,
+                     std::string reason) {
+    if (seen.insert(id).second) {
+      hints.push_back({std::move(id), std::move(title), std::move(loc),
+                       std::move(reason)});
+    }
+  };
+
+  for (const auto &s : stripped) {
+    if (s.category == "mail_auth_code") {
+      addHint("mail_auth_code", "邮箱授权码 / IMAP 密码",
+              "扩展与集成 → 邮箱验证码",
+              "备份时已剥离邮箱授权码与密码，请在新电脑重新授权");
+    } else if (s.category == "ai_quota_token" || s.category == "cookie_session" ||
+               s.category == "dpapi_credential") {
+      addHint("ai_quota_credentials", "AI 配额 Cookie / Token / 登录态",
+              "扩展与集成 → AI 额度监控",
+              "备份时已剥离本机 DPAPI 密文与登录会话，请在新电脑重新登录或粘贴令牌");
+    } else if (s.category == "api_key" || s.category == "third_party_config") {
+      addHint("third_party_api_key", "第三方中转站 / 服务 API Key",
+              "扩展与集成 → AI 额度监控 / 插件配置",
+              "备份时已剥离明文 API Key 与第三方原始凭据，请在新电脑重新填写");
+    } else if (s.category == "calendar_credential") {
+      addHint("calendar_credential", "日历私有订阅鉴权链接",
+              "扩展与集成 → 日历同步",
+              "备份时已剥离包含私有 Token 或账号密码的日历订阅地址");
+    }
+  }
+
+  if (settings.isObject()) {
+    const auto &obj = settings.asObject();
+    if (const auto it = obj.find("MailAccounts");
+        it != obj.end() && it->second.isArray() &&
+        !it->second.asArray().empty()) {
+      addHint("mail_auth_code", "邮箱授权码 / IMAP 密码",
+              "扩展与集成 → 邮箱验证码",
+              "检测到已配置邮箱账号，请在新电脑重新填写各邮箱的 IMAP 授权码");
+    }
+    if (const auto it = obj.find("AiQuotaSources");
+        it != obj.end() && it->second.isArray() &&
+        !it->second.asArray().empty()) {
+      addHint("third_party_api_key", "第三方中转站 / 服务 API Key",
+              "扩展与集成 → AI 额度监控",
+              "检测到已保留 AI 额度来源配置，请在新电脑重新填写对应 API Key 或 Token");
+    }
+    if (const auto it = obj.find("AiQuotaMonitor");
+        it != obj.end() && it->second.isObject()) {
+      const auto &qm = it->second.asObject();
+      if (const auto en = qm.find("enabled");
+          en != qm.end() && en->second.asBool(false)) {
+        addHint("ai_quota_credentials", "AI 配额 Cookie / Token / 登录态",
+                "扩展与集成 → AI 额度监控",
+                "已开启 AI 额度监控，请在新电脑重新登录或更新各平台 Cookie/Token");
+      }
+    }
+    if (const auto it = obj.find("CalendarSources");
+        it != obj.end() && it->second.isArray() &&
+        !it->second.asArray().empty()) {
+      addHint("calendar_credential", "日历私有订阅鉴权链接",
+              "扩展与集成 → 日历同步",
+              "检测到已配置日历订阅源，如使用私有鉴权链接请在新电脑核对并重填");
+    }
+  }
+  return hints;
 }
 
 JsonValue defaultSettingsObject() {
@@ -1153,13 +1939,16 @@ JsonValue normalizeSettingsObject(const JsonValue &input) {
   return merged;
 }
 
-std::string
-computePayloadChecksum(const JsonValue &settings,
-                       const std::optional<JsonValue> &preferences) {
+std::string computePayloadChecksum(
+    const JsonValue &settings, const std::optional<JsonValue> &preferences,
+    const std::optional<JsonValue> &clipboard) {
   JsonValue::Object payload;
   payload["settings"] = settings;
   if (preferences.has_value()) {
     payload["preferences"] = *preferences;
+  }
+  if (clipboard.has_value()) {
+    payload["clipboard"] = *clipboard;
   }
   return sha256Hex(serializeCanonicalJson(JsonValue(std::move(payload))));
 }
@@ -1267,9 +2056,132 @@ bool atomicWriteFile(const fs::path &path, std::string_view bytes,
 #endif
 }
 
+RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
+  RecoveryResult result;
+  if (dataDir.empty()) {
+    return result;
+  }
+  const fs::path journalPath =
+      dataDir / std::string(kMigrationJournalFileName);
+  const fs::path stagingDir =
+      dataDir / std::string(kMigrationStagingDirName);
+  const fs::path backupDir = dataDir / std::string(kMigrationBackupDirName);
+
+  std::error_code ec;
+  const bool hasJournal = fs::exists(journalPath, ec) && !ec;
+  const bool hasStaging = fs::exists(stagingDir, ec) && !ec;
+  const bool hasBackup = fs::exists(backupDir, ec) && !ec;
+  if (!hasJournal && !hasStaging && !hasBackup) {
+    return result;
+  }
+
+  result.hadPendingTransaction = true;
+  bool parsedValidJournal = false;
+  JsonValue journalJson;
+  if (hasJournal) {
+    std::string rawJournal;
+    BackupError readErr;
+    if (readFileBytes(journalPath, rawJournal, readErr) &&
+        parseJsonStrict(rawJournal, journalJson, nullptr) &&
+        journalJson.isObject()) {
+      parsedValidJournal = true;
+    }
+  }
+
+  if (parsedValidJournal) {
+    const auto &jObj = journalJson.asObject();
+    const auto stateIt = jObj.find("state");
+    const std::string state =
+        (stateIt != jObj.end() && stateIt->second.isString())
+            ? stateIt->second.asString()
+            : "";
+    if (state == "committed") {
+      cleanupTransactionArtifacts(dataDir);
+      result.recovered = true;
+      result.messageZh = "已清理上次迁移残留的临时事务文件";
+      result.messageEn = "Cleaned up committed migration transaction artifacts";
+      return result;
+    }
+    if (const auto filesIt = jObj.find("files");
+        filesIt != jObj.end() && filesIt->second.isArray()) {
+      for (const auto &entry : filesIt->second.asArray()) {
+        if (!entry.isObject())
+          continue;
+        const auto &fObj = entry.asObject();
+        const auto relIt = fObj.find("relativePath");
+        if (relIt == fObj.end() || !relIt->second.isString())
+          continue;
+        const std::string rel =
+            normalizeForwardSlashes(relIt->second.asString());
+        fs::path targetPath;
+        if (!isSafeDataSubpath(dataDir, rel, targetPath)) {
+          continue;
+        }
+        const bool existedBefore =
+            fObj.contains("existedBefore") &&
+            fObj.at("existedBefore").asBool(false);
+        if (existedBefore) {
+          const auto bakIt = fObj.find("backupName");
+          if (bakIt != fObj.end() && bakIt->second.isString() &&
+              isSafeRelativeSubpath(bakIt->second.asString())) {
+            const fs::path bakPath = backupDir / bakIt->second.asString();
+            std::string bakBytes;
+            BackupError readErr;
+            if (readFileBytes(bakPath, bakBytes, readErr)) {
+              BackupError writeErr;
+              if (atomicWriteFile(targetPath, bakBytes, writeErr)) {
+                result.restoredFiles.push_back(rel);
+              }
+            }
+          }
+        } else {
+          std::error_code rmEc;
+          if (fs::exists(targetPath, rmEc) && !rmEc) {
+            fs::remove(targetPath, rmEc);
+            if (!rmEc) {
+              result.removedPartialFiles.push_back(rel);
+            }
+          }
+        }
+      }
+    }
+  } else if (hasBackup) {
+    // Journal 本身在崩溃时截断/损坏：按已知核心文件名兜底从 .bak 恢复
+    static constexpr const char *kCoreNames[] = {
+        "settings.json", "preferences.json", "clipboard_history.json"};
+    for (const char *name : kCoreNames) {
+      const fs::path bakPath = backupDir / (std::string(name) + ".bak");
+      std::string bakBytes;
+      BackupError readErr;
+      if (readFileBytes(bakPath, bakBytes, readErr)) {
+        BackupError writeErr;
+        if (atomicWriteFile(dataDir / name, bakBytes, writeErr)) {
+          result.restoredFiles.push_back(name);
+        }
+      }
+    }
+  }
+
+  cleanupTransactionArtifacts(dataDir);
+  result.recovered = true;
+  result.messageZh = "检测到上次配置迁移未完成，已自动回滚并恢复原有配置与数据";
+  result.messageEn =
+      "Detected an interrupted config migration transaction and automatically "
+      "rolled back to the previous state";
+  return result;
+}
+
 ExportResult exportConfigBackup(const fs::path &dataDir,
                                 const fs::path &destPath,
                                 const JsonValue *settingsOverride) {
+  return exportConfigBackupWithOptions(dataDir, destPath, settingsOverride,
+                                       ExportOptions{});
+}
+
+ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
+                                           const fs::path &destPath,
+                                           const JsonValue *settingsOverride,
+                                           const ExportOptions &options) {
   ExportResult result;
   JsonValue settingsVal;
 
@@ -1281,7 +2193,8 @@ ExportResult exportConfigBackup(const fs::path &dataDir,
       return result;
     }
     settingsVal = *settingsOverride;
-  } else if (!dataDir.empty() && fs::exists(dataDir / "settings.json", existEc) && !existEc) {
+  } else if (!dataDir.empty() &&
+             fs::exists(dataDir / "settings.json", existEc) && !existEc) {
     std::string raw;
     if (!readFileBytes(dataDir / "settings.json", raw, result.error)) {
       return result;
@@ -1300,7 +2213,8 @@ ExportResult exportConfigBackup(const fs::path &dataDir,
 
   std::optional<JsonValue> prefsVal;
   std::error_code prefsEc;
-  if (!dataDir.empty() && fs::exists(dataDir / "preferences.json", prefsEc) && !prefsEc) {
+  if (!dataDir.empty() && fs::exists(dataDir / "preferences.json", prefsEc) &&
+      !prefsEc) {
     std::string rawPrefs;
     BackupError prefsReadErr;
     if (readFileBytes(dataDir / "preferences.json", rawPrefs, prefsReadErr)) {
@@ -1319,13 +2233,26 @@ ExportResult exportConfigBackup(const fs::path &dataDir,
         stripSensitiveFields(*prefsVal, &result.strippedKeys, "preferences");
   }
 
+  std::optional<JsonValue> clipboardVal = collectClipboardPayload(
+      dataDir, options, result.clipboardEntryCount, result.clipboardImageCount,
+      result.skippedImageCount, result.strippedSensitiveCount,
+      result.strippedKeys);
+
+  result.strippedCategories = summarizeStrippedCategories(result.strippedKeys);
+  result.reenterCredentials =
+      buildReenterCredentialHints(settingsVal, result.strippedCategories);
+
   BackupBundle bundle;
   bundle.schemaVersion = kBackupSchemaVersion;
   bundle.appVersion = std::string(kBackupAppVersion);
   bundle.exportedAt = currentUtcIso8601();
   bundle.settings = std::move(settingsVal);
   bundle.preferences = std::move(prefsVal);
-  bundle.checksum = computePayloadChecksum(bundle.settings, bundle.preferences);
+  bundle.clipboard = std::move(clipboardVal);
+  bundle.strippedCategories = result.strippedCategories;
+  bundle.reenterCredentials = result.reenterCredentials;
+  bundle.checksum = computePayloadChecksum(bundle.settings, bundle.preferences,
+                                           bundle.clipboard);
 
   JsonValue::Object root;
   root["schemaVersion"] = JsonValue(bundle.schemaVersion);
@@ -1336,8 +2263,42 @@ ExportResult exportConfigBackup(const fs::path &dataDir,
   if (bundle.preferences.has_value()) {
     root["preferences"] = *bundle.preferences;
   }
+  if (bundle.clipboard.has_value()) {
+    root["clipboard"] = *bundle.clipboard;
+  }
+
+  JsonValue::Object meta;
+  meta["includesClipboard"] = JsonValue(options.includeClipboard);
+  meta["includesClipboardImages"] = JsonValue(options.includeClipboardImages);
+  meta["strippedSensitiveCount"] =
+      JsonValue(static_cast<double>(result.strippedSensitiveCount));
+  JsonValue::Array catArr;
+  for (const auto &cat : bundle.strippedCategories) {
+    JsonValue::Object co;
+    co["category"] = JsonValue(cat.category);
+    co["labelZh"] = JsonValue(cat.labelZh);
+    co["count"] = JsonValue(static_cast<double>(cat.count));
+    catArr.push_back(JsonValue(std::move(co)));
+  }
+  meta["strippedCategories"] = JsonValue(std::move(catArr));
+  JsonValue::Array hintArr;
+  for (const auto &h : bundle.reenterCredentials) {
+    JsonValue::Object ho;
+    ho["id"] = JsonValue(h.id);
+    ho["titleZh"] = JsonValue(h.titleZh);
+    ho["locationZh"] = JsonValue(h.locationZh);
+    ho["reasonZh"] = JsonValue(h.reasonZh);
+    hintArr.push_back(JsonValue(std::move(ho)));
+  }
+  meta["reenterCredentials"] = JsonValue(std::move(hintArr));
+  root["migrationMetadata"] = JsonValue(std::move(meta));
 
   result.json = serializePrettyJson(JsonValue(std::move(root)));
+  if (result.json.size() > kMaxBackupBytes) {
+    result.error = {"BACKUP_TOO_LARGE", "导出备份包超过 16 MB 上限",
+                    "Exported backup exceeds 16 MB limit"};
+    return result;
+  }
   if (!destPath.empty()) {
     if (!isSafeExternalBackupPath(destPath, result.error)) {
       return result;
@@ -1456,6 +2417,16 @@ bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
     prefs = prefIt->second;
   }
 
+  // 4b. optional clipboard validation (entries + images + path traversal check)
+  std::optional<JsonValue> clipboard;
+  if (const auto clipIt = obj.find("clipboard");
+      clipIt != obj.end() && !clipIt->second.isNull()) {
+    if (!validateClipboardPayload(clipIt->second, outError)) {
+      return false;
+    }
+    clipboard = clipIt->second;
+  }
+
   // 5. checksum verification
   const auto csIt = obj.find("checksum");
   if (csIt == obj.end() || !csIt->second.isString() ||
@@ -1465,12 +2436,57 @@ bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
     return false;
   }
   const std::string expectedChecksum =
-      computePayloadChecksum(setIt->second, prefs);
+      computePayloadChecksum(setIt->second, prefs, clipboard);
   if (toLowerAscii(csIt->second.asString()) != expectedChecksum) {
     outError = {"CHECKSUM_MISMATCH",
                 "备份文件校验和不匹配，文件可能已损坏或被篡改",
                 "Backup checksum mismatch; file may be corrupted or tampered"};
     return false;
+  }
+
+  // 6. optional migrationMetadata extraction
+  std::vector<StrippedCategorySummary> strippedCats;
+  std::vector<CredentialHint> hints;
+  if (const auto metaIt = obj.find("migrationMetadata");
+      metaIt != obj.end() && metaIt->second.isObject()) {
+    const auto &mObj = metaIt->second.asObject();
+    if (const auto catIt = mObj.find("strippedCategories");
+        catIt != mObj.end() && catIt->second.isArray()) {
+      for (const auto &c : catIt->second.asArray()) {
+        if (!c.isObject())
+          continue;
+        const auto &co = c.asObject();
+        StrippedCategorySummary sum;
+        if (co.contains("category") && co.at("category").isString())
+          sum.category = co.at("category").asString();
+        if (co.contains("labelZh") && co.at("labelZh").isString())
+          sum.labelZh = co.at("labelZh").asString();
+        if (co.contains("count") && co.at("count").isNumber())
+          sum.count = static_cast<std::size_t>(
+              std::max(0.0, co.at("count").asNumber()));
+        if (!sum.category.empty())
+          strippedCats.push_back(std::move(sum));
+      }
+    }
+    if (const auto hIt = mObj.find("reenterCredentials");
+        hIt != mObj.end() && hIt->second.isArray()) {
+      for (const auto &h : hIt->second.asArray()) {
+        if (!h.isObject())
+          continue;
+        const auto &ho = h.asObject();
+        CredentialHint ch;
+        if (ho.contains("id") && ho.at("id").isString())
+          ch.id = ho.at("id").asString();
+        if (ho.contains("titleZh") && ho.at("titleZh").isString())
+          ch.titleZh = ho.at("titleZh").asString();
+        if (ho.contains("locationZh") && ho.at("locationZh").isString())
+          ch.locationZh = ho.at("locationZh").asString();
+        if (ho.contains("reasonZh") && ho.at("reasonZh").isString())
+          ch.reasonZh = ho.at("reasonZh").asString();
+        if (!ch.id.empty() && !ch.titleZh.empty())
+          hints.push_back(std::move(ch));
+      }
+    }
   }
 
   outBundle.schemaVersion = schemaVersion;
@@ -1479,16 +2495,20 @@ bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
   outBundle.checksum = expectedChecksum;
   outBundle.settings = setIt->second;
   outBundle.preferences = std::move(prefs);
+  outBundle.clipboard = std::move(clipboard);
+  outBundle.strippedCategories = std::move(strippedCats);
+  outBundle.reenterCredentials = std::move(hints);
   return true;
 }
 
 ImportResult importConfigBackupBytes(const fs::path &dataDir,
-                                     std::string_view rawBytes) {
+                                     std::string_view rawBytes,
+                                     int failAfterFileIndex) {
   ImportResult result;
   BackupBundle bundle;
   if (!validateBackupBytes(rawBytes, bundle, result.error)) {
-    // Zero-destruction guarantee: existing settings.json and preferences.json
-    // are never touched.
+    // Zero-destruction guarantee: existing settings.json, preferences.json, and
+    // clipboard files are never touched.
     return result;
   }
 
@@ -1498,46 +2518,178 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
     return result;
   }
 
-  result.strippedSensitiveCount += stripSensitiveFields(bundle.settings);
+  // 导入前若检测到上次残留的未提交事务，先完成回滚恢复
+  recoverPendingBackupTransaction(dataDir);
+
+  std::vector<std::string> importStrippedKeys;
+  result.strippedSensitiveCount +=
+      stripSensitiveFields(bundle.settings, &importStrippedKeys, "settings");
   if (bundle.preferences.has_value()) {
-    result.strippedSensitiveCount += stripSensitiveFields(*bundle.preferences);
+    result.strippedSensitiveCount += stripSensitiveFields(
+        *bundle.preferences, &importStrippedKeys, "preferences");
+  }
+  if (bundle.clipboard.has_value()) {
+    result.strippedSensitiveCount += stripSensitiveFields(
+        *bundle.clipboard, &importStrippedKeys, "clipboard");
   }
 
   JsonValue normalized = normalizeSettingsObject(bundle.settings);
   const auto settingsPath = dataDir / "settings.json";
   const auto rollbackPath = createRollbackSnapshot(dataDir, settingsPath);
 
-  // 保存原 settings.json 字节以便后续写入 preferences.json 失败时做双文件原子回滚
-  std::optional<std::string> prevSettingsBytes;
-  {
-    std::string existing;
-    BackupError ignoreErr;
-    if (readFileBytes(settingsPath, existing, ignoreErr)) {
-      prevSettingsBytes = std::move(existing);
+  // 组装本次事务涉及的所有目标写入文件（settings / preferences / clipboard）
+  struct PlannedFile {
+    std::string relativePath;
+    std::string bytes;
+    std::string backupName;
+    bool existedBefore = false;
+  };
+  std::vector<PlannedFile> plan;
+  plan.push_back({"settings.json", serializePrettyJson(normalized), "", false});
+  if (bundle.preferences.has_value()) {
+    plan.push_back({"preferences.json",
+                    serializePrettyJson(*bundle.preferences), "", false});
+  }
+
+  std::size_t restoredClipEntries = 0;
+  std::size_t restoredClipImages = 0;
+  if (bundle.clipboard.has_value() && bundle.clipboard->isObject()) {
+    const auto &cObj = bundle.clipboard->asObject();
+    if (const auto entIt = cObj.find("entries");
+        entIt != cObj.end() && entIt->second.isArray()) {
+      restoredClipEntries = entIt->second.asArray().size();
+      plan.push_back({"clipboard_history.json",
+                      serializePrettyJson(entIt->second), "", false});
+    }
+    if (const auto imgIt = cObj.find("images");
+        imgIt != cObj.end() && imgIt->second.isArray()) {
+      for (const auto &img : imgIt->second.asArray()) {
+        if (!img.isObject())
+          continue;
+        const auto &im = img.asObject();
+        const std::string name = im.at("name").asString();
+        std::string decoded;
+        if (!base64DecodeStrict(im.at("dataBase64").asString(), decoded)) {
+          result.error = {"CORRUPTED_CLIPBOARD_IMAGE",
+                          "剪贴板图片解码失败，原配置完整保留",
+                          "Failed to decode clipboard image"};
+          return result;
+        }
+        plan.push_back({"clipboard_images/" + name, std::move(decoded), "",
+                        false});
+        ++restoredClipImages;
+      }
     }
   }
 
-  const std::string settingsBytes = serializePrettyJson(normalized);
-  if (!atomicWriteFile(settingsPath, settingsBytes, result.error)) {
+  // 两阶段事务 Phase 1：准备 staging、备份原文件至 .bak、原子写入 committing journal
+  const fs::path stagingDir = dataDir / std::string(kMigrationStagingDirName);
+  const fs::path backupDir = dataDir / std::string(kMigrationBackupDirName);
+  const fs::path journalPath = dataDir / std::string(kMigrationJournalFileName);
+  std::error_code ec;
+  fs::create_directories(stagingDir, ec);
+  fs::create_directories(backupDir, ec);
+  if (ec) {
+    result.error = {"IO_WRITE_FAILED", "无法创建迁移事务暂存目录",
+                    "Failed to create migration transaction directory"};
     return result;
   }
 
-  if (bundle.preferences.has_value()) {
-    const auto prefsPath = dataDir / "preferences.json";
-    const std::string prefsBytes = serializePrettyJson(*bundle.preferences);
-    if (!atomicWriteFile(prefsPath, prefsBytes, result.error)) {
-      if (prevSettingsBytes.has_value()) {
-        BackupError rbErr;
-        atomicWriteFile(settingsPath, *prevSettingsBytes, rbErr);
+  JsonValue::Array journalFiles;
+  for (std::size_t i = 0; i < plan.size(); ++i) {
+    auto &pf = plan[i];
+    fs::path targetPath;
+    if (!isSafeDataSubpath(dataDir, pf.relativePath, targetPath)) {
+      cleanupTransactionArtifacts(dataDir);
+      result.error = {"UNSAFE_PATH", "迁移目标路径非法",
+                      "Unsafe migration target path"};
+      return result;
+    }
+    // 1a. 写入 staging 文件
+    const std::string stageName = "stage-" + std::to_string(i) + ".bin";
+    if (!atomicWriteFile(stagingDir / stageName, pf.bytes, result.error)) {
+      cleanupTransactionArtifacts(dataDir);
+      return result;
+    }
+    // 1b. 若原文件存在则备份为 .bak
+    if (fs::exists(targetPath, ec) && !ec) {
+      std::string prevBytes;
+      BackupError readErr;
+      if (readFileBytes(targetPath, prevBytes, readErr)) {
+        pf.existedBefore = true;
+        pf.backupName = "bak-" + std::to_string(i) + ".bak";
+        if (!atomicWriteFile(backupDir / pf.backupName, prevBytes,
+                             result.error)) {
+          cleanupTransactionArtifacts(dataDir);
+          return result;
+        }
       }
+    }
+    JsonValue::Object jf;
+    jf["relativePath"] = JsonValue(pf.relativePath);
+    jf["existedBefore"] = JsonValue(pf.existedBefore);
+    jf["backupName"] = JsonValue(pf.backupName);
+    jf["stagingName"] = JsonValue(stageName);
+    journalFiles.push_back(JsonValue(std::move(jf)));
+  }
+
+  JsonValue::Object journalObj;
+  journalObj["version"] = JsonValue(1);
+  journalObj["state"] = JsonValue("committing");
+  journalObj["startedAt"] = JsonValue(currentUtcIso8601());
+  journalObj["files"] = JsonValue(std::move(journalFiles));
+  if (!atomicWriteFile(journalPath,
+                       serializePrettyJson(JsonValue(std::move(journalObj))),
+                       result.error)) {
+    cleanupTransactionArtifacts(dataDir);
+    return result;
+  }
+
+  // 两阶段事务 Phase 2：逐一原子替换目标文件，任何一步失败立即触发回滚
+  for (std::size_t i = 0; i < plan.size(); ++i) {
+    if (failAfterFileIndex >= 0 &&
+        static_cast<int>(i) == failAfterFileIndex) {
+      result.error = {"TX_INJECTED_FAILURE",
+                      "配置迁移写入中途发生中断，已自动回滚原配置",
+                      "Simulated mid-transaction failure; rolled back"};
+      recoverPendingBackupTransaction(dataDir);
+      result.transactionRolledBack = true;
+      return result;
+    }
+    fs::path targetPath;
+    if (!isSafeDataSubpath(dataDir, plan[i].relativePath, targetPath) ||
+        !atomicWriteFile(targetPath, plan[i].bytes, result.error)) {
+      recoverPendingBackupTransaction(dataDir);
+      result.transactionRolledBack = true;
       return result;
     }
   }
+
+  // 事务全部落盘成功，清理 journal 与暂存目录完成提交
+  cleanupTransactionArtifacts(dataDir);
 
   std::string lang = "zh-CN";
   if (const auto it = normalized.asObject().find("Language");
       it != normalized.asObject().end() && it->second.isString()) {
     lang = it->second.asString();
+  }
+
+  // 合并导出包中的重填清单与导入侧分析出的重填清单
+  auto mergedCats = bundle.strippedCategories;
+  auto extraCats = summarizeStrippedCategories(importStrippedKeys);
+  mergedCats.insert(mergedCats.end(), extraCats.begin(), extraCats.end());
+  auto computedHints = buildReenterCredentialHints(normalized, mergedCats);
+  std::set<std::string> seenHintIds;
+  std::vector<CredentialHint> finalHints;
+  for (const auto &h : bundle.reenterCredentials) {
+    if (seenHintIds.insert(h.id).second) {
+      finalHints.push_back(h);
+    }
+  }
+  for (const auto &h : computedHints) {
+    if (seenHintIds.insert(h.id).second) {
+      finalHints.push_back(h);
+    }
   }
 
   result.success = true;
@@ -1549,6 +2701,9 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
   result.rollbackPath = rollbackPath;
   result.normalizedSettings = std::move(normalized);
   result.preferences = std::move(bundle.preferences);
+  result.clipboardRestoredCount = restoredClipEntries;
+  result.clipboardImageRestoredCount = restoredClipImages;
+  result.reenterCredentials = std::move(finalHints);
   return result;
 }
 
