@@ -2321,6 +2321,10 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
                     if (waitRes == WAIT_OBJECT_0) {
                         if (!GetOverlappedResult(pipe, &ov, &written, FALSE)) {
                             const DWORD ovErr = GetLastError();
+                            const size_t partialTransferred = std::max<size_t>(
+                                static_cast<size_t>(written),
+                                static_cast<size_t>(ov.InternalHigh));
+                            offset += partialTransferred;
                             if (peerDisconnectedOut &&
                                 (ovErr == ERROR_BROKEN_PIPE || ovErr == ERROR_NO_DATA ||
                                  ovErr == ERROR_PIPE_NOT_CONNECTED)) {
@@ -2332,15 +2336,19 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
                     } else {
                         CancelIoEx(pipe, &ov);
                         DWORD cancelledWritten = 0;
-                        if (GetOverlappedResult(pipe, &ov, &cancelledWritten, TRUE)) {
-                            offset += cancelledWritten;
-                        } else {
-                            const DWORD ovErr = GetLastError();
-                            if (peerDisconnectedOut &&
-                                (ovErr == ERROR_BROKEN_PIPE || ovErr == ERROR_NO_DATA ||
-                                 ovErr == ERROR_PIPE_NOT_CONNECTED)) {
-                                *peerDisconnectedOut = true;
-                            }
+                        const BOOL ovOk = GetOverlappedResult(pipe, &ov, &cancelledWritten, TRUE);
+                        const DWORD ovErr = ovOk ? ERROR_SUCCESS : GetLastError();
+                        // 即使 CancelIoEx 使 GetOverlappedResult 返回 FALSE (ERROR_OPERATION_ABORTED)，
+                        // 仍需按实际已交付字节（cancelledWritten / ov.InternalHigh）计入 offset，
+                        // 防止客户端已读走部分前缀后被误判为 0 字节写入并追写 "{}" 破坏 JSON。
+                        const size_t cancelledTransferred = std::max<size_t>(
+                            static_cast<size_t>(cancelledWritten),
+                            static_cast<size_t>(ov.InternalHigh));
+                        offset += cancelledTransferred;
+                        if (!ovOk && peerDisconnectedOut &&
+                            (ovErr == ERROR_BROKEN_PIPE || ovErr == ERROR_NO_DATA ||
+                             ovErr == ERROR_PIPE_NOT_CONNECTED)) {
+                            *peerDisconnectedOut = true;
                         }
                         if (totalWrittenOut) *totalWrittenOut = offset;
                         return false;
