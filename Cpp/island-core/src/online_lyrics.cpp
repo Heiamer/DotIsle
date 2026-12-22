@@ -364,7 +364,7 @@ std::vector<LyricLine> parseWordLinesWithKrcLang(std::string_view input, std::st
                                         joined.append(part);
                                         if (joined.size() >= kMaxLrcLineTextBytes) break;
                                     }
-                                    joined = trimAscii(truncateUtf8(joined, kMaxLrcLineTextBytes));
+                                    joined = trimAscii(sanitizeUtf8(joined, kMaxLrcLineTextBytes));
                                     if (kind == 0) out[i].romanization = std::move(joined);
                                     else out[i].translation = std::move(joined);
                                 }
@@ -592,9 +592,9 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
                 if (!atOpt) continue;
                 LyricLine ln;
                 ln.at = *atOpt;
-                ln.text = std::string(truncateUtf8(jsonStr(item, L"text"), kMaxLrcLineTextBytes));
-                ln.translation = std::string(truncateUtf8(jsonStr(item, L"translation"), kMaxLrcLineTextBytes));
-                ln.romanization = std::string(truncateUtf8(jsonStr(item, L"romanization"), kMaxLrcLineTextBytes));
+                ln.text = sanitizeUtf8(jsonStr(item, L"text"), kMaxLrcLineTextBytes);
+                ln.translation = sanitizeUtf8(jsonStr(item, L"translation"), kMaxLrcLineTextBytes);
+                ln.romanization = sanitizeUtf8(jsonStr(item, L"romanization"), kMaxLrcLineTextBytes);
                 if (ln.text.empty()) continue;
                 if (ln.text.size() > kMaxTotalOutputChars - totalChars) break;
                 totalChars += ln.text.size();

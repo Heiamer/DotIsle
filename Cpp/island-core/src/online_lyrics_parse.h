@@ -106,28 +106,59 @@ inline size_t utf8ValidSeqLen(std::string_view s, size_t pos) {
     return 0;
 }
 
-/// 按 RFC 3629 UTF-8 字符边界安全截断：循环回退直到尾部是完整合法的码点，
-/// 即使 s.size() <= maxBytes 也不保留尾部连续残缺或非法的多字节序列。
+/// 校验整段字符串是否严格符合 RFC 3629 UTF-8 编码。
+inline bool isValidUtf8(std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+        const size_t step = utf8ValidSeqLen(s, i);
+        if (step == 0) return false;
+        i += step;
+    }
+    return true;
+}
+
+/// 仅在超长原始输入截断边界处回退，避免拦腰切断边界处的合法多字节 UTF-8 字符。
+inline std::string_view clampUtf8Boundary(std::string_view s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    size_t len = maxBytes;
+    while (len > 0 && (static_cast<uint8_t>(s[len]) & 0xC0u) == 0x80u) {
+        --len;
+    }
+    return s.substr(0, len);
+}
+
+/// 按 RFC 3629 UTF-8 字符边界安全截断：从头逐码点校验至不超过 maxBytes，
+/// 遇到任何非法字节或残缺序列立即停止，保证返回的 string_view 整体为合法 UTF-8。
 inline std::string_view truncateUtf8(std::string_view s, size_t maxBytes) {
-    size_t len = std::min(s.size(), maxBytes);
-    while (len > 0) {
-        size_t pos = len;
-        while (pos > 0 && (static_cast<uint8_t>(s[pos - 1]) & 0xC0u) == 0x80u) {
-            --pos;
-        }
-        if (pos == 0) {
-            return {};
-        }
-        const size_t leadIdx = pos - 1;
-        const size_t validLen = utf8ValidSeqLen(s.substr(0, len), leadIdx);
-        if (validLen == 0) {
-            len = leadIdx;
+    const size_t limit = std::min(s.size(), maxBytes);
+    const std::string_view prefix = s.substr(0, limit);
+    size_t i = 0;
+    while (i < limit) {
+        const size_t step = utf8ValidSeqLen(prefix, i);
+        if (step == 0) break;
+        i += step;
+    }
+    return prefix.substr(0, i);
+}
+
+/// 按 RFC 3629 逐码点净化 UTF-8 文本：跳过所有内嵌及尾部非法字节序列（含紧随续字节），
+/// 并在不超过 maxBytes 的完整码点边界处截断，保证返回值整体为合法 UTF-8。
+inline std::string sanitizeUtf8(std::string_view s, size_t maxBytes = std::string_view::npos) {
+    std::string out;
+    out.reserve(std::min(s.size(), maxBytes));
+    for (size_t i = 0; i < s.size();) {
+        const size_t charLen = utf8ValidSeqLen(s, i);
+        if (charLen == 0) {
+            ++i;
+            while (i < s.size() && (static_cast<uint8_t>(s[i]) & 0xC0u) == 0x80u) {
+                ++i;
+            }
             continue;
         }
-        // validLen >= 1 且 leadIdx + validLen <= len；若末尾还有多余孤立续字节，一并裁掉
-        return s.substr(0, leadIdx + validLen);
+        if (charLen > maxBytes - out.size()) break;
+        out.append(s.substr(i, charLen));
+        i += charLen;
     }
-    return {};
+    return out;
 }
 
 /// 纯 C++23 UTF-8 码点切分，替代 Win32 MultiByteToWideChar/WideCharToMultiByte。
@@ -226,7 +257,7 @@ inline void finishLines(std::vector<LyricLine>& lines) {
 inline std::vector<LyricLine> parseLrcLines(std::string_view input) {
     std::vector<LyricLine> out;
     if (input.size() > kMaxLyricBytes) {
-        input = truncateUtf8(input, kMaxLyricBytes);
+        input = clampUtf8Boundary(input, kMaxLyricBytes);
     }
     std::string_view restAll = stripBomView(input);
     size_t totalOutputChars = 0;
@@ -256,16 +287,15 @@ inline std::vector<LyricLine> parseLrcLines(std::string_view input) {
         while (!r.empty() && (r.back() == ' ' || r.back() == '\t')) r.remove_suffix(1);
         if (r.empty() || times.empty()) continue;
 
-        r = truncateUtf8(r, kMaxLrcLineTextBytes);
-        while (!r.empty() && (r.back() == ' ' || r.back() == '\t')) r.remove_suffix(1);
-        if (r.empty()) continue;
+        std::string cleanText = trimAscii(sanitizeUtf8(r, kMaxLrcLineTextBytes));
+        if (cleanText.empty()) continue;
 
         for (uint64_t at : times) {
             if (out.size() >= kMaxOutputLines) break;
-            if (r.size() > kMaxTotalOutputChars - totalOutputChars) break;
+            if (cleanText.size() > kMaxTotalOutputChars - totalOutputChars) break;
             LyricLine ln;
             ln.at = at;
-            ln.text = std::string(r);
+            ln.text = cleanText;
             totalOutputChars += ln.text.size();
             out.push_back(std::move(ln));
         }
@@ -297,7 +327,7 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
     const bool isKrc = (fmt == "Krc");
     const bool isYrc = (fmt == "Yrc");
     if (input.size() > kMaxLyricBytes) {
-        input = truncateUtf8(input, kMaxLyricBytes);
+        input = clampUtf8Boundary(input, kMaxLyricBytes);
     }
 
     std::string owned;
@@ -354,11 +384,12 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
                     if (auto ms = parseStampMs(raw.substr(1, close - 1))) {
                         std::string_view t = raw.substr(close + 1);
                         while (!t.empty() && (t.back() == ' ' || t.back() == '\t')) t.remove_suffix(1);
-                        t = truncateUtf8(t, kMaxLrcLineTextBytes);
-                        if (!t.empty() && t.size() <= kMaxTotalOutputChars - totalOutputChars) {
+                        std::string cleanT = sanitizeUtf8(t, kMaxLrcLineTextBytes);
+                        while (!cleanT.empty() && (cleanT.back() == ' ' || cleanT.back() == '\t')) cleanT.pop_back();
+                        if (!cleanT.empty() && cleanT.size() <= kMaxTotalOutputChars - totalOutputChars) {
                             LyricLine ln;
                             ln.at = *ms;
-                            ln.text = std::string(t);
+                            ln.text = std::move(cleanT);
                             totalOutputChars += ln.text.size();
                             out.push_back(std::move(ln));
                         }
@@ -448,13 +479,13 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
 
             if (ln.text.size() >= kMaxLrcLineTextBytes) break;
             const size_t remaining = kMaxLrcLineTextBytes - ln.text.size();
-            token = truncateUtf8(token, remaining);
-            if (token.empty()) {
+            std::string cleanToken = sanitizeUtf8(token, remaining);
+            if (cleanToken.empty()) {
                 if (remaining < 4) break;
                 continue;
             }
-            ln.text.append(token);
-            ln.words.push_back(WordSpan{wStart, *wEndOpt, std::string(token)});
+            ln.text.append(cleanToken);
+            ln.words.push_back(WordSpan{wStart, *wEndOpt, std::move(cleanToken)});
         }
 
         if (ln.words.empty() && isKrc) {
@@ -588,6 +619,13 @@ inline std::string formatMsTag(uint64_t ms, char openCh, char closeCh) {
 inline std::string serializeToEnhancedLrc(const std::vector<LyricLine>& lines) {
     std::string out;
     out.reserve(std::min<size_t>(lines.size() * 64, kMaxTotalOutputChars));
+    auto appendClean = [&out](std::string_view sv) {
+        if (isValidUtf8(sv)) {
+            out.append(sv);
+        } else {
+            out.append(sanitizeUtf8(sv));
+        }
+    };
     for (const auto& ln : lines) {
         if (ln.text.empty()) continue;
         std::string head = formatMsTag(ln.at, '[', ']');
@@ -595,16 +633,16 @@ inline std::string serializeToEnhancedLrc(const std::vector<LyricLine>& lines) {
         if (!ln.words.empty()) {
             for (const auto& w : ln.words) {
                 out.append(formatMsTag(w.at, '<', '>'));
-                out.append(w.text);
+                appendClean(w.text);
             }
             out.append(formatMsTag(ln.words.back().until, '<', '>'));
         } else {
-            out.append(ln.text);
+            appendClean(ln.text);
         }
         out.push_back('\n');
         if (!ln.translation.empty() && ln.translation != ln.text) {
             out.append(head);
-            out.append(ln.translation);
+            appendClean(ln.translation);
             out.push_back('\n');
         }
     }
