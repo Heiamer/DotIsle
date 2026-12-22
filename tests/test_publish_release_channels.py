@@ -5,11 +5,13 @@ import http.server
 import io
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -837,6 +839,122 @@ class TagSyncTimeoutTests(unittest.TestCase):
         self.assertIn("git ls-remote timed out", logged)
         self.assertNotIn(SPECIAL_TOKEN, logged)
         self.assertNotIn(expected_b64, logged)
+
+    def test_run_subprocess_kills_descendant_holding_pipes_within_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "grandchild.pid"
+            grandchild_code = (
+                "import os, sys, time; "
+                f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid())); "
+                "sys.stdout.write('grandchild-ready\\n'); sys.stdout.flush(); "
+                "time.sleep(12)"
+            )
+            parent_code = (
+                "import subprocess, sys, time; "
+                f"p = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); "
+                "time.sleep(12)"
+            )
+            start = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                channels._run_subprocess(
+                    [sys.executable, "-c", parent_code],
+                    cwd=tmp,
+                    timeout=1.5,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 4.5)
+            self.assertTrue(pid_file.is_file())
+            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if os.name != "nt":
+                time.sleep(0.1)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(grandchild_pid, 0)
+
+    def test_remote_tag_sha_and_wait_for_tag_sync_abort_real_hanging_git_https(self):
+        stop_event = threading.Event()
+        accepted_event = threading.Event()
+        held_sockets = []
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(8)
+        server.settimeout(0.2)
+        port = server.getsockname()[1]
+
+        def accept_and_hang():
+            while not stop_event.is_set():
+                try:
+                    conn, _addr = server.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                accepted_event.set()
+                held_sockets.append(conn)
+            stop_event.wait(12)
+
+        thread = threading.Thread(target=accept_and_hang, daemon=True)
+        thread.start()
+
+        def cleanup_server():
+            stop_event.set()
+            with contextlib.suppress(OSError):
+                server.close()
+            for conn in held_sockets:
+                with contextlib.suppress(OSError):
+                    conn.close()
+            thread.join(timeout=2)
+
+        self.addCleanup(cleanup_server)
+
+        source = {"host": f"127.0.0.1:{port}", "owner": "Heiamer", "repo": "DotIsle"}
+        expected_b64 = channels.git_basic_auth_value(source, SPECIAL_TOKEN)
+        no_proxy_env = {
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = io.StringIO()
+            start = time.monotonic()
+            with (
+                mock.patch.dict(channels.os.environ, no_proxy_env, clear=False),
+                contextlib.redirect_stdout(output),
+            ):
+                remote_sha, reachable = channels.remote_tag_sha(
+                    source, TAG, SPECIAL_TOKEN, Path(tmp), timeout=1.5
+                )
+            elapsed = time.monotonic() - start
+
+            self.assertIsNone(remote_sha)
+            self.assertFalse(reachable)
+            self.assertTrue(accepted_event.is_set())
+            self.assertLess(elapsed, 4.5)
+            logged = output.getvalue()
+            self.assertIn("git ls-remote timed out", logged)
+            self.assertNotIn(SPECIAL_TOKEN, logged)
+            self.assertNotIn(expected_b64, logged)
+
+            accepted_event.clear()
+            sync_output = io.StringIO()
+            start = time.monotonic()
+            with (
+                mock.patch.dict(
+                    channels.os.environ,
+                    {**no_proxy_env, "DOTISLE_TAG_SYNC_TIMEOUT": "2"},
+                    clear=False,
+                ),
+                contextlib.redirect_stdout(sync_output),
+                self.assertRaisesRegex(ValueError, "after 2 seconds"),
+            ):
+                channels.wait_for_tag_sync(source, TAG, SPECIAL_TOKEN, Path(tmp))
+            sync_elapsed = time.monotonic() - start
+
+            self.assertTrue(accepted_event.is_set())
+            self.assertLess(sync_elapsed, 5.0)
+            sync_logged = sync_output.getvalue()
+            self.assertNotIn(SPECIAL_TOKEN, sync_logged)
+            self.assertNotIn(expected_b64, sync_logged)
 
 
 if __name__ == "__main__":
