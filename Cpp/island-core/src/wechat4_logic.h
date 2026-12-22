@@ -387,6 +387,13 @@ inline void finalizeWeChatSessionPreview(ParsedWeChatSession& out, std::wstring 
 }
 
 // 按 UIA 控件角色/来源显式分离元数据与聊天正文的结构化输入
+struct WeChatUiaChildElement {
+    int controlType = 0; // UIA_ControlTypeId（如 50020=Text, 50006=Image, 50000=Button）
+    std::wstring automationId;
+    std::wstring className;
+    std::wstring name;
+};
+
 struct WeChatSessionRowInput {
     std::wstring automationId;
     std::wstring title;
@@ -437,12 +444,122 @@ inline std::optional<ParsedWeChatSession> parseWeChat4SessionRowStructured(const
     return out;
 }
 
-inline std::optional<ParsedWeChatSession> parseWeChat4SessionRow(std::wstring_view rawName, std::wstring_view autoId) {
+inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
+    std::wstring_view cellName,
+    std::wstring_view cellAutoId,
+    std::wstring_view cellHelpText,
+    std::wstring_view cellItemStatus,
+    bool isSelected,
+    const std::vector<WeChatUiaChildElement>& children) {
+    auto appendMetadataText = [](std::vector<std::wstring>& dst, std::wstring_view raw) {
+        size_t start = 0;
+        while (start <= raw.size()) {
+            size_t nl = raw.find_first_of(L"\r\n,;|", start);
+            std::wstring_view part = (nl == std::wstring_view::npos)
+                                         ? raw.substr(start)
+                                         : raw.substr(start, nl - start);
+            std::wstring t = trimWs(part);
+            if (!t.empty()) {
+                dst.push_back(std::move(t));
+            }
+            if (nl == std::wstring_view::npos) {
+                break;
+            }
+            start = nl + 1;
+        }
+    };
+
+    // 路径 A：若 mmui::ChatSessionCell 暴露了子 UIA 控件，严格按控件角色/AutomationId/ClassName 隔离元数据与聊天正文
+    if (!children.empty()) {
+        constexpr int kUiaButtonControlType = 50000;
+        constexpr int kUiaImageControlType = 50006;
+        constexpr int kUiaTextControlType = 50020;
+
+        WeChatSessionRowInput row;
+        row.automationId = std::wstring(cellAutoId);
+        row.isSelected = isSelected;
+        appendMetadataText(row.metadataLabels, cellHelpText);
+        appendMetadataText(row.metadataLabels, cellItemStatus);
+
+        std::vector<std::wstring> genericTexts;
+        std::vector<std::wstring> explicitBodyParts;
+        for (const auto& ch : children) {
+            const std::wstring name = trimWs(ch.name);
+            if (name.empty()) {
+                continue;
+            }
+            const std::wstring aidLow = toLowerAsciiAndWide(ch.automationId);
+            const std::wstring clsLow = toLowerAsciiAndWide(ch.className);
+            const auto hasRoleToken = [&](std::wstring_view tok) {
+                return aidLow.find(tok) != std::wstring::npos || clsLow.find(tok) != std::wstring::npos;
+            };
+
+            const bool isMetadataRole =
+                (ch.controlType == kUiaImageControlType || ch.controlType == kUiaButtonControlType) ||
+                hasRoleToken(L"mute") || hasRoleToken(L"dnd") || hasRoleToken(L"disturb") ||
+                hasRoleToken(L"unread") || hasRoleToken(L"badge") || hasRoleToken(L"count") ||
+                hasRoleToken(L"time") || hasRoleToken(L"pin") || hasRoleToken(L"top") ||
+                hasRoleToken(L"status") || hasRoleToken(L"icon") || hasRoleToken(L"mention") ||
+                hasRoleToken(L"at_flag");
+            if (isMetadataRole) {
+                row.metadataLabels.push_back(name);
+                continue;
+            }
+
+            const bool isTitleRole =
+                hasRoleToken(L"title") || hasRoleToken(L"nick") || hasRoleToken(L"sender") ||
+                hasRoleToken(L"session_name") || hasRoleToken(L"display_name");
+            if (isTitleRole && row.title.empty()) {
+                row.title = name;
+                continue;
+            }
+
+            const bool isPreviewRole =
+                hasRoleToken(L"preview") || hasRoleToken(L"content") || hasRoleToken(L"message") ||
+                hasRoleToken(L"msg") || hasRoleToken(L"body") || hasRoleToken(L"summary") ||
+                hasRoleToken(L"desc") || hasRoleToken(L"brief");
+            if (isPreviewRole) {
+                explicitBodyParts.push_back(name);
+                continue;
+            }
+
+            if (ch.controlType == kUiaTextControlType || ch.controlType == 0) {
+                genericTexts.push_back(name);
+            } else {
+                row.metadataLabels.push_back(name);
+            }
+        }
+
+        size_t genericIdx = 0;
+        if (row.title.empty() && genericIdx < genericTexts.size()) {
+            row.title = genericTexts[genericIdx++];
+        }
+        if (explicitBodyParts.empty()) {
+            // 跳过位于标题与正文之间的时间戳文本，其余按正文保留（不把正文文本误消费为 muted）
+            while (genericIdx < genericTexts.size() && isWeChatTimestamp(genericTexts[genericIdx])) {
+                ++genericIdx;
+            }
+            for (; genericIdx < genericTexts.size(); ++genericIdx) {
+                explicitBodyParts.push_back(genericTexts[genericIdx]);
+            }
+        }
+        for (const auto& part : explicitBodyParts) {
+            if (!row.previewBody.empty()) {
+                row.previewBody += L' ';
+            }
+            row.previewBody += part;
+        }
+        if (!row.title.empty() && !row.previewBody.empty()) {
+            return row;
+        }
+    }
+
+    // 路径 B：叶子节点回退（ChatSessionCell 无子控件时），合并 HelpText/ItemStatus 元数据并严格按时间戳隔离正文区
     std::vector<std::wstring> lines;
     size_t start = 0;
-    while (start <= rawName.size()) {
-        size_t nl = rawName.find(L'\n', start);
-        std::wstring_view part = (nl == std::wstring_view::npos) ? rawName.substr(start) : rawName.substr(start, nl - start);
+    while (start <= cellName.size()) {
+        size_t nl = cellName.find(L'\n', start);
+        std::wstring_view part = (nl == std::wstring_view::npos) ? cellName.substr(start) : cellName.substr(start, nl - start);
         std::wstring t = trimWs(part);
         if (!t.empty()) {
             lines.push_back(std::move(t));
@@ -456,73 +573,59 @@ inline std::optional<ParsedWeChatSession> parseWeChat4SessionRow(std::wstring_vi
         return std::nullopt;
     }
 
-    ParsedWeChatSession out;
-    out.title = lines[0];
-    out.automationId = std::wstring(autoId);
-    out.key = extractWeChatSessionKey(autoId, out.title);
-    out.folded = isFoldedChatSession(out.title, autoId);
-    if (out.folded) {
-        out.muted = true;
-    }
-    out.officialAccount = isOfficialAccountSession(out.title, autoId);
+    WeChatSessionRowInput row;
+    row.automationId = std::wstring(cellAutoId);
+    row.title = lines[0];
+    row.isSelected = isSelected;
+    appendMetadataText(row.metadataLabels, cellHelpText);
+    appendMetadataText(row.metadataLabels, cellItemStatus);
 
     std::vector<std::wstring> bodyParts;
     bool seenTimestamp = false;
+    bool hasHeaderMeta = !row.metadataLabels.empty();
     for (size_t i = 1; i < lines.size(); ++i) {
         const auto& ln = lines[i];
         const bool isLastLine = (i + 1 == lines.size());
 
-        // 区分元数据区（时间戳之前或正文之后的尾部状态标签）与聊天正文区（时间戳之后的首行/唯一正文行）：
-        // 若时间戳之后尚未采集到正文且当前已是最后一行，则必然视为聊天正文（避免好友发送“静音”/“DND”/“[1]”/“1条”被误当元数据）。
-        const bool forceAsBody =
-            (seenTimestamp && bodyParts.empty() && isLastLine) ||
-            (!seenTimestamp && bodyParts.empty() && isLastLine &&
-             (out.hasUnread || out.muted || out.mention || out.mentionAll));
+        // 一旦进入正文区（时间戳之后，或已经采集到首行正文），后续所有行一律视为聊天正文，
+        // 绝不再把普通好友发送的 "你好\nDND"、"静音\n已置顶" 等多行正文误判为元数据。
+        const bool inBodyRegion = seenTimestamp || !bodyParts.empty();
+        const bool forceAsBody = inBodyRegion || (bodyParts.empty() && isLastLine && hasHeaderMeta);
 
         if (!forceAsBody) {
-            if (!seenTimestamp && isWeChatTimestamp(ln)) {
+            if (isWeChatTimestamp(ln)) {
                 seenTimestamp = true;
                 continue;
             }
-            if (seenTimestamp && !bodyParts.empty() && isWeChatTimestamp(ln)) {
+            if (isMutedMarkerLine(ln) || isPersonalMentionLine(ln) || isAllMentionLine(ln) ||
+                parseUnreadCount(ln).has_value()) {
+                row.metadataLabels.push_back(ln);
+                hasHeaderMeta = true;
                 continue;
             }
-            if ((!seenTimestamp || !isLastLine || !bodyParts.empty()) && isMutedMarkerLine(ln)) {
-                out.muted = true;
-                continue;
-            }
-            if ((!seenTimestamp || !isLastLine) && isPersonalMentionLine(ln)) {
-                out.mention = true;
-                continue;
-            }
-            if ((!seenTimestamp || !isLastLine) && isAllMentionLine(ln)) {
-                out.mentionAll = true;
-                continue;
-            }
-            if ((!seenTimestamp || !isLastLine || (!bodyParts.empty() && !out.hasUnread))) {
-                if (auto c = parseUnreadCount(ln)) {
-                    out.unread = *c;
-                    out.hasUnread = true;
-                    continue;
-                }
-            }
-            if ((!seenTimestamp || !bodyParts.empty()) && isStaticSessionChromeLabel(ln)) {
+            if (isStaticSessionChromeLabel(ln)) {
+                hasHeaderMeta = true;
                 continue;
             }
         }
         bodyParts.push_back(ln);
     }
 
-    std::wstring preview;
     for (const auto& p : bodyParts) {
-        if (!preview.empty()) {
-            preview += L' ';
+        if (!row.previewBody.empty()) {
+            row.previewBody += L' ';
         }
-        preview += p;
+        row.previewBody += p;
     }
+    return row;
+}
 
-    finalizeWeChatSessionPreview(out, std::move(preview));
-    return out;
+inline std::optional<ParsedWeChatSession> parseWeChat4SessionRow(std::wstring_view rawName, std::wstring_view autoId) {
+    auto input = buildWeChatSessionRowInputFromUia(rawName, autoId, L"", L"", false, {});
+    if (!input) {
+        return std::nullopt;
+    }
+    return parseWeChat4SessionRowStructured(*input);
 }
 
 // 统一的微信会话提醒准入判定：
@@ -819,33 +922,119 @@ struct WeixinProtocolValidation {
     std::wstring reason;
 };
 
-inline bool isTrustedWeChatInstallPath(std::wstring_view exePath) {
-    std::wstring norm = toLowerAsciiAndWide(exePath);
-    for (wchar_t& ch : norm) {
-        if (ch == L'/') {
-            ch = L'\\';
+// 严格核对 Authenticode 叶子证书签发主体/组织名称，仅接受腾讯官方签名实体
+inline bool isTrustedTencentSignerName(std::wstring_view subjectName, std::wstring_view organizationName = {}) {
+    auto normalizeEntity = [](std::wstring_view raw) -> std::wstring {
+        std::wstring s = normalizeForMatch(raw);
+        std::wstring collapsed;
+        collapsed.reserve(s.size());
+        bool prevSpace = false;
+        for (wchar_t ch : s) {
+            if (ch == L' ') {
+                if (!prevSpace) {
+                    collapsed.push_back(L' ');
+                    prevSpace = true;
+                }
+            } else {
+                collapsed.push_back(ch);
+                prevSpace = false;
+            }
         }
-    }
-    // 明确拒绝临时目录、下载目录、公共目录等非可信安装位置
-    static constexpr std::wstring_view kUntrustedSegments[] = {
-        L"\\temp\\",
-        L"\\tmp\\",
-        L"\\downloads\\",
-        L"\\users\\public\\",
-        L"\\appdata\\local\\temp\\",
-        L"\\recycler\\",
-        L"\\$recycle.bin\\",
+        return collapsed;
     };
-    for (auto seg : kUntrustedSegments) {
-        if (norm.find(seg) != std::wstring::npos) {
+    auto matchesOfficialTencent = [&](std::wstring_view raw) -> bool {
+        const std::wstring n = normalizeEntity(raw);
+        if (n.empty()) {
             return false;
         }
+        static constexpr std::wstring_view kOfficialTencentEntities[] = {
+            L"tencent technology (shenzhen) company limited",
+            L"tencent technology(shenzhen) company limited",
+            L"tencent technology (shenzhen) co., ltd.",
+            L"tencent technology (shenzhen) co., ltd",
+            L"shenzhen tencent computer systems company limited",
+            L"深圳市腾讯计算机系统有限公司",
+            L"腾讯科技(深圳)有限公司",
+        };
+        for (auto entity : kOfficialTencentEntities) {
+            if (n == entity) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return matchesOfficialTencent(subjectName) || matchesOfficialTencent(organizationName);
+}
+
+inline bool isTrustedWeChatInstallPath(std::wstring_view exePath) {
+    // 拒绝驱动器号之后包含冒号（ADS 备用数据流）或设备/UNC 路径
+    if (exePath.size() < 6 || exePath.find(L':', 2) != std::wstring_view::npos) {
+        return false;
     }
-    // 要求位于标准 Tencent 微信安装目录下，而非任意目录同名 weixin.exe
-    return norm.find(L"\\tencent\\weixin\\") != std::wstring::npos ||
-           norm.find(L"\\tencent\\wechat\\") != std::wstring::npos ||
-           norm.find(L":\\program files\\tencent\\") != std::wstring::npos ||
-           norm.find(L":\\program files (x86)\\tencent\\") != std::wstring::npos;
+    std::wstring norm;
+    norm.reserve(exePath.size());
+    bool prevSlash = false;
+    for (wchar_t ch : exePath) {
+        wchar_t c = (ch == L'/') ? L'\\' : ch;
+        if (c == L'\\') {
+            if (prevSlash) continue;
+            prevSlash = true;
+        } else {
+            prevSlash = false;
+        }
+        norm.push_back(c);
+    }
+    norm = toLowerAsciiAndWide(norm);
+
+    const size_t lastSlash = norm.find_last_of(L'\\');
+    if (lastSlash == std::wstring::npos || lastSlash <= 2) {
+        return false;
+    }
+
+    // 拆解目录段（跳过盘符 "x:\" 与最终文件名），拒绝任何用户可写配置/临时/系统目录，
+    // 同时允许合法自定义安装路径（如 D:\Software\Weixin\Weixin.exe、E:\WeChat\WeChat.exe）
+    std::vector<std::wstring_view> dirSegments;
+    size_t pos = 3;
+    while (pos < lastSlash) {
+        size_t next = norm.find(L'\\', pos);
+        if (next == std::wstring::npos || next > lastSlash) {
+            next = lastSlash;
+        }
+        if (next > pos) {
+            dirSegments.push_back(std::wstring_view(norm).substr(pos, next - pos));
+        }
+        pos = next + 1;
+    }
+    if (dirSegments.empty()) {
+        return false;
+    }
+
+    static constexpr std::wstring_view kUntrustedDirSegments[] = {
+        L"users",
+        L"appdata",
+        L"temp",
+        L"tmp",
+        L"downloads",
+        L"desktop",
+        L"documents",
+        L"programdata",
+        L"windows",
+        L"recycler",
+        L"$recycle.bin",
+        L"inetcache",
+    };
+    bool hasWeChatDirAnchor = false;
+    for (auto seg : dirSegments) {
+        for (auto bad : kUntrustedDirSegments) {
+            if (seg == bad) {
+                return false;
+            }
+        }
+        if (seg == L"weixin" || seg == L"wechat" || seg == L"tencent") {
+            hasWeChatDirAnchor = true;
+        }
+    }
+    return hasWeChatDirAnchor;
 }
 
 inline WeixinProtocolValidation validateWeixinProtocolCommand(std::wstring_view rawCommand) {

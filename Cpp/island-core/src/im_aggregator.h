@@ -114,6 +114,8 @@ struct ImConversation {
     bool pendingFlashVerification = false;
     bool flashCreatedPlaceholder = false;
     int pendingFlashCount = 0;
+    std::vector<uint64_t> pendingFlashGenerations;
+    uint64_t lastDeliveredUiaGeneration = 0;
     uint64_t generation = 0;
 };
 
@@ -255,6 +257,7 @@ private:
         bool seeded = false;
         std::wstring lastSender;
         std::wstring lastBody;
+        std::wstring lastSessionKey;
         uintptr_t windowHandle = 0;
         std::wstring appId;
         ImPlatform platform = ImPlatform::Unknown;

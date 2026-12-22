@@ -550,7 +550,7 @@ int main() {
 
         // 8h. 元数据与聊天正文分离、个人提及完整词边界、Unicode 折叠（全角/NBSP/全角空格）
         {
-            // 普通好友发送“静音”/“DND”/“[1]”/“1条”/“[Muted]”作为正文，不得误判为 muted 或未读计数
+            // 普通好友发送“静音”/“DND”/“[1]”/“1条”/“[Muted]”以及多行正文“你好\nDND”/“静音\n已置顶”，不得误判为 muted 或吞消息
             const wchar_t* normalBodies[] = {L"静音", L"DND", L"[1]", L"1条", L"[Muted]"};
             for (const wchar_t* bodyText : normalBodies) {
                 std::wstring raw = std::wstring(L"普通好友\n1条未读\n16:30\n") + bodyText;
@@ -559,6 +559,17 @@ int main() {
                           shouldNotifyWeChatSession(*s),
                       "normal friend body text matching metadata keywords must NOT be swallowed");
             }
+            {
+                auto multi1 = parseWeChat4SessionRow(L"普通好友\n1条未读\n16:30\n你好\nDND", L"session_item_wxid_multi1");
+                CHECK(multi1.has_value() && !multi1->muted && multi1->unread == 1 &&
+                          multi1->body == L"你好 DND" && shouldNotifyWeChatSession(*multi1),
+                      "normal friend multi-line body '你好\\nDND' must NOT be misclassified as muted");
+
+                auto multi2 = parseWeChat4SessionRow(L"普通好友\n1条未读\n16:30\n静音\n已置顶", L"session_item_wxid_multi2");
+                CHECK(multi2.has_value() && !multi2->muted && multi2->unread == 1 &&
+                          multi2->body == L"静音 已置顶" && shouldNotifyWeChatSession(*multi2),
+                      "normal friend multi-line body '静音\\n已置顶' must NOT be misclassified as muted");
+            }
 
             // 已读会话中好友发送 “[1]” 或 “1条”，不得误当未读计数放行
             auto readBracket = parseWeChat4SessionRow(L"普通好友\n16:31\n[1]", L"session_item_wxid_friend_read");
@@ -566,16 +577,44 @@ int main() {
                       !shouldNotifyWeChatSession(*readBracket),
                   "read friend sending '[1]' must not be misclassified as unread count");
 
-            // 结构化 UIA 角色输入：显式元数据与聊天正文隔离
-            WeChatSessionRowInput structured;
-            structured.automationId = L"session_item_wxid_structured";
-            structured.title = L"结构化好友";
-            structured.metadataLabels = {L"1条未读"};
-            structured.previewBody = L"静音";
-            auto sp = parseWeChat4SessionRowStructured(structured);
-            CHECK(sp.has_value() && !sp->muted && sp->unread == 1 && sp->body == L"静音" &&
-                      shouldNotifyWeChatSession(*sp),
-                  "structured UIA row keeps previewBody separate from metadata");
+            // 生产结构化 UIA 子控件角色采集路径（buildWeChatSessionRowInputFromUia -> parseWeChat4SessionRowStructured）
+            {
+                std::vector<WeChatUiaChildElement> normalChildren = {
+                    WeChatUiaChildElement{50020, L"session_title", L"mmui::XText", L"结构化好友"},
+                    WeChatUiaChildElement{50020, L"unread_badge", L"mmui::Badge", L"1条未读"},
+                    WeChatUiaChildElement{50020, L"session_preview", L"mmui::XText", L"静音\n已置顶"},
+                };
+                auto builtNormal = buildWeChatSessionRowInputFromUia(
+                    L"", L"session_item_wxid_structured", L"", L"", false, normalChildren);
+                CHECK(builtNormal.has_value(), "structured UIA children built into row input");
+                auto sp = parseWeChat4SessionRowStructured(*builtNormal);
+                CHECK(sp.has_value() && !sp->muted && sp->unread == 1 && sp->body == L"静音\n已置顶" &&
+                          shouldNotifyWeChatSession(*sp),
+                      "structured UIA child roles keep previewBody isolated from metadata");
+
+                // UIA Image 图标 / ItemStatus 标记免打扰，正文普通未读 -> 准确拦截
+                std::vector<WeChatUiaChildElement> mutedChildren = {
+                    WeChatUiaChildElement{50020, L"session_title", L"mmui::XText", L"结构化静音群"},
+                    WeChatUiaChildElement{50006, L"mute_icon", L"mmui::XImage", L"消息免打扰"},
+                    WeChatUiaChildElement{50020, L"unread_count", L"mmui::Badge", L"2条未读"},
+                    WeChatUiaChildElement{50020, L"session_preview", L"mmui::XText", L"路人: 大家好"},
+                };
+                auto builtMuted = buildWeChatSessionRowInputFromUia(
+                    L"", L"session_item_struct_mute@chatroom", L"", L"", false, mutedChildren);
+                CHECK(builtMuted.has_value(), "structured muted UIA children built");
+                auto sm = parseWeChat4SessionRowStructured(*builtMuted);
+                CHECK(sm.has_value() && sm->muted && sm->unread == 2 && !shouldNotifyWeChatSession(*sm),
+                      "structured UIA Image mute icon silences normal unread");
+
+                // 叶子节点 + ItemStatus 传递免打扰状态
+                auto builtStatus = buildWeChatSessionRowInputFromUia(
+                    L"状态群\n1条未读\n16:32\n普通消息", L"session_item_status@chatroom",
+                    L"", L"消息免打扰", false, {});
+                CHECK(builtStatus.has_value(), "leaf node with ItemStatus built");
+                auto ss = parseWeChat4SessionRowStructured(*builtStatus);
+                CHECK(ss.has_value() && ss->muted && !shouldNotifyWeChatSession(*ss),
+                      "UIA ItemStatus mute metadata silences leaf cell");
+            }
 
             // 个人提及边界：免打扰会话预览“有人@我们”/“有人@你们”不得误放行
             const wchar_t* falseMentionPreviews[] = {
@@ -1155,13 +1194,236 @@ int main() {
                 agg.stopWorker();
             }
         }
+
+        // 9h. probe_dup 回归：同一条新消息经闪烁与后台 poll 不得重复通知（updates=1, conv=1, totalUnread=1）
+        {
+            WeChatBaselineCache cache;
+            std::mutex cacheMu;
+            std::atomic<int64_t> fakeNowMs{10000};
+            std::mutex snapMu;
+            WeChatSessionSnapshot currentSnap;
+            currentSnap.available = true;
+            currentSnap.sessions.push_back(makeDigest(L"旧好友\n1条未读\n09:00\n旧消息", L"session_item_wxid_old"));
+
+            ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                return evaluateWeChatUiaProbe(
+                    req,
+                    cache,
+                    cacheMu,
+                    [&](uintptr_t, int) -> WeChatSessionSnapshot {
+                        std::lock_guard<std::mutex> lk(snapMu);
+                        return currentSnap;
+                    },
+                    [&]() -> int64_t { return fakeNowMs.load(); },
+                    [](int) {},
+                    60000);
+            });
+            agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                return {ActiveImWindow{ImPlatform::WeChat, 0x7888, L"微信"}};
+            });
+
+            ImConfig cfg;
+            cfg.enabled = true;
+            cfg.wechat = true;
+            cfg.uiaReadBody = true;
+            cfg.uiaThrottleMs = 200;
+            agg.configure(cfg);
+
+            // Step 1: 首 poll 建基线 -> updates=0
+            agg.pollActiveWindows(10000);
+            for (int i = 0; i < 40; ++i) {
+                CHECK(agg.pollUiaUpdates().empty(), "probe_dup initial poll emits 0 updates");
+                {
+                    std::lock_guard<std::mutex> lk(cacheMu);
+                    if (cache.size() == 1) break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+
+            // Step 2: 同一条新消息先经闪烁通道通知 -> updates=1, conv=1, totalUnread=1
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions[0] = makeDigest(L"旧好友\n2条未读\n09:05\n刚发来的新消息", L"session_item_wxid_old");
+            }
+            fakeNowMs.store(12000);
+            ImRawEvent flashEv;
+            flashEv.platform = ImPlatform::WeChat;
+            flashEv.appId = L"Weixin.exe";
+            flashEv.windowTitle = L"微信";
+            flashEv.timestampMs = 1766207000000LL;
+            flashEv.windowHandle = 0x7888;
+            auto ing = agg.ingest(flashEv);
+            CHECK(ing.accepted && !ing.shouldPopup && ing.shouldProbeUia, "probe_dup flash ingested");
+            CHECK(agg.requestUiaProbeAsync(ing.conversationId, 12000), "probe_dup flash probe queued");
+
+            std::vector<std::wstring> totalUpdates;
+            for (int i = 0; i < 60; ++i) {
+                auto u = agg.pollUiaUpdates();
+                totalUpdates.insert(totalUpdates.end(), u.begin(), u.end());
+                if (!totalUpdates.empty()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(totalUpdates.size() == 1, "probe_dup flash notifies once");
+
+            // Step 3: 下一轮后台 poll 运行 -> 跨通道去重抑制重复通知
+            fakeNowMs.store(15000);
+            agg.pollActiveWindows(15000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            auto pollUpd = agg.pollUiaUpdates();
+            totalUpdates.insert(totalUpdates.end(), pollUpd.begin(), pollUpd.end());
+
+            auto snapAfter = agg.snapshot();
+            CHECK(totalUpdates.size() == 1 && snapAfter.conversations.size() == 1 && snapAfter.totalUnread == 1,
+                  "probe_dup flash + poll emits exactly 1 update, 1 conversation, and totalUnread=1");
+            CHECK(snapAfter.conversations[0].sender == L"旧好友" &&
+                      snapAfter.conversations[0].body == L"刚发来的新消息" &&
+                      snapAfter.conversations[0].sessionKey == L"wxid_old",
+                  "probe_dup preserves verified sender, body, and sessionKey");
+
+            // Step 4: 反向顺序（poll 先发，延迟闪烁后到）也必须去重
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions.insert(
+                    currentSnap.sessions.begin(),
+                    makeDigest(L"好友乙\n1条未读\n09:06\n另一条真正的新消息", L"session_item_wxid_beta"));
+            }
+            fakeNowMs.store(18000);
+            agg.pollActiveWindows(18000);
+            std::vector<std::wstring> pollUpd2;
+            for (int i = 0; i < 60; ++i) {
+                pollUpd2 = agg.pollUiaUpdates();
+                if (!pollUpd2.empty()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(pollUpd2.size() == 1, "probe_dup genuinely new message via poll still notifies once");
+            const int unreadBeforeLateFlash = agg.snapshot().totalUnread;
+            const size_t convsBeforeLateFlash = agg.snapshot().conversations.size();
+
+            // 模拟延迟闪烁与 poll 拿到完全相同的 (sessionKey, sender, body)
+            ImRawEvent lateFlash = flashEv;
+            lateFlash.windowTitle = L"微信";
+            lateFlash.timestampMs = 1766207010000LL;
+            auto ingLate = agg.ingest(lateFlash);
+            UiaProbeResult dupFlashRes;
+            dupFlashRes.status = UiaStatus::Ok;
+            dupFlashRes.hasVerifiedBody = true;
+            dupFlashRes.sender = L"好友乙";
+            dupFlashRes.body = L"另一条真正的新消息";
+            dupFlashRes.sessionKey = L"wxid_beta";
+            CHECK(!agg.applyUiaResult(ingLate.conversationId, ingLate.generation, dupFlashRes),
+                  "probe_dup late flash matching already-notified poll message is deduplicated");
+            CHECK(agg.snapshot().totalUnread == unreadBeforeLateFlash &&
+                      agg.snapshot().conversations.size() == convsBeforeLateFlash,
+                  "probe_dup late duplicate flash leaves unread and conversation count unchanged");
+
+            agg.stopWorker();
+        }
+
+        // 9i. probe_async2 回归：gen1 已完成 NotifyWithUia 但未 drain，gen2 入队并被 Suppressed -> 已验消息必须保留并投递
+        {
+            std::atomic<int> callIdx{0};
+            std::atomic<int> completedCount{0};
+            ImAggregator agg([&](const UiaProbeRequest&) -> UiaProbeResult {
+                int idx = ++callIdx;
+                UiaProbeResult r;
+                if (idx == 1) {
+                    r.status = UiaStatus::Ok;
+                    r.hasVerifiedBody = true;
+                    r.sender = L"李四";
+                    r.body = L"合同已经发到你邮箱";
+                    r.sessionKey = L"wxid_lisi";
+                } else {
+                    r.status = UiaStatus::Empty;
+                    r.suppressed = true;
+                    r.hasVerifiedBody = false;
+                    r.reason = L"仅免打扰会话变化，已抑制误报闪烁提醒";
+                }
+                ++completedCount;
+                return r;
+            });
+
+            ImConfig cfg;
+            cfg.enabled = true;
+            cfg.wechat = true;
+            cfg.uiaReadBody = true;
+            cfg.uiaThrottleMs = 200;
+            agg.configure(cfg);
+
+            ImRawEvent f1;
+            f1.platform = ImPlatform::WeChat;
+            f1.appId = L"Weixin.exe";
+            f1.windowTitle = L"微信";
+            f1.timestampMs = 1766208000000LL;
+            f1.windowHandle = 0x8301;
+            auto i1 = agg.ingest(f1);
+            CHECK(agg.requestUiaProbeAsync(i1.conversationId, 60000), "probe_async2 gen1 enqueued");
+            for (int i = 0; i < 60 && completedCount.load() < 1; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(completedCount.load() == 1, "probe_async2 gen1 completed before drain");
+
+            // gen1 尚未 drain，此时 gen2 入队并被 Suppressed
+            ImRawEvent f2 = f1;
+            f2.timestampMs = 1766208002000LL;
+            auto i2 = agg.ingest(f2);
+            CHECK(agg.requestUiaProbeAsync(i2.conversationId, 62000), "probe_async2 gen2 enqueued");
+            for (int i = 0; i < 60 && completedCount.load() < 2; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(completedCount.load() == 2, "probe_async2 gen2 completed before drain");
+
+            auto upd = agg.pollUiaUpdates();
+            auto snap = agg.snapshot();
+            CHECK(upd.size() == 1 && upd[0] == i1.conversationId,
+                  "probe_async2 delivers verified gen1 update instead of dropping it");
+            CHECK(snap.conversations.size() == 1 && snap.totalUnread == 1,
+                  "probe_async2 gen2 suppression only subtracts its own placeholder, preserving gen1");
+            CHECK(snap.conversations[0].sender == L"李四" &&
+                      snap.conversations[0].body == L"合同已经发到你邮箱" &&
+                      snap.conversations[0].bodySource == BodySource::Uia &&
+                      !snap.conversations[0].pendingFlashVerification &&
+                      snap.conversations[0].pendingFlashCount == 0,
+                  "probe_async2 preserves verified body and clears pending flash state cleanly");
+
+            // 逆序验证：gen2 Suppressed 先应用、gen1 NotifyWithUia 后应用
+            agg.dismissAll();
+            ImRawEvent r1 = f1;
+            r1.timestampMs = 1766208010000LL;
+            auto ir1 = agg.ingest(r1);
+            ImRawEvent r2 = f1;
+            r2.timestampMs = 1766208012000LL;
+            auto ir2 = agg.ingest(r2);
+            UiaProbeResult supRes;
+            supRes.status = UiaStatus::Empty;
+            supRes.suppressed = true;
+            UiaProbeResult okRes;
+            okRes.status = UiaStatus::Ok;
+            okRes.hasVerifiedBody = true;
+            okRes.sender = L"王五";
+            okRes.body = L"方案已确认";
+            okRes.sessionKey = L"wxid_wangwu";
+
+            CHECK(!agg.applyUiaResult(ir2.conversationId, ir2.generation, supRes),
+                  "out-of-order gen2 suppressed returns false");
+            CHECK(agg.findConversation(ir1.conversationId).has_value() &&
+                      agg.findConversation(ir1.conversationId)->unreadCount == 1,
+                  "out-of-order gen2 suppressed keeps gen1 placeholder intact");
+            CHECK(agg.applyUiaResult(ir1.conversationId, ir1.generation, okRes),
+                  "out-of-order gen1 verified result still delivers cleanly");
+            auto convRev = agg.findConversation(ir1.conversationId);
+            CHECK(convRev.has_value() && convRev->unreadCount == 1 && convRev->body == L"方案已确认" &&
+                      !convRev->pendingFlashVerification && convRev->pendingFlashCount == 0,
+                  "out-of-order gen1 preserves unread=1 and verified body");
+
+            agg.stopWorker();
+        }
     }
 
     // 10. 安全微信窗口唤起（注册表 weixin:// 协议校验 + 唤起策略）与 UIA session_item_* 跳转策略
     {
         using namespace island::im::wechat4;
 
-        // 10a. weixin:// 协议命令合法用例
+        // 10a. weixin:// 协议命令合法用例（含标准安装路径与合法自定义安装路径）
         {
             auto v1 = validateWeixinProtocolCommand(L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\" \"%1\"");
             CHECK(v1.valid && v1.executablePath == L"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
@@ -1174,9 +1436,21 @@ int main() {
             auto v3 = validateWeixinProtocolCommand(L"C:\\Tencent\\Weixin\\weixin.exe %1");
             CHECK(v3.valid && v3.executablePath == L"C:\\Tencent\\Weixin\\weixin.exe",
                   "valid unquoted lowercase weixin.exe protocol command");
+
+            auto v4 = validateWeixinProtocolCommand(L"\"D:\\Software\\Weixin\\Weixin.exe\" \"%1\"");
+            CHECK(v4.valid && v4.executablePath == L"D:\\Software\\Weixin\\Weixin.exe",
+                  "valid custom install path under D:\\Software\\Weixin");
+
+            auto v5 = validateWeixinProtocolCommand(L"\"E:\\WeChat\\WeChat.exe\" \"%1\"");
+            CHECK(v5.valid && v5.executablePath == L"E:\\WeChat\\WeChat.exe",
+                  "valid custom install path under E:\\WeChat");
+
+            auto v6 = validateWeixinProtocolCommand(L"\"D:\\Weixin\\4.0.3.22\\Weixin.exe\" \"%1\"");
+            CHECK(v6.valid && v6.executablePath == L"D:\\Weixin\\4.0.3.22\\Weixin.exe",
+                  "valid versioned custom install path under D:\\Weixin\\4.0.3.22");
         }
 
-        // 10b. weixin:// 协议命令对抗/劫持负向用例
+        // 10b. weixin:// 协议命令对抗/劫持负向用例（含用户可写 AppData 绕过与 ADS 路径）
         {
             const wchar_t* badCommands[] = {
                 L"",
@@ -1192,13 +1466,42 @@ int main() {
                 L"\"C:\\Temp\\weixin.exe\" \"%1\"",
                 L"\"C:\\Evil\\weixin.exe\" \"%1\"",
                 L"\"C:\\Users\\Public\\Downloads\\Weixin.exe\" \"%1\"",
+                L"\"C:\\Users\\Alice\\AppData\\Local\\Tencent\\Weixin\\weixin.exe\" \"%1\"",
+                L"\"C:\\ProgramData\\Tencent\\Weixin\\Weixin.exe\" \"%1\"",
+                L"\"C:\\Windows\\Weixin\\Weixin.exe\" \"%1\"",
+                L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe:stream\" \"%1\"",
             };
             for (const wchar_t* cmd : badCommands) {
                 auto v = validateWeixinProtocolCommand(cmd);
-                CHECK(!v.valid && !v.reason.empty(), "malicious or invalid weixin:// command rejected");
+                CHECK(!v.valid && !v.reason.empty(), "malicious, writable-dir, or invalid weixin:// command rejected");
             }
             std::wstring overlong(1200, L'A');
             CHECK(!validateWeixinProtocolCommand(overlong).valid, "overlong weixin:// command rejected");
+
+            // Authenticode 签名实体白名单对抗测试：仅接受腾讯官方签名实体，拒绝第三方已签名程序（如 Git/Microsoft/伪造子串）
+            CHECK(isTrustedTencentSignerName(L"Tencent Technology (Shenzhen) Company Limited", L""),
+                  "official Tencent English CN accepted");
+            CHECK(isTrustedTencentSignerName(L"Tencent Technology(Shenzhen) Company Limited", L""),
+                  "official Tencent English CN without space accepted");
+            CHECK(isTrustedTencentSignerName(L"", L"Shenzhen Tencent Computer Systems Company Limited"),
+                  "official Tencent Systems Org accepted");
+            CHECK(isTrustedTencentSignerName(L"深圳市腾讯计算机系统有限公司", L""),
+                  "official Tencent Chinese CN accepted");
+            CHECK(isTrustedTencentSignerName(L"腾讯科技（深圳）有限公司", L""),
+                  "official Tencent fullwidth Chinese CN accepted");
+
+            CHECK(!isTrustedTencentSignerName(L"Git for Windows", L"Git for Windows"),
+                  "renamed Git executable signer rejected");
+            CHECK(!isTrustedTencentSignerName(L"Johannes Schindelin", L"Git for Windows"),
+                  "third-party signed binary rejected");
+            CHECK(!isTrustedTencentSignerName(L"Microsoft Corporation", L"Microsoft Corporation"),
+                  "Microsoft signer rejected for WeChat executable");
+            CHECK(!isTrustedTencentSignerName(L"Evil Tencent Spoof Corp", L""),
+                  "substring spoofed Tencent signer rejected");
+            CHECK(!isTrustedTencentSignerName(L"Tencent", L""),
+                  "bare ambiguous Tencent string rejected");
+            CHECK(!isTrustedTencentSignerName(L"", L""),
+                  "empty signer rejected");
         }
 
         // 10c. 微信主窗口安全唤起策略

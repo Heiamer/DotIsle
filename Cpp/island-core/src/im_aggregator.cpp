@@ -1516,6 +1516,43 @@ static bool platformAllowsUiaProbe(ImPlatform p) noexcept {
     return p == ImPlatform::WeChat || p == ImPlatform::Feishu || p == ImPlatform::DingTalk;
 }
 
+static bool erasePendingFlashGeneration(ImConversation& conv, uint64_t generation) {
+    bool erased = false;
+    if (generation == 0) {
+        if (!conv.pendingFlashGenerations.empty()) {
+            conv.pendingFlashGenerations.erase(conv.pendingFlashGenerations.begin());
+            erased = true;
+        }
+    } else {
+        auto it = std::ranges::find(conv.pendingFlashGenerations, generation);
+        if (it != conv.pendingFlashGenerations.end()) {
+            conv.pendingFlashGenerations.erase(it);
+            erased = true;
+        }
+    }
+    conv.pendingFlashCount = static_cast<int>(conv.pendingFlashGenerations.size());
+    conv.pendingFlashVerification = !conv.pendingFlashGenerations.empty();
+    return erased;
+}
+
+static bool matchesNotifiedMessage(const ImConversation& conv,
+                                   ImPlatform platform,
+                                   std::wstring_view sessionKey,
+                                   std::wstring_view sender,
+                                   std::wstring_view body) {
+    if (conv.platform != platform || conv.bodySource == BodySource::None || body.empty() || conv.body != body) {
+        return false;
+    }
+    if (!sessionKey.empty() && !conv.sessionKey.empty() &&
+        toLowerCopy(conv.sessionKey) == toLowerCopy(sessionKey)) {
+        return true;
+    }
+    if (!sender.empty() && toLowerCopy(conv.sender) == toLowerCopy(sender)) {
+        return true;
+    }
+    return false;
+}
+
 IngestResult ImAggregator::ingest(const ImRawEvent& event) {
     std::lock_guard<std::mutex> lock(mu_);
     IngestResult res;
@@ -1610,6 +1647,9 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         conv.pendingFlashVerification = deferWeChatFlash;
         conv.flashCreatedPlaceholder = deferWeChatFlash;
         conv.pendingFlashCount = deferWeChatFlash ? 1 : 0;
+        if (deferWeChatFlash) {
+            conv.pendingFlashGenerations.push_back(gen);
+        }
         conv.generation = gen;
         conversations_.push_back(std::move(conv));
     } else {
@@ -1632,10 +1672,15 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
                 existing->pendingFlashVerification = false;
                 existing->flashCreatedPlaceholder = false;
                 existing->pendingFlashCount = 0;
+                existing->pendingFlashGenerations.clear();
             } else if (deferWeChatFlash) {
+                existing->pendingFlashGenerations.push_back(gen);
+                if (existing->pendingFlashGenerations.size() > 64) {
+                    existing->pendingFlashGenerations.erase(existing->pendingFlashGenerations.begin());
+                }
                 existing->pendingFlashVerification = true;
                 // 保留 flashCreatedPlaceholder（若原本就是闪烁占位会话，重复闪烁不应抹掉占位身份）
-                existing->pendingFlashCount = std::min(existing->pendingFlashCount + 1, 999);
+                existing->pendingFlashCount = static_cast<int>(existing->pendingFlashGenerations.size());
             }
         }
     }
@@ -1655,7 +1700,13 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
     std::lock_guard<std::mutex> lock(mu_);
     auto* conv = findConversationLocked(conversationId);
     if (!conv) return false;
-    if (generation != 0 && conv->generation > generation) {
+
+    const bool isTrackedPendingFlash =
+        (generation != 0 &&
+         std::ranges::find(conv->pendingFlashGenerations, generation) != conv->pendingFlashGenerations.end());
+    // 仅当该 generation 不在待结清闪烁队列中时，才按旧 generation 淘汰；
+    // 避免 gen1 已完成校验但尚未 drain 时被后来的 gen2 直接丢弃。
+    if (generation != 0 && conv->generation > generation && !isTrackedPendingFlash) {
         return false; // Stale async UIA result
     }
 
@@ -1665,30 +1716,31 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
         conv->pendingFlashVerification = false;
         conv->flashCreatedPlaceholder = false;
         conv->pendingFlashCount = 0;
+        conv->pendingFlashGenerations.clear();
         uiaLastStatus_ = UiaStatus::Disabled;
         uiaLastReason_ = conv->uiaReason;
         return false;
     }
 
-    // 微信闪烁交叉验证确认仅免打扰/折叠聊天/公众号变化：抑制该误报闪烁提醒并按 pendingFlashCount 结清占位
+    // 微信闪烁交叉验证确认仅免打扰/折叠聊天/公众号变化：
+    // 严格按 generation 仅归还当前这一条被抑制闪烁的占位计数，绝不抵消已确认消息或其他待验闪烁。
     if (result.suppressed) {
         uiaLastStatus_ = UiaStatus::Ok;
         uiaLastReason_ = result.reason.empty()
                              ? L"已抑制免打扰/折叠聊天/公众号误报闪烁提醒"
                              : sanitizeText(result.reason, 120);
-        if (conv->pendingFlashVerification) {
-            const int toSubtract = std::max(1, conv->pendingFlashCount);
-            conv->unreadCount = std::max(0, conv->unreadCount - toSubtract);
-            conv->pendingFlashVerification = false;
-            conv->pendingFlashCount = 0;
-            if (conv->flashCreatedPlaceholder && conv->bodySource == BodySource::None && conv->unreadCount == 0) {
+        const bool wasPending = erasePendingFlashGeneration(*conv, generation);
+        if (wasPending) {
+            conv->unreadCount = std::max(0, conv->unreadCount - 1);
+            if (conv->flashCreatedPlaceholder && conv->bodySource == BodySource::None &&
+                conv->unreadCount == 0 && conv->pendingFlashGenerations.empty()) {
                 auto it = std::ranges::find_if(conversations_, [&](const ImConversation& c) {
                     return c.id == conversationId;
                 });
                 if (it != conversations_.end()) {
                     conversations_.erase(it);
                 }
-            } else {
+            } else if (conv->pendingFlashGenerations.empty() && conv->bodySource != BodySource::None) {
                 conv->flashCreatedPlaceholder = false;
             }
         }
@@ -1699,54 +1751,90 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
     if (result.status == UiaStatus::Ok && result.hasVerifiedBody) {
         std::wstring sanitizedBody = sanitizeText(result.body, 240);
         if (!sanitizedBody.empty()) {
+            std::wstring cleanSender = sanitizeText(result.sender, 80);
+            std::wstring cleanSessionKey = sanitizeText(result.sessionKey, 160);
+            const bool wasTracked = erasePendingFlashGeneration(*conv, generation);
+
+            // 跨通道去重（poll 先发、flash 后到）：若同平台已有会话通知过完全相同的 (sessionKey/sender, body)，
+            // 仅归还当前闪烁占位，不再重复弹出提醒或重复计未读。
+            const bool duplicatedByOtherConv = std::ranges::any_of(conversations_, [&](const ImConversation& other) {
+                return other.id != conv->id &&
+                       matchesNotifiedMessage(other, conv->platform, cleanSessionKey, cleanSender, sanitizedBody);
+            });
+            if (duplicatedByOtherConv) {
+                if (wasTracked) {
+                    conv->unreadCount = std::max(0, conv->unreadCount - 1);
+                    if (conv->flashCreatedPlaceholder && conv->bodySource == BodySource::None &&
+                        conv->unreadCount == 0 && conv->pendingFlashGenerations.empty()) {
+                        auto it = std::ranges::find_if(conversations_, [&](const ImConversation& c) {
+                            return c.id == conversationId;
+                        });
+                        if (it != conversations_.end()) {
+                            conversations_.erase(it);
+                        }
+                    }
+                }
+                return false;
+            }
+
+            if (generation != 0 && conv->lastDeliveredUiaGeneration > generation) {
+                return false;
+            }
+
             conv->body = std::move(sanitizedBody);
             conv->bodySource = BodySource::Uia;
-            if (!result.sender.empty()) {
-                std::wstring cleanSender = sanitizeText(result.sender, 80);
-                if (!cleanSender.empty()) conv->sender = std::move(cleanSender);
+            if (!cleanSender.empty()) {
+                conv->sender = std::move(cleanSender);
             }
-            if (!result.sessionKey.empty()) {
-                conv->sessionKey = sanitizeText(result.sessionKey, 160);
+            if (!cleanSessionKey.empty()) {
+                conv->sessionKey = std::move(cleanSessionKey);
             }
-            conv->pendingFlashVerification = false;
             conv->flashCreatedPlaceholder = false;
-            conv->pendingFlashCount = 0;
+            if (generation != 0) {
+                conv->lastDeliveredUiaGeneration = generation;
+            }
             conv->uiaStatus = UiaStatus::Ok;
             conv->uiaReason = result.reason.empty()
                 ? std::wstring(uiaStatusDefaultReason(UiaStatus::Ok))
                 : sanitizeText(result.reason, 120);
             uiaLastStatus_ = UiaStatus::Ok;
             uiaLastReason_ = conv->uiaReason;
+
+            // 跨通道同步（flash 先发、poll 后到）：将已通过闪烁 UIA 确认的消息同步到 poll 基线，
+            // 防止下一轮 pollActiveWindows 对同一条消息再次创建会话与重复通知。
+            const std::wstring pollSlot = L"poll:" + std::wstring(platformKey(conv->platform));
+            if (auto pit = activePolls_.find(pollSlot); pit != activePolls_.end()) {
+                pit->second.seeded = true;
+                pit->second.lastSender = conv->sender;
+                pit->second.lastBody = conv->body;
+                pit->second.lastSessionKey = conv->sessionKey;
+            }
             return true;
         }
         // UIA claimed Ok but body sanitized to empty -> honestly degrade to uia_empty!
+        erasePendingFlashGeneration(*conv, generation);
+        conv->flashCreatedPlaceholder = false;
         conv->uiaStatus = UiaStatus::Empty;
         conv->uiaReason = std::wstring(uiaStatusDefaultReason(UiaStatus::Empty));
-        conv->pendingFlashVerification = false;
-        conv->flashCreatedPlaceholder = false;
-        conv->pendingFlashCount = 0;
         uiaLastStatus_ = UiaStatus::Empty;
         uiaLastReason_ = conv->uiaReason;
-        if (conv->bodySource != BodySource::Toast) {
+        if (conv->bodySource == BodySource::None) {
             conv->body.clear();
-            conv->bodySource = BodySource::None;
         }
         return false;
     }
 
-    // Non-Ok UIA probe: NEVER fabricate body; keep Toast metadata if already present, else strictly empty
+    // Non-Ok UIA probe: NEVER fabricate body; preserve Toast or already-verified UIA body if present
+    erasePendingFlashGeneration(*conv, generation);
+    conv->flashCreatedPlaceholder = false;
     conv->uiaStatus = (result.status == UiaStatus::Ok) ? UiaStatus::Empty : result.status;
     conv->uiaReason = result.reason.empty()
         ? std::wstring(uiaStatusDefaultReason(conv->uiaStatus))
         : sanitizeText(result.reason, 120);
-    conv->pendingFlashVerification = false;
-    conv->flashCreatedPlaceholder = false;
-    conv->pendingFlashCount = 0;
     uiaLastStatus_ = conv->uiaStatus;
     uiaLastReason_ = conv->uiaReason;
-    if (conv->bodySource != BodySource::Toast) {
+    if (conv->bodySource == BodySource::None) {
         conv->body.clear();
-        conv->bodySource = BodySource::None;
     }
     return false;
 }
@@ -1754,17 +1842,21 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
 bool ImAggregator::requestUiaProbeAsync(std::wstring_view conversationId, int64_t nowMs) {
     UiaProbeRequest req;
     int throttleMs = 1200;
-    auto scheduleHonestFallbackLocked = [&](ImConversation* conv, UiaStatus status, std::wstring reason) {
+    auto scheduleHonestFallbackLocked = [&](ImConversation* conv, uint64_t failedGen, UiaStatus status, std::wstring reason) {
         if (!conv) return;
         conv->uiaStatus = status;
         conv->uiaReason = std::move(reason);
-        if (conv->pendingFlashVerification) {
-            conv->pendingFlashVerification = false;
+        const bool hadPending =
+            (failedGen != 0) ? erasePendingFlashGeneration(*conv, failedGen) : conv->pendingFlashVerification;
+        if (hadPending) {
+            if (failedGen == 0) {
+                conv->pendingFlashGenerations.clear();
+                conv->pendingFlashCount = 0;
+                conv->pendingFlashVerification = false;
+            }
             conv->flashCreatedPlaceholder = false;
-            conv->pendingFlashCount = 0;
-            if (conv->bodySource != BodySource::Toast) {
+            if (conv->bodySource == BodySource::None) {
                 conv->body.clear();
-                conv->bodySource = BodySource::None;
             }
             if (std::ranges::find(pendingFallbackUpdates_, conv->id) == pendingFallbackUpdates_.end()) {
                 pendingFallbackUpdates_.push_back(conv->id);
@@ -1777,6 +1869,7 @@ bool ImAggregator::requestUiaProbeAsync(std::wstring_view conversationId, int64_
             uiaLastStatus_ = UiaStatus::Disabled;
             uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Disabled));
             scheduleHonestFallbackLocked(findConversationLocked(conversationId),
+                                         0,
                                          UiaStatus::Disabled,
                                          uiaLastReason_);
             return false;
@@ -1784,6 +1877,7 @@ bool ImAggregator::requestUiaProbeAsync(std::wstring_view conversationId, int64_
         auto* conv = findConversationLocked(conversationId);
         if (!conv || !platformAllowsUiaProbe(conv->platform)) {
             scheduleHonestFallbackLocked(conv,
+                                         0,
                                          UiaStatus::Unavailable,
                                          std::wstring(uiaStatusDefaultReason(UiaStatus::Unavailable)));
             return false;
@@ -1797,6 +1891,7 @@ bool ImAggregator::requestUiaProbeAsync(std::wstring_view conversationId, int64_
         req.generation = conv->generation;
         throttleMs = config_.uiaThrottleMs;
     }
+    const uint64_t reqGen = req.generation;
     UiaStatus failStatus = UiaStatus::Throttled;
     bool queued = worker_.enqueue(std::move(req), nowMs, throttleMs, &failStatus);
     if (!queued) {
@@ -1806,7 +1901,7 @@ bool ImAggregator::requestUiaProbeAsync(std::wstring_view conversationId, int64_
                                   : L"UIA 探测队列繁忙或已停止，已回退真实提醒";
         uiaLastStatus_ = failStatus;
         uiaLastReason_ = reason;
-        scheduleHonestFallbackLocked(findConversationLocked(conversationId), failStatus, std::move(reason));
+        scheduleHonestFallbackLocked(findConversationLocked(conversationId), reqGen, failStatus, std::move(reason));
     }
     return queued;
 }
@@ -1889,6 +1984,7 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                     it->second.seeded = true;
                     it->second.lastSender.clear();
                     it->second.lastBody.clear();
+                    it->second.lastSessionKey.clear();
                 }
                 continue;
             }
@@ -1896,6 +1992,7 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
             std::wstring body = sanitizeText(item.result.body, 240);
             if (body.empty()) continue;
             std::wstring sender = sanitizeText(item.result.sender, 80);
+            std::wstring sessionKey = sanitizeText(item.result.sessionKey, 160);
             ImRawEvent ev;
             bool shouldEmit = false;
             {
@@ -1909,13 +2006,40 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                     snap.seeded = true;
                     snap.lastSender = sender;
                     snap.lastBody = body;
+                    snap.lastSessionKey = sessionKey;
                     uiaLastStatus_ = UiaStatus::Ok;
                     uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Ok));
                     continue;
                 }
-                if (snap.lastBody == body && snap.lastSender == sender) continue;
+                // 闪烁交叉验证仍在途时抑制同窗口 poll 并发发射，避免与闪烁通道竞态重复通知
+                const bool flashPendingOnWindow = std::ranges::any_of(conversations_, [&](const ImConversation& c) {
+                    return c.platform == snap.platform && c.pendingFlashVerification &&
+                           (snap.windowHandle == 0 || c.windowHandle == 0 || c.windowHandle == snap.windowHandle);
+                });
+                if (flashPendingOnWindow) {
+                    continue;
+                }
+                const bool sameAsLastPoll =
+                    (snap.lastBody == body) &&
+                    ((!sessionKey.empty() && !snap.lastSessionKey.empty() &&
+                      toLowerCopy(snap.lastSessionKey) == toLowerCopy(sessionKey)) ||
+                     (snap.lastSender == sender));
+                if (sameAsLastPoll) continue;
+
+                // 跨通道指纹去重：若闪烁通道已通过 UIA 通知过相同的 (sessionKey/sender, body)，同步基线并跳过
+                const bool alreadyNotified = std::ranges::any_of(conversations_, [&](const ImConversation& c) {
+                    return matchesNotifiedMessage(c, snap.platform, sessionKey, sender, body);
+                });
+                if (alreadyNotified) {
+                    snap.lastSender = sender;
+                    snap.lastBody = body;
+                    snap.lastSessionKey = sessionKey;
+                    continue;
+                }
+
                 snap.lastSender = sender;
                 snap.lastBody = body;
+                snap.lastSessionKey = sessionKey;
                 ev.platform = snap.platform;
                 ev.appId = snap.appId;
                 ev.appName = std::wstring(platformDisplayName(snap.platform));
@@ -1934,8 +2058,8 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                         conv->bodySource = BodySource::Uia;
                         conv->uiaStatus = UiaStatus::Ok;
                         conv->uiaReason = std::wstring(uiaStatusDefaultReason(UiaStatus::Ok));
-                        if (!item.result.sessionKey.empty()) {
-                            conv->sessionKey = sanitizeText(item.result.sessionKey, 160);
+                        if (!sessionKey.empty()) {
+                            conv->sessionKey = sessionKey;
                         }
                     }
                     uiaLastStatus_ = UiaStatus::Ok;
@@ -1949,13 +2073,21 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
         {
             std::lock_guard<std::mutex> lock(mu_);
             if (auto* conv = findConversationLocked(item.conversationId)) {
-                wasPendingFlash = conv->pendingFlashVerification &&
-                                  (item.generation == 0 || conv->generation <= item.generation);
+                if (item.generation != 0) {
+                    wasPendingFlash =
+                        std::ranges::find(conv->pendingFlashGenerations, item.generation) !=
+                        conv->pendingFlashGenerations.end();
+                } else {
+                    wasPendingFlash = conv->pendingFlashVerification;
+                }
             }
         }
+        const bool isVerifiedNonEmpty =
+            (item.result.status == UiaStatus::Ok && item.result.hasVerifiedBody &&
+             !sanitizeText(item.result.body, 240).empty());
         if (applyUiaResult(item.conversationId, item.generation, item.result)) {
             pushUnique(item.conversationId);
-        } else if (wasPendingFlash && !item.result.suppressed) {
+        } else if (wasPendingFlash && !item.result.suppressed && !isVerifiedNonEmpty) {
             // UIA 不可用/超时/拒绝访问时，对已延迟的微信闪烁事件按真实状态回退触发提醒（绝不伪造正文）
             pushUnique(item.conversationId);
         }

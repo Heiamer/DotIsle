@@ -14,6 +14,7 @@
 #include <oleacc.h>
 #include <oleauto.h>
 #include <uiautomation.h>
+#include <wincrypt.h>
 #include <wintrust.h>
 #include <softpub.h>
 
@@ -428,16 +429,27 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
     vItem.lVal = UIA_ListItemControlTypeId;
     IUIAutomationCondition* listCond = nullptr;
     IUIAutomationCondition* itemCond = nullptr;
+    IUIAutomationCondition* trueCond = nullptr;
     IUIAutomationCacheRequest* cache = nullptr;
+    IUIAutomationCacheRequest* childCache = nullptr;
 
     if (SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vList, &listCond)) &&
         SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vItem, &itemCond)) &&
+        SUCCEEDED(automation->CreateTrueCondition(&trueCond)) &&
         SUCCEEDED(automation->CreateCacheRequest(&cache)) &&
-        listCond && itemCond && cache) {
+        SUCCEEDED(automation->CreateCacheRequest(&childCache)) &&
+        listCond && itemCond && trueCond && cache && childCache) {
         cache->AddProperty(UIA_NamePropertyId);
         cache->AddProperty(UIA_AutomationIdPropertyId);
         cache->AddProperty(UIA_ClassNamePropertyId);
+        cache->AddProperty(UIA_HelpTextPropertyId);
+        cache->AddProperty(UIA_ItemStatusPropertyId);
         cache->AddProperty(UIA_SelectionItemIsSelectedPropertyId);
+
+        childCache->AddProperty(UIA_ControlTypePropertyId);
+        childCache->AddProperty(UIA_NamePropertyId);
+        childCache->AddProperty(UIA_AutomationIdPropertyId);
+        childCache->AddProperty(UIA_ClassNamePropertyId);
 
         IUIAutomationElementArray* lists = nullptr;
         if (SUCCEEDED(root->FindAll(TreeScope_Descendants, listCond, &lists)) && lists) {
@@ -474,10 +486,12 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
                             IUIAutomationElement* itEl = nullptr;
                             if (FAILED(items->GetElement(ii, &itEl)) || !itEl) continue;
 
-                            BSTR iName = nullptr, iAid = nullptr, iCls = nullptr;
+                            BSTR iName = nullptr, iAid = nullptr, iCls = nullptr, iHelp = nullptr, iStatus = nullptr;
                             itEl->get_CachedName(&iName);
                             itEl->get_CachedAutomationId(&iAid);
                             itEl->get_CachedClassName(&iCls);
+                            itEl->get_CachedHelpText(&iHelp);
+                            itEl->get_CachedItemStatus(&iStatus);
                             VARIANT vSel{};
                             VariantInit(&vSel);
                             bool isSelected = false;
@@ -490,15 +504,58 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
                             std::wstring sName = iName ? iName : L"";
                             std::wstring sAid = iAid ? iAid : L"";
                             std::wstring sCls = iCls ? iCls : L"";
+                            std::wstring sHelp = iHelp ? iHelp : L"";
+                            std::wstring sStatus = iStatus ? iStatus : L"";
                             if (iName) SysFreeString(iName);
                             if (iAid) SysFreeString(iAid);
                             if (iCls) SysFreeString(iCls);
-                            itEl->Release();
+                            if (iHelp) SysFreeString(iHelp);
+                            if (iStatus) SysFreeString(iStatus);
 
                             if (sCls != L"mmui::ChatSessionCell" && !sAid.starts_with(L"session_item_")) {
+                                itEl->Release();
                                 continue;
                             }
-                            auto parsed = parseWeChat4SessionRow(sName, sAid);
+
+                            // 按 UIA 子控件角色采集结构化元数据与正文，隔离聊天正文与状态标签
+                            std::vector<WeChatUiaChildElement> childElements;
+                            IUIAutomationElementArray* childArr = nullptr;
+                            if (SUCCEEDED(itEl->FindAllBuildCache(TreeScope_Children, trueCond, childCache, &childArr)) &&
+                                childArr) {
+                                int childCount = 0;
+                                childArr->get_Length(&childCount);
+                                const int maxChildren = std::min(childCount, 16);
+                                childElements.reserve(static_cast<size_t>(maxChildren));
+                                for (int ci = 0; ci < maxChildren; ++ci) {
+                                    IUIAutomationElement* cEl = nullptr;
+                                    if (FAILED(childArr->GetElement(ci, &cEl)) || !cEl) continue;
+                                    CONTROLTYPEID cType = 0;
+                                    cEl->get_CachedControlType(&cType);
+                                    BSTR cName = nullptr, cAid = nullptr, cCls = nullptr;
+                                    cEl->get_CachedName(&cName);
+                                    cEl->get_CachedAutomationId(&cAid);
+                                    cEl->get_CachedClassName(&cCls);
+                                    WeChatUiaChildElement child;
+                                    child.controlType = static_cast<int>(cType);
+                                    child.name = cName ? cName : L"";
+                                    child.automationId = cAid ? cAid : L"";
+                                    child.className = cCls ? cCls : L"";
+                                    if (cName) SysFreeString(cName);
+                                    if (cAid) SysFreeString(cAid);
+                                    if (cCls) SysFreeString(cCls);
+                                    cEl->Release();
+                                    if (!child.name.empty()) {
+                                        childElements.push_back(std::move(child));
+                                    }
+                                }
+                                childArr->Release();
+                            }
+                            itEl->Release();
+
+                            auto rowInput = buildWeChatSessionRowInputFromUia(
+                                sName, sAid, sHelp, sStatus, isSelected, childElements);
+                            if (!rowInput) continue;
+                            auto parsed = parseWeChat4SessionRowStructured(*rowInput);
                             if (!parsed) continue;
                             parsed->isSelected = isSelected;
                             snap.sessions.push_back(SessionDigest::fromParsed(*parsed));
@@ -512,7 +569,9 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
         }
     }
 
+    if (childCache) childCache->Release();
     if (cache) cache->Release();
+    if (trueCond) trueCond->Release();
     if (itemCond) itemCond->Release();
     if (listCond) listCond->Release();
     root->Release();
@@ -571,7 +630,7 @@ inline std::wstring readRegisteredWeixinProtocolCommand() {
     return result;
 }
 
-// 动态调用 wintrust.dll 校验目标可执行文件的 Authenticode 数字签名（不引入额外静态链接依赖）
+// 动态调用 wintrust.dll + crypt32.dll 校验目标可执行文件的 Authenticode 信任链与腾讯签名主体
 inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
     if (exePath.empty()) {
         return false;
@@ -581,13 +640,28 @@ inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
         return false;
     }
     using WinVerifyTrustFn = LONG(WINAPI*)(HWND, GUID*, LPVOID);
+    using ProvDataFromStateDataFn = CRYPT_PROVIDER_DATA*(WINAPI*)(HANDLE);
+    using GetProvSignerFromChainFn = CRYPT_PROVIDER_SGNR*(WINAPI*)(CRYPT_PROVIDER_DATA*, DWORD, BOOL, DWORD);
+    using GetProvCertFromChainFn = CRYPT_PROVIDER_CERT*(WINAPI*)(CRYPT_PROVIDER_SGNR*, DWORD);
+    using CertGetNameStringWFn = DWORD(WINAPI*)(PCCERT_CONTEXT, DWORD, DWORD, void*, LPWSTR, DWORD);
+
     HMODULE wintrust = LoadLibraryW(L"wintrust.dll");
     if (!wintrust) {
         return false;
     }
+    HMODULE crypt32 = LoadLibraryW(L"crypt32.dll");
     auto verifyTrust = reinterpret_cast<WinVerifyTrustFn>(GetProcAddress(wintrust, "WinVerifyTrust"));
+    auto provDataFromState =
+        reinterpret_cast<ProvDataFromStateDataFn>(GetProcAddress(wintrust, "WTHelperProvDataFromStateData"));
+    auto getProvSigner =
+        reinterpret_cast<GetProvSignerFromChainFn>(GetProcAddress(wintrust, "WTHelperGetProvSignerFromChain"));
+    auto getProvCert =
+        reinterpret_cast<GetProvCertFromChainFn>(GetProcAddress(wintrust, "WTHelperGetProvCertFromChain"));
+    auto certGetNameString =
+        crypt32 ? reinterpret_cast<CertGetNameStringWFn>(GetProcAddress(crypt32, "CertGetNameStringW")) : nullptr;
+
     bool trusted = false;
-    if (verifyTrust) {
+    if (verifyTrust && provDataFromState && getProvSigner && getProvCert && certGetNameString) {
         WINTRUST_FILE_INFO fileInfo{};
         fileInfo.cbStruct = sizeof(fileInfo);
         fileInfo.pcwszFilePath = exePath.c_str();
@@ -603,10 +677,37 @@ inline bool verifyAuthenticodeSignature(const std::wstring& exePath) {
 
         GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
         const LONG status = verifyTrust(nullptr, &action, &trustData);
-        trusted = (status == ERROR_SUCCESS);
+        if (status == ERROR_SUCCESS && trustData.hWVTStateData != nullptr) {
+            if (auto* provData = provDataFromState(trustData.hWVTStateData)) {
+                if (auto* signer = getProvSigner(provData, 0, FALSE, 0)) {
+                    if (auto* provCert = getProvCert(signer, 0); provCert && provCert->pCert) {
+                        wchar_t subjectBuf[256]{};
+                        wchar_t orgBuf[256]{};
+                        certGetNameString(
+                            provCert->pCert,
+                            CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                            0,
+                            nullptr,
+                            subjectBuf,
+                            static_cast<DWORD>(std::size(subjectBuf)));
+                        certGetNameString(
+                            provCert->pCert,
+                            CERT_NAME_ATTR_TYPE,
+                            0,
+                            const_cast<void*>(static_cast<const void*>(szOID_ORGANIZATION_NAME)),
+                            orgBuf,
+                            static_cast<DWORD>(std::size(orgBuf)));
+                        trusted = isTrustedTencentSignerName(subjectBuf, orgBuf);
+                    }
+                }
+            }
+        }
 
         trustData.dwStateAction = WTD_STATEACTION_CLOSE;
         verifyTrust(nullptr, &action, &trustData);
+    }
+    if (crypt32) {
+        FreeLibrary(crypt32);
     }
     FreeLibrary(wintrust);
     return trusted;
