@@ -5,6 +5,7 @@ import http.server
 import io
 import json
 import os
+import signal
 import socket
 import stat
 import subprocess
@@ -20,6 +21,74 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
 import publish_release_channels as channels
+
+
+def _is_process_alive(pid):
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        error_access_denied = 5
+
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == error_access_denied
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_process_dead(pid, timeout=1.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _is_process_alive(pid):
+            return True
+        time.sleep(0.02)
+    return not _is_process_alive(pid)
+
+
+def _force_kill_pid(pid):
+    if pid <= 0:
+        return
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=3,
+            )
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.kill(pid, signal.SIGKILL)
+
 
 SPECIAL_TOKEN = "tok+en/123=45%67"
 SPECIAL_TOKEN_ENCODED = urllib.parse.quote(SPECIAL_TOKEN, safe="")
@@ -855,7 +924,7 @@ class TagSyncTimeoutTests(unittest.TestCase):
                 "time.sleep(12)"
             )
             start = time.monotonic()
-            with self.assertRaises(subprocess.TimeoutExpired):
+            with self.assertRaises(subprocess.TimeoutExpired) as ctx:
                 channels._run_subprocess(
                     [sys.executable, "-c", parent_code],
                     cwd=tmp,
@@ -865,10 +934,259 @@ class TagSyncTimeoutTests(unittest.TestCase):
             self.assertLess(elapsed, 4.5)
             self.assertTrue(pid_file.is_file())
             grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            if os.name != "nt":
-                time.sleep(0.1)
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(grandchild_pid, 0)
+            self.addCleanup(_force_kill_pid, grandchild_pid)
+            self.assertIn("grandchild-ready", ctx.exception.output or "")
+            self.assertTrue(
+                _wait_process_dead(grandchild_pid, timeout=1.0),
+                f"grandchild PID {grandchild_pid} is still alive after timeout",
+            )
+
+    def test_run_subprocess_bounded_when_termination_fails_with_descendant_holding_pipes(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent_pid_file = Path(tmp) / "parent.pid"
+            grandchild_pid_file = Path(tmp) / "grandchild.pid"
+            grandchild_code = (
+                "import os, sys, time; "
+                f"open({str(grandchild_pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid())); "
+                "sys.stdout.write('grandchild-partial\\n'); sys.stdout.flush(); "
+                "sys.stderr.write('grandchild-err\\n'); sys.stderr.flush(); "
+                "time.sleep(8)"
+            )
+            parent_code = (
+                "import os, subprocess, sys, time; "
+                f"open({str(parent_pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid())); "
+                f"subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); "
+                "time.sleep(8)"
+            )
+
+            def cleanup_pids():
+                for path in (grandchild_pid_file, parent_pid_file):
+                    if path.is_file():
+                        with contextlib.suppress(ValueError, OSError):
+                            _force_kill_pid(
+                                int(path.read_text(encoding="utf-8").strip())
+                            )
+
+            self.addCleanup(cleanup_pids)
+
+            start = time.monotonic()
+            with (
+                mock.patch.object(
+                    channels, "_terminate_process_tree", lambda *a, **k: None
+                ),
+                mock.patch.object(
+                    channels, "_win32_create_kill_on_close_job", lambda: None
+                ),
+                self.assertRaises(subprocess.TimeoutExpired) as ctx,
+            ):
+                channels._run_subprocess(
+                    [sys.executable, "-c", parent_code],
+                    cwd=tmp,
+                    timeout=0.6,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 2.5)
+            self.assertIn("grandchild-partial", ctx.exception.output or "")
+            self.assertIn("grandchild-err", ctx.exception.stderr or "")
+
+    def test_run_subprocess_windows_uses_create_suspended_and_bounds_cleanup_budget(
+        self,
+    ):
+        events = []
+        seen_creationflags = []
+
+        r_out, w_out = os.pipe()
+        r_err, w_err = os.pipe()
+        os.write(w_out, b"partial-out\n")
+        os.write(w_err, b"partial-err\n")
+
+        def close_write_ends():
+            for fd in (w_out, w_err):
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+        self.addCleanup(close_write_ends)
+
+        class FakeHangingPopen:
+            def __init__(self, cmd, **kwargs):
+                _ = cmd
+                seen_creationflags.append(kwargs.get("creationflags"))
+                events.append("popen")
+                self.pid = 42424
+                self.returncode = None
+                self.stdout = os.fdopen(r_out, "rb", buffering=0)
+                self.stderr = os.fdopen(r_err, "rb", buffering=0)
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                if timeout is not None and timeout > 0:
+                    time.sleep(min(timeout, 0.05))
+                raise subprocess.TimeoutExpired(cmd=["fake"], timeout=timeout or 0)
+
+        def fake_create_job():
+            events.append("create_job")
+            return 9001
+
+        def fake_assign_job(job, proc):
+            events.append(("assign_job", job, proc.pid))
+            return True
+
+        def fake_resume(proc):
+            events.append(("resume", proc.pid))
+            return True
+
+        def fake_terminate(proc, job=None, job_assigned=False):
+            events.append(("terminate", proc.pid, job, job_assigned))
+
+        def fake_close_handle(handle):
+            events.append(("close_handle", handle))
+
+        start = time.monotonic()
+        with (
+            mock.patch.object(channels.subprocess, "Popen", FakeHangingPopen),
+            mock.patch.object(
+                channels, "_win32_create_kill_on_close_job", side_effect=fake_create_job
+            ),
+            mock.patch.object(
+                channels, "_win32_assign_process_to_job", side_effect=fake_assign_job
+            ),
+            mock.patch.object(
+                channels, "_win32_resume_process", side_effect=fake_resume
+            ),
+            mock.patch.object(
+                channels, "_terminate_process_tree", side_effect=fake_terminate
+            ),
+            mock.patch.object(
+                channels, "_win32_close_handle", side_effect=fake_close_handle
+            ),
+            mock.patch.object(channels, "PIPE_CLEANUP_TIMEOUT_SECONDS", 0.15),
+            self.assertRaises(subprocess.TimeoutExpired) as ctx,
+        ):
+            channels._run_subprocess_windows(
+                ["fake"], Path("."), 0.1, time.monotonic() + 0.1
+            )
+        elapsed = time.monotonic() - start
+        close_write_ends()
+
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(seen_creationflags, [channels._WIN32_CREATE_SUSPENDED])
+        self.assertEqual(
+            events,
+            [
+                "create_job",
+                "popen",
+                ("assign_job", 9001, 42424),
+                ("resume", 42424),
+                ("terminate", 42424, 9001, True),
+                ("close_handle", 9001),
+            ],
+        )
+        self.assertIn("partial-out", ctx.exception.output or "")
+        self.assertIn("partial-err", ctx.exception.stderr or "")
+
+    def test_run_subprocess_windows_cleans_up_when_resume_fails(self):
+        events = []
+
+        class FakeSuspendedPopen:
+            def __init__(self, cmd, **kwargs):
+                _ = (cmd, kwargs)
+                self.pid = 51515
+                self.returncode = None
+                self.stdout = io.BytesIO()
+                self.stderr = io.BytesIO()
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                _ = timeout
+                self.returncode = 1
+                return 1
+
+        with (
+            mock.patch.object(channels.subprocess, "Popen", FakeSuspendedPopen),
+            mock.patch.object(
+                channels, "_win32_create_kill_on_close_job", return_value=7777
+            ),
+            mock.patch.object(
+                channels, "_win32_assign_process_to_job", return_value=True
+            ),
+            mock.patch.object(channels, "_win32_resume_process", return_value=False),
+            mock.patch.object(
+                channels,
+                "_terminate_process_tree",
+                side_effect=lambda proc, job=None, job_assigned=False: events.append(
+                    ("terminate", proc.pid, job, job_assigned)
+                ),
+            ),
+            mock.patch.object(
+                channels,
+                "_win32_close_handle",
+                side_effect=lambda handle: events.append(("close_handle", handle)),
+            ),
+            self.assertRaisesRegex(OSError, "Failed to resume suspended subprocess"),
+        ):
+            channels._run_subprocess_windows(
+                ["fake"], Path("."), 1.0, time.monotonic() + 1.0
+            )
+
+        self.assertEqual(
+            events,
+            [
+                ("terminate", 51515, 7777, True),
+                ("close_handle", 7777),
+            ],
+        )
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only Job Object race test")
+    def test_run_subprocess_win32_delayed_job_assignment_still_captures_descendants(
+        self,
+    ):
+        original_assign = channels._win32_assign_process_to_job
+
+        def delayed_assign(job, proc):
+            time.sleep(0.2)
+            return original_assign(job, proc)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "grandchild.pid"
+            grandchild_code = (
+                "import os, sys, time; "
+                f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid())); "
+                "sys.stdout.write('delayed-job-ready\\n'); sys.stdout.flush(); "
+                "time.sleep(8)"
+            )
+            parent_code = (
+                "import subprocess, sys, time; "
+                f"subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); "
+                "time.sleep(8)"
+            )
+            start = time.monotonic()
+            with (
+                mock.patch.object(
+                    channels, "_win32_assign_process_to_job", side_effect=delayed_assign
+                ),
+                self.assertRaises(subprocess.TimeoutExpired) as ctx,
+            ):
+                channels._run_subprocess(
+                    [sys.executable, "-c", parent_code],
+                    cwd=tmp,
+                    timeout=1.2,
+                )
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 3.5)
+            self.assertTrue(pid_file.is_file())
+            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            self.addCleanup(_force_kill_pid, grandchild_pid)
+            self.assertIn("delayed-job-ready", ctx.exception.output or "")
+            self.assertTrue(
+                _wait_process_dead(grandchild_pid, timeout=1.0),
+                f"grandchild PID {grandchild_pid} escaped Windows Job despite CREATE_SUSPENDED",
+            )
 
     def test_remote_tag_sha_and_wait_for_tag_sync_abort_real_hanging_git_https(self):
         stop_event = threading.Event()

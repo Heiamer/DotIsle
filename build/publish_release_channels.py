@@ -16,10 +16,12 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -50,12 +52,19 @@ _PRIVATE_TOKEN_HEADER_RE = re.compile(r'(?i)(PRIVATE-TOKEN\s*:\s*)[^\s\'",;)}\]]
 _ACCESS_TOKEN_QUERY_RE = re.compile(r'(?i)(access_token=)[^&\s\'",;)}\]]+')
 _ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
+_WIN32_CREATE_SUSPENDED = 0x00000004
+_WIN32_KERNEL32 = None
+
 if os.name == "nt":
     import ctypes
     from ctypes import wintypes
 
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
     _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+    _TH32CS_SNAPTHREAD = 0x00000004
+    _THREAD_SUSPEND_RESUME = 0x0002
+    _DUPLICATE_SAME_ACCESS = 0x00000002
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
     class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
         _fields_ = [
@@ -90,7 +99,21 @@ if os.name == "nt":
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
+    class _THREADENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD),
+            ("tpBasePri", wintypes.LONG),
+            ("tpDeltaPri", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
     def _win32_kernel32():
+        global _WIN32_KERNEL32
+        if _WIN32_KERNEL32 is not None:
+            return _WIN32_KERNEL32
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
@@ -105,8 +128,41 @@ if os.name == "nt":
         kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
         kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
         kernel32.TerminateJobObject.restype = wintypes.BOOL
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Thread32First.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_THREADENTRY32),
+        ]
+        kernel32.Thread32First.restype = wintypes.BOOL
+        kernel32.Thread32Next.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(_THREADENTRY32),
+        ]
+        kernel32.Thread32Next.restype = wintypes.BOOL
+        kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenThread.restype = wintypes.HANDLE
+        kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+        kernel32.ResumeThread.restype = wintypes.DWORD
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetCurrentThread.argtypes = []
+        kernel32.GetCurrentThread.restype = wintypes.HANDLE
+        kernel32.DuplicateHandle.argtypes = [
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.HANDLE),
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.DuplicateHandle.restype = wintypes.BOOL
+        kernel32.CancelSynchronousIo.argtypes = [wintypes.HANDLE]
+        kernel32.CancelSynchronousIo.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
+        _WIN32_KERNEL32 = kernel32
         return kernel32
 
     def _win32_create_kill_on_close_job():
@@ -133,6 +189,64 @@ if os.name == "nt":
         kernel32 = _win32_kernel32()
         return bool(kernel32.AssignProcessToJobObject(job, int(proc._handle)))
 
+    def _win32_resume_process(proc):
+        kernel32 = _win32_kernel32()
+        resumed = False
+        snapshot = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+        if snapshot and snapshot != _INVALID_HANDLE_VALUE:
+            try:
+                entry = _THREADENTRY32()
+                entry.dwSize = ctypes.sizeof(_THREADENTRY32)
+                has_entry = bool(kernel32.Thread32First(snapshot, ctypes.byref(entry)))
+                while has_entry:
+                    if entry.th32OwnerProcessID == proc.pid:
+                        thread_handle = kernel32.OpenThread(
+                            _THREAD_SUSPEND_RESUME, False, entry.th32ThreadID
+                        )
+                        if thread_handle:
+                            try:
+                                if kernel32.ResumeThread(thread_handle) != 0xFFFFFFFF:
+                                    resumed = True
+                            finally:
+                                kernel32.CloseHandle(thread_handle)
+                    entry.dwSize = ctypes.sizeof(_THREADENTRY32)
+                    has_entry = bool(
+                        kernel32.Thread32Next(snapshot, ctypes.byref(entry))
+                    )
+            finally:
+                kernel32.CloseHandle(snapshot)
+        if resumed:
+            return True
+        with contextlib.suppress(OSError, AttributeError):
+            ntdll = ctypes.WinDLL("ntdll")
+            ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+            ntdll.NtResumeProcess.restype = ctypes.c_long
+            return ntdll.NtResumeProcess(int(proc._handle)) == 0
+        return False
+
+    def _win32_duplicate_current_thread_handle():
+        kernel32 = _win32_kernel32()
+        current_proc = kernel32.GetCurrentProcess()
+        current_thread = kernel32.GetCurrentThread()
+        duplicated = wintypes.HANDLE()
+        ok = kernel32.DuplicateHandle(
+            current_proc,
+            current_thread,
+            current_proc,
+            ctypes.byref(duplicated),
+            0,
+            False,
+            _DUPLICATE_SAME_ACCESS,
+        )
+        return duplicated.value if ok and duplicated.value else None
+
+    def _win32_cancel_synchronous_io(thread_handle):
+        if not thread_handle:
+            return False
+        with contextlib.suppress(OSError):
+            return bool(_win32_kernel32().CancelSynchronousIo(int(thread_handle)))
+        return False
+
     def _win32_terminate_job(job):
         if not job:
             return False
@@ -143,6 +257,33 @@ if os.name == "nt":
         if handle:
             with contextlib.suppress(OSError):
                 _win32_kernel32().CloseHandle(handle)
+
+else:
+
+    def _win32_create_kill_on_close_job():
+        return None
+
+    def _win32_assign_process_to_job(job, proc):
+        _ = (job, proc)
+        return False
+
+    def _win32_resume_process(proc):
+        _ = proc
+        return True
+
+    def _win32_duplicate_current_thread_handle():
+        return None
+
+    def _win32_cancel_synchronous_io(thread_handle):
+        _ = thread_handle
+        return False
+
+    def _win32_terminate_job(job):
+        _ = job
+        return False
+
+    def _win32_close_handle(handle):
+        _ = handle
 
 
 def configure_utf8_io():
@@ -523,6 +664,84 @@ def _timeout_detail(error, secrets):
     return sanitize_text(detail, secrets)[:500]
 
 
+def _remaining_budget(deadline):
+    return max(0.0, deadline - time.monotonic())
+
+
+def _decode_pipe_chunks(chunks):
+    if not chunks:
+        return ""
+    return (
+        b"".join(chunks)
+        .decode("utf-8", errors="replace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+
+
+class _PipeReader:
+    """Drain an unbuffered subprocess pipe on a daemon thread without io locks."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._chunks = []
+        self._lock = threading.Lock()
+        self._thread_handle = None
+        self._cancelled = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def join(self, timeout=None):
+        self._thread.join(timeout=timeout)
+
+    def is_alive(self):
+        return self._thread.is_alive()
+
+    def snapshot(self):
+        return _decode_pipe_chunks(list(self._chunks))
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            handle = self._thread_handle
+            if handle:
+                _win32_cancel_synchronous_io(handle)
+
+    def _run(self):
+        handle = _win32_duplicate_current_thread_handle()
+        with self._lock:
+            if self._cancelled:
+                should_stop = True
+            else:
+                self._thread_handle = handle
+                handle = None
+                should_stop = False
+        if handle:
+            _win32_close_handle(handle)
+        try:
+            if should_stop:
+                return
+            fd = self._stream.fileno()
+            while not self._cancelled:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                self._chunks.append(chunk)
+        finally:
+            with self._lock:
+                stored_handle = self._thread_handle
+                self._thread_handle = None
+            if stored_handle:
+                _win32_close_handle(stored_handle)
+            with contextlib.suppress(OSError):
+                self._stream.close()
+
+
 def _terminate_process_tree(proc, job=None, job_assigned=False):
     if os.name == "nt":
         terminated = False
@@ -535,7 +754,7 @@ def _terminate_process_tree(proc, job=None, job_assigned=False):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
-                    timeout=2,
+                    timeout=min(2.0, max(PIPE_CLEANUP_TIMEOUT_SECONDS, 1.0)),
                 )
         with contextlib.suppress(OSError):
             proc.kill()
@@ -549,6 +768,243 @@ def _terminate_process_tree(proc, job=None, job_assigned=False):
             proc.kill()
 
 
+def _run_subprocess_posix(cmd, cwd, timeout, deadline):
+    popen_kwargs = {
+        "cwd": str(cwd),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": False,
+        "bufsize": 0,
+        "start_new_session": True,
+    }
+    stdout_chunks = []
+    stderr_chunks = []
+    proc = None
+    selector = selectors.DefaultSelector()
+    cleanup_deadline = None
+    terminated = False
+
+    def drain_until(limit_deadline):
+        while selector.get_map():
+            remaining = _remaining_budget(limit_deadline)
+            if remaining <= 0:
+                return False
+            events = selector.select(timeout=remaining)
+            if not events:
+                return not selector.get_map()
+            for key, _mask in events:
+                stream, chunks = key.data
+                try:
+                    chunk = os.read(key.fd, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    chunks.append(chunk)
+                else:
+                    selector.unregister(key.fileobj)
+                    with contextlib.suppress(OSError):
+                        stream.close()
+        return True
+
+    def close_registered_streams():
+        for key in list(selector.get_map().values()):
+            stream, _chunks = key.data
+            with contextlib.suppress(KeyError, ValueError):
+                selector.unregister(key.fileobj)
+            with contextlib.suppress(OSError):
+                stream.close()
+
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        for stream, chunks in (
+            (proc.stdout, stdout_chunks),
+            (proc.stderr, stderr_chunks),
+        ):
+            if stream is not None:
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ, (stream, chunks))
+        proc.stdout = None
+        proc.stderr = None
+
+        timed_out = not drain_until(deadline)
+        if not timed_out:
+            try:
+                proc.wait(timeout=_remaining_budget(deadline))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+
+        if timed_out:
+            cleanup_deadline = time.monotonic() + PIPE_CLEANUP_TIMEOUT_SECONDS
+            terminated = True
+            _terminate_process_tree(proc)
+            rem = _remaining_budget(cleanup_deadline)
+            if proc.poll() is None and rem > 0:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=rem)
+            if selector.get_map() and _remaining_budget(cleanup_deadline) > 0:
+                drain_until(cleanup_deadline)
+            close_registered_streams()
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=timeout,
+                output=_decode_pipe_chunks(stdout_chunks),
+                stderr=_decode_pipe_chunks(stderr_chunks),
+            ) from None
+
+        return subprocess.CompletedProcess(
+            cmd,
+            proc.returncode,
+            _decode_pipe_chunks(stdout_chunks),
+            _decode_pipe_chunks(stderr_chunks),
+        )
+    finally:
+        if proc is not None and proc.poll() is None and not terminated:
+            finally_deadline = (
+                cleanup_deadline
+                if cleanup_deadline is not None
+                else time.monotonic() + PIPE_CLEANUP_TIMEOUT_SECONDS
+            )
+            _terminate_process_tree(proc)
+            rem = _remaining_budget(finally_deadline)
+            if rem > 0:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=rem)
+        close_registered_streams()
+        with contextlib.suppress(OSError):
+            selector.close()
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+
+
+def _run_subprocess_windows(cmd, cwd, timeout, deadline):
+    popen_kwargs = {
+        "cwd": str(cwd),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": False,
+        "bufsize": 0,
+    }
+    job = _win32_create_kill_on_close_job()
+    if job is not None:
+        popen_kwargs["creationflags"] = _WIN32_CREATE_SUSPENDED
+    job_assigned = False
+    proc = None
+    stdout_reader = None
+    stderr_reader = None
+    cleanup_deadline = None
+    terminated = False
+
+    def close_job():
+        nonlocal job
+        if job is not None:
+            _win32_close_handle(job)
+            job = None
+
+    def stop_readers(limit_deadline):
+        readers = [r for r in (stdout_reader, stderr_reader) if r is not None]
+        for reader in readers:
+            rem = _remaining_budget(limit_deadline)
+            if reader.is_alive() and rem > 0:
+                reader.join(timeout=rem)
+        alive = [r for r in readers if r.is_alive()]
+        if alive:
+            for reader in alive:
+                reader.cancel()
+            grace_deadline = time.monotonic() + 0.05
+            for reader in alive:
+                rem = _remaining_budget(grace_deadline)
+                if reader.is_alive() and rem > 0:
+                    reader.join(timeout=rem)
+            for reader in alive:
+                if reader.is_alive():
+                    reader.cancel()
+
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        if job is not None:
+            job_assigned = _win32_assign_process_to_job(job, proc)
+            if not _win32_resume_process(proc):
+                raise OSError("Failed to resume suspended subprocess")
+
+        if proc.stdout is not None:
+            stdout_reader = _PipeReader(proc.stdout)
+            proc.stdout = None
+            stdout_reader.start()
+        if proc.stderr is not None:
+            stderr_reader = _PipeReader(proc.stderr)
+            proc.stderr = None
+            stderr_reader.start()
+
+        timed_out = False
+        try:
+            proc.wait(timeout=_remaining_budget(deadline))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+
+        if not timed_out:
+            for reader in (stdout_reader, stderr_reader):
+                if reader is None:
+                    continue
+                rem = _remaining_budget(deadline)
+                if reader.is_alive():
+                    reader.join(timeout=rem)
+                if reader.is_alive():
+                    timed_out = True
+                    break
+
+        if timed_out:
+            cleanup_deadline = time.monotonic() + PIPE_CLEANUP_TIMEOUT_SECONDS
+            terminated = True
+            _terminate_process_tree(proc, job=job, job_assigned=job_assigned)
+            close_job()
+            rem = _remaining_budget(cleanup_deadline)
+            if proc.poll() is None and rem > 0:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=rem)
+            stop_readers(cleanup_deadline)
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=timeout,
+                output=stdout_reader.snapshot() if stdout_reader is not None else "",
+                stderr=stderr_reader.snapshot() if stderr_reader is not None else "",
+            ) from None
+
+        return subprocess.CompletedProcess(
+            cmd,
+            proc.returncode,
+            stdout_reader.snapshot() if stdout_reader is not None else "",
+            stderr_reader.snapshot() if stderr_reader is not None else "",
+        )
+    finally:
+        if proc is not None and proc.poll() is None and not terminated:
+            finally_deadline = (
+                cleanup_deadline
+                if cleanup_deadline is not None
+                else time.monotonic() + PIPE_CLEANUP_TIMEOUT_SECONDS
+            )
+            _terminate_process_tree(proc, job=job, job_assigned=job_assigned)
+            close_job()
+            rem = _remaining_budget(finally_deadline)
+            if rem > 0:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=rem)
+        else:
+            close_job()
+        for reader in (stdout_reader, stderr_reader):
+            if reader is not None and reader.is_alive():
+                reader.cancel()
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+
+
 def _run_subprocess(cmd, cwd, timeout):
     if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
         return subprocess.run(
@@ -560,59 +1016,10 @@ def _run_subprocess(cmd, cwd, timeout):
             timeout=timeout,
         )
 
-    popen_kwargs = {
-        "cwd": str(cwd),
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "text": True,
-        "errors": "replace",
-    }
-    if os.name != "nt":
-        popen_kwargs["start_new_session"] = True
-
-    job = _win32_create_kill_on_close_job() if os.name == "nt" else None
-    job_assigned = False
-    proc = None
-    try:
-        proc = subprocess.Popen(cmd, **popen_kwargs)
-        if job is not None:
-            job_assigned = _win32_assign_process_to_job(job, proc)
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            _terminate_process_tree(proc, job=job, job_assigned=job_assigned)
-            partial_stdout = exc.stdout
-            partial_stderr = exc.stderr
-            try:
-                partial_stdout, partial_stderr = proc.communicate(
-                    timeout=PIPE_CLEANUP_TIMEOUT_SECONDS
-                )
-            except subprocess.TimeoutExpired:
-                for stream in (proc.stdout, proc.stderr):
-                    if stream is not None:
-                        with contextlib.suppress(OSError):
-                            stream.close()
-                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                    proc.wait(timeout=PIPE_CLEANUP_TIMEOUT_SECONDS)
-            raise subprocess.TimeoutExpired(
-                cmd=cmd,
-                timeout=timeout,
-                output=partial_stdout,
-                stderr=partial_stderr,
-            ) from None
-        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
-    finally:
-        if proc is not None:
-            for stream in (proc.stdout, proc.stderr):
-                if stream is not None:
-                    with contextlib.suppress(OSError):
-                        stream.close()
-            if proc.poll() is None:
-                _terminate_process_tree(proc, job=job, job_assigned=job_assigned)
-                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                    proc.wait(timeout=PIPE_CLEANUP_TIMEOUT_SECONDS)
-        if job is not None:
-            _win32_close_handle(job)
+    deadline = time.monotonic() + timeout
+    if os.name == "nt":
+        return _run_subprocess_windows(cmd, cwd, timeout, deadline)
+    return _run_subprocess_posix(cmd, cwd, timeout, deadline)
 
 
 def remote_tag_sha(source, tag, token, repo_root, timeout=None):
