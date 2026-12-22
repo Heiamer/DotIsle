@@ -129,6 +129,7 @@ type App struct {
 	toastAt         time.Time
 	onCommand       func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
 	onRequest       func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
+	onAsyncRequest  func(name string, value any) (map[string]any, error) // 仅用于单元测试拦截异步 island.Request 调用
 	onApplyAsync    func(fn func())                                      // 仅用于无窗口单元测试同步/自定义派发 UI 回调
 	onAsyncPanicLog func(summary string)                                 // 可选自定义 panic 日志注入（便于测试隔离与断言）
 	frameNow        time.Time
@@ -445,6 +446,13 @@ func (a *App) dispatchAsyncPanic(r any, callbacks []func(any)) {
 			}
 		}
 	})
+}
+
+func (a *App) requestIslandAsync(name string, value any) (map[string]any, error) {
+	if a != nil && a.onAsyncRequest != nil {
+		return a.onAsyncRequest(name, value)
+	}
+	return island.Request(name, value)
 }
 
 func (a *App) startAsync(fn func(), onPanic ...func(any)) {
