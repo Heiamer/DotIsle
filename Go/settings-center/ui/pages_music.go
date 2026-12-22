@@ -4,6 +4,7 @@ package ui
 import (
 	"bytes"
 	"dotisle/settings/island"
+	"errors"
 	"image"
 	"io"
 	"os"
@@ -21,6 +22,16 @@ import (
 const (
 	coverCacheMax            = 1024
 	coverNegativeRetryWindow = time.Second
+	coverMaxFileBytes        = 32 << 20 // 32 MiB upper bound when reading cover bytes into memory
+)
+
+type coverFailureKind uint8
+
+const (
+	coverFailureNone coverFailureKind = iota
+	coverFailureMissing
+	coverFailureTransientIO
+	coverFailureCorrupt
 )
 
 var (
@@ -35,9 +46,8 @@ var (
 		frost         *ui.Bitmap
 		seed          uint32
 		at            time.Time
-		failed        bool
+		failedKind    coverFailureKind
 		failedPath    string
-		failedCorrupt bool
 		failedSize    int64
 		failedModTime time.Time
 		nextRetryAt   time.Time
@@ -60,7 +70,7 @@ type coverDecodeResult struct {
 	coverPixels *image.NRGBA
 	frostPixels *image.NRGBA
 	seed        uint32
-	corrupt     bool
+	failure     coverFailureKind
 	size        int64
 	modTime     time.Time
 }
@@ -110,7 +120,7 @@ func clearCoverCache() {
 	coverCacheMu.Lock()
 	if coverCache.path != "" || coverCache.reqPath != "" || coverCache.bmp != nil ||
 		coverCache.frost != nil || coverCache.seed != 0 || coverCache.inFlight ||
-		coverCache.failed || coverCache.refreshApp != nil {
+		coverCache.failedKind != coverFailureNone || coverCache.refreshApp != nil {
 		coverCache.gen++
 	}
 	coverCache.path, coverCache.reqPath = "", ""
@@ -118,42 +128,61 @@ func clearCoverCache() {
 	coverCache.seed = 0
 	coverCache.inFlight = false
 	coverCache.refreshApp = nil
-	coverCache.failed = false
+	coverCache.failedKind = coverFailureNone
 	coverCache.failedPath = ""
-	coverCache.failedCorrupt = false
 	coverCache.failedSize = 0
 	coverCache.failedModTime = time.Time{}
 	coverCache.nextRetryAt = time.Time{}
 	coverCacheMu.Unlock()
 }
 
-func decodeCoverAsync(path string, prevCorrupt bool, prevSize int64, prevModTime time.Time) coverDecodeResult {
+func decodeCoverAsync(path string, prevFailure coverFailureKind, prevSize int64, prevModTime time.Time) coverDecodeResult {
 	info, err := coverStatFile(path)
 	if err != nil {
-		return coverDecodeResult{}
+		if errors.Is(err, os.ErrNotExist) {
+			return coverDecodeResult{failure: coverFailureMissing}
+		}
+		return coverDecodeResult{failure: coverFailureTransientIO}
 	}
 	size := info.Size()
 	modTime := info.ModTime()
-	if prevCorrupt && size == prevSize && modTime.Equal(prevModTime) {
+	if prevFailure == coverFailureCorrupt && size == prevSize && modTime.Equal(prevModTime) {
 		return coverDecodeResult{
-			corrupt: true,
+			failure: coverFailureCorrupt,
+			size:    size,
+			modTime: modTime,
+		}
+	}
+	if size > coverMaxFileBytes {
+		return coverDecodeResult{
+			failure: coverFailureCorrupt,
 			size:    size,
 			modTime: modTime,
 		}
 	}
 	file, err := coverOpenFile(path)
 	if err != nil {
-		return coverDecodeResult{}
+		if errors.Is(err, os.ErrNotExist) {
+			return coverDecodeResult{failure: coverFailureMissing}
+		}
+		return coverDecodeResult{failure: coverFailureTransientIO}
 	}
-	data, err := coverReadAll(file)
+	data, err := coverReadAll(io.LimitReader(file, coverMaxFileBytes+1))
 	_ = file.Close()
 	if err != nil {
-		return coverDecodeResult{}
+		return coverDecodeResult{failure: coverFailureTransientIO}
+	}
+	if int64(len(data)) > coverMaxFileBytes {
+		return coverDecodeResult{
+			failure: coverFailureCorrupt,
+			size:    size,
+			modTime: modTime,
+		}
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return coverDecodeResult{
-			corrupt: true,
+			failure: coverFailureCorrupt,
 			size:    size,
 			modTime: modTime,
 		}
@@ -161,7 +190,7 @@ func decodeCoverAsync(path string, prevCorrupt bool, prevSize int64, prevModTime
 	w, h := fitWithin(src.Bounds().Dx(), src.Bounds().Dy(), coverCacheMax, coverCacheMax)
 	if w <= 0 || h <= 0 {
 		return coverDecodeResult{
-			corrupt: true,
+			failure: coverFailureCorrupt,
 			size:    size,
 			modTime: modTime,
 		}
@@ -210,13 +239,16 @@ func (a *App) coverBitmap() *ui.Bitmap {
 		coverCacheMu.Unlock()
 		return nil
 	}
-	if coverCache.failed && coverCache.failedPath == path && now.Before(coverCache.nextRetryAt) {
+	if coverCache.failedKind != coverFailureNone && coverCache.failedPath == path && now.Before(coverCache.nextRetryAt) {
 		coverCacheMu.Unlock()
 		return nil
 	}
 
-	prevFailed := coverCache.failed && coverCache.failedPath == path
-	prevCorrupt := prevFailed && coverCache.failedCorrupt
+	prevFailed := coverCache.failedKind != coverFailureNone && coverCache.failedPath == path
+	prevFailure := coverFailureNone
+	if prevFailed {
+		prevFailure = coverCache.failedKind
+	}
 	prevSize := coverCache.failedSize
 	prevModTime := coverCache.failedModTime
 
@@ -228,11 +260,12 @@ func (a *App) coverBitmap() *ui.Bitmap {
 	coverCache.seed = 0
 	coverCache.reqPath = path
 	coverCache.inFlight = true
-	coverCache.refreshApp = a
+	if a.Win != nil || coverCache.refreshApp == nil || coverCache.refreshApp.Win == nil {
+		coverCache.refreshApp = a
+	}
 	if !prevFailed {
-		coverCache.failed = false
+		coverCache.failedKind = coverFailureNone
 		coverCache.failedPath = ""
-		coverCache.failedCorrupt = false
 		coverCache.failedSize = 0
 		coverCache.failedModTime = time.Time{}
 		coverCache.nextRetryAt = time.Time{}
@@ -240,7 +273,7 @@ func (a *App) coverBitmap() *ui.Bitmap {
 	coverCacheMu.Unlock()
 
 	a.startAsync(func() {
-		res := decodeCoverAsync(path, prevCorrupt, prevSize, prevModTime)
+		res := decodeCoverAsync(path, prevFailure, prevSize, prevModTime)
 		coverRunOnMain(func() {
 			var refreshApp *App
 			coverCacheMu.Lock()
@@ -255,9 +288,8 @@ func (a *App) coverBitmap() *ui.Bitmap {
 				coverCache.frost = ui.NewBitmap(res.frostPixels)
 				coverCache.seed = res.seed
 				coverCache.at = coverNow()
-				coverCache.failed = false
+				coverCache.failedKind = coverFailureNone
 				coverCache.failedPath = ""
-				coverCache.failedCorrupt = false
 				coverCache.failedSize = 0
 				coverCache.failedModTime = time.Time{}
 				coverCache.nextRetryAt = time.Time{}
@@ -272,10 +304,12 @@ func (a *App) coverBitmap() *ui.Bitmap {
 			coverCache.bmp = nil
 			coverCache.frost = nil
 			coverCache.seed = 0
-			coverCache.failed = true
+			if res.failure == coverFailureNone {
+				res.failure = coverFailureTransientIO
+			}
+			coverCache.failedKind = res.failure
 			coverCache.failedPath = path
-			coverCache.failedCorrupt = res.corrupt
-			if res.corrupt {
+			if res.failure == coverFailureCorrupt {
 				coverCache.failedSize = res.size
 				coverCache.failedModTime = res.modTime
 			} else {

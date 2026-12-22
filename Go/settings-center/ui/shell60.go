@@ -98,7 +98,7 @@ func (a *App) view60(c *ui.Context) {
 		a.loadOverview()
 	}
 	a.loadCenterLayout()
-	a.Palette = a.buildPalette()
+	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 	a.syncBackdropTheme()
 	pal := &a.Palette
 	pal.ReducedMotion = pal.ReducedMotion || c.Preferences().ReduceMotion
