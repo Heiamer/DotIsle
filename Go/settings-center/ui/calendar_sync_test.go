@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -456,6 +457,36 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			leaked: []string{"camel_secret_1", "camel_hash_2", "2026-12-31T00:00:00Z", "camel_tok_3", "camel_auth_4"},
 			marker: "[REDACTED]",
 		},
+		{
+			name:   "redacted_prefix_bypass_kv_and_header",
+			input:  `password=[REDACTED]leak-KV1,user=bob Authorization: [REDACTED]tok-H1 password=[REDACTED]disk-leak-R1`,
+			leaked: []string{"leak-KV1", "tok-H1", "disk-leak-R1"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "unquoted_closers_and_cookie_brace",
+			input:  "password=abc} tail-KV4\npassword=def] tail-KV5\npassword=ghi) tail-KV6\nCookie: sid=abc}tail-H3; theme=dark",
+			leaked: []string{"abc", "tail-KV4", "def", "tail-KV5", "ghi", "tail-KV6", "tail-H3", "theme=dark"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "folded_cookie_continuation",
+			input:  "Cookie: sid=abc;\r\n pref=folded-H6\r\n\tauth=folded-H7\r\nX-Request-Id: req-visible-fold",
+			leaked: []string{"sid=abc", "pref=folded-H6", "auth=folded-H7"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "paths_with_legal_punctuation",
+			input:  "open C:\\Users\\alice\\Bob's Folder\\private-P1.ics\nopen /home/alice/Bob's Folder/private-P2.ics\nopen C:\\Users\\alice\\{GUID} Private\\private-P4.ics\nopen C:\\Users\\alice\\(final) private-P6.ics",
+			leaked: []string{"alice", "Bob's", "Folder", "private-P1.ics", "private-P2.ics", "GUID", "Private", "private-P4.ics", "final", "private-P6.ics"},
+			marker: "[REDACTED_PATH]",
+		},
+		{
+			name:   "quoted_space_indexed_and_dotted_keys",
+			input:  `"password hash"=hash_secret_1 password[0]=idx_secret_2 secret.value=dot_secret_3`,
+			leaked: []string{"hash_secret_1", "idx_secret_2", "dot_secret_3"},
+			marker: "[REDACTED]",
+		},
 	}
 	for _, tc := range adversarialCases {
 		got := sanitizeAsyncPanicValue(tc.input)
@@ -467,6 +498,116 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		if !strings.Contains(got, tc.marker) {
 			t.Fatalf("case %s: expected %s marker in %q", tc.name, tc.marker, got)
 		}
+		if got2 := sanitizeAsyncPanicValue(got); got2 != got {
+			t.Fatalf("case %s: expected idempotent sanitization:\n1st: %q\n2nd: %q", tc.name, got, got2)
+		}
+	}
+
+	// 反误伤与反吞噬回归：普通键名不被误抹，合法后续字段与尾随可见文本不被吞噬
+	preserveCases := []struct {
+		name     string
+		input    string
+		mustHave []string
+		mustNot  []string
+	}{
+		{
+			name:     "benign_similar_keys_not_redacted",
+			input:    `author=Alice keyboard=QWERTY secretary=Jane authentic=true`,
+			mustHave: []string{"author=Alice", "keyboard=QWERTY", "secretary=Jane", "authentic=true"},
+			mustNot:  []string{"[REDACTED]"},
+		},
+		{
+			name:     "comma_separated_fields_not_swallowed",
+			input:    `password=abc,user=alice,role=admin`,
+			mustHave: []string{"password=[REDACTED],user=alice,role=admin"},
+			mustNot:  []string{"abc"},
+		},
+		{
+			name:     "prefix_bypass_preserves_next_comma_field",
+			input:    `password=[REDACTED]leak-KV1,user=bob`,
+			mustHave: []string{"password=[REDACTED],user=bob"},
+			mustNot:  []string{"leak-KV1"},
+		},
+		{
+			name:     "path_trailing_prose_not_swallowed",
+			input:    `open C:\Users\alice\calendar.ics for import`,
+			mustHave: []string{"open [REDACTED_PATH] for import"},
+			mustNot:  []string{"alice", "calendar.ics"},
+		},
+		{
+			name:     "authorization_trailing_visible_not_swallowed",
+			input:    `Authorization: Basic dXNlcjpwYXNz trailing-visible`,
+			mustHave: []string{"Authorization: [REDACTED] trailing-visible"},
+			mustNot:  []string{"dXNlcjpwYXNz"},
+		},
+		{
+			name:     "authorization_prefix_bypass_preserves_trailing_visible",
+			input:    `Authorization: [REDACTED]tok-H1 trailing-visible`,
+			mustHave: []string{"Authorization: [REDACTED] trailing-visible"},
+			mustNot:  []string{"tok-H1"},
+		},
+		{
+			name:     "folded_cookie_preserves_following_header",
+			input:    "Cookie: sid=abc;\r\n pref=folded-H6\r\nX-Request-Id: req-visible-9",
+			mustHave: []string{"Cookie: [REDACTED]", "X-Request-Id: req-visible-9"},
+			mustNot:  []string{"sid=abc", "pref=folded-H6"},
+		},
+	}
+	for _, tc := range preserveCases {
+		got := sanitizeAsyncPanicValue(tc.input)
+		for _, want := range tc.mustHave {
+			if !strings.Contains(got, want) {
+				t.Fatalf("preserve case %s: expected %q to remain in %q", tc.name, want, got)
+			}
+		}
+		for _, bad := range tc.mustNot {
+			if strings.Contains(got, bad) {
+				t.Fatalf("preserve case %s: expected %q not to appear in %q", tc.name, bad, got)
+			}
+		}
+	}
+
+	// C1 控制字符（U+0080–U+009F，含 U+009B）应全部归为空格
+	var c1Builder strings.Builder
+	c1Builder.WriteString("before")
+	for r := rune(0x80); r <= 0x9f; r++ {
+		c1Builder.WriteRune(r)
+	}
+	c1Builder.WriteString("after")
+	c1Sanitized := sanitizeAsyncPanicValue(c1Builder.String())
+	for _, r := range c1Sanitized {
+		if unicode.IsControl(r) {
+			t.Fatalf("expected all C1 control runes stripped, found %U in %q", r, c1Sanitized)
+		}
+	}
+	if c1Sanitized != "before after" {
+		t.Fatalf("expected C1 controls collapsed to single space, got %q", c1Sanitized)
+	}
+
+	// 真实 startAsync panic 写盘验证：值首带 [REDACTED] 不可绕过脱敏
+	realApp := newTestApp(t)
+	realApp.Data = t.TempDir()
+	realApp.onApplyAsync = func(fn func()) { fn() }
+	realApp.startAsync(func() {
+		panic("password=[REDACTED]disk-leak-R1,user=bob")
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for realApp.asyncRequests.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("real startAsync disk redaction test stuck at asyncRequests=%d", realApp.asyncRequests.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	realDiskData, err := os.ReadFile(asyncPanicLogPath(realApp.Data))
+	if err != nil {
+		t.Fatalf("failed to read real startAsync panic log: %v", err)
+	}
+	realDiskText := string(realDiskData)
+	if strings.Contains(realDiskText, "disk-leak-R1") {
+		t.Fatalf("expected disk-leak-R1 redacted in real startAsync panic log:\n%s", realDiskText)
+	}
+	if !strings.Contains(realDiskText, "password=[REDACTED],user=bob") {
+		t.Fatalf("expected password=[REDACTED],user=bob in real startAsync panic log:\n%s", realDiskText)
 	}
 
 	// 验证上述对抗样例通过真实写盘路径落入 async-panic.log 后同样零泄漏
@@ -706,5 +847,63 @@ func TestPreviewLoadersBackoffAfterPanicNoRetryStorm(t *testing.T) {
 	waitZero("app_folder_editor_recovery")
 	if !startedAfterEdit || folderCalls.Load() != 2 {
 		t.Fatalf("expected preview loader to resume after input change, started=%v calls=%d", startedAfterEdit, folderCalls.Load())
+	}
+}
+
+func TestAsyncPanicSanitizationLinearPerformance(t *testing.T) {
+	spaces := strings.Repeat(" ", 128*1024)
+	altSpaces := strings.Repeat("a ", 64*1024)
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"kv_128k_spaces", "password=sec" + spaces + "end"},
+		{"kv_128k_alt", "password=" + altSpaces},
+		{"cookie_128k_spaces", "Cookie: sid=abc" + spaces + "end"},
+		{"cookie_128k_alt", "Cookie: " + altSpaces},
+		{"path_128k_spaces", `open C:\Users\alice\` + spaces + `file.ics`},
+		{"path_128k_alt", `open C:\Users\alice\` + altSpaces + `file.ics`},
+	}
+	for _, tc := range cases {
+		start := time.Now()
+		got := sanitizeAsyncPanicValue(tc.input)
+		elapsed := time.Since(start)
+		if !strings.Contains(got, "[REDACTED") {
+			t.Fatalf("%s: expected redaction marker in output %q", tc.name, got)
+		}
+		// 线性扫描在非 race 下约数毫秒～数十毫秒，即使在 -race/CI 负载下也远低于 1.5s（原 O(n^2) 实测 2.4s–2.9s）。
+		if elapsed > 1500*time.Millisecond {
+			t.Fatalf("%s: sanitization took %v, expected linear-time execution", tc.name, elapsed)
+		}
+	}
+}
+
+func BenchmarkSanitizeAsyncPanicValue(b *testing.B) {
+	sizes := []struct {
+		name string
+		n    int
+	}{
+		{"4KiB", 4 * 1024},
+		{"128KiB", 128 * 1024},
+	}
+	for _, sz := range sizes {
+		spaces := strings.Repeat(" ", sz.n)
+		inputs := []struct {
+			kind string
+			data string
+		}{
+			{"KV", "password=sec" + spaces + "end"},
+			{"Cookie", "Cookie: sid=abc" + spaces + "end"},
+			{"Path", `open C:\Users\alice\` + spaces + `file.ics`},
+		}
+		for _, in := range inputs {
+			b.Run(in.kind+"_"+sz.name, func(b *testing.B) {
+				b.SetBytes(int64(len(in.data)))
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					_ = sanitizeAsyncPanicValue(in.data)
+				}
+			})
+		}
 	}
 }
