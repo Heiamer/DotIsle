@@ -1708,6 +1708,12 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
             pendingToNotify = *qit;
             // 从匹配的那个 PendingHookRequest 重建决策载荷，绝不使用过期 sessionCopy
             hookDecisionPayload = buildHookDecisionJson(pendingToNotify->session, res.action, reply);
+            // 在 mutex_ 持锁期间原子写入 decided/responseJson，消除与 stopHookServer() 的竞态窗口
+            {
+                std::lock_guard plock(pendingToNotify->mtx);
+                pendingToNotify->responseJson = std::move(hookDecisionPayload);
+                pendingToNotify->decided = true;
+            }
             queue.erase(qit);
             if (queue.empty()) pendingHooks_.erase(pit);
 
@@ -1760,11 +1766,6 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
     }
 
     if (pendingToNotify) {
-        {
-            std::lock_guard plock(pendingToNotify->mtx);
-            pendingToNotify->responseJson = std::move(hookDecisionPayload);
-            pendingToNotify->decided = true;
-        }
         pendingToNotify->cv.notify_all();
     }
 
@@ -2271,29 +2272,113 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
         }
     };
 
-    auto writeBoundedAndClose = [&](std::string_view resp, DWORD timeoutMs = 1000, bool abortOnStop = true) {
-        if (resp.empty()) resp = "{}";
-        if (ioEv && (!abortOnStop || !isStopped())) {
+    constexpr DWORD kDecidedWriteDrainTimeoutMs = 2500;
+    constexpr DWORD kFallbackEmptyWriteTimeoutMs = 250;
+
+    auto writeAllBounded = [&](std::string_view payload,
+                               DWORD timeoutMs,
+                               bool abortOnStop,
+                               size_t* totalWrittenOut,
+                               bool* peerDisconnectedOut) -> bool {
+        if (totalWrittenOut) *totalWrittenOut = 0;
+        if (peerDisconnectedOut) *peerDisconnectedOut = false;
+        if (!ioEv || payload.empty()) return false;
+        if (abortOnStop && isStopped()) return false;
+
+        const auto writeDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        size_t offset = 0;
+        while (offset < payload.size()) {
+            if (abortOnStop && isStopped()) {
+                if (totalWrittenOut) *totalWrittenOut = offset;
+                return false;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= writeDeadline) {
+                if (totalWrittenOut) *totalWrittenOut = offset;
+                return false;
+            }
+            DWORD remainMs = static_cast<DWORD>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(writeDeadline - now).count());
+            if (remainMs == 0) remainMs = 1;
+
+            const DWORD chunkSize = static_cast<DWORD>(
+                std::min<size_t>(payload.size() - offset, static_cast<size_t>(0x40000000u)));
             ResetEvent(ioEv);
             OVERLAPPED ov{};
             ov.hEvent = ioEv;
             DWORD written = 0;
-            BOOL ok = WriteFile(pipe, resp.data(), static_cast<DWORD>(resp.size()), &written, &ov);
-            if (!ok && GetLastError() == ERROR_IO_PENDING) {
-                DWORD waitRes = WAIT_TIMEOUT;
-                if (abortOnStop && stopEv) {
-                    HANDLE handles[2] = {ioEv, stopEv};
-                    waitRes = WaitForMultipleObjects(2, handles, FALSE, timeoutMs);
+            BOOL ok = WriteFile(pipe, payload.data() + offset, chunkSize, &written, &ov);
+            if (!ok) {
+                const DWORD err = GetLastError();
+                if (err == ERROR_IO_PENDING) {
+                    DWORD waitRes = WAIT_TIMEOUT;
+                    if (abortOnStop && stopEv) {
+                        HANDLE handles[2] = {ioEv, stopEv};
+                        waitRes = WaitForMultipleObjects(2, handles, FALSE, remainMs);
+                    } else {
+                        waitRes = WaitForSingleObject(ioEv, remainMs);
+                    }
+                    if (waitRes == WAIT_OBJECT_0) {
+                        if (!GetOverlappedResult(pipe, &ov, &written, FALSE)) {
+                            const DWORD ovErr = GetLastError();
+                            if (peerDisconnectedOut &&
+                                (ovErr == ERROR_BROKEN_PIPE || ovErr == ERROR_NO_DATA ||
+                                 ovErr == ERROR_PIPE_NOT_CONNECTED)) {
+                                *peerDisconnectedOut = true;
+                            }
+                            if (totalWrittenOut) *totalWrittenOut = offset;
+                            return false;
+                        }
+                    } else {
+                        CancelIoEx(pipe, &ov);
+                        DWORD cancelledWritten = 0;
+                        if (GetOverlappedResult(pipe, &ov, &cancelledWritten, TRUE)) {
+                            offset += cancelledWritten;
+                        } else {
+                            const DWORD ovErr = GetLastError();
+                            if (peerDisconnectedOut &&
+                                (ovErr == ERROR_BROKEN_PIPE || ovErr == ERROR_NO_DATA ||
+                                 ovErr == ERROR_PIPE_NOT_CONNECTED)) {
+                                *peerDisconnectedOut = true;
+                            }
+                        }
+                        if (totalWrittenOut) *totalWrittenOut = offset;
+                        return false;
+                    }
                 } else {
-                    waitRes = WaitForSingleObject(ioEv, timeoutMs);
-                }
-                if (waitRes == WAIT_OBJECT_0) {
-                    GetOverlappedResult(pipe, &ov, &written, FALSE);
-                } else {
-                    CancelIoEx(pipe, &ov);
-                    GetOverlappedResult(pipe, &ov, &written, TRUE);
+                    if (peerDisconnectedOut &&
+                        (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA ||
+                         err == ERROR_PIPE_NOT_CONNECTED)) {
+                        *peerDisconnectedOut = true;
+                    }
+                    if (totalWrittenOut) *totalWrittenOut = offset;
+                    return false;
                 }
             }
+            if (written == 0) {
+                if (totalWrittenOut) *totalWrittenOut = offset;
+                return false;
+            }
+            offset += written;
+        }
+        if (totalWrittenOut) *totalWrittenOut = offset;
+        return true;
+    };
+
+    auto writeBoundedAndClose = [&](std::string_view resp,
+                                    DWORD timeoutMs = 1000,
+                                    bool abortOnStop = true,
+                                    bool fallbackEmptyJsonOnZeroWritten = false) {
+        if (resp.empty()) resp = "{}";
+        size_t totalWritten = 0;
+        bool peerDisconnected = false;
+        const bool ok = writeAllBounded(resp, timeoutMs, abortOnStop, &totalWritten, &peerDisconnected);
+        if (!ok && fallbackEmptyJsonOnZeroWritten && !peerDisconnected && totalWritten == 0 && resp != "{}") {
+            // 大响应在有界预算内 0 字节写入（慢客户端背压未开始读），尽力写入 2 字节 "{}" 进内核管道缓冲，避免客户端只收到 EOF
+            size_t fallbackWritten = 0;
+            bool fallbackDisconnected = false;
+            (void)writeAllBounded("{}", kFallbackEmptyWriteTimeoutMs, /*abortOnStop=*/false,
+                                  &fallbackWritten, &fallbackDisconnected);
         }
         closePipe();
     };
@@ -2391,12 +2476,20 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
 
     // 阻塞等待用户决策 / 异步钩子精确消解 / 超时 / 客户端断管 / 服务关闭
     std::string decision = "{}";
+    bool reqDecided = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
     bool disconnected = false;
     bool timedOut = false;
     {
         std::unique_lock plock(req->mtx);
-        while (!req->decided && !isStopped()) {
+        while (!req->decided) {
+            if (isStopped()) {
+                // 若 respond() 或 stopHookServer() 正在写入 req->decided，短暂等待其落位后再读出最终决策
+                req->cv.wait_for(plock, std::chrono::milliseconds(500), [&] {
+                    return req->decided;
+                });
+                break;
+            }
             if (std::chrono::steady_clock::now() >= deadline) {
                 timedOut = true;
                 break;
@@ -2404,7 +2497,8 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
             req->cv.wait_for(plock, std::chrono::milliseconds(150), [&] {
                 return req->decided || isStopped();
             });
-            if (req->decided || isStopped()) break;
+            if (req->decided) break;
+            if (isStopped()) continue;
 
             // 主动探测对端是否已退出或关闭管道，避免残留僵尸审批卡
             DWORD avail = 0;
@@ -2416,17 +2510,25 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
                 }
             }
         }
+        reqDecided = req->decided;
         if (req->decided && !req->responseJson.empty()) {
             decision = req->responseJson;
         }
     }
 
+    const bool hasNonEmptyDecision = reqDecided && !decision.empty() && decision != "{}";
+
     if (isStopped()) {
-        // 停服时对已唤醒的 pending 客户端限时写回合法 "{}"（而非直接断管导致客户端只收到 EOF）
+        // 停服时：
+        // - 对已 respond 成功的非空决策响应，给予有界排空预算（2500ms）且不被 stopEv 提前取消，
+        //   若慢客户端背压导致 0 字节写入则回退写入合法 "{}"；
+        // - 对未决 pending 被停服唤醒的 "{}"，限时 250ms 写回合法 "{}" 后关闭句柄。
         if (!disconnected) {
             writeBoundedAndClose(decision.empty() ? std::string_view("{}") : std::string_view(decision),
-                                 /*timeoutMs=*/250,
-                                 /*abortOnStop=*/false);
+                                 /*timeoutMs=*/hasNonEmptyDecision ? kDecidedWriteDrainTimeoutMs
+                                                                   : kFallbackEmptyWriteTimeoutMs,
+                                 /*abortOnStop=*/false,
+                                 /*fallbackEmptyJsonOnZeroWritten=*/hasNonEmptyDecision);
         } else {
             closePipe();
         }
@@ -2477,11 +2579,16 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
             }
         }
         if (onChangedCb && !isStopped()) onChangedCb();
-        writeBoundedAndClose("{}");
+        writeBoundedAndClose("{}", kFallbackEmptyWriteTimeoutMs, /*abortOnStop=*/false);
         return;
     }
 
-    writeBoundedAndClose(decision);
+    // 已决定的响应（即使写回期间并发触发 stopHookServer）也必须走有界排空（不被 stopEv 提前取消），
+    // 若慢客户端在预算内 0 字节读走则尽力写回合法 "{}" 避免客户端只收到 EOF
+    writeBoundedAndClose(decision,
+                         /*timeoutMs=*/hasNonEmptyDecision ? kDecidedWriteDrainTimeoutMs : 1000,
+                         /*abortOnStop=*/false,
+                         /*fallbackEmptyJsonOnZeroWritten=*/hasNonEmptyDecision);
 #else
     (void)slot;
 #endif
