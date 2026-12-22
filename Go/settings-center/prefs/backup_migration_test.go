@@ -2,7 +2,9 @@ package prefs
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -220,7 +222,8 @@ func TestTransactionalCrashRollbackAndStartupLoadRecovery(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(bakDir, "bak-1.bak"), origPrefs, 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"corrupted_half":`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "preferences.json"), []byte(`{"corrupted_prefs":`), 0o644)
-	_ = os.WriteFile(filepath.Join(dir, "clipboard_images_orphan.png"), []byte("partial"), 0o644)
+	_ = os.MkdirAll(filepath.Join(dir, "clipboard_images"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "clipboard_images", "orphan.png"), []byte("partial"), 0o644)
 	journal := `{
 		"version": 1,
 		"state": "committing",
@@ -228,14 +231,17 @@ func TestTransactionalCrashRollbackAndStartupLoadRecovery(t *testing.T) {
 		"files": [
 			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"},
 			{"relativePath": "preferences.json", "existedBefore": true, "backupName": "bak-1.bak", "stagingName": "stage-1.bin"},
-			{"relativePath": "clipboard_images_orphan.png", "existedBefore": false, "backupName": "", "stagingName": "stage-2.bin"}
+			{"relativePath": "clipboard_images/orphan.png", "existedBefore": false, "backupName": "", "stagingName": "stage-2.bin"}
 		]
 	}`
 	_ = os.WriteFile(filepath.Join(dir, MigrationJournalFileName), []byte(journal), 0o644)
 
-	loaded, err := Load(filepath.Join(dir, "preferences.json"))
+	loaded, rec, err := LoadWithRecovery(filepath.Join(dir, "preferences.json"))
 	if err != nil {
-		t.Fatalf("prefs.Load should recover and succeed, got error: %v", err)
+		t.Fatalf("prefs.LoadWithRecovery should recover and succeed, got error: %v", err)
+	}
+	if !rec.HadPendingTransaction || !rec.Recovered {
+		t.Fatalf("expected startup recovery metadata to report recovered=true, got %+v", rec)
 	}
 	if loaded.Dark != false || loaded.Schema != 3 {
 		t.Fatalf("loaded preferences did not match rolled-back original: %+v", loaded)
@@ -243,10 +249,286 @@ func TestTransactionalCrashRollbackAndStartupLoadRecovery(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(dir, "settings.json")); !bytes.Equal(got, origSettings) {
 		t.Fatalf("settings.json was not rolled back by prefs.Load startup hook")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "clipboard_images_orphan.png")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "clipboard_images", "orphan.png")); !os.IsNotExist(err) {
 		t.Fatalf("orphan partial file was not removed")
 	}
 	if _, err := os.Stat(filepath.Join(dir, MigrationJournalFileName)); !os.IsNotExist(err) {
 		t.Fatalf("journal file was not cleaned up")
+	}
+}
+
+func TestCanonicalJSONMatchesSharedGoldenVector(t *testing.T) {
+	raw := []byte(`{
+		"CustomLabel": "R&D <beta> \"quoted\" \t\n 🎵🏝️ 点屿",
+		"CustomRatio": 1000000.5,
+		"TinyNum": 1e-8,
+		"HugeNum": 1.5e25,
+		"NegZero": -0.0,
+		"EmptyObj": {},
+		"EmptyArr": [],
+		"NullVal": null
+	}`)
+	parsed, err := parseJSONStrict(raw)
+	if err != nil {
+		t.Fatalf("parseJSONStrict failed: %v", err)
+	}
+	settings := parsed.(map[string]any)
+	var buf bytes.Buffer
+	appendCanonicalJSON(&buf, settings)
+	expected := `{"CustomLabel":"R&D <beta> \"quoted\" \t\n 🎵🏝️ 点屿","CustomRatio":1000000.5,"EmptyArr":[],"EmptyObj":{},"HugeNum":1.5e+25,"NegZero":0,"NullVal":null,"TinyNum":1e-8}`
+	if buf.String() != expected {
+		t.Fatalf("canonical JSON mismatch:\n got: %s\nwant: %s", buf.String(), expected)
+	}
+	gotCS := ComputeBackupPayloadChecksum(settings, nil, nil)
+	sum := sha256.Sum256([]byte(`{"settings":` + expected + `}`))
+	wantCS := hex.EncodeToString(sum[:])
+	if gotCS != wantCS {
+		t.Fatalf("checksum mismatch: got %s want %s", gotCS, wantCS)
+	}
+}
+
+func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{
+		"SettingsTheme": "Dark",
+		"CustomNote": "password=Hunter2!",
+		"MemoBearer": "Authorization: Bearer super_secret_token_999",
+		"MemoBasic": "Authorization: Basic dXNlcjpwYXNz",
+		"MemoCookie": "Cookie: sid=abcdef123456; path=/",
+		"MemoOAuth": "https://x/cb?access_token=topsecret",
+		"MemoEnv": "OPENAI_API_KEY=sk-proj-abc123456789",
+		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿"
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
+		{"id":"c1","text":"password=Hunter2!"},
+		{"id":"c2","text":"Authorization: Basic dXNlcjpwYXNz"},
+		{"id":"c3","text":"https://x/cb?access_token=topsecret"},
+		{"id":"c4","text":"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"},
+		{"id":"c5","text":"Cookie: sid=xyz987654"},
+		{"id":"c6","text":"OPENAI_API_KEY=sk-test-123456789"},
+		{"id":"c7","text":"Normal safe clipboard text 🎵"}
+	]`), 0o644)
+
+	exp, err := ExportConfigBackup(dir, "", ExportBackupOptions{IncludeClipboard: true})
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	if exp.ClipboardEntryCount != 1 {
+		t.Fatalf("expected 1 safe clipboard entry, got %d", exp.ClipboardEntryCount)
+	}
+	if exp.StrippedSensitiveCount < 12 {
+		t.Fatalf("expected >= 12 stripped secrets, got %d", exp.StrippedSensitiveCount)
+	}
+	s := string(exp.JSON)
+	for _, leak := range []string{
+		"Hunter2!", "dXNlcjpwYXNz", "topsecret", "super_secret_token_999",
+		"abcdef123456", "xyz987654", "sk-proj-abc123456789", "sk-test-123456789",
+	} {
+		if strings.Contains(s, leak) {
+			t.Fatalf("sensitive string leaked: %s", leak)
+		}
+	}
+	if !strings.Contains(s, "Hello DotIsle R&D <beta>") || !strings.Contains(s, "Normal safe clipboard text") {
+		t.Fatalf("safe text was unexpectedly stripped")
+	}
+
+	var defStripped []string
+	StripSensitiveFields(DefaultIslandSettingsMap(), "settings", &defStripped)
+	if len(defStripped) != 0 {
+		t.Fatalf("DefaultIslandSettingsMap had false positives: %v", defStripped)
+	}
+}
+
+func TestStrictJournalValidationAndPreserveOnFailure(t *testing.T) {
+	// 1. Truncated journal + valid bak-0.bak must NOT wipe backupDir or claim recovered=true
+	d1 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(d1, "settings.json"), []byte(`{"SettingsTheme":"NEW"}`), 0o644)
+	_ = os.MkdirAll(filepath.Join(d1, MigrationBackupDirName), 0o755)
+	_ = os.WriteFile(filepath.Join(d1, MigrationBackupDirName, "bak-0.bak"), []byte(`{"SettingsTheme":"OLD"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(d1, MigrationJournalFileName), []byte(`{"version":1,"state":`), 0o644)
+
+	rec1, err1 := RecoverPendingBackupTransaction(d1)
+	if err1 == nil || rec1.Recovered || !rec1.HadPendingTransaction {
+		t.Fatalf("truncated journal must fail closed, got rec=%+v err=%v", rec1, err1)
+	}
+	if _, err := os.Stat(filepath.Join(d1, MigrationBackupDirName, "bak-0.bak")); err != nil {
+		t.Fatalf("bak-0.bak must be preserved on truncated journal: %v", err)
+	}
+
+	// 2. Unknown version/state + arbitrary file innocent.txt must NOT delete innocent.txt
+	d2 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(d2, "innocent.txt"), []byte("DO_NOT_DELETE"), 0o644)
+	_ = os.WriteFile(filepath.Join(d2, MigrationJournalFileName), []byte(`{
+		"version": 999,
+		"state": "something-new",
+		"startedAt": "2026-12-21T00:00:00Z",
+		"files": [
+			{"relativePath": "innocent.txt", "existedBefore": false, "backupName": "", "stagingName": "stage-0.bin"}
+		]
+	}`), 0o644)
+	rec2, err2 := RecoverPendingBackupTransaction(d2)
+	if err2 == nil || rec2.Recovered {
+		t.Fatalf("unknown version/state journal must fail closed, got rec=%+v err=%v", rec2, err2)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d2, "innocent.txt")); string(got) != "DO_NOT_DELETE" {
+		t.Fatalf("innocent.txt was modified or deleted: %q", string(got))
+	}
+
+	// 3. prefs.Load must propagate recovery failure instead of swallowing it
+	if _, loadErr := Load(filepath.Join(d2, "preferences.json")); loadErr == nil {
+		t.Fatalf("prefs.Load must not swallow recovery errors")
+	}
+}
+
+func TestSymlinkAndHardlinkEscapeBlocked(t *testing.T) {
+	outside := t.TempDir()
+	_ = os.WriteFile(filepath.Join(outside, "victim.png"), []byte("OUTSIDE_ORIG"), 0o644)
+
+	dataDir := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dataDir, "clipboard_images")); err == nil {
+		srcDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(srcDir, "settings.json"), []byte(`{"SettingsTheme":"Dark"}`), 0o644)
+		_ = os.WriteFile(filepath.Join(srcDir, "clipboard_history.json"), []byte(`[{"id":"1","text":"hi","imagePath":"clipboard_images/victim.png"}]`), 0o644)
+		_ = os.MkdirAll(filepath.Join(srcDir, "clipboard_images"), 0o755)
+		validPNG := append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, []byte("escape_payload")...)
+		_ = os.WriteFile(filepath.Join(srcDir, "clipboard_images", "victim.png"), validPNG, 0o644)
+
+		exp, err := ExportConfigBackup(srcDir, "", ExportBackupOptions{IncludeClipboard: true, IncludeClipboardImages: true})
+		if err != nil {
+			t.Fatalf("export failed: %v", err)
+		}
+		if _, err := ImportConfigBackupBytes(dataDir, exp.JSON, -1); err == nil {
+			t.Fatalf("import into symlinked clipboard_images must be rejected")
+		}
+		if got, _ := os.ReadFile(filepath.Join(outside, "victim.png")); string(got) != "OUTSIDE_ORIG" {
+			t.Fatalf("outside file was overwritten via symlink: %q", string(got))
+		}
+	}
+
+	// Hardlink test
+	hlDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(hlDir, "settings.json"), []byte(`{"SettingsTheme":"Dark"}`), 0o644)
+	_ = os.MkdirAll(filepath.Join(hlDir, "clipboard_images"), 0o755)
+	validPNG := append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, []byte("hardlink_png")...)
+	_ = os.WriteFile(filepath.Join(outside, "hl_src.png"), validPNG, 0o644)
+	if err := os.Link(filepath.Join(outside, "hl_src.png"), filepath.Join(hlDir, "clipboard_images", "linked.png")); err == nil {
+		exp, err := ExportConfigBackup(hlDir, "", ExportBackupOptions{IncludeClipboard: true, IncludeClipboardImages: true})
+		if err != nil {
+			t.Fatalf("export failed: %v", err)
+		}
+		if exp.ClipboardImageCount != 0 || exp.SkippedImageCount == 0 {
+			t.Fatalf("hardlinked clipboard image must be skipped, got count=%d skipped=%d", exp.ClipboardImageCount, exp.SkippedImageCount)
+		}
+	}
+}
+
+func TestRealModelSchemaAndMailboxDpapi(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(srcDir, "settings.json"), []byte(`{
+		"SettingsTheme": "Dark",
+		"AiQuotaSources": [
+			{"id":"relay-1","provider":"newapi","site":"https://relay.example.com","name":"MyRelay","agent":"codex","apiKey":"sk-strip-me"}
+		],
+		"CalendarSources": [
+			{"id":"cal-1","name":"Work CalDAV","url":"https://cal.example.com/dav/work","kind":"caldav","username":"alice@example.com","enabled":true,"secret":"cal-pass"}
+		]
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "mail-account.dpapi"), []byte("SYNTHETIC_DPAPI_BLOB"), 0o644)
+
+	exp, err := ExportConfigBackup(srcDir, "", ExportBackupOptions{})
+	if err != nil {
+		t.Fatalf("export failed: %v", err)
+	}
+	if strings.Contains(string(exp.JSON), "sk-strip-me") || strings.Contains(string(exp.JSON), "cal-pass") || strings.Contains(string(exp.JSON), "SYNTHETIC_DPAPI_BLOB") {
+		t.Fatalf("secrets leaked in export")
+	}
+	hasMailHint := false
+	for _, h := range exp.ReenterCredentials {
+		if h.ID == "mail_auth_code" {
+			hasMailHint = true
+		}
+	}
+	if !hasMailHint {
+		t.Fatalf("expected mail_auth_code hint when mail-account.dpapi exists, got %+v", exp.ReenterCredentials)
+	}
+	if _, err := ImportConfigBackupBytes(dstDir, exp.JSON, -1); err != nil {
+		t.Fatalf("import failed: %v", err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dstDir, "settings.json"))
+	parsed, _ := parseJSONStrict(raw)
+	root := parsed.(map[string]any)
+	q0 := root["AiQuotaSources"].([]any)[0].(map[string]any)
+	if q0["site"] != "https://relay.example.com" || q0["agent"] != "codex" {
+		t.Fatalf("AiQuotaSources site/agent lost: %+v", q0)
+	}
+	c0 := root["CalendarSources"].([]any)[0].(map[string]any)
+	if c0["kind"] != "caldav" || c0["username"] != "alice@example.com" {
+		t.Fatalf("CalendarSources kind/username lost: %+v", c0)
+	}
+}
+
+func TestGoMatchesCppTypeValidationAndNormalization(t *testing.T) {
+	// 1. Wrong field type (CompactWidth as string) must be rejected by ValidateBackupBytes
+	badSettings := map[string]any{"CompactWidth": "not-a-number"}
+	badBundle := map[string]any{
+		"schemaVersion": 1,
+		"appVersion":    "5.6.3",
+		"exportedAt":    "2026-12-21T00:00:00Z",
+		"checksum":      ComputeBackupPayloadChecksum(badSettings, nil, nil),
+		"settings":      badSettings,
+	}
+	badRaw, _ := marshalPrettyNoHTML(badBundle)
+	if _, _, err := ValidateBackupBytes(badRaw); err == nil {
+		t.Fatalf("expected wrong-type CompactWidth to be rejected")
+	}
+
+	// 2. Out-of-range values & invalid enum & old-schema missing fields normalized 1:1 with C++
+	outOfRangeSettings := map[string]any{
+		"CompactWidth":  json.Number("99999"),
+		"Language":      "xx",
+		"SettingsTheme": "InvalidTheme",
+		"CustomExtra":   "keep-me",
+	}
+	okBundle := map[string]any{
+		"schemaVersion": 1,
+		"appVersion":    "5.6.3",
+		"exportedAt":    "2026-12-21T00:00:00Z",
+		"checksum":      ComputeBackupPayloadChecksum(outOfRangeSettings, nil, nil),
+		"settings":      outOfRangeSettings,
+	}
+	okRaw, _ := marshalPrettyNoHTML(okBundle)
+	dstDir := t.TempDir()
+	if _, err := ImportConfigBackupBytes(dstDir, okRaw, -1); err != nil {
+		t.Fatalf("import valid bundle failed: %v", err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dstDir, "settings.json"))
+	parsed, _ := parseJSONStrict(raw)
+	m := parsed.(map[string]any)
+	if w, ok := toFloat64Value(m["CompactWidth"]); !ok || w != 420 {
+		t.Fatalf("expected CompactWidth clamped to 420, got %v", m["CompactWidth"])
+	}
+	if m["Language"] != "zh-CN" {
+		t.Fatalf("expected Language normalized to zh-CN, got %v", m["Language"])
+	}
+	if m["SettingsTheme"] != "System" {
+		t.Fatalf("expected SettingsTheme normalized to System, got %v", m["SettingsTheme"])
+	}
+	if m["CustomExtra"] != "keep-me" {
+		t.Fatalf("expected unknown non-sensitive field preserved, got %v", m["CustomExtra"])
+	}
+	if _, hasDefault := m["FontSize"]; !hasDefault {
+		t.Fatalf("expected missing default fields like FontSize to be filled")
+	}
+
+	// 3. Strict Base64 rejects non-zero trailing padding bits (AB==, AAB=)
+	badClip := map[string]any{
+		"entries": []any{},
+		"images": []any{
+			map[string]any{"name": "bad.png", "dataBase64": "AB=="},
+		},
+	}
+	if err := validateClipboardMap(badClip); err == nil {
+		t.Fatalf("expected non-canonical base64 AB== to be rejected")
 	}
 }

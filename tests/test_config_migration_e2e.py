@@ -163,7 +163,7 @@ class ConfigMigrationE2ETests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
                 run_res = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
                 self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
-                self.assertIn("all 10 test suites passed", run_res.stdout)
+                self.assertIn("all 16 test suites passed", run_res.stdout)
 
         # 在存在 go 工具链的环境下真实执行 Go prefs 竞态测试
         go_bin = shutil.which("go")
@@ -183,6 +183,230 @@ class ConfigMigrationE2ETests(unittest.TestCase):
         # 校验备份文件名正则在两套实现中保持一致
         self.assertIsNotNone(re.search(r"dotisle-backup-%04d%02d%02d\.json", CPP_BACKUP_CPP.read_text(encoding="utf-8")))
         self.assertIsNotNone(re.search(r"dotisle-backup-%s\.json", GO_BACKUP_GO.read_text(encoding="utf-8")))
+
+    def test_cpp_go_bidirectional_interop_e2e(self) -> None:
+        """真实双向跨语言互操作测试：C++ 导出 -> Go 预览并导入；Go 导出 -> C++ 校验并导入。"""
+        gxx = shutil.which("g++")
+        go_bin = shutil.which("go")
+        if not (gxx and go_bin and os.name != "nt"):
+            self.skipTest("requires g++ and go on POSIX environment")
+
+        cpp_driver_src = r"""
+#include "config_backup.h"
+#include <iostream>
+#include <string>
+
+int main(int argc, char** argv) {
+  using namespace island::backup;
+  if (argc < 4) return 2;
+  std::string cmd = argv[1];
+  std::filesystem::path dataDir = argv[2];
+  std::filesystem::path filePath = argv[3];
+  if (cmd == "export") {
+    ExportOptions opts;
+    opts.includeClipboard = true;
+    opts.includeClipboardImages = true;
+    auto res = exportConfigBackupWithOptions(dataDir, filePath, nullptr, opts);
+    if (!res.success) {
+      std::cerr << res.error.code << ": " << res.error.messageEn << "\n";
+      return 1;
+    }
+    return 0;
+  }
+  if (cmd == "import") {
+    auto res = importConfigBackupFile(dataDir, filePath);
+    if (!res.success) {
+      std::cerr << res.error.code << ": " << res.error.messageEn << "\n";
+      return 1;
+    }
+    return 0;
+  }
+  return 3;
+}
+"""
+        go_driver_src = """package main
+
+import (
+	"dotisle/settings/prefs"
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 4 {
+		os.Exit(2)
+	}
+	cmd, dataDir, filePath := os.Args[1], os.Args[2], os.Args[3]
+	switch cmd {
+	case "export":
+		res, err := prefs.ExportConfigBackup(dataDir, filePath, prefs.ExportBackupOptions{
+			IncludeClipboard:       true,
+			IncludeClipboardImages: true,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if res.ClipboardImageCount != 1 {
+			fmt.Fprintf(os.Stderr, "expected 1 clipboard image, got %d\\n", res.ClipboardImageCount)
+			os.Exit(1)
+		}
+	case "inspect-import":
+		preview, err := prefs.InspectBackupFile(filePath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "inspect failed:", err)
+			os.Exit(1)
+		}
+		if !preview.IncludesClipboard || preview.ClipboardImageCount != 1 {
+			fmt.Fprintf(os.Stderr, "unexpected preview clipboard=%v images=%d\\n", preview.IncludesClipboard, preview.ClipboardImageCount)
+			os.Exit(1)
+		}
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "read failed:", err)
+			os.Exit(1)
+		}
+		imp, err := prefs.ImportConfigBackupBytes(dataDir, raw, -1)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "import failed:", err)
+			os.Exit(1)
+		}
+		if imp.ClipboardImageRestoredCount != 1 {
+			fmt.Fprintf(os.Stderr, "expected 1 restored image, got %d\\n", imp.ClipboardImageRestoredCount)
+			os.Exit(1)
+		}
+	default:
+		os.Exit(3)
+	}
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="dotisle_interop_e2e_") as tmp:
+            tmp_path = Path(tmp)
+            cpp_src = tmp_path / "cpp_driver.cpp"
+            cpp_bin = tmp_path / "cpp_driver"
+            cpp_src.write_text(cpp_driver_src, encoding="utf-8")
+
+            c_res = subprocess.run(
+                [
+                    gxx,
+                    "-std=c++23",
+                    f"-I{CPP_BACKUP_H.parent}",
+                    str(CPP_BACKUP_CPP),
+                    str(cpp_src),
+                    "-o",
+                    str(cpp_bin),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(c_res.returncode, 0, f"C++ interop driver compile failed:\n{c_res.stderr}")
+
+            go_src = tmp_path / "go_driver.go"
+            go_src.write_text(go_driver_src, encoding="utf-8")
+
+            # 准备包含 &<>、1000000.5、emoji、真实 AiQuotaSources/CalendarSources、mail-account.dpapi 与剪贴板图片的源目录
+            src_dir = tmp_path / "src_data"
+            (src_dir / "clipboard_images").mkdir(parents=True)
+            sample_settings = {
+                "SettingsTheme": "Dark",
+                "CompactWidth": 320,
+                "Language": "en-US",
+                "CustomLabel": "a&b<c>d 🚀",
+                "LargeMetric": 1000000.5,
+                "AiQuotaSources": [
+                    {
+                        "id": "q1",
+                        "provider": "claude",
+                        "site": "https://claude.ai",
+                        "agent": "claude-code",
+                        "enabled": True,
+                        "cookie": "secret-cookie",
+                    }
+                ],
+                "CalendarSources": [
+                    {
+                        "id": "c1",
+                        "kind": "caldav",
+                        "name": "Work",
+                        "url": "https://cal.example.com/dav",
+                        "username": "alice@example.com",
+                        "enabled": True,
+                        "password": "cal-secret",
+                    }
+                ],
+            }
+            (src_dir / "settings.json").write_text(
+                json.dumps(sample_settings, ensure_ascii=False), encoding="utf-8"
+            )
+            (src_dir / "clipboard_history.json").write_text(
+                json.dumps(
+                    [
+                        {"id": "ok1", "text": "hello & <world> 🚀"},
+                        {"id": "leak1", "text": "Authorization: Bearer super_secret_tok"},
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (src_dir / "clipboard_images" / "shot.png").write_bytes(PNG_MAGIC + b"\x00\x00\x00\rIHDRinterop")
+            (src_dir / "mail-account.dpapi").write_bytes(b"DPAPI_FAKE_BLOB")
+
+            # 方向 1：C++ 导出 -> Go 预览并导入
+            cpp_backup = tmp_path / "from_cpp.json"
+            r1 = subprocess.run(
+                [str(cpp_bin), "export", str(src_dir), str(cpp_backup)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r1.returncode, 0, f"C++ export failed:\n{r1.stderr}")
+
+            go_dst = tmp_path / "go_dst"
+            go_dst.mkdir()
+            r2 = subprocess.run(
+                [go_bin, "run", str(go_src), "inspect-import", str(go_dst), str(cpp_backup)],
+                cwd=str(REPO_ROOT / "Go" / "settings-center"),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r2.returncode, 0, f"Go inspect-import of C++ backup failed:\n{r2.stderr}")
+            imported_by_go = json.loads((go_dst / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(imported_by_go["CustomLabel"], "a&b<c>d 🚀")
+            self.assertEqual(imported_by_go["LargeMetric"], 1000000.5)
+            self.assertEqual(imported_by_go["AiQuotaSources"][0]["site"], "https://claude.ai")
+            self.assertEqual(imported_by_go["AiQuotaSources"][0]["agent"], "claude-code")
+            self.assertEqual(imported_by_go["CalendarSources"][0]["kind"], "caldav")
+            self.assertEqual(imported_by_go["CalendarSources"][0]["username"], "alice@example.com")
+            self.assertTrue((go_dst / "clipboard_images" / "shot.png").exists())
+
+            # 方向 2：Go 导出 -> C++ 校验并导入
+            go_backup = tmp_path / "from_go.json"
+            r3 = subprocess.run(
+                [go_bin, "run", str(go_src), "export", str(src_dir), str(go_backup)],
+                cwd=str(REPO_ROOT / "Go" / "settings-center"),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r3.returncode, 0, f"Go export failed:\n{r3.stderr}")
+
+            cpp_dst = tmp_path / "cpp_dst"
+            cpp_dst.mkdir()
+            r4 = subprocess.run(
+                [str(cpp_bin), "import", str(cpp_dst), str(go_backup)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r4.returncode, 0, f"C++ import of Go backup failed:\n{r4.stderr}")
+            imported_by_cpp = json.loads((cpp_dst / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(imported_by_cpp["CustomLabel"], "a&b<c>d 🚀")
+            self.assertEqual(imported_by_cpp["LargeMetric"], 1000000.5)
+            self.assertEqual(imported_by_cpp["AiQuotaSources"][0]["site"], "https://claude.ai")
+            self.assertEqual(imported_by_cpp["CalendarSources"][0]["username"], "alice@example.com")
+            self.assertTrue((cpp_dst / "clipboard_images" / "shot.png").exists())
 
 
 if __name__ == "__main__":
