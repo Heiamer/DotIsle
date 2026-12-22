@@ -1,10 +1,12 @@
 #include "idle_fallback.h"
+#include "fullscreen_guard.h"
 #include "taskbar.h"
 #include "sidedock.h"
 #include "handles.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 using namespace island;
 
@@ -268,10 +270,208 @@ static void testSideDockLayoutAndLatin() {
     assert(botRight.winY + botRight.winH <= work.bottom);
 }
 
+static void testFullscreenGuardStateMachine() {
+    using namespace island::fullscreen;
+
+    constexpr MonitorId mon1 = 0x1001;
+    constexpr MonitorId mon2 = 0x2002;
+    constexpr Rect bounds1{0, 0, 1920, 1080};
+    constexpr Rect bounds2{1920, 0, 3840, 1080};
+    constexpr Rect windowed1{200, 120, 1480, 840};
+    constexpr Rect windowed2{2100, 120, 3300, 840};
+
+    auto makeWin = [](WindowHandle h, MonitorId m, Rect b, WindowRole role = WindowRole::NormalApp,
+                      bool exists = true, bool visible = true, bool minimized = false,
+                      bool captionedMax = false) {
+        WindowSnapshot s{};
+        s.handle = h;
+        s.monitor = m;
+        s.bounds = b;
+        s.role = role;
+        s.exists = exists;
+        s.visible = visible;
+        s.minimized = minimized;
+        s.captionedMaximized = captionedMax;
+        return s;
+    };
+
+    FullscreenGuard guard;
+    EvaluationInput in{};
+    in.enabled = true;
+    in.islandMonitor = mon1;
+    in.islandMonitorBounds = bounds1;
+    in.coverTolerancePx = 2;
+
+    // 1. 桌面壳层、DotIsle 自身、控制中心、系统临时浮层即使铺满屏幕也不可触发全屏免打扰
+    for (auto role : {WindowRole::DesktopShell, WindowRole::DotIsleSelf, WindowRole::ControlCenter, WindowRole::SystemTransient}) {
+        in.foreground = makeWin(0xA0, mon1, bounds1, role);
+        auto r = guard.evaluate(in);
+        assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::Inactive);
+    }
+
+    // 2. 前台全屏窗口触发免打扰并记忆句柄与显示器标识
+    const auto game1 = makeWin(0x101, mon1, bounds1);
+    in.foreground = game1;
+    in.remembered = {};
+    auto r = guard.evaluate(in);
+    assert(r.active && r.triggerWindow == 0x101 && r.triggerMonitor == mon1);
+    assert(r.reason == TransitionReason::EnteredFromForeground);
+
+    // 3. 同一全屏窗口保持前台 -> 维持免打扰
+    in.remembered = game1;
+    r = guard.evaluate(in);
+    assert(r.active && r.triggerWindow == 0x101 && r.reason == TransitionReason::HeldSameTarget);
+
+    // 4. 焦点短暂切至 DotIsle 小岛 / 控制中心 / 系统托盘弹窗 / 临时空前台，记忆窗口仍全屏 -> 维持免打扰不抖动
+    in.remembered = game1;
+    for (auto role : {WindowRole::DotIsleSelf, WindowRole::ControlCenter, WindowRole::SystemTransient}) {
+        in.foreground = makeWin(0x201, mon1, {700, 0, 1220, 80}, role);
+        r = guard.evaluate(in);
+        assert(r.active && r.triggerWindow == 0x101 && r.reason == TransitionReason::HeldTransientFocus);
+    }
+    in.foreground = {};
+    r = guard.evaluate(in);
+    assert(r.active && r.triggerWindow == 0x101 && r.reason == TransitionReason::HeldTransientFocus);
+
+    // 5. 记忆窗口被最小化 -> 立即退出免打扰并清空记忆
+    in.foreground = makeWin(0x201, mon1, {700, 0, 1220, 80}, WindowRole::DotIsleSelf);
+    in.remembered = makeWin(0x101, mon1, bounds1, WindowRole::NormalApp, true, true, true, false);
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && !guard.active() && r.reason == TransitionReason::ExitedTargetInvalid);
+
+    // 6. 记忆窗口被隐藏 / 销毁 -> 立即退出免打扰
+    in.foreground = game1;
+    in.remembered = {};
+    assert(guard.evaluate(in).active);
+    in.foreground = makeWin(0x201, mon1, {700, 0, 1220, 80}, WindowRole::SystemTransient);
+    in.remembered = makeWin(0x101, mon1, bounds1, WindowRole::NormalApp, true, false, false, false);
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::ExitedTargetInvalid);
+
+    in.foreground = game1;
+    assert(guard.evaluate(in).active);
+    in.foreground = {};
+    in.remembered = makeWin(0x101, mon1, bounds1, WindowRole::NormalApp, false, false, false, false);
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::ExitedTargetInvalid);
+
+    // 7. 记忆窗口退出全屏尺寸或退化为带标题栏最大化窗口 -> 立即退出免打扰
+    in.foreground = game1;
+    assert(guard.evaluate(in).active);
+    in.foreground = makeWin(0x101, mon1, windowed1);
+    in.remembered = in.foreground;
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::ExitedTargetNotFullscreen);
+
+    in.foreground = game1;
+    assert(guard.evaluate(in).active);
+    in.foreground = makeWin(0x101, mon1, bounds1, WindowRole::NormalApp, true, true, false, true);
+    in.remembered = in.foreground;
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::ExitedTargetNotFullscreen);
+
+    // 8. 同显示器切换到另一常规非全屏窗口覆盖时 -> 正确退出免打扰
+    in.foreground = game1;
+    assert(guard.evaluate(in).active);
+    in.foreground = makeWin(0x301, mon1, windowed1, WindowRole::NormalApp);
+    in.remembered = game1;
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::ExitedReplacedByNormalWindow);
+
+    // 9. 同显示器切换到另一全屏窗口 -> 平滑更新记忆句柄
+    in.foreground = game1;
+    assert(guard.evaluate(in).active);
+    const auto game2 = makeWin(0x102, mon1, bounds1);
+    in.foreground = game2;
+    in.remembered = game1;
+    r = guard.evaluate(in);
+    assert(r.active && r.triggerWindow == 0x102 && r.triggerMonitor == mon1);
+    assert(r.reason == TransitionReason::SwitchedFullscreenTarget);
+
+    // 10. 多显示器场景：
+    // 10a. 本显示器（mon1）全屏，前台焦点切到副屏（mon2）普通窗口 -> 本屏继续维持免打扰
+    in.foreground = makeWin(0x401, mon2, windowed2, WindowRole::NormalApp);
+    in.remembered = game2;
+    r = guard.evaluate(in);
+    assert(r.active && r.triggerWindow == 0x102 && r.reason == TransitionReason::HeldOtherMonitorFocus);
+
+    // 10b. 记忆窗口移至副屏（mon2） -> 本屏退出免打扰
+    in.remembered = makeWin(0x102, mon2, bounds2, WindowRole::NormalApp);
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::ExitedTargetNotFullscreen);
+
+    // 10c. 副屏（mon2）全屏不会误隐藏主屏（mon1）小岛
+    in.islandMonitor = mon1;
+    in.islandMonitorBounds = bounds1;
+    in.foreground = makeWin(0x501, mon2, bounds2, WindowRole::NormalApp);
+    in.remembered = {};
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::Inactive);
+
+    // 11. 配置关闭全屏免打扰 -> 立即清理记忆状态，重新开启后不复活过期句柄
+    in.foreground = game1;
+    assert(guard.evaluate(in).active);
+    in.enabled = false;
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && !guard.active() && r.reason == TransitionReason::DisabledByConfig);
+
+    in.enabled = true;
+    in.foreground = makeWin(0x201, mon1, {700, 0, 1220, 80}, WindowRole::DotIsleSelf);
+    in.remembered = game1;
+    r = guard.evaluate(in);
+    assert(!r.active && r.triggerWindow == 0 && r.reason == TransitionReason::Inactive);
+}
+
+static void testFullscreenWin32SnapshotAndGuard() {
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpszClassName = L"DotIsle.FullscreenSnapshotTest";
+    RegisterClassW(&wc);
+
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        wc.lpszClassName,
+        L"DotIsle Fullscreen Snapshot Test",
+        WS_POPUP | WS_VISIBLE,
+        40, 40, 320, 200,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    assert(hwnd != nullptr);
+
+    auto snap = collectFullscreenWindowSnapshot(hwnd, nullptr);
+    assert(snap.exists);
+    assert(snap.visible);
+    assert(!snap.minimized);
+    assert(snap.role == fullscreen::WindowRole::DotIsleSelf);
+    assert(snap.bounds.valid());
+
+    ShowWindow(hwnd, SW_MINIMIZE);
+    auto minSnap = collectFullscreenWindowSnapshot(hwnd, nullptr);
+    assert(minSnap.exists && minSnap.minimized);
+
+    ShowWindow(hwnd, SW_HIDE);
+    auto hiddenSnap = collectFullscreenWindowSnapshot(hwnd, nullptr);
+    assert(hiddenSnap.exists && !hiddenSnap.visible);
+
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+
+    auto destroyedSnap = collectFullscreenWindowSnapshot(hwnd, nullptr);
+    assert(!destroyedSnap.exists);
+
+    fullscreen::FullscreenGuard guard;
+    HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    auto disabledRes = evaluateFullscreenOnMonitor(primary, nullptr, false, guard);
+    assert(!disabledRes.active && disabledRes.triggerWindow == 0);
+    assert(disabledRes.reason == fullscreen::TransitionReason::DisabledByConfig);
+}
+
 int main() {
     testIdleStateMachineAndFallback();
     testTaskbarFittsAndAvoidance();
     testSideDockLayoutAndLatin();
+    testFullscreenGuardStateMachine();
+    testFullscreenWin32SnapshotAndGuard();
     testHandleLeakZeroRegression();
     std::puts("idle_and_taskbar_test: ALL PASS");
     return 0;

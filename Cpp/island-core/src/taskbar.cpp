@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cwchar>
 
 #pragma comment(lib, "dwmapi.lib")
@@ -302,11 +303,30 @@ std::optional<RECT> probeAppIconsRect(HWND tbHwnd, const RECT& tbRect) {
 
 std::optional<RECT> extendedFrameBounds(HWND window) {
     RECT bounds{};
-    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds)))) {
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) &&
+        bounds.right > bounds.left && bounds.bottom > bounds.top) {
         return bounds;
     }
     if (GetWindowRect(window, &bounds)) return bounds;
     return {};
+}
+
+bool isControlCenterProcess(DWORD pid) {
+    if (pid == 0) return false;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    wchar_t imagePath[MAX_PATH * 2]{};
+    DWORD len = ARRAYSIZE(imagePath);
+    bool matched = false;
+    if (QueryFullProcessImageNameW(proc, 0, imagePath, &len) && len > 0) {
+        const wchar_t* fileName = imagePath;
+        for (const wchar_t* p = imagePath; *p; ++p) {
+            if (*p == L'\\' || *p == L'/') fileName = p + 1;
+        }
+        matched = (_wcsicmp(fileName, L"LyricIsland.Center.exe") == 0);
+    }
+    CloseHandle(proc);
+    return matched;
 }
 } // namespace
 
@@ -338,22 +358,123 @@ std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor) {
     return {};
 }
 
-bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& probe, HWND selfWindow) {
+fullscreen::WindowRole classifyFullscreenWindowRole(HWND hwnd, HWND selfWindow) {
+    if (!hwnd) return fullscreen::WindowRole::NormalApp;
+    if (selfWindow && hwnd == selfWindow) return fullscreen::WindowRole::DotIsleSelf;
+
+    DWORD winPid = 0;
+    GetWindowThreadProcessId(hwnd, &winPid);
+    if (winPid != 0 && winPid == GetCurrentProcessId()) {
+        return fullscreen::WindowRole::DotIsleSelf;
+    }
+
+    if (hwnd == GetShellWindow()) {
+        return fullscreen::WindowRole::DesktopShell;
+    }
+
+    wchar_t cls[96]{};
+    const int clsLen = GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
+    if (clsLen > 0) {
+        if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) {
+            return fullscreen::WindowRole::DesktopShell;
+        }
+        if (!wcscmp(cls, L"Shell_TrayWnd") ||
+            !wcscmp(cls, L"Shell_SecondaryTrayWnd") ||
+            !wcscmp(cls, L"NotifyIconOverflowWindow") ||
+            !wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") ||
+            !wcscmp(cls, L"Windows.UI.Core.CoreWindow") ||
+            !wcscmp(cls, L"XamlExplorerHostIslandWindow") ||
+            !wcscmp(cls, L"MultitaskingViewFrame") ||
+            !wcscmp(cls, L"TaskListThumbnailWnd") ||
+            !wcscmp(cls, L"Shell_InputSwitchTopLevelWindow") ||
+            !wcscmp(cls, L"Shell_Dim") ||
+            !wcscmp(cls, L"PopupHost") ||
+            !wcscmp(cls, L"#32768") ||
+            !wcscmp(cls, L"tooltips_class32")) {
+            return fullscreen::WindowRole::SystemTransient;
+        }
+    }
+
+    if (isControlCenterProcess(winPid)) {
+        return fullscreen::WindowRole::ControlCenter;
+    }
+
+    return fullscreen::WindowRole::NormalApp;
+}
+
+fullscreen::WindowSnapshot collectFullscreenWindowSnapshot(HWND hwnd, HWND selfWindow) {
+    fullscreen::WindowSnapshot snap{};
+    if (!hwnd) return snap;
+    snap.handle = static_cast<fullscreen::WindowHandle>(reinterpret_cast<std::uintptr_t>(hwnd));
+    snap.exists = (IsWindow(hwnd) != FALSE);
+    if (!snap.exists) return snap;
+
+    snap.visible = (IsWindowVisible(hwnd) != FALSE);
+    snap.minimized = (IsIconic(hwnd) != FALSE);
+    snap.role = classifyFullscreenWindowRole(hwnd, selfWindow);
+
+    if (HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)) {
+        snap.monitor = static_cast<fullscreen::MonitorId>(reinterpret_cast<std::uintptr_t>(mon));
+    }
+
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    snap.captionedMaximized = ((style & WS_CAPTION) == WS_CAPTION) && (IsZoomed(hwnd) != FALSE);
+    if (auto bounds = extendedFrameBounds(hwnd)) {
+        snap.bounds = {bounds->left, bounds->top, bounds->right, bounds->bottom};
+    }
+    return snap;
+}
+
+fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
+    HMONITOR monitor,
+    HWND selfWindow,
+    bool enabled,
+    fullscreen::FullscreenGuard& guard) {
+    fullscreen::EvaluationInput input{};
+    input.enabled = enabled;
+    if (!enabled) {
+        return guard.evaluate(input);
+    }
+
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+        guard.reset();
+        return fullscreen::EvaluationResult{};
+    }
+
+    input.islandMonitor = static_cast<fullscreen::MonitorId>(reinterpret_cast<std::uintptr_t>(monitor));
+    input.islandMonitorBounds = {
+        info.rcMonitor.left,
+        info.rcMonitor.top,
+        info.rcMonitor.right,
+        info.rcMonitor.bottom,
+    };
+    input.coverTolerancePx = 2;
+    input.foreground = collectFullscreenWindowSnapshot(GetForegroundWindow(), selfWindow);
+    if (guard.triggerWindow() != 0) {
+        HWND rememberedHwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(guard.triggerWindow()));
+        input.remembered = collectFullscreenWindowSnapshot(rememberedHwnd, selfWindow);
+    }
+    return guard.evaluate(input);
+}
+
+bool shouldSuppressTaskbar(
+    HMONITOR monitor,
+    const std::optional<TaskbarProbe>& probe,
+    HWND selfWindow,
+    fullscreen::FullscreenGuard* guard) {
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return false;
     APPBARDATA data{};
     data.cbSize = sizeof(data);
     bool autoHide = (SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE) != 0;
     if (autoHide && (!probe || revealStrip(probe->taskbar, info.rcMonitor))) return true;
-    HWND foreground = GetForegroundWindow();
-    if (!foreground || foreground == selfWindow || IsIconic(foreground)) return false;
-    wchar_t cls[64]{};
-    GetClassNameW(foreground, cls, ARRAYSIZE(cls));
-    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")) {
-        return false;
+    if (guard) {
+        return evaluateFullscreenOnMonitor(monitor, selfWindow, true, *guard).active;
     }
-    auto bounds = extendedFrameBounds(foreground);
-    return bounds && coversMonitor(*bounds, info.rcMonitor);
+    fullscreen::FullscreenGuard statelessGuard;
+    return evaluateFullscreenOnMonitor(monitor, selfWindow, true, statelessGuard).active;
 }
 
 bool isBehindTaskbar(HWND win, HWND tbHwnd) {

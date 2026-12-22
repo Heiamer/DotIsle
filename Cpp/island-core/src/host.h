@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <atomic>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <mutex>
@@ -67,6 +68,7 @@ struct Settings {
     std::atomic<float> compactTarget{250}, compactWidth{250};
     std::atomic<unsigned> generation{}, tier{};
     std::atomic<bool> fullscreen{}, visible{}, playing{true};
+    std::atomic<std::uint64_t> fullscreenTriggerWindow{0}, fullscreenTriggerMonitor{0};
     std::atomic<bool> locked{}, osdEnabled{true};
     std::atomic<std::shared_ptr<const MediaPolicy>> mediaPolicy;
     std::atomic<int> offset{};
