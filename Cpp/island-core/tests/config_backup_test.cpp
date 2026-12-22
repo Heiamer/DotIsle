@@ -939,6 +939,11 @@ int main() {
           "CustomR8BadNum13": "maxSession=\"1e+\"",
           "CustomR8BadNum14": "maxSession=\"--1\"",
           "CustomR8BadNum15": "maxSession=\"1.2.3\"",
+          "CustomR8Payload7": "apiKeyRaw=\"r8-raw-secret-99\"",
+          "CustomR8Payload8": "tokenHex=\"a1b2c3d4e5f60718\"",
+          "CustomR8Payload9": "passwordBase64=\"c2VjcmV0X2I2NF9yOA==\"",
+          "CustomR8StrongStatus5": "password=pausing",
+          "CustomR8StrongStatus6": "apiKey=authorizing",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
@@ -950,9 +955,9 @@ int main() {
           "SafeRound6MetricsStatus": "maxActiveSession=100; totalActiveSession=200; totalUserSession=300; maxConcurrentSessions=50; maxSession=3.5; timeoutSession=30; retryAuth=3; sessions=10; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom; userAuth=basic; serverAuth=remote; loginSession=static; adminSession=dynamic; guestSession=readonly; totalSession=infinite",
           "SafeRound7Flags": "apiKeyEncoded=true; apiKeyEncoded=false; tokenEncoded=true; apiKeyDecoded=true; tokenDecrypted=false; secretValueUnmasked=false; passwordUnmasked=true; apiKeySerialized=true; apiKeyCiphertext=false; passwordHmac=true; passwordHash=true; apiKeyDigest=false; tokenSignatures=true; apiKeyCiphers=false; passwordHmacs=true",
           "SafeRound7NumStatus": "maxSession=\"1e3\"; maxSession=\"1E3\"; maxActiveSession=\"2.5e3\"; maxSession=\"2.5e-3\"; maxSession=\"1e+6\"; maxSession=\".5e2\"; maxSession=\"1.e3\"; tokens=\"1e3\"; maxSession=\"1_000\"; maxSession=\"1_000_000\"; maxSession=\"1_000.5\"; maxSession=\"1_000e3\"; maxSession=1700000000000; maxSession=\".5\"; maxSession=\"-.5\"; maxSession=\"+.5\"; maxSession=\"1.\"; maxSession=\"-1.\"; maxSession=\"+1.\"; maxSession=\"10.\"; policyToken=\"strict\"; policyCookies=\"lax\"; maxCookies=50; totalCookies=10; budgetToken=500; minToken=1; maxCookieValue=512; cookies=12; userSession=revoked; basicAuth=allowed; loginSession=completed; proxyAuth=trusted; adminSession=locked; userAuth=forbidden; serverAuth=rejected; userSession=unapproved; basicAuth=prohibited; proxyAuth=exempt; loginSession=bypassed; adminSession=current; userAuth=cleared; serverAuth=reset; activeSession=busy",
-          "SafeRound8ValueCarrierFlags": "apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyValue=false; secretValue=true; apiKeyCiphertexts=false; passwordCiphers=true; passwordHmacs=true; apiKeySignatures=false; tokenSigs=false; tokenPayload=yes; secretData=off; passwordRaw=true",
+          "SafeRound8ValueCarrierFlags": "apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyValue=false; secretValue=true; apiKeyCiphertexts=false; passwordCiphers=true; passwordHmacs=true; apiKeySignatures=false; tokenSigs=false; tokenPayload=yes; secretData=off; apiKeyRaw=false; passwordRaw=false; passwordPlain=false; apiKeyHex=false; tokenHex=true; passwordBase64=false; apiKeyB64=false; apiKeyText=false; passwordString=false; apiKeyBytes=false",
           "SafeRound8Numbers": "maxSession=\"0x10\"; maxSession=\"0xFF\"; maxSession=\"0x1000\"; maxSession=\"0xdead_beef\"; maxSession=\"0b1010\"; maxSession=\"0b1111_0000\"; maxSession=\"0o755\"; maxSession=\"0o644\"; maxSession=\"1,000\"; maxSession=\"1,000,000\"; maxSession=\"1,000.5\"; maxSession=\"+1,000\"; maxSession=\"-1,000.25\"; tokens=\"50%\"; tokens=\"99.5%\"; tokens=\"100%\"; tokens=\".5%\"; tokens=\"1,000%\"; tokens=\"1e2%\"",
-          "SafeRound8IngAuthStatus": "userSession=starting; loginSession=authenticating; loginSession=verifying; adminSession=upgrading; userSession=connecting; activeSession=refreshing; loginSession=negotiating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos; proxyAuth=spnego; userAuth=oauth2; basicAuth=oidc; serverAuth=mtls; userAuth=webauthn; serverAuth=passkey; proxyAuth=azuread; userAuth=entra",
+          "SafeRound8IngAuthStatus": "userSession=starting; userSession=stopping; userSession=pausing; userSession=resuming; userSession=restarting; userSession=retrying; userSession=updating; loginSession=authenticating; loginSession=authorizing; loginSession=verifying; adminSession=upgrading; userSession=connecting; activeSession=refreshing; loginSession=negotiating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos; proxyAuth=spnego; userAuth=oauth2; basicAuth=oidc; serverAuth=mtls; userAuth=webauthn; serverAuth=passkey; proxyAuth=azuread; userAuth=entra; basicAuth=mutual-tls; userSession=in_progress",
           "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
         })");
     writeAll(
@@ -965,7 +970,7 @@ int main() {
           {"id":"s5","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
           {"id":"s6","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"},
           {"id":"s7","text":"apiKeyEncoded=true; apiKeyCiphertext=false; passwordHmac=true; maxSession=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; userSession=revoked; basicAuth=allowed; serverAuth=rejected"},
-          {"id":"s8","text":"apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; maxSession=\"0x10\"; maxSession=\"0b1010\"; maxSession=\"1,000\"; tokens=\"50%\"; userSession=starting; loginSession=authenticating; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos"},
+          {"id":"s8","text":"apiKeyCleartext=false; passwordPlaintext=false; apiKeyClear=false; secretBodies=false; apiKeyRaw=false; apiKeyHex=false; passwordBase64=false; maxSession=\"0x10\"; maxSession=\"0b1010\"; maxSession=\"1,000\"; tokens=\"50%\"; userSession=starting; userSession=pausing; loginSession=authenticating; loginSession=authorizing; proxyAuth=negotiate; userAuth=ntlm; basicAuth=digest; serverAuth=kerberos"},
           {"id":"l1","text":"login with password=Hunter2!"},
           {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
           {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
@@ -1309,6 +1314,11 @@ int main() {
         "CustomR8BadNum13",
         "CustomR8BadNum14",
         "1.2.3",
+        "r8-raw-secret-99",
+        "a1b2c3d4e5f60718",
+        "c2VjcmV0X2I2NF9yOA==",
+        "CustomR8StrongStatus5",
+        "CustomR8StrongStatus6",
         "clip-r8-plain-secret",
         "opaque-clip-r8-bodies",
         "opaque-clip-r7-mt",
@@ -1437,6 +1447,16 @@ int main() {
               exp.json.find("passwordCiphers=true") != std::string::npos &&
               exp.json.find("apiKeySignatures=false") != std::string::npos &&
               exp.json.find("tokenSigs=false") != std::string::npos &&
+              exp.json.find("apiKeyRaw=false") != std::string::npos &&
+              exp.json.find("passwordRaw=false") != std::string::npos &&
+              exp.json.find("passwordPlain=false") != std::string::npos &&
+              exp.json.find("apiKeyHex=false") != std::string::npos &&
+              exp.json.find("tokenHex=true") != std::string::npos &&
+              exp.json.find("passwordBase64=false") != std::string::npos &&
+              exp.json.find("apiKeyB64=false") != std::string::npos &&
+              exp.json.find("apiKeyText=false") != std::string::npos &&
+              exp.json.find("passwordString=false") != std::string::npos &&
+              exp.json.find("apiKeyBytes=false") != std::string::npos &&
               exp.json.find("0xdead_beef") != std::string::npos &&
               exp.json.find("0b1111_0000") != std::string::npos &&
               exp.json.find("0o755") != std::string::npos &&
@@ -1445,13 +1465,22 @@ int main() {
               exp.json.find("99.5%") != std::string::npos &&
               exp.json.find("1,000%") != std::string::npos &&
               exp.json.find("userSession=starting") != std::string::npos &&
+              exp.json.find("userSession=stopping") != std::string::npos &&
+              exp.json.find("userSession=pausing") != std::string::npos &&
+              exp.json.find("userSession=resuming") != std::string::npos &&
+              exp.json.find("userSession=restarting") != std::string::npos &&
+              exp.json.find("userSession=retrying") != std::string::npos &&
+              exp.json.find("userSession=updating") != std::string::npos &&
               exp.json.find("loginSession=authenticating") != std::string::npos &&
+              exp.json.find("loginSession=authorizing") != std::string::npos &&
               exp.json.find("loginSession=verifying") != std::string::npos &&
               exp.json.find("adminSession=upgrading") != std::string::npos &&
               exp.json.find("proxyAuth=negotiate") != std::string::npos &&
               exp.json.find("userAuth=ntlm") != std::string::npos &&
               exp.json.find("basicAuth=digest") != std::string::npos &&
               exp.json.find("serverAuth=kerberos") != std::string::npos &&
+              exp.json.find("basicAuth=mutual-tls") != std::string::npos &&
+              exp.json.find("userSession=in_progress") != std::string::npos &&
               exp.json.find("cred-ref-001") != std::string::npos &&
               exp.json.find("tokenizer") != std::string::npos &&
               exp.json.find("releaseNotes") != std::string::npos,
