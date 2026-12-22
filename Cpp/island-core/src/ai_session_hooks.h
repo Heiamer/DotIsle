@@ -34,6 +34,7 @@ inline constexpr int64_t kDefaultStaleThresholdSec = 600LL;  // 10 分钟无新�
 inline constexpr int64_t kDefaultStaleRetentionSec = 1800LL; // 30 分钟后彻底清理陈旧会话
 inline constexpr int64_t kDefaultApprovalTimeoutSec = 300LL; // 5 分钟审批超时安全交还终端
 inline constexpr size_t kMaxHookPayloadBytes = 4 * 1024 * 1024;
+inline constexpr size_t kMaxHookResponseWireBytes = 262144; // 256 KiB：与 Win32 命名管道出站缓冲一致，确保单次原子写入内核缓冲
 inline constexpr size_t kMaxJsonNodes = 16384;
 inline constexpr size_t kMaxJsonContainerElements = 4096;
 inline constexpr size_t kMaxJsonDecodedStringBytes = 2 * 1024 * 1024;

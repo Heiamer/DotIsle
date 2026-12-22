@@ -1004,6 +1004,68 @@ void testPayloadTimestampsNeverCorruptActivityAndJsonParserSecurity() {
     CHECK(!hooks::parseJson(giantArray).has_value());
 }
 
+void testHookResponseAtomicWireLimitAndEscapeBoundary() {
+    AiSessionTracker tracker;
+    Config cfg;
+    cfg.enabled = true;
+    cfg.allowApproval = true;
+    tracker.setConfig(cfg);
+
+    const std::string askPayload =
+        "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-wire-cap\",\"tool_name\":\"AskUserQuestion\","
+        "\"tool_input\":{\"questions\":[{\"header\":\"Cap\",\"question\":\"Wire limit?\","
+        "\"options\":[{\"label\":\"Opt1\"}]}]}}";
+    const int64_t nowSec = 1797800000;
+    auto tok1 = tracker.ingestHookPayload(askPayload, nowSec);
+    CHECK(tok1.has_value());
+    auto sess1 = tracker.findSession("claude-s-wire-cap");
+    CHECK(sess1.has_value() && sess1->hookWaiting);
+
+    // 计算使线上 JSON 恰好等于 kMaxHookResponseWireBytes（262,144B）的精确回答长度
+    const size_t baseLen = buildHookDecisionJson(*sess1, "reply", "X").size() - 1;
+    CHECK(baseLen < hooks::kMaxHookResponseWireBytes);
+    const std::string exactAnswer(hooks::kMaxHookResponseWireBytes - baseLen, 'A');
+    const std::string overByOneAnswer = exactAnswer + "A";
+    CHECK(buildHookDecisionJson(*sess1, "reply", exactAnswer).size() == hooks::kMaxHookResponseWireBytes);
+    CHECK(buildHookDecisionJson(*sess1, "reply", overByOneAnswer).size() == hooks::kMaxHookResponseWireBytes + 1);
+
+    // 1. 仅超 1 字节（262,145B）必须明确拒绝且保留挂起请求，绝不消耗 pending
+    auto rOver1 = tracker.respond("claude-s-wire-cap", "reply", overByOneAnswer, nowSec + 1, *tok1);
+    CHECK(!rOver1.ok && !rOver1.message.empty());
+    auto stillPending = tracker.findSession("claude-s-wire-cap");
+    CHECK(stillPending.has_value() && stillPending->hookWaiting && stillPending->pendingToken == *tok1);
+
+    // 2. JSON 转义膨胀超限：140,000 个双引号转义后约 280,221B > 262,144B -> 明确拒绝且保留挂起
+    const std::string quotes140k(140000, '"');
+    CHECK(buildHookDecisionJson(*sess1, "reply", quotes140k).size() > hooks::kMaxHookResponseWireBytes);
+    auto rQuotesOver = tracker.respond("claude-s-wire-cap", "reply", quotes140k, nowSec + 2, *tok1);
+    CHECK(!rQuotesOver.ok && !rQuotesOver.message.empty());
+    stillPending = tracker.findSession("claude-s-wire-cap");
+    CHECK(stillPending.has_value() && stillPending->hookWaiting && stillPending->pendingToken == *tok1);
+
+    // 3. 恰好 262,144B 合法上限 -> 接受成功
+    auto rExact = tracker.respond("claude-s-wire-cap", "reply", exactAnswer, nowSec + 3, *tok1);
+    CHECK(rExact.ok);
+
+    // 4. 130,000 个双引号转义后约 260,221B <= 262,144B -> 接受成功
+    auto tok2 = tracker.ingestHookPayload(askPayload, nowSec + 4);
+    CHECK(tok2.has_value());
+    const std::string quotes130k(130000, '"');
+    auto sess2 = tracker.findSession("claude-s-wire-cap");
+    CHECK(sess2.has_value());
+    CHECK(buildHookDecisionJson(*sess2, "reply", quotes130k).size() <= hooks::kMaxHookResponseWireBytes);
+    auto rQuotesOk = tracker.respond("claude-s-wire-cap", "reply", quotes130k, nowSec + 5, *tok2);
+    CHECK(rQuotesOk.ok);
+
+    // 5. 320,000B 超限被拒后，调用 handoff 仍可正常交还终端
+    auto tok3 = tracker.ingestHookPayload(askPayload, nowSec + 6);
+    CHECK(tok3.has_value());
+    auto rUltra = tracker.respond("claude-s-wire-cap", "reply", std::string(320000, 'B'), nowSec + 7, *tok3);
+    CHECK(!rUltra.ok && !rUltra.message.empty());
+    auto rHandoff = tracker.respond("claude-s-wire-cap", "handoff", "", nowSec + 8, *tok3);
+    CHECK(rHandoff.ok);
+}
+
 } // namespace
 
 int main() {
@@ -1023,6 +1085,7 @@ int main() {
     testUnrelatedEventsSubagentIsolationAndParallelPendingQueue();
     testRespondToctouRaceAndAllowApprovalDisabled();
     testPayloadTimestampsNeverCorruptActivityAndJsonParserSecurity();
+    testHookResponseAtomicWireLimitAndEscapeBoundary();
 #ifdef _WIN32
     // 17. DotIsle 原生 AI 会话钩子协议 & Windows 命名管道实时双向问答/异步消解/断管/静默停机安全 E2E 测试
     {
@@ -1398,12 +1461,10 @@ int main() {
             CHECK(stallStopMs < 4500);
             auto parsedStall = hooks::parseJson(backpressureReply);
             CHECK(parsedStall.has_value());
-            if (backpressureReply != "{}") {
-                const auto* sHso = parsedStall->get("hookSpecificOutput");
-                CHECK(sHso != nullptr && sHso->str("permissionDecision") == std::optional<std::string>("allow"));
-                const auto* sAns = sHso->get("updatedInput") ? sHso->get("updatedInput")->get("answers") : nullptr;
-                CHECK(sAns != nullptr && sAns->str("Stall?") == std::optional<std::string>(kLargeAnswer));
-            }
+            const auto* sHso = parsedStall->get("hookSpecificOutput");
+            CHECK(sHso != nullptr && sHso->str("permissionDecision") == std::optional<std::string>("allow"));
+            const auto* sAns = sHso->get("updatedInput") ? sHso->get("updatedInput")->get("answers") : nullptr;
+            CHECK(sAns != nullptr && sAns->str("Stall?") == std::optional<std::string>(kLargeAnswer));
         }
 
         // 17.9 真实 Named Pipe：大响应 + 客户端连接中断 + 多次 stopHookServer 幂等与重启可用
@@ -1488,19 +1549,13 @@ int main() {
                                      .count();
             partialClient.join();
             CHECK(partialStopMs < 4500);
-            if (!expectedJson.starts_with(partialReply)) {
-                const std::string tail = partialReply.size() > 16
-                    ? partialReply.substr(partialReply.size() - 16)
-                    : partialReply;
-                std::fprintf(stderr,
-                             "17.10 round=%d corrupted partial reply: len=%zu expected=%zu tail='%s'\n",
-                             round, partialReply.size(), expectedJson.size(), tail.c_str());
-            }
-            CHECK(partialReply.size() >= 8192);
-            CHECK(expectedJson.starts_with(partialReply));
-            if (partialReply.size() < expectedJson.size()) {
-                CHECK(partialReply.size() < 2 || partialReply.substr(partialReply.size() - 2) != "{}");
-            }
+            CHECK(partialReply == expectedJson);
+            auto parsedPartial = hooks::parseJson(partialReply);
+            CHECK(parsedPartial.has_value());
+            const auto* pHso = parsedPartial->get("hookSpecificOutput");
+            CHECK(pHso != nullptr && pHso->str("permissionDecision") == std::optional<std::string>("allow"));
+            const auto* pAns = pHso->get("updatedInput") ? pHso->get("updatedInput")->get("answers") : nullptr;
+            CHECK(pAns != nullptr && pAns->str("Partial payload?") == std::optional<std::string>(kLargeAnswer));
         }
 
         // 17.11 真实 Named Pipe：大响应 + 客户端持续慢速背压读取（每 230ms 读 4096 字节）+ 立即停服（连续 2 轮）
@@ -1549,76 +1604,205 @@ int main() {
                                     .count();
             slowBpClient.join();
             CHECK(slowBpStopMs < 4500);
-            if (!expectedJson.starts_with(slowBpReply)) {
-                const std::string tail = slowBpReply.size() > 16
-                    ? slowBpReply.substr(slowBpReply.size() - 16)
-                    : slowBpReply;
-                std::fprintf(stderr,
-                             "17.11 round=%d corrupted slow-bp reply: len=%zu expected=%zu tail='%s'\n",
-                             round, slowBpReply.size(), expectedJson.size(), tail.c_str());
-            }
-            CHECK(slowBpReply.size() >= 4096);
-            CHECK(expectedJson.starts_with(slowBpReply));
-            if (slowBpReply.size() < expectedJson.size()) {
-                CHECK(slowBpReply.size() < 2 || slowBpReply.substr(slowBpReply.size() - 2) != "{}");
-            }
+            CHECK(slowBpReply == expectedJson);
+            auto parsedSlowBp = hooks::parseJson(slowBpReply);
+            CHECK(parsedSlowBp.has_value());
+            const auto* sbHso = parsedSlowBp->get("hookSpecificOutput");
+            CHECK(sbHso != nullptr && sbHso->str("permissionDecision") == std::optional<std::string>("allow"));
+            const auto* sbAns = sbHso->get("updatedInput") ? sbHso->get("updatedInput")->get("answers") : nullptr;
+            CHECK(sbAns != nullptr && sbAns->str("SlowBP payload?") == std::optional<std::string>(kLargeAnswer));
         }
 
-        // 17.12 真实 Named Pipe：超大响应（320,000 字节，超过 256 KiB 管道出站缓冲，必走 ERROR_IO_PENDING + CancelIoEx）
-        // + 客户端先读 8192 字节后暂停 3.5s + 立即停服：验证取消后绝不追写 "{}" 污染已交付前缀
+        // 17.12a 真实 Named Pipe：精确 262,144B 线上 JSON 边界 + 客户端停服前完全不读 -> 完整原子送达合法 JSON
         {
-            const std::string kUltraLargeAnswer(320000, 'B');
             hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
             Sleep(40);
-            const std::string sid = "s-ultra-partial";
+            const std::string sid = "s-exact-256k";
             const std::string fullSid = "claude-" + sid;
-            std::atomic<bool> respondDone{false};
-            std::string ultraReply;
-            std::thread ultraClient([&] {
+            std::atomic<bool> stopFinished{false};
+            std::string exactReply;
+            std::thread exactClient([&] {
                 HANDLE p = connectPipe();
                 if (p == INVALID_HANDLE_VALUE) return;
                 const std::string payload =
                     "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"" + sid +
-                    "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Ultra\","
-                    "\"question\":\"Ultra payload?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                    "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Exact\","
+                    "\"question\":\"Exact 256K?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                while (!stopFinished.load(std::memory_order_acquire)) Sleep(10);
+                char buf[8192]{};
+                DWORD rd = 0;
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    exactReply.append(buf, rd);
+                }
+                CloseHandle(p);
+            });
+            bool waiting = false;
+            for (int i = 0; i < 80 && !waiting; ++i) {
+                auto found = hookTracker.findSession(fullSid);
+                if (found && found->hookWaiting) waiting = true;
+                else Sleep(20);
+            }
+            CHECK(waiting);
+            auto sessBefore = hookTracker.findSession(fullSid);
+            CHECK(sessBefore.has_value());
+            const size_t baseLen = buildHookDecisionJson(*sessBefore, "reply", "X").size() - 1;
+            const std::string exactAnswer(hooks::kMaxHookResponseWireBytes - baseLen, 'E');
+            const std::string expectedExact = buildHookDecisionJson(*sessBefore, "reply", exactAnswer);
+            CHECK(expectedExact.size() == hooks::kMaxHookResponseWireBytes);
+            CHECK(hookTracker.respond(fullSid, "reply", exactAnswer).ok);
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+            stopFinished.store(true, std::memory_order_release);
+            exactClient.join();
+            CHECK(stopMs < 1500);
+            CHECK(exactReply.size() == hooks::kMaxHookResponseWireBytes);
+            CHECK(exactReply == expectedExact);
+            auto parsedExact = hooks::parseJson(exactReply);
+            CHECK(parsedExact.has_value());
+            const auto* eAns = parsedExact->get("hookSpecificOutput")->get("updatedInput")->get("answers");
+            CHECK(eAns != nullptr && eAns->str("Exact 256K?") == std::optional<std::string>(exactAnswer));
+        }
+
+        // 17.12b 真实 Named Pipe：超限 262,145B / 140,000 引号转义膨胀 / 320,000B 均在 respond 前明确拒绝，
+        // 挂起请求保持有效，立即停服时 8 并发不读客户端均收到合法 "{}"（绝非 0B EOF 或半截 JSON）
+        {
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            constexpr int kOverClients = 8;
+            std::atomic<bool> stopFinished{false};
+            std::vector<std::string> overReplies(kOverClients);
+            std::vector<std::thread> overThreads;
+            for (int idx = 0; idx < kOverClients; ++idx) {
+                overThreads.emplace_back([&, idx] {
+                    HANDLE p = connectPipe();
+                    if (p == INVALID_HANDLE_VALUE) return;
+                    const std::string payload =
+                        "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-over-" + std::to_string(idx) +
+                        "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Over\","
+                        "\"question\":\"Over limit?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                    DWORD written = 0;
+                    WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                    while (!stopFinished.load(std::memory_order_acquire)) Sleep(10);
+                    char buf[4096]{};
+                    DWORD rd = 0;
+                    while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                        overReplies[static_cast<size_t>(idx)].append(buf, rd);
+                    }
+                    CloseHandle(p);
+                });
+            }
+            for (int idx = 0; idx < kOverClients; ++idx) {
+                const std::string fullSid = "claude-s-over-" + std::to_string(idx);
+                bool waiting = false;
+                for (int i = 0; i < 80 && !waiting; ++i) {
+                    auto found = hookTracker.findSession(fullSid);
+                    if (found && found->hookWaiting) waiting = true;
+                    else Sleep(20);
+                }
+                CHECK(waiting);
+                auto sessBefore = hookTracker.findSession(fullSid);
+                CHECK(sessBefore.has_value());
+                const size_t baseLen = buildHookDecisionJson(*sessBefore, "reply", "X").size() - 1;
+                const std::string overByOne(hooks::kMaxHookResponseWireBytes - baseLen + 1, 'O');
+                // 仅超 1B、140,000 引号转义膨胀、320,000B 全部被明确拒绝，且不破坏挂起状态
+                CHECK(!hookTracker.respond(fullSid, "reply", overByOne).ok);
+                CHECK(!hookTracker.respond(fullSid, "reply", std::string(140000, '"')).ok);
+                CHECK(!hookTracker.respond(fullSid, "reply", std::string(320000, 'B')).ok);
+            }
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+            stopFinished.store(true, std::memory_order_release);
+            for (auto& t : overThreads) t.join();
+            CHECK(stopMs < 2000);
+            for (int idx = 0; idx < kOverClients; ++idx) {
+                CHECK(overReplies[static_cast<size_t>(idx)] == "{}");
+                CHECK(hooks::parseJson(overReplies[static_cast<size_t>(idx)]).has_value());
+            }
+        }
+
+        // 17.12c 真实 Named Pipe：130,000 引号转义后 <= 256 KiB + 先读 8192B 暂停 + 立即停服 -> 完整合法 JSON，
+        // 且 320,000B 被拒后调用 handoff 可正常返回 "{}"
+        {
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            const std::string quotes130k(130000, '"');
+            std::atomic<bool> respondDone{false};
+            std::string quoteReply;
+            std::thread quoteClient([&] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-quotes-130k\","
+                    "\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Quotes\","
+                    "\"question\":\"Quotes 130K?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
                 DWORD written = 0;
                 WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
                 while (!respondDone.load(std::memory_order_acquire)) Sleep(5);
                 char buf[8192]{};
                 DWORD rd = 0;
                 if (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
-                    ultraReply.append(buf, rd);
+                    quoteReply.append(buf, rd);
                 }
-                Sleep(3500);
+                Sleep(1000);
                 while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
-                    ultraReply.append(buf, rd);
+                    quoteReply.append(buf, rd);
                 }
                 CloseHandle(p);
             });
-            bool ultraWaiting = false;
-            for (int i = 0; i < 80 && !ultraWaiting; ++i) {
-                auto found = hookTracker.findSession(fullSid);
-                if (found && found->hookWaiting) ultraWaiting = true;
+            bool qWaiting = false;
+            for (int i = 0; i < 80 && !qWaiting; ++i) {
+                auto found = hookTracker.findSession("claude-s-quotes-130k");
+                if (found && found->hookWaiting) qWaiting = true;
                 else Sleep(20);
             }
-            CHECK(ultraWaiting);
-            auto sessBefore = hookTracker.findSession(fullSid);
-            CHECK(sessBefore.has_value());
-            const std::string expectedJson = buildHookDecisionJson(*sessBefore, "reply", kUltraLargeAnswer);
-            CHECK(hookTracker.respond(fullSid, "reply", kUltraLargeAnswer).ok);
+            CHECK(qWaiting);
+            CHECK(hookTracker.respond("claude-s-quotes-130k", "reply", quotes130k).ok);
             respondDone.store(true, std::memory_order_release);
-            auto t0 = std::chrono::steady_clock::now();
-            hookTracker.stopHookServer();
-            auto ultraStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now() - t0)
-                                   .count();
-            ultraClient.join();
-            CHECK(ultraStopMs < 4500);
-            CHECK(ultraReply.size() >= 8192);
-            CHECK(expectedJson.starts_with(ultraReply));
-            if (ultraReply.size() < expectedJson.size()) {
-                CHECK(ultraReply.size() < 2 || ultraReply.substr(ultraReply.size() - 2) != "{}");
+
+            // 同场验证：超限被拒后直接 handoff 交还终端
+            std::string handoffAfterOverReply;
+            std::thread handoffClient([&] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-over-handoff\","
+                    "\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Handoff\","
+                    "\"question\":\"Fallback handoff?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                char buf[4096]{};
+                DWORD rd = 0;
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    handoffAfterOverReply.append(buf, rd);
+                }
+                CloseHandle(p);
+            });
+            bool hWaiting = false;
+            for (int i = 0; i < 80 && !hWaiting; ++i) {
+                auto found = hookTracker.findSession("claude-s-over-handoff");
+                if (found && found->hookWaiting) hWaiting = true;
+                else Sleep(20);
             }
+            CHECK(hWaiting);
+            CHECK(!hookTracker.respond("claude-s-over-handoff", "reply", std::string(320000, 'B')).ok);
+            CHECK(hookTracker.respond("claude-s-over-handoff", "handoff", "").ok);
+            handoffClient.join();
+            CHECK(handoffAfterOverReply == "{}");
+
+            hookTracker.stopHookServer();
+            quoteClient.join();
+            auto parsedQuotes = hooks::parseJson(quoteReply);
+            CHECK(parsedQuotes.has_value());
+            const auto* qAns = parsedQuotes->get("hookSpecificOutput")->get("updatedInput")->get("answers");
+            CHECK(qAns != nullptr && qAns->str("Quotes 130K?") == std::optional<std::string>(quotes130k));
         }
     }
 #endif
