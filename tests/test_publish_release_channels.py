@@ -1,10 +1,15 @@
 import base64
 import contextlib
 import hashlib
+import http.server
 import io
 import json
+import os
+import stat
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.parse
@@ -216,29 +221,63 @@ class EnsureTagTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ensure(ls_remote((COMMIT, "refs/tags/v5.5.5")), OTHER + "\n")
 
-    def test_git_ls_remote_and_push_never_embed_token_in_remote_url(self):
+    def test_git_ls_remote_and_push_never_embed_token_in_remote_url_or_argv(self):
         source = {"host": "gitee.com", "owner": "heiamer", "repo": "DotIsle"}
-        results = [
-            mock.Mock(returncode=0, stdout="", stderr=""),
-            mock.Mock(returncode=0, stdout=COMMIT + "\n", stderr=""),
-            mock.Mock(returncode=0, stdout="", stderr=""),
-        ]
-        with mock.patch.object(channels.subprocess, "run", side_effect=results) as run:
+        expected_b64 = base64.b64encode(f"heiamer:{SPECIAL_TOKEN}".encode()).decode(
+            "ascii"
+        )
+        observed_configs = []
+
+        results = iter(
+            [
+                mock.Mock(returncode=0, stdout="", stderr=""),
+                mock.Mock(returncode=0, stdout=COMMIT + "\n", stderr=""),
+                mock.Mock(returncode=0, stdout="", stderr=""),
+            ]
+        )
+
+        def fake_run(cmd, *args, **kwargs):
+            for arg in cmd:
+                if arg.startswith("include.path="):
+                    cfg_path = Path(arg.split("=", 1)[1])
+                    self.assertTrue(cfg_path.is_file())
+                    mode = stat.S_IMODE(cfg_path.stat().st_mode)
+                    observed_configs.append(
+                        (cfg_path, cfg_path.read_text(encoding="utf-8"), mode)
+                    )
+            return next(results)
+
+        with mock.patch.object(channels.subprocess, "run", side_effect=fake_run) as run:
             channels.ensure_tag("gitee", source, TAG, SPECIAL_TOKEN, Path("."))
 
         commands = [entry.args[0] for entry in run.call_args_list]
         ls_cmd = commands[0]
         push_cmd = commands[2]
         expected_url = "https://gitee.com/heiamer/DotIsle.git"
-        expected_b64 = base64.b64encode(f"heiamer:{SPECIAL_TOKEN}".encode()).decode(
-            "ascii"
-        )
-        expected_header = f"http.extraHeader=Authorization: Basic {expected_b64}"
 
         self.assertIn(expected_url, ls_cmd)
         self.assertIn(expected_url, push_cmd)
-        self.assertIn(expected_header, ls_cmd)
-        self.assertIn(expected_header, push_cmd)
+        self.assertEqual(len(observed_configs), 2)
+
+        for cfg_path, cfg_text, mode in observed_configs:
+            self.assertIn('[http "https://gitee.com/"]', cfg_text)
+            self.assertIn(
+                f"extraHeader = Authorization: Basic {expected_b64}", cfg_text
+            )
+            if os.name != "nt":
+                self.assertEqual(mode, 0o600)
+            self.assertFalse(cfg_path.exists())
+
+        for call in run.call_args_list:
+            cmd = call.args[0]
+            self.assertIn("timeout", call.kwargs)
+            self.assertGreater(call.kwargs["timeout"], 0)
+            joined_argv = " ".join(cmd)
+            self.assertNotIn(SPECIAL_TOKEN, joined_argv)
+            self.assertNotIn(SPECIAL_TOKEN_ENCODED, joined_argv)
+            self.assertNotIn(expected_b64, joined_argv)
+            self.assertNotIn("http.extraHeader", joined_argv)
+
         for cmd in (ls_cmd, push_cmd):
             urls = [arg for arg in cmd if arg.startswith("https://")]
             self.assertEqual(urls, [expected_url])
@@ -246,6 +285,58 @@ class EnsureTagTests(unittest.TestCase):
                 self.assertNotIn(SPECIAL_TOKEN, url)
                 self.assertNotIn(SPECIAL_TOKEN_ENCODED, url)
                 self.assertNotIn("@", url)
+
+    def test_ensure_tag_sanitizes_timeouts_and_cleans_up_temp_config(self):
+        source = {"host": "gitee.com", "owner": "heiamer", "repo": "DotIsle"}
+        expected_b64 = channels.git_basic_auth_value(source, SPECIAL_TOKEN)
+        created_paths = []
+
+        def fake_run(cmd, *args, **kwargs):
+            for arg in cmd:
+                if arg.startswith("include.path="):
+                    created_paths.append(Path(arg.split("=", 1)[1]))
+            if "ls-remote" in cmd:
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if "rev-parse" in cmd:
+                return mock.Mock(returncode=0, stdout=COMMIT + "\n", stderr="")
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=kwargs["timeout"],
+                stderr=f"push hung token={SPECIAL_TOKEN} Basic {expected_b64}",
+            )
+
+        output = io.StringIO()
+        with (
+            mock.patch.object(channels.subprocess, "run", side_effect=fake_run),
+            contextlib.redirect_stdout(output),
+        ):
+            channels.ensure_tag("gitee", source, TAG, SPECIAL_TOKEN, Path("."))
+
+        logged = output.getvalue()
+        self.assertIn("timed out", logged)
+        self.assertNotIn(SPECIAL_TOKEN, logged)
+        self.assertNotIn(expected_b64, logged)
+        self.assertEqual(len(created_paths), 2)
+        for path in created_paths:
+            self.assertFalse(path.exists())
+
+    def test_ensure_tag_raises_sanitized_error_on_rev_parse_timeout(self):
+        source = {"host": "gitee.com", "owner": "heiamer", "repo": "DotIsle"}
+        results = [
+            mock.Mock(returncode=0, stdout="", stderr=""),
+            subprocess.TimeoutExpired(
+                cmd=["git", "rev-parse", f"{TAG}^{{}}"],
+                timeout=10,
+                stderr=f"stuck {SPECIAL_TOKEN}",
+            ),
+        ]
+        with (
+            mock.patch.object(channels.subprocess, "run", side_effect=results),
+            self.assertRaises(ValueError) as ctx,
+        ):
+            channels.ensure_tag("gitee", source, TAG, SPECIAL_TOKEN, Path("."))
+        self.assertIn("git rev-parse timed out", str(ctx.exception))
+        self.assertNotIn(SPECIAL_TOKEN, str(ctx.exception))
 
     def test_git_push_stderr_is_sanitized_before_logging(self):
         source = {"host": "gitee.com", "owner": "heiamer", "repo": "DotIsle"}
@@ -309,9 +400,7 @@ class TokenSanitizationAndHeaderAuthTests(unittest.TestCase):
             f"failed for {url}?access_token={SPECIAL_TOKEN_ENCODED} raw={SPECIAL_TOKEN}"
         )
         with (
-            mock.patch.object(
-                channels.urllib.request, "urlopen", side_effect=url_error
-            ),
+            mock.patch.object(channels, "_open_no_redirect", side_effect=url_error),
             self.assertRaises(urllib.error.URLError) as ctx,
         ):
             channels.http_request(url, headers=headers, secrets=(SPECIAL_TOKEN,))
@@ -328,9 +417,7 @@ class TokenSanitizationAndHeaderAuthTests(unittest.TestCase):
             http_err = urllib.error.HTTPError(
                 url, code, "err", {}, io.BytesIO(body_bytes)
             )
-            with mock.patch.object(
-                channels.urllib.request, "urlopen", side_effect=http_err
-            ):
+            with mock.patch.object(channels, "_open_no_redirect", side_effect=http_err):
                 status, body = channels.http_request(
                     url, headers=headers, secrets=(SPECIAL_TOKEN,)
                 )
@@ -389,6 +476,42 @@ class TokenSanitizationAndHeaderAuthTests(unittest.TestCase):
         self.assertNotIn("Authorization", put_calls[0][2])
         self.assertNotIn("PRIVATE-TOKEN", put_calls[0][2])
 
+    def test_create_update_and_upload_send_token_only_in_headers_not_body_or_url(self):
+        recorded = []
+
+        def fake_http_request(url, method="GET", data=None, headers=None, secrets=()):
+            recorded.append((method, url, data, headers or {}, secrets))
+            return 201, json.dumps({"id": 77})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asset = Path(tmp) / "LyricIsland-5.5.5-Portable.zip"
+            asset.write_bytes(b"zipdata")
+            with mock.patch.object(
+                channels, "http_request", side_effect=fake_http_request
+            ):
+                channels.create_release(self.gitee, "5.5.5", "- notes", SPECIAL_TOKEN)
+                channels.create_release(self.gitcode, "5.5.5", "- notes", SPECIAL_TOKEN)
+                channels.update_release_body(
+                    self.gitee, {"id": 77}, "- updated", SPECIAL_TOKEN
+                )
+                channels.update_release_body(
+                    self.gitcode, {"id": 77}, "- updated", SPECIAL_TOKEN
+                )
+                channels.upload_asset("gitee", self.gitee, 77, asset, SPECIAL_TOKEN)
+
+        self.assertEqual(len(recorded), 5)
+        for _method, url, data, headers, _secrets in recorded:
+            self.assertNotIn("access_token", url)
+            self.assertNotIn(SPECIAL_TOKEN, url)
+            self.assertNotIn(SPECIAL_TOKEN_ENCODED, url)
+            body_text = (data or b"").decode("utf-8", "replace")
+            self.assertNotIn("access_token", body_text)
+            self.assertNotIn(SPECIAL_TOKEN, body_text)
+            self.assertNotIn(SPECIAL_TOKEN_ENCODED, body_text)
+            self.assertEqual(headers.get("Authorization"), f"Bearer {SPECIAL_TOKEN}")
+            if "gitcode.com" in url:
+                self.assertEqual(headers.get("PRIVATE-TOKEN"), SPECIAL_TOKEN)
+
     def test_upload_retries_sanitize_network_and_http_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             asset = Path(tmp) / "LyricIsland-5.5.5-Portable.zip"
@@ -410,6 +533,196 @@ class TokenSanitizationAndHeaderAuthTests(unittest.TestCase):
         combined = output.getvalue() + "\n" + str(ctx.exception)
         self.assertNotIn(SPECIAL_TOKEN, combined)
         self.assertNotIn(SPECIAL_TOKEN_ENCODED, combined)
+
+
+class RedirectSecurityTests(unittest.TestCase):
+    def _start_server(self, handler_cls):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, server.server_address[1]
+
+    def test_cross_origin_302_redirect_strips_auth_headers(self):
+        received = {}
+
+        class TargetHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                received["method"] = "GET"
+                received["path"] = self.path
+                received["headers"] = {k.lower(): v for k, v in self.headers.items()}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"captured")
+
+            def log_message(self, format, *args):
+                pass
+
+        _target_srv, target_port = self._start_server(TargetHandler)
+
+        class SourceHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target_port}/landing")
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        _src_srv, src_port = self._start_server(SourceHandler)
+
+        status, body = channels.http_request(
+            f"http://127.0.0.1:{src_port}/api",
+            headers={
+                "Authorization": f"Bearer {SPECIAL_TOKEN}",
+                "PRIVATE-TOKEN": SPECIAL_TOKEN,
+                "Proxy-Authorization": f"Basic {SPECIAL_TOKEN}",
+                "Cookie": f"sid={SPECIAL_TOKEN}",
+                "X-Custom": "safe-value",
+            },
+            secrets=(SPECIAL_TOKEN,),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, "captured")
+        self.assertEqual(received["path"], "/landing")
+        self.assertNotIn("authorization", received["headers"])
+        self.assertNotIn("private-token", received["headers"])
+        self.assertNotIn("proxy-authorization", received["headers"])
+        self.assertNotIn("cookie", received["headers"])
+        self.assertEqual(received["headers"].get("x-custom"), "safe-value")
+
+    def test_cross_origin_307_redirect_strips_auth_headers_and_preserves_post_body(
+        self,
+    ):
+        received = {}
+
+        class TargetHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                received["method"] = "POST"
+                received["path"] = self.path
+                received["body"] = self.rfile.read(length)
+                received["headers"] = {k.lower(): v for k, v in self.headers.items()}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"post-captured")
+
+            def log_message(self, format, *args):
+                pass
+
+        _target_srv, target_port = self._start_server(TargetHandler)
+
+        class SourceHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                self.send_response(307)
+                self.send_header(
+                    "Location", f"http://127.0.0.1:{target_port}/post-target"
+                )
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        _src_srv, src_port = self._start_server(SourceHandler)
+
+        status, body = channels.http_request(
+            f"http://127.0.0.1:{src_port}/api",
+            method="POST",
+            data=b"tag_name=v5.5.5",
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Authorization": f"Bearer {SPECIAL_TOKEN}",
+                "PRIVATE-TOKEN": SPECIAL_TOKEN,
+            },
+            secrets=(SPECIAL_TOKEN,),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, "post-captured")
+        self.assertEqual(received["method"], "POST")
+        self.assertEqual(received["body"], b"tag_name=v5.5.5")
+        self.assertNotIn("authorization", received["headers"])
+        self.assertNotIn("private-token", received["headers"])
+
+    def test_same_origin_redirect_preserves_auth_headers(self):
+        received = {}
+
+        class SameOriginHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/start":
+                    self.send_response(302)
+                    self.send_header("Location", "/final")
+                    self.end_headers()
+                    return
+                received["path"] = self.path
+                received["headers"] = {k.lower(): v for k, v in self.headers.items()}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, format, *args):
+                pass
+
+        _srv, port = self._start_server(SameOriginHandler)
+        status, body = channels.http_request(
+            f"http://127.0.0.1:{port}/start",
+            headers={
+                "Authorization": f"Bearer {SPECIAL_TOKEN}",
+                "PRIVATE-TOKEN": SPECIAL_TOKEN,
+            },
+            secrets=(SPECIAL_TOKEN,),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, "ok")
+        self.assertEqual(received["path"], "/final")
+        self.assertEqual(
+            received["headers"].get("authorization"), f"Bearer {SPECIAL_TOKEN}"
+        )
+        self.assertEqual(received["headers"].get("private-token"), SPECIAL_TOKEN)
+
+    def test_https_to_http_downgrade_redirect_is_blocked(self):
+        downgrade_err = urllib.error.HTTPError(
+            "https://gitee.com/api/v5/test",
+            302,
+            "Found",
+            {"Location": f"http://gitee.com/api/v5/test?access_token={SPECIAL_TOKEN}"},
+            io.BytesIO(b""),
+        )
+        with (
+            mock.patch.object(
+                channels, "_open_no_redirect", side_effect=downgrade_err
+            ) as opener,
+            self.assertRaises(urllib.error.URLError) as ctx,
+        ):
+            channels.http_request(
+                "https://gitee.com/api/v5/test",
+                headers={"Authorization": f"Bearer {SPECIAL_TOKEN}"},
+                secrets=(SPECIAL_TOKEN,),
+            )
+        self.assertEqual(opener.call_count, 1)
+        self.assertIn("Blocked insecure HTTPS-to-HTTP redirect", str(ctx.exception))
+        self.assertNotIn(SPECIAL_TOKEN, str(ctx.exception))
+
+    def test_max_redirects_limit_is_enforced(self):
+        hits = {"count": 0}
+
+        class LoopHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits["count"] += 1
+                self.send_response(302)
+                self.send_header("Location", f"/hop/{hits['count']}")
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        _srv, port = self._start_server(LoopHandler)
+        with self.assertRaisesRegex(urllib.error.URLError, "Too many redirects"):
+            channels.http_request(f"http://127.0.0.1:{port}/hop/0")
+        self.assertEqual(hits["count"], channels.MAX_REDIRECTS + 1)
 
 
 class TagSyncTimeoutTests(unittest.TestCase):
@@ -462,6 +775,68 @@ class TagSyncTimeoutTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "after 45 seconds"),
         ):
             channels.wait_for_tag_sync(source, TAG, SPECIAL_TOKEN, Path("."))
+
+    def test_wait_for_tag_sync_passes_remaining_timeout_and_clamps_sleep(self):
+        source = {"host": "gitcode.com", "owner": "Heiamer", "repo": "DotIsle"}
+        recorded_timeouts = []
+        recorded_sleeps = []
+
+        def fake_remote_tag_sha(_source, _tag, _token, _root, timeout=None):
+            recorded_timeouts.append(timeout)
+            return "", True
+
+        with (
+            mock.patch.dict(
+                channels.os.environ, {"DOTISLE_TAG_SYNC_TIMEOUT": "5"}, clear=True
+            ),
+            mock.patch.object(
+                channels, "remote_tag_sha", side_effect=fake_remote_tag_sha
+            ),
+            mock.patch.object(
+                channels.time,
+                "monotonic",
+                side_effect=[100.0, 101.5, 105.0],
+            ),
+            mock.patch.object(
+                channels.time, "sleep", side_effect=recorded_sleeps.append
+            ),
+            self.assertRaisesRegex(ValueError, "after 5 seconds"),
+        ):
+            channels.wait_for_tag_sync(source, TAG, SPECIAL_TOKEN, Path("."))
+
+        self.assertEqual(recorded_timeouts, [5.0])
+        self.assertEqual(recorded_sleeps, [3.5])
+
+    def test_wait_for_tag_sync_handles_slow_subprocess_timeout_within_deadline(self):
+        source = {"host": "gitcode.com", "owner": "Heiamer", "repo": "DotIsle"}
+        expected_b64 = channels.git_basic_auth_value(source, SPECIAL_TOKEN)
+        seen_timeouts = []
+
+        def slow_git(cmd, *args, **kwargs):
+            seen_timeouts.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=kwargs["timeout"],
+                stderr=f"hanging {SPECIAL_TOKEN} Basic {expected_b64}",
+            )
+
+        output = io.StringIO()
+        with (
+            mock.patch.dict(
+                channels.os.environ, {"DOTISLE_TAG_SYNC_TIMEOUT": "2"}, clear=True
+            ),
+            mock.patch.object(channels.subprocess, "run", side_effect=slow_git),
+            mock.patch.object(channels.time, "monotonic", side_effect=[200.0, 202.0]),
+            contextlib.redirect_stdout(output),
+            self.assertRaisesRegex(ValueError, "after 2 seconds"),
+        ):
+            channels.wait_for_tag_sync(source, TAG, SPECIAL_TOKEN, Path("."))
+
+        self.assertEqual(seen_timeouts, [2.0])
+        logged = output.getvalue()
+        self.assertIn("git ls-remote timed out", logged)
+        self.assertNotIn(SPECIAL_TOKEN, logged)
+        self.assertNotIn(expected_b64, logged)
 
 
 if __name__ == "__main__":

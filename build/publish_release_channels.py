@@ -11,12 +11,14 @@ real publish run are a hard error before any network call is made.
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -32,6 +34,11 @@ UPLOAD_ATTEMPTS = 3
 UPLOAD_BACKOFF_SECONDS = (5, 20, 60)
 TAG_SYNC_TIMEOUT_SECONDS = 20 * 60
 TAG_SYNC_POLL_SECONDS = 30
+MAX_REDIRECTS = 5
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+SENSITIVE_AUTH_HEADERS = frozenset(
+    {"authorization", "private-token", "proxy-authorization", "cookie"}
+)
 
 _URL_USERINFO_RE = re.compile(r"//[^/@\s]+@")
 _AUTH_HEADER_RE = re.compile(
@@ -140,11 +147,27 @@ def git_basic_auth_value(source, token):
     return base64.b64encode(credentials).decode("ascii")
 
 
-def git_auth_args(source, token):
+@contextlib.contextmanager
+def git_auth_config(source, token):
+    """Create a 0600 temporary git config file scoped to the target host."""
     if not token:
-        return []
+        yield []
+        return
     encoded = git_basic_auth_value(source, token)
-    return ["-c", f"http.extraHeader=Authorization: Basic {encoded}"]
+    fd, raw_path = tempfile.mkstemp(prefix="dotisle-git-auth-", suffix=".gitconfig")
+    path = Path(raw_path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            if os.name != "nt":
+                os.chmod(path, 0o600)
+            handle.write(
+                f'[http "https://{source["host"]}/"]\n'
+                f"\textraHeader = Authorization: Basic {encoded}\n"
+            )
+        yield ["-c", f"include.path={path.as_posix()}"]
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def api_auth_headers(source, token):
@@ -255,19 +278,102 @@ def _header_secrets(headers):
     return extracted
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _url_origin(url):
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    hostname = (parts.hostname or "").lower()
+    port = parts.port
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    return scheme, hostname, port
+
+
+def _open_no_redirect(request, timeout):
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
 def http_request(url, method="GET", data=None, headers=None, secrets=()):
-    request = urllib.request.Request(url, data=data, method=method)
-    for key, value in (headers or {}).items():
-        request.add_header(key, value)
     all_secrets = active_secrets((*tuple(secrets or ()), *_header_secrets(headers)))
-    try:
-        with urllib.request.urlopen(request, timeout=request_timeout()) as response:
-            return response.status, response.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", "replace")
-        return error.code, sanitize_text(body, all_secrets)
-    except urllib.error.URLError as error:
-        raise urllib.error.URLError(sanitize_text(error.reason, all_secrets)) from None
+    current_url = url
+    current_method = method.upper()
+    current_data = data
+    current_headers = dict(headers or {})
+    timeout = request_timeout()
+
+    for redirect_count in range(MAX_REDIRECTS + 1):
+        request = urllib.request.Request(
+            current_url, data=current_data, method=current_method
+        )
+        for key, value in current_headers.items():
+            request.add_header(key, value)
+        try:
+            with _open_no_redirect(request, timeout=timeout) as response:
+                return response.status, response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as error:
+            location = (
+                error.headers.get("Location", "").strip() if error.headers else ""
+            )
+            if error.code in REDIRECT_STATUSES and location:
+                with contextlib.suppress(Exception):
+                    error.close()
+                if redirect_count >= MAX_REDIRECTS:
+                    raise urllib.error.URLError(
+                        f"Too many redirects (exceeded {MAX_REDIRECTS})"
+                    ) from None
+                next_url = urllib.parse.urljoin(current_url, location)
+                cur_origin = _url_origin(current_url)
+                next_origin = _url_origin(next_url)
+                if next_origin[0] not in ("http", "https") or not next_origin[1]:
+                    raise urllib.error.URLError(
+                        sanitize_text(
+                            f"Blocked redirect to unsupported URL: {next_url}",
+                            all_secrets,
+                        )
+                    ) from None
+                if cur_origin[0] == "https" and next_origin[0] == "http":
+                    raise urllib.error.URLError(
+                        sanitize_text(
+                            f"Blocked insecure HTTPS-to-HTTP redirect: {next_url}",
+                            all_secrets,
+                        )
+                    ) from None
+                current_headers = {
+                    k: v for k, v in current_headers.items() if k.lower() != "host"
+                }
+                if next_origin != cur_origin:
+                    current_headers = {
+                        k: v
+                        for k, v in current_headers.items()
+                        if k.lower() not in SENSITIVE_AUTH_HEADERS
+                    }
+                if (error.code == 303 and current_method not in ("GET", "HEAD")) or (
+                    error.code in (301, 302) and current_method == "POST"
+                ):
+                    current_method = "GET"
+                    current_data = None
+                    current_headers = {
+                        k: v
+                        for k, v in current_headers.items()
+                        if k.lower() not in ("content-length", "content-type")
+                    }
+                current_url = next_url
+                continue
+            body = error.read().decode("utf-8", "replace")
+            with contextlib.suppress(Exception):
+                error.close()
+            return error.code, sanitize_text(body, all_secrets)
+        except urllib.error.URLError as error:
+            raise urllib.error.URLError(
+                sanitize_text(error.reason, all_secrets)
+            ) from None
+
+    raise urllib.error.URLError(f"Too many redirects (exceeded {MAX_REDIRECTS})")
 
 
 def encode_multipart(fields, files):
@@ -310,21 +416,45 @@ def parse_remote_tag_output(output, tag):
     return peeled or plain
 
 
-def remote_tag_sha(source, tag, token, repo_root):
+def _timeout_detail(error, secrets):
+    raw_stderr = getattr(error, "stderr", None)
+    if isinstance(raw_stderr, bytes):
+        raw_stderr = raw_stderr.decode("utf-8", "replace")
+    detail = f"timed out after {error.timeout}s"
+    if raw_stderr and str(raw_stderr).strip():
+        detail = f"{detail}: {str(raw_stderr).strip()}"
+    return sanitize_text(detail, secrets)[:500]
+
+
+def remote_tag_sha(source, tag, token, repo_root, timeout=None):
     url = git_push_url(source)
+    cmd_timeout = request_timeout() if timeout is None else max(0.001, float(timeout))
     print(f"  git ls-remote {mask_url(url, (token,))} refs/tags/{tag}")
-    cmd = [
-        "git",
-        *git_auth_args(source, token),
-        "ls-remote",
-        "--tags",
-        url,
-        f"refs/tags/{tag}",
-        f"refs/tags/{tag}^{{}}",
-    ]
-    remote = subprocess.run(
-        cmd, cwd=str(repo_root), capture_output=True, text=True, check=False
-    )
+    secrets = (token, git_basic_auth_value(source, token)) if token else ()
+    with git_auth_config(source, token) as auth_args:
+        cmd = [
+            "git",
+            *auth_args,
+            "ls-remote",
+            "--tags",
+            url,
+            f"refs/tags/{tag}",
+            f"refs/tags/{tag}^{{}}",
+        ]
+        try:
+            remote = subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=cmd_timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            print(
+                f"  warning: git ls-remote {_timeout_detail(error, active_secrets(secrets))}"
+            )
+            return None, False
     if remote.returncode != 0:
         return None, False
     return parse_remote_tag_output(remote.stdout, tag), True
@@ -339,37 +469,61 @@ def _format_duration(seconds):
 def wait_for_tag_sync(source, tag, token, repo_root):
     timeout_seconds = tag_sync_timeout()
     duration_text = _format_duration(timeout_seconds)
-    deadline = time.monotonic() + timeout_seconds
+    now = time.monotonic()
+    deadline = now + timeout_seconds
     print(f"  waiting up to {duration_text} for {source['host']} to mirror tag {tag}")
     while True:
-        remote_sha, reachable = remote_tag_sha(source, tag, token, repo_root)
-        if reachable and remote_sha:
-            return remote_sha
-        if time.monotonic() >= deadline:
+        remaining = deadline - now
+        if remaining <= 0:
             raise ValueError(
                 f"Tag {tag} did not appear on {source['host']} after {duration_text}; the mirror "
                 "repository may still be syncing. Re-run this workflow once "
                 "the mirror catches up."
             )
-        print(
-            f"  tag {tag} is not mirrored yet; checking again in {TAG_SYNC_POLL_SECONDS} seconds"
+        remote_sha, reachable = remote_tag_sha(
+            source, tag, token, repo_root, timeout=remaining
         )
-        time.sleep(TAG_SYNC_POLL_SECONDS)
+        if reachable and remote_sha:
+            return remote_sha
+        now = time.monotonic()
+        remaining = deadline - now
+        if remaining <= 0:
+            raise ValueError(
+                f"Tag {tag} did not appear on {source['host']} after {duration_text}; the mirror "
+                "repository may still be syncing. Re-run this workflow once "
+                "the mirror catches up."
+            )
+        sleep_seconds = min(TAG_SYNC_POLL_SECONDS, remaining)
+        print(
+            f"  tag {tag} is not mirrored yet; checking again in {sleep_seconds:g} seconds"
+        )
+        time.sleep(sleep_seconds)
+        now = time.monotonic()
 
 
 def ensure_tag(channel, source, tag, token, repo_root):
     url = git_push_url(source)
-    remote_sha, reachable = remote_tag_sha(source, tag, token, repo_root)
+    cmd_timeout = request_timeout()
+    secrets = (token, git_basic_auth_value(source, token)) if token else ()
+    remote_sha, reachable = remote_tag_sha(
+        source, tag, token, repo_root, timeout=cmd_timeout
+    )
     if not reachable:
         print(f"  warning: cannot reach {source['host']} (read-only?); continuing")
         return
-    local = subprocess.run(
-        ["git", "rev-parse", f"{tag}^{{}}"],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        local = subprocess.run(
+            ["git", "rev-parse", f"{tag}^{{}}"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=cmd_timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(
+            f"git rev-parse {_timeout_detail(error, active_secrets(secrets))}"
+        ) from None
     local_sha = local.stdout.strip() if local.returncode == 0 else ""
     if remote_sha:
         if local_sha and local_sha != remote_sha:
@@ -378,16 +532,27 @@ def ensure_tag(channel, source, tag, token, repo_root):
             )
         print(f"  tag {tag} already exists")
         return
-    push_cmd = ["git", *git_auth_args(source, token), "push", url, f"refs/tags/{tag}"]
-    push = subprocess.run(
-        push_cmd, cwd=str(repo_root), capture_output=True, text=True, check=False
-    )
-    if push.returncode == 0:
+    with git_auth_config(source, token) as auth_args:
+        push_cmd = ["git", *auth_args, "push", url, f"refs/tags/{tag}"]
+        try:
+            push = subprocess.run(
+                push_cmd,
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=cmd_timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            stderr_text = _timeout_detail(error, active_secrets(secrets))
+            print(f"  warning: tag push was rejected: {stderr_text}")
+            push = None
+    if push is not None and push.returncode == 0:
         print(f"  pushed tag {tag}")
         return
-    secrets = (token, git_basic_auth_value(source, token)) if token else ()
-    stderr_text = sanitize_text(push.stderr.strip(), secrets)[:500]
-    print(f"  warning: tag push was rejected: {stderr_text}")
+    if push is not None:
+        stderr_text = sanitize_text(push.stderr.strip(), active_secrets(secrets))[:500]
+        print(f"  warning: tag push was rejected: {stderr_text}")
     if channel != "gitcode":
         print("  warning: relying on the release API")
         return
@@ -414,7 +579,6 @@ def find_release(source, version, token):
 
 def create_release(source, version, notes_text, token):
     payload = build_release_payload(version, notes_text)
-    payload["access_token"] = token
     data = urllib.parse.urlencode(payload).encode("utf-8")
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -438,9 +602,7 @@ def update_release_body(source, release, notes_text, token):
     if release_id is None:
         print("  warning: release id missing; skipping notes update")
         return
-    data = urllib.parse.urlencode({"body": notes_text, "access_token": token}).encode(
-        "utf-8"
-    )
+    data = urllib.parse.urlencode({"body": notes_text}).encode("utf-8")
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
         **api_auth_headers(source, token),
@@ -474,7 +636,7 @@ def list_attachment_names(source, release_id, token):
 
 def upload_asset(channel, source, release_id, asset, token):
     body, content_type = encode_multipart(
-        {"access_token": token},
+        {},
         [("file", asset.name, asset.read_bytes())],
     )
     url = f"{api_base_url(source)}/releases/{release_id}/attach_files"
