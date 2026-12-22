@@ -355,6 +355,17 @@ int testWordLinesBoundaryRegressions() {
         CHECK(concat == res[0].text);
         CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
 
+        // 加固 truncateUtf8 校验：即使 s.size() <= maxBytes 也不会保留尾部截断的不完整 UTF-8 字节序列
+        CHECK(truncateUtf8(std::string_view("歌\xE6", 4), 4) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xE6\xAD", 5), 10) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xF0\x9F\x8E", 6), 10) == "歌");
+        CHECK(truncateUtf8(std::string_view("abc\xC2", 4), 4) == "abc");
+        CHECK(truncateUtf8(std::string_view("歌\x80", 4), 10) == "歌");
+        CHECK(truncateUtf8(std::string_view("\x80\x80", 2), 2).empty());
+        CHECK(truncateUtf8("歌", 1).empty());
+        CHECK(truncateUtf8("歌", 2).empty());
+        CHECK(truncateUtf8("歌", 3) == "歌");
+
         // 覆盖 4093/4094/4095/4096/4097 字节边界（3 字节中文与 4 字节 UTF-8）
         const size_t targetSizes[] = {4093, 4094, 4095, 4096, 4097};
         for (size_t target : targetSizes) {
