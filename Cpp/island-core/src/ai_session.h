@@ -30,6 +30,8 @@ enum class SessionStatus {
     Thinking,
     ToolUse,
     WaitingApproval,
+    Compacting,
+    Stale,
 };
 
 enum class PromptKind {
@@ -43,6 +45,15 @@ struct QuestionOption {
     std::string description;
 
     bool operator==(const QuestionOption&) const = default;
+};
+
+struct AskQuestionItem {
+    std::string header;
+    std::string question;
+    bool multiSelect = false;
+    std::vector<QuestionOption> options;
+
+    bool operator==(const AskQuestionItem&) const = default;
 };
 
 struct RunningProcess {
@@ -61,7 +72,7 @@ struct AiSession {
     std::string project;       // workspace/project folder name (if present)
     std::string gitBranch;     // git branch name (if present)
     SessionStatus status = SessionStatus::Running;
-    std::string statusText;    // "running" | "thinking" | "tool_use" | "waiting_approval"
+    std::string statusText;    // "running" | "thinking" | "tool_use" | "waiting_approval" | "compacting" | "stale"
     PromptKind promptKind = PromptKind::None;
     std::string currentTool;
     std::string approvalId;
@@ -69,8 +80,12 @@ struct AiSession {
     std::string questionHeader;
     std::string questionText;
     std::vector<QuestionOption> options;
+    std::vector<AskQuestionItem> questions;
+    std::string rawToolInputJson;
     bool hookWaiting = false;
     std::string hookEventName;
+    std::string pendingToken;
+    size_t pendingCount = 0;
     std::filesystem::path sessionFile;
     std::filesystem::path responseFile;
     uint32_t pid = 0;
@@ -80,6 +95,8 @@ struct AiSession {
     std::string lastFeedback;
     int64_t lastFeedbackAtSec = 0;
     bool approvalResolved = false;
+    bool stale = false;
+    int64_t pendingSinceSec = 0;
 
     bool operator==(const AiSession&) const = default;
 };
@@ -90,6 +107,9 @@ struct Config {
     bool codex = true;
     bool gemini = true;
     int64_t activeWindowSec = 600;
+    int64_t staleThresholdSec = 600;
+    int64_t staleRetentionSec = 1800;
+    int64_t approvalTimeoutSec = 300;
     bool allowApproval = true;
     bool jumpToWindow = true;
 
@@ -144,7 +164,7 @@ std::string agentDisplayName(AgentKind agent);
 std::string statusString(SessionStatus status);
 std::string promptKindString(PromptKind kind);
 
-/// 按竞品 CodeIsland 协议生成各 Agent 标准 Hook 决策回复 JSON（绝不返回空串，避免上游 JSON 解析崩）。
+/// 按 DotIsle 原生 AI 会话钩子协议生成各 Agent 标准 Hook 决策回复 JSON（绝不返回空串，避免上游 JSON 解析失败）。
 std::string buildHookDecisionJson(const AiSession& session, std::string_view action, std::string_view reply);
 
 class AiSessionTracker {
@@ -175,6 +195,13 @@ public:
     /// 停止命名管道 Hook 服务并向所有挂起连接优雅返回 "{}"。
     void stopHookServer();
 
+    /// 跨平台可测钩子事件注入接口：解析原始钩子 JSON 并更新会话与挂起审批状态。
+    /// 若事件为阻塞式审批/提问，返回非空 pending token；否则返回 std::nullopt 并将立即回复写入 immediateReply（默认为 "{}"）。
+    std::optional<std::string> ingestHookPayload(std::string_view rawJson, int64_t nowSec, std::string* immediateReply = nullptr);
+
+    /// 客户端断开或异常退出时按 token 安全回收挂起审批，返回是否确实清理了挂起状态。
+    bool disconnectPendingHook(std::string_view sessionId, std::string_view token, int64_t nowSec);
+
     /// Polls running processes and local agent session files with strict dual verification.
     /// Returns true if the active session list changed compared to the previous poll.
     bool poll(int64_t nowSec);
@@ -182,8 +209,13 @@ public:
     std::vector<AiSession> sessions() const;
     std::optional<AiSession> findSession(std::string_view sessionId) const;
 
-    /// Executes an interactive approval action ("approve" | "reject" | "reply") for an active session.
-    ApprovalResult respond(std::string_view sessionId, std::string_view action, std::string_view reply = {}, int64_t nowSec = 0);
+    /// Executes an interactive approval action ("approve" | "reject" | "reply" | "handoff" | "cancel") for an active session.
+    /// When expectedToken is provided (or captured from the active hook request), only the matching pending request is consumed.
+    ApprovalResult respond(std::string_view sessionId,
+                           std::string_view action,
+                           std::string_view reply = {},
+                           int64_t nowSec = 0,
+                           std::string_view expectedToken = {});
 
     /// Brings the terminal/IDE window hosting the agent back to the foreground.
     FocusResult focusWindow(std::string_view sessionId);
@@ -206,14 +238,30 @@ private:
     struct PendingHookRequest {
         std::string token;
         std::string sessionId;
+        std::string toolUseId;
+        std::string toolName;
+        std::string inputSummary;
         AiSession session;
+        int64_t createdAtSec = 0;
         bool decided = false;
         std::string responseJson;
         std::condition_variable cv;
         std::mutex mtx;
     };
 
-    void handleHookClient(void* pipeHandle);
+    struct HookClientSlot {
+        uint64_t id = 0;
+        uint64_t generation = 0;
+        void* pipe = nullptr;
+        std::atomic<bool> done{false};
+        std::thread thread;
+    };
+
+    void handleHookClient(HookClientSlot* slot);
+    std::string allocateHookTokenLocked();
+    void syncSessionFromPendingQueueLocked(AiSession& sess, const std::string& sid);
+    void wakePendingRequests(std::vector<std::shared_ptr<PendingHookRequest>>& reqs, std::string_view responseJson = "{}");
+    void reapFinishedHookClientsLocked();
 
     std::mutex bgMutex_;
     std::condition_variable_any bgCv_;
@@ -223,8 +271,14 @@ private:
     std::wstring hookPipeName_;
     std::function<void()> hookOnChanged_;
     std::atomic<bool> hookStop_{false};
+    std::atomic<uint64_t> hookGeneration_{0};
+    void* hookStopEvent_ = nullptr;
+    uint64_t nextHookToken_ = 0;
+    uint64_t nextHookClientId_ = 0;
     std::thread hookAcceptThread_;
-    std::unordered_map<std::string, std::shared_ptr<PendingHookRequest>> pendingHooks_;
+    std::mutex hookClientsMtx_;
+    std::vector<std::unique_ptr<HookClientSlot>> hookClients_;
+    std::unordered_map<std::string, std::vector<std::shared_ptr<PendingHookRequest>>> pendingHooks_;
     std::unordered_map<std::string, AiSession> hookSessions_;
 };
 

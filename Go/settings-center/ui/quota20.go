@@ -466,6 +466,8 @@ func (a *App) quotaSessions60(c *ui.Context, t *tokens60, x, y, w float32) float
 			title = name + " · " + proj
 		}
 		status := stateString(s, "running", "status")
+		promptKind := stateString(s, "", "promptKind")
+		pendingToken := stateString(s, "", "pendingToken")
 		tool := stateString(s, "", "currentTool")
 		prompt := stateString(s, "", "approvalPrompt")
 		feedback := stateString(s, "", "lastFeedback")
@@ -476,7 +478,17 @@ func (a *App) quotaSessions60(c *ui.Context, t *tokens60, x, y, w float32) float
 		statusCol := t.green
 		switch status {
 		case "waiting_approval":
-			statusLabel = "等待审批"
+			if promptKind == "question" {
+				statusLabel = "等待回复"
+			} else {
+				statusLabel = "等待审批"
+			}
+			statusCol = t.orange
+		case "compacting":
+			statusLabel = "压缩上下文"
+			statusCol = t.blue
+		case "stale":
+			statusLabel = "运行超时"
 			statusCol = t.orange
 		case "tool_use":
 			statusLabel = "执行工具"
@@ -496,14 +508,26 @@ func (a *App) quotaSessions60(c *ui.Context, t *tokens60, x, y, w float32) float
 			btnRight -= 8
 		}
 		if canApprove {
+			makeRespondArgs := func(act string) map[string]any {
+				m := map[string]any{"sessionId": sid, "action": act}
+				if pendingToken != "" {
+					m["pendingToken"] = pendingToken
+				}
+				return m
+			}
+			btnRight -= 66
+			Button60(c, t, "交还终端 "+title, btnRight, ry+22, 66, 32, "交还", "", 1, a.Connected, func() {
+				a.command("aiSessionRespond", makeRespondArgs("handoff"))
+			})
+			btnRight -= 8
 			btnRight -= 60
 			Button60(c, t, "拒绝 "+title, btnRight, ry+22, 60, 32, "拒绝", "", 1, a.Connected, func() {
-				a.command("aiSessionRespond", map[string]any{"sessionId": sid, "action": "reject"})
+				a.command("aiSessionRespond", makeRespondArgs("reject"))
 			})
 			btnRight -= 8
 			btnRight -= 60
 			Button60(c, t, "批准 "+title, btnRight, ry+22, 60, 32, "批准", "", 0, a.Connected, func() {
-				a.command("aiSessionRespond", map[string]any{"sessionId": sid, "action": "approve"})
+				a.command("aiSessionRespond", makeRespondArgs("approve"))
 			})
 			btnRight -= 10
 		}

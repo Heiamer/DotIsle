@@ -410,7 +410,7 @@ static Object defaults() {
         "AiQuotaSources":[],
         "CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
         "CalendarSources":[],
-        "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"allowApproval":true,"jumpToWindow":true},
+        "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
         "DesktopWidgets":[],
         "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
         "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
@@ -605,10 +605,20 @@ static ai_session::Config aiSessionConfigFrom(const Object& config) {
     cfg.claude = readBool(L"claude", true);
     cfg.codex = readBool(L"codex", true);
     cfg.gemini = readBool(L"gemini", true);
-    auto winVal = obj.TryLookup(L"activeWindowSec");
-    double winNum = (winVal && winVal.ValueType() == JsonValueType::Number && std::isfinite(winVal.GetNumber()))
-        ? winVal.GetNumber() : 600.0;
-    cfg.activeWindowSec = std::clamp<int64_t>(static_cast<int64_t>(winNum), 30, 3600);
+    auto readNum = [&](const wchar_t* k, double def) {
+        auto v = obj.TryLookup(k);
+        return (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
+    };
+    cfg.activeWindowSec = std::clamp<int64_t>(static_cast<int64_t>(readNum(L"activeWindowSec", 600.0)), 30, 3600);
+    auto hasStaleThreshold = obj.TryLookup(L"staleThresholdSec");
+    double staleDef = (hasStaleThreshold && hasStaleThreshold.ValueType() == JsonValueType::Number)
+                          ? hasStaleThreshold.GetNumber()
+                          : static_cast<double>(cfg.activeWindowSec);
+    cfg.staleThresholdSec = std::clamp<int64_t>(static_cast<int64_t>(staleDef), 30, 3600);
+    cfg.staleRetentionSec = std::max<int64_t>(
+        cfg.staleThresholdSec,
+        std::clamp<int64_t>(static_cast<int64_t>(readNum(L"staleRetentionSec", 1800.0)), 60, 7200));
+    cfg.approvalTimeoutSec = std::clamp<int64_t>(static_cast<int64_t>(readNum(L"approvalTimeoutSec", 300.0)), 5, 3600);
     cfg.allowApproval = readBool(L"allowApproval", true);
     cfg.jumpToWindow = readBool(L"jumpToWindow", true);
     return cfg;
@@ -623,6 +633,9 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
     s.SetNamedValue(L"codex", flag(cfg.codex));
     s.SetNamedValue(L"gemini", flag(cfg.gemini));
     s.SetNamedValue(L"activeWindowSec", num(static_cast<double>(cfg.activeWindowSec)));
+    s.SetNamedValue(L"staleThresholdSec", num(static_cast<double>(cfg.staleThresholdSec)));
+    s.SetNamedValue(L"staleRetentionSec", num(static_cast<double>(cfg.staleRetentionSec)));
+    s.SetNamedValue(L"approvalTimeoutSec", num(static_cast<double>(cfg.approvalTimeoutSec)));
     s.SetNamedValue(L"allowApproval", flag(cfg.allowApproval));
     s.SetNamedValue(L"jumpToWindow", flag(cfg.jumpToWindow));
 
@@ -637,6 +650,8 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
         row.SetNamedValue(L"status", str(winrt::to_hstring(item.statusText)));
         row.SetNamedValue(L"promptKind", str(winrt::to_hstring(ai_session::promptKindString(item.promptKind))));
         row.SetNamedValue(L"hookWaiting", flag(item.hookWaiting));
+        if (!item.pendingToken.empty()) row.SetNamedValue(L"pendingToken", str(winrt::to_hstring(item.pendingToken)));
+        row.SetNamedValue(L"pendingCount", num(static_cast<double>(item.pendingCount)));
         row.SetNamedValue(L"currentTool", str(winrt::to_hstring(item.currentTool)));
         row.SetNamedValue(L"approvalId", str(winrt::to_hstring(item.approvalId)));
         row.SetNamedValue(L"approvalPrompt", str(winrt::to_hstring(item.approvalPrompt)));
@@ -654,6 +669,7 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
         }
         row.SetNamedValue(L"pid", num(static_cast<double>(item.pid)));
         row.SetNamedValue(L"lastActivitySec", num(static_cast<double>(item.lastActivitySec)));
+        row.SetNamedValue(L"stale", flag(item.stale));
         bool waiting = item.status == ai_session::SessionStatus::WaitingApproval;
         if (waiting) ++pendingApprovals;
         row.SetNamedValue(L"canApprove", flag(cfg.allowApproval && waiting));
@@ -690,55 +706,85 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
     bool isQuestion = waiting && s.promptKind == ai_session::PromptKind::Question;
     if (isQuestion) next.value = L"等待回复";
     else if (waiting) next.value = L"等待审批";
+    else if (s.status == ai_session::SessionStatus::Compacting) next.value = L"上下文压缩中";
+    else if (s.status == ai_session::SessionStatus::Stale) next.value = L"运行超时";
     else if (s.status == ai_session::SessionStatus::ToolUse) next.value = L"执行工具";
     else if (s.status == ai_session::SessionStatus::Thinking) next.value = L"思考中";
     else next.value = L"运行中";
 
+    auto clipDisplay = [](const Text& rawText, size_t maxChars) -> Text {
+        auto isDisplaySpace = [](wchar_t ch) -> bool {
+            return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n' || ch == 0x00A0 || ch == 0x3000;
+        };
+        size_t b = 0;
+        while (b < rawText.size() && isDisplaySpace(rawText[b])) ++b;
+        size_t e = rawText.size();
+        while (e > b && isDisplaySpace(rawText[e - 1])) --e;
+        Text text = rawText.substr(b, e - b);
+        if (text.size() <= maxChars) return text;
+        if (maxChars <= 1) return text.substr(0, maxChars);
+        return text.substr(0, maxChars - 1) + L"…";
+    };
+
     if (isQuestion && !s.questionText.empty()) {
-        next.detail = Text(winrt::to_hstring(s.questionText));
+        next.detail = clipDisplay(Text(winrt::to_hstring(s.questionText)), 96);
     } else if (!s.approvalPrompt.empty() && waiting) {
-        next.detail = Text(winrt::to_hstring(s.approvalPrompt));
+        next.detail = clipDisplay(Text(winrt::to_hstring(s.approvalPrompt)), 96);
+    } else if (s.status == ai_session::SessionStatus::Compacting) {
+        next.detail = L"正在整理并压缩对话上下文";
+    } else if (s.status == ai_session::SessionStatus::Stale) {
+        next.detail = L"已超过 10 分钟无新事件，请检查终端是否卡住或异常退出";
     } else if (!s.currentTool.empty()) {
         next.detail = L"当前工具：" + Text(winrt::to_hstring(s.currentTool));
     } else {
         next.detail = L"AI 编码会话运行中";
     }
 
+    const bool multiQuestionOrMultiSelect =
+        (s.questions.size() > 1) || (s.questions.size() == 1 && s.questions[0].multiSelect);
+
     next.blocks.clear();
     if (isQuestion) {
-        Text qLabel = s.questionHeader.empty() ? L"提问" : Text(winrt::to_hstring(s.questionHeader));
-        Text qBody = Text(winrt::to_hstring(s.questionText.empty() ? s.approvalPrompt : s.questionText));
+        Text qLabel = s.questionHeader.empty() ? L"提问" : clipDisplay(Text(winrt::to_hstring(s.questionHeader)), 24);
+        Text qBody = clipDisplay(Text(winrt::to_hstring(s.questionText.empty() ? s.approvalPrompt : s.questionText)), 140);
         next.blocks.push_back({L"text", qBody, qLabel, 0.f});
-        const size_t previewCount = std::min<size_t>(s.options.size(), 2);
-        for (size_t i = 0; i < previewCount; ++i) {
-            Text optLine = Text(winrt::to_hstring(s.options[i].label));
-            if (!s.options[i].description.empty()) {
-                optLine += L" · " + Text(winrt::to_hstring(s.options[i].description));
+        if (multiQuestionOrMultiSelect) {
+            next.blocks.push_back({L"text", L"包含多题或多选，请交还终端完整作答", L"提示", 0.f});
+        } else {
+            const size_t previewCount = std::min<size_t>(s.options.size(), 6);
+            for (size_t i = 0; i < previewCount; ++i) {
+                Text optLine = clipDisplay(Text(winrt::to_hstring(s.options[i].label)), 32);
+                if (!s.options[i].description.empty()) {
+                    optLine += L" · " + clipDisplay(Text(winrt::to_hstring(s.options[i].description)), 48);
+                }
+                next.blocks.push_back({L"text", optLine, std::to_wstring(i + 1) + L".", 0.f});
             }
-            next.blocks.push_back({L"text", optLine, std::to_wstring(i + 1) + L".", 0.f});
         }
     } else {
         if (!s.currentTool.empty()) {
             next.blocks.push_back({L"text", L"工具：" + Text(winrt::to_hstring(s.currentTool)), L"工具", 0.f});
         }
         if (waiting && !s.approvalPrompt.empty()) {
-            next.blocks.push_back({L"text", Text(winrt::to_hstring(s.approvalPrompt)), L"待确认", 0.f});
+            next.blocks.push_back({L"text", clipDisplay(Text(winrt::to_hstring(s.approvalPrompt)), 120), L"待确认", 0.f});
         }
     }
 
+    const Text tokenSuffix = s.pendingToken.empty() ? Text{} : (L"@" + Text(winrt::to_hstring(s.pendingToken)));
     next.buttons.clear();
-    if (isQuestion && cfg.allowApproval && !s.options.empty()) {
-        // 借鉴 CodeIsland：将多选项直接映射为灵动岛底部一键回复按钮（最多 3 个选项 + 跳过）
-        const size_t maxOpts = std::min<size_t>(s.options.size(), 3);
-        for (size_t i = 0; i < maxOpts; ++i) {
-            Text lbl = Text(winrt::to_hstring(s.options[i].label));
-            if (lbl.size() > 8) lbl = lbl.substr(0, 7) + L"…";
-            next.buttons.push_back({L"opt:" + std::to_wstring(i), std::to_wstring(i + 1) + L". " + lbl, true});
+    if (isQuestion && cfg.allowApproval && !multiQuestionOrMultiSelect && !s.options.empty() && s.options.size() <= 6) {
+        // 单题单选且选项数 <= 6：在灵动岛完整呈现全部选项 + 交还终端，按钮 ID 绑定 pendingToken 防 TOCTOU
+        for (size_t i = 0; i < s.options.size(); ++i) {
+            Text lbl = clipDisplay(Text(winrt::to_hstring(s.options[i].label)), 8);
+            next.buttons.push_back({L"opt:" + std::to_wstring(i) + tokenSuffix, std::to_wstring(i + 1) + L". " + lbl, true});
         }
-        next.buttons.push_back({L"skip", L"跳过", true});
+        next.buttons.push_back({L"cancel" + tokenSuffix, L"交还终端", true});
+    } else if (isQuestion && cfg.allowApproval) {
+        next.buttons.push_back({L"cancel" + tokenSuffix, L"交还终端", true});
+        if (cfg.jumpToWindow) next.buttons.push_back({L"jump", L"跳回窗口", true});
     } else if (waiting && cfg.allowApproval) {
-        next.buttons.push_back({L"approve", L"批准", true});
-        next.buttons.push_back({L"reject", L"拒绝", true});
+        next.buttons.push_back({L"approve" + tokenSuffix, L"批准", true});
+        next.buttons.push_back({L"reject" + tokenSuffix, L"拒绝", true});
+        next.buttons.push_back({L"handoff" + tokenSuffix, L"交还终端", true});
         if (cfg.jumpToWindow) next.buttons.push_back({L"jump", L"跳回窗口", true});
     } else if (cfg.jumpToWindow) {
         next.buttons.push_back({L"jump", L"跳回窗口", true});
@@ -3244,6 +3290,24 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                     if (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
                         double clamped = std::clamp(v.GetNumber(), 30.0, 3600.0);
                         merged.SetNamedValue(k, num(clamped));
+                        if (!value.HasKey(L"staleThresholdSec")) {
+                            merged.SetNamedValue(L"staleThresholdSec", num(clamped));
+                        }
+                    }
+                } else if (k == L"staleThresholdSec") {
+                    if (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+                        double clamped = std::clamp(v.GetNumber(), 30.0, 3600.0);
+                        merged.SetNamedValue(k, num(clamped));
+                    }
+                } else if (k == L"staleRetentionSec") {
+                    if (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+                        double clamped = std::clamp(v.GetNumber(), 60.0, 7200.0);
+                        merged.SetNamedValue(k, num(clamped));
+                    }
+                } else if (k == L"approvalTimeoutSec") {
+                    if (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) {
+                        double clamped = std::clamp(v.GetNumber(), 5.0, 3600.0);
+                        merged.SetNamedValue(k, num(clamped));
                     }
                 }
             }
@@ -3264,7 +3328,8 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto sid = winrt::to_string(field(value,L"sessionId"));
             auto act = winrt::to_string(field(value,L"action"));
             auto replyText = winrt::to_string(field(value,L"reply"));
-            auto res = aiSessions.respond(sid, act, replyText, 0);
+            auto pendingTok = winrt::to_string(field(value,L"pendingToken"));
+            auto res = aiSessions.respond(sid, act, replyText, 0, pendingTok);
             if (!res.ok) {
                 response.SetNamedValue(L"success", flag(false));
                 replyMsg = res.message.empty() ? L"审批操作失败" : Text(winrt::to_hstring(res.message));
@@ -3922,23 +3987,36 @@ void Model::input() {
                 auto separator = event.id.rfind(L'/');
                 if (separator == Text::npos || separator == 0) continue;
                 auto sid = event.id.substr(0, separator);
-                auto act = event.id.substr(separator + 1);
+                auto rawAct = event.id.substr(separator + 1);
+                Text act = rawAct;
+                Text pendingTok;
+                if (auto atPos = rawAct.find(L'@'); atPos != Text::npos) {
+                    act = rawAct.substr(0, atPos);
+                    pendingTok = rawAct.substr(atPos + 1);
+                }
                 if (act == L"jump") {
                     value.SetNamedValue(L"sessionId", str(sid));
                     dispatch(L"aiSessionFocus", value, response);
                 } else {
                     value.SetNamedValue(L"sessionId", str(sid));
+                    if (!pendingTok.empty()) {
+                        value.SetNamedValue(L"pendingToken", str(pendingTok));
+                    }
                     if (act.starts_with(L"opt:")) {
                         size_t idx = 0;
                         try { idx = std::stoul(act.substr(4)); } catch (...) { idx = 0; }
                         std::wstring chosen;
                         if (auto sess = aiSessions.findSession(winrt::to_string(sid))) {
-                            if (idx < sess->options.size()) {
-                                chosen = Text(winrt::to_hstring(sess->options[idx].label));
+                            if (pendingTok.empty() || sess->pendingToken == winrt::to_string(pendingTok)) {
+                                if (idx < sess->options.size()) {
+                                    chosen = Text(winrt::to_hstring(sess->options[idx].label));
+                                }
                             }
                         }
                         value.SetNamedValue(L"action", str(L"reply"));
                         value.SetNamedValue(L"reply", str(chosen.empty() ? act : chosen));
+                    } else if (act == L"handoff" || act == L"cancel") {
+                        value.SetNamedValue(L"action", str(L"handoff"));
                     } else if (act == L"skip") {
                         value.SetNamedValue(L"action", str(L"reject"));
                         value.SetNamedValue(L"reply", str(L"skipped"));
