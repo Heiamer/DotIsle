@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
@@ -465,9 +466,33 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "unquoted_closers_and_cookie_brace",
-			input:  "password=secKV4_a}tail-KV4\npassword=secKV5_d]tail-KV5\npassword=secKV6_g)tail-KV6\nCookie: sid=secH3_sid}tail-H3; theme=darkH3",
-			leaked: []string{"secKV4_a", "tail-KV4", "secKV5_d", "tail-KV5", "secKV6_g", "tail-KV6", "secH3_sid", "tail-H3", "theme=darkH3"},
+			input:  "password=secKV4_a} tail-KV4\npassword=secKV4_b}tail-KV4b\npassword=secKV5_d] tail-KV5\npassword=secKV6_g) tail-KV6\npassword=abc} disk-brace-tail-R11\nCookie: sid=secH3_sid} tail-H3; theme=darkH3",
+			leaked: []string{"secKV4_a", "tail-KV4", "secKV4_b", "tail-KV4b", "secKV5_d", "tail-KV5", "secKV6_g", "tail-KV6", "disk-brace-tail-R11", "secH3_sid", "tail-H3", "theme=darkH3"},
 			marker: "[REDACTED]",
+		},
+		{
+			name:   "unquoted_kv_spaces_and_marker_space",
+			input:  "password=correct horse-battery-disk-R11\npassword=[REDACTED] disk-marker-space-R11\nrecovery_key=alpha beta gamma-disk-R12",
+			leaked: []string{"correct", "horse-battery-disk-R11", "disk-marker-space-R11", "alpha", "beta", "gamma-disk-R12"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "header_not_terminated_by_lowercase_word_colon",
+			input:  "Authorization: Bearer tok-auth-R11 other:disk-auth-tail-R11\nAuthorization: Bearer tok-auth-R12 other: disk-auth-space-R12\nCookie: sid=ck-R11 other:disk-cookie-tail-R11\nCookie: sid=ck-R12; foo: disk-cookie-space-R12",
+			leaked: []string{"tok-auth-R11", "disk-auth-tail-R11", "tok-auth-R12", "disk-auth-space-R12", "ck-R11", "disk-cookie-tail-R11", "ck-R12", "disk-cookie-space-R12"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "bare_unicode_long_s_auth_schemes",
+			input:  "Ba\u017fic bare-unicode-basic-B1\nDige\u017ft username=\"bare-uni-u\", response=\"bare-unicode-digest-B2\"\nToken cred_tok_12345",
+			leaked: []string{"bare-unicode-basic-B1", "bare-uni-u", "bare-unicode-digest-B2", "cred_tok_12345"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "unix_path_dotted_dir_adjacent_ratio",
+			input:  "open /home/aliceR11/archive.old 1/3",
+			leaked: []string{"aliceR11", "archive.old", "1/3"},
+			marker: "[REDACTED_PATH]",
 		},
 		{
 			name:   "folded_cookie_continuation",
@@ -537,8 +562,8 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "lowercase_compound_leading_underscore_and_apostrophe_kv",
-			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4 cred=ext_cred_5 credential=ext_credential_6 passwd=ext_passwd_7 pwd=ext_pwd_8 signature=ext_sig_9 hmac=ext_hmac_10 csrf=ext_csrf_11 xsrf=ext_xsrf_12 session_id=ext_sid_13 _password=lead_under_K1 __token=lead_under_K2 _api_key=lead_under_K3 password='it's-leak-K3'`,
-			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4", "ext_cred_5", "ext_credential_6", "ext_passwd_7", "ext_pwd_8", "ext_sig_9", "ext_hmac_10", "ext_csrf_11", "ext_xsrf_12", "ext_sid_13", "lead_under_K1", "lead_under_K2", "lead_under_K3", "s-leak-K3"},
+			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4 apikeys=pl_api_1 accesstokens=pl_acc_2 clientsecrets=pl_cs_3 privatekeys=pl_pk_4 2fa_token=twofa_secret_1 2fa_secret=twofa_secret_2 cred=ext_cred_5 credential=ext_credential_6 passwd=ext_passwd_7 pwd=ext_pwd_8 signature=ext_sig_9 hmac=ext_hmac_10 csrf=ext_csrf_11 xsrf=ext_xsrf_12 session_id=ext_sid_13 _password=lead_under_K1 __token=lead_under_K2 _api_key=lead_under_K3 password='it's-leak-K3'`,
+			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4", "pl_api_1", "pl_acc_2", "pl_cs_3", "pl_pk_4", "twofa_secret_1", "twofa_secret_2", "ext_cred_5", "ext_credential_6", "ext_passwd_7", "ext_pwd_8", "ext_sig_9", "ext_hmac_10", "ext_csrf_11", "ext_xsrf_12", "ext_sid_13", "lead_under_K1", "lead_under_K2", "lead_under_K3", "s-leak-K3"},
 			marker: "[REDACTED]",
 		},
 	}
@@ -577,10 +602,22 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustNot:  []string{"[REDACTED]"},
 		},
 		{
+			name:     "benign_metadata_keys_and_token_prose_not_redacted",
+			input:    `authMethod=oauth2 passwordPolicy=strict signatureAlgorithm=RS256 tokenType=Bearer authEnabled=true passwordLength=16 Token expired Token invalid`,
+			mustHave: []string{"authMethod=oauth2", "passwordPolicy=strict", "signatureAlgorithm=RS256", "tokenType=Bearer", "authEnabled=true", "passwordLength=16", "Token expired", "Token invalid"},
+			mustNot:  []string{"[REDACTED]"},
+		},
+		{
 			name:     "comma_separated_fields_and_diagnostics_not_swallowed",
-			input:    `password=abc,user=alice,role=admin; password=def failed to connect to server`,
-			mustHave: []string{"password=[REDACTED],user=alice,role=admin;", "password=[REDACTED] failed to connect to server"},
+			input:    `password=abc,user=alice,role=admin; password=def, status=500`,
+			mustHave: []string{"password=[REDACTED],user=alice,role=admin;", "password=[REDACTED], status=500"},
 			mustNot:  []string{"abc", "def"},
+		},
+		{
+			name:     "quoted_empty_kv_and_headers_with_paths_idempotent",
+			input:    "password=\"\",/home/alice/a.ics\n\"Cookie\": \"sid=sec-c1\", C:\\Users\\alice\\a.ics\n\"Authorization\": \"Bearer sec-a1\", C:\\Users\\alice\\b.ics",
+			mustHave: []string{`password="[REDACTED]",[REDACTED_PATH]`, `"Cookie": "[REDACTED]", [REDACTED_PATH]`, `"Authorization": "[REDACTED]", [REDACTED_PATH]`},
+			mustNot:  []string{"alice", "sec-c1", "sec-a1"},
 		},
 		{
 			name:     "prefix_bypass_preserves_next_comma_field",
@@ -590,9 +627,9 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:     "path_trailing_prose_and_na_not_swallowed",
-			input:    "open C:\\Users\\alice\\calendar.ics for import\nopen C:\\Users\\alice\\calendar.ics status N/A\nopen /home/alice/calendar.ics reason N/A\nopen /home/alice/calendar.ics retry 1/3\nopen (C:\\Users\\alice\\file (1).ics): N/A",
-			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] status N/A", "open [REDACTED_PATH] reason N/A", "open [REDACTED_PATH] retry 1/3", "open ([REDACTED_PATH]): N/A"},
-			mustNot:  []string{"alice", "calendar.ics", "file (1).ics"},
+			input:    "open C:\\Users\\alice\\calendar.ics for import\nopen C:\\Users\\alice\\calendar.ics status N/A\nopen /home/alice/calendar.ics reason N/A\nopen /home/alice/calendar.ics retry 1/3\nopen /home/alice/calendar.ics read/write\nopen (C:\\Users\\alice\\file (1).ics): N/A\nopen (path=C:\\Users\\alice\\wrapped.ics)\nopen (see /home/alice/wrapped2.ics)",
+			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] status N/A", "open [REDACTED_PATH] reason N/A", "open [REDACTED_PATH] retry 1/3", "open [REDACTED_PATH] read/write", "open ([REDACTED_PATH]): N/A", "open (path=[REDACTED_PATH])", "open (see [REDACTED_PATH])"},
+			mustNot:  []string{"alice", "calendar.ics", "file (1).ics", "wrapped.ics", "wrapped2.ics"},
 		},
 		{
 			name:     "authorization_preserves_following_header",
@@ -620,8 +657,8 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:     "multiline_kv_and_header_idempotent_after_collapse",
-			input:    "password=secret-NL1\nforged-line-kv\nCookie: sid=secret-NL2\nX-Request-Id: req-nl-cookie",
-			mustHave: []string{"password=[REDACTED] forged-line-kv", "Cookie: [REDACTED] X-Request-Id: req-nl-cookie"},
+			input:    "password=secret-NL1\nuser=alice\nCookie: sid=secret-NL2\nX-Request-Id: req-nl-cookie",
+			mustHave: []string{"password=[REDACTED] user=alice", "Cookie: [REDACTED] X-Request-Id: req-nl-cookie"},
 			mustNot:  []string{"secret-NL1", "secret-NL2"},
 		},
 		{
@@ -713,9 +750,27 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:     "apostrophe_path_and_kv_boundaries",
-			payload:  "open 'C:\\Users\\alice\\Rock' n Roll\\disk-rock-D11.ics' N/A _password=disk-under-K1 password='it's-leak-K3' publicKey=pub-keep-1",
-			mustHave: []string{"open [REDACTED_PATH] N/A", "_password=[REDACTED]", "password=[REDACTED]", "publicKey=pub-keep-1"},
+			payload:  "open 'C:\\Users\\alice\\Rock' n Roll\\disk-rock-D11.ics' N/A _password=disk-under-K1 password='it's-leak-K3' publicKey=pub-keep-1 authMethod=oauth2 passwordPolicy=strict signatureAlgorithm=RS256 Token expired",
+			mustHave: []string{"open [REDACTED_PATH] N/A", "_password=[REDACTED]", "password='[REDACTED]'", "publicKey=pub-keep-1", "authMethod=oauth2", "passwordPolicy=strict", "signatureAlgorithm=RS256", "Token expired"},
 			mustNot:  []string{"disk-rock-D11.ics", "disk-under-K1", "s-leak-K3"},
+		},
+		{
+			name:     "unquoted_kv_brace_space_and_lowercase_header_colon_disk",
+			payload:  "password=abc} disk-brace-tail-R11\npassword=correct horse-battery-disk-R11\npassword=[REDACTED] disk-marker-space-R11\nAuthorization: Bearer tok-disk-R11 other:disk-auth-tail-R11\nCookie: sid=ck-disk-R11 other:disk-cookie-tail-R11\nX-Request-Id: req-disk-R11",
+			mustHave: []string{"password=[REDACTED]", "Authorization: [REDACTED]", "Cookie: [REDACTED]", "X-Request-Id: req-disk-R11"},
+			mustNot:  []string{"disk-brace-tail-R11", "horse-battery-disk-R11", "disk-marker-space-R11", "tok-disk-R11", "disk-auth-tail-R11", "ck-disk-R11", "disk-cookie-tail-R11"},
+		},
+		{
+			name:     "path_ratio_and_2fa_keys_disk",
+			payload:  "open /home/aliceR11/archive.old 1/3\n2fa_token=disk-2fa-R11 apikeys=disk-pl-R11",
+			mustHave: []string{"[REDACTED_PATH]", "2fa_token=[REDACTED]", "apikeys=[REDACTED]"},
+			mustNot:  []string{"aliceR11", "archive.old", "1/3", "disk-2fa-R11", "disk-pl-R11"},
+		},
+		{
+			name:     "bare_unicode_auth_schemes_disk",
+			payload:  "Ba\u017fic bare-disk-basic-R11\nDige\u017ft username=\"bare-disk-u\", response=\"bare-disk-digest-R11\"",
+			mustHave: []string{"Ba\u017fic [REDACTED]", "Dige\u017ft [REDACTED]"},
+			mustNot:  []string{"bare-disk-basic-R11", "bare-disk-u", "bare-disk-digest-R11"},
 		},
 	}
 	for _, rc := range realStartAsyncCases {
@@ -815,6 +870,71 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 	}
 	if !utf8.Valid(oversizeBytes) {
 		t.Fatalf("expected truncated oversize entry to remain valid UTF-8")
+	}
+}
+
+func TestAsyncPanicSanitizationIdempotencyFuzz(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261222))
+	tokens := []string{
+		`password=""`,
+		`password="sec"`,
+		`password='it's-sec'`,
+		`password=abc} tail`,
+		`password=correct horse`,
+		`password=[REDACTED] tail`,
+		`password=[REDACTED]`,
+		`2fa_token=123456`,
+		`apikeys=k1,k2`,
+		`authMethod=oauth2`,
+		`passwordPolicy=strict`,
+		`signatureAlgorithm=RS256`,
+		`Token expired`,
+		`Token abc_123`,
+		`Ba` + "\u017f" + `ic dXNlcjpwYXNz`,
+		`Dige` + "\u017f" + `t username="u", response="r"`,
+		`Authorization: Bearer tok other:tail`,
+		`Authorization: [REDACTED] tail`,
+		`"Authorization": "Bearer tok"`,
+		`Cookie: sid=abc other:tail`,
+		`Cookie: "sid=abc"; theme=dark`,
+		`"Cookie": "sid=abc"`,
+		`X-Request-Id: req-1`,
+		`/home/alice/a.ics`,
+		`/home/alice/archive.old 1/3`,
+		`/home/alice/calendar.ics read/write`,
+		`C:\Users\alice\a.ics`,
+		`'C:\Users\alice\Rock' n Roll\a.ics'`,
+		`(path=C:\Users\alice\a.ics)`,
+		`[REDACTED_PATH]`,
+		`[REDACTED]`,
+		`,`,
+		`;`,
+		` `,
+		"\n",
+		"\r\n ",
+		`}`,
+		`)`,
+		`]`,
+		`"`,
+		`'`,
+		`user=bob`,
+		`status=500`,
+		`N/A`,
+		`https://u:p@example.com/x`,
+		strings.Repeat("a", 64),
+	}
+	for i := 0; i < 20000; i++ {
+		count := 1 + rng.Intn(8)
+		var b strings.Builder
+		for j := 0; j < count; j++ {
+			b.WriteString(tokens[rng.Intn(len(tokens))])
+		}
+		in := b.String()
+		got1 := sanitizeAsyncPanicValue(in)
+		got2 := sanitizeAsyncPanicValue(got1)
+		if got2 != got1 {
+			t.Fatalf("fuzz case %d not idempotent:\nin:  %q\n1st: %q\n2nd: %q", i, in, got1, got2)
+		}
 	}
 }
 
