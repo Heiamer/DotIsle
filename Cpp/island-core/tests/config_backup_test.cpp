@@ -753,6 +753,8 @@ int main() {
           "CustomOpPlusAssign": "accessToken += \"op-plus-assign-sec\"",
           "CustomVtSpace": "accessToken=a\u000bMARK_VT_SECRET_8",
           "CustomFfSpace": "accessToken=a\u000cMARK_FF_SECRET_9",
+          "CustomWeakBasicAuthReal": "basicAuth=b64RealBasicCred99",
+          "CustomWeakUserSessReal": "userSession=sess_real_secret",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
@@ -794,7 +796,9 @@ int main() {
           {"id":"l24","text":"accessTokenV2=clip-ver-tok-v2; passwordhash=clip-unsep-pwdhash"},
           {"id":"l25","text":"accessToken ||= \"clip-or-assign\"; accessToken += \"clip-plus-assign\""},
           {"id":"l26","text":"accessToken=a\u000bCLIP_VT_SECRET"},
-          {"id":"l27","text":"accessToken=a\u000cCLIP_FF_SECRET"}
+          {"id":"l27","text":"accessToken=a\u000cCLIP_FF_SECRET"},
+          {"id":"l28","text":"basicAuth=clipRealBasicCred88"},
+          {"id":"l29","text":"userSession=clip_sess_real_secret"}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
@@ -863,6 +867,8 @@ int main() {
         "op-plus-assign-sec",
         "MARK_VT_SECRET_8",
         "MARK_FF_SECRET_9",
+        "b64RealBasicCred99",
+        "sess_real_secret",
         "clip-camel-apikey-123",
         "clip-camel-privkey-222",
         "clip-camel-userpwd-333",
@@ -880,6 +886,8 @@ int main() {
         "clip-plus-assign",
         "CLIP_VT_SECRET",
         "CLIP_FF_SECRET",
+        "clipRealBasicCred88",
+        "clip_sess_real_secret",
         "should-be-stripped-by-key-name",
         "hyphen-auth-tok-888",
         "dot-hyphen-secret",
@@ -936,7 +944,9 @@ int main() {
               exp.json.find("\"l24\"") == std::string::npos &&
               exp.json.find("\"l25\"") == std::string::npos &&
               exp.json.find("\"l26\"") == std::string::npos &&
-              exp.json.find("\"l27\"") == std::string::npos,
+              exp.json.find("\"l27\"") == std::string::npos &&
+              exp.json.find("\"l28\"") == std::string::npos &&
+              exp.json.find("\"l29\"") == std::string::npos,
           "12. sensitive clipboard entries dropped completely");
     fs::remove_all(dir);
   }
