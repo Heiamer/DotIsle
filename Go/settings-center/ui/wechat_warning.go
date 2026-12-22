@@ -54,6 +54,11 @@ func (a *App) openWechatWarning() {
 			}
 			w.armed = true
 		})
+	}, func(any) {
+		if a.wechatWarning == w {
+			a.cancelWechatWarning()
+		}
+		a.pushToast("启动确认倒计时时发生内部异常，请重试。")
 	})
 }
 

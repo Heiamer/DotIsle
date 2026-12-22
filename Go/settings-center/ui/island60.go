@@ -589,6 +589,8 @@ func (a *App) requestIslandPreview60(c *ui.Context) {
 		})
 	}, func(any) {
 		state.pending = false
+		state.mode, state.key = mode, key
+		state.at = time.Now()
 		state.err = "生成灵动岛预览时发生内部异常"
 	})
 }
@@ -866,6 +868,10 @@ func (a *App) applyIsland60() {
 	a.startAsync(func() {
 		failures, applied := a.sendIslandApply60(updates, quotaSettings, sendQuota, preFailures)
 		a.applyAsync(func() { a.finishIslandApply60(failures, applied, d, localErr) })
+	}, func(any) {
+		failures := append([]string{}, preFailures...)
+		failures = append(failures, "应用设置时发生内部异常")
+		a.finishIslandApply60(failures, nil, d, localErr)
 	})
 }
 

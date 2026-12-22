@@ -462,6 +462,11 @@ func (a *App) readMail(entry *mailAccountState, message mailbox.Message) {
 				}
 			}
 		})
+	}, func(any) {
+		if (!a.mailOpen && !m.inlineRead) || !m.acceptsRead(read) {
+			return
+		}
+		read.status = "读取邮件时发生内部异常，请刷新收件箱后重试。"
 	})
 }
 
@@ -504,6 +509,9 @@ func (a *App) toggleMailSeen(entry *mailAccountState, uid uint32, seen bool) {
 				a.pushToast("已标记为未读")
 			}
 		})
+	}, func(any) {
+		applyLocal(seen)
+		a.pushToast("更新已读状态时发生内部异常，已恢复原状态。")
 	})
 }
 
@@ -540,5 +548,8 @@ func (a *App) toggleMailFlagged(entry *mailAccountState, uid uint32, flagged boo
 				a.pushToast("已取消星标")
 			}
 		})
+	}, func(any) {
+		applyLocal(!flagged)
+		a.pushToast("更新星标状态时发生内部异常，已恢复原状态。")
 	})
 }

@@ -20,14 +20,16 @@ const (
 var (
 	asyncPanicLogMu sync.Mutex
 
-	rePanicURLCreds    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s@:]+):([^/\s@]+)@`)
-	rePanicBearer      = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{4,}`)
-	rePanicKVSecret    = regexp.MustCompile(`(?i)\b(access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|authorization|password|passwd|secret|token|apikey|pwd|auth)\s*([:=])\s*([^\s,;'"&}\]]+)`)
-	rePanicTokenPrefix = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{8,})\b`)
-	rePanicWinPath     = regexp.MustCompile(`[A-Za-z]:[\\/][^\s'"` + "`" + `,;)\]}]+`)
-	rePanicUNCPath     = regexp.MustCompile(`\\\\[^\s\\'"` + "`" + `]+\\[^\s'"` + "`" + `,;)\]}]+`)
-	rePanicUnixPath    = regexp.MustCompile(`/(?:Users|home|tmp|var|etc|root|private)/[^\s'"` + "`" + `,;)\]}]+`)
-	rePanicHomeDir     = regexp.MustCompile(`(?i)(?:[A-Za-z]:[\\/]Users[\\/][^\\/\s]+|/(?:Users|home)/[^/\s]+)`)
+	rePanicURLCreds     = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s@:]+):([^/\s@]+)@`)
+	rePanicAuthHeader   = regexp.MustCompile(`(?i)(["']?\b(?:proxy-)?authorization\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:\S+\s+)?[^\s,;'"&}\]]+)`)
+	rePanicCookieHeader = regexp.MustCompile(`(?i)(["']?\b(?:set-)?cookie\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s}"']+(?:;\s*[^\s}"']+)*)`)
+	rePanicAuthScheme   = regexp.MustCompile(`(?i)\b(Bearer|Basic|Digest|Token)\s+[A-Za-z0-9._~+/=-]{4,}`)
+	rePanicKVSecret     = regexp.MustCompile(`(?i)(["']?\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|csrf[_-]?token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-session-token|password|passwd|secret|token|apikey|pwd|auth|credential|credentials|session[_-]?id)\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"&}\[\]]+)`)
+	rePanicTokenPrefix  = regexp.MustCompile(`\b(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}|AKIA[0-9A-Z]{16}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{8,})\b`)
+	rePanicWinPath      = regexp.MustCompile(`(^|[\s(=,'"` + "`" + `])[A-Za-z]:[\\/][^\s'"` + "`" + `,;)\]}]+`)
+	rePanicUNCPath      = regexp.MustCompile(`\\\\[^\s\\'"` + "`" + `]+\\[^\s'"` + "`" + `,;)\]}]+`)
+	rePanicUnixPath     = regexp.MustCompile(`/(?:Users|home|tmp|var|etc|root|private)/[^\s'"` + "`" + `,;)\]}]+`)
+	rePanicHomeDir      = regexp.MustCompile(`(?i)(?:[A-Za-z]:[\\/]Users[\\/][^\\/\s]+|/(?:Users|home)/[^/\s]+)`)
 )
 
 // sanitizeAsyncPanicValue removes sensitive tokens, credentials, local paths, and
@@ -42,10 +44,12 @@ func sanitizeAsyncPanicValue(r any) string {
 	}, raw)
 	raw = strings.Join(strings.Fields(raw), " ")
 	raw = rePanicURLCreds.ReplaceAllString(raw, "${1}[REDACTED]@")
-	raw = rePanicBearer.ReplaceAllString(raw, "Bearer [REDACTED]")
-	raw = rePanicKVSecret.ReplaceAllString(raw, "${1}${2}[REDACTED]")
+	raw = rePanicAuthHeader.ReplaceAllString(raw, "${1}[REDACTED]")
+	raw = rePanicCookieHeader.ReplaceAllString(raw, "${1}[REDACTED]")
+	raw = rePanicAuthScheme.ReplaceAllString(raw, "${1} [REDACTED]")
+	raw = rePanicKVSecret.ReplaceAllString(raw, "${1}[REDACTED]")
 	raw = rePanicTokenPrefix.ReplaceAllString(raw, "[REDACTED]")
-	raw = rePanicWinPath.ReplaceAllString(raw, "[REDACTED_PATH]")
+	raw = rePanicWinPath.ReplaceAllString(raw, "${1}[REDACTED_PATH]")
 	raw = rePanicUNCPath.ReplaceAllString(raw, "[REDACTED_PATH]")
 	raw = rePanicUnixPath.ReplaceAllString(raw, "[REDACTED_PATH]")
 
