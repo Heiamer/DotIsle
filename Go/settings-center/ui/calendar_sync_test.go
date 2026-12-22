@@ -511,6 +511,24 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			leaked: []string{"alice", "Bob's", "Folder", "q-R5.ics", "archive.old", "private folder", "s-R5.ics", "s-R6.ics", "dotisle", "bracket-secret-R7.ics"},
 			marker: "[REDACTED_PATH]",
 		},
+		{
+			name:   "authorization_opaque_after_param_scheme",
+			input:  "Authorization: Hawk opaque-hawk-R14\nAuthorization: MAC opaque-mac-R15\nAuthorization: Digest opaque-digest-R16",
+			leaked: []string{"opaque-hawk-R14", "opaque-mac-R15", "opaque-digest-R16"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "cookie_quoted_with_attached_tail",
+			input:  `Cookie: "sid=quoted-H10"extra-H11; theme=mixed-H12`,
+			leaked: []string{"quoted-H10", "extra-H11", "theme=mixed-H12"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "lowercase_compound_sensitive_keys",
+			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4`,
+			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4"},
+			marker: "[REDACTED]",
+		},
 	}
 	for _, tc := range adversarialCases {
 		got := sanitizeAsyncPanicValue(tc.input)
@@ -593,6 +611,24 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			input:    "open C:\\Users\\alice\\archive.old private folder\\s-R5.ics for import\nopen 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics' for preview",
 			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] for preview"},
 			mustNot:  []string{"alice", "archive.old", "private folder", "s-R5.ics", "Bob's", "q-R5.ics"},
+		},
+		{
+			name:     "authorization_base64_padding_preserves_trailing",
+			input:    "Authorization: Basic YWJjZGU= trailing-visible\nAuthorization: Custom YWJjZGU= trailing-custom",
+			mustHave: []string{"Authorization: [REDACTED] trailing-visible", "Authorization: [REDACTED] trailing-custom"},
+			mustNot:  []string{"YWJjZGU="},
+		},
+		{
+			name:     "multiline_kv_and_cookie_idempotent_after_collapse",
+			input:    "password=secret-NL1\nforged-line-kv\nCookie: sid=secret-NL2\nforged-line-cookie",
+			mustHave: []string{"password=[REDACTED] forged-line-kv", "Cookie: [REDACTED] forged-line-cookie"},
+			mustNot:  []string{"secret-NL1", "secret-NL2"},
+		},
+		{
+			name:     "path_extension_comma_preserves_trailing",
+			input:    `open C:\Users\alice\calendar.ics, retrying`,
+			mustHave: []string{"open [REDACTED_PATH], retrying"},
+			mustNot:  []string{"alice", "calendar.ics"},
 		},
 	}
 	for _, tc := range preserveCases {
@@ -711,6 +747,24 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 	}
 	if _, err := os.Stat(logPath + ".1"); err != nil {
 		t.Fatalf("expected rotated backup log %q to exist: %v", logPath+".1", err)
+	}
+
+	// 单条超限写入：即使单条记录超过 maxBytes，落盘文件仍严格 <= maxBytes 且保持合法 UTF-8
+	oversizePath := filepath.Join(t.TempDir(), "logs", "oversize.log")
+	oversizeEntry := "[2026-12-21T00:00:00Z] async panic: " + strings.Repeat("中", 80) + "\n"
+	const tinyLimit int64 = 64
+	if err := appendBoundedAsyncPanicLog(oversizePath, oversizeEntry, tinyLimit); err != nil {
+		t.Fatalf("appendBoundedAsyncPanicLog(oversize) failed: %v", err)
+	}
+	oversizeBytes, err := os.ReadFile(oversizePath)
+	if err != nil {
+		t.Fatalf("failed to read oversize log: %v", err)
+	}
+	if int64(len(oversizeBytes)) > tinyLimit {
+		t.Fatalf("expected single oversize entry to be truncated to <= %d bytes, got %d", tinyLimit, len(oversizeBytes))
+	}
+	if !utf8.Valid(oversizeBytes) {
+		t.Fatalf("expected truncated oversize entry to remain valid UTF-8")
 	}
 }
 
