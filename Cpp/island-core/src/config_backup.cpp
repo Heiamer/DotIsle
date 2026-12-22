@@ -2057,6 +2057,12 @@ bool isSensitiveValueString(std::string_view value) {
       pos += hdr.size();
     }
   }
+  auto isDlpSpace = [](char c) -> bool {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+  };
+  auto isQuoteChar = [](char c) -> bool {
+    return c == '"' || c == '\'' || c == '`';
+  };
   for (const std::string_view scheme : {"bearer ", "basic "}) {
     std::size_t pos = 0;
     while ((pos = lower.find(scheme, pos)) != std::string::npos) {
@@ -2067,8 +2073,7 @@ bool isSensitiveValueString(std::string_view value) {
           ++j;
         }
         std::size_t tokLen = 0;
-        while (j + tokLen < value.size() &&
-               !std::isspace(static_cast<unsigned char>(value[j + tokLen]))) {
+        while (j + tokLen < value.size() && !isDlpSpace(value[j + tokLen])) {
           ++tokLen;
         }
         if (tokLen >= 4) {
@@ -2166,72 +2171,89 @@ bool isSensitiveValueString(std::string_view value) {
     }
     return false;
   };
-  auto isSensitiveAssignIdent = [&](std::string_view ident) -> bool {
-    if (ident.empty())
-      return false;
-    const auto words = splitIdentWords(ident);
-    if (words.empty())
-      return false;
-    std::string norm = toLowerAscii(ident);
-    for (char &c : norm) {
-      if (c == '-' || c == '.') {
-        c = '_';
+  auto isVersionWord = [](std::string_view w) -> bool {
+    if (w.size() >= 2 && w[0] == 'v') {
+      for (std::size_t i = 1; i < w.size(); ++i) {
+        if (w[i] < '0' || w[i] > '9')
+          return false;
+      }
+      return true;
+    }
+    if (w.size() >= 4 && w[0] == 'v' && w[1] == 'e' && w[2] == 'r') {
+      for (std::size_t i = 3; i < w.size(); ++i) {
+        if (w[i] < '0' || w[i] > '9')
+          return false;
+      }
+      return true;
+    }
+    return false;
+  };
+  auto isValueSuffixWord = [&](std::string_view raw,
+                               std::string_view base) -> bool {
+    return raw == "b64" || raw == "base64" ||
+           inList(base, {"value", "val", "str", "string", "text", "data",
+                         "raw", "plain", "plaintext", "body", "payload",
+                         "content", "blob", "bytes", "hash", "digest",
+                         "encoded", "hex", "header", "param"});
+  };
+  auto isUnseparatedSensitiveCompound = [&](std::string_view raw) -> bool {
+    static constexpr std::string_view kRoots[] = {
+        "password",      "passwd",        "passphrase",  "secret",
+        "token",         "apikey",        "privatekey",  "accesskey",
+        "signingkey",    "encryptionkey", "credential",  "cookie",
+        "bearer",        "oauth",         "jwt",         "csrf",
+        "authorization", "session",       "auth",        "pass",
+        "pwd"};
+    for (const auto root : kRoots) {
+      if (raw.size() > root.size() && raw.starts_with(root)) {
+        const std::string_view rest = raw.substr(root.size());
+        if (isValueSuffixWord(rest, stripTrailingDigits(rest))) {
+          return true;
+        }
       }
     }
-    while (!norm.empty() && norm.front() == '_') {
-      norm.erase(norm.begin());
-    }
-    while (!norm.empty() && norm.back() == '_') {
-      norm.pop_back();
-    }
-    const std::string_view sv(norm);
-    static constexpr std::string_view kExact[] = {
-        "password",            "passwd",        "pwd",          "secret",
-        "token",               "apikey",        "api_key",      "api_secret",
-        "app_secret",          "app_key",       "access_key",   "access_token",
-        "accesstoken",         "refresh_token", "refreshtoken", "id_token",
-        "idtoken",             "auth_token",    "authtoken",    "client_secret",
-        "clientsecret",        "private_key",   "privatekey",   "private_token",
-        "privatetoken",        "auth_code",     "authcode",     "authorization",
-        "proxy_authorization", "session",       "session_id",   "sessionid",
-        "session_token",       "sessiontoken",  "jsessionid",   "sid",
-        "cf_clearance",        "csrf",          "csrftoken",    "csrf_token",
-        "passphrase",          "bearer",        "bearer_token", "bearertoken",
-        "cookie",              "cookies",       "set_cookie",   "secret_key",
-        "secretkey",           "signing_key",   "signingkey",   "signing_secret",
-        "signingsecret",       "master_key",    "masterkey",    "encryption_key",
-        "encryptionkey",       "webhook_secret","webhooksecret","credential",
-        "credentials",         "jwt",           "oauth",        "oauth_token",
-        "oauthtoken",          "pat",           "auth"};
-    for (const auto e : kExact) {
-      if (sv == e)
-        return true;
-    }
-
-    const std::size_t n = words.size();
-    std::vector<std::string_view> baseWords;
-    baseWords.reserve(n);
-    for (const auto &w : words) {
-      baseWords.push_back(stripTrailingDigits(w));
-    }
+    return false;
+  };
+  auto isSensitiveCoreWords = [&](const std::vector<std::string> &rawWords,
+                                  const std::vector<std::string_view> &baseWords,
+                                  std::size_t n, bool allowValueRoot) -> bool {
+    if (n == 0)
+      return false;
     const std::string_view last = baseWords[n - 1];
-    const std::string_view rawLast = words[n - 1];
+    const std::string_view rawLast = rawWords[n - 1];
 
-    // Rule 1: Sensitive terminal word (with metric-prefix guard on "token").
+    // Exact single-word roots (e.g. bare auth, session, pat; also authValue/sessionValue after suffix strip).
+    if (n == 1 && inList(last, {"auth", "session", "pat"})) {
+      return true;
+    }
+
+    // "pass" root only when carrying a value/hash suffix (e.g. passHash, userPassHash, dbPassValue).
+    if (allowValueRoot && last == "pass") {
+      return true;
+    }
+
+    // Rule 1: Sensitive terminal word (with metric/count-prefix guard on "token").
     if (inList(last, {"password", "passwd", "pwd", "passphrase", "secret",
                       "credential", "credentials", "apikey", "privatekey",
                       "authcode", "sessionid", "jsessionid", "csrftoken",
                       "clientsecret", "accesstoken", "refreshtoken",
                       "authtoken", "sessiontoken", "bearertoken", "idtoken",
                       "oauthtoken", "authorization", "cookie", "cookies",
-                      "bearer", "jwt", "oauth", "csrf", "sid"})) {
+                      "bearer", "jwt", "oauth", "csrf", "sid", "secretkey",
+                      "signingkey", "signingsecret", "masterkey",
+                      "encryptionkey", "webhooksecret", "privatetoken"})) {
       return true;
     }
     if (last == "token") {
-      if (n == 2 &&
-          inList(baseWords[0], {"max", "min", "total", "num", "avg"})) {
+      if (n >= 2 &&
+          inList(baseWords[n - 2],
+                 {"max", "min", "total", "num", "avg", "count", "limit",
+                  "budget", "window", "size", "length", "len"})) {
         return false;
       }
+      return true;
+    }
+    if (isUnseparatedSensitiveCompound(rawLast)) {
       return true;
     }
 
@@ -2249,29 +2271,7 @@ bool isSensitiveValueString(std::string_view value) {
       }
     }
 
-    // Rule 3: Strong sensitive root + value-carrying suffix (e.g. secretValue, tokenValue, passwordHash, authHeader).
-    const bool isValueSuffix =
-        rawLast == "b64" || rawLast == "base64" ||
-        inList(last, {"value", "val", "str", "string", "text", "data", "raw",
-                      "plain", "plaintext", "body", "payload", "content",
-                      "blob", "bytes", "hash", "digest", "encoded", "hex",
-                      "header", "param"});
-    if (n >= 2 && isValueSuffix) {
-      for (std::size_t j = 0; j + 1 < n; ++j) {
-        if (inList(baseWords[j],
-                   {"secret", "password", "passwd", "pwd", "passphrase",
-                    "token", "credential", "credentials", "apikey",
-                    "privatekey", "cookie", "bearer", "oauth", "jwt", "csrf",
-                    "authorization"})) {
-          return true;
-        }
-      }
-      if (last == "header" && baseWords[n - 2] == "auth") {
-        return true;
-      }
-    }
-
-    // Rule 4: Sensitive "*Code", "*Id", "*Auth", "*Session" compounds.
+    // Rule 3: Sensitive "*Code", "*Id", "cf_clearance" compounds (tightened to avoid credentialId/basicAuth/userSession FPs).
     if (n >= 2) {
       const std::string_view prev = baseWords[n - 2];
       if (last == "code") {
@@ -2280,16 +2280,51 @@ bool isSensitiveValueString(std::string_view value) {
           return true;
         }
       } else if (last == "id") {
-        if (inList(prev, {"session", "jsession", "credential"})) {
+        if (inList(prev, {"session", "jsession"})) {
           return true;
         }
-      } else if (last == "auth") {
-        return !inList(prev, {"use", "enable", "require", "need", "has", "is",
-                              "no", "skip", "disable", "allow", "force",
-                              "auto"});
-      } else if (last == "session") {
-        return !inList(prev, {"use", "enable", "has", "is", "no", "new",
-                              "active", "current", "last", "max", "min"});
+      } else if (last == "clearance") {
+        if (prev == "cf") {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  auto isSensitiveAssignIdent = [&](std::string_view ident) -> bool {
+    if (ident.empty())
+      return false;
+    const auto words = splitIdentWords(ident);
+    if (words.empty())
+      return false;
+    std::size_t n = words.size();
+    std::vector<std::string_view> baseWords;
+    baseWords.reserve(n);
+    for (const auto &w : words) {
+      baseWords.push_back(stripTrailingDigits(w));
+    }
+
+    // Strip trailing version words (e.g. accessTokenV2, refreshToken_v2, apiKeyV2, secretValueV2).
+    while (n >= 2 && isVersionWord(words[n - 1])) {
+      --n;
+    }
+
+    if (isSensitiveCoreWords(words, baseWords, n, false)) {
+      return true;
+    }
+
+    // Value-carrying suffix: strip suffix (and any version word before it) and reuse core sensitive-root rules.
+    if (n >= 2 && isValueSuffixWord(words[n - 1], baseWords[n - 1])) {
+      const std::string_view suffixBase = baseWords[n - 1];
+      std::size_t m = n - 1;
+      while (m >= 2 && isVersionWord(words[m - 1])) {
+        --m;
+      }
+      if (isSensitiveCoreWords(words, baseWords, m, true)) {
+        return true;
+      }
+      if (suffixBase == "header" && m >= 1 && baseWords[m - 1] == "auth") {
+        return true;
       }
     }
     return false;
@@ -2307,14 +2342,25 @@ bool isSensitiveValueString(std::string_view value) {
       assignEnd = i + 2;
     }
     std::size_t endIdent = i;
+    if (value[i] == '=') {
+      if (endIdent >= 2 &&
+          ((value[endIdent - 1] == '|' && value[endIdent - 2] == '|') ||
+           (value[endIdent - 1] == '?' && value[endIdent - 2] == '?') ||
+           (value[endIdent - 1] == '&' && value[endIdent - 2] == '&'))) {
+        endIdent -= 2;
+      } else if (endIdent >= 1 && value[endIdent - 1] == '+') {
+        --endIdent;
+      }
+    }
     while (endIdent > 0 && (value[endIdent - 1] == ' ' ||
                             value[endIdent - 1] == '\t')) {
       --endIdent;
     }
-    if (endIdent > 0 &&
-        (value[endIdent - 1] == '"' || value[endIdent - 1] == '\'' ||
-         value[endIdent - 1] == '`')) {
+    if (endIdent > 0 && isQuoteChar(value[endIdent - 1])) {
       --endIdent;
+      while (endIdent > 0 && value[endIdent - 1] == '\\') {
+        --endIdent;
+      }
     }
     std::size_t startIdent = endIdent;
     while (startIdent > 0 && isAssignIdentChar(value[startIdent - 1])) {
@@ -2331,22 +2377,68 @@ bool isSensitiveValueString(std::string_view value) {
       if (vPos >= value.size()) {
         continue;
       }
+      std::size_t bsCount = 0;
+      while (vPos + bsCount < value.size() && value[vPos + bsCount] == '\\') {
+        ++bsCount;
+      }
       std::size_t vLen = 0;
-      if (value[vPos] == '"' || value[vPos] == '\'' || value[vPos] == '`') {
-        const char quote = value[vPos];
-        ++vPos;
-        while (vPos + vLen < value.size() && value[vPos + vLen] != quote &&
-               value[vPos + vLen] != '\r' && value[vPos + vLen] != '\n') {
+      if (vPos + bsCount < value.size() &&
+          isQuoteChar(value[vPos + bsCount])) {
+        const char quote = value[vPos + bsCount];
+        std::size_t p = vPos + bsCount + 1;
+        while (p < value.size() && value[p] != '\r' && value[p] != '\n') {
+          if (quote == '`' && bsCount == 0) {
+            if (value[p] == '`') {
+              break;
+            }
+            ++p;
+            ++vLen;
+            continue;
+          }
+          if (value[p] == '\\') {
+            std::size_t k = 0;
+            while (p + k < value.size() && value[p + k] == '\\') {
+              ++k;
+            }
+            if (p + k < value.size() && value[p + k] == quote) {
+              if (bsCount == 0) {
+                if (k % 2 == 1) {
+                  p += k + 1;
+                  vLen += k / 2 + 1;
+                  continue;
+                }
+                vLen += k / 2;
+                break;
+              }
+              if (k <= bsCount) {
+                break;
+              }
+              p += k + 1;
+              ++vLen;
+              continue;
+            }
+            if (bsCount == 0 && p + 1 < value.size()) {
+              p += 2;
+              ++vLen;
+            } else {
+              p += k;
+              vLen += k;
+            }
+            continue;
+          }
+          if (value[p] == quote) {
+            break;
+          }
+          ++p;
           ++vLen;
         }
       } else {
-        while (vPos + vLen < value.size() &&
-               !std::isspace(static_cast<unsigned char>(value[vPos + vLen])) &&
-               value[vPos + vLen] != '"' && value[vPos + vLen] != '\'' &&
-               value[vPos + vLen] != '`' && value[vPos + vLen] != '&' &&
-               value[vPos + vLen] != ';' && value[vPos + vLen] != ',' &&
-               value[vPos + vLen] != '}' && value[vPos + vLen] != ']' &&
-               value[vPos + vLen] != ')') {
+        while (vPos + vLen < value.size()) {
+          const char c = value[vPos + vLen];
+          if (isDlpSpace(c) || isQuoteChar(c) || c == '&' || c == ';' ||
+              c == ',' || c == '}' || c == ']' || c == ')') {
+            break;
+          }
           ++vLen;
         }
       }

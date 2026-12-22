@@ -495,60 +495,107 @@ func stripTrailingDigits(w string) string {
 	return w[:end]
 }
 
-func isSensitiveAssignIdent(ident string) bool {
-	if ident == "" {
+func isDlpSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+func isQuoteByte(c byte) bool {
+	return c == '"' || c == '\'' || c == '`'
+}
+
+func isVersionWord(w string) bool {
+	if len(w) >= 2 && w[0] == 'v' {
+		for i := 1; i < len(w); i++ {
+			if w[i] < '0' || w[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if len(w) >= 4 && w[0] == 'v' && w[1] == 'e' && w[2] == 'r' {
+		for i := 3; i < len(w); i++ {
+			if w[i] < '0' || w[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isValueSuffixWord(raw, base string) bool {
+	if raw == "b64" || raw == "base64" {
+		return true
+	}
+	switch base {
+	case "value", "val", "str", "string", "text", "data", "raw",
+		"plain", "plaintext", "body", "payload", "content", "blob",
+		"bytes", "hash", "digest", "encoded", "hex", "header", "param":
+		return true
+	}
+	return false
+}
+
+func isUnseparatedSensitiveCompound(raw string) bool {
+	for _, root := range []string{
+		"password", "passwd", "passphrase", "secret", "token",
+		"apikey", "privatekey", "accesskey", "signingkey", "encryptionkey",
+		"credential", "cookie", "bearer", "oauth", "jwt", "csrf",
+		"authorization", "session", "auth", "pass", "pwd",
+	} {
+		if len(raw) > len(root) && strings.HasPrefix(raw, root) {
+			rest := raw[len(root):]
+			if isValueSuffixWord(rest, stripTrailingDigits(rest)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) bool {
+	n := len(baseWords)
+	if n == 0 {
 		return false
 	}
-	words := splitIdentWords(ident)
-	if len(words) == 0 {
-		return false
+	last := baseWords[n-1]
+	rawLast := rawWords[n-1]
+
+	// Exact single-word roots (e.g. bare auth, session, pat; also authValue/sessionValue after suffix strip).
+	if n == 1 {
+		switch last {
+		case "auth", "session", "pat":
+			return true
+		}
 	}
-	norm := strings.ToLower(ident)
-	norm = strings.ReplaceAll(norm, "-", "_")
-	norm = strings.ReplaceAll(norm, ".", "_")
-	norm = strings.Trim(norm, "_")
-	switch norm {
-	case "password", "passwd", "pwd", "secret", "token", "apikey", "api_key",
-		"api_secret", "app_secret", "app_key", "access_key", "access_token",
-		"accesstoken", "refresh_token", "refreshtoken", "id_token", "idtoken",
-		"auth_token", "authtoken", "client_secret", "clientsecret",
-		"private_key", "privatekey", "private_token", "privatetoken",
-		"auth_code", "authcode", "authorization", "proxy_authorization",
-		"session", "session_id", "sessionid", "session_token", "sessiontoken",
-		"jsessionid", "sid", "cf_clearance", "csrf", "csrftoken", "csrf_token",
-		"passphrase", "bearer", "bearer_token", "bearertoken", "cookie",
-		"cookies", "set_cookie", "secret_key", "secretkey", "signing_key",
-		"signingkey", "signing_secret", "signingsecret", "master_key",
-		"masterkey", "encryption_key", "encryptionkey", "webhook_secret",
-		"webhooksecret", "credential", "credentials", "jwt", "oauth",
-		"oauth_token", "oauthtoken", "pat", "auth":
+
+	// "pass" root only when carrying a value/hash suffix (e.g. passHash, userPassHash, dbPassValue).
+	if allowValueRoot && last == "pass" {
 		return true
 	}
 
-	n := len(words)
-	baseWords := make([]string, n)
-	for i, w := range words {
-		baseWords[i] = stripTrailingDigits(w)
-	}
-	last := baseWords[n-1]
-	rawLast := words[n-1]
-
-	// Rule 1: Sensitive terminal word (with metric-prefix guard on "token").
+	// Rule 1: Sensitive terminal word (with metric/count-prefix guard on "token").
 	switch last {
 	case "password", "passwd", "pwd", "passphrase", "secret",
 		"credential", "credentials", "apikey", "privatekey", "authcode",
 		"sessionid", "jsessionid", "csrftoken", "clientsecret",
 		"accesstoken", "refreshtoken", "authtoken", "sessiontoken",
 		"bearertoken", "idtoken", "oauthtoken", "authorization",
-		"cookie", "cookies", "bearer", "jwt", "oauth", "csrf", "sid":
+		"cookie", "cookies", "bearer", "jwt", "oauth", "csrf", "sid",
+		"secretkey", "signingkey", "signingsecret", "masterkey",
+		"encryptionkey", "webhooksecret", "privatetoken":
 		return true
 	case "token":
-		if n == 2 {
-			switch baseWords[0] {
-			case "max", "min", "total", "num", "avg":
+		if n >= 2 {
+			switch baseWords[n-2] {
+			case "max", "min", "total", "num", "avg", "count",
+				"limit", "budget", "window", "size", "length", "len":
 				return false
 			}
 		}
+		return true
+	}
+	if isUnseparatedSensitiveCompound(rawLast) {
 		return true
 	}
 
@@ -566,31 +613,7 @@ func isSensitiveAssignIdent(ident string) bool {
 		}
 	}
 
-	// Rule 3: Strong sensitive root + value-carrying suffix (e.g. secretValue, tokenValue, passwordHash, authHeader).
-	isValueSuffix := rawLast == "b64" || rawLast == "base64"
-	if !isValueSuffix {
-		switch last {
-		case "value", "val", "str", "string", "text", "data", "raw",
-			"plain", "plaintext", "body", "payload", "content", "blob",
-			"bytes", "hash", "digest", "encoded", "hex", "header", "param":
-			isValueSuffix = true
-		}
-	}
-	if n >= 2 && isValueSuffix {
-		for i := 0; i < n-1; i++ {
-			switch baseWords[i] {
-			case "secret", "password", "passwd", "pwd", "passphrase",
-				"token", "credential", "credentials", "apikey", "privatekey",
-				"cookie", "bearer", "oauth", "jwt", "csrf", "authorization":
-				return true
-			}
-		}
-		if last == "header" && baseWords[n-2] == "auth" {
-			return true
-		}
-	}
-
-	// Rule 4: Sensitive "*Code", "*Id", "*Auth", "*Session" compounds.
+	// Rule 3: Sensitive "*Code", "*Id", "cf_clearance" compounds (tightened to avoid credentialId/basicAuth/userSession FPs).
 	if n >= 2 {
 		prev := baseWords[n-2]
 		switch last {
@@ -601,25 +624,55 @@ func isSensitiveAssignIdent(ident string) bool {
 			}
 		case "id":
 			switch prev {
-			case "session", "jsession", "credential":
+			case "session", "jsession":
 				return true
 			}
-		case "auth":
-			switch prev {
-			case "use", "enable", "require", "need", "has", "is", "no",
-				"skip", "disable", "allow", "force", "auto":
-				return false
-			default:
+		case "clearance":
+			if prev == "cf" {
 				return true
 			}
-		case "session":
-			switch prev {
-			case "use", "enable", "has", "is", "no", "new", "active",
-				"current", "last", "max", "min":
-				return false
-			default:
-				return true
-			}
+		}
+	}
+	return false
+}
+
+func isSensitiveAssignIdent(ident string) bool {
+	if ident == "" {
+		return false
+	}
+	words := splitIdentWords(ident)
+	if len(words) == 0 {
+		return false
+	}
+	n := len(words)
+	baseWords := make([]string, n)
+	for i, w := range words {
+		baseWords[i] = stripTrailingDigits(w)
+	}
+
+	// Strip trailing version words (e.g. accessTokenV2, refreshToken_v2, apiKeyV2, secretValueV2).
+	for n >= 2 && isVersionWord(words[n-1]) {
+		n--
+	}
+
+	if isSensitiveCoreWords(words[:n], baseWords[:n], false) {
+		return true
+	}
+
+	// Value-carrying suffix: strip suffix (and any version word before it) and reuse core sensitive-root rules.
+	// Covers apiKeyHash, apiKeyValue, privateKeyValue, authValue, sessionValue, passHash, etc.
+	// Naturally respects metric/policy guards (maxTokenValue, tokenCountValue, totalTokenValue, cookiePolicyValue -> false).
+	if n >= 2 && isValueSuffixWord(words[n-1], baseWords[n-1]) {
+		suffixBase := baseWords[n-1]
+		m := n - 1
+		for m >= 2 && isVersionWord(words[m-1]) {
+			m--
+		}
+		if isSensitiveCoreWords(words[:m], baseWords[:m], true) {
+			return true
+		}
+		if suffixBase == "header" && m >= 1 && baseWords[m-1] == "auth" {
+			return true
 		}
 	}
 	return false
@@ -722,7 +775,7 @@ func IsSensitiveValueString(value string) bool {
 
 	// 5. Key=Value / Key:Value / ENV_VAR=Value / camelCase credential assignments anywhere in string
 	// Scans original-case value to preserve camelCase / PascalCase word boundaries.
-	// Supports '=', ':', ':=', optional quotes around key/value, and '-', '_', '.' separators.
+	// Supports '=', ':', ':=', '||=', '+=', '??=', '&&=', optional/escaped quotes around key/value, and '-', '_', '.' separators.
 	for i := 0; i < len(value); i++ {
 		if value[i] != '=' && value[i] != ':' {
 			continue
@@ -735,11 +788,23 @@ func IsSensitiveValueString(value string) bool {
 			assignEnd = i + 2
 		}
 		endIdent := i
+		if value[i] == '=' {
+			if endIdent >= 2 && ((value[endIdent-1] == '|' && value[endIdent-2] == '|') ||
+				(value[endIdent-1] == '?' && value[endIdent-2] == '?') ||
+				(value[endIdent-1] == '&' && value[endIdent-2] == '&')) {
+				endIdent -= 2
+			} else if endIdent >= 1 && value[endIdent-1] == '+' {
+				endIdent--
+			}
+		}
 		for endIdent > 0 && (value[endIdent-1] == ' ' || value[endIdent-1] == '\t') {
 			endIdent--
 		}
-		if endIdent > 0 && (value[endIdent-1] == '"' || value[endIdent-1] == '\'' || value[endIdent-1] == '`') {
+		if endIdent > 0 && isQuoteByte(value[endIdent-1]) {
 			endIdent--
+			for endIdent > 0 && value[endIdent-1] == '\\' {
+				endIdent--
+			}
 		}
 		startIdent := endIdent
 		for startIdent > 0 && isAssignIdentByte(value[startIdent-1]) {
@@ -754,17 +819,64 @@ func IsSensitiveValueString(value string) bool {
 			if vPos >= len(value) {
 				continue
 			}
+			bsCount := 0
+			for vPos+bsCount < len(value) && value[vPos+bsCount] == '\\' {
+				bsCount++
+			}
 			vLen := 0
-			if value[vPos] == '"' || value[vPos] == '\'' || value[vPos] == '`' {
-				quote := value[vPos]
-				vPos++
-				for vPos+vLen < len(value) && value[vPos+vLen] != quote && value[vPos+vLen] != '\r' && value[vPos+vLen] != '\n' {
+			if vPos+bsCount < len(value) && isQuoteByte(value[vPos+bsCount]) {
+				quote := value[vPos+bsCount]
+				p := vPos + bsCount + 1
+				for p < len(value) && value[p] != '\r' && value[p] != '\n' {
+					if quote == '`' && bsCount == 0 {
+						if value[p] == '`' {
+							break
+						}
+						p++
+						vLen++
+						continue
+					}
+					if value[p] == '\\' {
+						k := 0
+						for p+k < len(value) && value[p+k] == '\\' {
+							k++
+						}
+						if p+k < len(value) && value[p+k] == quote {
+							if bsCount == 0 {
+								if k%2 == 1 {
+									p += k + 1
+									vLen += k/2 + 1
+									continue
+								}
+								vLen += k / 2
+								break
+							}
+							if k <= bsCount {
+								break
+							}
+							p += k + 1
+							vLen++
+							continue
+						}
+						if bsCount == 0 && p+1 < len(value) {
+							p += 2
+							vLen++
+						} else {
+							p += k
+							vLen += k
+						}
+						continue
+					}
+					if value[p] == quote {
+						break
+					}
+					p++
 					vLen++
 				}
 			} else {
 				for vPos+vLen < len(value) {
 					c := value[vPos+vLen]
-					if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'' || c == '`' || c == '&' || c == ';' || c == ',' || c == '}' || c == ']' || c == ')' {
+					if isDlpSpaceByte(c) || isQuoteByte(c) || c == '&' || c == ';' || c == ',' || c == '}' || c == ']' || c == ')' {
 						break
 					}
 					vLen++
