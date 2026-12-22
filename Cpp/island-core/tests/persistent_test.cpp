@@ -1,5 +1,6 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
+#include "../src/notification_text.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -196,8 +197,92 @@ int main() {
         CHECK(!hasRemoved, "13. mic and pin widgets stripped by clamp()");
     }
 
+    // 验收 14：Toast 通知文本安全净化与 XML 解析（防便携版收到换行/控制字符/超长 Toast 时崩溃）
+    {
+        // 14.1 多行 Toast（\r\n / \n）折叠为单空格并修剪首尾空白
+        CHECK(island::sanitizeToastText(L"  第一行\r\n第二行\n第三行  ", 160) == L"第一行 第二行 第三行",
+              "14.1 multiline CRLF/LF collapses to single space and trims");
+
+        // 14.2 制表符、连续空白与 ASCII 控制字符（< 0x20 与 0x7F）处理
+        std::wstring ctrlInput = L"\t\x01Hello\t\t\x07\x1F   World\x7F\r\n\t";
+        ctrlInput.push_back(L'\0');
+        ctrlInput += L"!";
+        CHECK(island::sanitizeToastText(ctrlInput, 160) == L"Hello World !",
+              "14.2 tabs collapse and ASCII control chars (<0x20, 0x7F, NUL) are stripped");
+
+        // 14.3 超过 160 字符安全截断（不抛异常、不残留尾随空格）
+        std::wstring longText(220, L'A');
+        auto truncated = island::sanitizeToastText(longText, 160);
+        CHECK(truncated.size() == 160 && truncated == std::wstring(160, L'A'),
+              "14.3 >160 chars safely truncated to 160");
+        CHECK(island::sanitizeToastText(L"hello   world", 6) == L"hello",
+              "14.3 truncation does not leave trailing space");
+
+        // 14.4 UTF-16 代理对边界截断保护（emoji U+1F600 = 0xD83D 0xDE00）
+        const wchar_t hi = static_cast<wchar_t>(0xD83D);
+        const wchar_t lo = static_cast<wchar_t>(0xDE00);
+        std::wstring boundarySplit(159, L'x');
+        boundarySplit.push_back(hi);
+        boundarySplit.push_back(lo);
+        auto safeSplit = island::sanitizeToastText(boundarySplit, 160);
+        CHECK(safeSplit.size() == 159 && safeSplit == std::wstring(159, L'x'),
+              "14.4 UTF-16 surrogate pair straddling limit 159/160 is not split");
+
+        std::wstring boundaryFit(158, L'x');
+        boundaryFit.push_back(hi);
+        boundaryFit.push_back(lo);
+        boundaryFit += L"tail";
+        auto safeFit = island::sanitizeToastText(boundaryFit, 160);
+        CHECK(safeFit.size() == 160 && safeFit[158] == hi && safeFit[159] == lo,
+              "14.4 UTF-16 surrogate pair fitting within 160 is preserved intact");
+
+        // 孤立代理码元被过滤
+        std::wstring loneSurrogates;
+        loneSurrogates.push_back(L'A');
+        loneSurrogates.push_back(hi);
+        loneSurrogates.push_back(L'B');
+        loneSurrogates.push_back(lo);
+        loneSurrogates.push_back(L'C');
+        CHECK(island::sanitizeToastText(loneSurrogates, 160) == L"ABC",
+              "14.4 lone high/low UTF-16 surrogates are stripped");
+
+        // 14.5 空文本、纯空白/控制字符与 maxChars == 0
+        CHECK(island::sanitizeToastText(L"", 160).empty(), "14.5 empty input returns empty");
+        CHECK(island::sanitizeToastText(L"   \r\n\t\x01\x7F  ", 160).empty(),
+              "14.5 whitespace and control-only input returns empty");
+        CHECK(island::sanitizeToastText(L"non-empty", 0).empty(), "14.5 maxChars=0 returns empty");
+
+        // 14.6 恶意与边界 XML <text> 节点解析
+        std::wstring dirtyXml =
+            L"<toast><visual><binding template=\"ToastGeneric\">"
+            L"<textBox id=\"reply\">ignored</textBox>"
+            L"<text/>"
+            L"<text>   \r\n\t\x01  </text>"
+            L"<text id=\"1\">Line1\r\nLine2\t&amp;lt;tag&gt;</text>"
+            L"<text>" + std::wstring(200, L'B') + L"</text>"
+            L"<text>Third &quot;quoted&quot; &apos;ok&apos;</text>"
+            L"<text>Fourth ignored</text>"
+            L"</binding></visual></toast>";
+        auto nodes = island::extractToastTextNodes(dirtyXml, 160);
+        CHECK(nodes.size() == 3, "14.6 extracts at most 3 non-empty <text> nodes");
+        if (nodes.size() == 3) {
+            CHECK(nodes[0] == L"Line1 Line2 &lt;tag>",
+                  "14.6 decodes XML entities without double-decoding and collapses multiline");
+            CHECK(nodes[1].size() == 160 && nodes[1] == std::wstring(160, L'B'),
+                  "14.6 truncates oversized <text> node to 160 without throwing");
+            CHECK(nodes[2] == L"Third \"quoted\" 'ok'",
+                  "14.6 decodes quot and apos entities");
+        }
+
+        // 未闭合 <text>、缺失 <toast> 根节点均安全返回
+        CHECK(island::extractToastTextNodes(L"<toast><text>unterminated", 160).empty(),
+              "14.6 unterminated <text> returns empty safely");
+        CHECK(island::extractToastTextNodes(L"<nottoast><text>ignored</text></nottoast>", 160).empty(),
+              "14.6 missing <toast> root returns empty safely");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 13 DotIsle persistent mode acceptance checks passed.");
+        std::puts("[PASS] All 14 DotIsle persistent & toast sanitization acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);

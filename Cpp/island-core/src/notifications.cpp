@@ -1,4 +1,5 @@
 #include "notifications.h"
+#include "notification_text.h"
 #include <atomic>
 #include <map>
 #include <regex>
@@ -320,40 +321,14 @@ static std::string wideToUtf8Local(std::wstring_view src) {
     return out;
 }
 
-static std::wstring decodeXmlEntities(std::wstring s) {
-    auto replaceAll = [&](std::wstring_view from, std::wstring_view to) {
-        size_t pos = 0;
-        while ((pos = s.find(from, pos)) != std::wstring::npos) {
-            s.replace(pos, from.size(), to);
-            pos += to.size();
-        }
-    };
-    replaceAll(L"&amp;", L"&");
-    replaceAll(L"&lt;", L"<");
-    replaceAll(L"&gt;", L">");
-    replaceAll(L"&quot;", L"\"");
-    replaceAll(L"&apos;", L"'");
-    return s;
-}
-
-static std::vector<std::wstring> extractToastTextNodes(const std::wstring& xml) {
-    std::vector<std::wstring> out;
-    if (xml.find(L"<toast") == std::wstring::npos) return out;
-    size_t pos = 0;
-    while (out.size() < 3) {
-        size_t open = xml.find(L"<text", pos);
-        if (open == std::wstring::npos) break;
-        size_t gt = xml.find(L'>', open);
-        if (gt == std::wstring::npos) break;
-        if (gt > open && xml[gt - 1] == L'/') { pos = gt + 1; continue; }
-        size_t close = xml.find(L"</text>", gt + 1);
-        if (close == std::wstring::npos) break;
-        auto piece = clean(decodeXmlEntities(xml.substr(gt + 1, close - (gt + 1))), 160);
-        if (!piece.empty()) out.push_back(std::move(piece));
-        pos = close + 7;
-    }
-    return out;
-}
+template <typename Fn>
+struct ScopeGuard {
+    Fn fn;
+    explicit ScopeGuard(Fn f) : fn(std::move(f)) {}
+    ScopeGuard(const ScopeGuard&) = delete;
+    ScopeGuard& operator=(const ScopeGuard&) = delete;
+    ~ScopeGuard() { fn(); }
+};
 
 static ULONGLONG fileWriteStamp(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -416,10 +391,15 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
     CopyFileW((dbSrc + L"-shm").c_str(), (tmpDb + L"-shm").c_str(), FALSE);
 
     void* db = nullptr;
+    ScopeGuard closeDb([&]() {
+        if (db) {
+            pClose(db);
+            db = nullptr;
+        }
+    });
     constexpr int kReadOnly = 0x00000001;
     std::string tmpUtf8 = wideToUtf8Local(tmpDb);
     if (pOpen(tmpUtf8.c_str(), &db, kReadOnly, nullptr) != 0 || !db) {
-        if (db) pClose(db);
         return listener->wpnActive;
     }
 
@@ -428,18 +408,28 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
 
     if (!listener->wpnSeeded) {
         void* stmt = nullptr;
+        ScopeGuard finStmt([&]() {
+            if (stmt) {
+                pFin(stmt);
+                stmt = nullptr;
+            }
+        });
         if (pPrep(db, "SELECT IFNULL(MAX(ArrivalTime), 0) FROM Notification", -1, &stmt, nullptr) == 0 && stmt) {
             if (pStep(stmt) == 100) {
                 listener->wpnLastArrival = pInt64(stmt, 0);
             }
-            pFin(stmt);
         }
         listener->wpnSeeded = true;
-        pClose(db);
         return true;
     }
 
     void* stmt = nullptr;
+    ScopeGuard finStmt([&]() {
+        if (stmt) {
+            pFin(stmt);
+            stmt = nullptr;
+        }
+    });
     const char* sql =
         "SELECT n.ArrivalTime, h.PrimaryId, CAST(n.Payload AS TEXT) "
         "FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId "
@@ -455,9 +445,10 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
             int payLen = pBytes(stmt, 2);
             if (!pidRaw || !payRaw || pidLen <= 0 || payLen <= 0) continue;
 
-            std::wstring source = clean(utf8ToWideLocal(pidRaw, pidLen), 300);
+            std::wstring source = sanitizeToastText(utf8ToWideLocal(pidRaw, pidLen), 300);
+            if (source.empty()) continue;
             std::wstring payload = utf8ToWideLocal(payRaw, payLen);
-            auto texts = extractToastTextNodes(payload);
+            auto texts = extractToastTextNodes(payload, 160);
             if (texts.empty()) continue;
 
             auto imPlat = im::identifyPlatform(source, texts[0]);
@@ -497,14 +488,12 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
                 card.card = Card::notice;
                 card.id = source;
                 card.title = label;
-                card.detail = clean(summary, 160);
+                card.detail = sanitizeToastText(summary, 160);
                 card.value = otp;
                 queue.push_back(std::move(card));
             }
         }
-        pFin(stmt);
     }
-    pClose(db);
     return true;
 }
 
@@ -587,7 +576,15 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 return;
             }
             if (st != UserNotificationListenerAccessStatus::Allowed) {
-                if (listener && listener->pollWpnDatabaseFallback(config, now, queue, imSignals)) {
+                bool wpnOk = false;
+                if (listener) {
+                    try {
+                        wpnOk = listener->pollWpnDatabaseFallback(config, now, queue, imSignals);
+                    } catch (...) {
+                        wpnOk = false;
+                    }
+                }
+                if (wpnOk) {
                     access = L"wpn_db";
                     message = L"便携版已启用本地通知库 + 任务栏实时监听";
                     retry = now + 1500;
@@ -684,7 +681,15 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
             listener->requesting = nullptr;
             listener->source = nullptr;
         }
-        if (listener && listener->pollWpnDatabaseFallback(config, now, queue, imSignals)) {
+        bool wpnOk = false;
+        if (listener) {
+            try {
+                wpnOk = listener->pollWpnDatabaseFallback(config, now, queue, imSignals);
+            } catch (...) {
+                wpnOk = false;
+            }
+        }
+        if (wpnOk) {
             access = L"wpn_db";
             message = L"便携版已启用本地通知库 + 任务栏实时监听";
             retry = now + 1500;
