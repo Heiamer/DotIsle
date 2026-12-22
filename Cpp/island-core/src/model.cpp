@@ -4285,6 +4285,21 @@ void Model::tick() {
         track(L"notice",notice);
         changed = true;
     }
+    while (!notifications.activatedImPlatforms.empty()) {
+        auto plat = notifications.activatedImPlatforms.front();
+        notifications.activatedImPlatforms.pop_front();
+        if (imAggregator.markPlatformRead(plat) > 0) {
+            changed = true;
+        }
+        if (noticeKind == L"notice" && noticeUntil) {
+            const std::wstring prefix = L"im:" + std::wstring(im::platformKey(plat)) + L":";
+            if (notice.id.starts_with(prefix)) {
+                noticeUntil = 0;
+                noticeKind.clear();
+                changed = true;
+            }
+        }
+    }
     while (!notifications.imSignals.empty()) {
         auto ev = std::move(notifications.imSignals.front());
         notifications.imSignals.pop_front();

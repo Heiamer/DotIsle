@@ -623,6 +623,56 @@ ImPlatform parsePlatformKey(std::wstring_view key) noexcept {
     return ImPlatform::Unknown;
 }
 
+bool platformUsesTaskbarFlash(ImPlatform platform) noexcept {
+    switch (platform) {
+        case ImPlatform::WeChat:
+        case ImPlatform::DingTalk:
+        case ImPlatform::Feishu:
+        case ImPlatform::WeCom:
+            return true;
+        case ImPlatform::QQ:
+        case ImPlatform::Telegram:
+        case ImPlatform::Discord:
+        case ImPlatform::Unknown:
+        default:
+            return false;
+    }
+}
+
+bool isFlashMainFrameWindow(ImPlatform platform, std::wstring_view className, uint32_t style, uint32_t exStyle, bool hasOwner) noexcept {
+    constexpr uint32_t kWsChild = 0x40000000u;
+    constexpr uint32_t kWsCaption = 0x00C00000u;
+    constexpr uint32_t kWsSysMenu = 0x00080000u;
+    constexpr uint32_t kWsThickFrame = 0x00040000u;
+    constexpr uint32_t kWsMinimizeBox = 0x00020000u;
+    constexpr uint32_t kWsExToolWindow = 0x00000080u;
+    constexpr uint32_t kWsExNoActivate = 0x08000000u;
+
+    if (hasOwner || (style & kWsChild) != 0 || (exStyle & (kWsExToolWindow | kWsExNoActivate)) != 0) {
+        return false;
+    }
+    const uint32_t frameMask = kWsSysMenu | kWsMinimizeBox;
+    const uint32_t resizableMask = kWsCaption | kWsThickFrame | kWsMinimizeBox;
+    const bool isQtOrChrome = className.starts_with(L"Qt") || className == L"Chrome_WidgetWin_1";
+    const bool framed = ((style & frameMask) == frameMask) ||
+                        (isQtOrChrome && ((style & resizableMask) == resizableMask));
+
+    switch (platform) {
+        case ImPlatform::WeCom:
+            return className == L"WeWorkWindow";
+        case ImPlatform::Feishu:
+            return className == L"Chrome_WidgetWin_1" && framed;
+        case ImPlatform::DingTalk:
+            return (className == L"StandardFrame_DingTalk" ||
+                    (className.starts_with(L"Qt") && className.ends_with(L"QWindowIcon"))) && framed;
+        case ImPlatform::WeChat:
+            return (className == L"WeChatMainWndForPC" ||
+                    (className.starts_with(L"Qt") && className.ends_with(L"QWindowIcon"))) && framed;
+        default:
+            return false;
+    }
+}
+
 std::wstring_view uiaStatusKey(UiaStatus status) noexcept {
     switch (status) {
         case UiaStatus::Ok: return L"ok";
@@ -1278,7 +1328,10 @@ std::vector<ActiveImWindow> defaultActiveWindowScanner(const ImConfig& cfg) {
     EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
         auto* c = reinterpret_cast<ScanCtx*>(lp);
         if (!IsWindowVisible(hwnd) || IsHungAppWindow(hwnd)) return TRUE;
-        if ((GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return TRUE;
+        const bool hasOwner = GetWindow(hwnd, GW_OWNER) != nullptr;
+        const uint32_t style = static_cast<uint32_t>(GetWindowLongW(hwnd, GWL_STYLE));
+        const uint32_t exStyle = static_cast<uint32_t>(GetWindowLongW(hwnd, GWL_EXSTYLE));
+        if (hasOwner || (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return TRUE;
         const bool minimized = IsIconic(hwnd) != FALSE;
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
@@ -1291,9 +1344,13 @@ std::vector<ActiveImWindow> defaultActiveWindowScanner(const ImConfig& cfg) {
         CloseHandle(proc);
         if (!ok || len == 0) return TRUE;
         ImPlatform plat = identifyPlatform(std::wstring_view(path, len));
-        if (plat == ImPlatform::Unknown || !c->cfg.isPlatformEnabled(plat)) return TRUE;
-        // 非微信平台最小化时跳过；微信 4.x 最小化到任务栏仍可采会话基线
-        if (minimized && plat != ImPlatform::WeChat) return TRUE;
+        // 仅微信使用后台 UIA 主动会话轮询（具备 4.x 会话树与未读基线校验）；
+        // QQ/Telegram/Discord 严格走 Windows 系统通知通道，钉钉/飞书/企微走主窗口任务栏闪烁通道，避免误扫悬浮窗/辅助窗口
+        if (plat != ImPlatform::WeChat || !c->cfg.isPlatformEnabled(plat)) return TRUE;
+        wchar_t clsBuf[128]{};
+        int clsLen = GetClassNameW(hwnd, clsBuf, ARRAYSIZE(clsBuf));
+        std::wstring_view cls(clsBuf, clsLen > 0 ? static_cast<size_t>(clsLen) : 0u);
+        if (!isFlashMainFrameWindow(plat, cls, style, exStyle, hasOwner)) return TRUE;
         if (!minimized) {
             RECT wr{};
             if (!GetWindowRect(hwnd, &wr) || (wr.right - wr.left) < 200 || (wr.bottom - wr.top) < 200) return TRUE;
@@ -2977,6 +3034,26 @@ bool ImAggregator::markRead(std::wstring_view conversationId) {
     conv->fallbackFlashCount = 0;
     resetConversationDedupBaselineLocked(conv->platform, conv->id, conv->sessionKey, conv->sender);
     return true;
+}
+
+size_t ImAggregator::markPlatformRead(ImPlatform platform) {
+    if (platform == ImPlatform::Unknown) return 0;
+    std::lock_guard<std::mutex> lock(mu_);
+    size_t cleared = 0;
+    for (auto& conv : conversations_) {
+        if (conv.platform != platform) continue;
+        if (conv.unreadCount > 0 || conv.pendingFlashVerification || conv.fallbackFlashCount > 0) {
+            ++cleared;
+        }
+        conv.unreadCount = 0;
+        conv.lastObservedUiaUnread = 0;
+        conv.pendingLocalUnread = 0;
+        conv.fallbackFlashCount = 0;
+        conv.pendingFlashVerification = false;
+        conv.pendingFlashGenerations.clear();
+        resetConversationDedupBaselineLocked(conv.platform, conv.id, conv.sessionKey, conv.sender);
+    }
+    return cleared;
 }
 
 bool ImAggregator::dismiss(std::wstring_view conversationId) {
