@@ -4,9 +4,7 @@ package ui
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime/debug"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -126,13 +124,15 @@ type App struct {
 	reminderFields      [4]leafEditField
 
 	// Open color picker dialog and the toast message (fresh for a few seconds).
-	picker         *pickerState
-	toast          string
-	toastAt        time.Time
-	onCommand      func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
-	onRequest      func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
-	frameNow       time.Time
-	contentMounted bool
+	picker          *pickerState
+	toast           string
+	toastAt         time.Time
+	onCommand       func(name string, value any)                         // 仅用于无窗口单元测试拦截设置变更指令
+	onRequest       func(name string, value any) (map[string]any, error) // 单元测试模拟原生应答
+	onApplyAsync    func(fn func())                                      // 仅用于无窗口单元测试同步/自定义派发 UI 回调
+	onAsyncPanicLog func(summary string)                                 // 可选自定义 panic 日志注入（便于测试隔离与断言）
+	frameNow        time.Time
+	contentMounted  bool
 
 	// Dialog switches owned by the page layer.
 	showQuickReminder   bool
@@ -216,25 +216,20 @@ func logPanic(r any) {
 	}
 }
 
-// formatAsyncPanicSummary formats a recovered async goroutine panic with a bounded stack summary.
-func formatAsyncPanicSummary(r any, stack []byte) string {
-	lines := strings.Split(strings.TrimSpace(string(stack)), "\n")
-	const maxLines = 12
-	if len(lines) > maxLines {
-		lines = append(lines[:maxLines], "... (truncated)")
-	}
-	return fmt.Sprintf("[%s] async panic: %v\n%s\n", time.Now().Format(time.RFC3339), r, strings.Join(lines, "\n"))
-}
-
-// logAsyncPanic writes a recovered background goroutine panic with stack summary to the temp dir.
-func logAsyncPanic(r any, stack []byte) {
+// logAsyncPanic records a sanitized recovered background goroutine panic either
+// via the injected logger or into the app's user-isolated, size-bounded log file.
+func (a *App) logAsyncPanic(r any, stack []byte) {
 	msg := formatAsyncPanicSummary(r, stack)
-	traceEvent("async panic: %v", r)
-	path := filepath.Join(os.TempDir(), "async-panic.txt")
-	if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-		_, _ = f.WriteString(msg)
-		_ = f.Close()
+	if a != nil && a.onAsyncPanicLog != nil {
+		a.onAsyncPanicLog(msg)
+		return
 	}
+	traceEvent("async panic: %s", sanitizeAsyncPanicValue(r))
+	dataDir := ""
+	if a != nil {
+		dataDir = a.Data
+	}
+	_ = appendBoundedAsyncPanicLog(asyncPanicLogPath(dataDir), msg, asyncPanicLogMaxBytes)
 }
 
 // applyPendingPage routes the island's pendingPage request, exactly like
@@ -410,13 +405,49 @@ func (a *App) Refresh() {
 
 // applyAsync completes a request on the UI thread even if the window was released.
 func (a *App) applyAsync(fn func()) {
+	if fn == nil {
+		return
+	}
+	if a.onApplyAsync != nil {
+		a.onApplyAsync(func() {
+			fn()
+			a.Refresh()
+		})
+		return
+	}
 	mygo.RunOnMain(func() {
 		fn()
 		a.Refresh()
 	})
 }
 
-func (a *App) startAsync(fn func()) {
+func (a *App) dispatchAsyncPanic(r any, callbacks []func(any)) {
+	hasCallback := false
+	for _, cb := range callbacks {
+		if cb != nil {
+			hasCallback = true
+			break
+		}
+	}
+	if !hasCallback {
+		if a.Win == nil && a.onApplyAsync == nil {
+			return
+		}
+		a.applyAsync(func() {
+			a.pushToast("后台任务发生异常，已自动恢复")
+		})
+		return
+	}
+	a.applyAsync(func() {
+		for _, cb := range callbacks {
+			if cb != nil {
+				cb(r)
+			}
+		}
+	})
+}
+
+func (a *App) startAsync(fn func(), onPanic ...func(any)) {
 	if fn == nil {
 		return
 	}
@@ -425,7 +456,8 @@ func (a *App) startAsync(fn func()) {
 		defer a.asyncRequests.Add(-1)
 		defer func() {
 			if r := recover(); r != nil {
-				logAsyncPanic(r, debug.Stack())
+				a.logAsyncPanic(r, debug.Stack())
+				a.dispatchAsyncPanic(r, onPanic)
 			}
 		}()
 		fn()

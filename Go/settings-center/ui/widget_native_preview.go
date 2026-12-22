@@ -108,6 +108,8 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 			}
 			state.previews[key] = result
 		})
+	}, func(any) {
+		state.pending = false
 	})
 	return example
 }

@@ -98,6 +98,9 @@ func (a *App) setLocalLyricFolders(folders []string) {
 				a.savePrefs()
 			}
 		})
+	}, func(any) {
+		a.localFoldersPending = false
+		a.pushToast("保存本地歌词目录时发生内部异常，请重试")
 	})
 }
 

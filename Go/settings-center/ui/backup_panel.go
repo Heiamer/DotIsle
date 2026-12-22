@@ -175,6 +175,12 @@ func (a *App) runBackupIPC(cmd string, payload map[string]any, onDone func(reply
 			onDone(reply, err)
 			a.Refresh()
 		})
+	}, func(any) {
+		a.backup.busy = false
+		a.backup.statusError = true
+		a.backup.statusText = "备份操作发生内部异常，请重试"
+		a.backup.statusDetail = ""
+		a.pushToast(a.backup.statusText)
 	})
 }
 

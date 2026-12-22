@@ -33,6 +33,9 @@ func (a *App) choosePluginFolder() {
 			a.pluginImporting = false
 			a.applyCommandReply("pluginInstall", reply, err)
 		})
+	}, func(any) {
+		a.pluginImporting = false
+		a.pushToast("安装插件时发生内部异常，请重试")
 	})
 }
 

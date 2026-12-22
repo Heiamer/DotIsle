@@ -70,6 +70,8 @@ func (a *App) drawProgressPreview(c *ui.Context, p *Palette, x, y, w float32, th
 				state.key, state.bitmap = key, bitmap
 				state.retry = time.Now().Add(3 * time.Second)
 			})
+		}, func(any) {
+			state.loading = false
 		})
 	}
 	Label(c, label, x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)

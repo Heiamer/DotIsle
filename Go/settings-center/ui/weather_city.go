@@ -135,6 +135,9 @@ func (a *App) saveCityPrompt() {
 	a.startAsync(func() {
 		reply, err := island.Request("update", map[string]any{"key": "WeatherCity", "value": city})
 		a.applyAsync(func() { a.applyCitySaveReply(draft, reply, err) })
+	}, func(any) {
+		draft.saving = false
+		draft.error = "保存城市时发生内部异常，请重试。"
 	})
 }
 
