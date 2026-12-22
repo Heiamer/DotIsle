@@ -1,5 +1,6 @@
 #pragma once
 #include "store.h"
+#include "devices_scheduler.h"
 #include <map>
 
 namespace island {
@@ -24,9 +25,12 @@ struct DeviceWatch {
     bool active() const { return listener!=nullptr; }
     DeviceQueue queue;
 private:
+    void dispatchDue(ULONGLONG now);
     struct Listener;
     std::unique_ptr<Listener> listener;
-    ULONGLONG due = 0;
+    device_hotplug::HotplugScheduler scheduler;
+    device_hotplug::AsyncScanRunner<Devices> runner;
+    ULONGLONG backoffUntil = 0;
 };
 Activity deviceCard(DeviceKind kind,View label,bool connected);
 DeviceKind previewKind(View key);
