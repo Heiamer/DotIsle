@@ -47,6 +47,8 @@ var (
 		"cookies":       {},
 		"credential":    {},
 		"credentials":   {},
+		"cred":          {},
+		"creds":         {},
 		"sessionid":     {},
 		"jwt":           {},
 		"bearer":        {},
@@ -55,6 +57,8 @@ var (
 		"apikey":        {},
 		"csrf":          {},
 		"xsrf":          {},
+		"signature":     {},
+		"hmac":          {},
 		"accesstoken":   {},
 		"refreshtoken":  {},
 		"authtoken":     {},
@@ -92,10 +96,6 @@ var (
 		"ntlm":      {},
 		"apikey":    {},
 		"bot":       {},
-		"hmac":      {},
-		"hoba":      {},
-		"mutual":    {},
-		"vapid":     {},
 		"dpop":      {},
 		"ssws":      {},
 		"jwt":       {},
@@ -108,6 +108,10 @@ var (
 		"aws4-hmac-sha256": {},
 		"hawk":             {},
 		"mac":              {},
+		"hoba":             {},
+		"mutual":           {},
+		"vapid":            {},
+		"hmac":             {},
 		"signature":        {},
 		"scram-sha-256":    {},
 		"scram-sha-1":      {},
@@ -393,7 +397,13 @@ func hasPathStartAt(s string, pos int) bool {
 }
 
 func isNextFieldOrPathStart(s string, pos int) bool {
-	return hasFieldStart(s, pos) || hasURLStart(s, pos) || hasPathStartAt(s, pos)
+	if hasFieldStart(s, pos) || hasURLStart(s, pos) || hasPathStartAt(s, pos) {
+		return true
+	}
+	if pos+1 < len(s) && (s[pos] == '(' || s[pos] == '[' || s[pos] == '{') {
+		return hasPathStartAt(s, pos+1)
+	}
+	return false
 }
 
 // scanQuotedValueEnd scans a quoted value starting at s[start] in O(n) time, supporting:
@@ -810,6 +820,9 @@ func scanAuthHeaderValueEnd(s string, start int) int {
 	// RFC 7235 auth schemes (e.g. `Authorization: Custom supersecret-private-R5`):
 	// redact the scheme + credential token while preserving trailing visible text.
 	if isScheme && !hasURLStart(s, j) && !hasPathStartAt(s, j) {
+		if qEnd, ok := scanQuotedValueEnd(s, j); ok {
+			return qEnd
+		}
 		for j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' {
 			j++
 		}
@@ -1104,8 +1117,14 @@ func redactPaths(s string) string {
 			writeStart -= len(pathMarker)
 		}
 
-		openedBracket := pathStart > 0 && s[pathStart-1] == '[' && !strings.HasPrefix(s[pathStart:], pathMarker)
-		end := scanUnquotedPathEnd(s, pathStart, openedBracket)
+		var openDelim byte
+		if pathStart > 0 && !strings.HasPrefix(s[pathStart:], pathMarker) {
+			switch s[pathStart-1] {
+			case '[', '(', '{':
+				openDelim = s[pathStart-1]
+			}
+		}
+		end := scanUnquotedPathEnd(s, pathStart, openDelim)
 		b.WriteString(s[pos:writeStart])
 		b.WriteString(pathMarker)
 		pos = end
@@ -1113,15 +1132,24 @@ func redactPaths(s string) string {
 	return b.String()
 }
 
-func scanUnquotedPathEnd(s string, start int, openedBracket bool) int {
+func scanUnquotedPathEnd(s string, start int, openDelim byte) int {
 	n := len(s)
 	// Single-pass O(n) scan: track a tentative candidateEnd after a plausible
 	// file extension, resetting it whenever a path separator ('\' or '/') appears
 	// later in the same segment (e.g. `archive.old private folder\s-R5.ics`), so
 	// dots in directory names never truncate the path while trailing prose after
 	// the final file extension (e.g. `calendar.ics for import`) is preserved.
+	var closeDelim byte
+	switch openDelim {
+	case '[':
+		closeDelim = ']'
+	case '(':
+		closeDelim = ')'
+	case '{':
+		closeDelim = '}'
+	}
 	candidateEnd := -1
-	depthBracket := 0
+	depthDelim := 0
 	for i := start; i < n; i++ {
 		ch := s[i]
 		if ch == '\r' || ch == '\n' {
@@ -1133,12 +1161,12 @@ func scanUnquotedPathEnd(s string, start int, openedBracket bool) int {
 		if (ch == '\\' || ch == '/') && i > start {
 			candidateEnd = -1
 		}
-		if openedBracket {
-			if ch == '[' {
-				depthBracket++
-			} else if ch == ']' {
-				if depthBracket > 0 {
-					depthBracket--
+		if closeDelim != 0 {
+			if ch == openDelim {
+				depthDelim++
+			} else if ch == closeDelim {
+				if depthDelim > 0 {
+					depthDelim--
 				} else if i+1 >= n || s[i+1] == ' ' || s[i+1] == '\t' || s[i+1] == '\r' || s[i+1] == '\n' || s[i+1] == ',' || s[i+1] == ';' {
 					return i
 				}
