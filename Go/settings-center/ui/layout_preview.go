@@ -109,6 +109,7 @@ func (a *App) requestLayoutPreview(e *musicEditor) {
 		})
 	}, func(any) {
 		e.PreviewLoad = false
+		e.PreviewAt = time.Now()
 		e.PreviewError = "生成预览时发生内部异常"
 	})
 }

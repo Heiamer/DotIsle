@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -356,7 +357,7 @@ func TestStartAsyncPanicResetsCallerBusyState(t *testing.T) {
 }
 
 func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
-	rawPanic := "request failed for https://alice:s3cr3t@cal.example.com/feed.ics Bearer eyJhbGciOiJIUzI1NiJ9 token=super_secret_123 password:hunter2 key=sk-1234567890abcdef path=C:\\Users\\alice\\Desktop\\private.ics unix=/home/alice/.config/secret\nforged-line"
+	rawPanic := `request failed for https://alice:s3cr3t@cal.example.com/feed.ics Bearer eyJhbGciOiJIUzI1NiJ9 token=super_secret_123 password:hunter2 key=sk-1234567890abcdef path=C:\Users\alice\Desktop\private.ics unix=/home/alice/.config/secret` + "\nforged-line"
 	rawStack := []byte("goroutine 7 [running]:\n\tC:/Users/alice/DotIsle/Go/settings-center/ui/root.go:428 +0x10\n\t/home/alice/work/file.go:12 +0x20\n")
 
 	summary := formatAsyncPanicSummary(rawPanic, rawStack)
@@ -367,6 +368,50 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 	}
 	if !strings.Contains(summary, "[REDACTED]") || !strings.Contains(summary, "[REDACTED_PATH]") || !strings.Contains(summary, "<HOME>") {
 		t.Fatalf("expected redaction markers in summary:\n%s", summary)
+	}
+
+	// 对抗用例：JSON 引号键值、带引号赋值、Authorization Basic/Bearer、Set-Cookie/Cookie、自定义认证头、独立 JWT
+	adversarialCases := []struct {
+		name   string
+		input  string
+		leaked []string
+	}{
+		{
+			name:   "json_quoted_kv",
+			input:  `{"token":"super_secret_json","client_secret": "json_client_secret_42"}`,
+			leaked: []string{"super_secret_json", "json_client_secret_42"},
+		},
+		{
+			name:   "quoted_assignments",
+			input:  `config password="hunter2_quoted" 'secret': 'single_quoted_val'`,
+			leaked: []string{"hunter2_quoted", "single_quoted_val"},
+		},
+		{
+			name:   "authorization_basic_and_json",
+			input:  `Authorization: Basic dXNlcjpwYXNz "Authorization": "Bearer abcdef1234567890"`,
+			leaked: []string{"dXNlcjpwYXNz", "abcdef1234567890"},
+		},
+		{
+			name:   "set_cookie_and_cookie",
+			input:  `Set-Cookie: session=cookie_secret_val; Path=/; HttpOnly Cookie: sid=my_sid_999; pref=dark`,
+			leaked: []string{"cookie_secret_val", "my_sid_999"},
+		},
+		{
+			name:   "custom_headers_and_jwt",
+			input:  `X-API-Key: custom_api_key_xyz X-Auth-Token=custom_auth_tok_789 jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c`,
+			leaked: []string{"custom_api_key_xyz", "custom_auth_tok_789", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"},
+		},
+	}
+	for _, tc := range adversarialCases {
+		got := sanitizeAsyncPanicValue(tc.input)
+		for _, secret := range tc.leaked {
+			if strings.Contains(got, secret) {
+				t.Fatalf("case %s: expected secret %q to be redacted in %q", tc.name, secret, got)
+			}
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("case %s: expected [REDACTED] marker in %q", tc.name, got)
+		}
 	}
 
 	dir := t.TempDir()
@@ -393,5 +438,172 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 	}
 	if _, err := os.Stat(logPath + ".1"); err != nil {
 		t.Fatalf("expected rotated backup log %q to exist: %v", logPath+".1", err)
+	}
+}
+
+func TestStartAsyncPanicResetsWorkflowCommandAndIslandState(t *testing.T) {
+	a := newTestApp(t)
+	var uiMu sync.Mutex
+	a.onApplyAsync = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	a.onAsyncPanicLog = func(string) {}
+
+	waitZero := func(label string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for a.asyncRequests.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: expected asyncRequests=0 after panic, stuck at %d", label, a.asyncRequests.Load())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	// 1. workflow60: edit.pending 复位且给出错误提示
+	edit := &a.workflowEdit60
+	edit.pending = true
+	edit.message = ""
+	a.startAsync(func() {
+		panic("simulated workflow save panic")
+	}, func(any) {
+		edit.pending = false
+		edit.message = "保存流程时发生内部异常，请重试"
+	})
+	waitZero("workflow60")
+	uiMu.Lock()
+	wfPending, wfMsg := edit.pending, edit.message
+	uiMu.Unlock()
+	if wfPending || wfMsg == "" {
+		t.Fatalf("expected workflow pending=false and error message after panic, got pending=%v msg=%q", wfPending, wfMsg)
+	}
+
+	// 2. commands: updateReviewLoading / updateDownloading 经 resetCommandState 复位
+	a.updateReviewLoading = true
+	a.updateDownloading = true
+	a.startAsync(func() {
+		panic("simulated updateReview panic")
+	}, func(any) {
+		a.resetCommandState("updateReview")
+	})
+	waitZero("updateReview")
+	a.startAsync(func() {
+		panic("simulated updateDownload panic")
+	}, func(any) {
+		a.resetCommandState("updateDownload")
+	})
+	waitZero("updateDownload")
+	uiMu.Lock()
+	revLoading, dlLoading := a.updateReviewLoading, a.updateDownloading
+	uiMu.Unlock()
+	if revLoading || dlLoading {
+		t.Fatalf("expected update flags reset after panic, got review=%v downloading=%v", revLoading, dlLoading)
+	}
+
+	// 3. island60: applyIsland60 panic 后 finishIslandApply60 将 dirty 恢复为 true
+	a.islandDraft.dirty = false
+	d := a.islandDraft
+	a.startAsync(func() {
+		panic("simulated island apply panic")
+	}, func(any) {
+		a.finishIslandApply60([]string{"应用设置时发生内部异常"}, nil, d, nil)
+	})
+	waitZero("island60")
+	uiMu.Lock()
+	dirty, toast := a.islandDraft.dirty, a.toast
+	uiMu.Unlock()
+	if !dirty || toast == "" {
+		t.Fatalf("expected islandDraft.dirty=true and failure toast after panic, got dirty=%v toast=%q", dirty, toast)
+	}
+}
+
+func TestPreviewLoadersBackoffAfterPanicNoRetryStorm(t *testing.T) {
+	a := newTestApp(t)
+	var uiMu sync.Mutex
+	a.onApplyAsync = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	a.onAsyncPanicLog = func(string) {}
+
+	waitZero := func(label string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for a.asyncRequests.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: expected asyncRequests=0, stuck at %d", label, a.asyncRequests.Load())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	// 1. progress_preview: 持续 panic 时连续重绘 10 帧，仅应启动 1 次，不形成重试风暴
+	var progressCalls atomic.Int32
+	pState := &progressPreviewState{}
+	pKey := progressPreviewKey{Width: 320, Bar: "Normal", Thumb: "Pill"}
+	baseTime := time.Now()
+	for frame := 0; frame < 10; frame++ {
+		uiMu.Lock()
+		label, _ := a.triggerProgressPreviewLoad(pState, pKey, baseTime.Add(time.Duration(frame)*16*time.Millisecond), func(progressPreviewKey) *ui.Bitmap {
+			progressCalls.Add(1)
+			panic("simulated persistent progress preview panic")
+		})
+		uiMu.Unlock()
+		waitZero("progress_preview")
+		if frame > 0 && label != "原生预览暂不可用" {
+			t.Fatalf("frame %d: expected backoff label, got %q", frame, label)
+		}
+	}
+	if got := progressCalls.Load(); got != 1 {
+		t.Fatalf("expected progress preview panicking loader to run once across 10 frames, got %d", got)
+	}
+	uiMu.Lock()
+	pLoading := pState.loading
+	pRetry := pState.retry
+	uiMu.Unlock()
+	if pLoading {
+		t.Fatal("expected progressPreviewState.loading=false after panic")
+	}
+	if !pRetry.After(baseTime) {
+		t.Fatalf("expected progressPreviewState.retry in the future, got %v", pRetry)
+	}
+
+	// 2. app_folder_editor: 持续 panic 时连续重绘 10 帧，仅应启动 1 次，并设置错误提示
+	var folderCalls atomic.Int32
+	fState := &appFolderEditor{items: "App|C:\\app.exe|C:\\icon.png"}
+	items := []string{fState.items}
+	for frame := 0; frame < 10; frame++ {
+		uiMu.Lock()
+		a.triggerAppFolderPreviewLoad(fState, items, baseTime.Add(time.Duration(frame)*16*time.Millisecond), func([]string) map[string]*ui.Bitmap {
+			folderCalls.Add(1)
+			panic("simulated persistent app folder preview panic")
+		})
+		uiMu.Unlock()
+		waitZero("app_folder_editor")
+	}
+	if got := folderCalls.Load(); got != 1 {
+		t.Fatalf("expected app folder panicking loader to run once across 10 frames, got %d", got)
+	}
+	uiMu.Lock()
+	fLoading, fErr, fFailed := fState.loading, fState.previewErr, fState.failedItems
+	uiMu.Unlock()
+	if fLoading || fErr == "" || fFailed != fState.items {
+		t.Fatalf("expected loading=false, previewErr set, and failedItems recorded, got loading=%v err=%q failed=%q", fLoading, fErr, fFailed)
+	}
+
+	// 输入变化后应允许重新触发加载
+	fState.items = "Other|C:\\other.exe|"
+	uiMu.Lock()
+	startedAfterEdit := a.triggerAppFolderPreviewLoad(fState, []string{fState.items}, baseTime.Add(time.Second), func([]string) map[string]*ui.Bitmap {
+		folderCalls.Add(1)
+		return map[string]*ui.Bitmap{}
+	})
+	uiMu.Unlock()
+	waitZero("app_folder_editor_recovery")
+	if !startedAfterEdit || folderCalls.Load() != 2 {
+		t.Fatalf("expected preview loader to resume after input change, started=%v calls=%d", startedAfterEdit, folderCalls.Load())
 	}
 }

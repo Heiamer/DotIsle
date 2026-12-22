@@ -7,16 +7,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
 
+const appFolderPreviewPanicBackoff = 10 * time.Second
+
 type appFolderEditor struct {
 	items, previewed string
 	loading          bool
 	bitmaps          map[string]*ui.Bitmap
+	failedItems      string
+	retryAfter       time.Time
+	previewErr       string
 }
 
 func appFolderConfigItems(config map[string]any) []string {
@@ -90,6 +96,41 @@ func readAppFolderPreviewBitmap(path string) *ui.Bitmap {
 	return bitmap
 }
 
+func loadAppFolderPreviewBitmaps(items []string) map[string]*ui.Bitmap {
+	bitmaps := map[string]*ui.Bitmap{}
+	for _, item := range items {
+		_, path := appFolderPreviewEntry(item)
+		if _, known := bitmaps[path]; path != "" && !known {
+			bitmaps[path] = readAppFolderPreviewBitmap(path)
+		}
+	}
+	return bitmaps
+}
+
+func (a *App) triggerAppFolderPreviewLoad(state *appFolderEditor, items []string, now time.Time, load func([]string) map[string]*ui.Bitmap) bool {
+	if state.items == state.previewed || state.loading {
+		return false
+	}
+	if state.failedItems == state.items && now.Before(state.retryAfter) {
+		return false
+	}
+	state.loading = true
+	value := state.items
+	a.startAsync(func() {
+		bitmaps := load(items)
+		a.applyAsync(func() {
+			state.loading, state.previewed, state.bitmaps = false, value, bitmaps
+			state.failedItems, state.retryAfter, state.previewErr = "", time.Time{}, ""
+		})
+	}, func(any) {
+		state.loading = false
+		state.failedItems = value
+		state.retryAfter = time.Now().Add(appFolderPreviewPanicBackoff)
+		state.previewErr = "图标预览加载异常，已暂停自动重试"
+	})
+	return true
+}
+
 func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorState, y float32) {
 	state := &e.appFolder
 	s := &p.Scheme
@@ -102,23 +143,8 @@ func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorSt
 
 	items, _ := parseAppFolderEditorItems(state.items)
 	items = items[:min(len(items), 9)]
-	if a.Win != nil && state.items != state.previewed && !state.loading {
-		state.loading = true
-		value := state.items
-		a.startAsync(func() {
-			bitmaps := map[string]*ui.Bitmap{}
-			for _, item := range items {
-				_, path := appFolderPreviewEntry(item)
-				if _, known := bitmaps[path]; path != "" && !known {
-					bitmaps[path] = readAppFolderPreviewBitmap(path)
-				}
-			}
-			a.applyAsync(func() {
-				state.loading, state.previewed, state.bitmaps = false, value, bitmaps
-			})
-		}, func(any) {
-			state.loading = false
-		})
+	if a.Win != nil {
+		a.triggerAppFolderPreviewLoad(state, items, time.Now(), loadAppFolderPreviewBitmaps)
 	}
 	x, previewY := float32(28), y+158
 	for _, item := range items {
@@ -146,6 +172,12 @@ func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorSt
 		x += 38
 	}
 	if x > 28 {
-		Label(c, "图片预览支持 PNG、JPEG、BMP · 系统图标在桌面显示", 28, previewY-20, 11, s.OnSurfaceVariant, false, 504)
+		hint := "图片预览支持 PNG、JPEG、BMP · 系统图标在桌面显示"
+		hintColor := s.OnSurfaceVariant
+		if state.previewErr != "" && state.failedItems == state.items {
+			hint = state.previewErr
+			hintColor = s.Error
+		}
+		Label(c, hint, 28, previewY-20, 11, hintColor, false, 504)
 	}
 }
