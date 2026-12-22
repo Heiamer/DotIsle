@@ -2186,6 +2186,363 @@ int main() {
 
             agg.stopWorker();
         }
+
+        // 9n. dedup7 回归：flash 权威未读入账、同未读数正文/预览刷新不重复计数、随后 poll 正常计数与多条未读增量边界
+        {
+            // 9n-1: 单次 flash 结果 unreadCount=3 入账 -> 再来 flash 同样结果 3 不重复加占位 -> 随后 poll 同数跳过、增量正常累加
+            {
+                WeChatBaselineCache cache;
+                std::mutex cacheMu;
+                std::atomic<int64_t> fakeNowMs{60000};
+                std::mutex snapMu;
+                WeChatSessionSnapshot currentSnap;
+                currentSnap.available = true;
+
+                ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                    return evaluateWeChatUiaProbe(
+                        req,
+                        cache,
+                        cacheMu,
+                        [&](uintptr_t, int) -> WeChatSessionSnapshot {
+                            std::lock_guard<std::mutex> lk(snapMu);
+                            return currentSnap;
+                        },
+                        [&]() -> int64_t { return fakeNowMs.load(); },
+                        [](int) {},
+                        60000);
+                });
+                agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                    return {ActiveImWindow{ImPlatform::WeChat, 0x7930, L"微信"}};
+                });
+
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.uiaThrottleMs = 200;
+                cfg.dedupeWindowSeconds = 60;
+                agg.configure(cfg);
+
+                // 先建空 poll 基线
+                agg.pollActiveWindows(60000);
+                for (int i = 0; i < 40; ++i) {
+                    (void)agg.pollUiaUpdates();
+                    {
+                        std::lock_guard<std::mutex> lk(cacheMu);
+                        if (cache.size() == 1) break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+
+                // 单次 flash 到账，权威未读数 unreadCount=3
+                const int64_t realNowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::system_clock::now().time_since_epoch())
+                                              .count();
+                ImRawEvent f1;
+                f1.platform = ImPlatform::WeChat;
+                f1.appId = L"Weixin.exe";
+                f1.windowTitle = L"微信";
+                f1.timestampMs = realNowMs - 10000LL;
+                f1.windowHandle = 0x7930;
+                auto i1 = agg.ingest(f1);
+                CHECK(i1.accepted && !i1.shouldPopup && i1.shouldProbeUia, "dedup7 flash1 ingested");
+
+                UiaProbeResult r1;
+                r1.status = UiaStatus::Ok;
+                r1.hasVerifiedBody = true;
+                r1.sender = L"好友丙";
+                r1.body = L"连发三条消息";
+                r1.sessionKey = L"wxid_bing";
+                r1.unreadCount = 3;
+                CHECK(agg.applyUiaResult(i1.conversationId, i1.generation, r1),
+                      "dedup7 flash1 applyUiaResult returns true");
+                auto s1 = agg.snapshot();
+                CHECK(s1.conversations.size() == 1 && s1.totalUnread == 3 &&
+                          s1.conversations[0].unreadCount == 3 &&
+                          s1.conversations[0].lastObservedUiaUnread == 3,
+                      "dedup7 flash1 credits authoritative unreadCount=3 to stored and totalUnread");
+
+                // 再来 flash 同样结果 unreadCount=3 -> 不得重复加本次占位，stored 保持 3
+                ImRawEvent f2 = f1;
+                f2.timestampMs = realNowMs - 8000LL;
+                auto i2 = agg.ingest(f2);
+                CHECK(i2.accepted && !i2.deduplicated, "dedup7 flash2 ingested after flash debounce");
+                CHECK(agg.applyUiaResult(i2.conversationId, i2.generation, r1),
+                      "dedup7 flash2 applyUiaResult succeeds");
+                auto s2 = agg.snapshot();
+                CHECK(s2.conversations.size() == 1 && s2.totalUnread == 3 &&
+                          s2.conversations[0].unreadCount == 3 &&
+                          s2.conversations[0].lastObservedUiaUnread == 3,
+                      "dedup7 repeat flash with same unreadCount=3 keeps stored=3 without double-counting placeholder");
+
+                // 随后 poll 看到同样的 unreadCount=3 -> 跳过不重复通知，stored 仍为 3
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions = {makeDigest(L"好友丙\n3条未读\n13:00\n连发三条消息", L"session_item_wxid_bing")};
+                }
+                fakeNowMs.store(63000);
+                agg.pollActiveWindows(63000);
+                std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                auto pSame = agg.pollUiaUpdates();
+                auto s3 = agg.snapshot();
+                CHECK(pSame.empty() && s3.conversations.size() == 1 && s3.totalUnread == 3 &&
+                          s3.conversations[0].unreadCount == 3,
+                      "dedup7 subsequent poll with same unreadCount=3 skips cleanly and keeps stored=3");
+
+                // 随后 poll 看到同一会话未读从 3 跳升到 5 (+2) -> 正常通知，复用同一会话，stored=5, total=5
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions = {makeDigest(L"好友丙\n5条未读\n13:01\n又发了两条", L"session_item_wxid_bing")};
+                }
+                fakeNowMs.store(66000);
+                agg.pollActiveWindows(66000);
+                std::vector<std::wstring> pInc;
+                for (int i = 0; i < 60; ++i) {
+                    pInc = agg.pollUiaUpdates();
+                    if (!pInc.empty()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                auto s4 = agg.snapshot();
+                CHECK(pInc.size() == 1 && s4.conversations.size() == 1 && s4.totalUnread == 5 &&
+                          s4.conversations[0].unreadCount == 5 &&
+                          s4.conversations[0].lastObservedUiaUnread == 5 &&
+                          s4.conversations[0].body == L"又发了两条",
+                      "dedup7 subsequent poll 3->5 notifies once, reuses conversation, and stores unread=5");
+
+                // 再来 flash 看到 unreadCount=7 (+2) -> 按旧 lastObserved=5 算增量 +2，stored=7
+                ImRawEvent f3 = f1;
+                f3.timestampMs = realNowMs + 6000LL;
+                auto i3 = agg.ingest(f3);
+                UiaProbeResult r3 = r1;
+                r3.body = L"最新第七条";
+                r3.unreadCount = 7;
+                CHECK(agg.applyUiaResult(i3.conversationId, i3.generation, r3),
+                      "dedup7 flash3 5->7 applyUiaResult returns true");
+                auto s5 = agg.snapshot();
+                CHECK(s5.conversations.size() == 1 && s5.totalUnread == 7 &&
+                          s5.conversations[0].unreadCount == 7 &&
+                          s5.conversations[0].lastObservedUiaUnread == 7,
+                      "dedup7 flash3 5->7 adds delta +2 to reach stored=7");
+
+                agg.stopWorker();
+            }
+
+            // 9n-2: 同一未读数仅正文/预览变化不重复计数（observed=2 -> 同数换正文仍 stored=2 -> 下一轮涨到 3/6 正常补差）
+            {
+                WeChatBaselineCache cache;
+                std::mutex cacheMu;
+                std::atomic<int64_t> fakeNowMs{70000};
+                std::mutex snapMu;
+                WeChatSessionSnapshot currentSnap;
+                currentSnap.available = true;
+
+                ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                    return evaluateWeChatUiaProbe(
+                        req,
+                        cache,
+                        cacheMu,
+                        [&](uintptr_t, int) -> WeChatSessionSnapshot {
+                            std::lock_guard<std::mutex> lk(snapMu);
+                            return currentSnap;
+                        },
+                        [&]() -> int64_t { return fakeNowMs.load(); },
+                        [](int) {},
+                        60000);
+                });
+                agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                    return {ActiveImWindow{ImPlatform::WeChat, 0x7931, L"微信"}};
+                });
+
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.uiaThrottleMs = 200;
+                cfg.dedupeWindowSeconds = 60;
+                agg.configure(cfg);
+
+                auto runPoll = [&](int64_t nowMs, bool expectUpdate) -> std::vector<std::wstring> {
+                    fakeNowMs.store(nowMs);
+                    agg.pollActiveWindows(nowMs);
+                    std::vector<std::wstring> u;
+                    if (expectUpdate) {
+                        for (int i = 0; i < 60; ++i) {
+                            u = agg.pollUiaUpdates();
+                            if (!u.empty()) break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                        u = agg.pollUiaUpdates();
+                    }
+                    return u;
+                };
+
+                // Seed 空基线
+                CHECK(runPoll(70000, false).empty(), "dedup7-2 seed empty baseline");
+
+                // 新会话 observed=2 ("旧预览") -> stored=2, total=2
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions = {makeDigest(L"好友丁\n2条未读\n14:00\n旧预览", L"session_item_wxid_preview")};
+                }
+                auto u1 = runPoll(72000, true);
+                auto s1 = agg.snapshot();
+                CHECK(u1.size() == 1 && s1.conversations.size() == 1 && s1.totalUnread == 2 &&
+                          s1.conversations[0].unreadCount == 2 && s1.conversations[0].lastObservedUiaUnread == 2,
+                      "dedup7-2 new session observed=2 stores unread=2");
+
+                // 同 key 同 observed=2，仅正文从 "旧预览" 变 "新预览" -> 正文刷新，但 stored 保持 2（不得变 3！）
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions = {makeDigest(L"好友丁\n2条未读\n14:00\n新预览", L"session_item_wxid_preview")};
+                }
+                auto u2 = runPoll(74000, true);
+                auto s2 = agg.snapshot();
+                CHECK(u2.size() == 1 && s2.conversations.size() == 1 && s2.totalUnread == 2 &&
+                          s2.conversations[0].unreadCount == 2 &&
+                          s2.conversations[0].lastObservedUiaUnread == 2 &&
+                          s2.conversations[0].body == L"新预览",
+                      "dedup7-2 same observed=2 preview refresh updates body without incrementing unread to 3");
+
+                // 下轮计数增加到 3 -> 正常补差 +1，stored=3, total=3
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions = {makeDigest(L"好友丁\n3条未读\n14:01\n第三条", L"session_item_wxid_preview")};
+                }
+                auto u3 = runPoll(76000, true);
+                auto s3 = agg.snapshot();
+                CHECK(u3.size() == 1 && s3.totalUnread == 3 && s3.conversations[0].unreadCount == 3 &&
+                          s3.conversations[0].lastObservedUiaUnread == 3,
+                      "dedup7-2 subsequent increment 2->3 credits +1 to stored=3");
+
+                // 多条未读增量边界：3 -> 6 (+3) -> stored=6, total=6
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions = {makeDigest(L"好友丁\n6条未读\n14:02\n第六条", L"session_item_wxid_preview")};
+                }
+                auto u4 = runPoll(78000, true);
+                auto s4 = agg.snapshot();
+                CHECK(u4.size() == 1 && s4.totalUnread == 6 && s4.conversations[0].unreadCount == 6 &&
+                          s4.conversations[0].lastObservedUiaUnread == 6,
+                      "dedup7-2 multi-unread jump 3->6 credits +3 to stored=6");
+
+                // 未知未读数（observed == 0，如 Toast 通道）仍 fallback +1
+                ImRawEvent toast1;
+                toast1.platform = ImPlatform::QQ;
+                toast1.appId = L"QQ.exe";
+                toast1.sender = L"群友";
+                toast1.toastBody = L"第一条Toast";
+                toast1.timestampMs = 1766211000000LL;
+                auto ti1 = agg.ingest(toast1);
+                ImRawEvent toast2 = toast1;
+                toast2.toastBody = L"第二条Toast";
+                toast2.timestampMs = 1766211002000LL;
+                auto ti2 = agg.ingest(toast2);
+                auto qqConv = agg.findConversation(ti1.conversationId);
+                CHECK(ti1.accepted && ti2.accepted && qqConv.has_value() && qqConv->unreadCount == 2,
+                      "dedup7-2 unknown observed=0 channel still falls back to +1 per message");
+
+                agg.stopWorker();
+            }
+
+            // 9n-3: 已有 poll 基线旧未读（2条）后，flash 跳升到 5 条（净增 +3）-> stored=3, lastObs=5，随后 poll 跳到 7 -> stored=5
+            {
+                WeChatBaselineCache cache;
+                std::mutex cacheMu;
+                std::atomic<int64_t> fakeNowMs{80000};
+                std::mutex snapMu;
+                WeChatSessionSnapshot currentSnap;
+                currentSnap.available = true;
+                currentSnap.sessions = {makeDigest(L"基线好友\n2条未读\n15:00\n旧基线", L"session_item_wxid_base3")};
+
+                ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                    return evaluateWeChatUiaProbe(
+                        req,
+                        cache,
+                        cacheMu,
+                        [&](uintptr_t, int) -> WeChatSessionSnapshot {
+                            std::lock_guard<std::mutex> lk(snapMu);
+                            return currentSnap;
+                        },
+                        [&]() -> int64_t { return fakeNowMs.load(); },
+                        [](int) {},
+                        60000);
+                });
+                agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                    return {ActiveImWindow{ImPlatform::WeChat, 0x7932, L"微信"}};
+                });
+
+                ImConfig cfg;
+                cfg.enabled = true;
+                cfg.wechat = true;
+                cfg.uiaReadBody = true;
+                cfg.uiaThrottleMs = 200;
+                agg.configure(cfg);
+
+                // Seed 基线（已有 2 条旧未读）
+                agg.pollActiveWindows(80000);
+                for (int i = 0; i < 40; ++i) {
+                    (void)agg.pollUiaUpdates();
+                    {
+                        std::lock_guard<std::mutex> lk(cacheMu);
+                        if (cache.size() == 1) break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+
+                // Flash 看到同一好友未读从基线 2 跳升到 5 (+3 净增)
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions[0] = makeDigest(L"基线好友\n5条未读\n15:02\n连发三条新消息", L"session_item_wxid_base3");
+                }
+                fakeNowMs.store(82000);
+                ImRawEvent fl;
+                fl.platform = ImPlatform::WeChat;
+                fl.appId = L"Weixin.exe";
+                fl.windowTitle = L"微信";
+                fl.timestampMs = 1766212000000LL;
+                fl.windowHandle = 0x7932;
+                auto ing = agg.ingest(fl);
+                CHECK(agg.requestUiaProbeAsync(ing.conversationId, 82000), "dedup7-3 baseline flash queued");
+                std::vector<std::wstring> flUpd;
+                for (int i = 0; i < 60; ++i) {
+                    flUpd = agg.pollUiaUpdates();
+                    if (!flUpd.empty()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                auto sb1 = agg.snapshot();
+                CHECK(flUpd.size() == 1 && sb1.conversations.size() == 1 && sb1.totalUnread == 3 &&
+                          sb1.conversations[0].unreadCount == 3 && sb1.conversations[0].lastObservedUiaUnread == 5,
+                      "dedup7-3 flash delta from seeded baseline 2->5 credits +3 (stored=3, lastObs=5)");
+
+                // 随后 poll 看到 5 -> 跳过；再跳到 7 (+2) -> stored=5, lastObs=7
+                fakeNowMs.store(84000);
+                agg.pollActiveWindows(84000);
+                std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                CHECK(agg.pollUiaUpdates().empty() && agg.snapshot().totalUnread == 3,
+                      "dedup7-3 poll at 5 skips without altering stored=3");
+
+                {
+                    std::lock_guard<std::mutex> lk(snapMu);
+                    currentSnap.sessions[0] = makeDigest(L"基线好友\n7条未读\n15:03\n再发两条", L"session_item_wxid_base3");
+                }
+                fakeNowMs.store(86000);
+                agg.pollActiveWindows(86000);
+                std::vector<std::wstring> pUpd;
+                for (int i = 0; i < 60; ++i) {
+                    pUpd = agg.pollUiaUpdates();
+                    if (!pUpd.empty()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                auto sb2 = agg.snapshot();
+                CHECK(pUpd.size() == 1 && sb2.conversations.size() == 1 && sb2.totalUnread == 5 &&
+                          sb2.conversations[0].unreadCount == 5 && sb2.conversations[0].lastObservedUiaUnread == 7,
+                      "dedup7-3 subsequent poll 5->7 adds +2 to stored=5, lastObs=7");
+
+                agg.stopWorker();
+            }
+        }
     }
 
     // 10. 安全微信窗口唤起（注册表 weixin:// 协议校验 + 唤起策略）与 UIA session_item_* 跳转策略

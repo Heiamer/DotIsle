@@ -1635,8 +1635,19 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
     const std::wstring cleanBody = sanitizeText(event.toastBody, 240);
     const std::wstring cleanAppId = sanitizeText(event.appId, 160);
     const std::wstring cleanSessionKey = sanitizeText(event.sessionKey, 160);
-    const std::wstring convId =
+    std::wstring convId =
         std::wstring(platformKey(platform)) + L":" + toLowerCopy(!cleanSessionKey.empty() ? cleanSessionKey : sender);
+    // 若该会话此前由闪烁占位创建（如 wechat:微信）并在 UIA 校验后绑定了稳定 sessionKey，
+    // 后续后台 poll 按同一 sessionKey 到达时直接复用既有会话，避免拆分为两个会话或重复计未读。
+    if (!cleanSessionKey.empty() && findConversationLocked(convId) == nullptr) {
+        const std::wstring lowerKey = toLowerCopy(cleanSessionKey);
+        for (const auto& c : conversations_) {
+            if (c.platform == platform && !c.sessionKey.empty() && toLowerCopy(c.sessionKey) == lowerKey) {
+                convId = c.id;
+                break;
+            }
+        }
+    }
 
     const int64_t dedupeWindowMs = static_cast<int64_t>(config_.dedupeWindowSeconds) * 1000LL;
     // 无正文信号（如 HSHELL_FLASH）仅做 1500ms 闪烁防抖，避免在 8~120 秒去重窗口内误吞连续新消息
@@ -1704,7 +1715,9 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         conv.uiaReason = std::wstring(uiaStatusDefaultReason(conv.uiaStatus));
         conv.unreadCount = (event.observedUnreadDelta > 0)
                                ? std::min<int>(static_cast<int>(event.observedUnreadDelta), 999)
-                               : 1;
+                               : ((event.observedUnread > 0)
+                                      ? std::min<int>(static_cast<int>(event.observedUnread), 999)
+                                      : 1);
         conv.lastObservedUiaUnread = event.observedUnread;
         conv.lastTimestampMs = event.timestampMs;
         conv.appId = cleanAppId.empty() ? std::wstring(platformDisplayName(platform)) : cleanAppId;
@@ -1723,14 +1736,31 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         renameOnlyNoNewUnread =
             !cleanBody.empty() && existing->body == cleanBody &&
             event.observedUnread > 0 && event.observedUnread <= existing->lastObservedUiaUnread;
-        const int unreadDelta =
-            renameOnlyNoNewUnread
-                ? 0
-                : ((event.observedUnread > 0 && event.observedUnread > existing->lastObservedUiaUnread)
-                       ? static_cast<int>(event.observedUnread - existing->lastObservedUiaUnread)
-                       : 1);
+        int unreadDelta = 0;
+        if (renameOnlyNoNewUnread) {
+            unreadDelta = 0;
+        } else if (event.observedUnread > 0) {
+            // 权威未读数已知（observed > 0）：仅在相对既有观测值增加时按真实差值入账；
+            // 同未读数仅正文/预览变化时 delta=0（不 fallback +1），待后续计数增加再补差。
+            if (event.observedUnread > existing->lastObservedUiaUnread) {
+                const uint32_t diff = event.observedUnread - existing->lastObservedUiaUnread;
+                unreadDelta = static_cast<int>(
+                    (event.observedUnreadDelta > 0 && event.observedUnreadDelta < diff)
+                        ? event.observedUnreadDelta
+                        : diff);
+            } else {
+                unreadDelta = 0;
+            }
+        } else {
+            // 仅未知未读数（observed == 0，如 Toast / 无正文闪烁占位）才 fallback +1
+            unreadDelta = 1;
+        }
         existing->unreadCount = std::min(existing->unreadCount + unreadDelta, 999);
         if (event.observedUnread > 0) {
+            if (event.observedUnread < existing->lastObservedUiaUnread &&
+                existing->unreadCount > static_cast<int>(event.observedUnread)) {
+                existing->unreadCount = static_cast<int>(event.observedUnread);
+            }
             existing->lastObservedUiaUnread = event.observedUnread;
         }
         if (!sender.empty()) {
@@ -1867,6 +1897,30 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
                 return false;
             }
 
+            const bool sameConvSession =
+                (conv->bodySource == BodySource::None) ||
+                sameSessionIdentity(conv->sessionKey, conv->sender, cleanSessionKey, cleanSender);
+            const uint32_t prevConvObserved = sameConvSession ? conv->lastObservedUiaUnread : 0;
+            const bool hadPlaceholderIncrement =
+                wasTracked || (conv->bodySource == BodySource::None && conv->unreadCount > 0);
+            const std::wstring pollSlot = L"poll:" + std::wstring(platformKey(conv->platform));
+            uint32_t pollBaselineUnread = 0;
+            bool foundInPollBaseline = false;
+            if (auto pit = activePolls_.find(pollSlot); pit != activePolls_.end() && pit->second.seeded) {
+                for (const auto& obs : pit->second.lastObservedSessions) {
+                    if (sameSessionIdentity(obs.sessionKey, obs.sender, cleanSessionKey, cleanSender)) {
+                        pollBaselineUnread = obs.unreadCount;
+                        foundInPollBaseline = true;
+                        break;
+                    }
+                }
+                if (!foundInPollBaseline &&
+                    sameSessionIdentity(pit->second.lastSessionKey, pit->second.lastSender, cleanSessionKey, cleanSender)) {
+                    pollBaselineUnread = pit->second.lastUnread;
+                    foundInPollBaseline = true;
+                }
+            }
+
             conv->body = std::move(sanitizedBody);
             conv->bodySource = BodySource::Uia;
             if (!cleanSender.empty()) {
@@ -1876,6 +1930,26 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
                 conv->sessionKey = std::move(cleanSessionKey);
             }
             if (result.unreadCount > 0) {
+                uint32_t prevObserved = prevConvObserved;
+                if (foundInPollBaseline && pollBaselineUnread > prevObserved) {
+                    prevObserved = pollBaselineUnread;
+                }
+                // 本次闪烁/空正文入队时 ingest() 已预先计入 1 条占位未读；
+                // 拿到权威 result.unreadCount 后先扣除本次占位，再按真实增量入账，避免重复加本次占位。
+                const int remainingPending = static_cast<int>(conv->pendingFlashGenerations.size());
+                const int baseUnread = hadPlaceholderIncrement ? std::max(0, conv->unreadCount - 1) : conv->unreadCount;
+                const int observedDelta =
+                    (result.unreadCount > prevObserved) ? static_cast<int>(result.unreadCount - prevObserved) : 0;
+                int updatedUnread = baseUnread + observedDelta;
+                if (sameConvSession && result.unreadCount < prevObserved) {
+                    updatedUnread = std::min(updatedUnread, static_cast<int>(result.unreadCount) + remainingPending);
+                }
+                if (!foundInPollBaseline && sameConvSession) {
+                    updatedUnread = std::max(updatedUnread, static_cast<int>(result.unreadCount) + remainingPending);
+                } else if (updatedUnread == 0) {
+                    updatedUnread = 1;
+                }
+                conv->unreadCount = std::min(updatedUnread, 999);
                 conv->lastObservedUiaUnread = result.unreadCount;
             }
             conv->flashCreatedPlaceholder = false;
@@ -1891,7 +1965,6 @@ bool ImAggregator::applyUiaResult(std::wstring_view conversationId, uint64_t gen
 
             // 跨通道同步（flash 先发、poll 后到）：将已通过闪烁 UIA 确认的消息同步到 poll 基线，
             // 防止下一轮 pollActiveWindows 对同一条消息再次创建会话与重复通知。
-            const std::wstring pollSlot = L"poll:" + std::wstring(platformKey(conv->platform));
             if (auto pit = activePolls_.find(pollSlot); pit != activePolls_.end()) {
                 pit->second.seeded = true;
                 pit->second.lastSender = conv->sender;
