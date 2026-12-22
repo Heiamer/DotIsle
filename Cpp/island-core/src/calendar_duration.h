@@ -14,8 +14,7 @@ inline constexpr int64_t kDurationSecondsPerWeek = 7 * kDurationSecondsPerDay;
 // 安全持续时间上限（约 1000 年，31,622,400,000 秒）：
 // 既覆盖合法日历事件跨度，又保证与 Unix 时间戳相加及取负均远离 int64_t 溢出边界。
 inline constexpr int64_t kMaxIcsDurationSeconds = 1000LL * 366 * kDurationSecondsPerDay;
-inline constexpr size_t kMaxIcsDurationComponents = 5;
-inline constexpr size_t kMaxIcsDurationInputLength = 128;
+inline constexpr size_t kMaxIcsDurationInputLength = 4096;
 
 namespace detail {
 
@@ -45,8 +44,11 @@ constexpr std::string_view trimAsciiView(std::string_view input) noexcept {
 
 } // namespace detail
 
-/// 解析 RFC 5545 ICS DURATION 值（纯 C++23、无 Win32 依赖、零堆分配）。
-/// 严格执行长度上限、单位去重、乘法与累加前溢出检查；任何非法或越界输入返回 false 且不修改 outSec。
+/// 按 RFC 5545 dur-value 文法解析 ICS DURATION 值（纯 C++23、无 Win32 依赖、零堆分配）：
+/// - 周（dur-week: 1*DIGIT "W"）与日/时间互斥，不得组合 P1W1D / P1WT1H；
+/// - 时间部分（dur-time）严格按 H -> M -> S 单调递增且每个单位至多出现一次；
+/// - 支持任意前导零（在 DoS 长度上限内），并在乘法与累加前严格检查边界；
+/// - 任何非法或越界输入均返回 false 且不修改 outSec。
 inline bool parseIcsDuration(std::string_view raw, int64_t& outSec) noexcept {
     const std::string_view sv = detail::trimAsciiView(raw);
     if (sv.empty() || sv.size() > kMaxIcsDurationInputLength) {
@@ -70,32 +72,13 @@ inline bool parseIcsDuration(std::string_view raw, int64_t& outSec) noexcept {
         return false;
     }
 
-    bool inTime = false;
-    bool sawAny = false;
-    bool sawTimeUnit = false;
-    uint32_t seenUnits = 0;
-    size_t componentCount = 0;
     int64_t total = 0;
 
-    while (idx < sv.size()) {
-        const char ch = detail::toAsciiUpper(sv[idx]);
-        if (ch == 'T') {
-            if (inTime) {
-                return false;
-            }
-            inTime = true;
-            ++idx;
-            if (idx >= sv.size()) {
-                return false;
-            }
-            continue;
-        }
-
-        if (componentCount >= kMaxIcsDurationComponents) {
-            return false;
-        }
-
+    auto parseDigits = [&](int64_t& valOut) noexcept -> bool {
         const size_t numStart = idx;
+        while (idx < sv.size() && sv[idx] == '0') {
+            ++idx;
+        }
         int64_t val = 0;
         while (idx < sv.size() && detail::isAsciiDigit(sv[idx])) {
             const int64_t digit = static_cast<int64_t>(sv[idx] - '0');
@@ -108,44 +91,11 @@ inline bool parseIcsDuration(std::string_view raw, int64_t& outSec) noexcept {
         if (idx == numStart || idx >= sv.size()) {
             return false;
         }
+        valOut = val;
+        return true;
+    };
 
-        const char unit = detail::toAsciiUpper(sv[idx++]);
-        uint32_t unitBit = 0;
-        int64_t multiplier = 0;
-
-        if (!inTime) {
-            if (unit == 'W') {
-                unitBit = 1u << 0;
-                multiplier = kDurationSecondsPerWeek;
-            } else if (unit == 'D') {
-                unitBit = 1u << 1;
-                multiplier = kDurationSecondsPerDay;
-            } else {
-                return false;
-            }
-        } else {
-            if (unit == 'H') {
-                unitBit = 1u << 2;
-                multiplier = kDurationSecondsPerHour;
-            } else if (unit == 'M') {
-                unitBit = 1u << 3;
-                multiplier = kDurationSecondsPerMinute;
-            } else if (unit == 'S') {
-                unitBit = 1u << 4;
-                multiplier = 1;
-            } else {
-                return false;
-            }
-            sawTimeUnit = true;
-        }
-
-        if ((seenUnits & unitBit) != 0) {
-            return false;
-        }
-        seenUnits |= unitBit;
-        ++componentCount;
-        sawAny = true;
-
+    auto addTerm = [&](int64_t val, int64_t multiplier) noexcept -> bool {
         if (val > kMaxIcsDurationSeconds / multiplier) {
             return false;
         }
@@ -154,9 +104,86 @@ inline bool parseIcsDuration(std::string_view raw, int64_t& outSec) noexcept {
             return false;
         }
         total += term;
+        return true;
+    };
+
+    // dur-week / dur-date 前缀
+    if (detail::toAsciiUpper(sv[idx]) != 'T') {
+        int64_t val = 0;
+        if (!parseDigits(val)) {
+            return false;
+        }
+        const char unit = detail::toAsciiUpper(sv[idx++]);
+        if (unit == 'W') {
+            // RFC 5545 dur-week = 1*DIGIT "W"，不可与 D 或 T 组合
+            if (idx != sv.size()) {
+                return false;
+            }
+            if (!addTerm(val, kDurationSecondsPerWeek)) {
+                return false;
+            }
+            outSec = negative ? -total : total;
+            return true;
+        }
+        if (unit == 'D') {
+            if (!addTerm(val, kDurationSecondsPerDay)) {
+                return false;
+            }
+            if (idx == sv.size()) {
+                outSec = negative ? -total : total;
+                return true;
+            }
+            // dur-date = dur-day [dur-time]：后续只能紧跟 'T'
+            if (detail::toAsciiUpper(sv[idx]) != 'T') {
+                return false;
+            }
+        } else {
+            return false;
+        }
     }
 
-    if (!sawAny || (inTime && !sawTimeUnit)) {
+    // dur-time = "T" (严格按 H -> M -> S 顺序，至少一个时间单位)
+    if (idx >= sv.size() || detail::toAsciiUpper(sv[idx]) != 'T') {
+        return false;
+    }
+    ++idx;
+    if (idx >= sv.size()) {
+        return false;
+    }
+
+    int lastTimeRank = 0;
+    bool sawTimeUnit = false;
+    while (idx < sv.size()) {
+        int64_t val = 0;
+        if (!parseDigits(val)) {
+            return false;
+        }
+        const char unit = detail::toAsciiUpper(sv[idx++]);
+        int rank = 0;
+        int64_t multiplier = 0;
+        if (unit == 'H') {
+            rank = 1;
+            multiplier = kDurationSecondsPerHour;
+        } else if (unit == 'M') {
+            rank = 2;
+            multiplier = kDurationSecondsPerMinute;
+        } else if (unit == 'S') {
+            rank = 3;
+            multiplier = 1;
+        } else {
+            return false;
+        }
+        if (rank <= lastTimeRank) {
+            return false;
+        }
+        lastTimeRank = rank;
+        sawTimeUnit = true;
+        if (!addTerm(val, multiplier)) {
+            return false;
+        }
+    }
+
+    if (!sawTimeUnit) {
         return false;
     }
 

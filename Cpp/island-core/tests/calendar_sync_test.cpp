@@ -1,12 +1,22 @@
 #include "calendar_sync.h"
 #include "calendar_duration.h"
+#include "calendar_winhttp_guard.h"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#endif
+
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -491,9 +501,19 @@ void testIcsDurationOverflowAndEdgeCases() {
     CHECK(parseIcsDuration("-PT0S", sec) && sec == 0);
     CHECK(parseIcsDuration("  \tp1dt2h\r\n", sec) && sec == 86400 + 2 * 3600);
 
-    // 2. 精确安全上限边界（kMaxIcsDurationSeconds = 1000 * 366 * 86400 = 52285W + 5D）
-    CHECK(parseIcsDuration("P52285W5D", sec) && sec == kMaxIcsDurationSeconds);
-    CHECK(parseIcsDuration("-P52285W5D", sec) && sec == -kMaxIcsDurationSeconds);
+    // 2. 精确安全上限边界（kMaxIcsDurationSeconds = 1000 * 366 * 86400 = 366000D）与任意前导零
+    CHECK(parseIcsDuration("P366000D", sec) && sec == kMaxIcsDurationSeconds);
+    CHECK(parseIcsDuration("-P366000D", sec) && sec == -kMaxIcsDurationSeconds);
+    CHECK(parseIcsDuration("P365999DT24H", sec) && sec == kMaxIcsDurationSeconds);
+    CHECK(parseIcsDuration("P52285W", sec) && sec == 52285LL * kDurationSecondsPerWeek);
+    CHECK(parseIcsDuration("-P52285W", sec) && sec == -52285LL * kDurationSecondsPerWeek);
+
+    std::string leadingZeroTime = "PT" + std::string(200, '0') + "45S";
+    CHECK(parseIcsDuration(leadingZeroTime, sec) && sec == 45);
+    std::string leadingZeroWeek = "P" + std::string(200, '0') + "2W";
+    CHECK(parseIcsDuration(leadingZeroWeek, sec) && sec == 2 * kDurationSecondsPerWeek);
+    std::string allZeroDays = "P" + std::string(200, '0') + "D";
+    CHECK(parseIcsDuration(allZeroDays, sec) && sec == 0);
 
     // 3. 溢出与超长重复片段必须严格拒绝，且不得篡改 outSec（零伪造回退）
     const int64_t kSentinel = -123456789LL;
@@ -514,13 +534,13 @@ void testIcsDurationOverflowAndEdgeCases() {
     // 单项乘法越界 / 累加越界 / 超大数字
     expectReject("P999999999W");
     expectReject("P52286W");
-    expectReject("P52285W6D");
-    expectReject("P52285W5DT1S");
-    expectReject("-P52285W5DT1S");
+    expectReject("P366001D");
+    expectReject("P366000DT1S");
+    expectReject("-P366000DT1S");
     expectReject("PT999999999999999999999999S");
     expectReject("P999999999999999999D");
 
-    // 4. 空串、符号异常、重复单位、重复/孤立 T 及非法单位必须拒绝
+    // 4. 空串、符号异常、RFC 5545 dur-value 互斥/乱序、重复单位、重复/孤立 T 及非法单位必须拒绝
     expectReject("");
     expectReject("   \t\r\n");
     expectReject("P");
@@ -529,6 +549,13 @@ void testIcsDurationOverflowAndEdgeCases() {
     expectReject("PT");
     expectReject("P1DT");
     expectReject("PT1HT2M");
+    expectReject("P1W1D");
+    expectReject("P1WT1H");
+    expectReject("P52285W5D");
+    expectReject("P1D1W");
+    expectReject("PT1S1H");
+    expectReject("PT1M2H");
+    expectReject("PT1S1M");
     expectReject("P1W1W");
     expectReject("P1D2D");
     expectReject("PT1H2H");
@@ -570,6 +597,225 @@ void testIcsDurationOverflowAndEdgeCases() {
     }
 }
 
+void testWinHttpConnectedIpExtraction() {
+    auto asciiWideToUtf8 = [](std::wstring_view w) {
+        std::string out;
+        out.reserve(w.size());
+        for (wchar_t ch : w) {
+            out.push_back(static_cast<char>(ch));
+        }
+        return out;
+    };
+
+    // 模拟真实 WinHTTP CONNECTED_TO_SERVER 回调参数：dwStatusInformationLength 为 WCHAR 字符数（含结尾 NUL）
+    const wchar_t loopback[] = L"127.0.0.1";
+    auto wLoopback = extractConnectedServerIpWide(loopback, 10); // wcslen=9 + 1 NUL
+    CHECK(wLoopback == L"127.0.0.1");
+    CHECK(!isPublicIpAddress(asciiWideToUtf8(wLoopback)));
+
+    const wchar_t publicV4[] = L"93.184.216.34";
+    auto wPublicV4 = extractConnectedServerIpWide(publicV4, 14); // wcslen=13 + 1 NUL
+    CHECK(wPublicV4 == L"93.184.216.34");
+    CHECK(isPublicIpAddress(asciiWideToUtf8(wPublicV4)));
+
+    const wchar_t publicV6[] = L"2606:2800:220:1:248:1893:25c8:1946";
+    auto wPublicV6 = extractConnectedServerIpWide(publicV6, 35); // wcslen=34 + 1 NUL
+    CHECK(wPublicV6 == L"2606:2800:220:1:248:1893:25c8:1946");
+    CHECK(isPublicIpAddress(asciiWideToUtf8(wPublicV6)));
+
+    const wchar_t loopbackV6[] = L"::1";
+    auto wLoopbackV6 = extractConnectedServerIpWide(loopbackV6, 4);
+    CHECK(wLoopbackV6 == L"::1");
+    CHECK(!isPublicIpAddress(asciiWideToUtf8(wLoopbackV6)));
+
+    // 无结尾 NUL 的有界缓冲区（验证不越界读取）
+    const wchar_t unterminated[7] = {L'1', L'.', L'1', L'.', L'1', L'.', L'1'};
+    auto wUnterm = extractConnectedServerIpWide(unterminated, 7);
+    CHECK(wUnterm == L"1.1.1.1");
+    CHECK(isPublicIpAddress(asciiWideToUtf8(wUnterm)));
+
+    // 空指针 / 零长度 / 仅 NUL
+    CHECK(extractConnectedServerIpWide(nullptr, 10).empty());
+    CHECK(extractConnectedServerIpWide(publicV4, 0).empty());
+    const wchar_t onlyNul[] = L"";
+    CHECK(extractConnectedServerIpWide(onlyNul, 1).empty());
+}
+
+void testAsyncWinHttpCoordinatorConcurrency() {
+    struct FakeHandleState {
+        std::atomic<int> closeCount{0};
+        std::atomic<int> activeUsers{0};
+        std::atomic<int> raceViolations{0};
+    };
+
+    // 1. 重入关闭测试：在 withHandle 内部同步触发 onSsrfBlocked，验证无死锁且关闭严格延迟到 API 返回之后
+    {
+        FakeHandleState state;
+        using Coord = AsyncRequestCoordinator<FakeHandleState*, std::function<bool(FakeHandleState*)>>;
+        std::shared_ptr<Coord> ctx;
+        ctx = std::make_shared<Coord>(&state, [&](FakeHandleState* h) {
+            if (h->activeUsers.load(std::memory_order_acquire) != 0) {
+                h->raceViolations.fetch_add(1, std::memory_order_relaxed);
+            }
+            h->closeCount.fetch_add(1, std::memory_order_acq_rel);
+            ctx->onHandleClosing();
+            return true;
+        });
+
+        bool ran = ctx->withHandle([&](FakeHandleState* h) {
+            h->activeUsers.fetch_add(1, std::memory_order_acq_rel);
+            ctx->onSsrfBlocked();
+            // 此时 API 尚未返回，句柄不得被提前关闭
+            if (h->closeCount.load(std::memory_order_acquire) != 0) {
+                h->raceViolations.fetch_add(1, std::memory_order_relaxed);
+            }
+            h->activeUsers.fetch_sub(1, std::memory_order_acq_rel);
+            return false;
+        });
+        CHECK(!ran);
+        CHECK(ctx->isSsrfBlocked());
+        CHECK(ctx->isHandleClosing());
+        CHECK(state.closeCount.load() == 1);
+        CHECK(state.raceViolations.load() == 0);
+        // 后续 withHandle 必须安全拒绝，绝不触碰已关闭句柄
+        CHECK(!ctx->withHandle([](FakeHandleState*) { return true; }));
+    }
+
+    // 2. 高并发压力循环：模拟 WinHTTP 异步回调线程与主线程交错调用 API / SSRF 中止 / HANDLE_CLOSING 排空与对象析构
+    constexpr int kIterations = 200;
+    int totalCloseCount = 0;
+    int totalViolations = 0;
+
+    for (int iter = 0; iter < kIterations; ++iter) {
+        auto state = std::make_shared<FakeHandleState>();
+        using Coord = AsyncRequestCoordinator<FakeHandleState*, std::function<bool(FakeHandleState*)>>;
+
+        std::thread closingThread;
+        std::shared_ptr<Coord>* callbackHolder = nullptr;
+
+        auto ctx = std::make_shared<Coord>(state.get(), [&](FakeHandleState* h) {
+            if (h->activeUsers.load(std::memory_order_acquire) != 0) {
+                h->raceViolations.fetch_add(1, std::memory_order_relaxed);
+            }
+            h->closeCount.fetch_add(1, std::memory_order_acq_rel);
+            // 模拟 WinHTTP 在关闭句柄后异步投递 HANDLE_CLOSING 并释放 dwContext 持有器
+            closingThread = std::thread([holder = callbackHolder]() {
+                std::unique_ptr<std::shared_ptr<Coord>> owned(holder);
+                (*owned)->onHandleClosing();
+            });
+            return true;
+        });
+        callbackHolder = new std::shared_ptr<Coord>(ctx);
+
+        ctx->prepareStage(AsyncWinHttpStage::SendComplete);
+
+        std::thread callbackThread([ctx, iter]() {
+            if ((iter % 2) == 0) {
+                ctx->recordConnectedIp("127.0.0.1");
+                ctx->onSsrfBlocked();
+            } else {
+                ctx->recordConnectedIp("93.184.216.34");
+                ctx->onStageComplete(AsyncWinHttpStage::SendComplete);
+            }
+        });
+
+        bool apiOk = ctx->withHandle([](FakeHandleState* h) {
+            h->activeUsers.fetch_add(1, std::memory_order_acq_rel);
+            std::this_thread::yield();
+            if (h->closeCount.load(std::memory_order_acquire) != 0) {
+                h->raceViolations.fetch_add(1, std::memory_order_relaxed);
+            }
+            h->activeUsers.fetch_sub(1, std::memory_order_acq_rel);
+            return true;
+        });
+
+        if (apiOk) {
+            auto res = ctx->waitForStage();
+            if ((iter % 2) == 0) {
+                CHECK(res.ssrfBlocked);
+            } else {
+                CHECK(res.completed || res.handleClosing);
+            }
+        }
+
+        // 模拟 AsyncWinHttpCloser 析构：唯一关闭 + 等待 HANDLE_CLOSING 排空
+        ctx->requestClose();
+        ctx->waitForHandleClosing();
+
+        callbackThread.join();
+        if (closingThread.joinable()) {
+            closingThread.join();
+        }
+
+        totalCloseCount += state->closeCount.load();
+        totalViolations += state->raceViolations.load();
+    }
+
+    CHECK(totalCloseCount == kIterations);
+    CHECK(totalViolations == 0);
+}
+
+#ifdef _WIN32
+void testRealWinHttpSsrfCallbackLoopback() {
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        CHECK(false);
+        return;
+    }
+
+    SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(listenSock != INVALID_SOCKET);
+    if (listenSock == INVALID_SOCKET) {
+        return;
+    }
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0; // 让系统分配临时端口
+    CHECK(bind(listenSock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(listen(listenSock, 16) == 0);
+
+    sockaddr_in boundAddr{};
+    int boundLen = sizeof(boundAddr);
+    CHECK(getsockname(listenSock, reinterpret_cast<sockaddr*>(&boundAddr), &boundLen) == 0);
+    const uint16_t port = ntohs(boundAddr.sin_port);
+    CHECK(port != 0);
+
+    std::atomic<bool> stopServer{false};
+    std::thread acceptThread([listenSock, &stopServer]() {
+        while (!stopServer.load(std::memory_order_acquire)) {
+            SOCKET client = accept(listenSock, nullptr, nullptr);
+            if (client == INVALID_SOCKET) {
+                break;
+            }
+            closesocket(client);
+        }
+    });
+
+    // 真实 WinHTTP 异步请求连续 8 轮建连 127.0.0.1：
+    // 验证 CONNECTED_TO_SERVER 回调拿到完整 "127.0.0.1"（未被 / sizeof(wchar_t) 截断为 "127.0"），
+    // 并触发 SSRF 中止 + HANDLE_CLOSING 完整排空，无双关、无 UAF、无泄漏。
+    constexpr int kRealWinHttpRounds = 8;
+    for (int i = 0; i < kRealWinHttpRounds; ++i) {
+        ParsedUrl url;
+        url.scheme = "https";
+        url.host = "127.0.0.1";
+        url.port = port;
+        url.pathAndQuery = "/test.ics";
+        std::string connectedIp;
+        HttpResponse resp = winHttpRequestForTesting("GET", url, {}, "", 4096, &connectedIp);
+        CHECK(connectedIp == "127.0.0.1");
+        CHECK(!resp.ok());
+        CHECK(resp.error.find("SSRF") != std::string::npos);
+    }
+
+    stopServer.store(true, std::memory_order_release);
+    closesocket(listenSock);
+    acceptThread.join();
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -580,6 +826,11 @@ int main() {
     testCalDavXmlAndCountdownLifecycle();
     testWebcalNormalizationAndLocalIcsFileSource();
     testIcsDurationOverflowAndEdgeCases();
+    testWinHttpConnectedIpExtraction();
+    testAsyncWinHttpCoordinatorConcurrency();
+#ifdef _WIN32
+    testRealWinHttpSsrfCallbackLoopback();
+#endif
     std::printf("calendar_sync_test: passed=%d failed=%d\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }

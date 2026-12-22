@@ -1,5 +1,6 @@
 #include "calendar_sync.h"
 #include "calendar_duration.h"
+#include "calendar_winhttp_guard.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -25,6 +26,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -396,86 +398,124 @@ void zeroWString(std::wstring& s) {
     s.clear();
 }
 
-// 严格单所有权 WinHTTP 请求句柄守卫：
-// 防止 SSRF 回调关闭句柄后外层再次调用 WinHttpSetStatusCallback 或析构二次 WinHttpCloseHandle。
-struct WinHttpRequestGuard {
-    std::atomic<HINTERNET> handle{nullptr};
-    std::atomic<bool> blocked{false};
-
-    explicit WinHttpRequestGuard(HINTERNET h) noexcept : handle(h) {}
-    ~WinHttpRequestGuard() noexcept { closeOnce(); }
-
-    WinHttpRequestGuard(const WinHttpRequestGuard&) = delete;
-    WinHttpRequestGuard& operator=(const WinHttpRequestGuard&) = delete;
-
-    HINTERNET get() const noexcept {
-        return handle.load(std::memory_order_acquire);
+struct WinHttpCloseHandleOp {
+    bool operator()(HINTERNET h) const noexcept {
+        return WinHttpCloseHandle(h) != FALSE;
     }
+};
 
-    explicit operator bool() const noexcept {
-        return get() != nullptr;
-    }
+using WinHttpAsyncContext = AsyncRequestCoordinator<HINTERNET, WinHttpCloseHandleOp>;
 
-    bool closeOnce() noexcept {
-        HINTERNET h = handle.exchange(nullptr, std::memory_order_acq_rel);
-        if (h != nullptr) {
-            WinHttpCloseHandle(h);
-            return true;
-        }
-        return false;
-    }
+struct WStringZeroGuard {
+    std::wstring& target;
+    ~WStringZeroGuard() noexcept { zeroWString(target); }
+};
 
-    void clearCallbackIfOpen() noexcept {
-        HINTERNET h = handle.load(std::memory_order_acquire);
-        if (h != nullptr) {
-            WinHttpSetStatusCallback(h, nullptr, 0, 0);
-        }
-    }
-
-    void abortForSsrf(HINTERNET callbackHandle) noexcept {
-        blocked.store(true, std::memory_order_release);
-        HINTERNET expected = callbackHandle;
-        if (expected != nullptr &&
-            handle.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel, std::memory_order_acquire)) {
-            WinHttpCloseHandle(expected);
+struct AsyncWinHttpCloser {
+    std::shared_ptr<WinHttpAsyncContext> ctx;
+    ~AsyncWinHttpCloser() noexcept {
+        if (ctx) {
+            ctx->requestClose();
+            ctx->waitForHandleClosing();
         }
     }
 };
 
-void CALLBACK winHttpSsrfCallback(
-    HINTERNET hInternet,
+struct ConnectedIpCaptureGuard {
+    std::shared_ptr<WinHttpAsyncContext> ctx;
+    std::string* out = nullptr;
+    ~ConnectedIpCaptureGuard() noexcept {
+        if (out && ctx) {
+            *out = ctx->lastConnectedIp();
+        }
+    }
+};
+
+void CALLBACK winHttpAsyncCallback(
+    HINTERNET /*hInternet*/,
     DWORD_PTR dwContext,
     DWORD dwInternetStatus,
     LPVOID lpvStatusInformation,
     DWORD dwStatusInformationLength) {
-    if (dwInternetStatus != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER || dwContext == 0 || !lpvStatusInformation) {
+    if (dwContext == 0) {
         return;
     }
-    auto* guard = reinterpret_cast<WinHttpRequestGuard*>(dwContext);
-    size_t wlen = dwStatusInformationLength / sizeof(wchar_t);
-    std::wstring_view ipWide(reinterpret_cast<const wchar_t*>(lpvStatusInformation), wlen);
-    while (!ipWide.empty() && ipWide.back() == L'\0') ipWide.remove_suffix(1);
-    std::string ipUtf8 = wideToUtf8(ipWide);
-    if (ipUtf8.empty() || !isPublicIpAddress(ipUtf8)) {
-        guard->abortForSsrf(hInternet);
+    auto* holder = reinterpret_cast<std::shared_ptr<WinHttpAsyncContext>*>(dwContext);
+    if (!holder || !(*holder)) {
+        return;
+    }
+    // 回调栈帧持有 shared_ptr 副本，确保堆上上下文在本次回调返回前绝不会被析构
+    std::shared_ptr<WinHttpAsyncContext> ctx = *holder;
+
+    switch (dwInternetStatus) {
+    case WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER: {
+        if (!lpvStatusInformation || dwStatusInformationLength == 0) {
+            ctx->onSsrfBlocked();
+            return;
+        }
+        // Microsoft Learn 规范：CONNECTED_TO_SERVER 的 dwStatusInformationLength 单位为 WCHAR 字符数（含 NUL），不是字节数
+        const std::wstring_view ipWide = extractConnectedServerIpWide(
+            reinterpret_cast<const wchar_t*>(lpvStatusInformation),
+            static_cast<size_t>(dwStatusInformationLength));
+        const std::string ipUtf8 = wideToUtf8(ipWide);
+        ctx->recordConnectedIp(ipUtf8);
+        if (ipUtf8.empty() || !isPublicIpAddress(ipUtf8)) {
+            ctx->onSsrfBlocked();
+        }
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+        ctx->onStageComplete(AsyncWinHttpStage::SendComplete);
+        break;
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+        ctx->onStageComplete(AsyncWinHttpStage::HeadersAvailable);
+        break;
+    case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: {
+        DWORD avail = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(DWORD)) {
+            avail = *reinterpret_cast<const DWORD*>(lpvStatusInformation);
+        }
+        ctx->onStageComplete(AsyncWinHttpStage::DataAvailable, static_cast<uint32_t>(avail));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+        ctx->onStageComplete(AsyncWinHttpStage::ReadComplete, static_cast<uint32_t>(dwStatusInformationLength));
+        break;
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
+        DWORD errCode = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(WINHTTP_ASYNC_RESULT)) {
+            errCode = reinterpret_cast<const WINHTTP_ASYNC_RESULT*>(lpvStatusInformation)->dwError;
+        }
+        ctx->onRequestError(static_cast<uint32_t>(errCode));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: {
+        // HANDLE_CLOSING 是 WinHTTP 对该句柄发出的最后一个回调：释放 dwContext 持有器并标记排空完成
+        std::unique_ptr<std::shared_ptr<WinHttpAsyncContext>> ownedHolder(holder);
+        ctx->onHandleClosing();
+        break;
+    }
+    default:
+        break;
     }
 }
 
-HttpResponse winHttpRequest(
+HttpResponse winHttpRequestImpl(
     const std::string& method,
     const ParsedUrl& url,
-    const std::string& /*pinnedIp*/,
     const std::vector<std::pair<std::string, std::string>>& headers,
     const std::string& requestBody,
-    size_t maxResponseBytes) {
+    size_t maxResponseBytes,
+    std::string* connectedIpOut) {
     HttpResponse resp;
-    // 禁用系统代理/PAC，防止出站连接绕过本地 DNS + SSRF 公网 IP 校验
+    // 禁用系统代理/PAC 并启用异步模式（WINHTTP_FLAG_ASYNC）：
+    // 异步模式配合堆上 shared_ptr 上下文与 HANDLE_CLOSING 排空，确保 SSRF 中止时句柄/上下文生命周期安全。
     island::UniqueWinHttp session(WinHttpOpen(
         L"DotIsle-Calendar/5.6.3",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
-        0));
+        WINHTTP_FLAG_ASYNC));
     if (!session) {
         resp.error = "WinHTTP 会话初始化失败";
         return resp;
@@ -492,34 +532,26 @@ HttpResponse winHttpRequest(
         return resp;
     }
 
-    WinHttpRequestGuard req(WinHttpOpenRequest(
+    HINTERNET rawReq = WinHttpOpenRequest(
         connect.get(),
         wMethod.c_str(),
         wPath.c_str(),
         nullptr,
         WINHTTP_NO_REFERER,
         WINHTTP_DEFAULT_ACCEPT_TYPES,
-        WINHTTP_FLAG_SECURE));
-    if (!req) {
+        WINHTTP_FLAG_SECURE);
+    if (!rawReq) {
         resp.error = "创建 HTTPS 请求失败";
-        return resp;
-    }
-
-    // 建连瞬间二次校验实际对端 IP，彻底封堵 DNS Rebinding TOCTOU 绕过
-    if (WinHttpSetStatusCallback(
-            req.get(),
-            winHttpSsrfCallback,
-            WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER,
-            0) == WINHTTP_INVALID_STATUS_CALLBACK) {
-        resp.error = "初始化 SSRF 状态回调失败";
         return resp;
     }
 
     // 禁用自动重定向，确保每一跳重定向都重新执行 HTTPS + SSRF/DNS 校验。
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
+    // headerBlock 与 body 声明在 AsyncWinHttpCloser 之前，确保析构时先等待 HANDLE_CLOSING 再清零/释放缓冲区
     std::wstring headerBlock;
+    WStringZeroGuard headerZeroer{headerBlock};
     for (const auto& [k, v] : headers) {
         if (k.find_first_of("\r\n") != std::string::npos || v.find_first_of("\r\n") != std::string::npos) {
             continue;
@@ -529,42 +561,93 @@ HttpResponse winHttpRequest(
         headerBlock += utf8ToWide(v);
         headerBlock += L"\r\n";
     }
+    std::string body;
+
+    auto ctx = std::make_shared<WinHttpAsyncContext>(rawReq, WinHttpCloseHandleOp{});
+    auto* callbackHolder = new std::shared_ptr<WinHttpAsyncContext>(ctx);
+    DWORD_PTR dwCtx = reinterpret_cast<DWORD_PTR>(callbackHolder);
+    if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &dwCtx, sizeof(dwCtx))) {
+        delete callbackHolder;
+        WinHttpCloseHandle(rawReq);
+        resp.error = "初始化 WinHTTP 请求上下文失败";
+        return resp;
+    }
+
+    // 建连瞬间二次校验实际对端 IP，封堵 DNS Rebinding TOCTOU，并订阅 HANDLE_CLOSING 排空回调
+    const DWORD callbackFlags =
+        WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS |
+        WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER |
+        WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+    if (WinHttpSetStatusCallback(rawReq, winHttpAsyncCallback, callbackFlags, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+        DWORD_PTR zeroCtx = 0;
+        WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &zeroCtx, sizeof(zeroCtx));
+        delete callbackHolder;
+        WinHttpCloseHandle(rawReq);
+        resp.error = "初始化 SSRF 状态回调失败";
+        return resp;
+    }
+
+    // 析构顺序：先 closer（关闭句柄并等待 HANDLE_CLOSING），再 captureIp，再 body，再 headerZeroer
+    ConnectedIpCaptureGuard captureIp{ctx, connectedIpOut};
+    AsyncWinHttpCloser closer{ctx};
 
     LPVOID bodyPtr = requestBody.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(requestBody.data());
     DWORD bodyLen = static_cast<DWORD>(requestBody.size());
-    BOOL sendOk = WinHttpSendRequest(
-        req.get(),
-        headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
-        headerBlock.empty() ? 0 : static_cast<DWORD>(headerBlock.size()),
-        bodyPtr,
-        bodyLen,
-        bodyLen,
-        reinterpret_cast<DWORD_PTR>(&req));
-    zeroWString(headerBlock);
-    req.clearCallbackIfOpen();
-    if (req.blocked.load(std::memory_order_acquire)) {
+    ctx->prepareStage(AsyncWinHttpStage::SendComplete);
+    const bool sendStarted = ctx->withHandle([&](HINTERNET h) {
+        return WinHttpSendRequest(
+            h,
+            headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
+            headerBlock.empty() ? 0 : static_cast<DWORD>(headerBlock.size()),
+            bodyPtr,
+            bodyLen,
+            bodyLen,
+            dwCtx) != FALSE;
+    });
+    if (!sendStarted) {
+        resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "HTTPS 请求发送失败";
+        return resp;
+    }
+    const auto sendRes = ctx->waitForStage();
+    if (sendRes.ssrfBlocked) {
         resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
         return resp;
     }
-    if (!sendOk) {
+    if (!sendRes.completed) {
         resp.error = "HTTPS 请求发送失败";
         return resp;
     }
 
-    if (!WinHttpReceiveResponse(req.get(), nullptr)) {
+    ctx->prepareStage(AsyncWinHttpStage::HeadersAvailable);
+    const bool recvStarted = ctx->withHandle([](HINTERNET h) {
+        return WinHttpReceiveResponse(h, nullptr) != FALSE;
+    });
+    if (!recvStarted) {
+        resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "等待日历服务器响应超时或失败";
+        return resp;
+    }
+    const auto recvRes = ctx->waitForStage();
+    if (recvRes.ssrfBlocked) {
+        resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
+        return resp;
+    }
+    if (!recvRes.completed) {
         resp.error = "等待日历服务器响应超时或失败";
         return resp;
     }
 
     DWORD status = 0;
     DWORD statusSize = sizeof(status);
-    if (!WinHttpQueryHeaders(
-            req.get(),
+    const bool statusOk = ctx->withHandle([&](HINTERNET h) {
+        return WinHttpQueryHeaders(
+            h,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             WINHTTP_HEADER_NAME_BY_INDEX,
             &status,
             &statusSize,
-            WINHTTP_NO_HEADER_INDEX)) {
+            WINHTTP_NO_HEADER_INDEX) != FALSE;
+    });
+    if (!statusOk) {
         resp.error = "读取 HTTP 状态码失败";
         return resp;
     }
@@ -572,10 +655,16 @@ HttpResponse winHttpRequest(
 
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
         DWORD locSize = 0;
-        WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize, WINHTTP_NO_HEADER_INDEX);
+        ctx->withHandle([&](HINTERNET h) {
+            WinHttpQueryHeaders(h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize, WINHTTP_NO_HEADER_INDEX);
+            return true;
+        });
         if (locSize > 0 && locSize <= 16384) {
             std::wstring locBuf(locSize / sizeof(wchar_t), L'\0');
-            if (WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, locBuf.data(), &locSize, WINHTTP_NO_HEADER_INDEX)) {
+            const bool locOk = ctx->withHandle([&](HINTERNET h) {
+                return WinHttpQueryHeaders(h, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, locBuf.data(), &locSize, WINHTTP_NO_HEADER_INDEX) != FALSE;
+            });
+            if (locOk) {
                 while (!locBuf.empty() && locBuf.back() == L'\0') locBuf.pop_back();
                 resp.locationHeader = wideToUtf8(locBuf);
             }
@@ -583,30 +672,66 @@ HttpResponse winHttpRequest(
         return resp;
     }
 
-    std::string body;
     for (;;) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(req.get(), &avail)) {
+        ctx->prepareStage(AsyncWinHttpStage::DataAvailable);
+        const bool queryStarted = ctx->withHandle([](HINTERNET h) {
+            return WinHttpQueryDataAvailable(h, nullptr) != FALSE;
+        });
+        if (!queryStarted) {
+            resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "读取响应数据失败";
+            return resp;
+        }
+        const auto availRes = ctx->waitForStage();
+        if (availRes.ssrfBlocked) {
+            resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
+            return resp;
+        }
+        if (!availRes.completed) {
             resp.error = "读取响应数据失败";
             return resp;
         }
+        const DWORD avail = static_cast<DWORD>(availRes.value);
         if (avail == 0) break;
         if (body.size() + avail > maxResponseBytes) {
             resp.error = "日历响应体超过安全大小限制";
             return resp;
         }
-        size_t oldSize = body.size();
+        const size_t oldSize = body.size();
         body.resize(oldSize + avail);
-        DWORD readBytes = 0;
-        if (!WinHttpReadData(req.get(), body.data() + oldSize, avail, &readBytes)) {
+
+        ctx->prepareStage(AsyncWinHttpStage::ReadComplete);
+        const bool readStarted = ctx->withHandle([&](HINTERNET h) {
+            return WinHttpReadData(h, body.data() + oldSize, avail, nullptr) != FALSE;
+        });
+        if (!readStarted) {
+            resp.error = ctx->isSsrfBlocked() ? "目标连接解析到非公网 IP，已中止（SSRF 防护）" : "读取响应流中断";
+            return resp;
+        }
+        const auto readRes = ctx->waitForStage();
+        if (readRes.ssrfBlocked) {
+            resp.error = "目标连接解析到非公网 IP，已中止（SSRF 防护）";
+            return resp;
+        }
+        if (!readRes.completed) {
             resp.error = "读取响应流中断";
             return resp;
         }
+        const DWORD readBytes = static_cast<DWORD>(readRes.value);
         body.resize(oldSize + readBytes);
         if (readBytes == 0) break;
     }
     resp.body = std::move(body);
     return resp;
+}
+
+HttpResponse winHttpRequest(
+    const std::string& method,
+    const ParsedUrl& url,
+    const std::string& /*pinnedIp*/,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& requestBody,
+    size_t maxResponseBytes) {
+    return winHttpRequestImpl(method, url, headers, requestBody, maxResponseBytes, nullptr);
 }
 #endif
 
@@ -1439,6 +1564,18 @@ std::string resolveRedirectUrl(const ParsedUrl& current, std::string_view locati
     else basePath = "/";
     return current.scheme + "://" + hostPort + basePath + loc;
 }
+
+#ifdef _WIN32
+HttpResponse winHttpRequestForTesting(
+    const std::string& method,
+    const ParsedUrl& url,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& requestBody,
+    size_t maxResponseBytes,
+    std::string* connectedIpOut) {
+    return winHttpRequestImpl(method, url, headers, requestBody, maxResponseBytes, connectedIpOut);
+}
+#endif
 
 HttpResponse fetchCalendarUrlSecure(
     const std::string& method,
