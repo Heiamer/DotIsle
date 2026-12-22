@@ -107,9 +107,9 @@ func (a *App) resolveLightFieldPalette() (baseTL, baseBR, keyLight, airTint, war
 
 	var accentSeed uint32
 	if a.leafBool("ControlCenterDynamicColorEnabled", false) {
-		accentSeed = centerColorSeed(a.settings(), a.State, dark)
-	} else if a.coverBitmap() != nil && coverCache.seed != 0 {
-		accentSeed = coverCache.seed
+		accentSeed = centerColorSeedForApp(a, a.settings(), a.State, dark)
+	} else if seed := a.coverSeedIfLoaded(); seed != 0 {
+		accentSeed = seed
 	} else if v, ok := stateFloat(a.State, "artworkSeed"); ok && v > 0 && v <= 0xffffffff {
 		accentSeed = uint32(v) & 0xffffff
 	}

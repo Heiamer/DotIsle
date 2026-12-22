@@ -67,6 +67,10 @@ func hueColor(h, s, l float64) uint32 {
 }
 
 func centerColorSeed(settings, state map[string]any, dark bool) uint32 {
+	return centerColorSeedForApp(nil, settings, state, dark)
+}
+
+func centerColorSeedForApp(a *App, settings, state map[string]any, dark bool) uint32 {
 	custom := uint32(0x9abfe8)
 	if text, ok := settings["ControlCenterCustomColor"].(string); ok {
 		if rgb, valid := parseHexColor(text); valid {
@@ -80,8 +84,12 @@ func centerColorSeed(settings, state map[string]any, dark bool) uint32 {
 		if value, ok := stateFloat(state, "artworkSeed"); ok && value >= 0 && value <= 0xffffffff {
 			return uint32(value) & 0xffffff
 		}
-		if (&App{State: state}).coverBitmap() != nil && coverCache.seed != 0 {
-			return coverCache.seed
+		if a != nil {
+			if seed := a.coverSeedIfLoaded(); seed != 0 {
+				return seed
+			}
+		} else if seed := cachedCoverSeed(state); seed != 0 {
+			return seed
 		}
 	}
 	if value, ok := stateFloat(state, "systemAccent"); ok && value >= 0 && value <= 0xffffffff {
