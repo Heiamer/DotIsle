@@ -2181,9 +2181,10 @@ bool isSensitiveValueString(std::string_view value) {
     return true;
   };
   auto isVersionWord = [&](std::string_view w) -> bool {
-    static constexpr std::string_view kPrefixes[] = {"version", "revision",
-                                                     "ver",     "rev",
-                                                     "v",       "r"};
+    static constexpr std::string_view kPrefixes[] = {
+        "version", "revision", "release", "preview", "hotfix", "canary",
+        "build",   "patch",    "alpha",   "beta",    "ver",    "rev",
+        "rel",     "rc",       "v",       "r"};
     for (const auto pfx : kPrefixes) {
       if (w.size() > pfx.size() && w.starts_with(pfx) &&
           isAllDigits(w.substr(pfx.size()))) {
@@ -2193,14 +2194,26 @@ bool isSensitiveValueString(std::string_view value) {
     return false;
   };
   auto isBareVersionLabel = [&](std::string_view w) -> bool {
-    return inList(w, {"v", "ver", "version", "rev", "revision", "r"});
+    return inList(w, {"v", "ver", "version", "rev", "revision", "r", "rel",
+                      "release", "build", "patch", "hotfix", "rc", "alpha",
+                      "beta", "preview", "canary"});
   };
-  auto stripOneVersionSuffix = [&](const std::vector<std::string> &words,
+  auto isPrereleaseStageWord = [&](std::string_view w) -> bool {
+    return inList(w, {"alpha", "beta", "rc", "final", "preview", "pre", "dev",
+                      "canary", "nightly", "snapshot", "ga", "lts"});
+  };
+  auto stripOneVersionSuffix = [&](auto &&self,
+                                   const std::vector<std::string> &words,
                                    std::size_t n) -> std::size_t {
     if (n < 2)
       return n;
     if (isVersionWord(words[n - 1])) {
       return n - 1;
+    }
+    if (isPrereleaseStageWord(words[n - 1]) && n >= 3) {
+      if (const std::size_t prev = self(self, words, n - 1); prev < n - 1) {
+        return prev;
+      }
     }
     if (isAllDigits(words[n - 1])) {
       std::size_t k = n - 1;
@@ -2217,26 +2230,44 @@ bool isSensitiveValueString(std::string_view value) {
   auto isValueSuffixWord = [&](std::string_view raw,
                                std::string_view base) -> bool {
     return raw == "b64" || raw == "base64" ||
-           inList(base, {"value", "val", "str", "string", "text", "data",
-                         "raw", "plain", "plaintext", "body", "payload",
-                         "content", "blob", "bytes", "hash", "digest",
-                         "encoded", "hex", "header", "param", "encrypted",
-                         "ciphertext", "cipher", "protected", "sealed",
-                         "wrapped", "hmac", "signature", "sig"});
+           inList(base,
+                  {"value",       "values",     "val",        "vals",
+                   "str",         "strs",       "string",     "strings",
+                   "text",        "texts",      "data",       "raw",
+                   "plain",       "plaintext",  "body",       "payload",
+                   "payloads",    "content",    "contents",   "blob",
+                   "blobs",       "bytes",      "hash",       "hashes",
+                   "digest",      "digests",    "encoded",    "decoded",
+                   "decrypted",   "unmasked",   "serialized", "salted",
+                   "hex",         "header",     "headers",    "param",
+                   "params",      "encrypted",  "ciphertext", "ciphertexts",
+                   "cipher",      "ciphers",    "protected",  "sealed",
+                   "wrapped",     "hmac",       "hmacs",      "signature",
+                   "signatures",  "sig",        "sigs"});
+  };
+  auto isFlagAmbiguousValueSuffix = [&](std::string_view base) -> bool {
+    return inList(base,
+                  {"protected", "encrypted", "sealed", "wrapped", "salted"});
   };
   auto isChainedValueSuffixes = [&](std::string_view rest) -> bool {
     if (rest.empty())
       return false;
     static constexpr std::string_view kSuffixes[] = {
-        "plaintext", "ciphertext", "encrypted", "protected", "signature",
-        "encoded",   "payload",    "content",   "wrapped",   "string",
-        "digest",    "base64",     "cipher",    "header",    "sealed",
-        "value",     "plain",      "bytes",     "param",     "text",
-        "data",      "body",       "blob",      "hash",      "hmac",
-        "val",       "str",        "raw",       "b64",       "hex",
-        "sig"};
+        "ciphertexts", "serialized", "signatures", "plaintext", "ciphertext",
+        "encrypted",   "protected",  "decrypted",  "signature", "unmasked",
+        "payloads",    "contents",   "encoded",    "decoded",   "payload",
+        "content",     "wrapped",    "strings",    "digests",   "headers",
+        "ciphers",     "string",     "digest",     "base64",    "cipher",
+        "header",      "sealed",     "salted",     "values",    "hashes",
+        "params",      "value",      "plain",      "bytes",     "param",
+        "texts",       "blobs",      "hmacs",      "text",      "data",
+        "body",        "blob",       "hash",       "hmac",      "vals",
+        "strs",        "sigs",       "val",        "str",       "raw",
+        "b64",         "hex",        "sig"};
     static constexpr std::string_view kVerPrefixes[] = {
-        "version", "revision", "ver", "rev", "v", "r"};
+        "version", "revision", "release", "preview", "hotfix", "canary",
+        "build",   "patch",    "alpha",   "beta",    "ver",    "rev",
+        "rel",     "rc",       "v",       "r"};
     bool matchedSuffix = false;
     std::string_view s = rest;
     while (!s.empty()) {
@@ -2274,18 +2305,20 @@ bool isSensitiveValueString(std::string_view value) {
   };
   auto isUnseparatedSensitiveCompound = [&](std::string_view raw) -> bool {
     static constexpr std::string_view kRoots[] = {
-        "authorizationcode", "verificationcode", "encryptionkey",
+        "authorizationcode", "verificationcode", "confirmationcode",
+        "activationcode",    "encryptionkey",    "recoverycode",
         "refreshtoken",      "clientsecret",     "sessiontoken",
         "authorization",     "accesstoken",      "bearertoken",
         "passphrase",        "signingkey",       "privatekey",
-        "credential",        "oauthtoken",       "authtoken",
-        "accesskey",         "secretkey",        "masterkey",
-        "password",          "passcode",         "authcode",
-        "session",           "idtoken",          "passwd",
-        "secret",            "apikey",           "cookie",
-        "bearer",            "token",            "oauth",
-        "auth",              "pass",             "csrf",
-        "jwt",               "pwd"};
+        "credential",        "oauthtoken",       "backupcode",
+        "invitecode",        "unlockcode",       "authtoken",
+        "resetcode",         "accesskey",        "secretkey",
+        "masterkey",         "password",         "passcode",
+        "authcode",          "session",          "idtoken",
+        "passwd",            "secret",           "apikey",
+        "cookie",            "bearer",           "token",
+        "oauth",             "auth",             "pass",
+        "csrf",              "jwt",              "pwd"};
     for (const auto root : kRoots) {
       if (raw.size() > root.size() && raw.starts_with(root)) {
         if (isChainedValueSuffixes(raw.substr(root.size()))) {
@@ -2307,20 +2340,79 @@ bool isSensitiveValueString(std::string_view value) {
       folded.push_back(c);
     }
     return inList(folded,
-                  {"enabled",  "disabled",  "active",    "inactive",  "true",
-                   "false",    "yes",       "no",        "on",        "off",
-                   "none",     "auto",      "null",      "required",  "optional",
-                   "prompt",   "default",   "inherit",   "always",    "never",
-                   "enable",   "disable",   "manual",    "unset",     "unknown",
-                   "nil",      "undefined", "empty",     "anonymous", "guest",
-                   "allow",    "deny",      "skip",      "ignore",    "force",
-                   "ask",      "strict",    "lax",       "pending",   "expired",
-                   "idle",     "ready",     "open",      "closed",    "ok"});
+                  {"enabled",       "disabled",     "active",
+                   "inactive",      "true",         "false",
+                   "yes",           "no",           "on",
+                   "off",           "none",         "auto",
+                   "null",          "required",     "optional",
+                   "prompt",        "default",      "inherit",
+                   "always",        "never",        "enable",
+                   "disable",       "manual",       "unset",
+                   "unknown",       "nil",          "undefined",
+                   "empty",         "anonymous",    "guest",
+                   "allow",         "deny",         "skip",
+                   "ignore",        "force",        "ask",
+                   "strict",        "lax",          "pending",
+                   "expired",       "idle",         "ready",
+                   "open",          "closed",       "ok",
+                   "valid",         "invalid",      "automatic",
+                   "custom",        "standard",     "simple",
+                   "normal",        "implicit",     "explicit",
+                   "passive",       "silent",       "interactive",
+                   "public",        "local",        "system",
+                   "builtin",       "external",     "internal",
+                   "shared",        "isolated",     "persistent",
+                   "ephemeral",     "temporary",    "permanent",
+                   "unlimited",     "limited",      "bounded",
+                   "unbounded",     "supported",    "unsupported",
+                   "available",     "unavailable",  "connected",
+                   "disconnected",  "authenticated","unauthenticated",
+                   "verified",      "unverified",   "healthy",
+                   "unhealthy",     "running",      "stopped",
+                   "paused",        "started",      "failed",
+                   "success",       "error",        "warning",
+                   "info",          "debug",        "verbose",
+                   "quiet"});
+  };
+  auto isLowEntropyNumericLiteral = [](std::string_view raw) -> bool {
+    if (raw.empty() || raw.size() > 12)
+      return false;
+    std::size_t start = 0;
+    if (raw[0] == '+' || raw[0] == '-') {
+      start = 1;
+    }
+    if (start >= raw.size())
+      return false;
+    std::size_t digits = 0;
+    bool dotSeen = false;
+    for (std::size_t i = start; i < raw.size(); ++i) {
+      const char c = raw[i];
+      if (c >= '0' && c <= '9') {
+        ++digits;
+      } else if (c == '.' && !dotSeen && digits > 0 && i + 1 < raw.size()) {
+        dotSeen = true;
+      } else {
+        return false;
+      }
+    }
+    return digits > 0;
+  };
+  auto hasMetricPrefix = [&](const std::vector<std::string_view> &baseWords,
+                             std::size_t n) -> bool {
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+      if (inList(baseWords[i],
+                 {"max", "min", "count", "total", "num", "avg", "limit",
+                  "size", "budget", "window", "length", "len", "quota"})) {
+        return true;
+      }
+    }
+    return false;
   };
   // Returns:
   //   0 = not sensitive
-  //   1 = weak/context-sensitive (*Auth / *Session; stripped unless value is a low-entropy status/boolean literal)
-  //   2 = strong sensitive credential key
+  //   1 = weak/context-sensitive (*Auth / *Session / flag-ambiguous derived; stripped unless value is a low-entropy status/boolean literal)
+  //   2 = weak metric-prefixed (*Auth / *Session with metric prefix, or bare plural "tokens"; stripped unless value is a low-entropy status or numeric literal)
+  //   3 = strong sensitive credential key
   auto isSensitiveCoreWords = [&](const std::vector<std::string> &rawWords,
                                   const std::vector<std::string_view> &baseWords,
                                   std::size_t n, bool allowValueRoot) -> int {
@@ -2331,12 +2423,12 @@ bool isSensitiveValueString(std::string_view value) {
 
     // Exact single-word roots (e.g. bare auth, session, pat; also authValue/sessionValue after suffix strip).
     if (n == 1 && inList(last, {"auth", "session", "pat"})) {
-      return 2;
+      return 3;
     }
 
     // "pass" root only when carrying a value/hash suffix (e.g. passHash, userPassHash, dbPassValue).
     if (allowValueRoot && last == "pass") {
-      return 2;
+      return 3;
     }
 
     // Rule 1: Sensitive terminal word (with metric/count/policy-prefix guard on "token"/"tokens"/"cookie"/"cookies").
@@ -2351,21 +2443,28 @@ bool isSensitiveValueString(std::string_view value) {
                       "csrf", "sid", "secretkey", "signingkey", "signingsecret",
                       "masterkey", "encryptionkey", "webhooksecret",
                       "privatetoken"})) {
-      return 2;
+      return 3;
     }
     if (last == "token" || last == "tokens" || last == "cookie" ||
         last == "cookies") {
-      if (n >= 2 &&
-          inList(baseWords[n - 2],
-                 {"max", "min", "total", "num", "avg", "count", "limit",
-                  "budget", "window", "size", "length", "len", "quota",
-                  "policy"})) {
-        return 0;
+      if (!allowValueRoot && n == 1 && last == "tokens") {
+        return 2;
       }
-      return 2;
+      if (n >= 2) {
+        if (inList(baseWords[n - 2],
+                   {"max", "min", "total", "num", "avg", "count", "limit",
+                    "budget", "window", "size", "length", "len", "quota",
+                    "policy"})) {
+          return 0;
+        }
+        if (n >= 3 && hasMetricPrefix(baseWords, n)) {
+          return 2;
+        }
+      }
+      return 3;
     }
     if (isUnseparatedSensitiveCompound(rawLast)) {
-      return 2;
+      return 3;
     }
 
     // Rule 2: Sensitive compound "*Key" / "*Keys" (excludes plain "key", "hotkey", "shortcutKey", "primaryKey", etc.).
@@ -2378,7 +2477,7 @@ bool isSensitiveValueString(std::string_view value) {
                   "csrf", "token", "hmac", "aes", "cipher", "recovery",
                   "shared", "sdk", "admin", "pass", "mail", "smtp", "imap",
                   "db", "proxy", "account"})) {
-        return 2;
+        return 3;
       }
     }
 
@@ -2388,29 +2487,26 @@ bool isSensitiveValueString(std::string_view value) {
       if (last == "code" || last == "codes") {
         if (inList(prev, {"auth", "pass", "access", "secret", "oauth",
                           "security", "verify", "authorization", "verification",
-                          "recovery", "otp", "totp", "mfa"})) {
-          return 2;
+                          "recovery", "otp", "totp", "mfa", "backup", "reset",
+                          "confirmation", "confirm", "invite", "invitation",
+                          "activation", "activate", "unlock", "login", "signin",
+                          "signup", "redeem", "pin", "pairing", "pair",
+                          "enroll", "enrollment"})) {
+          return 3;
         }
       } else if (last == "id") {
         if (inList(prev, {"session", "jsession"})) {
-          return 2;
+          return 3;
         }
       } else if (last == "clearance") {
         if (prev == "cf") {
+          return 3;
+        }
+      } else if (last == "auth" || last == "session") {
+        if (hasMetricPrefix(baseWords, n)) {
           return 2;
         }
-      } else if (last == "auth") {
-        if (inList(prev, {"max", "min", "count", "total", "num", "avg",
-                          "limit", "size"})) {
-          return 0;
-        }
-        return allowValueRoot ? 2 : 1;
-      } else if (last == "session") {
-        if (inList(prev, {"max", "min", "count", "total", "num", "avg",
-                          "limit", "size"})) {
-          return 0;
-        }
-        return allowValueRoot ? 2 : 1;
+        return allowValueRoot ? 3 : 1;
       }
     }
     return 0;
@@ -2428,9 +2524,11 @@ bool isSensitiveValueString(std::string_view value) {
       baseWords.push_back(stripTrailingDigits(w));
     }
 
-    // Strip trailing version tokens/groups (e.g. accessTokenV2, accessTokenVer2, accessTokenVersion2, accessTokenRev2, accessTokenV2_0).
+    // Strip trailing version tokens/groups (e.g. accessTokenV2, accessTokenVer2, accessTokenVersion2,
+    // accessTokenRev2, accessTokenV2_0, accessTokenRelease2, accessTokenBuild7, accessTokenV2Beta, accessTokenVer2Final).
     for (;;) {
-      const std::size_t nextN = stripOneVersionSuffix(words, n);
+      const std::size_t nextN =
+          stripOneVersionSuffix(stripOneVersionSuffix, words, n);
       if (nextN == n) {
         break;
       }
@@ -2446,22 +2544,36 @@ bool isSensitiveValueString(std::string_view value) {
     // then reuse core sensitive-root rules (preserving metric/count/policy guards).
     std::size_t m = n;
     bool strippedValueSuffix = false;
+    std::string_view outermostSuffix;
     while (m >= 2) {
-      if (const std::size_t nextM = stripOneVersionSuffix(words, m);
+      if (const std::size_t nextM =
+              stripOneVersionSuffix(stripOneVersionSuffix, words, m);
           nextM < m) {
         m = nextM;
         continue;
       }
       if (isValueSuffixWord(words[m - 1], baseWords[m - 1])) {
+        if (!strippedValueSuffix) {
+          outermostSuffix = baseWords[m - 1];
+        }
         --m;
         strippedValueSuffix = true;
         continue;
       }
       break;
     }
-    if (strippedValueSuffix &&
-        isSensitiveCoreWords(words, baseWords, m, true) > 0) {
-      return 2;
+    if (strippedValueSuffix) {
+      if (const int coreLevel =
+              isSensitiveCoreWords(words, baseWords, m, true);
+          coreLevel > 0) {
+        if (isFlagAmbiguousValueSuffix(outermostSuffix)) {
+          return 1;
+        }
+        if (coreLevel == 2) {
+          return 2;
+        }
+        return 3;
+      }
     }
     return 0;
   };
@@ -2597,7 +2709,15 @@ bool isSensitiveValueString(std::string_view value) {
       if (vLen >= 3) {
         const std::string_view rawVal(value.data() + valStart,
                                       valEnd - valStart);
-        if (sensLevel >= 2 || !isLowEntropyStatusLiteral(rawVal)) {
+        if (sensLevel >= 3) {
+          return true;
+        }
+        if (sensLevel == 2) {
+          if (!isLowEntropyStatusLiteral(rawVal) &&
+              !isLowEntropyNumericLiteral(rawVal)) {
+            return true;
+          }
+        } else if (!isLowEntropyStatusLiteral(rawVal)) {
           return true;
         }
       }
