@@ -620,7 +620,8 @@ func isFlagAmbiguousValueSuffix(base string) bool {
 	case "protected", "unprotected", "encrypted", "sealed", "unsealed",
 		"wrapped", "unwrapped", "encoded", "decoded", "hashed", "signed",
 		"salted", "unsalted", "masked", "unmasked", "decrypted",
-		"serialized", "deserialized", "dumped", "exported":
+		"serialized", "deserialized", "dumped", "exported",
+		"ciphertext", "cipher", "hmac", "signature", "sig":
 		return true
 	}
 	return false
@@ -731,7 +732,11 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"required", "optional", "prompt", "default", "inherit",
 		"always", "never", "enable", "disable", "manual",
 		"unset", "unknown", "nil", "undefined", "empty", "anonymous",
-		"guest", "allow", "deny", "skip", "ignore", "force", "ask",
+		"guest", "allow", "allowed", "deny", "denied", "forbidden",
+		"permitted", "rejected", "accepted", "approved", "blocked",
+		"unblocked", "granted", "revoked", "trusted", "untrusted",
+		"authorized", "unauthorized", "restricted", "unrestricted",
+		"skip", "skipped", "ignore", "ignored", "force", "ask",
 		"strict", "lax", "pending", "expired", "idle", "ready",
 		"open", "closed", "ok",
 		"valid", "invalid", "automatic", "custom", "standard", "simple",
@@ -744,7 +749,15 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"supported", "unsupported", "available", "unavailable",
 		"connected", "disconnected", "authenticated", "unauthenticated",
 		"verified", "unverified", "healthy", "unhealthy",
-		"running", "stopped", "paused", "started", "failed", "success",
+		"running", "stopped", "paused", "started", "completed", "complete",
+		"finished", "cancelled", "canceled", "aborted", "terminated",
+		"suspended", "locked", "unlocked", "queued", "waiting", "loading",
+		"initializing", "initialized", "uninitialized", "configured", "unconfigured",
+		"synced", "unsynced", "cached", "fresh", "stale", "processing",
+		"succeeded", "passed", "failed", "success", "timeout", "timedout",
+		"offline", "online", "detached", "attached", "bound", "unbound",
+		"degraded", "maintenance", "deprecated", "obsolete", "archived",
+		"deleted", "removed", "missing", "absent", "present", "found",
 		"error", "warning", "info", "debug", "verbose", "quiet":
 		return true
 	}
@@ -752,29 +765,77 @@ func isLowEntropyStatusLiteral(raw string) bool {
 }
 
 func isLowEntropyNumericLiteral(raw string) bool {
-	if len(raw) == 0 || len(raw) > 12 {
+	if len(raw) == 0 || len(raw) > 24 {
 		return false
 	}
-	start := 0
-	if raw[0] == '+' || raw[0] == '-' {
-		start = 1
+	i := 0
+	if raw[i] == '+' || raw[i] == '-' {
+		i++
 	}
-	if start >= len(raw) {
+	if i >= len(raw) {
 		return false
 	}
-	digits := 0
-	dotSeen := false
-	for i := start; i < len(raw); i++ {
+	intDigits := 0
+	prevDigit := false
+	for i < len(raw) {
 		c := raw[i]
 		if c >= '0' && c <= '9' {
-			digits++
-		} else if c == '.' && !dotSeen && digits > 0 && i+1 < len(raw) {
-			dotSeen = true
+			intDigits++
+			prevDigit = true
+			i++
+		} else if c == '_' && prevDigit && i+1 < len(raw) && raw[i+1] >= '0' && raw[i+1] <= '9' {
+			prevDigit = false
+			i++
 		} else {
+			break
+		}
+	}
+	fracDigits := 0
+	if i < len(raw) && raw[i] == '.' {
+		i++
+		prevDigit = false
+		for i < len(raw) {
+			c := raw[i]
+			if c >= '0' && c <= '9' {
+				fracDigits++
+				prevDigit = true
+				i++
+			} else if c == '_' && prevDigit && i+1 < len(raw) && raw[i+1] >= '0' && raw[i+1] <= '9' {
+				prevDigit = false
+				i++
+			} else {
+				break
+			}
+		}
+	}
+	if intDigits+fracDigits == 0 {
+		return false
+	}
+	if i < len(raw) && (raw[i] == 'e' || raw[i] == 'E') {
+		i++
+		if i < len(raw) && (raw[i] == '+' || raw[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		prevDigit = false
+		for i < len(raw) {
+			c := raw[i]
+			if c >= '0' && c <= '9' {
+				expDigits++
+				prevDigit = true
+				i++
+			} else if c == '_' && prevDigit && i+1 < len(raw) && raw[i+1] >= '0' && raw[i+1] <= '9' {
+				prevDigit = false
+				i++
+			} else {
+				break
+			}
+		}
+		if expDigits == 0 || expDigits > 4 {
 			return false
 		}
 	}
-	return digits > 0
+	return i == len(raw)
 }
 
 func isMetricWord(w string) bool {
@@ -854,19 +915,11 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		"encryptionkey", "webhooksecret", "privatetoken":
 		return 3
 	case "token", "tokens", "cookie", "cookies":
-		if !allowValueRoot && n == 1 && last == "tokens" {
+		if !allowValueRoot && n == 1 && (last == "tokens" || last == "cookies") {
 			return 2
 		}
-		if n >= 2 {
-			if baseWords[n-2] == "policy" {
-				return 0
-			}
-			if hasMetricPrefix(baseWords) {
-				if allowValueRoot && isMetricWord(baseWords[n-2]) {
-					return 0
-				}
-				return 2
-			}
+		if n >= 2 && (baseWords[n-2] == "policy" || hasMetricPrefix(baseWords)) {
+			return 2
 		}
 		return 3
 	}

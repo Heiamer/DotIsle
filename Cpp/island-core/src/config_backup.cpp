@@ -2275,7 +2275,8 @@ bool isSensitiveValueString(std::string_view value) {
                    "unsealed", "wrapped", "unwrapped", "encoded", "decoded",
                    "hashed", "signed", "salted", "unsalted", "masked",
                    "unmasked", "decrypted", "serialized", "deserialized",
-                   "dumped", "exported"});
+                   "dumped", "exported", "ciphertext", "cipher", "hmac",
+                   "signature", "sig"});
   };
   auto isChainedValueSuffixes = [&](std::string_view rest) -> bool {
     if (rest.empty())
@@ -2401,55 +2402,125 @@ bool isSensitiveValueString(std::string_view value) {
                    "disable",       "manual",       "unset",
                    "unknown",       "nil",          "undefined",
                    "empty",         "anonymous",    "guest",
-                   "allow",         "deny",         "skip",
-                   "ignore",        "force",        "ask",
-                   "strict",        "lax",          "pending",
-                   "expired",       "idle",         "ready",
-                   "open",          "closed",       "ok",
-                   "valid",         "invalid",      "automatic",
-                   "custom",        "standard",     "simple",
-                   "normal",        "basic",        "implicit",
-                   "explicit",      "passive",      "silent",
-                   "interactive",   "public",       "local",
-                   "remote",        "static",       "dynamic",
-                   "managed",       "unmanaged",    "legacy",
-                   "system",        "builtin",      "external",
-                   "internal",      "shared",       "isolated",
-                   "readonly",      "readwrite",    "persistent",
-                   "ephemeral",     "temporary",    "permanent",
-                   "unlimited",     "infinite",     "limited",
-                   "bounded",       "unbounded",    "supported",
-                   "unsupported",   "available",    "unavailable",
-                   "connected",     "disconnected", "authenticated",
-                   "unauthenticated","verified",    "unverified",
-                   "healthy",       "unhealthy",    "running",
-                   "stopped",       "paused",       "started",
-                   "failed",        "success",      "error",
-                   "warning",       "info",         "debug",
-                   "verbose",       "quiet"});
+                   "allow",         "allowed",      "deny",
+                   "denied",        "forbidden",    "permitted",
+                   "rejected",      "accepted",     "approved",
+                   "blocked",       "unblocked",    "granted",
+                   "revoked",       "trusted",      "untrusted",
+                   "authorized",    "unauthorized", "restricted",
+                   "unrestricted",  "skip",         "skipped",
+                   "ignore",        "ignored",      "force",
+                   "ask",           "strict",       "lax",
+                   "pending",       "expired",      "idle",
+                   "ready",         "open",         "closed",
+                   "ok",            "valid",        "invalid",
+                   "automatic",     "custom",       "standard",
+                   "simple",        "normal",       "basic",
+                   "implicit",      "explicit",     "passive",
+                   "silent",        "interactive",  "public",
+                   "local",         "remote",       "static",
+                   "dynamic",       "managed",      "unmanaged",
+                   "legacy",        "system",       "builtin",
+                   "external",      "internal",     "shared",
+                   "isolated",      "readonly",     "readwrite",
+                   "persistent",    "ephemeral",    "temporary",
+                   "permanent",     "unlimited",    "infinite",
+                   "limited",       "bounded",      "unbounded",
+                   "supported",     "unsupported",  "available",
+                   "unavailable",   "connected",    "disconnected",
+                   "authenticated", "unauthenticated", "verified",
+                   "unverified",    "healthy",      "unhealthy",
+                   "running",       "stopped",      "paused",
+                   "started",       "completed",    "complete",
+                   "finished",      "cancelled",    "canceled",
+                   "aborted",       "terminated",   "suspended",
+                   "locked",        "unlocked",     "queued",
+                   "waiting",       "loading",      "initializing",
+                   "initialized",   "uninitialized","configured",
+                   "unconfigured",  "synced",       "unsynced",
+                   "cached",        "fresh",        "stale",
+                   "processing",    "succeeded",    "passed",
+                   "failed",        "success",      "timeout",
+                   "timedout",      "offline",      "online",
+                   "detached",      "attached",     "bound",
+                   "unbound",       "degraded",     "maintenance",
+                   "deprecated",    "obsolete",     "archived",
+                   "deleted",       "removed",      "missing",
+                   "absent",        "present",      "found",
+                   "error",         "warning",      "info",
+                   "debug",         "verbose",      "quiet"});
   };
   auto isLowEntropyNumericLiteral = [](std::string_view raw) -> bool {
-    if (raw.empty() || raw.size() > 12)
+    if (raw.empty() || raw.size() > 24)
       return false;
-    std::size_t start = 0;
-    if (raw[0] == '+' || raw[0] == '-') {
-      start = 1;
+    std::size_t i = 0;
+    if (raw[i] == '+' || raw[i] == '-') {
+      ++i;
     }
-    if (start >= raw.size())
+    if (i >= raw.size())
       return false;
-    std::size_t digits = 0;
-    bool dotSeen = false;
-    for (std::size_t i = start; i < raw.size(); ++i) {
+    std::size_t intDigits = 0;
+    bool prevDigit = false;
+    while (i < raw.size()) {
       const char c = raw[i];
       if (c >= '0' && c <= '9') {
-        ++digits;
-      } else if (c == '.' && !dotSeen && digits > 0 && i + 1 < raw.size()) {
-        dotSeen = true;
+        ++intDigits;
+        prevDigit = true;
+        ++i;
+      } else if (c == '_' && prevDigit && i + 1 < raw.size() &&
+                 raw[i + 1] >= '0' && raw[i + 1] <= '9') {
+        prevDigit = false;
+        ++i;
       } else {
-        return false;
+        break;
       }
     }
-    return digits > 0;
+    std::size_t fracDigits = 0;
+    if (i < raw.size() && raw[i] == '.') {
+      ++i;
+      prevDigit = false;
+      while (i < raw.size()) {
+        const char c = raw[i];
+        if (c >= '0' && c <= '9') {
+          ++fracDigits;
+          prevDigit = true;
+          ++i;
+        } else if (c == '_' && prevDigit && i + 1 < raw.size() &&
+                   raw[i + 1] >= '0' && raw[i + 1] <= '9') {
+          prevDigit = false;
+          ++i;
+        } else {
+          break;
+        }
+      }
+    }
+    if (intDigits + fracDigits == 0)
+      return false;
+    if (i < raw.size() && (raw[i] == 'e' || raw[i] == 'E')) {
+      ++i;
+      if (i < raw.size() && (raw[i] == '+' || raw[i] == '-')) {
+        ++i;
+      }
+      std::size_t expDigits = 0;
+      prevDigit = false;
+      while (i < raw.size()) {
+        const char c = raw[i];
+        if (c >= '0' && c <= '9') {
+          ++expDigits;
+          prevDigit = true;
+          ++i;
+        } else if (c == '_' && prevDigit && i + 1 < raw.size() &&
+                   raw[i + 1] >= '0' && raw[i + 1] <= '9') {
+          prevDigit = false;
+          ++i;
+        } else {
+          break;
+        }
+      }
+      if (expDigits == 0 || expDigits > 4)
+        return false;
+    }
+    return i == raw.size();
   };
   auto isMetricWord = [&](std::string_view w) -> bool {
     return inList(w,
@@ -2520,19 +2591,13 @@ bool isSensitiveValueString(std::string_view value) {
     }
     if (last == "token" || last == "tokens" || last == "cookie" ||
         last == "cookies") {
-      if (!allowValueRoot && n == 1 && last == "tokens") {
+      if (!allowValueRoot && n == 1 &&
+          (last == "tokens" || last == "cookies")) {
         return 2;
       }
-      if (n >= 2) {
-        if (baseWords[n - 2] == "policy") {
-          return 0;
-        }
-        if (hasMetricPrefix(baseWords, n)) {
-          if (allowValueRoot && isMetricWord(baseWords[n - 2])) {
-            return 0;
-          }
-          return 2;
-        }
+      if (n >= 2 &&
+          (baseWords[n - 2] == "policy" || hasMetricPrefix(baseWords, n))) {
+        return 2;
       }
       return 3;
     }
