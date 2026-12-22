@@ -5,6 +5,7 @@
 #include <string_view>
 #include <utility>
 #include "activity.h"
+#include "fullscreen_guard.h"
 #include "music.h"
 
 namespace island {
@@ -98,8 +99,25 @@ bool isSystemLightTaskbar();
 /// 探测指定显示器上的主/副屏任务栏窗口、托盘矩形与应用图标区矩形。
 std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor);
 
-/// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台全屏覆盖）。
-bool shouldSuppressTaskbar(HMONITOR monitor, const std::optional<TaskbarProbe>& probe, HWND selfWindow);
+/// 判定 Win32 窗口在全屏免打扰状态机中的身份角色。
+fullscreen::WindowRole classifyFullscreenWindowRole(HWND hwnd, HWND selfWindow);
+
+/// 采集指定 Win32 窗口的实时存在性、可见性、最小化与屏幕矩形快照。
+fullscreen::WindowSnapshot collectFullscreenWindowSnapshot(HWND hwnd, HWND selfWindow);
+
+/// 使用触发窗口记忆状态机评估指定显示器当前是否应维持全屏免打扰。
+fullscreen::EvaluationResult evaluateFullscreenOnMonitor(
+    HMONITOR monitor,
+    HWND selfWindow,
+    bool enabled,
+    fullscreen::FullscreenGuard& guard);
+
+/// 检查任务栏模式下是否应抑制显示（自动隐藏仅剩窄条或前台/记忆全屏覆盖）。
+bool shouldSuppressTaskbar(
+    HMONITOR monitor,
+    const std::optional<TaskbarProbe>& probe,
+    HWND selfWindow,
+    fullscreen::FullscreenGuard* guard = nullptr);
 
 /// 检查窗口是否被任务栏压在更低的 Z-Order 层级。
 bool isBehindTaskbar(HWND win, HWND tbHwnd);
