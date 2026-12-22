@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -30,22 +31,21 @@ type tokens60 struct {
 	blue, onBlue                                              uint32
 	focus, water, green, orange, red, music                   uint32
 	border, hover, rowActive, switchOff                       uint32
-	dark, reducedMotion                                       bool
+	dark, reducedMotion, highContrast                         bool
 	spec                                                      themes.Palette60
 }
 
 func theme60(p *Palette) tokens60 {
 	spec := themes.Tokens60(p.Dark)
-	// 严格对齐 COUI 17 lightColorScheme / darkColorScheme（suqi8/coui Colors.kt）
-	border := uint32(0xE8E9EB)
-	hover := uint32(0xEAEBED)
-	rowActive := uint32(0xE5F2FF) // COUI containerThemeHalftone (#260080FF over #FAFAFA)
-	if spec.Dark {
-		border = 0x262626
-		hover = 0x242424
-		rowActive = 0x162C46 // COUI containerThemeHalftone_dark (#401A8CFF over #141414)
-	}
-	if p.DynamicColor || p.HighContrast {
+	border := themes.BlendAlpha60(spec.BorderSurface, spec.BgSurface)
+	hover := themes.BlendAlpha60(spec.BgRowHover, spec.BgSidebar)
+	rowActive := themes.BlendAlpha60(spec.BgRowActive, spec.BgSidebar)
+	if p.HighContrast {
+		spec = themes.HighContrastTokens60(p.Dark)
+		border = spec.BorderSurface.RGB
+		hover = spec.BgRowHover.RGB
+		rowActive = spec.BgRowActive.RGB
+	} else if p.DynamicColor {
 		s := p.Scheme
 		spec.BgCanvas, spec.BgSidebar, spec.BgSurface = s.Surface, s.Container, s.Container
 		spec.BgInset, spec.BgControl, spec.BgControlSelected = s.High, s.SecondaryContainer, s.PrimaryContainer
@@ -55,9 +55,6 @@ func theme60(p *Palette) tokens60 {
 		spec.BorderSurface = themes.AlphaColor60{RGB: s.OutlineVariant, Alpha: 1}
 		spec.Divider = spec.BorderSurface
 		border, hover, rowActive = s.OutlineVariant, s.High, s.PrimaryContainer
-		if p.HighContrast {
-			spec.HasSurfaceShadow = false
-		}
 	}
 	return tokens60{
 		canvas:          spec.BgCanvas,
@@ -83,13 +80,24 @@ func theme60(p *Palette) tokens60 {
 		switchOff:       spec.SwitchTrackOff,
 		dark:            spec.Dark,
 		reducedMotion:   p.ReducedMotion,
+		highContrast:    p.HighContrast,
 		spec:            spec,
 	}
 }
 
+func syncSchemeFromTokens60(s *themes.Scheme, t *tokens60) {
+	s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
+	s.OnSurface, s.OnSurfaceVariant, s.Outline, s.OutlineVariant = t.text, t.secondary, t.border, t.border
+	s.Primary, s.OnPrimary, s.PrimaryContainer, s.OnPrimaryContainer = t.blue, t.onBlue, t.rowActive, t.text
+	s.OnSecondaryContainer, s.TertiaryContainer, s.OnTertiaryContainer, s.Error = t.text, t.inset, t.text, t.red
+}
+
+var view60PanicCount atomic.Int64
+
 func (a *App) view60(c *ui.Context) {
 	defer func() {
 		if r := recover(); r != nil {
+			view60PanicCount.Add(1)
 			logPanic(r)
 		}
 	}()
@@ -98,11 +106,17 @@ func (a *App) view60(c *ui.Context) {
 		a.loadOverview()
 	}
 	a.loadCenterLayout()
-	a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
+	sysPrefs := c.Preferences()
+	a.Palette = BuildPaletteWithPreferences(&a.Prefs, a.settings(), a.State, sysPrefs)
 	a.syncBackdropTheme()
 	pal := &a.Palette
-	pal.ReducedMotion = pal.ReducedMotion || c.Preferences().ReduceMotion
+	pal.HighContrast = pal.HighContrast || sysPrefs.HighContrast
+	pal.ReducedMotion = pal.ReducedMotion || sysPrefs.ReduceMotion
 	t := theme60(pal)
+	if !pal.DynamicColor || pal.HighContrast {
+		syncSchemeFromTokens60(&pal.Scheme, &t)
+		pal.BackgroundProminent = pal.Scheme
+	}
 	s := &pal.Scheme
 	w, h := c.Size()
 
@@ -193,7 +207,7 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	// 顶部品牌标识区（支持拖动窗口）
 	ui.Box(c).Absolute().Left(0).Top(0).Width(sidebarW60).Height(56).DragWindow()
 	ui.Box(c).Absolute().Left(18).Top(20).Width(24).Height(24).Radius(8).Background(Col(t.blue)).IgnoreInput(true).Children(func() {
-		icon60(c, "island", 4, 4, 16, 0xFFFFFF)
+		icon60(c, "island", 4, 4, 16, t.onBlue)
 	})
 	heading60(c, "点屿 DotIsle", 50, 21, 15, t.text, 148)
 
@@ -201,10 +215,8 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 	searchBtn := ui.ButtonBase(c).Key("sidebar-search-capsule").Absolute().Left(14).Top(58).Width(sidebarW60 - 28).Height(36).
 		Radius(18).Label("搜索功能与设置").Cursor(ui.CursorPointer)
 	searchBg := t.inset
-	if t.dark {
+	if t.dark && !t.highContrast {
 		searchBg = t.surface
-	} else {
-		searchBg = 0xEFEFF1
 	}
 	if searchBtn.Hovered() {
 		searchBtn.Background(Col(mix(searchBg, t.text, .05)))
@@ -278,18 +290,18 @@ func (a *App) sidebar60(c *ui.Context, t *tokens60, w, h float32) {
 
 	sponsorBtn := ui.ButtonBase(c).Key("sidebar-sponsor").Absolute().Left(14).Top(sponsorY).Width(sidebarW60 - 28).Height(36).
 		Radius(18).Label("赞助支持点屿").Cursor(ui.CursorPointer)
-	if t.dark {
-		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(0xFFFFFF, 0.08))
-	} else {
-		sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
-	}
+	sponsorBtn.Background(Col(t.surface)).Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
 	if sponsorBtn.Clicked() {
 		a.showSponsorDialog = true
 		a.Refresh()
 	}
 	sponsorBtn.Children(func() {
+		heartCol := uint32(0xFF4F7B)
+		if t.highContrast {
+			heartCol = t.red
+		}
 		ui.Box(c).Absolute().Left(14).Top(0).Width(18).Height(36).Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(0xFF4F7B)).IgnoreInput(true)
+			ui.Text(c, "♥").FontSize(13).FontWeight(600).TextColor(Col(heartCol)).IgnoreInput(true)
 		})
 		ui.Box(c).Absolute().Left(36).Top(0).Width(104).Height(36).Justify(ui.Center).AlignItems(ui.Start).IgnoreInput(true).Children(func() {
 			ui.Text(c, "赞助支持").FontSize(13).FontWeight(500).TextColor(Col(t.text)).IgnoreInput(true)
@@ -459,12 +471,11 @@ func (a *App) headerActions60(c *ui.Context, t *tokens60, w float32) {
 }
 
 func (a *App) captionButtons60(c *ui.Context, t *tokens60, w float32) {
-	caption60(c, t, w-93, 18, "minimize", false, func() {
+	caption60(c, t, w-69, 18, "minimize", false, func() {
 		if a.Win != nil {
 			a.Win.Minimize()
 		}
 	})
-	caption60(c, t, w-69, 18, "maximize", false, func() {})
 	caption60(c, t, w-45, 18, "close", true, func() {
 		if a.Win != nil {
 			a.Win.Hide()
@@ -635,7 +646,9 @@ func card60(c *ui.Context, t *tokens60, x, y, w, h, radius float32) *ui.Element 
 		radius = themes.RadiusCard60
 	}
 	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(radius).Background(Col(t.surface))
-	if !t.dark && t.spec.HasSurfaceShadow {
+	if t.highContrast {
+		card.Border(1, Col(t.border))
+	} else if !t.dark && t.spec.HasSurfaceShadow {
 		card.Shadow(0, 2, 10, 0, AlphaCol(0x000000, 0.03))
 	}
 	return &card
@@ -652,8 +665,10 @@ func modalMotion60(c *ui.Context, t *tokens60, backdrop, panel *ui.Element) {
 
 func modalSurface60(panel *ui.Element, t *tokens60) {
 	panel.Radius(themes.RadiusCard60).Background(Col(t.surface)).
-		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha)).
-		Shadow(0, 12, 36, 0, AlphaCol(0, .24))
+		Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	if !t.highContrast {
+		panel.Shadow(0, 12, 36, 0, AlphaCol(0, .24))
+	}
 }
 
 func rightLabel60(c *ui.Context, text string, x, y, w, size float32, rgb uint32, bold bool) *ui.Element {
@@ -777,6 +792,9 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 		Justify(ui.Center).AlignItems(ui.Center).Gap(5).
 		Label(text).Cursor(ui.CursorPointer)
 	btn.Background(bg)
+	if t.highContrast && kind != 2 {
+		btn.Border(1, Col(t.border))
+	}
 	pressMotion(c, &Palette{ReducedMotion: t.reducedMotion || c.Preferences().ReduceMotion}, &btn, enabled)
 	if !enabled {
 		btn.Disabled(true).DimDisabled(false)
@@ -829,6 +847,16 @@ func Button60(c *ui.Context, t *tokens60, label string, x, y, w, h float32, text
 	return &btn
 }
 
+func toggleThumbColor60(t *tokens60, on bool) uint32 {
+	if on {
+		return t.onBlue
+	}
+	if t.highContrast && t.dark {
+		return t.onBlue
+	}
+	return 0xFFFFFF
+}
+
 func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 	// 严格对齐 ItosEO/COUI-Kit CouiSwitchDefaults: width=44dp, height=24dp, thumbSize=18dp, thumbPadding=3dp
 	btn := ui.ButtonBase(c).Absolute().Left(x - 4).Top(y).Width(44).Height(24).Radius(12).Label("开关").Cursor(ui.CursorPointer)
@@ -837,6 +865,9 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 		track = t.blue
 	}
 	btn.Background(Col(track))
+	if t.highContrast {
+		btn.Border(1, Col(t.border))
+	}
 	if btn.Clicked() && onClick != nil {
 		onClick()
 	}
@@ -846,8 +877,11 @@ func toggle60(c *ui.Context, t *tokens60, x, y float32, on bool, onClick func())
 			knobX = 23
 		}
 		knobX = appSpringValue(c, btn, "toggle-thumb", knobX, motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
-		ui.Box(c).Absolute().Left(knobX).Top(3).Width(18).Height(18).Radius(9).
-			Background(Col(0xFFFFFF)).Shadow(0, 1, 3, 0, AlphaCol(0x000000, .22)).IgnoreInput(true)
+		thumb := ui.Box(c).Absolute().Left(knobX).Top(3).Width(18).Height(18).Radius(9).
+			Background(Col(toggleThumbColor60(t, on))).IgnoreInput(true)
+		if !t.highContrast {
+			thumb.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .22))
+		}
 	})
 	return &btn
 }
@@ -897,7 +931,7 @@ func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color u
 	ink := color
 	if fill {
 		bg = Col(color)
-		ink = 0xFFFFFF
+		ink = t.onBlue
 	}
 	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusTag60).Background(bg).IgnoreInput(true)
 	centered60(c, text, x, y, w, h, 12, ink, 500).IgnoreInput(true)

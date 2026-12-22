@@ -205,7 +205,7 @@ func (a *App) islandMedia20(c *ui.Context, t *tokens60, x, y, w float32) float32
 		if ctrl.primary {
 			if hasTrack {
 				btn.Background(Col(t.blue))
-				ink = 0xFFFFFF
+				ink = t.onBlue
 			} else {
 				btn.Background(Col(t.inset))
 				ink = t.muted
@@ -467,13 +467,21 @@ func (a *App) islandModulesGroup20(c *ui.Context, t *tokens60, x, y, w float32) 
 			icon60(c, meta.icon, 9, 9, 18, meta.color)
 		})
 
-		label60(c, label[0], x+96, cursor+13, 15, t.text, 500, w-172)
-		label60(c, label[1], x+96, cursor+36, 12, t.secondary, 400, w-172).Clip()
-		on := a.islandDraft.modules[key]
-		toggle60(c.Key("island-module-toggle-"+key), t, x+w-22-40, cursor+20, on, func() {
-			a.islandDraft.modules[key] = !on
-			a.islandDraft.dirty = true
-		}).Label(label[0])
+		textW := w - 172
+		if !islandModuleHasNativeToggle60(key) {
+			textW = w - 196
+		}
+		label60(c, label[0], x+96, cursor+13, 15, t.text, 500, textW)
+		label60(c, label[1], x+96, cursor+36, 12, t.secondary, 400, textW).Clip()
+		if islandModuleHasNativeToggle60(key) {
+			on := a.islandDraft.modules[key]
+			toggle60(c.Key("island-module-toggle-"+key), t, x+w-22-40, cursor+20, on, func() {
+				a.islandDraft.modules[key] = !on
+				a.islandDraft.dirty = true
+			}).Label(label[0])
+		} else {
+			chip60(c, t, "核心常驻", x+w-22-66, cursor+25, 66, 22, t.blue, false)
+		}
 	}
 	return y + cardH
 }
