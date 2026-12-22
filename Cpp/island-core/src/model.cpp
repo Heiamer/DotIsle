@@ -654,6 +654,7 @@ static Object aiSessionsToJson(const ai_session::AiSessionTracker& tracker) {
         }
         row.SetNamedValue(L"pid", num(static_cast<double>(item.pid)));
         row.SetNamedValue(L"lastActivitySec", num(static_cast<double>(item.lastActivitySec)));
+        row.SetNamedValue(L"stale", flag(item.stale));
         bool waiting = item.status == ai_session::SessionStatus::WaitingApproval;
         if (waiting) ++pendingApprovals;
         row.SetNamedValue(L"canApprove", flag(cfg.allowApproval && waiting));
@@ -690,6 +691,8 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
     bool isQuestion = waiting && s.promptKind == ai_session::PromptKind::Question;
     if (isQuestion) next.value = L"等待回复";
     else if (waiting) next.value = L"等待审批";
+    else if (s.status == ai_session::SessionStatus::Compacting) next.value = L"上下文压缩中";
+    else if (s.status == ai_session::SessionStatus::Stale) next.value = L"运行超时";
     else if (s.status == ai_session::SessionStatus::ToolUse) next.value = L"执行工具";
     else if (s.status == ai_session::SessionStatus::Thinking) next.value = L"思考中";
     else next.value = L"运行中";
@@ -698,6 +701,10 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
         next.detail = Text(winrt::to_hstring(s.questionText));
     } else if (!s.approvalPrompt.empty() && waiting) {
         next.detail = Text(winrt::to_hstring(s.approvalPrompt));
+    } else if (s.status == ai_session::SessionStatus::Compacting) {
+        next.detail = L"正在整理并压缩对话上下文";
+    } else if (s.status == ai_session::SessionStatus::Stale) {
+        next.detail = L"已超过 10 分钟无新事件，请检查终端是否卡住或异常退出";
     } else if (!s.currentTool.empty()) {
         next.detail = L"当前工具：" + Text(winrt::to_hstring(s.currentTool));
     } else {
@@ -728,17 +735,18 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
 
     next.buttons.clear();
     if (isQuestion && cfg.allowApproval && !s.options.empty()) {
-        // 借鉴 CodeIsland：将多选项直接映射为灵动岛底部一键回复按钮（最多 3 个选项 + 跳过）
+        // 将多选项直接映射为灵动岛底部一键回复按钮（最多 3 个选项 + 交还终端）
         const size_t maxOpts = std::min<size_t>(s.options.size(), 3);
         for (size_t i = 0; i < maxOpts; ++i) {
             Text lbl = Text(winrt::to_hstring(s.options[i].label));
             if (lbl.size() > 8) lbl = lbl.substr(0, 7) + L"…";
             next.buttons.push_back({L"opt:" + std::to_wstring(i), std::to_wstring(i + 1) + L". " + lbl, true});
         }
-        next.buttons.push_back({L"skip", L"跳过", true});
+        next.buttons.push_back({L"cancel", L"交还终端", true});
     } else if (waiting && cfg.allowApproval) {
         next.buttons.push_back({L"approve", L"批准", true});
         next.buttons.push_back({L"reject", L"拒绝", true});
+        next.buttons.push_back({L"handoff", L"交还终端", true});
         if (cfg.jumpToWindow) next.buttons.push_back({L"jump", L"跳回窗口", true});
     } else if (cfg.jumpToWindow) {
         next.buttons.push_back({L"jump", L"跳回窗口", true});
@@ -3939,6 +3947,8 @@ void Model::input() {
                         }
                         value.SetNamedValue(L"action", str(L"reply"));
                         value.SetNamedValue(L"reply", str(chosen.empty() ? act : chosen));
+                    } else if (act == L"handoff" || act == L"cancel") {
+                        value.SetNamedValue(L"action", str(L"handoff"));
                     } else if (act == L"skip") {
                         value.SetNamedValue(L"action", str(L"reject"));
                         value.SetNamedValue(L"reply", str(L"skipped"));

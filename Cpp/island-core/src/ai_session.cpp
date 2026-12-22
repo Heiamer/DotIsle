@@ -1,4 +1,5 @@
 #include "ai_session.h"
+#include "ai_session_hooks.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -398,6 +399,12 @@ std::optional<SessionStatus> parseActiveStatusWord(std::string_view lower) {
     if (lower == "thinking" || lower == "reasoning" || lower == "planning") {
         return SessionStatus::Thinking;
     }
+    if (lower == "compacting" || lower == "pre_compact" || lower == "precompact") {
+        return SessionStatus::Compacting;
+    }
+    if (lower == "stale" || lower == "degraded") {
+        return SessionStatus::Stale;
+    }
     if (lower == "running" || lower == "active" || lower == "working" || lower == "in_progress" ||
         lower == "assistant" || lower == "streaming") {
         return SessionStatus::Running;
@@ -717,6 +724,8 @@ std::string statusString(SessionStatus status) {
     case SessionStatus::Thinking: return "thinking";
     case SessionStatus::ToolUse: return "tool_use";
     case SessionStatus::WaitingApproval: return "waiting_approval";
+    case SessionStatus::Compacting: return "compacting";
+    case SessionStatus::Stale: return "stale";
     }
     return "running";
 }
@@ -730,45 +739,7 @@ std::string promptKindString(PromptKind kind) {
 }
 
 std::string buildHookDecisionJson(const AiSession& session, std::string_view action, std::string_view reply) {
-    const std::string act = toLowerAscii(action);
-    const bool allow = (act == "approve" || act == "allow" || act == "reply");
-    const std::string behavior = allow ? "allow" : "deny";
-
-    // Claude Code: PermissionRequest / AskUserQuestion 标准协议（对齐 CodeIsland HookServer）
-    if (session.agent == AgentKind::Claude) {
-        std::ostringstream oss;
-        oss << "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\""
-            << behavior << "\"";
-        if (allow && session.promptKind == PromptKind::Question && !reply.empty()) {
-            const std::string qKey = session.questionText.empty() ? "question" : session.questionText;
-            oss << ",\"updatedInput\":{\"answers\":{\"" << jsonEscape(qKey) << "\":\"" << jsonEscape(reply) << "\"}}";
-        } else if (!allow) {
-            const std::string msg = reply.empty() ? "Denied from DotIsle" : std::string(reply);
-            oss << ",\"message\":\"" << jsonEscape(msg) << "\"";
-        }
-        oss << "}}}";
-        return oss.str();
-    }
-
-    // Gemini CLI & Google Antigravity: {"decision":"allow"|"deny","reason":"..."}
-    if (session.agent == AgentKind::Gemini || session.agent == AgentKind::Antigravity) {
-        std::ostringstream oss;
-        oss << "{\"decision\":\"" << behavior << "\"";
-        if (!reply.empty()) {
-            oss << ",\"reason\":\"" << jsonEscape(reply) << "\"";
-        }
-        oss << "}";
-        return oss.str();
-    }
-
-    // Codex CLI / Cursor / 通用协议
-    std::ostringstream oss;
-    oss << "{\"decision\":\"" << behavior << "\"";
-    if (!reply.empty()) {
-        oss << ",\"reply\":\"" << jsonEscape(reply) << "\"";
-    }
-    oss << "}";
-    return oss.str();
+    return hooks::buildNativeHookDecisionJson(session, action, reply);
 }
 
 std::optional<int64_t> parseStrictEpochNumber(double raw) {
@@ -1173,13 +1144,32 @@ AiSessionTracker::~AiSessionTracker() {
 }
 
 void AiSessionTracker::setConfig(const Config& cfg) {
+    std::vector<std::shared_ptr<PendingHookRequest>> pendingToWake;
     {
         std::lock_guard lock(mutex_);
         config_ = cfg;
         config_.activeWindowSec = std::clamp<int64_t>(config_.activeWindowSec, 30, 3600);
+        config_.staleThresholdSec = std::clamp<int64_t>(config_.staleThresholdSec, 60, 3600);
+        config_.staleRetentionSec = std::max<int64_t>(
+            config_.staleThresholdSec,
+            std::clamp<int64_t>(config_.staleRetentionSec, 60, 7200));
+        config_.approvalTimeoutSec = std::clamp<int64_t>(config_.approvalTimeoutSec, 5, 3600);
         if (!config_.enabled) {
             sessions_.clear();
+            hookSessions_.clear();
+            for (auto& [_, req] : pendingHooks_) pendingToWake.push_back(req);
+            pendingHooks_.clear();
         }
+    }
+    for (auto& req : pendingToWake) {
+        {
+            std::lock_guard plock(req->mtx);
+            if (!req->decided) {
+                req->responseJson = "{}";
+                req->decided = true;
+            }
+        }
+        req->cv.notify_all();
     }
     triggerAsyncPoll();
 }
@@ -1368,8 +1358,12 @@ bool AiSessionTracker::poll(int64_t nowSec) {
             }
 
             if (!cachedTemplate) continue;
-            if (cachedTemplate->lastActivitySec > nowSec + kMaxFutureSkewSec) continue;
-            if (nowSec - cachedTemplate->lastActivitySec > cfgSnapshot.activeWindowSec) continue;
+            const auto freshness = hooks::evaluateRunningFreshness(
+                cachedTemplate->lastActivitySec, nowSec,
+                cfgSnapshot.staleThresholdSec, cfgSnapshot.staleRetentionSec);
+            if (freshness == hooks::FreshnessState::Invalid || freshness == hooks::FreshnessState::Expired) {
+                continue;
+            }
             if (!seenIds.insert(cachedTemplate->id).second) continue;
 
             const auto& matchedProc = liveProcs.front();
@@ -1377,70 +1371,137 @@ bool AiSessionTracker::poll(int64_t nowSec) {
             s.pid = matchedProc.pid;
             s.parentPid = matchedProc.parentPid;
             s.windowTitle = resolveWindowTitle(matchedProc);
+            if (freshness == hooks::FreshnessState::StaleDegraded && hooks::isRunningLikeStatus(s.status)) {
+                s.status = SessionStatus::Stale;
+                s.stale = true;
+                if (s.lastFeedback.empty()) {
+                    s.lastFeedback = "超过 10 分钟无新事件，请检查终端";
+                }
+            }
             nextSessions.push_back(std::move(s));
         }
     }
 
-    std::lock_guard lock(mutex_);
-    fileCache_ = std::move(nextCache);
-    if (!config_.enabled) {
-        bool changed = !sessions_.empty();
-        sessions_.clear();
-        return changed;
-    }
+    std::vector<std::shared_ptr<PendingHookRequest>> timedOutHooks;
+    bool changed = false;
+    {
+        std::lock_guard lock(mutex_);
+        fileCache_ = std::move(nextCache);
+        if (!config_.enabled) {
+            bool wasNonEmpty = !sessions_.empty();
+            sessions_.clear();
+            return wasNonEmpty;
+        }
 
-    for (auto& s : nextSessions) {
-        if (s.status == SessionStatus::WaitingApproval) {
-            const auto key = makeApprovalKey(s.approvalId, s.approvalPrompt, s.lastActivitySec);
-            for (const auto& [rsid, rkey] : resolvedApprovals_) {
-                if (rsid == s.id && rkey == key) {
-                    s.approvalResolved = true;
-                    s.status = SessionStatus::Running;
+        // 检查并回收超时的挂起审批（安全返回 "{}" 交还终端，绝不残留僵尸审批卡）
+        const int64_t approvalTimeout = std::clamp<int64_t>(cfgSnapshot.approvalTimeoutSec, 5, 3600);
+        for (auto pit = pendingHooks_.begin(); pit != pendingHooks_.end();) {
+            const auto& req = pit->second;
+            if (req && req->createdAtSec > 0 && nowSec - req->createdAtSec >= approvalTimeout) {
+                const std::string sid = pit->first;
+                timedOutHooks.push_back(req);
+                pit = pendingHooks_.erase(pit);
+                if (auto hit = hookSessions_.find(sid); hit != hookSessions_.end()) {
+                    hit->second.hookWaiting = false;
+                    hit->second.pendingSinceSec = 0;
+                    hit->second.promptKind = PromptKind::None;
+                    hit->second.approvalId.clear();
+                    hit->second.approvalPrompt.clear();
+                    hit->second.questionHeader.clear();
+                    hit->second.questionText.clear();
+                    hit->second.options.clear();
+                    hit->second.status = SessionStatus::Running;
+                    hit->second.statusText = statusString(SessionStatus::Running);
+                    hit->second.lastFeedback = "审批超时，已交还终端";
+                    hit->second.lastFeedbackAtSec = nowSec;
+                }
+            } else {
+                ++pit;
+            }
+        }
+
+        for (auto& s : nextSessions) {
+            if (s.status == SessionStatus::WaitingApproval) {
+                const auto key = makeApprovalKey(s.approvalId, s.approvalPrompt, s.lastActivitySec);
+                for (const auto& [rsid, rkey] : resolvedApprovals_) {
+                    if (rsid == s.id && rkey == key) {
+                        s.approvalResolved = true;
+                        s.status = SessionStatus::Running;
+                        break;
+                    }
+                }
+            }
+            s.statusText = statusString(s.status);
+
+            for (const auto& [fsid, fmsg, fat] : feedbackCache_) {
+                if (fsid == s.id && nowSec - fat <= 10) {
+                    s.lastFeedback = fmsg;
+                    s.lastFeedbackAtSec = fat;
                     break;
                 }
             }
         }
-        s.statusText = statusString(s.status);
 
-        for (const auto& [fsid, fmsg, fat] : feedbackCache_) {
-            if (fsid == s.id && nowSec - fat <= 10) {
-                s.lastFeedback = fmsg;
-                s.lastFeedbackAtSec = fat;
-                break;
+        // 合并实时命名管道 Hook 会话（置顶优先，并对运行中会话执行 10 分钟陈旧黄灯降级与超期清理）
+        for (auto hit = hookSessions_.begin(); hit != hookSessions_.end();) {
+            AiSession& hs = hit->second;
+            if (!hs.hookWaiting) {
+                const auto hFresh = hooks::evaluateRunningFreshness(
+                    hs.lastActivitySec, nowSec,
+                    cfgSnapshot.staleThresholdSec, cfgSnapshot.staleRetentionSec);
+                if (hFresh == hooks::FreshnessState::Invalid || hFresh == hooks::FreshnessState::Expired) {
+                    hit = hookSessions_.erase(hit);
+                    continue;
+                }
+                if (hFresh == hooks::FreshnessState::StaleDegraded && hooks::isRunningLikeStatus(hs.status)) {
+                    hs.status = SessionStatus::Stale;
+                    hs.statusText = statusString(SessionStatus::Stale);
+                    hs.stale = true;
+                    if (hs.lastFeedback.empty()) {
+                        hs.lastFeedback = "超过 10 分钟无新事件，请检查终端";
+                    }
+                }
+            }
+            auto it = std::find_if(nextSessions.begin(), nextSessions.end(),
+                                   [&](const AiSession& s) { return s.id == hit->first; });
+            if (it != nextSessions.end()) {
+                *it = hs;
+            } else {
+                nextSessions.push_back(hs);
+            }
+            ++hit;
+        }
+
+        // Sort: waiting_approval first, then newest activity
+        std::sort(nextSessions.begin(), nextSessions.end(), [](const AiSession& a, const AiSession& b) {
+            if (a.hookWaiting != b.hookWaiting) return a.hookWaiting > b.hookWaiting;
+            bool aWait = a.status == SessionStatus::WaitingApproval;
+            bool bWait = b.status == SessionStatus::WaitingApproval;
+            if (aWait != bWait) return aWait > bWait;
+            if (a.lastActivitySec != b.lastActivitySec) return a.lastActivitySec > b.lastActivitySec;
+            return a.id < b.id;
+        });
+
+        // Prune resolved/feedback entries for sessions that are no longer active
+        std::set<std::string> activeIds;
+        for (const auto& s : nextSessions) activeIds.insert(s.id);
+        std::erase_if(resolvedApprovals_, [&](const auto& pair) { return !activeIds.contains(pair.first); });
+        std::erase_if(feedbackCache_, [&](const auto& item) { return !activeIds.contains(std::get<0>(item)); });
+
+        changed = (nextSessions != sessions_);
+        sessions_ = std::move(nextSessions);
+    }
+
+    for (auto& req : timedOutHooks) {
+        {
+            std::lock_guard plock(req->mtx);
+            if (!req->decided) {
+                req->responseJson = "{}";
+                req->decided = true;
             }
         }
+        req->cv.notify_all();
     }
-
-    // 合并实时命名管道 Hook 会话（置顶优先，不被文件轮询覆盖）
-    for (const auto& [hsid, hs] : hookSessions_) {
-        if (nowSec - hs.lastActivitySec > cfgSnapshot.activeWindowSec && !hs.hookWaiting) continue;
-        auto it = std::find_if(nextSessions.begin(), nextSessions.end(),
-                               [&](const AiSession& s) { return s.id == hsid; });
-        if (it != nextSessions.end()) {
-            *it = hs;
-        } else {
-            nextSessions.push_back(hs);
-        }
-    }
-
-    // Sort: waiting_approval first, then newest activity
-    std::sort(nextSessions.begin(), nextSessions.end(), [](const AiSession& a, const AiSession& b) {
-        if (a.hookWaiting != b.hookWaiting) return a.hookWaiting > b.hookWaiting;
-        bool aWait = a.status == SessionStatus::WaitingApproval;
-        bool bWait = b.status == SessionStatus::WaitingApproval;
-        if (aWait != bWait) return aWait > bWait;
-        if (a.lastActivitySec != b.lastActivitySec) return a.lastActivitySec > b.lastActivitySec;
-        return a.id < b.id;
-    });
-
-    // Prune resolved/feedback entries for sessions that are no longer active
-    std::set<std::string> activeIds;
-    for (const auto& s : nextSessions) activeIds.insert(s.id);
-    std::erase_if(resolvedApprovals_, [&](const auto& pair) { return !activeIds.contains(pair.first); });
-    std::erase_if(feedbackCache_, [&](const auto& item) { return !activeIds.contains(std::get<0>(item)); });
-
-    bool changed = (nextSessions != sessions_);
-    sessions_ = std::move(nextSessions);
     return changed;
 }
 
@@ -1475,7 +1536,8 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
             res.message = "交互审批已关闭";
             return res;
         }
-        if (res.action != "approve" && res.action != "reject" && res.action != "reply") {
+        const bool isHandoff = hooks::isHandoffOrCancelAction(res.action);
+        if (res.action != "approve" && res.action != "reject" && res.action != "reply" && !isHandoff) {
             res.message = "不支持的审批操作";
             return res;
         }
@@ -1524,7 +1586,10 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
         }
     }
 
-    std::string fb = (res.action == "approve") ? "已批准" : ((res.action == "reject") ? "已拒绝" : "已回复");
+    const bool isHandoff = hooks::isHandoffOrCancelAction(res.action);
+    std::string fb = isHandoff
+                         ? "已交还终端"
+                         : ((res.action == "approve") ? "已批准" : ((res.action == "reject") ? "已拒绝" : "已回复"));
     std::shared_ptr<PendingHookRequest> pendingToNotify;
     std::string hookDecisionPayload;
     {
@@ -1541,11 +1606,17 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
         }
         if (auto hit = hookSessions_.find(sessionCopy.id); hit != hookSessions_.end()) {
             hit->second.hookWaiting = false;
+            hit->second.pendingSinceSec = 0;
             hit->second.approvalResolved = true;
             hit->second.status = SessionStatus::Running;
             hit->second.statusText = statusString(SessionStatus::Running);
             hit->second.promptKind = PromptKind::None;
+            hit->second.approvalId.clear();
+            hit->second.approvalPrompt.clear();
+            hit->second.questionHeader.clear();
+            hit->second.questionText.clear();
             hit->second.options.clear();
+            hit->second.stale = false;
             hit->second.lastFeedback = fb;
             hit->second.lastFeedbackAtSec = nowSec;
         }
@@ -1554,11 +1625,17 @@ ApprovalResult AiSessionTracker::respond(std::string_view sessionId,
                                [&](const AiSession& s) { return s.id == sessionId; });
         if (it != sessions_.end()) {
             it->hookWaiting = false;
+            it->pendingSinceSec = 0;
             it->approvalResolved = true;
             it->status = SessionStatus::Running;
             it->statusText = statusString(it->status);
             it->promptKind = PromptKind::None;
+            it->approvalId.clear();
+            it->approvalPrompt.clear();
+            it->questionHeader.clear();
+            it->questionText.clear();
             it->options.clear();
+            it->stale = false;
             it->lastFeedback = fb;
             it->lastFeedbackAtSec = nowSec;
         }
@@ -1609,6 +1686,240 @@ FocusResult AiSessionTracker::focusWindow(std::string_view sessionId) {
     return res;
 }
 
+std::string AiSessionTracker::allocateHookTokenLocked() {
+    return "hook-req-" + std::to_string(++nextHookToken_);
+}
+
+std::optional<std::string> AiSessionTracker::ingestHookPayload(std::string_view rawJson,
+                                                               int64_t nowSec,
+                                                               std::string* immediateReply) {
+    if (immediateReply) *immediateReply = "{}";
+    if (nowSec <= 0) nowSec = currentUnixSec();
+
+    auto parsedEv = hooks::parseHookEventPayload(rawJson, nowSec);
+    if (!parsedEv) return std::nullopt;
+    const auto& ev = *parsedEv;
+
+    const int64_t activitySec = (ev.timestampSec >= hooks::kMinValidEpochSec) ? ev.timestampSec : nowSec;
+    std::shared_ptr<PendingHookRequest> replacedPending;
+    std::function<void()> onChangedCb;
+    std::optional<std::string> createdToken;
+
+    auto upsertSessionLocked = [&](const AiSession& sess, bool prepend) {
+        hookSessions_[sess.id] = sess;
+        auto it = std::find_if(sessions_.begin(), sessions_.end(), [&](const AiSession& s) { return s.id == sess.id; });
+        if (it != sessions_.end()) {
+            *it = sess;
+        } else if (prepend) {
+            sessions_.insert(sessions_.begin(), sess);
+        } else {
+            sessions_.push_back(sess);
+        }
+    };
+
+    auto popPendingLocked = [&](const std::string& sid) {
+        if (auto pit = pendingHooks_.find(sid); pit != pendingHooks_.end()) {
+            replacedPending = pit->second;
+            pendingHooks_.erase(pit);
+        }
+    };
+
+    auto makeBaseSessionLocked = [&]() -> AiSession {
+        AiSession sess;
+        if (auto hit = hookSessions_.find(ev.fullSessionId); hit != hookSessions_.end()) {
+            sess = hit->second;
+        }
+        sess.id = ev.fullSessionId;
+        sess.agent = ev.agent;
+        sess.agentId = agentIdString(ev.agent);
+        sess.displayName = agentDisplayName(ev.agent);
+        if (!ev.project.empty()) sess.project = ev.project;
+        if (!ev.toolName.empty()) sess.currentTool = ev.toolName;
+        if (!ev.eventName.empty()) sess.hookEventName = ev.eventName;
+        sess.lastActivitySec = activitySec;
+        return sess;
+    };
+
+    auto clearPendingFields = [](AiSession& sess) {
+        sess.hookWaiting = false;
+        sess.pendingSinceSec = 0;
+        sess.promptKind = PromptKind::None;
+        sess.approvalId.clear();
+        sess.approvalPrompt.clear();
+        sess.questionHeader.clear();
+        sess.questionText.clear();
+        sess.options.clear();
+    };
+
+    {
+        std::lock_guard lock(mutex_);
+        onChangedCb = hookOnChanged_;
+
+        // 1. SessionEnd / Stop：立即消解挂起审批并关闭小岛对应卡片
+        if (ev.kind == hooks::HookEventKind::SessionEnd || ev.kind == hooks::HookEventKind::Stop) {
+            popPendingLocked(ev.fullSessionId);
+            hookSessions_.erase(ev.fullSessionId);
+            std::erase_if(sessions_, [&](const AiSession& s) { return s.id == ev.fullSessionId; });
+        } else if (ev.kind == hooks::HookEventKind::SubagentStop) {
+            popPendingLocked(ev.fullSessionId);
+            AiSession sess = makeBaseSessionLocked();
+            clearPendingFields(sess);
+            sess.status = SessionStatus::Running;
+            sess.statusText = statusString(sess.status);
+            sess.stale = false;
+            sess.lastFeedback = "子任务已完成";
+            sess.lastFeedbackAtSec = nowSec;
+            upsertSessionLocked(sess, false);
+        } else if (ev.kind == hooks::HookEventKind::PostToolUse ||
+                   ev.kind == hooks::HookEventKind::PostToolUseFailure ||
+                   ev.kind == hooks::HookEventKind::UserPromptSubmit) {
+            // 2. 异步活动钩子：终端侧已确认/拒绝或提交新提示 -> 立即消解小岛上的待审批卡片
+            const bool hadPending = pendingHooks_.contains(ev.fullSessionId);
+            popPendingLocked(ev.fullSessionId);
+            AiSession sess = makeBaseSessionLocked();
+            const bool wasWaiting = hadPending || sess.hookWaiting || sess.status == SessionStatus::WaitingApproval;
+            clearPendingFields(sess);
+            sess.approvalResolved = true;
+            sess.status = (ev.kind == hooks::HookEventKind::UserPromptSubmit)
+                              ? SessionStatus::Thinking
+                              : SessionStatus::Running;
+            sess.statusText = statusString(sess.status);
+            sess.stale = false;
+            if (ev.kind == hooks::HookEventKind::UserPromptSubmit) sess.currentTool.clear();
+            if (wasWaiting) {
+                sess.lastFeedback = (ev.kind == hooks::HookEventKind::UserPromptSubmit)
+                                        ? "终端已提交新提示"
+                                        : "终端已处理审批";
+                sess.lastFeedbackAtSec = nowSec;
+            }
+            upsertSessionLocked(sess, false);
+        } else if (ev.kind == hooks::HookEventKind::PreCompact) {
+            // 3. 上下文压缩开始
+            popPendingLocked(ev.fullSessionId);
+            AiSession sess = makeBaseSessionLocked();
+            clearPendingFields(sess);
+            sess.status = SessionStatus::Compacting;
+            sess.statusText = statusString(sess.status);
+            sess.currentTool = "Compact";
+            sess.stale = false;
+            sess.lastFeedback = "上下文压缩中";
+            sess.lastFeedbackAtSec = nowSec;
+            upsertSessionLocked(sess, false);
+        } else if (ev.kind == hooks::HookEventKind::PostCompact) {
+            // 4. 上下文压缩完成，恢复正常态
+            popPendingLocked(ev.fullSessionId);
+            AiSession sess = makeBaseSessionLocked();
+            clearPendingFields(sess);
+            sess.status = SessionStatus::Running;
+            sess.statusText = statusString(sess.status);
+            if (sess.currentTool == "Compact") sess.currentTool.clear();
+            sess.stale = false;
+            sess.lastFeedback = "上下文压缩完成";
+            sess.lastFeedbackAtSec = nowSec;
+            upsertSessionLocked(sess, false);
+        } else if (ev.blocking) {
+            // 5. 阻塞式审批或 PreToolUse AskUserQuestion 问答
+            popPendingLocked(ev.fullSessionId);
+            AiSession sess = makeBaseSessionLocked();
+            sess.status = SessionStatus::WaitingApproval;
+            sess.statusText = statusString(sess.status);
+            sess.hookWaiting = true;
+            sess.approvalResolved = false;
+            sess.stale = false;
+            sess.pendingSinceSec = nowSec;
+            sess.promptKind = ev.isQuestion ? PromptKind::Question : PromptKind::Permission;
+            sess.approvalId = ev.approvalId;
+            sess.approvalPrompt = ev.approvalPrompt;
+            sess.questionHeader = ev.questionHeader;
+            sess.questionText = ev.questionText;
+            sess.options = ev.options;
+
+            auto req = std::make_shared<PendingHookRequest>();
+            req->token = allocateHookTokenLocked();
+            req->sessionId = ev.fullSessionId;
+            req->session = sess;
+            req->createdAtSec = nowSec;
+            pendingHooks_[ev.fullSessionId] = req;
+            upsertSessionLocked(sess, true);
+            createdToken = req->token;
+        } else {
+            // 6. 非阻塞生命周期/工具事件
+            AiSession sess = makeBaseSessionLocked();
+            if (!sess.hookWaiting) {
+                sess.status = ev.toolName.empty() ? SessionStatus::Running : SessionStatus::ToolUse;
+                sess.statusText = statusString(sess.status);
+                sess.stale = false;
+            }
+            upsertSessionLocked(sess, false);
+        }
+    }
+
+    if (replacedPending) {
+        {
+            std::lock_guard plock(replacedPending->mtx);
+            if (!replacedPending->decided) {
+                replacedPending->responseJson = "{}";
+                replacedPending->decided = true;
+            }
+        }
+        replacedPending->cv.notify_all();
+    }
+
+    if (onChangedCb) onChangedCb();
+    return createdToken;
+}
+
+bool AiSessionTracker::disconnectPendingHook(std::string_view sessionId, std::string_view token, int64_t nowSec) {
+    if (nowSec <= 0) nowSec = currentUnixSec();
+    const std::string sid(sessionId);
+    std::shared_ptr<PendingHookRequest> removed;
+    std::function<void()> onChangedCb;
+    {
+        std::lock_guard lock(mutex_);
+        auto pit = pendingHooks_.find(sid);
+        if (pit == pendingHooks_.end()) return false;
+        if (!token.empty() && pit->second && pit->second->token != token) return false;
+        removed = pit->second;
+        pendingHooks_.erase(pit);
+        onChangedCb = hookOnChanged_;
+
+        auto clearSession = [&](AiSession& sess) {
+            sess.hookWaiting = false;
+            sess.pendingSinceSec = 0;
+            sess.promptKind = PromptKind::None;
+            sess.approvalId.clear();
+            sess.approvalPrompt.clear();
+            sess.questionHeader.clear();
+            sess.questionText.clear();
+            sess.options.clear();
+            sess.status = SessionStatus::Running;
+            sess.statusText = statusString(sess.status);
+            sess.lastFeedback = "终端连接已断开，审批已关闭";
+            sess.lastFeedbackAtSec = nowSec;
+        };
+        if (auto hit = hookSessions_.find(sid); hit != hookSessions_.end()) {
+            clearSession(hit->second);
+        }
+        auto it = std::find_if(sessions_.begin(), sessions_.end(), [&](const AiSession& s) { return s.id == sid; });
+        if (it != sessions_.end()) {
+            clearSession(*it);
+        }
+    }
+
+    if (removed) {
+        {
+            std::lock_guard plock(removed->mtx);
+            if (!removed->decided) {
+                removed->responseJson = "{}";
+                removed->decided = true;
+            }
+        }
+        removed->cv.notify_all();
+    }
+    if (onChangedCb) onChangedCb();
+    return true;
+}
+
 void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void()> onChanged) {
 #ifdef _WIN32
     stopHookServer();
@@ -1634,6 +1945,7 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
                 if (hookStop_.load(std::memory_order_relaxed)) break;
                 continue;
             }
+            activeHookClients_.fetch_add(1, std::memory_order_acq_rel);
             std::thread(&AiSessionTracker::handleHookClient, this, static_cast<void*>(pipe)).detach();
         }
     });
@@ -1652,7 +1964,7 @@ void AiSessionTracker::stopHookServer() {
         if (wake != INVALID_HANDLE_VALUE) CloseHandle(wake);
     }
     if (hookAcceptThread_.joinable()) hookAcceptThread_.join();
-    // 唤醒所有挂起中的 Hook 客户端，返回合法 "{}" 防止上游 JSON 解析崩
+    // 唤醒所有挂起中的 Hook 客户端，返回合法 "{}" 防止上游 JSON 解析失败
     std::vector<std::shared_ptr<PendingHookRequest>> pending;
     {
         std::lock_guard lock(mutex_);
@@ -1670,11 +1982,20 @@ void AiSessionTracker::stopHookServer() {
         }
         req->cv.notify_all();
     }
+    // 等待已分离的客户端工作线程安全退出，避免析构竞态
+    for (int i = 0; i < 100 && activeHookClients_.load(std::memory_order_acquire) > 0; ++i) {
+        Sleep(20);
+    }
 #endif
 }
 
 void AiSessionTracker::handleHookClient(void* pipeHandle) {
 #ifdef _WIN32
+    struct ClientCounterGuard {
+        std::atomic<int>& counter;
+        ~ClientCounterGuard() { counter.fetch_sub(1, std::memory_order_acq_rel); }
+    } clientGuard{activeHookClients_};
+
     HANDLE pipe = static_cast<HANDLE>(pipeHandle);
     auto writeAndClose = [&](std::string_view resp) {
         if (resp.empty()) resp = "{}";
@@ -1685,13 +2006,12 @@ void AiSessionTracker::handleHookClient(void* pipeHandle) {
         CloseHandle(pipe);
     };
 
-    // 单次最大允许 10MB 负载（借鉴 CodeIsland codeisland_hook_ipc_payload.md 防止大 diff 截断）
-    constexpr size_t kMaxHookPayload = 10 * 1024 * 1024;
+    // 单次最大允许 10MB 负载，防止大型工具参数或 diff 截断
     std::string raw;
     char buf[8192];
     DWORD readBytes = 0;
     while (ReadFile(pipe, buf, sizeof(buf), &readBytes, nullptr) && readBytes > 0) {
-        if (raw.size() + readBytes > kMaxHookPayload) {
+        if (raw.size() + readBytes > hooks::kMaxHookPayloadBytes) {
             writeAndClose("{}");
             return;
         }
@@ -1700,171 +2020,111 @@ void AiSessionTracker::handleHookClient(void* pipeHandle) {
         if (!raw.empty() && raw.back() == '\n') break;
     }
 
-    auto parsed = parseJson(trimAscii(raw));
-    if (!parsed || parsed->type != JsonNode::Type::Object) {
-        writeAndClose("{}");
+    const int64_t nowSec = currentUnixSec();
+    std::string immediateReply = "{}";
+    auto pendingToken = ingestHookPayload(raw, nowSec, &immediateReply);
+    if (!pendingToken) {
+        writeAndClose(immediateReply);
         return;
     }
 
-    const auto& obj = *parsed;
-    const auto* edge = obj.get("_edge");
-    auto pickStr = [&](std::initializer_list<std::string_view> keys) -> std::string {
-        for (auto k : keys) {
-            if (auto v = obj.str(k); v && !v->empty()) return *v;
-        }
-        return {};
-    };
-
-    std::string eventName = pickStr({"hook_event_name", "hookEventName", "eventName", "event"});
-    if (eventName.empty() && edge) {
-        if (auto v = edge->str("event")) eventName = *v;
-    }
-    std::string source = pickStr({"_source", "source"});
-    if (source.empty() && edge) {
-        if (auto v = edge->str("source")) source = *v;
-    }
-    std::string srcLower = toLowerAscii(source);
-    AgentKind agent = AgentKind::Claude;
-    if (srcLower.find("codex") != std::string::npos) agent = AgentKind::Codex;
-    else if (srcLower.find("antigravity") != std::string::npos || srcLower == "agy") agent = AgentKind::Antigravity;
-    else if (srcLower.find("gemini") != std::string::npos) agent = AgentKind::Gemini;
-    else if (srcLower.find("cursor") != std::string::npos) agent = AgentKind::Cursor;
-
-    std::string rawSid = pickStr({"session_id", "sessionId", "conversationId"});
-    std::string sid = sanitizeSessionId(rawSid);
-    if (sid.empty()) sid = "hook-" + std::to_string(currentUnixSec());
-    const std::string fullId = agentIdString(agent) + "-" + sid;
-
-    std::string cwd = pickStr({"cwd"});
-    if (cwd.empty() && edge) {
-        if (auto v = edge->str("cwd")) cwd = *v;
-    }
-    std::string project;
-    if (!cwd.empty()) {
-        std::error_code ec;
-        auto fn = std::filesystem::path(cwd).filename().string();
-        if (!fn.empty()) project = fn;
-    }
-
-    const std::string toolName = pickStr({"tool_name", "toolName"});
-    const std::string evLower = toLowerAscii(eventName);
-
-    // SessionEnd / Stop 直接清理或转回运行态
-    if (evLower == "sessionend" || evLower == "session_end") {
-        {
-            std::lock_guard lock(mutex_);
-            hookSessions_.erase(fullId);
-            std::erase_if(sessions_, [&](const AiSession& s) { return s.id == fullId; });
-        }
-        if (hookOnChanged_) hookOnChanged_();
-        writeAndClose("{}");
-        return;
-    }
-
-    const bool isPermissionEvent = (evLower == "permissionrequest" || evLower == "permission_request" || evLower == "beforetool");
-    const bool isAskUserTool = (toolName == "AskUserQuestion" || toolName == "ask_question");
-    const auto topQuestion = obj.str("question");
-    const bool isQuestionEvent = isAskUserTool || (topQuestion && !topQuestion->empty());
-    bool edgeWaits = true;
-    if (edge) {
-        if (auto w = edge->flag("waits")) edgeWaits = *w;
-    }
-    const bool blocking = edgeWaits && (isPermissionEvent || isQuestionEvent);
-
-    AiSession sess;
-    sess.id = fullId;
-    sess.agent = agent;
-    sess.agentId = agentIdString(agent);
-    sess.displayName = agentDisplayName(agent);
-    sess.project = project;
-    sess.currentTool = toolName;
-    sess.hookEventName = eventName;
-    sess.lastActivitySec = currentUnixSec();
-
-    if (blocking) {
-        sess.status = SessionStatus::WaitingApproval;
-        sess.statusText = statusString(sess.status);
-        sess.hookWaiting = true;
-        sess.promptKind = isQuestionEvent ? PromptKind::Question : PromptKind::Permission;
-        sess.approvalId = pickStr({"tool_use_id", "toolUseId", "request_id"});
-
-        if (isQuestionEvent) {
-            if (topQuestion && !topQuestion->empty()) {
-                sess.questionText = *topQuestion;
-                sess.approvalPrompt = *topQuestion;
-            }
-            if (const auto* ti = obj.get("tool_input"); ti && ti->type == JsonNode::Type::Object) {
-                if (const auto* qs = ti->get("questions"); qs && qs->type == JsonNode::Type::Array && !qs->arrVal.empty()) {
-                    const auto& q0 = qs->arrVal.front();
-                    if (auto hdr = q0.str("header")) sess.questionHeader = *hdr;
-                    if (auto qt = q0.str("question")) {
-                        sess.questionText = *qt;
-                        sess.approvalPrompt = *qt;
-                    }
-                    if (const auto* opts = q0.get("options"); opts && opts->type == JsonNode::Type::Array) {
-                        for (const auto& opt : opts->arrVal) {
-                            if (opt.type == JsonNode::Type::String && !opt.strVal.empty()) {
-                                sess.options.push_back({opt.strVal, ""});
-                            } else if (opt.type == JsonNode::Type::Object) {
-                                auto lbl = opt.str("label");
-                                if (lbl && !lbl->empty()) {
-                                    sess.options.push_back({*lbl, opt.str("description").value_or("")});
-                                }
-                            }
-                            if (sess.options.size() >= 4) break;
-                        }
-                    }
-                }
-            }
-            if (sess.approvalPrompt.empty()) sess.approvalPrompt = "Agent 等待你的回复";
-        } else {
-            // 权限审批：提取命令或文件路径摘要
-            std::string summary;
-            if (const auto* ti = obj.get("tool_input"); ti && ti->type == JsonNode::Type::Object) {
-                if (auto c = ti->str("command"); c && !c->empty()) summary = *c;
-                else if (auto fp = ti->str("file_path"); fp && !fp->empty()) summary = *fp;
-                else if (auto p = ti->str("path"); p && !p->empty()) summary = *p;
-            }
-            if (summary.size() > 120) summary = summary.substr(0, 117) + "...";
-            sess.approvalPrompt = summary.empty() ? ("请求执行工具：" + (toolName.empty() ? "Tool" : toolName)) : summary;
-        }
-
-        auto req = std::make_shared<PendingHookRequest>();
-        req->sessionId = fullId;
-        req->session = sess;
-        {
-            std::lock_guard lock(mutex_);
-            hookSessions_[fullId] = sess;
-            pendingHooks_[fullId] = req;
-            auto it = std::find_if(sessions_.begin(), sessions_.end(), [&](const AiSession& s) { return s.id == fullId; });
-            if (it != sessions_.end()) *it = sess;
-            else sessions_.insert(sessions_.begin(), sess);
-        }
-        if (hookOnChanged_) hookOnChanged_();
-
-        // 阻塞等待用户在灵动岛点击选项 / 批准 / 拒绝 / 跳过（或服务关闭）
-        std::string decision = "{}";
-        {
-            std::unique_lock plock(req->mtx);
-            req->cv.wait_for(plock, std::chrono::hours(1), [&] { return req->decided || hookStop_.load(std::memory_order_relaxed); });
-            if (req->decided && !req->responseJson.empty()) decision = req->responseJson;
-        }
-        writeAndClose(decision);
-        return;
-    }
-
-    // 非阻塞生命周期/工具事件：更新状态并立刻返回 "{}"
-    sess.status = toolName.empty() ? SessionStatus::Running : SessionStatus::ToolUse;
-    sess.statusText = statusString(sess.status);
+    // 查找本次创建的挂起请求句柄并获取超时配置
+    std::shared_ptr<PendingHookRequest> req;
+    int64_t timeoutSec = hooks::kDefaultApprovalTimeoutSec;
     {
         std::lock_guard lock(mutex_);
-        hookSessions_[fullId] = sess;
-        auto it = std::find_if(sessions_.begin(), sessions_.end(), [&](const AiSession& s) { return s.id == fullId; });
-        if (it != sessions_.end()) *it = sess;
-        else sessions_.push_back(sess);
+        timeoutSec = std::clamp<int64_t>(config_.approvalTimeoutSec, 5, 3600);
+        for (const auto& [_, candidate] : pendingHooks_) {
+            if (candidate && candidate->token == *pendingToken) {
+                req = candidate;
+                break;
+            }
+        }
     }
-    if (hookOnChanged_) hookOnChanged_();
-    writeAndClose("{}");
+    if (!req) {
+        writeAndClose("{}");
+        return;
+    }
+
+    // 阻塞等待用户决策 / 异步钩子自动消解 / 超时 / 客户端断管 / 服务关闭
+    std::string decision = "{}";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+    bool disconnected = false;
+    bool timedOut = false;
+    {
+        std::unique_lock plock(req->mtx);
+        while (!req->decided && !hookStop_.load(std::memory_order_relaxed)) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                timedOut = true;
+                break;
+            }
+            req->cv.wait_for(plock, std::chrono::milliseconds(200), [&] {
+                return req->decided || hookStop_.load(std::memory_order_relaxed);
+            });
+            if (req->decided || hookStop_.load(std::memory_order_relaxed)) break;
+
+            // 主动探测对端是否已退出或关闭管道，避免残留僵尸审批卡
+            DWORD avail = 0;
+            if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &avail, nullptr)) {
+                DWORD err = GetLastError();
+                if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if (req->decided && !req->responseJson.empty()) {
+            decision = req->responseJson;
+        }
+    }
+
+    if (disconnected) {
+        disconnectPendingHook(req->sessionId, req->token, currentUnixSec());
+        DisconnectNamedPipe(pipe);
+        CloseHandle(pipe);
+        return;
+    }
+
+    if (timedOut) {
+        // 审批超时：安全退回 "{}" 交还终端并清除小岛待审批卡片
+        std::function<void()> onChangedCb;
+        {
+            std::lock_guard lock(mutex_);
+            auto pit = pendingHooks_.find(req->sessionId);
+            if (pit != pendingHooks_.end() && pit->second && pit->second->token == req->token) {
+                pendingHooks_.erase(pit);
+                onChangedCb = hookOnChanged_;
+                const int64_t ts = currentUnixSec();
+                auto markTimeout = [&](AiSession& sess) {
+                    sess.hookWaiting = false;
+                    sess.pendingSinceSec = 0;
+                    sess.promptKind = PromptKind::None;
+                    sess.approvalId.clear();
+                    sess.approvalPrompt.clear();
+                    sess.questionHeader.clear();
+                    sess.questionText.clear();
+                    sess.options.clear();
+                    sess.status = SessionStatus::Running;
+                    sess.statusText = statusString(sess.status);
+                    sess.lastFeedback = "审批超时，已交还终端";
+                    sess.lastFeedbackAtSec = ts;
+                };
+                if (auto hit = hookSessions_.find(req->sessionId); hit != hookSessions_.end()) {
+                    markTimeout(hit->second);
+                }
+                auto it = std::find_if(sessions_.begin(), sessions_.end(),
+                                       [&](const AiSession& s) { return s.id == req->sessionId; });
+                if (it != sessions_.end()) {
+                    markTimeout(*it);
+                }
+            }
+        }
+        if (onChangedCb) onChangedCb();
+        writeAndClose("{}");
+        return;
+    }
+
+    writeAndClose(decision);
 #else
     (void)pipeHandle;
 #endif
