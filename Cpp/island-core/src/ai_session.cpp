@@ -2123,7 +2123,7 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 static_cast<DWORD>(hooks::kMaxConcurrentHookClients),
-                65536, 65536, 0, nullptr);
+                262144, 65536, 0, nullptr);
             if (pipe == INVALID_HANDLE_VALUE) {
                 if (stopEv) {
                     if (WaitForSingleObject(stopEv, 100) == WAIT_OBJECT_0) break;
@@ -2375,19 +2375,16 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
 
     auto writeBoundedAndClose = [&](std::string_view resp,
                                     DWORD timeoutMs = 1000,
-                                    bool abortOnStop = true,
-                                    bool fallbackEmptyJsonOnZeroWritten = false) {
+                                    bool abortOnStop = true) {
         if (resp.empty()) resp = "{}";
         size_t totalWritten = 0;
         bool peerDisconnected = false;
-        const bool ok = writeAllBounded(resp, timeoutMs, abortOnStop, &totalWritten, &peerDisconnected);
-        if (!ok && fallbackEmptyJsonOnZeroWritten && !peerDisconnected && totalWritten == 0 && resp != "{}") {
-            // 大响应在有界预算内 0 字节写入（慢客户端背压未开始读），尽力写入 2 字节 "{}" 进内核管道缓冲，避免客户端只收到 EOF
-            size_t fallbackWritten = 0;
-            bool fallbackDisconnected = false;
-            (void)writeAllBounded("{}", kFallbackEmptyWriteTimeoutMs, /*abortOnStop=*/false,
-                                  &fallbackWritten, &fallbackDisconnected);
-        }
+        // 注意：Windows npfs.sys 在 CancelIoEx 取消部分已读的 WriteFile IRP 时可能将
+        // IoStatus.Information (ov.InternalHigh) 置 0；因此一旦已发起 WriteFile 且未完整写完，
+        // 绝不可事后追写 "{}"，否则会在客户端已读走的响应前缀后拼接 "{}" 形成非法 JSON。
+        // 256 KiB 管道出站缓冲可原子承接绝大多数决策响应（含 120KB 级大响应）；
+        // 超过 256 KiB 的超大响应在 timeoutMs 有界预算内排空，超时则干净关闭句柄。
+        (void)writeAllBounded(resp, timeoutMs, abortOnStop, &totalWritten, &peerDisconnected);
         closePipe();
     };
 
@@ -2528,15 +2525,13 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
 
     if (isStopped()) {
         // 停服时：
-        // - 对已 respond 成功的非空决策响应，给予有界排空预算（2500ms）且不被 stopEv 提前取消，
-        //   若慢客户端背压导致 0 字节写入则回退写入合法 "{}"；
+        // - 对已 respond 成功的非空决策响应，给予有界排空预算（2500ms）且不被 stopEv 提前取消；
         // - 对未决 pending 被停服唤醒的 "{}"，限时 250ms 写回合法 "{}" 后关闭句柄。
         if (!disconnected) {
             writeBoundedAndClose(decision.empty() ? std::string_view("{}") : std::string_view(decision),
                                  /*timeoutMs=*/hasNonEmptyDecision ? kDecidedWriteDrainTimeoutMs
                                                                    : kFallbackEmptyWriteTimeoutMs,
-                                 /*abortOnStop=*/false,
-                                 /*fallbackEmptyJsonOnZeroWritten=*/hasNonEmptyDecision);
+                                 /*abortOnStop=*/false);
         } else {
             closePipe();
         }
@@ -2591,12 +2586,10 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
         return;
     }
 
-    // 已决定的响应（即使写回期间并发触发 stopHookServer）也必须走有界排空（不被 stopEv 提前取消），
-    // 若慢客户端在预算内 0 字节读走则尽力写回合法 "{}" 避免客户端只收到 EOF
+    // 已决定的响应（即使写回期间并发触发 stopHookServer）也必须走有界排空（不被 stopEv 提前取消）
     writeBoundedAndClose(decision,
                          /*timeoutMs=*/hasNonEmptyDecision ? kDecidedWriteDrainTimeoutMs : 1000,
-                         /*abortOnStop=*/false,
-                         /*fallbackEmptyJsonOnZeroWritten=*/hasNonEmptyDecision);
+                         /*abortOnStop=*/false);
 #else
     (void)slot;
 #endif
