@@ -501,20 +501,40 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"CustomR7TokMetric8": "maxCookieValue=\"s:opaque-r7-mcv1\"",
 		"CustomR7TokMetric9": "maxTokenValueHash=\"s:opaque-r7-mtvh1\"",
 		"CustomR7TokMetric10": "cookies=\"s:opaque-r7-cks1\"",
+		"CustomR7TokMetric11": "policyCookie=\"s:opaque-r7-pc1\"",
+		"CustomR7TokMetric12": "policyCookies=\"s:opaque-r7-pcs1\"",
+		"CustomR7TokMetric13": "cookiePolicy=\"s:opaque-r7-cp1\"",
+		"CustomR7TokMetric14": "cookiePolicyValue=\"s:opaque-r7-cpv1\"",
 		"CustomR7Payload1": "passwordHmac=r7-hmac-secret",
 		"CustomR7Payload2": "apiKeySerialized=r7-ser-secret",
 		"CustomR7Payload3": "apiKeyEncoded=r7-enc-secret",
+		"CustomR7Payload4": "apiKeyCiphertext=\"opaque-ct-r7-1\"",
+		"CustomR7Payload5": "tokenDecrypted=\"tok-live-r7-1\"",
+		"CustomR7Payload6": "secretValueUnmasked=\"sec-unm-r7-1\"",
+		"CustomR7Payload7": "passwordHash=\"sha256-r7-real\"",
+		"CustomR7Payload8": "tokenDigest=\"dig-r7-real\"",
+		"CustomR7StrictCore1": "password=true",
+		"CustomR7StrictCore2": "apiKey=false",
+		"CustomR7StrictCore3": "apiKeyValue=false",
+		"CustomR7StrictCore4": "secretValue=true",
+		"CustomR7StrictPin1": "pinCode=123456",
+		"CustomR7StrictPin2": "otpCode=654321",
+		"CustomR7BadNum1": "maxSession=\"1__000\"",
+		"CustomR7BadNum2": "maxSession=\"1_.5\"",
+		"CustomR7BadNum3": "maxSession=\"_1000\"",
+		"CustomR7BadNum4": "maxSession=\"0x1234abcd\"",
+		"CustomR7BadNum5": "maxSession=\"123456789012345678901\"",
 		"x-custom-key": "should-be-stripped-by-key-name",
 		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿",
 		"SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
 		"SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
 		"SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
-		"SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"none\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+		"SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
 		"SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100; guestSession=guest; anonAuth=anonymous; emptySession=empty; laxAuth=lax; readySession=ready; openSession=open; sessionTimeout: 3600; maxSessions: 10; authRetries: 3",
 		"SafeRound6DerivedFlags": "passwordProtected=true; passwordProtected=false; passwordEncrypted=true; apiKeyEncrypted=false; secretProtected=yes; secretEncrypted=false; sessionProtected=true; sessionEncrypted=false; tokenEncrypted=true; passwordHashed=true; tokenSigned=false; secretMasked=true; apiKeyEncoded=false",
 		"SafeRound6MetricsStatus": "maxActiveSession=100; totalActiveSession=200; totalUserSession=300; maxConcurrentSessions=50; maxSession=3.5; timeoutSession=30; retryAuth=3; sessions=10; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom; userAuth=basic; serverAuth=remote; loginSession=static; adminSession=dynamic; guestSession=readonly; totalSession=infinite",
-		"SafeRound7Flags": "apiKeyEncoded=true; apiKeyEncoded=false; tokenEncoded=true; apiKeyDecoded=true; tokenDecrypted=false; secretValueUnmasked=false; passwordUnmasked=true; apiKeySerialized=true; apiKeyCiphertext=false; passwordHmac=true",
-		"SafeRound7NumStatus": "maxSession=\"1e3\"; maxActiveSession=\"2.5e3\"; tokens=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; maxSession=\"1.\"; maxSession=\"10.\"; policyToken=\"strict\"; maxCookies=50; totalCookies=10; budgetToken=500; minToken=1; maxCookieValue=25; cookies=12; userSession=revoked; basicAuth=allowed; loginSession=completed; proxyAuth=trusted; adminSession=locked; userAuth=forbidden; serverAuth=rejected",
+		"SafeRound7Flags": "apiKeyEncoded=true; apiKeyEncoded=false; tokenEncoded=true; apiKeyDecoded=true; tokenDecrypted=false; secretValueUnmasked=false; passwordUnmasked=true; apiKeySerialized=true; apiKeyCiphertext=false; passwordHmac=true; passwordHash=true; apiKeyDigest=false; tokenSignatures=true; apiKeyCiphers=false; passwordHmacs=true",
+		"SafeRound7NumStatus": "maxSession=\"1e3\"; maxSession=\"1E3\"; maxActiveSession=\"2.5e3\"; maxSession=\"2.5e-3\"; maxSession=\"1e+6\"; maxSession=\".5e2\"; maxSession=\"1.e3\"; tokens=\"1e3\"; maxSession=\"1_000\"; maxSession=\"1_000_000\"; maxSession=\"1_000.5\"; maxSession=\"1_000e3\"; maxSession=1700000000000; maxSession=\".5\"; maxSession=\"-.5\"; maxSession=\"+.5\"; maxSession=\"1.\"; maxSession=\"-1.\"; maxSession=\"+1.\"; maxSession=\"10.\"; policyToken=\"strict\"; policyCookies=\"lax\"; maxCookies=50; totalCookies=10; budgetToken=500; minToken=1; maxCookieValue=512; cookies=12; userSession=revoked; basicAuth=allowed; loginSession=completed; proxyAuth=trusted; adminSession=locked; userAuth=forbidden; serverAuth=rejected; userSession=unapproved; basicAuth=prohibited; proxyAuth=exempt; loginSession=bypassed; adminSession=current; userAuth=cleared; serverAuth=reset; activeSession=busy",
 		"SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
 	}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
@@ -634,7 +654,11 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"opaque-r7-mint1", "opaque-r7-mc1", "opaque-r7-pt1", "opaque-r7-pt2",
 		"opaque-r7-tc1", "opaque-r7-bt1", "opaque-r7-mtv1", "opaque-r7-mcv1",
 		"opaque-r7-mtvh1", "opaque-r7-cks1",
+		"opaque-r7-pc1", "opaque-r7-pcs1", "opaque-r7-cp1", "opaque-r7-cpv1",
 		"r7-hmac-secret", "r7-ser-secret", "r7-enc-secret",
+		"opaque-ct-r7-1", "tok-live-r7-1", "sec-unm-r7-1", "sha256-r7-real", "dig-r7-real",
+		"CustomR7StrictCore1", "CustomR7StrictCore2", "CustomR7StrictCore3", "CustomR7StrictCore4",
+		"123456", "654321", "1__000", "1_.5", "_1000", "0x1234abcd", "123456789012345678901",
 		"opaque-clip-r7-mt", "opaque-clip-r7-mint", "opaque-clip-r7-mc",
 		"opaque-clip-r7-pt", "opaque-clip-r7-pts", "opaque-clip-r7-tc", "opaque-clip-r7-bt",
 		"opaque-clip-r7-mtv", "opaque-clip-r7-mcv",
@@ -728,6 +752,11 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"apiKeySerialized=true",
 		"apiKeyCiphertext=false",
 		"passwordHmac=true",
+		"passwordHash=true",
+		"apiKeyDigest=false",
+		"tokenSignatures=true",
+		"maxTokenValueHash: 4096",
+		"maxCookieValue=512",
 		"maxSession=1700000000000",
 		"userSession=revoked",
 		"basicAuth=allowed",
@@ -736,6 +765,14 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"adminSession=locked",
 		"userAuth=forbidden",
 		"serverAuth=rejected",
+		"userSession=unapproved",
+		"basicAuth=prohibited",
+		"proxyAuth=exempt",
+		"loginSession=bypassed",
+		"adminSession=current",
+		"userAuth=cleared",
+		"serverAuth=reset",
+		"activeSession=busy",
 		"cred-ref-001",
 		"tokenizer",
 		"releaseNotes",
@@ -1074,5 +1111,23 @@ func TestGoMatchesCppTypeValidationAndNormalization(t *testing.T) {
 	}
 	if err := validateClipboardMap(badClip); err == nil {
 		t.Fatalf("expected non-canonical base64 AB== to be rejected")
+	}
+}
+
+func TestAdversarialDLP1MiBLinearNoReDoS(t *testing.T) {
+	chunk := "maxActiveSession=1_000_000; apiKeyEncoded=false; userSession=completed; accessTokenV2Beta1=ok; releaseNotes=v2.0-beta.1; "
+	var sb strings.Builder
+	sb.Grow(1024*1024 + len(chunk))
+	for sb.Len() < 1024*1024 {
+		sb.WriteString(chunk)
+	}
+	payload := sb.String()
+	start := time.Now()
+	if IsSensitiveValueString(payload) {
+		t.Fatalf("expected safe 1 MiB adversarial payload not to be flagged")
+	}
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected linear scan (<2s) for 1 MiB input, took %v", elapsed)
 	}
 }
