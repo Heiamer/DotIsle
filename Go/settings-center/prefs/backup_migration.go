@@ -20,6 +20,7 @@ import (
 
 const (
 	MigrationSchemaVersion       = 1
+	MigrationJournalVersion      = 1
 	MigrationAppVersion          = "5.6.3"
 	MaxBackupBytes               = 16 * 1024 * 1024
 	MaxSingleClipboardImageBytes = 2 * 1024 * 1024
@@ -29,6 +30,11 @@ const (
 	MigrationStagingDirName      = ".dotisle-migration-staging"
 	MigrationBackupDirName       = ".dotisle-migration-backup"
 )
+
+type MailboxMetadataEntry struct {
+	Address string `json:"address"`
+	Server  string `json:"server,omitempty"`
+}
 
 type ExportBackupOptions struct {
 	IncludeClipboard       bool
@@ -142,6 +148,36 @@ func parseJSONStrict(raw []byte) (any, error) {
 	return val, nil
 }
 
+func appendCanonicalString(buf *bytes.Buffer, s string) {
+	buf.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch ch {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\b':
+			buf.WriteString(`\b`)
+		case '\f':
+			buf.WriteString(`\f`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			if ch < 0x20 {
+				fmt.Fprintf(buf, `\u%04x`, ch)
+			} else {
+				buf.WriteByte(ch)
+			}
+		}
+	}
+	buf.WriteByte('"')
+}
+
 func appendCanonicalJSON(buf *bytes.Buffer, v any) {
 	switch x := v.(type) {
 	case nil:
@@ -160,13 +196,16 @@ func appendCanonicalJSON(buf *bytes.Buffer, v any) {
 		}
 	case float64:
 		appendCanonicalFloat(buf, x)
+	case float32:
+		appendCanonicalFloat(buf, float64(x))
 	case int:
 		buf.WriteString(strconv.Itoa(x))
 	case int64:
 		buf.WriteString(strconv.FormatInt(x, 10))
+	case uint64:
+		appendCanonicalFloat(buf, float64(x))
 	case string:
-		b, _ := json.Marshal(x)
-		buf.Write(b)
+		appendCanonicalString(buf, x)
 	case []any:
 		buf.WriteByte('[')
 		for i, item := range x {
@@ -187,15 +226,18 @@ func appendCanonicalJSON(buf *bytes.Buffer, v any) {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			kb, _ := json.Marshal(k)
-			buf.Write(kb)
+			appendCanonicalString(buf, k)
 			buf.WriteByte(':')
 			appendCanonicalJSON(buf, x[k])
 		}
 		buf.WriteByte('}')
 	default:
 		b, _ := json.Marshal(x)
-		buf.Write(b)
+		if parsed, err := parseJSONStrict(b); err == nil {
+			appendCanonicalJSON(buf, parsed)
+		} else {
+			buf.Write(b)
+		}
 	}
 }
 
@@ -212,7 +254,92 @@ func appendCanonicalFloat(buf *bytes.Buffer, f float64) {
 		buf.WriteString(strconv.FormatInt(int64(f), 10))
 		return
 	}
-	buf.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
+	// Canonical IEEE-754 shortest round-trip decimal (RFC 8785 / ES6 rule),
+	// byte-identical with C++ appendNumber.
+	sci := strconv.FormatFloat(f, 'e', -1, 64)
+	neg := false
+	if strings.HasPrefix(sci, "-") {
+		neg = true
+		sci = sci[1:]
+	}
+	eIdx := strings.IndexByte(sci, 'e')
+	if eIdx < 0 {
+		if neg {
+			buf.WriteByte('-')
+		}
+		buf.WriteString(sci)
+		return
+	}
+	mant := sci[:eIdx]
+	exp, err := strconv.Atoi(sci[eIdx+1:])
+	if err != nil {
+		if neg {
+			buf.WriteByte('-')
+		}
+		buf.WriteString(sci)
+		return
+	}
+	var digits []byte
+	for i := 0; i < len(mant); i++ {
+		if mant[i] >= '0' && mant[i] <= '9' {
+			digits = append(digits, mant[i])
+		}
+	}
+	for len(digits) > 1 && digits[len(digits)-1] == '0' {
+		digits = digits[:len(digits)-1]
+	}
+	if len(digits) == 0 {
+		buf.WriteByte('0')
+		return
+	}
+	if neg {
+		buf.WriteByte('-')
+	}
+	k := len(digits)
+	n := exp + 1
+	if exp >= -6 && exp < 21 {
+		if k <= n {
+			buf.Write(digits)
+			for i := 0; i < n-k; i++ {
+				buf.WriteByte('0')
+			}
+		} else if n > 0 {
+			buf.Write(digits[:n])
+			buf.WriteByte('.')
+			buf.Write(digits[n:])
+		} else {
+			buf.WriteString("0.")
+			for i := 0; i < -n; i++ {
+				buf.WriteByte('0')
+			}
+			buf.Write(digits)
+		}
+	} else {
+		buf.WriteByte(digits[0])
+		if k > 1 {
+			buf.WriteByte('.')
+			buf.Write(digits[1:])
+		}
+		buf.WriteByte('e')
+		if exp >= 0 {
+			buf.WriteByte('+')
+			buf.WriteString(strconv.Itoa(exp))
+		} else {
+			buf.WriteByte('-')
+			buf.WriteString(strconv.Itoa(-exp))
+		}
+	}
+}
+
+func marshalPrettyNoHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // ComputeBackupPayloadChecksum 与 C++ config_backup.cpp 的 computePayloadChecksum 保持 1:1 一致。
@@ -279,34 +406,186 @@ func isLocalLogOrCachePath(val string) bool {
 	return false
 }
 
+func isIdentByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+func isTokenByte(c byte) bool {
+	return isIdentByte(c) || c == '.' || c == '+' || c == '/' || c == '='
+}
+
+func hasTokenPrefix(src, prefix string, minTail int) bool {
+	pos := 0
+	for {
+		idx := strings.Index(src[pos:], prefix)
+		if idx < 0 {
+			return false
+		}
+		absIdx := pos + idx
+		if absIdx == 0 || !isIdentByte(src[absIdx-1]) {
+			tail := 0
+			for j := absIdx + len(prefix); j < len(src) && isTokenByte(src[j]); j++ {
+				tail++
+			}
+			if tail >= minTail {
+				return true
+			}
+		}
+		pos = absIdx + len(prefix)
+	}
+}
+
+func isSensitiveAssignIdent(ident string) bool {
+	switch ident {
+	case "password", "passwd", "pwd", "secret", "token", "apikey", "api_key",
+		"access_token", "refresh_token", "id_token", "auth_token", "client_secret",
+		"private_key", "auth_code", "authcode", "session", "sessionid", "jsessionid",
+		"sid", "cf_clearance", "csrf", "csrftoken", "passphrase", "bearer",
+		"cookie", "secret_key", "signing_key", "auth":
+		return true
+	}
+	for _, suf := range []string{
+		"_key", "_apikey", "_api_key", "_token", "_secret", "_password",
+		"_passwd", "_pwd", "_auth", "_authcode", "_auth_code", "_cookie",
+		"_session", "_sid", "_credential", "_passphrase",
+	} {
+		if len(ident) > len(suf) && strings.HasSuffix(ident, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 func IsSensitiveValueString(value string) bool {
 	if len(value) < 6 {
 		return false
 	}
 	lower := strings.ToLower(value)
-	if strings.HasPrefix(lower, "dpapi:") || strings.HasPrefix(lower, "bearer ") ||
-		strings.HasPrefix(lower, "basic ") ||
-		strings.HasPrefix(value, "AQAAANCMnd8BFdERjHoAwE/Cl+s") ||
-		strings.HasPrefix(value, "sk-") || strings.HasPrefix(value, "ghp_") ||
-		strings.HasPrefix(value, "gho_") || strings.HasPrefix(value, "ghu_") ||
-		strings.HasPrefix(value, "github_pat_") || strings.HasPrefix(value, "xoxb-") ||
-		strings.HasPrefix(value, "xoxp-") || strings.HasPrefix(value, "AIza") ||
-		strings.HasPrefix(value, "AKIA") || strings.Contains(value, "-----BEGIN ") {
+
+	// 1. DPAPI / PEM / private key markers
+	if strings.Contains(lower, "dpapi:") ||
+		strings.Contains(value, "AQAAANCMnd8BFdERjHoAwE/Cl+s") ||
+		strings.Contains(value, "-----BEGIN ") {
 		return true
 	}
+
+	// 2. Local log / cache / temp paths
 	if isLocalLogOrCachePath(value) {
 		return true
 	}
-	if strings.HasPrefix(value, "eyJ") {
-		if d1 := strings.IndexByte(value, '.'); d1 >= 0 && strings.IndexByte(value[d1+1:], '.') >= 0 {
-			return true
+
+	// 3. HTTP Auth / Cookie / API-Key headers anywhere in string
+	for _, hdr := range []string{
+		"authorization:", "proxy-authorization:", "cookie:",
+		"set-cookie:", "x-api-key:", "x-auth-token:", "x-access-token:",
+	} {
+		pos := 0
+		for {
+			idx := strings.Index(lower[pos:], hdr)
+			if idx < 0 {
+				break
+			}
+			absIdx := pos + idx
+			if absIdx == 0 || !isIdentByte(lower[absIdx-1]) {
+				j := absIdx + len(hdr)
+				for j < len(lower) && (lower[j] == ' ' || lower[j] == '\t') {
+					j++
+				}
+				if j+3 <= len(lower) {
+					return true
+				}
+			}
+			pos = absIdx + len(hdr)
 		}
 	}
-	if (strings.Contains(lower, "session=") || strings.Contains(lower, "sessionid=") ||
-		strings.Contains(lower, "jsessionid=") || strings.Contains(lower, "auth_token=") ||
-		strings.Contains(lower, "cf_clearance=")) && strings.Contains(value, "=") {
+	for _, scheme := range []string{"bearer ", "basic "} {
+		pos := 0
+		for {
+			idx := strings.Index(lower[pos:], scheme)
+			if idx < 0 {
+				break
+			}
+			absIdx := pos + idx
+			if absIdx == 0 || !isIdentByte(lower[absIdx-1]) {
+				j := absIdx + len(scheme)
+				for j < len(lower) && (lower[j] == ' ' || lower[j] == '\t') {
+					j++
+				}
+				tokLen := 0
+				for j+tokLen < len(value) && value[j+tokLen] != ' ' && value[j+tokLen] != '\t' && value[j+tokLen] != '\r' && value[j+tokLen] != '\n' {
+					tokLen++
+				}
+				if tokLen >= 4 {
+					return true
+				}
+			}
+			pos = absIdx + len(scheme)
+		}
+	}
+
+	// 4. Known API / OAuth / Cloud / JWT token formats (prefix or embedded)
+	if hasTokenPrefix(value, "sk-", 6) || hasTokenPrefix(value, "ghp_", 6) ||
+		hasTokenPrefix(value, "gho_", 6) || hasTokenPrefix(value, "ghu_", 6) ||
+		hasTokenPrefix(value, "ghs_", 6) || hasTokenPrefix(value, "ghr_", 6) ||
+		hasTokenPrefix(value, "github_pat_", 6) ||
+		hasTokenPrefix(value, "xoxb-", 6) || hasTokenPrefix(value, "xoxp-", 6) ||
+		hasTokenPrefix(value, "xoxa-", 6) || hasTokenPrefix(value, "xoxr-", 6) ||
+		hasTokenPrefix(value, "AIza", 10) || hasTokenPrefix(value, "AKIA", 12) ||
+		hasTokenPrefix(value, "ASIA", 12) {
 		return true
 	}
+	for pos := 0; ; {
+		idx := strings.Index(value[pos:], "eyJ")
+		if idx < 0 {
+			break
+		}
+		absIdx := pos + idx
+		if absIdx == 0 || !isIdentByte(value[absIdx-1]) {
+			if d1 := strings.IndexByte(value[absIdx+3:], '.'); d1 > 1 {
+				d1Abs := absIdx + 3 + d1
+				if d2 := strings.IndexByte(value[d1Abs+1:], '.'); d2 > 3 && d1Abs+1+d2+2 < len(value) {
+					return true
+				}
+			}
+		}
+		pos = absIdx + 3
+	}
+
+	// 5. Key=Value / ENV_VAR=Value credential assignments anywhere in string
+	for i := 0; i < len(lower); i++ {
+		if lower[i] != '=' {
+			continue
+		}
+		endIdent := i
+		for endIdent > 0 && (lower[endIdent-1] == ' ' || lower[endIdent-1] == '\t') {
+			endIdent--
+		}
+		startIdent := endIdent
+		for startIdent > 0 && isIdentByte(lower[startIdent-1]) {
+			startIdent--
+		}
+		ident := lower[startIdent:endIdent]
+		if isSensitiveAssignIdent(ident) {
+			vPos := i + 1
+			for vPos < len(lower) && (lower[vPos] == ' ' || lower[vPos] == '\t' || lower[vPos] == '"' || lower[vPos] == '\'') {
+				vPos++
+			}
+			vLen := 0
+			for vPos+vLen < len(lower) {
+				c := lower[vPos+vLen]
+				if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'' || c == '&' || c == ';' {
+					break
+				}
+				vLen++
+			}
+			if vLen >= 3 {
+				return true
+			}
+		}
+	}
+
+	// 6. URL embedded credentials (://user:pass@) or private/auth query params
 	if idx := strings.Index(lower, "://"); idx >= 0 {
 		rest := lower[idx+3:]
 		slash := strings.IndexByte(rest, '/')
@@ -316,8 +595,39 @@ func IsSensitiveValueString(value string) bool {
 				return true
 			}
 		}
-		for _, q := range []string{"/private-", "?token=", "&token=", "?key=", "&key=", "?api_key=", "&api_key=", "?secret=", "&secret="} {
+		for _, q := range []string{
+			"/private-", "?token=", "&token=", "#token=",
+			"?access_token=", "&access_token=", "#access_token=",
+			"?refresh_token=", "&refresh_token=", "?id_token=", "&id_token=",
+			"?auth_token=", "&auth_token=", "?key=", "&key=",
+			"?apikey=", "&apikey=", "?api_key=", "&api_key=",
+			"?secret=", "&secret=", "?password=", "&password=",
+			"?passwd=", "&passwd=", "?auth=", "&auth=",
+			"?auth_code=", "&auth_code=", "?sig=", "&sig=",
+			"?signature=", "&signature=", "?session=", "&session=",
+			"?sid=", "&sid=", "?cookie=", "&cookie=",
+		} {
 			if strings.Contains(lower, q) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsSensitiveTextInAny(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return IsSensitiveValueString(x)
+	case []any:
+		for _, el := range x {
+			if containsSensitiveTextInAny(el) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, val := range x {
+			if IsSensitiveKeyName(k) || containsSensitiveTextInAny(val) {
 				return true
 			}
 		}
@@ -339,19 +649,19 @@ func isAllowedKeyForStructuredArray(arrayName, key string) bool {
 	switch strings.ToLower(arrayName) {
 	case "aiquotasources":
 		switch k {
-		case "id", "name", "label", "provider", "enabled", "endpoint", "baseurl", "url", "currency", "model", "fivehour", "weekly", "refreshminutes":
+		case "id", "name", "label", "provider", "site", "agent", "enabled", "endpoint", "baseurl", "url", "currency", "model", "fivehour", "weekly", "refreshminutes":
 			return true
 		}
 		return false
 	case "calendarsources":
 		switch k {
-		case "id", "name", "label", "provider", "enabled", "url", "color", "refreshminutes", "leadminutes":
+		case "id", "name", "label", "provider", "kind", "username", "enabled", "url", "color", "refreshminutes", "leadminutes":
 			return true
 		}
 		return false
 	case "mailaccounts":
 		switch k {
-		case "id", "name", "label", "provider", "enabled", "host", "imaphost", "port", "imapport", "usetls", "folder", "mailbox", "address", "email", "username":
+		case "id", "name", "label", "provider", "enabled", "host", "imaphost", "server", "port", "imapport", "usetls", "folder", "mailbox", "address", "email", "username":
 			return true
 		}
 		return false
@@ -593,17 +903,163 @@ func detectImageMimeFromMagic(raw []byte) string {
 	return ""
 }
 
+func isResolvedPathContained(baseResolved, targetResolved string) bool {
+	if targetResolved == baseResolved {
+		return true
+	}
+	if len(targetResolved) <= len(baseResolved) {
+		return false
+	}
+	if !strings.HasPrefix(targetResolved, baseResolved) {
+		return false
+	}
+	return strings.HasSuffix(baseResolved, "/") || targetResolved[len(baseResolved)] == '/'
+}
+
 func safeDataSubpath(dataDir, rel string) (string, bool) {
-	if !isSafeRelativeSubpath(rel) {
+	if strings.TrimSpace(dataDir) == "" || !isSafeRelativeSubpath(rel) {
 		return "", false
 	}
 	base := filepath.Clean(dataDir)
-	cand := filepath.Clean(filepath.Join(base, filepath.FromSlash(strings.ReplaceAll(rel, `\`, "/"))))
+	if isSymlinkOrReparsePath(base) {
+		return "", false
+	}
+	normRel := strings.ReplaceAll(rel, `\`, "/")
+	cand := filepath.Clean(filepath.Join(base, filepath.FromSlash(normRel)))
 	relOut, err := filepath.Rel(base, cand)
 	if err != nil || relOut == "." || strings.HasPrefix(relOut, "..") {
 		return "", false
 	}
+
+	// Walk every path component under dataDir and reject symlinks, junctions/reparse points, or hardlinked files.
+	segs := strings.Split(normRel, "/")
+	cur := base
+	deepestExisting := base
+	for i, seg := range segs {
+		cur = filepath.Join(cur, seg)
+		if isSymlinkOrReparsePath(cur) {
+			return "", false
+		}
+		info, lErr := os.Lstat(cur)
+		if lErr == nil {
+			isLast := i == len(segs)-1
+			if !isLast {
+				if !info.IsDir() {
+					return "", false
+				}
+			} else if info.Mode().IsRegular() && isHardlinkedRegularFile(cur) {
+				return "", false
+			}
+			deepestExisting = cur
+		}
+	}
+
+	if _, statErr := os.Stat(base); statErr == nil {
+		baseRes, bErr := resolveFinalPathForContainment(base)
+		deepRes, dErr := resolveFinalPathForContainment(deepestExisting)
+		if bErr != nil || dErr != nil || !isResolvedPathContained(baseRes, deepRes) {
+			return "", false
+		}
+	}
 	return cand, true
+}
+
+func isDigitsOnly(s string) bool {
+	if len(s) == 0 || len(s) > 10 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidStagingName(name string) bool {
+	if !strings.HasPrefix(name, "stage-") || !strings.HasSuffix(name, ".bin") {
+		return false
+	}
+	return isDigitsOnly(name[6 : len(name)-4])
+}
+
+func isValidBackupName(name string) bool {
+	if !strings.HasPrefix(name, "bak-") || !strings.HasSuffix(name, ".bak") {
+		return false
+	}
+	return isDigitsOnly(name[4 : len(name)-4])
+}
+
+func isAllowedMigrationTarget(rel string) bool {
+	norm := strings.ReplaceAll(rel, `\`, "/")
+	switch norm {
+	case "settings.json", "preferences.json", "clipboard_history.json":
+		return true
+	}
+	const imgPrefix = "clipboard_images/"
+	if strings.HasPrefix(norm, imgPrefix) {
+		fileName := norm[len(imgPrefix):]
+		if !isSafeRelativeSubpath(fileName) || strings.Contains(fileName, "/") || strings.Contains(fileName, `\`) {
+			return false
+		}
+		return isAllowedImageExtension(fileName)
+	}
+	return false
+}
+
+func readFileLimited(path string, maxBytes int) ([]byte, error) {
+	if isSymlinkOrReparsePath(path) {
+		return nil, errors.New("目标文件为符号链接或重解析点，拒绝读取")
+	}
+	if isHardlinkedRegularFile(path) {
+		return nil, errors.New("目标文件为硬链接，拒绝读取")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("目标不是普通文件")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBytes {
+		return nil, fmt.Errorf("文件大小超过 %d 字节上限", maxBytes)
+	}
+	return data, nil
+}
+
+func readExternalBackupFileLimited(path string, maxBytes int) ([]byte, error) {
+	if isSymlinkOrReparsePath(path) {
+		return nil, errors.New("禁止读取符号链接或重解析点备份文件")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("备份文件不是普通文件")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBytes {
+		return nil, errors.New("备份文件超过 16 MB 上限")
+	}
+	return data, nil
 }
 
 func atomicWriteBytes(path string, data []byte) error {
@@ -611,8 +1067,17 @@ func atomicWriteBytes(path string, data []byte) error {
 		return errors.New("写入数据超过 16 MB 上限")
 	}
 	dir := filepath.Dir(path)
+	if _, err := os.Lstat(dir); err == nil && isSymlinkOrReparsePath(dir) {
+		return errors.New("目标父目录为符号链接或重解析点，拒绝写入")
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	if isSymlinkOrReparsePath(dir) {
+		return errors.New("目标父目录为符号链接或重解析点，拒绝写入")
+	}
+	if isSymlinkOrReparsePath(path) {
+		return errors.New("目标文件为符号链接或重解析点，拒绝覆盖")
 	}
 	f, err := os.CreateTemp(dir, ".dotisle-migration-*.tmp")
 	if err != nil {
@@ -640,19 +1105,24 @@ func cleanupTransactionArtifacts(dataDir string) {
 	_ = os.RemoveAll(filepath.Join(dataDir, MigrationBackupDirName))
 }
 
-// RecoverPendingBackupTransaction 在启动或加载配置前检测并回滚上次崩溃遗留的未提交迁移事务。
+// RecoverPendingBackupTransaction 在启动或加载配置前严格校验并回滚上次崩溃遗留的未提交迁移事务。
+// 任何版本/状态/路径/校验错误或 I/O 失败都会保留现场（绝不清空 backupDir/journal）并返回错误。
 func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, error) {
 	var res MigrationRecoveryResult
 	if strings.TrimSpace(dataDir) == "" {
 		return res, nil
 	}
+	if isSymlinkOrReparsePath(dataDir) {
+		res.HadPendingTransaction = true
+		return res, errors.New("数据目录为符号链接或重解析点，拒绝执行事务恢复")
+	}
 	journalPath := filepath.Join(dataDir, MigrationJournalFileName)
 	stagingDir := filepath.Join(dataDir, MigrationStagingDirName)
 	backupDir := filepath.Join(dataDir, MigrationBackupDirName)
 
-	_, jErr := os.Stat(journalPath)
-	_, sErr := os.Stat(stagingDir)
-	_, bErr := os.Stat(backupDir)
+	_, jErr := os.Lstat(journalPath)
+	_, sErr := os.Lstat(stagingDir)
+	_, bErr := os.Lstat(backupDir)
 	hasJournal := jErr == nil
 	hasStaging := sErr == nil
 	hasBackup := bErr == nil
@@ -661,52 +1131,183 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 	}
 
 	res.HadPendingTransaction = true
-	var j migrationJournal
-	parsedJournal := false
-	if hasJournal {
-		if raw, err := os.ReadFile(journalPath); err == nil {
-			if err := json.Unmarshal(StripUTF8BOM(raw), &j); err == nil && j.Version > 0 {
-				parsedJournal = true
-			}
-		}
+	if (hasJournal && isSymlinkOrReparsePath(journalPath)) ||
+		(hasStaging && isSymlinkOrReparsePath(stagingDir)) ||
+		(hasBackup && isSymlinkOrReparsePath(backupDir)) {
+		err := errors.New("迁移事务目录或日志为符号链接/重解析点，已保留现场并中止恢复")
+		res.MessageZh = err.Error()
+		return res, err
 	}
 
-	if parsedJournal {
-		if j.State == "committed" {
-			cleanupTransactionArtifacts(dataDir)
-			res.Recovered = true
-			res.MessageZh = "已清理上次迁移残留的临时事务文件"
-			return res, nil
+	if !hasJournal {
+		hasBackupFiles := false
+		if hasBackup {
+			if entries, err := os.ReadDir(backupDir); err == nil && len(entries) > 0 {
+				hasBackupFiles = true
+			}
 		}
-		for _, f := range j.Files {
-			target, ok := safeDataSubpath(dataDir, f.RelativePath)
+		if hasBackupFiles {
+			err := errors.New("缺少迁移事务日志但检测到备份文件，已保留备份目录以便人工恢复")
+			res.MessageZh = err.Error()
+			return res, err
+		}
+		cleanupTransactionArtifacts(dataDir)
+		res.Recovered = true
+		res.MessageZh = "已清理空的迁移事务暂存目录"
+		return res, nil
+	}
+
+	rawJournal, err := readFileLimited(journalPath, MaxBackupBytes)
+	if err != nil {
+		rErr := errors.New("迁移事务日志无法读取或已损坏，已保留备份现场以免丢失配置")
+		res.MessageZh = rErr.Error()
+		return res, rErr
+	}
+	parsed, pErr := parseJSONStrict(rawJournal)
+	if pErr != nil {
+		rErr := errors.New("迁移事务日志已损坏或截断，已保留备份现场以免丢失配置")
+		res.MessageZh = rErr.Error()
+		return res, rErr
+	}
+	jObj, ok := parsed.(map[string]any)
+	if !ok {
+		rErr := errors.New("迁移事务日志格式非法，已保留备份现场")
+		res.MessageZh = rErr.Error()
+		return res, rErr
+	}
+
+	verNum, ok := jObj["version"].(json.Number)
+	if !ok {
+		rErr := errors.New("迁移事务日志缺少合法版本号，已保留备份现场")
+		res.MessageZh = rErr.Error()
+		return res, rErr
+	}
+	verFloat, vErr := verNum.Float64()
+	if vErr != nil || verFloat != float64(MigrationJournalVersion) {
+		rErr := errors.New("迁移事务日志版本不受支持，已保留备份现场并拒绝执行恢复")
+		res.MessageZh = rErr.Error()
+		return res, rErr
+	}
+
+	state, ok := jObj["state"].(string)
+	if !ok || (state != "committing" && state != "committed") {
+		rErr := errors.New("迁移事务日志包含未识别的状态，已保留备份现场并拒绝执行恢复")
+		res.MessageZh = rErr.Error()
+		return res, rErr
+	}
+
+	filesRaw, ok := jObj["files"].([]any)
+	if !ok || len(filesRaw) > 128 {
+		rErr := errors.New("迁移事务日志文件列表无效，已保留备份现场")
+		res.MessageZh = rErr.Error()
+		return res, rErr
+	}
+
+	type validatedEntry struct {
+		rel           string
+		targetPath    string
+		existedBefore bool
+		backupName    string
+		backupPath    string
+	}
+	entries := make([]validatedEntry, 0, len(filesRaw))
+	for _, item := range filesRaw {
+		fObj, ok := item.(map[string]any)
+		if !ok {
+			rErr := errors.New("迁移事务日志条目格式非法，已保留备份现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+		relRaw, ok1 := fObj["relativePath"].(string)
+		existedBefore, ok2 := fObj["existedBefore"].(bool)
+		stgName, ok3 := fObj["stagingName"].(string)
+		bakName, ok4 := fObj["backupName"].(string)
+		if !ok1 || !ok2 || !ok3 || !ok4 {
+			rErr := errors.New("迁移事务日志条目缺少必填字段，已保留备份现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+		rel := strings.ReplaceAll(relRaw, `\`, "/")
+		if !isAllowedMigrationTarget(rel) {
+			rErr := errors.New("迁移事务日志包含不允许的目标路径，已拒绝恢复并保留现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+		if !isValidStagingName(stgName) {
+			rErr := errors.New("迁移事务日志包含非法暂存文件名，已保留现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+		if existedBefore {
+			if !isValidBackupName(bakName) {
+				rErr := errors.New("迁移事务日志包含非法备份文件名，已保留现场")
+				res.MessageZh = rErr.Error()
+				return res, rErr
+			}
+		} else if bakName != "" {
+			rErr := errors.New("迁移事务日志备份字段与存在标志冲突，已保留现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+		targetPath, ok := safeDataSubpath(dataDir, rel)
+		if !ok {
+			rErr := errors.New("迁移目标路径存在符号链接或越界风险，已拒绝恢复并保留现场")
+			res.MessageZh = rErr.Error()
+			return res, rErr
+		}
+		var bakPath string
+		if existedBefore {
+			bp, ok := safeDataSubpath(dataDir, MigrationBackupDirName+"/"+bakName)
 			if !ok {
-				continue
+				rErr := errors.New("迁移备份路径存在符号链接或越界风险，已保留现场")
+				res.MessageZh = rErr.Error()
+				return res, rErr
 			}
-			if f.ExistedBefore {
-				if isSafeRelativeSubpath(f.BackupName) {
-					bakPath := filepath.Join(backupDir, f.BackupName)
-					if bakBytes, err := os.ReadFile(bakPath); err == nil {
-						if err := atomicWriteBytes(target, bakBytes); err == nil {
-							res.RestoredFiles = append(res.RestoredFiles, f.RelativePath)
-						}
-					}
-				}
-			} else {
-				if _, err := os.Stat(target); err == nil {
-					if err := os.Remove(target); err == nil {
-						res.RemovedPartialFiles = append(res.RemovedPartialFiles, f.RelativePath)
-					}
-				}
-			}
+			bakPath = bp
 		}
-	} else if hasBackup {
-		for _, name := range []string{"settings.json", "preferences.json", "clipboard_history.json"} {
-			bakPath := filepath.Join(backupDir, name+".bak")
-			if bakBytes, err := os.ReadFile(bakPath); err == nil {
-				if err := atomicWriteBytes(filepath.Join(dataDir, name), bakBytes); err == nil {
-					res.RestoredFiles = append(res.RestoredFiles, name)
+		entries = append(entries, validatedEntry{
+			rel:           rel,
+			targetPath:    targetPath,
+			existedBefore: existedBefore,
+			backupName:    bakName,
+			backupPath:    bakPath,
+		})
+	}
+
+	if state == "committed" {
+		cleanupTransactionArtifacts(dataDir)
+		res.Recovered = true
+		res.MessageZh = "已清理上次迁移残留的临时事务文件"
+		return res, nil
+	}
+
+	for _, ve := range entries {
+		if ve.existedBefore {
+			bakBytes, err := readFileLimited(ve.backupPath, MaxBackupBytes)
+			if err != nil {
+				rErr := fmt.Errorf("无法读取事务备份文件 %s，已保留备份现场以免丢失配置：%w", ve.backupName, err)
+				res.MessageZh = rErr.Error()
+				return res, rErr
+			}
+			if err := atomicWriteBytes(ve.targetPath, bakBytes); err != nil {
+				rErr := fmt.Errorf("恢复原文件 %s 失败，已保留备份现场：%w", ve.rel, err)
+				res.MessageZh = rErr.Error()
+				return res, rErr
+			}
+			res.RestoredFiles = append(res.RestoredFiles, ve.rel)
+		} else {
+			if _, err := os.Lstat(ve.targetPath); err == nil {
+				if isSymlinkOrReparsePath(ve.targetPath) {
+					rErr := errors.New("待清理目标为符号链接/重解析点，已中止恢复并保留现场")
+					res.MessageZh = rErr.Error()
+					return res, rErr
 				}
+				if err := os.Remove(ve.targetPath); err != nil {
+					rErr := fmt.Errorf("清理未完成迁移产生的文件 %s 失败，已保留备份现场：%w", ve.rel, err)
+					res.MessageZh = rErr.Error()
+					return res, rErr
+				}
+				res.RemovedPartialFiles = append(res.RemovedPartialFiles, ve.rel)
 			}
 		}
 	}
@@ -715,6 +1316,243 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 	res.Recovered = true
 	res.MessageZh = "检测到上次配置迁移未完成，已自动回滚并恢复原有配置与数据"
 	return res, nil
+}
+
+// coreDefaultsJSON 与 C++ config_backup.cpp defaultSettingsObject() 保持 1:1 同源一致。
+const coreDefaultsJSON = `{
+	"Language":"zh-CN",
+	"Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
+	"ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
+	"AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
+	"PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
+	"SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
+	"Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
+	"MultiMonitor":{"enabled":false,"routingMode":"Mirror","perMonitorFullscreenHide":true,"enabledDisplays":[]},
+	"PluginCards":{"enabled":true,"directory":"","maxCards":8,"refreshIntervalMs":2000},
+	"dockMode":"Top","dragToSideDock":true,
+	"sideDock":{"edge":"Left","yRatio":0.45,"expandTrigger":"Click","coverProgressStyle":"Stroke","englishRotate90":true},
+	"taskbar":{"autoAvoidIcons":true,"alignMode":"Auto","positionPct":0,"expandTrigger":"Click","showPlayerBadge":true,"coverProgressStyle":"Stroke","noLyricDisplay":{"searching":"Title","instrumental":"Title","notFound":"Title","customText":"","hideSearchingHint":false}},
+	"idleFallback":{"mode":"FallbackChain","pauseGraceSeconds":15,"sessionDebounceMs":1800,"aiFailureTolerance":2,"allowWheelSwitch":true},
+	"TaskbarModeEnabled":false,"TaskbarAlwaysShow":true,"TaskbarStyle":"Transparent","TaskbarDockAlign":"Auto","TaskbarPosition":0,"TaskbarWidth":340,
+	"HiddenDisplay":"Strip","EdgeHoverRevealEnabled":false,"CapsuleCornerRadius":21,"AutoStart":false,
+	"MusicClickOpenApp":false,"TranslationButton":true,"TimerMonoDigits":true,"NotificationClickOpenApp":true,
+	"IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
+	"ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
+	"IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
+	"CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":true,"ExpandedCoverOverlay":false,
+	"ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
+	"AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
+	"MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,
+	"MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
+	"StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
+	"AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
+	"AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
+	"ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
+	"AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
+	"AiQuotaSources":[],
+	"CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
+	"CalendarSources":[],
+	"AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"allowApproval":true,"jumpToWindow":true},
+	"DesktopWidgets":[],
+	"ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
+	"WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
+	"AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
+	"IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
+	"TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
+	"Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
+	"HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
+	"IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
+	"TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
+	"QuickReminderHotkey":"",
+	"FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
+	"SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
+	"ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
+	"NotificationsEnabled":true,"PauseNotifications":false,"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
+	"HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,
+	"MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
+	"NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
+	"NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
+	"FileShelfEnabled":true,"FileShelfMaxItems":24,
+	"ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
+	"NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
+	"IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
+	"SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
+	"WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
+	{"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
+	{"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}]
+}`
+
+// DefaultIslandSettingsMap 返回与 C++ defaultSettingsObject() 1:1 对齐的默认配置副本。
+func DefaultIslandSettingsMap() map[string]any {
+	parsed, err := parseJSONStrict([]byte(coreDefaultsJSON))
+	if err != nil {
+		return map[string]any{}
+	}
+	m, _ := parsed.(map[string]any)
+	return m
+}
+
+func jsonValueKind(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case json.Number, float64, float32, int, int64, uint64:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	default:
+		return "unknown"
+	}
+}
+
+func toFloat64Value(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		return x, true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	default:
+		return 0, false
+	}
+}
+
+func validateSettingsFieldTypes(settingsMap map[string]any) error {
+	defaults := DefaultIslandSettingsMap()
+	for k, v := range settingsMap {
+		defVal, exists := defaults[k]
+		if !exists {
+			continue
+		}
+		if k == "IslandModuleOrder" && (v == nil || jsonValueKind(v) == "array") {
+			continue
+		}
+		if jsonValueKind(defVal) != jsonValueKind(v) {
+			return fmt.Errorf("备份文件字段 %s 类型非法", k)
+		}
+		if jsonValueKind(v) == "number" {
+			if _, ok := toFloat64Value(v); !ok {
+				return fmt.Errorf("备份文件字段 %s 数值非法", k)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeLanguageCode(lang string) string {
+	switch strings.ToLower(lang) {
+	case "en", "en-us", "en_us":
+		return "en-US"
+	default:
+		return "zh-CN"
+	}
+}
+
+// NormalizeSettingsMap 与 C++ normalizeSettingsObject() 保持 1:1 一致：
+// 补全默认值、钳制数值范围、归一化枚举并再次执行敏感剥离。
+func NormalizeSettingsMap(input map[string]any) map[string]any {
+	dst := DefaultIslandSettingsMap()
+	for k, v := range input {
+		if defVal, exists := dst[k]; exists {
+			if k == "IslandModuleOrder" && (v == nil || jsonValueKind(v) == "array") {
+				dst[k] = v
+				continue
+			}
+			if jsonValueKind(defVal) != jsonValueKind(v) {
+				continue
+			}
+		}
+		dst[k] = v
+	}
+
+	clampField := func(key string, lo, hi, fallback float64) {
+		v, ok := toFloat64Value(dst[key])
+		if !ok {
+			v = fallback
+		}
+		if v < lo {
+			v = lo
+		}
+		if v > hi {
+			v = hi
+		}
+		if v == math.Trunc(v) && math.Abs(v) < 9007199254740992.0 {
+			dst[key] = json.Number(strconv.FormatInt(int64(v), 10))
+		} else {
+			var b bytes.Buffer
+			appendCanonicalFloat(&b, v)
+			dst[key] = json.Number(b.String())
+		}
+	}
+
+	clampField("CompactWidth", 180, 420, 260)
+	clampField("AutoCompactMaxWidth", 260, 600, 420)
+	clampField("FontSize", 10, 28, 14)
+	clampField("IslandOpacity", 20, 100, 100)
+	clampField("TopFraction", 0, 0.95, 0.015)
+	clampField("CenterX", 0.05, 0.95, 0.5)
+	clampField("TaskbarPosition", 0, 100, 0)
+	clampField("TaskbarWidth", 220, 640, 340)
+	clampField("OffsetMilliseconds", -10000, 10000, 0)
+	clampField("NotificationHistoryDays", 1, 30, 7)
+	clampField("FileShelfMaxItems", 5, 100, 24)
+	clampField("ClipboardMaxItems", 5, 200, 50)
+	clampField("ClipboardMaxItemBytes", 1024, 262144, 65536)
+	clampField("NotificationInboxMaxItems", 10, 200, 80)
+
+	if r, ok := toFloat64Value(dst["CapsuleCornerRadius"]); !ok || r <= 0 {
+		dst["CapsuleCornerRadius"] = json.Number("21")
+	} else {
+		if r < 8 {
+			r = 8
+		}
+		if r > 32 {
+			r = 32
+		}
+		if r == math.Trunc(r) {
+			dst["CapsuleCornerRadius"] = json.Number(strconv.FormatInt(int64(r), 10))
+		} else {
+			var b bytes.Buffer
+			appendCanonicalFloat(&b, r)
+			dst["CapsuleCornerRadius"] = json.Number(b.String())
+		}
+	}
+
+	if lang, ok := dst["Language"].(string); ok {
+		dst["Language"] = normalizeLanguageCode(lang)
+	} else {
+		dst["Language"] = "zh-CN"
+	}
+	if ts, ok := dst["TaskbarStyle"].(string); !ok || (ts != "Transparent" && ts != "Pill") {
+		dst["TaskbarStyle"] = "Transparent"
+	}
+	if ta, ok := dst["TaskbarDockAlign"].(string); !ok || (ta != "Free" && ta != "Auto" && ta != "Left" && ta != "Right") {
+		dst["TaskbarDockAlign"] = "Auto"
+	}
+	if hd, ok := dst["HiddenDisplay"].(string); !ok || (hd != "None" && hd != "Strip" && hd != "Mini") {
+		dst["HiddenDisplay"] = "Strip"
+	}
+	if st, ok := dst["SettingsTheme"].(string); !ok || (st != "System" && st != "Light" && st != "Dark") {
+		dst["SettingsTheme"] = "System"
+	}
+
+	return StripSensitiveFields(dst, "settings", nil).(map[string]any)
 }
 
 // ValidateBackupBytes 严格校验备份 JSON（格式、版本、SHA-256 校验和与剪贴板/图片安全校验）。
@@ -753,6 +1591,9 @@ func ValidateBackupBytes(raw []byte) (BackupPreview, map[string]any, error) {
 	settingsMap, ok := root["settings"].(map[string]any)
 	if !ok {
 		return preview, nil, errors.New("备份文件缺少有效的 settings 对象")
+	}
+	if err := validateSettingsFieldTypes(settingsMap); err != nil {
+		return preview, nil, err
 	}
 	var prefsMap map[string]any
 	if pv, exists := root["preferences"]; exists && pv != nil {
@@ -839,12 +1680,12 @@ func ValidateBackupBytes(raw []byte) (BackupPreview, map[string]any, error) {
 	return preview, root, nil
 }
 
-// InspectBackupFile 读取并校验外部备份文件，供控制中心导入确认弹窗展示摘要。
+// InspectBackupFile 限长读取并校验外部备份文件，供控制中心导入确认弹窗展示摘要。
 func InspectBackupFile(srcPath string) (BackupPreview, error) {
 	if strings.TrimSpace(srcPath) == "" {
 		return BackupPreview{}, errors.New("备份文件路径为空")
 	}
-	raw, err := os.ReadFile(srcPath)
+	raw, err := readExternalBackupFileLimited(srcPath, MaxBackupBytes)
 	if err != nil {
 		return BackupPreview{}, fmt.Errorf("无法读取备份文件：%w", err)
 	}
@@ -905,7 +1746,7 @@ func validateClipboardMap(cm map[string]any) error {
 				return errors.New("剪贴板图片存在重复文件名")
 			}
 			seen[name] = true
-			decoded, err := base64.StdEncoding.DecodeString(b64)
+			decoded, err := base64.StdEncoding.Strict().DecodeString(b64)
 			if err != nil || len(decoded) == 0 {
 				return errors.New("剪贴板图片 Base64 编码已损坏")
 			}
@@ -940,10 +1781,17 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 		opts.MaxTotalImageBytes = MaxTotalClipboardImagesBytes
 	}
 
-	settingsMap := map[string]any{}
+	if dataDir != "" && isSymlinkOrReparsePath(dataDir) {
+		return res, errors.New("数据目录为符号链接或重解析点，拒绝导出")
+	}
+
+	settingsMap := DefaultIslandSettingsMap()
 	if dataDir != "" {
-		settingsPath := filepath.Join(dataDir, "settings.json")
-		if raw, err := os.ReadFile(settingsPath); err == nil {
+		settingsPath, ok := safeDataSubpath(dataDir, "settings.json")
+		if !ok {
+			return res, errors.New("settings.json 路径不安全或为符号链接")
+		}
+		if raw, err := readFileLimited(settingsPath, MaxBackupBytes); err == nil {
 			parsed, pErr := parseJSONStrict(raw)
 			if pErr != nil {
 				return res, errors.New("当前 settings.json 已损坏，拒绝导出以免生成无效备份")
@@ -960,17 +1808,24 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 
 	var prefsMap map[string]any
 	if dataDir != "" {
-		prefsPath := filepath.Join(dataDir, "preferences.json")
-		if raw, err := os.ReadFile(prefsPath); err == nil {
-			if parsed, pErr := parseJSONStrict(raw); pErr == nil {
-				if m, ok := parsed.(map[string]any); ok {
-					prefsMap = m
+		if prefsPath, ok := safeDataSubpath(dataDir, "preferences.json"); ok {
+			if raw, err := readFileLimited(prefsPath, MaxBackupBytes); err == nil {
+				if parsed, pErr := parseJSONStrict(raw); pErr == nil {
+					if m, ok := parsed.(map[string]any); ok {
+						prefsMap = m
+					}
 				}
 			}
 		}
 	}
 
 	var strippedKeys []string
+	// 检测真实邮箱 DPAPI 存储（mail-account.dpapi）：绝不导出密文，仅提取非敏感元数据并生成重填提示
+	hasMailboxDpapi, mailboxMeta := inspectMailboxDpapiMetadata(dataDir)
+	if hasMailboxDpapi {
+		strippedKeys = append(strippedKeys, "mail-account.dpapi")
+	}
+
 	cleanedSettings := StripSensitiveFields(settingsMap, "settings", &strippedKeys).(map[string]any)
 	var cleanedPrefs map[string]any
 	if prefsMap != nil {
@@ -980,36 +1835,37 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 	var clipMap map[string]any
 	if opts.IncludeClipboard && dataDir != "" {
 		entriesOut := make([]any, 0)
-		clipPath := filepath.Join(dataDir, "clipboard_history.json")
-		if raw, err := os.ReadFile(clipPath); err == nil {
-			if parsed, pErr := parseJSONStrict(raw); pErr == nil {
-				if arr, ok := parsed.([]any); ok {
-					for i, item := range arr {
-						obj, ok := item.(map[string]any)
-						if !ok {
-							continue
-						}
-						if txt, ok := obj["text"].(string); ok && IsSensitiveValueString(txt) {
-							strippedKeys = append(strippedKeys, fmt.Sprintf("clipboard.entries[%d].text", i))
-							continue
-						}
-						cleanItem := StripSensitiveFields(obj, fmt.Sprintf("clipboard.entries[%d]", i), &strippedKeys).(map[string]any)
-						if ip, ok := cleanItem["imagePath"].(string); ok && ip != "" {
-							norm := strings.ReplaceAll(ip, `\`, "/")
-							if !isSafeRelativeSubpath(norm) {
-								res.SkippedImageCount++
-								delete(cleanItem, "imagePath")
-							} else {
-								base := filepath.Base(norm)
-								if !isSafeRelativeSubpath(base) {
+		if clipPath, ok := safeDataSubpath(dataDir, "clipboard_history.json"); ok {
+			if raw, err := readFileLimited(clipPath, MaxBackupBytes); err == nil {
+				if parsed, pErr := parseJSONStrict(raw); pErr == nil {
+					if arr, ok := parsed.([]any); ok {
+						for i, item := range arr {
+							obj, ok := item.(map[string]any)
+							if !ok {
+								continue
+							}
+							if containsSensitiveTextInAny(obj) {
+								strippedKeys = append(strippedKeys, fmt.Sprintf("clipboard.entries[%d].text", i))
+								continue
+							}
+							cleanItem := StripSensitiveFields(obj, fmt.Sprintf("clipboard.entries[%d]", i), &strippedKeys).(map[string]any)
+							if ip, ok := cleanItem["imagePath"].(string); ok && ip != "" {
+								norm := strings.ReplaceAll(ip, `\`, "/")
+								if !isSafeRelativeSubpath(norm) {
 									res.SkippedImageCount++
 									delete(cleanItem, "imagePath")
 								} else {
-									cleanItem["imagePath"] = "clipboard_images/" + base
+									base := filepath.Base(norm)
+									if !isSafeRelativeSubpath(base) {
+										res.SkippedImageCount++
+										delete(cleanItem, "imagePath")
+									} else {
+										cleanItem["imagePath"] = "clipboard_images/" + base
+									}
 								}
 							}
+							entriesOut = append(entriesOut, cleanItem)
 						}
-						entriesOut = append(entriesOut, cleanItem)
 					}
 				}
 			}
@@ -1018,44 +1874,44 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 
 		imagesOut := make([]any, 0)
 		if opts.IncludeClipboardImages {
-			imgDir := filepath.Join(dataDir, "clipboard_images")
-			if dirEntries, err := os.ReadDir(imgDir); err == nil {
-				totalImgBytes := 0
-				for _, de := range dirEntries {
-					if len(imagesOut) >= MaxClipboardImagesCount {
-						res.SkippedImageCount++
-						continue
+			if imgDir, ok := safeDataSubpath(dataDir, "clipboard_images"); ok {
+				if dirEntries, err := os.ReadDir(imgDir); err == nil {
+					totalImgBytes := 0
+					for _, de := range dirEntries {
+						if len(imagesOut) >= MaxClipboardImagesCount {
+							res.SkippedImageCount++
+							continue
+						}
+						name := de.Name()
+						if de.IsDir() || !isSafeRelativeSubpath(name) || !isAllowedImageExtension(name) {
+							res.SkippedImageCount++
+							continue
+						}
+						fullPath, ok := safeDataSubpath(dataDir, "clipboard_images/"+name)
+						if !ok {
+							res.SkippedImageCount++
+							continue
+						}
+						rawImg, err := readFileLimited(fullPath, opts.MaxSingleImageBytes)
+						if err != nil || len(rawImg) == 0 || len(rawImg) > opts.MaxSingleImageBytes {
+							res.SkippedImageCount++
+							continue
+						}
+						mime := detectImageMimeFromMagic(rawImg)
+						if mime == "" || totalImgBytes+len(rawImg) > opts.MaxTotalImageBytes {
+							res.SkippedImageCount++
+							continue
+						}
+						totalImgBytes += len(rawImg)
+						sum := sha256.Sum256(rawImg)
+						imagesOut = append(imagesOut, map[string]any{
+							"name":       name,
+							"mime":       mime,
+							"size":       len(rawImg),
+							"sha256":     hex.EncodeToString(sum[:]),
+							"dataBase64": base64.StdEncoding.EncodeToString(rawImg),
+						})
 					}
-					name := de.Name()
-					if de.IsDir() || !isSafeRelativeSubpath(name) || !isAllowedImageExtension(name) {
-						res.SkippedImageCount++
-						continue
-					}
-					fullPath := filepath.Join(imgDir, name)
-					info, err := os.Lstat(fullPath)
-					if err != nil || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || int(info.Size()) > opts.MaxSingleImageBytes {
-						res.SkippedImageCount++
-						continue
-					}
-					rawImg, err := os.ReadFile(fullPath)
-					if err != nil || len(rawImg) == 0 || len(rawImg) > opts.MaxSingleImageBytes {
-						res.SkippedImageCount++
-						continue
-					}
-					mime := detectImageMimeFromMagic(rawImg)
-					if mime == "" || totalImgBytes+len(rawImg) > opts.MaxTotalImageBytes {
-						res.SkippedImageCount++
-						continue
-					}
-					totalImgBytes += len(rawImg)
-					sum := sha256.Sum256(rawImg)
-					imagesOut = append(imagesOut, map[string]any{
-						"name":       name,
-						"mime":       mime,
-						"size":       len(rawImg),
-						"sha256":     hex.EncodeToString(sum[:]),
-						"dataBase64": base64.StdEncoding.EncodeToString(rawImg),
-					})
 				}
 			}
 		}
@@ -1070,19 +1926,23 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 	hints := BuildReenterCredentialHints(cleanedSettings, cats)
 	checksum := ComputeBackupPayloadChecksum(cleanedSettings, cleanedPrefs, clipMap)
 
+	meta := map[string]any{
+		"includesClipboard":       opts.IncludeClipboard,
+		"includesClipboardImages": opts.IncludeClipboardImages,
+		"strippedSensitiveCount":  len(strippedKeys),
+		"strippedCategories":      cats,
+		"reenterCredentials":      hints,
+	}
+	if len(mailboxMeta) > 0 {
+		meta["mailAccounts"] = mailboxMeta
+	}
 	root := map[string]any{
-		"schemaVersion": MigrationSchemaVersion,
-		"appVersion":    MigrationAppVersion,
-		"exportedAt":    time.Now().UTC().Format("2006-01-02T15:04:05Z"),
-		"checksum":      checksum,
-		"settings":      cleanedSettings,
-		"migrationMetadata": map[string]any{
-			"includesClipboard":       opts.IncludeClipboard,
-			"includesClipboardImages": opts.IncludeClipboardImages,
-			"strippedSensitiveCount":  len(strippedKeys),
-			"strippedCategories":      cats,
-			"reenterCredentials":      hints,
-		},
+		"schemaVersion":     MigrationSchemaVersion,
+		"appVersion":        MigrationAppVersion,
+		"exportedAt":        time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		"checksum":          checksum,
+		"settings":          cleanedSettings,
+		"migrationMetadata": meta,
 	}
 	if cleanedPrefs != nil {
 		root["preferences"] = cleanedPrefs
@@ -1091,11 +1951,10 @@ func ExportConfigBackup(dataDir, destPath string, opts ExportBackupOptions) (Mig
 		root["clipboard"] = clipMap
 	}
 
-	outBytes, err := json.MarshalIndent(root, "", "  ")
+	outBytes, err := marshalPrettyNoHTML(root)
 	if err != nil {
 		return res, err
 	}
-	outBytes = append(outBytes, '\n')
 	if len(outBytes) > MaxBackupBytes {
 		return res, errors.New("导出备份包超过 16 MB 上限")
 	}
@@ -1125,12 +1984,21 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 	if strings.TrimSpace(dataDir) == "" {
 		return res, errors.New("数据目录路径为空")
 	}
+	if isSymlinkOrReparsePath(dataDir) {
+		return res, errors.New("数据目录为符号链接或重解析点，拒绝导入")
+	}
 
-	// 导入前若检测到未完成事务，先执行回滚
-	_, _ = RecoverPendingBackupTransaction(dataDir)
+	// 导入前若检测到未完成事务，先执行回滚；若恢复失败则中止导入并保留现场
+	if preRec, preErr := RecoverPendingBackupTransaction(dataDir); preErr != nil || (preRec.HadPendingTransaction && !preRec.Recovered) {
+		if preErr != nil {
+			return res, preErr
+		}
+		return res, errors.New("检测到未完成迁移事务且无法安全恢复，已中止本次导入")
+	}
 
 	var strippedKeys []string
 	settingsClean := StripSensitiveFields(root["settings"], "settings", &strippedKeys).(map[string]any)
+	settingsNormalized := NormalizeSettingsMap(settingsClean)
 	var prefsClean map[string]any
 	if pv, ok := root["preferences"].(map[string]any); ok {
 		prefsClean = StripSensitiveFields(pv, "preferences", &strippedKeys).(map[string]any)
@@ -1145,25 +2013,25 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 		bytes   []byte
 	}
 	var plan []plannedFile
-	sBytes, err := json.MarshalIndent(settingsClean, "", "  ")
+	sBytes, err := marshalPrettyNoHTML(settingsNormalized)
 	if err != nil {
 		return res, err
 	}
-	plan = append(plan, plannedFile{relPath: "settings.json", bytes: append(sBytes, '\n')})
+	plan = append(plan, plannedFile{relPath: "settings.json", bytes: sBytes})
 	if prefsClean != nil {
-		pBytes, err := json.MarshalIndent(prefsClean, "", "  ")
+		pBytes, err := marshalPrettyNoHTML(prefsClean)
 		if err != nil {
 			return res, err
 		}
-		plan = append(plan, plannedFile{relPath: "preferences.json", bytes: append(pBytes, '\n')})
+		plan = append(plan, plannedFile{relPath: "preferences.json", bytes: pBytes})
 	}
 	if clipClean != nil {
 		if entries, ok := clipClean["entries"].([]any); ok {
-			cBytes, err := json.MarshalIndent(entries, "", "  ")
+			cBytes, err := marshalPrettyNoHTML(entries)
 			if err != nil {
 				return res, err
 			}
-			plan = append(plan, plannedFile{relPath: "clipboard_history.json", bytes: append(cBytes, '\n')})
+			plan = append(plan, plannedFile{relPath: "clipboard_history.json", bytes: cBytes})
 			res.ClipboardRestoredCount = len(entries)
 		}
 		if images, ok := clipClean["images"].([]any); ok {
@@ -1174,7 +2042,7 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 				}
 				name, _ := obj["name"].(string)
 				b64, _ := obj["dataBase64"].(string)
-				decoded, err := base64.StdEncoding.DecodeString(b64)
+				decoded, err := base64.StdEncoding.Strict().DecodeString(b64)
 				if err != nil {
 					return res, errors.New("剪贴板图片解码失败")
 				}
@@ -1184,9 +2052,20 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 		}
 	}
 
-	stagingDir := filepath.Join(dataDir, MigrationStagingDirName)
-	backupDir := filepath.Join(dataDir, MigrationBackupDirName)
-	journalPath := filepath.Join(dataDir, MigrationJournalFileName)
+	stagingDir, ok1 := safeDataSubpath(dataDir, MigrationStagingDirName)
+	backupDir, ok2 := safeDataSubpath(dataDir, MigrationBackupDirName)
+	journalPath, ok3 := safeDataSubpath(dataDir, MigrationJournalFileName)
+	if !ok1 || !ok2 || !ok3 {
+		return res, errors.New("迁移事务目录或日志路径不安全（检测到符号链接/重解析点）")
+	}
+	for _, pf := range plan {
+		if !isAllowedMigrationTarget(pf.relPath) {
+			return res, errors.New("迁移目标路径非法")
+		}
+		if _, ok := safeDataSubpath(dataDir, pf.relPath); !ok {
+			return res, errors.New("迁移目标路径非法或指向符号链接/重解析点，原配置完整保留")
+		}
+	}
 	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
 		return res, err
 	}
@@ -1194,9 +2073,13 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 		cleanupTransactionArtifacts(dataDir)
 		return res, err
 	}
+	if isSymlinkOrReparsePath(stagingDir) || isSymlinkOrReparsePath(backupDir) {
+		cleanupTransactionArtifacts(dataDir)
+		return res, errors.New("迁移事务暂存目录为符号链接/重解析点")
+	}
 
 	journal := migrationJournal{
-		Version:   1,
+		Version:   MigrationJournalVersion,
 		State:     "committing",
 		StartedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}
@@ -1215,22 +2098,25 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 			RelativePath: pf.relPath,
 			StagingName:  stageName,
 		}
-		if prevBytes, err := os.ReadFile(targetPath); err == nil {
+		if prevBytes, err := readFileLimited(targetPath, MaxBackupBytes); err == nil {
 			jf.ExistedBefore = true
 			jf.BackupName = fmt.Sprintf("bak-%d.bak", i)
 			if err := atomicWriteBytes(filepath.Join(backupDir, jf.BackupName), prevBytes); err != nil {
 				cleanupTransactionArtifacts(dataDir)
 				return res, err
 			}
+		} else if !os.IsNotExist(err) {
+			cleanupTransactionArtifacts(dataDir)
+			return res, err
 		}
 		journal.Files = append(journal.Files, jf)
 	}
-	jBytes, err := json.MarshalIndent(journal, "", "  ")
+	jBytes, err := marshalPrettyNoHTML(journal)
 	if err != nil {
 		cleanupTransactionArtifacts(dataDir)
 		return res, err
 	}
-	if err := atomicWriteBytes(journalPath, append(jBytes, '\n')); err != nil {
+	if err := atomicWriteBytes(journalPath, jBytes); err != nil {
 		cleanupTransactionArtifacts(dataDir)
 		return res, err
 	}
@@ -1257,7 +2143,7 @@ func ImportConfigBackupBytes(dataDir string, raw []byte, failAfterFileIndex int)
 
 	mergedCats := append([]StrippedCategorySummary{}, preview.StrippedCategories...)
 	mergedCats = append(mergedCats, SummarizeStrippedCategories(strippedKeys)...)
-	computedHints := BuildReenterCredentialHints(settingsClean, mergedCats)
+	computedHints := BuildReenterCredentialHints(settingsNormalized, mergedCats)
 	seen := make(map[string]bool)
 	var finalHints []CredentialHint
 	for _, h := range preview.ReenterCredentials {

@@ -149,3 +149,49 @@ func TestBackupPanelStartupPendingTransactionRecovery(t *testing.T) {
 		t.Fatalf("expected recovery notice in backup panel; got %v", tt.Texts())
 	}
 }
+
+func TestBackupPanelReceivesStartupRecoveryFromPrefsLoadWithRecovery(t *testing.T) {
+	RegisterFonts()
+	dataDir := t.TempDir()
+	origSettings := []byte(`{"SettingsTheme":"Light"}` + "\n")
+	origPrefs := []byte(`{"schema":3,"dark":false}` + "\n")
+	bakDir := filepath.Join(dataDir, prefs.MigrationBackupDirName)
+	_ = os.MkdirAll(bakDir, 0o755)
+	_ = os.WriteFile(filepath.Join(bakDir, "bak-0.bak"), origSettings, 0o644)
+	_ = os.WriteFile(filepath.Join(bakDir, "bak-1.bak"), origPrefs, 0o644)
+	_ = os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"corrupted":`), 0o644)
+	_ = os.WriteFile(filepath.Join(dataDir, "preferences.json"), []byte(`{"corrupted":`), 0o644)
+	_ = os.WriteFile(filepath.Join(dataDir, prefs.MigrationJournalFileName), []byte(`{
+		"version": 1,
+		"state": "committing",
+		"startedAt": "2026-12-21T00:00:00Z",
+		"files": [
+			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"},
+			{"relativePath": "preferences.json", "existedBefore": true, "backupName": "bak-1.bak", "stagingName": "stage-1.bin"}
+		]
+	}`), 0o644)
+
+	// Simulate exact main.go startup sequence: prefs.LoadWithRecovery runs BEFORE ui.App is constructed.
+	prefsPath, _, _ := prefs.Paths(dataDir)
+	p, rec, err := prefs.LoadWithRecovery(prefsPath)
+	if err != nil {
+		t.Fatalf("LoadWithRecovery failed: %v", err)
+	}
+	if !rec.HadPendingTransaction || !rec.Recovered {
+		t.Fatalf("expected recovery result from LoadWithRecovery, got %+v", rec)
+	}
+
+	a := newTestApp(t)
+	a.Prefs = p
+	a.Data = dataDir
+	a.StartupRecovery = rec
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
+	}, 960, 720)
+	tt.Frame()
+
+	if !tt.HasText("检测到上次配置迁移未完成，已自动回滚并恢复原有配置与数据") {
+		t.Fatalf("expected startup recovery notice passed from main.go to render; got %v", tt.Texts())
+	}
+}
