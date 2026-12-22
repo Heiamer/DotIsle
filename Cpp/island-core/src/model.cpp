@@ -712,7 +712,15 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
     else if (s.status == ai_session::SessionStatus::Thinking) next.value = L"思考中";
     else next.value = L"运行中";
 
-    auto clipDisplay = [](const Text& text, size_t maxChars) -> Text {
+    auto clipDisplay = [](const Text& rawText, size_t maxChars) -> Text {
+        auto isDisplaySpace = [](wchar_t ch) -> bool {
+            return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n' || ch == 0x00A0 || ch == 0x3000;
+        };
+        size_t b = 0;
+        while (b < rawText.size() && isDisplaySpace(rawText[b])) ++b;
+        size_t e = rawText.size();
+        while (e > b && isDisplaySpace(rawText[e - 1])) --e;
+        Text text = rawText.substr(b, e - b);
         if (text.size() <= maxChars) return text;
         if (maxChars <= 1) return text.substr(0, maxChars);
         return text.substr(0, maxChars - 1) + L"…";

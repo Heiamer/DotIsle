@@ -2211,15 +2211,12 @@ void AiSessionTracker::stopHookServer() {
     }
     wakePendingRequests(pending, "{}");
 
-    // 取消全部客户端句柄上的阻塞 overlapped I/O，随后严格 join 所有客户端工作线程（零 detach / 零 UAF）
+    // 严格 join 所有客户端工作线程（零 detach / 零 UAF）：
+    // - 仍在读阶段的静默客户端已由 stopEv 立即唤醒并自取消 ReadFile 退出；
+    // - 已进入 pending 的客户端被 wakePendingRequests 唤醒后，会限时写回合法 "{}" 再安全关闭句柄。
     std::vector<std::unique_ptr<HookClientSlot>> slotsToJoin;
     {
         std::lock_guard clock(hookClientsMtx_);
-        for (auto& slot : hookClients_) {
-            if (slot && slot->pipe) {
-                CancelIoEx(static_cast<HANDLE>(slot->pipe), nullptr);
-            }
-        }
         slotsToJoin = std::move(hookClients_);
         hookClients_.clear();
     }
@@ -2264,7 +2261,8 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
             slot->pipe = nullptr;
         }
         if (toClose && toClose != INVALID_HANDLE_VALUE) {
-            DisconnectNamedPipe(toClose);
+            // 仅 CloseHandle 而不先 DisconnectNamedPipe：
+            // 避免内核在客户端尚未读走 "{}"/决策 JSON 前丢弃管道缓冲区中的未读字节，同时不阻塞。
             CloseHandle(toClose);
         }
         if (ioEv) {
@@ -2273,17 +2271,22 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
         }
     };
 
-    auto writeBoundedAndClose = [&](std::string_view resp) {
+    auto writeBoundedAndClose = [&](std::string_view resp, DWORD timeoutMs = 1000, bool abortOnStop = true) {
         if (resp.empty()) resp = "{}";
-        if (!isStopped() && ioEv) {
+        if (ioEv && (!abortOnStop || !isStopped())) {
             ResetEvent(ioEv);
             OVERLAPPED ov{};
             ov.hEvent = ioEv;
             DWORD written = 0;
             BOOL ok = WriteFile(pipe, resp.data(), static_cast<DWORD>(resp.size()), &written, &ov);
             if (!ok && GetLastError() == ERROR_IO_PENDING) {
-                HANDLE handles[2] = {ioEv, stopEv};
-                DWORD waitRes = WaitForMultipleObjects(stopEv ? 2 : 1, handles, FALSE, 1000);
+                DWORD waitRes = WAIT_TIMEOUT;
+                if (abortOnStop && stopEv) {
+                    HANDLE handles[2] = {ioEv, stopEv};
+                    waitRes = WaitForMultipleObjects(2, handles, FALSE, timeoutMs);
+                } else {
+                    waitRes = WaitForSingleObject(ioEv, timeoutMs);
+                }
                 if (waitRes == WAIT_OBJECT_0) {
                     GetOverlappedResult(pipe, &ov, &written, FALSE);
                 } else {
@@ -2359,7 +2362,8 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
     std::string immediateReply = "{}";
     auto pendingToken = ingestHookPayload(raw, nowSec, &immediateReply);
     if (!pendingToken || isStopped()) {
-        writeBoundedAndClose(immediateReply);
+        const bool stoppedNow = isStopped();
+        writeBoundedAndClose(immediateReply, stoppedNow ? 250 : 1000, /*abortOnStop=*/!stoppedNow);
         return;
     }
 
@@ -2380,7 +2384,8 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
         }
     }
     if (!req) {
-        writeBoundedAndClose("{}");
+        const bool stoppedNow = isStopped();
+        writeBoundedAndClose("{}", stoppedNow ? 250 : 1000, /*abortOnStop=*/!stoppedNow);
         return;
     }
 
@@ -2417,7 +2422,14 @@ void AiSessionTracker::handleHookClient(HookClientSlot* slot) {
     }
 
     if (isStopped()) {
-        closePipe();
+        // 停服时对已唤醒的 pending 客户端限时写回合法 "{}"（而非直接断管导致客户端只收到 EOF）
+        if (!disconnected) {
+            writeBoundedAndClose(decision.empty() ? std::string_view("{}") : std::string_view(decision),
+                                 /*timeoutMs=*/250,
+                                 /*abortOnStop=*/false);
+        } else {
+            closePipe();
+        }
         return;
     }
 
