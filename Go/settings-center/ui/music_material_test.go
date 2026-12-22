@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -140,6 +141,12 @@ func TestCoverBitmapMissingFileNegativeCacheAndRecovery(t *testing.T) {
 	if statCalls.Load() != 1 || openCalls.Load() != 0 {
 		t.Fatalf("initial missing cover I/O = stat:%d open:%d, want stat:1 open:0", statCalls.Load(), openCalls.Load())
 	}
+	coverCacheMu.Lock()
+	gotKind := coverCache.failedKind
+	coverCacheMu.Unlock()
+	if gotKind != coverFailureMissing {
+		t.Fatalf("missing cover failedKind = %v, want %v", gotKind, coverFailureMissing)
+	}
 
 	// Simulate 10 consecutive 90ms playback refreshes (900ms < 1s retry window).
 	for i := 0; i < 10; i++ {
@@ -222,6 +229,12 @@ func TestCoverBitmapCorruptFileNegativeCacheAndRecovery(t *testing.T) {
 	if statCalls.Load() != 1 || openCalls.Load() != 1 {
 		t.Fatalf("initial corrupt cover I/O = stat:%d open:%d, want stat:1 open:1", statCalls.Load(), openCalls.Load())
 	}
+	coverCacheMu.Lock()
+	gotKind := coverCache.failedKind
+	coverCacheMu.Unlock()
+	if gotKind != coverFailureCorrupt {
+		t.Fatalf("corrupt cover failedKind = %v, want %v", gotKind, coverFailureCorrupt)
+	}
 
 	// Simulate 10 consecutive 90ms updates within negative-cache window.
 	for i := 0; i < 10; i++ {
@@ -277,7 +290,7 @@ func TestCoverBitmapRapidTrackSwitchDropsStaleGeneration(t *testing.T) {
 	writeSolidCoverPNG(t, coverA, 64, 64, color.NRGBA{R: 230, G: 40, B: 40, A: 255})
 	writeSolidCoverPNG(t, coverB, 64, 64, color.NRGBA{R: 40, G: 90, B: 230, A: 255})
 
-	expectedB := decodeCoverAsync(coverB, false, 0, time.Time{})
+	expectedB := decodeCoverAsync(coverB, coverFailureNone, 0, time.Time{})
 	if !expectedB.ok || expectedB.seed == 0 {
 		t.Fatal("failed to prepare expected coverB seed")
 	}
@@ -348,7 +361,7 @@ func TestCoverBitmapValidOutputPreservesCapAndSeed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "large-cover.png")
 	writeSolidCoverPNG(t, path, 1400, 700, color.NRGBA{R: 60, G: 130, B: 220, A: 255})
 
-	res := decodeCoverAsync(path, false, 0, time.Time{})
+	res := decodeCoverAsync(path, coverFailureNone, 0, time.Time{})
 	if !res.ok {
 		t.Fatal("expected decodeCoverAsync to succeed")
 	}
@@ -444,6 +457,12 @@ func TestCoverBitmapTransientOpenErrorRecoversWithUnchangedMetadata(t *testing.T
 	if openCalls.Load() != 1 {
 		t.Fatalf("openCalls after transient open failure = %d, want 1", openCalls.Load())
 	}
+	coverCacheMu.Lock()
+	gotKind := coverCache.failedKind
+	coverCacheMu.Unlock()
+	if gotKind != coverFailureTransientIO {
+		t.Fatalf("transient open failedKind = %v, want %v", gotKind, coverFailureTransientIO)
+	}
 
 	// Within the retry window, polling must back off without calling os.Open again.
 	for i := 0; i < 5; i++ {
@@ -523,6 +542,12 @@ func TestCoverBitmapTransientReadErrorRecoversWithUnchangedMetadata(t *testing.T
 	if openCalls.Load() != 1 || readCalls.Load() != 1 {
 		t.Fatalf("initial transient read calls = open:%d read:%d, want 1/1", openCalls.Load(), readCalls.Load())
 	}
+	coverCacheMu.Lock()
+	gotKind := coverCache.failedKind
+	coverCacheMu.Unlock()
+	if gotKind != coverFailureTransientIO {
+		t.Fatalf("transient read failedKind = %v, want %v", gotKind, coverFailureTransientIO)
+	}
 
 	// Advance past retry window without touching file size or modTime.
 	advance(coverNegativeRetryWindow + 50*time.Millisecond)
@@ -546,8 +571,11 @@ func TestCenterColorSeedRegistersRealAppRefreshNotifier(t *testing.T) {
 	restore := resetCoverHooksForTest(t)
 	defer restore()
 
-	validPath := filepath.Join(t.TempDir(), "seed-notifier.png")
-	writeSolidCoverPNG(t, validPath, 64, 64, color.NRGBA{R: 230, G: 80, B: 60, A: 255})
+	dir := t.TempDir()
+	validPathA := filepath.Join(dir, "seed-notifier-a.png")
+	validPathB := filepath.Join(dir, "seed-notifier-b.png")
+	writeSolidCoverPNG(t, validPathA, 64, 64, color.NRGBA{R: 230, G: 80, B: 60, A: 255})
+	writeSolidCoverPNG(t, validPathB, 64, 64, color.NRGBA{R: 60, G: 190, B: 140, A: 255})
 
 	var notifiedMu sync.Mutex
 	var notified []*App
@@ -557,13 +585,16 @@ func TestCenterColorSeedRegistersRealAppRefreshNotifier(t *testing.T) {
 		notifiedMu.Unlock()
 	}
 
-	a := newTestApp(t)
-	a.settings()["ControlCenterDynamicColorEnabled"] = true
-	a.settings()["ControlCenterColorSource"] = "Content"
-	a.State["musicPreview"] = map[string]any{"coverPath": validPath}
+	realApp := newTestApp(t)
+	realApp.Win = new(mygo.Window)
+	realApp.settings()["ControlCenterDynamicColorEnabled"] = true
+	realApp.settings()["ControlCenterColorSource"] = "Content"
+	realApp.State["musicPreview"] = map[string]any{"coverPath": validPathA}
 
-	// Pure BuildPalette without an App must NOT schedule a side-effectful decode with a windowless temp App.
-	_ = BuildPalette(&a.Prefs, a.settings(), a.State)
+	windowlessApp := &App{State: realApp.State}
+
+	// 1. Stateless BuildPalette / centerColorSeed without an App must NOT schedule a side-effectful decode with a windowless temp App.
+	_ = BuildPalette(&realApp.Prefs, realApp.settings(), realApp.State)
 	coverCacheMu.Lock()
 	if coverCache.inFlight || coverCache.refreshApp != nil {
 		coverCacheMu.Unlock()
@@ -571,17 +602,60 @@ func TestCenterColorSeedRegistersRealAppRefreshNotifier(t *testing.T) {
 	}
 	coverCacheMu.Unlock()
 
-	// Real App buildPalette must schedule async decode and notify the real App instance on completion.
-	_ = a.buildPalette()
-	waitAppAsyncIdle(t, a)
+	// 2. Real App starts decode; while in-flight, a windowless App and stateless centerColorSeed interleave.
+	// The real App must NOT be overwritten and must receive the Refresh() notification.
+	enteredA := make(chan struct{})
+	releaseA := make(chan struct{})
+	coverOpenFile = func(name string) (*os.File, error) {
+		if name == validPathA {
+			close(enteredA)
+			<-releaseA
+		}
+		return os.Open(name)
+	}
+
+	_ = centerColorSeedForApp(realApp, realApp.settings(), realApp.State, false)
+	<-enteredA
+	_ = windowlessApp.coverBitmap()
+	_ = centerColorSeed(realApp.settings(), realApp.State, false)
+	close(releaseA)
+	waitAppAsyncIdle(t, realApp)
+
+	notifiedMu.Lock()
+	if len(notified) != 1 || notified[0] != realApp {
+		notifiedMu.Unlock()
+		t.Fatalf("interleaved windowless call clobbered real App notifier: got %v, want [%p]", notified, realApp)
+	}
+	notified = nil
+	notifiedMu.Unlock()
+	if seed := coverSeedColor(); seed == 0 {
+		t.Fatal("expected non-zero cover seed after real App decode")
+	}
+
+	// 3. Reverse interleaving: windowless App starts decode on a new track, then real App joins while in-flight.
+	// The real App must upgrade refreshApp and receive Refresh().
+	realApp.State["musicPreview"] = map[string]any{"coverPath": validPathB}
+	enteredB := make(chan struct{})
+	releaseB := make(chan struct{})
+	coverOpenFile = func(name string) (*os.File, error) {
+		if name == validPathB {
+			close(enteredB)
+			<-releaseB
+		}
+		return os.Open(name)
+	}
+
+	_ = windowlessApp.coverBitmap()
+	<-enteredB
+	_ = centerColorSeedForApp(realApp, realApp.settings(), realApp.State, false)
+	close(releaseB)
+	waitAppAsyncIdle(t, windowlessApp)
+	waitAppAsyncIdle(t, realApp)
 
 	notifiedMu.Lock()
 	defer notifiedMu.Unlock()
-	if len(notified) != 1 || notified[0] != a {
-		t.Fatalf("refresh notified %v, want single notification to real App %p", notified, a)
-	}
-	if seed := coverSeedColor(); seed == 0 {
-		t.Fatal("expected non-zero cover seed after real App buildPalette decode")
+	if len(notified) != 1 || notified[0] != realApp {
+		t.Fatalf("real App did not upgrade windowless notifier: got %v, want [%p]", notified, realApp)
 	}
 }
 
@@ -661,7 +735,7 @@ func BenchmarkCoverDecodeAsyncBackground(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		res := decodeCoverAsync(validPath, false, 0, time.Time{})
+		res := decodeCoverAsync(validPath, coverFailureNone, 0, time.Time{})
 		if !res.ok {
 			b.Fatal("decodeCoverAsync failed in benchmark")
 		}
