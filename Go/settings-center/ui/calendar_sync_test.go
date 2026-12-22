@@ -435,8 +435,8 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "unquoted_password_with_punctuation",
-			input:  `auth failed password=abc_secret,defsecret-Q6;tail\part}more`,
-			leaked: []string{"abc_secret", "defsecret-Q6", "tail", "part", "more"},
+			input:  `auth failed password=secQ6_first,defsecret-Q6;tailQ6\partQ6}moreQ6`,
+			leaked: []string{"secQ6_first", "defsecret-Q6", "tailQ6", "partQ6", "moreQ6"},
 			marker: "[REDACTED]",
 		},
 		{
@@ -465,20 +465,20 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "unquoted_closers_and_cookie_brace",
-			input:  "password=abc} tail-KV4\npassword=def] tail-KV5\npassword=ghi) tail-KV6\nCookie: sid=abc}tail-H3; theme=dark",
-			leaked: []string{"abc", "tail-KV4", "def", "tail-KV5", "ghi", "tail-KV6", "tail-H3", "theme=dark"},
+			input:  "password=secKV4_a} tail-KV4\npassword=secKV5_d] tail-KV5\npassword=secKV6_g) tail-KV6\nCookie: sid=secH3_sid}tail-H3; theme=darkH3",
+			leaked: []string{"secKV4_a", "tail-KV4", "secKV5_d", "tail-KV5", "secKV6_g", "tail-KV6", "secH3_sid", "tail-H3", "theme=darkH3"},
 			marker: "[REDACTED]",
 		},
 		{
 			name:   "folded_cookie_continuation",
-			input:  "Cookie: sid=abc;\r\n pref=folded-H6\r\n\tauth=folded-H7\r\nX-Request-Id: req-visible-fold",
-			leaked: []string{"sid=abc", "pref=folded-H6", "auth=folded-H7"},
+			input:  "Cookie: sid=secFold_H5;\r\n pref=folded-H6\r\n\tauth=folded-H7\r\nX-Request-Id: req-visible-fold",
+			leaked: []string{"secFold_H5", "pref=folded-H6", "auth=folded-H7"},
 			marker: "[REDACTED]",
 		},
 		{
 			name:   "paths_with_legal_punctuation",
-			input:  "open C:\\Users\\alice\\Bob's Folder\\private-P1.ics\nopen /home/alice/Bob's Folder/private-P2.ics\nopen C:\\Users\\alice\\{GUID} Private\\private-P4.ics\nopen C:\\Users\\alice\\(final) private-P6.ics",
-			leaked: []string{"alice", "Bob's", "Folder", "private-P1.ics", "private-P2.ics", "GUID", "Private", "private-P4.ics", "final", "private-P6.ics"},
+			input:  "open C:\\Users\\aliceP1\\Bob's FolderP1\\private-P1.ics\nopen /home/aliceP2/Bob's FolderP2/private-P2.ics\nopen C:\\Users\\aliceP4\\{GUID-P4} PrivateP4\\private-P4.ics\nopen C:\\Users\\aliceP6\\(finalP6) private-P6.ics",
+			leaked: []string{"aliceP1", "FolderP1", "private-P1.ics", "aliceP2", "FolderP2", "private-P2.ics", "aliceP4", "GUID-P4", "PrivateP4", "private-P4.ics", "aliceP6", "finalP6", "private-P6.ics"},
 			marker: "[REDACTED_PATH]",
 		},
 		{
@@ -495,8 +495,8 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "authorization_unknown_and_param_schemes",
-			input:  "Authorization: Custom supersecret-private-R5\nAuthorization: DPoP dpop-opaque-secret-R6\nAuthorization: SSWS ssws-secret-token-R7\nAuthorization: Hawk id=\"dh37fgj492je\", ts=\"1353832234\", nonce=\"j4h3g2\", mac=\"hawk-mac-secret-R8\"\nAuthorization: MAC id=\"mac-id-R9\", ts=\"1353832234\", mac=\"mac-secret-R10\"\nAuthorization: Digest username=\"digest-user-R11\" , realm=\"test\", response=\"digest-resp-secret-R12\"\nAuthorization: Bearer\r\n folded-bearer-R13\r\nX-Request-Id: req-visible-auth",
-			leaked: []string{"supersecret-private-R5", "dpop-opaque-secret-R6", "ssws-secret-token-R7", "dh37fgj492je", "hawk-mac-secret-R8", "mac-id-R9", "mac-secret-R10", "digest-user-R11", "digest-resp-secret-R12", "folded-bearer-R13"},
+			input:  "Authorization: Custom supersecret-private-R5\nAuthorization: DPoP dpop-opaque-secret-R6\nAuthorization: SSWS ssws-secret-token-R7\nAuthorization: Hawk id=\"dh37fgj492je\", ts=\"1353832234\", nonce=\"j4h3g2\", mac=\"hawk-mac-secret-R8\"\nAuthorization: MAC id=\"mac-id-R9\", ts=\"1353832234\", mac=\"mac-secret-R10\"\nAuthorization: Digest username=\"digest-user-R11\" , realm=\"test\", response=\"digest-resp-secret-R12\"\nAuthorization: HOBA result=\"hoba-res-R17\", maxs=\"hoba-max-R18\"\nAuthorization: Mutual user=\"mut-user-R19\", response=\"mut-resp-R20\"\nAuthorization: SCRAM-SHA-256 data=\"scram-data-R21\", sid=\"scram-sid-R22\"\nAuthorization: AWS4-HMAC-SHA256 Credential=aws4-cred-R23, SignedHeaders=host, Signature=aws4-sig-R24\nAuthorization: Bearer\r\n folded-bearer-R13\r\nX-Request-Id: req-visible-auth",
+			leaked: []string{"supersecret-private-R5", "dpop-opaque-secret-R6", "ssws-secret-token-R7", "dh37fgj492je", "hawk-mac-secret-R8", "mac-id-R9", "mac-secret-R10", "digest-user-R11", "digest-resp-secret-R12", "hoba-res-R17", "hoba-max-R18", "mut-user-R19", "mut-resp-R20", "scram-data-R21", "scram-sid-R22", "aws4-cred-R23", "aws4-sig-R24", "folded-bearer-R13"},
 			marker: "[REDACTED]",
 		},
 		{
@@ -506,9 +506,9 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			marker: "[REDACTED]",
 		},
 		{
-			name:   "paths_single_quoted_apostrophe_dots_brackets_and_opt",
-			input:  "open 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics'\nopen C:\\Users\\alice\\archive.old private folder\\s-R5.ics\nopen /home/alice/archive.old private folder/s-R5.ics\nopen /opt/dotisle/archive.old private folder/s-R6.ics\nopen [C:\\Users\\alice\\bracket-secret-R7.ics]",
-			leaked: []string{"alice", "Bob's", "Folder", "q-R5.ics", "archive.old", "private folder", "s-R5.ics", "s-R6.ics", "dotisle", "bracket-secret-R7.ics"},
+			name:   "paths_single_quoted_apostrophe_dots_brackets_and_unix_roots",
+			input:  "open 'C:\\Users\\aliceR5\\Bob's FolderR5\\q-R5.ics'\nopen '/home/aliceR5u/Bob's FolderR5u/q-R5u.ics'\nopen C:\\Users\\aliceR5w\\archive.old private folderW\\s-R5w.ics\nopen /home/aliceR5x/archive.old private folderX/s-R5x.ics\nopen /opt/dotisleR6/archive.old private folderO/s-R6.ics\nopen /var/dotisleVar/s-R6v.ics /etc/dotisleEtc/s-R6e.ics /tmp/dotisleTmp/s-R6t.ics /srv/dotisleSrv/s-R6s.ics /mnt/dotisleMnt/s-R6m.ics /private/dotislePriv/s-R6p.ics\nopen [C:\\Users\\aliceR7\\bracket-secret-R7.ics] (C:\\Users\\aliceR8\\paren-secret-R8.ics) {/opt/dotisleR9/brace-secret-R9.ics}",
+			leaked: []string{"aliceR5", "FolderR5", "q-R5.ics", "aliceR5u", "FolderR5u", "q-R5u.ics", "aliceR5w", "folderW", "s-R5w.ics", "aliceR5x", "folderX", "s-R5x.ics", "dotisleR6", "folderO", "s-R6.ics", "dotisleVar", "s-R6v.ics", "dotisleEtc", "s-R6e.ics", "dotisleTmp", "s-R6t.ics", "dotisleSrv", "s-R6s.ics", "dotisleMnt", "s-R6m.ics", "dotislePriv", "s-R6p.ics", "aliceR7", "bracket-secret-R7.ics", "aliceR8", "paren-secret-R8.ics", "dotisleR9", "brace-secret-R9.ics"},
 			marker: "[REDACTED_PATH]",
 		},
 		{
@@ -524,9 +524,9 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			marker: "[REDACTED]",
 		},
 		{
-			name:   "lowercase_compound_sensitive_keys",
-			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4`,
-			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4"},
+			name:   "lowercase_compound_and_extended_sensitive_keys",
+			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4 cred=ext_cred_5 credential=ext_credential_6 passwd=ext_passwd_7 pwd=ext_pwd_8 signature=ext_sig_9 hmac=ext_hmac_10 csrf=ext_csrf_11 xsrf=ext_xsrf_12 session_id=ext_sid_13`,
+			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4", "ext_cred_5", "ext_credential_6", "ext_passwd_7", "ext_pwd_8", "ext_sig_9", "ext_hmac_10", "ext_csrf_11", "ext_xsrf_12", "ext_sid_13"},
 			marker: "[REDACTED]",
 		},
 	}
@@ -553,9 +553,9 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		mustNot  []string
 	}{
 		{
-			name:     "benign_similar_keys_not_redacted",
-			input:    `author=Alice keyboard=QWERTY secretary=Jane authentic=true`,
-			mustHave: []string{"author=Alice", "keyboard=QWERTY", "secretary=Jane", "authentic=true"},
+			name:     "benign_similar_keys_and_diagnostics_not_redacted",
+			input:    `runtime error: invalid memory address at ui.submitCalendarSourceForm:142 author=Alice authority=root keyboard=QWERTY monkey=capuchin secretary=Jane authentic=true status=500 retry=3 X-Request-Id: req-123`,
+			mustHave: []string{"runtime error: invalid memory address at ui.submitCalendarSourceForm:142", "author=Alice", "authority=root", "keyboard=QWERTY", "monkey=capuchin", "secretary=Jane", "authentic=true", "status=500", "retry=3", "X-Request-Id: req-123"},
 			mustNot:  []string{"[REDACTED]"},
 		},
 		{
@@ -625,10 +625,10 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustNot:  []string{"secret-NL1", "secret-NL2"},
 		},
 		{
-			name:     "path_extension_comma_preserves_trailing",
-			input:    `open C:\Users\alice\calendar.ics, retrying`,
-			mustHave: []string{"open [REDACTED_PATH], retrying"},
-			mustNot:  []string{"alice", "calendar.ics"},
+			name:     "path_extension_comma_and_delimiters_preserve_trailing",
+			input:    `open C:\Users\alice\calendar.ics, retrying (C:\Users\alice\in-paren.ics) after {/opt/dotisle/in-brace.ics} done`,
+			mustHave: []string{"open [REDACTED_PATH], retrying ([REDACTED_PATH]) after {[REDACTED_PATH]} done"},
+			mustNot:  []string{"alice", "calendar.ics", "in-paren.ics", "in-brace.ics"},
 		},
 	}
 	for _, tc := range preserveCases {
@@ -674,30 +674,62 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		t.Fatalf("expected C1 controls collapsed to single space, got %q", c1Sanitized)
 	}
 
-	// 真实 startAsync panic 写盘验证：值首带 [REDACTED] 不可绕过脱敏
-	realApp := newTestApp(t)
-	realApp.Data = t.TempDir()
-	realApp.onApplyAsync = func(fn func()) { fn() }
-	realApp.startAsync(func() {
-		panic("password=[REDACTED]disk-leak-R1,user=bob")
-	})
-	deadline := time.Now().Add(2 * time.Second)
-	for realApp.asyncRequests.Load() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("real startAsync disk redaction test stuck at asyncRequests=%d", realApp.asyncRequests.Load())
+	// 真实 startAsync panic 写盘验证：覆盖前缀绕过与 Custom/DPoP/SSWS/Hawk/MAC/Digest 认证方案落盘零泄漏
+	realStartAsyncCases := []struct {
+		name     string
+		payload  string
+		mustHave []string
+		mustNot  []string
+	}{
+		{
+			name:     "redacted_prefix_bypass",
+			payload:  "password=[REDACTED]disk-leak-R1,user=bob",
+			mustHave: []string{"password=[REDACTED],user=bob"},
+			mustNot:  []string{"disk-leak-R1"},
+		},
+		{
+			name:     "auth_custom_dpop_ssws",
+			payload:  "Authorization: Custom disk-custom-secret-S1\nAuthorization: DPoP disk-dpop-secret-S2\nAuthorization: SSWS disk-ssws-secret-S3\nX-Request-Id: req-disk-1",
+			mustHave: []string{"Authorization: [REDACTED]", "X-Request-Id: req-disk-1"},
+			mustNot:  []string{"disk-custom-secret-S1", "disk-dpop-secret-S2", "disk-ssws-secret-S3"},
+		},
+		{
+			name:     "auth_hawk_mac_digest",
+			payload:  "Authorization: Hawk id=\"disk-hawk-id-S4\", mac=\"disk-hawk-mac-S5\"\nAuthorization: MAC id=\"disk-mac-id-S6\", mac=\"disk-mac-sig-S7\"\nAuthorization: Digest username=\"disk-digest-u-S8\", response=\"disk-digest-r-S9\", nonce=\"disk-digest-n-S10\"\nX-Request-Id: req-disk-2",
+			mustHave: []string{"Authorization: [REDACTED]", "X-Request-Id: req-disk-2"},
+			mustNot:  []string{"disk-hawk-id-S4", "disk-hawk-mac-S5", "disk-mac-id-S6", "disk-mac-sig-S7", "disk-digest-u-S8", "disk-digest-r-S9", "disk-digest-n-S10"},
+		},
+	}
+	for _, rc := range realStartAsyncCases {
+		realApp := newTestApp(t)
+		realApp.Data = t.TempDir()
+		realApp.onApplyAsync = func(fn func()) { fn() }
+		payload := rc.payload
+		realApp.startAsync(func() {
+			panic(payload)
+		})
+		deadline := time.Now().Add(2 * time.Second)
+		for realApp.asyncRequests.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("real startAsync disk redaction test %s stuck at asyncRequests=%d", rc.name, realApp.asyncRequests.Load())
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	realDiskData, err := os.ReadFile(asyncPanicLogPath(realApp.Data))
-	if err != nil {
-		t.Fatalf("failed to read real startAsync panic log: %v", err)
-	}
-	realDiskText := string(realDiskData)
-	if strings.Contains(realDiskText, "disk-leak-R1") {
-		t.Fatalf("expected disk-leak-R1 redacted in real startAsync panic log:\n%s", realDiskText)
-	}
-	if !strings.Contains(realDiskText, "password=[REDACTED],user=bob") {
-		t.Fatalf("expected password=[REDACTED],user=bob in real startAsync panic log:\n%s", realDiskText)
+		realDiskData, err := os.ReadFile(asyncPanicLogPath(realApp.Data))
+		if err != nil {
+			t.Fatalf("real startAsync %s: failed to read panic log: %v", rc.name, err)
+		}
+		realDiskText := string(realDiskData)
+		for _, bad := range rc.mustNot {
+			if strings.Contains(realDiskText, bad) {
+				t.Fatalf("real startAsync %s: expected %q redacted in panic log:\n%s", rc.name, bad, realDiskText)
+			}
+		}
+		for _, want := range rc.mustHave {
+			if !strings.Contains(realDiskText, want) {
+				t.Fatalf("real startAsync %s: expected %q in panic log:\n%s", rc.name, want, realDiskText)
+			}
+		}
 	}
 
 	// 验证上述对抗样例通过真实写盘路径落入独立用例日志文件后同样零泄漏（按用例隔离落盘文件，杜绝跨用例键名/子串碰撞）
