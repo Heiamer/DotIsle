@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "handles.h"
+#include "im_aggregator.h"
 #include "wechat4_logic.h"
 #include "wechat4_uia.h"
 #include <shobjidl.h>
@@ -10,7 +11,9 @@
 #include <softpub.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <thread>
 #include <vector>
 
 namespace island {
@@ -50,6 +53,7 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lp) {
     }
     return TRUE;
 }
+
 bool isWeChatAppId(std::wstring_view appId) {
     const std::wstring low = lowerCopy(appId);
     if (low.empty()) return false;
@@ -60,6 +64,112 @@ bool isWeChatAppId(std::wstring_view appId) {
     }
     return low.find(L"weixin") != std::wstring::npos || low.find(L"wechat") != std::wstring::npos ||
            low.find(L"微信") != std::wstring::npos;
+}
+
+bool isFeishuMainTitle(std::wstring_view title) {
+    while (!title.empty() && iswspace(title.front())) title.remove_prefix(1);
+    while (!title.empty() && iswspace(title.back())) title.remove_suffix(1);
+    std::wstring low = lowerCopy(title);
+    return low == L"飞书" || low == L"feishu" || low == L"lark";
+}
+
+bool activateOfficeImSafely(im::ImPlatform platform) {
+    if (platform != im::ImPlatform::DingTalk &&
+        platform != im::ImPlatform::Feishu &&
+        platform != im::ImPlatform::WeCom) {
+        return false;
+    }
+    struct Candidate {
+        HWND hwnd{};
+        DWORD pid{};
+        std::wstring exePath;
+        std::wstring cls;
+        std::wstring title;
+        bool visible = false;
+        bool minimized = false;
+    };
+    struct ScanCtx {
+        im::ImPlatform platform;
+        std::vector<Candidate> list;
+    } ctx{platform, {}};
+
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<ScanCtx*>(lp);
+        if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (!pid || pid == GetCurrentProcessId()) return TRUE;
+        UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+        if (!proc) return TRUE;
+        wchar_t path[MAX_PATH * 2]{};
+        DWORD len = ARRAYSIZE(path);
+        bool ok = QueryFullProcessImageNameW(proc.get(), 0, path, &len) != FALSE;
+        proc.reset();
+        if (!ok || len == 0) return TRUE;
+        std::wstring fullPath(path, len);
+        if (im::identifyPlatform(fullPath) != c->platform) return TRUE;
+        wchar_t clsBuf[128]{};
+        int clsLen = GetClassNameW(hwnd, clsBuf, ARRAYSIZE(clsBuf));
+        std::wstring cls(clsBuf, clsLen > 0 ? static_cast<size_t>(clsLen) : 0u);
+        const uint32_t style = static_cast<uint32_t>(GetWindowLongW(hwnd, GWL_STYLE));
+        const uint32_t exStyle = static_cast<uint32_t>(GetWindowLongW(hwnd, GWL_EXSTYLE));
+        if (!im::isFlashMainFrameWindow(c->platform, cls, style, exStyle, false)) return TRUE;
+        wchar_t titleBuf[256]{};
+        int tLen = GetWindowTextW(hwnd, titleBuf, ARRAYSIZE(titleBuf));
+        std::wstring title(titleBuf, tLen > 0 ? static_cast<size_t>(tLen) : 0u);
+        c->list.push_back(Candidate{
+            hwnd, pid, std::move(fullPath), std::move(cls), std::move(title),
+            IsWindowVisible(hwnd) != FALSE, IsIconic(hwnd) != FALSE
+        });
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+
+    if (ctx.list.empty()) return false;
+    if (platform == im::ImPlatform::DingTalk &&
+        std::ranges::any_of(ctx.list, [](const Candidate& item) { return item.cls == L"StandardFrame_DingTalk"; })) {
+        std::erase_if(ctx.list, [](const Candidate& item) { return item.cls != L"StandardFrame_DingTalk"; });
+    } else if (platform == im::ImPlatform::Feishu &&
+               std::ranges::any_of(ctx.list, [](const Candidate& item) { return isFeishuMainTitle(item.title); })) {
+        std::erase_if(ctx.list, [](const Candidate& item) { return !isFeishuMainTitle(item.title); });
+    }
+    std::ranges::stable_sort(ctx.list, [](const Candidate& a, const Candidate& b) {
+        if (a.visible != b.visible) return a.visible > b.visible;
+        return a.minimized < b.minimized;
+    });
+    const Candidate& chosen = ctx.list.front();
+    if (chosen.minimized) {
+        ShowWindowAsync(chosen.hwnd, SW_RESTORE);
+        SetForegroundWindow(chosen.hwnd);
+        return true;
+    }
+    if (chosen.visible) {
+        SetForegroundWindow(chosen.hwnd);
+        return true;
+    }
+    // 飞书隐藏在系统托盘时，直接 ShowWindow 会导致 WebView 停留在加载骨架屏，需通过单实例拉起原程序唤回
+    if (platform == im::ImPlatform::Feishu && !chosen.exePath.empty()) {
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"\"" + chosen.exePath + L"\"";
+        std::wstring dir = fs::path(chosen.exePath).parent_path().wstring();
+        if (CreateProcessW(chosen.exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0,
+                           nullptr, dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (IsWindowVisible(chosen.hwnd)) {
+                    SetForegroundWindow(chosen.hwnd);
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            return true;
+        }
+    }
+    ShowWindowAsync(chosen.hwnd, SW_SHOW);
+    SetForegroundWindow(chosen.hwnd);
+    return true;
 }
 
 } // namespace
@@ -80,6 +190,16 @@ bool activateApplication(std::wstring_view appId) {
             EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(&wxMatch));
         }
         return im::wechat4::activateWeChatWindowSafely(wxMatch.found);
+    }
+
+    // 办公 IM（钉钉 / 飞书 / 企业微信）优先走主窗口精准过滤与安全唤回路径
+    const auto officePlat = im::identifyPlatform(id, id);
+    if (officePlat == im::ImPlatform::DingTalk ||
+        officePlat == im::ImPlatform::Feishu ||
+        officePlat == im::ImPlatform::WeCom) {
+        if (activateOfficeImSafely(officePlat)) {
+            return true;
+        }
     }
 
     // 1. 优先尝试通过 IApplicationActivationManager 激活 UWP/MSIX/AUMID

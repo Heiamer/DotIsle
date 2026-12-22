@@ -174,6 +174,8 @@ std::wstring_view platformKey(ImPlatform platform) noexcept;
 std::wstring_view platformDisplayName(ImPlatform platform) noexcept;
 std::wstring_view platformLegacySettingKey(ImPlatform platform) noexcept;
 ImPlatform parsePlatformKey(std::wstring_view key) noexcept;
+bool platformUsesTaskbarFlash(ImPlatform platform) noexcept;
+bool isFlashMainFrameWindow(ImPlatform platform, std::wstring_view className, uint32_t style, uint32_t exStyle, bool hasOwner) noexcept;
 
 // Status & string helpers
 std::wstring_view uiaStatusKey(UiaStatus status) noexcept;
@@ -251,6 +253,7 @@ public:
     void stopWorker();
 
     bool markRead(std::wstring_view conversationId);
+    size_t markPlatformRead(ImPlatform platform);
     bool dismiss(std::wstring_view conversationId);
     void dismissAll();
 

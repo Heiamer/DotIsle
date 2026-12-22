@@ -20,6 +20,7 @@ struct Notifications {
     void poll(const Object& config,ULONGLONG now);
     std::deque<Activity> queue;
     std::deque<im::ImRawEvent> imSignals;
+    std::deque<im::ImPlatform> activatedImPlatforms;
     DWORD delay() const;
 private:
     struct Listener;

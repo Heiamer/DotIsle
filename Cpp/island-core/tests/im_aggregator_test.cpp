@@ -4731,6 +4731,70 @@ int main() {
         }
     }
 
+    // =========================================================================
+    // 11. 通知通道分流、任务栏闪烁主窗口过滤与切回自动清除未读
+    // =========================================================================
+    {
+        CHECK(platformUsesTaskbarFlash(ImPlatform::WeChat), "WeChat uses taskbar flash");
+        CHECK(platformUsesTaskbarFlash(ImPlatform::DingTalk), "DingTalk uses taskbar flash");
+        CHECK(platformUsesTaskbarFlash(ImPlatform::Feishu), "Feishu uses taskbar flash");
+        CHECK(platformUsesTaskbarFlash(ImPlatform::WeCom), "WeCom uses taskbar flash");
+        CHECK(!platformUsesTaskbarFlash(ImPlatform::QQ), "QQ must NOT use taskbar flash (system toast only)");
+        CHECK(!platformUsesTaskbarFlash(ImPlatform::Telegram), "Telegram must NOT use taskbar flash");
+        CHECK(!platformUsesTaskbarFlash(ImPlatform::Discord), "Discord must NOT use taskbar flash");
+        CHECK(!platformUsesTaskbarFlash(ImPlatform::Unknown), "Unknown must NOT use taskbar flash");
+
+        constexpr uint32_t kFrame = 0x00C00000u | 0x00080000u | 0x00040000u | 0x00020000u;
+        constexpr uint32_t kPopup = 0x80000000u;
+        constexpr uint32_t kChild = 0x40000000u;
+        constexpr uint32_t kTool = 0x00000080u;
+        constexpr uint32_t kNoAct = 0x08000000u;
+
+        CHECK(isFlashMainFrameWindow(ImPlatform::WeCom, L"WeWorkWindow", kPopup, 0, false), "WeCom main window accepted");
+        CHECK(isFlashMainFrameWindow(ImPlatform::Feishu, L"Chrome_WidgetWin_1", kFrame, 0, false), "Feishu main window accepted");
+        CHECK(isFlashMainFrameWindow(ImPlatform::DingTalk, L"StandardFrame_DingTalk", kFrame, 0, false), "DingTalk StandardFrame accepted");
+        CHECK(isFlashMainFrameWindow(ImPlatform::DingTalk, L"Qt51511QWindowIcon", kFrame, 0, false), "DingTalk Qt main window accepted");
+        CHECK(isFlashMainFrameWindow(ImPlatform::WeChat, L"WeChatMainWndForPC", kFrame, 0, false), "WeChat 3.x main window accepted");
+        CHECK(isFlashMainFrameWindow(ImPlatform::WeChat, L"Qt51514QWindowIcon", kFrame, 0, false), "WeChat 4.x main window accepted");
+
+        CHECK(!isFlashMainFrameWindow(ImPlatform::Feishu, L"Chrome_WidgetWin_1", kPopup, 0, false), "Feishu unframed popup rejected");
+        CHECK(!isFlashMainFrameWindow(ImPlatform::DingTalk, L"StandardFrame_DingTalk", kFrame, kTool, false), "ToolWindow rejected");
+        CHECK(!isFlashMainFrameWindow(ImPlatform::DingTalk, L"StandardFrame_DingTalk", kFrame, kNoAct, false), "NoActivate window rejected");
+        CHECK(!isFlashMainFrameWindow(ImPlatform::DingTalk, L"StandardFrame_DingTalk", kFrame | kChild, 0, false), "Child window rejected");
+        CHECK(!isFlashMainFrameWindow(ImPlatform::WeChat, L"Qt51514QWindowIcon", kFrame, 0, true), "Owned floating window rejected");
+        CHECK(!isFlashMainFrameWindow(ImPlatform::QQ, L"Chrome_WidgetWin_1", kFrame, 0, false), "QQ never accepted for flash");
+
+        ImAggregator agg([](const UiaProbeRequest&) { return UiaProbeResult{}; },
+                         [](uintptr_t, std::wstring_view, ImPlatform) { return FocusResult{}; });
+        ImConfig cfg;
+        cfg.enabled = true;
+        cfg.feishu = true;
+        cfg.dingtalk = true;
+        cfg.uiaReadBody = false;
+        agg.configure(cfg);
+
+        ImRawEvent evFeishu;
+        evFeishu.platform = ImPlatform::Feishu;
+        evFeishu.appId = L"Feishu";
+        evFeishu.appName = L"飞书";
+        evFeishu.timestampMs = 10000;
+        CHECK(agg.ingest(evFeishu).accepted, "Feishu flash ingested");
+
+        ImRawEvent evDing;
+        evDing.platform = ImPlatform::DingTalk;
+        evDing.appId = L"DingTalk";
+        evDing.appName = L"钉钉";
+        evDing.timestampMs = 10000;
+        CHECK(agg.ingest(evDing).accepted, "DingTalk flash ingested");
+
+        CHECK(agg.markPlatformRead(ImPlatform::Feishu) == 1, "markPlatformRead clears Feishu unread");
+        auto snap = agg.snapshot();
+        for (const auto& c : snap.conversations) {
+            if (c.platform == ImPlatform::Feishu) CHECK(c.unreadCount == 0, "Feishu unread cleared to 0");
+            if (c.platform == ImPlatform::DingTalk) CHECK(c.unreadCount == 1, "DingTalk unread remains 1");
+        }
+    }
+
     if (g_failures > 0) {
         std::fprintf(stderr, "im_aggregator_test FAILED with %d failure(s).\n", g_failures);
         return 1;
