@@ -149,6 +149,112 @@ static void checkDevices() {
     queue.reconcile(existing,false);
     queue.reconcile({},true);
     expect(queue.alerts.size()==2 && !queue.alerts.back().running && queue.alerts.back().detail==L"Hands-free","removal filter");
+
+    // 1. 快速连续 DBT_DEVICEARRIVAL 抖动防抖合并 + 1600ms 二次延迟复检（首次未就绪，复检就绪）
+    {
+        using namespace device_hotplug;
+        HotplugScheduler sched;
+        DeviceQueue q;
+        sched.start(1000);
+        auto initReq = sched.takeDueScan(1000);
+        expect(initReq.has_value() && initReq->reason==ScanReason::initial,"initial scan dispatch");
+        expect(!sched.takeDueScan(1010).has_value(),"duplicate in-flight scan blocked");
+        expect(sched.onScanCompleted(*initReq,true,1050)==ScanOutcome::applyBaseline,"initial baseline applied");
+        q.baseline = Devices{{L"audio:headset",{DeviceKind::headphones,L"Studio"}}};
+
+        // 连续 4 次抖动事件（间隔 100-150ms），应合并为单次防抖扫描
+        sched.onDeviceChange(2000);
+        sched.onDeviceChange(2100);
+        sched.onDeviceChange(2250);
+        sched.onDeviceChange(2400);
+        expect(!sched.takeDueScan(2999).has_value(),"debounce fired early");
+        auto firstHotplug = sched.takeDueScan(3000);
+        expect(firstHotplug.has_value() && firstHotplug->reason==ScanReason::hotplugDebounce,"coalesced hotplug debounce scan");
+
+        // 首次扫描完成时移动磁盘卷标/盘符尚未就绪，未产生误报，但自动排期 1600ms 二次复检
+        expect(sched.onScanCompleted(*firstHotplug,true,3040)==ScanOutcome::reconcile,"first hotplug reconcile");
+        q.reconcile(Devices{{L"audio:headset",{DeviceKind::headphones,L"Studio"}}},true);
+        expect(q.alerts.empty(),"no premature alert before volume ready");
+        expect(sched.hasPendingRecheck() && sched.recheckDueMs()==3040 + recheckDelayMs,"1600ms secondary recheck scheduled");
+        expect(!sched.takeDueScan(4639).has_value(),"recheck fired early");
+
+        // 1600ms 复检时移动磁盘卷标就绪，准确触发一次连接提醒
+        auto recheckReq = sched.takeDueScan(4640);
+        expect(recheckReq.has_value() && recheckReq->reason==ScanReason::hotplugRecheck,"1600ms recheck dispatched");
+        expect(sched.onScanCompleted(*recheckReq,true,4680)==ScanOutcome::reconcile,"recheck reconcile");
+        Devices ready{{L"audio:headset",{DeviceKind::headphones,L"Studio"}},{L"E:\\",{DeviceKind::volume,L"WorkDisk (E:\\)"}}};
+        q.reconcile(ready,true);
+        expect(q.alerts.size()==1 && q.alerts.back().device==DeviceKind::volume && q.alerts.back().running &&
+            q.alerts.back().detail==L"WorkDisk (E:\\)","secondary recheck volume arrival");
+        expect(!sched.hasPendingRecheck() && sched.nextScanDueMs()==4680 + steadyPollMs,"returned to steady poll");
+
+        // 2. 复检等待期间收到新热插拔事件：重置并合并调度，避免旧复检风暴
+        sched.onDeviceChange(5000);
+        auto hp2 = sched.takeDueScan(5600);
+        expect(hp2.has_value() && hp2->reason==ScanReason::hotplugDebounce,"second hotplug debounce");
+        expect(sched.onScanCompleted(*hp2,true,5620)==ScanOutcome::reconcile,"second hotplug done");
+        expect(sched.hasPendingRecheck() && sched.recheckDueMs()==7220,"second recheck scheduled");
+        // 在 1600ms 等待期间（6100ms）发生热拔出事件
+        sched.onDeviceChange(6100);
+        expect(!sched.hasPendingRecheck() && sched.nextScanDueMs()==6700,"new event superseded pending recheck");
+        auto unplugReq = sched.takeDueScan(6700);
+        expect(unplugReq.has_value() && unplugReq->reason==ScanReason::hotplugDebounce,"unplug debounce dispatched");
+        expect(sched.onScanCompleted(*unplugReq,true,6730)==ScanOutcome::reconcile,"unplug reconcile");
+        q.reconcile(Devices{{L"audio:headset",{DeviceKind::headphones,L"Studio"}}},true);
+        expect(q.alerts.size()==2 && !q.alerts.back().running && q.alerts.back().detail==L"WorkDisk (E:\\)","hot-unplug race alert");
+
+        // 3. 慢后台扫描期间发生新事件：丢弃过期扫描结果并立即合并执行后续扫描
+        auto slowReq = sched.takeDueScan(6730 + recheckDelayMs);
+        expect(slowReq.has_value() && slowReq->reason==ScanReason::hotplugRecheck,"slow scan dispatched");
+        // 后台扫描耗时 900ms，期间（8500ms）又发生新事件
+        sched.onDeviceChange(8500);
+        expect(!sched.takeDueScan(9100).has_value(),"coalesced while slow scan in-flight");
+        expect(sched.onScanCompleted(*slowReq,true,9230)==ScanOutcome::discardStale,"stale slow scan discarded");
+        auto followUp = sched.takeDueScan(9230);
+        expect(followUp.has_value() && followUp->reason==ScanReason::hotplugDebounce,"coalesced follow-up immediately dispatched");
+        expect(sched.onScanCompleted(*followUp,true,9250)==ScanOutcome::reconcile,"follow-up scan accepted");
+
+        // 4. 扫描失败退避 + stop 后旧世代结果丢弃
+        auto failReq = sched.takeDueScan(9250 + recheckDelayMs);
+        expect(failReq.has_value(),"pre-fail scan dispatched");
+        expect(sched.onScanCompleted(*failReq,false,10900)==ScanOutcome::failed,"scan failure reported");
+        expect(sched.nextScanDueMs()==10900 + errorBackoffMs,"30s failure backoff");
+        sched.stop();
+        expect(!sched.isActive() && sched.onScanCompleted(*failReq,true,11000)==ScanOutcome::discardStale,"stopped scheduler ignores stale result");
+    }
+
+    // 5. 异步工作线程生命周期、慢任务取消与析构/stop 线程安全（无死锁、无 UAF）
+    {
+        using namespace device_hotplug;
+        std::atomic<int> startHooks{0}, exitHooks{0};
+        std::atomic<bool> taskEntered{false}, sawCancel{false};
+        {
+            AsyncScanRunner<Devices> runner;
+            runner.start([&] { startHooks.fetch_add(1); }, [&] { exitHooks.fetch_add(1); });
+            expect(runner.isRunning(),"async runner started");
+            auto ok = runner.submit(ScanRequest{1, 1, ScanReason::initial}, [&](const std::atomic<bool>& cancelled, Devices& out) {
+                taskEntered.store(true, std::memory_order_release);
+                for (int i = 0; i < 200; ++i) {
+                    if (cancelled.load(std::memory_order_acquire)) {
+                        sawCancel.store(true, std::memory_order_release);
+                        return false;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                out.emplace(L"F:\\", DeviceEntry{DeviceKind::volume, L"F:\\"});
+                return true;
+            });
+            expect(ok,"async submit accepted");
+            for (int wait = 0; wait < 200 && !taskEntered.load(std::memory_order_acquire); ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            expect(taskEntered.load(std::memory_order_acquire),"worker entered scan task");
+            runner.stop();
+            expect(!runner.isRunning() && !runner.takeCompleted().has_value(),"runner stopped cleanly without leaking stale snapshot");
+        }
+        expect(startHooks.load()==1 && exitHooks.load()==1 && sawCancel.load(),"worker thread hooks and cooperative cancel");
+    }
+
     auto window = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     expect(window!=nullptr,"message-only device window");
     auto config = Object::Parse(LR"({"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
