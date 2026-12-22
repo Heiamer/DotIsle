@@ -472,26 +472,26 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "unquoted_kv_spaces_and_marker_space",
-			input:  "password=correct horse-battery-disk-R11\npassword=[REDACTED] disk-marker-space-R11\nrecovery_key=alpha beta gamma-disk-R12",
-			leaked: []string{"correct", "horse-battery-disk-R11", "disk-marker-space-R11", "alpha", "beta", "gamma-disk-R12"},
+			input:  "password=abc def-R11\npassphrase=correct horse battery staple-R11\nsecret=firstpart secondsecret-R11\npassword=correct horse-battery-disk-R11\npassword=[REDACTED] leak-R11\npassword=[REDACTED]\tleak-tab-R11\npassword=[REDACTED]\nleak-nl-R11\npassword=[REDACTED] disk-marker-space-R11\npassword=\"quoted-sec-1\"attached-tail-Q1\npassword=\"quoted-sec-2\" plain-tail-Q2\nrecovery_key=alpha beta gamma-disk-R12",
+			leaked: []string{"abc", "def-R11", "correct", "horse", "battery", "staple-R11", "firstpart", "secondsecret-R11", "horse-battery-disk-R11", "leak-R11", "leak-tab-R11", "leak-nl-R11", "disk-marker-space-R11", "quoted-sec-1", "attached-tail-Q1", "quoted-sec-2", "plain-tail-Q2", "alpha", "beta", "gamma-disk-R12"},
 			marker: "[REDACTED]",
 		},
 		{
 			name:   "header_not_terminated_by_lowercase_word_colon",
-			input:  "Authorization: Bearer tok-auth-R11 other:disk-auth-tail-R11\nAuthorization: Bearer tok-auth-R12 other: disk-auth-space-R12\nCookie: sid=ck-R11 other:disk-cookie-tail-R11\nCookie: sid=ck-R12; foo: disk-cookie-space-R12",
-			leaked: []string{"tok-auth-R11", "disk-auth-tail-R11", "tok-auth-R12", "disk-auth-space-R12", "ck-R11", "disk-cookie-tail-R11", "ck-R12", "disk-cookie-space-R12"},
+			input:  "Authorization: Custom firstword other:disk-auth-tail-R11 trailing-visible\nAuthorization: Bearer tok-auth-R11 other:disk-auth-tail-R11b\nAuthorization: Bearer tok-auth-R12 other: disk-auth-space-R12\nCookie: sid=abc other:disk-cookie-tail-R11\nCookie: sid=ck-R12; foo: disk-cookie-space-R12",
+			leaked: []string{"firstword", "disk-auth-tail-R11", "trailing-visible", "tok-auth-R11", "disk-auth-tail-R11b", "tok-auth-R12", "disk-auth-space-R12", "sid=abc", "disk-cookie-tail-R11", "ck-R12", "disk-cookie-space-R12"},
 			marker: "[REDACTED]",
 		},
 		{
 			name:   "bare_unicode_long_s_auth_schemes",
-			input:  "Ba\u017fic bare-unicode-basic-B1\nDige\u017ft username=\"bare-uni-u\", response=\"bare-unicode-digest-B2\"\nToken cred_tok_12345",
-			leaked: []string{"bare-unicode-basic-B1", "bare-uni-u", "bare-unicode-digest-B2", "cred_tok_12345"},
+			input:  "Ba\u017fic disk-bare-longs-basic-R11\nDige\u017ft username=\"bare-uni-u\", response=\"disk-bare-longs-digest-R11\"\nToken cred_tok_12345",
+			leaked: []string{"disk-bare-longs-basic-R11", "bare-uni-u", "disk-bare-longs-digest-R11", "cred_tok_12345"},
 			marker: "[REDACTED]",
 		},
 		{
-			name:   "unix_path_dotted_dir_adjacent_ratio",
-			input:  "open /home/aliceR11/archive.old 1/3",
-			leaked: []string{"aliceR11", "archive.old", "1/3"},
+			name:   "paths_hard_boundary_no_tail_leak_and_extra_roots",
+			input:  "open /home/aliceR11/archive.old 1/3\nopen /home/aliceR11b/archive.old N/A\nopen C:/Users/aliceR11c/archive.old 1/3\nopen C:/Users/aliceR11d/archive.old N/A\nopen /home/aliceR11e/calendar.ics for read/write done\nopen C:/Users/aliceR11f/calendar.ics for read/write done\nopen C:\\Users\\aliceR11g\\calendar.ics for read/write done\nopen 'C:\\Users\\aliceR11h\\Bob')s Folder\\secret-R11h.ics'\n路径C:\\Users\\aliceR11i\\non-ascii-prefix.ics\nopen \\Users\\aliceR11j\\root-rel.ics\nopen /workspace/projR11k/secret.ics /data/storeR11l/secret.ics /Applications/AppR11m/secret.ics",
+			leaked: []string{"aliceR11", "archive.old", "1/3", "aliceR11b", "N/A", "aliceR11c", "aliceR11d", "aliceR11e", "read/write", "aliceR11f", "aliceR11g", "aliceR11h", "secret-R11h.ics", "aliceR11i", "non-ascii-prefix.ics", "aliceR11j", "root-rel.ics", "projR11k", "storeR11l", "AppR11m"},
 			marker: "[REDACTED_PATH]",
 		},
 		{
@@ -562,8 +562,8 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "lowercase_compound_leading_underscore_and_apostrophe_kv",
-			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4 apikeys=pl_api_1 accesstokens=pl_acc_2 clientsecrets=pl_cs_3 privatekeys=pl_pk_4 2fa_token=twofa_secret_1 2fa_secret=twofa_secret_2 cred=ext_cred_5 credential=ext_credential_6 passwd=ext_passwd_7 pwd=ext_pwd_8 signature=ext_sig_9 hmac=ext_hmac_10 csrf=ext_csrf_11 xsrf=ext_xsrf_12 session_id=ext_sid_13 _password=lead_under_K1 __token=lead_under_K2 _api_key=lead_under_K3 password='it's-leak-K3'`,
-			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4", "pl_api_1", "pl_acc_2", "pl_cs_3", "pl_pk_4", "twofa_secret_1", "twofa_secret_2", "ext_cred_5", "ext_credential_6", "ext_passwd_7", "ext_pwd_8", "ext_sig_9", "ext_hmac_10", "ext_csrf_11", "ext_xsrf_12", "ext_sid_13", "lead_under_K1", "lead_under_K2", "lead_under_K3", "s-leak-K3"},
+			input:  `clientsecret=lc_sec_1 accesstoken=lc_tok_2 refreshtoken=lc_ref_3 privatekey=lc_pk_4 apikeys=pl_api_1 accesstokens=pl_acc_2 refreshtokens=pl_ref_3 clientsecrets=pl_cs_4 privatekeys=pl_pk_5 2fa_token=twofa_secret_1 2fa_secret=twofa_secret_2 1password=onepass_secret_3 0_auth=zeroauth_secret_4 cred=ext_cred_5 credential=ext_credential_6 passwd=ext_passwd_7 pwd=ext_pwd_8 signature=ext_sig_9 hmac=ext_hmac_10 csrf=ext_csrf_11 xsrf=ext_xsrf_12 session_id=ext_sid_13 _password=lead_under_K1 __token=lead_under_K2 _api_key=lead_under_K3 password='it's-leak-K3'`,
+			leaked: []string{"lc_sec_1", "lc_tok_2", "lc_ref_3", "lc_pk_4", "pl_api_1", "pl_acc_2", "pl_ref_3", "pl_cs_4", "pl_pk_5", "twofa_secret_1", "twofa_secret_2", "onepass_secret_3", "zeroauth_secret_4", "ext_cred_5", "ext_credential_6", "ext_passwd_7", "ext_pwd_8", "ext_sig_9", "ext_hmac_10", "ext_csrf_11", "ext_xsrf_12", "ext_sid_13", "lead_under_K1", "lead_under_K2", "lead_under_K3", "s-leak-K3"},
 			marker: "[REDACTED]",
 		},
 	}
@@ -603,21 +603,21 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:     "benign_metadata_keys_and_token_prose_not_redacted",
-			input:    `authMethod=oauth2 passwordPolicy=strict signatureAlgorithm=RS256 tokenType=Bearer authEnabled=true passwordLength=16 Token expired Token invalid`,
-			mustHave: []string{"authMethod=oauth2", "passwordPolicy=strict", "signatureAlgorithm=RS256", "tokenType=Bearer", "authEnabled=true", "passwordLength=16", "Token expired", "Token invalid"},
+			input:    `authMethod=oauth2 authMode=pkce passwordPolicy=strict signatureAlgorithm=RS256 hmacAlgorithm=SHA256 credStatus=active tokenType=Bearer authEnabled=true passwordLength=16 Token expired Token invalid`,
+			mustHave: []string{"authMethod=oauth2", "authMode=pkce", "passwordPolicy=strict", "signatureAlgorithm=RS256", "hmacAlgorithm=SHA256", "credStatus=active", "tokenType=Bearer", "authEnabled=true", "passwordLength=16", "Token expired", "Token invalid"},
 			mustNot:  []string{"[REDACTED]"},
 		},
 		{
 			name:     "comma_separated_fields_and_diagnostics_not_swallowed",
-			input:    `password=abc,user=alice,role=admin; password=def, status=500`,
-			mustHave: []string{"password=[REDACTED],user=alice,role=admin;", "password=[REDACTED], status=500"},
-			mustNot:  []string{"abc", "def"},
+			input:    `password=abc,user=alice,role=admin; password=def, status=500; password=ghi} user=bob; password='it's-secret' status=ok`,
+			mustHave: []string{"password=[REDACTED],user=alice,role=admin;", "password=[REDACTED], status=500;", "password=[REDACTED]} user=bob;", "password='[REDACTED]' status=ok"},
+			mustNot:  []string{"abc", "def", "ghi", "it's-secret"},
 		},
 		{
 			name:     "quoted_empty_kv_and_headers_with_paths_idempotent",
-			input:    "password=\"\",/home/alice/a.ics\n\"Cookie\": \"sid=sec-c1\", C:\\Users\\alice\\a.ics\n\"Authorization\": \"Bearer sec-a1\", C:\\Users\\alice\\b.ics",
-			mustHave: []string{`password="[REDACTED]",[REDACTED_PATH]`, `"Cookie": "[REDACTED]", [REDACTED_PATH]`, `"Authorization": "[REDACTED]", [REDACTED_PATH]`},
-			mustNot:  []string{"alice", "sec-c1", "sec-a1"},
+			input:    "password=\"\",/home/alice/a.ics\npassword=\"abc\",[REDACTED_PATH]\n\"Cookie\": \"sid=sec-c1\", C:\\Users\\alice\\a.ics\n\"Authorization\": \"Bearer sec-a1\", C:\\Users\\alice\\b.ics\nCookie: sid=abc C:\\Users\\alice\\a.ics\nAuthorization: Custom firstword C:\\Users\\alice\\a.ics",
+			mustHave: []string{`password="[REDACTED]",[REDACTED_PATH]`, `"Cookie": "[REDACTED]", [REDACTED_PATH]`, `"Authorization": "[REDACTED]", [REDACTED_PATH]`, `Cookie: [REDACTED]`, `Authorization: [REDACTED]`},
+			mustNot:  []string{"alice", "sec-c1", "sec-a1", "firstword"},
 		},
 		{
 			name:     "prefix_bypass_preserves_next_comma_field",
@@ -626,10 +626,10 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustNot:  []string{"leak-KV1"},
 		},
 		{
-			name:     "path_trailing_prose_and_na_not_swallowed",
-			input:    "open C:\\Users\\alice\\calendar.ics for import\nopen C:\\Users\\alice\\calendar.ics status N/A\nopen /home/alice/calendar.ics reason N/A\nopen /home/alice/calendar.ics retry 1/3\nopen /home/alice/calendar.ics read/write\nopen (C:\\Users\\alice\\file (1).ics): N/A\nopen (path=C:\\Users\\alice\\wrapped.ics)\nopen (see /home/alice/wrapped2.ics)",
-			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] status N/A", "open [REDACTED_PATH] reason N/A", "open [REDACTED_PATH] retry 1/3", "open [REDACTED_PATH] read/write", "open ([REDACTED_PATH]): N/A", "open (path=[REDACTED_PATH])", "open (see [REDACTED_PATH])"},
-			mustNot:  []string{"alice", "calendar.ics", "file (1).ics", "wrapped.ics", "wrapped2.ics"},
+			name:     "path_hard_boundaries_wrappers_and_structured_fields",
+			input:    "open [C:\\Users\\alice\\bracket.ics]\nopen </home/alice/angle.ics>\nopen (C:\\Users\\alice\\file (1).ics): N/A\nopen (path=C:\\Users\\alice\\wrapped.ics)\nopen (see /home/alice/wrapped2.ics)\nopen {/opt/dotisle/in-brace.ics}\nopen /home/alice/calendar.ics, user=bob\nopen C:\\Users\\alice\\calendar.ics; status=500\nopen (C:\\Users\\alice\\unbalanced (folder\\a.ics, user=carol",
+			mustHave: []string{"open [REDACTED_PATH]", "open <[REDACTED_PATH]>", "open ([REDACTED_PATH]): N/A", "open (path=[REDACTED_PATH])", "open (see [REDACTED_PATH])", "open {[REDACTED_PATH]}", "open [REDACTED_PATH], user=bob", "open [REDACTED_PATH]; status=500", "open ([REDACTED_PATH], user=carol"},
+			mustNot:  []string{"alice", "bracket.ics", "angle.ics", "file (1).ics", "wrapped.ics", "wrapped2.ics", "in-brace.ics", "calendar.ics", "unbalanced", "[[REDACTED_PATH]]"},
 		},
 		{
 			name:     "authorization_preserves_following_header",
@@ -650,10 +650,10 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustNot:  []string{"sid=abc", "theme=mixed-H8"},
 		},
 		{
-			name:     "dotted_and_apostrophe_paths_preserve_trailing_prose",
-			input:    "open C:\\Users\\alice\\archive.old private folder\\s-R5.ics for import\nopen 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics' for preview\nopen 'C:\\Users\\alice\\Rock' n Roll\\disk-rock-D11.ics' N/A",
-			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] for preview", "open [REDACTED_PATH] N/A"},
-			mustNot:  []string{"alice", "archive.old", "private folder", "s-R5.ics", "Bob's", "q-R5.ics", "disk-rock-D11.ics"},
+			name:     "dotted_and_apostrophe_paths_preserve_quoted_boundaries",
+			input:    "open 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics' for preview\nopen 'C:\\Users\\alice\\Rock' n Roll\\disk-rock-D11.ics' N/A\nopen 'C:\\Users\\alice\\Bob')s Folder\\q-R6.ics' status=ok",
+			mustHave: []string{"open [REDACTED_PATH] for preview", "open [REDACTED_PATH] N/A", "open [REDACTED_PATH] status=ok"},
+			mustNot:  []string{"alice", "Bob's", "q-R5.ics", "disk-rock-D11.ics", "q-R6.ics"},
 		},
 		{
 			name:     "multiline_kv_and_header_idempotent_after_collapse",
@@ -662,10 +662,10 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustNot:  []string{"secret-NL1", "secret-NL2"},
 		},
 		{
-			name:     "path_extension_comma_and_delimiters_preserve_trailing",
-			input:    `open C:\Users\alice\calendar.ics, retrying (C:\Users\alice\in-paren.ics) after {/opt/dotisle/in-brace.ics} done`,
-			mustHave: []string{"open [REDACTED_PATH], retrying ([REDACTED_PATH]) after {[REDACTED_PATH]} done"},
-			mustNot:  []string{"alice", "calendar.ics", "in-paren.ics", "in-brace.ics"},
+			name:     "path_paired_delimiters_preserve_trailing",
+			input:    `open (C:\Users\alice\in-paren.ics) after {/opt/dotisle/in-brace.ics} done </home/alice/in-angle.ics> ok`,
+			mustHave: []string{"open ([REDACTED_PATH]) after {[REDACTED_PATH]} done <[REDACTED_PATH]> ok"},
+			mustNot:  []string{"alice", "in-paren.ics", "in-brace.ics", "in-angle.ics"},
 		},
 	}
 	for _, tc := range preserveCases {
@@ -854,40 +854,146 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		t.Fatalf("expected rotated backup log %q to exist: %v", logPath+".1", err)
 	}
 
-	// 单条超限写入：即使单条记录超过 maxBytes，落盘文件仍严格 <= maxBytes 且保持合法 UTF-8
+	// 单条超限写入：覆盖 max=1..120 多字节 UTF-8、121B->120B 与 4096B 单条上限，及注入 CR/LF/C1 后仅一条物理日志行
+	multiByteEntry := "[2026-12-21T00:00:00Z] async panic: " + strings.Repeat("中", 80) + "\n"
+	for limit := 1; limit <= 120; limit++ {
+		got := truncateUTF8Bytes(multiByteEntry, limit)
+		if len(got) > limit {
+			t.Fatalf("truncateUTF8Bytes(limit=%d): len=%d > limit", limit, len(got))
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncateUTF8Bytes(limit=%d): invalid UTF-8", limit)
+		}
+	}
 	oversizePath := filepath.Join(t.TempDir(), "logs", "oversize.log")
-	oversizeEntry := "[2026-12-21T00:00:00Z] async panic: " + strings.Repeat("中", 80) + "\n"
-	const tinyLimit int64 = 64
-	if err := appendBoundedAsyncPanicLog(oversizePath, oversizeEntry, tinyLimit); err != nil {
-		t.Fatalf("appendBoundedAsyncPanicLog(oversize) failed: %v", err)
+	entry121 := strings.Repeat("a", 120) + "\n"
+	if err := appendBoundedAsyncPanicLog(oversizePath, entry121, 120); err != nil {
+		t.Fatalf("appendBoundedAsyncPanicLog(121->120) failed: %v", err)
 	}
 	oversizeBytes, err := os.ReadFile(oversizePath)
 	if err != nil {
 		t.Fatalf("failed to read oversize log: %v", err)
 	}
-	if int64(len(oversizeBytes)) > tinyLimit {
-		t.Fatalf("expected single oversize entry to be truncated to <= %d bytes, got %d", tinyLimit, len(oversizeBytes))
+	if len(oversizeBytes) > 120 || !utf8.Valid(oversizeBytes) {
+		t.Fatalf("expected 121B entry truncated to <=120B valid UTF-8, got %d valid=%v", len(oversizeBytes), utf8.Valid(oversizeBytes))
 	}
-	if !utf8.Valid(oversizeBytes) {
-		t.Fatalf("expected truncated oversize entry to remain valid UTF-8")
+	hugeSummary := formatAsyncPanicSummary("boom", []byte(strings.Repeat("goroutine 1: "+strings.Repeat("中", 200)+"\n", 30)))
+	if len(hugeSummary) > asyncPanicEntryMaxBytes || !utf8.ValidString(hugeSummary) {
+		t.Fatalf("expected formatAsyncPanicSummary <= %d bytes valid UTF-8, got %d", asyncPanicEntryMaxBytes, len(hugeSummary))
+	}
+	injectedSummary := formatAsyncPanicSummary("line1\r\nline2\nline3\u0085line4\u009b[31m", nil)
+	if trimmed := strings.TrimSuffix(injectedSummary, "\n"); strings.ContainsAny(trimmed, "\r\n") {
+		t.Fatalf("expected CR/LF/C1 injected panic value to produce a single physical log line, got %q", injectedSummary)
+	}
+}
+
+func TestAsyncPanicFastPathGuardsMatchRegexes(t *testing.T) {
+	samples := []string{
+		"Cookie: sid=1",
+		"Set-Cookie: sid=1",
+		"Authorization: Bearer abc",
+		"Proxy-Authorization: Basic dXNlcjpwYXNz",
+		"\"Authorization\": \"Bearer abc\"",
+		"Bearer tok1234",
+		"Basic dXNlcjpwYXNz",
+		"Ba\u017fic dXNlcjpwYXNz",
+		"Digest username=\"u\"",
+		"Dige\u017ft username=\"u\"",
+		"Token abc_1234",
+		"https://u:p@example.com/a",
+		"password=123",
+		"2fa_token=123",
+		"1password=123",
+		"0_auth=123",
+		"\"secret\": \"v\"",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+		"AKIAIOSFODNN7EXAMPLE",
+		"github_pat_1234567890abcdef1234",
+		"sk-1234567890",
+		"ghp_1234567890",
+		"glpat-1234567890",
+		"AIzaSyA1234567890abcdefg",
+		"xoxb-1234567890",
+		"C:\\Users\\alice\\a.ics",
+		"路径C:\\Users\\alice\\a.ics",
+		"\\Users\\alice\\a.ics",
+		"/home/alice/a.ics",
+		"/workspace/a/b.ics",
+		"/data/a/b.ics",
+		"/Applications/App/a.ics",
+		"\\\\server\\share\\a.ics",
+		"[REDACTED_PATH]/a.ics",
+	}
+	for _, s := range samples {
+		lower := asciiFoldLongSLower(s)
+		if rePanicHeaderKey.MatchString(s) && !hasAnySubstring(lower, "cookie", "authorization") {
+			t.Fatalf("header fast-path guard missed regex match for %q", s)
+		}
+		if rePanicAuthScheme.MatchString(s) && !hasAnySubstring(lower, "bearer", "basic", "digest", "token") {
+			t.Fatalf("auth-scheme fast-path guard missed regex match for %q", s)
+		}
+		if rePanicURLCreds.MatchString(s) && !strings.Contains(s, "://") {
+			t.Fatalf("url fast-path guard missed regex match for %q", s)
+		}
+		if rePanicKVKeyCandidate.MatchString(s) && strings.IndexAny(s, ":=") < 0 {
+			t.Fatalf("kv fast-path guard missed regex match for %q", s)
+		}
+		if rePanicTokenPrefix.MatchString(s) && !hasAnySubstring(s, "eyJ", "AKIA", "github_pat_", "sk-", "gh", "glpat-", "AIza", "xox") {
+			t.Fatalf("token-prefix fast-path guard missed regex match for %q", s)
+		}
+		if rePanicPathStart.MatchString(s) && strings.IndexAny(s, `/\`) < 0 {
+			t.Fatalf("path fast-path guard missed regex match for %q", s)
+		}
 	}
 }
 
 func TestAsyncPanicSanitizationIdempotencyFuzz(t *testing.T) {
+	// Explicit minimal counterexamples first
+	minimal := []string{
+		`password="",/home/alice/a.ics`,
+		`password="abc",[REDACTED_PATH]`,
+		`Cookie: sid=abc C:\Users\alice\a.ics`,
+		`Authorization: Custom firstword C:\Users\alice\a.ics`,
+		"Authorization: Basic dXNlcjpwYXNz\r\nX-Request-Id: req-visible",
+		"password=abc\nforged-line",
+		"password=abc\nuser=bob",
+		"Cookie: sid=abc\nforged-line",
+		"Cookie: sid=abc\nX-Request-Id: req-visible",
+	}
+	for _, in := range minimal {
+		once1 := sanitizeAsyncPanicOnce(in)
+		once2 := sanitizeAsyncPanicOnce(once1)
+		if once2 != once1 {
+			t.Fatalf("minimal case not 1-pass idempotent:\nin:  %q\n1st: %q\n2nd: %q", in, once1, once2)
+		}
+		val1 := sanitizeAsyncPanicValue(in)
+		val2 := sanitizeAsyncPanicValue(val1)
+		if val2 != val1 {
+			t.Fatalf("minimal case not value-idempotent:\nin:  %q\n1st: %q\n2nd: %q", in, val1, val2)
+		}
+	}
+
 	rng := rand.New(rand.NewSource(20261222))
 	tokens := []string{
 		`password=""`,
 		`password="sec"`,
+		`password="sec"tail`,
+		`password="sec" tail`,
 		`password='it's-sec'`,
 		`password=abc} tail`,
 		`password=correct horse`,
 		`password=[REDACTED] tail`,
 		`password=[REDACTED]`,
 		`2fa_token=123456`,
+		`1password=abc`,
+		`0_auth=abc`,
 		`apikeys=k1,k2`,
 		`authMethod=oauth2`,
+		`authMode=pkce`,
 		`passwordPolicy=strict`,
 		`signatureAlgorithm=RS256`,
+		`hmacAlgorithm=SHA256`,
+		`credStatus=ok`,
 		`Token expired`,
 		`Token abc_123`,
 		`Ba` + "\u017f" + `ic dXNlcjpwYXNz`,
@@ -903,6 +1009,8 @@ func TestAsyncPanicSanitizationIdempotencyFuzz(t *testing.T) {
 		`/home/alice/archive.old 1/3`,
 		`/home/alice/calendar.ics read/write`,
 		`C:\Users\alice\a.ics`,
+		`[C:\Users\alice\a.ics]`,
+		`</home/alice/a.ics>`,
 		`'C:\Users\alice\Rock' n Roll\a.ics'`,
 		`(path=C:\Users\alice\a.ics)`,
 		`[REDACTED_PATH]`,
@@ -930,6 +1038,11 @@ func TestAsyncPanicSanitizationIdempotencyFuzz(t *testing.T) {
 			b.WriteString(tokens[rng.Intn(len(tokens))])
 		}
 		in := b.String()
+		once1 := sanitizeAsyncPanicOnce(in)
+		once2 := sanitizeAsyncPanicOnce(once1)
+		if once2 != once1 {
+			t.Fatalf("fuzz case %d not 1-pass idempotent:\nin:  %q\n1st: %q\n2nd: %q", i, in, once1, once2)
+		}
 		got1 := sanitizeAsyncPanicValue(in)
 		got2 := sanitizeAsyncPanicValue(got1)
 		if got2 != got1 {
