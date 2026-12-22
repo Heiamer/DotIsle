@@ -430,9 +430,9 @@ func (a *App) overviewSeekbar60(c *ui.Context, t *tokens60, x, y, w, h float32, 
 			}
 			if enabled {
 				knob := ui.Box(c).Absolute().Left(railX + float32(clamp01(frac))*(railW-10)).Top((h - 10) / 2).
-					Width(10).Height(10).Radius(5).Background(Col(0xFFFFFF)).IgnoreInput(true)
-				knob.Border(1, AlphaCol(0x0F172A, .16))
-				if !t.dark {
+					Width(10).Height(10).Radius(5).Background(Col(t.onBlue)).IgnoreInput(true)
+				knob.Border(1, Col(t.blue))
+				if !t.dark && !t.highContrast {
 					knob.Shadow(0, 1, 3, 0, AlphaCol(0x0F172A, .18))
 				}
 			}

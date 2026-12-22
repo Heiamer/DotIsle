@@ -131,6 +131,42 @@ func bestBorderContrastInRect(img *image.RGBA, r ui.Rect, thickness int, surroun
 	return maxContrast, bestRGB
 }
 
+// assertSliderVisualPixels verifies solid-pixel colors and WCAG non-text contrast for a
+// Slider rendered by default_style.go:sliderVisual.
+func assertSliderVisualPixels(t *testing.T, img *image.RGBA, r ui.Rect, fraction float64, wantFill, wantKnob uint32, minRatio float64, label string) {
+	t.Helper()
+	trackH := min(float32(22), max(float32(18), r.H))
+	frac := float32(clamp01(fraction))
+	fillW := trackH + max(float32(0), r.W-trackH)*frac
+	dotSize := trackH - 6
+	dotPad := (trackH - dotSize) / 2
+	kx := fillW - dotPad - dotSize
+
+	midY := int(math.Round(float64(r.Y + r.H/2)))
+	knobX := int(math.Round(float64(r.X + kx + dotSize/2)))
+	fillRelX := kx / 2
+	if fillRelX < trackH/2 {
+		fillRelX = trackH / 2
+	}
+	if fillRelX > kx-4 {
+		fillRelX = max(float32(2), kx-4)
+	}
+	fillX := int(math.Round(float64(r.X + fillRelX)))
+
+	fillRGB := rgbaToRGB(img.RGBAAt(fillX, midY))
+	knobRGB := rgbaToRGB(img.RGBAAt(knobX, midY))
+	if !rgbNear(fillRGB, wantFill, 14) {
+		t.Errorf("%s: filled track at (%d,%d) = #%06X, want #%06X", label, fillX, midY, fillRGB, wantFill)
+	}
+	if !rgbNear(knobRGB, wantKnob, 14) {
+		t.Errorf("%s: thumb center at (%d,%d) = #%06X, want #%06X", label, knobX, midY, knobRGB, wantKnob)
+	}
+	if ratio := contrastRatioRGB(knobRGB, fillRGB); ratio < minRatio {
+		t.Errorf("%s: thumb (#%06X) on track (#%06X) contrast %.2f:1 < %.1f:1",
+			label, knobRGB, fillRGB, ratio, minRatio)
+	}
+}
+
 func contrastLinearChannel(c uint8) float64 {
 	s := float64(c) / 255.0
 	if s <= 0.04045 {
@@ -356,14 +392,18 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			a.State["pendingPage"] = ""
 			a.State["title"] = "Night Drive"
 			a.State["artist"] = "DotIsle"
-			a.State["playing"] = true
+			a.State["playing"] = false
+			a.State["position"] = 90.0
+			a.State["duration"] = 180.0
+			a.State["canSeek"] = true
 			a.State["today"] = "2026-12-15"
+			a.settings()["WidgetSystemEnabled"] = true
 			todayDate, _ := a.todoNow()
 			a.State["todos"] = []any{
 				map[string]any{"id": "todo-done-1", "title": "已完成待办", "date": todayDate, "completed": true, "daily": false},
 			}
 
-			// 1. Overview page: verify completed todo check icon and calendar "today" badge pixels.
+			// 1. Overview page: verify completed todo check icon, calendar "today" badge, and seekbar knob pixels.
 			a.Page = PageOverview60
 			tt := ui.NewTester(a.view60, 1220, 1600)
 			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
@@ -373,13 +413,6 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			tok := theme60(&a.Palette)
 			img := tt.Image()
 			darkerOnBlue := contrastRelativeLuminance(tok.onBlue) < contrastRelativeLuminance(tok.blue)
-			// 1px diagonal SVG strokes (12px check icon) and 13-14px font stems at 1x DPI have
-			// ~50-65% peak pixel coverage when anti-aliased against tok.blue. Requiring matching
-			// luminance polarity (darkerOnBlue) + >= 2.0:1 rendered AA contrast catches every
-			// wrong-polarity white-on-blue regression (which yields 0.0:1 in the required polarity)
-			// and every wrong-background regression (foundBg=false), while exact unblended token
-			// and Scheme contrast is verified against full WCAG thresholds (4.5:1 / 7.0:1).
-			const minRenderedStrokeAA = 2.0
 
 			checkRect, ok := tt.Find("完成：已完成待办")
 			if !ok {
@@ -391,9 +424,31 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			if !foundBg {
 				t.Errorf("%s: Overview completed todo circle did not render tok.blue (#%06X)", mode.name, tok.blue)
 			}
-			if maxRatio < minRenderedStrokeAA {
+			if maxRatio < mode.minVisual {
 				t.Errorf("%s: Overview completed todo check rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
-					mode.name, maxRatio, bestRGB, tok.blue, minRenderedStrokeAA)
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minVisual)
+			}
+
+			// Overview music seekbar (overview60.go:432-434): solid-pixel check of knob center vs blue rail.
+			seekRect, ok := tt.Find("概览播放进度")
+			if !ok {
+				t.Fatalf("%s: Overview missing music seekbar '概览播放进度'", mode.name)
+			}
+			seekRailW := seekRect.W - 8
+			seekMidY := int(math.Round(float64(seekRect.Y + seekRect.H/2)))
+			seekFillX := int(math.Round(float64(seekRect.X + 4 + seekRailW*0.25)))
+			seekKnobX := int(math.Round(float64(seekRect.X + 4 + 0.5*(seekRailW-10) + 5)))
+			seekFillRGB := rgbaToRGB(img.RGBAAt(seekFillX, seekMidY))
+			seekKnobRGB := rgbaToRGB(img.RGBAAt(seekKnobX, seekMidY))
+			if !rgbNear(seekFillRGB, tok.blue, 14) {
+				t.Errorf("%s: Overview seekbar filled rail = #%06X, want #%06X", mode.name, seekFillRGB, tok.blue)
+			}
+			if !rgbNear(seekKnobRGB, tok.onBlue, 14) {
+				t.Errorf("%s: Overview seekbar knob = #%06X, want #%06X", mode.name, seekKnobRGB, tok.onBlue)
+			}
+			if ratio := contrastRatioRGB(seekKnobRGB, seekFillRGB); ratio < mode.minVisual {
+				t.Errorf("%s: Overview seekbar knob (#%06X) on rail (#%06X) contrast %.2f:1 < %.1f:1",
+					mode.name, seekKnobRGB, seekFillRGB, ratio, mode.minVisual)
 			}
 
 			now := a.now60()
@@ -423,9 +478,12 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				t.Fatalf("%s: Overview calendar today badge did not render tok.blue (#%06X), found %d px", mode.name, tok.blue, blueCount)
 			}
 			foundBg, maxRatio, bestRGB = bestPixelContrastInCircle(img, sumX/float64(blueCount), sumY/float64(blueCount), 9.5, tok.blue, darkerOnBlue, 14)
-			if !foundBg || maxRatio < minRenderedStrokeAA {
+			if !foundBg {
+				t.Errorf("%s: Overview calendar today badge did not render tok.blue (#%06X) at centroid", mode.name, tok.blue)
+			}
+			if maxRatio < mode.minText {
 				t.Errorf("%s: Overview calendar today text rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
-					mode.name, maxRatio, bestRGB, tok.blue, minRenderedStrokeAA)
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
 			}
 
 			// 2. Settings panel (Window tab 4): verify Scheme high-contrast sync, primary "选择字体" button,
@@ -457,9 +515,9 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			if !foundBg {
 				t.Errorf("%s: Settings '选择字体' button did not render tok.blue (#%06X)", mode.name, tok.blue)
 			}
-			if maxRatio < minRenderedStrokeAA {
+			if maxRatio < mode.minText {
 				t.Errorf("%s: Settings '选择字体' button rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
-					mode.name, maxRatio, bestRGB, tok.blue, minRenderedStrokeAA)
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
 			}
 			if mode.hc {
 				closeBtn, ok := ttSettings.AccessByRole(ui.RoleButton, "关闭设置")
@@ -468,11 +526,44 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				}
 				// Without a high-contrast border, tonal button vs canvas is only 1.16-1.21:1.
 				borderRatio, borderRGB := bestBorderContrastInRect(settingsImg, closeBtn.Bounds, 2, tok.canvas)
-				if borderRatio < minRenderedStrokeAA {
+				if borderRatio < mode.minVisual {
 					t.Errorf("%s: HighContrast '关闭设置' tonal button border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
-						mode.name, borderRatio, borderRGB, tok.canvas, minRenderedStrokeAA)
+						mode.name, borderRatio, borderRGB, tok.canvas, mode.minVisual)
 				}
 			}
+
+			// 2b. Settings Island Size tab (TabIslandFirst = 128, pages_island.go:137 -> default_style.go:122):
+			//     verify sliderVisual thumb uses s.OnPrimary (not hardcoded 0xFFFFFF) on tok.blue fill.
+			a.openSettings(TabIslandFirst)
+			ttIslandSettings := ui.NewTester(a.view60, 1220, 1600)
+			ttIslandSettings.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			ttIslandSettings.Frame()
+			ttIslandSettings.Frame()
+			assertNoView60Panic(t, beforePanics)
+			islandSliderRect, ok := ttIslandSettings.Find("CompactWidth")
+			if !ok {
+				t.Fatalf("%s: Settings Island Size tab missing 'CompactWidth' slider", mode.name)
+			}
+			islandSettingsImg := ttIslandSettings.Image()
+			islandFrac := clamp01((a.islandFloat("CompactWidth", 260) - 140) / (480 - 140))
+			assertSliderVisualPixels(t, islandSettingsImg, islandSliderRect, islandFrac, tok.blue, tok.onBlue, mode.minVisual, mode.name+" Settings CompactWidth slider")
+
+			// 2c. Widgets page (PageWidgets, pages_widgets.go:445 -> default_style.go:122):
+			//     verify WidgetLibraryOpacity slider thumb uses s.OnPrimary on s.Primary fill.
+			a.closeSettings()
+			a.Page = PageWidgets
+			ttWidgets := ui.NewTester(a.view60, 1220, 1400)
+			ttWidgets.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			ttWidgets.Frame()
+			ttWidgets.Frame()
+			assertNoView60Panic(t, beforePanics)
+			widgetSliderRect, ok := ttWidgets.Find("WidgetLibraryOpacity")
+			if !ok {
+				t.Fatalf("%s: PageWidgets missing 'WidgetLibraryOpacity' slider", mode.name)
+			}
+			widgetsImg := ttWidgets.Image()
+			widgetFrac := widgetLibraryOpacityFraction(a.widgetLibraryOpacity())
+			assertSliderVisualPixels(t, widgetsImg, widgetSliderRect, widgetFrac, a.Palette.Scheme.Primary, a.Palette.Scheme.OnPrimary, mode.minVisual, mode.name+" PageWidgets WidgetLibraryOpacity slider")
 
 			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
 			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.
@@ -503,9 +594,9 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			if mode.hc {
 				rowRect := ui.Rect{X: 20, Y: 20, W: 420, H: 56}
 				borderRatio, borderRGB := bestBorderContrastInRect(switchImg, rowRect, 2, tok.surface)
-				if borderRatio < minRenderedStrokeAA {
+				if borderRatio < mode.minVisual {
 					t.Errorf("%s: HighContrast persistentSwitchRow60 border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
-						mode.name, borderRatio, borderRGB, tok.surface, minRenderedStrokeAA)
+						mode.name, borderRatio, borderRGB, tok.surface, mode.minVisual)
 				}
 			}
 

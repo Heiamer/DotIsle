@@ -115,15 +115,20 @@ func sliderVisual(c *ui.Context, p *Palette, w, h float32, fraction float64, ena
 	dotPad := (trackH - dotSize) / 2
 	kx := fillW - dotPad - dotSize
 
-	ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(trackFill)
+	track := ui.Box(c).Absolute().Left(0).Top(trackY).Width(w).Height(trackH).Radius(trackH / 2).Background(trackFill)
+	if p.HighContrast {
+		track.Border(1, Col(s.Outline))
+	}
 	ui.Box(c).Absolute().Left(0).Top(trackY).Width(fillW).Height(trackH).Radius(trackH / 2).Background(fillCol)
 
 	knob := ui.Box(c).Absolute().Left(kx).Top(trackY + dotPad).Width(dotSize).Height(dotSize).
-		Radius(dotSize / 2).Background(Col(0xFFFFFF))
-	if !p.Dark {
-		knob.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
-	} else {
-		knob.Shadow(0, 1, 4, 0, AlphaCol(0x000000, .45))
+		Radius(dotSize / 2).Background(Col(s.OnPrimary))
+	if !p.HighContrast {
+		if !p.Dark {
+			knob.Shadow(0, 1, 3, 0, AlphaCol(0x000000, .20))
+		} else {
+			knob.Shadow(0, 1, 4, 0, AlphaCol(0x000000, .45))
+		}
 	}
 }
 
