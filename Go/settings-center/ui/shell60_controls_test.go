@@ -2,6 +2,9 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
+	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,6 +14,101 @@ import (
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
 )
+
+func assertNoView60Panic(t *testing.T, before int64) {
+	t.Helper()
+	if got := view60PanicCount.Load(); got != before {
+		t.Fatalf("view60 recovered %d unexpected panic(s) during frame render", got-before)
+	}
+}
+
+func rgbaToRGB(px color.RGBA) uint32 {
+	return uint32(px.R)<<16 | uint32(px.G)<<8 | uint32(px.B)
+}
+
+func rgbNear(a, b uint32, tol int) bool {
+	diff := func(shift uint32) int {
+		d := int((a>>shift)&0xFF) - int((b>>shift)&0xFF)
+		if d < 0 {
+			return -d
+		}
+		return d
+	}
+	return diff(16) <= tol && diff(8) <= tol && diff(0) <= tol
+}
+
+// bestPixelContrastInCircle scans pixels inside a circle (cx, cy, radius) and returns
+// whether bgRGB was present plus the highest contrast ratio against bgRGB inside the circle.
+func bestPixelContrastInCircle(img *image.RGBA, cx, cy, radius float64, bgRGB uint32, tol int) (foundBg bool, maxContrast float64, bestRGB uint32) {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(cx-radius)))
+	y0 := max(b.Min.Y, int(math.Floor(cy-radius)))
+	x1 := min(b.Max.X, int(math.Ceil(cx+radius)))
+	y1 := min(b.Max.Y, int(math.Ceil(cy+radius)))
+	r2 := radius * radius
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			dx := float64(x) + 0.5 - cx
+			dy := float64(y) + 0.5 - cy
+			if dx*dx+dy*dy > r2 {
+				continue
+			}
+			rgb := rgbaToRGB(img.RGBAAt(x, y))
+			if rgbNear(rgb, bgRGB, tol) {
+				foundBg = true
+			}
+			if ratio := contrastRatioRGB(rgb, bgRGB); ratio > maxContrast {
+				maxContrast = ratio
+				bestRGB = rgb
+			}
+		}
+	}
+	return foundBg, maxContrast, bestRGB
+}
+
+// bestPixelContrastInRect scans pixels inside an inset rect and returns whether bgRGB was
+// present plus the highest contrast ratio against bgRGB among interior pixels.
+func bestPixelContrastInRect(img *image.RGBA, r ui.Rect, inset float32, bgRGB uint32, tol int) (foundBg bool, maxContrast float64, bestRGB uint32) {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(float64(r.X+inset))))
+	y0 := max(b.Min.Y, int(math.Floor(float64(r.Y+inset))))
+	x1 := min(b.Max.X, int(math.Ceil(float64(r.X+r.W-inset))))
+	y1 := min(b.Max.Y, int(math.Ceil(float64(r.Y+r.H-inset))))
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			rgb := rgbaToRGB(img.RGBAAt(x, y))
+			if rgbNear(rgb, bgRGB, tol) {
+				foundBg = true
+			}
+			if ratio := contrastRatioRGB(rgb, bgRGB); ratio > maxContrast {
+				maxContrast = ratio
+				bestRGB = rgb
+			}
+		}
+	}
+	return foundBg, maxContrast, bestRGB
+}
+
+// hasBorderPixelInRect checks whether the outer band (thickness px) of rect r contains a pixel
+// matching wantRGB within tol.
+func hasBorderPixelInRect(img *image.RGBA, r ui.Rect, thickness int, wantRGB uint32, tol int) bool {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(float64(r.X))))
+	y0 := max(b.Min.Y, int(math.Floor(float64(r.Y))))
+	x1 := min(b.Max.X, int(math.Ceil(float64(r.X+r.W))))
+	y1 := min(b.Max.Y, int(math.Ceil(float64(r.Y+r.H))))
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if x-x0 >= thickness && x1-1-x >= thickness && y-y0 >= thickness && y1-1-y >= thickness {
+				continue
+			}
+			if rgbNear(rgbaToRGB(img.RGBAAt(x, y)), wantRGB, tol) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func contrastLinearChannel(c uint8) float64 {
 	s := float64(c) / 255.0
@@ -53,9 +151,11 @@ func TestView60ActiveHeaderOmitsMaximize(t *testing.T) {
 			a.Shell60 = true
 			a.Page = tc.page
 			a.State["pendingPage"] = ""
+			beforePanics := view60PanicCount.Load()
 			tt := ui.NewTester(a.view60, 1220, 760)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
 
 			if _, ok := tt.AccessByRole(ui.RoleButton, "minimize"); !ok {
 				t.Fatalf("%s: view60 header missing minimize button", tc.name)
@@ -75,9 +175,11 @@ func TestView60ActiveHeaderOmitsMaximize(t *testing.T) {
 		a.Page = PageIsland60
 		a.State["pendingPage"] = ""
 		a.openSettings(TabRoot)
+		beforePanics := view60PanicCount.Load()
 		tt := ui.NewTester(a.view60, 1220, 760)
 		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 		tt.Frame()
+		assertNoView60Panic(t, beforePanics)
 
 		if _, ok := tt.AccessByRole(ui.RoleButton, "关闭设置"); !ok {
 			t.Fatal("settings header missing 关闭设置 button")
@@ -102,9 +204,11 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 	a.Shell60 = true
 	a.Page = PageIsland60
 	a.State["pendingPage"] = ""
+	beforePanics := view60PanicCount.Load()
 	tt := ui.NewTester(a.view60, 1220, 1200)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
+	assertNoView60Panic(t, beforePanics)
 
 	for _, label := range []string{"音乐与歌词", "专注与喝水提醒"} {
 		if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
@@ -206,25 +310,175 @@ func TestRenderedControlsContrast60(t *testing.T) {
 		})
 	}
 
-	// Render real view60 frames in Dark and HighContrast Dark with active media and completed todo
-	// to verify no runtime panics or duplicate keys in active controls.
-	for _, hc := range []bool{false, true} {
-		a := newTestApp(t)
-		a.Shell60 = true
-		a.Prefs.Dark = true
-		a.Page = PageIsland60
-		a.State["pendingPage"] = ""
-		a.State["title"] = "Night Drive"
-		a.State["artist"] = "DotIsle"
-		a.State["playing"] = true
-		a.State["todos"] = []any{
-			map[string]any{"id": "todo-done-1", "title": "已完成待办", "completed": true},
-		}
-		tt := ui.NewTester(a.view60, 1220, 760)
-		tt.SetPreferences(ui.Preferences{HighContrast: hc, ReduceMotion: true})
-		tt.Frame()
-		a.Page = PageFocus60
-		tt.Frame()
+	// Render real view60 frames across Overview, Settings, Island, and Focus pages,
+	// asserting zero recovered panics and inspecting actual rendered pixels for WCAG 2.2 contrast.
+	frameModes := []struct {
+		name      string
+		dark      bool
+		hc        bool
+		minText   float64
+		minVisual float64
+	}{
+		{"Dark", true, false, 4.5, 3.0},
+		{"HighContrastLight", false, true, 7.0, 4.5},
+		{"HighContrastDark", true, true, 7.0, 4.5},
+	}
+
+	for _, mode := range frameModes {
+		t.Run("RealFrame_"+mode.name, func(t *testing.T) {
+			beforePanics := view60PanicCount.Load()
+			a := newTestApp(t)
+			a.Shell60 = true
+			a.Connected = true
+			a.Prefs.Dark = mode.dark
+			a.State["pendingPage"] = ""
+			a.State["title"] = "Night Drive"
+			a.State["artist"] = "DotIsle"
+			a.State["playing"] = true
+			todayDate, _ := a.todoNow()
+			a.State["todos"] = []any{
+				map[string]any{"id": "todo-done-1", "title": "已完成待办", "date": todayDate, "completed": true, "daily": false},
+			}
+
+			// 1. Overview page: verify completed todo check icon and calendar "today" badge pixels.
+			a.Page = PageOverview60
+			tt := ui.NewTester(a.view60, 1220, 900)
+			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+			tok := theme60(&a.Palette)
+			img := tt.Image()
+
+			checkInfo, ok := tt.AccessByRole(ui.RoleButton, "完成：已完成待办")
+			if !ok {
+				t.Fatalf("%s: Overview missing completed todo check button", mode.name)
+			}
+			cx := float64(checkInfo.Bounds.X + checkInfo.Bounds.W/2)
+			cy := float64(checkInfo.Bounds.Y + checkInfo.Bounds.H/2)
+			foundBg, maxRatio, bestRGB := bestPixelContrastInCircle(img, cx, cy, 5.5, tok.blue, 14)
+			if !foundBg {
+				t.Errorf("%s: Overview completed todo circle did not render tok.blue (#%06X)", mode.name, tok.blue)
+			}
+			if maxRatio < mode.minVisual {
+				t.Errorf("%s: Overview completed todo check contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minVisual)
+			}
+
+			now := a.now60()
+			monthLabel := fmt.Sprintf("%d 年 %d 月", now.Year(), int(now.Month()))
+			monthRect, ok := tt.Find(monthLabel)
+			if !ok {
+				t.Fatalf("%s: Overview calendar missing month heading %q", mode.name, monthLabel)
+			}
+			// Locate the centroid of tok.blue pixels inside the calendar grid below the month heading.
+			var sumX, sumY float64
+			var blueCount int
+			gridX0 := max(img.Bounds().Min.X, int(monthRect.X-24))
+			gridY0 := max(img.Bounds().Min.Y, int(monthRect.Y+40))
+			gridX1 := min(img.Bounds().Max.X, int(monthRect.X+340))
+			gridY1 := min(img.Bounds().Max.Y, int(monthRect.Y+260))
+			for y := gridY0; y < gridY1; y++ {
+				for x := gridX0; x < gridX1; x++ {
+					if rgbNear(rgbaToRGB(img.RGBAAt(x, y)), tok.blue, 14) {
+						sumX += float64(x) + 0.5
+						sumY += float64(y) + 0.5
+						blueCount++
+					}
+				}
+			}
+			if blueCount < 40 {
+				t.Fatalf("%s: Overview calendar today badge did not render tok.blue (#%06X), found %d px", mode.name, tok.blue, blueCount)
+			}
+			foundBg, maxRatio, bestRGB = bestPixelContrastInCircle(img, sumX/float64(blueCount), sumY/float64(blueCount), 9.5, tok.blue, 14)
+			if !foundBg || maxRatio < mode.minText {
+				t.Errorf("%s: Overview calendar today text contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
+			}
+
+			// 2. Settings panel (Window tab 4): verify Scheme high-contrast sync, primary "选择字体" button,
+			//    and tonal "关闭设置" button border in High Contrast mode.
+			a.openSettings(4)
+			ttSettings := ui.NewTester(a.view60, 1220, 1600)
+			ttSettings.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			ttSettings.Frame()
+			ttSettings.Frame()
+			assertNoView60Panic(t, beforePanics)
+			if a.Palette.HighContrast != mode.hc {
+				t.Fatalf("%s: Settings frame HighContrast=%v, want %v", mode.name, a.Palette.HighContrast, mode.hc)
+			}
+			if mode.hc {
+				if a.Palette.Scheme.Primary != tok.blue || a.Palette.Scheme.OnPrimary != tok.onBlue {
+					t.Errorf("%s: Settings Scheme Primary/OnPrimary = #%06X/#%06X, want #%06X/#%06X",
+						mode.name, a.Palette.Scheme.Primary, a.Palette.Scheme.OnPrimary, tok.blue, tok.onBlue)
+				}
+			}
+			settingsImg := ttSettings.Image()
+			fontBtn, ok := ttSettings.AccessByRole(ui.RoleButton, "选择字体")
+			if !ok {
+				t.Fatalf("%s: Settings Window tab missing '选择字体' button", mode.name)
+			}
+			foundBg, maxRatio, bestRGB = bestPixelContrastInRect(settingsImg, fontBtn.Bounds, 3, tok.blue, 14)
+			if !foundBg {
+				t.Errorf("%s: Settings '选择字体' button did not render tok.blue (#%06X)", mode.name, tok.blue)
+			}
+			if maxRatio < mode.minText {
+				t.Errorf("%s: Settings '选择字体' button contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
+			}
+			if mode.hc {
+				closeBtn, ok := ttSettings.AccessByRole(ui.RoleButton, "关闭设置")
+				if !ok {
+					t.Fatalf("%s: Settings header missing '关闭设置' button", mode.name)
+				}
+				if !hasBorderPixelInRect(settingsImg, closeBtn.Bounds, 2, tok.border, 14) {
+					t.Errorf("%s: HighContrast '关闭设置' tonal button missing opaque border (#%06X)", mode.name, tok.border)
+				}
+				if ratio := contrastRatioRGB(tok.border, tok.canvas); ratio < mode.minVisual {
+					t.Errorf("%s: '关闭设置' border (#%06X) on canvas (#%06X) contrast %.2f:1 < %.1f:1",
+						mode.name, tok.border, tok.canvas, ratio, mode.minVisual)
+				}
+			}
+
+			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
+			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.
+			ttSwitch := ui.NewTester(func(c *ui.Context) {
+				ui.Box(c).Fill().Background(Col(tok.surface))
+				persistentSwitchRow60(c, &tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
+			}, 460, 96)
+			ttSwitch.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			ttSwitch.Frame()
+			switchImg := ttSwitch.Image()
+			// Track is at Left(20 + 420 - 56)=384, Top(20 + (56-24)/2)=36, W=40, H=24.
+			// When on=true, knobX=18 so thumb center is (384+18+10, 36+2+10) = (412, 48).
+			trackRGB := rgbaToRGB(switchImg.RGBAAt(392, 48))
+			thumbRGB := rgbaToRGB(switchImg.RGBAAt(412, 48))
+			wantThumb := toggleThumbColor60(&tok, true)
+			if !rgbNear(trackRGB, tok.blue, 14) {
+				t.Errorf("%s: persistentSwitchRow60 active track = #%06X, want #%06X", mode.name, trackRGB, tok.blue)
+			}
+			if !rgbNear(thumbRGB, wantThumb, 14) {
+				t.Errorf("%s: persistentSwitchRow60 active thumb = #%06X, want #%06X", mode.name, thumbRGB, wantThumb)
+			}
+			if ratio := contrastRatioRGB(thumbRGB, trackRGB); ratio < mode.minVisual {
+				t.Errorf("%s: persistentSwitchRow60 active thumb (#%06X) on track (#%06X) contrast %.2f:1 < %.1f:1",
+					mode.name, thumbRGB, trackRGB, ratio, mode.minVisual)
+			}
+			if mode.hc {
+				rowRect := ui.Rect{X: 20, Y: 20, W: 420, H: 56}
+				if !hasBorderPixelInRect(switchImg, rowRect, 2, tok.border, 14) {
+					t.Errorf("%s: HighContrast persistentSwitchRow60 missing opaque border (#%06X)", mode.name, tok.border)
+				}
+			}
+
+			// 4. Island & Focus pages in real view60 must also render without any recovered panic.
+			a.closeSettings()
+			a.Page = PageIsland60
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+			a.Page = PageFocus60
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+		})
 	}
 }
 
@@ -367,9 +621,11 @@ func TestHighContrastWiringAndOpaqueTokens60(t *testing.T) {
 	a.Page = PageIsland60
 	a.State["pendingPage"] = ""
 	a.settings()["DynamicColorHighContrast"] = false
+	beforePanics := view60PanicCount.Load()
 	tt := ui.NewTester(a.view60, 1220, 760)
 	tt.SetPreferences(ui.Preferences{HighContrast: true, ReduceMotion: true})
 	tt.Frame()
+	assertNoView60Panic(t, beforePanics)
 	if !a.Palette.HighContrast {
 		t.Fatal("view60 ignored c.Preferences().HighContrast=true")
 	}
