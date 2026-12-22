@@ -380,16 +380,23 @@ void testAsyncHooksAutoDismissPendingApproval() {
     auto s1Prompt = tracker.findSession("claude-sync-1");
     CHECK(s1Prompt.has_value() && !s1Prompt->hookWaiting && s1Prompt->status == SessionStatus::Thinking);
 
-    // 3. 新审批挂起 -> 收到 Stop -> 立即消解审批并移除卡片（不留僵尸审批卡）
+    // 3. 新审批挂起 -> 收到 Stop -> 消解审批并保留空闲会话；仅 SessionEnd 才删除会话
     auto tok3 = tracker.ingestHookPayload(permReq, kNow + 10);
     CHECK(tok3.has_value());
     CHECK(tracker.findSession("claude-sync-1")->hookWaiting);
     auto tokStop = tracker.ingestHookPayload(
         R"({"hook_event_name":"Stop","session_id":"sync-1","cwd":"C:/work/DotIsle"})", kNow + 12);
     CHECK(!tokStop.has_value());
+    auto afterStop = tracker.findSession("claude-sync-1");
+    CHECK(afterStop.has_value());
+    CHECK(!afterStop->hookWaiting);
+    CHECK(afterStop->status == SessionStatus::Running);
+    auto tokEnd = tracker.ingestHookPayload(
+        R"({"hook_event_name":"SessionEnd","session_id":"sync-1","cwd":"C:/work/DotIsle"})", kNow + 13);
+    CHECK(!tokEnd.has_value());
     CHECK(!tracker.findSession("claude-sync-1").has_value());
 
-    // 4. 纯状态机验证：PostToolUse / Stop / SessionEnd 均返回需唤醒的 dismissed token 与 "{}"
+    // 4. 纯状态机验证：PostToolUse（匹配 tool_use_id）/ SessionEnd 返回需唤醒的 dismissed token 与 "{}"
     hooks::HookStateMachine sm;
     auto evPerm = hooks::parseHookEventPayload(permReq, kNow);
     CHECK(evPerm.has_value() && evPerm->blocking);
@@ -442,13 +449,19 @@ void testTimeoutDisconnectAndHandoffFallback() {
     CHECK(afterTimeout->status == SessionStatus::Running);
     CHECK(afterTimeout->lastFeedback == "审批超时，已交还终端");
 
-    // 3. 客户端断开：旧 token 绝不误删新挂起请求，匹配 token 立即清理
-    auto tokOld = tracker.ingestHookPayload(permReq, kNow + 40);
-    auto tokNew = tracker.ingestHookPayload(permReq, kNow + 41);
-    CHECK(tokOld.has_value() && tokNew.has_value() && *tokOld != *tokNew);
-    CHECK(!tracker.disconnectPendingHook("claude-fb-1", *tokOld, kNow + 42));
-    CHECK(tracker.findSession("claude-fb-1")->hookWaiting);
-    CHECK(tracker.disconnectPendingHook("claude-fb-1", *tokNew, kNow + 43));
+    // 3. 客户端断开：并行挂起队列按 token 精确清理，断开首个后自动推进第二个，不误伤其他请求
+    auto tokFirst = tracker.ingestHookPayload(permReq, kNow + 40);
+    auto tokSecond = tracker.ingestHookPayload(
+        R"({"hook_event_name":"PermissionRequest","session_id":"fb-1","tool_name":"Read","tool_input":{"file_path":"a.txt"}})",
+        kNow + 41);
+    CHECK(tokFirst.has_value() && tokSecond.has_value() && *tokFirst != *tokSecond);
+    CHECK(tracker.findSession("claude-fb-1")->pendingCount == 2);
+    CHECK(!tracker.disconnectPendingHook("claude-fb-1", "hook-req-nonexistent", kNow + 42));
+    CHECK(tracker.disconnectPendingHook("claude-fb-1", *tokFirst, kNow + 42));
+    auto afterFirstDisc = tracker.findSession("claude-fb-1");
+    CHECK(afterFirstDisc.has_value() && afterFirstDisc->hookWaiting && afterFirstDisc->pendingToken == *tokSecond);
+    CHECK(afterFirstDisc->currentTool == "Read");
+    CHECK(tracker.disconnectPendingHook("claude-fb-1", *tokSecond, kNow + 43));
     auto afterDisc = tracker.findSession("claude-fb-1");
     CHECK(afterDisc.has_value() && !afterDisc->hookWaiting && afterDisc->status == SessionStatus::Running);
 }
@@ -461,17 +474,17 @@ void testPreToolUseAskUserQuestionAndDirtyPayloads() {
     cfg.allowApproval = true;
     tracker.setConfig(cfg);
 
-    // 1. PreToolUse 携带 AskUserQuestion 多选项（超过 6 项自动安全截断至 6 项）
+    // 1. PreToolUse 携带 AskUserQuestion 多选项（wire 层完整保留全部 7 项原文与原始 tool_input）
     const std::string preToolAsk =
         R"({"hook_event_name":"PreToolUse","session_id":"ask-1","tool_name":"AskUserQuestion","cwd":"C:/work/DotIsle",)"
-        R"("tool_input":{"questions":[{"header":"构建目标","question":"请选择本次发布构建配置？","options":[)"
+        R"("tool_input":{"questions":[{"header":"构建目标","question":"请选择本次发布构建配置？","multiSelect":false,"options":[)"
         R"({"label":"Release x64","description":"正式优化版本"},)"
         R"({"label":"Debug ASan","description":"内存检测版本"},)"
         R"({"label":"RelWithDebInfo","description":"带符号发布"},)"
         R"({"label":"MinSizeRel","description":"最小体积"},)"
         R"({"label":"Profile","description":"性能采样"},)"
         R"({"label":"Canary","description":"灰度通道"},)"
-        R"({"label":"OverflowOption","description":"超出上限应忽略"}]}]}})";
+        R"({"label":"Nightly","description":"每日构建"}]}]}})";
 
     auto tokAsk = tracker.ingestHookPayload(preToolAsk, kNow);
     CHECK(tokAsk.has_value());
@@ -482,14 +495,24 @@ void testPreToolUseAskUserQuestionAndDirtyPayloads() {
     CHECK(askSess->hookEventName == "PreToolUse");
     CHECK(askSess->questionHeader == "构建目标");
     CHECK(askSess->questionText == "请选择本次发布构建配置？");
-    CHECK(askSess->options.size() == hooks::kMaxQuestionOptions);
+    CHECK(askSess->options.size() == 7);
     CHECK(askSess->options[0].label == "Release x64");
+    CHECK(askSess->options[6].label == "Nightly");
 
-    // 校验 PreToolUse 通道标准决策 JSON 格式
+    // 校验 PreToolUse 通道标准决策 JSON：updatedInput 必须同时保留原始 questions 与 answers
     const std::string decision = buildHookDecisionJson(*askSess, "reply", "Release x64");
-    CHECK(decision.find("\"hookEventName\":\"PreToolUse\"") != std::string::npos);
-    CHECK(decision.find("\"permissionDecision\":\"allow\"") != std::string::npos);
-    CHECK(decision.find("\"updatedInput\":{\"answers\":{\"请选择本次发布构建配置？\":\"Release x64\"}}") != std::string::npos);
+    auto parsedDec = hooks::parseJson(decision);
+    CHECK(parsedDec.has_value());
+    const auto* hso = parsedDec->get("hookSpecificOutput");
+    CHECK(hso != nullptr);
+    CHECK(hso->str("hookEventName") == std::optional<std::string>("PreToolUse"));
+    CHECK(hso->str("permissionDecision") == std::optional<std::string>("allow"));
+    const auto* upd = hso->get("updatedInput");
+    CHECK(upd != nullptr);
+    const auto* updQuestions = upd->get("questions");
+    CHECK(updQuestions != nullptr && updQuestions->type == hooks::JsonNode::Type::Array && updQuestions->arrVal.size() == 1);
+    const auto* updAnswers = upd->get("answers");
+    CHECK(updAnswers != nullptr && updAnswers->str("请选择本次发布构建配置？") == std::optional<std::string>("Release x64"));
 
     // 取消选择应安全回退 "{}" 并关闭提问卡片
     CHECK(buildHookDecisionJson(*askSess, "cancel", "") == "{}");
@@ -505,27 +528,17 @@ void testPreToolUseAskUserQuestionAndDirtyPayloads() {
     auto afterNormal = tracker.findSession("claude-ask-1");
     CHECK(afterNormal.has_value() && !afterNormal->hookWaiting && afterNormal->status == SessionStatus::ToolUse);
 
-    // 3. 超长 UTF-8 中文文本安全截断（不得破坏 UTF-8 字节边界）
+    // 3. 超长 UTF-8 中文文本安全截断（不得破坏 UTF-8 字节边界，且过滤非法原始字节）
     std::string longZh;
     for (int i = 0; i < 150; ++i) longZh += "中文测试";
     std::string truncated = hooks::truncateUtf8Safe(longZh, 64);
     CHECK(truncated.size() <= 64);
     CHECK(truncated.ends_with("..."));
-    // 验证截断结果合法 UTF-8（首字节与续字节匹配）
-    for (size_t i = 0; i < truncated.size();) {
-        unsigned char c = static_cast<unsigned char>(truncated[i]);
-        size_t len = 1;
-        if ((c & 0x80u) == 0x00u) len = 1;
-        else if ((c & 0xE0u) == 0xC0u) len = 2;
-        else if ((c & 0xF0u) == 0xE0u) len = 3;
-        else if ((c & 0xF8u) == 0xF0u) len = 4;
-        else CHECK(false);
-        CHECK(i + len <= truncated.size());
-        for (size_t j = 1; j < len; ++j) {
-            CHECK((static_cast<unsigned char>(truncated[i + j]) & 0xC0u) == 0x80u);
-        }
-        i += len;
-    }
+    CHECK(hooks::isValidUtf8(truncated));
+    std::string withInvalidRaw = std::string("ok") + std::string("\xff\xfe", 2) + "end";
+    std::string cleaned = hooks::truncateUtf8Safe(withInvalidRaw, 64);
+    CHECK(cleaned == "okend");
+    CHECK(hooks::isValidUtf8(cleaned));
 
     // 4. 恶意畸形 JSON / 过深嵌套 / 非法字段类型：安全拒绝且不破坏现有活跃会话
     std::string deepJson(40, '{');
@@ -650,6 +663,240 @@ void testTenMinuteStaleRunningDegradationNoFakeTimestamps() {
     CHECK(fsSess.lastActivitySec == kStart);
 }
 
+void testAskUserQuestionFullPayloadMultiQuestionMultiSelectAndLongText() {
+    constexpr int64_t kNow = 1797795000LL;
+    AiSessionTracker tracker;
+    Config cfg;
+    cfg.enabled = true;
+    cfg.allowApproval = true;
+    tracker.setConfig(cfg);
+
+    // 1. 300 字符长问题 + 100 字节长选项标签 + emoji 代理对：wire 层绝不截断且 answers 键值完全等于原文
+    std::string longQuestion = "Deploy target ";
+    for (int i = 0; i < 30; ++i) longQuestion += "0123456789"; // > 300 chars
+    std::string longLabel = "Option_";
+    for (int i = 0; i < 12; ++i) longLabel += "abcdefghij"; // > 120 bytes
+    std::string longPayload =
+        std::string(R"({"hook_event_name":"PreToolUse","session_id":"long-q","tool_name":"AskUserQuestion","tool_input":{"questions":[{"header":"H","question":")") +
+        longQuestion + R"( \ud83d\ude00","multiSelect":false,"options":[{"label":")" + longLabel + R"("},{"label":"Short"}]}],"extraField":"keep-me"}})";
+
+    auto tokLong = tracker.ingestHookPayload(longPayload, kNow);
+    CHECK(tokLong.has_value());
+    auto sLong = tracker.findSession("claude-long-q");
+    CHECK(sLong.has_value() && sLong->promptKind == PromptKind::Question);
+    const std::string expectedEmojiUtf8 = "\xf0\x9f\x98\x80";
+    const std::string expectedQuestion = longQuestion + " " + expectedEmojiUtf8;
+    CHECK(sLong->questionText == expectedQuestion);
+    CHECK(sLong->options.size() == 2);
+    CHECK(sLong->options[0].label == longLabel);
+
+    const std::string longDec = buildHookDecisionJson(*sLong, "reply", longLabel);
+    auto parsedLongDec = hooks::parseJson(longDec);
+    CHECK(parsedLongDec.has_value());
+    const auto* upd = parsedLongDec->get("hookSpecificOutput")->get("updatedInput");
+    CHECK(upd != nullptr);
+    CHECK(upd->str("extraField") == std::optional<std::string>("keep-me"));
+    CHECK(upd->get("questions") != nullptr && upd->get("questions")->arrVal.size() == 1);
+    CHECK(upd->get("answers")->str(expectedQuestion) == std::optional<std::string>(longLabel));
+
+    // 2. 多题 + multiSelect：单字符串半答案绝不 allow（必须返回 "{}" 交还终端）；完整 JSON 映射才 allow 且保留全部 questions
+    const std::string multiQPayload =
+        R"({"hook_event_name":"PreToolUse","session_id":"multi-q","tool_name":"AskUserQuestion","tool_input":{"questions":[)"
+        R"({"header":"Q1","question":"Pick targets?","multiSelect":true,"options":[{"label":"Win64"},{"label":"Linux"}]},)"
+        R"({"header":"Q2","question":"Run tests?","multiSelect":false,"options":[{"label":"Yes"},{"label":"No"}]}]}})";
+    auto tokMulti = tracker.ingestHookPayload(multiQPayload, kNow + 1);
+    CHECK(tokMulti.has_value());
+    auto sMulti = tracker.findSession("claude-multi-q");
+    CHECK(sMulti.has_value() && sMulti->questions.size() == 2);
+    CHECK(sMulti->questions[0].multiSelect);
+    CHECK(!sMulti->questions[1].multiSelect);
+
+    // 单字符串或缺少第二题 -> 安全交还 "{}"
+    CHECK(buildHookDecisionJson(*sMulti, "reply", "Win64") == "{}");
+    CHECK(buildHookDecisionJson(*sMulti, "reply", R"({"Pick targets?":"Win64, Linux"})") == "{}");
+
+    // 提供全部两题答案映射 -> allow 且 updatedInput 包含全部 2 道原问题与完整 answers
+    const std::string fullMultiDec =
+        buildHookDecisionJson(*sMulti, "reply", R"({"Pick targets?":"Win64, Linux","Run tests?":"Yes"})");
+    auto parsedMulti = hooks::parseJson(fullMultiDec);
+    CHECK(parsedMulti.has_value());
+    const auto* mhso = parsedMulti->get("hookSpecificOutput");
+    CHECK(mhso->str("permissionDecision") == std::optional<std::string>("allow"));
+    const auto* mupd = mhso->get("updatedInput");
+    CHECK(mupd->get("questions")->arrVal.size() == 2);
+    CHECK(mupd->get("answers")->str("Pick targets?") == std::optional<std::string>("Win64, Linux"));
+    CHECK(mupd->get("answers")->str("Run tests?") == std::optional<std::string>("Yes"));
+}
+
+void testUnrelatedEventsSubagentIsolationAndParallelPendingQueue() {
+    constexpr int64_t kNow = 1797795000LL;
+    AiSessionTracker tracker;
+    Config cfg;
+    cfg.enabled = true;
+    cfg.allowApproval = true;
+    tracker.setConfig(cfg);
+
+    // 1. 挂起 Bash(tu-bash-1) 审批
+    auto tokBash = tracker.ingestHookPayload(
+        R"({"hook_event_name":"PermissionRequest","session_id":"iso-1","tool_name":"Bash","tool_use_id":"tu-bash-1","tool_input":{"command":"ctest"}})",
+        kNow);
+    CHECK(tokBash.has_value());
+
+    // 2. 收到无关工具 Read(tu-unrelated) 的 PostToolUse -> 绝不消解 Bash 审批
+    tracker.ingestHookPayload(
+        R"({"hook_event_name":"PostToolUse","session_id":"iso-1","tool_name":"Read","tool_use_id":"tu-unrelated"})",
+        kNow + 1);
+    auto sAfterUnrelated = tracker.findSession("claude-iso-1");
+    CHECK(sAfterUnrelated.has_value() && sAfterUnrelated->hookWaiting);
+    CHECK(sAfterUnrelated->pendingToken == *tokBash);
+    CHECK(sAfterUnrelated->currentTool == "Bash");
+
+    // 3. 收到带 agent_id 的子代理 PostToolUse / SubagentStop -> 绝不消解主会话挂起审批
+    tracker.ingestHookPayload(
+        R"({"hook_event_name":"PostToolUse","session_id":"iso-1","agent_id":"subagent-42","tool_name":"Bash","tool_use_id":"tu-bash-1"})",
+        kNow + 2);
+    tracker.ingestHookPayload(
+        R"({"hook_event_name":"SubagentStop","session_id":"iso-1","agent_id":"subagent-42"})",
+        kNow + 3);
+    auto sAfterSub = tracker.findSession("claude-iso-1");
+    CHECK(sAfterSub.has_value() && sAfterSub->hookWaiting);
+    CHECK(sAfterSub->pendingToken == *tokBash);
+
+    // 4. 并行工具调用：同一会话挂起第二个 Read(tu-read-2) -> 两者均保留在队列中不覆盖丢失
+    auto tokRead = tracker.ingestHookPayload(
+        R"({"hook_event_name":"PermissionRequest","session_id":"iso-1","tool_name":"Read","tool_use_id":"tu-read-2","tool_input":{"file_path":"foo.txt"}})",
+        kNow + 4);
+    CHECK(tokRead.has_value() && *tokRead != *tokBash);
+    auto sDual = tracker.findSession("claude-iso-1");
+    CHECK(sDual.has_value() && sDual->hookWaiting && sDual->pendingCount == 2);
+    CHECK(sDual->pendingToken == *tokBash);
+
+    // 批准第一个 Bash(tokBash) -> 队列自动推进到第二个 Read(tokRead)
+    auto r1 = tracker.respond("claude-iso-1", "approve", "", kNow + 5, *tokBash);
+    CHECK(r1.ok);
+    auto sAfterFirst = tracker.findSession("claude-iso-1");
+    CHECK(sAfterFirst.has_value() && sAfterFirst->hookWaiting && sAfterFirst->pendingCount == 1);
+    CHECK(sAfterFirst->pendingToken == *tokRead);
+    CHECK(sAfterFirst->currentTool == "Read");
+
+    // 精确匹配的 PostToolUse(tu-read-2) -> 消解 Read 审批
+    tracker.ingestHookPayload(
+        R"({"hook_event_name":"PostToolUse","session_id":"iso-1","tool_name":"Read","tool_use_id":"tu-read-2"})",
+        kNow + 6);
+    auto sCleared = tracker.findSession("claude-iso-1");
+    CHECK(sCleared.has_value() && !sCleared->hookWaiting && sCleared->pendingCount == 0);
+    CHECK(sCleared->status == SessionStatus::Running);
+}
+
+void testRespondToctouRaceAndAllowApprovalDisabled() {
+    constexpr int64_t kNow = 1797795000LL;
+    AiSessionTracker tracker;
+    Config cfg;
+    cfg.enabled = true;
+    cfg.allowApproval = true;
+    tracker.setConfig(cfg);
+
+    // 1. TOCTOU 竞争测试：在 respond 回调执行期间，旧 Bash 审批被消解且新 Read(new-unseen.txt) 挂起
+    //    放行后旧 respond 必须返回冲突（ok=false），绝不能把旧 Bash 的 approve 发给新 Read！
+    auto tokOldBash = tracker.ingestHookPayload(
+        R"({"hook_event_name":"PermissionRequest","session_id":"race-1","tool_name":"Bash","tool_use_id":"tu-old","tool_input":{"command":"ls"}})",
+        kNow);
+    CHECK(tokOldBash.has_value());
+
+    std::optional<std::string> tokNewRead;
+    tracker.setApprovalCallback([&](const AiSession& s, const std::string&, const std::string&) {
+        CHECK(s.currentTool == "Bash");
+        // 模拟回调阻塞期间：旧 Bash 在终端结束，同时新的未见过的 Read 到达
+        tracker.ingestHookPayload(
+            R"({"hook_event_name":"PostToolUse","session_id":"race-1","tool_name":"Bash","tool_use_id":"tu-old"})",
+            kNow + 1);
+        tokNewRead = tracker.ingestHookPayload(
+            R"({"hook_event_name":"PermissionRequest","session_id":"race-1","tool_name":"Read","tool_use_id":"tu-new","tool_input":{"file_path":"new-unseen.txt"}})",
+            kNow + 2);
+        return true;
+    });
+
+    auto raceRes = tracker.respond("claude-race-1", "approve", "", kNow + 3);
+    CHECK(!raceRes.ok);
+    CHECK(tokNewRead.has_value());
+    // 新的 Read 挂起必须完好无损，绝未被旧批准消费！
+    auto sStillWaiting = tracker.findSession("claude-race-1");
+    CHECK(sStillWaiting.has_value() && sStillWaiting->hookWaiting);
+    CHECK(sStillWaiting->pendingToken == *tokNewRead);
+    CHECK(sStillWaiting->currentTool == "Read");
+    tracker.setApprovalCallback({});
+
+    // 2. allowApproval=false：禁用审批后，阻塞式 PermissionRequest 与 PreToolUse AskUserQuestion 立即返回 "{}" 且不建挂起
+    cfg.allowApproval = false;
+    tracker.setConfig(cfg);
+    // 切换 allowApproval=false 后已有挂起也应立即释放
+    auto afterDisable = tracker.findSession("claude-race-1");
+    CHECK(afterDisable.has_value() && !afterDisable->hookWaiting);
+
+    std::string reply1;
+    auto tokBlocked1 = tracker.ingestHookPayload(
+        R"({"hook_event_name":"PermissionRequest","session_id":"no-appr","tool_name":"Bash","tool_input":{"command":"echo hi"}})",
+        kNow + 10, &reply1);
+    CHECK(!tokBlocked1.has_value());
+    CHECK(reply1 == "{}");
+
+    std::string reply2;
+    auto tokBlocked2 = tracker.ingestHookPayload(
+        R"({"hook_event_name":"PreToolUse","session_id":"no-appr","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Q?","options":[{"label":"A"}]}]}})",
+        kNow + 11, &reply2);
+    CHECK(!tokBlocked2.has_value());
+    CHECK(reply2 == "{}");
+    auto sNoAppr = tracker.findSession("claude-no-appr");
+    CHECK(sNoAppr.has_value() && !sNoAppr->hookWaiting);
+}
+
+void testPayloadTimestampsNeverCorruptActivityAndJsonParserSecurity() {
+    constexpr int64_t kNow = 1797795000LL;
+    AiSessionTracker tracker;
+    Config cfg;
+    cfg.enabled = true;
+    cfg.allowApproval = true;
+    tracker.setConfig(cfg);
+    tracker.setProcessProbe([]() { return std::vector<RunningProcess>{}; });
+
+    // 1. 载荷携带 2021 过去时间戳与 2030 未来时间戳 -> 内部 lastActivitySec 始终采用单调真实 nowSec，poll 绝不误删活跃会话
+    tracker.ingestHookPayload(
+        R"({"hook_event_name":"PostToolUse","session_id":"ts-past","tool_name":"Read","timestamp":"2021-01-01T00:00:00Z"})",
+        kNow);
+    tracker.ingestHookPayload(
+        R"({"hook_event_name":"PostToolUse","session_id":"ts-future","tool_name":"Read","timestamp":"2030-01-01T00:00:00Z"})",
+        kNow);
+    tracker.poll(kNow + 5);
+    auto sPast = tracker.findSession("claude-ts-past");
+    auto sFuture = tracker.findSession("claude-ts-future");
+    CHECK(sPast.has_value() && sPast->lastActivitySec == kNow);
+    CHECK(sFuture.has_value() && sFuture->lastActivitySec == kNow);
+
+    // 2. UTF-16 代理对正确解码为 4 字节 UTF-8；孤立代理与非法原始字节（\xff\xfe）严格拒绝
+    auto emojiNode = hooks::parseJson(R"({"emoji":"\ud83d\ude00"})");
+    CHECK(emojiNode.has_value());
+    const std::string expectedEmoji = "\xf0\x9f\x98\x80";
+    CHECK(emojiNode->str("emoji") == std::optional<std::string>(expectedEmoji));
+    CHECK(hooks::isValidUtf8(*emojiNode->str("emoji")));
+
+    CHECK(!hooks::parseJson(R"({"bad":"\ud83d"})").has_value());        // lone high surrogate
+    CHECK(!hooks::parseJson(R"({"bad":"\ude00"})").has_value());        // lone low surrogate
+    CHECK(!hooks::parseJson(R"({"bad":"\ud83dabc"})").has_value());     // high surrogate followed by non-surrogate
+    std::string rawInvalid = std::string(R"({"bad":")") + std::string("\xff\xfe", 2) + "\"}";
+    CHECK(!hooks::parseJson(rawInvalid).has_value());
+
+    // 3. 内存放大 DoS 防护：2MB 内含 1,000,000 个标量元素的数组必须在配额处立即拒绝，不产生内存爆炸
+    std::string giantArray;
+    giantArray.reserve(2000100);
+    giantArray.push_back('[');
+    for (int i = 0; i < 1000000; ++i) {
+        if (i > 0) giantArray.push_back(',');
+        giantArray.push_back('0');
+    }
+    giantArray.push_back(']');
+    CHECK(!hooks::parseJson(giantArray).has_value());
+}
+
 } // namespace
 
 int main() {
@@ -665,10 +912,14 @@ int main() {
     testPreToolUseAskUserQuestionAndDirtyPayloads();
     testContextCompactionHooks();
     testTenMinuteStaleRunningDegradationNoFakeTimestamps();
+    testAskUserQuestionFullPayloadMultiQuestionMultiSelectAndLongText();
+    testUnrelatedEventsSubagentIsolationAndParallelPendingQueue();
+    testRespondToctouRaceAndAllowApprovalDisabled();
+    testPayloadTimestampsNeverCorruptActivityAndJsonParserSecurity();
 #ifdef _WIN32
-    // 13. DotIsle 原生 AI 会话钩子协议 & Windows 命名管道实时双向问答/异步消解/断管 E2E 测试
+    // 17. DotIsle 原生 AI 会话钩子协议 & Windows 命名管道实时双向问答/异步消解/断管/静默停机安全 E2E 测试
     {
-        // 13.1 协议生成断言
+        // 17.1 协议生成断言
         AiSession claudeQ;
         claudeQ.agent = AgentKind::Claude;
         claudeQ.promptKind = PromptKind::Question;
@@ -676,7 +927,7 @@ int main() {
         auto qJson = buildHookDecisionJson(claudeQ, "reply", "Zustand");
         CHECK(qJson.find("\"hookEventName\":\"PermissionRequest\"") != std::string::npos);
         CHECK(qJson.find("\"behavior\":\"allow\"") != std::string::npos);
-        CHECK(qJson.find("\"updatedInput\":{\"answers\":{\"Which state library?\":\"Zustand\"}}") != std::string::npos);
+        CHECK(qJson.find("\"answers\":{\"Which state library?\":\"Zustand\"}") != std::string::npos);
 
         AiSession agyPerm;
         agyPerm.agent = AgentKind::Antigravity;
@@ -684,7 +935,7 @@ int main() {
         auto agyJson = buildHookDecisionJson(agyPerm, "reject", "unsafe");
         CHECK(agyJson == "{\"decision\":\"deny\",\"reason\":\"unsafe\"}");
 
-        // 13.2 真实 Windows Named Pipe 阻塞式 AskUserQuestion（含 PermissionRequest 与 PreToolUse）双向回环
+        // 17.2 真实 Windows Named Pipe 阻塞式 AskUserQuestion（含 PermissionRequest 与 PreToolUse）双向回环
         AiSessionTracker hookTracker;
         Config hcfg;
         hcfg.enabled = true;
@@ -743,9 +994,13 @@ int main() {
         auto r = hookTracker.respond("claude-s-qa-1", "reply", "Zustand");
         CHECK(r.ok);
         clientThread.join();
-        CHECK(clientReceived.find("\"answers\":{\"仪表盘应该用哪个状态管理库?\":\"Zustand\"}") != std::string::npos);
+        auto parsedClient = hooks::parseJson(clientReceived);
+        CHECK(parsedClient.has_value());
+        const auto* cUpd = parsedClient->get("hookSpecificOutput")->get("decision")->get("updatedInput");
+        CHECK(cUpd != nullptr && cUpd->get("questions") != nullptr && cUpd->get("questions")->arrVal.size() == 1);
+        CHECK(cUpd->get("answers")->str("仪表盘应该用哪个状态管理库?") == std::optional<std::string>("Zustand"));
 
-        // 13.3 真实 Named Pipe：PreToolUse AskUserQuestion 点选回传标准 PreToolUse 决策
+        // 17.3 真实 Named Pipe：PreToolUse AskUserQuestion 点选回传标准 PreToolUse 决策（含原始 questions）
         std::string preToolReceived;
         std::thread preToolClient([&] {
             HANDLE p = connectPipe();
@@ -772,17 +1027,21 @@ int main() {
         CHECK(activePreQ.has_value() && activePreQ->hookEventName == "PreToolUse");
         CHECK(hookTracker.respond("claude-s-qa-2", "reply", "Beta").ok);
         preToolClient.join();
-        CHECK(preToolReceived.find("\"hookEventName\":\"PreToolUse\"") != std::string::npos);
-        CHECK(preToolReceived.find("\"answers\":{\"选择测试通道?\":\"Beta\"}") != std::string::npos);
+        auto parsedPre = hooks::parseJson(preToolReceived);
+        CHECK(parsedPre.has_value());
+        const auto* pHso = parsedPre->get("hookSpecificOutput");
+        CHECK(pHso->str("hookEventName") == std::optional<std::string>("PreToolUse"));
+        CHECK(pHso->get("updatedInput")->get("questions")->arrVal.size() == 1);
+        CHECK(pHso->get("updatedInput")->get("answers")->str("选择测试通道?") == std::optional<std::string>("Beta"));
 
-        // 13.4 真实 Named Pipe：终端确认后收到异步 PostToolUse，立即唤醒挂起管道返回 "{}" 并关闭审批卡
+        // 17.4 真实 Named Pipe：终端确认后收到精确匹配 PostToolUse，立即唤醒挂起管道返回 "{}" 并关闭审批卡
         std::string dismissedReceived;
         std::thread blockedPermClient([&] {
             HANDLE p = connectPipe();
             if (p == INVALID_HANDLE_VALUE) return;
             const std::string payload =
                 "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s-sync-pipe\",\"tool_name\":\"Bash\","
-                "\"tool_input\":{\"command\":\"ctest\"}}\n";
+                "\"tool_use_id\":\"tu-pipe-1\",\"tool_input\":{\"command\":\"ctest\"}}\n";
             DWORD written = 0;
             WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
             char buf[1024]{};
@@ -799,12 +1058,12 @@ int main() {
             else Sleep(20);
         }
         CHECK(waitingSync);
-        // 通过第二条管道发送异步 PostToolUse
+        // 通过第二条管道发送匹配的异步 PostToolUse
         {
             HANDLE p2 = connectPipe();
             CHECK(p2 != INVALID_HANDLE_VALUE);
             const std::string postPayload =
-                "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s-sync-pipe\",\"tool_name\":\"Bash\"}\n";
+                "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s-sync-pipe\",\"tool_name\":\"Bash\",\"tool_use_id\":\"tu-pipe-1\"}\n";
             DWORD written = 0;
             WriteFile(p2, postPayload.data(), static_cast<DWORD>(postPayload.size()), &written, nullptr);
             char buf[256]{};
@@ -817,7 +1076,7 @@ int main() {
         auto afterSync = hookTracker.findSession("claude-s-sync-pipe");
         CHECK(afterSync.has_value() && !afterSync->hookWaiting && afterSync->status == SessionStatus::Running);
 
-        // 13.5 真实 Named Pipe：客户端提前断管 -> 服务端主动感知并清除僵尸审批卡
+        // 17.5 真实 Named Pipe：客户端提前断管 -> 服务端主动感知并清除僵尸审批卡
         {
             HANDLE p3 = connectPipe();
             CHECK(p3 != INVALID_HANDLE_VALUE);
@@ -843,10 +1102,27 @@ int main() {
         }
         CHECK(clearedAfterDrop);
 
+        // 17.6 真实 Named Pipe：静默不发数据/不读响应客户端 -> stopHookServer 必须快速返回且 stop 后不再触发任何回调
+        HANDLE silentPipe = connectPipe();
+        CHECK(silentPipe != INVALID_HANDLE_VALUE);
+        Sleep(50);
+        auto stopStart = std::chrono::steady_clock::now();
         hookTracker.stopHookServer();
+        auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - stopStart)
+                          .count();
+        CHECK(stopMs < 1500);
+        const int countAfterStop = changedCount.load(std::memory_order_acquire);
+        const std::string lateFrame =
+            "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"late-1\",\"tool_name\":\"Bash\"}\n";
+        DWORD lateWritten = 0;
+        WriteFile(silentPipe, lateFrame.data(), static_cast<DWORD>(lateFrame.size()), &lateWritten, nullptr);
+        CloseHandle(silentPipe);
+        Sleep(50);
+        CHECK(changedCount.load(std::memory_order_acquire) == countAfterStop);
     }
 #endif
 
-    std::printf("ai_session_test: ALL 13 TEST GROUPS PASSED\n");
+    std::printf("ai_session_test: ALL 17 TEST GROUPS PASSED\n");
     return 0;
 }

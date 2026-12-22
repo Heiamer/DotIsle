@@ -47,6 +47,15 @@ struct QuestionOption {
     bool operator==(const QuestionOption&) const = default;
 };
 
+struct AskQuestionItem {
+    std::string header;
+    std::string question;
+    bool multiSelect = false;
+    std::vector<QuestionOption> options;
+
+    bool operator==(const AskQuestionItem&) const = default;
+};
+
 struct RunningProcess {
     uint32_t pid = 0;
     uint32_t parentPid = 0;
@@ -71,8 +80,12 @@ struct AiSession {
     std::string questionHeader;
     std::string questionText;
     std::vector<QuestionOption> options;
+    std::vector<AskQuestionItem> questions;
+    std::string rawToolInputJson;
     bool hookWaiting = false;
     std::string hookEventName;
+    std::string pendingToken;
+    size_t pendingCount = 0;
     std::filesystem::path sessionFile;
     std::filesystem::path responseFile;
     uint32_t pid = 0;
@@ -197,7 +210,12 @@ public:
     std::optional<AiSession> findSession(std::string_view sessionId) const;
 
     /// Executes an interactive approval action ("approve" | "reject" | "reply" | "handoff" | "cancel") for an active session.
-    ApprovalResult respond(std::string_view sessionId, std::string_view action, std::string_view reply = {}, int64_t nowSec = 0);
+    /// When expectedToken is provided (or captured from the active hook request), only the matching pending request is consumed.
+    ApprovalResult respond(std::string_view sessionId,
+                           std::string_view action,
+                           std::string_view reply = {},
+                           int64_t nowSec = 0,
+                           std::string_view expectedToken = {});
 
     /// Brings the terminal/IDE window hosting the agent back to the foreground.
     FocusResult focusWindow(std::string_view sessionId);
@@ -220,6 +238,9 @@ private:
     struct PendingHookRequest {
         std::string token;
         std::string sessionId;
+        std::string toolUseId;
+        std::string toolName;
+        std::string inputSummary;
         AiSession session;
         int64_t createdAtSec = 0;
         bool decided = false;
@@ -228,8 +249,19 @@ private:
         std::mutex mtx;
     };
 
-    void handleHookClient(void* pipeHandle);
+    struct HookClientSlot {
+        uint64_t id = 0;
+        uint64_t generation = 0;
+        void* pipe = nullptr;
+        std::atomic<bool> done{false};
+        std::thread thread;
+    };
+
+    void handleHookClient(HookClientSlot* slot);
     std::string allocateHookTokenLocked();
+    void syncSessionFromPendingQueueLocked(AiSession& sess, const std::string& sid);
+    void wakePendingRequests(std::vector<std::shared_ptr<PendingHookRequest>>& reqs, std::string_view responseJson = "{}");
+    void reapFinishedHookClientsLocked();
 
     std::mutex bgMutex_;
     std::condition_variable_any bgCv_;
@@ -239,10 +271,14 @@ private:
     std::wstring hookPipeName_;
     std::function<void()> hookOnChanged_;
     std::atomic<bool> hookStop_{false};
-    std::atomic<int> activeHookClients_{0};
+    std::atomic<uint64_t> hookGeneration_{0};
+    void* hookStopEvent_ = nullptr;
     uint64_t nextHookToken_ = 0;
+    uint64_t nextHookClientId_ = 0;
     std::thread hookAcceptThread_;
-    std::unordered_map<std::string, std::shared_ptr<PendingHookRequest>> pendingHooks_;
+    std::mutex hookClientsMtx_;
+    std::vector<std::unique_ptr<HookClientSlot>> hookClients_;
+    std::unordered_map<std::string, std::vector<std::shared_ptr<PendingHookRequest>>> pendingHooks_;
     std::unordered_map<std::string, AiSession> hookSessions_;
 };
 

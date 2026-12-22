@@ -45,7 +45,7 @@ func TestLoadAiSettingsCompatThreeStates(t *testing.T) {
 	}
 
 	// 3. Full new config with clamping
-	modern := `{"AiSessionMonitor":{"enabled":true,"claude":true,"codex":false,"gemini":true,"activeWindowSec":99999,"allowApproval":true,"jumpToWindow":false}}`
+	modern := `{"AiSessionMonitor":{"enabled":true,"claude":true,"codex":false,"gemini":true,"activeWindowSec":99999,"staleThresholdSec":10,"staleRetentionSec":99999,"approvalTimeoutSec":1,"allowApproval":true,"jumpToWindow":false}}`
 	if err := os.WriteFile(path, []byte(modern), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,9 @@ func TestLoadAiSettingsCompatThreeStates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("modern load error: %v", err)
 	}
-	if loaded.State != "loaded" || !loaded.AiSession.Enabled || loaded.AiSession.Codex || loaded.AiSession.JumpToWindow || loaded.AiSession.ActiveWindowSec != 3600 {
+	if loaded.State != "loaded" || !loaded.AiSession.Enabled || loaded.AiSession.Codex || loaded.AiSession.JumpToWindow ||
+		loaded.AiSession.ActiveWindowSec != 3600 || loaded.AiSession.StaleThresholdSec != 30 ||
+		loaded.AiSession.StaleRetentionSec != 7200 || loaded.AiSession.ApprovalTimeoutSec != 5 {
 		t.Fatalf("unexpected modern loaded config: %+v", loaded.AiSession)
 	}
 
