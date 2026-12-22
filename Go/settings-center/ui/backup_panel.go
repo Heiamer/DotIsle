@@ -70,7 +70,7 @@ func (a *App) backupSettingsSection(c *ui.Context, p *Palette, x, y, w float32) 
 	rowY := cursor + 14
 	label60(c, "包含剪贴板历史及图片", x+20, rowY+2, 14, t.text, 600, w-120).Clip()
 	label60(c, "开启后导出包将安全打包剪贴板文本与关联图片（自动校验格式、体积并拦截路径穿越）", x+20, rowY+24, 12, t.secondary, 400, w-120).Clip()
-	Switch(c, p, "包含剪贴板历史及图片", x+w-64, rowY+12, a.backup.includeClipboard, func() {
+	Switch(c, p, "切换包含剪贴板历史及图片", x+w-64, rowY+12, a.backup.includeClipboard, func() {
 		a.backup.includeClipboard = !a.backup.includeClipboard
 		a.Refresh()
 	})

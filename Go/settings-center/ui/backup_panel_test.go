@@ -29,9 +29,9 @@ func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
 		if a.backup.confirmResetOpen {
-			a.factoryResetDialog(c, 960, 720)
+			a.factoryResetDialog(c, 960, 900)
 		}
-	}, 960, 720)
+	}, 960, 900)
 	tt.Frame()
 
 	for _, want := range []string{"配置备份与恢复", "包含剪贴板历史及图片", "导出配置备份", "导入配置备份", "恢复出厂设置"} {
@@ -65,11 +65,13 @@ func TestBackupPanelRenderAndTwoStepResetConfirm(t *testing.T) {
 	if payload, ok := sent[0].value.(map[string]any); !ok || payload["confirmed"] != true {
 		t.Fatalf("expected confirmed=true payload, got: %+v", sent[0].value)
 	}
+	tt.Frame()
 
 	// 4. 切换「包含剪贴板历史及图片」开关后导出必须携带 includeClipboard=true
-	if err := tt.Click("包含剪贴板历史及图片"); err != nil {
-		t.Fatalf("failed to toggle 包含剪贴板历史及图片: %v", err)
+	if err := tt.Click("切换包含剪贴板历史及图片"); err != nil {
+		t.Fatalf("failed to toggle 切换包含剪贴板历史及图片: %v", err)
 	}
+	tt.Frame()
 	if !a.backup.includeClipboard {
 		t.Fatal("expected includeClipboard == true after clicking switch")
 	}
