@@ -117,7 +117,8 @@ bool shouldSuppressTaskbar(
     HMONITOR monitor,
     const std::optional<TaskbarProbe>& probe,
     HWND selfWindow,
-    fullscreen::FullscreenGuard* guard = nullptr);
+    fullscreen::FullscreenGuard* guard = nullptr,
+    bool enableFullscreenSuppression = true);
 
 /// 检查窗口是否被任务栏压在更低的 Z-Order 层级。
 bool isBehindTaskbar(HWND win, HWND tbHwnd);

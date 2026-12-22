@@ -1666,12 +1666,16 @@ struct Host {
             if (now>=probe || reset) {
                 HMONITOR islandMon = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
                 auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard);
-                bool full = fsResult.active;
+                const bool full = fsResult.fullscreenDetected;
+                const bool suppressed = fsResult.active;
                 settings.fullscreenTriggerWindow = fsResult.triggerWindow;
                 settings.fullscreenTriggerMonitor = fsResult.triggerMonitor;
-                if (settings.fullscreen.exchange(full)!=full) {
-                    std::fprintf(stderr,"Fullscreen: %d (hwnd=0x%llx, reason=%u)\n",
+                const bool detectedChanged = (settings.fullscreen.exchange(full) != full);
+                const bool suppressedChanged = (settings.fullscreenSuppressed.exchange(suppressed) != suppressed);
+                if (detectedChanged || suppressedChanged) {
+                    std::fprintf(stderr,"Fullscreen: detected=%d suppressed=%d (hwnd=0x%llx, reason=%u)\n",
                         static_cast<int>(full),
+                        static_cast<int>(suppressed),
                         static_cast<unsigned long long>(fsResult.triggerWindow),
                         static_cast<unsigned>(fsResult.reason));
                     settings.send(L"refresh");
@@ -1737,7 +1741,8 @@ struct Host {
                         screen->handle,
                         tbProbe,
                         taskbar.window,
-                        card.hideFullscreen ? &taskbarFullscreenGuard : nullptr);
+                        &taskbarFullscreenGuard,
+                        card.hideFullscreen);
                     tbIdleHidden = !tbPreviewOnly && (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule);
                     bool tbQuiet = tbIdleHidden || (!tbPreviewOnly && media && card.card == Card::music && !card.taskbar.alwaysShow &&
                         card.idleState.phase == idle::Phase::Idle && card.idleState.activeSource == idle::Source::None);
