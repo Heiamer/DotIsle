@@ -429,6 +429,39 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"CustomR5Op2": "accessToken *= \"r5-op-mul\"",
 		"CustomR5Op3": "accessToken <<= \"r5-op-shl\"",
 		"CustomR5Op4": "accessToken %= \"r5-op-mod\"",
+		"CustomR6Metric1": "maxSession=\"s:opaque-r6-m1\"",
+		"CustomR6Metric2": "maxAuth=\"opaque-r6-m2\"",
+		"CustomR6Metric3": "totalSession:\"s:opaque-r6-m3\"",
+		"CustomR6Metric4": "maxActiveSession=\"s:opaque-r6-m4\"",
+		"CustomR6Metric5": "totalUserSession=\"s:opaque-r6-m5\"",
+		"CustomR6Metric6": "tokens=\"opaque-r6-tok-list\"",
+		"CustomR6ProtPayload": "passwordProtected=\"enc:r6-prot-payload\"",
+		"CustomR6Carrier1": "apiKeyDecrypted=r6-dec-1",
+		"CustomR6Carrier2": "secretValueDecrypted=r6-dec-2",
+		"CustomR6Carrier3": "passwordDecrypted=r6-dec-3",
+		"CustomR6Carrier4": "tokenDecrypted=r6-dec-4",
+		"CustomR6Carrier5": "apiKeyDecoded=r6-dec-5",
+		"CustomR6Carrier6": "tokenDecoded=r6-dec-6",
+		"CustomR6Carrier7": "secretValueUnmasked=r6-unm-1",
+		"CustomR6Carrier8": "passwordUnmasked=r6-unm-2",
+		"CustomR6Carrier9": "secretValueSerialized=r6-ser-1",
+		"CustomR6Carrier10": "passwordHashSalted=r6-salt-1",
+		"CustomR6Plural1": "secretValues=r6-plu-1",
+		"CustomR6Plural2": "passwordHashes=r6-plu-2",
+		"CustomR6Plural3": "apiKeyValues=r6-plu-3",
+		"CustomR6Plural4": "tokenValues=r6-plu-4",
+		"CustomR6Code1": "backupCode=r6-code-1",
+		"CustomR6Code2": "backupCodes=r6-code-2",
+		"CustomR6Code3": "resetCode=r6-code-3",
+		"CustomR6Code4": "confirmationCode=r6-code-4",
+		"CustomR6Code5": "inviteCode=r6-code-5",
+		"CustomR6Code6": "activationCode=r6-code-6",
+		"CustomR6Code7": "unlockCode=r6-code-7",
+		"CustomR6Ver1": "accessTokenRelease2=r6-ver-rel2",
+		"CustomR6Ver2": "accessTokenBuild7=r6-ver-bld7",
+		"CustomR6Ver3": "accessTokenV2Beta=r6-ver-v2beta",
+		"CustomR6Ver4": "accessTokenVer2Final=r6-ver-v2fin",
+		"CustomR6Ver5": "accessTokenVersion2Patch1=r6-ver-v2p1",
 		"x-custom-key": "should-be-stripped-by-key-name",
 		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿",
 		"SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
@@ -436,6 +469,8 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
 		"SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"h1234\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
 		"SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100; guestSession=guest; anonAuth=anonymous; emptySession=empty; laxAuth=lax; readySession=ready; openSession=open; sessionTimeout: 3600; maxSessions: 10; authRetries: 3",
+		"SafeRound6DerivedFlags": "passwordProtected=true; passwordProtected=false; passwordEncrypted=true; apiKeyEncrypted=false; secretProtected=yes; secretEncrypted=false; sessionProtected=true; sessionEncrypted=false; tokenEncrypted=true",
+		"SafeRound6MetricsStatus": "maxActiveSession=100; totalActiveSession=200; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom",
 		"SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\""
 	}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
@@ -474,22 +509,27 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c37","text":"accessToken = \u0060a\\\u0060CLIP_BT_ESC_R5\u0060"},
 		{"id":"c38","text":"apiKeyEncrypted=clip-r5-enc; authorizationCode=clip-r5-acode; passcode=clip-r5-pcode"},
 		{"id":"c39","text":"accessToken -= \"clip-r5-minus\"; accessToken <<= \"clip-r5-shl\""},
+		{"id":"c41","text":"maxSession=\"s:opaque-clip-r6-m1\"; maxAuth=\"opaque-clip-r6-m2\"; totalSession:\"s:opaque-clip-r6-m3\""},
+		{"id":"c42","text":"apiKeyDecrypted=clip-r6-dec; secretValueUnmasked=clip-r6-unm; passwordHashSalted=clip-r6-salt"},
+		{"id":"c43","text":"secretValues=clip-r6-plu; backupCodes=clip-r6-bcode; unlockCode=clip-r6-ucode"},
+		{"id":"c44","text":"accessTokenRelease2=clip-r6-rel2; accessTokenV2Beta=clip-r6-v2beta; accessTokenVersion2Patch1=clip-r6-v2p1"},
 		{"id":"c7","text":"Normal safe clipboard text 🎵"},
 		{"id":"c22","text":"key=123; value: \"ok\"; Policy: allow"},
 		{"id":"c23","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"},
 		{"id":"c31","text":"maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\""},
-		{"id":"c40","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"}
+		{"id":"c40","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
+		{"id":"c45","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"}
 	]`), 0o644)
 
 	exp, err := ExportConfigBackup(dir, "", ExportBackupOptions{IncludeClipboard: true})
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
-	if exp.ClipboardEntryCount != 5 {
-		t.Fatalf("expected 5 safe clipboard entries, got %d", exp.ClipboardEntryCount)
+	if exp.ClipboardEntryCount != 6 {
+		t.Fatalf("expected 6 safe clipboard entries, got %d", exp.ClipboardEntryCount)
 	}
-	if exp.StrippedSensitiveCount < 140 {
-		t.Fatalf("expected >= 140 stripped secrets, got %d", exp.StrippedSensitiveCount)
+	if exp.StrippedSensitiveCount < 175 {
+		t.Fatalf("expected >= 175 stripped secrets, got %d", exp.StrippedSensitiveCount)
 	}
 	s := string(exp.JSON)
 	for _, leak := range []string{
@@ -527,6 +567,17 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"r5-voc-16", "r5-voc-17", "r5-voc-18", "r5-voc-19", "r5-voc-20",
 		"r5-voc-21", "r5-voc-22", "r5-voc-23", "r5-voc-24",
 		"r5-op-minus", "r5-op-mul", "r5-op-shl", "r5-op-mod",
+		"opaque-r6-m1", "opaque-r6-m2", "opaque-r6-m3", "opaque-r6-m4", "opaque-r6-m5", "opaque-r6-tok-list",
+		"r6-prot-payload",
+		"r6-dec-1", "r6-dec-2", "r6-dec-3", "r6-dec-4", "r6-dec-5", "r6-dec-6",
+		"r6-unm-1", "r6-unm-2", "r6-ser-1", "r6-salt-1",
+		"r6-plu-1", "r6-plu-2", "r6-plu-3", "r6-plu-4",
+		"r6-code-1", "r6-code-2", "r6-code-3", "r6-code-4", "r6-code-5", "r6-code-6", "r6-code-7",
+		"r6-ver-rel2", "r6-ver-bld7", "r6-ver-v2beta", "r6-ver-v2fin", "r6-ver-v2p1",
+		"opaque-clip-r6-m1", "opaque-clip-r6-m2", "opaque-clip-r6-m3",
+		"clip-r6-dec", "clip-r6-unm", "clip-r6-salt",
+		"clip-r6-plu", "clip-r6-bcode", "clip-r6-ucode",
+		"clip-r6-rel2", "clip-r6-v2beta", "clip-r6-v2p1",
 		"clip-camel-apikey-123", "clip-camel-privkey-222", "clip-camel-userpwd-333",
 		"clip-camel-dbcred-444", "clip-camel-bearer-555", "clip-camel-csrf-666",
 		"clip-passphrase-777", "clip-drv-apikey-hash", "clip-drv-priv-val",
@@ -577,6 +628,22 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"sessionTimeout: 3600",
 		"maxSessions: 10",
 		"authRetries: 3",
+		"passwordProtected=true",
+		"passwordProtected=false",
+		"passwordEncrypted=true",
+		"apiKeyEncrypted=false",
+		"secretProtected=yes",
+		"secretEncrypted=false",
+		"sessionProtected=true",
+		"sessionEncrypted=false",
+		"tokenEncrypted=true",
+		"maxActiveSession=100",
+		"totalActiveSession=200",
+		"totalUserSession=300",
+		"tokens=100",
+		"userSession=valid",
+		"basicAuth=automatic",
+		"proxyAuth=custom",
 		"cred-ref-001",
 		"tokenizer",
 	} {
