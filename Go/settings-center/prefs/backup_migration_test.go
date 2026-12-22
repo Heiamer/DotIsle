@@ -311,6 +311,8 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"MemoEnv": "OPENAI_API_KEY=sk-proj-abc123456789",
 		"CustomColonPwd": "password: ColonHunter2!",
 		"CustomColonApi": "api_key: plain-api-secret-123",
+		"CustomHyphenColon": "x-api-key: sk-xxx",
+		"CustomDotSecretEq": "api.secret=\"top\"",
 		"CustomHyphenEq": "x-api-key=hyphen-eq-secret-999",
 		"CustomDotQuote": "db.password: \"dot-quoted-pass\"",
 		"CustomQuotedKey": "\"client-secret\": 'quoted-client-sec'",
@@ -328,6 +330,8 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c9","text":"api_key: plain-api-secret-123"},
 		{"id":"c10","text":"x-auth-token=hyphen-auth-tok-888"},
 		{"id":"c11","text":"service.api-key: 'dot-hyphen-secret'"},
+		{"id":"c12","text":"x-api-key: sk-xxx"},
+		{"id":"c13","text":"api.secret=\"top\""},
 		{"id":"c7","text":"Normal safe clipboard text 🎵"}
 	]`), 0o644)
 
@@ -338,12 +342,13 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 	if exp.ClipboardEntryCount != 1 {
 		t.Fatalf("expected 1 safe clipboard entry, got %d", exp.ClipboardEntryCount)
 	}
-	if exp.StrippedSensitiveCount < 22 {
-		t.Fatalf("expected >= 22 stripped secrets, got %d", exp.StrippedSensitiveCount)
+	if exp.StrippedSensitiveCount < 26 {
+		t.Fatalf("expected >= 26 stripped secrets, got %d", exp.StrippedSensitiveCount)
 	}
 	s := string(exp.JSON)
 	for _, leak := range []string{
-		"Hunter2!", "ColonHunter2!", "plain-api-secret-123", "hyphen-eq-secret-999",
+		"Hunter2!", "ColonHunter2!", "plain-api-secret-123", "sk-xxx",
+		"CustomDotSecretEq", "api.secret", "hyphen-eq-secret-999",
 		"dot-quoted-pass", "quoted-client-sec", "should-be-stripped-by-key-name",
 		"hyphen-auth-tok-888", "dot-hyphen-secret", "dXNlcjpwYXNz", "topsecret",
 		"super_secret_token_999", "abcdef123456", "xyz987654",
@@ -465,6 +470,40 @@ func TestStrictJournalValidationAndPreserveOnFailure(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(d3, "settings.json")); !bytes.Equal(got, realSettings) {
 		t.Fatalf("real settings.json was deleted on index mismatch")
+	}
+
+	// 4e. existedBefore=true with bak-0.bak hash mismatch must fail closed and preserve journal/bak/target
+	tamperedBak := []byte(`{"SettingsTheme":"TamperedBackup"}`)
+	_ = os.MkdirAll(filepath.Join(d3, MigrationBackupDirName), 0o755)
+	_ = os.WriteFile(filepath.Join(d3, MigrationBackupDirName, "bak-0.bak"), tamperedBak, 0o644)
+	_ = os.WriteFile(filepath.Join(d3, MigrationJournalFileName), []byte(fmt.Sprintf(`{
+		"version": 1, "state": "committing", "startedAt": "2026-12-21T00:00:00Z",
+		"files": [{"relativePath":"settings.json","existedBefore":true,"backupName":"bak-0.bak","backupSha256":%q,"stagingName":"stage-0.bin","stagingSha256":%q}]
+	}`, shaHex([]byte("expected-other-bak")), shaHex(fakeStage))), 0o644)
+	if rec, err := RecoverPendingBackupTransaction(d3); err == nil || rec.Recovered {
+		t.Fatalf("expected bak-0.bak hash mismatch to fail closed, got rec=%+v err=%v", rec, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d3, "settings.json")); !bytes.Equal(got, realSettings) {
+		t.Fatalf("real settings.json was overwritten on bak hash mismatch")
+	}
+	if _, err := os.Stat(filepath.Join(d3, MigrationJournalFileName)); err != nil {
+		t.Fatalf("journal must be preserved on bak hash mismatch: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(d3, MigrationBackupDirName, "bak-0.bak")); err != nil {
+		t.Fatalf("bak-0.bak must be preserved on bak hash mismatch: %v", err)
+	}
+
+	// 4f. existedBefore=true with bak index/filename mismatch (index 0 references bak-1.bak)
+	_ = os.WriteFile(filepath.Join(d3, MigrationBackupDirName, "bak-1.bak"), tamperedBak, 0o644)
+	_ = os.WriteFile(filepath.Join(d3, MigrationJournalFileName), []byte(fmt.Sprintf(`{
+		"version": 1, "state": "committing", "startedAt": "2026-12-21T00:00:00Z",
+		"files": [{"relativePath":"settings.json","existedBefore":true,"backupName":"bak-1.bak","backupSha256":%q,"stagingName":"stage-0.bin","stagingSha256":%q}]
+	}`, shaHex(tamperedBak), shaHex(fakeStage))), 0o644)
+	if rec, err := RecoverPendingBackupTransaction(d3); err == nil || rec.Recovered {
+		t.Fatalf("expected bak index mismatch to fail closed, got rec=%+v err=%v", rec, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d3, "settings.json")); !bytes.Equal(got, realSettings) {
+		t.Fatalf("real settings.json was overwritten on bak index mismatch")
 	}
 }
 
