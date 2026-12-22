@@ -1,9 +1,12 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
+#include "../src/notification_cache.h"
 #include "../src/notification_text.h"
+#include "../src/notification_wnf.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 
 using namespace island::persistent;
 
@@ -281,8 +284,316 @@ int main() {
               "14.6 missing <toast> root returns empty safely");
     }
 
+    // 验收 15：WNF 状态戳低开销门控、动态扩缓冲重试与兜底对账时间线集成回归
+    {
+        using island::kDefaultToastFreshnessWindowMs;
+        using island::kDefaultWnfReconcileIntervalMs;
+        using island::kMaxReconcileToastAgeMs;
+        using island::kMaxWnfBufferBytes;
+        using island::kNtStatusBufferTooSmall;
+        using island::kNtStatusSuccess;
+        using island::queryWnfStampWithRetry;
+        using island::ToastIdentityKey;
+        using island::WnfEnumerateReason;
+        using island::WnfNotificationGate;
+        using island::WnfStampSample;
+        using island::WnfStateName;
+
+        // 15.0 默认兜底对账周期严格小于 10s 新鲜度窗口
+        CHECK(kDefaultWnfReconcileIntervalMs < kDefaultToastFreshnessWindowMs,
+              "15.0 default WNF reconcile interval is strictly shorter than 10s freshness window");
+
+        WnfNotificationGate gate;
+
+        // 15.1 首次基线必须枚举（即使 changeStamp == 0）
+        auto d0 = gate.evaluate(1000, WnfStampSample{true, 0u});
+        CHECK(d0.shouldEnumerate && d0.reason == WnfEnumerateReason::InitialBaseline,
+              "15.1 initial baseline must enumerate even when changeStamp is 0");
+        // 未完成提交前再次评估仍要求基线枚举（防异步失败丢失基线）
+        auto d0Retry = gate.evaluate(1500, WnfStampSample{true, 0u});
+        CHECK(d0Retry.shouldEnumerate && d0Retry.reason == WnfEnumerateReason::InitialBaseline,
+              "15.1 uncommitted baseline continues to require initial enumeration");
+        gate.recordEnumerationCompleted(1050, WnfStampSample{true, 0u});
+
+        // 15.2 WNF changeStamp 未变且未到对账周期 -> 跳过枚举
+        auto dSkip = gate.evaluate(5000, WnfStampSample{true, 0u});
+        CHECK(!dSkip.shouldEnumerate && dSkip.reason == WnfEnumerateReason::Skip,
+              "15.2 unchanged stamp within reconcile window skips enumeration");
+
+        // 15.3 WNF changeStamp 变化 -> 立即枚举
+        auto dChange = gate.evaluate(6000, WnfStampSample{true, 1u});
+        CHECK(dChange.shouldEnumerate && dChange.reason == WnfEnumerateReason::StampChanged,
+              "15.3 changed stamp triggers immediate enumeration");
+        gate.recordEnumerationCompleted(6020, WnfStampSample{true, 1u});
+
+        // 15.4 uint32_t 回绕（0xFFFFFFFFu -> 0u）正确识别
+        gate.recordEnumerationCompleted(7000, WnfStampSample{true, 0xFFFFFFFFu});
+        auto dWrap = gate.evaluate(7500, WnfStampSample{true, 0u});
+        CHECK(dWrap.shouldEnumerate && dWrap.reason == WnfEnumerateReason::StampChanged,
+              "15.4 uint32_t wrap-around 0xFFFFFFFF -> 0 triggers enumeration");
+        gate.recordEnumerationCompleted(7520, WnfStampSample{true, 0u});
+
+        // 15.5 超过低频兜底对账周期触发对账（interval - 1 跳过，interval 触发）
+        auto dBeforeReconcile =
+            gate.evaluate(7520 + kDefaultWnfReconcileIntervalMs - 1, WnfStampSample{true, 0u});
+        CHECK(!dBeforeReconcile.shouldEnumerate && dBeforeReconcile.reason == WnfEnumerateReason::Skip,
+              "15.5 1ms before reconcile interval still skips");
+        auto dReconcile = gate.evaluate(7520 + kDefaultWnfReconcileIntervalMs, WnfStampSample{true, 0u});
+        CHECK(dReconcile.shouldEnumerate && dReconcile.reason == WnfEnumerateReason::ReconcileInterval,
+              "15.5 reaching reconcile interval triggers fallback enumeration");
+        gate.recordEnumerationCompleted(7520 + kDefaultWnfReconcileIntervalMs + 10, WnfStampSample{true, 0u});
+
+        // 15.6 WNF 不可用/查询错误 -> 诚实降级为常规轮询，且不伪造状态戳
+        auto dFallback1 = gate.evaluate(25000, WnfStampSample{false, 0u});
+        CHECK(dFallback1.shouldEnumerate && dFallback1.reason == WnfEnumerateReason::WnfUnavailableFallback,
+              "15.6 unavailable WNF honestly falls back to regular polling");
+        gate.recordEnumerationCompleted(25010, WnfStampSample{false, 0u});
+        CHECK(!gate.hasLastStamp(), "15.6 unavailable WNF does not fabricate a cached changeStamp");
+        auto dFallback2 = gate.evaluate(26000, WnfStampSample{false, 0u});
+        CHECK(dFallback2.shouldEnumerate && dFallback2.reason == WnfEnumerateReason::WnfUnavailableFallback,
+              "15.6 continued WNF unavailability keeps falling back without dropping notifications");
+
+        // WNF 恢复可用后立即同步新状态戳
+        auto dRecover = gate.evaluate(27000, WnfStampSample{true, 42u});
+        CHECK(dRecover.shouldEnumerate && dRecover.reason == WnfEnumerateReason::StampChanged,
+              "15.6 WNF recovery triggers enumeration to sync new stamp");
+        gate.recordEnumerationCompleted(27010, WnfStampSample{true, 42u});
+
+        // 15.7 重新启用或权限恢复时 reset() 保证再次执行基线枚举
+        gate.reset();
+        CHECK(!gate.hasBaseline() && !gate.hasLastStamp(), "15.7 reset clears baseline and stamp state");
+        auto dAfterReset = gate.evaluate(28000, WnfStampSample{true, 42u});
+        CHECK(dAfterReset.shouldEnumerate && dAfterReset.reason == WnfEnumerateReason::InitialBaseline,
+              "15.7 reset forces baseline enumeration even if stamp is unchanged");
+
+        // 15.8 WNF 动态扩缓冲重试（STATUS_BUFFER_TOO_SMALL -> 扩容重试成功、越界拒绝与错误降级）
+        {
+            // (a) 首次 256B 不够，返回 STATUS_BUFFER_TOO_SMALL 并回填 512B 需求 -> 动态扩容重试成功
+            int calls = 0;
+            uint32_t observedRetryBufSize = 0;
+            auto sGrow = queryWnfStampWithRetry(
+                [&](const WnfStateName* name, uint32_t* stamp, void* buf, uint32_t* bufSize) -> int32_t {
+                    ++calls;
+                    CHECK(name != nullptr && name->data[0] == 0xA3BC1035u && name->data[1] == 0x0D83063Eu,
+                          "15.8 WNF state name matches WNF_SHEL_NOTIFICATIONS");
+                    if (calls == 1) {
+                        CHECK(*bufSize == 256u && buf != nullptr, "15.8 initial call uses 256B stack buffer");
+                        *bufSize = 512u;
+                        return kNtStatusBufferTooSmall;
+                    }
+                    observedRetryBufSize = *bufSize;
+                    *stamp = 0x9Cu;
+                    *bufSize = 512u;
+                    return kNtStatusSuccess;
+                });
+            CHECK(calls == 2 && observedRetryBufSize == 512u && sGrow.available && sGrow.changeStamp == 0x9Cu,
+                  "15.8 STATUS_BUFFER_TOO_SMALL dynamically grows buffer and succeeds on retry");
+
+            // (b) 需求超过上限（> kMaxWnfBufferBytes）拒绝扩容，不发生无界分配
+            int oversizeCalls = 0;
+            auto sOversize = queryWnfStampWithRetry(
+                [&](const WnfStateName*, uint32_t*, void*, uint32_t* bufSize) -> int32_t {
+                    ++oversizeCalls;
+                    *bufSize = kMaxWnfBufferBytes + 1u;
+                    return kNtStatusBufferTooSmall;
+                });
+            CHECK(oversizeCalls == 1 && !sOversize.available,
+                  "15.8 oversized STATUS_BUFFER_TOO_SMALL is rejected without retry");
+
+            // (c) 连续两次 STATUS_BUFFER_TOO_SMALL 仅重试一次后诚实降级
+            int doubleSmallCalls = 0;
+            auto sDoubleSmall = queryWnfStampWithRetry(
+                [&](const WnfStateName*, uint32_t*, void*, uint32_t* bufSize) -> int32_t {
+                    ++doubleSmallCalls;
+                    *bufSize = 512u;
+                    return kNtStatusBufferTooSmall;
+                });
+            CHECK(doubleSmallCalls == 2 && !sDoubleSmall.available,
+                  "15.8 repeated STATUS_BUFFER_TOO_SMALL is bounded to single retry");
+
+            // (d) 非法参数（0xC000000D）直接降级，不重试
+            int errCalls = 0;
+            auto sErr = queryWnfStampWithRetry(
+                [&](const WnfStateName*, uint32_t*, void*, uint32_t*) -> int32_t {
+                    ++errCalls;
+                    return static_cast<int32_t>(0xC000000Du);
+                });
+            CHECK(errCalls == 1 && !sErr.available, "15.8 invalid parameter status falls back without retry");
+        }
+
+        // 15.9 集成时间线回归：changeStamp 漏报 + 兜底到期 + 通知超过 10s 不漏报不吞通知
+        {
+            struct SimulatedToast {
+                uint32_t id = 0;
+                int64_t createdMs = 0;
+            };
+            auto runTimeline = [](uint64_t reconcileMs, uint64_t lastEnumMs, uint64_t toastCreatedMs,
+                                  uint64_t reconcileAtMs, int& delivered, int& skippedByAge) {
+                WnfNotificationGate timelineGate(reconcileMs);
+                std::set<ToastIdentityKey> seen;
+                bool seeded = false;
+
+                // 基线枚举（t = lastEnumMs）
+                auto dBase = timelineGate.evaluate(lastEnumMs, WnfStampSample{true, 7u});
+                CHECK(dBase.shouldEnumerate, "15.9 baseline enumerates");
+                seeded = true;
+                timelineGate.recordEnumerationCompleted(lastEnumMs, WnfStampSample{true, 7u});
+
+                // 通知在 toastCreatedMs 到达，但 WNF changeStamp 漏报仍为 7u
+                auto dMid = timelineGate.evaluate(toastCreatedMs + 1000, WnfStampSample{true, 7u});
+                CHECK(!dMid.shouldEnumerate, "15.9 missed changeStamp skips before reconcile");
+
+                // 兜底对账在 reconcileAtMs 触发
+                auto dRec = timelineGate.evaluate(reconcileAtMs, WnfStampSample{true, 7u});
+                CHECK(dRec.shouldEnumerate && dRec.reason == WnfEnumerateReason::ReconcileInterval,
+                      "15.9 reconcile fires at reconcileAtMs");
+
+                const uint64_t maxAgeMs = timelineGate.effectiveMaxToastAgeMs(reconcileAtMs, dRec.reason);
+                std::set<ToastIdentityKey> current;
+                SimulatedToast toast{101u, static_cast<int64_t>(toastCreatedMs)};
+                ToastIdentityKey key{toast.id, toast.createdMs};
+                current.insert(key);
+                if (seeded && !seen.contains(key)) {
+                    const int64_t ageMs = static_cast<int64_t>(reconcileAtMs) - toast.createdMs;
+                    if (ageMs < 0 || static_cast<uint64_t>(ageMs) > maxAgeMs) {
+                        ++skippedByAge;
+                    } else {
+                        ++delivered;
+                    }
+                }
+                seen.swap(current);
+                timelineGate.recordEnumerationCompleted(reconcileAtMs, WnfStampSample{true, 7u});
+            };
+
+            // (a) 默认 8s 兜底窗口：lastEnum=1s, toast=2s, reconcile=9s, age=7s <= 10s -> 必须送达
+            int delivered8s = 0, skipped8s = 0;
+            runTimeline(kDefaultWnfReconcileIntervalMs, 1000, 2000, 9000, delivered8s, skipped8s);
+            CHECK(delivered8s == 1 && skipped8s == 0,
+                  "15.9 default 8s reconcile delivers toast (age=7s) with 0 skipped");
+
+            // (b) 延迟/15s 兜底窗口：lastEnum=1s, toast=2s, reconcile=16s, age=14s > 10s -> 动态放宽上限后必须送达
+            int delivered15s = 0, skipped15s = 0;
+            runTimeline(15000, 1000, 2000, 16000, delivered15s, skipped15s);
+            CHECK(delivered15s == 1 && skipped15s == 0,
+                  "15.9 delayed 15s reconcile relaxes age ceiling so 14s-old toast is delivered instead of swallowed");
+
+            // (c) 非兜底枚举（StampChanged）仍严格执行 10s 新鲜度上限；长休眠后兜底上限受 60s 封顶保护
+            WnfNotificationGate capGate(15000);
+            capGate.recordEnumerationCompleted(1000, WnfStampSample{true, 7u});
+            CHECK(capGate.effectiveMaxToastAgeMs(16000, WnfEnumerateReason::StampChanged) ==
+                      kDefaultToastFreshnessWindowMs,
+                  "15.9 non-reconcile StampChanged keeps strict 10s freshness ceiling");
+            CHECK(capGate.effectiveMaxToastAgeMs(1000 + 3600000, WnfEnumerateReason::ReconcileInterval) ==
+                      kMaxReconcileToastAgeMs,
+                  "15.9 reconcile age relaxation is capped at 60s after long suspend");
+        }
+    }
+
+    // 验收 16：AUMID -> DisplayName 有界 LRU + TTL 缓存与同轮/跨轮 RPC 次数集成断言
+    {
+        using island::AppDisplayNameCache;
+        using island::resolveAppDisplayName;
+        using island::ToastIdentityKey;
+
+        // 16.1 空 AUMID / 空 DisplayName 拒绝写入，不污染缓存
+        {
+            AppDisplayNameCache cache(3, 300000);
+            CHECK(!cache.put(L"", L"EmptyApp", 1000), "16.1 empty AUMID is rejected");
+            CHECK(!cache.put(L"Contoso.Chat", L"", 1000), "16.1 empty DisplayName is rejected");
+            CHECK(cache.empty() && cache.find(L"Contoso.Chat", 1000) == nullptr,
+                  "16.1 cache remains empty after rejected inserts");
+        }
+
+        // 16.2 有界容量 LRU 淘汰与 TTL 过期刷新
+        {
+            AppDisplayNameCache cache(3, 60000);
+            CHECK(cache.put(L"App.One", L"One", 1000), "16.2 insert App.One");
+            CHECK(cache.put(L"App.Two", L"Two", 1000), "16.2 insert App.Two");
+            CHECK(cache.put(L"App.Three", L"Three", 1000), "16.2 insert App.Three");
+            // 命中 App.One 使其成为 MRU，插入 App.Four 应淘汰最久未用的 App.Two
+            const auto* oneHit = cache.find(L"App.One", 2000);
+            CHECK(oneHit != nullptr && *oneHit == L"One", "16.2 touch App.One promotes MRU");
+            CHECK(cache.put(L"App.Four", L"Four", 2000), "16.2 insert 4th triggers LRU eviction");
+            CHECK(cache.size() == 3 && cache.find(L"App.Two", 2000) == nullptr,
+                  "16.2 LRU entry App.Two evicted and size bounded at 3");
+            CHECK(cache.find(L"App.One", 2000) != nullptr && cache.find(L"App.Three", 2000) != nullptr &&
+                      cache.find(L"App.Four", 2000) != nullptr,
+                  "16.2 most recent 3 entries retained");
+            // 超过 TTL（60000ms）后过期失效
+            CHECK(cache.find(L"App.One", 1000 + 60000) == nullptr,
+                  "16.2 entry expires once TTL elapses");
+        }
+
+        // 16.3 集成顺序建模（seen 过滤 + resolveAppDisplayName）：证明同轮并发与跨轮新通知均真实命中并减少 DisplayInfo RPC
+        {
+            struct MockToast {
+                uint32_t id = 0;
+                int64_t createdTicks = 0;
+                std::wstring aumid;
+                std::wstring displayName;
+            };
+
+            AppDisplayNameCache cache(256, 300000);
+            std::set<ToastIdentityKey> seen;
+            bool seeded = false;
+            int displayInfoRpcCalls = 0;
+            int deliveredCount = 0;
+
+            auto processSnapshot = [&](uint64_t nowMs, const std::vector<MockToast>& items) {
+                std::set<ToastIdentityKey> current;
+                for (const auto& item : items) {
+                    const ToastIdentityKey key{item.id, item.createdTicks};
+                    current.insert(key);
+                    if (!seeded || seen.contains(key)) {
+                        continue;
+                    }
+                    const std::wstring label = resolveAppDisplayName(cache, item.aumid, nowMs, [&]() {
+                        ++displayInfoRpcCalls;
+                        return item.displayName;
+                    });
+                    CHECK(label == item.displayName, "16.3 resolved displayName matches source app");
+                    ++deliveredCount;
+                }
+                seen.swap(current);
+                seeded = true;
+            };
+
+            // 第 1 轮（基线 seed）：1 条历史通知，不触发 DisplayInfo RPC
+            processSnapshot(1000, {{1u, 100, L"Contoso.Chat", L"Contoso Chat"}});
+            CHECK(displayInfoRpcCalls == 0 && deliveredCount == 0,
+                  "16.3 seed round invokes 0 DisplayInfo RPCs");
+
+            // 第 2 轮（同轮多条同应用通知）：Contoso.Chat x2 + Fabrikam.Mail x1（共 3 条新通知）
+            // 预期仅 2 次 DisplayInfo RPC（第 2 条 Contoso.Chat 同轮命中缓存）
+            processSnapshot(2000, {
+                                      {1u, 100, L"Contoso.Chat", L"Contoso Chat"},
+                                      {2u, 200, L"Contoso.Chat", L"Contoso Chat"},
+                                      {3u, 201, L"Contoso.Chat", L"Contoso Chat"},
+                                      {4u, 202, L"Fabrikam.Mail", L"Fabrikam Mail"},
+                                  });
+            CHECK(deliveredCount == 3 && displayInfoRpcCalls == 2,
+                  "16.3 same-round burst hits cache (3 new toasts -> 2 DisplayInfo RPCs, 1 hit)");
+
+            // 第 3 轮（前序通知全部消失后，跨轮再来 2 条新通知）：Contoso.Chat + Fabrikam.Mail
+            // 预期 0 次新增 DisplayInfo RPC（2 次全部跨轮命中缓存！）
+            processSnapshot(5000, {
+                                      {5u, 500, L"Contoso.Chat", L"Contoso Chat"},
+                                      {6u, 501, L"Fabrikam.Mail", L"Fabrikam Mail"},
+                                  });
+            CHECK(deliveredCount == 5 && displayInfoRpcCalls == 2,
+                  "16.3 cross-round new toasts after dismissal hit cache (5 delivered -> still 2 DisplayInfo RPCs, 3 total hits)");
+
+            // 第 4 轮（超过 300000ms TTL 后应用改名）：刷新 1 次 DisplayInfo RPC 并更新缓存
+            processSnapshot(305000, {
+                                        {7u, 30500, L"Contoso.Chat", L"Contoso Chat Pro"},
+                                    });
+            CHECK(deliveredCount == 6 && displayInfoRpcCalls == 3,
+                  "16.3 expired TTL refreshes DisplayInfo once (3 RPCs total)");
+        }
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 14 DotIsle persistent & toast sanitization acceptance checks passed.");
+        std::puts("[PASS] All 16 DotIsle persistent, toast & WNF/AUMID cache acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);
