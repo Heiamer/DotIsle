@@ -153,7 +153,7 @@ class AiSessionHooksE2ETest(unittest.TestCase):
                     expect_exe or bool(build_markers),
                     f"检测到 C++ 构建目录/产物但缺少 ai_session_test.exe（构建失败导致未生成目标）: {build_markers[:3]}",
                 )
-                # 纯 Python CI job（无 C++ 构建目录）：验证桥接脚本 CLI 畸形输入静默安全退出与非法参数报错
+                # 纯 Python CI job（无 C++ 构建目录）：验证桥接脚本 CLI 畸形输入与未知参数均静默安全退出（绝不阻断上游 Agent）
                 py_exe = shutil.which("python") or "python"
                 cli_res = subprocess.run(
                     [py_exe, str(BRIDGE_SCRIPT), "--source", "claude"],
@@ -164,14 +164,15 @@ class AiSessionHooksE2ETest(unittest.TestCase):
                 )
                 self.assertEqual(cli_res.returncode, 0)
                 self.assertEqual(cli_res.stdout, "")
-                bad_arg = subprocess.run(
-                    [py_exe, str(BRIDGE_SCRIPT), "--unknown-flag-should-fail"],
+                unknown_arg = subprocess.run(
+                    [py_exe, str(BRIDGE_SCRIPT), "--unknown-flag-safe-ignore"],
                     input="{}",
                     capture_output=True,
                     text=True,
                     check=False,
                 )
-                self.assertNotEqual(bad_arg.returncode, 0)
+                self.assertEqual(unknown_arg.returncode, 0)
+                self.assertEqual(unknown_arg.stdout, "")
             return
 
         with tempfile.TemporaryDirectory(prefix="dotisle_ai_hooks_e2e_") as tmp_dir:
