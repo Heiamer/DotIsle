@@ -1702,7 +1702,9 @@ IngestResult ImAggregator::ingest(const ImRawEvent& event) {
         }
         conv.uiaStatus = config_.uiaReadBody ? UiaStatus::Unavailable : UiaStatus::Disabled;
         conv.uiaReason = std::wstring(uiaStatusDefaultReason(conv.uiaStatus));
-        conv.unreadCount = 1;
+        conv.unreadCount = (event.observedUnreadDelta > 0)
+                               ? std::min<int>(static_cast<int>(event.observedUnreadDelta), 999)
+                               : 1;
         conv.lastObservedUiaUnread = event.observedUnread;
         conv.lastTimestampMs = event.timestampMs;
         conv.appId = cleanAppId.empty() ? std::wstring(platformDisplayName(platform)) : cleanAppId;
@@ -2134,19 +2136,31 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                         curSessions.push_back(std::move(cleanObs));
                     }
 
-                    // 逐会话对账：若某个既有会话（无在途闪烁）已从当前有效未读快照中消失，立即清零其未读与去重基线
+                    // 逐会话对账：
+                    // 1) 若既有会话已从当前有效未读快照中消失（或未读数降为 0），立即清零其未读与去重基线；
+                    // 2) 若既有会话发生部分已读（观测未读数回落），同步下调 lastObservedUiaUnread、unreadCount 与去重基线，
+                    //    确保后续未读回升（即便同文）能触发新通知并准确计数。
                     for (auto& c : conversations_) {
                         if (c.platform != snap.platform || c.pendingFlashVerification) continue;
                         if (snap.windowHandle != 0 && c.windowHandle != 0 && c.windowHandle != snap.windowHandle) {
                             continue;
                         }
-                        const bool stillPresent = std::ranges::any_of(curSessions, [&](const auto& obs) {
+                        const auto obsIt = std::ranges::find_if(curSessions, [&](const auto& obs) {
                             return sameSessionIdentity(c.sessionKey, c.sender, obs.sessionKey, obs.sender);
                         });
-                        if (!stillPresent) {
+                        if (obsIt == curSessions.end() || obsIt->unreadCount == 0) {
                             c.unreadCount = 0;
                             c.lastObservedUiaUnread = 0;
                             std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
+                        } else if (c.lastObservedUiaUnread > obsIt->unreadCount ||
+                                   c.unreadCount > static_cast<int>(obsIt->unreadCount)) {
+                            c.lastObservedUiaUnread = obsIt->unreadCount;
+                            c.unreadCount = std::min(c.unreadCount, static_cast<int>(obsIt->unreadCount));
+                            if (auto* d = findDedupeLocked(c.id)) {
+                                if (d->lastUnread > obsIt->unreadCount) {
+                                    d->lastUnread = obsIt->unreadCount;
+                                }
+                            }
                         }
                     }
 
@@ -2239,6 +2253,13 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                         ev.windowHandle = snap.windowHandle;
                         ev.sessionKey = obs.sessionKey;
                         ev.observedUnread = obs.unreadCount;
+                        if (obs.unreadCount > 0) {
+                            if (!wasInPrev) {
+                                ev.observedUnreadDelta = obs.unreadCount;
+                            } else if (obs.unreadCount > prev->unreadCount) {
+                                ev.observedUnreadDelta = obs.unreadCount - prev->unreadCount;
+                            }
+                        }
                         ev.timestampMs = nowEpochMs;
                         eventsToEmit.push_back(std::move(ev));
                     }
@@ -2310,8 +2331,33 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                 const bool sameIdentity =
                     sameSessionIdentity(snap.lastSessionKey, snap.lastSender, sessionKey, sender);
                 const bool unreadIncreased = (observedUnread > 0 && observedUnread > snap.lastUnread);
+                const bool unreadDecreased = (sameIdentity && observedUnread < snap.lastUnread);
                 const bool senderChanged =
                     (!sender.empty() && !snap.lastSender.empty() && toLowerCopy(snap.lastSender) != toLowerCopy(sender));
+                if (unreadDecreased) {
+                    snap.lastUnread = observedUnread;
+                    for (auto& c : conversations_) {
+                        if (c.platform != snap.platform || c.pendingFlashVerification) continue;
+                        if (snap.windowHandle != 0 && c.windowHandle != 0 && c.windowHandle != snap.windowHandle) {
+                            continue;
+                        }
+                        if (!sameSessionIdentity(c.sessionKey, c.sender, sessionKey, sender)) continue;
+                        if (observedUnread == 0) {
+                            c.unreadCount = 0;
+                            c.lastObservedUiaUnread = 0;
+                            std::erase_if(dedupeHistory_, [&](const auto& kv) { return kv.first == c.id; });
+                        } else if (c.lastObservedUiaUnread > observedUnread ||
+                                   c.unreadCount > static_cast<int>(observedUnread)) {
+                            c.lastObservedUiaUnread = observedUnread;
+                            c.unreadCount = std::min(c.unreadCount, static_cast<int>(observedUnread));
+                            if (auto* d = findDedupeLocked(c.id)) {
+                                if (d->lastUnread > observedUnread) {
+                                    d->lastUnread = observedUnread;
+                                }
+                            }
+                        }
+                    }
+                }
                 const bool sameAsLastPoll =
                     sameIdentity && (snap.lastBody == body) && !unreadIncreased && !senderChanged;
                 if (sameAsLastPoll) continue;
@@ -2355,6 +2401,7 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                     continue;
                 }
 
+                const uint32_t prevSnapUnread = snap.lastUnread;
                 snap.lastSender = sender;
                 snap.lastBody = body;
                 snap.lastSessionKey = sessionKey;
@@ -2367,6 +2414,13 @@ std::vector<std::wstring> ImAggregator::pollUiaUpdates() {
                 ev.windowHandle = snap.windowHandle;
                 ev.sessionKey = sessionKey;
                 ev.observedUnread = observedUnread;
+                if (observedUnread > 0) {
+                    if (!sameIdentity) {
+                        ev.observedUnreadDelta = observedUnread;
+                    } else if (observedUnread > prevSnapUnread) {
+                        ev.observedUnreadDelta = observedUnread - prevSnapUnread;
+                    }
+                }
                 ev.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count();
                 shouldEmit = true;
@@ -2457,6 +2511,7 @@ void ImAggregator::dismissAll() {
         kv.second.lastBody.clear();
         kv.second.lastSessionKey.clear();
         kv.second.lastUnread = 0;
+        kv.second.lastObservedSessions.clear();
     }
 }
 

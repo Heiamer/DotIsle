@@ -75,6 +75,7 @@ struct ImRawEvent {
     uintptr_t windowHandle = 0;
     std::wstring sessionKey;
     uint32_t observedUnread = 0;
+    uint32_t observedUnreadDelta = 0;
 };
 
 struct UiaProbeRequest {

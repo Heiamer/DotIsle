@@ -1996,6 +1996,196 @@ int main() {
                   "dedup5 step3: A reappearing with same text while B persists notifies again with A unread=1 and totalUnread=2");
             agg.stopWorker();
         }
+
+        // 9m. dedup6 回归：部分已读 -> 同文新消息、已读后多条增量、多会话部分回落
+        {
+            WeChatBaselineCache cache;
+            std::mutex cacheMu;
+            std::atomic<int64_t> fakeNowMs{30000};
+            std::mutex snapMu;
+            WeChatSessionSnapshot currentSnap;
+            currentSnap.available = true;
+            currentSnap.sessions = {makeDigest(L"旧基线好友\n1条未读\n11:50\n旧消息", L"session_item_wxid_base")};
+
+            ImAggregator agg([&](const UiaProbeRequest& req) -> UiaProbeResult {
+                return evaluateWeChatUiaProbe(
+                    req,
+                    cache,
+                    cacheMu,
+                    [&](uintptr_t, int) -> WeChatSessionSnapshot {
+                        std::lock_guard<std::mutex> lk(snapMu);
+                        return currentSnap;
+                    },
+                    [&]() -> int64_t { return fakeNowMs.load(); },
+                    [](int) {},
+                    60000);
+            });
+            agg.setActiveWindowScannerFn([](const ImConfig&) -> std::vector<ActiveImWindow> {
+                return {ActiveImWindow{ImPlatform::WeChat, 0x7920, L"微信"}};
+            });
+
+            ImConfig cfg;
+            cfg.enabled = true;
+            cfg.wechat = true;
+            cfg.uiaReadBody = true;
+            cfg.uiaThrottleMs = 200;
+            cfg.dedupeWindowSeconds = 60;
+            agg.configure(cfg);
+
+            auto runPollStep = [&](int64_t nowMs, bool expectUpdate) -> std::vector<std::wstring> {
+                fakeNowMs.store(nowMs);
+                agg.pollActiveWindows(nowMs);
+                std::vector<std::wstring> updates;
+                if (expectUpdate) {
+                    for (int i = 0; i < 60; ++i) {
+                        updates = agg.pollUiaUpdates();
+                        if (!updates.empty()) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                    updates = agg.pollUiaUpdates();
+                }
+                return updates;
+            };
+
+            auto unreadOf = [&](std::wstring_view key) -> int {
+                auto s = agg.snapshot();
+                for (const auto& c : s.conversations) {
+                    if (c.sessionKey == key) return c.unreadCount;
+                }
+                return -1;
+            };
+
+            // Seed 旧消息基线
+            CHECK(runPollStep(30000, false).empty(), "dedup6 seed baseline emits 0 updates");
+
+            // 9m-1: 部分已读 -> 同文新消息 (probe_dedup6)
+            // observed=1 ("好") -> updates=1, stored=1, total=1
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友甲\n1条未读\n12:00\n好", L"session_item_wxid_m1")};
+            }
+            auto u1 = runPollStep(32000, true);
+            CHECK(u1.size() == 1 && u1[0] == L"wechat:wxid_m1" && unreadOf(L"wxid_m1") == 1 &&
+                      agg.snapshot().totalUnread == 1,
+                  "dedup6 step1: first '好' observed=1 -> updates=1, stored=1, total=1");
+
+            // observed=2 ("好") -> updates=1, stored=2, total=2
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友甲\n2条未读\n12:01\n好", L"session_item_wxid_m1")};
+            }
+            auto u2 = runPollStep(34000, true);
+            CHECK(u2.size() == 1 && u2[0] == L"wechat:wxid_m1" && unreadOf(L"wxid_m1") == 2 &&
+                      agg.snapshot().totalUnread == 2,
+                  "dedup6 step2: second '好' observed=2 -> updates=1, stored=2, total=2");
+
+            // 部分已读 observed=1 -> updates=0, stored 必须回落到 1, total=1
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友甲\n1条未读\n12:01\n好", L"session_item_wxid_m1")};
+            }
+            auto u3 = runPollStep(36000, false);
+            CHECK(u3.empty() && unreadOf(L"wxid_m1") == 1 && agg.snapshot().totalUnread == 1,
+                  "dedup6 step3: partial read observed=1 -> updates=0, stored drops to 1, total=1");
+
+            // 同一好友再来同文新消息 observed=2 -> 必须新通知，stored=2, total=2
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友甲\n2条未读\n12:02\n好", L"session_item_wxid_m1")};
+            }
+            auto u4 = runPollStep(38000, true);
+            CHECK(u4.size() == 1 && u4[0] == L"wechat:wxid_m1" && unreadOf(L"wxid_m1") == 2 &&
+                      agg.snapshot().totalUnread == 2,
+                  "dedup6 step4: new same-text '好' after partial read observed=2 -> updates=1, stored=2, total=2");
+
+            // 9m-2: 已读后多条增量（部分已读到 1 -> 一次跳到 4；以及全空已读 -> 一次跳到 3）
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友甲\n1条未读\n12:02\n好", L"session_item_wxid_m1")};
+            }
+            CHECK(runPollStep(40000, false).empty() && unreadOf(L"wxid_m1") == 1,
+                  "dedup6 step5a: partial read to 1 before multi-increment");
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友甲\n4条未读\n12:03\n好", L"session_item_wxid_m1")};
+            }
+            auto u5 = runPollStep(42000, true);
+            CHECK(u5.size() == 1 && u5[0] == L"wechat:wxid_m1" && unreadOf(L"wxid_m1") == 4 &&
+                      agg.snapshot().totalUnread == 4,
+                  "dedup6 step5b: multi-message increment (+3) after partial read -> updates=1, stored=4, total=4");
+
+            // 全空已读 -> 再现 3 条同文未读 -> updates=1, stored=3, total=3
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions.clear();
+            }
+            CHECK(runPollStep(44000, false).empty() && unreadOf(L"wxid_m1") == 0 && agg.snapshot().totalUnread == 0,
+                  "dedup6 step6a: empty poll resets unread to 0");
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {makeDigest(L"好友甲\n3条未读\n12:04\n好", L"session_item_wxid_m1")};
+            }
+            auto u6 = runPollStep(46000, true);
+            CHECK(u6.size() == 1 && u6[0] == L"wechat:wxid_m1" && unreadOf(L"wxid_m1") == 3 &&
+                      agg.snapshot().totalUnread == 3,
+                  "dedup6 step6b: multi-message arrival (3) after full read -> updates=1, stored=3, total=3");
+
+            // 9m-3: 多会话部分回落（A=3, B=2 -> A 回落 1/B 保持 2 -> A 回升 2/B 回落 1 -> B 同文 +2 跳到 3）
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {
+                    makeDigest(L"好友甲\n3条未读\n12:04\n好", L"session_item_wxid_m1"),
+                    makeDigest(L"好友乙\n2条未读\n12:05\n晚安", L"session_item_wxid_m2"),
+                };
+            }
+            auto u7 = runPollStep(48000, true);
+            CHECK(u7.size() == 1 && u7[0] == L"wechat:wxid_m2" && unreadOf(L"wxid_m1") == 3 &&
+                      unreadOf(L"wxid_m2") == 2 && agg.snapshot().totalUnread == 5,
+                  "dedup6 step7a: multi-session B arrives with 2 unread while A stays 3 -> total=5");
+
+            // A 部分回落到 1，B 保持 2 -> updates=0, A=1, B=2, total=3
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {
+                    makeDigest(L"好友甲\n1条未读\n12:04\n好", L"session_item_wxid_m1"),
+                    makeDigest(L"好友乙\n2条未读\n12:05\n晚安", L"session_item_wxid_m2"),
+                };
+            }
+            auto u8 = runPollStep(50000, false);
+            CHECK(u8.empty() && unreadOf(L"wxid_m1") == 1 && unreadOf(L"wxid_m2") == 2 &&
+                      agg.snapshot().totalUnread == 3,
+                  "dedup6 step7b: A partially drops to 1 while B stays 2 -> updates=0, total=3");
+
+            // A 同文回升到 2，同时 B 部分回落到 1 -> 仅 A 通知，A=2, B=1, total=3
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {
+                    makeDigest(L"好友甲\n2条未读\n12:06\n好", L"session_item_wxid_m1"),
+                    makeDigest(L"好友乙\n1条未读\n12:05\n晚安", L"session_item_wxid_m2"),
+                };
+            }
+            auto u9 = runPollStep(52000, true);
+            CHECK(u9.size() == 1 && u9[0] == L"wechat:wxid_m1" && unreadOf(L"wxid_m1") == 2 &&
+                      unreadOf(L"wxid_m2") == 1 && agg.snapshot().totalUnread == 3,
+                  "dedup6 step7c: A rises to 2 while B drops to 1 -> only A notifies, A=2, B=1, total=3");
+
+            // B 同文 +2 跳到 3，A 保持 2 -> 仅 B 通知，A=2, B=3, total=5
+            {
+                std::lock_guard<std::mutex> lk(snapMu);
+                currentSnap.sessions = {
+                    makeDigest(L"好友甲\n2条未读\n12:06\n好", L"session_item_wxid_m1"),
+                    makeDigest(L"好友乙\n3条未读\n12:07\n晚安", L"session_item_wxid_m2"),
+                };
+            }
+            auto u10 = runPollStep(54000, true);
+            CHECK(u10.size() == 1 && u10[0] == L"wechat:wxid_m2" && unreadOf(L"wxid_m1") == 2 &&
+                      unreadOf(L"wxid_m2") == 3 && agg.snapshot().totalUnread == 5,
+                  "dedup6 step7d: B jumps +2 to 3 with same text while A stays 2 -> only B notifies, A=2, B=3, total=5");
+
+            agg.stopWorker();
+        }
     }
 
     // 10. 安全微信窗口唤起（注册表 weixin:// 协议校验 + 唤起策略）与 UIA session_item_* 跳转策略
