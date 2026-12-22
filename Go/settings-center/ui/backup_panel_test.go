@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -123,18 +126,24 @@ func TestBackupPanelStartupPendingTransactionRecovery(t *testing.T) {
 	a.Data = t.TempDir()
 
 	origSettings := []byte(`{"SettingsTheme":"Light"}` + "\n")
+	stageSettings := []byte(`{"SettingsTheme":"Dark"}` + "\n")
 	bakDir := filepath.Join(a.Data, prefs.MigrationBackupDirName)
+	stgDir := filepath.Join(a.Data, prefs.MigrationStagingDirName)
 	_ = os.MkdirAll(bakDir, 0o755)
+	_ = os.MkdirAll(stgDir, 0o755)
 	_ = os.WriteFile(filepath.Join(bakDir, "bak-0.bak"), origSettings, 0o644)
+	_ = os.WriteFile(filepath.Join(stgDir, "stage-0.bin"), stageSettings, 0o644)
 	_ = os.WriteFile(filepath.Join(a.Data, "settings.json"), []byte(`{"corrupted":`), 0o644)
-	_ = os.WriteFile(filepath.Join(a.Data, prefs.MigrationJournalFileName), []byte(`{
+	bakSum := sha256.Sum256(origSettings)
+	stgSum := sha256.Sum256(stageSettings)
+	_ = os.WriteFile(filepath.Join(a.Data, prefs.MigrationJournalFileName), []byte(fmt.Sprintf(`{
 		"version": 1,
 		"state": "committing",
 		"startedAt": "2026-12-21T00:00:00Z",
 		"files": [
-			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"}
+			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "backupSha256": %q, "stagingName": "stage-0.bin", "stagingSha256": %q}
 		]
-	}`), 0o644)
+	}`, hex.EncodeToString(bakSum[:]), hex.EncodeToString(stgSum[:]))), 0o644)
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.backupSettingsSection(c, &a.Palette, 20, 20, 720)
@@ -155,21 +164,31 @@ func TestBackupPanelReceivesStartupRecoveryFromPrefsLoadWithRecovery(t *testing.
 	dataDir := t.TempDir()
 	origSettings := []byte(`{"SettingsTheme":"Light"}` + "\n")
 	origPrefs := []byte(`{"schema":3,"dark":false}` + "\n")
+	stageSettings := []byte(`{"SettingsTheme":"Dark"}` + "\n")
+	stagePrefs := []byte(`{"schema":3,"dark":true}` + "\n")
 	bakDir := filepath.Join(dataDir, prefs.MigrationBackupDirName)
+	stgDir := filepath.Join(dataDir, prefs.MigrationStagingDirName)
 	_ = os.MkdirAll(bakDir, 0o755)
+	_ = os.MkdirAll(stgDir, 0o755)
 	_ = os.WriteFile(filepath.Join(bakDir, "bak-0.bak"), origSettings, 0o644)
 	_ = os.WriteFile(filepath.Join(bakDir, "bak-1.bak"), origPrefs, 0o644)
+	_ = os.WriteFile(filepath.Join(stgDir, "stage-0.bin"), stageSettings, 0o644)
+	_ = os.WriteFile(filepath.Join(stgDir, "stage-1.bin"), stagePrefs, 0o644)
 	_ = os.WriteFile(filepath.Join(dataDir, "settings.json"), []byte(`{"corrupted":`), 0o644)
 	_ = os.WriteFile(filepath.Join(dataDir, "preferences.json"), []byte(`{"corrupted":`), 0o644)
-	_ = os.WriteFile(filepath.Join(dataDir, prefs.MigrationJournalFileName), []byte(`{
+	shaHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+	_ = os.WriteFile(filepath.Join(dataDir, prefs.MigrationJournalFileName), []byte(fmt.Sprintf(`{
 		"version": 1,
 		"state": "committing",
 		"startedAt": "2026-12-21T00:00:00Z",
 		"files": [
-			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"},
-			{"relativePath": "preferences.json", "existedBefore": true, "backupName": "bak-1.bak", "stagingName": "stage-1.bin"}
+			{"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "backupSha256": %q, "stagingName": "stage-0.bin", "stagingSha256": %q},
+			{"relativePath": "preferences.json", "existedBefore": true, "backupName": "bak-1.bak", "backupSha256": %q, "stagingName": "stage-1.bin", "stagingSha256": %q}
 		]
-	}`), 0o644)
+	}`, shaHex(origSettings), shaHex(stageSettings), shaHex(origPrefs), shaHex(stagePrefs))), 0o644)
 
 	// Simulate exact main.go startup sequence: prefs.LoadWithRecovery runs BEFORE ui.App is constructed.
 	prefsPath, _, _ := prefs.Paths(dataDir)

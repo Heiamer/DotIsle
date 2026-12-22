@@ -113,7 +113,8 @@ bool isSafeExternalBackupPath(const fs::path &path, BackupError &error) {
   return true;
 }
 
-bool readFileBytes(const fs::path &path, std::string &out, BackupError &error) {
+bool readFileBytes(const fs::path &path, std::string &out, BackupError &error,
+                   bool allowEmpty = false) {
   out.clear();
   std::error_code ec;
   const auto st = fs::symlink_status(path, ec);
@@ -142,7 +143,7 @@ bool readFileBytes(const fs::path &path, std::string &out, BackupError &error) {
     return false;
   }
   const auto got = static_cast<std::size_t>(in.gcount());
-  if (got == 0) {
+  if (got == 0 && !allowEmpty) {
     error = {"EMPTY_FILE", "备份文件为空", "Backup file is empty"};
     return false;
   }
@@ -1902,7 +1903,12 @@ std::string defaultBackupFilename() {
 }
 
 bool isSensitiveKeyName(std::string_view key) {
-  const auto lower = toLowerAscii(key);
+  std::string norm = toLowerAscii(key);
+  for (char &c : norm) {
+    if (c == '-' || c == '.') {
+      c = '_';
+    }
+  }
   static constexpr std::string_view kPatterns[] = {
       "token",              "apikey",          "api_key",
       "secret",             "password",        "passwd",
@@ -1926,11 +1932,20 @@ bool isSensitiveKeyName(std::string_view key) {
       "tempdir",            "temp_dir",        "tmppath",
       "tmp_path"};
   for (const auto pat : kPatterns) {
-    if (lower.find(pat) != std::string::npos) {
+    if (norm.find(pat) != std::string::npos) {
       return true;
     }
   }
-  return lower == "auth" || lower == "key" || lower == "keys";
+  static constexpr std::string_view kSuffixes[] = {"_key", "_pwd", "_auth",
+                                                   "_sid"};
+  for (const auto suf : kSuffixes) {
+    if (norm.size() > suf.size() &&
+        std::string_view(norm).ends_with(suf)) {
+      return true;
+    }
+  }
+  return norm == "auth" || norm == "key" || norm == "keys" || norm == "pwd" ||
+         norm == "sid";
 }
 
 bool isSensitiveValueString(std::string_view value) {
@@ -2050,62 +2065,115 @@ bool isSensitiveValueString(std::string_view value) {
     }
   }
 
-  // 5. Key=Value / ENV_VAR=Value credential assignments anywhere in string
+  // 5. Key=Value / Key:Value / ENV_VAR=Value credential assignments anywhere in string
+  // Supports '=', ':', ':=', optional quotes around key/value, and '-', '_', '.' separators.
+  auto isAssignIdentChar = [](char c) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+  };
   auto isSensitiveAssignIdent = [](std::string_view ident) -> bool {
     if (ident.empty())
       return false;
+    std::string norm;
+    norm.reserve(ident.size());
+    for (char c : ident) {
+      norm.push_back((c == '-' || c == '.') ? '_' : c);
+    }
+    while (!norm.empty() && norm.front() == '_') {
+      norm.erase(norm.begin());
+    }
+    while (!norm.empty() && norm.back() == '_') {
+      norm.pop_back();
+    }
+    if (norm.empty())
+      return false;
+    const std::string_view sv(norm);
     static constexpr std::string_view kExact[] = {
-        "password",      "passwd",        "pwd",         "secret",
-        "token",         "apikey",        "api_key",     "access_token",
-        "refresh_token", "id_token",      "auth_token",  "client_secret",
-        "private_key",   "auth_code",     "authcode",    "session",
-        "sessionid",     "jsessionid",    "sid",         "cf_clearance",
-        "csrf",          "csrftoken",     "passphrase",  "bearer",
-        "cookie",        "secret_key",    "signing_key", "auth"};
+        "password",            "passwd",       "pwd",          "secret",
+        "token",               "apikey",       "api_key",      "api_secret",
+        "app_secret",          "app_key",      "access_key",   "access_token",
+        "refresh_token",       "id_token",     "auth_token",   "client_secret",
+        "private_key",         "private_token","auth_code",    "authcode",
+        "authorization",       "proxy_authorization", "session", "session_id",
+        "sessionid",           "jsessionid",   "sid",          "cf_clearance",
+        "csrf",                "csrftoken",    "csrf_token",   "passphrase",
+        "bearer",              "cookie",       "set_cookie",   "secret_key",
+        "signing_key",         "signing_secret","master_key",  "encryption_key",
+        "webhook_secret",      "credential",   "credentials",  "jwt",
+        "oauth",               "oauth_token",  "pat",          "auth"};
     for (const auto e : kExact) {
-      if (ident == e)
+      if (sv == e)
         return true;
     }
     static constexpr std::string_view kSuffixes[] = {
-        "_key",      "_apikey",  "_api_key", "_token",   "_secret",
-        "_password", "_passwd",  "_pwd",     "_auth",    "_authcode",
-        "_auth_code","_cookie",  "_session", "_sid",     "_credential",
-        "_passphrase"};
+        "_key",        "_apikey",     "_api_key",      "_token",
+        "_secret",     "_password",   "_passwd",       "_pwd",
+        "_auth",       "_authcode",   "_auth_code",    "_authorization",
+        "_cookie",     "_session",    "_session_id",   "_sid",
+        "_credential", "_credentials","_passphrase",   "_bearer",
+        "_jwt",        "_oauth"};
     for (const auto suf : kSuffixes) {
-      if (ident.size() > suf.size() && ident.ends_with(suf)) {
+      if (sv.size() > suf.size() && sv.ends_with(suf)) {
         return true;
       }
     }
     return false;
   };
   for (std::size_t i = 0; i < lower.size(); ++i) {
-    if (lower[i] != '=') {
+    if (lower[i] != '=' && lower[i] != ':') {
       continue;
+    }
+    if (lower[i] == ':' && i + 2 < lower.size() && lower[i + 1] == '/' &&
+        lower[i + 2] == '/') {
+      continue;
+    }
+    std::size_t assignEnd = i + 1;
+    if (lower[i] == ':' && i + 1 < lower.size() && lower[i + 1] == '=') {
+      assignEnd = i + 2;
     }
     std::size_t endIdent = i;
     while (endIdent > 0 && (lower[endIdent - 1] == ' ' ||
                             lower[endIdent - 1] == '\t')) {
       --endIdent;
     }
+    if (endIdent > 0 &&
+        (lower[endIdent - 1] == '"' || lower[endIdent - 1] == '\'' ||
+         lower[endIdent - 1] == '`')) {
+      --endIdent;
+    }
     std::size_t startIdent = endIdent;
-    while (startIdent > 0 && isIdentChar(lower[startIdent - 1])) {
+    while (startIdent > 0 && isAssignIdentChar(lower[startIdent - 1])) {
       --startIdent;
     }
     const std::string_view ident(lower.data() + startIdent,
                                  endIdent - startIdent);
     if (isSensitiveAssignIdent(ident)) {
-      std::size_t vPos = i + 1;
+      std::size_t vPos = assignEnd;
       while (vPos < lower.size() &&
-             (lower[vPos] == ' ' || lower[vPos] == '\t' ||
-              lower[vPos] == '"' || lower[vPos] == '\'')) {
+             (lower[vPos] == ' ' || lower[vPos] == '\t')) {
         ++vPos;
       }
+      if (vPos >= lower.size()) {
+        continue;
+      }
       std::size_t vLen = 0;
-      while (vPos + vLen < lower.size() &&
-             !std::isspace(static_cast<unsigned char>(lower[vPos + vLen])) &&
-             lower[vPos + vLen] != '"' && lower[vPos + vLen] != '\'' &&
-             lower[vPos + vLen] != '&' && lower[vPos + vLen] != ';') {
-        ++vLen;
+      if (lower[vPos] == '"' || lower[vPos] == '\'' || lower[vPos] == '`') {
+        const char quote = lower[vPos];
+        ++vPos;
+        while (vPos + vLen < lower.size() && lower[vPos + vLen] != quote &&
+               lower[vPos + vLen] != '\r' && lower[vPos + vLen] != '\n') {
+          ++vLen;
+        }
+      } else {
+        while (vPos + vLen < lower.size() &&
+               !std::isspace(static_cast<unsigned char>(lower[vPos + vLen])) &&
+               lower[vPos + vLen] != '"' && lower[vPos + vLen] != '\'' &&
+               lower[vPos + vLen] != '`' && lower[vPos + vLen] != '&' &&
+               lower[vPos + vLen] != ';' && lower[vPos + vLen] != ',' &&
+               lower[vPos + vLen] != '}' && lower[vPos + vLen] != ']' &&
+               lower[vPos + vLen] != ')') {
+          ++vLen;
+        }
       }
       if (vLen >= 3) {
         return true;
@@ -2720,6 +2788,7 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
 
   const auto filesIt = jObj.find("files");
   if (filesIt == jObj.end() || !filesIt->second.isArray() ||
+      filesIt->second.asArray().empty() ||
       filesIt->second.asArray().size() > 128u) {
     result.recovered = false;
     result.error = {"INVALID_JOURNAL_FILES",
@@ -2730,17 +2799,36 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
     return result;
   }
 
+  auto isHexSha256 = [](std::string_view s) -> bool {
+    if (s.size() != 64u) {
+      return false;
+    }
+    for (char c : s) {
+      const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                      (c >= 'A' && c <= 'F');
+      if (!ok) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   struct ValidatedEntry {
     std::string rel;
     fs::path targetPath;
     bool existedBefore = false;
     std::string backupName;
     fs::path backupPath;
+    std::string backupBytes;
+    bool shouldRemovePartial = false;
   };
   std::vector<ValidatedEntry> entries;
   entries.reserve(filesIt->second.asArray().size());
+  std::set<std::string> seenRels;
 
-  for (const auto &entry : filesIt->second.asArray()) {
+  const auto &filesArr = filesIt->second.asArray();
+  for (std::size_t idx = 0; idx < filesArr.size(); ++idx) {
+    const auto &entry = filesArr[idx];
     if (!entry.isObject()) {
       result.recovered = false;
       result.error = {"INVALID_JOURNAL_ENTRY",
@@ -2755,13 +2843,16 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
     const auto exIt = fObj.find("existedBefore");
     const auto stgIt = fObj.find("stagingName");
     const auto bakIt = fObj.find("backupName");
+    const auto stgHashIt = fObj.find("stagingSha256");
+    const auto bakHashIt = fObj.find("backupSha256");
     if (relIt == fObj.end() || !relIt->second.isString() ||
         exIt == fObj.end() || !exIt->second.isBool() ||
         stgIt == fObj.end() || !stgIt->second.isString() ||
-        bakIt == fObj.end() || !bakIt->second.isString()) {
+        bakIt == fObj.end() || !bakIt->second.isString() ||
+        stgHashIt == fObj.end() || !stgHashIt->second.isString()) {
       result.recovered = false;
       result.error = {"INVALID_JOURNAL_ENTRY",
-                      "迁移事务日志条目缺少必填字段，已保留备份现场",
+                      "迁移事务日志条目缺少必填字段（含内容哈希校验），已保留备份现场",
                       "Migration journal entry missing required fields"};
       result.messageZh = result.error.messageZh;
       result.messageEn = result.error.messageEn;
@@ -2777,35 +2868,76 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
       result.messageEn = result.error.messageEn;
       return result;
     }
-    if (!isValidStagingName(stgIt->second.asString())) {
+    if (!seenRels.insert(rel).second) {
       result.recovered = false;
       result.error = {"INVALID_JOURNAL_ENTRY",
-                      "迁移事务日志包含非法暂存文件名，已保留现场",
-                      "Migration journal contains invalid staging filename"};
+                      "迁移事务日志包含重复目标路径，已保留现场",
+                      "Migration journal contains duplicate relativePath"};
       result.messageZh = result.error.messageZh;
       result.messageEn = result.error.messageEn;
       return result;
     }
+    const std::string expectedStageName =
+        "stage-" + std::to_string(idx) + ".bin";
+    const std::string &stgName = stgIt->second.asString();
+    if (!isValidStagingName(stgName) || stgName != expectedStageName) {
+      result.recovered = false;
+      result.error = {"INVALID_JOURNAL_ENTRY",
+                      "迁移事务日志暂存文件名与条目编号不匹配，已保留现场",
+                      "Migration journal stagingName does not match entry index"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+    const std::string expectedStgHash =
+        toLowerAscii(stgHashIt->second.asString());
+    if (!isHexSha256(expectedStgHash)) {
+      result.recovered = false;
+      result.error = {"INVALID_JOURNAL_ENTRY",
+                      "迁移事务日志暂存文件哈希格式非法，已保留现场",
+                      "Migration journal stagingSha256 is invalid"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+
     const bool existedBefore = exIt->second.asBool();
     const std::string &bakName = bakIt->second.asString();
+    const std::string expectedBakName = "bak-" + std::to_string(idx) + ".bak";
+    std::string expectedBakHash;
     if (existedBefore) {
-      if (!isValidBackupName(bakName)) {
+      if (!isValidBackupName(bakName) || bakName != expectedBakName) {
         result.recovered = false;
         result.error = {"INVALID_JOURNAL_ENTRY",
-                        "迁移事务日志包含非法备份文件名，已保留现场",
-                        "Migration journal contains invalid backup filename"};
+                        "迁移事务日志备份文件名与条目编号不匹配，已保留现场",
+                        "Migration journal backupName does not match entry index"};
         result.messageZh = result.error.messageZh;
         result.messageEn = result.error.messageEn;
         return result;
       }
-    } else if (!bakName.empty()) {
-      result.recovered = false;
-      result.error = {"INVALID_JOURNAL_ENTRY",
-                      "迁移事务日志备份字段与存在标志冲突，已保留现场",
-                      "Migration journal backupName inconsistent with existedBefore"};
-      result.messageZh = result.error.messageZh;
-      result.messageEn = result.error.messageEn;
-      return result;
+      if (bakHashIt == fObj.end() || !bakHashIt->second.isString() ||
+          !isHexSha256(bakHashIt->second.asString())) {
+        result.recovered = false;
+        result.error = {"INVALID_JOURNAL_ENTRY",
+                        "迁移事务日志缺少合法备份文件哈希，已保留现场",
+                        "Migration journal backupSha256 is missing or invalid"};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
+      }
+      expectedBakHash = toLowerAscii(bakHashIt->second.asString());
+    } else {
+      if (!bakName.empty() ||
+          (bakHashIt != fObj.end() && bakHashIt->second.isString() &&
+           !bakHashIt->second.asString().empty())) {
+        result.recovered = false;
+        result.error = {"INVALID_JOURNAL_ENTRY",
+                        "迁移事务日志备份字段与存在标志冲突，已保留现场",
+                        "Migration journal backup fields inconsistent with existedBefore"};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
+      }
     }
 
     fs::path targetPath;
@@ -2819,22 +2951,150 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
       return result;
     }
 
+    fs::path stagePath;
+    const std::string relStage =
+        std::string(kMigrationStagingDirName) + "/" + stgName;
+    if (!isSafeDataSubpath(dataDir, relStage, stagePath)) {
+      result.recovered = false;
+      result.error = {"UNSAFE_JOURNAL_PATH",
+                      "迁移暂存路径存在符号链接或越界风险，已保留现场",
+                      "Migration staging file path is unsafe"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+
+    std::string bakBytes;
     fs::path bakPath;
-    if (existedBefore) {
-      const std::string relBak =
-          std::string(kMigrationBackupDirName) + "/" + bakName;
-      if (!isSafeDataSubpath(dataDir, relBak, bakPath)) {
+    bool shouldRemovePartial = false;
+
+    if (state == "committing") {
+      // 1. 强校验对应 stage-<idx>.bin 确实存在且内容哈希与 journal 一致
+      std::string stageBytes;
+      BackupError stgReadErr;
+      if (!readFileBytes(stagePath, stageBytes, stgReadErr,
+                         /*allowEmpty=*/true)) {
         result.recovered = false;
-        result.error = {"UNSAFE_JOURNAL_PATH",
-                        "迁移备份路径存在符号链接或越界风险，已保留现场",
-                        "Migration backup file path is unsafe"};
+        result.error = {"INVALID_JOURNAL_STAGING",
+                        "迁移暂存文件 " + stgName +
+                            " 缺失或无法读取，拒绝执行恢复并保留现场",
+                        "Migration staging file missing or unreadable"};
         result.messageZh = result.error.messageZh;
         result.messageEn = result.error.messageEn;
         return result;
       }
+      if (sha256Hex(stageBytes) != expectedStgHash) {
+        result.recovered = false;
+        result.error = {"STAGING_HASH_MISMATCH",
+                        "迁移暂存文件 " + stgName +
+                            " 内容哈希与日志不符，拒绝执行恢复并保留现场",
+                        "Migration staging file SHA-256 mismatch"};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
+      }
+
+      if (existedBefore) {
+        const std::string relBak =
+            std::string(kMigrationBackupDirName) + "/" + bakName;
+        if (!isSafeDataSubpath(dataDir, relBak, bakPath)) {
+          result.recovered = false;
+          result.error = {"UNSAFE_JOURNAL_PATH",
+                          "迁移备份路径存在符号链接或越界风险，已保留现场",
+                          "Migration backup file path is unsafe"};
+          result.messageZh = result.error.messageZh;
+          result.messageEn = result.error.messageEn;
+          return result;
+        }
+        BackupError bakReadErr;
+        if (!readFileBytes(bakPath, bakBytes, bakReadErr,
+                           /*allowEmpty=*/true)) {
+          result.recovered = false;
+          result.error = {"RECOVERY_READ_FAILED",
+                          "无法读取事务备份文件 " + bakName +
+                              "，已保留备份现场以免丢失配置",
+                          "Failed to read transaction backup file " + bakName};
+          result.messageZh = result.error.messageZh;
+          result.messageEn = result.error.messageEn;
+          return result;
+        }
+        if (sha256Hex(bakBytes) != expectedBakHash) {
+          result.recovered = false;
+          result.error = {"BACKUP_HASH_MISMATCH",
+                          "事务备份文件 " + bakName +
+                              " 内容哈希与日志不符，已保留现场以免覆盖配置",
+                          "Transaction backup file SHA-256 mismatch"};
+          result.messageZh = result.error.messageZh;
+          result.messageEn = result.error.messageEn;
+          return result;
+        }
+      } else {
+        // existedBefore == false：绝不允许仅凭 journal 布尔值删除真实配置。
+        // 检查是否存在矛盾的 bak-<idx>.bak，并仅当目标文件当前内容哈希严格等于
+        // stage-<idx>.bin 时才允许清理。
+        std::error_code bakCheckEc;
+        if (fs::exists(fs::symlink_status(backupDir / expectedBakName,
+                                          bakCheckEc)) &&
+            !bakCheckEc) {
+          result.recovered = false;
+          result.error = {"INVALID_JOURNAL_ENTRY",
+                          "日志声明目标原本不存在但检测到对应备份文件，已保留现场",
+                          "Journal claims existedBefore=false but backup file exists"};
+          result.messageZh = result.error.messageZh;
+          result.messageEn = result.error.messageEn;
+          return result;
+        }
+        std::error_code tgtEc;
+        const auto tgtSt = fs::symlink_status(targetPath, tgtEc);
+        if (tgtEc && tgtEc != std::errc::no_such_file_or_directory) {
+          result.recovered = false;
+          result.error = {"RECOVERY_STAT_FAILED",
+                          "无法检查目标文件状态，已中止恢复并保留现场",
+                          "Failed to stat target file during recovery"};
+          result.messageZh = result.error.messageZh;
+          result.messageEn = result.error.messageEn;
+          return result;
+        }
+        if (!tgtEc && fs::exists(tgtSt)) {
+          if (isSymlinkOrReparse(targetPath)) {
+            result.recovered = false;
+            result.error = {"SYMLINK_REJECTED",
+                            "待清理目标为符号链接/重解析点，已中止恢复并保留现场",
+                            "Partial target is a symlink or reparse point"};
+            result.messageZh = result.error.messageZh;
+            result.messageEn = result.error.messageEn;
+            return result;
+          }
+          std::string curTargetBytes;
+          BackupError tgtReadErr;
+          if (!readFileBytes(targetPath, curTargetBytes, tgtReadErr,
+                             /*allowEmpty=*/true)) {
+            result.recovered = false;
+            result.error = {"RECOVERY_READ_FAILED",
+                            "无法校验待清理目标文件内容，拒绝删除并保留现场",
+                            "Failed to read target file to verify staging hash"};
+            result.messageZh = result.error.messageZh;
+            result.messageEn = result.error.messageEn;
+            return result;
+          }
+          if (sha256Hex(curTargetBytes) != expectedStgHash) {
+            result.recovered = false;
+            result.error = {"TARGET_STAGING_MISMATCH",
+                            "目标文件 " + rel +
+                                " 内容与事务暂存文件哈希不符，拒绝删除真实配置并保留现场",
+                            "Target file content does not match staging hash; refusing deletion"};
+            result.messageZh = result.error.messageZh;
+            result.messageEn = result.error.messageEn;
+            return result;
+          }
+          shouldRemovePartial = true;
+        }
+      }
     }
-    entries.push_back(
-        {rel, std::move(targetPath), existedBefore, bakName, std::move(bakPath)});
+
+    entries.push_back({rel, std::move(targetPath), existedBefore, bakName,
+                       std::move(bakPath), std::move(bakBytes),
+                       shouldRemovePartial});
   }
 
   if (state == "committed") {
@@ -2846,24 +3106,12 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
   }
 
   // Phase: executing rollback for state == "committing".
+  // All entries have already been verified against staging/backup hashes.
   // Every single entry MUST succeed before cleaning up backup artifacts.
   for (const auto &ve : entries) {
     if (ve.existedBefore) {
-      std::string bakBytes;
-      BackupError bakReadErr;
-      if (!readFileBytes(ve.backupPath, bakBytes, bakReadErr)) {
-        result.recovered = false;
-        result.error = {"RECOVERY_READ_FAILED",
-                        "无法读取事务备份文件 " + ve.backupName +
-                            "，已保留备份现场以免丢失配置",
-                        "Failed to read transaction backup file " +
-                            ve.backupName};
-        result.messageZh = result.error.messageZh;
-        result.messageEn = result.error.messageEn;
-        return result;
-      }
       BackupError writeErr;
-      if (!atomicWriteFile(ve.targetPath, bakBytes, writeErr)) {
+      if (!atomicWriteFile(ve.targetPath, ve.backupBytes, writeErr)) {
         result.recovered = false;
         result.error = writeErr;
         result.messageZh =
@@ -2873,31 +3121,28 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
         return result;
       }
       result.restoredFiles.push_back(ve.rel);
-    } else {
+    } else if (ve.shouldRemovePartial) {
       std::error_code rmEc;
-      const auto st = fs::symlink_status(ve.targetPath, rmEc);
-      if (!rmEc && fs::exists(st)) {
-        if (isSymlinkOrReparse(ve.targetPath)) {
-          result.recovered = false;
-          result.error = {"SYMLINK_REJECTED",
-                          "待清理目标为符号链接/重解析点，已中止恢复并保留现场",
-                          "Partial target is a symlink or reparse point"};
-          result.messageZh = result.error.messageZh;
-          result.messageEn = result.error.messageEn;
-          return result;
-        }
-        fs::remove(ve.targetPath, rmEc);
-        if (rmEc) {
-          result.recovered = false;
-          result.error = {"RECOVERY_REMOVE_FAILED",
-                          "清理未完成迁移产生的文件失败，已保留备份现场",
-                          "Failed to remove partial migration file"};
-          result.messageZh = result.error.messageZh;
-          result.messageEn = result.error.messageEn;
-          return result;
-        }
-        result.removedPartialFiles.push_back(ve.rel);
+      if (isSymlinkOrReparse(ve.targetPath)) {
+        result.recovered = false;
+        result.error = {"SYMLINK_REJECTED",
+                        "待清理目标为符号链接/重解析点，已中止恢复并保留现场",
+                        "Partial target is a symlink or reparse point"};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
       }
+      fs::remove(ve.targetPath, rmEc);
+      if (rmEc) {
+        result.recovered = false;
+        result.error = {"RECOVERY_REMOVE_FAILED",
+                        "清理未完成迁移产生的文件失败，已保留备份现场",
+                        "Failed to remove partial migration file"};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
+      }
+      result.removedPartialFiles.push_back(ve.rel);
     }
   }
 
@@ -3414,31 +3659,53 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
                       "Unsafe migration target path"};
       return result;
     }
-    // 1a. 写入 staging 文件
+    // 1a. 写入 staging 文件并记录内容哈希
     const std::string stageName = "stage-" + std::to_string(i) + ".bin";
+    const std::string stageHash = sha256Hex(pf.bytes);
     if (!atomicWriteFile(stagingDir / stageName, pf.bytes, result.error)) {
       cleanupTransactionArtifacts(dataDir);
       return result;
     }
-    // 1b. 若原文件存在则备份为 .bak
-    if (fs::exists(targetPath, ec) && !ec) {
+    // 1b. 若原文件存在则必须成功备份为 .bak（允许空文件）；任何读取失败都必须中止导入，绝不按不存在处理
+    std::string backupHash;
+    std::error_code stEc;
+    const auto targetSt = fs::symlink_status(targetPath, stEc);
+    if (stEc && stEc != std::errc::no_such_file_or_directory) {
+      cleanupTransactionArtifacts(dataDir);
+      result.error = {"IO_READ_FAILED",
+                      "无法检查原有配置文件状态，已中止导入并保留现场",
+                      "Failed to stat existing target file; import aborted"};
+      return result;
+    }
+    if (!stEc && fs::exists(targetSt)) {
       std::string prevBytes;
       BackupError readErr;
-      if (readFileBytes(targetPath, prevBytes, readErr)) {
-        pf.existedBefore = true;
-        pf.backupName = "bak-" + std::to_string(i) + ".bak";
-        if (!atomicWriteFile(backupDir / pf.backupName, prevBytes,
-                             result.error)) {
-          cleanupTransactionArtifacts(dataDir);
-          return result;
-        }
+      if (!readFileBytes(targetPath, prevBytes, readErr, /*allowEmpty=*/true)) {
+        cleanupTransactionArtifacts(dataDir);
+        result.error = readErr.ok()
+                           ? BackupError{"BACKUP_READ_FAILED",
+                                         "无法备份原有文件 " + pf.relativePath +
+                                             "，已中止导入并保留现场",
+                                         "Failed to read existing file for backup"}
+                           : readErr;
+        return result;
+      }
+      pf.existedBefore = true;
+      pf.backupName = "bak-" + std::to_string(i) + ".bak";
+      backupHash = sha256Hex(prevBytes);
+      if (!atomicWriteFile(backupDir / pf.backupName, prevBytes,
+                           result.error)) {
+        cleanupTransactionArtifacts(dataDir);
+        return result;
       }
     }
     JsonValue::Object jf;
     jf["relativePath"] = JsonValue(pf.relativePath);
     jf["existedBefore"] = JsonValue(pf.existedBefore);
     jf["backupName"] = JsonValue(pf.backupName);
+    jf["backupSha256"] = JsonValue(backupHash);
     jf["stagingName"] = JsonValue(stageName);
+    jf["stagingSha256"] = JsonValue(stageHash);
     journalFiles.push_back(JsonValue(std::move(jf)));
   }
 
@@ -3458,17 +3725,37 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
   for (std::size_t i = 0; i < plan.size(); ++i) {
     if (failAfterFileIndex >= 0 &&
         static_cast<int>(i) == failAfterFileIndex) {
+      const auto rec = recoverPendingBackupTransaction(dataDir);
+      if (!rec.recovered) {
+        result.transactionRolledBack = false;
+        result.error =
+            rec.error.ok()
+                ? BackupError{"ROLLBACK_FAILED",
+                              "配置迁移中断且回滚失败，已保留事务日志与备份现场",
+                              "Migration failed and rollback could not complete; artifacts preserved"}
+                : rec.error;
+        return result;
+      }
       result.error = {"TX_INJECTED_FAILURE",
                       "配置迁移写入中途发生中断，已自动回滚原配置",
                       "Simulated mid-transaction failure; rolled back"};
-      recoverPendingBackupTransaction(dataDir);
       result.transactionRolledBack = true;
       return result;
     }
     fs::path targetPath;
     if (!isSafeDataSubpath(dataDir, plan[i].relativePath, targetPath) ||
         !atomicWriteFile(targetPath, plan[i].bytes, result.error)) {
-      recoverPendingBackupTransaction(dataDir);
+      const auto rec = recoverPendingBackupTransaction(dataDir);
+      if (!rec.recovered) {
+        result.transactionRolledBack = false;
+        result.error =
+            rec.error.ok()
+                ? BackupError{"ROLLBACK_FAILED",
+                              "配置迁移写入失败且回滚失败，已保留事务日志与备份现场",
+                              "Migration write failed and rollback could not complete; artifacts preserved"}
+                : rec.error;
+        return result;
+      }
       result.transactionRolledBack = true;
       return result;
     }
