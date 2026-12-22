@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -49,6 +51,7 @@ func resetCoverHooksForTest(tb testing.TB) func() {
 	origNow := coverNow
 	origStat := coverStatFile
 	origOpen := coverOpenFile
+	origReadAll := coverReadAll
 	origNotify := coverNotifyRefresh
 
 	coverRunOnMain = func(fn func()) { fn() }
@@ -59,6 +62,7 @@ func resetCoverHooksForTest(tb testing.TB) func() {
 		coverNow = origNow
 		coverStatFile = origStat
 		coverOpenFile = origOpen
+		coverReadAll = origReadAll
 		coverNotifyRefresh = origNotify
 	}
 }
@@ -273,7 +277,7 @@ func TestCoverBitmapRapidTrackSwitchDropsStaleGeneration(t *testing.T) {
 	writeSolidCoverPNG(t, coverA, 64, 64, color.NRGBA{R: 230, G: 40, B: 40, A: 255})
 	writeSolidCoverPNG(t, coverB, 64, 64, color.NRGBA{R: 40, G: 90, B: 230, A: 255})
 
-	expectedB := decodeCoverAsync(coverB, false, false, 0, time.Time{})
+	expectedB := decodeCoverAsync(coverB, false, 0, time.Time{})
 	if !expectedB.ok || expectedB.seed == 0 {
 		t.Fatal("failed to prepare expected coverB seed")
 	}
@@ -344,7 +348,7 @@ func TestCoverBitmapValidOutputPreservesCapAndSeed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "large-cover.png")
 	writeSolidCoverPNG(t, path, 1400, 700, color.NRGBA{R: 60, G: 130, B: 220, A: 255})
 
-	res := decodeCoverAsync(path, false, false, 0, time.Time{})
+	res := decodeCoverAsync(path, false, 0, time.Time{})
 	if !res.ok {
 		t.Fatal("expected decodeCoverAsync to succeed")
 	}
@@ -399,7 +403,189 @@ func TestCoverBitmapConcurrentAccessRaceFree(t *testing.T) {
 	}
 }
 
-func BenchmarkCoverBitmapCacheMissAndFailedPath(b *testing.B) {
+func TestCoverBitmapTransientOpenErrorRecoversWithUnchangedMetadata(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	coverNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	validPath := filepath.Join(t.TempDir(), "transient-open.png")
+	writeSolidCoverPNG(t, validPath, 64, 64, color.NRGBA{R: 70, G: 150, B: 230, A: 255})
+
+	var openCalls, refreshCalls atomic.Int32
+	coverOpenFile = func(name string) (*os.File, error) {
+		if openCalls.Add(1) == 1 {
+			return nil, &os.PathError{Op: "open", Path: name, Err: errors.New("simulated transient sharing violation")}
+		}
+		return os.Open(name)
+	}
+	coverNotifyRefresh = func(*App) {
+		refreshCalls.Add(1)
+	}
+
+	a := newTestApp(t)
+	a.State["musicPreview"] = map[string]any{"coverPath": validPath}
+
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected nil on initial transient open miss, got %v", bmp)
+	}
+	waitAppAsyncIdle(t, a)
+	if openCalls.Load() != 1 {
+		t.Fatalf("openCalls after transient open failure = %d, want 1", openCalls.Load())
+	}
+
+	// Within the retry window, polling must back off without calling os.Open again.
+	for i := 0; i < 5; i++ {
+		advance(90 * time.Millisecond)
+		if bmp := a.coverBitmap(); bmp != nil {
+			t.Fatalf("expected nil during backoff window at step %d", i)
+		}
+	}
+	waitAppAsyncIdle(t, a)
+	if openCalls.Load() != 1 {
+		t.Fatalf("openCalls during backoff window = %d, want 1", openCalls.Load())
+	}
+
+	// Once retry window expires, file size/modTime are UNCHANGED, yet it MUST retry os.Open and recover.
+	advance(coverNegativeRetryWindow)
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected non-blocking nil while recovery decode runs")
+	}
+	waitAppAsyncIdle(t, a)
+
+	if openCalls.Load() != 2 {
+		t.Fatalf("openCalls after retry window = %d, want 2 (transient open error must not poison corrupt cache)", openCalls.Load())
+	}
+	if bmp := a.coverBitmap(); bmp == nil {
+		t.Fatal("expected valid bitmap after transient open error recovered with unchanged file metadata")
+	}
+	if coverFrostBitmap() == nil || coverSeedColor() == 0 {
+		t.Fatal("expected frosted bitmap and non-zero seed after transient open recovery")
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected 1 refresh after recovery, got %d", refreshCalls.Load())
+	}
+}
+
+func TestCoverBitmapTransientReadErrorRecoversWithUnchangedMetadata(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	coverNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	validPath := filepath.Join(t.TempDir(), "transient-read.png")
+	writeSolidCoverPNG(t, validPath, 64, 64, color.NRGBA{R: 190, G: 95, B: 210, A: 255})
+
+	var openCalls, readCalls, refreshCalls atomic.Int32
+	coverOpenFile = func(name string) (*os.File, error) {
+		openCalls.Add(1)
+		return os.Open(name)
+	}
+	coverReadAll = func(r io.Reader) ([]byte, error) {
+		if readCalls.Add(1) == 1 {
+			return nil, &os.PathError{Op: "read", Path: validPath, Err: errors.New("simulated transient read I/O error")}
+		}
+		return io.ReadAll(r)
+	}
+	coverNotifyRefresh = func(*App) {
+		refreshCalls.Add(1)
+	}
+
+	a := newTestApp(t)
+	a.State["musicPreview"] = map[string]any{"coverPath": validPath}
+
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected nil on initial transient read miss, got %v", bmp)
+	}
+	waitAppAsyncIdle(t, a)
+	if openCalls.Load() != 1 || readCalls.Load() != 1 {
+		t.Fatalf("initial transient read calls = open:%d read:%d, want 1/1", openCalls.Load(), readCalls.Load())
+	}
+
+	// Advance past retry window without touching file size or modTime.
+	advance(coverNegativeRetryWindow + 50*time.Millisecond)
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected non-blocking nil while recovery decode runs")
+	}
+	waitAppAsyncIdle(t, a)
+
+	if openCalls.Load() != 2 || readCalls.Load() != 2 {
+		t.Fatalf("recovery calls = open:%d read:%d, want 2/2", openCalls.Load(), readCalls.Load())
+	}
+	if bmp := a.coverBitmap(); bmp == nil {
+		t.Fatal("expected valid bitmap after transient read error recovered with unchanged file metadata")
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected 1 refresh after recovery, got %d", refreshCalls.Load())
+	}
+}
+
+func TestCenterColorSeedRegistersRealAppRefreshNotifier(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	validPath := filepath.Join(t.TempDir(), "seed-notifier.png")
+	writeSolidCoverPNG(t, validPath, 64, 64, color.NRGBA{R: 230, G: 80, B: 60, A: 255})
+
+	var notifiedMu sync.Mutex
+	var notified []*App
+	coverNotifyRefresh = func(a *App) {
+		notifiedMu.Lock()
+		notified = append(notified, a)
+		notifiedMu.Unlock()
+	}
+
+	a := newTestApp(t)
+	a.settings()["ControlCenterDynamicColorEnabled"] = true
+	a.settings()["ControlCenterColorSource"] = "Content"
+	a.State["musicPreview"] = map[string]any{"coverPath": validPath}
+
+	// Pure BuildPalette without an App must NOT schedule a side-effectful decode with a windowless temp App.
+	_ = BuildPalette(&a.Prefs, a.settings(), a.State)
+	coverCacheMu.Lock()
+	if coverCache.inFlight || coverCache.refreshApp != nil {
+		coverCacheMu.Unlock()
+		t.Fatal("stateless BuildPalette must not register a temporary windowless App")
+	}
+	coverCacheMu.Unlock()
+
+	// Real App buildPalette must schedule async decode and notify the real App instance on completion.
+	_ = a.buildPalette()
+	waitAppAsyncIdle(t, a)
+
+	notifiedMu.Lock()
+	defer notifiedMu.Unlock()
+	if len(notified) != 1 || notified[0] != a {
+		t.Fatalf("refresh notified %v, want single notification to real App %p", notified, a)
+	}
+	if seed := coverSeedColor(); seed == 0 {
+		t.Fatal("expected non-zero cover seed after real App buildPalette decode")
+	}
+}
+
+func BenchmarkCoverBitmapUIThreadBlockingTime(b *testing.B) {
 	restore := resetCoverHooksForTest(b)
 	defer restore()
 
@@ -420,7 +606,7 @@ func BenchmarkCoverBitmapCacheMissAndFailedPath(b *testing.B) {
 		}
 	}
 
-	b.Run("CacheMissInFlight", func(b *testing.B) {
+	b.Run("UIBlockInFlight", func(b *testing.B) {
 		clearCoverCache()
 		block := make(chan struct{})
 		origOpen := coverOpenFile
@@ -439,7 +625,7 @@ func BenchmarkCoverBitmapCacheMissAndFailedPath(b *testing.B) {
 		coverOpenFile = origOpen
 	})
 
-	b.Run("FailedPathMissing", func(b *testing.B) {
+	b.Run("UIBlockNegativeCacheMissing", func(b *testing.B) {
 		clearCoverCache()
 		a := newBenchApp(missingPath)
 		_ = a.coverBitmap()
@@ -452,7 +638,7 @@ func BenchmarkCoverBitmapCacheMissAndFailedPath(b *testing.B) {
 		waitAppAsyncIdle(b, a)
 	})
 
-	b.Run("FailedPathCorrupt", func(b *testing.B) {
+	b.Run("UIBlockNegativeCacheCorrupt", func(b *testing.B) {
 		clearCoverCache()
 		a := newBenchApp(corruptPath)
 		_ = a.coverBitmap()
@@ -464,4 +650,20 @@ func BenchmarkCoverBitmapCacheMissAndFailedPath(b *testing.B) {
 		b.StopTimer()
 		waitAppAsyncIdle(b, a)
 	})
+}
+
+func BenchmarkCoverDecodeAsyncBackground(b *testing.B) {
+	restore := resetCoverHooksForTest(b)
+	defer restore()
+
+	validPath := filepath.Join(b.TempDir(), "bg-decode-bench.png")
+	writeSolidCoverPNG(b, validPath, 256, 256, color.NRGBA{R: 80, G: 120, B: 200, A: 255})
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := decodeCoverAsync(validPath, false, 0, time.Time{})
+		if !res.ok {
+			b.Fatal("decodeCoverAsync failed in benchmark")
+		}
+	}
 }
