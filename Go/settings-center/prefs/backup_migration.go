@@ -503,24 +503,54 @@ func isQuoteByte(c byte) bool {
 	return c == '"' || c == '\'' || c == '`'
 }
 
-func isVersionWord(w string) bool {
-	if len(w) >= 2 && w[0] == 'v' {
-		for i := 1; i < len(w); i++ {
-			if w[i] < '0' || w[i] > '9' {
-				return false
-			}
-		}
-		return true
+func isAllDigits(s string) bool {
+	if len(s) == 0 {
+		return false
 	}
-	if len(w) >= 4 && w[0] == 'v' && w[1] == 'e' && w[2] == 'r' {
-		for i := 3; i < len(w); i++ {
-			if w[i] < '0' || w[i] > '9' {
-				return false
-			}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
 		}
+	}
+	return true
+}
+
+func isVersionWord(w string) bool {
+	for _, pfx := range []string{"version", "revision", "ver", "rev", "v", "r"} {
+		if len(w) > len(pfx) && strings.HasPrefix(w, pfx) && isAllDigits(w[len(pfx):]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBareVersionLabel(w string) bool {
+	switch w {
+	case "v", "ver", "version", "rev", "revision":
 		return true
 	}
 	return false
+}
+
+// stripOneVersionSuffix strips a trailing version token or multi-word version group
+// (e.g. "v2", "ver2", "version2", "rev2", "v2"+"0", "version"+"2") from words[:n].
+func stripOneVersionSuffix(words []string, n int) int {
+	if n < 2 {
+		return n
+	}
+	if isVersionWord(words[n-1]) {
+		return n - 1
+	}
+	if isAllDigits(words[n-1]) {
+		k := n - 1
+		for k > 0 && isAllDigits(words[k-1]) {
+			k--
+		}
+		if k >= 2 && (isVersionWord(words[k-1]) || isBareVersionLabel(words[k-1])) {
+			return k - 1
+		}
+	}
+	return n
 }
 
 func isValueSuffixWord(raw, base string) bool {
@@ -530,10 +560,59 @@ func isValueSuffixWord(raw, base string) bool {
 	switch base {
 	case "value", "val", "str", "string", "text", "data", "raw",
 		"plain", "plaintext", "body", "payload", "content", "blob",
-		"bytes", "hash", "digest", "encoded", "hex", "header", "param":
+		"bytes", "hash", "digest", "encoded", "hex", "header", "param",
+		"encrypted", "ciphertext", "cipher", "protected":
 		return true
 	}
 	return false
+}
+
+func isChainedValueSuffixes(rest string) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	suffixes := []string{
+		"plaintext", "ciphertext", "encrypted", "protected", "encoded",
+		"payload", "content", "string", "digest", "base64", "cipher",
+		"header", "value", "plain", "bytes", "param", "text", "data",
+		"body", "blob", "hash", "val", "str", "raw", "b64", "hex",
+	}
+	verPrefixes := []string{"version", "revision", "ver", "rev", "v", "r"}
+	matchedSuffix := false
+	s := rest
+	for len(s) > 0 {
+		matched := false
+		for _, suf := range suffixes {
+			if strings.HasPrefix(s, suf) {
+				s = s[len(suf):]
+				matchedSuffix = true
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+		for _, vp := range verPrefixes {
+			if len(s) > len(vp) && strings.HasPrefix(s, vp) && s[len(vp)] >= '0' && s[len(vp)] <= '9' {
+				j := len(vp)
+				for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+					j++
+				}
+				s = s[j:]
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+		if isAllDigits(s) {
+			return matchedSuffix
+		}
+		return false
+	}
+	return matchedSuffix
 }
 
 func isUnseparatedSensitiveCompound(raw string) bool {
@@ -544,8 +623,7 @@ func isUnseparatedSensitiveCompound(raw string) bool {
 		"authorization", "session", "auth", "pass", "pwd",
 	} {
 		if len(raw) > len(root) && strings.HasPrefix(raw, root) {
-			rest := raw[len(root):]
-			if isValueSuffixWord(rest, stripTrailingDigits(rest)) {
+			if isChainedValueSuffixes(raw[len(root):]) {
 				return true
 			}
 		}
@@ -557,7 +635,12 @@ func isLowEntropyStatusLiteral(raw string) bool {
 	switch strings.ToLower(raw) {
 	case "enabled", "disabled", "active", "inactive",
 		"true", "false", "yes", "no", "on", "off",
-		"none", "auto", "null":
+		"none", "auto", "null",
+		"required", "optional", "prompt", "default", "inherit",
+		"always", "never", "enable", "disable", "manual",
+		"unset", "unknown", "nil", "undefined", "allow", "deny",
+		"skip", "ignore", "force", "ask", "strict",
+		"expired", "closed", "idle", "pending":
 		return true
 	}
 	return false
@@ -589,18 +672,18 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		return 2
 	}
 
-	// Rule 1: Sensitive terminal word (with metric/count/policy-prefix guard on "token" and "cookie").
+	// Rule 1: Sensitive terminal word (with metric/count/policy-prefix guard on "token"/"tokens"/"cookie"/"cookies").
 	switch last {
-	case "password", "passwd", "pwd", "passphrase", "secret",
-		"credential", "credentials", "apikey", "privatekey", "authcode",
-		"sessionid", "jsessionid", "csrftoken", "clientsecret",
-		"accesstoken", "refreshtoken", "authtoken", "sessiontoken",
-		"bearertoken", "idtoken", "oauthtoken", "authorization",
-		"bearer", "jwt", "oauth", "csrf", "sid",
+	case "password", "passwords", "passwd", "pwd", "passphrase", "passcode", "passcodes",
+		"secret", "secrets", "credential", "credentials", "apikey", "apikeys",
+		"privatekey", "privatekeys", "authcode", "sessionid", "jsessionid",
+		"csrftoken", "clientsecret", "accesstoken", "refreshtoken", "authtoken",
+		"sessiontoken", "bearertoken", "bearerjwt", "idtoken", "oauthtoken",
+		"authorization", "bearer", "jwt", "oauth", "csrf", "sid",
 		"secretkey", "signingkey", "signingsecret", "masterkey",
 		"encryptionkey", "webhooksecret", "privatetoken":
 		return 2
-	case "token", "cookie", "cookies":
+	case "token", "tokens", "cookie", "cookies":
 		if n >= 2 {
 			switch baseWords[n-2] {
 			case "max", "min", "total", "num", "avg", "count",
@@ -615,8 +698,8 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		return 2
 	}
 
-	// Rule 2: Sensitive compound "*Key" (excludes plain "key", "hotkey", "shortcutKey", "primaryKey", etc.).
-	if last == "key" && n >= 2 {
+	// Rule 2: Sensitive compound "*Key" / "*Keys" (excludes plain "key", "hotkey", "shortcutKey", "primaryKey", etc.).
+	if (last == "key" || last == "keys") && n >= 2 {
 		switch baseWords[n-2] {
 		case "api", "access", "private", "secret", "signing", "master",
 			"encryption", "encrypt", "decrypt", "app", "auth", "session",
@@ -635,7 +718,9 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 		switch last {
 		case "code":
 			switch prev {
-			case "auth", "pass", "access", "secret", "oauth", "security", "verify":
+			case "auth", "pass", "access", "secret", "oauth", "security",
+				"verify", "authorization", "verification", "recovery",
+				"otp", "totp", "mfa":
 				return 2
 			}
 		case "id":
@@ -649,8 +734,7 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 			}
 		case "auth":
 			switch prev {
-			case "use", "enable", "require", "need", "has", "is", "no",
-				"skip", "disable", "allow", "force", "auto":
+			case "max", "min", "count", "total", "num", "avg", "limit", "size":
 				return 0
 			default:
 				if allowValueRoot {
@@ -660,8 +744,7 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int
 			}
 		case "session":
 			switch prev {
-			case "use", "enable", "has", "is", "no", "new", "active",
-				"current", "last", "max", "min", "count", "total":
+			case "max", "min", "count", "total", "num", "avg", "limit", "size":
 				return 0
 			default:
 				if allowValueRoot {
@@ -688,30 +771,37 @@ func isSensitiveAssignIdent(ident string) int {
 		baseWords[i] = stripTrailingDigits(w)
 	}
 
-	// Strip trailing version words (e.g. accessTokenV2, refreshToken_v2, apiKeyV2, secretValueV2).
-	for n >= 2 && isVersionWord(words[n-1]) {
-		n--
+	// Strip trailing version tokens/groups (e.g. accessTokenV2, accessTokenVer2, accessTokenVersion2, accessTokenRev2, accessTokenV2_0).
+	for {
+		nextN := stripOneVersionSuffix(words, n)
+		if nextN == n {
+			break
+		}
+		n = nextN
 	}
 
 	if level := isSensitiveCoreWords(words[:n], baseWords[:n], false); level > 0 {
 		return level
 	}
 
-	// Value-carrying suffix: strip suffix (and any version word before it) and reuse core sensitive-root rules.
-	// Covers apiKeyHash, apiKeyValue, privateKeyValue, authValue, sessionValue, passHash, etc.
-	// Naturally respects metric/policy guards (maxTokenValue, tokenCountValue, totalTokenValue, cookiePolicyValue -> 0).
-	if n >= 2 && isValueSuffixWord(words[n-1], baseWords[n-1]) {
-		suffixBase := baseWords[n-1]
-		m := n - 1
-		for m >= 2 && isVersionWord(words[m-1]) {
+	// Iteratively strip chained value-carrying suffixes and interleaved version tokens,
+	// then reuse core sensitive-root rules (preserving metric/count/policy guards).
+	m := n
+	strippedValueSuffix := false
+	for m >= 2 {
+		if nextM := stripOneVersionSuffix(words, m); nextM < m {
+			m = nextM
+			continue
+		}
+		if isValueSuffixWord(words[m-1], baseWords[m-1]) {
 			m--
+			strippedValueSuffix = true
+			continue
 		}
-		if isSensitiveCoreWords(words[:m], baseWords[:m], true) > 0 {
-			return 2
-		}
-		if suffixBase == "header" && m >= 1 && baseWords[m-1] == "auth" {
-			return 2
-		}
+		break
+	}
+	if strippedValueSuffix && isSensitiveCoreWords(words[:m], baseWords[:m], true) > 0 {
+		return 2
 	}
 	return 0
 }
@@ -827,12 +917,20 @@ func IsSensitiveValueString(value string) bool {
 		}
 		endIdent := i
 		if value[i] == '=' {
-			if endIdent >= 2 && ((value[endIdent-1] == '|' && value[endIdent-2] == '|') ||
+			if endIdent >= 3 && value[endIdent-1] == '>' && value[endIdent-2] == '>' && value[endIdent-3] == '>' {
+				endIdent -= 3
+			} else if endIdent >= 2 && ((value[endIdent-1] == '|' && value[endIdent-2] == '|') ||
 				(value[endIdent-1] == '?' && value[endIdent-2] == '?') ||
-				(value[endIdent-1] == '&' && value[endIdent-2] == '&')) {
+				(value[endIdent-1] == '&' && value[endIdent-2] == '&') ||
+				(value[endIdent-1] == '<' && value[endIdent-2] == '<') ||
+				(value[endIdent-1] == '>' && value[endIdent-2] == '>') ||
+				(value[endIdent-1] == '*' && value[endIdent-2] == '*')) {
 				endIdent -= 2
-			} else if endIdent >= 1 && value[endIdent-1] == '+' {
-				endIdent--
+			} else if endIdent >= 1 {
+				switch value[endIdent-1] {
+				case '+', '-', '*', '/', '%', '&', '|', '^':
+					endIdent--
+				}
 			}
 		}
 		for endIdent > 0 && (value[endIdent-1] == ' ' || value[endIdent-1] == '\t') {
@@ -869,14 +967,6 @@ func IsSensitiveValueString(value string) bool {
 				p := vPos + bsCount + 1
 				valStart = p
 				for p < len(value) && value[p] != '\r' && value[p] != '\n' {
-					if quote == '`' && bsCount == 0 {
-						if value[p] == '`' {
-							break
-						}
-						p++
-						vLen++
-						continue
-					}
 					if value[p] == '\\' {
 						k := 0
 						for p+k < len(value) && value[p+k] == '\\' {
