@@ -13,6 +13,7 @@
 namespace island::backup {
 
 inline constexpr int kBackupSchemaVersion = 1;
+inline constexpr int kMigrationJournalVersion = 1;
 inline constexpr std::string_view kBackupAppVersion = "5.6.3";
 inline constexpr std::size_t kMaxBackupBytes = 16u * 1024u * 1024u;
 inline constexpr std::size_t kMaxSingleClipboardImageBytes = 2u * 1024u * 1024u;

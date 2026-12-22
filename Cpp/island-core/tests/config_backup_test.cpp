@@ -617,8 +617,268 @@ int main() {
     fs::remove_all(dstDir);
   }
 
+  // 11. 规范化 JSON（&<>、大浮点 1000000.5）与严格 Base64 填充位校验
+  {
+    fs::path dir = makeTempDir("canonical_b64");
+    writeAll(
+        dir / "settings.json",
+        R"({"SettingsTheme":"Dark","CustomNote":"a&b<c>d 🚀","LargeFloat":1000000.5,"SmallFloat":0.000001,"TinyFloat":0.0000001,"CompactWidth":300})");
+    ExportOptions opts;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, opts);
+    CHECK(exp.success, "11. export with &<> and 1000000.5 succeeded");
+    CHECK(exp.json.find("a&b<c>d") != std::string::npos,
+          "11. exported JSON preserves raw &<> without HTML escaping");
+    CHECK(exp.json.find("\\u0026") == std::string::npos &&
+              exp.json.find("\\u003c") == std::string::npos,
+          "11. exported JSON has no \\u0026/\\u003c escapes");
+    CHECK(exp.json.find("1000000.5") != std::string::npos,
+          "11. exported JSON preserves 1000000.5 without scientific notation");
+
+    // 共享黄金向量规范化序列化验证
+    JsonValue golden;
+    CHECK(parseJsonStrict(
+              R"({"note":"a&b<c>d","big":1000000.5,"small":0.000001,"tiny":0.0000001,"zero":-0.0})",
+              golden),
+          "11. parse golden vector");
+    CHECK(serializeCanonicalJson(golden) ==
+              R"({"big":1000000.5,"note":"a&b<c>d","small":0.000001,"tiny":1e-7,"zero":0})",
+          "11. canonical JSON matches cross-language golden vector");
+
+    BackupBundle bundle;
+    BackupError err;
+    CHECK(validateBackupBytes(exp.json, bundle, err),
+          "11. round-trip validateBackupBytes succeeded");
+
+    // 严格 RFC 4648 §3.5 Base64 校验：非零尾随填充位 AB== / AAB= 必须被拒绝
+    std::string decoded;
+    CHECK(!base64DecodeStrict("AB==", decoded),
+          "11. base64DecodeStrict rejects non-zero trailing bits AB==");
+    CHECK(!base64DecodeStrict("AAB=", decoded),
+          "11. base64DecodeStrict rejects non-zero trailing bits AAB=");
+    CHECK(base64DecodeStrict("AA==", decoded) && decoded.size() == 1 &&
+              decoded[0] == '\0',
+          "11. base64DecodeStrict accepts canonical AA==");
+    CHECK(base64DecodeStrict("AAA=", decoded) && decoded.size() == 2 &&
+              decoded[0] == '\0' && decoded[1] == '\0',
+          "11. base64DecodeStrict accepts canonical AAA=");
+
+    fs::remove_all(dir);
+  }
+
+  // 12. DLP 深度检测：剪贴板自由文本与普通字段中的内联凭据必须被过滤
+  {
+    fs::path dir = makeTempDir("dlp_free_text");
+    writeAll(
+        dir / "settings.json",
+        R"({
+          "SettingsTheme": "Dark",
+          "Note1": "password=Hunter2!",
+          "Note2": "Authorization: Basic dXNlcjpwYXNz",
+          "Note3": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+          "Note4": "Cookie: sid=abc123456789",
+          "Note5": "https://example.com/cb?access_token=topsecret123",
+          "Note6": "OPENAI_API_KEY=sk-proj-abc1234567890",
+          "SafeNote": "Hello DotIsle!"
+        })");
+    writeAll(
+        dir / "clipboard_history.json",
+        R"([
+          {"id":"s1","text":"Normal copied text"},
+          {"id":"l1","text":"login with password=Hunter2!"},
+          {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
+          {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
+          {"id":"l4","text":"Cookie: sid=deadbeef"},
+          {"id":"l5","text":"https://x/cb?access_token=topsecret"},
+          {"id":"l6","text":"OPENAI_API_KEY=sk-1234567890abcdef"}
+        ])");
+    ExportOptions opts;
+    opts.includeClipboard = true;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, opts);
+    CHECK(exp.success, "12. DLP export succeeded");
+    const std::vector<std::string> forbidden = {
+        "Hunter2!",      "dXNlcjpwYXNz",     "secret_token_xyz",
+        "deadbeef",      "topsecret",        "sk-1234567890abcdef",
+        "sk-proj-abc",   "eyJhbGciOiJIUzI1",
+    };
+    for (const auto &secret : forbidden) {
+      CHECK(exp.json.find(secret) == std::string::npos,
+            ("12. secret stripped from export: " + secret).c_str());
+    }
+    CHECK(exp.json.find("Hello DotIsle!") != std::string::npos,
+          "12. safe setting preserved");
+    CHECK(exp.json.find("Normal copied text") != std::string::npos,
+          "12. safe clipboard entry preserved");
+    CHECK(exp.json.find("\"l1\"") == std::string::npos &&
+              exp.json.find("\"l6\"") == std::string::npos,
+          "12. sensitive clipboard entries dropped completely");
+    fs::remove_all(dir);
+  }
+
+  // 13. 真实模型白名单（AiQuotaSources.site/agent、CalendarSources.kind/username）与 mail-account.dpapi
+  {
+    fs::path dir = makeTempDir("real_model_allowlist");
+    writeAll(
+        dir / "settings.json",
+        R"({
+          "SettingsTheme": "Dark",
+          "AiQuotaSources": [
+            {"id":"q1","provider":"claude","site":"https://claude.ai","agent":"claude-code","enabled":true,"cookie":"secret-cookie","apiKey":"sk-secret"}
+          ],
+          "CalendarSources": [
+            {"id":"c1","kind":"caldav","name":"Work","url":"https://cal.example.com/dav","username":"alice@example.com","enabled":true,"password":"cal-secret"}
+          ]
+        })");
+    writeAll(dir / "mail-account.dpapi", "DPAPI_BLOB_SECRET_BYTES");
+    ExportOptions opts;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, opts);
+    CHECK(exp.success, "13. real model export succeeded");
+    CHECK(exp.json.find("https://claude.ai") != std::string::npos &&
+              exp.json.find("claude-code") != std::string::npos,
+          "13. AiQuotaSources site and agent preserved");
+    CHECK(exp.json.find("caldav") != std::string::npos &&
+              exp.json.find("alice@example.com") != std::string::npos,
+          "13. CalendarSources kind and username preserved");
+    CHECK(exp.json.find("secret-cookie") == std::string::npos &&
+              exp.json.find("sk-secret") == std::string::npos &&
+              exp.json.find("cal-secret") == std::string::npos &&
+              exp.json.find("DPAPI_BLOB_SECRET_BYTES") == std::string::npos,
+          "13. credentials and DPAPI bytes stripped");
+    bool hasMailHint = false;
+    for (const auto &h : exp.reenterCredentials) {
+      if (h.id == "mail_auth_code")
+        hasMailHint = true;
+    }
+    CHECK(hasMailHint,
+          "13. mail-account.dpapi presence triggered mail_auth_code hint");
+    fs::remove_all(dir);
+  }
+
+  // 14. 事务日志严格 Schema 校验与 Fail-Closed 崩溃恢复
+  {
+    // 14a. 截断损坏的 journal 必须 fail-closed：不删除 backupDir，返回 recovered=false 且有 error
+    fs::path dir = makeTempDir("corrupt_journal");
+    writeAll(dir / "settings.json", R"({"SettingsTheme":"Light"})");
+    writeAll(dir / ".dotisle-migration-backup" / "bak-0.bak",
+             R"({"SettingsTheme":"OriginalSafe"})");
+    writeAll(dir / ".dotisle-migration-journal.json", "{truncated json");
+
+    RecoveryResult rec = recoverPendingBackupTransaction(dir);
+    CHECK(!rec.recovered && !rec.error.ok(),
+          "14a. truncated journal fails closed with error");
+    CHECK(fs::exists(dir / ".dotisle-migration-journal.json"),
+          "14a. truncated journal preserved for manual inspection");
+    CHECK(fs::exists(dir / ".dotisle-migration-backup" / "bak-0.bak"),
+          "14a. backupDir preserved on corrupt journal");
+    // 在存在损坏 journal 时，导入必须中止而非覆盖
+    ImportResult imp = importConfigBackupBytes(dir, R"({"version":1})");
+    CHECK(!imp.success,
+          "14a. import aborts when pending journal recovery fails");
+    fs::remove_all(dir);
+
+    // 14b. 未知 version / 未知 state / 越权路径 innocent.txt 必须拒绝，不得删除 innocent.txt
+    fs::path dir2 = makeTempDir("malicious_journal");
+    writeAll(dir2 / "innocent.txt", "DO NOT DELETE");
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        R"({"version":999,"state":"committing","files":[{"relativePath":"innocent.txt","existedBefore":false,"backupName":"","stagingName":"stage-0.bin"}]})");
+    RecoveryResult rec2 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec2.recovered && !rec2.error.ok(),
+          "14b. unsupported journal version rejected");
+    CHECK(fs::exists(dir2 / "innocent.txt"),
+          "14b. innocent.txt untouched on bad version");
+
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        R"({"version":1,"state":"something-new","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","stagingName":"stage-0.bin"}]})");
+    RecoveryResult rec3 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec3.recovered && !rec3.error.ok(),
+          "14b. unknown journal state rejected");
+
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        R"({"version":1,"state":"committing","files":[{"relativePath":"innocent.txt","existedBefore":false,"backupName":"","stagingName":"stage-0.bin"}]})");
+    RecoveryResult rec4 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec4.recovered && !rec4.error.ok(),
+          "14b. unauthorized relativePath innocent.txt rejected");
+    CHECK(fs::exists(dir2 / "innocent.txt"),
+          "14b. innocent.txt NOT deleted by malicious journal");
+    fs::remove_all(dir2);
+  }
+
+  // 15. 符号链接与硬链接路径逃逸防护（目录符号链接 + 硬链接）
+  {
+#ifndef _WIN32
+    fs::path outsideDir = makeTempDir("symlink_outside");
+    fs::path srcDir = makeTempDir("symlink_src");
+    fs::path dstDir = makeTempDir("symlink_dst");
+    writeAll(srcDir / "settings.json", R"({"SettingsTheme":"Dark"})");
+    writeAll(srcDir / "clipboard_images" / "ok.png",
+             std::string_view("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 16));
+    ExportOptions expOpts;
+    expOpts.includeClipboard = true;
+    expOpts.includeClipboardImages = true;
+    ExportResult exp =
+        exportConfigBackupWithOptions(srcDir, {}, nullptr, expOpts);
+    CHECK(exp.success, "15. prepared valid clipboard backup");
+
+    // 预置 dataDir/clipboard_images 为指向 outsideDir 的符号链接
+    std::error_code ec;
+    fs::create_directory_symlink(outsideDir, dstDir / "clipboard_images", ec);
+    if (!ec) {
+      ImportResult imp = importConfigBackupBytes(dstDir, exp.json);
+      CHECK(!imp.success,
+            "15. import rejected symlinked clipboard_images directory");
+      CHECK(!fs::exists(outsideDir / "ok.png"),
+            "15. no file written outside dataDir via symlinked clipboard_images");
+    }
+
+    // 硬链接导出防护：指向外部文件的硬链接不应被导出
+    fs::path hlDir = makeTempDir("hardlink_src");
+    writeAll(hlDir / "settings.json", R"({"SettingsTheme":"Dark"})");
+    fs::create_directories(hlDir / "clipboard_images");
+    writeAll(outsideDir / "secret.png",
+             std::string_view("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRSECRET", 22));
+    fs::create_hard_link(outsideDir / "secret.png",
+                         hlDir / "clipboard_images" / "linked.png", ec);
+    if (!ec) {
+      ExportResult hlExp =
+          exportConfigBackupWithOptions(hlDir, {}, nullptr, expOpts);
+      CHECK(hlExp.success, "15. export with hardlinked image succeeded safely");
+      CHECK(hlExp.json.find("linked.png") == std::string::npos,
+            "15. hardlinked clipboard image skipped during export");
+    }
+    fs::remove_all(outsideDir);
+    fs::remove_all(srcDir);
+    fs::remove_all(dstDir);
+    fs::remove_all(hlDir);
+#endif
+  }
+
+  // 16. 导入端越界归一化
+  {
+    fs::path dir = makeTempDir("type_norm");
+    writeAll(dir / "settings.json",
+             R"({"SettingsTheme":"Dark","CompactWidth":99999,"Language":"xx"})");
+    ExportOptions expOpts;
+    ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, expOpts);
+    CHECK(exp.success, "16. export out-of-range settings succeeded");
+
+    fs::path dstDir = makeTempDir("type_norm_dst");
+    ImportResult imp = importConfigBackupBytes(dstDir, exp.json);
+    CHECK(imp.success,
+          "16. import out-of-range settings succeeded with normalization");
+    std::string written = readAll(dstDir / "settings.json");
+    CHECK(written.find("\"CompactWidth\": 420") != std::string::npos ||
+              written.find("\"CompactWidth\":420") != std::string::npos,
+          "16. CompactWidth clamped to 420");
+    CHECK(written.find("\"zh-CN\"") != std::string::npos,
+          "16. unknown Language normalized to zh-CN");
+    fs::remove_all(dir);
+    fs::remove_all(dstDir);
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 10 test suites passed.\n");
+    std::printf("[PASS] config_backup_test: all 16 test suites passed.\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",

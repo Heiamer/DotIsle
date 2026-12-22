@@ -23,6 +23,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -581,13 +582,82 @@ void appendNumber(std::string &out, double value) {
     out.append(buf, res.ptr);
     return;
   }
+  // Canonical IEEE-754 shortest round-trip decimal (RFC 8785 / ES6 rule),
+  // byte-identical with Go appendCanonicalFloat.
   char buf[64]{};
-  const auto res = std::to_chars(buf, buf + sizeof(buf), value);
+  const auto res = std::to_chars(buf, buf + sizeof(buf), value,
+                                 std::chars_format::scientific);
+  std::string_view sci;
   if (res.ec == std::errc{}) {
-    out.append(buf, res.ptr);
+    sci = std::string_view(buf, static_cast<std::size_t>(res.ptr - buf));
   } else {
-    std::snprintf(buf, sizeof(buf), "%.17g", value);
-    out.append(buf);
+    const int n = std::snprintf(buf, sizeof(buf), "%.17e", value);
+    sci = std::string_view(buf, n > 0 ? static_cast<std::size_t>(n) : 0u);
+  }
+  bool neg = false;
+  if (!sci.empty() && sci[0] == '-') {
+    neg = true;
+    sci.remove_prefix(1);
+  }
+  const auto ePos = sci.find('e');
+  if (ePos == std::string_view::npos) {
+    if (neg)
+      out.push_back('-');
+    out.append(sci);
+    return;
+  }
+  const std::string_view mant = sci.substr(0, ePos);
+  std::string_view expStr = sci.substr(ePos + 1);
+  if (!expStr.empty() && expStr[0] == '+') {
+    expStr.remove_prefix(1);
+  }
+  int exp = 0;
+  std::from_chars(expStr.data(), expStr.data() + expStr.size(), exp);
+
+  std::string digits;
+  digits.reserve(mant.size());
+  for (char ch : mant) {
+    if (ch >= '0' && ch <= '9') {
+      digits.push_back(ch);
+    }
+  }
+  while (digits.size() > 1 && digits.back() == '0') {
+    digits.pop_back();
+  }
+  if (digits.empty()) {
+    out.push_back('0');
+    return;
+  }
+  if (neg) {
+    out.push_back('-');
+  }
+  const int k = static_cast<int>(digits.size());
+  const int n = exp + 1;
+  if (exp >= -6 && exp < 21) {
+    if (k <= n) {
+      out.append(digits);
+      out.append(static_cast<std::size_t>(n - k), '0');
+    } else if (n > 0) {
+      out.append(digits.data(), static_cast<std::size_t>(n));
+      out.push_back('.');
+      out.append(digits.data() + n, static_cast<std::size_t>(k - n));
+    } else {
+      out.append("0.");
+      out.append(static_cast<std::size_t>(-n), '0');
+      out.append(digits);
+    }
+  } else {
+    out.push_back(digits[0]);
+    if (k > 1) {
+      out.push_back('.');
+      out.append(digits.data() + 1, static_cast<std::size_t>(k - 1));
+    }
+    out.push_back('e');
+    out.push_back(exp >= 0 ? '+' : '-');
+    const int absExp = exp >= 0 ? exp : -exp;
+    char ebuf[16]{};
+    const auto eres = std::to_chars(ebuf, ebuf + sizeof(ebuf), absExp);
+    out.append(ebuf, eres.ptr);
   }
 }
 
@@ -915,10 +985,94 @@ bool isSymlinkOrReparse(const fs::path &path) {
   return false;
 }
 
+bool isHardlinkedFile(const fs::path &path) {
+#ifdef _WIN32
+  HANDLE h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  BY_HANDLE_FILE_INFORMATION info{};
+  const BOOL ok = GetFileInformationByHandle(h, &info);
+  CloseHandle(h);
+  if (ok && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+      info.nNumberOfLinks > 1) {
+    return true;
+  }
+  return false;
+#else
+  struct stat st{};
+  if (::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+      st.st_nlink > 1) {
+    return true;
+  }
+  return false;
+#endif
+}
+
+std::optional<std::string> getFinalResolvedPath(const fs::path &path) {
+#ifdef _WIN32
+  HANDLE h = CreateFileW(path.c_str(), 0,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+                         nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return std::nullopt;
+  }
+  DWORD len = GetFinalPathNameByHandleW(h, nullptr, 0, FILE_NAME_NORMALIZED);
+  if (len == 0) {
+    CloseHandle(h);
+    return std::nullopt;
+  }
+  std::wstring buf(len, L'\0');
+  DWORD got = GetFinalPathNameByHandleW(h, buf.data(), len, FILE_NAME_NORMALIZED);
+  CloseHandle(h);
+  if (got == 0 || got >= len) {
+    return std::nullopt;
+  }
+  buf.resize(got);
+  // Convert to lowercase forward-slash UTF-8 for case-insensitive Windows prefix compare
+  int u8len = WideCharToMultiByte(CP_UTF8, 0, buf.data(),
+                                  static_cast<int>(buf.size()), nullptr, 0,
+                                  nullptr, nullptr);
+  if (u8len <= 0) {
+    return std::nullopt;
+  }
+  std::string out(static_cast<std::size_t>(u8len), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, buf.data(), static_cast<int>(buf.size()),
+                      out.data(), u8len, nullptr, nullptr);
+  return toLowerAscii(normalizeForwardSlashes(out));
+#else
+  std::error_code ec;
+  const auto canon = fs::canonical(path, ec);
+  if (ec) {
+    return std::nullopt;
+  }
+  return normalizeForwardSlashes(canon.string());
+#endif
+}
+
+bool isResolvedPathContained(const std::string &baseResolved,
+                             const std::string &targetResolved) {
+  if (targetResolved == baseResolved) {
+    return true;
+  }
+  if (targetResolved.size() <= baseResolved.size()) {
+    return false;
+  }
+  if (targetResolved.compare(0, baseResolved.size(), baseResolved) != 0) {
+    return false;
+  }
+  return baseResolved.back() == '/' ||
+         targetResolved[baseResolved.size()] == '/';
+}
+
 bool readRawFileLimited(const fs::path &path, std::size_t maxBytes,
                         std::string &out) {
   out.clear();
-  if (isSymlinkOrReparse(path)) {
+  if (isSymlinkOrReparse(path) || isHardlinkedFile(path)) {
     return false;
   }
   std::error_code ec;
@@ -978,22 +1132,23 @@ bool isAllowedKeyForStructuredArray(std::string_view arrayName,
   const auto keyLower = toLowerAscii(key);
   if (arrLower == "aiquotasources") {
     static const std::set<std::string> kAllow = {
-        "id",       "name",    "label",   "provider", "enabled",
-        "endpoint", "baseurl", "url",     "currency", "model",
-        "fivehour", "weekly",  "refreshminutes"};
+        "id",       "name",    "label",   "provider", "site",
+        "agent",    "enabled", "endpoint", "baseurl",  "url",
+        "currency", "model",   "fivehour", "weekly",   "refreshminutes"};
     return kAllow.contains(keyLower);
   }
   if (arrLower == "calendarsources") {
     static const std::set<std::string> kAllow = {
-        "id", "name", "label", "provider", "enabled", "url",
-        "color", "refreshminutes", "leadminutes"};
+        "id", "name", "label", "provider", "kind", "username",
+        "enabled", "url", "color", "refreshminutes", "leadminutes"};
     return kAllow.contains(keyLower);
   }
   if (arrLower == "mailaccounts") {
     static const std::set<std::string> kAllow = {
         "id",       "name",     "label",    "provider", "enabled",
-        "host",     "imaphost", "port",     "imapport", "usetls",
-        "folder",   "mailbox",  "address",  "email",    "username"};
+        "host",     "imaphost", "server",   "port",     "imapport",
+        "usetls",   "folder",   "mailbox",  "address",  "email",
+        "username"};
     return kAllow.contains(keyLower);
   }
   return true;
@@ -1076,20 +1231,226 @@ std::string categoryLabelZh(std::string_view cat) {
 
 bool isSafeDataSubpath(const fs::path &dataDir, std::string_view rel,
                        fs::path &outPath) {
-  if (!isSafeRelativeSubpath(rel)) {
+  if (dataDir.empty() || !isSafeRelativeSubpath(rel)) {
     return false;
   }
-  const fs::path candidate = (dataDir / fs::path(rel)).lexically_normal();
+  if (isSymlinkOrReparse(dataDir)) {
+    return false;
+  }
+  const std::string normRel = normalizeForwardSlashes(rel);
   const fs::path base = dataDir.lexically_normal();
+  const fs::path candidate = (base / fs::path(normRel)).lexically_normal();
   const auto baseStr = normalizeForwardSlashes(base.string());
   const auto candStr = normalizeForwardSlashes(candidate.string());
   if (candStr.size() <= baseStr.size() ||
       candStr.compare(0, baseStr.size(), baseStr) != 0 ||
-      candStr[baseStr.size()] != '/') {
+      (baseStr.back() != '/' && candStr[baseStr.size()] != '/')) {
     return false;
   }
+
+  // Walk every component under dataDir and reject any symlink, junction/reparse
+  // point, or hardlinked regular file.
+  std::error_code ec;
+  fs::path cur = base;
+  fs::path deepestExisting = base;
+  std::size_t pos = 0;
+  while (pos < normRel.size()) {
+    const std::size_t next = normRel.find('/', pos);
+    const std::string seg = (next == std::string::npos)
+                                ? normRel.substr(pos)
+                                : normRel.substr(pos, next - pos);
+    const bool isLast = (next == std::string::npos);
+    cur /= seg;
+    if (isSymlinkOrReparse(cur)) {
+      return false;
+    }
+    const auto st = fs::symlink_status(cur, ec);
+    if (!ec && fs::exists(st)) {
+      if (!isLast) {
+        if (!fs::is_directory(st)) {
+          return false;
+        }
+      } else {
+        if (fs::is_regular_file(st) && isHardlinkedFile(cur)) {
+          return false;
+        }
+      }
+      deepestExisting = cur;
+    }
+    if (isLast) {
+      break;
+    }
+    pos = next + 1;
+  }
+
+  // Final-path containment check on the deepest existing path inside dataDir.
+  if (fs::exists(base, ec) && !ec) {
+    const auto baseResolved = getFinalResolvedPath(base);
+    const auto deepResolved = getFinalResolvedPath(deepestExisting);
+    if (!baseResolved.has_value() || !deepResolved.has_value() ||
+        !isResolvedPathContained(*baseResolved, *deepResolved)) {
+      return false;
+    }
+  }
+
   outPath = candidate;
   return true;
+}
+
+bool isDigitsOnly(std::string_view s) {
+  if (s.empty() || s.size() > 10) {
+    return false;
+  }
+  for (char c : s) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isValidStagingName(std::string_view name) {
+  if (!name.starts_with("stage-") || !name.ends_with(".bin")) {
+    return false;
+  }
+  return isDigitsOnly(name.substr(6, name.size() - 10));
+}
+
+bool isValidBackupName(std::string_view name) {
+  if (!name.starts_with("bak-") || !name.ends_with(".bak")) {
+    return false;
+  }
+  return isDigitsOnly(name.substr(4, name.size() - 8));
+}
+
+bool isAllowedMigrationTarget(std::string_view rel) {
+  const std::string norm = normalizeForwardSlashes(rel);
+  if (norm == "settings.json" || norm == "preferences.json" ||
+      norm == "clipboard_history.json") {
+    return true;
+  }
+  static constexpr std::string_view kImgPrefix = "clipboard_images/";
+  if (norm.starts_with(kImgPrefix)) {
+    const std::string_view fileName =
+        std::string_view(norm).substr(kImgPrefix.size());
+    if (!isSafeRelativeSubpath(fileName) ||
+        fileName.find('/') != std::string_view::npos ||
+        fileName.find('\\') != std::string_view::npos) {
+      return false;
+    }
+    return isAllowedImageExtension(fs::path(std::string(fileName)));
+  }
+  return false;
+}
+
+struct MailboxMetadataEntry {
+  std::string address;
+  std::string server;
+};
+
+void inspectMailboxDpapi(const fs::path &dataDir, bool &existsOut,
+                         std::vector<MailboxMetadataEntry> &accountsOut) {
+  existsOut = false;
+  accountsOut.clear();
+  if (dataDir.empty()) {
+    return;
+  }
+  fs::path dpapiPath;
+  if (!isSafeDataSubpath(dataDir, "mail-account.dpapi", dpapiPath)) {
+    return;
+  }
+  std::string raw;
+  if (!readRawFileLimited(dpapiPath, 256u * 1024u, raw) || raw.empty()) {
+    return;
+  }
+  existsOut = true;
+#ifdef _WIN32
+  struct LocalDataBlob {
+    DWORD cbData;
+    BYTE *pbData;
+  };
+  using CryptUnprotectFn = BOOL(WINAPI *)(LocalDataBlob *, LPWSTR *,
+                                          LocalDataBlob *, PVOID, PVOID, DWORD,
+                                          LocalDataBlob *);
+  HMODULE mod = LoadLibraryW(L"crypt32.dll");
+  if (!mod) {
+    return;
+  }
+  auto fn = reinterpret_cast<CryptUnprotectFn>(
+      GetProcAddress(mod, "CryptUnprotectData"));
+  if (fn) {
+    LocalDataBlob inBlob{static_cast<DWORD>(raw.size()),
+                         reinterpret_cast<BYTE *>(raw.data())};
+    LocalDataBlob outBlob{0, nullptr};
+    constexpr DWORD kNoUI = 0x1;
+    if (fn(&inBlob, nullptr, nullptr, nullptr, nullptr, kNoUI, &outBlob) &&
+        outBlob.pbData && outBlob.cbData > 0) {
+      std::string plain(reinterpret_cast<const char *>(outBlob.pbData),
+                        outBlob.cbData);
+      SecureZeroMemory(outBlob.pbData, outBlob.cbData);
+      LocalFree(outBlob.pbData);
+      JsonValue parsed;
+      if (parseJsonStrict(plain, parsed, nullptr) && parsed.isObject()) {
+        const auto &root = parsed.asObject();
+        auto extractAcc = [&](const JsonValue::Object &accObj) {
+          std::string addr;
+          std::string srv;
+          if (auto it = accObj.find("Address");
+              it != accObj.end() && it->second.isString()) {
+            addr = it->second.asString();
+          } else if (auto it2 = accObj.find("address");
+                     it2 != accObj.end() && it2->second.isString()) {
+            addr = it2->second.asString();
+          }
+          if (auto it = accObj.find("Server");
+              it != accObj.end() && it->second.isString()) {
+            srv = it->second.asString();
+          } else if (auto it2 = accObj.find("server");
+                     it2 != accObj.end() && it2->second.isString()) {
+            srv = it2->second.asString();
+          }
+          if (!addr.empty() && !isSensitiveValueString(addr)) {
+            accountsOut.push_back({std::move(addr), std::move(srv)});
+          }
+        };
+        if (auto it = root.find("accounts");
+            it != root.end() && it->second.isArray()) {
+          for (const auto &el : it->second.asArray()) {
+            if (el.isObject()) {
+              extractAcc(el.asObject());
+            }
+          }
+        } else {
+          extractAcc(root);
+        }
+      }
+      if (!plain.empty()) {
+        SecureZeroMemory(plain.data(), plain.size());
+      }
+    }
+  }
+  FreeLibrary(mod);
+#endif
+}
+
+bool containsSensitiveTextInJson(const JsonValue &val) {
+  if (val.isString()) {
+    return isSensitiveValueString(val.asString());
+  }
+  if (val.isArray()) {
+    for (const auto &el : val.asArray()) {
+      if (containsSensitiveTextInJson(el)) {
+        return true;
+      }
+    }
+  } else if (val.isObject()) {
+    for (const auto &[k, v] : val.asObject()) {
+      if (isSensitiveKeyName(k) || containsSensitiveTextInJson(v)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 std::optional<JsonValue>
@@ -1108,9 +1469,10 @@ collectClipboardPayload(const fs::path &dataDir, const ExportOptions &options,
   JsonValue::Array exportedEntries;
   std::set<std::string> referencedImageNames;
 
-  const fs::path clipPath = dataDir / "clipboard_history.json";
+  fs::path clipPath;
   std::error_code ec;
-  if (fs::exists(clipPath, ec) && !ec) {
+  if (isSafeDataSubpath(dataDir, "clipboard_history.json", clipPath) &&
+      fs::exists(clipPath, ec) && !ec) {
     std::string rawClip;
     BackupError ignoreErr;
     if (readFileBytes(clipPath, rawClip, ignoreErr)) {
@@ -1123,10 +1485,8 @@ collectClipboardPayload(const fs::path &dataDir, const ExportOptions &options,
             continue;
           }
           auto &obj = item.asObject();
-          // 若剪贴板文本含敏感密钥/令牌/密文，导出时直接跳过该条目避免泄漏
-          if (const auto txtIt = obj.find("text");
-              txtIt != obj.end() && txtIt->second.isString() &&
-              isSensitiveValueString(txtIt->second.asString())) {
+          // 若剪贴板条目中任意文本/字段含敏感密钥/令牌/授权头/密文，直接整条跳过避免泄漏
+          if (containsSensitiveTextInJson(item)) {
             strippedKeys.push_back("clipboard.entries[" + std::to_string(i) +
                                    "].text");
             ++strippedCount;
@@ -1163,8 +1523,9 @@ collectClipboardPayload(const fs::path &dataDir, const ExportOptions &options,
 
   JsonValue::Array exportedImages;
   if (options.includeClipboardImages) {
-    const fs::path imgDir = dataDir / "clipboard_images";
-    if (fs::exists(imgDir, ec) && !ec && fs::is_directory(imgDir, ec) && !ec &&
+    fs::path imgDir;
+    if (isSafeDataSubpath(dataDir, "clipboard_images", imgDir) &&
+        fs::exists(imgDir, ec) && !ec && fs::is_directory(imgDir, ec) && !ec &&
         !isSymlinkOrReparse(imgDir)) {
       std::vector<fs::path> candidates;
       for (const auto &entry : fs::directory_iterator(imgDir, ec)) {
@@ -1180,13 +1541,16 @@ collectClipboardPayload(const fs::path &dataDir, const ExportOptions &options,
           continue;
         }
         const std::string name = p.filename().string();
+        fs::path verifiedImgPath;
         if (!isSafeRelativeSubpath(name) || !isAllowedImageExtension(p) ||
-            isSymlinkOrReparse(p)) {
+            !isSafeDataSubpath(dataDir, "clipboard_images/" + name,
+                               verifiedImgPath)) {
           ++skippedImageCount;
           continue;
         }
         std::string rawImgBytes;
-        if (!readRawFileLimited(p, options.maxSingleImageBytes, rawImgBytes)) {
+        if (!readRawFileLimited(verifiedImgPath, options.maxSingleImageBytes,
+                                rawImgBytes)) {
           ++skippedImageCount;
           continue;
         }
@@ -1486,6 +1850,15 @@ bool base64DecodeStrict(std::string_view encoded, std::string &out) {
       out.clear();
       return false;
     }
+    // RFC 4648 §3.5: unused trailing bits before '=' padding MUST be zero.
+    if (pad2 && (v1 & 0x0F) != 0) {
+      out.clear();
+      return false;
+    }
+    if (!pad2 && pad3 && (v2 & 0x03) != 0) {
+      out.clear();
+      return false;
+    }
     out.push_back(static_cast<char>((v0 << 2) | (v1 >> 4)));
     if (!pad2) {
       out.push_back(static_cast<char>(((v1 & 0x0F) << 4) | (v2 >> 2)));
@@ -1564,38 +1937,183 @@ bool isSensitiveValueString(std::string_view value) {
   if (value.size() < 6)
     return false;
   const auto lower = toLowerAscii(value);
-  if (lower.starts_with("dpapi:") || lower.starts_with("bearer ") ||
-      lower.starts_with("basic ") ||
-      value.starts_with("AQAAANCMnd8BFdERjHoAwE/Cl+s") ||
-      value.starts_with("sk-") || value.starts_with("ghp_") ||
-      value.starts_with("gho_") || value.starts_with("ghu_") ||
-      value.starts_with("github_pat_") || value.starts_with("xoxb-") ||
-      value.starts_with("xoxp-") || value.starts_with("AIza") ||
-      value.starts_with("AKIA") ||
+  auto isIdentChar = [](char c) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '-';
+  };
+  auto isTokenChar = [](char c) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' ||
+           c == '+' || c == '/' || c == '=';
+  };
+  auto hasTokenPrefix = [&](std::string_view src, std::string_view prefix,
+                            std::size_t minTail) -> bool {
+    std::size_t pos = 0;
+    while ((pos = src.find(prefix, pos)) != std::string_view::npos) {
+      const bool boundaryOk = (pos == 0) || !isIdentChar(src[pos - 1]);
+      if (boundaryOk) {
+        std::size_t tail = 0;
+        for (std::size_t j = pos + prefix.size();
+             j < src.size() && isTokenChar(src[j]); ++j) {
+          ++tail;
+        }
+        if (tail >= minTail) {
+          return true;
+        }
+      }
+      pos += prefix.size();
+    }
+    return false;
+  };
+
+  // 1. DPAPI / PEM / private key markers
+  if (lower.find("dpapi:") != std::string::npos ||
+      value.find("AQAAANCMnd8BFdERjHoAwE/Cl+s") != std::string_view::npos ||
       value.find("-----BEGIN ") != std::string_view::npos) {
     return true;
   }
+
+  // 2. Local log / cache / temp paths
   if (isLocalLogOrCachePath(value)) {
     return true;
   }
-  // 检测 JWT 三段式令牌
-  if (value.starts_with("eyJ")) {
-    const auto d1 = value.find('.');
-    if (d1 != std::string_view::npos &&
-        value.find('.', d1 + 1) != std::string_view::npos) {
-      return true;
+
+  // 3. HTTP Auth / Cookie / API-Key headers anywhere in text
+  static constexpr std::string_view kHeaders[] = {
+      "authorization:", "proxy-authorization:", "cookie:",
+      "set-cookie:",    "x-api-key:",           "x-auth-token:",
+      "x-access-token:"};
+  for (const auto hdr : kHeaders) {
+    std::size_t pos = 0;
+    while ((pos = lower.find(hdr, pos)) != std::string::npos) {
+      const bool boundaryOk = (pos == 0) || !isIdentChar(lower[pos - 1]);
+      if (boundaryOk) {
+        std::size_t j = pos + hdr.size();
+        while (j < lower.size() && (lower[j] == ' ' || lower[j] == '\t')) {
+          ++j;
+        }
+        if (j + 3 <= lower.size()) {
+          return true;
+        }
+      }
+      pos += hdr.size();
     }
   }
-  // 检测 Cookie 键值串（如 session=xxx; 或 sid=xxx;）
-  if ((lower.find("session=") != std::string::npos ||
-       lower.find("sessionid=") != std::string::npos ||
-       lower.find("jsessionid=") != std::string::npos ||
-       lower.find("auth_token=") != std::string::npos ||
-       lower.find("cf_clearance=") != std::string::npos) &&
-      value.find('=') != std::string_view::npos) {
+  for (const std::string_view scheme : {"bearer ", "basic "}) {
+    std::size_t pos = 0;
+    while ((pos = lower.find(scheme, pos)) != std::string::npos) {
+      const bool boundaryOk = (pos == 0) || !isIdentChar(lower[pos - 1]);
+      if (boundaryOk) {
+        std::size_t j = pos + scheme.size();
+        while (j < lower.size() && (lower[j] == ' ' || lower[j] == '\t')) {
+          ++j;
+        }
+        std::size_t tokLen = 0;
+        while (j + tokLen < value.size() &&
+               !std::isspace(static_cast<unsigned char>(value[j + tokLen]))) {
+          ++tokLen;
+        }
+        if (tokLen >= 4) {
+          return true;
+        }
+      }
+      pos += scheme.size();
+    }
+  }
+
+  // 4. Known API / OAuth / Cloud / JWT token formats (prefix or embedded)
+  if (hasTokenPrefix(value, "sk-", 6) || hasTokenPrefix(value, "ghp_", 6) ||
+      hasTokenPrefix(value, "gho_", 6) || hasTokenPrefix(value, "ghu_", 6) ||
+      hasTokenPrefix(value, "ghs_", 6) || hasTokenPrefix(value, "ghr_", 6) ||
+      hasTokenPrefix(value, "github_pat_", 6) ||
+      hasTokenPrefix(value, "xoxb-", 6) || hasTokenPrefix(value, "xoxp-", 6) ||
+      hasTokenPrefix(value, "xoxa-", 6) || hasTokenPrefix(value, "xoxr-", 6) ||
+      hasTokenPrefix(value, "AIza", 10) || hasTokenPrefix(value, "AKIA", 12) ||
+      hasTokenPrefix(value, "ASIA", 12)) {
     return true;
   }
-  // 检测 URL 内嵌账号密码（://user:pass@）或私有/鉴权订阅参数
+  // JWT three-segment token (anywhere at token boundary)
+  {
+    std::size_t pos = 0;
+    while ((pos = value.find("eyJ", pos)) != std::string_view::npos) {
+      if (pos == 0 || !isIdentChar(value[pos - 1])) {
+        const auto d1 = value.find('.', pos + 3);
+        if (d1 != std::string_view::npos && d1 > pos + 4) {
+          const auto d2 = value.find('.', d1 + 1);
+          if (d2 != std::string_view::npos && d2 > d1 + 4 &&
+              d2 + 2 < value.size()) {
+            return true;
+          }
+        }
+      }
+      pos += 3;
+    }
+  }
+
+  // 5. Key=Value / ENV_VAR=Value credential assignments anywhere in string
+  auto isSensitiveAssignIdent = [](std::string_view ident) -> bool {
+    if (ident.empty())
+      return false;
+    static constexpr std::string_view kExact[] = {
+        "password",      "passwd",        "pwd",         "secret",
+        "token",         "apikey",        "api_key",     "access_token",
+        "refresh_token", "id_token",      "auth_token",  "client_secret",
+        "private_key",   "auth_code",     "authcode",    "session",
+        "sessionid",     "jsessionid",    "sid",         "cf_clearance",
+        "csrf",          "csrftoken",     "passphrase",  "bearer",
+        "cookie",        "secret_key",    "signing_key", "auth"};
+    for (const auto e : kExact) {
+      if (ident == e)
+        return true;
+    }
+    static constexpr std::string_view kSuffixes[] = {
+        "_key",      "_apikey",  "_api_key", "_token",   "_secret",
+        "_password", "_passwd",  "_pwd",     "_auth",    "_authcode",
+        "_auth_code","_cookie",  "_session", "_sid",     "_credential",
+        "_passphrase"};
+    for (const auto suf : kSuffixes) {
+      if (ident.size() > suf.size() && ident.ends_with(suf)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (std::size_t i = 0; i < lower.size(); ++i) {
+    if (lower[i] != '=') {
+      continue;
+    }
+    std::size_t endIdent = i;
+    while (endIdent > 0 && (lower[endIdent - 1] == ' ' ||
+                            lower[endIdent - 1] == '\t')) {
+      --endIdent;
+    }
+    std::size_t startIdent = endIdent;
+    while (startIdent > 0 && isIdentChar(lower[startIdent - 1])) {
+      --startIdent;
+    }
+    const std::string_view ident(lower.data() + startIdent,
+                                 endIdent - startIdent);
+    if (isSensitiveAssignIdent(ident)) {
+      std::size_t vPos = i + 1;
+      while (vPos < lower.size() &&
+             (lower[vPos] == ' ' || lower[vPos] == '\t' ||
+              lower[vPos] == '"' || lower[vPos] == '\'')) {
+        ++vPos;
+      }
+      std::size_t vLen = 0;
+      while (vPos + vLen < lower.size() &&
+             !std::isspace(static_cast<unsigned char>(lower[vPos + vLen])) &&
+             lower[vPos + vLen] != '"' && lower[vPos + vLen] != '\'' &&
+             lower[vPos + vLen] != '&' && lower[vPos + vLen] != ';') {
+        ++vLen;
+      }
+      if (vLen >= 3) {
+        return true;
+      }
+    }
+  }
+
+  // 6. URL embedded credentials (://user:pass@) or private/auth query params
   if (const auto schemePos = lower.find("://");
       schemePos != std::string_view::npos) {
     const auto authStart = schemePos + 3;
@@ -1607,16 +2125,21 @@ bool isSensitiveValueString(std::string_view value) {
         return true;
       }
     }
-    if (lower.find("/private-") != std::string::npos ||
-        lower.find("?token=") != std::string::npos ||
-        lower.find("&token=") != std::string::npos ||
-        lower.find("?key=") != std::string::npos ||
-        lower.find("&key=") != std::string::npos ||
-        lower.find("?api_key=") != std::string::npos ||
-        lower.find("&api_key=") != std::string::npos ||
-        lower.find("?secret=") != std::string::npos ||
-        lower.find("&secret=") != std::string::npos) {
-      return true;
+    static constexpr std::string_view kUrlMarkers[] = {
+        "/private-",     "?token=",        "&token=",        "#token=",
+        "?access_token=","&access_token=", "#access_token=", "?refresh_token=",
+        "&refresh_token=","?id_token=",    "&id_token=",     "?auth_token=",
+        "&auth_token=",  "?key=",          "&key=",          "?apikey=",
+        "&apikey=",      "?api_key=",      "&api_key=",      "?secret=",
+        "&secret=",      "?password=",     "&password=",     "?passwd=",
+        "&passwd=",      "?auth=",         "&auth=",         "?auth_code=",
+        "&auth_code=",   "?sig=",          "&sig=",          "?signature=",
+        "&signature=",   "?session=",      "&session=",      "?sid=",
+        "&sid=",         "?cookie=",       "&cookie="};
+    for (const auto m : kUrlMarkers) {
+      if (lower.find(m) != std::string::npos) {
+        return true;
+      }
     }
   }
   return false;
@@ -1968,18 +2491,35 @@ bool atomicWriteFile(const fs::path &path, std::string_view bytes,
   std::error_code ec;
   const auto parent = path.parent_path();
   if (!parent.empty()) {
+    if (fs::exists(parent, ec) && !ec && isSymlinkOrReparse(parent)) {
+      error = {"SYMLINK_REJECTED", "目标父目录为符号链接或重解析点，拒绝写入",
+               "Destination parent directory is a symlink or reparse point"};
+      return false;
+    }
     fs::create_directories(parent, ec);
     if (ec) {
       error = {"IO_WRITE_FAILED", "无法创建目标目录",
                "Failed to create destination directory"};
       return false;
     }
+    if (isSymlinkOrReparse(parent)) {
+      error = {"SYMLINK_REJECTED", "目标父目录为符号链接或重解析点，拒绝写入",
+               "Destination parent directory is a symlink or reparse point"};
+      return false;
+    }
+  }
+  if (isSymlinkOrReparse(path)) {
+    error = {"SYMLINK_REJECTED", "目标文件为符号链接或重解析点，拒绝覆盖",
+             "Destination file is a symlink or reparse point"};
+    return false;
   }
   const auto tempPath = parent / (".dotisle-backup-" + randomHex(8) + ".tmp");
 
 #ifdef _WIN32
   HANDLE h = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr,
-                         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+                         CREATE_NEW,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                         nullptr);
   if (h == INVALID_HANDLE_VALUE) {
     error = {"IO_WRITE_FAILED", "无法创建临时文件（目录可能为只读）",
              "Failed to create temporary file"};
@@ -2017,7 +2557,8 @@ bool atomicWriteFile(const fs::path &path, std::string_view bytes,
   }
   return true;
 #else
-  const int fd = ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+  const int fd = ::open(tempPath.c_str(),
+                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
   if (fd < 0) {
     error = {"IO_WRITE_FAILED", "无法创建临时文件（目录可能为只读）",
              "Failed to create temporary file"};
@@ -2061,6 +2602,16 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
   if (dataDir.empty()) {
     return result;
   }
+  if (isSymlinkOrReparse(dataDir)) {
+    result.hadPendingTransaction = true;
+    result.recovered = false;
+    result.error = {"SYMLINK_REJECTED", "数据目录为符号链接或重解析点，拒绝执行事务恢复",
+                    "Data directory is a symlink or reparse point"};
+    result.messageZh = result.error.messageZh;
+    result.messageEn = result.error.messageEn;
+    return result;
+  }
+
   const fs::path journalPath =
       dataDir / std::string(kMigrationJournalFileName);
   const fs::path stagingDir =
@@ -2068,96 +2619,284 @@ RecoveryResult recoverPendingBackupTransaction(const fs::path &dataDir) {
   const fs::path backupDir = dataDir / std::string(kMigrationBackupDirName);
 
   std::error_code ec;
-  const bool hasJournal = fs::exists(journalPath, ec) && !ec;
-  const bool hasStaging = fs::exists(stagingDir, ec) && !ec;
-  const bool hasBackup = fs::exists(backupDir, ec) && !ec;
+  const bool hasJournal =
+      fs::exists(fs::symlink_status(journalPath, ec)) && !ec;
+  const bool hasStaging =
+      fs::exists(fs::symlink_status(stagingDir, ec)) && !ec;
+  const bool hasBackup =
+      fs::exists(fs::symlink_status(backupDir, ec)) && !ec;
   if (!hasJournal && !hasStaging && !hasBackup) {
     return result;
   }
 
   result.hadPendingTransaction = true;
-  bool parsedValidJournal = false;
-  JsonValue journalJson;
-  if (hasJournal) {
-    std::string rawJournal;
-    BackupError readErr;
-    if (readFileBytes(journalPath, rawJournal, readErr) &&
-        parseJsonStrict(rawJournal, journalJson, nullptr) &&
-        journalJson.isObject()) {
-      parsedValidJournal = true;
-    }
+  if ((hasJournal && isSymlinkOrReparse(journalPath)) ||
+      (hasStaging && isSymlinkOrReparse(stagingDir)) ||
+      (hasBackup && isSymlinkOrReparse(backupDir))) {
+    result.recovered = false;
+    result.error = {"SYMLINK_REJECTED",
+                    "迁移事务目录或日志为符号链接/重解析点，已保留现场并中止恢复",
+                    "Migration transaction artifact is a symlink or reparse point"};
+    result.messageZh = result.error.messageZh;
+    result.messageEn = result.error.messageEn;
+    return result;
   }
 
-  if (parsedValidJournal) {
-    const auto &jObj = journalJson.asObject();
-    const auto stateIt = jObj.find("state");
-    const std::string state =
-        (stateIt != jObj.end() && stateIt->second.isString())
-            ? stateIt->second.asString()
-            : "";
-    if (state == "committed") {
-      cleanupTransactionArtifacts(dataDir);
-      result.recovered = true;
-      result.messageZh = "已清理上次迁移残留的临时事务文件";
-      result.messageEn = "Cleaned up committed migration transaction artifacts";
-      return result;
-    }
-    if (const auto filesIt = jObj.find("files");
-        filesIt != jObj.end() && filesIt->second.isArray()) {
-      for (const auto &entry : filesIt->second.asArray()) {
-        if (!entry.isObject())
-          continue;
-        const auto &fObj = entry.asObject();
-        const auto relIt = fObj.find("relativePath");
-        if (relIt == fObj.end() || !relIt->second.isString())
-          continue;
-        const std::string rel =
-            normalizeForwardSlashes(relIt->second.asString());
-        fs::path targetPath;
-        if (!isSafeDataSubpath(dataDir, rel, targetPath)) {
-          continue;
-        }
-        const bool existedBefore =
-            fObj.contains("existedBefore") &&
-            fObj.at("existedBefore").asBool(false);
-        if (existedBefore) {
-          const auto bakIt = fObj.find("backupName");
-          if (bakIt != fObj.end() && bakIt->second.isString() &&
-              isSafeRelativeSubpath(bakIt->second.asString())) {
-            const fs::path bakPath = backupDir / bakIt->second.asString();
-            std::string bakBytes;
-            BackupError readErr;
-            if (readFileBytes(bakPath, bakBytes, readErr)) {
-              BackupError writeErr;
-              if (atomicWriteFile(targetPath, bakBytes, writeErr)) {
-                result.restoredFiles.push_back(rel);
-              }
-            }
-          }
-        } else {
-          std::error_code rmEc;
-          if (fs::exists(targetPath, rmEc) && !rmEc) {
-            fs::remove(targetPath, rmEc);
-            if (!rmEc) {
-              result.removedPartialFiles.push_back(rel);
-            }
-          }
-        }
+  if (!hasJournal) {
+    bool hasBackupFiles = false;
+    if (hasBackup && fs::is_directory(backupDir, ec) && !ec) {
+      for (const auto &entry : fs::directory_iterator(backupDir, ec)) {
+        (void)entry;
+        hasBackupFiles = true;
+        break;
       }
     }
-  } else if (hasBackup) {
-    // Journal 本身在崩溃时截断/损坏：按已知核心文件名兜底从 .bak 恢复
-    static constexpr const char *kCoreNames[] = {
-        "settings.json", "preferences.json", "clipboard_history.json"};
-    for (const char *name : kCoreNames) {
-      const fs::path bakPath = backupDir / (std::string(name) + ".bak");
+    if (hasBackupFiles) {
+      // 缺少 journal 但备份目录存在真实备份文件：绝不删除备份目录，保留现场报错
+      result.recovered = false;
+      result.error = {"MISSING_JOURNAL",
+                      "缺少迁移事务日志但检测到备份文件，已保留备份目录以便人工恢复",
+                      "Migration journal is missing while backup files exist; artifacts preserved"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+    cleanupTransactionArtifacts(dataDir);
+    result.recovered = true;
+    result.messageZh = "已清理空的迁移事务暂存目录";
+    result.messageEn = "Cleaned up empty migration transaction directories";
+    return result;
+  }
+
+  // 严格读取并校验 journal Schema（版本常量、状态枚举、文件表白名单与映射）
+  std::string rawJournal;
+  BackupError readErr;
+  JsonValue journalJson;
+  if (!readFileBytes(journalPath, rawJournal, readErr) ||
+      !parseJsonStrict(rawJournal, journalJson, nullptr) ||
+      !journalJson.isObject()) {
+    result.recovered = false;
+    result.error = {"CORRUPTED_JOURNAL",
+                    "迁移事务日志已损坏或截断，已保留备份现场以免丢失配置",
+                    "Migration journal is corrupted or truncated; backup artifacts preserved"};
+    result.messageZh = result.error.messageZh;
+    result.messageEn = result.error.messageEn;
+    return result;
+  }
+
+  const auto &jObj = journalJson.asObject();
+  const auto verIt = jObj.find("version");
+  if (verIt == jObj.end() || !verIt->second.isNumber() ||
+      verIt->second.asNumber() != static_cast<double>(kMigrationJournalVersion)) {
+    result.recovered = false;
+    result.error = {"UNSUPPORTED_JOURNAL_VERSION",
+                    "迁移事务日志版本不受支持，已保留备份现场并拒绝执行恢复",
+                    "Unsupported migration journal version; backup artifacts preserved"};
+    result.messageZh = result.error.messageZh;
+    result.messageEn = result.error.messageEn;
+    return result;
+  }
+
+  const auto stateIt = jObj.find("state");
+  if (stateIt == jObj.end() || !stateIt->second.isString()) {
+    result.recovered = false;
+    result.error = {"INVALID_JOURNAL_STATE",
+                    "迁移事务日志缺少合法状态字段，已保留备份现场",
+                    "Migration journal missing valid state; backup artifacts preserved"};
+    result.messageZh = result.error.messageZh;
+    result.messageEn = result.error.messageEn;
+    return result;
+  }
+  const std::string &state = stateIt->second.asString();
+  if (state != "committing" && state != "committed") {
+    result.recovered = false;
+    result.error = {"INVALID_JOURNAL_STATE",
+                    "迁移事务日志包含未识别的状态，已保留备份现场并拒绝执行恢复",
+                    "Unrecognized migration journal state; backup artifacts preserved"};
+    result.messageZh = result.error.messageZh;
+    result.messageEn = result.error.messageEn;
+    return result;
+  }
+
+  const auto filesIt = jObj.find("files");
+  if (filesIt == jObj.end() || !filesIt->second.isArray() ||
+      filesIt->second.asArray().size() > 128u) {
+    result.recovered = false;
+    result.error = {"INVALID_JOURNAL_FILES",
+                    "迁移事务日志文件列表无效，已保留备份现场",
+                    "Migration journal files list is invalid; backup artifacts preserved"};
+    result.messageZh = result.error.messageZh;
+    result.messageEn = result.error.messageEn;
+    return result;
+  }
+
+  struct ValidatedEntry {
+    std::string rel;
+    fs::path targetPath;
+    bool existedBefore = false;
+    std::string backupName;
+    fs::path backupPath;
+  };
+  std::vector<ValidatedEntry> entries;
+  entries.reserve(filesIt->second.asArray().size());
+
+  for (const auto &entry : filesIt->second.asArray()) {
+    if (!entry.isObject()) {
+      result.recovered = false;
+      result.error = {"INVALID_JOURNAL_ENTRY",
+                      "迁移事务日志条目格式非法，已保留备份现场",
+                      "Invalid migration journal entry; backup artifacts preserved"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+    const auto &fObj = entry.asObject();
+    const auto relIt = fObj.find("relativePath");
+    const auto exIt = fObj.find("existedBefore");
+    const auto stgIt = fObj.find("stagingName");
+    const auto bakIt = fObj.find("backupName");
+    if (relIt == fObj.end() || !relIt->second.isString() ||
+        exIt == fObj.end() || !exIt->second.isBool() ||
+        stgIt == fObj.end() || !stgIt->second.isString() ||
+        bakIt == fObj.end() || !bakIt->second.isString()) {
+      result.recovered = false;
+      result.error = {"INVALID_JOURNAL_ENTRY",
+                      "迁移事务日志条目缺少必填字段，已保留备份现场",
+                      "Migration journal entry missing required fields"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+    const std::string rel = normalizeForwardSlashes(relIt->second.asString());
+    if (!isAllowedMigrationTarget(rel)) {
+      result.recovered = false;
+      result.error = {"UNSAFE_JOURNAL_PATH",
+                      "迁移事务日志包含不允许的目标路径，已拒绝恢复并保留现场",
+                      "Migration journal contains disallowed target path"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+    if (!isValidStagingName(stgIt->second.asString())) {
+      result.recovered = false;
+      result.error = {"INVALID_JOURNAL_ENTRY",
+                      "迁移事务日志包含非法暂存文件名，已保留现场",
+                      "Migration journal contains invalid staging filename"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+    const bool existedBefore = exIt->second.asBool();
+    const std::string &bakName = bakIt->second.asString();
+    if (existedBefore) {
+      if (!isValidBackupName(bakName)) {
+        result.recovered = false;
+        result.error = {"INVALID_JOURNAL_ENTRY",
+                        "迁移事务日志包含非法备份文件名，已保留现场",
+                        "Migration journal contains invalid backup filename"};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
+      }
+    } else if (!bakName.empty()) {
+      result.recovered = false;
+      result.error = {"INVALID_JOURNAL_ENTRY",
+                      "迁移事务日志备份字段与存在标志冲突，已保留现场",
+                      "Migration journal backupName inconsistent with existedBefore"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+
+    fs::path targetPath;
+    if (!isSafeDataSubpath(dataDir, rel, targetPath)) {
+      result.recovered = false;
+      result.error = {"UNSAFE_JOURNAL_PATH",
+                      "迁移目标路径存在符号链接或越界风险，已拒绝恢复并保留现场",
+                      "Migration target path is unsafe or points through a reparse point"};
+      result.messageZh = result.error.messageZh;
+      result.messageEn = result.error.messageEn;
+      return result;
+    }
+
+    fs::path bakPath;
+    if (existedBefore) {
+      const std::string relBak =
+          std::string(kMigrationBackupDirName) + "/" + bakName;
+      if (!isSafeDataSubpath(dataDir, relBak, bakPath)) {
+        result.recovered = false;
+        result.error = {"UNSAFE_JOURNAL_PATH",
+                        "迁移备份路径存在符号链接或越界风险，已保留现场",
+                        "Migration backup file path is unsafe"};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
+      }
+    }
+    entries.push_back(
+        {rel, std::move(targetPath), existedBefore, bakName, std::move(bakPath)});
+  }
+
+  if (state == "committed") {
+    cleanupTransactionArtifacts(dataDir);
+    result.recovered = true;
+    result.messageZh = "已清理上次迁移残留的临时事务文件";
+    result.messageEn = "Cleaned up committed migration transaction artifacts";
+    return result;
+  }
+
+  // Phase: executing rollback for state == "committing".
+  // Every single entry MUST succeed before cleaning up backup artifacts.
+  for (const auto &ve : entries) {
+    if (ve.existedBefore) {
       std::string bakBytes;
-      BackupError readErr;
-      if (readFileBytes(bakPath, bakBytes, readErr)) {
-        BackupError writeErr;
-        if (atomicWriteFile(dataDir / name, bakBytes, writeErr)) {
-          result.restoredFiles.push_back(name);
+      BackupError bakReadErr;
+      if (!readFileBytes(ve.backupPath, bakBytes, bakReadErr)) {
+        result.recovered = false;
+        result.error = {"RECOVERY_READ_FAILED",
+                        "无法读取事务备份文件 " + ve.backupName +
+                            "，已保留备份现场以免丢失配置",
+                        "Failed to read transaction backup file " +
+                            ve.backupName};
+        result.messageZh = result.error.messageZh;
+        result.messageEn = result.error.messageEn;
+        return result;
+      }
+      BackupError writeErr;
+      if (!atomicWriteFile(ve.targetPath, bakBytes, writeErr)) {
+        result.recovered = false;
+        result.error = writeErr;
+        result.messageZh =
+            "恢复原文件 " + ve.rel + " 失败，已保留备份现场：" + writeErr.messageZh;
+        result.messageEn =
+            "Failed to restore " + ve.rel + "; backup artifacts preserved";
+        return result;
+      }
+      result.restoredFiles.push_back(ve.rel);
+    } else {
+      std::error_code rmEc;
+      const auto st = fs::symlink_status(ve.targetPath, rmEc);
+      if (!rmEc && fs::exists(st)) {
+        if (isSymlinkOrReparse(ve.targetPath)) {
+          result.recovered = false;
+          result.error = {"SYMLINK_REJECTED",
+                          "待清理目标为符号链接/重解析点，已中止恢复并保留现场",
+                          "Partial target is a symlink or reparse point"};
+          result.messageZh = result.error.messageZh;
+          result.messageEn = result.error.messageEn;
+          return result;
         }
+        fs::remove(ve.targetPath, rmEc);
+        if (rmEc) {
+          result.recovered = false;
+          result.error = {"RECOVERY_REMOVE_FAILED",
+                          "清理未完成迁移产生的文件失败，已保留备份现场",
+                          "Failed to remove partial migration file"};
+          result.messageZh = result.error.messageZh;
+          result.messageEn = result.error.messageEn;
+          return result;
+        }
+        result.removedPartialFiles.push_back(ve.rel);
       }
     }
   }
@@ -2185,6 +2924,12 @@ ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
   ExportResult result;
   JsonValue settingsVal;
 
+  if (!dataDir.empty() && isSymlinkOrReparse(dataDir)) {
+    result.error = {"SYMLINK_REJECTED", "数据目录为符号链接或重解析点，拒绝导出",
+                    "Data directory is a symlink or reparse point"};
+    return result;
+  }
+
   std::error_code existEc;
   if (settingsOverride != nullptr) {
     if (!settingsOverride->isObject()) {
@@ -2193,19 +2938,28 @@ ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
       return result;
     }
     settingsVal = *settingsOverride;
-  } else if (!dataDir.empty() &&
-             fs::exists(dataDir / "settings.json", existEc) && !existEc) {
-    std::string raw;
-    if (!readFileBytes(dataDir / "settings.json", raw, result.error)) {
+  } else if (!dataDir.empty()) {
+    fs::path settingsPath;
+    if (!isSafeDataSubpath(dataDir, "settings.json", settingsPath)) {
+      result.error = {"SYMLINK_REJECTED", "settings.json 路径不安全或为符号链接",
+                      "settings.json path is unsafe or a symlink"};
       return result;
     }
-    std::string parseErr;
-    if (!parseJsonStrict(raw, settingsVal, &parseErr) ||
-        !settingsVal.isObject()) {
-      result.error = {"CORRUPTED_SOURCE_SETTINGS",
-                      "当前 settings.json 已损坏，拒绝导出以免生成无效备份",
-                      "Current settings.json is corrupted; export aborted"};
-      return result;
+    if (fs::exists(settingsPath, existEc) && !existEc) {
+      std::string raw;
+      if (!readFileBytes(settingsPath, raw, result.error)) {
+        return result;
+      }
+      std::string parseErr;
+      if (!parseJsonStrict(raw, settingsVal, &parseErr) ||
+          !settingsVal.isObject()) {
+        result.error = {"CORRUPTED_SOURCE_SETTINGS",
+                        "当前 settings.json 已损坏，拒绝导出以免生成无效备份",
+                        "Current settings.json is corrupted; export aborted"};
+        return result;
+      }
+    } else {
+      settingsVal = defaultSettingsObject();
     }
   } else {
     settingsVal = defaultSettingsObject();
@@ -2213,17 +2967,28 @@ ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
 
   std::optional<JsonValue> prefsVal;
   std::error_code prefsEc;
-  if (!dataDir.empty() && fs::exists(dataDir / "preferences.json", prefsEc) &&
-      !prefsEc) {
+  fs::path prefsPath;
+  if (!dataDir.empty() &&
+      isSafeDataSubpath(dataDir, "preferences.json", prefsPath) &&
+      fs::exists(prefsPath, prefsEc) && !prefsEc) {
     std::string rawPrefs;
     BackupError prefsReadErr;
-    if (readFileBytes(dataDir / "preferences.json", rawPrefs, prefsReadErr)) {
+    if (readFileBytes(prefsPath, rawPrefs, prefsReadErr)) {
       JsonValue parsedPrefs;
       if (parseJsonStrict(rawPrefs, parsedPrefs, nullptr) &&
           parsedPrefs.isObject()) {
         prefsVal = std::move(parsedPrefs);
       }
     }
+  }
+
+  // 检测真实邮箱 DPAPI 存储（mail-account.dpapi）：绝不导出密文，仅提取安全元数据并生成重填提示
+  bool hasMailboxDpapi = false;
+  std::vector<MailboxMetadataEntry> mailboxMeta;
+  inspectMailboxDpapi(dataDir, hasMailboxDpapi, mailboxMeta);
+  if (hasMailboxDpapi) {
+    result.strippedKeys.push_back("mail-account.dpapi");
+    ++result.strippedSensitiveCount;
   }
 
   result.strippedSensitiveCount +=
@@ -2291,6 +3056,18 @@ ExportResult exportConfigBackupWithOptions(const fs::path &dataDir,
     hintArr.push_back(JsonValue(std::move(ho)));
   }
   meta["reenterCredentials"] = JsonValue(std::move(hintArr));
+  if (!mailboxMeta.empty()) {
+    JsonValue::Array mailArr;
+    for (const auto &acc : mailboxMeta) {
+      JsonValue::Object mo;
+      mo["address"] = JsonValue(acc.address);
+      if (!acc.server.empty()) {
+        mo["server"] = JsonValue(acc.server);
+      }
+      mailArr.push_back(JsonValue(std::move(mo)));
+    }
+    meta["mailAccounts"] = JsonValue(std::move(mailArr));
+  }
   root["migrationMetadata"] = JsonValue(std::move(meta));
 
   result.json = serializePrettyJson(JsonValue(std::move(root)));
@@ -2517,9 +3294,22 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
                     "Data directory path is empty"};
     return result;
   }
+  if (isSymlinkOrReparse(dataDir)) {
+    result.error = {"SYMLINK_REJECTED", "数据目录为符号链接或重解析点，拒绝导入",
+                    "Data directory is a symlink or reparse point"};
+    return result;
+  }
 
-  // 导入前若检测到上次残留的未提交事务，先完成回滚恢复
-  recoverPendingBackupTransaction(dataDir);
+  // 导入前若检测到上次残留的未提交事务，先完成回滚恢复；若恢复失败则中止导入并保留现场
+  const auto preRec = recoverPendingBackupTransaction(dataDir);
+  if (preRec.hadPendingTransaction && !preRec.recovered) {
+    result.error = preRec.error.ok()
+                       ? BackupError{"PENDING_RECOVERY_FAILED",
+                                     "检测到未完成迁移事务且无法安全恢复，已中止本次导入",
+                                     "Pending migration transaction could not be safely recovered"}
+                       : preRec.error;
+    return result;
+  }
 
   std::vector<std::string> importStrippedKeys;
   result.strippedSensitiveCount +=
@@ -2583,13 +3373,32 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
   }
 
   // 两阶段事务 Phase 1：准备 staging、备份原文件至 .bak、原子写入 committing journal
-  const fs::path stagingDir = dataDir / std::string(kMigrationStagingDirName);
-  const fs::path backupDir = dataDir / std::string(kMigrationBackupDirName);
-  const fs::path journalPath = dataDir / std::string(kMigrationJournalFileName);
+  fs::path stagingDir;
+  fs::path backupDir;
+  fs::path journalPath;
+  if (!isSafeDataSubpath(dataDir, kMigrationStagingDirName, stagingDir) ||
+      !isSafeDataSubpath(dataDir, kMigrationBackupDirName, backupDir) ||
+      !isSafeDataSubpath(dataDir, kMigrationJournalFileName, journalPath)) {
+    result.error = {"SYMLINK_REJECTED",
+                    "迁移事务目录或日志路径不安全（检测到符号链接/重解析点）",
+                    "Migration transaction path is unsafe or a reparse point"};
+    return result;
+  }
+  // 预先验证全部目标路径与父目录（如 clipboard_images）不包含任何符号链接/junction/hardlink
+  for (const auto &pf : plan) {
+    fs::path checkedTarget;
+    if (!isAllowedMigrationTarget(pf.relativePath) ||
+        !isSafeDataSubpath(dataDir, pf.relativePath, checkedTarget)) {
+      result.error = {"UNSAFE_PATH",
+                      "迁移目标路径非法或指向符号链接/重解析点，原配置完整保留",
+                      "Unsafe migration target path or reparse point detected"};
+      return result;
+    }
+  }
   std::error_code ec;
   fs::create_directories(stagingDir, ec);
   fs::create_directories(backupDir, ec);
-  if (ec) {
+  if (ec || isSymlinkOrReparse(stagingDir) || isSymlinkOrReparse(backupDir)) {
     result.error = {"IO_WRITE_FAILED", "无法创建迁移事务暂存目录",
                     "Failed to create migration transaction directory"};
     return result;

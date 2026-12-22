@@ -86,13 +86,28 @@ func main() {
 		return
 	}
 	prefsPath, _, _ := prefs.Paths(data)
-	p, err := prefs.Load(prefsPath)
+	p, startupRec, err := prefs.LoadWithRecovery(prefsPath)
+	var startupRecErr error
 	if err != nil {
 		log.Printf("preferences: %v", err)
-		p = prefs.Default()
+		if startupRec.HadPendingTransaction && !startupRec.Recovered {
+			startupRecErr = err
+		}
+		if p.Schema == 0 {
+			p = prefs.Default()
+		}
 	}
 
-	app := &ui.App{Prefs: p, Data: data, Shell60: true, Page: ui.PageOverview60, SettingsTab: ui.TabRoot, EnableCityPrompt: true}
+	app := &ui.App{
+		Prefs:              p,
+		Data:               data,
+		StartupRecovery:    startupRec,
+		StartupRecoveryErr: startupRecErr,
+		Shell60:            true,
+		Page:               ui.PageOverview60,
+		SettingsTab:        ui.TabRoot,
+		EnableCityPrompt:   true,
+	}
 	app.LoadStartupSettings()
 	defer app.StopMail()
 

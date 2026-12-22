@@ -28,14 +28,18 @@ type backupPanelState struct {
 	recoveryChecked      bool
 }
 
-// checkPendingBackupRecovery 在控制中心备份面板首次初始化时检测未完成的迁移事务并自动回滚提示。
-func (a *App) checkPendingBackupRecovery() {
-	if a.backup.recoveryChecked || strings.TrimSpace(a.Data) == "" {
+func (a *App) applyBackupRecoveryResult(rec prefs.MigrationRecoveryResult, err error) {
+	if err != nil {
+		a.backup.statusError = true
+		if rec.MessageZh != "" {
+			a.backup.statusText = rec.MessageZh
+		} else {
+			a.backup.statusText = "检测到未完成迁移事务但恢复失败：" + err.Error()
+		}
+		a.backup.statusDetail = "已保留原有备份与事务现场，请检查数据目录后重试"
 		return
 	}
-	a.backup.recoveryChecked = true
-	rec, err := prefs.RecoverPendingBackupTransaction(a.Data)
-	if err == nil && rec.HadPendingTransaction && rec.Recovered {
+	if rec.HadPendingTransaction && rec.Recovered {
 		a.backup.statusError = false
 		a.backup.statusText = rec.MessageZh
 		if len(rec.RestoredFiles) > 0 {
@@ -44,6 +48,24 @@ func (a *App) checkPendingBackupRecovery() {
 			a.backup.statusDetail = "已清理未完成的临时迁移事务文件"
 		}
 	}
+}
+
+// checkPendingBackupRecovery 在控制中心备份面板首次初始化时展示启动恢复结果（透传自 main.go 的 prefs.LoadWithRecovery）
+// 或在尚未检查时主动检测未完成的迁移事务。
+func (a *App) checkPendingBackupRecovery() {
+	if a.backup.recoveryChecked {
+		return
+	}
+	a.backup.recoveryChecked = true
+	if a.StartupRecovery.HadPendingTransaction || a.StartupRecoveryErr != nil {
+		a.applyBackupRecoveryResult(a.StartupRecovery, a.StartupRecoveryErr)
+		return
+	}
+	if strings.TrimSpace(a.Data) == "" {
+		return
+	}
+	rec, err := prefs.RecoverPendingBackupTransaction(a.Data)
+	a.applyBackupRecoveryResult(rec, err)
 }
 
 // backupSettingsSection 在「系统设置 → 常规与窗口」末尾渲染配置备份、一键迁机恢复与出厂重置卡片。
@@ -244,9 +266,7 @@ func (a *App) chooseImportBackupPath() {
 	a.prepareImportBackupFromPath(path)
 }
 
-// prepareImportBackupFromPath 在真正覆盖写入前校验备份文件合法性并打开覆盖确认提示。
-func (a *App) prepareImportBackupFromPath(srcPath string) {
-	preview, err := prefs.InspectBackupFile(srcPath)
+func (a *App) applyImportInspectionResult(srcPath string, preview prefs.BackupPreview, err error) {
 	if err != nil {
 		a.backup.confirmImportOpen = false
 		a.backup.pendingImportPath = ""
@@ -262,6 +282,28 @@ func (a *App) prepareImportBackupFromPath(srcPath string) {
 	a.backup.confirmImportOpen = true
 	a.backup.statusError = false
 	a.Refresh()
+}
+
+// prepareImportBackupFromPath 在真正覆盖写入前校验备份文件合法性并打开覆盖确认提示。
+// 当运行在真实 UI 窗口中时异步执行文件读取与校验，避免大文件阻塞主线程。
+func (a *App) prepareImportBackupFromPath(srcPath string) {
+	if a.Win != nil {
+		a.backup.busy = true
+		a.backup.statusError = false
+		a.backup.statusText = "正在校验备份文件完整性与 SHA-256…"
+		a.backup.statusDetail = srcPath
+		a.Refresh()
+		a.startAsync(func() {
+			preview, err := prefs.InspectBackupFile(srcPath)
+			a.applyAsync(func() {
+				a.backup.busy = false
+				a.applyImportInspectionResult(srcPath, preview, err)
+			})
+		})
+		return
+	}
+	preview, err := prefs.InspectBackupFile(srcPath)
+	a.applyImportInspectionResult(srcPath, preview, err)
 }
 
 // runBackupIPC 统一通过 C++ Named Pipe 单一真源异步执行备份/恢复/重置，杜绝 Go 侧裸写 settings.json 竞态。

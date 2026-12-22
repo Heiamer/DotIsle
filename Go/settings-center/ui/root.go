@@ -44,33 +44,35 @@ const (
 // App is the whole control center state; the view reads it, click handlers and
 // the island pump mutate it on the main thread through Window.Update.
 type App struct {
-	mailOtpEnabled  atomic.Bool
-	mailNotifyMuted atomic.Bool
-	mail            mailState
-	mailOpen        bool
-	calendarForm    calendarFormState
-	quotaFields     quotaFields
-	quotaSources    quotaSourcePanel
-	Prefs           prefs.Preferences
-	Data            string
-	State           map[string]any
-	packetAt        time.Time
-	Connected       bool
-	ConnErr         string
-	Page            int
-	SettingsTab     uint8
-	settingsPanel   settingsPanelState
-	IslandTab       uint8
-	Scroll          [20]ui.ScrollState
-	contentH        [20]float32 // measured page content height, drives the scroll bounds
-	Palette         Palette
-	Win             *mygo.Window
-	ShowCenter      func() // Restores the resident window or recreates it after idle release.
-	asyncRequests   atomic.Int32
-	overview        overviewState
-	layout          prefs.CenterLayout
-	layoutLoaded    bool
-	navigationOpen  bool
+	mailOtpEnabled     atomic.Bool
+	mailNotifyMuted    atomic.Bool
+	mail               mailState
+	mailOpen           bool
+	calendarForm       calendarFormState
+	quotaFields        quotaFields
+	quotaSources       quotaSourcePanel
+	Prefs              prefs.Preferences
+	Data               string
+	StartupRecovery    prefs.MigrationRecoveryResult
+	StartupRecoveryErr error
+	State              map[string]any
+	packetAt           time.Time
+	Connected          bool
+	ConnErr            string
+	Page               int
+	SettingsTab        uint8
+	settingsPanel      settingsPanelState
+	IslandTab          uint8
+	Scroll             [20]ui.ScrollState
+	contentH           [20]float32 // measured page content height, drives the scroll bounds
+	Palette            Palette
+	Win                *mygo.Window
+	ShowCenter         func() // Restores the resident window or recreates it after idle release.
+	asyncRequests      atomic.Int32
+	overview           overviewState
+	layout             prefs.CenterLayout
+	layoutLoaded       bool
+	navigationOpen     bool
 
 	pluginImporting   bool
 	extensionPending  map[string]bool
