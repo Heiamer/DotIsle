@@ -137,11 +137,9 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 	}
 	p := a.Palette
 	t := theme60(&p)
-	s := &p.Scheme
-	s.Surface, s.Container, s.High, s.SecondaryContainer = t.canvas, t.surface, t.inset, t.control
-	s.OnSurface, s.OnSurfaceVariant, s.Outline, s.OutlineVariant = t.text, t.secondary, t.border, t.border
-	s.Primary, s.OnPrimary, s.PrimaryContainer, s.OnPrimaryContainer = t.blue, t.onBlue, t.rowActive, t.text
-	s.OnSecondaryContainer, s.TertiaryContainer, s.OnTertiaryContainer, s.Error = t.text, t.inset, t.text, t.red
+	if !p.DynamicColor || p.HighContrast {
+		syncSchemeFromTokens60(&p.Scheme, &t)
+	}
 	state := &a.settingsPanel
 	category, section := settingLocation(settingLeaf(a.SettingsTab))
 	group := settingsCategories[category]
