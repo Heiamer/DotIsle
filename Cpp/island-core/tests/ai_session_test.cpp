@@ -1298,6 +1298,138 @@ int main() {
         restartClient.join();
         CHECK(restartReply.find("\"behavior\":\"allow\"") != std::string::npos);
         hookTracker.stopHookServer();
+
+        // 17.7 真实 Named Pipe：大响应（120,000 字节）+ 客户端延迟读取（350ms）+ respond 后立即停服（连续 3 轮）
+        // 验证已批准的大响应在立即停服时走有界排空完整送达，绝不被提前取消为 0 字节 EOF
+        const std::string kLargeAnswer(120000, 'A');
+        for (int round = 0; round < 3; ++round) {
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            const std::string sid = "s-large-drain-" + std::to_string(round);
+            const std::string fullSid = "claude-" + sid;
+            std::atomic<bool> respondDone{false};
+            std::string largeReply;
+            std::thread slowClient([&] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"" + sid +
+                    "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Large\","
+                    "\"question\":\"Large payload?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                // 等待 respond 完成并故意延迟 350ms（超过原 250ms 截断线）再开始慢速分块读取
+                while (!respondDone.load(std::memory_order_acquire)) Sleep(5);
+                Sleep(350);
+                char buf[4096]{};
+                DWORD rd = 0;
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    largeReply.append(buf, rd);
+                }
+                CloseHandle(p);
+            });
+            bool largeWaiting = false;
+            for (int i = 0; i < 80 && !largeWaiting; ++i) {
+                auto found = hookTracker.findSession(fullSid);
+                if (found && found->hookWaiting) largeWaiting = true;
+                else Sleep(20);
+            }
+            CHECK(largeWaiting);
+            auto rLarge = hookTracker.respond(fullSid, "reply", kLargeAnswer);
+            CHECK(rLarge.ok);
+            respondDone.store(true, std::memory_order_release);
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            auto drainMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - t0)
+                               .count();
+            slowClient.join();
+            CHECK(drainMs < 4000);
+            auto parsedLarge = hooks::parseJson(largeReply);
+            CHECK(parsedLarge.has_value());
+            const auto* lHso = parsedLarge->get("hookSpecificOutput");
+            CHECK(lHso != nullptr && lHso->str("permissionDecision") == std::optional<std::string>("allow"));
+            const auto* lAns = lHso->get("updatedInput") ? lHso->get("updatedInput")->get("answers") : nullptr;
+            CHECK(lAns != nullptr);
+            auto ansStr = lAns->str("Large payload?");
+            CHECK(ansStr.has_value() && *ansStr == kLargeAnswer);
+        }
+
+        // 17.8 真实 Named Pipe：大响应背压（客户端在 stopHookServer 返回前完全不读）-> 停服有界返回，
+        // 且客户端事后读取应收到合法 "{}"（而非 0 字节 EOF）
+        {
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            std::atomic<bool> stopFinished{false};
+            std::string backpressureReply;
+            std::thread stalledClient([&] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-large-stall\",\"tool_name\":\"AskUserQuestion\","
+                    "\"tool_input\":{\"questions\":[{\"header\":\"Stall\",\"question\":\"Stall?\","
+                    "\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                // 故意等到 stopHookServer 完全返回后再开始读取
+                while (!stopFinished.load(std::memory_order_acquire)) Sleep(10);
+                char buf[4096]{};
+                DWORD rd = 0;
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    backpressureReply.append(buf, rd);
+                }
+                CloseHandle(p);
+            });
+            bool stallWaiting = false;
+            for (int i = 0; i < 80 && !stallWaiting; ++i) {
+                auto found = hookTracker.findSession("claude-s-large-stall");
+                if (found && found->hookWaiting) stallWaiting = true;
+                else Sleep(20);
+            }
+            CHECK(stallWaiting);
+            CHECK(hookTracker.respond("claude-s-large-stall", "reply", kLargeAnswer).ok);
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            auto stallStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - t0)
+                                   .count();
+            stopFinished.store(true, std::memory_order_release);
+            stalledClient.join();
+            CHECK(stallStopMs < 4500);
+            CHECK(backpressureReply == "{}");
+        }
+
+        // 17.9 真实 Named Pipe：大响应 + 客户端连接中断 + 多次 stopHookServer 幂等与重启可用
+        {
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            HANDLE dropPipe = connectPipe();
+            CHECK(dropPipe != INVALID_HANDLE_VALUE);
+            const std::string payload =
+                "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-large-drop\",\"tool_name\":\"AskUserQuestion\","
+                "\"tool_input\":{\"questions\":[{\"header\":\"Drop\",\"question\":\"Drop?\","
+                "\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+            DWORD written = 0;
+            WriteFile(dropPipe, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+            bool dropWaiting = false;
+            for (int i = 0; i < 80 && !dropWaiting; ++i) {
+                auto found = hookTracker.findSession("claude-s-large-drop");
+                if (found && found->hookWaiting) dropWaiting = true;
+                else Sleep(20);
+            }
+            CHECK(dropWaiting);
+            CHECK(hookTracker.respond("claude-s-large-drop", "reply", kLargeAnswer).ok);
+            // 客户端立即断开管道，随后连续多次 stopHookServer
+            CloseHandle(dropPipe);
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            hookTracker.stopHookServer();
+            hookTracker.stopHookServer();
+            auto dropStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - t0)
+                                  .count();
+            CHECK(dropStopMs < 1500);
+        }
     }
 #endif
 
