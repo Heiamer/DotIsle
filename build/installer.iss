@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "5.6.3"
+  #define AppVersion "5.6.4"
 #endif
 #ifndef AppId
   #define AppId "DotIsle"

@@ -411,6 +411,12 @@ func (a *App) submitCalendarSourceForm() {
 
 	a.startAsync(func() {
 		var dpapiPath string
+		committed := false
+		defer func() {
+			if !committed && dpapiPath != "" {
+				_ = os.Remove(dpapiPath)
+			}
+		}()
 		if secret != "" {
 			if dataDir == "" {
 				a.applyAsync(func() {
@@ -436,6 +442,7 @@ func (a *App) submitCalendarSourceForm() {
 		if err != nil || reply["success"] != true {
 			if dpapiPath != "" {
 				_ = os.Remove(dpapiPath)
+				dpapiPath = ""
 			}
 			a.applyAsync(func() {
 				f.busy = false
@@ -447,10 +454,15 @@ func (a *App) submitCalendarSourceForm() {
 			})
 			return
 		}
+		committed = true
 		a.applyAsync(func() {
 			f.reset()
 			a.applyCommandReply("calendarSourceAdd", reply, nil)
 		})
+	}, func(any) {
+		f.busy = false
+		f.errMsg = "保存日历源时发生内部异常，请重试"
+		a.pushToast(f.errMsg)
 	})
 }
 

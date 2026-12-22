@@ -511,7 +511,7 @@ HttpResponse winHttpRequestImpl(
     // 禁用系统代理/PAC 并启用异步模式（WINHTTP_FLAG_ASYNC）：
     // 异步模式配合堆上 shared_ptr 上下文与 HANDLE_CLOSING 排空，确保 SSRF 中止时句柄/上下文生命周期安全。
     island::UniqueWinHttp session(WinHttpOpen(
-        L"DotIsle-Calendar/5.6.3",
+        L"DotIsle-Calendar/5.6.4",
         WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,

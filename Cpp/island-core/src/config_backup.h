@@ -13,8 +13,18 @@
 namespace island::backup {
 
 inline constexpr int kBackupSchemaVersion = 1;
-inline constexpr std::string_view kBackupAppVersion = "5.6.3";
+inline constexpr int kMigrationJournalVersion = 1;
+inline constexpr std::string_view kBackupAppVersion = "5.6.4";
 inline constexpr std::size_t kMaxBackupBytes = 16u * 1024u * 1024u;
+inline constexpr std::size_t kMaxSingleClipboardImageBytes = 2u * 1024u * 1024u;
+inline constexpr std::size_t kMaxTotalClipboardImagesBytes = 6u * 1024u * 1024u;
+inline constexpr std::size_t kMaxClipboardImagesCount = 64u;
+inline constexpr std::string_view kMigrationJournalFileName =
+    ".dotisle-migration-journal.json";
+inline constexpr std::string_view kMigrationStagingDirName =
+    ".dotisle-migration-staging";
+inline constexpr std::string_view kMigrationBackupDirName =
+    ".dotisle-migration-backup";
 
 struct JsonValue {
   using Object = std::map<std::string, JsonValue>;
@@ -62,6 +72,36 @@ struct BackupError {
   bool ok() const { return code.empty(); }
 };
 
+struct ExportOptions {
+  bool includeClipboard = false;
+  bool includeClipboardImages = false;
+  std::size_t maxSingleImageBytes = kMaxSingleClipboardImageBytes;
+  std::size_t maxTotalImageBytes = kMaxTotalClipboardImagesBytes;
+};
+
+struct StrippedCategorySummary {
+  std::string category;
+  std::string labelZh;
+  std::size_t count = 0;
+};
+
+struct CredentialHint {
+  std::string id;
+  std::string titleZh;
+  std::string locationZh;
+  std::string reasonZh;
+};
+
+struct RecoveryResult {
+  bool recovered = false;
+  bool hadPendingTransaction = false;
+  std::vector<std::string> restoredFiles;
+  std::vector<std::string> removedPartialFiles;
+  std::string messageZh;
+  std::string messageEn;
+  BackupError error;
+};
+
 struct BackupBundle {
   int schemaVersion = kBackupSchemaVersion;
   std::string appVersion = std::string(kBackupAppVersion);
@@ -69,6 +109,9 @@ struct BackupBundle {
   std::string checksum;
   JsonValue settings;
   std::optional<JsonValue> preferences;
+  std::optional<JsonValue> clipboard;
+  std::vector<StrippedCategorySummary> strippedCategories;
+  std::vector<CredentialHint> reenterCredentials;
 };
 
 struct ExportResult {
@@ -79,6 +122,11 @@ struct ExportResult {
   std::filesystem::path outputPath;
   std::size_t strippedSensitiveCount = 0;
   std::vector<std::string> strippedKeys;
+  std::vector<StrippedCategorySummary> strippedCategories;
+  std::vector<CredentialHint> reenterCredentials;
+  std::size_t clipboardEntryCount = 0;
+  std::size_t clipboardImageCount = 0;
+  std::size_t skippedImageCount = 0;
 };
 
 struct ImportResult {
@@ -93,6 +141,10 @@ struct ImportResult {
   std::size_t strippedSensitiveCount = 0;
   JsonValue normalizedSettings;
   std::optional<JsonValue> preferences;
+  std::size_t clipboardRestoredCount = 0;
+  std::size_t clipboardImageRestoredCount = 0;
+  std::vector<CredentialHint> reenterCredentials;
+  bool transactionRolledBack = false;
 };
 
 struct ResetResult {
@@ -121,20 +173,37 @@ std::string serializePrettyJson(const JsonValue &value);
 // Lowercase 64-char SHA-256 hex digest.
 std::string sha256Hex(std::string_view data);
 
+// RFC 4648 Base64 encode/decode helpers.
+std::string base64Encode(std::string_view raw);
+bool base64DecodeStrict(std::string_view encoded, std::string &out);
+
 // Real current UTC ISO-8601 timestamp (YYYY-MM-DDTHH:MM:SSZ).
 std::string currentUtcIso8601();
 
+// Default dated backup filename (e.g. dotisle-backup-YYYYMMDD.json).
+std::string defaultBackupFilename();
+
 // Returns true if a JSON object key or string value looks like a sensitive
-// credential or DPAPI blob.
+// credential, DPAPI blob, third-party raw config, or local log/cache path.
 bool isSensitiveKeyName(std::string_view key);
 bool isSensitiveValueString(std::string_view value);
 
-// Recursively strips sensitive keys and DPAPI/token values from a JSON value
-// in-place.
+// Recursively strips sensitive keys, DPAPI/token values, third-party raw
+// configs, and local log/cache paths from a JSON value in-place (with
+// allowlist enforcement for structured account/source arrays).
 std::size_t
 stripSensitiveFields(JsonValue &value,
                      std::vector<std::string> *strippedKeys = nullptr,
                      std::string_view prefix = "");
+
+// Classifies stripped key paths into human-readable categories.
+std::vector<StrippedCategorySummary>
+summarizeStrippedCategories(const std::vector<std::string> &strippedKeys);
+
+// Builds the list of credentials that should be re-entered on the target PC.
+std::vector<CredentialHint>
+buildReenterCredentialHints(const JsonValue &settings,
+                            const std::vector<StrippedCategorySummary> &stripped);
 
 // Canonical core default settings object (aligned 1:1 with model.cpp defaults()
 // and Go DefaultIslandSettingsMap()).
@@ -144,31 +213,42 @@ JsonValue defaultSettingsObject();
 JsonValue normalizeSettingsObject(const JsonValue &input);
 
 // Computes the deterministic SHA-256 checksum for a backup payload (settings +
-// optional preferences).
-std::string computePayloadChecksum(const JsonValue &settings,
-                                   const std::optional<JsonValue> &preferences);
+// optional preferences + optional clipboard payload).
+std::string computePayloadChecksum(
+    const JsonValue &settings, const std::optional<JsonValue> &preferences,
+    const std::optional<JsonValue> &clipboard = std::nullopt);
 
 // Atomic write helper: writes temp file in target directory, flushes, and
 // atomically replaces destination.
 bool atomicWriteFile(const std::filesystem::path &path, std::string_view bytes,
                      BackupError &error);
 
+// Detects and rolls back any uncommitted two-phase migration transaction left
+// behind by a previous crash or power loss.
+RecoveryResult
+recoverPendingBackupTransaction(const std::filesystem::path &dataDir);
+
 // Builds and optionally writes a sanitized, checksummed backup bundle from
 // dataDir (or settingsOverride).
 ExportResult exportConfigBackup(const std::filesystem::path &dataDir,
                                 const std::filesystem::path &destPath = {},
                                 const JsonValue *settingsOverride = nullptr);
+ExportResult exportConfigBackupWithOptions(
+    const std::filesystem::path &dataDir,
+    const std::filesystem::path &destPath,
+    const JsonValue *settingsOverride, const ExportOptions &options);
 
 // Strictly validates backup JSON bytes (UTF-8 BOM supported, rejects
-// corruption/future schema/checksum mismatch).
+// corruption/future schema/checksum mismatch/unsafe clipboard image paths).
 bool validateBackupBytes(std::string_view rawBytes, BackupBundle &outBundle,
                          BackupError &outError);
 
-// Transactionally imports a validated backup into dataDir (creates rollback
-// snapshot if existing settings are valid, preserves existing
-// settings/preferences byte-for-byte on any validation failure).
+// Transactionally imports a validated backup into dataDir using a two-phase
+// journal (staging + .bak backup + atomic replace + commit cleanup).
+// failAfterFileIndex >= 0 is reserved for deterministic crash/rollback tests.
 ImportResult importConfigBackupBytes(const std::filesystem::path &dataDir,
-                                     std::string_view rawBytes);
+                                     std::string_view rawBytes,
+                                     int failAfterFileIndex = -1);
 ImportResult importConfigBackupFile(const std::filesystem::path &dataDir,
                                     const std::filesystem::path &srcPath);
 
