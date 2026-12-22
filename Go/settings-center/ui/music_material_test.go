@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -53,6 +57,7 @@ func resetCoverHooksForTest(tb testing.TB) func() {
 	origStat := coverStatFile
 	origOpen := coverOpenFile
 	origReadAll := coverReadAll
+	origDecode := coverDecodeImage
 	origNotify := coverNotifyRefresh
 
 	coverRunOnMain = func(fn func()) { fn() }
@@ -64,6 +69,7 @@ func resetCoverHooksForTest(tb testing.TB) func() {
 		coverStatFile = origStat
 		coverOpenFile = origOpen
 		coverReadAll = origReadAll
+		coverDecodeImage = origDecode
 		coverNotifyRefresh = origNotify
 	}
 }
@@ -656,6 +662,203 @@ func TestCenterColorSeedRegistersRealAppRefreshNotifier(t *testing.T) {
 	defer notifiedMu.Unlock()
 	if len(notified) != 1 || notified[0] != realApp {
 		t.Fatalf("real App did not upgrade windowless notifier: got %v, want [%p]", notified, realApp)
+	}
+}
+
+func appendPNGChunk(dst *bytes.Buffer, chunkType string, payload []byte) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(payload)))
+	dst.Write(lenBuf[:])
+	dst.WriteString(chunkType)
+	dst.Write(payload)
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte(chunkType))
+	_, _ = crc.Write(payload)
+	var crcBuf [4]byte
+	binary.BigEndian.PutUint32(crcBuf[:], crc.Sum32())
+	dst.Write(crcBuf[:])
+}
+
+// buildMinimalGrayPNG builds a valid 1-bit grayscale PNG of size w×h with
+// optional zlib-compressed zero scanlines. Even at 8192×8192 it compresses to
+// only a few KiB on disk while representing 64 MiP if decoded.
+func buildMinimalGrayPNG(tb testing.TB, w, h uint32, includeIDAT bool) []byte {
+	tb.Helper()
+	var out bytes.Buffer
+	out.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+
+	var ihdr [13]byte
+	binary.BigEndian.PutUint32(ihdr[0:4], w)
+	binary.BigEndian.PutUint32(ihdr[4:8], h)
+	ihdr[8] = 1 // 1-bit depth
+	ihdr[9] = 0 // grayscale
+	appendPNGChunk(&out, "IHDR", ihdr[:])
+
+	if includeIDAT {
+		var zbuf bytes.Buffer
+		zw, err := zlib.NewWriterLevel(&zbuf, zlib.BestSpeed)
+		if err != nil {
+			tb.Fatalf("zlib writer: %v", err)
+		}
+		rowBytes := int((w+7)/8) + 1 // filter byte + packed 1-bit pixels
+		row := make([]byte, rowBytes)
+		for y := uint32(0); y < h; y++ {
+			if _, err := zw.Write(row); err != nil {
+				tb.Fatalf("zlib write row: %v", err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			tb.Fatalf("zlib close: %v", err)
+		}
+		appendPNGChunk(&out, "IDAT", zbuf.Bytes())
+	}
+	appendPNGChunk(&out, "IEND", nil)
+	return out.Bytes()
+}
+
+type fakeCoverFileInfo struct {
+	os.FileInfo
+	size int64
+}
+
+func (f fakeCoverFileInfo) Size() int64 { return f.size }
+
+func TestCoverBitmapRejectsOversizedDimensionsAndPixelBombsBeforeDecode(t *testing.T) {
+	restore := resetCoverHooksForTest(t)
+	defer restore()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	coverNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	dir := t.TempDir()
+
+	// Case 1: Tiny PNG header claiming 65535×65535 (exceeds coverMaxDecodeDim).
+	// Must be rejected via image.DecodeConfig without calling image.Decode.
+	headerBombPath := filepath.Join(dir, "header-bomb.png")
+	headerBombBytes := buildMinimalGrayPNG(t, 65535, 65535, false)
+	if len(headerBombBytes) >= 1024 {
+		t.Fatalf("expected tiny header bomb fixture, got %d bytes", len(headerBombBytes))
+	}
+	if err := os.WriteFile(headerBombPath, headerBombBytes, 0644); err != nil {
+		t.Fatalf("write header bomb: %v", err)
+	}
+
+	var decodeCalls atomic.Int32
+	coverDecodeImage = func(r io.Reader) (image.Image, string, error) {
+		decodeCalls.Add(1)
+		return image.Decode(r)
+	}
+
+	res := decodeCoverAsync(headerBombPath, coverFailureNone, 0, time.Time{})
+	if res.ok || res.failure != coverFailureCorrupt {
+		t.Fatalf("header bomb result = {ok:%v failure:%v}, want corrupt failure", res.ok, res.failure)
+	}
+	if decodeCalls.Load() != 0 {
+		t.Fatalf("header bomb invoked full image.Decode %d times, want 0", decodeCalls.Load())
+	}
+
+	// Case 2: Valid, highly compressed 8192×8192 PNG (< 32 KiB on disk, within
+	// coverMaxDecodeDim on each side, but 64 MiP > coverMaxDecodePixels).
+	// Must be rejected before full decode, cached as coverFailureCorrupt with
+	// fast-path skip while unchanged, and recover when replaced by a valid cover.
+	pixelBombPath := filepath.Join(dir, "pixel-bomb-8192x8192.png")
+	pixelBombBytes := buildMinimalGrayPNG(t, 8192, 8192, true)
+	if int64(len(pixelBombBytes)) >= 128<<10 {
+		t.Fatalf("expected highly compressed 8192×8192 PNG (<128 KiB), got %d bytes", len(pixelBombBytes))
+	}
+	if err := os.WriteFile(pixelBombPath, pixelBombBytes, 0644); err != nil {
+		t.Fatalf("write pixel bomb: %v", err)
+	}
+
+	var statCalls, openCalls, refreshCalls atomic.Int32
+	coverStatFile = func(name string) (os.FileInfo, error) {
+		statCalls.Add(1)
+		return os.Stat(name)
+	}
+	coverOpenFile = func(name string) (*os.File, error) {
+		openCalls.Add(1)
+		return os.Open(name)
+	}
+	coverNotifyRefresh = func(*App) {
+		refreshCalls.Add(1)
+	}
+
+	a := newTestApp(t)
+	a.State["musicPreview"] = map[string]any{"coverPath": pixelBombPath}
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected nil for pixel-bomb cover, got %v", bmp)
+	}
+	waitAppAsyncIdle(t, a)
+
+	if decodeCalls.Load() != 0 {
+		t.Fatalf("pixel bomb invoked full image.Decode %d times, want 0", decodeCalls.Load())
+	}
+	if statCalls.Load() != 1 || openCalls.Load() != 1 {
+		t.Fatalf("pixel bomb initial I/O = stat:%d open:%d, want 1/1", statCalls.Load(), openCalls.Load())
+	}
+	coverCacheMu.Lock()
+	gotKind := coverCache.failedKind
+	coverCacheMu.Unlock()
+	if gotKind != coverFailureCorrupt {
+		t.Fatalf("pixel bomb failedKind = %v, want %v", gotKind, coverFailureCorrupt)
+	}
+
+	// After retry window expires with unchanged metadata, fast-path must skip open & decode.
+	advance(coverNegativeRetryWindow + 50*time.Millisecond)
+	if bmp := a.coverBitmap(); bmp != nil {
+		t.Fatalf("expected nil on unchanged pixel bomb recheck")
+	}
+	waitAppAsyncIdle(t, a)
+	if statCalls.Load() != 2 || openCalls.Load() != 1 || decodeCalls.Load() != 0 {
+		t.Fatalf("unchanged pixel bomb re-opened/decoded: stat:%d open:%d decode:%d, want 2/1/0",
+			statCalls.Load(), openCalls.Load(), decodeCalls.Load())
+	}
+
+	// Replacing with a normal cover recovers cleanly.
+	writeSolidCoverPNG(t, pixelBombPath, 64, 64, color.NRGBA{R: 90, G: 170, B: 220, A: 255})
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(pixelBombPath, future, future)
+	advance(coverNegativeRetryWindow + 50*time.Millisecond)
+	_ = a.coverBitmap()
+	waitAppAsyncIdle(t, a)
+	if bmp := a.coverBitmap(); bmp == nil {
+		t.Fatal("expected valid bitmap after replacing pixel bomb with normal cover")
+	}
+	if decodeCalls.Load() != 1 || refreshCalls.Load() != 1 {
+		t.Fatalf("after replacement: decode=%d refresh=%d, want 1/1", decodeCalls.Load(), refreshCalls.Load())
+	}
+
+	// Case 3: File size exceeding coverMaxFileBytes is rejected at stat without opening or decoding.
+	oversizedPath := filepath.Join(dir, "oversized-bytes.png")
+	writeSolidCoverPNG(t, oversizedPath, 16, 16, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	var oversizedOpens atomic.Int32
+	coverStatFile = func(name string) (os.FileInfo, error) {
+		info, err := os.Stat(name)
+		if err != nil {
+			return nil, err
+		}
+		return fakeCoverFileInfo{FileInfo: info, size: coverMaxFileBytes + 1}, nil
+	}
+	coverOpenFile = func(name string) (*os.File, error) {
+		oversizedOpens.Add(1)
+		return os.Open(name)
+	}
+	res = decodeCoverAsync(oversizedPath, coverFailureNone, 0, time.Time{})
+	if res.ok || res.failure != coverFailureCorrupt {
+		t.Fatalf("oversized file result = {ok:%v failure:%v}, want corrupt failure", res.ok, res.failure)
+	}
+	if oversizedOpens.Load() != 0 {
+		t.Fatalf("oversized file was opened %d times, want 0", oversizedOpens.Load())
 	}
 }
 
