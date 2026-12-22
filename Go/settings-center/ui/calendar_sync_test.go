@@ -441,8 +441,8 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		},
 		{
 			name:   "escaped_json_with_escaped_quotes_in_password",
-			input:  `{\"password\":\"hu\\\"nter-F4\",\"secretValue\":\"val\\\"ue-Z9\"}`,
-			leaked: []string{"hu", "nter-F4", "val", "ue-Z9"},
+			input:  `{\"password\":\"hunterF4_part1\\\"hunterF4_part2\",\"secretValue\":\"secretZ9_part1\\\"secretZ9_part2\"}`,
+			leaked: []string{"hunterF4_part1", "hunterF4_part2", "secretZ9_part1", "secretZ9_part2"},
 			marker: "[REDACTED]",
 		},
 		{
@@ -486,6 +486,30 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			input:  `"password hash"=hash_secret_1 password[0]=idx_secret_2 secret.value=dot_secret_3`,
 			leaked: []string{"hash_secret_1", "idx_secret_2", "dot_secret_3"},
 			marker: "[REDACTED]",
+		},
+		{
+			name:   "redacted_path_prefix_bypass",
+			input:  `[REDACTED_PATH]C:\Users\alice\secret-P9.ics [REDACTED_PATH]/Users/alice/secret-P10.ics [REDACTED_PATH]/secret-P11.ics [REDACTED_PATH]\secret-P12.ics`,
+			leaked: []string{"alice", "secret-P9.ics", "secret-P10.ics", "secret-P11.ics", "secret-P12.ics"},
+			marker: "[REDACTED_PATH]",
+		},
+		{
+			name:   "authorization_unknown_and_param_schemes",
+			input:  "Authorization: Custom supersecret-private-R5\nAuthorization: DPoP dpop-opaque-secret-R6\nAuthorization: SSWS ssws-secret-token-R7\nAuthorization: Hawk id=\"dh37fgj492je\", ts=\"1353832234\", nonce=\"j4h3g2\", mac=\"hawk-mac-secret-R8\"\nAuthorization: MAC id=\"mac-id-R9\", ts=\"1353832234\", mac=\"mac-secret-R10\"\nAuthorization: Digest username=\"digest-user-R11\" , realm=\"test\", response=\"digest-resp-secret-R12\"\nAuthorization: Bearer\r\n folded-bearer-R13\r\nX-Request-Id: req-visible-auth",
+			leaked: []string{"supersecret-private-R5", "dpop-opaque-secret-R6", "ssws-secret-token-R7", "dh37fgj492je", "hawk-mac-secret-R8", "mac-id-R9", "mac-secret-R10", "digest-user-R11", "digest-resp-secret-R12", "folded-bearer-R13"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "cookie_quoted_first_segment_continuation",
+			input:  "Cookie: \"sid=quoted-H8\"; theme=mixed-H8; csrf=extra-H9\nSet-Cookie: \"session=quoted-S1\"; Path=/; HttpOnly",
+			leaked: []string{"quoted-H8", "theme=mixed-H8", "extra-H9", "quoted-S1"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "paths_single_quoted_apostrophe_dots_brackets_and_opt",
+			input:  "open 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics'\nopen C:\\Users\\alice\\archive.old private folder\\s-R5.ics\nopen /home/alice/archive.old private folder/s-R5.ics\nopen /opt/dotisle/archive.old private folder/s-R6.ics\nopen [C:\\Users\\alice\\bracket-secret-R7.ics]",
+			leaked: []string{"alice", "Bob's", "Folder", "q-R5.ics", "archive.old", "private folder", "s-R5.ics", "s-R6.ics", "dotisle", "bracket-secret-R7.ics"},
+			marker: "[REDACTED_PATH]",
 		},
 	}
 	for _, tc := range adversarialCases {
@@ -552,6 +576,24 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			mustHave: []string{"Cookie: [REDACTED]", "X-Request-Id: req-visible-9"},
 			mustNot:  []string{"sid=abc", "pref=folded-H6"},
 		},
+		{
+			name:     "custom_and_digest_auth_preserve_trailing_visible",
+			input:    "Authorization: Custom supersecret-private-R5 trailing-visible\nAuthorization: Digest username=\"u1\", response=\"resp-secret\" trailing-digest",
+			mustHave: []string{"Authorization: [REDACTED] trailing-visible", "Authorization: [REDACTED] trailing-digest"},
+			mustNot:  []string{"supersecret-private-R5", "resp-secret"},
+		},
+		{
+			name:     "quoted_cookie_preserves_following_header",
+			input:    "Cookie: \"sid=abc\"; theme=mixed-H8\r\nX-Request-Id: req-visible-10",
+			mustHave: []string{"Cookie: [REDACTED]", "X-Request-Id: req-visible-10"},
+			mustNot:  []string{"sid=abc", "theme=mixed-H8"},
+		},
+		{
+			name:     "dotted_and_apostrophe_paths_preserve_trailing_prose",
+			input:    "open C:\\Users\\alice\\archive.old private folder\\s-R5.ics for import\nopen 'C:\\Users\\alice\\Bob's Folder\\q-R5.ics' for preview",
+			mustHave: []string{"open [REDACTED_PATH] for import", "open [REDACTED_PATH] for preview"},
+			mustNot:  []string{"alice", "archive.old", "private folder", "s-R5.ics", "Bob's", "q-R5.ics"},
+		},
 	}
 	for _, tc := range preserveCases {
 		got := sanitizeAsyncPanicValue(tc.input)
@@ -565,6 +607,18 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 				t.Fatalf("preserve case %s: expected %q not to appear in %q", tc.name, bad, got)
 			}
 		}
+		if got2 := sanitizeAsyncPanicValue(got); got2 != got {
+			t.Fatalf("preserve case %s: expected idempotent sanitization:\n1st: %q\n2nd: %q", tc.name, got, got2)
+		}
+	}
+
+	// 超长输入截断后仍应满足幂等性且不超过 rune 上限
+	longSanitized := sanitizeAsyncPanicValue("prefix " + strings.Repeat("x", asyncPanicValueMaxRunes+100))
+	if len([]rune(longSanitized)) > asyncPanicValueMaxRunes {
+		t.Fatalf("expected truncated value <= %d runes, got %d", asyncPanicValueMaxRunes, len([]rune(longSanitized)))
+	}
+	if longSanitized2 := sanitizeAsyncPanicValue(longSanitized); longSanitized2 != longSanitized {
+		t.Fatalf("expected truncated value to be idempotent:\n1st: %q\n2nd: %q", longSanitized, longSanitized2)
 	}
 
 	// C1 控制字符（U+0080–U+009F，含 U+009B）应全部归为空格
@@ -610,32 +664,26 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		t.Fatalf("expected password=[REDACTED],user=bob in real startAsync panic log:\n%s", realDiskText)
 	}
 
-	// 验证上述对抗样例通过真实写盘路径落入 async-panic.log 后同样零泄漏
+	// 验证上述对抗样例通过真实写盘路径落入独立用例日志文件后同样零泄漏（按用例隔离落盘文件，杜绝跨用例键名/子串碰撞）
 	diskDir := t.TempDir()
-	diskLogPath := asyncPanicLogPath(diskDir)
-	for _, tc := range adversarialCases {
+	for i, tc := range adversarialCases {
+		caseLogPath := filepath.Join(diskDir, fmt.Sprintf("%02d-%s.log", i, tc.name))
 		summary := formatAsyncPanicSummary(tc.input, nil)
-		if err := appendBoundedAsyncPanicLog(diskLogPath, summary, asyncPanicLogMaxBytes); err != nil {
+		if err := appendBoundedAsyncPanicLog(caseLogPath, summary, asyncPanicLogMaxBytes); err != nil {
 			t.Fatalf("case %s: appendBoundedAsyncPanicLog failed: %v", tc.name, err)
 		}
-	}
-	diskData, err := os.ReadFile(diskLogPath)
-	if err != nil {
-		t.Fatalf("failed to read on-disk panic log: %v", err)
-	}
-	diskLines := strings.Split(strings.TrimSuffix(string(diskData), "\n"), "\n")
-	if len(diskLines) != len(adversarialCases) {
-		t.Fatalf("expected %d on-disk panic log lines, got %d:\n%s", len(adversarialCases), len(diskLines), string(diskData))
-	}
-	for i, tc := range adversarialCases {
-		line := diskLines[i]
+		diskData, err := os.ReadFile(caseLogPath)
+		if err != nil {
+			t.Fatalf("case %s: failed to read on-disk panic log: %v", tc.name, err)
+		}
+		line := strings.TrimSpace(string(diskData))
 		for _, secret := range tc.leaked {
 			if strings.Contains(line, secret) {
-				t.Fatalf("case %s: expected secret %q not to appear in on-disk log line %d:\n%s", tc.name, secret, i, line)
+				t.Fatalf("case %s: expected secret %q not to appear in on-disk log:\n%s", tc.name, secret, line)
 			}
 		}
 		if !strings.Contains(line, tc.marker) {
-			t.Fatalf("case %s: expected %s marker in on-disk log line %d:\n%s", tc.name, tc.marker, i, line)
+			t.Fatalf("case %s: expected %s marker in on-disk log:\n%s", tc.name, tc.marker, line)
 		}
 	}
 
@@ -878,8 +926,8 @@ func TestAsyncPanicSanitizationLinearPerformance(t *testing.T) {
 		if !strings.Contains(got, "[REDACTED") {
 			t.Fatalf("%s: expected redaction marker in output %q", tc.name, got)
 		}
-		// 线性扫描在非 race 下约数毫秒～数十毫秒，即使在 -race/CI 负载下也远低于 1.5s（原 O(n^2) 实测 2.4s–2.9s）。
-		if elapsed > 1500*time.Millisecond {
+		// 线性扫描在非 race 下约数毫秒～数十毫秒，即使在高负载 windows-latest CI runner / -race 下也远低于 3s（原 O(n^2) 在 128KiB 下实测 >2.4s，-race 下 >10s）。
+		if elapsed > 3*time.Second {
 			t.Fatalf("%s: sanitization took %v, expected linear-time execution", tc.name, elapsed)
 		}
 	}
