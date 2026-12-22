@@ -878,15 +878,30 @@ int main() {
           "CustomR6Ver10": "accessToken_v2.0-beta.1=r6-ver-g5",
           "CustomR6Ver11": "accessTokenBld7=r6-ver-g6",
           "CustomR6Ver12": "accessTokenStable2=r6-ver-g7",
+          "CustomR7TokMetric1": "minToken=\"s:opaque-r7-mint1\"",
+          "CustomR7TokMetric2": "maxCookies=\"s:opaque-r7-mc1\"",
+          "CustomR7TokMetric3": "policyToken=\"s:opaque-r7-pt1\"",
+          "CustomR7TokMetric4": "policyTokens=\"s:opaque-r7-pt2\"",
+          "CustomR7TokMetric5": "totalCookies=\"s:opaque-r7-tc1\"",
+          "CustomR7TokMetric6": "budgetToken=\"s:opaque-r7-bt1\"",
+          "CustomR7TokMetric7": "maxTokenValue=\"s:opaque-r7-mtv1\"",
+          "CustomR7TokMetric8": "maxCookieValue=\"s:opaque-r7-mcv1\"",
+          "CustomR7TokMetric9": "maxTokenValueHash=\"s:opaque-r7-mtvh1\"",
+          "CustomR7TokMetric10": "cookies=\"s:opaque-r7-cks1\"",
+          "CustomR7Payload1": "passwordHmac=r7-hmac-secret",
+          "CustomR7Payload2": "apiKeySerialized=r7-ser-secret",
+          "CustomR7Payload3": "apiKeyEncoded=r7-enc-secret",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
           "SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
           "SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
-          "SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"h1234\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+          "SafeRound4Fp": "maxTokenValue: 4096; maxTokenValueHash: \"none\"; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
           "SafeRound5Status": "userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never; enableAuth=true; useAuth=false; autoAuth=auto; requireAuth=required; hasSession=false; isAuth=false; activeSession=none; currentSession=null; lastSession=inactive; newSession=disabled; maxSession=100; guestSession=guest; anonAuth=anonymous; emptySession=empty; laxAuth=lax; readySession=ready; openSession=open; sessionTimeout: 3600; maxSessions: 10; authRetries: 3",
           "SafeRound6DerivedFlags": "passwordProtected=true; passwordProtected=false; passwordEncrypted=true; apiKeyEncrypted=false; secretProtected=yes; secretEncrypted=false; sessionProtected=true; sessionEncrypted=false; tokenEncrypted=true; passwordHashed=true; tokenSigned=false; secretMasked=true; apiKeyEncoded=false",
           "SafeRound6MetricsStatus": "maxActiveSession=100; totalActiveSession=200; totalUserSession=300; maxConcurrentSessions=50; maxSession=3.5; timeoutSession=30; retryAuth=3; sessions=10; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom; userAuth=basic; serverAuth=remote; loginSession=static; adminSession=dynamic; guestSession=readonly; totalSession=infinite",
+          "SafeRound7Flags": "apiKeyEncoded=true; apiKeyEncoded=false; tokenEncoded=true; apiKeyDecoded=true; tokenDecrypted=false; secretValueUnmasked=false; passwordUnmasked=true; apiKeySerialized=true; apiKeyCiphertext=false; passwordHmac=true",
+          "SafeRound7NumStatus": "maxSession=\"1e3\"; maxActiveSession=\"2.5e3\"; tokens=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; maxSession=\"1.\"; maxSession=\"10.\"; policyToken=\"strict\"; maxCookies=50; totalCookies=10; budgetToken=500; minToken=1; maxCookieValue=25; cookies=12; userSession=revoked; basicAuth=allowed; loginSession=completed; proxyAuth=trusted; adminSession=locked; userAuth=forbidden; serverAuth=rejected",
           "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\"; releaseNotes: \"v2.0-beta.1\""
         })");
     writeAll(
@@ -898,6 +913,7 @@ int main() {
           {"id":"s4","text":"maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\""},
           {"id":"s5","text":"userSession=required; proxyAuth: optional; loginSession=prompt; basicAuth=default; userAuth=inherit; serverAuth=always; adminSession=never"},
           {"id":"s6","text":"passwordProtected=true; apiKeyEncrypted=false; maxActiveSession=100; totalUserSession=300; tokens=100; userSession=valid; basicAuth=automatic; proxyAuth=custom"},
+          {"id":"s7","text":"apiKeyEncoded=true; apiKeyCiphertext=false; passwordHmac=true; maxSession=\"1e3\"; maxSession=\"1_000\"; maxSession=1700000000000; maxSession=\"-.5\"; userSession=revoked; basicAuth=allowed; serverAuth=rejected"},
           {"id":"l1","text":"login with password=Hunter2!"},
           {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
           {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
@@ -936,7 +952,10 @@ int main() {
           {"id":"l36","text":"maxSession=\"s:opaque-clip-r6-m1\"; maxAuth=\"opaque-clip-r6-m2\"; totalSession:\"s:opaque-clip-r6-m3\""},
           {"id":"l37","text":"apiKeyDecrypted=clip-r6-dec; secretValueUnmasked=clip-r6-unm; passwordHashSalted=clip-r6-salt"},
           {"id":"l38","text":"secretValues=clip-r6-plu; backupCodes=clip-r6-bcode; unlockCode=clip-r6-ucode"},
-          {"id":"l39","text":"accessTokenRelease2=clip-r6-rel2; accessTokenV2Beta=clip-r6-v2beta; accessTokenVersion2Patch1=clip-r6-v2p1"}
+          {"id":"l39","text":"accessTokenRelease2=clip-r6-rel2; accessTokenV2Beta=clip-r6-v2beta; accessTokenVersion2Patch1=clip-r6-v2p1"},
+          {"id":"l40","text":"maxTokens=\"s:opaque-clip-r7-mt\"; minToken=\"s:opaque-clip-r7-mint\"; maxCookies=\"s:opaque-clip-r7-mc\""},
+          {"id":"l41","text":"policyToken=\"s:opaque-clip-r7-pt\"; policyTokens=\"s:opaque-clip-r7-pts\"; totalCookies=\"s:opaque-clip-r7-tc\"; budgetToken=\"s:opaque-clip-r7-bt\""},
+          {"id":"l42","text":"maxTokenValue=\"s:opaque-clip-r7-mtv\"; maxCookieValue=\"s:opaque-clip-r7-mcv\""}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
@@ -1176,6 +1195,28 @@ int main() {
         "clip-r5-pcode",
         "clip-r5-minus",
         "clip-r5-shl",
+        "opaque-r7-mint1",
+        "opaque-r7-mc1",
+        "opaque-r7-pt1",
+        "opaque-r7-pt2",
+        "opaque-r7-tc1",
+        "opaque-r7-bt1",
+        "opaque-r7-mtv1",
+        "opaque-r7-mcv1",
+        "opaque-r7-mtvh1",
+        "opaque-r7-cks1",
+        "r7-hmac-secret",
+        "r7-ser-secret",
+        "r7-enc-secret",
+        "opaque-clip-r7-mt",
+        "opaque-clip-r7-mint",
+        "opaque-clip-r7-mc",
+        "opaque-clip-r7-pt",
+        "opaque-clip-r7-pts",
+        "opaque-clip-r7-tc",
+        "opaque-clip-r7-bt",
+        "opaque-clip-r7-mtv",
+        "opaque-clip-r7-mcv",
         "should-be-stripped-by-key-name",
         "hyphen-auth-tok-888",
         "dot-hyphen-secret",
@@ -1253,6 +1294,23 @@ int main() {
               exp.json.find("adminSession=dynamic") != std::string::npos &&
               exp.json.find("guestSession=readonly") != std::string::npos &&
               exp.json.find("totalSession=infinite") != std::string::npos &&
+              exp.json.find("apiKeyEncoded=true") != std::string::npos &&
+              exp.json.find("tokenEncoded=true") != std::string::npos &&
+              exp.json.find("apiKeyDecoded=true") != std::string::npos &&
+              exp.json.find("tokenDecrypted=false") != std::string::npos &&
+              exp.json.find("secretValueUnmasked=false") != std::string::npos &&
+              exp.json.find("passwordUnmasked=true") != std::string::npos &&
+              exp.json.find("apiKeySerialized=true") != std::string::npos &&
+              exp.json.find("apiKeyCiphertext=false") != std::string::npos &&
+              exp.json.find("passwordHmac=true") != std::string::npos &&
+              exp.json.find("maxSession=1700000000000") != std::string::npos &&
+              exp.json.find("userSession=revoked") != std::string::npos &&
+              exp.json.find("basicAuth=allowed") != std::string::npos &&
+              exp.json.find("loginSession=completed") != std::string::npos &&
+              exp.json.find("proxyAuth=trusted") != std::string::npos &&
+              exp.json.find("adminSession=locked") != std::string::npos &&
+              exp.json.find("userAuth=forbidden") != std::string::npos &&
+              exp.json.find("serverAuth=rejected") != std::string::npos &&
               exp.json.find("cred-ref-001") != std::string::npos &&
               exp.json.find("tokenizer") != std::string::npos &&
               exp.json.find("releaseNotes") != std::string::npos,
@@ -1262,7 +1320,8 @@ int main() {
               exp.json.find("\"s3\"") != std::string::npos &&
               exp.json.find("\"s4\"") != std::string::npos &&
               exp.json.find("\"s5\"") != std::string::npos &&
-              exp.json.find("\"s6\"") != std::string::npos,
+              exp.json.find("\"s6\"") != std::string::npos &&
+              exp.json.find("\"s7\"") != std::string::npos,
           "12. safe clipboard entries preserved without false positives");
     CHECK(exp.json.find("\"l1\"") == std::string::npos &&
               exp.json.find("\"l6\"") == std::string::npos &&
