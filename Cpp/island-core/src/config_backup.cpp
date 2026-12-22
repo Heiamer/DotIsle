@@ -2214,47 +2214,67 @@ bool isSensitiveValueString(std::string_view value) {
     }
     return false;
   };
+  auto isLowEntropyStatusLiteral = [&](std::string_view raw) -> bool {
+    if (raw.size() < 2 || raw.size() > 10)
+      return false;
+    std::string folded;
+    folded.reserve(raw.size());
+    for (char c : raw) {
+      if (c >= 'A' && c <= 'Z') {
+        c = static_cast<char>(c - 'A' + 'a');
+      }
+      folded.push_back(c);
+    }
+    return inList(folded, {"enabled", "disabled", "active", "inactive", "true",
+                           "false", "yes", "no", "on", "off", "none", "auto",
+                           "null"});
+  };
+  // Returns:
+  //   0 = not sensitive
+  //   1 = weak/context-sensitive (*Auth / *Session; stripped unless value is a low-entropy status/boolean literal)
+  //   2 = strong sensitive credential key
   auto isSensitiveCoreWords = [&](const std::vector<std::string> &rawWords,
                                   const std::vector<std::string_view> &baseWords,
-                                  std::size_t n, bool allowValueRoot) -> bool {
+                                  std::size_t n, bool allowValueRoot) -> int {
     if (n == 0)
-      return false;
+      return 0;
     const std::string_view last = baseWords[n - 1];
     const std::string_view rawLast = rawWords[n - 1];
 
     // Exact single-word roots (e.g. bare auth, session, pat; also authValue/sessionValue after suffix strip).
     if (n == 1 && inList(last, {"auth", "session", "pat"})) {
-      return true;
+      return 2;
     }
 
     // "pass" root only when carrying a value/hash suffix (e.g. passHash, userPassHash, dbPassValue).
     if (allowValueRoot && last == "pass") {
-      return true;
+      return 2;
     }
 
-    // Rule 1: Sensitive terminal word (with metric/count-prefix guard on "token").
+    // Rule 1: Sensitive terminal word (with metric/count/policy-prefix guard on "token" and "cookie").
     if (inList(last, {"password", "passwd", "pwd", "passphrase", "secret",
                       "credential", "credentials", "apikey", "privatekey",
                       "authcode", "sessionid", "jsessionid", "csrftoken",
                       "clientsecret", "accesstoken", "refreshtoken",
                       "authtoken", "sessiontoken", "bearertoken", "idtoken",
-                      "oauthtoken", "authorization", "cookie", "cookies",
-                      "bearer", "jwt", "oauth", "csrf", "sid", "secretkey",
-                      "signingkey", "signingsecret", "masterkey",
-                      "encryptionkey", "webhooksecret", "privatetoken"})) {
-      return true;
+                      "oauthtoken", "authorization", "bearer", "jwt", "oauth",
+                      "csrf", "sid", "secretkey", "signingkey", "signingsecret",
+                      "masterkey", "encryptionkey", "webhooksecret",
+                      "privatetoken"})) {
+      return 2;
     }
-    if (last == "token") {
+    if (last == "token" || last == "cookie" || last == "cookies") {
       if (n >= 2 &&
           inList(baseWords[n - 2],
                  {"max", "min", "total", "num", "avg", "count", "limit",
-                  "budget", "window", "size", "length", "len"})) {
-        return false;
+                  "budget", "window", "size", "length", "len", "quota",
+                  "policy"})) {
+        return 0;
       }
-      return true;
+      return 2;
     }
     if (isUnseparatedSensitiveCompound(rawLast)) {
-      return true;
+      return 2;
     }
 
     // Rule 2: Sensitive compound "*Key" (excludes plain "key", "hotkey", "shortcutKey", "primaryKey", etc.).
@@ -2267,36 +2287,50 @@ bool isSensitiveValueString(std::string_view value) {
                   "csrf", "token", "hmac", "aes", "cipher", "recovery",
                   "shared", "sdk", "admin", "pass", "mail", "smtp", "imap",
                   "db", "proxy", "account"})) {
-        return true;
+        return 2;
       }
     }
 
-    // Rule 3: Sensitive "*Code", "*Id", "cf_clearance" compounds (tightened to avoid credentialId/basicAuth/userSession FPs).
+    // Rule 3: Sensitive "*Code", "*Id", "cf_clearance", and context-sensitive "*Auth"/"*Session" compounds.
     if (n >= 2) {
       const std::string_view prev = baseWords[n - 2];
       if (last == "code") {
         if (inList(prev, {"auth", "pass", "access", "secret", "oauth",
                           "security", "verify"})) {
-          return true;
+          return 2;
         }
       } else if (last == "id") {
         if (inList(prev, {"session", "jsession"})) {
-          return true;
+          return 2;
         }
       } else if (last == "clearance") {
         if (prev == "cf") {
-          return true;
+          return 2;
         }
+      } else if (last == "auth") {
+        if (inList(prev, {"use", "enable", "require", "need", "has", "is",
+                          "no", "skip", "disable", "allow", "force",
+                          "auto"})) {
+          return 0;
+        }
+        return allowValueRoot ? 2 : 1;
+      } else if (last == "session") {
+        if (inList(prev, {"use", "enable", "has", "is", "no", "new", "active",
+                          "current", "last", "max", "min", "count",
+                          "total"})) {
+          return 0;
+        }
+        return allowValueRoot ? 2 : 1;
       }
     }
-    return false;
+    return 0;
   };
-  auto isSensitiveAssignIdent = [&](std::string_view ident) -> bool {
+  auto isSensitiveAssignIdent = [&](std::string_view ident) -> int {
     if (ident.empty())
-      return false;
+      return 0;
     const auto words = splitIdentWords(ident);
     if (words.empty())
-      return false;
+      return 0;
     std::size_t n = words.size();
     std::vector<std::string_view> baseWords;
     baseWords.reserve(n);
@@ -2309,8 +2343,9 @@ bool isSensitiveValueString(std::string_view value) {
       --n;
     }
 
-    if (isSensitiveCoreWords(words, baseWords, n, false)) {
-      return true;
+    if (const int level = isSensitiveCoreWords(words, baseWords, n, false);
+        level > 0) {
+      return level;
     }
 
     // Value-carrying suffix: strip suffix (and any version word before it) and reuse core sensitive-root rules.
@@ -2320,14 +2355,14 @@ bool isSensitiveValueString(std::string_view value) {
       while (m >= 2 && isVersionWord(words[m - 1])) {
         --m;
       }
-      if (isSensitiveCoreWords(words, baseWords, m, true)) {
-        return true;
+      if (isSensitiveCoreWords(words, baseWords, m, true) > 0) {
+        return 2;
       }
       if (suffixBase == "header" && m >= 1 && baseWords[m - 1] == "auth") {
-        return true;
+        return 2;
       }
     }
-    return false;
+    return 0;
   };
   for (std::size_t i = 0; i < value.size(); ++i) {
     if (value[i] != '=' && value[i] != ':') {
@@ -2368,7 +2403,7 @@ bool isSensitiveValueString(std::string_view value) {
     }
     const std::string_view ident(value.data() + startIdent,
                                  endIdent - startIdent);
-    if (isSensitiveAssignIdent(ident)) {
+    if (const int sensLevel = isSensitiveAssignIdent(ident); sensLevel > 0) {
       std::size_t vPos = assignEnd;
       while (vPos < value.size() &&
              (value[vPos] == ' ' || value[vPos] == '\t')) {
@@ -2382,10 +2417,13 @@ bool isSensitiveValueString(std::string_view value) {
         ++bsCount;
       }
       std::size_t vLen = 0;
+      std::size_t valStart = vPos;
+      std::size_t valEnd = vPos;
       if (vPos + bsCount < value.size() &&
           isQuoteChar(value[vPos + bsCount])) {
         const char quote = value[vPos + bsCount];
         std::size_t p = vPos + bsCount + 1;
+        valStart = p;
         while (p < value.size() && value[p] != '\r' && value[p] != '\n') {
           if (quote == '`' && bsCount == 0) {
             if (value[p] == '`') {
@@ -2432,6 +2470,7 @@ bool isSensitiveValueString(std::string_view value) {
           ++p;
           ++vLen;
         }
+        valEnd = p;
       } else {
         while (vPos + vLen < value.size()) {
           const char c = value[vPos + vLen];
@@ -2441,9 +2480,14 @@ bool isSensitiveValueString(std::string_view value) {
           }
           ++vLen;
         }
+        valEnd = vPos + vLen;
       }
       if (vLen >= 3) {
-        return true;
+        const std::string_view rawVal(value.data() + valStart,
+                                      valEnd - valStart);
+        if (sensLevel >= 2 || !isLowEntropyStatusLiteral(rawVal)) {
+          return true;
+        }
       }
     }
   }

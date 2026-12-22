@@ -553,10 +553,25 @@ func isUnseparatedSensitiveCompound(raw string) bool {
 	return false
 }
 
-func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) bool {
+func isLowEntropyStatusLiteral(raw string) bool {
+	switch strings.ToLower(raw) {
+	case "enabled", "disabled", "active", "inactive",
+		"true", "false", "yes", "no", "on", "off",
+		"none", "auto", "null":
+		return true
+	}
+	return false
+}
+
+// isSensitiveCoreWords returns:
+//
+//	0 = not sensitive
+//	1 = weak/context-sensitive (*Auth / *Session; stripped unless value is a low-entropy status/boolean literal)
+//	2 = strong sensitive credential key
+func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int {
 	n := len(baseWords)
 	if n == 0 {
-		return false
+		return 0
 	}
 	last := baseWords[n-1]
 	rawLast := rawWords[n-1]
@@ -565,38 +580,39 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) boo
 	if n == 1 {
 		switch last {
 		case "auth", "session", "pat":
-			return true
+			return 2
 		}
 	}
 
 	// "pass" root only when carrying a value/hash suffix (e.g. passHash, userPassHash, dbPassValue).
 	if allowValueRoot && last == "pass" {
-		return true
+		return 2
 	}
 
-	// Rule 1: Sensitive terminal word (with metric/count-prefix guard on "token").
+	// Rule 1: Sensitive terminal word (with metric/count/policy-prefix guard on "token" and "cookie").
 	switch last {
 	case "password", "passwd", "pwd", "passphrase", "secret",
 		"credential", "credentials", "apikey", "privatekey", "authcode",
 		"sessionid", "jsessionid", "csrftoken", "clientsecret",
 		"accesstoken", "refreshtoken", "authtoken", "sessiontoken",
 		"bearertoken", "idtoken", "oauthtoken", "authorization",
-		"cookie", "cookies", "bearer", "jwt", "oauth", "csrf", "sid",
+		"bearer", "jwt", "oauth", "csrf", "sid",
 		"secretkey", "signingkey", "signingsecret", "masterkey",
 		"encryptionkey", "webhooksecret", "privatetoken":
-		return true
-	case "token":
+		return 2
+	case "token", "cookie", "cookies":
 		if n >= 2 {
 			switch baseWords[n-2] {
 			case "max", "min", "total", "num", "avg", "count",
-				"limit", "budget", "window", "size", "length", "len":
-				return false
+				"limit", "budget", "window", "size", "length", "len",
+				"quota", "policy":
+				return 0
 			}
 		}
-		return true
+		return 2
 	}
 	if isUnseparatedSensitiveCompound(rawLast) {
-		return true
+		return 2
 	}
 
 	// Rule 2: Sensitive compound "*Key" (excludes plain "key", "hotkey", "shortcutKey", "primaryKey", etc.).
@@ -609,40 +625,62 @@ func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) boo
 			"csrf", "token", "hmac", "aes", "cipher", "recovery", "shared",
 			"sdk", "admin", "pass", "mail", "smtp", "imap", "db", "proxy",
 			"account":
-			return true
+			return 2
 		}
 	}
 
-	// Rule 3: Sensitive "*Code", "*Id", "cf_clearance" compounds (tightened to avoid credentialId/basicAuth/userSession FPs).
+	// Rule 3: Sensitive "*Code", "*Id", "cf_clearance", and context-sensitive "*Auth"/"*Session" compounds.
 	if n >= 2 {
 		prev := baseWords[n-2]
 		switch last {
 		case "code":
 			switch prev {
 			case "auth", "pass", "access", "secret", "oauth", "security", "verify":
-				return true
+				return 2
 			}
 		case "id":
 			switch prev {
 			case "session", "jsession":
-				return true
+				return 2
 			}
 		case "clearance":
 			if prev == "cf" {
-				return true
+				return 2
+			}
+		case "auth":
+			switch prev {
+			case "use", "enable", "require", "need", "has", "is", "no",
+				"skip", "disable", "allow", "force", "auto":
+				return 0
+			default:
+				if allowValueRoot {
+					return 2
+				}
+				return 1
+			}
+		case "session":
+			switch prev {
+			case "use", "enable", "has", "is", "no", "new", "active",
+				"current", "last", "max", "min", "count", "total":
+				return 0
+			default:
+				if allowValueRoot {
+					return 2
+				}
+				return 1
 			}
 		}
 	}
-	return false
+	return 0
 }
 
-func isSensitiveAssignIdent(ident string) bool {
+func isSensitiveAssignIdent(ident string) int {
 	if ident == "" {
-		return false
+		return 0
 	}
 	words := splitIdentWords(ident)
 	if len(words) == 0 {
-		return false
+		return 0
 	}
 	n := len(words)
 	baseWords := make([]string, n)
@@ -655,27 +693,27 @@ func isSensitiveAssignIdent(ident string) bool {
 		n--
 	}
 
-	if isSensitiveCoreWords(words[:n], baseWords[:n], false) {
-		return true
+	if level := isSensitiveCoreWords(words[:n], baseWords[:n], false); level > 0 {
+		return level
 	}
 
 	// Value-carrying suffix: strip suffix (and any version word before it) and reuse core sensitive-root rules.
 	// Covers apiKeyHash, apiKeyValue, privateKeyValue, authValue, sessionValue, passHash, etc.
-	// Naturally respects metric/policy guards (maxTokenValue, tokenCountValue, totalTokenValue, cookiePolicyValue -> false).
+	// Naturally respects metric/policy guards (maxTokenValue, tokenCountValue, totalTokenValue, cookiePolicyValue -> 0).
 	if n >= 2 && isValueSuffixWord(words[n-1], baseWords[n-1]) {
 		suffixBase := baseWords[n-1]
 		m := n - 1
 		for m >= 2 && isVersionWord(words[m-1]) {
 			m--
 		}
-		if isSensitiveCoreWords(words[:m], baseWords[:m], true) {
-			return true
+		if isSensitiveCoreWords(words[:m], baseWords[:m], true) > 0 {
+			return 2
 		}
 		if suffixBase == "header" && m >= 1 && baseWords[m-1] == "auth" {
-			return true
+			return 2
 		}
 	}
-	return false
+	return 0
 }
 
 func IsSensitiveValueString(value string) bool {
@@ -811,7 +849,7 @@ func IsSensitiveValueString(value string) bool {
 			startIdent--
 		}
 		ident := value[startIdent:endIdent]
-		if isSensitiveAssignIdent(ident) {
+		if sensLevel := isSensitiveAssignIdent(ident); sensLevel > 0 {
 			vPos := assignEnd
 			for vPos < len(value) && (value[vPos] == ' ' || value[vPos] == '\t') {
 				vPos++
@@ -824,9 +862,12 @@ func IsSensitiveValueString(value string) bool {
 				bsCount++
 			}
 			vLen := 0
+			valStart := vPos
+			valEnd := vPos
 			if vPos+bsCount < len(value) && isQuoteByte(value[vPos+bsCount]) {
 				quote := value[vPos+bsCount]
 				p := vPos + bsCount + 1
+				valStart = p
 				for p < len(value) && value[p] != '\r' && value[p] != '\n' {
 					if quote == '`' && bsCount == 0 {
 						if value[p] == '`' {
@@ -873,6 +914,7 @@ func IsSensitiveValueString(value string) bool {
 					p++
 					vLen++
 				}
+				valEnd = p
 			} else {
 				for vPos+vLen < len(value) {
 					c := value[vPos+vLen]
@@ -881,9 +923,12 @@ func IsSensitiveValueString(value string) bool {
 					}
 					vLen++
 				}
+				valEnd = vPos + vLen
 			}
 			if vLen >= 3 {
-				return true
+				if sensLevel >= 2 || !isLowEntropyStatusLiteral(value[valStart:valEnd]) {
+					return true
+				}
 			}
 		}
 	}
