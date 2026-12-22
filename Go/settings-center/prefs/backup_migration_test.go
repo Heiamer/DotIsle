@@ -332,11 +332,47 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"CustomCamelCsrf": "csrfToken: \"camel-csrf-666\"",
 		"CustomCamelPassphrase": "sshPassphrase = \"camel-passphrase-777\"",
 		"CustomPascalOAuth": "OAuthToken: \"pascal-oauth-888\"",
+		"CustomDerivedApiKeyHash": "apiKeyHash = \"drv-apikey-hash-1\"",
+		"CustomDerivedApiKeyVal": "apiKeyValue: \"drv-apikey-val-2\"",
+		"CustomDerivedApiKeyEnc": "apiKeyEncoded=drv-apikey-enc-3",
+		"CustomDerivedApiKeyB64": "apiKeyB64: \"drv-apikey-b64-4\"",
+		"CustomDerivedApiKeyRaw": "APIKeyRaw = \"drv-apikey-raw-5\"",
+		"CustomDerivedApiKeySnake": "api_key_value=drv-apikey-snake-6",
+		"CustomDerivedApiKeyUpper": "API_KEY_HASH=drv-apikey-upper-7",
+		"CustomDerivedPrivKeyVal": "privateKeyValue: \"drv-priv-val-8\"",
+		"CustomDerivedPrivKeyHash": "privateKeyHash=drv-priv-hash-9",
+		"CustomDerivedSignKeyVal": "signingKeyValue: \"drv-sign-val-10\"",
+		"CustomDerivedEncKeyVal": "encryptionKeyValue: \"drv-enc-val-11\"",
+		"CustomDerivedAccKeyVal": "accessKeyValue: \"drv-acc-val-12\"",
+		"CustomEscJsonAccess": "{\\\"accessToken\\\":\\\"esc-json-access-1\\\"}",
+		"CustomEscJsonSecret": "{\\\"clientSecret\\\":\\\"esc-json-secret-2\\\"}",
+		"CustomEscJsonRefresh": "{\\\"refreshToken\\\":\\\"esc-json-refresh-3\\\"}",
+		"CustomEscQuoteDq": "accessToken = \"a\\\"MARK_DQ_ESC_4\"",
+		"CustomEscQuoteSq": "accessToken = 'a\\'MARK_SQ_ESC_5'",
+		"CustomVerAccess": "accessTokenV2 = \"ver-access-v2\"",
+		"CustomVerRefresh": "refreshToken_v2: \"ver-refresh-v2\"",
+		"CustomVerId": "idTokenV1=ver-id-v1",
+		"CustomVerClientSec": "clientSecretV2: \"ver-clientsec-v2\"",
+		"CustomVerApiKey": "apiKeyV2 = \"ver-apikey-v2\"",
+		"CustomVerSecVal": "secretValueV2=ver-secval-v2",
+		"CustomVerPwdHash": "passwordHashV2: \"ver-pwdhash-v2\"",
+		"CustomVerGetPwd": "getUserPasswordV2 = \"ver-getpwd-v2\"",
+		"CustomRootAuthVal": "authValue: \"root-auth-val\"",
+		"CustomRootSessVal": "sessionValue=root-sess-val",
+		"CustomRootPassHash": "passHash: \"root-pass-hash\"",
+		"CustomUnsepSecVal": "secretvalue=unsep-sec-val",
+		"CustomUnsepPwdHash": "passwordhash=unsep-pwd-hash",
+		"CustomOpOrAssign": "accessToken ||= \"op-or-assign-sec\"",
+		"CustomOpPlusAssign": "accessToken += \"op-plus-assign-sec\"",
+		"CustomVtSpace": "accessToken=a\u000bMARK_VT_SECRET_8",
+		"CustomFfSpace": "accessToken=a\u000cMARK_FF_SECRET_9",
 		"x-custom-key": "should-be-stripped-by-key-name",
 		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿",
 		"SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
 		"SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
-		"SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\""
+		"SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
+		"SafeRound4Fp": "maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+		"SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\""
 	}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
 		{"id":"c1","text":"password=Hunter2!"},
@@ -359,20 +395,28 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c19","text":"bearerToken: \"clip-camel-bearer-555\""},
 		{"id":"c20","text":"csrfToken=clip-camel-csrf-666"},
 		{"id":"c21","text":"passphrase: \"clip-passphrase-777\""},
+		{"id":"c24","text":"apiKeyHash=clip-drv-apikey-hash; privateKeyValue: \"clip-drv-priv-val\""},
+		{"id":"c25","text":"{\\\"accessToken\\\":\\\"clip-esc-json-tok\\\"}"},
+		{"id":"c26","text":"accessToken = \"a\\\"CLIP_DQ_ESC\""},
+		{"id":"c27","text":"accessTokenV2=clip-ver-tok-v2; passwordhash=clip-unsep-pwdhash"},
+		{"id":"c28","text":"accessToken ||= \"clip-or-assign\"; accessToken += \"clip-plus-assign\""},
+		{"id":"c29","text":"accessToken=a\u000bCLIP_VT_SECRET"},
+		{"id":"c30","text":"accessToken=a\u000cCLIP_FF_SECRET"},
 		{"id":"c7","text":"Normal safe clipboard text 🎵"},
 		{"id":"c22","text":"key=123; value: \"ok\"; Policy: allow"},
-		{"id":"c23","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"}
+		{"id":"c23","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"},
+		{"id":"c31","text":"maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\""}
 	]`), 0o644)
 
 	exp, err := ExportConfigBackup(dir, "", ExportBackupOptions{IncludeClipboard: true})
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
-	if exp.ClipboardEntryCount != 3 {
-		t.Fatalf("expected 3 safe clipboard entries, got %d", exp.ClipboardEntryCount)
+	if exp.ClipboardEntryCount != 4 {
+		t.Fatalf("expected 4 safe clipboard entries, got %d", exp.ClipboardEntryCount)
 	}
-	if exp.StrippedSensitiveCount < 50 {
-		t.Fatalf("expected >= 50 stripped secrets, got %d", exp.StrippedSensitiveCount)
+	if exp.StrippedSensitiveCount < 85 {
+		t.Fatalf("expected >= 85 stripped secrets, got %d", exp.StrippedSensitiveCount)
 	}
 	s := string(exp.JSON)
 	for _, leak := range []string{
@@ -384,9 +428,21 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"camel-apikey-123", "pascal-apikey-456", "camel-authtok-789", "camel-sesstok-111",
 		"camel-privkey-222", "camel-userpwd-333", "camel-dbcred-444", "camel-bearer-555",
 		"camel-csrf-666", "camel-passphrase-777", "pascal-oauth-888",
+		"drv-apikey-hash-1", "drv-apikey-val-2", "drv-apikey-enc-3", "drv-apikey-b64-4",
+		"drv-apikey-raw-5", "drv-apikey-snake-6", "drv-apikey-upper-7", "drv-priv-val-8",
+		"drv-priv-hash-9", "drv-sign-val-10", "drv-enc-val-11", "drv-acc-val-12",
+		"esc-json-access-1", "esc-json-secret-2", "esc-json-refresh-3",
+		"MARK_DQ_ESC_4", "MARK_SQ_ESC_5",
+		"ver-access-v2", "ver-refresh-v2", "ver-id-v1", "ver-clientsec-v2",
+		"ver-apikey-v2", "ver-secval-v2", "ver-pwdhash-v2", "ver-getpwd-v2",
+		"root-auth-val", "root-sess-val", "root-pass-hash",
+		"unsep-sec-val", "unsep-pwd-hash", "op-or-assign-sec", "op-plus-assign-sec",
+		"MARK_VT_SECRET_8", "MARK_FF_SECRET_9",
 		"clip-camel-apikey-123", "clip-camel-privkey-222", "clip-camel-userpwd-333",
 		"clip-camel-dbcred-444", "clip-camel-bearer-555", "clip-camel-csrf-666",
-		"clip-passphrase-777",
+		"clip-passphrase-777", "clip-drv-apikey-hash", "clip-drv-priv-val",
+		"clip-esc-json-tok", "CLIP_DQ_ESC", "clip-ver-tok-v2", "clip-unsep-pwdhash",
+		"clip-or-assign", "clip-plus-assign", "CLIP_VT_SECRET", "CLIP_FF_SECRET",
 		"hyphen-auth-tok-888", "dot-hyphen-secret", "dXNlcjpwYXNz", "topsecret",
 		"super_secret_token_999", "abcdef123456", "xyz987654",
 		"sk-proj-abc123456789", "sk-test-123456789",
@@ -402,6 +458,14 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"shortcutKey",
 		"tokenCount: 4096",
 		"maxTokens: 2048",
+		"maxTokenValue: 4096",
+		"tokenCountValue: 128",
+		"totalTokenValue: 8192",
+		"cookiePolicyValue",
+		"basicAuth=enabled",
+		"userSession=active",
+		"cred-ref-001",
+		"tokenizer",
 	} {
 		if !strings.Contains(s, safe) {
 			t.Fatalf("safe text was unexpectedly stripped: %s", safe)
