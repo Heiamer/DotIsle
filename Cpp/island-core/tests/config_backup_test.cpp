@@ -6,6 +6,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using namespace island::backup;
 namespace fs = std::filesystem;
@@ -543,24 +546,39 @@ int main() {
           "9a. journal cleaned up after rollback");
 
     // 9b. Simulate hard process kill mid-commit: leave committing journal, .bak files,
-    //     staging dir, corrupted settings.json, and partial new image on disk
+    //     staging dir (with matching SHA-256 hashes), corrupted settings.json, and partial new image on disk
+    const std::string stage0 = "{\"SettingsTheme\":\"Dark\"}";
+    const std::string stage1 = "[{\"id\":\"new-1\",\"text\":\"new\"}]";
     writeAll(dir / std::string(kMigrationBackupDirName) / "bak-0.bak",
              origSettings);
     writeAll(dir / std::string(kMigrationBackupDirName) / "bak-1.bak",
              origClip);
     writeAll(dir / std::string(kMigrationStagingDirName) / "stage-0.bin",
-             "{\"half\":");
+             stage0);
+    writeAll(dir / std::string(kMigrationStagingDirName) / "stage-1.bin",
+             stage1);
+    writeAll(dir / std::string(kMigrationStagingDirName) / "stage-2.bin",
+             newPng);
     writeAll(dir / "settings.json", "{\"corrupted_half_write\":");
     writeAll(dir / "clipboard_history.json", "[{\"corrupted\":");
     writeAll(dir / "clipboard_images" / "orphan_partial.png", newPng);
-    writeAll(dir / std::string(kMigrationJournalFileName), R"({
+    writeAll(
+        dir / std::string(kMigrationJournalFileName),
+        std::string(R"({
       "version": 1,
       "state": "committing",
       "startedAt": "2026-12-21T00:00:00Z",
       "files": [
-        {"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"},
-        {"relativePath": "clipboard_history.json", "existedBefore": true, "backupName": "bak-1.bak", "stagingName": "stage-1.bin"},
-        {"relativePath": "clipboard_images/orphan_partial.png", "existedBefore": false, "backupName": "", "stagingName": "stage-2.bin"}
+        {"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "backupSha256": ")") +
+            sha256Hex(origSettings) +
+            R"(", "stagingName": "stage-0.bin", "stagingSha256": ")" +
+            sha256Hex(stage0) + R"("},
+        {"relativePath": "clipboard_history.json", "existedBefore": true, "backupName": "bak-1.bak", "backupSha256": ")" +
+            sha256Hex(origClip) +
+            R"(", "stagingName": "stage-1.bin", "stagingSha256": ")" +
+            sha256Hex(stage1) + R"("},
+        {"relativePath": "clipboard_images/orphan_partial.png", "existedBefore": false, "backupName": "", "backupSha256": "", "stagingName": "stage-2.bin", "stagingSha256": ")" +
+            sha256Hex(newPng) + R"("}
       ]
     })");
 
@@ -678,6 +696,12 @@ int main() {
           "Note4": "Cookie: sid=abc123456789",
           "Note5": "https://example.com/cb?access_token=topsecret123",
           "Note6": "OPENAI_API_KEY=sk-proj-abc1234567890",
+          "CustomColonPwd": "password: ColonHunter2!",
+          "CustomColonApi": "api_key: plain-api-secret-123",
+          "CustomHyphenEq": "x-api-key=hyphen-eq-secret-999",
+          "CustomDotQuote": "db.password: \"dot-quoted-pass\"",
+          "CustomQuotedKey": "\"client-secret\": 'quoted-client-sec'",
+          "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!"
         })");
     writeAll(
@@ -689,16 +713,33 @@ int main() {
           {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
           {"id":"l4","text":"Cookie: sid=deadbeef"},
           {"id":"l5","text":"https://x/cb?access_token=topsecret"},
-          {"id":"l6","text":"OPENAI_API_KEY=sk-1234567890abcdef"}
+          {"id":"l6","text":"OPENAI_API_KEY=sk-1234567890abcdef"},
+          {"id":"l7","text":"password: Hunter2!"},
+          {"id":"l8","text":"api_key: plain-api-secret-123"},
+          {"id":"l9","text":"x-auth-token=hyphen-auth-tok-888"},
+          {"id":"l10","text":"service.api-key: 'dot-hyphen-secret'"}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
     ExportResult exp = exportConfigBackupWithOptions(dir, {}, nullptr, opts);
     CHECK(exp.success, "12. DLP export succeeded");
     const std::vector<std::string> forbidden = {
-        "Hunter2!",      "dXNlcjpwYXNz",     "secret_token_xyz",
-        "deadbeef",      "topsecret",        "sk-1234567890abcdef",
-        "sk-proj-abc",   "eyJhbGciOiJIUzI1",
+        "Hunter2!",
+        "ColonHunter2!",
+        "plain-api-secret-123",
+        "hyphen-eq-secret-999",
+        "dot-quoted-pass",
+        "quoted-client-sec",
+        "should-be-stripped-by-key-name",
+        "hyphen-auth-tok-888",
+        "dot-hyphen-secret",
+        "dXNlcjpwYXNz",
+        "secret_token_xyz",
+        "deadbeef",
+        "topsecret",
+        "sk-1234567890abcdef",
+        "sk-proj-abc",
+        "eyJhbGciOiJIUzI1",
     };
     for (const auto &secret : forbidden) {
       CHECK(exp.json.find(secret) == std::string::npos,
@@ -709,7 +750,11 @@ int main() {
     CHECK(exp.json.find("Normal copied text") != std::string::npos,
           "12. safe clipboard entry preserved");
     CHECK(exp.json.find("\"l1\"") == std::string::npos &&
-              exp.json.find("\"l6\"") == std::string::npos,
+              exp.json.find("\"l6\"") == std::string::npos &&
+              exp.json.find("\"l7\"") == std::string::npos &&
+              exp.json.find("\"l8\"") == std::string::npos &&
+              exp.json.find("\"l9\"") == std::string::npos &&
+              exp.json.find("\"l10\"") == std::string::npos,
           "12. sensitive clipboard entries dropped completely");
     fs::remove_all(dir);
   }
@@ -802,6 +847,57 @@ int main() {
           "14b. unauthorized relativePath innocent.txt rejected");
     CHECK(fs::exists(dir2 / "innocent.txt"),
           "14b. innocent.txt NOT deleted by malicious journal");
+
+    // 14c. 恶意 journal 伪造 existedBefore=false 指向真实 settings.json（缺失 stage / 假 stage 哈希不符 / 编号错配）
+    const std::string realSettings = R"({"SettingsTheme":"RealUserConfig"})";
+    writeAll(dir2 / "settings.json", realSettings);
+    // Case 1: 缺失 stage-0.bin
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":")") +
+            sha256Hex("fake-stage") + R"("}]})");
+    RecoveryResult rec5 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec5.recovered && !rec5.error.ok(),
+          "14c. malicious journal missing stage-0.bin rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json NOT deleted when stage-0.bin missing");
+
+    // Case 2: stage-0.bin 存在且与 stagingSha256 匹配，但与真实 settings.json 内容不符
+    const std::string fakeStage = R"({"SettingsTheme":"AttackerStage"})";
+    writeAll(dir2 / ".dotisle-migration-staging" / "stage-0.bin", fakeStage);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":")") +
+            sha256Hex(fakeStage) + R"("}]})");
+    RecoveryResult rec6 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec6.recovered && !rec6.error.ok(),
+          "14c. forged existedBefore=false with mismatched target hash rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved when target hash != staging hash");
+
+    // Case 3: stage-0.bin 哈希被篡改
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-0.bin","stagingSha256":")") +
+            sha256Hex("wrong-hash") + R"("}]})");
+    RecoveryResult rec7 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec7.recovered && !rec7.error.ok(),
+          "14c. stage hash mismatch rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on stage hash mismatch");
+
+    // Case 4: 条目编号与文件名错配（index 0 指向 stage-1.bin）
+    writeAll(dir2 / ".dotisle-migration-staging" / "stage-1.bin", realSettings);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":false,"backupName":"","backupSha256":"","stagingName":"stage-1.bin","stagingSha256":")") +
+            sha256Hex(realSettings) + R"("}]})");
+    RecoveryResult rec8 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec8.recovered && !rec8.error.ok(),
+          "14c. index/filename mismatch (stage-1.bin at index 0) rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on index mismatch");
+
     fs::remove_all(dir2);
   }
 
@@ -877,8 +973,72 @@ int main() {
     fs::remove_all(dstDir);
   }
 
+  // 17. 空文件、>16 MiB、不可读文件场景下的备份读取与回滚安全（绝不吞错删除原文件）
+  {
+    fs::path srcDir = makeTempDir("rb_edge_src");
+    writeAll(srcDir / "settings.json",
+             R"({"SettingsTheme":"Dark","CompactWidth":300})");
+    writeAll(srcDir / "preferences.json", R"({"schema":3,"dark":true})");
+    ExportOptions expOpts;
+    ExportResult exp = exportConfigBackupWithOptions(srcDir, {}, nullptr, expOpts);
+    CHECK(exp.success, "17. prepared valid 2-file backup");
+
+    // 17a. 原 settings.json 为 0 字节空文件：导入第 2 个文件注入失败，回滚后原 0 字节文件必须完整保留
+    fs::path emptyDir = makeTempDir("rb_empty");
+    writeAll(emptyDir / "settings.json", "");
+    writeAll(emptyDir / "preferences.json", R"({"schema":3,"dark":false})");
+    ImportResult emptyImp =
+        importConfigBackupBytes(emptyDir, exp.json, /*failAfterFileIndex=*/1);
+    CHECK(!emptyImp.success && emptyImp.transactionRolledBack,
+          "17a. empty settings.json mid-transaction failure rolled back cleanly");
+    CHECK(fs::exists(emptyDir / "settings.json") &&
+              fs::file_size(emptyDir / "settings.json") == 0,
+          "17a. original 0-byte settings.json preserved (NOT deleted!)");
+    CHECK(readAll(emptyDir / "preferences.json") ==
+              R"({"schema":3,"dark":false})",
+          "17a. original preferences.json preserved");
+    fs::remove_all(emptyDir);
+
+    // 17b. 原 settings.json 超过 16 MiB：Phase 1 备份读取失败必须中止导入并保留原文件
+    fs::path bigDir = makeTempDir("rb_oversized");
+    std::string bigPayload(kMaxBackupBytes + 64, 'A');
+    writeAll(bigDir / "settings.json", bigPayload);
+    ImportResult bigImp = importConfigBackupBytes(bigDir, exp.json);
+    CHECK(!bigImp.success && bigImp.error.code == "FILE_TOO_LARGE",
+          "17b. oversized (>16 MiB) existing settings.json aborts import");
+    CHECK(fs::exists(bigDir / "settings.json") &&
+              fs::file_size(bigDir / "settings.json") == bigPayload.size(),
+          "17b. oversized original settings.json untouched");
+    fs::remove_all(bigDir);
+
+#ifndef _WIN32
+    // 17c. 原 settings.json 不可读（chmod 000）：Phase 1 必须中止导入且绝不按不存在处理
+    if (::geteuid() != 0) {
+      fs::path unreadableDir = makeTempDir("rb_unreadable");
+      writeAll(unreadableDir / "settings.json", R"({"SettingsTheme":"Keep"})");
+      std::error_code pEc;
+      fs::permissions(unreadableDir / "settings.json", fs::perms::none,
+                      fs::perm_options::replace, pEc);
+      if (!pEc) {
+        ImportResult uImp =
+            importConfigBackupBytes(unreadableDir, exp.json, /*failAfterFileIndex=*/1);
+        CHECK(!uImp.success && !uImp.transactionRolledBack,
+              "17c. unreadable existing settings.json aborts Phase 1");
+        fs::permissions(unreadableDir / "settings.json",
+                        fs::perms::owner_read | fs::perms::owner_write,
+                        fs::perm_options::replace, pEc);
+        CHECK(readAll(unreadableDir / "settings.json") ==
+                  R"({"SettingsTheme":"Keep"})",
+              "17c. unreadable original settings.json preserved intact");
+      }
+      fs::remove_all(unreadableDir);
+    }
+#endif
+    fs::remove_all(srcDir);
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 16 test suites passed.\n");
+    std::printf("[PASS] config_backup_test: all 17 test suites passed.\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",
