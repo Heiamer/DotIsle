@@ -1,9 +1,12 @@
 #include "notifications.h"
+#include "notification_cache.h"
 #include "notification_text.h"
+#include "notification_wnf.h"
 #include <atomic>
 #include <map>
 #include <regex>
 #include <set>
+#include <vector>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.UI.Notifications.Management.h>
 #include <winrt/Windows.UI.Notifications.h>
@@ -87,7 +90,13 @@ struct Notifications::Listener {
     UINT shellMessage{};
     std::map<std::wstring, ULONGLONG> lastImEmit;
     ULONGLONG started{};
-    std::set<std::pair<unsigned,int64_t>> seen;
+    std::set<ToastIdentityKey> seen;
+    AppDisplayNameCache appDisplayNameCache{
+        AppDisplayNameCache::kDefaultMaxEntries,
+        AppDisplayNameCache::kDefaultTtlMs};
+    WnfNotificationGate wnfGate{kDefaultWnfReconcileIntervalMs};
+    WnfStampSample pendingWnfSample{};
+    WnfEnumerateReason pendingWnfReason = WnfEnumerateReason::InitialBaseline;
     bool seeded = false, requested = false;
     // 便携版免 MSIX 本地通知库（wpndatabase.db）增量只读降级状态
     HMODULE sqliteMod{};
@@ -99,14 +108,27 @@ struct Notifications::Listener {
     bool pollWpnDatabaseFallback(const Object& config, ULONGLONG now,
                                  std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals);
 
-    // WNF_SHEL_NOTIFICATIONS (0x0D83063EA3BC1035) 内核事件实时唤醒（参考 nodelane-island）
+    // WNF_SHEL_NOTIFICATIONS (0x0D83063EA3BC1035) 内核事件唤醒与状态戳低开销门控
     static inline std::atomic<bool> wnfDirty{false};
+    using NtQueryWnfStateDataFn = LONG (NTAPI*)(
+        const WnfStateName*, const void*, const void*, uint32_t*, void*, uint32_t*);
+    NtQueryWnfStateDataFn queryWnfStateData{};
     void* wnfSub{};
     using WnfUnsubFn = LONG (NTAPI*)(void*);
     WnfUnsubFn wnfUnsub{};
     static LONG NTAPI onWnfNotification(uint64_t, uint32_t, const void*, uintptr_t, const void*, uint32_t) {
         wnfDirty.store(true, std::memory_order_release);
         return 0;
+    }
+
+    WnfStampSample queryCurrentWnfStamp() const {
+        if (!queryWnfStateData) {
+            return {};
+        }
+        return queryWnfStampWithRetry(
+            [this](const WnfStateName* name, uint32_t* stamp, void* buf, uint32_t* bufSize) {
+                return queryWnfStateData(name, nullptr, nullptr, stamp, buf, bufSize);
+            });
     }
 
     Listener() {
@@ -120,6 +142,8 @@ struct Notifications::Listener {
             }
         }
         if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+            queryWnfStateData = reinterpret_cast<NtQueryWnfStateDataFn>(
+                GetProcAddress(ntdll, "NtQueryWnfStateData"));
             using WnfCb = LONG (NTAPI*)(uint64_t, uint32_t, const void*, uintptr_t, const void*, uint32_t);
             using WnfSubFn = LONG (NTAPI*)(void**, uint64_t, uint32_t, WnfCb, uintptr_t, const void*, uint32_t, uint32_t);
             auto sub = reinterpret_cast<WnfSubFn>(GetProcAddress(ntdll, "RtlSubscribeWnfStateChangeNotification"));
@@ -576,6 +600,8 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 return;
             }
             if (st != UserNotificationListenerAccessStatus::Allowed) {
+                listener->wnfGate.reset();
+                listener->appDisplayNameCache.clear();
                 bool wpnOk = false;
                 if (listener) {
                     try {
@@ -595,6 +621,15 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                 }
                 return;
             }
+            Notifications::Listener::wnfDirty.exchange(false, std::memory_order_acq_rel);
+            const WnfStampSample sample = listener->queryCurrentWnfStamp();
+            const WnfGateDecision decision = listener->wnfGate.evaluate(now, sample);
+            if (!decision.shouldEnumerate) {
+                retry = now + 1000;
+                return;
+            }
+            listener->pendingWnfSample = sample;
+            listener->pendingWnfReason = decision.reason;
             listener->started = now;
             listener->pending = listener->source.GetNotificationsAsync(NotificationKinds::Toast);
             return;
@@ -604,20 +639,26 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
         if (state!=AsyncStatus::Completed) throw L"读取 Windows 通知失败";
         auto items = listener->pending.GetResults();
         listener->pending = nullptr;
-        std::set<std::pair<unsigned,int64_t>> current;
+        const auto maxToastAge = std::chrono::milliseconds(
+            listener->wnfGate.effectiveMaxToastAgeMs(now, listener->pendingWnfReason));
+        std::set<ToastIdentityKey> current;
         for (unsigned index=0; index<std::min(256u,items.Size()); ++index) {
             try {
                 auto item = items.GetAt(index);
-                auto key = std::pair{item.Id(),item.CreationTime().time_since_epoch().count()};
+                const ToastIdentityKey key{item.Id(), item.CreationTime().time_since_epoch().count()};
                 current.insert(key);
                 if (!listener->seeded || listener->seen.contains(key) || queue.size()>=8) continue;
                 auto age = winrt::clock::now()-item.CreationTime();
-                if (age<std::chrono::seconds(0) || age>std::chrono::seconds(10)) continue;
+                if (age<std::chrono::milliseconds(0) || age>maxToastAge) continue;
                 auto info = item.AppInfo();
                 if (!info) continue;
-                auto source = clean(Text(info.AppUserModelId()),300);
-                auto label = clean(Text(info.DisplayInfo().DisplayName()),80);
-                if (source.empty() || label.empty() || !allows(config,source,label)) continue;
+                const Text source = clean(Text(info.AppUserModelId()), 300);
+                if (source.empty()) continue;
+                const Text label = resolveAppDisplayName(
+                    listener->appDisplayNameCache, source, now, [&]() {
+                        return clean(Text(info.DisplayInfo().DisplayName()), 80);
+                    });
+                if (label.empty() || !allows(config,source,label)) continue;
                 Activity card;
                 card.card = Card::notice;
                 card.id = source;
@@ -672,6 +713,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
         }
         listener->seen.swap(current);
         listener->seeded = true;
+        listener->wnfGate.recordEnumerationCompleted(now, listener->pendingWnfSample);
         access = L"allowed";
         message = L"已连接 Windows 通知，仅显示来源应用";
         retry = now+1000;
@@ -680,6 +722,8 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
             listener->pending = nullptr;
             listener->requesting = nullptr;
             listener->source = nullptr;
+            listener->wnfGate.reset();
+            listener->appDisplayNameCache.clear();
         }
         bool wpnOk = false;
         if (listener) {
