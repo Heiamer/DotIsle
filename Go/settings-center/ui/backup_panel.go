@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"

@@ -92,7 +92,7 @@ std::shared_ptr<Artwork> downloadTrustedNeteaseCover(std::wstring_view url) {
     std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (path.empty()) path = L"/";
 
-    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.3 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
+    UniqueWinHttp session(WinHttpOpen(L"DotIsle/5.6.4 CoverFetch", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) return {};
     WinHttpSetTimeouts(session.get(), 800, 800, 1000, 1500);

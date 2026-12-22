@@ -201,7 +201,7 @@ class AiSessionHooksE2ETest(unittest.TestCase):
 
             r_res = subprocess.run([str(unit_bin)], capture_output=True, text=True, check=False)
             self.assertEqual(r_res.returncode, 0, f"运行失败:\n{r_res.stdout}\n{r_res.stderr}")
-            self.assertIn("ALL 17 TEST GROUPS PASSED", r_res.stdout)
+            self.assertIn("ALL 18 TEST GROUPS PASSED", r_res.stdout)
 
             # 2. 编译独立 E2E 探针：验证完整 updatedInput、2021/2030 载荷时间戳不污染活跃时间、以及脏目录过滤
             probe_src = tmp / "e2e_probe.cpp"

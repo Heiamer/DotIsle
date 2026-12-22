@@ -1161,24 +1161,43 @@ void AiSessionTracker::setConfig(const Config& cfg) {
                 for (auto& req : queue) pendingToWake.push_back(req);
             }
             pendingHooks_.clear();
-        } else if (!config_.allowApproval && !pendingHooks_.empty()) {
-            for (auto& [_, queue] : pendingHooks_) {
-                for (auto& req : queue) pendingToWake.push_back(req);
-            }
-            pendingHooks_.clear();
-            for (auto& [sid, hs] : hookSessions_) {
-                syncSessionFromPendingQueueLocked(hs, sid);
-                if (!hs.hookWaiting && hs.status == SessionStatus::WaitingApproval) {
-                    hs.status = SessionStatus::Running;
-                    hs.statusText = statusString(hs.status);
+        } else {
+            auto agentAllowed = [&](AgentKind kind) {
+                return (kind == AgentKind::Claude && config_.claude) ||
+                       (kind == AgentKind::Codex && config_.codex) ||
+                       (kind == AgentKind::Gemini && config_.gemini);
+            };
+            std::erase_if(sessions_, [&](const AiSession& s) { return !agentAllowed(s.agent); });
+            for (auto it = hookSessions_.begin(); it != hookSessions_.end();) {
+                if (!agentAllowed(it->second.agent)) {
+                    if (auto pit = pendingHooks_.find(it->first); pit != pendingHooks_.end()) {
+                        for (auto& req : pit->second) pendingToWake.push_back(req);
+                        pendingHooks_.erase(pit);
+                    }
+                    it = hookSessions_.erase(it);
+                } else {
+                    ++it;
                 }
             }
-            for (auto& s : sessions_) {
-                if (s.hookWaiting) {
-                    syncSessionFromPendingQueueLocked(s, s.id);
-                    if (!s.hookWaiting && s.status == SessionStatus::WaitingApproval) {
-                        s.status = SessionStatus::Running;
-                        s.statusText = statusString(s.status);
+            if (!config_.allowApproval && !pendingHooks_.empty()) {
+                for (auto& [_, queue] : pendingHooks_) {
+                    for (auto& req : queue) pendingToWake.push_back(req);
+                }
+                pendingHooks_.clear();
+                for (auto& [sid, hs] : hookSessions_) {
+                    syncSessionFromPendingQueueLocked(hs, sid);
+                    if (!hs.hookWaiting && hs.status == SessionStatus::WaitingApproval) {
+                        hs.status = SessionStatus::Running;
+                        hs.statusText = statusString(hs.status);
+                    }
+                }
+                for (auto& s : sessions_) {
+                    if (s.hookWaiting) {
+                        syncSessionFromPendingQueueLocked(s, s.id);
+                        if (!s.hookWaiting && s.status == SessionStatus::WaitingApproval) {
+                            s.status = SessionStatus::Running;
+                            s.statusText = statusString(s.status);
+                        }
                     }
                 }
             }
@@ -1528,11 +1547,13 @@ bool AiSessionTracker::poll(int64_t nowSec) {
 
 std::vector<AiSession> AiSessionTracker::sessions() const {
     std::lock_guard lock(mutex_);
+    if (!config_.enabled) return {};
     return sessions_;
 }
 
 std::optional<AiSession> AiSessionTracker::findSession(std::string_view sessionId) const {
     std::lock_guard lock(mutex_);
+    if (!config_.enabled) return std::nullopt;
     for (const auto& s : sessions_) {
         if (s.id == sessionId) return s;
     }
@@ -1871,6 +1892,13 @@ std::optional<std::string> AiSessionTracker::ingestHookPayload(std::string_view 
     {
         std::lock_guard lock(mutex_);
         if (!config_.enabled) {
+            return std::nullopt;
+        }
+        const bool agentEnabled =
+            (ev.agent == AgentKind::Claude && config_.claude) ||
+            (ev.agent == AgentKind::Codex && config_.codex) ||
+            (ev.agent == AgentKind::Gemini && config_.gemini);
+        if (!agentEnabled) {
             return std::nullopt;
         }
         onChangedCb = hookOnChanged_;

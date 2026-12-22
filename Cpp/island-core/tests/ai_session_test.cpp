@@ -1807,6 +1807,44 @@ int main() {
     }
 #endif
 
-    std::printf("ai_session_test: ALL 17 TEST GROUPS PASSED\n");
+    // === Group 18: Disabled master switch and per-agent switches must never produce sessions ===
+    {
+        AiSessionTracker tracker;
+        Config disabledCfg;
+        disabledCfg.enabled = false;
+        disabledCfg.claude = true;
+        disabledCfg.codex = true;
+        disabledCfg.gemini = true;
+        tracker.setConfig(disabledCfg);
+
+        const std::string claudeAsk =
+            "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-off-1\",\"source\":\"claude\","
+            "\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Q\","
+            "\"question\":\"Should not pop up?\",\"options\":[{\"label\":\"No\"}]}]}}";
+        std::string reply;
+        CHECK(!tracker.ingestHookPayload(claudeAsk, 1770000000LL, &reply).has_value());
+        CHECK(tracker.sessions().empty());
+        CHECK(!tracker.findSession("claude-s-off-1").has_value());
+
+        // Master switch enabled, but Claude specifically disabled -> must ignore Claude hook events
+        Config noClaudeCfg = disabledCfg;
+        noClaudeCfg.enabled = true;
+        noClaudeCfg.claude = false;
+        tracker.setConfig(noClaudeCfg);
+        CHECK(!tracker.ingestHookPayload(claudeAsk, 1770000010LL, &reply).has_value());
+        CHECK(tracker.sessions().empty());
+
+        // Enable Claude -> accepts event; then disable Claude -> immediately prunes existing session
+        Config allOnCfg = noClaudeCfg;
+        allOnCfg.claude = true;
+        tracker.setConfig(allOnCfg);
+        CHECK(tracker.ingestHookPayload(claudeAsk, 1770000020LL, &reply).has_value());
+        CHECK(tracker.findSession("claude-s-off-1").has_value());
+        tracker.setConfig(noClaudeCfg);
+        CHECK(tracker.sessions().empty());
+        CHECK(!tracker.findSession("claude-s-off-1").has_value());
+    }
+
+    std::printf("ai_session_test: ALL 18 TEST GROUPS PASSED\n");
     return 0;
 }

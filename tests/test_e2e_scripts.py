@@ -166,23 +166,23 @@ class ProcessE2eScriptTests(unittest.TestCase):
         parser = qa_process_e2e.build_arg_parser()
         args = parser.parse_args(["--exe", "LyricIsland.exe", "--scenarios", "clean_install", "corrupted"])
         self.assertEqual(args.exe, Path("LyricIsland.exe"))
-        self.assertEqual(args.expected_version, "5.6.3")
+        self.assertEqual(args.expected_version, "5.6.4")
         self.assertEqual(args.scenarios, ["clean_install", "corrupted"])
 
-        custom = parser.parse_args(["--exe", "LyricIsland.exe", "--expected-version", "5.6.4"])
-        self.assertEqual(custom.expected_version, "5.6.4")
+        custom = parser.parse_args(["--exe", "LyricIsland.exe", "--expected-version", "5.6.5"])
+        self.assertEqual(custom.expected_version, "5.6.5")
 
 
 class FullE2eGateScriptTests(unittest.TestCase):
-    def test_source_gate_passes_on_real_repo_563(self) -> None:
-        res = qa_full_e2e_gate.check_source_gate(REPO_ROOT, "5.6.3")
+    def test_source_gate_passes_on_real_repo_564(self) -> None:
+        res = qa_full_e2e_gate.check_source_gate(REPO_ROOT, "5.6.4")
         self.assertTrue(res["ok"], msg=str(res))
-        self.assertEqual(res["cmake_version"], "5.6.3")
+        self.assertEqual(res["cmake_version"], "5.6.4")
         self.assertEqual(res["crystal_hlsl_sha256"], qa_full_e2e_gate.CRYSTAL_HLSL_SHA256)
 
     def test_runtime_directory_completeness_valid_and_negative_cases(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gate-runtime-") as tmp:
-            runtime = Path(tmp) / "DotIsle-5.6.3"
+            runtime = Path(tmp) / "DotIsle-5.6.4"
             create_valid_runtime_fixture(runtime)
 
             ok_res = qa_full_e2e_gate.check_runtime_directory(runtime)
@@ -213,14 +213,14 @@ class FullE2eGateScriptTests(unittest.TestCase):
     def test_package_zip_verification_and_package_only_cli(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gate-zip-") as tmp:
             tmp_dir = Path(tmp)
-            runtime = tmp_dir / "DotIsle-5.6.3"
+            runtime = tmp_dir / "DotIsle-5.6.4"
             create_valid_runtime_fixture(runtime)
 
-            zip_path = tmp_dir / "DotIsle-5.6.3-Portable.zip"
+            zip_path = tmp_dir / "DotIsle-5.6.4-Portable.zip"
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for p in runtime.rglob("*"):
                     if p.is_file():
-                        zf.write(p, f"DotIsle-5.6.3/{p.relative_to(runtime).as_posix()}")
+                        zf.write(p, f"DotIsle-5.6.4/{p.relative_to(runtime).as_posix()}")
 
             report_path = tmp_dir / "gate-report.json"
             rc = qa_full_e2e_gate.main(
@@ -228,7 +228,7 @@ class FullE2eGateScriptTests(unittest.TestCase):
                     "--repo",
                     str(REPO_ROOT),
                     "--version",
-                    "5.6.3",
+                    "5.6.4",
                     "--package-zip",
                     str(zip_path),
                     "--package-only",

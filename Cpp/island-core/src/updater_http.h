@@ -68,7 +68,7 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
 
     const DWORD accessType = allowLoopbackHttp ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     UpdaterWinHttpHandle session(
-        WinHttpOpen(L"DotIsle-Updater/5.6.3", accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+        WinHttpOpen(L"DotIsle-Updater/5.6.4", accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) {
         err = L"无法初始化网络会话";
         return false;
@@ -112,7 +112,7 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
         }
 
         const wchar_t* hdrs =
-            L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.3\r\n";
+            L"Accept: application/vnd.github+json, application/json, */*\r\nUser-Agent: DotIsle-Updater/5.6.4\r\n";
         if (!WinHttpSendRequest(req, hdrs, static_cast<DWORD>(wcslen(hdrs)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
             !WinHttpReceiveResponse(req, nullptr)) {
             err = L"连接更新源超时或失败";
