@@ -1,3 +1,4 @@
+#include "config_backup.h"
 #include "host.h"
 #include "media.h"
 #include "model.h"
@@ -69,6 +70,134 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
             return "{\"success\":true,\"restarted\":true}\n";
         }
         return "{\"success\":false,\"error\":\"restart failed\",\"message\":\"无法启动新实例\"}\n";
+    }
+    if (command == L"exportConfigBackup") {
+        model.flush();
+        JsonObject resp;
+        resp.SetNamedValue(L"success", flag(true));
+        auto val = request.GetNamedValue(L"value", nil());
+        fs::path dest;
+        backup::ExportOptions opts;
+        if (val && val.ValueType() == JsonValueType::Object) {
+            auto obj = val.GetObject();
+            auto destStr = field(obj, L"path");
+            if (!destStr.empty()) dest = fs::path(destStr);
+            if (auto ic = obj.TryLookup(L"includeClipboard"); ic && ic.ValueType() == JsonValueType::Boolean) {
+                opts.includeClipboard = ic.GetBoolean();
+            }
+            opts.includeClipboardImages = opts.includeClipboard;
+            if (auto ici = obj.TryLookup(L"includeClipboardImages"); ici && ici.ValueType() == JsonValueType::Boolean) {
+                opts.includeClipboardImages = ici.GetBoolean();
+            }
+        }
+        auto exp = backup::exportConfigBackupWithOptions(fs::path(server.data), dest, nullptr, opts);
+        if (!exp.success) {
+            resp.SetNamedValue(L"success", flag(false));
+            resp.SetNamedValue(L"errorCode", str(winrt::to_hstring(exp.error.code)));
+            resp.SetNamedValue(L"message", str(winrt::to_hstring(exp.error.messageZh)));
+            return winrt::to_string(resp.Stringify()) + "\n";
+        }
+        resp.SetNamedValue(L"schemaVersion", num(exp.bundle.schemaVersion));
+        resp.SetNamedValue(L"appVersion", str(winrt::to_hstring(exp.bundle.appVersion)));
+        resp.SetNamedValue(L"exportedAt", str(winrt::to_hstring(exp.bundle.exportedAt)));
+        resp.SetNamedValue(L"checksum", str(winrt::to_hstring(exp.bundle.checksum)));
+        resp.SetNamedValue(L"strippedCount", num(static_cast<double>(exp.strippedSensitiveCount)));
+        resp.SetNamedValue(L"clipboardEntryCount", num(static_cast<double>(exp.clipboardEntryCount)));
+        resp.SetNamedValue(L"clipboardImageCount", num(static_cast<double>(exp.clipboardImageCount)));
+        resp.SetNamedValue(L"skippedImageCount", num(static_cast<double>(exp.skippedImageCount)));
+        JsonArray catArr;
+        for (const auto& cat : exp.strippedCategories) {
+            JsonObject co;
+            co.SetNamedValue(L"category", str(winrt::to_hstring(cat.category)));
+            co.SetNamedValue(L"labelZh", str(winrt::to_hstring(cat.labelZh)));
+            co.SetNamedValue(L"count", num(static_cast<double>(cat.count)));
+            catArr.Append(co);
+        }
+        resp.SetNamedValue(L"strippedCategories", catArr);
+        JsonArray hintArr;
+        for (const auto& h : exp.reenterCredentials) {
+            JsonObject ho;
+            ho.SetNamedValue(L"id", str(winrt::to_hstring(h.id)));
+            ho.SetNamedValue(L"titleZh", str(winrt::to_hstring(h.titleZh)));
+            ho.SetNamedValue(L"locationZh", str(winrt::to_hstring(h.locationZh)));
+            ho.SetNamedValue(L"reasonZh", str(winrt::to_hstring(h.reasonZh)));
+            hintArr.Append(ho);
+        }
+        resp.SetNamedValue(L"reenterCredentials", hintArr);
+        if (!exp.outputPath.empty()) {
+            resp.SetNamedValue(L"path", str(exp.outputPath.wstring()));
+        } else {
+            JsonObject parsedBackup{nullptr};
+            if (JsonObject::TryParse(winrt::to_hstring(exp.json), parsedBackup)) {
+                resp.SetNamedValue(L"backup", parsedBackup);
+            }
+        }
+        return winrt::to_string(resp.Stringify()) + "\n";
+    }
+    if (command == L"importConfigBackup") {
+        JsonObject resp;
+        resp.SetNamedValue(L"success", flag(true));
+        if (server.data.empty()) {
+            resp.SetNamedValue(L"success", flag(false));
+            resp.SetNamedValue(L"errorCode", str(L"INVALID_DATA_DIR"));
+            resp.SetNamedValue(L"message", str(L"未启用持久化数据目录"));
+            return winrt::to_string(resp.Stringify()) + "\n";
+        }
+        auto val = request.GetNamedValue(L"value", nil());
+        backup::ImportResult imp;
+        if (val && val.ValueType() == JsonValueType::Object) {
+            auto obj = val.GetObject();
+            auto srcPath = field(obj, L"path");
+            auto rawJson = field(obj, L"json");
+            if (!srcPath.empty()) {
+                imp = backup::importConfigBackupFile(fs::path(server.data), fs::path(srcPath));
+            } else if (!rawJson.empty()) {
+                imp = backup::importConfigBackupBytes(fs::path(server.data), winrt::to_string(winrt::hstring(rawJson)));
+            } else if (auto bk = obj.TryLookup(L"backup"); bk && bk.ValueType() == JsonValueType::Object) {
+                imp = backup::importConfigBackupBytes(fs::path(server.data), winrt::to_string(bk.Stringify()));
+            } else {
+                imp.error = {"MISSING_INPUT", "缺少备份文件路径或 JSON 内容", "Missing backup path or JSON payload"};
+            }
+        } else {
+            imp.error = {"MISSING_INPUT", "缺少备份文件路径或 JSON 内容", "Missing backup path or JSON payload"};
+        }
+        if (!imp.success) {
+            resp.SetNamedValue(L"success", flag(false));
+            resp.SetNamedValue(L"errorCode", str(winrt::to_hstring(imp.error.code)));
+            resp.SetNamedValue(L"message", str(winrt::to_hstring(imp.error.messageZh)));
+            resp.SetNamedValue(L"transactionRolledBack", flag(imp.transactionRolledBack));
+            return winrt::to_string(resp.Stringify()) + "\n";
+        }
+        JsonObject reloadResp;
+        reloadResp.SetNamedValue(L"success", flag(true));
+        model.dispatch(L"reloadSettings", nil(), reloadResp);
+        if (!reloadResp.GetNamedBoolean(L"success", false)) {
+            return winrt::to_string(reloadResp.Stringify()) + "\n";
+        }
+        resp.SetNamedValue(L"reloaded", flag(true));
+        resp.SetNamedValue(L"schemaVersion", num(imp.schemaVersion));
+        resp.SetNamedValue(L"appVersion", str(winrt::to_hstring(imp.appVersion)));
+        resp.SetNamedValue(L"checksum", str(winrt::to_hstring(imp.checksum)));
+        resp.SetNamedValue(L"strippedCount", num(static_cast<double>(imp.strippedSensitiveCount)));
+        resp.SetNamedValue(L"clipboardRestoredCount", num(static_cast<double>(imp.clipboardRestoredCount)));
+        resp.SetNamedValue(L"clipboardImageRestoredCount", num(static_cast<double>(imp.clipboardImageRestoredCount)));
+        if (!imp.rollbackPath.empty()) {
+            resp.SetNamedValue(L"rollbackPath", str(imp.rollbackPath.wstring()));
+        }
+        JsonArray hintArr;
+        for (const auto& h : imp.reenterCredentials) {
+            JsonObject ho;
+            ho.SetNamedValue(L"id", str(winrt::to_hstring(h.id)));
+            ho.SetNamedValue(L"titleZh", str(winrt::to_hstring(h.titleZh)));
+            ho.SetNamedValue(L"locationZh", str(winrt::to_hstring(h.locationZh)));
+            ho.SetNamedValue(L"reasonZh", str(winrt::to_hstring(h.reasonZh)));
+            hintArr.Append(ho);
+        }
+        resp.SetNamedValue(L"reenterCredentials", hintArr);
+        if (auto gen = reloadResp.TryLookup(L"stateGeneration")) {
+            resp.SetNamedValue(L"stateGeneration", gen);
+        }
+        return winrt::to_string(resp.Stringify()) + "\n";
     }
     JsonObject state;
     state.SetNamedValue(L"success",JsonValue::CreateBooleanValue(true));
@@ -254,6 +383,11 @@ bool Settings::start(HWND window, bool standalone) {
     mutex.value = CreateMutexW(nullptr,FALSE,key.c_str());
     if (!mutex.value || GetLastError()==ERROR_ALREADY_EXISTS) throw HRESULT_FROM_WIN32(GetLastError());
     data = fs::absolute(dataDirectory()).wstring();
+    // 启动加载配置前，优先检测并回滚上次崩溃遗留的未提交配置迁移事务
+    const auto pendingRecovery = backup::recoverPendingBackupTransaction(fs::path(data));
+    if (pendingRecovery.hadPendingTransaction) {
+        std::fprintf(stderr, "DotIsle: %s\n", pendingRecovery.messageEn.c_str());
+    }
     auto mode = environment(L"DOTISLE_POC_MEDIA");
     if (mode==L"1" || (!standalone && mode.empty())) {
         bool fixture = name.starts_with(L"LyricIsland.Settings.test.cpp.") && environment(L"DOTISLE_POC_SOURCE")==L"island_media_fixture";

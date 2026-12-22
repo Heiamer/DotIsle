@@ -61,6 +61,9 @@ func Default() Preferences {
 
 // Load mirrors Preferences::load, including the repair and migration rules.
 func Load(path string) (Preferences, error) {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		_, _ = RecoverPendingBackupTransaction(dir)
+	}
 	p := Default()
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {

@@ -311,8 +311,314 @@ int main() {
     fs::remove_all(dir);
   }
 
+  // 7. Dated filename + strict stripping of mail auth codes, IMAP passwords,
+  //    API keys, cookies, DPAPI blobs, third-party raw configs, and log/cache
+  //    paths (100% zero leakage + category summary)
+  {
+    const std::string fname = defaultBackupFilename();
+    CHECK(fname.starts_with("dotisle-backup-") && fname.ends_with(".json") &&
+              fname.size() == 28,
+          "7. defaultBackupFilename matches dotisle-backup-YYYYMMDD.json");
+
+    auto dir = makeTempDir("strict_strip");
+    const std::string dirtySettings = R"({
+      "SettingsTheme": "Dark",
+      "MailExtensionEnabled": true,
+      "AiQuotaMonitor": {"enabled": true, "claude": true},
+      "mailAuthCode": "mail-auth-secret-9988",
+      "imapPassword": "imap-pass-secret-7766",
+      "openaiApiKey": "sk-proj-secret-abcdef123456",
+      "sessionCookie": "session=xyz987654; HttpOnly",
+      "dpapiCipher": "AQAAANCMnd8BFdERjHoAwE/Cl+sAAAAdirtyblob",
+      "thirdPartyConfig": "{\"raw\":\"secret-thirdparty-payload\"}",
+      "loginState": "logged-in-secret-state",
+      "logPath": "C:\\Users\\alice\\AppData\\Local\\Temp\\dotisle-debug.log",
+      "cacheDir": "/tmp/dotisle-cache/tokens",
+      "customNote": "C:\\Users\\alice\\AppData\\Local\\Temp\\trace.log",
+      "MailAccounts": [
+        {
+          "id": "m1",
+          "name": "WorkMail",
+          "imapHost": "imap.example.org",
+          "imapPort": 993,
+          "useTls": true,
+          "imapPassword": "nested-imap-password-111",
+          "authCode": "nested-mail-auth-code-222",
+          "unexpectedSecretField": "should-be-dropped-by-allowlist"
+        }
+      ],
+      "AiQuotaSources": [
+        {
+          "id": "q1",
+          "name": "RelayOne",
+          "provider": "openai",
+          "enabled": true,
+          "url": "https://relay.example.org/v1?api_key=leaked_in_url",
+          "rawConfig": "third-party-raw-secret",
+          "customHidden": "dropped-by-allowlist"
+        }
+      ],
+      "CalendarSources": [
+        {
+          "id": "c1",
+          "name": "TeamCal",
+          "enabled": true,
+          "url": "https://cal.example.org/private-secret-token/basic.ics"
+        }
+      ]
+    })";
+    writeAll(dir / "settings.json", dirtySettings);
+
+    auto exp = exportConfigBackup(dir, dir / fname);
+    CHECK(exp.success, "7. export dirty settings succeeds");
+    CHECK(exp.strippedSensitiveCount >= 14, "7. stripped all sensitive fields");
+    const std::vector<std::string> forbidden = {
+        "mail-auth-secret-9988",
+        "imap-pass-secret-7766",
+        "sk-proj-secret-abcdef123456",
+        "session=xyz987654",
+        "AQAAANCMnd8BFdERjHoAwE",
+        "secret-thirdparty-payload",
+        "logged-in-secret-state",
+        "dotisle-debug.log",
+        "/tmp/dotisle-cache",
+        "trace.log",
+        "nested-imap-password-111",
+        "nested-mail-auth-code-222",
+        "should-be-dropped-by-allowlist",
+        "leaked_in_url",
+        "third-party-raw-secret",
+        "dropped-by-allowlist",
+        "private-secret-token"};
+    for (const auto &secret : forbidden) {
+      CHECK(exp.json.find(secret) == std::string::npos,
+            ("7. zero leakage for: " + secret).c_str());
+    }
+    CHECK(!exp.strippedCategories.empty(),
+          "7. strippedCategories populated in export result");
+    CHECK(exp.reenterCredentials.size() >= 3,
+          "7. reenterCredentials populated for mail/ai/api/calendar");
+    // Safe metadata preserved
+    const auto &mAcc =
+        exp.bundle.settings.asObject().at("MailAccounts").asArray()[0].asObject();
+    CHECK(mAcc.at("imapHost").asString() == "imap.example.org",
+          "7. safe MailAccounts imapHost preserved");
+    CHECK(!mAcc.contains("unexpectedSecretField"),
+          "7. allowlist dropped unknown MailAccounts field");
+    fs::remove_all(dir);
+  }
+
+  // 8. Clipboard history & images export/import (both modes) + corrupted/oversized
+  //    image skipping + path traversal rejection
+  {
+    auto srcDir = makeTempDir("clip_src");
+    auto dstDir = makeTempDir("clip_dst");
+    writeAll(srcDir / "settings.json",
+             R"({"SettingsTheme":"Dark","ClipboardHistoryEnabled":true})");
+    writeAll(srcDir / "clipboard_history.json",
+             R"([
+               {"id":"clip-1","text":"Hello DotIsle Migration","pinned":true,"copiedAt":1700000001},
+               {"id":"clip-2","text":"sk-live-secret-should-not-export","pinned":false,"copiedAt":1700000002},
+               {"id":"clip-3","text":"Screenshot note","imagePath":"clipboard_images/shot1.png","pinned":false,"copiedAt":1700000003},
+               {"id":"clip-4","text":"Traversal attempt","imagePath":"../evil.png","pinned":false,"copiedAt":1700000004}
+             ])");
+
+    // Valid minimal PNG header + bytes
+    const std::string validPng("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake_png_body",
+                               29);
+    writeAll(srcDir / "clipboard_images" / "shot1.png", validPng);
+    // Corrupted image (bad magic)
+    writeAll(srcDir / "clipboard_images" / "corrupt.png", "NOT_A_REAL_PNG_FILE");
+    // Oversized image (> 2 MB)
+    std::string hugePng("\x89PNG\r\n\x1a\n", 8);
+    hugePng.append(kMaxSingleClipboardImageBytes + 128, 'A');
+    writeAll(srcDir / "clipboard_images" / "huge.png", hugePng);
+
+    // 8a. Mode without clipboard
+    ExportOptions optNoClip;
+    optNoClip.includeClipboard = false;
+    optNoClip.includeClipboardImages = false;
+    auto expNo =
+        exportConfigBackupWithOptions(srcDir, srcDir / "no_clip.json", nullptr, optNoClip);
+    CHECK(expNo.success, "8a. export without clipboard succeeds");
+    CHECK(!expNo.bundle.clipboard.has_value(),
+          "8a. clipboard omitted when includeClipboard=false");
+    CHECK(expNo.clipboardEntryCount == 0 && expNo.clipboardImageCount == 0,
+          "8a. clipboard counts are 0");
+
+    // 8b. Mode with clipboard + images
+    ExportOptions optWithClip;
+    optWithClip.includeClipboard = true;
+    optWithClip.includeClipboardImages = true;
+    auto expYes = exportConfigBackupWithOptions(
+        srcDir, srcDir / "with_clip.json", nullptr, optWithClip);
+    CHECK(expYes.success, "8b. export with clipboard & images succeeds");
+    CHECK(expYes.bundle.clipboard.has_value(), "8b. clipboard present");
+    CHECK(expYes.clipboardEntryCount == 3,
+          "8b. sensitive clipboard entry skipped (3 of 4 kept)");
+    CHECK(expYes.json.find("sk-live-secret-should-not-export") ==
+              std::string::npos,
+          "8b. sensitive clipboard text not leaked");
+    CHECK(expYes.clipboardImageCount == 1,
+          "8b. only valid shot1.png packaged");
+    CHECK(expYes.skippedImageCount >= 2,
+          "8b. corrupt & huge images safely skipped");
+
+    // Import into clean dstDir and verify restoration
+    auto imp = importConfigBackupFile(dstDir, srcDir / "with_clip.json");
+    CHECK(imp.success, "8b. import with clipboard & images succeeds");
+    CHECK(imp.clipboardRestoredCount == 3, "8b. 3 clipboard entries restored");
+    CHECK(imp.clipboardImageRestoredCount == 1,
+          "8b. 1 clipboard image restored");
+    CHECK(readAll(dstDir / "clipboard_images" / "shot1.png") == validPng,
+          "8b. restored PNG bytes match original");
+
+    // 8c. Path traversal attack in backup JSON MUST be rejected with zero mutation
+    const std::string prevSettings = readAll(dstDir / "settings.json");
+    JsonValue evilClip;
+    parseJsonStrict(
+        R"({"entries":[{"id":"e1","text":"hi","imagePath":"../escape.png"}],"images":[{"name":"../escape.png","dataBase64":")" +
+            base64Encode(validPng) + R"("}]})",
+        evilClip);
+    JsonValue okSettings = defaultSettingsObject();
+    const std::string evilCs =
+        computePayloadChecksum(okSettings, std::nullopt, evilClip);
+    const std::string evilBundle =
+        R"({"schemaVersion":1,"appVersion":"5.6.3","exportedAt":"2026-12-21T00:00:00Z","checksum":")" +
+        evilCs + R"(","settings":)" + serializeCanonicalJson(okSettings) +
+        R"(,"clipboard":)" + serializeCanonicalJson(evilClip) + "}";
+    auto evilImp = importConfigBackupBytes(dstDir, evilBundle);
+    CHECK(!evilImp.success && evilImp.error.code == "UNSAFE_IMAGE_PATH",
+          "8c. path traversal in clipboard image rejected");
+    CHECK(readAll(dstDir / "settings.json") == prevSettings,
+          "8c. existing settings untouched after path traversal rejection");
+    CHECK(!fs::exists(dstDir / "escape.png"),
+          "8c. no escaped file written");
+
+    fs::remove_all(srcDir);
+    fs::remove_all(dstDir);
+  }
+
+  // 9. Two-phase transactional crash recovery & rollback
+  {
+    auto dir = makeTempDir("tx_crash");
+    const std::string origSettings =
+        "{\"SettingsTheme\":\"Light\",\"CompactWidth\":280,\"Language\":\"zh-CN\"}\n";
+    const std::string origPrefs = "{\"schema\":3,\"dark\":false}\n";
+    const std::string origClip =
+        "[{\"id\":\"old-1\",\"text\":\"original clipboard\",\"pinned\":true}]\n";
+    writeAll(dir / "settings.json", origSettings);
+    writeAll(dir / "preferences.json", origPrefs);
+    writeAll(dir / "clipboard_history.json", origClip);
+
+    // Prepare a valid new backup with settings + preferences + clipboard + image
+    auto srcDir = makeTempDir("tx_src");
+    writeAll(srcDir / "settings.json",
+             R"({"SettingsTheme":"Dark","CompactWidth":360,"Language":"en-US"})");
+    writeAll(srcDir / "preferences.json", R"({"schema":3,"dark":true})");
+    writeAll(srcDir / "clipboard_history.json",
+             R"([{"id":"new-1","text":"new clipboard","pinned":false}])");
+    const std::string newPng("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRnew_png", 24);
+    writeAll(srcDir / "clipboard_images" / "new_shot.png", newPng);
+
+    ExportOptions opts;
+    opts.includeClipboard = true;
+    opts.includeClipboardImages = true;
+    auto exp = exportConfigBackupWithOptions(srcDir, {}, nullptr, opts);
+    CHECK(exp.success, "9. source export succeeds");
+
+    // 9a. Injected mid-transaction crash after writing settings.json (index 1 = preferences.json)
+    auto failedImp = importConfigBackupBytes(dir, exp.json, /*failAfterFileIndex=*/1);
+    CHECK(!failedImp.success && failedImp.transactionRolledBack,
+          "9a. mid-transaction failure triggers immediate rollback");
+    CHECK(readAll(dir / "settings.json") == origSettings,
+          "9a. settings.json rolled back byte-identically");
+    CHECK(readAll(dir / "preferences.json") == origPrefs,
+          "9a. preferences.json preserved byte-identically");
+    CHECK(readAll(dir / "clipboard_history.json") == origClip,
+          "9a. clipboard_history.json preserved byte-identically");
+    CHECK(!fs::exists(dir / "clipboard_images" / "new_shot.png"),
+          "9a. partial new image not left behind");
+    CHECK(!fs::exists(dir / std::string(kMigrationJournalFileName)),
+          "9a. journal cleaned up after rollback");
+
+    // 9b. Simulate hard process kill mid-commit: leave committing journal, .bak files,
+    //     staging dir, corrupted settings.json, and partial new image on disk
+    writeAll(dir / std::string(kMigrationBackupDirName) / "bak-0.bak",
+             origSettings);
+    writeAll(dir / std::string(kMigrationBackupDirName) / "bak-1.bak",
+             origClip);
+    writeAll(dir / std::string(kMigrationStagingDirName) / "stage-0.bin",
+             "{\"half\":");
+    writeAll(dir / "settings.json", "{\"corrupted_half_write\":");
+    writeAll(dir / "clipboard_history.json", "[{\"corrupted\":");
+    writeAll(dir / "clipboard_images" / "orphan_partial.png", newPng);
+    writeAll(dir / std::string(kMigrationJournalFileName), R"({
+      "version": 1,
+      "state": "committing",
+      "startedAt": "2026-12-21T00:00:00Z",
+      "files": [
+        {"relativePath": "settings.json", "existedBefore": true, "backupName": "bak-0.bak", "stagingName": "stage-0.bin"},
+        {"relativePath": "clipboard_history.json", "existedBefore": true, "backupName": "bak-1.bak", "stagingName": "stage-1.bin"},
+        {"relativePath": "clipboard_images/orphan_partial.png", "existedBefore": false, "backupName": "", "stagingName": "stage-2.bin"}
+      ]
+    })");
+
+    auto rec = recoverPendingBackupTransaction(dir);
+    CHECK(rec.hadPendingTransaction && rec.recovered,
+          "9b. startup recovery detected and rolled back pending journal");
+    CHECK(rec.restoredFiles.size() == 2, "9b. 2 original files restored");
+    CHECK(rec.removedPartialFiles.size() == 1,
+          "9b. 1 partial new file removed");
+    CHECK(readAll(dir / "settings.json") == origSettings,
+          "9b. settings.json restored from .bak");
+    CHECK(readAll(dir / "clipboard_history.json") == origClip,
+          "9b. clipboard_history.json restored from .bak");
+    CHECK(!fs::exists(dir / "clipboard_images" / "orphan_partial.png"),
+          "9b. orphan partial image removed");
+    CHECK(!fs::exists(dir / std::string(kMigrationJournalFileName)) &&
+              !fs::exists(dir / std::string(kMigrationStagingDirName)) &&
+              !fs::exists(dir / std::string(kMigrationBackupDirName)),
+          "9b. all transaction markers cleaned up");
+
+    fs::remove_all(srcDir);
+    fs::remove_all(dir);
+  }
+
+  // 10. Post-import re-enter credential checklist accuracy
+  {
+    auto srcDir = makeTempDir("hints_src");
+    auto dstDir = makeTempDir("hints_dst");
+    writeAll(srcDir / "settings.json", R"({
+      "SettingsTheme": "Dark",
+      "MailExtensionEnabled": true,
+      "mailAuthCode": "secret-mail-code",
+      "AiQuotaMonitor": {"enabled": true, "claude": true},
+      "AiQuotaSources": [{"id":"r1","name":"MyRelay","provider":"openai","enabled":true,"apiKey":"sk-relay-999"}]
+    })");
+    auto exp = exportConfigBackup(srcDir);
+    CHECK(exp.success, "10. export succeeds");
+    auto imp = importConfigBackupBytes(dstDir, exp.json);
+    CHECK(imp.success, "10. import succeeds");
+    bool hasMail = false, hasAi = false, hasApi = false;
+    for (const auto &h : imp.reenterCredentials) {
+      if (h.id == "mail_auth_code")
+        hasMail = true;
+      if (h.id == "ai_quota_credentials")
+        hasAi = true;
+      if (h.id == "third_party_api_key")
+        hasApi = true;
+      CHECK(!h.titleZh.empty() && !h.locationZh.empty() && !h.reasonZh.empty(),
+            "10. credential hint has complete Chinese metadata");
+    }
+    CHECK(hasMail && hasAi && hasApi,
+          "10. import returned mail, AI quota, and API key re-entry hints");
+    fs::remove_all(srcDir);
+    fs::remove_all(dstDir);
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 6 test suites passed.\n");
+    std::printf("[PASS] config_backup_test: all 10 test suites passed.\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",
