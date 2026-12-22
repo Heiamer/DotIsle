@@ -128,16 +128,35 @@ class AiSessionHooksE2ETest(unittest.TestCase):
         """运行 C++23 真实行为测试（Linux 下以 ASan+UBSan 编译执行全部 17 组单测与独立探针；Windows 下执行已构建的 ai_session_test.exe 或跳过编译）。"""
         gxx = shutil.which("g++")
         if os.name != "posix" or not gxx:
-            # Windows CI 若已有编译产物则直接执行真实二进制，否则依赖独立 C++ Release/ASan CTest job 验证
-            candidates = list(REPO_ROOT.glob("Cpp/island-core/**/ai_session_test.exe"))
+            # Windows 下严格区分“已执行 C++ 构建但缺 exe（构建失败）”与“纯 Python 环境（未配置 C++ 构建目录）”
+            explicit_exe = os.environ.get("DOTISLE_AI_SESSION_TEST_EXE", "").strip()
+            expect_exe = os.environ.get("DOTISLE_EXPECT_AI_SESSION_TEST_EXE", "").strip() == "1"
+            if explicit_exe:
+                exe_path = Path(explicit_exe)
+                self.assertTrue(exe_path.is_file(), f"指定的 ai_session_test.exe 不存在（疑似构建失败）: {exe_path}")
+                candidates = [exe_path]
+            else:
+                candidates = list(REPO_ROOT.glob("Cpp/island-core/**/ai_session_test.exe"))
+
             if candidates:
                 res = subprocess.run([str(candidates[0])], capture_output=True, text=True, check=False)
                 self.assertEqual(res.returncode, 0, f"ai_session_test.exe 失败:\n{res.stdout}\n{res.stderr}")
                 self.assertIn("ALL 17 TEST GROUPS PASSED", res.stdout)
             else:
-                # 在纯 Python Windows job 中至少验证桥接脚本 CLI 畸形输入静默安全退出
+                # 若存在任意 CMake/Ninja/MSVC 构建目录或对象文件，说明本应生成 ai_session_test.exe 却缺失 -> 必须报失败
+                build_markers = (
+                    list(REPO_ROOT.glob("Cpp/island-core/**/CMakeCache.txt"))
+                    + list(REPO_ROOT.glob("Cpp/island-core/**/build.ninja"))
+                    + list(REPO_ROOT.glob("Cpp/island-core/**/ai_session*.obj"))
+                )
+                self.assertFalse(
+                    expect_exe or bool(build_markers),
+                    f"检测到 C++ 构建目录/产物但缺少 ai_session_test.exe（构建失败导致未生成目标）: {build_markers[:3]}",
+                )
+                # 纯 Python CI job（无 C++ 构建目录）：验证桥接脚本 CLI 畸形输入静默安全退出与非法参数报错
+                py_exe = shutil.which("python") or "python"
                 cli_res = subprocess.run(
-                    [shutil.which("python") or "python", str(BRIDGE_SCRIPT), "--source", "claude"],
+                    [py_exe, str(BRIDGE_SCRIPT), "--source", "claude"],
                     input="{broken json",
                     capture_output=True,
                     text=True,
@@ -145,6 +164,14 @@ class AiSessionHooksE2ETest(unittest.TestCase):
                 )
                 self.assertEqual(cli_res.returncode, 0)
                 self.assertEqual(cli_res.stdout, "")
+                bad_arg = subprocess.run(
+                    [py_exe, str(BRIDGE_SCRIPT), "--unknown-flag-should-fail"],
+                    input="{}",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(bad_arg.returncode, 0)
             return
 
         with tempfile.TemporaryDirectory(prefix="dotisle_ai_hooks_e2e_") as tmp_dir:
