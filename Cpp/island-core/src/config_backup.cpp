@@ -2108,19 +2108,75 @@ bool isSensitiveValueString(std::string_view value) {
     }
   }
 
-  // 5. Key=Value / Key:Value / ENV_VAR=Value credential assignments anywhere in string
+  // 5. Key=Value / Key:Value / ENV_VAR=Value / camelCase credential assignments anywhere in string
+  // Scans original-case value to preserve camelCase / PascalCase word boundaries.
   // Supports '=', ':', ':=', optional quotes around key/value, and '-', '_', '.' separators.
   auto isAssignIdentChar = [](char c) -> bool {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
            (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
   };
-  auto isSensitiveAssignIdent = [](std::string_view ident) -> bool {
+  auto splitIdentWords = [](std::string_view ident) -> std::vector<std::string> {
+    std::vector<std::string> words;
+    std::string cur;
+    for (std::size_t i = 0; i < ident.size(); ++i) {
+      char c = ident[i];
+      if (c == '_' || c == '-' || c == '.') {
+        if (!cur.empty()) {
+          words.push_back(std::move(cur));
+          cur.clear();
+        }
+        continue;
+      }
+      if (!cur.empty()) {
+        const char prev = ident[i - 1];
+        const bool isCurUpper = (c >= 'A' && c <= 'Z');
+        const bool isPrevLower = (prev >= 'a' && prev <= 'z');
+        const bool isPrevDigit = (prev >= '0' && prev <= '9');
+        const bool isPrevUpper = (prev >= 'A' && prev <= 'Z');
+        const bool isNextLower = (i + 1 < ident.size() &&
+                                  ident[i + 1] >= 'a' && ident[i + 1] <= 'z');
+        if (isCurUpper &&
+            (isPrevLower || isPrevDigit || (isPrevUpper && isNextLower))) {
+          words.push_back(std::move(cur));
+          cur.clear();
+        }
+      }
+      if (c >= 'A' && c <= 'Z') {
+        c = static_cast<char>(c - 'A' + 'a');
+      }
+      cur.push_back(c);
+    }
+    if (!cur.empty()) {
+      words.push_back(std::move(cur));
+    }
+    return words;
+  };
+  auto stripTrailingDigits = [](std::string_view w) -> std::string_view {
+    std::size_t end = w.size();
+    while (end > 0 && w[end - 1] >= '0' && w[end - 1] <= '9') {
+      --end;
+    }
+    return end == 0 ? w : w.substr(0, end);
+  };
+  auto inList = [](std::string_view needle,
+                   std::initializer_list<std::string_view> list) -> bool {
+    for (const auto item : list) {
+      if (needle == item)
+        return true;
+    }
+    return false;
+  };
+  auto isSensitiveAssignIdent = [&](std::string_view ident) -> bool {
     if (ident.empty())
       return false;
-    std::string norm;
-    norm.reserve(ident.size());
-    for (char c : ident) {
-      norm.push_back((c == '-' || c == '.') ? '_' : c);
+    const auto words = splitIdentWords(ident);
+    if (words.empty())
+      return false;
+    std::string norm = toLowerAscii(ident);
+    for (char &c : norm) {
+      if (c == '-' || c == '.') {
+        c = '_';
+      }
     }
     while (!norm.empty() && norm.front() == '_') {
       norm.erase(norm.begin());
@@ -2128,93 +2184,169 @@ bool isSensitiveValueString(std::string_view value) {
     while (!norm.empty() && norm.back() == '_') {
       norm.pop_back();
     }
-    if (norm.empty())
-      return false;
     const std::string_view sv(norm);
     static constexpr std::string_view kExact[] = {
-        "password",            "passwd",       "pwd",          "secret",
-        "token",               "apikey",       "api_key",      "api_secret",
-        "app_secret",          "app_key",      "access_key",   "access_token",
-        "refresh_token",       "id_token",     "auth_token",   "client_secret",
-        "private_key",         "private_token","auth_code",    "authcode",
-        "authorization",       "proxy_authorization", "session", "session_id",
-        "sessionid",           "jsessionid",   "sid",          "cf_clearance",
-        "csrf",                "csrftoken",    "csrf_token",   "passphrase",
-        "bearer",              "cookie",       "set_cookie",   "secret_key",
-        "signing_key",         "signing_secret","master_key",  "encryption_key",
-        "webhook_secret",      "credential",   "credentials",  "jwt",
-        "oauth",               "oauth_token",  "pat",          "auth"};
+        "password",            "passwd",        "pwd",          "secret",
+        "token",               "apikey",        "api_key",      "api_secret",
+        "app_secret",          "app_key",       "access_key",   "access_token",
+        "accesstoken",         "refresh_token", "refreshtoken", "id_token",
+        "idtoken",             "auth_token",    "authtoken",    "client_secret",
+        "clientsecret",        "private_key",   "privatekey",   "private_token",
+        "privatetoken",        "auth_code",     "authcode",     "authorization",
+        "proxy_authorization", "session",       "session_id",   "sessionid",
+        "session_token",       "sessiontoken",  "jsessionid",   "sid",
+        "cf_clearance",        "csrf",          "csrftoken",    "csrf_token",
+        "passphrase",          "bearer",        "bearer_token", "bearertoken",
+        "cookie",              "cookies",       "set_cookie",   "secret_key",
+        "secretkey",           "signing_key",   "signingkey",   "signing_secret",
+        "signingsecret",       "master_key",    "masterkey",    "encryption_key",
+        "encryptionkey",       "webhook_secret","webhooksecret","credential",
+        "credentials",         "jwt",           "oauth",        "oauth_token",
+        "oauthtoken",          "pat",           "auth"};
     for (const auto e : kExact) {
       if (sv == e)
         return true;
     }
-    static constexpr std::string_view kSuffixes[] = {
-        "_key",        "_apikey",     "_api_key",      "_token",
-        "_secret",     "_password",   "_passwd",       "_pwd",
-        "_auth",       "_authcode",   "_auth_code",    "_authorization",
-        "_cookie",     "_session",    "_session_id",   "_sid",
-        "_credential", "_credentials","_passphrase",   "_bearer",
-        "_jwt",        "_oauth"};
-    for (const auto suf : kSuffixes) {
-      if (sv.size() > suf.size() && sv.ends_with(suf)) {
+
+    const std::size_t n = words.size();
+    std::vector<std::string_view> baseWords;
+    baseWords.reserve(n);
+    for (const auto &w : words) {
+      baseWords.push_back(stripTrailingDigits(w));
+    }
+    const std::string_view last = baseWords[n - 1];
+    const std::string_view rawLast = words[n - 1];
+
+    // Rule 1: Sensitive terminal word (with metric-prefix guard on "token").
+    if (inList(last, {"password", "passwd", "pwd", "passphrase", "secret",
+                      "credential", "credentials", "apikey", "privatekey",
+                      "authcode", "sessionid", "jsessionid", "csrftoken",
+                      "clientsecret", "accesstoken", "refreshtoken",
+                      "authtoken", "sessiontoken", "bearertoken", "idtoken",
+                      "oauthtoken", "authorization", "cookie", "cookies",
+                      "bearer", "jwt", "oauth", "csrf", "sid"})) {
+      return true;
+    }
+    if (last == "token") {
+      if (n == 2 &&
+          inList(baseWords[0], {"max", "min", "total", "num", "avg"})) {
+        return false;
+      }
+      return true;
+    }
+
+    // Rule 2: Sensitive compound "*Key" (excludes plain "key", "hotkey", "shortcutKey", "primaryKey", etc.).
+    if (last == "key" && n >= 2) {
+      if (inList(baseWords[n - 2],
+                 {"api", "access", "private", "secret", "signing", "master",
+                  "encryption", "encrypt", "decrypt", "app", "auth", "session",
+                  "client", "ssh", "gpg", "pgp", "rsa", "tls", "ssl", "license",
+                  "consumer", "service", "webhook", "oauth", "jwt", "bearer",
+                  "csrf", "token", "hmac", "aes", "cipher", "recovery",
+                  "shared", "sdk", "admin", "pass", "mail", "smtp", "imap",
+                  "db", "proxy", "account"})) {
         return true;
+      }
+    }
+
+    // Rule 3: Strong sensitive root + value-carrying suffix (e.g. secretValue, tokenValue, passwordHash, authHeader).
+    const bool isValueSuffix =
+        rawLast == "b64" || rawLast == "base64" ||
+        inList(last, {"value", "val", "str", "string", "text", "data", "raw",
+                      "plain", "plaintext", "body", "payload", "content",
+                      "blob", "bytes", "hash", "digest", "encoded", "hex",
+                      "header", "param"});
+    if (n >= 2 && isValueSuffix) {
+      for (std::size_t j = 0; j + 1 < n; ++j) {
+        if (inList(baseWords[j],
+                   {"secret", "password", "passwd", "pwd", "passphrase",
+                    "token", "credential", "credentials", "apikey",
+                    "privatekey", "cookie", "bearer", "oauth", "jwt", "csrf",
+                    "authorization"})) {
+          return true;
+        }
+      }
+      if (last == "header" && baseWords[n - 2] == "auth") {
+        return true;
+      }
+    }
+
+    // Rule 4: Sensitive "*Code", "*Id", "*Auth", "*Session" compounds.
+    if (n >= 2) {
+      const std::string_view prev = baseWords[n - 2];
+      if (last == "code") {
+        if (inList(prev, {"auth", "pass", "access", "secret", "oauth",
+                          "security", "verify"})) {
+          return true;
+        }
+      } else if (last == "id") {
+        if (inList(prev, {"session", "jsession", "credential"})) {
+          return true;
+        }
+      } else if (last == "auth") {
+        return !inList(prev, {"use", "enable", "require", "need", "has", "is",
+                              "no", "skip", "disable", "allow", "force",
+                              "auto"});
+      } else if (last == "session") {
+        return !inList(prev, {"use", "enable", "has", "is", "no", "new",
+                              "active", "current", "last", "max", "min"});
       }
     }
     return false;
   };
-  for (std::size_t i = 0; i < lower.size(); ++i) {
-    if (lower[i] != '=' && lower[i] != ':') {
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    if (value[i] != '=' && value[i] != ':') {
       continue;
     }
-    if (lower[i] == ':' && i + 2 < lower.size() && lower[i + 1] == '/' &&
-        lower[i + 2] == '/') {
+    if (value[i] == ':' && i + 2 < value.size() && value[i + 1] == '/' &&
+        value[i + 2] == '/') {
       continue;
     }
     std::size_t assignEnd = i + 1;
-    if (lower[i] == ':' && i + 1 < lower.size() && lower[i + 1] == '=') {
+    if (value[i] == ':' && i + 1 < value.size() && value[i + 1] == '=') {
       assignEnd = i + 2;
     }
     std::size_t endIdent = i;
-    while (endIdent > 0 && (lower[endIdent - 1] == ' ' ||
-                            lower[endIdent - 1] == '\t')) {
+    while (endIdent > 0 && (value[endIdent - 1] == ' ' ||
+                            value[endIdent - 1] == '\t')) {
       --endIdent;
     }
     if (endIdent > 0 &&
-        (lower[endIdent - 1] == '"' || lower[endIdent - 1] == '\'' ||
-         lower[endIdent - 1] == '`')) {
+        (value[endIdent - 1] == '"' || value[endIdent - 1] == '\'' ||
+         value[endIdent - 1] == '`')) {
       --endIdent;
     }
     std::size_t startIdent = endIdent;
-    while (startIdent > 0 && isAssignIdentChar(lower[startIdent - 1])) {
+    while (startIdent > 0 && isAssignIdentChar(value[startIdent - 1])) {
       --startIdent;
     }
-    const std::string_view ident(lower.data() + startIdent,
+    const std::string_view ident(value.data() + startIdent,
                                  endIdent - startIdent);
     if (isSensitiveAssignIdent(ident)) {
       std::size_t vPos = assignEnd;
-      while (vPos < lower.size() &&
-             (lower[vPos] == ' ' || lower[vPos] == '\t')) {
+      while (vPos < value.size() &&
+             (value[vPos] == ' ' || value[vPos] == '\t')) {
         ++vPos;
       }
-      if (vPos >= lower.size()) {
+      if (vPos >= value.size()) {
         continue;
       }
       std::size_t vLen = 0;
-      if (lower[vPos] == '"' || lower[vPos] == '\'' || lower[vPos] == '`') {
-        const char quote = lower[vPos];
+      if (value[vPos] == '"' || value[vPos] == '\'' || value[vPos] == '`') {
+        const char quote = value[vPos];
         ++vPos;
-        while (vPos + vLen < lower.size() && lower[vPos + vLen] != quote &&
-               lower[vPos + vLen] != '\r' && lower[vPos + vLen] != '\n') {
+        while (vPos + vLen < value.size() && value[vPos + vLen] != quote &&
+               value[vPos + vLen] != '\r' && value[vPos + vLen] != '\n') {
           ++vLen;
         }
       } else {
-        while (vPos + vLen < lower.size() &&
-               !std::isspace(static_cast<unsigned char>(lower[vPos + vLen])) &&
-               lower[vPos + vLen] != '"' && lower[vPos + vLen] != '\'' &&
-               lower[vPos + vLen] != '`' && lower[vPos + vLen] != '&' &&
-               lower[vPos + vLen] != ';' && lower[vPos + vLen] != ',' &&
-               lower[vPos + vLen] != '}' && lower[vPos + vLen] != ']' &&
-               lower[vPos + vLen] != ')') {
+        while (vPos + vLen < value.size() &&
+               !std::isspace(static_cast<unsigned char>(value[vPos + vLen])) &&
+               value[vPos + vLen] != '"' && value[vPos + vLen] != '\'' &&
+               value[vPos + vLen] != '`' && value[vPos + vLen] != '&' &&
+               value[vPos + vLen] != ';' && value[vPos + vLen] != ',' &&
+               value[vPos + vLen] != '}' && value[vPos + vLen] != ']' &&
+               value[vPos + vLen] != ')') {
           ++vLen;
         }
       }
