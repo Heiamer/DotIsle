@@ -1355,8 +1355,8 @@ int main() {
             CHECK(ansStr.has_value() && *ansStr == kLargeAnswer);
         }
 
-        // 17.8 真实 Named Pipe：大响应背压（客户端在 stopHookServer 返回前完全不读）-> 停服有界返回，
-        // 且客户端事后读取应收到合法 "{}"（而非 0 字节 EOF）
+        // 17.8 真实 Named Pipe：大响应背压（客户端在 stopHookServer 返回前完全不读）-> 停服快速有界返回，
+        // 且客户端事后读取应收到完整合法决策 JSON（或合法 "{}"），绝非 0 字节 EOF 或截断拼接
         {
             hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
             Sleep(40);
@@ -1396,7 +1396,14 @@ int main() {
             stopFinished.store(true, std::memory_order_release);
             stalledClient.join();
             CHECK(stallStopMs < 4500);
-            CHECK(backpressureReply == "{}");
+            auto parsedStall = hooks::parseJson(backpressureReply);
+            CHECK(parsedStall.has_value());
+            if (backpressureReply != "{}") {
+                const auto* sHso = parsedStall->get("hookSpecificOutput");
+                CHECK(sHso != nullptr && sHso->str("permissionDecision") == std::optional<std::string>("allow"));
+                const auto* sAns = sHso->get("updatedInput") ? sHso->get("updatedInput")->get("answers") : nullptr;
+                CHECK(sAns != nullptr && sAns->str("Stall?") == std::optional<std::string>(kLargeAnswer));
+            }
         }
 
         // 17.9 真实 Named Pipe：大响应 + 客户端连接中断 + 多次 stopHookServer 幂等与重启可用
@@ -1554,6 +1561,63 @@ int main() {
             CHECK(expectedJson.starts_with(slowBpReply));
             if (slowBpReply.size() < expectedJson.size()) {
                 CHECK(slowBpReply.size() < 2 || slowBpReply.substr(slowBpReply.size() - 2) != "{}");
+            }
+        }
+
+        // 17.12 真实 Named Pipe：超大响应（320,000 字节，超过 256 KiB 管道出站缓冲，必走 ERROR_IO_PENDING + CancelIoEx）
+        // + 客户端先读 8192 字节后暂停 3.5s + 立即停服：验证取消后绝不追写 "{}" 污染已交付前缀
+        {
+            const std::string kUltraLargeAnswer(320000, 'B');
+            hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+            Sleep(40);
+            const std::string sid = "s-ultra-partial";
+            const std::string fullSid = "claude-" + sid;
+            std::atomic<bool> respondDone{false};
+            std::string ultraReply;
+            std::thread ultraClient([&] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"" + sid +
+                    "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"header\":\"Ultra\","
+                    "\"question\":\"Ultra payload?\",\"options\":[{\"label\":\"Opt1\"}]}]}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                while (!respondDone.load(std::memory_order_acquire)) Sleep(5);
+                char buf[8192]{};
+                DWORD rd = 0;
+                if (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    ultraReply.append(buf, rd);
+                }
+                Sleep(3500);
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    ultraReply.append(buf, rd);
+                }
+                CloseHandle(p);
+            });
+            bool ultraWaiting = false;
+            for (int i = 0; i < 80 && !ultraWaiting; ++i) {
+                auto found = hookTracker.findSession(fullSid);
+                if (found && found->hookWaiting) ultraWaiting = true;
+                else Sleep(20);
+            }
+            CHECK(ultraWaiting);
+            auto sessBefore = hookTracker.findSession(fullSid);
+            CHECK(sessBefore.has_value());
+            const std::string expectedJson = buildHookDecisionJson(*sessBefore, "reply", kUltraLargeAnswer);
+            CHECK(hookTracker.respond(fullSid, "reply", kUltraLargeAnswer).ok);
+            respondDone.store(true, std::memory_order_release);
+            auto t0 = std::chrono::steady_clock::now();
+            hookTracker.stopHookServer();
+            auto ultraStopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - t0)
+                                   .count();
+            ultraClient.join();
+            CHECK(ultraStopMs < 4500);
+            CHECK(ultraReply.size() >= 8192);
+            CHECK(expectedJson.starts_with(ultraReply));
+            if (ultraReply.size() < expectedJson.size()) {
+                CHECK(ultraReply.size() < 2 || ultraReply.substr(ultraReply.size() - 2) != "{}");
             }
         }
     }
