@@ -432,6 +432,30 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 			leaked: []string{`C:\Users\alice\secret.ics`, "/home/alice/private.ics", "alice"},
 			marker: "[REDACTED_PATH]",
 		},
+		{
+			name:   "unquoted_password_with_punctuation",
+			input:  `auth failed password=abc_secret,defsecret-Q6;tail\part}more`,
+			leaked: []string{"abc_secret", "defsecret-Q6", "tail", "part", "more"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "escaped_json_with_escaped_quotes_in_password",
+			input:  `{\"password\":\"hu\\\"nter-F4\",\"secretValue\":\"val\\\"ue-Z9\"}`,
+			leaked: []string{"hu", "nter-F4", "val", "ue-Z9"},
+			marker: "[REDACTED]",
+		},
+		{
+			name:   "paths_with_spaces_unquoted_and_quoted",
+			input:  `path:C:\Users\alice\My Secret\private-U1.ics unix_path:/home/alice/My Secret/calendar data/private-U2.ics quoted="C:\Users\bob\My Folder\secret-U3.ics" unc="\\fileserver\My Share\Secret Folder\cal-U4.ics"`,
+			leaked: []string{"alice", "My Secret", "private-U1.ics", "calendar data", "private-U2.ics", "bob", "My Folder", "secret-U3.ics", "fileserver", "My Share", "Secret Folder", "cal-U4.ics"},
+			marker: "[REDACTED_PATH]",
+		},
+		{
+			name:   "camelcase_sensitive_keys",
+			input:  `secretValue=camel_secret_1 passwordHash=camel_hash_2 apiKeyExpires=2026-12-31T00:00:00Z tokenValue="camel_tok_3" authHeader=camel_auth_4`,
+			leaked: []string{"camel_secret_1", "camel_hash_2", "2026-12-31T00:00:00Z", "camel_tok_3", "camel_auth_4"},
+			marker: "[REDACTED]",
+		},
 	}
 	for _, tc := range adversarialCases {
 		got := sanitizeAsyncPanicValue(tc.input)
@@ -442,6 +466,28 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 		}
 		if !strings.Contains(got, tc.marker) {
 			t.Fatalf("case %s: expected %s marker in %q", tc.name, tc.marker, got)
+		}
+	}
+
+	// 验证上述对抗样例通过真实写盘路径落入 async-panic.log 后同样零泄漏
+	diskDir := t.TempDir()
+	diskLogPath := asyncPanicLogPath(diskDir)
+	for _, tc := range adversarialCases {
+		summary := formatAsyncPanicSummary(tc.input, nil)
+		if err := appendBoundedAsyncPanicLog(diskLogPath, summary, asyncPanicLogMaxBytes); err != nil {
+			t.Fatalf("case %s: appendBoundedAsyncPanicLog failed: %v", tc.name, err)
+		}
+	}
+	diskData, err := os.ReadFile(diskLogPath)
+	if err != nil {
+		t.Fatalf("failed to read on-disk panic log: %v", err)
+	}
+	diskText := string(diskData)
+	for _, tc := range adversarialCases {
+		for _, secret := range tc.leaked {
+			if strings.Contains(diskText, secret) {
+				t.Fatalf("case %s: expected secret %q not to appear in on-disk log:\n%s", tc.name, secret, diskText)
+			}
 		}
 	}
 
