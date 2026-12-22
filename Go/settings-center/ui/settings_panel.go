@@ -190,13 +190,12 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 			if section.tab == tabExtensions {
 				a.extensionFooter(c, &t, x, bodyBottom, bodyW)
 			}
-			Button60(c, &t, "关闭设置", w-184, 14, 76, 32, "返回", "", 1, true, a.closeSettings).Label("关闭设置")
-			caption60(c, &t, w-94, 16, "minimize", false, func() {
+			Button60(c, &t, "关闭设置", w-158, 14, 76, 32, "返回", "", 1, true, a.closeSettings).Label("关闭设置")
+			caption60(c, &t, w-68, 16, "minimize", false, func() {
 				if a.Win != nil {
 					a.Win.Minimize()
 				}
 			})
-			caption60(c, &t, w-68, 16, "maximize", false, func() {})
 			caption60(c, &t, w-42, 16, "close", true, func() {
 				if a.Win != nil {
 					a.Win.Hide()
@@ -209,12 +208,11 @@ func (a *App) settingsPanelView(c *ui.Context, w, h float32) {
 func (a *App) settingsSidebar20(c *ui.Context, t *tokens60, ox, oy, w, h float32, active int) {
 	state := &a.settingsPanel
 	heading60(c, "系统设置", ox+18, oy+16, 16, t.text, w-36)
-	searchBg := uint32(0xF0F1F2)
-	if t.dark {
-		searchBg = 0x262628
+	searchBox := ui.Box(c).Absolute().Left(ox + 14).Top(oy + 48).Width(w - 28).Height(36).Radius(18).
+		Background(Col(t.inset)).IgnoreInput(true)
+	if t.highContrast {
+		searchBox.Border(1, Col(t.border))
 	}
-	ui.Box(c).Absolute().Left(ox + 14).Top(oy + 48).Width(w - 28).Height(36).Radius(18).
-		Background(Col(searchBg)).IgnoreInput(true)
 	icon60(c, "search", ox+26, oy+58, 15, t.secondary).IgnoreInput(true)
 	old := state.query
 	ui.TextInputBase(c, &state.query).Absolute().Left(ox+47).Top(oy+57).Width(w-68).Height(19).FixedLineHeight(19).
