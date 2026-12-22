@@ -8,16 +8,11 @@ import (
 // Keep the 3.5.1 album material: frosted artwork, diagonal charcoal veil,
 // and a second lower veil behind transport. Frost is prepared once per cover,
 // from the already decoded and capped pixels the cover bitmap uses.
-func prepareFrostPixels(src *image.NRGBA) (*image.NRGBA, uint32) {
+func frostPixels(src *image.NRGBA) (*ui.Bitmap, uint32) {
 	w, h := fitWithin(src.Rect.Dx(), src.Rect.Dy(), 512, 512)
 	pixels := scaleNRGBA(src, w, h)
 	seed := albumSeed(pixels)
-	return frosted(pixels, 10, 1), seed
-}
-
-func frostPixels(src *image.NRGBA) (*ui.Bitmap, uint32) {
-	blurred, seed := prepareFrostPixels(src)
-	return ui.NewBitmap(blurred), seed
+	return ui.NewBitmap(frosted(pixels, 10, 1)), seed
 }
 
 // Use the strongest hue cluster rather than averaging complementary colors
@@ -54,17 +49,13 @@ func albumSeed(pixels *image.NRGBA) uint32 {
 }
 
 func (a *App) overviewCardSurface(c *ui.Context, r overviewRect) {
-	if r.key != "music" || a.coverBitmap() == nil {
-		appleWidgetSurface(c, &a.Palette, r)
-		return
-	}
-	bmp := coverFrostBitmap()
-	if bmp == nil {
+	if r.key != "music" || a.coverBitmap() == nil || coverCache.frost == nil {
 		appleWidgetSurface(c, &a.Palette, r)
 		return
 	}
 	// The material owns the surface. A white card beneath a circular clip
 	// exposes four white crescents because continuous corners have a different path.
+	bmp := coverCache.frost
 	card := ui.Box(c).Absolute().Left(r.x).Top(r.y).Width(r.w).Height(r.h).
 		Radius(CardRadius).Background(ui.Transparent).IgnoreInput(true)
 	elevationStyle(&card, &a.Palette, elevationCard)
@@ -82,7 +73,7 @@ func (a *App) overviewCardSurface(c *ui.Context, r overviewRect) {
 
 func (a *App) musicCardPalette() Palette {
 	p := a.Palette
-	if a.coverBitmap() != nil && coverFrostBitmap() != nil {
+	if a.coverBitmap() != nil && coverCache.frost != nil {
 		p.Dark = true
 		p.Scheme = fallbackScheme(true)
 		p.Scheme.OnSurface, p.Scheme.OnSurfaceVariant = 0xf5f5f7, 0xd4d6dd
