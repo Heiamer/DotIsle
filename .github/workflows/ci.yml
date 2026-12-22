@@ -43,9 +43,9 @@ jobs:
 
       - name: Python syntax and Ruff lint check
         run: |
-          python -m py_compile tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py
+          python -m py_compile tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py
           if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
-          ruff check tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py
+          ruff check tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py
           if ($LASTEXITCODE -ne 0) { throw 'ruff check failed' }
 
       - name: Validate CI workflow templates YAML
@@ -255,10 +255,20 @@ jobs:
             --report "validation/qa-full-e2e-report.json"
           if ($LASTEXITCODE -ne 0) { throw 'Full E2E gate failed' }
 
+      - name: Run fullscreen auto-hide and trigger memory E2E
+        run: |
+          python tests/verify_fullscreen_auto_hide.py `
+            --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
+            --report "validation/verify-fullscreen-auto-hide-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Fullscreen auto-hide E2E failed' }
+          Get-Content "validation/verify-fullscreen-auto-hide-report.json"
+
       - name: Upload E2E report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: qa-full-e2e-report
-          path: validation/qa-full-e2e-report.json
+          path: |
+            validation/qa-full-e2e-report.json
+            validation/verify-fullscreen-auto-hide-report.json
           retention-days: 7
