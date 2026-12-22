@@ -698,6 +698,8 @@ int main() {
           "Note6": "OPENAI_API_KEY=sk-proj-abc1234567890",
           "CustomColonPwd": "password: ColonHunter2!",
           "CustomColonApi": "api_key: plain-api-secret-123",
+          "CustomHyphenColon": "x-api-key: sk-xxx",
+          "CustomDotSecretEq": "api.secret=\"top\"",
           "CustomHyphenEq": "x-api-key=hyphen-eq-secret-999",
           "CustomDotQuote": "db.password: \"dot-quoted-pass\"",
           "CustomQuotedKey": "\"client-secret\": 'quoted-client-sec'",
@@ -717,7 +719,9 @@ int main() {
           {"id":"l7","text":"password: Hunter2!"},
           {"id":"l8","text":"api_key: plain-api-secret-123"},
           {"id":"l9","text":"x-auth-token=hyphen-auth-tok-888"},
-          {"id":"l10","text":"service.api-key: 'dot-hyphen-secret'"}
+          {"id":"l10","text":"service.api-key: 'dot-hyphen-secret'"},
+          {"id":"l11","text":"x-api-key: sk-xxx"},
+          {"id":"l12","text":"api.secret=\"top\""}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
@@ -727,6 +731,9 @@ int main() {
         "Hunter2!",
         "ColonHunter2!",
         "plain-api-secret-123",
+        "sk-xxx",
+        "CustomDotSecretEq",
+        "api.secret",
         "hyphen-eq-secret-999",
         "dot-quoted-pass",
         "quoted-client-sec",
@@ -754,7 +761,9 @@ int main() {
               exp.json.find("\"l7\"") == std::string::npos &&
               exp.json.find("\"l8\"") == std::string::npos &&
               exp.json.find("\"l9\"") == std::string::npos &&
-              exp.json.find("\"l10\"") == std::string::npos,
+              exp.json.find("\"l10\"") == std::string::npos &&
+              exp.json.find("\"l11\"") == std::string::npos &&
+              exp.json.find("\"l12\"") == std::string::npos,
           "12. sensitive clipboard entries dropped completely");
     fs::remove_all(dir);
   }
@@ -897,6 +906,38 @@ int main() {
           "14c. index/filename mismatch (stage-1.bin at index 0) rejected");
     CHECK(readAll(dir2 / "settings.json") == realSettings,
           "14c. real settings.json preserved on index mismatch");
+
+    // Case 5: existedBefore=true 但 bak-0.bak 哈希不符（必须 fail-closed 保留现场与真实配置）
+    const std::string tamperedBak = R"({"SettingsTheme":"TamperedBackup"})";
+    writeAll(dir2 / ".dotisle-migration-backup" / "bak-0.bak", tamperedBak);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":true,"backupName":"bak-0.bak","backupSha256":")") +
+            sha256Hex("expected-other-bak") +
+            R"(","stagingName":"stage-0.bin","stagingSha256":")" +
+            sha256Hex(fakeStage) + R"("}]})");
+    RecoveryResult rec9 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec9.recovered && rec9.error.code == "BACKUP_HASH_MISMATCH",
+          "14c. bak-0.bak hash mismatch rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on bak hash mismatch");
+    CHECK(fs::exists(dir2 / ".dotisle-migration-journal.json") &&
+              fs::exists(dir2 / ".dotisle-migration-backup" / "bak-0.bak"),
+          "14c. journal and backup artifacts preserved on bak hash mismatch");
+
+    // Case 6: existedBefore=true 但 bak 编号错配（index 0 指向 bak-1.bak）
+    writeAll(dir2 / ".dotisle-migration-backup" / "bak-1.bak", tamperedBak);
+    writeAll(
+        dir2 / ".dotisle-migration-journal.json",
+        std::string(R"({"version":1,"state":"committing","files":[{"relativePath":"settings.json","existedBefore":true,"backupName":"bak-1.bak","backupSha256":")") +
+            sha256Hex(tamperedBak) +
+            R"(","stagingName":"stage-0.bin","stagingSha256":")" +
+            sha256Hex(fakeStage) + R"("}]})");
+    RecoveryResult rec10 = recoverPendingBackupTransaction(dir2);
+    CHECK(!rec10.recovered && !rec10.error.ok(),
+          "14c. bak index/filename mismatch (bak-1.bak at index 0) rejected");
+    CHECK(readAll(dir2 / "settings.json") == realSettings,
+          "14c. real settings.json preserved on bak index mismatch");
 
     fs::remove_all(dir2);
   }

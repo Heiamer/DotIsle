@@ -113,47 +113,90 @@ bool isSafeExternalBackupPath(const fs::path &path, BackupError &error) {
   return true;
 }
 
-bool readFileBytes(const fs::path &path, std::string &out, BackupError &error,
-                   bool allowEmpty = false) {
-  out.clear();
+enum class ReadFileStatus {
+  Ok,
+  NotFound,
+  Failed,
+};
+
+struct ReadFileResult {
+  ReadFileStatus status = ReadFileStatus::Failed;
+  std::string bytes;
+  BackupError error;
+};
+
+ReadFileResult readFileWithStatus(const fs::path &path,
+                                  bool allowEmpty = false) {
+  ReadFileResult res;
   std::error_code ec;
   const auto st = fs::symlink_status(path, ec);
-  if (ec || !fs::exists(st)) {
-    error = {"FILE_NOT_FOUND", "找不到指定的配置文件",
-             "Configuration file not found"};
-    return false;
+  if (ec) {
+    if (ec == std::errc::no_such_file_or_directory) {
+      res.status = ReadFileStatus::NotFound;
+      res.error = {"FILE_NOT_FOUND", "找不到指定的配置文件",
+                   "Configuration file not found"};
+      return res;
+    }
+    res.status = ReadFileStatus::Failed;
+    res.error = {"IO_READ_FAILED", "无法检查配置文件状态",
+                 "Failed to stat configuration file"};
+    return res;
+  }
+  if (!fs::exists(st)) {
+    res.status = ReadFileStatus::NotFound;
+    res.error = {"FILE_NOT_FOUND", "找不到指定的配置文件",
+                 "Configuration file not found"};
+    return res;
   }
   if (fs::is_symlink(st) || !fs::is_regular_file(st)) {
-    error = {"UNSAFE_PATH", "目标不是普通文件或为符号链接",
-             "Target is not a regular file or is a symlink"};
-    return false;
+    res.status = ReadFileStatus::Failed;
+    res.error = {"UNSAFE_PATH", "目标不是普通文件或为符号链接",
+                 "Target is not a regular file or is a symlink"};
+    return res;
   }
   std::ifstream in(path, std::ios::binary);
   if (!in) {
-    error = {"IO_READ_FAILED", "无法打开配置文件",
-             "Failed to open configuration file"};
-    return false;
+    res.status = ReadFileStatus::Failed;
+    res.error = {"IO_READ_FAILED", "无法打开配置文件",
+                 "Failed to open configuration file"};
+    return res;
   }
   // 直接按 kMaxBackupBytes + 1 限额读取，消除 file_size 与 read 之间的 TOCTOU
   std::string buf(kMaxBackupBytes + 1, '\0');
   in.read(buf.data(), static_cast<std::streamsize>(kMaxBackupBytes + 1));
   if (in.bad()) {
-    error = {"IO_READ_FAILED", "读取配置文件失败",
-             "Failed to read configuration file"};
-    return false;
+    res.status = ReadFileStatus::Failed;
+    res.error = {"IO_READ_FAILED", "读取配置文件失败",
+                 "Failed to read configuration file"};
+    return res;
   }
   const auto got = static_cast<std::size_t>(in.gcount());
   if (got == 0 && !allowEmpty) {
-    error = {"EMPTY_FILE", "备份文件为空", "Backup file is empty"};
-    return false;
+    res.status = ReadFileStatus::Failed;
+    res.error = {"EMPTY_FILE", "备份文件为空", "Backup file is empty"};
+    return res;
   }
   if (got > kMaxBackupBytes) {
-    error = {"FILE_TOO_LARGE", "备份文件超过 16 MB 上限",
-             "Backup file exceeds 16 MB limit"};
-    return false;
+    res.status = ReadFileStatus::Failed;
+    res.error = {"FILE_TOO_LARGE", "备份文件超过 16 MB 上限",
+                 "Backup file exceeds 16 MB limit"};
+    return res;
   }
   buf.resize(got);
-  out = std::move(buf);
+  res.status = ReadFileStatus::Ok;
+  res.bytes = std::move(buf);
+  return res;
+}
+
+bool readFileBytes(const fs::path &path, std::string &out, BackupError &error,
+                   bool allowEmpty = false) {
+  out.clear();
+  auto res = readFileWithStatus(path, allowEmpty);
+  if (res.status != ReadFileStatus::Ok) {
+    error = std::move(res.error);
+    return false;
+  }
+  out = std::move(res.bytes);
   return true;
 }
 
@@ -3666,34 +3709,25 @@ ImportResult importConfigBackupBytes(const fs::path &dataDir,
       cleanupTransactionArtifacts(dataDir);
       return result;
     }
-    // 1b. 若原文件存在则必须成功备份为 .bak（允许空文件）；任何读取失败都必须中止导入，绝不按不存在处理
+    // 1b. 使用三态 ReadFileResult 严格区分：不存在 / 合法文件（含 0 字节空文件） / 读取失败
     std::string backupHash;
-    std::error_code stEc;
-    const auto targetSt = fs::symlink_status(targetPath, stEc);
-    if (stEc && stEc != std::errc::no_such_file_or_directory) {
+    const ReadFileResult prevRead =
+        readFileWithStatus(targetPath, /*allowEmpty=*/true);
+    if (prevRead.status == ReadFileStatus::Failed) {
       cleanupTransactionArtifacts(dataDir);
-      result.error = {"IO_READ_FAILED",
-                      "无法检查原有配置文件状态，已中止导入并保留现场",
-                      "Failed to stat existing target file; import aborted"};
+      result.error = prevRead.error.ok()
+                         ? BackupError{"BACKUP_READ_FAILED",
+                                       "无法备份原有文件 " + pf.relativePath +
+                                           "，已中止导入并保留现场",
+                                       "Failed to read existing file for backup"}
+                         : prevRead.error;
       return result;
     }
-    if (!stEc && fs::exists(targetSt)) {
-      std::string prevBytes;
-      BackupError readErr;
-      if (!readFileBytes(targetPath, prevBytes, readErr, /*allowEmpty=*/true)) {
-        cleanupTransactionArtifacts(dataDir);
-        result.error = readErr.ok()
-                           ? BackupError{"BACKUP_READ_FAILED",
-                                         "无法备份原有文件 " + pf.relativePath +
-                                             "，已中止导入并保留现场",
-                                         "Failed to read existing file for backup"}
-                           : readErr;
-        return result;
-      }
+    if (prevRead.status == ReadFileStatus::Ok) {
       pf.existedBefore = true;
       pf.backupName = "bak-" + std::to_string(i) + ".bak";
-      backupHash = sha256Hex(prevBytes);
-      if (!atomicWriteFile(backupDir / pf.backupName, prevBytes,
+      backupHash = sha256Hex(prevRead.bytes);
+      if (!atomicWriteFile(backupDir / pf.backupName, prevRead.bytes,
                            result.error)) {
         cleanupTransactionArtifacts(dataDir);
         return result;
