@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -106,26 +107,49 @@ func Ensure(data string) bool {
 		return false
 	}
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.ReplaceAll(absolute, "/", "\\"))))
-	name, _ := windows.UTF16PtrFromString("Local.DotIsle.Consent." + hex.EncodeToString(sum[:]))
-	lock, err := windows.CreateMutex(nil, false, name)
+	name, err := windows.UTF16PtrFromString("Local.DotIsle.Consent." + hex.EncodeToString(sum[:]))
 	if err != nil {
 		return false
 	}
-	defer windows.CloseHandle(lock)
-	wait, err := windows.WaitForSingleObject(lock, windows.INFINITE)
-	if err != nil || (wait != windows.WAIT_OBJECT_0 && wait != windows.WAIT_ABANDONED) {
-		return false
-	}
-	defer windows.ReleaseMutex(lock)
-	if accepted(data) {
-		return true
-	}
-	if !documentDialog() {
-		return false
-	}
-	if err := save(data); err != nil {
-		message("无法保存本机同意记录，软件不会启动。请检查数据目录是否可写后重试。", "点屿 · 无法保存确认", 0x10010)
-		return false
-	}
-	return true
+	return ensureWithOps(consentOps{
+		createMutex: func() (uintptr, error) {
+			h, err := windows.CreateMutex(nil, false, name)
+			if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+				return uintptr(h), errConsentMutexAlreadyExists
+			}
+			return uintptr(h), err
+		},
+		closeHandle: func(h uintptr) error {
+			return windows.CloseHandle(windows.Handle(h))
+		},
+		waitForMutex: func(h uintptr) (consentWaitResult, error) {
+			wait, err := windows.WaitForSingleObject(windows.Handle(h), windows.INFINITE)
+			if err != nil {
+				return consentWaitFailed, err
+			}
+			switch wait {
+			case windows.WAIT_OBJECT_0:
+				return consentWaitObject0, nil
+			case windows.WAIT_ABANDONED:
+				return consentWaitAbandoned, nil
+			case uint32(windows.WAIT_TIMEOUT):
+				return consentWaitTimeout, nil
+			default:
+				return consentWaitFailed, nil
+			}
+		},
+		releaseMutex: func(h uintptr) error {
+			return windows.ReleaseMutex(windows.Handle(h))
+		},
+		accepted: func() bool {
+			return accepted(data)
+		},
+		prompt: documentDialog,
+		save: func() error {
+			return save(data)
+		},
+		showSaveError: func() {
+			message("无法保存本机同意记录，软件不会启动。请检查数据目录是否可写后重试。", "点屿 · 无法保存确认", 0x10010)
+		},
+	})
 }

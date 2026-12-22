@@ -8,6 +8,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,37 +31,31 @@ func acquireSingleInstance(data string) bool {
 	if err != nil {
 		return true // unusable name: run without the guard rather than not at all
 	}
-	if h, err := windows.CreateMutex(nil, false, p); err == nil {
-		// Keep the handle alive for the whole process; closing it would destroy
-		// the only reference and let the next launch become a second resident.
-		writeCenterPid(data)
-		return true
-	} else if err != windows.ERROR_ALREADY_EXISTS {
-		return true
-	} else {
-		windows.CloseHandle(h)
-	}
-
-	// A resident exists. Ask it to raise its window and wait until the window
-	// reports itself visible; a warm process with no on-screen window cannot
-	// satisfy this, which is exactly the state left behind by an earlier island.
-	if wakeCenterAndAwait(data) {
-		return false
-	}
-	// Nobody answered: the holder is stale (hidden off-screen, idle-exiting, or
-	// already dead). Remove it and try to become the resident ourselves.
-	killStaleCenter(data)
-	deadline := time.Now().Add(centerMutexWait)
-	for time.Now().Before(deadline) {
-		time.Sleep(centerPollEvery)
-		if _, err := windows.CreateMutex(nil, false, p); err == nil {
+	return acquireSingleInstanceWithOps(singleInstanceOps{
+		createMutex: func() (uintptr, error) {
+			h, err := windows.CreateMutex(nil, false, p)
+			if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+				return uintptr(h), errMutexAlreadyExists
+			}
+			return uintptr(h), err
+		},
+		closeHandle: func(h uintptr) error {
+			return windows.CloseHandle(windows.Handle(h))
+		},
+		wakeAndAwait: func() bool {
+			return wakeCenterAndAwait(data)
+		},
+		killStale: func() {
+			killStaleCenter(data)
+		},
+		writePid: func() {
 			writeCenterPid(data)
-			return true
-		} else if err != windows.ERROR_ALREADY_EXISTS {
-			return true
-		}
-	}
-	return false
+		},
+		now:          time.Now,
+		sleep:        time.Sleep,
+		waitTimeout:  centerMutexWait,
+		pollInterval: centerPollEvery,
+	})
 }
 
 func sanitizeMutexKey(data string) string {
