@@ -322,11 +322,20 @@ func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32
 	}
 }
 
+func isHighContrastContext(c *ui.Context) bool {
+	if c.Preferences().HighContrast {
+		return true
+	}
+	th := c.Theme()
+	return (th.Background == Col(0xFFFFFF) && th.Border == Col(0x000000)) ||
+		(th.Background == Col(0x000000) && th.Border == Col(0xFFFFFF))
+}
+
 func settingCard(c *ui.Context, x, y, w, h float32, ink uint32) ui.Element {
 	// 正宗 COUI 17 Card：24dp 大圆角纯白/深灰无边框卡片（仅高对比度模式保留描边）
 	card := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(24).
 		Background(Col(ink))
-	if c.Preferences().HighContrast {
+	if isHighContrastContext(c) {
 		card.Border(1, c.Theme().Border)
 	} else if !c.Theme().Dark {
 		card.Shadow(0, 2, 10, 0, AlphaCol(0x000000, 0.03))

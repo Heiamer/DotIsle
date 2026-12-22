@@ -37,16 +37,37 @@ type neoSwissTokens struct {
 	hairlineStrong ui.Color
 	divider        ui.Color
 	accent         uint32
+	onAccent       uint32
 	accentSoft     ui.Color
 	matrixDark     ui.Color
 	statusSuccess  uint32
 	statusDanger   uint32
+	highContrast   bool
 }
 
 func buildNeoSwissTokens(p *Palette) neoSwissTokens {
-	accent := uint32(0x0066FF) // 规范默认电光蓝
+	t := theme60(p)
+	accent, onAccent := t.blue, t.onBlue
 	if p.HighContrast {
-		accent = p.Scheme.Primary
+		return neoSwissTokens{
+			card:           t.surface,
+			heroLeft:       t.surface,
+			control:        t.control,
+			controlActive:  t.controlSelected,
+			textPrimary:    t.text,
+			textSecondary:  Col(t.secondary),
+			textUnit:       Col(t.muted),
+			hairline:       Col(t.border),
+			hairlineStrong: Col(t.border),
+			divider:        Col(t.border),
+			accent:         accent,
+			onAccent:       onAccent,
+			accentSoft:     Col(t.rowActive),
+			matrixDark:     Col(t.blue),
+			statusSuccess:  t.green,
+			statusDanger:   t.red,
+			highContrast:   true,
+		}
 	}
 	if p.Dark {
 		return neoSwissTokens{
@@ -61,6 +82,7 @@ func buildNeoSwissTokens(p *Palette) neoSwissTokens {
 			hairlineStrong: AlphaCol(0xFFFFFF, 0.16),
 			divider:        AlphaCol(0xFFFFFF, 0.07),
 			accent:         accent,
+			onAccent:       onAccent,
 			accentSoft:     AlphaCol(accent, 0.14),
 			matrixDark:     AlphaCol(0x0A205C, 0.78),
 			statusSuccess:  0x16A34A,
@@ -79,6 +101,7 @@ func buildNeoSwissTokens(p *Palette) neoSwissTokens {
 		hairlineStrong: AlphaCol(0x0F172A, 0.16),
 		divider:        AlphaCol(0x0F172A, 0.07),
 		accent:         accent,
+		onAccent:       onAccent,
 		accentSoft:     AlphaCol(accent, 0.14),
 		matrixDark:     AlphaCol(0x0A205C, 0.78),
 		statusSuccess:  0x15803D,
@@ -121,12 +144,12 @@ func neoSwissButton(c *ui.Context, tk neoSwissTokens, label string, x, y, w, h f
 	fg := Col(tk.textPrimary)
 	if primary {
 		bg = Col(tk.accent)
-		fg = Col(0xFFFFFF)
+		fg = Col(tk.onAccent)
 	}
 	if !enabled {
 		if primary {
 			bg = AlphaCol(tk.accent, 0.36)
-			fg = AlphaCol(0xFFFFFF, 0.72)
+			fg = AlphaCol(tk.onAccent, 0.72)
 		} else {
 			bg = AlphaCol(tk.control, 0.60)
 			fg = tk.textUnit
@@ -134,13 +157,13 @@ func neoSwissButton(c *ui.Context, tk neoSwissTokens, label string, x, y, w, h f
 	}
 	btn := ui.ButtonBase(c).Absolute().Left(x).Top(y).Width(w).Height(h).
 		Radius(10).Background(bg).Label(label).Disabled(!enabled).Cursor(ui.CursorPointer)
-	if !primary {
+	if !primary || tk.highContrast {
 		btn.Border(1, tk.hairlineStrong)
 	}
 	if enabled {
 		hoverInk := tk.textPrimary
 		if primary {
-			hoverInk = 0xFFFFFF
+			hoverInk = tk.onAccent
 		}
 		hoverLayer(&btn, bg, hoverInk, true)
 		if btn.Clicked() && onClick != nil {

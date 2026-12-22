@@ -500,7 +500,9 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 		btn := ui.ButtonBase(c).Key("wl-showcase-" + sw.mat).Absolute().Left(bx).Top(cardTop).Width(cardW).Height(cardH).
 			Radius(15).Background(sw.bg).Cursor(ui.CursorPointer).Label("切换材质 " + widgetMaterialLabel(sw.mat))
 		if on {
-			btn.Border(2, Col(0x0088FF))
+			btn.Border(2, Col(s.Primary))
+		} else if p.HighContrast {
+			btn.Border(1, Col(s.Outline))
 		} else {
 			btn.Border(1, sw.line)
 		}
@@ -516,9 +518,12 @@ func (a *App) widgetMaterialShowcase(c *ui.Context, p *Palette, x, y, w float32)
 			Label(c, widgetMaterialLabel(sw.mat), labelX, 28, 14, sw.ink, true, cardW-labelX-16).IgnoreInput(true)
 			Label(c, widgetMaterialEnglish(sw.mat), labelX, 53, 11, sw.sub, false, cardW-labelX-16).IgnoreInput(true)
 			if on {
-				ui.Box(c).Absolute().Left(cardW - 26).Top(10).Width(16).Height(16).Radius(8).
-					Background(Col(0x0088FF)).IgnoreInput(true)
-				CenteredText(c, "✓", cardW-26, 10, 16, 16, 10, 0xFFFFFF, true).IgnoreInput(true)
+				badge := ui.Box(c).Absolute().Left(cardW - 26).Top(10).Width(16).Height(16).Radius(8).
+					Background(Col(s.Primary)).IgnoreInput(true)
+				if p.HighContrast {
+					badge.Border(1, Col(s.Outline))
+				}
+				CenteredText(c, "✓", cardW-26, 10, 16, 16, 10, s.OnPrimary, true).IgnoreInput(true)
 			}
 		})
 	}

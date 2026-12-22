@@ -896,10 +896,15 @@ func segmented60(c *ui.Context, t *tokens60, labels []string, x, y, w, h float32
 	outerR := h / 2
 	innerR := max(float32(6), (h-4)/2)
 	track := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(outerR).Background(Col(t.control)).IgnoreInput(true)
+	if t.highContrast {
+		track.Border(1, Col(t.border))
+	}
 	segW := (w - 4) / float32(len(labels))
 	position := appSpringValue(c, track, "selected-segment", float32(selected), motionSettle, t.reducedMotion || c.Preferences().ReduceMotion)
 	selectedBack := ui.Box(c).Absolute().Left(x + 2 + position*segW).Top(y + 2).Width(segW).Height(h - 4).Radius(innerR).Background(Col(t.controlSelected)).IgnoreInput(true)
-	if t.spec.HasSelectedShadow {
+	if t.highContrast {
+		selectedBack.Border(1, Col(t.border))
+	} else if t.spec.HasSelectedShadow {
 		selectedBack.Shadow(0, 1, 2, 0, AlphaCol(t.spec.ShadowSelected.RGB, t.spec.ShadowSelected.Alpha))
 	}
 	for i, label := range labels {
@@ -932,8 +937,13 @@ func chip60(c *ui.Context, t *tokens60, text string, x, y, w, h float32, color u
 	if fill {
 		bg = Col(color)
 		ink = t.onBlue
+	} else if t.highContrast {
+		bg = Col(t.inset)
 	}
-	ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusTag60).Background(bg).IgnoreInput(true)
+	box := ui.Box(c).Absolute().Left(x).Top(y).Width(w).Height(h).Radius(themes.RadiusTag60).Background(bg).IgnoreInput(true)
+	if t.highContrast {
+		box.Border(1, Col(t.border))
+	}
 	centered60(c, text, x, y, w, h, 12, ink, 500).IgnoreInput(true)
 }
 

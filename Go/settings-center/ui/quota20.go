@@ -306,7 +306,9 @@ func (a *App) quotaCatalogGrid20(c *ui.Context, t *tokens60, settings map[string
 
 		btn := ui.ButtonBase(c).Key("quota-cat-" + id).Absolute().Left(cx).Top(cy).Width(cardW).Height(cardH).
 			Radius(20).Background(Col(t.surface)).Label("接入 " + name).Cursor(ui.CursorPointer)
-		if !t.dark && t.spec.HasSurfaceShadow {
+		if t.highContrast {
+			btn.Border(1, Col(t.border))
+		} else if !t.dark && t.spec.HasSurfaceShadow {
 			btn.Shadow(0, 2, 8, 0, AlphaCol(0x000000, 0.03))
 		}
 		if btn.Hovered() {

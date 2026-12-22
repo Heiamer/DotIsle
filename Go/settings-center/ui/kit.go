@@ -261,6 +261,9 @@ func IconButton(c *ui.Context, p *Palette, label string, x, y, w, h float32, ico
 			}
 			e.Background(glassHover)
 		} else {
+			if p.HighContrast && filled {
+				e.Border(1, Col(s.Outline))
+			}
 			hoverLayer(&e, bg, fgRGB, enabled)
 		}
 	}
@@ -338,10 +341,8 @@ func Switch(c *ui.Context, p *Palette, label string, x, y float32, on bool, onCl
 		}
 		e.Background(Col(onBg))
 	} else if !p.HighContrast && !on {
-		offBg := AlphaCol(0x000000, 0.16)
-		if p.Dark {
-			offBg = AlphaCol(0xFFFFFF, 0.25)
-		}
+		t := theme60(p)
+		offBg := Col(t.switchOff)
 		e.Background(offBg)
 		hoverLayer(&e, offBg, s.OnSurface, true)
 	} else {

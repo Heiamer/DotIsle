@@ -126,6 +126,9 @@ func (a *App) couiDesktopSidebar20(c *ui.Context, t *tokens60, h float32) {
 	} else {
 		guideBtn.Background(Col(t.rowActive))
 	}
+	if t.highContrast {
+		guideBtn.Border(1, Col(t.border))
+	}
 	if guideBtn.Clicked() {
 		a.startGestureTutorial()
 		a.Refresh()
@@ -142,6 +145,9 @@ func (a *App) couiDesktopSidebar20(c *ui.Context, t *tokens60, h float32) {
 		sponsorBtn.Background(Col(t.hover))
 	} else {
 		sponsorBtn.Background(Col(t.surface))
+	}
+	if t.highContrast {
+		sponsorBtn.Border(1, Col(t.border))
 	}
 	if sponsorBtn.Clicked() {
 		a.showSponsorDialog = true

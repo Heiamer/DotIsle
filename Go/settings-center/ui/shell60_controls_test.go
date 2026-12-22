@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"dotisle/settings/prefs"
@@ -597,6 +598,22 @@ func TestRenderedControlsContrast60(t *testing.T) {
 					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
 			}
 
+			// 2c-ii. Material showcase selected swatch checkmark badge (pages_widgets.go:widgetMaterialShowcase):
+			//        verify badge uses tok.blue/tok.onBlue (not hardcoded #0088FF/#FFFFFF).
+			matKey := "wl-showcase-" + a.widgetLibraryMaterial()
+			matRect, ok := ttWidgets.Find(matKey)
+			if !ok {
+				t.Fatalf("%s: PageWidgets missing active material swatch %q", mode.name, matKey)
+			}
+			foundBg, maxRatio, bestRGB = bestPixelContrastInCircle(widgetsImg, float64(matRect.X+matRect.W-18), float64(matRect.Y+18), 6.5, tok.blue, darkerOnBlue, 14)
+			if !foundBg {
+				t.Errorf("%s: PageWidgets material showcase badge (%s) did not render tok.blue (#%06X)", mode.name, matKey, tok.blue)
+			}
+			if maxRatio < mode.minVisual {
+				t.Errorf("%s: PageWidgets material showcase badge (%s) polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					mode.name, matKey, maxRatio, bestRGB, tok.blue, mode.minVisual)
+			}
+
 			// 2d. Widgets page scrolled to gallery cards (Y=1080, desktop_apple.go):
 			//     verify enabled card "添加到桌面" buttons render tok.blue/tok.onBlue with WCAG text
 			//     contrast (>= 4.5:1 / >= 7.0:1) and opaque border in HighContrast mode.
@@ -668,6 +685,76 @@ func TestRenderedControlsContrast60(t *testing.T) {
 					t.Errorf("%s: HighContrast persistentSwitchRow60 border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
 						mode.name, borderRatio, borderRGB, tok.surface, mode.minVisual)
 				}
+			}
+
+			// 3b. Settings About tab (tab 3, about_neoswiss.go:neoSwissButton):
+			//     verify primary update button uses calibrated tok.blue/tok.onBlue (no 1.88:1 white-on-light-blue in HCD)
+			//     and draws an opaque border in HighContrast mode.
+			a.Connected = true
+			a.openSettings(3)
+			ttAbout := ui.NewTester(a.view60, 1220, 1100)
+			ttAbout.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			ttAbout.Frame()
+			ttAbout.Frame()
+			assertNoView60Panic(t, beforePanics)
+			aboutImg := ttAbout.Image()
+			var aboutPrimary ui.AccessInfo
+			foundAboutBtn := false
+			for _, info := range ttAbout.AccessAll() {
+				if info.Role == ui.RoleButton && strings.HasPrefix(info.Name, "更新") && !info.Disabled && !info.Offscreen {
+					aboutPrimary = info
+					foundAboutBtn = true
+					break
+				}
+			}
+			if !foundAboutBtn {
+				t.Fatalf("%s: Settings About tab missing enabled primary update button", mode.name)
+			}
+			foundBg, maxRatio, bestRGB = bestPixelContrastInRect(aboutImg, aboutPrimary.Bounds, 3, tok.blue, darkerOnBlue, 14)
+			if !foundBg {
+				t.Errorf("%s: Settings About primary button %q did not render tok.blue (#%06X)", mode.name, aboutPrimary.Name, tok.blue)
+			}
+			if maxRatio < mode.minText {
+				t.Errorf("%s: Settings About primary button %q polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					mode.name, aboutPrimary.Name, maxRatio, bestRGB, tok.blue, mode.minText)
+			}
+			if mode.hc {
+				borderRatio, borderRGB := bestBorderContrastInRect(aboutImg, aboutPrimary.Bounds, 2, tok.surface)
+				if borderRatio < mode.minVisual {
+					t.Errorf("%s: HighContrast Settings About primary button border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+						mode.name, borderRatio, borderRGB, tok.surface, mode.minVisual)
+				}
+			}
+
+			// 3c. kit.Switch off-state (kit.go:Switch): verify off track uses calibrated switchOff / HC border
+			//     instead of low-contrast 16% black alpha (1.46:1).
+			kitPal := a.Palette
+			ttKitSwitch := ui.NewTester(func(c *ui.Context) {
+				root := ui.Box(c).Fill().Background(Col(tok.surface))
+				root.Children(func() {
+					Switch(c, &kitPal, "test-kit-switch-off", 20, 20, false, nil)
+				})
+			}, 120, 64)
+			ttKitSwitch.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			ttKitSwitch.Frame()
+			kitSwitchImg := ttKitSwitch.Image()
+			// Switch track is at Left(20), Top(21), W=44, H=24. Off thumb is at (23..41, 24..42).
+			kitThumbRGB := rgbaToRGB(kitSwitchImg.RGBAAt(32, 33))
+			kitTrackRGB := rgbaToRGB(kitSwitchImg.RGBAAt(52, 33))
+			if ratio := contrastRatioRGB(kitThumbRGB, kitTrackRGB); ratio < mode.minVisual {
+				t.Errorf("%s: kit.Switch off thumb (#%06X) on track (#%06X) contrast %.2f:1 < %.1f:1",
+					mode.name, kitThumbRGB, kitTrackRGB, ratio, mode.minVisual)
+			}
+			if mode.hc {
+				trackRect := ui.Rect{X: 20, Y: 21, W: 44, H: 24}
+				borderRatio, borderRGB := bestBorderContrastInRect(kitSwitchImg, trackRect, 2, tok.surface)
+				if borderRatio < mode.minVisual {
+					t.Errorf("%s: HighContrast kit.Switch off border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+						mode.name, borderRatio, borderRGB, tok.surface, mode.minVisual)
+				}
+			} else if ratio := contrastRatioRGB(kitTrackRGB, tok.surface); ratio < mode.minVisual {
+				t.Errorf("%s: kit.Switch off track (#%06X) on surface (#%06X) contrast %.2f:1 < %.1f:1",
+					mode.name, kitTrackRGB, tok.surface, ratio, mode.minVisual)
 			}
 
 			// 4. Island & Focus pages in real view60 must also render without any recovered panic.
