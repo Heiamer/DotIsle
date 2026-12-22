@@ -719,11 +719,47 @@ int main() {
           "CustomCamelCsrf": "csrfToken: \"camel-csrf-666\"",
           "CustomCamelPassphrase": "sshPassphrase = \"camel-passphrase-777\"",
           "CustomPascalOAuth": "OAuthToken: \"pascal-oauth-888\"",
+          "CustomDerivedApiKeyHash": "apiKeyHash = \"drv-apikey-hash-1\"",
+          "CustomDerivedApiKeyVal": "apiKeyValue: \"drv-apikey-val-2\"",
+          "CustomDerivedApiKeyEnc": "apiKeyEncoded=drv-apikey-enc-3",
+          "CustomDerivedApiKeyB64": "apiKeyB64: \"drv-apikey-b64-4\"",
+          "CustomDerivedApiKeyRaw": "APIKeyRaw = \"drv-apikey-raw-5\"",
+          "CustomDerivedApiKeySnake": "api_key_value=drv-apikey-snake-6",
+          "CustomDerivedApiKeyUpper": "API_KEY_HASH=drv-apikey-upper-7",
+          "CustomDerivedPrivKeyVal": "privateKeyValue: \"drv-priv-val-8\"",
+          "CustomDerivedPrivKeyHash": "privateKeyHash=drv-priv-hash-9",
+          "CustomDerivedSignKeyVal": "signingKeyValue: \"drv-sign-val-10\"",
+          "CustomDerivedEncKeyVal": "encryptionKeyValue: \"drv-enc-val-11\"",
+          "CustomDerivedAccKeyVal": "accessKeyValue: \"drv-acc-val-12\"",
+          "CustomEscJsonAccess": "{\\\"accessToken\\\":\\\"esc-json-access-1\\\"}",
+          "CustomEscJsonSecret": "{\\\"clientSecret\\\":\\\"esc-json-secret-2\\\"}",
+          "CustomEscJsonRefresh": "{\\\"refreshToken\\\":\\\"esc-json-refresh-3\\\"}",
+          "CustomEscQuoteDq": "accessToken = \"a\\\"MARK_DQ_ESC_4\"",
+          "CustomEscQuoteSq": "accessToken = 'a\\'MARK_SQ_ESC_5'",
+          "CustomVerAccess": "accessTokenV2 = \"ver-access-v2\"",
+          "CustomVerRefresh": "refreshToken_v2: \"ver-refresh-v2\"",
+          "CustomVerId": "idTokenV1=ver-id-v1",
+          "CustomVerClientSec": "clientSecretV2: \"ver-clientsec-v2\"",
+          "CustomVerApiKey": "apiKeyV2 = \"ver-apikey-v2\"",
+          "CustomVerSecVal": "secretValueV2=ver-secval-v2",
+          "CustomVerPwdHash": "passwordHashV2: \"ver-pwdhash-v2\"",
+          "CustomVerGetPwd": "getUserPasswordV2 = \"ver-getpwd-v2\"",
+          "CustomRootAuthVal": "authValue: \"root-auth-val\"",
+          "CustomRootSessVal": "sessionValue=root-sess-val",
+          "CustomRootPassHash": "passHash: \"root-pass-hash\"",
+          "CustomUnsepSecVal": "secretvalue=unsep-sec-val",
+          "CustomUnsepPwdHash": "passwordhash=unsep-pwd-hash",
+          "CustomOpOrAssign": "accessToken ||= \"op-or-assign-sec\"",
+          "CustomOpPlusAssign": "accessToken += \"op-plus-assign-sec\"",
+          "CustomVtSpace": "accessToken=a\u000bMARK_VT_SECRET_8",
+          "CustomFfSpace": "accessToken=a\u000cMARK_FF_SECRET_9",
           "x-custom-key": "should-be-stripped-by-key-name",
           "SafeNote": "Hello DotIsle!",
           "SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
           "SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
-          "SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\""
+          "SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\"",
+          "SafeRound4Fp": "maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\"",
+          "SafeWordsFp": "author: \"alice\"; authority: \"local\"; keyboard: \"qwerty\"; monkey: \"patch\"; secretary: \"notes\"; tokenizer: \"bpe\""
         })");
     writeAll(
         dir / "clipboard_history.json",
@@ -731,6 +767,7 @@ int main() {
           {"id":"s1","text":"Normal copied text"},
           {"id":"s2","text":"key=123; value: \"ok\"; Policy: allow"},
           {"id":"s3","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"},
+          {"id":"s4","text":"maxTokenValue: 4096; tokenCountValue: 128; totalTokenValue: 8192; cookiePolicyValue: \"strict\"; basicAuth=enabled; userSession=active; credentialId: \"cred-ref-001\""},
           {"id":"l1","text":"login with password=Hunter2!"},
           {"id":"l2","text":"Authorization: Basic dXNlcjpwYXNz"},
           {"id":"l3","text":"Authorization: Bearer secret_token_xyz"},
@@ -750,7 +787,14 @@ int main() {
           {"id":"l17","text":"dbCredential=clip-camel-dbcred-444"},
           {"id":"l18","text":"bearerToken: \"clip-camel-bearer-555\""},
           {"id":"l19","text":"csrfToken=clip-camel-csrf-666"},
-          {"id":"l20","text":"passphrase: \"clip-passphrase-777\""}
+          {"id":"l20","text":"passphrase: \"clip-passphrase-777\""},
+          {"id":"l21","text":"apiKeyHash=clip-drv-apikey-hash; privateKeyValue: \"clip-drv-priv-val\""},
+          {"id":"l22","text":"{\\\"accessToken\\\":\\\"clip-esc-json-tok\\\"}"},
+          {"id":"l23","text":"accessToken = \"a\\\"CLIP_DQ_ESC\""},
+          {"id":"l24","text":"accessTokenV2=clip-ver-tok-v2; passwordhash=clip-unsep-pwdhash"},
+          {"id":"l25","text":"accessToken ||= \"clip-or-assign\"; accessToken += \"clip-plus-assign\""},
+          {"id":"l26","text":"accessToken=a\u000bCLIP_VT_SECRET"},
+          {"id":"l27","text":"accessToken=a\u000cCLIP_FF_SECRET"}
         ])");
     ExportOptions opts;
     opts.includeClipboard = true;
@@ -785,6 +829,40 @@ int main() {
         "camel-csrf-666",
         "camel-passphrase-777",
         "pascal-oauth-888",
+        "drv-apikey-hash-1",
+        "drv-apikey-val-2",
+        "drv-apikey-enc-3",
+        "drv-apikey-b64-4",
+        "drv-apikey-raw-5",
+        "drv-apikey-snake-6",
+        "drv-apikey-upper-7",
+        "drv-priv-val-8",
+        "drv-priv-hash-9",
+        "drv-sign-val-10",
+        "drv-enc-val-11",
+        "drv-acc-val-12",
+        "esc-json-access-1",
+        "esc-json-secret-2",
+        "esc-json-refresh-3",
+        "MARK_DQ_ESC_4",
+        "MARK_SQ_ESC_5",
+        "ver-access-v2",
+        "ver-refresh-v2",
+        "ver-id-v1",
+        "ver-clientsec-v2",
+        "ver-apikey-v2",
+        "ver-secval-v2",
+        "ver-pwdhash-v2",
+        "ver-getpwd-v2",
+        "root-auth-val",
+        "root-sess-val",
+        "root-pass-hash",
+        "unsep-sec-val",
+        "unsep-pwd-hash",
+        "op-or-assign-sec",
+        "op-plus-assign-sec",
+        "MARK_VT_SECRET_8",
+        "MARK_FF_SECRET_9",
         "clip-camel-apikey-123",
         "clip-camel-privkey-222",
         "clip-camel-userpwd-333",
@@ -792,6 +870,16 @@ int main() {
         "clip-camel-bearer-555",
         "clip-camel-csrf-666",
         "clip-passphrase-777",
+        "clip-drv-apikey-hash",
+        "clip-drv-priv-val",
+        "clip-esc-json-tok",
+        "CLIP_DQ_ESC",
+        "clip-ver-tok-v2",
+        "clip-unsep-pwdhash",
+        "clip-or-assign",
+        "clip-plus-assign",
+        "CLIP_VT_SECRET",
+        "CLIP_FF_SECRET",
         "should-be-stripped-by-key-name",
         "hyphen-auth-tok-888",
         "dot-hyphen-secret",
@@ -811,11 +899,20 @@ int main() {
           "12. safe setting preserved");
     CHECK(exp.json.find("Policy: allow") != std::string::npos &&
               exp.json.find("shortcutKey") != std::string::npos &&
-              exp.json.find("tokenCount: 4096") != std::string::npos,
+              exp.json.find("tokenCount: 4096") != std::string::npos &&
+              exp.json.find("maxTokenValue: 4096") != std::string::npos &&
+              exp.json.find("tokenCountValue: 128") != std::string::npos &&
+              exp.json.find("totalTokenValue: 8192") != std::string::npos &&
+              exp.json.find("cookiePolicyValue") != std::string::npos &&
+              exp.json.find("basicAuth=enabled") != std::string::npos &&
+              exp.json.find("userSession=active") != std::string::npos &&
+              exp.json.find("cred-ref-001") != std::string::npos &&
+              exp.json.find("tokenizer") != std::string::npos,
           "12. non-sensitive settings preserved without false positives");
     CHECK(exp.json.find("Normal copied text") != std::string::npos &&
               exp.json.find("\"s2\"") != std::string::npos &&
-              exp.json.find("\"s3\"") != std::string::npos,
+              exp.json.find("\"s3\"") != std::string::npos &&
+              exp.json.find("\"s4\"") != std::string::npos,
           "12. safe clipboard entries preserved without false positives");
     CHECK(exp.json.find("\"l1\"") == std::string::npos &&
               exp.json.find("\"l6\"") == std::string::npos &&
@@ -832,7 +929,14 @@ int main() {
               exp.json.find("\"l17\"") == std::string::npos &&
               exp.json.find("\"l18\"") == std::string::npos &&
               exp.json.find("\"l19\"") == std::string::npos &&
-              exp.json.find("\"l20\"") == std::string::npos,
+              exp.json.find("\"l20\"") == std::string::npos &&
+              exp.json.find("\"l21\"") == std::string::npos &&
+              exp.json.find("\"l22\"") == std::string::npos &&
+              exp.json.find("\"l23\"") == std::string::npos &&
+              exp.json.find("\"l24\"") == std::string::npos &&
+              exp.json.find("\"l25\"") == std::string::npos &&
+              exp.json.find("\"l26\"") == std::string::npos &&
+              exp.json.find("\"l27\"") == std::string::npos,
           "12. sensitive clipboard entries dropped completely");
     fs::remove_all(dir);
   }
