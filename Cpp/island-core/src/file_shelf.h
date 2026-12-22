@@ -57,7 +57,8 @@ public:
 
     // Creates a real Win32 OLE IDropTarget that validates dropped CF_HDROP files and notifies drag hover enter/leave.
     static IDropTarget* createDropTarget(std::function<void(std::vector<Text>)> onDrop,
-                                         std::function<void(bool)> onDragHover = {});
+                                         std::function<void(bool)> onDragHover = {},
+                                         std::function<void()> onRejectNonFile = {});
 
     Array listJson() const;
     Object snapshot() const;
