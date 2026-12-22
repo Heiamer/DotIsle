@@ -8,6 +8,7 @@
 #include "displays.h"
 #include "multi_monitor.h"
 #include "quick.h"
+#include "fullscreen_guard.h"
 #include "taskbar.h"
 #include "sidedock.h"
 #include "file_shelf.h"
@@ -29,21 +30,6 @@ namespace island {
 using Clock = std::chrono::steady_clock;
 static float elapsed(Clock::time_point start) {
     return std::chrono::duration<float>(Clock::now()-start).count();
-}
-
-static bool fullscreenOn(HWND window) {
-    HWND foreground = GetForegroundWindow();
-    if (!foreground || foreground==window || foreground==GetShellWindow() || IsIconic(foreground)) return false;
-    wchar_t name[128]{};
-    GetClassNameW(foreground,name,ARRAYSIZE(name));
-    if (!wcscmp(name,L"Progman") || !wcscmp(name,L"WorkerW") || !wcscmp(name,L"Shell_TrayWnd")) return false;
-    RECT rect{};
-    MONITORINFO info{};
-    info.cbSize = sizeof(info);
-    if (!GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTOPRIMARY),&info) || !GetClientRect(foreground,&rect)) return false;
-    MapWindowPoints(foreground,nullptr,reinterpret_cast<POINT*>(&rect),2);
-    auto monitor = info.rcMonitor;
-    return rect.left<=monitor.left && rect.top<=monitor.top && rect.right>=monitor.right && rect.bottom>=monitor.bottom;
 }
 
 static void report(float cpu, float total, unsigned frames, float seconds) {
@@ -1593,6 +1579,9 @@ struct Host {
         unsigned frames = 0, failures = 0;
         bool animate = true;
         bool mediaPaused = false;
+        fullscreen::FullscreenGuard fullscreenGuard;
+        fullscreen::FullscreenGuard taskbarFullscreenGuard;
+        bool lastHideFullscreen = true;
         Clock::time_point renderRetry{};
         while (!closing) {
             MSG message{};
@@ -1665,10 +1654,30 @@ struct Host {
                 settings.tier = 0;
                 dirty = true;
             }
+            const bool hideFullscreenCfg = frame.activity ? frame.activity->hideFullscreen : true;
+            if (hideFullscreenCfg != lastHideFullscreen) {
+                lastHideFullscreen = hideFullscreenCfg;
+                if (!hideFullscreenCfg) {
+                    fullscreenGuard.reset();
+                    taskbarFullscreenGuard.reset();
+                }
+                probe = now;
+            }
             if (now>=probe || reset) {
-                bool full = fullscreenOn(window);
-                if (settings.fullscreen.exchange(full)!=full) {
-                    std::fprintf(stderr,"Fullscreen: %d\n",static_cast<int>(full));
+                HMONITOR islandMon = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+                auto fsResult = evaluateFullscreenOnMonitor(islandMon, window, hideFullscreenCfg, fullscreenGuard);
+                const bool full = fsResult.fullscreenDetected;
+                const bool suppressed = fsResult.active;
+                settings.fullscreenTriggerWindow = fsResult.triggerWindow;
+                settings.fullscreenTriggerMonitor = fsResult.triggerMonitor;
+                const bool detectedChanged = (settings.fullscreen.exchange(full) != full);
+                const bool suppressedChanged = (settings.fullscreenSuppressed.exchange(suppressed) != suppressed);
+                if (detectedChanged || suppressedChanged) {
+                    std::fprintf(stderr,"Fullscreen: detected=%d suppressed=%d (hwnd=0x%llx, reason=%u)\n",
+                        static_cast<int>(full),
+                        static_cast<int>(suppressed),
+                        static_cast<unsigned long long>(fsResult.triggerWindow),
+                        static_cast<unsigned>(fsResult.reason));
                     settings.send(L"refresh");
                     SetEvent(settings.wake.value);
                 }
@@ -1728,7 +1737,12 @@ struct Host {
                 auto list = displays();
                 if (auto screen = resolveDisplay(list, card.display)) {
                     auto tbProbe = probeTaskbarForMonitor(screen->handle);
-                    tbSuppressed = !tbPreviewOnly && shouldSuppressTaskbar(screen->handle, tbProbe, taskbar.window);
+                    tbSuppressed = !tbPreviewOnly && shouldSuppressTaskbar(
+                        screen->handle,
+                        tbProbe,
+                        taskbar.window,
+                        &taskbarFullscreenGuard,
+                        card.hideFullscreen);
                     tbIdleHidden = !tbPreviewOnly && (card.idleState.phase == idle::Phase::Idle && card.idleState.hideCapsule);
                     bool tbQuiet = tbIdleHidden || (!tbPreviewOnly && media && card.card == Card::music && !card.taskbar.alwaysShow &&
                         card.idleState.phase == idle::Phase::Idle && card.idleState.activeSource == idle::Source::None);
@@ -1781,6 +1795,7 @@ struct Host {
                     taskbar.clear();
                 }
             } else {
+                taskbarFullscreenGuard.reset();
                 taskbar.clear();
             }
             bool tbShown = taskbar.window && IsWindowVisible(taskbar.window);
