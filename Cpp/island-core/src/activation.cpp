@@ -1,9 +1,13 @@
 #include "activation.h"
 #include "handles.h"
+#include "wechat4_logic.h"
+#include "wechat4_uia.h"
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <wincodec.h>
 #include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <filesystem>
@@ -46,11 +50,37 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lp) {
     }
     return TRUE;
 }
+bool isWeChatAppId(std::wstring_view appId) {
+    const std::wstring low = lowerCopy(appId);
+    if (low.empty()) return false;
+    // 排除企业微信（wxwork / wecom）
+    if (low.find(L"wxwork") != std::wstring::npos || low.find(L"wecom") != std::wstring::npos ||
+        low.find(L"企业微信") != std::wstring::npos) {
+        return false;
+    }
+    return low.find(L"weixin") != std::wstring::npos || low.find(L"wechat") != std::wstring::npos ||
+           low.find(L"微信") != std::wstring::npos;
+}
+
 } // namespace
 
 bool activateApplication(std::wstring_view appId) {
     if (appId.empty()) return false;
     std::wstring id(appId);
+
+    // 微信 4.x 安全唤起路径：
+    // 1) 若主窗口已可见，仅做恢复/置前，避免重复启动 Weixin.exe 弹出登录框；
+    // 2) 若主窗口隐藏在托盘，绝不直接对隐藏 Qt 窗口调用 ShowWindow（会导致白屏），
+    //    委托 activateWeChatWindowSafely 单次解析、只读锁定校验并直接 CreateProcessW 拉起已验对象（消除 TOCTOU）。
+    if (isWeChatAppId(id)) {
+        WindowMatch wxMatch{L"weixin", nullptr};
+        EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(&wxMatch));
+        if (!wxMatch.found) {
+            wxMatch.needle = L"wechat";
+            EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(&wxMatch));
+        }
+        return im::wechat4::activateWeChatWindowSafely(wxMatch.found);
+    }
 
     // 1. 优先尝试通过 IApplicationActivationManager 激活 UWP/MSIX/AUMID
     ComPtr<IApplicationActivationManager> manager;

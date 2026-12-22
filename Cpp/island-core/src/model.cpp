@@ -4278,6 +4278,9 @@ void Model::tick() {
             }
         }
     }
+    if (production) {
+        imAggregator.pollActiveWindows(static_cast<int64_t>(now));
+    }
     if (auto uiaUpdated = imAggregator.pollUiaUpdates(); !uiaUpdated.empty()) {
         for (const auto& cid : uiaUpdated) {
             if (noticeKind == L"notice" && notice.id == cid) {
@@ -4288,14 +4291,16 @@ void Model::tick() {
                     notice.detail = conv->body;
                 }
             } else if (allow && !phase && !noticeUntil) {
-                if (auto conv = imAggregator.findConversation(cid); conv && !conv->body.empty()) {
+                if (auto conv = imAggregator.findConversation(cid); conv) {
                     Activity card;
                     card.card = Card::notice;
                     card.id = conv->id;
                     card.title = (conv->sender.empty() || conv->sender == conv->platformName)
                         ? conv->platformName
                         : (conv->platformName + L" · " + conv->sender);
-                    card.detail = conv->body;
+                    card.detail = !conv->body.empty()
+                        ? conv->body
+                        : (conv->unreadCount > 1 ? (L"有 " + std::to_wstring(conv->unreadCount) + L" 条未读消息") : L"收到新消息");
                     card.value = tasks.now;
                     notice = std::move(card);
                     noticeKind = L"notice";
