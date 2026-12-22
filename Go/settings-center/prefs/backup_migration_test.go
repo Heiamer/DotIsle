@@ -316,8 +316,27 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		"CustomHyphenEq": "x-api-key=hyphen-eq-secret-999",
 		"CustomDotQuote": "db.password: \"dot-quoted-pass\"",
 		"CustomQuotedKey": "\"client-secret\": 'quoted-client-sec'",
+		"CustomCamelCombo": "const accessToken = \"camel-access-T1\"; clientSecret: \"camel-client-T2\"; refreshToken=camel-refresh-T3; secretValue=sec-P5",
+		"CustomCamelAccess": "const accessToken = \"camel-access-single\"",
+		"CustomCamelClientSec": "clientSecret: \"camel-client-single\"",
+		"CustomCamelRefresh": "refreshToken=camel-refresh-single",
+		"CustomCamelSecVal": "secretValue=sec-single-P5",
+		"CustomCamelApiKey": "apiKey: \"camel-apikey-123\"",
+		"CustomPascalApiKey": "APIKey = \"pascal-apikey-456\"",
+		"CustomCamelAuthTok": "authToken: 'camel-authtok-789'",
+		"CustomCamelSessTok": "sessionToken=camel-sesstok-111",
+		"CustomCamelPrivKey": "privateKey: \"camel-privkey-222\"",
+		"CustomCamelUserPwd": "userPassword = \"camel-userpwd-333\"",
+		"CustomCamelDbCred": "dbCredential: \"camel-dbcred-444\"",
+		"CustomCamelBearer": "bearerToken=camel-bearer-555",
+		"CustomCamelCsrf": "csrfToken: \"camel-csrf-666\"",
+		"CustomCamelPassphrase": "sshPassphrase = \"camel-passphrase-777\"",
+		"CustomPascalOAuth": "OAuthToken: \"pascal-oauth-888\"",
 		"x-custom-key": "should-be-stripped-by-key-name",
-		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿"
+		"SafeNote": "Hello DotIsle R&D <beta> 你好点屿",
+		"SafeKeyVal": "key=123; value: \"ok\"; Policy: allow",
+		"SafeUiProps": "displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"",
+		"SafeMetrics": "tokenCount: 4096; maxTokens: 2048; primaryKey: \"user_id\""
 	}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "clipboard_history.json"), []byte(`[
 		{"id":"c1","text":"password=Hunter2!"},
@@ -332,24 +351,42 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 		{"id":"c11","text":"service.api-key: 'dot-hyphen-secret'"},
 		{"id":"c12","text":"x-api-key: sk-xxx"},
 		{"id":"c13","text":"api.secret=\"top\""},
-		{"id":"c7","text":"Normal safe clipboard text 🎵"}
+		{"id":"c14","text":"const accessToken = \"camel-access-T1\"; clientSecret: \"camel-client-T2\"; refreshToken=camel-refresh-T3; secretValue=sec-P5"},
+		{"id":"c15","text":"apiKey: \"clip-camel-apikey-123\""},
+		{"id":"c16","text":"privateKey = \"clip-camel-privkey-222\""},
+		{"id":"c17","text":"userPassword: \"clip-camel-userpwd-333\""},
+		{"id":"c18","text":"dbCredential=clip-camel-dbcred-444"},
+		{"id":"c19","text":"bearerToken: \"clip-camel-bearer-555\""},
+		{"id":"c20","text":"csrfToken=clip-camel-csrf-666"},
+		{"id":"c21","text":"passphrase: \"clip-passphrase-777\""},
+		{"id":"c7","text":"Normal safe clipboard text 🎵"},
+		{"id":"c22","text":"key=123; value: \"ok\"; Policy: allow"},
+		{"id":"c23","text":"displayName: \"DotIsle\"; hotkey = \"Ctrl+K\"; shortcutKey: \"Ctrl+Shift+P\"; themeColor: \"#112233\"; tokenCount: 4096"}
 	]`), 0o644)
 
 	exp, err := ExportConfigBackup(dir, "", ExportBackupOptions{IncludeClipboard: true})
 	if err != nil {
 		t.Fatalf("export failed: %v", err)
 	}
-	if exp.ClipboardEntryCount != 1 {
-		t.Fatalf("expected 1 safe clipboard entry, got %d", exp.ClipboardEntryCount)
+	if exp.ClipboardEntryCount != 3 {
+		t.Fatalf("expected 3 safe clipboard entries, got %d", exp.ClipboardEntryCount)
 	}
-	if exp.StrippedSensitiveCount < 26 {
-		t.Fatalf("expected >= 26 stripped secrets, got %d", exp.StrippedSensitiveCount)
+	if exp.StrippedSensitiveCount < 50 {
+		t.Fatalf("expected >= 50 stripped secrets, got %d", exp.StrippedSensitiveCount)
 	}
 	s := string(exp.JSON)
 	for _, leak := range []string{
 		"Hunter2!", "ColonHunter2!", "plain-api-secret-123", "sk-xxx",
 		"CustomDotSecretEq", "api.secret", "hyphen-eq-secret-999",
 		"dot-quoted-pass", "quoted-client-sec", "should-be-stripped-by-key-name",
+		"camel-access-T1", "camel-client-T2", "camel-refresh-T3", "sec-P5",
+		"camel-access-single", "camel-client-single", "camel-refresh-single", "sec-single-P5",
+		"camel-apikey-123", "pascal-apikey-456", "camel-authtok-789", "camel-sesstok-111",
+		"camel-privkey-222", "camel-userpwd-333", "camel-dbcred-444", "camel-bearer-555",
+		"camel-csrf-666", "camel-passphrase-777", "pascal-oauth-888",
+		"clip-camel-apikey-123", "clip-camel-privkey-222", "clip-camel-userpwd-333",
+		"clip-camel-dbcred-444", "clip-camel-bearer-555", "clip-camel-csrf-666",
+		"clip-passphrase-777",
 		"hyphen-auth-tok-888", "dot-hyphen-secret", "dXNlcjpwYXNz", "topsecret",
 		"super_secret_token_999", "abcdef123456", "xyz987654",
 		"sk-proj-abc123456789", "sk-test-123456789",
@@ -358,8 +395,17 @@ func TestAdversarialDLPClipboardAndOrdinaryKeys(t *testing.T) {
 			t.Fatalf("sensitive string leaked: %s", leak)
 		}
 	}
-	if !strings.Contains(s, "Hello DotIsle R&D <beta>") || !strings.Contains(s, "Normal safe clipboard text") {
-		t.Fatalf("safe text was unexpectedly stripped")
+	for _, safe := range []string{
+		"Hello DotIsle R&D <beta>",
+		"Normal safe clipboard text",
+		"Policy: allow",
+		"shortcutKey",
+		"tokenCount: 4096",
+		"maxTokens: 2048",
+	} {
+		if !strings.Contains(s, safe) {
+			t.Fatalf("safe text was unexpectedly stripped: %s", safe)
+		}
 	}
 
 	var defStripped []string
