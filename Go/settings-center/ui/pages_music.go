@@ -22,7 +22,9 @@ import (
 const (
 	coverCacheMax            = 1024
 	coverNegativeRetryWindow = time.Second
-	coverMaxFileBytes        = 32 << 20 // 32 MiB upper bound when reading cover bytes into memory
+	coverMaxFileBytes        = 32 << 20 // 32 MiB upper bound when reading compressed cover bytes
+	coverMaxDecodeDim        = 8192     // max width or height allowed before full image decode
+	coverMaxDecodePixels     = 32 << 20 // 33,554,432 pixels (~128 MiB 8-bit RGBA / ~256 MiB 16-bit RGBA)
 )
 
 type coverFailureKind uint8
@@ -58,6 +60,7 @@ var (
 	coverStatFile      = os.Stat
 	coverOpenFile      = os.Open
 	coverReadAll       = io.ReadAll
+	coverDecodeImage   = image.Decode
 	coverNotifyRefresh = func(a *App) {
 		if a != nil {
 			a.Refresh()
@@ -136,6 +139,16 @@ func clearCoverCache() {
 	coverCacheMu.Unlock()
 }
 
+func coverDimensionsAllowed(w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	if w > coverMaxDecodeDim || h > coverMaxDecodeDim {
+		return false
+	}
+	return int64(w)*int64(h) <= coverMaxDecodePixels
+}
+
 func decodeCoverAsync(path string, prevFailure coverFailureKind, prevSize int64, prevModTime time.Time) coverDecodeResult {
 	info, err := coverStatFile(path)
 	if err != nil {
@@ -179,8 +192,23 @@ func decodeCoverAsync(path string, prevFailure coverFailureKind, prevSize int64,
 			modTime: modTime,
 		}
 	}
-	src, _, err := image.Decode(bytes.NewReader(data))
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || !coverDimensionsAllowed(cfg.Width, cfg.Height) {
+		return coverDecodeResult{
+			failure: coverFailureCorrupt,
+			size:    size,
+			modTime: modTime,
+		}
+	}
+	src, _, err := coverDecodeImage(bytes.NewReader(data))
 	if err != nil {
+		return coverDecodeResult{
+			failure: coverFailureCorrupt,
+			size:    size,
+			modTime: modTime,
+		}
+	}
+	if !coverDimensionsAllowed(src.Bounds().Dx(), src.Bounds().Dy()) {
 		return coverDecodeResult{
 			failure: coverFailureCorrupt,
 			size:    size,
