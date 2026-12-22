@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -55,8 +54,11 @@ type openFileNameW struct {
 
 // pickLocalIcsFile 打开 Windows 原生文件选择框供用户直接选择 .ics / .ical 日历文件。
 func pickLocalIcsFile() (string, bool) {
-	filter := syscall.StringToUTF16("日历文件 (*.ics;*.ical)\x00*.ics;*.ical\x00所有文件 (*.*)\x00*.*\x00\x00")
-	title, _ := windows.UTF16PtrFromString("选择要导入的本地日历文件 (.ics)")
+	filter := encodeWin32FileFilter(calendarIcsFileFilter)
+	title, err := windows.UTF16PtrFromString("选择要导入的本地日历文件 (.ics)")
+	if err != nil {
+		title = nil
+	}
 	buf := make([]uint16, 4096)
 	ofn := openFileNameW{
 		lStructSize: uint32(unsafe.Sizeof(openFileNameW{})),
@@ -115,7 +117,10 @@ func saveCalendarCredentialDPAPI(dataDir, sourceID, username, secret string) (st
 	if len(payload) > 0 {
 		inBlob.Data = &payload[0]
 	}
-	desc, _ := windows.UTF16PtrFromString("DotIsle.Calendar")
+	desc, err := windows.UTF16PtrFromString("DotIsle.Calendar")
+	if err != nil {
+		return "", errors.New("初始化 DPAPI 描述失败")
+	}
 	if err := windows.CryptProtectData(&inBlob, desc, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &outBlob); err != nil {
 		return "", errors.New("DPAPI 加密日历凭据失败")
 	}

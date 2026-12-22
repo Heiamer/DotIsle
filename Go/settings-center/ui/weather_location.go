@@ -94,5 +94,11 @@ func (a *App) requestWeatherLocation(draft *cityPromptState) {
 			}
 			a.Refresh()
 		})
+	}, func(any) {
+		if a.cityPrompt != draft {
+			return
+		}
+		draft.locating = false
+		draft.error = "定位城市时发生内部异常，请重试或手动填写城市。"
 	})
 }

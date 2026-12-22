@@ -76,6 +76,12 @@ func (a *App) notificationSourceBitmap(e goHistoryEvent, size float32) *ui.Bitma
 		a.applyAsync(func() {
 			a.notificationIcons[key] = notificationIconEntry{bitmap: bitmap, used: time.Now(), retry: time.Now().Add(retryAfter)}
 		})
+	}, func(any) {
+		if a.notificationIcons == nil {
+			a.notificationIcons = make(notificationIconCache)
+		}
+		now := time.Now()
+		a.notificationIcons[key] = notificationIconEntry{used: now, retry: now.Add(10 * time.Second)}
 	})
 	return nil
 }

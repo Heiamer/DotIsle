@@ -177,6 +177,12 @@ func (a *App) gesturePracticeAction(action string) {
 				a.gestureTutorial = nil
 			}
 		})
+	}, func(any) {
+		if a.gestureTutorial != t {
+			return
+		}
+		t.pending = false
+		t.error = "手势练习操作发生内部异常，请重试。"
 	})
 }
 

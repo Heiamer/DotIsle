@@ -29,6 +29,51 @@ type progressPreviewState struct {
 	retry   time.Time
 }
 
+const progressPreviewPanicBackoff = 10 * time.Second
+
+func fetchProgressPreviewBitmap(key progressPreviewKey) *ui.Bitmap {
+	reply, err := island.Request("playbackProgressPreview", key)
+	if err != nil || reply["success"] != true {
+		return nil
+	}
+	encoded, _ := reply["png"].(string)
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return ui.NewBitmap(img)
+}
+
+func (a *App) triggerProgressPreviewLoad(state *progressPreviewState, key progressPreviewKey, now time.Time, fetch func(progressPreviewKey) *ui.Bitmap) (string, bool) {
+	if state.key == key && now.Before(state.retry) {
+		return "原生预览暂不可用", false
+	}
+	if state.loading {
+		return "正在读取原生预览…", false
+	}
+	state.loading = true
+	a.startAsync(func() {
+		bitmap := fetch(key)
+		a.applyAsync(func() {
+			state.loading = false
+			if a.Page != PageSettings || a.SettingsTab != 133 || !a.Connected {
+				return
+			}
+			state.key, state.bitmap = key, bitmap
+			state.retry = time.Now().Add(3 * time.Second)
+		})
+	}, func(any) {
+		state.loading = false
+		state.key, state.bitmap = key, nil
+		state.retry = time.Now().Add(progressPreviewPanicBackoff)
+	})
+	return "正在读取原生预览…", true
+}
+
 func (a *App) drawProgressPreview(c *ui.Context, p *Palette, x, y, w float32, thumbOn bool) {
 	key := progressPreviewKey{
 		Width: min(1200, max(80, int(w+.5))), Bar: a.islandString("ProgressBarStyle", "Normal"),
@@ -47,30 +92,11 @@ func (a *App) drawProgressPreview(c *ui.Context, p *Palette, x, y, w float32, th
 		return
 	}
 	label := "正在读取原生预览…"
-	if state.key == key && time.Now().Before(state.retry) {
+	now := time.Now()
+	if state.key == key && now.Before(state.retry) {
 		label = "原生预览暂不可用"
 	} else if a.Win != nil && a.centerVisible && !state.loading {
-		state.loading = true
-		a.startAsync(func() {
-			reply, err := island.Request("playbackProgressPreview", key)
-			var bitmap *ui.Bitmap
-			if err == nil && reply["success"] == true {
-				encoded, _ := reply["png"].(string)
-				if data, err := base64.StdEncoding.DecodeString(encoded); err == nil {
-					if img, err := png.Decode(bytes.NewReader(data)); err == nil {
-						bitmap = ui.NewBitmap(img)
-					}
-				}
-			}
-			a.applyAsync(func() {
-				state.loading = false
-				if a.Page != PageSettings || a.SettingsTab != 133 || !a.Connected {
-					return
-				}
-				state.key, state.bitmap = key, bitmap
-				state.retry = time.Now().Add(3 * time.Second)
-			})
-		})
+		label, _ = a.triggerProgressPreviewLoad(state, key, now, fetchProgressPreviewBitmap)
 	}
 	Label(c, label, x+8, y+4, 12, p.Scheme.OnSurfaceVariant, false, w-16)
 }

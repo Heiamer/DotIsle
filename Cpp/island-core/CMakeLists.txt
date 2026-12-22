@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(island_core VERSION 5.6.3 LANGUAGES C CXX RC)
+project(island_core VERSION 5.6.4 LANGUAGES C CXX RC)
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "Use MSVC or clang-cl with a Windows SDK")
 endif()
@@ -154,7 +154,7 @@ install(DIRECTORY "${assets}/Sounds" DESTINATION Assets FILES_MATCHING PATTERN "
 install(FILES ${symbols} DESTINATION Assets/MaterialSymbols)
 install(FILES "${assets}/DemoCover.png" "${assets}/DotIsle-Tray.ico" "${assets}/LyricIsland-v3.png" "${assets}/LyricIsland-v3.ico" "${assets}/UpdateSources.json" DESTINATION Assets)
 install(FILES Portable.json README.md ../../LICENSE ../../FONT-NOTICE.md ../../THIRD-PARTY-NOTICES.md DESTINATION .)
-install(FILES ../../release-notes/DotIsle-5.6.3-Notes.md DESTINATION . RENAME ReleaseNotes.md)
+install(FILES ../../release-notes/DotIsle-5.6.4-Notes.md DESTINATION . RENAME ReleaseNotes.md)
 install(DIRECTORY ../../licenses DESTINATION .)
 install(FILES ../../docs/PLUGIN-QUICKSTART.md ../../docs/PLUGIN-DEVELOPMENT.md
   ../../docs/PLUGIN-CARD-ACTIONS.md ../../docs/LOCAL-API-DEVELOPMENT.md DESTINATION docs)

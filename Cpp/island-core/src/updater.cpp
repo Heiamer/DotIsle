@@ -171,7 +171,7 @@ Object UpdaterService::snapshot() const {
 Object UpdaterService::releaseNotesReply() const {
     std::scoped_lock lock(mu);
     static constexpr const wchar_t* kDefaultNotes =
-        L"点屿 DotIsle 5.6.3\n"
+        L"点屿 DotIsle 5.6.4\n"
         L"优化灵动岛展开动画、双行歌词和倒计时，更新常驻条与卫星岛。\n"
         L"桌面小组件支持网格对齐，AI 额度使用透明品牌图标。";
     Object o;

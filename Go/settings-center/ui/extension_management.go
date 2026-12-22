@@ -88,6 +88,9 @@ func (a *App) toggleExtension(id string, enabled bool) {
 			delete(a.extensionPending, id)
 			a.applyCommandReply("extensionSetEnabled", reply, err)
 		})
+	}, func(any) {
+		delete(a.extensionPending, id)
+		a.pushToast("切换扩展状态时发生内部异常，请重试")
 	})
 }
 

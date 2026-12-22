@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""DotIsle 5.6.3 实机 .exe 进程级 E2E 校验脚本。
+"""DotIsle 5.6.4 实机 .exe 进程级 E2E 校验脚本。
 
-严格对齐 v5.6.3 源码契约：
+严格对齐 v5.6.4 源码契约：
 - 可执行文件：LyricIsland.exe（同目录需具备 dotisle_core.dll 与 Assets/）
 - 隔离启动参数：`LyricIsland.exe --demo --data-dir <dir>`
 - 隔离环境变量：
@@ -51,7 +51,7 @@ def configure_utf8_io() -> None:
 configure_utf8_io()
 
 TEST_PIPE_PREFIX = "LyricIsland.Settings.test.cpp."
-EXPECTED_APP_VERSION = "5.6.3"
+EXPECTED_APP_VERSION = "5.6.4"
 CORRUPTED_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "CompactWidth": 320, CORRUPTED_TAIL_DO_NOT_OVERWRITE\n'
 
 
@@ -550,7 +550,7 @@ def print_suite_summary(report: dict[str, Any]) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DotIsle 5.6.3 实机 .exe 进程级三态 E2E 校验")
+    parser = argparse.ArgumentParser(description="DotIsle 5.6.4 实机 .exe 进程级三态 E2E 校验")
     parser.add_argument("--exe", type=Path, required=True, help="LyricIsland.exe 路径")
     parser.add_argument(
         "--expected-version",

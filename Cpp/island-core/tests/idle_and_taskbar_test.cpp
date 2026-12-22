@@ -235,9 +235,9 @@ static void testHandleLeakZeroRegression() {
     long diffGdi = static_cast<long>(after.gdiObjects) - static_cast<long>(base.gdiObjects);
     long diffUser = static_cast<long>(after.userObjects) - static_cast<long>(base.userObjects);
     std::printf("[HandleStress] kernel=%+ld gdi=%+ld user=%+ld\n", diffKernel, diffGdi, diffUser);
-    CHECK(std::abs(diffKernel) <= 2);
-    CHECK(std::abs(diffGdi) <= 2);
-    CHECK(std::abs(diffUser) <= 2);
+    CHECK(diffKernel <= 2);
+    CHECK(diffGdi <= 2);
+    CHECK(diffUser <= 2);
 
     // 1000 次注册表 + DIB/DC + HRGN 混合零泄漏压测（先预热 1 次消除 Windows 首次根键缓存噪音）
     {

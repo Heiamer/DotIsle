@@ -1,6 +1,6 @@
 """DotIsle 本地 HTTP API 的 Python 客户端（覆盖全部公开功能）。
 
-模块版本与 DotIsle 主程序版本保持一致（5.6.3）。只使用标准库，适用于本机脚本。
+模块版本与 DotIsle 主程序版本保持一致（5.6.4）。只使用标准库，适用于本机脚本。
 除了按功能分组的便捷方法外，``command(name, value)`` 可调用能力表列出的任意公开命令，
 ``COMMANDS`` 与 ``public_commands()`` 提供完整命令目录。
 
@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-__version__ = "5.6.3"
+__version__ = "5.6.4"
 API_VERSION = 1
 
 # 与 Go/settings-center/localapi/commands.go 的 featureCommands 保持一致。
