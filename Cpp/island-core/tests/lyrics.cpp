@@ -355,7 +355,7 @@ int testWordLinesBoundaryRegressions() {
         CHECK(concat == res[0].text);
         CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
 
-        // 加固 truncateUtf8 校验：即使 s.size() <= maxBytes 也不会保留尾部截断的不完整 UTF-8 字节序列
+        // 加固 truncateUtf8 校验：即使 s.size() <= maxBytes 也不会保留尾部截断的不完整或非法 UTF-8 字节序列
         CHECK(truncateUtf8(std::string_view("歌\xE6", 4), 4) == "歌");
         CHECK(truncateUtf8(std::string_view("歌\xE6\xAD", 5), 10) == "歌");
         CHECK(truncateUtf8(std::string_view("歌\xF0\x9F\x8E", 6), 10) == "歌");
@@ -365,6 +365,94 @@ int testWordLinesBoundaryRegressions() {
         CHECK(truncateUtf8("歌", 1).empty());
         CHECK(truncateUtf8("歌", 2).empty());
         CHECK(truncateUtf8("歌", 3) == "歌");
+
+        // 链式残缺首字节与尾部非法 RFC-3629 序列回退校验
+        CHECK(truncateUtf8(std::string_view("歌\xE6\xE6", 5), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xE6\xE6\xE6", 6), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xF0\x9F\xE6\xAD\xC2", 8), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("\xE6\xE6\xC2", 3), 100).empty());
+        CHECK(truncateUtf8(std::string_view("歌\xC0\xAF", 5), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xE0\x80\xAF", 6), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xED\xA0\x80", 6), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xF0\x80\x80\xAF", 7), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xF4\x90\x80\x80", 7), 100) == "歌");
+        CHECK(truncateUtf8(std::string_view("歌\xFF\xFE", 5), 100) == "歌");
+
+        // 带标签 KRC 与 LRC 尾部连续残缺首字节校验
+        {
+            const std::string taggedMalformed =
+                std::string("[0,1000]<0,500,0>") + std::string("歌\xE6\xE6", 5) + "<500,500,0>风";
+            auto taggedRes = parseWordLines(taggedMalformed, "Krc");
+            CHECK(taggedRes.size() == 1);
+            CHECK(taggedRes[0].text == "歌风");
+            CHECK(taggedRes[0].words.size() == 2);
+            CHECK(taggedRes[0].words[0].text == "歌");
+            CHECK(taggedRes[0].words[1].text == "风");
+            CHECK(isValidUtf8(taggedRes[0].text));
+            CHECK(isValidUtf8(serializeToEnhancedLrc(taggedRes)));
+
+            const std::string taggedPureInvalidFirst =
+                std::string("[0,1000]<0,500,0>") + std::string("\xE6\xE6", 2) + "<500,500,0>风";
+            auto taggedSkipRes = parseWordLines(taggedPureInvalidFirst, "Krc");
+            CHECK(taggedSkipRes.size() == 1);
+            CHECK(taggedSkipRes[0].text == "风");
+            CHECK(taggedSkipRes[0].words.size() == 1);
+            CHECK(taggedSkipRes[0].words[0].text == "风");
+            CHECK(isValidUtf8(serializeToEnhancedLrc(taggedSkipRes)));
+
+            const std::string lrcMalformed = std::string("[00:01.00]") + std::string("歌\xE6\xE6", 5);
+            auto lrcMalRes = parseLrcLines(lrcMalformed);
+            CHECK(lrcMalRes.size() == 1);
+            CHECK(lrcMalRes[0].text == "歌");
+            CHECK(isValidUtf8(lrcMalRes[0].text));
+        }
+
+        // 无标签 KRC RFC-3629 非法序列整段跳过（overlong / 代理区 / 超 U+10FFFF / 非法首字节）
+        {
+            std::string badSeqs;
+            badSeqs.append("\xC0\xAF", 2);         // overlong '/'
+            badSeqs.append("\xC1\xBF", 2);         // overlong 2-byte
+            badSeqs.append("\xE0\x80\xAF", 3);     // overlong 3-byte
+            badSeqs.append("\xE0\x9F\xBF", 3);     // overlong 3-byte upper
+            badSeqs.append("\xED\xA0\x80", 3);     // UTF-16 surrogate U+D800
+            badSeqs.append("\xED\xBF\xBF", 3);     // UTF-16 surrogate U+DFFF
+            badSeqs.append("\xF0\x80\x80\xAF", 4); // overlong 4-byte
+            badSeqs.append("\xF0\x8F\xBF\xBF", 4); // overlong 4-byte upper
+            badSeqs.append("\xF4\x90\x80\x80", 4); // > U+10FFFF (U+110000)
+            badSeqs.append("\xF5\x80\x80\x80", 4); // invalid lead >= 0xF5
+            badSeqs.append("\xFE\xFF\x80", 3);     // invalid bytes & stray continuation
+
+            auto mixedRes = parseWordLines("[0,1000]前" + badSeqs + "后", "Krc");
+            CHECK(mixedRes.size() == 1);
+            CHECK(mixedRes[0].text == "前后");
+            CHECK(mixedRes[0].words.size() == 2);
+            CHECK(mixedRes[0].words[0].text == "前");
+            CHECK(mixedRes[0].words[1].text == "后");
+            CHECK(isValidUtf8(mixedRes[0].text));
+            for (const auto& w : mixedRes[0].words) CHECK(isValidUtf8(w.text));
+            CHECK(isValidUtf8(serializeToEnhancedLrc(mixedRes)));
+
+            auto onlyBadRes = parseWordLines("[0,1000]" + badSeqs, "Krc");
+            CHECK(onlyBadRes.empty());
+
+            // 合法 RFC-3629 临界码点必须完整保留
+            std::string validBounds;
+            validBounds.append("\xC2\x80", 2);         // U+0080 (min 2-byte)
+            validBounds.append("\xE0\xA0\x80", 3);     // U+0800 (min 3-byte)
+            validBounds.append("\xED\x9F\xBF", 3);     // U+D7FF (before surrogates)
+            validBounds.append("\xEE\x80\x80", 3);     // U+E000 (after surrogates)
+            validBounds.append("\xF0\x90\x80\x80", 4); // U+10000 (min 4-byte)
+            validBounds.append("\xF4\x8F\xBF\xBF", 4); // U+10FFFF (max Unicode)
+            CHECK(isValidUtf8(validBounds));
+
+            auto validBoundRes = parseWordLines("[0,1000]" + validBounds, "Krc");
+            CHECK(validBoundRes.size() == 1);
+            CHECK(validBoundRes[0].text == validBounds);
+            CHECK(validBoundRes[0].words.size() == 6);
+            CHECK(isValidUtf8(validBoundRes[0].text));
+            for (const auto& w : validBoundRes[0].words) CHECK(isValidUtf8(w.text));
+            CHECK(isValidUtf8(serializeToEnhancedLrc(validBoundRes)));
+        }
 
         // 覆盖 4093/4094/4095/4096/4097 字节边界（3 字节中文与 4 字节 UTF-8）
         const size_t targetSizes[] = {4093, 4094, 4095, 4096, 4097};

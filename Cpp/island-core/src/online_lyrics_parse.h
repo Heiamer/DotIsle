@@ -72,36 +72,62 @@ inline void replaceAll(std::string& s, std::string_view from, std::string_view t
     }
 }
 
-/// 根据 UTF-8 首字节返回预期字节长度（非法字节回退为 1）。
-inline size_t utf8CharLen(uint8_t lead) {
-    if ((lead & 0x80u) == 0x00u) return 1;
-    if ((lead & 0xE0u) == 0xC0u) return 2;
-    if ((lead & 0xF0u) == 0xE0u) return 3;
-    if ((lead & 0xF8u) == 0xF0u) return 4;
-    return 1;
+/// 按 RFC 3629 校验 s[pos...] 是否为完整合法的 UTF-8 码点，合法返回字节数（1..4），否则返回 0。
+inline size_t utf8ValidSeqLen(std::string_view s, size_t pos) {
+    if (pos >= s.size()) return 0;
+    const uint8_t b0 = static_cast<uint8_t>(s[pos]);
+    if (b0 <= 0x7Fu) {
+        return 1;
+    }
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (pos + 2 > s.size()) return 0;
+        const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
+        return ((b1 & 0xC0u) == 0x80u) ? 2 : 0;
+    }
+    if (b0 >= 0xE0u && b0 <= 0xEFu) {
+        if (pos + 3 > s.size()) return 0;
+        const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
+        const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
+        if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return 0;
+        if (b0 == 0xE0u && b1 < 0xA0u) return 0;  // 拒绝 overlong
+        if (b0 == 0xEDu && b1 >= 0xA0u) return 0; // 拒绝 UTF-16 代理区 U+D800..U+DFFF
+        return 3;
+    }
+    if (b0 >= 0xF0u && b0 <= 0xF4u) {
+        if (pos + 4 > s.size()) return 0;
+        const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
+        const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
+        const uint8_t b3 = static_cast<uint8_t>(s[pos + 3]);
+        if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return 0;
+        if (b0 == 0xF0u && b1 < 0x90u) return 0;  // 拒绝 overlong
+        if (b0 == 0xF4u && b1 >= 0x90u) return 0; // 拒绝超出 U+10FFFF
+        return 4;
+    }
+    return 0;
 }
 
-/// 按 UTF-8 字符边界安全截断，即使 s.size() <= maxBytes 也不保留尾部残缺的多字节序列。
+/// 按 RFC 3629 UTF-8 字符边界安全截断：循环回退直到尾部是完整合法的码点，
+/// 即使 s.size() <= maxBytes 也不保留尾部连续残缺或非法的多字节序列。
 inline std::string_view truncateUtf8(std::string_view s, size_t maxBytes) {
     size_t len = std::min(s.size(), maxBytes);
-    if (len == 0) return {};
-    size_t pos = len;
-    while (pos > 0 && (static_cast<uint8_t>(s[pos - 1]) & 0xC0u) == 0x80u) {
-        --pos;
+    while (len > 0) {
+        size_t pos = len;
+        while (pos > 0 && (static_cast<uint8_t>(s[pos - 1]) & 0xC0u) == 0x80u) {
+            --pos;
+        }
+        if (pos == 0) {
+            return {};
+        }
+        const size_t leadIdx = pos - 1;
+        const size_t validLen = utf8ValidSeqLen(s.substr(0, len), leadIdx);
+        if (validLen == 0) {
+            len = leadIdx;
+            continue;
+        }
+        // validLen >= 1 且 leadIdx + validLen <= len；若末尾还有多余孤立续字节，一并裁掉
+        return s.substr(0, leadIdx + validLen);
     }
-    if (pos == 0) {
-        return {};
-    }
-    const size_t leadIdx = pos - 1;
-    const uint8_t lead = static_cast<uint8_t>(s[leadIdx]);
-    const size_t expected = utf8CharLen(lead);
-    const size_t avail = len - leadIdx;
-    if (avail < expected) {
-        len = leadIdx;
-    } else if (avail > expected) {
-        len = leadIdx + expected;
-    }
-    return s.substr(0, len);
+    return {};
 }
 
 /// 纯 C++23 UTF-8 码点切分，替代 Win32 MultiByteToWideChar/WideCharToMultiByte。
@@ -110,8 +136,8 @@ inline std::vector<std::string_view> splitUtf8Codepoints(std::string_view s) {
     out.reserve(s.size());
     size_t i = 0;
     while (i < s.size()) {
-        size_t step = utf8CharLen(static_cast<uint8_t>(s[i]));
-        if (step > s.size() - i) step = s.size() - i;
+        size_t step = utf8ValidSeqLen(s, i);
+        if (step == 0) step = 1;
         out.push_back(s.substr(i, step));
         i += step;
     }
@@ -421,8 +447,12 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
             if (!wEndOpt || *wEndOpt > kMaxLyricTimestampMs + 6000ULL) continue;
 
             if (ln.text.size() >= kMaxLrcLineTextBytes) break;
-            token = truncateUtf8(token, kMaxLrcLineTextBytes - ln.text.size());
-            if (token.empty()) break;
+            const size_t remaining = kMaxLrcLineTextBytes - ln.text.size();
+            token = truncateUtf8(token, remaining);
+            if (token.empty()) {
+                if (remaining < 4) break;
+                continue;
+            }
             ln.text.append(token);
             ln.words.push_back(WordSpan{wStart, *wEndOpt, std::string(token)});
         }
@@ -436,26 +466,18 @@ inline std::vector<LyricLine> parseWordLines(std::string_view input, std::string
                     i = end + 1;
                     continue;
                 }
-                const uint8_t lead = static_cast<uint8_t>(body[i]);
-                if ((lead & 0x80u) == 0x00u) {
-                    if (cleaned.size() + 1 > kMaxLrcLineTextBytes) break;
-                    cleaned.push_back(body[i++]);
-                } else {
-                    const size_t charLen = utf8CharLen(lead);
-                    bool validSeq = (charLen > 1) && (i + charLen <= body.size());
-                    for (size_t k = 1; validSeq && k < charLen; ++k) {
-                        if ((static_cast<uint8_t>(body[i + k]) & 0xC0u) != 0x80u) {
-                            validSeq = false;
-                        }
-                    }
-                    if (!validSeq) {
+                const size_t charLen = utf8ValidSeqLen(body, i);
+                if (charLen == 0) {
+                    // 按 RFC 3629 整段跳过非法序列（非法首字节及紧随的续字节）
+                    ++i;
+                    while (i < body.size() && (static_cast<uint8_t>(body[i]) & 0xC0u) == 0x80u) {
                         ++i;
-                        continue;
                     }
-                    if (cleaned.size() + charLen > kMaxLrcLineTextBytes) break;
-                    cleaned.append(body.substr(i, charLen));
-                    i += charLen;
+                    continue;
                 }
+                if (cleaned.size() + charLen > kMaxLrcLineTextBytes) break;
+                cleaned.append(body.substr(i, charLen));
+                i += charLen;
             }
             ln.text = trimAscii(cleaned);
             auto cps = splitUtf8Codepoints(ln.text);
