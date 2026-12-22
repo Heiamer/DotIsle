@@ -597,6 +597,44 @@ func TestRenderedControlsContrast60(t *testing.T) {
 					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
 			}
 
+			// 2d. Widgets page scrolled to gallery cards (Y=1080, desktop_apple.go):
+			//     verify enabled card "添加到桌面" buttons render tok.blue/tok.onBlue with WCAG text
+			//     contrast (>= 4.5:1 / >= 7.0:1) and opaque border in HighContrast mode.
+			a.Scroll[PageWidgets].Y = 1080
+			ttWidgets.Frame()
+			ttWidgets.Frame()
+			assertNoView60Panic(t, beforePanics)
+			scrolledWidgetsImg := ttWidgets.Image()
+			checkedCardAdds := 0
+			for _, info := range ttWidgets.AccessAll() {
+				if info.Role != ui.RoleButton || info.Name != "添加到桌面" || info.Offscreen || info.Disabled {
+					continue
+				}
+				if info.Bounds.W < 90 || info.Bounds.H < 28 {
+					continue
+				}
+				checkedCardAdds++
+				foundBg, maxRatio, bestRGB = bestPixelContrastInRect(scrolledWidgetsImg, info.Bounds, 3, tok.blue, darkerOnBlue, 14)
+				if !foundBg {
+					t.Errorf("%s: PageWidgets scrolled card '添加到桌面' button #%d at %+v did not render tok.blue (#%06X)",
+						mode.name, checkedCardAdds, info.Bounds, tok.blue)
+				}
+				if maxRatio < mode.minText {
+					t.Errorf("%s: PageWidgets scrolled card '添加到桌面' button #%d rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+						mode.name, checkedCardAdds, maxRatio, bestRGB, tok.blue, mode.minText)
+				}
+				if mode.hc {
+					borderRatio, borderRGB := bestBorderContrastInRect(scrolledWidgetsImg, info.Bounds, 2, tok.surface)
+					if borderRatio < mode.minVisual {
+						t.Errorf("%s: HighContrast scrolled card '添加到桌面' button #%d border contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+							mode.name, checkedCardAdds, borderRatio, borderRGB, tok.surface, mode.minVisual)
+					}
+				}
+			}
+			if checkedCardAdds == 0 {
+				t.Fatalf("%s: PageWidgets scrolled to Y=1080 rendered 0 visible enabled card '添加到桌面' buttons", mode.name)
+			}
+
 			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
 			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.
 			ttSwitch := ui.NewTester(func(c *ui.Context) {
