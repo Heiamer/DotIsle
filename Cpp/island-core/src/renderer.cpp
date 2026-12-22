@@ -1724,7 +1724,11 @@ struct Renderer::Resources {
         case Card::quota: return icnPurple;
         case Card::calendar: return card.calendarOngoing ? icnGreen : icnBlue;
         case Card::extension:
-            if (card.id.starts_with(L"ai_session:")) return icnLagoon;
+            if (card.id.starts_with(L"ai_session:")) {
+                if (card.value == L"运行超时" || card.value == L"等待审批" || card.value == L"等待回复") return icnOrange;
+                if (card.value == L"上下文压缩中") return icnSky;
+                return icnLagoon;
+            }
             if (card.id.starts_with(L"shelf:")) return icnBlue;
             if (card.id.starts_with(L"clipboard:")) return icnPurple;
             if (card.id.starts_with(L"inbox:")) return icnOrange;
