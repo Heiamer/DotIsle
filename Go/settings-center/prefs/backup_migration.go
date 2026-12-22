@@ -736,12 +736,12 @@ func isStrictBooleanLiteral(raw string) bool {
 
 func isBoundedParticipleStatusLiteral(raw string) bool {
 	n := len(raw)
-	if n < 5 || n > 18 {
+	if n < 5 || n > 16 {
 		return false
 	}
 	hasUpper := false
 	hasLower := false
-	var buf [18]byte
+	var buf [16]byte
 	for i := 0; i < n; i++ {
 		c := raw[i]
 		if c >= 'A' && c <= 'Z' {
@@ -835,7 +835,9 @@ func isBoundedParticipleStatusLiteral(raw string) bool {
 	}
 
 	for _, banned := range []string{
-		"secret", "passwd", "password", "token", "apikey", "opaque", "hunter", "qwerty",
+		"pass", "pwd", "secret", "token", "apikey", "cookie", "cred",
+		"bearer", "priv", "jwt", "key", "cipher", "digest", "hmac",
+		"opaque", "hunter", "qwerty",
 	} {
 		if strings.Contains(folded, banned) {
 			return false
@@ -845,7 +847,7 @@ func isBoundedParticipleStatusLiteral(raw string) bool {
 }
 
 func isLowEntropyStatusLiteral(raw string) bool {
-	if len(raw) < 2 || len(raw) > 18 {
+	if len(raw) < 2 || len(raw) > 16 {
 		return false
 	}
 	switch strings.ToLower(raw) {
@@ -855,7 +857,7 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"required", "optional", "prompt", "default", "inherit",
 		"always", "never", "enable", "disable", "manual",
 		"unset", "unknown", "nil", "undefined", "empty", "anonymous",
-		"guest", "allow", "deny", "forbidden", "exempt",
+		"guest", "allow", "deny", "forbidden", "exempt", "bypassing", "bypassed",
 		"skip", "ignore", "force", "ask",
 		"strict", "lax", "idle", "ready",
 		"open", "ok",
