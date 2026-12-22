@@ -22,9 +22,12 @@ struct DeviceWatch {
     void stop();
     void dirty();
     void poll(HWND window,const Object& settings,bool active,ULONGLONG now);
-    bool active() const { return listener!=nullptr; }
+    bool active() const { return listener!=nullptr && scheduler.isBaselineReady(); }
+    bool monitoring() const { return listener!=nullptr; }
+    bool baselineReady() const { return scheduler.isBaselineReady(); }
     DeviceQueue queue;
 private:
+    void teardown(bool clearBackoff);
     void dispatchDue(ULONGLONG now);
     struct Listener;
     std::unique_ptr<Listener> listener;
