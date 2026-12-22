@@ -8,6 +8,7 @@
 #include <set>
 #include <vector>
 #include <winrt/Windows.ApplicationModel.h>
+#include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.UI.Notifications.Management.h>
 #include <winrt/Windows.UI.Notifications.h>
 
@@ -97,7 +98,7 @@ struct Notifications::Listener {
     WnfNotificationGate wnfGate{kDefaultWnfReconcileIntervalMs};
     WnfStampSample pendingWnfSample{};
     WnfEnumerateReason pendingWnfReason = WnfEnumerateReason::InitialBaseline;
-    bool seeded = false, requested = false;
+    bool seeded = false, requested = false, qqChannelChecked = false;
     // 便携版免 MSIX 本地通知库（wpndatabase.db）增量只读降级状态
     HMODULE sqliteMod{};
     int64_t wpnLastArrival = 0;
@@ -633,6 +634,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
             if (st != UserNotificationListenerAccessStatus::Allowed) {
                 listener->wnfGate.reset();
                 listener->appDisplayNameCache.clear();
+                listener->qqChannelChecked = false;
                 bool wpnOk = false;
                 if (listener) {
                     try {
@@ -651,6 +653,32 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                     retry = now + 15000;
                 }
                 return;
+            }
+            if (!listener->qqChannelChecked && imPlatformEnabledInConfig(config, im::ImPlatform::QQ)) {
+                listener->qqChannelChecked = true;
+                try {
+                    auto notifier = ToastNotificationManager::CreateToastNotifier(L"QQ");
+                    (void)notifier.Setting();
+                } catch (const winrt::hresult_error& err) {
+                    // 0x80070490 (ERROR_NOT_FOUND): Windows 缺少 QQ 桌面发送者记录，静默发送并立刻移除一条不弹窗测试通知以初始化通道
+                    if (err.code() == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+                        try {
+                            auto notifier = ToastNotificationManager::CreateToastNotifier(L"QQ");
+                            winrt::Windows::Data::Xml::Dom::XmlDocument xml;
+                            xml.LoadXml(
+                                L"<toast><visual><binding template='ToastGeneric'>"
+                                L"<text>点屿 QQ 通知诊断</text>"
+                                L"<text>这是本机通道初始化测试，不是聊天消息。</text>"
+                                L"</binding></visual><audio silent='true'/></toast>");
+                            ToastNotification toast(xml);
+                            toast.SuppressPopup(true);
+                            toast.Tag(L"dotisle_qq_probe");
+                            toast.Group(L"dotisle_diag");
+                            notifier.Show(toast);
+                            ToastNotificationManager::History().Remove(L"dotisle_qq_probe", L"dotisle_diag", L"QQ");
+                        } catch (...) {}
+                    }
+                } catch (...) {}
             }
             Notifications::Listener::wnfDirty.exchange(false, std::memory_order_acq_rel);
             const WnfStampSample sample = listener->queryCurrentWnfStamp();
@@ -723,6 +751,7 @@ void Notifications::poll(const Object& config,ULONGLONG now) {
                         }
                     }
                 } catch (...) {}
+                if (toastTitle == L"点屿 QQ 通知诊断") continue;
                 auto imPlat = im::identifyPlatform(source, label);
                 // 含验证码的通知走单一验证码管线（不重复入 IM 聚合器避免双弹窗与正文泄露）
                 if (card.value.empty() && imPlat != im::ImPlatform::Unknown && imPlatformEnabledInConfig(config, imPlat) && imSignals.size() < 32) {
