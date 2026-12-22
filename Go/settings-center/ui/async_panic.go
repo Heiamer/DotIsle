@@ -23,18 +23,19 @@ var (
 	asyncPanicLogMu sync.Mutex
 
 	rePanicURLCreds       = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s@:]+):([^/\s@]+)@`)
-	rePanicHeaderKey      = regexp.MustCompile(`(?i)\b((?:set-)?cookie|(?:proxy-)?authorization)\b(?:\\*["'])?[ \t]*[:=][ \t]*`)
-	rePanicAuthScheme     = regexp.MustCompile(`(?i)\b(Bearer|Basic|Digest|Token)\s+[A-Za-z0-9._~+/=-]{4,}`)
-	rePanicKVKeyCandidate = regexp.MustCompile(`(?:["']([A-Za-z0-9_.\-\[\] ]+)\\*["']|(?:^|[^A-Za-z0-9_.\-\[\]])([A-Za-z][A-Za-z0-9_.\-\[\]]*))[ \t]*([:=])[ \t]*`)
+	rePanicHeaderKey      = regexp.MustCompile(`\b((?:` + asciiCI("set-") + `)?` + asciiCI("cookie") + `|(?:` + asciiCI("proxy-") + `)?` + asciiCI("authorization") + `)\b(?:\\*(["']))?[ \t]*[:=][ \t]*`)
+	rePanicAuthScheme     = regexp.MustCompile(`\b(` + asciiCI("Bearer") + `|` + asciiCI("Basic") + `|` + asciiCI("Digest") + `|` + asciiCI("Token") + `)[ \t]+[A-Za-z0-9._~+/=-]{4,}`)
+	rePanicKVKeyCandidate = regexp.MustCompile(`(?:["']([A-Za-z0-9_.\-\[\] ]+)\\*["']|(?:^|[^A-Za-z0-9_.\-\[\]])([A-Za-z_][A-Za-z0-9_.\-\[\]]*))[ \t]*([:=])[ \t]*`)
 	rePanicTokenPrefix    = regexp.MustCompile(`\b(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}|AKIA[0-9A-Z]{16}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{8,})\b`)
 	rePanicPathStart      = regexp.MustCompile(`(?:^|[\s(=,:'"` + "`" + `\\\[\]{};<>])(?:[A-Za-z]:[\\/]|/(?:Users|home|tmp|var|etc|root|private|opt|mnt|srv|Volumes)/)|\\\\[^\s\\'"` + "`" + `]+\\|\[REDACTED_PATH\][\\/]`)
-	rePanicHomeDir        = regexp.MustCompile(`(?i)(?:[A-Za-z]:[\\/]Users[\\/][^\\/\r\n]+|/(?:Users|home)/[^/\r\n]+)`)
+	rePanicHomeDir        = regexp.MustCompile(`(?:[A-Za-z]:[\\/]` + asciiCI("Users") + `[\\/][^\\/\r\n]+|/(?:` + asciiCI("Users") + `|` + asciiCI("home") + `)/[^/\r\n]+)`)
 
 	sensitiveKeyWords = map[string]struct{}{
 		"password":      {},
 		"passwords":     {},
 		"passwd":        {},
 		"passphrase":    {},
+		"passkey":       {},
 		"pwd":           {},
 		"secret":        {},
 		"secrets":       {},
@@ -52,8 +53,6 @@ var (
 		"sessionid":     {},
 		"jwt":           {},
 		"bearer":        {},
-		"key":           {},
-		"keys":          {},
 		"apikey":        {},
 		"csrf":          {},
 		"xsrf":          {},
@@ -88,35 +87,102 @@ var (
 		"pincode":       {},
 	}
 
-	singleTokenAuthSchemes = map[string]struct{}{
-		"bearer":    {},
-		"basic":     {},
-		"token":     {},
-		"negotiate": {},
-		"ntlm":      {},
-		"apikey":    {},
-		"bot":       {},
-		"dpop":      {},
-		"ssws":      {},
-		"jwt":       {},
-		"gce":       {},
-	}
-
-	paramAuthSchemes = map[string]struct{}{
-		"digest":           {},
-		"oauth":            {},
-		"aws4-hmac-sha256": {},
-		"hawk":             {},
-		"mac":              {},
-		"hoba":             {},
-		"mutual":           {},
-		"vapid":            {},
-		"hmac":             {},
-		"signature":        {},
-		"scram-sha-256":    {},
-		"scram-sha-1":      {},
+	secretKeyQualifiers = map[string]struct{}{
+		"api":          {},
+		"private":      {},
+		"priv":         {},
+		"secret":       {},
+		"access":       {},
+		"signing":      {},
+		"sign":         {},
+		"encrypt":      {},
+		"encryption":   {},
+		"decrypt":      {},
+		"decryption":   {},
+		"master":       {},
+		"session":      {},
+		"auth":         {},
+		"client":       {},
+		"app":          {},
+		"consumer":     {},
+		"license":      {},
+		"ssh":          {},
+		"gpg":          {},
+		"pgp":          {},
+		"tls":          {},
+		"ssl":          {},
+		"hmac":         {},
+		"aes":          {},
+		"rsa":          {},
+		"ecdsa":        {},
+		"ed25519":      {},
+		"jwt":          {},
+		"token":        {},
+		"shared":       {},
+		"symmetric":    {},
+		"pass":         {},
+		"recovery":     {},
+		"backup":       {},
+		"webhook":      {},
+		"service":      {},
+		"admin":        {},
+		"root":         {},
+		"device":       {},
+		"account":      {},
+		"storage":      {},
+		"subscription": {},
+		"refresh":      {},
+		"bearer":       {},
+		"oauth":        {},
+		"crypto":       {},
+		"cipher":       {},
+		"pem":          {},
+		"material":     {},
 	}
 )
+
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b - 'A' + 'a'
+	}
+	return b
+}
+
+func asciiToLower(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			b := make([]byte, len(s))
+			copy(b, s[:i])
+			for j := i; j < len(s); j++ {
+				b[j] = asciiLowerByte(s[j])
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+func asciiCI(word string) string {
+	var b strings.Builder
+	b.Grow(len(word) * 4)
+	for i := 0; i < len(word); i++ {
+		c := word[i]
+		if c >= 'a' && c <= 'z' {
+			b.WriteByte('[')
+			b.WriteByte(c - 'a' + 'A')
+			b.WriteByte(c)
+			b.WriteByte(']')
+		} else if c >= 'A' && c <= 'Z' {
+			b.WriteByte('[')
+			b.WriteByte(c)
+			b.WriteByte(c - 'A' + 'a')
+			b.WriteByte(']')
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
 
 func isASCIIAlpha(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
@@ -139,7 +205,7 @@ func isFieldKeyByte(b byte) bool {
 }
 
 func isHeaderOnlyKey(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(key)) {
+	switch asciiToLower(strings.TrimSpace(key)) {
 	case "cookie", "set-cookie", "authorization", "proxy-authorization":
 		return true
 	default:
@@ -149,16 +215,20 @@ func isHeaderOnlyKey(key string) bool {
 
 // isSensitiveKeyName splits a candidate key on separators (_, -, ., space, [])
 // and camelCase / acronym boundaries so words like "author", "keyboard",
-// "secretary", and "authentic" are not false-positived while camelCase and
-// composite names like "secretValue", "passwordHash", "apiKeyExpires",
-// "getUserPasswordHash", "password[0]", "secret.value", and "password hash"
-// are reliably detected.
+// "secretary", "authentic", and "publicKey" are not false-positived while
+// camelCase and composite names like "secretValue", "passwordHash",
+// "apiKeyExpires", "getUserPasswordHash", "_password", "password[0]",
+// "secret.value", and "password hash" are reliably detected.
 func isSensitiveKeyName(key string) bool {
 	n := len(key)
 	if n == 0 {
 		return false
 	}
 	var prevWord string
+	hasKeyWord := false
+	hasSecretKeyQualifier := false
+	hasPublicQualifier := false
+	nonDigitWordCount := 0
 	i := 0
 	for i < n {
 		for i < n && !isASCIIAlnum(key[i]) {
@@ -168,7 +238,8 @@ func isSensitiveKeyName(key string) bool {
 			break
 		}
 		start := i
-		if isASCIIDigit(key[i]) {
+		isNum := isASCIIDigit(key[i])
+		if isNum {
 			for i < n && isASCIIDigit(key[i]) {
 				i++
 			}
@@ -188,14 +259,29 @@ func isSensitiveKeyName(key string) bool {
 				i++
 			}
 		}
-		word := strings.ToLower(key[start:i])
+		word := asciiToLower(key[start:i])
+		if !isNum {
+			nonDigitWordCount++
+		}
 		if _, ok := sensitiveKeyWords[word]; ok {
 			return true
 		}
 		if prevWord == "session" && word == "id" {
 			return true
 		}
+		if word == "key" || word == "keys" {
+			hasKeyWord = true
+		} else if word == "public" || word == "pub" {
+			hasPublicQualifier = true
+		} else if _, ok := secretKeyQualifiers[word]; ok {
+			hasSecretKeyQualifier = true
+		}
 		prevWord = word
+	}
+	if hasKeyWord && !hasPublicQualifier {
+		if nonDigitWordCount == 1 || hasSecretKeyQualifier {
+			return true
+		}
 	}
 	return false
 }
@@ -478,9 +564,9 @@ func scanQuotedValueEnd(s string, start int) (int, bool) {
 }
 
 // isKVContainerCloser reports in O(1) whether s[idx] ('}', ']', ')') genuinely
-// closes an enclosing container (at EOL/EOF or immediately before a clear next
-// field/URL/path), rather than being punctuation inside an unquoted secret value
-// such as `password=abc} tail-KV4`.
+// closes an enclosing container (at EOL/EOF, whitespace, or comma/semicolon),
+// rather than being punctuation inside an unquoted secret value such as
+// `password=abc}tail-KV4`.
 func isKVContainerCloser(s string, idx int) bool {
 	n := len(s)
 	j := idx + 1
@@ -492,39 +578,15 @@ func isKVContainerCloser(s string, idx int) bool {
 	for j < limit && (s[j] == '}' || s[j] == ']' || s[j] == ')' || s[j] == '"' || s[j] == '\'') {
 		j++
 	}
-	if j >= n || s[j] == '\r' || s[j] == '\n' {
+	if j >= n || s[j] == '\r' || s[j] == '\n' || s[j] == ' ' || s[j] == '\t' || s[j] == ',' || s[j] == ';' {
 		return true
-	}
-	if s[j] == ',' || s[j] == ';' {
-		k := j + 1
-		wsLimit := k + 8
-		if wsLimit > n {
-			wsLimit = n
-		}
-		for k < wsLimit && (s[k] == ' ' || s[k] == '\t') {
-			k++
-		}
-		return k < n && hasKeyEqualsStart(s, k)
-	}
-	if s[j] == ' ' || s[j] == '\t' {
-		k := j + 1
-		wsLimit := k + 8
-		if wsLimit > n {
-			wsLimit = n
-		}
-		for k < wsLimit && (s[k] == ' ' || s[k] == '\t') {
-			k++
-		}
-		if k >= n || s[k] == '\r' || s[k] == '\n' {
-			return true
-		}
-		return isNextFieldOrPathStart(s, k)
 	}
 	return false
 }
 
 // redactHeaderValues redacts the full value of Cookie/Set-Cookie and
 // Authorization/Proxy-Authorization headers (including multi-segment cookies,
+// all auth schemes including unknown/Unicode/parameterized with BWS around '=',
 // folded HTTP header continuations, quoted/escaped-JSON values, and values
 // starting with literal "[REDACTED]" prefixes).
 func redactHeaderValues(s string) string {
@@ -538,15 +600,10 @@ func redactHeaderValues(s string) string {
 			break
 		}
 		matchEnd := pos + loc[1]
-		headerName := strings.ToLower(s[pos+loc[2] : pos+loc[3]])
+		keyQuoted := loc[4] >= 0 && loc[5] > loc[4]
 		b.WriteString(s[pos:matchEnd])
 
-		var valEnd int
-		if headerName == "authorization" || headerName == "proxy-authorization" {
-			valEnd = scanAuthHeaderValueEnd(s, matchEnd)
-		} else {
-			valEnd = scanCookieHeaderValueEnd(s, matchEnd)
-		}
+		valEnd := scanHeaderValueEnd(s, matchEnd, keyQuoted)
 		if valEnd > matchEnd {
 			b.WriteString("[REDACTED]")
 		}
@@ -556,8 +613,9 @@ func redactHeaderValues(s string) string {
 }
 
 // skipFoldedHeaderContinuation checks whether s[nlPos:] is a newline followed by
-// an HTTP header continuation line (SP/HTAB + non-header content). If so, it
-// returns (contentStart, true).
+// an HTTP header continuation line (SP/HTAB + non-empty content). Per RFC 7230
+// obs-fold, any indented line is a continuation of the previous header, never a
+// new header.
 func skipFoldedHeaderContinuation(s string, nlPos int) (int, bool) {
 	n := len(s)
 	nlEnd := nlPos + 1
@@ -574,66 +632,27 @@ func skipFoldedHeaderContinuation(s string, nlPos int) (int, bool) {
 	if k >= n || s[k] == '\r' || s[k] == '\n' {
 		return nlPos, false
 	}
-	if hasHeaderStart(s, k) {
-		return nlPos, false
-	}
 	return k, true
 }
 
-func scanCookieHeaderValueEnd(s string, start int) int {
+// scanHeaderValueEnd consumes the entire value of an Authorization/Proxy-Authorization
+// or Cookie/Set-Cookie header in O(n) time without trusting "[REDACTED]" prefixes:
+//   - For quoted JSON/struct keys (e.g. `"Authorization": "..."`, `\"Cookie\":\"...\"`),
+//     consumes the full quoted string value.
+//   - For unquoted HTTP headers, consumes the entire header value across commas,
+//     braces, BWS around '=', quoted segments, and folded continuation lines until
+//     an unindented newline, an unmatched enclosing '}' at EOL/quote, or the start
+//     of another header on the same line.
+func scanHeaderValueEnd(s string, start int, keyQuoted bool) int {
 	n := len(s)
 	if start >= n {
 		return n
 	}
-	// Preserve idempotency when the value is already a standalone "[REDACTED]"
-	// (e.g. after a previous pass collapsed a newline before trailing text), while
-	// still redacting "[REDACTED]leak" bypasses and "[REDACTED]; more=cookie".
-	const redactedMarker = "[REDACTED]"
-	if strings.HasPrefix(s[start:], redactedMarker) {
-		after := start + len(redactedMarker)
-		if after >= n {
-			return after
-		}
-		ch := s[after]
-		if ch == '\r' || ch == '\n' {
-			if cont, ok := skipFoldedHeaderContinuation(s, after); ok {
-				start = cont
-			} else {
-				return after
-			}
-		} else if ch == ' ' || ch == '\t' || ch == '}' || ch == ']' || ch == ')' {
-			return after
-		}
-	}
-	if end, ok := scanQuotedValueEnd(s, start); ok {
-		// If the quoted segment is followed by anything other than EOL, a new
-		// header, or a JSON/struct container delimiter (e.g. `Cookie: "sid=abc"; theme=mixed-H8`
-		// or `Cookie: "sid=abc"extra; theme=mixed-H8`), continue scanning the rest
-		// of the header instead of stopping after the first quoted value.
-		k := end
-		for k < n && (s[k] == ' ' || s[k] == '\t') {
-			k++
-		}
-		if k >= n {
+	if keyQuoted {
+		if end, ok := scanQuotedValueEnd(s, start); ok {
 			return end
 		}
-		if s[k] == ';' {
-			start = k
-		} else if s[k] == '\r' || s[k] == '\n' {
-			if cont, ok := skipFoldedHeaderContinuation(s, k); ok {
-				start = cont
-			} else {
-				return end
-			}
-		} else if s[start] == '\\' || hasHeaderStart(s, k) || s[k] == '}' || s[k] == ']' || s[k] == ')' || s[k] == ',' {
-			return end
-		} else {
-			start = k
-		}
 	}
-	// Unquoted Cookie/Set-Cookie value: consume full multi-segment value
-	// (including punctuation such as '}', ']', ';') across folded continuation
-	// lines until a real newline or the start of another header on the same line.
 	depthBrace := 0
 	for i := start; i < n; i++ {
 		ch := s[i]
@@ -643,6 +662,12 @@ func scanCookieHeaderValueEnd(s string, start int) int {
 				continue
 			}
 			return i
+		}
+		if ch == '"' {
+			if qEnd, ok := scanQuotedValueEnd(s, i); ok && qEnd > i {
+				i = qEnd - 1
+				continue
+			}
 		}
 		if ch == '{' {
 			depthBrace++
@@ -665,171 +690,6 @@ func scanCookieHeaderValueEnd(s string, start int) int {
 		}
 	}
 	return n
-}
-
-// hasAuthParamStart reports in O(1) whether s[pos:] begins an HTTP auth-param
-// like `username="x"` or `id=123`, explicitly rejecting Base64 token68 padding
-// such as `YWJjZGU=` or `YWJjZA==` where '=' is followed by whitespace/EOL/'='.
-func hasAuthParamStart(s string, pos int) bool {
-	n := len(s)
-	if pos >= n || !isASCIIAlpha(s[pos]) {
-		return false
-	}
-	i := pos
-	limit := i + asyncPanicMaxKeyScanLen
-	if limit > n {
-		limit = n
-	}
-	for i < limit && isFieldKeyByte(s[i]) {
-		i++
-	}
-	if i >= n || s[i] != '=' {
-		return false
-	}
-	next := i + 1
-	if next >= n {
-		return false
-	}
-	ch := s[next]
-	return ch != '=' && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n'
-}
-
-// isAuthSchemeToken reports whether tok looks like an RFC 7235 HTTP auth-scheme
-// (ASCII alpha followed by alnum/.-_ up to 32 bytes), excluding placeholders like
-// "[REDACTED]".
-func isAuthSchemeToken(tok string) bool {
-	if len(tok) == 0 || len(tok) > 32 || !isASCIIAlpha(tok[0]) {
-		return false
-	}
-	for i := 1; i < len(tok); i++ {
-		c := tok[i]
-		if !isASCIIAlnum(c) && c != '-' && c != '_' && c != '.' {
-			return false
-		}
-	}
-	return true
-}
-
-func scanAuthHeaderValueEnd(s string, start int) int {
-	n := len(s)
-	if start >= n {
-		return n
-	}
-	if end, ok := scanQuotedValueEnd(s, start); ok {
-		return end
-	}
-	i := start
-	if s[i] == '\r' || s[i] == '\n' {
-		if cont, ok := skipFoldedHeaderContinuation(s, i); ok {
-			i = cont
-		} else {
-			return start
-		}
-	}
-	// Read the first token (either an auth scheme or an opaque credential token).
-	tokStart := i
-	for i < n && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
-		i++
-	}
-	if i == tokStart {
-		return start
-	}
-	tok := s[tokStart:i]
-	// Preserve idempotency and trailing visible text when the value is already
-	// "[REDACTED]" or starts with a "[REDACTED]" bypass prefix (e.g. "[REDACTED]tok-H1").
-	if strings.HasPrefix(tok, "[REDACTED]") {
-		return i
-	}
-	scheme := strings.ToLower(tok)
-
-	// Look ahead past whitespace and optional folded header continuation.
-	j := i
-	for j < n && (s[j] == ' ' || s[j] == '\t') {
-		j++
-	}
-	if j < n && (s[j] == '\r' || s[j] == '\n') {
-		if cont, ok := skipFoldedHeaderContinuation(s, j); ok {
-			j = cont
-		} else {
-			return i
-		}
-	}
-	if j >= n || hasHeaderStart(s, j) {
-		return i
-	}
-
-	_, isParamScheme := paramAuthSchemes[scheme]
-	_, isSingleScheme := singleTokenAuthSchemes[scheme]
-	isScheme := isParamScheme || isSingleScheme || isAuthSchemeToken(tok)
-
-	// Parameterized schemes (Digest/OAuth/AWS4-HMAC-SHA256/Hawk/MAC) or unknown
-	// auth schemes followed by key=val auth-params: consume all comma-separated
-	// auth-params (including spaces around commas, quoted values, and folded
-	// continuations), stopping cleanly before trailing visible text or next header.
-	// Known single-token schemes (Basic/Bearer/DPoP/SSWS/...) and parameterized
-	// schemes carrying an opaque token (no key=val) fall through to the single-token
-	// branch so Base64 '=' padding never swallows trailing text and opaque tokens
-	// never leak.
-	if isScheme && !isSingleScheme && hasAuthParamStart(s, j) {
-		lastEnd := i
-		for j < n {
-			for j < n && (s[j] == ' ' || s[j] == '\t') {
-				j++
-			}
-			if j < n && (s[j] == '\r' || s[j] == '\n') {
-				if cont, ok := skipFoldedHeaderContinuation(s, j); ok {
-					j = cont
-				} else {
-					return lastEnd
-				}
-			}
-			if j >= n || hasHeaderStart(s, j) || !hasAuthParamStart(s, j) {
-				return lastEnd
-			}
-			for j < n && s[j] != '=' && s[j] != '\r' && s[j] != '\n' {
-				j++
-			}
-			if j < n && s[j] == '=' {
-				j++
-			}
-			for j < n && (s[j] == ' ' || s[j] == '\t') {
-				j++
-			}
-			if qEnd, ok := scanQuotedValueEnd(s, j); ok {
-				j = qEnd
-			} else {
-				for j < n && s[j] != ',' && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' {
-					j++
-				}
-			}
-			lastEnd = j
-			// Skip optional whitespace before a comma separating auth-params.
-			k := j
-			for k < n && (s[k] == ' ' || s[k] == '\t') {
-				k++
-			}
-			if k < n && s[k] == ',' {
-				j = k + 1
-				continue
-			}
-		}
-		return lastEnd
-	}
-
-	// Known single-token schemes (Bearer/Basic/DPoP/SSWS/...) or unknown valid
-	// RFC 7235 auth schemes (e.g. `Authorization: Custom supersecret-private-R5`):
-	// redact the scheme + credential token while preserving trailing visible text.
-	if isScheme && !hasURLStart(s, j) && !hasPathStartAt(s, j) {
-		if qEnd, ok := scanQuotedValueEnd(s, j); ok {
-			return qEnd
-		}
-		for j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' {
-			j++
-		}
-		return j
-	}
-
-	return i
 }
 
 // redactKVSecrets redacts sensitive key/value pairs (including camelCase,
@@ -882,37 +742,47 @@ func redactKVSecrets(s string) string {
 	return b.String()
 }
 
+func isKVValueDelimiter(b byte) bool {
+	return b == '\r' || b == '\n' || b == ' ' || b == '\t' || b == ',' || b == ';' || b == '&' || b == '}' || b == ']' || b == ')'
+}
+
 func scanKVValueEnd(s string, start int) int {
 	n := len(s)
 	if start >= n {
 		return n
 	}
-	// Preserve idempotency when the value is already a standalone "[REDACTED]"
-	// (e.g. after a previous pass collapsed a newline before trailing text), while
-	// still redacting "[REDACTED]leak-KV1" prefix bypasses.
-	const redactedMarker = "[REDACTED]"
-	if strings.HasPrefix(s[start:], redactedMarker) {
-		after := start + len(redactedMarker)
-		if after >= n {
-			return after
+	if s[start] == '\'' {
+		for i := start + 1; i < n; i++ {
+			ch := s[i]
+			if ch == '\r' || ch == '\n' {
+				return i
+			}
+			if ch == '\\' && i+1 < n {
+				i++
+				continue
+			}
+			if ch == '\'' {
+				if i+1 >= n || isKVValueDelimiter(s[i+1]) {
+					return i + 1
+				}
+			}
 		}
-		ch := s[after]
-		if ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t' || ch == ',' || ch == ';' || ch == '&' || ch == '}' || ch == ']' || ch == ')' {
-			return after
-		}
+		return n
 	}
 	if end, ok := scanQuotedValueEnd(s, start); ok {
-		return end
+		if s[start] == '\\' || end >= n || isKVValueDelimiter(s[end]) {
+			return end
+		}
+		start = end
 	}
-	// Unquoted KV value: consume punctuation (',', ';', '\', '}', ']', ')') as
-	// part of the secret value until newline, query parameter boundary (&key=),
-	// comma/semicolon-delimited next field (,key=), genuine enclosing container
-	// closer (when not matching an opener inside the value, e.g. [REDACTED]),
-	// or whitespace followed by a new field/URL/path. Strictly O(n).
+	// Unquoted KV value: consume non-whitespace punctuation (',', ';', '\', '}',
+	// ']', ')') as part of the secret value until whitespace/newline, query
+	// parameter boundary (&key=), comma/semicolon-delimited next field (,key=),
+	// or genuine enclosing container closer. Strictly O(n).
 	depthBrace, depthBracket, depthParen := 0, 0, 0
 	for i := start; i < n; i++ {
 		ch := s[i]
-		if ch == '\r' || ch == '\n' {
+		if ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t' {
 			return i
 		}
 		switch ch {
@@ -957,19 +827,6 @@ func scanKVValueEnd(s string, start int) int {
 				return i
 			}
 		}
-		if ch == ' ' || ch == '\t' {
-			j := i + 1
-			for j < n && (s[j] == ' ' || s[j] == '\t') {
-				j++
-			}
-			if j >= n || s[j] == '\r' || s[j] == '\n' {
-				return i
-			}
-			if isNextFieldOrPathStart(s, j) {
-				return i
-			}
-			i = j - 1
-		}
 	}
 	return n
 }
@@ -1001,28 +858,56 @@ func endsWithFileExtension(s string, start, end int) bool {
 	return prev != '/' && prev != '\\' && prev != ' ' && prev != '\t'
 }
 
-// nextWordLooksLikePathPart reports in O(1) (bounded to 64 bytes) whether the
-// word starting at s[pos:] contains a path separator or ends with a file extension.
-func nextWordLooksLikePathPart(s string, pos int) bool {
+// isDiagnosticSlashToken reports whether s[slashIdx] ('/') is part of a common
+// diagnostic token such as "N/A" or numeric ratio "1/3" rather than a path separator.
+func isDiagnosticSlashToken(s string, slashIdx int) bool {
 	n := len(s)
-	limit := pos + asyncPanicMaxKeyScanLen
-	if limit > n {
-		limit = n
+	if slashIdx <= 0 || slashIdx+1 >= n || s[slashIdx] != '/' {
+		return false
 	}
-	i := pos
-	for i < limit && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
-		if s[i] == '\\' || s[i] == '/' {
+	prev := asciiLowerByte(s[slashIdx-1])
+	next := asciiLowerByte(s[slashIdx+1])
+	if prev == 'n' && next == 'a' {
+		leftOK := slashIdx-1 == 0 || !isASCIIAlnum(s[slashIdx-2])
+		rightOK := slashIdx+2 >= n || !isASCIIAlnum(s[slashIdx+2])
+		if leftOK && rightOK {
 			return true
 		}
-		i++
 	}
-	return endsWithFileExtension(s, pos, i)
+	if isASCIIDigit(s[slashIdx-1]) && isASCIIDigit(s[slashIdx+1]) {
+		l := slashIdx - 1
+		for l > 0 && isASCIIDigit(s[l-1]) {
+			l--
+		}
+		r := slashIdx + 1
+		for r+1 < n && isASCIIDigit(s[r+1]) {
+			r++
+		}
+		leftOK := l == 0 || !isASCIIAlnum(s[l-1])
+		rightOK := r+1 >= n || !isASCIIAlnum(s[r+1])
+		if leftOK && rightOK {
+			return true
+		}
+	}
+	return false
 }
 
-// scanQuotedPathEnd scans a quoted path starting at s[qStart]. For single-quoted
-// paths, embedded apostrophes inside folder/file names (e.g. `'C:\Users\alice\Bob's Folder\q.ics'`)
-// are not treated as closing quotes unless followed by a genuine delimiter and not
-// another path segment.
+func isBackslashPathStart(s string, start int) bool {
+	n := len(s)
+	if start+1 < n && s[start] == '\\' && s[start+1] == '\\' {
+		return true
+	}
+	if start+2 < n && isASCIIAlpha(s[start]) && s[start+1] == ':' && s[start+2] == '\\' {
+		return true
+	}
+	return false
+}
+
+// scanQuotedPathEnd scans a quoted path starting at s[qStart] in single-pass O(n).
+// For single-quoted paths, embedded apostrophes inside folder/file names (e.g.
+// `'C:\Users\alice\Bob's Folder\q.ics'` or `'C:\Users\alice\Rock' n Roll\disk-rock-D11.ics'`)
+// are not treated as closing quotes when another path separator appears later on
+// the same line, while trailing prose (e.g. `for preview`, `N/A`) is preserved.
 func scanQuotedPathEnd(s string, qStart int) (int, bool) {
 	n := len(s)
 	if qStart >= n {
@@ -1031,18 +916,42 @@ func scanQuotedPathEnd(s string, qStart int) (int, bool) {
 	if s[qStart] != '\'' {
 		return scanQuotedValueEnd(s, qStart)
 	}
+	isBSPath := isBackslashPathStart(s, qStart+1)
+	candidateEnd := -1
 	for i := qStart + 1; i < n; i++ {
 		ch := s[i]
 		if ch == '\r' || ch == '\n' {
+			if candidateEnd > 0 {
+				return candidateEnd, true
+			}
 			return i, true
+		}
+		if candidateEnd > 0 {
+			if ch == '\\' {
+				candidateEnd = -1
+			} else if ch == '/' && !isBSPath && !isDiagnosticSlashToken(s, i) {
+				candidateEnd = -1
+			} else if ch == ' ' || ch == '\t' {
+				j := i + 1
+				for j < n && (s[j] == ' ' || s[j] == '\t') {
+					j++
+				}
+				if j < n && (isNextFieldOrPathStart(s, j) || ((s[j] == '\'' || s[j] == '"') && hasPathStartAt(s, j+1))) {
+					return candidateEnd, true
+				}
+			}
 		}
 		if ch == '\'' {
 			if i+1 >= n {
 				return i + 1, true
 			}
 			next := s[i+1]
-			if next == '\r' || next == '\n' || next == ',' || next == ';' || next == '}' || next == ']' || next == ')' || next == '>' {
+			if next == '\r' || next == '\n' {
 				return i + 1, true
+			}
+			if next == ',' || next == ';' || next == '}' || next == ']' || next == ')' || next == '>' {
+				candidateEnd = i + 1
+				continue
 			}
 			if next == ' ' || next == '\t' {
 				j := i + 1
@@ -1052,11 +961,13 @@ func scanQuotedPathEnd(s string, qStart int) (int, bool) {
 				if j >= n || s[j] == '\r' || s[j] == '\n' || isNextFieldOrPathStart(s, j) {
 					return i + 1, true
 				}
-				if !nextWordLooksLikePathPart(s, j) {
-					return i + 1, true
-				}
+				candidateEnd = i + 1
+				i = j - 1
 			}
 		}
+	}
+	if candidateEnd > 0 {
+		return candidateEnd, true
 	}
 	return n, true
 }
@@ -1148,6 +1059,7 @@ func scanUnquotedPathEnd(s string, start int, openDelim byte) int {
 	case '{':
 		closeDelim = '}'
 	}
+	isBSPath := isBackslashPathStart(s, start)
 	candidateEnd := -1
 	depthDelim := 0
 	for i := start; i < n; i++ {
@@ -1158,8 +1070,12 @@ func scanUnquotedPathEnd(s string, start int, openDelim byte) int {
 			}
 			return i
 		}
-		if (ch == '\\' || ch == '/') && i > start {
-			candidateEnd = -1
+		if candidateEnd > 0 && i > start && s[candidateEnd] != ',' && s[candidateEnd] != ';' {
+			if ch == '\\' {
+				candidateEnd = -1
+			} else if ch == '/' && !isBSPath && !isDiagnosticSlashToken(s, i) {
+				candidateEnd = -1
+			}
 		}
 		if closeDelim != 0 {
 			if ch == openDelim {
@@ -1167,7 +1083,7 @@ func scanUnquotedPathEnd(s string, start int, openDelim byte) int {
 			} else if ch == closeDelim {
 				if depthDelim > 0 {
 					depthDelim--
-				} else if i+1 >= n || s[i+1] == ' ' || s[i+1] == '\t' || s[i+1] == '\r' || s[i+1] == '\n' || s[i+1] == ',' || s[i+1] == ';' {
+				} else if i+1 >= n || (s[i+1] != '\\' && s[i+1] != '/') {
 					return i
 				}
 			}
@@ -1216,11 +1132,7 @@ func hasAnySubstring(s string, subs ...string) bool {
 	return false
 }
 
-// sanitizeAsyncPanicValue removes sensitive tokens, credentials, local paths, and
-// control characters (C0, DEL, and C1 via unicode.IsControl) from a recovered
-// panic value before logging.
-func sanitizeAsyncPanicValue(r any) string {
-	raw := fmt.Sprintf("%v", r)
+func sanitizeAsyncPanicOnce(raw string) string {
 	raw = strings.Map(func(ch rune) rune {
 		if ch == '\r' || ch == '\n' || ch == '\t' {
 			return ch
@@ -1230,10 +1142,10 @@ func sanitizeAsyncPanicValue(r any) string {
 		}
 		return ch
 	}, raw)
-	lower := strings.ToLower(raw)
+	lower := asciiToLower(raw)
 	if hasAnySubstring(lower, "cookie", "authorization") {
 		raw = redactHeaderValues(raw)
-		lower = strings.ToLower(raw)
+		lower = asciiToLower(raw)
 	}
 	if strings.Contains(raw, "://") {
 		raw = rePanicURLCreds.ReplaceAllString(raw, "${1}[REDACTED]@")
@@ -1246,7 +1158,19 @@ func sanitizeAsyncPanicValue(r any) string {
 		raw = rePanicTokenPrefix.ReplaceAllString(raw, "[REDACTED]")
 	}
 	raw = redactPaths(raw)
-	raw = strings.Join(strings.Fields(raw), " ")
+	return strings.Join(strings.Fields(raw), " ")
+}
+
+// sanitizeAsyncPanicValue removes sensitive tokens, credentials, local paths, and
+// control characters (C0, DEL, and C1 via unicode.IsControl) from a recovered
+// panic value before logging. It is guaranteed idempotent across repeated calls.
+func sanitizeAsyncPanicValue(r any) string {
+	input := fmt.Sprintf("%v", r)
+	hadNewline := strings.ContainsAny(input, "\r\n")
+	raw := sanitizeAsyncPanicOnce(input)
+	if hadNewline {
+		raw = sanitizeAsyncPanicOnce(raw)
+	}
 
 	const truncSuffix = "...(truncated)"
 	runes := []rune(raw)
@@ -1256,6 +1180,13 @@ func sanitizeAsyncPanicValue(r any) string {
 			keep = 0
 		}
 		raw = string(runes[:keep]) + truncSuffix
+		if again := sanitizeAsyncPanicOnce(raw); again != raw {
+			raw = again
+			runes = []rune(raw)
+			if len(runes) > asyncPanicValueMaxRunes {
+				raw = string(runes[:keep]) + truncSuffix
+			}
+		}
 	}
 	return raw
 }
