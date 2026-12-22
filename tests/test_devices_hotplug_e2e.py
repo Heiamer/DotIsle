@@ -252,12 +252,153 @@ static void testAsyncWorkerLifecycleAndThreadSafeShutdown() {
     expect(started.load() == 1 && exited.load() == 1 && completedCount.load() == 1, "thread hooks or completion count mismatch");
 }
 
+static void testConcurrentStopStartAndGenerationIsolation() {
+    AsyncScanRunner<Snapshot> runner;
+    runner.start();
+    std::atomic<bool> entered{false};
+    expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [&](const std::atomic<bool>& cancelled, Snapshot& out) {
+        entered.store(true, std::memory_order_release);
+        while (!cancelled.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        // Delay return after cancel while concurrent start() races with stop()
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        out.emplace("STALE:\\", MockDevice{"volume", "111"});
+        return true;
+    }), "submit interleave probe");
+
+    for (int i = 0; i < 200 && !entered.load(std::memory_order_acquire); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(entered.load(std::memory_order_acquire), "interleave worker entered");
+
+    std::thread stopper([&] { runner.stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::thread starter([&] { runner.start(); });
+    stopper.join();
+    starter.join();
+
+    expect(runner.isRunning() && runner.generation() >= 2, "concurrent stop/start must serialize and bump generation");
+    expect(!runner.takeCompleted().has_value(), "old generation worker must never write into new generation completed_");
+
+    // Verify new generation works cleanly
+    const uint64_t gen = runner.generation();
+    expect(runner.submit(ScanRequest{gen, 2, ScanReason::initial}, [](const std::atomic<bool>&, Snapshot& out) {
+        out.emplace("NEW:\\", MockDevice{"volume", "222"});
+        return true;
+    }), "submit new generation task");
+
+    std::optional<AsyncScanRunner<Snapshot>::CompletedScan> done;
+    for (int i = 0; i < 200 && !done; ++i) {
+        done = runner.takeCompleted();
+        if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(done.has_value() && done->ok && done->runnerGeneration == gen && done->snapshot.contains("NEW:\\"),
+           "new generation completion mismatch");
+    runner.stop();
+}
+
+static void testWorkerExceptionBoundaries() {
+    HotplugScheduler sched;
+    AsyncScanRunner<Snapshot> runner;
+    runner.start(
+        [] { throw std::runtime_error("startHook failure"); },
+        [] { throw std::runtime_error("exitHook failure"); });
+    sched.start(1000);
+    auto req = sched.takeDueScan(1000);
+    expect(req.has_value(), "exception test req");
+
+    expect(runner.submit(*req, [](const std::atomic<bool>&, Snapshot&) -> bool {
+        throw std::runtime_error("simulated scan exception");
+    }), "submit throwing task");
+
+    std::optional<AsyncScanRunner<Snapshot>::CompletedScan> done;
+    for (int i = 0; i < 300 && !done; ++i) {
+        done = runner.takeCompleted();
+        if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(done.has_value() && !done->ok && done->snapshot.empty(), "exception must convert to ok=false");
+    expect(sched.onScanCompleted(done->request, done->ok, 1050) == ScanOutcome::failed, "exception must trigger failure outcome");
+    expect(sched.nextScanDueMs() == 1050 + errorBackoffMs, "exception must enter 30s backoff");
+
+    // Worker stays usable for subsequent tasks and stop() survives throwing exitHook
+    expect(runner.submit(ScanRequest{2, 2, ScanReason::initial}, [](const std::atomic<bool>&, Snapshot& out) {
+        out.emplace("OK:\\", MockDevice{"volume", "Recovered"});
+        return true;
+    }), "submit post-exception recovery task");
+    done.reset();
+    for (int i = 0; i < 200 && !done; ++i) {
+        done = runner.takeCompleted();
+        if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(done.has_value() && done->ok && done->snapshot.contains("OK:\\"), "worker recovered after task exception");
+    runner.stop();
+}
+
+static void testNonBlockingStopWithTimeoutAndDebounceUpperBound() {
+    // 1. Uncooperative blocking I/O task: stopWithTimeout returns promptly without stalling UI
+    auto entered = std::make_shared<std::atomic<bool>>(false);
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+    {
+        AsyncScanRunner<Snapshot> runner;
+        runner.start();
+        expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [entered, finished](const std::atomic<bool>&, Snapshot& out) {
+            entered->store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            out.emplace("HUNG:\\", MockDevice{"volume", "HungCardReader"});
+            finished->store(true, std::memory_order_release);
+            return true;
+        }), "submit uncooperative blocking task");
+
+        for (int i = 0; i < 200 && !entered->load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        expect(entered->load(std::memory_order_acquire), "blocking task entered");
+
+        auto t0 = std::chrono::steady_clock::now();
+        bool joined = runner.stopWithTimeout(15);
+        auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        expect(!joined && stopMs < 120, "stopWithTimeout must return promptly on uninterruptible IO");
+        expect(!runner.isRunning() && !runner.takeCompleted().has_value(), "runner idle after timeout detach");
+
+        runner.start();
+        for (int i = 0; i < 400 && !finished->load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        expect(finished->load(std::memory_order_acquire), "detached task eventually finished");
+        expect(!runner.takeCompleted().has_value(), "detached task must not pollute new generation");
+        runner.stop();
+    }
+
+    // 2. Hotplug during initial scan + continuous event stream maxDebounceMs upper bound
+    HotplugScheduler sched;
+    sched.start(100);
+    auto init = sched.takeDueScan(100);
+    expect(init.has_value() && init->reason == ScanReason::initial, "init");
+    sched.onDeviceChange(120);
+    expect(sched.onScanCompleted(*init, true, 150) == ScanOutcome::applyBaseline, "init baseline");
+    expect(sched.isBaselineReady() && sched.nextScanDueMs() == 120 + debounceMs, "hotplug during init preserved");
+    auto hp = sched.takeDueScan(120 + debounceMs);
+    expect(hp.has_value() && hp->reason == ScanReason::hotplugDebounce, "post-init hotplug dispatched");
+    expect(sched.onScanCompleted(*hp, true, 740) == ScanOutcome::reconcile, "post-init hotplug done");
+
+    for (uint64_t t : {5000ULL, 5400ULL, 5800ULL, 6200ULL, 6600ULL, 7000ULL, 7400ULL}) {
+        sched.onDeviceChange(t);
+    }
+    expect(sched.nextScanDueMs() == 5000 + maxDebounceMs, "continuous burst must be bounded by maxDebounceMs");
+    auto bounded = sched.takeDueScan(5000 + maxDebounceMs);
+    expect(bounded.has_value() && bounded->reason == ScanReason::hotplugDebounce, "bounded burst scan fired");
+}
+
 int main() {
     try {
         testBurstDebounceAndDelayedVolumeReady();
         testLabelUpgradeAndRecheckResetOnNewEvent();
         testSlowScanDiscardAndCoalescing();
         testAsyncWorkerLifecycleAndThreadSafeShutdown();
+        testConcurrentStopStartAndGenerationIsolation();
+        testWorkerExceptionBoundaries();
+        testNonBlockingStopWithTimeoutAndDebounceUpperBound();
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "FAIL: %s\n", ex.what());
         return 1;
@@ -288,6 +429,8 @@ class TestDevicesHotplugE2E(unittest.TestCase):
             )
         self.assertIn("recheckDelayMs = 1600", content)
         self.assertIn("debounceMs = 600", content)
+        self.assertIn("maxDebounceMs = 2400", content)
+        self.assertIn("stopWithTimeout", content)
         self.assertIn("class HotplugScheduler", content)
         self.assertIn("class AsyncScanRunner", content)
 
@@ -297,10 +440,12 @@ class TestDevicesHotplugE2E(unittest.TestCase):
         self.assertIn('#include "devices_scheduler.h"', h_text)
         self.assertIn("device_hotplug::HotplugScheduler", h_text)
         self.assertIn("device_hotplug::AsyncScanRunner<Devices>", h_text)
+        self.assertIn("monitoring()", h_text)
+        self.assertIn("baselineReady()", h_text)
         self.assertIn("CoInitializeEx(nullptr, COINIT_MULTITHREADED)", cpp_text)
         self.assertIn("SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX", cpp_text)
         self.assertIn("GetVolumeInformationW", cpp_text)
-        self.assertIn("runner.stop()", cpp_text)
+        self.assertIn("runner.stopWithTimeout(", cpp_text)
         self.assertIn("scheduler.onDeviceChange", cpp_text)
         self.assertIn("runner.takeCompleted()", cpp_text)
 

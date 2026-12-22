@@ -290,16 +290,23 @@ struct DeviceWatch::Listener {
 
 DeviceWatch::DeviceWatch() = default;
 DeviceWatch::~DeviceWatch() {
-    stop();
+    teardown(true);
 }
 
-void DeviceWatch::stop() {
+void DeviceWatch::teardown(bool clearBackoff) {
     scheduler.stop();
-    runner.stop();
+    // 使用带短等待窗口的非阻塞停机：常态下直接 join；若坏读卡器/网络盘导致
+    // 同步 Win32 系统调用（如 GetVolumeInformationW）长时间不返回，则安全 detach
+    // 自持 shared_ptr<Session> 的旧工作线程，避免阻塞 UI 线程与退出流程。
+    runner.stopWithTimeout(15);
     listener.reset();
     queue.baseline.clear();
     queue.alerts.clear();
-    backoffUntil = 0;
+    if (clearBackoff) backoffUntil = 0;
+}
+
+void DeviceWatch::stop() {
+    teardown(true);
 }
 
 void DeviceWatch::dirty() {
@@ -318,12 +325,12 @@ void DeviceWatch::dispatchDue(ULONGLONG now) {
 
 void DeviceWatch::poll(HWND window,const Object& settings,bool active,ULONGLONG now) {
     if (!active || !settings.GetNamedBoolean(L"DeviceRemindersEnabled")) {
-        if (listener || scheduler.isActive() || backoffUntil) stop();
+        if (listener || scheduler.isActive()) teardown(false);
         return;
     }
     if (listener && !listener->matchesConfig(settings)) {
         // 设备分类开关变更时热重建监听器与基线
-        stop();
+        teardown(false);
     }
     if (!listener) {
         if (now < backoffUntil) return;
@@ -345,7 +352,7 @@ void DeviceWatch::poll(HWND window,const Object& settings,bool active,ULONGLONG 
         case device_hotplug::ScanOutcome::discardStale:
             break;
         case device_hotplug::ScanOutcome::failed:
-            stop();
+            teardown(false);
             backoffUntil = now + device_hotplug::errorBackoffMs;
             return;
         }

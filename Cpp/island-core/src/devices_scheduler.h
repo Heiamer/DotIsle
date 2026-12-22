@@ -1,8 +1,10 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -11,6 +13,7 @@
 namespace island::device_hotplug {
 
 inline constexpr uint64_t debounceMs = 600;
+inline constexpr uint64_t maxDebounceMs = 2400;
 inline constexpr uint64_t recheckDelayMs = 1600;
 inline constexpr uint64_t steadyPollMs = 3000;
 inline constexpr uint64_t errorBackoffMs = 30000;
@@ -49,7 +52,7 @@ void reconcileSnapshots(Map& baseline, Map current, bool emitDisconnect, OnChang
 }
 
 // 纯 C++23 确定性热插拔调度状态机：
-// - 负责设备到达/移除事件防抖（600ms）与任务合并（coalescing）；
+// - 负责设备到达/移除事件防抖（600ms，连续事件流上界 2400ms）与任务合并（coalescing）；
 // - 在热插拔首次防抖扫描完成后，自动安排 1600ms 二次延迟复检；
 // - 在复检等待或后台扫描进行中收到新事件时，重置/合并调度并丢弃过期结果。
 class HotplugScheduler {
@@ -65,6 +68,7 @@ public:
         inFlightIsRecheck_ = false;
         pendingHotplug_ = false;
         pendingRecheck_ = false;
+        hotplugBurstStartMs_ = 0;
         recheckDueMs_ = 0;
         nextScanDueMs_ = nowMs;
     }
@@ -80,6 +84,7 @@ public:
         inFlightIsRecheck_ = false;
         pendingHotplug_ = false;
         pendingRecheck_ = false;
+        hotplugBurstStartMs_ = 0;
         recheckDueMs_ = 0;
         nextScanDueMs_ = 0;
     }
@@ -87,11 +92,17 @@ public:
     void onDeviceChange(uint64_t nowMs) {
         if (!active_) return;
         ++dirtyEventCount_;
-        pendingHotplug_ = true;
-        // 新热插拔事件覆盖旧的 1600ms 复检等待，新一轮防抖完成后会重新安排 1600ms 复检
+        if (!pendingHotplug_) {
+            pendingHotplug_ = true;
+            hotplugBurstStartMs_ = nowMs;
+        }
+        // 新热插拔事件覆盖旧的 1600ms 复检等待，新一轮防抖完成后会重新安排 1600ms 复检；
+        // 同时受 maxDebounceMs 上界约束，防止多来源持续通知无限延后首次扫描。
         pendingRecheck_ = false;
         recheckDueMs_ = 0;
-        nextScanDueMs_ = nowMs + debounceMs;
+        const uint64_t desiredDue = nowMs + debounceMs;
+        const uint64_t maxDue = hotplugBurstStartMs_ + maxDebounceMs;
+        nextScanDueMs_ = (desiredDue < maxDue) ? desiredDue : maxDue;
     }
 
     std::optional<ScanRequest> takeDueScan(uint64_t nowMs) {
@@ -104,6 +115,7 @@ public:
         } else if (pendingHotplug_) {
             reason = ScanReason::hotplugDebounce;
             pendingHotplug_ = false;
+            hotplugBurstStartMs_ = 0;
         } else if (pendingRecheck_) {
             reason = ScanReason::hotplugRecheck;
             pendingRecheck_ = false;
@@ -133,6 +145,7 @@ public:
         if (!ok) {
             pendingHotplug_ = false;
             pendingRecheck_ = false;
+            hotplugBurstStartMs_ = 0;
             recheckDueMs_ = 0;
             nextScanDueMs_ = completedAtMs + errorBackoffMs;
             return ScanOutcome::failed;
@@ -177,6 +190,7 @@ private:
     uint64_t dirtyEventCount_ = 0;
     uint64_t inFlightSeq_ = 0;
     uint64_t inFlightDirtyMark_ = 0;
+    uint64_t hotplugBurstStartMs_ = 0;
     uint64_t nextScanDueMs_ = 0;
     uint64_t recheckDueMs_ = 0;
     bool active_ = false;
@@ -191,7 +205,12 @@ private:
 // 专用后台异步扫描执行器（无 Win32 依赖）：
 // - UI 线程仅通过 submit / takeCompleted 进行轻量非阻塞交互；
 // - 阻塞性设备枚举与卷标/IO 探测全部在独立工作线程锁外执行；
-// - stop() 与析构函数安全唤醒并 join 工作线程，防止悬空指针、死锁与数据竞争。
+// - 生命周期严格串行化（Idle / Running / Stopping），每次 start() 分配独立世代的
+//   shared_ptr<Session>，从结构上杜绝旧世代 worker 污染新世代 completed_ 或覆盖 joinable 线程；
+// - 工作线程入口、任务与 startHook/exitHook 均有异常边界保护，任务异常转为 ok=false 走退避，
+//   不会触发 std::terminate；
+// - stop() 同步等待旧线程退出并 join；stopWithTimeout(maxWaitMs) 在短窗口内等待退出并 join，
+//   若底层同步系统调用长时间阻塞则安全 detach 自持 shared_ptr<Session> 的旧工作线程，避免卡死 UI。
 template<class Snapshot>
 class AsyncScanRunner {
 public:
@@ -199,6 +218,7 @@ public:
         ScanRequest request;
         bool ok = false;
         Snapshot snapshot{};
+        uint64_t runnerGeneration = 0;
     };
 
     using TaskFn = std::function<bool(const std::atomic<bool>& cancelled, Snapshot& out)>;
@@ -213,113 +233,249 @@ public:
     }
 
     void start(HookFn onThreadStart = {}, HookFn onThreadExit = {}) {
-        std::lock_guard lock(mutex_);
-        if (running_) return;
-        stopping_ = false;
-        cancelled_.store(false, std::memory_order_release);
-        pending_.reset();
-        completed_.reset();
-        onThreadStart_ = std::move(onThreadStart);
-        onThreadExit_ = std::move(onThreadExit);
-        running_ = true;
-        worker_ = std::thread([this] { runLoop(); });
+        std::unique_lock lock(lifecycleMutex_);
+        lifecycleCv_.wait(lock, [this] { return state_ != State::Stopping; });
+        if (state_ == State::Running) return;
+
+        auto session = std::make_shared<Session>();
+        session->generation = ++generation_;
+        session->onThreadStart = std::move(onThreadStart);
+        session->onThreadExit = std::move(onThreadExit);
+        session_ = session;
+        state_ = State::Running;
+        try {
+            worker_ = std::thread([session] { runSession(session); });
+        } catch (...) {
+            session_.reset();
+            state_ = State::Idle;
+            lifecycleCv_.notify_all();
+            throw;
+        }
     }
 
     bool submit(ScanRequest request, TaskFn task) {
+        std::shared_ptr<Session> session;
         {
-            std::lock_guard lock(mutex_);
-            if (!running_ || stopping_) return false;
-            pending_ = PendingTask{request, std::move(task)};
+            std::lock_guard lock(lifecycleMutex_);
+            if (state_ != State::Running || !session_) return false;
+            session = session_;
         }
-        cv_.notify_one();
+        {
+            std::lock_guard slock(session->mutex);
+            if (session->stopping) return false;
+            session->pending = PendingTask{request, std::move(task)};
+        }
+        session->cv.notify_one();
         return true;
     }
 
     std::optional<CompletedScan> takeCompleted() {
-        std::lock_guard lock(mutex_);
-        if (!completed_) return std::nullopt;
-        auto out = std::move(*completed_);
-        completed_.reset();
+        std::shared_ptr<Session> session;
+        {
+            std::lock_guard lock(lifecycleMutex_);
+            if (state_ != State::Running || !session_) return std::nullopt;
+            session = session_;
+        }
+        std::lock_guard slock(session->mutex);
+        if (!session->completed) return std::nullopt;
+        auto out = std::move(*session->completed);
+        session->completed.reset();
         return out;
     }
 
     void stop() {
         std::thread toJoin;
+        std::shared_ptr<Session> oldSession;
         {
-            std::lock_guard lock(mutex_);
-            stopping_ = true;
-            cancelled_.store(true, std::memory_order_release);
-            pending_.reset();
-            completed_.reset();
-            if (worker_.joinable()) {
-                toJoin = std::move(worker_);
+            std::unique_lock lock(lifecycleMutex_);
+            if (state_ == State::Idle) return;
+            if (state_ == State::Stopping) {
+                lifecycleCv_.wait(lock, [this] { return state_ != State::Stopping; });
+                return;
             }
-            running_ = false;
+            state_ = State::Stopping;
+            oldSession = std::move(session_);
+            toJoin = std::move(worker_);
         }
-        cv_.notify_all();
+
+        cancelSession(oldSession);
         if (toJoin.joinable()) {
             toJoin.join();
         }
+
+        {
+            std::lock_guard lock(lifecycleMutex_);
+            state_ = State::Idle;
+        }
+        lifecycleCv_.notify_all();
+    }
+
+    // 带超时窗口的停机（供 UI 线程在可能遭遇阻塞系统调用时使用）：
+    // 返回 true 表示在窗口内已安全 join；返回 false 表示超时后已 detach 自持 Session 的旧线程。
+    // 调用方需确保提交给 runner 的任务与钩子不持有会在停机后失效的外部引用。
+    bool stopWithTimeout(uint64_t maxWaitMs) {
+        std::thread toJoin;
+        std::shared_ptr<Session> oldSession;
+        {
+            std::unique_lock lock(lifecycleMutex_);
+            if (state_ == State::Idle) return true;
+            if (state_ == State::Stopping) {
+                if (maxWaitMs > 0) {
+                    lifecycleCv_.wait_for(
+                        lock, std::chrono::milliseconds(maxWaitMs),
+                        [this] { return state_ != State::Stopping; });
+                }
+                return state_ == State::Idle;
+            }
+            state_ = State::Stopping;
+            oldSession = std::move(session_);
+            toJoin = std::move(worker_);
+        }
+
+        cancelSession(oldSession);
+
+        bool exited = true;
+        if (oldSession) {
+            std::unique_lock slock(oldSession->mutex);
+            if (!oldSession->exited) {
+                if (maxWaitMs > 0) {
+                    exited = oldSession->cv.wait_for(
+                        slock, std::chrono::milliseconds(maxWaitMs),
+                        [&] { return oldSession->exited; });
+                } else {
+                    exited = false;
+                }
+            }
+        }
+
+        bool joined = true;
+        if (toJoin.joinable()) {
+            if (exited) {
+                toJoin.join();
+            } else {
+                toJoin.detach();
+                joined = false;
+            }
+        }
+
+        {
+            std::lock_guard lock(lifecycleMutex_);
+            state_ = State::Idle;
+        }
+        lifecycleCv_.notify_all();
+        return joined;
     }
 
     bool isRunning() const {
-        std::lock_guard lock(mutex_);
-        return running_;
+        std::lock_guard lock(lifecycleMutex_);
+        return state_ == State::Running;
+    }
+
+    uint64_t generation() const {
+        std::lock_guard lock(lifecycleMutex_);
+        return generation_;
     }
 
 private:
+    enum class State : uint8_t { Idle, Running, Stopping };
+
     struct PendingTask {
         ScanRequest request;
         TaskFn task;
     };
 
-    void runLoop() {
-        HookFn startHook;
-        HookFn exitHook;
+    struct Session {
+        uint64_t generation = 0;
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::atomic<bool> cancelled{false};
+        bool stopping = false;
+        bool exited = false;
+        std::optional<PendingTask> pending;
+        std::optional<CompletedScan> completed;
+        HookFn onThreadStart;
+        HookFn onThreadExit;
+    };
+
+    static void cancelSession(const std::shared_ptr<Session>& session) noexcept {
+        if (!session) return;
         {
-            std::lock_guard lock(mutex_);
-            startHook = onThreadStart_;
-            exitHook = onThreadExit_;
+            std::lock_guard slock(session->mutex);
+            session->stopping = true;
+            session->cancelled.store(true, std::memory_order_release);
+            session->pending.reset();
+            session->completed.reset();
         }
-        if (startHook) startHook();
-
-        for (;;) {
-            PendingTask job;
-            {
-                std::unique_lock lock(mutex_);
-                cv_.wait(lock, [this] { return stopping_ || pending_.has_value(); });
-                if (stopping_) break;
-                job = std::move(*pending_);
-                pending_.reset();
-            }
-
-            Snapshot snapshot{};
-            bool ok = false;
-            if (!cancelled_.load(std::memory_order_acquire) && job.task) {
-                ok = job.task(cancelled_, snapshot);
-            }
-
-            {
-                std::lock_guard lock(mutex_);
-                if (!stopping_ && !cancelled_.load(std::memory_order_acquire)) {
-                    completed_ = CompletedScan{job.request, ok, std::move(snapshot)};
-                }
-            }
-        }
-
-        if (exitHook) exitHook();
+        session->cv.notify_all();
     }
 
-    mutable std::mutex mutex_;
-    std::condition_variable cv_;
-    std::atomic<bool> cancelled_{false};
+    static void runSession(std::shared_ptr<Session> session) noexcept {
+        struct ExitGuard {
+            std::shared_ptr<Session>& s;
+            ~ExitGuard() noexcept {
+                if (s->onThreadExit) {
+                    try {
+                        s->onThreadExit();
+                    } catch (...) {
+                    }
+                }
+                {
+                    std::lock_guard lock(s->mutex);
+                    s->exited = true;
+                }
+                s->cv.notify_all();
+            }
+        } guard{session};
+
+        try {
+            if (session->onThreadStart) {
+                try {
+                    session->onThreadStart();
+                } catch (...) {
+                }
+            }
+
+            for (;;) {
+                PendingTask job;
+                {
+                    std::unique_lock lock(session->mutex);
+                    session->cv.wait(lock, [&] { return session->stopping || session->pending.has_value(); });
+                    if (session->stopping) break;
+                    job = std::move(*session->pending);
+                    session->pending.reset();
+                }
+
+                Snapshot snapshot{};
+                bool ok = false;
+                if (!session->cancelled.load(std::memory_order_acquire) && job.task) {
+                    try {
+                        ok = job.task(session->cancelled, snapshot);
+                    } catch (...) {
+                        ok = false;
+                    }
+                }
+
+                {
+                    std::lock_guard lock(session->mutex);
+                    if (!session->stopping && !session->cancelled.load(std::memory_order_acquire)) {
+                        if (ok) {
+                            session->completed = CompletedScan{job.request, true, std::move(snapshot), session->generation};
+                        } else {
+                            session->completed = CompletedScan{job.request, false, Snapshot{}, session->generation};
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    mutable std::mutex lifecycleMutex_;
+    std::condition_variable lifecycleCv_;
+    State state_ = State::Idle;
+    uint64_t generation_ = 0;
+    std::shared_ptr<Session> session_;
     std::thread worker_;
-    bool running_ = false;
-    bool stopping_ = false;
-    std::optional<PendingTask> pending_;
-    std::optional<CompletedScan> completed_;
-    HookFn onThreadStart_;
-    HookFn onThreadExit_;
 };
 
 } // namespace island::device_hotplug
