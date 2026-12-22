@@ -381,12 +381,12 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// and Scheme contrast is verified against full WCAG thresholds (4.5:1 / 7.0:1).
 			const minRenderedStrokeAA = 2.0
 
-			checkInfo, ok := tt.AccessByRole(ui.RoleButton, "完成：已完成待办")
+			checkRect, ok := tt.Find("完成：已完成待办")
 			if !ok {
 				t.Fatalf("%s: Overview missing completed todo check button", mode.name)
 			}
-			cx := float64(checkInfo.Bounds.X + checkInfo.Bounds.W/2)
-			cy := float64(checkInfo.Bounds.Y + checkInfo.Bounds.H/2)
+			cx := float64(checkRect.X + checkRect.W/2)
+			cy := float64(checkRect.Y + checkRect.H/2)
 			foundBg, maxRatio, bestRGB := bestPixelContrastInCircle(img, cx, cy, 5.5, tok.blue, darkerOnBlue, 14)
 			if !foundBg {
 				t.Errorf("%s: Overview completed todo circle did not render tok.blue (#%06X)", mode.name, tok.blue)
@@ -477,8 +477,10 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 3. Persistent card self-drawn switch (persistentSwitchRow60) with on=true:
 			//    verify thumb uses toggleThumbColor60 (not hardcoded 0xFFFFFF) and HC border is drawn.
 			ttSwitch := ui.NewTester(func(c *ui.Context) {
-				ui.Box(c).Fill().Background(Col(tok.surface))
-				persistentSwitchRow60(c, &tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
+				root := ui.Box(c).Fill().Background(Col(tok.surface))
+				root.Children(func() {
+					persistentSwitchRow60(c, &tok, "test-persistent-switch", "在屏幕上一直显示小条", 20, 20, 420, 56, true, nil)
+				})
 			}, 460, 96)
 			ttSwitch.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttSwitch.Frame()
