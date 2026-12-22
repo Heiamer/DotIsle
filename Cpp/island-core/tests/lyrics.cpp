@@ -220,6 +220,202 @@ int testNormalLrcAndWordRegressions() {
     return 0;
 }
 
+bool isValidUtf8(std::string_view s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        const uint8_t b0 = static_cast<uint8_t>(s[i]);
+        if (b0 <= 0x7Fu) {
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 2 > s.size()) return false;
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            i += 2;
+            continue;
+        }
+        if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 3 > s.size()) return false;
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[i + 2]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xE0u && b1 < 0xA0u) return false;
+            if (b0 == 0xEDu && b1 >= 0xA0u) return false;
+            i += 3;
+            continue;
+        }
+        if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 4 > s.size()) return false;
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[i + 2]);
+            const uint8_t b3 = static_cast<uint8_t>(s[i + 3]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+            if (b0 == 0xF0u && b1 < 0x90u) return false;
+            if (b0 == 0xF4u && b1 >= 0x90u) return false;
+            i += 4;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+int testWordLinesBoundaryRegressions() {
+    using namespace island::lyrics_parse;
+
+    // 1. 单行超过 1024 个逐字标签（KRC / YRC / QRC）：截断至 kMaxWordsPerLine 且不混入原始标签标记
+    {
+        std::string krc = "[0,2000]";
+        std::string yrc = "[0,2000]";
+        std::string qrc = "[0,2000]";
+        std::string expected;
+        expected.reserve(kMaxWordsPerLine);
+        for (size_t i = 0; i < 1030; ++i) {
+            const char ch = static_cast<char>('A' + (i % 26));
+            if (i < kMaxWordsPerLine) expected.push_back(ch);
+            krc.append("<" + std::to_string(i * 10) + ",10,0>");
+            krc.push_back(ch);
+            yrc.append("(" + std::to_string(i * 10) + ",10,0)");
+            yrc.push_back(ch);
+            qrc.push_back(ch);
+            qrc.append("(" + std::to_string(i * 10) + ",10)");
+        }
+
+        auto krcRes = parseWordLines(krc, "Krc");
+        CHECK(krcRes.size() == 1);
+        CHECK(krcRes[0].words.size() == kMaxWordsPerLine);
+        CHECK(krcRes[0].text == expected);
+        CHECK(krcRes[0].text.find('<') == std::string::npos);
+        CHECK(krcRes[0].text.find('>') == std::string::npos);
+        CHECK(krcRes[0].words.back().text == std::string(1, expected.back()));
+        std::string krcConcat;
+        for (const auto& w : krcRes[0].words) krcConcat.append(w.text);
+        CHECK(krcConcat == krcRes[0].text);
+        CHECK(isValidUtf8(serializeToEnhancedLrc(krcRes)));
+
+        auto yrcRes = parseWordLines(yrc, "Yrc");
+        CHECK(yrcRes.size() == 1);
+        CHECK(yrcRes[0].words.size() == kMaxWordsPerLine);
+        CHECK(yrcRes[0].text == expected);
+        CHECK(yrcRes[0].text.find('(') == std::string::npos);
+        CHECK(yrcRes[0].text.find(')') == std::string::npos);
+        CHECK(yrcRes[0].words.back().text == std::string(1, expected.back()));
+        std::string yrcConcat;
+        for (const auto& w : yrcRes[0].words) yrcConcat.append(w.text);
+        CHECK(yrcConcat == yrcRes[0].text);
+
+        auto qrcRes = parseWordLines(qrc, "Qrc");
+        CHECK(qrcRes.size() == 1);
+        CHECK(qrcRes[0].words.size() == kMaxWordsPerLine);
+        CHECK(qrcRes[0].text == expected);
+        CHECK(qrcRes[0].text.find('(') == std::string::npos);
+        CHECK(qrcRes[0].text.find(')') == std::string::npos);
+        CHECK(qrcRes[0].words.back().text == std::string(1, expected.back()));
+        std::string qrcConcat;
+        for (const auto& w : qrcRes[0].words) qrcConcat.append(w.text);
+        CHECK(qrcConcat == qrcRes[0].text);
+    }
+
+    // 2. 无标签 KRC 长行（1500 个 'a'）：ln.text 与 words 覆盖范围一致且增强 LRC 序列化无尾部丢失
+    {
+        std::string longPlain = "[0,1000]" + std::string(1500, 'a');
+        auto res = parseWordLines(longPlain, "Krc");
+        CHECK(res.size() == 1);
+        CHECK(res[0].words.size() == kMaxWordsPerLine);
+        CHECK(res[0].text.size() == kMaxWordsPerLine);
+        std::string concat;
+        for (const auto& w : res[0].words) concat.append(w.text);
+        CHECK(concat == res[0].text);
+
+        const std::string enhanced = serializeToEnhancedLrc(res);
+        size_t aCount = 0;
+        for (char c : enhanced) {
+            if (c == 'a') ++aCount;
+        }
+        CHECK(aCount == res[0].text.size());
+        CHECK(aCount == kMaxWordsPerLine);
+    }
+
+    // 3. 无标签 KRC 超长中文（1400 个 "歌"，4200 字节）与 4093/4094/4095/4096/4097 字节 UTF-8 边界校验
+    {
+        std::string zh1400 = "[0,1000]";
+        for (size_t i = 0; i < 1400; ++i) zh1400.append("歌");
+        auto res = parseWordLines(zh1400, "Krc");
+        CHECK(res.size() == 1);
+        CHECK(isValidUtf8(res[0].text));
+        CHECK(res[0].words.size() == kMaxWordsPerLine);
+        CHECK(res[0].text.size() == kMaxWordsPerLine * 3);
+        std::string concat;
+        for (const auto& w : res[0].words) {
+            CHECK(isValidUtf8(w.text));
+            CHECK(w.text == "歌");
+            concat.append(w.text);
+        }
+        CHECK(concat == res[0].text);
+        CHECK(isValidUtf8(serializeToEnhancedLrc(res)));
+
+        // 覆盖 4093/4094/4095/4096/4097 字节边界（3 字节中文与 4 字节 UTF-8）
+        const size_t targetSizes[] = {4093, 4094, 4095, 4096, 4097};
+        for (size_t target : targetSizes) {
+            // 构造总字节数严格等于 target 的合法 UTF-8 中文串（前缀 0~2 个 'x' + 若干 "歌"）
+            const size_t zhCount = target / 3;
+            const size_t pad = target % 3;
+            std::string body(pad, 'x');
+            for (size_t i = 0; i < zhCount; ++i) body.append("歌");
+            CHECK(body.size() == target);
+            CHECK(isValidUtf8(body));
+
+            const std::string_view trunc = truncateUtf8(body, kMaxLrcLineTextBytes);
+            CHECK(trunc.size() <= kMaxLrcLineTextBytes);
+            CHECK(isValidUtf8(trunc));
+
+            auto lrcRes = parseLrcLines("[00:01.00]" + body);
+            CHECK(lrcRes.size() == 1);
+            CHECK(lrcRes[0].text.size() <= kMaxLrcLineTextBytes);
+            CHECK(isValidUtf8(lrcRes[0].text));
+
+            auto krcRes = parseWordLines("[0,1000]" + body, "Krc");
+            CHECK(krcRes.size() == 1);
+            CHECK(krcRes[0].text.size() <= kMaxLrcLineTextBytes);
+            CHECK(isValidUtf8(krcRes[0].text));
+            std::string krcConcat;
+            for (const auto& w : krcRes[0].words) {
+                CHECK(isValidUtf8(w.text));
+                krcConcat.append(w.text);
+            }
+            CHECK(krcConcat == krcRes[0].text);
+            CHECK(isValidUtf8(serializeToEnhancedLrc(krcRes)));
+        }
+
+        // 4 字节 UTF-8 在 4093~4097 字节边界触发 kMaxLrcLineTextBytes 截断且码点数 <= kMaxWordsPerLine
+        for (size_t target : targetSizes) {
+            const size_t emojiCount = target / 4;
+            const size_t pad = target % 4;
+            std::string body(pad, 'x');
+            for (size_t i = 0; i < emojiCount; ++i) body.append("\xF0\x9F\x8E\xB5"); // 🎵 (4 bytes)
+            CHECK(body.size() == target);
+            CHECK(isValidUtf8(body));
+
+            auto krcRes = parseWordLines("[0,1000]" + body, "Krc");
+            CHECK(krcRes.size() == 1);
+            CHECK(krcRes[0].text.size() <= kMaxLrcLineTextBytes);
+            CHECK(krcRes[0].words.size() <= kMaxWordsPerLine);
+            CHECK(isValidUtf8(krcRes[0].text));
+            std::string krcConcat;
+            for (const auto& w : krcRes[0].words) {
+                CHECK(isValidUtf8(w.text));
+                krcConcat.append(w.text);
+            }
+            CHECK(krcConcat == krcRes[0].text);
+            CHECK(isValidUtf8(serializeToEnhancedLrc(krcRes)));
+        }
+    }
+
+    std::printf("[PASS] testWordLinesBoundaryRegressions\n");
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -243,6 +439,7 @@ int main() {
     if (testWordLinesOverflowAndUbProtection() != 0) return 11;
     if (testSafeDoubleToU64() != 0) return 12;
     if (testNormalLrcAndWordRegressions() != 0) return 13;
-    std::printf("ALL ONLINE LYRICS PARSE TESTS PASSED (4 suites)\n");
+    if (testWordLinesBoundaryRegressions() != 0) return 14;
+    std::printf("ALL ONLINE LYRICS PARSE TESTS PASSED (5 suites)\n");
     return 0;
 }
