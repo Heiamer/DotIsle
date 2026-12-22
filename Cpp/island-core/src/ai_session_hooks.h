@@ -643,6 +643,10 @@ inline FreshnessState evaluateRunningFreshness(int64_t lastActivitySec,
 /// 若无法完整作答所有问题（例如多题或 multiSelect 场景只传了单字符串而非完整答案映射），返回 std::nullopt，由调用方安全交还终端 "{}"。
 inline std::optional<JsonNode> buildCompleteAskUpdatedInput(const AiSession& session, std::string_view reply) {
     if (reply.empty()) return std::nullopt;
+    if (session.questions.size() > kMaxQuestionItems) return std::nullopt;
+    for (const auto& q : session.questions) {
+        if (q.options.size() > kMaxQuestionOptions) return std::nullopt;
+    }
 
     JsonNode answersNode;
     answersNode.type = JsonNode::Type::Object;
@@ -702,6 +706,22 @@ inline std::optional<JsonNode> buildCompleteAskUpdatedInput(const AiSession& ses
         if (auto parsedInput = parseJson(session.rawToolInputJson);
             parsedInput && parsedInput->type == JsonNode::Type::Object) {
             updatedInput = std::move(*parsedInput);
+        }
+    }
+    if (const auto* rawQs = updatedInput.get("questions"); rawQs && rawQs->type == JsonNode::Type::Array) {
+        if (rawQs->arrVal.size() > kMaxQuestionItems) return std::nullopt;
+        for (const auto& qNode : rawQs->arrVal) {
+            if (qNode.type != JsonNode::Type::Object) continue;
+            if (const auto* opts = qNode.get("options");
+                opts && opts->type == JsonNode::Type::Array && opts->arrVal.size() > kMaxQuestionOptions) {
+                return std::nullopt;
+            }
+            if (auto qt = qNode.str("question"); qt && !qt->empty()) {
+                if (!answersNode.objVal.contains(*qt)) {
+                    // wire questions 与 answers 必须一一对应，绝不返回部分映射
+                    return std::nullopt;
+                }
+            }
         }
     }
     // 若原始 tool_input 缺失但 session.questions 存在，补建 questions 数组确保 updatedInput 完整
@@ -851,28 +871,25 @@ struct ParsedHookEvent {
     std::optional<int64_t> payloadTimestampSec; // 载荷携带的显式时间戳（仅作展示参考，绝不覆盖 lastActivitySec）
 };
 
-inline void extractQuestionOptionsRaw(const JsonNode& arr, std::vector<QuestionOption>& out) {
-    if (arr.type != JsonNode::Type::Array) return;
+inline bool extractQuestionOptionsRaw(const JsonNode& arr, std::vector<QuestionOption>& out) {
+    if (arr.type != JsonNode::Type::Array) return true;
+    if (arr.arrVal.size() > kMaxQuestionOptions) return false;
     for (const auto& opt : arr.arrVal) {
-        if (out.size() >= kMaxQuestionOptions) break;
         if (opt.type == JsonNode::Type::String) {
-            std::string lbl = trimAscii(opt.strVal);
-            if (!lbl.empty()) {
-                out.push_back({std::move(lbl), ""});
+            if (!trimAscii(opt.strVal).empty()) {
+                out.push_back({opt.strVal, ""});
             }
         } else if (opt.type == JsonNode::Type::Object) {
             auto lbl = opt.str("label");
             if (!lbl || trimAscii(*lbl).empty()) lbl = opt.str("title");
             if (!lbl || trimAscii(*lbl).empty()) lbl = opt.str("value");
-            if (lbl) {
-                std::string cleanLabel = trimAscii(*lbl);
-                if (!cleanLabel.empty()) {
-                    std::string cleanDesc = trimAscii(opt.str("description").value_or(""));
-                    out.push_back({std::move(cleanLabel), std::move(cleanDesc)});
-                }
+            if (lbl && !trimAscii(*lbl).empty()) {
+                std::string rawDesc = opt.str("description").value_or("");
+                out.push_back({*lbl, std::move(rawDesc)});
             }
         }
     }
+    return true;
 }
 
 inline std::string extractToolInputSummary(const JsonNode& obj) {
@@ -992,18 +1009,18 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
                                 (ev.kind == HookEventKind::Unknown && ev.isQuestion));
 
     if (ev.isQuestion) {
-        // 完整保留原文问题、全部 questions、全部 options 与 multiSelect（wire 层零截断）
+        // 完整保留原文问题、全部 questions、全部 options 与 multiSelect（wire 层零截断、零 trim；超协议上限直接拒绝返回 nullopt -> "{}"）
         if (ti && ti->type == JsonNode::Type::Object) {
             if (const auto* qs = ti->get("questions"); qs && qs->type == JsonNode::Type::Array && !qs->arrVal.empty()) {
+                if (qs->arrVal.size() > kMaxQuestionItems) return std::nullopt;
                 for (const auto& qNode : qs->arrVal) {
-                    if (ev.questions.size() >= kMaxQuestionItems) break;
                     if (qNode.type != JsonNode::Type::Object) continue;
                     AskQuestionItem item;
                     if (auto hdr = qNode.str("header"); hdr && !trimAscii(*hdr).empty()) {
-                        item.header = trimAscii(*hdr);
+                        item.header = *hdr;
                     }
                     if (auto qt = qNode.str("question"); qt && !trimAscii(*qt).empty()) {
-                        item.question = trimAscii(*qt);
+                        item.question = *qt;
                     }
                     if (auto ms = qNode.flag("multiSelect")) {
                         item.multiSelect = *ms;
@@ -1011,7 +1028,7 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
                         item.multiSelect = *ms2;
                     }
                     if (const auto* opts = qNode.get("options")) {
-                        extractQuestionOptionsRaw(*opts, item.options);
+                        if (!extractQuestionOptionsRaw(*opts, item.options)) return std::nullopt;
                     }
                     if (!item.question.empty() || !item.options.empty()) {
                         ev.questions.push_back(std::move(item));
@@ -1021,12 +1038,12 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
             if (ev.questions.empty()) {
                 AskQuestionItem single;
                 if (auto qt = ti->str("question"); qt && !trimAscii(*qt).empty()) {
-                    single.question = trimAscii(*qt);
+                    single.question = *qt;
                 }
                 if (auto ms = ti->flag("multiSelect")) single.multiSelect = *ms;
                 else if (auto ms2 = ti->flag("multi_select")) single.multiSelect = *ms2;
                 if (const auto* opts = ti->get("options")) {
-                    extractQuestionOptionsRaw(*opts, single.options);
+                    if (!extractQuestionOptionsRaw(*opts, single.options)) return std::nullopt;
                 }
                 if (!single.question.empty() || !single.options.empty()) {
                     ev.questions.push_back(std::move(single));
@@ -1035,9 +1052,9 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
         }
         if (ev.questions.empty() && hasTopQuestion) {
             AskQuestionItem single;
-            single.question = trimAscii(*topQuestion);
+            single.question = *topQuestion;
             if (const auto* topOpts = obj.get("options")) {
-                extractQuestionOptionsRaw(*topOpts, single.options);
+                if (!extractQuestionOptionsRaw(*topOpts, single.options)) return std::nullopt;
             }
             ev.questions.push_back(std::move(single));
         }
@@ -1046,7 +1063,7 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
             ev.questionHeader = ev.questions[0].header;
             ev.questionText = ev.questions[0].question;
             ev.options = ev.questions[0].options;
-            ev.approvalPrompt = ev.questions[0].question;
+            ev.approvalPrompt = trimAscii(ev.questions[0].question);
         }
         if (ev.approvalPrompt.empty()) ev.approvalPrompt = "等待你的选择与回复";
     } else if (ev.blocking) {

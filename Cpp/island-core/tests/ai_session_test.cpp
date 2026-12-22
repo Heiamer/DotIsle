@@ -678,7 +678,7 @@ void testAskUserQuestionFullPayloadMultiQuestionMultiSelectAndLongText() {
     for (int i = 0; i < 12; ++i) longLabel += "abcdefghij"; // > 120 bytes
     std::string longPayload =
         std::string(R"({"hook_event_name":"PreToolUse","session_id":"long-q","tool_name":"AskUserQuestion","tool_input":{"questions":[{"header":"H","question":")") +
-        longQuestion + R"( \ud83d\ude00","multiSelect":false,"options":[{"label":")" + longLabel + R"("},{"label":"Short"}]}],"extraField":"keep-me"}})";
+        longQuestion + " \\ud83d\\ude00\",\"multiSelect\":false,\"options\":[{\"label\":\"" + longLabel + R"("},{"label":"Short"}]}],"extraField":"keep-me"}})";
 
     auto tokLong = tracker.ingestHookPayload(longPayload, kNow);
     CHECK(tokLong.has_value());
@@ -726,6 +726,112 @@ void testAskUserQuestionFullPayloadMultiQuestionMultiSelectAndLongText() {
     CHECK(mupd->get("questions")->arrVal.size() == 2);
     CHECK(mupd->get("answers")->str("Pick targets?") == std::optional<std::string>("Win64, Linux"));
     CHECK(mupd->get("answers")->str("Run tests?") == std::optional<std::string>("Yes"));
+
+    // 3. 原文保留（首尾空格、制表符、Unicode 空白绝不被 trim，answers 键与选项值 100% 匹配原文）
+    const std::string wsQuestion = "  \tPick target?\t  ";
+    const std::string wsOption = "  \tAlpha\t  ";
+    const std::string uniQuestion = "\xc2\xa0\xe3\x80\x80Unicode Question?\xe3\x80\x80\xc2\xa0";
+    const std::string uniOption = "\xe3\x80\x80Option\xc2\xa0One\xe3\x80\x80";
+    const std::string wsPayload =
+        "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"ws-orig\",\"tool_name\":\"AskUserQuestion\","
+        "\"tool_input\":{\"questions\":[{\"header\":\"  Hdr  \",\"question\":\"  \\tPick target?\\t  \","
+        "\"multiSelect\":false,\"options\":[{\"label\":\"  \\tAlpha\\t  \",\"description\":\"  desc  \"}]}]}}";
+    auto tokWs = tracker.ingestHookPayload(wsPayload, kNow + 2);
+    CHECK(tokWs.has_value());
+    auto sWs = tracker.findSession("claude-ws-orig");
+    CHECK(sWs.has_value() && sWs->questionText == wsQuestion);
+    CHECK(sWs->questionHeader == "  Hdr  ");
+    CHECK(sWs->options.size() == 1 && sWs->options[0].label == wsOption);
+    CHECK(sWs->options[0].description == "  desc  ");
+    auto parsedWsDec = hooks::parseJson(buildHookDecisionJson(*sWs, "reply", wsOption));
+    CHECK(parsedWsDec.has_value());
+    const auto* wsUpd = parsedWsDec->get("hookSpecificOutput")->get("updatedInput");
+    CHECK(wsUpd != nullptr && wsUpd->get("answers")->str(wsQuestion) == std::optional<std::string>(wsOption));
+    CHECK(!wsUpd->get("answers")->str("Pick target?").has_value());
+
+    const std::string uniPayload =
+        std::string("{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"uni-orig\",\"tool_name\":\"AskUserQuestion\",") +
+        "\"tool_input\":{\"questions\":[{\"question\":\"" + uniQuestion +
+        "\",\"multiSelect\":false,\"options\":[{\"label\":\"" + uniOption + "\"}]}]}}";
+    auto tokUni = tracker.ingestHookPayload(uniPayload, kNow + 3);
+    CHECK(tokUni.has_value());
+    auto sUni = tracker.findSession("claude-uni-orig");
+    CHECK(sUni.has_value() && sUni->questionText == uniQuestion);
+    CHECK(sUni->options.size() == 1 && sUni->options[0].label == uniOption);
+    auto parsedUniDec = hooks::parseJson(buildHookDecisionJson(*sUni, "reply", uniOption));
+    CHECK(parsedUniDec.has_value());
+    const auto* uniUpd = parsedUniDec->get("hookSpecificOutput")->get("updatedInput");
+    CHECK(uniUpd != nullptr && uniUpd->get("answers")->str(uniQuestion) == std::optional<std::string>(uniOption));
+
+    // 4. 题数上限边界：32 题允许且全量 32 项一一对应；33 题明确拒绝返回 "{}"，绝不静默截断成部分映射
+    auto makeMultiQPayload = [](const std::string& sid, size_t count) {
+        std::string out = "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"" + sid +
+                          "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[";
+        for (size_t i = 0; i < count; ++i) {
+            if (i > 0) out += ",";
+            out += "{\"question\":\"Q" + std::to_string(i + 1) +
+                   "?\",\"multiSelect\":false,\"options\":[{\"label\":\"Yes\"}]}";
+        }
+        out += "]}}";
+        return out;
+    };
+    std::string reply32 = "{";
+    for (size_t i = 0; i < 32; ++i) {
+        if (i > 0) reply32 += ",";
+        reply32 += "\"Q" + std::to_string(i + 1) + "?\":\"Yes\"";
+    }
+    reply32 += "}";
+
+    std::string imm32;
+    auto tok32 = tracker.ingestHookPayload(makeMultiQPayload("q-32", 32), kNow + 4, &imm32);
+    CHECK(tok32.has_value());
+    auto s32 = tracker.findSession("claude-q-32");
+    CHECK(s32.has_value() && s32->questions.size() == 32);
+    auto parsed32 = hooks::parseJson(buildHookDecisionJson(*s32, "reply", reply32));
+    CHECK(parsed32.has_value());
+    const auto* upd32 = parsed32->get("hookSpecificOutput")->get("updatedInput");
+    CHECK(upd32 != nullptr && upd32->get("questions")->arrVal.size() == 32);
+    CHECK(upd32->get("answers")->objVal.size() == 32);
+
+    std::string imm33;
+    auto tok33 = tracker.ingestHookPayload(makeMultiQPayload("q-33", 33), kNow + 5, &imm33);
+    CHECK(!tok33.has_value());
+    CHECK(imm33 == "{}");
+    CHECK(!tracker.findSession("claude-q-33").has_value());
+    // 直接构造超限 33 题会话调用 buildHookDecisionJson 也必须安全拒绝返回 "{}"
+    AiSession overQ = *s32;
+    overQ.questions.push_back(AskQuestionItem{"", "Q33?", false, {{"Yes", ""}}});
+    CHECK(buildHookDecisionJson(overQ, "reply", reply32) == "{}");
+
+    // 5. 选项数上限边界：64 项允许；65 项明确拒绝返回 "{}"，绝不静默截断
+    auto makeMultiOptPayload = [](const std::string& sid, size_t optCount) {
+        std::string out = "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"" + sid +
+                          "\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"Pick?\",\"multiSelect\":false,\"options\":[";
+        for (size_t i = 0; i < optCount; ++i) {
+            if (i > 0) out += ",";
+            out += "{\"label\":\"Opt" + std::to_string(i + 1) + "\"}";
+        }
+        out += "]}]}}";
+        return out;
+    };
+    std::string imm64;
+    auto tok64 = tracker.ingestHookPayload(makeMultiOptPayload("opt-64", 64), kNow + 6, &imm64);
+    CHECK(tok64.has_value());
+    auto s64 = tracker.findSession("claude-opt-64");
+    CHECK(s64.has_value() && s64->options.size() == 64);
+    auto parsed64 = hooks::parseJson(buildHookDecisionJson(*s64, "reply", "Opt64"));
+    CHECK(parsed64.has_value());
+    CHECK(parsed64->get("hookSpecificOutput")->get("updatedInput")->get("answers")->str("Pick?") ==
+          std::optional<std::string>("Opt64"));
+
+    std::string imm65;
+    auto tok65 = tracker.ingestHookPayload(makeMultiOptPayload("opt-65", 65), kNow + 7, &imm65);
+    CHECK(!tok65.has_value());
+    CHECK(imm65 == "{}");
+    CHECK(!tracker.findSession("claude-opt-65").has_value());
+    AiSession overOpt = *s64;
+    overOpt.questions[0].options.push_back({"Opt65", ""});
+    CHECK(buildHookDecisionJson(overOpt, "reply", "Opt1") == "{}");
 }
 
 void testUnrelatedEventsSubagentIsolationAndParallelPendingQueue() {
@@ -873,15 +979,16 @@ void testPayloadTimestampsNeverCorruptActivityAndJsonParserSecurity() {
     CHECK(sFuture.has_value() && sFuture->lastActivitySec == kNow);
 
     // 2. UTF-16 代理对正确解码为 4 字节 UTF-8；孤立代理与非法原始字节（\xff\xfe）严格拒绝
-    auto emojiNode = hooks::parseJson(R"({"emoji":"\ud83d\ude00"})");
+    // 注意：使用普通转义字符串避免 MSVC C3850 对 raw 字面量内 \uXXXX 孤立代理报错
+    auto emojiNode = hooks::parseJson("{\"emoji\":\"\\ud83d\\ude00\"}");
     CHECK(emojiNode.has_value());
     const std::string expectedEmoji = "\xf0\x9f\x98\x80";
     CHECK(emojiNode->str("emoji") == std::optional<std::string>(expectedEmoji));
     CHECK(hooks::isValidUtf8(*emojiNode->str("emoji")));
 
-    CHECK(!hooks::parseJson(R"({"bad":"\ud83d"})").has_value());        // lone high surrogate
-    CHECK(!hooks::parseJson(R"({"bad":"\ude00"})").has_value());        // lone low surrogate
-    CHECK(!hooks::parseJson(R"({"bad":"\ud83dabc"})").has_value());     // high surrogate followed by non-surrogate
+    CHECK(!hooks::parseJson("{\"bad\":\"\\ud83d\"}").has_value());        // lone high surrogate
+    CHECK(!hooks::parseJson("{\"bad\":\"\\ude00\"}").has_value());        // lone low surrogate
+    CHECK(!hooks::parseJson("{\"bad\":\"\\ud83dabc\"}").has_value());     // high surrogate followed by non-surrogate
     std::string rawInvalid = std::string(R"({"bad":")") + std::string("\xff\xfe", 2) + "\"}";
     CHECK(!hooks::parseJson(rawInvalid).has_value());
 
@@ -1102,16 +1209,57 @@ int main() {
         }
         CHECK(clearedAfterDrop);
 
-        // 17.6 真实 Named Pipe：静默不发数据/不读响应客户端 -> stopHookServer 必须快速返回且 stop 后不再触发任何回调
+        // 17.6 真实 Named Pipe：多 pending 并发停机（8 个挂起审批 + 1 个静默客户端）-> stopHookServer 快速返回，
+        // 所有 pending 客户端必须读到合法 "{}"（绝非空 EOF），停机后零回调，且重复 stop 幂等、重启后完全可用
+        constexpr int kPendingClients = 8;
+        std::vector<std::string> pendingReplies(kPendingClients);
+        std::vector<std::thread> pendingThreads;
+        pendingThreads.reserve(kPendingClients);
+        for (int i = 0; i < kPendingClients; ++i) {
+            pendingThreads.emplace_back([&, i] {
+                HANDLE p = connectPipe();
+                if (p == INVALID_HANDLE_VALUE) return;
+                const std::string payload =
+                    "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s-stop-" + std::to_string(i) +
+                    "\",\"tool_name\":\"Bash\",\"tool_use_id\":\"tu-stop-" + std::to_string(i) +
+                    "\",\"tool_input\":{\"command\":\"echo hi\"}}\n";
+                DWORD written = 0;
+                WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+                char buf[512]{};
+                DWORD rd = 0;
+                while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                    pendingReplies[i].append(buf, rd);
+                }
+                CloseHandle(p);
+            });
+        }
+        // 等待全部 8 个挂起审批进入 pending 状态
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            int ready = 0;
+            for (int i = 0; i < kPendingClients; ++i) {
+                auto found = hookTracker.findSession("claude-s-stop-" + std::to_string(i));
+                if (found && found->hookWaiting) ++ready;
+            }
+            if (ready == kPendingClients) break;
+            Sleep(20);
+        }
+
         HANDLE silentPipe = connectPipe();
         CHECK(silentPipe != INVALID_HANDLE_VALUE);
-        Sleep(50);
+        Sleep(40);
         auto stopStart = std::chrono::steady_clock::now();
         hookTracker.stopHookServer();
         auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                           std::chrono::steady_clock::now() - stopStart)
                           .count();
         CHECK(stopMs < 1500);
+        for (auto& t : pendingThreads) t.join();
+        for (int i = 0; i < kPendingClients; ++i) {
+            CHECK(pendingReplies[i] == "{}");
+        }
+
+        // 停机后重复 stop 幂等且不触发任何回调
+        hookTracker.stopHookServer();
         const int countAfterStop = changedCount.load(std::memory_order_acquire);
         const std::string lateFrame =
             "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"late-1\",\"tool_name\":\"Bash\"}\n";
@@ -1120,6 +1268,36 @@ int main() {
         CloseHandle(silentPipe);
         Sleep(50);
         CHECK(changedCount.load(std::memory_order_acquire) == countAfterStop);
+
+        // 重启服务后管道与审批完全恢复可用
+        hookTracker.startHookServer(testPipe, [&] { changedCount.fetch_add(1, std::memory_order_relaxed); });
+        Sleep(60);
+        std::string restartReply;
+        std::thread restartClient([&] {
+            HANDLE p = connectPipe();
+            if (p == INVALID_HANDLE_VALUE) return;
+            const std::string payload =
+                "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s-restart-1\",\"tool_name\":\"Bash\"}\n";
+            DWORD written = 0;
+            WriteFile(p, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+            char buf[512]{};
+            DWORD rd = 0;
+            while (ReadFile(p, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+                restartReply.append(buf, rd);
+            }
+            CloseHandle(p);
+        });
+        bool restartWaiting = false;
+        for (int i = 0; i < 80 && !restartWaiting; ++i) {
+            auto found = hookTracker.findSession("claude-s-restart-1");
+            if (found && found->hookWaiting) restartWaiting = true;
+            else Sleep(20);
+        }
+        CHECK(restartWaiting);
+        CHECK(hookTracker.respond("claude-s-restart-1", "approve", "").ok);
+        restartClient.join();
+        CHECK(restartReply.find("\"behavior\":\"allow\"") != std::string::npos);
+        hookTracker.stopHookServer();
     }
 #endif
 
