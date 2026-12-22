@@ -28,6 +28,8 @@ user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, c.c_int
 user.CreateWindowExW.restype = w.HWND
 user.GetForegroundWindow.restype = w.HWND
 user.SetForegroundWindow.argtypes = [w.HWND]
+user.ShowWindow.argtypes = [w.HWND, c.c_int]
+user.ShowWindow.restype = w.BOOL
 user.DestroyWindow.argtypes = [w.HWND]
 user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
 user.PeekMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
@@ -70,14 +72,32 @@ def verify(runtime, report):
                                    rect.left, rect.top, 520, 360, None, None, None, None)
     if not fixture:
         raise c.WinError(c.get_last_error())
+    normal_window = user.CreateWindowExW(0, 'STATIC', 'DotIsle normal window verification', 0x80000000,
+                                         rect.left + 80, rect.top + 80, 480, 320, None, None, None, None)
+    if not normal_window:
+        user.DestroyWindow(fixture)
+        raise c.WinError(c.get_last_error())
+    second_fullscreen = user.CreateWindowExW(0, 'STATIC', 'DotIsle second fullscreen verification', 0x80000000,
+                                             rect.left, rect.top, 520, 360, None, None, None, None)
+    if not second_fullscreen:
+        user.DestroyWindow(normal_window)
+        user.DestroyWindow(fixture)
+        raise c.WinError(c.get_last_error())
     checks = []
+    active_focus = fixture
+
+    def focus_window(target, x, y, width, height):
+        nonlocal active_focus
+        user.ShowWindow(target, 9)  # SW_RESTORE
+        assert user.SetWindowPos(target, None, x, y, width, height, 0x0040 | 0x0004)
+        user.SetForegroundWindow(target)
+        pump()
+        assert user.GetForegroundWindow() == target, 'The temporary test window could not get foreground focus'
+        active_focus = target
 
     def place(full):
         width, height = (rect.right - rect.left, rect.bottom - rect.top) if full else (520, 360)
-        assert user.SetWindowPos(fixture, None, rect.left, rect.top, width, height, 0x0040 | 0x0004)
-        user.SetForegroundWindow(fixture)
-        pump()
-        assert user.GetForegroundWindow() == fixture, 'The temporary test window could not get foreground focus'
+        focus_window(fixture, rect.left, rect.top, width, height)
 
     def expect(command, value=None):
         reply = app.request(command, value)
@@ -96,7 +116,7 @@ def verify(runtime, report):
             handles = island_windows(state['processId'])
             flags = {key: bool(user.IsWindowVisible(hwnd)) for key, hwnd in handles.items()}
             last = (state['islandVisible'], state['fullscreenSuppressed'], state['islandEnabled'], flags)
-            assert user.GetForegroundWindow() == fixture, f'{label}: DotIsle must not activate itself'
+            assert user.GetForegroundWindow() == active_focus, f'{label}: DotIsle must not activate itself'
             if (last[:3] == (visible, suppressed, enabled) and flags.keys() == ISLAND_WINDOWS
                     and (all(flags.values()) if visible else not flags['LyricIsland.Native.Visual.v1'])
                     and (not suppressed or not any(flags.values()))):
@@ -144,6 +164,29 @@ def verify(runtime, report):
         restored = wait('Exiting fullscreen restores both windows without changing focus', True, False, True)
         assert not restored['foregroundFullscreen'] and restored['renderFrames'] > hidden['renderFrames']
         assert app.act(timer, 'delete')['success']
+        # Trigger window memory scenarios:
+        # 1. Switching from fullscreen to a normal non-fullscreen window on the same monitor exits fullscreen DND.
+        place(True)
+        wait('Re-entering fullscreen remembers the primary fixture window', False, True, True)
+        focus_window(normal_window, rect.left + 80, rect.top + 80, 480, 320)
+        wait('Switching to a normal non-fullscreen window on the same monitor restores the island', True, False, True)
+        user.ShowWindow(normal_window, 0)  # SW_HIDE
+        # 2. Switching directly to another fullscreen window smoothly updates the remembered handle.
+        place(True)
+        wait('Fullscreen fixture active before handoff', False, True, True)
+        focus_window(second_fullscreen, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+        wait('Switching to a second fullscreen window maintains suppression without jitter', False, True, True)
+        user.ShowWindow(second_fullscreen, 0)  # SW_HIDE
+        place(False)
+        wait('Returning to windowed fixture after second fullscreen closes restores the island', True, False, True)
+        # 3. Minimizing the remembered fullscreen window exits fullscreen DND immediately.
+        place(True)
+        wait('Fullscreen fixture active before minimize', False, True, True)
+        user.ShowWindow(fixture, 6)  # SW_MINIMIZE
+        focus_window(normal_window, rect.left + 80, rect.top + 80, 480, 320)
+        wait('Minimizing the remembered fullscreen window exits fullscreen suppression', True, False, True)
+        user.ShowWindow(normal_window, 0)  # SW_HIDE
+        place(False)
         update('IslandSizeMode', 'Mini')
         place(True)
         wait('Mini is hidden too', False, True, True)
@@ -167,8 +210,10 @@ def verify(runtime, report):
         report.write_text(json.dumps({'success': True, 'checks': checks}, indent=2), encoding='utf-8')
     finally:
         app.stop()
-        if user.GetForegroundWindow() == fixture and locals().get('prior'):
+        if user.GetForegroundWindow() in {fixture, normal_window, second_fullscreen} and locals().get('prior'):
             user.SetForegroundWindow(prior)
+        user.DestroyWindow(second_fullscreen)
+        user.DestroyWindow(normal_window)
         user.DestroyWindow(fixture)
 
 
