@@ -1,9 +1,12 @@
 // DotIsle 常驻模式全面自动化验收测试（严格对应 dotisle_persistent_mode_spec.md 第 9 章 12 条验收清单）
 #include "persistent.h"
+#include "../src/notification_cache.h"
 #include "../src/notification_text.h"
+#include "../src/notification_wnf.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 
 using namespace island::persistent;
 
@@ -281,8 +284,127 @@ int main() {
               "14.6 missing <toast> root returns empty safely");
     }
 
+    // 验收 15：WNF 状态戳低开销门控状态机（基线枚举、不变跳过、变化/回绕触发、对账周期、错误降级与权限恢复重置）
+    {
+        using island::WnfEnumerateReason;
+        using island::WnfNotificationGate;
+        using island::WnfStampSample;
+
+        WnfNotificationGate gate(15000);
+
+        // 15.1 首次基线必须枚举（即使 changeStamp == 0）
+        auto d0 = gate.evaluate(1000, WnfStampSample{true, 0u});
+        CHECK(d0.shouldEnumerate && d0.reason == WnfEnumerateReason::InitialBaseline,
+              "15.1 initial baseline must enumerate even when changeStamp is 0");
+        // 未完成提交前再次评估仍要求基线枚举（防异步失败丢失基线）
+        auto d0Retry = gate.evaluate(1500, WnfStampSample{true, 0u});
+        CHECK(d0Retry.shouldEnumerate && d0Retry.reason == WnfEnumerateReason::InitialBaseline,
+              "15.1 uncommitted baseline continues to require initial enumeration");
+        gate.recordEnumerationCompleted(1050, WnfStampSample{true, 0u});
+
+        // 15.2 WNF changeStamp 未变且未到对账周期 -> 跳过枚举
+        auto dSkip = gate.evaluate(5000, WnfStampSample{true, 0u});
+        CHECK(!dSkip.shouldEnumerate && dSkip.reason == WnfEnumerateReason::Skip,
+              "15.2 unchanged stamp within reconcile window skips enumeration");
+
+        // 15.3 WNF changeStamp 变化 -> 立即枚举
+        auto dChange = gate.evaluate(6000, WnfStampSample{true, 1u});
+        CHECK(dChange.shouldEnumerate && dChange.reason == WnfEnumerateReason::StampChanged,
+              "15.3 changed stamp triggers immediate enumeration");
+        gate.recordEnumerationCompleted(6020, WnfStampSample{true, 1u});
+
+        // 15.4 uint32_t 回绕（0xFFFFFFFFu -> 0u）正确识别
+        gate.recordEnumerationCompleted(7000, WnfStampSample{true, 0xFFFFFFFFu});
+        auto dWrap = gate.evaluate(7500, WnfStampSample{true, 0u});
+        CHECK(dWrap.shouldEnumerate && dWrap.reason == WnfEnumerateReason::StampChanged,
+              "15.4 uint32_t wrap-around 0xFFFFFFFF -> 0 triggers enumeration");
+        gate.recordEnumerationCompleted(7520, WnfStampSample{true, 0u});
+
+        // 15.5 超过低频兜底对账周期触发对账（interval - 1 跳过，interval 触发）
+        auto dBeforeReconcile = gate.evaluate(7520 + 14999, WnfStampSample{true, 0u});
+        CHECK(!dBeforeReconcile.shouldEnumerate && dBeforeReconcile.reason == WnfEnumerateReason::Skip,
+              "15.5 1ms before reconcile interval still skips");
+        auto dReconcile = gate.evaluate(7520 + 15000, WnfStampSample{true, 0u});
+        CHECK(dReconcile.shouldEnumerate && dReconcile.reason == WnfEnumerateReason::ReconcileInterval,
+              "15.5 reaching reconcile interval triggers fallback enumeration");
+        gate.recordEnumerationCompleted(7520 + 15010, WnfStampSample{true, 0u});
+
+        // 15.6 WNF 不可用/查询错误 -> 诚实降级为常规轮询，且不伪造状态戳
+        auto dFallback1 = gate.evaluate(25000, WnfStampSample{false, 0u});
+        CHECK(dFallback1.shouldEnumerate && dFallback1.reason == WnfEnumerateReason::WnfUnavailableFallback,
+              "15.6 unavailable WNF honestly falls back to regular polling");
+        gate.recordEnumerationCompleted(25010, WnfStampSample{false, 0u});
+        CHECK(!gate.hasLastStamp(), "15.6 unavailable WNF does not fabricate a cached changeStamp");
+        auto dFallback2 = gate.evaluate(26000, WnfStampSample{false, 0u});
+        CHECK(dFallback2.shouldEnumerate && dFallback2.reason == WnfEnumerateReason::WnfUnavailableFallback,
+              "15.6 continued WNF unavailability keeps falling back without dropping notifications");
+
+        // WNF 恢复可用后立即同步新状态戳
+        auto dRecover = gate.evaluate(27000, WnfStampSample{true, 42u});
+        CHECK(dRecover.shouldEnumerate && dRecover.reason == WnfEnumerateReason::StampChanged,
+              "15.6 WNF recovery triggers enumeration to sync new stamp");
+        gate.recordEnumerationCompleted(27010, WnfStampSample{true, 42u});
+
+        // 15.7 重新启用或权限恢复时 reset() 保证再次执行基线枚举
+        gate.reset();
+        CHECK(!gate.hasBaseline() && !gate.hasLastStamp(), "15.7 reset clears baseline and stamp state");
+        auto dAfterReset = gate.evaluate(28000, WnfStampSample{true, 42u});
+        CHECK(dAfterReset.shouldEnumerate && dAfterReset.reason == WnfEnumerateReason::InitialBaseline,
+              "15.7 reset forces baseline enumeration even if stamp is unchanged");
+    }
+
+    // 验收 16：(Id, CreationTime) 有界 AUMID 缓存（命中、防 ID 复用串味、活跃集合裁剪、容量淘汰、拒绝空 AUMID）
+    {
+        using island::ToastAppIdentityCache;
+        using island::ToastIdentityKey;
+
+        ToastAppIdentityCache cache(3);
+
+        // 16.1 空 AUMID 不污染缓存
+        CHECK(!cache.put(ToastIdentityKey{1u, 1000}, L"", L"EmptyApp"),
+              "16.1 empty AUMID is rejected and does not pollute cache");
+        CHECK(cache.empty() && cache.find(ToastIdentityKey{1u, 1000}) == nullptr,
+              "16.1 cache remains empty after rejected insert");
+
+        // 16.2 正常写入与命中
+        CHECK(cache.put(ToastIdentityKey{10u, 1000}, L"Contoso.Chat", L"Contoso Chat"),
+              "16.2 put valid identity succeeds");
+        const auto* hit = cache.find(ToastIdentityKey{10u, 1000});
+        CHECK(hit != nullptr && hit->aumid == L"Contoso.Chat" && hit->displayName == L"Contoso Chat",
+              "16.2 exact (Id, CreationTime) hits cache");
+
+        // 16.3 同 Id 不同 CreationTime 必须未命中（防 ID 复用串味）
+        CHECK(cache.find(ToastIdentityKey{10u, 2000}) == nullptr,
+              "16.3 same Id with different CreationTime misses cache");
+        CHECK(cache.put(ToastIdentityKey{10u, 2000}, L"Fabrikam.Mail", L"Fabrikam Mail"),
+              "16.3 reused Id with new CreationTime stores independently");
+        const auto* oldHit = cache.find(ToastIdentityKey{10u, 1000});
+        const auto* newHit = cache.find(ToastIdentityKey{10u, 2000});
+        CHECK(oldHit != nullptr && oldHit->aumid == L"Contoso.Chat" && newHit != nullptr &&
+                  newHit->aumid == L"Fabrikam.Mail",
+              "16.3 both CreationTime entries remain isolated without cross-contamination");
+
+        // 16.4 有界容量 LRU 淘汰（容量 3，访问 10/1000 使其成为 MRU，再写入 30 与 40 淘汰最久未用的 10/2000）
+        CHECK(cache.put(ToastIdentityKey{20u, 3000}, L"App.Two", L"App Two"), "16.4 fill capacity to 3");
+        CHECK(cache.find(ToastIdentityKey{10u, 1000}) != nullptr, "16.4 touch 10/1000 to promote MRU");
+        CHECK(cache.put(ToastIdentityKey{30u, 4000}, L"App.Three", L"App Three"), "16.4 insert 4th triggers eviction");
+        CHECK(cache.size() == 3, "16.4 cache size stays bounded at capacity 3");
+        CHECK(cache.find(ToastIdentityKey{10u, 2000}) == nullptr, "16.4 least-recently-used entry 10/2000 evicted");
+        CHECK(cache.find(ToastIdentityKey{10u, 1000}) != nullptr && cache.find(ToastIdentityKey{20u, 3000}) != nullptr &&
+                  cache.find(ToastIdentityKey{30u, 4000}) != nullptr,
+              "16.4 most recent 3 entries retained");
+
+        // 16.5 活跃集合裁剪自动清理已消失的 Toast 缓存项
+        std::set<ToastIdentityKey> activeSet{ToastIdentityKey{30u, 4000}};
+        const size_t pruned = cache.pruneToActive(activeSet);
+        CHECK(pruned == 2 && cache.size() == 1, "16.5 pruneToActive removes 2 stale entries and keeps 1 active");
+        CHECK(cache.find(ToastIdentityKey{30u, 4000}) != nullptr, "16.5 active key remains cached after prune");
+        CHECK(cache.find(ToastIdentityKey{10u, 1000}) == nullptr && cache.find(ToastIdentityKey{20u, 3000}) == nullptr,
+              "16.5 inactive keys removed after prune");
+    }
+
     if (g_failures == 0) {
-        std::puts("[PASS] All 14 DotIsle persistent & toast sanitization acceptance checks passed.");
+        std::puts("[PASS] All 16 DotIsle persistent, toast & WNF/AUMID cache acceptance checks passed.");
         return 0;
     }
     std::fprintf(stderr, "[SUMMARY] %d check(s) failed.\n", g_failures);
