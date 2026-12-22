@@ -623,12 +623,19 @@ func TestAsyncPanicLogSanitizationAndRotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to read on-disk panic log: %v", err)
 	}
-	diskText := string(diskData)
-	for _, tc := range adversarialCases {
+	diskLines := strings.Split(strings.TrimSuffix(string(diskData), "\n"), "\n")
+	if len(diskLines) != len(adversarialCases) {
+		t.Fatalf("expected %d on-disk panic log lines, got %d:\n%s", len(adversarialCases), len(diskLines), string(diskData))
+	}
+	for i, tc := range adversarialCases {
+		line := diskLines[i]
 		for _, secret := range tc.leaked {
-			if strings.Contains(diskText, secret) {
-				t.Fatalf("case %s: expected secret %q not to appear in on-disk log:\n%s", tc.name, secret, diskText)
+			if strings.Contains(line, secret) {
+				t.Fatalf("case %s: expected secret %q not to appear in on-disk log line %d:\n%s", tc.name, secret, i, line)
 			}
+		}
+		if !strings.Contains(line, tc.marker) {
+			t.Fatalf("case %s: expected %s marker in on-disk log line %d:\n%s", tc.name, tc.marker, i, line)
 		}
 	}
 

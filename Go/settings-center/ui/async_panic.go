@@ -674,10 +674,17 @@ func scanAuthHeaderValueEnd(s string, start int) int {
 // dotted, indexed, and quoted-with-spaces keys, quoted/escaped-JSON values
 // with nested escaped quotes, and unquoted values containing punctuation).
 func redactKVSecrets(s string) string {
+	if strings.IndexAny(s, ":=") < 0 {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	pos := 0
 	for pos < len(s) {
+		if strings.IndexAny(s[pos:], ":=") < 0 {
+			b.WriteString(s[pos:])
+			break
+		}
 		loc := rePanicKVKeyCandidate.FindStringSubmatchIndex(s[pos:])
 		if loc == nil {
 			b.WriteString(s[pos:])
@@ -841,6 +848,9 @@ func nextWordLooksLikePathPart(s string, pos int) bool {
 // quotes or unquoted up to the next field boundary, prose after a file
 // extension, or line end.
 func redactPaths(s string) string {
+	if strings.IndexAny(s, `/\`) < 0 {
+		return s
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	pos := 0
@@ -914,6 +924,15 @@ func scanUnquotedPathEnd(s string, start int) int {
 	return n
 }
 
+func hasAnySubstring(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 // sanitizeAsyncPanicValue removes sensitive tokens, credentials, local paths, and
 // control characters (C0, DEL, and C1 via unicode.IsControl) from a recovered
 // panic value before logging.
@@ -928,13 +947,21 @@ func sanitizeAsyncPanicValue(r any) string {
 		}
 		return ch
 	}, raw)
-	raw = redactHeaderValues(raw)
+	lower := strings.ToLower(raw)
+	if hasAnySubstring(lower, "cookie", "authorization") {
+		raw = redactHeaderValues(raw)
+		lower = strings.ToLower(raw)
+	}
 	if strings.Contains(raw, "://") {
 		raw = rePanicURLCreds.ReplaceAllString(raw, "${1}[REDACTED]@")
 	}
-	raw = rePanicAuthScheme.ReplaceAllString(raw, "${1} [REDACTED]")
+	if hasAnySubstring(lower, "bearer", "basic", "digest", "token") {
+		raw = rePanicAuthScheme.ReplaceAllString(raw, "${1} [REDACTED]")
+	}
 	raw = redactKVSecrets(raw)
-	raw = rePanicTokenPrefix.ReplaceAllString(raw, "[REDACTED]")
+	if hasAnySubstring(raw, "eyJ", "AKIA", "github_pat_", "sk-", "gh", "glpat-", "AIza", "xox") {
+		raw = rePanicTokenPrefix.ReplaceAllString(raw, "[REDACTED]")
+	}
 	raw = redactPaths(raw)
 	raw = strings.Join(strings.Fields(raw), " ")
 
