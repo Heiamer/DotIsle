@@ -135,8 +135,23 @@ func BuildPaletteWithPreferences(p *prefs.Preferences, settings map[string]any, 
 		s = pastelScheme(centerColorSeed(settings, state, dark), dark)
 	}
 	if high {
-		s.OnSurfaceVariant = s.OnSurface
-		s.OutlineVariant = s.Outline
+		hc := themes.HighContrastTokens60(dark)
+		s.Primary = hc.Accent
+		s.OnPrimary = hc.AccentTextOn
+		s.PrimaryContainer = hc.BgRowActive.RGB
+		s.OnPrimaryContainer = hc.TextPrimary
+		s.SecondaryContainer = hc.BgControl
+		s.OnSecondaryContainer = hc.TextPrimary
+		s.TertiaryContainer = hc.BgInset
+		s.OnTertiaryContainer = hc.TextPrimary
+		s.Surface = hc.BgCanvas
+		s.Container = hc.BgSurface
+		s.High = hc.BgInset
+		s.OnSurface = hc.TextPrimary
+		s.OnSurfaceVariant = hc.TextSecondary
+		s.Outline = hc.BorderSurface.RGB
+		s.OutlineVariant = hc.BorderSurface.RGB
+		s.Error = hc.SemCritical
 	}
 	reduced := p.ReducedMotion
 	if enabled, ok := settings["Animation"].(bool); ok {
