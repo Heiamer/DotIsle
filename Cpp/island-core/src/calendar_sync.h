@@ -145,15 +145,6 @@ HttpResponse fetchCalendarUrlSecure(
     const HttpRequestFn& httpTransport,
     size_t maxRedirects = kMaxRedirects,
     size_t maxResponseBytes = kMaxResponseBytes);
-#ifdef _WIN32
-HttpResponse winHttpRequestForTesting(
-    const std::string& method,
-    const ParsedUrl& url,
-    const std::vector<std::pair<std::string, std::string>>& headers,
-    const std::string& requestBody,
-    size_t maxResponseBytes,
-    std::string* connectedIpOut = nullptr);
-#endif
 
 // RFC 5545 ICS 与 CalDAV XML 解析。
 std::string unfoldIcsLines(std::string_view raw);
