@@ -106,6 +106,9 @@ func (a *App) confirmWechatWarning(w *wechatWarning) {
 			}
 			a.pushToast("微信提醒已启用（请留意账号风控风险）。")
 		})
+	}, func(any) {
+		w.saving = false
+		a.pushToast("确认微信提醒设置时发生内部异常，请重试。")
 	})
 }
 

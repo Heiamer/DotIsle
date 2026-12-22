@@ -116,6 +116,8 @@ func (a *App) appFolderEditorFields(c *ui.Context, p *Palette, e *widgetEditorSt
 			a.applyAsync(func() {
 				state.loading, state.previewed, state.bitmaps = false, value, bitmaps
 			})
+		}, func(any) {
+			state.loading = false
 		})
 	}
 	x, previewY := float32(28), y+158

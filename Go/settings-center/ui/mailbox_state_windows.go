@@ -376,6 +376,12 @@ func (a *App) connectMail() {
 			a.watchMail(account, &inbox)
 			m.selectAccount(account.ID())
 		})
+	}, func(any) {
+		if a.mail.ctx != mailSession {
+			return
+		}
+		m.working = false
+		m.status = "连接邮箱时发生内部异常，请重试。"
 	})
 }
 

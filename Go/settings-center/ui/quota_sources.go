@@ -259,6 +259,11 @@ func (a *App) addQuotaSource() {
 			}
 			a.Refresh()
 		})
+	}, func(any) {
+		v.busy = false
+		v.cancel = nil
+		v.status = "保存额度来源时发生内部异常，请重试"
+		a.pushToast(v.status)
 	})
 }
 
