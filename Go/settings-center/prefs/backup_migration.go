@@ -723,6 +723,17 @@ func isUnseparatedSensitiveCompound(raw string) bool {
 	return false
 }
 
+func isStrictBooleanLiteral(raw string) bool {
+	if len(raw) < 2 || len(raw) > 5 {
+		return false
+	}
+	switch strings.ToLower(raw) {
+	case "true", "false", "yes", "no", "on", "off":
+		return true
+	}
+	return false
+}
+
 func isLowEntropyStatusLiteral(raw string) bool {
 	if len(raw) < 2 || len(raw) > 16 {
 		return false
@@ -761,14 +772,34 @@ func isLowEntropyStatusLiteral(raw string) bool {
 		"offline", "online", "detached", "attached", "bound", "unbound",
 		"degraded", "maintenance", "deprecated", "obsolete", "archived",
 		"deleted", "removed", "cleared", "reset", "missing", "absent", "present", "found",
-		"error", "warning", "info", "debug", "verbose", "quiet":
+		"error", "warning", "info", "debug", "verbose", "quiet",
+		// Progressive / lifecycle -ing forms
+		"starting", "stopping", "restarting", "authenticating", "verifying",
+		"validating", "upgrading", "downgrading", "connecting", "disconnecting",
+		"reconnecting", "syncing", "refreshing", "renewing", "revoking",
+		"expiring", "closing", "opening", "creating", "deleting", "updating",
+		"checking", "migrating", "retrying", "throttling", "draining",
+		"terminating", "suspending", "resuming", "locking", "unlocking",
+		"enabling", "disabling", "signing", "encrypting", "decrypting",
+		"rotating", "provisioning", "deprovisioning", "bootstrapping",
+		"handshaking", "negotiating",
+		// Standard auth protocols and schemes
+		"negotiate", "ntlm", "ntlmv2", "digest", "kerberos", "kerberos5",
+		"spnego", "gssapi", "oauth", "oauth2", "oidc", "saml", "saml2",
+		"ldap", "ldaps", "mtls", "tls", "ssl", "pki", "x509", "jwt",
+		"bearer", "apikey", "hmac", "scram", "cram", "plain", "login",
+		"sso", "mfa", "totp", "fido", "fido2", "webauthn", "passkey",
+		"radius", "tacacs", "pam", "aws4", "sigv4", "pkce", "form",
+		"cookie", "session", "token", "certificate", "cert", "mutual",
+		"delegated", "federated", "integrated", "windows", "ad", "azuread",
+		"entra":
 		return true
 	}
 	return false
 }
 
 func isLowEntropyNumericLiteral(raw string) bool {
-	if len(raw) == 0 || len(raw) > 20 {
+	if len(raw) == 0 {
 		return false
 	}
 	i := 0
@@ -778,32 +809,108 @@ func isLowEntropyNumericLiteral(raw string) bool {
 	if i >= len(raw) {
 		return false
 	}
+	// Standard radix integers (strictly bounded to prevent hex/binary key leaks; no '%' allowed)
+	if i+2 <= len(raw) && raw[i] == '0' &&
+		(raw[i+1] == 'x' || raw[i+1] == 'X' || raw[i+1] == 'b' ||
+			raw[i+1] == 'B' || raw[i+1] == 'o' || raw[i+1] == 'O') {
+		baseChar := raw[i+1]
+		i += 2
+		if i >= len(raw) {
+			return false
+		}
+		isRadixDigit := func(c byte) bool {
+			switch baseChar {
+			case 'b', 'B':
+				return c == '0' || c == '1'
+			case 'o', 'O':
+				return c >= '0' && c <= '7'
+			default:
+				return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+			}
+		}
+		maxDigits := 8
+		switch baseChar {
+		case 'b', 'B':
+			maxDigits = 16
+		case 'o', 'O':
+			maxDigits = 11
+		}
+		digits := 0
+		prevDigit := false
+		for i < len(raw) {
+			c := raw[i]
+			if isRadixDigit(c) {
+				digits++
+				if digits > maxDigits {
+					return false
+				}
+				prevDigit = true
+				i++
+			} else if c == '_' && prevDigit && i+1 < len(raw) && isRadixDigit(raw[i+1]) {
+				prevDigit = false
+				i++
+			} else {
+				return false
+			}
+		}
+		return digits >= 1 && digits <= maxDigits
+	}
+	if len(raw) > 20 {
+		return false
+	}
+	end := len(raw)
+	if end > i && raw[end-1] == '%' {
+		end--
+	}
+	if i >= end {
+		return false
+	}
 	intDigits := 0
+	usedComma := false
+	usedUnderscore := false
 	prevDigit := false
-	for i < len(raw) {
+	for i < end {
 		c := raw[i]
 		if c >= '0' && c <= '9' {
 			intDigits++
 			prevDigit = true
 			i++
-		} else if c == '_' && prevDigit && i+1 < len(raw) && raw[i+1] >= '0' && raw[i+1] <= '9' {
+		} else if c == '_' && !usedComma && prevDigit && i+1 < end && raw[i+1] >= '0' && raw[i+1] <= '9' {
+			usedUnderscore = true
 			prevDigit = false
 			i++
+		} else if c == ',' && !usedUnderscore && !usedComma && intDigits >= 1 && intDigits <= 3 {
+			usedComma = true
+			for i < end && raw[i] == ',' {
+				i++
+				if i+3 > end ||
+					raw[i] < '0' || raw[i] > '9' ||
+					raw[i+1] < '0' || raw[i+1] > '9' ||
+					raw[i+2] < '0' || raw[i+2] > '9' {
+					return false
+				}
+				i += 3
+				intDigits += 3
+				if i < end && ((raw[i] >= '0' && raw[i] <= '9') || raw[i] == '_') {
+					return false
+				}
+			}
+			break
 		} else {
 			break
 		}
 	}
 	fracDigits := 0
-	if i < len(raw) && raw[i] == '.' {
+	if i < end && raw[i] == '.' {
 		i++
 		prevDigit = false
-		for i < len(raw) {
+		for i < end {
 			c := raw[i]
 			if c >= '0' && c <= '9' {
 				fracDigits++
 				prevDigit = true
 				i++
-			} else if c == '_' && prevDigit && i+1 < len(raw) && raw[i+1] >= '0' && raw[i+1] <= '9' {
+			} else if c == '_' && !usedComma && prevDigit && i+1 < end && raw[i+1] >= '0' && raw[i+1] <= '9' {
 				prevDigit = false
 				i++
 			} else {
@@ -814,20 +921,20 @@ func isLowEntropyNumericLiteral(raw string) bool {
 	if intDigits+fracDigits == 0 {
 		return false
 	}
-	if i < len(raw) && (raw[i] == 'e' || raw[i] == 'E') {
+	if i < end && (raw[i] == 'e' || raw[i] == 'E') {
 		i++
-		if i < len(raw) && (raw[i] == '+' || raw[i] == '-') {
+		if i < end && (raw[i] == '+' || raw[i] == '-') {
 			i++
 		}
 		expDigits := 0
 		prevDigit = false
-		for i < len(raw) {
+		for i < end {
 			c := raw[i]
 			if c >= '0' && c <= '9' {
 				expDigits++
 				prevDigit = true
 				i++
-			} else if c == '_' && prevDigit && i+1 < len(raw) && raw[i+1] >= '0' && raw[i+1] <= '9' {
+			} else if c == '_' && !usedComma && prevDigit && i+1 < end && raw[i+1] >= '0' && raw[i+1] <= '9' {
 				prevDigit = false
 				i++
 			} else {
@@ -838,7 +945,7 @@ func isLowEntropyNumericLiteral(raw string) bool {
 			return false
 		}
 	}
-	return i == len(raw)
+	return i == end
 }
 
 func isMetricWord(w string) bool {
@@ -887,8 +994,9 @@ func isSecurityCodePrefix(w string) bool {
 //
 //	0 = not sensitive
 //	1 = weak/context-sensitive (*Auth / *Session / flag-ambiguous derived; stripped unless value is a low-entropy status/boolean literal)
-//	2 = weak metric-prefixed (*Auth / *Session / *Token / *Cookie with metric prefix, or bare plural "tokens"/"sessions"; stripped unless value is a low-entropy status or numeric literal)
-//	3 = strong sensitive credential key
+//	2 = weak metric-prefixed (*Auth / *Session / *Token / *Cookie with metric/policy prefix, or bare plural "tokens"/"cookies"/"sessions"; stripped unless value is a low-entropy status or numeric literal)
+//	3 = strong sensitive credential key (always stripped, even for boolean literals)
+//	4 = value-carrier-suffixed sensitive key (stripped unless value is a strict boolean literal true/false/yes/no/on/off)
 func isSensitiveCoreWords(rawWords, baseWords []string, allowValueRoot bool) int {
 	n := len(baseWords)
 	if n == 0 {
@@ -1053,7 +1161,7 @@ func isSensitiveAssignIdent(ident string) int {
 			if isFlagAmbiguousValueSuffix(outermostSuffix) {
 				return 1
 			}
-			return 3
+			return 4
 		}
 	}
 	return 0
@@ -1270,10 +1378,14 @@ func IsSensitiveValueString(value string) bool {
 			}
 			if vLen >= 3 {
 				rawVal := value[valStart:valEnd]
-				if sensLevel >= 3 {
+				if sensLevel == 3 {
 					return true
 				}
-				if sensLevel == 2 {
+				if sensLevel == 4 {
+					if !isStrictBooleanLiteral(rawVal) {
+						return true
+					}
+				} else if sensLevel == 2 {
 					if !isLowEntropyStatusLiteral(rawVal) && !isLowEntropyNumericLiteral(rawVal) {
 						return true
 					}
