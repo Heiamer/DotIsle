@@ -27,7 +27,7 @@ var (
 	rePanicAuthScheme     = regexp.MustCompile(`(?i)\b(Bearer|Basic|Digest|Token)\s+[A-Za-z0-9._~+/=-]{4,}`)
 	rePanicKVKeyCandidate = regexp.MustCompile(`(?:["']([A-Za-z0-9_.\-\[\] ]+)\\*["']|(?:^|[^A-Za-z0-9_.\-\[\]])([A-Za-z][A-Za-z0-9_.\-\[\]]*))[ \t]*([:=])[ \t]*`)
 	rePanicTokenPrefix    = regexp.MustCompile(`\b(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}|AKIA[0-9A-Z]{16}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|glpat-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{8,})\b`)
-	rePanicPathStart      = regexp.MustCompile(`(?:^|[\s(=,:'"` + "`" + `\\])(?:[A-Za-z]:[\\/]|/(?:Users|home|tmp|var|etc|root|private)/)|\\\\[^\s\\'"` + "`" + `]+\\`)
+	rePanicPathStart      = regexp.MustCompile(`(?:^|[\s(=,:'"` + "`" + `\\\[\]{};<>])(?:[A-Za-z]:[\\/]|/(?:Users|home|tmp|var|etc|root|private|opt|mnt|srv|Volumes)/)|\\\\[^\s\\'"` + "`" + `]+\\|\[REDACTED_PATH\][\\/]`)
 	rePanicHomeDir        = regexp.MustCompile(`(?i)(?:[A-Za-z]:[\\/]Users[\\/][^\\/\r\n]+|/(?:Users|home)/[^/\r\n]+)`)
 
 	sensitiveKeyWords = map[string]struct{}{
@@ -69,12 +69,21 @@ var (
 		"hoba":      {},
 		"mutual":    {},
 		"vapid":     {},
+		"dpop":      {},
+		"ssws":      {},
+		"jwt":       {},
+		"gce":       {},
 	}
 
 	paramAuthSchemes = map[string]struct{}{
 		"digest":           {},
 		"oauth":            {},
 		"aws4-hmac-sha256": {},
+		"hawk":             {},
+		"mac":              {},
+		"signature":        {},
+		"scram-sha-256":    {},
+		"scram-sha-1":      {},
 	}
 )
 
@@ -347,7 +356,7 @@ func hasPathStartAt(s string, pos int) bool {
 	}
 	if s[pos] == '/' {
 		rest := s[pos:]
-		for _, pfx := range []string{"/Users/", "/home/", "/tmp/", "/var/", "/etc/", "/root/", "/private/"} {
+		for _, pfx := range []string{"/Users/", "/home/", "/tmp/", "/var/", "/etc/", "/root/", "/private/", "/opt/", "/mnt/", "/srv/", "/Volumes/"} {
 			if strings.HasPrefix(rest, pfx) {
 				return true
 			}
@@ -540,7 +549,27 @@ func scanCookieHeaderValueEnd(s string, start int) int {
 		return n
 	}
 	if end, ok := scanQuotedValueEnd(s, start); ok {
-		return end
+		// If the quoted segment is followed by a cookie attribute/pair separator
+		// (';'), folded continuation, or another unquoted key=val cookie segment
+		// (e.g. `Cookie: "sid=abc"; theme=mixed-H8`), continue scanning the rest
+		// of the header instead of stopping after the first quoted value.
+		k := end
+		for k < n && (s[k] == ' ' || s[k] == '\t') {
+			k++
+		}
+		if k < n && s[k] == ';' {
+			start = k
+		} else if k < n && (s[k] == '\r' || s[k] == '\n') {
+			if cont, ok := skipFoldedHeaderContinuation(s, k); ok {
+				start = cont
+			} else {
+				return end
+			}
+		} else if s[start] != '\\' && k < n && !hasHeaderStart(s, k) && hasKeyEqualsStart(s, k) {
+			start = k
+		} else {
+			return end
+		}
 	}
 	// Unquoted Cookie/Set-Cookie value: consume full multi-segment value
 	// (including punctuation such as '}', ']', ';') across folded continuation
@@ -578,6 +607,22 @@ func scanCookieHeaderValueEnd(s string, start int) int {
 	return n
 }
 
+// isAuthSchemeToken reports whether tok looks like an RFC 7235 HTTP auth-scheme
+// (ASCII alpha followed by alnum/.-_ up to 32 bytes), excluding placeholders like
+// "[REDACTED]".
+func isAuthSchemeToken(tok string) bool {
+	if len(tok) == 0 || len(tok) > 32 || !isASCIIAlpha(tok[0]) {
+		return false
+	}
+	for i := 1; i < len(tok); i++ {
+		c := tok[i]
+		if !isASCIIAlnum(c) && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 func scanAuthHeaderValueEnd(s string, start int) int {
 	n := len(s)
 	if start >= n {
@@ -602,36 +647,41 @@ func scanAuthHeaderValueEnd(s string, start int) int {
 	if i == tokStart {
 		return start
 	}
-	scheme := strings.ToLower(s[tokStart:i])
+	tok := s[tokStart:i]
+	// Preserve idempotency and trailing visible text when the value is already
+	// "[REDACTED]" or starts with a "[REDACTED]" bypass prefix (e.g. "[REDACTED]tok-H1").
+	if strings.HasPrefix(tok, "[REDACTED]") {
+		return i
+	}
+	scheme := strings.ToLower(tok)
 
-	if _, ok := singleTokenAuthSchemes[scheme]; ok {
-		j := i
-		for j < n && (s[j] == ' ' || s[j] == '\t') {
-			j++
-		}
-		if j < n && (s[j] == '\r' || s[j] == '\n') {
-			if cont, ok := skipFoldedHeaderContinuation(s, j); ok {
-				j = cont
-			} else {
-				return i
-			}
-		}
-		if j >= n || hasHeaderStart(s, j) {
+	// Look ahead past whitespace and optional folded header continuation.
+	j := i
+	for j < n && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	if j < n && (s[j] == '\r' || s[j] == '\n') {
+		if cont, ok := skipFoldedHeaderContinuation(s, j); ok {
+			j = cont
+		} else {
 			return i
 		}
-		for j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' {
-			j++
-		}
-		return j
+	}
+	if j >= n || hasHeaderStart(s, j) {
+		return i
 	}
 
-	if _, ok := paramAuthSchemes[scheme]; ok {
-		// Parameterized schemes (Digest/OAuth/AWS4-HMAC-SHA256): consume key=val
-		// auth-params separated by commas (supporting quoted param values and
-		// folded continuations), stopping before trailing non-param text.
-		j := i
+	_, isParamScheme := paramAuthSchemes[scheme]
+	_, isSingleScheme := singleTokenAuthSchemes[scheme]
+	isScheme := isParamScheme || isSingleScheme || isAuthSchemeToken(tok)
+
+	// Parameterized schemes (Digest/OAuth/AWS4-HMAC-SHA256/Hawk/MAC) or any
+	// auth scheme followed by key=val auth-params: consume all comma-separated
+	// auth-params (including spaces around commas, quoted values, and folded
+	// continuations), stopping cleanly before trailing visible text or next header.
+	if isParamScheme || (isScheme && hasKeyEqualsStart(s, j)) {
+		lastEnd := i
 		for j < n {
-			wsStart := j
 			for j < n && (s[j] == ' ' || s[j] == '\t') {
 				j++
 			}
@@ -639,16 +689,19 @@ func scanAuthHeaderValueEnd(s string, start int) int {
 				if cont, ok := skipFoldedHeaderContinuation(s, j); ok {
 					j = cont
 				} else {
-					return wsStart
+					return lastEnd
 				}
 			}
 			if j >= n || hasHeaderStart(s, j) || !hasKeyEqualsStart(s, j) {
-				return wsStart
+				return lastEnd
 			}
 			for j < n && s[j] != '=' && s[j] != '\r' && s[j] != '\n' {
 				j++
 			}
 			if j < n && s[j] == '=' {
+				j++
+			}
+			for j < n && (s[j] == ' ' || s[j] == '\t') {
 				j++
 			}
 			if qEnd, ok := scanQuotedValueEnd(s, j); ok {
@@ -658,15 +711,30 @@ func scanAuthHeaderValueEnd(s string, start int) int {
 					j++
 				}
 			}
-			if j < n && s[j] == ',' {
-				j++
+			lastEnd = j
+			// Skip optional whitespace before a comma separating auth-params.
+			k := j
+			for k < n && (s[k] == ' ' || s[k] == '\t') {
+				k++
 			}
+			if k < n && s[k] == ',' {
+				j = k + 1
+				continue
+			}
+		}
+		return lastEnd
+	}
+
+	// Known single-token schemes (Bearer/Basic/DPoP/SSWS/...) or unknown valid
+	// RFC 7235 auth schemes (e.g. `Authorization: Custom supersecret-private-R5`):
+	// redact the scheme + credential token while preserving trailing visible text.
+	if isScheme && !hasURLStart(s, j) && !hasPathStartAt(s, j) {
+		for j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' {
+			j++
 		}
 		return j
 	}
 
-	// Opaque Authorization value (e.g. `Authorization: [REDACTED]tok-H1`):
-	// redact the entire credential token while preserving trailing visible text.
 	return i
 }
 
@@ -843,14 +911,57 @@ func nextWordLooksLikePathPart(s string, pos int) bool {
 	return endsWithFileExtension(s, pos, i)
 }
 
+// scanQuotedPathEnd scans a quoted path starting at s[qStart]. For single-quoted
+// paths, embedded apostrophes inside folder/file names (e.g. `'C:\Users\alice\Bob's Folder\q.ics'`)
+// are not treated as closing quotes unless followed by a genuine delimiter and not
+// another path segment.
+func scanQuotedPathEnd(s string, qStart int) (int, bool) {
+	n := len(s)
+	if qStart >= n {
+		return qStart, false
+	}
+	if s[qStart] != '\'' {
+		return scanQuotedValueEnd(s, qStart)
+	}
+	for i := qStart + 1; i < n; i++ {
+		ch := s[i]
+		if ch == '\r' || ch == '\n' {
+			return i, true
+		}
+		if ch == '\'' {
+			if i+1 >= n {
+				return i + 1, true
+			}
+			next := s[i+1]
+			if next == '\r' || next == '\n' || next == ',' || next == ';' || next == '}' || next == ']' || next == ')' || next == '>' {
+				return i + 1, true
+			}
+			if next == ' ' || next == '\t' {
+				j := i + 1
+				for j < n && (s[j] == ' ' || s[j] == '\t') {
+					j++
+				}
+				if j >= n || s[j] == '\r' || s[j] == '\n' || isNextFieldOrPathStart(s, j) {
+					return i + 1, true
+				}
+				if !nextWordLooksLikePathPart(s, j) {
+					return i + 1, true
+				}
+			}
+		}
+	}
+	return n, true
+}
+
 // redactPaths redacts Windows drive paths, UNC paths, and sensitive Unix paths,
-// including paths containing spaces or legal punctuation (', ", }, )) inside
-// quotes or unquoted up to the next field boundary, prose after a file
-// extension, or line end.
+// including paths containing spaces, dots in directory names, or legal punctuation
+// (', ", }, )) inside quotes or unquoted up to the next field boundary, trailing
+// prose after the final file extension, or line end.
 func redactPaths(s string) string {
 	if strings.IndexAny(s, `/\`) < 0 {
 		return s
 	}
+	const pathMarker = "[REDACTED_PATH]"
 	var b strings.Builder
 	b.Grow(len(s))
 	pos := 0
@@ -869,40 +980,74 @@ func redactPaths(s string) string {
 			isUNC := ch == '\\' && matchStart+1 < matchEnd && s[matchStart+1] == '\\'
 			isDrive := isASCIIAlpha(ch) && matchStart+1 < matchEnd && s[matchStart+1] == ':'
 			isUnix := ch == '/'
-			if !isUNC && !isDrive && !isUnix {
+			isMarkerBypass := strings.HasPrefix(s[matchStart:], pathMarker)
+			if !isUNC && !isDrive && !isUnix && !isMarkerBypass {
 				pathStart = matchStart + 1
 			}
 		}
 
 		// If the path is wrapped in quotes (or backslash-escaped quotes), redact
-		// the full quoted string so spaces inside the path are never leaked.
+		// the full quoted string so spaces and apostrophes inside the path are never leaked.
 		if pathStart > pos && (s[pathStart-1] == '"' || s[pathStart-1] == '\'' || s[pathStart-1] == '`') {
 			qStart := pathStart - 1
 			for qStart > pos && s[qStart-1] == '\\' {
 				qStart--
 			}
-			if end, ok := scanQuotedValueEnd(s, qStart); ok && end > qStart {
+			if end, ok := scanQuotedPathEnd(s, qStart); ok && end > qStart {
 				b.WriteString(s[pos:qStart])
-				b.WriteString("[REDACTED_PATH]")
+				b.WriteString(pathMarker)
 				pos = end
 				continue
 			}
 		}
 
-		end := scanUnquotedPathEnd(s, pathStart)
-		b.WriteString(s[pos:pathStart])
-		b.WriteString("[REDACTED_PATH]")
+		// Coalesce adjacent "[REDACTED_PATH]" prefix bypasses (e.g.
+		// "[REDACTED_PATH]C:\Users\alice\a.ics" or "[REDACTED_PATH]/secret.ics")
+		// into a single "[REDACTED_PATH]".
+		writeStart := pathStart
+		if writeStart-pos >= len(pathMarker) && s[writeStart-len(pathMarker):writeStart] == pathMarker {
+			writeStart -= len(pathMarker)
+		}
+
+		openedBracket := pathStart > 0 && s[pathStart-1] == '[' && !strings.HasPrefix(s[pathStart:], pathMarker)
+		end := scanUnquotedPathEnd(s, pathStart, openedBracket)
+		b.WriteString(s[pos:writeStart])
+		b.WriteString(pathMarker)
 		pos = end
 	}
 	return b.String()
 }
 
-func scanUnquotedPathEnd(s string, start int) int {
+func scanUnquotedPathEnd(s string, start int, openedBracket bool) int {
 	n := len(s)
+	// Single-pass O(n) scan: track a tentative candidateEnd after a plausible
+	// file extension, resetting it whenever a path separator ('\' or '/') appears
+	// later in the same segment (e.g. `archive.old private folder\s-R5.ics`), so
+	// dots in directory names never truncate the path while trailing prose after
+	// the final file extension (e.g. `calendar.ics for import`) is preserved.
+	candidateEnd := -1
+	depthBracket := 0
 	for i := start; i < n; i++ {
 		ch := s[i]
 		if ch == '\r' || ch == '\n' {
+			if candidateEnd > 0 && !endsWithFileExtension(s, start, i) {
+				return candidateEnd
+			}
 			return i
+		}
+		if (ch == '\\' || ch == '/') && i > start {
+			candidateEnd = -1
+		}
+		if openedBracket {
+			if ch == '[' {
+				depthBracket++
+			} else if ch == ']' {
+				if depthBracket > 0 {
+					depthBracket--
+				} else if i+1 >= n || s[i+1] == ' ' || s[i+1] == '\t' || s[i+1] == '\r' || s[i+1] == '\n' || s[i+1] == ',' || s[i+1] == ';' {
+					return i
+				}
+			}
 		}
 		if ch == ' ' || ch == '\t' {
 			j := i + 1
@@ -910,16 +1055,25 @@ func scanUnquotedPathEnd(s string, start int) int {
 				j++
 			}
 			if j >= n || s[j] == '\r' || s[j] == '\n' {
+				if candidateEnd > 0 && !endsWithFileExtension(s, start, i) {
+					return candidateEnd
+				}
 				return i
 			}
 			if isNextFieldOrPathStart(s, j) {
+				if candidateEnd > 0 && !endsWithFileExtension(s, start, i) {
+					return candidateEnd
+				}
 				return i
 			}
-			if endsWithFileExtension(s, start, i) && !nextWordLooksLikePathPart(s, j) {
-				return i
+			if candidateEnd < 0 && endsWithFileExtension(s, start, i) {
+				candidateEnd = i
 			}
 			i = j - 1
 		}
+	}
+	if candidateEnd > 0 && !endsWithFileExtension(s, start, n) {
+		return candidateEnd
 	}
 	return n
 }
@@ -965,9 +1119,14 @@ func sanitizeAsyncPanicValue(r any) string {
 	raw = redactPaths(raw)
 	raw = strings.Join(strings.Fields(raw), " ")
 
+	const truncSuffix = "...(truncated)"
 	runes := []rune(raw)
 	if len(runes) > asyncPanicValueMaxRunes {
-		raw = string(runes[:asyncPanicValueMaxRunes]) + "...(truncated)"
+		keep := asyncPanicValueMaxRunes - len(truncSuffix)
+		if keep < 0 {
+			keep = 0
+		}
+		raw = string(runes[:keep]) + truncSuffix
 	}
 	return raw
 }
