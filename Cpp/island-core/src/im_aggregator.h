@@ -87,8 +87,10 @@ struct UiaProbeResult {
     UiaStatus status = UiaStatus::Unavailable;
     std::wstring sender;
     std::wstring body;
+    std::wstring sessionKey;
     std::wstring reason;
     bool hasVerifiedBody = false;
+    bool suppressed = false;
 };
 
 struct ImConversation {
@@ -98,6 +100,7 @@ struct ImConversation {
     std::wstring platformName;
     std::wstring sender;
     std::wstring body;
+    std::wstring sessionKey;
     BodySource bodySource = BodySource::None;
     UiaStatus uiaStatus = UiaStatus::Disabled;
     std::wstring uiaReason;
@@ -106,6 +109,8 @@ struct ImConversation {
     std::wstring appId;
     uintptr_t windowHandle = 0;
     bool canFocus = false;
+    bool pendingFlashVerification = false;
+    bool flashCreatedPlaceholder = false;
     uint64_t generation = 0;
 };
 

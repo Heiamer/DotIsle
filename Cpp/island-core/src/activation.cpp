@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "handles.h"
+#include "wechat4_logic.h"
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <wincodec.h>
@@ -46,11 +47,82 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lp) {
     }
     return TRUE;
 }
+bool isWeChatAppId(std::wstring_view appId) {
+    const std::wstring low = lowerCopy(appId);
+    if (low.empty()) return false;
+    // 排除企业微信（wxwork / wecom）
+    if (low.find(L"wxwork") != std::wstring::npos || low.find(L"wecom") != std::wstring::npos ||
+        low.find(L"企业微信") != std::wstring::npos) {
+        return false;
+    }
+    return low.find(L"weixin") != std::wstring::npos || low.find(L"wechat") != std::wstring::npos ||
+           low.find(L"微信") != std::wstring::npos;
+}
+
+std::wstring readWeixinProtocolCommandFromRegistry() {
+    wchar_t buf[1024]{};
+    DWORD bytes = sizeof(buf);
+    LSTATUS st = RegGetValueW(
+        HKEY_CLASSES_ROOT,
+        L"weixin\\shell\\open\\command",
+        nullptr,
+        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+        nullptr,
+        buf,
+        &bytes);
+    if (st == ERROR_SUCCESS && buf[0] != L'\0') {
+        return std::wstring(buf);
+    }
+    return {};
+}
 } // namespace
 
 bool activateApplication(std::wstring_view appId) {
     if (appId.empty()) return false;
     std::wstring id(appId);
+
+    // 微信 4.x 安全唤起路径：
+    // 1) 若主窗口已可见，仅做恢复/置前，避免重复启动 Weixin.exe 弹出登录框；
+    // 2) 若主窗口隐藏在托盘，绝不直接对隐藏 Qt 窗口调用 ShowWindow（会导致白屏），
+    //    仅在注册表 HKCR\weixin\shell\open\command 校验通过后通过 weixin:// 协议安全唤起。
+    if (isWeChatAppId(id)) {
+        WindowMatch wxMatch{L"weixin", nullptr};
+        EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(&wxMatch));
+        if (!wxMatch.found) {
+            wxMatch.needle = L"wechat";
+            EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(&wxMatch));
+        }
+
+        im::wechat4::WeChatWindowState state;
+        if (wxMatch.found && IsWindow(wxMatch.found)) {
+            state.hasWindow = true;
+            state.isVisible = IsWindowVisible(wxMatch.found) != FALSE;
+            state.isMinimized = IsIconic(wxMatch.found) != FALSE;
+            state.isHung = IsHungAppWindow(wxMatch.found) != FALSE;
+        }
+        if (!state.hasWindow || !state.isVisible) {
+            const auto cmd = readWeixinProtocolCommandFromRegistry();
+            state.protocolRegisteredAndValid = im::wechat4::validateWeixinProtocolCommand(cmd).valid;
+        }
+
+        switch (im::wechat4::planWeChatWindowActivation(state)) {
+            case im::wechat4::WeChatActivationAction::ForegroundOnly:
+                SetForegroundWindow(wxMatch.found);
+                return true;
+            case im::wechat4::WeChatActivationAction::RestoreAndForeground:
+                ShowWindow(wxMatch.found, SW_RESTORE);
+                SetForegroundWindow(wxMatch.found);
+                return true;
+            case im::wechat4::WeChatActivationAction::InvokeWeixinProtocol: {
+                auto res = reinterpret_cast<INT_PTR>(
+                    ShellExecuteW(nullptr, L"open", L"weixin://", nullptr, nullptr, SW_SHOWNORMAL));
+                return res > 32;
+            }
+            case im::wechat4::WeChatActivationAction::CannotActivate:
+                return false;
+        }
+        return false;
+    }
 
     // 1. 优先尝试通过 IApplicationActivationManager 激活 UWP/MSIX/AUMID
     ComPtr<IApplicationActivationManager> manager;

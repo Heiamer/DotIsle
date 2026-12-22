@@ -12,7 +12,10 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <oleacc.h>
+#include <oleauto.h>
 #include <uiautomation.h>
+
+#include "wechat4_logic.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -369,164 +372,18 @@ private:
     }
 };
 
-struct ParsedWeChatSession {
-    std::wstring key;
-    std::wstring title;
-    std::wstring sender;
-    std::wstring body;
-    uint32_t unread = 0;
-    bool hasUnread = false;
-    bool muted = false;
-    bool mention = false;
-    bool isSelected = false;
-};
-
-inline std::wstring trimWs(std::wstring_view sv) {
-    size_t a = 0;
-    while (a < sv.size() && (sv[a] == L' ' || sv[a] == L'\t' || sv[a] == L'\r' || sv[a] == L'\n')) ++a;
-    size_t b = sv.size();
-    while (b > a && (sv[b - 1] == L' ' || sv[b - 1] == L'\t' || sv[b - 1] == L'\r' || sv[b - 1] == L'\n')) --b;
-    return std::wstring(sv.substr(a, b - a));
-}
-
-inline std::optional<uint32_t> parseUnreadCount(std::wstring_view line) {
-    std::wstring s = trimWs(line);
-    if (s.size() >= 2 && s.front() == L'[' && s.back() == L']') {
-        s = trimWs(std::wstring_view(s).substr(1, s.size() - 2));
+// 采样微信 4.x 会话列表快照（包含免打扰、折叠聊天、公众号与有效会话），供闪烁交叉验证与正文读取共用
+inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automation, HWND hwnd) {
+    WeChatSessionSnapshot snap;
+    if (!automation || !hwnd || !IsWindow(hwnd) || IsHungAppWindow(hwnd)) {
+        return snap;
     }
-    auto stripSuffix = [](std::wstring_view v, std::wstring_view suf) -> std::optional<std::wstring_view> {
-        if (v.size() >= suf.size() && v.substr(v.size() - suf.size()) == suf) {
-            return v.substr(0, v.size() - suf.size());
-        }
-        return std::nullopt;
-    };
-    std::wstring_view num = s;
-    bool hadUnit = false;
-    for (auto suf : {L"条未读消息", L"条未读", L"条新消息", L"条"}) {
-        if (auto r = stripSuffix(num, suf)) {
-            num = *r;
-            hadUnit = true;
-            break;
-        }
-    }
-    if (!hadUnit && !(line.size() >= 2 && line.front() == L'[' && line.back() == L']')) {
-        return std::nullopt;
-    }
-    std::wstring n = trimWs(num);
-    if (!n.empty() && n.back() == L'+') n.pop_back();
-    if (n.empty() || n.size() > 5) return std::nullopt;
-    uint32_t val = 0;
-    for (wchar_t ch : n) {
-        if (ch < L'0' || ch > L'9') return std::nullopt;
-        val = val * 10 + static_cast<uint32_t>(ch - L'0');
-    }
-    return val;
-}
-
-inline bool isWeChatTimestamp(std::wstring_view s) {
-    if (s == L"刚刚" || s == L"昨天" || s == L"前天") return true;
-    if (s.starts_with(L"昨天") || s.starts_with(L"星期")) return true;
-    int digits = 0;
-    bool hasSep = false;
-    for (wchar_t ch : s) {
-        if (ch >= L'0' && ch <= L'9') ++digits;
-        else if (ch == L':' || ch == L'/' || ch == L'-' || ch == L' ') hasSep = true;
-        else return false;
-    }
-    return digits >= 3 && hasSep && s.size() <= 16;
-}
-
-inline std::optional<ParsedWeChatSession> parseWeChat4SessionRow(std::wstring_view rawName, std::wstring_view autoId) {
-    std::vector<std::wstring> lines;
-    size_t start = 0;
-    while (start <= rawName.size()) {
-        size_t nl = rawName.find(L'\n', start);
-        std::wstring_view part = (nl == std::wstring_view::npos) ? rawName.substr(start) : rawName.substr(start, nl - start);
-        std::wstring t = trimWs(part);
-        if (!t.empty()) lines.push_back(std::move(t));
-        if (nl == std::wstring_view::npos) break;
-        start = nl + 1;
-    }
-    if (lines.size() < 2) return std::nullopt;
-    if (lines[0] == L"折叠的聊天") return std::nullopt;
-
-    ParsedWeChatSession out;
-    out.title = lines[0];
-    if (autoId.starts_with(L"session_item_") && autoId.size() > 13) {
-        out.key = std::wstring(autoId.substr(13));
-    } else {
-        out.key = out.title;
-    }
-
-    std::vector<std::wstring> bodyParts;
-    for (size_t i = 1; i < lines.size(); ++i) {
-        const auto& ln = lines[i];
-        if (auto c = parseUnreadCount(ln)) {
-            out.unread = *c;
-            out.hasUnread = true;
-            continue;
-        }
-        if (ln == L"消息免打扰" || ln == L"免打扰" || ln == L"静音") {
-            out.muted = true;
-            continue;
-        }
-        if (ln == L"有人@我" || ln == L"@我" || ln == L"[有人@我]") {
-            out.mention = true;
-            continue;
-        }
-        if (ln == L"已置顶" || ln == L"置顶聊天" || ln == L"有新消息" || ln == L"以下为新消息" ||
-            ln == L"群聊" || ln == L"服务号" || ln == L"服务通知" || ln == L"公众号" || ln == L"订阅号") {
-            continue;
-        }
-        if (isWeChatTimestamp(ln)) continue;
-        bodyParts.push_back(ln);
-    }
-
-    std::wstring preview;
-    for (const auto& p : bodyParts) {
-        if (!preview.empty()) preview += L' ';
-        preview += p;
-    }
-    // 清理行首内嵌 [N条] / [有人@我]
-    while (!preview.empty() && preview.front() == L'[') {
-        size_t close = preview.find(L']');
-        if (close == std::wstring::npos || close > 12) break;
-        std::wstring_view tag(preview.data(), close + 1);
-        if (tag == L"[有人@我]" || tag == L"[有人@你]") {
-            out.mention = true;
-            preview = trimWs(std::wstring_view(preview).substr(close + 1));
-            continue;
-        }
-        if (auto c = parseUnreadCount(tag)) {
-            if (!out.hasUnread) {
-                out.unread = *c;
-                out.hasUnread = true;
-            }
-            preview = trimWs(std::wstring_view(preview).substr(close + 1));
-            continue;
-        }
-        break;
-    }
-
-    // 过滤自发消息
-    if (preview.starts_with(L"我:") || preview.starts_with(L"我：") ||
-        preview.starts_with(L"You:") || preview.starts_with(L"You：")) {
-        return std::nullopt;
-    }
-
-    out.sender = out.title;
-    out.body = preview;
-    return out;
-}
-
-// 采样微信 4.x 会话列表，返回最新一条非免打扰（或被 @我）且有未读的消息（带联系人名与完整正文）
-inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
-                                    std::wstring& outSender, std::wstring& outBody) {
-    if (!automation || !hwnd || !IsWindow(hwnd) || IsHungAppWindow(hwnd)) return false;
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (!pid) return false;
+    if (!pid) {
+        return snap;
+    }
 
     // 1. 先尝试标准 MSAA OBJID_CLIENT 轻触 Qt 无障碍桥
     {
@@ -549,23 +406,28 @@ inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
         return open;
     };
 
-    // 2. 若控件树未打开，按 nodelane-island gate.rs 方案打开 Weixin.dll Qt 无障碍标志字节（退出自动恢复 0）
+    // 2. 若控件树未打开，按微信 4.x 无障碍门控安全开启（停止/退出自动恢复 0）
     if (!isTreeOpen()) {
         if (!AccessibilityGate::instance().ensureOpen(pid, isTreeOpen)) {
-            return false;
+            return snap;
         }
     }
 
     IUIAutomationElement* root = nullptr;
-    if (FAILED(automation->ElementFromHandle(hwnd, &root)) || !root) return false;
+    if (FAILED(automation->ElementFromHandle(hwnd, &root)) || !root) {
+        return snap;
+    }
 
-    VARIANT vList{}; vList.vt = VT_I4; vList.lVal = UIA_ListControlTypeId;
-    VARIANT vItem{}; vItem.vt = VT_I4; vItem.lVal = UIA_ListItemControlTypeId;
+    VARIANT vList{};
+    vList.vt = VT_I4;
+    vList.lVal = UIA_ListControlTypeId;
+    VARIANT vItem{};
+    vItem.vt = VT_I4;
+    vItem.lVal = UIA_ListItemControlTypeId;
     IUIAutomationCondition* listCond = nullptr;
     IUIAutomationCondition* itemCond = nullptr;
     IUIAutomationCacheRequest* cache = nullptr;
 
-    bool found = false;
     if (SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vList, &listCond)) &&
         SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vItem, &itemCond)) &&
         SUCCEEDED(automation->CreateCacheRequest(&cache)) &&
@@ -580,7 +442,7 @@ inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
             int listCount = 0;
             lists->get_Length(&listCount);
             const int maxLists = std::min(listCount, 12);
-            for (int li = 0; li < maxLists && !found; ++li) {
+            for (int li = 0; li < maxLists && !snap.available; ++li) {
                 IUIAutomationElement* listEl = nullptr;
                 if (FAILED(lists->GetElement(li, &listEl)) || !listEl) continue;
 
@@ -601,9 +463,11 @@ inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
                 if (!skipList && isSession) {
                     IUIAutomationElementArray* items = nullptr;
                     if (SUCCEEDED(listEl->FindAllBuildCache(TreeScope_Children, itemCond, cache, &items)) && items) {
+                        snap.available = true;
                         int itemCount = 0;
                         items->get_Length(&itemCount);
                         const int scanMax = std::min(itemCount, 30);
+                        snap.sessions.reserve(static_cast<size_t>(scanMax));
                         for (int ii = 0; ii < scanMax; ++ii) {
                             IUIAutomationElement* itEl = nullptr;
                             if (FAILED(items->GetElement(ii, &itEl)) || !itEl) continue;
@@ -612,6 +476,15 @@ inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
                             itEl->get_CachedName(&iName);
                             itEl->get_CachedAutomationId(&iAid);
                             itEl->get_CachedClassName(&iCls);
+                            VARIANT vSel{};
+                            VariantInit(&vSel);
+                            bool isSelected = false;
+                            if (SUCCEEDED(itEl->GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId, &vSel))) {
+                                if (vSel.vt == VT_BOOL && vSel.boolVal == VARIANT_TRUE) {
+                                    isSelected = true;
+                                }
+                                VariantClear(&vSel);
+                            }
                             std::wstring sName = iName ? iName : L"";
                             std::wstring sAid = iAid ? iAid : L"";
                             std::wstring sCls = iCls ? iCls : L"";
@@ -625,15 +498,8 @@ inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
                             }
                             auto parsed = parseWeChat4SessionRow(sName, sAid);
                             if (!parsed) continue;
-                            // 严格忽略免打扰会话（除非有人 @我）
-                            if (parsed->muted && !parsed->mention) continue;
-                            if (parsed->unread == 0 && !parsed->mention) continue;
-                            if (parsed->body.empty()) continue;
-
-                            outSender = parsed->title;
-                            outBody = parsed->mention ? (L"[有人@我] " + parsed->body) : parsed->body;
-                            found = true;
-                            break;
+                            parsed->isSelected = isSelected;
+                            snap.sessions.push_back(SessionDigest::fromParsed(*parsed));
                         }
                         items->Release();
                     }
@@ -648,7 +514,269 @@ inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
     if (itemCond) itemCond->Release();
     if (listCond) listCond->Release();
     root->Release();
-    return found;
+    return snap;
+}
+
+// 采样微信 4.x 会话列表，返回最新一条非免打扰（或被 @我）且非公众号/折叠聊天的有效未读消息
+inline bool probeWeChat4SessionList(IUIAutomation* automation, HWND hwnd,
+                                    std::wstring& outSender, std::wstring& outBody,
+                                    std::wstring* outSessionKey = nullptr) {
+    auto snap = captureWeChat4SessionSnapshot(automation, hwnd);
+    if (!snap.available) {
+        return false;
+    }
+    for (const auto& s : snap.sessions) {
+        if (!s.eligible) {
+            continue;
+        }
+        outSender = s.title;
+        outBody = s.mention ? (L"[有人@我] " + s.body) : s.body;
+        if (outSessionKey) {
+            *outSessionKey = s.key;
+        }
+        return true;
+    }
+    return false;
+}
+
+// 动态查询注册表 HKCR\weixin\shell\open\command（不引入额外静态链接依赖）
+inline std::wstring readRegisteredWeixinProtocolCommand() {
+    using RegGetValueWFn = LONG(WINAPI*)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
+    HMODULE advapi = LoadLibraryW(L"advapi32.dll");
+    if (!advapi) {
+        return {};
+    }
+    auto regGetValue = reinterpret_cast<RegGetValueWFn>(GetProcAddress(advapi, "RegGetValueW"));
+    std::wstring result;
+    if (regGetValue) {
+        wchar_t buf[1024]{};
+        DWORD bytes = sizeof(buf);
+        constexpr DWORD kRrfRtRegSz = 0x00000002u;
+        constexpr DWORD kRrfRtRegExpandSz = 0x00000004u;
+        LONG st = regGetValue(
+            HKEY_CLASSES_ROOT,
+            L"weixin\\shell\\open\\command",
+            nullptr,
+            kRrfRtRegSz | kRrfRtRegExpandSz,
+            nullptr,
+            buf,
+            &bytes);
+        if (st == ERROR_SUCCESS && buf[0] != L'\0') {
+            result = buf;
+        }
+    }
+    FreeLibrary(advapi);
+    return result;
+}
+
+// 通过已校验的 weixin:// 协议安全唤起隐藏的微信主窗口（避免 ShowWindow 白屏与重复拉起 Weixin.exe 登录框）
+inline bool invokeWeixinProtocolSafely() {
+    const std::wstring rawCmd = readRegisteredWeixinProtocolCommand();
+    const auto validation = validateWeixinProtocolCommand(rawCmd);
+    if (!validation.valid) {
+        return false;
+    }
+    using ShellExecuteWFn = HINSTANCE(WINAPI*)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
+    HMODULE shell32 = LoadLibraryW(L"shell32.dll");
+    if (!shell32) {
+        return false;
+    }
+    auto shellExec = reinterpret_cast<ShellExecuteWFn>(GetProcAddress(shell32, "ShellExecuteW"));
+    bool ok = false;
+    if (shellExec) {
+        auto res = reinterpret_cast<INT_PTR>(
+            shellExec(nullptr, L"open", L"weixin://", nullptr, nullptr, SW_SHOWNORMAL));
+        ok = (res > 32);
+    }
+    FreeLibrary(shell32);
+    return ok;
+}
+
+// 安全唤起微信主窗口：可见窗口直接恢复/置前，隐藏窗口仅通过已校验的 weixin:// 协议唤起
+inline bool activateWeChatWindowSafely(HWND hwnd) {
+    WeChatWindowState state;
+    if (hwnd && IsWindow(hwnd)) {
+        state.hasWindow = true;
+        state.isVisible = IsWindowVisible(hwnd) != FALSE;
+        state.isMinimized = IsIconic(hwnd) != FALSE;
+        state.isHung = IsHungAppWindow(hwnd) != FALSE;
+    }
+    if (!state.hasWindow || !state.isVisible) {
+        state.protocolRegisteredAndValid = validateWeixinProtocolCommand(readRegisteredWeixinProtocolCommand()).valid;
+    }
+    switch (planWeChatWindowActivation(state)) {
+        case WeChatActivationAction::ForegroundOnly:
+            SetForegroundWindow(hwnd);
+            return true;
+        case WeChatActivationAction::RestoreAndForeground:
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            return true;
+        case WeChatActivationAction::InvokeWeixinProtocol:
+            return invokeWeixinProtocolSafely();
+        case WeChatActivationAction::CannotActivate:
+            return false;
+    }
+    return false;
+}
+
+// 通过 UIA session_item_* 安全跳转到指定微信会话：
+// 先执行 ScrollIntoView 将目标行滚动到可见区域，再检查 UIA_SelectionItemIsSelectedPropertyId，
+// 若目标会话行已处于选中状态则避免重复点击/切换导致会话异常。
+inline bool jumpToWeChat4Session(IUIAutomation* automation, HWND hwnd, std::wstring_view targetKeyOrTitle) {
+    if (!automation || !hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsHungAppWindow(hwnd)) {
+        return false;
+    }
+    const std::wstring needle = trimWs(targetKeyOrTitle);
+    if (needle.empty()) {
+        return false;
+    }
+    const std::wstring needleLow = toLowerAsciiAndWide(needle);
+
+    IUIAutomationElement* root = nullptr;
+    if (FAILED(automation->ElementFromHandle(hwnd, &root)) || !root) {
+        return false;
+    }
+
+    VARIANT vList{};
+    vList.vt = VT_I4;
+    vList.lVal = UIA_ListControlTypeId;
+    VARIANT vItem{};
+    vItem.vt = VT_I4;
+    vItem.lVal = UIA_ListItemControlTypeId;
+    IUIAutomationCondition* listCond = nullptr;
+    IUIAutomationCondition* itemCond = nullptr;
+    IUIAutomationCacheRequest* cache = nullptr;
+
+    bool jumped = false;
+    if (SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vList, &listCond)) &&
+        SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vItem, &itemCond)) &&
+        SUCCEEDED(automation->CreateCacheRequest(&cache)) &&
+        listCond && itemCond && cache) {
+        cache->AddProperty(UIA_NamePropertyId);
+        cache->AddProperty(UIA_AutomationIdPropertyId);
+        cache->AddProperty(UIA_ClassNamePropertyId);
+        cache->AddProperty(UIA_SelectionItemIsSelectedPropertyId);
+
+        IUIAutomationElementArray* lists = nullptr;
+        if (SUCCEEDED(root->FindAll(TreeScope_Descendants, listCond, &lists)) && lists) {
+            int listCount = 0;
+            lists->get_Length(&listCount);
+            const int maxLists = std::min(listCount, 12);
+            for (int li = 0; li < maxLists && !jumped; ++li) {
+                IUIAutomationElement* listEl = nullptr;
+                if (FAILED(lists->GetElement(li, &listEl)) || !listEl) continue;
+
+                BSTR bAid = nullptr, bCls = nullptr, bName = nullptr;
+                listEl->get_CurrentAutomationId(&bAid);
+                listEl->get_CurrentClassName(&bCls);
+                listEl->get_CurrentName(&bName);
+                std::wstring aid = bAid ? bAid : L"";
+                std::wstring cls = bCls ? bCls : L"";
+                std::wstring lname = bName ? bName : L"";
+                if (bAid) SysFreeString(bAid);
+                if (bCls) SysFreeString(bCls);
+                if (bName) SysFreeString(bName);
+
+                const bool skipList = (aid == L"chat_message_list" || cls == L"mmui::RecyclerListView");
+                const bool isSession = (aid == L"session_list" || lname == L"会话" || cls == L"mmui::XTableView");
+                if (!skipList && isSession) {
+                    IUIAutomationElementArray* items = nullptr;
+                    if (SUCCEEDED(listEl->FindAllBuildCache(TreeScope_Children, itemCond, cache, &items)) && items) {
+                        int itemCount = 0;
+                        items->get_Length(&itemCount);
+                        const int scanMax = std::min(itemCount, 60);
+                        for (int ii = 0; ii < scanMax && !jumped; ++ii) {
+                            IUIAutomationElement* itEl = nullptr;
+                            if (FAILED(items->GetElement(ii, &itEl)) || !itEl) continue;
+
+                            BSTR iName = nullptr, iAid = nullptr, iCls = nullptr;
+                            itEl->get_CachedName(&iName);
+                            itEl->get_CachedAutomationId(&iAid);
+                            itEl->get_CachedClassName(&iCls);
+                            std::wstring sName = iName ? iName : L"";
+                            std::wstring sAid = iAid ? iAid : L"";
+                            std::wstring sCls = iCls ? iCls : L"";
+                            if (iName) SysFreeString(iName);
+                            if (iAid) SysFreeString(iAid);
+                            if (iCls) SysFreeString(iCls);
+
+                            if (sCls != L"mmui::ChatSessionCell" && !sAid.starts_with(L"session_item_")) {
+                                itEl->Release();
+                                continue;
+                            }
+
+                            const std::wstring rowKey = extractWeChatSessionKey(sAid, L"");
+                            const auto parsed = parseWeChat4SessionRow(sName, sAid);
+                            const std::wstring rowTitle = parsed ? parsed->title : L"";
+
+                            const bool matched =
+                                (!rowKey.empty() && toLowerAsciiAndWide(rowKey) == needleLow) ||
+                                (!sAid.empty() && toLowerAsciiAndWide(sAid) == needleLow) ||
+                                (!rowTitle.empty() && toLowerAsciiAndWide(rowTitle) == needleLow);
+                            if (!matched) {
+                                itEl->Release();
+                                continue;
+                            }
+
+                            SessionRowState rowState;
+                            rowState.found = true;
+
+                            VARIANT vSel{};
+                            VariantInit(&vSel);
+                            if (SUCCEEDED(itEl->GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId, &vSel))) {
+                                if (vSel.vt == VT_BOOL && vSel.boolVal == VARIANT_TRUE) {
+                                    rowState.isSelected = true;
+                                }
+                                VariantClear(&vSel);
+                            }
+
+                            IUIAutomationScrollItemPattern* scrollPat = nullptr;
+                            IUIAutomationSelectionItemPattern* selPat = nullptr;
+                            IUIAutomationInvokePattern* invPat = nullptr;
+                            if (SUCCEEDED(itEl->GetCurrentPatternAs(UIA_ScrollItemPatternId, IID_PPV_ARGS(&scrollPat))) && scrollPat) {
+                                rowState.supportsScrollItem = true;
+                            }
+                            if (SUCCEEDED(itEl->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_PPV_ARGS(&selPat))) && selPat) {
+                                rowState.supportsSelectionItem = true;
+                            }
+                            if (SUCCEEDED(itEl->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invPat))) && invPat) {
+                                rowState.supportsInvoke = true;
+                            }
+
+                            // 无论是否已选中，先滚动到可见区域
+                            if (scrollPat) {
+                                scrollPat->ScrollIntoView();
+                            }
+
+                            const auto action = planSessionRowJump(rowState);
+                            if (action == SessionJumpAction::ScrollOnlyAlreadySelected) {
+                                jumped = true;
+                            } else if (action == SessionJumpAction::ScrollAndSelect && selPat) {
+                                jumped = SUCCEEDED(selPat->Select());
+                            } else if (action == SessionJumpAction::ScrollAndInvoke && invPat) {
+                                jumped = SUCCEEDED(invPat->Invoke());
+                            }
+
+                            if (invPat) invPat->Release();
+                            if (selPat) selPat->Release();
+                            if (scrollPat) scrollPat->Release();
+                            itEl->Release();
+                        }
+                        items->Release();
+                    }
+                }
+                listEl->Release();
+            }
+            lists->Release();
+        }
+    }
+
+    if (cache) cache->Release();
+    if (itemCond) itemCond->Release();
+    if (listCond) listCond->Release();
+    root->Release();
+    return jumped;
 }
 
 } // namespace island::im::wechat4

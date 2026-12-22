@@ -1,5 +1,6 @@
 // DotIsle IM 消息聚合引擎与 Windows UIA 正文读取单元测试
 #include "im_aggregator.h"
+#include "wechat4_logic.h"
 
 #include <atomic>
 #include <chrono>
@@ -397,6 +398,427 @@ int main() {
         CHECK(rt.accepted, "toastTitle event accepted");
         auto conv = agg.findConversation(rt.conversationId);
         CHECK(conv.has_value() && conv->sender == L"架构评审群", "toastTitle stripped cleanly");
+    }
+
+    // 8. 微信 4.x UIA 会话智能过滤：免打扰/静音、@我 vs @所有人、折叠聊天、公众号/服务号与对抗边界
+    {
+        using namespace island::im::wechat4;
+
+        // 8a. 普通好友/非免打扰会话未读 -> 放行
+        {
+            auto s = parseWeChat4SessionRow(L"张三\n2条未读\n14:30\n今晚一起吃饭吗", L"session_item_wxid_zhangsan");
+            CHECK(s.has_value(), "normal friend row parsed");
+            CHECK(s->key == L"wxid_zhangsan" && s->unread == 2 && !s->muted && !s->folded && !s->officialAccount,
+                  "normal friend metadata accurate");
+            CHECK(shouldNotifyWeChatSession(*s), "normal friend unread allowed");
+        }
+
+        // 8b. 免打扰/静音群 + 普通未读 -> 拦截（覆盖中英文免打扰标记）
+        {
+            const wchar_t* mutedRows[] = {
+                L"研发大群\n消息免打扰\n5条未读\n15:01\n王五: 大家看下文档",
+                L"Design Group\nMuted\n3 unread\n15:02\nAlice: uploaded new mockups",
+                L"Ops Alert\nDo Not Disturb\n[4条] 15:03\nCPU normal",
+                L"闲聊群\n已静音\n1条未读\n15:04\n哈哈哈哈",
+            };
+            for (const wchar_t* raw : mutedRows) {
+                auto s = parseWeChat4SessionRow(raw, L"session_item_123456@chatroom");
+                CHECK(s.has_value() && s->muted, "muted group detected");
+                CHECK(!shouldNotifyWeChatSession(*s), "muted group normal unread blocked");
+            }
+        }
+
+        // 8c. 免打扰群 + 明确个人提及（@我 / 有人@我 / Mentioned you / @You）-> 放行
+        {
+            const wchar_t* mentionMeRows[] = {
+                L"项目核心群\n消息免打扰\n有人@我\n3条未读\n15:10\n李四: 请确认发布清单",
+                L"项目核心群\n消息免打扰\n15:11\n[有人@我] 李四: 看下线上日志",
+                L"Global Team\nMuted\nMentioned you\n15:12\nBob: please review PR",
+                L"Global Team\nDo Not Disturb\n15:13\n[Mentioned you] Bob: check build",
+                L"Global Team\nMuted\n15:14\n@You please confirm",
+                L"技术讨论群\n免打扰\n15:15\n张三: @我 帮看下这个接口",
+            };
+            for (const wchar_t* raw : mentionMeRows) {
+                auto s = parseWeChat4SessionRow(raw, L"session_item_core@chatroom");
+                CHECK(s.has_value() && s->muted && s->mention, "muted group personal mention parsed");
+                CHECK(shouldNotifyWeChatSession(*s), "muted group personal mention allowed");
+            }
+        }
+
+        // 8d. 免打扰群 + 全体成员提及（@所有人 / @All / @全体成员 / @everyone）-> 显式拦截
+        {
+            const wchar_t* mentionAllRows[] = {
+                L"全员通知群\n消息免打扰\n@所有人\n1条未读\n15:20\n行政: 周五下午团建",
+                L"全员通知群\n消息免打扰\n15:21\n[@所有人] 行政: 请填写问卷",
+                L"全员通知群\n消息免打扰\n2条未读\n15:22\nHR: @所有人 明日放假通知",
+                L"All Hands\nMuted\n@All\n15:23\nManager: quarterly update",
+                L"All Hands\nDo Not Disturb\n15:24\n[@All] Manager: office closed",
+                L"All Hands\nMuted\n15:25\nBob: @everyone please read",
+                L"部门群\n静音\n15:26\n[@全体成员] 明天开周会",
+            };
+            for (const wchar_t* raw : mentionAllRows) {
+                auto s = parseWeChat4SessionRow(raw, L"session_item_allhands@chatroom");
+                CHECK(s.has_value() && s->muted && s->mentionAll && !s->mention,
+                      "muted group @all parsed without personal mention");
+                CHECK(!shouldNotifyWeChatSession(*s), "muted group @all explicitly blocked");
+            }
+        }
+
+        // 8e. 词边界与对抗边界：@alice/@youtube/@我们、正文含“免打扰”、自发消息、空/单行
+        {
+            auto s1 = parseWeChat4SessionRow(L"静音测试群\n消息免打扰\n2条未读\n16:00\nBob: @youtube @alice @我们 看看这个",
+                                             L"session_item_edge@chatroom");
+            CHECK(s1.has_value() && s1->muted && !s1->mention && !s1->mentionAll,
+                  "word boundary prevents @youtube/@alice/@我们 false match");
+            CHECK(!shouldNotifyWeChatSession(*s1), "edge muted group blocked");
+
+            // 正常好友正文里提到“免打扰”不应误判为免打扰会话
+            auto s2 = parseWeChat4SessionRow(L"王小明\n1条未读\n16:01\n我刚开了消息免打扰", L"session_item_wxid_xiaoming");
+            CHECK(s2.has_value() && !s2->muted && shouldNotifyWeChatSession(*s2),
+                  "normal friend mentioning muted keyword in body is NOT falsely muted");
+
+            // 自发消息必须拦截
+            auto s3 = parseWeChat4SessionRow(L"张三\n1条未读\n16:02\n我: 好的收到", L"session_item_wxid_zhangsan");
+            CHECK(s3.has_value() && s3->selfSent && !shouldNotifyWeChatSession(*s3), "self-sent Chinese message blocked");
+            auto s4 = parseWeChat4SessionRow(L"Alice\n1 unread\n16:03\nYou: got it", L"session_item_wxid_alice");
+            CHECK(s4.has_value() && s4->selfSent && !shouldNotifyWeChatSession(*s4), "self-sent English message blocked");
+
+            // 单行/无正文
+            CHECK(!parseWeChat4SessionRow(L"仅标题无正文", L"session_item_wxid_x").has_value(),
+                  "single-line row rejected");
+        }
+
+        // 8f. 折叠的聊天过滤：按免打扰处理（普通未读与 @所有人 静默，仅明确 @我 放行）
+        {
+            auto foldNormal = parseWeChat4SessionRow(L"折叠的聊天\n3条未读\n16:10\n某群: 闲聊消息", L"session_item_foldgroup");
+            CHECK(foldNormal.has_value() && foldNormal->folded && foldNormal->muted, "folded chat detected");
+            CHECK(!shouldNotifyWeChatSession(*foldNormal), "folded chat normal unread silenced");
+
+            auto foldAll = parseWeChat4SessionRow(L"折叠的聊天\n1条未读\n16:11\n[@所有人] 群公告", L"session_item_foldgroup");
+            CHECK(foldAll.has_value() && foldAll->folded && foldAll->mentionAll && !foldAll->mention,
+                  "folded chat @all detected");
+            CHECK(!shouldNotifyWeChatSession(*foldAll), "folded chat @all silenced");
+
+            auto foldMentionMe = parseWeChat4SessionRow(L"折叠的聊天\n1条未读\n16:12\n[有人@我] 李四: 紧急处理",
+                                                        L"session_item_foldgroup");
+            CHECK(foldMentionMe.has_value() && foldMentionMe->folded && foldMentionMe->mention,
+                  "folded chat personal @me detected");
+            CHECK(shouldNotifyWeChatSession(*foldMentionMe), "folded chat explicit @me allowed");
+
+            // 仅通过 AutomationId 识别 foldgroup
+            auto foldById = parseWeChat4SessionRow(L"Folded Chats\n2 unread\n16:13\nGroup: hello",
+                                                   L"session_item_foldgroup_main");
+            CHECK(foldById.has_value() && foldById->folded && !shouldNotifyWeChatSession(*foldById),
+                  "folded chat detected by AutomationId and silenced");
+        }
+
+        // 8g. 公众号 / 服务号 / 官方通知过滤（AutomationId 前缀/标识 + 兜底会话名 + 非误杀校验）
+        {
+            const wchar_t* officialIds[] = {
+                L"session_item_gh_1234567890ab",
+                L"gh_ABCDEF999",
+                L"session_item_brandsessionholder",
+                L"session_item_brandservicesessionholder",
+                L"session_item_notifymessage",
+                L"session_item_officialaccounts",
+            };
+            for (const wchar_t* aid : officialIds) {
+                auto s = parseWeChat4SessionRow(L"某资讯号\n1条未读\n16:20\n[有人@我] 推送文章标题", aid);
+                CHECK(s.has_value() && s->officialAccount, "official account detected by AutomationId");
+                CHECK(!shouldNotifyWeChatSession(*s), "official account blocked even with unread/mention");
+            }
+
+            const wchar_t* officialNames[] = {
+                L"公众号", L"订阅号", L"服务号", L"服务通知",
+                L"微信支付", L"微信运动", L"微信团队", L"腾讯新闻",
+            };
+            for (const wchar_t* name : officialNames) {
+                std::wstring raw = std::wstring(name) + L"\n2条未读\n16:25\n您有一笔新动态";
+                auto s = parseWeChat4SessionRow(raw, L"session_item_unknown_id");
+                CHECK(s.has_value() && s->officialAccount, "official account detected by fallback title");
+                CHECK(!shouldNotifyWeChatSession(*s), "official account fallback title blocked");
+            }
+
+            // 正常好友 wxid 含 "_gh_" 但非 gh_ 前缀，且正文提及“公众号”，不应误杀
+            auto friendRow = parseWeChat4SessionRow(L"陈七\n1条未读\n16:26\n公众号那篇文章写得不错",
+                                                    L"session_item_wxid_gh_friend");
+            CHECK(friendRow.has_value() && !friendRow->officialAccount && shouldNotifyWeChatSession(*friendRow),
+                  "normal friend with _gh_ in wxid and official keyword in body not falsely filtered");
+        }
+    }
+
+    // 9. 闪烁事件（HSHELL_FLASH）+ UIA 交叉验证状态机与 ImAggregator 端到端集成
+    {
+        using namespace island::im::wechat4;
+
+        auto makeDigest = [](const wchar_t* raw, const wchar_t* aid) {
+            auto p = parseWeChat4SessionRow(raw, aid);
+            CHECK(p.has_value(), "test fixture row must parse");
+            return SessionDigest::fromParsed(*p);
+        };
+
+        // 9a. 仅免打扰群 / 折叠聊天 / 公众号发生变化 -> 立即抑制误报闪烁，不空等重试
+        {
+            FlashCrossValidator validator(4, 80);
+            WeChatSessionSnapshot base;
+            base.available = true;
+            base.sessions.push_back(makeDigest(L"好友甲\n10:00\n早安", L"session_item_wxid_a"));
+            base.sessions.push_back(makeDigest(L"摸鱼群\n消息免打扰\n1条未读\n10:01\n路人: 1", L"session_item_mute@chatroom"));
+            base.sessions.push_back(makeDigest(L"微信支付\n10:02\n昨天的账单", L"session_item_gh_wxpay"));
+            validator.seedBaseline(base);
+
+            int probeCalls = 0;
+            int sleepCalls = 0;
+            WeChatSessionSnapshot mutedChanged = base;
+            mutedChanged.sessions[1] = makeDigest(L"摸鱼群\n消息免打扰\n2条未读\n10:05\n[@所有人] 路人: 2", L"session_item_mute@chatroom");
+            mutedChanged.sessions[2] = makeDigest(L"微信支付\n1条未读\n10:05\n扣款通知", L"session_item_gh_wxpay");
+
+            auto eval = validator.validateFlash(
+                [&](int) {
+                    ++probeCalls;
+                    return mutedChanged;
+                },
+                [&](int) { ++sleepCalls; });
+            CHECK(eval.verdict == FlashVerdict::SuppressNoise && eval.suppressedNoiseDetected,
+                  "muted + official account flash suppressed immediately");
+            CHECK(probeCalls == 1 && sleepCalls == 0, "positive noise proof skips unnecessary retries");
+        }
+
+        // 9b. 有界重试等待：前 2 次快照未更新，第 3 次出现有效好友新消息 -> 放行并返回真实消息
+        {
+            FlashCrossValidator validator(4, 60);
+            WeChatSessionSnapshot base;
+            base.available = true;
+            base.sessions.push_back(makeDigest(L"好友甲\n10:00\n旧消息", L"session_item_wxid_a"));
+            validator.seedBaseline(base);
+
+            WeChatSessionSnapshot updated = base;
+            updated.sessions[0] = makeDigest(L"好友甲\n1条未读\n10:06\n刚发的新消息", L"session_item_wxid_a");
+
+            int probeCalls = 0;
+            int totalSleepMs = 0;
+            auto eval = validator.validateFlash(
+                [&](int attempt) {
+                    ++probeCalls;
+                    return (attempt < 2) ? base : updated;
+                },
+                [&](int ms) { totalSleepMs += ms; });
+            CHECK(eval.verdict == FlashVerdict::NotifyWithUia && eval.matchedSession.has_value(),
+                  "delayed UIA update caught within bounded retries");
+            CHECK(eval.matchedSession->title == L"好友甲" && eval.matchedSession->body == L"刚发的新消息",
+                  "real sender and body extracted after retry");
+            CHECK(probeCalls == 3 && totalSleepMs == 120, "bounded retry count and sleep duration exact");
+        }
+
+        // 9c. UIA 持续不可用 -> 重试至上限后诚实回退 FallbackUiaUnavailable（绝不伪造）
+        {
+            FlashCrossValidator validator(3, 50);
+            int probeCalls = 0;
+            int sleepCalls = 0;
+            auto eval = validator.validateFlash(
+                [&](int) {
+                    ++probeCalls;
+                    return WeChatSessionSnapshot{false, {}};
+                },
+                [&](int) { ++sleepCalls; });
+            CHECK(eval.verdict == FlashVerdict::FallbackUiaUnavailable && !eval.matchedSession.has_value(),
+                  "UIA unavailable falls back honestly without fabrication");
+            CHECK(probeCalls == 3 && sleepCalls == 2, "UIA unavailable bounded attempts respected");
+        }
+
+        // 9d. 首次无基线场景：仅免打扰未读 -> SuppressNoise；免打扰 @我 -> NotifyWithUia
+        {
+            FlashCrossValidator v1(2, 10);
+            WeChatSessionSnapshot onlyFolded;
+            onlyFolded.available = true;
+            onlyFolded.sessions.push_back(makeDigest(L"折叠的聊天\n5条未读\n11:00\n闲聊", L"session_item_foldgroup"));
+            auto e1 = v1.validateFlash([&](int) { return onlyFolded; }, [&](int) {});
+            CHECK(e1.verdict == FlashVerdict::SuppressNoise && e1.suppressedNoiseDetected,
+                  "no-baseline folded-only unread suppressed");
+
+            FlashCrossValidator v2(2, 10);
+            WeChatSessionSnapshot mutedAtMe;
+            mutedAtMe.available = true;
+            mutedAtMe.sessions.push_back(
+                makeDigest(L"研发群\n消息免打扰\n1条未读\n11:01\n[有人@我] 架构师: 请看评审意见", L"session_item_dev@chatroom"));
+            auto e2 = v2.validateFlash([&](int) { return mutedAtMe; }, [&](int) {});
+            CHECK(e2.verdict == FlashVerdict::NotifyWithUia && e2.matchedSession.has_value() &&
+                      e2.matchedSession->mention,
+                  "no-baseline muted @me allowed");
+        }
+
+        // 9e. ImAggregator 端到端异步闪烁交叉验证（抑制 / 放行 / UIA 不可用回退）
+        {
+            std::atomic<int> mode{0}; // 0=suppress, 1=valid, 2=unavailable
+            ImAggregator agg([&](const UiaProbeRequest&) -> UiaProbeResult {
+                UiaProbeResult r;
+                int m = mode.load();
+                if (m == 0) {
+                    r.status = UiaStatus::Empty;
+                    r.suppressed = true;
+                    r.hasVerifiedBody = false;
+                    r.reason = L"仅免打扰会话变化，已抑制误报闪烁提醒";
+                } else if (m == 1) {
+                    r.status = UiaStatus::Ok;
+                    r.hasVerifiedBody = true;
+                    r.sender = L"李四";
+                    r.body = L"合同已经发到你邮箱";
+                    r.sessionKey = L"wxid_lisi";
+                } else {
+                    r.status = UiaStatus::Unavailable;
+                    r.hasVerifiedBody = false;
+                    r.suppressed = false;
+                }
+                return r;
+            });
+            ImConfig cfg;
+            cfg.enabled = true;
+            cfg.wechat = true;
+            cfg.uiaReadBody = true;
+            cfg.uiaThrottleMs = 200;
+            agg.configure(cfg);
+
+            auto waitPoll = [&](std::vector<std::wstring>& out) {
+                for (int i = 0; i < 60; ++i) {
+                    auto u = agg.pollUiaUpdates();
+                    if (!u.empty()) {
+                        out = std::move(u);
+                        return true;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                return false;
+            };
+
+            // 场景 A：闪烁被 UIA 判定为免打扰/公众号误报 -> 延迟不弹窗，随后彻底抑制并清理占位会话
+            mode.store(0);
+            ImRawEvent flashA;
+            flashA.platform = ImPlatform::WeChat;
+            flashA.appId = L"Weixin.exe";
+            flashA.windowTitle = L"微信";
+            flashA.timestampMs = 1766201000000LL;
+            flashA.windowHandle = 0x5001;
+            auto ingA = agg.ingest(flashA);
+            CHECK(ingA.accepted && !ingA.shouldPopup && ingA.shouldProbeUia,
+                  "WeChat flash with UIA enabled defers immediate popup");
+            CHECK(agg.requestUiaProbeAsync(ingA.conversationId, 20000), "flash A probe enqueued");
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            auto updA = agg.pollUiaUpdates();
+            CHECK(updA.empty(), "suppressed WeChat flash emits no popup update");
+            CHECK(!agg.findConversation(ingA.conversationId).has_value() && agg.snapshot().totalUnread == 0,
+                  "suppressed placeholder conversation removed cleanly");
+
+            // 场景 B：闪烁经 UIA 交叉验证确认为有效新消息 -> 弹出真实发送者、正文与 sessionKey
+            mode.store(1);
+            ImRawEvent flashB = flashA;
+            flashB.timestampMs = 1766201005000LL;
+            auto ingB = agg.ingest(flashB);
+            CHECK(ingB.accepted && !ingB.shouldPopup && ingB.shouldProbeUia, "flash B deferred for UIA");
+            CHECK(agg.requestUiaProbeAsync(ingB.conversationId, 21000), "flash B probe enqueued");
+            std::vector<std::wstring> updB;
+            CHECK(waitPoll(updB) && updB.size() == 1 && updB[0] == ingB.conversationId,
+                  "verified WeChat flash emits popup update");
+            auto convB = agg.findConversation(ingB.conversationId);
+            CHECK(convB.has_value() && convB->sender == L"李四" && convB->body == L"合同已经发到你邮箱" &&
+                      convB->sessionKey == L"wxid_lisi" && convB->bodySource == BodySource::Uia,
+                  "verified WeChat flash stores real sender, body, and sessionKey");
+            agg.dismissAll();
+
+            // 场景 C：UIA 不可用 -> 诚实触发回退提醒，且绝不伪造正文
+            mode.store(2);
+            ImRawEvent flashC = flashA;
+            flashC.timestampMs = 1766201010000LL;
+            auto ingC = agg.ingest(flashC);
+            CHECK(ingC.accepted && !ingC.shouldPopup && ingC.shouldProbeUia, "flash C deferred for UIA");
+            CHECK(agg.requestUiaProbeAsync(ingC.conversationId, 22000), "flash C probe enqueued");
+            std::vector<std::wstring> updC;
+            CHECK(waitPoll(updC) && updC.size() == 1 && updC[0] == ingC.conversationId,
+                  "UIA unavailable triggers honest fallback reminder");
+            auto convC = agg.findConversation(ingC.conversationId);
+            CHECK(convC.has_value() && convC->body.empty() && convC->bodySource == BodySource::None &&
+                      convC->uiaStatus == UiaStatus::Unavailable,
+                  "UIA unavailable keeps body strictly empty (zero fabrication)");
+
+            agg.stopWorker();
+        }
+    }
+
+    // 10. 安全微信窗口唤起（注册表 weixin:// 协议校验 + 唤起策略）与 UIA session_item_* 跳转策略
+    {
+        using namespace island::im::wechat4;
+
+        // 10a. weixin:// 协议命令合法用例
+        {
+            auto v1 = validateWeixinProtocolCommand(L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\" \"%1\"");
+            CHECK(v1.valid && v1.executablePath == L"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+                  "valid quoted Weixin.exe protocol command");
+
+            auto v2 = validateWeixinProtocolCommand(L"\"D:\\Apps\\Tencent\\WeChat\\WeChat.exe\" \"%1\"");
+            CHECK(v2.valid && v2.executablePath == L"D:\\Apps\\Tencent\\WeChat\\WeChat.exe",
+                  "valid quoted WeChat.exe protocol command");
+
+            auto v3 = validateWeixinProtocolCommand(L"C:\\Tencent\\Weixin\\weixin.exe %1");
+            CHECK(v3.valid && v3.executablePath == L"C:\\Tencent\\Weixin\\weixin.exe",
+                  "valid unquoted lowercase weixin.exe protocol command");
+        }
+
+        // 10b. weixin:// 协议命令对抗/劫持负向用例
+        {
+            const wchar_t* badCommands[] = {
+                L"",
+                L"   ",
+                L"\"C:\\Windows\\System32\\cmd.exe\" /c calc.exe",
+                L"\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -enc AAAA",
+                L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\" \"%1\" & calc.exe",
+                L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\" | whoami",
+                L"\"C:\\Program Files\\Tencent\\..\\Weixin\\Weixin.exe\" \"%1\"",
+                L"Weixin.exe \"%1\"",
+                L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+                L"\"C:\\Program Files\\Tencent\\Weixin\\Weixin.exe\"\n\"%1\"",
+            };
+            for (const wchar_t* cmd : badCommands) {
+                auto v = validateWeixinProtocolCommand(cmd);
+                CHECK(!v.valid && !v.reason.empty(), "malicious or invalid weixin:// command rejected");
+            }
+            std::wstring overlong(1200, L'A');
+            CHECK(!validateWeixinProtocolCommand(overlong).valid, "overlong weixin:// command rejected");
+        }
+
+        // 10c. 微信主窗口安全唤起策略
+        {
+            CHECK(planWeChatWindowActivation({true, true, false, false, false}) ==
+                      WeChatActivationAction::ForegroundOnly,
+                  "visible non-minimized window -> ForegroundOnly");
+            CHECK(planWeChatWindowActivation({true, true, true, false, false}) ==
+                      WeChatActivationAction::RestoreAndForeground,
+                  "visible minimized window -> RestoreAndForeground");
+            CHECK(planWeChatWindowActivation({true, false, false, false, true}) ==
+                      WeChatActivationAction::InvokeWeixinProtocol,
+                  "hidden Qt window + valid protocol -> InvokeWeixinProtocol (never ShowWindow)");
+            CHECK(planWeChatWindowActivation({true, false, false, false, false}) ==
+                      WeChatActivationAction::CannotActivate,
+                  "hidden Qt window + invalid/missing protocol -> CannotActivate (never spawn Weixin.exe)");
+            CHECK(planWeChatWindowActivation({false, false, false, false, true}) ==
+                      WeChatActivationAction::InvokeWeixinProtocol,
+                  "no visible window + valid protocol -> InvokeWeixinProtocol");
+            CHECK(planWeChatWindowActivation({true, true, false, true, true}) ==
+                      WeChatActivationAction::CannotActivate,
+                  "hung window -> CannotActivate");
+        }
+
+        // 10d. UIA session_item_* 跳转与已选中行不重复切换判定
+        {
+            CHECK(planSessionRowJump({false, false, true, true, true}) == SessionJumpAction::NotFound,
+                  "missing session row -> NotFound");
+            CHECK(planSessionRowJump({true, true, true, true, true}) == SessionJumpAction::ScrollOnlyAlreadySelected,
+                  "already selected session row -> ScrollOnlyAlreadySelected (avoid re-click)");
+            CHECK(planSessionRowJump({true, false, true, true, true}) == SessionJumpAction::ScrollAndSelect,
+                  "unselected row with SelectionItem -> ScrollAndSelect");
+            CHECK(planSessionRowJump({true, false, true, false, true}) == SessionJumpAction::ScrollAndInvoke,
+                  "unselected row with Invoke fallback -> ScrollAndInvoke");
+            CHECK(planSessionRowJump({true, false, true, false, false}) == SessionJumpAction::NoSupportedPattern,
+                  "unselected row with no pattern -> NoSupportedPattern");
+        }
     }
 
     if (g_failures > 0) {
