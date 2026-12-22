@@ -108,6 +108,12 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 			}
 			state.previews[key] = result
 		})
+	}, func(any) {
+		state.pending = false
+		if state.previews == nil {
+			state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
+		}
+		state.previews[key] = widgetPreviewResult{at: time.Now()}
 	})
 	return example
 }
