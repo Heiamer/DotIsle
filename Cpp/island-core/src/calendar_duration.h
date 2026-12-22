@@ -46,7 +46,8 @@ constexpr std::string_view trimAsciiView(std::string_view input) noexcept {
 
 /// 按 RFC 5545 dur-value 文法解析 ICS DURATION 值（纯 C++23、无 Win32 依赖、零堆分配）：
 /// - 周（dur-week: 1*DIGIT "W"）与日/时间互斥，不得组合 P1W1D / P1WT1H；
-/// - 时间部分（dur-time）严格按 H -> M -> S 单调递增且每个单位至多出现一次；
+/// - 时间部分（dur-time）严格按 RFC 5545 嵌套文法（dur-hour = 1*DIGIT "H" [dur-minute]，
+///   dur-minute = 1*DIGIT "M" [dur-second]），有 H 无 M 时禁止直接跟 S（如拒绝 PT1H30S，接受 PT1H0M30S）；
 /// - 支持任意前导零（在 DoS 长度上限内），并在乘法与累加前严格检查边界；
 /// - 任何非法或越界输入均返回 false 且不修改 outSec。
 inline bool parseIcsDuration(std::string_view raw, int64_t& outSec) noexcept {
@@ -173,7 +174,9 @@ inline bool parseIcsDuration(std::string_view raw, int64_t& outSec) noexcept {
         } else {
             return false;
         }
-        if (rank <= lastTimeRank) {
+        if (lastTimeRank != 0 && rank != lastTimeRank + 1) {
+            // RFC 5545: dur-hour = 1*DIGIT "H" [dur-minute], dur-minute = 1*DIGIT "M" [dur-second]
+            // 禁止乱序、重复以及有 H 无 M 时直接跳到 S（如 PT1H30S / P1DT2H3S）。
             return false;
         }
         lastTimeRank = rank;
