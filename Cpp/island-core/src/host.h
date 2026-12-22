@@ -32,6 +32,7 @@ struct Settings {
     static constexpr UINT shelfDragStart = WM_APP+57;
     std::atomic<std::shared_ptr<const std::vector<std::wstring>>> pendingShelfDrag;
     std::atomic<bool> clipboardEnabled{false};
+    std::atomic<bool> fileShelfEnabled{true};
     struct QuickReply {
         unsigned request{};
         std::wstring token,message;

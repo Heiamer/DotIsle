@@ -510,25 +510,33 @@ struct Host {
     HWINEVENTHOOK dragShowHook = nullptr;
     static inline Host* g_activeHost = nullptr;
 
+    static bool isExplorerDragWindow(HWND hwnd) {
+        if (!hwnd) return false;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (!pid) return false;
+        Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+        if (!proc.value) return false;
+        wchar_t path[MAX_PATH]{};
+        DWORD len = ARRAYSIZE(path);
+        if (!QueryFullProcessImageNameW(proc.value, 0, path, &len) || len == 0) return false;
+        std::wstring_view sv(path, len);
+        auto slash = sv.find_last_of(L"\\/");
+        auto base = slash == std::wstring_view::npos ? sv : sv.substr(slash + 1);
+        return _wcsicmp(std::wstring(base).c_str(), L"explorer.exe") == 0;
+    }
+
     void onGlobalFileDragChanged(bool active) {
         if (settings.locked || closing || !window) return;
         if (active) {
-            if (sysDragActive) return;
+            if (!settings.fileShelfEnabled.load(std::memory_order_relaxed)) return;
+            // 仅记录系统资源管理器正在进行文件拖拽，绝不在任意位置立刻弹出/展开灵动岛；
+            // 只有当用户主动将文件拖至顶部居中热区并由 IDropTarget::DragEnter 校验为真实文件(CF_HDROP)时才展开暂存架。
             sysDragActive = true;
-            frame.shelfDragHover = true;
-            frame.hiddenStrip = false;
-            hiddenMini = false;
-            settings.tier = 2;
-            opening = true;
-            activity = Clock::now();
-            ShowWindow(window, SW_SHOWNOACTIVATE);
-            settings.send(L"shelfDragHover", L"1");
-            SetEvent(settings.wake.value);
-            dirty = true;
         } else {
             if (!sysDragActive) return;
             sysDragActive = false;
-            if (!shelfDropTargetHover) {
+            if (!shelfDropTargetHover && frame.shelfDragHover) {
                 frame.shelfDragHover = false;
                 settings.send(L"shelfDragHover", L"0");
                 if (frame.activity && frame.activity->shelfTiles.empty()) {
@@ -547,7 +555,9 @@ struct Host {
         if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) <= 0) return;
         if (wcscmp(cls, L"SysDragImage") != 0) return;
         if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_CREATE) {
-            g_activeHost->onGlobalFileDragChanged(true);
+            if (isExplorerDragWindow(hwnd)) {
+                g_activeHost->onGlobalFileDragChanged(true);
+            }
         } else if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY) {
             g_activeHost->onGlobalFileDragChanged(false);
         }
@@ -616,12 +626,14 @@ struct Host {
             if (window) ShowWindow(window, SW_HIDE);
             bottom.clear();
             taskbar.clear();
+            sideDock.clear();
+            secondaryIslands.clearAll();
             if (icon.hWnd) { Shell_NotifyIconW(NIM_DELETE, &icon); icon.hWnd = nullptr; }
             wchar_t exe[32768]{};
             if (GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe)) > 0) {
                 STARTUPINFOW si{sizeof(si)};
                 PROCESS_INFORMATION pi{};
-                std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+                std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --wait-pid " + std::to_wstring(GetCurrentProcessId());
                 if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
                     CloseHandle(pi.hThread);
                     CloseHandle(pi.hProcess);
@@ -1472,10 +1484,11 @@ struct Host {
             },
             [this, aliveGuard](bool entering) {
                 if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
+                if (entering && !settings.fileShelfEnabled.load(std::memory_order_relaxed)) return;
                 shelfDropTargetHover = entering;
-                frame.shelfDragHover = entering || sysDragActive;
+                frame.shelfDragHover = entering;
                 if (entering) {
-                    // 无论灵动岛在什么状态，拖入文件立刻取消隐藏并展开示意投放
+                    // 仅当真正拖入本地文件(CF_HDROP)悬停至灵动岛时才取消隐藏并展开示意投放
                     frame.hiddenStrip = false;
                     hiddenMini = false;
                     settings.tier = 2;
@@ -1483,7 +1496,7 @@ struct Host {
                     activity = Clock::now();
                     ShowWindow(window, SW_SHOWNOACTIVATE);
                     settings.send(L"shelfDragHover", L"1");
-                } else if (!sysDragActive) {
+                } else {
                     settings.send(L"shelfDragHover", L"0");
                     if (frame.activity && frame.activity->shelfTiles.empty()) {
                         settings.tier = 0;
@@ -2028,16 +2041,19 @@ struct Host {
                 sideDock.clear();
             }
 
-            // 任意状态拖入文件靠近顶部中央时提前显现主岛承接 IDropTarget::DragEnter
+            // 仅当开启文件暂存架且资源管理器正在拖文件至顶部居中极窄热区时才提前显现主岛承接 IDropTarget::DragEnter，
+            // 避免拖动浏览器标签/窗口标题栏/选中文本等无关操作误弹出灵动岛。
             bool externalTopDrag = false;
-            if (!settings.locked && !dragging && GetCapture() != window && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
+            if (!settings.locked && !dragging && GetCapture() != window &&
+                settings.fileShelfEnabled.load(std::memory_order_relaxed) &&
+                sysDragActive && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
                     MONITORINFO mi{sizeof(mi)};
                     if (GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST), &mi)) {
-                        const int mw = mi.rcMonitor.right - mi.rcMonitor.left;
-                        if (cur.y >= mi.rcMonitor.top && cur.y <= mi.rcMonitor.top + 64 &&
-                            cur.x >= mi.rcMonitor.left + mw / 5 && cur.x <= mi.rcMonitor.right - mw / 5) {
+                        const int centerX = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+                        if (cur.y >= mi.rcMonitor.top && cur.y <= mi.rcMonitor.top + 20 &&
+                            std::abs(cur.x - centerX) <= 140) {
                             externalTopDrag = true;
                         }
                     }
