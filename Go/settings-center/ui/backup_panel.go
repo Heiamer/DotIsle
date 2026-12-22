@@ -299,6 +299,12 @@ func (a *App) prepareImportBackupFromPath(srcPath string) {
 				a.backup.busy = false
 				a.applyImportInspectionResult(srcPath, preview, err)
 			})
+		}, func(any) {
+			a.backup.busy = false
+			a.backup.statusError = true
+			a.backup.statusText = "校验备份文件时发生内部异常，请重试"
+			a.backup.statusDetail = ""
+			a.pushToast(a.backup.statusText)
 		})
 		return
 	}
@@ -312,7 +318,7 @@ func (a *App) runBackupIPC(cmd string, payload map[string]any, onDone func(reply
 		a.onCommand(cmd, payload)
 		return
 	}
-	if !a.Connected || a.Win == nil {
+	if !a.Connected || (a.Win == nil && a.onAsyncRequest == nil) {
 		a.backup.statusError = true
 		a.backup.statusText = "当前未连接到点屿核心进程，无法执行备份操作"
 		a.backup.statusDetail = ""
@@ -323,12 +329,18 @@ func (a *App) runBackupIPC(cmd string, payload map[string]any, onDone func(reply
 	a.backup.busy = true
 	a.Refresh()
 	a.startAsync(func() {
-		reply, err := island.Request(cmd, payload)
+		reply, err := a.requestIslandAsync(cmd, payload)
 		a.applyAsync(func() {
 			a.backup.busy = false
 			onDone(reply, err)
 			a.Refresh()
 		})
+	}, func(any) {
+		a.backup.busy = false
+		a.backup.statusError = true
+		a.backup.statusText = "备份操作发生内部异常，请重试"
+		a.backup.statusDetail = ""
+		a.pushToast(a.backup.statusText)
 	})
 }
 
