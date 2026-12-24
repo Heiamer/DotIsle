@@ -507,6 +507,9 @@ func TestQuotaLocalToggleMixedVersionFallback(t *testing.T) {
 		},
 	}
 	toggles := quotaLocalToggleList(legacyState)
+	if len(toggles) != 2 {
+		t.Fatalf("legacy catalog with only codex and cursor must yield exactly 2 toggles, got %d: %+v", len(toggles), toggles)
+	}
 	found := map[string]bool{}
 	for _, cap := range toggles {
 		found[cap.ID] = true
@@ -539,7 +542,81 @@ func TestQuotaLocalToggleMixedVersionFallback(t *testing.T) {
 			t.Fatal("catalog-declined cursor must stay out of the local toggle list")
 		}
 	}
+	if got := quotaLocalToggleList(declinedState); len(got) != 1 || got[0].ID != "codex" {
+		t.Fatalf("explicit supportsLocalToggle=false must not be backfilled, got %+v", got)
+	}
 	if key, supported := quotaIslandSettingKeyFromState60(declinedState, "cursor"); supported || key != "" {
 		t.Fatalf("catalog-declined cursor key = (%q, %v), want empty unsupported", key, supported)
+	}
+	// 显式 false 即使出现在 mode=local 且缺 localSettingKey 的条目上，也不得补齐设置键。
+	explicitFalseLocal := map[string]any{
+		"catalog": []any{
+			map[string]any{"id": "cursor", "name": "Cursor", "mode": "local", "supportsLocalToggle": false},
+		},
+	}
+	if key, supported := quotaIslandSettingKeyFromState60(explicitFalseLocal, "cursor"); supported || key != "" {
+		t.Fatalf("explicit false on local-mode cursor must not fall back to setting key, got (%q, %v)", key, supported)
+	}
+
+	// 字段值为 null（Go nil）或非 bool 时按缺字段处理：本机来源可补齐，目录未列出的来源仍不复活。
+	nullOrNonBoolState := map[string]any{
+		"catalog": []any{
+			map[string]any{"id": "codex", "name": "Codex", "mode": "local", "supportsLocalToggle": true, "localSettingKey": "codex"},
+			map[string]any{"id": "cursor", "name": "Cursor", "mode": "profile", "supportsLocalToggle": nil},
+			map[string]any{"id": "antigravity", "name": "Antigravity", "mode": "profile", "supportsLocalToggle": "yes"},
+		},
+	}
+	nullToggles := quotaLocalToggleList(nullOrNonBoolState)
+	if len(nullToggles) != 3 {
+		t.Fatalf("null/non-bool supportsLocalToggle on local legacy entries should backfill without resurrecting absent defaults, got %+v", nullToggles)
+	}
+	nullFound := map[string]bool{}
+	for _, cap := range nullToggles {
+		nullFound[cap.ID] = true
+	}
+	if !nullFound["codex"] || !nullFound["cursor"] || !nullFound["antigravity"] || nullFound["claude"] {
+		t.Fatalf("unexpected backfill set for null/non-bool fields: %+v", nullToggles)
+	}
+	if key, supported := quotaIslandSettingKeyFromState60(nullOrNonBoolState, "cursor"); !supported || key != "cursor" {
+		t.Fatalf("null supportsLocalToggle cursor key = (%q, %v), want (cursor, true)", key, supported)
+	}
+
+	// 新内核目录若只声明非本机来源，必须尊重为空列表，不得回退成 4 个默认本机开关。
+	nonLocalState := map[string]any{
+		"catalog": []any{
+			map[string]any{
+				"id": "deepseek", "name": "DeepSeek", "mode": "key",
+				"authKind": "token", "requiresDpapi": true, "supportsLocalToggle": false,
+				"localSettingKey": "", "samplerImplemented": true,
+			},
+		},
+	}
+	if toggles := quotaLocalToggleList(nonLocalState); len(toggles) != 0 {
+		t.Fatalf("catalog with no local providers must not resurrect defaults: %+v", toggles)
+	}
+
+	// 新内核目录未列出的本机来源也不能被补回来。
+	codexOnlyState := map[string]any{
+		"catalog": []any{
+			map[string]any{
+				"id": "codex", "name": "Codex", "mode": "local", "suggestedAgent": "codex",
+				"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+				"localSettingKey": "codex", "samplerImplemented": true,
+			},
+		},
+	}
+	only := quotaLocalToggleList(codexOnlyState)
+	if len(only) != 1 || only[0].ID != "codex" {
+		t.Fatalf("absent local providers must not be resurrected: %+v", only)
+	}
+
+	// 旧内核目录若只含非本机来源，也不得回退成 4 个默认本机开关。
+	legacyNonLocal := map[string]any{
+		"catalog": []any{
+			map[string]any{"id": "deepseek", "name": "DeepSeek", "mode": "key"},
+		},
+	}
+	if toggles := quotaLocalToggleList(legacyNonLocal); len(toggles) != 0 {
+		t.Fatalf("legacy catalog with no local providers must stay empty: %+v", toggles)
 	}
 }

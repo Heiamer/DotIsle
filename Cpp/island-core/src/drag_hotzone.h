@@ -137,6 +137,7 @@ struct ExternalTopDragInput {
     unsigned hostMonitorDpi = 96;
     bool sysDragActive = false;
     bool sysDragImageWindowPresent = false;
+    bool floating = false;
 };
 
 struct ExternalTopDragResult {
@@ -178,14 +179,22 @@ inline TopHotzoneGeometry computeTopHotzone(const ExternalTopDragInput& in) noex
     const int halfW = static_cast<int>(std::lround(kTopHotzoneHalfWidthDip * sc));
     const int zoneH = static_cast<int>(std::lround(kTopHotzoneHeightDip * sc));
 
-    // 热区 Y 带以岛窗口实际顶边为基准：顶部任务栏场景下窗口顶边在 monitor.top 之下，
-    // 用 monitor.top 会让光标在窗口上方的空带触发 ready 却永远等不到 DragEnter。
-    int bandTop = in.hostMonitorRect.top;
-    if (in.hasWindowRect && in.windowRect.valid()) {
-        bandTop = in.windowRect.top;
-    } else if (in.hostWorkArea.valid()) {
-        bandTop = in.hostWorkArea.top;
+    // 热区 Y 带锚定规则（须与主窗口展开 HRGN 及 OLE WindowFromPoint 命中区域重叠）：
+    // - 非浮动（Top / 顶部任务栏 / Side 主窗口）：Side 主窗口本身由 Host::position() 放在工作区顶部附近，
+    //   取 min(workAreaTop, windowRect.top) 兼顾顶部任务栏窗口顶边与工作区顶边；
+    // - 自由浮动（card.floating）：窗口可停在屏幕中部，热区锚定窗口自身顶边，
+    //   使热区落在窗口展开后顶部捕获 HRGN（客户区 y 0..120 DIP）内部，而不是甩到屏幕顶部与工作区顶边。
+    int bandTop = layoutArea.top;
+    if (in.floating) {
+        if (in.hasWindowRect && in.windowRect.valid()) {
+            bandTop = in.windowRect.top;
+        }
+    } else if (in.hasWindowRect && in.windowRect.valid()) {
+        bandTop = std::min(bandTop, in.windowRect.top);
     }
+    // 统一钳制到显示器可视范围，防止窗口被拖到屏幕外导致热区完全不可达。
+    bandTop = std::clamp(bandTop, in.hostMonitorRect.top,
+                         std::max(in.hostMonitorRect.top, in.hostMonitorRect.bottom - zoneH));
     out.valid = true;
     out.centerX = centerX;
     out.rect = PixelRect{
