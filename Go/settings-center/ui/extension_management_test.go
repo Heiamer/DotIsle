@@ -29,7 +29,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
 	for _, extension := range extensions60 {
-		if _, ok := tt.Find(extension.name); ok {
+		if sidebarHasLabel60(tt, extension.name) {
 			t.Fatalf("disabled extension is visible in the sidebar: %s", extension.id)
 		}
 		a.navigate(extension.page)
@@ -126,7 +126,7 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
-	if _, ok := tt.Find("桌面组件"); ok {
+	if sidebarHasLabel60(tt, "桌面组件") {
 		t.Fatal("disabled widgets remain in the main sidebar")
 	}
 	settings["WidgetSystemEnabled"] = true
@@ -135,6 +135,11 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	if err := tt.Click("桌面组件"); err != nil || a.Page != PageWidgets {
 		t.Fatalf("widget sidebar did not return after enabling: %v", err)
 	}
+}
+
+func sidebarHasLabel60(tt *ui.Tester, label string) bool {
+	r, ok := tt.Find(label)
+	return ok && r.X < sidebarW60
 }
 
 func TestWidgetExtensionFiltersOverviewWithoutChangingSavedLayout(t *testing.T) {

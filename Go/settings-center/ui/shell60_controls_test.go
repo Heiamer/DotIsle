@@ -412,7 +412,9 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				map[string]any{"id": "todo-done-1", "title": "已完成待办", "date": todayDate, "completed": true, "daily": false},
 			}
 
-			// 1. Overview page: verify completed todo check icon, calendar "today" badge, and seekbar knob pixels.
+			// 1. Overview keeps the calendar badge. Completed todos and the
+			// music seekbar moved off the Shell60 overview, so those pixels
+			// are checked on the pages that still draw them.
 			a.Page = PageOverview60
 			tt := ui.NewTester(a.view60, 1220, 1600)
 			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
@@ -423,9 +425,16 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			img := tt.Image()
 			darkerOnBlue := contrastRelativeLuminance(tok.onBlue) < contrastRelativeLuminance(tok.blue)
 
+			a.Page = PageFocus60
+			tt = ui.NewTester(a.view60, 1220, 1600)
+			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			tt.Frame()
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+			img = tt.Image()
 			checkRect, ok := tt.Find("完成：已完成待办")
 			if !ok {
-				t.Fatalf("%s: Overview missing completed todo check button", mode.name)
+				t.Fatalf("%s: Focus page missing completed todo check button", mode.name)
 			}
 			cx := float64(checkRect.X + checkRect.W/2)
 			cy := float64(checkRect.Y + checkRect.H/2)
@@ -434,14 +443,21 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				t.Errorf("%s: Overview completed todo circle did not render tok.blue (#%06X)", mode.name, tok.blue)
 			}
 			if maxRatio < mode.minVisual {
-				t.Errorf("%s: Overview completed todo check rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+				t.Errorf("%s: Focus completed todo check rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
 					mode.name, maxRatio, bestRGB, tok.blue, mode.minVisual)
 			}
 
-			// Overview music seekbar (overview60.go:432-434): solid-pixel check of knob center vs blue rail.
+			a.Page = PageIsland60
+			a.islandActivityPick = "music"
+			tt = ui.NewTester(a.view60, 1220, 1600)
+			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			tt.Frame()
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+			img = tt.Image()
 			seekRect, ok := tt.Find("概览播放进度")
 			if !ok {
-				t.Fatalf("%s: Overview missing music seekbar '概览播放进度'", mode.name)
+				t.Fatalf("%s: Island page missing music seekbar '概览播放进度'", mode.name)
 			}
 			seekRailW := seekRect.W - 8
 			seekMidY := int(math.Round(float64(seekRect.Y + seekRect.H/2)))
@@ -462,9 +478,17 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			seekUnfilledX := int(math.Round(float64(seekRect.X + 4 + seekRailW*0.75)))
 			seekUnfilledRGB := rgbaToRGB(img.RGBAAt(seekUnfilledX, seekMidY))
 			if ratio := contrastRatioRGB(seekFillRGB, seekUnfilledRGB); ratio < mode.minVisual {
-				t.Errorf("%s: Overview seekbar filled (#%06X) vs unfilled (#%06X) rail contrast %.2f:1 < %.1f:1",
+				t.Errorf("%s: Island seekbar filled (#%06X) vs unfilled (#%06X) rail contrast %.2f:1 < %.1f:1",
 					mode.name, seekFillRGB, seekUnfilledRGB, ratio, mode.minVisual)
 			}
+
+			a.Page = PageOverview60
+			tt = ui.NewTester(a.view60, 1220, 1600)
+			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
+			tt.Frame()
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+			img = tt.Image()
 
 			now := a.now60()
 			monthLabel := fmt.Sprintf("%d 年 %d 月", now.Year(), int(now.Month()))
@@ -478,7 +502,9 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			var blueCount int
 			gridX0 := max(img.Bounds().Min.X, int(monthRect.X-20))
 			gridY0 := max(img.Bounds().Min.Y, int(monthRect.Y+45))
-			gridX1 := min(img.Bounds().Max.X, int(monthRect.X+300))
+			// Shell60 overview now gives the calendar the full content width,
+			// so the today badge can sit past the old three-column card.
+			gridX1 := img.Bounds().Max.X
 			gridY1 := min(img.Bounds().Max.Y, int(monthRect.Y+205))
 			for y := gridY0; y < gridY1; y++ {
 				for x := gridX0; x < gridX1; x++ {

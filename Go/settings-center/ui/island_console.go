@@ -202,9 +202,8 @@ func (a *App) islandActivityChoices() []islandActivityChoice {
 			add("calendar", "日程", id)
 		}
 	}
-	if a.hasTrack() {
-		add("music", "音乐", "music")
-	}
+	// Keep playback controls reachable even before a player reports a track.
+	add("music", "音乐", "music")
 	if _, ok := a.currentGoTimer60(); ok {
 		component := "timer"
 		if timer, ok := a.currentGoTimer60(); ok && timer.ID != "" {
@@ -836,7 +835,10 @@ func (a *App) writeIslandNow(key string, value any) {
 	case "IslandModuleOrder":
 		if order, ok := value.([]string); ok {
 			a.islandDraft.order = order
-			a.islandDraft.native.order = order
+			// Leave the native baseline alone until the island snapshot
+			// acknowledges the write. Otherwise a reconnect that still
+			// carries the previous order looks like an untouched field
+			// and overwrites the drag that was just sent.
 		}
 	}
 	a.saveIslandEditorNow()

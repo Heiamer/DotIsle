@@ -83,7 +83,7 @@ func TestIslandConsoleFirstScreenAndImmediateControls(t *testing.T) {
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
-	for _, want := range []string{"岛此刻", "当前活动", "显示在屏幕上", "现在放在哪", "全屏时收起", "夜曲"} {
+	for _, want := range []string{"岛此刻", "当前活动", "隐藏岛", "现在放在哪", "全屏时收起", "夜曲"} {
 		if !tt.HasText(want) {
 			t.Fatalf("island first screen missing %q: %v", want, tt.Texts())
 		}
