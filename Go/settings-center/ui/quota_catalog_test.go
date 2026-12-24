@@ -571,4 +571,14 @@ func TestQuotaLocalToggleMixedVersionFallback(t *testing.T) {
 	if len(only) != 1 || only[0].ID != "codex" {
 		t.Fatalf("absent local providers must not be resurrected: %+v", only)
 	}
+
+	// 旧内核目录若只含非本机来源，也不得回退成 4 个默认本机开关。
+	legacyNonLocal := map[string]any{
+		"catalog": []any{
+			map[string]any{"id": "deepseek", "name": "DeepSeek", "mode": "key"},
+		},
+	}
+	if toggles := quotaLocalToggleList(legacyNonLocal); len(toggles) != 0 {
+		t.Fatalf("legacy catalog with no local providers must stay empty: %+v", toggles)
+	}
 }

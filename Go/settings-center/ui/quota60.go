@@ -424,19 +424,12 @@ func quotaLocalToggleList(state map[string]any) []quotaProviderCap {
 	}
 	out := make([]quotaProviderCap, 0, 4)
 	present := map[string]bool{}
-	legacyCatalog := false
 	for _, entry := range catalog {
 		cap := parseQuotaProviderCap(entry)
-		if _, hasField := entry["supportsLocalToggle"]; !hasField {
-			legacyCatalog = true
-		}
 		if cap.SupportsLocalToggle && cap.LocalSettingKey != "" {
 			out = append(out, cap)
 			present[cap.ID] = true
 		}
-	}
-	if len(out) == 0 && legacyCatalog {
-		return defaultLocalQuotaCaps()
 	}
 	// 混版本兼容：旧内核 catalog 非空但缺能力字段时，本机 Agent（如 cursor 旧 mode=profile）
 	// 不会命中 supportsLocalToggle 回退；用默认本机能力补齐缺失项，避免开关静默消失。
