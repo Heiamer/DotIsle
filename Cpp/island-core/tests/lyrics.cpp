@@ -681,32 +681,59 @@ int testAppleTtmlJsonUnescapeAndSurrogates() {
         CHECK(isValidUtf8(reversedPair));
     }
 
-    // 3. Invalid non-hex and truncated \uXXXX escapes must never emit NUL (0x00)
+    // 3. Invalid non-hex and truncated \uXXXX escapes: maximal-subpart-style replacement.
+    // Emit exactly one U+FFFD and consume only through 'u' (the for-loop ++i steps past 'u'),
+    // so subsequent hex/non-hex characters are re-parsed as literal text instead of being
+    // swallowed, while closing quotes and backslash escapes are never crossed. Never emit NUL.
     {
         const std::string badHex = jsonUnescapeField(R"({"ttml":"a\uZZZZb"})", "ttml");
         CHECK(badHex.find('\0') == std::string::npos);
-        CHECK(badHex == "ab");
+        CHECK(badHex == "a\xEF\xBF\xBD" "ZZZZb");
         CHECK(isValidUtf8(badHex));
 
         const std::string partialHex = jsonUnescapeField(R"({"ttml":"a\u12G4b"})", "ttml");
         CHECK(partialHex.find('\0') == std::string::npos);
-        CHECK(partialHex == "ab");
+        CHECK(partialHex == "a\xEF\xBF\xBD" "12G4b");
         CHECK(isValidUtf8(partialHex));
 
         const std::string truncEnd = jsonUnescapeField(R"({"ttml":"ok\u12"})", "ttml");
         CHECK(truncEnd.find('\0') == std::string::npos);
-        CHECK(truncEnd == "ok");
+        CHECK(truncEnd == "ok\xEF\xBF\xBD" "12");
         CHECK(isValidUtf8(truncEnd));
 
         const std::string truncBeforePair = jsonUnescapeField(R"({"ttml":"\u12\uD83C\uDFB5"})", "ttml");
         CHECK(truncBeforePair.find('\0') == std::string::npos);
-        CHECK(truncBeforePair == "\xF0\x9F\x8E\xB5");
+        CHECK(truncBeforePair == "\xEF\xBF\xBD" "12" "\xF0\x9F\x8E\xB5");
         CHECK(isValidUtf8(truncBeforePair));
 
         const std::string highThenBadHex = jsonUnescapeField(R"({"ttml":"\uD83C\uZZZZ"})", "ttml");
         CHECK(highThenBadHex.find('\0') == std::string::npos);
-        CHECK(highThenBadHex == "\xEF\xBF\xBD");
+        CHECK(highThenBadHex == "\xEF\xBF\xBD\xEF\xBF\xBD" "ZZZZ");
         CHECK(isValidUtf8(highThenBadHex));
+
+        const std::string zzPrefix = jsonUnescapeField(R"({"ttml":"x\uZZ12y"})", "ttml");
+        CHECK(zzPrefix.find('\0') == std::string::npos);
+        CHECK(zzPrefix.find('2') != std::string::npos);
+        CHECK(zzPrefix.find("\xEF\xBF\xBD") != std::string::npos);
+        CHECK(zzPrefix == "x\xEF\xBF\xBD" "ZZ12y");
+        CHECK(isValidUtf8(zzPrefix));
+
+        const std::string nulEscape = jsonUnescapeField(R"({"ttml":"A\u0000B"})", "ttml");
+        CHECK(nulEscape.find('\0') == std::string::npos);
+        CHECK(nulEscape == "A\xEF\xBF\xBD" "B");
+        CHECK(isValidUtf8(nulEscape));
+
+        // Truncated \u12 right before the closing quote must stop at '"', not swallow following fields.
+        const std::string truncBeforeQuote = jsonUnescapeField(R"({"ttml":"ok\u12","next":"KEEP"})", "ttml");
+        CHECK(truncBeforeQuote.find('\0') == std::string::npos);
+        CHECK(truncBeforeQuote == "ok\xEF\xBF\xBD" "12");
+        CHECK(isValidUtf8(truncBeforeQuote));
+
+        // Backslash after invalid \u12 starts a fresh escape on the next iteration.
+        const std::string truncBeforeEsc = jsonUnescapeField(R"({"ttml":"a\u12\nb"})", "ttml");
+        CHECK(truncBeforeEsc.find('\0') == std::string::npos);
+        CHECK(truncBeforeEsc == "a\xEF\xBF\xBD" "12\nb");
+        CHECK(isValidUtf8(truncBeforeEsc));
     }
 
     // 4. Standard JSON escapes & BMP Unicode
@@ -724,13 +751,23 @@ int testAppleTtmlTimestampParsingAndBounds() {
     using namespace island::apple_ttml;
     using island::lyrics_parse::kMaxLyricTimestampMs;
 
-    // 1. Valid formats: ms, s, MM:SS.fff, HH:MM:SS.fff, plain seconds, whitespace-trimmed
+    // 1. Valid formats: ms, s, m, h, MM:SS.fff, HH:MM:SS.fff, plain seconds, whitespace-trimmed
     CHECK(parseTtmlTimeMs("0ms").value_or(1) == 0ULL);
     CHECK(parseTtmlTimeMs("500ms").value_or(0) == 500ULL);
     CHECK(parseTtmlTimeMs("1234.6ms").value_or(0) == 1235ULL);
     CHECK(parseTtmlTimeMs("  1500ms\t").value_or(0) == 1500ULL);
+    CHECK(parseTtmlTimeMs("1ms").value_or(0) == 1ULL);
     CHECK(parseTtmlTimeMs("0s").value_or(1) == 0ULL);
     CHECK(parseTtmlTimeMs("1.5s").value_or(0) == 1500ULL);
+    CHECK(parseTtmlTimeMs("3m").value_or(0) == 180000ULL);
+    CHECK(parseTtmlTimeMs("1m").value_or(0) == 60000ULL);
+    CHECK(parseTtmlTimeMs("2h").value_or(0) == 7200000ULL);
+    CHECK(parseTtmlTimeMs("0.05h").value_or(0) == 180000ULL);
+    CHECK(parseTtmlTimeMs("14400m").value_or(0) == kMaxLyricTimestampMs);
+    CHECK(parseTtmlTimeMs("240h").value_or(0) == kMaxLyricTimestampMs);
+    CHECK(parseTtmlTimeMs("\n1.5s\r\n").value_or(0) == 1500ULL);
+    CHECK(parseTtmlTimeMs("\r\n 1500ms \t\n").value_or(0) == 1500ULL);
+    CHECK(parseTtmlTimeMs("\r3m\n").value_or(0) == 180000ULL);
     CHECK(parseTtmlTimeMs("12.34").value_or(0) == 12340ULL);
     CHECK(parseTtmlTimeMs("01:02.345").value_or(0) == 62345ULL);
     CHECK(parseTtmlTimeMs("01:02:03.456").value_or(0) == 3723456ULL);
@@ -743,13 +780,20 @@ int testAppleTtmlTimestampParsingAndBounds() {
     CHECK(!parseTtmlTimeMs("9223372036854775800ms").has_value());
     CHECK(!parseTtmlTimeMs("864000001ms").has_value());
     CHECK(!parseTtmlTimeMs("864001s").has_value());
+    CHECK(!parseTtmlTimeMs("14401m").has_value());
+    CHECK(!parseTtmlTimeMs("241h").has_value());
+    CHECK(!parseTtmlTimeMs("1e306m").has_value());
+    CHECK(!parseTtmlTimeMs("1e306h").has_value());
     CHECK(!parseTtmlTimeMs("999999:00:00").has_value());
 
     // 3. Negative, NaN, Inf, trailing garbage, hex floats, malformed colons, embedded NUL
     CHECK(!parseTtmlTimeMs("").has_value());
     CHECK(!parseTtmlTimeMs("   ").has_value());
+    CHECK(!parseTtmlTimeMs("\r\n \t\n").has_value());
     CHECK(!parseTtmlTimeMs("ms").has_value());
     CHECK(!parseTtmlTimeMs("s").has_value());
+    CHECK(!parseTtmlTimeMs("m").has_value());
+    CHECK(!parseTtmlTimeMs("h").has_value());
     CHECK(!parseTtmlTimeMs("-1ms").has_value());
     CHECK(!parseTtmlTimeMs("-0ms").has_value());
     CHECK(!parseTtmlTimeMs("-1.5s").has_value());
@@ -763,6 +807,9 @@ int testAppleTtmlTimestampParsingAndBounds() {
     CHECK(!parseTtmlTimeMs("12.3abc").has_value());
     CHECK(!parseTtmlTimeMs("01:02.3xyz").has_value());
     CHECK(!parseTtmlTimeMs("100 ms").has_value());
+    CHECK(!parseTtmlTimeMs("100 m").has_value());
+    CHECK(!parseTtmlTimeMs("100 h").has_value());
+    CHECK(!parseTtmlTimeMs("\n1.5s extra\r\n").has_value());
     CHECK(!parseTtmlTimeMs("0x10ms").has_value());
     CHECK(!parseTtmlTimeMs("1:2:3:4:5").has_value());
     CHECK(!parseTtmlTimeMs("01:02:").has_value());
@@ -798,6 +845,24 @@ int testAppleTtmlEndToEndAndAdversarial() {
         const std::string lrc = parseAppleTtmlToLrc(json, 0.0);
         CHECK(lrc == "[00:02.500]Hello \xF0\x9F\x8E\xB5  World\n");
         CHECK(isValidUtf8(lrc));
+    }
+
+    // 2b. TTML1 m/h units and CR/LF XML attribute whitespace end-to-end
+    {
+        const std::string unitJson =
+            R"({"status":"success","ttml":"<tt><body dur=\"3m\">)"
+            R"(<p begin=\"1m\" end=\"70s\"><span begin=\"1m\" end=\"70s\">Min</span></p>)"
+            R"(<p begin=\"0.05h\">Hour</p>)"
+            R"(</body></tt>"})";
+        const std::string unitLrc = parseAppleTtmlToLrc(unitJson, 180.0);
+        CHECK(unitLrc == "[01:00.000]<01:00.000>Min<01:10.000>\n[03:00.000]Hour\n");
+        CHECK(isValidUtf8(unitLrc));
+
+        const std::string wsJson =
+            R"({"status":"success","ttml":"<tt><body><p begin=\"\n1.5s\r\n\">CRLF</p></body></tt>"})";
+        const std::string wsLrc = parseAppleTtmlToLrc(wsJson, 0.0);
+        CHECK(wsLrc == "[00:01.500]CRLF\n");
+        CHECK(isValidUtf8(wsLrc));
     }
 
     // 3. Extreme / overflow dur, begin, end, and durationSeconds must produce zero UB
@@ -852,6 +917,23 @@ int testAppleTtmlEndToEndAndAdversarial() {
             CHECK(isValidUtf8(out));
             CHECK(out.find('\0') == std::string::npos);
         }
+
+        // Malformed mixed corpus with recoverable text: must produce non-empty lyrics retaining
+        // recoverable words/digits and U+FFFD replacements, with no NUL and valid UTF-8.
+        const std::string mixedRecoverable =
+            R"({"status":"success","ttml":"<tt><body dur=\"3m\"><p begin=\"\n1.5s\r\n\">)"
+            R"(Head \u12G4 Tail \uZZ12 \u0000 \uD83C\uDFB5 EndWord</p></body></tt>"})";
+        const std::string mixedOut = parseAppleTtmlToLrc(mixedRecoverable, 180.0);
+        CHECK(!mixedOut.empty());
+        CHECK(mixedOut.find("Head ") != std::string::npos);
+        CHECK(mixedOut.find("Tail ") != std::string::npos);
+        CHECK(mixedOut.find("12G4") != std::string::npos);
+        CHECK(mixedOut.find("ZZ12") != std::string::npos);
+        CHECK(mixedOut.find("EndWord") != std::string::npos);
+        CHECK(mixedOut.find('\0') == std::string::npos);
+        CHECK(isValidUtf8(mixedOut));
+        CHECK(mixedOut ==
+              "[00:01.500]Head \xEF\xBF\xBD" "12G4 Tail \xEF\xBF\xBD" "ZZ12 \xEF\xBF\xBD \xF0\x9F\x8E\xB5 EndWord\n");
     }
 
     std::printf("[PASS] testAppleTtmlEndToEndAndAdversarial\n");

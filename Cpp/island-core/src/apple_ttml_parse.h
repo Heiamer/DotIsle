@@ -57,7 +57,7 @@ inline std::optional<uint16_t> parseHex4(std::string_view s, size_t offset) {
 }
 
 inline void appendUtf8Codepoint(std::string& out, uint32_t cp) {
-    if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+    if (cp == 0 || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
         cp = 0xFFFDu;
     }
     if (cp < 0x80u) {
@@ -83,22 +83,31 @@ inline std::optional<uint64_t> parseTtmlTimeMs(std::string_view s) {
     using island::lyrics_parse::kMaxLyricTimestampMs;
     using island::lyrics_parse::safeDoubleToU64;
 
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    auto isXmlSpace = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!s.empty() && isXmlSpace(s.front())) s.remove_prefix(1);
+    while (!s.empty() && isXmlSpace(s.back())) s.remove_suffix(1);
     if (s.empty()) return std::nullopt;
 
     const double maxMs = static_cast<double>(kMaxLyricTimestampMs);
+    // Match "ms" before "s" so the trailing 's' in "ms" is not consumed as seconds.
+    double unitMs = 0.0;
     if (s.ends_with("ms")) {
         s.remove_suffix(2);
-        const auto v = detail::parseStrictNonNegDouble(s);
-        if (!v) return std::nullopt;
-        return safeDoubleToU64(std::round(*v), maxMs);
-    }
-    if (s.ends_with('s')) {
+        unitMs = 1.0;
+    } else if (s.ends_with('s')) {
         s.remove_suffix(1);
+        unitMs = 1000.0;
+    } else if (s.ends_with('m')) {
+        s.remove_suffix(1);
+        unitMs = 60000.0;
+    } else if (s.ends_with('h')) {
+        s.remove_suffix(1);
+        unitMs = 3600000.0;
+    }
+    if (unitMs > 0.0) {
         const auto v = detail::parseStrictNonNegDouble(s);
         if (!v) return std::nullopt;
-        return safeDoubleToU64(std::round(*v * 1000.0), maxMs);
+        return safeDoubleToU64(std::round(*v * unitMs), maxMs);
     }
 
     double total = 0.0;
@@ -163,13 +172,11 @@ inline std::string jsonUnescapeField(std::string_view json, std::string_view key
             else if (n == 'u') {
                 const auto hi = detail::parseHex4(json, i + 1);
                 if (!hi) {
-                    // Reject invalid or truncated \uXXXX without emitting NUL or crossing quotes/escapes.
-                    size_t skipped = 0;
-                    while (skipped < 4 && i + 1 < json.size() &&
-                           json[i + 1] != '"' && json[i + 1] != '\\') {
-                        ++i;
-                        ++skipped;
-                    }
+                    // Maximal-subpart-style recovery: replace the invalid \u sequence with one
+                    // U+FFFD and consume only through 'u' (loop ++i moves past 'u'). Following
+                    // characters (digits, letters, closing quote, or next backslash) are
+                    // reprocessed normally, so no recoverable text or delimiter is swallowed.
+                    detail::appendUtf8Codepoint(out, 0xFFFDu);
                     continue;
                 }
                 i += 4;
