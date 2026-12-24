@@ -17,37 +17,7 @@ import (
 // 顶部紧凑新手引导条（默认收起态仅 52dp，绝不抢占首屏）→ 实时动态预览舞台 →
 // 左右双栏「外观与几何（28dp 粗胶囊滑块）+ 上岛模块（拖拽排序）」一屏同框联动 → 屏幕常驻小条。
 func (a *App) island20Page(c *ui.Context, x, y, w float32) float32 {
-	a.ensureIslandDraft60()
-	t := theme60(&a.Palette)
-	const gap float32 = 16
-	cursor := y
-
-	// 1. 紧凑型新手交互速查条（默认单行 52dp 不占首屏，点展开看 3 步详情，点 30 秒教程直接真机演练）
-	cursor = a.islandGuide20(c, &t, x, cursor, w) + gap
-
-	// 2. 灵动岛实时动态舞台（整宽居中，高度 196dp，首屏直接与下方参数同框联动）
-	const stageH float32 = 196
-	a.islandPreviewCard60(c, &t, x, cursor, w, stageH)
-	cursor += stageH + gap
-
-	// 3. 桌面黄金双栏：左 55% 外观与几何（28dp 粗胶囊大滑块），右 45% 上岛模块与拖拽排序
-	if w >= 780 {
-		leftW := (w - gap) * 0.55
-		rightW := w - gap - leftW
-		hL := a.islandAppearanceGroup20(c, &t, x, cursor, leftW)
-		hR := a.islandModulesGroup20(c, &t, x+leftW+gap, cursor, rightW)
-		cursor = max(hL, hR) + gap
-	} else {
-		cursor = a.islandAppearanceGroup20(c, &t, x, cursor, w) + gap
-		cursor = a.islandModulesGroup20(c, &t, x, cursor, w) + gap
-	}
-
-	// 4. 屏幕常驻小条
-	cursor = a.islandPersistent60(c, &t, x, cursor, w)
-
-	// 5. 多显示器与副屏灵动岛（COUI 17 原生可达入口）
-	cursor = a.islandMultiMonitor60(c, &t, x, cursor+gap, w)
-	return cursor
+	return a.islandConsolePage(c, x, y, w)
 }
 
 // islandGuide20 渲染桌面紧凑型 COUI 17 新手引导条：默认单行 52dp 高屏效展示，点击可展开 3 步详情。
@@ -474,10 +444,9 @@ func (a *App) islandModulesGroup20(c *ui.Context, t *tokens60, x, y, w float32) 
 		label60(c, label[0], x+96, cursor+13, 15, t.text, 500, textW)
 		label60(c, label[1], x+96, cursor+36, 12, t.secondary, 400, textW).Clip()
 		if islandModuleHasNativeToggle60(key) {
-			on := a.islandDraft.modules[key]
+			on := a.islandModuleOn(key)
 			toggle60(c.Key("island-module-toggle-"+key), t, x+w-22-40, cursor+20, on, func() {
-				a.islandDraft.modules[key] = !on
-				a.islandDraft.dirty = true
+				a.writeIslandModule(key, !on)
 			}).Label(label[0])
 		} else {
 			chip60(c, t, "核心常驻", x+w-22-66, cursor+25, 66, 22, t.blue, false)

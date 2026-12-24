@@ -62,7 +62,7 @@ func TestCOUI17MultiMonitorAndPluginCardsReachable(t *testing.T) {
 	// 1. 验证 COUI 17 island20Page 真实渲染多显示器卡片与副屏列表
 	ttIsland := ui.NewTester(func(c *ui.Context) {
 		a.island20Page(c, 16, 16, 940)
-	}, 980, 1400)
+	}, 980, 3600)
 	ttIsland.Frame()
 	for _, want := range []string{"多显示器与副屏灵动岛", "副屏灵动岛", "显示器 2 (1920×1080)"} {
 		if !ttIsland.HasText(want) {

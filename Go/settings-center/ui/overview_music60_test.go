@@ -12,7 +12,7 @@ func musicOverview60TestApp(t *testing.T) *App {
 	t.Helper()
 	a := newTestApp(t)
 	a.Shell60 = true
-	a.Page = PageOverview60
+	a.Page = PageIsland60
 	a.State["pendingPage"] = ""
 	a.State["title"] = "夜曲"
 	a.State["artist"] = "周杰伦"
@@ -115,6 +115,7 @@ func TestOverviewMusic60UnsupportedControlsAreInert(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := musicOverview60TestApp(t)
+			a.islandActivityPick = "music"
 			tc.setup(a)
 			resetOverviewSeekSlider60()
 			defer resetOverviewSeekSlider60()
@@ -164,7 +165,8 @@ func TestOverviewMusic60UnsupportedControlsAreInert(t *testing.T) {
 func TestOverviewMusic60EmptyStatusIsNotPlaying(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60 = true
-	a.Page = PageOverview60
+	a.Page = PageIsland60
+	a.islandActivityPick = "music"
 	a.State["pendingPage"] = ""
 	tt := ui.NewTester(a.View, WindowW60, 1280)
 	tt.Frame()

@@ -277,10 +277,10 @@ func TestIslandPersistent60CardDirectAccess(t *testing.T) {
 	if got := persistentWidgetMode(snap, "todo"); got != "expandable" {
 		t.Fatalf("todo mode = %q, want expandable", got)
 	}
-	if err := tt.Click("更多设置"); err != nil {
-		t.Fatalf("click more settings: %v", err)
+	if tt.HasText("更多设置") {
+		t.Fatal("screen strip card must not jump to the old keep-visible settings leaf")
 	}
-	if app.Page != PageSettings || app.SettingsTab != 130 {
-		t.Fatalf("more settings navigated to page=%d tab=%d, want settings/130", app.Page, app.SettingsTab)
+	if !tt.HasText("空闲时屏幕上还显示什么") {
+		t.Fatal("screen strip card missing unified idle wording")
 	}
 }

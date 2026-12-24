@@ -82,18 +82,33 @@ func (a *App) dockAndIdleCards(c *ui.Context, p *Palette, x, y, w float32) float
 	}
 	floatingOn := a.islandBool("Floating", false)
 	dragSide := !floatingOn && a.islandBool("dragToSideDock", true)
-	const card1H = float32(104 + settingToggleH*2)
-	settingCard(c, x, y, w, card1H, s.Container)
-	Label(c, "显示形态", x+24, y+15, 15, s.OnSurface, true, w-48)
-	SegmentedKeyed(c, p, "dockMode", x+24, y+50, w-48, []string{"灵动岛（顶部 / 贴边自适应）", "任务栏嵌入"}, modeIdx, func(i int) {
-		if i == 1 {
-			a.pushNative("dockMode", "Taskbar")
-		} else {
-			a.pushNative("dockMode", "Top")
+	if a.Shell60 {
+		place := []string{"顶部", "左侧", "右侧", "任务栏"}[a.islandPlacementIndex()]
+		y = a.islandDailySummary(c, p, x, y, w, "现在放在哪", "当前："+place+"。顶部、侧边和任务栏在灵动岛页改。")
+		hide := "全屏时收起已关"
+		if a.islandBool("HideIslandWhenFullscreen", true) {
+			hide = "全屏时收起已开"
 		}
-	})
-	rowY := y + 104
-	settingSeparator(c, p, x+16, rowY, w-32)
+		y = a.islandDailySummary(c, p, x, y, w, "全屏时收起", hide+"。这个开关只在灵动岛页。")
+	}
+	card1H := float32(104 + settingToggleH*2)
+	if a.Shell60 {
+		card1H = settingToggleH
+	}
+	settingCard(c, x, y, w, card1H, s.Container)
+	rowY := y
+	if !a.Shell60 {
+		Label(c, "显示形态", x+24, y+15, 15, s.OnSurface, true, w-48)
+		SegmentedKeyed(c, p, "dockMode", x+24, y+50, w-48, []string{"灵动岛（顶部 / 贴边自适应）", "任务栏嵌入"}, modeIdx, func(i int) {
+			if i == 1 {
+				a.pushNative("dockMode", "Taskbar")
+			} else {
+				a.pushNative("dockMode", "Top")
+			}
+		})
+		rowY = y + 104
+		settingSeparator(c, p, x+16, rowY, w-32)
+	}
 	dragDetail := "开启后灵动岛可沿屏幕左 / 顶 / 右边界一圈拖动并自动变换形态；与自由浮动严格互斥。"
 	if floatingOn {
 		dragDetail = "当前已开启自由浮动，开启本开关将自动关闭自由浮动并切换为沿屏边吸附拖拽。"
@@ -102,19 +117,20 @@ func (a *App) dockAndIdleCards(c *ui.Context, p *Palette, x, y, w float32) float
 		dragDetail, x+16, rowY, w-32, dragSide, func() {
 			a.pushNative("dragToSideDock", !dragSide)
 		})
-	rowY += settingToggleH
-	settingSeparator(c, p, x+16, rowY, w-32)
-	hideFull := a.islandBool("HideIslandWhenFullscreen", true)
-	settingToggleRow(c, p, "HideIslandWhenFullscreen_dock", "全屏应用与游戏时自动隐藏",
-		"进入全屏游戏、电影或演示文稿时自动隐藏，退出后无缝恢复。", x+16, rowY, w-32, hideFull, func() {
-			a.pushNative("HideIslandWhenFullscreen", !hideFull)
-		})
+	if !a.Shell60 {
+		rowY += settingToggleH
+		settingSeparator(c, p, x+16, rowY, w-32)
+		hideFull := a.islandBool("HideIslandWhenFullscreen", true)
+		settingToggleRow(c, p, "HideIslandWhenFullscreen_dock", "全屏应用与游戏时自动隐藏",
+			"进入全屏游戏、电影或演示文稿时自动隐藏，退出后无缝恢复。", x+16, rowY, w-32, hideFull, func() {
+				a.pushNative("HideIslandWhenFullscreen", !hideFull)
+			})
+	}
 	y += card1H + 16
 
 	// ==================== 卡片二：当前模式专属设置 ====================
 	if !isTaskbar && dragSide {
 		y = a.islandHeading(c, p, "沿边吸附与侧边形态设置", x, y, w)
-		edge := a.nestedString("sideDock", "edge", "Left")
 		trig := a.nestedString("sideDock", "expandTrigger", "Click")
 		prog := a.nestedString("sideDock", "coverProgressStyle", "Stroke")
 
@@ -122,27 +138,32 @@ func (a *App) dockAndIdleCards(c *ui.Context, p *Palette, x, y, w float32) float
 		settingCard(c, x, y, w, sideH, s.Container)
 
 		// 1. 当前停靠边缘（顶边 / 左侧 / 右侧，拖拽后自动同步）
-		Label(c, "停靠边界（也可直接沿屏边拖拽切换）", x+24, y+14, 15, s.OnSurface, true, w-48)
-		posIdx := 0
-		if dockMode == "Side" {
-			if edge == "Right" {
-				posIdx = 2
-			} else {
-				posIdx = 1
+		if a.Shell60 {
+			Label(c, "停靠边界在灵动岛页的「现在放在哪」里改。", x+24, y+28, 13, s.OnSurfaceVariant, false, w-48)
+		} else {
+			Label(c, "停靠边界（也可直接沿屏边拖拽切换）", x+24, y+14, 15, s.OnSurface, true, w-48)
+			edge := a.nestedString("sideDock", "edge", "Left")
+			posIdx := 0
+			if dockMode == "Side" {
+				if edge == "Right" {
+					posIdx = 2
+				} else {
+					posIdx = 1
+				}
 			}
+			SegmentedKeyed(c, p, "sideDock.position", x+24, y+48, w-48, []string{"顶部边缘", "左侧边缘", "右侧边缘"}, posIdx, func(i int) {
+				switch i {
+				case 0:
+					a.pushNative("dockMode", "Top")
+				case 1:
+					a.pushNestedField("sideDock", "edge", "Left")
+					a.pushNative("dockMode", "Side")
+				case 2:
+					a.pushNestedField("sideDock", "edge", "Right")
+					a.pushNative("dockMode", "Side")
+				}
+			})
 		}
-		SegmentedKeyed(c, p, "sideDock.position", x+24, y+48, w-48, []string{"顶部边缘", "左侧边缘", "右侧边缘"}, posIdx, func(i int) {
-			switch i {
-			case 0:
-				a.pushNative("dockMode", "Top")
-			case 1:
-				a.pushNestedField("sideDock", "edge", "Left")
-				a.pushNative("dockMode", "Side")
-			case 2:
-				a.pushNestedField("sideDock", "edge", "Right")
-				a.pushNative("dockMode", "Side")
-			}
-		})
 
 		// 2. 侧边展开触发
 		y2 := y + 100

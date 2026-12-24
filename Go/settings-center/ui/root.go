@@ -100,7 +100,11 @@ type App struct {
 	layoutEdit60          bool
 	layoutDraft60         []string
 	calendarMonthOffset60 int
-	guideCollapsed60      bool   // 新手交互速查卡是否折叠（Issue #30 痛点优化）
+	guideCollapsed60      bool // 新手交互速查卡是否折叠（Issue #30 痛点优化）
+	islandGuidePrimed     bool
+	islandGuideOpen       bool
+	islandActivityPick    string
+	islandResetArmed      bool
 	topSearchQuery20      string // COUI 17 TopAppBarSearchBar 顶栏联动搜索词
 
 	todoDialog  bool
@@ -273,6 +277,14 @@ func (a *App) applyPendingPage() {
 		} else {
 			a.navigate(PageTodos)
 		}
+	case "focus":
+		if a.Shell60 {
+			a.navigate(PageFocus60)
+		} else {
+			a.navigate(PageFocus)
+		}
+	case "settings":
+		a.openSettings(TabRoot)
 	case "overview":
 		if a.Shell60 {
 			a.navigate(PageOverview60)
@@ -323,7 +335,7 @@ func (a *App) applyPendingPage() {
 		a.openSettings(3)
 	default:
 		if a.Shell60 {
-			a.navigate(PageOverview60)
+			a.navigate(PageIsland60)
 		} else {
 			a.openSettings(TabRoot)
 		}
@@ -488,7 +500,7 @@ func (a *App) pref(key string) any { return a.settings()[key] }
 
 func (a *App) overviewLandingPage() int {
 	if a.Shell60 {
-		return PageOverview60
+		return PageIsland60
 	}
 	return PageHome
 }

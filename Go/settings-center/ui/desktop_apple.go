@@ -15,7 +15,7 @@ import (
 func (a *App) appleWidgetsGallery(c *ui.Context, x, y, w float32) float32 {
 	p, s := &a.Palette, &a.Palette.Scheme
 	Label(c, "桌面组件库", x, y, 18, s.OnSurface, true, w)
-	Label(c, "选择外观和组件，添加后可在桌面右键调整大小。", x, y+34, 12, s.OnSurfaceVariant, false, w)
+	Label(c, "组件铺在桌面上；要改屏幕边缘的岛，去灵动岛。添加后可在桌面右键调整大小。", x, y+34, 12, s.OnSurfaceVariant, false, w)
 	y += 76
 	y = a.widgetLibraryPanel(c, p, x, y, w) + 22
 	y = a.widgetMaterialShowcase(c, p, x, y, w) + 30

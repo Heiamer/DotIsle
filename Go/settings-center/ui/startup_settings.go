@@ -32,6 +32,7 @@ func (a *App) LoadStartupSettings() {
 		a.startupSignatureEnabled = enabled
 	}
 	a.startupWidgetsOff = settings["WidgetSystemEnabled"] == false
+	a.applyCenterStartPage(settings)
 }
 
 func (a *App) signatureEnabled() bool {

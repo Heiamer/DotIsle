@@ -610,14 +610,30 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 
 func (a *App) notificationPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafHeading(c, p, "应用通知", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	if a.Shell60 {
+		y = a.islandSettingsBanner(c, p, x, y, w, "通知")
+		notify := "通知上岛已关"
+		if a.leafBool("NotificationsEnabled", true) {
+			notify = "通知上岛已开"
+		}
+		code := "验证码上岛已关"
+		if a.leafBool("VerificationCodeEnabled", true) {
+			code = "验证码上岛已开"
+		}
+		y = a.islandDailySummary(c, p, x, y, w, "通知与验证码", notify+" · "+code+"。总开关在灵动岛页，这里继续管理筛选。")
+	}
+	rows := []leafToggleRow{
 		{"验证码灵动岛", "识别通知中的验证码，点击即可复制；遵循应用筛选和暂停设置。", "VerificationCodeEnabled", true},
 		{"接收应用通知", "在灵动岛显示 Windows 通知。", "NotificationsEnabled", true},
 		{"暂停通知", "暂时暂停应用通知与到期提醒。", "PauseNotifications", false},
 		{"点击通知打开应用", "点击通知正文时打开来源。", "NotificationClickOpenApp", true},
 		{"只接收允许列表", "开启后仅接收列表中的应用。", "NotificationWhitelistEnabled", false},
 		{"屏蔽指定应用", "开启后忽略屏蔽列表中的应用。", "NotificationBlacklistEnabled", false},
-	})
+	}
+	if a.Shell60 {
+		rows = rows[2:]
+	}
+	y = a.leafToggles(c, p, x, y, w, rows)
 	y = a.leafEditRow(c, p, x, y, w, "NotificationAllowedApps",
 		"通知允许列表", "应用标识用分号分隔。", "编辑列表", "通知允许列表 · 分号分隔")
 	y = a.leafEditRow(c, p, x, y, w, "NotificationBlockedApps",
@@ -720,9 +736,9 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	})
 	y = leafAction(c, p, x, y, w, "用机时长", "本机记录；锁屏、休眠和连续 5 分钟无操作时不计时，从启用点屿时开始累计。", "查看概览", func() { a.navigate(PageHome) })
 	y = leafChoices(c, p, x, y, w, "控制中心打开页面", [][2]string{
-		{"概览", "overview"}, {"灵动岛", "island"}, {"计时", "timers"},
-		{"待办", "todos"}, {"设置", "settings"},
-	}, a.leafString("ControlCenterStartPage", "overview"), func(value string) {
+		{"灵动岛", "island"}, {"概览", "overview"}, {"专注与待办", "timers"},
+		{"设置", "settings"},
+	}, a.leafString("ControlCenterStartPage", "island"), func(value string) {
 		a.pushNative("ControlCenterStartPage", value)
 	})
 	y = leafChoices(c, p, x, y, w, "界面主题", [][2]string{
@@ -792,7 +808,7 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 
 func (a *App) devicesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafHeading(c, p, "设备连接", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	deviceRows := []leafToggleRow{
 		{"设备连接提醒", "识别设备接入和移除。", "DeviceRemindersEnabled", true},
 		{"耳机连接", "有线与蓝牙耳机接入时提醒。", "HeadphoneConnectionRemindersEnabled", true},
 		{"音响连接", "音响或扬声器接入时提醒。", "SpeakerConnectionRemindersEnabled", true},
@@ -800,7 +816,17 @@ func (a *App) devicesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		{"鼠标连接", "休眠唤醒可能重复连接，原版默认关闭。", "MouseConnectionRemindersEnabled", false},
 		{"键盘连接", "休眠唤醒可能重复连接，原版默认关闭。", "KeyboardConnectionRemindersEnabled", false},
 		{"设备断开", "移除设备时也显示提醒。", "DeviceDisconnectRemindersEnabled", true},
-	})
+	}
+	if a.Shell60 {
+		y = a.islandSettingsBanner(c, p, x, y, w, "设备连接")
+		device := "设备连接已关"
+		if a.leafBool("DeviceRemindersEnabled", true) {
+			device = "设备连接已开"
+		}
+		y = a.islandDailySummary(c, p, x, y, w, "设备连接", device+"。总开关在灵动岛页，这里继续管理各类设备。")
+		deviceRows = deviceRows[1:]
+	}
+	y = a.leafToggles(c, p, x, y, w, deviceRows)
 	y = leafAction(c, p, x, y, w, "设备提醒预览", "显示本地耳机连接示例。", "预览设备", func() {
 		a.command("devicePreview", map[string]any{"kind": "headphones", "connected": true})
 	})
@@ -1064,12 +1090,24 @@ func (a *App) appRulesBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 func (a *App) focusPrefsBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
 	y = leafHeading(c, p, "待办与专注", x, y, w)
-	y = a.leafToggles(c, p, x, y, w, []leafToggleRow{
+	if a.Shell60 {
+		y = a.islandSettingsBanner(c, p, x, y, w, "待办")
+		todo := "待办上岛已关"
+		if a.leafBool("TodoIslandEnabled", true) {
+			todo = "待办上岛已开"
+		}
+		y = a.islandDailySummary(c, p, x, y, w, "待办上岛", todo+"。这个开关在灵动岛页。")
+	}
+	focusRows := []leafToggleRow{
 		{"待办到期提醒", "到期后显示提醒。", "TodoRemindersEnabled", true},
 		{"待办灵动岛组件", "有未完成待办时可切换到清单。", "TodoIslandEnabled", true},
 		{"专注正向计时", "为新建专注计时使用正向显示。", "FocusCountUp", false},
 		{"锁屏暂停专注", "解锁后可逐项继续计时。", "FocusPauseOnLock", false},
-	})
+	}
+	if a.Shell60 {
+		focusRows = []leafToggleRow{focusRows[0], focusRows[2], focusRows[3]}
+	}
+	y = a.leafToggles(c, p, x, y, w, focusRows)
 	// 新待办默认颜色 row with the current color swatch; the full palette picker
 	// (Action::PickColor("TodoDefaultColor", …)) lands separately.
 	settingCard(c, x, y, w, 96, s.Container)

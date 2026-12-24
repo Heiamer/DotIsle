@@ -270,7 +270,7 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 	a.Page = PageIsland60
 	a.State["pendingPage"] = ""
 	beforePanics := view60PanicCount.Load()
-	tt := ui.NewTester(a.view60, 1220, 1200)
+	tt := ui.NewTester(a.view60, 1220, 3600)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 	assertNoView60Panic(t, beforePanics)
@@ -304,14 +304,14 @@ func TestView60IslandPageOmitsCoreModulePlaceboToggles(t *testing.T) {
 	if devToggle.Bounds.W <= 0 || devToggle.Bounds.H <= 0 {
 		t.Fatalf("devices toggle has non-visible bounds: %+v", devToggle.Bounds)
 	}
-	before := a.islandDraft.modules["devices"]
+	before := a.leafBool("DeviceRemindersEnabled", true)
 	tt.ClickAt(devToggle.Bounds.X+devToggle.Bounds.W/2, devToggle.Bounds.Y+devToggle.Bounds.H/2)
 	tt.Frame()
-	if a.islandDraft.modules["devices"] == before {
-		t.Fatalf("clicking devices toggle did not flip draft state (remained %v)", before)
+	if a.leafBool("DeviceRemindersEnabled", true) == before {
+		t.Fatalf("clicking devices toggle did not write DeviceRemindersEnabled (remained %v)", before)
 	}
-	if !a.islandDraft.dirty {
-		t.Fatal("clicking devices toggle did not mark islandDraft dirty")
+	if a.islandDraft.dirty {
+		t.Fatal("daily island toggles must apply immediately instead of leaving a draft")
 	}
 }
 

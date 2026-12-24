@@ -16,7 +16,18 @@ func (a *App) focus20Page(c *ui.Context, x, y, w float32) float32 {
 	a.usage60.observe(a.State, a.now60())
 	t := theme60(&a.Palette)
 	const gap float32 = 16
-	const cardH float32 = 668
+	const cardH float32 = 640
+	status := "进行中的计时会显示在岛上"
+	if _, ok := a.currentGoTimer60(); !ok {
+		status = "还没有进行中的专注"
+	}
+	if !a.leafBool("TodoIslandEnabled", true) {
+		status += " · 待办上岛已关闭"
+	} else {
+		status += " · 待办上岛已开启"
+	}
+	label60(c, status, x, y, 13, t.secondary, 500, w).Clip()
+	y += 28
 	if w >= 760 {
 		leftW := (w - gap) * 0.42
 		rightW := w - gap - leftW

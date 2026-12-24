@@ -76,14 +76,36 @@ func (a *App) overviewHeader60(c *ui.Context, t *tokens60, right float32) {
 
 var defaultCards60 = []string{"music", "usage", "todos", "focus", "calendar", "quick"}
 
+func overviewConsoleCard60(key string) bool {
+	switch key {
+	case "music", "todos", "focus", "quick":
+		return true
+	}
+	return false
+}
+
 func (a *App) overviewOptions60() []string {
-	options := append([]string{}, defaultCards60...)
+	seed := defaultCards60
+	if a.Shell60 {
+		seed = []string{"usage", "calendar"}
+	}
+	options := append([]string{}, seed...)
 	for _, key := range prefs.OverviewCardIDs {
 		if key != "widget:screenTime" && key != "widget:calendar" && !containsString(options, key) {
 			options = append(options, key)
 		}
 	}
-	return append(options, a.pluginCardIDs()...)
+	options = append(options, a.pluginCardIDs()...)
+	if !a.Shell60 {
+		return options
+	}
+	out := make([]string, 0, len(options))
+	for _, key := range options {
+		if !overviewConsoleCard60(key) {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 func overviewLabel60(key string) string {
@@ -104,6 +126,9 @@ func (a *App) visibleCards60() []string {
 	keys := a.layout.OverviewCards
 	if keys == nil {
 		keys = defaultCards60
+		if a.Shell60 {
+			keys = []string{"usage", "calendar"}
+		}
 	}
 	out := make([]string, 0, len(keys))
 	options := a.overviewOptions60()

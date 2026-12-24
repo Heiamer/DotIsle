@@ -16,7 +16,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
 	a.Shell60 = true
-	a.Page = PageOverview60
+	a.Page = PageIsland60
 	packet := map[string]any{
 		"settings": map[string]any{"MailExtensionEnabled": false, "WidgetSystemEnabled": false},
 		"aiQuota":  map[string]any{"settings": map[string]any{"enabled": false}},
@@ -33,13 +33,13 @@ func TestExtensionManagementNavigation(t *testing.T) {
 			t.Fatalf("disabled extension is visible in the sidebar: %s", extension.id)
 		}
 		a.navigate(extension.page)
-		if a.Page != PageOverview60 {
+		if a.Page != PageIsland60 {
 			t.Fatalf("disabled extension can be opened: %s", extension.id)
 		}
 	}
 	packet["pendingPage"] = "hydration"
 	a.ApplyPacket(packet, true, "")
-	if a.Page != PageOverview60 {
+	if a.Page != PageIsland60 {
 		t.Fatal("disabled extension opened from an island request")
 	}
 	delete(packet, "pendingPage")
@@ -89,7 +89,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	reminders["hydration"] = map[string]any{"enabled": false}
 	a.ApplyPacket(packet, true, "")
 	a.closeSettings()
-	if a.Page != PageOverview60 {
+	if a.Page != PageIsland60 {
 		t.Fatal("closing settings returned to a disabled page")
 	}
 }
@@ -117,7 +117,7 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	settings["WidgetSystemEnabled"] = false
 	a.ApplyPacket(packet, true, "")
 	a.closeSettings()
-	if a.Page != PageOverview60 || a.widgetEditor != nil || a.overviewEditor != nil ||
+	if a.Page != PageIsland60 || a.widgetEditor != nil || a.overviewEditor != nil ||
 		a.widgetExamples != nil || a.widgetLibrary != nil || a.widgetSizes != nil {
 		t.Fatal("disabling must discard widget editors and previews and leave the widget page")
 	}

@@ -314,6 +314,7 @@ func (a *App) settingsBody(c *ui.Context, p *Palette, tab uint8, x, y, w float32
 	case tab == tabShelfClipboardInbox:
 		return a.shelfClipboardInboxSettings(c, p, x, y, w)
 	case tab == TabLayoutEditor:
+		y = a.islandSettingsBanner(c, p, x, y, w, "音乐布局")
 		return a.musicLayoutEditor(c, p, x, y, w)
 	case tab >= TabIslandFirst && tab <= TabIslandLast:
 		return a.islandSettingsBody(c, p, x, y, w, tab-TabIslandFirst)

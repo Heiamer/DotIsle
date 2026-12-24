@@ -810,7 +810,8 @@ func (a *App) moveIslandModule60(from, to int) {
 	}
 	order[to] = key
 	a.islandDraft.order = order
-	a.islandDraft.dirty = true
+	a.writeIslandNow("IslandModuleOrder", order)
+	a.saveIslandEditorNow()
 }
 
 // ---------------------------------------------------------------------------

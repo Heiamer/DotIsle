@@ -264,11 +264,19 @@ func (a *App) couiSearchResultsView20(c *ui.Context, t *tokens60, x, y, w float3
 			a.startGestureTutorial()
 			a.Refresh()
 		}},
-		{"概览", "音乐控制、用机时长、今日待办、专注计时与系统状态一览", "概览 首页 音乐 用机 日历 状态", "页面", func() {
+		{"概览", "用机时长、日历与天气", "概览 首页 用机 日历 天气 状态", "页面", func() {
 			a.topSearchQuery20 = ""
 			a.navigate(PageOverview60)
 		}},
-		{"灵动岛", "实时预览、外观圆角、顶距与上岛模块编排", "灵动岛 预览 形态 迷你 圆角 顶距 全屏", "页面", func() {
+		{"灵动岛", "岛此刻、当前活动、显示隐藏与上岛能力", "灵动岛 预览 形态 迷你 圆角 顶距 全屏 音乐 专注 待办", "页面", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageIsland60)
+		}},
+		{"待办上岛", "待办上岛 · 灵动岛能力列表", "待办上岛 TodoIslandEnabled 清单", "灵动岛", func() {
+			a.topSearchQuery20 = ""
+			a.navigate(PageIsland60)
+		}},
+		{"通知上岛", "通知与验证码 · 灵动岛能力列表", "通知 验证码 上岛", "灵动岛", func() {
 			a.topSearchQuery20 = ""
 			a.navigate(PageIsland60)
 		}},
@@ -386,19 +394,7 @@ func (a *App) couiPageActions20(c *ui.Context, t *tokens60, page int, right, y f
 			a.layoutDraft60 = a.visibleCards60()
 		})
 	case PageIsland60:
-		Button60(c, t, "重置默认", right-204, y, 92, 32, "重置默认", "", 1, true, func() {
-			d := a.islandDraft
-			d.sizeMode = "classic"
-			d.topGap = 3
-			d.cornerRadius = 38
-			d.dualSatellite = true
-			d.hideFullscreen = true
-			d.modules = map[string]bool{"music": true, "devices": true, "verification": true, "focus": true, "quota": false}
-			d.order = []string{"music", "devices", "verification", "focus", "quota"}
-			d.dirty = true
-			a.islandDraft = d
-		})
-		Button60(c, t, "应用更改", right-104, y, 104, 32, "应用更改", "", 0, true, a.applyIsland60)
+		a.islandHeaderConsole(c, t, right)
 	case PageFocus60, PageFocus, PageTodos:
 		weekLabel := "本周复盘 ›"
 		if a.focusView60 == 1 {

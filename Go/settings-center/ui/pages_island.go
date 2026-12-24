@@ -171,6 +171,11 @@ func (a *App) islandColorRow(c *ui.Context, p *Palette, x, y, w float32, title, 
 
 // islandSettingsBody renders one island tab (island_settings.rs render).
 func (a *App) islandSettingsBody(c *ui.Context, p *Palette, x, y, w float32, tab uint8) float32 {
+	topic := "外观"
+	if tab == 2 {
+		topic = "交互"
+	}
+	y = a.islandSettingsBanner(c, p, x, y, w, topic)
 	switch tab {
 	case 0:
 		return a.islandTabSize(c, p, x, y, w)
@@ -294,19 +299,27 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	Button(c, p, "练习手势", x+w-174, y+29, 150, 46, "练习手势", "play_arrow", false, true, a.startGestureTutorial)
 	y += 128
 	y = a.islandHeading(c, p, "出现与退场", x, y, w)
-	on := a.islandBool("IslandKeepVisibleEnabled", false)
-	settingCard(c, x, y, w, 88, s.Container)
-	ToggleRow(c, p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
-		a.pushNative("IslandKeepVisibleEnabled", !on)
-	})
-	y += 104
-	if on {
-		y = a.islandHeading(c, p, "常驻轮播内容", x, y, w)
-		y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
-			{"时间", "显示本地时间。当没有可轮播的内容时，也会显示时间。", "IslandResidentShowTime", true},
-			{"系统占用", "同时显示 CPU 与内存的当前占用率。", "IslandResidentShowSystem", false},
-			{"设备电量", "逐个显示已连接的无线设备。没有连接时跳过。", "IslandResidentShowDevices", false},
+	if a.Shell60 {
+		strip := "屏幕小条已关闭"
+		if persistentStr(a.persistentConfigSnapshot(), "mode", "active_only") != "active_only" {
+			strip = "屏幕小条显示中"
+		}
+		y = a.islandDailySummary(c, p, x, y, w, "空闲时屏幕上还显示什么", strip+"。显示内容和开关在灵动岛页。")
+	} else {
+		on := a.islandBool("IslandKeepVisibleEnabled", false)
+		settingCard(c, x, y, w, 88, s.Container)
+		ToggleRow(c, p, "IslandKeepVisibleEnabled", x+24, y+12, w-48, "灵动岛常驻", "空闲时循环显示你选择的内容。", on, func() {
+			a.pushNative("IslandKeepVisibleEnabled", !on)
 		})
+		y += 104
+		if on {
+			y = a.islandHeading(c, p, "常驻轮播内容", x, y, w)
+			y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
+				{"时间", "显示本地时间。当没有可轮播的内容时，也会显示时间。", "IslandResidentShowTime", true},
+				{"系统占用", "同时显示 CPU 与内存的当前占用率。", "IslandResidentShowSystem", false},
+				{"设备电量", "逐个显示已连接的无线设备。没有连接时跳过。", "IslandResidentShowDevices", false},
+			})
+		}
 	}
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
 		{"暂停音乐后隐藏", "有计时器等活动或开启常驻时继续显示。", "HideWhenPaused", true},
@@ -334,7 +347,11 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 		a.islandDisplayPicker(c, x+w-234, y+14, 210, 36)
 		y += 80
 	}
-	y = a.persistentModeCard(c, p, x, y, w)
+	if a.Shell60 {
+		y = a.islandDailySummary(c, p, x, y, w, "屏幕小条", "小条的显示项、排序和打开方式都在灵动岛页。")
+	} else {
+		y = a.persistentModeCard(c, p, x, y, w)
+	}
 	y = a.dockAndIdleCards(c, p, x, y, w)
 	y = a.islandHeading(c, p, "系统状态提示", x, y, w)
 	y = a.islandToggles(c, p, x, y, w, []islandToggleRow{
@@ -342,6 +359,17 @@ func (a *App) islandTabGestures(c *ui.Context, p *Palette, x, y, w float32) floa
 	})
 	y = a.islandChoices(c, p, x, y, w, "提示位置", "SystemStateHintPlacement", "Island",
 		[][2]string{{"灵动岛内", "Island"}, {"屏幕下方", "Bottom"}})
+	if a.Shell60 {
+		visible := "显示中"
+		if a.State["islandVisible"] == false {
+			visible = "已隐藏"
+		}
+		y = a.islandDailySummary(c, p, x, y, w, "显示或隐藏灵动岛", "当前"+visible+"。这个开关只在灵动岛页。")
+		Button(c, p, "预览通知", x, y, 152, 44, "预览通知", "", true, true, func() {
+			a.command("notificationPreview", nil)
+		})
+		return y + 64
+	}
 	Button(c, p, "切换显示", x, y, 152, 44, "显示 / 隐藏", "dialpad", true, true, func() {
 		a.command("toggleVisibility", nil)
 	})

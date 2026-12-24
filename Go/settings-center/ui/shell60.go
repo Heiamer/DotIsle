@@ -414,9 +414,9 @@ func (a *App) title60(page int) (string, string) {
 	date := fmt.Sprintf("%d月%d日 %s", int(today.Month()), today.Day(), weekdays[int(today.Weekday())])
 	switch page {
 	case PageHome, PageOverview60:
-		return "概览", fmt.Sprintf("%s · 音乐控制、待办专注、用机时长与系统状态一览", date)
+		return "概览", fmt.Sprintf("%s · 用机时长、日历与天气", date)
 	case PageIsland60:
-		return "灵动岛", "实时预览、外观圆角、屏幕常驻与上岛模块编排"
+		return "灵动岛", "岛此刻的状态、当前活动和上岛能力"
 	case PageFocus60, PageFocus, PageTodos:
 		total := len(a.todayTodos60())
 		return "专注与待办", fmt.Sprintf("今日 %d 项任务待推进 · 番茄钟与待办清单", total)

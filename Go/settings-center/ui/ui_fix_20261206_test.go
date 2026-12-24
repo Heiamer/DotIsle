@@ -35,7 +35,7 @@ func TestUIFixOverviewVisibility(t *testing.T) {
 	// 验证概览首页恢复，且灵动岛页的 Issue #30 新手速查与 30 秒教程交互正常。
 	a := newTestApp(t)
 	a.Shell60, a.Page = true, PageOverview60
-	tester := ui.NewTester(a.View, 1200, 1100)
+	tester := ui.NewTester(a.View, 1200, 3600)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	tester.Frame()
 	if _, ok := tester.Find("概览"); !ok {
@@ -46,17 +46,20 @@ func TestUIFixOverviewVisibility(t *testing.T) {
 
 	a.navigate(PageIsland60)
 	tester.Frame()
-	clickUIFix(t, tester, "展开指南")
-	if !a.guideCollapsed60 {
-		t.Fatal("展开新手引导卡未生效")
+	if !tester.HasText("在岛上可以这样用") {
+		t.Fatal("岛页手势说明应默认展开")
 	}
-	clickUIFix(t, tester, "收起")
-	if a.guideCollapsed60 {
+	clickUIFix(t, tester, "收起手势")
+	if a.islandGuideOpen {
 		t.Fatal("收起新手引导卡未生效")
 	}
-	clickUIFix(t, tester, "30 秒教程")
+	clickUIFix(t, tester, "展开手势")
+	if !a.islandGuideOpen {
+		t.Fatal("展开新手引导卡未生效")
+	}
+	clickUIFix(t, tester, "在岛上试")
 	if a.gestureTutorial == nil {
-		t.Fatal("点击 30 秒教程未启动交互实操引导")
+		t.Fatal("点击在岛上试未启动交互实操引导")
 	}
 }
 
@@ -64,7 +67,7 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	a := newTestApp(t)
 	a.Shell60, a.Page = true, PageIsland60
 	a.onRequest = func(_ string, _ any) (map[string]any, error) { return map[string]any{"success": true}, nil }
-	tester := ui.NewTester(a.View, 1200, 2200)
+	tester := ui.NewTester(a.View, 1200, 3600)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	tester.Frame()
 	tester.Frame()
@@ -85,7 +88,9 @@ func TestUIFixIslandModuleDrag(t *testing.T) {
 	if a.islandDraft.order[2] != "music" || a.islandDraft.order[0] != "devices" {
 		t.Fatal(a.islandDraft.order)
 	}
-	clickUIFix(t, tester, "应用更改")
+	if a.settings()["IslandModuleOrder"] == nil {
+		t.Fatal("拖动排序应立即写入 IslandModuleOrder")
+	}
 	fresh := newTestApp(t)
 	fresh.Data = a.Data
 	fresh.ensureIslandDraft60()
