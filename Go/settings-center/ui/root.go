@@ -262,7 +262,7 @@ func (a *App) applyPendingPage() {
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
 	switch page {
-	case "timers":
+	case "timers", "focus":
 		if a.Shell60 {
 			a.navigate(PageFocus60)
 		} else {
@@ -295,6 +295,12 @@ func (a *App) applyPendingPage() {
 		} else {
 			a.navigate(PagePlugins)
 		}
+	case "calendar":
+		if a.Shell60 {
+			a.navigate(PageCalendar60)
+		} else {
+			a.navigate(PagePlugins)
+		}
 	case "hydration", "water":
 		if a.Shell60 {
 			a.navigate(PageHydration60)
@@ -323,6 +329,8 @@ func (a *App) applyPendingPage() {
 		a.openSettings(241)
 	case "about", "updates", "update":
 		a.openSettings(3)
+	case "settings":
+		a.openSettings(TabRoot)
 	default:
 		if a.Shell60 {
 			a.navigate(PageOverview60)
@@ -399,6 +407,35 @@ func (a *App) trackArtist() string {
 
 func (a *App) playing() bool {
 	return stateBool(a.State, "isPlaying")
+}
+
+// islandSuppressedByFullscreen reports whether the island is temporarily hidden
+// by fullscreen do-not-disturb suppression, distinct from the user's master switch.
+func (a *App) islandSuppressedByFullscreen() bool {
+	if v, ok := a.State["suppressedByFullscreen"].(bool); ok {
+		return v
+	}
+	if v, ok := a.State["fullscreenSuppressed"].(bool); ok {
+		return v
+	}
+	return false
+}
+
+// islandMasterEnabled returns the user's master island switch (enabled),
+// decoupled from transient fullscreen suppression and runtime window visibility.
+func (a *App) islandMasterEnabled() bool {
+	if enabled, ok := a.State["islandEnabled"].(bool); ok {
+		return enabled
+	}
+	if a.State != nil {
+		if visible, ok := a.State["islandVisible"].(bool); ok {
+			if !visible && a.islandSuppressedByFullscreen() {
+				return a.Prefs.Island
+			}
+			return visible
+		}
+	}
+	return a.Prefs.Island
 }
 
 // Refresh only queues a frame for a visible visit, never for the tray host.
