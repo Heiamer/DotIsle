@@ -6,15 +6,20 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include <ctime>
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -893,6 +898,253 @@ void testRealWinHttpSsrfCallbackLoopback() {
 }
 #endif
 
+double processCpuMillis() {
+#ifdef _WIN32
+    FILETIME createTime{};
+    FILETIME exitTime{};
+    FILETIME kernelTime{};
+    FILETIME userTime{};
+    if (!GetProcessTimes(GetCurrentProcess(), &createTime, &exitTime, &kernelTime, &userTime)) {
+        return 0.0;
+    }
+    auto toUint64 = [](const FILETIME& ft) -> uint64_t {
+        return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | static_cast<uint64_t>(ft.dwLowDateTime);
+    };
+    const uint64_t total100ns = toUint64(kernelTime) + toUint64(userTime);
+    return static_cast<double>(total100ns) / 10000.0;
+#else
+    timespec ts{};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) {
+        return 0.0;
+    }
+    return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1e6;
+#endif
+}
+
+std::string buildSingleEventIcs(const std::string& uid, const std::string& summary) {
+    return "BEGIN:VCALENDAR\r\n"
+           "VERSION:2.0\r\n"
+           "BEGIN:VEVENT\r\n"
+           "UID:" + uid + "\r\n"
+           "SUMMARY:" + summary + "\r\n"
+           "DTSTART:20260615T091000Z\r\n"
+           "DTEND:20260615T094000Z\r\n"
+           "END:VEVENT\r\n"
+           "END:VCALENDAR\r\n";
+}
+
+void testWorkerCancellationNoSpinAndRecovery() {
+    const int64_t nowSec = 1781514000; // 2026-06-15 09:00:00Z
+    auto goodDns = [](const std::string&, std::string*) -> std::vector<std::string> {
+        return {"93.184.216.34"};
+    };
+
+    CalendarConfig enabledCfg;
+    enabledCfg.enabled = true;
+    enabledCfg.refreshMinutes = 15;
+    enabledCfg.leadMinutes = 15;
+
+    CalendarConfig disabledCfg = enabledCfg;
+    disabledCfg.enabled = false;
+
+    CalendarSource srcA;
+    srcA.id = "src-a";
+    srcA.name = "Source A";
+    srcA.url = "https://cal.example.com/a.ics";
+    srcA.kind = SourceKind::Ics;
+    srcA.enabled = true;
+
+    CalendarSource srcB;
+    srcB.id = "src-b";
+    srcB.name = "Source B";
+    srcB.url = "https://cal.example.com/b.ics";
+    srcB.kind = SourceKind::Ics;
+    srcB.enabled = true;
+
+    auto measureIdleCpuAndSnapshotResponsive = [&](CalendarSyncMonitor& monitor, const CalendarConfig& cfg) {
+        const double cpuBefore = processCpuMillis();
+        constexpr int kSteps = 5;
+        for (int i = 0; i < kSteps; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            auto snap = monitor.snapshot(cfg, nowSec);
+            CHECK(!snap.pending);
+        }
+        const double cpuDeltaMs = processCpuMillis() - cpuBefore;
+        // 250 ms 窗口内若 worker 处于 100% 单核空转，CPU 耗时约 240+ ms；正常休眠应接近 0 ms。
+        CHECK(cpuDeltaMs < 60.0);
+    };
+
+    auto waitForPendingFalse = [&](CalendarSyncMonitor& monitor, const CalendarConfig& cfg) -> bool {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (!monitor.snapshot(cfg, nowSec).pending) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return !monitor.snapshot(cfg, nowSec).pending;
+    };
+
+    struct BlockingGate {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool entered = false;
+        bool release = false;
+        bool exited = false;
+
+        void reset() {
+            std::lock_guard lock(mu);
+            entered = false;
+            release = false;
+            exited = false;
+        }
+
+        bool waitEntered() {
+            std::unique_lock lock(mu);
+            return cv.wait_for(lock, std::chrono::seconds(3), [&]() { return entered; });
+        }
+
+        void signalRelease() {
+            {
+                std::lock_guard lock(mu);
+                release = true;
+            }
+            cv.notify_all();
+        }
+
+        bool waitExited() {
+            std::unique_lock lock(mu);
+            return cv.wait_for(lock, std::chrono::seconds(3), [&]() { return exited; });
+        }
+    };
+
+    CalendarSyncMonitor monitor;
+    BlockingGate gate;
+    std::atomic<int> srcACalls{0};
+    std::atomic<int> srcBCalls{0};
+
+    auto installBlockingTransport = [&]() {
+        gate.reset();
+        monitor.setTransportForTesting(
+            goodDns,
+            [&](const std::string&, const ParsedUrl& url, const std::string&,
+                const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+                if (url.pathAndQuery == "/b.ics") {
+                    srcBCalls.fetch_add(1, std::memory_order_relaxed);
+                    return HttpResponse{200, buildSingleEventIcs("ev-b", "B Event"), "", ""};
+                }
+                srcACalls.fetch_add(1, std::memory_order_relaxed);
+                {
+                    std::unique_lock lock(gate.mu);
+                    gate.entered = true;
+                    gate.cv.notify_all();
+                    gate.cv.wait_for(lock, std::chrono::seconds(5), [&]() { return gate.release; });
+                    gate.exited = true;
+                    gate.cv.notify_all();
+                }
+                return HttpResponse{200, buildSingleEventIcs("ev-a", "A Event"), "", ""};
+            });
+    };
+
+    // (a) 拉取中禁用同步（triggerRefresh 禁用分支）：取消后 pending 立即清除且 worker 不空转
+    installBlockingTransport();
+    monitor.triggerRefresh(enabledCfg, {srcA}, {}, true);
+    CHECK(gate.waitEntered());
+    CHECK(monitor.snapshot(enabledCfg, nowSec).pending);
+
+    monitor.triggerRefresh(disabledCfg, {srcA}, {}, true);
+    CHECK(!monitor.snapshot(disabledCfg, nowSec).pending);
+
+    gate.signalRelease();
+    CHECK(gate.waitExited());
+    measureIdleCpuAndSnapshotResponsive(monitor, disabledCfg);
+
+    // (e1) 禁用后重新启用并触发新刷新（含 force=false 验证 lastPollSec_ 已重置），应正常恢复同步
+    std::atomic<int> recoveryCalls{0};
+    monitor.setTransportForTesting(
+        goodDns,
+        [&](const std::string&, const ParsedUrl&, const std::string&,
+            const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+            recoveryCalls.fetch_add(1, std::memory_order_relaxed);
+            return HttpResponse{200, buildSingleEventIcs("ev-recover-1", "Recovered 1"), "", ""};
+        });
+    monitor.triggerRefresh(enabledCfg, {srcA}, {}, false);
+    CHECK(waitForPendingFalse(monitor, enabledCfg));
+    CHECK(recoveryCalls.load() == 1);
+    {
+        auto snap = monitor.snapshot(enabledCfg, nowSec);
+        CHECK(!snap.pending);
+        CHECK(snap.statuses.size() == 1);
+        if (snap.statuses.size() == 1) {
+            CHECK(snap.statuses[0].id == srcA.id);
+            CHECK(snap.statuses[0].ok);
+        }
+    }
+
+    // (b) 拉取中移除日历源（removeSource）：pending 立即清除、源状态移除且 worker 不空转
+    installBlockingTransport();
+    monitor.triggerRefresh(enabledCfg, {srcA}, {}, true);
+    CHECK(gate.waitEntered());
+    CHECK(monitor.snapshot(enabledCfg, nowSec).pending);
+
+    monitor.removeSource(srcA.id, {});
+    {
+        auto snap = monitor.snapshot(enabledCfg, nowSec);
+        CHECK(!snap.pending);
+        CHECK(snap.statuses.empty());
+    }
+
+    gate.signalRelease();
+    CHECK(gate.waitExited());
+    measureIdleCpuAndSnapshotResponsive(monitor, enabledCfg);
+
+    // (c) 队列任务尚未被 worker 消费前就被取消：worker 必须跳过 executeJob 且不空转
+    srcBCalls.store(0, std::memory_order_relaxed);
+    installBlockingTransport();
+    monitor.triggerRefresh(enabledCfg, {srcA}, {}, true);
+    CHECK(gate.waitEntered());
+
+    // 在 Job 1 阻塞于传输层期间，入队 Job 2（srcB）并立即取消，确保 worker 消费前已被标记过期
+    monitor.triggerRefresh(enabledCfg, {srcB}, {}, true);
+    monitor.triggerRefresh(disabledCfg, {srcB}, {}, true);
+    CHECK(!monitor.snapshot(disabledCfg, nowSec).pending);
+
+    gate.signalRelease();
+    CHECK(gate.waitExited());
+    measureIdleCpuAndSnapshotResponsive(monitor, disabledCfg);
+    CHECK(srcBCalls.load() == 0);
+
+    // (e2) 取消后再触发新刷新，验证 worker 仍可正常唤醒并完成新任务
+    std::atomic<int> recovery2Calls{0};
+    monitor.setTransportForTesting(
+        goodDns,
+        [&](const std::string&, const ParsedUrl&, const std::string&,
+            const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+            recovery2Calls.fetch_add(1, std::memory_order_relaxed);
+            return HttpResponse{200, buildSingleEventIcs("ev-recover-2", "Recovered 2"), "", ""};
+        });
+    monitor.triggerRefresh(enabledCfg, {srcB}, {}, true);
+    CHECK(waitForPendingFalse(monitor, enabledCfg));
+    CHECK(recovery2Calls.load() == 1);
+    {
+        auto snap = monitor.snapshot(enabledCfg, nowSec);
+        CHECK(!snap.pending);
+        CHECK(snap.statuses.size() == 1);
+        if (snap.statuses.size() == 1) {
+            CHECK(snap.statuses[0].id == srcB.id);
+            CHECK(snap.statuses[0].ok);
+        }
+    }
+
+    // (f) worker 存活期间调用 syncOnceForTesting 推进 latestGen_，不得触发 worker 空转
+    CHECK(monitor.syncOnceForTesting(enabledCfg, {srcB}, {}, nowSec));
+    CHECK(!monitor.snapshot(enabledCfg, nowSec).pending);
+    measureIdleCpuAndSnapshotResponsive(monitor, enabledCfg);
+
+    monitor.stop();
+    CHECK(!monitor.snapshot(enabledCfg, nowSec).pending);
+}
+
 } // namespace
 
 int main() {
@@ -906,6 +1158,7 @@ int main() {
     testWinHttpConnectedIpExtraction();
     testRedirectUrlRfc3986Resolution();
     testAsyncWinHttpCoordinatorConcurrency();
+    testWorkerCancellationNoSpinAndRecovery();
 #ifdef _WIN32
     testRealWinHttpSsrfCallbackLoopback();
 #endif
