@@ -13,7 +13,9 @@ inline constexpr uint32_t kStandbyIdleDelayMs = 5000;
 
 // 系统状态提示（OSD）轮询间隔常量（毫秒）
 inline constexpr uint32_t kOsdActivePollMs = 700;
-inline constexpr uint32_t kOsdIdlePollMs = 2500;
+// 1000ms 模型 tick 网格下 2500ms 会被量化为 3000ms；2000ms 对齐为 2s，
+// 兼顾静音 OSD 空闲检测延迟与快速切换漏检窗口
+inline constexpr uint32_t kOsdIdlePollMs = 2000;
 inline constexpr uint64_t kOsdQuietThresholdMs = 10000;
 
 enum class DockMode : uint8_t {
@@ -26,7 +28,10 @@ struct VisibilityState {
     bool enabled = true;
     bool manualHidden = false;
     bool locked = false;
+    // 表示全屏抑制（岛被全屏策略隐藏）而非裸前台全屏
     bool fullscreen = false;
+    // 桌面小组件指标/音量/电量遥测仍有活跃消费者
+    bool desktopConsumersActive = false;
     bool production = true;
     DockMode dockMode = DockMode::Top;
 
