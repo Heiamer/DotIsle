@@ -1,7 +1,6 @@
 package prefs
 
 import (
-	"encoding/json"
 	"os"
 )
 
@@ -34,15 +33,20 @@ func LoadIslandEditor(path string) (IslandEditor, error) {
 	p := DefaultIslandEditor()
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		ClearCorrupt(path)
 		return p, nil
 	}
 	if err != nil {
+		MarkCorrupt(path, "灵动岛编辑器配置读取失败，原文件已保留："+err.Error())
 		return p, err
 	}
 	if len(raw) > 8192 {
-		return p, ErrPrefs("灵动岛编辑器配置过大，已保留原文件")
+		reason := "灵动岛编辑器配置过大，已保留原文件"
+		MarkCorrupt(path, reason)
+		return p, ErrPrefs(reason)
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if _, err := UnmarshalJSONObject(raw, &p); err != nil {
+		MarkCorrupt(path, "灵动岛编辑器配置读取失败，原文件已保留："+err.Error())
 		return DefaultIslandEditor(), err
 	}
 	if p.TopGap < 0 {
@@ -59,6 +63,7 @@ func LoadIslandEditor(path string) (IslandEditor, error) {
 	if p.ModuleVisibility == nil {
 		p.ModuleVisibility = DefaultIslandEditor().ModuleVisibility
 	}
+	ClearCorrupt(path)
 	return p, nil
 }
 

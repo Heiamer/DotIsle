@@ -87,8 +87,12 @@ func main() {
 	prefsPath, _, _ := prefs.Paths(data)
 	p, startupRec, err := prefs.LoadWithRecovery(prefsPath)
 	var startupRecErr error
+	var prefsLoadErr error
+	prefsReadOnly := false
 	if err != nil {
 		log.Printf("preferences: %v", err)
+		prefsLoadErr = err
+		prefsReadOnly = prefs.IsCorrupt(prefsPath)
 		if startupRec.HadPendingTransaction && !startupRec.Recovered {
 			startupRecErr = err
 		}
@@ -99,6 +103,8 @@ func main() {
 
 	app := &ui.App{
 		Prefs:              p,
+		PrefsReadOnly:      prefsReadOnly,
+		PrefsLoadErr:       prefsLoadErr,
 		Data:               data,
 		StartupRecovery:    startupRec,
 		StartupRecoveryErr: startupRecErr,
