@@ -101,6 +101,7 @@ func TestOverviewQuickCardNotificationKeyContract(t *testing.T) {
 	a.State["pendingPage"] = ""
 	a.settings()["StartupSignatureEnabled"] = false
 	a.settings()["NotificationsEnabled"] = false
+	a.layoutLoaded = true
 	a.layout.OverviewCards = []string{"quick"}
 
 	type updateEvent struct {
@@ -161,6 +162,7 @@ func TestFullscreenSuppressionDecoupledFromMasterSwitch(t *testing.T) {
 	a.Shell60 = true
 	a.Page = PageOverview60
 	a.Prefs.Island = true
+	a.layoutLoaded = true
 	a.layout.OverviewCards = []string{"quick"}
 
 	// Simulate native snapshot during fullscreen DND:
