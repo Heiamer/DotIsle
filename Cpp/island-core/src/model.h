@@ -30,6 +30,7 @@ public:
     void input();
     void hotkey();
     void flush();
+    void shutdown();
     DWORD delay() const;
 private:
     Settings& server;
