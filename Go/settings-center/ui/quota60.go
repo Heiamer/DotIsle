@@ -72,7 +72,7 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	showAgentCards := w >= 840
 	if showAgentCards {
 		leftW := (w - 16) * 320 / 950
-		a.quotaAgents60(c, &t, x, tableY, leftW, settings, all)
+		a.quotaAgents60(c, &t, x, tableY, leftW, state, settings, all)
 		a.quotaRules60(c, &t, x, tableY+299, leftW, settings)
 		x, w = x+leftW+16, w-leftW-16
 	}
@@ -80,28 +80,33 @@ func (a *App) quota60Page(c *ui.Context, x, y, w float32) float32 {
 	return tableY + tableH
 }
 
-func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, settings map[string]any, readings []map[string]any) {
-	card60(c, t, x, y, w, 285, 14)
+func (a *App) quotaAgents60(c *ui.Context, t *tokens60, x, y, w float32, state, settings map[string]any, readings []map[string]any) {
+	agents := quotaLocalToggleList(state)
+	cardH := max(float32(285), float32(76)+float32(len(agents))*52)
+	card60(c, t, x, y, w, cardH, 14)
 	heading60(c, "本机 Agent 自动上岛", x+20, y+18, 14, t.text, w-40)
 	label60(c, "零配置读取本地认证与实时余量", x+20, y+39, 12, t.secondary, 400, w-40)
-	agents := [][2]string{{"antigravity", "Antigravity"}, {"codex", "Codex CLI"}, {"claude", "Claude Code"}, {"cursor", "Cursor"}}
 	for i, agent := range agents {
 		rowY := y + 64 + float32(i)*52
-		quotaLogo(c, t.dark, x+20, rowY+9, 28, agent[0])
-		label60(c, agent[1], x+58, rowY+4, 13, t.text, 600, w-130)
+		quotaLogo(c, t.dark, x+20, rowY+9, 28, agent.ID)
+		label60(c, quotaAgentDisplayName60(agent), x+58, rowY+4, 13, t.text, 600, w-130)
 		detail, ink := "等待连接", t.secondary
 		for _, row := range readings {
-			if stateString(row, "", "provider") != agent[0] {
+			if stateString(row, "", "provider") != agent.ID {
 				continue
 			}
 			detail = stateString(row, detail, "plan")
-			if status := stateString(row, "", "status"); quotaNeedsAuth60(status) {
-				detail, ink = status, t.red
+			if status := stateString(row, "", "status"); status != "" {
+				if quotaNeedsAuth60(status) {
+					detail, ink = status, t.red
+				} else if detail == "等待连接" {
+					detail = status
+				}
 			}
 			break
 		}
 		label60(c, detail, x+58, rowY+25, 12, ink, 400, w-130).Clip()
-		a.quotaIslandToggle60(c, t, agent[0], settings, x+w-60, rowY+12)
+		a.quotaIslandToggle60(c, t, agent.ID, settings, x+w-60, rowY+12)
 		if i < len(agents)-1 {
 			rule60(c, t, x+20, rowY+50, w-40)
 		}
@@ -323,20 +328,145 @@ func (a *App) quotaTabMatches60(state map[string]any, row map[string]any) bool {
 	return true
 }
 
-// quotaIslandSettingKey60 仅 4 个本机 Agent 返回上岛开关配置键，绑定原左卡同一设置项。
-func quotaIslandSettingKey60(provider string) (settingKey string, supported bool) {
-	switch provider {
-	case "antigravity":
-		return "antigravity", true
-	case "codex":
-		return "codex", true
-	case "claude":
-		return "claude", true
-	case "cursor":
-		return "", true
-	default:
-		return "", false
+// quotaProviderCap 表示由 C++ aiQuota.catalog 下发的单一事实能力元数据。
+type quotaProviderCap struct {
+	ID                  string
+	Name                string
+	Mode                string
+	SuggestedAgent      string
+	AuthKind            string
+	RequiresDpapi       bool
+	SupportsLocalToggle bool
+	LocalSettingKey     string
+	SamplerImplemented  bool
+}
+
+func defaultLocalQuotaCaps() []quotaProviderCap {
+	return []quotaProviderCap{
+		{ID: "antigravity", Name: "Antigravity", Mode: "local", SuggestedAgent: "antigravity", AuthKind: "none", RequiresDpapi: false, SupportsLocalToggle: true, LocalSettingKey: "antigravity", SamplerImplemented: true},
+		{ID: "codex", Name: "Codex", Mode: "local", SuggestedAgent: "codex", AuthKind: "none", RequiresDpapi: false, SupportsLocalToggle: true, LocalSettingKey: "codex", SamplerImplemented: true},
+		{ID: "claude", Name: "Claude", Mode: "local", SuggestedAgent: "claude", AuthKind: "none", RequiresDpapi: false, SupportsLocalToggle: true, LocalSettingKey: "claude", SamplerImplemented: true},
+		{ID: "cursor", Name: "Cursor", Mode: "local", SuggestedAgent: "cursor", AuthKind: "none", RequiresDpapi: false, SupportsLocalToggle: true, LocalSettingKey: "cursor", SamplerImplemented: true},
 	}
+}
+
+// parseQuotaProviderCap 解析 catalog 条目能力字段；对旧版 island-core 缺失新字段时提供安全的 mode 回退。
+func parseQuotaProviderCap(entry map[string]any) quotaProviderCap {
+	id := stateString(entry, "", "id")
+	name := stateString(entry, "额度来源", "name")
+	mode := stateString(entry, "pending", "mode")
+	suggested := stateString(entry, "", "suggestedAgent")
+
+	authKind, hasAuthKind := entry["authKind"].(string)
+	if !hasAuthKind || authKind == "" {
+		switch mode {
+		case "local", "profile":
+			authKind = "none"
+		case "browser":
+			authKind = "browser"
+		case "cloud-ak":
+			authKind = "cloud-ak"
+		case "custom":
+			authKind = "script"
+		case "key", "relay":
+			authKind = "token"
+		default:
+			authKind = "none"
+		}
+	}
+
+	requiresDpapi, hasRequiresDpapi := entry["requiresDpapi"].(bool)
+	if !hasRequiresDpapi {
+		requiresDpapi = authKind != "none"
+	}
+
+	supportsLocalToggle, hasSupportsLocal := entry["supportsLocalToggle"].(bool)
+	if !hasSupportsLocal {
+		supportsLocalToggle = mode == "local"
+	}
+
+	localSettingKey, hasLocalKey := entry["localSettingKey"].(string)
+	if !hasLocalKey && supportsLocalToggle {
+		localSettingKey = id
+	}
+
+	samplerImplemented, hasSamplerImpl := entry["samplerImplemented"].(bool)
+	if !hasSamplerImpl {
+		samplerImplemented = mode != "" && mode != "pending"
+	}
+
+	return quotaProviderCap{
+		ID:                  id,
+		Name:                name,
+		Mode:                mode,
+		SuggestedAgent:      suggested,
+		AuthKind:            authKind,
+		RequiresDpapi:       requiresDpapi,
+		SupportsLocalToggle: supportsLocalToggle,
+		LocalSettingKey:     localSettingKey,
+		SamplerImplemented:  samplerImplemented,
+	}
+}
+
+func quotaCatalogCap(state map[string]any, provider string) (quotaProviderCap, bool) {
+	for _, entry := range quotaList60(state, "catalog") {
+		if stateString(entry, "", "id") == provider {
+			return parseQuotaProviderCap(entry), true
+		}
+	}
+	return quotaProviderCap{}, false
+}
+
+func quotaLocalToggleList(state map[string]any) []quotaProviderCap {
+	catalog := quotaList60(state, "catalog")
+	if len(catalog) == 0 {
+		return defaultLocalQuotaCaps()
+	}
+	out := make([]quotaProviderCap, 0, 4)
+	for _, entry := range catalog {
+		cap := parseQuotaProviderCap(entry)
+		if cap.SupportsLocalToggle && cap.LocalSettingKey != "" {
+			out = append(out, cap)
+		}
+	}
+	if len(out) == 0 {
+		return defaultLocalQuotaCaps()
+	}
+	return out
+}
+
+func quotaAgentDisplayName60(cap quotaProviderCap) string {
+	switch cap.ID {
+	case "codex":
+		return "Codex CLI"
+	case "claude":
+		return "Claude Code"
+	default:
+		if cap.Name != "" {
+			return cap.Name
+		}
+		return cap.ID
+	}
+}
+
+func quotaIslandSettingKeyFromState60(state map[string]any, provider string) (settingKey string, supported bool) {
+	if cap, ok := quotaCatalogCap(state, provider); ok {
+		return cap.LocalSettingKey, cap.SupportsLocalToggle && cap.LocalSettingKey != ""
+	}
+	if len(quotaList60(state, "catalog")) == 0 {
+		return quotaIslandSettingKey60(provider)
+	}
+	return "", false
+}
+
+// quotaIslandSettingKey60 在未加载 catalog 快照时为本机 Agent 提供默认开关配置键。
+func quotaIslandSettingKey60(provider string) (settingKey string, supported bool) {
+	for _, cap := range defaultLocalQuotaCaps() {
+		if cap.ID == provider {
+			return cap.LocalSettingKey, cap.SupportsLocalToggle && cap.LocalSettingKey != ""
+		}
+	}
+	return "", false
 }
 
 type quotaCols60 struct {
@@ -532,16 +662,13 @@ func (a *App) quotaSourceRow60(c *ui.Context, t *tokens60, row, settings map[str
 }
 
 func (a *App) quotaIslandToggle60(c *ui.Context, t *tokens60, provider string, settings map[string]any, x, y float32) {
-	settingKey, supported := quotaIslandSettingKey60(provider)
-	if !supported {
+	state, _ := a.quotaState60()
+	settingKey, supported := quotaIslandSettingKeyFromState60(state, provider)
+	if !supported || settingKey == "" {
 		return
 	}
-	on := settingKey != "" && settings[settingKey] == true
+	on := settings[settingKey] == true
 	toggle60(c, t, x, y, on, func() {
-		if settingKey == "" {
-			a.pushToast("Cursor 需要在「添加来源」中完成授权")
-			return
-		}
 		a.sendQuotaConfig60(settings, map[string]any{settingKey: !on, "enabled": true})
 	})
 }

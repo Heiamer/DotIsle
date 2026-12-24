@@ -1,0 +1,370 @@
+package ui
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func fullCapabilityCatalogFixture() []any {
+	return []any{
+		map[string]any{
+			"id": "codex", "name": "Codex", "mode": "local", "suggestedAgent": "codex",
+			"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+			"localSettingKey": "codex", "samplerImplemented": true,
+		},
+		map[string]any{
+			"id": "claude", "name": "Claude", "mode": "local", "suggestedAgent": "claude",
+			"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+			"localSettingKey": "claude", "samplerImplemented": true,
+		},
+		map[string]any{
+			"id": "antigravity", "name": "Antigravity", "mode": "local", "suggestedAgent": "antigravity",
+			"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+			"localSettingKey": "antigravity", "samplerImplemented": true,
+		},
+		map[string]any{
+			"id": "cursor", "name": "Cursor", "mode": "local", "suggestedAgent": "cursor",
+			"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+			"localSettingKey": "cursor", "samplerImplemented": true,
+		},
+		map[string]any{
+			"id": "commandcode", "name": "Command Code", "mode": "profile",
+			"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": false,
+			"localSettingKey": "", "samplerImplemented": false,
+		},
+		map[string]any{
+			"id": "deepseek", "name": "DeepSeek", "mode": "key",
+			"authKind": "token", "requiresDpapi": true, "supportsLocalToggle": false,
+			"localSettingKey": "", "samplerImplemented": true,
+		},
+		map[string]any{
+			"id": "newapi", "name": "New API 中转站", "mode": "relay",
+			"authKind": "token", "requiresDpapi": true, "supportsLocalToggle": false,
+			"localSettingKey": "", "samplerImplemented": true,
+		},
+	}
+}
+
+func TestQuotaCatalogCapabilityParsingAndLegacyFallback(t *testing.T) {
+	// 1. 新版 C++ 能力字段完整解析
+	cursorCap := parseQuotaProviderCap(map[string]any{
+		"id": "cursor", "name": "Cursor", "mode": "local", "suggestedAgent": "cursor",
+		"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+		"localSettingKey": "cursor", "samplerImplemented": true,
+	})
+	if !cursorCap.SupportsLocalToggle || cursorCap.LocalSettingKey != "cursor" || cursorCap.RequiresDpapi || !cursorCap.SamplerImplemented || cursorCap.AuthKind != "none" {
+		t.Fatalf("unexpected cursor capability: %+v", cursorCap)
+	}
+
+	unimplCap := parseQuotaProviderCap(map[string]any{
+		"id": "commandcode", "name": "Command Code", "mode": "profile",
+		"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": false,
+		"localSettingKey": "", "samplerImplemented": false,
+	})
+	if unimplCap.SamplerImplemented || unimplCap.SupportsLocalToggle || unimplCap.RequiresDpapi {
+		t.Fatalf("unimplemented profile must not claim implemented: %+v", unimplCap)
+	}
+
+	// 2. 旧版 island-core 缺新字段时的安全向后兼容回退
+	legacyProfile := parseQuotaProviderCap(map[string]any{"id": "commandcode", "name": "Command Code", "mode": "profile"})
+	if legacyProfile.AuthKind != "none" || legacyProfile.RequiresDpapi || legacyProfile.SupportsLocalToggle || !legacyProfile.SamplerImplemented {
+		t.Fatalf("unexpected legacy profile fallback: %+v", legacyProfile)
+	}
+	legacyKey := parseQuotaProviderCap(map[string]any{"id": "deepseek", "name": "DeepSeek", "mode": "key"})
+	if legacyKey.AuthKind != "token" || !legacyKey.RequiresDpapi || legacyKey.SupportsLocalToggle || !legacyKey.SamplerImplemented {
+		t.Fatalf("unexpected legacy key fallback: %+v", legacyKey)
+	}
+	legacyLocal := parseQuotaProviderCap(map[string]any{"id": "codex", "name": "Codex", "mode": "local"})
+	if !legacyLocal.SupportsLocalToggle || legacyLocal.LocalSettingKey != "codex" || legacyLocal.RequiresDpapi {
+		t.Fatalf("unexpected legacy local fallback: %+v", legacyLocal)
+	}
+	legacyBrowser := parseQuotaProviderCap(map[string]any{"id": "doubao", "name": "豆包", "mode": "browser"})
+	if legacyBrowser.AuthKind != "browser" || !legacyBrowser.RequiresDpapi || !legacyBrowser.SamplerImplemented {
+		t.Fatalf("unexpected legacy browser fallback: %+v", legacyBrowser)
+	}
+	legacyCustom := parseQuotaProviderCap(map[string]any{"id": "custom", "name": "自定义 JavaScript", "mode": "custom"})
+	if legacyCustom.AuthKind != "script" || !legacyCustom.RequiresDpapi || !legacyCustom.SamplerImplemented {
+		t.Fatalf("unexpected legacy custom fallback: %+v", legacyCustom)
+	}
+
+	// 3. quotaIslandSettingKey60 默认表必须包含 cursor 且返回真实配置键
+	if key, ok := quotaIslandSettingKey60("cursor"); !ok || key != "cursor" {
+		t.Fatalf("quotaIslandSettingKey60(cursor) = (%q, %v), want (\"cursor\", true)", key, ok)
+	}
+}
+
+func TestQuota60CursorToggleDispatchesConfigure(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Connected = true
+	a.Shell60 = true
+	a.State["pendingPage"] = ""
+	a.Page = PageQuota60
+	settings := map[string]any{"enabled": true, "cursor": false}
+	a.State["aiQuota"] = map[string]any{
+		"nativeSources": true,
+		"settings":      settings,
+		"catalog":       fullCapabilityCatalogFixture(),
+		"readings":      []any{},
+	}
+
+	var gotCmd string
+	var gotPayload map[string]any
+	a.onCommand = func(name string, value any) {
+		gotCmd = name
+		gotPayload, _ = value.(map[string]any)
+	}
+
+	t60 := theme60(&a.Palette)
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.quotaAgents60(c, &t60, 20, 20, 320, a.State["aiQuota"].(map[string]any), settings, nil)
+	}, 360, 340)
+	tt.Frame()
+	if !tt.HasText("Cursor") {
+		t.Fatalf("Cursor agent row not rendered: %v", tt.Texts())
+	}
+	// 第 4 行（index=3）为 Cursor，开关中心位于 x = 20 + 320 - 60 + 20 = 300, y = 20 + 64 + 3*52 + 12 + 12 = 264
+	tt.ClickAt(300, 264)
+	tt.Frame()
+	if gotCmd != "aiQuotaConfigure" || gotPayload["cursor"] != true || gotPayload["enabled"] != true {
+		t.Fatalf("cursor toggle failed: cmd=%q payload=%+v toast=%q", gotCmd, gotPayload, a.toast)
+	}
+	if a.toast != "" {
+		t.Fatalf("cursor toggle must not show redirect toast, got %q", a.toast)
+	}
+}
+
+func TestQuotaPluginRowCursorToggleDispatchesConfigure(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Connected = true
+	settings := map[string]any{"enabled": true}
+	a.State["aiQuota"] = map[string]any{
+		"nativeSources": true,
+		"settings":      settings,
+		"catalog":       fullCapabilityCatalogFixture(),
+	}
+	var toggled []string
+	a.onCommand = func(command string, value any) {
+		values := value.(map[string]any)
+		if command != "aiQuotaConfigure" {
+			t.Fatalf("unexpected command %q", command)
+		}
+		for _, key := range []string{"cursor", "codex", "claude", "antigravity", "codexQuestions"} {
+			if v, ok := values[key].(bool); ok {
+				toggled = append(toggled, key)
+				settings[key] = v
+			}
+		}
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) { a.quotaPluginRow(c, 20, 20, 470) }, 510, 680)
+	tt.Frame()
+	if err := tt.Click("Cursor 本机额度"); err != nil {
+		t.Fatalf("Cursor 本机额度 button missing: %v", err)
+	}
+	tt.Frame()
+	if !slices.Equal(toggled, []string{"cursor"}) || settings["cursor"] != true {
+		t.Fatalf("Cursor toggle did not dispatch aiQuotaConfigure: toggled=%v settings=%+v", toggled, settings)
+	}
+}
+
+func TestQuotaSourcesCapabilityDrivenRenderingAndGuards(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Connected = true
+	a.State["aiQuota"] = map[string]any{
+		"nativeSources": true,
+		"settings":      map[string]any{"enabled": true},
+		"catalog":       fullCapabilityCatalogFixture(),
+		"profiles":      []any{},
+	}
+	a.quotaSources.open = true
+
+	called := false
+	a.onAsyncRequest = func(name string, value any) (map[string]any, error) {
+		called = true
+		return map[string]any{"success": true}, nil
+	}
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+
+	// 1. Cursor 标为本机检测，Command Code 标为待原生转译，均不可通过“配置”按钮添加
+	if _, ok := tt.Find("配置 Cursor"); ok {
+		t.Fatal("local provider cursor must not expose add-source button")
+	}
+	if _, ok := tt.Find("配置 Command Code"); ok {
+		t.Fatal("unimplemented profile commandcode must not expose add-source button")
+	}
+	if !tt.HasText("内置本机读取") || !tt.HasText("待原生转译") {
+		t.Fatalf("expected capability badges in dialog: %v", tt.Texts())
+	}
+
+	// 2. 已实现且 requiresDpapi == true 的 DeepSeek 必须显示密钥输入框，且空密钥拦截不发送 IPC
+	if err := tt.Click("配置 DeepSeek"); err != nil {
+		t.Fatalf("DeepSeek configure button missing: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("额度 API 密钥"); !ok {
+		t.Fatal("DeepSeek must show DPAPI secret input")
+	}
+	a.quotaSources.secret = "   "
+	a.addQuotaSource()
+	if called || a.quotaSources.status != "请填写额度 API 密钥。" {
+		t.Fatalf("empty secret must be blocked: called=%v status=%q", called, a.quotaSources.status)
+	}
+
+	// 3. 直接尝试提交未实现或本机开关来源也必须被拦截
+	a.quotaSources = quotaSourcePanel{
+		open: true, selected: "commandcode", mode: "profile",
+		authKind: "none", requiresDpapi: false, supportsLocalToggle: false, samplerImplemented: false,
+	}
+	a.addQuotaSource()
+	if called || a.quotaSources.status != "该来源暂未完成原生转译，暂不支持添加。" {
+		t.Fatalf("unimplemented provider must be blocked: called=%v status=%q", called, a.quotaSources.status)
+	}
+
+	a.quotaSources = quotaSourcePanel{
+		open: true, selected: "cursor", mode: "local",
+		authKind: "none", requiresDpapi: false, supportsLocalToggle: true, samplerImplemented: true,
+	}
+	a.addQuotaSource()
+	if called || a.quotaSources.status != "该来源为内置本机检测，请直接开启本机开关。" {
+		t.Fatalf("local toggle provider must be blocked: called=%v status=%q", called, a.quotaSources.status)
+	}
+}
+
+func TestQuotaSourceAddAppliesCommandReplyImmediately(t *testing.T) {
+	a := newTestApp(t)
+	a.Connected = true
+	a.State["aiQuota"] = map[string]any{
+		"nativeSources": true,
+		"settings":      map[string]any{"enabled": true},
+		"catalog":       fullCapabilityCatalogFixture(),
+		"profiles":      []any{},
+	}
+
+	var uiMu sync.Mutex
+	a.onApplyAsync = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+
+	waitAsync := func(label string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for a.asyncRequests.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: timed out waiting for asyncRequests to reach 0", label)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	// 1. 成功路径：先写 DPAPI 凭据文件，不发送明文密钥，且 applyCommandReply 立即刷新 a.State["aiQuota"]
+	var dpapiExistedAtIPC bool
+	var capturedReq map[string]any
+	a.onAsyncRequest = func(name string, value any) (map[string]any, error) {
+		if name != "aiQuotaSourceAdd" {
+			t.Errorf("unexpected async request %q", name)
+		}
+		req, _ := value.(map[string]any)
+		capturedReq = req
+		id := stateString(req, "", "id")
+		if _, err := os.Stat(filepath.Join(a.Data, "ai-quota", id+".dpapi")); err == nil {
+			dpapiExistedAtIPC = true
+		}
+		return map[string]any{
+			"success": true,
+			"message": "已添加额度来源",
+			"aiQuota": map[string]any{
+				"nativeSources": true,
+				"settings":      map[string]any{"enabled": true},
+				"catalog":       fullCapabilityCatalogFixture(),
+				"profiles": []any{
+					map[string]any{"id": id, "provider": "deepseek", "name": "My DeepSeek", "site": ""},
+				},
+			},
+		}, nil
+	}
+
+	a.quotaSources = quotaSourcePanel{
+		open:               true,
+		selected:           "deepseek",
+		mode:               "key",
+		title:              "DeepSeek",
+		name:               "My DeepSeek",
+		secret:             "sk-test-secret-value-1234",
+		authKind:           "token",
+		requiresDpapi:      true,
+		samplerImplemented: true,
+	}
+	a.addQuotaSource()
+	waitAsync("success addQuotaSource")
+
+	uiMu.Lock()
+	busyAfterSuccess := a.quotaSources.busy
+	updated, _ := a.State["aiQuota"].(map[string]any)
+	profiles, _ := updated["profiles"].([]any)
+	uiMu.Unlock()
+
+	if busyAfterSuccess {
+		t.Fatal("quotaSources remained busy after reply")
+	}
+	if !dpapiExistedAtIPC {
+		t.Fatal("DPAPI credential file must be written before sending aiQuotaSourceAdd")
+	}
+	if _, leaked := capturedReq["token"]; leaked {
+		t.Fatal("plaintext token must never be sent over Named Pipe IPC")
+	}
+	if _, leaked := capturedReq["secret"]; leaked {
+		t.Fatal("plaintext secret must never be sent over Named Pipe IPC")
+	}
+	if len(profiles) != 1 {
+		t.Fatalf("applyCommandReply did not immediately refresh a.State[aiQuota].profiles: %+v", updated)
+	}
+
+	// 2. 失败路径：后端拒绝时删除残留 DPAPI 文件并通过 applyCommandReply 展示失败提示
+	var failedID string
+	a.onAsyncRequest = func(name string, value any) (map[string]any, error) {
+		req, _ := value.(map[string]any)
+		failedID = stateString(req, "", "id")
+		return map[string]any{"success": false, "message": "来源被拒绝"}, nil
+	}
+	a.quotaSources = quotaSourcePanel{
+		open:               true,
+		selected:           "deepseek",
+		mode:               "key",
+		title:              "DeepSeek",
+		name:               "Rejected Key",
+		secret:             "sk-test-reject-5678",
+		authKind:           "token",
+		requiresDpapi:      true,
+		samplerImplemented: true,
+	}
+	a.addQuotaSource()
+	waitAsync("failed addQuotaSource")
+
+	uiMu.Lock()
+	failToast := a.toast
+	failStatus := a.quotaSources.status
+	uiMu.Unlock()
+	if failedID == "" {
+		t.Fatal("expected aiQuotaSourceAdd to be invoked")
+	}
+	if _, err := os.Stat(filepath.Join(a.Data, "ai-quota", failedID+".dpapi")); !os.IsNotExist(err) {
+		t.Fatalf("DPAPI file must be removed when aiQuotaSourceAdd fails: %v", err)
+	}
+	if !strings.Contains(failToast, "来源被拒绝") || failStatus != "来源被拒绝" {
+		t.Fatalf("expected failure toast and status from applyCommandReply, got toast=%q status=%q", failToast, failStatus)
+	}
+}
