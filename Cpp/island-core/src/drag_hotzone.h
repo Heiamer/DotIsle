@@ -89,6 +89,7 @@ inline int computeIslandCenterX(const PixelRect& workArea,
                                 double cardCenter,
                                 bool useCustomCenter,
                                 unsigned dpi,
+                                bool clampToWorkArea,
                                 float canvasWidthDip = kDefaultCanvasWidthDip) noexcept {
     if (hasWindowRect && windowRect.valid()) {
         return windowRect.left + windowRect.width() / 2;
@@ -103,10 +104,13 @@ inline int computeIslandCenterX(const PixelRect& workArea,
     const double clampedCenter = std::clamp(cardCenter, 0.05, 0.95);
     int targetLeft = static_cast<int>(std::llround(
         static_cast<double>(workArea.left) + static_cast<double>(workW) * clampedCenter - static_cast<double>(winW) * 0.5));
-    const int minLeft = workArea.left - winW / 3;
-    const int maxLeft = workArea.right - (winW * 2) / 3;
-    if (minLeft <= maxLeft) {
-        targetLeft = std::clamp(targetLeft, minLeft, maxLeft);
+    // 与 Host::position() 对齐：自由浮动卡不钳制，仅侧边吸附/顶边预览钳制到工作区。
+    if (clampToWorkArea) {
+        const int minLeft = workArea.left - winW / 3;
+        const int maxLeft = workArea.right - (winW * 2) / 3;
+        if (minLeft <= maxLeft) {
+            targetLeft = std::clamp(targetLeft, minLeft, maxLeft);
+        }
     }
     return targetLeft + winW / 2;
 }
@@ -129,6 +133,7 @@ struct ExternalTopDragInput {
     PixelRect windowRect{};
     double cardCenter = 0.5;
     bool useCustomCenter = false;
+    bool clampToWorkArea = true;
     unsigned hostMonitorDpi = 96;
     bool sysDragActive = false;
     bool sysDragImageWindowPresent = false;
@@ -142,16 +147,16 @@ struct ExternalTopDragResult {
     PixelRect hotzoneRect{};
 };
 
-inline ExternalTopDragResult evaluateExternalTopDrag(const ExternalTopDragInput& in) noexcept {
-    ExternalTopDragResult out{};
-    if (!in.lbuttonDown) {
-        out.nextSysDragActive = false;
-        out.nextSysDragRejected = false;
-        return out;
-    }
-    out.nextSysDragActive = in.sysDragActive;
-    out.nextSysDragRejected = in.sysDragRejected;
+// 廉价几何预判：只做监视器/光标/几何计算，绝不触碰 FindWindowW 等窗口枚举开销。
+// valid=false 表示前置条件不满足，调用方连热区命中检查都不必做。
+struct TopHotzoneGeometry {
+    bool valid = false;
+    int centerX = 0;
+    PixelRect rect{};
+};
 
+inline TopHotzoneGeometry computeTopHotzone(const ExternalTopDragInput& in) noexcept {
+    TopHotzoneGeometry out{};
     if (in.locked || in.hostDragging || in.hasHostCapture || !in.fileShelfEnabled ||
         in.sysDragRejected || !in.hasCursor || !in.hasHostMonitorRect || !in.hostMonitorRect.valid()) {
         return out;
@@ -168,20 +173,50 @@ inline ExternalTopDragResult evaluateExternalTopDrag(const ExternalTopDragInput&
     const float sc = dpiScale(in.hostMonitorDpi);
     const PixelRect layoutArea = in.hostWorkArea.valid() ? in.hostWorkArea : in.hostMonitorRect;
     const int centerX = computeIslandCenterX(
-        layoutArea, in.windowRect, in.hasWindowRect, in.cardCenter, in.useCustomCenter, in.hostMonitorDpi);
+        layoutArea, in.windowRect, in.hasWindowRect, in.cardCenter, in.useCustomCenter,
+        in.hostMonitorDpi, in.clampToWorkArea);
     const int halfW = static_cast<int>(std::lround(kTopHotzoneHalfWidthDip * sc));
     const int zoneH = static_cast<int>(std::lround(kTopHotzoneHeightDip * sc));
 
-    out.hotzoneCenterX = centerX;
-    out.hotzoneRect = PixelRect{
+    // 热区 Y 带以岛窗口实际顶边为基准：顶部任务栏场景下窗口顶边在 monitor.top 之下，
+    // 用 monitor.top 会让光标在窗口上方的空带触发 ready 却永远等不到 DragEnter。
+    int bandTop = in.hostMonitorRect.top;
+    if (in.hasWindowRect && in.windowRect.valid()) {
+        bandTop = in.windowRect.top;
+    } else if (in.hostWorkArea.valid()) {
+        bandTop = in.hostWorkArea.top;
+    }
+    out.valid = true;
+    out.centerX = centerX;
+    out.rect = PixelRect{
         centerX - halfW,
-        in.hostMonitorRect.top,
+        bandTop,
         centerX + halfW,
-        in.hostMonitorRect.top + zoneH
+        bandTop + zoneH
     };
+    return out;
+}
 
-    const int dx = in.cursor.x >= centerX ? (in.cursor.x - centerX) : (centerX - in.cursor.x);
-    if (in.cursor.y >= out.hotzoneRect.top && in.cursor.y <= out.hotzoneRect.bottom && dx <= halfW) {
+inline ExternalTopDragResult evaluateExternalTopDrag(const ExternalTopDragInput& in) noexcept {
+    ExternalTopDragResult out{};
+    if (!in.lbuttonDown) {
+        out.nextSysDragActive = false;
+        out.nextSysDragRejected = false;
+        return out;
+    }
+    out.nextSysDragActive = in.sysDragActive;
+    out.nextSysDragRejected = in.sysDragRejected;
+
+    const TopHotzoneGeometry zone = computeTopHotzone(in);
+    if (!zone.valid) {
+        return out;
+    }
+    out.hotzoneCenterX = zone.centerX;
+    out.hotzoneRect = zone.rect;
+
+    const int halfW = zone.rect.width() / 2;
+    const int dx = in.cursor.x >= zone.centerX ? (in.cursor.x - zone.centerX) : (zone.centerX - in.cursor.x);
+    if (in.cursor.y >= zone.rect.top && in.cursor.y <= zone.rect.bottom && dx <= halfW) {
         if (in.sysDragActive || in.sysDragImageWindowPresent) {
             out.nextSysDragActive = true;
             out.externalTopDrag = true;
