@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "wic_decode_guard.h"
 #include "quota_logos.h"
 #include "handles.h"
 #include "sidedock.h"
@@ -232,12 +233,24 @@ struct Renderer::Resources {
         wallpaperPath = current;
         wallpaperBlurred.Reset();
         try {
+            std::error_code ec;
+            const fs::path wallpaperFile(current);
+            if (!fs::is_regular_file(wallpaperFile, ec) || ec) return nullptr;
+            const auto fileSize = fs::file_size(wallpaperFile, ec);
+            if (ec || !wic_guard::isValidImageByteSize(static_cast<uint64_t>(fileSize), wic_guard::kMaxWallpaperBytes)) {
+                return nullptr;
+            }
             ComPtr<IWICImagingFactory> wic;
             if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return nullptr;
             ComPtr<IWICBitmapDecoder> decoder;
-            if (FAILED(wic->CreateDecoderFromFilename(current.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder))) return nullptr;
+            if (FAILED(wic->CreateDecoderFromFilename(current.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder))) return nullptr;
             ComPtr<IWICBitmapFrameDecode> frame;
             if (FAILED(decoder->GetFrame(0, &frame))) return nullptr;
+            UINT srcW = 0, srcH = 0;
+            if (FAILED(frame->GetSize(&srcW, &srcH)) ||
+                !wic_guard::isValidImageDimensions(srcW, srcH, wic_guard::kMaxWallpaperPixels, wic_guard::kMaxWallpaperDimension)) {
+                return nullptr;
+            }
             constexpr UINT kW = 640, kH = 360;
             ComPtr<IWICBitmapScaler> scaler;
             if (FAILED(wic->CreateBitmapScaler(&scaler))) return nullptr;
@@ -651,12 +664,23 @@ struct Renderer::Resources {
     }
 
     ComPtr<ID2D1Bitmap1> loadBitmap(const fs::path& path,UINT size) {
+        std::error_code ec;
+        if (!fs::is_regular_file(path, ec) || ec) check(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+        const auto fileSize = fs::file_size(path, ec);
+        if (ec || !wic_guard::isValidImageByteSize(static_cast<uint64_t>(fileSize), wic_guard::kMaxIconBytes)) {
+            check(E_INVALIDARG);
+        }
         ComPtr<IWICImagingFactory> wic;
         check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
         ComPtr<IWICBitmapDecoder> decoder;
-        check(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder));
+        check(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder));
         ComPtr<IWICBitmapFrameDecode> image;
         check(decoder->GetFrame(0, &image));
+        UINT width = 0, height = 0;
+        check(image->GetSize(&width, &height));
+        if (!wic_guard::isValidImageDimensions(width, height, wic_guard::kMaxIconPixels)) {
+            check(E_INVALIDARG);
+        }
         ComPtr<IWICBitmapScaler> scaler;
         check(wic->CreateBitmapScaler(&scaler));
         check(scaler->Initialize(image.Get(), size, size, WICBitmapInterpolationModeFant));
@@ -716,6 +740,12 @@ struct Renderer::Resources {
     }
 
     ComPtr<ID2D1Bitmap1> iconBitmapFromFrame(IWICImagingFactory* wic, IWICBitmapSource* source) {
+        if (!wic || !source) check(E_INVALIDARG);
+        UINT width = 0, height = 0;
+        check(source->GetSize(&width, &height));
+        if (!wic_guard::isValidImageDimensions(width, height, wic_guard::kMaxIconPixels)) {
+            check(E_INVALIDARG);
+        }
         ComPtr<IWICBitmapScaler> scaler;
         check(wic->CreateBitmapScaler(&scaler));
         check(scaler->Initialize(source, 96, 96, WICBitmapInterpolationModeFant));
@@ -738,20 +768,28 @@ struct Renderer::Resources {
         try {
             ComPtr<ID2D1Bitmap1> bitmap;
             if (spec.starts_with(L"data:image/")) {
-                auto comma = spec.find(L',');
-                if (comma == std::wstring::npos) throw E_FAIL;
-                auto payload = spec.substr(comma + 1);
+                const auto payload = wic_guard::extractDataImageBase64Payload(spec);
+                if (!payload || !wic_guard::isValidBase64PayloadLength(payload->size(), wic_guard::kMaxIconBytes)) {
+                    throw E_INVALIDARG;
+                }
                 DWORD bytes = 0;
-                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, nullptr, &bytes, nullptr, nullptr) || bytes == 0) throw E_FAIL;
+                if (!CryptStringToBinaryW(payload->data(), static_cast<DWORD>(payload->size()), CRYPT_STRING_BASE64, nullptr, &bytes, nullptr, nullptr) ||
+                    !wic_guard::isValidImageByteSize(bytes, wic_guard::kMaxIconBytes)) {
+                    throw E_FAIL;
+                }
                 std::vector<unsigned char> raw(bytes);
-                if (!CryptStringToBinaryW(payload.c_str(), static_cast<DWORD>(payload.size()), CRYPT_STRING_BASE64, raw.data(), &bytes, nullptr, nullptr)) throw E_FAIL;
+                DWORD decodedBytes = bytes;
+                if (!CryptStringToBinaryW(payload->data(), static_cast<DWORD>(payload->size()), CRYPT_STRING_BASE64, raw.data(), &decodedBytes, nullptr, nullptr) ||
+                    !wic_guard::isValidImageByteSize(decodedBytes, wic_guard::kMaxIconBytes)) {
+                    throw E_FAIL;
+                }
                 ComPtr<IWICImagingFactory> wic;
                 check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
                 ComPtr<IWICStream> stream;
                 check(wic->CreateStream(&stream));
-                check(stream->InitializeFromMemory(raw.data(), bytes));
+                check(stream->InitializeFromMemory(raw.data(), decodedBytes));
                 ComPtr<IWICBitmapDecoder> decoder;
-                check(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder));
+                check(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder));
                 ComPtr<IWICBitmapFrameDecode> frame;
                 check(decoder->GetFrame(0, &frame));
                 bitmap = iconBitmapFromFrame(wic.Get(), frame.Get());
@@ -763,6 +801,7 @@ struct Renderer::Resources {
             return displayIconBitmap.Get();
         } catch (...) {
             displayIconBitmap.Reset();
+            displayIconKey.clear();
             displayIconFailed = spec;
             return nullptr;
         }
