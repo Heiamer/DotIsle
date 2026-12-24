@@ -1,4 +1,6 @@
 #include <windows.h>
+#include <objbase.h>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -6,9 +8,14 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+#pragma comment(lib, "ole32.lib")
+
 namespace {
+
+constexpr uint8_t kPngSig[8]{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
 
 void expect(bool cond, const char* msg) {
     if (!cond) {
@@ -22,6 +29,19 @@ std::vector<uint8_t> readBytes(const std::filesystem::path& p) {
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
+std::string buildRichPreviewPayload(const char* id, const char* kind, const char* size, const char* material, int seq) {
+    return std::string(R"({"snapshot":{"widgetSystemEnabled":true,"settings":{"WeatherCity":"Shanghai"},)") +
+        R"("systemMetrics":{"cpuPercent":)" + std::to_string(20 + (seq % 50)) +
+        R"(,"memoryPercent":58,"gpuPercent":31,"rxKiB":128,"txKiB":64},)" +
+        R"("weather":{"city":"Shanghai","temp":23,"condition":"Sunny","high":26,"low":18},)" +
+        R"("todos":[{"id":"t1","title":"Verify COM lifecycle","done":false}],)" +
+        R"("widgetData":{")" + id + R"(":{"cpu":)" + std::to_string(20 + (seq % 50)) +
+        R"(,"mem":58,"note":"round-)" + std::to_string(seq) + R"("}}},)" +
+        R"("placement":{"id":")" + id + R"(","kind":")" + kind + R"(","size":")" + size +
+        R"(","material":")" + material + R"(","opacity":0.95,"config":{"showSeconds":true,"accent":"blue","round":)" +
+        std::to_string(seq) + R"(}}})";
+}
+
 } // namespace
 
 int main() {
@@ -32,8 +52,15 @@ int main() {
     expect(mod != nullptr, "LoadLibraryW dotisle_desktop.dll");
 
     using VerifyFn = int32_t (*)(const uint8_t*, size_t);
+    using PreviewFn = ptrdiff_t (*)(const uint8_t*, size_t, uint8_t*, size_t);
+    using LayoutFn = ptrdiff_t (*)(const uint8_t*, size_t, uint8_t*, size_t);
+
     auto verify = reinterpret_cast<VerifyFn>(GetProcAddress(mod, "dotisle_desktop_verify"));
     expect(verify != nullptr, "GetProcAddress dotisle_desktop_verify");
+    auto preview = reinterpret_cast<PreviewFn>(GetProcAddress(mod, "dotisle_desktop_preview"));
+    expect(preview != nullptr, "GetProcAddress dotisle_desktop_preview");
+    auto layout = reinterpret_cast<LayoutFn>(GetProcAddress(mod, "dotisle_desktop_layout"));
+    expect(layout != nullptr, "GetProcAddress dotisle_desktop_layout");
 
     auto outDir = std::filesystem::temp_directory_path() /
         (L"dotisle-aw42-test-" + std::to_wstring(GetCurrentProcessId()));
@@ -46,12 +73,11 @@ int main() {
     expect(rc == 0, "dotisle_desktop_verify returned 0");
 
     size_t pngCount = 0;
-    const uint8_t pngSig[8]{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
     for (const auto& entry : std::filesystem::directory_iterator(outDir)) {
         if (entry.path().extension() != L".png") continue;
         auto bytes = readBytes(entry.path());
         expect(bytes.size() > 500, "png size > 500 bytes");
-        expect(std::memcmp(bytes.data(), pngSig, 8) == 0, "valid PNG magic header");
+        expect(std::memcmp(bytes.data(), kPngSig, 8) == 0, "valid PNG magic header");
         ++pngCount;
     }
     expect(pngCount >= 90, "all 42+ widgets rendered in both solidLight and solidDark (>= 90 PNGs)");
@@ -63,8 +89,146 @@ int main() {
         expect(!lightBytes.empty() && !darkBytes.empty() && lightBytes != darkBytes, "light/dark surfaces differ");
     }
 
+    // 回归测试 1：从全新未初始化 COM 的 OS 线程多轮顺序调用 dotisle_desktop_preview（完整 JSON 载荷）
+    {
+        std::atomic<bool> freshOk{false};
+        std::string freshErr;
+        std::thread worker([&]() {
+            try {
+                struct PreviewCase {
+                    const char* id;
+                    const char* kind;
+                    const char* size;
+                    const char* material;
+                };
+                static constexpr PreviewCase kCases[]{
+                    {"w-clock", "clock", "small", "solidDark"},
+                    {"w-sys", "systemPro", "medium", "solidLight"},
+                    {"w-weather", "weather", "medium", "solidDark"},
+                    {"w-todos", "todos", "medium", "solidLight"},
+                    {"w-quota", "aiQuota", "medium", "solidDark"},
+                    {"w-focus", "focus", "small", "solidLight"},
+                };
+                std::vector<uint8_t> buf(1024 * 1024);
+                for (int round = 0; round < 4; ++round) {
+                    for (const auto& c : kCases) {
+                        std::string payload = buildRichPreviewPayload(c.id, c.kind, c.size, c.material, round);
+                        ptrdiff_t written = preview(
+                            reinterpret_cast<const uint8_t*>(payload.data()),
+                            payload.size(),
+                            buf.data(),
+                            buf.size());
+                        expect(written > 500 && static_cast<size_t>(written) <= buf.size(),
+                            "fresh-thread dotisle_desktop_preview returned valid PNG byte count");
+                        expect(std::memcmp(buf.data(), kPngSig, 8) == 0,
+                            "fresh-thread dotisle_desktop_preview valid PNG header");
+                    }
+                }
+                freshOk.store(true);
+            } catch (const std::exception& ex) {
+                freshErr = ex.what();
+            }
+        });
+        worker.join();
+        expect(freshOk.load(), freshErr.empty() ? "fresh-thread preview test passed" : freshErr.c_str());
+    }
+
+    // 回归测试 2：多条全新未初始化 COM 的 OS 线程并发多轮调用 dotisle_desktop_preview
+    {
+        constexpr int kThreads = 4;
+        constexpr int kRounds = 5;
+        std::atomic<int> passed{0};
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([&, t]() {
+                std::vector<uint8_t> buf(1024 * 1024);
+                for (int r = 0; r < kRounds; ++r) {
+                    const char* mat = ((t + r) % 2 == 0) ? "solidDark" : "solidLight";
+                    const char* kind = (t % 2 == 0) ? "systemPro" : "weather";
+                    std::string payload = buildRichPreviewPayload("w-conc", kind, "medium", mat, t * 100 + r);
+                    ptrdiff_t written = preview(
+                        reinterpret_cast<const uint8_t*>(payload.data()),
+                        payload.size(),
+                        buf.data(),
+                        buf.size());
+                    if (written <= 500 || static_cast<size_t>(written) > buf.size()) return;
+                    if (std::memcmp(buf.data(), kPngSig, 8) != 0) return;
+                }
+                passed.fetch_add(1);
+            });
+        }
+        for (auto& w : workers) w.join();
+        expect(passed.load() == kThreads, "all concurrent non-COM threads rendered valid preview PNGs");
+    }
+
+    // 回归测试 3：外部已初始化 MTA 套间（触发 RPC_E_CHANGED_MODE）时，不得错误反初始化外部套间
+    {
+        std::atomic<bool> mtaOk{false};
+        std::thread mtaWorker([&]() {
+            HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (FAILED(hr)) return;
+            std::vector<uint8_t> buf(1024 * 1024);
+            std::string payload = buildRichPreviewPayload("w-mta", "clock", "small", "solidDark", 7);
+            ptrdiff_t written = preview(
+                reinterpret_cast<const uint8_t*>(payload.data()),
+                payload.size(),
+                buf.data(),
+                buf.size());
+            // 再次确认外部 MTA 套间未被 CoScopeGuard 破坏：二次 CoInitializeEx(MTA) 仍应返回 S_FALSE
+            HRESULT hrCheck = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (SUCCEEDED(hrCheck)) {
+                CoUninitialize();
+            }
+            CoUninitialize();
+            if (written > 500 && static_cast<size_t>(written) <= buf.size() &&
+                std::memcmp(buf.data(), kPngSig, 8) == 0 && hrCheck == S_FALSE) {
+                mtaOk.store(true);
+            }
+        });
+        mtaWorker.join();
+        expect(mtaOk.load(), "MTA caller apartment preserved across dotisle_desktop_preview (RPC_E_CHANGED_MODE)");
+    }
+
+    // 回归测试 4：负向路径 —— 畸形 JSON 与过小缓冲区必须返回负值错误码（绝不返回伪造 PNG）
+    {
+        std::atomic<bool> negOk{false};
+        std::thread negWorker([&]() {
+            std::vector<uint8_t> buf(1024 * 1024, 0);
+            const std::string badJson = "{invalid-json";
+            ptrdiff_t badRc = preview(
+                reinterpret_cast<const uint8_t*>(badJson.data()),
+                badJson.size(),
+                buf.data(),
+                buf.size());
+            if (badRc >= 0) return;
+
+            std::string validPayload = buildRichPreviewPayload("w-small", "clock", "small", "solidDark", 1);
+            std::vector<uint8_t> tiny(16, 0);
+            ptrdiff_t tinyRc = preview(
+                reinterpret_cast<const uint8_t*>(validPayload.data()),
+                validPayload.size(),
+                tiny.data(),
+                tiny.size());
+            if (tinyRc >= 0) return;
+
+            // 顺带验证 dotisle_desktop_layout 在全新线程上的错误响应路径不崩溃
+            std::vector<uint8_t> layoutBuf(65536, 0);
+            ptrdiff_t layoutRc = layout(
+                reinterpret_cast<const uint8_t*>(badJson.data()),
+                badJson.size(),
+                layoutBuf.data(),
+                layoutBuf.size());
+            if (layoutRc <= 0) return;
+
+            negOk.store(true);
+        });
+        negWorker.join();
+        expect(negOk.load(), "negative paths reject malformed JSON and undersized buffers without fake PNGs");
+    }
+
     std::filesystem::remove_all(outDir, ec);
     FreeLibrary(mod);
-    std::printf("desktop_widgets_42_test: ALL PASS (%zu PNGs verified)\n", pngCount);
+    std::printf("desktop_widgets_42_test: ALL PASS (%zu verify PNGs + preview COM lifecycle regression)\n", pngCount);
     return 0;
 }
