@@ -14,7 +14,6 @@ import (
 	"time"
 	"unsafe"
 
-	"dotisle/settings/island"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
 )
@@ -25,6 +24,26 @@ type quotaSourcePanel struct {
 	page, triggerPage                                                  int
 	editingTrigger, editingProvider, trigger, suggestedAgent           string
 	selected, mode, title, name, site, accessKey, secret, code, status string
+	authKind                                                           string
+	requiresDpapi, supportsLocalToggle, samplerImplemented             bool
+}
+
+func (v *quotaSourcePanel) resolvedCap(state map[string]any) quotaProviderCap {
+	if v.authKind != "" || v.requiresDpapi || v.supportsLocalToggle || v.samplerImplemented {
+		return quotaProviderCap{
+			ID:                  v.selected,
+			Name:                v.title,
+			Mode:                v.mode,
+			AuthKind:            v.authKind,
+			RequiresDpapi:       v.requiresDpapi,
+			SupportsLocalToggle: v.supportsLocalToggle,
+			SamplerImplemented:  v.samplerImplemented,
+		}
+	}
+	if cap, ok := quotaCatalogCap(state, v.selected); ok {
+		return cap
+	}
+	return parseQuotaProviderCap(map[string]any{"id": v.selected, "name": v.title, "mode": v.mode})
 }
 
 var quotaAgentOptions = [...]struct{ id, name string }{
@@ -134,9 +153,28 @@ func storeQuotaKey(dir, id, provider, site, token string) error {
 
 func (a *App) addQuotaSource() {
 	v := &a.quotaSources
-	browser := v.mode == "browser"
-	script := v.mode == "custom"
-	if v.busy || v.selected == "" || (!browser && !script && v.mode != "profile" && strings.TrimSpace(v.secret) == "") {
+	if v.busy || v.selected == "" {
+		return
+	}
+	state, _ := a.quotaState60()
+	cap := v.resolvedCap(state)
+	if cap.SupportsLocalToggle {
+		v.status = "该来源为内置本机检测，请直接开启本机开关。"
+		a.Refresh()
+		return
+	}
+	if !cap.SamplerImplemented {
+		v.status = "该来源暂未完成原生转译，暂不支持添加。"
+		a.Refresh()
+		return
+	}
+	browser := cap.AuthKind == "browser"
+	script := cap.AuthKind == "script"
+	cloudAK := cap.AuthKind == "cloud-ak"
+	requiresDpapi := cap.RequiresDpapi
+	if requiresDpapi && !browser && !script && strings.TrimSpace(v.secret) == "" {
+		v.status = "请填写额度 API 密钥。"
+		a.Refresh()
 		return
 	}
 	var bytes [16]byte
@@ -146,10 +184,10 @@ func (a *App) addQuotaSource() {
 		return
 	}
 	id, kind, site, title, secret := hex.EncodeToString(bytes[:]), v.selected, strings.TrimSpace(v.site), strings.TrimSpace(v.name), strings.TrimSpace(v.secret)
-	if v.mode != "relay" && !script {
+	if cap.Mode != "relay" && !script {
 		site = ""
 	}
-	if v.mode == "relay" && site == "" {
+	if cap.Mode == "relay" && site == "" {
 		v.status = "请填写中转站地址。"
 		a.Refresh()
 		return
@@ -163,7 +201,7 @@ func (a *App) addQuotaSource() {
 			return
 		}
 	}
-	if v.mode == "cloud-ak" {
+	if cloudAK {
 		access := strings.TrimSpace(v.accessKey)
 		if access == "" || strings.Contains(secret, ":") || strings.Contains(access, ":") {
 			v.status = "请分别填写云访问密钥 ID 和密钥。"
@@ -188,6 +226,7 @@ func (a *App) addQuotaSource() {
 	a.startAsync(func() {
 		status := "额度来源已添加。"
 		ok := false
+		wroteDpapi := false
 		if browser {
 			defer cancel()
 			var err error
@@ -223,22 +262,36 @@ func (a *App) addQuotaSource() {
 			}
 			a.applyAsync(func() { v.cancel = nil; v.status = commitStatus })
 		}
-		if status == "额度来源已添加。" && secret != "" {
+		if status == "额度来源已添加。" && requiresDpapi {
+			if secret == "" {
+				status = "缺少有效凭据，无法保存来源。"
+			} else if err := storeQuotaKey(data, id, kind, site, secret); err != nil {
+				status = "无法加密并保存凭据，请检查密钥格式与数据目录。"
+			} else {
+				wroteDpapi = true
+			}
+		} else if status == "额度来源已添加。" && secret != "" {
 			if err := storeQuotaKey(data, id, kind, site, secret); err != nil {
 				status = "无法加密并保存凭据，请检查密钥格式与数据目录。"
+			} else {
+				wroteDpapi = true
 			}
 		}
+		var addReply map[string]any
+		var addErr error
+		calledAdd := false
 		if status == "额度来源已添加。" {
 			request := map[string]any{"id": id, "provider": kind, "name": title, "site": site}
 			if trigger != "" {
 				request["agent"] = trigger
 			}
-			reply, err := island.Request("aiQuotaSourceAdd", request)
-			if err != nil {
+			calledAdd = true
+			addReply, addErr = a.requestIslandAsync("aiQuotaSourceAdd", request)
+			if addErr != nil {
 				status = "控制中心没有收到保存确认，请刷新后检查来源。"
-			} else if reply["success"] != true {
-				status = stateString(reply, "额度来源保存失败。", "message")
-				if secret != "" {
+			} else if addReply["success"] != true {
+				status = stateString(addReply, "额度来源保存失败。", "message")
+				if wroteDpapi {
 					_ = os.Remove(filepath.Join(data, "ai-quota", id+".dpapi"))
 				}
 			} else {
@@ -249,8 +302,16 @@ func (a *App) addQuotaSource() {
 			v.busy = false
 			v.cancel = nil
 			v.status = status
+			if calledAdd {
+				a.applyCommandReply("aiQuotaSourceAdd", addReply, addErr)
+			}
 			if ok {
 				v.selected = ""
+				v.mode = ""
+				v.authKind = ""
+				v.requiresDpapi = false
+				v.supportsLocalToggle = false
+				v.samplerImplemented = false
 				v.trigger = ""
 				v.name = ""
 				v.site = ""
@@ -276,7 +337,8 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 	open := true
 	const w float32 = 660
 	h := float32(514)
-	if v.selected != "" && (v.mode == "custom" || quotaRelaySource(v.selected, v.mode)) {
+	selectedCap := v.resolvedCap(state)
+	if v.selected != "" && (selectedCap.AuthKind == "script" || quotaRelaySource(v.selected, selectedCap.Mode)) {
 		h = 616
 	} else if v.editingTrigger != "" {
 		h = 402
@@ -313,6 +375,11 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 			if v.selected != "" {
 				Button(c, p, "返回来源列表", 24, 72, 116, 34, "返回列表", "", false, !v.busy, func() {
 					v.selected = ""
+					v.mode = ""
+					v.authKind = ""
+					v.requiresDpapi = false
+					v.supportsLocalToggle = false
+					v.samplerImplemented = false
 					v.trigger = ""
 					v.secret = ""
 					v.accessKey = ""
@@ -322,7 +389,7 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				})
 				quotaLogo(c, p.Dark, 24, 121, 26, v.selected)
 				Label(c, v.title, 60, 124, 17, s.OnSurface, true, w-84)
-				if v.mode == "custom" {
+				if selectedCap.AuthKind == "script" {
 					Label(c, "只运行你信任的脚本；脚本只看指定接口的 JSON，不读取密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
 					const firstFieldY float32 = 175
 					const fieldStep = dialogFieldHeight + 12
@@ -338,11 +405,11 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					Button(c, p, "保存并运行额度脚本", w-160, h-58, 136, 36, "保存并运行", "", false, !v.busy, a.addQuotaSource)
 					return
 				}
-				if v.mode == "profile" {
+				if !selectedCap.RequiresDpapi {
 					Label(c, "添加后读取 "+v.title+" 的本机登录或已保存的凭据。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
-				} else if v.mode == "browser" {
+				} else if selectedCap.AuthKind == "browser" {
 					Label(c, "在官网授权后读取额度。凭据由当前 Windows 用户加密保存。", 24, 157, 12, s.OnSurfaceVariant, false, w-48)
-				} else if v.mode == "cloud-ak" {
+				} else if selectedCap.AuthKind == "cloud-ak" {
 					hint := "填写有权查询套餐与余额的云访问密钥，不是模型 API Key。"
 					if v.selected == "aliyun-bss" {
 						hint = "填写只读云访问密钥，不是模型 API Key；RAM 用户需授予 AliyunBSSReadOnlyAccess。"
@@ -354,13 +421,13 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				a.dialogField(c, p, 24, 186, w-48, "显示名（可选）", &v.name, 50)
 				const secondFieldY = 186 + dialogFieldHeight + 12
 				top := secondFieldY
-				if v.mode == "relay" {
+				if selectedCap.Mode == "relay" {
 					a.dialogField(c, p, 24, secondFieldY, w-48, "API 站点 · 使用 HTTPS，本机可用 HTTP", &v.site, 512)
 					top = secondFieldY + dialogFieldHeight + 12
 				}
-				if v.mode != "profile" && v.mode != "browser" {
+				if selectedCap.RequiresDpapi && selectedCap.AuthKind != "browser" {
 					label := "额度 API 密钥"
-					if v.mode == "cloud-ak" {
+					if selectedCap.AuthKind == "cloud-ak" {
 						a.dialogField(c, p, 24, secondFieldY, w-48, "云 Access Key ID", &v.accessKey, 256)
 						label = "云 Secret Access Key（加密保存）"
 						top = secondFieldY + dialogFieldHeight + 12
@@ -369,7 +436,7 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					fieldStyle(&field, p)
 					field.Disabled(v.busy)
 				}
-				if quotaRelaySource(v.selected, v.mode) {
+				if quotaRelaySource(v.selected, selectedCap.Mode) {
 					a.quotaAgentPicker(c, 24, 399, w-48, true)
 				}
 				Label(c, v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-198)
@@ -381,7 +448,7 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 					})
 				} else {
 					label := "添加来源"
-					if v.mode == "browser" {
+					if selectedCap.AuthKind == "browser" {
 						label = "前往官网授权"
 					}
 					Button(c, p, "添加此额度来源", w-160, h-58, 136, 36, label, "", false, !v.busy, a.addQuotaSource)
@@ -396,15 +463,16 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 			type item struct {
 				id, provider, title, kind, agent, suggested string
 				configured                                  bool
+				cap                                         quotaProviderCap
 			}
 			rows := make([]item, 0, len(profiles)+len(catalog))
 			names := make(map[string]string, len(catalog))
 			suggested := make(map[string]string, len(catalog))
 			for _, raw := range catalog {
 				row, _ := raw.(map[string]any)
-				id := stateString(row, "", "id")
-				names[id] = stateString(row, "", "name")
-				suggested[id] = stateString(row, "", "suggestedAgent")
+				cap := parseQuotaProviderCap(row)
+				names[cap.ID] = cap.Name
+				suggested[cap.ID] = cap.SuggestedAgent
 			}
 			for _, raw := range profiles {
 				row, _ := raw.(map[string]any)
@@ -413,7 +481,14 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 			}
 			for _, raw := range catalog {
 				row, _ := raw.(map[string]any)
-				rows = append(rows, item{id: stateString(row, "", "id"), provider: stateString(row, "", "id"), title: stateString(row, "额度来源", "name"), kind: stateString(row, "pending", "mode")})
+				cap := parseQuotaProviderCap(row)
+				kind := cap.Mode
+				if cap.SupportsLocalToggle {
+					kind = "local"
+				} else if !cap.SamplerImplemented {
+					kind = "pending"
+				}
+				rows = append(rows, item{id: cap.ID, provider: cap.ID, title: cap.Name, kind: kind, cap: cap})
 			}
 			const perPage = 7
 			lastPage := max(len(rows)-1, 0) / perPage
@@ -452,7 +527,11 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 						v.selected = entry.id
 						v.trigger = ""
 						v.triggerPage = 0
-						v.mode = entry.kind
+						v.mode = entry.cap.Mode
+						v.authKind = entry.cap.AuthKind
+						v.requiresDpapi = entry.cap.RequiresDpapi
+						v.supportsLocalToggle = entry.cap.SupportsLocalToggle
+						v.samplerImplemented = entry.cap.SamplerImplemented
 						v.title = entry.title
 						v.name = ""
 						v.site = ""
