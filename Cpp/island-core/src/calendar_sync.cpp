@@ -2654,6 +2654,11 @@ void CalendarSyncMonitor::triggerRefresh(
     int64_t now = unixNowSec();
 
     std::lock_guard lock(mutex_);
+    // stop() 已置 stopping_ 但尚未 join 完成时，worker 不会再消费任务；此时入队只会把
+    // pending_ 永久卡在 true 且该次刷新被静默丢弃，直接拒绝即可。
+    if (stopping_) {
+        return;
+    }
     if (!clamped.enabled || sources.empty()) {
         ++latestGen_;
         events_.clear();
@@ -2692,6 +2697,9 @@ bool CalendarSyncMonitor::syncOnceForTesting(
     {
         std::lock_guard lock(mutex_);
         job.gen = ++latestGen_;
+        // 测试入口直接推进 latestGen_ 会使 worker 排队的任务失效；同步清掉 pending_，
+        // 避免 worker 丢弃该任务后 UI 的“同步中”永久卡住。
+        pending_.store(false);
     }
     job.cfg = cfg;
     job.cfg.clamp();
@@ -2731,6 +2739,10 @@ void CalendarSyncMonitor::removeSource(const std::string& sourceId, const std::f
     std::lock_guard lock(mutex_);
     ++latestGen_;
     pending_.store(false);
+    // 移除源会连带取消在途/排队的整批刷新；清空退避让下一次周期轮询立即到期，
+    // 消除剩余源最长一个刷新周期不更新的窗口。
+    lastPollSec_ = 0;
+    nextPollSec_.store(0, std::memory_order_release);
     std::erase_if(events_, [&](const CalendarEvent& ev) { return ev.sourceId == sourceId; });
     std::erase_if(statuses_, [&](const CalendarSourceStatus& st) { return st.id == sourceId; });
 }
