@@ -67,24 +67,57 @@ HANDLE g_wakeEvent = nullptr;
 #pragma comment(lib, "runtimeobject.lib")
 
 // RAII 保证 RoInitialize(RO_INIT_SINGLETHREADED) 同时初始化 COM STA 与 WinRT 运行时，
-// 防止消息泵卸载 Windows.Data.Json.dll 导致 C++/WinRT factory_cache 悬空触发 0xC0000005，
-// 并在所有 COM / WinRT 对象析构之后再清理工厂缓存并 RoUninitialize()。
+// 支持同线程嵌套（thread_local 深度计数），仅在最外层守卫析构且由本守卫成功初始化时
+// 才清理 C++/WinRT 工厂缓存并反初始化套间；遇到 RPC_E_CHANGED_MODE 等已有外部套间时
+// 不越权反初始化，防止提前卸载 Windows.Data.Json.dll 导致悬空触发 0xC0000005。
 struct CoScopeGuard {
-    HRESULT hr = E_FAIL;
-    bool useRo = false;
+    enum class InitMode : uint8_t {
+        None,
+        Ro,
+        Co,
+    };
+
+    static inline thread_local uint32_t s_depth = 0;
+
+    HRESULT hr = S_OK;
+    InitMode mode = InitMode::None;
+    bool outermost = false;
+
     explicit CoScopeGuard(DWORD coinit = COINIT_APARTMENTTHREADED) noexcept {
+        if (s_depth++ > 0) {
+            hr = S_FALSE;
+            return;
+        }
+        outermost = true;
         hr = RoInitialize(RO_INIT_SINGLETHREADED);
         if (SUCCEEDED(hr)) {
-            useRo = true;
+            mode = InitMode::Ro;
+        } else if (hr == RPC_E_CHANGED_MODE) {
+            // 调用线程已由外部初始化为 MTA：改用 RO_INIT_MULTITHREADED 配对初始化 WinRT，
+            // 退出时仅反初始化本次 RoInitialize 引用计数，绝不破坏调用方既有 MTA 套间。
+            hr = RoInitialize(RO_INIT_MULTITHREADED);
+            if (SUCCEEDED(hr)) {
+                mode = InitMode::Ro;
+            }
         } else {
             hr = CoInitializeEx(nullptr, coinit);
+            if (SUCCEEDED(hr)) {
+                mode = InitMode::Co;
+            }
         }
     }
     ~CoScopeGuard() noexcept {
-        winrt::clear_factory_cache();
-        if (useRo) {
+        if (s_depth > 0) {
+            --s_depth;
+        }
+        if (!outermost || s_depth != 0) {
+            return;
+        }
+        if (mode == InitMode::Ro) {
+            winrt::clear_factory_cache();
             RoUninitialize();
-        } else if (SUCCEEDED(hr)) {
+        } else if (mode == InitMode::Co) {
+            winrt::clear_factory_cache();
             CoUninitialize();
         }
     }
@@ -3660,8 +3693,8 @@ __declspec(dllexport) int dotisle_surface_grid_v1(const float* input, unsigned c
 }
 
 __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size_t len, uint8_t* out, size_t capacity) {
+    CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
     try {
-        CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
         std::wstring text = utf8ToWide(data, len);
         if (text.empty()) {
             std::string err = R"({"error":"布局请求为空"})";
@@ -3683,10 +3716,14 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size
         std::string encoded = wideToUtf8(std::wstring_view(reply.Stringify()));
         return writeOut(encoded.data(), encoded.size(), out, capacity);
     } catch (const wchar_t* msg) {
-        Object err;
-        err.SetNamedValue(L"error", str(msg));
-        std::string encoded = wideToUtf8(std::wstring_view(err.Stringify()));
-        return writeOut(encoded.data(), encoded.size(), out, capacity);
+        // 纯字符串拼接错误响应：套间初始化失败（mode=None）时再构造 WinRT Object 会二次抛出
+        // CO_E_NOTINITIALIZED 且穿透同级 catch(...)，直接越过 C ABI 边界终止进程。
+        std::wstring wide(msg ? msg : L"未知错误");
+        for (auto& ch : wide) {
+            if (ch == L'"' || ch == L'\\') ch = L' ';
+        }
+        std::string err = R"({"error":")" + wideToUtf8(std::wstring_view(wide)) + R"("})";
+        return writeOut(err.data(), err.size(), out, capacity);
     } catch (...) {
         std::string err = R"({"error":"布局几何计算失败"})";
         return writeOut(err.data(), err.size(), out, capacity);
@@ -3694,6 +3731,9 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size
 }
 
 __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, size_t len, uint8_t* out, size_t capacity) {
+    // CoScopeGuard 必须最先构造，确保 Object::Parse 在已初始化的 WinRT/COM 套间内执行，
+    // 且 WidgetRenderData 中的所有 WinRT JsonObject 都在退出套间前析构。
+    CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
     try {
         std::wstring text = utf8ToWide(data, len);
         UINT w = 164, h = 164;
@@ -4045,6 +4085,8 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 }
 
 __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t len) {
+    // 外层 CoScopeGuard 复用单一 WinRT/COM 套间，避免循环内 90+ 次渲染重复销毁工厂缓存与套间。
+    CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
     try {
         std::wstring dir = utf8ToWide(path, len);
         if (dir.empty()) return 1;

@@ -23,8 +23,8 @@ import (
 
 var library struct {
 	sync.Mutex
-	dll                                 *windows.DLL
-	run, snapshot, stop, layout, verify *windows.Proc
+	dll                                          *windows.DLL
+	run, snapshot, stop, layout, verify, preview *windows.Proc
 }
 
 func load() error {
@@ -55,8 +55,8 @@ func load() error {
 		dll.Release()
 		return fmt.Errorf("桌面组件接口版本不兼容：%d", version)
 	}
-	procs := make([]*windows.Proc, 5)
-	for i, name := range []string{"dotisle_desktop_run", "dotisle_desktop_snapshot", "dotisle_desktop_stop", "dotisle_desktop_layout", "dotisle_desktop_verify"} {
+	procs := make([]*windows.Proc, 6)
+	for i, name := range []string{"dotisle_desktop_run", "dotisle_desktop_snapshot", "dotisle_desktop_stop", "dotisle_desktop_layout", "dotisle_desktop_verify", "dotisle_desktop_preview"} {
 		procs[i], err = dll.FindProc(name)
 		if err != nil {
 			dll.Release()
@@ -65,7 +65,7 @@ func load() error {
 	}
 	library.dll = dll
 	library.run, library.snapshot, library.stop, library.layout = procs[0], procs[1], procs[2], procs[3]
-	library.verify = procs[4]
+	library.verify, library.preview = procs[4], procs[5]
 	return nil
 }
 
@@ -107,16 +107,14 @@ func Preview(value any) (image.Image, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
-	preview, err := library.dll.FindProc("dotisle_desktop_preview")
-	if err != nil {
-		return nil, err
-	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]byte, 1024*1024)
-	n, _, _ := preview.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	n, _, _ := library.preview.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))
 	runtime.KeepAlive(raw)
 	if int(n) <= 0 || n > uintptr(len(out)) {
 		return nil, fmt.Errorf("桌面组件预览不可用")
