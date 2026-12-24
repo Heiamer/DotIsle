@@ -309,7 +309,7 @@ func (a *App) islandAppearanceGroup20(c *ui.Context, t *tokens60, x, y, w float3
 	// 行 2：顶部悬空距（COUI 17 SliderPreference 28dp 粗胶囊滑块）
 	label60(c, "顶部悬空距", x+22, curY+14, 15, t.text, 500, 220)
 	rightLabel60(c, fmt.Sprintf("%.0f px", d.topGap), x+w-22-80, curY+14, 80, 14, t.blue, true)
-	slider60(c, t, "island-top-gap", x+22, curY+44, w-44, 28, d.topGap, 0, 32, func(value float64) {
+	slider60(c, t, "island-top-gap", x+22, curY+44, w-44, 28, d.topGap, 0, 24, func(value float64) {
 		next := a.islandDraft
 		next.topGap = math.Round(value)
 		next.dirty = true

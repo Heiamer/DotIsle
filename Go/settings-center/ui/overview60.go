@@ -76,6 +76,13 @@ func (a *App) overviewHeader60(c *ui.Context, t *tokens60, right float32) {
 
 var defaultCards60 = []string{"music", "usage", "todos", "focus", "calendar", "quick"}
 
+func overviewDefaultCards60(shell60 bool) []string {
+	if shell60 {
+		return []string{"usage", "calendar"}
+	}
+	return append([]string{}, defaultCards60...)
+}
+
 func overviewConsoleCard60(key string) bool {
 	switch key {
 	case "music", "todos", "focus", "quick":
@@ -85,11 +92,7 @@ func overviewConsoleCard60(key string) bool {
 }
 
 func (a *App) overviewOptions60() []string {
-	seed := defaultCards60
-	if a.Shell60 {
-		seed = []string{"usage", "calendar"}
-	}
-	options := append([]string{}, seed...)
+	options := overviewDefaultCards60(a.Shell60)
 	for _, key := range prefs.OverviewCardIDs {
 		if key != "widget:screenTime" && key != "widget:calendar" && !containsString(options, key) {
 			options = append(options, key)
@@ -102,6 +105,20 @@ func (a *App) overviewOptions60() []string {
 	out := make([]string, 0, len(options))
 	for _, key := range options {
 		if !overviewConsoleCard60(key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// overviewSecondaryCards60 returns the cards rendered by the flexible grid
+// after the fixed music/usage and todos/focus/calendar groups. Do not slice the
+// options by index: Shell60 starts with two cards while legacy starts with six.
+func overviewSecondaryCards60(options []string) []string {
+	fixed := map[string]bool{"music": true, "usage": true, "todos": true, "focus": true, "calendar": true}
+	out := make([]string, 0, len(options))
+	for _, key := range options {
+		if !fixed[key] {
 			out = append(out, key)
 		}
 	}
@@ -125,16 +142,23 @@ func overviewLabel60(key string) string {
 func (a *App) visibleCards60() []string {
 	keys := a.layout.OverviewCards
 	if keys == nil {
-		keys = defaultCards60
-		if a.Shell60 {
-			keys = []string{"usage", "calendar"}
-		}
+		keys = overviewDefaultCards60(a.Shell60)
 	}
+	hadSavedKeys := len(keys) > 0
 	out := make([]string, 0, len(keys))
 	options := a.overviewOptions60()
 	for _, key := range keys {
 		if containsString(options, key) && !containsString(out, key) {
 			out = append(out, key)
+		}
+	}
+	if a.Shell60 && hadSavedKeys && len(out) == 0 {
+		// A saved layout containing only cards moved to the island/focus pages
+		// migrates to the new overview defaults instead of becoming blank.
+		for _, key := range overviewDefaultCards60(true) {
+			if containsString(options, key) {
+				out = append(out, key)
+			}
 		}
 	}
 	return out
@@ -188,7 +212,7 @@ func (a *App) overview60Page(c *ui.Context, x, y, w float32) float32 {
 	}{
 		{[]string{"music", "usage"}, 2, 246},
 		{[]string{"todos", "focus", "calendar"}, 3, 409},
-		{a.overviewOptions60()[5:], 3, 276},
+		{overviewSecondaryCards60(a.overviewOptions60()), 3, 276},
 	} {
 		keys := make([]string, 0, len(group.keys))
 		for _, key := range group.keys {
@@ -1263,7 +1287,7 @@ func (a *App) layoutEditor60(c *ui.Context, t *tokens60, w, h float32) {
 			})
 			footer := height - 58
 			Button60(c, t, "恢复默认", 26, footer, 100, 36, "恢复默认", "", 1, true, func() {
-				a.layoutDraft60 = append([]string{}, defaultCards60...)
+				a.layoutDraft60 = overviewDefaultCards60(a.Shell60)
 			})
 			Button60(c, t, "取消", 260, footer, 88, 36, "取消", "", 1, true, func() { a.layoutEdit60 = false })
 			Button60(c, t, "保存", 358, footer, 96, 36, "保存", "", 0, true, func() {

@@ -115,6 +115,7 @@ func TestOverviewMusic60UnsupportedControlsAreInert(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := musicOverview60TestApp(t)
+			a.State["components"] = []any{"music"}
 			a.islandActivityPick = "music"
 			tc.setup(a)
 			resetOverviewSeekSlider60()
@@ -167,6 +168,7 @@ func TestOverviewMusic60EmptyStatusIsNotPlaying(t *testing.T) {
 	a.Shell60 = true
 	a.Page = PageIsland60
 	a.islandActivityPick = "music"
+	a.State["components"] = []any{"music"}
 	a.State["pendingPage"] = ""
 	tt := ui.NewTester(a.View, WindowW60, 1280)
 	tt.Frame()

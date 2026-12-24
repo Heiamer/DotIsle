@@ -12,6 +12,18 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func sidebarContainsAccessText(tt *ui.Tester, name string) bool {
+	for _, info := range tt.AccessAll() {
+		if info.Name != name || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+			continue
+		}
+		if info.Bounds.X >= 0 && info.Bounds.X+info.Bounds.W <= couiDesktopSideW+1 {
+			return true
+		}
+	}
+	return false
+}
+
 func TestExtensionManagementNavigation(t *testing.T) {
 	RegisterFonts()
 	a := newTestApp(t)
@@ -29,7 +41,7 @@ func TestExtensionManagementNavigation(t *testing.T) {
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
 	for _, extension := range extensions60 {
-		if sidebarHasLabel60(tt, extension.name) {
+		if sidebarContainsAccessText(tt, extension.name) {
 			t.Fatalf("disabled extension is visible in the sidebar: %s", extension.id)
 		}
 		a.navigate(extension.page)
@@ -126,7 +138,7 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, WindowW60, WindowH60)
 	tt.Frame()
-	if sidebarHasLabel60(tt, "桌面组件") {
+	if sidebarContainsAccessText(tt, "桌面组件") {
 		t.Fatal("disabled widgets remain in the main sidebar")
 	}
 	settings["WidgetSystemEnabled"] = true
@@ -135,11 +147,6 @@ func TestWidgetExtensionDropsViewsAndRestoresRoutes(t *testing.T) {
 	if err := tt.Click("桌面组件"); err != nil || a.Page != PageWidgets {
 		t.Fatalf("widget sidebar did not return after enabling: %v", err)
 	}
-}
-
-func sidebarHasLabel60(tt *ui.Tester, label string) bool {
-	r, ok := tt.Find(label)
-	return ok && r.X < sidebarW60
 }
 
 func TestWidgetExtensionFiltersOverviewWithoutChangingSavedLayout(t *testing.T) {

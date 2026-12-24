@@ -82,30 +82,32 @@ type App struct {
 	// DotIsle 1.0 control-center shell (B/C/D/E). Shell60 switches the visible
 	// navigation, overview, focus/todos, island and quota pages to the new
 	// production views; the legacy page path remains for 5.x regression tests.
-	Shell60               bool
-	homeView60            int
-	focusView60           int
-	todoFilter60          int
-	focusTaskID60         string
-	overviewTodoDraft     string
-	todoDraft60           string
-	quotaSearch60         string
-	quotaTab60            int
-	islandPreview60       int
-	nativeIslandPreview60 nativeIslandPreview60
-	islandModuleDrag60    islandModuleDrag60
-	islandDraft           islandDraft60
-	usage60               usageTracker60
-	workflowEdit60        workflowEdit60
-	layoutEdit60          bool
-	layoutDraft60         []string
-	calendarMonthOffset60 int
-	guideCollapsed60      bool // 新手交互速查卡是否折叠（Issue #30 痛点优化）
-	islandGuidePrimed     bool
-	islandGuideOpen       bool
-	islandActivityPick    string
-	islandResetArmed      bool
-	topSearchQuery20      string // COUI 17 TopAppBarSearchBar 顶栏联动搜索词
+	Shell60                bool
+	homeView60             int
+	focusView60            int
+	todoFilter60           int
+	focusTaskID60          string
+	overviewTodoDraft      string
+	todoDraft60            string
+	quotaSearch60          string
+	quotaTab60             int
+	islandPreview60        int
+	nativeIslandPreview60  nativeIslandPreview60
+	islandModuleDrag60     islandModuleDrag60
+	islandDraft            islandDraft60
+	usage60                usageTracker60
+	workflowEdit60         workflowEdit60
+	layoutEdit60           bool
+	layoutDraft60          []string
+	calendarMonthOffset60  int
+	guideCollapsed60       bool // 新手交互速查卡是否折叠（Issue #30 痛点优化）
+	islandGuidePrimed      bool
+	islandGuideOpen        bool
+	islandActivityPick     string
+	islandActivityPickBase string
+	islandResetArmed       bool
+	islandWriteSeq         map[string]uint64
+	topSearchQuery20       string // COUI 17 TopAppBarSearchBar 顶栏联动搜索词
 
 	todoDialog  bool
 	editTodoID  string
@@ -291,6 +293,8 @@ func (a *App) applyPendingPage() {
 		} else {
 			a.navigate(PageHome)
 		}
+	case "calendar":
+		a.navigate(PageCalendar60)
 	case "gestureTutorial":
 		a.forceGestureTutorial()
 	case "plugins":

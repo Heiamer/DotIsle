@@ -809,9 +809,7 @@ func (a *App) moveIslandModule60(from, to int) {
 		copy(order[to+1:from+1], order[to:from])
 	}
 	order[to] = key
-	a.islandDraft.order = order
 	a.writeIslandNow("IslandModuleOrder", order)
-	a.saveIslandEditorNow()
 }
 
 // ---------------------------------------------------------------------------

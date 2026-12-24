@@ -5,7 +5,10 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 
 	"dotisle/settings/prefs"
@@ -39,7 +42,7 @@ func (a *App) islandConsolePage(c *ui.Context, x, y, w float32) float32 {
 func (a *App) islandNowCard(c *ui.Context, t *tokens60, x, y, w float32) float32 {
 	h := float32(248)
 	if w < 780 {
-		h = 360
+		h = 372
 	}
 	card60(c, t, x, y, w, h, themes.RadiusCard60)
 	heading60(c, "岛此刻", x+20, y+14, 16, t.text, 160)
@@ -129,6 +132,7 @@ func (a *App) islandActivityCard(c *ui.Context, t *tokens60, x, y, w float32) fl
 		}
 		if btn.Clicked() {
 			a.islandActivityPick = item.id
+			a.islandActivityPickBase = stateString(a.State, "", "activeComponent")
 			if a.Connected && item.component != "" {
 				a.command("islandSelect", item.component)
 			}
@@ -144,21 +148,23 @@ func (a *App) islandActivityCard(c *ui.Context, t *tokens60, x, y, w float32) fl
 	}
 
 	bodyY := y + 76
-	switch a.islandActivityKind(pick) {
+	switch pick {
 	case "focus":
 		a.islandFocusControls(c, t, x+20, bodyY, w-40)
 	case "todos":
 		a.islandTodoControls(c, t, x+20, bodyY, w-40)
-	case "notice":
-		a.islandNoticeControls(c, t, x+20, bodyY, w-40)
 	case "strip":
 		a.islandStripSummary(c, t, x+20, bodyY, w-40)
+	case "quota":
+		a.islandQuotaControls(c, t, x+20, bodyY, w-40)
+	case "calendar":
+		a.islandCalendarControls(c, t, x+20, bodyY, w-40)
+	case "music":
+		a.islandMusicControls(c, t, x+20, bodyY, w-40)
+	case "idle":
+		a.islandIdleControls(c, t, x+20, bodyY, w-40)
 	default:
-		if a.hasTrack() || pick == "music" || pick == "" {
-			a.islandMusicControls(c, t, x+20, bodyY, w-40)
-		} else {
-			a.islandIdleControls(c, t, x+20, bodyY, w-40)
-		}
+		a.islandOtherActivityControls(c, t, x+20, bodyY, w-40, pick, activities)
 	}
 	return y + h
 }
@@ -177,12 +183,17 @@ func (a *App) islandActivityChoices() []islandActivityChoice {
 		seen[id] = true
 		out = append(out, islandActivityChoice{id, label, component})
 	}
-	raw, _ := a.State["components"].([]any)
-	if len(raw) == 0 {
-		if list, ok := a.State["components"].([]string); ok {
+	raw := []any{}
+	nativeComponents := false
+	if value, ok := a.State["components"]; ok {
+		switch list := value.(type) {
+		case []any:
+			raw, nativeComponents = list, true
+		case []string:
 			for _, id := range list {
 				raw = append(raw, id)
 			}
+			nativeComponents = true
 		}
 	}
 	for _, item := range raw {
@@ -200,22 +211,43 @@ func (a *App) islandActivityChoices() []islandActivityChoice {
 			add("quota", "额度", id)
 		case id == "calendar":
 			add("calendar", "日程", id)
+		case id == "shelf:main":
+			add("shelf", "暂存架", id)
+		case id == "clipboard:main":
+			add("clipboard", "剪贴板", id)
+		case id == "inbox:main":
+			add("inbox", "收件箱", id)
+		case strings.HasPrefix(id, "ai_session"):
+			add("ai_session", "AI 会话", id)
+		case strings.HasPrefix(id, "plugincard:"):
+			add("plugincard", "插件卡片", id)
+		case strings.HasPrefix(id, "plugin:"):
+			add(id, "插件", id)
+		case strings.HasPrefix(id, "api:"):
+			add(id, "扩展", id)
+		case strings.HasPrefix(id, "practice:"):
+			add("practice", "手势练习", id)
+		case id != "":
+			add(id, "扩展活动", id)
 		}
 	}
-	// Keep playback controls reachable even before a player reports a track.
-	add("music", "音乐", "music")
-	if _, ok := a.currentGoTimer60(); ok {
-		component := "timer"
-		if timer, ok := a.currentGoTimer60(); ok && timer.ID != "" {
-			component = "timer:" + timer.ID
+	// Older unit fixtures omit the native component list. Only in that case
+	// synthesize candidates from local state; real snapshots stay authoritative
+	// because islandSelect rejects components the native core did not publish.
+	if !nativeComponents {
+		if a.hasTrack() {
+			add("music", "音乐", "music")
 		}
-		add("focus", "专注", component)
-	}
-	if a.pendingTodoCount() > 0 {
-		add("todos", "待办", "todos")
-	}
-	if len(a.historyEvents()) > 0 {
-		add("notice", "通知", "")
+		if timer, ok := a.currentGoTimer60(); ok {
+			component := "timer"
+			if timer.ID != "" {
+				component = "timer:" + timer.ID
+			}
+			add("focus", "专注", component)
+		}
+		if a.leafBool("TodoIslandEnabled", true) && a.pendingTodoCount() > 0 {
+			add("todos", "待办", "todos")
+		}
 	}
 	if len(out) == 0 {
 		add("idle", "空闲", "")
@@ -224,44 +256,59 @@ func (a *App) islandActivityChoices() []islandActivityChoice {
 }
 
 func (a *App) islandSelectedActivity(choices []islandActivityChoice) string {
-	if a.islandActivityPick != "" {
+	active := stateString(a.State, "", "activeComponent")
+	if a.islandActivityPick != "" && a.islandActivityPickBase == active {
 		for _, item := range choices {
 			if item.id == a.islandActivityPick {
 				return item.id
 			}
 		}
 	}
-	active := stateString(a.State, "", "activeComponent")
+	for _, item := range choices {
+		if item.component == active && active != "" {
+			return item.id
+		}
+	}
+	want := ""
 	switch {
 	case strings.HasPrefix(active, "timer"):
-		return "focus"
+		want = "focus"
 	case active == "todos":
-		return "todos"
+		want = "todos"
 	case active == "resident":
-		return "strip"
+		want = "strip"
 	case active == "quota":
-		return "quota"
+		want = "quota"
 	case active == "calendar":
-		return "calendar"
-	case active == "music" || active == "":
-		if a.hasTrack() || active == "music" {
-			return "music"
+		want = "calendar"
+	case active == "music":
+		want = "music"
+	case active == "shelf:main":
+		want = "shelf"
+	case active == "clipboard:main":
+		want = "clipboard"
+	case active == "inbox:main":
+		want = "inbox"
+	case strings.HasPrefix(active, "ai_session"):
+		want = "ai_session"
+	case strings.HasPrefix(active, "plugincard:"):
+		want = "plugincard"
+	case strings.HasPrefix(active, "practice:"):
+		want = "practice"
+	case strings.HasPrefix(active, "plugin:"):
+		want = active
+	case strings.HasPrefix(active, "api:"):
+		want = active
+	}
+	for _, item := range choices {
+		if item.id == want && want != "" {
+			return item.id
 		}
 	}
 	if len(choices) > 0 {
 		return choices[0].id
 	}
 	return "idle"
-}
-
-func (a *App) islandActivityKind(id string) string {
-	switch id {
-	case "focus", "todos", "notice", "strip", "music", "idle":
-		return id
-	case "quota", "calendar":
-		return "idle"
-	}
-	return "music"
 }
 
 func (a *App) islandMusicControls(c *ui.Context, t *tokens60, x, y, w float32) {
@@ -377,25 +424,60 @@ func (a *App) islandTodoControls(c *ui.Context, t *tokens60, x, y, w float32) {
 	})
 }
 
-func (a *App) islandNoticeControls(c *ui.Context, t *tokens60, x, y, w float32) {
-	events := a.historyEvents()
-	if len(events) == 0 {
-		label60(c, "还没有收到可显示的通知。", x, y+8, 14, t.text, 500, w)
-	} else {
-		event := events[0]
-		title := event.Title
-		if title == "" {
-			title = "通知"
-		}
-		heading60(c, title, x, y, 15, t.text, w).Clip()
-		label60(c, event.Body, x, y+24, 12, t.secondary, 400, w).Clip()
-		label60(c, "验证码请在岛上展开后复制；这里可以打开通知记录。", x, y+48, 12, t.secondary, 400, w).Clip()
+func (a *App) islandQuotaControls(c *ui.Context, t *tokens60, x, y, w float32) {
+	state, settings := a.quotaState60()
+	if settings["enabled"] == true {
+		readings := quotaReadings60(state)
+		label60(c, "AI 额度监控运行中", x, y+8, 14, t.text, 500, w)
+		label60(c, fmt.Sprintf("已接入 %d 个来源 · 低余额时会提醒", len(readings)), x, y+32, 12, t.secondary, 400, w).Clip()
+		Button60(c, t, "打开 AI 额度", x, y+64, 128, 34, "打开 AI 额度", "", 0, true, func() {
+			a.navigate(PageQuota60)
+		})
+		return
 	}
-	Button60(c, t, "打开通知中心", x, y+84, 120, 32, "打开通知中心", "", 0, true, func() {
-		a.navigate(PageNotifications)
+	label60(c, "AI 额度扩展未启用", x, y+8, 14, t.text, 500, w)
+	label60(c, "启用并接入来源后，额度环和低余额提醒会出现在岛上。", x, y+32, 12, t.secondary, 400, w).Clip()
+	Button60(c, t, "去扩展管理", x, y+64, 128, 34, "去启用", "", 0, true, func() {
+		a.openSettings(tabExtensions)
 	})
-	Button60(c, t, "通知筛选", x+132, y+84, 100, 32, "通知筛选", "", 1, true, func() {
-		a.openSettings(2)
+}
+
+func (a *App) islandCalendarControls(c *ui.Context, t *tokens60, x, y, w float32) {
+	state, settings := a.calendarState60()
+	if settings["enabled"] == true {
+		upcoming := calendarList60(state, "upcomingEvents")
+		title := "日历日程同步中"
+		if len(upcoming) > 0 {
+			if summary := stateString(upcoming[0], "", "summary"); summary != "" {
+				title = summary
+			}
+		}
+		label60(c, title, x, y+8, 14, t.text, 500, w).Clip()
+		label60(c, fmt.Sprintf("即将到来 %d 项 · 临近日程会在岛上倒计时", len(upcoming)), x, y+32, 12, t.secondary, 400, w).Clip()
+		Button60(c, t, "打开日历同步", x, y+64, 128, 34, "打开日历同步", "", 0, true, func() {
+			a.navigate(PageCalendar60)
+		})
+		return
+	}
+	label60(c, "日历同步未启用", x, y+8, 14, t.text, 500, w)
+	label60(c, "订阅或导入日历后，临近日程会出现在岛上。", x, y+32, 12, t.secondary, 400, w).Clip()
+	Button60(c, t, "去扩展管理", x, y+64, 128, 34, "去启用", "", 0, true, func() {
+		a.openSettings(tabExtensions)
+	})
+}
+
+func (a *App) islandOtherActivityControls(c *ui.Context, t *tokens60, x, y, w float32, id string, choices []islandActivityChoice) {
+	title := "扩展活动"
+	for _, item := range choices {
+		if item.id == id {
+			title = item.label
+			break
+		}
+	}
+	label60(c, "岛正在显示："+title, x, y+8, 14, t.text, 500, w).Clip()
+	label60(c, "这类活动由原生岛或扩展提供，展开后可查看实时内容。", x, y+32, 12, t.secondary, 400, w).Clip()
+	Button60(c, t, "在岛上展开当前活动", x, y+64, 152, 34, "在岛上展开", "", 0, a.Connected, func() {
+		a.command("expand", nil)
 	})
 }
 
@@ -467,7 +549,10 @@ func (a *App) islandCapabilities() []islandCapability {
 	_, calSettings := a.calendarState60()
 	calOn := calSettings["enabled"] == true
 	mailOn := a.extensionEnabled(PageMail60)
-	healthOn := a.extensionEnabled(PageHydration60) || a.extensionEnabled(PageSedentary60)
+	hydrationOn := a.extensionEnabled(PageHydration60)
+	sedentaryOn := a.extensionEnabled(PageSedentary60)
+	healthOn := hydrationOn || sedentaryOn
+	widgetsOn := a.extensionEnabled(PageWidgets)
 	msgCount := 0
 	for _, key := range []string{wechatHintsKey, "FeishuMessageHintsEnabled", "DingTalkMessageHintsEnabled", "WeComMessageHintsEnabled"} {
 		def := key != wechatHintsKey
@@ -516,25 +601,29 @@ func (a *App) islandCapabilities() []islandCapability {
 	}
 	quotaStatus := "未启用 · 去扩展管理"
 	if quotaOn {
-		catalog := 0
+		connected := 0
 		if quotaState != nil {
-			catalog = len(quotaList60(quotaState, "catalog"))
+			connected = len(quotaReadings60(quotaState))
 		}
-		quotaStatus = fmt.Sprintf("已接入 %d 个来源", catalog)
+		quotaStatus = fmt.Sprintf("已接入 %d 个来源", connected)
 	}
 	calStatus := "未启用 · 去扩展管理"
 	if calOn {
 		calStatus = "已启用"
 	}
-	mailStatus := "未连接"
+	mailStatus := "未启用 · 去扩展管理"
 	if mailOn && len(a.mail.accounts) > 0 {
 		mailStatus = fmt.Sprintf("已连 %d 个邮箱", len(a.mail.accounts))
 	} else if mailOn {
 		mailStatus = "已启用 · 未连接"
 	}
-	healthStatus := "未启用"
+	healthStatus := "未启用 · 去扩展管理"
 	if healthOn {
 		healthStatus = "已启用"
+	}
+	widgetStatus := fmt.Sprintf("已添加 %d 个", a.widgetCount())
+	if !widgetsOn {
+		widgetStatus = "未启用 · 去扩展管理"
 	}
 
 	return []islandCapability{
@@ -571,14 +660,22 @@ func (a *App) islandCapabilities() []islandCapability {
 			}
 		}},
 		{id: "health", name: "喝水与久坐", detail: "到点在岛上提醒", status: healthStatus, actionLabel: quotaAction(healthOn), action: func() {
-			if healthOn {
+			if hydrationOn {
 				a.navigate(PageHydration60)
+			} else if sedentaryOn {
+				a.navigate(PageSedentary60)
 			} else {
 				a.openSettings(tabExtensions)
 			}
 		}},
 		{id: "plugins", name: "插件卡片", detail: "插件把内容放到岛、概览或桌面", status: fmt.Sprintf("已启用 %d 个", plugins), actionLabel: "打开", action: func() { a.navigate(PagePlugins) }},
-		{id: "widgets", name: "桌面组件", detail: "把同类信息放到桌面，而不是岛上", status: fmt.Sprintf("已添加 %d 个", a.widgetCount()), actionLabel: "打开", action: func() { a.navigate(PageWidgets) }},
+		{id: "widgets", name: "桌面组件", detail: "把同类信息放到桌面，而不是岛上", status: widgetStatus, actionLabel: quotaAction(widgetsOn), action: func() {
+			if widgetsOn {
+				a.navigate(PageWidgets)
+			} else {
+				a.openSettings(tabExtensions)
+			}
+		}},
 	}
 }
 
@@ -586,25 +683,17 @@ func (a *App) islandAppearanceNow(c *ui.Context, t *tokens60, x, y, w float32) f
 	cursor := couiCategory60(c, t, "形态与外观", x, y, w)
 	const h float32 = 292
 	card60(c, t, x, cursor, w, h, themes.RadiusCard60)
-	sizeMode := 0
-	if a.islandString("IslandSizeMode", "Classic") == "Mini" {
-		sizeMode = 1
-	}
 	label60(c, "顶部形态", x+20, cursor+16, 14, t.text, 500, 120)
-	segmented60(c, t, []string{"标准悬浮岛", "迷你胶囊"}, x+w-232, cursor+12, 212, 32, sizeMode, func(i int) {
-		mode := "Classic"
-		if i == 1 {
-			mode = "Mini"
-		}
-		a.writeIslandNow("IslandSizeMode", mode)
-	})
-	gap := a.islandFloat("IslandTopGap", a.islandDraft.topGap)
+	// The native core retired Mini and normalizes IslandSizeMode to Classic.
+	// Keep this row read-only instead of offering a choice that cannot apply.
+	rightLabel60(c, "标准悬浮岛", x+w-180, cursor+16, 160, 13, t.secondary, true)
+	gap := clampF64(a.islandFloat("IslandTopGap", a.islandDraft.topGap), 0, 24)
 	label60(c, "顶部悬空距", x+20, cursor+56, 14, t.text, 500, 140)
 	rightLabel60(c, fmt.Sprintf("%.0f px", gap), x+w-80, cursor+56, 60, 13, t.secondary, false)
-	slider60(c, t, "island-top-gap-now", x+20, cursor+80, w-40, 24, gap, 0, 32, func(value float64) {
+	slider60(c, t, "island-top-gap-now", x+20, cursor+80, w-40, 24, gap, 0, 24, func(value float64) {
 		a.writeIslandNow("IslandTopGap", mathRound(value))
 	})
-	radius := a.islandFloat("MotionRadius", a.islandDraft.cornerRadius)
+	radius := clampRadius60(a.islandFloat("MotionRadius", a.islandDraft.cornerRadius))
 	label60(c, "展开卡片圆角", x+20, cursor+112, 14, t.text, 500, 140)
 	rightLabel60(c, fmt.Sprintf("%.0f px", radius), x+w-80, cursor+112, 60, 13, t.secondary, false)
 	slider60(c, t, "island-corner-now", x+20, cursor+136, w-40, 24, radius, 8, 48, func(value float64) {
@@ -623,7 +712,7 @@ func (a *App) islandAppearanceNow(c *ui.Context, t *tokens60, x, y, w float32) f
 		a.writeIslandNow("IslandMaterial", value)
 		a.writeIslandNow("ClassicCapsuleMaterial", value)
 	})
-	opacity := a.islandFloat("IslandOpacity", 100)
+	opacity := clampF64(a.islandFloat("IslandOpacity", 100), 25, 100)
 	label60(c, "整体透明度", x+20, cursor+214, 14, t.text, 500, 140)
 	rightLabel60(c, fmt.Sprintf("%.0f%%", opacity), x+w-80, cursor+214, 60, 13, t.secondary, false)
 	slider60(c, t, "island-opacity-now", x+20, cursor+238, w-40, 24, opacity, 25, 100, func(value float64) {
@@ -677,9 +766,8 @@ func (a *App) islandResetRow(c *ui.Context, t *tokens60, x, y, w float32) float3
 			return
 		}
 		a.islandResetArmed = false
-		a.writeIslandNow("IslandSizeMode", "Classic")
 		a.writeIslandNow("IslandTopGap", 3.0)
-		a.writeIslandNow("MotionRadius", 38.0)
+		a.writeIslandNow("MotionRadius", 30.0)
 		a.writeIslandNow("IslandDualSatellite", true)
 		a.writeIslandNow("HideIslandWhenFullscreen", true)
 		a.writeIslandNow("IslandMaterial", "SmokedCrystal")
@@ -751,6 +839,7 @@ func (a *App) writeIslandModule(key string, on bool) {
 
 func (a *App) writeIslandQuota(on bool) {
 	a.ensureIslandDraft60()
+	oldDraft := cloneIslandDraft60(a.islandDraft)
 	draft := a.islandDraft
 	draft.modules = map[string]bool{}
 	for key, value := range a.islandDraft.modules {
@@ -765,14 +854,69 @@ func (a *App) writeIslandQuota(on bool) {
 	if !send {
 		return
 	}
-	a.command("aiQuotaConfigure", payload)
-	if quota, ok := a.State["aiQuota"].(map[string]any); ok {
-		if settings, ok := quota["settings"].(map[string]any); ok {
-			settings["enabled"] = on
-		}
+	quota, _ := a.State["aiQuota"].(map[string]any)
+	settings, _ := quota["settings"].(map[string]any)
+	if settings == nil {
+		a.pushToast("AI 额度（缺少当前设置快照，未提交）")
+		return
 	}
+	oldEnabled, hadEnabled := settings["enabled"]
+	seq := a.nextIslandWriteSeq("aiQuotaConfigure")
+	settings["enabled"] = on
 	a.islandDraft.modules["quota"] = on
-	a.islandDraft.native.quotaEnabled = on
+	a.saveIslandEditorNow()
+	rollback := func() {
+		if a.islandWriteSeq["aiQuotaConfigure"] != seq {
+			return
+		}
+		quota, _ := a.State["aiQuota"].(map[string]any)
+		settings, _ := quota["settings"].(map[string]any)
+		if settings != nil {
+			if current, has := settings["enabled"]; has && current == on {
+				if hadEnabled {
+					settings["enabled"] = oldEnabled
+				} else {
+					delete(settings, "enabled")
+				}
+			} else if hadEnabled != has || (has && current != oldEnabled) {
+				return
+			}
+		}
+		a.islandDraft.modules["quota"] = oldDraft.modules["quota"]
+		a.islandDraft.native.quotaEnabled = oldDraft.native.quotaEnabled
+		a.islandDraft.native.quotaKnown = oldDraft.native.quotaKnown
+		a.saveIslandEditorNow()
+		a.Refresh()
+	}
+	if a.onCommand != nil {
+		a.onCommand("aiQuotaConfigure", payload)
+		return
+	}
+	if a.onRequest != nil {
+		reply, err := a.onRequest("aiQuotaConfigure", payload)
+		a.applyCommandReply("aiQuotaConfigure", reply, err)
+		if err != nil || reply["success"] != true {
+			rollback()
+		}
+		return
+	}
+	if a.Win == nil && a.onAsyncRequest == nil {
+		return
+	}
+	a.startAsync(func() {
+		reply, err := a.requestIslandAsync("aiQuotaConfigure", payload)
+		a.applyAsync(func() {
+			a.applyCommandReply("aiQuotaConfigure", reply, err)
+			if err != nil || reply["success"] != true {
+				rollback()
+			}
+		})
+	}, func(any) {
+		a.applyAsync(func() {
+			rollback()
+			a.pushToast("执行命令时发生内部异常，请重试。")
+		})
+	})
 }
 
 func (a *App) saveIslandEditorNow() {
@@ -789,7 +933,7 @@ func (a *App) saveIslandEditorNow() {
 	})
 }
 
-func (a *App) writeIslandNow(key string, value any) {
+func (a *App) ensureIslandSettings60() map[string]any {
 	if a.State == nil {
 		a.State = map[string]any{}
 	}
@@ -798,6 +942,172 @@ func (a *App) writeIslandNow(key string, value any) {
 		settings = map[string]any{}
 		a.State["settings"] = settings
 	}
+	return settings
+}
+
+func (a *App) nextIslandWriteSeq(key string) uint64 {
+	if a.islandWriteSeq == nil {
+		a.islandWriteSeq = map[string]uint64{}
+	}
+	a.islandWriteSeq[key]++
+	return a.islandWriteSeq[key]
+}
+
+func cloneIslandDraft60(d islandDraft60) islandDraft60 {
+	d.modules = maps.Clone(d.modules)
+	d.order = slices.Clone(d.order)
+	d.native.order = slices.Clone(d.native.order)
+	return d
+}
+
+type islandSettingPrevious60 struct {
+	key          string
+	had          bool
+	value        any
+	motionHad    bool
+	motionValue  any
+	motionWasMap bool
+	radiusHad    bool
+	radius       any
+}
+
+func captureIslandSetting60(settings map[string]any, key string) islandSettingPrevious60 {
+	prev := islandSettingPrevious60{key: key}
+	prev.value, prev.had = settings[key]
+	if key == "MotionRadius" {
+		prev.motionValue, prev.motionHad = settings["Motion"]
+		if motion, ok := prev.motionValue.(map[string]any); ok {
+			prev.motionWasMap = true
+			prev.radius, prev.radiusHad = motion["Radius"]
+		}
+	}
+	return prev
+}
+
+// sanitizeIslandWrite60 mirrors the native update contract. Clamping here keeps
+// optimistic local state identical to what the native core can accept.
+func sanitizeIslandWrite60(key string, value any) any {
+	switch key {
+	case "IslandSizeMode":
+		return "Classic"
+	case "IslandTopGap":
+		if n, ok := numeric60(value); ok {
+			return mathRound(clampF64(n, 0, 24))
+		}
+	case "MotionRadius":
+		if n, ok := numeric60(value); ok {
+			return clampRadius60(mathRound(n))
+		}
+	case "IslandOpacity":
+		if n, ok := numeric60(value); ok {
+			return mathRound(clampF64(n, 25, 100))
+		}
+	case "IslandModuleOrder":
+		if order, ok := value.([]string); ok {
+			return sanitizeModuleOrder60(order)
+		}
+	case "IslandMaterial", "ClassicCapsuleMaterial":
+		if material, ok := value.(string); ok {
+			return normalizeIslandMaterialValue60(material)
+		}
+	}
+	return value
+}
+
+func (a *App) rollbackIslandNow(key string, optimistic any, prev islandSettingPrevious60, oldDraft islandDraft60, seq uint64) bool {
+	if a.islandWriteSeq[key] != seq {
+		return false
+	}
+	settings := a.ensureIslandSettings60()
+	matchesOptimistic := false
+	if key == "MotionRadius" {
+		motion, ok := settings["Motion"].(map[string]any)
+		if ok && reflect.DeepEqual(motion["Radius"], optimistic) {
+			matchesOptimistic = true
+		} else if prev.motionHad {
+			if prev.motionWasMap {
+				if !ok {
+					return false
+				}
+				radius, has := motion["Radius"]
+				if has != prev.radiusHad || (has && !reflect.DeepEqual(radius, prev.radius)) {
+					return false
+				}
+			} else if current, has := settings["Motion"]; !has || !reflect.DeepEqual(current, prev.motionValue) {
+				return false
+			}
+		} else if _, has := settings["Motion"]; has {
+			return false
+		}
+	} else {
+		current, has := settings[key]
+		if has && reflect.DeepEqual(current, optimistic) {
+			matchesOptimistic = true
+		} else if has != prev.had || (has && !reflect.DeepEqual(current, prev.value)) {
+			return false
+		}
+	}
+	if matchesOptimistic {
+		if prev.had {
+			settings[key] = prev.value
+		} else {
+			delete(settings, key)
+		}
+		if key == "MotionRadius" {
+			if !prev.motionHad {
+				delete(settings, "Motion")
+			} else if prev.motionWasMap {
+				if motion, ok := settings["Motion"].(map[string]any); ok {
+					if prev.radiusHad {
+						motion["Radius"] = prev.radius
+					} else {
+						delete(motion, "Radius")
+					}
+				}
+			} else {
+				settings["Motion"] = prev.motionValue
+			}
+		}
+	}
+	d := a.islandDraft
+	switch key {
+	case "IslandSizeMode":
+		d.sizeMode = oldDraft.sizeMode
+		d.native.sizeMode, d.native.sizeKnown = oldDraft.native.sizeMode, oldDraft.native.sizeKnown
+	case "IslandTopGap":
+		d.topGap = oldDraft.topGap
+		d.native.topGap, d.native.gapKnown = oldDraft.native.topGap, oldDraft.native.gapKnown
+	case "MotionRadius":
+		d.cornerRadius = oldDraft.cornerRadius
+		d.native.cornerRadius, d.native.radiusKnown = oldDraft.native.cornerRadius, oldDraft.native.radiusKnown
+	case "IslandDualSatellite":
+		d.dualSatellite = oldDraft.dualSatellite
+		d.native.dualSatellite, d.native.dualKnown = oldDraft.native.dualSatellite, oldDraft.native.dualKnown
+	case "HideIslandWhenFullscreen":
+		d.hideFullscreen = oldDraft.hideFullscreen
+		d.native.hideFullscreen, d.native.hideKnown = oldDraft.native.hideFullscreen, oldDraft.native.hideKnown
+	case "DeviceRemindersEnabled":
+		d.modules["devices"] = oldDraft.modules["devices"]
+		d.native.devices, d.native.devicesKnown = oldDraft.native.devices, oldDraft.native.devicesKnown
+	case "VerificationCodeEnabled":
+		d.modules["verification"] = oldDraft.modules["verification"]
+		d.native.verification, d.native.verificationKnown = oldDraft.native.verification, oldDraft.native.verificationKnown
+	case "IslandModuleOrder":
+		d.order = slices.Clone(oldDraft.order)
+		d.native.order = slices.Clone(oldDraft.native.order)
+	}
+	a.islandDraft = d
+	a.saveIslandEditorNow()
+	return true
+}
+
+func (a *App) writeIslandNow(key string, value any) {
+	value = sanitizeIslandWrite60(key, value)
+	a.ensureIslandDraft60()
+	oldDraft := cloneIslandDraft60(a.islandDraft)
+	settings := a.ensureIslandSettings60()
+	prev := captureIslandSetting60(settings, key)
+	seq := a.nextIslandWriteSeq(key)
 	if key == "MotionRadius" {
 		motion, _ := settings["Motion"].(map[string]any)
 		if motion == nil {
@@ -807,15 +1117,9 @@ func (a *App) writeIslandNow(key string, value any) {
 		motion["Radius"] = value
 	}
 	settings[key] = value
-	a.pushNative(key, value)
-	a.ensureIslandDraft60()
 	switch key {
 	case "IslandSizeMode":
-		if value == "Mini" {
-			a.islandDraft.sizeMode = "mini"
-		} else {
-			a.islandDraft.sizeMode = "classic"
-		}
+		a.islandDraft.sizeMode = "classic"
 	case "IslandTopGap":
 		if n, ok := numeric60(value); ok {
 			a.islandDraft.topGap = n
@@ -834,23 +1138,61 @@ func (a *App) writeIslandNow(key string, value any) {
 		a.islandDraft.modules["verification"] = value == true
 	case "IslandModuleOrder":
 		if order, ok := value.([]string); ok {
-			a.islandDraft.order = order
-			// Leave the native baseline alone until the island snapshot
-			// acknowledges the write. Otherwise a reconnect that still
-			// carries the previous order looks like an untouched field
-			// and overwrites the drag that was just sent.
+			a.islandDraft.order = slices.Clone(order)
 		}
 	}
 	a.saveIslandEditorNow()
+	payload := map[string]any{"key": key, "value": value}
+	if a.onCommand != nil {
+		a.onCommand("update", payload)
+		return
+	}
+	if a.onRequest != nil {
+		reply, err := a.onRequest("update", payload)
+		a.applyCommandReply("update", reply, err)
+		if err != nil || reply["success"] != true {
+			if a.rollbackIslandNow(key, value, prev, oldDraft, seq) {
+				a.Refresh()
+			}
+		}
+		return
+	}
+	if a.Win == nil && a.onAsyncRequest == nil {
+		return
+	}
+	a.startAsync(func() {
+		reply, err := a.requestIslandAsync("update", payload)
+		a.applyAsync(func() {
+			a.applyCommandReply("update", reply, err)
+			if err != nil || reply["success"] != true {
+				a.rollbackIslandNow(key, value, prev, oldDraft, seq)
+			}
+		})
+	}, func(any) {
+		a.applyAsync(func() {
+			a.rollbackIslandNow(key, value, prev, oldDraft, seq)
+			a.pushToast("执行命令时发生内部异常，请重试。")
+		})
+	})
 }
 
 func (a *App) setIslandPlacement(index int) {
+	setEdge := func(edge string) {
+		settings := a.ensureIslandSettings60()
+		side, _ := settings["sideDock"].(map[string]any)
+		if side == nil {
+			side = map[string]any{}
+			settings["sideDock"] = side
+		}
+		side["edge"] = edge
+		a.pushNestedField("sideDock", "edge", edge)
+	}
 	switch index {
 	case 1:
-		a.pushNestedField("sideDock", "edge", "Left")
+		setEdge("Left")
 		a.writeIslandNow("dockMode", "Side")
 	case 2:
-		a.pushNestedField("sideDock", "edge", "Right")
+		setEdge("Right")
 		a.writeIslandNow("dockMode", "Side")
 	case 3:
 		a.writeIslandNow("dockMode", "Taskbar")
@@ -896,10 +1238,6 @@ func (a *App) islandNowSummary() string {
 		form = "右侧竖岛"
 	case 3:
 		form = "任务栏"
-	default:
-		if a.islandString("IslandSizeMode", "Classic") == "Mini" {
-			form = "迷你胶囊"
-		}
 	}
 	visible := "显示中"
 	if a.State["islandVisible"] == false {
@@ -909,21 +1247,13 @@ func (a *App) islandNowSummary() string {
 	}
 	_, screen := displaySelection(displayChoices(a.State), a.islandString("Display", ""))
 	activity := "空闲"
-	switch a.islandSelectedActivity(a.islandActivityChoices()) {
-	case "music":
-		activity = "音乐"
-	case "focus":
-		activity = "专注"
-	case "todos":
-		activity = "待办"
-	case "notice":
-		activity = "通知"
-	case "strip":
-		activity = "小条"
-	case "quota":
-		activity = "额度"
-	case "calendar":
-		activity = "日程"
+	choices := a.islandActivityChoices()
+	selected := a.islandSelectedActivity(choices)
+	for _, item := range choices {
+		if item.id == selected {
+			activity = item.label
+			break
+		}
 	}
 	return form + " · " + activity + " · " + screen + " · " + visible
 }

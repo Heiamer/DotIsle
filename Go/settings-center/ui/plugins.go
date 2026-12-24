@@ -49,7 +49,7 @@ func (a *App) addPluginCard(id string) {
 		a.loadCenterLayout()
 		cards := a.layout.OverviewCards
 		if cards == nil {
-			cards = defaultCards60
+			cards = overviewDefaultCards60(true)
 		}
 		if containsString(cards, key) {
 			a.pushToast("已经添加到概览")

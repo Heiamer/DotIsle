@@ -82,8 +82,10 @@ func persistentNormalizeWidgetModes(cfg map[string]any) {
 // persistentConfigSnapshot 从 App.State 读取常驻配置（默认关闭常驻，与 IslandKeepVisibleEnabled 保持一致）。
 func (a *App) persistentConfigSnapshot() map[string]any {
 	defMode := "active_only"
-	if a.leafBool("IslandKeepVisibleEnabled", false) {
-		defMode = "always_on"
+	if keepVisible, ok := a.settings()["IslandKeepVisibleEnabled"].(bool); ok {
+		if keepVisible {
+			defMode = "always_on"
+		}
 	} else if a.State != nil {
 		if kv, ok := a.State["IslandKeepVisibleEnabled"].(bool); ok && kv {
 			defMode = "always_on"

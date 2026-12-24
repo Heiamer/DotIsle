@@ -738,7 +738,7 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafChoices(c, p, x, y, w, "控制中心打开页面", [][2]string{
 		{"灵动岛", "island"}, {"概览", "overview"}, {"专注与待办", "timers"},
 		{"设置", "settings"},
-	}, a.leafString("ControlCenterStartPage", "island"), func(value string) {
+	}, normalizeCenterStartPageDisplay(a.leafString("ControlCenterStartPage", "island")), func(value string) {
 		a.pushNative("ControlCenterStartPage", value)
 	})
 	y = leafChoices(c, p, x, y, w, "界面主题", [][2]string{
@@ -802,6 +802,17 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	}
 	y = a.backupSettingsSection(c, p, x, y, w)
 	return y
+}
+
+func normalizeCenterStartPageDisplay(value string) string {
+	switch value {
+	case "overview", "timers", "settings":
+		return value
+	case "todos", "focus":
+		return "timers"
+	default:
+		return "island"
+	}
 }
 
 // ---- tab 5 · 设备连接提醒 (preferences_ui.rs extra tab 5) -------------------------------

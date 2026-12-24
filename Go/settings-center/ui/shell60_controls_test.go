@@ -412,9 +412,8 @@ func TestRenderedControlsContrast60(t *testing.T) {
 				map[string]any{"id": "todo-done-1", "title": "已完成待办", "date": todayDate, "completed": true, "daily": false},
 			}
 
-			// 1. Overview keeps the calendar badge. Completed todos and the
-			// music seekbar moved off the Shell60 overview, so those pixels
-			// are checked on the pages that still draw them.
+			// 1. Overview page: verify the calendar "today" badge pixels. The todo
+			// check icon now lives on Focus and music controls live on Island.
 			a.Page = PageOverview60
 			tt := ui.NewTester(a.view60, 1220, 1600)
 			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
@@ -424,71 +423,6 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			tok := theme60(&a.Palette)
 			img := tt.Image()
 			darkerOnBlue := contrastRelativeLuminance(tok.onBlue) < contrastRelativeLuminance(tok.blue)
-
-			a.Page = PageFocus60
-			tt = ui.NewTester(a.view60, 1220, 1600)
-			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
-			tt.Frame()
-			tt.Frame()
-			assertNoView60Panic(t, beforePanics)
-			img = tt.Image()
-			checkRect, ok := tt.Find("完成：已完成待办")
-			if !ok {
-				t.Fatalf("%s: Focus page missing completed todo check button", mode.name)
-			}
-			cx := float64(checkRect.X + checkRect.W/2)
-			cy := float64(checkRect.Y + checkRect.H/2)
-			foundBg, maxRatio, bestRGB := bestPixelContrastInCircle(img, cx, cy, 5.5, tok.blue, darkerOnBlue, 14)
-			if !foundBg {
-				t.Errorf("%s: Overview completed todo circle did not render tok.blue (#%06X)", mode.name, tok.blue)
-			}
-			if maxRatio < mode.minVisual {
-				t.Errorf("%s: Focus completed todo check rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
-					mode.name, maxRatio, bestRGB, tok.blue, mode.minVisual)
-			}
-
-			a.Page = PageIsland60
-			a.islandActivityPick = "music"
-			tt = ui.NewTester(a.view60, 1220, 1600)
-			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
-			tt.Frame()
-			tt.Frame()
-			assertNoView60Panic(t, beforePanics)
-			img = tt.Image()
-			seekRect, ok := tt.Find("概览播放进度")
-			if !ok {
-				t.Fatalf("%s: Island page missing music seekbar '概览播放进度'", mode.name)
-			}
-			seekRailW := seekRect.W - 8
-			seekMidY := int(math.Round(float64(seekRect.Y + seekRect.H/2)))
-			seekFillX := int(math.Round(float64(seekRect.X + 4 + seekRailW*0.25)))
-			seekKnobX := int(math.Round(float64(seekRect.X + 4 + 0.5*(seekRailW-10) + 5)))
-			seekFillRGB := rgbaToRGB(img.RGBAAt(seekFillX, seekMidY))
-			seekKnobRGB := rgbaToRGB(img.RGBAAt(seekKnobX, seekMidY))
-			if !rgbNear(seekFillRGB, tok.blue, 14) {
-				t.Errorf("%s: Overview seekbar filled rail = #%06X, want #%06X", mode.name, seekFillRGB, tok.blue)
-			}
-			if !rgbNear(seekKnobRGB, tok.onBlue, 14) {
-				t.Errorf("%s: Overview seekbar knob = #%06X, want #%06X", mode.name, seekKnobRGB, tok.onBlue)
-			}
-			if ratio := contrastRatioRGB(seekKnobRGB, seekFillRGB); ratio < mode.minVisual {
-				t.Errorf("%s: Overview seekbar knob (#%06X) on rail (#%06X) contrast %.2f:1 < %.1f:1",
-					mode.name, seekKnobRGB, seekFillRGB, ratio, mode.minVisual)
-			}
-			seekUnfilledX := int(math.Round(float64(seekRect.X + 4 + seekRailW*0.75)))
-			seekUnfilledRGB := rgbaToRGB(img.RGBAAt(seekUnfilledX, seekMidY))
-			if ratio := contrastRatioRGB(seekFillRGB, seekUnfilledRGB); ratio < mode.minVisual {
-				t.Errorf("%s: Island seekbar filled (#%06X) vs unfilled (#%06X) rail contrast %.2f:1 < %.1f:1",
-					mode.name, seekFillRGB, seekUnfilledRGB, ratio, mode.minVisual)
-			}
-
-			a.Page = PageOverview60
-			tt = ui.NewTester(a.view60, 1220, 1600)
-			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
-			tt.Frame()
-			tt.Frame()
-			assertNoView60Panic(t, beforePanics)
-			img = tt.Image()
 
 			now := a.now60()
 			monthLabel := fmt.Sprintf("%d 年 %d 月", now.Year(), int(now.Month()))
@@ -502,9 +436,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			var blueCount int
 			gridX0 := max(img.Bounds().Min.X, int(monthRect.X-20))
 			gridY0 := max(img.Bounds().Min.Y, int(monthRect.Y+45))
-			// Shell60 overview now gives the calendar the full content width,
-			// so the today badge can sit past the old three-column card.
-			gridX1 := img.Bounds().Max.X
+			gridX1 := min(img.Bounds().Max.X, int(monthRect.X+monthRect.W+80))
 			gridY1 := min(img.Bounds().Max.Y, int(monthRect.Y+205))
 			for y := gridY0; y < gridY1; y++ {
 				for x := gridX0; x < gridX1; x++ {
@@ -518,13 +450,67 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			if blueCount < 40 {
 				t.Fatalf("%s: Overview calendar today badge did not render tok.blue (#%06X), found %d px", mode.name, tok.blue, blueCount)
 			}
-			foundBg, maxRatio, bestRGB = bestPixelContrastInCircle(img, sumX/float64(blueCount), sumY/float64(blueCount), 9.5, tok.blue, darkerOnBlue, 14)
+			foundBg, maxRatio, bestRGB := bestPixelContrastInCircle(img, sumX/float64(blueCount), sumY/float64(blueCount), 9.5, tok.blue, darkerOnBlue, 14)
 			if !foundBg {
 				t.Errorf("%s: Overview calendar today badge did not render tok.blue (#%06X) at centroid", mode.name, tok.blue)
 			}
 			if maxRatio < mode.minText {
 				t.Errorf("%s: Overview calendar today text rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
 					mode.name, maxRatio, bestRGB, tok.blue, mode.minText)
+			}
+
+			// 1b. Focus page: verify completed todo check icon contrast.
+			a.Page = PageFocus60
+			tt.Frame()
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+			focusImg := tt.Image()
+			checkRect, ok := tt.Find("完成：已完成待办")
+			if !ok {
+				t.Fatalf("%s: Focus missing completed todo check button", mode.name)
+			}
+			cx := float64(checkRect.X + checkRect.W/2)
+			cy := float64(checkRect.Y + checkRect.H/2)
+			foundBg, maxRatio, bestRGB = bestPixelContrastInCircle(focusImg, cx, cy, 5.5, tok.blue, darkerOnBlue, 14)
+			if !foundBg {
+				t.Errorf("%s: Focus completed todo circle did not render tok.blue (#%06X)", mode.name, tok.blue)
+			}
+			if maxRatio < mode.minVisual {
+				t.Errorf("%s: Focus completed todo check rendered polarity contrast %.2f:1 (best #%06X on #%06X) < %.1f:1",
+					mode.name, maxRatio, bestRGB, tok.blue, mode.minVisual)
+			}
+
+			// 1c. Island page: verify the music seekbar knob and filled rail.
+			a.Page = PageIsland60
+			tt.Frame()
+			tt.Frame()
+			assertNoView60Panic(t, beforePanics)
+			islandImg := tt.Image()
+			seekRect, ok := tt.Find("概览播放进度")
+			if !ok {
+				t.Fatalf("%s: Island missing music seekbar '概览播放进度'", mode.name)
+			}
+			seekRailW := seekRect.W - 8
+			seekMidY := int(math.Round(float64(seekRect.Y + seekRect.H/2)))
+			seekFillX := int(math.Round(float64(seekRect.X + 4 + seekRailW*0.25)))
+			seekKnobX := int(math.Round(float64(seekRect.X + 4 + 0.5*(seekRailW-10) + 5)))
+			seekFillRGB := rgbaToRGB(islandImg.RGBAAt(seekFillX, seekMidY))
+			seekKnobRGB := rgbaToRGB(islandImg.RGBAAt(seekKnobX, seekMidY))
+			if !rgbNear(seekFillRGB, tok.blue, 14) {
+				t.Errorf("%s: Island seekbar filled rail = #%06X, want #%06X", mode.name, seekFillRGB, tok.blue)
+			}
+			if !rgbNear(seekKnobRGB, tok.onBlue, 14) {
+				t.Errorf("%s: Island seekbar knob = #%06X, want #%06X", mode.name, seekKnobRGB, tok.onBlue)
+			}
+			if ratio := contrastRatioRGB(seekKnobRGB, seekFillRGB); ratio < mode.minVisual {
+				t.Errorf("%s: Island seekbar knob (#%06X) on rail (#%06X) contrast %.2f:1 < %.1f:1",
+					mode.name, seekKnobRGB, seekFillRGB, ratio, mode.minVisual)
+			}
+			seekUnfilledX := int(math.Round(float64(seekRect.X + 4 + seekRailW*0.75)))
+			seekUnfilledRGB := rgbaToRGB(islandImg.RGBAAt(seekUnfilledX, seekMidY))
+			if ratio := contrastRatioRGB(seekFillRGB, seekUnfilledRGB); ratio < mode.minVisual {
+				t.Errorf("%s: Island seekbar filled (#%06X) vs unfilled (#%06X) rail contrast %.2f:1 < %.1f:1",
+					mode.name, seekFillRGB, seekUnfilledRGB, ratio, mode.minVisual)
 			}
 
 			// 2. Settings panel (Window tab 4): verify Scheme high-contrast sync, primary "选择字体" button,
