@@ -1273,6 +1273,23 @@ bool Model::configure(View command,const Object& value) {
             constexpr View subKeys[]{L"CapsLockHintEnabled",L"NumLockHintEnabled",L"MicrophoneMuteHintEnabled",L"TouchpadHintEnabled"};
             for (auto sub : subKeys) next.SetNamedValue(sub,data);
         }
+        // 双端 IM 开关契约对齐：扁平 *MessageHintsEnabled 开关与嵌套 ImAggregator 对象双向同步，
+        // 确保运行时立即生效且重启后按 ImAggregator 优先读取时不回退。
+        if (key==L"WeChatMessageHintsEnabled" || key==L"WeComMessageHintsEnabled" ||
+            key==L"FeishuMessageHintsEnabled" || key==L"DingTalkMessageHintsEnabled") {
+            auto imCfg = imConfigFromSettings(next);
+            im::syncFlatImToggle(imCfg, key, data.GetBoolean());
+            imCfg.normalize();
+            next.SetNamedValue(L"ImAggregator", imConfigToJson(imCfg));
+        } else if (key==L"ImAggregator") {
+            auto imCfg = imConfigFromSettings(next);
+            imCfg.normalize();
+            next.SetNamedValue(L"ImAggregator", imConfigToJson(imCfg));
+            next.SetNamedValue(L"WeChatMessageHintsEnabled", flag(imCfg.wechat));
+            next.SetNamedValue(L"WeComMessageHintsEnabled", flag(imCfg.wecom));
+            next.SetNamedValue(L"FeishuMessageHintsEnabled", flag(imCfg.feishu));
+            next.SetNamedValue(L"DingTalkMessageHintsEnabled", flag(imCfg.dingtalk));
+        }
     }
     bool resetRules = next.GetNamedBoolean(L"AppEntryRemindersEnabled")!=config.GetNamedBoolean(L"AppEntryRemindersEnabled") ||
         next.GetNamedBoolean(L"AppUsageRemindersEnabled")!=config.GetNamedBoolean(L"AppUsageRemindersEnabled") ||
@@ -1338,6 +1355,11 @@ bool Model::configure(View command,const Object& value) {
     if (setting == L"PluginCards") {
         configurePluginCards();
         pluginCards.refresh(GetTickCount64(), true);
+    }
+    if (setting == L"ImAggregator" || setting == L"WeChatMessageHintsEnabled" ||
+        setting == L"WeComMessageHintsEnabled" || setting == L"FeishuMessageHintsEnabled" ||
+        setting == L"DingTalkMessageHintsEnabled") {
+        imAggregator.configure(imConfigFromSettings(config));
     }
     return true;
 }
@@ -3592,9 +3614,14 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeChatTaskbarWarningAccepted",flag(true));
             next.SetNamedValue(L"WeChatMessageHintsEnabled",flag(true));
+            auto imCfg = imConfigFromSettings(next);
+            imCfg.wechat = true;
+            imCfg.normalize();
+            next.SetNamedValue(L"ImAggregator", imConfigToJson(imCfg));
             saveSettings(next);
             config = next;
             centerSettings = nullptr;
+            imAggregator.configure(imCfg);
         }
     } else if (command==L"gesturePractice") {
         auto next = Object::Parse(config.Stringify());
@@ -4085,13 +4112,18 @@ void Model::input() {
 }
 
 void Model::flush() {
-    imAggregator.stopWorker();
+    // 周期性持久化检查点（30s tick / 配置备份前刷盘）：仅落盘活动数据，不拆毁 IM Worker 或阻塞 IPC 主循环。
     if (dirtyTimers && focus.timers.error.empty()) {
         focus.timers.commit(focus.timers.items);
         dirtyTimers = false;
     }
     stats.flush();
     automation.flush();
+}
+
+void Model::shutdown() {
+    flush();
+    imAggregator.stopWorker();
 }
 
 DWORD Model::delay() const {
@@ -4284,11 +4316,13 @@ void Model::tick() {
             }
         }
     }
+    const bool imDisplaySuppressed = server.locked || server.fullscreen || server.fullscreenSuppressed;
+    imAggregator.setDisplaySuppressed(server.locked, server.fullscreen || server.fullscreenSuppressed);
     while (!notifications.imSignals.empty()) {
         auto ev = std::move(notifications.imSignals.front());
         notifications.imSignals.pop_front();
         auto ing = imAggregator.ingest(ev);
-        if (ing.shouldProbeUia && production) {
+        if (ing.shouldProbeUia && production && !imDisplaySuppressed) {
             imAggregator.requestUiaProbeAsync(ing.conversationId, static_cast<int64_t>(now));
         }
         if (ing.shouldPopup && allow && !phase && !noticeUntil) {
@@ -4312,7 +4346,7 @@ void Model::tick() {
             }
         }
     }
-    if (production) {
+    if (production && !imDisplaySuppressed) {
         imAggregator.pollActiveWindows(static_cast<int64_t>(now));
     }
     if (auto uiaUpdated = imAggregator.pollUiaUpdates(); !uiaUpdated.empty()) {
