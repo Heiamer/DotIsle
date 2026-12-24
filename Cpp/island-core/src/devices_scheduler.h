@@ -16,14 +16,12 @@ namespace island::device_hotplug {
 inline constexpr uint64_t debounceMs = 600;
 inline constexpr uint64_t maxDebounceMs = 2400;
 inline constexpr uint64_t recheckDelayMs = 1600;
-inline constexpr uint64_t steadyPollMs = 3000;
 inline constexpr uint64_t errorBackoffMs = 30000;
 
 enum class ScanReason : uint8_t {
     initial,
     hotplugDebounce,
-    hotplugRecheck,
-    steadyPoll
+    hotplugRecheck
 };
 
 enum class ScanOutcome : uint8_t {
@@ -52,9 +50,10 @@ void reconcileSnapshots(Map& baseline, Map current, bool emitDisconnect, OnChang
     baseline = std::move(current);
 }
 
-// 纯 C++23 确定性热插拔调度状态机：
+// 纯 C++23 确定性事件驱动热插拔调度状态机：
+// - 启动后仅执行一次初始基线扫描；基线建立后完全由设备通知与音频通知事件驱动，不再做周期性轮询；
 // - 负责设备到达/移除事件防抖（600ms，连续事件流上界 2400ms）与任务合并（coalescing）；
-// - 在热插拔首次防抖扫描完成后，自动安排 1600ms 二次延迟复检；
+// - 在热插拔首次防抖扫描完成后，自动安排单次 1600ms 二次延迟复检，复检完成后回归纯静默待命；
 // - 在复检等待或后台扫描进行中收到新事件时，重置/合并调度并丢弃过期结果。
 class HotplugScheduler {
 public:
@@ -71,6 +70,7 @@ public:
         pendingRecheck_ = false;
         hotplugBurstStartMs_ = 0;
         recheckDueMs_ = 0;
+        hasScheduledScan_ = true;
         nextScanDueMs_ = nowMs;
     }
 
@@ -87,6 +87,7 @@ public:
         pendingRecheck_ = false;
         hotplugBurstStartMs_ = 0;
         recheckDueMs_ = 0;
+        hasScheduledScan_ = false;
         nextScanDueMs_ = 0;
     }
 
@@ -104,13 +105,14 @@ public:
         const uint64_t desiredDue = nowMs + debounceMs;
         const uint64_t maxDue = hotplugBurstStartMs_ + maxDebounceMs;
         nextScanDueMs_ = (desiredDue < maxDue) ? desiredDue : maxDue;
+        hasScheduledScan_ = true;
     }
 
     std::optional<ScanRequest> takeDueScan(uint64_t nowMs) {
-        if (!active_ || inFlight_) return std::nullopt;
+        if (!active_ || inFlight_ || !hasScheduledScan_) return std::nullopt;
         if (nowMs < nextScanDueMs_) return std::nullopt;
 
-        ScanReason reason = ScanReason::steadyPoll;
+        ScanReason reason{};
         if (!baselineReady_) {
             reason = ScanReason::initial;
         } else if (pendingHotplug_) {
@@ -121,8 +123,14 @@ public:
             reason = ScanReason::hotplugRecheck;
             pendingRecheck_ = false;
             recheckDueMs_ = 0;
+        } else {
+            hasScheduledScan_ = false;
+            nextScanDueMs_ = 0;
+            return std::nullopt;
         }
 
+        hasScheduledScan_ = false;
+        nextScanDueMs_ = 0;
         inFlight_ = true;
         inFlightSeq_ = nextSeq_++;
         inFlightDirtyMark_ = dirtyEventCount_;
@@ -148,6 +156,7 @@ public:
             pendingRecheck_ = false;
             hotplugBurstStartMs_ = 0;
             recheckDueMs_ = 0;
+            hasScheduledScan_ = false;
             nextScanDueMs_ = completedAtMs + errorBackoffMs;
             return ScanOutcome::failed;
         }
@@ -157,13 +166,14 @@ public:
         if (!baselineReady_) {
             baselineReady_ = true;
             if (!supersededByNewEvent && !pendingHotplug_) {
-                nextScanDueMs_ = completedAtMs + steadyPollMs;
+                hasScheduledScan_ = false;
+                nextScanDueMs_ = 0;
             }
             return ScanOutcome::applyBaseline;
         }
 
         if (supersededByNewEvent) {
-            // 扫描耗时期间有新的热插拔事件到达：丢弃过期快照，立即允许合并后的后续防抖扫描执行
+            // 扫描耗时期间有新的热插拔事件到达：丢弃过期快照，保留合并后的后续防抖扫描
             return ScanOutcome::discardStale;
         }
 
@@ -171,8 +181,10 @@ public:
             pendingRecheck_ = true;
             recheckDueMs_ = completedAtMs + recheckDelayMs;
             nextScanDueMs_ = recheckDueMs_;
+            hasScheduledScan_ = true;
         } else {
-            nextScanDueMs_ = completedAtMs + steadyPollMs;
+            hasScheduledScan_ = false;
+            nextScanDueMs_ = 0;
         }
         return ScanOutcome::reconcile;
     }
@@ -181,6 +193,7 @@ public:
     bool isBaselineReady() const noexcept { return baselineReady_; }
     bool isInFlight() const noexcept { return inFlight_; }
     bool hasPendingRecheck() const noexcept { return pendingRecheck_; }
+    bool hasScheduledScan() const noexcept { return hasScheduledScan_; }
     uint64_t generation() const noexcept { return generation_; }
     uint64_t nextScanDueMs() const noexcept { return nextScanDueMs_; }
     uint64_t recheckDueMs() const noexcept { return recheckDueMs_; }
@@ -201,19 +214,18 @@ private:
     bool inFlightIsRecheck_ = false;
     bool pendingHotplug_ = false;
     bool pendingRecheck_ = false;
+    bool hasScheduledScan_ = false;
 };
 
 // 专用后台异步扫描执行器（无 Win32 依赖）：
-// - UI 线程仅通过 submit / takeCompleted 进行轻量非阻塞交互；
+// - 调用方仅通过 submit / takeCompleted 进行轻量非阻塞交互；
 // - 阻塞性设备枚举与卷标/IO 探测全部在独立工作线程锁外执行；
 // - 生命周期严格串行化（Idle / Running / Stopping），每次 start() 分配独立世代的
 //   shared_ptr<Session>，从结构上杜绝旧世代 worker 污染新世代 completed_ 或覆盖 joinable 线程；
 // - 工作线程入口、任务与 startHook/exitHook 均有异常边界保护，任务异常转为 ok=false 走退避，
 //   不会触发 std::terminate；
-// - stop() 同步等待当前线程以及所有尚未退出的被停止/已 detach 会话彻底退出后再返回；
-// - stopWithTimeout(maxWaitMs) 仅在目标工作线程及所有未退出的已 detach 会话均在窗口内真实退出时返回 true；
-//   若超时则安全 detach 自持 shared_ptr<Session> 的旧工作线程并返回 false，并发等待者与后续调用者
-//   均不会将“已 detach 置 Idle”误判为“worker 已退出”。
+// - stop() 与析构函数均向当前会话发送取消信号并同步 join 工作线程，绝不 detach 活跃线程，
+//   确保退出/析构时工作线程及 COM 钩子完全回收，无悬空访问或 COM 线程泄漏。
 template<class Snapshot>
 class AsyncScanRunner {
 public:
@@ -232,37 +244,12 @@ public:
     AsyncScanRunner& operator=(const AsyncScanRunner&) = delete;
 
     ~AsyncScanRunner() {
-        std::thread toJoin;
-        std::shared_ptr<Session> oldSession;
-        {
-            std::unique_lock lock(lifecycleMutex_);
-            if (state_ == State::Stopping) {
-                lifecycleCv_.wait(lock, [this] { return state_ != State::Stopping; });
-            }
-            if (state_ != State::Running) return;
-            state_ = State::Stopping;
-            oldSession = std::move(session_);
-            stoppingSession_ = oldSession;
-            toJoin = std::move(worker_);
-        }
-
-        cancelSession(oldSession);
-        if (toJoin.joinable()) {
-            toJoin.join();
-        }
-
-        {
-            std::lock_guard lock(lifecycleMutex_);
-            stoppingSession_.reset();
-            state_ = State::Idle;
-        }
-        lifecycleCv_.notify_all();
+        stop();
     }
 
     void start(HookFn onThreadStart = {}, HookFn onThreadExit = {}) {
         std::unique_lock lock(lifecycleMutex_);
         lifecycleCv_.wait(lock, [this] { return state_ != State::Stopping; });
-        pruneExitedDetachedLocked();
         if (state_ == State::Running) return;
 
         auto session = std::make_shared<Session>();
@@ -314,150 +301,28 @@ public:
     void stop() {
         std::thread toJoin;
         std::shared_ptr<Session> oldSession;
-        std::vector<std::shared_ptr<Session>> sessionsToWait;
         {
             std::unique_lock lock(lifecycleMutex_);
-            pruneExitedDetachedLocked();
-            if (state_ == State::Idle) {
-                if (detachedSessions_.empty()) return;
-                sessionsToWait = detachedSessions_;
-            } else if (state_ == State::Stopping) {
-                sessionsToWait = detachedSessions_;
-                if (stoppingSession_) {
-                    sessionsToWait.push_back(stoppingSession_);
-                }
-                lifecycleCv_.wait(lock, [this] { return state_ != State::Stopping; });
-                pruneExitedDetachedLocked();
-                for (const auto& s : detachedSessions_) {
-                    sessionsToWait.push_back(s);
-                }
-            } else {
-                state_ = State::Stopping;
-                oldSession = std::move(session_);
-                stoppingSession_ = oldSession;
-                toJoin = std::move(worker_);
-                sessionsToWait = detachedSessions_;
-            }
-        }
-
-        if (oldSession || toJoin.joinable()) {
-            cancelSession(oldSession);
-            if (toJoin.joinable()) {
-                toJoin.join();
-            }
-            {
-                std::lock_guard lock(lifecycleMutex_);
-                stoppingSession_.reset();
-                state_ = State::Idle;
-                pruneExitedDetachedLocked();
-            }
-            lifecycleCv_.notify_all();
-        }
-
-        for (const auto& s : sessionsToWait) {
-            waitSessionExited(s);
-        }
-
-        {
-            std::lock_guard lock(lifecycleMutex_);
-            pruneExitedDetachedLocked();
-        }
-    }
-
-    // 带超时窗口的停机（供 UI 线程在可能遭遇阻塞系统调用时使用）：
-    // 返回 true 仅表示目标工作线程与所有先前已 detach 的会话均已在窗口内真实退出并回收；
-    // 返回 false 表示超时后仍有旧会话未退出（如超时后已 detach 自持 Session 的旧线程）。
-    // 调用方需确保提交给 runner 的任务与钩子不持有会在停机后失效的外部引用。
-    bool stopWithTimeout(uint64_t maxWaitMs) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs);
-        std::thread toJoin;
-        std::shared_ptr<Session> oldSession;
-        std::vector<std::shared_ptr<Session>> sessionsToWait;
-        {
-            std::unique_lock lock(lifecycleMutex_);
-            pruneExitedDetachedLocked();
-            if (state_ == State::Idle) {
-                if (detachedSessions_.empty()) return true;
-                sessionsToWait = detachedSessions_;
-                lock.unlock();
-                if (!waitAllSessionsExitedUntil(sessionsToWait, maxWaitMs, deadline)) {
-                    return false;
-                }
-                std::lock_guard postLock(lifecycleMutex_);
-                pruneExitedDetachedLocked();
-                return state_ == State::Idle && detachedSessions_.empty();
-            }
             if (state_ == State::Stopping) {
-                sessionsToWait = detachedSessions_;
-                if (stoppingSession_) {
-                    sessionsToWait.push_back(stoppingSession_);
-                }
-                if (maxWaitMs > 0) {
-                    lifecycleCv_.wait_until(lock, deadline, [this] { return state_ != State::Stopping; });
-                }
-                if (state_ != State::Idle) {
-                    return false;
-                }
-                pruneExitedDetachedLocked();
-                for (const auto& s : detachedSessions_) {
-                    sessionsToWait.push_back(s);
-                }
-                lock.unlock();
-                if (!waitAllSessionsExitedUntil(sessionsToWait, maxWaitMs, deadline)) {
-                    return false;
-                }
-                std::lock_guard postLock(lifecycleMutex_);
-                pruneExitedDetachedLocked();
-                return state_ == State::Idle && detachedSessions_.empty();
+                lifecycleCv_.wait(lock, [this] { return state_ != State::Stopping; });
+                return;
             }
+            if (state_ != State::Running) return;
             state_ = State::Stopping;
             oldSession = std::move(session_);
-            stoppingSession_ = oldSession;
             toJoin = std::move(worker_);
-            sessionsToWait = detachedSessions_;
         }
 
         cancelSession(oldSession);
-
-        bool oldExited = true;
-        if (oldSession) {
-            if (maxWaitMs > 0) {
-                oldExited = waitSessionExitedUntil(oldSession, deadline);
-            } else {
-                oldExited = oldSession->exited.load(std::memory_order_acquire);
-            }
-        }
-
-        bool joined = true;
         if (toJoin.joinable()) {
-            if (oldExited) {
-                toJoin.join();
-            } else {
-                toJoin.detach();
-                joined = false;
-            }
+            toJoin.join();
         }
 
         {
             std::lock_guard lock(lifecycleMutex_);
-            stoppingSession_.reset();
-            if (!joined && oldSession) {
-                detachedSessions_.push_back(oldSession);
-            }
-            pruneExitedDetachedLocked();
             state_ = State::Idle;
         }
         lifecycleCv_.notify_all();
-
-        if (!joined) {
-            return false;
-        }
-        if (!waitAllSessionsExitedUntil(sessionsToWait, maxWaitMs, deadline)) {
-            return false;
-        }
-        std::lock_guard postLock(lifecycleMutex_);
-        pruneExitedDetachedLocked();
-        return state_ == State::Idle && detachedSessions_.empty();
     }
 
     bool isRunning() const {
@@ -484,50 +349,11 @@ private:
         std::condition_variable cv;
         std::atomic<bool> cancelled{false};
         bool stopping = false;
-        std::atomic<bool> exited{false};
         std::optional<PendingTask> pending;
         std::optional<CompletedScan> completed;
         HookFn onThreadStart;
         HookFn onThreadExit;
     };
-
-    void pruneExitedDetachedLocked() {
-        std::erase_if(detachedSessions_, [](const std::shared_ptr<Session>& s) {
-            return !s || s->exited.load(std::memory_order_acquire);
-        });
-    }
-
-    static void waitSessionExited(const std::shared_ptr<Session>& session) {
-        if (!session) return;
-        if (session->exited.load(std::memory_order_acquire)) return;
-        std::unique_lock slock(session->mutex);
-        session->cv.wait(slock, [&] {
-            return session->exited.load(std::memory_order_acquire);
-        });
-    }
-
-    static bool waitSessionExitedUntil(const std::shared_ptr<Session>& session,
-                                       std::chrono::steady_clock::time_point deadline) {
-        if (!session) return true;
-        if (session->exited.load(std::memory_order_acquire)) return true;
-        std::unique_lock slock(session->mutex);
-        return session->cv.wait_until(slock, deadline, [&] {
-            return session->exited.load(std::memory_order_acquire);
-        });
-    }
-
-    static bool waitAllSessionsExitedUntil(
-        const std::vector<std::shared_ptr<Session>>& sessions,
-        uint64_t maxWaitMs,
-        std::chrono::steady_clock::time_point deadline) {
-        for (const auto& s : sessions) {
-            if (!s) continue;
-            if (s->exited.load(std::memory_order_acquire)) continue;
-            if (maxWaitMs == 0) return false;
-            if (!waitSessionExitedUntil(s, deadline)) return false;
-        }
-        return true;
-    }
 
     static void cancelSession(const std::shared_ptr<Session>& session) noexcept {
         if (!session) return;
@@ -551,11 +377,6 @@ private:
                     } catch (...) {
                     }
                 }
-                {
-                    std::lock_guard lock(s->mutex);
-                    s->exited.store(true, std::memory_order_release);
-                }
-                s->cv.notify_all();
             }
         } guard{session};
 
@@ -607,8 +428,6 @@ private:
     State state_ = State::Idle;
     uint64_t generation_ = 0;
     std::shared_ptr<Session> session_;
-    std::shared_ptr<Session> stoppingSession_;
-    std::vector<std::shared_ptr<Session>> detachedSessions_;
     std::thread worker_;
 };
 

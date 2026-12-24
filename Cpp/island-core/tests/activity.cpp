@@ -16,6 +16,7 @@
 #include "sources.h"
 #include "model.h"
 #include "widget_grid.h"
+#include "session_lifecycle.h"
 #include <bit>
 #include <cstdio>
 #include <fstream>
@@ -216,7 +217,9 @@ static void checkDevices() {
         q.reconcile(ready,true);
         expect(q.alerts.size()==1 && q.alerts.back().device==DeviceKind::volume && q.alerts.back().running &&
             q.alerts.back().detail==L"WorkDisk (E:\\)","secondary recheck volume arrival");
-        expect(!sched.hasPendingRecheck() && sched.nextScanDueMs()==4680 + steadyPollMs,"returned to steady poll");
+        expect(!sched.hasPendingRecheck() && !sched.hasScheduledScan() && sched.nextScanDueMs()==0,"event-driven idle after recheck");
+        expect(!sched.takeDueScan(4680 + 3000).has_value() && !sched.takeDueScan(4680 + 600000).has_value(),
+            "no unconditional 3s steady poll during idle");
 
         // 2. 复检等待期间收到新热插拔事件：重置并合并调度，避免旧复检风暴
         sched.onDeviceChange(5000);
@@ -348,126 +351,62 @@ static void checkDevices() {
             runner.stop();
         }
 
-        // 5d. 非阻塞停机：不响应取消的阻塞 I/O 任务在 stopWithTimeout 下快速返回且不污染新世代
+        // 5d. 析构与停机必须取消并同步 join 活跃工作线程（绝不 detach 导致悬空访问或 COM 线程泄漏）
         {
-            auto entered = std::make_shared<std::atomic<bool>>(false);
-            auto finished = std::make_shared<std::atomic<bool>>(false);
-            AsyncScanRunner<Devices> runner;
-            runner.start();
-            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [entered, finished](const std::atomic<bool>&, Devices& out) {
-                entered->store(true, std::memory_order_release);
-                std::this_thread::sleep_for(std::chrono::milliseconds(150));
-                out.emplace(L"SLOW:\\", DeviceEntry{DeviceKind::volume, L"SLOW"});
-                finished->store(true, std::memory_order_release);
-                return true;
-            }), "submit blocking task");
-            for (int wait = 0; wait < 200 && !entered->load(std::memory_order_acquire); ++wait) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::atomic<bool> entered{false};
+            std::atomic<bool> sawCancel{false};
+            std::atomic<bool> exited{false};
+            std::atomic<int> exitHooks5d{0};
+            {
+                AsyncScanRunner<Devices> runner;
+                runner.start({}, [&] { exitHooks5d.fetch_add(1, std::memory_order_release); });
+                expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [&](const std::atomic<bool>& cancelled, Devices&) {
+                    entered.store(true, std::memory_order_release);
+                    while (!cancelled.load(std::memory_order_acquire)) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                    sawCancel.store(true, std::memory_order_release);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    exited.store(true, std::memory_order_release);
+                    return false;
+                }), "submit active task for destructor join");
+                for (int wait = 0; wait < 200 && !entered.load(std::memory_order_acquire); ++wait) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                expect(entered.load(std::memory_order_acquire), "destructor join task entered");
             }
-            auto t0 = std::chrono::steady_clock::now();
-            bool joined = runner.stopWithTimeout(15);
-            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-            expect(!joined && elapsedMs < 120, "stopWithTimeout must detach blocking task without stalling UI");
-            runner.start();
-            for (int wait = 0; wait < 300 && !finished->load(std::memory_order_acquire); ++wait) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            }
-            expect(finished->load(std::memory_order_acquire) && !runner.takeCompleted().has_value(),
-                   "detached old task must not pollute restarted runner");
-            runner.stop();
+            expect(sawCancel.load(std::memory_order_acquire) && exited.load(std::memory_order_acquire) &&
+                   exitHooks5d.load(std::memory_order_acquire) == 1,
+                   "AsyncScanRunner destructor must cancel and join worker before returning");
         }
 
-        // 5e. 并发 stopWithTimeout() 交错：原调用者超时 detach 后，并发等待者与后续调用者不得误判为已退出
+        // 5e. 并发 stop() 交错：两个线程同时停止正在执行长任务的 runner，必须都在真实 join 完成后返回
         {
-            struct Gate {
-                std::mutex m;
-                std::condition_variable cv;
-                std::atomic<bool> entered{false};
-                bool open = false;
-                std::atomic<bool> finished{false};
-            };
-            auto gate = std::make_shared<Gate>();
+            std::atomic<bool> entered{false};
+            std::atomic<bool> finished{false};
+            std::atomic<int> exitHooks5e{0};
             AsyncScanRunner<Devices> runner;
-            runner.start();
-            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [gate](const std::atomic<bool>&, Devices&) {
-                gate->entered.store(true, std::memory_order_release);
-                std::unique_lock lock(gate->m);
-                gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
-                gate->finished.store(true, std::memory_order_release);
-                return true;
-            }), "submit gated task for concurrent stopWithTimeout");
-            for (int wait = 0; wait < 200 && !gate->entered.load(std::memory_order_acquire); ++wait) {
+            runner.start({}, [&] { exitHooks5e.fetch_add(1, std::memory_order_release); });
+            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [&](const std::atomic<bool>& cancelled, Devices&) {
+                entered.store(true, std::memory_order_release);
+                while (!cancelled.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                finished.store(true, std::memory_order_release);
+                return false;
+            }), "submit task for concurrent stop()");
+            for (int wait = 0; wait < 200 && !entered.load(std::memory_order_acquire); ++wait) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            expect(gate->entered.load(std::memory_order_acquire), "gated task entered");
-
-            bool resA = true;
-            bool resB = true;
-            std::thread callerA([&] { resA = runner.stopWithTimeout(40); });
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            std::thread callerB([&] { resB = runner.stopWithTimeout(120); });
-            callerA.join();
-            callerB.join();
-            expect(!resA, "caller A must time out and return false");
-            expect(!resB, "concurrent caller B must not return true while detached task is still running");
-            expect(!gate->finished.load(std::memory_order_acquire), "gated task still blocked");
-            expect(!runner.stopWithTimeout(20), "subsequent stopWithTimeout must still return false before task exits");
-
-            {
-                std::lock_guard lock(gate->m);
-                gate->open = true;
-            }
-            gate->cv.notify_all();
-            expect(runner.stopWithTimeout(1000), "stopWithTimeout must return true once detached task exits");
-            expect(gate->finished.load(std::memory_order_acquire), "gated task finished");
-        }
-
-        // 5f. 普通 stop() 在 detach 后的行为：并发或后续调用 stop() 必须真实等待已 detach 任务退出后才返回
-        {
-            struct Gate {
-                std::mutex m;
-                std::condition_variable cv;
-                std::atomic<bool> entered{false};
-                bool open = false;
-                std::atomic<bool> finished{false};
-            };
-            auto gate = std::make_shared<Gate>();
-            AsyncScanRunner<Devices> runner;
-            runner.start();
-            expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [gate](const std::atomic<bool>&, Devices&) {
-                gate->entered.store(true, std::memory_order_release);
-                std::unique_lock lock(gate->m);
-                gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
-                gate->finished.store(true, std::memory_order_release);
-                return true;
-            }), "submit gated task for stop after detach");
-            for (int wait = 0; wait < 200 && !gate->entered.load(std::memory_order_acquire); ++wait) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            expect(gate->entered.load(std::memory_order_acquire), "gated task for stop entered");
-
-            bool resA = true;
-            std::atomic<bool> stopReturned{false};
-            std::thread callerA([&] { resA = runner.stopWithTimeout(35); });
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            std::thread callerC([&] {
-                runner.stop();
-                stopReturned.store(true, std::memory_order_release);
-            });
-            callerA.join();
-            expect(!resA, "caller A timed out and detached");
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
-            expect(!stopReturned.load(std::memory_order_acquire) && !gate->finished.load(std::memory_order_acquire),
-                   "ordinary stop() must wait for detached task to actually exit");
-
-            {
-                std::lock_guard lock(gate->m);
-                gate->open = true;
-            }
-            gate->cv.notify_all();
-            callerC.join();
-            expect(stopReturned.load(std::memory_order_acquire) && gate->finished.load(std::memory_order_acquire),
-                   "ordinary stop() returned after detached task exited");
+            expect(entered.load(std::memory_order_acquire), "concurrent stop task entered");
+            std::thread stopA([&] { runner.stop(); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::thread stopB([&] { runner.stop(); });
+            stopA.join();
+            stopB.join();
+            expect(finished.load(std::memory_order_acquire) && exitHooks5e.load(std::memory_order_acquire) == 1 && !runner.isRunning(),
+                   "concurrent stop() callers must both observe complete join");
         }
     }
 
@@ -947,6 +886,92 @@ static void checkSettingsGuardAndMigration() {
     DestroyWindow(host);
 }
 
+static void checkSessionAndExplorerLifecycle() {
+    using namespace session_lifecycle;
+    namespace fs = std::filesystem;
+
+    // 1. WM_QUERYENDSESSION / WM_ENDSESSION 立即刷盘与 localapi 端点清理（使用隔离临时目录）
+    const auto tempDir = fs::temp_directory_path() / (L"dotisle-session-lifecycle-" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(tempDir, ec);
+    fs::create_directories(tempDir);
+    struct TempDirGuard {
+        fs::path dir;
+        ~TempDirGuard() {
+            std::error_code cleanEc;
+            fs::remove_all(dir, cleanEc);
+        }
+    } dirGuard{tempDir};
+
+    const auto endpointPath = tempDir / L"api-endpoint.json";
+    {
+        std::ofstream ep(endpointPath, std::ios::binary | std::ios::trunc);
+        ep << R"({"apiVersion":1,"token":"stale-session-token"})";
+    }
+    expect(fs::exists(endpointPath), "stale endpoint fixture created");
+
+    Statistics stats;
+    stats.load(tempDir, L"2026-12-24");
+    stats.record(L"2026-12-24", 12000.0, 12000.0, true, 5000.0);
+    expect(!fs::exists(tempDir / L"screen-time.json"), "buffered stats not flushed yet");
+
+    SessionEndCoordinator coord;
+    expect(coord.onQueryEndSession(), "WM_QUERYENDSESSION must allow logoff/reboot");
+    int flushRuns = 0;
+    expect(!coord.onEndSession(false, [&] { ++flushRuns; }), "cancelled WM_ENDSESSION must not flush/exit");
+    expect(!coord.hasEnded() && flushRuns == 0 && fs::exists(endpointPath), "cancelled WM_ENDSESSION preserves state");
+
+    expect(coord.onEndSession(true, [&] {
+        ++flushRuns;
+        stats.flush();
+        cleanupLocalApiEndpoint(tempDir);
+    }), "WM_ENDSESSION(true) must execute immediate flush and cleanup");
+    expect(coord.hasEnded() && flushRuns == 1, "WM_ENDSESSION ran once");
+    expect(!coord.onEndSession(true, [&] { ++flushRuns; }), "WM_ENDSESSION must be idempotent");
+    expect(flushRuns == 1, "idempotent WM_ENDSESSION did not double-run");
+    expect(fs::exists(tempDir / L"screen-time.json") && fs::exists(tempDir / L"focus-stats.json"),
+           "buffered screen-time and focus-stats flushed to disk on WM_ENDSESSION");
+    expect(!fs::exists(endpointPath), "stale api-endpoint.json removed on WM_ENDSESSION");
+
+    // 2. TaskbarCreated 托盘有界重试 + 侧边停靠栏与副屏灵动岛宿主重同步
+    TrayRecoveryState tray;
+    int trayAttempts = 0;
+    int taskbarResyncs = 0;
+    int sideDockResyncs = 0;
+    int secondaryResyncs = 0;
+    int dirtyMarks = 0;
+
+    bool initialOk = handleExplorerRestart(
+        tray, 1000, true,
+        [&] { ++trayAttempts; return false; },
+        [&] { ++taskbarResyncs; },
+        [&] { ++sideDockResyncs; },
+        [&] { ++secondaryResyncs; },
+        [&] { ++dirtyMarks; });
+    expect(!initialOk && trayAttempts == 1, "initial tray add failed as simulated");
+    expect(taskbarResyncs == 1 && sideDockResyncs == 1 && secondaryResyncs == 1 && dirtyMarks == 1,
+           "TaskbarCreated must resync taskbar, sideDock, and secondaryIslands");
+    expect(tray.isPending() && !tray.isExhausted() && tray.nextRetryMs() == 1250, "first retry armed at +250ms");
+    expect(!tray.shouldRetry(1249) && tray.shouldRetry(1250), "retry respects backoff window");
+
+    // 第 1 次重试仍失败 -> 退避至 +500ms；第 2 次重试成功 -> 清除待重试状态
+    expect(!tray.recordRetryResult(1250, false), "retry #1 failed");
+    expect(tray.isPending() && tray.retryCount() == 1 && tray.nextRetryMs() == 1750, "retry #2 scheduled at +500ms");
+    expect(tray.recordRetryResult(1750, true), "retry #2 succeeded");
+    expect(!tray.isPending() && !tray.isExhausted() && tray.retryCount() == 0, "retry state cleared on success");
+
+    // 持续失败时必须有界停止（最多 kMaxRetryAttempts 次重试）
+    tray.onTaskbarCreated(5000, false);
+    uint64_t t = 5000;
+    for (uint32_t i = 0; i < TrayRecoveryState::kMaxRetryAttempts; ++i) {
+        t += TrayRecoveryState::kRetryBackoffMs[i];
+        expect(tray.shouldRetry(t), "bounded retry due");
+        expect(!tray.recordRetryResult(t, false), "bounded retry failed");
+    }
+    expect(!tray.isPending() && tray.isExhausted() && !tray.shouldRetry(t + 100000),
+           "tray recovery must stop after bounded max attempts");
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -966,6 +991,7 @@ int main() {
         checkNotifications();
         checkMotion();
         checkSettingsGuardAndMigration();
+        checkSessionAndExplorerLifecycle();
     } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
       catch (const winrt::hresult_error& error) { std::fprintf(stderr,"%s\n",winrt::to_string(error.message()).c_str()); return 1; }
       catch (const wchar_t* error) { std::fwprintf(stderr,L"%ls\n",error); return 1; }
