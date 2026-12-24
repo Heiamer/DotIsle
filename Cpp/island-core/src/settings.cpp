@@ -214,6 +214,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
     state.SetNamedValue(L"islandVisible",JsonValue::CreateBooleanValue(server.visible.load()));
     state.SetNamedValue(L"foregroundFullscreen",JsonValue::CreateBooleanValue(server.fullscreen.load()));
     state.SetNamedValue(L"fullscreenSuppressed",JsonValue::CreateBooleanValue(server.fullscreenSuppressed.load()));
+    state.SetNamedValue(L"suppressedByFullscreen",JsonValue::CreateBooleanValue(server.fullscreenSuppressed.load()));
     state.SetNamedValue(L"fullscreenTriggerWindow",JsonValue::CreateNumberValue(static_cast<double>(server.fullscreenTriggerWindow.load())));
     state.SetNamedValue(L"fullscreenTriggerMonitor",JsonValue::CreateNumberValue(static_cast<double>(server.fullscreenTriggerMonitor.load())));
     state.SetNamedValue(L"expanded",JsonValue::CreateBooleanValue(server.tier.load()==2));

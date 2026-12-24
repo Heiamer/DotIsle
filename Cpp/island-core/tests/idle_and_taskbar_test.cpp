@@ -517,6 +517,117 @@ static void testFullscreenGuardStateMachine() {
     CHECK(!r.active && !r.fullscreenDetected && r.triggerWindow == 0 && r.reason == TransitionReason::Inactive);
 }
 
+static void testFullscreenSuppressionDecouplingAndOptOutGating() {
+    using namespace island::fullscreen;
+
+    const Rect monBounds{0, 0, 1920, 1080};
+    const MonitorId mon1 = 101;
+    WindowSnapshot fullscreenApp{};
+    fullscreenApp.handle = 0x501;
+    fullscreenApp.monitor = mon1;
+    fullscreenApp.processId = 5001;
+    fullscreenApp.processCreateTime = 100001;
+    fullscreenApp.exists = true;
+    fullscreenApp.visible = true;
+    fullscreenApp.bounds = monBounds;
+    fullscreenApp.role = WindowRole::NormalApp;
+
+    WindowSnapshot normalApp{};
+    normalApp.handle = 0x502;
+    normalApp.monitor = mon1;
+    normalApp.processId = 5002;
+    normalApp.processCreateTime = 100002;
+    normalApp.exists = true;
+    normalApp.visible = true;
+    normalApp.bounds = {120, 120, 1200, 800};
+    normalApp.role = WindowRole::NormalApp;
+
+    // 1. Opt-out（HideIslandWhenFullscreen=false）：前景为全屏应用时，fullscreenDetected=true 但 suppressedByFullscreen=false
+    //    告警通知、OSD、Quick Open、实时更新均不得被裸全屏检测误拦截。
+    FullscreenGuard guard;
+    EvaluationInput evalIn{};
+    evalIn.enabled = false; // HideIslandWhenFullscreen = false
+    evalIn.islandMonitor = mon1;
+    evalIn.islandMonitorBounds = monBounds;
+    evalIn.foreground = fullscreenApp;
+
+    auto optOutRes = guard.evaluate(evalIn);
+    CHECK(optOutRes.fullscreenDetected);
+    CHECK(!optOutRes.active);
+    CHECK(optOutRes.reason == TransitionReason::DisabledByConfig);
+
+    bool userMasterEnabled = true;
+    RuntimeGateInput gate{};
+    gate.enabled = userMasterEnabled;
+    gate.suppressedByFullscreen = optOutRes.active;
+    gate.osdEnabled = true;
+    gate.pauseNotifications = false;
+
+    CHECK(allowAlerts(gate));
+    CHECK(allowOsd(gate));
+    CHECK(allowQuickOpen(gate));
+    CHECK(allowLiveUpdates(gate));
+
+    // 2. 开启全屏免打扰（HideIslandWhenFullscreen=true）：suppressedByFullscreen=true 与用户主开关 enabled 解耦
+    evalIn.enabled = true;
+    auto activeRes = guard.evaluate(evalIn);
+    CHECK(activeRes.fullscreenDetected);
+    CHECK(activeRes.active);
+    CHECK(userMasterEnabled); // 全屏抑制不得改写用户主开关 enabled
+
+    gate.enabled = userMasterEnabled;
+    gate.suppressedByFullscreen = activeRes.active;
+    CHECK(!allowAlerts(gate));
+    CHECK(!allowOsd(gate));
+    CHECK(!allowQuickOpen(gate));
+    CHECK(!allowLiveUpdates(gate));
+
+    // 3. 退出全屏后恢复：suppressedByFullscreen=false，用户主开关仍保持 true，四类门控全部恢复放行
+    evalIn.foreground = normalApp;
+    evalIn.remembered = fullscreenApp;
+    auto exitRes = guard.evaluate(evalIn);
+    CHECK(!exitRes.active);
+    CHECK(userMasterEnabled);
+
+    gate.suppressedByFullscreen = exitRes.active;
+    CHECK(allowAlerts(gate));
+    CHECK(allowOsd(gate));
+    CHECK(allowQuickOpen(gate));
+    CHECK(allowLiveUpdates(gate));
+
+    // 4. 负向边界校验：主开关关闭、锁屏、手动隐藏、暂停通知、关闭 OSD 各自按语义精确拦截
+    RuntimeGateInput disabledGate = gate;
+    disabledGate.enabled = false;
+    CHECK(!allowAlerts(disabledGate));
+    CHECK(!allowOsd(disabledGate));
+
+    RuntimeGateInput lockedGate = gate;
+    lockedGate.sessionLocked = true;
+    CHECK(!allowAlerts(lockedGate));
+    CHECK(!allowOsd(lockedGate));
+    CHECK(!allowQuickOpen(lockedGate));
+    CHECK(!allowLiveUpdates(lockedGate));
+
+    RuntimeGateInput manualGate = gate;
+    manualGate.manualHidden = true;
+    CHECK(!allowAlerts(manualGate));
+    CHECK(!allowOsd(manualGate));
+    CHECK(!allowQuickOpen(manualGate));
+    CHECK(!allowLiveUpdates(manualGate));
+
+    RuntimeGateInput pausedNotifGate = gate;
+    pausedNotifGate.pauseNotifications = true;
+    CHECK(!allowAlerts(pausedNotifGate));
+    CHECK(allowOsd(pausedNotifGate));
+    CHECK(allowQuickOpen(pausedNotifGate));
+
+    RuntimeGateInput osdOffGate = gate;
+    osdOffGate.osdEnabled = false;
+    CHECK(allowAlerts(osdOffGate));
+    CHECK(!allowOsd(osdOffGate));
+    CHECK(allowQuickOpen(osdOffGate));
+}
+
 static void testFullscreenWin32SnapshotAndGuard() {
     HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{};
@@ -614,6 +725,7 @@ int main() {
     testTaskbarFittsAndAvoidance();
     testSideDockLayoutAndLatin();
     testFullscreenGuardStateMachine();
+    testFullscreenSuppressionDecouplingAndOptOutGating();
     testFullscreenWin32SnapshotAndGuard();
     testHandleLeakZeroRegression();
     if (g_failures > 0) {
