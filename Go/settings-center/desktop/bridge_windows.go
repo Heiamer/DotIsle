@@ -116,6 +116,8 @@ func Preview(value any) (image.Image, error) {
 		return nil, err
 	}
 	out := make([]byte, 1024*1024)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	n, _, _ := preview.Call(uintptr(unsafe.Pointer(&raw[0])), uintptr(len(raw)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))
 	runtime.KeepAlive(raw)
 	if int(n) <= 0 || n > uintptr(len(out)) {
