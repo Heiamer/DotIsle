@@ -92,7 +92,14 @@ struct CoScopeGuard {
         hr = RoInitialize(RO_INIT_SINGLETHREADED);
         if (SUCCEEDED(hr)) {
             mode = InitMode::Ro;
-        } else if (hr != RPC_E_CHANGED_MODE) {
+        } else if (hr == RPC_E_CHANGED_MODE) {
+            // 调用线程已由外部初始化为 MTA：改用 RO_INIT_MULTITHREADED 配对初始化 WinRT，
+            // 退出时仅反初始化本次 RoInitialize 引用计数，绝不破坏调用方既有 MTA 套间。
+            hr = RoInitialize(RO_INIT_MULTITHREADED);
+            if (SUCCEEDED(hr)) {
+                mode = InitMode::Ro;
+            }
+        } else {
             hr = CoInitializeEx(nullptr, coinit);
             if (SUCCEEDED(hr)) {
                 mode = InitMode::Co;
