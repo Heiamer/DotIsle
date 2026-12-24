@@ -12,6 +12,7 @@
 #include "taskbar.h"
 #include "sidedock.h"
 #include "file_shelf.h"
+#include "drag_hotzone.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -19,6 +20,7 @@
 #include <psapi.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <wtsapi32.h>
 #include <algorithm>
 #include <chrono>
@@ -509,6 +511,7 @@ struct Host {
     bool sysDragRejected = false;
     bool topDragReady = false;
     bool regionTopDrag = false;
+    bool regionShelfDragHover = false;
     HWINEVENTHOOK dragCreateHook = nullptr;
     HWINEVENTHOOK dragShowHook = nullptr;
     static inline Host* g_activeHost = nullptr;
@@ -520,9 +523,11 @@ struct Host {
             // 仅记录系统正在进行 OLE 拖拽，绝不在屏幕中下部立刻弹出/展开灵动岛；
             // 当光标拖至顶部居中热区后，扩大输入区域承接 IDropTarget::DragEnter 并严格校验 CF_HDROP 真实文件。
             sysDragActive = true;
-            sysDragRejected = false;
+            // 拖拽图像窗口跨显示器移动会被销毁重建并再次触发 CREATE/SHOW；
+            // 此处不清 sysDragRejected，否则被拒的非文件拖拽返回热区会再次弹岛再被拒。
+            // 拒绝标记只由主循环在左键松开（!lbuttonDown）时复位。
         } else {
-            if (!sysDragActive && !topDragReady) return;
+            if (!sysDragActive && !topDragReady && !frame.shelfDragHover) return;
             sysDragActive = false;
             sysDragRejected = false;
             topDragReady = false;
@@ -534,6 +539,8 @@ struct Host {
                     opening = false;
                 }
                 SetEvent(settings.wake.value);
+                dirty = true;
+            } else if (topDragReady != regionTopDrag || frame.shelfDragHover != regionShelfDragHover) {
                 dirty = true;
             }
         }
@@ -1391,22 +1398,42 @@ struct Host {
         const int guard = needGlowPad ? static_cast<int>(std::ceil(14.f * scale)) : 2;
         regionGlow = needGlowPad;
         regionTopDrag = topDragReady;
-        if (topDragReady && !frame.shelfDragHover) {
+        regionShelfDragHover = frame.shelfDragHover;
+        if (drag_hotzone::shouldKeepExpandedDragRegion(topDragReady, frame.shelfDragHover)) {
+            drag_hotzone::DragRegionInput dragIn{};
+            dragIn.canvasWidthDip = canvasWidth;
+            dragIn.currentFrameWidthDip = frame.width;
+            dragIn.currentFrameHeightDip = frame.height;
+            dragIn.currentFramePosYDip = frame.posY;
+            dragIn.currentFrameRadiusDip = frame.radius;
+            dragIn.targetCardWidthDip = drag_hotzone::kExpandedShelfWidthDip;
+            dragIn.targetCardHeightDip = drag_hotzone::kExpandedShelfHeightDip;
+            dragIn.targetCardTopDip = top;
+            dragIn.targetCardRadiusDip = static_cast<float>(std::min<double>(card.radius, drag_hotzone::kExpandedShelfHeightDip * 0.5));
+            dragIn.dpi = dpi;
+            dragIn.guardPx = guard;
+            const auto uni = drag_hotzone::computeDragActiveUnionRegion(dragIn);
             WindowRegionKey key{};
             key.valid = true;
-            const float catchW = std::min(canvasWidth, 440.f);
-            key.l1 = static_cast<int>(std::floor((canvasWidth - catchW) * 0.5f * scale));
-            key.r1 = static_cast<int>(std::ceil((canvasWidth + catchW) * 0.5f * scale));
-            key.t1 = 0;
-            key.b1 = static_cast<int>(std::ceil(120.f * scale));
-            key.d1 = static_cast<int>(std::lround(24.f * scale));
+            key.l1 = uni.primary.left;
+            key.r1 = uni.primary.right;
+            key.t1 = uni.primary.top;
+            key.b1 = uni.primary.bottom;
+            key.d1 = uni.primary.diameter;
+            key.hasSecond = uni.hasSecond;
+            key.secondElliptic = false;
+            key.l2 = uni.secondary.left;
+            key.r2 = uni.secondary.right;
+            key.t2 = uni.secondary.top;
+            key.b2 = uni.secondary.bottom;
+            key.d2 = uni.secondary.diameter;
             applyWindowRegion(window, key, regionCache);
-            morphing = false;
+            morphing = moving;
             regionDual = false;
             regionStrip = false;
-            regionW = catchW;
-            regionH = 120.f;
-            regionY = 0.f;
+            regionW = uni.boundW;
+            regionH = uni.boundH;
+            regionY = uni.boundY;
             return;
         }
         if (frame.hiddenStrip && !frame.morphActive) {
@@ -1479,7 +1506,11 @@ struct Host {
                 if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
                 shelfDropTargetHover = false;
                 sysDragActive = false;
-                frame.shelfDragHover = false;
+                topDragReady = false;
+                if (frame.shelfDragHover) {
+                    frame.shelfDragHover = false;
+                    settings.send(L"shelfDragHover", L"0");
+                }
                 frame.hiddenStrip = false;
                 hiddenMini = false;
                 settings.tier = 2;
@@ -1493,6 +1524,7 @@ struct Host {
                 if (!aliveGuard || !aliveGuard->load(std::memory_order_acquire)) return;
                 if (entering && !settings.fileShelfEnabled.load(std::memory_order_relaxed)) return;
                 shelfDropTargetHover = entering;
+                if (entering == frame.shelfDragHover) return;
                 frame.shelfDragHover = entering;
                 if (entering) {
                     // 仅当真正拖入本地文件(CF_HDROP)悬停至灵动岛时才取消隐藏并展开示意投放
@@ -2054,36 +2086,64 @@ struct Host {
                 sideDock.clear();
             }
 
-            // 仅当开启文件暂存架且存在 OLE 拖拽（SysDragImage）进入顶部居中 DPI 自适应热区（440x88 DIP）时
+            // 仅当开启文件暂存架且存在 OLE 拖拽（SysDragImage）进入主宿主所在显示器的顶部热区（440x88 DIP，按所属显示器 DPI 与实际水平中心对齐）时
             // 临时准备窗口与输入区域承接 IDropTarget::DragEnter；由 DragEnter 严格校验 CF_HDROP 真实文件后才展开暂存架，
-            // 非文件拖拽（文字/链接等）被立即标记 sysDragRejected 忽略，拖动标题栏/浏览器标签或屏幕中下部拖拽零误弹。
+            // 副屏光标与非文件拖拽（文字/链接等，标记 sysDragRejected）均严格忽略，拖动标题栏/浏览器标签或屏幕中下部拖拽零误弹。
             const bool lbuttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-            if (!lbuttonDown) {
-                sysDragActive = false;
-                sysDragRejected = false;
-            }
-            bool externalTopDrag = false;
-            if (!settings.locked && !dragging && GetCapture() != window &&
-                settings.fileShelfEnabled.load(std::memory_order_relaxed) &&
-                !sysDragRejected && lbuttonDown) {
+            drag_hotzone::ExternalTopDragInput topDragIn{};
+            topDragIn.locked = settings.locked;
+            topDragIn.hostDragging = dragging;
+            topDragIn.hasHostCapture = (GetCapture() == window);
+            topDragIn.fileShelfEnabled = settings.fileShelfEnabled.load(std::memory_order_relaxed);
+            topDragIn.sysDragRejected = sysDragRejected;
+            topDragIn.lbuttonDown = lbuttonDown;
+            topDragIn.sysDragActive = sysDragActive;
+            topDragIn.cardCenter = card.center;
+            topDragIn.useCustomCenter = (card.card != Card::notice) && (snapPreviewTop || card.floating || card.dragToSideDock);
+            // 与 position() 对齐：自由浮动卡不钳制到工作区，仅侧边吸附/顶边预览钳制。
+            topDragIn.clampToWorkArea = topDragIn.useCustomCenter && !card.floating;
+            if (lbuttonDown && !topDragIn.locked && !topDragIn.hostDragging && !topDragIn.hasHostCapture &&
+                topDragIn.fileShelfEnabled && !topDragIn.sysDragRejected) {
                 POINT cur{};
                 if (GetCursorPos(&cur)) {
-                    MONITORINFO mi{sizeof(mi)};
-                    if (GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST), &mi)) {
-                        const float sc = std::max(1.f, dpi / 96.f);
-                        const int centerX = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
-                        if (cur.y >= mi.rcMonitor.top && cur.y <= mi.rcMonitor.top + static_cast<int>(88.f * sc) &&
-                            std::abs(cur.x - centerX) <= static_cast<int>(220.f * sc)) {
-                            if (sysDragActive || FindWindowW(L"SysDragImage", nullptr) != nullptr) {
-                                sysDragActive = true;
-                                externalTopDrag = true;
-                            }
-                        }
+                    topDragIn.hasCursor = true;
+                    topDragIn.cursor = {cur.x, cur.y};
+                    HMONITOR hostMon = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+                    HMONITOR curMon = MonitorFromPoint(cur, MONITOR_DEFAULTTONULL);
+                    topDragIn.hostMonitorId = reinterpret_cast<uint64_t>(hostMon);
+                    topDragIn.cursorMonitorId = reinterpret_cast<uint64_t>(curMon);
+                    MONITORINFO hostMi{sizeof(hostMi)};
+                    if (hostMon && GetMonitorInfoW(hostMon, &hostMi)) {
+                        topDragIn.hasHostMonitorRect = true;
+                        topDragIn.hostMonitorRect = {hostMi.rcMonitor.left, hostMi.rcMonitor.top, hostMi.rcMonitor.right, hostMi.rcMonitor.bottom};
+                        topDragIn.hostWorkArea = {hostMi.rcWork.left, hostMi.rcWork.top, hostMi.rcWork.right, hostMi.rcWork.bottom};
+                    }
+                    RECT winRect{};
+                    if (window && GetWindowRect(window, &winRect) && winRect.right > winRect.left && winRect.bottom > winRect.top) {
+                        topDragIn.hasWindowRect = true;
+                        topDragIn.windowRect = {winRect.left, winRect.top, winRect.right, winRect.bottom};
+                    }
+                    UINT monDpiX = 0, monDpiY = 0;
+                    if (hostMon && SUCCEEDED(GetDpiForMonitor(hostMon, MDT_EFFECTIVE_DPI, &monDpiX, &monDpiY)) && monDpiX > 0) {
+                        topDragIn.hostMonitorDpi = monDpiX;
+                    } else {
+                        const UINT winDpi = window ? GetDpiForWindow(window) : 0;
+                        topDragIn.hostMonitorDpi = winDpi > 0 ? winDpi : (dpi > 0 ? dpi : 96u);
+                    }
+                    // FindWindowW 会枚举全部顶层窗口，每帧调用是纯浪费：
+                    // 先用廉价几何预判确认光标已落入主宿主显示器顶部热区，再探测拖拽图像窗口。
+                    const auto zone = drag_hotzone::computeTopHotzone(topDragIn);
+                    if (zone.valid && zone.rect.contains(topDragIn.cursor)) {
+                        topDragIn.sysDragImageWindowPresent = sysDragActive || (FindWindowW(L"SysDragImage", nullptr) != nullptr);
                     }
                 }
             }
+            const auto topDragOut = drag_hotzone::evaluateExternalTopDrag(topDragIn);
+            sysDragActive = topDragOut.nextSysDragActive;
+            sysDragRejected = topDragOut.nextSysDragRejected;
+            const bool externalTopDrag = topDragOut.externalTopDrag;
             topDragReady = externalTopDrag;
-            if (topDragReady != regionTopDrag) dirty = true;
+            if (topDragReady != regionTopDrag || frame.shelfDragHover != regionShelfDragHover) dirty = true;
             const bool shelfForceShow = frame.shelfDragHover || externalTopDrag;
             // 事务化切模式：新宿主已就绪（或合法抑制/空间暂隐/空闲隐藏）时才隐藏主岛；当从侧边/任务栏拖回顶边预览或拖入文件时允许主岛显现
             bool mainHiddenForTaskbar = !shelfForceShow && !snapPreviewTop && card.taskbar.enabled && card.card != Card::notice &&
@@ -2354,7 +2414,16 @@ struct Host {
                     bool geomChanged = std::abs(frame.width - regionW) > 0.5f ||
                         std::abs(frame.height - regionH) > 0.5f ||
                         std::abs(frame.posY - regionY) > 0.5f;
-                    if (geomChanged || moving || moving!=morphing || frame.dual!=regionDual || frame.hiddenStrip!=regionStrip || needGlowPad!=regionGlow || topDragReady!=regionTopDrag || !settings.visible || (!effectiveAnim && dirty)) updateInputRegion(moving);
+                    if (drag_hotzone::needsInputRegionUpdate(
+                            geomChanged, moving, morphing,
+                            frame.dual, regionDual,
+                            frame.hiddenStrip, regionStrip,
+                            needGlowPad, regionGlow,
+                            topDragReady, regionTopDrag,
+                            frame.shelfDragHover, regionShelfDragHover,
+                            settings.visible.load(), effectiveAnim, dirty)) {
+                        updateInputRegion(moving);
+                    }
                     auto start = Clock::now();
                     bool presented = renderer.draw(frame);
                     if (presented) {
