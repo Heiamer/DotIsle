@@ -47,7 +47,7 @@ void testBase64PayloadLengthBounds() {
 
     // 4 MiB = 4,194,304 字节 -> ceil(4,194,304 / 3) * 4 = 5,592,408 字符
     constexpr uint64_t kExactIconBase64 = ((kMaxIconBytes + 2ULL) / 3ULL) * 4ULL;
-    const uint64_t maxIconB64 = maxBase64PayloadLength(kMaxIconBytes);
+    uint64_t maxIconB64 = maxBase64PayloadLength(kMaxIconBytes);
     CHECK(maxIconB64 >= kExactIconBase64);
     CHECK(isValidBase64PayloadLength(1, kMaxIconBytes));
     CHECK(isValidBase64PayloadLength(static_cast<size_t>(kExactIconBase64), kMaxIconBytes));
@@ -55,8 +55,8 @@ void testBase64PayloadLengthBounds() {
     CHECK(!isValidBase64PayloadLength(static_cast<size_t>(maxIconB64 + 1ULL), kMaxIconBytes));
 
     // 防 uint64_t 溢出与超 DWORD (UINT32_MAX) 拦截
-    CHECK(maxBase64PayloadLength(std::numeric_limits<uint64_t>::max()) == std::numeric_limits<uint64_t>::max());
-    CHECK(maxBase64PayloadLength(std::numeric_limits<uint64_t>::max() - 1ULL) == std::numeric_limits<uint64_t>::max());
+    static_assert(maxBase64PayloadLength(std::numeric_limits<uint64_t>::max()) == std::numeric_limits<uint64_t>::max());
+    static_assert(maxBase64PayloadLength(std::numeric_limits<uint64_t>::max() - 1ULL) == std::numeric_limits<uint64_t>::max());
     if constexpr (sizeof(size_t) > sizeof(uint32_t)) {
         const size_t overDword = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1ULL;
         CHECK(!isValidBase64PayloadLength(overDword, std::numeric_limits<uint64_t>::max()));
