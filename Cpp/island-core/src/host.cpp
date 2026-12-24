@@ -2133,7 +2133,7 @@ struct Host {
                     // FindWindowW 会枚举全部顶层窗口，每帧调用是纯浪费：
                     // 先用廉价几何预判确认光标已落入主宿主显示器顶部热区，再探测拖拽图像窗口。
                     const auto zone = drag_hotzone::computeTopHotzone(topDragIn);
-                    if (zone.valid && zone.rect.contains(topDragIn.cursor)) {
+                    if (zone.valid && zone.rect.containsInclusive(topDragIn.cursor)) {
                         topDragIn.sysDragImageWindowPresent = sysDragActive || (FindWindowW(L"SysDragImage", nullptr) != nullptr);
                     }
                 }

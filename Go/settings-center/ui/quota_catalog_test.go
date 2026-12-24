@@ -542,4 +542,33 @@ func TestQuotaLocalToggleMixedVersionFallback(t *testing.T) {
 	if key, supported := quotaIslandSettingKeyFromState60(declinedState, "cursor"); supported || key != "" {
 		t.Fatalf("catalog-declined cursor key = (%q, %v), want empty unsupported", key, supported)
 	}
+
+	// 新内核目录若只声明非本机来源，必须尊重为空列表，不得回退成 4 个默认本机开关。
+	nonLocalState := map[string]any{
+		"catalog": []any{
+			map[string]any{
+				"id": "deepseek", "name": "DeepSeek", "mode": "key",
+				"authKind": "token", "requiresDpapi": true, "supportsLocalToggle": false,
+				"localSettingKey": "", "samplerImplemented": true,
+			},
+		},
+	}
+	if toggles := quotaLocalToggleList(nonLocalState); len(toggles) != 0 {
+		t.Fatalf("catalog with no local providers must not resurrect defaults: %+v", toggles)
+	}
+
+	// 新内核目录未列出的本机来源也不能被补回来。
+	codexOnlyState := map[string]any{
+		"catalog": []any{
+			map[string]any{
+				"id": "codex", "name": "Codex", "mode": "local", "suggestedAgent": "codex",
+				"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+				"localSettingKey": "codex", "samplerImplemented": true,
+			},
+		},
+	}
+	only := quotaLocalToggleList(codexOnlyState)
+	if len(only) != 1 || only[0].ID != "codex" {
+		t.Fatalf("absent local providers must not be resurrected: %+v", only)
+	}
 }

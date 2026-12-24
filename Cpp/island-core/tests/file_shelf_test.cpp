@@ -315,6 +315,15 @@ void runDragHotzoneUnitTests() {
         auto insideBand = evaluateExternalTopDrag(in);
         expect(insideBand.externalTopDrag,
                "cursor below island window top arms the top hotzone");
+
+        // Vertically offset island (side-docked / floating): the top hotzone must
+        // still follow the work-area top instead of the window's vertical center.
+        in.hostWorkArea = {0, 0, 1920, 1040}; // taskbar back at the bottom
+        in.windowRect = {540, 400, 1380, 660};
+        in.cursor = {960, 10};
+        auto offsetIsland = evaluateExternalTopDrag(in);
+        expect(offsetIsland.externalTopDrag,
+               "vertically offset island still arms the top hotzone at the work-area top");
     }
 
     // 9. Floating card center must not be clamped to the work area (parity with Host::position())
