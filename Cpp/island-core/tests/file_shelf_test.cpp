@@ -209,7 +209,7 @@ void runDragHotzoneUnitTests() {
         fb.cardCenter = 0.78;
         fb.useCustomCenter = true;
         fb.hostMonitorDpi = 144;
-        const int expectedCenter = computeIslandCenterX(fb.hostWorkArea, {}, false, 0.78, true, 144);
+        const int expectedCenter = computeIslandCenterX(fb.hostWorkArea, {}, false, 0.78, true, 144, true);
         fb.cursor = {expectedCenter, 40};
         auto hitFb = evaluateExternalTopDrag(fb);
         expect(hitFb.externalTopDrag && hitFb.hotzoneCenterX == expectedCenter,
@@ -285,6 +285,67 @@ void runDragHotzoneUnitTests() {
         auto released = evaluateExternalTopDrag(in);
         expect(!released.externalTopDrag && !released.nextSysDragRejected && !released.nextSysDragActive,
                "releasing mouse button resets sysDragRejected and sysDragActive");
+    }
+
+    // 8. Top taskbar: hotzone Y band must anchor to the island window top, not monitor top
+    {
+        ExternalTopDragInput in{};
+        in.fileShelfEnabled = true;
+        in.lbuttonDown = true;
+        in.hasCursor = true;
+        in.hostMonitorId = 4001;
+        in.cursorMonitorId = 4001;
+        in.hasHostMonitorRect = true;
+        in.hostMonitorRect = {0, 0, 1920, 1080};
+        in.hostWorkArea = {0, 40, 1920, 1040}; // 40px taskbar on top
+        in.hasWindowRect = true;
+        in.windowRect = {540, 29, 1380, 289};   // island sits above work area top
+        in.hostMonitorDpi = 96;
+        in.sysDragImageWindowPresent = true;
+
+        // Cursor above the island window top (between monitor top and window top):
+        // the old monitor-anchored band wrongly armed the hotzone here.
+        in.cursor = {960, 10};
+        auto aboveWindow = evaluateExternalTopDrag(in);
+        expect(!aboveWindow.externalTopDrag,
+               "cursor above island window top must not arm the top hotzone");
+
+        // Cursor just below the window top still arms the hotzone.
+        in.cursor = {960, 35};
+        auto insideBand = evaluateExternalTopDrag(in);
+        expect(insideBand.externalTopDrag,
+               "cursor below island window top arms the top hotzone");
+    }
+
+    // 9. Floating card center must not be clamped to the work area (parity with Host::position())
+    {
+        ExternalTopDragInput in{};
+        in.fileShelfEnabled = true;
+        in.lbuttonDown = true;
+        in.hasCursor = true;
+        in.hostMonitorId = 5001;
+        in.cursorMonitorId = 5001;
+        in.hasHostMonitorRect = true;
+        in.hostMonitorRect = {0, 0, 1920, 1080};
+        in.hostWorkArea = {0, 0, 1920, 1040};
+        in.hasWindowRect = false; // force the fallback center computation
+        in.cardCenter = 0.05;
+        in.useCustomCenter = true;
+        in.clampToWorkArea = false; // floating card
+        in.hostMonitorDpi = 96;
+        in.sysDragImageWindowPresent = true;
+
+        // Unclamped: targetLeft = 1920*0.05 - 840*0.5 = -324 -> center = 96.
+        const int floatingCenter = computeIslandCenterX(in.hostWorkArea, {}, false, 0.05, true, 96, false);
+        expect(floatingCenter == 96, "floating card center must not be clamped to the work area");
+        in.cursor = {floatingCenter, 40};
+        auto hitFloating = evaluateExternalTopDrag(in);
+        expect(hitFloating.externalTopDrag && hitFloating.hotzoneCenterX == floatingCenter,
+               "floating card hotzone follows the unclamped center");
+
+        // Side-dock style card keeps the clamp (parity with position()'s useCustomX && !floating branch).
+        const int clampedCenter = computeIslandCenterX(in.hostWorkArea, {}, false, 0.05, true, 96, true);
+        expect(clampedCenter == 140, "side-dock card center stays clamped to the work area");
     }
 }
 
