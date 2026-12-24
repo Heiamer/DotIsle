@@ -523,7 +523,9 @@ struct Host {
             // 仅记录系统正在进行 OLE 拖拽，绝不在屏幕中下部立刻弹出/展开灵动岛；
             // 当光标拖至顶部居中热区后，扩大输入区域承接 IDropTarget::DragEnter 并严格校验 CF_HDROP 真实文件。
             sysDragActive = true;
-            sysDragRejected = false;
+            // 拖拽图像窗口跨显示器移动会被销毁重建并再次触发 CREATE/SHOW；
+            // 此处不清 sysDragRejected，否则被拒的非文件拖拽返回热区会再次弹岛再被拒。
+            // 拒绝标记只由主循环在左键松开（!lbuttonDown）时复位。
         } else {
             if (!sysDragActive && !topDragReady && !frame.shelfDragHover) return;
             sysDragActive = false;
@@ -2098,6 +2100,8 @@ struct Host {
             topDragIn.sysDragActive = sysDragActive;
             topDragIn.cardCenter = card.center;
             topDragIn.useCustomCenter = (card.card != Card::notice) && (snapPreviewTop || card.floating || card.dragToSideDock);
+            // 与 position() 对齐：自由浮动卡不钳制到工作区，仅侧边吸附/顶边预览钳制。
+            topDragIn.clampToWorkArea = topDragIn.useCustomCenter && !card.floating;
             if (lbuttonDown && !topDragIn.locked && !topDragIn.hostDragging && !topDragIn.hasHostCapture &&
                 topDragIn.fileShelfEnabled && !topDragIn.sysDragRejected) {
                 POINT cur{};
@@ -2126,7 +2130,12 @@ struct Host {
                         const UINT winDpi = window ? GetDpiForWindow(window) : 0;
                         topDragIn.hostMonitorDpi = winDpi > 0 ? winDpi : (dpi > 0 ? dpi : 96u);
                     }
-                    topDragIn.sysDragImageWindowPresent = sysDragActive || (FindWindowW(L"SysDragImage", nullptr) != nullptr);
+                    // FindWindowW 会枚举全部顶层窗口，每帧调用是纯浪费：
+                    // 先用廉价几何预判确认光标已落入主宿主显示器顶部热区，再探测拖拽图像窗口。
+                    const auto zone = drag_hotzone::computeTopHotzone(topDragIn);
+                    if (zone.valid && zone.rect.contains(topDragIn.cursor)) {
+                        topDragIn.sysDragImageWindowPresent = sysDragActive || (FindWindowW(L"SysDragImage", nullptr) != nullptr);
+                    }
                 }
             }
             const auto topDragOut = drag_hotzone::evaluateExternalTopDrag(topDragIn);
