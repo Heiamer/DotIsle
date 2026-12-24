@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -366,5 +367,179 @@ func TestQuotaSourceAddAppliesCommandReplyImmediately(t *testing.T) {
 	}
 	if !strings.Contains(failToast, "来源被拒绝") || failStatus != "来源被拒绝" {
 		t.Fatalf("expected failure toast and status from applyCommandReply, got toast=%q status=%q", failToast, failStatus)
+	}
+}
+
+func TestQuotaSourceAddIpcErrorRemovesDpapiCredential(t *testing.T) {
+	a := newTestApp(t)
+	a.Connected = true
+	a.State["aiQuota"] = map[string]any{
+		"nativeSources": true,
+		"settings":      map[string]any{"enabled": true},
+		"catalog":       fullCapabilityCatalogFixture(),
+		"profiles":      []any{},
+	}
+
+	var uiMu sync.Mutex
+	a.onApplyAsync = func(fn func()) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		fn()
+	}
+	waitAsync := func(label string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for a.asyncRequests.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: timed out waiting for asyncRequests to reach 0", label)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	var brokenID string
+	a.onAsyncRequest = func(name string, value any) (map[string]any, error) {
+		req, _ := value.(map[string]any)
+		brokenID = stateString(req, "", "id")
+		return nil, errors.New("pipe disconnected")
+	}
+	a.quotaSources = quotaSourcePanel{
+		open:               true,
+		selected:           "deepseek",
+		mode:               "key",
+		title:              "DeepSeek",
+		name:               "Broken Key",
+		secret:             "sk-test-broken-9999",
+		authKind:           "token",
+		requiresDpapi:      true,
+		samplerImplemented: true,
+	}
+	a.addQuotaSource()
+	waitAsync("ipc-error addQuotaSource")
+
+	if brokenID == "" {
+		t.Fatal("expected aiQuotaSourceAdd to be invoked")
+	}
+	if _, err := os.Stat(filepath.Join(a.Data, "ai-quota", brokenID+".dpapi")); !os.IsNotExist(err) {
+		t.Fatalf("DPAPI credential must be removed when the pipe call errors out: %v", err)
+	}
+	uiMu.Lock()
+	status := a.quotaSources.status
+	uiMu.Unlock()
+	if !strings.Contains(status, "没有收到保存确认") {
+		t.Fatalf("expected ipc-error status, got %q", status)
+	}
+}
+
+func TestQuotaSourcesDialogGatesUnimplementedSourceForms(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Connected = true
+	a.State["aiQuota"] = map[string]any{
+		"nativeSources": true,
+		"settings":      map[string]any{"enabled": true},
+		"catalog": []any{
+			map[string]any{
+				"id": "doubao", "name": "豆包", "mode": "browser",
+				"authKind": "browser", "requiresDpapi": true, "supportsLocalToggle": false,
+				"localSettingKey": "", "samplerImplemented": false,
+			},
+		},
+		"profiles": []any{},
+	}
+	// 模拟旧入口直接预选未实现来源：防御性门禁必须渲染提示而非表单。
+	a.quotaSources = quotaSourcePanel{
+		open: true, selected: "doubao", mode: "browser", title: "豆包",
+		authKind: "browser", requiresDpapi: true,
+		supportsLocalToggle: false, samplerImplemented: false,
+	}
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	if !tt.HasText("该来源待原生转译，暂不支持添加。") {
+		t.Fatalf("unimplemented source must show pending notice: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("前往官网授权"); ok {
+		t.Fatal("unimplemented browser source must not expose the dead authorize button")
+	}
+	if _, ok := tt.Find("额度 API 密钥"); ok {
+		t.Fatal("unimplemented source must not render credential forms")
+	}
+}
+
+func TestQuota20CatalogCardDoesNotPreselectUnimplementedSource(t *testing.T) {
+	RegisterFonts()
+	a := newTestApp(t)
+	a.Shell60 = true
+	a.Page = PageQuota60
+	a.Connected = true
+	a.State["pendingPage"] = ""
+	a.State["aiQuota"] = map[string]any{
+		"nativeSources": true,
+		"settings":      map[string]any{"enabled": true},
+		"catalog": []any{
+			map[string]any{
+				"id": "doubao", "name": "豆包", "mode": "browser", "suggestedAgent": "",
+				"authKind": "browser", "requiresDpapi": true, "supportsLocalToggle": false,
+				"localSettingKey": "", "samplerImplemented": false,
+			},
+		},
+		"profiles": []any{},
+	}
+	tt := ui.NewTester(a.View, 1200, 900)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if err := tt.Click("接入 豆包"); err != nil {
+		t.Fatalf("doubao catalog card missing: %v", err)
+	}
+	tt.Frame()
+	if a.quotaSources.selected != "" {
+		t.Fatalf("unimplemented source must not be preselected into the form, got %q", a.quotaSources.selected)
+	}
+}
+
+func TestQuotaLocalToggleMixedVersionFallback(t *testing.T) {
+	// 旧内核 catalog 非空但缺能力字段：cursor 旧 mode=profile 不带 supportsLocalToggle，
+	// 本机开关列表与设置键必须回退到默认本机能力，而不是静默消失。
+	legacyState := map[string]any{
+		"catalog": []any{
+			map[string]any{"id": "codex", "name": "Codex", "mode": "local", "suggestedAgent": "codex"},
+			map[string]any{"id": "cursor", "name": "Cursor", "mode": "profile"},
+		},
+	}
+	toggles := quotaLocalToggleList(legacyState)
+	found := map[string]bool{}
+	for _, cap := range toggles {
+		found[cap.ID] = true
+	}
+	if !found["codex"] || !found["cursor"] {
+		t.Fatalf("mixed-version local toggle list lost cursor: %+v", toggles)
+	}
+	key, supported := quotaIslandSettingKeyFromState60(legacyState, "cursor")
+	if !supported || key != "cursor" {
+		t.Fatalf("mixed-version cursor setting key = (%q, %v), want (cursor, true)", key, supported)
+	}
+
+	// 新内核明确声明某来源不支持本机开关时，必须尊重目录而不是强行补齐。
+	declinedState := map[string]any{
+		"catalog": []any{
+			map[string]any{
+				"id": "codex", "name": "Codex", "mode": "local", "suggestedAgent": "codex",
+				"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": true,
+				"localSettingKey": "codex", "samplerImplemented": true,
+			},
+			map[string]any{
+				"id": "cursor", "name": "Cursor", "mode": "profile",
+				"authKind": "none", "requiresDpapi": false, "supportsLocalToggle": false,
+				"localSettingKey": "", "samplerImplemented": true,
+			},
+		},
+	}
+	for _, cap := range quotaLocalToggleList(declinedState) {
+		if cap.ID == "cursor" {
+			t.Fatal("catalog-declined cursor must stay out of the local toggle list")
+		}
+	}
+	if key, supported := quotaIslandSettingKeyFromState60(declinedState, "cursor"); supported || key != "" {
+		t.Fatalf("catalog-declined cursor key = (%q, %v), want empty unsupported", key, supported)
 	}
 }

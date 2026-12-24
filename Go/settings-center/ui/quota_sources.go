@@ -289,6 +289,11 @@ func (a *App) addQuotaSource() {
 			addReply, addErr = a.requestIslandAsync("aiQuotaSourceAdd", request)
 			if addErr != nil {
 				status = "控制中心没有收到保存确认，请刷新后检查来源。"
+				// 管道断开/超时同样属于未确认失败：已落盘的加密凭据必须一并清理，
+				// 否则 ai-quota/ 目录会随每次失败重试积累孤儿 .dpapi 文件。
+				if wroteDpapi {
+					_ = os.Remove(filepath.Join(data, "ai-quota", id+".dpapi"))
+				}
 			} else if addReply["success"] != true {
 				status = stateString(addReply, "额度来源保存失败。", "message")
 				if wroteDpapi {
@@ -389,6 +394,13 @@ func (a *App) quotaSourcesDialog(c *ui.Context) {
 				})
 				quotaLogo(c, p.Dark, 24, 121, 26, v.selected)
 				Label(c, v.title, 60, 124, 17, s.OnSurface, true, w-84)
+				if !selectedCap.SamplerImplemented && !selectedCap.SupportsLocalToggle {
+					// 防御性门禁：无论从哪个入口预选，未完成原生转译的来源一律不渲染
+					// 表单与提交按钮——addQuotaSource 必然拒绝，避免用户白填后失败。
+					Label(c, "该来源待原生转译，暂不支持添加。", 24, 168, 13, s.OnSurfaceVariant, false, w-48)
+					Label(c, v.status, 24, h-52, 12, s.OnSurfaceVariant, false, w-48)
+					return
+				}
 				if selectedCap.AuthKind == "script" {
 					Label(c, "只运行你信任的脚本；脚本只看指定接口的 JSON，不读取密钥。", 24, 153, 12, s.OnSurfaceVariant, false, w-48)
 					const firstFieldY float32 = 175
