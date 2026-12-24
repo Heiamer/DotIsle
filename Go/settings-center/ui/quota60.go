@@ -431,8 +431,9 @@ func quotaLocalToggleList(state map[string]any) []quotaProviderCap {
 			present[cap.ID] = true
 		}
 	}
-	// 混版本兼容：旧内核 catalog 非空但缺能力字段时，本机 Agent（如 cursor 旧 mode=profile）
+	// 混版本兼容：旧内核 catalog 非空但缺能力字段（缺失、null 或非 bool）时，本机 Agent（如 cursor 旧 mode=profile）
 	// 不会命中 supportsLocalToggle 回退；用默认本机能力补齐缺失项，避免开关静默消失。
+	// 显式声明 true/false 均视为新内核已表态，尊重目录不补齐。
 	for _, cap := range defaultLocalQuotaCaps() {
 		if present[cap.ID] {
 			continue
@@ -441,8 +442,8 @@ func quotaLocalToggleList(state map[string]any) []quotaProviderCap {
 		if !ok {
 			continue // 目录里没有该来源就绝不凭空复活
 		}
-		if _, hasField := entry["supportsLocalToggle"]; hasField {
-			continue // 新内核明确声明该来源不支持本机开关，尊重目录
+		if _, isBool := entry["supportsLocalToggle"].(bool); isBool {
+			continue // 新内核明确声明该来源是否支持本机开关（含显式 false），尊重目录
 		}
 		out = append(out, cap)
 	}
@@ -469,8 +470,8 @@ func quotaIslandSettingKeyFromState60(state map[string]any, provider string) (se
 		if cap.SupportsLocalToggle && cap.LocalSettingKey != "" {
 			return cap.LocalSettingKey, true
 		}
-		// 混版本兼容：旧内核 catalog 缺能力字段时按默认本机能力回退，不静默隐藏开关。
-		if _, hasField := entry["supportsLocalToggle"]; !hasField {
+		// 混版本兼容：旧内核 catalog 缺能力字段（含 null/非 bool）时按默认本机能力回退，不静默隐藏开关。
+		if _, isBool := entry["supportsLocalToggle"].(bool); !isBool {
 			return quotaIslandSettingKey60(provider)
 		}
 		return "", false
