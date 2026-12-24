@@ -1,4 +1,5 @@
 #include "lyrics.h"
+#include "apple_ttml_parse.h"
 #include <windows.h>
 #include <algorithm>
 #include <charconv>
@@ -127,194 +128,6 @@ std::wstring normalizeKey(std::wstring_view s) {
     return out;
 }
 
-std::optional<int64_t> parseTtmlTimeMs(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
-    if (s.empty()) return std::nullopt;
-    if (s.ends_with("ms")) {
-        s.remove_suffix(2);
-        double v = std::strtod(std::string(s).c_str(), nullptr);
-        return (std::isfinite(v) && v >= 0.0) ? std::optional<int64_t>(static_cast<int64_t>(std::llround(v))) : std::nullopt;
-    }
-    if (s.ends_with('s')) {
-        s.remove_suffix(1);
-        double v = std::strtod(std::string(s).c_str(), nullptr);
-        return (std::isfinite(v) && v >= 0.0) ? std::optional<int64_t>(static_cast<int64_t>(std::llround(v * 1000.0))) : std::nullopt;
-    }
-    double total = 0.0;
-    size_t parts = 0;
-    while (!s.empty() && parts < 4) {
-        auto colon = s.find(':');
-        auto seg = (colon == std::string_view::npos) ? s : s.substr(0, colon);
-        double v = std::strtod(std::string(seg).c_str(), nullptr);
-        if (!std::isfinite(v) || v < 0.0) return std::nullopt;
-        total = total * 60.0 + v;
-        ++parts;
-        if (colon == std::string_view::npos) break;
-        s.remove_prefix(colon + 1);
-    }
-    return parts > 0 ? std::optional<int64_t>(static_cast<int64_t>(std::llround(total * 1000.0))) : std::nullopt;
-}
-
-std::string unescapeXml(std::string s) {
-    auto rep = [&](std::string_view a, std::string_view b) {
-        size_t p = 0;
-        while ((p = s.find(a, p)) != std::string::npos) { s.replace(p, a.size(), b); p += b.size(); }
-    };
-    rep("&quot;", "\"");
-    rep("&apos;", "'");
-    rep("&lt;", "<");
-    rep("&gt;", ">");
-    rep("&amp;", "&");
-    return s;
-}
-
-std::string jsonUnescapeField(std::string_view json, std::string_view key) {
-    std::string needle = "\"";
-    needle.append(key);
-    needle.append("\"");
-    auto pos = json.find(needle);
-    if (pos == std::string_view::npos) return {};
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) return {};
-    pos = json.find('"', pos + 1);
-    if (pos == std::string_view::npos) return {};
-    ++pos;
-    std::string out;
-    for (size_t i = pos; i < json.size(); ++i) {
-        char c = json[i];
-        if (c == '"') break;
-        if (c == '\\' && i + 1 < json.size()) {
-            char n = json[++i];
-            if (n == 'n') out.push_back('\n');
-            else if (n == 'r') out.push_back('\r');
-            else if (n == 't') out.push_back('\t');
-            else if (n == '"' || n == '\\' || n == '/') out.push_back(n);
-            else if (n == 'u' && i + 4 < json.size()) {
-                unsigned code = 0;
-                for (int k = 1; k <= 4; ++k) {
-                    char h = json[i + k];
-                    code <<= 4;
-                    if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                    else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
-                }
-                i += 4;
-                if (code < 0x80) out.push_back(static_cast<char>(code));
-                else if (code < 0x800) {
-                    out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                } else {
-                    out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-                }
-            }
-        } else {
-            out.push_back(c);
-        }
-    }
-    return out;
-}
-
-std::string xmlAttr(std::string_view tag, std::string_view name) {
-    std::string needle = " ";
-    needle.append(name);
-    needle.append("=\"");
-    auto p = tag.find(needle);
-    if (p == std::string_view::npos) return {};
-    p += needle.size();
-    auto e = tag.find('"', p);
-    return (e == std::string_view::npos) ? std::string{} : std::string(tag.substr(p, e - p));
-}
-
-std::string formatLrcStamp(int64_t ms, char openCh, char closeCh) {
-    if (ms < 0) ms = 0;
-    int64_t m = ms / 60000;
-    int64_t s = (ms % 60000) / 1000;
-    int64_t r = ms % 1000;
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%c%02lld:%02lld.%03lld%c", openCh, m, s, r, closeCh);
-    return buf;
-}
-
-std::string parseAppleTtmlToLrc(std::string_view jsonBytes, double durationSeconds) {
-    if (jsonBytes.starts_with("\xef\xbb\xbf")) jsonBytes.remove_prefix(3);
-    if (jsonUnescapeField(jsonBytes, "status") != "success") return {};
-    std::string ttml = jsonUnescapeField(jsonBytes, "ttml");
-    if (ttml.empty() || ttml.find("<tt") == std::string::npos) return {};
-    auto bodyPos = ttml.find("<body");
-    if (bodyPos == std::string::npos) return {};
-    auto bodyEnd = ttml.find('>', bodyPos);
-    if (bodyEnd == std::string::npos) return {};
-    auto durMs = parseTtmlTimeMs(xmlAttr(std::string_view(ttml).substr(bodyPos, bodyEnd - bodyPos), "dur"));
-    if (durationSeconds > 0.0 && durMs) {
-        int64_t want = static_cast<int64_t>(std::llround(durationSeconds * 1000.0));
-        if (std::abs(*durMs - want) > 1000) return {};
-    }
-    std::string out;
-    size_t cur = bodyEnd + 1;
-    while (cur < ttml.size()) {
-        auto pOpen = ttml.find("<p", cur);
-        if (pOpen == std::string::npos) break;
-        auto pTagEnd = ttml.find('>', pOpen);
-        if (pTagEnd == std::string::npos) break;
-        auto pClose = ttml.find("</p>", pTagEnd);
-        if (pClose == std::string::npos) break;
-        cur = pClose + 4;
-        std::string_view pTag = std::string_view(ttml).substr(pOpen, pTagEnd - pOpen);
-        auto pBegin = parseTtmlTimeMs(xmlAttr(pTag, "begin"));
-        auto pEnd = parseTtmlTimeMs(xmlAttr(pTag, "end"));
-        if (!pBegin) continue;
-        std::string_view inner = std::string_view(ttml).substr(pTagEnd + 1, pClose - pTagEnd - 1);
-        std::string lineStr = formatLrcStamp(*pBegin, '[', ']');
-        bool hasSpans = false;
-        int64_t lastEnd = pEnd.value_or(*pBegin + 500);
-        size_t sc = 0;
-        while (sc < inner.size()) {
-            auto sOpen = inner.find("<span", sc);
-            if (sOpen == std::string_view::npos) break;
-            auto sTagEnd = inner.find('>', sOpen);
-            if (sTagEnd == std::string_view::npos) break;
-            auto sClose = inner.find("</span>", sTagEnd);
-            if (sClose == std::string_view::npos) break;
-            sc = sClose + 7;
-            std::string_view sTag = inner.substr(sOpen, sTagEnd - sOpen);
-            auto sb = parseTtmlTimeMs(xmlAttr(sTag, "begin"));
-            auto se = parseTtmlTimeMs(xmlAttr(sTag, "end"));
-            std::string word = unescapeXml(std::string(inner.substr(sTagEnd + 1, sClose - sTagEnd - 1)));
-            if (sb && !word.empty()) {
-                hasSpans = true;
-                lineStr.append(formatLrcStamp(*sb, '<', '>'));
-                lineStr.append(word);
-                if (se) lastEnd = *se;
-            }
-        }
-        if (hasSpans) {
-            lineStr.append(formatLrcStamp(lastEnd, '<', '>'));
-            lineStr.push_back('\n');
-            out.append(lineStr);
-        } else {
-            std::string plain;
-            bool inTag = false;
-            for (char ch : inner) {
-                if (ch == '<') inTag = true;
-                else if (ch == '>') inTag = false;
-                else if (!inTag) plain.push_back(ch);
-            }
-            plain = unescapeXml(std::move(plain));
-            while (!plain.empty() && (plain.front() == ' ' || plain.front() == '\t' || plain.front() == '\r' || plain.front() == '\n')) plain.erase(plain.begin());
-            while (!plain.empty() && (plain.back() == ' ' || plain.back() == '\t' || plain.back() == '\r' || plain.back() == '\n')) plain.pop_back();
-            if (!plain.empty()) {
-                lineStr.append(plain);
-                lineStr.push_back('\n');
-                out.append(lineStr);
-            }
-        }
-    }
-    return out;
-}
-
 std::filesystem::path readKugouIniLyricPath(const std::filesystem::path& iniPath) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(iniPath, ec)) return {};
@@ -415,7 +228,7 @@ void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& tit
                         std::ifstream f(entry.path(), std::ios::binary);
                         std::string bytes(static_cast<size_t>(fsz), '\0');
                         if (f.read(bytes.data(), static_cast<std::streamsize>(fsz))) {
-                            std::string lrc = parseAppleTtmlToLrc(bytes, durationSeconds);
+                            std::string lrc = island::apple_ttml::parseAppleTtmlToLrc(bytes, durationSeconds);
                             if (!lrc.empty()) {
                                 parse(lrc);
                                 if (!lines.empty()) return;
