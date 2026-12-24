@@ -185,15 +185,18 @@ int main() {
                     buf.size());
                 // 再次确认外部 MTA 套间未被 CoScopeGuard 破坏：二次 CoInitializeEx(MTA) 仍应返回 S_FALSE
                 HRESULT hrCheck = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                HRESULT hrLeak = E_FAIL;
                 if (SUCCEEDED(hrCheck)) {
                     CoUninitialize();
                 }
-                CoUninitialize();
-                // 泄漏检测：两次配对释放后 MTA 应被彻底拆除，第三次初始化必须重新返回 S_OK；
-                // 若守卫少调了一次 RoUninitialize（引用泄漏），这里会得到 S_FALSE。
-                HRESULT hrLeak = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-                if (SUCCEEDED(hrLeak)) {
+                if (hrCheck == S_FALSE) {
                     CoUninitialize();
+                    // 泄漏检测：两次配对释放后 MTA 应被彻底拆除，第三次初始化必须重新返回 S_OK；
+                    // 若守卫少调了一次 RoUninitialize（引用泄漏），这里会得到 S_FALSE。
+                    hrLeak = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                    if (SUCCEEDED(hrLeak)) {
+                        CoUninitialize();
+                    }
                 }
                 if (written > 500 && static_cast<size_t>(written) <= buf.size() &&
                     std::memcmp(buf.data(), kPngSig, 8) == 0 && hrCheck == S_FALSE && hrLeak == S_OK) {
@@ -251,9 +254,9 @@ int main() {
         expect(negOk.load(), "negative paths reject malformed JSON and undersized buffers without fake PNGs");
     }
 
-    // 回归测试 5：高频混合 STA / MTA / 未初始化 COM 多线程风暴 + 反复归零卸载重载压力测试
-    // 专门压测“多线程并发退出 CoScopeGuard -> 活跃作用域归零清理工厂缓存并卸载 Windows.Data.Json.dll ->
-    // 紧接 MTA / STA 交替调用 JsonObject::Parse”全链路，防止 C++/WinRT factory_cache 竞态悬空复发。
+    // 回归测试 5：高频混合 STA / MTA / 未初始化 COM 多线程风暴 + 活跃作用域反复归零压力测试
+    // 专门压测“多线程并发退出 CoScopeGuard -> 活跃作用域归零清理工厂缓存并反初始化 ->
+    // 紧接 MTA / STA 交替调用 JsonObject::Parse”全链路，防止 C++/WinRT factory_cache 竞态孤儿缓存与悬空指针复发。
     {
         constexpr int kWaves = 3;
         constexpr int kThreadsPerWave = 9; // 3 未初始化 + 3 外部 MTA + 3 外部 STA
@@ -329,13 +332,16 @@ int main() {
                         if (needCoUninit) {
                             const DWORD expectedInit = (mode == 1) ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED;
                             HRESULT hrCheck = CoInitializeEx(nullptr, expectedInit);
+                            HRESULT hrLeak = E_FAIL;
                             if (SUCCEEDED(hrCheck)) {
                                 CoUninitialize();
                             }
-                            CoUninitialize();
-                            HRESULT hrLeak = CoInitializeEx(nullptr, expectedInit);
-                            if (SUCCEEDED(hrLeak)) {
+                            if (hrCheck == S_FALSE) {
                                 CoUninitialize();
+                                hrLeak = CoInitializeEx(nullptr, expectedInit);
+                                if (SUCCEEDED(hrLeak)) {
+                                    CoUninitialize();
+                                }
                             }
                             if (hrCheck != S_FALSE || hrLeak != S_OK) {
                                 threadOk = false;
@@ -382,13 +388,16 @@ int main() {
                             layoutBuf.data(),
                             layoutBuf.size());
                         HRESULT hrCheck = CoInitializeEx(nullptr, coinit);
+                        HRESULT hrLeak = E_FAIL;
                         if (SUCCEEDED(hrCheck)) {
                             CoUninitialize();
                         }
-                        CoUninitialize();
-                        HRESULT hrLeak = CoInitializeEx(nullptr, coinit);
-                        if (SUCCEEDED(hrLeak)) {
+                        if (hrCheck == S_FALSE) {
                             CoUninitialize();
+                            hrLeak = CoInitializeEx(nullptr, coinit);
+                            if (SUCCEEDED(hrLeak)) {
+                                CoUninitialize();
+                            }
                         }
                         if (written > 500 && static_cast<size_t>(written) <= buf.size() &&
                             std::memcmp(buf.data(), kPngSig, 8) == 0 &&
