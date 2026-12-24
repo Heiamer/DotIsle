@@ -1,4 +1,5 @@
 #include "store.h"
+#include "settings_merge.h"
 #include <fstream>
 #include <set>
 
@@ -9,7 +10,7 @@ winrt::hstring readJson(const Path& path) {
     std::ifstream stream(path,std::ios::binary);
     std::string bytes(static_cast<size_t>(length),'\0');
     require(!!stream.read(bytes.data(),static_cast<std::streamsize>(length)),L"读取数据文件失败");
-    return winrt::to_hstring(std::string_view(bytes).substr(bytes.starts_with("\xef\xbb\xbf") ? 3 : 0));
+    return winrt::to_hstring(settings_merge::stripUtf8Bom(bytes));
 }
 
 void saveJson(const Path& path,const IJsonValue& value) {

@@ -550,6 +550,7 @@ func (a *App) musicPage(c *ui.Context, x, y, w float32) {
 }
 
 func (a *App) shiftOffset(delta int) {
+	before := a.Prefs
 	a.Prefs.OffsetMs += delta
 	if a.Prefs.OffsetMs < -10000 {
 		a.Prefs.OffsetMs = -10000
@@ -557,7 +558,10 @@ func (a *App) shiftOffset(delta int) {
 	if a.Prefs.OffsetMs > 10000 {
 		a.Prefs.OffsetMs = 10000
 	}
-	a.savePrefs()
+	if !a.savePrefs() {
+		a.Prefs = before
+		return
+	}
 	a.pushNative("OffsetMilliseconds", a.Prefs.OffsetMs)
 }
 

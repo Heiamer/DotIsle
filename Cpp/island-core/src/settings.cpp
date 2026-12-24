@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "settings_merge.h"
 #include "host.h"
 #include "media.h"
 #include "model.h"
@@ -35,7 +36,7 @@ static fs::path dataDirectory() {
     if (file) {
         std::string raw(std::istreambuf_iterator<char>(file),{});
         JsonObject installed{nullptr};
-        if (JsonObject::TryParse(winrt::to_hstring(raw),installed)) {
+        if (JsonObject::TryParse(winrt::to_hstring(settings_merge::stripUtf8Bom(raw)),installed)) {
             auto dir = installed.GetNamedString(L"dataDirectory",L"");
             if (!dir.empty()) return dir.c_str();
         }
