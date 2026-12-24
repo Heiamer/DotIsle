@@ -178,13 +178,13 @@ inline TopHotzoneGeometry computeTopHotzone(const ExternalTopDragInput& in) noex
     const int halfW = static_cast<int>(std::lround(kTopHotzoneHalfWidthDip * sc));
     const int zoneH = static_cast<int>(std::lround(kTopHotzoneHeightDip * sc));
 
-    // 热区 Y 带以岛窗口实际顶边为基准：顶部任务栏场景下窗口顶边在 monitor.top 之下，
-    // 用 monitor.top 会让光标在窗口上方的空带触发 ready 却永远等不到 DragEnter。
-    int bandTop = in.hostMonitorRect.top;
+    // 热区 Y 带取「工作区顶边」与「岛窗口顶边」的较小值：
+    // - 顶部任务栏：工作区顶边在任务栏下方，岛窗口顶边更靠上，取窗口顶边；
+    // - 侧边停靠/自由浮动：岛窗口可能垂直居中，必须以工作区顶边为准，
+    //   否则拖文件到屏幕顶部永远不会触发顶部热区。
+    int bandTop = in.hostWorkArea.valid() ? in.hostWorkArea.top : in.hostMonitorRect.top;
     if (in.hasWindowRect && in.windowRect.valid()) {
-        bandTop = in.windowRect.top;
-    } else if (in.hostWorkArea.valid()) {
-        bandTop = in.hostWorkArea.top;
+        bandTop = std::min(bandTop, in.windowRect.top);
     }
     out.valid = true;
     out.centerX = centerX;

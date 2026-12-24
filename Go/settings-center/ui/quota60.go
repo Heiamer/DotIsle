@@ -424,14 +424,18 @@ func quotaLocalToggleList(state map[string]any) []quotaProviderCap {
 	}
 	out := make([]quotaProviderCap, 0, 4)
 	present := map[string]bool{}
+	legacyCatalog := false
 	for _, entry := range catalog {
 		cap := parseQuotaProviderCap(entry)
+		if _, hasField := entry["supportsLocalToggle"]; !hasField {
+			legacyCatalog = true
+		}
 		if cap.SupportsLocalToggle && cap.LocalSettingKey != "" {
 			out = append(out, cap)
 			present[cap.ID] = true
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && legacyCatalog {
 		return defaultLocalQuotaCaps()
 	}
 	// 混版本兼容：旧内核 catalog 非空但缺能力字段时，本机 Agent（如 cursor 旧 mode=profile）
@@ -440,10 +444,12 @@ func quotaLocalToggleList(state map[string]any) []quotaProviderCap {
 		if present[cap.ID] {
 			continue
 		}
-		if entry, ok := quotaCatalogEntry(state, cap.ID); ok {
-			if _, hasField := entry["supportsLocalToggle"]; hasField {
-				continue // 新内核明确声明该来源不支持本机开关，尊重目录
-			}
+		entry, ok := quotaCatalogEntry(state, cap.ID)
+		if !ok {
+			continue // 目录里没有该来源就绝不凭空复活
+		}
+		if _, hasField := entry["supportsLocalToggle"]; hasField {
+			continue // 新内核明确声明该来源不支持本机开关，尊重目录
 		}
 		out = append(out, cap)
 	}
