@@ -17,6 +17,8 @@ inline constexpr uint64_t kMaxWallpaperBytes = 32ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kMaxWallpaperPixels = 67'108'864ULL;
 inline constexpr uint32_t kMaxWallpaperDimension = 16'384U;
 
+// 计算 base64 载荷的最大允许字符数（含 CRLF 折行余量），仅作为内存分配前的预过滤上界；
+// 真实解码后字节上限由解码完成后的二次校验兜底。
 constexpr uint64_t maxBase64PayloadLength(uint64_t maxDecodedBytes) noexcept {
     if (maxDecodedBytes == 0) return 0;
     const uint64_t groups = (maxDecodedBytes / 3ULL) + ((maxDecodedBytes % 3ULL) != 0ULL ? 1ULL : 0ULL);
@@ -35,6 +37,8 @@ constexpr bool isValidImageByteSize(uint64_t byteSize, uint64_t maxBytes) noexce
     return byteSize > 0 && byteSize <= maxBytes;
 }
 
+// 预过滤 base64 载荷长度（上限含 CRLF 折行余量），用于分配/解码前快速拦截；
+// 通过此检查不代表字节数一定合规，真实字节上限仍由解码后二次校验兜底。
 constexpr bool isValidBase64PayloadLength(size_t payloadLength, uint64_t maxDecodedBytes) noexcept {
     if (payloadLength == 0 || maxDecodedBytes == 0) return false;
     const uint64_t len64 = static_cast<uint64_t>(payloadLength);
