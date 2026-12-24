@@ -933,6 +933,21 @@ std::string buildSingleEventIcs(const std::string& uid, const std::string& summa
            "END:VCALENDAR\r\n";
 }
 
+// 250 ms 窗口内若 worker 处于 100% 单核空转，CPU 耗时约 240+ ms；正常休眠应接近 0 ms。
+// 存活性由调用方的恢复用例补充验证（本测量无法区分“睡眠”与“已死”）。
+void measureIdleCpuAndSnapshotResponsiveImpl(
+    CalendarSyncMonitor& monitor, const CalendarConfig& cfg, int64_t nowSec) {
+    const double cpuBefore = processCpuMillis();
+    constexpr int kSteps = 5;
+    for (int i = 0; i < kSteps; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        auto snap = monitor.snapshot(cfg, nowSec);
+        CHECK(!snap.pending);
+    }
+    const double cpuDeltaMs = processCpuMillis() - cpuBefore;
+    CHECK(cpuDeltaMs < 60.0);
+}
+
 void testWorkerCancellationNoSpinAndRecovery() {
     const int64_t nowSec = 1781514000; // 2026-06-15 09:00:00Z
     auto goodDns = [](const std::string&, std::string*) -> std::vector<std::string> {
@@ -962,16 +977,7 @@ void testWorkerCancellationNoSpinAndRecovery() {
     srcB.enabled = true;
 
     auto measureIdleCpuAndSnapshotResponsive = [&](CalendarSyncMonitor& monitor, const CalendarConfig& cfg) {
-        const double cpuBefore = processCpuMillis();
-        constexpr int kSteps = 5;
-        for (int i = 0; i < kSteps; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            auto snap = monitor.snapshot(cfg, nowSec);
-            CHECK(!snap.pending);
-        }
-        const double cpuDeltaMs = processCpuMillis() - cpuBefore;
-        // 250 ms 窗口内若 worker 处于 100% 单核空转，CPU 耗时约 240+ ms；正常休眠应接近 0 ms。
-        CHECK(cpuDeltaMs < 60.0);
+        measureIdleCpuAndSnapshotResponsiveImpl(monitor, cfg, nowSec);
     };
 
     auto waitForPendingFalse = [&](CalendarSyncMonitor& monitor, const CalendarConfig& cfg) -> bool {
@@ -1145,6 +1151,81 @@ void testWorkerCancellationNoSpinAndRecovery() {
     CHECK(!monitor.snapshot(enabledCfg, nowSec).pending);
 }
 
+void testStopRaceAndRemoveSourceBackoffReset() {
+    const int64_t nowSec = 1781514000;
+    auto goodDns = [](const std::string&, std::string*) -> std::vector<std::string> {
+        return {"93.184.216.34"};
+    };
+
+    CalendarConfig enabledCfg;
+    enabledCfg.enabled = true;
+    enabledCfg.refreshMinutes = 15;
+    enabledCfg.leadMinutes = 15;
+
+    CalendarSource srcA;
+    srcA.id = "src-a";
+    srcA.name = "Source A";
+    srcA.url = "https://cal.example.com/a.ics";
+    srcA.kind = SourceKind::Ics;
+    srcA.enabled = true;
+
+    // (1) stop() 之后 triggerRefresh 必须被拒绝：pending 不得卡在 true，也不得复活 worker。
+    {
+        CalendarSyncMonitor monitor;
+        std::atomic<int> calls{0};
+        monitor.setTransportForTesting(
+            goodDns,
+            [&](const std::string&, const ParsedUrl&, const std::string&,
+                const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+                calls.fetch_add(1, std::memory_order_relaxed);
+                return HttpResponse{200, buildSingleEventIcs("ev-stop", "Stop Race"), "", ""};
+            });
+        monitor.triggerRefresh(enabledCfg, {srcA}, {}, true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (monitor.snapshot(enabledCfg, nowSec).pending && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(!monitor.snapshot(enabledCfg, nowSec).pending);
+        monitor.stop();
+        monitor.triggerRefresh(enabledCfg, {srcA}, {}, true);
+        CHECK(!monitor.snapshot(enabledCfg, nowSec).pending);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(calls.load() == 1);
+        measureIdleCpuAndSnapshotResponsiveImpl(monitor, enabledCfg, nowSec);
+    }
+
+    // (2) removeSource 后退避必须清零：剩余源的下一轮周期轮询立即到期，而非等满 refreshMinutes。
+    {
+        CalendarSyncMonitor monitor;
+        std::atomic<int> calls{0};
+        monitor.setTransportForTesting(
+            goodDns,
+            [&](const std::string&, const ParsedUrl&, const std::string&,
+                const std::vector<std::pair<std::string, std::string>>&, const std::string&, size_t) {
+                calls.fetch_add(1, std::memory_order_relaxed);
+                return HttpResponse{200, buildSingleEventIcs("ev-backoff", "Backoff Reset"), "", ""};
+            });
+        monitor.triggerRefresh(enabledCfg, {srcA}, {}, true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (monitor.snapshot(enabledCfg, nowSec).pending && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(!monitor.snapshot(enabledCfg, nowSec).pending);
+        CHECK(calls.load() == 1);
+        monitor.removeSource(srcA.id, {});
+        // 退避已清零：shouldPoll 立即返回 true，下一次 triggerRefresh(force=false) 不得被旧 backoff 挡住。
+        CHECK(monitor.shouldPoll(enabledCfg, nowSec));
+        monitor.triggerRefresh(enabledCfg, {srcA}, {}, false);
+        const auto deadline2 = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (monitor.snapshot(enabledCfg, nowSec).pending && std::chrono::steady_clock::now() < deadline2) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(!monitor.snapshot(enabledCfg, nowSec).pending);
+        CHECK(calls.load() == 2);
+        monitor.stop();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1159,6 +1240,7 @@ int main() {
     testRedirectUrlRfc3986Resolution();
     testAsyncWinHttpCoordinatorConcurrency();
     testWorkerCancellationNoSpinAndRecovery();
+    testStopRaceAndRemoveSourceBackoffReset();
 #ifdef _WIN32
     testRealWinHttpSsrfCallbackLoopback();
 #endif
