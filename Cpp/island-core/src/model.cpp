@@ -1341,8 +1341,11 @@ bool Model::configure(View command,const Object& value) {
             if (key==L"MusicCustomLayout" && layout.GetNamedBoolean(L"enabled"))
                 next.SetNamedValue(setting,setting==L"TransportTheme" ? str(transportTheme(field(layout,member))) : layout.Lookup(member));
         }
-        constexpr View aliases[]{L"SystemStateHintsEnabled",L"CapsLockHintEnabled",L"NumLockHintEnabled",L"MicrophoneMuteHintEnabled",L"TouchpadHintEnabled"};
-        if (std::ranges::find(aliases,key)!=std::end(aliases)) for (auto alias : aliases) next.SetNamedValue(alias,data);
+        // 仅总开关联动全部子开关；直接 update 任一子开关时只更新该子键自身
+        if (key==L"SystemStateHintsEnabled") {
+            constexpr View subKeys[]{L"CapsLockHintEnabled",L"NumLockHintEnabled",L"MicrophoneMuteHintEnabled",L"TouchpadHintEnabled"};
+            for (auto sub : subKeys) next.SetNamedValue(sub,data);
+        }
     }
     bool resetRules = next.GetNamedBoolean(L"AppEntryRemindersEnabled")!=config.GetNamedBoolean(L"AppEntryRemindersEnabled") ||
         next.GetNamedBoolean(L"AppUsageRemindersEnabled")!=config.GetNamedBoolean(L"AppUsageRemindersEnabled") ||
@@ -1351,6 +1354,12 @@ bool Model::configure(View command,const Object& value) {
     if (!directory.empty()) saveJson(directory/L"settings.json",next);
     if (noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")!=field(next,L"SystemStateHintPlacement")) noticeUntil = 0;
     auto setting = field(value,L"key");
+    constexpr View osdHintKeys[]{L"SystemStateHintsEnabled",L"CapsLockHintEnabled",L"NumLockHintEnabled",L"MicrophoneMuteHintEnabled",L"TouchpadHintEnabled"};
+    if (std::ranges::find(osdHintKeys,setting)!=std::end(osdHintKeys)) {
+        // 子开关变更同样结束旧 OSD 预览并重置节流，下一拍按新开关立即重采
+        if (noticeKind==L"osdPreview") noticeUntil = 0;
+        system.next = 0;
+    }
     if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory") && !setting.starts_with(L"NotificationInbox")) || next.GetNamedBoolean(L"NotificationsEnabled")!=config.GetNamedBoolean(L"NotificationsEnabled") ||
         next.GetNamedBoolean(L"PauseNotifications")!=config.GetNamedBoolean(L"PauseNotifications")) {
         notifications.stop();
@@ -2084,12 +2093,14 @@ void Model::snapshot(const Object& state) {
     osd.SetNamedValue(L"micSupported",flag(system.microphone.has_value()));
     osd.SetNamedValue(L"touchSupported",flag(system.touchpad.has_value()));
     state.SetNamedValue(L"systemState",osd);
-    // 锁屏或全屏期间跳过硬件与音量采样，保留上次真实缓存值或冷启动未初始化标记（-1）
+    // 锁屏期间跳过桌面指标与音量查询；岛内遥测按真实可见性（含全屏抑制）门控
     telemetry::VisibilityState snapshotVis{};
     snapshotVis.enabled = enabled;
     snapshotVis.manualHidden = server.manual;
     snapshotVis.locked = server.locked;
-    snapshotVis.fullscreen = server.fullscreen;
+    snapshotVis.fullscreen = server.fullscreenSuppressed;
+    snapshotVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
+        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
     snapshotVis.production = server.media && !testPipe();
     telemetry::FeatureFlags snapshotFlags{};
     snapshotFlags.desktopGpu = desktopGpu;
@@ -4159,13 +4170,16 @@ DWORD Model::delay() const {
     ctx.visibility.enabled = enabled;
     ctx.visibility.manualHidden = server.manual;
     ctx.visibility.locked = server.locked;
-    ctx.visibility.fullscreen = server.fullscreen;
+    ctx.visibility.fullscreen = server.fullscreenSuppressed;
+    ctx.visibility.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
+        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
     ctx.soundsActive = sounds.active();
     ctx.timerRunning = running;
     ctx.noticeActive = noticeUntil != 0;
-    const DWORD notifDelay = notifications.delay(ctx.visibility.inStandby());
-    ctx.pendingNotificationListener = (notifDelay < telemetry::kDefaultIdleDelayMs);
-    return std::min<DWORD>(static_cast<DWORD>(telemetry::computeModelDelayMs(ctx)), notifDelay);
+    // Notifications::delay 内部即 computeNotificationDelayMs(pending, standby)：pending 时恒为 50ms，
+    // 非 pending 时 >= 1000ms；以非待机参数探测 pending 后交由 computeModelDelayMs 统一计算一次
+    ctx.pendingNotificationListener = notifications.delay(false) < telemetry::kDefaultIdleDelayMs;
+    return static_cast<DWORD>(telemetry::computeModelDelayMs(ctx));
 }
 
 void Model::tick() {
@@ -4218,12 +4232,14 @@ void Model::tick() {
             }
         }
     }
-    // 按需硬件遥测采样：统一经由 telemetry_policy 可见性门控，锁屏/全屏期间零硬件与无线电量轮询
+    // 按需硬件遥测采样：锁屏期间跳过桌面指标与无线电量轮询；岛内遥测按真实可见性（含全屏抑制）门控
     telemetry::VisibilityState telemetryVis{};
     telemetryVis.enabled = enabled;
     telemetryVis.manualHidden = server.manual;
     telemetryVis.locked = server.locked;
-    telemetryVis.fullscreen = server.fullscreen;
+    telemetryVis.fullscreen = server.fullscreenSuppressed;
+    telemetryVis.desktopConsumersActive = desktopGpu || desktopNet || desktopDisk || desktopAudio ||
+        config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
     telemetryVis.production = production;
     telemetry::FeatureFlags telemetryFlags{};
     telemetryFlags.wantIslandMetrics = config.GetNamedBoolean(L"IslandResidentShowSystem") || config.GetNamedBoolean(L"IslandKeepVisibleEnabled");
@@ -4440,7 +4456,7 @@ void Model::tick() {
             }
         } catch (...) { error = L"待办提醒写入失败"; }
     }
-    // 任务栏/侧边模式低频空闲轮询（1.5s 采样系统性能，10s 采样蓝牙电量，受锁屏/全屏/隐藏门控）
+    // 任务栏/侧边模式低频空闲轮询（1.5s 采样系统性能，10s 采样蓝牙电量，指标与电量计时器独立，受岛可见性门控）
     {
         auto dm = field(config, L"dockMode", config.GetNamedBoolean(L"TaskbarModeEnabled") ? L"Taskbar" : L"Top");
         telemetryVis.enabled = enabled;
@@ -4451,10 +4467,11 @@ void Model::tick() {
         if (dockProbe.sampleDockIdleMetrics && now >= nextIdlePoll) {
             nextIdlePoll = now + 1500;
             metrics.sample(now, false, true, false, false);
-            if (dockProbe.sampleDockIdleBattery && now >= nextBattery) {
-                nextBattery = now + 10000;
-                batteries = queryWirelessBatteries();
-            }
+            changed = true;
+        }
+        if (dockProbe.sampleDockIdleBattery && now >= nextDockBattery) {
+            nextDockBattery = now + 10000;
+            batteries = queryWirelessBatteries();
             changed = true;
         }
     }
