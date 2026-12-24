@@ -123,6 +123,7 @@ func Preview(value any) (image.Image, error) {
 }
 
 type Host struct {
+	mu      sync.Mutex
 	data    string
 	worker  *hostProcess
 	retryAt time.Time
@@ -143,10 +144,12 @@ func New(data string) *Host { return &Host{data: data} }
 // lets the center discard every widget window and rendering resource on disable,
 // while music layout editing in the center remains usable.
 func (h *Host) Apply(state map[string]any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	settings, _ := state["settings"].(map[string]any)
 	items, _ := state["desktopWidgets"].([]any)
 	if settings["WidgetSystemEnabled"] == false || len(items) == 0 {
-		h.Stop()
+		h.stopLocked()
 		return nil
 	}
 	if h.worker != nil {
@@ -261,12 +264,22 @@ func (h *Host) closeWorker() {
 }
 
 func (h *Host) Stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopLocked()
+}
+
+func (h *Host) stopLocked() {
 	if worker := h.worker; worker != nil {
-		// Termination and join release the dedicated renderer even if a frame
-		// is in progress. Placement writes are owned by the native main process.
-		_ = worker.process.Kill()
+		// Close stdin first so RunHost exits dotisle_desktop_run cleanly via
+		// EOF -> dotisle_desktop_stop(), falling back to Kill() only if stuck.
 		h.closeWorker()
-		<-worker.done
+		select {
+		case <-worker.done:
+		case <-time.After(500 * time.Millisecond):
+			_ = worker.process.Kill()
+			<-worker.done
+		}
 	}
 	h.retryAt = time.Time{}
 }
