@@ -11,7 +11,7 @@ func TestApplyPendingPageFocusCalendarSettings(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
 		a.Page = PageOverview60
-		a.State["calendar"] = map[string]any{
+		a.State["calendarSync"] = map[string]any{
 			"settings": map[string]any{"enabled": true},
 		}
 
@@ -54,7 +54,7 @@ func TestApplyPendingPageFocusCalendarSettings(t *testing.T) {
 		a := newTestApp(t)
 		a.Shell60 = true
 		a.Page = PageIsland60
-		a.State["calendar"] = map[string]any{
+		a.State["calendarSync"] = map[string]any{
 			"settings": map[string]any{"enabled": false},
 		}
 		a.State["pendingPage"] = "calendar"
