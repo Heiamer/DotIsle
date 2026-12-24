@@ -315,7 +315,12 @@ func (a *App) quotaCatalogGrid20(c *ui.Context, t *tokens60, settings map[string
 		if btn.Clicked() {
 			v := &a.quotaSources
 			v.open = true
-			if mode != "local" {
+			cap := parseQuotaProviderCap(entry)
+			if cap.SupportsLocalToggle || !cap.SamplerImplemented {
+				// 本机来源与未完成原生转译的来源都不预选进入表单：
+				// 后者提交必被 addQuotaSource 拦截，预选只会暴露死表单路径。
+				v.selected = ""
+			} else {
 				v.selected = id
 				v.mode = mode
 				v.title = name
@@ -323,8 +328,6 @@ func (a *App) quotaCatalogGrid20(c *ui.Context, t *tokens60, settings map[string
 				v.trigger = suggested
 				v.triggerPage = quotaAgentPage(suggested)
 				v.name, v.site, v.secret, v.accessKey, v.code, v.status = "", "", "", "", "", ""
-			} else {
-				v.selected = ""
 			}
 			a.Refresh()
 		}

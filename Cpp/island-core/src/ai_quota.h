@@ -23,7 +23,7 @@ public:
     AiQuotaMonitor() = default;
     ~AiQuotaMonitor();
 
-    /// 返回全部 41 个原版来源目录（catalog）。
+    /// 返回全部 41 个来源目录（catalog），包含 authKind / requiresDpapi / supportsLocalToggle / localSettingKey / samplerImplemented 能力元数据。
     static Array catalog();
 
     /// 构建发给 Go 控制中心的完整 state["aiQuota"] 对象（含 settings / readings / pending / nativeSources / catalog / profiles）。
@@ -32,7 +32,7 @@ public:
     /// 当配置或来源变化时触发一次后台异步刷新（微秒级返回，绝对不阻塞调用线程）。
     void triggerRefresh(const Object& settingsObj, const Array& profilesArr, const std::filesystem::path& dataDir, bool force = false);
 
-    /// 校验待添加的来源配置（对应原版 Profile::valid）。
+    /// 校验待添加的外部来源配置（委托给纯 C++23 ai_quota_catalog.h，拒绝本机开关源与未实现采样器源）。
     static bool validateProfile(const Object& profile, std::wstring* errorOut = nullptr);
 
     /// 删除指定来源的 DPAPI 凭证文件并清理缓存读数。

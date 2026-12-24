@@ -1,4 +1,5 @@
 #include "ai_quota.h"
+#include "ai_quota_catalog.h"
 #include <windows.h>
 #undef GetObject
 #include <wincrypt.h>
@@ -21,64 +22,6 @@ namespace {
 using namespace winrt::Windows::Data::Json;
 constexpr size_t kMaxReadBytes = 2 * 1024 * 1024;
 constexpr int64_t kFreshSeconds = 6 * 3600;
-
-struct SourceTypeInfo {
-    const wchar_t* id;
-    const wchar_t* name;
-    const wchar_t* mode;
-    const wchar_t* suggestedAgent;
-};
-
-constexpr SourceTypeInfo kRegistry[] = {
-    {L"codex", L"Codex", L"local", L"codex"},
-    {L"claude", L"Claude", L"local", L"claude"},
-    {L"antigravity", L"Antigravity", L"local", L"antigravity"},
-    {L"cursor", L"Cursor", L"profile", L"cursor"},
-    {L"grokbot", L"Grok Bot", L"profile", nullptr},
-    {L"zcode", L"ZCode", L"profile", nullptr},
-    {L"dsh", L"DeepSeek Harness", L"profile", nullptr},
-    {L"kimi", L"Kimi Code", L"profile", nullptr},
-    {L"opencode", L"OpenCode", L"profile", nullptr},
-    {L"codeagent", L"CodeAgent", L"profile", nullptr},
-    {L"commandcode", L"Command Code", L"profile", nullptr},
-    {L"workbuddy", L"WorkBuddy", L"browser", nullptr},
-    {L"workbuddy-ai", L"WorkBuddy AI", L"browser", nullptr},
-    {L"mimo", L"Xiaomi MiMo 桌面订阅", L"browser", nullptr},
-    {L"mimo-linked", L"Xiaomi MiMo 已关联套餐", L"profile", nullptr},
-    {L"qoder", L"Qoder", L"profile", nullptr},
-    {L"qoder-cn", L"Qoder CN", L"profile", nullptr},
-    {L"qwenwork-cn", L"千问办公", L"profile", nullptr},
-    {L"qwenwork", L"QwenWork", L"profile", nullptr},
-    {L"trae", L"TRAE", L"profile", L"trae"},
-    {L"trae-cn", L"TRAE CN", L"profile", L"trae"},
-    {L"qianwen", L"千问", L"browser", nullptr},
-    {L"qwencloud", L"QwenCloud", L"browser", nullptr},
-    {L"doubao", L"豆包", L"browser", nullptr},
-    {L"dola", L"Dola", L"browser", nullptr},
-    {L"glm-cn", L"智谱 GLM", L"key", nullptr},
-    {L"glm-global", L"Z.ai GLM", L"key", nullptr},
-    {L"mimo-api", L"Xiaomi MiMo API", L"key", nullptr},
-    {L"mimo-token-plan", L"Xiaomi MiMo Token Plan", L"key", nullptr},
-    {L"deepseek", L"DeepSeek", L"key", nullptr},
-    {L"kimi-api", L"Kimi Code API", L"key", nullptr},
-    {L"kimi-platform", L"Kimi 开放平台", L"key", nullptr},
-    {L"opencode-go", L"OpenCode Go", L"key", nullptr},
-    {L"commandcode-api", L"Command Code API", L"key", nullptr},
-    {L"openrouter", L"OpenRouter", L"key", nullptr},
-    {L"newapi", L"New API 中转站", L"relay", nullptr},
-    {L"sub2api", L"Sub2API 中转站", L"relay", nullptr},
-    {L"volcengine-ark", L"火山方舟", L"cloud-ak", nullptr},
-    {L"byteplus-ark", L"BytePlus ModelArk", L"cloud-ak", nullptr},
-    {L"aliyun-bss", L"阿里云账户余额", L"cloud-ak", nullptr},
-    {L"custom", L"自定义 JavaScript", L"custom", nullptr},
-};
-
-const SourceTypeInfo* findProvider(std::wstring_view id) {
-    for (const auto& item : kRegistry) {
-        if (id == item.id) return &item;
-    }
-    return nullptr;
-}
 
 int64_t unixNowSec() {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -796,7 +739,7 @@ LocalReading sampleCursor(int64_t nowSec) {
     auto db = std::filesystem::path(ap) / L"Cursor" / L"User" / L"globalStorage" / L"state.vscdb";
     if (std::filesystem::is_regular_file(db, ec)) {
         r.status = L"已检测到本机 Cursor";
-        r.plan = L"需在来源中配置凭据";
+        r.plan = L"本机已安装";
     }
     return r;
 }
@@ -806,13 +749,20 @@ LocalReading sampleCursor(int64_t nowSec) {
 LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider,
                                    const std::wstring& site, const std::wstring& name,
                                    const std::filesystem::path& dataDir, int64_t nowSec) {
-    auto* info = findProvider(provider);
+    const auto* info = ai_quota::findProvider(provider);
     std::wstring displayName = !name.empty() ? name : (info ? std::wstring(info->name) : provider);
     LocalReading r{id, provider, displayName, L"等待检测", L"", -1.0, -1.0, nowSec, {}};
 
-    auto cred = readDpapiCredential(dataDir, id, provider, site);
-    if (!cred) {
-        r.status = L"未配置凭据或需重新登录";
+    if (!info || info->supportsLocalToggle || !info->samplerImplemented) {
+        const auto pre = ai_quota::decideExternalSample(provider, false);
+        r.status = pre.status;
+        return r;
+    }
+
+    auto cred = info->requiresDpapi ? readDpapiCredential(dataDir, id, provider, site) : std::optional<DecryptedCred>{};
+    const auto decision = ai_quota::decideExternalSample(provider, cred.has_value());
+    if (decision.action != ai_quota::ExternalSampleAction::RunSampler || !cred) {
+        r.status = decision.status;
         return r;
     }
 
@@ -894,7 +844,7 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
         return r;
     }
 
-    r.status = L"已配置";
+    r.status = L"待原生转译";
     return r;
 }
 
@@ -918,43 +868,38 @@ void AiQuotaMonitor::stop() {
 
 AiQuotaMonitor::Array AiQuotaMonitor::catalog() {
     Array arr;
-    for (const auto& item : kRegistry) {
+    for (const auto& item : ai_quota::kRegistry) {
         Object row;
         row.SetNamedValue(L"id", JsonValue::CreateStringValue(item.id));
         row.SetNamedValue(L"name", JsonValue::CreateStringValue(item.name));
         row.SetNamedValue(L"mode", JsonValue::CreateStringValue(item.mode));
         if (item.suggestedAgent) row.SetNamedValue(L"suggestedAgent", JsonValue::CreateStringValue(item.suggestedAgent));
+        row.SetNamedValue(L"authKind", JsonValue::CreateStringValue(item.authKind));
+        row.SetNamedValue(L"requiresDpapi", JsonValue::CreateBooleanValue(item.requiresDpapi));
+        row.SetNamedValue(L"supportsLocalToggle", JsonValue::CreateBooleanValue(item.supportsLocalToggle));
+        row.SetNamedValue(L"localSettingKey", JsonValue::CreateStringValue(item.localSettingKey));
+        row.SetNamedValue(L"samplerImplemented", JsonValue::CreateBooleanValue(item.samplerImplemented));
         arr.Append(row);
     }
     return arr;
 }
 
 bool AiQuotaMonitor::validateProfile(const Object& profile, std::wstring* errorOut) {
-    if (!profile) { if (errorOut) *errorOut = L"参数为空"; return false; }
-    auto id = jsonStr(profile, L"id");
-    auto prov = jsonStr(profile, L"provider");
-    auto site = jsonStr(profile, L"site");
-    auto name = jsonStr(profile, L"name");
-    if (id.size() != 32 || !std::ranges::all_of(id, [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'); })) {
-        if (errorOut) *errorOut = L"来源 ID 格式无效";
+    if (!profile) {
+        if (errorOut) *errorOut = L"参数为空";
         return false;
     }
-    auto* info = findProvider(prov);
-    if (!info) {
-        if (errorOut) *errorOut = L"不支持的来源类型";
-        return false;
+    ai_quota::ProfileInput input{
+        jsonStr(profile, L"id"),
+        jsonStr(profile, L"provider"),
+        jsonStr(profile, L"site"),
+        jsonStr(profile, L"name"),
+    };
+    const auto res = ai_quota::validateProfileInput(input);
+    if (!res.ok && errorOut) {
+        *errorOut = res.error;
     }
-    if (name.size() > 50) {
-        if (errorOut) *errorOut = L"来源名称过长";
-        return false;
-    }
-    if (std::wstring_view(info->mode) == L"relay") {
-        if (site.empty() || (!site.starts_with(L"https://") && !site.starts_with(L"http://"))) {
-            if (errorOut) *errorOut = L"中转站地址必须以 http:// 或 https:// 开头";
-            return false;
-        }
-    }
-    return true;
+    return res.ok;
 }
 
 AiQuotaMonitor::Object AiQuotaMonitor::readingToJson(const Reading& r) {
