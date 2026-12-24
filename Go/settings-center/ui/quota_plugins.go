@@ -60,12 +60,28 @@ func quotaStatus(state, settings map[string]any) string {
 }
 
 func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
-	const height = 583
+	state, supported := a.State["aiQuota"].(map[string]any)
+	type quotaToggleOption struct{ key, title string }
+	localCaps := quotaLocalToggleList(state)
+	toggleOptions := make([]quotaToggleOption, 0, len(localCaps)+1)
+	for _, cap := range localCaps {
+		if cap.LocalSettingKey == "" {
+			continue
+		}
+		title := cap.Name + " 本机额度"
+		if cap.LocalSettingKey == "antigravity" {
+			title = "Antigravity 额度"
+		}
+		toggleOptions = append(toggleOptions, quotaToggleOption{key: cap.LocalSettingKey, title: title})
+	}
+	toggleOptions = append(toggleOptions, quotaToggleOption{key: "codexQuestions", title: "Codex 快捷回复"})
+	extraRows := max(0, (len(toggleOptions)+1)/2-2)
+	extraH := float32(extraRows) * 41
+	height := float32(583) + extraH
 	if y+height < a.scrollY() || y > a.scrollY()+float32(clipH) {
 		return y + height + 12
 	}
 	p, s := &a.Palette, &a.Palette.Scheme
-	state, supported := a.State["aiQuota"].(map[string]any)
 	settings, _ := state["settings"].(map[string]any)
 	five, week := 20, 10
 	if n, ok := stateFloat(settings, "fiveHour"); ok {
@@ -136,18 +152,16 @@ func (a *App) quotaPluginRow(c *ui.Context, x, y, w float32) float32 {
 	Label(c, "开启后才随本机 Agent 上岛；中转站单独绑定。", x+22, y+244, 12, s.OnSurfaceVariant, false, w-44)
 	gap := float32(8)
 	cell := min(float32(186), (w-44-gap)/2)
-	for i, option := range []struct{ key, title string }{
-		{"codex", "Codex 本机额度"}, {"claude", "Claude 本机额度"},
-		{"antigravity", "Antigravity 额度"}, {"codexQuestions", "Codex 快捷回复"},
-	} {
+	for i, option := range toggleOptions {
 		on := settings[option.key] == true
 		left := x + 22 + float32(i%2)*(cell+gap)
 		top := y + 267 + 41*float32(i/2)
+		key := option.key
 		Button(c, p, option.title, left, top, cell, 34, option.title+pluginChoice(on, " · 开", " · 关"), "", on, available, func() {
-			send(enabled, five, week, currency, option.key)
+			send(enabled, five, week, currency, key)
 		})
 	}
-	const offset = 131
+	offset := float32(131) + extraH
 	y += offset
 	row, index, count := quotaRow(state, f.row)
 	if row == nil {
