@@ -3785,7 +3785,7 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size
         // CO_E_NOTINITIALIZED 且穿透同级 catch(...)，直接越过 C ABI 边界终止进程。
         std::wstring wide(msg ? msg : L"未知错误");
         for (auto& ch : wide) {
-            if (ch == L'"' || ch == L'\\') ch = L' ';
+            if (ch < 0x20 || ch == 0x7f || ch == L'"' || ch == L'\\') ch = L' ';
         }
         std::string err = R"({"error":")" + wideToUtf8(std::wstring_view(wide)) + R"("})";
         return writeOut(err.data(), err.size(), out, capacity);
