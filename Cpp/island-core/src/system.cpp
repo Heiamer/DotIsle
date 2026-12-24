@@ -3,6 +3,7 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include "system.h"
+#include "telemetry_policy.h"
 #include "handles.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
@@ -144,31 +145,46 @@ static std::optional<bool> readTouchpad() {
     return std::nullopt;
 }
 
-std::wstring SystemState::poll(bool enabled) {
-    if (!enabled) {
+std::wstring SystemState::poll(bool enabled, bool micEnabled, bool touchpadEnabled) {
+    if (!enabled || (!micEnabled && !touchpadEnabled)) {
         microphone.reset();
         touchpad.reset();
         inputDevice.clear();
+        next = 0;
+        lastChange = 0;
         return {};
+    }
+    if (!micEnabled) {
+        microphone.reset();
+        inputDevice.clear();
+    }
+    if (!touchpadEnabled) {
+        touchpad.reset();
     }
     auto now = GetTickCount64();
     if (now < next) return {};
-    next = now + 700;
     std::wstring event;
-    std::wstring device;
-    if (auto capture = endpoint(eCapture, &device)) {
-        BOOL muted = FALSE;
-        if (SUCCEEDED(capture->GetMute(&muted))) {
-            bool current = muted != FALSE;
-            if (microphone && *microphone != current && inputDevice == device) event = current ? L"micMuted" : L"micLive";
-            microphone = current;
-            inputDevice = std::move(device);
+    if (micEnabled) {
+        std::wstring device;
+        if (auto capture = endpoint(eCapture, &device)) {
+            BOOL muted = FALSE;
+            if (SUCCEEDED(capture->GetMute(&muted))) {
+                bool current = muted != FALSE;
+                if (microphone && *microphone != current && inputDevice == device) event = current ? L"micMuted" : L"micLive";
+                microphone = current;
+                inputDevice = std::move(device);
+            }
         }
     }
-    if (auto pad = readTouchpad()) {
-        if (touchpad && *touchpad != *pad && event.empty()) event = *pad ? L"touchpadOn" : L"touchpadOff";
-        touchpad = *pad;
+    if (touchpadEnabled) {
+        if (auto pad = readTouchpad()) {
+            if (touchpad && *touchpad != *pad && event.empty()) event = *pad ? L"touchpadOn" : L"touchpadOff";
+            touchpad = *pad;
+        }
     }
+    if (!event.empty()) lastChange = now;
+    const bool hasBaseline = (!micEnabled || microphone.has_value()) && (!touchpadEnabled || touchpad.has_value());
+    next = now + telemetry::computeOsdPollIntervalMs(now, lastChange, hasBaseline);
     return event;
 }
 
