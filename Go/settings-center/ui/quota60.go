@@ -423,14 +423,29 @@ func quotaLocalToggleList(state map[string]any) []quotaProviderCap {
 		return defaultLocalQuotaCaps()
 	}
 	out := make([]quotaProviderCap, 0, 4)
+	present := map[string]bool{}
 	for _, entry := range catalog {
 		cap := parseQuotaProviderCap(entry)
 		if cap.SupportsLocalToggle && cap.LocalSettingKey != "" {
 			out = append(out, cap)
+			present[cap.ID] = true
 		}
 	}
 	if len(out) == 0 {
 		return defaultLocalQuotaCaps()
+	}
+	// 混版本兼容：旧内核 catalog 非空但缺能力字段时，本机 Agent（如 cursor 旧 mode=profile）
+	// 不会命中 supportsLocalToggle 回退；用默认本机能力补齐缺失项，避免开关静默消失。
+	for _, cap := range defaultLocalQuotaCaps() {
+		if present[cap.ID] {
+			continue
+		}
+		if entry, ok := quotaCatalogEntry(state, cap.ID); ok {
+			if _, hasField := entry["supportsLocalToggle"]; hasField {
+				continue // 新内核明确声明该来源不支持本机开关，尊重目录
+			}
+		}
+		out = append(out, cap)
 	}
 	return out
 }
@@ -450,13 +465,31 @@ func quotaAgentDisplayName60(cap quotaProviderCap) string {
 }
 
 func quotaIslandSettingKeyFromState60(state map[string]any, provider string) (settingKey string, supported bool) {
-	if cap, ok := quotaCatalogCap(state, provider); ok {
-		return cap.LocalSettingKey, cap.SupportsLocalToggle && cap.LocalSettingKey != ""
+	if entry, ok := quotaCatalogEntry(state, provider); ok {
+		cap := parseQuotaProviderCap(entry)
+		if cap.SupportsLocalToggle && cap.LocalSettingKey != "" {
+			return cap.LocalSettingKey, true
+		}
+		// 混版本兼容：旧内核 catalog 缺能力字段时按默认本机能力回退，不静默隐藏开关。
+		if _, hasField := entry["supportsLocalToggle"]; !hasField {
+			return quotaIslandSettingKey60(provider)
+		}
+		return "", false
 	}
 	if len(quotaList60(state, "catalog")) == 0 {
 		return quotaIslandSettingKey60(provider)
 	}
 	return "", false
+}
+
+// quotaCatalogEntry 返回 catalog 中指定 provider 的原始条目。
+func quotaCatalogEntry(state map[string]any, provider string) (map[string]any, bool) {
+	for _, entry := range quotaList60(state, "catalog") {
+		if stateString(entry, "", "id") == provider {
+			return entry, true
+		}
+	}
+	return nil, false
 }
 
 // quotaIslandSettingKey60 在未加载 catalog 快照时为本机 Agent 提供默认开关配置键。
