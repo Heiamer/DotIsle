@@ -21,7 +21,7 @@ struct Notifications {
     std::deque<Activity> queue;
     std::deque<im::ImRawEvent> imSignals;
     std::deque<im::ImPlatform> activatedImPlatforms;
-    DWORD delay() const;
+    DWORD delay(bool standby = false) const;
 private:
     struct Listener;
     std::unique_ptr<Listener> listener;

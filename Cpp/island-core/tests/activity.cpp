@@ -69,6 +69,35 @@ static void checkHotkey() {
     model.snapshot(state);
     expect(!IsWindow(dialog) && state.GetNamedArray(L"todos").Size()==1 &&
         field(state.GetNamedArray(L"todos").GetObjectAt(0),L"title")==L"出门","native reminder confirmation");
+
+    // OSD 总开关仍联动子开关，单独 update 子开关不覆盖兄弟子键
+    Object response;
+    auto updateHint = [&](View key, bool value) {
+        Object payload;
+        payload.SetNamedValue(L"key",str(key));
+        payload.SetNamedValue(L"value",flag(value));
+        model.dispatch(L"update",payload,response);
+    };
+    auto readHint = [&](View key) {
+        Object snap;
+        model.snapshot(snap);
+        return snap.GetNamedObject(L"settings").GetNamedBoolean(key);
+    };
+    updateHint(L"MicrophoneMuteHintEnabled",false);
+    expect(!readHint(L"MicrophoneMuteHintEnabled") && readHint(L"SystemStateHintsEnabled") &&
+        readHint(L"CapsLockHintEnabled") && readHint(L"NumLockHintEnabled") && readHint(L"TouchpadHintEnabled"),
+        "microphone sub-toggle update does not overwrite siblings or master");
+    updateHint(L"TouchpadHintEnabled",false);
+    expect(!readHint(L"TouchpadHintEnabled") && !readHint(L"MicrophoneMuteHintEnabled") &&
+        readHint(L"CapsLockHintEnabled") && readHint(L"NumLockHintEnabled") && readHint(L"SystemStateHintsEnabled"),
+        "touchpad sub-toggle update keeps sibling states unchanged");
+    updateHint(L"CapsLockHintEnabled",false);
+    expect(!readHint(L"CapsLockHintEnabled") && readHint(L"NumLockHintEnabled") && readHint(L"SystemStateHintsEnabled"),
+        "caps lock sub-toggle update keeps num lock and master on");
+    updateHint(L"SystemStateHintsEnabled",false);
+    expect(!readHint(L"SystemStateHintsEnabled") && !readHint(L"CapsLockHintEnabled") &&
+        !readHint(L"NumLockHintEnabled") && !readHint(L"MicrophoneMuteHintEnabled") && !readHint(L"TouchpadHintEnabled"),
+        "OSD master switch off still cascades to all sub-toggles");
     DestroyWindow(host);
 }
 
