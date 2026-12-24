@@ -60,6 +60,7 @@ struct ImConfig {
 
     bool isPlatformEnabled(ImPlatform platform) const noexcept;
     void setPlatformEnabled(ImPlatform platform, bool value) noexcept;
+    bool needsActiveWindowPolling() const noexcept;
     void normalize() noexcept;
 };
 
@@ -218,6 +219,8 @@ public:
 
     void start();
     void stop();
+    bool isRunning() const;
+    size_t pendingCount() const;
     bool enqueue(UiaProbeRequest request, int64_t nowMs, int throttleMs, UiaStatus* failStatusOut = nullptr);
     std::vector<CompletedProbe> drainCompleted();
     void setProbeFn(UiaProbeFn fn);
@@ -239,6 +242,10 @@ public:
 
     void configure(const ImConfig& config);
     ImConfig config() const;
+    void setDisplaySuppressed(bool locked, bool fullscreen) noexcept;
+    bool isDisplaySuppressed() const noexcept;
+    bool isWorkerRunning() const;
+    size_t pendingProbeCount() const;
 
     IngestResult ingest(const ImRawEvent& event);
     bool applyUiaResult(std::wstring_view conversationId, uint64_t generation, const UiaProbeResult& result);
@@ -294,6 +301,8 @@ private:
     std::unordered_map<std::wstring, ActivePollSnapshot> activePolls_;
     std::vector<std::wstring> pendingFallbackUpdates_;
     int64_t lastActiveScanMs_ = 0;
+    bool displayLocked_ = false;
+    bool displayFullscreen_ = false;
     UiaStatus uiaLastStatus_ = UiaStatus::Disabled;
     std::wstring uiaLastReason_ = std::wstring(uiaStatusDefaultReason(UiaStatus::Disabled));
     uint64_t nextGeneration_ = 1;
@@ -325,5 +334,11 @@ struct ImSettingsLoadResult {
 
 ImSettingsLoadResult loadImConfigFromSettingsFile(const std::filesystem::path& settingsPath);
 bool saveImConfigToSettingsFile(const std::filesystem::path& settingsPath, const ImConfig& config, std::wstring* errorOut = nullptr);
+bool syncFlatImToggle(ImConfig& config, std::wstring_view flatKey, bool value) noexcept;
+bool applyFlatImToggleToSettingsFile(const std::filesystem::path& settingsPath,
+                                     std::wstring_view flatKey,
+                                     bool value,
+                                     ImConfig* updatedConfigOut = nullptr,
+                                     std::wstring* errorOut = nullptr);
 
 } // namespace island::im

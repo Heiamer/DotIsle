@@ -19,13 +19,16 @@ type ImAggregatorConfig struct {
 	WeCom               bool `json:"wecom"`
 	DedupeWindowSeconds int  `json:"dedupeWindowSeconds"`
 	UiaTimeoutMs        int  `json:"uiaTimeoutMs"`
+	UiaThrottleMs       int  `json:"uiaThrottleMs"`
+	MaxConversations    int  `json:"maxConversations"`
 }
 
-// DefaultImAggregatorConfig 返回安全默认配置：总开关、UIA 正文读取与微信默认关闭。
+// DefaultImAggregatorConfig 返回与 C++ ImConfig / canonicalCoreDefaultsJson 对齐的默认配置：
+// IM 聚合器与 UIA 正文读取默认开启，微信（需风险确认）默认关闭，其余 6 平台默认开启。
 func DefaultImAggregatorConfig() ImAggregatorConfig {
 	return ImAggregatorConfig{
-		Enabled:             false,
-		UiaReadBody:         false,
+		Enabled:             true,
+		UiaReadBody:         true,
 		WeChat:              false,
 		QQ:                  true,
 		Discord:             true,
@@ -35,10 +38,12 @@ func DefaultImAggregatorConfig() ImAggregatorConfig {
 		WeCom:               true,
 		DedupeWindowSeconds: 8,
 		UiaTimeoutMs:        350,
+		UiaThrottleMs:       1200,
+		MaxConversations:    24,
 	}
 }
 
-// Normalize 钳制数值范围到合法边界。
+// Normalize 钳制数值范围到与 C++ ImConfig::normalize() 一致的合法边界。
 func (c *ImAggregatorConfig) Normalize() {
 	if c.DedupeWindowSeconds < 1 {
 		c.DedupeWindowSeconds = 1
@@ -49,6 +54,20 @@ func (c *ImAggregatorConfig) Normalize() {
 		c.UiaTimeoutMs = 50
 	} else if c.UiaTimeoutMs > 2000 {
 		c.UiaTimeoutMs = 2000
+	}
+	if c.UiaThrottleMs == 0 {
+		c.UiaThrottleMs = 1200
+	} else if c.UiaThrottleMs < 200 {
+		c.UiaThrottleMs = 200
+	} else if c.UiaThrottleMs > 10000 {
+		c.UiaThrottleMs = 10000
+	}
+	if c.MaxConversations == 0 {
+		c.MaxConversations = 24
+	} else if c.MaxConversations < 4 {
+		c.MaxConversations = 4
+	} else if c.MaxConversations > 64 {
+		c.MaxConversations = 64
 	}
 }
 
@@ -120,6 +139,12 @@ func LoadImAggregatorFromSettings(path string) (ImAggregatorConfig, error) {
 		}
 		if v, ok := imMap["uiaTimeoutMs"].(float64); ok {
 			cfg.UiaTimeoutMs = int(v)
+		}
+		if v, ok := imMap["uiaThrottleMs"].(float64); ok {
+			cfg.UiaThrottleMs = int(v)
+		}
+		if v, ok := imMap["maxConversations"].(float64); ok {
+			cfg.MaxConversations = int(v)
 		}
 	}
 
