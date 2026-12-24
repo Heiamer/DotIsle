@@ -66,18 +66,29 @@ HANDLE g_wakeEvent = nullptr;
 #include <roapi.h>
 #pragma comment(lib, "runtimeobject.lib")
 
-// 进程内（本 DLL 内）WinRT/COM 活动作用域计数与生命周期锁：
-// C++/WinRT 的 factory_cache（winrt::clear_factory_cache）是 DLL 级全局链表。
+// 本模块（dotisle_desktop.dll）内 WinRT/COM 活动作用域计数与生命周期锁：
+// C++/WinRT 的 factory_cache（winrt::clear_factory_cache）是本模块级全局 SLIST。
 // 若多线程在各自 ~CoScopeGuard() 中并发调用 winrt::clear_factory_cache()：
-//   1) factory_cache::clear() 会先通过 m_list.exchange(nullptr) 弹出全部节点；
-//   2) 若另一线程恰好正在 call_factory() 内（m_count != 0），entry->clear() 会跳过释放 m_value，
-//      但该节点已被移出 m_list，后续线程再调用 clear_factory_cache() 时链表已空、无法清理残留指针；
-//   3) 当最后一个线程 RoUninitialize() 使进程 COM 套间计数归零时，Windows 卸载 Windows.Data.Json.dll，
-//      残留的 m_value 成为指向已卸载模块 vtable 的悬空指针，下一次 JsonObject::Parse 直接触发 0xC0000005 / ASan access-violation。
+//   1) factory_cache::clear() 通过 InterlockedFlushSList 一次性摘下整条 SLIST；
+//   2) entry->clear() 只做一次 _InterlockedCompareExchange128({object,count})（要求 count == 0）；
+//      若另一线程恰好正在 call_factory() 内（m_value.count != 0），CAS 失败并跳过 Release，
+//      但该节点已被移出 SLIST，而 m_value.object 仍非空，后续 call_factory 永远走快路径、不再 push 回链表，
+//      后续 clear_factory_cache() 也永远碰不到该孤儿节点；
+//   3) 工厂对象上的 COM 引用本身不阻止 combase 卸载模块镜像：当进程 COM 计数归零时 Windows.Data.Json.dll
+//      会被 FreeLibrary 卸载，而孤儿 m_value.object 仍指向旧镜像 vtable，下一次 JsonObject::Parse 读取
+//      [vtable+0x30]（Parse 槽位）即触发 0xC0000005 / ASan access-violation。
 // 使用零初始化 SRWLOCK + 活动作用域计数严格串行化“最后一个作用域退出时的 clear_factory_cache + 反初始化”
 // 与“新作用域进入”的边界，仅在活跃作用域数从 1 归 0 且无任何线程处于 WinRT 调用中时才清理工厂缓存。
+// 红线：本 DLL 内任何线程调用 WinRT 工厂 API 必须经由 CoScopeGuard，且不得在 guard 外持有 WinRT 对象跨调用存活。
 SRWLOCK g_coLifecycleLock = SRWLOCK_INIT;
 uint32_t g_activeCoScopes = 0;
+
+// 额外兜底：进程内永久持有 Windows.Data.Json.dll 的一份加载器引用，使其镜像页不会因 combase 卸载而 unmap。
+// 即使未来出现未走 CoScopeGuard 的调用，也能保证缓存工厂的 vtable 地址始终有效；不影响线程套间模型与引用计数。
+void pinJsonModuleForProcessLifetime() noexcept {
+    static HMODULE pinned = LoadLibraryExW(L"Windows.Data.Json.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    (void)pinned;
+}
 
 // RAII 保证 RoInitialize(RO_INIT_SINGLETHREADED) 同时初始化 COM STA 与 WinRT 运行时，
 // 支持同线程嵌套（thread_local 深度计数），遇到 RPC_E_CHANGED_MODE 等已有外部 MTA 套间时
@@ -97,13 +108,16 @@ struct CoScopeGuard {
     InitMode mode = InitMode::None;
     bool outermost = false;
     bool counted = false;
+    bool initialized = false;
 
     explicit CoScopeGuard(DWORD coinit = COINIT_APARTMENTTHREADED) noexcept {
         if (s_depth++ > 0) {
             hr = S_FALSE;
+            initialized = s_initialized;
             return;
         }
         outermost = true;
+        pinJsonModuleForProcessLifetime();
         AcquireSRWLockExclusive(&g_coLifecycleLock);
         hr = RoInitialize(RO_INIT_SINGLETHREADED);
         if (SUCCEEDED(hr)) {
@@ -125,8 +139,10 @@ struct CoScopeGuard {
             ++g_activeCoScopes;
             counted = true;
             s_initialized = true;
+            initialized = true;
         } else {
             s_initialized = false;
+            initialized = false;
         }
         ReleaseSRWLockExclusive(&g_coLifecycleLock);
     }
@@ -162,7 +178,7 @@ struct CoScopeGuard {
     }
 
     bool ok() const noexcept {
-        return s_initialized;
+        return initialized;
     }
 
     CoScopeGuard(const CoScopeGuard&) = delete;
