@@ -251,8 +251,164 @@ int main() {
         expect(negOk.load(), "negative paths reject malformed JSON and undersized buffers without fake PNGs");
     }
 
+    // 回归测试 5：高频混合 STA / MTA / 未初始化 COM 多线程风暴 + 反复归零卸载重载压力测试
+    // 专门压测“多线程并发退出 CoScopeGuard -> 活跃作用域归零清理工厂缓存并卸载 Windows.Data.Json.dll ->
+    // 紧接 MTA / STA 交替调用 JsonObject::Parse”全链路，防止 C++/WinRT factory_cache 竞态悬空复发。
+    {
+        constexpr int kWaves = 3;
+        constexpr int kThreadsPerWave = 9; // 3 未初始化 + 3 外部 MTA + 3 外部 STA
+        constexpr int kRoundsPerThread = 3;
+        const std::string layoutReq = R"({"fontSize":14})";
+
+        for (int wave = 0; wave < kWaves; ++wave) {
+            std::atomic<int> ready{0};
+            std::atomic<int> passed{0};
+            std::atomic<bool> crashed{false};
+            std::vector<std::thread> workers;
+            workers.reserve(kThreadsPerWave);
+
+            for (int t = 0; t < kThreadsPerWave; ++t) {
+                workers.emplace_back([&, wave, t]() {
+                    try {
+                        const int mode = t % 3; // 0: 未初始化, 1: 外部 MTA, 2: 外部 STA
+                        bool needCoUninit = false;
+                        bool initOk = true;
+                        if (mode == 1) {
+                            HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                            if (FAILED(hr)) {
+                                initOk = false;
+                            } else {
+                                needCoUninit = true;
+                            }
+                        } else if (mode == 2) {
+                            HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                            if (FAILED(hr)) {
+                                initOk = false;
+                            } else {
+                                needCoUninit = true;
+                            }
+                        }
+
+                        // 屏障同步：最大化多线程同时进入/退出 CoScopeGuard 与 Object::Parse 的重叠窗口
+                        ready.fetch_add(1, std::memory_order_acq_rel);
+                        while (ready.load(std::memory_order_acquire) < kThreadsPerWave) {
+                            std::this_thread::yield();
+                        }
+                        if (!initOk) return;
+
+                        std::vector<uint8_t> buf(1024 * 1024);
+                        std::vector<uint8_t> layoutBuf(65536);
+                        bool threadOk = true;
+                        for (int r = 0; r < kRoundsPerThread; ++r) {
+                            const char* mat = ((wave + t + r) % 2 == 0) ? "solidDark" : "solidLight";
+                            const char* kind = (r % 3 == 0) ? "clock" : ((r % 3 == 1) ? "systemPro" : "weather");
+                            const char* sz = (r % 3 == 0) ? "small" : "medium";
+                            std::string payload = buildRichPreviewPayload(
+                                "w-storm", kind, sz, mat, wave * 1000 + t * 10 + r);
+                            ptrdiff_t written = preview(
+                                reinterpret_cast<const uint8_t*>(payload.data()),
+                                payload.size(),
+                                buf.data(),
+                                buf.size());
+                            if (written <= 500 || static_cast<size_t>(written) > buf.size() ||
+                                std::memcmp(buf.data(), kPngSig, 8) != 0) {
+                                threadOk = false;
+                                break;
+                            }
+                            ptrdiff_t layoutWritten = layout(
+                                reinterpret_cast<const uint8_t*>(layoutReq.data()),
+                                layoutReq.size(),
+                                layoutBuf.data(),
+                                layoutBuf.size());
+                            if (layoutWritten <= 0 || static_cast<size_t>(layoutWritten) > layoutBuf.size()) {
+                                threadOk = false;
+                                break;
+                            }
+                        }
+
+                        if (needCoUninit) {
+                            const DWORD expectedInit = (mode == 1) ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED;
+                            HRESULT hrCheck = CoInitializeEx(nullptr, expectedInit);
+                            if (SUCCEEDED(hrCheck)) {
+                                CoUninitialize();
+                            }
+                            CoUninitialize();
+                            HRESULT hrLeak = CoInitializeEx(nullptr, expectedInit);
+                            if (SUCCEEDED(hrLeak)) {
+                                CoUninitialize();
+                            }
+                            if (hrCheck != S_FALSE || hrLeak != S_OK) {
+                                threadOk = false;
+                            }
+                        }
+
+                        if (threadOk) {
+                            passed.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    } catch (...) {
+                        crashed.store(true, std::memory_order_relaxed);
+                    }
+                });
+            }
+            for (auto& w : workers) w.join();
+            expect(!crashed.load(), "mixed STA/MTA storm wave completed without exceptions");
+            expect(passed.load() == kThreadsPerWave, "all mixed STA/MTA storm workers passed without apartment corruption");
+
+            // 每轮风暴全量退出（活跃作用域归零）后，立即在全新 MTA 与 STA 线程交替调用 preview 与 layout，
+            // 验证 Windows.Data.Json.dll 卸载重载后工厂缓存无悬空指针。
+            for (int followMode = 0; followMode < 2; ++followMode) {
+                std::atomic<bool> followOk{false};
+                std::atomic<bool> followCrashed{false};
+                std::thread followWorker([&, wave, followMode]() {
+                    try {
+                        const DWORD coinit = (followMode == 0) ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED;
+                        HRESULT hr = CoInitializeEx(nullptr, coinit);
+                        if (FAILED(hr)) return;
+                        std::vector<uint8_t> buf(1024 * 1024);
+                        std::vector<uint8_t> layoutBuf(65536);
+                        std::string payload = buildRichPreviewPayload(
+                            "w-follow", followMode == 0 ? "weather" : "clock",
+                            followMode == 0 ? "medium" : "small",
+                            (wave + followMode) % 2 == 0 ? "solidDark" : "solidLight",
+                            wave * 10 + followMode);
+                        ptrdiff_t written = preview(
+                            reinterpret_cast<const uint8_t*>(payload.data()),
+                            payload.size(),
+                            buf.data(),
+                            buf.size());
+                        ptrdiff_t layoutWritten = layout(
+                            reinterpret_cast<const uint8_t*>(layoutReq.data()),
+                            layoutReq.size(),
+                            layoutBuf.data(),
+                            layoutBuf.size());
+                        HRESULT hrCheck = CoInitializeEx(nullptr, coinit);
+                        if (SUCCEEDED(hrCheck)) {
+                            CoUninitialize();
+                        }
+                        CoUninitialize();
+                        HRESULT hrLeak = CoInitializeEx(nullptr, coinit);
+                        if (SUCCEEDED(hrLeak)) {
+                            CoUninitialize();
+                        }
+                        if (written > 500 && static_cast<size_t>(written) <= buf.size() &&
+                            std::memcmp(buf.data(), kPngSig, 8) == 0 &&
+                            layoutWritten > 0 && static_cast<size_t>(layoutWritten) <= layoutBuf.size() &&
+                            hrCheck == S_FALSE && hrLeak == S_OK) {
+                            followOk.store(true);
+                        }
+                    } catch (...) {
+                        followCrashed.store(true);
+                    }
+                });
+                followWorker.join();
+                expect(!followCrashed.load(), "post-storm MTA/STA follow-up worker completed without exceptions");
+                expect(followOk.load(), "post-storm MTA/STA follow-up preview & layout succeeded cleanly");
+            }
+        }
+    }
+
     std::filesystem::remove_all(outDir, ec);
     FreeLibrary(mod);
-    std::printf("desktop_widgets_42_test: ALL PASS (%zu verify PNGs + preview COM lifecycle regression)\n", pngCount);
+    std::printf("desktop_widgets_42_test: ALL PASS (%zu verify PNGs + preview COM lifecycle & mixed STA/MTA storm regression)\n", pngCount);
     return 0;
 }
