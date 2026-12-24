@@ -522,14 +522,13 @@ struct Host {
             if (!settings.fileShelfEnabled.load(std::memory_order_relaxed)) return;
             // 仅记录系统正在进行 OLE 拖拽，绝不在屏幕中下部立刻弹出/展开灵动岛；
             // 当光标拖至顶部居中热区后，扩大输入区域承接 IDropTarget::DragEnter 并严格校验 CF_HDROP 真实文件。
+            // 同一次拖拽的 SysDragImage 图像窗口可能销毁重建（HIDE/DESTROY -> CREATE/SHOW）并再次触发本回调：
+            // 这里绝不修改 sysDragRejected，避免被拒的非文件拖拽在图像窗口重建后重新弹岛。
+            // sysDragRejected 只由主循环在左键松开（evaluateExternalTopDrag 中 !lbuttonDown）时复位。
             sysDragActive = true;
-            // 拖拽图像窗口跨显示器移动会被销毁重建并再次触发 CREATE/SHOW；
-            // 此处不清 sysDragRejected，否则被拒的非文件拖拽返回热区会再次弹岛再被拒。
-            // 拒绝标记只由主循环在左键松开（!lbuttonDown）时复位。
         } else {
             if (!sysDragActive && !topDragReady && !frame.shelfDragHover) return;
             sysDragActive = false;
-            sysDragRejected = false;
             topDragReady = false;
             if (!shelfDropTargetHover && frame.shelfDragHover) {
                 frame.shelfDragHover = false;
@@ -2102,6 +2101,7 @@ struct Host {
             topDragIn.useCustomCenter = (card.card != Card::notice) && (snapPreviewTop || card.floating || card.dragToSideDock);
             // 与 position() 对齐：自由浮动卡不钳制到工作区，仅侧边吸附/顶边预览钳制。
             topDragIn.clampToWorkArea = topDragIn.useCustomCenter && !card.floating;
+            topDragIn.floating = card.floating;
             if (lbuttonDown && !topDragIn.locked && !topDragIn.hostDragging && !topDragIn.hasHostCapture &&
                 topDragIn.fileShelfEnabled && !topDragIn.sysDragRejected) {
                 POINT cur{};
@@ -2133,7 +2133,7 @@ struct Host {
                     // FindWindowW 会枚举全部顶层窗口，每帧调用是纯浪费：
                     // 先用廉价几何预判确认光标已落入主宿主显示器顶部热区，再探测拖拽图像窗口。
                     const auto zone = drag_hotzone::computeTopHotzone(topDragIn);
-                    if (zone.valid && zone.rect.contains(topDragIn.cursor)) {
+                    if (zone.valid && zone.rect.containsInclusive(topDragIn.cursor)) {
                         topDragIn.sysDragImageWindowPresent = sysDragActive || (FindWindowW(L"SysDragImage", nullptr) != nullptr);
                     }
                 }

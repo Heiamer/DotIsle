@@ -280,6 +280,19 @@ void runDragHotzoneUnitTests() {
         expect(!rejected.externalTopDrag && rejected.nextSysDragRejected,
                "sysDragRejected suppresses externalTopDrag while mouse button remains held");
 
+        // Simulate SysDragImage DESTROY/HIDE -> CREATE/SHOW cycles within the same drag:
+        // the pure main-loop evaluation keeps sysDragRejected as long as lbuttonDown stays true.
+        in.sysDragActive = false;
+        auto afterDestroy = evaluateExternalTopDrag(in);
+        expect(!afterDestroy.externalTopDrag && afterDestroy.nextSysDragRejected && !afterDestroy.nextSysDragActive,
+               "sysDragRejected survives SysDragImage destroy/hide while left button is held");
+        in.sysDragActive = true; // CREATE/SHOW re-arms sysDragActive, but rejected flag must persist
+        in.sysDragImageWindowPresent = true;
+        auto afterRecreate = evaluateExternalTopDrag(in);
+        expect(!afterRecreate.externalTopDrag && afterRecreate.nextSysDragRejected,
+               "sysDragRejected survives SysDragImage recreate/show without re-arming top hotzone");
+        in.sysDragActive = true;
+
         // Release mouse button -> resets sysDragRejected and sysDragActive cleanly
         in.lbuttonDown = false;
         auto released = evaluateExternalTopDrag(in);
@@ -315,6 +328,100 @@ void runDragHotzoneUnitTests() {
         auto insideBand = evaluateExternalTopDrag(in);
         expect(insideBand.externalTopDrag,
                "cursor below island window top arms the top hotzone");
+
+        // Vertically offset non-floating main window (Side / Top): Host::position() places
+        // non-floating Side windows near the top of the work area; the hotzone band follows
+        // min(workArea.top, windowRect.top) rather than a window's hypothetical offset top.
+        in.hostWorkArea = {0, 0, 1920, 1040}; // taskbar back at the bottom
+        in.windowRect = {540, 400, 1380, 660};
+        in.floating = false;
+        in.cursor = {960, 10};
+        auto offsetIsland = evaluateExternalTopDrag(in);
+        expect(offsetIsland.externalTopDrag,
+               "non-floating island with offset windowRect still arms the top hotzone at the work-area top");
+
+        // Non-floating window dragged above the monitor top must stay clamped to monitor top.
+        in.hostMonitorRect = {0, 20, 1920, 1100};
+        in.hostWorkArea = {0, 20, 1920, 1060};
+        in.windowRect = {540, -80, 1380, 180};
+        in.cursor = {960, 30}; // inside hostMonitorRect (top=20)
+        const auto clampedNonFloating = computeTopHotzone(in);
+        expect(clampedNonFloating.valid && clampedNonFloating.rect.top >= in.hostMonitorRect.top &&
+               clampedNonFloating.rect.top == 20,
+               "non-floating bandTop is clamped to hostMonitorRect.top when windowRect.top is negative");
+    }
+
+    // 8b. Floating card (floating=true): hotzone must anchor to the floating window's actual top
+    // and overlap the expanded primary capture HRGN, not jump to the monitor/work-area top.
+    {
+        ExternalTopDragInput in{};
+        in.fileShelfEnabled = true;
+        in.floating = true;
+        in.lbuttonDown = true;
+        in.hasCursor = true;
+        in.sysDragActive = true;
+        in.hostMonitorId = 4501;
+        in.cursorMonitorId = 4501;
+        in.hasHostMonitorRect = true;
+        in.hostMonitorRect = {0, 0, 1920, 1080};
+        in.hostWorkArea = {0, 0, 1920, 1040}; // workArea.top=0, floating window vertically centered at top=476
+        in.hasWindowRect = true;
+        in.windowRect = {540, 476, 1380, 736};
+        in.hostMonitorDpi = 96;
+        in.sysDragImageWindowPresent = true;
+
+        const auto zone = computeTopHotzone(in);
+        expect(zone.valid && zone.rect.top == 476 && zone.centerX == 960,
+               "floating card hotzone bandTop equals windowRect.top (476)");
+
+        DragRegionInput rin{};
+        rin.dpi = in.hostMonitorDpi;
+        const auto uni = computeDragActiveUnionRegion(rin);
+        const PixelRect captureRect{
+            in.windowRect.left + uni.primary.left,
+            in.windowRect.top + uni.primary.top,
+            in.windowRect.left + uni.primary.right,
+            in.windowRect.top + uni.primary.bottom
+        };
+        expect(captureRect.left == 960 - 220 && captureRect.right == 960 + 220 &&
+               captureRect.top == 476 && captureRect.bottom == 476 + static_cast<int>(std::ceil(120.f)),
+               "expanded primary capture HRGN screen rect matches window top [centerX+-220, top..top+120]");
+        const int interL = std::max(zone.rect.left, captureRect.left);
+        const int interR = std::min(zone.rect.right, captureRect.right);
+        const int interT = std::max(zone.rect.top, captureRect.top);
+        const int interB = std::min(zone.rect.bottom, captureRect.bottom);
+        expect(interR > interL && interB > interT && zone.rect.bottom <= captureRect.bottom &&
+               captureRect.contains({zone.centerX, zone.rect.top + 10}),
+               "floating hotzone overlaps and sits inside expanded primary capture HRGN");
+
+        in.cursor = {960, zone.rect.top + zone.rect.height() / 2};
+        auto hitMid = evaluateExternalTopDrag(in);
+        expect(hitMid.externalTopDrag,
+               "cursor at middle of floating hotzone returns externalTopDrag=true");
+
+        in.cursor = {960, 10};
+        auto hitScreenTop = evaluateExternalTopDrag(in);
+        expect(!hitScreenTop.externalTopDrag,
+               "floating card hotzone does not trigger at screen top away from the window");
+
+        // Monitor visible range clamping for floating cards pushed partially/fully off screen.
+        in.windowRect = {540, -150, 1380, 110};
+        const auto aboveMon = computeTopHotzone(in);
+        expect(aboveMon.valid && aboveMon.rect.top == in.hostMonitorRect.top,
+               "floating bandTop is clamped to monitor top when window is dragged above screen");
+        in.windowRect = {540, 1300, 1380, 1560};
+        const auto belowMon = computeTopHotzone(in);
+        expect(belowMon.valid && belowMon.rect.top == in.hostMonitorRect.bottom - belowMon.rect.height(),
+               "floating bandTop is clamped so hotzone remains visible when window is dragged below screen");
+
+        // Missing windowRect fallback anchors to workArea.top (then monitor top if workArea invalid).
+        in.hasWindowRect = false;
+        in.hostWorkArea = {0, 32, 1920, 1040};
+        expect(computeTopHotzone(in).rect.top == 32,
+               "floating card without valid windowRect falls back to hostWorkArea.top");
+        in.hostWorkArea = {};
+        expect(computeTopHotzone(in).rect.top == in.hostMonitorRect.top,
+               "floating card without valid windowRect/workArea falls back to hostMonitorRect.top");
     }
 
     // 9. Floating card center must not be clamped to the work area (parity with Host::position())
