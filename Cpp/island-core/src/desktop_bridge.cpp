@@ -3716,10 +3716,14 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size
         std::string encoded = wideToUtf8(std::wstring_view(reply.Stringify()));
         return writeOut(encoded.data(), encoded.size(), out, capacity);
     } catch (const wchar_t* msg) {
-        Object err;
-        err.SetNamedValue(L"error", str(msg));
-        std::string encoded = wideToUtf8(std::wstring_view(err.Stringify()));
-        return writeOut(encoded.data(), encoded.size(), out, capacity);
+        // 纯字符串拼接错误响应：套间初始化失败（mode=None）时再构造 WinRT Object 会二次抛出
+        // CO_E_NOTINITIALIZED 且穿透同级 catch(...)，直接越过 C ABI 边界终止进程。
+        std::wstring wide(msg ? msg : L"未知错误");
+        for (auto& ch : wide) {
+            if (ch == L'"' || ch == L'\\') ch = L' ';
+        }
+        std::string err = R"({"error":")" + wideToUtf8(std::wstring_view(wide)) + R"("})";
+        return writeOut(err.data(), err.size(), out, capacity);
     } catch (...) {
         std::string err = R"({"error":"布局几何计算失败"})";
         return writeOut(err.data(), err.size(), out, capacity);

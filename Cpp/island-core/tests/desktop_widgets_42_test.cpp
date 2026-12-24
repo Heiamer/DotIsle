@@ -138,10 +138,12 @@ int main() {
         constexpr int kThreads = 4;
         constexpr int kRounds = 5;
         std::atomic<int> passed{0};
+        std::atomic<bool> crashed{false};
         std::vector<std::thread> workers;
         workers.reserve(kThreads);
         for (int t = 0; t < kThreads; ++t) {
             workers.emplace_back([&, t]() {
+                try {
                 std::vector<uint8_t> buf(1024 * 1024);
                 for (int r = 0; r < kRounds; ++r) {
                     const char* mat = ((t + r) % 2 == 0) ? "solidDark" : "solidLight";
@@ -156,74 +158,96 @@ int main() {
                     if (std::memcmp(buf.data(), kPngSig, 8) != 0) return;
                 }
                 passed.fetch_add(1);
+                } catch (...) {
+                    crashed.store(true);
+                }
             });
         }
         for (auto& w : workers) w.join();
+        expect(!crashed.load(), "concurrent preview workers completed without exceptions");
         expect(passed.load() == kThreads, "all concurrent non-COM threads rendered valid preview PNGs");
     }
 
     // 回归测试 3：外部已初始化 MTA 套间（触发 RPC_E_CHANGED_MODE）时，不得错误反初始化外部套间
     {
         std::atomic<bool> mtaOk{false};
+        std::atomic<bool> mtaCrashed{false};
         std::thread mtaWorker([&]() {
-            HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            if (FAILED(hr)) return;
-            std::vector<uint8_t> buf(1024 * 1024);
-            std::string payload = buildRichPreviewPayload("w-mta", "clock", "small", "solidDark", 7);
-            ptrdiff_t written = preview(
-                reinterpret_cast<const uint8_t*>(payload.data()),
-                payload.size(),
-                buf.data(),
-                buf.size());
-            // 再次确认外部 MTA 套间未被 CoScopeGuard 破坏：二次 CoInitializeEx(MTA) 仍应返回 S_FALSE
-            HRESULT hrCheck = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            if (SUCCEEDED(hrCheck)) {
+            try {
+                HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                if (FAILED(hr)) return;
+                std::vector<uint8_t> buf(1024 * 1024);
+                std::string payload = buildRichPreviewPayload("w-mta", "clock", "small", "solidDark", 7);
+                ptrdiff_t written = preview(
+                    reinterpret_cast<const uint8_t*>(payload.data()),
+                    payload.size(),
+                    buf.data(),
+                    buf.size());
+                // 再次确认外部 MTA 套间未被 CoScopeGuard 破坏：二次 CoInitializeEx(MTA) 仍应返回 S_FALSE
+                HRESULT hrCheck = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                if (SUCCEEDED(hrCheck)) {
+                    CoUninitialize();
+                }
                 CoUninitialize();
-            }
-            CoUninitialize();
-            if (written > 500 && static_cast<size_t>(written) <= buf.size() &&
-                std::memcmp(buf.data(), kPngSig, 8) == 0 && hrCheck == S_FALSE) {
-                mtaOk.store(true);
+                // 泄漏检测：两次配对释放后 MTA 应被彻底拆除，第三次初始化必须重新返回 S_OK；
+                // 若守卫少调了一次 RoUninitialize（引用泄漏），这里会得到 S_FALSE。
+                HRESULT hrLeak = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                if (SUCCEEDED(hrLeak)) {
+                    CoUninitialize();
+                }
+                if (written > 500 && static_cast<size_t>(written) <= buf.size() &&
+                    std::memcmp(buf.data(), kPngSig, 8) == 0 && hrCheck == S_FALSE && hrLeak == S_OK) {
+                    mtaOk.store(true);
+                }
+            } catch (...) {
+                mtaCrashed.store(true);
             }
         });
         mtaWorker.join();
+        expect(!mtaCrashed.load(), "MTA worker completed without exceptions");
         expect(mtaOk.load(), "MTA caller apartment preserved across dotisle_desktop_preview (RPC_E_CHANGED_MODE)");
     }
 
     // 回归测试 4：负向路径 —— 畸形 JSON 与过小缓冲区必须返回负值错误码（绝不返回伪造 PNG）
     {
         std::atomic<bool> negOk{false};
+        std::atomic<bool> negCrashed{false};
         std::thread negWorker([&]() {
-            std::vector<uint8_t> buf(1024 * 1024, 0);
-            const std::string badJson = "{invalid-json";
-            ptrdiff_t badRc = preview(
-                reinterpret_cast<const uint8_t*>(badJson.data()),
-                badJson.size(),
-                buf.data(),
-                buf.size());
-            if (badRc >= 0) return;
+            try {
+                std::vector<uint8_t> buf(1024 * 1024, 0);
+                const std::string badJson = "{invalid-json";
+                ptrdiff_t badRc = preview(
+                    reinterpret_cast<const uint8_t*>(badJson.data()),
+                    badJson.size(),
+                    buf.data(),
+                    buf.size());
+                if (badRc >= 0) return;
 
-            std::string validPayload = buildRichPreviewPayload("w-small", "clock", "small", "solidDark", 1);
-            std::vector<uint8_t> tiny(16, 0);
-            ptrdiff_t tinyRc = preview(
-                reinterpret_cast<const uint8_t*>(validPayload.data()),
-                validPayload.size(),
-                tiny.data(),
-                tiny.size());
-            if (tinyRc >= 0) return;
+                std::string validPayload = buildRichPreviewPayload("w-small", "clock", "small", "solidDark", 1);
+                std::vector<uint8_t> tiny(16, 0);
+                ptrdiff_t tinyRc = preview(
+                    reinterpret_cast<const uint8_t*>(validPayload.data()),
+                    validPayload.size(),
+                    tiny.data(),
+                    tiny.size());
+                if (tinyRc >= 0) return;
 
-            // 顺带验证 dotisle_desktop_layout 在全新线程上的错误响应路径不崩溃
-            std::vector<uint8_t> layoutBuf(65536, 0);
-            ptrdiff_t layoutRc = layout(
-                reinterpret_cast<const uint8_t*>(badJson.data()),
-                badJson.size(),
-                layoutBuf.data(),
-                layoutBuf.size());
-            if (layoutRc <= 0) return;
+                // 顺带验证 dotisle_desktop_layout 在全新线程上的错误响应路径不崩溃
+                std::vector<uint8_t> layoutBuf(65536, 0);
+                ptrdiff_t layoutRc = layout(
+                    reinterpret_cast<const uint8_t*>(badJson.data()),
+                    badJson.size(),
+                    layoutBuf.data(),
+                    layoutBuf.size());
+                if (layoutRc <= 0) return;
 
-            negOk.store(true);
+                negOk.store(true);
+            } catch (...) {
+                negCrashed.store(true);
+            }
         });
         negWorker.join();
+        expect(!negCrashed.load(), "negative-path worker completed without exceptions");
         expect(negOk.load(), "negative paths reject malformed JSON and undersized buffers without fake PNGs");
     }
 
