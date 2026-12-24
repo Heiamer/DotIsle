@@ -1,0 +1,473 @@
+#pragma once
+
+#include "config_backup.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace island::settings_merge {
+
+inline constexpr int kMaxSettingsMergeDepth = 16;
+inline constexpr std::size_t kMaxMediaListItems = 32;
+
+// Pure C++23 UTF-8 BOM (EF BB BF) stripping helper shared across store.cpp,
+// settings.cpp (Installed.json), and config_backup.cpp.
+inline std::string_view stripUtf8Bom(std::string_view input) noexcept {
+  if (input.size() >= 3 &&
+      static_cast<unsigned char>(input[0]) == 0xEF &&
+      static_cast<unsigned char>(input[1]) == 0xBB &&
+      static_cast<unsigned char>(input[2]) == 0xBF) {
+    return input.substr(3);
+  }
+  return input;
+}
+
+// Pure C++23 write-guard policy: never persist settings.json when the loaded
+// config was invalid (State C) or when no persistent data directory is set.
+inline constexpr bool canPersistSettings(bool invalidSettings,
+                                         bool hasDirectory) noexcept {
+  return !invalidSettings && hasDirectory;
+}
+
+inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
+  return R"({
+        "Language":"zh-CN",
+        "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
+        "ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
+        "AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
+        "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
+        "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
+        "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
+        "MultiMonitor":{"enabled":false,"routingMode":"Mirror","perMonitorFullscreenHide":true,"enabledDisplays":[]},
+        "PluginCards":{"enabled":true,"directory":"","maxCards":8,"refreshIntervalMs":2000},
+        "dockMode":"Top","dragToSideDock":true,
+        "sideDock":{"edge":"Left","yRatio":0.45,"expandTrigger":"Click","coverProgressStyle":"Stroke","englishRotate90":true},
+        "taskbar":{"autoAvoidIcons":true,"alignMode":"Auto","positionPct":0,"expandTrigger":"Click","showPlayerBadge":true,"coverProgressStyle":"Stroke","noLyricDisplay":{"searching":"Title","instrumental":"Title","notFound":"Title","customText":"","hideSearchingHint":false}},
+        "idleFallback":{"mode":"FallbackChain","pauseGraceSeconds":15,"sessionDebounceMs":1800,"aiFailureTolerance":2,"allowWheelSwitch":true},
+        "TaskbarModeEnabled":false,"TaskbarAlwaysShow":true,"TaskbarStyle":"Transparent","TaskbarDockAlign":"Auto","TaskbarPosition":0,"TaskbarWidth":340,
+        "HiddenDisplay":"Strip","EdgeHoverRevealEnabled":false,"CapsuleCornerRadius":21,"AutoStart":false,
+        "MusicClickOpenApp":false,"TranslationButton":true,"TimerMonoDigits":true,"NotificationClickOpenApp":true,
+        "IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
+        "ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
+        "IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
+        "CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":true,"ExpandedCoverOverlay":false,
+        "ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
+        "AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
+        "MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,
+        "MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
+        "StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
+        "AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
+        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
+        "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
+        "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
+        "AiQuotaSources":[],
+        "CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
+        "CalendarSources":[],
+        "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
+        "DesktopWidgets":[],
+        "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
+        "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
+        "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
+        "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
+        "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
+        "Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
+        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
+        "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
+        "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
+        "QuickReminderHotkey":"",
+        "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
+        "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
+        "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
+        "NotificationsEnabled":true,"PauseNotifications":false,"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
+        "HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,
+        "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
+        "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
+        "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
+        "FileShelfEnabled":true,"FileShelfMaxItems":24,
+        "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
+        "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
+        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
+        "MusicCustomLayout":{"version":1,"enabled":false,"alignment":0,"gap":8,"coverSize":56,"showCover":true,"modules":[{"kind":"header","visible":true},{"kind":"lyrics","visible":true},{"kind":"translation","visible":true},{"kind":"status","visible":true},{"kind":"progress","visible":true},{"kind":"controls","visible":true}],"controls":[9,16,3,4,5,6,7],"transportTheme":"Layered","barStyle":"Normal","thumbStyle":"Pill","thumbEnabled":false,"thumbSpin":false},
+        "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
+        "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
+        {"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
+        {"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}]
+    })";
+}
+
+inline backup::JsonValue canonicalDefaultSettingsObject() {
+  backup::JsonValue out;
+  backup::parseJsonStrict(canonicalCoreDefaultsJson(), out, nullptr);
+  return out;
+}
+
+namespace detail {
+
+inline bool asciiEqualsIgnoreCase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    unsigned char ca = static_cast<unsigned char>(a[i]);
+    unsigned char cb = static_cast<unsigned char>(b[i]);
+    if (std::tolower(ca) != std::tolower(cb)) return false;
+  }
+  return true;
+}
+
+inline std::string trimAsciiWhitespace(std::string_view s) {
+  std::size_t start = 0;
+  while (start < s.size() &&
+         (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' ||
+          s[start] == '\n')) {
+    ++start;
+  }
+  std::size_t end = s.size();
+  while (end > start &&
+         (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' ||
+          s[end - 1] == '\n')) {
+    --end;
+  }
+  return std::string(s.substr(start, end - start));
+}
+
+inline bool hasAsciiControlChar(std::string_view s) {
+  for (unsigned char c : s) {
+    if (c < 0x20 || c == 0x7F) return true;
+  }
+  return false;
+}
+
+inline bool isValidWindowsDrivePath(std::string_view p) {
+  if (p.size() < 3) return false;
+  unsigned char drive = static_cast<unsigned char>(p[0]);
+  if (!std::isalpha(drive)) return false;
+  if (p[1] != ':') return false;
+  if (p[2] != '\\' && p[2] != '/') return false;
+  return p.find(':', 2) == std::string_view::npos;
+}
+
+inline bool isValidModuleOrder(const backup::JsonValue &v) {
+  if (v.isNull()) return true;
+  if (!v.isArray()) return false;
+  constexpr std::array<std::string_view, 5> kModules = {
+      "music", "devices", "verification", "focus", "quota"};
+  const auto &arr = v.asArray();
+  if (arr.size() != kModules.size()) return false;
+  for (std::string_view id : kModules) {
+    bool found = false;
+    for (const auto &item : arr) {
+      if (item.isString() && item.asString() == id) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+inline std::string normalizeTransportTheme(std::string_view name) {
+  if (name == "Ripple") return "Reef";
+  if (name == "Glaze") return "Mist";
+  constexpr std::array<std::string_view, 8> kThemes = {
+      "Reef", "Sand", "Mist", "InkIsle", "Tide", "Whitespace", "Halo", "Layered"};
+  if (std::ranges::find(kThemes, name) != kThemes.end()) {
+    return std::string(name);
+  }
+  return "Layered";
+}
+
+inline std::string normalizeLanguageCode(std::string_view lang) {
+  std::string lower;
+  lower.reserve(lang.size());
+  for (unsigned char c : lang) {
+    lower.push_back(static_cast<char>(std::tolower(c)));
+  }
+  if (lower.empty() || lower == "zh" || lower == "zh-cn" || lower == "zh_cn" ||
+      lower == "zh-hans") {
+    return "zh-CN";
+  }
+  if (lower == "zh-tw" || lower == "zh_tw" || lower == "zh-hk" ||
+      lower == "zh-hant") {
+    return "zh-TW";
+  }
+  if (lower == "en" || lower == "en-us" || lower == "en_us" ||
+      lower == "en-gb") {
+    return "en-US";
+  }
+  if (lower == "ja" || lower == "ja-jp" || lower == "ja_jp") {
+    return "ja-JP";
+  }
+  return "zh-CN";
+}
+
+} // namespace detail
+
+// Bounded recursive deep-merge: merges src into dst in-place.
+// - Nested JSON objects merge recursively up to kMaxSettingsMergeDepth.
+// - JSON arrays are treated as user-owned values (not element-merged).
+// - Type mismatches against existing canonical defaults keep the default.
+// - Unknown keys (e.g. WaterDate, WaterMl, persistent, AllowedSources) are
+//   preserved.
+inline void deepMergeObject(backup::JsonValue &dst,
+                            const backup::JsonValue &src, int depth = 0) {
+  if (!dst.isObject() || !src.isObject()) return;
+  if (depth >= kMaxSettingsMergeDepth) return;
+
+  auto &dstObj = dst.asObject();
+  for (const auto &[k, v] : src.asObject()) {
+    if (depth == 0) {
+      if (v.isNull() && std::string_view(k).ends_with("SoundSource")) {
+        continue;
+      }
+      if (k == "CapsuleCornerRadius" && v.isNull()) {
+        continue;
+      }
+      if (k == "IslandModuleOrder") {
+        if (detail::isValidModuleOrder(v)) {
+          dstObj[k] = v;
+        }
+        continue;
+      }
+    }
+
+    auto it = dstObj.find(k);
+    if (it != dstObj.end()) {
+      if (it->second.isObject() && v.isObject()) {
+        deepMergeObject(it->second, v, depth + 1);
+        continue;
+      }
+      if (it->second.data.index() != v.data.index()) {
+        // Type mismatch: keep canonical default for this field.
+        continue;
+      }
+      dstObj[k] = v;
+    } else {
+      dstObj[k] = v;
+    }
+  }
+}
+
+// Element-by-element sanitizer for SelectedSources, IgnoredSources, and
+// LocalFolders. Drops non-string or invalid items instead of aborting the whole
+// array migration.
+inline backup::JsonValue sanitizeMediaStringList(const backup::JsonValue &input,
+                                                 bool isLocalFolders,
+                                                 std::size_t maxLen) {
+  backup::JsonValue::Array out;
+  if (!input.isArray()) return backup::JsonValue(std::move(out));
+
+  for (const auto &entry : input.asArray()) {
+    if (out.size() >= kMaxMediaListItems) break;
+    if (!entry.isString()) continue;
+    std::string item = detail::trimAsciiWhitespace(entry.asString());
+    if (item.empty() || item.size() > maxLen) continue;
+    if (detail::hasAsciiControlChar(item)) continue;
+    if (isLocalFolders && !detail::isValidWindowsDrivePath(item)) continue;
+
+    bool seen = false;
+    for (const auto &existing : out) {
+      if (detail::asciiEqualsIgnoreCase(existing.asString(), item)) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) {
+      out.emplace_back(std::move(item));
+    }
+  }
+  return backup::JsonValue(std::move(out));
+}
+
+inline void migrateMediaFields(backup::JsonValue &config) {
+  if (!config.isObject()) return;
+  auto &obj = config.asObject();
+
+  if (auto it = obj.find("AllowedSources"); it != obj.end()) {
+    if (it->second.isArray()) {
+      constexpr std::array<std::string_view, 9> kLegacyPlayers = {
+          "Netease", "QQMusic",    "Kugou",    "Kuwo", "Spotify",
+          "Foobar2000", "MusicBee", "AIMP", "Browser"};
+      backup::JsonValue::Array ignored;
+      for (std::string_view id : kLegacyPlayers) {
+        bool found = false;
+        for (const auto &player : it->second.asArray()) {
+          if (player.isString() &&
+              detail::asciiEqualsIgnoreCase(player.asString(), id)) {
+            found = true;
+            break;
+          }
+        }
+        if (!found) ignored.emplace_back(std::string(id));
+      }
+      obj["IgnoredSources"] = backup::JsonValue(std::move(ignored));
+      obj["PlayerFilterVersion"] = backup::JsonValue(2.0);
+    }
+    obj.erase("AllowedSources");
+  }
+
+  auto sanitizeKey = [&](const char *key, bool isFolders, std::size_t maxLen) {
+    auto it = obj.find(key);
+    if (it != obj.end()) {
+      obj[key] = sanitizeMediaStringList(it->second, isFolders, maxLen);
+    }
+  };
+  sanitizeKey("SelectedSources", false, 64);
+  sanitizeKey("IgnoredSources", false, 256);
+  sanitizeKey("LocalFolders", true, 32767);
+}
+
+inline void sanitizeMotionObject(backup::JsonValue &config,
+                                 const backup::JsonValue &defaultsObj) {
+  if (!config.isObject() || !defaultsObj.isObject()) return;
+  auto &obj = config.asObject();
+  const auto &defMotion = defaultsObj.asObject().at("Motion");
+  const auto &defMotionObj = defMotion.asObject();
+  const auto &defSpringObj = defMotionObj.at("Spring").asObject();
+
+  auto mIt = obj.find("Motion");
+  if (mIt == obj.end() || !mIt->second.isObject()) {
+    obj["Motion"] = defMotion;
+    return;
+  }
+  auto &motion = mIt->second.asObject();
+
+  for (const char *k : {"Radius", "Duration", "CollapseDuration"}) {
+    auto it = motion.find(k);
+    if (it == motion.end() || !it->second.isNumber() ||
+        !std::isfinite(it->second.asNumber())) {
+      motion[k] = defMotionObj.at(k);
+    }
+  }
+
+  if (auto cIt = motion.find("Curve"); cIt != motion.end() && !cIt->second.isNull()) {
+    bool validCurve = false;
+    if (cIt->second.isArray() && cIt->second.asArray().size() == 4) {
+      validCurve = true;
+      for (const auto &pt : cIt->second.asArray()) {
+        if (!pt.isNumber() || !std::isfinite(pt.asNumber()) ||
+            pt.asNumber() < 0.0 || pt.asNumber() > 1.0) {
+          validCurve = false;
+          break;
+        }
+      }
+    }
+    if (!validCurve) {
+      motion["Curve"] = backup::JsonValue(nullptr);
+    }
+  }
+
+  auto sIt = motion.find("Spring");
+  if (sIt == motion.end() || !sIt->second.isObject()) {
+    motion["Spring"] = defMotionObj.at("Spring");
+  } else {
+    auto &spring = sIt->second.asObject();
+    for (const char *k : {"Stiffness", "Damping", "Mass"}) {
+      auto it = spring.find(k);
+      if (it == spring.end() || !it->second.isNumber() ||
+          !std::isfinite(it->second.asNumber())) {
+        spring[k] = defSpringObj.at(k);
+      }
+    }
+  }
+}
+
+// Canonical settings normalizer shared by Model::Model, Model::reloadSettings,
+// and backup::normalizeSettingsObject.
+inline backup::JsonValue normalizeSettingsJsonValue(
+    const backup::JsonValue &input, bool stripSensitive = false) {
+  backup::JsonValue defaultsObj = canonicalDefaultSettingsObject();
+  backup::JsonValue merged = defaultsObj;
+  if (input.isObject()) {
+    deepMergeObject(merged, input, 0);
+  }
+
+  migrateMediaFields(merged);
+  sanitizeMotionObject(merged, defaultsObj);
+
+  auto &dst = merged.asObject();
+  auto clampField = [&](const char *key, double lo, double hi,
+                        double fallback) {
+    auto it = dst.find(key);
+    double v = (it != dst.end() && it->second.isNumber())
+                   ? it->second.asNumber()
+                   : fallback;
+    if (!std::isfinite(v)) v = fallback;
+    dst[key] = backup::JsonValue(std::clamp(v, lo, hi));
+  };
+
+  clampField("CompactWidth", 180.0, 420.0, 260.0);
+  clampField("AutoCompactMaxWidth", 260.0, 600.0, 420.0);
+  clampField("FontSize", 10.0, 28.0, 14.0);
+  clampField("IslandOpacity", 20.0, 100.0, 100.0);
+  clampField("TopFraction", 0.0, 0.95, 0.015);
+  clampField("CenterX", 0.05, 0.95, 0.5);
+  clampField("TaskbarPosition", 0.0, 100.0, 0.0);
+  clampField("TaskbarWidth", 220.0, 640.0, 340.0);
+  clampField("OffsetMilliseconds", -10000.0, 10000.0, 0.0);
+  clampField("NotificationHistoryDays", 1.0, 30.0, 7.0);
+  clampField("FileShelfMaxItems", 5.0, 100.0, 24.0);
+  clampField("ClipboardMaxItems", 5.0, 200.0, 50.0);
+  clampField("ClipboardMaxItemBytes", 1024.0, 262144.0, 65536.0);
+  clampField("NotificationInboxMaxItems", 10.0, 200.0, 80.0);
+  {
+    auto it = dst.find("CapsuleCornerRadius");
+    double r = (it != dst.end() && it->second.isNumber() &&
+                std::isfinite(it->second.asNumber()))
+                   ? it->second.asNumber()
+                   : 21.0;
+    dst["CapsuleCornerRadius"] =
+        backup::JsonValue(r <= 0.0 ? 21.0 : std::clamp(r, 8.0, 32.0));
+  }
+
+  if (auto it = dst.find("TransportTheme");
+      it != dst.end() && it->second.isString()) {
+    dst["TransportTheme"] =
+        backup::JsonValue(detail::normalizeTransportTheme(it->second.asString()));
+  } else {
+    dst["TransportTheme"] = backup::JsonValue(std::string("Layered"));
+  }
+  if (auto it = dst.find("Language");
+      it != dst.end() && it->second.isString()) {
+    dst["Language"] =
+        backup::JsonValue(detail::normalizeLanguageCode(it->second.asString()));
+  } else {
+    dst["Language"] = backup::JsonValue(std::string("zh-CN"));
+  }
+  if (auto it = dst.find("TaskbarStyle");
+      it == dst.end() || !it->second.isString() ||
+      (it->second.asString() != "Transparent" &&
+       it->second.asString() != "Pill")) {
+    dst["TaskbarStyle"] = backup::JsonValue(std::string("Transparent"));
+  }
+  if (auto it = dst.find("TaskbarDockAlign");
+      it == dst.end() || !it->second.isString() ||
+      (it->second.asString() != "Free" && it->second.asString() != "Auto" &&
+       it->second.asString() != "Left" && it->second.asString() != "Right")) {
+    dst["TaskbarDockAlign"] = backup::JsonValue(std::string("Auto"));
+  }
+  if (auto it = dst.find("HiddenDisplay");
+      it == dst.end() || !it->second.isString() ||
+      (it->second.asString() != "None" && it->second.asString() != "Strip" &&
+       it->second.asString() != "Mini")) {
+    dst["HiddenDisplay"] = backup::JsonValue(std::string("Strip"));
+  }
+  if (auto it = dst.find("SettingsTheme");
+      it == dst.end() || !it->second.isString() ||
+      (it->second.asString() != "System" && it->second.asString() != "Light" &&
+       it->second.asString() != "Dark")) {
+    dst["SettingsTheme"] = backup::JsonValue(std::string("System"));
+  }
+
+  if (stripSensitive) {
+    backup::stripSensitiveFields(merged);
+  }
+  return merged;
+}
+
+} // namespace island::settings_merge

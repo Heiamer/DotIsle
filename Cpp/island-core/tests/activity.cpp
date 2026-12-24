@@ -18,6 +18,7 @@
 #include "widget_grid.h"
 #include <bit>
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
 
 using namespace island;
@@ -801,6 +802,111 @@ static void checkSurfaceLayout() {
     expect(locked.left == -800 && locked.top == 97,"locked position");
 }
 
+static void checkSettingsGuardAndMigration() {
+    auto dir = std::filesystem::temp_directory_path() / (L"dotisle_statec_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    auto settingsPath = dir / L"settings.json";
+    const std::string corruptBytes = "{corrupted-settings-state-c\n";
+    {
+        std::ofstream out(settingsPath, std::ios::binary | std::ios::trunc);
+        out.write(corruptBytes.data(), static_cast<std::streamsize>(corruptBytes.size()));
+    }
+
+    auto readBytes = [](const Path& p) -> std::string {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct EnvRestore {
+        Path cleanupDir;
+        ~EnvRestore() {
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr);
+            std::error_code e;
+            std::filesystem::remove_all(cleanupDir, e);
+        }
+    } guard{dir};
+
+    Settings server;
+    server.name = L"LyricIsland.Settings.test.cpp.statec";
+    server.data = dir.wstring();
+    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "state c host window");
+
+    {
+        Model model(server, host);
+
+        // 1. State C: wechatWarningConfirm and weatherSetCity must reject with preservation error
+        Object resp;
+        bool rejectedWechat = false;
+        try { model.dispatch(L"wechatWarningConfirm", Object{}, resp); }
+        catch (const wchar_t*) { rejectedWechat = true; }
+        expect(rejectedWechat, "state c wechatWarningConfirm rejected");
+
+        Object cityVal;
+        cityVal.SetNamedValue(L"city", str(L"Shanghai"));
+        bool rejectedCity = false;
+        try { model.dispatch(L"weatherSetCity", cityVal, resp); }
+        catch (const wchar_t*) { rejectedCity = true; }
+        expect(rejectedCity, "state c weatherSetCity rejected");
+
+        // 2. State C: gesturePractice and weatherRefresh stay in-memory without touching disk
+        model.dispatch(L"gesturePractice", Object{}, resp);
+        model.dispatch(L"weatherRefresh", cityVal, resp);
+
+        // 3. State C: all 5 dock/drag input handlers must not overwrite settings.json
+        server.send(L"sideDockSnap", L"Right", 0.35);
+        server.send(L"taskbarSnap", L"", 25.0);
+        server.send(L"sideDockDetach", L"", 0.0);
+        server.send(L"sideDockToTop", L"", 0.42);
+        server.send(L"topEdgeMoveX", L"", 0.61);
+        server.send(L"sideDockMoveY", L"", 0.55);
+        model.input();
+
+        expect(readBytes(settingsPath) == corruptBytes, "state c corrupted settings.json preserved byte-for-byte");
+
+        // 4. State B + UTF-8 BOM + malformed Motion.Spring + non-string media entries -> reloadSettings recovers
+        const std::string stateB =
+            "\xEF\xBB\xBF{"
+            "\"sideDock\":{\"edge\":\"Right\"},"
+            "\"taskbar\":{\"noLyricDisplay\":{\"customText\":\"LegacyLyric\"}},"
+            "\"ReminderPlugins\":{\"hydration\":{\"enabled\":true}},"
+            "\"AiSessionMonitor\":{\"enabled\":true},"
+            "\"Motion\":{\"Radius\":22,\"Spring\":\"bad-spring\"},"
+            "\"SelectedSources\":[\"Netease\",123,null,\"Spotify\"],"
+            "\"IgnoredSources\":[true,\"Browser\"],"
+            "\"LocalFolders\":[42,\"C:\\\\Lyrics\"]"
+            "}";
+        {
+            std::ofstream out(settingsPath, std::ios::binary | std::ios::trunc);
+            out.write(stateB.data(), static_cast<std::streamsize>(stateB.size()));
+        }
+        Object reloadResp;
+        model.dispatch(L"reloadSettings", nil(), reloadResp);
+        expect(reloadResp.GetNamedBoolean(L"success", false), "state b reloadSettings succeeds with BOM and malformed subfields");
+
+        Object snap;
+        model.snapshot(snap);
+        auto cfg = snap.GetNamedObject(L"settings");
+        expect(field(cfg.GetNamedObject(L"sideDock"), L"edge") == L"Right", "state b sideDock.edge preserved");
+        expect(cfg.GetNamedObject(L"sideDock").GetNamedNumber(L"yRatio") == 0.45, "state b sideDock.yRatio default filled");
+        expect(field(cfg.GetNamedObject(L"taskbar").GetNamedObject(L"noLyricDisplay"), L"customText") == L"LegacyLyric", "state b taskbar.noLyricDisplay.customText preserved");
+        expect(cfg.GetNamedObject(L"Motion").GetNamedObject(L"Spring").GetNamedNumber(L"Stiffness") == 380.0, "state b Motion.Spring recovered");
+
+        // 5. After recovery, saving resumes normally
+        Object practiceResp;
+        model.dispatch(L"gesturePractice", Object{}, practiceResp);
+        expect(readBytes(settingsPath) != stateB, "recovered settings.json persists updates normally");
+    }
+
+    DestroyWindow(host);
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -819,6 +925,7 @@ int main() {
         checkTracking();
         checkNotifications();
         checkMotion();
+        checkSettingsGuardAndMigration();
     } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
       catch (const winrt::hresult_error& error) { std::fprintf(stderr,"%s\n",winrt::to_string(error.message()).c_str()); return 1; }
       catch (const wchar_t* error) { std::fwprintf(stderr,L"%ls\n",error); return 1; }

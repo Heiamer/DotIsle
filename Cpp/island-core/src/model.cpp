@@ -1,5 +1,6 @@
 #include "model.h"
 #include "config_backup.h"
+#include "settings_merge.h"
 #include <shellapi.h>
 #include "renderer.h"
 #include "media.h"
@@ -101,27 +102,60 @@ static Array mediaList(View key,const Array& input) {
 }
 
 static void migrateMedia(const Object& config) {
-    if (config.HasKey(L"AllowedSources")) {
-        auto allowed = config.GetNamedArray(L"AllowedSources");
+    if (auto allowedVal = config.TryLookup(L"AllowedSources"); allowedVal && allowedVal.ValueType()==JsonValueType::Array) {
+        auto allowed = allowedVal.GetArray();
         Array ignored;
         for (auto id : {L"Netease",L"QQMusic",L"Kugou",L"Kuwo",L"Spotify",L"Foobar2000",L"MusicBee",L"AIMP",L"Browser"}) {
             bool found = false;
-            for (auto player : allowed) if (!_wcsicmp(player.GetString().c_str(),id)) { found = true; break; }
+            for (auto player : allowed) {
+                if (player && player.ValueType()==JsonValueType::String && !_wcsicmp(player.GetString().c_str(),id)) {
+                    found = true;
+                    break;
+                }
+            }
             if (!found) ignored.Append(str(id));
         }
         config.SetNamedValue(L"IgnoredSources",ignored);
         config.Remove(L"AllowedSources");
         config.SetNamedValue(L"PlayerFilterVersion",num(2));
     }
-    for (auto key : {L"SelectedSources",L"IgnoredSources",L"LocalFolders"})
-        config.SetNamedValue(key,mediaList(key,config.GetNamedArray(key)));
+    for (auto key : {L"SelectedSources",L"IgnoredSources",L"LocalFolders"}) {
+        auto rawVal = config.TryLookup(key);
+        Array sanitized;
+        if (rawVal && rawVal.ValueType()==JsonValueType::Array) {
+            const bool folders = View(key)==L"LocalFolders";
+            const size_t limit = folders ? 32767 : View(key)==L"SelectedSources" ? 64 : 256;
+            for (auto entry : rawVal.GetArray()) {
+                if (sanitized.Size() >= 32) break;
+                if (!entry || entry.ValueType()!=JsonValueType::String) continue;
+                try {
+                    auto item = clean(Text(entry.GetString()), limit);
+                    if (item.empty() || item.size()>limit) continue;
+                    if (folders) {
+                        Path path(item);
+                        if (!(path.is_absolute() && path.root_name().native().size()==2 && item[1]==L':' && item.find(L':',2)==Text::npos)) continue;
+                    }
+                    bool seen = false;
+                    for (auto existing : sanitized) {
+                        if (!_wcsicmp(existing.GetString().c_str(), item.c_str())) { seen = true; break; }
+                    }
+                    if (!seen) sanitized.Append(str(item));
+                } catch (...) { continue; }
+            }
+        }
+        config.SetNamedValue(key, sanitized);
+    }
 }
 
 static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
     auto policy = std::make_shared<MediaPolicy>();
-    policy->browser = config.GetNamedBoolean(L"BrowserMediaEnabled");
+    auto readBool = [&](View key, bool fallback) {
+        auto v = config.TryLookup(key);
+        return (v && v.ValueType()==JsonValueType::Boolean) ? v.GetBoolean() : fallback;
+    };
+    policy->browser = readBool(L"BrowserMediaEnabled", false);
     policy->selectedOnly = field(config,L"PlayerResponseMode")==L"Selected";
-    policy->onlineLyrics = config.GetNamedBoolean(L"OnlineSongInfo",true);
+    policy->onlineLyrics = readBool(L"OnlineSongInfo", true);
     {
         auto rawPort = field(config, L"NeteaseCdpPort", L"9223");
         int parsedPort = 9223;
@@ -138,9 +172,18 @@ static std::shared_ptr<const MediaPolicy> policyOf(const Object& config) {
             ? static_cast<uint16_t>(parsedPort)
             : uint16_t{9223};
     }
-    for (auto entry : config.GetNamedArray(L"SelectedSources")) policy->selected.emplace_back(entry.GetString());
-    for (auto entry : config.GetNamedArray(L"IgnoredSources")) policy->ignored.emplace_back(entry.GetString());
-    for (auto entry : config.GetNamedArray(L"LocalFolders")) policy->folders.emplace_back(entry.GetString());
+    auto copyStrings = [&](View key, std::vector<Text>& out) {
+        auto v = config.TryLookup(key);
+        if (!v || v.ValueType()!=JsonValueType::Array) return;
+        for (auto entry : v.GetArray()) {
+            if (entry && entry.ValueType()==JsonValueType::String) {
+                out.emplace_back(entry.GetString());
+            }
+        }
+    };
+    copyStrings(L"SelectedSources", policy->selected);
+    copyStrings(L"IgnoredSources", policy->ignored);
+    copyStrings(L"LocalFolders", policy->folders);
     return policy;
 }
 
@@ -377,71 +420,44 @@ static bool presentPluginCard(const plugin_cards::Registry& registry, View compo
 }
 
 static Object defaults() {
-    auto result = Object::Parse(LR"({
-        "Language":"zh-CN",
-        "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
-        "ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
-        "AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
-        "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
-        "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
-        "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
-        "MultiMonitor":{"enabled":false,"routingMode":"Mirror","perMonitorFullscreenHide":true,"enabledDisplays":[]},
-        "PluginCards":{"enabled":true,"directory":"","maxCards":8,"refreshIntervalMs":2000},
-        "dockMode":"Top","dragToSideDock":true,
-        "sideDock":{"edge":"Left","yRatio":0.45,"expandTrigger":"Click","coverProgressStyle":"Stroke","englishRotate90":true},
-        "taskbar":{"autoAvoidIcons":true,"alignMode":"Auto","positionPct":0,"expandTrigger":"Click","showPlayerBadge":true,"coverProgressStyle":"Stroke","noLyricDisplay":{"searching":"Title","instrumental":"Title","notFound":"Title","customText":"","hideSearchingHint":false}},
-        "idleFallback":{"mode":"FallbackChain","pauseGraceSeconds":15,"sessionDebounceMs":1800,"aiFailureTolerance":2,"allowWheelSwitch":true},
-        "TaskbarModeEnabled":false,"TaskbarAlwaysShow":true,"TaskbarStyle":"Transparent","TaskbarDockAlign":"Auto","TaskbarPosition":0,"TaskbarWidth":340,
-        "HiddenDisplay":"Strip","EdgeHoverRevealEnabled":false,"CapsuleCornerRadius":21,"AutoStart":false,
-        "MusicClickOpenApp":false,"TranslationButton":true,"TimerMonoDigits":true,"NotificationClickOpenApp":true,
-        "IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
-        "ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
-        "IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
-        "CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":true,"ExpandedCoverOverlay":false,
-        "ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
-        "AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
-        "MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,
-        "MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
-        "StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
-        "AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
-        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
-        "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
-        "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
-        "AiQuotaSources":[],
-        "CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
-        "CalendarSources":[],
-        "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
-        "DesktopWidgets":[],
-        "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
-        "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
-        "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
-        "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
-        "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
-        "Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
-        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
-        "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
-        "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
-        "QuickReminderHotkey":"",
-        "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
-        "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
-        "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
-        "NotificationsEnabled":true,"PauseNotifications":false,"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
-        "HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,
-        "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
-        "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
-        "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
-        "FileShelfEnabled":true,"FileShelfMaxItems":24,
-        "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
-        "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
-        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
-        "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
-        "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
-        {"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
-        {"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}]
-    })");
+    auto result = Object::Parse(winrt::to_hstring(settings_merge::canonicalCoreDefaultsJson()));
     result.SetNamedValue(L"MusicCustomLayout",defaultLayout());
     Sounds::defaults(result);
     return result;
+}
+
+static void loadNormalizedSettingsFromFile(const Path& file, Object& outConfig) {
+    auto rawWide = readJson(file);
+    auto rawUtf8 = winrt::to_string(rawWide);
+    backup::JsonValue storedJson;
+    require(backup::parseJsonStrict(rawUtf8, storedJson) && storedJson.isObject(),
+            L"settings.json 格式无效");
+    auto normalizedJson = settings_merge::normalizeSettingsJsonValue(storedJson, false);
+    auto next = Object::Parse(winrt::to_hstring(backup::serializeCanonicalJson(normalizedJson)));
+
+    Object soundDefaults;
+    Sounds::defaults(soundDefaults);
+    for (auto pair : soundDefaults) {
+        auto existing = next.TryLookup(pair.Key());
+        if (!existing || existing.ValueType() != pair.Value().ValueType()) {
+            next.SetNamedValue(pair.Key(), pair.Value());
+        }
+    }
+    auto stored = Object::Parse(rawWide);
+    try { Sounds::migrate(next, stored); } catch (...) {}
+    try { migrateMedia(next); } catch (...) {}
+    try { validateLayout(next.GetNamedObject(L"MusicCustomLayout")); }
+    catch (...) { next.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
+    // 5.6.2 升级兼容：若旧 settings.json 缺少 ImAggregator，自动结合旧 *MessageHintsEnabled 布尔键补全默认值
+    if (!storedJson.asObject().contains("ImAggregator")) {
+        next.Remove(L"ImAggregator");
+    }
+    next.SetNamedValue(L"ImAggregator", imConfigToJson(imConfigFromSettings(next)));
+    auto mmRaw = next.TryLookup(L"MultiMonitor");
+    next.SetNamedValue(L"MultiMonitor", normalizeMultiMonitorJson(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{}));
+    auto pcRaw = next.TryLookup(L"PluginCards");
+    next.SetNamedValue(L"PluginCards", normalizePluginCardsJson(pcRaw && pcRaw.ValueType() == JsonValueType::Object ? pcRaw.GetObject() : Object{}, false));
+    outConfig = next;
 }
 
 static std::string wideToUtf8Model(std::wstring_view w) {
@@ -805,59 +821,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         try {
             auto file = directory/L"settings.json";
             if (std::filesystem::exists(file)) {
-                auto stored = Object::Parse(readJson(file));
-                for (auto pair : stored) {
-                    if (pair.Value().ValueType()==JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource")) continue;
-                    if (pair.Key()==L"IslandModuleOrder") {
-                        try {
-                            if (pair.Value().ValueType()!=JsonValueType::Null) validateOrder(pair.Value().GetArray());
-                        } catch (...) { continue; }
-                    } else if (pair.Key()==L"CapsuleCornerRadius" && pair.Value().ValueType()==JsonValueType::Null) {
-                        continue;
-                    } else if (config.HasKey(pair.Key()) && config.Lookup(pair.Key()).ValueType()!=pair.Value().ValueType()) {
-                        // 逐字段容错：类型不匹配时回退默认值，不锁死合法 JSON 文件
-                        continue;
-                    }
-                    config.SetNamedValue(pair.Key(),pair.Value());
-                }
-                try { Sounds::migrate(config,stored); } catch (...) {}
-                try { migrateMedia(config); } catch (...) {}
-                auto motion = config.GetNamedObject(L"Motion", defaults().GetNamedObject(L"Motion"));
-                try { config.SetNamedValue(L"TransportTheme",str(transportTheme(field(config,L"TransportTheme")))); }
-                catch (...) { config.SetNamedValue(L"TransportTheme",str(L"Layered")); }
-                if (auto style = field(config,L"TaskbarStyle"); style!=L"Transparent" && style!=L"Pill") config.SetNamedValue(L"TaskbarStyle",str(L"Transparent"));
-                if (auto align = field(config,L"TaskbarDockAlign"); align!=L"Free" && align!=L"Auto" && align!=L"Left" && align!=L"Right") config.SetNamedValue(L"TaskbarDockAlign",str(L"Free"));
-                if (auto hidden = field(config,L"HiddenDisplay"); hidden!=L"None" && hidden!=L"Strip" && hidden!=L"Mini") config.SetNamedValue(L"HiddenDisplay",str(L"None"));
-                config.SetNamedValue(L"TaskbarPosition",num(std::clamp(config.GetNamedNumber(L"TaskbarPosition",18.),0.,100.)));
-                config.SetNamedValue(L"TaskbarWidth",num(std::clamp(config.GetNamedNumber(L"TaskbarWidth",340.),220.,640.)));
-                double capRadius = config.GetNamedNumber(L"CapsuleCornerRadius",21.);
-                config.SetNamedValue(L"CapsuleCornerRadius",num(capRadius <= 0 ? 21. : std::clamp(capRadius,8.,32.)));
-                auto clampNumKey = [&](std::wstring_view k, double def, auto fn) {
-                    auto v = config.TryLookup(k);
-                    double raw = (v && v.ValueType() == JsonValueType::Number && std::isfinite(v.GetNumber())) ? v.GetNumber() : def;
-                    config.SetNamedValue(k, num(static_cast<double>(fn(raw))));
-                };
-                clampNumKey(L"FileShelfMaxItems", 24.0, FileShelf::clampMaxItems);
-                clampNumKey(L"ClipboardMaxItems", 50.0, ClipboardHistory::clampMaxItems);
-                clampNumKey(L"ClipboardMaxItemBytes", 65536.0, ClipboardHistory::clampMaxItemBytes);
-                clampNumKey(L"NotificationInboxMaxItems", 80.0, NotificationInbox::clampMaxItems);
-                try { validateLayout(config.GetNamedObject(L"MusicCustomLayout")); }
-                catch (...) { config.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
-                try { curveOf(motion.TryLookup(L"Curve")); }
-                catch (...) { motion.SetNamedValue(L"Curve", nil()); }
-                auto spring = motion.GetNamedObject(L"Spring",Object{});
-                for (auto key : {L"Radius",L"Duration",L"CollapseDuration"}) if (motion.HasKey(key)) { try { motion.GetNamedNumber(key); } catch (...) { motion.Remove(key); } }
-                for (auto key : {L"Stiffness",L"Damping",L"Mass"}) if (spring.HasKey(key)) { try { spring.GetNamedNumber(key); } catch (...) { spring.Remove(key); } }
-                // 5.6.2 升级兼容：若旧 settings.json 缺少 ImAggregator，自动结合旧 *MessageHintsEnabled 布尔键补全默认值
-                if (!stored.HasKey(L"ImAggregator")) {
-                    config.Remove(L"ImAggregator");
-                }
-                auto migratedIm = imConfigFromSettings(config);
-                config.SetNamedValue(L"ImAggregator", imConfigToJson(migratedIm));
-                auto mmRaw = config.TryLookup(L"MultiMonitor");
-                config.SetNamedValue(L"MultiMonitor", normalizeMultiMonitorJson(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{}));
-                auto pcRaw = config.TryLookup(L"PluginCards");
-                config.SetNamedValue(L"PluginCards", normalizePluginCardsJson(pcRaw && pcRaw.ValueType() == JsonValueType::Object ? pcRaw.GetObject() : Object{}, false));
+                loadNormalizedSettingsFromFile(file, config);
             }
         } catch (...) {
             invalidSettings = true;
@@ -926,8 +890,8 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     }
     metrics.sample(GetTickCount64(),desktopGpu,desktopNet,desktopDisk);
     publish();
-    // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程
-    if (server.media && !testPipe() && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
+    // 首次使用未完成新手实操教程时（仅以本应用 Data\settings.json 为准，数据丢失或重装后自动重弹），自动进入新手教程；损坏配置只读态（State C）下禁止自动弹出
+    if (server.media && !testPipe() && !invalidSettings && !config.GetNamedBoolean(L"GesturePracticeSeen", false)) {
         try {
             Object target;
             target.SetNamedValue(L"page", str(L"gestureTutorial"));
@@ -968,6 +932,12 @@ void Model::markStateChanged() {
     if (server.wake.value) SetEvent(server.wake.value);
 }
 
+bool Model::saveSettings(const Object& next) const {
+    if (!settings_merge::canPersistSettings(invalidSettings, !directory.empty())) return false;
+    saveJson(directory/L"settings.json", next);
+    return true;
+}
+
 bool Model::reloadSettings(Text* outError) {
     Object next = defaults();
     auto safeNum = [](const Object& obj, std::wstring_view key, double fallback) {
@@ -982,52 +952,7 @@ bool Model::reloadSettings(Text* outError) {
             auto file = directory / L"settings.json";
             std::error_code ec;
             if (std::filesystem::exists(file, ec) && !ec) {
-                auto stored = Object::Parse(readJson(file));
-                for (auto pair : stored) {
-                    if (pair.Value().ValueType()==JsonValueType::Null && View(pair.Key()).ends_with(L"SoundSource")) continue;
-                    if (pair.Key()==L"IslandModuleOrder") {
-                        try {
-                            if (pair.Value().ValueType()!=JsonValueType::Null) validateOrder(pair.Value().GetArray());
-                        } catch (...) { continue; }
-                    } else if (pair.Key()==L"CapsuleCornerRadius" && pair.Value().ValueType()==JsonValueType::Null) {
-                        continue;
-                    } else if (next.HasKey(pair.Key()) && next.Lookup(pair.Key()).ValueType()!=pair.Value().ValueType()) {
-                        continue;
-                    }
-                    next.SetNamedValue(pair.Key(), pair.Value());
-                }
-                try { Sounds::migrate(next, stored); } catch (...) {}
-                try { migrateMedia(next); } catch (...) {}
-                auto motionVal = next.TryLookup(L"Motion");
-                auto motion = (motionVal && motionVal.ValueType() == JsonValueType::Object)
-                    ? motionVal.GetObject()
-                    : defaults().GetNamedObject(L"Motion");
-                try { next.SetNamedValue(L"TransportTheme", str(transportTheme(field(next, L"TransportTheme")))); }
-                catch (...) { next.SetNamedValue(L"TransportTheme", str(L"Layered")); }
-                if (auto style = field(next, L"TaskbarStyle"); style!=L"Transparent" && style!=L"Pill") next.SetNamedValue(L"TaskbarStyle", str(L"Transparent"));
-                if (auto align = field(next, L"TaskbarDockAlign"); align!=L"Free" && align!=L"Auto" && align!=L"Left" && align!=L"Right") next.SetNamedValue(L"TaskbarDockAlign", str(L"Auto"));
-                if (auto hidden = field(next, L"HiddenDisplay"); hidden!=L"None" && hidden!=L"Strip" && hidden!=L"Mini") next.SetNamedValue(L"HiddenDisplay", str(L"Strip"));
-                next.SetNamedValue(L"TaskbarPosition", num(std::clamp(safeNum(next, L"TaskbarPosition", 0.), 0., 100.)));
-                next.SetNamedValue(L"TaskbarWidth", num(std::clamp(safeNum(next, L"TaskbarWidth", 340.), 220., 640.)));
-                double capRadius = safeNum(next, L"CapsuleCornerRadius", 21.);
-                next.SetNamedValue(L"CapsuleCornerRadius", num(capRadius <= 0 ? 21. : std::clamp(capRadius, 8., 32.)));
-                try { validateLayout(next.GetNamedObject(L"MusicCustomLayout")); }
-                catch (...) { next.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
-                try { curveOf(motion.TryLookup(L"Curve")); }
-                catch (...) { motion.SetNamedValue(L"Curve", nil()); }
-                auto springVal = motion.TryLookup(L"Spring");
-                auto spring = (springVal && springVal.ValueType() == JsonValueType::Object) ? springVal.GetObject() : Object{};
-                for (auto key : {L"Radius",L"Duration",L"CollapseDuration"}) if (motion.HasKey(key)) { try { motion.GetNamedNumber(key); } catch (...) { motion.Remove(key); } }
-                for (auto key : {L"Stiffness",L"Damping",L"Mass"}) if (spring.HasKey(key)) { try { spring.GetNamedNumber(key); } catch (...) { spring.Remove(key); } }
-                // 5.6.4 全量子系统配置归一化
-                if (!stored.HasKey(L"ImAggregator")) {
-                    next.Remove(L"ImAggregator");
-                }
-                next.SetNamedValue(L"ImAggregator", imConfigToJson(imConfigFromSettings(next)));
-                auto mmRaw = next.TryLookup(L"MultiMonitor");
-                next.SetNamedValue(L"MultiMonitor", normalizeMultiMonitorJson(mmRaw && mmRaw.ValueType() == JsonValueType::Object ? mmRaw.GetObject() : Object{}));
-                auto pcRaw = next.TryLookup(L"PluginCards");
-                next.SetNamedValue(L"PluginCards", normalizePluginCardsJson(pcRaw && pcRaw.ValueType() == JsonValueType::Object ? pcRaw.GetObject() : Object{}, false));
+                loadNormalizedSettingsFromFile(file, next);
             }
         } catch (...) {
             invalidSettings = true;
@@ -1112,7 +1037,7 @@ void Model::rememberPosition() {
         next.SetNamedValue(L"Display",str(screen.id));
         next.SetNamedValue(L"CenterX",num(std::clamp(horizontal,0.05,0.95)));
         next.SetNamedValue(L"TopFraction",num(std::clamp(upper,0.,0.95)));
-        if (!directory.empty()) saveJson(directory/L"settings.json",next);
+        saveSettings(next);
         config = next;
         centerSettings = nullptr;
         publish();
@@ -1130,7 +1055,7 @@ bool Model::configure(View command,const Object& value) {
         next.SetNamedValue(L"QuickReminderHotkey",str(shortcut.label));
         bool bound = binding.active();
         if (server.media && !testPipe()) binding.change(std::move(shortcut));
-        try { if (!directory.empty()) saveJson(directory/L"settings.json",next); }
+        try { saveSettings(next); }
         catch (...) {
             binding.change(bound ? Shortcut::parse(field(config,L"QuickReminderHotkey")) : Shortcut{});
             throw;
@@ -1139,7 +1064,7 @@ bool Model::configure(View command,const Object& value) {
         return false;
     }
     if (Sounds::change(next,command,value)) {
-        if (!directory.empty()) saveJson(directory/L"settings.json",next);
+        saveSettings(next);
         sounds.poll(false);
         config = next;
         return false;
@@ -1347,7 +1272,7 @@ bool Model::configure(View command,const Object& value) {
         next.GetNamedBoolean(L"AppUsageRemindersEnabled")!=config.GetNamedBoolean(L"AppUsageRemindersEnabled") ||
         next.GetNamedBoolean(L"PauseNotifications")!=config.GetNamedBoolean(L"PauseNotifications");
     if (resetRules) automation.flush();
-    if (!directory.empty()) saveJson(directory/L"settings.json",next);
+    saveSettings(next);
     if (noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")!=field(next,L"SystemStateHintPlacement")) noticeUntil = 0;
     auto setting = field(value,L"key");
     if ((setting.starts_with(L"Notification") && !setting.starts_with(L"NotificationHistory") && !setting.starts_with(L"NotificationInbox")) || next.GetNamedBoolean(L"NotificationsEnabled")!=config.GetNamedBoolean(L"NotificationsEnabled") ||
@@ -2780,7 +2705,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 auto next = Object::Parse(config.Stringify());
                 next.SetNamedValue(L"GesturePracticeSeen", flag(true));
                 next.SetNamedValue(L"GestureTutorialSeen", flag(true));
-                if (!directory.empty()) saveJson(directory/L"settings.json", next);
+                saveSettings(next);
                 config = next;
                 centerSettings = nullptr;
             }
@@ -3021,7 +2946,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         next.SetNamedValue(L"WeComMessageHintsEnabled", flag(cfg.wecom));
         next.SetNamedValue(L"FeishuMessageHintsEnabled", flag(cfg.feishu));
         next.SetNamedValue(L"DingTalkMessageHintsEnabled", flag(cfg.dingtalk));
-        if (!directory.empty()) saveJson(directory/L"settings.json", next);
+        saveSettings(next);
         config = next;
         centerSettings = nullptr;
         imAggregator.configure(cfg);
@@ -3132,7 +3057,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else {
             throw L"扩展不存在";
         }
-        if (!directory.empty()) saveJson(directory/L"settings.json",next);
+        saveSettings(next);
         config = next;
         centerSettings = nullptr;
         if (extId==L"quota" && !testPipe()) {
@@ -3175,7 +3100,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         if (value.HasKey(L"servingMl")) item.SetNamedValue(L"servingMl",num(std::clamp(value.GetNamedNumber(L"servingMl"),50.,2000.)));
         rp.SetNamedValue(extId,item);
         next.SetNamedValue(L"ReminderPlugins",rp);
-        if (!directory.empty()) saveJson(directory/L"settings.json",next);
+        saveSettings(next);
         config = next;
         centerSettings = nullptr;
         response.SetNamedValue(L"reminderPlugins",rp);
@@ -3191,7 +3116,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         saved.SetNamedValue(L"WaterDate",str(tasks.today));
         saved.SetNamedValue(L"WaterMl",num(hydrationDrankMl + serving));
         require(!invalidSettings,L"设置文件异常");
-        if (!directory.empty()) saveJson(directory/L"settings.json",saved);
+        saveSettings(saved);
         config = saved;
         centerSettings = nullptr;
         hydrationDrankMl += serving;
@@ -3211,7 +3136,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 merged.SetNamedValue(kv.Key(), kv.Value());
             }
             next.SetNamedValue(L"AiQuotaMonitor",merged);
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             if (!testPipe()) {
@@ -3242,7 +3167,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             if (auto ag = field(value,L"agent"); !ag.empty()) prof.SetNamedValue(L"agent",str(ag));
             updated.Append(prof);
             next.SetNamedValue(L"AiQuotaSources",updated);
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             if (!testPipe()) {
@@ -3260,7 +3185,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 if (item.ValueType()==JsonValueType::Object && field(item.GetObject(),L"id")!=id) updated.Append(item);
             }
             next.SetNamedValue(L"AiQuotaSources",updated);
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             quotaMonitor.removeSource(id, directory);
@@ -3282,7 +3207,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 updated.Append(o);
             }
             next.SetNamedValue(L"AiQuotaSources",updated);
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             replyMsg = L"余额检测方式已保存";
@@ -3334,7 +3259,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 }
             }
             next.SetNamedValue(L"AiSessionMonitor",merged);
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             const auto prevAiCfg = aiSessions.config();
@@ -3414,7 +3339,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             merged.SetNamedValue(L"refreshMinutes", num(cur.refreshMinutes));
             merged.SetNamedValue(L"leadMinutes", num(cur.leadMinutes));
             next.SetNamedValue(L"CalendarSync", merged);
-            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             if (!testPipe()) {
@@ -3485,7 +3410,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             entry.SetNamedValue(L"enabled", flag(srcEnabled));
             updated.Append(entry);
             next.SetNamedValue(L"CalendarSources", updated);
-            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             if (!testPipe() || *kindOpt == calendar::SourceKind::LocalFile) {
@@ -3511,7 +3436,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
                 }
             }
             next.SetNamedValue(L"CalendarSources", updated);
-            if (!directory.empty()) saveJson(directory/L"settings.json", next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             calendarSync.removeSource(wideToUtf8Model(idW), directory);
@@ -3623,7 +3548,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             }
         }
         next.SetNamedValue(key,list);
-        if (!directory.empty()) saveJson(directory/L"settings.json",next);
+        saveSettings(next);
         config = next;
         refreshWidgetSources();
         centerSettings = nullptr;
@@ -3632,17 +3557,18 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"message",str(L"请使用 --remote-debugging-port=9223 启动网易云音乐以启用精确进度同步"));
     } else if (command==L"wechatWarningConfirm" || command==L"wechatWarningCancel" || command==L"wechatWarningOpen") {
         if (command==L"wechatWarningConfirm") {
+            require(!invalidSettings,L"设置文件异常，原文件已保留");
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeChatTaskbarWarningAccepted",flag(true));
             next.SetNamedValue(L"WeChatMessageHintsEnabled",flag(true));
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
         }
     } else if (command==L"gesturePractice") {
         auto next = Object::Parse(config.Stringify());
         next.SetNamedValue(L"GesturePracticeSeen",flag(true));
-        if (!directory.empty()) saveJson(directory/L"settings.json",next);
+        saveSettings(next);
         config = next;
         centerSettings = nullptr;
     } else if (command==L"updateChannel" || command==L"updateSource" || command==L"updateCheck" ||
@@ -3655,7 +3581,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             require(ch==L"stable" || ch==L"beta",L"无效更新渠道");
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"UpdateChannel",str(ch));
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             response.SetNamedValue(L"updateChannel",str(ch));
@@ -3666,7 +3592,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             require(src==L"gitcode" || src==L"gitee" || src==L"github",L"无效更新源");
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"UpdateSource",str(src));
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
             response.SetNamedValue(L"updateSource",str(src));
@@ -3702,6 +3628,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
     } else if (command==L"weatherSetCity" || command==L"weatherLocate" || command==L"weatherRefresh") {
         auto city = clean(field(value,L"city"),100);
         if (command==L"weatherSetCity") {
+            require(!invalidSettings,L"设置文件异常，原文件已保留");
             require(!city.empty(),L"请输入城市名称");
             bool hasDigit = false, hasCjk = false, hasLetter = false;
             for (wchar_t ch : city) {
@@ -3712,13 +3639,13 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             require(!hasDigit && (hasCjk || hasLetter) && city.size() <= 32, L"请输入有效的城市名称（不能包含数字或乱码）");
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeatherCity",str(city));
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
         } else if (!city.empty()) {
             auto next = Object::Parse(config.Stringify());
             next.SetNamedValue(L"WeatherCity",str(city));
-            if (!directory.empty()) saveJson(directory/L"settings.json",next);
+            saveSettings(next);
             config = next;
             centerSettings = nullptr;
         }
@@ -3741,7 +3668,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         // 常驻模式与 IslandKeepVisibleEnabled 强联动，彻底杜绝顶部/侧边判定分裂
         const bool keepOn = field(poClone, L"mode", L"active_only") != L"active_only";
         next.SetNamedValue(L"IslandKeepVisibleEnabled", flag(keepOn));
-        if (!directory.empty()) saveJson(directory/L"settings.json", next);
+        saveSettings(next);
         config = next;
         centerSettings = nullptr;
         response.SetNamedValue(L"message", str(L"常驻模式配置已保存"));
@@ -3833,7 +3760,7 @@ void Model::input() {
                 config.SetNamedValue(L"dockMode", str(L"Side"));
                 config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
                 config.SetNamedValue(L"Floating", flag(false));
-                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                saveSettings(config);
                 publish(true);
             }
             else if (event.command==L"taskbarSnap") {
@@ -3847,7 +3774,7 @@ void Model::input() {
                     tb.SetNamedValue(L"positionPct", num(pct));
                     config.SetNamedValue(L"taskbar", tb);
                 }
-                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                saveSettings(config);
                 publish(true);
             }
             else if (event.command==L"sideDockDetach" || event.command==L"sideDockToTop") {
@@ -3856,13 +3783,13 @@ void Model::input() {
                 if (event.command==L"sideDockToTop" && event.revision >= 0.05 && event.revision <= 0.95) {
                     config.SetNamedValue(L"CenterX", num(event.revision));
                 }
-                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                saveSettings(config);
                 publish(true);
             }
             else if (event.command==L"topEdgeMoveX") {
                 if (event.revision >= 0.05 && event.revision <= 0.95) {
                     config.SetNamedValue(L"CenterX", num(event.revision));
-                    if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                    saveSettings(config);
                     publish(false);
                 }
             }
@@ -3870,7 +3797,7 @@ void Model::input() {
                 auto sd = config.GetNamedObject(L"sideDock", Object{});
                 sd.SetNamedValue(L"yRatio", num(std::clamp(event.revision, 0.0, 1.0)));
                 config.SetNamedValue(L"sideDock", sd);
-                if (!directory.empty()) saveJson(directory/L"settings.json", config);
+                saveSettings(config);
                 publish(false);
             }
             else if (event.command==L"activateApp") {

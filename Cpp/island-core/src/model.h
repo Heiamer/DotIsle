@@ -119,6 +119,7 @@ private:
     void publish(bool animate = false);
     void markStateChanged();
     bool reloadSettings(Text* outError = nullptr);
+    bool saveSettings(const Object& next) const;
     void refreshDisplays();
     void rememberPosition();
     bool configure(View command,const Object& value);
