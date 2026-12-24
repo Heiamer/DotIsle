@@ -856,7 +856,10 @@ static void checkSettingsGuardAndMigration() {
         expect(rejectedCity, "state c weatherSetCity rejected");
 
         // 2. State C: gesturePractice and weatherRefresh stay in-memory without touching disk
-        model.dispatch(L"gesturePractice", Object{}, resp);
+        Object practiceSkip;
+        practiceSkip.SetNamedValue(L"id", str(L"test-statec"));
+        practiceSkip.SetNamedValue(L"action", str(L"skip"));
+        model.dispatch(L"gesturePractice", practiceSkip, resp);
         model.dispatch(L"weatherRefresh", cityVal, resp);
 
         // 3. State C: all 5 dock/drag input handlers must not overwrite settings.json
@@ -888,7 +891,7 @@ static void checkSettingsGuardAndMigration() {
         }
         Object reloadResp;
         model.dispatch(L"reloadSettings", nil(), reloadResp);
-        expect(reloadResp.GetNamedBoolean(L"success", false), "state b reloadSettings succeeds with BOM and malformed subfields");
+        expect(reloadResp.GetNamedBoolean(L"reloaded", false), "state b reloadSettings succeeds with BOM and malformed subfields");
 
         Object snap;
         model.snapshot(snap);
@@ -900,8 +903,11 @@ static void checkSettingsGuardAndMigration() {
 
         // 5. After recovery, saving resumes normally
         Object practiceResp;
-        model.dispatch(L"gesturePractice", Object{}, practiceResp);
+        model.dispatch(L"gesturePractice", practiceSkip, practiceResp);
         expect(readBytes(settingsPath) != stateB, "recovered settings.json persists updates normally");
+        Object snapAfter;
+        model.snapshot(snapAfter);
+        expect(snapAfter.GetNamedObject(L"settings").GetNamedBoolean(L"GesturePracticeSeen", false), "recovered gesturePractice skip updates GesturePracticeSeen");
     }
 
     DestroyWindow(host);
