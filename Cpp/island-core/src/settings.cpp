@@ -88,7 +88,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
             }
             opts.includeClipboardImages = opts.includeClipboard;
             if (auto ici = obj.TryLookup(L"includeClipboardImages"); ici && ici.ValueType() == JsonValueType::Boolean) {
-                opts.includeClipboardImages = ici.GetBoolean();
+                opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
             }
         }
         auto exp = backup::exportConfigBackupWithOptions(fs::path(server.data), dest, nullptr, opts);

@@ -994,10 +994,14 @@ bool Model::reloadSettings(Text* outError) {
             return (v && v.ValueType() == JsonValueType::Boolean) ? v.GetBoolean() : def;
         };
         fileShelf.setMaxItems(FileShelf::clampMaxItems(safeNum(config, L"FileShelfMaxItems", 24.)));
-        clipboardHistory.configure(
-            ClipboardHistory::clampMaxItems(safeNum(config, L"ClipboardMaxItems", 50.)),
-            ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.)),
-            safeB(L"ClipboardExcludeSensitive", true));
+        const unsigned clipMaxItems = ClipboardHistory::clampMaxItems(safeNum(config, L"ClipboardMaxItems", 50.));
+        const unsigned clipMaxBytes = ClipboardHistory::clampMaxItemBytes(safeNum(config, L"ClipboardMaxItemBytes", 65536.));
+        const bool clipExcludeSensitive = safeB(L"ClipboardExcludeSensitive", true);
+        if (!directory.empty()) {
+            clipboardHistory.load(directory, clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+        } else {
+            clipboardHistory.configure(clipMaxItems, clipMaxBytes, clipExcludeSensitive);
+        }
         server.clipboardEnabled.store(safeB(L"ClipboardHistoryEnabled", false), std::memory_order_relaxed);
         server.fileShelfEnabled.store(safeB(L"FileShelfEnabled", true), std::memory_order_relaxed);
         notificationInbox.setMaxItems(NotificationInbox::clampMaxItems(safeNum(config, L"NotificationInboxMaxItems", 80.)));
@@ -2813,13 +2817,21 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         std::filesystem::path dest;
         auto destStr = field(value, L"path");
         if (!destStr.empty()) dest = Path(destStr);
+        backup::ExportOptions opts;
+        if (auto ic = value.TryLookup(L"includeClipboard"); ic && ic.ValueType()==JsonValueType::Boolean) {
+            opts.includeClipboard = ic.GetBoolean();
+        }
+        opts.includeClipboardImages = opts.includeClipboard;
+        if (auto ici = value.TryLookup(L"includeClipboardImages"); ici && ici.ValueType()==JsonValueType::Boolean) {
+            opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
+        }
         backup::JsonValue currentJson;
         const std::string configUtf8 = winrt::to_string(config.Stringify());
         const backup::JsonValue* overridePtr = nullptr;
         if (!invalidSettings && backup::parseJsonStrict(configUtf8, currentJson, nullptr) && currentJson.isObject()) {
             overridePtr = &currentJson;
         }
-        auto exp = backup::exportConfigBackup(directory, dest, overridePtr);
+        auto exp = backup::exportConfigBackupWithOptions(directory, dest, overridePtr, opts);
         if (!exp.success) {
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"errorCode", str(winrt::to_hstring(exp.error.code)));
@@ -2831,6 +2843,28 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"exportedAt", str(winrt::to_hstring(exp.bundle.exportedAt)));
         response.SetNamedValue(L"checksum", str(winrt::to_hstring(exp.bundle.checksum)));
         response.SetNamedValue(L"strippedCount", num(static_cast<double>(exp.strippedSensitiveCount)));
+        response.SetNamedValue(L"clipboardEntryCount", num(static_cast<double>(exp.clipboardEntryCount)));
+        response.SetNamedValue(L"clipboardImageCount", num(static_cast<double>(exp.clipboardImageCount)));
+        response.SetNamedValue(L"skippedImageCount", num(static_cast<double>(exp.skippedImageCount)));
+        Array catArr;
+        for (const auto& cat : exp.strippedCategories) {
+            Object co;
+            co.SetNamedValue(L"category", str(winrt::to_hstring(cat.category)));
+            co.SetNamedValue(L"labelZh", str(winrt::to_hstring(cat.labelZh)));
+            co.SetNamedValue(L"count", num(static_cast<double>(cat.count)));
+            catArr.Append(co);
+        }
+        response.SetNamedValue(L"strippedCategories", catArr);
+        Array hintArr;
+        for (const auto& h : exp.reenterCredentials) {
+            Object ho;
+            ho.SetNamedValue(L"id", str(winrt::to_hstring(h.id)));
+            ho.SetNamedValue(L"titleZh", str(winrt::to_hstring(h.titleZh)));
+            ho.SetNamedValue(L"locationZh", str(winrt::to_hstring(h.locationZh)));
+            ho.SetNamedValue(L"reasonZh", str(winrt::to_hstring(h.reasonZh)));
+            hintArr.Append(ho);
+        }
+        response.SetNamedValue(L"reenterCredentials", hintArr);
         if (!exp.outputPath.empty()) {
             response.SetNamedValue(L"path", str(exp.outputPath.wstring()));
         } else {
@@ -2858,6 +2892,7 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             response.SetNamedValue(L"success", flag(false));
             response.SetNamedValue(L"errorCode", str(winrt::to_hstring(imp.error.code)));
             response.SetNamedValue(L"message", str(winrt::to_hstring(imp.error.messageZh)));
+            response.SetNamedValue(L"transactionRolledBack", flag(imp.transactionRolledBack));
             return;
         }
         Text reloadErr;
@@ -2872,7 +2907,19 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         response.SetNamedValue(L"appVersion", str(winrt::to_hstring(imp.appVersion)));
         response.SetNamedValue(L"checksum", str(winrt::to_hstring(imp.checksum)));
         response.SetNamedValue(L"strippedCount", num(static_cast<double>(imp.strippedSensitiveCount)));
+        response.SetNamedValue(L"clipboardRestoredCount", num(static_cast<double>(imp.clipboardRestoredCount)));
+        response.SetNamedValue(L"clipboardImageRestoredCount", num(static_cast<double>(imp.clipboardImageRestoredCount)));
         if (!imp.rollbackPath.empty()) response.SetNamedValue(L"rollbackPath", str(imp.rollbackPath.wstring()));
+        Array hintArr;
+        for (const auto& h : imp.reenterCredentials) {
+            Object ho;
+            ho.SetNamedValue(L"id", str(winrt::to_hstring(h.id)));
+            ho.SetNamedValue(L"titleZh", str(winrt::to_hstring(h.titleZh)));
+            ho.SetNamedValue(L"locationZh", str(winrt::to_hstring(h.locationZh)));
+            ho.SetNamedValue(L"reasonZh", str(winrt::to_hstring(h.reasonZh)));
+            hintArr.Append(ho);
+        }
+        response.SetNamedValue(L"reenterCredentials", hintArr);
         response.SetNamedValue(L"stateGeneration", num(stateGeneration));
         return;
     } else if (command==L"factoryResetConfig") {
