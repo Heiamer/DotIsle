@@ -8,7 +8,8 @@ struct SystemState {
     std::optional<bool> microphone, touchpad;
     std::wstring inputDevice;
     ULONGLONG next = 0;
-    std::wstring poll(bool enabled);
+    ULONGLONG lastChange = 0;
+    std::wstring poll(bool enabled, bool micEnabled = true, bool touchpadEnabled = true);
 };
 
 // 常驻硬件遥测与麦克风采集（按需采样、零空转）

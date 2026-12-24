@@ -1,4 +1,5 @@
 #include "notifications.h"
+#include "telemetry_policy.h"
 #include "notification_cache.h"
 #include "notification_text.h"
 #include "notification_wnf.h"
@@ -263,7 +264,9 @@ void Notifications::stop() {
     retry = 0;
 }
 
-DWORD Notifications::delay() const { return listener && listener->pending ? 50 : 1000; }
+DWORD Notifications::delay(bool standby) const {
+    return static_cast<DWORD>(telemetry::computeNotificationDelayMs(listener && listener->pending, standby));
+}
 
 bool Notifications::allows(const Object& config,View id,View name) {
     auto containsCI = [](View hay, View needle) {
