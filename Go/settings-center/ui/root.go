@@ -53,6 +53,8 @@ type App struct {
 	quotaFields        quotaFields
 	quotaSources       quotaSourcePanel
 	Prefs              prefs.Preferences
+	PrefsReadOnly      bool
+	PrefsLoadErr       error
 	Data               string
 	StartupRecovery    prefs.MigrationRecoveryResult
 	StartupRecoveryErr error
@@ -568,6 +570,14 @@ func (a *App) toggleDark() {
 }
 
 func (a *App) savePrefs() {
+	if a.PrefsReadOnly {
+		msg := "偏好文件异常，原文件已保留（只读保护）"
+		if a.PrefsLoadErr != nil {
+			msg = a.PrefsLoadErr.Error()
+		}
+		a.pushToast("偏好保存失败：" + msg)
+		return
+	}
 	path, _, _ := prefs.Paths(a.Data)
 	if err := prefs.Save(path, &a.Prefs); err != nil {
 		a.pushToast("偏好保存失败：" + err.Error())

@@ -68,9 +68,7 @@ func LoadImAggregatorFromSettings(path string) (ImAggregatorConfig, error) {
 	if len(raw) == 0 || len(raw) > 16*1024*1024 {
 		return DefaultImAggregatorConfig(), ErrPrefs("settings.json 读取失败，原文件已保留")
 	}
-	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-		raw = raw[3:]
-	}
+	raw = StripUTF8BOM(raw)
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
 		return DefaultImAggregatorConfig(), ErrPrefs("settings.json 读取失败，原文件已保留")
