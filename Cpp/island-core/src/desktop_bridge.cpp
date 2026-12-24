@@ -66,10 +66,34 @@ HANDLE g_wakeEvent = nullptr;
 #include <roapi.h>
 #pragma comment(lib, "runtimeobject.lib")
 
+// 本模块（dotisle_desktop.dll）内 WinRT/COM 活动作用域计数与生命周期锁：
+// C++/WinRT 的 factory_cache（winrt::clear_factory_cache）是本模块级全局 SLIST。
+// 若多线程在各自 ~CoScopeGuard() 中并发调用 winrt::clear_factory_cache()：
+//   1) factory_cache::clear() 通过 InterlockedFlushSList 一次性摘下整条 SLIST；
+//   2) entry->clear() 只做一次 _InterlockedCompareExchange128({object,count})（要求 count == 0）；
+//      若另一线程恰好正在 call_factory() 内（m_value.count != 0），CAS 失败并跳过 Release，
+//      但该节点已被移出 SLIST，而 m_value.object 仍非空，后续 call_factory 永远走快路径、不再 push 回链表，
+//      后续 clear_factory_cache() 也永远碰不到该孤儿节点；
+//   3) 工厂对象上的 COM 引用本身不阻止 combase 卸载模块镜像：当进程 COM 计数归零时 Windows.Data.Json.dll
+//      会被 FreeLibrary 卸载，而孤儿 m_value.object 仍指向旧镜像 vtable，下一次 JsonObject::Parse 读取
+//      [vtable+0x30]（Parse 槽位）即触发 0xC0000005 / ASan access-violation。
+// 使用零初始化 SRWLOCK + 活动作用域计数严格串行化“最后一个作用域退出时的 clear_factory_cache + 反初始化”
+// 与“新作用域进入”的边界，仅在活跃作用域数从 1 归 0 且无任何线程处于 WinRT 调用中时才清理工厂缓存。
+// 红线：本 DLL 内任何线程调用 WinRT 工厂 API 必须经由 CoScopeGuard，且不得在 guard 外持有 WinRT 对象跨调用存活。
+SRWLOCK g_coLifecycleLock = SRWLOCK_INIT;
+uint32_t g_activeCoScopes = 0;
+
+// 额外兜底：进程内永久持有 Windows.Data.Json.dll 的一份加载器引用，使其镜像页不会因 combase 卸载而 unmap。
+// 即使未来出现未走 CoScopeGuard 的调用，也能保证缓存工厂的 vtable 地址始终有效；不影响线程套间模型与引用计数。
+void pinJsonModuleForProcessLifetime() noexcept {
+    static HMODULE pinned = LoadLibraryExW(L"Windows.Data.Json.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    (void)pinned;
+}
+
 // RAII 保证 RoInitialize(RO_INIT_SINGLETHREADED) 同时初始化 COM STA 与 WinRT 运行时，
-// 支持同线程嵌套（thread_local 深度计数），仅在最外层守卫析构且由本守卫成功初始化时
-// 才清理 C++/WinRT 工厂缓存并反初始化套间；遇到 RPC_E_CHANGED_MODE 等已有外部套间时
-// 不越权反初始化，防止提前卸载 Windows.Data.Json.dll 导致悬空触发 0xC0000005。
+// 支持同线程嵌套（thread_local 深度计数），遇到 RPC_E_CHANGED_MODE 等已有外部 MTA 套间时
+// 配对调用 RoInitialize(RO_INIT_MULTITHREADED)，退出时仅释放本守卫持有的引用计数；
+// 仅当本 DLL 内最后一个活跃作用域析构时，在 g_coLifecycleLock 保护下清空 C++/WinRT 工厂缓存后再反初始化。
 struct CoScopeGuard {
     enum class InitMode : uint8_t {
         None,
@@ -78,17 +102,23 @@ struct CoScopeGuard {
     };
 
     static inline thread_local uint32_t s_depth = 0;
+    static inline thread_local bool s_initialized = false;
 
     HRESULT hr = S_OK;
     InitMode mode = InitMode::None;
     bool outermost = false;
+    bool counted = false;
+    bool initialized = false;
 
     explicit CoScopeGuard(DWORD coinit = COINIT_APARTMENTTHREADED) noexcept {
         if (s_depth++ > 0) {
             hr = S_FALSE;
+            initialized = s_initialized;
             return;
         }
         outermost = true;
+        pinJsonModuleForProcessLifetime();
+        AcquireSRWLockExclusive(&g_coLifecycleLock);
         hr = RoInitialize(RO_INIT_SINGLETHREADED);
         if (SUCCEEDED(hr)) {
             mode = InitMode::Ro;
@@ -105,7 +135,18 @@ struct CoScopeGuard {
                 mode = InitMode::Co;
             }
         }
+        if (mode != InitMode::None) {
+            ++g_activeCoScopes;
+            counted = true;
+            s_initialized = true;
+            initialized = true;
+        } else {
+            s_initialized = false;
+            initialized = false;
+        }
+        ReleaseSRWLockExclusive(&g_coLifecycleLock);
     }
+
     ~CoScopeGuard() noexcept {
         if (s_depth > 0) {
             --s_depth;
@@ -113,14 +154,33 @@ struct CoScopeGuard {
         if (!outermost || s_depth != 0) {
             return;
         }
-        if (mode == InitMode::Ro) {
+        s_initialized = false;
+        if (mode == InitMode::None) {
+            return;
+        }
+        AcquireSRWLockExclusive(&g_coLifecycleLock);
+        bool isLastScope = false;
+        if (counted && g_activeCoScopes > 0) {
+            --g_activeCoScopes;
+            isLastScope = (g_activeCoScopes == 0);
+        }
+        if (isLastScope) {
+            // 此时本 DLL 内已无任何其他活跃 CoScopeGuard（所有 call_factory 调用均已结束，m_count == 0），
+            // 且 g_coLifecycleLock 阻止新线程在反初始化完成前进入，可安全彻底清空 C++/WinRT 工厂缓存。
             winrt::clear_factory_cache();
+        }
+        if (mode == InitMode::Ro) {
             RoUninitialize();
         } else if (mode == InitMode::Co) {
-            winrt::clear_factory_cache();
             CoUninitialize();
         }
+        ReleaseSRWLockExclusive(&g_coLifecycleLock);
     }
+
+    bool ok() const noexcept {
+        return initialized;
+    }
+
     CoScopeGuard(const CoScopeGuard&) = delete;
     CoScopeGuard& operator=(const CoScopeGuard&) = delete;
 };
@@ -3004,6 +3064,7 @@ bool encodeWicToPng(IWICImagingFactory* wic, IWICBitmap* bmp, UINT w, UINT h, st
 
 bool renderPreviewPng(UINT width, UINT height, const WidgetRenderData& data, std::vector<uint8_t>& pngBytes) {
     CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+    if (!coGuard.ok()) return false;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> dw;
@@ -3694,6 +3755,10 @@ __declspec(dllexport) int dotisle_surface_grid_v1(const float* input, unsigned c
 
 __declspec(dllexport) ptrdiff_t dotisle_desktop_layout(const uint8_t* data, size_t len, uint8_t* out, size_t capacity) {
     CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+    if (!coGuard.ok()) {
+        std::string err = R"({"error":"COM/WinRT 套间初始化失败"})";
+        return writeOut(err.data(), err.size(), out, capacity);
+    }
     try {
         std::wstring text = utf8ToWide(data, len);
         if (text.empty()) {
@@ -3734,6 +3799,7 @@ __declspec(dllexport) ptrdiff_t dotisle_desktop_preview(const uint8_t* data, siz
     // CoScopeGuard 必须最先构造，确保 Object::Parse 在已初始化的 WinRT/COM 套间内执行，
     // 且 WidgetRenderData 中的所有 WinRT JsonObject 都在退出套间前析构。
     CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+    if (!coGuard.ok()) return -1;
     try {
         std::wstring text = utf8ToWide(data, len);
         UINT w = 164, h = 164;
@@ -3800,6 +3866,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
     try {
         // CoScopeGuard 必须最先构造，确保所有 COM / WinRT 对象都在 CoUninitialize() 之前析构！
         CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+        if (!coGuard.ok()) return -1;
         HANDLE localWake = CreateEventW(nullptr, FALSE, TRUE, nullptr);
         {
             std::lock_guard wlk(g_wakeMutex);
@@ -4087,6 +4154,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t len) {
     // 外层 CoScopeGuard 复用单一 WinRT/COM 套间，避免循环内 90+ 次渲染重复销毁工厂缓存与套间。
     CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
+    if (!coGuard.ok()) return 5;
     try {
         std::wstring dir = utf8ToWide(path, len);
         if (dir.empty()) return 1;
