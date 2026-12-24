@@ -448,8 +448,10 @@ static void loadNormalizedSettingsFromFile(const Path& file, Object& outConfig) 
     try { migrateMedia(next); } catch (...) {}
     try { validateLayout(next.GetNamedObject(L"MusicCustomLayout")); }
     catch (...) { next.SetNamedValue(L"MusicCustomLayout", defaultLayout()); }
-    // 5.6.2 升级兼容：若旧 settings.json 缺少 ImAggregator，自动结合旧 *MessageHintsEnabled 布尔键补全默认值
-    if (!storedJson.asObject().contains("ImAggregator")) {
+    // 5.6.2 升级兼容：若旧 settings.json 缺少 ImAggregator 或其非有效对象，自动结合旧 *MessageHintsEnabled 布尔键补全默认值
+    const auto& storedObj = storedJson.asObject();
+    const auto imIt = storedObj.find("ImAggregator");
+    if (imIt == storedObj.end() || !imIt->second.isObject()) {
         next.Remove(L"ImAggregator");
     }
     next.SetNamedValue(L"ImAggregator", imConfigToJson(imConfigFromSettings(next)));

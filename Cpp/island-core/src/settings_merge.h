@@ -284,7 +284,8 @@ inline backup::JsonValue sanitizeMediaStringList(const backup::JsonValue &input,
   return backup::JsonValue(std::move(out));
 }
 
-inline void migrateMediaFields(backup::JsonValue &config) {
+inline void migrateMediaFields(backup::JsonValue &config,
+                               const backup::JsonValue *defaults = nullptr) {
   if (!config.isObject()) return;
   auto &obj = config.asObject();
 
@@ -314,7 +315,20 @@ inline void migrateMediaFields(backup::JsonValue &config) {
   auto sanitizeKey = [&](const char *key, bool isFolders, std::size_t maxLen) {
     auto it = obj.find(key);
     if (it != obj.end()) {
-      obj[key] = sanitizeMediaStringList(it->second, isFolders, maxLen);
+      const bool inputNonEmpty =
+          it->second.isArray() && !it->second.asArray().empty();
+      backup::JsonValue cleaned =
+          sanitizeMediaStringList(it->second, isFolders, maxLen);
+      // 非空用户数组若全被清洗为无效项，回退到该字段规范默认值，避免 Selected 模式静默全禁所有来源。
+      if (inputNonEmpty && cleaned.asArray().empty() && defaults != nullptr &&
+          defaults->isObject()) {
+        const auto dit = defaults->asObject().find(key);
+        if (dit != defaults->asObject().end()) {
+          obj[key] = dit->second;
+          return;
+        }
+      }
+      obj[key] = std::move(cleaned);
     }
   };
   sanitizeKey("SelectedSources", false, 64);
@@ -387,7 +401,7 @@ inline backup::JsonValue normalizeSettingsJsonValue(
     deepMergeObject(merged, input, 0);
   }
 
-  migrateMediaFields(merged);
+  migrateMediaFields(merged, &defaultsObj);
   sanitizeMotionObject(merged, defaultsObj);
 
   auto &dst = merged.asObject();

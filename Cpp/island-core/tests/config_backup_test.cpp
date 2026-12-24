@@ -2133,6 +2133,17 @@ int main() {
     CHECK(normAllowed.asObject().at("PlayerFilterVersion").asNumber() == 2.0, "21. PlayerFilterVersion set to 2");
     CHECK(normAllowed.asObject().at("IgnoredSources").asArray().size() == 7,
           "21. AllowedSources migration ignored non-strings and computed 7 excluded players");
+
+    // Non-empty user arrays whose entries are all invalid fall back to canonical defaults
+    JsonValue allInvalid;
+    CHECK(parseJsonStrict(R"({"SelectedSources":[123,null,{"x":1}],"LocalFolders":["relative/nope",42]})",
+                          allInvalid),
+          "21. parse all-invalid non-empty media arrays");
+    JsonValue normAllInvalid = normalizeSettingsJsonValue(allInvalid, false);
+    CHECK(normAllInvalid.asObject().at("SelectedSources").asArray().size() ==
+              canonicalDefaultSettingsObject().asObject().at("SelectedSources").asArray().size() &&
+              !normAllInvalid.asObject().at("SelectedSources").asArray().empty(),
+          "21. all-invalid SelectedSources falls back to non-empty canonical defaults");
   }
 
   if (g_failures == 0) {
