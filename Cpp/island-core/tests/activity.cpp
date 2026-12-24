@@ -820,15 +820,20 @@ static void checkSettingsGuardAndMigration() {
         return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     };
 
+    wchar_t envBuf[8]{};
+    DWORD prevLen = GetEnvironmentVariableW(L"DOTISLE_TEST_STORE", envBuf, 8);
+    const bool hadPrevEnv = (prevLen > 0 && prevLen < 8);
     SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
     struct EnvRestore {
         Path cleanupDir;
+        std::wstring previous;
+        bool restorePrevious;
         ~EnvRestore() {
-            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", nullptr);
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", restorePrevious ? previous.c_str() : nullptr);
             std::error_code e;
             std::filesystem::remove_all(cleanupDir, e);
         }
-    } guard{dir};
+    } guard{dir, hadPrevEnv ? std::wstring(envBuf, prevLen) : std::wstring(), hadPrevEnv};
 
     Settings server;
     server.name = L"LyricIsland.Settings.test.cpp.statec";

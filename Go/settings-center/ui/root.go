@@ -558,8 +558,12 @@ func (a *App) openSettings(tab uint8) {
 }
 
 func (a *App) toggleDark() {
+	before := a.Prefs
 	a.Prefs.Dark = !resolveSettingsDark(&a.Prefs, a.settings(), a.State["settingsDark"])
-	a.savePrefs()
+	if !a.savePrefs() {
+		a.Prefs = before
+		return
+	}
 	// config.rs validate_setting only accepts "System"/"Light"/"Dark" strings for
 	// SettingsTheme; a structured value is rejected and the island keeps the old theme.
 	theme := "Light"
@@ -569,19 +573,40 @@ func (a *App) toggleDark() {
 	a.pushNative("SettingsTheme", theme)
 }
 
-func (a *App) savePrefs() {
+func (a *App) savePrefs() bool {
 	if a.PrefsReadOnly {
 		msg := "偏好文件异常，原文件已保留（只读保护）"
 		if a.PrefsLoadErr != nil {
 			msg = a.PrefsLoadErr.Error()
 		}
 		a.pushToast("偏好保存失败：" + msg)
-		return
+		return false
 	}
 	path, _, _ := prefs.Paths(a.Data)
 	if err := prefs.Save(path, &a.Prefs); err != nil {
 		a.pushToast("偏好保存失败：" + err.Error())
+		return false
 	}
+	return true
+}
+
+// reloadProtectedPrefs 从磁盘重新加载偏好配置：当用户在外部修复了损坏配置或解除只读锁后，
+// 成功加载会清除只读标记与加载错误，并让本地缓存存储下次访问时重新读取。
+func (a *App) reloadProtectedPrefs() error {
+	path, _, _ := prefs.Paths(a.Data)
+	loaded, _, err := prefs.LoadWithRecovery(path)
+	if err != nil {
+		a.PrefsLoadErr = err
+		a.PrefsReadOnly = prefs.IsCorrupt(path)
+		return err
+	}
+	a.Prefs = loaded
+	a.PrefsReadOnly = false
+	a.PrefsLoadErr = nil
+	a.overview.loaded = false
+	a.layoutLoaded = false
+	a.islandDraft.loaded = false
+	return nil
 }
 
 // pushNative sends one update command to the island.
