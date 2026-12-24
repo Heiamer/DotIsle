@@ -9,6 +9,7 @@ struct SystemState {
     std::wstring inputDevice;
     ULONGLONG next = 0;
     ULONGLONG lastChange = 0;
+    bool baselineReady = false;
     std::wstring poll(bool enabled, bool micEnabled = true, bool touchpadEnabled = true);
 };
 
@@ -32,6 +33,7 @@ struct SystemMetrics {
     bool micInUse = false;
 
     ULONGLONG lastIdle = 0, lastKernel = 0, lastUser = 0;
+    ULONGLONG lastCpuSampleTick = 0;
     ULONGLONG lastNetTick = 0, lastNetRxBytes = 0, lastNetTxBytes = 0;
     ULONGLONG nextSample = 0;
     ULONGLONG nextMicCheck = 0;
