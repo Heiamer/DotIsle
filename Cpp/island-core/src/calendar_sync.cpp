@@ -2623,6 +2623,7 @@ void CalendarSyncMonitor::stop() {
     {
         std::lock_guard lock(mutex_);
         stopping_ = true;
+        pending_.store(false);
     }
     cv_.notify_all();
     if (worker_.joinable()) {
@@ -2658,6 +2659,7 @@ void CalendarSyncMonitor::triggerRefresh(
         events_.clear();
         statuses_.clear();
         lastError_.clear();
+        lastPollSec_ = 0;
         pending_.store(false);
         nextPollSec_.store(0, std::memory_order_release);
         return;
@@ -2728,6 +2730,7 @@ void CalendarSyncMonitor::removeSource(const std::string& sourceId, const std::f
     removeCalendarCredentialDpapi(dataDir, sourceId);
     std::lock_guard lock(mutex_);
     ++latestGen_;
+    pending_.store(false);
     std::erase_if(events_, [&](const CalendarEvent& ev) { return ev.sourceId == sourceId; });
     std::erase_if(statuses_, [&](const CalendarSourceStatus& st) { return st.id == sourceId; });
 }
@@ -2923,11 +2926,12 @@ void CalendarSyncMonitor::workerLoop(std::stop_token stopToken) {
         {
             std::unique_lock lock(mutex_);
             cv_.wait(lock, [&]() {
-                return stopping_ || stopToken.stop_requested() || latestGen_ != processedGen;
+                return stopping_ || stopToken.stop_requested() || nextJob_.gen != processedGen;
             });
             if (stopping_ || stopToken.stop_requested()) break;
             job = nextJob_;
             processedGen = job.gen;
+            if (job.gen != latestGen_) continue;
         }
         executeJob(job, unixNowSec());
     }
