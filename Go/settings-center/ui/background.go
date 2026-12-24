@@ -461,9 +461,15 @@ func (a *App) importBackground(src string) error {
 	return nil
 }
 
-// savePrefsErr persists preferences and reports the failure: root.savePrefs ignores
-// it, but the import flow rolls back like background.rs persist().
+// savePrefsErr persists preferences and reports the failure: root.savePrefs returns
+// a bool, while the import flow rolls back on error like background.rs persist().
 func (a *App) savePrefsErr() error {
+	if a.PrefsReadOnly {
+		if a.PrefsLoadErr != nil {
+			return a.PrefsLoadErr
+		}
+		return prefs.ErrPrefs("偏好文件异常，原文件已保留（只读保护）")
+	}
 	path, _, _ := prefs.Paths(a.Data)
 	return prefs.Save(path, &a.Prefs)
 }

@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "settings_merge.h"
 
 #include <algorithm>
 #include <array>
@@ -926,14 +927,6 @@ fs::path createRollbackSnapshot(const fs::path &dataDir,
   return {};
 }
 
-std::string normalizeLanguage(std::string_view lang) {
-  const auto lower = toLowerAscii(lang);
-  if (lower == "en" || lower == "en-us" || lower == "en_us") {
-    return "en-US";
-  }
-  return "zh-CN";
-}
-
 bool isSafeRelativeSubpath(std::string_view rel) {
   if (rel.empty() || rel.size() > 260) {
     return false;
@@ -1761,12 +1754,7 @@ void cleanupTransactionArtifacts(const fs::path &dataDir) {
 } // namespace
 
 std::string_view stripUtf8Bom(std::string_view input) {
-  if (input.size() >= 3 && static_cast<unsigned char>(input[0]) == 0xEFu &&
-      static_cast<unsigned char>(input[1]) == 0xBBu &&
-      static_cast<unsigned char>(input[2]) == 0xBFu) {
-    return input.substr(3);
-  }
-  return input;
+  return island::settings_merge::stripUtf8Bom(input);
 }
 
 bool parseJsonStrict(std::string_view input, JsonValue &out,
@@ -3285,163 +3273,11 @@ std::vector<CredentialHint> buildReenterCredentialHints(
 }
 
 JsonValue defaultSettingsObject() {
-  // Strictly aligned with Cpp/island-core/src/model.cpp defaults() and Go
-  // prefs.DefaultIslandSettingsMap().
-  static constexpr std::string_view kCoreDefaultsJson = R"({
-        "Language":"zh-CN",
-        "Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
-        "ClickAnywhereExpand":true,"CompactTranslation":true,"ChineseTwoLine":true,
-        "AutoCompactWidth":true,"CompactWidth":260,"AutoCompactMaxWidth":420,
-        "PlayerResponseMode":"All","IgnoredSources":["Browser"],"LocalFolders":[],
-        "SelectedSources":["Netease","QQMusic","Kugou","Kuwo","SodaMusic","Spotify","AppleMusic","YouTubeMusic","PotPlayer","Foobar2000","MusicBee","AIMP","SaltPlayer","LXMusic","MusicFree","Cider","YesPlayMusic"],
-        "Display":"","Floating":false,"SwipeActivities":true,"TopFraction":0.015,
-        "MultiMonitor":{"enabled":false,"routingMode":"Mirror","perMonitorFullscreenHide":true,"enabledDisplays":[]},
-        "PluginCards":{"enabled":true,"directory":"","maxCards":8,"refreshIntervalMs":2000},
-        "dockMode":"Top","dragToSideDock":true,
-        "sideDock":{"edge":"Left","yRatio":0.45,"expandTrigger":"Click","coverProgressStyle":"Stroke","englishRotate90":true},
-        "taskbar":{"autoAvoidIcons":true,"alignMode":"Auto","positionPct":0,"expandTrigger":"Click","showPlayerBadge":true,"coverProgressStyle":"Stroke","noLyricDisplay":{"searching":"Title","instrumental":"Title","notFound":"Title","customText":"","hideSearchingHint":false}},
-        "idleFallback":{"mode":"FallbackChain","pauseGraceSeconds":15,"sessionDebounceMs":1800,"aiFailureTolerance":2,"allowWheelSwitch":true},
-        "TaskbarModeEnabled":false,"TaskbarAlwaysShow":true,"TaskbarStyle":"Transparent","TaskbarDockAlign":"Auto","TaskbarPosition":0,"TaskbarWidth":340,
-        "HiddenDisplay":"Strip","EdgeHoverRevealEnabled":false,"CapsuleCornerRadius":21,"AutoStart":false,
-        "MusicClickOpenApp":false,"TranslationButton":true,"TimerMonoDigits":true,"NotificationClickOpenApp":true,
-        "IslandResidentShowSystem":false,"IslandResidentShowDevices":false,
-        "ReduceMotionEnabled":false,"ExpandedTextColor":"#FFFFFF","ExpandedComponentColor":"#A9E6CD",
-        "IslandColorSource":"Content","IslandDynamicSeedColor":"#A9E6CD","IslandFontFamily":"",
-        "CoverBackground":false,"ExpandedMonetEnabled":true,"LyricColorFromCover":true,"ExpandedCoverOverlay":false,
-        "ClassicCapsuleMaterial":"SmokedCrystal","IslandMaterial":"SmokedCrystal","MiniMaterial":"SmokedCrystal","MiniExpandedMaterial":"SmokedCrystal","PopupMaterial":"SmokedCrystal",
-        "AcrylicCardFrost":40,"AcrylicCardOpacity":60,"AcrylicCapsuleFrost":40,"AcrylicCapsuleOpacity":0,
-        "MusicGlowEnabled":false,"TimerGlowEnabled":false,"UpdateGlowEnabled":false,"MusicGlowMode":"Breath","MusicLyricGlow":true,
-        "MailExtensionEnabled":true,"WidgetSystemEnabled":true,"WeatherAlertsEnabled":true,"WeatherCity":"",
-        "StartupSignatureEnabled":true,"StartupGreetingEnabled":true,"HiddenEdgeStripEnabled":true,"DynamicColorHighContrast":false,
-        "AcrylicAdjustTarget":"Card","NeteaseCdpPort":"9223","GestureTutorialSeen":false,"GesturePracticeSeen":false,
-        "AutoCheckUpdatesEnabled":false,"UpdateChannel":"stable","UpdateSource":"gitcode","WeChatTaskbarWarningAccepted":false,"LocalFoldersConfigured":false,
-        "ReminderPlugins":{"hydration":{"enabled":false,"minutes":60,"goalMl":2000,"dailyGoalMl":2000,"servingMl":250},"sedentary":{"enabled":false,"minutes":45}},
-        "AiQuotaMonitor":{"enabled":false,"codex":false,"claude":false,"antigravity":false,"cursor":false,"codexQuestions":false,"fiveHour":20,"weekly":10,"relayCurrency":"USD"},
-        "AiQuotaSources":[],
-        "CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
-        "CalendarSources":[],
-        "AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"allowApproval":true,"jumpToWindow":true},
-        "DesktopWidgets":[],
-        "ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
-        "WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
-        "AppEntryRemindersEnabled":false,"AppUsageRemindersEnabled":false,
-        "IslandSizeMode":"Classic","IslandModuleOrder":null,"VerificationCodeEnabled":true,
-        "TransportTheme":"Layered","MusicExpandedLayout":"Console","ProgressBarStyle":"Normal","ProgressBarThumb":"Pill","ProgressBarThumbEnabled":false,"ProgressBarThumbSpin":false,
-        "Translation":true,"WordHighlight":true,"LyricProgressColor":"#DDF6FF","FontSize":14,
-        "HideIslandWhenFullscreen":true,"IslandKeepVisibleEnabled":false,"IslandResidentShowTime":true,
-        "IslandOpacity":100,"CenterX":0.5,"ProgressBarGlow":true,"BrowserMediaEnabled":false,"OnlineSongInfo":true,"OffsetMilliseconds":0,
-        "TodoIslandEnabled":true,"TodoRemindersEnabled":true,"TodoDefaultColor":"#F3D79B",
-        "QuickReminderHotkey":"",
-        "FocusPauseOnLock":false,"FocusCountUp":false,"SettingsTheme":"System","ControlCenterStartPage":"overview",
-        "SettingsLightAccentColor":"#2563EB","SettingsDarkAccentColor":"#6EA8FF","ControlCenterMonetEnabled":true,
-        "ControlCenterDynamicColorEnabled":false,"ControlCenterColorSource":"Content","ControlCenterCustomColor":"#9ABFE8",
-        "NotificationsEnabled":true,"PauseNotifications":false,"DeviceRemindersEnabled":true,"DeviceDisconnectRemindersEnabled":true,
-        "HeadphoneConnectionRemindersEnabled":true,"SpeakerConnectionRemindersEnabled":true,"GamepadConnectionRemindersEnabled":true,
-        "MouseConnectionRemindersEnabled":false,"KeyboardConnectionRemindersEnabled":false,
-        "NotificationHistoryEnabled":true,"NotificationHistoryDays":7,"NotificationWhitelistEnabled":false,"NotificationBlacklistEnabled":false,
-        "NotificationAllowedApps":["QQNT","QQ"],"NotificationBlockedApps":[],
-        "FileShelfEnabled":true,"FileShelfMaxItems":24,
-        "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
-        "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
-        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
-        "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
-        "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
-        {"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
-        {"id":"builtin-move","name":"活动一下","minutes":3,"kind":4},{"id":"builtin-custom","name":"自定义","minutes":10,"kind":5}]
-    })";
-  JsonValue out;
-  parseJsonStrict(kCoreDefaultsJson, out, nullptr);
-  return out;
+  return island::settings_merge::canonicalDefaultSettingsObject();
 }
 
 JsonValue normalizeSettingsObject(const JsonValue &input) {
-  JsonValue merged = defaultSettingsObject();
-  auto &dst = merged.asObject();
-  if (input.isObject()) {
-    for (const auto &[k, v] : input.asObject()) {
-      auto defIt = dst.find(k);
-      if (defIt != dst.end()) {
-        // Allow null for nullable fields like IslandModuleOrder.
-        if (k == "IslandModuleOrder" && (v.isNull() || v.isArray())) {
-          dst[k] = v;
-          continue;
-        }
-        if (defIt->second.data.index() != v.data.index()) {
-          // Type mismatch: keep canonical default instead of corrupting config.
-          continue;
-        }
-      }
-      dst[k] = v;
-    }
-  }
-
-  auto clampField = [&](const char *key, double lo, double hi,
-                        double fallback) {
-    auto it = dst.find(key);
-    double v = (it != dst.end() && it->second.isNumber())
-                   ? it->second.asNumber()
-                   : fallback;
-    if (!std::isfinite(v))
-      v = fallback;
-    dst[key] = JsonValue(std::clamp(v, lo, hi));
-  };
-
-  clampField("CompactWidth", 180.0, 420.0, 260.0);
-  clampField("AutoCompactMaxWidth", 260.0, 600.0, 420.0);
-  clampField("FontSize", 10.0, 28.0, 14.0);
-  clampField("IslandOpacity", 20.0, 100.0, 100.0);
-  clampField("TopFraction", 0.0, 0.95, 0.015);
-  clampField("CenterX", 0.05, 0.95, 0.5);
-  clampField("TaskbarPosition", 0.0, 100.0, 0.0);
-  clampField("TaskbarWidth", 220.0, 640.0, 340.0);
-  clampField("OffsetMilliseconds", -10000.0, 10000.0, 0.0);
-  clampField("NotificationHistoryDays", 1.0, 30.0, 7.0);
-  clampField("FileShelfMaxItems", 5.0, 100.0, 24.0);
-  clampField("ClipboardMaxItems", 5.0, 200.0, 50.0);
-  clampField("ClipboardMaxItemBytes", 1024.0, 262144.0, 65536.0);
-  clampField("NotificationInboxMaxItems", 10.0, 200.0, 80.0);
-  {
-    auto it = dst.find("CapsuleCornerRadius");
-    double r = (it != dst.end() && it->second.isNumber())
-                   ? it->second.asNumber()
-                   : 21.0;
-    dst["CapsuleCornerRadius"] =
-        JsonValue(r <= 0.0 ? 21.0 : std::clamp(r, 8.0, 32.0));
-  }
-
-  if (auto it = dst.find("Language");
-      it != dst.end() && it->second.isString()) {
-    dst["Language"] = JsonValue(normalizeLanguage(it->second.asString()));
-  } else {
-    dst["Language"] = JsonValue(std::string("zh-CN"));
-  }
-  if (auto it = dst.find("TaskbarStyle");
-      it == dst.end() || !it->second.isString() ||
-      (it->second.asString() != "Transparent" &&
-       it->second.asString() != "Pill")) {
-    dst["TaskbarStyle"] = JsonValue(std::string("Transparent"));
-  }
-  if (auto it = dst.find("TaskbarDockAlign");
-      it == dst.end() || !it->second.isString() ||
-      (it->second.asString() != "Free" && it->second.asString() != "Auto" &&
-       it->second.asString() != "Left" && it->second.asString() != "Right")) {
-    dst["TaskbarDockAlign"] = JsonValue(std::string("Auto"));
-  }
-  if (auto it = dst.find("HiddenDisplay");
-      it == dst.end() || !it->second.isString() ||
-      (it->second.asString() != "None" && it->second.asString() != "Strip" &&
-       it->second.asString() != "Mini")) {
-    dst["HiddenDisplay"] = JsonValue(std::string("Strip"));
-  }
-  if (auto it = dst.find("SettingsTheme");
-      it == dst.end() || !it->second.isString() ||
-      (it->second.asString() != "System" && it->second.asString() != "Light" &&
-       it->second.asString() != "Dark")) {
-    dst["SettingsTheme"] = JsonValue(std::string("System"));
-  }
-
-  stripSensitiveFields(merged);
-  return merged;
+  return island::settings_merge::normalizeSettingsJsonValue(input, true);
 }
 
 std::string computePayloadChecksum(

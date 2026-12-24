@@ -1,7 +1,6 @@
 package prefs
 
 import (
-	"encoding/json"
 	"os"
 )
 
@@ -22,17 +21,23 @@ func LoadQuotaEditor(path string) (QuotaEditor, error) {
 	p := DefaultQuotaEditor()
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		ClearCorrupt(path)
 		return p, nil
 	}
 	if err != nil {
+		MarkCorrupt(path, "AI 额度扩展配置读取失败，原文件已保留："+err.Error())
 		return p, err
 	}
 	if len(raw) > 4096 {
-		return p, ErrPrefs("AI 额度扩展配置过大，已保留原文件")
+		reason := "AI 额度扩展配置过大，已保留原文件"
+		MarkCorrupt(path, reason)
+		return p, ErrPrefs(reason)
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if _, err := UnmarshalJSONObject(raw, &p); err != nil {
+		MarkCorrupt(path, "AI 额度扩展配置读取失败，原文件已保留："+err.Error())
 		return DefaultQuotaEditor(), err
 	}
+	ClearCorrupt(path)
 	return p, nil
 }
 

@@ -495,10 +495,14 @@ func (a *App) appearanceColorsBody(c *ui.Context, p *Palette, x, y, w float32) f
 	s := &p.Scheme
 	y = leafChoices(c, p, x, y, w, "外观模式", [][2]string{{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"}},
 		a.leafString("SettingsTheme", "System"), func(value string) {
+			before := a.Prefs
 			if value != "System" {
 				a.Prefs.Dark = value == "Dark"
 			}
-			a.savePrefs()
+			if !a.savePrefs() {
+				a.Prefs = before
+				return
+			}
 			a.pushNative("SettingsTheme", value)
 		})
 	settingCard(c, x, y, w, 164, s.Container)
@@ -508,8 +512,12 @@ func (a *App) appearanceColorsBody(c *ui.Context, p *Palette, x, y, w float32) f
 	})
 	animationOn := a.leafBool("Animation", !a.Prefs.ReducedMotion)
 	ToggleRow(c, p, "减少动态效果", x+24, y+88, w-48, "减少动态效果", "保留状态反馈，减少弹性与过渡", !animationOn, func() {
+		before := a.Prefs
 		a.Prefs.ReducedMotion = animationOn
-		a.savePrefs()
+		if !a.savePrefs() {
+			a.Prefs = before
+			return
+		}
 		a.pushNative("Animation", !animationOn)
 	})
 	y += 180
@@ -555,8 +563,12 @@ func (a *App) lyricBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 		key := row[1]
 		on := a.leafBool(key, *stored[i])
 		ToggleRow(c, p, key, x+24, y+8+float32(i)*80, w-48, row[0], details[i], on, func() {
+			before := a.Prefs
 			*stored[i] = !on
-			a.savePrefs()
+			if !a.savePrefs() {
+				a.Prefs = before
+				return
+			}
 			a.pushNative(key, !on)
 		})
 		if i+1 < len(rows) {
@@ -728,9 +740,13 @@ func (a *App) windowBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	y = leafChoices(c, p, x, y, w, "界面主题", [][2]string{
 		{"跟随系统", "System"}, {"浅色", "Light"}, {"深色", "Dark"},
 	}, a.leafString("SettingsTheme", "System"), func(value string) {
+		before := a.Prefs
 		if value == "Light" || value == "Dark" {
 			a.Prefs.Dark = value == "Dark"
-			a.savePrefs()
+			if !a.savePrefs() {
+				a.Prefs = before
+				return
+			}
 		}
 		a.pushNative("SettingsTheme", value)
 	})

@@ -59,6 +59,34 @@ func Default() Preferences {
 	}
 }
 
+var knownPrefKeys = map[string]bool{
+	"backgrounds":        true,
+	"dark":               true,
+	"monet":              true,
+	"seed":               true,
+	"translation":        true,
+	"wordHighlight":      true,
+	"online":             true,
+	"includeBrowser":     true,
+	"offsetMs":           true,
+	"reducedMotion":      true,
+	"island":             true,
+	"alwaysOnTop":        true,
+	"reminderSound":      true,
+	"localFolders":       true,
+	"controlCenterTheme": true,
+	"fontScope":          true,
+}
+
+func hasValidPreferenceField(root map[string]json.RawMessage) bool {
+	for k := range root {
+		if knownPrefKeys[k] {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadWithRecovery runs startup transaction recovery before loading preferences,
 // returning both the recovery result and any recovery/load error so the UI can
 // surface recovery notices or preserve-on-failure warnings.
@@ -71,22 +99,42 @@ func LoadWithRecovery(path string) (Preferences, MigrationRecoveryResult, error)
 	p := Default()
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		ClearCorrupt(path)
 		return p, rec, recErr
 	}
 	if err != nil {
+		MarkCorrupt(path, "偏好读取失败，原文件已保留："+err.Error())
 		if recErr != nil {
 			return p, rec, ErrPrefs(recErr.Error() + "；" + err.Error())
 		}
 		return p, rec, err
 	}
 	if len(raw) > 1024*1024 {
-		return p, rec, ErrPrefs("偏好文件过大，原文件已保留")
+		reason := "偏好文件过大，原文件已保留"
+		MarkCorrupt(path, reason)
+		return p, rec, ErrPrefs(reason)
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return Default(), rec, ErrPrefs("偏好读取失败，原文件已保留：" + err.Error())
+	// Reset Schema to 0 before unmarshal so missing schema in legacy files is detected accurately.
+	p.Schema = 0
+	root, err := UnmarshalJSONObject(raw, &p)
+	if err != nil {
+		reason := "偏好读取失败，原文件已保留：" + err.Error()
+		MarkCorrupt(path, reason)
+		return Default(), rec, ErrPrefs(reason)
 	}
-	if p.Schema != 3 {
-		return Default(), rec, ErrPrefs("不支持此偏好版本，原文件已保留")
+	switch {
+	case p.Schema == 3:
+		// Current schema.
+	case p.Schema == 1 || p.Schema == 2:
+		// Lossless migration from legacy schema 1/2 to schema 3.
+		p.Schema = 3
+	case p.Schema == 0 && hasValidPreferenceField(root):
+		// Lossless migration from pre-schema (schema 0) file containing valid fields.
+		p.Schema = 3
+	default:
+		reason := "不支持此偏好版本，原文件已保留"
+		MarkCorrupt(path, reason)
+		return Default(), rec, ErrPrefs(reason)
 	}
 	for len(p.Backgrounds) < 6 {
 		p.Backgrounds = append(p.Backgrounds, defaultBackground())
@@ -116,6 +164,7 @@ func LoadWithRecovery(path string) (Preferences, MigrationRecoveryResult, error)
 		p.OffsetMs = 10000
 	}
 	p.Seed &= 0xffffff
+	ClearCorrupt(path)
 	return p, rec, recErr
 }
 
@@ -131,6 +180,9 @@ func Save(path string, p *Preferences) error {
 }
 
 func atomicSave(path string, value any) error {
+	if err := CheckWritable(path); err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err

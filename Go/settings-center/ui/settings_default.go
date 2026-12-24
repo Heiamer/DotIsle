@@ -7,6 +7,17 @@ import (
 // Theme previews use the same neutral tokens as the full control center.
 func (a *App) appearanceBody(c *ui.Context, p *Palette, x, y, w float32) float32 {
 	s := &p.Scheme
+	if a.PrefsReadOnly {
+		Label(c, "偏好配置只读保护中（原文件已保留，外部修复后可重载）", x+4, y+6, 12, s.Primary, true, w-140)
+		Button(c, p, "重新加载偏好", x+w-124, y, 120, 32, "重新加载", "", true, true, func() {
+			if err := a.reloadProtectedPrefs(); err != nil {
+				a.pushToast("偏好重载失败：" + err.Error())
+			} else {
+				a.pushToast("已重新加载偏好并解除只读保护")
+			}
+		})
+		y += 38
+	}
 	Label(c, "外观模式", x+4, y, 14, s.OnSurface, true, w-8)
 	y += 34
 	current := a.leafString("SettingsTheme", "System")
@@ -20,11 +31,15 @@ func (a *App) appearanceBody(c *ui.Context, p *Palette, x, y, w float32) float32
 			button.Border(2, Col(s.Primary))
 		}
 		if button.Clicked() {
+			before := a.Prefs
 			if item[1] != "System" {
 				a.Prefs.Dark = item[1] == "Dark"
 			}
-			a.savePrefs()
-			a.pushNative("SettingsTheme", item[1])
+			if !a.savePrefs() {
+				a.Prefs = before
+			} else {
+				a.pushNative("SettingsTheme", item[1])
+			}
 		}
 		button.Children(func() {
 			preview := ui.Box(c).Absolute().Left(12).Top(12).Width(tw - 24).Height(102).Radius(12).Clip()
@@ -62,8 +77,12 @@ func (a *App) appearanceBody(c *ui.Context, p *Palette, x, y, w float32) float32
 	appearanceToggleRow(c, p, "增强颜色对比", x, y, w, 82, "增强颜色对比", "提高文字和边界的辨识度", contrast, func() { a.pushNative("DynamicColorHighContrast", !contrast) })
 	animationOn := a.leafBool("Animation", !a.Prefs.ReducedMotion)
 	appearanceToggleRow(c, p, "减少动态效果", x, y+82, w, 82, "减少动态效果", "减少弹性与过渡，保留状态反馈", !animationOn, func() {
+		before := a.Prefs
 		a.Prefs.ReducedMotion = animationOn
-		a.savePrefs()
+		if !a.savePrefs() {
+			a.Prefs = before
+			return
+		}
 		a.pushNative("Animation", !animationOn)
 	})
 	y += 184
