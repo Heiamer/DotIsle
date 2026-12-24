@@ -2339,7 +2339,7 @@ func RecoverPendingBackupTransaction(dataDir string) (MigrationRecoveryResult, e
 	return res, nil
 }
 
-// coreDefaultsJSON 与 C++ config_backup.cpp defaultSettingsObject() 保持 1:1 同源一致。
+// coreDefaultsJSON 与 C++ settings_merge.h canonicalCoreDefaultsJson() 保持同源一致。
 const coreDefaultsJSON = `{
 	"Language":"zh-CN",
 	"Animation":true,"HoverExpand":false,"AlwaysOnTop":true,"HideWhenPaused":true,
@@ -2373,7 +2373,7 @@ const coreDefaultsJSON = `{
 	"AiQuotaSources":[],
 	"CalendarSync":{"enabled":false,"refreshMinutes":15,"leadMinutes":15},
 	"CalendarSources":[],
-	"AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"allowApproval":true,"jumpToWindow":true},
+	"AiSessionMonitor":{"enabled":false,"claude":true,"codex":true,"gemini":true,"activeWindowSec":600,"staleThresholdSec":600,"staleRetentionSec":1800,"approvalTimeoutSec":300,"allowApproval":true,"jumpToWindow":true},
 	"DesktopWidgets":[],
 	"ImAggregator":{"enabled":true,"uiaReadBody":true,"wechat":false,"qq":true,"discord":true,"telegram":true,"dingtalk":true,"feishu":true,"wecom":true,"dedupeWindowSeconds":8,"uiaTimeoutMs":350,"uiaThrottleMs":1200,"maxConversations":24},
 	"WeChatMessageHintsEnabled":false,"WeComMessageHintsEnabled":true,"FeishuMessageHintsEnabled":true,"DingTalkMessageHintsEnabled":true,
@@ -2397,6 +2397,7 @@ const coreDefaultsJSON = `{
 	"ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
 	"NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
 	"IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
+	"MusicCustomLayout":{"version":1,"enabled":false,"alignment":0,"gap":8,"coverSize":56,"showCover":true,"modules":[{"kind":"header","visible":true},{"kind":"lyrics","visible":true},{"kind":"translation","visible":true},{"kind":"status","visible":true},{"kind":"progress","visible":true},{"kind":"controls","visible":true}],"controls":[9,16,3,4,5,6,7],"transportTheme":"Layered","barStyle":"Normal","thumbStyle":"Pill","thumbEnabled":false,"thumbSpin":false},
 	"SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
 	"WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
 	{"id":"builtin-rest","name":"休息","minutes":5,"kind":2},{"id":"builtin-review","name":"复盘","minutes":10,"kind":3},
@@ -2478,15 +2479,21 @@ func validateSettingsFieldTypes(settingsMap map[string]any) error {
 
 func normalizeLanguageCode(lang string) string {
 	switch strings.ToLower(lang) {
-	case "en", "en-us", "en_us":
+	case "", "zh", "zh-cn", "zh_cn", "zh-hans":
+		return "zh-CN"
+	case "zh-tw", "zh_tw", "zh-hk", "zh-hant":
+		return "zh-TW"
+	case "en", "en-us", "en_us", "en-gb":
 		return "en-US"
+	case "ja", "ja-jp", "ja_jp":
+		return "ja-JP"
 	default:
 		return "zh-CN"
 	}
 }
 
-// NormalizeSettingsMap 与 C++ normalizeSettingsObject() 保持 1:1 一致：
-// 补全默认值、钳制数值范围、归一化枚举并再次执行敏感剥离。
+// NormalizeSettingsMap 执行 Go 侧顶层补全默认值、钳制数值范围、归一化枚举与敏感剥离。
+// 生产备份导入统一走 C++ 内核管道，嵌套对象深合并与媒体清洗以 C++ normalizeSettingsObject 为准。
 func NormalizeSettingsMap(input map[string]any) map[string]any {
 	dst := DefaultIslandSettingsMap()
 	for k, v := range input {

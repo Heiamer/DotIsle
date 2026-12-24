@@ -19,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"dotisle/settings/prefs"
 	"golang.org/x/sys/windows"
 )
 
@@ -255,7 +256,7 @@ func DataDir(flag string) string {
 				var installed struct {
 					DataDirectory string `json:"dataDirectory"`
 				}
-				if json.Unmarshal(raw, &installed) == nil && installed.DataDirectory != "" {
+				if json.Unmarshal(prefs.StripUTF8BOM(raw), &installed) == nil && installed.DataDirectory != "" {
 					return installed.DataDirectory
 				}
 			}

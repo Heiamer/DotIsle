@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "settings_merge.h"
 
 #include <chrono>
 #include <cstdio>
@@ -1975,8 +1976,178 @@ int main() {
     fs::remove_all(perfDir);
   }
 
+  // 19. Pure C++23 UTF-8 BOM stripping & write-guard policy (State A/B/C)
+  {
+    using namespace island::settings_merge;
+    CHECK(island::settings_merge::stripUtf8Bom("\xEF\xBB\xBF{\"dataDirectory\":\"D:\\\\DotIsle\"}") ==
+              "{\"dataDirectory\":\"D:\\\\DotIsle\"}",
+          "19. stripUtf8Bom removes 3-byte UTF-8 BOM");
+    CHECK(island::settings_merge::stripUtf8Bom("{\"plain\":true}") == "{\"plain\":true}",
+          "19. stripUtf8Bom leaves non-BOM input unchanged");
+    CHECK(island::settings_merge::stripUtf8Bom("\xEF\xBB") == "\xEF\xBB",
+          "19. stripUtf8Bom handles short input safely");
+    CHECK(canPersistSettings(false, true),
+          "19. canPersistSettings allows healthy config with directory");
+    CHECK(!canPersistSettings(true, true),
+          "19. canPersistSettings blocks State C invalidSettings");
+    CHECK(!canPersistSettings(false, false),
+          "19. canPersistSettings blocks empty directory");
+    CHECK(!canPersistSettings(true, false),
+          "19. canPersistSettings blocks invalidSettings + empty directory");
+  }
+
+  // 20. State B bounded recursive deep-merge of partial nested objects + depth cap
+  {
+    using namespace island::settings_merge;
+    const std::string legacyJson = R"({
+      "sideDock": {"edge": "Right"},
+      "taskbar": {"positionPct": 42, "noLyricDisplay": {"customText": "CustomIdle"}},
+      "idleFallback": {"pauseGraceSeconds": 30},
+      "ReminderPlugins": {"hydration": {"enabled": true, "servingMl": 350}},
+      "AiQuotaMonitor": {"enabled": true, "claude": true},
+      "AiSessionMonitor": {"enabled": true, "activeWindowSec": 900},
+      "Motion": {"Radius": 24, "Spring": {"Stiffness": 420}},
+      "MusicCustomLayout": {"enabled": true, "gap": 12},
+      "CalendarSync": {"enabled": true},
+      "MultiMonitor": {"enabled": true},
+      "PluginCards": {"maxCards": 12},
+      "ImAggregator": {"wechat": true}
+    })";
+    JsonValue parsed;
+    CHECK(parseJsonStrict(legacyJson, parsed), "20. parse legacy nested JSON");
+    JsonValue norm = normalizeSettingsJsonValue(parsed, false);
+    const auto &o = norm.asObject();
+
+    // sideDock keeps edge=Right and fills yRatio=0.45, englishRotate90=true
+    const auto &sd = o.at("sideDock").asObject();
+    CHECK(sd.at("edge").asString() == "Right", "20. sideDock.edge preserved");
+    CHECK(sd.at("yRatio").asNumber() == 0.45, "20. sideDock.yRatio default filled");
+    CHECK(sd.at("englishRotate90").asBool() == true, "20. sideDock.englishRotate90 default filled");
+
+    // taskbar + nested taskbar.noLyricDisplay
+    const auto &tb = o.at("taskbar").asObject();
+    CHECK(tb.at("positionPct").asNumber() == 42.0, "20. taskbar.positionPct preserved");
+    CHECK(tb.at("autoAvoidIcons").asBool() == true, "20. taskbar.autoAvoidIcons default filled");
+    const auto &nld = tb.at("noLyricDisplay").asObject();
+    CHECK(nld.at("customText").asString() == "CustomIdle", "20. taskbar.noLyricDisplay.customText preserved");
+    CHECK(nld.at("searching").asString() == "Title", "20. taskbar.noLyricDisplay.searching default filled");
+
+    // idleFallback
+    const auto &idle = o.at("idleFallback").asObject();
+    CHECK(idle.at("pauseGraceSeconds").asNumber() == 30.0, "20. idleFallback.pauseGraceSeconds preserved");
+    CHECK(idle.at("mode").asString() == "FallbackChain", "20. idleFallback.mode default filled");
+
+    // ReminderPlugins.hydration + ReminderPlugins.sedentary
+    const auto &rp = o.at("ReminderPlugins").asObject();
+    CHECK(rp.at("hydration").asObject().at("enabled").asBool() == true, "20. ReminderPlugins.hydration.enabled preserved");
+    CHECK(rp.at("hydration").asObject().at("servingMl").asNumber() == 350.0, "20. ReminderPlugins.hydration.servingMl preserved");
+    CHECK(rp.at("hydration").asObject().at("goalMl").asNumber() == 2000.0, "20. ReminderPlugins.hydration.goalMl default filled");
+    CHECK(rp.at("sedentary").asObject().at("minutes").asNumber() == 45.0, "20. ReminderPlugins.sedentary.minutes default filled");
+
+    // AiQuotaMonitor & AiSessionMonitor (including previously missing fields)
+    CHECK(o.at("AiQuotaMonitor").asObject().at("claude").asBool() == true, "20. AiQuotaMonitor.claude preserved");
+    CHECK(o.at("AiQuotaMonitor").asObject().at("relayCurrency").asString() == "USD", "20. AiQuotaMonitor.relayCurrency default filled");
+    const auto &asmObj = o.at("AiSessionMonitor").asObject();
+    CHECK(asmObj.at("enabled").asBool() == true, "20. AiSessionMonitor.enabled preserved");
+    CHECK(asmObj.at("activeWindowSec").asNumber() == 900.0, "20. AiSessionMonitor.activeWindowSec preserved");
+    CHECK(asmObj.at("staleThresholdSec").asNumber() == 600.0, "20. AiSessionMonitor.staleThresholdSec default filled");
+    CHECK(asmObj.at("staleRetentionSec").asNumber() == 1800.0, "20. AiSessionMonitor.staleRetentionSec default filled");
+    CHECK(asmObj.at("approvalTimeoutSec").asNumber() == 300.0, "20. AiSessionMonitor.approvalTimeoutSec default filled");
+
+    // Motion & Motion.Spring
+    const auto &mo = o.at("Motion").asObject();
+    CHECK(mo.at("Radius").asNumber() == 24.0, "20. Motion.Radius preserved");
+    CHECK(mo.at("Duration").asNumber() == 480.0, "20. Motion.Duration default filled");
+    const auto &sp = mo.at("Spring").asObject();
+    CHECK(sp.at("Stiffness").asNumber() == 420.0, "20. Motion.Spring.Stiffness preserved");
+    CHECK(sp.at("Damping").asNumber() == 28.0, "20. Motion.Spring.Damping default filled");
+    CHECK(sp.at("Mass").asNumber() == 0.8, "20. Motion.Spring.Mass default filled");
+
+    // MusicCustomLayout, CalendarSync, MultiMonitor, PluginCards, ImAggregator
+    const auto &mcl = o.at("MusicCustomLayout").asObject();
+    CHECK(mcl.at("enabled").asBool() == true, "20. MusicCustomLayout.enabled preserved");
+    CHECK(mcl.at("gap").asNumber() == 12.0, "20. MusicCustomLayout.gap preserved");
+    CHECK(mcl.at("coverSize").asNumber() == 56.0, "20. MusicCustomLayout.coverSize default filled");
+    CHECK(o.at("CalendarSync").asObject().at("enabled").asBool() == true, "20. CalendarSync.enabled preserved");
+    CHECK(o.at("CalendarSync").asObject().at("refreshMinutes").asNumber() == 15.0, "20. CalendarSync.refreshMinutes default filled");
+    CHECK(o.at("MultiMonitor").asObject().at("routingMode").asString() == "Mirror", "20. MultiMonitor.routingMode default filled");
+    CHECK(o.at("PluginCards").asObject().at("maxCards").asNumber() == 12.0, "20. PluginCards.maxCards preserved");
+    CHECK(o.at("PluginCards").asObject().at("refreshIntervalMs").asNumber() == 2000.0, "20. PluginCards.refreshIntervalMs default filled");
+    CHECK(o.at("ImAggregator").asObject().at("wechat").asBool() == true, "20. ImAggregator.wechat preserved");
+    CHECK(o.at("ImAggregator").asObject().at("maxConversations").asNumber() == 24.0, "20. ImAggregator.maxConversations default filled");
+
+    // Recursion depth cap (> kMaxSettingsMergeDepth) does not crash or overflow
+    JsonValue deepDst = JsonValue::Object{};
+    JsonValue deepSrc = JsonValue::Object{};
+    JsonValue *curD = &deepDst;
+    JsonValue *curS = &deepSrc;
+    for (int i = 0; i < kMaxSettingsMergeDepth + 8; ++i) {
+      curD->asObject()["nest"] = JsonValue::Object{};
+      curS->asObject()["nest"] = JsonValue::Object{};
+      curD = &curD->asObject()["nest"];
+      curS = &curS->asObject()["nest"];
+    }
+    curS->asObject()["leaf"] = JsonValue(true);
+    deepMergeObject(deepDst, deepSrc, 0);
+    CHECK(deepDst.isObject(), "20. bounded deepMergeObject survives >16 depth");
+  }
+
+  // 21. Malformed Motion.Spring & non-string media arrays recover per-element
+  {
+    using namespace island::settings_merge;
+    const std::string hostileJson = R"({
+      "SettingsTheme": "Dark",
+      "Motion": {"Radius": 22, "Spring": "not-an-object", "Curve": [2.0, -1.0]},
+      "SelectedSources": ["Netease", 123, null, true, {"bad":1}, "Spotify", "netease"],
+      "IgnoredSources": [false, "Browser", 99, "Kugou"],
+      "LocalFolders": [123, "relative/path", "C:\\Lyrics", "D:/Music", "C:\\lyrics", null]
+    })";
+    JsonValue parsed;
+    CHECK(parseJsonStrict(hostileJson, parsed), "21. parse hostile valid JSON");
+    JsonValue norm = normalizeSettingsJsonValue(parsed, false);
+    const auto &o = norm.asObject();
+
+    CHECK(o.at("SettingsTheme").asString() == "Dark", "21. valid sibling field preserved");
+    const auto &mo = o.at("Motion").asObject();
+    CHECK(mo.at("Radius").asNumber() == 22.0, "21. Motion.Radius preserved");
+    CHECK(mo.at("Spring").isObject(), "21. non-object Motion.Spring recovered to object");
+    CHECK(mo.at("Spring").asObject().at("Stiffness").asNumber() == 380.0, "21. Motion.Spring.Stiffness default restored");
+    CHECK(mo.at("Curve").isNull(), "21. invalid Motion.Curve reset to null");
+
+    const auto &sel = o.at("SelectedSources").asArray();
+    CHECK(sel.size() == 2 && sel[0].asString() == "Netease" && sel[1].asString() == "Spotify",
+          "21. SelectedSources drops non-strings and deduplicates case-insensitively");
+    const auto &ign = o.at("IgnoredSources").asArray();
+    CHECK(ign.size() == 2 && ign[0].asString() == "Browser" && ign[1].asString() == "Kugou",
+          "21. IgnoredSources drops non-strings");
+    const auto &fld = o.at("LocalFolders").asArray();
+    CHECK(fld.size() == 2 && fld[0].asString() == "C:\\Lyrics" && fld[1].asString() == "D:/Music",
+          "21. LocalFolders drops non-strings and invalid relative paths");
+
+    // Legacy AllowedSources with mixed non-string elements
+    JsonValue legacyAllowed;
+    CHECK(parseJsonStrict(R"({"AllowedSources":["Netease", 42, null, "Spotify"]})", legacyAllowed),
+          "21. parse legacy AllowedSources");
+    JsonValue normAllowed = normalizeSettingsJsonValue(legacyAllowed, false);
+    CHECK(!normAllowed.asObject().contains("AllowedSources"), "21. AllowedSources removed after migration");
+    CHECK(normAllowed.asObject().at("PlayerFilterVersion").asNumber() == 2.0, "21. PlayerFilterVersion set to 2");
+    CHECK(normAllowed.asObject().at("IgnoredSources").asArray().size() == 7,
+          "21. AllowedSources migration ignored non-strings and computed 7 excluded players");
+
+    // Non-empty user arrays whose entries are all invalid fall back to canonical defaults
+    JsonValue allInvalid;
+    CHECK(parseJsonStrict(R"({"SelectedSources":[123,null,{"x":1}],"LocalFolders":["relative/nope",42]})",
+                          allInvalid),
+          "21. parse all-invalid non-empty media arrays");
+    JsonValue normAllInvalid = normalizeSettingsJsonValue(allInvalid, false);
+    CHECK(normAllInvalid.asObject().at("SelectedSources").asArray().size() ==
+              canonicalDefaultSettingsObject().asObject().at("SelectedSources").asArray().size() &&
+              !normAllInvalid.asObject().at("SelectedSources").asArray().empty(),
+          "21. all-invalid SelectedSources falls back to non-empty canonical defaults");
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 18 test suites passed.\n");
+    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 3 settings_merge/BOM/write-guard suites, 21 total).\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",

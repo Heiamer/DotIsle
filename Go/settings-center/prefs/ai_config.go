@@ -84,7 +84,7 @@ func LoadAiSettingsCompat(path string) (AiSettingsCompat, error) {
 		return out, err
 	}
 	var root map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+	if err := json.Unmarshal(StripUTF8BOM(raw), &root); err != nil || root == nil {
 		out.State = "corrupt"
 		out.PreserveOriginal = true
 		return out, ErrPrefs("settings.json 格式损坏，原文件已保留")
