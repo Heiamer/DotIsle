@@ -6,6 +6,7 @@
 #include <utility>
 #include "activity.h"
 #include "fullscreen_guard.h"
+#include "multimonitor_runtime_core.h"
 #include "music.h"
 
 namespace island {
@@ -21,13 +22,15 @@ enum class TaskbarSpaceTier {
     Hidden   // < 150dp：自动暂隐防止与任务栏图标重叠
 };
 
-/// 任务栏探测结果（补充探测应用图标区边界与可用空白宽度）。
+/// 任务栏探测结果（补充探测应用图标区边界、停靠方向与自动隐藏露出条状态）。
 struct TaskbarProbe {
     HWND hwnd{};
     RECT taskbar{};
     std::optional<RECT> tray;
     bool centered = true;
     std::optional<RECT> appIcons;
+    mm_runtime::TaskbarEdge edge = mm_runtime::TaskbarEdge::Bottom;
+    bool isRevealStrip = false;
 };
 
 /// 任务栏停靠与展开定位结果。

@@ -39,6 +39,8 @@ func (c *centerWindow) show() {
 		if win.IsMinimized() {
 			win.Restore()
 		}
+		bounds := win.Bounds()
+		moveWindowIfOffscreen(win.NativeHandle(), bounds.X, bounds.Y, bounds.Width, bounds.Height)
 		win.Show()
 		c.ackShown()
 		return
@@ -73,7 +75,8 @@ func (c *centerWindow) show() {
 		Content:           content,
 	}
 	if c.hasPosition {
-		options.X, options.Y = c.position.X, c.position.Y
+		x, y, _ := clampCenterPositionOnScreen(c.position.X, c.position.Y, width, height)
+		options.X, options.Y = x, y
 	}
 	win := mygo.NewWindow(options)
 	c.app.Win = win
