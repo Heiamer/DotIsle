@@ -36,6 +36,8 @@ func TestCOUI17AllUpgradedPagesRenderCleanly(t *testing.T) {
 		wantText string
 	}{
 		{"island20", func(c *ui.Context) { a.island20Page(c, 16, 16, 940) }, "30 秒教程"},
+		{"modulesHub", func(c *ui.Context) { a.modulesHubPage(c, 16, 16, 940) }, "灵动岛是基座"},
+		{"settingsInline", func(c *ui.Context) { a.settingsInlinePage60(c, 16, 16, 940) }, "通用与窗口"},
 		{"focus20", func(c *ui.Context) { a.focus20Page(c, 16, 16, 940) }, "待办清单"},
 		{"health20", func(c *ui.Context) { a.health20Page(c, 16, 16, 940) }, "喝水提醒"},
 		{"quota20", func(c *ui.Context) { a.quota20Page(c, 16, 16, 940) }, "AI 会话追踪"},
