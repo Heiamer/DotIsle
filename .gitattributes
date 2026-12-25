@@ -1,2 +1,81 @@
-# Keep Go formatting stable on Windows runners and local checkouts.
-Go/**/*.go text eol=lf
+# Enforce consistent LF line endings for cross-platform text source files across Windows and Linux runners.
+# Aligns with .github/PULL_REQUEST_TEMPLATE.md LF requirements.
+
+# Go source and module files
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+
+# Python source files
+*.py text eol=lf
+
+# C/C++ source, headers, HLSL shaders, and templates
+*.c text eol=lf
+*.cc text eol=lf
+*.cpp text eol=lf
+*.cxx text eol=lf
+*.h text eol=lf
+*.hh text eol=lf
+*.hpp text eol=lf
+*.hlsl text eol=lf
+*.in text eol=lf
+*.rc text eol=lf
+
+# CMake build files
+CMakeLists.txt text eol=lf
+*.cmake text eol=lf
+
+# Configuration, CI workflows, data, and documentation
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+*.xml text eol=lf
+*.manifest text eol=lf
+*.svg text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.editorconfig text eol=lf
+LICENSE text eol=lf
+
+# JavaScript, C#, and POSIX shell scripts
+*.js text eol=lf
+*.cjs text eol=lf
+*.mjs text eol=lf
+*.cs text eol=lf
+*.sh text eol=lf
+
+# Inno Setup scripts and language files
+*.iss text eol=lf
+*.isl text eol=lf
+
+# Windows batch and PowerShell scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+
+# Binary assets (images, fonts, audio, archives, executables, compiled objects)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.gif binary
+*.bmp binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.zip binary
+*.7z binary
+*.exe binary
+*.dll binary
+*.syso binary
+*.pdb binary
