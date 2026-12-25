@@ -39,7 +39,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/pip-cache
-          key: ${{ runner.os }}-pip-py312-ruff-pyyaml-v1
+          key: ${{ runner.os }}-pip-py312-ruff0.17.6-pyyaml6.0.2-v1
           restore-keys: |
             ${{ runner.os }}-pip-py312-
 
@@ -48,48 +48,25 @@ jobs:
           PIP_CACHE_DIR: ${{ runner.temp }}/pip-cache
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ruff pyyaml
+          python -m pip install ruff==0.17.6 pyyaml==6.0.2
 
       - name: Verify locked crystal.hlsl shader SHA-256
         run: |
           python tools/verification_contract.py verify-shader --repo "$env:GITHUB_WORKSPACE"
           if ($LASTEXITCODE -ne 0) { throw 'crystal.hlsl checksum verification failed' }
 
-      - name: Python syntax and Ruff lint check (expanded scope)
+      - name: Python syntax and Ruff lint check (full repository)
         run: |
-          $lintFiles = @(
-            'tools/pr_gate.py',
-            'tools/check_release_workflows.py',
-            'tools/verification_contract.py',
-            'build/e2e_cpp_release.py',
-            'sdk/python/dotisle/__init__.py',
-            'sdk/python/tests/test_client.py',
-            'sdk/agent-hook/dotisle-agent-hook.py',
-            'tests/qa_process_e2e.py',
-            'tests/qa_full_e2e_gate.py',
-            'tests/verify_fullscreen_auto_hide.py',
-            'tests/verify_ipc_snapshot_async_e2e.py',
-            'tests/verify_update_matrix.py',
-            'tests/test_pr_gate.py',
-            'tests/test_verification_contract.py',
-            'tests/test_e2e_scripts.py',
-            'tests/test_fullscreen_auto_hide.py',
-            'tests/test_ipc_snapshot_async_telemetry_e2e.py',
-            'tests/test_ai_session_hooks_e2e.py',
-            'tests/test_config_migration_e2e.py',
-            'tests/test_devices_hotplug_e2e.py',
-            'tests/test_media_polling_e2e.py',
-            'tests/test_publish_release_channels.py',
-            'tests/test_release_workflows_security.py'
-          )
+          $lintFiles = @(git ls-files '*.py')
+          if ($LASTEXITCODE -ne 0 -or $lintFiles.Count -eq 0) { throw 'Failed to discover Python files via git ls-files' }
           python -m py_compile @lintFiles
           if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
-          ruff check --ignore E402,E741 @lintFiles
+          ruff check --config ruff.toml .
           if ($LASTEXITCODE -ne 0) { throw 'ruff check failed' }
 
-      - name: Validate CI workflows and templates YAML
+      - name: Validate CI workflows, templates and pre-commit YAML
         run: |
-          python -c "import pathlib, yaml; files = list(pathlib.Path('.github/workflows').glob('*.yml')) + list(pathlib.Path('tools/ci-templates').glob('*.yml')); [yaml.safe_load(p.read_text(encoding='utf-8')) for p in files]; print(f'YAML OK ({len(files)} files)')"
+          python -c "import pathlib, yaml; files = list(pathlib.Path('.github/workflows').glob('*.yml')) + list(pathlib.Path('tools/ci-templates').glob('*.yml')) + [pathlib.Path('.pre-commit-config.yaml')]; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in files]; print(f'YAML OK ({len(files)} files)')"
           if ($LASTEXITCODE -ne 0) { throw 'YAML validation failed' }
 
       - name: Run Python SDK contract & unit tests

@@ -82,8 +82,11 @@ def run(runtime, fixture, report):
             path.write_text(json.dumps(settings), encoding='utf-8')
             seal(app.data/'ai-quota'/f'{identifier}.dpapi', dict(site=site, provider='sub2api', token=canary))
             app.launch(env=environment)
-            row = lambda q: next((r for r in q['readings'] if r['id'] == identifier), {})
-            tiles = lambda q: {tile['id']: tile['lines'] for tile in q['activeRelayTiles']}
+            def row(q):
+                return next((r for r in q['readings'] if r['id'] == identifier), {})
+
+            def tiles(q):
+                return {tile['id']: tile['lines'] for tile in q['activeRelayTiles']}
             idle = wait(lambda q: not q['pending'] and row(q).get('status') == '等待 Cursor 启动')
             assert identifier not in tiles(idle)
             assert not idle['activeAgents'] and not idle['replyPending'], idle

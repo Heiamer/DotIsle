@@ -68,7 +68,9 @@ def run(runtime, report):
         thread.start()
         site = f'http://127.0.0.1:{server.server_port}'
         id = uuid.uuid4().hex
-        key = lambda unit: 'quota:balance:' + id + ':' + unit
+
+        def key(unit):
+            return 'quota:balance:' + id + ':' + unit
         def wait(pred, timeout=12):
             deadline = time.monotonic()+timeout
             state = {}
@@ -96,8 +98,12 @@ def run(runtime, report):
             path.write_text(json.dumps(settings), encoding='utf-8')
             seal(app.data/'ai-quota'/f'{id}.dpapi', dict(site=site, provider='sub2api', token=token))
             state = app.start(preserve_settings=True)
-            quota = lambda s: s['aiQuota']['settings']
-            balance_alert = lambda s: str(s.get('testAlertKey', '')).startswith('quota:balance:')
+
+            def quota(s):
+                return s['aiQuota']['settings']
+
+            def balance_alert(s):
+                return str(s.get('testAlertKey', '')).startswith('quota:balance:')
             assert not quota(state)['enabled'] and quota(state)['relayCurrency'] == 'USD' and account['calls'] == 0
             def configure(enabled, currency=None):
                 requested = dict(enabled=enabled, fiveHour=20, weekly=10)
