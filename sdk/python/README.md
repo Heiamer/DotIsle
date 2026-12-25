@@ -32,8 +32,8 @@ print(event["index"], event["option"])
 | 计时 / 专注 | `timer_create()` `timer_action()` `timer_workflow_edit()` `workflow_template_save()` `workflow_template_delete()` `focus_resume()` `focus_resume_dismiss()` |
 | 待办 / 快速提醒 | `todos()` `todo_save()` `todo_restore()` `todo_complete()` `todo_delete()` `todo_snooze()` `quick_reminder_preview()` `quick_reminder_commit()` |
 | 通知 / 提示 / 音效 | `toggle_notifications()` `notification_preview()` `notification_source_icon()` `history_clear()` `history_open()` `sound_preview()` `device_sound_preview()` `device_preview()` `osd_preview()` `sound_select()` `reset_builtin_sounds()` `app_rule_save()` `app_rule_action()` `app_rule_clear_usage()` `foreground_info()` |
-| 系统 | `toggle_mic_mute()` `widget_volume()` `weather_set_city()` `weather_locate()` `weather_refresh()` `collect_logs()` `synchronize()` `clear_error()` |
-| 设置 | `open_settings()` `open_focus_settings()` `update_setting()` `reset_motion()` `reset_appearance()` `reset_settings_colors()` `toggle_autostart()` |
+| 系统 | `toggle_mic_mute()` `widget_volume()` `weather_set_city()` `weather_locate()` `weather_refresh()` `collect_logs()` `synchronize()` `clear_error()` `usb_list()` `usb_eject()` `usb_open()` `system_toggle_status()` `system_toggle()` |
+| 设置 | `open_settings()` `open_focus_settings()` `update_setting()` `reset_motion()` `reset_appearance()` `reset_settings_colors()` `toggle_autostart()` `hotkey_status()` `hotkey_update()` `hotkey_reset()` |
 | 扩展 / 插件 | `extension_set_enabled()` `reminder_plugin_configure()` `hydration_record()` `ai_quota_configure()` `ai_quota_refresh()` `ai_quota_source_add()` `ai_quota_source_remove()` `ai_quota_source_trigger()` `plugin_install()` `plugin_enable()` `plugin_remove()` `plugin_action_invoke()` |
 | 组件 | `widget_add()` `widget_update()` `widget_remove()` `widget_launch()` `overview_widget_set()` `overview_widget_remove()` |
 | 更新 | `update_channel()` `update_source()` `update_check()` `update_download()` `update_cancel()` `update_review()` `update_install()` |
