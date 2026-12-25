@@ -70,12 +70,16 @@ struct Frame {
 
 class Renderer {
 public:
+    static constexpr UINT asyncAssetReadyMessage = WM_APP + 58;
     Renderer();
     ~Renderer();
     void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     void SuspendRenderer();
     void PauseRenderer();
     void ResetRenderer();
+    static void notifySystemAccentChanged(unsigned rgb) noexcept;
+    static void invalidateSystemAccent() noexcept;
+    static void shutdownAsyncWorkers() noexcept;
     static void shutdownThreadDispatcherQueue() noexcept;
     bool draw(const Frame& frame);
     float compactWidth(const Frame& frame);
