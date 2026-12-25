@@ -548,8 +548,25 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
             "*.ps1 text eol=crlf",
             "*.png binary",
             "*.ttf binary",
+            "Assets/Fonts/HarmonyOS-Sans-LICENSE.txt binary",
+            "licenses/HarmonyOS-Sans-LICENSE.txt binary",
         ):
             self.assertIn(pattern, attrs, f"Missing .gitattributes rule: {pattern}")
+
+        git = shutil.which("git")
+        if git:
+            for rel in (
+                "Assets/Fonts/HarmonyOS-Sans-LICENSE.txt",
+                "licenses/HarmonyOS-Sans-LICENSE.txt",
+            ):
+                proc = subprocess.run(
+                    [git, "check-attr", "binary", "--", rel],
+                    cwd=REPO_ROOT,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("binary: set", proc.stdout, proc.stdout)
 
 
 if __name__ == "__main__":
