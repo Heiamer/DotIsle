@@ -1261,53 +1261,62 @@ def verify_agent_hook_pipe_roundtrip(
         text=True,
         encoding="utf-8",
     )
-    assert hook_proc.stdin is not None
-    hook_proc.stdin.write(hook_input)
-    hook_proc.stdin.close()
-
-    matched_session: dict[str, Any] | None = None
-    deadline = time.monotonic() + 10.0
-    while time.monotonic() < deadline:
-        st = client.request("aiSessionRefresh", timeout_s=5.0)
-        sessions = ((st.get("aiSessions") or {}).get("sessions")) or []
-        for item in sessions:
-            if item.get("hookWaiting") is True and item.get("pendingToken"):
-                matched_session = item
-                break
-        if matched_session is not None:
-            break
-        if hook_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-
-    res.record(
-        "agent-hook: PermissionRequest 通过真实命名管道进入等待审批态并携带 pendingToken",
-        matched_session is not None,
-        f"matched={matched_session!r}",
-    )
-
-    if matched_session is not None:
-        r_allow = client.request(
-            "aiSessionRespond",
-            {
-                "sessionId": str(matched_session["id"]),
-                "action": "approve",
-                "pendingToken": str(matched_session["pendingToken"]),
-            },
-        )
-        res.record(
-            "agent-hook: aiSessionRespond(approve) 批准挂起审批请求",
-            r_allow.get("success") is True,
-            str(r_allow)[:160],
-        )
-
     try:
-        stdout_text, stderr_text = hook_proc.communicate(timeout=8.0)
-    except subprocess.TimeoutExpired:
-        hook_proc.kill()
-        stdout_text, stderr_text = hook_proc.communicate(timeout=3.0)
-        res.record("agent-hook: 桥接进程在审批完成后按时退出", False, f"timeout stderr={stderr_text[:160]}")
-        return
+        assert hook_proc.stdin is not None
+        hook_proc.stdin.write(hook_input)
+        hook_proc.stdin.close()
+
+        matched_session: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            st = client.request("aiSessionRefresh", timeout_s=5.0)
+            sessions = ((st.get("aiSessions") or {}).get("sessions")) or []
+            for item in sessions:
+                if item.get("hookWaiting") is True and item.get("pendingToken"):
+                    matched_session = item
+                    break
+            if matched_session is not None:
+                break
+            if hook_proc.poll() is not None:
+                break
+            time.sleep(0.1)
+
+        res.record(
+            "agent-hook: PermissionRequest 通过真实命名管道进入等待审批态并携带 pendingToken",
+            matched_session is not None,
+            f"matched={matched_session!r}",
+        )
+
+        if matched_session is not None:
+            r_allow = client.request(
+                "aiSessionRespond",
+                {
+                    "sessionId": str(matched_session["id"]),
+                    "action": "approve",
+                    "pendingToken": str(matched_session["pendingToken"]),
+                },
+            )
+            res.record(
+                "agent-hook: aiSessionRespond(approve) 批准挂起审批请求",
+                r_allow.get("success") is True,
+                str(r_allow)[:160],
+            )
+
+        try:
+            stdout_text, stderr_text = hook_proc.communicate(timeout=8.0)
+        except subprocess.TimeoutExpired:
+            hook_proc.kill()
+            stdout_text, stderr_text = hook_proc.communicate(timeout=3.0)
+            res.record("agent-hook: 桥接进程在审批完成后按时退出", False, f"timeout stderr={stderr_text[:160]}")
+            return
+    finally:
+        if hook_proc.poll() is None:
+            hook_proc.terminate()
+            try:
+                hook_proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                hook_proc.kill()
+                hook_proc.wait(timeout=3.0)
 
     decision_ok = False
     try:

@@ -259,7 +259,7 @@ class MockExpandedIpcPipe:
                 return {"success": False, "errorCode": "CONFIRMATION_REQUIRED"}
             return {"success": True, "reset": True}
         if command == "updateSkip":
-            return {"success": True, "skipped": True}
+            return dict(success=True, skipped=True)
         if command == "updateUnskip":
             return {"success": True, "unskipped": True}
         if command == "perfDiagnostics":

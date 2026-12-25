@@ -105,20 +105,24 @@ class WindowsNamedPipeClient:
     ) -> dict[str, Any]:
         deadline = time.monotonic() + self.connect_timeout_s
         last_err: OSError | None = None
+        handle = None
         while time.monotonic() < deadline:
             try:
-                with Path(self.pipe_path).open("r+b", buffering=0) as handle:
-                    if chunk_size is not None and chunk_size > 0:
-                        handle.writelines(
-                            payload[idx : idx + chunk_size] for idx in range(0, len(payload), chunk_size)
-                        )
-                    else:
-                        handle.write(payload)
-                    return self._read_line(handle, timeout_s)
+                handle = Path(self.pipe_path).open("r+b", buffering=0)
+                break
             except OSError as exc:
                 last_err = exc
                 time.sleep(0.12)
-        raise ConnectionError(f"无法连接命名管道 {self.pipe_path}: {last_err}")
+        if handle is None:
+            raise ConnectionError(f"无法连接命名管道 {self.pipe_path}: {last_err}")
+        with handle:
+            if chunk_size is not None and chunk_size > 0:
+                handle.writelines(
+                    payload[idx : idx + chunk_size] for idx in range(0, len(payload), chunk_size)
+                )
+            else:
+                handle.write(payload)
+            return self._read_line(handle, timeout_s)
 
     @staticmethod
     def _read_line(handle: Any, timeout_s: float) -> dict[str, Any]:

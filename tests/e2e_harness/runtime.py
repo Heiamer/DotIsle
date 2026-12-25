@@ -139,25 +139,29 @@ class Runtime:
         environment = dict(os.environ, **(env or {}))
         environment["LYRICISLAND_TEST_PIPE"] = self.pipe.split("\\")[-1]
         self.log = (self.data / "process.log").open("ab")
-        self.process = subprocess.Popen(
-            [str(self.runtime / "LyricIsland.exe"), "--data-dir", str(self.data), "--startup", *args],
-            cwd=self.runtime,
-            env=environment,
-            stdout=self.log,
-            stderr=self.log,
-            creationflags=creationflags,
-        )
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                raise RuntimeError(f"Native process exited: {self.process.returncode}")
-            try:
-                reply = self.request("state")
-                if reply is not None:
-                    return reply
-            except (OSError, TimeoutError):
-                time.sleep(0.1)
-        raise TimeoutError("Native test pipe did not start")
+        try:
+            self.process = subprocess.Popen(
+                [str(self.runtime / "LyricIsland.exe"), "--data-dir", str(self.data), "--startup", *args],
+                cwd=self.runtime,
+                env=environment,
+                stdout=self.log,
+                stderr=self.log,
+                creationflags=creationflags,
+            )
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    raise RuntimeError(f"Native process exited: {self.process.returncode}")
+                try:
+                    reply = self.request("state")
+                    if reply is not None:
+                        return reply
+                except (OSError, TimeoutError):
+                    time.sleep(0.1)
+            raise TimeoutError("Native test pipe did not start")
+        except BaseException:
+            self.stop()
+            raise
 
     def request(self, command: str, value: Any = None) -> dict[str, Any]:
         reply = wait_pipe_request(self.pipe, command, value, timeout=8.0, connect_timeout=4.0)
@@ -187,12 +191,18 @@ class Runtime:
             assert native.NtResumeProcess(int(self.process._handle)) == 0
 
     def stop(self) -> None:
-        if self.process is not None and self.process.poll() is None:
-            self.process.terminate()
-            self.process.wait(timeout=10)
-        if self.log is not None:
-            self.log.close()
-            self.log = None
+        try:
+            if self.process is not None and self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=5)
+        finally:
+            if self.log is not None:
+                self.log.close()
+                self.log = None
 
 
 def snapshot(flag: int, pid: int, record: Any, prefix: str) -> list[dict[str, Any]]:
@@ -330,7 +340,9 @@ def host(app: Runtime) -> int | None:
 
 
 def stop(app: Runtime) -> None:
-    if app.process is not None and app.process.poll() is None:
-        assert app.request("prepareUpdateExit")["success"]
-        app.process.wait(timeout=20)
-    app.stop()
+    try:
+        if app.process is not None and app.process.poll() is None:
+            assert app.request("prepareUpdateExit")["success"]
+            app.process.wait(timeout=20)
+    finally:
+        app.stop()
