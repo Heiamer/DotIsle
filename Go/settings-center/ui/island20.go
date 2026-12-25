@@ -573,7 +573,6 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 				}
 				*drag = islandModuleDrag60{key: modKey, target: idx}
 				startY = ev.Window.Y
-				a.requestRebuild()
 			case ui.PointerMove:
 				if drag.key != modKey {
 					return
@@ -582,7 +581,6 @@ func (a *App) islandModulesGroup20(t *tokens60, x, y, w float32) float32 {
 				nextTarget := min(len(a.islandDraft.order)-1, max(0, idx+int(math.Round(float64(drag.dy/rowH)))))
 				if nextTarget != drag.target {
 					drag.target = nextTarget
-					a.requestRebuild()
 				}
 			case ui.PointerRelease:
 				if drag.key == modKey {

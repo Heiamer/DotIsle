@@ -98,7 +98,7 @@ func TestCenterRouteOpensExactEditorAndDoesNotReopenSnapshot(t *testing.T) {
 
 func TestMicaFallbackFollowsAccessibility(t *testing.T) {
 	active := false
-	tt := ui.NewTester(func() { active = micaActive() }, 200, 120)
+	tt := ui.NewTester(func() { ui.Dynamic(func() { active = micaActive() }) }, 200, 120)
 	tt.SetVibrancy(true)
 	tt.Frame()
 	if !active {

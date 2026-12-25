@@ -426,7 +426,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 
 			// 1. Overview page: verify completed todo check icon, calendar "today" badge, and seekbar knob pixels.
 			a.Page = PageOverview60
-			tt := ui.NewTester(a.view60, 1220, 1600)
+			tt := ui.NewTester(a.viewDynamic(a.view60), 1220, 1600)
 			tt.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			tt.Frame()
 			tt.Frame()
@@ -516,7 +516,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 2. Settings panel (Window tab 4): verify Scheme high-contrast sync, primary "选择字体" button,
 			//    and tonal "关闭设置" button border in High Contrast mode.
 			a.openSettings(4)
-			ttSettings := ui.NewTester(a.view60, 1220, 2200)
+			ttSettings := ui.NewTester(a.viewDynamic(a.view60), 1220, 2200)
 			ttSettings.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttSettings.Frame()
 			ttSettings.Frame()
@@ -560,7 +560,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			// 2b. Settings Island Size tab (TabIslandFirst = 128, pages_island.go:137 -> default_style.go:122):
 			//     verify sliderVisual thumb uses s.OnPrimary (not hardcoded 0xFFFFFF) on tok.blue fill.
 			a.openSettings(TabIslandFirst)
-			ttIslandSettings := ui.NewTester(a.view60, 1220, 1600)
+			ttIslandSettings := ui.NewTester(a.viewDynamic(a.view60), 1220, 1600)
 			ttIslandSettings.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttIslandSettings.Frame()
 			ttIslandSettings.Frame()
@@ -579,7 +579,7 @@ func TestRenderedControlsContrast60(t *testing.T) {
 			a.closeSettings()
 			a.Page = PageWidgets
 			a.setWidgetLibraryValue("_opacity", fmt.Sprintf("%.2f", widgetLibraryOpacityValue(0.5)))
-			ttWidgets := ui.NewTester(a.view60, 1220, 1400)
+			ttWidgets := ui.NewTester(a.viewDynamic(a.view60), 1220, 1400)
 			ttWidgets.SetPreferences(ui.Preferences{HighContrast: mode.hc, ReduceMotion: true})
 			ttWidgets.Frame()
 			ttWidgets.Frame()
@@ -835,7 +835,7 @@ func TestHighContrastWiringAndOpaqueTokens60(t *testing.T) {
 	a.State["pendingPage"] = ""
 	a.settings()["DynamicColorHighContrast"] = false
 	beforePanics := view60PanicCount.Load()
-	tt := ui.NewTester(a.view60, 1220, 760)
+	tt := ui.NewTester(a.viewDynamic(a.view60), 1220, 760)
 	tt.SetPreferences(ui.Preferences{HighContrast: true, ReduceMotion: true})
 	tt.Frame()
 	assertNoView60Panic(t, beforePanics)

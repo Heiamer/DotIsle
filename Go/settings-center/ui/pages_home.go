@@ -200,7 +200,8 @@ func (a *App) deckGesture(handle ui.Element, count int, h float32) func() bool {
 			deckDragLastTime = ev.Time
 			deckLastInput = c.Now()
 			if dy != 0 {
-				a.deckTo(deckPos-float64(dy)*factor, true)
+				next := deckPos - float64(dy)*factor
+				deckPos, deckTarget, deckVel, deckSpringIdle = next, next, 0, true
 			}
 		case ui.PointerRelease:
 			if !deckDragging {
@@ -276,6 +277,7 @@ func clampF64(v, lo, hi float64) float64 {
 
 // deckTo moves the ring, snapping immediately when immediate is set.
 func (a *App) deckTo(target float64, immediate bool) {
+	deckDragging = false
 	deckTarget = target
 	if immediate {
 		deckPos = target
@@ -284,9 +286,7 @@ func (a *App) deckTo(target float64, immediate bool) {
 	} else {
 		deckSpringIdle = false
 	}
-	if !deckDragging {
-		a.requestRebuild()
-	}
+	a.requestRebuild()
 }
 
 // The same complete card surface moves through the viewport; only the closest
