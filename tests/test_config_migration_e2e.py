@@ -243,7 +243,7 @@ class ConfigMigrationE2ETests(unittest.TestCase):
         self.assertEqual(go_res.returncode, 0, f"Go prefs tests failed:\n{go_res.stdout}\n{go_res.stderr}")
 
         # 校验备份文件名正则在两套实现中保持一致
-        self.assertIsNotNone(re.search(r"dotisle-backup-%04d%02d%02d\.json", CPP_BACKUP_CPP.read_text(encoding="utf-8")))
+        self.assertIsNotNone(re.search(r"dotisle-backup-\{:04d\}\{:02d\}\{:02d\}\.json", CPP_BACKUP_CPP.read_text(encoding="utf-8")))
         self.assertIsNotNone(re.search(r"dotisle-backup-%s\.json", GO_BACKUP_GO.read_text(encoding="utf-8")))
 
     def test_cpp_go_bidirectional_interop_e2e(self) -> None:
