@@ -37,12 +37,17 @@ struct Settings {
         std::string externalQuickHotkey;
         bool rollbackOnFailure = false;
         std::promise<hotkey_engine::HotkeyRegistrationReport> result;
+        std::mutex applyMutex;
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> finished{false};
+        uint64_t generation = 0;
     };
     mutable std::mutex hotkeyLock;
     hotkey_engine::HotkeyConfigMap desiredHotkeys = hotkey_engine::HotkeyConfigMap::defaults();
     std::string desiredQuickHotkey;
     hotkey_engine::HotkeyRegistrationReport hotkeyReport{};
     std::atomic<uint64_t> hotkeyReportRevision{0};
+    std::atomic<uint64_t> hotkeyApplyGeneration{0};
     std::atomic<std::shared_ptr<HotkeyApplyRequest>> pendingHotkeyApply;
     std::atomic<std::shared_ptr<const std::vector<std::wstring>>> pendingShelfDrag;
     std::atomic<bool> clipboardEnabled{false};
