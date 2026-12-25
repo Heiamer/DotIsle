@@ -253,11 +253,12 @@ func (a *App) deckNotificationsCard(c *ui.Context, p *Palette, w, h float32) {
 		Label(c, stateString(event, "通知", "title"), 74, y+5, 14, s.OnSurface, true, w-270)
 		Label(c, stateString(event, "", "body"), 74, y+31, 11, s.OnSurfaceVariant, false, w-270)
 		Label(c, stateString(event, "", "clock"), w-174, y+8, 10, s.OnSurfaceVariant, false, 132)
-		id := event["id"]
+		id := stateString(event, "", "id")
+		sourceID := notificationSourceID(event)
 		kind, _ := event["kind"].(string)
 		if kind == "notice" {
 			Button(c, p, "打开来源", w-174, y+24, 132, 28, "打开来源", "", true, true, func() {
-				a.command("historyOpen", id)
+				a.command("historyOpen", historyOpenPayload(id, sourceID))
 			})
 		} else if todoID, ok := event["todoId"].(string); ok {
 			Button(c, p, "查看待办", w-174, y+24, 132, 28, "查看待办", "", true, true, func() {
