@@ -473,7 +473,8 @@ struct Host {
         auto request = settings.preview.exchange(nullptr);
         if (!request) return;
         std::wstring png;
-        if ((renderer.active() || request->progress || request->layout) && !settings.fullscreen && !settings.locked && !manual) {
+        if ((renderer.active() || request->progress || request->layout) &&
+            fullscreen::allowLiveUpdates({true, manual, settings.locked.load(), settings.fullscreenSuppressed.load()})) {
             // Previews share playback data, never the live dock, drag or morph coordinates.
             Frame sample;
             sample.activity = frame.activity;
@@ -1267,7 +1268,7 @@ struct Host {
             }
             switch (message) {
             case Settings::quickOpen:
-                if (!host->settings.locked && !host->settings.fullscreen && !host->manual) host->quick.open();
+                if (fullscreen::allowQuickOpen({true, host->manual, host->settings.locked.load(), host->settings.fullscreenSuppressed.load()})) host->quick.open();
                 return 0;
             case Settings::quickReady: host->quick.receive(); return 0;
             case Settings::shelfDragStart: {
@@ -1738,8 +1739,14 @@ struct Host {
                     settings.send(L"refresh");
                     SetEvent(settings.wake.value);
                 }
-                bool monitor = media && !settings.name.starts_with(L"LyricIsland.Settings.test.") && frame.activity->enabled &&
-                    settings.osdEnabled && !manual && !settings.locked && !full;
+                fullscreen::RuntimeGateInput osdMonitorGate{};
+                osdMonitorGate.enabled = frame.activity->enabled;
+                osdMonitorGate.manualHidden = manual;
+                osdMonitorGate.sessionLocked = settings.locked.load();
+                osdMonitorGate.suppressedByFullscreen = suppressed;
+                osdMonitorGate.osdEnabled = settings.osdEnabled.load();
+                bool monitor = media && !settings.name.starts_with(L"LyricIsland.Settings.test.") &&
+                    fullscreen::allowOsd(osdMonitorGate);
                 if (monitor) {
                     int bits = (GetKeyState(VK_CAPITAL)&1) | ((GetKeyState(VK_NUMLOCK)&1)<<1);
                     int previous = settings.locks.exchange(bits);
@@ -1756,14 +1763,15 @@ struct Host {
             auto snapshot = frame.activity;
             const auto& card = *snapshot;
             const bool isSideMode = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating);
-            bool stripMode = !card.enabled && !card.taskbar.enabled && !isSideMode && card.hiddenDisplay == L"Strip" && !manual && !(settings.fullscreen && card.hideFullscreen) && !settings.locked;
-            bool sideStripMode = !card.enabled && !card.taskbar.enabled && isSideMode && card.hiddenDisplay == L"Strip" && !manual && !(settings.fullscreen && card.hideFullscreen) && !settings.locked;
+            const bool fsSuppressed = settings.fullscreenSuppressed.load() && card.hideFullscreen;
+            bool stripMode = !card.enabled && !card.taskbar.enabled && !isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !settings.locked;
+            bool sideStripMode = !card.enabled && !card.taskbar.enabled && isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !settings.locked;
             if (!stripMode) { edgeRevealed = edgeEntering = edgeLeaving = false; }
             hiddenMini = false;
-            bool suspended = manual || (settings.fullscreen && card.hideFullscreen) || settings.locked || (!card.enabled && !stripMode && !sideStripMode);
+            bool suspended = manual || fsSuppressed || settings.locked || (!card.enabled && !stripMode && !sideStripMode);
             frame.hiddenStrip = stripMode && !edgeRevealed;
-            if (manual || settings.fullscreen || settings.locked) quick.close();
-            if (reset || suspended || settings.fullscreen || !settings.osdEnabled) bottom.clear();
+            if (!fullscreen::allowQuickOpen({card.enabled, manual, settings.locked.load(), fsSuppressed})) quick.close();
+            if (reset || suspended || !fullscreen::allowOsd({card.enabled, manual, settings.locked.load(), fsSuppressed, settings.osdEnabled.load()})) bottom.clear();
             else {
                 try { bottom.update(window,dpi,settings.bottom.load(),renderer); }
                 catch (...) { bottom.clear(); }
@@ -2193,7 +2201,7 @@ struct Host {
                 }
                 const bool globalSuspended = manual || settings.locked || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
                 if (!reset && paused) {
-                    if (card.multiMonitor.enabled && !globalSuspended && settings.fullscreen && card.hideFullscreen && card.multiMonitor.perMonitorFullscreenHide) {
+                    if (card.multiMonitor.enabled && !globalSuspended && fsSuppressed && card.multiMonitor.perMonitorFullscreenHide) {
                         secondaryIslands.sync(card, frame, renderer, window, false, false);
                     } else {
                         secondaryIslands.clearAll();
@@ -2440,7 +2448,7 @@ struct Host {
                         ShowWindow(window,SW_SHOWNOACTIVATE);
                         SetEvent(settings.wake.value);
                     }
-                    if (presented && card.delivery && delivered!=card.delivery && !settings.fullscreen && !settings.locked) {
+                    if (presented && card.delivery && delivered!=card.delivery && !fsSuppressed && !settings.locked) {
                         delivered = card.delivery;
                         settings.send(L"delivered",card.id,delivered);
                     }
