@@ -23,21 +23,38 @@ var tbLrclib struct {
 	retryAt time.Time
 }
 
+func tbLrclibCooldownActive(now time.Time) bool {
+	tbLrclib.Lock()
+	active := now.Before(tbLrclib.retryAt)
+	tbLrclib.Unlock()
+	return active
+}
+
+func tbLrclibRecordCooldown(until time.Time) {
+	tbLrclib.Lock()
+	if until.After(tbLrclib.retryAt) {
+		tbLrclib.retryAt = until
+	}
+	tbLrclib.Unlock()
+}
+
 func (c *client) tbGet(ctx context.Context, endpoint, referer string) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(endpoint)
 	if err != nil || !allowed(u) {
 		return nil, errors.New("invalid taskbar lyric endpoint")
 	}
 	soda := u.Hostname() == "api.qishui.com" || u.Hostname() == "beta-luna.douyin.com"
 	lrclib := u.Hostname() == "lrclib.net"
-	if lrclib {
-		tbLrclib.Lock()
-		defer tbLrclib.Unlock()
-		if time.Now().Before(tbLrclib.retryAt) {
-			return nil, errors.New("LRCLIB retry cooldown")
-		}
+	if lrclib && tbLrclibCooldownActive(time.Now()) {
+		return nil, errors.New("LRCLIB retry cooldown")
 	}
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, err
@@ -68,7 +85,10 @@ func (c *client) tbGet(ctx context.Context, endpoint, referer string) (any, erro
 				if date, e := http.ParseTime(res.Header.Get("Retry-After")); e == nil {
 					seconds = int64(time.Until(date).Seconds())
 				}
-				tbLrclib.retryAt = time.Now().Add(time.Duration(max(1, seconds)) * time.Second)
+				tbLrclibRecordCooldown(time.Now().Add(time.Duration(max(1, seconds)) * time.Second))
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
 		} else {
 			err = callErr
@@ -180,6 +200,7 @@ func (c *client) tbSearch(ctx context.Context, r request) ([]hit, error) {
 	}
 	seen := map[string]bool{}
 	var ranked []hit
+	query := newTBQuery(r)
 	for _, h := range out {
 		id := h.ID
 		if r.Source == "QQMusic" {
@@ -193,7 +214,7 @@ func (c *client) tbSearch(ctx context.Context, r request) ([]hit, error) {
 			continue
 		}
 		seen[id] = true
-		score := tbScore(r, h)
+		score := query.score(h)
 		if score >= 80 {
 			h.Extra["score"] = strconv.Itoa(score)
 			ranked = append(ranked, h)

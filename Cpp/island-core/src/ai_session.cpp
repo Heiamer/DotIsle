@@ -535,6 +535,45 @@ std::optional<std::string> readTailUtf8(const std::filesystem::path& path) {
     return buf;
 }
 
+template <typename StateT>
+void consumeJsonlSessionLine(std::string_view line,
+                             std::string& inheritedSessionId,
+                             std::string& inheritedProject,
+                             std::optional<StateT>& latest) {
+    auto trimmed = trimAscii(line);
+    if (trimmed.empty() || trimmed.front() != '{') return;
+    auto node = parseJson(trimmed);
+    if (!node || node->type != JsonNode::Type::Object) return;
+
+    // Carry forward sessionId / project from earlier header lines (e.g. session_meta)
+    if (auto sid = node->str("sessionId"); sid && !sid->empty()) inheritedSessionId = *sid;
+    else if (auto sid2 = node->str("session_id"); sid2 && !sid2->empty()) inheritedSessionId = *sid2;
+    if (auto cwd = node->str("cwd"); cwd && !cwd->empty()) inheritedProject = projectBaseName(*cwd);
+    if (const auto* payload = node->get("payload"); payload && payload->type == JsonNode::Type::Object) {
+        if (auto pid = payload->str("id"); pid && !pid->empty() && inheritedSessionId.empty()) inheritedSessionId = *pid;
+        if (auto cwd = payload->str("cwd"); cwd && !cwd->empty()) inheritedProject = projectBaseName(*cwd);
+    }
+
+    ParsedState st;
+    if (parseSessionObject(*node, st)) {
+        if (st.sessionId.empty()) st.sessionId = inheritedSessionId;
+        if (st.project.empty()) st.project = inheritedProject;
+        if (!latest || st.timestampSec >= latest->timestampSec) {
+            StateT converted{};
+            converted.recognized = st.recognized;
+            converted.terminal = st.terminal;
+            converted.status = st.status;
+            converted.currentTool = std::move(st.currentTool);
+            converted.approvalId = std::move(st.approvalId);
+            converted.approvalPrompt = std::move(st.approvalPrompt);
+            converted.project = std::move(st.project);
+            converted.sessionId = std::move(st.sessionId);
+            converted.timestampSec = st.timestampSec;
+            latest = std::move(converted);
+        }
+    }
+}
+
 std::optional<ParsedState> parseSessionFile(const std::filesystem::path& path) {
     auto raw = readTailUtf8(path);
     if (!raw || raw->empty()) return std::nullopt;
@@ -551,28 +590,7 @@ std::optional<ParsedState> parseSessionFile(const std::filesystem::path& path) {
                                         ? std::string_view(*raw).substr(pos)
                                         : std::string_view(*raw).substr(pos, nl - pos);
             pos = (nl == std::string::npos) ? raw->size() : nl + 1;
-            auto trimmed = trimAscii(line);
-            if (trimmed.empty() || trimmed.front() != '{') continue;
-            auto node = parseJson(trimmed);
-            if (!node || node->type != JsonNode::Type::Object) continue;
-
-            // Carry forward sessionId / project from earlier header lines (e.g. session_meta)
-            if (auto sid = node->str("sessionId"); sid && !sid->empty()) inheritedSessionId = *sid;
-            else if (auto sid2 = node->str("session_id"); sid2 && !sid2->empty()) inheritedSessionId = *sid2;
-            if (auto cwd = node->str("cwd"); cwd && !cwd->empty()) inheritedProject = projectBaseName(*cwd);
-            if (const auto* payload = node->get("payload"); payload && payload->type == JsonNode::Type::Object) {
-                if (auto pid = payload->str("id"); pid && !pid->empty() && inheritedSessionId.empty()) inheritedSessionId = *pid;
-                if (auto cwd = payload->str("cwd"); cwd && !cwd->empty()) inheritedProject = projectBaseName(*cwd);
-            }
-
-            ParsedState st;
-            if (parseSessionObject(*node, st)) {
-                if (st.sessionId.empty()) st.sessionId = inheritedSessionId;
-                if (st.project.empty()) st.project = inheritedProject;
-                if (!latest || st.timestampSec >= latest->timestampSec) {
-                    latest = std::move(st);
-                }
-            }
+            consumeJsonlSessionLine(line, inheritedSessionId, inheritedProject, latest);
         }
         return latest;
     }
@@ -1321,12 +1339,37 @@ bool AiSessionTracker::poll(int64_t nowSec) {
     };
 
     std::vector<AiSession> nextSessions;
-    std::unordered_map<std::wstring, std::tuple<std::filesystem::file_time_type, uintmax_t, std::optional<AiSession>>> nextCache;
+    std::unordered_map<std::wstring, CachedFileEntry> nextCache;
 
     {
         std::lock_guard lock(mutex_);
         nextCache = fileCache_;
     }
+
+    auto buildTemplateFromState = [](AgentKind kind,
+                                     const std::filesystem::path& file,
+                                     const auto& parsedOpt) -> std::optional<AiSession> {
+        if (!parsedOpt || parsedOpt->terminal || parsedOpt->timestampSec < kMinValidEpochSec) {
+            return std::nullopt;
+        }
+        std::string sid = sanitizeSessionId(parsedOpt->sessionId);
+        if (sid.empty()) sid = sanitizeSessionId(file.stem().string());
+        if (sid.empty()) return std::nullopt;
+
+        AiSession tmpl;
+        tmpl.id = agentIdString(kind) + "-" + sid;
+        tmpl.agent = kind;
+        tmpl.agentId = agentIdString(kind);
+        tmpl.displayName = agentDisplayName(kind);
+        tmpl.project = parsedOpt->project;
+        tmpl.status = parsedOpt->status;
+        tmpl.currentTool = parsedOpt->currentTool;
+        tmpl.approvalId = parsedOpt->approvalId;
+        tmpl.approvalPrompt = parsedOpt->approvalPrompt;
+        tmpl.sessionFile = file;
+        tmpl.lastActivitySec = parsedOpt->timestampSec;
+        return tmpl;
+    };
 
     for (const auto& target : targets) {
         if (!target.enabled) continue;
@@ -1348,46 +1391,63 @@ bool AiSessionTracker::poll(int64_t nowSec) {
 
         std::set<std::string> seenIds;
         for (const auto& file : files) {
-            std::error_code ec;
-            auto mtime = std::filesystem::last_write_time(file, ec);
-            auto fsize = ec ? uintmax_t{0} : std::filesystem::file_size(file, ec);
             const std::wstring cacheKey = file.wstring();
-
+            const bool isJsonl = (toLowerAscii(file.extension().string()) == ".jsonl");
             std::optional<AiSession> cachedTemplate;
-            bool cacheHit = false;
-            if (!ec) {
-                if (auto cit = nextCache.find(cacheKey); cit != nextCache.end()) {
-                    if (std::get<0>(cit->second) == mtime && std::get<1>(cit->second) == fsize) {
-                        cachedTemplate = std::get<2>(cit->second);
-                        cacheHit = true;
-                    }
-                }
-            }
 
-            if (!cacheHit) {
-                auto parsed = parseSessionFile(file);
-                if (parsed && !parsed->terminal && parsed->timestampSec >= kMinValidEpochSec) {
-                    std::string sid = sanitizeSessionId(parsed->sessionId);
-                    if (sid.empty()) sid = sanitizeSessionId(file.stem().string());
-                    if (!sid.empty()) {
-                        AiSession tmpl;
-                        tmpl.id = agentIdString(target.kind) + "-" + sid;
-                        tmpl.agent = target.kind;
-                        tmpl.agentId = agentIdString(target.kind);
-                        tmpl.displayName = agentDisplayName(target.kind);
-                        tmpl.project = std::move(parsed->project);
-                        tmpl.status = parsed->status;
-                        tmpl.currentTool = std::move(parsed->currentTool);
-                        tmpl.approvalId = std::move(parsed->approvalId);
-                        tmpl.approvalPrompt = std::move(parsed->approvalPrompt);
-                        tmpl.sessionFile = file;
-                        tmpl.lastActivitySec = parsed->timestampSec;
-                        cachedTemplate = std::move(tmpl);
+            if (isJsonl) {
+                if (nextCache.size() > 256 && !nextCache.contains(cacheKey)) {
+                    nextCache.clear();
+                }
+                auto& entry = nextCache[cacheKey];
+                if (!entry.isJsonl) {
+                    entry = CachedFileEntry{};
+                    entry.isJsonl = true;
+                }
+                const uint64_t prevHits = entry.jsonlCursor.cacheHitCount;
+                auto parsed = updateJsonlTailCursor<CachedParsedState>(
+                    file,
+                    entry.jsonlCursor,
+                    [](std::string_view line,
+                       std::string& inheritedSid,
+                       std::string& inheritedProj,
+                       std::optional<CachedParsedState>& latest) {
+                        consumeJsonlSessionLine(line, inheritedSid, inheritedProj, latest);
+                    },
+                    kMaxSessionFileBytes);
+                if (entry.jsonlCursor.cacheHitCount == prevHits) {
+                    entry.cachedTemplate = buildTemplateFromState(target.kind, file, parsed);
+                }
+                cachedTemplate = entry.cachedTemplate;
+            } else {
+                std::error_code ec;
+                auto mtime = std::filesystem::last_write_time(file, ec);
+                auto fsize = ec ? uintmax_t{0} : std::filesystem::file_size(file, ec);
+
+                bool cacheHit = false;
+                if (!ec) {
+                    if (auto cit = nextCache.find(cacheKey); cit != nextCache.end()) {
+                        if (!cit->second.isJsonl && cit->second.mtime == mtime && cit->second.fileSize == fsize) {
+                            cachedTemplate = cit->second.cachedTemplate;
+                            cacheHit = true;
+                        }
                     }
                 }
-                if (!ec) {
-                    if (nextCache.size() > 256) nextCache.clear();
-                    nextCache[cacheKey] = std::make_tuple(mtime, fsize, cachedTemplate);
+
+                if (!cacheHit) {
+                    auto parsed = parseSessionFile(file);
+                    cachedTemplate = buildTemplateFromState(target.kind, file, parsed);
+                    if (!ec) {
+                        if (nextCache.size() > 256 && !nextCache.contains(cacheKey)) {
+                            nextCache.clear();
+                        }
+                        CachedFileEntry entry{};
+                        entry.isJsonl = false;
+                        entry.mtime = mtime;
+                        entry.fileSize = fsize;
+                        entry.cachedTemplate = cachedTemplate;
+                        nextCache[cacheKey] = std::move(entry);
+                    }
                 }
             }
 

@@ -92,7 +92,7 @@ def build_isolated_env(
 
 
 def build_legacy_upgrade_settings() -> dict[str, Any]:
-    """构造旧版本升级测试夹具（含合法用户偏好 + 越界边界字段）。"""
+    """构造旧版本升级测试夹具（含合法用户偏好 + 嵌套对象 + 越界边界字段）。"""
     return {
         "SettingsTheme": "Dark",
         "CompactWidth": 340,
@@ -101,8 +101,15 @@ def build_legacy_upgrade_settings() -> dict[str, Any]:
         "TaskbarPosition": 150,
         "TaskbarWidth": 100,
         "CapsuleCornerRadius": 0,
+        "IslandTopGap": 99,
         "TaskbarStyle": "InvalidLegacyStyle",
         "HiddenDisplay": "InvalidLegacyHidden",
+        "Motion": {
+            "Radius": 40,
+            "Gap": 48,
+            "Spring": {"Stiffness": 400, "Damping": 26, "Mass": 0.1},
+        },
+        "MultiMonitor": {"enabled": True, "routingMode": "PrimaryOnly"},
     }
 
 
@@ -136,16 +143,42 @@ class WindowsNamedPipeClient:
         self.connect_timeout_s = connect_timeout_s
 
     def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
-        deadline = time.monotonic() + self.connect_timeout_s
-        last_err: OSError | None = None
         payload = (
             json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
             + b"\n"
         )
+        return self.send_raw_line(payload, timeout_s=timeout_s)
+
+    def request_fragmented(
+        self,
+        command: str,
+        value: Any = None,
+        chunk_size: int = 13,
+        timeout_s: float = 8.0,
+    ) -> dict[str, Any]:
+        payload = (
+            json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
+            + b"\n"
+        )
+        return self.send_raw_line(payload, timeout_s=timeout_s, chunk_size=chunk_size)
+
+    def send_raw_line(
+        self,
+        payload: bytes,
+        timeout_s: float = 8.0,
+        chunk_size: int | None = None,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + self.connect_timeout_s
+        last_err: OSError | None = None
         while time.monotonic() < deadline:
             try:
                 with Path(self.pipe_path).open("r+b", buffering=0) as handle:
-                    handle.write(payload)
+                    if chunk_size is not None and chunk_size > 0:
+                        handle.writelines(
+                            payload[idx : idx + chunk_size] for idx in range(0, len(payload), chunk_size)
+                        )
+                    else:
+                        handle.write(payload)
                     return self._read_line(handle, timeout_s)
             except OSError as exc:
                 last_err = exc
@@ -485,6 +518,15 @@ def verify_upgrade_contract(
     result.record("upgrade: 规范化 TaskbarWidth>=220", float(cfg.get("TaskbarWidth", -1)) == 220.0, f"got={cfg.get('TaskbarWidth')!r}")
     result.record("upgrade: 规范化 CapsuleCornerRadius=21", float(cfg.get("CapsuleCornerRadius", -1)) == 21.0, f"got={cfg.get('CapsuleCornerRadius')!r}")
     result.record("upgrade: 修正无效 TaskbarStyle", cfg.get("TaskbarStyle") == "Transparent", f"got={cfg.get('TaskbarStyle')!r}")
+    if "IslandTopGap" in cfg:
+        result.record("upgrade: 规范化 IslandTopGap<=24", float(cfg.get("IslandTopGap", -1)) == 24.0, f"got={cfg.get('IslandTopGap')!r}")
+    motion = cfg.get("Motion")
+    if isinstance(motion, dict):
+        result.record("upgrade: 保留嵌套 Motion.Radius=40", float(motion.get("Radius", -1)) == 40.0, f"got={motion.get('Radius')!r}")
+        result.record("upgrade: 规范化嵌套 Motion.Gap<=24", float(motion.get("Gap", -1)) == 24.0, f"got={motion.get('Gap')!r}")
+        spring = motion.get("Spring")
+        if isinstance(spring, dict):
+            result.record("upgrade: 规范化嵌套 Motion.Spring.Mass>=0.3", float(spring.get("Mass", -1)) == 0.3, f"got={spring.get('Mass')!r}")
 
     upd = client.request("update", {"key": "CompactWidth", "value": 360})
     result.record("upgrade: 升级后 update 写入成功", upd.get("success") is True, f"reply={upd!r}")
@@ -516,9 +558,59 @@ def run_clean_install_scenario(
             f"state_pid={state.get('processId')} proc_pid={proc1.proc.pid if proc1.proc else None}",
         )
 
-        for key, value in [("SettingsTheme", "Dark"), ("CompactWidth", 320), ("OffsetMilliseconds", -150)]:
+        for key, value in [
+            ("SettingsTheme", "Dark"),
+            ("CompactWidth", 320),
+            ("OffsetMilliseconds", -150),
+            ("MotionGap", 12),
+            ("SpringMass", 1.3),
+        ]:
             reply = proc1.client.request("update", {"key": key, "value": value})
             res.record(f"clean: update {key}={value!r}", reply.get("success") is True, str(reply)[:160])
+
+        # IPC 契约：historyOpen 结构化对象 & 缺失来源报错 & updateSkip/updateUnskip 闭环
+        hist_ok = proc1.client.request("historyOpen", {"id": "e2e-evt-1", "sourceId": "DotIsle.Test"})
+        res.record(
+            "clean: historyOpen 结构化对象成功触发测试守卫",
+            hist_ok.get("success") is True and hist_ok.get("skippedForTest") is True,
+            f"reply={hist_ok!r}",
+        )
+        hist_missing = proc1.client.request("historyOpen", {})
+        res.record(
+            "clean: historyOpen 缺失来源返回明确失败",
+            hist_missing.get("success") is False,
+            f"reply={hist_missing!r}",
+        )
+        skip_reply = proc1.client.request("updateSkip", {"version": "5.9.9"})
+        skip_phase = ((skip_reply.get("softwareUpdate") or {}).get("phase")) if isinstance(skip_reply, dict) else None
+        res.record(
+            "clean: updateSkip 进入 skipped 状态",
+            skip_reply.get("success") is True and skip_phase == "skipped",
+            f"reply={skip_reply!r}",
+        )
+        unskip_reply = proc1.client.request("updateUnskip", None)
+        unskip_phase = ((unskip_reply.get("softwareUpdate") or {}).get("phase")) if isinstance(unskip_reply, dict) else None
+        res.record(
+            "clean: updateUnskip 恢复已跳过更新",
+            unskip_reply.get("success") is True and unskip_reply.get("unskipped") is True and unskip_phase != "skipped",
+            f"reply={unskip_reply!r}",
+        )
+
+        # Named Pipe 分片请求 + 超限请求 (>64 KiB) 返回结构化错误而非静默断连
+        frag_reply = proc1.client.request_fragmented("ping", None, chunk_size=7)
+        res.record("clean: Named Pipe 分片请求 ping 成功", frag_reply.get("success") is True, f"reply={frag_reply!r}")
+
+        oversized_payload = (
+            b'{"version":1,"command":"ping","pad":"' + (b"x" * 70000) + b'"}\n'
+        )
+        over_reply = proc1.client.send_raw_line(oversized_payload, timeout_s=8.0)
+        res.record(
+            "clean: 超限请求 (>64 KiB) 返回结构化 REQUEST_TOO_LARGE 错误",
+            over_reply.get("success") is False and over_reply.get("errorCode") == "REQUEST_TOO_LARGE",
+            f"reply={over_reply!r}",
+        )
+        after_over_ping = proc1.client.request("ping")
+        res.record("clean: 超限错误后管道服务保持健康", after_over_ping.get("success") is True, f"reply={after_over_ping!r}")
 
         settings_path = data_dir / "settings.json"
         res.record("clean: settings.json 已落盘", settings_path.is_file(), str(settings_path))
@@ -527,6 +619,10 @@ def run_clean_install_scenario(
             res.record("clean: 落盘 SettingsTheme=Dark", disk.get("SettingsTheme") == "Dark", f"disk={disk.get('SettingsTheme')!r}")
             res.record("clean: 落盘 CompactWidth=320", float(disk.get("CompactWidth", -1)) == 320.0, f"disk={disk.get('CompactWidth')!r}")
             res.record("clean: 落盘 OffsetMilliseconds=-150", float(disk.get("OffsetMilliseconds", 0)) == -150.0, f"disk={disk.get('OffsetMilliseconds')!r}")
+            disk_motion = disk.get("Motion") or {}
+            res.record("clean: 落盘 Motion.Gap=12", float(disk_motion.get("Gap", -1)) == 12.0, f"disk={disk_motion.get('Gap')!r}")
+            disk_spring = disk_motion.get("Spring") or {}
+            res.record("clean: 落盘 Motion.Spring.Mass=1.3", abs(float(disk_spring.get("Mass", -1)) - 1.3) < 1e-6, f"disk={disk_spring.get('Mass')!r}")
 
         if os.name == "nt":
             dacl_sddl = inspect_named_pipe_dacl_sddl(pipe1)
@@ -557,16 +653,29 @@ def run_clean_install_scenario(
         res.error = str(exc)
         return res
 
-    # 二次重启验证持久化回读
+    # 二次重启验证持久化回读 + >64 KiB 大包响应完整写入（不截断）
+    large_blob = "L" * 72000
+    if (data_dir / "settings.json").is_file():
+        seeded = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+        seeded["E2eLargePayload"] = large_blob
+        (data_dir / "settings.json").write_text(
+            json.dumps(seeded, ensure_ascii=False),
+            encoding="utf-8",
+        )
     pipe2 = make_test_pipe_name("clean2")
     proc2 = ManagedIslandProcess(exe, data_dir, pipe2)
     try:
         proc2.start()
-        state2 = proc2.client.request("state")
+        state2 = proc2.client.request("state", timeout_s=10.0)
         cfg2 = state2.get("settings") or {}
         res.record("clean-restart: 回读 SettingsTheme=Dark", cfg2.get("SettingsTheme") == "Dark", f"got={cfg2.get('SettingsTheme')!r}")
         res.record("clean-restart: 回读 CompactWidth=320", float(cfg2.get("CompactWidth", -1)) == 320.0, f"got={cfg2.get('CompactWidth')!r}")
         res.record("clean-restart: 回读 OffsetMilliseconds=-150", float(cfg2.get("OffsetMilliseconds", 0)) == -150.0, f"got={cfg2.get('OffsetMilliseconds')!r}")
+        res.record(
+            "clean-restart: >64 KiB 大包 state 响应完整不截断",
+            cfg2.get("E2eLargePayload") == large_blob,
+            f"got_len={len(str(cfg2.get('E2eLargePayload', '')))}",
+        )
         ok_stop2, stop_detail2 = proc2.graceful_stop()
         res.record("clean-restart: 二次运行优雅退出 (exit=0)", ok_stop2, stop_detail2)
     except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -581,9 +690,9 @@ def run_upgrade_scenario(exe: Path, work_root: Path) -> ScenarioResult:
     data_dir = work_root / "upgrade-data"
     data_dir.mkdir(parents=True, exist_ok=True)
     settings_path = data_dir / "settings.json"
-    settings_path.write_text(
-        json.dumps(build_legacy_upgrade_settings(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
+    # 写入带 UTF-8 BOM 的旧版嵌套配置，实机验证 BOM 剥离与嵌套合并
+    settings_path.write_bytes(
+        b"\xef\xbb\xbf" + json.dumps(build_legacy_upgrade_settings(), ensure_ascii=False, indent=2).encode("utf-8")
     )
 
     pipe = make_test_pipe_name("upgrade")
@@ -623,6 +732,29 @@ def run_corrupted_scenario(exe: Path, work_root: Path) -> ScenarioResult:
         )
     except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
         proc._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+        return res
+
+    # 空文件 (0 字节) settings.json 也必须进入只读保护态且保留原 0 字节文件
+    empty_dir = work_root / "empty-settings-data"
+    empty_dir.mkdir(parents=True, exist_ok=True)
+    empty_path = empty_dir / "settings.json"
+    empty_path.write_bytes(b"")
+    pipe_empty = make_test_pipe_name("empty")
+    proc_empty = ManagedIslandProcess(exe, empty_dir, pipe_empty)
+    try:
+        proc_empty.start()
+        verify_corrupted_contract(proc_empty.client, empty_path, b"", res)
+        ok_stop_e, stop_detail_e = proc_empty.graceful_stop()
+        res.record("empty-settings: 优雅退出 (exit=0)", ok_stop_e, stop_detail_e)
+        res.record(
+            "empty-settings: 退出后 0 字节文件保持未覆写",
+            empty_path.read_bytes() == b"",
+            f"len={len(empty_path.read_bytes())}",
+        )
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc_empty._force_reap_after_failure()
         res.passed = False
         res.error = str(exc)
     return res
