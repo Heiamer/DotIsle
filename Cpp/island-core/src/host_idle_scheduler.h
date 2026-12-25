@@ -56,6 +56,12 @@ struct LoopWaitInput {
     bool quietHidePending = false;
     std::int64_t quietHideDeadlineNs = 0;
 
+    // 底部 OSD 自动隐藏 (1600ms) 与隐藏后资源释放 (30s)
+    bool bottomHidePending = false;
+    std::int64_t bottomHideDeadlineNs = 0;
+    bool bottomCleanupPending = false;
+    std::int64_t bottomCleanupDeadlineNs = 0;
+
     // 用户正按住左键进行外部 OLE 文件拖拽（仅在 SysDragImage 活跃期间置 true）
     bool activeExternalDrag = false;
 };
@@ -98,6 +104,8 @@ constexpr LoopWaitPlan computeLoopWaitPlan(const LoopWaitInput& in) noexcept {
     detail::considerDeadline(earliest, in.sideHoverEntering, in.sideHoverEnterDeadlineNs);
     detail::considerDeadline(earliest, in.sideHoverLeaving, in.sideHoverLeaveDeadlineNs);
     detail::considerDeadline(earliest, in.quietHidePending, in.quietHideDeadlineNs);
+    detail::considerDeadline(earliest, in.bottomHidePending, in.bottomHideDeadlineNs);
+    detail::considerDeadline(earliest, in.bottomCleanupPending, in.bottomCleanupDeadlineNs);
     if (in.activeExternalDrag) {
         detail::considerDeadline(earliest, true, in.nowNs + kActiveDragPollIntervalNs);
     }

@@ -115,6 +115,25 @@ void testHostIdleScheduler() {
               !shouldMonitorDragProcess(true, false, 0, 1000),
               "host_idle: drag process hook blocked when disabled, locked, self, or pid=0");
     }
+
+    // 8. 底部 OSD 自动隐藏 (1600ms) 与隐藏后资源回收 (30s) 均能唤醒睡眠
+    {
+        LoopWaitInput hideIn{};
+        hideIn.nowNs = 40'000'000'000LL;
+        hideIn.bottomHidePending = true;
+        hideIn.bottomHideDeadlineNs = hideIn.nowNs + 1'605'000'000LL;
+        const auto pHide = computeLoopWaitPlan(hideIn);
+        check(pHide.armWaitableTimer && pHide.timerDelayNs == 1'605'000'000LL,
+              "host_idle: bottom OSD auto-hide wakes before INFINITE sleep");
+
+        LoopWaitInput cleanupIn{};
+        cleanupIn.nowNs = 42'000'000'000LL;
+        cleanupIn.bottomCleanupPending = true;
+        cleanupIn.bottomCleanupDeadlineNs = cleanupIn.nowNs + 30'000'000'000LL;
+        const auto pCleanup = computeLoopWaitPlan(cleanupIn);
+        check(pCleanup.armWaitableTimer && pCleanup.timerDelayNs == 30'000'000'000LL,
+              "host_idle: bottom OSD 30s renderer cleanup wakes before INFINITE sleep");
+    }
 }
 
 void testDesktopWidgetScheduler() {
@@ -131,7 +150,9 @@ void testDesktopWidgetScheduler() {
               classifyWidgetTimeGranularity(L"today", L"medium") == TimeGranularity::Minute &&
               classifyWidgetTimeGranularity(L"daylight", L"medium") == TimeGranularity::Minute &&
               classifyWidgetTimeGranularity(L"schedule", L"medium") == TimeGranularity::Minute &&
-              classifyWidgetTimeGranularity(L"uptime", L"medium") == TimeGranularity::Minute,
+              classifyWidgetTimeGranularity(L"uptime", L"medium") == TimeGranularity::Minute &&
+              classifyWidgetTimeGranularity(L"photoFrame", L"small") == TimeGranularity::Minute &&
+              classifyWidgetTimeGranularity(L"storage", L"medium") == TimeGranularity::Minute,
               "desktop_scheduler: minute-granularity widgets classified accurately");
         check(classifyWidgetTimeGranularity(L"calendar", L"small") == TimeGranularity::Day &&
               classifyWidgetTimeGranularity(L"miniCalendar", L"medium") == TimeGranularity::Day &&
@@ -140,12 +161,11 @@ void testDesktopWidgetScheduler() {
               classifyWidgetTimeGranularity(L"countdown", L"medium") == TimeGranularity::Day &&
               classifyWidgetTimeGranularity(L"quote", L"medium") == TimeGranularity::Day,
               "desktop_scheduler: day-granularity widgets classified accurately");
-        check(classifyWidgetTimeGranularity(L"photoFrame", L"small") == TimeGranularity::None &&
-              classifyWidgetTimeGranularity(L"storage", L"medium") == TimeGranularity::None &&
-              classifyWidgetTimeGranularity(L"note", L"medium") == TimeGranularity::None &&
+        check(classifyWidgetTimeGranularity(L"note", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"weather", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"systemPro", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"aiQuota", L"medium") == TimeGranularity::None &&
+              classifyWidgetTimeGranularity(L"clipboard", L"medium") == TimeGranularity::None &&
               classifyWidgetTimeGranularity(L"focus", L"small") == TimeGranularity::None,
               "desktop_scheduler: event-driven static/snapshot widgets classified as None");
     }
