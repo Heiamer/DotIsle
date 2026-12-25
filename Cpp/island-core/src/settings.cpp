@@ -53,7 +53,9 @@ static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server,
     key.calendarRevision = model.calendarRevision();
     key.updaterRevision = model.updaterRevision();
     key.serverGeneration = static_cast<uint64_t>(server.generation.load(std::memory_order_relaxed));
-    key.renderFrames = server.frames.load(std::memory_order_relaxed);
+    // renderFrames increments on every Direct2D frame (60-144Hz); exclude it from the cache key
+    // and splice the live frame counter in O(1) when returning the serialized state response.
+    key.renderFrames = 0;
     key.mediaReceipt = server.media ? server.media->receipt.load(std::memory_order_relaxed) : 0;
 
     const auto live = server.live.load();
@@ -277,11 +279,20 @@ static std::string reply(const Settings& server, Model& model,
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         return winrt::to_string(state.Stringify())+"\n";
     }
+    auto appendRenderFrames = [](std::string_view prefix, uint64_t frames) {
+        std::string out;
+        out.reserve(prefix.size() + 40);
+        out.append(prefix);
+        out.append(",\"renderFrames\":");
+        out.append(std::to_string(frames));
+        out.append("}\n");
+        return out;
+    };
     model.drainAsyncResults();
     const auto responseKey = buildStateResponseKey(server, model);
     if (const auto* cached = stateCache.tryGet(responseKey)) {
         model.recordStateCacheHit();
-        return *cached;
+        return appendRenderFrames(*cached, server.frames.load(std::memory_order_relaxed));
     }
     model.recordStateCacheMiss();
     state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.4"));
@@ -353,10 +364,15 @@ static std::string reply(const Settings& server, Model& model,
     state.SetNamedValue(L"pocLiked",JsonValue::CreateBooleanValue(server.liked.load()));
     state.SetNamedValue(L"pocMuted",JsonValue::CreateBooleanValue(server.muted.load()));
     state.SetNamedValue(L"rendererGeneration",JsonValue::CreateNumberValue(server.generation.load()));
-    state.SetNamedValue(L"renderFrames",JsonValue::CreateNumberValue(static_cast<double>(server.frames.load())));
-    std::string encoded = winrt::to_string(state.Stringify()) + "\n";
-    stateCache.store(buildStateResponseKey(server, model), encoded);
-    return encoded;
+    std::string encoded = winrt::to_string(state.Stringify());
+    const uint64_t liveFrames = server.frames.load(std::memory_order_relaxed);
+    if (!encoded.empty() && encoded.back() == '}') {
+        encoded.pop_back();
+        stateCache.store(buildStateResponseKey(server, model), encoded);
+        return appendRenderFrames(encoded, liveFrames);
+    }
+    state.SetNamedValue(L"renderFrames",JsonValue::CreateNumberValue(static_cast<double>(liveFrames)));
+    return winrt::to_string(state.Stringify()) + "\n";
 }
 
 static void serve(Settings& server, HWND window, std::promise<void>& started) {
