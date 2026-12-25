@@ -4477,6 +4477,7 @@ void Model::flush() {
 void Model::shutdown() {
     flush();
     imAggregator.stopWorker();
+    stopAsyncWorkers();
 }
 
 DWORD Model::delay() const {
@@ -4567,6 +4568,7 @@ void Model::tick() {
     telemetryFlags.desktopGpu = desktopGpu;
     telemetryFlags.desktopNet = desktopNet;
     telemetryFlags.desktopDisk = desktopDisk;
+    telemetryFlags.desktopAudio = desktopAudio;
     telemetryFlags.showDevicesOrReminders = config.GetNamedBoolean(L"IslandResidentShowDevices") || config.GetNamedBoolean(L"DeviceRemindersEnabled");
     if (telemetryVis.islandVisible() && config.HasKey(L"persistent") && config.Lookup(L"persistent").ValueType() == JsonValueType::Object) {
         auto po = config.GetNamedObject(L"persistent");
@@ -4588,8 +4590,12 @@ void Model::tick() {
         }
     }
     const auto tickProbe = telemetry::evaluateProbes(telemetryVis, telemetryFlags);
-    if (tickProbe.sampleTickMetrics) {
-        requestMetricsAsync(now, tickProbe.collectGpu, tickProbe.collectNet, tickProbe.collectDisk, tickProbe.collectMic, false);
+    const bool wantVolumeTick = desktopAudio && tickProbe.sampleSnapshotVolume && now >= nextVolume;
+    if (wantVolumeTick) {
+        nextVolume = now + 1000;
+    }
+    if (tickProbe.sampleTickMetrics || wantVolumeTick) {
+        requestMetricsAsync(now, tickProbe.collectGpu, tickProbe.collectNet, tickProbe.collectDisk, tickProbe.collectMic, wantVolumeTick);
     }
     if (tickProbe.sampleDesktopBattery && now >= nextBattery) {
         requestBatteriesAsync(now);
