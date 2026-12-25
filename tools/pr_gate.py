@@ -62,9 +62,18 @@ PR_GATE_WORKFLOW_FILES = {
     "tools/ci-templates/pr-gate.yml",
 }
 PR_GATE_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("PR 门禁工作流禁止设置 continue-on-error: true", re.compile(r"continue-on-error\s*:\s*true\b", re.IGNORECASE)),
-    ("PR 门禁工作流禁止使用 if: false 禁用校验", re.compile(r"^\s*if\s*:\s*false\b", re.IGNORECASE)),
-    ("PR 门禁工作流禁止通过 || true 或强制 exit 0 掩盖失败", re.compile(r"\|\|\s*true\b|;\s*exit\s+0\b", re.IGNORECASE)),
+    (
+        "PR 门禁工作流禁止设置 continue-on-error: true",
+        re.compile(r"continue-on-error\s*:\s*(?:true\b|\$\{\{[^}\n]*\btrue\b[^}\n]*\}\})", re.IGNORECASE),
+    ),
+    (
+        "PR 门禁工作流禁止使用 if: false 禁用校验",
+        re.compile(r"^\s*if\s*:\s*(?:false\b|\$\{\{[^}\n]*\bfalse\b[^}\n]*\}\})", re.IGNORECASE),
+    ),
+    (
+        "PR 门禁工作流禁止通过 || true 或强制 exit 0 掩盖失败",
+        re.compile(r"\|\|\s*true\b|(?:^|;)\s*exit\s+0\b", re.IGNORECASE),
+    ),
 ]
 
 CODE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".go", ".py"}
@@ -169,7 +178,7 @@ E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
     ),
     (
         "E2E/验证脚本中无条件静默吞掉异常（except ...: pass/continue/...）",
-        re.compile(r"except(?:\s+[^:\n]+)?\s*:\s*(?:pass|\.\.\.|continue)\b"),
+        re.compile(r"except(?:\s+[^:\n]+)?\s*:\s*(?:(?:pass|continue)\b|\.\.\.(?=\s*(?:#|$)))"),
     ),
     (
         "E2E/验证脚本中静默跳过校验（skipped / pytest.skip / skipTest / @unittest.skip）",
@@ -289,8 +298,10 @@ def _is_likely_root_filename(token: str) -> bool:
         return False
     if token.startswith(("--", "-")):
         return False
-    if token in ROOT_FILE_EXACT_NAMES or token.startswith("."):
+    if token in ROOT_FILE_EXACT_NAMES:
         return True
+    if token.startswith("."):
+        return token.lower() not in (ROOT_FILE_EXTENSIONS | CODE_EXTENSIONS) and len(token) >= 4
     return Path(token).suffix.lower() in ROOT_FILE_EXTENSIONS
 
 
@@ -412,9 +423,11 @@ def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
             if pattern.search(line):
                 errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
 
-    # 校验真实 GitHub Actions CI 运行链接，且拒绝 CI 占位文本（不受否定词豁免）
+    # 校验真实 GitHub Actions CI 运行链接，且拒绝 CI 占位文本（忽略代码块/行内代码引用，不受否定词豁免）
+    body_no_code = re.sub(r"```.*?```", lambda m: "\n" * m.group(0).count("\n"), body_no_comments, flags=re.DOTALL)
+    body_no_code = re.sub(r"`[^`\n]*`", "", body_no_code)
     for label, pattern in CI_PLACEHOLDER_PATTERNS:
-        for idx, line in enumerate(body_no_comments.splitlines(), start=1):
+        for idx, line in enumerate(body_no_code.splitlines(), start=1):
             if pattern.search(line):
                 errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
 
@@ -450,12 +463,15 @@ def check_diff_consistency(pr_body: str, changed_files: list[str]) -> CheckResul
             errors.append(f"PR 描述声称涉及模块 `{cm}`，但实际 git diff 未包含该模块的任何改动")
 
     # 2. 防止静默越界改动（覆盖全部顶级模块、validation/ 以及仓库根目录文件）
+    root_actual_files = {af for af in actual_files if "/" not in af}
     for am in sorted(actual_modules):
+        if am in root_actual_files:
+            continue
         if am not in claimed_modules and not any(module_of(cf) == am for cf in claimed_files):
             errors.append(f"实际 git diff 修改了模块或根目录文件 `{am}`，但 PR 描述的变更列表中未提及")
 
-    for af in sorted(actual_files):
-        if "/" not in af and af not in claimed_files:
+    for af in sorted(root_actual_files):
+        if af not in claimed_files:
             errors.append(f"实际 git diff 修改了根目录文件 `{af}`，但 PR 描述的变更列表中未显式列出该文件")
 
     return CheckResult("Diff 与 PR 描述一致性", not errors, errors)
