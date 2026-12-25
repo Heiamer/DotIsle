@@ -2396,7 +2396,7 @@ const coreDefaultsJSON = `{
 	"FileShelfEnabled":true,"FileShelfMaxItems":24,
 	"ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
 	"NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
-	"IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
+	"IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Gap":8,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
 	"MusicCustomLayout":{"version":1,"enabled":false,"alignment":0,"gap":8,"coverSize":56,"showCover":true,"modules":[{"kind":"header","visible":true},{"kind":"lyrics","visible":true},{"kind":"translation","visible":true},{"kind":"status","visible":true},{"kind":"progress","visible":true},{"kind":"controls","visible":true}],"controls":[9,16,3,4,5,6,7],"transportTheme":"Layered","barStyle":"Normal","thumbStyle":"Pill","thumbEnabled":false,"thumbSpin":false},
 	"SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
 	"WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
@@ -2543,6 +2543,54 @@ func NormalizeSettingsMap(input map[string]any) map[string]any {
 	clampField("ClipboardMaxItems", 5, 200, 50)
 	clampField("ClipboardMaxItemBytes", 1024, 262144, 65536)
 	clampField("NotificationInboxMaxItems", 10, 200, 80)
+	clampField("IslandTopGap", 0, 24, 3)
+
+	clampNested := func(target map[string]any, key string, lo, hi, fallback float64) {
+		v, ok := toFloat64Value(target[key])
+		if !ok {
+			v = fallback
+		}
+		if v < lo {
+			v = lo
+		}
+		if v > hi {
+			v = hi
+		}
+		if v == math.Trunc(v) && math.Abs(v) < 9007199254740992.0 {
+			target[key] = json.Number(strconv.FormatInt(int64(v), 10))
+		} else {
+			var b bytes.Buffer
+			appendCanonicalFloat(&b, v)
+			target[key] = json.Number(b.String())
+		}
+	}
+	if rawMotion, ok := dst["Motion"].(map[string]any); ok {
+		motionObj := make(map[string]any, len(rawMotion)+1)
+		for k, v := range rawMotion {
+			motionObj[k] = v
+		}
+		clampNested(motionObj, "Radius", 8, 48, 30)
+		clampNested(motionObj, "Duration", 250, 1200, 480)
+		clampNested(motionObj, "CollapseDuration", 150, 700, 440)
+		clampNested(motionObj, "Gap", 0, 24, 8)
+		if rawSpring, ok := motionObj["Spring"].(map[string]any); ok {
+			springObj := make(map[string]any, len(rawSpring)+3)
+			for k, v := range rawSpring {
+				springObj[k] = v
+			}
+			clampNested(springObj, "Stiffness", 100, 1000, 380)
+			clampNested(springObj, "Damping", 10, 80, 28)
+			clampNested(springObj, "Mass", 0.3, 2.0, 0.8)
+			motionObj["Spring"] = springObj
+		} else {
+			motionObj["Spring"] = map[string]any{
+				"Stiffness": json.Number("380"),
+				"Damping":   json.Number("28"),
+				"Mass":      json.Number("0.8"),
+			}
+		}
+		dst["Motion"] = motionObj
+	}
 
 	if r, ok := toFloat64Value(dst["CapsuleCornerRadius"]); !ok || r <= 0 {
 		dst["CapsuleCornerRadius"] = json.Number("21")

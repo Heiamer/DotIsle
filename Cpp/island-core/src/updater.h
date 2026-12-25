@@ -27,12 +27,15 @@ public:
     void checkAsync(std::wstring channel, std::wstring source);
     void downloadAsync(std::wstring channel, std::wstring source);
     void cancel();
+    bool skip(std::wstring version = {});
+    bool unskip();
     bool launchInstall(const Path& appDir, std::wstring& outMessage);
 
 private:
     struct State {
-        std::wstring phase = L"idle"; // idle | checking | upToDate | available | downloading | verifying | ready | applying | failed
+        std::wstring phase = L"idle"; // idle | checking | upToDate | available | skipped | downloading | verifying | ready | applying | failed
         std::wstring version = kCurrentVersion;
+        std::wstring skippedVersion;
         std::wstring channel = L"stable";
         std::wstring source = L"gitcode";
         std::wstring message = L"检查此渠道可用的新版本";

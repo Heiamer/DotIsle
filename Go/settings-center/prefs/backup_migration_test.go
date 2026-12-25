@@ -1298,3 +1298,58 @@ func TestAdversarialDLP1MiBLinearNoReDoS(t *testing.T) {
 		t.Fatalf("expected linear scan (<2s) for 1 MiB input, took %v", elapsed)
 	}
 }
+
+func TestNormalizeSettingsMotionGapAndBoundsParity(t *testing.T) {
+	defs := DefaultIslandSettingsMap()
+	motionDef, ok := defs["Motion"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected Motion object in DefaultIslandSettingsMap")
+	}
+	if gap, ok := toFloat64Value(motionDef["Gap"]); !ok || gap != 8 {
+		t.Fatalf("expected default Motion.Gap == 8, got %v", motionDef["Gap"])
+	}
+	if topGap, ok := toFloat64Value(defs["IslandTopGap"]); !ok || topGap != 3 {
+		t.Fatalf("expected default IslandTopGap == 3, got %v", defs["IslandTopGap"])
+	}
+
+	out := NormalizeSettingsMap(map[string]any{
+		"IslandTopGap": json.Number("99"),
+		"Motion": map[string]any{
+			"Radius":           json.Number("2"),
+			"Duration":         json.Number("5000"),
+			"CollapseDuration": json.Number("10"),
+			"Gap":              json.Number("50"),
+			"Spring": map[string]any{
+				"Stiffness": json.Number("50"),
+				"Damping":   json.Number("200"),
+				"Mass":      json.Number("0.05"),
+			},
+		},
+	})
+	if v, ok := toFloat64Value(out["IslandTopGap"]); !ok || v != 24 {
+		t.Fatalf("expected IslandTopGap clamped to 24, got %v", out["IslandTopGap"])
+	}
+	mObj := out["Motion"].(map[string]any)
+	if v, ok := toFloat64Value(mObj["Radius"]); !ok || v != 8 {
+		t.Fatalf("expected Motion.Radius clamped to 8, got %v", mObj["Radius"])
+	}
+	if v, ok := toFloat64Value(mObj["Duration"]); !ok || v != 1200 {
+		t.Fatalf("expected Motion.Duration clamped to 1200, got %v", mObj["Duration"])
+	}
+	if v, ok := toFloat64Value(mObj["CollapseDuration"]); !ok || v != 150 {
+		t.Fatalf("expected Motion.CollapseDuration clamped to 150, got %v", mObj["CollapseDuration"])
+	}
+	if v, ok := toFloat64Value(mObj["Gap"]); !ok || v != 24 {
+		t.Fatalf("expected Motion.Gap clamped to 24, got %v", mObj["Gap"])
+	}
+	sObj := mObj["Spring"].(map[string]any)
+	if v, ok := toFloat64Value(sObj["Stiffness"]); !ok || v != 100 {
+		t.Fatalf("expected Motion.Spring.Stiffness clamped to 100, got %v", sObj["Stiffness"])
+	}
+	if v, ok := toFloat64Value(sObj["Damping"]); !ok || v != 80 {
+		t.Fatalf("expected Motion.Spring.Damping clamped to 80, got %v", sObj["Damping"])
+	}
+	if v, ok := toFloat64Value(sObj["Mass"]); !ok || v != 0.3 {
+		t.Fatalf("expected Motion.Spring.Mass clamped to 0.3, got %v", sObj["Mass"])
+	}
+}

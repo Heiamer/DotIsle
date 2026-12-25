@@ -64,6 +64,19 @@ func notificationSourceID(event map[string]any) string {
 	return stateString(event, "", "appId")
 }
 
+// historyOpenPayload builds the structured v1 IPC object expected by C++
+// Model::dispatch("historyOpen") instead of sending a bare string ID.
+func historyOpenPayload(id, sourceID string) map[string]any {
+	payload := map[string]any{}
+	if id != "" {
+		payload["id"] = id
+	}
+	if sourceID != "" {
+		payload["sourceId"] = sourceID
+	}
+	return payload
+}
+
 // notificationsPaused reads setting("PauseNotifications").
 func (a *App) notificationsPaused() bool {
 	if b, ok := a.pref("PauseNotifications").(bool); ok {
@@ -200,8 +213,7 @@ func (a *App) historyRow(c *ui.Context, p *Palette, e goHistoryEvent, x, y, w fl
 	Label(c, app+" · "+e.Date+" "+e.Clock, textX, y+65, 11, s.OnSurfaceVariant, false, textW)
 	if e.Kind == "notice" {
 		Button(c, p, "打开来源", x+w-156, y+25, 132, 40, "打开来源", "arrow_forward", true, e.AppID != "", func() {
-			// Action::NativeCommand("historyOpen", event.id).
-			a.command("historyOpen", e.ID)
+			a.command("historyOpen", historyOpenPayload(e.ID, e.SourceID))
 		})
 	} else if e.TodoID != "" {
 		Button(c, p, "查看待办", x+w-156, y+25, 132, 40, "查看待办", "", true, true, func() {

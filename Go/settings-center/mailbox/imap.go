@@ -14,6 +14,7 @@ import (
 	"net/mail"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -76,40 +77,128 @@ func Validate(account Account) (Account, error) {
 	return account, nil
 }
 
+// Session 表示单次轮询周期内可复用的只读 IMAP-over-TLS 会话，用于在同一条
+// 连接上连续拉取信封列表与多封新邮件正文，避免重复 TLS 握手与 LOGIN 开销。
+type Session struct {
+	client    *imapclient.Client
+	closeFn   func()
+	closeOnce sync.Once
+	closed    bool
+	selected  bool
+	validity  uint32
+}
+
+var dialTLS = func(ctx context.Context, server string) (net.Conn, error) {
+	dialer := tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: 8 * time.Second},
+		Config:    &tls.Config{MinVersion: tls.VersionTLS12, ServerName: server},
+	}
+	return dialer.DialContext(ctx, "tcp", net.JoinHostPort(server, "993"))
+}
+
 func connect(ctx context.Context, account Account) (*imapclient.Client, func(), error) {
-	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 8 * time.Second}, Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: account.Server}}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(account.Server, "993"))
+	conn, err := dialTLS(ctx, account.Server)
 	if err != nil {
 		return nil, nil, errors.New("未连接到邮箱服务器，请核对 IMAP 服务器和网络")
 	}
 	client := imapclient.New(conn, &imapclient.Options{WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader}})
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	close := func() { stop(); _ = client.Close() }
+	closeFn := func() { stop(); _ = client.Close() }
 	// QQ (and other XMail/Coremail providers) stall the first command until the
 	// server greeting has been read, so LOGIN sent immediately after New can
 	// hang until the context expires. Always consume the greeting first.
 	if err := client.WaitGreeting(); err != nil {
-		close()
+		closeFn()
 		return nil, nil, errors.New("未连接到邮箱服务器，请核对 IMAP 服务器和网络")
 	}
 	if err := client.Login(account.Address, account.Secret).Wait(); err != nil {
-		close()
+		closeFn()
 		return nil, nil, errors.New("邮箱登录失败，请检查 IMAP 是否启用以及授权码是否正确")
 	}
 	// 163/126 reject SELECT with "Unsafe Login" unless the client identifies
 	// itself with ID (RFC 2971). Best-effort: servers without ID answer BAD and
 	// the connection stays usable.
 	_, _ = client.ID(&imap.IDData{Name: "DotIsle", Vendor: "DotIsle"}).Wait()
-	return client, close, nil
+	return client, closeFn, nil
+}
+
+// Open 建立一条经过认证的只读 IMAP 会话。调用方必须通过 Close 释放连接。
+func Open(ctx context.Context, account Account) (*Session, error) {
+	c, closeFn, err := connect(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{client: c, closeFn: closeFn}, nil
+}
+
+// Close 幂等地关闭底层 IMAP 与 TLS 连接，防止连接泄漏。
+func (s *Session) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.closeOnce.Do(func() {
+		s.closed = true
+		s.selected = false
+		s.validity = 0
+		if s.closeFn != nil {
+			s.closeFn()
+		}
+	})
+	return nil
+}
+
+// Recent 在当前会话上拉取最近信封，并缓存只读 INBOX 的 UIDVALIDITY 以便后续 Body 复用。
+func (s *Session) Recent() (Inbox, error) {
+	if s == nil || s.closed || s.client == nil {
+		return Inbox{}, errors.New("邮箱会话已关闭")
+	}
+	inbox, err := readRecent(s.client)
+	if err != nil {
+		s.selected = false
+		s.validity = 0
+		return Inbox{}, err
+	}
+	s.selected = true
+	s.validity = inbox.Validity
+	return inbox, nil
+}
+
+// Body 在当前会话上读取单封邮件正文；若已以相同 UIDVALIDITY 只读选中 INBOX，
+// 则跳过重复 SELECT 直接 FETCH，避免额外往返与重连。
+func (s *Session) Body(validity, uid uint32) (string, error) {
+	if validity == 0 || uid == 0 {
+		return "", errors.New("请刷新收件箱后重试")
+	}
+	if s == nil || s.closed || s.client == nil {
+		return "", errors.New("邮箱会话已关闭")
+	}
+	if s.selected && s.validity == validity {
+		text, err := fetchBody(s.client, uid)
+		if err != nil {
+			s.selected = false
+			s.validity = 0
+			return "", err
+		}
+		return text, nil
+	}
+	text, err := readBody(s.client, validity, uid)
+	if err != nil {
+		s.selected = false
+		s.validity = 0
+		return "", err
+	}
+	s.selected = true
+	s.validity = validity
+	return text, nil
 }
 
 func Recent(ctx context.Context, account Account) (Inbox, error) {
-	c, close, err := connect(ctx, account)
+	s, err := Open(ctx, account)
 	if err != nil {
 		return Inbox{}, err
 	}
-	defer close()
-	return readRecent(c)
+	defer s.Close()
+	return s.Recent()
 }
 
 func readRecent(c *imapclient.Client) (Inbox, error) {
@@ -243,12 +332,12 @@ func Body(ctx context.Context, account Account, validity uint32, uid uint32) (st
 	if validity == 0 || uid == 0 {
 		return "", errors.New("请刷新收件箱后重试")
 	}
-	c, close, err := connect(ctx, account)
+	s, err := Open(ctx, account)
 	if err != nil {
 		return "", err
 	}
-	defer close()
-	return readBody(c, validity, uid)
+	defer s.Close()
+	return s.Body(validity, uid)
 }
 
 func readBody(c *imapclient.Client, validity, uid uint32) (string, error) {
@@ -256,11 +345,18 @@ func readBody(c *imapclient.Client, validity, uid uint32) (string, error) {
 	if err != nil || data.UIDValidity != validity {
 		return "", errors.New("收件箱已变化，请刷新")
 	}
+	return fetchBody(c, uid)
+}
+
+func fetchBody(c *imapclient.Client, uid uint32) (string, error) {
 	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: bodyLimit}}
 	cmd := c.Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}})
 	defer cmd.Close()
 	row := cmd.Next()
 	if row == nil {
+		if err := cmd.Close(); err != nil {
+			return "", err
+		}
 		return "", errors.New("邮件已删除或无法读取")
 	}
 	for {
@@ -274,8 +370,14 @@ func readBody(c *imapclient.Client, validity, uid uint32) (string, error) {
 				return "", errors.New("无法读取邮件正文")
 			}
 			defer clear(raw)
+			if err := cmd.Close(); err != nil {
+				return "", err
+			}
 			return preview(raw), nil
 		}
+	}
+	if err := cmd.Close(); err != nil {
+		return "", err
 	}
 	return "", errors.New("邮件没有可预览的正文")
 }
