@@ -79,7 +79,7 @@ Download the latest build from [**GitHub Releases**](https://github.com/Heiamer/
 | `DotIsle-<version>-SHA256.txt` | **Checksums**: SHA-256 verification manifest for all release files. |
 
 > [!NOTE]
-> No external C++, Go, Python, or .NET runtime is required. The clean runtime consists of exactly 5 native binaries: `LyricIsland.exe`, `LyricIsland.Center.exe`, `DotIsle.Updater.exe`, `dotisle_core.dll`, and `dotisle_desktop.dll`.
+> No external C++, Go, Python, or .NET runtime is required. The clean runtime includes the launcher and control-center executables, plus `dotisle_core.dll`, `dotisle_desktop.dll`, and the 13 service-module DLLs such as `dotisle_focus.dll`.
 
 ---
 

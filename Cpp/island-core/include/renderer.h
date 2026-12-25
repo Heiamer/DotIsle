@@ -69,12 +69,20 @@ struct Frame {
     Control hover = Control::none, pressed = Control::none;
 };
 
+struct OffscreenPixelBuffer {
+    UINT width = 0;
+    UINT height = 0;
+    std::vector<uint8_t> bgra;
+    bool usingWarp = false;
+};
+
 class Renderer {
 public:
     static constexpr UINT asyncAssetReadyMessage = WM_APP + 58;
     Renderer();
     ~Renderer();
     void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
+    void ResumeRendererWarp(HWND window, UINT dpi, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     void SuspendRenderer();
     void PauseRenderer();
     void ResetRenderer();
@@ -83,6 +91,7 @@ public:
     static void shutdownAsyncWorkers() noexcept;
     static void shutdownThreadDispatcherQueue() noexcept;
     bool draw(const Frame& frame);
+    OffscreenPixelBuffer renderOffscreenWarp(const Frame& frame, UINT dpi = 96, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
     float compactWidth(const Frame& frame);
     std::wstring preview(const Frame& frame,const std::optional<ProgressPreview>& progress);
     bool active() const { return resources != nullptr; }

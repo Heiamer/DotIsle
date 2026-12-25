@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Stack the before/after frame of each popup class into one comparison sheet."""
 import json
 import sys

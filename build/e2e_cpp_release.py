@@ -3,7 +3,7 @@
 
 验收覆盖：
 1. 源码与着色器锁：核对 CMakeLists.txt 版本、git HEAD、crystal.hlsl 锁定 SHA-256；
-2. 运行时包内零污染：严格校验仅含 5 个正式二进制，无 island_poc.exe / 旧 Rust DLL / 私有用户数据；
+2. 运行时包内零污染：严格校验正式二进制白名单（含 13 个服务模块 DLL），无 island_poc.exe / 旧 Rust DLL / 私有用户数据；
 3. 原生模块与 ABI 实加载：运行 LyricIsland.exe --module-check，ctypes 实加载 dotisle_desktop.dll 核验 7 个导出符号；
 4. 隔离便携实跑探针（--live-smoke）：复制到独立临时目录冷启动，验证进程存活且无崩溃后优雅退出；
 5. 归档与 SHA-256 清单核对：校验 DotIsle-<v>-SHA256.txt / LyricIsland-<v>-SHA256.txt 与本地产物字节级一致；
@@ -49,7 +49,7 @@ VERIFICATION_CONTRACT = load_verification_contract()
 # 锁定的 crystal.hlsl SHA-256（来自单一权威契约 tools/verification_contract.json）
 CRYSTAL_HLSL_SHA256 = VERIFICATION_CONTRACT.crystal_shader_sha256
 
-# 正式交付包允许且必需的 5 个二进制文件
+# 正式交付包允许且必需的二进制文件（含 13 个服务模块 DLL）
 REQUIRED_BINARIES = set(VERIFICATION_CONTRACT.required_binaries)
 
 # 禁止出现的旧架构或调试残留文件名（小写匹配）
@@ -330,7 +330,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="DotIsle C++ 3.0 发布全链路 E2E 验收脚本")
     ap.add_argument("--repo", required=True, help="仓库根目录")
     ap.add_argument("--version", required=True, help="目标版本号（不带 v，如 5.5.7）")
-    ap.add_argument("--runtime", help="已组装的运行时目录（含 5 个正式二进制）")
+    ap.add_argument("--runtime", help="已组装的运行时目录（含正式二进制白名单）")
     ap.add_argument("--assets", help="发布归档输出目录（含 Portable/Setup/SHA256）")
     ap.add_argument("--live-smoke", action="store_true", help="在隔离临时目录实际冷启动 LyricIsland.exe 验证不崩溃")
     ap.add_argument("--generate-inventory", action="store_true", help="为运行时目录生成兼容旧版 5.5.6 OTA 的 Assets/RuntimeFiles.json")

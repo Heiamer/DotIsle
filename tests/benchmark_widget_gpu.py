@@ -36,7 +36,9 @@ def run(runtime, scratch, profile, seconds, music_source=None, require_idle_exit
         if profile:
             env['DOTISLE_TEST_WIDGET_GPU'] = profile
         app.launch(env=env)
-        pid = lambda: host(app)
+
+        def pid():
+            return host(app)
 
         def add(kind, count, x):
             reply = app.request('widgetAdd', {'kind': kind, 'size': 'medium', 'style': 'original', 'x': x, 'y': 160})

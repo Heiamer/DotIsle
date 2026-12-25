@@ -376,7 +376,17 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
     def test_all_workflows_enforce_least_privilege_top_level_permissions(self) -> None:
         workflows_dir = REPO_ROOT / ".github" / "workflows"
         wf_files = sorted(workflows_dir.glob("*.yml"))
-        self.assertGreaterEqual(len(wf_files), 5)
+        self.assertEqual(
+            [p.name for p in wf_files],
+            [
+                "ci.yml",
+                "pr-gate.yml",
+                "publish-release-mirrors.yml",
+                "windows-cpp-release.yml",
+            ],
+        )
+        self.assertFalse((workflows_dir / "publish-verified-windows.yml").exists())
+        self.assertFalse((workflows_dir / "repair-updater.yml").exists())
 
         for wf_path in wf_files:
             with self.subTest(workflow=wf_path.name):
@@ -391,17 +401,13 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
             mirrors_wf["jobs"]["mirrors"]["permissions"].get("contents"), "write"
         )
 
-        verified_wf = gate.load_workflow_yaml(workflows_dir / "publish-verified-windows.yml")
-        self.assertEqual(
-            verified_wf["jobs"]["publish"]["permissions"].get("contents"), "write"
-        )
-
         cpp_rel = gate.load_workflow_yaml(workflows_dir / "windows-cpp-release.yml")
         self.assertIn("build", cpp_rel["jobs"])
         self.assertIn("release", cpp_rel["jobs"])
-        self.assertEqual(
-            cpp_rel["jobs"]["build"].get("permissions", {}).get("contents"), "read"
-        )
+        build_perms = cpp_rel["jobs"]["build"].get("permissions", {})
+        self.assertEqual(build_perms.get("contents"), "read")
+        self.assertEqual(build_perms.get("id-token"), "write")
+        self.assertEqual(build_perms.get("attestations"), "write")
         self.assertEqual(
             cpp_rel["jobs"]["release"].get("permissions", {}).get("contents"), "write"
         )
@@ -515,15 +521,120 @@ class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
         build_upload_path = str(upload_steps[0][1]["with"]["path"])
         self.assertIn("validation/e2e-cpp-report.json", build_upload_path)
 
-        verified_wf = gate.load_workflow_yaml(workflows_dir / "publish-verified-windows.yml")
-        pub_uploads = [
-            s
-            for s in (verified_wf["jobs"]["publish"].get("steps") or [])
-            if isinstance(s, dict)
-            and str(s.get("uses") or "").startswith("actions/upload-artifact@")
-        ]
-        self.assertEqual(len(pub_uploads), 1)
-        self.assertIn("|| 'unresolved'", str(pub_uploads[0]["with"].get("name", "")))
+    def test_windows_cpp_release_configures_slsa_build_provenance_attestation(self) -> None:
+        cpp_rel = gate.load_workflow_yaml(
+            REPO_ROOT / ".github" / "workflows" / "windows-cpp-release.yml"
+        )
+        self.assertEqual(
+            gate.validate_release_provenance("windows-cpp-release.yml", cpp_rel),
+            [],
+        )
+        attest_step = gate._find_step(
+            cpp_rel, "build", "Generate SLSA build provenance attestations"
+        )
+        self.assertIsNotNone(attest_step)
+        assert attest_step is not None
+        self.assertIn("!inputs.verify_only", str(attest_step.get("if", "")))
+
+        # Negative: missing OIDC/attestation permissions and missing step must fail
+        broken_wf = {
+            "jobs": {
+                "build": {
+                    "permissions": {"contents": "write"},
+                    "steps": [{"name": "Build", "run": "echo ok"}],
+                }
+            }
+        }
+        errors = gate.validate_release_provenance("windows-cpp-release.yml", broken_wf)
+        joined = "\n".join(errors)
+        self.assertIn("contents", joined)
+        self.assertIn("id-token", joined)
+        self.assertIn("attestations", joined)
+        self.assertIn("attest-build-provenance", joined)
+
+        # Negative: missing .exe subject glob must fail
+        partial_wf = {
+            "jobs": {
+                "build": {
+                    "permissions": {
+                        "contents": "read",
+                        "id-token": "write",
+                        "attestations": "write",
+                    },
+                    "steps": [
+                        {
+                            "name": "Attest",
+                            "uses": "actions/attest-build-provenance@v2",
+                            "with": {"subject-path": "publish/public-release/*.zip"},
+                        }
+                    ],
+                }
+            }
+        }
+        partial_errors = gate.validate_release_provenance("windows-cpp-release.yml", partial_wf)
+        partial_joined = "\n".join(partial_errors)
+        self.assertIn("*.7z", partial_joined)
+        self.assertIn("*.exe", partial_joined)
+
+    def test_workflow_script_references_gate_rejects_deleted_scripts(self) -> None:
+        stale_wf = {
+            "jobs": {
+                "publish": {
+                    "steps": [
+                        {
+                            "name": "Legacy verify",
+                            "run": (
+                                "python build/restore_release_transfer.py --foo bar\n"
+                                "python build/verify_prebuilt_release.py --baz qux\n"
+                            ),
+                        }
+                    ]
+                }
+            }
+        }
+        errors = gate.verify_workflow_script_references(
+            "publish-verified-windows.yml", stale_wf, REPO_ROOT
+        )
+        self.assertEqual(len(errors), 2)
+        self.assertIn("build/restore_release_transfer.py", errors[0])
+        self.assertIn("build/verify_prebuilt_release.py", errors[1])
+
+    def test_precommit_and_ci_linter_versions_are_pinned_and_full_repo_scanned(self) -> None:
+        precommit_path = REPO_ROOT / ".pre-commit-config.yaml"
+        ruff_toml_path = REPO_ROOT / "ruff.toml"
+        self.assertTrue(precommit_path.is_file())
+        self.assertTrue(ruff_toml_path.is_file())
+
+        precommit = gate.load_workflow_yaml(precommit_path)
+        repos = precommit.get("repos") or []
+        ruff_repo = next(
+            (r for r in repos if isinstance(r, dict) and "ruff-pre-commit" in str(r.get("repo", ""))),
+            None,
+        )
+        self.assertIsNotNone(ruff_repo, "Missing ruff-pre-commit repo in .pre-commit-config.yaml")
+        assert ruff_repo is not None
+        ruff_rev = str(ruff_repo.get("rev") or "")
+        self.assertRegex(ruff_rev, r"\Av\d+\.\d+\.\d+\Z")
+
+        ci_data = gate.load_workflow_yaml(REPO_ROOT / ".github" / "workflows" / "ci.yml")
+        install_step = gate._find_step(
+            ci_data, "lint-and-python-tests", "Install Python lint and YAML tools"
+        )
+        self.assertIsNotNone(install_step)
+        assert install_step is not None
+        install_run = str(install_step.get("run") or "")
+        expected_ruff_pin = f"ruff=={ruff_rev.lstrip('v')}"
+        self.assertIn(expected_ruff_pin, install_run)
+        self.assertRegex(install_run, r"pyyaml==\d+\.\d+\.\d+")
+
+        lint_step = gate._find_step(
+            ci_data, "lint-and-python-tests", "Python syntax and Ruff lint check (full repository)"
+        )
+        self.assertIsNotNone(lint_step)
+        assert lint_step is not None
+        lint_run = str(lint_step.get("run") or "")
+        self.assertIn("git ls-files '*.py'", lint_run)
+        self.assertIn("ruff check --config ruff.toml .", lint_run)
 
     def test_gitattributes_locks_cross_platform_sources_to_lf(self) -> None:
         attrs = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
