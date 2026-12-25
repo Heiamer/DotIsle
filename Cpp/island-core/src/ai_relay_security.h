@@ -306,8 +306,21 @@ inline bool isPublicIpv6Bytes(const uint8_t b[16]) noexcept {
         return isPublicIpv4Bytes(b + 12);
     }
 
-    // NAT64 well-known prefix 64:ff9b::/96
+    // IPv4-translated IPv6 ::ffff:0:a.b.c.d/96 (RFC 2765)
+    bool zeroPrefix8 = true;
+    for (int i = 0; i < 8; ++i) {
+        if (b[i] != 0) {
+            zeroPrefix8 = false;
+            break;
+        }
+    }
+    if (zeroPrefix8 && b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0) {
+        return isPublicIpv4Bytes(b + 12);
+    }
+
+    // NAT64 well-known prefix 64:ff9b::/96 & local-use 64:ff9b:1::/48 (RFC 8215)
     if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) {
+        if (b[4] == 0x00 && b[5] == 0x01) return false;
         bool zeroMid = true;
         for (int i = 4; i < 12; ++i) {
             if (b[i] != 0) {
