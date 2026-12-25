@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 
 def run(runtime, out):

@@ -461,24 +461,25 @@ class FakeWin32Environment:
         fake_wintypes.POINT = _FakePoint
         fake_wintypes.MSG = _FakeMsg
 
-        fake_pomodoro = types.ModuleType("verify_pomodoro")
-        fake_pomodoro.Runtime = FakeRuntime
+        fake_harness = types.ModuleType("e2e_harness")
+        fake_harness.Runtime = FakeRuntime
+        fake_harness.WindowCallback = lambda fn: fn
+        fake_harness.center_children = fake_center_children
+        fake_harness.kernel = FakeKernel()
+        fake_harness.user = FakeUser()
+        from e2e_harness import detect_runtime_version, write_consent_json
 
-        fake_center = types.ModuleType("verify_unified_center")
-        fake_center.WindowCallback = lambda fn: fn
-        fake_center.center_children = fake_center_children
-        fake_center.kernel = FakeKernel()
-        fake_center.user = FakeUser()
+        fake_harness.detect_runtime_version = detect_runtime_version
+        fake_harness.write_consent_json = write_consent_json
 
-        return fake_wintypes, fake_pomodoro, fake_center
+        return fake_wintypes, fake_harness
 
 
 def _load_script(fake_env: FakeWin32Environment):
-    fake_wintypes, fake_pomodoro, fake_center = fake_env.build_fake_modules()
+    fake_wintypes, fake_harness = fake_env.build_fake_modules()
     injected = {
         "ctypes.wintypes": fake_wintypes,
-        "verify_pomodoro": fake_pomodoro,
-        "verify_unified_center": fake_center,
+        "e2e_harness": fake_harness,
     }
     mod_name = "_verify_fullscreen_auto_hide_under_test"
     spec = importlib.util.spec_from_file_location(mod_name, SCRIPT_PATH)

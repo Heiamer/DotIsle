@@ -8,7 +8,7 @@ import uuid
 from ctypes import wintypes as w
 from pathlib import Path
 
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 
 class Memory(c.Structure):
