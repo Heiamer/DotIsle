@@ -43,6 +43,16 @@ var wallpaperCache = struct {
 	when time.Time
 }{}
 
+// clearWallpaperCache releases the decoded and blurred wallpaper bitmap when
+// the control center window is detached so background residence does not pin
+// multi-megabyte RGBA buffers.
+func clearWallpaperCache() {
+	wallpaperCache.key = ""
+	wallpaperCache.bmp = nil
+	wallpaperCache.err = ""
+	wallpaperCache.when = time.Time{}
+}
+
 // backgroundSlot is the active wallpaper (themes.rs background_slot: the Original
 // slot after the theme cleanup).
 func (a *App) backgroundSlot() prefs.Background {

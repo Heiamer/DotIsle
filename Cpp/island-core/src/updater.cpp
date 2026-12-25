@@ -25,8 +25,9 @@ bool httpGetBytes(const std::wstring& url, std::string& body, size_t maxBytes, s
                   const std::atomic<bool>* cancel = nullptr,
                   const std::function<void(uint64_t, uint64_t)>& progress = nullptr,
                   const Path* saveToFile = nullptr, std::wstring* resolvedUrl = nullptr,
-                  bool allowLoopbackHttp = false) {
-    return updaterHttpGetBytes(url, body, maxBytes, err, cancel, progress, saveToFile, resolvedUrl, allowLoopbackHttp);
+                  bool allowLoopbackHttp = false,
+                  calendar::CancelGroup* cancelGroup = nullptr) {
+    return updaterHttpGetBytes(url, body, maxBytes, err, cancel, progress, saveToFile, resolvedUrl, allowLoopbackHttp, cancelGroup);
 }
 
 std::wstring sha256File(const Path& file) {
@@ -116,6 +117,7 @@ Path executableDir() {
 
 UpdaterService::~UpdaterService() {
     cancelFlag.store(true, std::memory_order_release);
+    cancelGroup.cancel();
     if (worker.joinable()) worker.join();
 }
 
@@ -173,14 +175,14 @@ bool UpdaterService::querySource(const std::wstring& source, const std::wstring&
     std::string body;
     const bool allowLoopback = !testEndpoint.empty();
     auto endpoint = allowLoopback ? testEndpoint : repoEndpointFor(source, executableDir());
-    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback)) {
+    if (!httpGetBytes(endpoint, body, 4 * 1024 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback, &cancelGroup)) {
         // GitHub's anonymous API quota is shared across a public IP. The public
         // stable release permalink redirects to the published tag independently.
         if (allowLoopback || source != L"github" || channel != L"stable" || cancelFlag.load()) return false;
         const auto repo = L"https://github.com/" + endpoint.substr(githubApi.size(), endpoint.rfind(L"/releases") - githubApi.size());
         const auto prefix = repo + L"/releases/tag/v";
         std::wstring resolved;
-        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved, false) ||
+        if (!httpGetBytes(repo + L"/releases/latest", body, 0, err, &cancelFlag, {}, nullptr, &resolved, false, &cancelGroup) ||
             !resolved.starts_with(prefix)) return false;
         auto version = sanitizeSemverVersion(resolved.substr(prefix.size()));
         if (version.empty() || hasSemverPrerelease(version)) return false;
@@ -247,8 +249,10 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") return;
     }
     cancelFlag.store(true, std::memory_order_release);
+    cancelGroup.cancel();
     if (worker.joinable()) worker.join();
     cancelFlag.store(false, std::memory_order_release);
+    cancelGroup.reset();
     uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
 
     {
@@ -340,8 +344,10 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     }
 
     cancelFlag.store(true, std::memory_order_release);
+    cancelGroup.cancel();
     if (worker.joinable()) worker.join();
     cancelFlag.store(false, std::memory_order_release);
+    cancelGroup.reset();
     uint64_t gen = generation.fetch_add(1, std::memory_order_acq_rel) + 1;
 
     {
@@ -385,7 +391,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         std::wstring expectedHash;
         if (!shaUrl.empty()) {
             std::string manifest;
-            if (httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback)) {
+            if (httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback, &cancelGroup)) {
                 expectedHash = extractShaForAsset(manifest, pkgName);
             }
         }
@@ -405,7 +411,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
                     }
                     notify();
                 }
-            }, &dest, nullptr, allowLoopback);
+            }, &dest, nullptr, allowLoopback, &cancelGroup);
 
         if (!dlOk) {
             std::error_code ec;
@@ -456,6 +462,7 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
 
 void UpdaterService::cancel() {
     cancelFlag.store(true, std::memory_order_release);
+    cancelGroup.cancel();
     generation.fetch_add(1, std::memory_order_acq_rel);
     {
         std::scoped_lock lock(mu);

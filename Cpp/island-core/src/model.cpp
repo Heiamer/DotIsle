@@ -4505,6 +4505,11 @@ void Model::flush() {
 
 void Model::shutdown() {
     flush();
+    updater.cancel();
+    calendarSync.stop();
+    quotaMonitor.stop();
+    aiSessions.stopHookServer();
+    aiSessions.stopBackground();
     imAggregator.stopWorker();
     stopAsyncWorkers();
 }

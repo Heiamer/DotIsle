@@ -1845,6 +1845,50 @@ int main() {
         CHECK(!tracker.findSession("claude-s-off-1").has_value());
     }
 
-    std::printf("ai_session_test: ALL 18 TEST GROUPS PASSED\n");
+    // === Group 19: Disabled background worker sleeps with zero periodic wakeups and wakes immediately on re-enable/stop ===
+    {
+        AiSessionTracker tracker;
+        Config offCfg;
+        offCfg.enabled = false;
+        tracker.setConfig(offCfg);
+        tracker.startBackground(nullptr);
+
+        // Give the worker a brief moment to enter the disabled CV wait.
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        const uint64_t iterWhileOffStart = tracker.bgLoopIterationsForTesting();
+        std::this_thread::sleep_for(std::chrono::milliseconds(350));
+        const uint64_t iterWhileOffEnd = tracker.bgLoopIterationsForTesting();
+        CHECK(iterWhileOffEnd == iterWhileOffStart);
+
+        // Enabling must wake the background thread immediately (far faster than the 3s poll cadence).
+        Config onCfg;
+        onCfg.enabled = true;
+        onCfg.claude = false;
+        onCfg.codex = false;
+        onCfg.gemini = false;
+        tracker.setConfig(onCfg);
+        const auto wakeDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (tracker.bgLoopIterationsForTesting() == iterWhileOffEnd &&
+               std::chrono::steady_clock::now() < wakeDeadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(tracker.bgLoopIterationsForTesting() > iterWhileOffEnd);
+
+        // Disabling again returns to zero periodic wakeups.
+        tracker.setConfig(offCfg);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        const uint64_t iterAfterDisable = tracker.bgLoopIterationsForTesting();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(tracker.bgLoopIterationsForTesting() == iterAfterDisable);
+
+        // stopBackground() must return promptly even while parked in disabled wait.
+        const auto stopStart = std::chrono::steady_clock::now();
+        tracker.stopBackground();
+        const auto stopElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - stopStart).count();
+        CHECK(stopElapsedMs < 500);
+    }
+
+    std::printf("ai_session_test: ALL 19 TEST GROUPS PASSED\n");
     return 0;
 }

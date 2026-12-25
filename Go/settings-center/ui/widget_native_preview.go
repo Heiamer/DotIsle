@@ -42,6 +42,15 @@ func (a *App) previewContent(kind string) (map[string]any, map[string]any, bool)
 	return a.State, nil, false
 }
 
+func (a *App) clearWidgetPreviewCache() {
+	if a.widgetLibrary == nil {
+		return
+	}
+	a.widgetLibrary.previewGen++
+	a.widgetLibrary.previews = nil
+	a.widgetLibrary.pending = false
+}
+
 func (a *App) nativeWidgetPreview(c *ui.Context, kind, size string, x, y, w, h float32) bool {
 	return a.widgetPreviewWithMaterial(c, kind, size, a.widgetLibraryMaterial(), x, y, w, h)
 }
@@ -70,6 +79,7 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 		return example
 	}
 	state.pending = true
+	gen := state.previewGen
 	placement := map[string]any{"id": id, "kind": kind, "size": size, "x": 0, "y": 0, "material": key.material, "opacity": key.opacity}
 	if config, ok := source["config"].(map[string]any); ok {
 		placement["config"] = config
@@ -82,7 +92,13 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 	a.startAsync(func() {
 		img, err := desktop.Preview(json.RawMessage(payload))
 		a.applyAsync(func() {
+			if state.previewGen != gen {
+				return
+			}
 			state.pending = false
+			if a.Win == nil || !a.centerVisible {
+				return
+			}
 			if state.previews == nil {
 				state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
 			}
@@ -109,7 +125,13 @@ func (a *App) widgetPreviewWithMaterial(c *ui.Context, kind, size, material stri
 			state.previews[key] = result
 		})
 	}, func(any) {
+		if state.previewGen != gen {
+			return
+		}
 		state.pending = false
+		if a.Win == nil || !a.centerVisible {
+			return
+		}
 		if state.previews == nil {
 			state.previews = make(map[widgetPreviewKey]widgetPreviewResult)
 		}

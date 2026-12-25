@@ -21,6 +21,10 @@ type notificationIconEntry struct {
 
 type notificationIconCache map[notificationIconKey]notificationIconEntry
 
+func (a *App) clearNotificationIconCache() {
+	a.notificationIcons = nil
+}
+
 func (a *App) notificationRowIcon(c *ui.Context, e goHistoryEvent, x, y, size float32, fallback uint32) {
 	if bitmap := a.notificationSourceBitmap(e, size); bitmap != nil {
 		ui.Image(c, bitmap).Absolute().Left(x).Top(y).Width(size).Height(size).
@@ -74,11 +78,22 @@ func (a *App) notificationSourceBitmap(e goHistoryEvent, size float32) *ui.Bitma
 	a.startAsync(func() {
 		bitmap, retryAfter := a.loadNotificationBitmap(e.ID, pixels)
 		a.applyAsync(func() {
+			if a.notificationIcons == nil {
+				return
+			}
+			if a.Win == nil || !a.centerVisible {
+				delete(a.notificationIcons, key)
+				return
+			}
 			a.notificationIcons[key] = notificationIconEntry{bitmap: bitmap, used: time.Now(), retry: time.Now().Add(retryAfter)}
 		})
 	}, func(any) {
 		if a.notificationIcons == nil {
-			a.notificationIcons = make(notificationIconCache)
+			return
+		}
+		if a.Win == nil || !a.centerVisible {
+			delete(a.notificationIcons, key)
+			return
 		}
 		now := time.Now()
 		a.notificationIcons[key] = notificationIconEntry{used: now, retry: now.Add(10 * time.Second)}

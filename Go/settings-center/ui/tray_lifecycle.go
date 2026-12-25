@@ -4,8 +4,16 @@ import "slices"
 
 func (a *App) DetachCenterWindow() {
 	a.Win = nil
+	a.centerVisible = false
 	a.contentMounted = false
 	a.backdropWindow, a.backdropChecked = 0, false
+	clearCoverCache()
+	clearWallpaperCache()
+	a.clearWidgetPreviewCache()
+	a.clearProgressPreviewCache()
+	a.clearLayoutPreviewBitmap()
+	a.clearNotificationIconCache()
+	a.clearAppFolderPreviewCache()
 }
 
 // CanIdleExit preserves widget ownership and edits not yet stored by the island.

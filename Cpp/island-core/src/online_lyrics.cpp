@@ -1,6 +1,7 @@
 #include "online_lyrics.h"
 #include "online_lyrics_codec.h"
 #include "online_lyrics_parse.h"
+#include "online_lyrics_pipe.h"
 #include "handles.h"
 #include <windows.h>
 #include <wincrypt.h>
@@ -196,8 +197,10 @@ private:
     HANDLE process = nullptr;
     HANDLE stdinWrite = nullptr;
     HANDLE stdoutRead = nullptr;
-    std::string readBuf;
+    HANDLE readEvent = nullptr;
+    lyrics_pipe::PipeLineBuffer readBuf;
     uint64_t nextId = 0;
+    uint64_t pipeSeq = 0;
 
     static std::filesystem::path findCenterExe() {
         wchar_t modPath[32768]{};
@@ -223,11 +226,60 @@ private:
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = TRUE;
 
-        UniqueHandle inR, inW, outR, outW;
+        UniqueHandle inR, inW, outR, outW, ev;
         if (!CreatePipe(inR.put(), inW.put(), &sa, 0)) return false;
-        if (!CreatePipe(outR.put(), outW.put(), &sa, 0)) return false;
         SetHandleInformation(inW.get(), HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(outR.get(), HANDLE_FLAG_INHERIT, 0);
+
+        ev.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!ev) return false;
+
+        // 使用重叠命名管道作为子进程 stdout，彻底消除 PeekNamedPipe + Sleep(15) 轮询唤醒。
+        const std::wstring pipeName = L"\\\\.\\pipe\\DotIsle.LyricStdout." +
+            std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++pipeSeq);
+        outR.reset(CreateNamedPipeW(
+            pipeName.c_str(),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1, 0, 65536, 0, nullptr));
+        if (!outR || outR.get() == INVALID_HANDLE_VALUE) {
+            outR.release();
+            return false;
+        }
+        OVERLAPPED connectOv{};
+        connectOv.hEvent = ev.get();
+        bool connectPending = false;
+        if (!ConnectNamedPipe(outR.get(), &connectOv)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                connectPending = true;
+            } else if (err != ERROR_PIPE_CONNECTED) {
+                return false;
+            }
+        }
+        outW.reset(CreateFileW(
+            pipeName.c_str(),
+            GENERIC_WRITE,
+            0,
+            &sa,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr));
+        if (!outW || outW.get() == INVALID_HANDLE_VALUE) {
+            outW.release();
+            if (connectPending) {
+                CancelIoEx(outR.get(), &connectOv);
+                DWORD dummy = 0;
+                GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE);
+            }
+            return false;
+        }
+        if (connectPending) {
+            DWORD dummy = 0;
+            if (!GetOverlappedResult(outR.get(), &connectOv, &dummy, TRUE)) {
+                return false;
+            }
+        }
+        ResetEvent(ev.get());
 
         STARTUPINFOW si{};
         si.cb = sizeof(si);
@@ -248,6 +300,7 @@ private:
         process = pi.hProcess;
         stdinWrite = inW.release();
         stdoutRead = outR.release();
+        readEvent = ev.release();
         readBuf.clear();
         return true;
     }
@@ -255,6 +308,7 @@ private:
     void killLocked() {
         if (stdinWrite) { CloseHandle(stdinWrite); stdinWrite = nullptr; }
         if (stdoutRead) { CloseHandle(stdoutRead); stdoutRead = nullptr; }
+        if (readEvent) { CloseHandle(readEvent); readEvent = nullptr; }
         if (process) {
             TerminateProcess(process, 0);
             WaitForSingleObject(process, 300);
@@ -265,27 +319,45 @@ private:
     }
 
     std::optional<std::string> readLineWithTimeout(std::stop_token stop, ULONGLONG deadline) {
+        if (auto line = readBuf.takeLine()) return line;
+
+        UniqueHandle stopEvent(CreateEventW(nullptr, TRUE, stop.stop_requested() ? TRUE : FALSE, nullptr));
+        if (!stopEvent) return std::nullopt;
+        std::stop_callback stopCb(stop, [&] { SetEvent(stopEvent.get()); });
+
+        char chunk[16384];
         for (;;) {
-            if (auto nl = readBuf.find('\n'); nl != std::string::npos) {
-                std::string line = readBuf.substr(0, nl);
-                readBuf.erase(0, nl + 1);
-                return line;
-            }
-            if (stop.stop_requested() || GetTickCount64() >= deadline) return std::nullopt;
-            DWORD avail = 0;
-            if (!PeekNamedPipe(stdoutRead, nullptr, 0, nullptr, &avail, nullptr)) return std::nullopt;
-            if (avail == 0) {
-                DWORD code = 0;
-                if (GetExitCodeProcess(process, &code) && code != STILL_ACTIVE) return std::nullopt;
-                Sleep(15);
-                continue;
-            }
-            char chunk[16384];
-            DWORD toRead = std::min<DWORD>(avail, sizeof(chunk));
+            if (auto line = readBuf.takeLine()) return line;
+            if (stop.stop_requested()) return std::nullopt;
+            const DWORD remMs = lyrics_pipe::remainingTimeoutMs(GetTickCount64(), deadline);
+            if (remMs == 0) return std::nullopt;
+
+            ResetEvent(readEvent);
+            OVERLAPPED ov{};
+            ov.hEvent = readEvent;
             DWORD got = 0;
-            if (!ReadFile(stdoutRead, chunk, toRead, &got, nullptr) || got == 0) return std::nullopt;
-            readBuf.append(chunk, got);
-            if (readBuf.size() > 12 * 1024 * 1024) return std::nullopt;
+            BOOL ok = ReadFile(stdoutRead, chunk, sizeof(chunk), &got, &ov);
+            if (!ok) {
+                const DWORD err = GetLastError();
+                if (err != ERROR_IO_PENDING) return std::nullopt;
+                HANDLE waits[3] = {readEvent, stopEvent.get(), process};
+                const DWORD w = WaitForMultipleObjects(3, waits, FALSE, remMs);
+                if (w == WAIT_OBJECT_0) {
+                    if (!GetOverlappedResult(stdoutRead, &ov, &got, FALSE) || got == 0) {
+                        return std::nullopt;
+                    }
+                } else {
+                    CancelIoEx(stdoutRead, &ov);
+                    DWORD dummy = 0;
+                    if (GetOverlappedResult(stdoutRead, &ov, &dummy, TRUE) && dummy > 0) {
+                        readBuf.append(std::string_view(chunk, dummy));
+                    }
+                    return std::nullopt;
+                }
+            } else if (got == 0) {
+                return std::nullopt;
+            }
+            if (!readBuf.append(std::string_view(chunk, got))) return std::nullopt;
         }
     }
 };
