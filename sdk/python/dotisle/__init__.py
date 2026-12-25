@@ -46,9 +46,10 @@ COMMANDS: dict[str, tuple[str, ...]] = {
                       "soundSelect", "resetBuiltinSounds", "appRuleSave", "appRuleAction",
                       "appRuleClearUsage", "foregroundInfo", "imConfigure", "imRefresh", "imFocus", "imDismiss"),
     "system": ("toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh",
-               "collectLogs", "synchronize", "clearError"),
+               "collectLogs", "synchronize", "clearError", "usbList", "usbEject", "usbOpen",
+               "systemToggleStatus", "systemToggle"),
     "settings": ("settings", "settingsFocus", "update", "reloadSettings", "resetMotion", "resetAppearance",
-                 "resetSettingsColors", "toggleAutoStart"),
+                 "resetSettingsColors", "toggleAutoStart", "hotkeyStatus", "hotkeyUpdate", "hotkeyReset"),
     "extensions": ("extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure",
                    "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
                    "aiSessionConfigure", "aiSessionRefresh", "aiSessionRespond", "aiSessionFocus",
@@ -538,6 +539,31 @@ class DotIsleClient:
     def clear_error(self) -> dict[str, Any]:
         return self.command("clearError")
 
+    def usb_list(self) -> dict[str, Any]:
+        """列出可安全弹出的可移动 USB 卷。"""
+        return self.command("usbList")
+
+    def usb_eject(self, drive: str) -> dict[str, Any]:
+        """安全弹出指定可移动盘符，例如 "E:"。系统盘与受保护盘会被拒绝。"""
+        return self.command("usbEject", {"drive": drive})
+
+    def usb_open(self, drive: str) -> dict[str, Any]:
+        """在资源管理器中打开指定可移动盘符。"""
+        return self.command("usbOpen", {"drive": drive})
+
+    def system_toggle_status(self, target: str | None = None) -> dict[str, Any]:
+        """查询系统快捷开关状态。target 为 bluetooth / wifi / nightLight / micMute；省略则返回全部。"""
+        return self.command("systemToggleStatus", _compact({"target": target}) or {})
+
+    def system_toggle(self, target: str, action: str | None = None, enabled: bool | None = None) -> dict[str, Any]:
+        """切换系统快捷开关。action 为 toggle / enable / disable；也可直接传 enabled。"""
+        payload: dict[str, Any] = {"target": target}
+        if action is not None:
+            payload["action"] = action
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        return self.command("systemToggle", payload)
+
     # ---- 设置 ----
     def open_settings(self, page: str | None = None, action: str | None = None,
                       target_id: str | None = None) -> dict[str, Any]:
@@ -562,6 +588,21 @@ class DotIsleClient:
 
     def toggle_autostart(self) -> dict[str, Any]:
         return self.command("toggleAutoStart")
+
+    def hotkey_status(self) -> dict[str, Any]:
+        """读取灵动岛全局热键绑定与最近一次注册报告。"""
+        return self.command("hotkeyStatus")
+
+    def hotkey_update(self, action: str | None = None, hotkey: str | None = None, *,
+                      bindings: dict[str, str] | None = None) -> dict[str, Any]:
+        """更新全局热键。可传单个 action/hotkey，或完整 bindings 映射；空字符串表示禁用。"""
+        if bindings is not None:
+            return self.command("hotkeyUpdate", {"bindings": dict(bindings)})
+        return self.command("hotkeyUpdate", _compact({"action": action, "hotkey": hotkey}))
+
+    def hotkey_reset(self) -> dict[str, Any]:
+        """将全局热键恢复为默认绑定。"""
+        return self.command("hotkeyReset")
 
     # ---- 扩展与插件 ----
     def extension_set_enabled(self, extension_id: str, enabled: bool) -> dict[str, Any]:
