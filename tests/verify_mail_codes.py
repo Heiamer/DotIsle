@@ -7,7 +7,7 @@ import sqlite3
 import time
 import traceback
 import uuid
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 
 def run(args):

@@ -8,8 +8,8 @@ from ctypes import wintypes as w
 from pathlib import Path
 
 from benchmark_center import center_window
-from verify_pomodoro import Runtime
-from verify_unified_center import children, host, stop, user, wait, widget_windows
+from e2e_harness import Runtime
+from e2e_harness import children, host, stop, user, wait, widget_windows
 
 
 def verify(runtime, report):

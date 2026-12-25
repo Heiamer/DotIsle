@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import hashlib
 import json
 import os
 import re
@@ -22,33 +21,35 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import traceback
 import uuid
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from e2e_harness import (
+    MockUpdateFeed,
+    detect_runtime_version,
+    sha256_file,
+    wait_pipe_request,
+    write_consent_json,
+    write_isolated_settings,
+)
+from e2e_harness import (
+    strict_rmtree as _harness_strict_rmtree,
+)
+
 if os.name == "nt":
-    import msvcrt
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
-    kernel32.WaitNamedPipeW.restype = wintypes.BOOL
-    kernel32.PeekNamedPipe.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        ctypes.POINTER(wintypes.DWORD),
-        ctypes.c_void_p,
-    ]
-    kernel32.PeekNamedPipe.restype = wintypes.BOOL
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
@@ -71,7 +72,6 @@ if os.name == "nt":
     kernel32.CreateFileW.restype = wintypes.HANDLE
     kernel32.INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 else:
-    msvcrt = None  # type: ignore[assignment]
     wintypes = None  # type: ignore[assignment]
     kernel32 = None  # type: ignore[assignment]
 
@@ -113,51 +113,14 @@ def bump_patch_version(version: str, delta: int = 1) -> str:
     return f"{major}.{minor}.{patch + delta}"
 
 
-def detect_runtime_version(runtime: Path) -> str:
-    """Read version from Assets/RuntimeFiles.json or Portable.json inside runtime."""
-    inv_path = runtime / "Assets" / "RuntimeFiles.json"
-    if inv_path.is_file():
-        inv = json.loads(inv_path.read_text(encoding="utf-8"))
-        ver = str(inv.get("version") or "").strip()
-        if ver:
-            return ver
-    portable_path = runtime / "Portable.json"
-    if portable_path.is_file():
-        portable = json.loads(portable_path.read_text(encoding="utf-8"))
-        ver = str(portable.get("version") or "").strip()
-        if ver:
-            return ver
-    raise RuntimeError(f"Cannot detect runtime version from {runtime} (missing RuntimeFiles.json / Portable.json)")
-
-
 def strict_rmtree(path: Path, *, retries: int = 20, delay: float = 0.2) -> None:
     """Remove directory strictly without ignoring errors so handle leaks fail loudly."""
-    if not path.exists():
-        return
-    last_error: OSError | None = None
-    for attempt in range(retries):
-        try:
-            shutil.rmtree(path)
-            return
-        except OSError as exc:
-            last_error = exc
-            if attempt + 1 < retries:
-                time.sleep(delay)
-    msg = f"Failed to clean directory (possible leaked file handle): {path} ({last_error})"
-    if sys.exc_info()[0] is not None:
-        print(f"[matrix] cleanup warning (preserving primary failure): {msg}", flush=True)
-        return
-    raise RuntimeError(msg) from last_error
+    _harness_strict_rmtree(path, retries=retries, delay=delay, preserve_primary_exception=True)
 
 
 def reset_scratch_dir(base: Path) -> None:
     strict_rmtree(base)
     base.mkdir(parents=True)
-
-
-def sha256_file(path: Path) -> str:
-    with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def wait_for(fn: Callable[[], Any], timeout: float = 20.0, interval: float = 0.15, description: str = "condition") -> Any:
@@ -238,120 +201,25 @@ def pipe_request(
     connect_timeout: float = 5.0,
     allow_closed: bool = False,
 ) -> Any:
-    deadline = time.monotonic() + connect_timeout
-    stream = None
-    while True:
-        if kernel32.WaitNamedPipeW(pipe, 100):
-            try:
-                stream = Path(pipe).open("r+b", buffering=0)  # noqa: SIM115 - enters `with stream:` immediately below
-                break
-            except OSError:
-                pass
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"Cannot connect to test pipe for {command}")
-        time.sleep(0.02)
-    with stream:
-        packet = json.dumps({"version": 1, "command": command, "value": value}) + "\n"
-        try:
-            stream.write(packet.encode("utf-8"))
-        except OSError:
-            if allow_closed:
-                return None
-            raise
-        response = bytearray()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            available = wintypes.DWORD()
-            if not kernel32.PeekNamedPipe(
-                msvcrt.get_osfhandle(stream.fileno()),
-                None,
-                0,
-                None,
-                ctypes.byref(available),
-                None,
-            ):
-                error = ctypes.get_last_error()
-                if allow_closed and error in (109, 232, 233):
-                    return None
-                raise ctypes.WinError(error)
-            if available.value:
-                try:
-                    chunk = stream.read(min(available.value, 65536))
-                except OSError:
-                    if allow_closed:
-                        return None
-                    raise
-                if not chunk:
-                    if allow_closed:
-                        return None
-                    continue
-                response.extend(chunk)
-                if b"\n" in response:
-                    return json.loads(response)
-            time.sleep(0.005)
-        if allow_closed:
-            return None
-        raise TimeoutError(f"Pipe response timed out: {command}")
+    return wait_pipe_request(
+        pipe,
+        command,
+        value,
+        timeout=timeout,
+        connect_timeout=connect_timeout,
+        allow_closed=allow_closed,
+    )
 
 
-class UpdateFeed:
+class UpdateFeed(MockUpdateFeed):
     def __init__(self, version: str, package_path: Path, sha_override: str | None = None):
-        self.version = version
-        self.package_path = Path(package_path)
-        self.package_bytes = self.package_path.read_bytes()
-        self.sha = sha_override if sha_override is not None else sha256_file(self.package_path)
-        self.asset = f"LyricIsland-{version}-Portable.zip"
-        feed = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.0"
-
-            def log_message(self, *_: Any) -> None:
-                pass
-
-            def reply(self, data: bytes, content_type: str = "application/octet-stream") -> None:
-                self.send_response(200)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                try:
-                    self.wfile.write(data)
-                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-                    pass
-
-            def do_GET(self) -> None:
-                if self.path == "/releases":
-                    payload = [
-                        {
-                            "tag_name": "v" + feed.version,
-                            "body": "update matrix fixture",
-                            "assets": [
-                                {"name": feed.asset, "browser_download_url": feed.base + "/package"},
-                                {
-                                    "name": f"LyricIsland-{feed.version}-SHA256.txt",
-                                    "browser_download_url": feed.base + "/sha",
-                                },
-                            ],
-                        }
-                    ]
-                    self.reply(json.dumps(payload).encode("utf-8"), "application/json")
-                elif self.path == "/sha":
-                    self.reply(f"{feed.sha}  {feed.asset}\n".encode("ascii"), "text/plain")
-                elif self.path == "/package":
-                    self.reply(feed.package_bytes)
-                else:
-                    self.send_error(404)
-
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.base = f"http://127.0.0.1:{self.http.server_port}"
-        self.endpoint = self.base + "/releases"
-        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
-        self.thread.start()
-
-    def close(self) -> None:
-        self.http.shutdown()
-        self.http.server_close()
-        self.thread.join(timeout=5)
+        super().__init__(
+            version,
+            package_path=package_path,
+            sha_override=sha_override,
+            body="update matrix fixture",
+            gated=False,
+        )
 
 
 def clean_env() -> dict[str, str]:
@@ -370,44 +238,13 @@ def clean_env() -> dict[str, str]:
 
 
 def write_consent(data: Path, runtime: Path) -> None:
-    text = (ROOT / "Go/settings-center/consent/disclaimer.zh-CN.txt").read_text(encoding="utf-8")
-    app_version = detect_runtime_version(runtime)
-    (data / "consent.json").write_text(
-        json.dumps(
-            {
-                "appVersion": app_version,
-                "revision": "2026-11-17.1",
-                "sha256": hashlib.sha256(text.encode()).hexdigest(),
-                "accepted": True,
-                "acceptedAtUnix": int(time.time()),
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_consent_json(data, runtime=runtime)
 
 
 def prepare_data(data: Path, runtime: Path, marker: str = "keep-me") -> None:
     data.mkdir(parents=True, exist_ok=True)
     write_consent(data, runtime)
-    (data / "settings.json").write_text(
-        json.dumps(
-            {
-                "AutoStart": False,
-                "AutoCheckUpdatesEnabled": False,
-                "DeviceRemindersEnabled": False,
-                "SystemStateHintsEnabled": False,
-                "NotificationsEnabled": False,
-                "TodoSoundEnabled": False,
-                "NotificationSoundEnabled": False,
-                "DeviceSoundEnabled": False,
-                "GestureTutorialSeen": True,
-                "OnlineSongInfo": False,
-                "UpdateGlowEnabled": True,
-                "UpdateMatrixMarker": marker,
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_isolated_settings(data, UpdateGlowEnabled=True, UpdateMatrixMarker=marker)
 
 
 class Session:
