@@ -19,35 +19,151 @@ import (
 func (a *App) island20Page(c *ui.Context, x, y, w float32) float32 {
 	a.ensureIslandDraft60()
 	t := theme60(&a.Palette)
-	const gap float32 = 16
+	const gap float32 = 14
 	cursor := y
 
 	// 1. 紧凑型新手交互速查条（默认单行 52dp 不占首屏，点展开看 3 步详情，点 30 秒教程直接真机演练）
 	cursor = a.islandGuide20(c, &t, x, cursor, w) + gap
 
-	// 2. 灵动岛实时动态舞台（整宽居中，高度 196dp，首屏直接与下方参数同框联动）
-	const stageH float32 = 196
+	// 2. 灵动岛实时动态舞台（整宽居中，高度 190dp，首屏直接与下方参数同框联动）
+	const stageH float32 = 190
 	a.islandPreviewCard60(c, &t, x, cursor, w, stageH)
 	cursor += stageH + gap
 
-	// 3. 桌面黄金双栏：左 55% 外观与几何（28dp 粗胶囊大滑块），右 45% 上岛模块与拖拽排序
-	if w >= 780 {
-		leftW := (w - gap) * 0.55
-		rightW := w - gap - leftW
-		hL := a.islandAppearanceGroup20(c, &t, x, cursor, leftW)
-		hR := a.islandModulesGroup20(c, &t, x+leftW+gap, cursor, rightW)
-		cursor = max(hL, hR) + gap
-	} else {
-		cursor = a.islandAppearanceGroup20(c, &t, x, cursor, w) + gap
-		cursor = a.islandModulesGroup20(c, &t, x, cursor, w) + gap
+	// 3. 三套场景一键预设（纯净听歌 / 桌面效率 / 游戏防误触），终结新手面对 130 开关无从下手
+	cursor = a.islandPresets20(c, &t, x, cursor, w) + gap
+
+	// 4. 基座分段标签页（避免超长一屏堆叠，按场景清晰切换）
+	tabW := min(float32(390), w)
+	segmented60(c, &t, []string{"外观与模块", "空闲常驻条", "多屏与交互"}, x, cursor, tabW, 32, a.islandBaseTab, func(i int) {
+		a.islandBaseTab = i
+	})
+	Button60(c, &t, "前往扩展模块", x+w-128, cursor, 128, 32, "管理扩展模块 ›", "", 2, true, func() {
+		a.navigate(PageModules60)
+	})
+	cursor += 44
+
+	switch a.islandBaseTab {
+	case 1:
+		cursor = a.islandPersistent60(c, &t, x, cursor, w)
+	case 2:
+		cursor = a.islandMultiMonitor60(c, &t, x, cursor, w) + gap
+		// 引导进入完整停靠形态与手势细节
+		const tipH float32 = 64
+		card60(c, &t, x, cursor, w, tipH, themes.RadiusCard60)
+		heading60(c, "停靠形态、材质取色与高阶手势", x+18, cursor+13, 14, t.text, max(160, w-180))
+		label60(c, "支持顶栏/侧边/任务栏自由拖拽变形，也可在通用设置里微调材质与动画曲线。", x+18, cursor+36, 12, t.secondary, 400, max(160, w-180)).Clip()
+		Button60(c, &t, "打开高阶设置", x+w-126, cursor+16, 108, 32, "展开高阶设置", "", 1, true, func() {
+			a.openSettings(130)
+		})
+		cursor += tipH
+	default:
+		// 桌面黄金双栏：左 55% 外观与几何，右 45% 上岛模块与拖拽排序（全部即时生效！）
+		if w >= 780 {
+			leftW := (w - gap) * 0.55
+			rightW := w - gap - leftW
+			hL := a.islandAppearanceGroup20(c, &t, x, cursor, leftW)
+			hR := a.islandModulesGroup20(c, &t, x+leftW+gap, cursor, rightW)
+			cursor = max(hL, hR)
+		} else {
+			cursor = a.islandAppearanceGroup20(c, &t, x, cursor, w) + gap
+			cursor = a.islandModulesGroup20(c, &t, x, cursor, w)
+		}
 	}
-
-	// 4. 屏幕常驻小条
-	cursor = a.islandPersistent60(c, &t, x, cursor, w)
-
-	// 5. 多显示器与副屏灵动岛（COUI 17 原生可达入口）
-	cursor = a.islandMultiMonitor60(c, &t, x, cursor+gap, w)
 	return cursor
+}
+
+// islandPresets20 渲染 3 套一键场景预设，帮助新用户 1 秒配好灵动岛。
+func (a *App) islandPresets20(c *ui.Context, t *tokens60, x, y, w float32) float32 {
+	presets := [3]struct {
+		key, title, badge, desc string
+	}{
+		{"music", "纯净听歌党", "推荐", "聚焦实时歌词与蓝牙耳机电量，全屏自动隐藏，桌面零打扰"},
+		{"productivity", "桌面效率党", "办公", "开启双胶囊多任务、验证码与设备提醒，高效协同"},
+		{"gaming", "游戏防误触", "沉浸", "全屏严格静默隐藏，经典紧凑尺寸，告别甩鼠标误触发"},
+	}
+	const gap float32 = 12
+	const cardH float32 = 76
+	if w < 640 {
+		curY := y
+		for _, p := range presets {
+			p := p
+			a.renderPresetCard20(c, t, x, curY, w, cardH, p.key, p.title, p.badge, p.desc)
+			curY += cardH + 10
+		}
+		return curY - 10
+	}
+	cw := (w - gap*2) / 3
+	for i, p := range presets {
+		p := p
+		a.renderPresetCard20(c, t, x+float32(i)*(cw+gap), y, cw, cardH, p.key, p.title, p.badge, p.desc)
+	}
+	return y + cardH
+}
+
+func (a *App) renderPresetCard20(c *ui.Context, t *tokens60, x, y, w, h float32, key, title, badge, desc string) {
+	active := a.activePreset20 == key
+	btn := ui.ButtonBase(c).Key("island-preset-" + key).Absolute().Left(x).Top(y).Width(w).Height(h).
+		Radius(themes.RadiusCard60).Label("场景预设 " + title).Cursor(ui.CursorPointer)
+	btn.Background(Col(t.surface))
+	if active {
+		btn.Border(1.5, Col(t.blue))
+	} else if btn.Hovered() {
+		btn.Border(1, Col(t.blue))
+	} else if t.highContrast {
+		btn.Border(1, Col(t.border))
+	} else {
+		btn.Border(1, AlphaCol(t.spec.BorderSurface.RGB, t.spec.BorderSurface.Alpha))
+	}
+	if btn.Clicked() {
+		a.applyScenePreset20(key)
+	}
+	btn.Children(func() {
+		heading60(c, title, 14, 13, 14, t.text, max(80, w-84)).IgnoreInput(true)
+		tag := badge
+		tagCol := t.secondary
+		if active {
+			tag = "使用中"
+			tagCol = t.blue
+		}
+		chip60(c, t, tag, w-62, 11, 48, 22, tagCol, active)
+		label60(c, desc, 14, 38, 12, t.secondary, 400, max(80, w-28)).Clip().IgnoreInput(true)
+	})
+}
+
+func (a *App) applyScenePreset20(key string) {
+	a.activePreset20 = key
+	d := a.islandDraft
+	switch key {
+	case "music":
+		d.sizeMode = "classic"
+		d.dualSatellite = false
+		d.hideFullscreen = true
+		d.dirty = true
+		a.islandDraft = d
+		a.applyIsland60()
+		a.pushToast("已切换「纯净听歌党」预设（即时生效）")
+	case "productivity":
+		d.sizeMode = "classic"
+		d.dualSatellite = true
+		d.hideFullscreen = true
+		if d.modules != nil {
+			d.modules["devices"] = true
+			d.modules["verification"] = true
+		}
+		d.dirty = true
+		a.islandDraft = d
+		a.applyIsland60()
+		a.pushToast("已切换「桌面效率党」预设（即时生效）")
+	case "gaming":
+		d.sizeMode = "mini"
+		d.dualSatellite = false
+		d.hideFullscreen = true
+		d.dirty = true
+		a.islandDraft = d
+		a.applyIsland60()
+		a.pushToast("已切换「游戏防误触」预设（即时生效）")
+	}
 }
 
 // islandGuide20 渲染桌面紧凑型 COUI 17 新手引导条：默认单行 52dp 高屏效展示，点击可展开 3 步详情。
@@ -332,42 +448,46 @@ func (a *App) islandAppearanceGroup20(c *ui.Context, t *tokens60, x, y, w float3
 		}
 		next.dirty = true
 		a.islandDraft = next
+		a.applyIsland60()
 	})
 	curY += 68
 	rule60(c, t, x+22, curY, w-44)
 
-	// 行 2：顶部悬空距（COUI 17 SliderPreference 28dp 粗胶囊滑块）
+	// 行 2：顶部悬空距（即时生效）
 	label60(c, "顶部悬空距", x+22, curY+14, 15, t.text, 500, 220)
 	rightLabel60(c, fmt.Sprintf("%.0f px", d.topGap), x+w-22-80, curY+14, 80, 14, t.blue, true)
-	slider60(c, t, "island-top-gap", x+22, curY+44, w-44, 28, d.topGap, 0, 32, func(value float64) {
+	slider60(c, t, "island-top-gap", x+22, curY+44, w-44, 24, d.topGap, 0, 32, func(value float64) {
 		next := a.islandDraft
 		next.topGap = math.Round(value)
 		next.dirty = true
 		a.islandDraft = next
+		a.applyIsland60()
 	})
 	curY += 86
 	rule60(c, t, x+22, curY, w-44)
 
-	// 行 3：展开圆角半径（COUI 17 SliderPreference 28dp 粗胶囊滑块）
+	// 行 3：展开圆角半径（即时生效）
 	label60(c, "展开卡片圆角", x+22, curY+14, 15, t.text, 500, 220)
 	rightLabel60(c, fmt.Sprintf("%.0f px", d.cornerRadius), x+w-22-80, curY+14, 80, 14, t.blue, true)
-	slider60(c, t, "island-corner", x+22, curY+44, w-44, 28, d.cornerRadius, 8, 48, func(value float64) {
+	slider60(c, t, "island-corner", x+22, curY+44, w-44, 24, d.cornerRadius, 8, 48, func(value float64) {
 		next := a.islandDraft
 		next.cornerRadius = math.Round(value)
 		next.dirty = true
 		a.islandDraft = next
+		a.applyIsland60()
 	})
 	curY += 86
 	rule60(c, t, x+22, curY, w-44)
 
-	// 行 4：双活分离卫星岛
-	label60(c, "双活分离卫星岛", x+22, curY+13, 15, t.text, 500, w-120)
-	label60(c, "同时播歌与运行番茄钟时，自动拆出独立圆形卫星岛互不遮挡", x+22, curY+36, 12, t.secondary, 400, w-120).Clip()
+	// 行 4：多任务双胶囊显示
+	label60(c, "多任务双胶囊显示", x+22, curY+13, 15, t.text, 500, w-120)
+	label60(c, "同时播歌与运行番茄钟时，自动拆出一个独立小圆岛互不遮挡", x+22, curY+36, 12, t.secondary, 400, w-120).Clip()
 	toggle60(c, t, x+w-22-40, curY+20, d.dualSatellite, func() {
 		next := a.islandDraft
 		next.dualSatellite = !next.dualSatellite
 		next.dirty = true
 		a.islandDraft = next
+		a.applyIsland60()
 	})
 	curY += 66
 	rule60(c, t, x+22, curY, w-44)
@@ -380,6 +500,7 @@ func (a *App) islandAppearanceGroup20(c *ui.Context, t *tokens60, x, y, w float3
 		next.hideFullscreen = !next.hideFullscreen
 		next.dirty = true
 		a.islandDraft = next
+		a.applyIsland60()
 	})
 	curY += 66
 	rule60(c, t, x+22, curY, w-44)
@@ -391,7 +512,7 @@ func (a *App) islandAppearanceGroup20(c *ui.Context, t *tokens60, x, y, w float3
 	return y + h
 }
 
-// islandModulesGroup20 以 COUI 17 CardListGroup 舒展大行重做「上岛模块与拖拽排序」（与左侧外观卡等高 438dp 对齐）。
+// islandModulesGroup20 渲染「上岛模块与拖拽排序」（全部即时生效）。
 func (a *App) islandModulesGroup20(c *ui.Context, t *tokens60, x, y, w float32) float32 {
 	const headerH float32 = 52
 	const rowH float32 = 72
@@ -420,7 +541,7 @@ func (a *App) islandModulesGroup20(c *ui.Context, t *tokens60, x, y, w float32) 
 		}
 		if drag.key != "" && drag.target == i {
 			ui.Box(c).Absolute().Left(x + 12).Top(cursor + 4).Width(w - 24).Height(rowH - 8).
-				Radius(14).Background(Col(t.rowActive)).IgnoreInput(true)
+				Radius(10).Background(Col(t.rowActive)).IgnoreInput(true)
 		}
 
 		handle := ui.ButtonBase(c.Key("island-module-handle-" + key)).Absolute().
@@ -442,6 +563,7 @@ func (a *App) islandModulesGroup20(c *ui.Context, t *tokens60, x, y, w float32) 
 		} else if drag.key == key {
 			a.moveIslandModule60(i, drag.target)
 			*drag = islandModuleDrag60{}
+			a.applyIsland60()
 			c.AnimationFrame()
 		}
 		dotColor := t.muted
@@ -462,7 +584,7 @@ func (a *App) islandModulesGroup20(c *ui.Context, t *tokens60, x, y, w float32) 
 		if meta.icon == "" {
 			meta.icon, meta.color = "widgets", t.blue
 		}
-		ui.Box(c).Absolute().Left(x + 48).Top(cursor + 15).Width(36).Height(36).Radius(12).
+		ui.Box(c).Absolute().Left(x + 48).Top(cursor + 15).Width(36).Height(36).Radius(10).
 			Background(AlphaCol(meta.color, t.spec.SemIconBgAlpha())).IgnoreInput(true).Children(func() {
 			icon60(c, meta.icon, 9, 9, 18, meta.color)
 		})
@@ -478,6 +600,7 @@ func (a *App) islandModulesGroup20(c *ui.Context, t *tokens60, x, y, w float32) 
 			toggle60(c.Key("island-module-toggle-"+key), t, x+w-22-40, cursor+20, on, func() {
 				a.islandDraft.modules[key] = !on
 				a.islandDraft.dirty = true
+				a.applyIsland60()
 			}).Label(label[0])
 		} else {
 			chip60(c, t, "核心常驻", x+w-22-66, cursor+25, 66, 22, t.blue, false)

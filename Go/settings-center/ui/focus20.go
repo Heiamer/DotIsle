@@ -132,7 +132,7 @@ func (a *App) focusHero20(c *ui.Context, t *tokens60, x, y, w float32) float32 {
 	if hasTask {
 		label60(c, task.Title, rx+16, y+107, 14, t.text, 500, rw-32).Clip()
 	} else {
-		label60(c, "在下方待办清单点击任意任务即可关联本次专注", rx+16, y+107, 13, t.secondary, 400, rw-32).Clip()
+		label60(c, "在右侧待办清单点击任意任务即可关联本次专注", rx+16, y+107, 13, t.secondary, 400, rw-32).Clip()
 	}
 
 	// 模式快捷时长 / 流程编辑条
