@@ -243,9 +243,11 @@ void Focus::operate(View command,const Object& value,const Object& response) {
 
 bool Focus::advance(double milliseconds,std::vector<Activity>* transitions) {
     bool changed = false;
+    bool tickedAny = false;
     for (auto item : timers.items) {
         auto timer = item.GetObject();
         if (!timer.GetNamedBoolean(L"running") || timer.GetNamedBoolean(L"finished")) continue;
+        tickedAny = true;
         auto mode = field(timer,L"mode");
         double elapsed = timer.GetNamedNumber(L"elapsedMs")+milliseconds;
         if (mode!=L"stopwatch" && elapsed>=limit(timer)) {
@@ -270,6 +272,7 @@ bool Focus::advance(double milliseconds,std::vector<Activity>* transitions) {
         }
         timer.SetNamedValue(L"elapsedMs",num(elapsed));
     }
+    if (tickedAny || changed) ++runtimeRevision;
     return changed;
 }
 
@@ -303,6 +306,9 @@ void Focus::present(const Object& timer, Activity& card) const {
 }
 
 Array Focus::list() const {
+    if (cachedList && cachedDocRev == timers.revision && cachedRuntimeRev == runtimeRevision) {
+        return cachedList;
+    }
     auto result = Array::Parse(timers.items.Stringify());
     for (auto item : result) {
         Activity card;
@@ -312,6 +318,10 @@ Array Focus::list() const {
         timer.SetNamedValue(L"subtitle",str(card.detail));
         timer.SetNamedValue(L"progress",num(card.progress));
     }
-    return result;
+    cachedList = result;
+    cachedDocRev = timers.revision;
+    cachedRuntimeRev = runtimeRevision;
+    ++listRebuildCount;
+    return cachedList;
 }
 }

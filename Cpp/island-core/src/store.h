@@ -67,6 +67,7 @@ struct Document {
     Path path;
     Text error;
     Array items;
+    uint64_t revision = 1;
     void load(const Path& file, unsigned capacity, void (*validate)(const Object&));
     void commit(const Array& next);
 };
@@ -79,6 +80,11 @@ using CivilMinute = std::chrono::duration<int64_t,std::ratio<60>>;
 std::chrono::sys_time<CivilMinute> parseDate(View date,View clock);
 struct Focus {
     Document timers, templates;
+    uint64_t runtimeRevision = 1;
+    mutable Array cachedList{nullptr};
+    mutable uint64_t cachedDocRev = 0;
+    mutable uint64_t cachedRuntimeRev = 0;
+    mutable uint64_t listRebuildCount = 0;
     void load(const Path& path);
     bool advance(double milliseconds,std::vector<Activity>* transitions = nullptr);
     double focused(double milliseconds) const;
@@ -94,6 +100,10 @@ struct Tasks {
     void quick(View command,const Object& value,const Object& response);
     Document todos;
     Text today, now;
+    mutable Array cachedList{nullptr};
+    mutable uint64_t cachedDocRev = 0;
+    mutable Text cachedToday;
+    mutable uint64_t listRebuildCount = 0;
     void load(const Path& path);
     bool refresh();
     Array list() const;
