@@ -4,11 +4,11 @@
 package ui
 
 import (
-	"golang.org/x/sys/windows/registry"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows/registry"
 )
 
 const fontSample = "海边来信 · 让好音乐陪你"
@@ -46,7 +46,7 @@ func systemFamilies() []string {
 			systemFamiliesCache = append(systemFamiliesCache, family)
 		}
 	}
-	sort.Strings(systemFamiliesCache)
+	slices.Sort(systemFamiliesCache)
 	return systemFamiliesCache
 }
 

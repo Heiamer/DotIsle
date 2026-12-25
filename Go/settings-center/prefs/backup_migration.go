@@ -12,7 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -222,7 +222,7 @@ func appendCanonicalJSON(buf *bytes.Buffer, v any) {
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		buf.WriteByte('{')
 		for i, k := range keys {
 			if i > 0 {
@@ -1596,7 +1596,7 @@ func StripSensitiveFields(v any, prefix string, stripped *[]string) any {
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			val := x[k]
 			fullPath := k
@@ -1624,7 +1624,7 @@ func StripSensitiveFields(v any, prefix string, stripped *[]string) any {
 					for ek := range elemMap {
 						ekeys = append(ekeys, ek)
 					}
-					sort.Strings(ekeys)
+					slices.Sort(ekeys)
 					for _, ek := range ekeys {
 						ev := elemMap[ek]
 						fPath := elemPath + "." + ek
@@ -1715,7 +1715,7 @@ func SummarizeStrippedCategories(strippedKeys []string) []StrippedCategorySummar
 	for c := range counts {
 		cats = append(cats, c)
 	}
-	sort.Strings(cats)
+	slices.Sort(cats)
 	out := make([]StrippedCategorySummary, 0, len(cats))
 	for _, c := range cats {
 		out = append(out, StrippedCategorySummary{

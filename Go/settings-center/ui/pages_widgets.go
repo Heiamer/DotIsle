@@ -7,9 +7,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -679,11 +680,11 @@ func (a *App) widgetTodos(c *ui.Context, ws *widgetScheme, x, y, w, ix, iy, ih f
 			items = append(items, t)
 		}
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Date != items[j].Date {
-			return items[i].Date < items[j].Date
+	slices.SortFunc(items, func(a, b goTodo) int {
+		if c := cmp.Compare(a.Date, b.Date); c != 0 {
+			return c
 		}
-		return items[i].Time < items[j].Time
+		return cmp.Compare(a.Time, b.Time)
 	})
 	wLabel(c, ws, itoa(len(items))+" 件小事", x, y+24,
 		boolSize(small, 22, 27), s.OnSurface, true, w)
