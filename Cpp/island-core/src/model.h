@@ -18,12 +18,15 @@
 #include "file_shelf.h"
 #include "clipboard_history.h"
 #include "notification_inbox.h"
+#include "ipc_snapshot_cache.h"
+#include "async_telemetry.h"
 #include <map>
 
 namespace island {
 class Model {
 public:
     Model(Settings& settings, HWND host);
+    ~Model();
     void dispatch(View command,const IJsonValue& payload,const Object& response);
     void snapshot(const Object& state);
     void tick();
@@ -31,6 +34,14 @@ public:
     void hotkey();
     void flush();
     DWORD delay() const;
+    bool drainAsyncResults();
+    uint64_t stateRevision() const noexcept;
+    uint64_t aiQuotaRevision() const noexcept { return quotaMonitor.snapshotRevision(); }
+    uint64_t calendarRevision() const noexcept { return calendarSync.snapshotRevision(); }
+    uint64_t updaterRevision() const noexcept { return updater.snapshotRevision(); }
+    void recordStateCacheHit() noexcept { cacheTracker.recordFullHit(); }
+    void recordStateCacheMiss() noexcept { cacheTracker.recordFullMiss(); }
+    Object perfDiagnostics() const;
 private:
     Settings& server;
     HWND window;
@@ -62,7 +73,36 @@ private:
     bool allowAlerts() const;
     bool testPipe() const;
     SystemState system;
-    SystemMetrics metrics;
+    async_telemetry::SystemMetricsSnapshot metrics;
+    async_telemetry::AsyncLatestWorker<async_telemetry::MetricsSampleRequest, async_telemetry::SystemMetricsSnapshot> metricsWorker;
+    async_telemetry::AsyncLatestWorker<async_telemetry::BatterySampleRequest, std::vector<WirelessBattery>> batteryWorker;
+    struct CoverWriteRequest {
+        std::shared_ptr<const Artwork> art;
+        Path cacheDir;
+        Path oldPath;
+        unsigned seq = 0;
+    };
+    struct CoverWriteResult {
+        std::shared_ptr<const Artwork> art;
+        Path coverPath;
+    };
+    async_telemetry::AsyncLatestWorker<CoverWriteRequest, CoverWriteResult> coverWorker;
+    ULONGLONG nextMetricsRequest = 0;
+    uint64_t testTelemetryDelayMs = 0;
+    bool requestMetricsAsync(ULONGLONG now, bool collectGpu, bool collectNet, bool collectDisk, bool collectMic = false, bool collectVolume = false, bool force = false);
+    bool requestBatteriesAsync(ULONGLONG now);
+    void startAsyncWorkers();
+    void stopAsyncWorkers();
+    void refreshEnvironmentCache(ULONGLONG now);
+    ipc_cache::SnapshotCacheTracker cacheTracker;
+    ipc_cache::TimedValueCache<bool> centerFrontendCache{5000};
+    ipc_cache::TimedValueCache<bool> systemDarkCache{2000};
+    ipc_cache::TimedValueCache<std::vector<calendar::CalendarSource>> calendarSourcesCache{5000};
+    Object cachedPluginCards{nullptr};
+    Array cachedBatteries{nullptr};
+    Array cachedOverviewWidgets{nullptr};
+    Object cachedPersistent{nullptr};
+    std::shared_ptr<const Activity> cachedPersistentActivity;
     Weather weather;
     std::map<Text,Weather> otherCities;
     bool desktopGpu = false, desktopDisk = false, desktopNet = false, desktopAudio = false;
@@ -89,6 +129,7 @@ private:
     Text selected = L"music", preferred, error, pendingPage, noticeKind, shelfPrevSelected;
     bool shelfDragHover = false;
     std::shared_ptr<const Artwork> lastCoverArt;
+    std::shared_ptr<const Artwork> requestedCoverArt;
     Path lastCoverPath;
     unsigned coverSeq = 0;
     Activity notice;
