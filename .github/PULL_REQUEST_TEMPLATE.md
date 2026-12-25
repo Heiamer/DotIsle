@@ -42,7 +42,8 @@
 
 ### 5. CI 与实机验证状态
 
-- **GitHub Actions CI**：待 PR 触发并核对真实运行链接（本仓库严禁自动合并，需人工审查通过后合并）。
+<!-- 请在 PR 触发 GitHub Actions 后替换为真实运行链接，例如：https://github.com/Heiamer/DotIsle/actions/runs/12345678901 -->
+- **GitHub Actions CI**：https://github.com/Heiamer/DotIsle/actions/runs/<run_id>（本仓库严禁自动合并，需人工审查通过后合并）。
 
 ## 门禁自检清单
 

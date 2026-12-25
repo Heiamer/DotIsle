@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "crystal_shader": {
+    "path": "Cpp/island-core/shaders/crystal.hlsl",
+    "sha256": "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
+  },
+  "required_binaries": [
+    "LyricIsland.exe",
+    "LyricIsland.Center.exe",
+    "DotIsle.Updater.exe",
+    "dotisle_core.dll",
+    "dotisle_desktop.dll"
+  ],
+  "forbidden_binaries": [
+    "island_poc.exe",
+    "lyricisland.settings.exe",
+    "lyricisland.updater.exe",
+    "dotisle_settings.dll",
+    "e_sqlite3.dll",
+    "dotisle.center.native.exe"
+  ],
+  "required_desktop_exports": [
+    "dotisle_desktop_run",
+    "dotisle_desktop_snapshot",
+    "dotisle_desktop_stop",
+    "dotisle_desktop_layout",
+    "dotisle_desktop_verify",
+    "dotisle_desktop_abi",
+    "dotisle_desktop_preview"
+  ],
+  "required_runtime_paths": [
+    "Portable.json",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
+    "Assets/UpdateSources.json",
+    "Assets/DotIsle-Tray.ico",
+    "Assets/DemoCover.png",
+    "Assets/Fonts/NotoSansSC.ttf",
+    "Assets/Fonts/NotoSansJP.ttf",
+    "Assets/MaterialSymbols/play_arrow.svg",
+    "Assets/MaterialSymbols/pause.svg",
+    "Assets/MaterialSymbols/skip_previous.svg",
+    "Assets/MaterialSymbols/skip_next.svg",
+    "Assets/Sounds",
+    "Assets/TransportIcons",
+    "Assets/DeviceIcons",
+    "licenses"
+  ],
+  "leaked_data_extensions": [
+    ".json",
+    ".db",
+    ".log",
+    ".sqlite"
+  ],
+  "require_wav_in_sounds": true
+}

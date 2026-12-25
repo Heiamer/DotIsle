@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""DotIsle 5.6.2 PR 门禁校验脚本（UTF-8 兼容，支持 CI 与本地 CLI 模式）。
+"""DotIsle PR 门禁校验脚本（UTF-8 兼容，支持 CI 与本地 CLI 模式）。
 
 核心校验维度：
-1. 中文标题与结构化测试报告完整性校验（拒绝英文标题、缺失章节、占位符与伪造声明）；
-2. Diff 与 PR 描述一致性校验（防止局部提交漏传或静默越界改动）；
-3. 零偷懒与伪降级静态扫描（拦截 fallbackNowSec、假 active 兜底、E2E 掩盖崩溃/静默跳过等）；
-4. 红线路径、着色器锁、禁止功能关键词、过时架构引用与严禁自动合并检查。
+1. 中文标题与结构化测试报告完整性校验（拒绝英文标题、缺失章节、占位符、伪造声明与缺失真实 CI 运行链接）；
+2. Diff 与 PR 描述一致性校验（防止局部提交漏传或静默越界改动，覆盖根目录文件与 validation/）；
+3. 零偷懒与伪降级静态扫描（拦截 fallbackNowSec、假 active 兜底、build/tests/e2e 验证脚本静默跳过与强杀进程等）；
+4. 红线路径、关键工作流/门禁文件防静默篡改、着色器锁、禁止功能关键词（代码/配置行不受否定词豁免）、过时架构引用与严禁自动合并检查。
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -21,33 +20,78 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
-def configure_utf8_io() -> None:
-    """确保 Windows 默认非 UTF-8 控制台下输出中文不触发 UnicodeEncodeError。"""
-    for stream_name in ("stdout", "stderr"):
-        stream = getattr(sys, stream_name, None)
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
+from verification_contract import (
+    configure_utf8_io,
+    load_verification_contract,
+    verify_crystal_shader,
+)
 
 configure_utf8_io()
 
-CRYSTAL_SHADER_PATH = "Cpp/island-core/shaders/crystal.hlsl"
-CRYSTAL_SHADER_SHA256 = "2D0DC9B2387C940DF35F32347C308656CE0D9F73C07CB6891137B86D896C82F3"
+VERIFICATION_CONTRACT = load_verification_contract()
+CRYSTAL_SHADER_PATH = VERIFICATION_CONTRACT.crystal_shader_path
+CRYSTAL_SHADER_SHA256 = VERIFICATION_CONTRACT.crystal_shader_sha256
 
-# 门禁脚本自身及其单测文件包含规则字面量，仅跳过字面量正则自触发扫描，仍受其他全部规则约束
+# 门禁脚本自身及其单测文件包含规则字面量，仅跳过字面量正则自触发扫描，仍受受保护路径、着色器锁、Diff 一致性等全部规则约束
 GATE_RULE_SELF_FILES = {
     "tools/pr_gate.py",
     "tests/test_pr_gate.py",
 }
 
-CODE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".go", ".py"}
-TEXT_SCAN_EXTENSIONS = CODE_EXTENSIONS | {".md", ".yml", ".yaml", ".json", ".ps1", ".cmd", ".txt"}
+# 受保护的关键治理 / 工作流 / 门禁红线文件：修改时必须在「变更文件与模块」中精确列出完整路径
+PROTECTED_GOVERNANCE_EXACT_FILES = {
+    "tools/pr_gate.py",
+    "tools/check_release_workflows.py",
+    "tools/verification_contract.py",
+    "tools/verification_contract.json",
+}
+PROTECTED_GOVERNANCE_PREFIXES = (
+    ".github/workflows/",
+    "tools/ci-templates/",
+)
+WORKFLOW_TEMPLATE_SYNC_PAIRS = (
+    (".github/workflows/ci.yml", "tools/ci-templates/ci.yml"),
+    (".github/workflows/pr-gate.yml", "tools/ci-templates/pr-gate.yml"),
+)
+PR_GATE_WORKFLOW_FILES = {
+    ".github/workflows/pr-gate.yml",
+    "tools/ci-templates/pr-gate.yml",
+}
+PR_GATE_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("PR 门禁工作流禁止设置 continue-on-error: true", re.compile(r"continue-on-error\s*:\s*true\b", re.IGNORECASE)),
+    ("PR 门禁工作流禁止使用 if: false 禁用校验", re.compile(r"^\s*if\s*:\s*false\b", re.IGNORECASE)),
+    ("PR 门禁工作流禁止通过 || true 或强制 exit 0 掩盖失败", re.compile(r"\|\|\s*true\b|;\s*exit\s+0\b", re.IGNORECASE)),
+]
 
-# 仓库真实顶级模块映射（基于 bb4b6331 5.6.2 结构）
+CODE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".go", ".py"}
+DOC_EXTENSIONS = {".md", ".txt"}
+TEXT_SCAN_EXTENSIONS = CODE_EXTENSIONS | DOC_EXTENSIONS | {".yml", ".yaml", ".json", ".ps1", ".cmd"}
+
+ROOT_FILE_EXTENSIONS = {
+    ".md",
+    ".txt",
+    ".json",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".ini",
+    ".cfg",
+    ".py",
+    ".sh",
+    ".ps1",
+    ".cmd",
+    ".bat",
+    ".iss",
+    ".cjs",
+    ".mjs",
+}
+ROOT_FILE_EXACT_NAMES = {"LICENSE", "Makefile", "Dockerfile"}
+
+# 仓库真实顶级模块映射
 KNOWN_MODULE_PREFIXES = (
     "Cpp/island-core",
     "Go/settings-center",
@@ -60,6 +104,8 @@ KNOWN_MODULE_PREFIXES = (
     "examples",
     "e2e",
     "release-notes",
+    "validation",
+    "licenses",
     ".github",
 )
 
@@ -84,6 +130,18 @@ PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("伪造统计占位（通过 X 项）", re.compile(r"通过\s*[Xx?？]\s*项|总计\s*[Xx?？]\s*项")),
 ]
 
+# 真实 GitHub Actions 运行链接校验与 CI 占位文本拦截（不受否定词豁免）
+GITHUB_ACTIONS_RUN_URL_RE = re.compile(
+    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/\d{6,}(?:/job/\d+)?(?:/|\b)"
+)
+CI_PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("CI 链接占位文本（待 PR 触发/打开后运行）", re.compile(r"(待\s*PR\s*(触发|打开|创建)|将在\s*PR\s*(打开|提交|触发)后|待核对.*运行链接|CI\s*链接待补)")),
+    (
+        "伪造或未填写的 GitHub Actions 运行链接",
+        re.compile(r"github\.com/[^\s)]+/actions/runs/(?:<[^>]+>|TBD|TODO|XXX|xxx|0{6,}|12345\b)", re.IGNORECASE),
+    ),
+]
+
 # 零偷懒 / 伪降级静态扫描规则（仅扫描变更文件的“新增行”）
 FAKE_DEGRADATION_RULES: list[tuple[str, re.Pattern[str], set[str] | None]] = [
     ("疑似伪降级时间兜底 fallbackNowSec", re.compile(r"\bfallbackNowSec\b"), CODE_EXTENSIONS),
@@ -100,12 +158,23 @@ FAKE_DEGRADATION_RULES: list[tuple[str, re.Pattern[str], set[str] | None]] = [
 ]
 
 E2E_LAZINESS_RULES: list[tuple[str, re.Pattern[str]]] = [
-    ("E2E 中使用 ignore_errors=True 掩盖资源泄漏或清理失败", re.compile(r"ignore_errors\s*=\s*True")),
+    ("E2E/验证脚本中使用 ignore_errors=True 掩盖资源泄漏或清理失败", re.compile(r"ignore_errors\s*=\s*True")),
     (
-        "E2E 中盲目使用 taskkill /T /F 或 /F /T 掩盖退出崩溃",
-        re.compile(r"taskkill.*(/T[\s\",']+/F|/F[\s\",']+/T)", re.IGNORECASE),
+        "E2E/验证脚本中盲目强杀进程（taskkill /F）掩盖退出崩溃",
+        re.compile(r"taskkill\b[^\n]*(?:/F\b|-F\b)", re.IGNORECASE),
     ),
-    ("E2E 中无条件静默跳过断言", re.compile(r"except\s+Exception\s*:\s*pass\b")),
+    (
+        "E2E/验证脚本中强杀进程（Stop-Process -Force / SIGKILL）掩盖退出崩溃",
+        re.compile(r"Stop-Process\b[^\n]*-Force\b|signal\.SIGKILL\b", re.IGNORECASE),
+    ),
+    (
+        "E2E/验证脚本中无条件静默吞掉异常（except ...: pass/continue/...）",
+        re.compile(r"except(?:\s+[^:\n]+)?\s*:\s*(?:pass|\.\.\.|continue)\b"),
+    ),
+    (
+        "E2E/验证脚本中静默跳过校验（skipped / pytest.skip / skipTest / @unittest.skip）",
+        re.compile(r"""["']skipped["']\s*:|\bpytest\.skip\s*\(|\bskipTest\s*\(|@unittest\.skip\b"""),
+    ),
 ]
 
 # 禁止功能关键词（红线功能）
@@ -191,6 +260,40 @@ def module_of(path: str) -> str:
     return norm
 
 
+def is_protected_governance_file(path: str) -> bool:
+    norm = normalize_path(path)
+    if norm in PROTECTED_GOVERNANCE_EXACT_FILES:
+        return True
+    return any(norm.startswith(prefix) for prefix in PROTECTED_GOVERNANCE_PREFIXES)
+
+
+def is_e2e_or_verification_script(file_path: str) -> bool:
+    norm = normalize_path(file_path)
+    if norm in GATE_RULE_SELF_FILES:
+        return False
+    p = Path(norm)
+    if p.suffix.lower() != ".py":
+        return False
+    name = p.name.lower()
+    if norm.startswith("tests/"):
+        return (not name.startswith("test_")) or ("e2e" in name)
+    if norm.startswith("build/"):
+        return name.startswith(("e2e_", "verify_"))
+    return norm.startswith("e2e/")
+
+
+def _is_likely_root_filename(token: str) -> bool:
+    if "/" in token or not token:
+        return False
+    if any(ch in token for ch in (" ", "*", "(", ")", "=", "$", "{", "}", ":")):
+        return False
+    if token.startswith(("--", "-")):
+        return False
+    if token in ROOT_FILE_EXACT_NAMES or token.startswith("."):
+        return True
+    return Path(token).suffix.lower() in ROOT_FILE_EXTENSIONS
+
+
 def extract_claimed_paths(pr_body: str) -> tuple[set[str], set[str]]:
     """从 PR 正文中提取声称变更的文件路径与模块目录。
 
@@ -214,7 +317,7 @@ def extract_claimed_paths(pr_body: str) -> tuple[set[str], set[str]]:
     ]
     scope_text = "\n".join(scope_lines)
 
-    # 匹配反引号包裹的路径或以已知目录开头的路径
+    # 匹配反引号包裹的路径、模块目录或根目录文件名
     candidates = re.findall(r"`([^`\n]+)`", scope_text)
     for raw in candidates:
         token = normalize_path(raw)
@@ -222,7 +325,7 @@ def extract_claimed_paths(pr_body: str) -> tuple[set[str], set[str]]:
             continue
         if token.endswith("/"):
             mod = module_of(token.rstrip("/"))
-            if mod in KNOWN_MODULE_PREFIXES:
+            if mod:
                 claimed_modules.add(mod)
             continue
         mod = module_of(token)
@@ -230,6 +333,9 @@ def extract_claimed_paths(pr_body: str) -> tuple[set[str], set[str]]:
             if "." in Path(token).name or token.startswith("."):
                 explicit_files.add(token)
             claimed_modules.add(mod)
+        elif _is_likely_root_filename(token):
+            explicit_files.add(token)
+            claimed_modules.add(token)
 
     # 同时扫描无反引号的模块前缀提及（仅在变更文件与模块章节中）
     if section_match:
@@ -297,7 +403,7 @@ def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
     if not PASS_COUNT_RE.search(body) or not FAIL_COUNT_RE.search(body):
         errors.append("测试报告缺少明确的通过/失败数量统计（例如：通过 X 项，失败 0 项 或 PASS=X FAIL=0）")
 
-    # 逐行检查占位符（忽略 HTML 注释行）
+    # 逐行检查占位符（忽略 HTML 注释）
     body_no_comments = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
     for label, pattern in PLACEHOLDER_PATTERNS:
         for idx, line in enumerate(body_no_comments.splitlines(), start=1):
@@ -305,6 +411,17 @@ def check_chinese_title_and_report(pr_title: str, pr_body: str) -> CheckResult:
                 continue
             if pattern.search(line):
                 errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
+
+    # 校验真实 GitHub Actions CI 运行链接，且拒绝 CI 占位文本（不受否定词豁免）
+    for label, pattern in CI_PLACEHOLDER_PATTERNS:
+        for idx, line in enumerate(body_no_comments.splitlines(), start=1):
+            if pattern.search(line):
+                errors.append(f"PR 正文第 {idx} 行命中{label}: {line.strip()[:100]}")
+
+    if not GITHUB_ACTIONS_RUN_URL_RE.search(body_no_comments):
+        errors.append(
+            "测试报告缺少真实的 GitHub Actions CI 运行链接（需包含 https://github.com/<owner>/<repo>/actions/runs/<run_id>）"
+        )
 
     return CheckResult("中文标题与结构化测试报告", not errors, errors)
 
@@ -332,14 +449,14 @@ def check_diff_consistency(pr_body: str, changed_files: list[str]) -> CheckResul
         if cm not in actual_modules:
             errors.append(f"PR 描述声称涉及模块 `{cm}`，但实际 git diff 未包含该模块的任何改动")
 
-    # 2. 防止静默越界改动（实际 diff 修改了某已知模块，但 PR 描述只字未提）
+    # 2. 防止静默越界改动（覆盖全部顶级模块、validation/ 以及仓库根目录文件）
     for am in sorted(actual_modules):
-        if (
-            am in KNOWN_MODULE_PREFIXES
-            and am not in claimed_modules
-            and not any(module_of(cf) == am for cf in claimed_files)
-        ):
-            errors.append(f"实际 git diff 修改了模块 `{am}`，但 PR 描述的变更列表中未提及该模块")
+        if am not in claimed_modules and not any(module_of(cf) == am for cf in claimed_files):
+            errors.append(f"实际 git diff 修改了模块或根目录文件 `{am}`，但 PR 描述的变更列表中未提及")
+
+    for af in sorted(actual_files):
+        if "/" not in af and af not in claimed_files:
+            errors.append(f"实际 git diff 修改了根目录文件 `{af}`，但 PR 描述的变更列表中未显式列出该文件")
 
     return CheckResult("Diff 与 PR 描述一致性", not errors, errors)
 
@@ -350,7 +467,7 @@ def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> C
         if file_path in GATE_RULE_SELF_FILES:
             continue
         suffix = Path(file_path).suffix.lower()
-        is_e2e_file = file_path.startswith("tests/") and suffix == ".py" and not Path(file_path).name.startswith("test_")
+        is_e2e_file = is_e2e_or_verification_script(file_path)
 
         for line_no, text in lines:
             for label, pattern, exts in FAKE_DEGRADATION_RULES:
@@ -365,14 +482,6 @@ def check_fake_degradation(added_by_file: dict[str, list[tuple[int, str]]]) -> C
     return CheckResult("零偷懒与伪降级静态扫描", not errors, errors)
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest().upper()
-
-
 def check_redlines_and_forbidden(
     pr_title: str,
     pr_body: str,
@@ -382,51 +491,81 @@ def check_redlines_and_forbidden(
 ) -> CheckResult:
     errors: list[str] = []
     actual_files = [normalize_path(f) for f in changed_files if normalize_path(f)]
+    claimed_files, _ = extract_claimed_paths(pr_body)
 
-    # 1. 核心着色器红线与 SHA-256 锁
+    # 1. 核心着色器红线与 SHA-256 锁（消费单一权威契约）
     if CRYSTAL_SHADER_PATH in actual_files:
         errors.append(f"禁止修改受保护的核心着色器: {CRYSTAL_SHADER_PATH}")
     if repo_root is not None:
-        shader_file = repo_root / CRYSTAL_SHADER_PATH
-        if shader_file.is_file():
-            digest = sha256_file(shader_file)
-            if digest != CRYSTAL_SHADER_SHA256:
-                errors.append(
-                    f"受保护着色器 {CRYSTAL_SHADER_PATH} SHA-256 校验失败: 实际 {digest} != 锁定 {CRYSTAL_SHADER_SHA256}"
-                )
+        shader_check = verify_crystal_shader(repo_root, VERIFICATION_CONTRACT)
+        if not shader_check["ok"] and (repo_root / CRYSTAL_SHADER_PATH).exists():
+            errors.extend(shader_check["errors"])
 
-    # 2. 严禁自动合并 workflow 或逻辑
+    # 2. 受保护关键工作流 / 门禁红线文件防静默修改
+    for f in actual_files:
+        if is_protected_governance_file(f) and f not in claimed_files:
+            errors.append(
+                f"受保护工作流/门禁红线文件 `{f}` 被修改，但未在『变更文件与模块』中精确声明完整路径（禁止静默修改）"
+            )
+
+    for wf_path in sorted(PR_GATE_WORKFLOW_FILES):
+        for line_no, text in added_by_file.get(wf_path, []):
+            for label, pattern in PR_GATE_BYPASS_PATTERNS:
+                if pattern.search(text):
+                    errors.append(f"{wf_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+        if repo_root is not None and wf_path in actual_files:
+            disk_wf = repo_root / wf_path
+            if disk_wf.is_file():
+                wf_text = disk_wf.read_text(encoding="utf-8", errors="replace")
+                if "tools/pr_gate.py" not in wf_text:
+                    errors.append(f"受保护门禁工作流 `{wf_path}` 缺失 `tools/pr_gate.py` 调用，禁止移除门禁检查")
+
+    if repo_root is not None:
+        for wf_rel, tpl_rel in WORKFLOW_TEMPLATE_SYNC_PAIRS:
+            wf_file = repo_root / wf_rel
+            tpl_file = repo_root / tpl_rel
+            if wf_file.is_file() and tpl_file.is_file():
+                wf_norm = wf_file.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+                tpl_norm = tpl_file.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+                if wf_norm != tpl_norm:
+                    errors.append(f"受保护工作流与模板漂移: `{wf_rel}` 与 `{tpl_rel}` 内容不一致")
+
+    # 3. 严禁自动合并 workflow 或逻辑
     for f in actual_files:
         if "auto-merge" in f.lower():
             errors.append(f"禁止新增或修改自动合并相关文件: {f}")
 
+    # 4. 新增行扫描：代码/配置/工作流文件严禁通过否定词豁免（仅 .md/.txt 文档允许否定语境说明）
     for file_path, lines in sorted(added_by_file.items()):
         if file_path in GATE_RULE_SELF_FILES:
             continue
         suffix = Path(file_path).suffix.lower()
         if suffix not in TEXT_SCAN_EXTENSIONS:
             continue
+        allow_negative_exemption = suffix in DOC_EXTENSIONS
 
         for line_no, text in lines:
-            if not NEGATIVE_DOC_PREFIX_RE.search(text):
-                for label, pattern in AUTO_MERGE_PATTERNS:
-                    if pattern.search(text):
-                        errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+            if allow_negative_exemption and NEGATIVE_DOC_PREFIX_RE.search(text):
+                continue
 
-                for label, pattern in FORBIDDEN_FEATURE_RULES:
-                    if pattern.search(text):
-                        errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+            for label, pattern in AUTO_MERGE_PATTERNS:
+                if pattern.search(text):
+                    errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
 
-                for label, pattern in OBSOLETE_ARCH_RULES:
-                    if pattern.search(text):
-                        errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+            for label, pattern in FORBIDDEN_FEATURE_RULES:
+                if pattern.search(text):
+                    errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
 
-    # 3. PR 标题检查禁止功能与过时架构词
+            for label, pattern in OBSOLETE_ARCH_RULES:
+                if pattern.search(text):
+                    errors.append(f"{file_path}:{line_no} 命中{label}: {text.strip()[:100]}")
+
+    # 5. PR 标题检查禁止功能与过时架构词
     for label, pattern in FORBIDDEN_FEATURE_RULES + OBSOLETE_ARCH_RULES:
         if pattern.search(pr_title) and not NEGATIVE_DOC_PREFIX_RE.search(pr_title):
             errors.append(f"PR 标题命中{label}: {pr_title}")
 
-    # 4. PR 正文非自检/非否定语境中检查禁止功能与过时架构词
+    # 6. PR 正文非自检/非否定语境中检查禁止功能与过时架构词
     body_without_checklist = re.split(r"^#{1,3}\s*门禁自检清单", pr_body, maxsplit=1, flags=re.MULTILINE)[0]
     for idx, line in enumerate(body_without_checklist.splitlines(), start=1):
         if NEGATIVE_DOC_PREFIX_RE.search(line):
@@ -490,7 +629,7 @@ def print_report(report: GateReport) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="DotIsle 5.6.2 PR 门禁校验工具")
+    parser = argparse.ArgumentParser(description="DotIsle PR 门禁校验工具")
     parser.add_argument("--event-path", type=Path, help="GitHub Actions GITHUB_EVENT_PATH JSON 路径")
     parser.add_argument("--pr-title", default=os.environ.get("PR_TITLE", ""), help="PR 标题")
     parser.add_argument("--pr-body-file", type=Path, help="PR 正文 Markdown 文件路径")
