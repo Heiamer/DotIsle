@@ -324,6 +324,22 @@ void testWarpOffscreenCardAndDockMatrix() {
             CHECK(checkRes.nonBlank);
             CHECK(checkRes.hasOpaqueCore);
             CHECK(checkRes.hasColorDetail);
+            CHECK(checkRes.cornersTransparent);
+        }
+    }
+
+    std::vector<std::vector<uint8_t>> cardFrames;
+    for (island::Card card : cards) {
+        auto act = makeActivityForCard(card, L"Top");
+        wp::PixelRegion focusDip{};
+        auto frame = makeFrameForMode(act, L"Top", focusDip);
+        const auto pixels = renderer.renderOffscreenWarp(frame, 96u, island::canvasWidth, island::canvasHeight);
+        CHECK(pixels.usingWarp);
+        cardFrames.push_back(pixels.bgra);
+    }
+    for (std::size_t i = 0; i < cardFrames.size(); ++i) {
+        for (std::size_t j = i + 1; j < cardFrames.size(); ++j) {
+            CHECK(cardFrames[i] != cardFrames[j]);
         }
     }
     ++g_passed;
@@ -350,6 +366,7 @@ void testWarpOffscreenDpiMatrix() {
             CHECK(checkRes.nonBlank);
             CHECK(checkRes.hasOpaqueCore);
             CHECK(checkRes.hasColorDetail);
+            CHECK(checkRes.cornersTransparent);
         }
     }
     ++g_passed;
@@ -377,18 +394,13 @@ void testRealHandleLeakRegression() {
             CHECK(offscreen.usingWarp);
             CHECK(!offscreen.bgra.empty());
 
-            try {
-                renderer.ResumeRendererWarp(hwnd, dpi, island::canvasWidth, island::canvasHeight);
-                renderer.draw(frame);
-                renderer.PauseRenderer();
-                renderer.draw(frame);
-                renderer.SuspendRenderer();
-                renderer.ResetRenderer();
-            } catch (HRESULT) {
-                // Headless server sessions without desktop compositor may reject DComp target creation;
-                // teardown must still remain leak-free.
-                renderer.ResetRenderer();
-            }
+            renderer.ResumeRendererWarp(hwnd, dpi, island::canvasWidth, island::canvasHeight);
+            CHECK(renderer.active());
+            CHECK(renderer.draw(frame));
+            renderer.PauseRenderer();
+            renderer.draw(frame);
+            renderer.SuspendRenderer();
+            renderer.ResetRenderer();
         }
         CHECK(DestroyWindow(hwnd) != FALSE);
     };
@@ -429,18 +441,18 @@ void testRealHandleLeakRegression() {
     const long long totalGdiDrift = static_cast<long long>(endGdi) - static_cast<long long>(baseGdi);
     const long long totalUserDrift = static_cast<long long>(endUser) - static_cast<long long>(baseUser);
 
-    if (gdiDrift > 2 || userDrift > 2 || handleDrift > 8 || totalGdiDrift > 4 || totalUserDrift > 4) {
+    if (gdiDrift != 0 || userDrift != 0 || handleDrift != 0 || totalGdiDrift != 0 || totalUserDrift != 0) {
         std::fprintf(stderr,
                      "Handle leak detected: GDI base=%lu mid=%lu end=%lu | USER base=%lu mid=%lu end=%lu | Handles base=%lu mid=%lu end=%lu\n",
                      static_cast<unsigned long>(baseGdi), static_cast<unsigned long>(midGdi), static_cast<unsigned long>(endGdi),
                      static_cast<unsigned long>(baseUser), static_cast<unsigned long>(midUser), static_cast<unsigned long>(endUser),
                      static_cast<unsigned long>(baseHandles), static_cast<unsigned long>(midHandles), static_cast<unsigned long>(endHandles));
     }
-    CHECK(gdiDrift <= 2);
-    CHECK(userDrift <= 2);
-    CHECK(handleDrift <= 8);
-    CHECK(totalGdiDrift <= 4);
-    CHECK(totalUserDrift <= 4);
+    CHECK(gdiDrift == 0);
+    CHECK(userDrift == 0);
+    CHECK(handleDrift == 0);
+    CHECK(totalGdiDrift == 0);
+    CHECK(totalUserDrift == 0);
 
     island::Renderer::shutdownThreadDispatcherQueue();
     ++g_passed;

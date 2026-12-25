@@ -21,6 +21,7 @@
 #include "ipc_snapshot_cache.h"
 #include "async_telemetry.h"
 #include "module_management.h"
+#include "module_inspect.h"
 #include <map>
 
 namespace island {
@@ -128,7 +129,13 @@ private:
     ULONGLONG extensionFeedbackUntil = 0;
     Object config, centerSettings{nullptr}, pendingAction{nullptr}, resume{nullptr};
     module_mgmt::ModuleManager moduleManager;
+    bool moduleReady = false;
+    Text moduleErrors;
+    Text focusProbeSuffix;
     Text desktopWidgetError;
+    void refreshDesktopWidgetError();
+    void initializeModules();
+    bool launchModuleApplyHelper();
     void invalidateSettingsSnapshot() noexcept {
         centerSettings = nullptr;
         cachedOverviewWidgets = nullptr;

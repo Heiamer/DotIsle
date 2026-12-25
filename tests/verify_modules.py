@@ -25,10 +25,13 @@ def request_ready(app, command, value):
 
 def stage(app, source, expected=True):
     reply=request_ready(app,'moduleStage',dict(id='focus',path=str(source.resolve())))
-    assert reply['success'],reply
+    if expected:
+        assert reply['success'],reply
     result=await_state(app,lambda v:v.get('moduleManagement',{}).get('phase') in ('staged','failed'))
     phase=result['moduleManagement']['phase']
     assert (phase=='staged')==expected,result['moduleManagement']
+    if not expected:
+        assert not reply.get('success') or phase=='failed',reply
     return result
 
 def apply(app, success=True):

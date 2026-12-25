@@ -312,6 +312,7 @@ func TestBackupImportAndFactoryResetReloadPreferences(t *testing.T) {
 		if err := os.Remove(prefsPath); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
+		_ = os.Remove(filepath.Join(dataDir, "settings.json"))
 		return map[string]any{
 			"success":      true,
 			"reset":        true,

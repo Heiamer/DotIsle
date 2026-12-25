@@ -16,6 +16,7 @@
 #include "activation.h"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <memory>
 
 namespace island {
 static void mergeJsonObjectDeep(const Object& existing, const Object& incoming, int depth = 0) {
@@ -975,6 +976,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             }
         }
     }
+    initializeModules();
     startAsyncWorkers();
     refreshEnvironmentCache(GetTickCount64());
     requestMetricsAsync(GetTickCount64(),desktopGpu,desktopNet,desktopDisk,false,false,true);
@@ -2459,7 +2461,20 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"todos",tasks.list());
     state.SetNamedValue(L"today",str(tasks.today));
     state.SetNamedValue(L"now",str(tasks.now));
-    state.SetNamedValue(L"timers",focus.list());
+    {
+        auto timers = Array::Parse(focus.list().Stringify());
+        if (!focusProbeSuffix.empty()) {
+            for (auto item : timers) {
+                if (item.ValueType() != JsonValueType::Object) continue;
+                auto timer = item.GetObject();
+                auto subtitle = field(timer, L"subtitle");
+                if (subtitle.find(focusProbeSuffix) == Text::npos) {
+                    timer.SetNamedValue(L"subtitle", str(subtitle + L" · " + focusProbeSuffix));
+                }
+            }
+        }
+        state.SetNamedValue(L"timers", timers);
+    }
     state.SetNamedValue(L"templates",focus.templates.items);
     state.SetNamedValue(L"focusResume",nil());
     if (resume) state.SetNamedValue(L"focusResume",resume);
@@ -2693,8 +2708,11 @@ void Model::snapshot(const Object& state) {
     }
     state.SetNamedValue(L"songId", str(live ? live->key : Text{}));
     state.SetNamedValue(L"weatherCity", str(city));
+    refreshDesktopWidgetError();
     state.SetNamedValue(L"desktopWidgetError", desktopWidgetError.empty() ? nil() : str(desktopWidgetError));
     state.SetNamedValue(L"desktopWidgetSizes", config.GetNamedObject(L"DesktopWidgetSizes", Object{}));
+    state.SetNamedValue(L"moduleReady", flag(moduleReady));
+    state.SetNamedValue(L"moduleErrors", moduleErrors.empty() ? nil() : str(moduleErrors));
     state.SetNamedValue(L"moduleManagement", moduleManagementToJson(moduleManager.state()));
     state.SetNamedValue(L"moduleVersions", moduleVersionsToJson(moduleManager.state()));
     {
@@ -4249,23 +4267,40 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         } else if (command==L"moduleStage") {
             const std::string idUtf8 = wideToUtf8Model(field(value, L"id"));
             const Text srcPath = field(value, L"path");
-            outcome = moduleManager.stage(appDir, dataDir, idUtf8, Path(srcPath));
+            outcome = module_mgmt::stageInspected(moduleManager, appDir, dataDir, idUtf8, Path(srcPath));
+            if (!outcome.success) moduleManager.markFailed(outcome.messageZh);
         } else if (command==L"moduleCancel") {
             outcome = moduleManager.cancel(appDir, dataDir);
         } else if (command==L"moduleRollback") {
             const std::string idUtf8 = wideToUtf8Model(field(value, L"id"));
-            outcome = moduleManager.rollback(appDir, dataDir, idUtf8);
+            if (dataDir.empty()) {
+                outcome = moduleManager.rollback(appDir, dataDir, idUtf8);
+            } else {
+                const auto bak = module_mgmt::ModuleManager::backupPath(dataDir, idUtf8);
+                const auto identity = module_mgmt::inspectModuleDll(bak, idUtf8, false);
+                if (!identity.valid) {
+                    outcome = {false, "未找到该模块的有效上一版本备份", false};
+                    moduleManager.markFailed(outcome.messageZh);
+                } else {
+                    outcome = moduleManager.rollback(appDir, dataDir, idUtf8);
+                }
+            }
         } else if (command==L"moduleApply") {
             outcome = moduleManager.apply(appDir, dataDir, testPipe());
+            if (outcome.success && outcome.shouldExitForApply) {
+                if (!launchModuleApplyHelper()) {
+                    outcome.success = false;
+                    outcome.shouldExitForApply = false;
+                    outcome.messageZh = "无法启动模块安装助手";
+                }
+            }
         }
         cacheTracker.markDirty(ipc_cache::SnapshotDomain::Settings);
         response.SetNamedValue(L"success", flag(outcome.success));
         response.SetNamedValue(L"message", str(winrt::to_hstring(outcome.messageZh)));
         response.SetNamedValue(L"moduleManagement", moduleManagementToJson(moduleManager.state()));
         response.SetNamedValue(L"moduleVersions", moduleVersionsToJson(moduleManager.state()));
-        if (outcome.shouldExitForApply && window) {
-            PostMessageW(window, WM_CLOSE, 0, 0);
-        }
+        response.SetNamedValue(L"shouldExitForApply", flag(outcome.shouldExitForApply));
     } else if (command==L"focusResume") session(false,value,response);
     else if (command==L"focusResumeDismiss") resume = nullptr;
     else if (command==L"osdPreview" || command==L"notificationPreview" || command==L"devicePreview") preview(command,value);
@@ -5006,4 +5041,125 @@ void Model::tick() {
         if (running || phase) SetEvent(server.wake.value);
     }
 }
+
+void Model::refreshDesktopWidgetError() {
+    desktopWidgetError.clear();
+    const bool widgetsOn = config.GetNamedBoolean(L"WidgetSystemEnabled", true);
+    auto list = config.GetNamedArray(L"DesktopWidgets", Array{});
+    if (!widgetsOn) return;
+    bool hasWeather = false;
+    for (auto entry : list) {
+        if (entry.ValueType() != JsonValueType::Object) {
+            desktopWidgetError = L"桌面组件配置无效";
+            return;
+        }
+        auto item = entry.GetObject();
+        if (field(item, L"id").empty() || field(item, L"kind").empty()) {
+            desktopWidgetError = L"桌面组件缺少标识或类型";
+            return;
+        }
+        const auto kind = field(item, L"kind");
+        if (kind == L"weather" || kind == L"daylight") hasWeather = true;
+    }
+    if (!list.Size()) return;
+    const auto desktopDll = currentModuleAppDir() / L"dotisle_desktop.dll";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(desktopDll, ec)) {
+        desktopWidgetError = L"缺少桌面组件渲染模块 dotisle_desktop.dll";
+        return;
+    }
+    if (hasWeather) {
+        auto reading = weather.snapshot();
+        if (reading) {
+            auto err = reading.TryLookup(L"error");
+            if (err && err.ValueType() == JsonValueType::String && !err.GetString().empty()) {
+                desktopWidgetError = err.GetString();
+            }
+        }
+    }
 }
+
+void Model::initializeModules() {
+    const Path appDir = currentModuleAppDir();
+    moduleManager.refresh(appDir, directory);
+    std::string errorZh;
+    std::string probe;
+    moduleReady = module_mgmt::loadAndHealthCheckModules(appDir, errorZh, probe);
+    moduleErrors = moduleReady ? Text{} : Text(winrt::to_hstring(errorZh).c_str());
+    focusProbeSuffix = probe.empty() ? Text{} : Text(winrt::to_hstring(probe).c_str());
+    if (!directory.empty()) {
+        const auto pending = module_mgmt::ModuleManager::pendingApplyPath(directory);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(pending, ec)) {
+            if (!moduleReady) {
+                moduleManager.completeStartup(appDir, directory, false, errorZh);
+                // Restore already copied by completeStartup; relaunch so the old module loads cleanly.
+                wchar_t exePath[32768]{};
+                GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
+                std::wstring cmd = L"\"";
+                cmd += exePath;
+                cmd += L"\"";
+                int argc = 0;
+                std::unique_ptr<LPWSTR, decltype(&LocalFree)> argv(CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
+                for (int i = 1; argv && i < argc; ++i) {
+                    cmd += L" ";
+                    cmd += L"\"";
+                    cmd += argv.get()[i];
+                    cmd += L"\"";
+                }
+                STARTUPINFOW startup{sizeof(startup)};
+                PROCESS_INFORMATION info{};
+                if (CreateProcessW(exePath, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                                   Path(exePath).parent_path().c_str(), &startup, &info)) {
+                    CloseHandle(info.hThread);
+                    CloseHandle(info.hProcess);
+                }
+                ExitProcess(1);
+            }
+            moduleManager.completeStartup(appDir, directory, true, {});
+            moduleManager.refresh(appDir, directory);
+        }
+    }
+}
+
+bool Model::launchModuleApplyHelper() {
+    if (directory.empty()) return false;
+    wchar_t exePath[32768]{};
+    const DWORD len = GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
+    if (!len || len >= ARRAYSIZE(exePath)) return false;
+    int argc = 0;
+    std::unique_ptr<LPWSTR, decltype(&LocalFree)> argv(CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
+    std::wstring forwarded;
+    for (int i = 1; argv && i < argc; ++i) {
+        if (!forwarded.empty()) forwarded += L" ";
+        forwarded += L"\"";
+        forwarded += argv.get()[i];
+        forwarded += L"\"";
+    }
+    const auto pending = module_mgmt::ModuleManager::readPendingApply(directory);
+    module_mgmt::ModuleManager::writePendingApply(
+        directory, currentModuleAppDir(), pending.id, pending.fileName, pending.staged,
+        pending.rollback, pending.rollbackFailed,
+        wideToUtf8Model(exePath), wideToUtf8Model(forwarded),
+        wideToUtf8Model(Path(exePath).parent_path().wstring()));
+    std::wstring helper = L"\"";
+    helper += exePath;
+    helper += L"\" --apply-module-update --wait-pid ";
+    helper += std::to_wstring(GetCurrentProcessId());
+    helper += L" --data-dir \"";
+    helper += directory.wstring();
+    helper += L"\"";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION info{};
+    std::wstring mutableCmd = helper;
+    if (!CreateProcessW(exePath, mutableCmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, nullptr,
+                        Path(exePath).parent_path().c_str(), &startup, &info)) {
+        return false;
+    }
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    return true;
+}
+}
+

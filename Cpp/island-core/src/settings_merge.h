@@ -472,9 +472,21 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
 }
 
 // Keep paired flat/nested dock & taskbar aliases consistent after normalization.
-inline void syncBidirectionalAliases(backup::JsonValue &config) {
+inline void syncBidirectionalAliases(backup::JsonValue &config,
+                                    const backup::JsonValue *originalInput = nullptr) {
   if (!config.isObject()) return;
   auto &dst = config.asObject();
+  const backup::JsonValue::Object *inputObj =
+      (originalInput && originalInput->isObject()) ? &originalInput->asObject() : nullptr;
+  auto inputHas = [&](const char *key) {
+    return inputObj && inputObj->find(key) != inputObj->end();
+  };
+  auto nestedInputHas = [&](const char *key) {
+    if (!inputObj) return false;
+    auto tbIt = inputObj->find("taskbar");
+    if (tbIt == inputObj->end() || !tbIt->second.isObject()) return false;
+    return tbIt->second.asObject().find(key) != tbIt->second.asObject().end();
+  };
 
   // dockMode <-> TaskbarModeEnabled
   std::string dm = "Top";
@@ -497,29 +509,48 @@ inline void syncBidirectionalAliases(backup::JsonValue &config) {
     auto alignIt = tb.find("alignMode");
     auto flatAlignIt = dst.find("TaskbarDockAlign");
     std::string align = "Auto";
-    if (flatAlignIt != dst.end() && flatAlignIt->second.isString()) {
+    const bool flatAlignExplicit = inputHas("TaskbarDockAlign");
+    const bool nestedAlignExplicit = nestedInputHas("alignMode");
+    if (flatAlignExplicit && flatAlignIt != dst.end() && flatAlignIt->second.isString()) {
       const auto &s = flatAlignIt->second.asString();
       if (s == "Free" || s == "Auto" || s == "Left" || s == "Right") align = s;
-    }
-    if (alignIt != tb.end() && alignIt->second.isString()) {
+    } else if (nestedAlignExplicit && alignIt != tb.end() && alignIt->second.isString()) {
       const auto &s = alignIt->second.asString();
-      if ((s == "Free" || s == "Auto" || s == "Left" || s == "Right") &&
-          align == "Auto" && s != "Auto") {
-        align = s;
+      if (s == "Free" || s == "Auto" || s == "Left" || s == "Right") align = s;
+    } else {
+      if (flatAlignIt != dst.end() && flatAlignIt->second.isString()) {
+        const auto &s = flatAlignIt->second.asString();
+        if (s == "Free" || s == "Auto" || s == "Left" || s == "Right") align = s;
+      }
+      if (alignIt != tb.end() && alignIt->second.isString()) {
+        const auto &s = alignIt->second.asString();
+        if ((s == "Free" || s == "Left" || s == "Right") && align == "Auto") align = s;
       }
     }
     tb["alignMode"] = backup::JsonValue(align);
     dst["TaskbarDockAlign"] = backup::JsonValue(align);
 
     double pos = 0.0;
-    if (auto pIt = dst.find("TaskbarPosition");
-        pIt != dst.end() && pIt->second.isNumber() && std::isfinite(pIt->second.asNumber())) {
-      pos = std::clamp(pIt->second.asNumber(), 0.0, 100.0);
-    }
-    if (auto npIt = tb.find("positionPct");
-        npIt != tb.end() && npIt->second.isNumber() && std::isfinite(npIt->second.asNumber())) {
-      const double nestedPos = std::clamp(npIt->second.asNumber(), 0.0, 100.0);
-      if (pos == 0.0 && nestedPos != 0.0) pos = nestedPos;
+    const bool flatPosExplicit = inputHas("TaskbarPosition");
+    const bool nestedPosExplicit = nestedInputHas("positionPct");
+    auto readPos = [](const backup::JsonValue &v, double fallback) {
+      if (v.isNumber() && std::isfinite(v.asNumber())) return std::clamp(v.asNumber(), 0.0, 100.0);
+      return fallback;
+    };
+    if (flatPosExplicit) {
+      if (auto pIt = dst.find("TaskbarPosition"); pIt != dst.end()) pos = readPos(pIt->second, 0.0);
+    } else if (nestedPosExplicit) {
+      if (auto npIt = tb.find("positionPct"); npIt != tb.end()) pos = readPos(npIt->second, 0.0);
+    } else {
+      if (auto pIt = dst.find("TaskbarPosition");
+          pIt != dst.end() && pIt->second.isNumber() && std::isfinite(pIt->second.asNumber())) {
+        pos = std::clamp(pIt->second.asNumber(), 0.0, 100.0);
+      }
+      if (auto npIt = tb.find("positionPct");
+          npIt != tb.end() && npIt->second.isNumber() && std::isfinite(npIt->second.asNumber())) {
+        const double nestedPos = std::clamp(npIt->second.asNumber(), 0.0, 100.0);
+        if (pos == 0.0 && nestedPos != 0.0) pos = nestedPos;
+      }
     }
     tb["positionPct"] = backup::JsonValue(pos);
     dst["TaskbarPosition"] = backup::JsonValue(pos);
@@ -614,7 +645,7 @@ inline backup::JsonValue normalizeSettingsJsonValue(
     dst["SettingsTheme"] = backup::JsonValue(std::string("System"));
   }
 
-  syncBidirectionalAliases(merged);
+  syncBidirectionalAliases(merged, input.isObject() ? &input : nullptr);
 
   if (stripSensitive) {
     backup::stripSensitiveFields(merged);
