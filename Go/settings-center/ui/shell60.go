@@ -897,7 +897,7 @@ func Button60(t *tokens60, label string, x, y, w, h float32, text, iconName stri
 		ink = t.muted
 	}
 	if enabled && onClick != nil {
-		btn.OnClick(onClick)
+		btn.OnClick(wrapClick(onClick))
 	}
 	btn.Children(func() {
 		labelInk := ink
@@ -958,7 +958,7 @@ func toggle60(t *tokens60, x, y float32, on bool, onClick func()) *ui.Element {
 	}
 	btn := ui.ButtonBase().Style(btnAttrs...).Label("开关")
 	if onClick != nil {
-		btn.OnClick(onClick)
+		btn.OnClick(wrapClick(onClick))
 	}
 	btn.Children(func() {
 		knobX := float32(3)
@@ -1014,9 +1014,9 @@ func segmented60(t *tokens60, labels []string, x, y, w, h float32, selected int,
 		}
 		btn := ui.ButtonBase().Style(segAttrs...).Label(label)
 		if onSelect != nil {
-			btn.OnClick(func() {
+			btn.OnClick(wrapClick(func() {
 				onSelect(i)
-			})
+			}))
 		}
 		btn.Children(func() {
 			ink := t.secondary

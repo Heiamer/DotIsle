@@ -675,8 +675,13 @@ func (a *App) View() {
 	ui.Dynamic(func() {
 		_ = st.rev.Get()
 		_ = ui.Current().Size().Get()
+		prevApp := currentBuildApp
+		currentBuildApp = a
 		st.building = true
-		defer func() { st.building = false }()
+		defer func() {
+			st.building = false
+			currentBuildApp = prevApp
+		}()
 		a.viewBody()
 	})
 }
