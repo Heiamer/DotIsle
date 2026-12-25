@@ -3,6 +3,7 @@ package ui
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -87,7 +88,11 @@ func TestShell60SettingsSearchClickAndEnterKeyRouting(t *testing.T) {
 	a.Page = PageOverview60
 	a.openSettings(TabRoot)
 
-	tt := ui.NewTester(func() { a.settingsPanelView(1024, 720) }, 1024, 720)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.settingsPanelView(1024, 720)
+		})
+	}, 1024, 720)
 	tt.Frame()
 
 	// Searching for "播放器与同步" (tab 132) and clicking result stays in PageSettings tab 132.
@@ -169,9 +174,8 @@ func TestOnLayoutEditorAndPreviewLifecycleInShell60(t *testing.T) {
 
 func TestUnifiedIslandTab4RendersLayoutEditor(t *testing.T) {
 	RegisterFonts()
-	a := newTestApp(t)
+	a := editorFixture(t)
 	a.Shell60 = true
-	a.State["pendingPage"] = ""
 	a.Page = PageIsland60
 	a.islandBaseTab = 4
 
