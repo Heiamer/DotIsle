@@ -267,26 +267,22 @@ void testWindowsModelIpcParityAndDockSync() {
         // 2. Module management commands dispatch cleanly
         Object response;
         model.dispatch(L"moduleRefresh", Object{}, response);
-        CHECK(response.GetNamedBoolean(L"ok", false));
+        CHECK(response.GetNamedBoolean(L"success", false));
         CHECK(response.HasKey(L"moduleManagement"));
         CHECK(response.HasKey(L"moduleVersions"));
 
-        // Stage with invalid path must fail cleanly (not fake ok)
+        // Stage with invalid path must fail cleanly (not fake success)
         Object badStage;
         badStage.SetNamedValue(L"id", str(L"core"));
         badStage.SetNamedValue(L"path", str(L"C:\\nonexistent\\bad.dll"));
-        bool threw = false;
-        try {
-            Object badResp;
-            model.dispatch(L"moduleStage", badStage, badResp);
-        } catch (const wchar_t*) {
-            threw = true;
-        }
-        CHECK(threw);
+        Object badResp;
+        model.dispatch(L"moduleStage", badStage, badResp);
+        CHECK(!badResp.GetNamedBoolean(L"success", true));
+        CHECK(badResp.HasKey(L"moduleManagement"));
 
         Object cancelResp;
         model.dispatch(L"moduleCancel", Object{}, cancelResp);
-        CHECK(cancelResp.GetNamedBoolean(L"ok", false));
+        CHECK(cancelResp.GetNamedBoolean(L"success", false));
 
         // 3. Nested taskbar.noLyricDisplay partial update preserves sibling keys
         {
@@ -410,10 +406,14 @@ void testWindowsModelIpcParityAndDockSync() {
 } // namespace
 
 int main() {
+#ifdef _WIN32
+    winrt::init_apartment();
+#endif
     testModuleManagementPeAndLifecycle();
     testSettingsMergePartialAndAliases();
 #ifdef _WIN32
     testWindowsModelIpcParityAndDockSync();
+    winrt::uninit_apartment();
 #endif
     std::printf("ipc_contract_and_settings_sync_test: %d/%d groups PASSED\n", g_passed, g_passed);
     return 0;
