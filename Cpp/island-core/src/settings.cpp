@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "format_log.h"
 #include "pipe_framing.h"
 #include "pipe_security_win32.h"
 #include "settings_merge.h"
@@ -385,22 +386,22 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
     std::wstring secErr;
     auto pipeSec = pipe_security::PipeSecurityDescriptor::createForCurrentUser(&secErr);
     if (!pipeSec || !pipeSec->attributes()) {
-        std::fprintf(stderr, "control pipe security descriptor creation failed\n");
+        writeStderr("control pipe security descriptor creation failed\n");
         SetLastError(ERROR_ACCESS_DENIED);
         winrt::throw_last_error();
     }
-    Handle pipe(CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+    UniqueHandle pipe(CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, pipeSec->attributes()));
-    if (pipe.value == INVALID_HANDLE_VALUE) winrt::throw_last_error();
-    Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-    if (!ready.value) winrt::throw_last_error();
+    if (!pipe) winrt::throw_last_error();
+    UniqueHandle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    if (!ready) winrt::throw_last_error();
     Model model(server,window);
     ipc_cache::ResponseCache<ipc_cache::StateResponseKey> stateCache;
-    HANDLE events[]{server.stop.value,ready.value,server.inputReady.value};
+    HANDLE events[]{server.stop.get(),ready.get(),server.inputReady.get()};
     auto io = [&](auto operation, DWORD timeout, DWORD& bytes) {
         OVERLAPPED async{};
-        async.hEvent = ready.value;
-        ResetEvent(ready.value);
+        async.hEvent = ready.get();
+        ResetEvent(ready.get());
         if (!operation(&async)) {
             if (GetLastError() != ERROR_IO_PENDING) return false;
             const auto end = GetTickCount64()+timeout;
@@ -415,35 +416,35 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                         if (result==WAIT_OBJECT_0+2) model.input();
                         if (result==WAIT_OBJECT_0+3) model.hotkey();
                     } catch (...) {
-                        CancelIoEx(pipe.value,&async);
-                        GetOverlappedResult(pipe.value,&async,&bytes,TRUE);
+                        CancelIoEx(pipe.get(),&async);
+                        GetOverlappedResult(pipe.get(),&async,&bytes,TRUE);
                         throw;
                     }
                     if (timeout==INFINITE || GetTickCount64()<end) continue;
                 }
-                CancelIoEx(pipe.value,&async);
-                GetOverlappedResult(pipe.value,&async,&bytes,TRUE);
+                CancelIoEx(pipe.get(),&async);
+                GetOverlappedResult(pipe.get(),&async,&bytes,TRUE);
                 return false;
             }
         }
-        return GetOverlappedResult(pipe.value,&async,&bytes,FALSE) != FALSE;
+        return GetOverlappedResult(pipe.get(),&async,&bytes,FALSE) != FALSE;
     };
     started.set_value();
     bool shutdownDone = false;
-    while (WaitForSingleObject(server.stop.value,0) == WAIT_TIMEOUT) {
+    while (WaitForSingleObject(server.stop.get(),0) == WAIT_TIMEOUT) {
         DWORD bytes{};
-        bool connected = io([&](OVERLAPPED* async){ return ConnectNamedPipe(pipe.value,async); },INFINITE,bytes);
+        bool connected = io([&](OVERLAPPED* async){ return ConnectNamedPipe(pipe.get(),async); },INFINITE,bytes);
         if (!connected && GetLastError()!=ERROR_PIPE_CONNECTED) {
-            DisconnectNamedPipe(pipe.value);
+            DisconnectNamedPipe(pipe.get());
             continue;
         }
-        if (!pipe_security::verifyConnectedPipeClient(pipe.value)) {
-            DisconnectNamedPipe(pipe.value);
+        if (!pipe_security::verifyConnectedPipeClient(pipe.get())) {
+            DisconnectNamedPipe(pipe.get());
             continue;
         }
         char buffer[4096];
         auto read = [&](DWORD timeout) {
-            return io([&](OVERLAPPED* async){ return ReadFile(pipe.value,buffer,sizeof(buffer),nullptr,async); },timeout,bytes) && bytes;
+            return io([&](OVERLAPPED* async){ return ReadFile(pipe.get(),buffer,sizeof(buffer),nullptr,async); },timeout,bytes) && bytes;
         };
         auto writeFull = [&](std::string_view payload) {
             const auto writeDeadline = GetTickCount64() + 8000;
@@ -453,7 +454,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 const DWORD rem = static_cast<DWORD>(std::min<ULONGLONG>(writeDeadline - now, 4000));
                 DWORD chunkWritten = 0;
                 if (!io([&](OVERLAPPED* async){
-                    return WriteFile(pipe.value, ptr, static_cast<DWORD>(len), nullptr, async);
+                    return WriteFile(pipe.get(), ptr, static_cast<DWORD>(len), nullptr, async);
                 }, rem, chunkWritten)) {
                     return false;
                 }
@@ -475,7 +476,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                     const auto drainDeadline = GetTickCount64() + 500;
                     while (drained < pipe_framing::kMaxPipeDrainBytes && GetTickCount64() < drainDeadline && read(150)) {
                         drained += bytes;
-                        if (std::string_view(buffer, bytes).find('\n') != std::string_view::npos) break;
+                        if (std::string_view(buffer, bytes).contains('\n')) break;
                     }
                 }
                 const std::string errResp = pipe_framing::oversizedRequestErrorJson();
@@ -487,7 +488,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             std::string response;
             try {
                 model.tick();
-                if (WaitForSingleObject(server.inputReady.value,0)==WAIT_OBJECT_0) model.input();
+                if (WaitForSingleObject(server.inputReady.get(),0)==WAIT_OBJECT_0) model.input();
                 model.hotkey();
                 response = reply(server,model,stateCache,frameReader.line(),exitRequested);
             }
@@ -497,7 +498,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 failure.SetNamedValue(L"message",str(message));
                 response = winrt::to_string(failure.Stringify())+"\n";
             } catch (const winrt::hresult_error& failure) {
-                std::fprintf(stderr,"request failed: 0x%08lX %s\n",static_cast<unsigned long>(failure.code()),winrt::to_string(failure.message()).c_str());
+                logStderr("request failed: 0x{:08X} {}\n", static_cast<unsigned long>(failure.code()), winrt::to_string(failure.message()));
                 response = "{\"success\":false,\"message\":\"invalid request field\"}\n";
             } catch (...) { response = "{\"success\":false,\"message\":\"invalid request or storage failure\"}\n"; }
             if (writeFull(response)) {
@@ -505,7 +506,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             }
             break;
         }
-        DisconnectNamedPipe(pipe.value);
+        DisconnectNamedPipe(pipe.get());
         if (exitRequested) {
             shutdownDone = true;
             PostMessageW(window,WM_CLOSE,0,0);
@@ -519,11 +520,11 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
 }
 
 bool Settings::send(std::wstring command,std::wstring id,double revision) {
-    if (!inputReady.value) return false;
+    if (!inputReady) return false;
     std::scoped_lock lock(queueLock);
     if (inputs.size()>=64) return false;
     inputs.push_back({std::move(command),std::move(id),revision});
-    SetEvent(inputReady.value);
+    SetEvent(inputReady.get());
     return true;
 }
 
@@ -550,32 +551,31 @@ bool Settings::start(HWND window, bool standalone) {
     std::wstring key = name.starts_with(L"LyricIsland.Settings.test.") ? L"Local.LyricIsland.Native.Test." + name : L"Local.LyricIsland.Native.Vello.v3";
     const DWORD waitPid = parseWaitPidArg();
     if (waitPid != 0) {
-        Handle parent(OpenProcess(SYNCHRONIZE, FALSE, waitPid));
-        if (parent.value) {
-            WaitForSingleObject(parent.value, 10000);
+        UniqueHandle parent(OpenProcess(SYNCHRONIZE, FALSE, waitPid));
+        if (parent) {
+            WaitForSingleObject(parent.get(), 10000);
         }
     }
     const int maxAttempts = waitPid != 0 ? 100 : 1;
     DWORD lastErr = ERROR_SUCCESS;
     for (int attempt = 0; attempt < maxAttempts; ++attempt) {
-        HANDLE h = CreateMutexW(nullptr, FALSE, key.c_str());
+        UniqueHandle h(CreateMutexW(nullptr, FALSE, key.c_str()));
         lastErr = GetLastError();
         if (h && lastErr != ERROR_ALREADY_EXISTS) {
-            mutex.value = h;
+            mutex = std::move(h);
             break;
         }
-        if (h) CloseHandle(h);
         if (lastErr != ERROR_ALREADY_EXISTS || attempt + 1 >= maxAttempts) {
             throw HRESULT_FROM_WIN32(lastErr ? lastErr : ERROR_ALREADY_EXISTS);
         }
         Sleep(50);
     }
-    if (!mutex.value) throw HRESULT_FROM_WIN32(lastErr ? lastErr : ERROR_ALREADY_EXISTS);
+    if (!mutex) throw HRESULT_FROM_WIN32(lastErr ? lastErr : ERROR_ALREADY_EXISTS);
     data = fs::absolute(dataDirectory()).wstring();
     // 启动加载配置前，优先检测并回滚上次崩溃遗留的未提交配置迁移事务
     const auto pendingRecovery = backup::recoverPendingBackupTransaction(fs::path(data));
     if (pendingRecovery.hadPendingTransaction) {
-        std::fprintf(stderr, "DotIsle: %s\n", pendingRecovery.messageEn.c_str());
+        logStderr("DotIsle: {}\n", pendingRecovery.messageEn);
     }
     auto mode = environment(L"DOTISLE_POC_MEDIA");
     if (mode==L"1" || (!standalone && mode.empty())) {
@@ -584,10 +584,10 @@ bool Settings::start(HWND window, bool standalone) {
         live.store(std::make_shared<Playback>());
         media = std::make_shared<Media>();
     }
-    wake.value = CreateEventW(nullptr,FALSE,FALSE,(L"Local\\DotIsle.SettingsWake."+name).c_str());
-    stop.value = CreateEventW(nullptr,TRUE,FALSE,nullptr);
-    inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    if (!wake.value || !stop.value || !inputReady.value) throw E_FAIL;
+    wake.reset(CreateEventW(nullptr,FALSE,FALSE,(L"Local\\DotIsle.SettingsWake."+name).c_str()));
+    stop.reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    inputReady.reset(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+    if (!wake || !stop || !inputReady) throw E_FAIL;
     std::promise<void> started;
     auto future = started.get_future();
     worker = std::jthread([this,window,started=std::move(started)]() mutable {
@@ -596,7 +596,7 @@ bool Settings::start(HWND window, bool standalone) {
         catch (...) {
             try { started.set_exception(std::current_exception()); }
             catch (...) {
-                std::fputs("DotIsle: settings service or final save failed\n",stderr);
+                writeStderr("DotIsle: settings service or final save failed\n");
                 PostMessageW(window,WM_CLOSE,0,0);
             }
         }
@@ -607,6 +607,6 @@ bool Settings::start(HWND window, bool standalone) {
 }
 
 Settings::~Settings() {
-    if (stop.value) SetEvent(stop.value);
+    if (stop) SetEvent(stop.get());
 }
 }

@@ -88,7 +88,7 @@ inline bool validateLocalIcsPathSyntax(std::string_view utf8Path,
             if (errorOut) *errorOut = "本地日历文件必须为绝对路径";
             return false;
         }
-        if (utf8Path.find('\\') != std::string_view::npos) {
+        if (utf8Path.contains('\\')) {
             if (errorOut) *errorOut = "本地日历文件路径包含非法分隔符";
             return false;
         }

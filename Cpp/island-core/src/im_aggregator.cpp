@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <deque>
+#include <format>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -42,7 +43,7 @@ std::wstring toLowerCopy(std::wstring_view input) {
 
 bool containsCI(std::wstring_view hay, std::wstring_view needle) {
     if (hay.empty() || needle.empty() || hay.size() < needle.size()) return false;
-    return toLowerCopy(hay).find(toLowerCopy(needle)) != std::wstring::npos;
+    return toLowerCopy(hay).contains(toLowerCopy(needle));
 }
 
 std::wstring extractFilenameLower(std::wstring_view raw) {
@@ -313,9 +314,7 @@ std::string jsonEscape(std::string_view input) {
             case '\t': out += "\\t"; break;
             default:
                 if (c < 0x20) {
-                    char buf[8]{};
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    out += buf;
+                    out += std::format("\\u{:04x}", static_cast<unsigned>(c));
                 } else {
                     out.push_back(static_cast<char>(c));
                 }
@@ -481,7 +480,7 @@ BOOL CALLBACK findImWindowProc(HWND hwnd, LPARAM lp) {
     }
     if (!ctx->appIdLower.empty()) {
         std::wstring fileLower = extractFilenameLower(fullPath);
-        if (fileLower == ctx->appIdLower || fileLower.find(ctx->appIdLower) != std::wstring::npos) {
+        if (fileLower == ctx->appIdLower || fileLower.contains(ctx->appIdLower)) {
             ctx->found = hwnd;
             return FALSE;
         }
@@ -1162,19 +1161,19 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
             if (low == n) return true;
         }
         if (low.starts_with(L"输入") || low.starts_with(L"发送给") || low.starts_with(L"搜索 ") ||
-            low.find(L"全员禁言") != std::wstring::npos ||
-            low.find(L"仅群主") != std::wstring::npos ||
-            low.find(L"免打扰") != std::wstring::npos ||
-            low.find(L"已静音") != std::wstring::npos) return true;
+            low.contains(L"全员禁言") ||
+            low.contains(L"仅群主") ||
+            low.contains(L"免打扰") ||
+            low.contains(L"已静音")) return true;
         return false;
     };
 
     auto hasUnreadMarker = [](std::wstring_view s) -> bool {
-        return s.find(L"条新消息") != std::wstring_view::npos ||
-               s.find(L"条未读") != std::wstring_view::npos ||
-               s.find(L"未读") != std::wstring_view::npos ||
-               s.find(L"new message") != std::wstring_view::npos ||
-               s.find(L"unread") != std::wstring_view::npos;
+        return s.contains(L"条新消息") ||
+               s.contains(L"条未读") ||
+               s.contains(L"未读") ||
+               s.contains(L"new message") ||
+               s.contains(L"unread");
     };
 
     auto isPureUnreadBadge = [](std::wstring_view s) -> bool {
@@ -1229,9 +1228,9 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                     ScopedBstr listName;
                     listEl->get_CachedName(listName.put());
                     std::wstring listNameStr = listName.get() ? toLowerCopy(sanitizeText(listName.view(), 64)) : std::wstring{};
-                    const bool isMsgList = (listNameStr.find(L"消息") != std::wstring::npos ||
-                                            listNameStr.find(L"message") != std::wstring::npos ||
-                                            listNameStr.find(L"chat") != std::wstring::npos);
+                    const bool isMsgList = (listNameStr.contains(L"消息") ||
+                                            listNameStr.contains(L"message") ||
+                                            listNameStr.contains(L"chat"));
 
                     ComPtr<IUIAutomationElementArray> items;
                     if (FAILED(listEl->FindAllBuildCache(TreeScope_Children, itemCond.get(), nameCache.get(), items.put())) || !items) continue;
@@ -1251,9 +1250,9 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                             itemEl->get_CachedName(itemName.put());
                             std::wstring itemTitle = itemName.get() ? sanitizeText(itemName.view(), 240) : std::wstring{};
                             // 严格跳过已设置消息免打扰/静音的群组与联系人
-                            if (itemTitle.find(L"免打扰") != std::wstring::npos ||
-                                itemTitle.find(L"已静音") != std::wstring::npos ||
-                                toLowerCopy(itemTitle).find(L"mute") != std::wstring::npos) {
+                            if (itemTitle.contains(L"免打扰") ||
+                                itemTitle.contains(L"已静音") ||
+                                toLowerCopy(itemTitle).contains(L"mute")) {
                                 continue;
                             }
                             bool unread = hasUnreadMarker(itemTitle);
@@ -1273,7 +1272,7 @@ UiaProbeResult defaultWindowsUiaProbe(const UiaProbeRequest& request) {
                                     if (FAILED(tEl->get_CachedName(tn.put())) || !tn.get()) continue;
                                     std::wstring ts = sanitizeText(tn.view(), 180);
                                     if (ts.empty()) continue;
-                                    if (ts.find(L"免打扰") != std::wstring::npos || ts.find(L"已静音") != std::wstring::npos) {
+                                    if (ts.contains(L"免打扰") || ts.contains(L"已静音")) {
                                         muted = true;
                                         break;
                                     }

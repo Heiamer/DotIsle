@@ -9,6 +9,7 @@
 
 #ifdef _WIN32
 #include "activity.h"
+#include "format_log.h"
 #include "renderer.h"
 #include "render_lifecycle.h"
 #include <dwmapi.h>
@@ -721,7 +722,7 @@ void SecondaryHostManager::sync(
             const HRESULT removedReason = slot->renderer.deviceRemovedReason();
             slot->destroy();
             slot->recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
-            std::fprintf(stderr, "[DotIsle] secondary island HRESULT 0x%08lX (removed=0x%08lX), backoff %llu ms (#%u)\n",
+            island::logStderr("[DotIsle] secondary island HRESULT 0x{:08X} (removed=0x{:08X}), backoff {} ms (#{})\n",
                 static_cast<unsigned long>(hr), static_cast<unsigned long>(removedReason),
                 static_cast<unsigned long long>(slot->recovery.lastDelayMs()), slot->recovery.consecutiveFailures());
         } catch (const winrt::hresult_error& we) {
@@ -729,14 +730,14 @@ void SecondaryHostManager::sync(
             const HRESULT removedReason = slot->renderer.deviceRemovedReason();
             slot->destroy();
             slot->recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
-            std::fprintf(stderr, "[DotIsle] secondary island winrt 0x%08lX, backoff %llu ms (#%u)\n",
+            island::logStderr("[DotIsle] secondary island winrt 0x{:08X}, backoff {} ms (#{})\n",
                 static_cast<unsigned long>(hr),
                 static_cast<unsigned long long>(slot->recovery.lastDelayMs()), slot->recovery.consecutiveFailures());
         } catch (...) {
             const HRESULT removedReason = slot->renderer.deviceRemovedReason();
             slot->destroy();
             slot->recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
-            std::fprintf(stderr, "[DotIsle] secondary island unexpected error, backoff %llu ms (#%u)\n",
+            island::logStderr("[DotIsle] secondary island unexpected error, backoff {} ms (#{})\n",
                 static_cast<unsigned long long>(slot->recovery.lastDelayMs()), slot->recovery.consecutiveFailures());
         }
     }

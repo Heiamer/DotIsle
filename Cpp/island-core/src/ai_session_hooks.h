@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -239,9 +240,7 @@ inline std::string jsonEscape(std::string_view s) {
         case '\t': out += "\\t"; break;
         default:
             if (c < 0x20) {
-                char buf[8]{};
-                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                out += buf;
+                out += std::format("\\u{:04x}", static_cast<unsigned>(c));
             } else {
                 out.push_back(static_cast<char>(c));
             }
@@ -303,9 +302,7 @@ inline void serializeJsonInto(const JsonNode& node, std::string& out) {
         if (!node.rawNumber.empty()) {
             out += node.rawNumber;
         } else {
-            char buf[64]{};
-            std::snprintf(buf, sizeof(buf), "%.17g", node.numVal);
-            out += buf;
+            out += std::format("{:.17g}", node.numVal);
         }
         break;
     case JsonNode::Type::String:
@@ -939,10 +936,10 @@ inline std::optional<ParsedHookEvent> parseHookEventPayload(std::string_view raw
         if (auto v = edge->str("source"); v && !v->empty()) source = *v;
     }
     const std::string srcLower = toLowerAscii(source);
-    if (srcLower.find("codex") != std::string::npos) ev.agent = AgentKind::Codex;
-    else if (srcLower.find("antigravity") != std::string::npos || srcLower == "agy") ev.agent = AgentKind::Antigravity;
-    else if (srcLower.find("gemini") != std::string::npos) ev.agent = AgentKind::Gemini;
-    else if (srcLower.find("cursor") != std::string::npos) ev.agent = AgentKind::Cursor;
+    if (srcLower.contains("codex")) ev.agent = AgentKind::Codex;
+    else if (srcLower.contains("antigravity") || srcLower == "agy") ev.agent = AgentKind::Antigravity;
+    else if (srcLower.contains("gemini")) ev.agent = AgentKind::Gemini;
+    else if (srcLower.contains("cursor")) ev.agent = AgentKind::Cursor;
     else ev.agent = AgentKind::Claude;
 
     std::string rawSid = pickStr({"session_id", "sessionId", "conversationId"});

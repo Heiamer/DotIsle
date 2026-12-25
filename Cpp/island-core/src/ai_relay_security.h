@@ -169,7 +169,7 @@ inline bool isSuspiciousNumericIpv4Host(std::string_view host) noexcept {
 inline bool parseIpv6Bytes(std::string_view text, std::array<uint8_t, 16>& out) noexcept {
     out.fill(0);
     if (text.empty() || text.size() > 45) return false;
-    if (text.find('%') != std::string_view::npos) return false; // 拒绝作用域 ID
+    if (text.contains('%')) return false; // 拒绝作用域 ID
 
     size_t doubleColon = text.find("::");
     if (doubleColon != std::string_view::npos) {
@@ -187,7 +187,7 @@ inline bool parseIpv6Bytes(std::string_view text, std::array<uint8_t, 16>& out) 
                                         ? side.substr(pos)
                                         : side.substr(pos, colon - pos);
             if (part.empty()) return false;
-            if (part.find('.') != std::string_view::npos) {
+            if (part.contains('.')) {
                 // 内嵌 IPv4 只能出现在最后一个部分
                 if (!allowIpv4Tail || colon != std::string_view::npos) return false;
                 std::array<uint8_t, 4> v4{};
@@ -356,7 +356,7 @@ inline bool isPublicIpAddress(std::string_view ipText) noexcept {
         cleaned = cleaned.substr(1, cleaned.size() - 2);
     }
     // 带作用域 ID 的地址（如 fe80::1%eth0）一律为非公网
-    if (cleaned.find('%') != std::string_view::npos) {
+    if (cleaned.contains('%')) {
         return false;
     }
     std::array<uint8_t, 4> v4{};
@@ -424,15 +424,15 @@ inline RelayUrlValidationResult validateRelayUrlUtf8(std::string_view url) {
     }
 
     // 显式拒绝 query、fragment、反斜杠与百分号编码绕过
-    if (rest.find('?') != std::string_view::npos || rest.find('#') != std::string_view::npos) {
+    if (rest.contains('?') || rest.contains('#')) {
         res.error = L"中转站地址不允许包含查询参数 (?) 或片段 (#)";
         return res;
     }
-    if (rest.find('\\') != std::string_view::npos) {
+    if (rest.contains('\\')) {
         res.error = L"中转站地址不允许包含反斜杠";
         return res;
     }
-    if (rest.find('%') != std::string_view::npos) {
+    if (rest.contains('%')) {
         res.error = L"中转站地址不允许包含百分号转义字符";
         return res;
     }
@@ -445,7 +445,7 @@ inline RelayUrlValidationResult validateRelayUrlUtf8(std::string_view url) {
         res.error = L"中转站地址缺少服务器主机名";
         return res;
     }
-    if (authority.find('@') != std::string_view::npos) {
+    if (authority.contains('@')) {
         res.error = L"中转站地址禁止包含用户信息 (user:pass@host)";
         return res;
     }
@@ -503,7 +503,7 @@ inline RelayUrlValidationResult validateRelayUrlUtf8(std::string_view url) {
             return res;
         }
         // 拒绝首尾点号、连续点号（如 example..com 或 localhost.）
-        if (host.front() == '.' || host.back() == '.' || host.find("..") != std::string::npos) {
+        if (host.front() == '.' || host.back() == '.' || host.contains("..")) {
             res.error = L"中转站主机名格式无效";
             return res;
         }
@@ -524,7 +524,7 @@ inline RelayUrlValidationResult validateRelayUrlUtf8(std::string_view url) {
             return res;
         } else {
             // 必须是包含至少一个点号的合法公网 DNS 域名
-            if (host.find('.') == std::string::npos) {
+            if (!host.contains('.')) {
                 res.error = L"禁止访问无后缀单标签内网主机名";
                 return res;
             }
@@ -554,7 +554,7 @@ inline RelayUrlValidationResult validateRelayUrlUtf8(std::string_view url) {
     // 校验基础路径：拒绝双斜杠、"." / ".." 路径穿越段与非安全字符
     std::string cleanPath;
     if (!rawPath.empty()) {
-        if (rawPath.find("//") != std::string_view::npos) {
+        if (rawPath.contains("//")) {
             res.error = L"中转站路径不允许包含连续斜杠";
             return res;
         }
@@ -570,7 +570,7 @@ inline RelayUrlValidationResult validateRelayUrlUtf8(std::string_view url) {
                 res.error = L"中转站路径包含非法空段";
                 return res;
             }
-            if (seg == "." || seg == ".." || seg.find("..") != std::string_view::npos) {
+            if (seg == "." || seg == ".." || seg.contains("..")) {
                 res.error = L"中转站路径禁止包含路径穿越片段";
                 return res;
             }

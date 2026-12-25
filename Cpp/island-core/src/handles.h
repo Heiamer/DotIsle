@@ -1,4 +1,7 @@
 #pragma once
+#include "unique_resource_core.h"
+
+#ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
 #include <cstdint>
@@ -6,170 +9,120 @@
 
 namespace island {
 
-/// 统一 Win32 内核句柄 RAII 守卫（兼容 nullptr 与 INVALID_HANDLE_VALUE 双空值）。
-class UniqueHandle {
-public:
-    UniqueHandle() noexcept = default;
-    explicit UniqueHandle(HANDLE h) noexcept : handle_(normalize(h)) {}
-    ~UniqueHandle() { reset(); }
+namespace detail {
 
-    UniqueHandle(const UniqueHandle&) = delete;
-    UniqueHandle& operator=(const UniqueHandle&) = delete;
-
-    UniqueHandle(UniqueHandle&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
-    UniqueHandle& operator=(UniqueHandle&& other) noexcept {
-        if (this != &other) {
-            reset(std::exchange(other.handle_, nullptr));
-        }
-        return *this;
-    }
-
-    HANDLE get() const noexcept { return handle_; }
-    explicit operator bool() const noexcept { return handle_ != nullptr; }
-
-    HANDLE* put() noexcept {
-        reset();
-        return &handle_;
-    }
-
-    HANDLE release() noexcept { return std::exchange(handle_, nullptr); }
-
-    void reset(HANDLE next = nullptr) noexcept {
-        HANDLE normalized = normalize(next);
-        if (handle_ && handle_ != normalized) {
-            CloseHandle(handle_);
-        }
-        handle_ = normalized;
-    }
-
-private:
+struct KernelHandleTraits {
+    static constexpr HANDLE invalid() noexcept { return nullptr; }
     static HANDLE normalize(HANDLE h) noexcept {
         return (h && h != INVALID_HANDLE_VALUE) ? h : nullptr;
     }
-    HANDLE handle_ = nullptr;
+    static void close(HANDLE h) noexcept { CloseHandle(h); }
 };
 
-/// 统一 GDI 对象 RAII 守卫（用于 HRGN / HBITMAP / HBRUSH 等；交权给 SetWindowRgn 时调用 release()）。
 template <typename T>
-class UniqueGdiObj {
-public:
-    UniqueGdiObj() noexcept = default;
-    explicit UniqueGdiObj(T obj) noexcept : obj_(obj) {}
-    ~UniqueGdiObj() { reset(); }
-
-    UniqueGdiObj(const UniqueGdiObj&) = delete;
-    UniqueGdiObj& operator=(const UniqueGdiObj&) = delete;
-
-    UniqueGdiObj(UniqueGdiObj&& other) noexcept : obj_(std::exchange(other.obj_, nullptr)) {}
-    UniqueGdiObj& operator=(UniqueGdiObj&& other) noexcept {
-        if (this != &other) {
-            reset(std::exchange(other.obj_, nullptr));
-        }
-        return *this;
-    }
-
-    T get() const noexcept { return obj_; }
-    explicit operator bool() const noexcept { return obj_ != nullptr; }
-
-    T release() noexcept { return std::exchange(obj_, nullptr); }
-
-    void reset(T next = nullptr) noexcept {
-        if (obj_ && obj_ != next) {
-            DeleteObject(obj_);
-        }
-        obj_ = next;
-    }
-
-private:
-    T obj_ = nullptr;
+struct GdiObjTraits {
+    static constexpr T invalid() noexcept { return nullptr; }
+    static constexpr T normalize(T obj) noexcept { return obj; }
+    static void close(T obj) noexcept { DeleteObject(obj); }
 };
 
-/// 统一 HICON RAII 守卫。
-class UniqueIcon {
-public:
-    UniqueIcon() noexcept = default;
-    explicit UniqueIcon(HICON icon) noexcept : icon_(icon) {}
-    ~UniqueIcon() { reset(); }
+struct IconTraits {
+    static constexpr HICON invalid() noexcept { return nullptr; }
+    static constexpr HICON normalize(HICON icon) noexcept { return icon; }
+    static void close(HICON icon) noexcept { DestroyIcon(icon); }
+};
 
-    UniqueIcon(const UniqueIcon&) = delete;
-    UniqueIcon& operator=(const UniqueIcon&) = delete;
+struct RegKeyTraits {
+    static constexpr HKEY invalid() noexcept { return nullptr; }
+    static constexpr HKEY normalize(HKEY k) noexcept { return k; }
+    static void close(HKEY k) noexcept { RegCloseKey(k); }
+};
 
-    UniqueIcon(UniqueIcon&& other) noexcept : icon_(std::exchange(other.icon_, nullptr)) {}
-    UniqueIcon& operator=(UniqueIcon&& other) noexcept {
-        if (this != &other) {
-            reset(std::exchange(other.icon_, nullptr));
-        }
-        return *this;
-    }
+struct CompatibleDcTraits {
+    static constexpr HDC invalid() noexcept { return nullptr; }
+    static constexpr HDC normalize(HDC dc) noexcept { return dc; }
+    static void close(HDC dc) noexcept { DeleteDC(dc); }
+};
 
-    HICON get() const noexcept { return icon_; }
-    explicit operator bool() const noexcept { return icon_ != nullptr; }
+struct ScreenDcTraits {
+    static constexpr HDC invalid() noexcept { return nullptr; }
+    static constexpr HDC normalize(HDC dc) noexcept { return dc; }
+    static void close(HDC dc) noexcept { ReleaseDC(nullptr, dc); }
+};
 
-    HICON release() noexcept { return std::exchange(icon_, nullptr); }
+struct MenuTraits {
+    static constexpr HMENU invalid() noexcept { return nullptr; }
+    static constexpr HMENU normalize(HMENU menu) noexcept { return menu; }
+    static void close(HMENU menu) noexcept { DestroyMenu(menu); }
+};
 
-    void reset(HICON next = nullptr) noexcept {
-        if (icon_ && icon_ != next) {
-            DestroyIcon(icon_);
-        }
-        icon_ = next;
-    }
-
-private:
-    HICON icon_ = nullptr;
+struct ModuleTraits {
+    static constexpr HMODULE invalid() noexcept { return nullptr; }
+    static constexpr HMODULE normalize(HMODULE mod) noexcept { return mod; }
+    static void close(HMODULE mod) noexcept { FreeLibrary(mod); }
 };
 
 #if defined(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY)
-/// 统一 WinHTTP HINTERNET RAII 守卫（声明顺序为 Session -> Connect -> Request 时，析构严格逆序关闭）。
-class UniqueWinHttp {
-public:
-    UniqueWinHttp() noexcept = default;
-    explicit UniqueWinHttp(HINTERNET h) noexcept : handle_(h) {}
-    ~UniqueWinHttp() { reset(); }
-
-    UniqueWinHttp(const UniqueWinHttp&) = delete;
-    UniqueWinHttp& operator=(const UniqueWinHttp&) = delete;
-
-    UniqueWinHttp(UniqueWinHttp&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
-    UniqueWinHttp& operator=(UniqueWinHttp&& other) noexcept {
-        if (this != &other) {
-            reset(std::exchange(other.handle_, nullptr));
-        }
-        return *this;
-    }
-
-    HINTERNET get() const noexcept { return handle_; }
-    explicit operator bool() const noexcept { return handle_ != nullptr; }
-
-    void reset(HINTERNET next = nullptr) noexcept {
-        if (handle_ && handle_ != next) {
-            WinHttpCloseHandle(handle_);
-        }
-        handle_ = next;
-    }
-
-private:
-    HINTERNET handle_ = nullptr;
+struct WinHttpTraits {
+    static constexpr HINTERNET invalid() noexcept { return nullptr; }
+    static constexpr HINTERNET normalize(HINTERNET h) noexcept { return h; }
+    static void close(HINTERNET h) noexcept { WinHttpCloseHandle(h); }
 };
 #endif
 
-/// RAII 封装注册表 HKEY，析构自动 RegCloseKey。
-class UniqueRegKey {
-public:
-    UniqueRegKey() noexcept = default;
-    explicit UniqueRegKey(HKEY k) noexcept : key_(k) {}
-    ~UniqueRegKey() noexcept { reset(); }
-    UniqueRegKey(const UniqueRegKey&) = delete;
-    UniqueRegKey& operator=(const UniqueRegKey&) = delete;
-    void reset(HKEY k = nullptr) noexcept {
-        if (key_ && key_ != k) RegCloseKey(key_);
-        key_ = k;
-    }
-    HKEY* put() noexcept { reset(); return &key_; }
-    HKEY get() const noexcept { return key_; }
-    explicit operator bool() const noexcept { return key_ != nullptr; }
-private:
-    HKEY key_ = nullptr;
+#if defined(BCRYPT_SHA256_ALGORITHM)
+struct BCryptAlgTraits {
+    static constexpr BCRYPT_ALG_HANDLE invalid() noexcept { return nullptr; }
+    static constexpr BCRYPT_ALG_HANDLE normalize(BCRYPT_ALG_HANDLE h) noexcept { return h; }
+    static void close(BCRYPT_ALG_HANDLE h) noexcept { BCryptCloseAlgorithmProvider(h, 0); }
 };
+
+struct BCryptHashTraits {
+    static constexpr BCRYPT_HASH_HANDLE invalid() noexcept { return nullptr; }
+    static constexpr BCRYPT_HASH_HANDLE normalize(BCRYPT_HASH_HANDLE h) noexcept { return h; }
+    static void close(BCRYPT_HASH_HANDLE h) noexcept { BCryptDestroyHash(h); }
+};
+#endif
+
+} // namespace detail
+
+/// 统一 Win32 内核句柄 RAII 守卫（兼容 nullptr 与 INVALID_HANDLE_VALUE 双空值）。
+using UniqueHandle = UniqueResource<HANDLE, detail::KernelHandleTraits>;
+
+/// 统一 GDI 对象 RAII 守卫（用于 HRGN / HBITMAP / HBRUSH 等；交权给 SetWindowRgn 时调用 release()）。
+template <typename T>
+using UniqueGdiObj = UniqueResource<T, detail::GdiObjTraits<T>>;
+
+/// 统一 HICON RAII 守卫。
+using UniqueIcon = UniqueResource<HICON, detail::IconTraits>;
+
+/// 统一注册表 HKEY RAII 守卫（析构自动 RegCloseKey，支持完整移动语义）。
+using UniqueRegKey = UniqueResource<HKEY, detail::RegKeyTraits>;
+
+/// 统一内存兼容 HDC RAII 守卫（析构自动 DeleteDC）。
+using UniqueDc = UniqueResource<HDC, detail::CompatibleDcTraits>;
+
+/// 统一屏幕 HDC RAII 守卫（GetDC(nullptr)，析构自动 ReleaseDC(nullptr, dc)）。
+using UniqueScreenDc = UniqueResource<HDC, detail::ScreenDcTraits>;
+
+/// 统一 HMENU RAII 守卫（析构自动 DestroyMenu）。
+using UniqueMenu = UniqueResource<HMENU, detail::MenuTraits>;
+
+/// 统一 HMODULE RAII 守卫（析构自动 FreeLibrary）。
+using UniqueModule = UniqueResource<HMODULE, detail::ModuleTraits>;
+
+#if defined(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY)
+/// 统一 WinHTTP HINTERNET RAII 守卫（声明顺序为 Session -> Connect -> Request 时，析构严格逆序关闭）。
+using UniqueWinHttp = UniqueResource<HINTERNET, detail::WinHttpTraits>;
+#endif
+
+#if defined(BCRYPT_SHA256_ALGORITHM)
+/// 统一 BCrypt 算法句柄 RAII 守卫（析构自动 BCryptCloseAlgorithmProvider）。
+using UniqueBCryptAlg = UniqueResource<BCRYPT_ALG_HANDLE, detail::BCryptAlgTraits>;
+
+/// 统一 BCrypt 哈希句柄 RAII 守卫（析构自动 BCryptDestroyHash）。
+using UniqueBCryptHash = UniqueResource<BCRYPT_HASH_HANDLE, detail::BCryptHashTraits>;
+#endif
 
 /// 窗口区域像素几何键：用于 SetWindowRgn 脏标记去重，避免未变更时重复创建/销毁 HRGN。
 struct WindowRegionKey {
@@ -202,7 +155,7 @@ inline bool applyWindowRegion(HWND hwnd, const WindowRegionKey& key, WindowRegio
     if (!SetWindowRgn(hwnd, primary.get(), FALSE)) {
         return false; // primary 析构时自动 DeleteObject
     }
-    primary.release(); // 所有权已成功移交系统
+    (void)primary.release(); // 所有权已成功移交系统
     cache = key;
     return true;
 }
@@ -221,12 +174,21 @@ inline ResourceSnapshot captureResourceSnapshot() noexcept {
     GetProcessHandleCount(self, &snap.kernelHandles);
     snap.gdiObjects = GetGuiResources(self, GR_GDIOBJECTS);
     snap.userObjects = GetGuiResources(self, GR_USEROBJECTS);
+#if defined(_MSC_VER)
     PROCESS_MEMORY_COUNTERS_EX2 mem{};
     mem.cb = sizeof(mem);
     if (GetProcessMemoryInfo(self, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem))) {
         snap.privateWorkingSetMiB = static_cast<double>(mem.PrivateWorkingSetSize) / 1048576.0;
     }
+#else
+    PROCESS_MEMORY_COUNTERS_EX mem{};
+    mem.cb = sizeof(mem);
+    if (GetProcessMemoryInfo(self, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem))) {
+        snap.privateWorkingSetMiB = static_cast<double>(mem.PrivateUsage) / 1048576.0;
+    }
+#endif
     return snap;
 }
 
 } // namespace island
+#endif // _WIN32

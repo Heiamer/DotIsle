@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <limits>
 #include <optional>
 #include <string>
@@ -306,7 +307,7 @@ inline std::vector<LyricLine> parseLrcLines(std::string_view input) {
 
 inline std::string unwrapQrcXml(std::string_view input) {
     std::string s = stripBom(input);
-    if (s.find("<Lyric_1") != std::string::npos) {
+    if (s.contains("<Lyric_1")) {
         auto pos = s.find("LyricContent=\"");
         if (pos == std::string::npos) return {};
         pos += 14;
@@ -611,9 +612,7 @@ inline std::string formatMsTag(uint64_t ms, char openCh, char closeCh) {
     const unsigned long long mins = static_cast<unsigned long long>(ms / 60000ULL);
     const unsigned long long secs = static_cast<unsigned long long>((ms % 60000ULL) / 1000ULL);
     const unsigned long long rem = static_cast<unsigned long long>(ms % 1000ULL);
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%c%02llu:%02llu.%03llu%c", openCh, mins, secs, rem, closeCh);
-    return buf;
+    return std::format("{}{:02d}:{:02d}.{:03d}{}", openCh, mins, secs, rem, closeCh);
 }
 
 inline std::string serializeToEnhancedLrc(const std::vector<LyricLine>& lines) {

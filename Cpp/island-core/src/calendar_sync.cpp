@@ -2,6 +2,7 @@
 #include "calendar_duration.h"
 #include "calendar_winhttp_guard.h"
 #include "local_ics_path_core.h"
+#include "utf8_util.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -27,6 +28,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <format>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -374,21 +376,11 @@ void zeroString(std::string& s) {
 
 #ifdef _WIN32
 std::wstring utf8ToWide(std::string_view s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
+    return island::utf8::utf8ToWide(s);
 }
 
 std::string wideToUtf8(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(w);
 }
 
 void zeroWString(std::wstring& s) {
@@ -882,7 +874,7 @@ bool parseIcsTimestamp(
     if (val.empty()) return false;
 
     const bool forceDate = asciiUpper(valueTypeParam) == "DATE";
-    if (forceDate || (val.size() == 8 && val.find('T') == std::string::npos)) {
+    if (forceDate || (val.size() == 8 && !val.contains('T'))) {
         if (val.size() != 8) return false;
         int y = 0, m = 0, d = 0;
         if (!parseUnsignedInt(std::string_view(val).substr(0, 4), y) ||
@@ -1319,9 +1311,7 @@ std::string formatUtcCalDavStamp(int64_t epochSec) {
     int hh = static_cast<int>(rem / 3600);
     int mm = static_cast<int>((rem % 3600) / 60);
     int ss = static_cast<int>(rem % 60);
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%04d%02d%02dT%02d%02d%02dZ", cd.year, cd.month, cd.day, hh, mm, ss);
-    return buf;
+    return std::format("{:04d}{:02d}{:02d}T{:02d}{:02d}{:02d}Z", cd.year, cd.month, cd.day, hh, mm, ss);
 }
 
 std::string buildCalDavReportBody(int64_t windowStartSec, int64_t windowEndSec) {
@@ -1634,7 +1624,7 @@ bool parseHttpsUrl(std::string_view url, ParsedUrl& out, std::string* errorOut) 
         if (errorOut) *errorOut = "缺少服务器主机名";
         return false;
     }
-    if (authority.find('@') != std::string_view::npos) {
+    if (authority.contains('@')) {
         if (errorOut) *errorOut = "禁止在 URL 中嵌入明文凭据，请使用安全凭据栏";
         return false;
     }
@@ -1710,7 +1700,7 @@ bool validateCalendarUrl(std::string_view url, std::string* errorOut) {
     }
 
     // 域名至少包含一个点，且不含非法主机名字符
-    if (parsed.host.find('.') == std::string::npos) {
+    if (!parsed.host.contains('.')) {
         if (errorOut) *errorOut = "禁止访问无后缀内网主机名";
         return false;
     }
@@ -2188,7 +2178,7 @@ std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
         std::string_view inner = xmlBody.substr(contentStart, closeLt - contentStart);
         std::string trimmed = trimAscii(inner);
         std::string extracted;
-        if (trimmed.find("<![CDATA[") != std::string::npos) {
+        if (trimmed.contains("<![CDATA[")) {
             size_t cp = 0;
             while (cp < trimmed.size()) {
                 auto cdStart = trimmed.find("<![CDATA[", cp);
@@ -2210,7 +2200,7 @@ std::vector<std::string> extractCalDavCalendarData(std::string_view xmlBody) {
         } else {
             extracted = unescapeXmlEntities(trimmed);
         }
-        if (extracted.find("BEGIN:VCALENDAR") != std::string::npos || extracted.find("BEGIN:VEVENT") != std::string::npos) {
+        if (extracted.contains("BEGIN:VCALENDAR") || extracted.contains("BEGIN:VEVENT")) {
             results.push_back(std::move(extracted));
         }
         pos = closeEnd;
@@ -2305,7 +2295,7 @@ std::vector<CalendarEvent> parseIcsEvents(
     }
 
     std::string unfolded = unfoldIcsLines(icsText);
-    if (unfolded.find("BEGIN:VCALENDAR") == std::string::npos && unfolded.find("BEGIN:VEVENT") == std::string::npos) {
+    if (!unfolded.contains("BEGIN:VCALENDAR") && !unfolded.contains("BEGIN:VEVENT")) {
         if (errorOut) *errorOut = "无效的 ICS 日历格式（缺少 VCALENDAR/VEVENT）";
         return events;
     }
@@ -2622,25 +2612,22 @@ std::string formatCountdownCompact(const CalendarCountdown& countdown) {
     int64_t hours = rem / 3600;
     int64_t mins = (rem % 3600) / 60;
     int64_t secs = rem % 60;
-    char buf[64]{};
     if (countdown.ongoing) {
         if (hours > 0) {
-            std::snprintf(buf, sizeof(buf), "进行中 %lldh%02lldm", static_cast<long long>(hours), static_cast<long long>(mins));
-        } else if (mins > 0) {
-            std::snprintf(buf, sizeof(buf), "进行中 %lld分", static_cast<long long>(mins));
-        } else {
-            std::snprintf(buf, sizeof(buf), "剩余 %02lld:%02lld", static_cast<long long>(mins), static_cast<long long>(secs));
+            return std::format("进行中 {}h{:02d}m", hours, mins);
         }
-    } else {
-        if (hours > 0) {
-            std::snprintf(buf, sizeof(buf), "%lldh%02lldm后", static_cast<long long>(hours), static_cast<long long>(mins));
-        } else if (mins >= 5) {
-            std::snprintf(buf, sizeof(buf), "%lld分后", static_cast<long long>(mins));
-        } else {
-            std::snprintf(buf, sizeof(buf), "%02lld:%02lld", static_cast<long long>(mins), static_cast<long long>(secs));
+        if (mins > 0) {
+            return std::format("进行中 {}分", mins);
         }
+        return std::format("剩余 {:02d}:{:02d}", mins, secs);
     }
-    return buf;
+    if (hours > 0) {
+        return std::format("{}h{:02d}m后", hours, mins);
+    }
+    if (mins >= 5) {
+        return std::format("{}分后", mins);
+    }
+    return std::format("{:02d}:{:02d}", mins, secs);
 }
 
 std::string formatTimeRange(int64_t startSec, int64_t endSec, bool allDay) {
@@ -2653,18 +2640,14 @@ std::string formatTimeRange(int64_t startSec, int64_t endSec, bool allDay) {
 #else
     if (!localtime_r(&st, &stTm) || !localtime_r(&en, &enTm)) return {};
 #endif
-    char buf[48]{};
     if (endSec > startSec) {
         bool crossDay = (stTm.tm_year != enTm.tm_year || stTm.tm_yday != enTm.tm_yday);
         if (crossDay) {
-            std::snprintf(buf, sizeof(buf), "%02d:%02d - 次日 %02d:%02d", stTm.tm_hour, stTm.tm_min, enTm.tm_hour, enTm.tm_min);
-        } else {
-            std::snprintf(buf, sizeof(buf), "%02d:%02d - %02d:%02d", stTm.tm_hour, stTm.tm_min, enTm.tm_hour, enTm.tm_min);
+            return std::format("{:02d}:{:02d} - 次日 {:02d}:{:02d}", stTm.tm_hour, stTm.tm_min, enTm.tm_hour, enTm.tm_min);
         }
-    } else {
-        std::snprintf(buf, sizeof(buf), "%02d:%02d", stTm.tm_hour, stTm.tm_min);
+        return std::format("{:02d}:{:02d} - {:02d}:{:02d}", stTm.tm_hour, stTm.tm_min, enTm.tm_hour, enTm.tm_min);
     }
-    return buf;
+    return std::format("{:02d}:{:02d}", stTm.tm_hour, stTm.tm_min);
 }
 
 // ---------- Windows DPAPI 凭据存储 ----------
@@ -3074,9 +3057,9 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
                     auto parsed = parseIcsEvents(blob, src.id, src.name, windowStart, windowEnd, nullptr);
                     srcEvents.insert(srcEvents.end(), std::make_move_iterator(parsed.begin()), std::make_move_iterator(parsed.end()));
                 }
-            } else if (resp.body.find("BEGIN:VCALENDAR") != std::string::npos) {
+            } else if (resp.body.contains("BEGIN:VCALENDAR")) {
                 srcEvents = parseIcsEvents(resp.body, src.id, src.name, windowStart, windowEnd, &parseErr);
-            } else if (asciiLower(resp.body).find("multistatus") == std::string::npos) {
+            } else if (!asciiLower(resp.body).contains("multistatus")) {
                 parseErr = "CalDAV 响应不包含有效的 calendar-data 或 ICS 数据";
             }
         } else {

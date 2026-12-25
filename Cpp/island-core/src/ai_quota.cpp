@@ -8,6 +8,7 @@
 #include <winhttp.h>
 #include "handles.h"
 #include "calendar_winhttp_guard.h"
+#include "utf8_util.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -40,35 +42,21 @@ std::wstring envVar(const wchar_t* name) {
 }
 
 std::wstring utf8ToWide(std::string_view s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
+    return utf8::utf8ToWide(s);
 }
 
 std::string wideToUtf8(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return utf8::wideToUtf8(w);
 }
 
 std::wstring formatPercentLeft(double left) {
-    wchar_t buf[64]{};
-    std::swprintf(buf, ARRAYSIZE(buf), L"剩余 %.1f%%", std::clamp(left, 0.0, 100.0));
-    return buf;
+    return std::format(L"剩余 {:.1f}%", std::clamp(left, 0.0, 100.0));
 }
 
 std::wstring formatMoney(double amount, const std::wstring& currency) {
-    wchar_t buf[64]{};
-    if (currency == L"USD") std::swprintf(buf, ARRAYSIZE(buf), L"$%.2f", amount);
-    else if (currency == L"CNY") std::swprintf(buf, ARRAYSIZE(buf), L"¥%.2f", amount);
-    else std::swprintf(buf, ARRAYSIZE(buf), L"%.2f %ls", amount, currency.c_str());
-    return buf;
+    if (currency == L"USD") return std::format(L"${:.2f}", amount);
+    if (currency == L"CNY") return std::format(L"¥{:.2f}", amount);
+    return std::format(L"{:.2f} {}", amount, currency);
 }
 
 std::optional<int64_t> parseStampSec(const IJsonValue& v) {
@@ -890,8 +878,7 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
             time_t t = static_cast<time_t>(nowSec + dayOffset * 86400);
             std::tm lt{};
             localtime_s(&lt, &t);
-            wchar_t sub[64]{};
-            std::swprintf(sub, ARRAYSIZE(sub), L"%04d\\%02d\\%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+            const std::wstring sub = std::format(L"{:04}\\{:02}\\{:02}", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
             auto dir = home / L"sessions" / sub;
             if (!std::filesystem::is_directory(dir, ec)) continue;
             int cnt = 0;
@@ -920,7 +907,7 @@ LocalReading sampleCodex(std::stop_token stop, int64_t nowSec) {
                 auto nl = buf.find('\n', pos);
                 std::string_view line = (nl == std::string::npos) ? std::string_view(buf).substr(pos) : std::string_view(buf).substr(pos, nl - pos);
                 pos = (nl == std::string::npos) ? buf.size() : nl + 1;
-                if (line.find("rate_limits") == std::string_view::npos) continue;
+                if (!line.contains("rate_limits")) continue;
                 JsonObject ev{nullptr};
                 if (!JsonObject::TryParse(utf8ToWide(line), ev) || !ev) continue;
                 if (jsonStr(ev, L"type") != L"event_msg") continue;

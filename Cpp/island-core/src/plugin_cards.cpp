@@ -331,7 +331,7 @@ bool isValidPluginId(const std::string& id) {
     if (id.empty() || id.size() > kMaxIdLength) return false;
     const char first = id.front();
     if (!((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9'))) return false;
-    if (id.back() == '.' || id.find("..") != std::string::npos) return false;
+    if (id.back() == '.' || id.contains("..")) return false;
     for (char ch : id) {
         const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
             ch == '.' || ch == '_' || ch == '-';
@@ -342,9 +342,9 @@ bool isValidPluginId(const std::string& id) {
 
 bool isValidRelativeDataFile(const std::string& filename) {
     if (filename.empty() || filename.size() > 64) return false;
-    if (filename.find("..") != std::string::npos) return false;
-    if (filename.find('/') != std::string::npos || filename.find('\\') != std::string::npos) return false;
-    if (filename.find(':') != std::string::npos || filename.find('\0') != std::string::npos) return false;
+    if (filename.contains("..")) return false;
+    if (filename.contains('/') || filename.contains('\\')) return false;
+    if (filename.contains(':') || filename.contains('\0')) return false;
     if (!filename.ends_with(".json") || filename.size() <= 5) return false;
     for (char ch : filename) {
         const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
@@ -369,7 +369,7 @@ std::string pathToUtf8(const std::filesystem::path& path) {
 bool isSafeDirectoryPath(const std::string& path) {
     if (path.empty()) return true;
     if (path.size() > kMaxDirectoryLength) return false;
-    if (path.find("..") != std::string::npos) return false;
+    if (path.contains("..")) return false;
     if (path.starts_with("\\\\") || path.starts_with("//")) return false;
     for (unsigned char ch : path) {
         if (ch < 0x20 || ch == 0x7F) return false;
@@ -388,8 +388,8 @@ bool isSafeDirectoryPath(const std::string& path) {
         if (ch == '/') ch = '\\';
         else ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
-    if (lower.find("\\windows\\system32") != std::string::npos ||
-        lower.find("\\windows\\syswow64") != std::string::npos ||
+    if (lower.contains("\\windows\\system32") ||
+        lower.contains("\\windows\\syswow64") ||
         lower == "c:\\windows" || lower == "c:\\windows\\") {
         return false;
     }

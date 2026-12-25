@@ -123,7 +123,7 @@ inline std::wstring decodeXmlEntities(std::wstring_view input) {
 
 inline std::vector<std::wstring> extractToastTextNodes(std::wstring_view xml, size_t maxChars = 160) {
     std::vector<std::wstring> out;
-    if (xml.find(L"<toast") == std::wstring_view::npos) {
+    if (!xml.contains(L"<toast")) {
         return out;
     }
     size_t pos = 0;

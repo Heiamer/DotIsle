@@ -3,6 +3,7 @@
 #include "online_lyrics_parse.h"
 #include "online_lyrics_pipe.h"
 #include "handles.h"
+#include "utf8_util.h"
 #include <windows.h>
 #include <wincrypt.h>
 #include <roapi.h>
@@ -30,21 +31,11 @@ using namespace winrt::Windows::Data::Json;
 using namespace island::lyrics_parse;
 
 std::string wideToUtf8(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return utf8::wideToUtf8(w);
 }
 
 std::wstring utf8ToWide(std::string_view s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
+    return utf8::utf8ToWide(s);
 }
 
 std::optional<std::vector<uint8_t>> base64Decode(std::string_view input) {
@@ -367,9 +358,9 @@ private:
 std::wstring detectOfficialPlayer(std::wstring_view source) {
     std::wstring low(source);
     for (auto& ch : low) ch = static_cast<wchar_t>(std::towlower(ch));
-    if (low.find(L"cloudmusic") != std::wstring::npos || low.find(L"netease") != std::wstring::npos) return L"Netease";
-    if (low.find(L"qqmusic") != std::wstring::npos) return L"QQMusic";
-    if (low.find(L"soda") != std::wstring::npos || low.find(L"qishui") != std::wstring::npos) return L"SodaMusic";
+    if (low.contains(L"cloudmusic") || low.contains(L"netease")) return L"Netease";
+    if (low.contains(L"qqmusic")) return L"QQMusic";
+    if (low.contains(L"soda") || low.contains(L"qishui")) return L"SodaMusic";
     return {};
 }
 
@@ -438,7 +429,7 @@ std::vector<LyricLine> decodePayload(const JsonObject& payload, std::wstring_vie
             bool alreadyPlain = false;
             if (!trimmed.empty() && trimmed.front() == '[') {
                 auto end = trimmed.find(']');
-                if (end != std::string::npos && trimmed.substr(0, end).find(',') != std::string::npos) alreadyPlain = true;
+                if (end != std::string::npos && trimmed.substr(0, end).contains(',')) alreadyPlain = true;
             }
             if (alreadyPlain) txt = std::move(trimmed);
             else if (auto dec = decryptKrc(orig)) txt = std::move(*dec);

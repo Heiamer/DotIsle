@@ -1,6 +1,9 @@
 #include "widget_grid.h"
 #include "desktop_widget_scheduler.h"
+#include "d2d_layered_util.h"
 #include "desktop_render_cache.h"
+#include "handles.h"
+#include "utf8_util.h"
 #include "multimonitor_runtime_core.h"
 #include "quota_logos.h"
 #include "session_lifecycle.h"
@@ -17,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -194,21 +198,12 @@ struct CoScopeGuard {
 };
 
 std::string wideToUtf8(std::wstring_view ws) {
-    if (ws.empty()) return {};
-    int need = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
-    if (need <= 0) return {};
-    std::string out(static_cast<size_t>(need), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), need, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(ws);
 }
 
 std::wstring utf8ToWide(const uint8_t* data, size_t len) {
     if (!data || len == 0) return {};
-    int need = MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), nullptr, 0);
-    if (need <= 0) return {};
-    std::wstring out(static_cast<size_t>(need), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), out.data(), need);
-    return out;
+    return island::utf8::utf8ToWide(std::string_view(reinterpret_cast<const char*>(data), len));
 }
 
 ptrdiff_t writeOut(const void* src, size_t len, uint8_t* out, size_t cap) {
@@ -378,28 +373,7 @@ uint32_t awStatusColor(double pct, const AppleTokens& c, bool higherIsBad = true
 }
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
-    const float w = std::max(1.f, rect.right - rect.left);
-    const float h = std::max(1.f, rect.bottom - rect.top);
-    const float r = std::clamp(radius, 0.f, std::min(w, h) * 0.5f);
-    const float extX = std::min(w * 0.5f, r * 1.24f);
-    const float extY = std::min(h * 0.5f, r * 1.24f);
-    const float cX = extX * 0.36f, cY = extY * 0.36f;
-    ComPtr<ID2D1PathGeometry> geo;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-    const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
-    sink->BeginFigure(D2D1::Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(ri - extX, t));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
-    sink->AddLine(D2D1::Point2F(ri, b - extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
-    sink->AddLine(D2D1::Point2F(l + extX, b));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
-    sink->AddLine(D2D1::Point2F(l, t + extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) return nullptr;
-    return geo;
+    return island::d2d_util::makeSquircle(d2d, rect, radius, 1.24f);
 }
 
 ComPtr<ID2D1StrokeStyle> roundStroke(ID2D1Factory* d2d) {
@@ -893,15 +867,15 @@ void drawGlyph(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* b
 const wchar_t* deviceGlyphForName(std::wstring_view name) {
     std::wstring low(name);
     std::ranges::transform(low, low.begin(), [](wchar_t ch) { return std::towlower(ch); });
-    if (low.find(L"airpod") != std::wstring::npos || low.find(L"bud") != std::wstring::npos ||
-        low.find(L"head") != std::wstring::npos || low.find(L"ear") != std::wstring::npos ||
-        low.find(L"耳机") != std::wstring::npos || low.find(L"音频") != std::wstring::npos) return L"headphones";
-    if (low.find(L"mouse") != std::wstring::npos || low.find(L"master") != std::wstring::npos ||
-        low.find(L"鼠标") != std::wstring::npos) return L"mouse";
-    if (low.find(L"key") != std::wstring::npos || low.find(L"hhkb") != std::wstring::npos ||
-        low.find(L"键盘") != std::wstring::npos) return L"keyboard";
-    if (low.find(L"book") != std::wstring::npos || low.find(L"laptop") != std::wstring::npos ||
-        low.find(L"pc") != std::wstring::npos || low.find(L"本机") != std::wstring::npos) return L"laptop";
+    if (low.contains(L"airpod") || low.contains(L"bud") ||
+        low.contains(L"head") || low.contains(L"ear") ||
+        low.contains(L"耳机") || low.contains(L"音频")) return L"headphones";
+    if (low.contains(L"mouse") || low.contains(L"master") ||
+        low.contains(L"鼠标")) return L"mouse";
+    if (low.contains(L"key") || low.contains(L"hhkb") ||
+        low.contains(L"键盘")) return L"keyboard";
+    if (low.contains(L"book") || low.contains(L"laptop") ||
+        low.contains(L"pc") || low.contains(L"本机")) return L"laptop";
     return L"dev";
 }
 
@@ -1413,9 +1387,7 @@ int firstWeekdayOfMonth(int year, int month) {
 }
 
 std::wstring formatTimeHM(const SYSTEMTIME& st) {
-    wchar_t buf[16]{};
-    swprintf_s(buf, L"%02u:%02u", st.wHour, st.wMinute);
-    return buf;
+    return std::format(L"{:02}:{:02}", st.wHour, st.wMinute);
 }
 
 std::wstring weekdayCn(WORD dow) {
@@ -1707,8 +1679,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         if (isWide) {
             drawText(rt, brush, fWhisper.Get(), L"模拟表盘", D2D1::RectF(178.f, 28.f, w - pad, 44.f), kAmber);
             drawText(rt, brush, fHeroImpact.Get(), formatTimeHM(d.now), D2D1::RectF(176.f, 46.f, w - pad, 108.f), c.textPrimary);
-            wchar_t dt[32]{};
-            swprintf_s(dt, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
+            const std::wstring dt = std::format(L"{}月{}日 {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
             drawText(rt, brush, fSub.Get(), dt, D2D1::RectF(178.f, 114.f, w - pad, 136.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -2158,8 +2129,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             float cy = isSmall ? 74.f : h * 0.5f;
             drawProgressRing(d2d, rt, brush, cx, cy, 40.f, 5.2f, dv.pct / 100.f, c.trackBg, c.trackBgAlpha, ringCol, dv.charging ? 28.f : 0.f);
             if (dv.charging) drawGlyph(d2d, rt, brush, L"bolt", cx, cy - 40.f, 11.f, c.green);
-            wchar_t p[12]{};
-            swprintf_s(p, L"%d%%", dv.pct);
+            const std::wstring p = std::format(L"{}%", dv.pct);
             auto fPct = tk.make(22.f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER,false,true);
             drawText(rt, brush, fPct.Get(), p, D2D1::RectF(cx - 36.f, cy - 14.f, cx + 36.f, cy + 16.f), c.textPrimary);
             if (isSmall) {
@@ -2179,8 +2149,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 uint32_t rc = devs[i].pct <= 20 ? c.red : c.green;
                 drawProgressRing(d2d, rt, brush, cx, cy, 24.f, 4.5f, devs[i].pct / 100.f, c.trackBg, c.trackBgAlpha, rc);
                 drawGlyph(d2d, rt, brush, deviceGlyphForName(devs[i].name), cx, cy, 14.f, c.textPrimary);
-                wchar_t p[12]{};
-                swprintf_s(p, L"%d%%", devs[i].pct);
+                const std::wstring p = std::format(L"{}%", devs[i].pct);
                 drawText(rt, brush, fNumBold.Get(), p, D2D1::RectF(cx - 32.f, 112.f, cx + 32.f, 130.f), c.textPrimary);
                 drawText(rt, brush, fCenterWhisp.Get(), devs[i].name, D2D1::RectF(cx - 34.f, 131.f, cx + 34.f, 146.f), c.textSecondary, c.textSecondaryAlpha);
             }
@@ -2381,9 +2350,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         auto root=drive.substr(0,1)+L":\\";
         if (GetDriveTypeW(root.c_str())==DRIVE_FIXED && GetDiskFreeSpaceExW(root.c_str(),&avail,&total,&freeBytes) && total.QuadPart>0) {
             usedFrac = static_cast<float>(1.0 - static_cast<double>(avail.QuadPart) / static_cast<double>(total.QuadPart));
-            wchar_t fb[32]{};
-            swprintf_s(fb, L"%.0f GiB 可用", static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0));
-            freeText = fb;
+            freeText = std::format(L"{:.0f} GiB 可用", static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0));
         } else {
             drawText(rt, brush, fTitle.Get(), L"存储空间 (" + drive + L")", D2D1::RectF(pad, 20.f, w - pad, 40.f), c.textPrimary);
             drawGlyph(d2d, rt, brush, L"disk", pad + 14.f, 80.f, 24.f, c.textSecondary, c.textSecondaryAlpha);
@@ -2401,8 +2368,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
             drawText(rt, brush, fTitle.Get(), title(L"本地磁盘 ("+root.substr(0,2)+L")"), D2D1::RectF(146.f, 36.f, w - pad, 56.f), c.textPrimary);
             drawText(rt, brush, fSub.Get(), freeText, D2D1::RectF(146.f, 60.f, w - pad, 80.f), c.textSecondary, c.textSecondaryAlpha);
             drawRangeBar(rt, brush, 146.f, 96.f, w - pad - 146.f, 4.f, 0.f, usedFrac, c, col);
-            wchar_t p[24]{};
-            swprintf_s(p, L"已用 %d%%", static_cast<int>(std::lround(usedFrac * 100.f)));
+            const std::wstring p = std::format(L"已用 {}%", static_cast<int>(std::lround(usedFrac * 100.f)));
             drawText(rt, brush, fWhisper.Get(), p, D2D1::RectF(146.f, 110.f, w - pad, 126.f), c.textSecondary, c.textSecondaryAlpha);
         }
         return;
@@ -2930,9 +2896,8 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         passed = std::clamp(passed, 1, totalDays);
         float frac = static_cast<float>(passed) / static_cast<float>(totalDays);
         float pct = frac * 100.f;
-        wchar_t pctStr[16]{}, dayPill[24]{};
-        swprintf_s(pctStr, L"%.1f%%", pct);
-        swprintf_s(dayPill, L"%d/%d 天", passed, totalDays);
+        const std::wstring pctStr = std::format(L"{:.1f}%", pct);
+        const std::wstring dayPill = std::format(L"{}/{} 天", passed, totalDays);
         auto fYearHero = tk.make(isSmall ? 28.f : 36.f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, false, true);
         drawText(rt, brush, fYearHero.Get(), pctStr, D2D1::RectF(kSpaceL, 18.f, w - 104.f, 60.f), c.textPrimary);
         if (isWide) {
@@ -2960,8 +2925,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(px, py + pillH - fh, px + pillW, py + pillH), pillW * 0.5f, pillW * 0.5f), brush);
             }
             if (rows == 1) {
-                wchar_t ms[8]{};
-                swprintf_s(ms, L"%d", m);
+                const std::wstring ms = std::to_wstring(m);
                 drawText(rt, brush, fCenterWhisp.Get(), ms, D2D1::RectF(px - 6.f, py + pillH + 6.f, px + pillW + 6.f, py + pillH + 22.f), c.textTertiary, c.textTertiaryAlpha);
             }
         }
@@ -2990,8 +2954,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
         return;
     }
     if (k == L"miniCalendar") {
-        wchar_t ym[32]{};
-        swprintf_s(ym, L"%u年%u月", d.now.wYear, d.now.wMonth);
+        const std::wstring ym = std::format(L"{}年{}月", d.now.wYear, d.now.wMonth);
         drawText(rt, brush, fTitle.Get(), ym, D2D1::RectF(pad, 18.f, 140.f, 36.f), c.textPrimary);
         if (isWide) drawText(rt, brush, fWhisperR.Get(), weekdayCn(d.now.wDayOfWeek), D2D1::RectF(w - 100.f, 20.f, w - pad, 36.f), c.red);
         static constexpr const wchar_t* kWk[7]{L"日", L"一", L"二", L"三", L"四", L"五", L"六"};
@@ -3012,8 +2975,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
                 brush->SetColor(D2D1::ColorF(c.red, 1.f));
                 rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, 82.f), radius, radius), brush);
             }
-            wchar_t ds[8]{};
-            swprintf_s(ds, L"%d", dayNum);
+            const std::wstring ds = std::to_wstring(dayNum);
             drawText(rt, brush, dayFont.Get(), ds, D2D1::RectF(cx - 14.f, 73.f, cx + 14.f, 91.f), isToday ? 0xffffffu : c.textPrimary);
         }
         drawDivider(rt, brush, pad, w - pad, 108.f, c);
@@ -3022,8 +2984,7 @@ void paintWidgetContent(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     }
 
     // 38. today / 兜底 —— 宽卡双栏 Bento（左：日期时间待办 / 右：实时三项微型进度条）
-    wchar_t dateStr[32]{};
-    swprintf_s(dateStr, L"%u月%u日 %ls", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek).c_str());
+    const std::wstring dateStr = std::format(L"{}月{}日 {}", d.now.wMonth, d.now.wDay, weekdayCn(d.now.wDayOfWeek));
     drawText(rt, brush, fTitle.Get(), title(L"今日概览"), D2D1::RectF(pad, 18.f, 160.f, 38.f), c.textPrimary);
     if (isWide) drawText(rt, brush, fWhisperR.Get(), dateStr, D2D1::RectF(w - 140.f, 20.f, w - pad, 36.f), c.red);
     drawDivider(rt, brush, pad, w - pad, 46.f, c);
@@ -3129,64 +3090,7 @@ struct WidgetRenderSurface {
     }
 };
 
-struct WidgetGdiSurface {
-    HDC memDc = nullptr;
-    HBITMAP dib = nullptr;
-    HGDIOBJ oldBmp = nullptr;
-    void* bits = nullptr;
-    UINT w = 0;
-    UINT h = 0;
-
-    WidgetGdiSurface() = default;
-    WidgetGdiSurface(const WidgetGdiSurface&) = delete;
-    WidgetGdiSurface& operator=(const WidgetGdiSurface&) = delete;
-    ~WidgetGdiSurface() { reset(); }
-
-    void reset() {
-        if (memDc && oldBmp) {
-            SelectObject(memDc, oldBmp);
-            oldBmp = nullptr;
-        }
-        if (dib) {
-            DeleteObject(dib);
-            dib = nullptr;
-        }
-        if (memDc) {
-            DeleteDC(memDc);
-            memDc = nullptr;
-        }
-        bits = nullptr;
-        w = 0;
-        h = 0;
-    }
-
-    bool ensure(HDC screenDc, UINT reqW, UINT reqH) {
-        if (!screenDc || reqW == 0 || reqH == 0) return false;
-        const bool hasLive = (memDc != nullptr && dib != nullptr && bits != nullptr);
-        if (desktop_cache::evaluateGdiSurfaceCache(w, h, reqW, reqH, hasLive) == desktop_cache::CacheAction::Reuse) {
-            return true;
-        }
-        reset();
-        memDc = CreateCompatibleDC(screenDc);
-        if (!memDc) return false;
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = static_cast<LONG>(reqW);
-        bmi.bmiHeader.biHeight = -static_cast<LONG>(reqH);
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!dib || !bits) {
-            reset();
-            return false;
-        }
-        oldBmp = SelectObject(memDc, dib);
-        w = reqW;
-        h = reqH;
-        return true;
-    }
-};
+using WidgetGdiSurface = island::d2d_util::LayeredGdiSurface;
 
 struct PreviewRenderContext {
     ComPtr<IWICImagingFactory> wic;
@@ -3655,9 +3559,9 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
             g_widgetMenuLifecycle.endMenu();
         }
     } menuScope;
-    HMENU menu = CreatePopupMenu();
+    island::UniqueMenu menuGuard(CreatePopupMenu());
+    HMENU menu = menuGuard.get();
     if (!menu) return;
-    struct Guard { HMENU handle; ~Guard(){DestroyMenu(handle);} } guard{menu};
     auto add = [&](UINT id,const Text& label,bool checked=false) {
         AppendMenuW(menu,MF_STRING|(checked ? MF_CHECKED : 0),id,label.c_str());
     };
@@ -4075,21 +3979,7 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra,
                     WidgetGdiSurface* gdiCache = nullptr) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
-
-    WidgetGdiSurface localSurface;
-    WidgetGdiSurface& surface = gdiCache ? *gdiCache : localSurface;
-    if (!surface.ensure(screenDc, w, h)) return;
-
-    std::memcpy(surface.bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-    POINT ptDst{x, y};
-    SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-    POINT ptSrc{0, 0};
-    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, surface.memDc, &ptSrc, 0, &bf, ULW_ALPHA);
+    island::d2d_util::presentLayered(hwnd, x, y, w, h, bgra, gdiCache);
 }
 
 void hashNamedJson(desktop_widget::ContentHasher& hasher, const Object& root, const wchar_t* key) {

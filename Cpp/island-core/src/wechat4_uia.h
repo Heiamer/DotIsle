@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <format>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -776,10 +777,8 @@ inline bool readExecutableVersionInfo(const std::wstring& canonicalExePath, WeCh
                     const auto* pairs = static_cast<const LangAndCodePage*>(transPtr);
                     const size_t count = std::min<size_t>(transLen / sizeof(LangAndCodePage), 8);
                     for (size_t i = 0; i < count; ++i) {
-                        wchar_t pfx[48]{};
-                        std::swprintf(pfx, std::size(pfx), L"\\StringFileInfo\\%04x%04x\\",
-                                      pairs[i].language, pairs[i].codePage);
-                        prefixes.emplace_back(pfx);
+                        prefixes.emplace_back(std::format(L"\\StringFileInfo\\{:04x}{:04x}\\",
+                                                          pairs[i].language, pairs[i].codePage));
                     }
                 }
                 // 常见中英文兜底代码页

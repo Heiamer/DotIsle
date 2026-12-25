@@ -84,13 +84,13 @@ inline bool verifyPipeSddlPolicy(std::wstring_view sddl, std::wstring_view expec
         return false;
     }
     const std::wstring_view daclPart = sddl.substr(0, saclPos);
-    if (daclPart.find(L"(A;;GA;;;SY)") == std::wstring_view::npos) {
+    if (!daclPart.contains(L"(A;;GA;;;SY)")) {
         return false;
     }
     std::wstring userAce = L"(A;;GA;;;";
     userAce.append(expectedUserSid);
     userAce.push_back(L')');
-    if (daclPart.find(userAce) == std::wstring_view::npos) {
+    if (!daclPart.contains(userAce)) {
         return false;
     }
 
@@ -108,7 +108,7 @@ inline bool verifyPipeSddlPolicy(std::wstring_view sddl, std::wstring_view expec
         L";;;S-1-5-7)",
     };
     for (const auto forbidden : kForbiddenTrustees) {
-        if (daclPart.find(forbidden) != std::wstring_view::npos) {
+        if (daclPart.contains(forbidden)) {
             return false;
         }
     }

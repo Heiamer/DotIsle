@@ -184,8 +184,8 @@ inline bool detectAllMentionInPreview(std::wstring_view preview) {
         return false;
     }
     const std::wstring low = normalizeForMatch(preview);
-    if (low.find(L"@所有人") != std::wstring::npos ||
-        low.find(L"@全体成员") != std::wstring::npos) {
+    if (low.contains(L"@所有人") ||
+        low.contains(L"@全体成员")) {
         return true;
     }
     return containsAsciiTokenWithBoundary(low, L"@all") ||
@@ -208,18 +208,18 @@ inline bool isFoldedChatSession(std::wstring_view title, std::wstring_view autoI
     }
     const std::wstring keyLow = normalizeForMatch(extractWeChatSessionKey(autoId, L""));
     const std::wstring idLow = normalizeForMatch(autoId);
-    return keyLow.find(L"foldgroup") != std::wstring::npos || idLow.find(L"foldgroup") != std::wstring::npos ||
-           keyLow.find(L"folded_chat") != std::wstring::npos || idLow.find(L"folded_chat") != std::wstring::npos;
+    return keyLow.contains(L"foldgroup") || idLow.contains(L"foldgroup") ||
+           keyLow.contains(L"folded_chat") || idLow.contains(L"folded_chat");
 }
 
 inline bool isOfficialAccountSession(std::wstring_view title, std::wstring_view autoId) {
     const std::wstring keyLow = normalizeForMatch(extractWeChatSessionKey(autoId, L""));
     if (!keyLow.empty()) {
         if (keyLow.starts_with(L"gh_") ||
-            keyLow.find(L"brandsessionholder") != std::wstring::npos ||
-            keyLow.find(L"brandservicesessionholder") != std::wstring::npos ||
-            keyLow.find(L"notifymessage") != std::wstring::npos ||
-            keyLow.find(L"officialaccounts") != std::wstring::npos) {
+            keyLow.contains(L"brandsessionholder") ||
+            keyLow.contains(L"brandservicesessionholder") ||
+            keyLow.contains(L"notifymessage") ||
+            keyLow.contains(L"officialaccounts")) {
             return true;
         }
     }
@@ -227,10 +227,10 @@ inline bool isOfficialAccountSession(std::wstring_view title, std::wstring_view 
     const std::wstring idLow = normalizeForMatch(autoId);
     if (!idLow.empty()) {
         if (idLow.starts_with(L"gh_") ||
-            idLow.find(L"brandsessionholder") != std::wstring::npos ||
-            idLow.find(L"brandservicesessionholder") != std::wstring::npos ||
-            idLow.find(L"notifymessage") != std::wstring::npos ||
-            idLow.find(L"officialaccounts") != std::wstring::npos) {
+            idLow.contains(L"brandsessionholder") ||
+            idLow.contains(L"brandservicesessionholder") ||
+            idLow.contains(L"notifymessage") ||
+            idLow.contains(L"officialaccounts")) {
             return true;
         }
     }
@@ -369,8 +369,8 @@ inline void finalizeWeChatSessionPreview(ParsedWeChatSession& out, std::wstring 
         }
         const std::wstring tagLow = normalizeForMatch(tag);
         const bool hasExplicitUnreadUnit =
-            tagLow.find(L"条") != std::wstring::npos || tagLow.find(L"未读") != std::wstring::npos ||
-            tagLow.find(L"unread") != std::wstring::npos;
+            tagLow.contains(L"条") || tagLow.contains(L"未读") ||
+            tagLow.contains(L"unread");
         if (hasExplicitUnreadUnit) {
             if (auto c = parseUnreadCount(tag)) {
                 if (!out.hasUnread) {
@@ -502,7 +502,7 @@ inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
             const std::wstring aidLow = toLowerAsciiAndWide(ch.automationId);
             const std::wstring clsLow = toLowerAsciiAndWide(ch.className);
             const auto hasRoleToken = [&](std::wstring_view tok) {
-                return aidLow.find(tok) != std::wstring::npos || clsLow.find(tok) != std::wstring::npos;
+                return aidLow.contains(tok) || clsLow.contains(tok);
             };
 
             const bool isMuteRole =
@@ -615,7 +615,7 @@ inline std::optional<WeChatSessionRowInput> buildWeChatSessionRowInputFromUia(
             return false;
         }
         const std::wstring low = normalizeForMatch(raw);
-        return low.find(L"未读") != std::wstring::npos || low.find(L"unread") != std::wstring::npos;
+        return low.contains(L"未读") || low.contains(L"unread");
     };
     // 识别独立时间戳行，或 "[4条] 15:03" 这类前置未读徽章 + 时间戳的复合边界行
     auto splitUnreadAndTimestamp = [](std::wstring_view raw, std::wstring& unreadPrefixOut) -> bool {
@@ -1129,9 +1129,9 @@ inline bool isTrustedWeChatVersionInfo(const WeChatExecutableVersionInfo& info) 
         comp == L"深圳市腾讯计算机系统有限公司";
     const bool forbiddenDesc =
         !desc.empty() &&
-        (desc.find(L"wemeet") != std::wstring::npos || desc.find(L"腾讯会议") != std::wstring::npos ||
-         desc.find(L"wecom") != std::wstring::npos || desc.find(L"企业微信") != std::wstring::npos ||
-         desc == L"qq" || desc.find(L"tencent qq") != std::wstring::npos || desc.find(L"腾讯qq") != std::wstring::npos);
+        (desc.contains(L"wemeet") || desc.contains(L"腾讯会议") ||
+         desc.contains(L"wecom") || desc.contains(L"企业微信") ||
+         desc == L"qq" || desc.contains(L"tencent qq") || desc.contains(L"腾讯qq"));
 
     return validOrig && validProd && validInternal && validCompany && !forbiddenDesc;
 }
@@ -1373,7 +1373,7 @@ inline bool isTrustedWeChatInstallPath(std::wstring_view exePath, wchar_t protec
         if (next > pos) {
             const std::wstring_view seg = std::wstring_view(norm).substr(pos, next - pos);
             if (seg == L"." || seg == L".." || seg.back() == L'.' || seg.back() == L' ' ||
-                seg.find(L'~') != std::wstring_view::npos) {
+                seg.contains(L'~')) {
                 return false;
             }
             dirSegments.push_back(seg);
@@ -1528,7 +1528,7 @@ inline WeixinProtocolValidation validateWeixinProtocolCommand(std::wstring_view 
         out.reason = L"weixin:// 可执行路径必须为绝对路径";
         return out;
     }
-    if (exePath.find(L"..") != std::wstring::npos) {
+    if (exePath.contains(L"..")) {
         out.reason = L"weixin:// 可执行路径包含非法穿越段";
         return out;
     }

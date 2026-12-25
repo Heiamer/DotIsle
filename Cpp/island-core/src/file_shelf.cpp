@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwctype>
+#include <format>
 #include <set>
 
 namespace island {
@@ -716,17 +717,13 @@ static Text formatFileSizeShort(uint64_t bytes, bool isDir, bool missing) {
     if (missing) return L"已缺失";
     if (isDir) return L"文件夹";
     if (bytes < 1024) return std::to_wstring(bytes) + L" B";
-    wchar_t buf[32]{};
     if (bytes < 1024ULL * 1024ULL) {
-        std::swprintf(buf, ARRAYSIZE(buf), L"%.1f KB", static_cast<double>(bytes) / 1024.0);
-        return buf;
+        return std::format(L"{:.1f} KB", static_cast<double>(bytes) / 1024.0);
     }
     if (bytes < 1024ULL * 1024ULL * 1024ULL) {
-        std::swprintf(buf, ARRAYSIZE(buf), L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
-        return buf;
+        return std::format(L"{:.1f} MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
     }
-    std::swprintf(buf, ARRAYSIZE(buf), L"%.2f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
-    return buf;
+    return std::format(L"{:.2f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
 }
 
 bool FileShelf::presentCard(Activity& card, bool enabled, bool dragHover) const {

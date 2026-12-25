@@ -1,7 +1,9 @@
 #include "ai_session.h"
 #include "ai_session_hooks.h"
 #include "ai_session_routing.h"
+#include "format_log.h"
 #include "pipe_security_win32.h"
+#include "utf8_util.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -22,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <format>
 #include <fstream>
 #include <map>
 #include <set>
@@ -342,9 +345,7 @@ std::string jsonEscape(std::string_view s) {
         case '\t': out += "\\t"; break;
         default:
             if (c < 0x20) {
-                char buf[8]{};
-                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                out += buf;
+                out += std::format("\\u{:04x}", static_cast<unsigned>(c));
             } else {
                 out.push_back(static_cast<char>(c));
             }
@@ -923,12 +924,7 @@ constexpr LONG kStatusBufferOverflow = static_cast<LONG>(0x80000005UL);
 constexpr ULONG kMaxCommandLineBufferBytes = 128 * 1024;
 
 std::string wideToUtf8Local(std::wstring_view w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(w);
 }
 
 NtQueryInformationProcessFn loadNtQueryInformationProcess() {
@@ -1032,7 +1028,7 @@ BOOL CALLBACK findTargetWindowProc(HWND hwnd, LPARAM lparam) {
     }
     if (!ctx->titleHintLower.empty() && !ctx->titleMatch) {
         auto titleLower = toLowerAscii(readWindowTextSafeUtf8(hwnd));
-        if (!titleLower.empty() && titleLower.find(ctx->titleHintLower) != std::string::npos) {
+        if (!titleLower.empty() && titleLower.contains(ctx->titleHintLower)) {
             ctx->titleMatch = hwnd;
         }
     }
@@ -2246,7 +2242,7 @@ void AiSessionTracker::startHookServer(std::wstring pipeName, std::function<void
         auto pipeSec = pipe_security::PipeSecurityDescriptor::createForCurrentUser(&secErr);
         if (!pipeSec || !pipeSec->attributes()) {
             // 安全描述符构造失败时严禁降级为 nullptr 默认 DACL，显式报错并终止监听
-            std::fprintf(stderr, "agent hook pipe security descriptor creation failed; refusing to start insecure pipe\n");
+            island::writeStderr("agent hook pipe security descriptor creation failed; refusing to start insecure pipe\n");
             return;
         }
         HANDLE connectEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);

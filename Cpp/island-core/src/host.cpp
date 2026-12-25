@@ -1,6 +1,8 @@
 #include "host.h"
 #include <utility>
+#include "format_log.h"
 #include "handles.h"
+#include "utf8_util.h"
 #include "media.h"
 #include "netease_window.h"
 #include "morph.h"
@@ -43,18 +45,21 @@ static void report(float cpu, float total, unsigned frames, float seconds) {
     static ULONGLONG lastHandleLogMs = 0;
     const ULONGLONG nowMs = GetTickCount64();
     auto snap = captureResourceSnapshot();
-    char line[320];
+    const float fps = frames / seconds;
+    const float meanSubmit = frames ? cpu / frames : 0.f;
+    const float meanInterval = frames ? total / frames : 0.f;
+    std::string line;
     if (lastHandleLogMs == 0 || nowMs - lastHandleLogMs >= 60000) {
         lastHandleLogMs = nowMs;
-        sprintf_s(line,"[DotIsle] %.1f fps, mean submit %.3f ms, mean interval %.3f ms, private WS %.2f MiB, handles=%lu gdi=%lu user=%lu\n",
-            frames/seconds,frames ? cpu/frames : 0, frames ? total/frames : 0, snap.privateWorkingSetMiB,
+        line = std::format("[DotIsle] {:.1f} fps, mean submit {:.3f} ms, mean interval {:.3f} ms, private WS {:.2f} MiB, handles={} gdi={} user={}\n",
+            fps, meanSubmit, meanInterval, snap.privateWorkingSetMiB,
             snap.kernelHandles, snap.gdiObjects, snap.userObjects);
     } else {
-        sprintf_s(line,"[DotIsle] %.1f fps, mean submit %.3f ms, mean interval %.3f ms, private WS %.2f MiB\n",
-            frames/seconds,frames ? cpu/frames : 0, frames ? total/frames : 0, snap.privateWorkingSetMiB);
+        line = std::format("[DotIsle] {:.1f} fps, mean submit {:.3f} ms, mean interval {:.3f} ms, private WS {:.2f} MiB\n",
+            fps, meanSubmit, meanInterval, snap.privateWorkingSetMiB);
     }
-    OutputDebugStringA(line);
-    std::fputs(line,stdout);
+    OutputDebugStringA(line.c_str());
+    std::fwrite(line.data(), 1, line.size(), stdout);
     std::fflush(stdout);
 }
 
@@ -712,7 +717,7 @@ struct Host {
                     settings.tier = 0;
                     opening = false;
                 }
-                SetEvent(settings.wake.value);
+                SetEvent(settings.wake.get());
                 dirty = true;
             } else if (topDragReady != regionTopDrag || frame.shelfDragHover != regionShelfDragHover) {
                 dirty = true;
@@ -927,7 +932,7 @@ struct Host {
         if (!media) return;
         auto current = media->latest.load();
         if (!current || current==frame.live) {
-            SetEvent(settings.wake.value);
+            SetEvent(settings.wake.get());
             return;
         }
         const auto& old = *frame.live;
@@ -951,7 +956,7 @@ struct Host {
         frame.duration = static_cast<float>(current->duration);
         sampled = Clock::now();
         if (frame.activity->card==Card::music && (content || (tick && settings.tier!=0) || highlighting)) dirty = true;
-        if (content || tick) SetEvent(settings.wake.value);
+        if (content || tick) SetEvent(settings.wake.get());
     }
 
     void action(int id) {
@@ -986,7 +991,7 @@ struct Host {
         }
         dirty = true;
         activity = Clock::now();
-        SetEvent(settings.wake.value);
+        SetEvent(settings.wake.get());
     }
 
     std::wstring pressedPluginAction;
@@ -1019,7 +1024,7 @@ struct Host {
         auto isNeteaseSource = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
-            return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
+            return s.contains(L"netease") || s.contains(L"cloudmusic");
         };
         bool likeAllowed = !media || (frame.live && isNeteaseSource(frame.live->source));
         bool seekAllowed = !media || (frame.live && (frame.live->canSeek || frame.duration > 0.f));
@@ -1190,10 +1195,10 @@ struct Host {
                 if (GetCapture() == window) ReleaseCapture();
                 if (doClear) {
                     settings.send(L"shelfClear");
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                 } else if (doDel >= 0 && static_cast<size_t>(doDel) < card.shelfTiles.size() && nextHoverDel == doDel) {
                     settings.send(L"shelfRemove", card.shelfTiles[static_cast<size_t>(doDel)].id);
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                 }
                 dirty = true;
                 return;
@@ -1359,7 +1364,7 @@ struct Host {
         pressedStripExpandable = false;
         if (pressed==Control::seek) {
             if (media) media->enqueue(pressed,*frame.live,frame.progress*frame.duration);
-            SetEvent(settings.wake.value);
+            SetEvent(settings.wake.get());
             return;
         }
         if (pressed!=hit) return;
@@ -1524,7 +1529,7 @@ struct Host {
                 frame.hover = frame.pressed = Control::none;
                 ShowWindow(window, SW_HIDE);
             }
-            if (settings.visible.exchange(false)) SetEvent(settings.wake.value);
+            if (settings.visible.exchange(false)) SetEvent(settings.wake.get());
             renderer.SuspendRenderer();
             taskbar.clear();
             sideDock.clear();
@@ -1578,7 +1583,7 @@ struct Host {
                 icon.hWnd = nullptr;
             }
             if (settings.worker.joinable()) {
-                if (settings.stop.value) SetEvent(settings.stop.value);
+                if (settings.stop.get()) SetEvent(settings.stop.get());
                 settings.worker.join();
             }
             if (!settings.data.empty()) {
@@ -1613,7 +1618,7 @@ struct Host {
             case WM_CLIPBOARDUPDATE:
                 if (host->settings.clipboardEnabled.load(std::memory_order_relaxed)) {
                     host->settings.send(L"clipboardUpdate");
-                    SetEvent(host->settings.wake.value);
+                    SetEvent(host->settings.wake.get());
                 }
                 return 0;
             case Settings::previewMessage: host->preview(); return 0;
@@ -1908,7 +1913,7 @@ struct Host {
                 opening = true;
                 activity = Clock::now();
                 for (const auto& p : paths) settings.send(L"shelfDrop", p);
-                SetEvent(settings.wake.value);
+                SetEvent(settings.wake.get());
                 dirty = true;
             },
             [this, aliveGuard](bool entering) {
@@ -1933,7 +1938,7 @@ struct Host {
                         opening = false;
                     }
                 }
-                SetEvent(settings.wake.value);
+                SetEvent(settings.wake.get());
                 dirty = true;
             },
             [this, aliveGuard]() {
@@ -1982,9 +1987,9 @@ struct Host {
         for (int id=1; id<=5; ++id) {
             if (media && id==2) continue;
             if (!RegisterHotKey(window,id,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F6+id))
-                std::fprintf(stderr,"Hotkey Ctrl+Alt+F%d unavailable\n",id+6);
+                logStderr("Hotkey Ctrl+Alt+F{} unavailable\n", id + 6);
         }
-        std::printf("pipe=%ls Ctrl+Alt+F7 tier, %sF9 suspend, F10 dual, F11 exit\n",settings.name.c_str(),media ? "live media, " : "F8 track, ");
+        logStdout("pipe={} Ctrl+Alt+F7 tier, {}F9 suspend, F10 dual, F11 exit\n", utf8::wideToUtf8(settings.name), media ? "live media, " : "F8 track, ");
         std::fflush(stdout);
     }
 
@@ -2007,7 +2012,7 @@ struct Host {
         sideDock.clear(true);
         secondaryIslands.clearAll();
         if (settings.worker.joinable()) {
-            SetEvent(settings.stop.value);
+            SetEvent(settings.stop.get());
             settings.worker.join();
         }
         media.reset();
@@ -2032,9 +2037,9 @@ struct Host {
     }
 
     void loop() {
-        Handle timer(CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS));
-        if (!timer.value) timer.value = CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS);
-        if (!timer.value) throw HRESULT_FROM_WIN32(GetLastError());
+        UniqueHandle timer(CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS));
+        if (!timer) timer.reset(CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS));
+        if (!timer) throw HRESULT_FROM_WIN32(GetLastError());
         auto last = Clock::now(), sample = last, next = last;
         float cpu = 0, total = 0;
         unsigned frames = 0;
@@ -2146,13 +2151,13 @@ struct Host {
                 const bool suppressedChanged = (settings.fullscreenSuppressed.exchange(suppressed) != suppressed);
                 syncFullscreenTargetHooks(GetForegroundWindow(), reinterpret_cast<HWND>(fsResult.triggerWindow));
                 if (detectedChanged || suppressedChanged) {
-                    std::fprintf(stderr,"Fullscreen: detected=%d suppressed=%d (hwnd=0x%llx, reason=%u)\n",
+                    logStderr("Fullscreen: detected={} suppressed={} (hwnd=0x{:x}, reason={})\n",
                         static_cast<int>(full),
                         static_cast<int>(suppressed),
                         static_cast<unsigned long long>(fsResult.triggerWindow),
                         static_cast<unsigned>(fsResult.reason));
                     settings.send(L"refresh");
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                     dirty = true;
                 }
                 lockKeysDirty = true;
@@ -2203,7 +2208,7 @@ struct Host {
                 catch (...) { bottom.clear(); }
             }
             bool bottomShown = bottom.window && IsWindowVisible(bottom.window);
-            if (settings.bottomVisible.exchange(bottomShown)!=bottomShown) SetEvent(settings.wake.value);
+            if (settings.bottomVisible.exchange(bottomShown)!=bottomShown) SetEvent(settings.wake.get());
 
             // 任务栏/侧边/顶部共享实时音乐进度与逐字 wordFraction（避免主岛隐藏时进度条卡死）
             syncProgress();
@@ -2294,7 +2299,7 @@ struct Host {
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
                             taskbar.recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] taskbar host HRESULT 0x%08lX (removed=0x%08lX), backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] taskbar host HRESULT 0x{:08X} (removed=0x{:08X}), backoff {} ms (#{})\n",
                                 static_cast<unsigned long>(hr), static_cast<unsigned long>(removedReason),
                                 static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         } catch (const winrt::hresult_error& we) {
@@ -2302,20 +2307,20 @@ struct Host {
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
                             taskbar.recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] taskbar host winrt 0x%08lX, backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] taskbar host winrt 0x{:08X}, backoff {} ms (#{})\n",
                                 static_cast<unsigned long>(hr),
                                 static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         } catch (const std::exception& se) {
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
                             taskbar.recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] taskbar host std::exception: %s, backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] taskbar host std::exception: {}, backoff {} ms (#{})\n",
                                 se.what(), static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         } catch (...) {
                             const HRESULT removedReason = taskbar.renderer.deviceRemovedReason();
                             taskbar.clear(true);
                             taskbar.recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] taskbar host unexpected error, backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] taskbar host unexpected error, backoff {} ms (#{})\n",
                                 static_cast<unsigned long long>(taskbar.recovery.lastDelayMs()), taskbar.recovery.consecutiveFailures());
                         }
                     }
@@ -2327,7 +2332,7 @@ struct Host {
                 taskbar.clear();
             }
             bool tbShown = taskbar.window && IsWindowVisible(taskbar.window);
-            if (settings.taskbarVisible.exchange(tbShown) != tbShown) SetEvent(settings.wake.value);
+            if (settings.taskbarVisible.exchange(tbShown) != tbShown) SetEvent(settings.wake.get());
             settings.taskbarSuppressed = tbSuppressed;
             settings.taskbarTopDock = taskbar.topDocked;
 
@@ -2561,7 +2566,7 @@ struct Host {
                             const HRESULT removedReason = sideDock.renderer.deviceRemovedReason();
                             sideDock.clear(true);
                             sideDock.recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] sideDock host HRESULT 0x%08lX (removed=0x%08lX), backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] sideDock host HRESULT 0x{:08X} (removed=0x{:08X}), backoff {} ms (#{})\n",
                                 static_cast<unsigned long>(hr), static_cast<unsigned long>(removedReason),
                                 static_cast<unsigned long long>(sideDock.recovery.lastDelayMs()), sideDock.recovery.consecutiveFailures());
                         } catch (const winrt::hresult_error& we) {
@@ -2569,20 +2574,20 @@ struct Host {
                             const HRESULT removedReason = sideDock.renderer.deviceRemovedReason();
                             sideDock.clear(true);
                             sideDock.recovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] sideDock host winrt 0x%08lX, backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] sideDock host winrt 0x{:08X}, backoff {} ms (#{})\n",
                                 static_cast<unsigned long>(hr),
                                 static_cast<unsigned long long>(sideDock.recovery.lastDelayMs()), sideDock.recovery.consecutiveFailures());
                         } catch (const std::exception& se) {
                             const HRESULT removedReason = sideDock.renderer.deviceRemovedReason();
                             sideDock.clear(true);
                             sideDock.recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] sideDock host std::exception: %s, backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] sideDock host std::exception: {}, backoff {} ms (#{})\n",
                                 se.what(), static_cast<unsigned long long>(sideDock.recovery.lastDelayMs()), sideDock.recovery.consecutiveFailures());
                         } catch (...) {
                             const HRESULT removedReason = sideDock.renderer.deviceRemovedReason();
                             sideDock.clear(true);
                             sideDock.recovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
-                            std::fprintf(stderr, "[DotIsle] sideDock host unexpected error, backoff %llu ms (#%u)\n",
+                            logStderr("[DotIsle] sideDock host unexpected error, backoff {} ms (#{})\n",
                                 static_cast<unsigned long long>(sideDock.recovery.lastDelayMs()), sideDock.recovery.consecutiveFailures());
                         }
                     }
@@ -2694,7 +2699,7 @@ struct Host {
                     }
                     if (!reset) renderer.PauseRenderer();
                     settings.visible = false;
-                    SetEvent(settings.wake.value);
+                    SetEvent(settings.wake.get());
                 }
                 if (reset) {
                     secondaryForceReset = true;
@@ -3017,7 +3022,7 @@ struct Host {
                     }
                     if (presented && !settings.visible.exchange(true)) {
                         ShowWindow(window,SW_SHOWNOACTIVATE);
-                        SetEvent(settings.wake.value);
+                        SetEvent(settings.wake.get());
                     }
                     if (presented && card.delivery && delivered!=card.delivery && !fsSuppressed && !settings.locked) {
                         delivered = card.delivery;
@@ -3052,7 +3057,7 @@ struct Host {
                 } catch (HRESULT result) {
                     const HRESULT removedReason = renderer.deviceRemovedReason();
                     renderRecovery.recordFailure(nowMs, static_cast<int32_t>(result), static_cast<int32_t>(removedReason));
-                    std::fprintf(stderr, "[DotIsle] render HRESULT 0x%08lX (removed=0x%08lX), backoff %llu ms (#%u)\n",
+                    logStderr("[DotIsle] render HRESULT 0x{:08X} (removed=0x{:08X}), backoff {} ms (#{})\n",
                         static_cast<unsigned long>(result), static_cast<unsigned long>(removedReason),
                         static_cast<unsigned long long>(renderRecovery.lastDelayMs()), renderRecovery.consecutiveFailures());
                     std::fflush(stderr);
@@ -3062,8 +3067,8 @@ struct Host {
                     const HRESULT hr = static_cast<HRESULT>(we.code());
                     const HRESULT removedReason = renderer.deviceRemovedReason();
                     renderRecovery.recordFailure(nowMs, static_cast<int32_t>(hr), static_cast<int32_t>(removedReason));
-                    std::fprintf(stderr, "[DotIsle] render winrt 0x%08lX (removed=0x%08lX): %ls, backoff %llu ms (#%u)\n",
-                        static_cast<unsigned long>(hr), static_cast<unsigned long>(removedReason), we.message().c_str(),
+                    logStderr("[DotIsle] render winrt 0x{:08X} (removed=0x{:08X}): {}, backoff {} ms (#{})\n",
+                        static_cast<unsigned long>(hr), static_cast<unsigned long>(removedReason), utf8::wideToUtf8(we.message()),
                         static_cast<unsigned long long>(renderRecovery.lastDelayMs()), renderRecovery.consecutiveFailures());
                     std::fflush(stderr);
                     renderRetry = Clock::now() + std::chrono::milliseconds(renderRecovery.lastDelayMs());
@@ -3071,7 +3076,7 @@ struct Host {
                 } catch (const std::exception& se) {
                     const HRESULT removedReason = renderer.deviceRemovedReason();
                     renderRecovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
-                    std::fprintf(stderr, "[DotIsle] render std::exception: %s, backoff %llu ms (#%u)\n",
+                    logStderr("[DotIsle] render std::exception: {}, backoff {} ms (#{})\n",
                         se.what(), static_cast<unsigned long long>(renderRecovery.lastDelayMs()), renderRecovery.consecutiveFailures());
                     std::fflush(stderr);
                     renderRetry = Clock::now() + std::chrono::milliseconds(renderRecovery.lastDelayMs());
@@ -3079,7 +3084,7 @@ struct Host {
                 } catch (...) {
                     const HRESULT removedReason = renderer.deviceRemovedReason();
                     renderRecovery.recordFailure(nowMs, render_lifecycle::kHrFail, static_cast<int32_t>(removedReason));
-                    std::fprintf(stderr, "[DotIsle] unexpected render exception, backoff %llu ms (#%u)\n",
+                    logStderr("[DotIsle] unexpected render exception, backoff {} ms (#{})\n",
                         static_cast<unsigned long long>(renderRecovery.lastDelayMs()), renderRecovery.consecutiveFailures());
                     std::fflush(stderr);
                     renderRetry = Clock::now() + std::chrono::milliseconds(renderRecovery.lastDelayMs());
@@ -3147,14 +3152,15 @@ struct Host {
             waitIn.activeExternalDrag = sysDragActive && lbuttonDown && settings.fileShelfEnabled.load(std::memory_order_relaxed);
 
             const auto waitPlan = host_idle::computeLoopWaitPlan(waitIn);
+            HANDLE waitTimerHandle = timer.get();
             if (waitPlan.armWaitableTimer) {
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::max<INT64>(1, waitPlan.timerDelayNs / 100);
-                if (!SetWaitableTimer(timer.value,&due,0,nullptr,nullptr,FALSE)) throw HRESULT_FROM_WIN32(GetLastError());
+                if (!SetWaitableTimer(waitTimerHandle,&due,0,nullptr,nullptr,FALSE)) throw HRESULT_FROM_WIN32(GetLastError());
             }
             if (MsgWaitForMultipleObjectsEx(
                     waitPlan.armWaitableTimer ? 1 : 0,
-                    waitPlan.armWaitableTimer ? &timer.value : nullptr,
+                    waitPlan.armWaitableTimer ? &waitTimerHandle : nullptr,
                     waitPlan.msgWaitTimeoutMs,
                     QS_ALLINPUT,
                     MWMO_INPUTAVAILABLE)==WAIT_FAILED)
@@ -3372,7 +3378,7 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
         host.dirty = true;
         if (down == Control::seek) {
             if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
+            SetEvent(host.settings.wake.get());
             return 0;
         }
         if (down != hit) return 0;
@@ -3664,7 +3670,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         host.dirty = true;
         if (down == Control::seek) {
             if (host.media) host.media->enqueue(down, *host.frame.live, host.frame.progress * host.frame.duration);
-            SetEvent(host.settings.wake.value);
+            SetEvent(host.settings.wake.get());
             return 0;
         }
         if (down != hit) return 0;
@@ -3740,10 +3746,9 @@ int run(bool standalone) noexcept {
     if (SUCCEEDED(init)) OleUninitialize();
     if (previous) SetThreadDpiAwarenessContext(previous);
     if (FAILED(error)) {
-        char line[128];
-        sprintf_s(line,"DotIsle POC failed: 0x%08lX\n",static_cast<unsigned long>(error));
-        OutputDebugStringA(line);
-        std::fputs(line,stderr);
+        const std::string line = std::format("DotIsle POC failed: 0x{:08X}\n", static_cast<unsigned long>(error));
+        OutputDebugStringA(line.c_str());
+        writeStderr(line);
         return 1;
     }
     return 0;

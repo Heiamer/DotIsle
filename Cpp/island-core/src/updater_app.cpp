@@ -2,7 +2,6 @@
 // 1:1 仿照老版 Rust update_card.rs + vello_overlay.rs 的顶置悬浮烟熏水晶卡片与纯白光学彗星进度条，
 // 负责在主程序退出后执行 SHA-256 校验、解压替换与自动重启新版 LyricIsland.exe。
 #include <windows.h>
-#include <bcrypt.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
@@ -27,8 +26,11 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include "d2d_layered_util.h"
+#include "sha256_util.h"
 #include "updater_core.h"
 #include "updater_security.h"
+#include "utf8_util.h"
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -64,28 +66,7 @@ struct AppCtx {
 };
 
 ComPtr<ID2D1PathGeometry> makeSquircle(ID2D1Factory* d2d, const D2D1_RECT_F& rect, float radius) {
-    const float w = std::max(1.f, rect.right - rect.left);
-    const float h = std::max(1.f, rect.bottom - rect.top);
-    const float r = std::clamp(radius, 0.f, std::min(w, h) * 0.5f);
-    const float extX = std::min(w * 0.5f, r * 1.28f);
-    const float extY = std::min(h * 0.5f, r * 1.28f);
-    const float cX = extX * 0.36f, cY = extY * 0.36f;
-    ComPtr<ID2D1PathGeometry> geo;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(d2d->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink))) return nullptr;
-    const float l = rect.left, t = rect.top, ri = rect.right, b = rect.bottom;
-    sink->BeginFigure(D2D1::Point2F(l + extX, t), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(D2D1::Point2F(ri - extX, t));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri - cX, t), D2D1::Point2F(ri, t + cY), D2D1::Point2F(ri, t + extY)));
-    sink->AddLine(D2D1::Point2F(ri, b - extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(ri, b - cY), D2D1::Point2F(ri - cX, b), D2D1::Point2F(ri - extX, b)));
-    sink->AddLine(D2D1::Point2F(l + extX, b));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l + cX, b), D2D1::Point2F(l, b - cY), D2D1::Point2F(l, b - extY)));
-    sink->AddLine(D2D1::Point2F(l, t + extY));
-    sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(l, t + cY), D2D1::Point2F(l + cX, t), D2D1::Point2F(l + extX, t)));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) return nullptr;
-    return geo;
+    return island::d2d_util::makeSquircle(d2d, rect, radius, 1.28f);
 }
 
 float cometTravel(float phase) {
@@ -96,63 +77,11 @@ float cometTravel(float phase) {
 }
 
 std::wstring sha256File(const fs::path& file) {
-    std::ifstream ifs(file, std::ios::binary);
-    if (!ifs) return {};
-    BCRYPT_ALG_HANDLE alg{};
-    BCRYPT_HASH_HANDLE hash{};
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0))) {
-        BCryptCloseAlgorithmProvider(alg, 0);
-        return {};
-    }
-    std::vector<unsigned char> buf(64 * 1024);
-    while (ifs) {
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        auto n = ifs.gcount();
-        if (n > 0) BCryptHashData(hash, buf.data(), static_cast<ULONG>(n), 0);
-    }
-    std::array<BYTE, 32> digest{};
-    bool ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0));
-    BCryptDestroyHash(hash);
-    BCryptCloseAlgorithmProvider(alg, 0);
-    if (!ok) return {};
-    std::wstring hex;
-    for (auto b : digest) hex += std::format(L"{:02x}", b);
-    return hex;
+    return island::crypto::sha256FileWideHex(file);
 }
 
 void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
-    if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
-    HDC screenDc = GetDC(nullptr);
-    if (!screenDc) return;
-    struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
-
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
-
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
-    }
+    island::d2d_util::presentLayered(hwnd, x, y, w, h, bgra);
 }
 
 void renderFrame(IWICImagingFactory* wic, ID2D1Factory* d2d, IDWriteFactory* dw, AppCtx& ctx, std::vector<uint8_t>& pixels) {
@@ -360,21 +289,11 @@ fs::path resolvePayloadRoot(const fs::path& extractedDir) {
 }
 
 std::string toUtf8(const std::wstring& text) {
-    if (text.empty()) return {};
-    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (length <= 0) return {};
-    std::string out(static_cast<size_t>(length), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length, nullptr, nullptr);
-    return out;
+    return island::utf8::wideToUtf8(text);
 }
 
 std::wstring fromUtf8(const std::string& text) {
-    if (text.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring out(static_cast<size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), length);
-    return out;
+    return island::utf8::utf8ToWide(text);
 }
 
 std::wstring lowerCopy(std::wstring text) {
@@ -417,9 +336,7 @@ public:
         if (!ofs) return;
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        wchar_t stamp[32]{};
-        swprintf_s(stamp, L"[%02u:%02u:%02u] ", st.wHour, st.wMinute, st.wSecond);
-        const std::string line = toUtf8(std::wstring(stamp) + text + L"\r\n");
+        const std::string line = toUtf8(std::format(L"[{:02}:{:02}:{:02}] {}\r\n", st.wHour, st.wMinute, st.wSecond, text));
         ofs.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
     fs::path path;
@@ -582,7 +499,7 @@ bool safeRelative(const fs::path& rel) {
     if (rel.empty() || rel.is_absolute()) return false;
     for (const auto& part : rel) {
         const std::wstring text = part.wstring();
-        if (text.empty() || text == L"." || text == L".." || text.find(L':') != std::wstring::npos) return false;
+        if (text.empty() || text == L"." || text == L".." || text.contains(L':')) return false;
     }
     return true;
 }
@@ -833,7 +750,7 @@ bool installFiles(const fs::path& srcRoot, const fs::path& targetDir, const fs::
 
 bool managedPath(const std::wstring& key) {
     const std::wstring lower = lowerCopy(key);
-    if (lower.empty() || lower.find(L"..") != std::wstring::npos || lower.find(L':') != std::wstring::npos) return false;
+    if (lower.empty() || lower.contains(L"..") || lower.contains(L':')) return false;
     const auto slash = lower.find(L'\\');
     if (slash == std::wstring::npos) {
         return lower.ends_with(L".exe") || lower.ends_with(L".dll") || lower == L"readme.md" || lower == L"license" ||

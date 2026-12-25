@@ -6,6 +6,7 @@
 #include "updater_security.h"
 #include <windows.h>
 #include <winhttp.h>
+#include "handles.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -21,18 +22,6 @@
 namespace island {
 
 inline constexpr int kMaxUpdaterRedirects = 8;
-
-struct UpdaterWinHttpHandle {
-    HINTERNET h = nullptr;
-    UpdaterWinHttpHandle() = default;
-    explicit UpdaterWinHttpHandle(HINTERNET handle) : h(handle) {}
-    ~UpdaterWinHttpHandle() {
-        if (h) WinHttpCloseHandle(h);
-    }
-    UpdaterWinHttpHandle(const UpdaterWinHttpHandle&) = delete;
-    UpdaterWinHttpHandle& operator=(const UpdaterWinHttpHandle&) = delete;
-    operator HINTERNET() const { return h; }
-};
 
 struct UpdaterWinHttpCloseOp {
     bool operator()(HINTERNET h) const noexcept {
@@ -139,13 +128,13 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
     }
 
     const DWORD accessType = allowLoopbackHttp ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    UpdaterWinHttpHandle session(
+    UniqueWinHttp session(
         WinHttpOpen(L"DotIsle-Updater/5.6.4", accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     if (!session) {
         err = L"无法初始化网络会话";
         return false;
     }
-    WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
+    WinHttpSetTimeouts(session.get(), 10000, 10000, 15000, 30000);
 
     std::wstring currentUrl = url;
     for (int hop = 0; hop <= kMaxUpdaterRedirects; ++hop) {
@@ -162,14 +151,14 @@ inline bool updaterHttpGetBytes(const std::wstring& url, std::string& body, size
             return false;
         }
 
-        UpdaterWinHttpHandle connect(WinHttpConnect(session, host.c_str(), port, 0));
+        UniqueWinHttp connect(WinHttpConnect(session.get(), host.c_str(), port, 0));
         if (!connect) {
             err = L"无法连接更新服务器";
             return false;
         }
 
         const DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
-        HINTERNET rawReq = WinHttpOpenRequest(connect, resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
+        HINTERNET rawReq = WinHttpOpenRequest(connect.get(), resolvedUrl ? L"HEAD" : L"GET", path.c_str(), nullptr,
                                               WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
         if (!rawReq) {
             err = L"无法创建网络请求";

@@ -106,7 +106,7 @@ inline std::wstring sanitizeSemverVersion(std::wstring_view tag) {
 inline bool hasSemverPrerelease(std::wstring_view version) {
     const size_t plus = version.find(L'+');
     const std::wstring_view coreAndPre = (plus == std::wstring_view::npos) ? version : version.substr(0, plus);
-    return coreAndPre.find(L'-') != std::wstring_view::npos;
+    return coreAndPre.contains(L'-');
 }
 
 struct ParsedSemver {
@@ -290,8 +290,8 @@ inline bool isAllowedUpdaterUrl(std::wstring_view url, bool allowLoopbackForTest
     if (authEnd <= authStart) return false;
 
     const std::wstring_view authority = url.substr(authStart, authEnd - authStart);
-    if (authority.find(L'@') != std::wstring_view::npos) return false;
-    if (authority.find(L'[') != std::wstring_view::npos || authority.find(L']') != std::wstring_view::npos) return false;
+    if (authority.contains(L'@')) return false;
+    if (authority.contains(L'[') || authority.contains(L']')) return false;
 
     std::wstring_view hostView = authority;
     const size_t colonPos = authority.find(L':');

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -224,9 +225,7 @@ inline std::string formatLrcStamp(uint64_t ms, char openCh, char closeCh) {
     const unsigned long long m = static_cast<unsigned long long>(ms / 60000ULL);
     const unsigned long long s = static_cast<unsigned long long>((ms % 60000ULL) / 1000ULL);
     const unsigned long long r = static_cast<unsigned long long>(ms % 1000ULL);
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%c%02llu:%02llu.%03llu%c", openCh, m, s, r, closeCh);
-    return buf;
+    return std::format("{}{:02d}:{:02d}.{:03d}{}", openCh, m, s, r, closeCh);
 }
 
 inline std::string parseAppleTtmlToLrc(std::string_view jsonBytes, double durationSeconds) {
@@ -239,7 +238,7 @@ inline std::string parseAppleTtmlToLrc(std::string_view jsonBytes, double durati
     jsonBytes = stripBomView(jsonBytes);
     if (jsonUnescapeField(jsonBytes, "status") != "success") return {};
     std::string ttml = jsonUnescapeField(jsonBytes, "ttml");
-    if (ttml.empty() || ttml.find("<tt") == std::string::npos) return {};
+    if (ttml.empty() || !ttml.contains("<tt")) return {};
     const auto bodyPos = ttml.find("<body");
     if (bodyPos == std::string::npos) return {};
     const auto bodyEnd = ttml.find('>', bodyPos);

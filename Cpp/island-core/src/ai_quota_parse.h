@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <limits>
 #include <optional>
 #include <string>
@@ -99,17 +100,13 @@ inline std::string jsonStr(const backup::JsonValue::Object& obj, std::string_vie
 inline std::string formatMoneyUtf8(double amount, std::string_view currency) {
     if (!std::isfinite(amount)) return {};
     const double clamped = std::clamp(amount, -kMaxQuotaMoney, kMaxQuotaMoney);
-    char buf[96]{};
     if (currency == "USD") {
-        std::snprintf(buf, sizeof(buf), "$%.2f", clamped);
-        return buf;
+        return std::format("${:.2f}", clamped);
     }
     if (currency == "CNY") {
-        std::snprintf(buf, sizeof(buf), "\xC2\xA5%.2f", clamped);
-        return buf;
+        return std::format("\xC2\xA5{:.2f}", clamped);
     }
-    std::snprintf(buf, sizeof(buf), "%.2f", clamped);
-    std::string out(buf);
+    std::string out = std::format("{:.2f}", clamped);
     if (!currency.empty() && currency.size() <= 12) {
         out.push_back(' ');
         out.append(currency);
@@ -118,9 +115,7 @@ inline std::string formatMoneyUtf8(double amount, std::string_view currency) {
 }
 
 inline std::string formatPercentLeftUtf8(double left) {
-    char buf[64]{};
-    std::snprintf(buf, sizeof(buf), "%.1f%%", std::clamp(left, 0.0, 100.0));
-    return buf;
+    return std::format("{:.1f}%", std::clamp(left, 0.0, 100.0));
 }
 
 } // namespace detail

@@ -9,6 +9,7 @@
 #include <future>
 #include <vector>
 #include "activity.h"
+#include "handles.h"
 #include "music.h"
 
 namespace island {
@@ -16,13 +17,6 @@ class Media;
 struct MediaPolicy;
 int run(bool standalone) noexcept;
 std::wstring environment(const wchar_t* key);
-struct Handle {
-    HANDLE value{};
-    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
-    Handle(const Handle&) = delete;
-    Handle& operator=(const Handle&) = delete;
-    explicit Handle(HANDLE handle) : value(handle) {}
-};
 
 struct Settings {
     static constexpr UINT changed = WM_APP+51;
@@ -54,7 +48,7 @@ struct Settings {
     };
     std::mutex queueLock;
     std::deque<Input> inputs;
-    Handle inputReady{nullptr};
+    UniqueHandle inputReady;
     std::atomic<std::shared_ptr<const Activity>> activity;
     std::atomic<std::shared_ptr<const Activity>> bottom;
     std::atomic<bool> bottomVisible{}, manual{};
@@ -64,7 +58,7 @@ struct Settings {
     std::atomic<std::shared_ptr<const Playback>> live;
     std::shared_ptr<Media> media;
     std::wstring name, data;
-    Handle mutex{nullptr}, wake{nullptr}, stop{nullptr};
+    UniqueHandle mutex, wake, stop;
     std::atomic<UINT64> frames{};
     std::atomic<float> compactTarget{250}, compactWidth{250};
     std::atomic<unsigned> generation{}, tier{};

@@ -49,8 +49,8 @@ static void checkHotkey() {
 
     Settings server;
     server.name = L"LyricIsland.Settings.test.dialog";
-    server.inputReady.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    server.wake.value = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    server.inputReady.reset(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+    server.wake.reset(CreateEventW(nullptr,FALSE,FALSE,nullptr));
     auto host = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     expect(host!=nullptr,"quick reminder host");
     Model model(server,host);
@@ -809,8 +809,8 @@ static void checkSettingsGuardAndMigration() {
     Settings server;
     server.name = L"LyricIsland.Settings.test.cpp.statec";
     server.data = dir.wstring();
-    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     expect(host != nullptr, "state c host window");
 
@@ -1034,8 +1034,8 @@ static void checkBackupResetAndClipboardSync() {
         Settings srcServer;
         srcServer.name = L"LyricIsland.Settings.test.cpp.backupsrc";
         srcServer.data = srcDir.wstring();
-        srcServer.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        srcServer.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        srcServer.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        srcServer.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
 
         Model srcModel(srcServer, host);
         Object expReq;
@@ -1083,8 +1083,8 @@ static void checkBackupResetAndClipboardSync() {
         Settings dstServer;
         dstServer.name = L"LyricIsland.Settings.test.cpp.backupdst";
         dstServer.data = dstDir.wstring();
-        dstServer.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        dstServer.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        dstServer.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        dstServer.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
 
         Model dstModel(dstServer, host);
         // Populate 6 stale in-memory clipboard entries (> imported ClipboardMaxItems=5)
@@ -1166,8 +1166,8 @@ static void checkIpcSnapshotCacheAndAsyncTelemetry() {
     {
         Settings server;
         server.name = L"LyricIsland.Settings.test.ipc_cache";
-        server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         Model model(server, host);
 
         Object s1;

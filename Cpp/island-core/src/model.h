@@ -47,7 +47,7 @@ private:
     Settings& server;
     HWND window;
     Path directory, center;
-    Handle child{nullptr};
+    UniqueHandle child;
     Focus focus;
     Statistics stats;
     Rules automation;

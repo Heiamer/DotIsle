@@ -9,6 +9,7 @@
 #include "netease_window.h"
 #include "sources.h"
 #include <winhttp.h>
+#include "format_log.h"
 #include "handles.h"
 #include <audiopolicy.h>
 #include <endpointvolume.h>
@@ -584,7 +585,7 @@ struct Backend {
         {
             std::wstring lowSrc = source;
             for (auto& ch : lowSrc) ch = static_cast<wchar_t>(std::towlower(ch));
-            if ((lowSrc.find(L"applemusic") != std::wstring::npos || lowSrc.find(L"appleinc") != std::wstring::npos) && album.empty()) {
+            if ((lowSrc.contains(L"applemusic") || lowSrc.contains(L"appleinc")) && album.empty()) {
                 auto dash = artist.find(L" \u2014 ");
                 if (dash != std::wstring::npos && dash > 0) {
                     album = artist.substr(dash + 3);
@@ -597,12 +598,12 @@ struct Backend {
         {
             std::wstring lowSrc = source;
             for (auto& ch : lowSrc) ch = static_cast<wchar_t>(std::towlower(ch));
-            bool isBrowser = lowSrc.find(L"chrome") != std::wstring::npos ||
-                             lowSrc.find(L"msedge") != std::wstring::npos ||
-                             lowSrc.find(L"firefox") != std::wstring::npos ||
-                             lowSrc.find(L"brave") != std::wstring::npos ||
-                             lowSrc.find(L"opera") != std::wstring::npos ||
-                             lowSrc.find(L"arc") != std::wstring::npos;
+            bool isBrowser = lowSrc.contains(L"chrome") ||
+                             lowSrc.contains(L"msedge") ||
+                             lowSrc.contains(L"firefox") ||
+                             lowSrc.contains(L"brave") ||
+                             lowSrc.contains(L"opera") ||
+                             lowSrc.contains(L"arc");
             if (isBrowser && sample.playing && !sample.title.empty() && title != sample.title) {
                 auto tl = active.GetTimelineProperties();
                 auto info = active.GetPlaybackInfo();
@@ -793,8 +794,8 @@ struct Backend {
 
         // QQ 音乐在 SMTC 会话存在时并行读取本地管道，补齐精确 qq:mid/qqid 与实时进度
         bool isQq = !sample.source.empty() && (
-            sample.source.find(L"QQMusic") != std::wstring::npos ||
-            sample.source.find(L"qqmusic") != std::wstring::npos);
+            sample.source.contains(L"QQMusic") ||
+            sample.source.contains(L"qqmusic"));
         bool usedQqTimeline = false;
         if (isQq && !testMode && pinned.empty()) {
             if (auto q = qq.poll(true, GetTickCount64())) {
@@ -810,10 +811,10 @@ struct Backend {
 
         // 网易云免参数原生只读时间轴（PE/RTTI + ReadProcessMemory）+ 后台窗口拖动，CDP 作为兜底
         bool isNetease = !sample.source.empty() && (
-            sample.source.find(L"cloudmusic") != std::wstring::npos ||
-            sample.source.find(L"CloudMusic") != std::wstring::npos ||
-            sample.source.find(L"Netease") != std::wstring::npos ||
-            sample.source.find(L"netease") != std::wstring::npos);
+            sample.source.contains(L"cloudmusic") ||
+            sample.source.contains(L"CloudMusic") ||
+            sample.source.contains(L"Netease") ||
+            sample.source.contains(L"netease"));
         bool usedNeteaseTimeline = false;
         if (isNetease && !testMode && pinned.empty()) {
             ULONGLONG tick = GetTickCount64();
@@ -1506,10 +1507,10 @@ struct Backend {
         case Control::seek: {
             if (seconds<0 || (sample.duration > 0 && seconds>sample.duration)) return false;
             bool isNetease = !sample.source.empty() && (
-                sample.source.find(L"cloudmusic") != std::wstring::npos ||
-                sample.source.find(L"CloudMusic") != std::wstring::npos ||
-                sample.source.find(L"Netease") != std::wstring::npos ||
-                sample.source.find(L"netease") != std::wstring::npos);
+                sample.source.contains(L"cloudmusic") ||
+                sample.source.contains(L"CloudMusic") ||
+                sample.source.contains(L"Netease") ||
+                sample.source.contains(L"netease"));
             if (isNetease && !testMode && pinned.empty()) {
                 if (!nativeTarget) {
                     auto players = NeteaseNative::findPlayers();
@@ -1688,8 +1689,8 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
                 if (backend.tracker.fallbackActive()) {
                     if (!backend.fallbackLogged) {
                         backend.fallbackLogged = true;
-                        std::fprintf(stderr,"GSMTC unavailable (0x%08lX), switching to desktop fallback\n",
-                                     static_cast<unsigned long>(error.code()));
+                        island::logStderr("GSMTC unavailable (0x{:08X}), switching to desktop fallback\n",
+                                          static_cast<unsigned long>(error.code()));
                     }
                     backend.sessionsListener.revoke();
                     backend.switchSession(nullptr);

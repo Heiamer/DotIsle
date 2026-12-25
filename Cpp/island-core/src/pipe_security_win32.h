@@ -10,6 +10,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "handles.h"
 #include <windows.h>
 #include <sddl.h>
 
@@ -20,29 +21,6 @@
 namespace island::pipe_security {
 
 namespace detail {
-
-struct ScopedHandle {
-    HANDLE value = nullptr;
-    ScopedHandle() = default;
-    explicit ScopedHandle(HANDLE h) noexcept : value(h) {}
-    ~ScopedHandle() {
-        if (value && value != INVALID_HANDLE_VALUE) {
-            CloseHandle(value);
-        }
-    }
-    ScopedHandle(const ScopedHandle&) = delete;
-    ScopedHandle& operator=(const ScopedHandle&) = delete;
-    ScopedHandle(ScopedHandle&& other) noexcept : value(other.value) { other.value = nullptr; }
-    ScopedHandle& operator=(ScopedHandle&& other) noexcept {
-        if (this != &other) {
-            if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
-            value = other.value;
-            other.value = nullptr;
-        }
-        return *this;
-    }
-    explicit operator bool() const noexcept { return value != nullptr && value != INVALID_HANDLE_VALUE; }
-};
 
 inline bool queryTokenUserBuffer(HANDLE token, std::vector<BYTE>& outBuf) {
     DWORD needed = 0;
@@ -93,9 +71,9 @@ inline std::optional<std::wstring> currentProcessUserSidString() {
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawToken)) {
         return std::nullopt;
     }
-    ScopedHandle token(rawToken);
+    island::UniqueHandle token(rawToken);
     std::vector<BYTE> userBuf;
-    if (!queryTokenUserBuffer(token.value, userBuf)) {
+    if (!queryTokenUserBuffer(token.get(), userBuf)) {
         return std::nullopt;
     }
     const auto* tu = reinterpret_cast<const TOKEN_USER*>(userBuf.data());
@@ -225,9 +203,9 @@ inline bool verifyConnectedPipeClient(HANDLE pipe, std::wstring* reasonOut = nul
         if (reasonOut) *reasonOut = L"无法打开服务端进程令牌";
         return false;
     }
-    detail::ScopedHandle selfToken(rawSelfToken);
+    island::UniqueHandle selfToken(rawSelfToken);
     std::vector<BYTE> selfUserBuf;
-    if (!detail::queryTokenUserBuffer(selfToken.value, selfUserBuf)) {
+    if (!detail::queryTokenUserBuffer(selfToken.get(), selfUserBuf)) {
         if (reasonOut) *reasonOut = L"无法读取服务端用户 SID";
         return false;
     }
@@ -242,17 +220,17 @@ inline bool verifyConnectedPipeClient(HANDLE pipe, std::wstring* reasonOut = nul
         if (reasonOut) *reasonOut = L"无法打开客户端进程查询身份";
         return false;
     }
-    detail::ScopedHandle clientProc(rawClientProc);
+    island::UniqueHandle clientProc(rawClientProc);
 
     HANDLE rawClientToken = nullptr;
-    if (!OpenProcessToken(clientProc.value, TOKEN_QUERY, &rawClientToken) || !rawClientToken) {
+    if (!OpenProcessToken(clientProc.get(), TOKEN_QUERY, &rawClientToken) || !rawClientToken) {
         if (reasonOut) *reasonOut = L"无法打开客户端进程令牌";
         return false;
     }
-    detail::ScopedHandle clientToken(rawClientToken);
+    island::UniqueHandle clientToken(rawClientToken);
 
     std::vector<BYTE> clientUserBuf;
-    if (!detail::queryTokenUserBuffer(clientToken.value, clientUserBuf)) {
+    if (!detail::queryTokenUserBuffer(clientToken.get(), clientUserBuf)) {
         if (reasonOut) *reasonOut = L"无法读取客户端用户 SID";
         return false;
     }
@@ -263,13 +241,13 @@ inline bool verifyConnectedPipeClient(HANDLE pipe, std::wstring* reasonOut = nul
     }
 
     uint32_t integrityRid = 0;
-    if (!detail::queryTokenIntegrityRid(clientToken.value, integrityRid)) {
+    if (!detail::queryTokenIntegrityRid(clientToken.get(), integrityRid)) {
         if (reasonOut) *reasonOut = L"无法读取客户端完整性级别";
         return false;
     }
 
     bool isAppContainer = true;
-    if (!detail::queryTokenIsAppContainer(clientToken.value, isAppContainer)) {
+    if (!detail::queryTokenIsAppContainer(clientToken.get(), isAppContainer)) {
         if (reasonOut) *reasonOut = L"无法读取客户端 AppContainer 状态";
         return false;
     }

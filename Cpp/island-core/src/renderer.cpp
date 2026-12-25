@@ -2,6 +2,7 @@
 #include "render_lifecycle.h"
 #include "wic_decode_guard.h"
 #include "quota_logos.h"
+#include "format_log.h"
 #include "handles.h"
 #include "sidedock.h"
 #include <initguid.h>
@@ -34,6 +35,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <numbers>
 
 namespace island {
@@ -1205,7 +1207,7 @@ struct Renderer::Resources {
         auto isNetease = [](std::wstring_view src) {
             std::wstring s(src);
             std::ranges::transform(s, s.begin(), towlower);
-            return s.find(L"netease") != std::wstring::npos || s.find(L"cloudmusic") != std::wstring::npos;
+            return s.contains(L"netease") || s.contains(L"cloudmusic");
         };
         auto draw = [&](const Button& button,float row,float ratio) {
             if (button.control==Control::translation && !frame.activity->translationButton) return;
@@ -1307,11 +1309,11 @@ struct Renderer::Resources {
         prepare(4,secondary,13.5f);
         prepare(5,frame.playing ? L"播放中" : L"已暂停",12);
         auto timestamp = [&](unsigned id,int seconds) {
-            wchar_t buffer[24]{};
-            if (seconds < 0) wcscpy_s(buffer, L"--:--");
-            else if (seconds>=3600) swprintf_s(buffer,L"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60);
-            else swprintf_s(buffer,L"%02d:%02d",seconds/60,seconds%60);
-            prepare(id,buffer,12);
+            std::wstring text;
+            if (seconds < 0) text = L"--:--";
+            else if (seconds>=3600) text = std::format(L"{}:{:02d}:{:02d}",seconds/3600,seconds/60%60,seconds%60);
+            else text = std::format(L"{:02d}:{:02d}",seconds/60,seconds%60);
+            prepare(id,text,12);
         };
         const bool hasDur = frame.duration > 0.0;
         timestamp(7,hasDur ? static_cast<int>(live && frame.pressed!=Control::seek ? live->position : frame.progress*frame.duration) : -1);
@@ -1422,13 +1424,13 @@ struct Renderer::Resources {
         std::vector<std::wstring> needles;
         if (!file.empty()) needles.push_back(file);
         if (!stem.empty() && stem != file) needles.push_back(stem);
-        if (low.find(L"netease") != std::wstring::npos || low.find(L"cloudmusic") != std::wstring::npos) {
+        if (low.contains(L"netease") || low.contains(L"cloudmusic")) {
             needles.push_back(L"cloudmusic.exe");
         }
-        if (low.find(L"qqmusic") != std::wstring::npos) needles.push_back(L"qqmusic.exe");
-        if (low.find(L"kugou") != std::wstring::npos) needles.push_back(L"kugou.exe");
-        if (low.find(L"kuwo") != std::wstring::npos) needles.push_back(L"kwmusic.exe");
-        if (low.find(L"spotify") != std::wstring::npos) needles.push_back(L"spotify.exe");
+        if (low.contains(L"qqmusic")) needles.push_back(L"qqmusic.exe");
+        if (low.contains(L"kugou")) needles.push_back(L"kugou.exe");
+        if (low.contains(L"kuwo")) needles.push_back(L"kwmusic.exe");
+        if (low.contains(L"spotify")) needles.push_back(L"spotify.exe");
 
         UniqueHandle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
         if (!snap) return {};
@@ -1441,7 +1443,7 @@ struct Renderer::Resources {
                 bool hit = false;
                 for (const auto& n : needles) {
                     if (n.empty()) continue;
-                    if (procFile == n || procStem == n || (n.size() >= 4 && procStem.find(n) != std::wstring::npos)) {
+                    if (procFile == n || procStem == n || (n.size() >= 4 && procStem.contains(n))) {
                         hit = true;
                         break;
                     }
@@ -1471,7 +1473,7 @@ struct Renderer::Resources {
         // 1. 优先通过 shell:AppsFolder\<AUMID> 提取 UWP / MSIX / 已注册应用的高清图标
         if (auto bmp = loadIconFromParsingName(L"shell:AppsFolder\\" + appId)) return bmp;
         // 2. 若 appId 本身是本地可执行文件路径，直接提取图标
-        if (appId.find(L'\\') != std::wstring::npos || appId.find(L'/') != std::wstring::npos) {
+        if (appId.contains(L'\\') || appId.contains(L'/')) {
             if (auto bmp = loadIconFromExePath(appId)) return bmp;
         }
         // 3. 桌面版 Win32 应用（如网易云 cloudmusic.exe、QQ 音乐等）：匹配当前运行进程的可执行文件路径提取图标
@@ -1635,15 +1637,15 @@ struct Renderer::Resources {
         const float cy = h * 0.5f;
         if (device || system) {
             const int batPct = parseBatteryPercent(card.value);
-            const bool isCharging = card.title.find(L"充电") != std::wstring::npos || card.detail.find(L"充电") != std::wstring::npos;
+            const bool isCharging = card.title.contains(L"充电") || card.detail.contains(L"充电");
             const unsigned tone = (batPct >= 0 && batPct <= 20 && !isCharging) ? icnRed :
                 (batPct >= 0 && isCharging) ? icnChargeGreen : (card.running ? icnGreen : icnSecondary);
             if (device && deviceIcon) {
                 drawIconTileBackdrop(10.f, cy - 16.f, 32.f, 10.f, card.running ? icnGreen : 0xffffffu, 1.f, card.running ? 0.16f : 0.10f);
                 dc->DrawBitmap(deviceIcon.Get(), RectF(14.f, cy - 12.f, 38.f, cy + 12.f), 1.f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
             } else {
-                const bool caps = card.title.find(L"大写") != std::wstring::npos;
-                const bool num = card.title.find(L"数字") != std::wstring::npos;
+                const bool caps = card.title.contains(L"大写");
+                const bool num = card.title.contains(L"数字");
                 ink->SetColor(ColorF(tone));
                 ink->SetOpacity(0.18f);
                 dc->FillEllipse(Ellipse(Point2F(22.f, cy), 12.f, 12.f), ink.Get());
@@ -1920,9 +1922,7 @@ struct Renderer::Resources {
 
     static std::wstring formatQuotaPct(float v) {
         if (v < 0.f) return L"—";
-        wchar_t buf[16]{};
-        std::swprintf(buf, ARRAYSIZE(buf), L"%.0f%%", v);
-        return buf;
+        return std::format(L"{:.0f}%", v);
     }
 
     void drawTimer(const Frame& frame, std::wstring_view value, size_t offset, float x, float y,
@@ -3199,9 +3199,9 @@ struct Renderer::Resources {
         // 判定三态：正在检索 / 纯音乐 / 未找到歌词
         std::wstring_view policy = cfg.notFound;
         bool isSearching = !live.ready;
-        bool isInstrumental = live.title.find(L"纯音乐") != std::wstring::npos ||
-            live.title.find(L"Instrumental") != std::wstring::npos ||
-            live.title.find(L"伴奏") != std::wstring::npos;
+        bool isInstrumental = live.title.contains(L"纯音乐") ||
+            live.title.contains(L"Instrumental") ||
+            live.title.contains(L"伴奏");
         if (isSearching) {
             if (cfg.hideSearchingHint) return live.title;
             policy = cfg.searching;
@@ -3351,9 +3351,9 @@ struct Renderer::Resources {
             return;
         }
         unsigned tint = 0x60a5fau;
-        if (sourceApp.find(L"cloudmusic") != std::wstring_view::npos || sourceApp.find(L"Netease") != std::wstring_view::npos) tint = 0xe11d48u;
-        else if (sourceApp.find(L"QQMusic") != std::wstring_view::npos || sourceApp.find(L"qqmusic") != std::wstring_view::npos) tint = 0x10b981u;
-        else if (sourceApp.find(L"Spotify") != std::wstring_view::npos || sourceApp.find(L"spotify") != std::wstring_view::npos) tint = 0x22c55eu;
+        if (sourceApp.contains(L"cloudmusic") || sourceApp.contains(L"Netease")) tint = 0xe11d48u;
+        else if (sourceApp.contains(L"QQMusic") || sourceApp.contains(L"qqmusic")) tint = 0x10b981u;
+        else if (sourceApp.contains(L"Spotify") || sourceApp.contains(L"spotify")) tint = 0x22c55eu;
         ink->SetColor(ColorF(tint));
         ink->SetOpacity(1.f);
         dc->FillEllipse(Ellipse(Point2F(cx, cy), r - 0.8f, r - 0.8f), ink.Get());
@@ -3555,10 +3555,8 @@ struct Renderer::Resources {
                 SYSTEMTIME st{};
                 GetLocalTime(&st);
                 if (frame.stripTiles.empty()) {
-                    wchar_t hmBuf[16]{};
-                    swprintf_s(hmBuf, L"%02u:%02u", st.wHour, st.wMinute);
-                    wchar_t mdBuf[16]{};
-                    swprintf_s(mdBuf, L"%02u/%02u", st.wMonth, st.wDay);
+                    const std::wstring hmBuf = std::format(L"{:02d}:{:02d}", st.wHour, st.wMinute);
+                    const std::wstring mdBuf = std::format(L"{:02d}/{:02d}", st.wMonth, st.wDay);
                     drawSideText(hmBuf, c.left + 1.f, c.top + 12.f, w - 2.f, 18.f, 11.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.96f);
                     drawSideText(mdBuf, c.left + 1.f, c.top + 30.f, w - 2.f, 14.f, 8.5f, DWRITE_FONT_WEIGHT_NORMAL, 0x94a3b8u, 0.85f);
                 }
@@ -3576,10 +3574,8 @@ struct Renderer::Resources {
                         std::wstring badge = L"+" + std::to_wstring(std::max(1, frame.stripOverflowCount));
                         drawSideText(badge, c.left + 1.f, ty, w - 2.f, th, 10.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0x94a3b8u, 0.90f);
                     } else if (tile.id == L"clock") {
-                        wchar_t hmBuf[16]{};
-                        swprintf_s(hmBuf, L"%02u:%02u", st.wHour, st.wMinute);
-                        wchar_t mdBuf[16]{};
-                        swprintf_s(mdBuf, L"%02u/%02u", st.wMonth, st.wDay);
+                        const std::wstring hmBuf = std::format(L"{:02d}:{:02d}", st.wHour, st.wMinute);
+                        const std::wstring mdBuf = std::format(L"{:02d}/{:02d}", st.wMonth, st.wDay);
                         drawSideText(hmBuf, c.left + 1.f, ty, w - 2.f, 17.f, 12.f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f);
                         drawSideText(mdBuf, c.left + 1.f, ty + 16.f, w - 2.f, 13.f, 8.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.56f);
                     } else if (tile.id == L"weather") {
@@ -3945,9 +3941,7 @@ struct Renderer::Resources {
             drawIdleSourceGlyph(card.idleState.activeSource, cc.x, cc.y, badgeSize * 0.44f, frame, light);
             SYSTEMTIME st{};
             GetLocalTime(&st);
-            wchar_t hm[16]{};
-            swprintf_s(hm, L"%02u:%02u", st.wHour, st.wMinute);
-            std::wstring fullTitle = std::wstring(hm) + L" · " + card.idleState.title;
+            std::wstring fullTitle = std::format(L"{:02d}:{:02d} · {}", st.wHour, st.wMinute, card.idleState.title);
             float tx = badgeX + badgeSize + 9.f;
             float tw = std::max(60.f, c.left + c.width - tx - 10.f);
             prepLabel(36, fullTitle, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tw);
@@ -3975,8 +3969,7 @@ struct Renderer::Resources {
             SYSTEMTIME st{};
             GetLocalTime(&st);
             constexpr const wchar_t* weeks[]{L"周日",L"周一",L"周二",L"周三",L"周四",L"周五",L"周六"};
-            wchar_t topBuf[64]{};
-            swprintf_s(topBuf, L"%02u:%02u · %u月%u日 %ls", st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
+            const std::wstring topBuf = std::format(L"{:02d}:{:02d} · {}月{}日 {}", st.wHour, st.wMinute, st.wMonth, st.wDay, weeks[st.wDayOfWeek % 7]);
             float tx = badgeX + badgeSize + 9.f;
             float tw = std::max(48.f, c.left + c.width - tx - 12.f);
             prepLabel(36, topBuf, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, tw);
@@ -4460,20 +4453,19 @@ struct Renderer::Resources {
                 std::wstring badge = L"+" + std::to_wstring(std::max(1, frame.stripOverflowCount));
                 drawFixedText(badge, tile.x, 0.f, tile.width, stripH, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, 0xffffffu, 0.90f);
             } else if (tile.id == L"clock") {
-                wchar_t buf[32]{};
                 if (!inl && card.persistent.idleClockFormat == persistent::ClockFormat::DateHm) {
-                    swprintf_s(buf, L"%02u:%02u", st.wHour, st.wMinute);
-                    drawFixedText(buf, tile.x, 3.5f, tile.width, 19.f, 13.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f);
-                    wchar_t dbuf[32]{};
-                    swprintf_s(dbuf, L"%u/%u %s", st.wMonth, st.wDay, kWeekdays[std::min<unsigned>(st.wDayOfWeek, 6)]);
+                    const std::wstring hm = std::format(L"{:02d}:{:02d}", st.wHour, st.wMinute);
+                    drawFixedText(hm, tile.x, 3.5f, tile.width, 19.f, 13.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f);
+                    const std::wstring dbuf = std::format(L"{}/{} {}", st.wMonth, st.wDay, kWeekdays[std::min<unsigned>(st.wDayOfWeek, 6)]);
                     drawFixedText(dbuf, tile.x, 22.f, tile.width, 15.f, 9.5f, DWRITE_FONT_WEIGHT_MEDIUM, 0xffffffu, 0.56f);
                 } else {
+                    std::wstring buf;
                     if (card.persistent.idleClockFormat == persistent::ClockFormat::Hm24) {
-                        swprintf_s(buf, L"%02u:%02u", st.wHour, st.wMinute);
+                        buf = std::format(L"{:02d}:{:02d}", st.wHour, st.wMinute);
                     } else if (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24) {
-                        swprintf_s(buf, L"%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+                        buf = std::format(L"{:02d}:{:02d}:{:02d}", st.wHour, st.wMinute, st.wSecond);
                     } else {
-                        swprintf_s(buf, L"%02u/%02u %02u:%02u", st.wMonth, st.wDay, st.wHour, st.wMinute);
+                        buf = std::format(L"{:02d}/{:02d} {:02d}:{:02d}", st.wMonth, st.wDay, st.wHour, st.wMinute);
                     }
                     drawFixedText(buf, tile.x, 0.f, tile.width, stripH, inl ? 12.5f : 13.5f, DWRITE_FONT_WEIGHT_BOLD, 0xffffffu, 0.98f);
                 }
@@ -5117,7 +5109,7 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float
         if (!ownsDevice || !retainedDevice || retainedDevice->warp) {
             throw;
         }
-        std::fprintf(stderr, "[DotIsle] Hardware renderer setup failed, falling back to WARP software device\n");
+        island::writeStderr("[DotIsle] Hardware renderer setup failed, falling back to WARP software device\n");
         std::fflush(stderr);
         resources.reset();
         retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);

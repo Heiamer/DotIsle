@@ -1,5 +1,6 @@
 #include "lyrics.h"
 #include "apple_ttml_parse.h"
+#include "utf8_util.h"
 #include <windows.h>
 #include <algorithm>
 #include <charconv>
@@ -37,10 +38,7 @@ std::optional<int> timestamp(std::string_view token) {
 }
 
 std::wstring text(std::string_view raw) {
-    std::wstring result(raw.size(),L'\0');
-    const auto length = static_cast<int>(raw.size());
-    result.resize(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,raw.data(),length,result.data(),length));
-    return result;
+    return utf8::utf8ToWideStrict(raw);
 }
 }
 
@@ -145,11 +143,7 @@ std::filesystem::path readKugouIniLyricPath(const std::filesystem::path& iniPath
         }
     } else {
         if (raw.starts_with("\xef\xbb\xbf")) raw.erase(0, 3);
-        int n = MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
-        if (n > 0) {
-            text.resize(n);
-            MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), text.data(), n);
-        }
+        text = utf8::utf8ToWide(raw);
     }
     size_t pos = 0;
     while (pos < text.size()) {
@@ -187,8 +181,8 @@ void Lyrics::loadPlayerCache(const std::wstring& artist, const std::wstring& tit
     const std::filesystem::path localAppData = envPath(L"LOCALAPPDATA");
     std::wstring lowSource = source;
     for (auto& c : lowSource) c = static_cast<wchar_t>(std::towlower(c));
-    const bool isApple = lowSource.find(L"applemusic") != std::wstring::npos || lowSource.find(L"appleinc") != std::wstring::npos;
-    const bool isKugou = lowSource.find(L"kugou") != std::wstring::npos;
+    const bool isApple = lowSource.contains(L"applemusic") || lowSource.contains(L"appleinc");
+    const bool isKugou = lowSource.contains(L"kugou");
 
     // 1. Apple Music 本地 TTML 缓存（对照原版 player_cache.rs）
     if ((isApple || source.empty()) && !localAppData.empty() && durationSeconds > 0.0) {

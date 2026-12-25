@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <memory>
 #include <cstdio>
+#include <format>
 #include <source_location>
 #include "music.h"
 #include "activity.h"
@@ -94,7 +95,8 @@ private:
 
 inline void check(HRESULT result, std::source_location location = std::source_location::current()) {
     if (FAILED(result)) {
-        std::fprintf(stderr,"%s:%u failed (0x%08lX)\n",location.file_name(),location.line(),static_cast<unsigned long>(result));
+        const std::string msg = std::format("{}:{} failed (0x{:08X})\n", location.file_name(), location.line(), static_cast<unsigned long>(result));
+        std::fwrite(msg.data(), 1, msg.size(), stderr);
         throw result;
     }
 }
