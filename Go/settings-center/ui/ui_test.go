@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"dotisle/settings/prefs"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -178,30 +179,30 @@ func TestFocusedFieldKeepsNextPress(t *testing.T) {
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	value := ""
 	clicks := 0
-	view := func(c *ui.Context) {
-		root := ui.Box(c).Fill()
+	view := func() {
+		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
 		root.Children(func() {
-			app.dialogField(c, &app.Palette, 40, 40, 300, "名称", &value, 60)
-			b := ui.Button(c, "save").Label("SAVE").Absolute().Left(40).Top(160).Size(120, 40)
+			app.dialogField(&app.Palette, 40, 40, 300, "名称", &value, 60)
+			b := ui.Button("save").Label("SAVE").Style(s.Position(s.Absolute), s.Left(40), s.Top(160), s.Width(120), s.Height(40))
 			b.OnClick(func() { clicks++ })
 		})
 	}
 	tt := ui.NewTester(view, 480, 320)
 	tt.Frame()
 	// Focus the field, as a press inside it does.
-	tt.ClickAt(40+14+136, 40+26+18)
+	tt.ClickAt(ui.Point{X: 40 + 14 + 136, Y: 40 + 26 + 18})
 	tt.Frame()
 	if active, _ := tt.TextInputActive(); !active {
 		t.Fatal("the press inside the field did not give it the focus")
 	}
 	// One press on the button, with the field still focused: it must count once.
-	tt.ClickAt(40+60, 160+20)
+	tt.ClickAt(ui.Point{X: 40 + 60, Y: 160 + 20})
 	tt.Frame()
 	if clicks != 1 {
 		t.Fatalf("press on the button after the field took the focus reached it %d times, want 1", clicks)
 	}
 	// A second press still counts: the first one must not have been left pending.
-	tt.ClickAt(40+60, 160+20)
+	tt.ClickAt(ui.Point{X: 40 + 60, Y: 160 + 20})
 	tt.Frame()
 	if clicks != 2 {
 		t.Fatalf("second press reached the button %d times in total, want 2", clicks)
@@ -214,16 +215,16 @@ func TestFocusedFieldKeepsNextPress(t *testing.T) {
 func TestHoverKeepsButtonFill(t *testing.T) {
 	app := newTestApp(t)
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
-	view := func(c *ui.Context) {
-		root := ui.Box(c).Fill().Background(Col(0xFFFFFF))
+	view := func() {
+		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(0xFFFFFF)))
 		root.Children(func() {
-			Button(c, &app.Palette, "pick", 40, 40, 140, 44, "选择图片", "", false, true, nil)
+			Button(&app.Palette, "pick", 40, 40, 140, 44, "选择图片", "", false, true, nil)
 		})
 	}
 	tt := ui.NewTester(view, 480, 320)
 	tt.Frame()
 	idle := tt.Image().RGBAAt(60, 62)
-	tt.Move(60, 62)
+	tt.MoveTo(ui.Point{X: 60, Y: 62})
 	tt.Frame()
 	hov := tt.Image().RGBAAt(60, 62)
 	dist := func(r, g, b uint8) int {
@@ -253,10 +254,10 @@ func TestLeafSliderKeyboardSmallRange(t *testing.T) {
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	committed := 5.0
 	var got []float64
-	view := func(c *ui.Context) {
-		root := ui.Box(c).Fill().Background(Col(0xFFFFFF))
+	view := func() {
+		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(0xFFFFFF)))
 		root.Children(func() {
-			leafSettingsSlider(c, &app.Palette, "History days", "TestHistoryDays", 40, 40, 300, 1, 30, committed, func(v float64) {
+			leafSettingsSlider(&app.Palette, "History days", "TestHistoryDays", 40, 40, 300, 1, 30, committed, func(v float64) {
 				got = append(got, v)
 				committed = v
 			})
@@ -264,7 +265,7 @@ func TestLeafSliderKeyboardSmallRange(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 480, 320)
 	tt.Frame()
-	tt.ClickAt(40+150, 40+14)
+	tt.ClickAt(ui.Point{X: 40 + 150, Y: 40 + 14})
 	tt.Frame()
 	for i := 0; i < 4; i++ {
 		tt.Key(0, ui.KeyRight)
@@ -281,26 +282,26 @@ func TestLeafSliderOutTrackDragCommitsOnce(t *testing.T) {
 	app := newTestApp(t)
 	app.Palette = BuildPalette(&app.Prefs, app.settings(), app.State)
 	var got []float64
-	view := func(c *ui.Context) {
-		root := ui.Box(c).Fill().Background(Col(0xFFFFFF))
+	view := func() {
+		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(Col(0xFFFFFF)))
 		root.Children(func() {
-			leafSettingsSlider(c, &app.Palette, "Opacity", "TestOutTrack", 40, 40, 300, 0, 100, 30, func(v float64) {
+			leafSettingsSlider(&app.Palette, "Opacity", "TestOutTrack", 40, 40, 300, 0, 100, 30, func(v float64) {
 				got = append(got, v)
 			})
 		})
 	}
 	tt := ui.NewTester(view, 480, 320)
 	tt.Frame()
-	tt.Press(40+100, 40+14)
+	tt.Press(ui.Point{X: 40 + 100, Y: 40 + 14}, 0)
 	tt.Frame()
-	tt.Move(40+200, 40+80)
+	tt.MoveTo(ui.Point{X: 40 + 200, Y: 40 + 80})
 	tt.Frame()
-	tt.Move(40+250, 40+90)
+	tt.MoveTo(ui.Point{X: 40 + 250, Y: 40 + 90})
 	tt.Frame()
 	if len(got) != 0 {
 		t.Fatalf("committed mid-gesture outside the track: %v", got)
 	}
-	tt.Release(40+250, 40+90)
+	tt.Release(ui.Point{X: 40 + 250, Y: 40 + 90})
 	tt.Frame()
 	if len(got) != 1 {
 		t.Fatalf("release committed %d times, want 1: %v", len(got), got)

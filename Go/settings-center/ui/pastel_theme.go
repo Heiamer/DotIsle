@@ -2,6 +2,7 @@ package ui
 
 import (
 	"dotisle/settings/themes"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"math"
 )
@@ -98,20 +99,22 @@ func centerColorSeedForApp(a *App, settings, state map[string]any, dark bool) ui
 	return custom
 }
 
-func (a *App) pastelSettings(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) pastelSettings(p *Palette, x, y, w float32) float32 {
 	on := a.leafBool("ControlCenterDynamicColorEnabled", false)
-	Panel(c, p, x, y, w, 88, p.Scheme.Container)
-	appearanceToggleRow(c, p, "ControlCenterDynamicColorEnabled", x, y, w, 88, "动态取色", "低饱和马卡龙色彩，随歌曲封面或系统配色变化", on, func() { a.pushNative("ControlCenterDynamicColorEnabled", !on) })
+	Panel(p, x, y, w, 88, p.Scheme.Container)
+	appearanceToggleRow(p, "ControlCenterDynamicColorEnabled", x, y, w, 88, "动态取色", "低饱和马卡龙色彩，随歌曲封面或系统配色变化", on, func() { a.pushNative("ControlCenterDynamicColorEnabled", !on) })
 	textY := y + (88-LineHeight(14)-4-LineHeight(12))/2
-	ui.Box(c).Absolute().Left(x + 102).Top(textY).Width(38).Height(LineHeight(14)).Radius(7).Background(Col(p.Scheme.SecondaryContainer)).IgnoreInput(true)
-	CenteredText(c, "Beta", x+102, textY, 38, LineHeight(14), 10, p.Scheme.OnSecondaryContainer, true).IgnoreInput(true)
+	// TODO(mygo 1.0): .Top(textY) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(Col(p.Scheme.SecondaryContainer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+102), style.Top(textY), style.Width(38), style.Height(LineHeight(14)), style.Radius(7), style.Background(Col(p.Scheme.SecondaryContainer))).IgnoreInput(true)
+	CenteredText("Beta", x+102, textY, 38, LineHeight(14), 10, p.Scheme.OnSecondaryContainer, true).IgnoreInput(true)
 	y += 108
 	if !on {
 		return y
 	}
-	y = leafChoices(c, p, x, y, w, "取色来源", [][2]string{{"歌曲封面", "Content"}, {"系统强调色", "System"}, {"自定义", "Custom"}}, a.leafString("ControlCenterColorSource", "Content"), func(source string) { a.pushNative("ControlCenterColorSource", source) })
+	y = leafChoices(p, x, y, w, "取色来源", [][2]string{{"歌曲封面", "Content"}, {"系统强调色", "System"}, {"自定义", "Custom"}}, a.leafString("ControlCenterColorSource", "Content"), func(source string) { a.pushNative("ControlCenterColorSource", source) })
 	if a.leafString("ControlCenterColorSource", "Content") == "Custom" {
-		y = leafChoices(c, p, x, y, w, "马卡龙色彩", [][2]string{{"淡蓝", "#9ABFE8"}, {"淡绿", "#A9D8C2"}, {"淡粉", "#E4B4CD"}}, a.leafString("ControlCenterCustomColor", "#9ABFE8"), func(color string) { a.pushNative("ControlCenterCustomColor", color) })
+		y = leafChoices(p, x, y, w, "马卡龙色彩", [][2]string{{"淡蓝", "#9ABFE8"}, {"淡绿", "#A9D8C2"}, {"淡粉", "#E4B4CD"}}, a.leafString("ControlCenterCustomColor", "#9ABFE8"), func(color string) { a.pushNative("ControlCenterCustomColor", color) })
 	}
 	return y
 }

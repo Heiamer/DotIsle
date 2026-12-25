@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -45,7 +46,7 @@ var quotaLogos = sync.OnceValue(func() map[string][2]*ui.Bitmap {
 	return logos
 })
 
-func quotaLogo(c *ui.Context, dark bool, x, y, size float32, provider string) {
+func quotaLogo(dark bool, x, y, size float32, provider string) {
 	pair, ok := quotaLogos()[strings.ToLower(strings.TrimSpace(provider))]
 	if !ok {
 		pair = quotaLogos()["custom"]
@@ -54,7 +55,8 @@ func quotaLogo(c *ui.Context, dark bool, x, y, size float32, provider string) {
 	if dark {
 		index = 1
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if icon := pair[index]; icon != nil {
-		ui.Image(c, icon).Absolute().Left(x).Top(y).Width(size).Height(size).Fit(ui.Contain).IgnoreInput(true)
+		ui.Image(icon).Fit(ui.Contain).Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(size), s.Height(size)).IgnoreInput(true)
 	}
 }

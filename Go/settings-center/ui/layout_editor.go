@@ -5,6 +5,7 @@ import (
 	"dotisle/settings/island"
 	"encoding/json"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"math"
 	"time"
@@ -42,6 +43,8 @@ type musicElement struct {
 	Resizable  bool   `json:"resizable"`
 	X, Y, W, H float64
 }
+
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type musicEditor struct {
 	BaseLayout      string
 	FontSize        float64
@@ -292,11 +295,11 @@ func (e *musicEditor) resetLayout(stylesOnly bool) {
 
 // The editor is a bounded workbench: the preview stays on screen while only
 // the inspector scrolls. No settings are appended below the preview.
-func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) musicLayoutEditor(p *Palette, x, y, w float32) float32 {
 	if a.musicEditor == nil {
 		draft, elements, height, err := decodeLayout(a.settings()["MusicCustomLayout"], a.leafString("MusicExpandedLayout", "Console"), a.leafFloat("FontSize", 14))
 		if err != nil {
-			Label(c, "布局编辑器加载失败："+err.Error(), x, y, 13, p.Scheme.Error, false, w)
+			Label("布局编辑器加载失败："+err.Error(), x, y, 13, p.Scheme.Error, false, w)
 			return y + 60
 		}
 		if !draft.Enabled {
@@ -318,30 +321,33 @@ func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 	e.BaseLayout, e.FontSize = a.leafString("MusicExpandedLayout", "Console"), a.leafFloat("FontSize", 14)
 	e.refresh()
 	a.requestLayoutPreview(e)
-	Label(c, "自定义布局", x, y+9, 13, s.OnSurface, true, 90)
-	Switch(c, p, "启用自定义布局", x+92, y+6, e.Draft.Enabled, func() {
+	Label("自定义布局", x, y+9, 13, s.OnSurface, true, 90)
+	Switch(p, "启用自定义布局", x+92, y+6, e.Draft.Enabled, func() {
 		e.edit(func(l *musicLayout) {
 			l.Enabled = !l.Enabled
 		}, false)
 	})
-	Button(c, p, "布局撤销", x+161, y, 62, 36, "撤销", "", true, len(e.Undo) > 0 && !e.Pending, func() { e.history(false) })
-	Button(c, p, "布局重做", x+231, y, 62, 36, "重做", "", true, len(e.Redo) > 0 && !e.Pending, func() { e.history(true) })
+	Button(p, "布局撤销", x+161, y, 62, 36, "撤销", "", true, len(e.Undo) > 0 && !e.Pending, func() { e.history(false) })
+	Button(p, "布局重做", x+231, y, 62, 36, "重做", "", true, len(e.Redo) > 0 && !e.Pending, func() { e.history(true) })
 	applyLabel := "应用到灵动岛"
 	if e.Applied && layoutJSON(e.Draft) == e.Baseline {
 		applyLabel = "已应用"
 	}
-	Button(c, p, "应用灵动岛布局", x+w-136, y, 136, 36, applyLabel, "check", false, a.Connected && !e.Pending && layoutJSON(e.Draft) != e.Baseline, a.applyMusicLayout)
+	Button(p, "应用灵动岛布局", x+w-136, y, 136, 36, applyLabel, "check", false, a.Connected && !e.Pending && layoutJSON(e.Draft) != e.Baseline, a.applyMusicLayout)
 	y += 52
 	panelH := max(float32(400), float32(clipH)-y-24)
 	previewW := min(float32(480), (w-16)*.46)
 	rightX, rightW := x+previewW+16, w-previewW-16
-	Panel(c, p, x, y, previewW, panelH, s.Container).Label("布局预览面板")
-	Label(c, "实时预览", x+20, y+18, 15, s.OnSurface, true, previewW-130)
+	Panel(p, x, y, previewW, panelH, s.Container).Label("布局预览面板")
+	Label("实时预览", x+20, y+18, 15, s.OnSurface, true, previewW-130)
 	if e.Preview != nil {
-		Label(c, fmt.Sprintf("%.0f × %.0f", e.Preview.Width, e.Preview.Height), x+previewW-108, y+20, 12, s.OnSurfaceVariant, false, 92)
+		Label(fmt.Sprintf("%.0f × %.0f", e.Preview.Width, e.Preview.Height), x+previewW-108, y+20, 12, s.OnSurfaceVariant, false, 92)
 	}
 	stageY, stageH := y+56, panelH-140
-	ui.Box(c).Absolute().Left(x + 16).Top(stageY).Width(previewW - 32).Height(stageH).Radius(16).Background(Col(s.High)).IgnoreInput(true).
+	// TODO(mygo 1.0): .Width(previewW - 32) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Height(stageH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(Col(s.High)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Left(x+16), style.Top(stageY), style.Width(previewW-32), style.Height(stageH), style.Radius(16), style.Background(Col(s.High))).IgnoreInput(true).
 		Draw(func(pc *ui.Painter, r ui.Rect) {
 			var grid ui.Path
 			for dx := float32(24); dx < r.W; dx += 24 {
@@ -354,27 +360,37 @@ func (a *App) musicLayoutEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 			}
 			pc.StrokePath(&grid, 1, AlphaCol(s.OnSurface, .035))
 		})
-	a.drawLayoutPreview(c, p, e, x, stageY, previewW, stageH)
-	Button(c, p, "布局还原已保存", x+16, y+panelH-48, (previewW-40)/2, 32, "还原已保存", "", true, !e.Pending && layoutJSON(e.Draft) != e.Baseline, e.restoreSaved)
-	Button(c, p, "布局恢复默认", x+24+(previewW-40)/2, y+panelH-48, (previewW-40)/2, 32, "恢复默认布局", "", true, !e.Pending, func() {
+	a.drawLayoutPreview(p, e, x, stageY, previewW, stageH)
+	Button(p, "布局还原已保存", x+16, y+panelH-48, (previewW-40)/2, 32, "还原已保存", "", true, !e.Pending && layoutJSON(e.Draft) != e.Baseline, e.restoreSaved)
+	Button(p, "布局恢复默认", x+24+(previewW-40)/2, y+panelH-48, (previewW-40)/2, 32, "恢复默认布局", "", true, !e.Pending, func() {
 		e.resetLayout(false)
 	})
-	Panel(c, p, rightX, y, rightW, panelH, s.Container).Label("布局调整面板")
-	Segmented(c, p, rightX+16, y+14, rightW-32, []string{"元素", "布局", "模块", "按钮", "样式"}, e.Tab, func(tab int) { e.Tab = tab; e.Scroll = ui.ScrollState{} })
+	Panel(p, rightX, y, rightW, panelH, s.Container).Label("布局调整面板")
+	Segmented(p, rightX+16, y+14, rightW-32, []string{"元素", "布局", "模块", "按钮", "样式"}, e.Tab, func(tab int) {
+		e.Tab = tab
+		// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+		e.Scroll = ui.ScrollState{}
+	})
 	if e.Error != "" {
-		Label(c, e.Error, rightX+20, y+58, 12, s.Error, false, rightW-40)
+		Label(e.Error, rightX+20, y+58, 12, s.Error, false, rightW-40)
 	}
 	inset := float32(64)
 	if e.Error != "" {
 		inset = 88
 	}
-	ui.Scroll(c).Key("layout-inspector-" + itoa(e.Tab)).Absolute().Left(rightX + 16).Top(y + inset).Width(rightW - 32).Height(panelH - inset - 16).
+	// TODO(mygo 1.0): .Left(rightX + 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Width(rightW - 32) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Height(panelH - inset - 16) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.ScrollView().Key("layout-inspector-"+itoa(e.Tab)).Style(style.Position(style.Absolute), style.Left(rightX+16), style.Top(y+inset), style.Width(rightW-32), style.Height(panelH-inset-16)).
 		Scrollbars(false).TrackScroll(&e.Scroll).Label("布局选项").Children(func() {
-		ui.Box(c).Width(rightW - 32).Height(max(e.InspectorHeight, panelH-inset-16)).Children(func() {
-			nextH := a.layoutInspector(c, p, 0, 0, rightW-32) + 8
+		// TODO(mygo 1.0): .Width(rightW - 32) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Height(max(e.InspectorHeight, panelH-inset-16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Width(rightW-32), style.Height(max(e.InspectorHeight, panelH-inset-16))).Children(func() {
+			nextH := a.layoutInspector(p, 0, 0, rightW-32) + 8
 			if nextH != e.InspectorHeight {
 				e.InspectorHeight = nextH
-				c.AnimationFrame()
+				// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
+				a.requestAnimFrame()
 			}
 		})
 	})
@@ -388,11 +404,12 @@ type editorSliderState struct {
 	Last        float64
 	Committed   float64
 	Initialized bool
+	sig         *ui.Signal[float64]
 }
 
 // Stream the draft during the captured gesture but record one undo entry at
 // release. The shared settings slider intentionally commits only on release.
-func (e *musicEditor) slider(c *ui.Context, p *Palette, label string, x, y, w float32, value, lo, hi float64, set func(float64)) {
+func (e *musicEditor) slider(p *Palette, label string, x, y, w float32, value, lo, hi float64, set func(float64)) {
 	if e.Sliders == nil {
 		e.Sliders = map[string]*editorSliderState{}
 	}
@@ -405,39 +422,62 @@ func (e *musicEditor) slider(c *ui.Context, p *Palette, label string, x, y, w fl
 		st.Value = value
 	}
 	st.Committed = value
-	knob := ui.SliderBase(c, &st.Value, lo, hi).Absolute().Left(x).Top(y + 24).Width(w).Height(28).Label("布局" + label).
+	if st.sig == nil {
+		st.sig = ui.NewSignal(st.Value)
+	} else if st.sig.Peek() != st.Value {
+		st.sig.Set(st.Value)
+	}
+	knob := ui.SliderBase(st.sig, lo, hi).Style(style.Position(style.Absolute), style.Left(x), style.Top(y+24), style.Width(w), style.Height(28)).Label("布局" + label).
 		Disabled(e.Pending).DimDisabled(false).FocusRing(false)
-	button, down := knob.PressedButton()
-	held := down && button == 0 && !e.Pending
-	if held && !st.Held {
-		st.Before = layoutJSON(e.Draft)
-	}
-	if held && st.Value != value {
-		set(st.Value)
-		e.Draft.Enabled = true
-		e.Applied = false
-		e.refresh()
-	}
-	if !held && st.Held {
-		if st.Value != value {
-			set(st.Value)
+	knob.OnPointer(func(ev ui.PointerEvent) {
+		if e.Pending || ev.Button != 0 {
+			return
+		}
+		switch ev.Kind {
+		case ui.PointerPress:
+			if !st.Held {
+				st.Before = layoutJSON(e.Draft)
+				st.Held = true
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if st.Held {
+				st.Held = false
+				v := st.sig.Peek()
+				st.Value = v
+				if v != value {
+					set(v)
+					e.Draft.Enabled = true
+					e.Applied = false
+				}
+				e.refresh()
+				if layoutJSON(e.Draft) != st.Before {
+					e.record(st.Before)
+				}
+			}
+		}
+	})
+	knob.OnChange(func() {
+		if e.Pending {
+			return
+		}
+		v := st.sig.Peek()
+		st.Value = v
+		if st.Held {
+			set(v)
 			e.Draft.Enabled = true
 			e.Applied = false
+			e.refresh()
+		} else {
+			e.change(func(l *musicLayout) { set(v) })
 		}
-		e.refresh()
-		if layoutJSON(e.Draft) != st.Before {
-			e.record(st.Before)
-		}
-	} else if !held && st.Initialized && st.Value != value && knob.Focused() && !e.Pending {
-		e.change(func(l *musicLayout) { set(st.Value) })
-	}
-	st.Held, st.Last, st.Initialized = held, st.Value, true
-	Label(c, label, x, y, 12, p.Scheme.OnSurface, true, w-90)
-	Label(c, fmt.Sprintf("%.0f px", st.Value), x+w-78, y, 12, p.Scheme.OnSurfaceVariant, false, 78)
-	knob.Children(func() { sliderVisual(c, p, w, 28, (st.Value-lo)/(hi-lo), !e.Pending, held) })
+	})
+	st.Last, st.Initialized = st.Value, true
+	Label(label, x, y, 12, p.Scheme.OnSurface, true, w-90)
+	Label(fmt.Sprintf("%.0f px", st.Value), x+w-78, y, 12, p.Scheme.OnSurfaceVariant, false, 78)
+	knob.Children(func() { sliderVisual(p, w, 28, (st.Value-lo)/(hi-lo), !e.Pending, st.Held) })
 }
 
-func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float32 {
+func (a *App) layoutInspector(p *Palette, x, y, w float32) float32 {
 	e, s := a.musicEditor, &p.Scheme
 	names := map[string]string{"header": "封面与歌曲信息", "lyrics": "当前歌词", "translation": "翻译与下一句", "status": "播放状态", "progress": "播放进度", "controls": "播放控制"}
 	controlNames := map[int]string{9: "喜欢", 16: "音量", 3: "上一首", 4: "播放 / 暂停", 5: "下一首", 6: "翻译", 7: "设置"}
@@ -452,31 +492,31 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			}
 		}
 		if selected.ID < 0 {
-			Label(c, "点击左侧预览选择元素", x+4, y, 12, s.OnSurfaceVariant, false, w-8)
+			Label("点击左侧预览选择元素", x+4, y, 12, s.OnSurfaceVariant, false, w-8)
 			return y + 36
 		}
-		Label(c, selected.Label, x+4, y, 15, s.OnSurface, true, w-8)
+		Label(selected.Label, x+4, y, 15, s.OnSurface, true, w-8)
 		y += 36
-		e.slider(c, p, "横向", x+4, y, w-8, selected.X, 12, 388, func(v float64) { e.place(selected.ID, v, selected.Y, nil) })
+		e.slider(p, "横向", x+4, y, w-8, selected.X, 12, 388, func(v float64) { e.place(selected.ID, v, selected.Y, nil) })
 		y += 68
-		e.slider(c, p, "纵向", x+4, y, w-8, selected.Y, 12, e.maxElementY(selected.ID), func(v float64) { e.place(selected.ID, selected.X, v, nil) })
+		e.slider(p, "纵向", x+4, y, w-8, selected.Y, 12, e.maxElementY(selected.ID), func(v float64) { e.place(selected.ID, selected.X, v, nil) })
 		y += 68
 		if selected.Resizable {
-			e.slider(c, p, "宽度", x+4, y, w-8, selected.W, 24, 376, func(v float64) { e.place(selected.ID, selected.X, selected.Y, &v) })
+			e.slider(p, "宽度", x+4, y, w-8, selected.W, 24, 376, func(v float64) { e.place(selected.ID, selected.X, selected.Y, &v) })
 			y += 68
 		}
 		y += 16
-		Label(c, "选择元素", x+4, y+6, 13, s.OnSurface, true, w-8)
+		Label("选择元素", x+4, y+6, 13, s.OnSurface, true, w-8)
 		y += 34
 		cw := (w - 8) / 2
 		for i, element := range elements {
 			id := element.ID
-			Chip(c, p, "选择布局元素"+element.Label, x+float32(i%2)*(cw+8), y+float32(i/2)*36, cw, 30, element.Label, e.Selected == id, func() { e.Selected = id })
+			Chip(p, "选择布局元素"+element.Label, x+float32(i%2)*(cw+8), y+float32(i/2)*36, cw, 30, element.Label, e.Selected == id, func() { e.Selected = id })
 		}
 		y += float32((len(elements)+1)/2)*36 + 18
 
 	case 1:
-		y = leafChoices(c, p, x, y, w, "内容对齐", [][2]string{{"靠左", "0"}, {"居中", "1"}, {"靠右", "2"}}, itoa(e.Draft.Alignment), func(v string) { e.change(func(l *musicLayout) { l.Alignment = intValue(v) }) })
+		y = leafChoices(p, x, y, w, "内容对齐", [][2]string{{"靠左", "0"}, {"居中", "1"}, {"靠右", "2"}}, itoa(e.Draft.Alignment), func(v string) { e.change(func(l *musicLayout) { l.Alignment = intValue(v) }) })
 		for _, row := range []struct {
 			name          string
 			value, lo, hi float64
@@ -486,24 +526,24 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			{"封面尺寸", e.Draft.CoverSize, 40, 80, func(v float64) { e.Draft.CoverSize = math.Round(v) }},
 		} {
 			r := row
-			e.slider(c, p, r.name, x+4, y, w-8, r.value, r.lo, r.hi, r.set)
+			e.slider(p, r.name, x+4, y, w-8, r.value, r.lo, r.hi, r.set)
 			y += 72
 		}
-		ToggleRow(c, p, "布局显示封面", x, y, w, "显示专辑封面", "", e.Draft.ShowCover, func() { e.change(func(l *musicLayout) { l.ShowCover = !l.ShowCover }) })
+		ToggleRow(p, "布局显示封面", x, y, w, "显示专辑封面", "", e.Draft.ShowCover, func() { e.change(func(l *musicLayout) { l.ShowCover = !l.ShowCover }) })
 		y += 76
 	case 2:
-		Label(c, "拖动预览调整位置；箭头调整模块顺序。", x+4, y+4, 12, s.OnSurfaceVariant, false, w-8)
+		Label("拖动预览调整位置；箭头调整模块顺序。", x+4, y+4, 12, s.OnSurfaceVariant, false, w-8)
 		y += 36
 		for i, slot := range e.Draft.Modules {
 			index := i
 			required := slot.Kind == "header" || slot.Kind == "controls"
-			Label(c, names[slot.Kind], x+4, y+14, 13, s.OnSurface, true, w-148)
+			Label(names[slot.Kind], x+4, y+14, 13, s.OnSurface, true, w-148)
 			if !required {
-				Switch(c, p, "布局模块"+slot.Kind, x+w-138, y+12, slot.Visible, func() { e.change(func(l *musicLayout) { l.Modules[index].Visible = !l.Modules[index].Visible }) })
+				Switch(p, "布局模块"+slot.Kind, x+w-138, y+12, slot.Visible, func() { e.change(func(l *musicLayout) { l.Modules[index].Visible = !l.Modules[index].Visible }) })
 			}
 			for j, d := range []int{-1, 1} {
 				delta := d
-				Button(c, p, "布局移动"+slot.Kind+itoa(d), x+w-88+float32(j)*46, y+5, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Modules), func() {
+				Button(p, "布局移动"+slot.Kind+itoa(d), x+w-88+float32(j)*46, y+5, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Modules), func() {
 					e.change(func(l *musicLayout) {
 						l.Modules[index], l.Modules[index+delta] = l.Modules[index+delta], l.Modules[index]
 					})
@@ -512,17 +552,17 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			y += 52
 		}
 	case 3:
-		Label(c, "播放按钮排列", x+4, y+4, 14, s.OnSurface, true, w-8)
+		Label("播放按钮排列", x+4, y+4, 14, s.OnSurface, true, w-8)
 		y += 38
 		for i, id := range e.Draft.Controls {
 			index, control := i, id
-			Label(c, controlNames[id], x+4, y+10, 13, s.OnSurface, true, w-156)
-			Button(c, p, "移除布局按钮"+itoa(id), x+w-148, y, 52, 34, "移除", "", true, !e.Pending && id != 4, func() {
+			Label(controlNames[id], x+4, y+10, 13, s.OnSurface, true, w-156)
+			Button(p, "移除布局按钮"+itoa(id), x+w-148, y, 52, 34, "移除", "", true, !e.Pending && id != 4, func() {
 				e.change(func(l *musicLayout) { l.Controls = append(l.Controls[:index], l.Controls[index+1:]...) })
 			})
 			for j, d := range []int{-1, 1} {
 				delta := d
-				Button(c, p, "移动布局按钮"+itoa(control)+itoa(d), x+w-88+float32(j)*46, y, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Controls), func() {
+				Button(p, "移动布局按钮"+itoa(control)+itoa(d), x+w-88+float32(j)*46, y, 40, 34, []string{"↑", "↓"}[j], "", true, !e.Pending && i+d >= 0 && i+d < len(e.Draft.Controls), func() {
 					e.change(func(l *musicLayout) {
 						l.Controls[index], l.Controls[index+delta] = l.Controls[index+delta], l.Controls[index]
 					})
@@ -540,14 +580,14 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			}
 			if !present {
 				control := id
-				Button(c, p, "添加布局按钮"+itoa(id), x, y, w, 34, "添加"+controlNames[id], "add", true, !e.Pending, func() { e.change(func(l *musicLayout) { l.Controls = append(l.Controls, control) }) })
+				Button(p, "添加布局按钮"+itoa(id), x, y, w, 34, "添加"+controlNames[id], "add", true, !e.Pending, func() { e.change(func(l *musicLayout) { l.Controls = append(l.Controls, control) }) })
 				y += 42
 			}
 		}
 	case 4:
-		Label(c, "播放按钮主题", x+4, y+8, 14, s.OnSurface, true, w-126)
-		Button(c, p, "恢复默认样式", x+w-116, y, 116, 32, "恢复默认样式", "", true, !e.Pending, func() { e.resetLayout(true) })
-		y = transportCards(c, p, x, y+44, w, e.Draft.TransportTheme, func(value string) {
+		Label("播放按钮主题", x+4, y+8, 14, s.OnSurface, true, w-126)
+		Button(p, "恢复默认样式", x+w-116, y, 116, 32, "恢复默认样式", "", true, !e.Pending, func() { e.resetLayout(true) })
+		y = transportCards(p, x, y+44, w, e.Draft.TransportTheme, func(value string) {
 			e.change(func(layout *musicLayout) { layout.TransportTheme = value })
 		})
 		thumb := e.Draft.ThumbStyle
@@ -563,18 +603,18 @@ func (a *App) layoutInspector(c *ui.Context, p *Palette, x, y, w float32) float3
 			{"滑块样式", thumb, layoutThumbs, (*musicLayout).selectThumb},
 		} {
 			r := row
-			Label(c, r.name, x+4, y+4, 14, s.OnSurface, true, w-8)
+			Label(r.name, x+4, y+4, 14, s.OnSurface, true, w-8)
 			y += 36
 			columns := min(4, max(2, int((w+8)/84)))
 			cw := (w+8)/float32(columns) - 8
 			for i, opt := range r.options {
 				v := opt[1]
-				Chip(c, p, "布局样式"+r.name+v, x+float32(i%columns)*(cw+8), y+float32(i/columns)*46, cw, 38, opt[0], r.value == v, func() { e.change(func(l *musicLayout) { r.set(l, v) }) })
+				Chip(p, "布局样式"+r.name+v, x+float32(i%columns)*(cw+8), y+float32(i/columns)*46, cw, 38, opt[0], r.value == v, func() { e.change(func(l *musicLayout) { r.set(l, v) }) })
 			}
 			y += float32((len(r.options)+columns-1)/columns)*46 + 16
 		}
 		if e.Draft.ThumbEnabled {
-			ToggleRow(c, p, "布局滑块自转", x, y, w, "滑块自转", "随播放缓慢旋转。", e.Draft.ThumbSpin, func() { e.change(func(l *musicLayout) { l.ThumbSpin = !l.ThumbSpin }) })
+			ToggleRow(p, "布局滑块自转", x, y, w, "滑块自转", "随播放缓慢旋转。", e.Draft.ThumbSpin, func() { e.change(func(l *musicLayout) { l.ThumbSpin = !l.ThumbSpin }) })
 			y += 76
 		}
 	}

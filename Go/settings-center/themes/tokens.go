@@ -352,4 +352,3 @@ func (p Palette60) StatusTone(tone StatusTone60) ToneColors60 {
 		Border:     border,
 	}
 }
-

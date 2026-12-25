@@ -61,12 +61,12 @@ func TestOverviewSeekbar60CommitsOneBoundedSeek(t *testing.T) {
 	}
 	y := r.Y + r.H/2
 
-	tt.Press(r.X+r.W*.25, y)
+	tt.Press(ui.Point{X: r.X + r.W*.25, Y: y}, 0)
 	tt.Frame()
 	if len(*seeks) != 0 {
 		t.Fatalf("seek committed during the press: %v", *seeks)
 	}
-	tt.Release(r.X+r.W*.25, y)
+	tt.Release(ui.Point{X: r.X + r.W*.25, Y: y})
 	tt.Frame()
 	tt.Frame()
 	if len(*seeks) != 1 {
@@ -77,14 +77,14 @@ func TestOverviewSeekbar60CommitsOneBoundedSeek(t *testing.T) {
 	}
 
 	*seeks = (*seeks)[:0]
-	tt.Press(r.X+r.W*.2, y)
+	tt.Press(ui.Point{X: r.X + r.W*.2, Y: y}, 0)
 	tt.Frame()
-	tt.Move(r.X+r.W*.7, y)
+	tt.MoveTo(ui.Point{X: r.X + r.W*.7, Y: y})
 	tt.Frame()
 	if len(*seeks) != 0 {
 		t.Fatalf("drag committed before release: %v", *seeks)
 	}
-	tt.Release(r.X+r.W*.7, y)
+	tt.Release(ui.Point{X: r.X + r.W*.7, Y: y})
 	tt.Frame()
 	tt.Frame()
 	if len(*seeks) != 1 {
@@ -131,9 +131,9 @@ func TestOverviewMusic60UnsupportedControlsAreInert(t *testing.T) {
 				t.Fatal("missing disabled seek control label")
 			}
 			y := r.Y + r.H/2
-			tt.Press(r.X+r.W*.6, y)
+			tt.Press(ui.Point{X: r.X + r.W*.6, Y: y}, 0)
 			tt.Frame()
-			tt.Release(r.X+r.W*.6, y)
+			tt.Release(ui.Point{X: r.X + r.W*.6, Y: y})
 			tt.Frame()
 			if commands != 0 {
 				t.Fatalf("disabled seek sent %d media commands", commands)
@@ -144,7 +144,7 @@ func TestOverviewMusic60UnsupportedControlsAreInert(t *testing.T) {
 					if !ok {
 						t.Fatalf("missing disabled control %q", label)
 					}
-					tt.ClickAt(ct.X+ct.W/2, ct.Y+ct.H/2)
+					tt.ClickAt(ui.Point{X: ct.X + ct.W/2, Y: ct.Y + ct.H/2})
 					tt.Frame()
 				}
 				if commands != 0 {
@@ -205,7 +205,7 @@ func TestOverviewMusic60MediaButtonsRouteAndHeartDoesNot(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing media control %q", label)
 		}
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Frame()
 	}
 	if got := strings.Join(actions, ","); got != "previous,toggle,next" {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dotisle/settings/island"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -117,7 +118,7 @@ func (a *App) confirmWechatWarning(w *wechatWarning) {
 	})
 }
 
-func (a *App) wechatWarningView(c *ui.Context, width, height float32) {
+func (a *App) wechatWarningView(width, height float32) {
 	w, p := a.wechatWarning, &a.Palette
 	if w.armed && w.deadline.IsZero() {
 		// Count from the first dialog frame after the native timer has been armed.
@@ -127,16 +128,20 @@ func (a *App) wechatWarningView(c *ui.Context, width, height float32) {
 	s := &p.Scheme
 	dw, dh := min(width-48, float32(552)), min(height-48, float32(304))
 	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(AlphaCol(0, .36))
-		panel.Width(dw).Height(dh).Label("微信提醒风险提示")
+	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	dialogBaseCompat(&open, a.requestRebuild, func(backdrop, panel ui.Element) {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		backdrop.Style(style.Background(AlphaCol(0, .36)))
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
+		panel.Style(style.Width(dw)).Style(style.Height(dh)).Label("微信提醒风险提示")
 		setupDialogStyle(&panel, p)
 		panel.Children(func() {
-			Label(c, "微信提醒风控风险提示", 28, 24, 22, s.OnSurface, true, dw-56)
-			Label(c, "开启微信消息提醒或正文读取可能触发账号风控、限制或封号风险。", 28, 74, 14, s.OnSurface, true, dw-56)
-			Label(c, "此功能默认关闭，不注入进程、不读取微信数据库，请自行评估风险。", 28, 104, 14, s.OnSurfaceVariant, false, dw-56)
-			Label(c, "微信 4.0 最小化到托盘时仅支持闪烁提醒；保持窗口非最小化可识别正文。", 28, 134, 14, s.OnSurfaceVariant, false, dw-56)
-			Label(c, "请仔细阅读以上提示，等待倒计时结束后再确认开启。", 28, 164, 14, s.OnSurfaceVariant, false, dw-56)
+			Label("微信提醒风控风险提示", 28, 24, 22, s.OnSurface, true, dw-56)
+			Label("开启微信消息提醒或正文读取可能触发账号风控、限制或封号风险。", 28, 74, 14, s.OnSurface, true, dw-56)
+			Label("此功能默认关闭，不注入进程、不读取微信数据库，请自行评估风险。", 28, 104, 14, s.OnSurfaceVariant, false, dw-56)
+			Label("微信 4.0 最小化到托盘时仅支持闪烁提醒；保持窗口非最小化可识别正文。", 28, 134, 14, s.OnSurfaceVariant, false, dw-56)
+			Label("请仔细阅读以上提示，等待倒计时结束后再确认开启。", 28, 164, 14, s.OnSurfaceVariant, false, dw-56)
 			left := w.remaining(time.Now())
 			label := "确认并启用"
 			if left != 0 {
@@ -144,8 +149,8 @@ func (a *App) wechatWarningView(c *ui.Context, width, height float32) {
 			} else if w.saving {
 				label = "正在启用…"
 			}
-			Button(c, p, "取消启用微信提醒", dw-265, dh-66, 96, 40, "取消", "", true, !w.saving, a.cancelWechatWarning)
-			Button(c, p, "确认并启用微信提醒", dw-155, dh-66, 127, 40, label, "", false, left == 0 && !w.saving && a.Connected, func() { a.confirmWechatWarning(w) })
+			Button(p, "取消启用微信提醒", dw-265, dh-66, 96, 40, "取消", "", true, !w.saving, a.cancelWechatWarning)
+			Button(p, "确认并启用微信提醒", dw-155, dh-66, 127, 40, label, "", false, left == 0 && !w.saving && a.Connected, func() { a.confirmWechatWarning(w) })
 		})
 	})
 	if !open && !w.saving {
