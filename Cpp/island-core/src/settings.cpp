@@ -280,6 +280,10 @@ static std::string reply(const Settings& server, Model& model,
     state.SetNamedValue(L"success",JsonValue::CreateBooleanValue(true));
     if (command!=L"state") {
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
+        if (command == L"moduleApply" && state.GetNamedBoolean(L"success", false) &&
+            state.GetNamedBoolean(L"shouldExitForApply", false)) {
+            exitRequested = true;
+        }
         return winrt::to_string(state.Stringify())+"\n";
     }
     auto appendRenderFrames = [](std::string_view prefix, uint64_t frames) {
@@ -329,6 +333,7 @@ static std::string reply(const Settings& server, Model& model,
     state.SetNamedValue(L"title",JsonValue::CreateStringValue(live ? live->title.c_str() : server.alternate.load() ? L"Nightfall" : L"Afterglow"));
     state.SetNamedValue(L"artist",JsonValue::CreateStringValue(live ? live->artist.c_str() : L"DotIsle"));
     state.SetNamedValue(L"currentLine",JsonValue::CreateStringValue(live ? live->line.c_str() : server.alternate.load() ? L"夜の向こう" : L"晚风经过海岸"));
+    state.SetNamedValue(L"lyric",state.Lookup(L"currentLine"));
     state.SetNamedValue(L"canSeek",JsonValue::CreateBooleanValue(!live || live->canSeek));
     state.SetNamedValue(L"hasCover",JsonValue::CreateBooleanValue(!live || live->artwork));
     state.SetNamedValue(L"coverVersion",JsonValue::CreateNumberValue(live ? live->coverVersion : 0));

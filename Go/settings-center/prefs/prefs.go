@@ -100,6 +100,13 @@ func LoadWithRecovery(path string) (Preferences, MigrationRecoveryResult, error)
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		ClearCorrupt(path)
+		if dir := filepath.Dir(path); dir != "" && dir != "." {
+			if _, statErr := os.Stat(filepath.Join(dir, "settings.json")); statErr == nil {
+				if settings, loadErr := LoadSettingsMap(dir); loadErr == nil {
+					p = SyncSettingsToPreferences(settings, p)
+				}
+			}
+		}
 		return p, rec, recErr
 	}
 	if err != nil {
@@ -165,6 +172,13 @@ func LoadWithRecovery(path string) (Preferences, MigrationRecoveryResult, error)
 	}
 	p.Seed &= 0xffffff
 	ClearCorrupt(path)
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if _, statErr := os.Stat(filepath.Join(dir, "settings.json")); statErr == nil {
+			if settings, err := LoadSettingsMap(dir); err == nil {
+				p = SyncSettingsToPreferences(settings, p)
+			}
+		}
+	}
 	return p, rec, recErr
 }
 
