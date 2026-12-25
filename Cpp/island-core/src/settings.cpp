@@ -51,7 +51,7 @@ static fs::path dataDirectory() {
 
 static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server, const Model& model) {
     ipc_cache::StateResponseKey key{};
-    key.modelRevision = model.stateRevision();
+    key.modelRevision = model.stateRevision() ^ (server.hotkeyReportRevision.load(std::memory_order_relaxed) * 0x9E3779B97F4A7C15ULL);
     key.aiQuotaRevision = model.aiQuotaRevision();
     key.calendarRevision = model.calendarRevision();
     key.updaterRevision = model.updaterRevision();
