@@ -684,8 +684,10 @@ struct Host {
                 }
             }
         } else if (event == EVENT_SYSTEM_CAPTUREEND) {
-            g_activeHost->clearDragProcessHook();
-            g_activeHost->onGlobalFileDragChanged(false);
+            if (g_activeHost->dragCapturePid != 0 && idProcess == g_activeHost->dragCapturePid) {
+                g_activeHost->clearDragProcessHook();
+                g_activeHost->onGlobalFileDragChanged(false);
+            }
         }
     }
 
@@ -1484,7 +1486,7 @@ struct Host {
                     (raw.data.keyboard.VKey == VK_CAPITAL || raw.data.keyboard.VKey == VK_NUMLOCK)) {
                     host->lockKeysDirty = true;
                 }
-                return 0;
+                return DefWindowProcW(hwnd, message, key, param);
             }
             case Settings::changed:
                 host->refreshActivity(key!=0);
@@ -2795,6 +2797,10 @@ struct Host {
             waitIn.sideHoverLeaveDeadlineNs = toNs(sideDock.hoverLeaveAt + std::chrono::milliseconds(380));
             waitIn.quietHidePending = quiet && settings.tier == 0 && !noTrackQuiet && !islandQuietHidden;
             waitIn.quietHideDeadlineNs = toNs(missing + std::chrono::milliseconds(3005));
+            waitIn.bottomHidePending = bottom.visible;
+            waitIn.bottomHideDeadlineNs = toNs(bottom.shownAt + std::chrono::milliseconds(1605));
+            waitIn.bottomCleanupPending = (bottom.window != nullptr) && !bottom.visible;
+            waitIn.bottomCleanupDeadlineNs = toNs(bottom.hiddenAt + std::chrono::seconds(30));
             waitIn.activeExternalDrag = sysDragActive && lbuttonDown && settings.fileShelfEnabled.load(std::memory_order_relaxed);
 
             const auto waitPlan = host_idle::computeLoopWaitPlan(waitIn);

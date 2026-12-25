@@ -1024,8 +1024,8 @@ struct BundledFontStore {
         desktop_cache::TextFormatCacheKeyHash> formats;
 
     static BundledFontStore& shared() {
-        static BundledFontStore instance;
-        return instance;
+        static auto* instance = new BundledFontStore();
+        return *instance;
     }
 
     static ComPtr<IDWriteFontCollection1> loadBundledFonts(IDWriteFactory* factory, bool& outNoto, bool& outGoogle) {
@@ -3244,7 +3244,11 @@ bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKi
             surf.reset();
             continue;
         }
-        if (FAILED(hrEnd)) return false;
+        if (FAILED(hrEnd)) {
+            ++surf.deviceEpoch;
+            surf.reset();
+            return false;
+        }
         break;
     }
 
@@ -3387,13 +3391,27 @@ struct WidgetWindow {
     RECT bounds() const { return {x, y, x + pixels().cx, y + pixels().cy}; }
     bool dirty = true;
     bool hasPaintedOnce = false;
+    bool clipboardListening = false;
     std::uint64_t lastRenderHash = 0;
     WidgetRenderSurface renderSurface;
     WidgetGdiSurface gdiSurface;
+    void syncClipboardListener() {
+        const bool want = (hwnd != nullptr) && (kind == L"clipboard");
+        if (want && !clipboardListening) {
+            clipboardListening = (AddClipboardFormatListener(hwnd) != FALSE);
+        } else if (!want && clipboardListening) {
+            if (hwnd) RemoveClipboardFormatListener(hwnd);
+            clipboardListening = false;
+        }
+    }
     ~WidgetWindow() {
         gdiSurface.reset();
         renderSurface.reset();
         if (hwnd) {
+            if (clipboardListening) {
+                RemoveClipboardFormatListener(hwnd);
+                clipboardListening = false;
+            }
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
             DestroyWindow(hwnd);
         }
@@ -4005,7 +4023,7 @@ std::uint64_t computeWidgetRenderHash(
         h.mixByte(0);
     }
     const auto gran = desktop_widget::classifyWidgetTimeGranularity(ww.kind, ww.size);
-    const bool isUptime = (ww.kind == L"uptime");
+    const bool isUptime = (ww.kind == L"uptime" || ww.kind == L"photoFrame");
     h.mixU64(desktop_widget::computeTimeBucket(gran, clockNow, isUptime));
 
     const auto& k = ww.kind;
@@ -4048,6 +4066,8 @@ std::uint64_t computeWidgetRenderHash(
         hashNamedJson(h, parsedRoot, L"aiQuota");
     } else if (k == L"volumeSlider") {
         hashNamedJson(h, parsedRoot, L"systemMetrics");
+    } else if (k == L"clipboard") {
+        h.mixU32(static_cast<std::uint32_t>(GetClipboardSequenceNumber()));
     } else if (k == L"whiteNoise") {
         h.mixByte(noiseOwner == ww.id ? 1u : 0u);
     } else if (k == L"plugin") {
@@ -4343,6 +4363,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         it->second->config = cfg;
                     }
                     auto& widget=*it->second;
+                    widget.syncClipboardListener();
                     double revision=item.GetNamedNumber(L"revision",0);
                     if (widget.revision != revision) {
                         widget.revision = revision;
@@ -4489,7 +4510,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
                     desktop_widget::WidgetScheduleEntry entry{};
                     entry.granularity = desktop_widget::classifyWidgetTimeGranularity(ww->kind, ww->size);
-                    entry.isUptime = (ww->kind == L"uptime");
+                    entry.isUptime = (ww->kind == L"uptime" || ww->kind == L"photoFrame");
                     entry.clockFlipAnimating = stillFlipping;
                     entry.clockFlipRemainingMs = flipRemainingMs;
                     scheduleEntries.push_back(entry);
