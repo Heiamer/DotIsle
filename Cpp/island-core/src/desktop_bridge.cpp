@@ -3989,7 +3989,10 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     const auto size = self->pixels();
                     const auto work = availableSpace(self->x + size.cx/2,self->y + size.cy/2);
                     const UINT targetDpi = monitorDpiForPoint(self->x + size.cx/2, self->y + size.cy/2);
-                    self->dpi = targetDpi;
+                    if (self->dpi != targetDpi) {
+                        self->dpi = targetDpi;
+                        self->dirty = true;
+                    }
                     const auto scaledSize = self->pixels();
                     auto rect = widget_grid::place(work,{self->x,self->y},scaledSize,self->effectiveScale(),occupied,false);
                     RECT overlap{};
@@ -4012,6 +4015,8 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 self->needsPlacement = true;
             }
             if (auto* suggested = reinterpret_cast<const RECT*>(lp); suggested && !self->dragging) {
+                self->x = suggested->left;
+                self->y = suggested->top;
                 const auto sz = self->pixels();
                 SetWindowPos(hwnd, HWND_BOTTOM, suggested->left, suggested->top, sz.cx, sz.cy, SWP_NOACTIVATE);
             }
@@ -4093,6 +4098,7 @@ std::uint64_t computeWidgetRenderHash(
     h.mixU32(ww.h);
     h.mixU32(static_cast<std::uint32_t>(std::lround(ww.opacity * 1000.f)));
     h.mixU32(static_cast<std::uint32_t>(std::lround(ww.scale * 1000.f)));
+    h.mixU32(ww.dpi);
     h.mixU64(static_cast<std::uint64_t>(std::llround(ww.revision * 1000.0)));
     h.mixByte(ww.locked ? 1u : 0u);
     h.mixU32(static_cast<std::uint32_t>(ww.waterGoal));

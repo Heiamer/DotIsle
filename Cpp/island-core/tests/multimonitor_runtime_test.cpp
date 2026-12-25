@@ -252,6 +252,20 @@ void testAutoHideAndMultiMonitorTaskbarOwnership() {
         CHECK(isVerticalTaskbar(onBot.edge));
         CHECK(!onBot.hostEligible);
     }
+
+    // 4. 开启自动隐藏时，上屏底部任务栏弹出至可见态（{0, -48, 1920, 0}）不得被下屏零重叠 revealStrip 误抢占
+    {
+        const RectPx poppedTopBottom{0, -48, 1920, 0};
+        const auto onTop = classifyTaskbarOnMonitor(poppedTopBottom, topMon, stacked, true);
+        CHECK(onTop.belongsToTarget);
+        CHECK(onTop.edge == TaskbarEdge::Bottom);
+        CHECK(!onTop.isRevealStrip);
+        CHECK(onTop.hostEligible);
+
+        const auto onBot = classifyTaskbarOnMonitor(poppedTopBottom, botMon, stacked, true);
+        CHECK(!onBot.belongsToTarget);
+        CHECK(!onBot.hostEligible);
+    }
 }
 
 void testWidgetDpiAndHotplugClamping() {
