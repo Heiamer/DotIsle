@@ -134,6 +134,7 @@ public:
         bool primarySuspended,
         bool forceReset);
     std::size_t activeWindowCount() const;
+    std::size_t visibleWindowCount() const;
 
 private:
     struct Impl;
