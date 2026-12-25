@@ -53,13 +53,29 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          RELEASE_INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
         run: |
-          $version='${{ inputs.version }}'
-          if(-not $version){$version='${{ github.ref_name }}'.TrimStart('v')}
-          if($version -notmatch '^\d+\.\d+\.\d+(-rc[1-9]\d*)?$'){throw "Invalid version $version"}
+          $rawInput = $env:RELEASE_INPUT_VERSION
+          if ($rawInput) {
+            if ($rawInput -cnotmatch '\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z') {
+              throw "Invalid release input version: $rawInput"
+            }
+            $version = $rawInput
+          } else {
+            $rawRef = $env:RELEASE_REF_NAME
+            if ($rawRef -cnotmatch '\Av\d+\.\d+\.\d+(-rc[1-9]\d*)?\z') {
+              throw "Invalid release tag ref: $rawRef"
+            }
+            $version = $rawRef.Substring(1)
+          }
           "VERSION=$version" >> $env:GITHUB_ENV
           "PRERELEASE=$($version.Contains('-rc').ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
-          if($env:GITEE_TOKEN -or $env:GITCODE_TOKEN){"MIRROR=yes" >> $env:GITHUB_OUTPUT}else{"MIRROR=no" >> $env:GITHUB_OUTPUT}
+          if ($env:GITEE_TOKEN -or $env:GITCODE_TOKEN) {
+            "MIRROR=yes" >> $env:GITHUB_OUTPUT
+          } else {
+            "MIRROR=no" >> $env:GITHUB_OUTPUT
+          }
 
       - name: Preflight three-mirror secrets and release notes
         if: ${{ !inputs.verify_only && startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc') }}
@@ -109,7 +125,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
           cmake --build $bld --config Release --parallel
           if($LASTEXITCODE -ne 0){throw 'C++ Release build failed'}
-          ctest --test-dir $bld -C Release --output-on-failure
+          ctest --test-dir $bld -C Release --output-on-failure --timeout 90
           if($LASTEXITCODE -ne 0){throw 'CTest suite failed'}
           "CPP_BUILD_DIR=$bld" >> $env:GITHUB_ENV
 
@@ -224,13 +240,17 @@ jobs:
         if: ${{ !inputs.verify_only }}
         env:
           GH_TOKEN: ${{ github.token }}
+          REPLACE_EXISTING: ${{ inputs.replace_existing }}
         run: |
+          if ($env:REPLACE_EXISTING -cnotmatch '\A(|true|false)\z') {
+            throw "Invalid replace_existing value: $env:REPLACE_EXISTING"
+          }
           $tag="v$env:VERSION"
           $notes="publish/public-release/DotIsle-$env:VERSION-Notes.md"
           $existing=gh release view $tag --json isDraft,isPrerelease 2>$null
           if($LASTEXITCODE -eq 0 -and $existing){
             $state=$existing | ConvertFrom-Json
-            if(-not $state.isDraft -and '${{ inputs.replace_existing }}' -ne 'true'){throw "Release $tag is already published; refusing to overwrite it"}
+            if(-not $state.isDraft -and $env:REPLACE_EXISTING -ne 'true'){throw "Release $tag is already published; refusing to overwrite it"}
             gh release edit $tag --notes-file $notes
             if($LASTEXITCODE -ne 0){throw 'Release notes update failed'}
           }else{
@@ -248,12 +268,16 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          REPLACE_EXISTING: ${{ inputs.replace_existing }}
         run: |
+          if ($env:REPLACE_EXISTING -cnotmatch '\A(|true|false)\z') {
+            throw "Invalid replace_existing value: $env:REPLACE_EXISTING"
+          }
           if($env:VERSION -match '-rc'){
             Write-Host "rc build $env:VERSION: mirror publish skipped"
           }else{
             $extra=@()
-            if('${{ inputs.replace_existing }}' -eq 'true'){$extra += '--replace'}
+            if($env:REPLACE_EXISTING -eq 'true'){$extra += '--replace'}
             python build/publish_release_channels.py --version $env:VERSION --assets-dir publish/mirror-ota --notes-file "publish/public-release/DotIsle-$env:VERSION-Notes.md" @extra
             if($LASTEXITCODE -ne 0){throw 'GitCode/Gitee mirror publish failed'}
           }

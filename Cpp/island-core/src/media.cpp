@@ -1,5 +1,6 @@
 #include "media.h"
 #include "media_fallback.h"
+#include "media_polling.h"
 #include "lyrics.h"
 #include "online_lyrics.h"
 #include "qq_transport.h"
@@ -20,6 +21,8 @@
 #include <winrt/Windows.Storage.Streams.h>
 #include <chrono>
 #include <cwctype>
+#include <functional>
+#include <utility>
 
 namespace island {
 namespace {
@@ -134,6 +137,14 @@ std::wstring processExeNameLower(DWORD pid) {
     auto name = std::filesystem::path(std::wstring_view(path, len)).filename().wstring();
     for (auto& ch : name) ch = static_cast<wchar_t>(std::towlower(ch));
     return name;
+}
+
+bool isProcessAlive(DWORD pid) {
+    if (!pid) return false;
+    UniqueHandle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!proc) return false;
+    DWORD code = 0;
+    return GetExitCodeProcess(proc.get(), &code) != FALSE && code == STILL_ACTIVE;
 }
 
 /// 通过 Windows Core Audio WASAPI 遍历全部活动渲染端点，真实探测目标进程（或同可执行名音频子进程）是否正在输出音频。
@@ -303,7 +314,23 @@ struct Backend {
     std::wstring prevTrackTitle;
     double nativePosition = 0.0, nativeDuration = 0.0;
     bool nativePlaying = false;
-    ULONGLONG nativeCapturedMs = 0, nextNativeProbe = 0;
+    ULONGLONG nativeCapturedMs = 0;
+    media_polling::ProbeBackoff nativeProbeBackoff{{
+        .activeIntervalMs = 120,
+        .pausedIntervalMs = 600,
+        .failBaseMs = 500,
+        .failMaxMs = 5000,
+        .absentBaseMs = 1000,
+        .absentMaxMs = 10000,
+    }};
+    media_polling::ProbeBackoff fallbackNativeProbeBackoff{{
+        .activeIntervalMs = 250,
+        .pausedIntervalMs = 1000,
+        .failBaseMs = 500,
+        .failMaxMs = 5000,
+        .absentBaseMs = 1000,
+        .absentMaxMs = 10000,
+    }};
     std::wstring qqSongId;
     DWORD cdpPid = 0;
     std::wstring cdpSongId;
@@ -312,16 +339,37 @@ struct Backend {
     bool cdpHasTimeline = false;
     bool cdpCanSeek = false;
     double cdpPosition = 0.0, cdpDuration = 0.0;
-    ULONGLONG cdpCapturedMs = 0, nextCdpProbe = 0;
+    ULONGLONG cdpCapturedMs = 0;
+    media_polling::ProbeBackoff cdpProbeBackoff{{
+        .activeIntervalMs = 1000,
+        .pausedIntervalMs = 1500,
+        .failBaseMs = 1000,
+        .failMaxMs = 15000,
+        .absentBaseMs = 2000,
+        .absentMaxMs = 30000,
+    }};
+    media_polling::ProbeBackoff fallbackCdpProbeBackoff{{
+        .activeIntervalMs = 500,
+        .pausedIntervalMs = 1500,
+        .failBaseMs = 1000,
+        .failMaxMs = 15000,
+        .absentBaseMs = 2000,
+        .absentMaxMs = 30000,
+    }};
     GsmtcFallbackTracker tracker;
     bool forceGsmtcUnavailable = false;
     bool fallbackLogged = false;
     FallbackChannel activeFallbackChannel = FallbackChannel::none;
     HWND fallbackHwnd = nullptr;
-    std::unordered_map<DWORD, ULONGLONG> lastAudioActiveMs;
+    media_polling::ExpiringPidMap lastAudioActiveMs{128, 5000};
     Playback sample;
     std::shared_ptr<std::atomic<bool>> changed = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<std::atomic<bool>> wakeAlive = std::make_shared<std::atomic<bool>>(true);
+    std::function<void()> onWake;
+    Manager::SessionsChanged_revoker sessionsListener;
     Session::MediaPropertiesChanged_revoker listener;
+    Session::PlaybackInfoChanged_revoker playbackListener;
+    Session::TimelinePropertiesChanged_revoker timelineListener;
     Clock::time_point nextProperties{}, nextCover{}, missingSince{}, blankSince{};
     double coverVersion = 0;
     int64_t startTicks{}, lastStamp{}, lastPosition{};
@@ -342,11 +390,33 @@ struct Backend {
     unsigned lastSessionCount = 0, lastSessionIndex = 0;
     std::atomic<int>* lockedSlotPtr = nullptr;
 
+    void shutdown() {
+        if (wakeAlive) wakeAlive->store(false, std::memory_order_release);
+        sessionsListener.revoke();
+        listener.revoke();
+        playbackListener.revoke();
+        timelineListener.revoke();
+        online.cancel();
+        lastAudioActiveMs.clear();
+        active = nullptr;
+        manager = nullptr;
+        NeteaseWindow::shutdownAttentionGuard();
+    }
+
     void probeGsmtc() {
         if (forceGsmtcUnavailable) {
             winrt::throw_hresult(static_cast<winrt::hresult>(kHrRegdbClassNotReg));
         }
-        if (!manager) manager = awaitResult(Manager::RequestAsync());
+        if (!manager) {
+            manager = awaitResult(Manager::RequestAsync());
+            if (manager) {
+                sessionsListener = manager.SessionsChanged(
+                    winrt::auto_revoke,
+                    [alive = wakeAlive, wake = onWake](auto&&, auto&&) {
+                        if (alive && alive->load(std::memory_order_acquire) && wake) wake();
+                    });
+            }
+        }
     }
 
     Session select() {
@@ -390,6 +460,8 @@ struct Backend {
 
     void switchSession(const Session& selected) {
         listener.revoke();
+        playbackListener.revoke();
+        timelineListener.revoke();
         online.cancel();
         ++trackGen;
         onlineAttempted = false;
@@ -408,6 +480,8 @@ struct Backend {
         qqSongId.clear();
         nativeDuration = 0.0;
         nativeCapturedMs = 0;
+        nativeProbeBackoff.reset();
+        fallbackNativeProbeBackoff.reset();
         cdpSongId.clear();
         cdpTitle.clear();
         cdpArtist.clear();
@@ -418,6 +492,8 @@ struct Backend {
         cdpHasTimeline = false;
         cdpCanSeek = false;
         cdpDuration = 0.0;
+        cdpProbeBackoff.reset();
+        fallbackCdpProbeBackoff.reset();
         activeFallbackChannel = FallbackChannel::none;
         fallbackHwnd = nullptr;
         active = selected;
@@ -431,7 +507,22 @@ struct Backend {
         blankSince = {};
         if (!active) return;
         changed->store(true);
-        listener = active.MediaPropertiesChanged(winrt::auto_revoke,[flag=changed](auto&&,auto&&){ flag->store(true); });
+        listener = active.MediaPropertiesChanged(
+            winrt::auto_revoke,
+            [flag = changed, alive = wakeAlive, wake = onWake](auto&&, auto&&) {
+                flag->store(true);
+                if (alive && alive->load(std::memory_order_acquire) && wake) wake();
+            });
+        playbackListener = active.PlaybackInfoChanged(
+            winrt::auto_revoke,
+            [alive = wakeAlive, wake = onWake](auto&&, auto&&) {
+                if (alive && alive->load(std::memory_order_acquire) && wake) wake();
+            });
+        timelineListener = active.TimelinePropertiesChanged(
+            winrt::auto_revoke,
+            [alive = wakeAlive, wake = onWake](auto&&, auto&&) {
+                if (alive && alive->load(std::memory_order_acquire) && wake) wake();
+            });
     }
 
     void loadLyrics() {
@@ -450,11 +541,14 @@ struct Backend {
         nativeSongId.clear();
         nativeDuration = 0.0;
         nativeCapturedMs = 0;
-        nextNativeProbe = 0;
+        nativeProbeBackoff.reset();
+        fallbackNativeProbeBackoff.reset();
         qqSongId.clear();
         cdpSongId.clear();
         cdpCanSeek = false;
         cdpDuration = 0.0;
+        cdpProbeBackoff.reset();
+        fallbackCdpProbeBackoff.reset();
         lyrics = {};
         sample.line.clear();
         sample.translation.clear();
@@ -556,6 +650,10 @@ struct Backend {
     Playback snapshot(bool force) {
         auto next = settings.mediaPolicy.load();
         bool reload = policy && policy!=next && policy->folders!=next->folders;
+        if (policy && next && policy->neteaseCdpPort != next->neteaseCdpPort) {
+            cdpProbeBackoff.reset();
+            fallbackCdpProbeBackoff.reset();
+        }
         force |= policy!=next;
         policy = std::move(next);
         auto selected = select();
@@ -719,11 +817,14 @@ struct Backend {
         bool usedNeteaseTimeline = false;
         if (isNetease && !testMode && pinned.empty()) {
             ULONGLONG tick = GetTickCount64();
-            if (tick >= nextNativeProbe) {
-                nextNativeProbe = tick + 120;
+            if (nativeProbeBackoff.shouldProbe(tick, force)) {
+                bool staleSongRejected = false;
                 auto acceptNative = [&](const NeteaseNativeSample& ns) -> bool {
                     // 切歌瞬间底层 AudioPlayInfo 可能短暂滞后 GSMTC 100~400ms：严禁把上一首歌的 songId 串给新歌！
-                    if (!prevTrackSongId.empty() && ns.songId == prevTrackSongId) return false;
+                    if (!prevTrackSongId.empty() && ns.songId == prevTrackSongId) {
+                        staleSongRejected = true;
+                        return false;
+                    }
                     nativeSongId = ns.songId;
                     nativePosition = ns.position;
                     nativeDuration = ns.duration;
@@ -732,13 +833,18 @@ struct Backend {
                     return true;
                 };
                 bool readOk = false;
+                bool processPresent = false;
                 if (nativeTarget) {
                     if (auto ns = NeteaseNative::read(*nativeTarget)) {
+                        processPresent = true;
                         readOk = acceptNative(*ns);
+                    } else if (isProcessAlive(nativeTarget->pid)) {
+                        processPresent = true;
                     }
                 }
-                if (!readOk) {
+                if (!readOk && !staleSongRejected) {
                     auto players = NeteaseNative::findPlayers();
+                    if (!players.empty()) processPresent = true;
                     for (const auto& t : players) {
                         if (auto ns = NeteaseNative::read(t)) {
                             nativeTarget = t;
@@ -748,7 +854,24 @@ struct Backend {
                             }
                         }
                     }
-                    if (!readOk && !players.empty()) nativeTarget = players.front();
+                    if (!readOk) {
+                        if (!players.empty()) nativeTarget = players.front();
+                        else nativeTarget.reset();
+                    }
+                }
+                const bool withinSettleWindow = (now - trackSwitchedAt < 1500ms);
+                const ULONGLONG postNativeProbeTick = GetTickCount64();
+                if (readOk) {
+                    nativeProbeBackoff.record(
+                        nativePlaying ? media_polling::ProbeOutcome::SuccessPlaying
+                                      : media_polling::ProbeOutcome::SuccessPaused,
+                        postNativeProbeTick);
+                } else if (staleSongRejected || (processPresent && withinSettleWindow)) {
+                    nativeProbeBackoff.record(media_polling::ProbeOutcome::Settling, postNativeProbeTick);
+                } else if (processPresent) {
+                    nativeProbeBackoff.record(media_polling::ProbeOutcome::FailedProcessPresent, postNativeProbeTick);
+                } else {
+                    nativeProbeBackoff.record(media_polling::ProbeOutcome::ProcessAbsent, postNativeProbeTick);
                 }
             }
             // Both readers timestamp their result after I/O. Compare against time after the read.
@@ -761,8 +884,7 @@ struct Backend {
                 sample.position = std::clamp(nativePosition + extra, 0.0, nativeDuration);
                 sample.canSeek = true;
             }
-            if (!usedNeteaseTimeline && tick >= nextCdpProbe) {
-                nextCdpProbe = tick + 1000;
+            if (!usedNeteaseTimeline && cdpProbeBackoff.shouldProbe(tick, force)) {
                 const uint16_t port = cdpPort();
                 if (auto pid = NeteaseCdp::findListenerPid(port)) {
                     if (auto tl = NeteaseCdp::readTimeline(*pid, port)) {
@@ -778,10 +900,15 @@ struct Backend {
                         cdpHasTimeline = tl->hasTimeline;
                         cdpCanSeek = tl->controlReady;
                         cdpCapturedMs = tl->capturedMs;
+                        cdpProbeBackoff.record(
+                            tl->playing ? media_polling::ProbeOutcome::SuccessPlaying
+                                        : media_polling::ProbeOutcome::SuccessPaused,
+                            GetTickCount64());
                     } else {
                         cdpCanSeek = false;
                         cdpHasTimeline = false;
                         cdpDuration = 0.0;
+                        cdpProbeBackoff.record(media_polling::ProbeOutcome::FailedProcessPresent, GetTickCount64());
                     }
                 } else {
                     cdpPid = 0;
@@ -794,6 +921,7 @@ struct Backend {
                     cdpHasTimeline = false;
                     cdpCanSeek = false;
                     cdpDuration = 0.0;
+                    cdpProbeBackoff.record(media_polling::ProbeOutcome::ProcessAbsent, GetTickCount64());
                 }
             }
             tick = GetTickCount64();
@@ -906,6 +1034,8 @@ struct Backend {
         trackSwitchedAt = Clock::now();
         trackStartedUnixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
+        fallbackNativeProbeBackoff.reset();
+        fallbackCdpProbeBackoff.reset();
         lyrics = {};
         sample.line.clear();
         sample.translation.clear();
@@ -929,6 +1059,10 @@ struct Backend {
     Playback fallbackSnapshot(bool force) {
         auto next = settings.mediaPolicy.load();
         bool reload = policy && policy != next && policy->folders != next->folders;
+        if (policy && next && policy->neteaseCdpPort != next->neteaseCdpPort) {
+            cdpProbeBackoff.reset();
+            fallbackCdpProbeBackoff.reset();
+        }
         force |= policy != next;
         policy = std::move(next);
         lastSessionCount = 0;
@@ -997,11 +1131,10 @@ struct Backend {
         };
         std::vector<FallbackOffer> offers;
 
-        // 1. 探测网易云 CDP（仅在 127.0.0.1:NeteaseCdpPort 监听且进程身份校验通过时生效）
+        // 1. 探测网易云 CDP（仅在 127.0.0.1:NeteaseCdpPort 监听且进程身份校验通过时生效，无监听时按指数退避）
         if (allowNetease) {
             const uint16_t port = cdpPort();
-            if (force || nowTick >= nextCdpProbe) {
-                nextCdpProbe = nowTick + 500;
+            if (fallbackCdpProbeBackoff.shouldProbe(nowTick, force)) {
                 if (auto pid = NeteaseCdp::findListenerPid(port)) {
                     if (auto tl = NeteaseCdp::readTimeline(*pid, port)) {
                         cdpPid = *pid;
@@ -1016,6 +1149,10 @@ struct Backend {
                         cdpHasTimeline = tl->hasTimeline;
                         cdpCanSeek = tl->controlReady;
                         cdpCapturedMs = tl->capturedMs;
+                        fallbackCdpProbeBackoff.record(
+                            tl->playing ? media_polling::ProbeOutcome::SuccessPlaying
+                                        : media_polling::ProbeOutcome::SuccessPaused,
+                            GetTickCount64());
                     } else {
                         cdpTitle.clear();
                         cdpPlaying = false;
@@ -1023,6 +1160,7 @@ struct Backend {
                         cdpCanSeek = false;
                         cdpDuration = 0.0;
                         cdpCapturedMs = 0;
+                        fallbackCdpProbeBackoff.record(media_polling::ProbeOutcome::FailedProcessPresent, GetTickCount64());
                     }
                 } else {
                     cdpPid = 0;
@@ -1036,6 +1174,7 @@ struct Backend {
                     cdpCanSeek = false;
                     cdpDuration = 0.0;
                     cdpCapturedMs = 0;
+                    fallbackCdpProbeBackoff.record(media_polling::ProbeOutcome::ProcessAbsent, GetTickCount64());
                 }
             }
             const ULONGLONG postCdpTick = GetTickCount64();
@@ -1067,22 +1206,26 @@ struct Backend {
                 });
             }
 
-            // 2. 探测网易云免参数原生只读内存（仅新鲜采样 < 2000ms）+ 窗口标题补全
-            if (force || nowTick >= nextNativeProbe) {
-                nextNativeProbe = nowTick + 250;
+            // 2. 探测网易云免参数原生只读内存（仅新鲜采样 < 2000ms）+ 进程存在性门控与指数退避
+            if (fallbackNativeProbeBackoff.shouldProbe(nowTick, force)) {
                 bool readOk = false;
+                bool processPresent = false;
                 if (nativeTarget) {
                     if (auto ns = NeteaseNative::read(*nativeTarget)) {
+                        processPresent = true;
                         nativeSongId = ns->songId;
                         nativePosition = ns->position;
                         nativeDuration = ns->duration;
                         nativePlaying = ns->playing;
                         nativeCapturedMs = ns->capturedMs;
                         readOk = true;
+                    } else if (isProcessAlive(nativeTarget->pid)) {
+                        processPresent = true;
                     }
                 }
                 if (!readOk) {
                     auto players = NeteaseNative::findPlayers();
+                    if (!players.empty()) processPresent = true;
                     for (const auto& t : players) {
                         if (auto ns = NeteaseNative::read(t)) {
                             nativeTarget = t;
@@ -1095,7 +1238,21 @@ struct Backend {
                             break;
                         }
                     }
-                    if (!readOk) nativeTarget.reset();
+                    if (!readOk) {
+                        if (!players.empty()) nativeTarget = players.front();
+                        else nativeTarget.reset();
+                    }
+                }
+                const ULONGLONG postFbNativeTick = GetTickCount64();
+                if (readOk) {
+                    fallbackNativeProbeBackoff.record(
+                        nativePlaying ? media_polling::ProbeOutcome::SuccessPlaying
+                                      : media_polling::ProbeOutcome::SuccessPaused,
+                        postFbNativeTick);
+                } else if (processPresent) {
+                    fallbackNativeProbeBackoff.record(media_polling::ProbeOutcome::FailedProcessPresent, postFbNativeTick);
+                } else {
+                    fallbackNativeProbeBackoff.record(media_polling::ProbeOutcome::ProcessAbsent, postFbNativeTick);
                 }
             }
             const ULONGLONG postNativeTick = GetTickCount64();
@@ -1173,17 +1330,23 @@ struct Backend {
         // 4. 探测常见桌面播放器窗口标题降级 + WASAPI 真实音频活跃判定（含 1200ms 静音防抖，严禁伪造 playing=true 与进度）
         if (!testMode) {
             auto candidates = enumerateDesktopPlayers(policy.get(), pinned);
+            const ULONGLONG audioNow = GetTickCount64();
             if (!candidates.empty()) {
-                const ULONGLONG audioNow = GetTickCount64();
+                for (const auto& cand : candidates) {
+                    if (cand.kind == DesktopPlayerKind::netease) {
+                        fallbackNativeProbeBackoff.onProcessAppeared();
+                        fallbackCdpProbeBackoff.onProcessAppeared();
+                        break;
+                    }
+                }
                 size_t chosenIdx = 0;
                 bool chosenPlaying = false;
                 for (size_t i = 0; i < candidates.size(); ++i) {
                     const DWORD pid = candidates[i].pid;
                     bool activeAudio = isProcessPlayingAudio(pid, candidates[i].exeLower);
                     if (activeAudio) {
-                        lastAudioActiveMs[pid] = audioNow;
-                    } else if (auto it = lastAudioActiveMs.find(pid);
-                               it != lastAudioActiveMs.end() && audioNow >= it->second && audioNow - it->second < 1200) {
+                        lastAudioActiveMs.recordActive(static_cast<uint32_t>(pid), audioNow);
+                    } else if (lastAudioActiveMs.isWithinHold(static_cast<uint32_t>(pid), audioNow, 1200)) {
                         activeAudio = true;
                     }
                     if (activeAudio) {
@@ -1218,6 +1381,12 @@ struct Backend {
                     .resolved = resolved,
                 });
             }
+            lastAudioActiveMs.prune(audioNow, [&candidates](uint32_t trackedPid) {
+                for (const auto& cand : candidates) {
+                    if (cand.pid == static_cast<DWORD>(trackedPid)) return true;
+                }
+                return isProcessAlive(static_cast<DWORD>(trackedPid));
+            });
         }
 
         // 统一裁决：优先采纳「正在播放」的通道，同态再按优先级（CDP > Native > QQ > WindowTitle）
@@ -1298,7 +1467,8 @@ struct Backend {
                                : control == Control::previous ? "previous"
                                : control == Control::next ? "next" : nullptr;
             if (action && NeteaseCdp::control(cdpPid, cdpPort(), action)) {
-                nextCdpProbe = 0;
+                fallbackCdpProbeBackoff.reset();
+                cdpProbeBackoff.reset();
                 return true;
             }
         }
@@ -1320,7 +1490,10 @@ struct Backend {
     void refreshNeteaseTimelineAfterSeek() {
         // A posted gesture or accepted seek does not report the position reached by the player.
         nativeCapturedMs = cdpCapturedMs = 0;
-        nextNativeProbe = nextCdpProbe = 0;
+        nativeProbeBackoff.reset();
+        fallbackNativeProbeBackoff.reset();
+        cdpProbeBackoff.reset();
+        fallbackCdpProbeBackoff.reset();
         wholeSecWindow.reset();
     }
 
@@ -1393,10 +1566,17 @@ void Media::start(HWND window, const Settings& settings) {
 void Media::suspend(bool active) {
     std::lock_guard lock(mutex);
     suspended = active;
+    if (!active) wakeRequested = true;
     if (active && !commands.empty()) {
         receipt.store(commands.back().id<<1);
         commands.clear();
     }
+    signal.notify_one();
+}
+
+void Media::notifyWake() {
+    std::lock_guard lock(mutex);
+    wakeRequested = true;
     signal.notify_one();
 }
 
@@ -1405,6 +1585,7 @@ uint64_t Media::enqueue(Control control, const Playback& current, double seconds
     std::lock_guard lock(mutex);
     if (suspended || commands.size()>=8) return 0;
     commands.push_back({++sequence,control,current.key,seconds});
+    wakeRequested = true;
     signal.notify_one();
     return sequence;
 }
@@ -1412,27 +1593,41 @@ uint64_t Media::enqueue(Control control, const Playback& current, double seconds
 void Media::cycleSession() {
     int cur = lockedSessionSlot.load(std::memory_order_relaxed);
     lockedSessionSlot.store(cur < 0 ? 1 : (cur + 1), std::memory_order_relaxed);
-    signal.notify_one();
+    notifyWake();
 }
 
 void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
     Backend backend(settings);
     backend.lockedSlotPtr = &lockedSessionSlot;
+    backend.onWake = [this] { notifyWake(); };
+    struct PollShutdownGuard {
+        Backend& ref;
+        ~PollShutdownGuard() { ref.shutdown(); }
+    } shutdownGuard{backend};
+    media_polling::MediaPollScheduler pollScheduler;
+    std::wstring lastSnapshotKey;
+
     while (!stop.stop_requested()) {
         Command command{};
+        bool eventWoken = false;
         {
             std::unique_lock lock(mutex);
             if (suspended) {
                 lock.unlock();
+                backend.sessionsListener.revoke();
                 backend.switchSession(nullptr);
                 backend.manager = nullptr;
+                backend.lastAudioActiveMs.clear();
+                pollScheduler.reset();
                 lock.lock();
             }
             signal.wait(lock,stop,[&]{ return !suspended; });
             if (stop.stop_requested()) break;
+            eventWoken = std::exchange(wakeRequested, false);
             if (!commands.empty()) {
                 command = std::move(commands.front());
                 commands.pop_front();
+                eventWoken = true;
             }
         }
         Playback current;
@@ -1496,6 +1691,7 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
                         std::fprintf(stderr,"GSMTC unavailable (0x%08lX), switching to desktop fallback\n",
                                      static_cast<unsigned long>(error.code()));
                     }
+                    backend.sessionsListener.revoke();
                     backend.switchSession(nullptr);
                     backend.manager = nullptr;
                     current = safeFallbackSnapshot(true);
@@ -1509,16 +1705,27 @@ void Media::poll(std::stop_token stop, HWND window, const Settings& settings) {
             if ((previous>>1)<command.id) receipt.compare_exchange_strong(previous,(command.id<<1)|uint64_t(sent));
             PostMessageW(window,changed,0,0);
         }
-        auto delay = sent && command.control==Control::seek ? 0ms
-                   : current.playing ? 90ms
-                   : backend.tracker.fallbackActive() ? 500ms : 600ms;
+        const bool trackChanged = (current.key != lastSnapshotKey);
+        lastSnapshotKey = current.key;
+        const bool seekSucceeded = sent && command.control == Control::seek;
+        const uint64_t delayMs = pollScheduler.nextDelayMs({
+            .playing = current.playing,
+            .hasActiveTrack = !current.key.empty(),
+            .trackChanged = trackChanged,
+            .seekSucceeded = seekSucceeded,
+            .eventWoken = eventWoken,
+            .fallbackMode = backend.tracker.fallbackActive(),
+        });
+        const bool allowEventEarlyWake = !current.playing;
         auto last = latest.load();
         if (publishSnapshot && (!last || *last!=current)) {
             latest.store(std::make_shared<Playback>(std::move(current)));
             PostMessageW(window,changed,0,0);
         }
         std::unique_lock lock(mutex);
-        signal.wait_for(lock,stop,delay,[&]{ return suspended || !commands.empty(); });
+        signal.wait_for(lock, stop, std::chrono::milliseconds(delayMs), [&] {
+            return suspended || !commands.empty() || (allowEventEarlyWake && wakeRequested);
+        });
     }
 }
 }
