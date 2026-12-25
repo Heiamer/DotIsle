@@ -202,8 +202,9 @@ const idleMaskBytes = 2 << 20`},
 	},
 	"internal/gpu/d3d11/d3d11.go": {
 		{`"os"
-	"sync"`, `"os"
-	"sort"
+	"sync"`, `"cmp"
+	"os"
+	"slices"
 	"sync"`},
 		{`if r.frame-r.swept >= sweepEvery {`, `if r.presentObserver != nil && uint32(hr) == 0 && !r.dev.warp { r.presentObserver(time.Now()) }
 	r.trimIdleTextures()
@@ -246,7 +247,7 @@ func (r *Renderer) trimIdleTextures() {
 	for id, tex := range r.canvases {
 		if tex.lastFrame != r.frame { stale = append(stale, entry{id, tex.lastFrame, size(&tex.texture), true}) }
 	}
-	sort.Slice(stale, func(i, j int) bool { return stale[i].frame < stale[j].frame })
+	slices.SortFunc(stale, func(a, b entry) int { return cmp.Compare(a.frame, b.frame) })
 	for _, e := range stale {
 		if bytes <= idleBytes { break }
 		if e.canvas {

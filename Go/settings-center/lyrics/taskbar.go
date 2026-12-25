@@ -3,6 +3,7 @@
 package lyrics
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -11,7 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -220,10 +221,10 @@ func (c *client) tbSearch(ctx context.Context, r request) ([]hit, error) {
 			ranked = append(ranked, h)
 		}
 	}
-	sort.SliceStable(ranked, func(i, j int) bool {
-		a, _ := strconv.Atoi(ranked[i].Extra["score"])
-		b, _ := strconv.Atoi(ranked[j].Extra["score"])
-		return a > b
+	slices.SortStableFunc(ranked, func(a, b hit) int {
+		sa, _ := strconv.Atoi(a.Extra["score"])
+		sb, _ := strconv.Atoi(b.Extra["score"])
+		return cmp.Compare(sb, sa)
 	})
 	return ranked, nil
 }
