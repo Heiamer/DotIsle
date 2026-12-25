@@ -1,4 +1,6 @@
 #include "widget_grid.h"
+#include "desktop_widget_scheduler.h"
+#include "desktop_render_cache.h"
 #include "quota_logos.h"
 #include "store.h"
 #include <d2d1_1.h>
@@ -17,6 +19,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <shellapi.h>
 #include <mmsystem.h>
@@ -1008,21 +1011,28 @@ void drawMiniAnalogDial(ID2D1Factory* d2d, ID2D1RenderTarget* rt, ID2D1SolidColo
     rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 2.2f, 2.2f), brush);
 }
 
-struct TextKit {
-    IDWriteFactory* dw = nullptr;
+struct BundledFontStore {
+    std::mutex mu;
+    ComPtr<IDWriteFactory> dw;
     ComPtr<IDWriteFontCollection1> customFonts;
+    bool initialized = false;
     bool hasNotoSC = false;
     bool hasGoogleSans = false;
+    std::unordered_map<
+        desktop_cache::TextFormatCacheKey,
+        ComPtr<IDWriteTextFormat>,
+        desktop_cache::TextFormatCacheKeyHash> formats;
 
-    explicit TextKit(IDWriteFactory* factory) : dw(factory) {
-        customFonts=loadBundledFonts(factory,hasNotoSC,hasGoogleSans);
+    static BundledFontStore& shared() {
+        static BundledFontStore instance;
+        return instance;
     }
 
-    static ComPtr<IDWriteFontCollection1> loadBundledFonts(IDWriteFactory* dw, bool& outNoto, bool& outGoogle) {
+    static ComPtr<IDWriteFontCollection1> loadBundledFonts(IDWriteFactory* factory, bool& outNoto, bool& outGoogle) {
         outNoto = false;
         outGoogle = false;
         ComPtr<IDWriteFactory3> dw3;
-        if (!dw || FAILED(dw->QueryInterface(IID_PPV_ARGS(&dw3)))) return nullptr;
+        if (!factory || FAILED(factory->QueryInterface(IID_PPV_ARGS(&dw3)))) return nullptr;
 
         HMODULE selfMod = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -1065,31 +1075,79 @@ struct TextKit {
         return col;
     }
 
-    ComPtr<IDWriteTextFormat> clockFont(float size) const {
+    void ensureInitializedLocked() {
+        if (initialized) return;
+        DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED,
+            __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
+        if (dw) {
+            customFonts = loadBundledFonts(dw.Get(), hasNotoSC, hasGoogleSans);
+        }
+        initialized = true;
+    }
+
+    IDWriteFactory* factory() {
+        std::lock_guard lk(mu);
+        ensureInitializedLocked();
+        return dw.Get();
+    }
+
+    ComPtr<IDWriteTextFormat> getClockFont(float size) {
+        const auto key = desktop_cache::makeTextFormatKey(
+            size,
+            static_cast<std::uint32_t>(DWRITE_FONT_WEIGHT_NORMAL),
+            static_cast<std::uint32_t>(DWRITE_TEXT_ALIGNMENT_CENTER),
+            false,
+            false,
+            true);
+        std::lock_guard lk(mu);
+        ensureInitializedLocked();
+        if (!dw) return nullptr;
+        if (auto it = formats.find(key); it != formats.end()) {
+            return it->second;
+        }
         ComPtr<IDWriteTextFormat> fmt;
         if (SUCCEEDED(dw->CreateTextFormat(L"Consolas",nullptr,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,
                                            DWRITE_FONT_STRETCH_NORMAL,size,L"en-US",&fmt))) {
             fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if (formats.size() >= desktop_cache::kMaxTextFormatCacheEntries) {
+                formats.clear();
+            }
+            formats.emplace(key, fmt);
         }
         return fmt;
     }
 
-    ComPtr<IDWriteTextFormat> make(float size, DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL,
-                                   DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
-                                   bool wrap = false, bool numericHero = false) const {
+    ComPtr<IDWriteTextFormat> getFormat(float size, DWRITE_FONT_WEIGHT weight,
+                                        DWRITE_TEXT_ALIGNMENT align,
+                                        bool wrap, bool numericHero) {
+        const auto key = desktop_cache::makeTextFormatKey(
+            size,
+            static_cast<std::uint32_t>(weight),
+            static_cast<std::uint32_t>(align),
+            wrap,
+            numericHero,
+            false);
+        std::lock_guard lk(mu);
+        ensureInitializedLocked();
+        if (!dw) return nullptr;
+        if (auto it = formats.find(key); it != formats.end()) {
+            return it->second;
+        }
         ComPtr<IDWriteTextFormat> fmt;
         const auto adjusted = std::min(weight,DWRITE_FONT_WEIGHT_SEMI_BOLD);
         if (customFonts && numericHero && hasGoogleSans) {
             dw->CreateTextFormat(L"Google Sans Flex",customFonts.Get(),adjusted,DWRITE_FONT_STYLE_NORMAL,
                                  DWRITE_FONT_STRETCH_NORMAL,size,L"en-US",&fmt);
         } else if (customFonts && hasNotoSC) {
-            ComPtr<IDWriteFactory6> factory;
+            ComPtr<IDWriteFactory6> factory6;
             ComPtr<IDWriteTextFormat3> variable;
             DWRITE_FONT_AXIS_VALUE axis{DWRITE_FONT_AXIS_TAG_WEIGHT,weight>=500 ? 560.f : 420.f};
-            if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&factory))) &&
-                SUCCEEDED(factory->CreateTextFormat(L"Noto Sans SC",customFonts.Get(),&axis,1,size,L"zh-CN",&variable))) {
+            if (SUCCEEDED(dw->QueryInterface(IID_PPV_ARGS(&factory6))) &&
+                SUCCEEDED(factory6->CreateTextFormat(L"Noto Sans SC",customFonts.Get(),&axis,1,size,L"zh-CN",&variable))) {
                 fmt=variable;
             }
         }
@@ -1110,8 +1168,33 @@ struct TextKit {
                     fmt->SetTrimming(&trim, ellipsis.Get());
                 }
             }
+            if (formats.size() >= desktop_cache::kMaxTextFormatCacheEntries) {
+                formats.clear();
+            }
+            formats.emplace(key, fmt);
         }
         return fmt;
+    }
+};
+
+struct TextKit {
+    IDWriteFactory* dw = nullptr;
+    BundledFontStore* store = nullptr;
+
+    TextKit() : store(&BundledFontStore::shared()) {
+        dw = store->factory();
+    }
+
+    explicit TextKit(IDWriteFactory* /*factory*/) : TextKit() {}
+
+    ComPtr<IDWriteTextFormat> clockFont(float size) const {
+        return store ? store->getClockFont(size) : nullptr;
+    }
+
+    ComPtr<IDWriteTextFormat> make(float size, DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL,
+                                   DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   bool wrap = false, bool numericHero = false) const {
+        return store ? store->getFormat(size, weight, align, wrap, numericHero) : nullptr;
     }
 };
 
@@ -2966,76 +3049,217 @@ void paintWidgetSurface(ID2D1RenderTarget* rt, ID2D1Geometry* shell, ID2D1SolidC
     rt->FillGeometry(shell, brush);
 }
 
-void paintWidgetRim(ID2D1RenderTarget* rt, ID2D1Geometry* shell, float /*h*/, const AppleTokens& c) {
-    ComPtr<ID2D1SolidColorBrush> rim;
-    if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(c.border, c.borderAlpha * c.cardAlpha), &rim))) {
-        rt->DrawGeometry(shell, rim.Get(), 1.0f);
-    }
+void paintWidgetRim(ID2D1RenderTarget* rt, ID2D1Geometry* shell, ID2D1SolidColorBrush* brush, float /*h*/, const AppleTokens& c) {
+    if (!brush) return;
+    brush->SetColor(D2D1::ColorF(c.border, c.borderAlpha * c.cardAlpha));
+    rt->DrawGeometry(shell, brush, 1.0f);
 }
+
+struct WidgetRenderSurface {
+    desktop_cache::SurfaceCacheKey key{};
+    std::uint64_t deviceEpoch = 0;
+    ComPtr<IWICBitmap> bmp;
+    ComPtr<ID2D1RenderTarget> rt;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    ComPtr<ID2D1Layer> clipLayer;
+    ComPtr<ID2D1PathGeometry> shell;
+    ComPtr<IWICBitmapScaler> scaler;
+
+    void reset() {
+        scaler.Reset();
+        shell.Reset();
+        clipLayer.Reset();
+        brush.Reset();
+        rt.Reset();
+        bmp.Reset();
+        key = {};
+    }
+
+    bool ensure(IWICImagingFactory* wic, ID2D1Factory* d2d, UINT dipW, UINT dipH, float dpiScale, UINT factor) {
+        if (!wic || !d2d || dipW == 0 || dipH == 0) return false;
+        const auto requested = desktop_cache::makeSurfaceCacheKey(dipW, dipH, dpiScale, factor, deviceEpoch);
+        const bool hasLive = bmp && rt && brush && clipLayer && shell && (factor == 1u || scaler);
+        if (desktop_cache::evaluateSurfaceCache(key, requested, hasLive, false) == desktop_cache::CacheAction::Reuse) {
+            return true;
+        }
+        reset();
+        const UINT pxW = requested.pxW;
+        const UINT pxH = requested.pxH;
+        if (FAILED(wic->CreateBitmap(pxW * factor, pxH * factor, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp))) {
+            reset();
+            return false;
+        }
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.f * dpiScale * factor, 96.f * dpiScale * factor);
+        if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) {
+            reset();
+            return false;
+        }
+        rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush)) ||
+            FAILED(rt->CreateLayer(nullptr, &clipLayer))) {
+            reset();
+            return false;
+        }
+        const float w = static_cast<float>(dipW);
+        const float h = static_cast<float>(dipH);
+        const D2D1_RECT_F cardRc = D2D1::RectF(1.f, 1.f, w - 1.f, h - 1.f);
+        shell = makeSquircle(d2d, cardRc, kOuterRadius);
+        if (!shell) {
+            reset();
+            return false;
+        }
+        if (factor > 1u) {
+            if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
+                FAILED(scaler->Initialize(bmp.Get(), pxW, pxH, WICBitmapInterpolationModeFant))) {
+                reset();
+                return false;
+            }
+        }
+        key = requested;
+        return true;
+    }
+};
+
+struct WidgetGdiSurface {
+    HDC memDc = nullptr;
+    HBITMAP dib = nullptr;
+    HGDIOBJ oldBmp = nullptr;
+    void* bits = nullptr;
+    UINT w = 0;
+    UINT h = 0;
+
+    WidgetGdiSurface() = default;
+    WidgetGdiSurface(const WidgetGdiSurface&) = delete;
+    WidgetGdiSurface& operator=(const WidgetGdiSurface&) = delete;
+    ~WidgetGdiSurface() { reset(); }
+
+    void reset() {
+        if (memDc && oldBmp) {
+            SelectObject(memDc, oldBmp);
+            oldBmp = nullptr;
+        }
+        if (dib) {
+            DeleteObject(dib);
+            dib = nullptr;
+        }
+        if (memDc) {
+            DeleteDC(memDc);
+            memDc = nullptr;
+        }
+        bits = nullptr;
+        w = 0;
+        h = 0;
+    }
+
+    bool ensure(HDC screenDc, UINT reqW, UINT reqH) {
+        if (!screenDc || reqW == 0 || reqH == 0) return false;
+        const bool hasLive = (memDc != nullptr && dib != nullptr && bits != nullptr);
+        if (desktop_cache::evaluateGdiSurfaceCache(w, h, reqW, reqH, hasLive) == desktop_cache::CacheAction::Reuse) {
+            return true;
+        }
+        reset();
+        memDc = CreateCompatibleDC(screenDc);
+        if (!memDc) return false;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = static_cast<LONG>(reqW);
+        bmi.bmiHeader.biHeight = -static_cast<LONG>(reqH);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!dib || !bits) {
+            reset();
+            return false;
+        }
+        oldBmp = SelectObject(memDc, dib);
+        w = reqW;
+        h = reqH;
+        return true;
+    }
+};
+
+struct PreviewRenderContext {
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<ID2D1Factory> d2d;
+    WidgetRenderSurface surface;
+
+    bool init() {
+        if (wic && d2d) return true;
+        return SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+               SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2d)));
+    }
+};
 
 bool renderCardToBitmap(IWICImagingFactory* wic, ID2D1Factory* d2d, const TextKit& tk,
                         UINT dipW, UINT dipH, const WidgetRenderData& d,
-                        std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr, float dpiScale = 1.f) {
-    const UINT pxW = std::max<UINT>(1, static_cast<UINT>(std::lround(dipW * dpiScale)));
-    const UINT pxH = std::max<UINT>(1, static_cast<UINT>(std::lround(dipH * dpiScale)));
-    ComPtr<IWICBitmap> bmp;
+                        std::vector<uint8_t>& bgraOut, ComPtr<IWICBitmap>* wicOut = nullptr,
+                        float dpiScale = 1.f, WidgetRenderSurface* cache = nullptr) {
     // The gallery already requests a double-resolution PNG. For desktop windows
     // integrate four premultiplied samples per pixel, including the shell alpha.
     const UINT factor = wicOut ? 1u : 2u;
-    if (FAILED(wic->CreateBitmap(pxW*factor, pxH*factor, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp))) return false;
-
-    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        96.f * dpiScale * factor, 96.f * dpiScale * factor);
-    ComPtr<ID2D1RenderTarget> rt;
-    if (FAILED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt))) return false;
-    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    ComPtr<ID2D1SolidColorBrush> brush;
-    if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.f, 1.f, 1.f, 1.f), &brush))) return false;
+    WidgetRenderSurface localSurface;
+    WidgetRenderSurface& surf = cache ? *cache : localSurface;
 
     const float w = static_cast<float>(dipW);
     const float h = static_cast<float>(dipH);
     const AppleTokens c = tokensFor(d);
     const D2D1_RECT_F cardRc = D2D1::RectF(1.f, 1.f, w - 1.f, h - 1.f);
-    auto shell = makeSquircle(d2d, cardRc, kOuterRadius);
-    if (!shell) return false;
 
-    rt->BeginDraw();
-    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!surf.ensure(wic, d2d, dipW, dipH, dpiScale, factor)) return false;
+        ID2D1RenderTarget* rt = surf.rt.Get();
+        ID2D1SolidColorBrush* brush = surf.brush.Get();
+        ID2D1PathGeometry* shell = surf.shell.Get();
+        ID2D1Layer* clipLayer = surf.clipLayer.Get();
 
-    paintWidgetSurface(rt.Get(),shell.Get(),brush.Get(),w,h,d,c);
-    // overflow: hidden 严格裁剪内部全部子元素
-    ComPtr<ID2D1Layer> clipLayer;
-    if (SUCCEEDED(rt->CreateLayer(nullptr, &clipLayer))) {
-        rt->PushLayer(D2D1::LayerParameters(cardRc, shell.Get()), clipLayer.Get());
+        rt->BeginDraw();
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+        paintWidgetSurface(rt, shell, brush, w, h, d, c);
+        // overflow: hidden 严格裁剪内部全部子元素
+        rt->PushLayer(D2D1::LayerParameters(cardRc, shell), clipLayer);
         const auto& kind = d.kind;
         if (std::min(w,h)<100 && kind!=L"plugin" && kind!=L"photoFrame") {
             const float designWidth = w>h ? 340.f : 164.f;
             const float zoom = surface_layout::fit(w,h,designWidth,164.f);
             rt->SetTransform(D2D1::Matrix3x2F::Scale(zoom,zoom)*D2D1::Matrix3x2F::Translation(
                 (w-designWidth*zoom)*.5f,(h-164.f*zoom)*.5f));
-            paintWidgetContent(d2d,rt.Get(),brush.Get(),tk,designWidth,164.f,d,c);
+            paintWidgetContent(d2d,rt,brush,tk,designWidth,164.f,d,c);
         } else {
-            paintWidgetContent(d2d,rt.Get(),brush.Get(),tk,w,h,d,c);
+            paintWidgetContent(d2d,rt,brush,tk,w,h,d,c);
         }
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PopLayer();
-    }
 
-    paintWidgetRim(rt.Get(),shell.Get(),h,c);
-    if (FAILED(rt->EndDraw())) return false;
+        paintWidgetRim(rt, shell, brush, h, c);
+        const HRESULT hrEnd = rt->EndDraw();
+        if (hrEnd == D2DERR_RECREATE_TARGET && attempt == 0) {
+            ++surf.deviceEpoch;
+            surf.reset();
+            continue;
+        }
+        if (FAILED(hrEnd)) return false;
+        break;
+    }
 
     if (wicOut) {
-        *wicOut = bmp;
+        *wicOut = surf.bmp;
         return true;
     }
-    ComPtr<IWICBitmapScaler> scaler;
-    if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
-        FAILED(scaler->Initialize(bmp.Get(),pxW,pxH,WICBitmapInterpolationModeFant))) return false;
+    const UINT pxW = surf.key.pxW;
+    const UINT pxH = surf.key.pxH;
     bgraOut.resize(static_cast<size_t>(pxW) * pxH * 4);
-    if (FAILED(scaler->CopyPixels(nullptr,pxW*4,static_cast<UINT>(bgraOut.size()),bgraOut.data()))) return false;
+    if (FAILED(surf.scaler->CopyPixels(nullptr,pxW*4,static_cast<UINT>(bgraOut.size()),bgraOut.data()))) {
+        ++surf.deviceEpoch;
+        surf.reset();
+        return false;
+    }
     return true;
 }
 
@@ -3062,26 +3286,24 @@ bool encodeWicToPng(IWICImagingFactory* wic, IWICBitmap* bmp, UINT w, UINT h, st
     return SUCCEEDED(stream->Read(outPng.data(), static_cast<ULONG>(outPng.size()), &read)) && read == outPng.size();
 }
 
-bool renderPreviewPng(UINT width, UINT height, const WidgetRenderData& data, std::vector<uint8_t>& pngBytes) {
+bool renderPreviewPng(UINT width, UINT height, const WidgetRenderData& data, std::vector<uint8_t>& pngBytes,
+                      PreviewRenderContext* ctx = nullptr) {
     CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
     if (!coGuard.ok()) return false;
-    ComPtr<IWICImagingFactory> wic;
-    ComPtr<ID2D1Factory> d2d;
-    ComPtr<IDWriteFactory> dw;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
-        FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2d))) ||
-        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf())))) {
-        return false;
-    }
+    PreviewRenderContext localCtx;
+    PreviewRenderContext& active = ctx ? *ctx : localCtx;
+    if (!active.init()) return false;
+    const TextKit fonts;
+    if (!fonts.dw) return false;
     constexpr float kPreviewDpi = 2.0f; // 2x Retina 级高清超采样，字形锐利无发糊
     std::vector<uint8_t> pixels;
     ComPtr<IWICBitmap> wicBmp;
-    if (!renderCardToBitmap(wic.Get(), d2d.Get(), TextKit(dw.Get()), width, height, data, pixels, &wicBmp, kPreviewDpi)) {
+    if (!renderCardToBitmap(active.wic.Get(), active.d2d.Get(), fonts, width, height, data, pixels, &wicBmp, kPreviewDpi, &active.surface)) {
         return false;
     }
     const UINT pxW = static_cast<UINT>(std::lround(width * kPreviewDpi));
     const UINT pxH = static_cast<UINT>(std::lround(height * kPreviewDpi));
-    return encodeWicToPng(wic.Get(), wicBmp.Get(), pxW, pxH, pngBytes);
+    return encodeWicToPng(active.wic.Get(), wicBmp.Get(), pxW, pxH, pngBytes);
 }
 
 // ---------- 原生桌面小组件窗口管理器 ----------
@@ -3163,8 +3385,14 @@ struct WidgetWindow {
     RECT workArea{};
     SIZE pixels() const { return {std::lround(w * scale), std::lround(h * scale)}; }
     RECT bounds() const { return {x, y, x + pixels().cx, y + pixels().cy}; }
-    ULONGLONG nextPaint=0;
+    bool dirty = true;
+    bool hasPaintedOnce = false;
+    std::uint64_t lastRenderHash = 0;
+    WidgetRenderSurface renderSurface;
+    WidgetGdiSurface gdiSurface;
     ~WidgetWindow() {
+        gdiSurface.reset();
+        renderSurface.reset();
         if (hwnd) {
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
             DestroyWindow(hwnd);
@@ -3717,38 +3945,115 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 
-void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra) {
+void presentLayered(HWND hwnd, int x, int y, UINT w, UINT h, const std::vector<uint8_t>& bgra,
+                    WidgetGdiSurface* gdiCache = nullptr) {
     if (!hwnd || w == 0 || h == 0 || bgra.size() < static_cast<size_t>(w) * h * 4) return;
     HDC screenDc = GetDC(nullptr);
     if (!screenDc) return;
     struct ScreenDcGuard { HDC dc; ~ScreenDcGuard() { if (dc) ReleaseDC(nullptr, dc); } } screenGuard{screenDc};
 
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (!memDc) return;
-    struct MemDcGuard { HDC dc; ~MemDcGuard() { if (dc) DeleteDC(dc); } } memGuard{memDc};
+    WidgetGdiSurface localSurface;
+    WidgetGdiSurface& surface = gdiCache ? *gdiCache : localSurface;
+    if (!surface.ensure(screenDc, w, h)) return;
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib) return;
-    struct DibGuard { HBITMAP bmp; ~DibGuard() { if (bmp) DeleteObject(bmp); } } dibGuard{dib};
+    std::memcpy(surface.bits, bgra.data(), static_cast<size_t>(w) * h * 4);
+    POINT ptDst{x, y};
+    SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
+    POINT ptSrc{0, 0};
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, surface.memDc, &ptSrc, 0, &bf, ULW_ALPHA);
+}
 
-    if (bits) {
-        std::memcpy(bits, bgra.data(), static_cast<size_t>(w) * h * 4);
-        HGDIOBJ old = SelectObject(memDc, dib);
-        POINT ptDst{x, y};
-        SIZE sz{static_cast<LONG>(w), static_cast<LONG>(h)};
-        POINT ptSrc{0, 0};
-        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-        SelectObject(memDc, old);
+void hashNamedJson(desktop_widget::ContentHasher& hasher, const Object& root, const wchar_t* key) {
+    if (!root || !root.HasKey(key)) {
+        hasher.mixByte(0);
+        return;
     }
+    hasher.mixByte(1);
+    auto val = root.Lookup(key);
+    auto strVal = val ? val.Stringify() : winrt::hstring{};
+    hasher.mixString(std::wstring_view(strVal.c_str(), strVal.size()));
+}
+
+std::uint64_t computeWidgetRenderHash(
+    const WidgetWindow& ww,
+    const Object& parsedRoot,
+    const Object& wdRoot,
+    const desktop_widget::LocalClockTime& clockNow,
+    std::uint64_t historyGeneration) {
+    desktop_widget::ContentHasher h;
+    h.mixString(ww.id);
+    h.mixString(ww.kind);
+    h.mixString(ww.size);
+    h.mixString(ww.material);
+    h.mixU32(ww.w);
+    h.mixU32(ww.h);
+    h.mixU32(static_cast<std::uint32_t>(std::lround(ww.opacity * 1000.f)));
+    h.mixU32(static_cast<std::uint32_t>(std::lround(ww.scale * 1000.f)));
+    h.mixU64(static_cast<std::uint64_t>(std::llround(ww.revision * 1000.0)));
+    h.mixByte(ww.locked ? 1u : 0u);
+    h.mixU32(static_cast<std::uint32_t>(ww.waterGoal));
+    if (ww.config) {
+        auto cfgStr = ww.config.Stringify();
+        h.mixString(std::wstring_view(cfgStr.c_str(), cfgStr.size()));
+    } else {
+        h.mixByte(0);
+    }
+    if (wdRoot && wdRoot.HasKey(ww.id.c_str())) {
+        hashNamedJson(h, wdRoot, ww.id.c_str());
+    } else {
+        h.mixByte(0);
+    }
+    const auto gran = desktop_widget::classifyWidgetTimeGranularity(ww.kind, ww.size);
+    const bool isUptime = (ww.kind == L"uptime");
+    h.mixU64(desktop_widget::computeTimeBucket(gran, clockNow, isUptime));
+
+    const auto& k = ww.kind;
+    if (k == L"system" || k == L"systemPro" || k == L"cpuTemp" || k == L"diskSpeed" || k == L"netSpeed") {
+        hashNamedJson(h, parsedRoot, L"systemMetrics");
+        h.mixU64(historyGeneration);
+    } else if (k == L"weather" || k == L"daylight") {
+        hashNamedJson(h, parsedRoot, L"weather");
+        hashNamedJson(h, parsedRoot, L"settings");
+    } else if (k == L"music") {
+        hashNamedJson(h, parsedRoot, L"media");
+    } else if (k == L"focus" || k == L"pomodoro") {
+        if (ww.timer) {
+            auto tStr = ww.timer.Stringify();
+            h.mixString(std::wstring_view(tStr.c_str(), tStr.size()));
+        } else {
+            h.mixByte(0);
+        }
+        hashNamedJson(h, parsedRoot, L"settings");
+    } else if (k == L"todos" || k == L"calendar" || k == L"miniCalendar" || k == L"schedule") {
+        hashNamedJson(h, parsedRoot, L"todos");
+    } else if (k == L"today") {
+        hashNamedJson(h, parsedRoot, L"todos");
+        hashNamedJson(h, parsedRoot, L"systemMetrics");
+        hashNamedJson(h, parsedRoot, L"weather");
+    } else if (k == L"battery" || k == L"wireless") {
+        hashNamedJson(h, parsedRoot, L"systemMetrics");
+        hashNamedJson(h, parsedRoot, L"deviceBatteries");
+    } else if (k == L"hydration" || k == L"waterGoal") {
+        hashNamedJson(h, parsedRoot, L"reminderPlugins");
+        hashNamedJson(h, parsedRoot, L"hydrationToday");
+    } else if (k == L"activityRings") {
+        hashNamedJson(h, parsedRoot, L"todos");
+        hashNamedJson(h, parsedRoot, L"focusStats");
+        hashNamedJson(h, parsedRoot, L"hydrationToday");
+        hashNamedJson(h, parsedRoot, L"reminderPlugins");
+    } else if (k == L"focusStats" || k == L"screenTime") {
+        hashNamedJson(h, parsedRoot, k.c_str());
+    } else if (k == L"aiQuota") {
+        hashNamedJson(h, parsedRoot, L"aiQuota");
+    } else if (k == L"volumeSlider") {
+        hashNamedJson(h, parsedRoot, L"systemMetrics");
+    } else if (k == L"whiteNoise") {
+        h.mixByte(noiseOwner == ww.id ? 1u : 0u);
+    } else if (k == L"plugin") {
+        hashNamedJson(h, parsedRoot, L"plugins");
+    }
+    return h.finish();
 }
 
 } // namespace
@@ -3916,22 +4221,20 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
         ComPtr<IWICImagingFactory> wic;
         ComPtr<ID2D1Factory> d2d;
-        ComPtr<IDWriteFactory> dw;
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_PPV_ARGS(&d2d));
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
 
-        const TextKit fonts(dw.Get());
+        const TextKit fonts;
         std::vector<uint8_t> sharedPixels;
         std::map<std::wstring, std::unique_ptr<WidgetWindow>> windows;
         std::vector<WidgetWindow*> peers;
+        std::vector<desktop_widget::WidgetScheduleEntry> scheduleEntries;
         uint64_t seenVersion = 0;
-        ULONGLONG lastPaintMs = 0;
+        uint64_t historyGeneration = 0;
         Object parsedRoot{nullptr};
 
-        bool clockAnimating = false;
-        auto syncWidgets = [&](bool forceRepaint) {
-            bool paintClocks = std::exchange(clockAnimating,false);
+        auto syncWidgets = [&](bool forceRepaint) -> std::uint32_t {
+            bool snapshotUpdated = false;
             uint64_t curVer = g_snapVersion.load(std::memory_order_acquire);
             if (curVer != seenVersion) {
                 std::string raw;
@@ -3943,10 +4246,34 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 if (!raw.empty()) {
                     try {
                         parsedRoot = Object::Parse(utf8ToWide(reinterpret_cast<const uint8_t*>(raw.data()), raw.size()));
+                        snapshotUpdated = true;
                     } catch (...) {}
                 }
             }
-            if (!parsedRoot) return;
+            if (!parsedRoot) return desktop_widget::kInfiniteWaitMs;
+
+            if (snapshotUpdated) {
+                auto sys = namedObj(parsedRoot, L"systemMetrics");
+                if (sys) {
+                    const wchar_t* keys[] = {L"cpuPercent", L"memoryPercent", L"gpuPercent", L"rxKiB", L"txKiB"};
+                    bool anySample = false;
+                    for (size_t i = 0; i < history.size(); ++i) {
+                        auto& samples = history[i];
+                        double value = reading(sys, keys[i]);
+                        if (value < 0) {
+                            if (!samples.empty()) {
+                                samples.clear();
+                                anySample = true;
+                            }
+                        } else {
+                            samples.push_back(static_cast<float>(i < 3 ? value / 100 : value));
+                            if (samples.size() > 60) samples.erase(samples.begin());
+                            anySample = true;
+                        }
+                    }
+                    if (anySample) ++historyGeneration;
+                }
+            }
 
             bool widgetSystemOn = true;
             if (parsedRoot.HasKey(L"widgetSystemEnabled") &&
@@ -3988,6 +4315,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         ww->x=static_cast<int>(item.GetNamedNumber(L"x",24));
                         ww->y=static_cast<int>(item.GetNamedNumber(L"y",24));
                         ww->peers = &peers;
+                        ww->dirty = true;
                         ww->hwnd = CreateWindowExW(
                             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                             L"DotIsle.DesktopWidget.Native", L"点屿小组件", WS_POPUP,
@@ -3999,7 +4327,6 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
                         }
                         it = windows.emplace(id, std::move(ww)).first;
-                        forceRepaint = true;
                     } else {
                         if (it->second->kind != kind || it->second->size != size || it->second->w != w || it->second->h != h ||
                             it->second->scale!=scale || it->second->material != material || std::abs(it->second->opacity - opacity) > 0.001f) {
@@ -4011,24 +4338,34 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                             it->second->w = w;
                             it->second->h = h;
                             it->second->scale = scale;
-                            forceRepaint = true;
+                            it->second->dirty = true;
                         }
                         it->second->config = cfg;
                     }
                     auto& widget=*it->second;
                     double revision=item.GetNamedNumber(L"revision",0);
-                    forceRepaint |= widget.revision!=revision;
-                    widget.revision=revision;
+                    if (widget.revision != revision) {
+                        widget.revision = revision;
+                        widget.dirty = true;
+                    }
                     if (kind==L"hydration" || kind==L"waterGoal") {
                         auto water=namedObj(namedObj(parsedRoot,L"reminderPlugins"),L"hydration");
-                        widget.waterGoal=static_cast<int>(reading(water,L"dailyGoalMl",2000));
+                        int nextGoal = static_cast<int>(reading(water,L"dailyGoalMl",2000));
+                        if (widget.waterGoal != nextGoal) {
+                            widget.waterGoal = nextGoal;
+                            widget.dirty = true;
+                        }
                     }
-                    widget.locked=item.GetNamedBoolean(L"locked",false);
+                    bool nextLocked = item.GetNamedBoolean(L"locked",false);
+                    if (widget.locked != nextLocked) {
+                        widget.locked = nextLocked;
+                        widget.dirty = true;
+                    }
                     if (kind==L"focus" || kind==L"pomodoro") {
                         auto timer = activeTimer(parsedRoot);
                         const auto previous = safeField(widget.timer,L"clock");
                         if (previous!=safeField(timer,L"clock")) {
-                            paintClocks = true;
+                            widget.dirty = true;
                             widget.previousClock.clear();
                             BOOL motion = FALSE;
                             auto settings = namedObj(parsedRoot,L"settings");
@@ -4073,7 +4410,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         positionWidget(*widget,rect,false);
                         widget->needsPlacement = false;
                         widget->autoPlace = false;
-                        forceRepaint = true;
+                        widget->dirty = true;
                     }
                     occupied.push_back(widget->bounds());
                 }
@@ -4089,62 +4426,92 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 }
             }
 
-            ULONGLONG nowMs = GetTickCount64();
-            const bool refreshAll = forceRepaint || nowMs-lastPaintMs>=1000;
-            if ((refreshAll || paintClocks) && wic && d2d && dw) {
-                if (nowMs-lastPaintMs>=1000) {
-                    auto sys=namedObj(parsedRoot,L"systemMetrics");
-                    const wchar_t* keys[]={L"cpuPercent",L"memoryPercent",L"gpuPercent",L"rxKiB",L"txKiB"};
-                    for (size_t i=0; i<history.size(); ++i) {
-                        auto& samples=history[i];
-                        double value=reading(sys,keys[i]);
-                        if (value<0) samples.clear();
-                        else samples.push_back(static_cast<float>(i<3 ? value/100 : value));
-                        if (samples.size()>60) samples.erase(samples.begin());
-                    }
-                }
-                if (refreshAll) lastPaintMs = nowMs;
-                auto wdRoot = namedObj(parsedRoot, L"widgetData");
+            SYSTEMTIME localSt{};
+            GetLocalTime(&localSt);
+            const ULONGLONG nowMs = GetTickCount64();
+            desktop_widget::LocalClockTime clockNow{
+                localSt.wYear, localSt.wMonth, localSt.wDay,
+                localSt.wHour, localSt.wMinute, localSt.wSecond, localSt.wMilliseconds,
+                nowMs
+            };
+
+            scheduleEntries.clear();
+            scheduleEntries.reserve(windows.size());
+            auto wdRoot = namedObj(parsedRoot, L"widgetData");
+
+            if (wic && d2d && fonts.dw) {
                 for (auto& [id, ww] : windows) {
-                    if (!ww->hwnd || (!forceRepaint && nowMs<ww->nextPaint)) continue;
-                    const auto& kind=ww->kind;
-                    if (!refreshAll && kind!=L"focus" && kind!=L"pomodoro") continue;
-                    const bool slow=kind==L"photoFrame" || kind==L"storage" || kind==L"note" || kind==L"quote" ||
-                                    kind==L"appFolder" || kind==L"launcher" || kind==L"dropzone" || kind==L"cpuTemp";
-                    ww->nextPaint=nowMs+(slow ? 15000 : 0);
-                    WidgetRenderData rd;
-                    if (!ww->previousClock.empty()) {
-                        rd.tickMix = std::min(1.f,float(nowMs-ww->tickStarted)/210.f);
-                        rd.previousClock = ww->previousClock;
-                        if (rd.tickMix<1) clockAnimating = true;
-                        else ww->previousClock.clear();
+                    if (!ww->hwnd) continue;
+                    const bool flipActive = !ww->previousClock.empty();
+                    const std::uint64_t renderHash = computeWidgetRenderHash(*ww, parsedRoot, wdRoot, clockNow, historyGeneration);
+                    const bool needPaint = desktop_widget::shouldRepaintWidget(
+                        forceRepaint || ww->dirty,
+                        ww->hasPaintedOnce,
+                        flipActive,
+                        renderHash,
+                        ww->lastRenderHash);
+
+                    bool stillFlipping = false;
+                    std::uint32_t flipRemainingMs = 0;
+                    if (needPaint) {
+                        WidgetRenderData rd;
+                        if (flipActive) {
+                            const ULONGLONG elapsedMs = nowMs >= ww->tickStarted ? (nowMs - ww->tickStarted) : 0ULL;
+                            rd.tickMix = std::min(1.f, static_cast<float>(elapsedMs) / 210.f);
+                            rd.previousClock = ww->previousClock;
+                            if (rd.tickMix < 1.f) {
+                                stillFlipping = true;
+                                flipRemainingMs = elapsedMs < 210ULL ? static_cast<std::uint32_t>(210ULL - elapsedMs) : 1u;
+                            } else {
+                                ww->previousClock.clear();
+                            }
+                        }
+                        rd.id = ww->id;
+                        std::vector<TodoTarget> targets;
+                        rd.todoTargets = &targets;
+                        rd.kind = ww->kind;
+                        rd.size = ww->size;
+                        rd.material = ww->material;
+                        rd.opacity = ww->opacity;
+                        rd.snapshot = parsedRoot;
+                        rd.config = ww->config;
+                        if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
+                        rd.now = localSt;
+                        if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, ww->scale, &ww->renderSurface)) {
+                            ww->todoTargets = std::move(targets);
+                            ww->pluginButtons = ww->kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
+                            presentLayered(ww->hwnd, ww->x, ww->y, std::lround(ww->w*ww->scale), std::lround(ww->h*ww->scale), sharedPixels, &ww->gdiSurface);
+                            ww->dirty = false;
+                            ww->hasPaintedOnce = true;
+                            ww->lastRenderHash = renderHash;
+                        }
                     }
-                    rd.id = ww->id;
-                    std::vector<TodoTarget> targets;
-                    rd.todoTargets = &targets;
-                    rd.kind = ww->kind;
-                    rd.size = ww->size;
-                    rd.material = ww->material;
-                    rd.opacity = ww->opacity;
-                    rd.snapshot = parsedRoot;
-                    rd.config = ww->config;
-                    if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
-                    GetLocalTime(&rd.now);
-                    if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, ww->scale)) {
-                        ww->todoTargets = std::move(targets);
-                        ww->pluginButtons = kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
-                        presentLayered(ww->hwnd, ww->x, ww->y, std::lround(ww->w*ww->scale), std::lround(ww->h*ww->scale), sharedPixels);
-                    }
+
+                    desktop_widget::WidgetScheduleEntry entry{};
+                    entry.granularity = desktop_widget::classifyWidgetTimeGranularity(ww->kind, ww->size);
+                    entry.isUptime = (ww->kind == L"uptime");
+                    entry.clockFlipAnimating = stillFlipping;
+                    entry.clockFlipRemainingMs = flipRemainingMs;
+                    scheduleEntries.push_back(entry);
                 }
             }
+
+            SYSTEMTIME afterSt{};
+            GetLocalTime(&afterSt);
+            desktop_widget::LocalClockTime afterNow{
+                afterSt.wYear, afterSt.wMonth, afterSt.wDay,
+                afterSt.wHour, afterSt.wMinute, afterSt.wSecond, afterSt.wMilliseconds,
+                GetTickCount64()
+            };
+            return desktop_widget::computeDesktopWaitTimeoutMs(scheduleEntries, afterNow);
         };
 
         while (!g_stop.load(std::memory_order_acquire)) {
-            syncWidgets(false);
+            const std::uint32_t waitTimeoutMs = syncWidgets(false);
             if (localWake) {
-                MsgWaitForMultipleObjectsEx(1, &localWake, clockAnimating ? 16 : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                MsgWaitForMultipleObjectsEx(1, &localWake, waitTimeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             } else {
-                Sleep(clockAnimating ? 16 : 100);
+                MsgWaitForMultipleObjectsEx(0, nullptr, waitTimeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
             MSG msg{};
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -4163,7 +4530,6 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
         history={};
         windows.clear();
         parsedRoot = nullptr;
-        dw.Reset();
         d2d.Reset();
         wic.Reset();
         return 0;
@@ -4194,6 +4560,8 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
             {L"cpuTemp", L"medium"}, {L"diskSpeed", L"medium"}, {L"clipboard", L"medium"}, {L"whiteNoise", L"medium"},
             {L"daylight", L"medium"}, {L"miniCalendar", L"medium"},
         };
+        PreviewRenderContext verifyCtx;
+        if (!verifyCtx.init()) return 2;
         for (const auto& [kind, size] : kAll) {
             for (const wchar_t* mat : {L"solidLight", L"solidDark"}) {
                 WidgetRenderData rd;
@@ -4203,7 +4571,7 @@ __declspec(dllexport) int32_t dotisle_desktop_verify(const uint8_t* path, size_t
                 GetLocalTime(&rd.now);
                 auto [w, h] = widgetDimensions(size);
                 std::vector<uint8_t> png;
-                if (!renderPreviewPng(w, h, rd, png) || png.empty()) return 2;
+                if (!renderPreviewPng(w, h, rd, png, &verifyCtx) || png.empty()) return 2;
                 auto outPath = std::filesystem::path(dir) / (std::wstring(kind) + L"_" + size + L"_" + mat + L".png");
                 FILE* fp = nullptr;
                 if (_wfopen_s(&fp, outPath.c_str(), L"wb") != 0 || !fp) return 3;
