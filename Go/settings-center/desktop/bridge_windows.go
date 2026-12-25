@@ -127,6 +127,7 @@ type Host struct {
 	data    string
 	worker  *hostProcess
 	retryAt time.Time
+	dedup   SnapshotDeduplicator
 }
 
 type hostProcess struct {
@@ -170,19 +171,15 @@ func (h *Host) Apply(state map[string]any) error {
 		}
 	}
 	// A slow renderer must not block the center or queue obsolete snapshots.
-	// Only forward fields consumed by the native cards. The full center snapshot
-	// includes artwork, history and unrelated configuration on every music tick.
-	snapshot := map[string]any{"settings": map[string]any{"WeatherCity": settings["WeatherCity"]}}
-	for _, key := range []string{"desktopWidgets", "plugins", "widgetData", "systemMetrics", "deviceBatteries", "weather", "media", "timers", "todos", "focusStats", "screenTime", "hydrationToday", "reminderPlugins", "aiQuota", "processId"} {
-		if value, ok := state[key]; ok {
-			snapshot[key] = value
-		}
-	}
-	raw, err := json.Marshal(snapshot)
+	// Only forward fields consumed by the native cards, and skip marshaling /
+	// pipe writes whenever the normalized widget snapshot has not changed.
+	raw, changed, err := h.dedup.PreparePush(state)
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
+	if !changed {
+		return nil
+	}
 	updates := h.worker.updates
 	select {
 	case updates <- raw:
@@ -226,6 +223,7 @@ func (h *Host) start() error {
 	}
 	worker := &hostProcess{process: cmd.Process, input: write, updates: make(chan []byte, 1), done: make(chan error, 1)}
 	h.worker = worker
+	h.dedup.Reset()
 	go func() {
 		decoder := json.NewDecoder(output)
 		for {
@@ -261,6 +259,7 @@ func (h *Host) closeWorker() {
 	close(h.worker.updates)
 	h.worker.input.Close()
 	h.worker = nil
+	h.dedup.Reset()
 }
 
 func (h *Host) Stop() {
@@ -281,6 +280,7 @@ func (h *Host) stopLocked() {
 			<-worker.done
 		}
 	}
+	h.dedup.Reset()
 	h.retryAt = time.Time{}
 }
 
