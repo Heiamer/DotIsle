@@ -154,13 +154,15 @@ static std::string reply(const Settings& server, Model& model,
             auto obj = val.GetObject();
             auto destStr = field(obj, L"path");
             if (!destStr.empty()) dest = fs::path(destStr);
+            std::optional<bool> includeClipboard;
             if (auto ic = obj.TryLookup(L"includeClipboard"); ic && ic.ValueType() == JsonValueType::Boolean) {
-                opts.includeClipboard = ic.GetBoolean();
+                includeClipboard = ic.GetBoolean();
             }
-            opts.includeClipboardImages = opts.includeClipboard;
+            std::optional<bool> includeClipboardImages;
             if (auto ici = obj.TryLookup(L"includeClipboardImages"); ici && ici.ValueType() == JsonValueType::Boolean) {
-                opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
+                includeClipboardImages = ici.GetBoolean();
             }
+            opts = backup::resolveExportOptions(includeClipboard, includeClipboardImages);
         }
         auto exp = backup::exportConfigBackupWithOptions(fs::path(server.data), dest, nullptr, opts);
         if (!exp.success) {

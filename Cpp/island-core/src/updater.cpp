@@ -116,10 +116,67 @@ UpdaterService::~UpdaterService() {
 }
 
 void UpdaterService::configure(const Path& dir, std::function<void()> onStateChanged, std::wstring endpoint) {
-    std::scoped_lock lock(mu);
-    dataDir = dir;
-    if (endpoint.starts_with(L"http://127.0.0.1:")) testEndpoint = std::move(endpoint);
-    onChanged = std::move(onStateChanged);
+    {
+        std::scoped_lock lock(mu);
+        dataDir = dir;
+        if (endpoint.starts_with(L"http://127.0.0.1:")) testEndpoint = std::move(endpoint);
+        onChanged = std::move(onStateChanged);
+    }
+    reloadPersistedState();
+}
+
+bool UpdaterService::reloadPersistedState() {
+    Path dir;
+    {
+        std::scoped_lock lock(mu);
+        dir = dataDir;
+    }
+    const auto loaded = updater_core::loadPersistedUpdaterState(dir);
+    bool changed = false;
+    bool ok = true;
+    {
+        std::scoped_lock lock(mu);
+        if (loaded.status == updater_core::PersistedStateStatus::Corrupted) {
+            persistedStateCorrupted = true;
+            persistedStateError = loaded.errorMessage;
+            if (!st.skippedVersion.empty()) {
+                st.skippedVersion.clear();
+                changed = true;
+            }
+            ok = false;
+        } else {
+            persistedStateCorrupted = false;
+            persistedStateError.clear();
+            const std::wstring nextSkipped =
+                (loaded.status == updater_core::PersistedStateStatus::Valid) ? loaded.skippedVersion : std::wstring{};
+            if (st.skippedVersion != nextSkipped) {
+                st.skippedVersion = nextSkipped;
+                changed = true;
+            }
+            const bool busy = (st.phase == L"checking" || st.phase == L"downloading" ||
+                               st.phase == L"verifying" || st.phase == L"applying");
+            if (!busy) {
+                if (!st.skippedVersion.empty()) {
+                    if (st.phase == L"available" && st.version == st.skippedVersion) {
+                        st.phase = L"skipped";
+                        st.message = L"已跳过此次更新 v" + st.skippedVersion;
+                        changed = true;
+                    }
+                } else if (st.phase == L"skipped") {
+                    if (!st.packageUrl.empty() && isNewerVersion(st.version, kCurrentVersion)) {
+                        st.phase = L"available";
+                        st.message = L"发现新版本 v" + st.version + L"（来源：" + st.source + L"）";
+                    } else {
+                        st.phase = L"idle";
+                        st.message = L"检查此渠道可用的新版本";
+                    }
+                    changed = true;
+                }
+            }
+        }
+    }
+    if (changed) notify();
+    return ok;
 }
 
 void UpdaterService::notify() {
@@ -251,7 +308,9 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
 
     {
         std::scoped_lock lock(mu);
+        std::wstring preservedSkipped = st.skippedVersion;
         st = State{};
+        st.skippedVersion = std::move(preservedSkipped);
         st.phase = L"checking";
         st.channel = channel;
         st.source = source;
@@ -303,14 +362,19 @@ void UpdaterService::checkAsync(std::wstring channel, std::wstring source) {
                 st.releaseNotes = found.notes;
                 st.message = L"当前已是最新版本 v" + std::wstring(kCurrentVersion);
             } else {
-                st.phase = L"available";
                 st.version = found.version;
                 st.source = found.source;
                 st.releaseNotes = found.notes;
                 st.packageUrl = found.packageUrl;
                 st.shaUrl = found.shaUrl;
                 st.packageName = found.packageName;
-                st.message = L"发现新版本 v" + found.version + L"（来源：" + found.source + L"）";
+                if (!st.skippedVersion.empty() && st.skippedVersion == found.version) {
+                    st.phase = L"skipped";
+                    st.message = L"已跳过此次更新 v" + found.version;
+                } else {
+                    st.phase = L"available";
+                    st.message = L"发现新版本 v" + found.version + L"（来源：" + found.source + L"）";
+                }
             }
         }
         notify();
@@ -474,13 +538,44 @@ void UpdaterService::cancel() {
 }
 
 bool UpdaterService::skip(std::wstring version) {
+    std::wstring target;
+    Path dir;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
             return false;
         }
-        std::wstring target = version.empty() ? st.version : sanitizeSemverVersion(version);
-        if (target.empty()) target = st.version;
+        if (persistedStateCorrupted) {
+            return false;
+        }
+        if (version.empty()) {
+            target = sanitizeSemverVersion(st.version);
+        } else {
+            target = sanitizeSemverVersion(version);
+        }
+        if (target.empty()) {
+            return false;
+        }
+        dir = dataDir;
+    }
+
+    if (!dir.empty()) {
+        std::wstring persistErr;
+        if (!updater_core::savePersistedUpdaterState(dir, target, persistErr)) {
+            std::scoped_lock lock(mu);
+            persistedStateCorrupted = true;
+            persistedStateError = std::move(persistErr);
+            return false;
+        }
+    }
+
+    {
+        std::scoped_lock lock(mu);
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
+            return false;
+        }
+        persistedStateCorrupted = false;
+        persistedStateError.clear();
         st.skippedVersion = target;
         st.phase = L"skipped";
         st.message = L"已跳过此次更新 v" + target;
@@ -490,11 +585,35 @@ bool UpdaterService::skip(std::wstring version) {
 }
 
 bool UpdaterService::unskip() {
+    Path dir;
     {
         std::scoped_lock lock(mu);
         if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
             return false;
         }
+        if (persistedStateCorrupted) {
+            return false;
+        }
+        dir = dataDir;
+    }
+
+    if (!dir.empty()) {
+        std::wstring persistErr;
+        if (!updater_core::savePersistedUpdaterState(dir, L"", persistErr)) {
+            std::scoped_lock lock(mu);
+            persistedStateCorrupted = true;
+            persistedStateError = std::move(persistErr);
+            return false;
+        }
+    }
+
+    {
+        std::scoped_lock lock(mu);
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
+            return false;
+        }
+        persistedStateCorrupted = false;
+        persistedStateError.clear();
         st.skippedVersion.clear();
         if (st.phase == L"skipped") {
             if (!st.packageUrl.empty() && isNewerVersion(st.version, kCurrentVersion)) {

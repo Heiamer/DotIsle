@@ -8,6 +8,7 @@ struct ClipboardEntry {
     Text id;
     Text text;
     Text preview;
+    Text imagePath;
     bool pinned = false;
     bool truncated = false;
     size_t byteLength = 0;

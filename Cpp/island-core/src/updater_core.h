@@ -9,9 +9,14 @@
 #include "updater_security.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <sstream>
 #include <string>
@@ -20,6 +25,8 @@
 namespace island::updater_core {
 
 inline constexpr size_t kMaxShaManifestBytes = 256 * 1024;
+inline constexpr size_t kMaxUpdaterStateBytes = 64 * 1024;
+inline constexpr std::string_view kUpdaterStateFileName = "updater_state.json";
 
 inline bool isAsciiHexChar(char ch) noexcept {
     return (ch >= '0' && ch <= '9') ||
@@ -491,6 +498,474 @@ inline ApplyOutcome executeUpdaterApply(const ApplyConfig& cfg, const ApplyCallb
                              L"更新过程发生未知异常",
                              3500);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 3. skippedVersion 持久化（updater_state.json）与损坏文件字节保留保护
+// ---------------------------------------------------------------------------
+
+enum class PersistedStateStatus {
+    Missing,
+    Valid,
+    Corrupted,
+};
+
+struct PersistedUpdaterState {
+    PersistedStateStatus status = PersistedStateStatus::Missing;
+    std::wstring skippedVersion;
+    std::wstring errorMessage;
+};
+
+namespace detail {
+
+class StrictJsonCursor {
+public:
+    explicit StrictJsonCursor(std::string_view input) noexcept : sv_(input) {}
+
+    void skipWs() noexcept {
+        while (pos_ < sv_.size()) {
+            const char c = sv_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos_;
+            } else {
+                break;
+            }
+        }
+    }
+
+    bool eof() const noexcept { return pos_ >= sv_.size(); }
+
+    bool peek(char& out) const noexcept {
+        if (pos_ >= sv_.size()) return false;
+        out = sv_[pos_];
+        return true;
+    }
+
+    bool consume(char expected) noexcept {
+        if (pos_ >= sv_.size() || sv_[pos_] != expected) return false;
+        ++pos_;
+        return true;
+    }
+
+    bool parseString(std::string& out) {
+        out.clear();
+        if (!consume('"')) return false;
+        while (pos_ < sv_.size()) {
+            const unsigned char ch = static_cast<unsigned char>(sv_[pos_++]);
+            if (ch == '"') return true;
+            if (ch < 0x20u) return false; // unescaped control char
+            if (ch == '\\') {
+                if (pos_ >= sv_.size()) return false;
+                const char esc = sv_[pos_++];
+                switch (esc) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/': out.push_back('/'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case 'u': {
+                        if (pos_ + 4u > sv_.size()) return false;
+                        uint32_t code = 0u;
+                        for (int i = 0; i < 4; ++i) {
+                            const char h = sv_[pos_++];
+                            if (!isAsciiHexChar(h)) return false;
+                            code <<= 4u;
+                            if (h >= '0' && h <= '9') code |= static_cast<uint32_t>(h - '0');
+                            else if (h >= 'a' && h <= 'f') code |= static_cast<uint32_t>(h - 'a' + 10);
+                            else code |= static_cast<uint32_t>(h - 'A' + 10);
+                        }
+                        if (code <= 0x7Fu) {
+                            out.push_back(static_cast<char>(code));
+                        } else if (code <= 0x7FFu) {
+                            out.push_back(static_cast<char>(0xC0u | (code >> 6u)));
+                            out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                        } else {
+                            out.push_back(static_cast<char>(0xE0u | (code >> 12u)));
+                            out.push_back(static_cast<char>(0x80u | ((code >> 6u) & 0x3Fu)));
+                            out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                        }
+                        break;
+                    }
+                    default:
+                        return false;
+                }
+            } else {
+                out.push_back(static_cast<char>(ch));
+            }
+        }
+        return false;
+    }
+
+    bool parsePositiveInteger(int64_t& out) {
+        skipWs();
+        if (pos_ >= sv_.size()) return false;
+        const size_t start = pos_;
+        if (sv_[pos_] == '0') {
+            ++pos_;
+            if (pos_ < sv_.size() && sv_[pos_] >= '0' && sv_[pos_] <= '9') return false;
+            return false; // schemaVersion must be >= 1
+        }
+        if (sv_[pos_] < '1' || sv_[pos_] > '9') return false;
+        int64_t val = 0;
+        while (pos_ < sv_.size() && sv_[pos_] >= '0' && sv_[pos_] <= '9') {
+            const int digit = sv_[pos_++] - '0';
+            if (val > 1000000LL) return false;
+            val = val * 10 + digit;
+        }
+        if (pos_ == start) return false;
+        if (pos_ < sv_.size() && (sv_[pos_] == '.' || sv_[pos_] == 'e' || sv_[pos_] == 'E')) {
+            return false;
+        }
+        out = val;
+        return true;
+    }
+
+    bool parseNull() noexcept {
+        if (sv_.substr(pos_).starts_with("null")) {
+            pos_ += 4u;
+            return true;
+        }
+        return false;
+    }
+
+    bool skipValue(int depth = 0) {
+        if (depth > 16) return false;
+        skipWs();
+        char ch = '\0';
+        if (!peek(ch)) return false;
+        if (ch == '"') {
+            std::string dummy;
+            return parseString(dummy);
+        }
+        if (ch == '{') {
+            ++pos_;
+            skipWs();
+            if (consume('}')) return true;
+            for (;;) {
+                skipWs();
+                std::string key;
+                if (!parseString(key)) return false;
+                skipWs();
+                if (!consume(':')) return false;
+                if (!skipValue(depth + 1)) return false;
+                skipWs();
+                if (consume('}')) return true;
+                if (!consume(',')) return false;
+            }
+        }
+        if (ch == '[') {
+            ++pos_;
+            skipWs();
+            if (consume(']')) return true;
+            for (;;) {
+                if (!skipValue(depth + 1)) return false;
+                skipWs();
+                if (consume(']')) return true;
+                if (!consume(',')) return false;
+            }
+        }
+        if (sv_.substr(pos_).starts_with("true")) {
+            pos_ += 4u;
+            return true;
+        }
+        if (sv_.substr(pos_).starts_with("false")) {
+            pos_ += 5u;
+            return true;
+        }
+        if (parseNull()) return true;
+        return skipNumber();
+    }
+
+private:
+    bool skipNumber() noexcept {
+        if (pos_ < sv_.size() && sv_[pos_] == '-') ++pos_;
+        if (pos_ >= sv_.size()) return false;
+        if (sv_[pos_] == '0') {
+            ++pos_;
+            if (pos_ < sv_.size() && sv_[pos_] >= '0' && sv_[pos_] <= '9') return false;
+        } else if (sv_[pos_] >= '1' && sv_[pos_] <= '9') {
+            while (pos_ < sv_.size() && sv_[pos_] >= '0' && sv_[pos_] <= '9') ++pos_;
+        } else {
+            return false;
+        }
+        if (pos_ < sv_.size() && sv_[pos_] == '.') {
+            ++pos_;
+            if (pos_ >= sv_.size() || sv_[pos_] < '0' || sv_[pos_] > '9') return false;
+            while (pos_ < sv_.size() && sv_[pos_] >= '0' && sv_[pos_] <= '9') ++pos_;
+        }
+        if (pos_ < sv_.size() && (sv_[pos_] == 'e' || sv_[pos_] == 'E')) {
+            ++pos_;
+            if (pos_ < sv_.size() && (sv_[pos_] == '+' || sv_[pos_] == '-')) ++pos_;
+            if (pos_ >= sv_.size() || sv_[pos_] < '0' || sv_[pos_] > '9') return false;
+            while (pos_ < sv_.size() && sv_[pos_] >= '0' && sv_[pos_] <= '9') ++pos_;
+        }
+        return true;
+    }
+
+    std::string_view sv_;
+    size_t pos_ = 0u;
+};
+
+} // namespace detail
+
+inline std::filesystem::path updaterStatePath(const std::filesystem::path& dataDir) {
+    if (dataDir.empty()) return {};
+    return dataDir / std::filesystem::path(std::string(kUpdaterStateFileName));
+}
+
+inline PersistedUpdaterState parsePersistedUpdaterStateBytes(std::string_view rawBytes) {
+    PersistedUpdaterState res;
+    const std::string_view stripped = stripUtf8BomInline(rawBytes);
+    if (stripped.empty() || stripped.size() > kMaxUpdaterStateBytes) {
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"updater_state.json 为空或超过大小上限，原文件已保留";
+        return res;
+    }
+
+    detail::StrictJsonCursor cur(stripped);
+    cur.skipWs();
+    if (!cur.consume('{')) {
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"updater_state.json 格式无效，原文件已保留";
+        return res;
+    }
+
+    std::wstring parsedSkipped;
+    cur.skipWs();
+    if (!cur.consume('}')) {
+        for (;;) {
+            cur.skipWs();
+            std::string key;
+            if (!cur.parseString(key)) {
+                res.status = PersistedStateStatus::Corrupted;
+                res.errorMessage = L"updater_state.json 字段名解析失败，原文件已保留";
+                return res;
+            }
+            cur.skipWs();
+            if (!cur.consume(':')) {
+                res.status = PersistedStateStatus::Corrupted;
+                res.errorMessage = L"updater_state.json 语法错误，原文件已保留";
+                return res;
+            }
+            cur.skipWs();
+            if (key == "schemaVersion") {
+                int64_t schemaVer = 0;
+                if (!cur.parsePositiveInteger(schemaVer) || schemaVer < 1) {
+                    res.status = PersistedStateStatus::Corrupted;
+                    res.errorMessage = L"updater_state.json 的 schemaVersion 无效，原文件已保留";
+                    return res;
+                }
+            } else if (key == "skippedVersion") {
+                char nextCh = '\0';
+                if (!cur.peek(nextCh)) {
+                    res.status = PersistedStateStatus::Corrupted;
+                    res.errorMessage = L"updater_state.json 的 skippedVersion 截断，原文件已保留";
+                    return res;
+                }
+                if (nextCh == 'n') {
+                    if (!cur.parseNull()) {
+                        res.status = PersistedStateStatus::Corrupted;
+                        res.errorMessage = L"updater_state.json 的 skippedVersion 类型无效，原文件已保留";
+                        return res;
+                    }
+                    parsedSkipped.clear();
+                } else if (nextCh == '"') {
+                    std::string rawVer;
+                    if (!cur.parseString(rawVer)) {
+                        res.status = PersistedStateStatus::Corrupted;
+                        res.errorMessage = L"updater_state.json 的 skippedVersion 字符串无效，原文件已保留";
+                        return res;
+                    }
+                    if (rawVer.empty()) {
+                        parsedSkipped.clear();
+                    } else {
+                        const std::wstring wideVer = asciiToWideSafe(rawVer);
+                        const std::wstring safeVer = sanitizeSemverVersion(wideVer);
+                        if (safeVer.empty()) {
+                            res.status = PersistedStateStatus::Corrupted;
+                            res.errorMessage = L"updater_state.json 的 skippedVersion 未通过 SemVer 校验，原文件已保留";
+                            return res;
+                        }
+                        parsedSkipped = safeVer;
+                    }
+                } else {
+                    res.status = PersistedStateStatus::Corrupted;
+                    res.errorMessage = L"updater_state.json 的 skippedVersion 类型无效，原文件已保留";
+                    return res;
+                }
+            } else {
+                if (!cur.skipValue()) {
+                    res.status = PersistedStateStatus::Corrupted;
+                    res.errorMessage = L"updater_state.json 包含非法字段值，原文件已保留";
+                    return res;
+                }
+            }
+            cur.skipWs();
+            if (cur.consume('}')) break;
+            if (!cur.consume(',')) {
+                res.status = PersistedStateStatus::Corrupted;
+                res.errorMessage = L"updater_state.json 缺少分隔符，原文件已保留";
+                return res;
+            }
+        }
+    }
+
+    cur.skipWs();
+    if (!cur.eof()) {
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"updater_state.json 存在尾随非法内容，原文件已保留";
+        return res;
+    }
+
+    res.status = PersistedStateStatus::Valid;
+    res.skippedVersion = std::move(parsedSkipped);
+    return res;
+}
+
+inline PersistedUpdaterState loadPersistedUpdaterState(const std::filesystem::path& dataDir) {
+    PersistedUpdaterState res;
+    const auto statePath = updaterStatePath(dataDir);
+    if (statePath.empty()) {
+        res.status = PersistedStateStatus::Missing;
+        return res;
+    }
+
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(statePath, ec);
+    if (ec) {
+        if (ec == std::errc::no_such_file_or_directory) {
+            res.status = PersistedStateStatus::Missing;
+            return res;
+        }
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"无法读取 updater_state.json 文件状态，原文件已保留";
+        return res;
+    }
+    if (!std::filesystem::exists(st)) {
+        res.status = PersistedStateStatus::Missing;
+        return res;
+    }
+    if (std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) {
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"updater_state.json 不是常规文件或为符号链接，原文件已保留";
+        return res;
+    }
+
+    const auto fsize = std::filesystem::file_size(statePath, ec);
+    if (ec || fsize == 0u || fsize > kMaxUpdaterStateBytes) {
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"updater_state.json 大小异常，原文件已保留";
+        return res;
+    }
+
+    std::ifstream ifs(statePath, std::ios::binary);
+    if (!ifs.is_open()) {
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"无法打开 updater_state.json，原文件已保留";
+        return res;
+    }
+    std::string raw(static_cast<size_t>(fsize), '\0');
+    ifs.read(raw.data(), static_cast<std::streamsize>(raw.size()));
+    if (!ifs || static_cast<size_t>(ifs.gcount()) != raw.size()) {
+        res.status = PersistedStateStatus::Corrupted;
+        res.errorMessage = L"读取 updater_state.json 失败，原文件已保留";
+        return res;
+    }
+    return parsePersistedUpdaterStateBytes(raw);
+}
+
+// 原子写入 updater_state.json：
+// - 严格校验 SemVer（空串表示清空 skippedVersion）；
+// - 若磁盘上已有损坏的 updater_state.json，绝不覆盖破坏现场，直接返回 false。
+inline bool savePersistedUpdaterState(const std::filesystem::path& dataDir,
+                                      std::wstring_view skippedVersion,
+                                      std::wstring& outError) {
+    outError.clear();
+    if (dataDir.empty()) {
+        outError = L"未启用持久化数据目录";
+        return false;
+    }
+
+    std::string safeAscii;
+    if (!skippedVersion.empty()) {
+        const std::wstring safeWide = sanitizeSemverVersion(skippedVersion);
+        if (safeWide.empty()) {
+            outError = L"跳过版本号未通过 SemVer 安全校验";
+            return false;
+        }
+        safeAscii = wideAsciiToStringSafe(safeWide);
+        if (safeAscii.empty()) {
+            outError = L"跳过版本号包含非法字符";
+            return false;
+        }
+    }
+
+    // 损坏保护：若磁盘文件已损坏，严禁静默覆盖破坏现场
+    const auto existing = loadPersistedUpdaterState(dataDir);
+    if (existing.status == PersistedStateStatus::Corrupted) {
+        outError = existing.errorMessage.empty()
+                       ? L"updater_state.json 已损坏，原文件已保留，拒绝覆盖写入"
+                       : existing.errorMessage;
+        return false;
+    }
+
+    std::error_code ec;
+    const auto dirSt = std::filesystem::symlink_status(dataDir, ec);
+    if (!ec && std::filesystem::exists(dirSt) && std::filesystem::is_symlink(dirSt)) {
+        outError = L"数据目录为符号链接，拒绝写入 updater_state.json";
+        return false;
+    }
+    std::filesystem::create_directories(dataDir, ec);
+    if (ec) {
+        outError = L"无法创建更新状态数据目录";
+        return false;
+    }
+
+    const auto statePath = updaterStatePath(dataDir);
+    const auto dstSt = std::filesystem::symlink_status(statePath, ec);
+    if (!ec && std::filesystem::exists(dstSt) && std::filesystem::is_symlink(dstSt)) {
+        outError = L"updater_state.json 为符号链接，拒绝覆盖";
+        return false;
+    }
+
+    static std::atomic<uint64_t> tempSeq{0u};
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const uint64_t seq = tempSeq.fetch_add(1u, std::memory_order_relaxed);
+    const auto tmpPath = dataDir / (".updater_state." + std::to_string(stamp) + "." + std::to_string(seq) + ".tmp");
+
+    const std::string payload =
+        "{\n"
+        "  \"schemaVersion\": 1,\n"
+        "  \"skippedVersion\": \"" + safeAscii + "\"\n"
+        "}\n";
+
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            outError = L"无法创建 updater_state.json 临时文件";
+            return false;
+        }
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            std::filesystem::remove(tmpPath, ec);
+            outError = L"写入 updater_state.json 临时文件失败";
+            return false;
+        }
+    }
+
+    std::filesystem::rename(tmpPath, statePath, ec);
+    if (ec) {
+        std::error_code rmEc;
+        std::filesystem::remove(tmpPath, rmEc);
+        outError = L"原子替换 updater_state.json 失败";
+        return false;
+    }
+    return true;
 }
 
 } // namespace island::updater_core

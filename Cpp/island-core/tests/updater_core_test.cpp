@@ -372,12 +372,115 @@ void testPartialInstallFailureRollbackAndAutoRecovery() {
     }
 }
 
+void testPersistedSkippedVersionThreeStatesAndCorruptionProtection() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("dotisle_updater_state_test_" + std::to_string(stamp));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+
+    auto readAllBytes = [](const std::filesystem::path& p) -> std::string {
+        std::ifstream ifs(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    };
+    auto writeAllBytes = [](const std::filesystem::path& p, std::string_view data) {
+        std::filesystem::create_directories(p.parent_path());
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+    };
+
+    // 1. Clean install: missing updater_state.json -> Missing, empty skippedVersion
+    {
+        const auto cleanDir = root / "clean";
+        const auto loaded = loadPersistedUpdaterState(cleanDir);
+        CHECK(loaded.status == PersistedStateStatus::Missing, "clean install returns Missing");
+        CHECK(loaded.skippedVersion.empty(), "clean install has empty skippedVersion");
+
+        std::wstring err;
+        CHECK(savePersistedUpdaterState(cleanDir, L"5.6.5", err), "save valid skippedVersion succeeds");
+        CHECK(err.empty(), "no error on valid save");
+
+        const auto reloaded = loadPersistedUpdaterState(cleanDir);
+        CHECK(reloaded.status == PersistedStateStatus::Valid, "reloaded state is Valid");
+        CHECK(reloaded.skippedVersion == L"5.6.5", "reloaded skippedVersion matches 5.6.5");
+
+        // Save with leading 'v' and prerelease normalizes cleanly
+        CHECK(savePersistedUpdaterState(cleanDir, L"v5.6.6-beta.1", err), "save prerelease with v prefix succeeds");
+        const auto reloadedPre = loadPersistedUpdaterState(cleanDir);
+        CHECK(reloadedPre.status == PersistedStateStatus::Valid && reloadedPre.skippedVersion == L"5.6.6-beta.1",
+              "prerelease skippedVersion normalized and persisted");
+
+        // Reject invalid SemVer without clobbering valid persisted state
+        const std::string beforeBadWrite = readAllBytes(updaterStatePath(cleanDir));
+        CHECK(!savePersistedUpdaterState(cleanDir, L"../5.6.7", err), "reject path traversal version");
+        CHECK(!savePersistedUpdaterState(cleanDir, L"not-a-semver", err), "reject non-semver version");
+        CHECK(!savePersistedUpdaterState(cleanDir, L"5.6.7\n", err), "reject control char in version");
+        CHECK(readAllBytes(updaterStatePath(cleanDir)) == beforeBadWrite,
+              "rejected invalid writes preserve existing valid updater_state.json");
+
+        // Unskip (empty string) persists cleanly
+        CHECK(savePersistedUpdaterState(cleanDir, L"", err), "unskip persists empty skippedVersion");
+        const auto reloadedUnskip = loadPersistedUpdaterState(cleanDir);
+        CHECK(reloadedUnskip.status == PersistedStateStatus::Valid && reloadedUnskip.skippedVersion.empty(),
+              "reloaded unskip state is Valid with empty skippedVersion");
+    }
+
+    // 2. Upgrade migration: legacy JSON without schemaVersion, with UTF-8 BOM, extra fields, and 'v' prefix
+    {
+        const auto upgradeDir = root / "upgrade";
+        writeAllBytes(updaterStatePath(upgradeDir),
+                      "\xEF\xBB\xBF{\"skippedVersion\": \"v5.6.7\", \"legacyFlag\": true, \"nested\": [1, 2, {\"k\": \"v\"}]}");
+        const auto loaded = loadPersistedUpdaterState(upgradeDir);
+        CHECK(loaded.status == PersistedStateStatus::Valid, "legacy BOM JSON loads as Valid");
+        CHECK(loaded.skippedVersion == L"5.6.7", "legacy skippedVersion strips v prefix");
+
+        std::wstring err;
+        CHECK(savePersistedUpdaterState(upgradeDir, L"5.6.8", err), "upgraded state can be updated");
+        const auto reloaded = loadPersistedUpdaterState(upgradeDir);
+        CHECK(reloaded.status == PersistedStateStatus::Valid && reloaded.skippedVersion == L"5.6.8",
+              "upgraded state persists new skippedVersion");
+    }
+
+    // 3. Corrupted updater_state.json: must report Corrupted AND refuse overwrite (byte-for-byte preserved)
+    {
+        const std::vector<std::string> corruptSamples = {
+            "{ \"skippedVersion\": \"5.6.5\", BROKEN",
+            "[]",
+            "{\"schemaVersion\": \"bad\", \"skippedVersion\": \"5.6.5\"}",
+            "{\"schemaVersion\": 1, \"skippedVersion\": 12345}",
+            "{\"schemaVersion\": 1, \"skippedVersion\": \"../evil\"}",
+            "{\"schemaVersion\": 1, \"skippedVersion\": \"5.6.5\"} trailing",
+        };
+        for (size_t i = 0; i < corruptSamples.size(); ++i) {
+            const auto corruptDir = root / ("corrupt_" + std::to_string(i));
+            const auto stateFile = updaterStatePath(corruptDir);
+            writeAllBytes(stateFile, corruptSamples[i]);
+
+            const auto loaded = loadPersistedUpdaterState(corruptDir);
+            CHECK(loaded.status == PersistedStateStatus::Corrupted, "corrupt updater_state.json detected");
+            CHECK(loaded.skippedVersion.empty(), "corrupt state does not fabricate skippedVersion");
+            CHECK(!loaded.errorMessage.empty(), "corrupt state provides diagnostic errorMessage");
+
+            std::wstring err;
+            CHECK(!savePersistedUpdaterState(corruptDir, L"5.6.9", err),
+                  "savePersistedUpdaterState refuses to overwrite corrupted file on skip");
+            CHECK(!savePersistedUpdaterState(corruptDir, L"", err),
+                  "savePersistedUpdaterState refuses to overwrite corrupted file on unskip");
+            CHECK(readAllBytes(stateFile) == corruptSamples[i],
+                  "corrupted updater_state.json preserved byte-for-byte");
+        }
+    }
+
+    std::filesystem::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
     testDownloadPreflightManifestChecks();
     testPreflightOrderingBeforeStopAndRecoveryOnParentExit();
     testPartialInstallFailureRollbackAndAutoRecovery();
+    testPersistedSkippedVersionThreeStatesAndCorruptionProtection();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "updater_core_test: FAILED (%d failures, %d passed)\n", g_failures, g_passed);
