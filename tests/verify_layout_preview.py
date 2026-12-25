@@ -10,8 +10,8 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageGrab, ImageStat
 
 from benchmark_center import center_window
-from verify_pomodoro import Runtime
-from verify_unified_center import children, stop, wait
+from e2e_harness import Runtime
+from e2e_harness import children, stop, wait
 
 
 def run(runtime, output):

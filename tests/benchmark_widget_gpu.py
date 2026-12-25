@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 from benchmark_center import center_window
 from benchmark_idle_reminders import sample
-from verify_pomodoro import Runtime
-from verify_unified_center import host, stop, wait, widget_windows
+from e2e_harness import Runtime
+from e2e_harness import host, stop, wait, widget_windows
 
 
 kernel = c.WinDLL('kernel32', use_last_error=True)

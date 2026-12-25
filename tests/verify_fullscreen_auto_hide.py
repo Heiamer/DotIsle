@@ -5,15 +5,21 @@ Never moves or constrains the mouse and never closes another application's windo
 """
 import argparse
 import ctypes as c
-import hashlib
 import json
 import time
 import uuid
 from ctypes import wintypes as w
 from pathlib import Path
 
-from verify_pomodoro import Runtime
-from verify_unified_center import WindowCallback, center_children, kernel, user
+from e2e_harness import (
+    Runtime,
+    WindowCallback,
+    center_children,
+    detect_runtime_version,
+    kernel,
+    user,
+    write_consent_json,
+)
 
 
 class MonitorInfo(c.Structure):
@@ -141,20 +147,8 @@ def pump():
 
 def write_isolated_data(runtime, data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
-    manifest = runtime / 'Assets' / 'RuntimeFiles.json'
-    version = json.loads(manifest.read_text(encoding='utf-8'))['version'] if manifest.is_file() else '5.6.3'
-    disclaimer = Path(__file__).resolve().parents[1] / 'Go' / 'settings-center' / 'consent' / 'disclaimer.zh-CN.txt'
-    text = disclaimer.read_text(encoding='utf-8')
-    (data_dir / 'consent.json').write_text(
-        json.dumps({
-            'appVersion': version,
-            'revision': '2026-11-17.1',
-            'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
-            'accepted': True,
-            'acceptedAtUnix': int(time.time()),
-        }),
-        encoding='utf-8',
-    )
+    version = detect_runtime_version(runtime, fallback='5.6.3')
+    write_consent_json(data_dir, app_version=version)
     (data_dir / 'center-release-notes.json').write_text(json.dumps({'version': version}), encoding='utf-8')
     (data_dir / 'settings.json').write_text(
         json.dumps({

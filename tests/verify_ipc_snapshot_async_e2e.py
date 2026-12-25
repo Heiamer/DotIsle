@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """DotIsle 真实 Windows 进程级 E2E 验收：IPC 状态快照缓存与异步遥测非阻塞。
 
 针对真实编译出的 LyricIsland.exe（同目录含 dotisle_core.dll 与 Assets/）执行验证：
@@ -24,16 +23,16 @@ import time
 from pathlib import Path
 from typing import Any
 
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
-def configure_utf8_io() -> None:
-    for stream_name in ("stdout", "stderr"):
-        stream = getattr(sys, stream_name, None)
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
+from e2e_harness import (
+    WindowsNamedPipeClient,
+    build_isolated_env,
+    configure_utf8_io,
+    make_test_pipe_name,
+)
 
 configure_utf8_io()
 
@@ -41,11 +40,6 @@ configure_utf8_io()
 def run_verification(runtime_dir: Path) -> dict[str, Any]:
     if sys.platform != "win32":
         raise RuntimeError("verify_ipc_snapshot_async_e2e.py 必须在 Windows 上运行真实 LyricIsland.exe")
-
-    tests_dir = Path(__file__).resolve().parent
-    if str(tests_dir) not in sys.path:
-        sys.path.insert(0, str(tests_dir))
-    import qa_process_e2e
 
     exe = runtime_dir / "LyricIsland.exe"
     core_dll = runtime_dir / "dotisle_core.dll"
@@ -60,8 +54,8 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="dotisle_ipc_perf_e2e_") as tmp:
         data_dir = Path(tmp) / "Data"
         data_dir.mkdir(parents=True, exist_ok=True)
-        pipe_name = qa_process_e2e.make_test_pipe_name("ipc_perf")
-        env = qa_process_e2e.build_isolated_env(data_dir, pipe_name)
+        pipe_name = make_test_pipe_name("ipc_perf")
+        env = build_isolated_env(data_dir, pipe_name)
         env["DOTISLE_TEST_TELEMETRY_DELAY_MS"] = "350"
 
         proc = subprocess.Popen(
@@ -71,7 +65,7 @@ def run_verification(runtime_dir: Path) -> dict[str, Any]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        client = qa_process_e2e.WindowsNamedPipeClient(pipe_name)
+        client = WindowsNamedPipeClient(pipe_name)
 
         try:
             # 1. 等待进程就绪
