@@ -1268,7 +1268,7 @@ def verify_agent_hook_pipe_roundtrip(
     matched_session: dict[str, Any] | None = None
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
-        st = client.request("state", timeout_s=5.0)
+        st = client.request("aiSessionRefresh", timeout_s=5.0)
         sessions = ((st.get("aiSessions") or {}).get("sessions")) or []
         for item in sessions:
             if item.get("hookWaiting") is True and item.get("pendingToken"):
