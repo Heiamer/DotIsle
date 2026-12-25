@@ -247,8 +247,8 @@ void testWindowsModelIpcParityAndDockSync() {
     const auto tempRoot = makeTempDir("model_ipc");
     Settings server;
     server.name = L"LyricIsland.Settings.test.ipc_parity";
-    server.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    server.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    server.inputReady.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    server.wake.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
 
     HWND host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     CHECK(host != nullptr);
