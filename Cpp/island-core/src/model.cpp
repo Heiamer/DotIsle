@@ -822,14 +822,18 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
         } catch (...) {
             invalidSettings = true;
             config = defaults();
-            error = L"settings.json 读取失败，原文件已保留";
+            recordRuntimeError(diagnostics::ErrorCategory::Config, "SETTINGS_LOAD_FAILED",
+                               L"settings.json 读取失败，原文件已保留", L"startup");
         }
     }
     imAggregator.configure(imConfigFromSettings(config));
     server.mediaPolicy.store(policyOf(config));
     if (server.media && !testPipe()) {
         try { binding.change(Shortcut::parse(field(config,L"QuickReminderHotkey"))); }
-        catch (const wchar_t* message) { error = message; }
+        catch (const wchar_t* message) {
+            recordRuntimeError(diagnostics::ErrorCategory::Hotkey, "HOTKEY_REGISTER_FAILED",
+                               message ? View(message) : View(L"全局快捷键注册失败"), L"startup");
+        }
     }
     extensions.load(directory);
     configurePluginCards();
@@ -838,7 +842,9 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
     tasks.load(directory);
     stats.load(directory,tasks.today);
     automation.load(directory,tasks.today);
-    if (!stats.error.empty()) error = stats.error;
+    if (!stats.error.empty()) {
+        recordRuntimeError(diagnostics::ErrorCategory::Storage, "STATS_LOAD_FAILED", stats.error, L"startup");
+    }
     notifications.load(directory,static_cast<unsigned>(std::clamp(config.GetNamedNumber(L"NotificationHistoryDays"),1.,30.)));
     {
         auto safeN = [&](std::wstring_view k, double def) {
@@ -911,7 +917,10 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             showCenter(target);
         } catch (...) {}
     } else if ((server.media && !testPipe()) || (testPipe() && !environment(L"DOTISLE_TEST_WIDGETS").empty())) {
-        try { startCenter(true); } catch (...) { error=L"无法启动本地 API 和控制中心"; }
+        try { startCenter(true); } catch (...) {
+            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "CENTER_START_FAILED",
+                               L"无法启动本地 API 和控制中心", L"startup");
+        }
     }
 }
 
@@ -1170,6 +1179,37 @@ void Model::markStateChanged() {
     if (server.wake.value) SetEvent(server.wake.value);
 }
 
+void Model::recordRuntimeError(diagnostics::ErrorCategory category, std::string_view code, View message, View context) {
+    error = Text(message);
+    errorRing.push(category, code, wideToUtf8Model(message), wideToUtf8Model(context), unixNowModel() * 1000LL);
+}
+
+Array Model::recentErrorsJson() const {
+    Array arr;
+    const auto snap = errorRing.snapshot();
+    for (const auto& rec : snap.entries) {
+        Object item;
+        item.SetNamedValue(L"seq", num(static_cast<double>(rec.seq)));
+        item.SetNamedValue(L"timestampMs", num(static_cast<double>(rec.timestampMs)));
+        item.SetNamedValue(L"category", str(utf8ToWideModel(diagnostics::categoryToString(rec.category))));
+        item.SetNamedValue(L"code", str(utf8ToWideModel(rec.code)));
+        item.SetNamedValue(L"message", str(utf8ToWideModel(rec.message)));
+        item.SetNamedValue(L"context", str(utf8ToWideModel(rec.context)));
+        arr.Append(item);
+    }
+    return arr;
+}
+
+Object Model::errorSummaryJson() const {
+    const auto snap = errorRing.snapshot();
+    Object summary;
+    summary.SetNamedValue(L"capacity", num(static_cast<double>(snap.capacity)));
+    summary.SetNamedValue(L"totalRecorded", num(static_cast<double>(snap.totalRecorded)));
+    summary.SetNamedValue(L"retainedCount", num(static_cast<double>(snap.entries.size())));
+    summary.SetNamedValue(L"droppedCount", num(static_cast<double>(snap.droppedCount)));
+    return summary;
+}
+
 bool Model::saveSettings(const Object& next) const {
     if (!settings_merge::canPersistSettings(invalidSettings, !directory.empty())) return false;
     saveJson(directory/L"settings.json", next);
@@ -1194,7 +1234,8 @@ bool Model::reloadSettings(Text* outError) {
             }
         } catch (...) {
             invalidSettings = true;
-            error = L"settings.json 读取失败，原文件已保留";
+            recordRuntimeError(diagnostics::ErrorCategory::Config, "SETTINGS_LOAD_FAILED",
+                               L"settings.json 读取失败，原文件已保留", L"reloadSettings");
             if (outError) *outError = error;
             return false;
         }
@@ -1244,7 +1285,14 @@ bool Model::reloadSettings(Text* outError) {
         notificationInbox.syncFromNotifications(notifications);
     }
     if (server.media && !testPipe()) {
-        try { binding.change(Shortcut::parse(field(config, L"QuickReminderHotkey"))); } catch (...) {}
+        try { binding.change(Shortcut::parse(field(config, L"QuickReminderHotkey"))); }
+        catch (const wchar_t* message) {
+            recordRuntimeError(diagnostics::ErrorCategory::Hotkey, "HOTKEY_REGISTER_FAILED",
+                               message ? View(message) : View(L"全局快捷键注册失败"), L"reloadSettings");
+        } catch (...) {
+            recordRuntimeError(diagnostics::ErrorCategory::Hotkey, "HOTKEY_REGISTER_FAILED",
+                               L"全局快捷键注册失败", L"reloadSettings");
+        }
     }
     refreshWidgetSources();
     markStateChanged();
@@ -2365,6 +2413,8 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"clipboardHistory",clipboardHistory.snapshot());
     state.SetNamedValue(L"notificationInbox",notificationInbox.snapshot());
     state.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
+    state.SetNamedValue(L"recentErrors",recentErrorsJson());
+    state.SetNamedValue(L"errorSummary",errorSummaryJson());
     state.SetNamedValue(L"activeComponent",str(components.empty() ? L"" : selected));
     auto activity = server.activity.load();
     Object geometry;
@@ -3255,16 +3305,50 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
         return;
     } else if (command==L"collectLogs") {
         Object diag;
+        diag.SetNamedValue(L"schemaVersion", num(2));
+        diag.SetNamedValue(L"redacted", flag(true));
         diag.SetNamedValue(L"version",str(L"5.6.4"));
         diag.SetNamedValue(L"processId",num(GetCurrentProcessId()));
-        diag.SetNamedValue(L"dataDirectory",str(server.data));
+        diag.SetNamedValue(L"generatedAtMs", num(static_cast<double>(unixNowModel() * 1000LL)));
+        diag.SetNamedValue(L"dataDirectory",str(utf8ToWideModel(diagnostics::redactSensitiveText(wideToUtf8Model(server.data), 512))));
         diag.SetNamedValue(L"displays",monitors);
         diag.SetNamedValue(L"taskbarMode",flag(config.GetNamedBoolean(L"TaskbarModeEnabled")));
-        diag.SetNamedValue(L"lastError",error.empty() ? nil() : str(error));
+        diag.SetNamedValue(L"invalidSettings",flag(invalidSettings));
+        diag.SetNamedValue(L"lastError",error.empty() ? nil() : str(utf8ToWideModel(diagnostics::redactSensitiveText(wideToUtf8Model(error), 512))));
+        diag.SetNamedValue(L"errorSummary", errorSummaryJson());
+        diag.SetNamedValue(L"recentErrors", recentErrorsJson());
+        diag.SetNamedValue(L"ipcStatus", perfDiagnostics());
+        Object cfgSnap;
+        for (auto pair : config) {
+            const std::string k = wideToUtf8Model(pair.Key());
+            if (diagnostics::isSensitiveKey(k)) {
+                cfgSnap.SetNamedValue(pair.Key(), str(L"[REDACTED]"));
+                continue;
+            }
+            const auto vt = pair.Value().ValueType();
+            if (vt == JsonValueType::Boolean || vt == JsonValueType::Number || vt == JsonValueType::Null) {
+                cfgSnap.SetNamedValue(pair.Key(), pair.Value());
+            } else if (vt == JsonValueType::String) {
+                cfgSnap.SetNamedValue(pair.Key(), str(utf8ToWideModel(
+                    diagnostics::redactSensitiveText(wideToUtf8Model(pair.Value().GetString()), 256))));
+            } else if (vt == JsonValueType::Array) {
+                Object arrSummary;
+                arrSummary.SetNamedValue(L"count", num(static_cast<double>(pair.Value().GetArray().Size())));
+                cfgSnap.SetNamedValue(pair.Key(), arrSummary);
+            } else if (vt == JsonValueType::Object) {
+                Object objSummary;
+                objSummary.SetNamedValue(L"keys", num(static_cast<double>(pair.Value().GetObject().Size())));
+                cfgSnap.SetNamedValue(pair.Key(), objSummary);
+            }
+        }
+        diag.SetNamedValue(L"configSnapshot", cfgSnap);
         if (!directory.empty()) {
             auto out = directory / L"dotisle-diagnostics.json";
             try { saveJson(out, diag); response.SetNamedValue(L"path", str(out.wstring())); }
-            catch (...) {}
+            catch (...) {
+                recordRuntimeError(diagnostics::ErrorCategory::Storage, "DIAGNOSTICS_WRITE_FAILED",
+                                   L"诊断包写入失败", L"collectLogs");
+            }
         }
         response.SetNamedValue(L"diagnostics",diag);
         return;
@@ -4468,8 +4552,13 @@ void Model::input() {
                 if (event.command==L"todoSnooze") value.SetNamedValue(L"minutes",num(10));
                 dispatch(event.command,value,response);
             }
-        } catch (const wchar_t* message) { error = message; }
-          catch (...) { error = L"操作失败"; }
+        } catch (const wchar_t* message) {
+            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "DISPATCH_ERROR",
+                               message ? View(message) : View(L"操作失败"), event.command);
+        } catch (...) {
+            recordRuntimeError(diagnostics::ErrorCategory::Ipc, "DISPATCH_ERROR",
+                               L"操作失败", event.command);
+        }
     }
 }
 
@@ -4649,7 +4738,9 @@ void Model::tick() {
     try {
         if (production && !server.locked) automation.poll(tasks,awake,config.GetNamedBoolean(L"AppEntryRemindersEnabled"),config.GetNamedBoolean(L"AppUsageRemindersEnabled"),allow);
         else if (automation.monitoring) automation.stop();
-    } catch (...) { error = L"应用提醒写入失败"; }
+    } catch (...) {
+        recordRuntimeError(diagnostics::ErrorCategory::Storage, "APP_RULE_SAVE_FAILED", L"应用提醒写入失败", L"tick");
+    }
     if (allow && !phase && !noticeUntil && !automation.alerts.empty()) {
         notice = std::move(automation.alerts.front());
         automation.alerts.pop_front();
@@ -4775,7 +4866,9 @@ void Model::tick() {
     }
     if (phase || now-checkpoint>=30000) {
         checkpoint = now;
-        try { flush(); } catch (...) { error = L"活动数据写入失败"; }
+        try { flush(); } catch (...) {
+            recordRuntimeError(diagnostics::ErrorCategory::Storage, "ACTIVITY_FLUSH_FAILED", L"活动数据写入失败", L"tick");
+        }
     }
     if (now>=nextReminder && config.GetNamedBoolean(L"TodoRemindersEnabled") && allow && !phase && !noticeUntil) {
         nextReminder = now+10000;
@@ -4793,7 +4886,9 @@ void Model::tick() {
                 }
                 changed = true;
             }
-        } catch (...) { error = L"待办提醒写入失败"; }
+        } catch (...) {
+            recordRuntimeError(diagnostics::ErrorCategory::Storage, "TODO_SAVE_FAILED", L"待办提醒写入失败", L"tick");
+        }
     }
     // 任务栏/侧边模式低频空闲轮询（1.5s 采样系统性能，10s 采样蓝牙电量，指标与电量计时器独立，受岛可见性门控）
     {
