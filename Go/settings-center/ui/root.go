@@ -619,8 +619,12 @@ func (a *App) savePrefs() bool {
 		a.pushToast("偏好保存失败：" + msg)
 		return false
 	}
-	path, _, _ := prefs.Paths(a.Data)
-	if err := prefs.Save(path, &a.Prefs); err != nil {
+	settings, err := prefs.LoadSettingsMap(a.Data)
+	if err != nil {
+		settings = prefs.CoreDefaultsMap()
+	}
+	settings = prefs.SyncPreferencesToSettings(a.Prefs, settings)
+	if err := prefs.SaveSyncedDualStore(a.Data, a.Prefs, settings); err != nil {
 		a.pushToast("偏好保存失败：" + err.Error())
 		return false
 	}
@@ -649,6 +653,14 @@ func (a *App) reloadProtectedPrefs() error {
 
 // pushNative sends one update command to the island.
 func (a *App) pushNative(key string, value any) {
+	settings, err := prefs.LoadSettingsMap(a.Data)
+	if err != nil {
+		settings = prefs.CoreDefaultsMap()
+	}
+	settings = prefs.ApplyPartialSettingUpdate(settings, key, value)
+	synced := prefs.SyncSettingsToPreferences(settings, a.Prefs)
+	_ = prefs.SaveSyncedDualStore(a.Data, synced, settings)
+	a.Prefs = synced
 	a.command("update", map[string]any{"key": key, "value": value})
 }
 

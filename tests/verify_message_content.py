@@ -1,5 +1,10 @@
 """Legacy database must not deliver Feishu, DingTalk or WeChat notification bodies."""
-import argparse, json, os, sqlite3, subprocess, time, uuid
+import argparse
+import json
+import sqlite3
+import subprocess
+import time
+import uuid
 from pathlib import Path
 from e2e_harness import Runtime
 

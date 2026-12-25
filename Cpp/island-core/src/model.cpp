@@ -8,6 +8,7 @@
 #include "hotkey_engine.h"
 #include "usb_system_win32.h"
 #include <shellapi.h>
+#include <dwmapi.h>
 #include "renderer.h"
 #include "media.h"
 #include "media_fallback.h"
@@ -17,8 +18,84 @@
 #include "activation.h"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <memory>
 
 namespace island {
+static void mergeJsonObjectDeep(const Object& existing, const Object& incoming, int depth = 0) {
+    if (depth >= settings_merge::kMaxSettingsMergeDepth) return;
+    for (const auto& kv : incoming) {
+        const auto key = kv.Key();
+        const auto val = kv.Value();
+        auto cur = existing.TryLookup(key);
+        if (cur && cur.ValueType() == JsonValueType::Object &&
+            val && val.ValueType() == JsonValueType::Object) {
+            mergeJsonObjectDeep(cur.GetObject(), val.GetObject(), depth + 1);
+        } else {
+            existing.SetNamedValue(key, val);
+        }
+    }
+}
+
+static std::optional<uint32_t> extractArtworkSeedRgb(const Artwork& art) noexcept {
+    const std::size_t pxCount = static_cast<std::size_t>(Artwork::side) * Artwork::side;
+    if (art.pixels.size() < pxCount * 4u || pxCount == 0u) return std::nullopt;
+    uint64_t rSum = 0, gSum = 0, bSum = 0, count = 0;
+    for (std::size_t i = 0; i < pxCount; i += 4u) {
+        const std::size_t off = i * 4u;
+        const uint8_t b = art.pixels[off + 0];
+        const uint8_t g = art.pixels[off + 1];
+        const uint8_t r = art.pixels[off + 2];
+        const uint8_t a = art.pixels[off + 3];
+        if (a < 32u) continue;
+        rSum += r;
+        gSum += g;
+        bSum += b;
+        ++count;
+    }
+    if (count == 0u) return std::nullopt;
+    const uint32_t rAvg = static_cast<uint32_t>(rSum / count);
+    const uint32_t gAvg = static_cast<uint32_t>(gSum / count);
+    const uint32_t bAvg = static_cast<uint32_t>(bSum / count);
+    return (rAvg << 16u) | (gAvg << 8u) | bAvg;
+}
+
+static Object moduleManagementToJson(const module_mgmt::ModuleManagementState& st) {
+    Object obj;
+    obj.SetNamedValue(L"phase", str(winrt::to_hstring(st.phase)));
+    obj.SetNamedValue(L"message", str(winrt::to_hstring(st.message)));
+    obj.SetNamedValue(L"stagedId", str(winrt::to_hstring(st.stagedId)));
+    obj.SetNamedValue(L"stagedIsRollback", flag(st.stagedIsRollback));
+    Array items;
+    for (const auto& item : st.items) {
+        Object row;
+        row.SetNamedValue(L"id", str(winrt::to_hstring(item.id)));
+        row.SetNamedValue(L"file", str(winrt::to_hstring(item.fileName)));
+        row.SetNamedValue(L"version", str(winrt::to_hstring(item.version)));
+        row.SetNamedValue(L"present", flag(item.present));
+        row.SetNamedValue(L"standaloneDll", flag(item.standaloneDll));
+        row.SetNamedValue(L"staged", flag(item.staged));
+        row.SetNamedValue(L"rollbackAvailable", flag(item.rollbackAvailable));
+        items.Append(row);
+    }
+    obj.SetNamedValue(L"items", items);
+    return obj;
+}
+
+static Object moduleVersionsToJson(const module_mgmt::ModuleManagementState& st) {
+    Object obj;
+    for (const auto& item : st.items) {
+        obj.SetNamedValue(winrt::to_hstring(item.id), str(winrt::to_hstring(item.version)));
+    }
+    return obj;
+}
+
+static Path currentModuleAppDir() {
+    wchar_t exePath[32768]{};
+    const DWORD len = GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
+    if (len == 0 || len >= ARRAYSIZE(exePath)) return {};
+    return Path(exePath).parent_path();
+}
+
 static bool saveCoverPreviewPng(const Artwork& art, const Path& target) {
     if (art.pixels.size() < static_cast<size_t>(Artwork::side) * Artwork::side * 4) return false;
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
@@ -1080,6 +1157,7 @@ Model::Model(Settings& settings,HWND host) : server(settings),window(host),confi
             }
         }
     }
+    initializeModules();
     startAsyncWorkers();
     refreshEnvironmentCache(GetTickCount64());
     requestMetricsAsync(GetTickCount64(),desktopGpu,desktopNet,desktopDisk,false,false,true);
@@ -1658,29 +1736,57 @@ bool Model::configure(View command,const Object& value) {
             bool on = data.GetBoolean();
             next.SetNamedValue(L"dockMode",str(on ? L"Taskbar" : (field(next,L"dockMode",L"Top")==L"Taskbar" ? L"Top" : field(next,L"dockMode",L"Top"))));
         } else if (key==L"sideDock" || key==L"taskbar" || key==L"idleFallback") {
-            // 合并局部对象字段，保留未传出的缺省子字段
+            // 有界递归合并局部对象字段，保留未传出的缺省及兄弟子字段（如 taskbar.noLyricDisplay）
             auto existing = next.GetNamedObject(key, Object{});
             auto incoming = data.GetObject();
-            for (const auto& kv : incoming) {
-                existing.SetNamedValue(kv.Key(), kv.Value());
-            }
+            mergeJsonObjectDeep(existing, incoming, 0);
             if (key==L"taskbar") {
-                if (existing.HasKey(L"alignMode")) next.SetNamedValue(L"TaskbarDockAlign", existing.Lookup(L"alignMode"));
-                if (existing.HasKey(L"positionPct")) next.SetNamedValue(L"TaskbarPosition", existing.Lookup(L"positionPct"));
+                if (auto am = existing.TryLookup(L"alignMode"); am && am.ValueType()==JsonValueType::String) {
+                    auto ams = am.GetString();
+                    require(ams==L"Free" || ams==L"Auto" || ams==L"Left" || ams==L"Right", L"任务栏停靠方式无效");
+                    next.SetNamedValue(L"TaskbarDockAlign", am);
+                }
+                if (auto pp = existing.TryLookup(L"positionPct"); pp && pp.ValueType()==JsonValueType::Number) {
+                    require(std::isfinite(pp.GetNumber()) && pp.GetNumber()>=0 && pp.GetNumber()<=100, L"任务栏位置须在 0 和 100 之间");
+                    next.SetNamedValue(L"TaskbarPosition", pp);
+                }
             }
             data = existing;
         }
         else if (key==L"TaskbarStyle") require(data.GetString()==L"Transparent" || data.GetString()==L"Pill",L"任务栏外观无效");
-        else if (key==L"TaskbarDockAlign") require(data.GetString()==L"Free" || data.GetString()==L"Auto" || data.GetString()==L"Left" || data.GetString()==L"Right",L"任务栏停靠方式无效");
+        else if (key==L"TaskbarDockAlign") {
+            require(data.GetString()==L"Free" || data.GetString()==L"Auto" || data.GetString()==L"Left" || data.GetString()==L"Right",L"任务栏停靠方式无效");
+            auto tb = next.GetNamedObject(L"taskbar", Object{});
+            tb.SetNamedValue(L"alignMode", data);
+            next.SetNamedValue(L"taskbar", tb);
+        }
         else if (key==L"TaskbarPosition") {
             require(data.GetNumber()>=0 && data.GetNumber()<=100,L"任务栏位置须在 0 和 100 之间");
             next.SetNamedValue(L"TaskbarDockAlign",str(L"Free"));
+            auto tb = next.GetNamedObject(L"taskbar", Object{});
+            tb.SetNamedValue(L"positionPct", data);
+            tb.SetNamedValue(L"alignMode", str(L"Free"));
+            next.SetNamedValue(L"taskbar", tb);
         } else if (key==L"TaskbarWidth") require(data.GetNumber()>=220 && data.GetNumber()<=640,L"任务栏宽度须在 220 和 640 之间");
+        else if (key==L"DesktopWidgetSizes") {
+            require(data.ValueType()==JsonValueType::Object, L"组件尺寸映射必须为对象");
+            auto existing = next.GetNamedObject(L"DesktopWidgetSizes", Object{});
+            for (const auto& kv : data.GetObject()) {
+                require(kv.Value().ValueType()==JsonValueType::String, L"组件尺寸值必须为字符串");
+                existing.SetNamedValue(kv.Key(), kv.Value());
+            }
+            data = existing;
+        }
         else if (key==L"SystemStateHintPlacement") require(data.GetString()==L"Island" || data.GetString()==L"Bottom",L"系统状态提示位置无效");
         else if (key==L"ProgressBarThumb" || key==L"ProgressBarStyle") validateProgress(key,data.GetString());
         else if (key==L"MotionCurve") {
             curveOf(data);
             next.GetNamedObject(L"Motion").SetNamedValue(L"Curve",data);
+            if (next.HasKey(L"MotionCurve")) next.Remove(L"MotionCurve");
+        } else if (key==L"MotionLock") {
+            require(data.ValueType()==JsonValueType::Boolean, L"动画锁定参数必须为布尔值");
+            next.GetNamedObject(L"Motion").SetNamedValue(L"Lock", data);
+            if (next.HasKey(L"MotionLock")) next.Remove(L"MotionLock");
         } else if (motion) {
             const struct { View name; double low,high; } ranges[]{
                 {L"MotionRadius",8,48},{L"MotionDuration",250,1200},{L"MotionCollapseDuration",150,700},
@@ -1694,6 +1800,7 @@ bool Model::configure(View command,const Object& value) {
                 spring.SetNamedValue(key.substr(6),data);
                 options.SetNamedValue(L"Spring",spring);
             } else options.SetNamedValue(key.substr(6),data);
+            if (next.HasKey(key)) next.Remove(key);
         } else if (key==L"NotificationAllowedApps" || key==L"NotificationBlockedApps") {
             auto apps = data.GetArray();
             require(apps.Size()<=256,L"应用列表过长");
@@ -2622,7 +2729,20 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"todos",tasks.list());
     state.SetNamedValue(L"today",str(tasks.today));
     state.SetNamedValue(L"now",str(tasks.now));
-    state.SetNamedValue(L"timers",focus.list());
+    {
+        auto timers = Array::Parse(focus.list().Stringify());
+        if (!focusProbeSuffix.empty()) {
+            for (auto item : timers) {
+                if (item.ValueType() != JsonValueType::Object) continue;
+                auto timer = item.GetObject();
+                auto subtitle = field(timer, L"subtitle");
+                if (subtitle.find(focusProbeSuffix) == Text::npos) {
+                    timer.SetNamedValue(L"subtitle", str(subtitle + L" · " + focusProbeSuffix));
+                }
+            }
+        }
+        state.SetNamedValue(L"timers", timers);
+    }
     state.SetNamedValue(L"templates",focus.templates.items);
     state.SetNamedValue(L"focusResume",nil());
     if (resume) state.SetNamedValue(L"focusResume",resume);
@@ -2845,6 +2965,49 @@ void Model::snapshot(const Object& state) {
     auto theme = field(config,L"SettingsTheme");
     const bool darkMode = theme==L"Dark" || (theme==L"System" && systemDarkCache.hasValue() && systemDarkCache.value());
     state.SetNamedValue(L"settingsDark",flag(darkMode));
+    // 补齐 Go 控制中心读取的顶层状态键（全部源自真实状态，无硬件/无数据时返回规范化空/不可用状态）
+    {
+        Object bat;
+        const bool batAvail = metrics.hostBatteryPercent >= 0;
+        bat.SetNamedValue(L"available", flag(batAvail));
+        bat.SetNamedValue(L"percent", num(batAvail ? metrics.hostBatteryPercent : -1.0));
+        bat.SetNamedValue(L"charging", flag(batAvail && metrics.hostBatteryCharging));
+        state.SetNamedValue(L"battery", bat);
+    }
+    state.SetNamedValue(L"songId", str(live ? live->key : Text{}));
+    state.SetNamedValue(L"weatherCity", str(city));
+    refreshDesktopWidgetError();
+    state.SetNamedValue(L"desktopWidgetError", desktopWidgetError.empty() ? nil() : str(desktopWidgetError));
+    state.SetNamedValue(L"desktopWidgetSizes", config.GetNamedObject(L"DesktopWidgetSizes", Object{}));
+    state.SetNamedValue(L"moduleReady", flag(moduleReady));
+    state.SetNamedValue(L"moduleErrors", moduleErrors.empty() ? nil() : str(moduleErrors));
+    state.SetNamedValue(L"moduleManagement", moduleManagementToJson(moduleManager.state()));
+    state.SetNamedValue(L"moduleVersions", moduleVersionsToJson(moduleManager.state()));
+    {
+        HIGHCONTRASTW hc{};
+        hc.cbSize = sizeof(hc);
+        const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != FALSE &&
+                                  (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+        state.SetNamedValue(L"systemHighContrast", flag(highContrast));
+        BOOL clientAnim = TRUE;
+        const bool reduceMotion = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAnim, 0) != FALSE &&
+                                  clientAnim == FALSE;
+        state.SetNamedValue(L"systemReduceMotion", flag(reduceMotion));
+    }
+    {
+        std::optional<uint32_t> seedRgb;
+        if (live && live->artwork) seedRgb = extractArtworkSeedRgb(*live->artwork);
+        state.SetNamedValue(L"artworkSeed", seedRgb ? num(static_cast<double>(*seedRgb)) : nil());
+    }
+    {
+        DWORD dwmColor = 0;
+        BOOL dwmOpaque = FALSE;
+        if (SUCCEEDED(DwmGetColorizationColor(&dwmColor, &dwmOpaque))) {
+            state.SetNamedValue(L"systemAccent", num(static_cast<double>(dwmColor & 0xffffffu)));
+        } else {
+            state.SetNamedValue(L"systemAccent", nil());
+        }
+    }
 }
 
 void Model::session(bool lock,const Object& value,const Object& response) {
@@ -4498,6 +4661,51 @@ void Model::dispatch(View command,const IJsonValue& payload,const Object& respon
             cacheTracker.markDirty(ipc_cache::SnapshotDomain::Telemetry);
         }
         writeToggleResultToJson(res, response);
+    } else if (command==L"moduleRefresh" || command==L"moduleStage" || command==L"moduleCancel" ||
+               command==L"moduleRollback" || command==L"moduleApply") {
+        const Path appDir = currentModuleAppDir();
+        const Path& dataDir = directory;
+        module_mgmt::CommandOutcome outcome{};
+        if (command==L"moduleRefresh") {
+            moduleManager.refresh(appDir, dataDir);
+            outcome = {true, moduleManager.state().message, false};
+        } else if (command==L"moduleStage") {
+            const std::string idUtf8 = wideToUtf8Model(field(value, L"id"));
+            const Text srcPath = field(value, L"path");
+            outcome = module_mgmt::stageInspected(moduleManager, appDir, dataDir, idUtf8, Path(srcPath));
+            if (!outcome.success) moduleManager.markFailed(outcome.messageZh);
+        } else if (command==L"moduleCancel") {
+            outcome = moduleManager.cancel(appDir, dataDir);
+        } else if (command==L"moduleRollback") {
+            const std::string idUtf8 = wideToUtf8Model(field(value, L"id"));
+            if (dataDir.empty()) {
+                outcome = moduleManager.rollback(appDir, dataDir, idUtf8);
+            } else {
+                const auto bak = module_mgmt::ModuleManager::backupPath(dataDir, idUtf8);
+                const auto identity = module_mgmt::inspectModuleDll(bak, idUtf8, false);
+                if (!identity.valid) {
+                    outcome = {false, "未找到该模块的有效上一版本备份", false};
+                    moduleManager.markFailed(outcome.messageZh);
+                } else {
+                    outcome = moduleManager.rollback(appDir, dataDir, idUtf8);
+                }
+            }
+        } else if (command==L"moduleApply") {
+            outcome = moduleManager.apply(appDir, dataDir, testPipe());
+            if (outcome.success && outcome.shouldExitForApply) {
+                if (!launchModuleApplyHelper()) {
+                    outcome.success = false;
+                    outcome.shouldExitForApply = false;
+                    outcome.messageZh = "无法启动模块安装助手";
+                }
+            }
+        }
+        cacheTracker.markDirty(ipc_cache::SnapshotDomain::Settings);
+        response.SetNamedValue(L"success", flag(outcome.success));
+        response.SetNamedValue(L"message", str(winrt::to_hstring(outcome.messageZh)));
+        response.SetNamedValue(L"moduleManagement", moduleManagementToJson(moduleManager.state()));
+        response.SetNamedValue(L"moduleVersions", moduleVersionsToJson(moduleManager.state()));
+        response.SetNamedValue(L"shouldExitForApply", flag(outcome.shouldExitForApply));
     } else if (command==L"focusResume") session(false,value,response);
     else if (command==L"focusResumeDismiss") resume = nullptr;
     else if (command==L"osdPreview" || command==L"notificationPreview" || command==L"devicePreview") preview(command,value);
@@ -4585,52 +4793,67 @@ void Model::input() {
                 publish(false);
             }
             else if (event.command==L"sideDockSnap") {
-                auto sd = config.GetNamedObject(L"sideDock", Object{});
-                sd.SetNamedValue(L"edge", str(event.id == L"Right" ? L"Right" : L"Left"));
-                if (event.revision >= 0.0 && event.revision <= 1.0) sd.SetNamedValue(L"yRatio", num(event.revision));
-                config.SetNamedValue(L"sideDock", sd);
-                config.SetNamedValue(L"dockMode", str(L"Side"));
-                config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
-                config.SetNamedValue(L"Floating", flag(false));
-                saveSettings(config);
-                publish(true);
+                if (!invalidSettings) {
+                    auto sd = config.GetNamedObject(L"sideDock", Object{});
+                    sd.SetNamedValue(L"edge", str(event.id == L"Right" ? L"Right" : L"Left"));
+                    if (event.revision >= 0.0 && event.revision <= 1.0) sd.SetNamedValue(L"yRatio", num(event.revision));
+                    config.SetNamedValue(L"sideDock", sd);
+                    config.SetNamedValue(L"dockMode", str(L"Side"));
+                    config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
+                    config.SetNamedValue(L"Floating", flag(false));
+                    saveSettings(config);
+                    invalidateSettingsSnapshot();
+                    publish(true);
+                }
             }
             else if (event.command==L"taskbarSnap") {
-                config.SetNamedValue(L"dockMode", str(L"Taskbar"));
-                config.SetNamedValue(L"TaskbarModeEnabled", flag(true));
-                config.SetNamedValue(L"Floating", flag(false));
-                if (event.revision >= 0.0 && event.revision <= 100.0) {
-                    const double pct = std::clamp(event.revision, 0.0, 100.0);
-                    config.SetNamedValue(L"TaskbarPosition", num(pct));
-                    auto tb = config.GetNamedObject(L"taskbar", Object{});
-                    tb.SetNamedValue(L"positionPct", num(pct));
-                    config.SetNamedValue(L"taskbar", tb);
+                if (!invalidSettings) {
+                    config.SetNamedValue(L"dockMode", str(L"Taskbar"));
+                    config.SetNamedValue(L"TaskbarModeEnabled", flag(true));
+                    config.SetNamedValue(L"Floating", flag(false));
+                    if (event.revision >= 0.0 && event.revision <= 100.0) {
+                        const double pct = std::clamp(event.revision, 0.0, 100.0);
+                        config.SetNamedValue(L"TaskbarPosition", num(pct));
+                        config.SetNamedValue(L"TaskbarDockAlign", str(L"Free"));
+                        auto tb = config.GetNamedObject(L"taskbar", Object{});
+                        tb.SetNamedValue(L"positionPct", num(pct));
+                        tb.SetNamedValue(L"alignMode", str(L"Free"));
+                        config.SetNamedValue(L"taskbar", tb);
+                    }
+                    saveSettings(config);
+                    invalidateSettingsSnapshot();
+                    publish(true);
                 }
-                saveSettings(config);
-                publish(true);
             }
             else if (event.command==L"sideDockDetach" || event.command==L"sideDockToTop") {
-                config.SetNamedValue(L"dockMode", str(L"Top"));
-                config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
-                if (event.command==L"sideDockToTop" && event.revision >= 0.05 && event.revision <= 0.95) {
-                    config.SetNamedValue(L"CenterX", num(event.revision));
+                if (!invalidSettings) {
+                    config.SetNamedValue(L"dockMode", str(L"Top"));
+                    config.SetNamedValue(L"TaskbarModeEnabled", flag(false));
+                    if (event.command==L"sideDockToTop" && event.revision >= 0.05 && event.revision <= 0.95) {
+                        config.SetNamedValue(L"CenterX", num(event.revision));
+                    }
+                    saveSettings(config);
+                    invalidateSettingsSnapshot();
+                    publish(true);
                 }
-                saveSettings(config);
-                publish(true);
             }
             else if (event.command==L"topEdgeMoveX") {
-                if (event.revision >= 0.05 && event.revision <= 0.95) {
+                if (!invalidSettings && event.revision >= 0.05 && event.revision <= 0.95) {
                     config.SetNamedValue(L"CenterX", num(event.revision));
                     saveSettings(config);
+                    invalidateSettingsSnapshot();
                     publish(false);
                 }
             }
             else if (event.command==L"sideDockMoveY") {
-                auto sd = config.GetNamedObject(L"sideDock", Object{});
-                sd.SetNamedValue(L"yRatio", num(std::clamp(event.revision, 0.0, 1.0)));
-                config.SetNamedValue(L"sideDock", sd);
-                saveSettings(config);
-                publish(false);
+                if (!invalidSettings) {
+                    auto sd = config.GetNamedObject(L"sideDock", Object{});
+                    sd.SetNamedValue(L"yRatio", num(std::clamp(event.revision, 0.0, 1.0)));
+                    config.SetNamedValue(L"sideDock", sd);
+                    saveSettings(config);
+                    invalidateSettingsSnapshot();
+                    publish(false);
+                }
             }
             else if (event.command==L"activateApp") {
                 if (!testPipe() && !event.id.empty()) {
@@ -5223,4 +5446,125 @@ void Model::tick() {
         if (running || phase) SetEvent(server.wake.value);
     }
 }
+
+void Model::refreshDesktopWidgetError() {
+    desktopWidgetError.clear();
+    const bool widgetsOn = config.GetNamedBoolean(L"WidgetSystemEnabled", true);
+    auto list = config.GetNamedArray(L"DesktopWidgets", Array{});
+    if (!widgetsOn) return;
+    bool hasWeather = false;
+    for (auto entry : list) {
+        if (entry.ValueType() != JsonValueType::Object) {
+            desktopWidgetError = L"桌面组件配置无效";
+            return;
+        }
+        auto item = entry.GetObject();
+        if (field(item, L"id").empty() || field(item, L"kind").empty()) {
+            desktopWidgetError = L"桌面组件缺少标识或类型";
+            return;
+        }
+        const auto kind = field(item, L"kind");
+        if (kind == L"weather" || kind == L"daylight") hasWeather = true;
+    }
+    if (!list.Size()) return;
+    const auto desktopDll = currentModuleAppDir() / L"dotisle_desktop.dll";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(desktopDll, ec)) {
+        desktopWidgetError = L"缺少桌面组件渲染模块 dotisle_desktop.dll";
+        return;
+    }
+    if (hasWeather) {
+        auto reading = weather.snapshot();
+        if (reading) {
+            auto err = reading.TryLookup(L"error");
+            if (err && err.ValueType() == JsonValueType::String && !err.GetString().empty()) {
+                desktopWidgetError = err.GetString();
+            }
+        }
+    }
 }
+
+void Model::initializeModules() {
+    const Path appDir = currentModuleAppDir();
+    moduleManager.refresh(appDir, directory);
+    std::string errorZh;
+    std::string probe;
+    moduleReady = module_mgmt::loadAndHealthCheckModules(appDir, errorZh, probe);
+    moduleErrors = moduleReady ? Text{} : Text(winrt::to_hstring(errorZh).c_str());
+    focusProbeSuffix = probe.empty() ? Text{} : Text(winrt::to_hstring(probe).c_str());
+    if (!directory.empty()) {
+        const auto pending = module_mgmt::ModuleManager::pendingApplyPath(directory);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(pending, ec)) {
+            if (!moduleReady) {
+                moduleManager.completeStartup(appDir, directory, false, errorZh);
+                // Restore already copied by completeStartup; relaunch so the old module loads cleanly.
+                wchar_t exePath[32768]{};
+                GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
+                std::wstring cmd = L"\"";
+                cmd += exePath;
+                cmd += L"\"";
+                int argc = 0;
+                std::unique_ptr<LPWSTR, decltype(&LocalFree)> argv(CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
+                for (int i = 1; argv && i < argc; ++i) {
+                    cmd += L" ";
+                    cmd += L"\"";
+                    cmd += argv.get()[i];
+                    cmd += L"\"";
+                }
+                STARTUPINFOW startup{sizeof(startup)};
+                PROCESS_INFORMATION info{};
+                if (CreateProcessW(exePath, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                                   Path(exePath).parent_path().c_str(), &startup, &info)) {
+                    CloseHandle(info.hThread);
+                    CloseHandle(info.hProcess);
+                }
+                ExitProcess(1);
+            }
+            moduleManager.completeStartup(appDir, directory, true, {});
+            moduleManager.refresh(appDir, directory);
+        }
+    }
+}
+
+bool Model::launchModuleApplyHelper() {
+    if (directory.empty()) return false;
+    wchar_t exePath[32768]{};
+    const DWORD len = GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath));
+    if (!len || len >= ARRAYSIZE(exePath)) return false;
+    int argc = 0;
+    std::unique_ptr<LPWSTR, decltype(&LocalFree)> argv(CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
+    std::wstring forwarded;
+    for (int i = 1; argv && i < argc; ++i) {
+        if (!forwarded.empty()) forwarded += L" ";
+        forwarded += L"\"";
+        forwarded += argv.get()[i];
+        forwarded += L"\"";
+    }
+    const auto pending = module_mgmt::ModuleManager::readPendingApply(directory);
+    module_mgmt::ModuleManager::writePendingApply(
+        directory, currentModuleAppDir(), pending.id, pending.fileName, pending.staged,
+        pending.rollback, pending.rollbackFailed,
+        wideToUtf8Model(exePath), wideToUtf8Model(forwarded),
+        wideToUtf8Model(Path(exePath).parent_path().wstring()));
+    std::wstring helper = L"\"";
+    helper += exePath;
+    helper += L"\" --apply-module-update --wait-pid ";
+    helper += std::to_wstring(GetCurrentProcessId());
+    helper += L" --data-dir \"";
+    helper += directory.wstring();
+    helper += L"\"";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION info{};
+    std::wstring mutableCmd = helper;
+    if (!CreateProcessW(exePath, mutableCmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, nullptr,
+                        Path(exePath).parent_path().c_str(), &startup, &info)) {
+        return false;
+    }
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    return true;
+}
+}
+

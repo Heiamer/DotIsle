@@ -4,7 +4,7 @@
 验收层次（零静默跳过，任一必检项失败即 FAIL）：
 1. 源码与着色器锁：核对 Cpp/island-core/CMakeLists.txt 版本、crystal.hlsl SHA-256 锁；
 2. 打包产物/运行时目录完整性：支持目录（--runtime）或 ZIP 归档（--package-zip），
-   核对 5 个正式二进制、禁用旧架构/调试残留二进制、必备随包资源与字体、零私有数据泄漏；
+   核对正式二进制白名单（含 13 个服务模块 DLL）、禁用旧架构/调试残留二进制、必备随包资源与字体、零私有数据泄漏；
 3. 原生模块与控制中心自检（Windows）：
    - LyricIsland.exe --module-check
    - LyricIsland.Center.exe --check-renderer-build（输出 DOTISLE_HARDWARE_RENDERER=1）

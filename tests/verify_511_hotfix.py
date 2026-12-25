@@ -78,8 +78,11 @@ def verify(runtime, fixture, output):
             with (app.data / 'smtc.log').open('wb') as log:
                 pub = subprocess.Popen([str(sample), str(app.data), *map(str,covers), '60'],
                                        stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
-            state = lambda: app.request('state')
-            is_fixture = lambda s: s['player'] == 'Browser' and s['title'] in ('First track', 'Second track') and s['isPlaying']
+            def state():
+                return app.request('state')
+
+            def is_fixture(s):
+                return s['player'] == 'Browser' and s['title'] in ('First track', 'Second track') and s['isPlaying']
             time.sleep(1)
             assert pub.poll() is None and not is_fixture(state())
             for enabled in [True, False, True]:
