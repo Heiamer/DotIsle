@@ -52,7 +52,7 @@ struct Renderer::Device {
     ComPtr<IDWriteFontCollection1> collection;
     bool warp = false;
 
-    explicit Device(bool forceWarp = false) {
+    explicit Device(bool forceWarp = false, bool requireComposition = true) {
         auto tryDriver = [&](D3D_DRIVER_TYPE driver) -> HRESULT {
             composition.Reset();
             gpu.Reset();
@@ -63,7 +63,7 @@ struct Renderer::Device {
             hr = gpu.As(&dxgi);
             if (FAILED(hr)) return hr;
             hr = DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition));
-            if (FAILED(hr)) return hr;
+            if (FAILED(hr) && requireComposition) return hr;
             return S_OK;
         };
         auto cleanupPartial = [&]() noexcept {
@@ -5164,8 +5164,8 @@ void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float
 void Renderer::ResumeRendererWarp(HWND window, UINT dpi, float surfaceWidth, float surfaceHeight) {
     resources.reset();
     paused = false;
-    if (!retainedDevice || !retainedDevice->warp) {
-        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
+    if (!retainedDevice || !retainedDevice->warp || !retainedDevice->composition) {
+        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true, /*requireComposition=*/true);
     }
     auto next = std::make_unique<Resources>();
     next->setup(window, dpi, nullptr, false, surfaceWidth, surfaceHeight, retainedDevice.get());
@@ -5173,7 +5173,7 @@ void Renderer::ResumeRendererWarp(HWND window, UINT dpi, float surfaceWidth, flo
 }
 OffscreenPixelBuffer Renderer::renderOffscreenWarp(const Frame& frame, UINT dpi, float surfaceWidth, float surfaceHeight) {
     if (!retainedDevice || !retainedDevice->warp) {
-        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
+        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true, /*requireComposition=*/false);
     }
     Resources offscreen;
     offscreen.setup(nullptr, dpi, nullptr, true, surfaceWidth, surfaceHeight, retainedDevice.get());
