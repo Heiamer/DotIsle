@@ -1,8 +1,14 @@
 #include "media_fallback.h"
+#include "media_polling.h"
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -377,6 +383,251 @@ void testZeroFabricationPlaybackArbitration() {
     CHECK(!qqPipe.canSeek);
 }
 
+void testMediaPollAdaptiveBackoffAndReset() {
+    using namespace island::media_polling;
+    MediaPollScheduler sched;
+
+    // 1. 活跃播放恒定保持 90ms，不退避
+    CHECK(sched.nextDelayMs({.playing = true, .hasActiveTrack = true}) == 90);
+    CHECK(sched.mode() == PollMode::ActivePlaying);
+    CHECK(sched.backoffStep() == 0);
+    CHECK(sched.nextDelayMs({.playing = true, .hasActiveTrack = true}) == 90);
+
+    // 2. 暂停后指数退避并封顶于 4000ms（GSMTC 模式）
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true}) == 600);
+    CHECK(sched.mode() == PollMode::Paused);
+    CHECK(sched.backoffStep() == 0);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true}) == 1200);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true}) == 2400);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true}) == 4000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true}) == 4000);
+
+    // 3. 暂停态切歌立即重置退避步阶至基础间隔 600ms
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .trackChanged = true}) == 600);
+    CHECK(sched.backoffStep() == 0);
+
+    // 4. 退避至 2400ms 后收到外部事件唤醒，立即重置至 600ms
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true}) == 1200);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true}) == 2400);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .eventWoken = true}) == 600);
+    CHECK(sched.backoffStep() == 0);
+
+    // 5. 恢复播放立即切回 90ms；Seek 成功立即返回 0ms
+    CHECK(sched.nextDelayMs({.playing = true, .hasActiveTrack = true}) == 90);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .seekSucceeded = true}) == 0);
+    CHECK(sched.backoffStep() == 0);
+
+    // 6. 无活跃播放器（GSMTC 空闲）指数退避封顶于 5000ms
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false}) == 600);
+    CHECK(sched.mode() == PollMode::IdleNoPlayer);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false}) == 1200);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false}) == 2400);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false}) == 4800);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false}) == 5000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false}) == 5000);
+
+    // 7. 切入桌面降级模式时重置退避并遵循降级上界（暂停 3000ms / 空闲 4000ms）
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false, .fallbackMode = true}) == 500);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false, .fallbackMode = true}) == 1000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false, .fallbackMode = true}) == 2000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false, .fallbackMode = true}) == 4000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = false, .fallbackMode = true}) == 4000);
+
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .fallbackMode = true}) == 500);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .fallbackMode = true}) == 1000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .fallbackMode = true}) == 2000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .fallbackMode = true}) == 3000);
+    CHECK(sched.nextDelayMs({.playing = false, .hasActiveTrack = true, .fallbackMode = true}) == 3000);
+}
+
+void testNeteaseNativeAndCdpProbeBackoff() {
+    using namespace island::media_polling;
+
+    // 1. NeteaseNative 进程不存在门控 + 指数退避（1000 -> 2000 -> 4000 -> 8000 -> 10000）
+    ProbeBackoff native({
+        .activeIntervalMs = 120,
+        .pausedIntervalMs = 600,
+        .failBaseMs = 500,
+        .failMaxMs = 5000,
+        .absentBaseMs = 1000,
+        .absentMaxMs = 10000,
+    });
+    uint64_t now = 1000;
+    CHECK(native.shouldProbe(now));
+    CHECK(native.record(ProbeOutcome::ProcessAbsent, now) == 1000);
+    CHECK(!native.processPresent());
+    CHECK(!native.shouldProbe(now + 999));
+    CHECK(native.shouldProbe(now + 1000));
+    CHECK(native.shouldProbe(now + 100, /*force=*/true));
+
+    now += 1000;
+    CHECK(native.record(ProbeOutcome::ProcessAbsent, now) == 2000);
+    now += 2000;
+    CHECK(native.record(ProbeOutcome::ProcessAbsent, now) == 4000);
+    now += 4000;
+    CHECK(native.record(ProbeOutcome::ProcessAbsent, now) == 8000);
+    now += 8000;
+    CHECK(native.record(ProbeOutcome::ProcessAbsent, now) == 10000);
+    now += 10000;
+    CHECK(native.record(ProbeOutcome::ProcessAbsent, now) == 10000);
+
+    // 2. 检测到 cloudmusic.exe 进程出现时立即解除 absent 退避
+    native.onProcessAppeared();
+    CHECK(native.processPresent());
+    CHECK(native.consecutiveFailures() == 0);
+    CHECK(native.shouldProbe(now + 1));
+
+    // 3. 进程存在但扫描失败：500 -> 1000 -> 2000 -> 4000 -> 5000
+    CHECK(native.record(ProbeOutcome::FailedProcessPresent, now) == 500);
+    CHECK(native.record(ProbeOutcome::FailedProcessPresent, now + 500) == 1000);
+    CHECK(native.record(ProbeOutcome::FailedProcessPresent, now + 1500) == 2000);
+    CHECK(native.record(ProbeOutcome::FailedProcessPresent, now + 3500) == 4000);
+    CHECK(native.record(ProbeOutcome::FailedProcessPresent, now + 7500) == 5000);
+    CHECK(native.record(ProbeOutcome::FailedProcessPresent, now + 12500) == 5000);
+
+    // 4. 切歌稳定窗口与采样成功立即重置退避
+    CHECK(native.record(ProbeOutcome::Settling, now + 13000) == 120);
+    CHECK(native.consecutiveFailures() == 0);
+    CHECK(native.record(ProbeOutcome::SuccessPlaying, now + 13120) == 120);
+    CHECK(native.record(ProbeOutcome::SuccessPaused, now + 13240) == 600);
+
+    // 5. NeteaseCdp 无监听时指数退避（2000 -> 4000 -> 8000 -> 16000 -> 30000）与 reset
+    ProbeBackoff cdp({
+        .activeIntervalMs = 1000,
+        .pausedIntervalMs = 1500,
+        .failBaseMs = 1000,
+        .failMaxMs = 15000,
+        .absentBaseMs = 2000,
+        .absentMaxMs = 30000,
+    });
+    uint64_t t = 5000;
+    CHECK(cdp.record(ProbeOutcome::ProcessAbsent, t) == 2000);
+    CHECK(cdp.record(ProbeOutcome::ProcessAbsent, t + 2000) == 4000);
+    CHECK(cdp.record(ProbeOutcome::ProcessAbsent, t + 6000) == 8000);
+    CHECK(cdp.record(ProbeOutcome::ProcessAbsent, t + 14000) == 16000);
+    CHECK(cdp.record(ProbeOutcome::ProcessAbsent, t + 30000) == 30000);
+    CHECK(cdp.record(ProbeOutcome::ProcessAbsent, t + 60000) == 30000);
+    CHECK(!cdp.shouldProbe(t + 70000));
+    cdp.reset();
+    CHECK(cdp.shouldProbe(t + 70000));
+}
+
+void testExpiringPidMapLongRunCleanup() {
+    using namespace island::media_polling;
+
+    ExpiringPidMap map(/*maxEntries=*/16, /*expireMs=*/5000);
+    map.recordActive(101, 1000);
+    CHECK(map.size() == 1);
+    CHECK(map.isWithinHold(101, 2199, 1200));
+    CHECK(!map.isWithinHold(101, 2200, 1200));
+
+    // 进程销毁时立即清理，存活进程保留
+    map.recordActive(102, 2000);
+    std::unordered_set<uint32_t> alive = {102};
+    const size_t removedDead = map.prune(2500, [&](uint32_t pid) { return alive.contains(pid); });
+    CHECK(removedDead == 1);
+    CHECK(map.size() == 1);
+    CHECK(!map.isWithinHold(101, 2500, 5000));
+    CHECK(map.isWithinHold(102, 2500, 1200));
+
+    // 超过 expireMs（5000ms）后自动过期清理
+    CHECK(map.pruneExpired(7000) == 1);
+    CHECK(map.empty());
+
+    // 时钟回拨/未来时间戳异常条目安全清理
+    map.recordActive(200, 99999);
+    CHECK(map.pruneExpired(10000) == 1);
+    CHECK(map.empty());
+
+    // 长时间运行 2000 个不同 PID 写入 + 周期清理：容量严格不超过 maxEntries 且退出后归零
+    for (uint32_t i = 1; i <= 2000; ++i) {
+        const uint64_t nowMs = 10000 + static_cast<uint64_t>(i) * 100;
+        map.recordActive(i, nowMs);
+        CHECK(map.size() <= map.maxEntries());
+        if ((i % 20) == 0) {
+            map.pruneExpired(nowMs);
+        }
+    }
+    CHECK(map.size() <= 16);
+    map.pruneExpired(10000 + 2000ULL * 100 + 6000);
+    CHECK(map.empty());
+}
+
+void testAttentionGuardControllerLifecycle() {
+    using namespace island::media_polling;
+
+    AttentionGuardController ctrl;
+    CHECK(!ctrl.isRunning());
+    CHECK(ctrl.startCount() == 0);
+    CHECK(ctrl.stopCount() == 0);
+
+    // 幂等空 shutdown 不崩溃
+    ctrl.shutdown();
+    CHECK(ctrl.stopCount() == 0);
+
+    std::mutex cvMutex;
+    std::condition_variable cv;
+    bool wakeStop = false;
+    std::atomic<int> loopExits{0};
+
+    auto makeLoop = [&]() {
+        return [&](const std::atomic<bool>& stopFlag) {
+            std::unique_lock lock(cvMutex);
+            cv.wait(lock, [&] { return wakeStop || stopFlag.load(std::memory_order_acquire); });
+            loopExits.fetch_add(1, std::memory_order_relaxed);
+        };
+    };
+    auto makeStop = [&]() {
+        return [&]() {
+            {
+                std::lock_guard lock(cvMutex);
+                wakeStop = true;
+            }
+            cv.notify_all();
+        };
+    };
+
+    // 1. 首次 arm 启动受控可 join 线程，且闪烁抑制判定准确
+    ctrl.arm(0x1234, 4242, 10600, makeLoop(), makeStop());
+    CHECK(ctrl.isRunning());
+    CHECK(ctrl.startCount() == 1);
+    CHECK(ctrl.shouldSuppressFlash(0x1234, 4242, 10000));
+    CHECK(ctrl.shouldSuppressFlash(0x1234, 4242, 10600));
+    CHECK(!ctrl.shouldSuppressFlash(0x1234, 4242, 10601));
+    CHECK(!ctrl.shouldSuppressFlash(0x9999, 4242, 10000));
+    CHECK(!ctrl.shouldSuppressFlash(0x1234, 1111, 10000));
+
+    // 2. 重复 arm 复用现有工作线程并更新目标
+    ctrl.arm(0x5678, 8888, 20600, makeLoop(), makeStop());
+    CHECK(ctrl.startCount() == 1);
+    CHECK(!ctrl.shouldSuppressFlash(0x1234, 4242, 10500));
+    CHECK(ctrl.shouldSuppressFlash(0x5678, 8888, 20500));
+
+    // 3. shutdown 干净回收线程并清空状态，重复 shutdown 幂等
+    ctrl.shutdown();
+    CHECK(!ctrl.isRunning());
+    CHECK(ctrl.stopCount() == 1);
+    CHECK(loopExits.load() == 1);
+    CHECK(!ctrl.shouldSuppressFlash(0x5678, 8888, 20500));
+    ctrl.shutdown();
+    CHECK(ctrl.stopCount() == 1);
+
+    // 4. 多轮快速 arm -> shutdown 压力验证（ASan/UBSan/TSan 下零泄漏、零死锁）
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        {
+            std::lock_guard lock(cvMutex);
+            wakeStop = false;
+        }
+        ctrl.arm(static_cast<uint64_t>(0xA000 + cycle), static_cast<uint32_t>(5000 + cycle), 99999, makeLoop(), makeStop());
+        CHECK(ctrl.isRunning());
+        ctrl.shutdown();
+        CHECK(!ctrl.isRunning());
+    }
+    CHECK(ctrl.startCount() == 11);
+    CHECK(ctrl.stopCount() == 11);
+    CHECK(loopExits.load() == 11);
+}
+
 } // namespace
 
 int main() {
@@ -387,6 +638,10 @@ int main() {
     testTrustedNeteaseCoverUrlValidation();
     testNeteaseCdpPayloadParsing();
     testZeroFabricationPlaybackArbitration();
+    testMediaPollAdaptiveBackoffAndReset();
+    testNeteaseNativeAndCdpProbeBackoff();
+    testExpiringPidMapLongRunCleanup();
+    testAttentionGuardControllerLifecycle();
 
     std::printf("media_fallback_test: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
