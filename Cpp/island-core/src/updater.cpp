@@ -161,6 +161,7 @@ Object UpdaterService::snapshot() const {
     Object o;
     o.SetNamedValue(L"phase", str(st.phase));
     o.SetNamedValue(L"version", str(st.version));
+    o.SetNamedValue(L"skippedVersion", str(st.skippedVersion));
     o.SetNamedValue(L"channel", str(st.channel));
     o.SetNamedValue(L"source", str(st.source));
     o.SetNamedValue(L"message", str(st.message));
@@ -479,6 +480,43 @@ void UpdaterService::cancel() {
         st.totalBytes = 0;
     }
     notify();
+}
+
+bool UpdaterService::skip(std::wstring version) {
+    {
+        std::scoped_lock lock(mu);
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
+            return false;
+        }
+        std::wstring target = version.empty() ? st.version : sanitizeSemverVersion(version);
+        if (target.empty()) target = st.version;
+        st.skippedVersion = target;
+        st.phase = L"skipped";
+        st.message = L"已跳过此次更新 v" + target;
+    }
+    notify();
+    return true;
+}
+
+bool UpdaterService::unskip() {
+    {
+        std::scoped_lock lock(mu);
+        if (st.phase == L"checking" || st.phase == L"downloading" || st.phase == L"verifying" || st.phase == L"applying") {
+            return false;
+        }
+        st.skippedVersion.clear();
+        if (st.phase == L"skipped") {
+            if (!st.packageUrl.empty() && isNewerVersion(st.version, kCurrentVersion)) {
+                st.phase = L"available";
+                st.message = L"发现新版本 v" + st.version + L"（来源：" + st.source + L"）";
+            } else {
+                st.phase = L"idle";
+                st.message = L"已恢复更新提示，可重新检查更新";
+            }
+        }
+    }
+    notify();
+    return true;
 }
 
 bool UpdaterService::launchInstall(const Path& appDir, std::wstring& outMessage) {
