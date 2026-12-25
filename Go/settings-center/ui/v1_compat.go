@@ -12,9 +12,21 @@ import (
 // Keeping them in a side table avoids adding unexported fields that might interfere
 // with struct literals in tests.
 type v1AppSignals struct {
-	rev      *ui.Signal[uint64]
-	pageSig  *ui.Signal[int]
-	building bool
+	rev       *ui.Signal[uint64]
+	pageSig   *ui.Signal[int]
+	building  bool
+	hasTheme  bool
+	lastTheme ui.Theme
+}
+
+func (a *App) applyTheme(c *ui.Context, th ui.Theme) {
+	st := a.signals()
+	if st.hasTheme && st.lastTheme == th {
+		return
+	}
+	st.lastTheme = th
+	st.hasTheme = true
+	c.SetTheme(&th)
 }
 
 func baseTheme(dark bool) ui.Theme {

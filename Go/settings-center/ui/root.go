@@ -733,7 +733,7 @@ func (a *App) viewBody() {
 	t.Radius, t.Spacing = FieldRadius, 4
 	t.DisableAutoDimming = true
 	t.FontSize = 14
-	c.SetTheme(&t)
+	a.applyTheme(c, t)
 
 	// Frame trace: w/h per build, page markers on navigation (debug aid).
 	traceFrame(w, h, a.Page)
