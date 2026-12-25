@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -79,6 +80,11 @@ class MockUpgradePipe:
             "TaskbarWidth": 220,
             "CapsuleCornerRadius": 21,
             "TaskbarStyle": "Transparent",
+            "TaskbarDockAlign": "Auto",
+            "HiddenDisplay": "Strip",
+            "IslandOpacity": 100,
+            "TopFraction": 0.95,
+            "CenterX": 0.95,
         }
 
     def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
@@ -156,6 +162,74 @@ class ProcessE2eScriptTests(unittest.TestCase):
             result = qa_process_e2e.ScenarioResult(scenario="upgrade", passed=True)
             qa_process_e2e.verify_upgrade_contract(MockUpgradePipe(settings_path), settings_path, result)
             self.assertTrue(result.passed, msg=str(result.to_dict()))
+
+    def test_upgrade_contract_rejects_unnormalized_display_settings(self) -> None:
+        for field_name, bad_val in (
+            ("HiddenDisplay", "InvalidLegacyHidden"),
+            ("TaskbarDockAlign", "InvalidLegacyAlign"),
+            ("IslandOpacity", 250),
+            ("TopFraction", 1.5),
+            ("CenterX", 1.5),
+        ):
+            with self.subTest(field=field_name), tempfile.TemporaryDirectory(prefix="e2e-upgrade-bad-") as tmp:
+                settings_path = Path(tmp) / "settings.json"
+                pipe = MockUpgradePipe(settings_path)
+                pipe.cfg[field_name] = bad_val
+                result = qa_process_e2e.ScenarioResult(scenario="upgrade", passed=True)
+                qa_process_e2e.verify_upgrade_contract(pipe, settings_path, result)
+                self.assertFalse(result.passed, msg=f"应拦截未规范化的 {field_name}={bad_val!r}")
+
+    def test_graceful_stop_reaps_child_when_exit_reply_returns_false(self) -> None:
+        class RejectExitClient:
+            def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
+                if command == "exit":
+                    return {"success": False, "message": "busy"}
+                return {"success": True}
+
+        with tempfile.TemporaryDirectory(prefix="e2e-reap-") as tmp:
+            managed = qa_process_e2e.ManagedIslandProcess(
+                Path(sys.executable),
+                Path(tmp),
+                qa_process_e2e.make_test_pipe_name("reap"),
+            )
+            managed.client = RejectExitClient()  # type: ignore[assignment]
+            managed.proc = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            managed._start_pipe_drains(managed.proc)
+            ok, detail = managed.graceful_stop(timeout_s=2.0)
+            self.assertFalse(ok)
+            self.assertIn("exit 指令返回失败", detail)
+            self.assertIsNotNone(managed.proc.poll(), msg="exit 返回失败后子进程必须被回收，不能泄漏")
+
+    def test_pipe_drain_prevents_blocking_on_large_child_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e-drain-") as tmp:
+            managed = qa_process_e2e.ManagedIslandProcess(
+                Path(sys.executable),
+                Path(tmp),
+                qa_process_e2e.make_test_pipe_name("drain"),
+                max_captured_bytes=8192,
+            )
+            script = (
+                "import sys; "
+                "sys.stdout.buffer.write(b'A' * 196608 + b'STDOUT_END\\n'); sys.stdout.buffer.flush(); "
+                "sys.stderr.buffer.write(b'B' * 196608 + b'STDERR_END\\n'); sys.stderr.buffer.flush()"
+            )
+            managed.proc = subprocess.Popen(
+                [sys.executable, "-c", script],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            managed._start_pipe_drains(managed.proc)
+            rc = managed.proc.wait(timeout=8.0)
+            managed._finish_io(timeout_s=2.0)
+            self.assertEqual(rc, 0)
+            self.assertIn("STDOUT_END", managed.stdout_tail())
+            self.assertIn("STDERR_END", managed.stderr_tail())
+            self.assertLessEqual(len(managed.stdout_tail().encode("utf-8")), 16384)
+            self.assertLessEqual(len(managed.stderr_tail().encode("utf-8")), 16384)
 
     def test_missing_exe_or_non_windows_fails_explicitly_without_soft_pass(self) -> None:
         report = qa_process_e2e.run_process_e2e_suite(Path("/nonexistent/LyricIsland.exe"))
