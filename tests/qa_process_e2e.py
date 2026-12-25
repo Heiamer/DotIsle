@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -311,10 +312,8 @@ class ManagedIslandProcess:
                 except (OSError, ValueError):
                     return
                 finally:
-                    try:
+                    with contextlib.suppress(OSError):
                         pipe.close()
-                    except OSError:
-                        return
 
             worker = threading.Thread(
                 target=_drain,
@@ -334,10 +333,8 @@ class ManagedIslandProcess:
         if self.proc is not None:
             for pipe in (self.proc.stdout, self.proc.stderr):
                 if pipe is not None and not pipe.closed:
-                    try:
+                    with contextlib.suppress(OSError):
                         pipe.close()
-                    except OSError:
-                        pass
 
     def stdout_tail(self) -> str:
         with self._io_lock:
