@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -33,6 +34,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -103,7 +105,11 @@ def build_legacy_upgrade_settings() -> dict[str, Any]:
         "CapsuleCornerRadius": 0,
         "IslandTopGap": 99,
         "TaskbarStyle": "InvalidLegacyStyle",
+        "TaskbarDockAlign": "InvalidLegacyAlign",
         "HiddenDisplay": "InvalidLegacyHidden",
+        "IslandOpacity": 250,
+        "TopFraction": 1.5,
+        "CenterX": 1.5,
         "Motion": {
             "Radius": 40,
             "Gap": 48,
@@ -255,13 +261,90 @@ class ScenarioResult:
 class ManagedIslandProcess:
     """受控 LyricIsland.exe 进程包装器：先验证 IPC 优雅退出，失败时如实记 FAIL。"""
 
-    def __init__(self, exe: Path, data_dir: Path, pipe_name: str, startup_timeout_s: float = 15.0) -> None:
+    def __init__(
+        self,
+        exe: Path,
+        data_dir: Path,
+        pipe_name: str,
+        startup_timeout_s: float = 15.0,
+        max_captured_bytes: int = 64 * 1024,
+    ) -> None:
         self.exe = exe
         self.data_dir = data_dir
         self.pipe_name = pipe_name
         self.startup_timeout_s = startup_timeout_s
         self.proc: subprocess.Popen[bytes] | None = None
         self.client = WindowsNamedPipeClient(pipe_name, connect_timeout_s=startup_timeout_s)
+        self._max_captured_bytes = max(4096, int(max_captured_bytes))
+        self._io_lock = threading.Lock()
+        self._stdout_chunks: deque[bytes] = deque()
+        self._stderr_chunks: deque[bytes] = deque()
+        self._stdout_bytes = 0
+        self._stderr_bytes = 0
+        self._drain_threads: list[threading.Thread] = []
+
+    def _start_pipe_drains(self, proc: subprocess.Popen[bytes]) -> None:
+        """启动后台有界排水线程持续消费 stdout/stderr，避免 OS 管道缓冲区写满导致子进程死锁。"""
+        self._drain_threads = []
+        for stream, is_stderr in ((proc.stdout, False), (proc.stderr, True)):
+            if stream is None:
+                continue
+
+            def _drain(pipe: Any = stream, stderr_flag: bool = is_stderr) -> None:
+                try:
+                    while True:
+                        chunk = pipe.read(4096)
+                        if not chunk:
+                            break
+                        with self._io_lock:
+                            if stderr_flag:
+                                self._stderr_chunks.append(chunk)
+                                self._stderr_bytes += len(chunk)
+                                while self._stderr_bytes > self._max_captured_bytes and len(self._stderr_chunks) > 1:
+                                    dropped = self._stderr_chunks.popleft()
+                                    self._stderr_bytes -= len(dropped)
+                            else:
+                                self._stdout_chunks.append(chunk)
+                                self._stdout_bytes += len(chunk)
+                                while self._stdout_bytes > self._max_captured_bytes and len(self._stdout_chunks) > 1:
+                                    dropped = self._stdout_chunks.popleft()
+                                    self._stdout_bytes -= len(dropped)
+                except (OSError, ValueError):
+                    return
+                finally:
+                    with contextlib.suppress(OSError):
+                        pipe.close()
+
+            worker = threading.Thread(
+                target=_drain,
+                name=f"island-drain-{'stderr' if is_stderr else 'stdout'}",
+                daemon=True,
+            )
+            worker.start()
+            self._drain_threads.append(worker)
+
+    def _finish_io(self, timeout_s: float = 2.0) -> None:
+        """等待排水线程收尾并关闭子进程管道句柄。"""
+        deadline = time.monotonic() + timeout_s
+        for worker in self._drain_threads:
+            remaining = max(0.05, deadline - time.monotonic())
+            worker.join(timeout=remaining)
+        self._drain_threads = []
+        if self.proc is not None:
+            for pipe in (self.proc.stdout, self.proc.stderr):
+                if pipe is not None and not pipe.closed:
+                    with contextlib.suppress(OSError, ValueError, RuntimeError):
+                        pipe.close()
+
+    def stdout_tail(self) -> str:
+        with self._io_lock:
+            raw = b"".join(self._stdout_chunks)
+        return raw.decode("utf-8", errors="replace").strip()
+
+    def stderr_tail(self) -> str:
+        with self._io_lock:
+            raw = b"".join(self._stderr_chunks)
+        return raw.decode("utf-8", errors="replace").strip()
 
     def start(self) -> dict[str, Any]:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -275,13 +358,14 @@ class ManagedIslandProcess:
             stderr=subprocess.PIPE,
             creationflags=creationflags,
         )
+        self._start_pipe_drains(self.proc)
         deadline = time.monotonic() + self.startup_timeout_s
         last_err: Exception | None = None
         while time.monotonic() < deadline:
             exit_code = self.proc.poll()
             if exit_code is not None:
-                _, stderr_data = self.proc.communicate(timeout=3)
-                stderr_text = stderr_data.decode("utf-8", errors="replace").strip()
+                self._finish_io(timeout_s=3.0)
+                stderr_text = self.stderr_tail()
                 raise RuntimeError(f"LyricIsland.exe 启动阶段异常退出 (exit={exit_code}): {stderr_text}")
             try:
                 reply = self.client.request("ping", timeout_s=3.0)
@@ -291,6 +375,7 @@ class ManagedIslandProcess:
             except (OSError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
                 last_err = exc
                 time.sleep(0.2)
+        self._force_reap_after_failure()
         raise TimeoutError(f"等待 LyricIsland.exe 命名管道就绪超时: {last_err}")
 
     def graceful_stop(self, timeout_s: float = 10.0) -> tuple[bool, str]:
@@ -298,10 +383,12 @@ class ManagedIslandProcess:
             return True, "进程未启动"
         if self.proc.poll() is not None:
             code = self.proc.returncode
+            self._finish_io(timeout_s=2.0)
             return code == 0, f"进程在发送 exit 前已退出 (exit={code})"
         try:
             reply = self.client.request("exit", timeout_s=5.0)
             if reply.get("success") is not True:
+                self._force_reap_after_failure()
                 return False, f"exit 指令返回失败: {reply}"
         except (OSError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
             self._force_reap_after_failure()
@@ -313,6 +400,7 @@ class ManagedIslandProcess:
             self._force_reap_after_failure()
             return False, f"发送 exit 后 {timeout_s:.1f}s 内未优雅退出"
 
+        self._finish_io(timeout_s=2.0)
         if exit_code != 0:
             return False, f"进程优雅退出但返回非零退出码: {exit_code}"
         return True, "exit_code=0"
@@ -326,6 +414,7 @@ class ManagedIslandProcess:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=4)
+        self._finish_io(timeout_s=2.0)
 
 
 def inspect_named_pipe_dacl_sddl(pipe_name: str, timeout_s: float = 3.0) -> str:
@@ -518,6 +607,11 @@ def verify_upgrade_contract(
     result.record("upgrade: 规范化 TaskbarWidth>=220", float(cfg.get("TaskbarWidth", -1)) == 220.0, f"got={cfg.get('TaskbarWidth')!r}")
     result.record("upgrade: 规范化 CapsuleCornerRadius=21", float(cfg.get("CapsuleCornerRadius", -1)) == 21.0, f"got={cfg.get('CapsuleCornerRadius')!r}")
     result.record("upgrade: 修正无效 TaskbarStyle", cfg.get("TaskbarStyle") == "Transparent", f"got={cfg.get('TaskbarStyle')!r}")
+    result.record("upgrade: 修正无效 TaskbarDockAlign", cfg.get("TaskbarDockAlign") == "Auto", f"got={cfg.get('TaskbarDockAlign')!r}")
+    result.record("upgrade: 修正无效 HiddenDisplay", cfg.get("HiddenDisplay") == "Strip", f"got={cfg.get('HiddenDisplay')!r}")
+    result.record("upgrade: 规范化 IslandOpacity<=100", float(cfg.get("IslandOpacity", -1)) == 100.0, f"got={cfg.get('IslandOpacity')!r}")
+    result.record("upgrade: 规范化 TopFraction<=0.95", abs(float(cfg.get("TopFraction", -1)) - 0.95) < 1e-6, f"got={cfg.get('TopFraction')!r}")
+    result.record("upgrade: 规范化 CenterX<=0.95", abs(float(cfg.get("CenterX", -1)) - 0.95) < 1e-6, f"got={cfg.get('CenterX')!r}")
     if "IslandTopGap" in cfg:
         result.record("upgrade: 规范化 IslandTopGap<=24", float(cfg.get("IslandTopGap", -1)) == 24.0, f"got={cfg.get('IslandTopGap')!r}")
     motion = cfg.get("Motion")
