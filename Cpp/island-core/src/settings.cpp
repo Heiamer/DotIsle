@@ -1,8 +1,11 @@
 #include "config_backup.h"
+#include "pipe_security_win32.h"
 #include "settings_merge.h"
 #include "host.h"
 #include "media.h"
 #include "model.h"
+#include "ipc_snapshot_cache.h"
+#include <bit>
 #include <shellapi.h>
 #include <roapi.h>
 #include <filesystem>
@@ -44,7 +47,73 @@ static fs::path dataDirectory() {
     return fs::path(environment(L"APPDATA")) / L"DotIsle" / L"V3";
 }
 
-static std::string reply(const Settings& server, Model& model, std::string_view line, bool& exitRequested) {
+static ipc_cache::StateResponseKey buildStateResponseKey(const Settings& server, const Model& model) {
+    ipc_cache::StateResponseKey key{};
+    key.modelRevision = model.stateRevision();
+    key.aiQuotaRevision = model.aiQuotaRevision();
+    key.calendarRevision = model.calendarRevision();
+    key.updaterRevision = model.updaterRevision();
+    key.serverGeneration = static_cast<uint64_t>(server.generation.load(std::memory_order_relaxed));
+    // renderFrames increments on every Direct2D frame (60-144Hz); exclude it from the cache key
+    // and splice the live frame counter in O(1) when returning the serialized state response.
+    key.renderFrames = 0;
+    key.mediaReceipt = server.media ? server.media->receipt.load(std::memory_order_relaxed) : 0;
+
+    const auto live = server.live.load();
+    const auto activity = server.activity.load();
+    const auto policy = server.mediaPolicy.load();
+    key.livePtr = reinterpret_cast<uintptr_t>(live.get());
+    key.activityPtr = reinterpret_cast<uintptr_t>(activity.get());
+    key.mediaPolicyPtr = reinterpret_cast<uintptr_t>(policy.get());
+
+    uint32_t flags = 0;
+    auto setBit = [&](uint32_t bit, bool v) {
+        if (v) flags |= (1u << bit);
+    };
+    setBit(0, server.visible.load(std::memory_order_relaxed));
+    setBit(1, server.fullscreen.load(std::memory_order_relaxed));
+    setBit(2, server.fullscreenSuppressed.load(std::memory_order_relaxed));
+    setBit(3, server.locked.load(std::memory_order_relaxed));
+    setBit(4, server.manual.load(std::memory_order_relaxed));
+    setBit(5, server.osdEnabled.load(std::memory_order_relaxed));
+    setBit(6, server.bottomVisible.load(std::memory_order_relaxed));
+    setBit(7, server.taskbarVisible.load(std::memory_order_relaxed));
+    setBit(8, server.taskbarSuppressed.load(std::memory_order_relaxed));
+    setBit(9, server.taskbarTopDock.load(std::memory_order_relaxed));
+    setBit(10, server.liked.load(std::memory_order_relaxed));
+    setBit(11, server.muted.load(std::memory_order_relaxed));
+    setBit(12, server.playing.load(std::memory_order_relaxed));
+    setBit(13, server.alternate.load(std::memory_order_relaxed));
+    setBit(14, static_cast<bool>(server.bottom.load()));
+
+    if (live) {
+        key.liveCoverVersion = std::bit_cast<uint64_t>(live->coverVersion);
+        key.livePositionBits = std::bit_cast<uint64_t>(live->position);
+        key.liveDurationBits = std::bit_cast<uint64_t>(live->duration);
+        key.liveWordFractionBits = std::bit_cast<uint64_t>(live->wordFraction);
+        key.liveLineLen = static_cast<uint64_t>(live->line.size());
+        setBit(15, live->playing);
+        setBit(16, live->ready);
+        setBit(17, live->failed);
+        setBit(18, live->canSeek);
+        setBit(19, static_cast<bool>(live->artwork));
+        setBit(20, live->gsmtcAvailable);
+    }
+
+    key.compactTargetBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactTarget.load(std::memory_order_relaxed)));
+    key.compactWidthBits = static_cast<uint64_t>(std::bit_cast<uint32_t>(server.compactWidth.load(std::memory_order_relaxed)));
+    key.fullscreenTriggerWindow = server.fullscreenTriggerWindow.load(std::memory_order_relaxed);
+    key.fullscreenTriggerMonitor = server.fullscreenTriggerMonitor.load(std::memory_order_relaxed);
+    key.demoSecondsBits = static_cast<uint64_t>(server.seconds.load(std::memory_order_relaxed));
+    key.locks = static_cast<int32_t>(server.locks.load(std::memory_order_relaxed));
+    key.tier = static_cast<uint32_t>(server.tier.load(std::memory_order_relaxed));
+    key.flagsBitmask = flags;
+    return key;
+}
+
+static std::string reply(const Settings& server, Model& model,
+                         ipc_cache::ResponseCache<ipc_cache::StateResponseKey>& stateCache,
+                         std::string_view line, bool& exitRequested) {
     JsonObject request{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(line),request) || request.GetNamedNumber(L"version",0) != 1)
         return "{\"success\":false,\"error\":\"invalid v1 request\",\"message\":\"invalid v1 request\"}\n";
@@ -201,12 +270,33 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
         }
         return winrt::to_string(resp.Stringify()) + "\n";
     }
+    if (command == L"perfDiagnostics" && server.name.starts_with(L"LyricIsland.Settings.test.")) {
+        JsonObject diag = model.perfDiagnostics();
+        diag.SetNamedValue(L"success", JsonValue::CreateBooleanValue(true));
+        return winrt::to_string(diag.Stringify()) + "\n";
+    }
     JsonObject state;
     state.SetNamedValue(L"success",JsonValue::CreateBooleanValue(true));
     if (command!=L"state") {
         model.dispatch(command,request.GetNamedValue(L"value",nil()),state);
         return winrt::to_string(state.Stringify())+"\n";
     }
+    auto appendRenderFrames = [](std::string_view prefix, uint64_t frames) {
+        std::string out;
+        out.reserve(prefix.size() + 40);
+        out.append(prefix);
+        out.append(",\"renderFrames\":");
+        out.append(std::to_string(frames));
+        out.append("}\n");
+        return out;
+    };
+    model.drainAsyncResults();
+    const auto responseKey = buildStateResponseKey(server, model);
+    if (const auto* cached = stateCache.tryGet(responseKey)) {
+        model.recordStateCacheHit();
+        return appendRenderFrames(*cached, server.frames.load(std::memory_order_relaxed));
+    }
+    model.recordStateCacheMiss();
     state.SetNamedValue(L"version",JsonValue::CreateStringValue(L"5.6.4"));
     state.SetNamedValue(L"renderer",JsonValue::CreateStringValue(L"Direct2D 1.1 POC"));
     state.SetNamedValue(L"processId",JsonValue::CreateNumberValue(GetCurrentProcessId()));
@@ -276,18 +366,35 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
     state.SetNamedValue(L"pocLiked",JsonValue::CreateBooleanValue(server.liked.load()));
     state.SetNamedValue(L"pocMuted",JsonValue::CreateBooleanValue(server.muted.load()));
     state.SetNamedValue(L"rendererGeneration",JsonValue::CreateNumberValue(server.generation.load()));
-    state.SetNamedValue(L"renderFrames",JsonValue::CreateNumberValue(static_cast<double>(server.frames.load())));
+    std::string encoded = winrt::to_string(state.Stringify());
+    const uint64_t liveFrames = server.frames.load(std::memory_order_relaxed);
+    if (!encoded.empty() && encoded.back() == '}') {
+        encoded.pop_back();
+        if (buildStateResponseKey(server, model) == responseKey) {
+            stateCache.store(responseKey, encoded);
+        }
+        return appendRenderFrames(encoded, liveFrames);
+    }
+    state.SetNamedValue(L"renderFrames",JsonValue::CreateNumberValue(static_cast<double>(liveFrames)));
     return winrt::to_string(state.Stringify()) + "\n";
 }
 
 static void serve(Settings& server, HWND window, std::promise<void>& started) {
     const auto path = L"\\\\.\\pipe\\" + server.name;
+    std::wstring secErr;
+    auto pipeSec = pipe_security::PipeSecurityDescriptor::createForCurrentUser(&secErr);
+    if (!pipeSec || !pipeSec->attributes()) {
+        std::fprintf(stderr, "control pipe security descriptor creation failed\n");
+        SetLastError(ERROR_ACCESS_DENIED);
+        winrt::throw_last_error();
+    }
     Handle pipe(CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,1,65536,65536,0,nullptr));
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, pipeSec->attributes()));
     if (pipe.value == INVALID_HANDLE_VALUE) winrt::throw_last_error();
     Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));
     if (!ready.value) winrt::throw_last_error();
     Model model(server,window);
+    ipc_cache::ResponseCache<ipc_cache::StateResponseKey> stateCache;
     HANDLE events[]{server.stop.value,ready.value,server.inputReady.value};
     auto io = [&](auto operation, DWORD timeout, DWORD& bytes) {
         OVERLAPPED async{};
@@ -329,6 +436,10 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
             DisconnectNamedPipe(pipe.value);
             continue;
         }
+        if (!pipe_security::verifyConnectedPipeClient(pipe.value)) {
+            DisconnectNamedPipe(pipe.value);
+            continue;
+        }
         char buffer[4096];
         auto read = [&](DWORD timeout) {
             return io([&](OVERLAPPED* async){ return ReadFile(pipe.value,buffer,sizeof(buffer),nullptr,async); },timeout,bytes) && bytes;
@@ -346,7 +457,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 model.tick();
                 if (WaitForSingleObject(server.inputReady.value,0)==WAIT_OBJECT_0) model.input();
                 model.hotkey();
-                response = reply(server,model,line,exitRequested);
+                response = reply(server,model,stateCache,line,exitRequested);
             }
             catch (const wchar_t* message) {
                 JsonObject failure;

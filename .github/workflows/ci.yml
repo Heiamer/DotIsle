@@ -43,9 +43,9 @@ jobs:
 
       - name: Python syntax and Ruff lint check
         run: |
-          python -m py_compile tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py
+          python -m py_compile tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py tests/verify_ipc_snapshot_async_e2e.py tests/test_ipc_snapshot_async_telemetry_e2e.py
           if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
-          ruff check tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py
+          ruff check tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py tests/verify_ipc_snapshot_async_e2e.py tests/test_ipc_snapshot_async_telemetry_e2e.py
           if ($LASTEXITCODE -ne 0) { throw 'ruff check failed' }
 
       - name: Validate CI workflow templates YAML
@@ -125,7 +125,7 @@ jobs:
           $bld = Join-Path $env:RUNNER_TEMP 'cpp-release-build'
           cmake -S $cpp -B $bld -A x64
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
-          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test
+          cmake --build $bld --config Release --parallel --target LyricIsland DotIsle.Updater dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ Release build failed' }
           ctest --test-dir $bld -C Release --output-on-failure --timeout 90
           if ($LASTEXITCODE -ne 0) { throw 'CTest Release failed' }
@@ -183,7 +183,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO" `
             -DCMAKE_SHARED_LINKER_FLAGS="/DEBUG /INCREMENTAL:NO"
           if ($LASTEXITCODE -ne 0) { throw 'CMake ASan configure failed' }
-          cmake --build $bld --config Release --parallel --target LyricIsland dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test
+          cmake --build $bld --config Release --parallel --target LyricIsland dotisle_core dotisle_desktop lyrics_test activity_test persistent_test idle_and_taskbar_test media_fallback_test ai_session_test ai_quota_test calendar_sync_test im_aggregator_test multi_monitor_plugin_test config_backup_test file_shelf_test clipboard_history_test notification_inbox_test islandcn_cards_test desktop_widgets_42_test p2_security_hardening_test render_lifecycle_test
           if ($LASTEXITCODE -ne 0) { throw 'C++ ASan build failed' }
           $asanDll = 'clang_rt.asan_dynamic-x86_64.dll'
           $asanFound = $null
@@ -263,6 +263,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Fullscreen auto-hide E2E failed' }
           Get-Content "validation/verify-fullscreen-auto-hide-report.json"
 
+      - name: Run IPC snapshot cache & async telemetry process E2E
+        run: |
+          python tests/verify_ipc_snapshot_async_e2e.py `
+            --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
+            --report "validation/verify-ipc-snapshot-async-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'IPC snapshot & async telemetry E2E failed' }
+          Get-Content "validation/verify-ipc-snapshot-async-report.json"
+
       - name: Upload E2E report
         if: always()
         uses: actions/upload-artifact@v4
@@ -271,4 +279,5 @@ jobs:
           path: |
             validation/qa-full-e2e-report.json
             validation/verify-fullscreen-auto-hide-report.json
+            validation/verify-ipc-snapshot-async-report.json
           retention-days: 7

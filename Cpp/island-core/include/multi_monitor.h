@@ -125,6 +125,7 @@ public:
     SecondaryHostManager& operator=(const SecondaryHostManager&) = delete;
 
     void clearAll();
+    void invalidateTopology();
     void sync(
         const Activity& card,
         const Frame& baseFrame,
