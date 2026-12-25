@@ -12,6 +12,8 @@
 #include <cctype>
 #include <cstddef>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <sstream>
 #include <string>
@@ -491,6 +493,232 @@ inline ApplyOutcome executeUpdaterApply(const ApplyConfig& cfg, const ApplyCallb
                              L"更新过程发生未知异常",
                              3500);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 3. 跳过版本（updateSkip / updateUnskip）纯 C++23 状态转移与磁盘持久化核心
+// ---------------------------------------------------------------------------
+
+inline constexpr const wchar_t* kUpdaterStateFileName = L"updater_state.json";
+inline constexpr size_t kMaxUpdaterStateBytes = 4096;
+
+inline bool isUpdaterBusyPhase(std::wstring_view phase) noexcept {
+    return phase == L"checking" || phase == L"downloading" ||
+           phase == L"verifying" || phase == L"applying";
+}
+
+struct SkipTransitionState {
+    std::wstring phase = L"idle";
+    std::wstring version;
+    std::wstring skippedVersion;
+    std::wstring source;
+    std::wstring packageUrl;
+    std::wstring message;
+};
+
+inline bool applySkipTransition(SkipTransitionState& state,
+                                std::wstring_view requestedVersion) {
+    if (isUpdaterBusyPhase(state.phase)) {
+        return false;
+    }
+    std::wstring target = requestedVersion.empty()
+                              ? sanitizeSemverVersion(state.version)
+                              : sanitizeSemverVersion(requestedVersion);
+    if (target.empty()) {
+        target = sanitizeSemverVersion(state.version);
+    }
+    if (target.empty()) {
+        return false;
+    }
+    state.skippedVersion = target;
+    state.phase = L"skipped";
+    state.message = L"已跳过此次更新 v" + target;
+    return true;
+}
+
+inline bool applyUnskipTransition(SkipTransitionState& state,
+                                  std::wstring_view currentVersion) {
+    if (isUpdaterBusyPhase(state.phase)) {
+        return false;
+    }
+    state.skippedVersion.clear();
+    if (state.phase == L"skipped") {
+        if (!state.packageUrl.empty() && !state.version.empty() &&
+            isNewerSemver(state.version, currentVersion)) {
+            state.phase = L"available";
+            state.message = L"发现新版本 v" + state.version + L"（来源：" + state.source + L"）";
+        } else {
+            state.phase = L"idle";
+            state.message = L"已恢复更新提示，可重新检查更新";
+        }
+    }
+    return true;
+}
+
+/// 从 `dataDir/updater_state.json` 读取持久化的 `skippedVersion`（严格 SemVer 校验）。
+/// 文件缺失返回空且 `*outCorrupted = false`；文件损坏/超限/格式非法返回空且 `*outCorrupted = true`，不覆盖原文件。
+inline std::wstring loadPersistedSkippedVersion(const std::filesystem::path& dataDir,
+                                                bool* outCorrupted = nullptr) {
+    if (outCorrupted) *outCorrupted = false;
+    if (dataDir.empty()) return {};
+    const std::filesystem::path filePath = dataDir / kUpdaterStateFileName;
+    std::error_code ec;
+    if (!std::filesystem::exists(filePath, ec) || ec) {
+        return {};
+    }
+    const auto sz = std::filesystem::file_size(filePath, ec);
+    if (ec || sz > kMaxUpdaterStateBytes) {
+        if (outCorrupted) *outCorrupted = true;
+        return {};
+    }
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs) {
+        if (outCorrupted) *outCorrupted = true;
+        return {};
+    }
+    std::string raw(static_cast<size_t>(sz), '\0');
+    if (sz > 0) {
+        ifs.read(raw.data(), static_cast<std::streamsize>(sz));
+        if (!ifs) {
+            if (outCorrupted) *outCorrupted = true;
+            return {};
+        }
+    }
+    std::string_view sv = stripUtf8BomInline(raw);
+    auto skipWs = [&](size_t& pos) {
+        while (pos < sv.size() &&
+               (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' || sv[pos] == '\n')) {
+            ++pos;
+        }
+    };
+    size_t pos = 0;
+    skipWs(pos);
+    if (pos >= sv.size() || sv[pos] != '{') {
+        if (outCorrupted) *outCorrupted = true;
+        return {};
+    }
+    ++pos;
+    bool foundKey = false;
+    std::string extracted;
+    while (pos < sv.size()) {
+        skipWs(pos);
+        if (pos < sv.size() && sv[pos] == '}') {
+            ++pos;
+            skipWs(pos);
+            if (pos != sv.size()) {
+                if (outCorrupted) *outCorrupted = true;
+                return {};
+            }
+            if (!foundKey || extracted.empty()) return {};
+            std::wstring wide = asciiToWideSafe(extracted);
+            std::wstring clean = sanitizeSemverVersion(wide);
+            if (clean.empty()) {
+                if (outCorrupted) *outCorrupted = true;
+                return {};
+            }
+            return clean;
+        }
+        if (pos >= sv.size() || sv[pos] != '"') {
+            if (outCorrupted) *outCorrupted = true;
+            return {};
+        }
+        ++pos;
+        const size_t keyStart = pos;
+        while (pos < sv.size() && sv[pos] != '"') {
+            if (sv[pos] == '\\' || static_cast<unsigned char>(sv[pos]) < 0x20) {
+                if (outCorrupted) *outCorrupted = true;
+                return {};
+            }
+            ++pos;
+        }
+        if (pos >= sv.size()) {
+            if (outCorrupted) *outCorrupted = true;
+            return {};
+        }
+        const std::string_view key = sv.substr(keyStart, pos - keyStart);
+        ++pos; // closing quote
+        skipWs(pos);
+        if (pos >= sv.size() || sv[pos] != ':') {
+            if (outCorrupted) *outCorrupted = true;
+            return {};
+        }
+        ++pos;
+        skipWs(pos);
+        if (pos >= sv.size() || sv[pos] != '"') {
+            if (outCorrupted) *outCorrupted = true;
+            return {};
+        }
+        ++pos;
+        const size_t valStart = pos;
+        while (pos < sv.size() && sv[pos] != '"') {
+            if (sv[pos] == '\\' || static_cast<unsigned char>(sv[pos]) < 0x20) {
+                if (outCorrupted) *outCorrupted = true;
+                return {};
+            }
+            ++pos;
+        }
+        if (pos >= sv.size()) {
+            if (outCorrupted) *outCorrupted = true;
+            return {};
+        }
+        const std::string_view val = sv.substr(valStart, pos - valStart);
+        ++pos; // closing quote
+        if (key == "skippedVersion") {
+            foundKey = true;
+            extracted.assign(val);
+        }
+        skipWs(pos);
+        if (pos < sv.size() && sv[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (pos < sv.size() && sv[pos] == '}') {
+            continue;
+        }
+        if (outCorrupted) *outCorrupted = true;
+        return {};
+    }
+    if (outCorrupted) *outCorrupted = true;
+    return {};
+}
+
+/// 原子持久化 `skippedVersion` 到 `dataDir/updater_state.json`。
+/// 传入空字符串表示清除跳过状态。
+inline bool savePersistedSkippedVersion(const std::filesystem::path& dataDir,
+                                        std::wstring_view version) {
+    if (dataDir.empty()) return true;
+    std::string asciiVer;
+    if (!version.empty()) {
+        const std::wstring clean = sanitizeSemverVersion(version);
+        if (clean.empty()) return false;
+        asciiVer = wideAsciiToStringSafe(clean);
+        if (asciiVer.empty()) return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dataDir, ec);
+    if (ec) return false;
+    const std::filesystem::path target = dataDir / kUpdaterStateFileName;
+    const std::filesystem::path tmp = dataDir / L"updater_state.json.tmp";
+    const std::string payload = "{\"skippedVersion\":\"" + asciiVer + "\"}\n";
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        ofs.flush();
+        if (!ofs) return false;
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::error_code rmEc;
+        std::filesystem::remove(target, rmEc);
+        ec.clear();
+        std::filesystem::rename(tmp, target, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, rmEc);
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace island::updater_core

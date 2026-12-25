@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"dotisle/settings/localapi"
 	"dotisle/settings/prefs"
 	"dotisle/settings/themes"
 	"github.com/egoist/mygo/ui"
@@ -371,11 +372,7 @@ func parseCredentialHintsFromReply(reply map[string]any) []prefs.CredentialHint 
 }
 
 func (a *App) exportBackupToPath(destPath string) {
-	payload := map[string]any{
-		"path":                   destPath,
-		"includeClipboard":       a.backup.includeClipboard,
-		"includeClipboardImages": a.backup.includeClipboard,
-	}
+	payload := localapi.ExportConfigBackupPayload(destPath, a.backup.includeClipboard)
 	a.runBackupIPC("exportConfigBackup", payload, func(reply map[string]any, err error) {
 		if err != nil || reply["success"] != true {
 			msg := stateString(reply, "导出配置备份失败", "message")

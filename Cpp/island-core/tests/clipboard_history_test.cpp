@@ -115,9 +115,38 @@ int main() {
     std::string afterBytes((std::istreambuf_iterator<char>(verifyCorrupt)), std::istreambuf_iterator<char>());
     expect(afterBytes == corruptPayload, "corrupted clipboard_history.json preserved byte-for-byte");
 
+    // 5. Hot-reload preserves safe imagePath references across subsequent recordText/persist
+    Path imgDir = makeTempDir(L"images");
+    {
+        std::ofstream(imgDir / L"clipboard_history.json", std::ios::binary) << R"([
+            {"id": "cb-img-1", "text": "with-image", "pinned": true, "copiedAt": 1700000100, "imagePath": "clipboard_images/clip1.png"},
+            {"id": "cb-img-only", "text": "", "pinned": false, "copiedAt": 1700000090, "imagePath": "clipboard_images\\clip2.png"},
+            {"id": "cb-img-evil", "text": "unsafe-img", "pinned": false, "copiedAt": 1700000080, "imagePath": "../escape.png"}
+        ])";
+    }
+    ClipboardHistory withImg;
+    withImg.load(imgDir, 10, 4096, true);
+    expect(withImg.items().size() == 3, "loads text+image, image-only, and sanitized entries");
+    expect(withImg.items()[0].imagePath == L"clipboard_images/clip1.png", "preserves valid imagePath");
+    expect(withImg.items()[1].imagePath == L"clipboard_images/clip2.png" && withImg.items()[1].preview == L"[图片]",
+           "normalizes image-only entry and assigns image preview");
+    expect(withImg.items()[2].imagePath.empty(), "strips traversal imagePath while keeping safe text");
+
+    auto afterCopy = withImg.recordText(L"new-copy-after-import");
+    expect(afterCopy.captured, "records new entry after image reload");
+    ClipboardHistory reloadedImg;
+    reloadedImg.load(imgDir, 10, 4096, true);
+    bool sawClip1 = false, sawClip2 = false;
+    for (const auto& item : reloadedImg.items()) {
+        if (item.id == L"cb-img-1" && item.imagePath == L"clipboard_images/clip1.png") sawClip1 = true;
+        if (item.id == L"cb-img-only" && item.imagePath == L"clipboard_images/clip2.png") sawClip2 = true;
+    }
+    expect(sawClip1 && sawClip2, "imagePath references survive persist and reload");
+
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::remove_all(corruptDir, ec);
+    std::filesystem::remove_all(imgDir, ec);
     CoUninitialize();
     std::printf("clipboard_history_test: ALL PASS\n");
     return 0;

@@ -1131,9 +1131,56 @@ static void checkBackupResetAndClipboardSync() {
         const std::string diskAfterCopy = readBytes(dstDir / L"clipboard_history.json");
         expect(diskAfterCopy.find("restored-alpha") != std::string::npos &&
                    diskAfterCopy.find("restored-beta") != std::string::npos &&
+                   diskAfterCopy.find("clipboard_images/clip1.png") != std::string::npos &&
                    diskAfterCopy.find("post-import-copy") != std::string::npos &&
                    diskAfterCopy.find("stale-entry-") == std::string::npos,
-               "post-import copy preserves restored clipboard entries on disk");
+               "post-import copy preserves restored clipboard entries and imagePath on disk");
+
+        // Re-exporting after post-import capture must still export the preserved clipboard image
+        const Path reExportPath = root / L"reexport_with_clip.json";
+        Object reExpReq;
+        reExpReq.SetNamedValue(L"path", str(reExportPath.wstring()));
+        reExpReq.SetNamedValue(L"includeClipboard", flag(true));
+        reExpReq.SetNamedValue(L"includeClipboardImages", flag(true));
+        Object reExpResp;
+        reExpResp.SetNamedValue(L"success", flag(true));
+        dstModel.dispatch(L"exportConfigBackup", reExpReq, reExpResp);
+        expect(reExpResp.GetNamedBoolean(L"success", false) &&
+                   reExpResp.GetNamedNumber(L"clipboardImageCount", -1) == 1.0,
+               "re-export after post-import capture preserves clipboardImageCount == 1");
+
+        // historyOpen rejects whitespace-only payload
+        Object blankHistReq;
+        blankHistReq.SetNamedValue(L"id", str(L"   "));
+        blankHistReq.SetNamedValue(L"sourceId", str(L"  \t "));
+        Object blankHistResp;
+        blankHistResp.SetNamedValue(L"success", flag(true));
+        bool blankHistThrew = false;
+        try {
+            dstModel.dispatch(L"historyOpen", blankHistReq, blankHistResp);
+        } catch (...) {
+            blankHistThrew = true;
+        }
+        expect(blankHistThrew || !blankHistResp.GetNamedBoolean(L"success", true),
+               "historyOpen rejects whitespace-only payload");
+
+        // updateSkip persists updater_state.json and updateUnskip clears it
+        Object skipReq;
+        skipReq.SetNamedValue(L"version", str(L"5.9.1"));
+        Object skipResp;
+        skipResp.SetNamedValue(L"success", flag(true));
+        dstModel.dispatch(L"updateSkip", skipReq, skipResp);
+        expect(skipResp.GetNamedBoolean(L"success", false) &&
+                   readBytes(dstDir / L"updater_state.json").find("5.9.1") != std::string::npos,
+               "updateSkip persists skippedVersion to updater_state.json");
+
+        Object unskipResp;
+        unskipResp.SetNamedValue(L"success", flag(true));
+        dstModel.dispatch(L"updateUnskip", nil(), unskipResp);
+        expect(unskipResp.GetNamedBoolean(L"success", false) &&
+                   unskipResp.GetNamedBoolean(L"unskipped", false) &&
+                   readBytes(dstDir / L"updater_state.json").find("5.9.1") == std::string::npos,
+               "updateUnskip clears persisted skippedVersion in updater_state.json");
 
         // 3. factoryResetConfig must also hot-reload clipboard_history.json from disk
         writeBytes(dstDir / L"clipboard_history.json", R"([

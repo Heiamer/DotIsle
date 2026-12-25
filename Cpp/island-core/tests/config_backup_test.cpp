@@ -1,6 +1,8 @@
+#include "clipboard_history_core.h"
 #include "config_backup.h"
 #include "pipe_framing.h"
 #include "settings_merge.h"
+#include "updater_core.h"
 
 #include <chrono>
 #include <cstdio>
@@ -2227,13 +2229,13 @@ int main() {
       if (id == "evt-1") return "App.WeChat";
       return {};
     };
-    CHECK(resolveHistoryOpenSource({"evt-1", "App.Direct"}, "", lookup) == "App.Direct",
+    CHECK(resolveHistoryOpenSource({"evt-1", "App.Direct", ""}, "", lookup) == "App.Direct",
           "22. historyOpen prefers explicit sourceId");
-    CHECK(resolveHistoryOpenSource({"evt-1", ""}, "", lookup) == "App.WeChat",
+    CHECK(resolveHistoryOpenSource({"evt-1", "", ""}, "", lookup) == "App.WeChat",
           "22. historyOpen resolves sourceId by structured id");
-    CHECK(resolveHistoryOpenSource({"", ""}, "evt-1", lookup) == "App.WeChat",
+    CHECK(resolveHistoryOpenSource({"", "", ""}, "evt-1", lookup) == "App.WeChat",
           "22. historyOpen backward-compatible bare string id resolves sourceId");
-    CHECK(resolveHistoryOpenSource({"missing", ""}, "", lookup).empty(),
+    CHECK(resolveHistoryOpenSource({"missing", "", ""}, "", lookup).empty(),
           "22. historyOpen returns empty for missing source");
   }
 
@@ -2275,8 +2277,134 @@ int main() {
     CHECK(cs.at("Mass").asNumber() == 0.3, "23. Spring.Mass clamped to 0.3");
   }
 
+  // 24. Wave 10 Task 3: resolveExportOptions, clipboard imagePath safety,
+  // historyOpen whitespace/appId validation, and updater skip/unskip persistence
+  {
+    // 24a. resolveExportOptions matrix
+    {
+      const auto o1 = resolveExportOptions(false);
+      CHECK(!o1.includeClipboard && !o1.includeClipboardImages,
+            "24a. includeClipboard=false defaults images to false");
+      const auto o2 = resolveExportOptions(false, true);
+      CHECK(!o2.includeClipboard && !o2.includeClipboardImages,
+            "24a. includeClipboard=false forces images to false even when requested");
+      const auto o3 = resolveExportOptions(true);
+      CHECK(o3.includeClipboard && o3.includeClipboardImages,
+            "24a. includeClipboard=true defaults images to true");
+      const auto o4 = resolveExportOptions(true, false);
+      CHECK(o4.includeClipboard && !o4.includeClipboardImages,
+            "24a. includeClipboard=true with images=false disables images");
+      const auto o5 = resolveExportOptions(true, true);
+      CHECK(o5.includeClipboard && o5.includeClipboardImages,
+            "24a. includeClipboard=true with images=true enables images");
+    }
+
+    // 24b. clipboard_core imagePath normalization & traversal defense
+    {
+      using namespace island::clipboard_core;
+      CHECK(normalizeClipboardImagePath(L"clipboard_images/clip1.png") ==
+                L"clipboard_images/clip1.png",
+            "24b. valid clipboard_images subpath preserved");
+      CHECK(normalizeClipboardImagePath(L"  clipboard_images\\clip2.png  ") ==
+                L"clipboard_images/clip2.png",
+            "24b. backslash and whitespace normalized");
+      CHECK(normalizeClipboardImagePath(L"clip3.webp") ==
+                L"clipboard_images/clip3.webp",
+            "24b. bare filename normalized under clipboard_images/");
+      CHECK(normalizeClipboardImagePath(L"../secret.png").empty(),
+            "24b. parent traversal rejected");
+      CHECK(normalizeClipboardImagePath(L"clipboard_images/../secret.png").empty(),
+            "24b. nested parent traversal rejected");
+      CHECK(normalizeClipboardImagePath(L"C:\\Windows\\win.ini").empty(),
+            "24b. drive-qualified path rejected");
+      CHECK(normalizeClipboardImagePath(L"/etc/passwd").empty(),
+            "24b. absolute unix path rejected");
+      CHECK(normalizeClipboardImagePath(L"other_dir/clip.png").empty(),
+            "24b. non-clipboard_images directory rejected");
+      CHECK(normalizeClipboardImagePathUtf8("clipboard_images/pic.png") ==
+                "clipboard_images/pic.png",
+            "24b. UTF-8 helper accepts valid image path");
+      CHECK(normalizeClipboardImagePathUtf8("../escape.png").empty(),
+            "24b. UTF-8 helper rejects traversal");
+      CHECK(hasUsableClipboardEntryContent(L"   ", L"clipboard_images/pic.png"),
+            "24b. image-only entry considered usable");
+      CHECK(!hasUsableClipboardEntryContent(L"   ", L""),
+            "24b. blank entry without image rejected");
+    }
+
+    // 24c. historyOpen appId fallback & whitespace-only rejection
+    {
+      using namespace island::pipe_framing;
+      auto lookup = [](std::string_view id) -> std::string {
+        if (id == "evt-1") return "  App.WeChat  ";
+        if (id == "evt-blank") return "   \t ";
+        return {};
+      };
+      CHECK(resolveHistoryOpenSource({"", "   ", "  App.Calendar  "}, "", lookup) ==
+                "App.Calendar",
+            "24c. historyOpen falls back to trimmed appId when sourceId is blank");
+      CHECK(resolveHistoryOpenSource({"  evt-1  ", "   ", ""}, "", lookup) ==
+                "App.WeChat",
+            "24c. historyOpen trims structured id and lookup result");
+      CHECK(resolveHistoryOpenSource({"   ", "   ", "   "}, "   \t ", lookup).empty(),
+            "24c. historyOpen rejects whitespace-only payloads");
+      CHECK(resolveHistoryOpenSource({"evt-blank", "", ""}, "", lookup).empty(),
+            "24c. historyOpen rejects whitespace-only lookup result");
+    }
+
+    // 24d. updater_core skip/unskip transition & persistence (including corrupt file protection)
+    {
+      using namespace island::updater_core;
+      const fs::path updDir = makeTempDir("updater_skip_state");
+      bool corrupted = true;
+      CHECK(loadPersistedSkippedVersion(updDir, &corrupted).empty() && !corrupted,
+            "24d. missing updater_state.json returns empty without corruption flag");
+
+      SkipTransitionState st;
+      st.phase = L"available";
+      st.version = L"5.7.0";
+      st.source = L"github";
+      st.packageUrl = L"https://github.com/Heiamer/DotIsle/releases/download/v5.7.0/LyricIsland-5.7.0-Portable.zip";
+
+      CHECK(applySkipTransition(st, L"5.7.0"), "24d. skip transition succeeds from available");
+      CHECK(st.phase == L"skipped" && st.skippedVersion == L"5.7.0",
+            "24d. skip sets phase=skipped and skippedVersion");
+      CHECK(savePersistedSkippedVersion(updDir, st.skippedVersion),
+            "24d. savePersistedSkippedVersion writes file");
+      CHECK(loadPersistedSkippedVersion(updDir, &corrupted) == L"5.7.0" && !corrupted,
+            "24d. loadPersistedSkippedVersion reloads 5.7.0");
+
+      CHECK(applyUnskipTransition(st, L"5.6.4"), "24d. unskip succeeds from skipped");
+      CHECK(st.phase == L"available" && st.skippedVersion.empty(),
+            "24d. unskip restores available phase when newer packageUrl present");
+      CHECK(savePersistedSkippedVersion(updDir, L""),
+            "24d. savePersistedSkippedVersion clears persisted skippedVersion");
+      CHECK(loadPersistedSkippedVersion(updDir, &corrupted).empty() && !corrupted,
+            "24d. cleared updater_state.json reloads empty");
+
+      // Busy phase must reject both skip and unskip
+      SkipTransitionState busySt;
+      busySt.phase = L"downloading";
+      busySt.version = L"5.7.0";
+      CHECK(!applySkipTransition(busySt, L"5.7.0"), "24d. skip rejected during downloading");
+      CHECK(!applyUnskipTransition(busySt, L"5.6.4"), "24d. unskip rejected during downloading");
+
+      // Corrupted updater_state.json must be flagged and preserved byte-for-byte
+      const fs::path stateFile = updDir / kUpdaterStateFileName;
+      const std::string corruptPayload = "{\"skippedVersion\": broken";
+      writeAll(stateFile, corruptPayload);
+      CHECK(loadPersistedSkippedVersion(updDir, &corrupted).empty() && corrupted,
+            "24d. corrupted updater_state.json sets corrupted=true and returns empty");
+      CHECK(readAll(stateFile) == corruptPayload,
+            "24d. corrupted updater_state.json preserved byte-for-byte");
+
+      std::error_code rmEc;
+      fs::remove_all(updDir, rmEc);
+    }
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 5 settings_merge/BOM/write-guard/pipe_framing suites, 23 total).\n");
+    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 6 settings_merge/BOM/write-guard/pipe_framing/wave10 suites, 24 total).\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",

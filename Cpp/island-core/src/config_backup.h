@@ -228,6 +228,18 @@ bool atomicWriteFile(const std::filesystem::path &path, std::string_view bytes,
 RecoveryResult
 recoverPendingBackupTransaction(const std::filesystem::path &dataDir);
 
+// Resolves IPC export options so `includeClipboardImages` defaults to
+// `includeClipboard` and can never remain true when `includeClipboard` is false.
+inline ExportOptions
+resolveExportOptions(bool includeClipboard,
+                     std::optional<bool> includeClipboardImages = std::nullopt) {
+  ExportOptions opts;
+  opts.includeClipboard = includeClipboard;
+  opts.includeClipboardImages =
+      includeClipboard && includeClipboardImages.value_or(includeClipboard);
+  return opts;
+}
+
 // Builds and optionally writes a sanitized, checksummed backup bundle from
 // dataDir (or settingsOverride).
 ExportResult exportConfigBackup(const std::filesystem::path &dataDir,

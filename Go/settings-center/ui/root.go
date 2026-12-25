@@ -15,6 +15,7 @@ import (
 	"dotisle/settings/desktop"
 	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
+	"dotisle/settings/localapi"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -253,8 +254,9 @@ func (a *App) logAsyncPanic(r any, stack []byte) {
 // applyPendingPage routes the island's pendingPage request, exactly like
 // native_sync.rs: timers→Focus, island→Settings tab128, and pageSeen ack.
 func (a *App) applyPendingPage() {
-	page, _ := a.State["pendingPage"].(string)
-	if page == "" {
+	rawPage, _ := a.State["pendingPage"].(string)
+	route := localapi.ResolvePendingPage(rawPage)
+	if route.Target == localapi.PendingTargetNone {
 		a.lastPending = ""
 		return
 	}
@@ -264,9 +266,9 @@ func (a *App) applyPendingPage() {
 	if dir, _ := a.State["dataDirectory"].(string); dir != "" && !island.SameDataDir(dir, a.Data) {
 		return
 	}
-	requestKey := page
+	requestKey := route.Normalized
 	if requestID, ok := a.State["pendingRequestId"]; ok {
-		requestKey = fmt.Sprintf("%s/%v", page, requestID)
+		requestKey = fmt.Sprintf("%s/%v", route.Normalized, requestID)
 	}
 	if requestKey == a.lastPending {
 		return
@@ -274,75 +276,75 @@ func (a *App) applyPendingPage() {
 	a.lastPending = requestKey
 	a.navigationOpen = false
 	a.cancelOverviewGesture()
-	switch page {
-	case "timers", "focus":
+	switch route.Target {
+	case localapi.PendingTargetFocus:
 		if a.Shell60 {
 			a.navigate(PageFocus60)
 		} else {
 			a.navigate(PageFocus)
 		}
-	case "todos":
+	case localapi.PendingTargetTodos:
 		if a.Shell60 {
 			a.todoFilter60 = 0
 			a.navigate(PageFocus60)
 		} else {
 			a.navigate(PageTodos)
 		}
-	case "overview":
+	case localapi.PendingTargetOverview:
 		if a.Shell60 {
 			a.navigate(PageOverview60)
 		} else {
 			a.navigate(PageHome)
 		}
-	case "gestureTutorial":
+	case localapi.PendingTargetGestureTutorial:
 		a.forceGestureTutorial()
-	case "plugins":
+	case localapi.PendingTargetPlugins:
 		a.navigate(PagePlugins)
-	case "extensions":
+	case localapi.PendingTargetExtensions:
 		a.openSettings(tabExtensions)
-	case "quota":
+	case localapi.PendingTargetQuota:
 		a.navigate(PageQuota60)
-	case "mail":
+	case localapi.PendingTargetMail:
 		if a.Shell60 {
 			a.navigate(PageMail60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "calendar":
+	case localapi.PendingTargetCalendar:
 		if a.Shell60 {
 			a.navigate(PageCalendar60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "hydration", "water":
+	case localapi.PendingTargetHydration:
 		if a.Shell60 {
 			a.navigate(PageHydration60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "sedentary", "stand", "reminders":
+	case localapi.PendingTargetSedentary:
 		if a.Shell60 {
 			a.navigate(PageSedentary60)
 		} else {
 			a.navigate(PagePlugins)
 		}
-	case "widgets":
+	case localapi.PendingTargetWidgets:
 		a.navigate(PageWidgets)
-	case "notifications":
+	case localapi.PendingTargetNotifications:
 		a.navigate(PageNotifications)
-	case "island":
+	case localapi.PendingTargetIsland:
 		if a.Shell60 {
 			a.navigate(PageIsland60)
 		} else {
 			a.openSettings(TabIslandFirst)
 		}
-	case "layout":
+	case localapi.PendingTargetLayout:
 		a.openSettings(TabLayoutEditor)
-	case "music", "lyrics":
+	case localapi.PendingTargetMusic:
 		a.openSettings(241)
-	case "about", "updates", "update":
+	case localapi.PendingTargetAbout:
 		a.openSettings(3)
-	case "settings":
+	case localapi.PendingTargetSettings:
 		a.openSettings(TabRoot)
 	default:
 		if a.Shell60 {

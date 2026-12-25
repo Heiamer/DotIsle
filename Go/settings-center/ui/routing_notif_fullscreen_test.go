@@ -91,6 +91,52 @@ func TestApplyPendingPageFocusCalendarSettings(t *testing.T) {
 			t.Fatalf("pendingPage=settings under legacy shell: got page %d, want PageSettings (%d)", a.Page, PageSettings)
 		}
 	})
+
+	t.Run("Normalization and unknown fallback under Shell60", func(t *testing.T) {
+		a := newTestApp(t)
+		a.Shell60 = true
+		a.Page = PageOverview60
+		a.State["calendarSync"] = map[string]any{
+			"settings": map[string]any{"enabled": true},
+		}
+
+		a.State["pendingPage"] = "  Focus  "
+		a.State["pendingRequestId"] = float64(21)
+		a.applyPendingPage()
+		if a.Page != PageFocus60 {
+			t.Fatalf("pendingPage='  Focus  ': got page %d, want PageFocus60 (%d)", a.Page, PageFocus60)
+		}
+
+		a.State["pendingPage"] = "CALENDAR"
+		a.State["pendingRequestId"] = float64(22)
+		a.applyPendingPage()
+		if a.Page != PageCalendar60 {
+			t.Fatalf("pendingPage='CALENDAR': got page %d, want PageCalendar60 (%d)", a.Page, PageCalendar60)
+		}
+
+		a.State["pendingPage"] = " Settings\n"
+		a.State["pendingRequestId"] = float64(23)
+		a.applyPendingPage()
+		if a.Page != PageSettings {
+			t.Fatalf("pendingPage=' Settings\\n': got page %d, want PageSettings (%d)", a.Page, PageSettings)
+		}
+
+		a.State["pendingPage"] = "unknown-future-page"
+		a.State["pendingRequestId"] = float64(24)
+		a.applyPendingPage()
+		if a.Page != PageOverview60 {
+			t.Fatalf("unknown pendingPage under Shell60: got page %d, want PageOverview60 (%d)", a.Page, PageOverview60)
+		}
+
+		// Whitespace-only pendingPage resets lastPending without navigating
+		a.Page = PageIsland60
+		a.State["pendingPage"] = "   "
+		a.State["pendingRequestId"] = float64(25)
+		a.applyPendingPage()
+		if a.Page != PageIsland60 || a.lastPending != "" {
+			t.Fatalf("blank pendingPage should no-op and clear lastPending, got page=%d lastPending=%q", a.Page, a.lastPending)
+		}
+	})
 }
 
 func TestOverviewQuickCardNotificationKeyContract(t *testing.T) {

@@ -149,19 +149,20 @@ static std::string reply(const Settings& server, Model& model,
         resp.SetNamedValue(L"success", flag(true));
         auto val = request.GetNamedValue(L"value", nil());
         fs::path dest;
-        backup::ExportOptions opts;
+        bool includeClip = false;
+        std::optional<bool> includeClipImgs;
         if (val && val.ValueType() == JsonValueType::Object) {
             auto obj = val.GetObject();
             auto destStr = field(obj, L"path");
             if (!destStr.empty()) dest = fs::path(destStr);
             if (auto ic = obj.TryLookup(L"includeClipboard"); ic && ic.ValueType() == JsonValueType::Boolean) {
-                opts.includeClipboard = ic.GetBoolean();
+                includeClip = ic.GetBoolean();
             }
-            opts.includeClipboardImages = opts.includeClipboard;
             if (auto ici = obj.TryLookup(L"includeClipboardImages"); ici && ici.ValueType() == JsonValueType::Boolean) {
-                opts.includeClipboardImages = opts.includeClipboard && ici.GetBoolean();
+                includeClipImgs = ici.GetBoolean();
             }
         }
+        const backup::ExportOptions opts = backup::resolveExportOptions(includeClip, includeClipImgs);
         auto exp = backup::exportConfigBackupWithOptions(fs::path(server.data), dest, nullptr, opts);
         if (!exp.success) {
             resp.SetNamedValue(L"success", flag(false));

@@ -152,7 +152,26 @@ class SettingsAndIpcContractTests(unittest.TestCase):
         self.assertIn('command==L"updateUnskip"', model_cpp)
         self.assertIn("bool unskip();", updater_h)
         self.assertIn("bool UpdaterService::unskip()", updater_cpp)
+        self.assertIn("savePersistedSkippedVersion", updater_cpp)
         self.assertIn('"updateUnskip"', commands_go)
+
+    def test_pending_page_routing_and_clipboard_image_hot_reload_contracts(self) -> None:
+        pending_go = (REPO_ROOT / "Go" / "settings-center" / "localapi" / "pending_page.go").read_text(
+            encoding="utf-8"
+        )
+        root_go = (GO_UI_DIR / "root.go").read_text(encoding="utf-8")
+        clip_h = (REPO_ROOT / "Cpp" / "island-core" / "src" / "clipboard_history.h").read_text(
+            encoding="utf-8"
+        )
+        clip_cpp = (REPO_ROOT / "Cpp" / "island-core" / "src" / "clipboard_history.cpp").read_text(
+            encoding="utf-8"
+        )
+
+        for page_token in ('"focus"', '"calendar"', '"settings"'):
+            self.assertIn(page_token, pending_go)
+        self.assertIn("localapi.ResolvePendingPage", root_go)
+        self.assertIn("Text imagePath;", clip_h)
+        self.assertIn('L"imagePath"', clip_cpp)
 
     def test_named_pipe_framing_and_acl_preserved(self) -> None:
         settings_cpp = CPP_SETTINGS_CPP.read_text(encoding="utf-8")

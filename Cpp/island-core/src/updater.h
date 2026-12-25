@@ -20,6 +20,7 @@ public:
     ~UpdaterService();
 
     void configure(const Path& dataDir, std::function<void()> onStateChanged, std::wstring testEndpoint = {});
+    void reloadPersistedState();
     Object snapshot() const;
     uint64_t snapshotRevision() const noexcept { return stateRev.load(std::memory_order_acquire); }
     bool transferring() const;

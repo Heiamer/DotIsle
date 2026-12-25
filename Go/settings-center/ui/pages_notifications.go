@@ -5,6 +5,7 @@ package ui
 import (
 	"time"
 
+	"dotisle/settings/localapi"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -67,14 +68,7 @@ func notificationSourceID(event map[string]any) string {
 // historyOpenPayload builds the structured v1 IPC object expected by C++
 // Model::dispatch("historyOpen") instead of sending a bare string ID.
 func historyOpenPayload(id, sourceID string) map[string]any {
-	payload := map[string]any{}
-	if id != "" {
-		payload["id"] = id
-	}
-	if sourceID != "" {
-		payload["sourceId"] = sourceID
-	}
-	return payload
+	return localapi.HistoryOpenPayload(id, sourceID)
 }
 
 // notificationsPaused reads setting("PauseNotifications").

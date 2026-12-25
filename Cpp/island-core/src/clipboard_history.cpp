@@ -1,4 +1,5 @@
 #include "clipboard_history.h"
+#include "clipboard_history_core.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -129,13 +130,21 @@ void ClipboardHistory::load(const Path& directory, unsigned maxItems, unsigned m
         require(parsed.Size() <= 512, L"剪贴板历史记录过多");
         std::set<Text> seenIds;
         std::set<Text> seenTexts;
+        std::set<Text> seenImages;
         for (auto item : parsed) {
             auto obj = item.GetObject();
             Text id = field(obj, L"id");
             Text text = field(obj, L"text");
+            Text imagePath = clipboard_core::normalizeClipboardImagePath(field(obj, L"imagePath"));
             require(!id.empty() && validId(id) && seenIds.insert(id).second, L"剪贴板记录 ID 无效");
-            if (text.empty() || isWhitespaceOnly(text)) continue;
-            if (!seenTexts.insert(text).second) continue;
+            if (!clipboard_core::hasUsableClipboardEntryContent(text, imagePath)) continue;
+            const bool hasText = !isWhitespaceOnly(text);
+            if (hasText) {
+                if (!seenTexts.insert(text).second) continue;
+            } else {
+                text.clear();
+                if (!seenImages.insert(imagePath).second) continue;
+            }
 
             const size_t maxWchars = std::max<size_t>(1, maxBytes / sizeof(wchar_t));
             bool truncated = obj.GetNamedBoolean(L"truncated", false);
@@ -147,7 +156,8 @@ void ClipboardHistory::load(const Path& directory, unsigned maxItems, unsigned m
             ClipboardEntry entry;
             entry.id = id;
             entry.text = std::move(text);
-            entry.preview = buildPreview(entry.text);
+            entry.preview = entry.text.empty() ? L"[图片]" : buildPreview(entry.text);
+            entry.imagePath = std::move(imagePath);
             entry.pinned = obj.GetNamedBoolean(L"pinned", false);
             entry.truncated = truncated;
             entry.byteLength = entry.text.size() * sizeof(wchar_t);
@@ -396,6 +406,9 @@ Array ClipboardHistory::listJson() const {
         obj.SetNamedValue(L"id", str(item.id));
         obj.SetNamedValue(L"text", str(item.text));
         obj.SetNamedValue(L"preview", str(item.preview));
+        if (!item.imagePath.empty()) {
+            obj.SetNamedValue(L"imagePath", str(item.imagePath));
+        }
         obj.SetNamedValue(L"pinned", flag(item.pinned));
         obj.SetNamedValue(L"truncated", flag(item.truncated));
         obj.SetNamedValue(L"byteLength", num(static_cast<double>(item.byteLength)));
