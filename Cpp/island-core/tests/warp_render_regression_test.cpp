@@ -225,7 +225,7 @@ island::Frame makeFrameForMode(const std::shared_ptr<island::Activity>& act,
         live->line = act->primary;
         live->translation = act->secondary;
         live->playing = true;
-        live->active = true;
+        live->ready = true;
         live->duration = 216.0;
         live->position = 90.0;
         frame.live = live;
