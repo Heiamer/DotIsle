@@ -147,7 +147,7 @@ class AiSessionHooksE2ETest(unittest.TestCase):
         self.assertEqual(unknown_arg.stdout, "")
 
     def test_cpp23_asan_ubsan_and_behavioral_protocol_e2e(self) -> None:
-        """运行 C++23 真实行为测试（Linux 下以 ASan+UBSan 编译执行全部 18 组单测与独立探针；Windows 下强制执行已构建的 ai_session_test.exe）。"""
+        """运行 C++23 真实行为测试（Linux 下以 ASan+UBSan 编译执行全部 19 组单测与独立探针；Windows 下强制执行已构建的 ai_session_test.exe）。"""
         if os.name != "posix":
             candidates: list[Path] = []
             explicit_exe = os.environ.get("DOTISLE_AI_SESSION_TEST_EXE", "").strip()
@@ -169,7 +169,7 @@ class AiSessionHooksE2ETest(unittest.TestCase):
             )
             res = subprocess.run([str(candidates[0])], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 0, f"ai_session_test.exe 失败:\n{res.stdout}\n{res.stderr}")
-            self.assertIn("ALL 18 TEST GROUPS PASSED", res.stdout)
+            self.assertIn("ALL 19 TEST GROUPS PASSED", res.stdout)
             return
 
         gxx = shutil.which("g++")
@@ -179,7 +179,7 @@ class AiSessionHooksE2ETest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="dotisle_ai_hooks_e2e_") as tmp_dir:
             tmp = Path(tmp_dir)
 
-            # 1. 使用 ASan + UBSan 编译并运行完整 CTest 目标 ai_session_test.cpp（17 组）
+            # 1. 使用 ASan + UBSan 编译并运行完整 CTest 目标 ai_session_test.cpp（19 组）
             unit_bin = tmp / "ai_session_test_asan"
             compile_cmd = [
                 gxx,
@@ -202,7 +202,7 @@ class AiSessionHooksE2ETest(unittest.TestCase):
 
             r_res = subprocess.run([str(unit_bin)], capture_output=True, text=True, check=False)
             self.assertEqual(r_res.returncode, 0, f"运行失败:\n{r_res.stdout}\n{r_res.stderr}")
-            self.assertIn("ALL 18 TEST GROUPS PASSED", r_res.stdout)
+            self.assertIn("ALL 19 TEST GROUPS PASSED", r_res.stdout)
 
             # 2. 编译独立 E2E 探针：验证完整 updatedInput、2021/2030 载荷时间戳不污染活跃时间、以及脏目录过滤
             probe_src = tmp / "e2e_probe.cpp"
