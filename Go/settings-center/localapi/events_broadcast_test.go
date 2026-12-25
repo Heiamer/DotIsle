@@ -147,6 +147,96 @@ func TestPublishEmptyAndInvalidSnapshots(t *testing.T) {
 	}
 }
 
+func TestServerHasSubscribersAndObserverTransitions(t *testing.T) {
+	srv := &Server{
+		sockets: make(chan struct{}, 4),
+		done:    make(chan struct{}),
+		events:  snapshotStream{changed: make(chan struct{})},
+	}
+	defer close(srv.done)
+
+	ts := httptest.NewServer(http.HandlerFunc(srv.stream))
+	defer ts.Close()
+
+	if srv.HasSubscribers() {
+		t.Fatal("new server should not report active subscribers")
+	}
+
+	var mu sync.Mutex
+	var transitions []bool
+	transitionCh := make(chan bool, 8)
+	srv.SetSubscriberObserver(func(has bool) {
+		mu.Lock()
+		transitions = append(transitions, has)
+		mu.Unlock()
+		transitionCh <- has
+	})
+
+	waitTransition := func(want bool) {
+		t.Helper()
+		select {
+		case got := <-transitionCh:
+			if got != want {
+				t.Fatalf("subscriber transition = %v, want %v", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for subscriber transition %v", want)
+		}
+	}
+
+	// Registering observer immediately reports current state (false).
+	waitTransition(false)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	c1, err := websocket.Dial(wsURL, "", ts.URL)
+	if err != nil {
+		t.Fatalf("dial client 1: %v", err)
+	}
+	waitTransition(true)
+	if !srv.HasSubscribers() {
+		t.Fatal("expected HasSubscribers() == true after 1st client connects")
+	}
+
+	// Connecting a 2nd client must not emit a duplicate true transition.
+	c2, err := websocket.Dial(wsURL, "", ts.URL)
+	if err != nil {
+		_ = c1.Close()
+		t.Fatalf("dial client 2: %v", err)
+	}
+	srv.Publish(map[string]any{"probe": "sync"})
+	var msg string
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := websocket.Message.Receive(c2, &msg); err != nil {
+		_ = c1.Close()
+		_ = c2.Close()
+		t.Fatalf("client 2 receive: %v", err)
+	}
+	if !srv.HasSubscribers() {
+		t.Fatal("expected HasSubscribers() == true with 2 clients")
+	}
+
+	// Closing 1st client keeps subscriber state true.
+	_ = c1.Close()
+	time.Sleep(50 * time.Millisecond)
+	if !srv.HasSubscribers() {
+		t.Fatal("expected HasSubscribers() == true while client 2 remains connected")
+	}
+
+	// Closing 2nd client transitions back to false.
+	_ = c2.Close()
+	waitTransition(false)
+	if srv.HasSubscribers() {
+		t.Fatal("expected HasSubscribers() == false after all clients disconnected")
+	}
+
+	mu.Lock()
+	gotTransitions := append([]bool(nil), transitions...)
+	mu.Unlock()
+	if len(gotTransitions) != 3 || gotTransitions[0] != false || gotTransitions[1] != true || gotTransitions[2] != false {
+		t.Fatalf("unexpected subscriber transitions: %v, want [false true false]", gotTransitions)
+	}
+}
+
 func sampleSnapshotForBench() map[string]any {
 	return map[string]any{
 		"activeComponent": "music",

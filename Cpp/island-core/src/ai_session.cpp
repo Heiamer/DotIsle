@@ -1255,16 +1255,30 @@ void AiSessionTracker::setApprovalCallback(ApprovalCallback cb) {
 
 void AiSessionTracker::startBackground(std::function<void()> onChanged) {
     stopBackground();
+    bgIterations_.store(0, std::memory_order_release);
     bgWorker_ = std::jthread([this, cb = std::move(onChanged)](std::stop_token stop) {
         while (!stop.stop_requested()) {
-            bool enabledNow = config().enabled;
+            uint64_t seenEpoch = 0;
+            {
+                std::lock_guard lock(bgMutex_);
+                seenEpoch = bgWakeEpoch_;
+            }
+            bgIterations_.fetch_add(1, std::memory_order_acq_rel);
+            const bool enabledNow = config().enabled;
             if (enabledNow) {
                 if (poll(0) && cb) cb();
             }
             std::unique_lock lock(bgMutex_);
-            bgPollRequested_ = false;
-            bgCv_.wait_for(lock, stop, std::chrono::milliseconds(enabledNow ? 1500 : 3000),
-                           [&] { return bgPollRequested_; });
+            if (bgWakeEpoch_ != seenEpoch) {
+                continue;
+            }
+            if (!enabledNow) {
+                // 禁用态完全事件驱动等待：零周期唤醒，直到 setConfig/triggerAsyncPoll 或 stopBackground 唤醒。
+                bgCv_.wait(lock, stop, [&] { return bgWakeEpoch_ != seenEpoch; });
+            } else {
+                bgCv_.wait_for(lock, stop, std::chrono::milliseconds(1500),
+                               [&] { return bgWakeEpoch_ != seenEpoch; });
+            }
         }
     });
 }
@@ -1274,7 +1288,7 @@ void AiSessionTracker::stopBackground() {
         bgWorker_.request_stop();
         {
             std::lock_guard lock(bgMutex_);
-            bgPollRequested_ = true;
+            ++bgWakeEpoch_;
         }
         bgCv_.notify_all();
         bgWorker_.join();
@@ -1284,7 +1298,7 @@ void AiSessionTracker::stopBackground() {
 void AiSessionTracker::triggerAsyncPoll() {
     {
         std::lock_guard lock(bgMutex_);
-        bgPollRequested_ = true;
+        ++bgWakeEpoch_;
     }
     bgCv_.notify_all();
 }

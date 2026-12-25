@@ -1,4 +1,5 @@
 #pragma once
+#include "calendar_winhttp_guard.h"
 #include "store.h"
 #include <atomic>
 #include <functional>
@@ -67,6 +68,7 @@ private:
     std::wstring testEndpoint;
     std::function<void()> onChanged;
     std::atomic<bool> cancelFlag{false};
+    mutable calendar::CancelGroup cancelGroup;
     std::atomic<uint64_t> generation{0};
     std::atomic<uint64_t> stateRev{1};
     std::atomic<bool> workerRunning{false};

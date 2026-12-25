@@ -510,8 +510,13 @@ HttpResponse winHttpRequestImpl(
     const std::vector<std::pair<std::string, std::string>>& headers,
     const std::string& requestBody,
     size_t maxResponseBytes,
-    std::string* connectedIpOut) {
+    std::string* connectedIpOut,
+    CancelGroup* cancelGroup = nullptr) {
     HttpResponse resp;
+    if (cancelGroup && cancelGroup->isCancelled()) {
+        resp.error = "日历同步已取消";
+        return resp;
+    }
     // 禁用系统代理/PAC 并启用异步模式（WINHTTP_FLAG_ASYNC）：
     // 异步模式配合堆上 shared_ptr 上下文与 HANDLE_CLOSING 排空，确保 SSRF 中止时句柄/上下文生命周期安全。
     island::UniqueWinHttp session(WinHttpOpen(
@@ -591,9 +596,18 @@ HttpResponse winHttpRequestImpl(
         return resp;
     }
 
-    // 析构顺序：先 closer（关闭句柄并等待 HANDLE_CLOSING），再 captureIp，再 body，再 headerZeroer
+    // 析构顺序：先 cancelReg（注销取消回调），再 closer（关闭句柄并等待 HANDLE_CLOSING），再 captureIp，再 body，再 headerZeroer
     ConnectedIpCaptureGuard captureIp{ctx, connectedIpOut};
     AsyncWinHttpCloser closer{ctx};
+    CancelGroup::ScopedRegistration cancelReg(cancelGroup, [weakCtx = std::weak_ptr<WinHttpAsyncContext>(ctx)] {
+        if (auto c = weakCtx.lock()) {
+            c->onCancelled();
+        }
+    });
+    if (!cancelReg.registered()) {
+        resp.error = "日历同步已取消";
+        return resp;
+    }
 
     LPVOID bodyPtr = requestBody.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(requestBody.data());
     DWORD bodyLen = static_cast<DWORD>(requestBody.size());
@@ -2793,6 +2807,7 @@ void CalendarSyncMonitor::stop() {
         stopping_ = true;
         pending_.store(false);
     }
+    cancelGroup_.cancel();
     cv_.notify_all();
     if (worker_.joinable()) {
         worker_.request_stop();
@@ -3025,7 +3040,20 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
             reqBody = buildCalDavReportBody(windowStart, windowEnd);
         }
 
-        HttpResponse resp = fetchCalendarUrlSecure(method, normalizedUrl, headers, reqBody, dnsFn, httpFn);
+        HttpRequestFn activeHttpFn = httpFn;
+#ifdef _WIN32
+        if (!activeHttpFn) {
+            activeHttpFn = [this](const std::string& reqMethod,
+                                  const ParsedUrl& reqUrl,
+                                  const std::string& /*pinnedIp*/,
+                                  const std::vector<std::pair<std::string, std::string>>& reqHeaders,
+                                  const std::string& reqPayload,
+                                  size_t maxBytes) {
+                return winHttpRequestImpl(reqMethod, reqUrl, reqHeaders, reqPayload, maxBytes, nullptr, &cancelGroup_);
+            };
+        }
+#endif
+        HttpResponse resp = fetchCalendarUrlSecure(method, normalizedUrl, headers, reqBody, dnsFn, activeHttpFn);
         for (auto& kv : headers) {
             if (asciiLower(kv.first) == "authorization") zeroString(kv.second);
         }

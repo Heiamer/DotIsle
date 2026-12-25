@@ -131,6 +131,41 @@ func (s *Server) Publish(state map[string]any) {
 	s.events.changed = make(chan struct{})
 }
 
+// HasSubscribers reports whether at least one WebSocket client is currently connected.
+func (s *Server) HasSubscribers() bool {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	return s.subscribers > 0
+}
+
+// SetSubscriberObserver registers a callback notified whenever the server
+// transitions between zero and non-zero active WebSocket subscribers, and
+// invokes it immediately with the current state.
+func (s *Server) SetSubscriberObserver(fn func(bool)) {
+	s.subMu.Lock()
+	s.subObserver = fn
+	has := s.subscribers > 0
+	s.subMu.Unlock()
+	if fn != nil {
+		fn(has)
+	}
+}
+
+func (s *Server) changeSubscribers(delta int) {
+	s.subMu.Lock()
+	was := s.subscribers > 0
+	s.subscribers += delta
+	if s.subscribers < 0 {
+		s.subscribers = 0
+	}
+	now := s.subscribers > 0
+	observer := s.subObserver
+	s.subMu.Unlock()
+	if observer != nil && was != now {
+		observer(now)
+	}
+}
+
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	select {
 	case s.sockets <- struct{}{}:
@@ -142,6 +177,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	socket := websocket.Server{
 		Handshake: func(*websocket.Config, *http.Request) error { return nil }, // ServeHTTP already authenticated.
 		Handler: func(conn *websocket.Conn) {
+			s.changeSubscribers(1)
+			defer s.changeSubscribers(-1)
 			conn.MaxPayloadBytes = 4096
 			readerDone := make(chan struct{})
 			_ = conn.SetReadDeadline(time.Time{})

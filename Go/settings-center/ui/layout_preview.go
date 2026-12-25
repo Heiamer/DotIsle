@@ -29,6 +29,16 @@ func (a *App) onLayoutEditor() bool {
 	return a.Page == PageSettings && a.SettingsTab == TabLayoutEditor
 }
 
+func (a *App) clearLayoutPreviewBitmap() {
+	editor := a.musicEditor
+	if editor == nil {
+		return
+	}
+	editor.Preview = nil
+	editor.PreviewKey = layoutPreviewKey{}
+	editor.PreviewLoad = false
+}
+
 func (a *App) releaseLayoutPreview() {
 	editor := a.musicEditor
 	if editor == nil || (a.onLayoutEditor() && a.Connected) {
