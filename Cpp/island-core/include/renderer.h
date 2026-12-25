@@ -77,6 +77,7 @@ struct OffscreenPixelBuffer {
 
 class Renderer {
 public:
+    static constexpr UINT asyncAssetReadyMessage = WM_APP + 58;
     Renderer();
     ~Renderer();
     void ResumeRenderer(HWND window, UINT dpi, const Renderer* anchor = nullptr, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
@@ -84,6 +85,9 @@ public:
     void SuspendRenderer();
     void PauseRenderer();
     void ResetRenderer();
+    static void notifySystemAccentChanged(unsigned rgb) noexcept;
+    static void invalidateSystemAccent() noexcept;
+    static void shutdownAsyncWorkers() noexcept;
     static void shutdownThreadDispatcherQueue() noexcept;
     bool draw(const Frame& frame);
     OffscreenPixelBuffer renderOffscreenWarp(const Frame& frame, UINT dpi = 96, float surfaceWidth = canvasWidth, float surfaceHeight = canvasHeight);
