@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "pipe_framing.h"
 #include "pipe_security_win32.h"
 #include "settings_merge.h"
 #include "host.h"
@@ -444,20 +445,51 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         auto read = [&](DWORD timeout) {
             return io([&](OVERLAPPED* async){ return ReadFile(pipe.value,buffer,sizeof(buffer),nullptr,async); },timeout,bytes) && bytes;
         };
-        std::string line;
+        auto writeFull = [&](std::string_view payload) {
+            const auto writeDeadline = GetTickCount64() + 8000;
+            return pipe_framing::writeAllChunks(payload, [&](const char* ptr, std::size_t len, std::size_t& outWritten) {
+                const auto now = GetTickCount64();
+                if (now >= writeDeadline) return false;
+                const DWORD rem = static_cast<DWORD>(std::min<ULONGLONG>(writeDeadline - now, 4000));
+                DWORD chunkWritten = 0;
+                if (!io([&](OVERLAPPED* async){
+                    return WriteFile(pipe.value, ptr, static_cast<DWORD>(len), nullptr, async);
+                }, rem, chunkWritten)) {
+                    return false;
+                }
+                outWritten = static_cast<std::size_t>(chunkWritten);
+                return outWritten > 0;
+            });
+        };
+        pipe_framing::PipeRequestFrameReader frameReader(pipe_framing::kMaxPipeRequestBytes);
         bool exitRequested = false;
-        const auto deadline = GetTickCount64()+2000;
-        while (line.size() < 65536 && GetTickCount64()<deadline && read(2000)) {
-            line.append(buffer,bytes);
-            auto newline = line.find('\n');
-            if (newline == std::string::npos) continue;
-            line.resize(newline);
+        const auto deadline = GetTickCount64()+4000;
+        while (frameReader.status() == pipe_framing::FrameStatus::Incomplete && GetTickCount64()<deadline && read(2000)) {
+            const auto status = frameReader.append(std::string_view(buffer, bytes));
+            if (status == pipe_framing::FrameStatus::Incomplete) continue;
+            if (status == pipe_framing::FrameStatus::TooLarge) {
+                // Drain remaining bytes of an oversized synchronous write (bounded) so the
+                // client can finish WriteFile and read the structured JSON error cleanly.
+                if (!frameReader.sawNewlineWhileOversized()) {
+                    std::size_t drained = 0;
+                    const auto drainDeadline = GetTickCount64() + 500;
+                    while (drained < pipe_framing::kMaxPipeDrainBytes && GetTickCount64() < drainDeadline && read(150)) {
+                        drained += bytes;
+                        if (std::string_view(buffer, bytes).find('\n') != std::string_view::npos) break;
+                    }
+                }
+                const std::string errResp = pipe_framing::oversizedRequestErrorJson();
+                if (writeFull(errResp)) {
+                    read(250);
+                }
+                break;
+            }
             std::string response;
             try {
                 model.tick();
                 if (WaitForSingleObject(server.inputReady.value,0)==WAIT_OBJECT_0) model.input();
                 model.hotkey();
-                response = reply(server,model,stateCache,line,exitRequested);
+                response = reply(server,model,stateCache,frameReader.line(),exitRequested);
             }
             catch (const wchar_t* message) {
                 JsonObject failure;
@@ -468,7 +500,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
                 std::fprintf(stderr,"request failed: 0x%08lX %s\n",static_cast<unsigned long>(failure.code()),winrt::to_string(failure.message()).c_str());
                 response = "{\"success\":false,\"message\":\"invalid request field\"}\n";
             } catch (...) { response = "{\"success\":false,\"message\":\"invalid request or storage failure\"}\n"; }
-            if (io([&](OVERLAPPED* async){ return WriteFile(pipe.value,response.data(),static_cast<DWORD>(response.size()),nullptr,async); },2000,bytes)) {
+            if (writeFull(response)) {
                 read(1000);
             }
             break;

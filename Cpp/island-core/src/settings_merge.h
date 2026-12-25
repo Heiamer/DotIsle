@@ -92,7 +92,7 @@ inline constexpr std::string_view canonicalCoreDefaultsJson() noexcept {
         "FileShelfEnabled":true,"FileShelfMaxItems":24,
         "ClipboardHistoryEnabled":false,"ClipboardMaxItems":50,"ClipboardMaxItemBytes":65536,"ClipboardExcludeSensitive":true,
         "NotificationInboxEnabled":true,"NotificationInboxMaxItems":80,
-        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
+        "IslandTopGap":3,"IslandDualSatellite":true,"Motion":{"Radius":30,"Duration":480,"CollapseDuration":440,"Gap":8,"Spring":{"Stiffness":380,"Damping":28,"Mass":0.8}},
         "MusicCustomLayout":{"version":1,"enabled":false,"alignment":0,"gap":8,"coverSize":56,"showCover":true,"modules":[{"kind":"header","visible":true},{"kind":"lyrics","visible":true},{"kind":"translation","visible":true},{"kind":"status","visible":true},{"kind":"progress","visible":true},{"kind":"controls","visible":true}],"controls":[9,16,3,4,5,6,7],"transportTheme":"Layered","barStyle":"Normal","thumbStyle":"Pill","thumbEnabled":false,"thumbSpin":false},
         "SystemStateHintPlacement":"Island","SystemStateHintsEnabled":true,"CapsLockHintEnabled":true,"NumLockHintEnabled":true,"MicrophoneMuteHintEnabled":true,"TouchpadHintEnabled":true,
         "WorkflowModules":[{"id":"builtin-thinking","name":"整理思路","minutes":5,"kind":0},{"id":"builtin-focus","name":"专注","minutes":25,"kind":1},
@@ -351,13 +351,22 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
   }
   auto &motion = mIt->second.asObject();
 
-  for (const char *k : {"Radius", "Duration", "CollapseDuration"}) {
-    auto it = motion.find(k);
-    if (it == motion.end() || !it->second.isNumber() ||
+  auto clampMotionField = [&](backup::JsonValue::Object &target,
+                              const backup::JsonValue::Object &defObj,
+                              const char *k, double lo, double hi) {
+    auto it = target.find(k);
+    if (it == target.end() || !it->second.isNumber() ||
         !std::isfinite(it->second.asNumber())) {
-      motion[k] = defMotionObj.at(k);
+      target[k] = defObj.at(k);
+    } else {
+      target[k] = backup::JsonValue(std::clamp(it->second.asNumber(), lo, hi));
     }
-  }
+  };
+
+  clampMotionField(motion, defMotionObj, "Radius", 8.0, 48.0);
+  clampMotionField(motion, defMotionObj, "Duration", 250.0, 1200.0);
+  clampMotionField(motion, defMotionObj, "CollapseDuration", 150.0, 700.0);
+  clampMotionField(motion, defMotionObj, "Gap", 0.0, 24.0);
 
   if (auto cIt = motion.find("Curve"); cIt != motion.end() && !cIt->second.isNull()) {
     bool validCurve = false;
@@ -381,13 +390,9 @@ inline void sanitizeMotionObject(backup::JsonValue &config,
     motion["Spring"] = defMotionObj.at("Spring");
   } else {
     auto &spring = sIt->second.asObject();
-    for (const char *k : {"Stiffness", "Damping", "Mass"}) {
-      auto it = spring.find(k);
-      if (it == spring.end() || !it->second.isNumber() ||
-          !std::isfinite(it->second.asNumber())) {
-        spring[k] = defSpringObj.at(k);
-      }
-    }
+    clampMotionField(spring, defSpringObj, "Stiffness", 100.0, 1000.0);
+    clampMotionField(spring, defSpringObj, "Damping", 10.0, 80.0);
+    clampMotionField(spring, defSpringObj, "Mass", 0.3, 2.0);
   }
 }
 
@@ -429,6 +434,7 @@ inline backup::JsonValue normalizeSettingsJsonValue(
   clampField("ClipboardMaxItems", 5.0, 200.0, 50.0);
   clampField("ClipboardMaxItemBytes", 1024.0, 262144.0, 65536.0);
   clampField("NotificationInboxMaxItems", 10.0, 200.0, 80.0);
+  clampField("IslandTopGap", 0.0, 24.0, 3.0);
   {
     auto it = dst.find("CapsuleCornerRadius");
     double r = (it != dst.end() && it->second.isNumber() &&
