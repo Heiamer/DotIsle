@@ -1,10 +1,13 @@
 #include "ai_quota.h"
 #include "ai_quota_catalog.h"
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #undef GetObject
 #include <wincrypt.h>
 #include <winhttp.h>
 #include "handles.h"
+#include "calendar_winhttp_guard.h"
 #include <roapi.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
@@ -13,7 +16,9 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 
 namespace island {
@@ -121,12 +126,159 @@ std::wstring jsonStr(const JsonObject& obj, std::wstring_view key) {
     return (v && v.ValueType() == JsonValueType::String) ? std::wstring(v.GetString()) : std::wstring{};
 }
 
-// ---------- WinHTTP 轻量请求（用于外部 API 与 Antigravity 本机守护进程） ----------
+// ---------- 内存敏感数据清零工具 ----------
 
-std::optional<std::string> httpRequest(const std::wstring& url, const std::wstring& method,
-                                       const std::vector<std::pair<std::wstring, std::wstring>>& headers,
-                                       const std::string& body, bool ignoreSelfSigned = false,
-                                       int timeoutMs = 2500) {
+void secureZeroString(std::string& s) noexcept {
+    if (!s.empty()) {
+        SecureZeroMemory(s.data(), s.size());
+        s.clear();
+    }
+}
+
+void secureZeroWString(std::wstring& s) noexcept {
+    if (!s.empty()) {
+        SecureZeroMemory(s.data(), s.size() * sizeof(wchar_t));
+        s.clear();
+    }
+}
+
+struct WStringZeroGuard {
+    std::wstring& target;
+    ~WStringZeroGuard() noexcept { secureZeroWString(target); }
+};
+
+struct StringZeroGuard {
+    std::string& target;
+    ~StringZeroGuard() noexcept { secureZeroString(target); }
+};
+
+// ---------- WinHTTP 轻量请求：隔离本机守护进程与公网 SSRF 加固外部通道 ----------
+
+std::vector<std::string> resolveHostIps(const std::string& host) {
+    std::vector<std::string> ips;
+    static const bool wsaReady = []() {
+        WSADATA wsa{};
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    if (!wsaReady) return ips;
+
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) {
+        return ips;
+    }
+    std::set<std::string> seen;
+    for (addrinfo* cur = res; cur != nullptr; cur = cur->ai_next) {
+        char buf[INET6_ADDRSTRLEN]{};
+        if (cur->ai_family == AF_INET) {
+            const auto* sa = reinterpret_cast<const sockaddr_in*>(cur->ai_addr);
+            if (inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf)) && seen.insert(buf).second) {
+                ips.emplace_back(buf);
+            }
+        } else if (cur->ai_family == AF_INET6) {
+            const auto* sa = reinterpret_cast<const sockaddr_in6*>(cur->ai_addr);
+            if (inet_ntop(AF_INET6, &sa->sin6_addr, buf, sizeof(buf)) && seen.insert(buf).second) {
+                ips.emplace_back(buf);
+            }
+        }
+    }
+    freeaddrinfo(res);
+    return ips;
+}
+
+struct QuotaWinHttpCloseOp {
+    bool operator()(HINTERNET h) const noexcept {
+        return WinHttpCloseHandle(h) != FALSE;
+    }
+};
+
+using QuotaWinHttpAsyncContext = calendar::AsyncRequestCoordinator<HINTERNET, QuotaWinHttpCloseOp>;
+
+struct QuotaAsyncCloser {
+    std::shared_ptr<QuotaWinHttpAsyncContext> ctx;
+    ~QuotaAsyncCloser() noexcept {
+        if (ctx) {
+            ctx->requestClose();
+            ctx->waitForHandleClosing();
+        }
+    }
+};
+
+void CALLBACK quotaWinHttpAsyncCallback(
+    HINTERNET /*hInternet*/,
+    DWORD_PTR dwContext,
+    DWORD dwInternetStatus,
+    LPVOID lpvStatusInformation,
+    DWORD dwStatusInformationLength) {
+    if (dwContext == 0) return;
+    auto* holder = reinterpret_cast<std::shared_ptr<QuotaWinHttpAsyncContext>*>(dwContext);
+    if (!holder || !(*holder)) return;
+    std::shared_ptr<QuotaWinHttpAsyncContext> ctx = *holder;
+
+    switch (dwInternetStatus) {
+    case WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER: {
+        if (!lpvStatusInformation || dwStatusInformationLength == 0) {
+            ctx->onSsrfBlocked();
+            return;
+        }
+        const std::wstring_view ipWide = calendar::extractConnectedServerIpWide(
+            reinterpret_cast<const wchar_t*>(lpvStatusInformation),
+            static_cast<size_t>(dwStatusInformationLength));
+        const std::string ipUtf8 = wideToUtf8(ipWide);
+        ctx->recordConnectedIp(ipUtf8);
+        if (ipUtf8.empty() || !ai_quota::isPublicIpAddress(ipUtf8)) {
+            ctx->onSsrfBlocked();
+        }
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::SendComplete);
+        break;
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::HeadersAvailable);
+        break;
+    case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: {
+        DWORD avail = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(DWORD)) {
+            avail = *reinterpret_cast<const DWORD*>(lpvStatusInformation);
+        }
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::DataAvailable, static_cast<uint32_t>(avail));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+        ctx->onStageComplete(calendar::AsyncWinHttpStage::ReadComplete, static_cast<uint32_t>(dwStatusInformationLength));
+        break;
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
+        DWORD errCode = 0;
+        if (lpvStatusInformation && dwStatusInformationLength >= sizeof(WINHTTP_ASYNC_RESULT)) {
+            errCode = reinterpret_cast<const WINHTTP_ASYNC_RESULT*>(lpvStatusInformation)->dwError;
+        }
+        ctx->onRequestError(static_cast<uint32_t>(errCode));
+        break;
+    }
+    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: {
+        std::unique_ptr<std::shared_ptr<QuotaWinHttpAsyncContext>> ownedHolder(holder);
+        ctx->onHandleClosing();
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/// 外部 API / 中转站专用安全 HTTPS 请求：
+/// 1. 强制 HTTPS + 禁用自动代理与重定向；
+/// 2. 建连前预解析 DNS 拦截全部非公网 IP；
+/// 3. 建连瞬间通过 WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER 二次核验对端 IP，阻断 DNS Rebinding；
+/// 4. 绝不放宽 TLS 证书校验，请求结束后清零 Authorization 头内存。
+std::optional<std::string> httpRequestExternalSecure(
+    const std::wstring& url,
+    const std::wstring& method,
+    const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+    const std::string& body,
+    int timeoutMs = 2500) {
     URL_COMPONENTSW uc{};
     uc.dwStructSize = sizeof(uc);
     wchar_t host[256]{};
@@ -136,8 +288,172 @@ std::optional<std::string> httpRequest(const std::wstring& url, const std::wstri
     uc.lpszUrlPath = path;
     uc.dwUrlPathLength = ARRAYSIZE(path);
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS || uc.dwHostNameLength == 0) return std::nullopt;
 
-    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.4", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    const std::string hostUtf8 = wideToUtf8(std::wstring_view(host, uc.dwHostNameLength));
+    if (hostUtf8.empty() || ai_quota::isBlockedRelayHostname(hostUtf8)) return std::nullopt;
+
+    // 预解析 DNS 并验证所有返回 IP 均为公网 IP
+    if (!ai_quota::isPublicIpAddress(hostUtf8)) {
+        const auto resolvedIps = resolveHostIps(hostUtf8);
+        if (!ai_quota::areAllResolvedIpsPublic(resolvedIps)) {
+            return std::nullopt;
+        }
+    }
+
+    UniqueWinHttp hSession(WinHttpOpen(
+        L"DotIsle/5.6.4",
+        WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        WINHTTP_FLAG_ASYNC));
+    if (!hSession) return std::nullopt;
+    WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+
+    UniqueWinHttp hConnect(WinHttpConnect(hSession.get(), host, uc.nPort, 0));
+    if (!hConnect) return std::nullopt;
+
+    HINTERNET rawReq = WinHttpOpenRequest(
+        hConnect.get(),
+        method.c_str(),
+        path,
+        nullptr,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE);
+    if (!rawReq) return std::nullopt;
+
+    DWORD optDisableRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_REDIRECT_POLICY, &optDisableRedirect, sizeof(optDisableRedirect))) {
+        WinHttpCloseHandle(rawReq);
+        return std::nullopt;
+    }
+
+    std::wstring headerBlock;
+    WStringZeroGuard headerZeroer{headerBlock};
+    for (const auto& [k, v] : headers) {
+        if (k.find_first_of(L"\r\n") != std::wstring::npos || v.find_first_of(L"\r\n") != std::wstring::npos) {
+            continue;
+        }
+        headerBlock += k;
+        headerBlock += L": ";
+        headerBlock += v;
+        headerBlock += L"\r\n";
+    }
+
+    auto ctx = std::make_shared<QuotaWinHttpAsyncContext>(rawReq, QuotaWinHttpCloseOp{});
+    auto* callbackHolder = new std::shared_ptr<QuotaWinHttpAsyncContext>(ctx);
+    DWORD_PTR dwCtx = reinterpret_cast<DWORD_PTR>(callbackHolder);
+    if (!WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &dwCtx, sizeof(dwCtx))) {
+        delete callbackHolder;
+        WinHttpCloseHandle(rawReq);
+        return std::nullopt;
+    }
+
+    const DWORD cbFlags =
+        WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS |
+        WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER |
+        WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+    if (WinHttpSetStatusCallback(rawReq, quotaWinHttpAsyncCallback, cbFlags, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+        DWORD_PTR zeroCtx = 0;
+        WinHttpSetOption(rawReq, WINHTTP_OPTION_CONTEXT_VALUE, &zeroCtx, sizeof(zeroCtx));
+        delete callbackHolder;
+        WinHttpCloseHandle(rawReq);
+        return std::nullopt;
+    }
+
+    QuotaAsyncCloser closer{ctx};
+
+    LPVOID bodyPtr = body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data());
+    DWORD bodyLen = static_cast<DWORD>(body.size());
+    ctx->prepareStage(calendar::AsyncWinHttpStage::SendComplete);
+    const bool sendStarted = ctx->withHandle([&](HINTERNET h) {
+        return WinHttpSendRequest(
+            h,
+            headerBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headerBlock.c_str(),
+            headerBlock.empty() ? 0 : static_cast<DWORD>(headerBlock.size()),
+            bodyPtr,
+            bodyLen,
+            bodyLen,
+            dwCtx) != FALSE;
+    });
+    if (!sendStarted) return std::nullopt;
+    const auto sendRes = ctx->waitForStage();
+    if (!sendRes.completed || sendRes.ssrfBlocked) return std::nullopt;
+
+    ctx->prepareStage(calendar::AsyncWinHttpStage::HeadersAvailable);
+    const bool recvStarted = ctx->withHandle([](HINTERNET h) {
+        return WinHttpReceiveResponse(h, nullptr) != FALSE;
+    });
+    if (!recvStarted) return std::nullopt;
+    const auto recvRes = ctx->waitForStage();
+    if (!recvRes.completed || recvRes.ssrfBlocked) return std::nullopt;
+
+    DWORD statusCode = 0;
+    DWORD statusSize = sizeof(statusCode);
+    const bool statusOk = ctx->withHandle([&](HINTERNET h) {
+        return WinHttpQueryHeaders(
+            h,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &statusCode,
+            &statusSize,
+            WINHTTP_NO_HEADER_INDEX) != FALSE;
+    });
+    if (!statusOk || statusCode < 200 || statusCode >= 300) return std::nullopt;
+
+    std::string resp;
+    for (;;) {
+        ctx->prepareStage(calendar::AsyncWinHttpStage::DataAvailable);
+        const bool availStarted = ctx->withHandle([](HINTERNET h) {
+            return WinHttpQueryDataAvailable(h, nullptr) != FALSE;
+        });
+        if (!availStarted) return std::nullopt;
+        const auto availRes = ctx->waitForStage();
+        if (!availRes.completed || availRes.ssrfBlocked) return std::nullopt;
+        if (availRes.value == 0) break;
+        const DWORD toRead = std::min<DWORD>(availRes.value, static_cast<DWORD>(512 * 1024 - std::min<size_t>(resp.size(), 512 * 1024)));
+        if (toRead == 0) break;
+
+        const size_t cur = resp.size();
+        resp.resize(cur + toRead);
+        ctx->prepareStage(calendar::AsyncWinHttpStage::ReadComplete);
+        const bool readStarted = ctx->withHandle([&](HINTERNET h) {
+            return WinHttpReadData(h, resp.data() + cur, toRead, nullptr) != FALSE;
+        });
+        if (!readStarted) return std::nullopt;
+        const auto readRes = ctx->waitForStage();
+        if (!readRes.completed || readRes.ssrfBlocked) return std::nullopt;
+        if (readRes.value == 0) {
+            resp.resize(cur);
+            break;
+        }
+        resp.resize(cur + readRes.value);
+        if (resp.size() >= 512 * 1024) break;
+    }
+    return resp;
+}
+
+/// 仅限本机 Antigravity 守护进程（127.0.0.1）使用的本地 WinHTTP 请求。
+std::optional<std::string> httpRequestLocalDaemon(
+    const std::wstring& url,
+    const std::wstring& method,
+    const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+    const std::string& body,
+    bool ignoreSelfSigned = true,
+    int timeoutMs = 1200) {
+    URL_COMPONENTSW uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256]{};
+    wchar_t path[2048]{};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = ARRAYSIZE(host);
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = ARRAYSIZE(path);
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) return std::nullopt;
+    if (std::wstring_view(host, uc.dwHostNameLength) != L"127.0.0.1") return std::nullopt;
+
+    UniqueWinHttp hSession(WinHttpOpen(L"DotIsle/5.6.4", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!hSession) return std::nullopt;
     WinHttpSetTimeouts(hSession.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
@@ -225,10 +541,72 @@ std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& da
     LocalFree(outBlob.pbData);
 
     JsonObject obj{nullptr};
+    StringZeroGuard plainZeroer{plain};
     if (!JsonObject::TryParse(utf8ToWide(plain), obj) || !obj) return std::nullopt;
     DecryptedCred c{jsonStr(obj, L"provider"), jsonStr(obj, L"site"), jsonStr(obj, L"token")};
-    if (c.provider != expectedProvider || c.site != expectedSite || c.token.empty()) return std::nullopt;
+    if (c.provider != expectedProvider || c.site != expectedSite || c.token.empty()) {
+        secureZeroWString(c.token);
+        return std::nullopt;
+    }
     return c;
+}
+
+/// 使用 Windows DPAPI 加密落盘凭据（绝不回退明文保存）。
+bool writeDpapiCredential(const std::filesystem::path& dataDir,
+                          const std::wstring& id,
+                          const std::wstring& provider,
+                          const std::wstring& site,
+                          const std::wstring& token) {
+    if (token.empty() || token.size() > 8192) return false;
+    std::filesystem::path safePath;
+    if (!ai_quota::resolveSafeQuotaDpapiPath(dataDir, id, safePath)) return false;
+
+    std::error_code ec;
+    std::filesystem::create_directories(safePath.parent_path(), ec);
+    if (ec) return false;
+
+    JsonObject obj;
+    obj.SetNamedValue(L"provider", JsonValue::CreateStringValue(provider));
+    obj.SetNamedValue(L"site", JsonValue::CreateStringValue(site));
+    obj.SetNamedValue(L"token", JsonValue::CreateStringValue(token));
+    std::string plain = wideToUtf8(std::wstring_view(obj.Stringify().c_str()));
+    StringZeroGuard plainZeroer{plain};
+    if (plain.empty()) return false;
+
+    DATA_BLOB inBlob{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(plain.data())};
+    DATA_BLOB outBlob{};
+    if (!CryptProtectData(&inBlob, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+        return false;
+    }
+
+    auto tmpPath = safePath;
+    tmpPath += L".tmp";
+    bool wrote = false;
+    {
+        std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
+        if (f) {
+            f.write(reinterpret_cast<const char*>(outBlob.pbData), static_cast<std::streamsize>(outBlob.cbData));
+            f.flush();
+            wrote = static_cast<bool>(f);
+        }
+    }
+    LocalFree(outBlob.pbData);
+    if (!wrote) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+    ec.clear();
+    std::filesystem::rename(tmpPath, safePath, ec);
+    if (ec) {
+        std::filesystem::remove(safePath, ec);
+        ec.clear();
+        std::filesystem::rename(tmpPath, safePath, ec);
+    }
+    if (ec) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+    return true;
 }
 
 // ---------- 1. Codex 本机日志 + app-server 读取 ----------
@@ -714,7 +1092,7 @@ LocalReading sampleAntigravity(int64_t nowSec) {
                                    L"/exa.language_server_pb.LanguageServerService/GetUserStatus");
                 }
                 for (const auto& u : urls) {
-                    auto resp = httpRequest(u, L"POST", {
+                    auto resp = httpRequestLocalDaemon(u, L"POST", {
                         {L"Content-Type", L"application/json"},
                         {L"Connect-Protocol-Version", L"1"},
                         {L"X-Codeium-Csrf-Token", token}
@@ -750,6 +1128,7 @@ LocalReading sampleCursor(int64_t nowSec) {
 
 LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& provider,
                                    const std::wstring& site, const std::wstring& name,
+                                   const std::wstring& legacyPlaintextToken,
                                    const std::filesystem::path& dataDir, int64_t nowSec) {
     const auto* info = ai_quota::findProvider(provider);
     std::wstring displayName = !name.empty() ? name : (info ? std::wstring(info->name) : provider);
@@ -761,16 +1140,46 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
         return r;
     }
 
+    // 纵深防御：中转站来源在任何凭据读取或网络发包前必须通过严格 HTTPS + SSRF URL 校验
+    std::wstring validatedRelayBase;
+    const bool isRelay = (std::wstring_view(info->mode) == L"relay");
+    if (isRelay) {
+        const auto urlRes = ai_quota::validateRelayUrl(site);
+        if (!urlRes.ok) {
+            r.status = L"中转站地址不安全，已拦截";
+            return r;
+        }
+        validatedRelayBase = utf8ToWide(urlRes.parsed.normalizedBase);
+    }
+
     auto cred = info->requiresDpapi ? readDpapiCredential(dataDir, id, provider, site) : std::optional<DecryptedCred>{};
+    if (info->requiresDpapi && !cred && !legacyPlaintextToken.empty()) {
+        // 遇到旧明文配置：仅在 ID/URL 全部合法且能写入 DPAPI 时平滑迁移，否则安全拒绝，绝不回退明文使用
+        const bool idValid = ai_quota::isValidQuotaSourceId(id);
+        const auto legacyAction = ai_quota::decideLegacyPlaintextCredentialAction(
+            false, true, idValid, !dataDir.empty());
+        if (legacyAction.action == ai_quota::LegacyCredentialAction::MigrateToDpapi &&
+            writeDpapiCredential(dataDir, id, provider, site, legacyPlaintextToken)) {
+            cred = readDpapiCredential(dataDir, id, provider, site);
+        }
+        if (!cred) {
+            r.status = L"检测到不安全的明文凭据，已拒绝使用，请重新配置";
+            return r;
+        }
+    }
+
     const auto decision = ai_quota::decideExternalSample(provider, cred.has_value());
     if (decision.action != ai_quota::ExternalSampleAction::RunSampler || !cred) {
         r.status = decision.status;
         return r;
     }
 
-    auto bearer = L"Bearer " + cred->token;
+    WStringZeroGuard tokenZeroer{cred->token};
+    std::wstring bearer = L"Bearer " + cred->token;
+    WStringZeroGuard bearerZeroer{bearer};
+
     if (provider == L"deepseek") {
-        auto resp = httpRequest(L"https://api.deepseek.com/user/balance", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = httpRequestExternalSecure(L"https://api.deepseek.com/user/balance", L"GET", {{L"Authorization", bearer}}, "");
         if (!resp) { r.status = L"请求失败"; return r; }
         JsonObject doc{nullptr};
         if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -791,7 +1200,7 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"openrouter") {
-        auto resp = httpRequest(L"https://openrouter.ai/api/v1/credits", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = httpRequestExternalSecure(L"https://openrouter.ai/api/v1/credits", L"GET", {{L"Authorization", bearer}}, "");
         if (resp) {
             JsonObject doc{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -810,7 +1219,7 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"kimi-platform") {
-        auto resp = httpRequest(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "");
+        auto resp = httpRequestExternalSecure(L"https://api.moonshot.cn/v1/users/me/balance", L"GET", {{L"Authorization", bearer}}, "");
         if (resp) {
             JsonObject doc{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*resp), doc) && doc) {
@@ -826,11 +1235,8 @@ LocalReading sampleExternalProfile(const std::wstring& id, const std::wstring& p
     }
 
     if (provider == L"newapi" || provider == L"sub2api") {
-        std::wstring base = site;
-        while (!base.empty() && base.back() == L'/') base.pop_back();
-        if (base.ends_with(L"/v1")) base.resize(base.size() - 3);
-        auto sub = httpRequest(base + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "");
-        auto usg = httpRequest(base + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "");
+        auto sub = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/subscription", L"GET", {{L"Authorization", bearer}}, "");
+        auto usg = httpRequestExternalSecure(validatedRelayBase + L"/v1/dashboard/billing/usage", L"GET", {{L"Authorization", bearer}}, "");
         if (sub && usg) {
             JsonObject sd{nullptr}, ud{nullptr};
             if (JsonObject::TryParse(utf8ToWide(*sub), sd) && JsonObject::TryParse(utf8ToWide(*usg), ud)) {
@@ -891,11 +1297,24 @@ bool AiQuotaMonitor::validateProfile(const Object& profile, std::wstring* errorO
         if (errorOut) *errorOut = L"参数为空";
         return false;
     }
+    bool hasPlaintextCred = false;
+    for (const auto& kv : profile) {
+        if (ai_quota::isForbiddenPlaintextCredentialKey(std::wstring_view(kv.Key().c_str()))) {
+            const auto val = kv.Value();
+            if (val && val.ValueType() != JsonValueType::Null) {
+                if (val.ValueType() != JsonValueType::String || !val.GetString().empty()) {
+                    hasPlaintextCred = true;
+                    break;
+                }
+            }
+        }
+    }
     ai_quota::ProfileInput input{
         jsonStr(profile, L"id"),
         jsonStr(profile, L"provider"),
         jsonStr(profile, L"site"),
         jsonStr(profile, L"name"),
+        hasPlaintextCred,
     };
     const auto res = ai_quota::validateProfileInput(input);
     if (!res.ok && errorOut) {
@@ -965,7 +1384,24 @@ void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& prof
         for (const auto& item : profilesArr) {
             if (item.ValueType() != JsonValueType::Object) continue;
             auto o = item.GetObject();
-            job.profiles.emplace_back(jsonStr(o, L"id"), jsonStr(o, L"provider"), jsonStr(o, L"site"), jsonStr(o, L"name"));
+            std::wstring legacyTok;
+            for (const auto& kv : o) {
+                if (ai_quota::isForbiddenPlaintextCredentialKey(std::wstring_view(kv.Key().c_str())) &&
+                    kv.Value() && kv.Value().ValueType() == JsonValueType::String) {
+                    auto cand = std::wstring(kv.Value().GetString());
+                    if (!cand.empty()) {
+                        legacyTok = std::move(cand);
+                        break;
+                    }
+                }
+            }
+            job.profiles.push_back(ProfileJob{
+                jsonStr(o, L"id"),
+                jsonStr(o, L"provider"),
+                jsonStr(o, L"site"),
+                jsonStr(o, L"name"),
+                std::move(legacyTok),
+            });
         }
     }
 
@@ -1009,9 +1445,14 @@ void AiQuotaMonitor::workerLoop(std::stop_token stop) {
             if (job.claude && !stop.stop_requested()) fresh.push_back(convert(sampleClaude(nowSec)));
             if (job.antigravity && !stop.stop_requested()) fresh.push_back(convert(sampleAntigravity(nowSec)));
             if (job.cursor && !stop.stop_requested()) fresh.push_back(convert(sampleCursor(nowSec)));
-            for (const auto& [id, prov, site, name] : job.profiles) {
-                if (stop.stop_requested()) break;
-                fresh.push_back(convert(sampleExternalProfile(id, prov, site, name, job.dataDir, nowSec)));
+            for (auto& pj : job.profiles) {
+                if (stop.stop_requested()) {
+                    secureZeroWString(pj.legacyPlaintextToken);
+                    continue;
+                }
+                fresh.push_back(convert(sampleExternalProfile(
+                    pj.id, pj.provider, pj.site, pj.name, pj.legacyPlaintextToken, job.dataDir, nowSec)));
+                secureZeroWString(pj.legacyPlaintextToken);
             }
         }
         {
@@ -1105,7 +1546,22 @@ AiQuotaMonitor::Object AiQuotaMonitor::snapshot(const Object& settingsObj, const
     out.SetNamedValue(L"nativeSources", JsonValue::CreateBooleanValue(true));
     if (!cachedCatalog) cachedCatalog = catalog();
     out.SetNamedValue(L"catalog", cachedCatalog);
-    out.SetNamedValue(L"profiles", profilesArr ? profilesArr : Array{});
+    // 剥离任何残留明文凭据字段，严禁通过 IPC 快照回传明文密钥
+    Array safeProfiles;
+    if (profilesArr) {
+        for (const auto& item : profilesArr) {
+            if (item.ValueType() != JsonValueType::Object) continue;
+            Object sanitized;
+            for (const auto& kv : item.GetObject()) {
+                if (ai_quota::isForbiddenPlaintextCredentialKey(std::wstring_view(kv.Key().c_str()))) {
+                    continue;
+                }
+                sanitized.SetNamedValue(kv.Key(), kv.Value());
+            }
+            safeProfiles.Append(sanitized);
+        }
+    }
+    out.SetNamedValue(L"profiles", safeProfiles);
     return out;
 }
 

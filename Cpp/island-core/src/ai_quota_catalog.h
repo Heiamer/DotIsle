@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ai_relay_security.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -100,6 +102,7 @@ struct ProfileInput {
     std::wstring provider;
     std::wstring site;
     std::wstring name;
+    bool hasPlaintextCredentialField = false;
 };
 
 struct ValidationResult {
@@ -126,13 +129,16 @@ inline ValidationResult validateProfileInput(const ProfileInput& profile) {
     if (!info->samplerImplemented) {
         return {false, L"该来源暂未完成原生转译，暂不支持添加"};
     }
+    if (profile.hasPlaintextCredentialField) {
+        return {false, L"禁止明文传递或保存凭据，请使用 Windows DPAPI 安全存储"};
+    }
     if (profile.name.size() > 50) {
         return {false, L"来源名称过长"};
     }
     if (std::wstring_view(info->mode) == L"relay") {
-        if (profile.site.empty() ||
-            (!profile.site.starts_with(L"https://") && !profile.site.starts_with(L"http://"))) {
-            return {false, L"中转站地址必须以 http:// 或 https:// 开头"};
+        const auto urlRes = validateRelayUrl(profile.site);
+        if (!urlRes.ok) {
+            return {false, urlRes.error};
         }
     }
     return {true, L""};
