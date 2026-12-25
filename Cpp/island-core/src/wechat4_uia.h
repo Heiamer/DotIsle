@@ -58,44 +58,90 @@ public:
         if (pid == 0) return false;
         if (treeOpen()) return true;
 
-        std::lock_guard<std::mutex> lock(mu_);
+        uint64_t myEpoch = 0;
         const ULONGLONG now = GetTickCount64();
-        if (lastFailedPid_ == pid && now - lastFailedTick_ < 30000) {
+        {
+            std::lock_guard<std::mutex> lock(stateMu_);
+            if (inProgress_) {
+                return false;
+            }
+            if (lastFailedPid_ == pid && now - lastFailedTick_ < 30000) {
+                return false;
+            }
+            inProgress_ = true;
+            myEpoch = waitCtrl_.beginWait();
+        }
+        struct InProgressGuard {
+            std::mutex& mu;
+            bool& flag;
+            ~InProgressGuard() {
+                std::lock_guard<std::mutex> lk(mu);
+                flag = false;
+            }
+        } guard{stateMu_, inProgress_};
+
+        if (waitCtrl_.isCancelled(myEpoch)) {
             return false;
         }
 
         uintptr_t base = 0;
         std::wstring dllPath;
         if (!findWeixinModule(pid, base, dllPath)) {
-            lastFailedPid_ = pid;
-            lastFailedTick_ = now;
+            if (!waitCtrl_.isCancelled(myEpoch)) {
+                std::lock_guard<std::mutex> lock(stateMu_);
+                lastFailedPid_ = pid;
+                lastFailedTick_ = now;
+            }
             return false;
         }
 
         auto sites = scanSitesCached(dllPath);
         if (sites.empty()) {
-            lastFailedPid_ = pid;
-            lastFailedTick_ = now;
+            if (!waitCtrl_.isCancelled(myEpoch)) {
+                std::lock_guard<std::mutex> lock(stateMu_);
+                lastFailedPid_ = pid;
+                lastFailedTick_ = now;
+            }
+            return false;
+        }
+
+        if (waitCtrl_.isCancelled(myEpoch)) {
             return false;
         }
 
         HANDLE proc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, FALSE, pid);
         if (!proc) {
-            lastFailedPid_ = pid;
-            lastFailedTick_ = now;
+            if (!waitCtrl_.isCancelled(myEpoch)) {
+                std::lock_guard<std::mutex> lock(stateMu_);
+                lastFailedPid_ = pid;
+                lastFailedTick_ = now;
+            }
             return false;
         }
 
         bool opened = false;
+        bool cancelled = false;
         for (const auto& site : sites) {
+            if (waitCtrl_.isCancelled(myEpoch)) {
+                cancelled = true;
+                break;
+            }
             if (!verifyCodeShape(proc, base, site)) continue;
             uint8_t cur = 0;
             if (!readByte(proc, base + site.flagRva, cur) || cur != 0) continue;
             if (!writeByte(proc, base + site.flagRva, 1)) continue;
 
-            const ULONGLONG waitStart = GetTickCount64();
-            while (GetTickCount64() - waitStart < 2500) {
-                if (treeOpen()) {
+            const bool becameOpen = waitCtrl_.waitUntil(
+                myEpoch,
+                std::chrono::milliseconds(2500),
+                std::chrono::milliseconds(120),
+                [&]() { return treeOpen(); });
+
+            if (becameOpen) {
+                std::lock_guard<std::mutex> lock(stateMu_);
+                if (waitCtrl_.isCancelled(myEpoch)) {
+                    cancelled = true;
+                } else {
                     written_.erase(
                         std::remove_if(written_.begin(), written_.end(),
                                        [pid](const WrittenSite& w) { return w.pid == pid; }),
@@ -103,26 +149,41 @@ public:
                     written_.push_back(WrittenSite{pid, dllPath, site.checkRva, site.flagRva});
                     lastFailedPid_ = 0;
                     opened = true;
-                    break;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            } else if (waitCtrl_.isCancelled(myEpoch)) {
+                cancelled = true;
             }
-            if (opened) break;
+
+            if (opened) {
+                break;
+            }
             writeByte(proc, base + site.flagRva, 0);
+            if (cancelled) {
+                break;
+            }
         }
 
         CloseHandle(proc);
-        if (!opened) {
+        if (!opened && !cancelled) {
+            std::lock_guard<std::mutex> lock(stateMu_);
             lastFailedPid_ = pid;
             lastFailedTick_ = now;
         }
         return opened;
     }
 
+    void cancelPending() noexcept {
+        waitCtrl_.cancel();
+    }
+
     void restore() {
-        std::lock_guard<std::mutex> lock(mu_);
-        auto items = std::move(written_);
-        written_.clear();
+        waitCtrl_.cancel();
+        std::vector<WrittenSite> items;
+        {
+            std::lock_guard<std::mutex> lock(stateMu_);
+            items = std::move(written_);
+            written_.clear();
+        }
         for (const auto& item : items) {
             uintptr_t base = 0;
             std::wstring path;
@@ -170,7 +231,9 @@ private:
     static constexpr size_t kBlock = 1u << 20;
     static constexpr size_t kOverlap = 32;
 
-    std::mutex mu_;
+    GateWaitController waitCtrl_;
+    std::mutex stateMu_;
+    bool inProgress_ = false;
     std::vector<WrittenSite> written_;
     std::wstring cachedPath_;
     uint64_t cachedLen_ = 0;
@@ -233,12 +296,18 @@ private:
         WIN32_FILE_ATTRIBUTE_DATA fad{};
         if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return {};
         uint64_t len = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
-        if (path == cachedPath_ && len == cachedLen_) return cachedSites_;
+        {
+            std::lock_guard<std::mutex> lock(stateMu_);
+            if (path == cachedPath_ && len == cachedLen_) return cachedSites_;
+        }
 
         auto sites = scanPeFile(path, len);
-        cachedPath_ = path;
-        cachedLen_ = len;
-        cachedSites_ = sites;
+        {
+            std::lock_guard<std::mutex> lock(stateMu_);
+            cachedPath_ = path;
+            cachedLen_ = len;
+            cachedSites_ = sites;
+        }
         return sites;
     }
 
@@ -399,28 +468,48 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
         }
     }
 
-    auto isTreeOpen = [&]() -> bool {
-        IUIAutomationElement* root = nullptr;
-        if (FAILED(automation->ElementFromHandle(hwnd, &root)) || !root) return false;
+    IUIAutomationCacheRequest* rootCache = nullptr;
+    if (SUCCEEDED(automation->CreateCacheRequest(&rootCache)) && rootCache) {
+        rootCache->AddProperty(UIA_ClassNamePropertyId);
+    }
+
+    IUIAutomationElement* root = nullptr;
+    auto probeRootTreeOpen = [&](IUIAutomationElement** outRoot) -> bool {
+        IUIAutomationElement* candidate = nullptr;
+        HRESULT hr = rootCache
+                         ? automation->ElementFromHandleBuildCache(hwnd, rootCache, &candidate)
+                         : automation->ElementFromHandle(hwnd, &candidate);
+        if (FAILED(hr) || !candidate) return false;
         BSTR cls = nullptr;
         bool open = false;
-        if (SUCCEEDED(root->get_CurrentClassName(&cls)) && cls) {
+        HRESULT clsHr = rootCache ? candidate->get_CachedClassName(&cls) : candidate->get_CurrentClassName(&cls);
+        if (SUCCEEDED(clsHr) && cls) {
             open = wcsncmp(cls, L"mmui::", 6) == 0;
             SysFreeString(cls);
         }
-        root->Release();
+        if (open && outRoot) {
+            if (*outRoot) (*outRoot)->Release();
+            *outRoot = candidate;
+            return true;
+        }
+        candidate->Release();
         return open;
     };
 
     // 2. 若控件树未打开，按微信 4.x 无障碍门控安全开启（停止/退出自动恢复 0）
-    if (!isTreeOpen()) {
-        if (!AccessibilityGate::instance().ensureOpen(pid, isTreeOpen)) {
+    if (!probeRootTreeOpen(&root)) {
+        if (!AccessibilityGate::instance().ensureOpen(pid, [&]() { return probeRootTreeOpen(&root); })) {
+            if (root) root->Release();
+            if (rootCache) rootCache->Release();
             return snap;
         }
     }
+    if (rootCache) {
+        rootCache->Release();
+        rootCache = nullptr;
+    }
 
-    IUIAutomationElement* root = nullptr;
-    if (FAILED(automation->ElementFromHandle(hwnd, &root)) || !root) {
+    if (!root && (FAILED(automation->ElementFromHandle(hwnd, &root)) || !root)) {
         return snap;
     }
 
@@ -433,15 +522,21 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
     IUIAutomationCondition* listCond = nullptr;
     IUIAutomationCondition* itemCond = nullptr;
     IUIAutomationCondition* trueCond = nullptr;
+    IUIAutomationCacheRequest* listCache = nullptr;
     IUIAutomationCacheRequest* cache = nullptr;
     IUIAutomationCacheRequest* childCache = nullptr;
 
     if (SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vList, &listCond)) &&
         SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, vItem, &itemCond)) &&
         SUCCEEDED(automation->CreateTrueCondition(&trueCond)) &&
+        SUCCEEDED(automation->CreateCacheRequest(&listCache)) &&
         SUCCEEDED(automation->CreateCacheRequest(&cache)) &&
         SUCCEEDED(automation->CreateCacheRequest(&childCache)) &&
-        listCond && itemCond && trueCond && cache && childCache) {
+        listCond && itemCond && trueCond && listCache && cache && childCache) {
+        listCache->AddProperty(UIA_AutomationIdPropertyId);
+        listCache->AddProperty(UIA_ClassNamePropertyId);
+        listCache->AddProperty(UIA_NamePropertyId);
+
         cache->AddProperty(UIA_NamePropertyId);
         cache->AddProperty(UIA_AutomationIdPropertyId);
         cache->AddProperty(UIA_ClassNamePropertyId);
@@ -455,7 +550,7 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
         childCache->AddProperty(UIA_ClassNamePropertyId);
 
         IUIAutomationElementArray* lists = nullptr;
-        if (SUCCEEDED(root->FindAll(TreeScope_Descendants, listCond, &lists)) && lists) {
+        if (SUCCEEDED(root->FindAllBuildCache(TreeScope_Descendants, listCond, listCache, &lists)) && lists) {
             int listCount = 0;
             lists->get_Length(&listCount);
             const int maxLists = std::min(listCount, 12);
@@ -464,9 +559,9 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
                 if (FAILED(lists->GetElement(li, &listEl)) || !listEl) continue;
 
                 BSTR bAid = nullptr, bCls = nullptr, bName = nullptr;
-                listEl->get_CurrentAutomationId(&bAid);
-                listEl->get_CurrentClassName(&bCls);
-                listEl->get_CurrentName(&bName);
+                listEl->get_CachedAutomationId(&bAid);
+                listEl->get_CachedClassName(&bCls);
+                listEl->get_CachedName(&bName);
                 std::wstring aid = bAid ? bAid : L"";
                 std::wstring cls = bCls ? bCls : L"";
                 std::wstring lname = bName ? bName : L"";
@@ -574,6 +669,7 @@ inline WeChatSessionSnapshot captureWeChat4SessionSnapshot(IUIAutomation* automa
 
     if (childCache) childCache->Release();
     if (cache) cache->Release();
+    if (listCache) listCache->Release();
     if (trueCond) trueCond->Release();
     if (itemCond) itemCond->Release();
     if (listCond) listCond->Release();

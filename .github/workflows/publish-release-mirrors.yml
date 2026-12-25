@@ -40,9 +40,13 @@ jobs:
           python-version: "3.12"
 
       - name: Resolve release version
+        env:
+          RELEASE_INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $version='${{ inputs.version }}'
-          if($version -notmatch '^\d+\.\d+\.\d+(-rc[1-9]\d*)?$'){throw "Invalid version $version"}
+          $version = $env:RELEASE_INPUT_VERSION
+          if ($version -cnotmatch '\A\d+\.\d+\.\d+(-rc[1-9]\d*)?\z') {
+            throw "Invalid release input version: $version"
+          }
           "VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Download the mirror asset pair from the draft release
@@ -57,9 +61,17 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          RELEASE_CHANNELS: ${{ inputs.channels }}
+          REPLACE_EXISTING: ${{ inputs.replace }}
         run: |
-          $extra=@('--channels', '${{ inputs.channels }}')
-          if('${{ inputs.replace }}' -eq 'true'){$extra += '--replace'}
+          if ($env:RELEASE_CHANNELS -cnotmatch '\A(gitee|gitcode)(,(gitee|gitcode))*\z') {
+            throw "Invalid release channels: $env:RELEASE_CHANNELS"
+          }
+          if ($env:REPLACE_EXISTING -cnotmatch '\A(|true|false)\z') {
+            throw "Invalid replace value: $env:REPLACE_EXISTING"
+          }
+          $extra = @('--channels', $env:RELEASE_CHANNELS)
+          if ($env:REPLACE_EXISTING -eq 'true') { $extra += '--replace' }
           python build/publish_release_channels.py --version $env:VERSION --assets-dir assets --notes-file "assets/DotIsle-$env:VERSION-Notes.md" @extra
           if($LASTEXITCODE -ne 0){throw 'Mirror publish failed'}
 
