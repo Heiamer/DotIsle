@@ -233,7 +233,7 @@ private:
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
             1, 0, 65536, 0, nullptr));
         if (!outR || outR.get() == INVALID_HANDLE_VALUE) {
-            outR.release();
+            outR.reset();
             return false;
         }
         OVERLAPPED connectOv{};
@@ -256,7 +256,7 @@ private:
             FILE_ATTRIBUTE_NORMAL,
             nullptr));
         if (!outW || outW.get() == INVALID_HANDLE_VALUE) {
-            outW.release();
+            outW.reset();
             if (connectPending) {
                 CancelIoEx(outR.get(), &connectOv);
                 DWORD dummy = 0;
