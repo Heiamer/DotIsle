@@ -1,0 +1,411 @@
+#include "render_lifecycle.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace rl = island::render_lifecycle;
+
+namespace {
+
+int g_passed = 0;
+
+void check(bool cond, const char* expr, int line) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL at line %d: %s\n", line, expr);
+        std::fflush(stderr);
+        std::abort();
+    }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+
+void testHresultClassificationAndDeviceRemovedReason() {
+    CHECK(rl::classifyRenderHresult(rl::kHrOk) == rl::RenderErrorKind::None);
+    CHECK(rl::classifyRenderHresult(rl::kHrDxgiWasStillDrawing) == rl::RenderErrorKind::TransientBusy);
+    CHECK(!rl::shouldDropRetainedDevice(rl::kHrDxgiWasStillDrawing));
+
+    // Real device-lost HRESULTs
+    const int32_t lostCodes[] = {
+        rl::kHrDxgiDeviceRemoved,
+        rl::kHrDxgiDeviceReset,
+        rl::kHrDxgiDeviceHung,
+        rl::kHrDxgiDriverInternalError,
+        rl::kHrDxgiSessionDisconnected,
+        rl::kHrD2dRecreateTarget,
+    };
+    for (int32_t code : lostCodes) {
+        CHECK(rl::isDeviceLostHresult(code));
+        CHECK(rl::classifyRenderHresult(code) == rl::RenderErrorKind::DeviceLost);
+        CHECK(rl::shouldDropRetainedDevice(code));
+    }
+
+    // S_OK or WAS_STILL_DRAWING paired with a real GetDeviceRemovedReason() failure must be treated as DeviceLost
+    CHECK(rl::classifyRenderHresult(rl::kHrOk, rl::kHrDxgiDeviceRemoved) == rl::RenderErrorKind::DeviceLost);
+    CHECK(rl::classifyRenderHresult(rl::kHrDxgiWasStillDrawing, rl::kHrDxgiDeviceHung) == rl::RenderErrorKind::DeviceLost);
+    CHECK(rl::shouldDropRetainedDevice(rl::kHrOk, rl::kHrDxgiDeviceReset));
+
+    // Duplicate target errors
+    CHECK(rl::classifyRenderHresult(rl::kHrDcompWindowAlreadyComposed) == rl::RenderErrorKind::DuplicateTarget);
+    CHECK(rl::classifyRenderHresult(rl::kHrAccessDenied) == rl::RenderErrorKind::DuplicateTarget);
+    CHECK(!rl::shouldDropRetainedDevice(rl::kHrDcompWindowAlreadyComposed));
+
+    // Fatal / unknown
+    CHECK(rl::classifyRenderHresult(rl::kHrFail) == rl::RenderErrorKind::FatalOrUnknown);
+    CHECK(rl::shouldDropRetainedDevice(rl::kHrFail));
+    ++g_passed;
+}
+
+void testWarpFallbackFullChain() {
+    // 1. Hardware succeeds -> WARP and cleanup never invoked
+    {
+        int hwCalls = 0, cleanupCalls = 0, warpCalls = 0;
+        const auto res = rl::initDeviceWithWarpFallback(
+            false,
+            [&]() { ++hwCalls; return rl::kHrOk; },
+            [&]() { ++cleanupCalls; },
+            [&]() { ++warpCalls; return rl::kHrOk; });
+        CHECK(res.succeeded);
+        CHECK(!res.usingWarp);
+        CHECK(res.finalHr() == rl::kHrOk);
+        CHECK(hwCalls == 1 && cleanupCalls == 0 && warpCalls == 0);
+    }
+
+    // 2. Hardware D3D11CreateDevice succeeds, DCompositionCreateDevice fails -> cleanup + WARP succeeds
+    {
+        int cleanupCalls = 0, warpCalls = 0;
+        const auto res = rl::initDeviceWithWarpFallback(
+            false,
+            [&]() { return rl::kHrDxgiUnsupported; },
+            [&]() { ++cleanupCalls; },
+            [&]() { ++warpCalls; return rl::kHrOk; });
+        CHECK(res.succeeded);
+        CHECK(res.usingWarp);
+        CHECK(res.hardwareHr == rl::kHrDxgiUnsupported);
+        CHECK(res.warpHr == rl::kHrOk);
+        CHECK(cleanupCalls == 1 && warpCalls == 1);
+    }
+
+    // 3. forceWarp skips hardware entirely
+    {
+        int hwCalls = 0, cleanupCalls = 0, warpCalls = 0;
+        const auto res = rl::initDeviceWithWarpFallback(
+            true,
+            [&]() { ++hwCalls; return rl::kHrOk; },
+            [&]() { ++cleanupCalls; },
+            [&]() { ++warpCalls; return rl::kHrOk; });
+        CHECK(res.succeeded);
+        CHECK(res.usingWarp);
+        CHECK(hwCalls == 0 && cleanupCalls == 0 && warpCalls == 1);
+    }
+
+    // 4. Both hardware and WARP fail -> must report failure, no fake success
+    {
+        int cleanupCalls = 0;
+        const auto res = rl::initDeviceWithWarpFallback(
+            false,
+            [&]() { return rl::kHrDxgiDeviceRemoved; },
+            [&]() { ++cleanupCalls; },
+            [&]() { return rl::kHrFail; });
+        CHECK(!res.succeeded);
+        CHECK(res.usingWarp);
+        CHECK(res.hardwareHr == rl::kHrDxgiDeviceRemoved);
+        CHECK(res.warpHr == rl::kHrFail);
+        CHECK(res.finalHr() == rl::kHrFail);
+        CHECK(cleanupCalls == 1);
+    }
+    ++g_passed;
+}
+
+void testCompositionTeardownOrderAndPartialInitRollback() {
+    // 1. Exact teardown order: Root(nullptr) -> Target.Close() -> release visuals -> Compositor.Close() -> Classic DComp
+    {
+        std::vector<std::string> steps;
+        rl::runCompositionTeardown(
+            [&]() { steps.push_back("detach_root"); },
+            [&]() { steps.push_back("close_target"); },
+            [&]() { steps.push_back("release_visuals"); },
+            [&]() { steps.push_back("close_compositor"); },
+            [&]() { steps.push_back("teardown_classic"); });
+        CHECK(steps.size() == 5);
+        CHECK(steps[0] == "detach_root");
+        CHECK(steps[1] == "close_target");
+        CHECK(steps[2] == "release_visuals");
+        CHECK(steps[3] == "close_compositor");
+        CHECK(steps[4] == "teardown_classic");
+    }
+
+    // 2. Partial WUC init rollback: CreateDesktopWindowTarget succeeded, surface creation failed ->
+    //    must Close() target and compositor so classic CreateTargetForHwnd does NOT hit duplicate target.
+    {
+        bool hwndTargetBound = true;
+        bool compositorOpen = true;
+        rl::runCompositionTeardown(
+            [&]() { /* detach root */ },
+            [&]() { hwndTargetBound = false; }, // wucTarget.Close() unbinds HWND
+            [&]() {},
+            [&]() { compositorOpen = false; },  // wucCompositor.Close()
+            [&]() {});
+        CHECK(!hwndTargetBound);
+        CHECK(!compositorOpen);
+    }
+
+    // 3. Exception isolation: throwing in earlier teardown step must NOT skip Close() of remaining objects
+    {
+        bool targetClosed = false;
+        bool visualsReleased = false;
+        bool compositorClosed = false;
+        bool classicTornDown = false;
+        rl::runCompositionTeardown(
+            [&]() { throw std::runtime_error("root detach failed"); },
+            [&]() { targetClosed = true; throw std::runtime_error("close threw"); },
+            [&]() { visualsReleased = true; },
+            [&]() { compositorClosed = true; },
+            [&]() { classicTornDown = true; });
+        CHECK(targetClosed);
+        CHECK(visualsReleased);
+        CHECK(compositorClosed);
+        CHECK(classicTornDown);
+    }
+    ++g_passed;
+}
+
+void testRenderRecoveryBoundedExponentialBackoff() {
+    // Main host schedule: 50, 100, 200, 400, 800, 1600, 3000
+    rl::RenderRecoveryState mainState;
+    CHECK(mainState.canAttempt(1000));
+    CHECK(!mainState.inBackoff(1000));
+
+    const uint64_t expectedMain[] = {50, 100, 200, 400, 800, 1600, 3000, 3000, 3000};
+    uint64_t now = 10000;
+    for (std::size_t i = 0; i < sizeof(expectedMain) / sizeof(expectedMain[0]); ++i) {
+        const uint64_t retryAt = mainState.recordFailure(now, rl::kHrDxgiDeviceRemoved, rl::kHrDxgiDeviceHung);
+        CHECK(mainState.lastDelayMs() == expectedMain[i]);
+        CHECK(retryAt == now + expectedMain[i]);
+        CHECK(mainState.consecutiveFailures() == static_cast<uint32_t>(i + 1));
+        CHECK(mainState.lastError() == rl::kHrDxgiDeviceRemoved);
+        CHECK(mainState.lastRemovedReason() == rl::kHrDxgiDeviceHung);
+        CHECK(mainState.lastErrorKind() == rl::RenderErrorKind::DeviceLost);
+        // Zero-delay tight spin must be impossible immediately after failure
+        CHECK(!mainState.canAttempt(now));
+        CHECK(mainState.inBackoff(now));
+        CHECK(!mainState.canAttempt(retryAt - 1));
+        CHECK(mainState.canAttempt(retryAt));
+        CHECK(!mainState.inBackoff(retryAt));
+        now = retryAt;
+    }
+
+    // Success clears backoff and failure counter completely
+    mainState.recordSuccess();
+    CHECK(mainState.consecutiveFailures() == 0);
+    CHECK(mainState.canAttempt(now));
+    CHECK(!mainState.inBackoff(now));
+    CHECK(mainState.lastError() == rl::kHrOk);
+
+    // Secondary host schedule: 100, 200, 400, 800, 1600, 3000, 3000
+    rl::RenderRecoveryState secState(rl::RenderRecoveryState::kDefaultSecondaryBackoffMs);
+    CHECK(secState.recordFailure(500, rl::kHrD2dRecreateTarget) == 600);
+    CHECK(secState.lastDelayMs() == 100);
+    CHECK(secState.recordFailure(600, rl::kHrD2dRecreateTarget) == 800);
+    CHECK(secState.lastDelayMs() == 200);
+    secState.reset();
+    CHECK(secState.canAttempt(601));
+    CHECK(secState.consecutiveFailures() == 0);
+
+    // Overflow safety near UINT64_MAX
+    const uint64_t nearMax = UINT64_MAX - 10;
+    CHECK(secState.recordFailure(nearMax, rl::kHrFail) == UINT64_MAX);
+    ++g_passed;
+}
+
+void testSystemLifecycleEventsPowerSessionRdpDrag() {
+    // Power suspend / resume
+    {
+        const auto susp = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::PowerSuspend);
+        CHECK(susp.suspendRenderer && !susp.resetRenderer);
+
+        const auto autoRes = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::PowerResumeAutomatic);
+        CHECK(autoRes.resetRenderer && autoRes.invalidateTopology && autoRes.forceReposition);
+        CHECK(autoRes.markDirty && autoRes.resetBackoff && autoRes.sendDevicesReset && autoRes.sendDisplays);
+
+        const auto userRes = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::PowerResumeSuspend);
+        CHECK(userRes.resetRenderer && userRes.invalidateTopology && userRes.resetBackoff && !userRes.sendDevicesReset);
+    }
+
+    // Session lock / unlock & RDP connect / disconnect
+    {
+        const auto lock = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::SessionLock);
+        CHECK(lock.setLocked.has_value() && *lock.setLocked);
+        CHECK(lock.suspendRenderer && !lock.resetRenderer);
+
+        const auto unlock = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::SessionUnlock);
+        CHECK(unlock.setLocked.has_value() && !*unlock.setLocked);
+        CHECK(unlock.resetRenderer && unlock.invalidateTopology && unlock.forceReposition && unlock.resetBackoff);
+
+        const auto rdpIn = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::SessionRemoteConnect);
+        CHECK(rdpIn.resetRenderer && rdpIn.invalidateTopology && rdpIn.forceReposition && rdpIn.resetBackoff && rdpIn.sendDisplays);
+
+        const auto consoleIn = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::SessionConsoleConnect);
+        CHECK(consoleIn.resetRenderer && consoleIn.invalidateTopology && consoleIn.resetBackoff);
+
+        const auto rdpOut = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::SessionRemoteDisconnect);
+        CHECK(rdpOut.suspendRenderer && rdpOut.invalidateTopology && !rdpOut.resetRenderer);
+    }
+
+    // Display / DPI / Drag end
+    {
+        const auto disp = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::DisplayChange);
+        CHECK(disp.resetRenderer && disp.invalidateTopology && disp.forceReposition && disp.sendDisplays);
+
+        const auto dpiDragging = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::DpiChange, true, true);
+        CHECK(dpiDragging.resetRenderer && !dpiDragging.forceReposition && dpiDragging.invalidateTopology);
+
+        const auto dragSameDpi = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::DragEnded, false, false);
+        CHECK(!dragSameDpi.resetRenderer && !dragSameDpi.markDirty);
+
+        const auto dragNewDpi = rl::evaluateSystemLifecycleEvent(rl::SystemLifecycleEvent::DragEnded, true, false);
+        CHECK(dragNewDpi.resetRenderer && dragNewDpi.markDirty && dragNewDpi.resetBackoff);
+    }
+    ++g_passed;
+}
+
+void testTopologyCacheHotplugImmediateCleanup() {
+    rl::TopologyCacheState cache;
+    // Initial state must refresh immediately
+    CHECK(cache.shouldRefreshMonitors(1000, false, true));
+    cache.markMonitorsRefreshed(1000);
+    cache.markProbesRefreshed(1000);
+
+    // Within 2500ms steady state: throttled (no per-frame EnumDisplayDevicesW)
+    CHECK(!cache.shouldRefreshMonitors(1100, false, false));
+    CHECK(!cache.shouldRefreshMonitors(3499, false, false));
+    CHECK(cache.shouldRefreshMonitors(3500, false, false));
+
+    // Hot-unplug occurs at t=1120ms -> invalidate() triggers IMMEDIATE refresh (zero 2.5s stale lag)
+    cache.invalidate();
+    CHECK(cache.shouldRefreshMonitors(1120, false, false));
+    CHECK(cache.shouldRefreshProbes(1120, false));
+    cache.markMonitorsRefreshed(1120);
+    CHECK(!cache.isDirty());
+
+    // Pending force reset is preserved and consumed cleanly
+    cache.requestForceReset();
+    CHECK(cache.hasPendingForceReset());
+    CHECK(cache.consumeForceReset(false));
+    CHECK(!cache.hasPendingForceReset());
+    CHECK(!cache.consumeForceReset(false));
+    CHECK(cache.consumeForceReset(true));
+
+    // Stale monitor ID diff
+    const std::set<std::wstring> existing{L"MON-1", L"MON-2", L"MON-3"};
+    const std::set<std::wstring> active{L"MON-1"};
+    const auto stale = rl::computeStaleMonitorIds(existing, active);
+    CHECK(stale.size() == 2);
+    CHECK(stale[0] == L"MON-2" && stale[1] == L"MON-3");
+    ++g_passed;
+}
+
+void testHostPresentationGatePreventsBlankFlash() {
+    rl::HostPresentationGate gate;
+    gate.onWindowCreated();
+    CHECK(!gate.firstFramePresented());
+    CHECK(!gate.isVisible());
+    CHECK(!gate.shouldShowDuringSync());
+
+    // First frame presented -> must request SW_SHOWNOACTIVATE exactly once
+    CHECK(gate.onFramePresented());
+    CHECK(gate.firstFramePresented());
+    CHECK(gate.isVisible());
+    CHECK(gate.shouldShowDuringSync());
+
+    // Subsequent frames do not re-trigger show transition
+    CHECK(!gate.onFramePresented());
+    CHECK(gate.shouldShowDuringSync());
+
+    // Renderer reset (e.g. DPI change) blocks SWP_SHOWWINDOW during sync until redrawn
+    gate.onRendererReset();
+    CHECK(!gate.firstFramePresented());
+    CHECK(!gate.shouldShowDuringSync());
+    CHECK(!gate.onFramePresented()); // window was already visible
+    CHECK(gate.shouldShowDuringSync());
+
+    // Full clear (error or pause) hides window; next create/draw must wait for first frame again
+    gate.onCleared();
+    CHECK(!gate.firstFramePresented());
+    CHECK(!gate.isVisible());
+    CHECK(!gate.shouldShowDuringSync());
+    CHECK(gate.onFramePresented());
+    CHECK(gate.isVisible());
+    ++g_passed;
+}
+
+void testRuntimeDpiChangeAndInputRegionScaling() {
+    // Sanitize boundary DPI values
+    CHECK(rl::sanitizeDpi(0) == 96u);
+    CHECK(rl::sanitizeDpi(12) == 48u);
+    CHECK(rl::sanitizeDpi(96) == 96u);
+    CHECK(rl::sanitizeDpi(144) == 144u);
+    CHECK(rl::sanitizeDpi(192) == 192u);
+    CHECK(rl::sanitizeDpi(960) == 480u);
+
+    // Same DPI -> no rebuild
+    const auto same = rl::evaluateRuntimeDpiChange(144, 144);
+    CHECK(same.dpi == 144u && !same.changed && !same.rebuildRenderer && !same.invalidateRegionCache);
+
+    // 100% -> 150% -> 200% -> 100% transitions
+    const auto to150 = rl::evaluateRuntimeDpiChange(96, 144);
+    CHECK(to150.dpi == 144u && to150.changed && to150.rebuildRenderer && to150.invalidateRegionCache);
+    const auto to200 = rl::evaluateRuntimeDpiChange(to150.dpi, 192);
+    CHECK(to200.dpi == 192u && to200.changed && to200.rebuildRenderer);
+    const auto back100 = rl::evaluateRuntimeDpiChange(to200.dpi, 96);
+    CHECK(back100.dpi == 96u && back100.changed && back100.rebuildRenderer);
+
+    // Hit-test physical -> DIP round-trip consistency across DPIs
+    CHECK(std::abs(rl::physicalToDip(100, 96) - 100.f) < 0.01f);
+    CHECK(std::abs(rl::physicalToDip(150, 144) - 100.f) < 0.01f);
+    CHECK(std::abs(rl::physicalToDip(200, 192) - 100.f) < 0.01f);
+
+    // Taskbar bottom-dock & top-dock input region scaling
+    const rl::DipRect tbCap{200.f, 212.f, 320.f, 40.f};
+    const auto tb96 = rl::computeTaskbarCapsuleRegionPx(tbCap, false, 260.f, 96);
+    const auto tb144 = rl::computeTaskbarCapsuleRegionPx(tbCap, false, 260.f, 144);
+    const auto tb192 = rl::computeTaskbarCapsuleRegionPx(tbCap, false, 260.f, 192);
+    CHECK(tb96.left == 198 && tb96.right == 522 && tb96.bottom == 260);
+    CHECK(tb144.left == 298 && tb144.right == 782 && tb144.bottom == 390);
+    CHECK(tb192.left == 398 && tb192.right == 1042 && tb192.bottom == 520);
+
+    const auto tbTop144 = rl::computeTaskbarCapsuleRegionPx({200.f, 4.f, 320.f, 40.f}, true, 260.f, 144);
+    CHECK(tbTop144.top == 0);
+    CHECK(tbTop144.bottom == 68); // ceil(44 * 1.5) + 2
+
+    const auto tbCard144 = rl::computeTaskbarCardRegionPx({158.f, 32.f, 404.f, 168.f}, 144);
+    CHECK(tbCard144.left == 235 && tbCard144.top == 46 && tbCard144.right == 845 && tbCard144.bottom == 302);
+
+    // SideDock input region scaling & clamping at left=0
+    const rl::DipRect sdBox{0.f, 100.f, 36.f, 168.f};
+    const auto sd96 = rl::computeSideDockRegionPx(sdBox, 96);
+    const auto sd144 = rl::computeSideDockRegionPx(sdBox, 144);
+    CHECK(sd96.left == 0 && sd96.top == 86 && sd96.right == 50 && sd96.bottom == 282 && sd96.cornerDiameter == 0);
+    CHECK(sd144.left == 0 && sd144.top == 129 && sd144.right == 75 && sd144.bottom == 423 && sd144.cornerDiameter == 0);
+    ++g_passed;
+}
+
+} // namespace
+
+int main() {
+    testHresultClassificationAndDeviceRemovedReason();
+    testWarpFallbackFullChain();
+    testCompositionTeardownOrderAndPartialInitRollback();
+    testRenderRecoveryBoundedExponentialBackoff();
+    testSystemLifecycleEventsPowerSessionRdpDrag();
+    testTopologyCacheHotplugImmediateCleanup();
+    testHostPresentationGatePreventsBlankFlash();
+    testRuntimeDpiChangeAndInputRegionScaling();
+    std::printf("render_lifecycle_test: %d/%d groups PASSED\n", g_passed, g_passed);
+    return 0;
+}
