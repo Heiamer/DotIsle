@@ -1,6 +1,7 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
 #include "updater_http.h"
+#include "updater_manifest_parse.h"
 #include "updater_security.h"
 #include <bcrypt.h>
 #include <roapi.h>
@@ -63,25 +64,9 @@ bool isNewerVersion(const std::wstring& remote, const std::wstring& local) {
 }
 
 std::wstring extractShaForAsset(const std::string& manifest, const std::wstring& assetName) {
-    std::string target = winrt::to_string(assetName);
-    std::istringstream iss(manifest);
-    std::string line;
-    while (std::getline(iss, line)) {
-        if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
-            static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
-            line.erase(0, 3);
-        }
-        std::istringstream ls(line);
-        std::string hash, name;
-        if (ls >> hash >> name) {
-            if (!name.empty() && name[0] == '*') name.erase(0, 1);
-            if (name == target && hash.size() == 64) {
-                std::transform(hash.begin(), hash.end(), hash.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                return std::wstring(winrt::to_hstring(hash));
-            }
-        }
-    }
-    return {};
+    const std::string hash = updater_manifest::extractSha256ForAsset(manifest, winrt::to_string(assetName));
+    if (hash.empty()) return {};
+    return std::wstring(winrt::to_hstring(hash));
 }
 
 constexpr std::wstring_view githubApi = L"https://api.github.com/repos/";
