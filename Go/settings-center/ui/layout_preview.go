@@ -211,10 +211,9 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 						if ev.Button != 0 {
 							return
 						}
-						e.Selected, e.Tab, e.Scroll = elem.ID, 0, ui.ScrollState{}
+						e.Selected, e.Tab, e.Scroll = elem.ID, 0, *ui.NewScrollState()
 						dragging = true
 						lastX, lastY = ev.Window.X, ev.Window.Y
-						a.requestRebuild()
 					case ui.PointerMove:
 						if !dragging {
 							return
@@ -223,7 +222,6 @@ func (a *App) drawLayoutPreview(p *Palette, e *musicEditor, x, y, w, h float32) 
 						dy := (ev.Window.Y - lastY) / max(scale, 0.01)
 						lastX, lastY = ev.Window.X, ev.Window.Y
 						e.drag(elem, dx*designScale, dy, true)
-						a.requestRebuild()
 					case ui.PointerRelease, ui.PointerCancel:
 						if dragging {
 							dragging = false

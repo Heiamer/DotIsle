@@ -64,6 +64,7 @@ func TestScrollViewIsOptInPlugin(t *testing.T) {
 		t.Fatal("scroll view is enabled by default")
 	}
 	a.Page = PagePlugins
+	a.Refresh()
 	tt.Frame()
 	if err := tt.Click("启用滚动视图"); err != nil {
 		t.Fatal(err)
@@ -74,6 +75,7 @@ func TestScrollViewIsOptInPlugin(t *testing.T) {
 		t.Fatalf("scroll plugin not saved: %+v %v", saved, err)
 	}
 	a.Page = PageHome
+	a.Refresh()
 	tt.Frame()
 	if _, ok := tt.Find("滚动视图"); !ok {
 		t.Fatal("scroll view missing after enabling the plugin")
@@ -177,6 +179,7 @@ func TestOverviewInformationRequiresRealReadings(t *testing.T) {
 	a.State["systemMetrics"] = map[string]any{"batteryPercent": float64(42), "externalPower": false}
 	a.State["desktopWidgets"] = []any{map[string]any{"id": "weather-real", "kind": "weather"}, map[string]any{"id": "disk-real", "kind": "storage"}}
 	a.State["widgetData"] = map[string]any{"weather-real": map[string]any{"temperature": float64(23), "city": "上海"}, "disk-real": map[string]any{"free": float64(64000000000), "total": float64(256000000000), "drive": "D:"}}
+	a.Refresh()
 	tt.Frame()
 	for _, text := range []string{"42%", "23°", "上海", "64 GB"} {
 		if !tt.HasText(text) {

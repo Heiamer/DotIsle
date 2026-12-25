@@ -71,6 +71,26 @@ func (a *App) signals() *v1AppSignals {
 	return st
 }
 
+// viewDynamic wraps a sub-view function in MyGo v1.0's ui.Dynamic bound to a's
+// reactive revision signal and currentBuildApp so isolated widget tests rebuild
+// on Refresh() and wrapClick callbacks.
+func (a *App) viewDynamic(fn func()) func() {
+	return func() {
+		st := a.signals()
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			prevApp := currentBuildApp
+			currentBuildApp = a
+			st.building = true
+			defer func() {
+				st.building = false
+				currentBuildApp = prevApp
+			}()
+			fn()
+		})
+	}
+}
+
 // requestRebuild bumps the App's reactive revision signal so the retained v1.0
 // dynamic view subtree updates immediately on state mutations.
 func (a *App) requestRebuild() {

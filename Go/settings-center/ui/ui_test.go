@@ -12,7 +12,7 @@ import (
 )
 
 func newTestApp(t *testing.T) *App {
-	return &App{
+	a := &App{
 		Prefs:       prefs.Default(),
 		Data:        t.TempDir(),
 		SettingsTab: TabRoot,
@@ -38,6 +38,10 @@ func newTestApp(t *testing.T) *App {
 		},
 		Connected: true,
 	}
+	for i := range a.Scroll {
+		a.Scroll[i] = *ui.NewScrollState()
+	}
+	return a
 }
 
 func TestNavRouting(t *testing.T) {
