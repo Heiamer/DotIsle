@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <string>
+#include <vector>
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -255,10 +256,28 @@ bool isSystemLightTaskbar() {
 namespace {
 struct SecondarySearch {
     HMONITOR target{};
+    mm_runtime::RectPx targetBounds{};
+    const std::vector<mm_runtime::RectPx>* allMonitors{};
+    bool autoHide = false;
     HWND hwnd{};
     RECT rect{};
+    mm_runtime::TaskbarEdge edge = mm_runtime::TaskbarEdge::None;
+    bool isRevealStrip = false;
     bool found = false;
 };
+
+BOOL CALLBACK collectMonitorRectsCallback(HMONITOR mon, HDC, LPRECT, LPARAM param) {
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(mon, &info)) {
+        reinterpret_cast<std::vector<mm_runtime::RectPx>*>(param)->push_back({
+            static_cast<std::int32_t>(info.rcMonitor.left),
+            static_cast<std::int32_t>(info.rcMonitor.top),
+            static_cast<std::int32_t>(info.rcMonitor.right),
+            static_cast<std::int32_t>(info.rcMonitor.bottom),
+        });
+    }
+    return TRUE;
+}
 
 BOOL CALLBACK findSecondaryCallback(HWND hwnd, LPARAM param) {
     auto* state = reinterpret_cast<SecondarySearch*>(param);
@@ -268,9 +287,22 @@ BOOL CALLBACK findSecondaryCallback(HWND hwnd, LPARAM param) {
     if (n > 0 && wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
         RECT r{};
         if (GetWindowRect(hwnd, &r)) {
-            if (MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) == state->target) {
+            const mm_runtime::RectPx tbRect{
+                static_cast<std::int32_t>(r.left),
+                static_cast<std::int32_t>(r.top),
+                static_cast<std::int32_t>(r.right),
+                static_cast<std::int32_t>(r.bottom),
+            };
+            const auto ownership = mm_runtime::classifyTaskbarOnMonitor(
+                tbRect,
+                state->targetBounds,
+                state->allMonitors ? std::span<const mm_runtime::RectPx>(*state->allMonitors) : std::span<const mm_runtime::RectPx>{},
+                state->autoHide);
+            if (ownership.belongsToTarget) {
                 state->hwnd = hwnd;
                 state->rect = r;
+                state->edge = ownership.edge;
+                state->isRevealStrip = ownership.isRevealStrip;
                 state->found = true;
                 return FALSE;
             }
@@ -359,28 +391,60 @@ fullscreen::WindowRole classifyWindowRoleInternal(
 
 std::optional<TaskbarProbe> probeTaskbarForMonitor(HMONITOR monitor) {
     bool centered = isTaskbarCentered();
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    const bool autoHide = (SHAppBarMessage(ABM_GETSTATE, &abd) & ABS_AUTOHIDE) != 0;
+
+    std::vector<mm_runtime::RectPx> allMonitors;
+    EnumDisplayMonitors(nullptr, nullptr, collectMonitorRectsCallback, reinterpret_cast<LPARAM>(&allMonitors));
+
+    MONITORINFO targetInfo{sizeof(targetInfo)};
+    mm_runtime::RectPx targetBounds{};
+    const bool hasTargetBounds = monitor && GetMonitorInfoW(monitor, &targetInfo) != FALSE;
+    if (hasTargetBounds) {
+        targetBounds = {
+            static_cast<std::int32_t>(targetInfo.rcMonitor.left),
+            static_cast<std::int32_t>(targetInfo.rcMonitor.top),
+            static_cast<std::int32_t>(targetInfo.rcMonitor.right),
+            static_cast<std::int32_t>(targetInfo.rcMonitor.bottom),
+        };
+    }
+
     if (HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr)) {
         if (IsWindowVisible(primary)) {
             RECT tbRect{};
             if (GetWindowRect(primary, &tbRect)) {
-                HMONITOR tbMon = MonitorFromRect(&tbRect, MONITOR_DEFAULTTONEAREST);
-                if (tbMon == monitor || !monitor) {
+                mm_runtime::TaskbarOwnership ownership{};
+                if (hasTargetBounds) {
+                    const mm_runtime::RectPx tbPx{
+                        static_cast<std::int32_t>(tbRect.left),
+                        static_cast<std::int32_t>(tbRect.top),
+                        static_cast<std::int32_t>(tbRect.right),
+                        static_cast<std::int32_t>(tbRect.bottom),
+                    };
+                    ownership = mm_runtime::classifyTaskbarOnMonitor(tbPx, targetBounds, allMonitors, autoHide);
+                } else if (!monitor) {
+                    ownership.belongsToTarget = true;
+                    ownership.edge = mm_runtime::TaskbarEdge::Bottom;
+                }
+                if (ownership.belongsToTarget) {
                     std::optional<RECT> tray;
                     if (HWND trayWnd = FindWindowExW(primary, nullptr, L"TrayNotifyWnd", nullptr)) {
                         RECT trayRect{};
                         if (GetWindowRect(trayWnd, &trayRect)) tray = trayRect;
                     }
                     auto icons = probeAppIconsRect(primary, tbRect);
-                    return TaskbarProbe{primary, tbRect, tray, centered, icons};
+                    return TaskbarProbe{primary, tbRect, tray, centered, icons, ownership.edge, ownership.isRevealStrip};
                 }
             }
         }
     }
-    SecondarySearch search{monitor};
+    if (!hasTargetBounds) return {};
+    SecondarySearch search{monitor, targetBounds, &allMonitors, autoHide};
     EnumWindows(findSecondaryCallback, reinterpret_cast<LPARAM>(&search));
     if (search.found) {
         auto icons = probeAppIconsRect(search.hwnd, search.rect);
-        return TaskbarProbe{search.hwnd, search.rect, std::nullopt, centered, icons};
+        return TaskbarProbe{search.hwnd, search.rect, std::nullopt, centered, icons, search.edge, search.isRevealStrip};
     }
     return {};
 }
@@ -477,7 +541,9 @@ bool shouldSuppressTaskbar(
     APPBARDATA data{};
     data.cbSize = sizeof(data);
     bool autoHide = (SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE) != 0;
-    if (autoHide && (!probe || revealStrip(probe->taskbar, info.rcMonitor))) return true;
+    if (!probe) return true;
+    if (mm_runtime::isVerticalTaskbar(probe->edge)) return true;
+    if (autoHide && (probe->isRevealStrip || revealStrip(probe->taskbar, info.rcMonitor))) return true;
     if (!enableFullscreenSuppression) {
         if (guard) guard->reset();
         return false;

@@ -1,4 +1,5 @@
 #include "displays.h"
+#include "multimonitor_runtime_core.h"
 #include "renderer.h"
 #include <shellscalingapi.h>
 #include <format>
@@ -13,6 +14,7 @@ static BOOL CALLBACK enumerate(HMONITOR monitor,HDC,LPRECT,LPARAM payload) {
     Display item;
     item.handle = monitor;
     item.area = area;
+    item.monitorBounds = info.rcMonitor;
     item.device = info.szDevice;
     item.primary = (info.dwFlags&MONITORINFOF_PRIMARY)!=0;
     auto bounds = info.rcMonitor;
@@ -47,13 +49,19 @@ const Display* resolveDisplay(const std::vector<Display>& list,const std::wstrin
 }
 
 RECT placement(const RECT& area,UINT dpi,bool floating,double center,double fraction,double gap) {
-    double scale = dpi/96.;
-    long width = std::lround(canvasWidth*scale), height = std::lround(canvasHeight*scale);
-    auto left = std::clamp(area.left+std::lround((area.right-area.left)*(floating ? center : 0.5)-width/2.),
-        area.left,std::max(area.left,area.right-width));
-    auto upper = area.top+std::lround((gap-top)*scale);
-    if (floating) upper = std::clamp(area.top+std::lround((area.bottom-area.top-40*scale)*fraction-24*scale),
-        area.top,std::max(area.top,area.bottom-height));
-    return {left,upper,left+width,upper+height};
+    mm_runtime::IslandPlacementRequest req{};
+    req.workArea = {area.left, area.top, area.right, area.bottom};
+    req.monitorBounds = req.workArea;
+    req.dpi = dpi;
+    req.floating = floating;
+    req.useCustomX = false;
+    req.center = center;
+    req.topFraction = fraction;
+    req.gap = gap;
+    req.canvasWidth = static_cast<double>(canvasWidth);
+    req.canvasHeight = static_cast<double>(canvasHeight);
+    req.topOffset = static_cast<double>(top);
+    const auto out = mm_runtime::computeConstrainedIslandPlacement(req);
+    return {out.left, out.top, out.right, out.bottom};
 }
 }

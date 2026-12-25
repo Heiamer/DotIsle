@@ -78,6 +78,14 @@ private:
         std::vector<Metric> metrics;
     };
 
+    struct ProfileJob {
+        std::wstring id;
+        std::wstring provider;
+        std::wstring site;
+        std::wstring name;
+        std::wstring legacyPlaintextToken; // 仅用于检测旧明文配置并迁移至 DPAPI（或安全拒绝），绝不回退明文持久化
+    };
+
     struct Job {
         uint64_t gen = 0;
         bool enabled = false;
@@ -85,7 +93,7 @@ private:
         bool claude = false;
         bool antigravity = false;
         bool cursor = false;
-        std::vector<std::tuple<std::wstring, std::wstring, std::wstring, std::wstring>> profiles;
+        std::vector<ProfileJob> profiles;
         std::filesystem::path dataDir;
     };
 
