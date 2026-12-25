@@ -1,4 +1,5 @@
 #include "multi_monitor.h"
+#include "multimonitor_runtime_core.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include "activity.h"
 #include "renderer.h"
 #include "render_lifecycle.h"
+#include <dwmapi.h>
 #include <shellscalingapi.h>
 #include <winrt/base.h>
 #include <cstdio>
@@ -165,6 +167,20 @@ std::vector<SecondaryIslandPlan> planSecondaryIslands(
         resolvedMainId = monitors.front().id;
     }
 
+    std::vector<mm_runtime::RectPx> allMonitorRects;
+    allMonitorRects.reserve(monitors.size());
+    for (const auto& m : monitors) {
+        const Rect& mb = m.monitorBounds.valid() ? m.monitorBounds : m.workArea;
+        if (mb.valid()) {
+            allMonitorRects.push_back({
+                static_cast<std::int32_t>(mb.left),
+                static_cast<std::int32_t>(mb.top),
+                static_cast<std::int32_t>(mb.right),
+                static_cast<std::int32_t>(mb.bottom),
+            });
+        }
+    }
+
     for (const auto& monitor : monitors) {
         if (!monitor.workArea.valid() || monitor.id.empty()) continue;
         if (equalsIgnoreCase(monitor.id, resolvedMainId)) continue;
@@ -194,9 +210,34 @@ std::vector<SecondaryIslandPlan> planSecondaryIslands(
             break;
         }
 
+        const Rect& monRect = monitor.monitorBounds.valid() ? monitor.monitorBounds : monitor.workArea;
+        mm_runtime::IslandPlacementRequest req{};
+        req.workArea = {
+            static_cast<std::int32_t>(monitor.workArea.left),
+            static_cast<std::int32_t>(monitor.workArea.top),
+            static_cast<std::int32_t>(monitor.workArea.right),
+            static_cast<std::int32_t>(monitor.workArea.bottom),
+        };
+        req.monitorBounds = {
+            static_cast<std::int32_t>(monRect.left),
+            static_cast<std::int32_t>(monRect.top),
+            static_cast<std::int32_t>(monRect.right),
+            static_cast<std::int32_t>(monRect.bottom),
+        };
+        req.dpi = monitor.dpi;
+        req.floating = params.floating;
+        req.useCustomX = false;
+        req.center = params.center;
+        req.topFraction = params.topFraction;
+        req.gap = params.gap;
+        req.canvasWidth = params.canvasWidth;
+        req.canvasHeight = params.canvasHeight;
+        req.topOffset = params.topOffset;
+        const auto constrained = mm_runtime::computeConstrainedIslandPlacement(req, allMonitorRects);
+
         SecondaryIslandPlan plan;
         plan.monitor = monitor;
-        plan.bounds = computeMonitorPlacement(monitor.workArea, monitor.dpi, params);
+        plan.bounds = {constrained.left, constrained.top, constrained.right, constrained.bottom};
         plan.fullscreenHidden = monitorFullscreen;
         plan.routedActive = routedActive;
         plan.visible = plan.bounds.valid() && !monitorFullscreen;
@@ -299,61 +340,123 @@ bool isFullscreenOnMonitor(HMONITOR monitor, HWND primaryWindow, HWND secondaryW
     MONITORINFO info{};
     info.cbSize = sizeof(info);
     if (!GetMonitorInfoW(monitor, &info)) return false;
-    const RECT bounds = info.rcMonitor;
+    const mm_runtime::RectPx monBounds{
+        static_cast<std::int32_t>(info.rcMonitor.left),
+        static_cast<std::int32_t>(info.rcMonitor.top),
+        static_cast<std::int32_t>(info.rcMonitor.right),
+        static_cast<std::int32_t>(info.rcMonitor.bottom),
+    };
+    const std::uint64_t targetMonitorId = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(monitor));
+    const DWORD currentPid = GetCurrentProcessId();
+    const HWND shellWindow = GetShellWindow();
 
-    auto isWindowFullscreenHere = [&](HWND hwnd) -> bool {
-        if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
-            (primaryWindow && hwnd == primaryWindow) ||
-            (secondaryWindow && hwnd == secondaryWindow) ||
-            hwnd == GetShellWindow()) {
-            return false;
+    auto snapshotWindow = [&](HWND hwnd) -> mm_runtime::ZOrderWindowInfo {
+        mm_runtime::ZOrderWindowInfo out{};
+        if (!hwnd) return out;
+        out.handle = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hwnd));
+        out.visible = (IsWindowVisible(hwnd) != FALSE);
+        out.minimized = (IsIconic(hwnd) != FALSE);
+        if (!out.visible || out.minimized) return out;
+
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+            out.cloaked = (cloaked != 0);
         }
-        wchar_t className[128]{};
-        GetClassNameW(hwnd, className, ARRAYSIZE(className));
-        if (!wcscmp(className, L"Progman") || !wcscmp(className, L"WorkerW") ||
-            !wcscmp(className, L"Shell_TrayWnd") || !wcscmp(className, L"Shell_SecondaryTrayWnd")) {
-            return false;
+        if (out.cloaked) return out;
+
+        if (HMONITOR winMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)) {
+            out.monitorId = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(winMon));
         }
-        // 排除本进程自身的灵动岛/副屏/任务栏/侧边停靠窗口
+        if (out.monitorId != targetMonitorId) return out;
+
         DWORD winPid = 0;
         GetWindowThreadProcessId(hwnd, &winPid);
-        if (winPid == GetCurrentProcessId()) return false;
-        if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != monitor) return false;
-        RECT rect{};
-        if (!GetClientRect(hwnd, &rect)) return false;
-        MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rect), 2);
-        return rect.left <= bounds.left && rect.top <= bounds.top &&
-            rect.right >= bounds.right && rect.bottom >= bounds.bottom;
+        out.isSelfProcess = (primaryWindow && hwnd == primaryWindow) ||
+            (secondaryWindow && hwnd == secondaryWindow) ||
+            (winPid != 0 && winPid == currentPid);
+
+        wchar_t className[128]{};
+        GetClassNameW(hwnd, className, ARRAYSIZE(className));
+        out.isShellOrSystem = (hwnd == shellWindow) ||
+            !wcscmp(className, L"Progman") ||
+            !wcscmp(className, L"WorkerW") ||
+            !wcscmp(className, L"Shell_TrayWnd") ||
+            !wcscmp(className, L"Shell_SecondaryTrayWnd") ||
+            !wcscmp(className, L"NotifyIconOverflowWindow") ||
+            !wcscmp(className, L"TopLevelWindowForOverflowXamlIsland") ||
+            !wcscmp(className, L"XamlExplorerHostIslandWindow") ||
+            !wcscmp(className, L"MultitaskingViewFrame") ||
+            !wcscmp(className, L"Shell_Dim");
+
+        const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        out.isTopmost = (exStyle & WS_EX_TOPMOST) != 0;
+        out.isToolWindow = (exStyle & WS_EX_TOOLWINDOW) != 0;
+        out.isTransparent = (exStyle & WS_EX_TRANSPARENT) != 0;
+        out.isNoActivate = (exStyle & WS_EX_NOACTIVATE) != 0;
+        out.isOwned = (GetWindow(hwnd, GW_OWNER) != nullptr);
+        out.zoomed = (IsZoomed(hwnd) != FALSE);
+        out.captionedMaximized = ((style & WS_CAPTION) == WS_CAPTION) && out.zoomed;
+
+        RECT frame{};
+        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
+            frame.right > frame.left && frame.bottom > frame.top) {
+            out.frameBounds = {
+                static_cast<std::int32_t>(frame.left),
+                static_cast<std::int32_t>(frame.top),
+                static_cast<std::int32_t>(frame.right),
+                static_cast<std::int32_t>(frame.bottom),
+            };
+        } else if (GetWindowRect(hwnd, &frame)) {
+            out.frameBounds = {
+                static_cast<std::int32_t>(frame.left),
+                static_cast<std::int32_t>(frame.top),
+                static_cast<std::int32_t>(frame.right),
+                static_cast<std::int32_t>(frame.bottom),
+            };
+        }
+
+        RECT client{};
+        if (GetClientRect(hwnd, &client) && client.right > client.left && client.bottom > client.top) {
+            MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&client), 2);
+            out.clientBounds = {
+                static_cast<std::int32_t>(client.left),
+                static_cast<std::int32_t>(client.top),
+                static_cast<std::int32_t>(client.right),
+                static_cast<std::int32_t>(client.bottom),
+            };
+        }
+        return out;
     };
 
-    // 先检查前台窗口，再按 Z 序检查目标显示器上最前的非系统顶层全屏窗口（解决副屏全屏播放而焦点在主屏时误判）
-    if (isWindowFullscreenHere(GetForegroundWindow())) {
+    std::optional<mm_runtime::ZOrderWindowInfo> fgSnap;
+    if (HWND fg = GetForegroundWindow()) {
+        auto s = snapshotWindow(fg);
+        if (s.monitorId == targetMonitorId) fgSnap = s;
+    }
+    if (fgSnap.has_value() && mm_runtime::isZOrderWindowFullscreen(*fgSnap, targetMonitorId, monBounds, 2)) {
         return true;
     }
-    struct SearchCtx {
+
+    struct CollectCtx {
         HMONITOR target;
-        bool found;
-        const decltype(isWindowFullscreenHere)* check;
-    } ctx{monitor, false, &isWindowFullscreenHere};
+        const decltype(snapshotWindow)* snap;
+        std::vector<mm_runtime::ZOrderWindowInfo> list;
+    } ctx{monitor, &snapshotWindow, {}};
+    ctx.list.reserve(16);
+
     EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
-        auto* c = reinterpret_cast<SearchCtx*>(lp);
+        auto* c = reinterpret_cast<CollectCtx*>(lp);
         if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
         if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != c->target) return TRUE;
-        if ((*c->check)(hwnd)) {
-            c->found = true;
-            return FALSE;
-        }
-        // 遇到目标显示器上首个覆盖显著区域的非全屏普通顶层窗口即可停止 Z 序扫描
-        DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-        if ((exStyle & WS_EX_TOOLWINDOW) == 0 && (exStyle & WS_EX_TRANSPARENT) == 0) {
-            RECT wr{};
-            if (GetWindowRect(hwnd, &wr) && (wr.right - wr.left) >= 200 && (wr.bottom - wr.top) >= 120) {
-                return FALSE;
-            }
+        auto info = (*c->snap)(hwnd);
+        if (!info.cloaked && info.monitorId != 0) {
+            c->list.push_back(info);
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&ctx));
-    return ctx.found;
+
+    return mm_runtime::evaluateMonitorFullscreenZOrder(targetMonitorId, monBounds, fgSnap, ctx.list, 2);
 }
 
 std::wstring foregroundMonitorId(const std::vector<MonitorInfo>& monitors) {
@@ -416,6 +519,17 @@ void SecondaryHostManager::invalidateTopology() {
 std::size_t SecondaryHostManager::activeWindowCount() const {
     if (!impl_) return 0;
     return impl_->instances.size();
+}
+
+std::size_t SecondaryHostManager::visibleWindowCount() const {
+    if (!impl_) return 0;
+    std::size_t count = 0;
+    for (const auto& [id, inst] : impl_->instances) {
+        if (inst && inst->window && inst->visible) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 void SecondaryHostManager::sync(
