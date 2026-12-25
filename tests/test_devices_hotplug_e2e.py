@@ -31,9 +31,12 @@ DEVICES_CPP = SRC_DIR / "devices.cpp"
 
 CPP_E2E_HARNESS = r"""
 #include "devices_scheduler.h"
+#include "session_lifecycle.h"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -102,14 +105,11 @@ static void testBurstDebounceAndDelayedVolumeReady() {
     };
     applyReconcile(baseline, mounted, true, alerts);
     expect(alerts.size() == 1 && alerts[0].connected && alerts[0].label == "BackupUSB (E:\\)", "recheck volume alert missing");
-    expect(!sched.hasPendingRecheck() && sched.nextScanDueMs() == 4710 + steadyPollMs, "did not return to steady poll");
+    expect(!sched.hasPendingRecheck() && !sched.hasScheduledScan() && sched.nextScanDueMs() == 0, "must return to pure event-driven idle after recheck");
 
-    // Steady poll repeats same snapshot -> no duplicate alerts
-    auto steady = sched.takeDueScan(4710 + steadyPollMs);
-    expect(steady.has_value() && steady->reason == ScanReason::steadyPoll, "steady poll missing");
-    expect(sched.onScanCompleted(*steady, true, 4710 + steadyPollMs + 10) == ScanOutcome::reconcile, "steady reconcile");
-    applyReconcile(baseline, mounted, true, alerts);
-    expect(alerts.size() == 1, "duplicate alert on steady poll");
+    // Idle for a long time without Windows device/audio events -> zero polling scans
+    expect(!sched.takeDueScan(4710 + 3000).has_value(), "no unconditional 3s steady poll");
+    expect(!sched.takeDueScan(4710 + 600000).has_value(), "no polling even after 10 minutes idle");
 }
 
 static void testLabelUpgradeAndRecheckResetOnNewEvent() {
@@ -335,40 +335,34 @@ static void testWorkerExceptionBoundaries() {
     runner.stop();
 }
 
-static void testNonBlockingStopWithTimeoutAndDebounceUpperBound() {
-    // 1. Uncooperative blocking I/O task: stopWithTimeout returns promptly without stalling UI
-    auto entered = std::make_shared<std::atomic<bool>>(false);
-    auto finished = std::make_shared<std::atomic<bool>>(false);
+static void testDestructorAlwaysJoinsAndDebounceUpperBound() {
+    // 1. Destructor must cancel and join active worker thread (never detach)
+    std::atomic<bool> entered{false};
+    std::atomic<bool> sawCancel{false};
+    std::atomic<bool> finished{false};
+    std::atomic<int> exitHooks{0};
     {
         AsyncScanRunner<Snapshot> runner;
-        runner.start();
-        expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [entered, finished](const std::atomic<bool>&, Snapshot& out) {
-            entered->store(true, std::memory_order_release);
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            out.emplace("HUNG:\\", MockDevice{"volume", "HungCardReader"});
-            finished->store(true, std::memory_order_release);
-            return true;
-        }), "submit uncooperative blocking task");
+        runner.start({}, [&] { exitHooks.fetch_add(1, std::memory_order_release); });
+        expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [&](const std::atomic<bool>& cancelled, Snapshot&) {
+            entered.store(true, std::memory_order_release);
+            while (!cancelled.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            sawCancel.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            finished.store(true, std::memory_order_release);
+            return false;
+        }), "submit cancellable task for destructor join");
 
-        for (int i = 0; i < 200 && !entered->load(std::memory_order_acquire); ++i) {
+        for (int i = 0; i < 200 && !entered.load(std::memory_order_acquire); ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        expect(entered->load(std::memory_order_acquire), "blocking task entered");
-
-        auto t0 = std::chrono::steady_clock::now();
-        bool joined = runner.stopWithTimeout(15);
-        auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        expect(!joined && stopMs < 120, "stopWithTimeout must return promptly on uninterruptible IO");
-        expect(!runner.isRunning() && !runner.takeCompleted().has_value(), "runner idle after timeout detach");
-
-        runner.start();
-        for (int i = 0; i < 400 && !finished->load(std::memory_order_acquire); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        expect(finished->load(std::memory_order_acquire), "detached task eventually finished");
-        expect(!runner.takeCompleted().has_value(), "detached task must not pollute new generation");
-        runner.stop();
+        expect(entered.load(std::memory_order_acquire), "destructor join task entered");
     }
+    expect(sawCancel.load(std::memory_order_acquire) && finished.load(std::memory_order_acquire) &&
+           exitHooks.load(std::memory_order_acquire) == 1,
+           "AsyncScanRunner destructor must join worker and run exit hook before returning");
 
     // 2. Hotplug during initial scan + continuous event stream maxDebounceMs upper bound
     HotplugScheduler sched;
@@ -390,152 +384,81 @@ static void testNonBlockingStopWithTimeoutAndDebounceUpperBound() {
     expect(bounded.has_value() && bounded->reason == ScanReason::hotplugDebounce, "bounded burst scan fired");
 }
 
-static void testConcurrentStopWithTimeoutAndStopAfterDetach() {
-    struct Gate {
-        std::mutex m;
-        std::condition_variable cv;
+static void testConcurrentStopAndSessionLifecycle() {
+    // 1. Concurrent stop() callers must both block until worker is genuinely joined
+    {
         std::atomic<bool> entered{false};
-        bool open = false;
         std::atomic<bool> finished{false};
-    };
-
-    // 1. Concurrent stopWithTimeout interleaving: Caller A detaches on timeout,
-    //    Caller B (entering during Stopping) and subsequent callers MUST NOT return true while task runs.
-    {
-        auto gate = std::make_shared<Gate>();
+        std::atomic<int> exitHooks{0};
         AsyncScanRunner<Snapshot> runner;
-        runner.start();
-        expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [gate](const std::atomic<bool>&, Snapshot&) {
-            gate->entered.store(true, std::memory_order_release);
-            std::unique_lock lock(gate->m);
-            gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
-            gate->finished.store(true, std::memory_order_release);
-            return true;
-        }), "submit gated task 1");
+        runner.start({}, [&] { exitHooks.fetch_add(1, std::memory_order_release); });
+        expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [&](const std::atomic<bool>& cancelled, Snapshot&) {
+            entered.store(true, std::memory_order_release);
+            while (!cancelled.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            finished.store(true, std::memory_order_release);
+            return false;
+        }), "submit task for concurrent stop()");
 
-        for (int i = 0; i < 200 && !gate->entered.load(std::memory_order_acquire); ++i) {
+        for (int i = 0; i < 200 && !entered.load(std::memory_order_acquire); ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        expect(gate->entered.load(std::memory_order_acquire), "gated task 1 entered");
+        expect(entered.load(std::memory_order_acquire), "concurrent stop task entered");
 
-        bool resA = true;
-        bool resB = true;
-        std::thread callerA([&] { resA = runner.stopWithTimeout(40); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        std::thread callerB([&] { resB = runner.stopWithTimeout(120); });
+        std::thread callerA([&] { runner.stop(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::thread callerB([&] { runner.stop(); });
         callerA.join();
         callerB.join();
 
-        expect(!resA, "caller A must return false on timeout detach");
-        expect(!resB, "concurrent caller B must return false while detached worker still runs");
-        expect(!gate->finished.load(std::memory_order_acquire), "gated task 1 must still be blocked");
-        expect(!runner.stopWithTimeout(20), "post-detach stopWithTimeout must return false before worker exits");
-
-        {
-            std::lock_guard lock(gate->m);
-            gate->open = true;
-        }
-        gate->cv.notify_all();
-        expect(runner.stopWithTimeout(1000), "stopWithTimeout must return true after detached worker exits");
-        expect(gate->finished.load(std::memory_order_acquire), "gated task 1 finished");
+        expect(finished.load(std::memory_order_acquire) && exitHooks.load(std::memory_order_acquire) == 1 && !runner.isRunning(),
+               "concurrent stop() callers must both observe complete join");
     }
 
-    // 2. Concurrent stopWithTimeout where Caller B waits longer than task release:
-    //    Caller A detaches and returns false, Caller B waits until real exit and then returns true.
+    // 2. SessionEndCoordinator + localapi endpoint cleanup + TrayRecoveryState / handleExplorerRestart
     {
-        auto gate = std::make_shared<Gate>();
-        AsyncScanRunner<Snapshot> runner;
-        runner.start();
-        expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [gate](const std::atomic<bool>&, Snapshot&) {
-            gate->entered.store(true, std::memory_order_release);
-            std::unique_lock lock(gate->m);
-            gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
-            gate->finished.store(true, std::memory_order_release);
-            return true;
-        }), "submit gated task 2");
+        using namespace island::session_lifecycle;
+        namespace fs = std::filesystem;
 
-        for (int i = 0; i < 200 && !gate->entered.load(std::memory_order_acquire); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        expect(gate->entered.load(std::memory_order_acquire), "gated task 2 entered");
-
-        bool resA = true;
-        bool resB = false;
-        std::atomic<bool> bDone{false};
-        std::thread callerA([&] { resA = runner.stopWithTimeout(30); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        std::thread callerB([&] {
-            resB = runner.stopWithTimeout(1000);
-            bDone.store(true, std::memory_order_release);
-        });
-        callerA.join();
-        expect(!resA, "caller A detached on timeout");
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        expect(!bDone.load(std::memory_order_acquire) && !gate->finished.load(std::memory_order_acquire),
-               "caller B must keep waiting after caller A detaches");
-
+        const auto tmp = fs::temp_directory_path() / "dotisle-session-e2e-cpp";
+        std::error_code ec;
+        fs::remove_all(tmp, ec);
+        fs::create_directories(tmp);
+        const auto ep = tmp / "api-endpoint.json";
         {
-            std::lock_guard lock(gate->m);
-            gate->open = true;
+            std::ofstream out(ep, std::ios::binary | std::ios::trunc);
+            out << R"({"apiVersion":1,"token":"test"})";
         }
-        gate->cv.notify_all();
-        callerB.join();
-        expect(bDone.load(std::memory_order_acquire) && resB && gate->finished.load(std::memory_order_acquire),
-               "caller B must return true once worker truly exits");
-    }
+        expect(fs::exists(ep), "endpoint created");
 
-    // 3. Ordinary stop() both during Stopping->detach and after Idle->detach:
-    //    MUST NOT return until the detached worker has genuinely exited.
-    for (int mode = 0; mode < 2; ++mode) {
-        auto gate = std::make_shared<Gate>();
-        AsyncScanRunner<Snapshot> runner;
-        runner.start();
-        expect(runner.submit(ScanRequest{1, 1, ScanReason::initial}, [gate](const std::atomic<bool>&, Snapshot&) {
-            gate->entered.store(true, std::memory_order_release);
-            std::unique_lock lock(gate->m);
-            gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->open; });
-            gate->finished.store(true, std::memory_order_release);
-            return true;
-        }), "submit gated task for stop()");
+        SessionEndCoordinator coord;
+        expect(coord.onQueryEndSession(), "query end session returns true");
+        int ran = 0;
+        expect(!coord.onEndSession(false, [&] { ++ran; }), "cancelled end session ignored");
+        expect(ran == 0 && fs::exists(ep), "cancelled end session preserves endpoint");
+        expect(coord.onEndSession(true, [&] {
+            ++ran;
+            cleanupLocalApiEndpoint(tmp);
+        }), "real end session executes cleanup");
+        expect(ran == 1 && !fs::exists(ep), "endpoint cleaned on end session");
+        expect(!coord.onEndSession(true, [&] { ++ran; }) && ran == 1, "end session is idempotent");
+        fs::remove_all(tmp, ec);
 
-        for (int i = 0; i < 200 && !gate->entered.load(std::memory_order_acquire); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        expect(gate->entered.load(std::memory_order_acquire), "gated task for stop() entered");
-
-        bool resA = true;
-        std::atomic<bool> stopReturned{false};
-        std::thread callerC;
-        if (mode == 0) {
-            // Concurrent stop() entering while Caller A is in State::Stopping
-            std::thread callerA([&] { resA = runner.stopWithTimeout(35); });
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            callerC = std::thread([&] {
-                runner.stop();
-                stopReturned.store(true, std::memory_order_release);
-            });
-            callerA.join();
-        } else {
-            // Sequential stop() entering after Caller A already detached and returned to State::Idle
-            resA = runner.stopWithTimeout(25);
-            callerC = std::thread([&] {
-                runner.stop();
-                stopReturned.store(true, std::memory_order_release);
-            });
-        }
-        expect(!resA, "caller A must detach on timeout");
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        expect(!stopReturned.load(std::memory_order_acquire) && !gate->finished.load(std::memory_order_acquire),
-               "ordinary stop() must not return before detached worker exits");
-
-        {
-            std::lock_guard lock(gate->m);
-            gate->open = true;
-        }
-        gate->cv.notify_all();
-        callerC.join();
-        expect(stopReturned.load(std::memory_order_acquire) && gate->finished.load(std::memory_order_acquire),
-               "ordinary stop() must return after detached worker exits");
+        TrayRecoveryState tray;
+        int tb = 0, sd = 0, sec = 0, dirty = 0;
+        bool ok = handleExplorerRestart(
+            tray, 2000, true,
+            [] { return false; },
+            [&] { ++tb; },
+            [&] { ++sd; },
+            [&] { ++sec; },
+            [&] { ++dirty; });
+        expect(!ok && tb == 1 && sd == 1 && sec == 1 && dirty == 1, "explorer restart resyncs all hosts");
+        expect(tray.isPending() && !tray.shouldRetry(2249) && tray.shouldRetry(2250), "tray retry scheduled at +250ms");
+        expect(!tray.recordRetryResult(2250, false) && tray.nextRetryMs() == 2750, "tray retry backoff +500ms");
+        expect(tray.recordRetryResult(2750, true) && !tray.isPending(), "tray retry cleared on success");
     }
 }
 
@@ -547,8 +470,8 @@ int main() {
         testAsyncWorkerLifecycleAndThreadSafeShutdown();
         testConcurrentStopStartAndGenerationIsolation();
         testWorkerExceptionBoundaries();
-        testNonBlockingStopWithTimeoutAndDebounceUpperBound();
-        testConcurrentStopWithTimeoutAndStopAfterDetach();
+        testDestructorAlwaysJoinsAndDebounceUpperBound();
+        testConcurrentStopAndSessionLifecycle();
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "FAIL: %s\n", ex.what());
         return 1;
@@ -580,7 +503,8 @@ class TestDevicesHotplugE2E(unittest.TestCase):
         self.assertIn("recheckDelayMs = 1600", content)
         self.assertIn("debounceMs = 600", content)
         self.assertIn("maxDebounceMs = 2400", content)
-        self.assertIn("stopWithTimeout", content)
+        self.assertNotIn("steadyPoll", content)
+        self.assertNotIn(".detach()", content)
         self.assertIn("class HotplugScheduler", content)
         self.assertIn("class AsyncScanRunner", content)
 
@@ -595,7 +519,8 @@ class TestDevicesHotplugE2E(unittest.TestCase):
         self.assertIn("CoInitializeEx(nullptr, COINIT_MULTITHREADED)", cpp_text)
         self.assertIn("SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX", cpp_text)
         self.assertIn("GetVolumeInformationW", cpp_text)
-        self.assertIn("runner.stopWithTimeout(", cpp_text)
+        self.assertIn("runner.stop();", cpp_text)
+        self.assertNotIn("stopWithTimeout", cpp_text)
         self.assertIn("scheduler.onDeviceChange", cpp_text)
         self.assertIn("runner.takeCompleted()", cpp_text)
 

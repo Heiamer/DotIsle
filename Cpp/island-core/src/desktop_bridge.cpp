@@ -3566,6 +3566,27 @@ const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM positi
 LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<WidgetWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
+    case WM_QUERYENDSESSION:
+        return TRUE;
+    case WM_ENDSESSION:
+        if (wp != 0) {
+            if (self && self->dragging) {
+                self->dragging = false;
+                if (GetCapture() == hwnd) ReleaseCapture();
+            }
+            if (editor.window) {
+                DestroyWindow(editor.window);
+                editor.window = nullptr;
+            }
+            std::fflush(stdout);
+            g_stop.store(true, std::memory_order_release);
+            {
+                std::lock_guard wlk(g_wakeMutex);
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
+            }
+            PostQuitMessage(0);
+        }
+        return 0;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_CONTEXTMENU:

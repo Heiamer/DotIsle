@@ -13,6 +13,7 @@
 #include "sidedock.h"
 #include "file_shelf.h"
 #include "drag_hotzone.h"
+#include "session_lifecycle.h"
 #include <dbt.h>
 #include <filesystem>
 #include <dxgi.h>
@@ -422,6 +423,8 @@ struct Host {
     static constexpr UINT trayMessage = WM_APP+50;
     NOTIFYICONDATAW icon{};
     UINT trayCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    session_lifecycle::TrayRecoveryState trayRecovery;
+    session_lifecycle::SessionEndCoordinator sessionEnd;
     bool demoDual = false, hovering = false;
     Clock::time_point hoverLeaveAt{}, edgeEnterAt{}, edgeLeaveAt{}, pagerScrolledAt{}, hoverEnterAt{};
     bool hoverLeaving = false, hoverEntering = false, edgeEntering = false, edgeLeaving = false, edgeRevealed = false, regionStrip = false;
@@ -1257,16 +1260,59 @@ struct Host {
         dpi = resolution;
     }
 
+    bool registerTrayIcon() {
+        if (!icon.hWnd) return true;
+        if (Shell_NotifyIconW(NIM_ADD, &icon) != FALSE) return true;
+        return Shell_NotifyIconW(NIM_MODIFY, &icon) != FALSE;
+    }
+
+    void handleTaskbarCreated(ULONGLONG nowMs) {
+        session_lifecycle::handleExplorerRestart(
+            trayRecovery,
+            static_cast<uint64_t>(nowMs),
+            icon.hWnd != nullptr,
+            [this] { return registerTrayIcon(); },
+            [this] { taskbar.clear(); },
+            [this] { sideDock.clear(); },
+            [this] { secondaryIslands.clearAll(); },
+            [this] {
+                if (window && !dragging) position(false);
+                dirty = true;
+            });
+    }
+
+    void handleEndSession() {
+        sessionEnd.onEndSession(true, [this] {
+            closing = true;
+            trayRecovery.reset();
+            if (icon.hWnd) {
+                Shell_NotifyIconW(NIM_DELETE, &icon);
+                icon.hWnd = nullptr;
+            }
+            if (settings.worker.joinable()) {
+                if (settings.stop.value) SetEvent(settings.stop.value);
+                settings.worker.join();
+            }
+            if (!settings.data.empty()) {
+                session_lifecycle::cleanupLocalApiEndpoint(std::filesystem::path(settings.data));
+            }
+            PostQuitMessage(0);
+        });
+    }
+
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM key, LPARAM param) {
         auto host = reinterpret_cast<Host*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if (host) {
-            if (message==host->trayCreated) {
-                if (host->icon.hWnd) Shell_NotifyIconW(NIM_ADD,&host->icon);
-                // Explorer 重启后自动重挂任务栏宿主
-                host->taskbar.clear();
-                host->dirty = true;
+            if (host->trayCreated != 0 && message == host->trayCreated) {
+                host->handleTaskbarCreated(GetTickCount64());
+                return 0;
             }
             switch (message) {
+            case WM_QUERYENDSESSION:
+                return host->sessionEnd.onQueryEndSession() ? TRUE : FALSE;
+            case WM_ENDSESSION:
+                if (key != 0) host->handleEndSession();
+                return 0;
             case Settings::quickOpen:
                 if (fullscreen::allowQuickOpen({true, host->manual, host->settings.locked.load(), host->settings.fullscreenSuppressed.load()})) host->quick.open();
                 return 0;
@@ -1575,7 +1621,7 @@ struct Host {
             trayIcon.reset(static_cast<HICON>(LoadImageW(nullptr,image.c_str(),IMAGE_ICON,0,0,LR_LOADFROMFILE|LR_DEFAULTSIZE)));
             icon.hIcon = trayIcon ? trayIcon.get() : LoadIconW(nullptr,IDI_APPLICATION);
             wcscpy_s(icon.szTip,L"点屿 · DotIsle");
-            Shell_NotifyIconW(NIM_ADD,&icon);
+            trayRecovery.onTaskbarCreated(GetTickCount64(), registerTrayIcon());
         }
         frame.live = settings.live.load();
         if (frame.live) {
@@ -1650,6 +1696,12 @@ struct Host {
                 DispatchMessageW(&message);
             }
             if (closing) break;
+            if (icon.hWnd && trayRecovery.isPending()) {
+                const uint64_t trayNow = GetTickCount64();
+                if (trayRecovery.shouldRetry(trayNow)) {
+                    trayRecovery.recordRetryResult(trayNow, registerTrayIcon());
+                }
+            }
             if (pendingMove) {
                 pendingMove = false;
                 SetWindowPos(window,nullptr,pendingPos.x,pendingPos.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
@@ -2527,6 +2579,11 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
     Host& host = *self->owner;
     const float scale = self->dpi / 96.f;
     switch (message) {
+    case WM_QUERYENDSESSION:
+        return host.sessionEnd.onQueryEndSession() ? TRUE : FALSE;
+    case WM_ENDSESSION:
+        if (wp != 0) host.handleEndSession();
+        return 0;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_MOUSEWHEEL: {
@@ -2777,6 +2834,11 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
     Host& host = *self->owner;
     const float scale = self->dpi / 96.f;
     switch (message) {
+    case WM_QUERYENDSESSION:
+        return host.sessionEnd.onQueryEndSession() ? TRUE : FALSE;
+    case WM_ENDSESSION:
+        if (wp != 0) host.handleEndSession();
+        return 0;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_MOUSEWHEEL: {

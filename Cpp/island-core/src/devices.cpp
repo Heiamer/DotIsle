@@ -295,10 +295,9 @@ DeviceWatch::~DeviceWatch() {
 
 void DeviceWatch::teardown(bool clearBackoff) {
     scheduler.stop();
-    // 使用带短等待窗口的非阻塞停机：常态下直接 join；若坏读卡器/网络盘导致
-    // 同步 Win32 系统调用（如 GetVolumeInformationW）长时间不返回，则安全 detach
-    // 自持 shared_ptr<Session> 的旧工作线程，避免阻塞 UI 线程与退出流程。
-    runner.stopWithTimeout(15);
+    // 始终向工作线程发送取消信号并同步 join，确保 COM 线程完成 CoUninitialize() 后再返回，
+    // 杜绝全屏/锁屏/析构时 detach 导致的悬空访问与 COM 线程泄漏。
+    runner.stop();
     listener.reset();
     queue.baseline.clear();
     queue.alerts.clear();
