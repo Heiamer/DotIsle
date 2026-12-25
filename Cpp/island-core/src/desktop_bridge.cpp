@@ -5000,13 +5000,14 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
 
             SYSTEMTIME afterSt{};
             GetLocalTime(&afterSt);
+            const std::uint64_t afterTickMs = GetTickCount64();
             desktop_widget::LocalClockTime afterNow{
                 afterSt.wYear, afterSt.wMonth, afterSt.wDay,
                 afterSt.wHour, afterSt.wMinute, afterSt.wSecond, afterSt.wMilliseconds,
-                GetTickCount64()
+                afterTickMs
             };
             const std::uint32_t schedWait = desktop_widget::computeDesktopWaitTimeoutMs(scheduleEntries, afterNow);
-            if (auto persistWait = persistQueue.nextWaitMs(afterNow.tickMs)) {
+            if (auto persistWait = persistQueue.nextWaitMs(afterTickMs)) {
                 return std::min(schedWait, *persistWait);
             }
             return schedWait;
