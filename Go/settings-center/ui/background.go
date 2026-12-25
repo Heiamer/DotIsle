@@ -480,6 +480,10 @@ func (a *App) savePrefsErr() error {
 		}
 		return prefs.ErrPrefs("偏好文件异常，原文件已保留（只读保护）")
 	}
-	path, _, _ := prefs.Paths(a.Data)
-	return prefs.Save(path, &a.Prefs)
+	settings, err := prefs.LoadSettingsMap(a.Data)
+	if err != nil {
+		settings = prefs.CoreDefaultsMap()
+	}
+	settings = prefs.SyncPreferencesToSettings(a.Prefs, settings)
+	return prefs.SaveSyncedDualStore(a.Data, a.Prefs, settings)
 }
