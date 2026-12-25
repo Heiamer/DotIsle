@@ -1,8 +1,9 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -122,7 +123,7 @@ func (a *App) expandedTodos(c *ui.Context, r overviewRect) {
 			pending = append(pending, item)
 		}
 	}
-	sort.SliceStable(pending, func(i, j int) bool { return pending[i].Date+pending[i].Time < pending[j].Date+pending[j].Time })
+	slices.SortStableFunc(pending, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
 	a.overviewCount(c, g, len(pending), "件待完成")
 	x, w := g.bodyX, g.bodyW
 	if len(pending) == 0 {

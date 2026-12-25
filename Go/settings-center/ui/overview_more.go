@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
-	"github.com/egoist/mygo/ui"
-	"sort"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type wirelessBattery struct {
@@ -152,7 +154,7 @@ func (a *App) overviewMore(c *ui.Context, r overviewRect) {
 				items = append(items, t)
 			}
 		}
-		sort.SliceStable(items, func(i, j int) bool { return items[i].Date+items[i].Time < items[j].Date+items[j].Time })
+		slices.SortStableFunc(items, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
 		if len(items) == 0 {
 			Label(c, "接下来，留给自己", x, y+30, 18, s.OnSurface, true, w)
 			Label(c, "新建待办后，安排会显示在这里", x, y+70, 11, s.OnSurfaceVariant, false, w)
