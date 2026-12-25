@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cwctype>
 #include <mutex>
@@ -1616,5 +1618,75 @@ inline SessionJumpAction planSessionRowJump(const SessionRowState& state) noexce
     }
     return SessionJumpAction::NoSupportedPattern;
 }
+
+// ---- 可取消无锁休眠等待控制器（供 AccessibilityGate 生产路径与跨平台单测共用） ----
+// 等待期间通过 condition_variable::wait_for 释放互斥锁，pollFn 执行期间亦不持有锁；
+// 任意线程调用 cancel() 后所有在途等待在亚毫秒级立即唤醒返回 false，绝不阻塞退出或配置更新。
+class GateWaitController {
+public:
+    uint64_t beginWait() const noexcept {
+        std::lock_guard<std::mutex> lk(mu_);
+        return cancelEpoch_;
+    }
+
+    void cancel() noexcept {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            ++cancelEpoch_;
+        }
+        cv_.notify_all();
+    }
+
+    bool isCancelled(uint64_t epoch) const noexcept {
+        std::lock_guard<std::mutex> lk(mu_);
+        return cancelEpoch_ != epoch;
+    }
+
+    // 返回 true 表示完整等待了该时间片且未被取消；返回 false 表示已收到取消唤醒
+    bool waitSlice(uint64_t epoch, std::chrono::milliseconds duration) const {
+        if (duration.count() <= 0) {
+            return !isCancelled(epoch);
+        }
+        std::unique_lock<std::mutex> lk(mu_);
+        const bool cancelled = cv_.wait_for(lk, duration, [&]() { return cancelEpoch_ != epoch; });
+        return !cancelled;
+    }
+
+    // 在 totalTimeout 预算内按 slice 间隔轮询 pollFn()，等待与 pollFn() 执行全程不持有外部共享锁。
+    // pollFn() 返回 true 且期间未被取消时立即返回 true；超时或收到 cancel() 立即返回 false。
+    template <typename PollFn>
+    bool waitUntil(uint64_t epoch,
+                   std::chrono::milliseconds totalTimeout,
+                   std::chrono::milliseconds slice,
+                   PollFn&& pollFn) const {
+        const auto deadline = std::chrono::steady_clock::now() + totalTimeout;
+        const auto step = (slice.count() > 0) ? slice : std::chrono::milliseconds(10);
+        while (true) {
+            if (isCancelled(epoch)) {
+                return false;
+            }
+            if (pollFn()) {
+                return !isCancelled(epoch);
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                return false;
+            }
+            const auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            const auto waitDur = (remain < step) ? remain : step;
+            if (waitDur.count() <= 0) {
+                return false;
+            }
+            if (!waitSlice(epoch, waitDur)) {
+                return false;
+            }
+        }
+    }
+
+private:
+    mutable std::mutex mu_;
+    mutable std::condition_variable cv_;
+    uint64_t cancelEpoch_ = 0;
+};
 
 } // namespace island::im::wechat4
