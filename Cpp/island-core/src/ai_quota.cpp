@@ -204,9 +204,11 @@ std::optional<DecryptedCred> readDpapiCredential(const std::filesystem::path& da
                                                  const std::wstring& id,
                                                  const std::wstring& expectedProvider,
                                                  const std::wstring& expectedSite) {
-    auto p = dataDir / L"ai-quota" / (id + L".dpapi");
+    std::filesystem::path p;
+    if (!ai_quota::resolveSafeQuotaDpapiPath(dataDir, id, p)) return std::nullopt;
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(p, ec)) return std::nullopt;
+    const auto st = std::filesystem::symlink_status(p, ec);
+    if (ec || st.type() != std::filesystem::file_type::regular) return std::nullopt;
     auto sz = std::filesystem::file_size(p, ec);
     if (ec || sz == 0 || sz > 48 * 1024) return std::nullopt;
     std::ifstream f(p, std::ios::binary);
@@ -927,12 +929,14 @@ AiQuotaMonitor::Object AiQuotaMonitor::readingToJson(const Reading& r) {
 }
 
 void AiQuotaMonitor::removeSource(const std::wstring& id, const std::filesystem::path& dataDir) {
+    if (!ai_quota::isValidQuotaSourceId(id)) {
+        return;
+    }
     {
         std::lock_guard lock(mutex);
         std::erase_if(readings, [&](const Reading& r) { return r.id == id; });
     }
-    std::error_code ec;
-    std::filesystem::remove(dataDir / L"ai-quota" / (id + L".dpapi"), ec);
+    (void)ai_quota::removeQuotaDpapiFileSafe(dataDir, id);
 }
 
 void AiQuotaMonitor::triggerRefresh(const Object& settingsObj, const Array& profilesArr,
