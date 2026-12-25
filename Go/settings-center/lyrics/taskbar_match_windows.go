@@ -5,13 +5,14 @@ package lyrics
 import (
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	tbMap       = syscall.NewLazyDLL("kernel32.dll").NewProc("LCMapStringEx")
-	tbCRT       = syscall.NewLazyDLL("msvcrt.dll")
+	tbMap       = windows.NewLazySystemDLL("kernel32.dll").NewProc("LCMapStringEx")
+	tbCRT       = windows.NewLazySystemDLL("msvcrt.dll")
 	tbLowerProc = tbCRT.NewProc("towlower")
 	tbSpaceProc = tbCRT.NewProc("iswspace")
 	tbAlnumProc = tbCRT.NewProc("iswalnum")
@@ -24,7 +25,7 @@ var (
 
 func tbZHCNLocale() *uint16 {
 	tbLocaleOnce.Do(func() {
-		tbLocalePtr, _ = syscall.UTF16PtrFromString("zh-CN")
+		tbLocalePtr, _ = windows.UTF16PtrFromString("zh-CN")
 	})
 	return tbLocalePtr
 }

@@ -1,10 +1,11 @@
 package ui
 
 import (
+	"cmp"
 	"image/png"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,7 +202,7 @@ func TestMaterialSegmentedControlsAreIndependent(t *testing.T) {
 				out = append(out, info.Bounds)
 			}
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Y < out[j].Y })
+		slices.SortFunc(out, func(a, b ui.Rect) int { return cmp.Compare(a.Y, b.Y) })
 		return out
 	}
 

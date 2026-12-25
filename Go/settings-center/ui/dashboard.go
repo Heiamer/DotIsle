@@ -2,11 +2,13 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
-	"github.com/egoist/mygo/ui"
 	"math"
-	"sort"
+	"slices"
 	"strings"
+
+	"github.com/egoist/mygo/ui"
 )
 
 const overviewCardHeight float32 = 264
@@ -272,7 +274,7 @@ func (a *App) dashboardTodos(c *ui.Context, r overviewRect) {
 	IconButton(c, p, "添加待办", x+w-50, y+10, 32, 32, "add", false, true, func() { a.openTodoDialog("") })
 	today, _ := a.todoNow()
 	items := a.todoItems()
-	sort.SliceStable(items, func(i, j int) bool { return items[i].Date+items[i].Time < items[j].Date+items[j].Time })
+	slices.SortStableFunc(items, func(a, b goTodo) int { return cmp.Compare(a.Date+a.Time, b.Date+b.Time) })
 	pending := []goTodo{}
 	for _, item := range items {
 		if !todoDone(item, today) {

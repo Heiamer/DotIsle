@@ -3,9 +3,10 @@
 package ui
 
 import (
-	"syscall"
 	"unicode/utf16"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const ofnOverwritePrompt = 0x00000002
@@ -15,7 +16,7 @@ var procGetSaveFileName = comdlg32.NewProc("GetSaveFileNameW")
 // saveBackupFileDialog 打开 Windows 原生保存对话框，返回所选 .json 路径；取消返回空字符串。
 func saveBackupFileDialog(owner uintptr, title, filter, defaultName, initialDir string) string {
 	utf16Ptr := func(s string) *uint16 {
-		p, _ := syscall.UTF16PtrFromString(s)
+		p, _ := windows.UTF16PtrFromString(s)
 		return p
 	}
 	filterBuf := utf16.Encode([]rune(filter))
@@ -49,5 +50,5 @@ func saveBackupFileDialog(owner uintptr, title, filter, defaultName, initialDir 
 	if r == 0 {
 		return ""
 	}
-	return syscall.UTF16ToString(fileBuf)
+	return windows.UTF16ToString(fileBuf)
 }
