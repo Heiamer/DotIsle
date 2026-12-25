@@ -239,3 +239,117 @@ func (p Palette60) SemTagBgAlpha() float64 {
 	}
 	return 0.12
 }
+
+// 间距阶梯（严格 4pt 网格）与标准控件高度阶梯（DIP）。
+const (
+	SpaceXS60 float32 = 4
+	SpaceSM60 float32 = 8
+	SpaceMD60 float32 = 12
+	SpaceLG60 float32 = 16
+	SpaceXL60 float32 = 24
+
+	ControlHSM60 float32 = 30
+	ControlHMD60 float32 = 36
+	ControlHLG60 float32 = 40
+)
+
+// TypeStyle60 定义受控字阶令牌（所有字号 >= MinFontSize60，字重 <= CJKMaxWeight60）。
+type TypeStyle60 struct {
+	Size       float32
+	Weight     int
+	LineHeight float32
+}
+
+var (
+	TypePageTitle60    = TypeStyle60{Size: 20, Weight: 600, LineHeight: 28}
+	TypeSectionTitle60 = TypeStyle60{Size: 15, Weight: 600, LineHeight: 21}
+	TypeBody60         = TypeStyle60{Size: 13.5, Weight: 400, LineHeight: 19}
+	TypeBodyStrong60   = TypeStyle60{Size: 13.5, Weight: 500, LineHeight: 19}
+	TypeCaption60      = TypeStyle60{Size: 12, Weight: 400, LineHeight: 17}
+	TypeBadge60        = TypeStyle60{Size: 12, Weight: 500, LineHeight: 16}
+)
+
+// MotionSpec60 定义交互动效时长令牌（毫秒）；减少动态效果模式下所有非必要过渡归零。
+type MotionSpec60 struct {
+	HoverMs int
+	PressMs int
+	ModalMs int
+}
+
+// MotionTokens60 返回当前动态效果偏好对应的交互动效时长令牌。
+func MotionTokens60(reducedMotion bool) MotionSpec60 {
+	if reducedMotion {
+		return MotionSpec60{HoverMs: 0, PressMs: 0, ModalMs: 0}
+	}
+	return MotionSpec60{HoverMs: 120, PressMs: 80, ModalMs: 180}
+}
+
+// StatusTone60 标识组件级语义状态色调（用于徽章、状态横幅、提示条）。
+type StatusTone60 int
+
+const (
+	ToneNeutral StatusTone60 = iota
+	ToneAccent
+	ToneSuccess
+	ToneWarning
+	ToneCritical
+)
+
+// ToneColors60 为某个 StatusTone60 派生出的前景色、已合成背景色与边框色。
+type ToneColors60 struct {
+	Foreground uint32
+	Background uint32
+	Border     uint32
+}
+
+// StatusTone 将语义状态映射到当前调色板（兼容浅色/暗色/高对比度），确保前景在背景上满足 WCAG 对比度。
+func (p Palette60) StatusTone(tone StatusTone60) ToneColors60 {
+	highContrast := !p.HasSurfaceShadow && p.BorderSurface.Alpha >= 0.99
+	if tone == ToneNeutral {
+		bg := p.BgInset
+		border := BlendAlpha60(p.BorderSurface, p.BgSurface)
+		if highContrast {
+			border = p.BorderControl
+		}
+		return ToneColors60{
+			Foreground: p.TextSecondary,
+			Background: bg,
+			Border:     border,
+		}
+	}
+
+	var fg uint32
+	switch tone {
+	case ToneAccent:
+		fg = p.Accent
+	case ToneSuccess:
+		fg = p.SemHealth
+	case ToneWarning:
+		fg = p.SemWarning
+	case ToneCritical:
+		fg = p.SemCritical
+	default:
+		fg = p.TextSecondary
+	}
+
+	if highContrast {
+		return ToneColors60{
+			Foreground: fg,
+			Background: p.BgSurface,
+			Border:     fg,
+		}
+	}
+
+	bgAlpha := 0.10
+	if p.Dark {
+		bgAlpha = 0.13
+	}
+	bg := BlendAlpha60(AlphaColor60{RGB: fg, Alpha: bgAlpha}, p.BgSurface)
+	border := BlendAlpha60(AlphaColor60{RGB: fg, Alpha: 0.28}, p.BgSurface)
+	return ToneColors60{
+		Foreground: fg,
+		Background: bg,
+		Border:     border,
+	}
+}
+
