@@ -476,11 +476,13 @@ func (a *App) confirmFactoryReset() {
 		a.backup.reenterCredentials = nil
 		if strings.TrimSpace(a.Data) != "" {
 			if reloadErr := a.reloadProtectedPrefs(); reloadErr != nil {
-				a.backup.statusError = true
-				a.backup.statusText = "已恢复出厂配置，但偏好设置热重载失败：" + reloadErr.Error()
-				a.backup.statusDetail = ""
-				a.pushToast("偏好设置热重载失败")
-				return
+				if owErr := a.confirmOverwriteCorruptPrefs(); owErr != nil {
+					a.backup.statusError = true
+					a.backup.statusText = "已恢复出厂配置，但偏好设置热重载失败：" + reloadErr.Error()
+					a.backup.statusDetail = owErr.Error()
+					a.pushToast("偏好设置热重载失败")
+					return
+				}
 			}
 			a.Palette = BuildPalette(&a.Prefs, a.settings(), a.State)
 		}
