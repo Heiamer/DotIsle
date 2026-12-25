@@ -1,5 +1,6 @@
 #include "model.h"
 #include "ai_quota_catalog.h"
+#include "ai_session_routing.h"
 #include "telemetry_policy.h"
 #include "fullscreen_guard.h"
 #include "config_backup.h"
@@ -871,25 +872,11 @@ static bool presentAiSessionCard(const ai_session::AiSessionTracker& tracker, Vi
         }
     }
 
-    const Text tokenSuffix = s.pendingToken.empty() ? Text{} : (L"@" + Text(winrt::to_hstring(s.pendingToken)));
     next.buttons.clear();
-    if (isQuestion && cfg.allowApproval && !multiQuestionOrMultiSelect && !s.options.empty() && s.options.size() <= 6) {
-        // 单题单选且选项数 <= 6：在灵动岛完整呈现全部选项 + 交还终端，按钮 ID 绑定 pendingToken 防 TOCTOU
-        for (size_t i = 0; i < s.options.size(); ++i) {
-            Text lbl = clipDisplay(Text(winrt::to_hstring(s.options[i].label)), 8);
-            next.buttons.push_back({L"opt:" + std::to_wstring(i) + tokenSuffix, std::to_wstring(i + 1) + L". " + lbl, true});
-        }
-        next.buttons.push_back({L"cancel" + tokenSuffix, L"交还终端", true});
-    } else if (isQuestion && cfg.allowApproval) {
-        next.buttons.push_back({L"cancel" + tokenSuffix, L"交还终端", true});
-        if (cfg.jumpToWindow) next.buttons.push_back({L"jump", L"跳回窗口", true});
-    } else if (waiting && cfg.allowApproval) {
-        next.buttons.push_back({L"approve" + tokenSuffix, L"批准", true});
-        next.buttons.push_back({L"reject" + tokenSuffix, L"拒绝", true});
-        next.buttons.push_back({L"handoff" + tokenSuffix, L"交还终端", true});
-        if (cfg.jumpToWindow) next.buttons.push_back({L"jump", L"跳回窗口", true});
-    } else if (cfg.jumpToWindow) {
-        next.buttons.push_back({L"jump", L"跳回窗口", true});
+    const auto buttonSpecs = ai_session::routing::buildAiSessionCardButtons(s, cfg.allowApproval, cfg.jumpToWindow);
+    next.buttons.reserve(buttonSpecs.size());
+    for (const auto& spec : buttonSpecs) {
+        next.buttons.push_back({Text(winrt::to_hstring(spec.id)), Text(winrt::to_hstring(spec.label)), spec.enabled});
     }
     if (!s.lastFeedback.empty()) {
         next.extensionFeedback = Text(winrt::to_hstring(s.lastFeedback));
@@ -4574,44 +4561,37 @@ void Model::input() {
                 SetEvent(server.wake.value);
             }
             else if (event.command==L"aiSessionAction") {
-                auto separator = event.id.rfind(L'/');
-                if (separator == Text::npos || separator == 0) continue;
-                auto sid = event.id.substr(0, separator);
-                auto rawAct = event.id.substr(separator + 1);
-                Text act = rawAct;
-                Text pendingTok;
-                if (auto atPos = rawAct.find(L'@'); atPos != Text::npos) {
-                    act = rawAct.substr(0, atPos);
-                    pendingTok = rawAct.substr(atPos + 1);
+                const std::string payloadUtf8 = winrt::to_string(event.id);
+                std::optional<ai_session::AiSession> foundSess;
+                if (const auto sep = payloadUtf8.rfind('/'); sep != std::string::npos && sep > 0) {
+                    foundSess = aiSessions.findSession(payloadUtf8.substr(0, sep));
                 }
-                if (act == L"jump") {
+                const auto route = ai_session::routing::parseAiSessionActionPayload(
+                    payloadUtf8, foundSess ? &*foundSess : nullptr);
+                if (route.kind == ai_session::routing::ParsedActionRoute::Kind::Invalid) {
+                    if (!route.sessionId.empty()) {
+                        extensionFeedbackId = L"ai_session:" + Text(winrt::to_hstring(route.sessionId));
+                        extensionFeedback = route.errorMessage.empty()
+                                                ? L"会话操作无效"
+                                                : Text(winrt::to_hstring(route.errorMessage));
+                        extensionFeedbackUntil = GetTickCount64() + 2600;
+                        publish(false);
+                        SetEvent(server.wake.value);
+                    }
+                    continue;
+                }
+                const Text sid = Text(winrt::to_hstring(route.sessionId));
+                if (route.kind == ai_session::routing::ParsedActionRoute::Kind::Focus) {
                     value.SetNamedValue(L"sessionId", str(sid));
                     dispatch(L"aiSessionFocus", value, response);
                 } else {
                     value.SetNamedValue(L"sessionId", str(sid));
-                    if (!pendingTok.empty()) {
-                        value.SetNamedValue(L"pendingToken", str(pendingTok));
+                    if (!route.pendingToken.empty()) {
+                        value.SetNamedValue(L"pendingToken", str(Text(winrt::to_hstring(route.pendingToken))));
                     }
-                    if (act.starts_with(L"opt:")) {
-                        size_t idx = 0;
-                        try { idx = std::stoul(act.substr(4)); } catch (...) { idx = 0; }
-                        std::wstring chosen;
-                        if (auto sess = aiSessions.findSession(winrt::to_string(sid))) {
-                            if (pendingTok.empty() || sess->pendingToken == winrt::to_string(pendingTok)) {
-                                if (idx < sess->options.size()) {
-                                    chosen = Text(winrt::to_hstring(sess->options[idx].label));
-                                }
-                            }
-                        }
-                        value.SetNamedValue(L"action", str(L"reply"));
-                        value.SetNamedValue(L"reply", str(chosen.empty() ? act : chosen));
-                    } else if (act == L"handoff" || act == L"cancel") {
-                        value.SetNamedValue(L"action", str(L"handoff"));
-                    } else if (act == L"skip") {
-                        value.SetNamedValue(L"action", str(L"reject"));
-                        value.SetNamedValue(L"reply", str(L"skipped"));
-                    } else {
-                        value.SetNamedValue(L"action", str(act));
+                    value.SetNamedValue(L"action", str(Text(winrt::to_hstring(route.action))));
+                    if (!route.reply.empty()) {
+                        value.SetNamedValue(L"reply", str(Text(winrt::to_hstring(route.reply))));
                     }
                     try {
                         dispatch(L"aiSessionRespond", value, response);
