@@ -1,65 +1,87 @@
 """DotIsle 3.0 update acceptance matrix (isolated copies only).
 
-Covers real upgrades from older C++ releases (5.6.0 / 5.6.1 -> 5.6.3), an
-in-app update using the 5.6.3 transactional updater against a synthetic newer
-package, downgrade handling (in-app refusal + forced rollback install), stale
-Center lock handling, isolation from other portable copies, and failure /
-rollback / diagnostic-log paths.
+Covers real DotIsle.Updater.exe apply and rollback paths against a packaged
+portable runtime directory and ZIP archive without relying on external local
+release directories, plus optional historical upgrade/downgrade scenarios when
+--old-zips-dir is explicitly provided.
 
 Every scenario runs in its own temporary directory with a unique test pipe and
-data directory; the user's real DotIsle installation is never touched.
+data directory; the user's real DotIsle installation is never touched. Cleanup
+is strict and never ignores errors so leaked file handles fail immediately.
 """
+
 from __future__ import annotations
 
 import argparse
 import ctypes
-from ctypes import wintypes
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import msvcrt
 import os
-from pathlib import Path
+import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import traceback
 import uuid
 import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+if os.name == "nt":
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    kernel32.WaitNamedPipeW.restype = wintypes.BOOL
+    kernel32.PeekNamedPipe.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.PeekNamedPipe.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+else:
+    msvcrt = None  # type: ignore[assignment]
+    wintypes = None  # type: ignore[assignment]
+    kernel32 = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parent.parent
-RELEASE_OUT = ROOT / "publish" / "release-output"
-RELEASE_RUNTIME = RELEASE_OUT / "DotIsle-5.6.3"
-RELEASE_ZIP = RELEASE_OUT / "LyricIsland-5.6.3-Portable.zip"
-OLD = ROOT / "dist-test" / "update-tests" / "old"
-OLD_ZIPS = ROOT / "dist-test" / "update-tests" / "releases"
-VERSION = "5.6.3"
-REQUIRED_BINS = ["LyricIsland.exe", "LyricIsland.Center.exe", "DotIsle.Updater.exe",
-                 "dotisle_core.dll", "dotisle_desktop.dll"]
-
-kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-kernel32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
-kernel32.WaitNamedPipeW.restype = wintypes.BOOL
-kernel32.PeekNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                                   ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
-kernel32.PeekNamedPipe.restype = wintypes.BOOL
-kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-kernel32.OpenProcess.restype = wintypes.HANDLE
-kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-kernel32.GetExitCodeProcess.restype = wintypes.BOOL
-kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-kernel32.TerminateProcess.restype = wintypes.BOOL
-kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-kernel32.WaitForSingleObject.restype = wintypes.DWORD
-kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-kernel32.CloseHandle.restype = wintypes.BOOL
-kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                 ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-kernel32.CreateFileW.restype = wintypes.HANDLE
-kernel32.INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+REQUIRED_BINS = [
+    "LyricIsland.exe",
+    "LyricIsland.Center.exe",
+    "DotIsle.Updater.exe",
+    "dotisle_core.dll",
+    "dotisle_desktop.dll",
+]
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_TERMINATE = 0x0001
@@ -71,20 +93,77 @@ OPEN_EXISTING = 3
 FILE_ATTRIBUTE_NORMAL = 0x80
 
 
+@dataclass(frozen=True)
+class MatrixContext:
+    runtime: Path
+    version: str
+    package_zip: Path | None = None
+    old_dir: Path | None = None
+    old_zips_dir: Path | None = None
+
+
+def bump_patch_version(version: str, delta: int = 1) -> str:
+    """Return a synthetic higher patch version (e.g. 5.6.4 + 1 -> 5.6.5)."""
+    base = version.split("-", 1)[0]
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base)
+    if not match:
+        raise ValueError(f"Unsupported semantic version format: {version!r}")
+    major, minor, patch = (int(part) for part in match.groups())
+    return f"{major}.{minor}.{patch + delta}"
+
+
+def detect_runtime_version(runtime: Path) -> str:
+    """Read version from Assets/RuntimeFiles.json or Portable.json inside runtime."""
+    inv_path = runtime / "Assets" / "RuntimeFiles.json"
+    if inv_path.is_file():
+        inv = json.loads(inv_path.read_text(encoding="utf-8"))
+        ver = str(inv.get("version") or "").strip()
+        if ver:
+            return ver
+    portable_path = runtime / "Portable.json"
+    if portable_path.is_file():
+        portable = json.loads(portable_path.read_text(encoding="utf-8"))
+        ver = str(portable.get("version") or "").strip()
+        if ver:
+            return ver
+    raise RuntimeError(f"Cannot detect runtime version from {runtime} (missing RuntimeFiles.json / Portable.json)")
+
+
+def strict_rmtree(path: Path, *, retries: int = 20, delay: float = 0.2) -> None:
+    """Remove directory strictly without ignoring errors so handle leaks fail loudly."""
+    if not path.exists():
+        return
+    last_error: OSError | None = None
+    for attempt in range(retries):
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError as exc:
+            last_error = exc
+            if attempt + 1 < retries:
+                time.sleep(delay)
+    raise RuntimeError(f"Failed to clean directory (possible leaked file handle): {path} ({last_error})") from last_error
+
+
+def reset_scratch_dir(base: Path) -> None:
+    strict_rmtree(base)
+    base.mkdir(parents=True)
+
+
 def sha256_file(path: Path) -> str:
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def wait_for(fn, timeout=20.0, interval=0.15, description="condition"):
+def wait_for(fn: Callable[[], Any], timeout: float = 20.0, interval: float = 0.15, description: str = "condition") -> Any:
     deadline = time.monotonic() + timeout
-    last_error = None
+    last_error: Exception | None = None
     while time.monotonic() < deadline:
         try:
             result = fn()
             if result:
                 return result
-        except Exception as error:  # noqa: BLE001 - poll loop
+        except (OSError, ValueError, RuntimeError, TimeoutError, AssertionError) as error:
             last_error = error
         time.sleep(interval)
     detail = f" ({last_error})" if last_error else ""
@@ -104,7 +183,7 @@ def pid_alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
-def wait_pid_gone(pid: int, timeout=8.0) -> bool:
+def wait_pid_gone(pid: int, timeout: float = 8.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not pid_alive(pid):
@@ -124,29 +203,42 @@ def terminate_pid(pid: int) -> None:
         kernel32.CloseHandle(handle)
 
 
-def open_no_delete_lock(path: Path):
+def open_no_delete_lock(path: Path) -> int:
     """Hold a read/write handle without FILE_SHARE_DELETE so replace fails."""
-    handle = kernel32.CreateFileW(str(path), 0x80000000 | 0x40000000,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE, None,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+    handle = kernel32.CreateFileW(
+        str(path),
+        0x80000000 | 0x40000000,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        None,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
     if handle in (None, 0, kernel32.INVALID_HANDLE_VALUE):
         raise ctypes.WinError(ctypes.get_last_error())
     return handle
 
 
-def close_handle(handle) -> None:
+def close_handle(handle: int | None) -> None:
     if handle:
         kernel32.CloseHandle(handle)
 
 
-def pipe_request(pipe: str, command: str, value=None, *, timeout=8.0,
-                 connect_timeout=5.0, allow_closed=False):
+def pipe_request(
+    pipe: str,
+    command: str,
+    value: Any = None,
+    *,
+    timeout: float = 8.0,
+    connect_timeout: float = 5.0,
+    allow_closed: bool = False,
+) -> Any:
     deadline = time.monotonic() + connect_timeout
     stream = None
     while True:
         if kernel32.WaitNamedPipeW(pipe, 100):
             try:
-                stream = open(pipe, "r+b", buffering=0)
+                stream = Path(pipe).open("r+b", buffering=0)  # noqa: SIM115 - enters `with stream:` immediately below
                 break
             except OSError:
                 pass
@@ -165,8 +257,14 @@ def pipe_request(pipe: str, command: str, value=None, *, timeout=8.0,
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             available = wintypes.DWORD()
-            if not kernel32.PeekNamedPipe(msvcrt.get_osfhandle(stream.fileno()), None, 0,
-                                          None, ctypes.byref(available), None):
+            if not kernel32.PeekNamedPipe(
+                msvcrt.get_osfhandle(stream.fileno()),
+                None,
+                0,
+                None,
+                ctypes.byref(available),
+                None,
+            ):
                 error = ctypes.get_last_error()
                 if allow_closed and error in (109, 232, 233):
                     return None
@@ -203,10 +301,10 @@ class UpdateFeed:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
 
-            def log_message(self, *_):
+            def log_message(self, *_: Any) -> None:
                 pass
 
-            def reply(self, data: bytes, content_type="application/octet-stream"):
+            def reply(self, data: bytes, content_type: str = "application/octet-stream") -> None:
                 self.send_response(200)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
@@ -216,17 +314,21 @@ class UpdateFeed:
                 except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
                     pass
 
-            def do_GET(self):
+            def do_GET(self) -> None:
                 if self.path == "/releases":
-                    payload = [{
-                        "tag_name": "v" + feed.version,
-                        "body": "update matrix fixture",
-                        "assets": [
-                            {"name": feed.asset, "browser_download_url": feed.base + "/package"},
-                            {"name": f"LyricIsland-{feed.version}-SHA256.txt",
-                             "browser_download_url": feed.base + "/sha"},
-                        ],
-                    }]
+                    payload = [
+                        {
+                            "tag_name": "v" + feed.version,
+                            "body": "update matrix fixture",
+                            "assets": [
+                                {"name": feed.asset, "browser_download_url": feed.base + "/package"},
+                                {
+                                    "name": f"LyricIsland-{feed.version}-SHA256.txt",
+                                    "browser_download_url": feed.base + "/sha",
+                                },
+                            ],
+                        }
+                    ]
                     self.reply(json.dumps(payload).encode("utf-8"), "application/json")
                 elif self.path == "/sha":
                     self.reply(f"{feed.sha}  {feed.asset}\n".encode("ascii"), "text/plain")
@@ -241,7 +343,7 @@ class UpdateFeed:
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
 
-    def close(self):
+    def close(self) -> None:
         self.http.shutdown()
         self.http.server_close()
         self.thread.join(timeout=5)
@@ -249,8 +351,14 @@ class UpdateFeed:
 
 def clean_env() -> dict[str, str]:
     env = dict(os.environ)
-    for key in ("DOTISLE_TEST_UPDATE_ENDPOINT", "DOTISLE_TEST_STORE", "DOTISLE_TEST_WIDGETS",
-                "LYRICISLAND_TEST_PIPE", "LYRICISLAND_NATIVE_DATA", "DOTISLE_POC_MEDIA"):
+    for key in (
+        "DOTISLE_TEST_UPDATE_ENDPOINT",
+        "DOTISLE_TEST_STORE",
+        "DOTISLE_TEST_WIDGETS",
+        "LYRICISLAND_TEST_PIPE",
+        "LYRICISLAND_NATIVE_DATA",
+        "DOTISLE_POC_MEDIA",
+    ):
         env.pop(key, None)
     env["PATH"] = r"C:\Windows\System32;C:\Windows;" + env.get("PATH", "")
     return env
@@ -258,81 +366,112 @@ def clean_env() -> dict[str, str]:
 
 def write_consent(data: Path, runtime: Path) -> None:
     text = (ROOT / "Go/settings-center/consent/disclaimer.zh-CN.txt").read_text(encoding="utf-8")
-    inventory = json.loads((runtime / "Assets/RuntimeFiles.json").read_text(encoding="utf-8"))
-    (data / "consent.json").write_text(json.dumps({
-        "appVersion": inventory["version"],
-        "revision": "2026-11-17.1",
-        "sha256": hashlib.sha256(text.encode()).hexdigest(),
-        "accepted": True,
-        "acceptedAtUnix": int(time.time()),
-    }), encoding="utf-8")
+    app_version = detect_runtime_version(runtime)
+    (data / "consent.json").write_text(
+        json.dumps(
+            {
+                "appVersion": app_version,
+                "revision": "2026-11-17.1",
+                "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "accepted": True,
+                "acceptedAtUnix": int(time.time()),
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
-def prepare_data(data: Path, runtime: Path, marker="keep-me") -> None:
+def prepare_data(data: Path, runtime: Path, marker: str = "keep-me") -> None:
     data.mkdir(parents=True, exist_ok=True)
     write_consent(data, runtime)
-    (data / "settings.json").write_text(json.dumps({
-        "AutoStart": False, "AutoCheckUpdatesEnabled": False,
-        "DeviceRemindersEnabled": False, "SystemStateHintsEnabled": False,
-        "NotificationsEnabled": False, "TodoSoundEnabled": False,
-        "NotificationSoundEnabled": False, "DeviceSoundEnabled": False,
-        "GestureTutorialSeen": True, "OnlineSongInfo": False,
-        "UpdateGlowEnabled": True, "UpdateMatrixMarker": marker,
-    }), encoding="utf-8")
+    (data / "settings.json").write_text(
+        json.dumps(
+            {
+                "AutoStart": False,
+                "AutoCheckUpdatesEnabled": False,
+                "DeviceRemindersEnabled": False,
+                "SystemStateHintsEnabled": False,
+                "NotificationsEnabled": False,
+                "TodoSoundEnabled": False,
+                "NotificationSoundEnabled": False,
+                "DeviceSoundEnabled": False,
+                "GestureTutorialSeen": True,
+                "OnlineSongInfo": False,
+                "UpdateGlowEnabled": True,
+                "UpdateMatrixMarker": marker,
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 class Session:
-    def __init__(self, runtime: Path, data: Path, *, endpoint: str | None = None,
-                 pipe: str | None = None, env_extra: dict | None = None):
+    def __init__(
+        self,
+        runtime: Path,
+        data: Path,
+        *,
+        endpoint: str | None = None,
+        pipe: str | None = None,
+        env_extra: dict[str, str] | None = None,
+    ):
         self.runtime = runtime.resolve()
         self.data = data.resolve()
         self.pipe = pipe or (r"\\.\pipe\LyricIsland.Settings.test.cpp.matrix." + uuid.uuid4().hex)
         self.env = clean_env()
-        self.env.update({
-            "LYRICISLAND_TEST_PIPE": self.pipe.split("\\")[-1],
-            "LYRICISLAND_NATIVE_DATA": str(self.data),
-            "DOTISLE_TEST_STORE": "1",
-            "DOTISLE_POC_MEDIA": "0",
-        })
+        self.env.update(
+            {
+                "LYRICISLAND_TEST_PIPE": self.pipe.split("\\")[-1],
+                "LYRICISLAND_NATIVE_DATA": str(self.data),
+                "DOTISLE_TEST_STORE": "1",
+                "DOTISLE_POC_MEDIA": "0",
+            }
+        )
         if endpoint:
             self.env["DOTISLE_TEST_UPDATE_ENDPOINT"] = endpoint
         if env_extra:
             self.env.update(env_extra)
-        self.proc: subprocess.Popen | None = None
+        self.proc: subprocess.Popen[bytes] | None = None
         self.pid: int | None = None
         self.log_path = self.data / "process.log"
         self._log = None
 
-    def launch(self, args=("--demo",), timeout=30.0) -> dict:
+    def launch(self, args: tuple[str, ...] = ("--demo",), timeout: float = 30.0) -> dict[str, Any]:
         self._log = self.log_path.open("ab")
-        self.proc = subprocess.Popen([str(self.runtime / "LyricIsland.exe"), *args],
-                                     cwd=self.runtime, env=self.env, stdout=self._log,
-                                     stderr=self._log, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.proc = subprocess.Popen(
+            [str(self.runtime / "LyricIsland.exe"), *args],
+            cwd=self.runtime,
+            env=self.env,
+            stdout=self._log,
+            stderr=self._log,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
         self.pid = self.proc.pid
 
-        def ready():
+        def ready() -> dict[str, Any]:
+            assert self.proc is not None
             if self.proc.poll() is not None:
                 raise RuntimeError(f"process exited early with {self.proc.returncode}")
             return pipe_request(self.pipe, "state", timeout=4, connect_timeout=2)
 
         try:
             state = wait_for(ready, timeout=timeout, interval=0.2, description="test pipe startup")
-        except Exception:
-            raise RuntimeError(f"app did not start; log: {self.log_tail()}")
+        except (TimeoutError, RuntimeError, OSError) as exc:
+            raise RuntimeError(f"app did not start; log: {self.log_tail()}") from exc
         assert state["processId"] == self.proc.pid, (state.get("processId"), self.proc.pid)
         return state
 
-    def state(self, *, connect_timeout=2.0, timeout=5.0, not_pid=None) -> dict:
+    def state(self, *, connect_timeout: float = 2.0, timeout: float = 5.0, not_pid: int | None = None) -> dict[str, Any]:
         state = pipe_request(self.pipe, "state", connect_timeout=connect_timeout, timeout=timeout)
         if not_pid is not None:
             assert state.get("processId") != not_pid, f"still connected to old process {not_pid}"
         return state
 
-    def command(self, name: str, value=None, **kwargs):
+    def command(self, name: str, value: Any = None, **kwargs: Any) -> Any:
         return pipe_request(self.pipe, name, value, **kwargs)
 
-    def wait_phase(self, phase: str, timeout=60.0, version: str | None = None) -> dict:
-        def check():
+    def wait_phase(self, phase: str, timeout: float = 60.0, version: str | None = None) -> dict[str, Any]:
+        def check() -> dict[str, Any] | None:
             state = self.state(connect_timeout=1, timeout=4)
             update = state.get("softwareUpdate") or {}
             if update.get("phase") != phase:
@@ -340,16 +479,23 @@ class Session:
             if version is not None and update.get("version") != version:
                 return None
             return state
-        return wait_for(check, timeout=timeout, interval=0.15,
-                        description=f"update phase {phase}")
 
-    def wait_new_state(self, old_pid: int, predicate, timeout=45.0, description="new process state") -> dict:
-        def check():
+        return wait_for(check, timeout=timeout, interval=0.15, description=f"update phase {phase}")
+
+    def wait_new_state(
+        self,
+        old_pid: int,
+        predicate: Callable[[dict[str, Any]], bool],
+        timeout: float = 45.0,
+        description: str = "new process state",
+    ) -> dict[str, Any]:
+        def check() -> dict[str, Any] | None:
             state = self.state(connect_timeout=1.5, timeout=4, not_pid=old_pid)
             return state if predicate(state) else None
+
         return wait_for(check, timeout=timeout, interval=0.2, description=description)
 
-    def log_tail(self, limit=4000) -> str:
+    def log_tail(self, limit: int = 4000) -> str:
         try:
             return self.log_path.read_text(encoding="utf-8", errors="replace")[-limit:]
         except OSError:
@@ -360,8 +506,8 @@ class Session:
         if target_pid and pid_alive(target_pid):
             try:
                 pipe_request(self.pipe, "exit", timeout=2, connect_timeout=0.5, allow_closed=True)
-            except Exception:
-                pass
+            except (OSError, TimeoutError) as exc:
+                print(f"[matrix] graceful exit pipe closed/timed out for pid {target_pid}: {exc}", flush=True)
             if not wait_pid_gone(target_pid, 5):
                 terminate_pid(target_pid)
                 wait_pid_gone(target_pid, 3)
@@ -377,8 +523,12 @@ class Session:
             self._log = None
 
 
-def extract_official(version: str, destination: Path) -> Path:
-    archive = OLD_ZIPS / f"v{version}" / f"LyricIsland-{version}-Portable.zip"
+def extract_official(ctx: MatrixContext, version: str, destination: Path) -> Path:
+    if ctx.old_zips_dir is None:
+        raise RuntimeError(f"Scenario requires --old-zips-dir containing v{version}/LyricIsland-{version}-Portable.zip")
+    archive = ctx.old_zips_dir / f"v{version}" / f"LyricIsland-{version}-Portable.zip"
+    if not archive.is_file():
+        raise FileNotFoundError(f"Missing historical archive: {archive}")
     with zipfile.ZipFile(archive) as zf:
         zf.extractall(destination)
     extracted = destination / f"LyricIsland-{version}"
@@ -399,19 +549,27 @@ def write_inventory(runtime: Path, version: str) -> None:
         if rel.lower() in {"installed.json", "modulestate.json", "otainstall.json", "settings.json"}:
             continue
         files[rel] = sha256_file(path).lower()
-    (runtime / inv_rel).write_text(json.dumps({
-        "schemaVersion": 1, "product": "DotIsle", "version": version, "files": files,
-    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (runtime / inv_rel).write_text(
+        json.dumps({"schemaVersion": 1, "product": "DotIsle", "version": version, "files": files}, ensure_ascii=False, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
 
 
-def build_synthetic_package(destination: Path, version: str, mutate) -> tuple[Path, str]:
+def build_synthetic_package(
+    base_runtime: Path,
+    destination: Path,
+    version: str,
+    mutate: Callable[[Path], None],
+) -> tuple[Path, str]:
     with tempfile.TemporaryDirectory(prefix="dotisle-synthetic-") as tmp:
         payload = Path(tmp) / f"LyricIsland-{version}"
-        shutil.copytree(RELEASE_RUNTIME, payload)
+        shutil.copytree(base_runtime, payload)
         mutate(payload)
-        (payload / "Portable.json").write_text(json.dumps({
-            "portable": True, "version": version, "channel": "native-preview",
-        }) + "\n", encoding="utf-8")
+        (payload / "Portable.json").write_text(
+            json.dumps({"portable": True, "version": version, "channel": "native-preview"}) + "\n",
+            encoding="utf-8",
+        )
         write_inventory(payload, version)
         destination.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -421,13 +579,23 @@ def build_synthetic_package(destination: Path, version: str, mutate) -> tuple[Pa
     return destination, sha256_file(destination)
 
 
-def tree_hashes(runtime: Path, exclude_top=("Logs", "Data", "Cache")) -> dict[str, str]:
+def ensure_package_zip(ctx: MatrixContext, fallback_dest: Path) -> Path:
+    if ctx.package_zip is not None:
+        if not ctx.package_zip.is_file():
+            raise FileNotFoundError(f"Provided --package-zip does not exist: {ctx.package_zip}")
+        return ctx.package_zip
+    pkg, _ = build_synthetic_package(ctx.runtime, fallback_dest, ctx.version, lambda _payload: None)
+    return pkg
+
+
+def tree_hashes(runtime: Path, exclude_top: tuple[str, ...] = ("Logs", "Data", "Cache")) -> dict[str, str]:
     result = {}
+    excluded = {x.lower() for x in exclude_top}
     for path in sorted(runtime.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(runtime)
-        if rel.parts and rel.parts[0].lower() in {x.lower() for x in exclude_top}:
+        if rel.parts and rel.parts[0].lower() in excluded:
             continue
         result[rel.as_posix()] = sha256_file(path).lower()
     return result
@@ -439,12 +607,30 @@ def copy_updater(runtime: Path, destination: Path) -> Path:
     return destination
 
 
-def run_updater(updater: Path, target: Path, package: Path, version: str, sha: str,
-                env: dict[str, str], timeout=90.0) -> int:
-    cmd = [str(updater), "--apply", "--pid", "0", "--target", str(target),
-           "--package", str(package), "--version", version, "--sha256", sha]
-    proc = subprocess.Popen(cmd, cwd=updater.parent, env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def run_updater(
+    updater: Path,
+    target: Path,
+    package: Path,
+    version: str,
+    sha: str,
+    env: dict[str, str],
+    timeout: float = 90.0,
+) -> int:
+    cmd = [
+        str(updater),
+        "--apply",
+        "--pid",
+        "0",
+        "--target",
+        str(target),
+        "--package",
+        str(package),
+        "--version",
+        version,
+        "--sha256",
+        sha,
+    ]
+    proc = subprocess.Popen(cmd, cwd=updater.parent, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return proc.wait(timeout=timeout)
 
 
@@ -459,12 +645,20 @@ def log_text(target: Path, version: str) -> str:
     return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in updater_logs(target, version))
 
 
-def wait_updater_done(target: Path, version: str, timeout=60.0) -> str:
-    def done():
+def wait_updater_done(target: Path, version: str, timeout: float = 60.0) -> str:
+    markers = (
+        "更新完成 v",
+        "新版启动失败",
+        "文件替换失败",
+        "解压更新包失败",
+        "更新包内容校验失败",
+        "更新包 SHA-256 校验失败",
+    )
+
+    def done() -> str | None:
         text = log_text(target, version)
-        if any(marker in text for marker in ("更新完成 v", "新版启动失败", "文件替换失败", "解压更新包失败", "更新包内容校验失败", "更新包 SHA-256 校验失败")):
-            return text
-        return None
+        return text if any(marker in text for marker in markers) else None
+
     return wait_for(done, timeout=timeout, interval=0.2, description=f"updater {version} completion log")
 
 
@@ -476,23 +670,112 @@ def assert_version(runtime: Path, expected: str) -> None:
     assert portable["version"] == expected, portable
 
 
-def assert_binaries_match_release(runtime: Path) -> None:
+def assert_binaries_match_release(ctx: MatrixContext, runtime: Path) -> None:
     for name in REQUIRED_BINS:
-        assert sha256_file(runtime / name) == sha256_file(RELEASE_RUNTIME / name), f"binary differs: {name}"
+        assert sha256_file(runtime / name) == sha256_file(ctx.runtime / name), f"binary differs: {name}"
 
 
-def scenario_561_in_app_upgrade(scratch: Path) -> dict:
-    name = "5.6.1_in_app_upgrade_to_5.6.3"
+def scenario_updater_apply(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    """Self-contained real DotIsle.Updater.exe --apply test against a synthetic next version."""
+    next_ver = bump_patch_version(ctx.version, 1)
+    name = f"updater_apply_{ctx.version}_to_{next_ver}"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
-    runtime = extract_official("5.6.1", base / "official")
+    reset_scratch_dir(base)
+    runtime = base / "app"
+    shutil.copytree(ctx.runtime, runtime)
     data = base / "data"
     prepare_data(data, runtime)
-    feed = UpdateFeed(VERSION, RELEASE_ZIP)
+    session = Session(runtime, data)
+    marker_name = f"Synthetic-{next_ver}.txt"
+    removed_rel = "sdk/python/README.md"
+    synthetic_zip = base / f"LyricIsland-{next_ver}-Portable.zip"
+
+    def mutate(payload: Path) -> None:
+        if (payload / removed_rel).is_file():
+            (payload / removed_rel).unlink()
+        (payload / "docs").mkdir(parents=True, exist_ok=True)
+        (payload / "docs" / marker_name).write_text(f"synthetic {next_ver} apply marker\n", encoding="utf-8")
+        with (payload / "README.md").open("ab") as stream:
+            stream.write(f"\nDOTISLE-SYNTHETIC-{next_ver}\n".encode("ascii"))
+
+    _, pkg_sha = build_synthetic_package(ctx.runtime, synthetic_zip, next_ver, mutate)
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
+    try:
+        state = session.launch()
+        assert state["version"] == ctx.version, state.get("version")
+        assert session.command("todoSave", {"title": f"matrix-apply-{ctx.version}"})["success"]
+        checks.append(f"{ctx.version} starts on isolated pipe and persists todo marker")
+        old_pid = session.pid
+        session.stop()
+        assert old_pid is not None and wait_pid_gone(old_pid, 5)
+
+        cache = base / "cache"
+        updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
+        package = cache / f"DotIsle-{next_ver}-update.zip"
+        shutil.copy2(synthetic_zip, package)
+        env = clean_env()
+        env.update(
+            {
+                "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
+                "LYRICISLAND_NATIVE_DATA": str(data),
+                "DOTISLE_TEST_STORE": "1",
+                "DOTISLE_POC_MEDIA": "0",
+            }
+        )
+        code = run_updater(updater, runtime, package, next_ver, pkg_sha, env, timeout=90)
+        evidence["updaterExit"] = code
+        assert code == 0, code
+        checks.append(f"real DotIsle.Updater.exe applied synthetic {next_ver} package")
+
+        state = wait_for(
+            lambda: session.state(connect_timeout=2, timeout=4),
+            timeout=45,
+            description=f"relaunched app after updater apply {next_ver}",
+        )
+        session.pid = state["processId"]
+        evidence["newPid"] = session.pid
+        checks.append("relaunched LyricIsland.exe answers on the same test pipe")
+
+        assert_version(runtime, next_ver)
+        assert (runtime / "docs" / marker_name).is_file()
+        assert not (runtime / removed_rel).exists(), "obsolete file was not cleaned"
+        assert (runtime / "README.md").read_bytes().endswith(f"\nDOTISLE-SYNTHETIC-{next_ver}\n".encode("ascii"))
+        checks.append("new files installed, modified file updated, obsolete file cleaned")
+
+        log = log_text(runtime, next_ver)
+        evidence["log"] = log[-2500:]
+        assert "更新包 SHA-256 校验通过" in log, log
+        assert "更新包内容校验通过" in log, log
+        assert f"更新完成 v{next_ver}" in log, log
+        checks.append("updater diagnostic log verified")
+        assert not (cache / f"backup-{next_ver}").exists()
+        assert not (cache / f"stage-{next_ver}").exists()
+        checks.append("stage and backup directories cleaned after apply")
+
+        todos = [t.get("title") for t in state.get("todos", [])]
+        assert f"matrix-apply-{ctx.version}" in todos, todos
+        settings = json.loads((data / "settings.json").read_text(encoding="utf-8"))
+        assert settings.get("UpdateMatrixMarker") == "keep-me"
+        checks.append("user data preserved across updater apply")
+        return {"ok": True, "checks": checks, "evidence": evidence}
+    finally:
+        session.stop()
+        strict_rmtree(base)
+
+
+def scenario_561_in_app_upgrade(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    name = f"5.6.1_in_app_upgrade_to_{ctx.version}"
+    base = scratch / name
+    reset_scratch_dir(base)
+    runtime = extract_official(ctx, "5.6.1", base / "official")
+    data = base / "data"
+    prepare_data(data, runtime)
+    release_zip = ensure_package_zip(ctx, base / f"LyricIsland-{ctx.version}-Portable.zip")
+    feed = UpdateFeed(ctx.version, release_zip)
     session = Session(runtime, data, endpoint=feed.endpoint)
-    checks = []
-    evidence = {}
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
     center_proc = None
     center_log = None
     try:
@@ -502,7 +785,6 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
         assert session.command("todoSave", {"title": "matrix-561"})["success"]
         checks.append("todo marker saved in isolated data")
 
-        # Normal old-version usage: the old control center is attached to the app.
         center_env = clean_env()
         center_env["LYRICISLAND_TEST_PIPE"] = session.pipe.split("\\")[-1]
         center_env["LYRICISLAND_NATIVE_DATA"] = str(data)
@@ -510,43 +792,49 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
         center_log = (base / "center.log").open("wb")
         center_proc = subprocess.Popen(
             [str(runtime / "LyricIsland.Center.exe"), "--data-dir", str(data)],
-            cwd=runtime, env=center_env, stdout=center_log, stderr=center_log,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            cwd=runtime,
+            env=center_env,
+            stdout=center_log,
+            stderr=center_log,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
         time.sleep(1.2)
         assert center_proc.poll() is None, "old Center exited before update"
         checks.append("5.6.1 control center running beside app")
 
         session.command("updateCheck")
-        state = session.wait_phase("available", timeout=30, version=VERSION)
+        state = session.wait_phase("available", timeout=30, version=ctx.version)
         evidence["availableSource"] = state["softwareUpdate"].get("source")
-        checks.append("5.6.1 sees v5.6.3 from local feed")
+        checks.append(f"5.6.1 sees v{ctx.version} from local feed")
 
         session.command("updateDownload")
-        state = session.wait_phase("ready", timeout=90, version=VERSION)
-        staged = data / "Cache" / "Updates" / "DotIsle-5.6.3-update.zip"
+        state = session.wait_phase("ready", timeout=90, version=ctx.version)
+        staged = data / "Cache" / "Updates" / f"DotIsle-{ctx.version}-update.zip"
         assert staged.is_file(), staged
-        assert sha256_file(staged) == sha256_file(RELEASE_ZIP)
-        checks.append("5.6.1 downloads and verifies 5.6.3 package")
+        assert sha256_file(staged) == sha256_file(release_zip)
+        checks.append(f"5.6.1 downloads and verifies {ctx.version} package")
 
         old_pid = session.pid
+        assert old_pid is not None
         reply = session.command("updateInstall", timeout=15, allow_closed=True)
         evidence["installReply"] = reply
-        assert session.proc.wait(timeout=30) == 0 or not pid_alive(old_pid)
+        assert session.proc is not None and (session.proc.wait(timeout=30) == 0 or not pid_alive(old_pid))
         checks.append("5.6.1 exits after handing off to its updater")
 
         state = session.wait_new_state(
             old_pid,
-            lambda s: s.get("version") == VERSION and s.get("bundleVersion") == VERSION,
-            timeout=75, description="5.6.3 after 5.6.1 update",
+            lambda s: s.get("version") == ctx.version and s.get("bundleVersion") == ctx.version,
+            timeout=75,
+            description=f"{ctx.version} after 5.6.1 update",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
-        checks.append("5.6.3 launched and answers on the same test pipe")
-        assert_binaries_match_release(runtime)
-        assert_version(runtime, VERSION)
-        checks.append("runtime binaries and inventory match the 5.6.3 release")
+        checks.append(f"{ctx.version} launched and answers on the same test pipe")
+        assert_binaries_match_release(ctx, runtime)
+        assert_version(runtime, ctx.version)
+        checks.append(f"runtime binaries and inventory match {ctx.version}")
         assert (runtime / "sdk" / "python" / "dotisle" / "__init__.py").is_file()
-        checks.append("new 5.6.3 sdk files installed")
+        checks.append("sdk files installed")
 
         todos = [t.get("title") for t in state.get("todos", [])]
         assert "matrix-561" in todos, todos
@@ -565,22 +853,24 @@ def scenario_561_in_app_upgrade(scratch: Path) -> dict:
                 center_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 center_proc.kill()
+                center_proc.wait(timeout=5)
         if center_log is not None:
             center_log.close()
         session.stop()
+        strict_rmtree(base)
 
 
-def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
-    name = "5.6.0_old_updater_upgrade_to_5.6.3"
+def scenario_560_old_updater_upgrade(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    name = f"5.6.0_old_updater_upgrade_to_{ctx.version}"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
-    runtime = extract_official("5.6.0", base / "official")
+    reset_scratch_dir(base)
+    runtime = extract_official(ctx, "5.6.0", base / "official")
     data = base / "data"
     prepare_data(data, runtime)
+    release_zip = ensure_package_zip(ctx, base / f"LyricIsland-{ctx.version}-Portable.zip")
     session = Session(runtime, data)
-    checks = []
-    evidence = {}
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
     try:
         state = session.launch()
         assert state["version"] == state["bundleVersion"] == "5.6.0"
@@ -588,33 +878,38 @@ def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
         checks.append("5.6.0 starts and stores marker data")
         old_pid = session.pid
         session.stop()
-        assert wait_pid_gone(old_pid, 5)
+        assert old_pid is not None and wait_pid_gone(old_pid, 5)
 
         cache = base / "cache"
         updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
-        package = cache / "DotIsle-5.6.3-update.zip"
-        shutil.copy2(RELEASE_ZIP, package)
+        package = cache / f"DotIsle-{ctx.version}-update.zip"
+        shutil.copy2(release_zip, package)
         env = clean_env()
-        env.update({
-            "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
-            "LYRICISLAND_NATIVE_DATA": str(data),
-            "DOTISLE_TEST_STORE": "1",
-            "DOTISLE_POC_MEDIA": "0",
-        })
-        code = run_updater(updater, runtime, package, VERSION, sha256_file(package), env, timeout=90)
+        env.update(
+            {
+                "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
+                "LYRICISLAND_NATIVE_DATA": str(data),
+                "DOTISLE_TEST_STORE": "1",
+                "DOTISLE_POC_MEDIA": "0",
+            }
+        )
+        code = run_updater(updater, runtime, package, ctx.version, sha256_file(package), env, timeout=90)
         evidence["updaterExit"] = code
         assert code == 0, code
-        checks.append("5.6.0 DotIsle.Updater.exe applied 5.6.3 package")
+        checks.append(f"5.6.0 DotIsle.Updater.exe applied {ctx.version} package")
 
-        state = wait_for(lambda: session.state(connect_timeout=2, timeout=4),
-                         timeout=45, description="5.6.3 launched by 5.6.0 updater")
-        assert state["version"] == state["bundleVersion"] == VERSION, state.get("version")
+        state = wait_for(
+            lambda: session.state(connect_timeout=2, timeout=4),
+            timeout=45,
+            description=f"{ctx.version} launched by 5.6.0 updater",
+        )
+        assert state["version"] == state["bundleVersion"] == ctx.version, state.get("version")
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
-        checks.append("5.6.3 launched after 5.6.0 updater apply")
-        assert_binaries_match_release(runtime)
-        assert_version(runtime, VERSION)
-        checks.append("runtime binaries and inventory match the 5.6.3 release")
+        checks.append(f"{ctx.version} launched after 5.6.0 updater apply")
+        assert_binaries_match_release(ctx, runtime)
+        assert_version(runtime, ctx.version)
+        checks.append(f"runtime binaries and inventory match {ctx.version}")
         todos = [t.get("title") for t in state.get("todos", [])]
         assert "matrix-560" in todos, todos
         settings = json.loads((data / "settings.json").read_text(encoding="utf-8"))
@@ -623,32 +918,39 @@ def scenario_560_old_updater_upgrade(scratch: Path) -> dict:
         return {"ok": True, "checks": checks, "evidence": evidence}
     finally:
         session.stop()
+        strict_rmtree(base)
 
 
-def scenario_downgrade_check_refused(scratch: Path) -> dict:
-    name = "5.6.3_in_app_downgrade_refused"
+def scenario_downgrade_check_refused(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    if ctx.old_zips_dir is None:
+        raise RuntimeError("downgrade_check requires --old-zips-dir containing v5.6.1 archive")
+    name = f"{ctx.version}_in_app_downgrade_refused"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     data = base / "data"
     prepare_data(data, runtime)
-    old_zip = OLD_ZIPS / "v5.6.1" / "LyricIsland-5.6.1-Portable.zip"
+    old_zip = ctx.old_zips_dir / "v5.6.1" / "LyricIsland-5.6.1-Portable.zip"
+    if not old_zip.is_file():
+        raise FileNotFoundError(f"Missing historical archive: {old_zip}")
     feed = UpdateFeed("5.6.1", old_zip)
     session = Session(runtime, data, endpoint=feed.endpoint)
-    checks = []
-    evidence = {}
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
     before = tree_hashes(runtime)
     try:
         state = session.launch()
-        assert state["version"] == VERSION
+        assert state["version"] == ctx.version
         session.command("updateCheck")
         state = session.wait_phase("upToDate", timeout=30)
         update = state["softwareUpdate"]
-        evidence["update"] = {"phase": update.get("phase"), "version": update.get("version"),
-                              "message": update.get("message")}
-        assert update.get("version") == VERSION, update
+        evidence["update"] = {
+            "phase": update.get("phase"),
+            "version": update.get("version"),
+            "message": update.get("message"),
+        }
+        assert update.get("version") == ctx.version, update
         checks.append("older feed is reported as upToDate, not offered as an update")
 
         reply = session.command("updateInstall", allow_closed=True)
@@ -664,52 +966,52 @@ def scenario_downgrade_check_refused(scratch: Path) -> dict:
     finally:
         feed.close()
         session.stop()
+        strict_rmtree(base)
 
 
-def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
-    name = "5.6.3_in_app_upgrade_synthetic_5.6.4_center_lock_isolation"
+def scenario_562_in_app_upgrade_synthetic(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    next_ver = bump_patch_version(ctx.version, 1)
+    name = f"{ctx.version}_in_app_upgrade_synthetic_{next_ver}_center_lock_isolation"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     data = base / "data"
     prepare_data(data, runtime)
     other_runtime = base / "other-copy"
-    shutil.copytree(RELEASE_RUNTIME, other_runtime)
+    shutil.copytree(ctx.runtime, other_runtime)
     other_data = base / "other-data"
     prepare_data(other_data, other_runtime, marker="other")
 
-    marker_name = "Synthetic-5.6.4.txt"
-    synthetic_zip = base / "LyricIsland-5.6.4-Portable.zip"
+    marker_name = f"Synthetic-{next_ver}.txt"
+    synthetic_zip = base / f"LyricIsland-{next_ver}-Portable.zip"
     removed_rel = "sdk/python/README.md"
 
-    def mutate(payload: Path):
-        (payload / removed_rel).unlink()
-        (payload / "docs" / marker_name).write_text("synthetic 5.6.4 marker\n", encoding="utf-8")
-        # Force LyricIsland.Center.exe to differ so a running Center really blocks replacement.
+    def mutate(payload: Path) -> None:
+        if (payload / removed_rel).is_file():
+            (payload / removed_rel).unlink()
+        (payload / "docs").mkdir(parents=True, exist_ok=True)
+        (payload / "docs" / marker_name).write_text(f"synthetic {next_ver} marker\n", encoding="utf-8")
         with (payload / "LyricIsland.Center.exe").open("ab") as stream:
-            stream.write(b"DOTISLE-SYNTHETIC-5.6.4\n")
+            stream.write(f"DOTISLE-SYNTHETIC-{next_ver}\n".encode("ascii"))
 
-    build_synthetic_package(synthetic_zip, "5.6.4", mutate)
-    feed = UpdateFeed("5.6.4", synthetic_zip)
+    build_synthetic_package(ctx.runtime, synthetic_zip, next_ver, mutate)
+    feed = UpdateFeed(next_ver, synthetic_zip)
     session = Session(runtime, data, endpoint=feed.endpoint)
     other = Session(other_runtime, other_data)
-    checks = []
-    evidence = {}
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
     center_proc = None
     center_log = None
     try:
         state = session.launch()
-        assert state["version"] == VERSION
-        assert session.command("todoSave", {"title": "matrix-563"})["success"]
+        assert state["version"] == ctx.version
+        assert session.command("todoSave", {"title": f"matrix-{ctx.version}"})["success"]
         other_state = other.launch()
         other_pid = other_state["processId"]
         assert other_pid != session.pid
         checks.append("second portable copy runs in its own directory")
 
-        # Lingering Center from the target directory. It is attached to the other
-        # portable copy's pipe so it stays alive when the target app exits.
         center_env = clean_env()
         center_env["LYRICISLAND_TEST_PIPE"] = other.pipe.split("\\")[-1]
         center_env["LYRICISLAND_NATIVE_DATA"] = str(other_data)
@@ -717,29 +1019,32 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
         center_log = (base / "center.log").open("wb")
         center_proc = subprocess.Popen(
             [str(runtime / "LyricIsland.Center.exe"), "--data-dir", str(other_data)],
-            cwd=runtime, env=center_env, stdout=center_log, stderr=center_log,
-            creationflags=subprocess.CREATE_NO_WINDOW)
-        wait_for(lambda: center_proc.poll() is None, timeout=8, interval=0.2,
-                 description="Center startup")
+            cwd=runtime,
+            env=center_env,
+            stdout=center_log,
+            stderr=center_log,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        wait_for(lambda: center_proc.poll() is None, timeout=8, interval=0.2, description="Center startup")
         time.sleep(1.0)
-        assert center_proc.poll() is None, f"Center exited before update rc={center_proc.poll()} log={(base / 'center.log').read_text(encoding='utf-8', errors='replace')[:500]}"
+        assert center_proc.poll() is None, (
+            f"Center exited before update rc={center_proc.poll()} "
+            f"log={(base / 'center.log').read_text(encoding='utf-8', errors='replace')[:500]}"
+        )
         checks.append("stale Center process is running from target directory")
 
         session.command("updateCheck")
-        session.wait_phase("available", timeout=30, version="5.6.4")
+        session.wait_phase("available", timeout=30, version=next_ver)
         session.command("updateDownload")
-        session.wait_phase("ready", timeout=90, version="5.6.4")
-        checks.append("5.6.3 discovers, downloads and verifies synthetic 5.6.4")
+        session.wait_phase("ready", timeout=90, version=next_ver)
+        checks.append(f"{ctx.version} discovers, downloads and verifies synthetic {next_ver}")
 
         old_pid = session.pid
+        assert old_pid is not None
         session.command("updateInstall", timeout=15, allow_closed=True)
         assert not pid_alive(old_pid) or wait_pid_gone(old_pid, 10)
-        wait_updater_done(runtime, "5.6.4", timeout=75)
-        state = session.wait_new_state(
-            old_pid,
-            lambda s: True,
-            timeout=30, description="new process after 5.6.4 install",
-        )
+        wait_updater_done(runtime, next_ver, timeout=75)
+        state = session.wait_new_state(old_pid, lambda _s: True, timeout=30, description=f"new process after {next_ver} install")
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
         checks.append("transactional updater launched the new app")
@@ -747,29 +1052,29 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
         assert wait_pid_gone(center_proc.pid, 10), "stale Center was not stopped"
         assert center_proc.poll() is not None
         checks.append("updater stopped the stale same-directory Center")
-        assert other.proc.poll() is None and pid_alive(other_pid), "other portable copy was killed"
+        assert other.proc is not None and other.proc.poll() is None and pid_alive(other_pid), "other portable copy was killed"
         assert other.state()["processId"] == other_pid
         checks.append("other portable copy survived untouched")
 
-        assert_version(runtime, "5.6.4")
+        assert_version(runtime, next_ver)
         assert (runtime / "docs" / marker_name).is_file()
         assert not (runtime / removed_rel).exists(), "obsolete file was not cleaned"
-        assert (runtime / "LyricIsland.Center.exe").read_bytes().endswith(b"DOTISLE-SYNTHETIC-5.6.4\n")
+        assert (runtime / "LyricIsland.Center.exe").read_bytes().endswith(f"DOTISLE-SYNTHETIC-{next_ver}\n".encode("ascii"))
         checks.append("new files installed, obsolete unmodified file cleaned")
-        log = log_text(runtime, "5.6.4")
+        log = log_text(runtime, next_ver)
         evidence["log"] = log[-2500:]
         assert "更新包 SHA-256 校验通过" in log
         assert "更新包内容校验通过" in log
         assert "发现同目录运行中的点屿进程" in log
         assert "已清理旧版本文件：sdk\\python\\README.md" in log
-        assert "更新完成 v5.6.4" in log
+        assert f"更新完成 v{next_ver}" in log
         checks.append("diagnostic update log records verification, lock stop, cleanup and success")
-        assert not (data / "Cache" / "Updates" / "backup-5.6.4").exists()
-        assert not (data / "Cache" / "Updates" / "stage-5.6.4").exists()
+        assert not (data / "Cache" / "Updates" / f"backup-{next_ver}").exists()
+        assert not (data / "Cache" / "Updates" / f"stage-{next_ver}").exists()
         checks.append("backup and stage directories removed after success")
 
         todos = [t.get("title") for t in state.get("todos", [])]
-        assert "matrix-563" in todos, todos
+        assert f"matrix-{ctx.version}" in todos, todos
         settings = json.loads((data / "settings.json").read_text(encoding="utf-8"))
         assert settings.get("UpdateGlowEnabled") is True
         checks.append("user data preserved across transactional update")
@@ -782,60 +1087,70 @@ def scenario_562_in_app_upgrade_synthetic(scratch: Path) -> dict:
                 center_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 center_proc.kill()
+                center_proc.wait(timeout=5)
         if center_log is not None:
             center_log.close()
         other.stop()
         session.stop()
+        strict_rmtree(base)
 
 
-def scenario_forced_downgrade(scratch: Path) -> dict:
-    name = "5.6.3_forced_downgrade_to_5.6.1"
+def scenario_forced_downgrade(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    if ctx.old_zips_dir is None or ctx.old_dir is None:
+        raise RuntimeError("forced_downgrade requires --old-zips-dir and --old-dir")
+    name = f"{ctx.version}_forced_downgrade_to_5.6.1"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     data = base / "data"
     prepare_data(data, runtime)
-    old_zip = OLD_ZIPS / "v5.6.1" / "LyricIsland-5.6.1-Portable.zip"
+    old_zip = ctx.old_zips_dir / "v5.6.1" / "LyricIsland-5.6.1-Portable.zip"
+    if not old_zip.is_file():
+        raise FileNotFoundError(f"Missing historical archive: {old_zip}")
     session = Session(runtime, data)
-    checks = []
-    evidence = {}
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
     try:
         state = session.launch()
-        assert state["version"] == VERSION
+        assert state["version"] == ctx.version
         assert session.command("todoSave", {"title": "matrix-downgrade"})["success"]
         old_pid = session.pid
         session.stop()
-        assert wait_pid_gone(old_pid, 5)
+        assert old_pid is not None and wait_pid_gone(old_pid, 5)
 
         cache = base / "cache"
         updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
         package = cache / "DotIsle-5.6.1-update.zip"
         shutil.copy2(old_zip, package)
         env = clean_env()
-        env.update({
-            "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
-            "LYRICISLAND_NATIVE_DATA": str(data),
-            "DOTISLE_TEST_STORE": "1",
-            "DOTISLE_POC_MEDIA": "0",
-        })
+        env.update(
+            {
+                "LYRICISLAND_TEST_PIPE": session.pipe.split("\\")[-1],
+                "LYRICISLAND_NATIVE_DATA": str(data),
+                "DOTISLE_TEST_STORE": "1",
+                "DOTISLE_POC_MEDIA": "0",
+            }
+        )
         code = run_updater(updater, runtime, package, "5.6.1", sha256_file(package), env, timeout=90)
         evidence["updaterExit"] = code
         assert code == 0, code
-        checks.append("5.6.3 updater accepted the official 5.6.1 package for downgrade")
+        checks.append(f"{ctx.version} updater accepted the official 5.6.1 package for downgrade")
 
-        state = wait_for(lambda: session.state(connect_timeout=2, timeout=4),
-                         timeout=45, description="5.6.1 relaunched after downgrade")
+        state = wait_for(
+            lambda: session.state(connect_timeout=2, timeout=4),
+            timeout=45,
+            description="5.6.1 relaunched after downgrade",
+        )
         assert state["version"] == state["bundleVersion"] == "5.6.1", state.get("version")
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
         assert_version(runtime, "5.6.1")
         for binary in REQUIRED_BINS:
-            assert sha256_file(runtime / binary) == sha256_file(Path(OLD / "5.6.1" / "LyricIsland-5.6.1" / binary))
+            assert sha256_file(runtime / binary) == sha256_file(ctx.old_dir / "5.6.1" / "LyricIsland-5.6.1" / binary)
         checks.append("downgraded binaries and inventory match official 5.6.1")
-        assert not (runtime / "sdk").exists(), "5.6.3 sdk files should be cleaned on downgrade"
-        checks.append("5.6.3-only sdk files cleaned after downgrade")
+        assert not (runtime / "sdk").exists(), "sdk files should be cleaned on downgrade"
+        checks.append("sdk files cleaned after downgrade")
         log = log_text(runtime, "5.6.1")
         evidence["log"] = log[-2500:]
         assert "更新完成 v5.6.1" in log
@@ -849,149 +1164,165 @@ def scenario_forced_downgrade(scratch: Path) -> dict:
         return {"ok": True, "checks": checks, "evidence": evidence}
     finally:
         session.stop()
+        strict_rmtree(base)
 
 
-def scenario_download_bad_sha(scratch: Path) -> dict:
-    name = "5.6.3_download_sha_mismatch"
+def scenario_download_bad_sha(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    target_ver = bump_patch_version(ctx.version, 3)
+    name = f"{ctx.version}_download_sha_mismatch"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     data = base / "data"
     prepare_data(data, runtime)
-    feed = UpdateFeed("5.6.6", RELEASE_ZIP, sha_override="0" * 64)
+    release_zip = ensure_package_zip(ctx, base / f"LyricIsland-{ctx.version}-Portable.zip")
+    feed = UpdateFeed(target_ver, release_zip, sha_override="0" * 64)
     session = Session(runtime, data, endpoint=feed.endpoint)
-    checks = []
-    evidence = {}
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
     before = tree_hashes(runtime)
     try:
         session.launch()
         session.command("updateCheck")
-        session.wait_phase("available", timeout=30, version="5.6.6")
+        session.wait_phase("available", timeout=30, version=target_ver)
         session.command("updateDownload")
         state = session.wait_phase("failed", timeout=90)
         evidence["message"] = state["softwareUpdate"].get("message")
         assert "SHA-256" in state["softwareUpdate"].get("message", ""), state["softwareUpdate"]
         checks.append("download with mismatched SHA-256 fails cleanly")
         assert tree_hashes(runtime) == before
-        staged = data / "Cache" / "Updates" / "DotIsle-5.6.6-update.zip"
+        staged = data / "Cache" / "Updates" / f"DotIsle-{target_ver}-update.zip"
         assert not staged.exists(), "bad download should be removed"
         checks.append("target untouched and bad download removed")
         return {"ok": True, "checks": checks, "evidence": evidence}
     finally:
         feed.close()
         session.stop()
+        strict_rmtree(base)
 
 
-def scenario_updater_bad_sha(scratch: Path) -> dict:
+def scenario_updater_bad_sha(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
     name = "updater_rejects_bad_sha_before_changes"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     cache = base / "cache"
     updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
-    package = cache / "DotIsle-5.6.3-update.zip"
-    shutil.copy2(RELEASE_ZIP, package)
+    release_zip = ensure_package_zip(ctx, base / f"LyricIsland-{ctx.version}-Portable.zip")
+    package = cache / f"DotIsle-{ctx.version}-update.zip"
+    shutil.copy2(release_zip, package)
     before = tree_hashes(runtime)
-    code = run_updater(updater, runtime, package, VERSION, "0" * 64, clean_env(), timeout=45)
-    assert code == 0, code
-    log = log_text(runtime, VERSION)
-    assert "更新包 SHA-256 校验失败" in log, log
-    assert tree_hashes(runtime) == before
-    assert not (cache / "backup-5.6.3").exists()
-    assert not (cache / "stage-5.6.3").exists()
-    assert not pid_alive(0)
-    return {"ok": True, "checks": [
-        "updater rejects SHA-256 mismatch without touching target",
-        "diagnostic log records the rejection; no stage/backup left",
-    ], "evidence": {"log": log[-1500:]}}
+    try:
+        code = run_updater(updater, runtime, package, ctx.version, "0" * 64, clean_env(), timeout=45)
+        assert code == 0, code
+        log = log_text(runtime, ctx.version)
+        assert "更新包 SHA-256 校验失败" in log, log
+        assert tree_hashes(runtime) == before
+        assert not (cache / f"backup-{ctx.version}").exists()
+        assert not (cache / f"stage-{ctx.version}").exists()
+        return {
+            "ok": True,
+            "checks": [
+                "updater rejects SHA-256 mismatch without touching target",
+                "diagnostic log records the rejection; no stage/backup left",
+            ],
+            "evidence": {"log": log[-1500:]},
+        }
+    finally:
+        strict_rmtree(base)
 
 
-def scenario_updater_invalid_inventory(scratch: Path) -> dict:
+def scenario_updater_invalid_inventory(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
     name = "updater_rejects_invalid_package_inventory"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     cache = base / "cache"
     updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
 
-    def mutate(payload: Path):
+    def mutate(payload: Path) -> None:
         (payload / "README.md").write_text("tampered after inventory\n", encoding="utf-8")
-        # Corrupt the inventory hash so payload validation must fail.
         inv_path = payload / "Assets" / "RuntimeFiles.json"
         inv = json.loads(inv_path.read_text(encoding="utf-8"))
         inv["files"]["README.md"] = "1" * 64
         inv_path.write_text(json.dumps(inv, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Build without regenerating inventory: mutate after inventory creation.
-    with tempfile.TemporaryDirectory(prefix="dotisle-bad-inv-") as tmp:
-        payload = Path(tmp) / "LyricIsland-5.6.3"
-        shutil.copytree(RELEASE_RUNTIME, payload)
-        mutate(payload)
-        bad_zip = cache / "DotIsle-5.6.3-bad.zip"
-        with zipfile.ZipFile(bad_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            for path in sorted(payload.rglob("*")):
-                if path.is_file():
-                    zf.write(path, "LyricIsland-5.6.3/" + path.relative_to(payload).as_posix())
-    before = tree_hashes(runtime)
-    code = run_updater(updater, runtime, bad_zip, VERSION, sha256_file(bad_zip), clean_env(), timeout=45)
-    assert code == 0, code
-    log = log_text(runtime, VERSION)
-    assert "更新文件摘要不符" in log, log
-    assert tree_hashes(runtime) == before
-    assert not (cache / "stage-5.6.3").exists()
-    assert not (cache / "backup-5.6.3").exists()
-    return {"ok": True, "checks": [
-        "updater validates RuntimeFiles.json before replacing any file",
-        "tampered package rejected, target untouched, stage removed",
-    ], "evidence": {"log": log[-1500:]}}
+    try:
+        with tempfile.TemporaryDirectory(prefix="dotisle-bad-inv-") as tmp:
+            payload = Path(tmp) / f"LyricIsland-{ctx.version}"
+            shutil.copytree(ctx.runtime, payload)
+            mutate(payload)
+            bad_zip = cache / f"DotIsle-{ctx.version}-bad.zip"
+            with zipfile.ZipFile(bad_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for path in sorted(payload.rglob("*")):
+                    if path.is_file():
+                        zf.write(path, f"LyricIsland-{ctx.version}/" + path.relative_to(payload).as_posix())
+        before = tree_hashes(runtime)
+        code = run_updater(updater, runtime, bad_zip, ctx.version, sha256_file(bad_zip), clean_env(), timeout=45)
+        assert code == 0, code
+        log = log_text(runtime, ctx.version)
+        assert "更新文件摘要不符" in log, log
+        assert tree_hashes(runtime) == before
+        assert not (cache / f"stage-{ctx.version}").exists()
+        assert not (cache / f"backup-{ctx.version}").exists()
+        return {
+            "ok": True,
+            "checks": [
+                "updater validates RuntimeFiles.json before replacing any file",
+                "tampered package rejected, target untouched, stage removed",
+            ],
+            "evidence": {"log": log[-1500:]},
+        }
+    finally:
+        strict_rmtree(base)
 
 
-def scenario_launch_failure_rollback(scratch: Path) -> dict:
-    name = "5.6.3_update_launch_failure_rolls_back"
+def scenario_launch_failure_rollback(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    next_ver = bump_patch_version(ctx.version, 1)
+    name = f"{ctx.version}_update_launch_failure_rolls_back"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     data = base / "data"
     prepare_data(data, runtime)
     bad_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "where.exe"
     assert bad_exe.is_file(), bad_exe
-    marker_name = "Synthetic-5.6.4.txt"
-    synthetic_zip = base / "LyricIsland-5.6.4-Portable.zip"
+    marker_name = f"Synthetic-{next_ver}.txt"
+    synthetic_zip = base / f"LyricIsland-{next_ver}-Portable.zip"
 
-    def mutate(payload: Path):
+    def mutate(payload: Path) -> None:
         shutil.copy2(bad_exe, payload / "LyricIsland.exe")
+        (payload / "docs").mkdir(parents=True, exist_ok=True)
         (payload / "docs" / marker_name).write_text("bad launch marker\n", encoding="utf-8")
 
-    build_synthetic_package(synthetic_zip, "5.6.4", mutate)
-    feed = UpdateFeed("5.6.4", synthetic_zip)
+    build_synthetic_package(ctx.runtime, synthetic_zip, next_ver, mutate)
+    feed = UpdateFeed(next_ver, synthetic_zip)
     session = Session(runtime, data, endpoint=feed.endpoint)
-    checks = []
-    evidence = {}
+    checks: list[str] = []
+    evidence: dict[str, Any] = {}
     before = tree_hashes(runtime)
     try:
         state = session.launch()
-        assert state["version"] == VERSION
-        assert session.command("todoSave", {"title": "matrix-564"})["success"]
+        assert state["version"] == ctx.version
+        assert session.command("todoSave", {"title": f"matrix-rollback-{ctx.version}"})["success"]
         session.command("updateCheck")
-        session.wait_phase("available", timeout=30, version="5.6.4")
+        session.wait_phase("available", timeout=30, version=next_ver)
         session.command("updateDownload")
-        session.wait_phase("ready", timeout=90, version="5.6.4")
+        session.wait_phase("ready", timeout=90, version=next_ver)
         old_pid = session.pid
+        assert old_pid is not None
         session.command("updateInstall", timeout=15, allow_closed=True)
         assert wait_pid_gone(old_pid, 15)
-        wait_updater_done(runtime, "5.6.4", timeout=75)
+        wait_updater_done(runtime, next_ver, timeout=75)
         state = session.wait_new_state(
             old_pid,
-            lambda s: s.get("version") == VERSION,
-            timeout=30, description="rolled-back 5.6.3 relaunch",
+            lambda s: s.get("version") == ctx.version,
+            timeout=30,
+            description=f"rolled-back {ctx.version} relaunch",
         )
         session.pid = state["processId"]
         evidence["newPid"] = session.pid
@@ -1001,106 +1332,168 @@ def scenario_launch_failure_rollback(scratch: Path) -> dict:
         after = tree_hashes(runtime)
         assert after == before, f"tree differs after rollback: {set(after.items()) ^ set(before.items())}"
         checks.append("target tree restored byte-for-byte after failed launch")
-        assert (runtime / "LyricIsland.exe").read_bytes() == (RELEASE_RUNTIME / "LyricIsland.exe").read_bytes()
-        log = log_text(runtime, "5.6.4")
+        assert (runtime / "LyricIsland.exe").read_bytes() == (ctx.runtime / "LyricIsland.exe").read_bytes()
+        log = log_text(runtime, next_ver)
         evidence["log"] = log[-3000:]
         assert "新版启动失败" in log and "已回滚文件" in log
         checks.append("diagnostic log records launch failure and rollback")
-        assert (data / "Cache" / "Updates" / "backup-5.6.4" / "LyricIsland.exe").is_file()
-        assert not (data / "Cache" / "Updates" / "stage-5.6.4").exists()
+        assert (data / "Cache" / "Updates" / f"backup-{next_ver}" / "LyricIsland.exe").is_file()
+        assert not (data / "Cache" / "Updates" / f"stage-{next_ver}").exists()
         checks.append("backup kept for diagnosis, stage removed")
         todos = [t.get("title") for t in state.get("todos", [])]
-        assert "matrix-564" in todos, todos
+        assert f"matrix-rollback-{ctx.version}" in todos, todos
         checks.append("user data intact after rollback")
         return {"ok": True, "checks": checks, "evidence": evidence}
     finally:
         feed.close()
         session.stop()
+        strict_rmtree(base)
 
 
-def scenario_install_failure_rollback(scratch: Path) -> dict:
+def scenario_install_failure_rollback(ctx: MatrixContext, scratch: Path) -> dict[str, Any]:
+    next_ver = bump_patch_version(ctx.version, 2)
     name = "updater_install_failure_rolls_back_partial_changes"
     base = scratch / name
-    shutil.rmtree(base, ignore_errors=True)
-    base.mkdir(parents=True)
+    reset_scratch_dir(base)
     runtime = base / "app"
-    shutil.copytree(RELEASE_RUNTIME, runtime)
+    shutil.copytree(ctx.runtime, runtime)
     cache = base / "cache"
     updater = copy_updater(runtime, cache / "DotIsle.Updater.run.exe")
-    synthetic_zip = base / "LyricIsland-5.6.5-Portable.zip"
+    synthetic_zip = base / f"LyricIsland-{next_ver}-Portable.zip"
 
-    def mutate(payload: Path):
-        # Make several early files differ so a later locked file exercises rollback.
+    def mutate(payload: Path) -> None:
         for rel in ["LICENSE", "README.md", "LyricIsland.Center.exe", "sdk/python/README.md"]:
             with (payload / rel).open("ab") as stream:
-                stream.write(b"DOTISLE-SYNTHETIC-5.6.5\n")
-        (payload / "docs" / "Synthetic-5.6.5.txt").write_text("synthetic\n", encoding="utf-8")
+                stream.write(f"DOTISLE-SYNTHETIC-{next_ver}\n".encode("ascii"))
+        (payload / "docs").mkdir(parents=True, exist_ok=True)
+        (payload / "docs" / f"Synthetic-{next_ver}.txt").write_text("synthetic\n", encoding="utf-8")
 
-    build_synthetic_package(synthetic_zip, "5.6.5", mutate)
+    build_synthetic_package(ctx.runtime, synthetic_zip, next_ver, mutate)
     before = tree_hashes(runtime)
     locked_path = runtime / "sdk" / "python" / "README.md"
     lock = open_no_delete_lock(locked_path)
     try:
-        code = run_updater(updater, runtime, synthetic_zip, "5.6.5", sha256_file(synthetic_zip),
-                           clean_env(), timeout=90)
+        try:
+            code = run_updater(updater, runtime, synthetic_zip, next_ver, sha256_file(synthetic_zip), clean_env(), timeout=90)
+        finally:
+            close_handle(lock)
+        assert code == 0, code
+        log = log_text(runtime, next_ver)
+        assert "无法替换文件" in log, log
+        assert "已回滚文件" in log, log
+        assert not (runtime / "docs" / f"Synthetic-{next_ver}.txt").exists()
+        after = tree_hashes(runtime)
+        assert after == before, f"partial changes were not rolled back: {set(after.items()) ^ set(before.items())}"
+        assert not (cache / f"stage-{next_ver}").exists()
+        return {
+            "ok": True,
+            "checks": [
+                "locked target file causes clean install failure",
+                "all earlier replaced/added files rolled back byte-for-byte",
+                "diagnostic log records failure and rollback",
+            ],
+            "evidence": {"log": log[-2500:]},
+        }
     finally:
-        close_handle(lock)
-    assert code == 0, code
-    log = log_text(runtime, "5.6.5")
-    assert "无法替换文件" in log, log
-    assert "已回滚文件" in log, log
-    assert not (runtime / "docs" / "Synthetic-5.6.5.txt").exists()
-    after = tree_hashes(runtime)
-    assert after == before, f"partial changes were not rolled back: {set(after.items()) ^ set(before.items())}"
-    assert not (cache / "stage-5.6.5").exists()
-    return {"ok": True, "checks": [
-        "locked target file causes clean install failure",
-        "all earlier replaced/added files rolled back byte-for-byte",
-        "diagnostic log records failure and rollback",
-    ], "evidence": {"log": log[-2500:]}}
+        strict_rmtree(base)
 
 
-SCENARIOS = [
+SCENARIOS: list[tuple[str, Callable[[MatrixContext, Path], dict[str, Any]]]] = [
+    ("updater_apply", scenario_updater_apply),
+    ("updater_bad_sha", scenario_updater_bad_sha),
+    ("invalid_inventory", scenario_updater_invalid_inventory),
+    ("install_rollback", scenario_install_failure_rollback),
+    ("launch_rollback", scenario_launch_failure_rollback),
+    ("download_bad_sha", scenario_download_bad_sha),
+    ("562_synthetic", scenario_562_in_app_upgrade_synthetic),
     ("561_in_app", scenario_561_in_app_upgrade),
     ("560_old_updater", scenario_560_old_updater_upgrade),
     ("downgrade_check", scenario_downgrade_check_refused),
-    ("562_synthetic", scenario_562_in_app_upgrade_synthetic),
     ("forced_downgrade", scenario_forced_downgrade),
-    ("download_bad_sha", scenario_download_bad_sha),
-    ("updater_bad_sha", scenario_updater_bad_sha),
-    ("invalid_inventory", scenario_updater_invalid_inventory),
-    ("launch_rollback", scenario_launch_failure_rollback),
-    ("install_rollback", scenario_install_failure_rollback),
 ]
 
+CI_SCENARIO_KEYS = (
+    "updater_apply",
+    "updater_bad_sha",
+    "invalid_inventory",
+    "install_rollback",
+    "launch_rollback",
+    "download_bad_sha",
+)
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--only", action="append", default=[], help="scenario key to run (repeatable)")
-    parser.add_argument("--scratch", type=Path, default=ROOT / "dist-test" / "update-tests" / "runs")
-    parser.add_argument("--report", type=Path,
-                        default=ROOT / "publish" / "validation" / "update-matrix-report.json")
-    args = parser.parse_args()
 
-    selected = [(key, fn) for key, fn in SCENARIOS if not args.only or key in args.only]
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="DotIsle 3.0 real-process update & rollback E2E matrix")
+    parser.add_argument("--runtime", type=Path, required=True, help="Extracted portable runtime directory to test")
+    parser.add_argument("--package-zip", type=Path, default=None, help="Packaged portable ZIP archive path")
+    parser.add_argument("--version", default=None, help="Runtime version (auto-detected from runtime metadata if omitted)")
+    parser.add_argument("--old-dir", type=Path, default=None, help="Optional extracted historical releases dir (for forced_downgrade)")
+    parser.add_argument("--old-zips-dir", type=Path, default=None, help="Optional historical portable ZIPs dir (for 5.6.0/5.6.1 scenarios)")
+    parser.add_argument("--suite", choices=("ci", "all"), default="ci", help="Scenario preset when --only is not given")
+    parser.add_argument("--only", action="append", default=[], help="Scenario key to run (repeatable)")
+    parser.add_argument(
+        "--scratch",
+        type=Path,
+        default=Path(tempfile.gettempdir()) / "dotisle-update-matrix-runs",
+        help="Isolated scratch root directory",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        default=ROOT / "validation" / "update-matrix-report.json",
+        help="Output JSON report path",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if os.name != "nt":
+        raise RuntimeError("verify_update_matrix.py requires Windows to launch real LyricIsland.exe and DotIsle.Updater.exe")
+
+    runtime = args.runtime.resolve()
+    if not runtime.is_dir():
+        raise FileNotFoundError(f"Runtime directory does not exist: {runtime}")
+
+    version = args.version or detect_runtime_version(runtime)
+    ctx = MatrixContext(
+        runtime=runtime,
+        version=version,
+        package_zip=args.package_zip.resolve() if args.package_zip else None,
+        old_dir=args.old_dir.resolve() if args.old_dir else None,
+        old_zips_dir=args.old_zips_dir.resolve() if args.old_zips_dir else None,
+    )
+
+    if args.only:
+        selected = [(key, fn) for key, fn in SCENARIOS if key in args.only]
+    elif args.suite == "ci":
+        selected = [(key, fn) for key, fn in SCENARIOS if key in CI_SCENARIO_KEYS]
+    else:
+        selected = list(SCENARIOS)
+
     if not selected:
         parser.error("no matching scenarios")
+
     args.scratch.mkdir(parents=True, exist_ok=True)
-    report = {
-        "schema": "dotisle-update-matrix-v1",
-        "version": VERSION,
+    report: dict[str, Any] = {
+        "schema": "dotisle-update-matrix-v2",
+        "version": ctx.version,
+        "runtime": str(ctx.runtime),
+        "packageZip": str(ctx.package_zip) if ctx.package_zip else None,
         "startedUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "scenarios": {},
     }
     for key, fn in selected:
         started = time.monotonic()
-        entry = {"name": fn.__name__, "ok": False, "checks": [], "evidence": {}}
+        entry: dict[str, Any] = {"name": fn.__name__, "ok": False, "checks": [], "evidence": {}}
         try:
-            result = fn(args.scratch)
+            result = fn(ctx, args.scratch)
             entry.update(result)
             entry["ok"] = True
             print(f"PASS {key}: {fn.__name__}", flush=True)
-        except Exception as error:  # noqa: BLE001
+        except (AssertionError, OSError, RuntimeError, TimeoutError, ValueError, KeyError, subprocess.SubprocessError) as error:
             entry["error"] = f"{type(error).__name__}: {error}"
             entry["traceback"] = traceback.format_exc()
             print(f"FAIL {key}: {entry['error']}", flush=True)
@@ -1110,8 +1503,11 @@ def main() -> int:
 
     report["finishedUtc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     passed = sum(1 for item in report["scenarios"].values() if item["ok"])
-    report["summary"] = {"passed": passed, "failed": len(report["scenarios"]) - passed,
-                         "total": len(report["scenarios"])}
+    report["summary"] = {
+        "passed": passed,
+        "failed": len(report["scenarios"]) - passed,
+        "total": len(report["scenarios"]),
+    }
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"SUMMARY {passed}/{len(report['scenarios'])} passed -> {args.report}", flush=True)

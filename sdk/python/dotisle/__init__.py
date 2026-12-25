@@ -23,8 +23,9 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -46,13 +47,20 @@ COMMANDS: dict[str, tuple[str, ...]] = {
                       "appRuleClearUsage", "foregroundInfo", "imConfigure", "imRefresh", "imFocus", "imDismiss"),
     "system": ("toggleMicMute", "widgetVolume", "weatherSetCity", "weatherLocate", "weatherRefresh",
                "collectLogs", "synchronize", "clearError"),
-    "settings": ("settings", "settingsFocus", "update", "resetMotion", "resetAppearance",
+    "settings": ("settings", "settingsFocus", "update", "reloadSettings", "resetMotion", "resetAppearance",
                  "resetSettingsColors", "toggleAutoStart"),
     "extensions": ("extensionSetEnabled", "reminderPluginConfigure", "hydrationRecord", "aiQuotaConfigure",
                    "aiQuotaRefresh", "aiQuotaSourceAdd", "aiQuotaSourceRemove", "aiQuotaSourceTrigger",
+                   "aiSessionConfigure", "aiSessionRefresh", "aiSessionRespond", "aiSessionFocus",
+                   "calendarConfigure", "calendarRefresh", "calendarSourceAdd", "calendarSourceRemove",
+                   "calendarOpenMeeting", "mailNotify",
                    "pluginCardsRefresh", "pluginInstall", "pluginEnable", "pluginRemove", "pluginActionInvoke"),
     "widgets": ("widgetAdd", "widgetUpdate", "widgetRemove", "widgetLaunch", "overviewWidgetSet",
                 "overviewWidgetRemove"),
+    "productivity": ("shelfAdd", "shelfRemove", "shelfClear", "shelfOpen", "shelfReveal", "shelfDragOut",
+                     "clipboardCapture", "clipboardCopy", "clipboardPin", "clipboardRemove", "clipboardClear",
+                     "inboxMarkRead", "inboxMarkAllRead", "inboxRemove", "inboxClear", "inboxAction",
+                     "inboxRefresh"),
     "updates": ("updateChannel", "updateSource", "updateCheck", "updateDownload", "updateCancel",
                 "updateReview", "updateInstall"),
 }
@@ -84,7 +92,7 @@ def _compact(fields: dict[str, Any]) -> dict[str, Any]:
 
 def builtin_icon(name: str) -> str:
     """返回内置图标标识。可选值见 BUILTIN_ICONS。"""
-    key = name[8:] if name.startswith("builtin:") else name
+    key = name.removeprefix("builtin:")
     if key not in BUILTIN_ICONS:
         raise ValueError(f"未知内置图标: {name!r}，可选: {', '.join(BUILTIN_ICONS)}")
     return f"builtin:{key}"
@@ -158,7 +166,7 @@ class DotIsleClient:
                 payload: Any = None
                 try:
                     payload = json.loads(error.read().decode("utf-8"))
-                except Exception:
+                except (OSError, UnicodeDecodeError, ValueError):
                     payload = None
                 message = ""
                 if isinstance(payload, dict):
