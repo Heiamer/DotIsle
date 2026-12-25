@@ -4,6 +4,9 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -11,7 +14,7 @@ permissions:
 
 concurrency:
   group: dotisle-pr-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   lint-and-python-tests:
@@ -32,7 +35,17 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Cache Python pip packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pip-cache
+          key: ${{ runner.os }}-pip-py312-ruff-pyyaml-v1
+          restore-keys: |
+            ${{ runner.os }}-pip-py312-
+
       - name: Install Python lint and YAML tools
+        env:
+          PIP_CACHE_DIR: ${{ runner.temp }}/pip-cache
         run: |
           python -m pip install --upgrade pip
           python -m pip install ruff pyyaml
@@ -120,17 +133,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Go 1.27.3 toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/go-toolchain/go1.27.3
+          key: ${{ runner.os }}-go-toolchain-1.27.3-f26081f438319757
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/go-pkg-mod
+            ${{ runner.temp }}/go-build
+          key: ${{ runner.os }}-go-1.27.3-${{ hashFiles('Go/settings-center/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-1.27.3-
+
       - name: Setup Go 1.27.3 and verify checksum
         run: |
-          $goZip = Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
-          Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
-          $hash = (Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
-            throw "Go toolchain checksum mismatch: $hash"
+          $goDir = Join-Path $env:RUNNER_TEMP 'go-toolchain/go1.27.3'
+          $goExe = Join-Path $goDir 'go/bin/go.exe'
+          $gofmtExe = Join-Path $goDir 'go/bin/gofmt.exe'
+          if (-not (Test-Path -LiteralPath $goExe) -or -not (Test-Path -LiteralPath $gofmtExe)) {
+            $goZip = Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
+            Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
+            $hash = (Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
+              throw "Go toolchain checksum mismatch: $hash"
+            }
+            New-Item -ItemType Directory -Force $goDir | Out-Null
+            Expand-Archive $goZip $goDir -Force
           }
-          Expand-Archive $goZip (Join-Path $env:RUNNER_TEMP 'go') -Force
-          "GO_EXE=$(Join-Path $env:RUNNER_TEMP 'go/go/bin/go.exe')" >> $env:GITHUB_ENV
-          "GOFMT_EXE=$(Join-Path $env:RUNNER_TEMP 'go/go/bin/gofmt.exe')" >> $env:GITHUB_ENV
+          & $goExe version
+          if ($LASTEXITCODE -ne 0) { throw 'Go toolchain verification failed' }
+          "GO_EXE=$goExe" >> $env:GITHUB_ENV
+          "GOFMT_EXE=$gofmtExe" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-pkg-mod')" >> $env:GITHUB_ENV
           "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
           "GOTOOLCHAIN=local" >> $env:GITHUB_ENV
 
@@ -311,16 +349,54 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Resolve DotIsle version from CMakeLists.txt
+        run: |
+          $cmakePath = Join-Path $env:GITHUB_WORKSPACE 'Cpp/island-core/CMakeLists.txt'
+          $cmakeText = Get-Content -LiteralPath $cmakePath -Raw -Encoding utf8
+          if ($cmakeText -notmatch 'project\(\s*island_core\s+VERSION\s+(\d+\.\d+\.\d+)\b') {
+            throw "Failed to parse project(island_core VERSION x.y.z) from $cmakePath"
+          }
+          $ver = $Matches[1]
+          if ($ver -cnotmatch '\A\d+\.\d+\.\d+\z') {
+            throw "Invalid parsed DotIsle version: $ver"
+          }
+          Write-Host "Resolved DotIsle version from CMakeLists.txt: $ver"
+          "DOTISLE_VERSION=$ver" >> $env:GITHUB_ENV
+
+      - name: Cache Go 1.27.3 toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/go-toolchain/go1.27.3
+          key: ${{ runner.os }}-go-toolchain-1.27.3-f26081f438319757
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/go-pkg-mod
+            ${{ runner.temp }}/go-build
+          key: ${{ runner.os }}-go-1.27.3-${{ hashFiles('Go/settings-center/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-1.27.3-
+
       - name: Setup Go 1.27.3 for cross-language backup interop E2E
         run: |
-          $goZip = Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
-          Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
-          $hash = (Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
-            throw "Go toolchain checksum mismatch: $hash"
+          $goDir = Join-Path $env:RUNNER_TEMP 'go-toolchain/go1.27.3'
+          $goExe = Join-Path $goDir 'go/bin/go.exe'
+          if (-not (Test-Path -LiteralPath $goExe)) {
+            $goZip = Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
+            Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
+            $hash = (Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
+              throw "Go toolchain checksum mismatch: $hash"
+            }
+            New-Item -ItemType Directory -Force $goDir | Out-Null
+            Expand-Archive $goZip $goDir -Force
           }
-          Expand-Archive $goZip (Join-Path $env:RUNNER_TEMP 'go') -Force
-          "GO_EXE=$(Join-Path $env:RUNNER_TEMP 'go/go/bin/go.exe')" >> $env:GITHUB_ENV
+          & $goExe version
+          if ($LASTEXITCODE -ne 0) { throw 'Go toolchain verification failed' }
+          "GO_EXE=$goExe" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-pkg-mod')" >> $env:GITHUB_ENV
           "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
           "GOTOOLCHAIN=local" >> $env:GITHUB_ENV
 
@@ -364,7 +440,8 @@ jobs:
 
       - name: Package Portable ZIP with RuntimeFiles.json and extract to fresh directory
         run: |
-          $ver = '5.6.4'
+          $ver = $env:DOTISLE_VERSION
+          if ([string]::IsNullOrWhiteSpace($ver)) { throw 'DOTISLE_VERSION is not set' }
           $stageParent = Join-Path $env:RUNNER_TEMP 'portable-stage'
           $stageDir = Join-Path $stageParent "LyricIsland-$ver"
           $distDir = Join-Path $env:RUNNER_TEMP 'portable-dist'
@@ -395,7 +472,7 @@ jobs:
           New-Item -ItemType Directory -Force validation | Out-Null
           python tests/qa_full_e2e_gate.py `
             --repo "$env:GITHUB_WORKSPACE" `
-            --version "5.6.4" `
+            --version "$env:DOTISLE_VERSION" `
             --package-zip "$env:PORTABLE_ZIP_PATH" `
             --runtime "$env:PORTABLE_RUNTIME_DIR" `
             --report "validation/qa-full-e2e-report.json"
@@ -422,7 +499,7 @@ jobs:
           python tests/verify_update_matrix.py `
             --runtime "$env:PORTABLE_RUNTIME_DIR" `
             --package-zip "$env:PORTABLE_ZIP_PATH" `
-            --version "5.6.4" `
+            --version "$env:DOTISLE_VERSION" `
             --suite ci `
             --scratch "$env:RUNNER_TEMP/update-matrix-runs" `
             --report "validation/update-matrix-report.json"
