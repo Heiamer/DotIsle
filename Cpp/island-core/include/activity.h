@@ -165,7 +165,7 @@ struct Activity {
     double revision = 0;
     unsigned delivery = 0;
     float progress = 0;
-    bool running = false, enabled = true, animation = true, hoverExpand = false, hideFullscreen = true;
+    bool running = false, enabled = true, animation = true, hoverExpand = false, hideFullscreen = true, suppressedByFullscreen = false;
     bool hidePaused = true, keepVisible = false, topmost = true, mini = false;
     bool translation = true, wordHighlight = true, compactTranslation = true, clickAnywhere = true;
     bool chineseTwoLine = true, musicClickOpenApp = false, translationButton = true;

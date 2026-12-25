@@ -972,6 +972,191 @@ static void checkSessionAndExplorerLifecycle() {
            "tray recovery must stop after bounded max attempts");
 }
 
+static void checkBackupResetAndClipboardSync() {
+    auto root = std::filesystem::temp_directory_path() / (L"dotisle_backup_sync_test_" + std::to_wstring(GetCurrentProcessId()));
+    auto srcDir = root / L"src";
+    auto dstDir = root / L"dst";
+    auto exportWithClipPath = root / L"backup_with_clip.json";
+    auto exportNoClipPath = root / L"backup_no_clip.json";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(srcDir / L"clipboard_images", ec);
+    std::filesystem::create_directories(dstDir, ec);
+
+    auto readBytes = [](const Path& p) -> std::string {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    auto writeBytes = [](const Path& p, std::string_view data) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    };
+
+    wchar_t envBuf[8]{};
+    DWORD prevLen = GetEnvironmentVariableW(L"DOTISLE_TEST_STORE", envBuf, 8);
+    const bool hadPrevEnv = (prevLen > 0 && prevLen < 8);
+    SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", L"1");
+    struct BackupTestGuard {
+        Path cleanupDir;
+        std::wstring previous;
+        bool restorePrevious;
+        ~BackupTestGuard() {
+            SetEnvironmentVariableW(L"DOTISLE_TEST_STORE", restorePrevious ? previous.c_str() : nullptr);
+            std::error_code e;
+            std::filesystem::remove_all(cleanupDir, e);
+        }
+    } guard{root, hadPrevEnv ? std::wstring(envBuf, prevLen) : std::wstring(), hadPrevEnv};
+
+    // Prepare source dataDir with settings (ClipboardMaxItems=5), clipboard_history.json (2 entries), and 1 valid PNG image.
+    writeBytes(srcDir / L"settings.json", R"({
+        "SettingsTheme": "Dark",
+        "CompactWidth": 312,
+        "ClipboardHistoryEnabled": true,
+        "ClipboardMaxItems": 5,
+        "AiQuotaMonitor": {"enabled": true},
+        "mailAuthCode": "secret-mail-auth-code-9988"
+    })");
+    writeBytes(srcDir / L"clipboard_history.json", R"([
+        {"id": "cb-r1", "text": "restored-alpha", "pinned": true, "copiedAt": 1700000100},
+        {"id": "cb-r2", "text": "restored-beta", "pinned": false, "copiedAt": 1700000050, "imagePath": "clipboard_images/clip1.png"}
+    ])");
+    const std::string pngBytes = std::string("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsample", 22);
+    writeBytes(srcDir / L"clipboard_images" / L"clip1.png", pngBytes);
+
+    auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    expect(host != nullptr, "backup sync host window");
+
+    // 1. Model::dispatch exportConfigBackup honors includeClipboard/includeClipboardImages and returns counts & metadata
+    {
+        Settings srcServer;
+        srcServer.name = L"LyricIsland.Settings.test.cpp.backupsrc";
+        srcServer.data = srcDir.wstring();
+        srcServer.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        srcServer.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+        Model srcModel(srcServer, host);
+        Object expReq;
+        expReq.SetNamedValue(L"path", str(exportWithClipPath.wstring()));
+        expReq.SetNamedValue(L"includeClipboard", flag(true));
+        expReq.SetNamedValue(L"includeClipboardImages", flag(true));
+        Object expResp;
+        expResp.SetNamedValue(L"success", flag(true));
+        srcModel.dispatch(L"exportConfigBackup", expReq, expResp);
+        expect(expResp.GetNamedBoolean(L"success", false), "exportConfigBackup with clipboard succeeds");
+        expect(expResp.GetNamedNumber(L"clipboardEntryCount", -1) == 2.0, "exportConfigBackup returns clipboardEntryCount == 2");
+        expect(expResp.GetNamedNumber(L"clipboardImageCount", -1) == 1.0, "exportConfigBackup returns clipboardImageCount == 1");
+        expect(expResp.GetNamedNumber(L"skippedImageCount", -1) == 0.0, "exportConfigBackup returns skippedImageCount == 0");
+        expect(expResp.GetNamedArray(L"strippedCategories").Size() >= 1, "exportConfigBackup returns strippedCategories");
+        expect(expResp.GetNamedArray(L"reenterCredentials").Size() >= 1, "exportConfigBackup returns reenterCredentials");
+        const std::string exportedRaw = readBytes(exportWithClipPath);
+        expect(exportedRaw.find("restored-alpha") != std::string::npos && exportedRaw.find("clip1.png") != std::string::npos,
+               "exported backup archive contains clipboard entries and image");
+
+        // includeClipboard=false with includeClipboardImages=true must NOT include clipboard or report includesClipboardImages=true
+        Object expNoClipReq;
+        expNoClipReq.SetNamedValue(L"path", str(exportNoClipPath.wstring()));
+        expNoClipReq.SetNamedValue(L"includeClipboard", flag(false));
+        expNoClipReq.SetNamedValue(L"includeClipboardImages", flag(true));
+        Object expNoClipResp;
+        expNoClipResp.SetNamedValue(L"success", flag(true));
+        srcModel.dispatch(L"exportConfigBackup", expNoClipReq, expNoClipResp);
+        expect(expNoClipResp.GetNamedBoolean(L"success", false), "exportConfigBackup without clipboard succeeds");
+        expect(expNoClipResp.GetNamedNumber(L"clipboardEntryCount", -1) == 0.0, "exportConfigBackup without clipboard entry count == 0");
+        expect(expNoClipResp.GetNamedNumber(L"clipboardImageCount", -1) == 0.0, "exportConfigBackup without clipboard image count == 0");
+        const std::string exportedNoClipRaw = readBytes(exportNoClipPath);
+        expect(exportedNoClipRaw.find("restored-alpha") == std::string::npos, "no-clip export excludes clipboard entries");
+        expect(exportedNoClipRaw.find("\"includesClipboardImages\": false") != std::string::npos,
+               "no-clip export sets meta.includesClipboardImages to false");
+    }
+
+    // 2. Model::dispatch importConfigBackup & factoryResetConfig hot-reload clipboard_history.json into memory
+    writeBytes(dstDir / L"settings.json", R"({
+        "SettingsTheme": "Light",
+        "CompactWidth": 280,
+        "ClipboardHistoryEnabled": true,
+        "ClipboardMaxItems": 20
+    })");
+    {
+        Settings dstServer;
+        dstServer.name = L"LyricIsland.Settings.test.cpp.backupdst";
+        dstServer.data = dstDir.wstring();
+        dstServer.inputReady.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        dstServer.wake.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+        Model dstModel(dstServer, host);
+        // Populate 6 stale in-memory clipboard entries (> imported ClipboardMaxItems=5)
+        for (int i = 0; i < 6; ++i) {
+            Object capReq;
+            capReq.SetNamedValue(L"text", str(L"stale-entry-" + std::to_wstring(i)));
+            Object capResp;
+            capResp.SetNamedValue(L"success", flag(true));
+            dstModel.dispatch(L"clipboardCapture", capReq, capResp);
+            expect(capResp.GetNamedBoolean(L"success", false), "seed stale clipboard entry");
+        }
+
+        // Import backup (ClipboardMaxItems=5, 2 restored entries): must hot-reload instead of trimming/overwriting with stale cache
+        Object impReq;
+        impReq.SetNamedValue(L"path", str(exportWithClipPath.wstring()));
+        Object impResp;
+        impResp.SetNamedValue(L"success", flag(true));
+        dstModel.dispatch(L"importConfigBackup", impReq, impResp);
+        expect(impResp.GetNamedBoolean(L"success", false), "importConfigBackup succeeds");
+        expect(impResp.GetNamedBoolean(L"reloaded", false), "importConfigBackup sets reloaded=true");
+        expect(impResp.GetNamedNumber(L"clipboardRestoredCount", -1) == 2.0, "importConfigBackup returns clipboardRestoredCount == 2");
+        expect(impResp.GetNamedNumber(L"clipboardImageRestoredCount", -1) == 1.0, "importConfigBackup returns clipboardImageRestoredCount == 1");
+
+        Object snapAfterImport;
+        dstModel.snapshot(snapAfterImport);
+        auto clipSnap = snapAfterImport.GetNamedObject(L"clipboardHistory");
+        expect(clipSnap.GetNamedNumber(L"count", -1) == 2.0, "clipboardHistory hot-reloaded to 2 restored entries");
+        auto clipItems = clipSnap.GetNamedArray(L"items");
+        bool sawAlpha = false, sawBeta = false;
+        for (auto item : clipItems) {
+            auto txt = field(item.GetObject(), L"text");
+            if (txt == L"restored-alpha") sawAlpha = true;
+            if (txt == L"restored-beta") sawBeta = true;
+        }
+        expect(sawAlpha && sawBeta, "in-memory clipboardHistory matches restored entries");
+
+        // Subsequent clipboard capture must append to restored entries without overwriting them with stale cache
+        Object nextCapReq;
+        nextCapReq.SetNamedValue(L"text", str(L"post-import-copy"));
+        Object nextCapResp;
+        nextCapResp.SetNamedValue(L"success", flag(true));
+        dstModel.dispatch(L"clipboardCapture", nextCapReq, nextCapResp);
+        expect(nextCapResp.GetNamedBoolean(L"success", false), "post-import clipboardCapture succeeds");
+        const std::string diskAfterCopy = readBytes(dstDir / L"clipboard_history.json");
+        expect(diskAfterCopy.find("restored-alpha") != std::string::npos &&
+                   diskAfterCopy.find("restored-beta") != std::string::npos &&
+                   diskAfterCopy.find("post-import-copy") != std::string::npos &&
+                   diskAfterCopy.find("stale-entry-") == std::string::npos,
+               "post-import copy preserves restored clipboard entries on disk");
+
+        // 3. factoryResetConfig must also hot-reload clipboard_history.json from disk
+        writeBytes(dstDir / L"clipboard_history.json", R"([
+            {"id": "cb-reset-1", "text": "disk-state-at-reset", "pinned": false, "copiedAt": 1700000200}
+        ])");
+        Object resetReq;
+        resetReq.SetNamedValue(L"confirmed", flag(true));
+        Object resetResp;
+        resetResp.SetNamedValue(L"success", flag(true));
+        dstModel.dispatch(L"factoryResetConfig", resetReq, resetResp);
+        expect(resetResp.GetNamedBoolean(L"success", false) && resetResp.GetNamedBoolean(L"reset", false),
+               "factoryResetConfig succeeds");
+
+        Object snapAfterReset;
+        dstModel.snapshot(snapAfterReset);
+        auto clipAfterReset = snapAfterReset.GetNamedObject(L"clipboardHistory");
+        expect(clipAfterReset.GetNamedNumber(L"count", -1) == 1.0, "factoryResetConfig hot-reloads clipboard_history.json");
+        expect(clipAfterReset.GetNamedNumber(L"maxItems", -1) == 50.0, "factoryResetConfig resets ClipboardMaxItems to 50");
+        auto resetItems = clipAfterReset.GetNamedArray(L"items");
+        expect(resetItems.Size() == 1 && field(resetItems.GetAt(0).GetObject(), L"text") == L"disk-state-at-reset",
+               "factoryResetConfig clipboardHistory matches disk state");
+    }
+
+    DestroyWindow(host);
+}
+
 int main() {
     winrt::init_apartment();
     try {
@@ -992,6 +1177,7 @@ int main() {
         checkMotion();
         checkSettingsGuardAndMigration();
         checkSessionAndExplorerLifecycle();
+        checkBackupResetAndClipboardSync();
     } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
       catch (const winrt::hresult_error& error) { std::fprintf(stderr,"%s\n",winrt::to_string(error.message()).c_str()); return 1; }
       catch (const wchar_t* error) { std::fwprintf(stderr,L"%ls\n",error); return 1; }
