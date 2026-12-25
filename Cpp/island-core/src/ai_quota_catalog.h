@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -166,6 +167,129 @@ inline ExternalSampleDecision decideExternalSample(std::wstring_view provider, b
         return {ExternalSampleAction::MissingCredential, L"未配置凭据或需重新登录"};
     }
     return {ExternalSampleAction::RunSampler, L"等待检测"};
+}
+
+/// 严格白名单校验 AI 额度来源 ID（用于 aiQuotaSourceRemove / DPAPI 路径拼接与删除）：
+/// - 长度必须在 1..64 之间；
+/// - 仅允许 ASCII 字母、数字、'-'、'_'（严禁 '.'、'..'、'/'、'\\'、':'、空白、控制字符）；
+/// - 拒绝 Windows 保留设备名（CON/PRN/AUX/NUL/COM1..9/LPT1..9，忽略大小写）。
+inline bool isValidQuotaSourceId(std::wstring_view id) noexcept {
+    if (id.empty() || id.size() > 64) {
+        return false;
+    }
+    for (wchar_t ch : id) {
+        const bool ok = (ch >= L'0' && ch <= L'9') ||
+                        (ch >= L'a' && ch <= L'z') ||
+                        (ch >= L'A' && ch <= L'Z') ||
+                        ch == L'-' || ch == L'_';
+        if (!ok) {
+            return false;
+        }
+    }
+    // 拒绝 Windows 保留设备名
+    std::wstring upper;
+    upper.reserve(id.size());
+    for (wchar_t ch : id) {
+        upper.push_back((ch >= L'a' && ch <= L'z') ? static_cast<wchar_t>(ch - L'a' + L'A') : ch);
+    }
+    if (upper == L"CON" || upper == L"PRN" || upper == L"AUX" || upper == L"NUL") {
+        return false;
+    }
+    if (upper.size() == 4 &&
+        (upper.starts_with(L"COM") || upper.starts_with(L"LPT")) &&
+        upper[3] >= L'1' && upper[3] <= L'9') {
+        return false;
+    }
+    return true;
+}
+
+/// 解析并校验 AI 额度来源对应的 DPAPI 凭证文件路径：
+/// - 严格校验 sourceId 白名单；
+/// - 规范化路径后强制断言目标文件父目录精确等于 dataDir/ai-quota，文件名精确为 <sourceId>.dpapi；
+/// - 拒绝 ai-quota 目录或目标文件为符号链接/重解析点；
+/// - 若目录存在，进一步执行 weakly_canonical 边界校验，杜绝任何路径穿越或符号链接逃逸。
+inline bool resolveSafeQuotaDpapiPath(const std::filesystem::path& dataDir,
+                                      std::wstring_view sourceId,
+                                      std::filesystem::path& outPath,
+                                      std::wstring* errorOut = nullptr) {
+    outPath.clear();
+    if (dataDir.empty()) {
+        if (errorOut) *errorOut = L"数据目录为空";
+        return false;
+    }
+    if (!isValidQuotaSourceId(sourceId)) {
+        if (errorOut) *errorOut = L"来源 ID 格式无效";
+        return false;
+    }
+
+    const std::wstring expectedFileName = std::wstring(sourceId) + L".dpapi";
+    const std::filesystem::path baseDir = (dataDir / L"ai-quota").lexically_normal();
+    const std::filesystem::path candidate = (baseDir / expectedFileName).lexically_normal();
+
+    if (candidate.filename().wstring() != expectedFileName ||
+        candidate.extension().wstring() != L".dpapi" ||
+        candidate.parent_path() != baseDir) {
+        if (errorOut) *errorOut = L"目标凭证路径越界";
+        return false;
+    }
+
+    std::error_code ec;
+    const auto baseStatus = std::filesystem::symlink_status(baseDir, ec);
+    if (!ec && std::filesystem::is_symlink(baseStatus)) {
+        if (errorOut) *errorOut = L"ai-quota 目录不允许为符号链接";
+        return false;
+    }
+
+    ec.clear();
+    const auto fileStatus = std::filesystem::symlink_status(candidate, ec);
+    if (!ec && std::filesystem::is_symlink(fileStatus)) {
+        if (errorOut) *errorOut = L"目标 DPAPI 凭证不允许为符号链接";
+        return false;
+    }
+
+    // 规范化边界复核（防父目录符号链接逃逸）
+    ec.clear();
+    const auto canonBase = std::filesystem::weakly_canonical(baseDir, ec);
+    if (!ec) {
+        std::error_code ec2;
+        const auto canonTarget = std::filesystem::weakly_canonical(candidate, ec2);
+        if (ec2 || canonTarget.parent_path() != canonBase ||
+            canonTarget.filename().wstring() != expectedFileName) {
+            if (errorOut) *errorOut = L"规范化后的目标路径超出 ai-quota 边界";
+            return false;
+        }
+    }
+
+    outPath = candidate;
+    return true;
+}
+
+/// 安全删除 AI 额度来源对应的 DPAPI 凭证文件：
+/// 严格限制在 dataDir/ai-quota/<valid-sourceId>.dpapi，拒绝删除目录外文件或符号链接。
+/// 返回 true 表示校验通过（目标已删除或本就不存在）；返回 false 表示校验拦截或删除失败。
+inline bool removeQuotaDpapiFileSafe(const std::filesystem::path& dataDir,
+                                     std::wstring_view sourceId,
+                                     std::wstring* errorOut = nullptr) {
+    std::filesystem::path safePath;
+    if (!resolveSafeQuotaDpapiPath(dataDir, sourceId, safePath, errorOut)) {
+        return false;
+    }
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(safePath, ec);
+    if (ec || st.type() == std::filesystem::file_type::not_found) {
+        return true;
+    }
+    if (st.type() != std::filesystem::file_type::regular) {
+        if (errorOut) *errorOut = L"目标路径不是常规 DPAPI 文件";
+        return false;
+    }
+    ec.clear();
+    std::filesystem::remove(safePath, ec);
+    if (ec) {
+        if (errorOut) *errorOut = L"删除 DPAPI 文件失败";
+        return false;
+    }
+    return true;
 }
 
 } // namespace island::ai_quota
