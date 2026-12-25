@@ -27,6 +27,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include "updater_core.h"
 #include "updater_security.h"
 
 namespace {
@@ -702,9 +703,37 @@ bool waitNoAppProcesses(const fs::path& targetDir, int timeoutMs) {
     }
 }
 
-bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, std::wstring& err) {
+bool mainAppRunningInDirectory(const fs::path& targetDir) {
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool running = false;
+    for (BOOL ok = Process32FirstW(snap, &entry); ok; ok = Process32NextW(snap, &entry)) {
+        if (entry.th32ProcessID == 0 || entry.th32ProcessID == GetCurrentProcessId()) continue;
+        const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        if (!process) continue;
+        wchar_t image[32768]{};
+        DWORD length = ARRAYSIZE(image);
+        if (QueryFullProcessImageNameW(process, 0, image, &length)) {
+            const fs::path exe(image);
+            if (_wcsicmp(exe.filename().wstring().c_str(), L"LyricIsland.exe") == 0 &&
+                sameDirectory(exe.parent_path(), targetDir)) {
+                running = true;
+            }
+        }
+        CloseHandle(process);
+        if (running) break;
+    }
+    CloseHandle(snap);
+    return running;
+}
+
+bool stopDirectoryProcesses(const fs::path& targetDir, UpdateLog& log, size_t& stoppedCount, std::wstring& err) {
+    stoppedCount = 0;
     const auto pids = appProcessesInDirectory(targetDir);
     if (pids.empty()) return true;
+    stoppedCount = pids.size();
     log.write(L"发现同目录运行中的点屿进程，正在请求退出");
     for (const DWORD pid : pids) {
         WindowCloseContext context{pid};
@@ -976,53 +1005,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         UpdateLog log;
         log.open(targetDir, version);
         log.write(L"开始安装 v" + version + L"，目标目录：" + targetDir.wstring() + L"，安装包：" + packageFile.wstring());
-        auto fail = [&](const std::wstring& title, const std::wstring& detail, const std::wstring& logMessage, int waitMs) {
-            log.write(logMessage);
-            setUi(title, detail, L"", 0.f, true);
-            Sleep(waitMs);
-            ctx.quit.store(true, std::memory_order_release);
+
+        const fs::path cacheRoot = packageFile.parent_path();
+        const fs::path stageDir = cacheRoot / (L"stage-" + version);
+        const fs::path backupDir = cacheRoot / (L"backup-" + version);
+        fs::path srcRoot;
+        std::vector<fs::path> newFiles;
+        std::vector<ChangedFile> changed;
+        RuntimeInventory oldInventory;
+        bool parentWaited = false;
+
+        island::updater_core::ApplyConfig cfg;
+        cfg.version = version;
+        cfg.expectedSha256 = expectedSha;
+        cfg.hasParentProcess = (parentPid != 0);
+        cfg.stagePathSafe = island::isPathStrictlyUnder(cacheRoot, stageDir);
+        cfg.backupPathSafe = island::isPathStrictlyUnder(cacheRoot, backupDir);
+
+        island::updater_core::ApplyCallbacks cb;
+        cb.setUi = [&](std::wstring title, std::wstring sub, std::wstring val, float prog, bool failed) {
+            setUi(std::move(title), std::move(sub), std::move(val), prog, failed);
         };
-
-        try {
-            // 1. 等待原主进程退出释放文件锁
-            setUi(L"正在准备安装 v" + version, L"等待点屿主程序保存数据并退出…", L"", -1.f);
-            if (parentPid != 0) {
-                if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
-                    if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
-                    CloseHandle(hp);
-                }
-            }
-            Sleep(300);
-
-            // 2. SHA-256 校验
-            setUi(L"正在校验更新包 v" + version, L"校验下载文件完整性，确保安全替换", L"20%", 0.20f);
-            if (expectedSha.size() != 64 || expectedSha.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
-                fail(L"校验失败", L"缺少有效的更新包摘要，原程序保持不变", L"更新包摘要格式无效", 3000);
-                return;
-            }
-            const std::wstring actualSha = sha256File(packageFile);
-            if (actualSha.empty() || _wcsicmp(actualSha.c_str(), expectedSha.c_str()) != 0) {
-                fail(L"校验失败", L"更新包摘要不匹配，原程序保持不变", L"更新包 SHA-256 校验失败", 3000);
-                return;
-            }
-            log.write(L"更新包 SHA-256 校验通过");
-
-            // 3. 关闭同安装目录下的点屿进程（不影响其他目录的便携副本）
-            setUi(L"正在准备安装 v" + version, L"正在关闭同目录的点屿进程…", L"", -1.f);
-            std::wstring stopError;
-            if (!stopDirectoryProcesses(targetDir, log, stopError)) {
-                fail(L"无法关闭占用程序", L"请手动退出点屿后重试，原程序保持不变", stopError, 3500);
-                return;
-            }
-
-            // 4. 解压更新包到临时目录
-            setUi(L"正在解压更新 v" + version, L"正在展开新版运行文件…", L"48%", 0.48f);
-            const fs::path cacheRoot = packageFile.parent_path();
-            const fs::path stageDir = cacheRoot / (L"stage-" + version);
-            if (!island::isPathStrictlyUnder(cacheRoot, stageDir)) {
-                fail(L"路径校验失败", L"更新暂存目录未通过安全校验，原程序保持不变", L"stageDir 越界，已拒绝删除与解压", 3500);
-                return;
-            }
+        cb.log = [&](const std::wstring& line) {
+            log.write(line);
+        };
+        cb.computePackageSha256 = [&]() -> std::wstring {
+            return sha256File(packageFile);
+        };
+        cb.extractPackage = [&](std::wstring& err) -> bool {
             std::error_code ec;
             fs::remove_all(stageDir, ec);
             fs::create_directories(stageDir, ec);
@@ -1032,21 +1042,47 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                                         island::quoteWinArg(packageFile.wstring()),
                                                         island::quoteWinArg(stageDir.wstring()));
             if (!runCommandWait(tarPath, extractCmd)) {
-                fs::remove_all(stageDir, ec);
-                fail(L"解压更新包失败", L"无法展开更新归档，原程序保持不变", L"解压更新包失败", 3500);
-                return;
+                err = L"解压更新包失败";
+                return false;
             }
-            const fs::path srcRoot = resolvePayloadRoot(stageDir);
-            std::vector<fs::path> newFiles;
-            std::wstring validateError;
-            if (!validatePayload(srcRoot, version, newFiles, validateError)) {
+            srcRoot = resolvePayloadRoot(stageDir);
+            return true;
+        };
+        cb.validatePayload = [&](std::wstring& err, size_t& fileCount) -> bool {
+            newFiles.clear();
+            if (!validatePayload(srcRoot, version, newFiles, err)) return false;
+            fileCount = newFiles.size();
+            return true;
+        };
+        cb.cleanupStageDir = [&]() {
+            if (cfg.stagePathSafe) {
+                std::error_code ec;
                 fs::remove_all(stageDir, ec);
-                fail(L"更新包校验失败", L"更新包内容不完整或与版本不符，原程序保持不变", validateError, 3500);
-                return;
             }
-            log.write(L"更新包内容校验通过，共 " + std::to_wstring(newFiles.size()) + L" 个文件");
-
-            RuntimeInventory oldInventory;
+        };
+        cb.cleanupBackupDir = [&]() {
+            if (cfg.backupPathSafe) {
+                std::error_code ec;
+                fs::remove_all(backupDir, ec);
+            }
+        };
+        cb.waitForParentExit = [&]() {
+            if (parentWaited || parentPid == 0) return;
+            parentWaited = true;
+            if (HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, parentPid)) {
+                if (WaitForSingleObject(hp, 15000) == WAIT_TIMEOUT) {
+                    log.write(L"等待原主进程退出超时，将尝试关闭同目录进程");
+                }
+                CloseHandle(hp);
+            }
+            Sleep(300);
+        };
+        cb.stopDirectoryProcesses = [&]() -> island::updater_core::StopProcessesResult {
+            island::updater_core::StopProcessesResult res;
+            res.ok = stopDirectoryProcesses(targetDir, log, res.stoppedCount, res.error);
+            return res;
+        };
+        cb.installFiles = [&](std::wstring& err) -> bool {
             {
                 std::ifstream oldFile(targetDir / L"Assets" / L"RuntimeFiles.json", std::ios::binary);
                 if (oldFile) {
@@ -1054,54 +1090,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                     oldInventory = parseInventory(raw);
                 }
             }
-
-            // 5. 备份并替换文件（保留用户 Data/ 目录）
-            setUi(L"正在安装更新 v" + version, L"正在替换程序文件，请勿断电或关闭…", L"78%", 0.78f);
-            const fs::path backupDir = cacheRoot / (L"backup-" + version);
-            if (!island::isPathStrictlyUnder(cacheRoot, backupDir)) {
-                fs::remove_all(stageDir, ec);
-                fail(L"路径校验失败", L"更新备份目录未通过安全校验，原程序保持不变", L"backupDir 越界，已拒绝删除与备份", 3500);
-                return;
-            }
+            std::error_code ec;
             fs::remove_all(backupDir, ec);
             fs::create_directories(backupDir, ec);
-            std::vector<ChangedFile> changed;
-            std::wstring copyError;
-            if (!installFiles(srcRoot, targetDir, backupDir, newFiles, log, changed, copyError)) {
-                log.write(L"文件替换失败：" + copyError);
-                rollbackFiles(targetDir, backupDir, changed, log);
-                fs::remove_all(stageDir, ec);
-                fail(L"文件替换失败", L"已恢复到原版本，诊断日志已保留", copyError, 3500);
-                return;
-            }
-
-            // 6. 启动并确认新版，失败则回滚
-            setUi(L"正在启动新版点屿 v" + version, L"正在启动并确认新版运行…", L"88%", 0.88f);
-            std::wstring launchError;
-            if (!launchApp(targetDir / L"LyricIsland.exe", targetDir, log, true, launchError)) {
-                rollbackFiles(targetDir, backupDir, changed, log);
-                std::wstring restartError;
-                launchApp(targetDir / L"LyricIsland.exe", targetDir, log, false, restartError);
-                fs::remove_all(stageDir, ec);
-                fail(L"新版启动失败", L"已恢复到原版本，诊断日志已保留", L"新版启动失败：" + launchError, 3500);
-                return;
-            }
-
-            // 7. 清理旧版本遗留且未修改的文件，保留用户修改过的文件
+            changed.clear();
+            return installFiles(srcRoot, targetDir, backupDir, newFiles, log, changed, err);
+        };
+        cb.rollbackFiles = [&]() {
+            rollbackFiles(targetDir, backupDir, changed, log);
+        };
+        cb.launchMainApp = [&](bool confirm, std::wstring& err) -> bool {
+            return launchApp(targetDir / L"LyricIsland.exe", targetDir, log, confirm, err);
+        };
+        cb.isMainAppRunning = [&]() -> bool {
+            return mainAppRunningInDirectory(targetDir);
+        };
+        cb.cleanupObsoleteFiles = [&]() {
             if (oldInventory.present) cleanupObsolete(targetDir, oldInventory, newFiles, log);
-            fs::remove_all(stageDir, ec);
-            fs::remove_all(backupDir, ec);
+        };
 
-            // 8. 完成
-            log.write(L"更新完成 v" + version);
-            setUi(L"更新已完成 v" + version, L"点屿已就绪，正在重新启动", L"100%", 1.f);
-            Sleep(1400);
-            ctx.quit.store(true, std::memory_order_release);
-        } catch (const std::exception& error) {
-            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新异常：" + fromUtf8(error.what()), 3500);
-        } catch (...) {
-            fail(L"更新失败", L"更新过程出现异常，原程序保持不变", L"更新过程发生未知异常", 3500);
-        }
+        const auto outcome = island::updater_core::executeUpdaterApply(cfg, cb);
+        Sleep(static_cast<DWORD>(std::max(0, outcome.uiHoldMs)));
+        ctx.quit.store(true, std::memory_order_release);
     });
 
     ComPtr<IWICImagingFactory> wic;

@@ -8,6 +8,7 @@
 // 4. 管理上下文压缩状态切换与 10 分钟陈旧运行黄灯降级（内部 lastActivitySec 严格单调采用真实到达时间）。
 
 #include "ai_session.h"
+#include "ai_session_routing.h"
 
 #include <algorithm>
 #include <cctype>
@@ -605,8 +606,7 @@ inline bool isAskUserToolName(std::string_view toolName) {
 }
 
 inline bool isHandoffOrCancelAction(std::string_view action) {
-    const std::string lower = toLowerAscii(trimAscii(action));
-    return lower == "handoff" || lower == "terminal" || lower == "cancel" || lower == "return_to_terminal";
+    return routing::isHandoffOrCancelVerb(action);
 }
 
 inline bool isRunningLikeStatus(SessionStatus status) {
@@ -791,6 +791,9 @@ inline std::string buildNativeHookDecisionJson(const AiSession& session,
     }
 
     const bool allow = (act == "approve" || act == "allow" || act == "reply");
+    if (allow && session.promptKind == PromptKind::Question && trimAscii(reply).empty()) {
+        return "{}";
+    }
     const std::string behavior = allow ? "allow" : "deny";
     const std::string evLower = toLowerAscii(trimAscii(session.hookEventName));
 
@@ -1344,9 +1347,7 @@ public:
         if (sit == sessions_.end()) return std::nullopt;
 
         const std::string act = toLowerAscii(trimAscii(action));
-        const std::string feedback = isHandoffOrCancelAction(act)
-                                         ? "已交还终端"
-                                         : (act == "approve" ? "已批准" : (act == "reject" ? "已拒绝" : "已回复"));
+        std::string feedback;
 
         std::optional<DismissedPending> woken;
         if (auto pit = pending_.find(sid); pit != pending_.end() && !pit->second.empty()) {
@@ -1358,11 +1359,19 @@ public:
                 if (matchIt == queue.end()) return std::nullopt;
             }
             const std::string decisionJson = buildNativeHookDecisionJson(matchIt->sessionSnapshot, act, reply);
+            const auto validation = routing::validateAndClassifyRespond(
+                matchIt->sessionSnapshot.promptKind, act, reply, decisionJson);
+            if (!validation.ok) return std::nullopt;
+            feedback = validation.feedback;
             woken = DismissedPending{sid, matchIt->token, decisionJson, feedback};
             queue.erase(matchIt);
             if (queue.empty()) pending_.erase(pit);
         } else if (!expectedToken.empty()) {
             return std::nullopt;
+        } else {
+            const auto validation = routing::validateAndClassifyRespond(sit->second.promptKind, act, reply);
+            if (!validation.ok) return std::nullopt;
+            feedback = validation.feedback;
         }
 
         syncSessionFromPending(sit->second, sid);

@@ -1,7 +1,7 @@
 // 纯 C++23 软件更新服务实现（WinHTTP + BCrypt SHA-256 + 独立更新器拉起）。
 #include "updater.h"
+#include "updater_core.h"
 #include "updater_http.h"
-#include "updater_manifest_parse.h"
 #include "updater_security.h"
 #include <bcrypt.h>
 #include <roapi.h>
@@ -62,12 +62,6 @@ std::wstring normalizeVersion(std::wstring_view tag) {
 
 bool isNewerVersion(const std::wstring& remote, const std::wstring& local) {
     return isNewerSemver(remote, local);
-}
-
-std::wstring extractShaForAsset(const std::string& manifest, const std::wstring& assetName) {
-    const std::string hash = updater_manifest::extractSha256ForAsset(manifest, winrt::to_string(assetName));
-    if (hash.empty()) return {};
-    return std::wstring(winrt::to_hstring(hash));
 }
 
 constexpr std::wstring_view githubApi = L"https://api.github.com/repos/";
@@ -363,18 +357,30 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
     worker = std::thread([this, pkgUrl, shaUrl, pkgName, ver, cacheDir, gen, allowLoopback]() {
         WorkerDone finished{workerRunning};
         std::wstring err;
-        const std::wstring safeVer = sanitizeSemverVersion(ver);
-        if (safeVer.empty() || !isAllowedUpdaterUrl(pkgUrl, allowLoopback) ||
-            (!shaUrl.empty() && !isAllowedUpdaterUrl(shaUrl, allowLoopback))) {
+
+        // 下载安装包前先拉取并校验 SHA-256 清单，清单缺失或格式无效时立即中止，绝不浪费带宽或误报校验和不匹配
+        const updater_core::DownloadPreflightInput preflightIn{ver, pkgUrl, shaUrl, pkgName, allowLoopback};
+        const auto preflight = updater_core::runDownloadPreflight(
+            preflightIn,
+            [&](const std::wstring& manifestUrl, std::string& outBody, std::wstring& outErr) {
+                return httpGetBytes(manifestUrl, outBody, 256 * 1024, outErr, &cancelFlag, {}, nullptr, nullptr, allowLoopback, &cancelGroup);
+            },
+            [&]() {
+                return cancelFlag.load(std::memory_order_acquire) || generation.load(std::memory_order_acquire) != gen;
+            });
+        if (preflight.status != updater_core::DownloadPreflightStatus::Ok) {
             {
                 std::scoped_lock lock(mu);
                 if (generation.load(std::memory_order_acquire) != gen) return;
-                st.phase = L"failed";
-                st.message = L"更新版本或下载地址未通过安全校验，原程序保持不变";
+                st.phase = (preflight.status == updater_core::DownloadPreflightStatus::Cancelled) ? L"idle" : L"failed";
+                st.message = preflight.userMessage;
             }
             notify();
             return;
         }
+
+        const std::wstring& safeVer = preflight.safeVersion;
+        const std::wstring& expectedHash = preflight.expectedSha256;
 
         Path dest = cacheDir / (L"DotIsle-" + safeVer + L"-update.zip");
         if (!isPathStrictlyUnder(cacheDir, dest)) {
@@ -386,14 +392,6 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
             }
             notify();
             return;
-        }
-
-        std::wstring expectedHash;
-        if (!shaUrl.empty()) {
-            std::string manifest;
-            if (httpGetBytes(shaUrl, manifest, 256 * 1024, err, &cancelFlag, {}, nullptr, nullptr, allowLoopback, &cancelGroup)) {
-                expectedHash = extractShaForAsset(manifest, pkgName);
-            }
         }
 
         ULONGLONG lastNotify = 0;
@@ -435,14 +433,15 @@ void UpdaterService::downloadAsync(std::wstring channel, std::wstring source) {
         notify();
 
         auto actual = sha256File(dest);
-        if (expectedHash.empty() || actual != expectedHash) {
+        std::wstring digestErr;
+        if (!updater_core::verifyDownloadedDigest(expectedHash, actual, digestErr)) {
             std::error_code ec;
             std::filesystem::remove(dest, ec);
             {
                 std::scoped_lock lock(mu);
                 if (generation.load(std::memory_order_acquire) != gen) return;
                 st.phase = L"failed";
-                st.message = L"更新包 SHA-256 校验失败，原程序保持不变";
+                st.message = digestErr;
             }
             notify();
             return;
