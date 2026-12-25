@@ -1,0 +1,691 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+
+namespace island::mm_runtime {
+
+struct PointPx {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    constexpr bool operator==(const PointPx&) const = default;
+};
+
+struct RectPx {
+    std::int32_t left = 0;
+    std::int32_t top = 0;
+    std::int32_t right = 0;
+    std::int32_t bottom = 0;
+
+    constexpr std::int64_t width() const noexcept {
+        return static_cast<std::int64_t>(right) - static_cast<std::int64_t>(left);
+    }
+    constexpr std::int64_t height() const noexcept {
+        return static_cast<std::int64_t>(bottom) - static_cast<std::int64_t>(top);
+    }
+    constexpr bool valid() const noexcept {
+        return right > left && bottom > top;
+    }
+    constexpr std::int64_t area() const noexcept {
+        return valid() ? width() * height() : 0;
+    }
+    constexpr bool contains(PointPx pt) const noexcept {
+        return valid() && pt.x >= left && pt.x < right && pt.y >= top && pt.y < bottom;
+    }
+    constexpr bool containsInclusive(PointPx pt) const noexcept {
+        return valid() && pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom;
+    }
+    constexpr RectPx intersection(const RectPx& other) const noexcept {
+        if (!valid() || !other.valid()) return {};
+        const std::int32_t l = std::max(left, other.left);
+        const std::int32_t t = std::max(top, other.top);
+        const std::int32_t r = std::min(right, other.right);
+        const std::int32_t b = std::min(bottom, other.bottom);
+        if (r <= l || b <= t) return {};
+        return {l, t, r, b};
+    }
+    constexpr std::int64_t intersectionArea(const RectPx& other) const noexcept {
+        return intersection(other).area();
+    }
+    constexpr bool operator==(const RectPx&) const = default;
+};
+
+struct MonitorGeometry {
+    std::uint64_t id = 0;
+    RectPx workArea{};
+    RectPx monitorBounds{};
+    unsigned dpi = 96;
+    bool primary = false;
+};
+
+constexpr unsigned sanitizeDpi(unsigned dpi) noexcept {
+    if (dpi == 0) return 96u;
+    return std::clamp(dpi, 96u, 480u);
+}
+
+constexpr double dpiScale(unsigned dpi) noexcept {
+    return static_cast<double>(sanitizeDpi(dpi)) / 96.0;
+}
+
+// ============================================================================
+// 1. 多屏定位防溢出约束（防止向上侵入上方副屏、向侧溢出到左右副屏）
+// ============================================================================
+
+constexpr bool hasAdjacentMonitorAbove(
+    const RectPx& targetMonitorBounds,
+    std::int32_t spanLeft,
+    std::int32_t spanRight,
+    std::span<const RectPx> allMonitorBounds) noexcept {
+    if (!targetMonitorBounds.valid()) return false;
+    for (const auto& other : allMonitorBounds) {
+        if (!other.valid() || other == targetMonitorBounds) continue;
+        // 另一块显示器位于目标显示器上方（bottom <= target.top + 2），且水平投影与窗口区间重叠
+        if (other.bottom <= targetMonitorBounds.top + 2 &&
+            other.right > spanLeft && other.left < spanRight) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct IslandPlacementRequest {
+    RectPx workArea{};
+    RectPx monitorBounds{};
+    unsigned dpi = 96;
+    bool floating = false;
+    bool useCustomX = false;
+    double center = 0.5;
+    double topFraction = 0.0;
+    double gap = 3.0;
+    double canvasWidth = 840.0;
+    double canvasHeight = 260.0;
+    double topOffset = 14.0;
+};
+
+inline RectPx computeConstrainedIslandPlacement(
+    const IslandPlacementRequest& req,
+    std::span<const RectPx> allMonitorBounds = {}) noexcept {
+    if (!req.workArea.valid()) return {};
+    const RectPx monBounds = req.monitorBounds.valid() ? req.monitorBounds : req.workArea;
+    const double scale = dpiScale(req.dpi);
+    const std::int64_t workW = req.workArea.width();
+    const std::int64_t workH = req.workArea.height();
+
+    const std::int64_t rawW = std::max<std::int64_t>(1, std::llround(req.canvasWidth * scale));
+    const std::int64_t rawH = std::max<std::int64_t>(1, std::llround(req.canvasHeight * scale));
+    // 严格防止窄屏或高 DPI（150%/200%）下画布超出单屏工作区而向侧溢出到相邻显示器
+    const std::int64_t width = std::min(workW, rawW);
+    const std::int64_t height = std::min(workH, rawH);
+
+    const double centerRatio = req.floating
+        ? std::clamp(req.center, 0.0, 1.0)
+        : (req.useCustomX ? std::clamp(req.center, 0.05, 0.95) : 0.5);
+    const std::int64_t rawLeft = static_cast<std::int64_t>(req.workArea.left) +
+        std::llround(static_cast<double>(workW) * centerRatio - static_cast<double>(width) * 0.5);
+    const std::int64_t maxLeft = std::max<std::int64_t>(req.workArea.left, static_cast<std::int64_t>(req.workArea.right) - width);
+    const std::int64_t left = std::clamp<std::int64_t>(rawLeft, req.workArea.left, maxLeft);
+    const std::int64_t right = left + width;
+
+    std::int64_t upper = 0;
+    if (req.floating) {
+        const double frac = std::clamp(req.topFraction, 0.0, 1.0);
+        const std::int64_t rawTop = static_cast<std::int64_t>(req.workArea.top) +
+            std::llround((static_cast<double>(workH) - 40.0 * scale) * frac - 24.0 * scale);
+        const std::int64_t maxTop = std::max<std::int64_t>(req.workArea.top, static_cast<std::int64_t>(req.workArea.bottom) - height);
+        upper = std::clamp<std::int64_t>(rawTop, req.workArea.top, maxTop);
+    } else {
+        const std::int64_t rawTop = static_cast<std::int64_t>(req.workArea.top) +
+            std::llround((req.gap - req.topOffset) * scale);
+        const bool neighborAbove = hasAdjacentMonitorAbove(
+            monBounds,
+            static_cast<std::int32_t>(left),
+            static_cast<std::int32_t>(right),
+            allMonitorBounds);
+        // 若存在正上方相邻显示器，禁止窗口顶边越过本屏上界侵入上方显示器；
+        // 无上方相邻显示器时保持原有透明边距偏移（不改变单屏视觉位置）。
+        const std::int64_t minTop = neighborAbove
+            ? static_cast<std::int64_t>(monBounds.top)
+            : (static_cast<std::int64_t>(req.workArea.top) - std::llround(req.topOffset * scale));
+        const std::int64_t maxTop = std::max<std::int64_t>(minTop, static_cast<std::int64_t>(req.workArea.bottom) - height);
+        upper = std::clamp<std::int64_t>(rawTop, minTop, maxTop);
+    }
+
+    return RectPx{
+        static_cast<std::int32_t>(left),
+        static_cast<std::int32_t>(upper),
+        static_cast<std::int32_t>(right),
+        static_cast<std::int32_t>(upper + height),
+    };
+}
+
+// ============================================================================
+// 2. 桌面小组件 Per-Monitor DPI 缩放与显示器热插拔防屏外夹紧
+// ============================================================================
+
+inline float computeWidgetEffectiveScale(double userScale, unsigned monitorDpi) noexcept {
+    const double clampedUser = std::clamp(userScale, 0.75, 2.0);
+    return static_cast<float>(clampedUser * dpiScale(monitorDpi));
+}
+
+inline RectPx clampWindowRectToMonitors(
+    const RectPx& desired,
+    std::span<const MonitorGeometry> monitors,
+    bool centerIfOffscreen = false) noexcept {
+    if (!desired.valid() || monitors.empty()) return desired;
+
+    const std::int64_t w = desired.width();
+    const std::int64_t h = desired.height();
+
+    // 1. 优先寻找最大可见相交面积的显示器；若窗口已有显著部分（或标题栏中心）落在某屏工作区内，则夹紧到该屏。
+    const MonitorGeometry* bestOverlap = nullptr;
+    std::int64_t bestOverlapArea = 0;
+    const MonitorGeometry* primaryMon = nullptr;
+    for (const auto& m : monitors) {
+        if (!m.workArea.valid()) continue;
+        if (m.primary && !primaryMon) primaryMon = &m;
+        const std::int64_t inter = desired.intersectionArea(m.workArea);
+        if (inter > bestOverlapArea) {
+            bestOverlapArea = inter;
+            bestOverlap = &m;
+        }
+    }
+    if (!primaryMon) {
+        for (const auto& m : monitors) {
+            if (m.workArea.valid()) {
+                primaryMon = &m;
+                break;
+            }
+        }
+    }
+    if (!primaryMon) return desired;
+
+    const bool completelyOffscreen = (bestOverlap == nullptr || bestOverlapArea == 0);
+    const MonitorGeometry& target = completelyOffscreen ? *primaryMon : *bestOverlap;
+    const RectPx& wa = target.workArea;
+    const std::int64_t waW = wa.width();
+    const std::int64_t waH = wa.height();
+    const std::int64_t clampedW = std::min(w, waW);
+    const std::int64_t clampedH = std::min(h, waH);
+
+    if (completelyOffscreen && centerIfOffscreen) {
+        const std::int64_t cx = static_cast<std::int64_t>(wa.left) + (waW - clampedW) / 2;
+        const std::int64_t cy = static_cast<std::int64_t>(wa.top) + (waH - clampedH) / 2;
+        return {
+            static_cast<std::int32_t>(cx),
+            static_cast<std::int32_t>(cy),
+            static_cast<std::int32_t>(cx + clampedW),
+            static_cast<std::int32_t>(cy + clampedH),
+        };
+    }
+
+    const std::int64_t maxX = std::max<std::int64_t>(wa.left, static_cast<std::int64_t>(wa.right) - clampedW);
+    const std::int64_t maxY = std::max<std::int64_t>(wa.top, static_cast<std::int64_t>(wa.bottom) - clampedH);
+    const std::int64_t x = std::clamp<std::int64_t>(desired.left, wa.left, maxX);
+    const std::int64_t y = std::clamp<std::int64_t>(desired.top, wa.top, maxY);
+    return {
+        static_cast<std::int32_t>(x),
+        static_cast<std::int32_t>(y),
+        static_cast<std::int32_t>(x + clampedW),
+        static_cast<std::int32_t>(y + clampedH),
+    };
+}
+
+// ============================================================================
+// 3. 多屏任务栏归属、方向（水平/垂直）与自动隐藏精确分类
+// ============================================================================
+
+enum class TaskbarEdge : std::uint8_t {
+    None = 0,
+    Bottom,
+    Top,
+    Left,
+    Right,
+};
+
+constexpr bool isVerticalTaskbar(TaskbarEdge edge) noexcept {
+    return edge == TaskbarEdge::Left || edge == TaskbarEdge::Right;
+}
+
+constexpr bool isHorizontalTaskbar(TaskbarEdge edge) noexcept {
+    return edge == TaskbarEdge::Bottom || edge == TaskbarEdge::Top;
+}
+
+struct TaskbarOwnership {
+    bool belongsToTarget = false;
+    TaskbarEdge edge = TaskbarEdge::None;
+    bool isRevealStrip = false;
+    bool hostEligible = false; ///< 仅当归属目标屏、水平方向且未自动隐藏收起时为 true
+};
+
+namespace detail {
+
+struct SingleMonitorMatch {
+    bool matched = false;
+    bool interior = false;
+    bool revealStrip = false;
+    TaskbarEdge edge = TaskbarEdge::None;
+    std::int64_t spanOverlap = 0;
+    std::int64_t edgeDistance = std::numeric_limits<std::int64_t>::max();
+};
+
+constexpr SingleMonitorMatch matchTaskbarAgainstMonitor(
+    const RectPx& tb,
+    const RectPx& mon,
+    bool autoHideEnabled) noexcept {
+    SingleMonitorMatch out{};
+    if (!tb.valid() || !mon.valid()) return out;
+
+    const std::int64_t tbW = tb.width();
+    const std::int64_t tbH = tb.height();
+    const bool horizontal = (tbW >= tbH);
+    constexpr std::int64_t kEdgeTol = 2;
+    constexpr std::int64_t kRevealMaxPx = 4;
+
+    if (horizontal) {
+        const std::int64_t overlapX = std::min<std::int64_t>(tb.right, mon.right) - std::max<std::int64_t>(tb.left, mon.left);
+        if (overlapX * 2 < tbW) return out; // 水平跨度须至少覆盖任务栏一半以上
+        out.spanOverlap = overlapX;
+
+        const std::int64_t interH = std::min<std::int64_t>(tb.bottom, mon.bottom) - std::max<std::int64_t>(tb.top, mon.top);
+
+        // 1) 可见主体完全位于本屏内部（容差 2px）
+        if (tb.top >= mon.top - kEdgeTol && tb.bottom <= mon.bottom + kEdgeTol && interH > kRevealMaxPx) {
+            const std::int64_t distTop = std::abs(static_cast<std::int64_t>(tb.top) - static_cast<std::int64_t>(mon.top));
+            const std::int64_t distBot = std::abs(static_cast<std::int64_t>(tb.bottom) - static_cast<std::int64_t>(mon.bottom));
+            out.matched = true;
+            out.interior = true;
+            out.revealStrip = false;
+            out.edge = (distTop < distBot) ? TaskbarEdge::Top : TaskbarEdge::Bottom;
+            out.edgeDistance = std::min(distTop, distBot);
+            return out;
+        }
+
+        // 2) 自动隐藏收起态：主体向屏外滑出（甚至伸入相邻显示器），在本屏边界仅留 <= 4px 露出条（或紧贴屏边）
+        if (autoHideEnabled) {
+            // 底部自动隐藏：tb.top 贴近 mon.bottom（mon.bottom - 4 .. mon.bottom + 2），tb.bottom 伸出到 mon.bottom 下方
+            if (tb.top >= mon.bottom - kRevealMaxPx && tb.top <= mon.bottom + kEdgeTol && tb.bottom > mon.bottom + kEdgeTol) {
+                out.matched = true;
+                out.interior = false;
+                out.revealStrip = true;
+                out.edge = TaskbarEdge::Bottom;
+                out.edgeDistance = std::abs(static_cast<std::int64_t>(tb.top) - static_cast<std::int64_t>(mon.bottom));
+                return out;
+            }
+            // 顶部自动隐藏：tb.bottom 贴近 mon.top（mon.top - 2 .. mon.top + 4），tb.top 伸出到 mon.top 上方
+            if (tb.bottom <= mon.top + kRevealMaxPx && tb.bottom >= mon.top - kEdgeTol && tb.top < mon.top - kEdgeTol) {
+                out.matched = true;
+                out.interior = false;
+                out.revealStrip = true;
+                out.edge = TaskbarEdge::Top;
+                out.edgeDistance = std::abs(static_cast<std::int64_t>(tb.bottom) - static_cast<std::int64_t>(mon.top));
+                return out;
+            }
+            // 某些版本 Windows 自动隐藏时直接把任务栏压缩为 <= 4px 细条留在屏内
+            if (interH > 0 && interH <= kRevealMaxPx && tb.top >= mon.top - kEdgeTol && tb.bottom <= mon.bottom + kEdgeTol) {
+                const std::int64_t distTop = std::abs(static_cast<std::int64_t>(tb.top) - static_cast<std::int64_t>(mon.top));
+                const std::int64_t distBot = std::abs(static_cast<std::int64_t>(tb.bottom) - static_cast<std::int64_t>(mon.bottom));
+                out.matched = true;
+                out.interior = true;
+                out.revealStrip = true;
+                out.edge = (distTop < distBot) ? TaskbarEdge::Top : TaskbarEdge::Bottom;
+                out.edgeDistance = std::min(distTop, distBot);
+                return out;
+            }
+        }
+        return out;
+    }
+
+    // 垂直任务栏（height > width）
+    const std::int64_t overlapY = std::min<std::int64_t>(tb.bottom, mon.bottom) - std::max<std::int64_t>(tb.top, mon.top);
+    if (overlapY * 2 < tbH) return out;
+    out.spanOverlap = overlapY;
+
+    const std::int64_t interW = std::min<std::int64_t>(tb.right, mon.right) - std::max<std::int64_t>(tb.left, mon.left);
+    if (tb.left >= mon.left - kEdgeTol && tb.right <= mon.right + kEdgeTol && interW > kRevealMaxPx) {
+        const std::int64_t distLeft = std::abs(static_cast<std::int64_t>(tb.left) - static_cast<std::int64_t>(mon.left));
+        const std::int64_t distRight = std::abs(static_cast<std::int64_t>(tb.right) - static_cast<std::int64_t>(mon.right));
+        out.matched = true;
+        out.interior = true;
+        out.revealStrip = false;
+        out.edge = (distLeft < distRight) ? TaskbarEdge::Left : TaskbarEdge::Right;
+        out.edgeDistance = std::min(distLeft, distRight);
+        return out;
+    }
+
+    if (autoHideEnabled) {
+        if (tb.right <= mon.left + kRevealMaxPx && tb.right >= mon.left - kEdgeTol && tb.left < mon.left - kEdgeTol) {
+            out.matched = true;
+            out.interior = false;
+            out.revealStrip = true;
+            out.edge = TaskbarEdge::Left;
+            out.edgeDistance = std::abs(static_cast<std::int64_t>(tb.right) - static_cast<std::int64_t>(mon.left));
+            return out;
+        }
+        if (tb.left >= mon.right - kRevealMaxPx && tb.left <= mon.right + kEdgeTol && tb.right > mon.right + kEdgeTol) {
+            out.matched = true;
+            out.interior = false;
+            out.revealStrip = true;
+            out.edge = TaskbarEdge::Right;
+            out.edgeDistance = std::abs(static_cast<std::int64_t>(tb.left) - static_cast<std::int64_t>(mon.right));
+            return out;
+        }
+        if (interW > 0 && interW <= kRevealMaxPx && tb.left >= mon.left - kEdgeTol && tb.right <= mon.right + kEdgeTol) {
+            const std::int64_t distLeft = std::abs(static_cast<std::int64_t>(tb.left) - static_cast<std::int64_t>(mon.left));
+            const std::int64_t distRight = std::abs(static_cast<std::int64_t>(tb.right) - static_cast<std::int64_t>(mon.right));
+            out.matched = true;
+            out.interior = true;
+            out.revealStrip = true;
+            out.edge = (distLeft < distRight) ? TaskbarEdge::Left : TaskbarEdge::Right;
+            out.edgeDistance = std::min(distLeft, distRight);
+            return out;
+        }
+    }
+    return out;
+}
+
+} // namespace detail
+
+/// 判定候选任务栏矩形是否真正归属于 targetMonitorRect，防止自动隐藏任务栏主体滑入邻屏时造成归属错乱或幽灵遮挡。
+inline TaskbarOwnership classifyTaskbarOnMonitor(
+    const RectPx& taskbarRect,
+    const RectPx& targetMonitorRect,
+    std::span<const RectPx> allMonitorRects,
+    bool autoHideEnabled) noexcept {
+    TaskbarOwnership result{};
+    if (!taskbarRect.valid() || !targetMonitorRect.valid()) return result;
+
+    // 先检查是否有其他显示器以“自动隐藏露出条”方式声明该任务栏（例如上屏底部自动隐藏任务栏向下伸出 46px 进入下屏顶部）：
+    // 若任务栏在某屏 A 呈 revealStrip（主体跨过 A 与 B 的公共边界），它真正属于 A，绝不能误归属给 B！
+    const auto targetMatch = detail::matchTaskbarAgainstMonitor(taskbarRect, targetMonitorRect, autoHideEnabled);
+    if (!targetMatch.matched) {
+        return result;
+    }
+
+    if (autoHideEnabled && targetMatch.interior && !targetMatch.revealStrip) {
+        for (const auto& other : allMonitorRects) {
+            if (!other.valid() || other == targetMonitorRect) continue;
+            const auto otherMatch = detail::matchTaskbarAgainstMonitor(taskbarRect, other, true);
+            if (otherMatch.matched && otherMatch.revealStrip && !otherMatch.interior &&
+                taskbarRect.intersectionArea(other) > 0) {
+                // 该任务栏其实是相邻显示器 other 的自动隐藏伸出主体（在 other 内留有露出条），不属于 targetMonitorRect
+                return result;
+            }
+        }
+    }
+
+    // 若同时与多屏匹配（例如极窄边界容差），选取边界距离更小、重叠更长者
+    for (const auto& other : allMonitorRects) {
+        if (!other.valid() || other == targetMonitorRect) continue;
+        const auto otherMatch = detail::matchTaskbarAgainstMonitor(taskbarRect, other, autoHideEnabled);
+        if (!otherMatch.matched) continue;
+        if (targetMatch.revealStrip && !targetMatch.interior &&
+            taskbarRect.intersectionArea(targetMonitorRect) == 0 &&
+            otherMatch.interior && !otherMatch.revealStrip) {
+            return result;
+        }
+        if (otherMatch.edgeDistance < targetMatch.edgeDistance ||
+            (otherMatch.edgeDistance == targetMatch.edgeDistance && otherMatch.spanOverlap > targetMatch.spanOverlap)) {
+            return result;
+        }
+    }
+
+    result.belongsToTarget = true;
+    result.edge = targetMatch.edge;
+    result.isRevealStrip = targetMatch.revealStrip;
+    result.hostEligible = isHorizontalTaskbar(result.edge) && !result.isRevealStrip;
+    return result;
+}
+
+// ============================================================================
+// 4. 负坐标安全的跨屏拖拽吸附检测（主岛 / 侧边 / 任务栏统一复用）
+// ============================================================================
+
+struct DragSnapInput {
+    PointPx cursor{};
+    RectPx monitorBounds{};
+    RectPx workArea{};
+    unsigned monitorDpi = 96;
+    bool hasTaskbar = false;
+    RectPx taskbarRect{};
+    TaskbarEdge taskbarEdge = TaskbarEdge::None;
+    bool taskbarRevealStrip = false;
+    double edgeZoneDip = 64.0;
+    double taskbarSnapBufferDip = 56.0;
+};
+
+struct DragSnapResult {
+    bool valid = false;
+    bool nearLeft = false;
+    bool nearRight = false;
+    bool nearTop = false;
+    bool nearTaskbar = false;
+    double taskbarPosPct = 50.0;
+    double topXRatio = 0.5;
+    double sideYRatio = 0.45;
+};
+
+inline DragSnapResult evaluateDragSnap(const DragSnapInput& in) noexcept {
+    DragSnapResult out{};
+    if (!in.monitorBounds.valid() || !in.workArea.valid()) return out;
+    // 光标必须落入当前目标显示器范围内，彻底杜绝负坐标跨屏时的有符号差值误判
+    if (!in.monitorBounds.containsInclusive(in.cursor)) return out;
+
+    const double scale = dpiScale(in.monitorDpi);
+    const std::int64_t edgePx = std::max<std::int64_t>(1, std::llround(in.edgeZoneDip * scale));
+    const std::int64_t tbBufPx = std::max<std::int64_t>(1, std::llround(in.taskbarSnapBufferDip * scale));
+
+    const std::int64_t workW = std::max<std::int64_t>(1, in.workArea.width());
+    const std::int64_t workH = std::max<std::int64_t>(1, in.workArea.height());
+
+    out.valid = true;
+    out.topXRatio = std::clamp(
+        static_cast<double>(static_cast<std::int64_t>(in.cursor.x) - static_cast<std::int64_t>(in.workArea.left)) /
+            static_cast<double>(workW),
+        0.12, 0.88);
+    out.sideYRatio = std::clamp(
+        (static_cast<double>(static_cast<std::int64_t>(in.cursor.y) - static_cast<std::int64_t>(in.workArea.top)) - 84.0 * scale) /
+            static_cast<double>(workH),
+        0.0, 1.0);
+
+    // 边界距离检测：严格验证光标在目标显示器内，且在 [work.edge, work.edge + edgePx) 或显示器贴边区
+    const std::int64_t distLeft = static_cast<std::int64_t>(in.cursor.x) - static_cast<std::int64_t>(in.workArea.left);
+    const std::int64_t distRight = static_cast<std::int64_t>(in.workArea.right) - static_cast<std::int64_t>(in.cursor.x);
+    const std::int64_t distTop = static_cast<std::int64_t>(in.cursor.y) - static_cast<std::int64_t>(in.workArea.top);
+
+    out.nearLeft = (in.cursor.x >= in.monitorBounds.left) && (distLeft < edgePx);
+    out.nearRight = (in.cursor.x <= in.monitorBounds.right) && (distRight < edgePx);
+    out.nearTop = (in.cursor.y >= in.monitorBounds.top) && (distTop < edgePx);
+
+    // 底部任务栏吸附：仅当目标显示器存在真实、可见、底部停靠的水平任务栏时启用；
+    // 无任务栏屏幕、顶部任务栏、垂直任务栏（左/右）与自动隐藏收起条一律拒绝吸附，彻底消除全屏拖拽劫持与幽灵吸附。
+    if (in.hasTaskbar &&
+        in.taskbarRect.valid() &&
+        in.taskbarEdge == TaskbarEdge::Bottom &&
+        !in.taskbarRevealStrip) {
+        const std::int64_t snapTop = static_cast<std::int64_t>(in.taskbarRect.top) - tbBufPx;
+        const std::int64_t snapBottom = static_cast<std::int64_t>(in.monitorBounds.bottom) + 8;
+        if (static_cast<std::int64_t>(in.cursor.y) >= snapTop &&
+            static_cast<std::int64_t>(in.cursor.y) <= snapBottom &&
+            in.cursor.x >= in.taskbarRect.left &&
+            in.cursor.x <= in.taskbarRect.right) {
+            const double tbW = std::max(1.0, static_cast<double>(in.taskbarRect.width()));
+            out.nearTaskbar = true;
+            out.taskbarPosPct = std::clamp(
+                static_cast<double>(static_cast<std::int64_t>(in.cursor.x) - static_cast<std::int64_t>(in.taskbarRect.left)) / tbW * 100.0,
+                0.0, 100.0);
+        }
+    }
+
+    return out;
+}
+
+// ============================================================================
+// 5. 副屏全屏 Z-Order 纯判定器（DWM Cloak + 悬浮层穿透 + 2px 扩展帧容差）
+// ============================================================================
+
+struct ZOrderWindowInfo {
+    std::uint64_t handle = 0;
+    std::uint64_t monitorId = 0;
+    bool visible = false;
+    bool minimized = false;
+    bool cloaked = false;
+    bool isSelfProcess = false;
+    bool isShellOrSystem = false;
+    bool isTopmost = false;
+    bool isToolWindow = false;
+    bool isTransparent = false;
+    bool isNoActivate = false;
+    bool isOwned = false;
+    bool captionedMaximized = false;
+    bool zoomed = false;
+    RectPx frameBounds{};
+    RectPx clientBounds{};
+};
+
+constexpr bool rectCoversMonitor(const RectPx& rect, const RectPx& monitor, std::int32_t tolerancePx = 2) noexcept {
+    if (!rect.valid() || !monitor.valid()) return false;
+    const std::int32_t tol = tolerancePx < 0 ? 0 : tolerancePx;
+    return rect.left <= monitor.left + tol &&
+           rect.top <= monitor.top + tol &&
+           rect.right >= monitor.right - tol &&
+           rect.bottom >= monitor.bottom - tol;
+}
+
+constexpr bool isZOrderWindowFullscreen(
+    const ZOrderWindowInfo& win,
+    std::uint64_t targetMonitorId,
+    const RectPx& monitorBounds,
+    std::int32_t tolerancePx = 2) noexcept {
+    if (win.handle == 0 || !win.visible || win.minimized || win.cloaked) return false;
+    if (win.isSelfProcess || win.isShellOrSystem || win.captionedMaximized) return false;
+    if (targetMonitorId != 0 && win.monitorId != targetMonitorId) return false;
+    // 优先使用 DWM 扩展帧边界（带 2px 容差，消除 125%/150% 混合 DPI 取整误差）；
+    // 同时兼容无边框应用 clientBounds 完整覆盖显示器的场景。
+    if (rectCoversMonitor(win.frameBounds, monitorBounds, tolerancePx)) return true;
+    if (rectCoversMonitor(win.clientBounds, monitorBounds, tolerancePx)) return true;
+    return false;
+}
+
+constexpr bool isZOrderBlockingNormalWindow(
+    const ZOrderWindowInfo& win,
+    std::uint64_t targetMonitorId,
+    const RectPx& monitorBounds) noexcept {
+    if (win.handle == 0 || !win.visible || win.minimized || win.cloaked) return false;
+    if (win.isSelfProcess || win.isShellOrSystem) return false;
+    if (targetMonitorId != 0 && win.monitorId != targetMonitorId) return false;
+    // 置顶悬浮层（PiP、Discord/Game Bar、输入法/歌词浮层、无焦点/透明/工具/子弹出窗）绝不阻断下层全屏检测
+    if (win.isTopmost || win.isToolWindow || win.isTransparent || win.isNoActivate || win.isOwned) {
+        return false;
+    }
+    if (win.zoomed || win.captionedMaximized) return true;
+    const std::int64_t monArea = monitorBounds.area();
+    if (monArea <= 0) return false;
+    const std::int64_t visibleArea = win.frameBounds.intersectionArea(monitorBounds);
+    // 仅当普通非置顶应用窗口真正覆盖目标显示器 >= 50% 面积时，才认定其遮挡了后方的全屏窗口并终止 Z 序扫描
+    return visibleArea * 2 >= monArea;
+}
+
+inline bool evaluateMonitorFullscreenZOrder(
+    std::uint64_t targetMonitorId,
+    const RectPx& monitorBounds,
+    const std::optional<ZOrderWindowInfo>& foreground,
+    std::span<const ZOrderWindowInfo> zOrderTopToBottom,
+    std::int32_t tolerancePx = 2) noexcept {
+    if (!monitorBounds.valid()) return false;
+    if (foreground.has_value() &&
+        isZOrderWindowFullscreen(*foreground, targetMonitorId, monitorBounds, tolerancePx)) {
+        return true;
+    }
+    for (const auto& win : zOrderTopToBottom) {
+        if (!win.visible || win.minimized || win.cloaked) continue;
+        if (targetMonitorId != 0 && win.monitorId != targetMonitorId) continue;
+        if (isZOrderWindowFullscreen(win, targetMonitorId, monitorBounds, tolerancePx)) {
+            return true;
+        }
+        if (isZOrderBlockingNormalWindow(win, targetMonitorId, monitorBounds)) {
+            return false;
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// 6. 每屏可见性、媒体轮询与渲染节拍状态机（防主屏全屏导致可见副屏冻结）
+// ============================================================================
+
+struct RuntimePacingInput {
+    bool manualHidden = false;
+    bool sessionPaused = false;
+    bool cardEnabled = true;
+    bool stripMode = false;
+    bool sideStripMode = false;
+    bool primaryFullscreenSuppressed = false;
+    bool prevPrimaryFullscreenSuppressed = false;
+    bool multiMonitorEnabled = false;
+    bool perMonitorFullscreenHide = true;
+    std::size_t visibleSecondaryCount = 0;
+    bool mainIslandVisible = false;
+    bool sideDockShown = false;
+    bool taskbarShown = false;
+    // 副屏活跃动效特征（用于在主屏暂停期间为可见副屏维持准确节拍）
+    bool secondaryPlayingAnim = false;
+    bool secondaryFastAnim = false;
+    bool secondaryGlowOrWaveAnim = false;
+    bool secondaryNeeds1Hz = false;
+    bool secondaryAgeUnder8s = false;
+};
+
+struct RuntimePacingDecision {
+    bool suspendMedia = false;
+    bool secondaryPacingActive = false;
+    bool secondaryShouldAnimate = false;
+    std::int64_t secondaryIntervalNs = 0;
+    bool smoothResumeFromFullscreen = false;
+};
+
+constexpr RuntimePacingDecision evaluateRuntimePacingAndSuspension(const RuntimePacingInput& in) noexcept {
+    RuntimePacingDecision out{};
+    const bool hardSuspended = in.manualHidden || in.sessionPaused ||
+        (!in.cardEnabled && !in.stripMode && !in.sideStripMode);
+    const bool keepSecondaryAlive = !hardSuspended &&
+        in.multiMonitorEnabled &&
+        in.perMonitorFullscreenHide &&
+        in.visibleSecondaryCount > 0;
+
+    // 只要还有任一可见灵动岛（主屏、侧边、任务栏或任一可见副屏），绝不挂起媒体轮询！
+    if (hardSuspended) {
+        out.suspendMedia = true;
+    } else if (in.primaryFullscreenSuppressed) {
+        out.suspendMedia = !keepSecondaryAlive;
+    } else {
+        out.suspendMedia = false;
+    }
+
+    // 当主屏因全屏隐藏（!mainIslandVisible && !sideDockShown && !taskbarShown）但副屏仍可见时，
+    // 为可见副屏持续维持渲染节拍，彻底杜绝副屏冻结。
+    if (!hardSuspended && in.primaryFullscreenSuppressed && keepSecondaryAlive &&
+        !in.mainIslandVisible && !in.sideDockShown && !in.taskbarShown) {
+        out.secondaryPacingActive = true;
+        out.secondaryShouldAnimate = in.secondaryFastAnim || in.secondaryPlayingAnim ||
+            in.secondaryGlowOrWaveAnim || in.secondaryNeeds1Hz || in.secondaryAgeUnder8s;
+        if (in.secondaryFastAnim || in.secondaryPlayingAnim) {
+            out.secondaryIntervalNs = 16'666'667LL; // 60Hz 丝滑歌词与进度条
+        } else if (in.secondaryGlowOrWaveAnim || in.secondaryAgeUnder8s) {
+            out.secondaryIntervalNs = 33'333'333LL; // 30Hz 常规动效收尾
+        } else if (in.secondaryNeeds1Hz) {
+            out.secondaryIntervalNs = 1'000'000'000LL; // 1Hz 时钟/系统负载
+        } else {
+            out.secondaryIntervalNs = 0;
+        }
+    }
+
+    out.smoothResumeFromFullscreen = in.prevPrimaryFullscreenSuppressed &&
+        !in.primaryFullscreenSuppressed && !hardSuspended;
+    return out;
+}
+
+} // namespace island::mm_runtime

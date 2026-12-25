@@ -127,10 +127,18 @@ void testValidateProfileRejectsInvalidLocalAndUnimplemented() {
     }
     for (const wchar_t* id : {L"newapi", L"sub2api"}) {
         CHECK(validateProfileInput({kValidId, id, L"https://relay.example.com", L"Relay"}).ok);
-        CHECK(validateProfileInput({kValidId, id, L"http://127.0.0.1:8080", L"Local Relay"}).ok);
-        // 缺少或非法中转站地址必须拦截
+        CHECK(validateProfileInput({kValidId, id, L"https://relay.example.com:8443/v1", L"Relay Port"}).ok);
+        // 缺少或非法/明文/SSRF 中转站地址必须拦截
         CHECK(!validateProfileInput({kValidId, id, L"", L"Relay"}).ok);
         CHECK(!validateProfileInput({kValidId, id, L"ftp://relay.example.com", L"Relay"}).ok);
+        CHECK(!validateProfileInput({kValidId, id, L"http://relay.example.com", L"Plaintext HTTP"}).ok);
+        CHECK(!validateProfileInput({kValidId, id, L"http://127.0.0.1:8080", L"Local Relay"}).ok);
+        CHECK(!validateProfileInput({kValidId, id, L"https://127.0.0.1:8443", L"Loopback HTTPS"}).ok);
+        CHECK(!validateProfileInput({kValidId, id, L"https://169.254.169.254", L"Cloud Metadata"}).ok);
+        CHECK(!validateProfileInput({kValidId, id, L"https://[::1]", L"IPv6 Loopback"}).ok);
+        CHECK(!validateProfileInput({kValidId, id, L"https://user:pass@relay.example.com", L"Userinfo"}).ok);
+        // 禁止在配置载荷中明文传递凭据
+        CHECK(!validateProfileInput({kValidId, id, L"https://relay.example.com", L"Relay", true}).ok);
     }
 
     // 4. 非法 ID / 未知 provider / 超长名称拦截
