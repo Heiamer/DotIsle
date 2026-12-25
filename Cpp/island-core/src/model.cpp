@@ -833,6 +833,38 @@ static Object hotkeyConfigToJson(const hotkey_engine::HotkeyConfigMap& cfg) {
     return o;
 }
 
+static bool parseIslandHotkeysObject(const Object& obj,
+                                     hotkey_engine::HotkeyConfigMap baseCfg,
+                                     hotkey_engine::HotkeyConfigMap& out,
+                                     Text& errZh) {
+    for (auto pair : obj) {
+        const std::string actKey = winrt::to_string(pair.Key());
+        auto act = hotkey_engine::parseActionId(actKey);
+        if (!act) {
+            errZh = L"未知的热键动作 ID";
+            return false;
+        }
+        if (!pair.Value() || pair.Value().ValueType() != JsonValueType::String) {
+            errZh = L"热键值必须为字符串";
+            return false;
+        }
+        baseCfg.set(*act, winrt::to_string(pair.Value().GetString()));
+    }
+    out = std::move(baseCfg);
+    return true;
+}
+
+static void recordHotkeyApplyReport(Settings& server,
+                                    const hotkey_engine::HotkeyRegistrationReport& report) {
+    std::scoped_lock lock(server.hotkeyLock);
+    server.hotkeyReport = report;
+    if (report.revision != 0) {
+        server.hotkeyReportRevision.store(report.revision, std::memory_order_release);
+    } else {
+        server.hotkeyReportRevision.fetch_add(1, std::memory_order_acq_rel);
+    }
+}
+
 static Object hotkeyReportToJson(const hotkey_engine::HotkeyConfigMap& cfg,
                                  const hotkey_engine::HotkeyRegistrationReport& rep) {
     Object root;
@@ -868,6 +900,7 @@ static hotkey_engine::HotkeyRegistrationReport applyHotkeysOnHost(
     req->config = cfg;
     req->externalQuickHotkey = quickHotkey;
     req->rollbackOnFailure = rollbackOnFailure;
+    req->generation = server.hotkeyApplyGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
     auto fut = req->result.get_future();
     server.pendingHotkeyApply.store(req);
     PostMessageW(window, Settings::hotkeysChanged, 0, 0);
@@ -875,7 +908,23 @@ static hotkey_engine::HotkeyRegistrationReport applyHotkeysOnHost(
     if (fut.wait_for(std::chrono::milliseconds(1500)) == std::future_status::ready) {
         return fut.get();
     }
-    server.pendingHotkeyApply.exchange(nullptr);
+    {
+        std::scoped_lock applyLock(req->applyMutex);
+        if (!req->finished.load(std::memory_order_acquire)) {
+            req->cancelled.store(true, std::memory_order_release);
+            auto pending = server.pendingHotkeyApply.load();
+            if (pending == req) {
+                server.pendingHotkeyApply.compare_exchange_strong(pending, std::shared_ptr<Settings::HotkeyApplyRequest>{});
+            }
+        }
+    }
+    if (fut.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        return fut.get();
+    }
+    if (req->finished.load(std::memory_order_acquire) &&
+        fut.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready) {
+        return fut.get();
+    }
     hotkey_engine::HotkeyRegistrationReport timeoutRep{};
     timeoutRep.allSucceeded = false;
     timeoutRep.errorCode = "HOTKEY_APPLY_TIMEOUT";
@@ -1381,7 +1430,19 @@ bool Model::reloadSettings(Text* outError) {
     {
         const auto reloadedHotkeys = hotkeyConfigFromSettings(config);
         const auto reloadedQuick = winrt::to_string(field(config, L"QuickReminderHotkey"));
-        applyHotkeysOnHost(server, window, reloadedHotkeys, reloadedQuick, false);
+        {
+            std::scoped_lock lock(server.hotkeyLock);
+            server.desiredHotkeys = reloadedHotkeys;
+            server.desiredQuickHotkey = reloadedQuick;
+        }
+        const auto report = applyHotkeysOnHost(server, window, reloadedHotkeys, reloadedQuick, false);
+        if (!report.allSucceeded) {
+            recordHotkeyApplyReport(server, report);
+            if (!report.messageZh.empty()) {
+                error = winrt::to_hstring(report.messageZh);
+                if (outError) *outError = error;
+            }
+        }
     }
     refreshWidgetSources();
     markStateChanged();
@@ -1432,6 +1493,15 @@ bool Model::configure(View command,const Object& value) {
     auto next = Object::Parse(config.Stringify());
     if (command==L"update" && field(value,L"key")==L"QuickReminderHotkey") {
         auto shortcut = Shortcut::parse(value.GetNamedString(L"value"));
+        const std::string nextQuick = winrt::to_string(shortcut.label);
+        const auto islandCfg = hotkeyConfigFromSettings(config);
+        const auto conflict = hotkey_engine::validateBindings(islandCfg, nextQuick);
+        if (!conflict.ok) {
+            Text message = conflict.messageZh.empty()
+                ? Text(L"快速提醒快捷键与全局热键冲突")
+                : Text(winrt::to_hstring(conflict.messageZh));
+            require(false, message.c_str());
+        }
         next.SetNamedValue(L"QuickReminderHotkey",str(shortcut.label));
         bool bound = binding.active();
         if (server.media && !testPipe()) binding.change(std::move(shortcut));
@@ -1441,6 +1511,12 @@ bool Model::configure(View command,const Object& value) {
             throw;
         }
         config = next;
+        {
+            std::scoped_lock lock(server.hotkeyLock);
+            server.desiredQuickHotkey = nextQuick;
+        }
+        const auto report = applyHotkeysOnHost(server, window, islandCfg, nextQuick, true);
+        if (!report.allSucceeded) recordHotkeyApplyReport(server, report);
         return false;
     }
     if (Sounds::change(next,command,value)) {
@@ -1493,6 +1569,22 @@ bool Model::configure(View command,const Object& value) {
             if (auto en = mm.TryLookup(L"enabled"); en) require(en.ValueType() == JsonValueType::Boolean, L"多屏开关参数无效");
             if (auto pm = mm.TryLookup(L"perMonitorFullscreenHide"); pm) require(pm.ValueType() == JsonValueType::Boolean, L"逐屏全屏隐藏参数无效");
             data = normalizeMultiMonitorJson(mm);
+        }
+        else if (key==L"IslandHotkeys") {
+            require(data.ValueType() == JsonValueType::Object, L"全局热键配置必须为对象");
+            hotkey_engine::HotkeyConfigMap parsedHotkeys;
+            Text hotkeyErr;
+            require(parseIslandHotkeysObject(data.GetObject(), hotkeyConfigFromSettings(config), parsedHotkeys, hotkeyErr),
+                    hotkeyErr.empty() ? L"全局热键配置无效" : hotkeyErr.c_str());
+            const auto validation = hotkey_engine::validateBindings(
+                parsedHotkeys, winrt::to_string(field(config, L"QuickReminderHotkey")));
+            if (!validation.ok) {
+                Text message = validation.messageZh.empty()
+                    ? Text(L"全局热键配置无效")
+                    : Text(winrt::to_hstring(validation.messageZh));
+                require(false, message.c_str());
+            }
+            data = hotkeyConfigToJson(validation.canonicalConfig);
         }
         else if (key==L"PluginCards") {
             require(data.ValueType() == JsonValueType::Object, L"插件卡片配置必须为对象");
@@ -1651,6 +1743,7 @@ bool Model::configure(View command,const Object& value) {
             constexpr View subKeys[]{L"CapsLockHintEnabled",L"NumLockHintEnabled",L"MicrophoneMuteHintEnabled",L"TouchpadHintEnabled"};
             for (auto sub : subKeys) next.SetNamedValue(sub,data);
         }
+        if (key==L"IslandHotkeys") next.SetNamedValue(L"IslandHotkeys", data);
         // 双端 IM 开关契约对齐：扁平 *MessageHintsEnabled 开关与嵌套 ImAggregator 对象双向同步，
         // 确保运行时立即生效且重启后按 ImAggregator 优先读取时不回退。
         if (key==L"WeChatMessageHintsEnabled" || key==L"WeComMessageHintsEnabled" ||
@@ -1673,7 +1766,35 @@ bool Model::configure(View command,const Object& value) {
         next.GetNamedBoolean(L"AppUsageRemindersEnabled")!=config.GetNamedBoolean(L"AppUsageRemindersEnabled") ||
         next.GetNamedBoolean(L"PauseNotifications")!=config.GetNamedBoolean(L"PauseNotifications");
     if (resetRules) automation.flush();
-    saveSettings(next);
+    const bool islandHotkeysUpdate = command==L"update" && field(value,L"key")==L"IslandHotkeys";
+    const auto prevHotkeys = islandHotkeysUpdate ? hotkeyConfigFromSettings(config) : hotkey_engine::HotkeyConfigMap{};
+    const std::string quickHotkey = islandHotkeysUpdate
+        ? winrt::to_string(field(config, L"QuickReminderHotkey"))
+        : std::string{};
+    if (islandHotkeysUpdate) {
+        const auto nextHotkeys = hotkeyConfigFromSettings(next);
+        const auto report = applyHotkeysOnHost(server, window, nextHotkeys, quickHotkey, true);
+        if (!report.allSucceeded) {
+            recordHotkeyApplyReport(server, report);
+            Text message = report.messageZh.empty()
+                ? Text(L"全局热键应用失败")
+                : Text(winrt::to_hstring(report.messageZh));
+            require(false, message.c_str());
+        }
+        {
+            std::scoped_lock lock(server.hotkeyLock);
+            server.desiredHotkeys = nextHotkeys;
+            server.desiredQuickHotkey = quickHotkey;
+        }
+    }
+    try {
+        saveSettings(next);
+    } catch (...) {
+        if (islandHotkeysUpdate) {
+            applyHotkeysOnHost(server, window, prevHotkeys, quickHotkey, false);
+        }
+        throw;
+    }
     if (noticeKind==L"osdPreview" && field(config,L"SystemStateHintPlacement")!=field(next,L"SystemStateHintPlacement")) noticeUntil = 0;
     auto setting = field(value,L"key");
     constexpr View osdHintKeys[]{L"SystemStateHintsEnabled",L"CapsLockHintEnabled",L"NumLockHintEnabled",L"MicrophoneMuteHintEnabled",L"TouchpadHintEnabled"};

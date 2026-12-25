@@ -211,11 +211,12 @@ void testRuntimeManagerRebindDisableAndRollback() {
     std::map<std::pair<uint32_t, uint32_t>, int> keyToId;
     std::map<int, std::pair<uint32_t, uint32_t>> idToKey;
     std::pair<uint32_t, uint32_t> occupiedByOtherApp{0, 0};
+    std::pair<uint32_t, uint32_t> failRestoreCombo{0, 0};
 
     bool reg(int id, uint32_t mods, uint32_t vk, uint32_t& outErr) {
       const uint32_t cleanMods = mods & ~kModNoRepeat;
       const auto combo = std::make_pair(cleanMods, vk);
-      if (combo == occupiedByOtherApp) {
+      if (combo == occupiedByOtherApp || combo == failRestoreCombo) {
         outErr = kSysErrHotkeyAlreadyRegistered;
         return false;
       }
@@ -301,7 +302,27 @@ void testRuntimeManagerRebindDisableAndRollback() {
   CHECK(mgr.isRegistered(HotkeyAction::CycleActivity));
   CHECK(os.idToKey.size() == 3);
 
-  // 5. Unregister all cleanly
+  // 5. Rollback restore failure must not claim the old hotkey is still registered.
+  os.occupiedByOtherApp = {0, 0};
+  auto cfgReady = HotkeyConfigMap::defaults();
+  auto repReady = mgr.applyConfig(cfgReady, "", true);
+  CHECK(repReady.allSucceeded);
+  CHECK(mgr.isRegistered(HotkeyAction::ToggleTier));
+  os.occupiedByOtherApp = {kModControl | kModAlt, 0x20u};  // Ctrl+Alt+Space occupied
+  os.failRestoreCombo = {kModControl | kModAlt, 0x76u};    // Ctrl+Alt+F7 restore fails
+  auto cfgRestoreFail = mgr.activeConfig();
+  cfgRestoreFail.set(HotkeyAction::ToggleTier, "Ctrl+Alt+Space");
+  auto repRestoreFail = mgr.applyConfig(cfgRestoreFail, "", true);
+  CHECK(!repRestoreFail.allSucceeded);
+  CHECK(!mgr.isRegistered(HotkeyAction::ToggleTier));
+  CHECK(mgr.report().errorCode == "HOTKEY_ROLLBACK_RESTORE_FAILED");
+  CHECK(mgr.report().entries[0].status == RegistrationStatus::Conflict ||
+        mgr.report().entries[0].status == RegistrationStatus::Failed);
+  CHECK(mgr.report().failedCount >= 1);
+
+  // 6. Unregister all cleanly
+  os.failRestoreCombo = {0, 0};
+  os.occupiedByOtherApp = {0, 0};
   mgr.unregisterAll();
   CHECK(os.idToKey.empty());
   CHECK(mgr.report().registeredCount == 0);

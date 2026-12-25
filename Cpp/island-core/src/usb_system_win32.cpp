@@ -113,15 +113,24 @@ char extractDriveLetterFromWidePath(std::wstring_view path) noexcept {
 
 SystemDriveContext querySystemDriveContextWin32() {
   SystemDriveContext ctx{};
-  ctx.systemDrive = 'C';
-  ctx.windowsDrive = 'C';
-  ctx.bootDrive = 'C';
+  ctx.systemDrive = 0;
+  ctx.windowsDrive = 0;
+  ctx.bootDrive = 0;
 
   wchar_t winDir[MAX_PATH]{};
   if (GetSystemWindowsDirectoryW(winDir, ARRAYSIZE(winDir)) > 0) {
     if (char d = extractDriveLetterFromWidePath(winDir); d != 0) {
       ctx.windowsDrive = d;
       ctx.systemDrive = d;
+      ctx.bootDrive = d;
+    }
+  }
+
+  wchar_t sysDir[MAX_PATH]{};
+  if (GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir)) > 0) {
+    if (char d = extractDriveLetterFromWidePath(sysDir); d != 0) {
+      if (ctx.windowsDrive == 0) ctx.windowsDrive = d;
+      ctx.bootDrive = d;
     }
   }
 
@@ -129,8 +138,15 @@ SystemDriveContext querySystemDriveContextWin32() {
   if (GetEnvironmentVariableW(L"SystemDrive", sysEnv, ARRAYSIZE(sysEnv)) > 0) {
     if (char d = extractDriveLetterFromWidePath(sysEnv); d != 0) {
       ctx.systemDrive = d;
+      if (ctx.bootDrive == 0) ctx.bootDrive = d;
     }
   }
+
+  if (ctx.bootDrive == 0) {
+    ctx.bootDrive = ctx.windowsDrive != 0 ? ctx.windowsDrive : ctx.systemDrive;
+  }
+  if (ctx.windowsDrive == 0) ctx.windowsDrive = ctx.systemDrive;
+  if (ctx.systemDrive == 0) ctx.systemDrive = ctx.windowsDrive;
 
   wchar_t exePath[MAX_PATH]{};
   if (GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath)) > 0) {
@@ -662,8 +678,36 @@ SystemToggleResult setNightLightEnabledWin32(bool desiredEnabled) {
     return res;
   }
 
+  std::vector<uint8_t> verifyBlob;
+  DWORD verifyErr = ERROR_SUCCESS;
+  if (!readNightLightBlobWin32(verifyBlob, verifyErr)) {
+    res.ok = false;
+    res.errorCode = "NIGHT_LIGHT_READBACK_FAILED";
+    res.systemError = static_cast<uint32_t>(verifyErr);
+    res.messageZh = "夜间模式写入后无法回读注册表状态（错误码 " +
+                    std::to_string(verifyErr) + "）";
+    res.messageEn = "Failed to read back Night Light registry state after write";
+    return res;
+  }
+  const auto persisted = parseNightLightStateBlob(verifyBlob);
+  if (!persisted.has_value()) {
+    res.ok = false;
+    res.errorCode = "NIGHT_LIGHT_DATA_INVALID";
+    res.messageZh = "夜间模式写入后回读到的状态数据无法解析";
+    res.messageEn = "Night Light registry blob could not be parsed after write";
+    return res;
+  }
+  if (*persisted != desiredEnabled) {
+    res.ok = false;
+    res.errorCode = "NIGHT_LIGHT_VERIFY_MISMATCH";
+    res.currentEnabled = *persisted;
+    res.messageZh = "夜间模式写入后回读状态与目标不一致";
+    res.messageEn = "Night Light persisted state does not match the requested value";
+    return res;
+  }
+
   res.ok = true;
-  res.currentEnabled = desiredEnabled;
+  res.currentEnabled = *persisted;
   return res;
 }
 

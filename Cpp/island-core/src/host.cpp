@@ -596,8 +596,14 @@ struct Host {
     void applyPendingHotkeys() {
         auto req = settings.pendingHotkeyApply.exchange(nullptr);
         if (!req) return;
+        std::scoped_lock applyLock(req->applyMutex);
         hotkey_engine::HotkeyRegistrationReport report{};
-        if (hotkeyManager) {
+        if (req->cancelled.load(std::memory_order_acquire) ||
+            req->generation != settings.hotkeyApplyGeneration.load(std::memory_order_acquire)) {
+            report.allSucceeded = false;
+            report.errorCode = "HOTKEY_APPLY_TIMEOUT";
+            report.messageZh = "热键应用请求已取消，未改写运行时热键";
+        } else if (hotkeyManager) {
             report = hotkeyManager->applyConfig(req->config, req->externalQuickHotkey, req->rollbackOnFailure);
             std::scoped_lock lock(settings.hotkeyLock);
             settings.desiredHotkeys = hotkeyManager->activeConfig();
@@ -608,6 +614,7 @@ struct Host {
             report.errorCode = "HOST_NOT_READY";
             report.messageZh = "宿主窗口尚未就绪";
         }
+        req->finished.store(true, std::memory_order_release);
         try {
             req->result.set_value(std::move(report));
         } catch (...) {}

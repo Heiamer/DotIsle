@@ -660,19 +660,68 @@ class HotkeyRuntimeManager {
         }
       }
       activeBindings_.fill(std::nullopt);
+      HotkeyRegistrationReport restored = prevReport;
+      restored.revision = nextReport.revision;
+      bool restoreFailed = false;
       for (std::size_t i = 0; i < kActionCount; ++i) {
-        if (prevActive[i].has_value()) {
-          uint32_t restoreErr = 0;
-          if (registerFn_ &&
-              registerFn_(kActionTable[i].win32Id,
-                          prevActive[i]->modifiers | kModNoRepeat,
-                          prevActive[i]->vk, restoreErr)) {
-            activeBindings_[i] = prevActive[i];
-          }
+        if (!prevActive[i].has_value()) continue;
+        uint32_t restoreErr = 0;
+        const bool restoredOk =
+            registerFn_ &&
+            registerFn_(kActionTable[i].win32Id,
+                        prevActive[i]->modifiers | kModNoRepeat,
+                        prevActive[i]->vk, restoreErr);
+        if (restoredOk) {
+          activeBindings_[i] = prevActive[i];
+          continue;
+        }
+        restoreFailed = true;
+        auto& entry = restored.entries[i];
+        entry.action = kActionTable[i].action;
+        entry.win32Id = kActionTable[i].win32Id;
+        entry.actionId = std::string(kActionTable[i].id);
+        entry.canonicalHotkey = prevActive[i]->canonical;
+        entry.systemError = restoreErr;
+        entry.conflictHotkeyId = std::string(kActionTable[i].id);
+        if (restoreErr == kSysErrHotkeyAlreadyRegistered) {
+          entry.status = RegistrationStatus::Conflict;
+          entry.messageZh = "回滚时热键 " + prevActive[i]->canonical +
+                            " 恢复失败：已被其他程序占用（错误码 1409）";
+        } else {
+          entry.status = RegistrationStatus::Failed;
+          entry.messageZh = "回滚时热键 " + prevActive[i]->canonical +
+                            " 恢复失败（错误码 " + std::to_string(restoreErr) + "）";
         }
       }
       activeConfig_ = prevConfig;
-      report_ = prevReport;
+      if (restoreFailed) {
+        restored.allSucceeded = false;
+        restored.registeredCount = 0;
+        restored.disabledCount = 0;
+        restored.failedCount = 0;
+        restored.errorCode = "HOTKEY_ROLLBACK_RESTORE_FAILED";
+        restored.conflictHotkeyId.clear();
+        restored.messageZh = "热键更新失败且回滚未能完整恢复先前注册状态";
+        for (std::size_t i = 0; i < kActionCount; ++i) {
+          const auto status = restored.entries[i].status;
+          if (status == RegistrationStatus::Registered) {
+            ++restored.registeredCount;
+          } else if (status == RegistrationStatus::Disabled) {
+            ++restored.disabledCount;
+          } else if (status == RegistrationStatus::Conflict ||
+                     status == RegistrationStatus::Failed ||
+                     status == RegistrationStatus::Invalid) {
+            ++restored.failedCount;
+            if (restored.conflictHotkeyId.empty()) {
+              restored.conflictHotkeyId = restored.entries[i].actionId;
+            }
+          }
+        }
+        report_ = restored;
+      } else {
+        report_ = prevReport;
+        report_.revision = nextReport.revision;
+      }
       nextReport.allSucceeded = false;
       nextReport.errorCode = firstErrCode;
       nextReport.conflictHotkeyId = firstConflictId;
