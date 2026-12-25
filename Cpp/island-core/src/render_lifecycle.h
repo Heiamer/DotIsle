@@ -326,10 +326,12 @@ public:
 
     void invalidate() noexcept {
         topologyDirty_ = true;
+        probesDirty_ = true;
     }
 
     void requestForceReset() noexcept {
         topologyDirty_ = true;
+        probesDirty_ = true;
         pendingForceReset_ = true;
     }
 
@@ -348,7 +350,7 @@ public:
         uint64_t nowMs,
         bool forceReset,
         uint64_t intervalMs = kDefaultProbeIntervalMs) const noexcept {
-        if (forceReset || topologyDirty_ || pendingForceReset_) {
+        if (forceReset || topologyDirty_ || probesDirty_ || pendingForceReset_) {
             return true;
         }
         return (nowMs >= lastProbeMs_) && ((nowMs - lastProbeMs_) >= intervalMs);
@@ -367,10 +369,12 @@ public:
 
     void markProbesRefreshed(uint64_t nowMs) noexcept {
         lastProbeMs_ = nowMs;
+        probesDirty_ = false;
     }
 
     void reset() noexcept {
         topologyDirty_ = true;
+        probesDirty_ = true;
         pendingForceReset_ = false;
         lastMonitorEnumMs_ = 0;
         lastProbeMs_ = 0;
@@ -381,6 +385,7 @@ public:
 
 private:
     bool topologyDirty_ = true;
+    bool probesDirty_ = true;
     bool pendingForceReset_ = false;
     uint64_t lastMonitorEnumMs_ = 0;
     uint64_t lastProbeMs_ = 0;

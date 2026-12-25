@@ -513,7 +513,7 @@ struct Host {
     Clock::time_point morphOrigin = Clock::now();
     float candidate = 250, lastCompactCfg = 260, lastMaxCompactCfg = 420, lastFontCfg = 14;
     Clock::time_point candidateSince{};
-    bool manual = false, dirty = true, reset = false, closing = false, opening = true;
+    bool manual = false, dirty = true, reset = false, closing = false, opening = true, powerOrSessionSuspended = false;
     bool morphing = false, regionDual = false, hiddenMini = false, regionGlow = false, swiping = false;
     float regionW = 0.f, regionH = 0.f, regionY = -1.f;
     UINT dpi = 96;
@@ -1332,10 +1332,21 @@ struct Host {
             sideDock.recovery.reset();
         }
         if (act.suspendRenderer && !act.resetRenderer) {
+            if (!act.setLocked.has_value()) {
+                powerOrSessionSuspended = true;
+            }
+            if (window) {
+                if (GetCapture() == window) ReleaseCapture();
+                frame.hover = frame.pressed = Control::none;
+                ShowWindow(window, SW_HIDE);
+            }
+            if (settings.visible.exchange(false)) SetEvent(settings.wake.value);
             renderer.SuspendRenderer();
             taskbar.clear();
             sideDock.clear();
             secondaryIslands.clearAll();
+        } else if (act.resetRenderer || (act.setLocked.has_value() && !*act.setLocked)) {
+            powerOrSessionSuspended = false;
         }
         if (act.forceReposition) {
             position(act.resetRenderer);
@@ -1944,14 +1955,15 @@ struct Host {
             const auto& card = *snapshot;
             const bool isSideMode = (card.dockMode == L"Side" && card.dragToSideDock && !card.floating);
             const bool fsSuppressed = settings.fullscreenSuppressed.load() && card.hideFullscreen;
-            bool stripMode = !card.enabled && !card.taskbar.enabled && !isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !settings.locked;
-            bool sideStripMode = !card.enabled && !card.taskbar.enabled && isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !settings.locked;
+            const bool sessionPaused = settings.locked.load() || powerOrSessionSuspended;
+            bool stripMode = !card.enabled && !card.taskbar.enabled && !isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !sessionPaused;
+            bool sideStripMode = !card.enabled && !card.taskbar.enabled && isSideMode && card.hiddenDisplay == L"Strip" && !manual && !fsSuppressed && !sessionPaused;
             if (!stripMode) { edgeRevealed = edgeEntering = edgeLeaving = false; }
             hiddenMini = false;
-            bool suspended = manual || fsSuppressed || settings.locked || (!card.enabled && !stripMode && !sideStripMode);
+            bool suspended = manual || fsSuppressed || sessionPaused || (!card.enabled && !stripMode && !sideStripMode);
             frame.hiddenStrip = stripMode && !edgeRevealed;
-            if (!fullscreen::allowQuickOpen({card.enabled, manual, settings.locked.load(), fsSuppressed})) quick.close();
-            if (reset || suspended || !fullscreen::allowOsd({card.enabled, manual, settings.locked.load(), fsSuppressed, settings.osdEnabled.load()})) bottom.clear();
+            if (!fullscreen::allowQuickOpen({card.enabled, manual, sessionPaused, fsSuppressed})) quick.close();
+            if (reset || suspended || !fullscreen::allowOsd({card.enabled, manual, sessionPaused, fsSuppressed, settings.osdEnabled.load()})) bottom.clear();
             else {
                 try { bottom.update(window,dpi,settings.bottom.load(),renderer); }
                 catch (...) { bottom.clear(); }
@@ -2448,7 +2460,7 @@ struct Host {
                     secondaryIslands.clearAll();
                     secondaryIslands.invalidateTopology();
                 }
-                const bool globalSuspended = manual || settings.locked || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
+                const bool globalSuspended = manual || sessionPaused || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
                 if (!reset && paused) {
                     if (card.multiMonitor.enabled && !globalSuspended && fsSuppressed && card.multiMonitor.perMonitorFullscreenHide) {
                         try {
@@ -2778,22 +2790,28 @@ struct Host {
                 total = cpu = 0;
                 sample = Clock::now();
             }
+            std::optional<Clock::time_point> backoffWake;
+            if (renderRetry > now) backoffWake = renderRetry;
             auto scheduleBackoffWake = [&](const render_lifecycle::RenderRecoveryState& state) {
                 if (!state.inBackoff(nowMs)) return;
                 const uint64_t waitMs = state.nextRetryMs() - nowMs;
                 const auto wakeAt = now + std::chrono::milliseconds(waitMs);
-                if (renderRetry <= now || wakeAt < renderRetry) {
-                    renderRetry = wakeAt;
+                if (!backoffWake || wakeAt < *backoffWake) {
+                    backoffWake = wakeAt;
                 }
             };
             scheduleBackoffWake(renderRecovery);
             if (taskbarActive) scheduleBackoffWake(taskbar.recovery);
             if (sidePreviewActive || (sideModeActive && !sideIdleHidden)) scheduleBackoffWake(sideDock.recovery);
-            if (renderRetry > now && next < renderRetry) next = renderRetry;
-            bool paced = ((!paused || (mainHiddenForSide && sideShown) || (mainHiddenForTaskbar && tbShown)) && animate) || renderRetry > now;
+            const bool animPaced = (!paused || (mainHiddenForSide && sideShown) || (mainHiddenForTaskbar && tbShown)) && animate;
+            const bool paced = animPaced || backoffWake.has_value();
             if (paced) {
+                auto wakeTarget = animPaced ? next : *backoffWake;
+                if (animPaced && backoffWake && *backoffWake < wakeTarget) {
+                    wakeTarget = *backoffWake;
+                }
                 LARGE_INTEGER due{};
-                due.QuadPart = -std::max<INT64>(1,std::chrono::duration_cast<std::chrono::nanoseconds>(next-Clock::now()).count()/100);
+                due.QuadPart = -std::max<INT64>(1,std::chrono::duration_cast<std::chrono::nanoseconds>(wakeTarget-Clock::now()).count()/100);
                 if (!SetWaitableTimer(timer.value,&due,0,nullptr,nullptr,FALSE)) throw HRESULT_FROM_WIN32(GetLastError());
             }
             if (MsgWaitForMultipleObjectsEx(paced ? 1 : 0,&timer.value,200,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==WAIT_FAILED)
