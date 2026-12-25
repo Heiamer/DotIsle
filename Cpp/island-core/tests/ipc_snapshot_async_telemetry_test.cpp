@@ -90,6 +90,41 @@ void testTimedValueCacheTtlAndInvalidation() {
     cache.invalidate();
     CHECK(!cache.hasValue(), "invalidated cache has no value");
     CHECK(!cache.isFresh(11001), "invalidated cache is not fresh");
+
+    // 时钟回拨边界：nowMs < lastProbeMs 时必须判定不新鲜，防止永久陈旧
+    CHECK(cache.update(true, 20000), "update after invalidate reports changed");
+    CHECK(cache.isFresh(20000), "fresh at exact probe timestamp");
+    CHECK(!cache.isFresh(19999), "clock rollback treated as stale");
+}
+
+void testVersionedCacheGuard() {
+    VersionedCacheGuard<std::wstring> guard;
+    CHECK(!guard.valid(), "cold VersionedCacheGuard is invalid");
+    CHECK(guard.rebuilds() == 0, "cold VersionedCacheGuard rebuilds is 0");
+    CHECK(guard.needsRebuild(1, 1, L"probe-v1"), "cold guard needs rebuild");
+
+    guard.markBuilt(1, 1, L"probe-v1");
+    CHECK(guard.valid(), "guard valid after markBuilt");
+    CHECK(guard.rebuilds() == 1, "rebuilds incremented to 1");
+    for (int i = 0; i < 50; ++i) {
+        CHECK(!guard.needsRebuild(1, 1, L"probe-v1"), "identical revisions and tag hit cache");
+    }
+
+    CHECK(guard.needsRebuild(2, 1, L"probe-v1"), "docRevision change invalidates guard");
+    guard.markBuilt(2, 1, L"probe-v1");
+    CHECK(guard.rebuilds() == 2, "rebuilds incremented to 2");
+
+    CHECK(guard.needsRebuild(2, 2, L"probe-v1"), "runtimeRevision change invalidates guard");
+    guard.markBuilt(2, 2, L"probe-v1");
+    CHECK(guard.rebuilds() == 3, "rebuilds incremented to 3");
+
+    CHECK(guard.needsRebuild(2, 2, L"probe-v2"), "tag change invalidates guard");
+    guard.markBuilt(2, 2, L"probe-v2");
+    CHECK(guard.rebuilds() == 4, "rebuilds incremented to 4");
+
+    guard.invalidate();
+    CHECK(!guard.valid(), "invalidate marks guard invalid");
+    CHECK(guard.needsRebuild(2, 2, L"probe-v2"), "invalidated guard needs rebuild on same key");
 }
 
 void testResponseCacheHitAndInvalidation() {
@@ -263,6 +298,7 @@ void testHighConcurrencyStressAndExceptionSafety() {
 int main() {
     testSnapshotCacheTrackerDomains();
     testTimedValueCacheTtlAndInvalidation();
+    testVersionedCacheGuard();
     testResponseCacheHitAndInvalidation();
     testZeroFakeFallbacksInitialState();
     testSlowTelemetryDoesNotBlockCallerAndCoalesces();

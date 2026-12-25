@@ -100,8 +100,11 @@ private:
     void refreshEnvironmentCache(ULONGLONG now);
     ipc_cache::SnapshotCacheTracker cacheTracker;
     ipc_cache::TimedValueCache<bool> centerFrontendCache{5000};
+    ipc_cache::TimedValueCache<bool> desktopDllCache{5000};
     ipc_cache::TimedValueCache<bool> systemDarkCache{2000};
     ipc_cache::TimedValueCache<std::vector<calendar::CalendarSource>> calendarSourcesCache{5000};
+    ipc_cache::VersionedCacheGuard<Text> timersProbeCache;
+    Array cachedTimersWithProbe{nullptr};
     Object cachedPluginCards{nullptr};
     Array cachedBatteries{nullptr};
     Array cachedOverviewWidgets{nullptr};

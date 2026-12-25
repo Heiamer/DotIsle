@@ -1314,6 +1314,14 @@ void Model::refreshEnvironmentCache(ULONGLONG now) {
             cacheTracker.markDirty(ipc_cache::SnapshotDomain::Environment);
         }
     }
+    if (!desktopDllCache.isFresh(now)) {
+        const auto desktopDll = currentModuleAppDir() / L"dotisle_desktop.dll";
+        std::error_code ec;
+        const bool exists = std::filesystem::is_regular_file(desktopDll, ec) && !ec;
+        if (desktopDllCache.update(exists, now)) {
+            cacheTracker.markDirty(ipc_cache::SnapshotDomain::Environment);
+        }
+    }
     auto theme = field(config, L"SettingsTheme");
     if (theme == L"System" && !systemDarkCache.isFresh(now)) {
         DWORD light = 1, size = sizeof(light);
@@ -1390,6 +1398,8 @@ Object Model::perfDiagnostics() const {
     out.SetNamedValue(L"timersRebuilds", num(static_cast<double>(focus.listRebuildCount)));
     out.SetNamedValue(L"notificationsRebuilds", num(static_cast<double>(notifications.listRebuildCount)));
     out.SetNamedValue(L"centerFrontendProbes", num(static_cast<double>(centerFrontendCache.probeCount())));
+    out.SetNamedValue(L"desktopDllProbes", num(static_cast<double>(desktopDllCache.probeCount())));
+    out.SetNamedValue(L"timersProbeRebuilds", num(static_cast<double>(timersProbeCache.rebuilds())));
     out.SetNamedValue(L"systemDarkProbes", num(static_cast<double>(systemDarkCache.probeCount())));
     out.SetNamedValue(L"calendarSourcesProbes", num(static_cast<double>(calendarSourcesCache.probeCount())));
     out.SetNamedValue(L"telemetryAsyncDispatches", num(static_cast<double>(metricsWorker.submittedCount())));
@@ -1432,6 +1442,9 @@ void Model::markStateChanged() {
     cachedOverviewWidgets = nullptr;
     cachedPersistent = nullptr;
     cachedPersistentActivity.reset();
+    cachedTimersWithProbe = nullptr;
+    timersProbeCache.invalidate();
+    desktopDllCache.invalidate();
     systemDarkCache.invalidate();
     calendarSourcesCache.invalidate();
     cacheTracker.markAllDirty();
@@ -2710,7 +2723,10 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"displays",monitors);
     state.SetNamedValue(L"islandEnabled",flag(enabled));
     state.SetNamedValue(L"sessionLocked",flag(server.locked));
-    auto osd = Object::Parse(LR"({"caps":null,"num":null,"hooked":false})");
+    Object osd;
+    osd.SetNamedValue(L"caps", nil());
+    osd.SetNamedValue(L"num", nil());
+    osd.SetNamedValue(L"hooked", flag(false));
     int bits = server.locks.load();
     if (server.osdEnabled && bits>=0) {
         osd.SetNamedValue(L"caps",flag((bits&1)!=0));
@@ -2777,9 +2793,12 @@ void Model::snapshot(const Object& state) {
     state.SetNamedValue(L"todos",tasks.list());
     state.SetNamedValue(L"today",str(tasks.today));
     state.SetNamedValue(L"now",str(tasks.now));
-    {
-        auto timers = Array::Parse(focus.list().Stringify());
-        if (!focusProbeSuffix.empty()) {
+    if (focusProbeSuffix.empty()) {
+        state.SetNamedValue(L"timers", focus.list());
+    } else {
+        if (!cachedTimersWithProbe ||
+            timersProbeCache.needsRebuild(focus.timers.revision, focus.runtimeRevision, focusProbeSuffix)) {
+            auto timers = Array::Parse(focus.list().Stringify());
             for (auto item : timers) {
                 if (item.ValueType() != JsonValueType::Object) continue;
                 auto timer = item.GetObject();
@@ -2788,8 +2807,10 @@ void Model::snapshot(const Object& state) {
                     timer.SetNamedValue(L"subtitle", str(subtitle + L" · " + focusProbeSuffix));
                 }
             }
+            cachedTimersWithProbe = timers;
+            timersProbeCache.markBuilt(focus.timers.revision, focus.runtimeRevision, focusProbeSuffix);
         }
-        state.SetNamedValue(L"timers", timers);
+        state.SetNamedValue(L"timers", cachedTimersWithProbe);
     }
     state.SetNamedValue(L"templates",focus.templates.items);
     state.SetNamedValue(L"focusResume",nil());
@@ -2994,12 +3015,19 @@ void Model::snapshot(const Object& state) {
     if (practice.active) {
         state.SetNamedValue(L"gesturePractice",practice.state());
     }
-    auto caps = Object::Parse(LR"({"gsmtc":true,"localLyrics":true,"taskbarMode":true,"wirelessBattery":true,"appActivation":true,"qqTransport":true,"onlineLyrics":true,"favoriteAction":true,"exclusiveAdapters":false})");
     const auto liveSnap = server.live.load();
     const bool gsmtcOk = liveSnap ? liveSnap->gsmtcAvailable : true;
     const auto activePolicy = server.mediaPolicy.load();
     const bool exclusiveOk = hasExclusiveFallbackAdapters(activePolicy.get(), environment(L"DOTISLE_POC_SOURCE"));
+    Object caps;
     caps.SetNamedValue(L"gsmtc", flag(gsmtcOk));
+    caps.SetNamedValue(L"localLyrics", flag(true));
+    caps.SetNamedValue(L"taskbarMode", flag(true));
+    caps.SetNamedValue(L"wirelessBattery", flag(true));
+    caps.SetNamedValue(L"appActivation", flag(true));
+    caps.SetNamedValue(L"qqTransport", flag(true));
+    caps.SetNamedValue(L"onlineLyrics", flag(true));
+    caps.SetNamedValue(L"favoriteAction", flag(true));
     caps.SetNamedValue(L"exclusiveAdapters", flag(exclusiveOk));
     state.SetNamedValue(L"capabilities",caps);
     state.SetNamedValue(L"deviceMonitoring",flag(devices.active()));
@@ -5566,9 +5594,10 @@ void Model::refreshDesktopWidgetError() {
         if (kind == L"weather" || kind == L"daylight") hasWeather = true;
     }
     if (!list.Size()) return;
-    const auto desktopDll = currentModuleAppDir() / L"dotisle_desktop.dll";
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(desktopDll, ec)) {
+    if (!desktopDllCache.hasValue()) {
+        refreshEnvironmentCache(GetTickCount64());
+    }
+    if (!desktopDllCache.value()) {
         desktopWidgetError = L"缺少桌面组件渲染模块 dotisle_desktop.dll";
         return;
     }

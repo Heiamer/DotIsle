@@ -217,4 +217,35 @@ private:
     uint64_t misses_ = 0;
 };
 
+// 纯 C++23 派生快照版本守卫（用于按文档版本 + 运行态版本 + 附加标签精准复用派生集合，避免每 90ms 重复深拷贝）。
+template<class Tag = std::string>
+class VersionedCacheGuard {
+public:
+    bool needsRebuild(uint64_t docRev, uint64_t runtimeRev, const Tag& tag) const noexcept {
+        return !valid_ || docRev_ != docRev || runtimeRev_ != runtimeRev || tag_ != tag;
+    }
+
+    void markBuilt(uint64_t docRev, uint64_t runtimeRev, Tag tag) {
+        docRev_ = docRev;
+        runtimeRev_ = runtimeRev;
+        tag_ = std::move(tag);
+        valid_ = true;
+        ++rebuilds_;
+    }
+
+    void invalidate() noexcept {
+        valid_ = false;
+    }
+
+    bool valid() const noexcept { return valid_; }
+    uint64_t rebuilds() const noexcept { return rebuilds_; }
+
+private:
+    uint64_t docRev_ = 0;
+    uint64_t runtimeRev_ = 0;
+    Tag tag_{};
+    bool valid_ = false;
+    uint64_t rebuilds_ = 0;
+};
+
 } // namespace island::ipc_cache

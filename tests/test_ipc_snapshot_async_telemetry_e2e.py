@@ -53,14 +53,26 @@ class TestIpcSnapshotAndAsyncTelemetry(unittest.TestCase):
         self.assertNotIn("desktopVolume.apply(", snapshot_body, "Model::snapshot 不得同步调用 COM Volume::apply")
         self.assertNotIn("std::filesystem::is_regular_file(center)", snapshot_body, "Model::snapshot 不得每 90ms 同步 stat center")
         self.assertNotIn("RegGetValueW(", snapshot_body, "Model::snapshot 不得每 90ms 同步读注册表")
+        self.assertIn("if (focusProbeSuffix.empty())", snapshot_body, "Model::snapshot 在无探针后缀时必须直用 focus.list() 缓存")
+        self.assertIn("timersProbeCache.needsRebuild(", snapshot_body, "Model::snapshot 必须通过 VersionedCacheGuard 门控探针后缀深拷贝")
+        self.assertNotIn('Object::Parse(LR"({"caps":null', snapshot_body, "Model::snapshot 不得在热路径解析 osd 字面量 JSON")
+        self.assertNotIn('Object::Parse(LR"({"gsmtc":true', snapshot_body, "Model::snapshot 不得在热路径解析 capabilities 字面量 JSON")
+
+        widget_err_idx = model_cpp.index("void Model::refreshDesktopWidgetError()")
+        init_mod_idx = model_cpp.index("void Model::initializeModules()", widget_err_idx)
+        widget_err_body = model_cpp[widget_err_idx:init_mod_idx]
+        self.assertNotIn("std::filesystem::is_regular_file(", widget_err_body, "refreshDesktopWidgetError 不得在 snapshot 热路径同步 stat dotisle_desktop.dll")
+        self.assertIn("desktopDllCache", widget_err_body, "refreshDesktopWidgetError 必须复用 desktopDllCache")
 
         tick_idx = model_cpp.index("void Model::tick()")
         tick_body = model_cpp[tick_idx:]
         self.assertNotIn("metrics.sample(", tick_body, "Model::tick 不得同步调用 metrics.sample")
         self.assertNotIn("queryWirelessBatteries()", tick_body, "Model::tick 不得同步调用 queryWirelessBatteries")
 
-        # 顶层 state 响应缓存与 AiQuota 静态 catalog 缓存已接入
+        # 顶层 state 响应缓存与 AiQuota 静态 catalog 缓存已接入，且 settings.cpp 热路径无字面量 JSON Parse
         self.assertIn("ResponseCache<ipc_cache::StateResponseKey>", settings_cpp)
+        self.assertNotIn('Object::Parse(LR"({"width":404', settings_cpp, "settings.cpp 不得在热路径解析 musicPreview 字面量 JSON")
+        self.assertNotIn('Object::Parse(LR"({"currentTranslation":""', settings_cpp, "settings.cpp 不得在热路径解析 lyricFrame 字面量 JSON")
         self.assertIn("cachedCatalog", ai_quota_cpp)
 
     def test_compile_and_run_cpp23_asan_and_mingw_cross_compile(self) -> None:
