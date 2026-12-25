@@ -64,9 +64,9 @@ func (a *App) motionCurveEditor(c *ui.Context, p *Palette, x, y, w float32) floa
 		if custom || draft.dragging >= 0 {
 			path.CubeTo(p1x, p1y, p2x, p2y, p3x, p3y)
 		} else {
-			stiffness := a.islandFloat("SpringStiffness", 420)
+			stiffness := a.islandFloat("SpringStiffness", 380)
 			mass := a.islandFloat("SpringMass", .8)
-			damping := a.islandFloat("SpringDamping", 30)
+			damping := a.islandFloat("SpringDamping", 28)
 			z := math.Max(1, damping/(2*math.Sqrt(stiffness*mass)))
 			for i := 1; i <= 100; i++ {
 				t := float64(i) / 100

@@ -1,4 +1,5 @@
 #include "config_backup.h"
+#include "pipe_framing.h"
 #include "settings_merge.h"
 
 #include <chrono>
@@ -2146,8 +2147,134 @@ int main() {
           "21. all-invalid SelectedSources falls back to non-empty canonical defaults");
   }
 
+  // 22. Named Pipe framing, >64 KiB oversized error, chunked full-write loop, and historyOpen resolver
+  {
+    using namespace island::pipe_framing;
+
+    // Fragmented request assembly with CRLF
+    PipeRequestFrameReader reader(kMaxPipeRequestBytes);
+    CHECK(reader.append("{\"version\":1,") == FrameStatus::Incomplete,
+          "22. fragmented chunk 1 incomplete");
+    CHECK(reader.append("\"command\":\"ping\"}\r\n") == FrameStatus::Complete,
+          "22. fragmented chunk 2 completes frame");
+    CHECK(reader.line() == "{\"version\":1,\"command\":\"ping\"}",
+          "22. CRLF stripped cleanly");
+
+    // Exact 65536-byte payload accepted
+    PipeRequestFrameReader exactReader(kMaxPipeRequestBytes);
+    std::string exactPayload(kMaxPipeRequestBytes, 'a');
+    CHECK(exactReader.append(exactPayload.substr(0, 32768)) == FrameStatus::Incomplete,
+          "22. exact first half incomplete");
+    CHECK(exactReader.append(exactPayload.substr(32768) + "\n") == FrameStatus::Complete,
+          "22. exact 65536 bytes + newline accepted");
+    CHECK(exactReader.line().size() == kMaxPipeRequestBytes,
+          "22. exact payload length preserved");
+
+    // 65537-byte payload rejected with TooLarge and structured JSON error
+    PipeRequestFrameReader overReader(kMaxPipeRequestBytes);
+    std::string overPayload(kMaxPipeRequestBytes + 1, 'b');
+    CHECK(overReader.append(overPayload.substr(0, 40000)) == FrameStatus::Incomplete,
+          "22. oversized first chunk incomplete");
+    CHECK(overReader.append(overPayload.substr(40000) + "\n") == FrameStatus::TooLarge,
+          "22. 65537-byte payload rejected as TooLarge");
+    CHECK(overReader.sawNewlineWhileOversized(),
+          "22. newline seen while oversized recorded");
+
+    const std::string errLine = oversizedRequestErrorJson();
+    CHECK(!errLine.empty() && errLine.back() == '\n',
+          "22. oversized error response is newline-delimited");
+    JsonValue errJson;
+    CHECK(parseJsonStrict(errLine.substr(0, errLine.size() - 1), errJson) &&
+              errJson.isObject(),
+          "22. oversized error response is valid JSON object");
+    CHECK(errJson.asObject().at("success").asBool() == false,
+          "22. oversized error success == false");
+    CHECK(errJson.asObject().at("errorCode").asString() == "REQUEST_TOO_LARGE",
+          "22. oversized errorCode == REQUEST_TOO_LARGE");
+
+    // Chunked full-write loop for >64 KiB response with partial writes
+    std::string largeResp(150000, 'X');
+    largeResp.back() = '\n';
+    std::string received;
+    int writeCalls = 0;
+    const bool wroteAll = writeAllChunks(
+        largeResp,
+        [&](const char *ptr, std::size_t len, std::size_t &outWritten) {
+          ++writeCalls;
+          // Simulate partial WriteFile completing only 5000 bytes at a time
+          const std::size_t partial = std::min<std::size_t>(len, 5000);
+          received.append(ptr, partial);
+          outWritten = partial;
+          return true;
+        },
+        32768);
+    CHECK(wroteAll && received == largeResp && writeCalls == 30,
+          "22. writeAllChunks completes 150KB response across partial writes without truncation");
+
+    // Zero-byte stall must fail immediately instead of looping infinitely
+    const bool stallRes = writeAllChunks(
+        "hello\n",
+        [](const char *, std::size_t, std::size_t &outWritten) {
+          outWritten = 0;
+          return true;
+        });
+    CHECK(!stallRes, "22. writeAllChunks fails on zero-byte stall");
+
+    // historyOpen resolver: structured sourceId, structured id lookup, legacy string lookup, missing
+    auto lookup = [](std::string_view id) -> std::string {
+      if (id == "evt-1") return "App.WeChat";
+      return {};
+    };
+    CHECK(resolveHistoryOpenSource({"evt-1", "App.Direct"}, "", lookup) == "App.Direct",
+          "22. historyOpen prefers explicit sourceId");
+    CHECK(resolveHistoryOpenSource({"evt-1", ""}, "", lookup) == "App.WeChat",
+          "22. historyOpen resolves sourceId by structured id");
+    CHECK(resolveHistoryOpenSource({"", ""}, "evt-1", lookup) == "App.WeChat",
+          "22. historyOpen backward-compatible bare string id resolves sourceId");
+    CHECK(resolveHistoryOpenSource({"missing", ""}, "", lookup).empty(),
+          "22. historyOpen returns empty for missing source");
+  }
+
+  // 23. Motion.Gap, IslandTopGap, and Motion/Spring clamping parity
+  {
+    using namespace island::settings_merge;
+    JsonValue defs = canonicalDefaultSettingsObject();
+    const auto &defObj = defs.asObject();
+    CHECK(defObj.at("AutoStart").asBool() == false, "23. AutoStart default false");
+    CHECK(defObj.at("TimerMonoDigits").asBool() == true, "23. TimerMonoDigits default true");
+    CHECK(defObj.at("ExpandedComponentColor").asString() == "#A9E6CD",
+          "23. ExpandedComponentColor default #A9E6CD");
+    CHECK(defObj.at("CapsuleCornerRadius").asNumber() == 21.0,
+          "23. CapsuleCornerRadius default 21");
+    CHECK(defObj.at("IslandTopGap").asNumber() == 3.0, "23. IslandTopGap default 3");
+    const auto &defMotion = defObj.at("Motion").asObject();
+    CHECK(defMotion.at("Gap").asNumber() == 8.0, "23. Motion.Gap default 8");
+    const auto &defSpring = defMotion.at("Spring").asObject();
+    CHECK(defSpring.at("Stiffness").asNumber() == 380.0, "23. Spring.Stiffness default 380");
+    CHECK(defSpring.at("Damping").asNumber() == 28.0, "23. Spring.Damping default 28");
+    CHECK(defSpring.at("Mass").asNumber() == 0.8, "23. Spring.Mass default 0.8");
+
+    JsonValue outOfBounds;
+    CHECK(parseJsonStrict(
+              R"({"IslandTopGap":99,"Motion":{"Radius":2,"Duration":5000,"CollapseDuration":10,"Gap":50,"Spring":{"Stiffness":50,"Damping":200,"Mass":0.05}}})",
+              outOfBounds),
+          "23. parse out-of-bounds motion JSON");
+    JsonValue clamped = normalizeSettingsJsonValue(outOfBounds, false);
+    const auto &co = clamped.asObject();
+    CHECK(co.at("IslandTopGap").asNumber() == 24.0, "23. IslandTopGap clamped to 24");
+    const auto &cm = co.at("Motion").asObject();
+    CHECK(cm.at("Radius").asNumber() == 8.0, "23. Motion.Radius clamped to 8");
+    CHECK(cm.at("Duration").asNumber() == 1200.0, "23. Motion.Duration clamped to 1200");
+    CHECK(cm.at("CollapseDuration").asNumber() == 150.0, "23. Motion.CollapseDuration clamped to 150");
+    CHECK(cm.at("Gap").asNumber() == 24.0, "23. Motion.Gap clamped to 24");
+    const auto &cs = cm.at("Spring").asObject();
+    CHECK(cs.at("Stiffness").asNumber() == 100.0, "23. Spring.Stiffness clamped to 100");
+    CHECK(cs.at("Damping").asNumber() == 80.0, "23. Spring.Damping clamped to 80");
+    CHECK(cs.at("Mass").asNumber() == 0.3, "23. Spring.Mass clamped to 0.3");
+  }
+
   if (g_failures == 0) {
-    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 3 settings_merge/BOM/write-guard suites, 21 total).\n");
+    std::printf("[PASS] config_backup_test: all 18 test suites passed (+ 5 settings_merge/BOM/write-guard/pipe_framing suites, 23 total).\n");
     return 0;
   }
   std::fprintf(stderr, "[FAIL] config_backup_test: %d assertion(s) failed.\n",
