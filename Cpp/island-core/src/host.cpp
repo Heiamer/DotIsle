@@ -2690,12 +2690,14 @@ struct Host {
                 const bool globalSuspended = manual || sessionPaused || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
                 if (!reset && paused) {
                     if (card.multiMonitor.enabled && !globalSuspended && fsSuppressed && card.multiMonitor.perMonitorFullscreenHide) {
-                        frame.age = card.animation ? elapsed(activity) : 8.f;
-                        frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
-                        try {
-                            secondaryIslands.sync(card, frame, renderer, window, false, false);
-                        } catch (...) {
-                            secondaryIslands.clearAll();
+                        if (dirty || now >= next || secondaryIslands.visibleWindowCount() == 0) {
+                            frame.age = card.animation ? elapsed(activity) : 8.f;
+                            frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
+                            try {
+                                secondaryIslands.sync(card, frame, renderer, window, false, false);
+                            } catch (...) {
+                                secondaryIslands.clearAll();
+                            }
                         }
                     } else {
                         secondaryIslands.clearAll();
@@ -2745,8 +2747,10 @@ struct Host {
                 animate = pacingDecision.secondaryShouldAnimate;
                 if (animate && pacingDecision.secondaryIntervalNs > 0) {
                     const auto secInterval = std::chrono::nanoseconds(pacingDecision.secondaryIntervalNs);
-                    if (dirty || now - next >= secInterval) next = now;
-                    next += secInterval;
+                    if (dirty || now >= next) {
+                        if (dirty || now - next >= secInterval) next = now;
+                        next += secInterval;
+                    }
                 }
                 dirty = false;
             }

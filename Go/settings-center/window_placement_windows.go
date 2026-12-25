@@ -3,6 +3,8 @@
 package main
 
 import (
+	"math"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -25,41 +27,94 @@ type winMonitorInfo struct {
 
 var (
 	user32Placement         = windows.NewLazySystemDLL("user32.dll")
+	shcorePlacement         = windows.NewLazySystemDLL("shcore.dll")
 	procEnumDisplayMonitors = user32Placement.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW     = user32Placement.NewProc("GetMonitorInfoW")
+	procGetWindowRect       = user32Placement.NewProc("GetWindowRect")
 	procSetWindowPos        = user32Placement.NewProc("SetWindowPos")
+	procGetDpiForMonitor    = shcorePlacement.NewProc("GetDpiForMonitor")
+
+	enumMonitorMu      sync.Mutex
+	enumMonitorOnce    sync.Once
+	enumMonitorCB      uintptr
+	enumMonitorDst     *[]WorkArea
+	enumMonitorUseDIPs bool
 )
 
 const (
 	monitorInfoPrimary = 0x00000001
+	mdtEffectiveDPI    = 0
 	swpNoSize          = 0x0001
 	swpNoZOrder        = 0x0004
 	swpNoActivate      = 0x0010
 )
 
-func enumerateMonitorWorkAreas() []WorkArea {
-	var areas []WorkArea
-	cb := syscall.NewCallback(func(hmon uintptr, hdc uintptr, lprc uintptr, lparam uintptr) uintptr {
-		var info winMonitorInfo
-		info.CbSize = uint32(unsafe.Sizeof(info))
-		r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info)))
-		if r != 0 {
-			areas = append(areas, WorkArea{
-				Left:    int(info.RcWork.Left),
-				Top:     int(info.RcWork.Top),
-				Right:   int(info.RcWork.Right),
-				Bottom:  int(info.RcWork.Bottom),
-				Primary: (info.DwFlags & monitorInfoPrimary) != 0,
-			})
+func monitorDPI(hmon uintptr) uint32 {
+	var dpiX, dpiY uint32
+	if err := procGetDpiForMonitor.Find(); err == nil {
+		hr, _, _ := procGetDpiForMonitor.Call(hmon, mdtEffectiveDPI, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
+		if hr == 0 && dpiX >= 48 && dpiX <= 480 {
+			return dpiX
 		}
-		return 1
+	}
+	return 96
+}
+
+func initEnumMonitorCallback() {
+	enumMonitorOnce.Do(func() {
+		enumMonitorCB = syscall.NewCallback(func(hmon uintptr, hdc uintptr, lprc uintptr, lparam uintptr) uintptr {
+			if enumMonitorDst == nil {
+				return 1
+			}
+			var info winMonitorInfo
+			info.CbSize = uint32(unsafe.Sizeof(info))
+			r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&info)))
+			if r != 0 {
+				left := int(info.RcWork.Left)
+				top := int(info.RcWork.Top)
+				right := int(info.RcWork.Right)
+				bottom := int(info.RcWork.Bottom)
+				if enumMonitorUseDIPs {
+					scale := float64(monitorDPI(hmon)) / 96.0
+					left = int(math.Round(float64(left) / scale))
+					top = int(math.Round(float64(top) / scale))
+					right = int(math.Round(float64(right) / scale))
+					bottom = int(math.Round(float64(bottom) / scale))
+				}
+				*enumMonitorDst = append(*enumMonitorDst, WorkArea{
+					Left:    left,
+					Top:     top,
+					Right:   right,
+					Bottom:  bottom,
+					Primary: (info.DwFlags & monitorInfoPrimary) != 0,
+				})
+			}
+			return 1
+		})
 	})
-	procEnumDisplayMonitors.Call(0, 0, cb, 0)
+}
+
+func enumerateMonitorWorkAreasScaled(useDIPs bool) []WorkArea {
+	initEnumMonitorCallback()
+	enumMonitorMu.Lock()
+	defer enumMonitorMu.Unlock()
+	var areas []WorkArea
+	enumMonitorDst = &areas
+	enumMonitorUseDIPs = useDIPs
+	defer func() {
+		enumMonitorDst = nil
+		enumMonitorUseDIPs = false
+	}()
+	procEnumDisplayMonitors.Call(0, 0, enumMonitorCB, 0)
 	return areas
 }
 
+func enumerateMonitorWorkAreas() []WorkArea {
+	return enumerateMonitorWorkAreasScaled(false)
+}
+
 func clampCenterPositionOnScreen(x, y, width, height int) (int, int, bool) {
-	areas := enumerateMonitorWorkAreas()
+	areas := enumerateMonitorWorkAreasScaled(true)
 	clamped, changed := ClampWindowPosition(WindowRect{
 		X:      x,
 		Y:      y,
@@ -73,9 +128,22 @@ func moveWindowIfOffscreen(hwnd uintptr, x, y, width, height int) {
 	if hwnd == 0 {
 		return
 	}
-	nx, ny, changed := clampCenterPositionOnScreen(x, y, width, height)
+	var rc winRect
+	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); r != 0 {
+		x = int(rc.Left)
+		y = int(rc.Top)
+		width = int(rc.Right - rc.Left)
+		height = int(rc.Bottom - rc.Top)
+	}
+	areas := enumerateMonitorWorkAreas()
+	clamped, changed := ClampWindowPosition(WindowRect{
+		X:      x,
+		Y:      y,
+		Width:  width,
+		Height: height,
+	}, areas)
 	if !changed {
 		return
 	}
-	procSetWindowPos.Call(hwnd, 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+	procSetWindowPos.Call(hwnd, 0, uintptr(clamped.X), uintptr(clamped.Y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
 }

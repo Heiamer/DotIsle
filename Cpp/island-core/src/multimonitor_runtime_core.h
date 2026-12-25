@@ -409,8 +409,9 @@ inline TaskbarOwnership classifyTaskbarOnMonitor(
         for (const auto& other : allMonitorRects) {
             if (!other.valid() || other == targetMonitorRect) continue;
             const auto otherMatch = detail::matchTaskbarAgainstMonitor(taskbarRect, other, true);
-            if (otherMatch.matched && otherMatch.revealStrip && !otherMatch.interior) {
-                // 该任务栏其实是相邻显示器 other 的自动隐藏伸出主体，不属于 targetMonitorRect
+            if (otherMatch.matched && otherMatch.revealStrip && !otherMatch.interior &&
+                taskbarRect.intersectionArea(other) > 0) {
+                // 该任务栏其实是相邻显示器 other 的自动隐藏伸出主体（在 other 内留有露出条），不属于 targetMonitorRect
                 return result;
             }
         }
@@ -421,6 +422,11 @@ inline TaskbarOwnership classifyTaskbarOnMonitor(
         if (!other.valid() || other == targetMonitorRect) continue;
         const auto otherMatch = detail::matchTaskbarAgainstMonitor(taskbarRect, other, autoHideEnabled);
         if (!otherMatch.matched) continue;
+        if (targetMatch.revealStrip && !targetMatch.interior &&
+            taskbarRect.intersectionArea(targetMonitorRect) == 0 &&
+            otherMatch.interior && !otherMatch.revealStrip) {
+            return result;
+        }
         if (otherMatch.edgeDistance < targetMatch.edgeDistance ||
             (otherMatch.edgeDistance == targetMatch.edgeDistance && otherMatch.spanOverlap > targetMatch.spanOverlap)) {
             return result;
