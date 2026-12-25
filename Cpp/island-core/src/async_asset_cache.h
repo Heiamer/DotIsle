@@ -49,6 +49,9 @@ struct DecodedPhotoFrame {
     DecodedBgraImage image;
     float drawWidth = 0.f;
     float drawHeight = 0.f;
+    std::wstring sourcePath;
+    std::uint64_t sourceSize = 0;
+    std::uint64_t sourceMtime = 0;
 
     bool valid() const noexcept {
         return image.valid() && drawWidth > 0.f && drawHeight > 0.f;
@@ -267,6 +270,39 @@ public:
         return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
     }
 
+    /// 预览等一次性渲染可等待后台结果；超时仍返回当前状态，不把 Pending 当成永久失败。
+    AsyncLookup<Result> waitFor(const Key& key, std::uint64_t timeoutMs) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        std::unique_lock lk(mu_);
+        for (;;) {
+            if (auto cached = cache_.get(key)) {
+                return AsyncLookup<Result>{AsyncLookupStatus::Ready, std::move(cached)};
+            }
+            if (auto negIt = failedUntil_.find(key); negIt != failedUntil_.end()) {
+                return AsyncLookup<Result>{AsyncLookupStatus::FailedCooldown, std::nullopt};
+            }
+            if (stopped_) {
+                return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
+            }
+            if (cv_.wait_until(lk, deadline) == std::cv_status::timeout) {
+                if (auto cached = cache_.get(key)) {
+                    return AsyncLookup<Result>{AsyncLookupStatus::Ready, std::move(cached)};
+                }
+                if (failedUntil_.find(key) != failedUntil_.end()) {
+                    return AsyncLookup<Result>{AsyncLookupStatus::FailedCooldown, std::nullopt};
+                }
+                return AsyncLookup<Result>{AsyncLookupStatus::Pending, std::nullopt};
+            }
+        }
+    }
+
+    /// 桌面宿主 stop 之后，同进程预览仍需重新拉起后台线程。
+    void ensureRunning() {
+        std::lock_guard lk(mu_);
+        stopped_ = false;
+        ensureWorkerStartedLocked();
+    }
+
     /// 仅非阻塞读取缓存，不触发后台任务。
     std::optional<Result> peek(const Key& key) {
         std::lock_guard lk(mu_);
@@ -406,6 +442,7 @@ private:
                 }
             }
 
+            cv_.notify_all();
             if (notifyCb) {
                 try {
                     notifyCb(key);
@@ -501,6 +538,7 @@ public:
         entries_[folder] = Entry{std::move(files), nowMs + ttlMs_};
     }
 
+    void erase(const std::wstring& folder) { entries_.erase(folder); }
     void clear() noexcept { entries_.clear(); }
     std::size_t size() const noexcept { return entries_.size(); }
 

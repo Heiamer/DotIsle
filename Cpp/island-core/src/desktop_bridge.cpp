@@ -1556,7 +1556,8 @@ struct PhotoAsyncService {
                 files = std::move(*cached);
             }
         }
-        if (files.empty()) {
+        auto scanFolder = [&]() {
+            files.clear();
             std::error_code ec;
             for (std::filesystem::directory_iterator it(Path(key.folder), ec), end;
                  !ec && it != end && files.size() < 512;
@@ -1566,11 +1567,30 @@ struct PhotoAsyncService {
                     files.push_back(it->path().wstring());
                 }
             }
+        };
+        if (files.empty()) {
+            scanFolder();
             if (files.empty()) return std::nullopt;
             std::lock_guard lk(catalogMu);
             catalog.put(key.folder, files, nowMs);
         }
-        const std::wstring& filePath = files[key.minuteBucket % files.size()];
+        std::wstring filePath = files[key.minuteBucket % files.size()];
+        {
+            std::error_code existsEc;
+            if (!std::filesystem::exists(filePath, existsEc) || existsEc) {
+                {
+                    std::lock_guard lk(catalogMu);
+                    catalog.erase(key.folder);
+                }
+                scanFolder();
+                if (files.empty()) return std::nullopt;
+                {
+                    std::lock_guard lk(catalogMu);
+                    catalog.put(key.folder, files, GetTickCount64());
+                }
+                filePath = files[key.minuteBucket % files.size()];
+            }
+        }
         ComPtr<IWICImagingFactory> factory;
         ComPtr<IWICBitmapDecoder> decoder;
         ComPtr<IWICBitmapFrameDecode> frame;
@@ -1612,6 +1632,12 @@ struct PhotoAsyncService {
         }
         out.drawWidth = dw;
         out.drawHeight = dh;
+        out.sourcePath = filePath;
+        std::error_code metaEc;
+        out.sourceSize = static_cast<std::uint64_t>(std::filesystem::file_size(filePath, metaEc));
+        if (metaEc) out.sourceSize = 0;
+        const auto mtime = std::filesystem::last_write_time(filePath, metaEc);
+        out.sourceMtime = metaEc ? 0 : static_cast<std::uint64_t>(mtime.time_since_epoch().count());
         return out.valid() ? std::optional<island::async_cache::DecodedPhotoFrame>(std::move(out)) : std::nullopt;
     }
 
@@ -1637,8 +1663,20 @@ PhotoAsyncService& photoAsyncService() {
 
 } // namespace
 
+bool photoSourceStillCurrent(const island::async_cache::DecodedPhotoFrame& photo) {
+    if (photo.sourcePath.empty()) return false;
+    std::error_code ec;
+    if (!std::filesystem::exists(photo.sourcePath, ec) || ec) return false;
+    const auto size = static_cast<std::uint64_t>(std::filesystem::file_size(photo.sourcePath, ec));
+    if (ec || size != photo.sourceSize) return false;
+    const auto mtime = std::filesystem::last_write_time(photo.sourcePath, ec);
+    if (ec) return false;
+    return static_cast<std::uint64_t>(mtime.time_since_epoch().count()) == photo.sourceMtime;
+}
+
 bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
     if (!rt || folder.empty() || w <= 0.f || h <= 0.f) return false;
+    photoAsyncService().loader.ensureRunning();
     const uint64_t nowMs = GetTickCount64();
     island::async_cache::PhotoRequestKey key{
         folder,
@@ -1646,8 +1684,20 @@ bool paintPhoto(ID2D1RenderTarget* rt,const Text& folder,float w,float h) {
         static_cast<uint32_t>(std::max(1L, std::lround(h))),
         nowMs / 60000ULL,
     };
-    // 严格非阻塞查询：未命中时在后台线程异步扫描目录与解码，就绪后自动唤醒重绘
     auto lookup = photoAsyncService().loader.tryGetOrEnqueue(key, nowMs);
+    if (lookup.status == island::async_cache::AsyncLookupStatus::Ready && lookup.value.has_value() &&
+        lookup.value->valid() && !photoSourceStillCurrent(*lookup.value)) {
+        photoAsyncService().loader.invalidate(key);
+        {
+            std::lock_guard lk(photoAsyncService().catalogMu);
+            photoAsyncService().catalog.erase(folder);
+        }
+        lookup = photoAsyncService().loader.tryGetOrEnqueue(key, GetTickCount64());
+    }
+    // 一次性预览和实况首帧都等到解码完成，避免已配置相册被画成“相册待配置”。
+    if (lookup.status == island::async_cache::AsyncLookupStatus::Pending) {
+        lookup = photoAsyncService().loader.waitFor(key, 800);
+    }
     if (lookup.status != island::async_cache::AsyncLookupStatus::Ready || !lookup.value.has_value() || !lookup.value->valid()) {
         return false;
     }
