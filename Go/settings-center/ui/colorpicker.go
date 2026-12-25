@@ -98,6 +98,7 @@ func (a *App) openPicker(key, title string, current, def uint32) {
 		key: key, title: title, original: current, fallback: def,
 		hsv: hsvFromRgb(current), hex: hex, hexSig: ui.NewSignal(hex),
 	}
+	a.Refresh()
 }
 
 func (a *App) anchorPicker(e *ui.Element, key string) {

@@ -177,7 +177,7 @@ func (a *App) settingsPanelView(w, h float32) {
 				bodyBottom = h - extensionFooterHeight
 			}
 			// TODO(mygo 1.0): .Width(bodyW + 14) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.ScrollView().Key("settings-body-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(x-3), s.Top(top), s.Width(bodyW+14), s.Height(max(0, bodyBottom-top))).Scrollbars(false).TrackScroll(&state.scroll).
+			ui.ScrollView().Key("settings-body-"+strconv.Itoa(int(section.tab))).Style(s.Position(s.Absolute), s.Left(x-3), s.Top(top), s.Width(bodyW+14), s.Height(max(0, bodyBottom-top))).Scrollbars(false).TrackScroll(ensureScroll(&state.scroll)).
 				Label("设置选项").Children(func() {
 				// TODO(mygo 1.0): .Width(bodyW + 9) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				// TODO(mygo 1.0): .Height(state.bodyHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
@@ -244,7 +244,7 @@ func (a *App) settingsSidebar20(t *tokens60, ox, oy, w, h float32, active int) {
 	query := strings.TrimSpace(state.query)
 	top := oy + 96
 	ui.ScrollView().Key("settings-navigation").Style(s.Position(s.Absolute), s.Left(ox+12), s.Top(top), s.Width(w-24), s.Height(max(60, oy+h-top-14))).
-		Scrollbars(false).TrackScroll(&state.navScroll).Label("设置分类").Children(func() {
+		Scrollbars(false).TrackScroll(ensureScroll(&state.navScroll)).Label("设置分类").Children(func() {
 		if query == "" {
 			ui.Box().Style(s.Width(w-24), s.Height(float32(len(settingsCategories))*sidebarPitch60)).Children(func() {
 				for i, category := range settingsCategories {

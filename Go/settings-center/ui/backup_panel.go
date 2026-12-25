@@ -460,6 +460,7 @@ func (a *App) importBackupFromPath(srcPath string) {
 
 func (a *App) confirmFactoryReset() {
 	a.backup.confirmResetOpen = false
+	a.Refresh()
 	a.runBackupIPC("factoryResetConfig", map[string]any{"confirmed": true}, func(reply map[string]any, err error) {
 		if err != nil || reply["success"] != true {
 			msg := stateString(reply, "恢复出厂设置失败，原配置完整保留", "message")

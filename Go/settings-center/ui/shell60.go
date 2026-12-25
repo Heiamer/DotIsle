@@ -583,7 +583,7 @@ func (a *App) content60(t *tokens60, w, h float32) {
 		scrollH = max(float32(120), clipHeight-extensionFooterHeight)
 	}
 	body.Children(func() {
-		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(bodyW), style.Height(scrollH)).TrackScroll(&a.Scroll[base])
+		scroller := ui.ScrollView().Scrollbars(true).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(bodyW), style.Height(scrollH)).TrackScroll(ensureScroll(&a.Scroll[base]))
 		scroller.Children(func() {
 			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]))
 			page.Children(func() {

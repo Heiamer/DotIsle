@@ -187,7 +187,7 @@ type App struct {
 }
 
 // scrollY is the current page's scroll offset (gallery culling).
-func (a *App) scrollY() float32 { return a.Scroll[a.centerPage()].Y() }
+func (a *App) scrollY() float32 { return ensureScroll(&a.Scroll[a.centerPage()]).Y() }
 
 // traceEvent appends one debug line when DOTISLE_TRACE_UI is set.
 func traceEvent(format string, args ...any) {
@@ -592,10 +592,10 @@ func (a *App) openSettings(tab uint8) {
 		a.settingsPanel = settingsPanelState{returnPage: a.Page}
 	}
 	if a.Page != PageSettings || a.SettingsTab != tab {
-		a.settingsPanel.scroll, a.settingsPanel.bodyHeight = ui.ScrollState{}, 0
+		a.settingsPanel.scroll, a.settingsPanel.bodyHeight = *ui.NewScrollState(), 0
 	}
 	if a.settingsPanel.query != "" {
-		a.settingsPanel.query, a.settingsPanel.navScroll = "", ui.ScrollState{}
+		a.settingsPanel.query, a.settingsPanel.navScroll = "", *ui.NewScrollState()
 	}
 	a.Page, a.SettingsTab = PageSettings, tab
 	if tab >= TabIslandFirst && tab <= TabIslandLast {
@@ -978,7 +978,7 @@ func (a *App) content(w, h float32) {
 			a.overviewPage(4, 9, bodyW-8)
 			return
 		}
-		scroller := ui.ScrollView().Scrollbars(false).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&a.Scroll[base])
+		scroller := ui.ScrollView().Scrollbars(false).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(ensureScroll(&a.Scroll[base]))
 		scroller.Children(func() {
 			page := ui.Box().Style(style.Width(style.Fill), style.Height(a.contentH[base]))
 			page.Children(func() {
