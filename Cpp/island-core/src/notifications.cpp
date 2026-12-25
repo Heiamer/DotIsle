@@ -377,14 +377,14 @@ static ULONGLONG fileWriteStamp(const std::wstring& path) {
 // 便携版免 MSIX 降级通道：动态加载系统内置 winsqlite3.dll，只读增量监听 wpndatabase.db 中的真实 Toast 通知
 bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULONGLONG now,
                                                       std::deque<Activity>& queue, std::deque<im::ImRawEvent>& imSignals) {
-    auto* listener = this;
+    auto* self = this;
     const bool woken = wnfDirty.exchange(false, std::memory_order_acq_rel);
-    if (!woken && listener->wpnLastPoll && now - listener->wpnLastPoll < 1500) return listener->wpnActive;
-    listener->wpnLastPoll = now;
+    if (!woken && self->wpnLastPoll && now - self->wpnLastPoll < 1500) return self->wpnActive;
+    self->wpnLastPoll = now;
 
-    if (!listener->sqliteMod) {
-        listener->sqliteMod = LoadLibraryW(L"winsqlite3.dll");
-        if (!listener->sqliteMod) return false;
+    if (!self->sqliteMod) {
+        self->sqliteMod = LoadLibraryW(L"winsqlite3.dll");
+        if (!self->sqliteMod) return false;
     }
     using fn_open_v2 = int (__cdecl*)(const char*, void**, int, const char*);
     using fn_close = int (__cdecl*)(void*);
@@ -396,15 +396,15 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
     using fn_col_bytes = int (__cdecl*)(void*, int);
     using fn_bind_int64 = int (__cdecl*)(void*, int, int64_t);
 
-    auto pOpen = reinterpret_cast<fn_open_v2>(GetProcAddress(listener->sqliteMod, "sqlite3_open_v2"));
-    auto pClose = reinterpret_cast<fn_close>(GetProcAddress(listener->sqliteMod, "sqlite3_close"));
-    auto pPrep = reinterpret_cast<fn_prepare_v2>(GetProcAddress(listener->sqliteMod, "sqlite3_prepare_v2"));
-    auto pStep = reinterpret_cast<fn_step>(GetProcAddress(listener->sqliteMod, "sqlite3_step"));
-    auto pFin = reinterpret_cast<fn_finalize>(GetProcAddress(listener->sqliteMod, "sqlite3_finalize"));
-    auto pInt64 = reinterpret_cast<fn_col_int64>(GetProcAddress(listener->sqliteMod, "sqlite3_column_int64"));
-    auto pText = reinterpret_cast<fn_col_text>(GetProcAddress(listener->sqliteMod, "sqlite3_column_text"));
-    auto pBytes = reinterpret_cast<fn_col_bytes>(GetProcAddress(listener->sqliteMod, "sqlite3_column_bytes"));
-    auto pBind64 = reinterpret_cast<fn_bind_int64>(GetProcAddress(listener->sqliteMod, "sqlite3_bind_int64"));
+    auto pOpen = reinterpret_cast<fn_open_v2>(GetProcAddress(self->sqliteMod, "sqlite3_open_v2"));
+    auto pClose = reinterpret_cast<fn_close>(GetProcAddress(self->sqliteMod, "sqlite3_close"));
+    auto pPrep = reinterpret_cast<fn_prepare_v2>(GetProcAddress(self->sqliteMod, "sqlite3_prepare_v2"));
+    auto pStep = reinterpret_cast<fn_step>(GetProcAddress(self->sqliteMod, "sqlite3_step"));
+    auto pFin = reinterpret_cast<fn_finalize>(GetProcAddress(self->sqliteMod, "sqlite3_finalize"));
+    auto pInt64 = reinterpret_cast<fn_col_int64>(GetProcAddress(self->sqliteMod, "sqlite3_column_int64"));
+    auto pText = reinterpret_cast<fn_col_text>(GetProcAddress(self->sqliteMod, "sqlite3_column_text"));
+    auto pBytes = reinterpret_cast<fn_col_bytes>(GetProcAddress(self->sqliteMod, "sqlite3_column_bytes"));
+    auto pBind64 = reinterpret_cast<fn_bind_int64>(GetProcAddress(self->sqliteMod, "sqlite3_bind_int64"));
     if (!pOpen || !pClose || !pPrep || !pStep || !pFin || !pInt64 || !pText || !pBytes || !pBind64) return false;
 
     wchar_t localApp[MAX_PATH]{};
@@ -413,15 +413,15 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
     std::wstring dbSrc = std::wstring(localApp) + L"\\Microsoft\\Windows\\Notifications\\wpndatabase.db";
     ULONGLONG stamp = fileWriteStamp(dbSrc) ^ (fileWriteStamp(dbSrc + L"-wal") << 1);
     if (stamp == 0) return false;
-    if (listener->wpnSeeded && stamp == listener->wpnLastWrite) {
-        listener->wpnActive = true;
+    if (self->wpnSeeded && stamp == self->wpnLastWrite) {
+        self->wpnActive = true;
         return true;
     }
 
     wchar_t tempDir[MAX_PATH]{};
     if (!GetTempPathW(MAX_PATH, tempDir)) return false;
     std::wstring tmpDb = std::wstring(tempDir) + L"dotisle_wpn_ro.db";
-    if (!CopyFileW(dbSrc.c_str(), tmpDb.c_str(), FALSE)) return listener->wpnActive;
+    if (!CopyFileW(dbSrc.c_str(), tmpDb.c_str(), FALSE)) return self->wpnActive;
     CopyFileW((dbSrc + L"-wal").c_str(), (tmpDb + L"-wal").c_str(), FALSE);
     CopyFileW((dbSrc + L"-shm").c_str(), (tmpDb + L"-shm").c_str(), FALSE);
 
@@ -435,13 +435,13 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
     constexpr int kReadOnly = 0x00000001;
     std::string tmpUtf8 = wideToUtf8Local(tmpDb);
     if (pOpen(tmpUtf8.c_str(), &db, kReadOnly, nullptr) != 0 || !db) {
-        return listener->wpnActive;
+        return self->wpnActive;
     }
 
-    listener->wpnLastWrite = stamp;
-    listener->wpnActive = true;
+    self->wpnLastWrite = stamp;
+    self->wpnActive = true;
 
-    if (!listener->wpnSeeded) {
+    if (!self->wpnSeeded) {
         void* stmt = nullptr;
         ScopeGuard finStmt([&]() {
             if (stmt) {
@@ -451,10 +451,10 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
         });
         if (pPrep(db, "SELECT IFNULL(MAX(ArrivalTime), 0) FROM Notification", -1, &stmt, nullptr) == 0 && stmt) {
             if (pStep(stmt) == 100) {
-                listener->wpnLastArrival = pInt64(stmt, 0);
+                self->wpnLastArrival = pInt64(stmt, 0);
             }
         }
-        listener->wpnSeeded = true;
+        self->wpnSeeded = true;
         return true;
     }
 
@@ -470,27 +470,27 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
         "FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId "
         "WHERE n.ArrivalTime > ?1 ORDER BY n.ArrivalTime ASC LIMIT 16";
     if (pPrep(db, sql, -1, &stmt, nullptr) == 0 && stmt) {
-        pBind64(stmt, 1, listener->wpnLastArrival);
+        pBind64(stmt, 1, self->wpnLastArrival);
         while (pStep(stmt) == 100) {
             int64_t arrival = pInt64(stmt, 0);
-            if (arrival > listener->wpnLastArrival) listener->wpnLastArrival = arrival;
+            if (arrival > self->wpnLastArrival) self->wpnLastArrival = arrival;
             const char* pidRaw = reinterpret_cast<const char*>(pText(stmt, 1));
             int pidLen = pBytes(stmt, 1);
             const char* payRaw = reinterpret_cast<const char*>(pText(stmt, 2));
             int payLen = pBytes(stmt, 2);
             if (!pidRaw || !payRaw || pidLen <= 0 || payLen <= 0) continue;
 
-            std::wstring source = sanitizeToastText(utf8ToWideLocal(pidRaw, pidLen), 300);
-            if (source.empty()) continue;
+            std::wstring toastSource = sanitizeToastText(utf8ToWideLocal(pidRaw, pidLen), 300);
+            if (toastSource.empty()) continue;
             std::wstring payload = utf8ToWideLocal(payRaw, payLen);
             auto texts = extractToastTextNodes(payload, 160);
             if (texts.empty()) continue;
 
-            auto imPlat = im::identifyPlatform(source, texts[0]);
+            auto imPlat = im::identifyPlatform(toastSource, texts[0]);
             std::wstring label = (imPlat != im::ImPlatform::Unknown)
                 ? std::wstring(im::platformDisplayName(imPlat))
-                : source;
-            if (label.empty() || !Notifications::allows(config, source, label)) continue;
+                : toastSource;
+            if (label.empty() || !Notifications::allows(config, toastSource, label)) continue;
 
             Text toastTitle = texts[0];
             Text toastBody;
@@ -512,7 +512,7 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
             if (otp.empty() && imPlat != im::ImPlatform::Unknown && imPlatformEnabledInConfig(config, imPlat) && imSignals.size() < 32) {
                 im::ImRawEvent ev;
                 ev.platform = imPlat;
-                ev.appId = source;
+                ev.appId = toastSource;
                 ev.appName = label;
                 ev.toastTitle = toastTitle;
                 ev.toastBody = toastBody;
@@ -521,7 +521,7 @@ bool Notifications::Listener::pollWpnDatabaseFallback(const Object& config, ULON
             } else if (queue.size() < 8) {
                 Activity card;
                 card.card = Card::notice;
-                card.id = source;
+                card.id = toastSource;
                 card.title = label;
                 card.detail = sanitizeToastText(summary, 160);
                 card.value = otp;
