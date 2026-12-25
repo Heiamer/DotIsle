@@ -1,4 +1,5 @@
 #pragma once
+#include "calendar_winhttp_guard.h"
 #include <winrt/Windows.Data.Json.h>
 #include <atomic>
 #include <condition_variable>
@@ -110,6 +111,7 @@ private:
     std::atomic<uint64_t> stateRev{1};
     int64_t lastPollSec = 0;
     Array cachedCatalog{nullptr};
+    calendar::CancelGroup cancelGroup;
     std::jthread worker;
 
     static Object readingToJson(const Reading& r);

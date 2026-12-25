@@ -3,6 +3,7 @@
 #include "desktop_render_cache.h"
 #include "multimonitor_runtime_core.h"
 #include "quota_logos.h"
+#include "session_lifecycle.h"
 #include "store.h"
 #include <d2d1_1.h>
 #include <dwrite_3.h>
@@ -62,6 +63,8 @@ constexpr uint32_t kPinkDark = 0xff375fu;
 constexpr uint32_t kYellow = 0xffd60au;
 
 std::atomic<bool> g_stop{false};
+island::session_lifecycle::ModalMenuLifecycle g_widgetMenuLifecycle;
+std::atomic<HWND> g_activeMenuHwnd{nullptr};
 std::mutex g_snapMutex;
 std::string g_lastSnapshot;
 std::atomic<uint64_t> g_snapVersion{0};
@@ -3640,6 +3643,18 @@ void runWidgetAction(WidgetWindow& widget,int choice) {
 }
 
 void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
+    if (g_stop.load(std::memory_order_acquire)) return;
+    g_activeMenuHwnd.store(widget.hwnd, std::memory_order_release);
+    if (!g_widgetMenuLifecycle.beginMenu()) {
+        g_activeMenuHwnd.store(nullptr, std::memory_order_release);
+        return;
+    }
+    struct MenuScope {
+        ~MenuScope() noexcept {
+            g_activeMenuHwnd.store(nullptr, std::memory_order_release);
+            g_widgetMenuLifecycle.endMenu();
+        }
+    } menuScope;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     struct Guard { HMENU handle; ~Guard(){DestroyMenu(handle);} } guard{menu};
@@ -3710,8 +3725,9 @@ void showWidgetMenu(WidgetWindow& widget,POINT cursor) {
     separator();
     add(37,L"管理小组件");
     add(38,L"删除小组件");
+    if (g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     UINT choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,cursor.x,cursor.y,widget.hwnd,nullptr);
-    if (!choice) return;
+    if (!choice || g_stop.load(std::memory_order_acquire) || g_widgetMenuLifecycle.isShutdownRequested()) return;
     if (choice==43) return arrangeWidgets(widget);
     if (choice==40) return editBesideWidget(widget,primary,cursor);
     if (choice==41) return editBesideWidget(widget,{L"scale",L"缩放比例（%）",75,200,int(std::lround(widget.scale*100))},cursor);
@@ -3873,6 +3889,10 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             std::fflush(stdout);
             g_stop.store(true, std::memory_order_release);
+            g_widgetMenuLifecycle.requestShutdown([hwnd] {
+                EndMenu();
+                SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            });
             {
                 std::lock_guard wlk(g_wakeMutex);
                 if (g_wakeEvent) SetEvent(g_wakeEvent);
@@ -4295,12 +4315,19 @@ __declspec(dllexport) int32_t dotisle_desktop_push(const uint8_t* data, size_t l
 
 __declspec(dllexport) void dotisle_desktop_stop() {
     g_stop.store(true, std::memory_order_release);
+    g_widgetMenuLifecycle.requestShutdown([] {
+        if (HWND menuHwnd = g_activeMenuHwnd.load(std::memory_order_acquire)) {
+            PostMessageW(menuHwnd, WM_CANCELMODE, 0, 0);
+        }
+    });
     std::lock_guard wlk(g_wakeMutex);
     if (g_wakeEvent) SetEvent(g_wakeEvent);
 }
 
 __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_t /*len*/) {
     try {
+        g_widgetMenuLifecycle.reset();
+        g_activeMenuHwnd.store(nullptr, std::memory_order_release);
         // CoScopeGuard 必须最先构造，确保所有 COM / WinRT 对象都在 CoUninitialize() 之前析构！
         CoScopeGuard coGuard(COINIT_APARTMENTTHREADED);
         if (!coGuard.ok()) return -1;

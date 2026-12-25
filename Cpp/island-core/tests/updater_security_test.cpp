@@ -324,6 +324,70 @@ void runWinHttpRedirectIntegrationTests() {
     }
 
     CHECK(disallowedServer.requestCount() == 0, "final check: disallowed host received 0 requests across all tests");
+
+    // 9. 协作取消测试：服务端挂起不响应时，CancelGroup::cancel() 必须在 <1.5s 内中止 WinHTTP 请求
+    {
+        std::atomic<bool> releaseHang{false};
+        SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        CHECK(listenSock != INVALID_SOCKET, "hang test listen socket created");
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        int bound = bind(listenSock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        CHECK(bound == 0, "hang test bind succeeded");
+        sockaddr_in boundAddr{};
+        int boundLen = sizeof(boundAddr);
+        getsockname(listenSock, reinterpret_cast<sockaddr*>(&boundAddr), &boundLen);
+        const uint16_t hangPort = ntohs(boundAddr.sin_port);
+        CHECK(listen(listenSock, 4) == 0, "hang test listen succeeded");
+
+        std::thread hangServer([&]() {
+            SOCKET client = accept(listenSock, nullptr, nullptr);
+            if (client != INVALID_SOCKET) {
+                char buf[1024];
+                (void)recv(client, buf, sizeof(buf), 0);
+                while (!releaseHang.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                closesocket(client);
+            }
+            closesocket(listenSock);
+        });
+
+        island::calendar::CancelGroup cancelGroup;
+        std::string body;
+        std::wstring err;
+        bool ok = true;
+        const std::wstring hangUrl = L"http://127.0.0.1:" + std::to_wstring(hangPort) + L"/hang";
+
+        std::thread reqThread([&]() {
+            ok = island::updaterHttpGetBytes(hangUrl, body, 65536, err, nullptr, {}, nullptr, nullptr, true,
+                                             &cancelGroup);
+        });
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        const auto cancelAt = std::chrono::steady_clock::now();
+        cancelGroup.cancel();
+        reqThread.join();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - cancelAt).count();
+
+        releaseHang.store(true, std::memory_order_release);
+        hangServer.join();
+
+        CHECK(!ok, "hung WinHTTP request aborted by CancelGroup");
+        CHECK(elapsedMs < 1500, "hung WinHTTP request aborted promptly (<1500ms)");
+        CHECK(err.find(L"取消") != std::wstring::npos, "cancelled error message reports cancellation");
+
+        // 10. 预先已取消的 CancelGroup 立即返回失败而不发起网络请求
+        std::string preBody;
+        std::wstring preErr;
+        const bool preOk = island::updaterHttpGetBytes(base + L"/releases/latest", preBody, 65536, preErr, nullptr, {},
+                                                       nullptr, nullptr, true, &cancelGroup);
+        CHECK(!preOk, "pre-cancelled CancelGroup immediately rejects request");
+        CHECK(preErr.find(L"取消") != std::wstring::npos, "pre-cancelled error reports cancellation");
+    }
 }
 #endif
 

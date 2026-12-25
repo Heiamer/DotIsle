@@ -1,4 +1,5 @@
 #pragma once
+#include "calendar_winhttp_guard.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -247,6 +248,7 @@ private:
     int64_t lastPollSec_ = 0;
     DnsResolverFn customDns_;
     HttpRequestFn customHttp_;
+    CancelGroup cancelGroup_;
     std::jthread worker_;
 
     void executeJob(const Job& job, int64_t nowSec);

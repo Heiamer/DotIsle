@@ -301,15 +301,182 @@ func SameDataDir(a, b string) bool {
 	return clean(a) == clean(b)
 }
 
+// PumpControl coordinates adaptive background polling for the native state pump
+// and wakes it immediately when window visibility or WebSocket subscriber state
+// changes.
+type PumpControl struct {
+	mu             sync.Mutex
+	windowVisible  bool
+	hasSubscribers bool
+	closed         bool
+	closedCh       chan struct{}
+	wakeEvent      windows.Handle
+	wg             sync.WaitGroup
+}
+
+// NewPumpControl creates a PumpControl initialized with the control center's
+// initial window visibility.
+func NewPumpControl(windowVisible bool) *PumpControl {
+	ev, _ := windows.CreateEvent(nil, 0, 0, nil)
+	return &PumpControl{
+		windowVisible: windowVisible,
+		closedCh:      make(chan struct{}),
+		wakeEvent:     ev,
+	}
+}
+
+// Context returns the current visibility and subscriber flags. A nil receiver
+// defaults to foreground visibility for backward compatibility with Run().
+func (c *PumpControl) Context() PumpContext {
+	if c == nil {
+		return PumpContext{WindowVisible: true}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return PumpContext{
+		WindowVisible:  c.windowVisible,
+		HasSubscribers: c.hasSubscribers,
+	}
+}
+
+// SetWindowVisible updates whether the control center window is visible and
+// wakes the pump immediately on transition.
+func (c *PumpControl) SetWindowVisible(visible bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	changed := c.windowVisible != visible
+	c.windowVisible = visible
+	ev := c.wakeEvent
+	closed := c.closed
+	c.mu.Unlock()
+	if changed && !closed && ev != 0 {
+		_ = windows.SetEvent(ev)
+	}
+}
+
+// SetHasSubscribers updates whether any local API WebSocket subscriber is
+// connected and wakes the pump immediately on transition.
+func (c *PumpControl) SetHasSubscribers(has bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	changed := c.hasSubscribers != has
+	c.hasSubscribers = has
+	ev := c.wakeEvent
+	closed := c.closed
+	c.mu.Unlock()
+	if changed && !closed && ev != 0 {
+		_ = windows.SetEvent(ev)
+	}
+}
+
+// Wake nudges the state pump immediately without changing its mode flags.
+func (c *PumpControl) Wake() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	ev := c.wakeEvent
+	closed := c.closed
+	c.mu.Unlock()
+	if !closed && ev != 0 {
+		_ = windows.SetEvent(ev)
+	}
+}
+
+// Close signals the state pump worker to exit, waits for it to stop waiting on
+// wakeEvent, and then releases the internal Win32 wake event handle.
+func (c *PumpControl) Close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	if c.closedCh != nil {
+		close(c.closedCh)
+	}
+	ev := c.wakeEvent
+	c.mu.Unlock()
+	if ev != 0 {
+		_ = windows.SetEvent(ev)
+	}
+	c.wg.Wait()
+	c.mu.Lock()
+	ev = c.wakeEvent
+	c.wakeEvent = 0
+	c.mu.Unlock()
+	if ev != 0 {
+		_ = windows.CloseHandle(ev)
+	}
+}
+
+func (c *PumpControl) isClosed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *PumpControl) done() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	return c.closedCh
+}
+
+func (c *PumpControl) wakeHandle() windows.Handle {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return 0
+	}
+	return c.wakeEvent
+}
+
+func sendState(out chan<- *State, ctrl *PumpControl, s *State) bool {
+	select {
+	case out <- s:
+		return true
+	case <-ctrl.done():
+		return false
+	}
+}
+
 // Run connects to the island, keeps a fresh state flowing and reports packets on a
 // channel until the owning island exits. Commands use Request separately from the state pump.
 func Run(data string) <-chan *State {
+	return RunWithControl(data, nil)
+}
+
+// RunWithControl runs the island state pump with adaptive background pacing
+// controlled by ctrl.
+func RunWithControl(data string, ctrl *PumpControl) <-chan *State {
 	out := make(chan *State, 1)
-	go worker(data, out)
+	if ctrl != nil {
+		ctrl.wg.Add(1)
+	}
+	go func() {
+		if ctrl != nil {
+			defer ctrl.wg.Done()
+		}
+		worker(data, ctrl, out)
+	}()
 	return out
 }
 
-func worker(data string, out chan<- *State) {
+func worker(data string, ctrl *PumpControl, out chan<- *State) {
 	defer close(out)
 	PumpTrace("worker start data=%s", data)
 	// Connect immediately. A missing island is started once, exactly like remote.rs.
@@ -319,6 +486,9 @@ func worker(data string, out chan<- *State) {
 		if islandRunning() {
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
+				if ctrl.isClosed() {
+					return
+				}
 				if initial, err = request("state", nil); err == nil {
 					break
 				}
@@ -332,48 +502,113 @@ func worker(data string, out chan<- *State) {
 	if wake != 0 {
 		defer windows.CloseHandle(wake)
 	}
+	var ownerProc windows.Handle
+	var ownerProcPID uint32
+	defer func() {
+		if ownerProc != 0 {
+			_ = windows.CloseHandle(ownerProc)
+		}
+	}()
+	syncOwnerHandle := func(targetPID uint32) {
+		if targetPID == ownerProcPID {
+			return
+		}
+		if ownerProc != 0 {
+			_ = windows.CloseHandle(ownerProc)
+			ownerProc = 0
+			ownerProcPID = 0
+		}
+		if targetPID != 0 {
+			if h, openErr := windows.OpenProcess(windows.SYNCHRONIZE, false, targetPID); openErr == nil {
+				ownerProc = h
+				ownerProcPID = targetPID
+			}
+		}
+	}
+
 	pid := decode(initial).ProcessID
+	syncOwnerHandle(pid)
 	var previous map[string]any
 	lastError := ""
 	for {
+		if ctrl.isClosed() {
+			return
+		}
 		state, err := request("state", nil)
+		if ctrl.isClosed() {
+			return
+		}
+		ctx := ctrl.Context()
 		delay := 600 * time.Millisecond
+		if !ctx.WindowVisible && !ctx.HasSubscribers {
+			delay = 2 * time.Second
+		}
 		if err != nil {
 			PumpTrace("state err=%v", err)
 			if lastError != err.Error() {
-				out <- &State{Err: err.Error()}
+				if !sendState(out, ctrl, &State{Err: err.Error()}) {
+					return
+				}
 			}
 			lastError = err.Error()
 		} else {
 			s := decode(state)
 			if pid != 0 && s.ProcessID != pid {
-				out <- &State{Exited: true}
+				sendState(out, ctrl, &State{Exited: true})
 				return
 			}
 			pid = s.ProcessID
+			syncOwnerHandle(pid)
 			if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
 				PumpTrace("island data %q does not match center %q; stopping", dir, data)
-				out <- &State{Err: "控制中心与当前点屿实例不匹配。", Exited: true}
+				sendState(out, ctrl, &State{Err: "控制中心与当前点屿实例不匹配。", Exited: true})
 				return
 			}
 			mm, _ := state["moduleManagement"].(map[string]any)
 			PumpTrace("state ok pid=%d phase=%v", pid, mm["phase"])
-			delay = pollInterval(state)
+			delay = PollIntervalForContext(state, ctx)
 			if lastError != "" || !sameSnapshot(previous, state) {
-				out <- s
+				if !sendState(out, ctrl, s) {
+					return
+				}
 			}
 			previous, lastError = state, ""
 		}
-		// Lyric frames and commands wake immediately. Idle snapshots need no
-		// 90ms polling; playback keeps the original bound.
+		// Lyric frames, commands, mode transitions, and owner process exit wake
+		// immediately via WaitForMultipleObjects without per-tick OpenProcess.
+		handles := make([]windows.Handle, 0, 3)
+		ownerIdx := -1
+		if ownerProc != 0 {
+			ownerIdx = len(handles)
+			handles = append(handles, ownerProc)
+		}
 		if wake != 0 {
-			windows.WaitForSingleObject(wake, uint32(delay/time.Millisecond))
+			handles = append(handles, wake)
+		}
+		if ctrlWake := ctrl.wakeHandle(); ctrlWake != 0 {
+			handles = append(handles, ctrlWake)
+		} else if ctrl.isClosed() {
+			return
+		}
+		if len(handles) > 0 {
+			status, waitErr := windows.WaitForMultipleObjects(handles, false, uint32(delay/time.Millisecond))
+			if ctrl.isClosed() {
+				return
+			}
+			if ownerIdx >= 0 && waitErr == nil && status == uint32(windows.WAIT_OBJECT_0)+uint32(ownerIdx) {
+				PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
+				sendState(out, ctrl, &State{Exited: true})
+				return
+			}
 		} else {
 			time.Sleep(delay)
 		}
-		if pid != 0 && !processAlive(pid) {
+		if ctrl.isClosed() {
+			return
+		}
+		if pid != 0 && ownerProc == 0 && !processAlive(pid) {
 			PumpTrace("island pid %d exited; stopping owned center and desktop host", pid)
-			out <- &State{Exited: true}
+			sendState(out, ctrl, &State{Exited: true})
 			return
 		}
 	}

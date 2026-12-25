@@ -192,6 +192,9 @@ public:
     /// 唤醒后台线程立即执行一次探测（非阻塞）。
     void triggerAsyncPoll();
 
+    /// 返回后台轮询线程实际唤醒迭代次数（供单测验证禁用态零无效唤醒）。
+    uint64_t bgLoopIterationsForTesting() const noexcept { return bgIterations_.load(std::memory_order_acquire); }
+
     /// 启动 Windows 命名管道实时阻塞 Hook 服务（默认 \\.\pipe\DotIsle.AgentHook），支持 Claude / Codex / Gemini / Antigravity 双向问答与审批。
     void startHookServer(std::wstring pipeName, std::function<void()> onChanged);
     /// 停止命名管道 Hook 服务并向所有挂起连接优雅返回 "{}"。
@@ -285,7 +288,8 @@ private:
 
     std::mutex bgMutex_;
     std::condition_variable_any bgCv_;
-    bool bgPollRequested_ = false;
+    uint64_t bgWakeEpoch_ = 0;
+    std::atomic<uint64_t> bgIterations_{0};
     std::jthread bgWorker_;
 
     std::wstring hookPipeName_;
