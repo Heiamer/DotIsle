@@ -1,0 +1,48 @@
+default_language_version:
+  python: python3.12
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+        exclude: ^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/HarmonyOS-Sans-LICENSE\.txt)$
+      - id: trailing-whitespace
+        exclude: ^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/HarmonyOS-Sans-LICENSE\.txt)$
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        exclude: (\.(bat|cmd|ps1|psm1|psd1)$|^(Assets/Fonts/HarmonyOS-Sans-LICENSE\.txt|licenses/HarmonyOS-Sans-LICENSE\.txt)$)
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+        args: [--config=ruff.toml]
+
+  - repo: local
+    hooks:
+      - id: verify-crystal-shader-lock
+        name: Verify locked crystal.hlsl SHA-256
+        entry: python tools/verification_contract.py verify-shader --repo .
+        language: python
+        pass_filenames: false
+        files: ^(Cpp/island-core/shaders/crystal\.hlsl|tools/verification_contract\.(py|json))$
+
+      - id: check-release-workflows
+        name: Validate GitHub Actions workflow security & CTest coverage
+        entry: python tools/check_release_workflows.py --repo-root .
+        language: python
+        additional_dependencies: [pyyaml]
+        pass_filenames: false
+        files: ^(\.github/workflows/.*\.ya?ml|tools/ci-templates/.*\.ya?ml|Cpp/island-core/CMakeLists\.txt|tools/check_release_workflows\.py)$
+
+      - id: gofmt-settings-center
+        name: Check Go formatting (Go/settings-center)
+        entry: python -c "import subprocess, sys; out = subprocess.check_output(['gofmt', '-l', *sys.argv[1:]], text=True).strip(); print(out) if out else None; sys.exit(1 if out else 0)"
+        language: python
+        types: [go]
+        files: ^Go/settings-center/.*\.go$

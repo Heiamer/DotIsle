@@ -1,10 +1,10 @@
 """Real packaged runtime: Go owns the center and drives a desktop renderer."""
 import argparse
+import ctypes
 import json
 import os
-import subprocess
 import shutil
-import time
+import subprocess
 from pathlib import Path
 from e2e_harness import (  # noqa: F401
     Module,
@@ -36,7 +36,8 @@ def run(args):
         trace=app.data/'center-startup.json'
         app.data.mkdir(parents=True, exist_ok=True)
         app.write_settings()
-        state=app.launch(env={'DOTISLE_STARTUP_TRACE':str(trace)});assert state['centerFrontend']=='go'
+        state=app.launch(env={'DOTISLE_STARTUP_TRACE':str(trace)})
+        assert state['centerFrontend']=='go'
         # Overview tiles own their content: the cards must read data and keep their
         # settings without any desktop placement.
         for kind,config in (('weather',{'city':'厦门'}),('storage',{'drive':'C:'}),('worldClock',{'city':'东京'}),('note',{'text':'概览便签'})):
@@ -57,7 +58,8 @@ def run(args):
         points=[(x+round(48*scale),y+round(48*scale)) for x,y in placements]
         for kind,(x,y) in zip(('focus','note','wireless'),placements):
             reply=app.request('widgetAdd',{'kind':kind,'size':'medium','style':'original'})
-            assert reply['success'],reply;ids.append(reply['id'])
+            assert reply['success'],reply
+            ids.append(reply['id'])
             assert app.request('widgetUpdate',{'id':reply['id'],'x':x,'y':y})['success']
         renderer=wait(lambda:host(app),'desktop renderer launched by the Go center')
         center, = (p['pid'] for p in center_children(app))
@@ -85,8 +87,10 @@ def run(args):
         dll.dotisle_desktop_layout.argtypes=[ctypes.c_char_p,ctypes.c_size_t,ctypes.c_void_p,ctypes.c_size_t]
         dll.dotisle_desktop_layout.restype=ctypes.c_ssize_t
         out=ctypes.create_string_buffer(65536)
-        n=dll.dotisle_desktop_layout(b'null',4,out,len(out));assert n>0
-        layout=json.loads(out.raw[:n])['layout'];layout['enabled']=True
+        n=dll.dotisle_desktop_layout(b'null',4,out,len(out))
+        assert n>0
+        layout=json.loads(out.raw[:n])['layout']
+        layout['enabled']=True
         layout['elements']=[{'element':1,'x':100,'y':28,'width':240}]
         assert app.request('update',{'key':'MusicCustomLayout','value':layout})['success']
         stop(app)
@@ -141,5 +145,8 @@ def run(args):
     return report
 
 if __name__=='__main__':
-    ap=argparse.ArgumentParser();ap.add_argument('--runtime',type=Path,required=True);ap.add_argument('--scratch',type=Path,required=True);ap.add_argument('--report',type=Path,required=True)
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--runtime',type=Path,required=True)
+    ap.add_argument('--scratch',type=Path,required=True)
+    ap.add_argument('--report',type=Path,required=True)
     print(json.dumps(run(ap.parse_args()),ensure_ascii=False))

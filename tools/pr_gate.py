@@ -44,6 +44,8 @@ GATE_RULE_SELF_FILES = {
 
 # 受保护的关键治理 / 工作流 / 门禁红线文件：修改时必须在「变更文件与模块」中精确列出完整路径
 PROTECTED_GOVERNANCE_EXACT_FILES = {
+    ".pre-commit-config.yaml",
+    "ruff.toml",
     "tools/pr_gate.py",
     "tools/check_release_workflows.py",
     "tools/verification_contract.py",
