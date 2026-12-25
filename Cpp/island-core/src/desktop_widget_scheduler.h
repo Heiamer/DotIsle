@@ -91,12 +91,14 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         return (size == L"medium") ? TimeGranularity::Minute : TimeGranularity::Second;
     }
 
-    // 分钟级展示组件
+    // 分钟级展示组件（含每分钟轮播的 photoFrame 与按分钟刷新的磁盘容量 storage）
     if (kind == L"worldClock" ||
         kind == L"today" ||
         kind == L"daylight" ||
         kind == L"schedule" ||
-        kind == L"uptime") {
+        kind == L"uptime" ||
+        kind == L"photoFrame" ||
+        kind == L"storage") {
         return TimeGranularity::Minute;
     }
 
@@ -112,11 +114,11 @@ constexpr TimeGranularity classifyWidgetTimeGranularity(
         return TimeGranularity::Day;
     }
 
-    // 其余组件（photoFrame / storage / note / appFolder / launcher / dropzone /
+    // 其余组件（note / appFolder / launcher / dropzone /
     // music / weather / battery / wireless / system / systemPro / cpuTemp / diskSpeed /
     // netSpeed / focus / pomodoro / focusStats / screenTime / activityRings / quickDock /
     // shortcuts / hydration / waterGoal / aiQuota / volumeSlider / clipboard / whiteNoise / plugin）
-    // 均为纯快照/交互事件驱动。
+    // 均为纯快照/交互/剪贴板事件驱动。
     return TimeGranularity::None;
 }
 
