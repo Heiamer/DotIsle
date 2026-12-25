@@ -349,7 +349,9 @@ private:
                 } else {
                     CancelIoEx(stdoutRead, &ov);
                     DWORD dummy = 0;
-                    GetOverlappedResult(stdoutRead, &ov, &dummy, TRUE);
+                    if (GetOverlappedResult(stdoutRead, &ov, &dummy, TRUE) && dummy > 0) {
+                        readBuf.append(std::string_view(chunk, dummy));
+                    }
                     return std::nullopt;
                 }
             } else if (got == 0) {
