@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "render_lifecycle.h"
 #include "wic_decode_guard.h"
 #include "quota_logos.h"
 #include "handles.h"
@@ -49,16 +50,41 @@ struct Renderer::Device {
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDWriteFactory5> write;
     ComPtr<IDWriteFontCollection1> collection;
+    bool warp = false;
 
-    Device() {
-        auto create = [&](D3D_DRIVER_TYPE driver) {
-            return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    explicit Device(bool forceWarp = false) {
+        auto tryDriver = [&](D3D_DRIVER_TYPE driver) -> HRESULT {
+            composition.Reset();
+            gpu.Reset();
+            HRESULT hr = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 nullptr, 0, D3D11_SDK_VERSION, gpu.ReleaseAndGetAddressOf(), nullptr, nullptr);
+            if (FAILED(hr)) return hr;
+            ComPtr<IDXGIDevice> dxgi;
+            hr = gpu.As(&dxgi);
+            if (FAILED(hr)) return hr;
+            hr = DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition));
+            if (FAILED(hr)) return hr;
+            return S_OK;
         };
-        if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE))) check(create(D3D_DRIVER_TYPE_WARP));
-        ComPtr<IDXGIDevice> dxgi;
-        check(gpu.As(&dxgi));
-        check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&composition)));
+        auto cleanupPartial = [&]() noexcept {
+            composition.Reset();
+            gpu.Reset();
+        };
+        const auto init = render_lifecycle::initDeviceWithWarpFallback(
+            forceWarp,
+            [&]() { return static_cast<int32_t>(tryDriver(D3D_DRIVER_TYPE_HARDWARE)); },
+            cleanupPartial,
+            [&]() { return static_cast<int32_t>(tryDriver(D3D_DRIVER_TYPE_WARP)); });
+        warp = init.usingWarp;
+        if (!init.succeeded) {
+            cleanupPartial();
+            check(static_cast<HRESULT>(init.finalHr()));
+        }
+    }
+
+    HRESULT deviceRemovedReason() const noexcept {
+        if (!gpu) return S_OK;
+        return gpu->GetDeviceRemovedReason();
     }
 
     void trim() const noexcept {
@@ -505,38 +531,38 @@ struct Renderer::Resources {
             check(chain->GetBuffer(0, IID_PPV_ARGS(&surface)));
             check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &buffer));
             // 优先使用 Windows.UI.Composition + HostBackdropBrush 实现真正 DWM 硬件实时背后高斯模糊；
-            // 若当前系统不支持或初始化失败，自动无缝回退到经典 IDCompositionDevice。
+            // 若当前系统不支持或初始化失败，严格关闭并释放已绑定的 DesktopWindowTarget 与 Compositor 后再无缝回退到经典 IDCompositionDevice。
             useWucHostBackdrop = false;
             if (!anchor) {
                 try {
                     if (ensureThreadDispatcherQueue()) {
                         namespace wuc = winrt::Windows::UI::Composition;
-                        wuc::Compositor comp;
-                        auto desktopInterop = comp.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
-                        auto compInterop = comp.as<ABI::Windows::UI::Composition::ICompositorInterop>();
+                        wucCompositor = wuc::Compositor();
+                        auto desktopInterop = wucCompositor.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
+                        auto compInterop = wucCompositor.as<ABI::Windows::UI::Composition::ICompositorInterop>();
                         ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget* rawTarget = nullptr;
                         if (SUCCEEDED(desktopInterop->CreateDesktopWindowTarget(window, TRUE, &rawTarget)) && rawTarget) {
                             winrt::attach_abi(wucTarget, rawTarget);
-                            auto root = comp.CreateContainerVisual();
+                            auto root = wucCompositor.CreateContainerVisual();
                             root.Size({static_cast<float>(desc.Width), static_cast<float>(desc.Height)});
 
-                            auto bgVisual = comp.CreateSpriteVisual();
+                            auto bgVisual = wucCompositor.CreateSpriteVisual();
                             bgVisual.Size({static_cast<float>(desc.Width), static_cast<float>(desc.Height)});
-                            bgVisual.Brush(createCouiBackdropBlurBrush(comp));
-                            auto geom = comp.CreateRoundedRectangleGeometry();
+                            bgVisual.Brush(createCouiBackdropBlurBrush(wucCompositor));
+                            auto geom = wucCompositor.CreateRoundedRectangleGeometry();
                             geom.Offset({0.f, 0.f});
                             geom.Size({0.f, 0.f});
                             geom.CornerRadius({0.f, 0.f});
-                            bgVisual.Clip(comp.CreateGeometricClip(geom));
+                            bgVisual.Clip(wucCompositor.CreateGeometricClip(geom));
                             bgVisual.IsVisible(false);
 
                             ABI::Windows::UI::Composition::ICompositionSurface* rawSurf = nullptr;
                             if (SUCCEEDED(compInterop->CreateCompositionSurfaceForSwapChain(chain.Get(), &rawSurf)) && rawSurf) {
                                 wuc::ICompositionSurface compSurf{nullptr};
                                 winrt::attach_abi(compSurf, rawSurf);
-                                auto surfBrush = comp.CreateSurfaceBrush(compSurf);
+                                auto surfBrush = wucCompositor.CreateSurfaceBrush(compSurf);
                                 surfBrush.Stretch(wuc::CompositionStretch::None);
-                                auto fgVisual = comp.CreateSpriteVisual();
+                                auto fgVisual = wucCompositor.CreateSpriteVisual();
                                 fgVisual.Size({static_cast<float>(desc.Width), static_cast<float>(desc.Height)});
                                 fgVisual.Brush(surfBrush);
 
@@ -544,7 +570,6 @@ struct Renderer::Resources {
                                 root.Children().InsertAtTop(fgVisual);
                                 wucTarget.Root(root);
 
-                                wucCompositor = std::move(comp);
                                 wucRoot = std::move(root);
                                 wucBackdropVisual = std::move(bgVisual);
                                 wucContentVisual = std::move(fgVisual);
@@ -557,12 +582,7 @@ struct Renderer::Resources {
                     useWucHostBackdrop = false;
                 }
                 if (!useWucHostBackdrop) {
-                    wucTarget = nullptr;
-                    wucRoot = nullptr;
-                    wucBackdropVisual = nullptr;
-                    wucContentVisual = nullptr;
-                    wucBackdropGeom = nullptr;
-                    wucCompositor = nullptr;
+                    teardownWucComposition();
                 }
             }
             if (!useWucHostBackdrop) {
@@ -644,23 +664,67 @@ struct Renderer::Resources {
         check(dc->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(),Point2F(1,0)),gradient.Get(),&fill));
     }
 
+    void teardownWucComposition() noexcept {
+        render_lifecycle::runCompositionTeardown(
+            [this]() {
+                if (wucTarget) wucTarget.Root(nullptr);
+            },
+            [this]() {
+                if (wucTarget) wucTarget.Close();
+            },
+            [this]() {
+                wucBackdropGeom = nullptr;
+                wucBackdropVisual = nullptr;
+                wucContentVisual = nullptr;
+                wucRoot = nullptr;
+                wucTarget = nullptr;
+                useWucHostBackdrop = false;
+            },
+            [this]() {
+                if (wucCompositor) {
+                    wucCompositor.Close();
+                    wucCompositor = nullptr;
+                }
+            },
+            []() {});
+    }
+
+    void teardownComposition() noexcept {
+        render_lifecycle::runCompositionTeardown(
+            [this]() {
+                if (wucTarget) wucTarget.Root(nullptr);
+            },
+            [this]() {
+                if (wucTarget) wucTarget.Close();
+            },
+            [this]() {
+                wucBackdropGeom = nullptr;
+                wucBackdropVisual = nullptr;
+                wucContentVisual = nullptr;
+                wucRoot = nullptr;
+                wucTarget = nullptr;
+                useWucHostBackdrop = false;
+            },
+            [this]() {
+                if (wucCompositor) {
+                    wucCompositor.Close();
+                    wucCompositor = nullptr;
+                }
+            },
+            [this]() {
+                if (visual) visual->SetContent(nullptr);
+                if (target) target->SetRoot(nullptr);
+                if (composition) composition->Commit();
+                visualEffect.Reset();
+                visual.Reset();
+                target.Reset();
+                composition.Reset();
+            });
+    }
+
     ~Resources() noexcept {
         if (dc) dc->SetTarget(nullptr);
-        if (visual) visual->SetContent(nullptr);
-        if (target) target->SetRoot(nullptr);
-        if (composition) composition->Commit();
-        try {
-            if (wucTarget) wucTarget.Root(nullptr);
-            wucBackdropGeom = nullptr;
-            wucBackdropVisual = nullptr;
-            wucContentVisual = nullptr;
-            wucRoot = nullptr;
-            wucTarget = nullptr;
-            if (wucCompositor) {
-                wucCompositor.Close();
-                wucCompositor = nullptr;
-            }
-        } catch (...) {}
+        teardownComposition();
     }
 
     ComPtr<ID2D1Bitmap1> loadBitmap(const fs::path& path,UINT size) {
@@ -5037,10 +5101,36 @@ void Renderer::shutdownThreadDispatcherQueue() noexcept {
     } catch (...) {}
 }
 void Renderer::ResumeRenderer(HWND window, UINT dpi,const Renderer* anchor,float surfaceWidth,float surfaceHeight) {
-    if ((!anchor || !anchor->resources) && !retainedDevice) retainedDevice = std::make_unique<Device>();
-    auto next = std::make_unique<Resources>();
-    next->setup(window,dpi,anchor,false,surfaceWidth,surfaceHeight,retainedDevice.get());
-    resources = std::move(next);
+    // 在为同一 HWND 创建新 Composition Target 之前先销毁旧 Resources，防止重复目标（duplicate target）冲突
+    resources.reset();
+    paused = false;
+    const bool ownsDevice = (!anchor || !anchor->resources);
+    if (ownsDevice && !retainedDevice) retainedDevice = std::make_unique<Device>();
+    auto buildWithCurrentDevice = [&]() {
+        auto next = std::make_unique<Resources>();
+        next->setup(window, dpi, anchor, false, surfaceWidth, surfaceHeight, retainedDevice.get());
+        resources = std::move(next);
+    };
+    try {
+        buildWithCurrentDevice();
+    } catch (...) {
+        if (!ownsDevice || !retainedDevice || retainedDevice->warp) {
+            throw;
+        }
+        std::fprintf(stderr, "[DotIsle] Hardware renderer setup failed, falling back to WARP software device\n");
+        std::fflush(stderr);
+        resources.reset();
+        retainedDevice = std::make_unique<Device>(/*forceWarp=*/true);
+        buildWithCurrentDevice();
+    }
+}
+HRESULT Renderer::deviceRemovedReason() const noexcept {
+    if (resources && resources->gpu) return resources->gpu->GetDeviceRemovedReason();
+    if (retainedDevice) return retainedDevice->deviceRemovedReason();
+    return S_OK;
+}
+bool Renderer::usingWarp() const noexcept {
+    return retainedDevice && retainedDevice->warp;
 }
 bool Renderer::draw(const Frame& frame) {
     if (paused) {

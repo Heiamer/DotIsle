@@ -8,6 +8,9 @@ struct Notifications {
     ~Notifications();
     Document history;
     Text failure;
+    mutable Array cachedList{nullptr};
+    mutable uint64_t cachedDocRev = 0;
+    mutable uint64_t listRebuildCount = 0;
     void load(const Path& directory,unsigned days);
     void prune(unsigned days);
     void clear(View kind);

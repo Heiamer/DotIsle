@@ -124,12 +124,19 @@ bool Tasks::refresh() {
 }
 
 Array Tasks::list() const {
+    if (cachedList && cachedDocRev == todos.revision && cachedToday == today) {
+        return cachedList;
+    }
     auto result = Array::Parse(todos.items.Stringify());
     for (auto item : result) {
         auto task = item.GetObject();
         task.SetNamedValue(L"completed",flag(completed(task,today)));
     }
-    return result;
+    cachedList = result;
+    cachedDocRev = todos.revision;
+    cachedToday = today;
+    ++listRebuildCount;
+    return cachedList;
 }
 
 bool Tasks::present(Activity& card, View preferred) const {
