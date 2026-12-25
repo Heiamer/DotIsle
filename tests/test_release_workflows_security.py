@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -369,6 +370,203 @@ class ReleaseWorkflowPowerShellExecutionTests(unittest.TestCase):
             )
             self.assertNotEqual(res_rep.returncode, 0)
             self.assertFalse(sentinel.exists())
+
+
+class WorkflowHygieneAndPermissionsTests(unittest.TestCase):
+    def test_all_workflows_enforce_least_privilege_top_level_permissions(self) -> None:
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        wf_files = sorted(workflows_dir.glob("*.yml"))
+        self.assertGreaterEqual(len(wf_files), 5)
+
+        for wf_path in wf_files:
+            with self.subTest(workflow=wf_path.name):
+                data = gate.load_workflow_yaml(wf_path)
+                top_perms = data.get("permissions")
+                self.assertIsInstance(top_perms, dict)
+                self.assertEqual(top_perms.get("contents"), "read")
+                self.assertNotIn("write", top_perms.values())
+
+        mirrors_wf = gate.load_workflow_yaml(workflows_dir / "publish-release-mirrors.yml")
+        self.assertEqual(
+            mirrors_wf["jobs"]["mirrors"]["permissions"].get("contents"), "write"
+        )
+
+        verified_wf = gate.load_workflow_yaml(workflows_dir / "publish-verified-windows.yml")
+        self.assertEqual(
+            verified_wf["jobs"]["publish"]["permissions"].get("contents"), "write"
+        )
+
+        cpp_rel = gate.load_workflow_yaml(workflows_dir / "windows-cpp-release.yml")
+        self.assertIn("build", cpp_rel["jobs"])
+        self.assertIn("release", cpp_rel["jobs"])
+        self.assertEqual(
+            cpp_rel["jobs"]["build"].get("permissions", {}).get("contents"), "read"
+        )
+        self.assertEqual(
+            cpp_rel["jobs"]["release"].get("permissions", {}).get("contents"), "write"
+        )
+        release_needs = cpp_rel["jobs"]["release"].get("needs")
+        if isinstance(release_needs, str):
+            self.assertEqual(release_needs, "build")
+        else:
+            self.assertIn("build", release_needs)
+        self.assertIn("!inputs.verify_only", str(cpp_rel["jobs"]["release"].get("if", "")))
+
+    def test_ci_workflow_triggers_on_main_push_syncs_template_and_parses_cmake_version(
+        self,
+    ) -> None:
+        ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        tpl_path = REPO_ROOT / "tools" / "ci-templates" / "ci.yml"
+        self.assertEqual(
+            ci_path.read_text(encoding="utf-8"),
+            tpl_path.read_text(encoding="utf-8"),
+            "ci.yml and tools/ci-templates/ci.yml must stay strictly synchronized",
+        )
+
+        ci_data = gate.load_workflow_yaml(ci_path)
+        triggers = ci_data.get("on") or ci_data.get(True) or {}
+        self.assertIn("pull_request", triggers)
+        self.assertIn("push", triggers)
+        self.assertIn("main", triggers["pull_request"].get("branches", []))
+        self.assertIn("main", triggers["push"].get("branches", []))
+
+        e2e_job = ci_data["jobs"]["windows-full-e2e-gate"]
+        e2e_steps = e2e_job.get("steps") or []
+        resolve_step = gate._find_step(
+            ci_data, "windows-full-e2e-gate", "Resolve DotIsle version from CMakeLists.txt"
+        )
+        self.assertIsNotNone(resolve_step)
+        assert resolve_step is not None
+        resolve_run = str(resolve_step.get("run") or "")
+        self.assertIn("Cpp/island-core/CMakeLists.txt", resolve_run)
+        self.assertIn("DOTISLE_VERSION=", resolve_run)
+
+        for step in e2e_steps:
+            run_script = str(step.get("run") or "")
+            self.assertIsNone(
+                re.search(r"""--version\s+["']?5\.6\.\d+["']?|\$ver\s*=\s*['"]5\.6\.\d+['"]""", run_script),
+                f"Hardcoded version found in E2E step {step.get('name')!r}",
+            )
+
+        cmake_text = (REPO_ROOT / "Cpp" / "island-core" / "CMakeLists.txt").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(r"project\(\s*island_core\s+VERSION\s+(\d+\.\d+\.\d+)\b", cmake_text)
+        self.assertIsNotNone(match, "Failed to parse version from CMakeLists.txt")
+        assert match is not None
+        self.assertTrue(gate.is_valid_release_version(match.group(1)))
+
+    def test_windows_workflows_configure_dependency_and_toolchain_caches(self) -> None:
+        ci_data = gate.load_workflow_yaml(REPO_ROOT / ".github" / "workflows" / "ci.yml")
+        rel_data = gate.load_workflow_yaml(
+            REPO_ROOT / ".github" / "workflows" / "windows-cpp-release.yml"
+        )
+
+        def cache_steps(data: dict, job_id: str) -> list[dict]:
+            return [
+                s
+                for s in (data["jobs"][job_id].get("steps") or [])
+                if isinstance(s, dict) and str(s.get("uses") or "").startswith("actions/cache@")
+            ]
+
+        lint_caches = cache_steps(ci_data, "lint-and-python-tests")
+        self.assertGreaterEqual(len(lint_caches), 1)
+        self.assertTrue(
+            any("pip-cache" in str(s.get("with", {}).get("path", "")) for s in lint_caches)
+        )
+
+        for job_id in ("go-test-and-build", "windows-full-e2e-gate"):
+            go_caches = cache_steps(ci_data, job_id)
+            paths = "\n".join(str(s.get("with", {}).get("path", "")) for s in go_caches)
+            self.assertIn("go-toolchain/go1.27.3", paths)
+            self.assertIn("go-pkg-mod", paths)
+            self.assertIn("go-build", paths)
+
+        rel_caches = cache_steps(rel_data, "build")
+        rel_paths = "\n".join(str(s.get("with", {}).get("path", "")) for s in rel_caches)
+        self.assertIn("go-toolchain/go1.27.3", rel_paths)
+        self.assertIn("go-pkg-mod", rel_paths)
+        self.assertIn("go-build", rel_paths)
+        self.assertIn("inno", rel_paths)
+
+    def test_release_workflow_artifact_uploads_narrowed_and_version_fallback_present(
+        self,
+    ) -> None:
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        cpp_rel = gate.load_workflow_yaml(workflows_dir / "windows-cpp-release.yml")
+
+        upload_steps: list[tuple[str, dict]] = []
+        for job_id, job in cpp_rel["jobs"].items():
+            for step in job.get("steps") or []:
+                if isinstance(step, dict) and str(step.get("uses") or "").startswith(
+                    "actions/upload-artifact@"
+                ):
+                    upload_steps.append((job_id, step))
+
+        self.assertGreaterEqual(len(upload_steps), 2)
+        for job_id, step in upload_steps:
+            with_cfg = step.get("with") or {}
+            name = str(with_cfg.get("name") or "")
+            path = str(with_cfg.get("path") or "")
+            self.assertIn("|| 'unresolved'", name, f"{job_id} upload missing version fallback")
+            self.assertNotIn("validation/**", path, f"{job_id} must not upload entire validation/")
+            self.assertNotRegex(path, r"(?m)^\s*validation/?\s*$")
+
+        build_upload_path = str(upload_steps[0][1]["with"]["path"])
+        self.assertIn("validation/e2e-cpp-report.json", build_upload_path)
+
+        verified_wf = gate.load_workflow_yaml(workflows_dir / "publish-verified-windows.yml")
+        pub_uploads = [
+            s
+            for s in (verified_wf["jobs"]["publish"].get("steps") or [])
+            if isinstance(s, dict)
+            and str(s.get("uses") or "").startswith("actions/upload-artifact@")
+        ]
+        self.assertEqual(len(pub_uploads), 1)
+        self.assertIn("|| 'unresolved'", str(pub_uploads[0]["with"].get("name", "")))
+
+    def test_gitattributes_locks_cross_platform_sources_to_lf(self) -> None:
+        attrs = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        for pattern in (
+            "*.go text eol=lf",
+            "*.py text eol=lf",
+            "*.c text eol=lf",
+            "*.cc text eol=lf",
+            "*.cpp text eol=lf",
+            "*.h text eol=lf",
+            "*.hpp text eol=lf",
+            "*.hlsl text eol=lf",
+            "CMakeLists.txt text eol=lf",
+            "*.cmake text eol=lf",
+            "*.yml text eol=lf",
+            "*.yaml text eol=lf",
+            "*.md text eol=lf",
+            "*.json text eol=lf",
+            "*.sh text eol=lf",
+            "*.bat text eol=crlf",
+            "*.cmd text eol=crlf",
+            "*.ps1 text eol=crlf",
+            "*.png binary",
+            "*.ttf binary",
+            "Assets/Fonts/HarmonyOS-Sans-LICENSE.txt binary",
+            "licenses/HarmonyOS-Sans-LICENSE.txt binary",
+        ):
+            self.assertIn(pattern, attrs, f"Missing .gitattributes rule: {pattern}")
+
+        git = shutil.which("git")
+        if git:
+            for rel in (
+                "Assets/Fonts/HarmonyOS-Sans-LICENSE.txt",
+                "licenses/HarmonyOS-Sans-LICENSE.txt",
+            ):
+                proc = subprocess.run(
+                    [git, "check-attr", "binary", "--", rel],
+                    cwd=REPO_ROOT,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("binary: set", proc.stdout, proc.stdout)
 
 
 if __name__ == "__main__":
