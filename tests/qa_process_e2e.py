@@ -531,12 +531,19 @@ def run_clean_install_scenario(
         if os.name == "nt":
             dacl_sddl = inspect_named_pipe_dacl_sddl(pipe1)
             dacl_safe = (
-                "D:P" in dacl_sddl
+                dacl_sddl.startswith("D:")
+                and dacl_sddl.count("(A;;") == 2
+                and ";;;SY)" in dacl_sddl
                 and ";;;WD)" not in dacl_sddl
                 and ";;;AU)" not in dacl_sddl
                 and ";;;AN)" not in dacl_sddl
+                and ";;;BU)" not in dacl_sddl
+                and ";;;IU)" not in dacl_sddl
+                and ";;;NU)" not in dacl_sddl
+                and ";;;S-1-1-0)" not in dacl_sddl
+                and ";;;S-1-5-11)" not in dacl_sddl
             )
-            res.record("p2-sec: 控制命名管道内核 DACL 显式隔离 (含 D:P 且无 WD/AU/AN)", dacl_safe, dacl_sddl)
+            res.record("p2-sec: 控制命名管道内核 DACL 显式隔离 (仅含 SY+当前用户 2 条 ACE 且无 WD/AU/AN)", dacl_safe, dacl_sddl)
             ping_after_dacl = proc1.client.request("ping")
             res.record("p2-sec: 控制命名管道同用户正常收发互通", ping_after_dacl.get("success") is True, str(ping_after_dacl)[:120])
 

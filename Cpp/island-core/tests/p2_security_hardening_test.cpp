@@ -420,18 +420,47 @@ void testRealWindowsNamedPipeAclAndClientVerification() {
     CHECK(hijackPipe == INVALID_HANDLE_VALUE);
     CHECK(hijackErr == ERROR_ACCESS_DENIED || hijackErr == ERROR_PIPE_BUSY);
 
-    // 2. 读取真实内核对象 DACL 并校验不含 Everyone(WD)/Authenticated Users(AU)
+    // 2. 读取真实内核对象 DACL 并逐条校验 ACE（仅含 SYSTEM 与当前用户 SID，严禁 WD/AU/AN 等宽泛主体）
     PSECURITY_DESCRIPTOR kernelSd = nullptr;
+    PACL kernelAcl = nullptr;
     const DWORD secInfoErr = GetSecurityInfo(
         serverPipe,
         SE_KERNEL_OBJECT,
         DACL_SECURITY_INFORMATION,
         nullptr,
         nullptr,
-        nullptr,
+        &kernelAcl,
         nullptr,
         &kernelSd);
-    CHECK(secInfoErr == ERROR_SUCCESS && kernelSd != nullptr);
+    CHECK(secInfoErr == ERROR_SUCCESS && kernelSd != nullptr && kernelAcl != nullptr);
+
+    ACL_SIZE_INFORMATION aclInfo{};
+    CHECK(GetAclInformation(kernelAcl, &aclInfo, sizeof(aclInfo), AclSizeInformation) != FALSE);
+    CHECK(aclInfo.AceCount == 2);
+    bool sawSystem = false;
+    bool sawCurrentUser = false;
+    for (DWORD i = 0; i < aclInfo.AceCount; ++i) {
+        LPVOID aceRaw = nullptr;
+        CHECK(GetAce(kernelAcl, i, &aceRaw) != FALSE && aceRaw != nullptr);
+        const auto* hdr = reinterpret_cast<const ACE_HEADER*>(aceRaw);
+        CHECK(hdr->AceType == ACCESS_ALLOWED_ACE_TYPE);
+        const auto* allowAce = reinterpret_cast<const ACCESS_ALLOWED_ACE*>(aceRaw);
+        LPWSTR aceSidStr = nullptr;
+        CHECK(ConvertSidToStringSidW(
+                  const_cast<PSID>(reinterpret_cast<const void*>(&allowAce->SidStart)), &aceSidStr) != FALSE &&
+              aceSidStr != nullptr);
+        std::wstring sid(aceSidStr);
+        LocalFree(aceSidStr);
+        if (sid == L"S-1-5-18") {
+            sawSystem = true;
+        } else if (sid == pipeSec->userSid()) {
+            sawCurrentUser = true;
+        } else {
+            CHECK(false);
+        }
+    }
+    CHECK(sawSystem && sawCurrentUser);
+
     LPWSTR kernelSddl = nullptr;
     CHECK(ConvertSecurityDescriptorToStringSecurityDescriptorW(
               kernelSd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &kernelSddl, nullptr) != FALSE);
@@ -440,11 +469,13 @@ void testRealWindowsNamedPipeAclAndClientVerification() {
     LocalFree(kernelSddl);
     LocalFree(kernelSd);
 
-    CHECK(kernelDacl.find(L"D:P") != std::wstring::npos);
-    CHECK(kernelDacl.find(pipeSec->userSid()) != std::wstring::npos);
+    CHECK(kernelDacl.starts_with(L"D:"));
     CHECK(kernelDacl.find(L";;;WD)") == std::wstring::npos);
     CHECK(kernelDacl.find(L";;;AU)") == std::wstring::npos);
     CHECK(kernelDacl.find(L";;;AN)") == std::wstring::npos);
+    CHECK(kernelDacl.find(L";;;BU)") == std::wstring::npos);
+    CHECK(kernelDacl.find(L";;;S-1-1-0)") == std::wstring::npos);
+    CHECK(kernelDacl.find(L";;;S-1-5-11)") == std::wstring::npos);
 
     // 3. 真实同用户客户端连接 + verifyConnectedPipeClient + 双向收发互通
     std::string clientGot;
