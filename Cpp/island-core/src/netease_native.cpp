@@ -402,7 +402,10 @@ DecodedInsn decodeOne(std::span<const uint8_t> code, uint64_t ip, uint32_t bits)
     // JMP rel32 / rel8 / Jcc rel8
     if (op == 0xE9) { if (p + 4 > code.size()) return ins; ins.length = p + 4; ins.valid = true; return ins; }
     if (op == 0xEB || (op >= 0x70 && op <= 0x7F) || (op >= 0xE0 && op <= 0xE3)) {
-        if (p >= code.size()) return ins; ins.length = p + 1; ins.valid = true; return ins;
+        if (p >= code.size()) return ins;
+        ins.length = p + 1;
+        ins.valid = true;
+        return ins;
     }
     // Single-byte no-operand ops: NOP/XCHG EAX,r (90-97), CBW/CDQ (98-99), PUSHF/POPF (9C-9D), LEAVE (C9), INT3 (CC), etc.
     if ((op >= 0x90 && op <= 0x99) || op == 0x9B || op == 0x9C || op == 0x9D || op == 0x9E || op == 0x9F ||
