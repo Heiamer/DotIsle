@@ -552,8 +552,17 @@ func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
 	entranceMotion(c, &a.Palette, &body, 8, motionStandard, initial)
 	a.contentMounted = true
 	body.Clip()
+	showExtFooter := base == PageSettings && strings.TrimSpace(a.topSearchQuery20) == ""
+	if showExtFooter {
+		_, sec := settingLocation(a.SettingsTab)
+		showExtFooter = sec.tab == tabExtensions
+	}
+	scrollH := clipHeight
+	if showExtFooter {
+		scrollH = max(float32(120), clipHeight-extensionFooterHeight)
+	}
 	body.Children(func() {
-		scroller := ui.Scroll(c).Scrollbars(true).Fill().TrackScroll(&a.Scroll[base])
+		scroller := ui.Scroll(c).Scrollbars(true).Absolute().Left(0).Top(0).Width(bodyW).Height(scrollH).TrackScroll(&a.Scroll[base])
 		scroller.Children(func() {
 			page := ui.Box(c).FillWidth().Height(a.contentH[base])
 			page.Children(func() {
@@ -569,6 +578,9 @@ func (a *App) content60(c *ui.Context, t *tokens60, w, h float32) {
 				}
 			})
 		})
+		if showExtFooter {
+			a.extensionFooter(c, t, 0, scrollH, bodyW)
+		}
 	})
 }
 
