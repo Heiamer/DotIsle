@@ -98,7 +98,6 @@ func (a *App) overviewResizeHandle(r overviewRect, canvas float32) {
 			st.resizeInitialW, st.resizeInitialH = r.w, r.h
 			st.resizeW, st.resizeH = r.w, r.h
 			st.resizeCanvas = canvas
-			a.requestRebuild()
 		case ui.PointerMove:
 			if st.resizing != r.key {
 				return
@@ -106,7 +105,6 @@ func (a *App) overviewResizeHandle(r overviewRect, canvas float32) {
 			minimum := 3*(canvas+16)/float32(overviewColumns(canvas)) - 16
 			st.resizeW = max(minimum, min(canvas-r.x+st.resizeOrigin, st.resizeInitialW+x+ev.X-st.resizeStartX))
 			st.resizeH = max(overviewCardHeight, min(float32(560), st.resizeInitialH+y+ev.Y-st.resizeStartY))
-			a.requestRebuild()
 		case ui.PointerRelease:
 			if st.resizing == r.key {
 				a.finishOverviewResize(true)

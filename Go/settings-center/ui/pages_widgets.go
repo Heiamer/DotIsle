@@ -234,6 +234,7 @@ func (a *App) widgetLibrarySelectedKind(entries []widgetLibraryEntry) (string, b
 
 func (a *App) setWidgetLibrarySelection(kind string) {
 	a.widgetLibraryState().selected = kind
+	a.Refresh()
 }
 
 // widgetLibraryCanAdd gates the production add button on connection, capacity
@@ -367,7 +368,12 @@ func (a *App) widgetLibraryPanel(p *Palette, x, y, w float32) float32 {
 	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX), mygostyle.Top(y+16), mygostyle.Width(searchW), mygostyle.Height(34), mygostyle.Radius(17), mygostyle.Background(Col(s.High))).IgnoreInput(true)
 	libState := a.widgetLibraryState()
 	querySig := ui.NewSignal(libState.query)
-	ui.Effect(func() { libState.query = querySig.Get() })
+	ui.Effect(func() {
+		if v := querySig.Get(); v != libState.query {
+			libState.query = v
+			a.Refresh()
+		}
+	})
 	ui.TextInputBase(querySig).
 		Placeholder("搜索时钟、天气、网速等组件…").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(searchX+14), mygostyle.Top(y+24), mygostyle.Width(searchW-28), mygostyle.Height(18), mygostyle.FixedLineHeight(18), mygostyle.Font(UIFont), mygostyle.FontSize(12), mygostyle.TextColor(Col(s.OnSurface)), mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.BorderColor(mygostyle.Transparent)).Label("搜索组件").
 		FocusRing(false)

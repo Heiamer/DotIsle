@@ -190,6 +190,7 @@ func TestLayoutStyleAndFullResetAreSeparateUndoableEdits(t *testing.T) {
 		layout.BarStyle, layout.ThumbStyle = "Thin", "Heart"
 		layout.ThumbEnabled, layout.ThumbSpin = true, true
 	})
+	app.Refresh()
 	tester.Frame()
 	click := func(label string) {
 		t.Helper()
