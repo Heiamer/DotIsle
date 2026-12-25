@@ -1,8 +1,6 @@
 """Exercise a packaged DotIsle preview with isolated temporary user data."""
 import argparse
 import ctypes
-import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ctypes import wintypes
 import json
 import os
@@ -10,27 +8,25 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
-import threading
 import uuid
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from e2e_harness import MockUpdateFeed, wait_until, write_consent_json
+
 
 def wait_for(fn, timeout=20):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        result = fn()
-        if result:
-            return result
-        time.sleep(0.12)
-    raise TimeoutError("DotIsle did not reach the expected state")
+    return wait_until(fn, timeout=timeout, interval=0.12, label="DotIsle expected state")
 
 
 def exercise(runtime, plugin, data):
     endpoint = data / "api-endpoint.json"
-    (data / "consent.json").write_text('{"accepted":true,"acceptedAtUnix":1}', encoding="utf-8")
+    write_consent_json(data, runtime=runtime, fallback_version="5.6.4")
     pipe = "LyricIsland.Settings.test.cpp.api-" + uuid.uuid4().hex
     env = dict(os.environ, LYRICISLAND_TEST_PIPE=pipe, LYRICISLAND_NATIVE_DATA=str(data), DOTISLE_TEST_WIDGETS="1", DOTISLE_TEST_STORE="1")
     log = (data / "native.log").open("w+b")
@@ -108,57 +104,14 @@ def exercise(runtime, plugin, data):
     print("PASS native: endpoint discovery removed on exit")
 
 
-class UpdateFeed:
-    package = b"isolated update fixture" * 65536
-    asset = "LyricIsland-99.0.0-Portable.zip"
-
+class UpdateFeed(MockUpdateFeed):
     def __init__(self):
-        self.finish = threading.Event()
-        self.fail_hash = False
-        feed = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
-
-            def do_GET(self):
-                if self.path == "/releases":
-                    self.reply(json.dumps([{"tag_name": "v99.0.0", "assets": [
-                        {"name": feed.asset, "browser_download_url": feed.base + "/package"},
-                        {"name": "LyricIsland-99.0.0-SHA256.txt", "browser_download_url": feed.base + "/sha"},
-                    ]}]).encode())
-                elif self.path == "/sha":
-                    digest = "0" * 64 if feed.fail_hash else hashlib.sha256(feed.package).hexdigest()
-                    self.reply(f"{digest}  {feed.asset}\n".encode())
-                elif self.path == "/package":
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(feed.package)))
-                    self.end_headers()
-                    try:
-                        self.wfile.write(feed.package[:32768])
-                        feed.finish.wait(10)
-                        self.wfile.write(feed.package[32768:])
-                    except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-                        pass
-                else:
-                    self.send_error(404)
-
-            def reply(self, data):
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.base = f"http://127.0.0.1:{self.http.server_port}"
-        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
-        self.thread.start()
-
-    def close(self):
-        self.finish.set()
-        self.http.shutdown()
-        self.http.server_close()
-        self.thread.join()
+        super().__init__(
+            "99.0.0",
+            package_bytes=b"isolated update fixture" * 65536,
+            body="api preview update fixture",
+            gated=True,
+        )
 
 
 def verify_update(feed, command, call, pid):

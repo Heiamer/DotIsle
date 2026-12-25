@@ -9,8 +9,8 @@ import uuid
 
 from PIL import Image
 
-from verify_pomodoro import Runtime
-from verify_unified_center import stop, wait
+from e2e_harness import Runtime
+from e2e_harness import stop, wait
 
 
 def run(runtime, output):

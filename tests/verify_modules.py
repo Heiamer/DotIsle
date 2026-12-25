@@ -1,6 +1,6 @@
 """Real isolated-pipe acceptance: replace only focus DLL, keep CORE byte-identical, rollback."""
 import argparse, hashlib, json, os, pathlib, time, traceback
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 def sha(path):
     with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()

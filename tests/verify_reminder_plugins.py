@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ctypes import wintypes as w
 from verify_gesture_practice import input_window, user
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 
 def verify(runtime, report):

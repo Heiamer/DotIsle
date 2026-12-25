@@ -10,8 +10,8 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from benchmark_idle_reminders import sample
-from verify_pomodoro import Runtime
-from verify_unified_center import host, stop, wait, widget_windows
+from e2e_harness import Runtime
+from e2e_harness import host, stop, wait, widget_windows
 
 
 def verify(runtime, fixture, output):

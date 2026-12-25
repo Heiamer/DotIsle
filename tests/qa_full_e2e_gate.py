@@ -256,6 +256,7 @@ def run_full_e2e_gate(
 
 def print_gate_summary(report: dict[str, Any]) -> None:
     version = report.get("version", "5.6.4")
+    is_gha = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
     print(f"=== DotIsle {version} 全链路 E2E 门禁报告 ===")
     gates = report.get("gates", {})
     passed_cnt = 0
@@ -269,6 +270,25 @@ def print_gate_summary(report: dict[str, Any]) -> None:
         print(f"[{'PASS' if ok else 'FAIL'}] {name}")
         for err in payload.get("errors", []):
             print(f"       - {err}")
+            if is_gha and not ok:
+                print(f"::error title=E2E Gate {name}::{err}")
+        if not ok and isinstance(payload.get("scenarios"), list):
+            for sc in payload["scenarios"]:
+                if not isinstance(sc, dict) or sc.get("passed", True):
+                    continue
+                sc_name = sc.get("scenario", "unknown")
+                if sc.get("error"):
+                    msg = f"scenario={sc_name} error={sc['error']}"
+                    print(f"       - {msg}")
+                    if is_gha:
+                        print(f"::error title=E2E {sc_name}::{msg}")
+                for chk in sc.get("checks", []):
+                    if isinstance(chk, dict) and not chk.get("passed", True):
+                        detail = str(chk.get("detail") or "")[:200].replace("\n", " ")
+                        msg = f"scenario={sc_name} check={chk.get('name')} detail={detail}"
+                        print(f"       - {msg}")
+                        if is_gha:
+                            print(f"::error title=E2E {sc_name}::{msg}")
     print(f"汇总: 通过 {passed_cnt} 项，失败 {failed_cnt} 项")
     print(f"最终结论: {'PASS' if report.get('ok') else 'FAIL'}")
 

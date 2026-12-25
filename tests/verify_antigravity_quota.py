@@ -7,7 +7,7 @@ import subprocess
 import time
 import uuid
 
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 
 DAEMON = r"""

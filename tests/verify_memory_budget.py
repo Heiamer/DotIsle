@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 from benchmark_center import center_window
 from benchmark_idle_reminders import sample
-from verify_pomodoro import Runtime
-from verify_unified_center import children, stop, user, wait
+from e2e_harness import Runtime
+from e2e_harness import children, stop, user, wait
 
 MIB = 1024 ** 2
 PAGES = ('overview', 'plugins', 'island', 'about', 'widgets', 'timers', 'about', 'overview')

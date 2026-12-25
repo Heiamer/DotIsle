@@ -11,7 +11,7 @@ from pathlib import Path
 import time
 import traceback
 import shutil
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 
 class Buffer(ctypes.Structure):

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from PIL import Image, ImageDraw
-from verify_pomodoro import Runtime
+from e2e_harness import Runtime
 
 STYLES = ('Normal','Wavy','Rounded','Thin','Thick','Gradient','Segmented','Dots')
 THUMBS = ('Default','Circle','Square','Pill','Diamond','Flower','Heart','Cookie','Puffy','Clover','Clover8','Gem','Triangle','Pentagon','Cookie12','Clam')

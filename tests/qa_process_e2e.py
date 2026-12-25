@@ -24,73 +24,84 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
-import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
-def configure_utf8_io() -> None:
-    """确保 Windows 默认非 UTF-8 控制台下输出中文不触发 UnicodeEncodeError。"""
-    for stream_name in ("stdout", "stderr"):
-        stream = getattr(sys, stream_name, None)
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
+from e2e_harness import (  # noqa: F401
+    TEST_PIPE_PREFIX,
+    PipeTransport,
+    WindowsNamedPipeClient,
+    build_isolated_env,
+    configure_utf8_io,
+    make_test_pipe_name,
+    sha256_bytes,
+    sha256_file,
+    strict_rmtree,
+    validate_test_pipe_name,
+)
 
 configure_utf8_io()
 
-TEST_PIPE_PREFIX = "LyricIsland.Settings.test.cpp."
 EXPECTED_APP_VERSION = "5.6.4"
 CORRUPTED_SETTINGS_BYTES = b'{"SettingsTheme": "Dark", "CompactWidth": 320, CORRUPTED_TAIL_DO_NOT_OVERWRITE\n'
+REPO_ROOT = TESTS_DIR.parent
+AGENT_HOOK_SCRIPT = REPO_ROOT / "sdk" / "agent-hook" / "dotisle-agent-hook.py"
 
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest().upper()
-
-
-def sha256_file(path: Path) -> str:
-    return sha256_bytes(path.read_bytes())
-
-
-def make_test_pipe_name(tag: str) -> str:
-    safe_tag = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in tag)
-    suffix = f"{safe_tag}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-    return f"{TEST_PIPE_PREFIX}{suffix}"
-
-
-def validate_test_pipe_name(pipe_name: str) -> None:
-    if not pipe_name.startswith(TEST_PIPE_PREFIX):
-        raise ValueError(
-            f"测试管道名必须以 {TEST_PIPE_PREFIX!r} 开头以激活 DOTISLE_TEST_STORE 隔离存储，实际值: {pipe_name!r}"
-        )
-
-
-def build_isolated_env(
-    data_dir: Path,
-    pipe_name: str,
-    base_env: dict[str, str] | None = None,
-) -> dict[str, str]:
-    validate_test_pipe_name(pipe_name)
-    env = dict(os.environ if base_env is None else base_env)
-    env["DOTISLE_POC_MEDIA"] = "0"
-    env["DOTISLE_TEST_STORE"] = "1"
-    env["LYRICISLAND_TEST_PIPE"] = pipe_name
-    env["LYRICISLAND_NATIVE_DATA"] = str(data_dir)
-    return env
+# 1c4681c8 之后新增的 36 个公开 Named Pipe IPC 命令（覆盖合法调用与负向参数/畸形 JSON 校验）
+EXPANDED_IPC_COMMANDS: tuple[str, ...] = (
+    "pluginCardsRefresh",
+    "shelfAdd",
+    "shelfRemove",
+    "shelfClear",
+    "shelfOpen",
+    "shelfReveal",
+    "shelfDragOut",
+    "clipboardCapture",
+    "clipboardCopy",
+    "clipboardPin",
+    "clipboardRemove",
+    "clipboardClear",
+    "inboxRefresh",
+    "inboxMarkRead",
+    "inboxMarkAllRead",
+    "inboxRemove",
+    "inboxClear",
+    "inboxAction",
+    "imConfigure",
+    "imRefresh",
+    "imFocus",
+    "imDismiss",
+    "aiSessionConfigure",
+    "aiSessionRefresh",
+    "aiSessionRespond",
+    "aiSessionFocus",
+    "calendarConfigure",
+    "calendarRefresh",
+    "calendarSourceAdd",
+    "calendarSourceRemove",
+    "calendarOpenMeeting",
+    "mailNotify",
+    "reloadSettings",
+    "exportConfigBackup",
+    "importConfigBackup",
+    "factoryResetConfig",
+    "updateSkip",
+    "updateUnskip",
+    "perfDiagnostics",
+)
 
 
 def build_legacy_upgrade_settings() -> dict[str, Any]:
@@ -117,114 +128,6 @@ def build_legacy_upgrade_settings() -> dict[str, Any]:
         },
         "MultiMonitor": {"enabled": True, "routingMode": "PrimaryOnly"},
     }
-
-
-def strict_rmtree(path: Path, timeout_s: float = 4.0) -> None:
-    """带有限等待的严格目录清理：绝不使用 ignore_errors 掩盖句柄泄漏。"""
-    if not path.exists():
-        return
-    deadline = time.monotonic() + timeout_s
-    last_exc: OSError | None = None
-    while True:
-        try:
-            shutil.rmtree(path)
-            return
-        except OSError as exc:
-            last_exc = exc
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"清理测试目录失败（疑似句柄泄漏或进程未释放文件）: {path} -> {last_exc}") from last_exc
-            time.sleep(0.15)
-
-
-class PipeTransport(Protocol):
-    def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]: ...
-
-
-class WindowsNamedPipeClient:
-    """换行分隔 JSON v1 命名管道客户端（对齐 Cpp/island-core/src/settings.cpp）。"""
-
-    def __init__(self, pipe_name: str, connect_timeout_s: float = 12.0) -> None:
-        self.pipe_name = pipe_name
-        self.pipe_path = "\\\\.\\pipe\\" + pipe_name
-        self.connect_timeout_s = connect_timeout_s
-
-    def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
-        payload = (
-            json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
-            + b"\n"
-        )
-        return self.send_raw_line(payload, timeout_s=timeout_s)
-
-    def request_fragmented(
-        self,
-        command: str,
-        value: Any = None,
-        chunk_size: int = 13,
-        timeout_s: float = 8.0,
-    ) -> dict[str, Any]:
-        payload = (
-            json.dumps({"version": 1, "command": command, "value": value}, ensure_ascii=False).encode("utf-8")
-            + b"\n"
-        )
-        return self.send_raw_line(payload, timeout_s=timeout_s, chunk_size=chunk_size)
-
-    def send_raw_line(
-        self,
-        payload: bytes,
-        timeout_s: float = 8.0,
-        chunk_size: int | None = None,
-    ) -> dict[str, Any]:
-        deadline = time.monotonic() + self.connect_timeout_s
-        last_err: OSError | None = None
-        while time.monotonic() < deadline:
-            try:
-                with Path(self.pipe_path).open("r+b", buffering=0) as handle:
-                    if chunk_size is not None and chunk_size > 0:
-                        handle.writelines(
-                            payload[idx : idx + chunk_size] for idx in range(0, len(payload), chunk_size)
-                        )
-                    else:
-                        handle.write(payload)
-                    return self._read_line(handle, timeout_s)
-            except OSError as exc:
-                last_err = exc
-                time.sleep(0.12)
-        raise ConnectionError(f"无法连接命名管道 {self.pipe_path}: {last_err}")
-
-    @staticmethod
-    def _read_line(handle: Any, timeout_s: float) -> dict[str, Any]:
-        box: dict[str, bytes | None] = {"line": None}
-        err_box: dict[str, Exception | None] = {"exc": None}
-
-        def reader() -> None:
-            buf = bytearray()
-            try:
-                while b"\n" not in buf:
-                    chunk = handle.read(65536)
-                    if not chunk:
-                        break
-                    buf.extend(chunk)
-                    if len(buf) > 2 * 1024 * 1024:
-                        break
-                box["line"] = bytes(buf)
-            except OSError as exc:
-                err_box["exc"] = exc
-
-        worker = threading.Thread(target=reader, daemon=True)
-        worker.start()
-        worker.join(timeout_s)
-        if worker.is_alive():
-            raise TimeoutError(f"等待命名管道响应超时（>{timeout_s:.1f}s）")
-        if err_box["exc"] is not None:
-            raise ConnectionError(f"读取命名管道响应失败: {err_box['exc']}") from err_box["exc"]
-        raw = box["line"]
-        if not raw or b"\n" not in raw:
-            raise ConnectionError("命名管道对端在返回完整 JSON 行前关闭连接")
-        first_line = raw.split(b"\n", 1)[0].decode("utf-8", errors="replace")
-        parsed = json.loads(first_line)
-        if not isinstance(parsed, dict):
-            raise TypeError(f"管道返回非 JSON 对象: {parsed!r}")
-        return parsed
 
 
 @dataclass
@@ -854,13 +757,672 @@ def run_corrupted_scenario(exe: Path, work_root: Path) -> ScenarioResult:
     return res
 
 
+def verify_expanded_ipc_commands_contract(
+    client: PipeTransport,
+    data_dir: Path,
+    res: ScenarioResult,
+) -> None:
+    """覆盖 1c4681c8 之后新增的全部公开 IPC 命令（含合法调用、非法参数、畸形 JSON 与 Win32 Shell 回归）。"""
+    # 1. 插件卡片刷新
+    r_cards = client.request("pluginCardsRefresh")
+    res.record(
+        "ipc: pluginCardsRefresh 返回成功且包含 pluginCards",
+        r_cards.get("success") is True and isinstance(r_cards.get("pluginCards"), dict),
+        str(r_cards)[:160],
+    )
+
+    # 2. 文件暂存架（含 Win32 Shell 开关门禁、添加/移除/清空与无效 ID 拒绝）
+    r_shelf_en = client.request("update", {"key": "FileShelfEnabled", "value": True})
+    res.record("shell-shelf: 启用 FileShelfEnabled", r_shelf_en.get("success") is True, str(r_shelf_en)[:120])
+
+    sample_file = data_dir / "e2e-shelf-sample.txt"
+    sample_file.write_text("DotIsle file shelf E2E payload\n", encoding="utf-8")
+
+    r_shelf_add = client.request("shelfAdd", {"path": str(sample_file)})
+    shelf_id = str(r_shelf_add.get("id") or "")
+    res.record(
+        "ipc: shelfAdd 合法本地文件入架并返回 id 与 fileShelf 快照",
+        r_shelf_add.get("success") is True and bool(shelf_id) and isinstance(r_shelf_add.get("fileShelf"), dict),
+        str(r_shelf_add)[:180],
+    )
+
+    r_shelf_bad = client.request("shelfAdd", {"path": str(data_dir / "missing-file-404.txt")})
+    res.record("ipc: shelfAdd 拒绝不存在的本地路径", r_shelf_bad.get("success") is False, str(r_shelf_bad)[:140])
+
+    r_shelf_open_bad = client.request("shelfOpen", {"id": "nonexistent-shelf-id"})
+    res.record("ipc: shelfOpen 拒绝无效条目 ID", r_shelf_open_bad.get("success") is False, str(r_shelf_open_bad)[:140])
+
+    r_shelf_reveal_bad = client.request("shelfReveal", {"id": "nonexistent-shelf-id"})
+    res.record(
+        "ipc: shelfReveal 拒绝无效条目 ID",
+        r_shelf_reveal_bad.get("success") is False,
+        str(r_shelf_reveal_bad)[:140],
+    )
+
+    r_shelf_drag_bad = client.request("shelfDragOut", {"id": "nonexistent-shelf-id"})
+    res.record(
+        "shell-shelf: shelfDragOut 拒绝无效条目 ID（不触发 OLE 拖拽循环）",
+        r_shelf_drag_bad.get("success") is False,
+        str(r_shelf_drag_bad)[:140],
+    )
+
+    r_shelf_rm = client.request("shelfRemove", {"id": shelf_id})
+    res.record("ipc: shelfRemove 移除已入架文件", r_shelf_rm.get("success") is True, str(r_shelf_rm)[:140])
+
+    r_shelf_rm_bad = client.request("shelfRemove", {"id": "nonexistent-shelf-id"})
+    res.record("ipc: shelfRemove 拒绝不存在 ID", r_shelf_rm_bad.get("success") is False, str(r_shelf_rm_bad)[:140])
+
+    r_shelf_add2 = client.request("shelfAdd", {"path": str(sample_file)})
+    r_shelf_clear = client.request("shelfClear")
+    shelf_items_after = (r_shelf_clear.get("fileShelf") or {}).get("items", [])
+    res.record(
+        "ipc: shelfClear 清空暂存架",
+        r_shelf_add2.get("success") is True and r_shelf_clear.get("success") is True and len(shelf_items_after) == 0,
+        f"after={len(shelf_items_after)}",
+    )
+
+    client.request("update", {"key": "FileShelfEnabled", "value": False})
+    r_shelf_disabled = client.request("shelfAdd", {"path": str(sample_file)})
+    res.record(
+        "shell-shelf: FileShelfEnabled=False 时 shelfAdd 被拒绝",
+        r_shelf_disabled.get("success") is False,
+        str(r_shelf_disabled)[:140],
+    )
+    client.request("update", {"key": "FileShelfEnabled", "value": True})
+
+    # 3. 剪贴板历史（捕获、隐私排除、置顶、回写、删除、清空与坏类型拒绝）
+    r_clip_en = client.request("update", {"key": "ClipboardHistoryEnabled", "value": True})
+    res.record("ipc: 启用 ClipboardHistoryEnabled", r_clip_en.get("success") is True, str(r_clip_en)[:120])
+
+    r_clip_cap = client.request("clipboardCapture", {"text": "DotIsle E2E Clipboard Text"})
+    clip_id = str(r_clip_cap.get("id") or "")
+    res.record(
+        "ipc: clipboardCapture 合法文本记录成功",
+        r_clip_cap.get("success") is True and r_clip_cap.get("captured") is True and bool(clip_id),
+        str(r_clip_cap)[:180],
+    )
+
+    r_clip_sens = client.request("clipboardCapture", {"text": "TopSecretToken123", "sensitive": True})
+    res.record(
+        "ipc: clipboardCapture 隐私标记条目被排除不入历史",
+        r_clip_sens.get("success") is True
+        and r_clip_sens.get("excludedForPrivacy") is True
+        and r_clip_sens.get("captured") is False,
+        str(r_clip_sens)[:180],
+    )
+
+    r_clip_bad = client.request("clipboardCapture", {"text": "x", "sensitive": "not-a-bool"})
+    res.record("ipc: clipboardCapture 拒绝非法 sensitive 类型", r_clip_bad.get("success") is False, str(r_clip_bad)[:140])
+
+    r_clip_pin = client.request("clipboardPin", {"id": clip_id, "pinned": True})
+    res.record("ipc: clipboardPin 合法置顶成功", r_clip_pin.get("success") is True, str(r_clip_pin)[:140])
+
+    r_clip_pin_bad = client.request("clipboardPin", {"id": clip_id, "pinned": "yes"})
+    res.record("ipc: clipboardPin 拒绝非法 pinned 类型", r_clip_pin_bad.get("success") is False, str(r_clip_pin_bad)[:140])
+
+    r_clip_copy_bad = client.request("clipboardCopy", {"id": "nonexistent-clip-id"})
+    res.record("ipc: clipboardCopy 拒绝无效 ID", r_clip_copy_bad.get("success") is False, str(r_clip_copy_bad)[:140])
+
+    r_clip_copy = client.request("clipboardCopy", {"id": clip_id})
+    res.record("ipc: clipboardCopy 合法条目回写系统剪贴板", r_clip_copy.get("success") is True, str(r_clip_copy)[:140])
+
+    r_clip_rm = client.request("clipboardRemove", {"id": clip_id})
+    res.record("ipc: clipboardRemove 删除条目成功", r_clip_rm.get("success") is True, str(r_clip_rm)[:140])
+
+    r_clip_rm_bad = client.request("clipboardRemove", {"id": "nonexistent-clip-id"})
+    res.record("ipc: clipboardRemove 拒绝不存在 ID", r_clip_rm_bad.get("success") is False, str(r_clip_rm_bad)[:140])
+
+    r_clip_clr_bad = client.request("clipboardClear", {"includePinned": "all"})
+    res.record(
+        "ipc: clipboardClear 拒绝非法 includePinned 类型",
+        r_clip_clr_bad.get("success") is False,
+        str(r_clip_clr_bad)[:140],
+    )
+
+    r_clip_clr = client.request("clipboardClear", {"includePinned": True})
+    res.record("ipc: clipboardClear 合法清空成功", r_clip_clr.get("success") is True, str(r_clip_clr)[:140])
+
+    # 4. 通知收件箱（refresh / markAllRead / markRead / remove / action / clear）
+    r_inbox_ref = client.request("inboxRefresh")
+    res.record(
+        "ipc: inboxRefresh 返回成功与 notificationInbox 快照",
+        r_inbox_ref.get("success") is True and isinstance(r_inbox_ref.get("notificationInbox"), dict),
+        str(r_inbox_ref)[:160],
+    )
+
+    r_inbox_all = client.request("inboxMarkAllRead")
+    res.record("ipc: inboxMarkAllRead 返回成功", r_inbox_all.get("success") is True, str(r_inbox_all)[:140])
+
+    r_inbox_rd_bad_type = client.request("inboxMarkRead", {"id": "x", "read": "yes"})
+    res.record(
+        "ipc: inboxMarkRead 拒绝非法 read 类型",
+        r_inbox_rd_bad_type.get("success") is False,
+        str(r_inbox_rd_bad_type)[:140],
+    )
+
+    r_inbox_rd_missing = client.request("inboxMarkRead", {"id": "nonexistent-inbox-id", "read": True})
+    res.record(
+        "ipc: inboxMarkRead 拒绝不存在通知 ID",
+        r_inbox_rd_missing.get("success") is False,
+        str(r_inbox_rd_missing)[:140],
+    )
+
+    r_inbox_rm_missing = client.request("inboxRemove", {"id": "nonexistent-inbox-id"})
+    res.record(
+        "ipc: inboxRemove 拒绝不存在通知 ID",
+        r_inbox_rm_missing.get("success") is False,
+        str(r_inbox_rm_missing)[:140],
+    )
+
+    r_inbox_act_missing = client.request("inboxAction", {"id": "nonexistent-inbox-id", "action": "open"})
+    res.record(
+        "ipc: inboxAction 拒绝不存在通知 ID",
+        r_inbox_act_missing.get("success") is False,
+        str(r_inbox_act_missing)[:140],
+    )
+
+    r_inbox_clr = client.request("inboxClear")
+    res.record("ipc: inboxClear 清空成功", r_inbox_clr.get("success") is True, str(r_inbox_clr)[:140])
+
+    # 5. IM 聚合器（Win32 Shell 唤醒、配置同步、刷新、聚焦与消解回归）
+    r_im_cfg = client.request(
+        "imConfigure",
+        {"enabled": True, "wechat": True, "feishu": True, "dingtalk": True, "dedupeWindowSeconds": 10},
+    )
+    res.record(
+        "shell-im: imConfigure 合法配置返回 imMessages 快照",
+        r_im_cfg.get("success") is True and isinstance(r_im_cfg.get("imMessages"), dict),
+        str(r_im_cfg)[:160],
+    )
+
+    r_im_cfg_bad_bool = client.request("imConfigure", {"enabled": "yes"})
+    res.record(
+        "shell-im: imConfigure 拒绝非法布尔类型",
+        r_im_cfg_bad_bool.get("success") is False,
+        str(r_im_cfg_bad_bool)[:140],
+    )
+
+    r_im_cfg_bad_int = client.request("imConfigure", {"dedupeWindowSeconds": "bad"})
+    res.record(
+        "shell-im: imConfigure 拒绝非法数值类型",
+        r_im_cfg_bad_int.get("success") is False,
+        str(r_im_cfg_bad_int)[:140],
+    )
+
+    r_im_ref = client.request("imRefresh")
+    res.record(
+        "shell-im: imRefresh 返回成功与 imMessages 快照",
+        r_im_ref.get("success") is True and isinstance(r_im_ref.get("imMessages"), dict),
+        str(r_im_ref)[:160],
+    )
+
+    r_im_focus_empty = client.request("imFocus", {})
+    res.record("shell-im: imFocus 缺少会话与平台标识时拒绝", r_im_focus_empty.get("success") is False, str(r_im_focus_empty)[:140])
+
+    r_im_focus_missing = client.request("imFocus", {"id": "nonexistent-conv-id"})
+    res.record(
+        "shell-im: imFocus 未知会话 ID 返回失败",
+        r_im_focus_missing.get("success") is False and r_im_focus_missing.get("focused") is False,
+        str(r_im_focus_missing)[:140],
+    )
+
+    r_im_focus_plat = client.request("imFocus", {"platform": "wechat"})
+    res.record(
+        "shell-im: imFocus 按平台唤醒在隔离测试管道下安全返回 skippedForTest",
+        r_im_focus_plat.get("success") is True and r_im_focus_plat.get("skippedForTest") is True,
+        str(r_im_focus_plat)[:160],
+    )
+
+    r_im_dis_bad = client.request("imDismiss", {"all": "yes"})
+    res.record("shell-im: imDismiss 拒绝非法 all 类型", r_im_dis_bad.get("success") is False, str(r_im_dis_bad)[:140])
+
+    r_im_dis = client.request("imDismiss", {"all": True})
+    res.record("shell-im: imDismiss 全量消解成功", r_im_dis.get("success") is True, str(r_im_dis)[:140])
+
+    # 6. AI 会话监控命令（configure / clamp / refresh / respond / focus）
+    r_ai_cfg = client.request(
+        "aiSessionConfigure",
+        {"enabled": True, "claude": True, "allowApproval": True, "activeWindowSec": 5, "approvalTimeoutSec": 99999},
+    )
+    ai_snap = r_ai_cfg.get("aiSessions") or {}
+    ai_settings = ai_snap.get("settings") if isinstance(ai_snap.get("settings"), dict) else ai_snap
+    res.record(
+        "ipc: aiSessionConfigure 生效且越界窗口值被钳位到合法区间",
+        r_ai_cfg.get("success") is True
+        and ai_settings.get("enabled") is True
+        and float(ai_settings.get("activeWindowSec", 0)) == 30.0
+        and float(ai_settings.get("approvalTimeoutSec", 0)) == 3600.0,
+        str(ai_settings)[:180],
+    )
+
+    r_ai_ref = client.request("aiSessionRefresh")
+    res.record(
+        "ipc: aiSessionRefresh 返回成功与 aiSessions 快照",
+        r_ai_ref.get("success") is True and isinstance(r_ai_ref.get("aiSessions"), dict),
+        str(r_ai_ref)[:160],
+    )
+
+    r_ai_resp_bad = client.request("aiSessionRespond", {"sessionId": "nonexistent-session", "action": "approve"})
+    res.record(
+        "ipc: aiSessionRespond 拒绝未知会话 ID",
+        r_ai_resp_bad.get("success") is False,
+        str(r_ai_resp_bad)[:140],
+    )
+
+    r_ai_focus_bad = client.request("aiSessionFocus", {"sessionId": "nonexistent-session"})
+    res.record(
+        "ipc: aiSessionFocus 拒绝未知会话 ID",
+        r_ai_focus_bad.get("success") is False and r_ai_focus_bad.get("focused") is False,
+        str(r_ai_focus_bad)[:140],
+    )
+
+    # 7. 日历同步（configure / refresh / sourceAdd / sourceRemove / openMeeting）
+    r_cal_cfg = client.request("calendarConfigure", {"enabled": True, "refreshMinutes": 15, "leadMinutes": 10})
+    res.record(
+        "ipc: calendarConfigure 合法配置生效",
+        r_cal_cfg.get("success") is True and isinstance(r_cal_cfg.get("calendarSync"), dict),
+        str(r_cal_cfg)[:160],
+    )
+
+    r_cal_bad_ref = client.request("calendarConfigure", {"refreshMinutes": 0})
+    res.record(
+        "ipc: calendarConfigure 拒绝越界 refreshMinutes=0",
+        r_cal_bad_ref.get("success") is False,
+        str(r_cal_bad_ref)[:140],
+    )
+
+    r_cal_bad_lead = client.request("calendarConfigure", {"leadMinutes": 999})
+    res.record(
+        "ipc: calendarConfigure 拒绝越界 leadMinutes=999",
+        r_cal_bad_lead.get("success") is False,
+        str(r_cal_bad_lead)[:140],
+    )
+
+    r_cal_ref = client.request("calendarRefresh")
+    res.record("ipc: calendarRefresh 返回成功", r_cal_ref.get("success") is True, str(r_cal_ref)[:140])
+
+    ics_file = data_dir / "e2e-local-calendar.ics"
+    ics_file.write_text("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//DotIsle//E2E//EN\r\nEND:VCALENDAR\r\n", encoding="utf-8")
+
+    r_cal_add = client.request(
+        "calendarSourceAdd",
+        {"id": "e2e_cal_1", "name": "E2E Local Calendar", "kind": "file", "url": str(ics_file)},
+    )
+    res.record("ipc: calendarSourceAdd 添加合法本地 .ics 日历源", r_cal_add.get("success") is True, str(r_cal_add)[:160])
+
+    r_cal_add_bad_id = client.request(
+        "calendarSourceAdd",
+        {"id": "../bad-id", "name": "Bad", "kind": "ics", "url": "https://example.org/cal.ics"},
+    )
+    res.record(
+        "ipc: calendarSourceAdd 拒绝路径遍历 ID",
+        r_cal_add_bad_id.get("success") is False,
+        str(r_cal_add_bad_id)[:140],
+    )
+
+    r_cal_add_ssrf = client.request(
+        "calendarSourceAdd",
+        {"id": "e2e_ssrf", "name": "SSRF", "kind": "ics", "url": "http://127.0.0.1/cal.ics"},
+    )
+    res.record(
+        "ipc: calendarSourceAdd 拒绝回环 SSRF 地址",
+        r_cal_add_ssrf.get("success") is False,
+        str(r_cal_add_ssrf)[:140],
+    )
+
+    r_cal_add_kind = client.request(
+        "calendarSourceAdd",
+        {"id": "e2e_kind", "name": "BadKind", "kind": "ftp", "url": "https://example.org/cal.ics"},
+    )
+    res.record(
+        "ipc: calendarSourceAdd 拒绝非法 kind=ftp",
+        r_cal_add_kind.get("success") is False,
+        str(r_cal_add_kind)[:140],
+    )
+
+    r_cal_rm = client.request("calendarSourceRemove", {"id": "e2e_cal_1"})
+    res.record("ipc: calendarSourceRemove 移除本地日历源", r_cal_rm.get("success") is True, str(r_cal_rm)[:140])
+
+    r_cal_rm_empty = client.request("calendarSourceRemove", {"id": ""})
+    res.record(
+        "ipc: calendarSourceRemove 拒绝空 ID",
+        r_cal_rm_empty.get("success") is False,
+        str(r_cal_rm_empty)[:140],
+    )
+
+    r_cal_meet_ssrf = client.request("calendarOpenMeeting", {"url": "http://127.0.0.1/meet"})
+    res.record(
+        "ipc: calendarOpenMeeting 拒绝非公网 HTTPS 会议链接",
+        r_cal_meet_ssrf.get("success") is False,
+        str(r_cal_meet_ssrf)[:140],
+    )
+
+    # 8. 邮件提醒、配置热重载、备份导出/导入、出厂重置保护、更新跳过/恢复与性能诊断
+    r_mail = client.request(
+        "mailNotify",
+        {"from": "DotIsle QA", "subject": "E2E Regression Mail", "account": "qa@dotisle.local"},
+    )
+    res.record("ipc: mailNotify 合法邮件提醒命令成功", r_mail.get("success") is True, str(r_mail)[:140])
+
+    r_reload = client.request("reloadSettings")
+    res.record(
+        "ipc: reloadSettings 热重载成功",
+        r_reload.get("success") is True and r_reload.get("reloaded") is True,
+        str(r_reload)[:140],
+    )
+
+    backup_path = data_dir / "e2e-config-backup.json"
+    r_exp_file = client.request("exportConfigBackup", {"path": str(backup_path), "includeClipboard": False})
+    res.record(
+        "ipc: exportConfigBackup 导出配置文件并生成校验和",
+        r_exp_file.get("success") is True and bool(r_exp_file.get("checksum")) and backup_path.is_file(),
+        str(r_exp_file)[:160],
+    )
+
+    r_exp_inline = client.request("exportConfigBackup", {"includeClipboard": False})
+    res.record(
+        "ipc: exportConfigBackup 内联导出返回 backup 对象",
+        r_exp_inline.get("success") is True and isinstance(r_exp_inline.get("backup"), dict),
+        str(r_exp_inline)[:160],
+    )
+
+    r_imp_empty = client.request("importConfigBackup", {})
+    res.record(
+        "ipc: importConfigBackup 缺参返回 MISSING_INPUT",
+        r_imp_empty.get("success") is False and r_imp_empty.get("errorCode") == "MISSING_INPUT",
+        str(r_imp_empty)[:140],
+    )
+
+    r_imp_bad = client.request("importConfigBackup", {"json": "{corrupted backup payload"})
+    res.record("ipc: importConfigBackup 拒绝畸形备份 JSON", r_imp_bad.get("success") is False, str(r_imp_bad)[:140])
+
+    r_imp_ok = client.request("importConfigBackup", {"path": str(backup_path)})
+    res.record(
+        "ipc: importConfigBackup 合法备份往返导入并热重载成功",
+        r_imp_ok.get("success") is True and r_imp_ok.get("reloaded") is True,
+        str(r_imp_ok)[:160],
+    )
+
+    r_reset_unconfirmed = client.request("factoryResetConfig", {"confirmed": False})
+    res.record(
+        "ipc: factoryResetConfig 未确认 (confirmed=False) 时显式拒绝",
+        r_reset_unconfirmed.get("success") is False,
+        str(r_reset_unconfirmed)[:140],
+    )
+
+    r_skip = client.request("updateSkip", {"version": "9.9.9"})
+    res.record(
+        "ipc: updateSkip 跳过指定版本成功",
+        r_skip.get("success") is True and r_skip.get("skipped") is True,
+        str(r_skip)[:140],
+    )
+
+    r_unskip = client.request("updateUnskip")
+    res.record(
+        "ipc: updateUnskip 恢复版本更新成功",
+        r_unskip.get("success") is True and r_unskip.get("unskipped") is True,
+        str(r_unskip)[:140],
+    )
+
+    r_perf = client.request("perfDiagnostics")
+    res.record(
+        "ipc: perfDiagnostics 在测试管道返回缓存诊断指标",
+        r_perf.get("success") is True and "snapshotFullHits" in r_perf,
+        str(r_perf)[:160],
+    )
+
+    # 9. 畸形 JSON / 非对象 JSON / 未知命令负向校验与服务存活验证
+    send_raw = getattr(client, "send_raw_line", None)
+    if callable(send_raw):
+        r_malformed = send_raw(b"{not valid json\n", timeout_s=8.0)
+        res.record(
+            "ipc-neg: 畸形 JSON 返回结构化失败响应且不崩溃",
+            r_malformed.get("success") is False,
+            str(r_malformed)[:140],
+        )
+
+        r_array = send_raw(b"[1, 2, 3]\n", timeout_s=8.0)
+        res.record(
+            "ipc-neg: 非对象 JSON 数组返回结构化失败响应",
+            r_array.get("success") is False,
+            str(r_array)[:140],
+        )
+
+        r_bad_ver = send_raw(b'{"version": 99, "command": "ping"}\n', timeout_s=8.0)
+        res.record(
+            "ipc-neg: 非 v1 协议版本返回结构化失败响应",
+            r_bad_ver.get("success") is False,
+            str(r_bad_ver)[:140],
+        )
+
+    r_unknown = client.request("unknownCommandV999", {"probe": True})
+    res.record(
+        "ipc-neg: 未知命令安全返回结构化响应且不崩溃",
+        isinstance(r_unknown, dict) and "success" in r_unknown,
+        str(r_unknown)[:140],
+    )
+
+    r_alive = client.request("ping")
+    res.record(
+        "ipc-neg: 连续负向/畸形请求后管道服务仍健康响应 ping",
+        r_alive.get("success") is True,
+        str(r_alive)[:120],
+    )
+
+
+def verify_agent_hook_pipe_roundtrip(
+    client: PipeTransport,
+    pipe_name: str,
+    res: ScenarioResult,
+) -> None:
+    """通过真实 Windows 命名管道对 sdk/agent-hook/dotisle-agent-hook.py 进行端到端往返验证。"""
+    if not AGENT_HOOK_SCRIPT.is_file():
+        res.record("agent-hook: 桥接脚本存在", False, str(AGENT_HOOK_SCRIPT))
+        return
+
+    # 确保 AI 会话与 Hook 管道服务器处于开启状态（测试管道下自动绑定 \\.\pipe\<pipe_name>.AgentHook）
+    r_cfg = client.request(
+        "aiSessionConfigure",
+        {"enabled": True, "claude": True, "allowApproval": True, "approvalTimeoutSec": 30},
+    )
+    res.record("agent-hook: 启用 AI 会话与隔离 Hook 管道服务", r_cfg.get("success") is True, str(r_cfg)[:140])
+
+    hook_pipe = "\\\\.\\pipe\\" + pipe_name + ".AgentHook"
+    if os.name == "nt":
+        from e2e_harness import kernel as _k32
+
+        if _k32 is not None:
+            wait_deadline = time.monotonic() + 5.0
+            while time.monotonic() < wait_deadline:
+                if _k32.WaitNamedPipeW(hook_pipe, 100):
+                    break
+                time.sleep(0.05)
+
+    hook_env = dict(os.environ)
+    hook_env["DOTISLE_AGENT_HOOK_PIPE"] = hook_pipe
+    py_exe = sys.executable
+
+    # 1. 阻塞审批事件（PermissionRequest）真实命名管道端到端往返
+    hook_input = json.dumps(
+        {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "e2e-hook-session-1",
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo dotisle-hook-e2e"},
+        },
+        ensure_ascii=False,
+    )
+    hook_proc = subprocess.Popen(
+        [py_exe, str(AGENT_HOOK_SCRIPT), "--source", "claude"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=hook_env,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        assert hook_proc.stdin is not None
+        hook_proc.stdin.write(hook_input)
+        hook_proc.stdin.close()
+
+        matched_session: dict[str, Any] | None = None
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            st = client.request("aiSessionRefresh", timeout_s=5.0)
+            sessions = ((st.get("aiSessions") or {}).get("sessions")) or []
+            for item in sessions:
+                if item.get("hookWaiting") is True and item.get("pendingToken"):
+                    matched_session = item
+                    break
+            if matched_session is not None:
+                break
+            if hook_proc.poll() is not None:
+                break
+            time.sleep(0.1)
+
+        res.record(
+            "agent-hook: PermissionRequest 通过真实命名管道进入等待审批态并携带 pendingToken",
+            matched_session is not None,
+            f"matched={matched_session!r}",
+        )
+
+        if matched_session is not None:
+            r_allow = client.request(
+                "aiSessionRespond",
+                {
+                    "sessionId": str(matched_session["id"]),
+                    "action": "approve",
+                    "pendingToken": str(matched_session["pendingToken"]),
+                },
+            )
+            res.record(
+                "agent-hook: aiSessionRespond(approve) 批准挂起审批请求",
+                r_allow.get("success") is True,
+                str(r_allow)[:160],
+            )
+
+        try:
+            stdout_text, stderr_text = hook_proc.communicate(timeout=8.0)
+        except subprocess.TimeoutExpired:
+            hook_proc.kill()
+            stdout_text, stderr_text = hook_proc.communicate(timeout=3.0)
+            res.record("agent-hook: 桥接进程在审批完成后按时退出", False, f"timeout stderr={stderr_text[:160]}")
+            return
+    finally:
+        if hook_proc.poll() is None:
+            hook_proc.terminate()
+            try:
+                hook_proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                hook_proc.kill()
+                hook_proc.wait(timeout=3.0)
+
+    decision_ok = False
+    try:
+        parsed_decision = json.loads(stdout_text) if stdout_text.strip() else {}
+        decision_ok = isinstance(parsed_decision, dict) and (
+            "hookSpecificOutput" in parsed_decision or "decision" in parsed_decision
+        )
+    except ValueError:
+        parsed_decision = {}
+    res.record(
+        "agent-hook: 桥接进程 exit=0 并输出标准审批决策 JSON",
+        hook_proc.returncode == 0 and decision_ok,
+        f"rc={hook_proc.returncode} stdout={stdout_text[:180]!r} stderr={stderr_text[:120]!r}",
+    )
+
+    # 2. 异步生命周期事件（SessionEnd）通过真实命名管道发送后立即非阻塞退出
+    async_res = subprocess.run(
+        [py_exe, str(AGENT_HOOK_SCRIPT), "--source", "claude", "--event", "SessionEnd"],
+        input=json.dumps({"hook_event_name": "SessionEnd", "session_id": "e2e-hook-session-1"}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=hook_env,
+        timeout=8.0,
+        check=False,
+    )
+    res.record(
+        "agent-hook: 异步 SessionEnd 通过真实管道非阻塞发送并 exit=0",
+        async_res.returncode == 0 and async_res.stdout == "",
+        f"rc={async_res.returncode} stdout={async_res.stdout!r}",
+    )
+
+    # 3. 负向用例：畸形 JSON 与不存在的管道均静默 exit=0（绝不阻塞终端）
+    bad_json_res = subprocess.run(
+        [py_exe, str(AGENT_HOOK_SCRIPT), "--source", "claude"],
+        input="{malformed-hook-json",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=hook_env,
+        timeout=8.0,
+        check=False,
+    )
+    res.record(
+        "agent-hook: 畸形 JSON 输入静默 exit=0 且无 stdout 污染",
+        bad_json_res.returncode == 0 and bad_json_res.stdout == "",
+        f"rc={bad_json_res.returncode}",
+    )
+
+    missing_env = dict(hook_env)
+    missing_env["DOTISLE_AGENT_HOOK_PIPE"] = r"\\.\pipe\DotIsle.Nonexistent.AgentHook.404"
+    missing_res = subprocess.run(
+        [py_exe, str(AGENT_HOOK_SCRIPT), "--source", "claude"],
+        input=hook_input,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=missing_env,
+        timeout=8.0,
+        check=False,
+    )
+    res.record(
+        "agent-hook: 管道不存在时静默放行 exit=0 不阻塞终端",
+        missing_res.returncode == 0 and missing_res.stdout == "",
+        f"rc={missing_res.returncode}",
+    )
+
+
+def run_ipc_and_shell_regression_scenario(
+    exe: Path,
+    work_root: Path,
+    expected_version: str = EXPECTED_APP_VERSION,
+) -> ScenarioResult:
+    """运行扩展 IPC 全量命令回归、Agent Hook 真管道往返与 Win32 Shell 回归场景。"""
+    res = ScenarioResult(scenario="ipc_and_shell_regression", passed=True)
+    data_dir = work_root / "ipc-shell-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    pipe = make_test_pipe_name("ipc_shell")
+    proc = ManagedIslandProcess(exe, data_dir, pipe)
+    try:
+        proc.start()
+        state = proc.client.request("state", timeout_s=10.0)
+        res.record(
+            "ipc-shell: 进程启动就绪且版本匹配",
+            state.get("success") is True and state.get("version") == expected_version,
+            f"version={state.get('version')!r}",
+        )
+        verify_expanded_ipc_commands_contract(proc.client, data_dir, res)
+        if os.name == "nt":
+            verify_agent_hook_pipe_roundtrip(proc.client, pipe, res)
+        ok_stop, stop_detail = proc.graceful_stop()
+        res.record("ipc-shell: 优雅退出 (exit=0)", ok_stop, stop_detail)
+    except (OSError, TimeoutError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        proc._force_reap_after_failure()
+        res.passed = False
+        res.error = str(exc)
+    return res
+
+
 def run_process_e2e_suite(
     exe: Path,
     scenarios: list[str] | None = None,
     keep_temp: bool = False,
     expected_version: str = EXPECTED_APP_VERSION,
 ) -> dict[str, Any]:
-    selected = scenarios or ["clean_install", "upgrade", "corrupted"]
+    selected = scenarios or ["clean_install", "upgrade", "corrupted", "ipc_and_shell_regression"]
     report: dict[str, Any] = {
         "ok": False,
         "exe": str(exe),
@@ -892,6 +1454,11 @@ def run_process_e2e_suite(
         ),
         "upgrade": run_upgrade_scenario,
         "corrupted": run_corrupted_scenario,
+        "ipc_and_shell_regression": lambda target_exe, root: run_ipc_and_shell_regression_scenario(
+            target_exe,
+            root,
+            expected_version=expected_version,
+        ),
     }
 
     try:
@@ -951,8 +1518,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--scenarios",
         nargs="+",
-        choices=["clean_install", "upgrade", "corrupted"],
-        default=["clean_install", "upgrade", "corrupted"],
+        choices=["clean_install", "upgrade", "corrupted", "ipc_and_shell_regression"],
+        default=["clean_install", "upgrade", "corrupted", "ipc_and_shell_regression"],
         help="要运行的 E2E 场景列表",
     )
     parser.add_argument("--report", type=Path, help="输出 JSON 报告路径")
