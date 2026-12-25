@@ -79,7 +79,13 @@ class MockUpgradePipe:
             "TaskbarPosition": 100,
             "TaskbarWidth": 220,
             "CapsuleCornerRadius": 21,
+            "IslandTopGap": 24,
             "TaskbarStyle": "Transparent",
+            "Motion": {
+                "Radius": 40,
+                "Gap": 24,
+                "Spring": {"Stiffness": 400, "Damping": 26, "Mass": 0.3},
+            },
         }
 
     def request(self, command: str, value: Any = None, timeout_s: float = 8.0) -> dict[str, Any]:
