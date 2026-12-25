@@ -691,7 +691,7 @@ int main() {
     fs::path dir = makeTempDir("dlp_free_text");
     writeAll(
         dir / "settings.json",
-        R"({
+        std::string(R"({
           "SettingsTheme": "Dark",
           "Note1": "password=Hunter2!",
           "Note2": "Authorization: Basic dXNlcjpwYXNz",
@@ -848,6 +848,7 @@ int main() {
           "CustomR6Carrier13": "apiKeyUnsealed=r6-unseal-1",
           "CustomR6Carrier14": "privateKeyUnwrapped=r6-unwrap-1",
           "CustomR6Carrier15": "passwordUnprotected=r6-unprot-1",
+        )") + R"(
           "CustomR6Carrier16": "apiKeyCleartext=r6-clear-1",
           "CustomR6Carrier17": "secretBodies=r6-bodies-1",
           "CustomR6Carrier18": "apiKeyExported=r6-exp-1",

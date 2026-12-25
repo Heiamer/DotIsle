@@ -3,11 +3,15 @@ package ui
 import (
 	"fmt"
 
+	"dotisle/settings/diagnostics"
 	"github.com/egoist/mygo"
 )
 
 // ReportError displays an error from an embedded native module on the UI thread.
-func (a *App) ReportError(message string) { a.pushToast(message) }
+func (a *App) ReportError(message string) {
+	a.RecordRuntimeError(diagnostics.CategoryWidget, "DESKTOP_BRIDGE_ERROR", message, "ReportError")
+	a.pushToast(message)
+}
 
 // command returns pipe and application failures to the main thread. An accepted
 // moduleApply must close this process so the updater can release its loaded DLLs.
@@ -46,6 +50,7 @@ func (a *App) resetCommandState(name string) {
 func (a *App) applyCommandReply(name string, reply map[string]any, err error) bool {
 	a.resetCommandState(name)
 	if err != nil {
+		a.RecordRuntimeError(diagnostics.CategoryIPC, "COMMAND_REQUEST_FAILED", err.Error(), name)
 		a.pushToast("请求失败：" + err.Error())
 		return false
 	}
@@ -61,6 +66,7 @@ func (a *App) applyCommandReply(name string, reply map[string]any, err error) bo
 		if message == "" {
 			message = stateString(reply, "操作未成功，请重试。", "error")
 		}
+		a.RecordRuntimeError(diagnostics.CategoryIPC, "COMMAND_REJECTED", message, name)
 		a.pushToast(fmt.Sprintf("操作失败：%s", message))
 		return false
 	}
