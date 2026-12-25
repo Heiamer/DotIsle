@@ -141,55 +141,116 @@ class ConfigMigrationE2ETests(unittest.TestCase):
             self.assertEqual(loaded["state"], "committing")
             self.assertEqual(loaded["files"][0]["relativePath"], "settings.json")
 
-    def test_native_cpp_and_go_cross_platform_suites_when_available(self) -> None:
-        # 在存在 g++ 的环境（如 Linux 沙箱）下真实编译并执行全套 10 项 C++ ASan/UBSan 测试
+    @staticmethod
+    def _find_go_bin() -> str | None:
+        env_go = os.environ.get("GO_EXE", "").strip()
+        if env_go and Path(env_go).is_file():
+            return env_go
+        return shutil.which("go")
+
+    def _compile_cpp_backup_binary(self, sources: list[Path], out_bin: Path, *, asan: bool = False) -> None:
+        if os.name == "nt":
+            cl = shutil.which("cl")
+            gxx = shutil.which("g++")
+            if cl:
+                compile_cmd = [
+                    cl,
+                    "/nologo",
+                    "/std:c++23",
+                    "/utf-8",
+                    "/EHsc",
+                    "/W4",
+                    f"/I{CPP_BACKUP_H.parent}",
+                    *(str(src) for src in sources),
+                    f"/Fe:{out_bin}",
+                ]
+                res = subprocess.run(
+                    compile_cmd,
+                    cwd=str(out_bin.parent),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, f"MSVC C++ compile failed:\n{res.stdout}\n{res.stderr}")
+                return
+            self.assertIsNotNone(gxx, "Windows 环境下必须具备 MSVC cl.exe 或 g++ 以编译跨语言互操作驱动")
+            assert gxx is not None
+            compile_cmd = [
+                gxx,
+                "-std=c++23",
+                f"-I{CPP_BACKUP_H.parent}",
+                *(str(src) for src in sources),
+                "-o",
+                str(out_bin),
+            ]
+            res = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
+            return
+
         gxx = shutil.which("g++")
-        if gxx and os.name != "nt":
+        self.assertIsNotNone(gxx, "POSIX 环境下必须具备 g++ 以编译 config_backup C++23 测试")
+        assert gxx is not None
+        compile_cmd = [
+            gxx,
+            "-std=c++23",
+            *(["-fsanitize=address,undefined", "-Wall", "-Wextra"] if asan else []),
+            f"-I{CPP_BACKUP_H.parent}",
+            *(str(src) for src in sources),
+            "-o",
+            str(out_bin),
+        ]
+        res = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
+
+    def test_native_cpp_and_go_cross_platform_suites_when_available(self) -> None:
+        # 1. C++ config_backup_test：Windows 优先运行已构建产物，否则直接编译运行；POSIX 使用 g++ ASan/UBSan
+        if os.name == "nt":
+            bin_dir = os.environ.get("DOTISLE_CPP_TEST_BIN_DIR", "").strip()
+            prebuilt = Path(bin_dir) / "config_backup_test.exe" if bin_dir else None
+            if prebuilt is not None and prebuilt.is_file():
+                run_res = subprocess.run([str(prebuilt)], capture_output=True, text=True, check=False)
+                self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
+                self.assertIn("all 18 test suites passed", run_res.stdout)
+            else:
+                with tempfile.TemporaryDirectory(prefix="dotisle_cpp_e2e_") as tmp:
+                    bin_path = Path(tmp) / "config_backup_test.exe"
+                    self._compile_cpp_backup_binary([CPP_BACKUP_CPP, CPP_BACKUP_TEST], bin_path)
+                    run_res = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
+                    self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
+                    self.assertIn("all 18 test suites passed", run_res.stdout)
+        else:
             with tempfile.TemporaryDirectory(prefix="dotisle_cpp_e2e_") as tmp:
                 bin_path = Path(tmp) / "config_backup_test"
-                compile_cmd = [
-                    gxx,
-                    "-std=c++23",
-                    "-fsanitize=address,undefined",
-                    "-Wall",
-                    "-Wextra",
-                    f"-I{CPP_BACKUP_H.parent}",
-                    str(CPP_BACKUP_CPP),
-                    str(CPP_BACKUP_TEST),
-                    "-o",
-                    str(bin_path),
-                ]
-                res = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
-                self.assertEqual(res.returncode, 0, f"C++ compile failed:\n{res.stderr}")
+                self._compile_cpp_backup_binary([CPP_BACKUP_CPP, CPP_BACKUP_TEST], bin_path, asan=True)
                 run_res = subprocess.run([str(bin_path)], capture_output=True, text=True, check=False)
                 self.assertEqual(run_res.returncode, 0, f"C++ tests failed:\n{run_res.stdout}\n{run_res.stderr}")
                 self.assertIn("all 18 test suites passed", run_res.stdout)
 
-        # 在存在 go 工具链的环境下真实执行 Go prefs 竞态测试
-        go_bin = shutil.which("go")
-        if go_bin:
-            go_cmd = [go_bin, "test", "-race", "-count=1", "./prefs/..."]
-            if os.name == "nt":
-                go_cmd = [go_bin, "test", "-count=1", "./prefs/..."]
-            go_res = subprocess.run(
-                go_cmd,
-                cwd=str(REPO_ROOT / "Go" / "settings-center"),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(go_res.returncode, 0, f"Go prefs tests failed:\n{go_res.stdout}\n{go_res.stderr}")
+        # 2. 强制执行 Go prefs 测试（严禁静默跳过）
+        go_bin = self._find_go_bin()
+        self.assertIsNotNone(go_bin, "必须具备 Go 工具链（GO_EXE 或 PATH 中的 go）以执行 prefs 测试")
+        assert go_bin is not None
+        go_cmd = [go_bin, "test", "-race", "-count=1", "./prefs/..."]
+        if os.name == "nt":
+            go_cmd = [go_bin, "test", "-count=1", "./prefs/..."]
+        go_res = subprocess.run(
+            go_cmd,
+            cwd=str(REPO_ROOT / "Go" / "settings-center"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(go_res.returncode, 0, f"Go prefs tests failed:\n{go_res.stdout}\n{go_res.stderr}")
 
         # 校验备份文件名正则在两套实现中保持一致
         self.assertIsNotNone(re.search(r"dotisle-backup-%04d%02d%02d\.json", CPP_BACKUP_CPP.read_text(encoding="utf-8")))
         self.assertIsNotNone(re.search(r"dotisle-backup-%s\.json", GO_BACKUP_GO.read_text(encoding="utf-8")))
 
     def test_cpp_go_bidirectional_interop_e2e(self) -> None:
-        """真实双向跨语言互操作测试：C++ 导出 -> Go 预览并导入；Go 导出 -> C++ 校验并导入。"""
-        gxx = shutil.which("g++")
-        go_bin = shutil.which("go")
-        if not (gxx and go_bin and os.name != "nt"):
-            self.skipTest("requires g++ and go on POSIX environment")
+        """真实双向跨语言互操作测试：C++ 导出 -> Go 预览并导入；Go 导出 -> C++ 校验并导入（Linux 与 Windows 均强制执行）。"""
+        go_bin = self._find_go_bin()
+        self.assertIsNotNone(go_bin, "必须具备 Go 工具链（GO_EXE 或 PATH 中的 go）以执行 C++/Go 双向互操作测试")
+        assert go_bin is not None
 
         cpp_driver_src = r"""
 #include "config_backup.h"
@@ -283,24 +344,10 @@ func main() {
         with tempfile.TemporaryDirectory(prefix="dotisle_interop_e2e_") as tmp:
             tmp_path = Path(tmp)
             cpp_src = tmp_path / "cpp_driver.cpp"
-            cpp_bin = tmp_path / "cpp_driver"
+            cpp_bin = tmp_path / ("cpp_driver.exe" if os.name == "nt" else "cpp_driver")
             cpp_src.write_text(cpp_driver_src, encoding="utf-8")
 
-            c_res = subprocess.run(
-                [
-                    gxx,
-                    "-std=c++23",
-                    f"-I{CPP_BACKUP_H.parent}",
-                    str(CPP_BACKUP_CPP),
-                    str(cpp_src),
-                    "-o",
-                    str(cpp_bin),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(c_res.returncode, 0, f"C++ interop driver compile failed:\n{c_res.stderr}")
+            self._compile_cpp_backup_binary([CPP_BACKUP_CPP, cpp_src], cpp_bin, asan=False)
 
             go_src = tmp_path / "go_driver.go"
             go_src.write_text(go_driver_src, encoding="utf-8")
