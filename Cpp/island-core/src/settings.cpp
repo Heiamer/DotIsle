@@ -67,6 +67,7 @@ static std::string reply(const Settings& server, Model& model, std::string_view 
         if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
+            model.shutdown();
             exitRequested = true;
             return "{\"success\":true,\"restarted\":true}\n";
         }
@@ -320,6 +321,7 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         return GetOverlappedResult(pipe.value,&async,&bytes,FALSE) != FALSE;
     };
     started.set_value();
+    bool shutdownDone = false;
     while (WaitForSingleObject(server.stop.value,0) == WAIT_TIMEOUT) {
         DWORD bytes{};
         bool connected = io([&](OVERLAPPED* async){ return ConnectNamedPipe(pipe.value,async); },INFINITE,bytes);
@@ -362,12 +364,15 @@ static void serve(Settings& server, HWND window, std::promise<void>& started) {
         }
         DisconnectNamedPipe(pipe.value);
         if (exitRequested) {
+            shutdownDone = true;
             PostMessageW(window,WM_CLOSE,0,0);
             break;
         }
     }
-    model.tick();
-    model.shutdown();
+    if (!shutdownDone) {
+        model.tick();
+        model.shutdown();
+    }
 }
 
 bool Settings::send(std::wstring command,std::wstring id,double revision) {
