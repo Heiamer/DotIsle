@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,10 +18,39 @@ type event struct {
 	State    map[string]any `json:"state,omitempty"`
 }
 
+type publishedEvent struct {
+	sequence uint64
+	payload  string
+}
+
 type snapshotStream struct {
 	sync.Mutex
-	latest  event
+	latest  publishedEvent
 	changed chan struct{}
+}
+
+func marshalSnapshotPayload(seq uint64, stateRaw []byte) string {
+	extra := 36
+	if len(stateRaw) > 0 {
+		extra += len(stateRaw) + 10
+	}
+	buf := make([]byte, 0, extra)
+	buf = append(buf, `{"type":"snapshot","sequence":`...)
+	buf = strconv.AppendUint(buf, seq, 10)
+	if len(stateRaw) > 0 {
+		buf = append(buf, `,"state":`...)
+		buf = append(buf, stateRaw...)
+	}
+	buf = append(buf, '}')
+	return string(buf)
+}
+
+func marshalHeartbeatPayload(seq uint64) string {
+	buf := make([]byte, 0, 48)
+	buf = append(buf, `{"type":"heartbeat","sequence":`...)
+	buf = strconv.AppendUint(buf, seq, 10)
+	buf = append(buf, '}')
+	return string(buf)
 }
 
 // CloneSnapshot recursively deep-copies a JSON-like snapshot map and its nested
@@ -73,17 +103,31 @@ func cloneSnapshotValue(v any) any {
 	}
 }
 
-// Publish receives packets from the native state pump and stores an isolated
-// deep copy so WebSocket encoders cannot race with other snapshot consumers.
+// Publish receives packets from the native state pump, serializes the snapshot
+// payload once into an immutable JSON string, and shares it across all WebSocket
+// clients so encoders never race with callers or repeat json.Marshal per client.
 func (s *Server) Publish(state map[string]any) {
 	if state == nil {
 		return
 	}
-	cloned := CloneSnapshot(state)
+	var stateRaw []byte
+	if len(state) > 0 {
+		var err error
+		stateRaw, err = json.Marshal(state)
+		if err != nil {
+			return
+		}
+	}
 	s.events.Lock()
 	defer s.events.Unlock()
-	s.events.latest = event{Type: "snapshot", Sequence: s.events.latest.Sequence + 1, State: cloned}
-	close(s.events.changed)
+	seq := s.events.latest.sequence + 1
+	s.events.latest = publishedEvent{
+		sequence: seq,
+		payload:  marshalSnapshotPayload(seq, stateRaw),
+	}
+	if s.events.changed != nil {
+		close(s.events.changed)
+	}
 	s.events.changed = make(chan struct{})
 }
 
@@ -111,10 +155,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 			defer func() { _ = conn.SetDeadline(time.Now()); _ = conn.Close(); <-readerDone }()
-			sendEvent := func(e event) bool {
+			sendText := func(payload string) bool {
 				_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-				payload, err := json.Marshal(e)
-				return err == nil && websocket.Message.Send(conn, string(payload)) == nil
+				return websocket.Message.Send(conn, payload) == nil
 			}
 
 			heartbeat := time.NewTicker(15 * time.Second)
@@ -124,11 +167,11 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				s.events.Lock()
 				latest, changed := s.events.latest, s.events.changed
 				s.events.Unlock()
-				if latest.Sequence != last {
-					if !sendEvent(latest) {
+				if latest.sequence != last {
+					if !sendText(latest.payload) {
 						return
 					}
-					last = latest.Sequence
+					last = latest.sequence
 				}
 				select {
 				case <-s.done:
@@ -137,7 +180,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 					return
 				case <-changed:
 				case <-heartbeat.C:
-					if !sendEvent(event{Type: "heartbeat", Sequence: last}) {
+					if !sendText(marshalHeartbeatPayload(last)) {
 						return
 					}
 				}

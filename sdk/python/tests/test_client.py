@@ -4,15 +4,24 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, ClassVar
 
-from dotisle import COMMANDS, DotIsleClient, DotIsleError, __version__, builtin_icon, find_endpoint, icon_from_file
+from dotisle import (
+    COMMANDS,
+    DotIsleClient,
+    DotIsleError,
+    __version__,
+    builtin_icon,
+    find_endpoint,
+    icon_from_file,
+)
 
 
 class FakeDotIsle(BaseHTTPRequestHandler):
     token = "test-token"
-    requests = []
-    actions = []
-    pending_resume = None
+    requests: ClassVar[list[tuple[str, Any]]] = []
+    actions: ClassVar[list[dict[str, Any]]] = []
+    pending_resume: ClassVar[dict[str, Any] | None] = None
 
     def log_message(self, *args):
         pass
@@ -235,6 +244,12 @@ class ClientTests(unittest.TestCase):
         parsed = {group: re.findall(r'"([A-Za-z]+)"', body)
                   for group, body in re.findall(r'"(\w+)":\s*\{([^}]*)\}', text)}
         self.assertEqual({group: list(names) for group, names in COMMANDS.items()}, parsed)
+        self.assertIn("reloadSettings", COMMANDS["settings"])
+        self.assertIn("aiSessionRespond", COMMANDS["extensions"])
+        self.assertIn("calendarRefresh", COMMANDS["extensions"])
+        self.assertIn("mailNotify", COMMANDS["extensions"])
+        self.assertIn("productivity", COMMANDS)
+        self.assertEqual(len(COMMANDS["productivity"]), 17)
 
 
 if __name__ == "__main__":

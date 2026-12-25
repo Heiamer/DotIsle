@@ -7,15 +7,11 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestTaskbarOriginalCppParity(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Win32 LCMapStringEx/msvcrt C-locale parity fixture requires Windows")
-	}
 	data, err := os.ReadFile("testdata/taskbar-parity.json")
 	if err != nil {
 		t.Fatal(err)

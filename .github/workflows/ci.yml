@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   lint-and-python-tests:
-    name: Lint, YAML & Python Unit Tests
+    name: Lint, YAML, SDK, Node.js & Python Unit Tests
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -27,6 +27,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install Python lint and YAML tools
         run: |
@@ -41,21 +45,69 @@ jobs:
             throw "crystal.hlsl checksum mismatch: $hash"
           }
 
-      - name: Python syntax and Ruff lint check
+      - name: Python syntax and Ruff lint check (expanded scope)
         run: |
-          python -m py_compile tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py tests/verify_ipc_snapshot_async_e2e.py tests/test_ipc_snapshot_async_telemetry_e2e.py
+          $lintFiles = @(
+            'tools/pr_gate.py',
+            'tools/check_release_workflows.py',
+            'sdk/python/dotisle/__init__.py',
+            'sdk/python/tests/test_client.py',
+            'sdk/agent-hook/dotisle-agent-hook.py',
+            'tests/qa_process_e2e.py',
+            'tests/qa_full_e2e_gate.py',
+            'tests/verify_fullscreen_auto_hide.py',
+            'tests/verify_ipc_snapshot_async_e2e.py',
+            'tests/verify_update_matrix.py',
+            'tests/test_pr_gate.py',
+            'tests/test_e2e_scripts.py',
+            'tests/test_fullscreen_auto_hide.py',
+            'tests/test_ipc_snapshot_async_telemetry_e2e.py',
+            'tests/test_ai_session_hooks_e2e.py',
+            'tests/test_config_migration_e2e.py',
+            'tests/test_devices_hotplug_e2e.py',
+            'tests/test_media_polling_e2e.py',
+            'tests/test_publish_release_channels.py',
+            'tests/test_release_workflows_security.py'
+          )
+          python -m py_compile @lintFiles
           if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
-          ruff check tools/pr_gate.py tests/qa_process_e2e.py tests/qa_full_e2e_gate.py tests/test_pr_gate.py tests/test_e2e_scripts.py tests/verify_fullscreen_auto_hide.py tests/test_fullscreen_auto_hide.py tests/verify_ipc_snapshot_async_e2e.py tests/test_ipc_snapshot_async_telemetry_e2e.py
+          ruff check --ignore E402,E741 @lintFiles
           if ($LASTEXITCODE -ne 0) { throw 'ruff check failed' }
 
-      - name: Validate CI workflow templates YAML
+      - name: Validate CI workflows and templates YAML
         run: |
-          python -c "import pathlib, yaml; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in pathlib.Path('tools/ci-templates').glob('*.yml')]; print('YAML templates OK')"
-          if ($LASTEXITCODE -ne 0) { throw 'YAML template validation failed' }
+          python -c "import pathlib, yaml; files = list(pathlib.Path('.github/workflows').glob('*.yml')) + list(pathlib.Path('tools/ci-templates').glob('*.yml')); [yaml.safe_load(p.read_text(encoding='utf-8')) for p in files]; print(f'YAML OK ({len(files)} files)')"
+          if ($LASTEXITCODE -ne 0) { throw 'YAML validation failed' }
 
-      - name: Run Python unit tests
+      - name: Run Python SDK contract & unit tests
         run: |
-          python -m unittest discover -s tests -p "test_*.py" -v
+          $env:PYTHONPATH = 'sdk/python'
+          python -m unittest discover -s sdk/python/tests -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Python SDK tests failed' }
+
+      - name: Run Node.js NetEase timeline & control tests
+        run: |
+          node --test tests/netease-timeline.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Node.js netease-timeline tests failed' }
+          node tools/test_netease_control.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Node.js test_netease_control failed' }
+
+      - name: Run Python unit tests (non-native E2E suites)
+        run: |
+          $nativeE2e = @(
+            'test_ai_session_hooks_e2e.py',
+            'test_config_migration_e2e.py',
+            'test_devices_hotplug_e2e.py',
+            'test_media_polling_e2e.py'
+          )
+          $unitFiles = @(
+            Get-ChildItem tests -Filter 'test_*.py' |
+              Where-Object { $nativeE2e -notcontains $_.Name } |
+              Sort-Object Name |
+              ForEach-Object { "tests/$($_.Name)" }
+          )
+          if ($unitFiles.Count -eq 0) { throw 'No Python unit test files discovered' }
+          python -m unittest @unitFiles -v
           if ($LASTEXITCODE -ne 0) { throw 'Python unit tests failed' }
 
   go-test-and-build:
@@ -135,13 +187,30 @@ jobs:
           if (Test-Path (Join-Path $runtime 'Data')) {
             Remove-Item (Join-Path $runtime 'Data') -Recurse -Force
           }
+          $testBins = Join-Path $env:RUNNER_TEMP 'cpp-test-bins'
+          New-Item -ItemType Directory -Force $testBins | Out-Null
+          foreach ($exeName in @('ai_session_test.exe', 'config_backup_test.exe', 'media_fallback_test.exe', 'activity_test.exe')) {
+            $srcExe = Join-Path $bld "Release/$exeName"
+            if (-not (Test-Path -LiteralPath $srcExe)) {
+              throw "Expected C++ test binary missing: $srcExe"
+            }
+            Copy-Item -LiteralPath $srcExe -Destination (Join-Path $testBins $exeName) -Force
+          }
           "CPP_RUNTIME_DIR=$runtime" >> $env:GITHUB_ENV
+          "CPP_TEST_BINS_DIR=$testBins" >> $env:GITHUB_ENV
 
       - name: Upload C++ runtime artifact
         uses: actions/upload-artifact@v4
         with:
           name: cpp-runtime
           path: ${{ env.CPP_RUNTIME_DIR }}
+          retention-days: 3
+
+      - name: Upload C++ test binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpp-test-binaries
+          path: ${{ env.CPP_TEST_BINS_DIR }}
           retention-days: 3
 
   cpp-asan-build-and-test:
@@ -217,12 +286,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CTest ASan failed' }
 
   windows-full-e2e-gate:
-    name: Real Process E2E & Full Runtime Gate
+    name: Real Process E2E, Cross-Lang Interop & Portable ZIP Gate
     needs:
       - go-test-and-build
       - cpp-release-build-and-test
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         shell: pwsh
@@ -233,7 +302,20 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download C++ runtime and Go center binary
+      - name: Setup Go 1.27.3 for cross-language backup interop E2E
+        run: |
+          $goZip = Join-Path $env:RUNNER_TEMP 'go1.27.3.windows-amd64.zip'
+          Invoke-WebRequest 'https://go.dev/dl/go1.27.3.windows-amd64.zip' -OutFile $goZip
+          $hash = (Get-FileHash $goZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
+            throw "Go toolchain checksum mismatch: $hash"
+          }
+          Expand-Archive $goZip (Join-Path $env:RUNNER_TEMP 'go') -Force
+          "GO_EXE=$(Join-Path $env:RUNNER_TEMP 'go/go/bin/go.exe')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOTOOLCHAIN=local" >> $env:GITHUB_ENV
+
+      - name: Download C++ runtime, test binaries and Go center binary
         uses: actions/download-artifact@v4
         with:
           name: cpp-runtime
@@ -245,33 +327,99 @@ jobs:
           name: center-binary
           path: ${{ runner.temp }}/dotisle-runtime
 
-      - name: Run full process-level E2E gate
+      - name: Download C++ test binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: cpp-test-binaries
+          path: ${{ runner.temp }}/cpp-test-bins
+
+      - name: Run cross-language backup interop, hotplug & native feature E2E (zero skips)
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found at $vswhere" }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vsPath)) {
+            throw 'Failed to locate Visual Studio installation with VC x64 tools'
+          }
+          $devShellDll = Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+          Import-Module $devShellDll
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $env:DOTISLE_CPP_TEST_BIN_DIR = Join-Path $env:RUNNER_TEMP 'cpp-test-bins'
+          python -m unittest `
+            tests/test_ai_session_hooks_e2e.py `
+            tests/test_config_migration_e2e.py `
+            tests/test_devices_hotplug_e2e.py `
+            tests/test_media_polling_e2e.py `
+            -v
+          if ($LASTEXITCODE -ne 0) { throw 'Cross-language / native E2E suites failed' }
+
+      - name: Package Portable ZIP with RuntimeFiles.json and extract to fresh directory
+        run: |
+          $ver = '5.6.4'
+          $stageParent = Join-Path $env:RUNNER_TEMP 'portable-stage'
+          $stageDir = Join-Path $stageParent "LyricIsland-$ver"
+          $distDir = Join-Path $env:RUNNER_TEMP 'portable-dist'
+          $extractParent = Join-Path $env:RUNNER_TEMP 'portable-extracted'
+          foreach ($dir in @($stageParent, $distDir, $extractParent)) {
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            New-Item -ItemType Directory -Force $dir | Out-Null
+          }
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'dotisle-runtime') $stageDir -Recurse -Force
+          if (Test-Path (Join-Path $stageDir 'Data')) {
+            Remove-Item (Join-Path $stageDir 'Data') -Recurse -Force
+          }
+          python build/e2e_cpp_release.py --repo "$env:GITHUB_WORKSPACE" --version $ver --runtime $stageDir --generate-inventory
+          if ($LASTEXITCODE -ne 0) { throw 'RuntimeFiles.json generation failed' }
+          $zipPath = Join-Path $distDir "LyricIsland-$ver-Portable.zip"
+          Compress-Archive -Path $stageDir -DestinationPath $zipPath -Force
+          if (-not (Test-Path -LiteralPath $zipPath)) { throw "Portable ZIP was not created: $zipPath" }
+          Expand-Archive -Path $zipPath -DestinationPath $extractParent -Force
+          $extractedRuntime = Join-Path $extractParent "LyricIsland-$ver"
+          if (-not (Test-Path -LiteralPath (Join-Path $extractedRuntime 'LyricIsland.exe'))) {
+            throw "Extracted portable runtime missing LyricIsland.exe: $extractedRuntime"
+          }
+          "PORTABLE_ZIP_PATH=$zipPath" >> $env:GITHUB_ENV
+          "PORTABLE_RUNTIME_DIR=$extractedRuntime" >> $env:GITHUB_ENV
+
+      - name: Run full process-level E2E gate on extracted Portable ZIP
         run: |
           New-Item -ItemType Directory -Force validation | Out-Null
           python tests/qa_full_e2e_gate.py `
             --repo "$env:GITHUB_WORKSPACE" `
             --version "5.6.4" `
-            --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
+            --package-zip "$env:PORTABLE_ZIP_PATH" `
+            --runtime "$env:PORTABLE_RUNTIME_DIR" `
             --report "validation/qa-full-e2e-report.json"
           if ($LASTEXITCODE -ne 0) { throw 'Full E2E gate failed' }
 
-      - name: Run fullscreen auto-hide and trigger memory E2E
+      - name: Run fullscreen auto-hide and trigger memory E2E on extracted Portable ZIP
         run: |
           python tests/verify_fullscreen_auto_hide.py `
-            --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
+            --runtime "$env:PORTABLE_RUNTIME_DIR" `
             --report "validation/verify-fullscreen-auto-hide-report.json"
           if ($LASTEXITCODE -ne 0) { throw 'Fullscreen auto-hide E2E failed' }
           Get-Content "validation/verify-fullscreen-auto-hide-report.json"
 
-      - name: Run IPC snapshot cache & async telemetry process E2E
+      - name: Run IPC snapshot cache & async telemetry process E2E on extracted Portable ZIP
         run: |
           python tests/verify_ipc_snapshot_async_e2e.py `
-            --runtime "$env:RUNNER_TEMP/dotisle-runtime" `
+            --runtime "$env:PORTABLE_RUNTIME_DIR" `
             --report "validation/verify-ipc-snapshot-async-report.json"
           if ($LASTEXITCODE -ne 0) { throw 'IPC snapshot & async telemetry E2E failed' }
           Get-Content "validation/verify-ipc-snapshot-async-report.json"
 
-      - name: Upload E2E report
+      - name: Run real DotIsle.Updater.exe apply & rollback E2E matrix on extracted Portable ZIP
+        run: |
+          python tests/verify_update_matrix.py `
+            --runtime "$env:PORTABLE_RUNTIME_DIR" `
+            --package-zip "$env:PORTABLE_ZIP_PATH" `
+            --version "5.6.4" `
+            --suite ci `
+            --scratch "$env:RUNNER_TEMP/update-matrix-runs" `
+            --report "validation/update-matrix-report.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Real DotIsle.Updater.exe apply/rollback E2E matrix failed' }
+
+      - name: Upload E2E reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -280,4 +428,5 @@ jobs:
             validation/qa-full-e2e-report.json
             validation/verify-fullscreen-auto-hide-report.json
             validation/verify-ipc-snapshot-async-report.json
+            validation/update-matrix-report.json
           retention-days: 7
