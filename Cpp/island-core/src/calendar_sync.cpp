@@ -1,6 +1,7 @@
 #include "calendar_sync.h"
 #include "calendar_duration.h"
 #include "calendar_winhttp_guard.h"
+#include "local_ics_path_core.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -11,8 +12,11 @@
 #include "handles.h"
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -1352,36 +1356,200 @@ std::string normalizeCalendarUrl(std::string_view raw) {
     return s;
 }
 
-bool validateLocalIcsPath(std::string_view utf8Path, std::string* errorOut) {
-    if (utf8Path.empty() || utf8Path.size() > 2048) {
-        if (errorOut) *errorOut = "本地日历文件路径无效";
+namespace {
+
+bool checkLocalIcsFilesystemNodes(const std::filesystem::path& p, std::string* errorOut) {
+#ifdef _WIN32
+    const std::wstring wpath = p.wstring();
+    if (wpath.size() < 4 || wpath[1] != L':' || (wpath[2] != L'\\' && wpath[2] != L'/')) {
+        if (errorOut) *errorOut = "本地日历文件必须为合法本地盘符绝对路径";
         return false;
     }
-    for (unsigned char ch : utf8Path) {
-        if (ch < 0x20 || ch == 0x7f) {
-            if (errorOut) *errorOut = "本地日历文件路径包含非法控制字符";
+    wchar_t rootDrive[4] = {wpath[0], L':', L'\\', L'\0'};
+    const UINT driveType = GetDriveTypeW(rootDrive);
+    if (driveType == DRIVE_REMOTE || driveType == DRIVE_UNKNOWN || driveType == DRIVE_NO_ROOT_DIR) {
+        if (errorOut) *errorOut = "禁止通过网络映射盘或无效驱动器读取本地日历";
+        return false;
+    }
+
+    // 逐级检查路径前缀，阻断文件符号链接、目录符号链接、NTFS Junction 与重解析点
+    std::filesystem::path walk;
+    bool first = true;
+    for (const auto& part : p) {
+        walk /= part;
+        if (first) {
+            first = false;
+            continue; // root_name (e.g. "C:")
+        }
+        if (part == L"\\" || part == L"/") {
+            continue; // root_directory
+        }
+        const DWORD attrs = GetFileAttributesW(walk.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            if (errorOut) *errorOut = "指定的本地日历文件不存在或无法读取";
             return false;
         }
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            if (errorOut) *errorOut = "禁止通过符号链接或重解析点读取本地日历文件";
+            return false;
+        }
+    }
+
+    const DWORD leafAttrs = GetFileAttributesW(wpath.c_str());
+    if (leafAttrs == INVALID_FILE_ATTRIBUTES ||
+        (leafAttrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                      FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_OFFLINE)) != 0) {
+        if (errorOut) *errorOut = "指定的本地日历文件不存在或不是常规本地文件";
+        return false;
+    }
+    return true;
+#else
+    std::filesystem::path walk;
+    std::error_code ec;
+    for (const auto& part : p) {
+        walk /= part;
+        if (part == "/") {
+            continue;
+        }
+        ec.clear();
+        const auto st = std::filesystem::symlink_status(walk, ec);
+        if (ec) {
+            if (errorOut) *errorOut = "指定的本地日历文件不存在或无法读取";
+            return false;
+        }
+        if (st.type() == std::filesystem::file_type::symlink) {
+            if (errorOut) *errorOut = "禁止通过符号链接读取本地日历文件";
+            return false;
+        }
+    }
+    ec.clear();
+    const auto leafSt = std::filesystem::symlink_status(p, ec);
+    if (ec || leafSt.type() != std::filesystem::file_type::regular) {
+        if (errorOut) *errorOut = "指定的本地日历文件不存在或不是常规本地文件";
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool readLocalIcsFileSecure(std::string_view utf8Path, std::string& contentOut, std::string* errorOut) {
+    contentOut.clear();
+    if (!validateLocalIcsPath(utf8Path, errorOut)) {
+        return false;
+    }
+#ifdef _WIN32
+    const std::wstring wpath = utf8ToWide(utf8Path);
+    HANDLE hFile = CreateFileW(
+        wpath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        if (errorOut) *errorOut = "无法打开本地日历文件";
+        return false;
+    }
+    island::UniqueHandle fileGuard(hFile);
+    if (GetFileType(hFile) != FILE_TYPE_DISK) {
+        if (errorOut) *errorOut = "禁止读取非磁盘设备文件";
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(hFile, &info)) {
+        if (errorOut) *errorOut = "无法校验本地日历文件属性";
+        return false;
+    }
+    if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                                  FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_OFFLINE)) != 0) {
+        if (errorOut) *errorOut = "禁止通过符号链接或重解析点读取本地日历文件";
+        return false;
+    }
+    const uint64_t fileSize = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) |
+                              static_cast<uint64_t>(info.nFileSizeLow);
+    if (fileSize == 0 || fileSize > kMaxResponseBytes) {
+        if (errorOut) *errorOut = "本地日历文件为空或超过 4MB 安全上限";
+        return false;
+    }
+    contentOut.reserve(static_cast<size_t>(fileSize));
+    char buf[8192];
+    DWORD readBytes = 0;
+    while (ReadFile(hFile, buf, sizeof(buf), &readBytes, nullptr) && readBytes > 0) {
+        if (contentOut.size() + readBytes > kMaxResponseBytes) {
+            contentOut.clear();
+            if (errorOut) *errorOut = "本地日历文件超过 4MB 安全上限";
+            return false;
+        }
+        contentOut.append(buf, readBytes);
+    }
+    if (contentOut.empty()) {
+        if (errorOut) *errorOut = "本地日历文件为空或读取失败";
+        return false;
+    }
+    return true;
+#else
+    const std::string pathStr(utf8Path);
+    const int fd = ::open(pathStr.c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        if (errorOut) *errorOut = "无法安全打开本地日历文件（可能为符号链接或无权限）";
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        if (errorOut) *errorOut = "指定的本地日历文件不是常规本地文件";
+        return false;
+    }
+    if (st.st_size <= 0 || static_cast<size_t>(st.st_size) > kMaxResponseBytes) {
+        ::close(fd);
+        if (errorOut) *errorOut = "本地日历文件为空或超过 4MB 安全上限";
+        return false;
+    }
+    contentOut.reserve(static_cast<size_t>(st.st_size));
+    char buf[8192];
+    while (true) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            ::close(fd);
+            contentOut.clear();
+            if (errorOut) *errorOut = "读取本地日历文件失败";
+            return false;
+        }
+        if (n == 0) break;
+        if (contentOut.size() + static_cast<size_t>(n) > kMaxResponseBytes) {
+            ::close(fd);
+            contentOut.clear();
+            if (errorOut) *errorOut = "本地日历文件超过 4MB 安全上限";
+            return false;
+        }
+        contentOut.append(buf, static_cast<size_t>(n));
+    }
+    ::close(fd);
+    return !contentOut.empty();
+#endif
+}
+
+} // namespace
+
+bool validateLocalIcsPath(std::string_view utf8Path, std::string* errorOut) {
+#ifdef _WIN32
+    constexpr bool kRequireWindowsDrive = true;
+#else
+    constexpr bool kRequireWindowsDrive = false;
+#endif
+    if (!validateLocalIcsPathSyntax(utf8Path, kRequireWindowsDrive, errorOut)) {
+        return false;
     }
 #ifdef _WIN32
     std::filesystem::path p(utf8ToWide(utf8Path));
 #else
     std::filesystem::path p(utf8Path);
 #endif
-    if (!p.is_absolute()) {
-        if (errorOut) *errorOut = "本地日历文件必须为绝对路径";
-        return false;
-    }
-    std::string ext = asciiLower(p.extension().string());
-    if (ext != ".ics" && ext != ".ical") {
-        if (errorOut) *errorOut = "仅支持导入 .ics / .ical 日历文件";
+    if (!checkLocalIcsFilesystemNodes(p, errorOut)) {
         return false;
     }
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(p, ec) || ec) {
-        if (errorOut) *errorOut = "指定的本地日历文件不存在或无法读取";
-        return false;
-    }
     auto sz = std::filesystem::file_size(p, ec);
     if (ec || sz == 0 || sz > kMaxResponseBytes) {
         if (errorOut) *errorOut = "本地日历文件为空或超过 4MB 安全上限";
@@ -2793,33 +2961,13 @@ void CalendarSyncMonitor::executeJob(const Job& job, int64_t nowSec) {
             continue;
         }
 
-        // 本地 .ics 文件源：无需外网请求，直接安全读取并解析
+        // 本地 .ics 文件源：无需外网请求，严禁 UNC/符号链接/重解析点，直接安全读取并解析
         if (src.kind == SourceKind::LocalFile) {
             std::string fileErr;
-            if (!validateLocalIcsPath(src.url, &fileErr)) {
+            std::string content;
+            if (!readLocalIcsFileSecure(src.url, content, &fileErr)) {
                 status.ok = false;
-                status.error = fileErr;
-                if (firstError.empty()) firstError = src.name + ": " + fileErr;
-                nextStatuses.push_back(std::move(status));
-                continue;
-            }
-#ifdef _WIN32
-            std::filesystem::path localPath(utf8ToWide(src.url));
-#else
-            std::filesystem::path localPath(src.url);
-#endif
-            std::ifstream ifs(localPath, std::ios::binary);
-            if (!ifs) {
-                status.ok = false;
-                status.error = "无法打开本地日历文件";
-                if (firstError.empty()) firstError = src.name + ": " + status.error;
-                nextStatuses.push_back(std::move(status));
-                continue;
-            }
-            std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            if (content.size() > kMaxResponseBytes) {
-                status.ok = false;
-                status.error = "本地日历文件超过 4MB 安全上限";
+                status.error = fileErr.empty() ? "无法安全读取本地日历文件" : fileErr;
                 if (firstError.empty()) firstError = src.name + ": " + status.error;
                 nextStatuses.push_back(std::move(status));
                 continue;
