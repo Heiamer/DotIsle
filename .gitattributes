@@ -32,6 +32,9 @@ CMakeLists.txt text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
 *.txt text eol=lf
+# HarmonyOS license blobs are NUL-padded; keep them binary so Git does not rewrite CRLF.
+Assets/Fonts/HarmonyOS-Sans-LICENSE.txt binary
+licenses/HarmonyOS-Sans-LICENSE.txt binary
 *.xml text eol=lf
 *.manifest text eol=lf
 *.svg text eol=lf
