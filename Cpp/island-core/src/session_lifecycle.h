@@ -149,4 +149,57 @@ bool handleExplorerRestart(
     return trayOk;
 }
 
+// 原生右键菜单（TrackPopupMenu / TrackPopupMenuEx）模态循环退出协调器（纯 C++23）：
+// - 打开菜单前调用 beginMenu()；若已进入退出流程则直接拒绝打开，防止阻塞关机/重启；
+// - 收到 WM_CLOSE / WM_ENDSESSION / 退出快捷键 / stop() 时调用 requestShutdown(cancelMenuFn)，
+//   若当前存在活跃模态菜单则立即触发 EndMenu() / WM_CANCELMODE 解除阻塞；
+// - 菜单退出后调用 endMenu() 归零深度，并通过 isShutdownRequested() 跳过任何迟到命令。
+class ModalMenuLifecycle {
+public:
+    bool beginMenu() noexcept {
+        if (shutdownRequested_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        activeDepth_.fetch_add(1, std::memory_order_acq_rel);
+        if (shutdownRequested_.load(std::memory_order_acquire)) {
+            activeDepth_.fetch_sub(1, std::memory_order_acq_rel);
+            return false;
+        }
+        return true;
+    }
+
+    void endMenu() noexcept {
+        int cur = activeDepth_.load(std::memory_order_acquire);
+        while (cur > 0 && !activeDepth_.compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel)) {
+        }
+    }
+
+    template <class CancelMenuFn>
+    bool requestShutdown(CancelMenuFn&& cancelMenu) {
+        shutdownRequested_.store(true, std::memory_order_release);
+        if (activeDepth_.load(std::memory_order_acquire) > 0) {
+            cancelMenu();
+            return true;
+        }
+        return false;
+    }
+
+    bool isMenuActive() const noexcept {
+        return activeDepth_.load(std::memory_order_acquire) > 0;
+    }
+
+    bool isShutdownRequested() const noexcept {
+        return shutdownRequested_.load(std::memory_order_acquire);
+    }
+
+    void reset() noexcept {
+        shutdownRequested_.store(false, std::memory_order_release);
+        activeDepth_.store(0, std::memory_order_release);
+    }
+
+private:
+    std::atomic<bool> shutdownRequested_{false};
+    std::atomic<int> activeDepth_{0};
+};
+
 } // namespace island::session_lifecycle

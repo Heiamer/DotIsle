@@ -26,6 +26,13 @@ type centerWindow struct {
 	idleExit           bool
 	released           bool
 	gpuAlert           bool
+	onVisibility       func(bool)
+}
+
+func (c *centerWindow) notifyVisibility(visible bool) {
+	if c.onVisibility != nil {
+		c.onVisibility(visible)
+	}
 }
 
 func (c *centerWindow) show() {
@@ -42,6 +49,7 @@ func (c *centerWindow) show() {
 		bounds := win.Bounds()
 		moveWindowIfOffscreen(win.NativeHandle(), bounds.X, bounds.Y, bounds.Width, bounds.Height)
 		win.Show()
+		c.notifyVisibility(true)
 		c.ackShown()
 		return
 	}
@@ -54,6 +62,7 @@ func (c *centerWindow) show() {
 		return
 	}
 	c.app.BeginCenterVisit()
+	c.notifyVisibility(true)
 	width, height := ui.WindowW, ui.WindowH
 	if c.app.Shell60 {
 		width, height = ui.WindowW60, ui.WindowH60
@@ -99,11 +108,13 @@ func (c *centerWindow) show() {
 	win.OnShow(func() {
 		c.cancelRelease()
 		c.app.BeginCenterVisit()
+		c.notifyVisibility(true)
 		c.ackShown()
 	})
 	win.OnHide(func() {
 		c.position, c.hasPosition = win.Bounds(), true
 		c.app.EndCenterVisit()
+		c.notifyVisibility(false)
 		c.cancelRelease()
 		generation := c.hideGeneration
 		c.release = time.AfterFunc(centerWindowGrace, func() {
@@ -135,6 +146,7 @@ func (c *centerWindow) hardwareFailure(err error) {
 		win.Destroy()
 	}
 	c.ready, c.released = false, true
+	c.notifyVisibility(false)
 	title, _ := windows.UTF16PtrFromString("点屿 · 控制中心")
 	text, _ := windows.UTF16PtrFromString(fmt.Sprintf("D3D11 硬件渲染不可用，已关闭控制中心，未切换到 CPU 渲染。\n\n请检查显卡驱动，再重新打开控制中心。\n\n%v", err))
 	const errorDialog = 0x00010010 // MB_SETFOREGROUND | MB_ICONERROR
