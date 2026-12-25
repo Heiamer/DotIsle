@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type Background struct {
@@ -175,14 +176,37 @@ func Load(path string) (Preferences, error) {
 }
 
 // Save writes atomically: temp file + rename, like lyric-backend storage::atomic_write.
+// Refuses to overwrite a file marked corrupt until explicitly confirmed via SaveConfirmedOverwrite.
 func Save(path string, p *Preferences) error {
 	return atomicSave(path, p)
+}
+
+// SaveConfirmedOverwrite backs up a corrupt preferences.json to <path>.corrupt.<ts>.bak
+// before atomically writing the new preferences. If backup fails, the original file is untouched.
+func SaveConfirmedOverwrite(path string, p *Preferences) (string, error) {
+	var backupPath string
+	if IsCorrupt(path) {
+		var err error
+		backupPath, err = BackupCorruptFile(path, time.Now())
+		if err != nil {
+			return "", ErrPrefs("备份损坏配置文件失败，已拒绝覆盖：" + err.Error())
+		}
+	}
+	if err := atomicSaveUnchecked(path, p); err != nil {
+		return backupPath, err
+	}
+	ClearCorrupt(path)
+	return backupPath, nil
 }
 
 func atomicSave(path string, value any) error {
 	if err := CheckWritable(path); err != nil {
 		return err
 	}
+	return atomicSaveUnchecked(path, value)
+}
+
+func atomicSaveUnchecked(path string, value any) error {
 	raw, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err

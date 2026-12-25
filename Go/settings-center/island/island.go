@@ -19,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/prefs"
 	"golang.org/x/sys/windows"
 )
@@ -43,6 +44,7 @@ type State struct {
 	Settings  map[string]any
 	Raw       map[string]any
 	Err       string
+	ConnError *diagnostics.ConnErrorInfo
 	Exited    bool // The connected native process exited; its UI host must stop too.
 }
 
@@ -545,8 +547,9 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 		}
 		if err != nil {
 			PumpTrace("state err=%v", err)
+			info := diagnostics.ClassifyConnError(err, "state", "pipe="+pipeName(), time.Now())
 			if lastError != err.Error() {
-				if !sendState(out, ctrl, &State{Err: err.Error()}) {
+				if !sendState(out, ctrl, &State{Err: err.Error(), ConnError: &info}) {
 					return
 				}
 			}
@@ -561,7 +564,9 @@ func worker(data string, ctrl *PumpControl, out chan<- *State) {
 			syncOwnerHandle(pid)
 			if dir, _ := state["dataDirectory"].(string); dir != "" && !SameDataDir(dir, data) {
 				PumpTrace("island data %q does not match center %q; stopping", dir, data)
-				sendState(out, ctrl, &State{Err: "控制中心与当前点屿实例不匹配。", Exited: true})
+				mismatchMsg := "控制中心与当前点屿实例不匹配。"
+				info := diagnostics.ClassifyConnError(errors.New(mismatchMsg), "state", "dataDirMismatch", time.Now())
+				sendState(out, ctrl, &State{Err: mismatchMsg, ConnError: &info, Exited: true})
 				return
 			}
 			mm, _ := state["moduleManagement"].(map[string]any)

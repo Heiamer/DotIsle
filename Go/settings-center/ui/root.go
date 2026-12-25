@@ -2,13 +2,16 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"dotisle/settings/desktop"
+	"dotisle/settings/diagnostics"
 	"dotisle/settings/island"
 	"dotisle/settings/prefs"
 	"github.com/egoist/mygo"
@@ -62,6 +65,14 @@ type App struct {
 	packetAt           time.Time
 	Connected          bool
 	ConnErr            string
+	ConnErrDetail      *diagnostics.ConnErrorInfo
+	ConnTracker        *diagnostics.ConnStatusTracker
+	ErrorRing          *diagnostics.ErrorRingBuffer
+	diagMu             sync.RWMutex
+	diagVersion        string
+	diagConfigSnap     map[string]any
+	diagPrefsSnap      map[string]any
+	diagPrefsStatus    diagnostics.PrefsDiagStatus
 	Page               int
 	SettingsTab        uint8
 	settingsPanel      settingsPanelState
@@ -360,10 +371,104 @@ func (a *App) applyPendingPage() {
 // Refresh the UI keeps showing the pre-packet values until the next input event.
 // A nil state (transient pipe failure) keeps the last good snapshot instead of
 // flashing the whole UI back to defaults until the stream recovers.
+func (a *App) ensureDiagnostics() {
+	if a.ConnTracker == nil {
+		a.ConnTracker = diagnostics.NewConnStatusTracker()
+	}
+	if a.ErrorRing == nil {
+		a.ErrorRing = diagnostics.NewErrorRingBuffer(64)
+	}
+}
+
+// RecordRuntimeError appends a structured error event into the control center's
+// bounded error ring buffer for diagnostics queries and bundle exports.
+func (a *App) RecordRuntimeError(category diagnostics.ErrorCategory, code, message, ctx string) {
+	a.ensureDiagnostics()
+	a.ErrorRing.Push(category, code, message, ctx, "settings-center", time.Now())
+}
+
+// ConnErrorStatus returns a thread-safe snapshot of IPC connection health and
+// retained structured disconnection details.
+func (a *App) ConnErrorStatus() diagnostics.ConnStatusSnapshot {
+	a.ensureDiagnostics()
+	return a.ConnTracker.Snapshot()
+}
+
+// SyncPrefsDiagnostics snapshots preferences health (read-only/corrupt state and
+// backup path) into the thread-safe diagnostics cache.
+func (a *App) SyncPrefsDiagnostics() {
+	path, _, _ := prefs.Paths(a.Data)
+	st := diagnostics.PrefsDiagStatus{
+		ReadOnly: a.PrefsReadOnly,
+		Corrupt:  prefs.IsCorrupt(path),
+	}
+	if a.PrefsLoadErr != nil {
+		st.LoadError = a.PrefsLoadErr.Error()
+	}
+	if cs, ok := prefs.GetCorruptState(path); ok {
+		st.Corrupt = true
+		if st.LoadError == "" {
+			st.LoadError = cs.Reason
+		}
+		st.BackupPath = cs.BackupPath
+	}
+	prefsSnap := map[string]any{
+		"schema":             a.Prefs.Schema,
+		"dark":               a.Prefs.Dark,
+		"monet":              a.Prefs.Monet,
+		"translation":        a.Prefs.Translation,
+		"wordHighlight":      a.Prefs.WordHighlight,
+		"online":             a.Prefs.Online,
+		"includeBrowser":     a.Prefs.IncludeBrowser,
+		"offsetMs":           a.Prefs.OffsetMs,
+		"reducedMotion":      a.Prefs.ReducedMotion,
+		"island":             a.Prefs.Island,
+		"alwaysOnTop":        a.Prefs.AlwaysOnTop,
+		"reminderSound":      a.Prefs.ReminderSound,
+		"controlCenterTheme": a.Prefs.ControlCenterTheme,
+		"fontScope":          a.Prefs.FontScope,
+	}
+	a.diagMu.Lock()
+	a.diagPrefsStatus = st
+	a.diagPrefsSnap = prefsSnap
+	a.diagMu.Unlock()
+}
+
+// BuildDiagnosticBundle builds a redacted diagnostic bundle safe to serve from
+// localapi or export to JSON/ZIP on any goroutine.
+func (a *App) BuildDiagnosticBundle() diagnostics.DiagnosticBundle {
+	a.ensureDiagnostics()
+	a.diagMu.RLock()
+	ver := a.diagVersion
+	cfgSnap := a.diagConfigSnap
+	prefsSnap := a.diagPrefsSnap
+	prefsStatus := a.diagPrefsStatus
+	a.diagMu.RUnlock()
+
+	return diagnostics.BuildBundle(diagnostics.BundleInput{
+		AppVersion:     ver,
+		DataDir:        a.Data,
+		Now:            time.Now().UTC(),
+		ConnStatus:     a.ConnTracker.Snapshot(),
+		PrefsStatus:    prefsStatus,
+		ConfigSnapshot: cfgSnap,
+		PrefsSnapshot:  prefsSnap,
+		ErrorRing:      a.ErrorRing.Snapshot(),
+	})
+}
+
 func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) {
+	a.ApplyPacketWithError(state, connected, connErr, nil)
+}
+
+// ApplyPacketWithError installs one island snapshot along with structured
+// disconnection metadata when IPC fails.
+func (a *App) ApplyPacketWithError(state map[string]any, connected bool, connErr string, detail *diagnostics.ConnErrorInfo) {
+	a.ensureDiagnostics()
+	now := time.Now()
 	if state != nil {
 		a.State = state
-		a.usage60.observe(state, time.Now())
+		a.usage60.observe(state, now)
 		// Keep native-backed E draft fields on the live snapshot unless the user
 		// edited them; this covers external settings edits and reconnects.
 		if a.islandDraft.loaded {
@@ -378,12 +483,37 @@ func (a *App) ApplyPacket(state map[string]any, connected bool, connErr string) 
 		a.syncExtensionPages()
 		a.applyPendingPage()
 		a.syncGesturePractice(state)
+
+		ver := stateString(state, "", "version")
+		rawSettings, _ := state["settings"].(map[string]any)
+		a.diagMu.Lock()
+		if ver != "" {
+			a.diagVersion = ver
+		}
+		if rawSettings != nil {
+			a.diagConfigSnap = diagnostics.RedactMap(rawSettings)
+		}
+		a.diagMu.Unlock()
 	}
 	a.Connected = connected
 	a.mailOtpEnabled.Store(connected && a.extensionEnabled(PageMail60) && a.settings()["VerificationCodeEnabled"] != false && a.settings()["PauseNotifications"] != true && a.State["sessionLocked"] != true)
 	a.syncMailRuntime(connected)
 	a.ConnErr = connErr
-	a.packetAt = time.Now()
+	if connected && connErr == "" {
+		a.ConnTracker.RecordConnected(now)
+		a.ConnErrDetail = nil
+	} else if connErr != "" || detail != nil {
+		var info diagnostics.ConnErrorInfo
+		if detail != nil {
+			info = *detail
+		} else {
+			info = diagnostics.ClassifyConnError(errors.New(connErr), "state", "packet", now)
+		}
+		recorded := a.ConnTracker.RecordFailure(info)
+		a.ConnErrDetail = &recorded
+		a.ErrorRing.Push(diagnostics.CategoryIPC, recorded.Code, recorded.Reason, recorded.Context, "island-pump", now)
+	}
+	a.packetAt = now
 	a.Refresh()
 	if connErr != lastTracedErr {
 		lastTracedErr = connErr
@@ -616,14 +746,19 @@ func (a *App) savePrefs() bool {
 		if a.PrefsLoadErr != nil {
 			msg = a.PrefsLoadErr.Error()
 		}
+		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_READONLY_BLOCKED", msg, "savePrefs")
+		a.SyncPrefsDiagnostics()
 		a.pushToast("偏好保存失败：" + msg)
 		return false
 	}
 	path, _, _ := prefs.Paths(a.Data)
 	if err := prefs.Save(path, &a.Prefs); err != nil {
+		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_SAVE_FAILED", err.Error(), "savePrefs")
+		a.SyncPrefsDiagnostics()
 		a.pushToast("偏好保存失败：" + err.Error())
 		return false
 	}
+	a.SyncPrefsDiagnostics()
 	return true
 }
 
@@ -635,6 +770,8 @@ func (a *App) reloadProtectedPrefs() error {
 	if err != nil {
 		a.PrefsLoadErr = err
 		a.PrefsReadOnly = prefs.IsCorrupt(path)
+		a.RecordRuntimeError(diagnostics.CategoryPrefs, "PREFS_RELOAD_FAILED", err.Error(), "reloadProtectedPrefs")
+		a.SyncPrefsDiagnostics()
 		return err
 	}
 	a.Prefs = loaded
@@ -644,6 +781,7 @@ func (a *App) reloadProtectedPrefs() error {
 	a.layoutLoaded = false
 	a.islandDraft.loaded = false
 	a.startupSettingsLoaded = false
+	a.SyncPrefsDiagnostics()
 	return nil
 }
 
