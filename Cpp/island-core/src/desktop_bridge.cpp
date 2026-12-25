@@ -1,6 +1,7 @@
 #include "widget_grid.h"
 #include "desktop_widget_scheduler.h"
 #include "desktop_render_cache.h"
+#include "multimonitor_runtime_core.h"
 #include "quota_logos.h"
 #include "store.h"
 #include <d2d1_1.h>
@@ -22,6 +23,7 @@
 #include <unordered_map>
 #include <vector>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <mmsystem.h>
 #include <random>
 #include <cwctype>
@@ -3325,6 +3327,10 @@ struct WidgetWindow {
     UINT w = 164;
     UINT h = 164;
     float scale = 1.25f;
+    UINT dpi = 96;
+    float effectiveScale() const {
+        return mm_runtime::computeWidgetEffectiveScale(scale, dpi);
+    }
     int waterGoal=2000;
     double revision=0;
     bool locked = false;
@@ -3334,7 +3340,8 @@ struct WidgetWindow {
     int pressedAction = 0;
 
     int actionAt(LPARAM pos) const {
-        const float px = GET_X_LPARAM(pos)/scale, py = GET_Y_LPARAM(pos)/scale;
+        const float eff = effectiveScale();
+        const float px = GET_X_LPARAM(pos)/eff, py = GET_Y_LPARAM(pos)/eff;
         if (kind==L"focus" || kind==L"pomodoro") {
             const float left = w<260 ? 42.f : 166.f, top = w<260 ? 124.f : 102.f;
             if (px>=left && px<left+80 && py>=top && py<top+26) return 6;
@@ -3373,8 +3380,9 @@ struct WidgetWindow {
     std::vector<TodoTarget> todoTargets;
     Text pressedTodo;
     Text todoAt(LPARAM pos) const {
+        const float eff = effectiveScale();
         for (const auto& target : todoTargets) {
-            if (target.box.contains(GET_X_LPARAM(pos)/scale,GET_Y_LPARAM(pos)/scale)) return target.id;
+            if (target.box.contains(GET_X_LPARAM(pos)/eff,GET_Y_LPARAM(pos)/eff)) return target.id;
         }
         return {};
     }
@@ -3387,7 +3395,10 @@ struct WidgetWindow {
     bool autoPlace = true;
     POINT saved{LONG_MIN,LONG_MIN};
     RECT workArea{};
-    SIZE pixels() const { return {std::lround(w * scale), std::lround(h * scale)}; }
+    SIZE pixels() const {
+        const float eff = effectiveScale();
+        return {std::lround(w * eff), std::lround(h * eff)};
+    }
     RECT bounds() const { return {x, y, x + pixels().cx, y + pixels().cy}; }
     bool dirty = true;
     bool hasPaintedOnce = false;
@@ -3762,11 +3773,46 @@ RECT availableSpace(int x,int y) {
     return monitor.rcWork;
 }
 
+UINT monitorDpiForPoint(int x, int y) {
+    HMONITOR mon = MonitorFromPoint({x, y}, MONITOR_DEFAULTTONEAREST);
+    UINT dx = 96, dy = 96;
+    if (mon && SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+        return mm_runtime::sanitizeDpi(dx);
+    }
+    return 96;
+}
+
+std::vector<mm_runtime::MonitorGeometry> enumerateWidgetMonitors() {
+    std::vector<mm_runtime::MonitorGeometry> list;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR mon, HDC, LPRECT, LPARAM lp) -> BOOL {
+        MONITORINFO info{sizeof(info)};
+        if (GetMonitorInfoW(mon, &info)) {
+            mm_runtime::MonitorGeometry g{};
+            g.id = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mon));
+            g.workArea = {info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom};
+            g.monitorBounds = {info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom};
+            g.primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            UINT dx = 96, dy = 96;
+            if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+                g.dpi = mm_runtime::sanitizeDpi(dx);
+            }
+            reinterpret_cast<std::vector<mm_runtime::MonitorGeometry>*>(lp)->push_back(g);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&list));
+    return list;
+}
+
 void positionWidget(WidgetWindow& widget, RECT rect, bool save) {
     widget.x = rect.left;
     widget.y = rect.top;
+    const UINT nextDpi = monitorDpiForPoint(widget.x, widget.y);
+    const bool dpiChanged = (nextDpi != widget.dpi);
+    widget.dpi = nextDpi;
+    if (dpiChanged) widget.dirty = true;
     widget.workArea = availableSpace(widget.x,widget.y);
-    SetWindowPos(widget.hwnd, HWND_BOTTOM, widget.x, widget.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    const auto sz = widget.pixels();
+    SetWindowPos(widget.hwnd, HWND_BOTTOM, widget.x, widget.y, sz.cx, sz.cy, SWP_NOACTIVATE);
     if (!save) return;
     Object position;
     position.SetNamedValue(L"id",str(widget.id));
@@ -3790,7 +3836,7 @@ void arrangeWidgets(WidgetWindow& owner) {
     });
     const auto reserved = occupied.size();
     for (auto* peer : movable) {
-        auto rect = widget_grid::place(work,{peer->x,peer->y},peer->pixels(),peer->scale,occupied,true);
+        auto rect = widget_grid::place(work,{peer->x,peer->y},peer->pixels(),peer->effectiveScale(),occupied,true);
         RECT overlap{};
         for (auto& other : occupied) if (IntersectRect(&overlap,&rect,&other)) {
             MessageBeep(MB_ICONWARNING);
@@ -3801,7 +3847,8 @@ void arrangeWidgets(WidgetWindow& owner) {
     for (size_t i = 0; i < movable.size(); ++i) positionWidget(*movable[i],occupied[reserved+i],true);
 }
 const ExtensionButton* widgetPluginHit(const WidgetWindow& widget, LPARAM position) {
-    const float x = GET_X_LPARAM(position)/widget.scale, y = GET_Y_LPARAM(position)/widget.scale;
+    const float eff = widget.effectiveScale();
+    const float x = GET_X_LPARAM(position)/eff, y = GET_Y_LPARAM(position)/eff;
     for (unsigned index = 0; index < widget.pluginButtons.size(); ++index) {
         if (extensionButtonBox(static_cast<float>(widget.w),static_cast<float>(widget.h),index,
             static_cast<unsigned>(widget.pluginButtons.size())).contains(x,y)) return &widget.pluginButtons[index];
@@ -3941,7 +3988,10 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     for (auto* peer : *self->peers) if (peer != self) occupied.push_back(peer->bounds());
                     const auto size = self->pixels();
                     const auto work = availableSpace(self->x + size.cx/2,self->y + size.cy/2);
-                    auto rect = widget_grid::place(work,{self->x,self->y},size,self->scale,occupied,false);
+                    const UINT targetDpi = monitorDpiForPoint(self->x + size.cx/2, self->y + size.cy/2);
+                    self->dpi = targetDpi;
+                    const auto scaledSize = self->pixels();
+                    auto rect = widget_grid::place(work,{self->x,self->y},scaledSize,self->effectiveScale(),occupied,false);
                     RECT overlap{};
                     for (auto& other : occupied) if (IntersectRect(&overlap,&rect,&other)) {
                         const auto start = self->dragStartWin;
@@ -3953,6 +4003,41 @@ LRESULT CALLBACK widgetWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         return 0;
+    case WM_DPICHANGED:
+        if (self) {
+            const UINT nextDpi = mm_runtime::sanitizeDpi(LOWORD(wp));
+            if (self->dpi != nextDpi) {
+                self->dpi = nextDpi;
+                self->dirty = true;
+                self->needsPlacement = true;
+            }
+            if (auto* suggested = reinterpret_cast<const RECT*>(lp); suggested && !self->dragging) {
+                const auto sz = self->pixels();
+                SetWindowPos(hwnd, HWND_BOTTOM, suggested->left, suggested->top, sz.cx, sz.cy, SWP_NOACTIVATE);
+            }
+            std::lock_guard wlk(g_wakeMutex);
+            if (g_wakeEvent) SetEvent(g_wakeEvent);
+        }
+        return 0;
+    case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE:
+        if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA) {
+            if (self && self->peers) {
+                for (auto* peer : *self->peers) {
+                    if (!peer) continue;
+                    peer->dpi = monitorDpiForPoint(peer->x, peer->y);
+                    peer->needsPlacement = true;
+                    peer->dirty = true;
+                }
+            } else if (self) {
+                self->dpi = monitorDpiForPoint(self->x, self->y);
+                self->needsPlacement = true;
+                self->dirty = true;
+            }
+            std::lock_guard wlk(g_wakeMutex);
+            if (g_wakeEvent) SetEvent(g_wakeEvent);
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_WINDOWPOSCHANGING: {
         auto* pos = reinterpret_cast<WINDOWPOS*>(lp);
         if (pos && !(pos->flags & SWP_NOZORDER)) pos->hwndInsertAfter = HWND_BOTTOM;
@@ -4334,16 +4419,25 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         ww->scale=scale;
                         ww->x=static_cast<int>(item.GetNamedNumber(L"x",24));
                         ww->y=static_cast<int>(item.GetNamedNumber(L"y",24));
+                        ww->dpi = monitorDpiForPoint(ww->x, ww->y);
+                        const auto initPx = ww->pixels();
+                        const auto monitors = enumerateWidgetMonitors();
+                        const auto clamped = mm_runtime::clampWindowRectToMonitors(
+                            {ww->x, ww->y, ww->x + initPx.cx, ww->y + initPx.cy}, monitors, false);
+                        ww->x = clamped.left;
+                        ww->y = clamped.top;
+                        ww->dpi = monitorDpiForPoint(ww->x, ww->y);
                         ww->peers = &peers;
                         ww->dirty = true;
+                        const auto createPx = ww->pixels();
                         ww->hwnd = CreateWindowExW(
                             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                             L"DotIsle.DesktopWidget.Native", L"点屿小组件", WS_POPUP,
-                            ww->x, ww->y, std::lround(ww->w*scale), std::lround(ww->h*scale),
+                            ww->x, ww->y, createPx.cx, createPx.cy,
                             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
                         if (ww->hwnd) {
                             SetWindowLongPtrW(ww->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ww.get()));
-                            SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, std::lround(ww->w*scale), std::lround(ww->h*scale),
+                            SetWindowPos(ww->hwnd, HWND_BOTTOM, ww->x, ww->y, createPx.cx, createPx.cy,
                                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
                         }
                         it = windows.emplace(id, std::move(ww)).first;
@@ -4413,6 +4507,12 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                     }
                     if (!widget.dragging) {
                         auto area = availableSpace(widget.x,widget.y);
+                        const UINT curDpi = monitorDpiForPoint(widget.x, widget.y);
+                        if (curDpi != widget.dpi) {
+                            widget.dpi = curDpi;
+                            widget.needsPlacement = true;
+                            widget.dirty = true;
+                        }
                         widget.needsPlacement |= !EqualRect(&area,&widget.workArea);
                     }
                 }
@@ -4427,7 +4527,7 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                 for (auto* widget : peers) {
                     if (!widget->dragging && widget->needsPlacement) {
                         auto rect = widget_grid::place(availableSpace(widget->x,widget->y),{widget->x,widget->y},
-                            widget->pixels(),widget->scale,occupied,widget->autoPlace,widget->locked);
+                            widget->pixels(),widget->effectiveScale(),occupied,widget->autoPlace,widget->locked);
                         positionWidget(*widget,rect,false);
                         widget->needsPlacement = false;
                         widget->autoPlace = false;
@@ -4498,10 +4598,12 @@ __declspec(dllexport) int32_t dotisle_desktop_run(const uint8_t* /*pipe*/, size_
                         rd.config = ww->config;
                         if (wdRoot) rd.widgetData = namedObj(wdRoot, id.c_str());
                         rd.now = localSt;
-                        if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, ww->scale, &ww->renderSurface)) {
+                        const float effScale = ww->effectiveScale();
+                        const auto pxSz = ww->pixels();
+                        if (renderCardToBitmap(wic.Get(), d2d.Get(), fonts, ww->w, ww->h, rd, sharedPixels, nullptr, effScale, &ww->renderSurface)) {
                             ww->todoTargets = std::move(targets);
                             ww->pluginButtons = ww->kind == L"plugin" ? desktopPluginButtons(desktopPlugin(parsedRoot,safeField(rd.config,L"pluginId"))) : std::vector<ExtensionButton>{};
-                            presentLayered(ww->hwnd, ww->x, ww->y, std::lround(ww->w*ww->scale), std::lround(ww->h*ww->scale), sharedPixels, &ww->gdiSurface);
+                            presentLayered(ww->hwnd, ww->x, ww->y, static_cast<UINT>(pxSz.cx), static_cast<UINT>(pxSz.cy), sharedPixels, &ww->gdiSurface);
                             ww->dirty = false;
                             ww->hasPaintedOnce = true;
                             ww->lastRenderHash = renderHash;

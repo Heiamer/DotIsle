@@ -8,6 +8,7 @@
 #include "system.h"
 #include "displays.h"
 #include "multi_monitor.h"
+#include "multimonitor_runtime_core.h"
 #include "quick.h"
 #include "fullscreen_guard.h"
 #include "taskbar.h"
@@ -129,24 +130,42 @@ struct BottomHint {
 
 struct Host;
 
+UINT queryMonitorDpiOrFallback(HMONITOR mon, UINT fallbackDpi) {
+    if (mon) {
+        UINT dx = 0, dy = 0;
+        if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx > 0) {
+            return render_lifecycle::sanitizeDpi(dx);
+        }
+    }
+    return render_lifecycle::sanitizeDpi(fallbackDpi);
+}
+
+// 统一跨屏拖拽吸附检测：按光标所在目标显示器工作区、物理边界与目标显示器 DPI 判定，
+// 彻底修复负坐标副屏误判、垂直任务栏全屏拖拽劫持与无任务栏屏幕幽灵吸附。
+mm_runtime::DragSnapResult evaluateWin32DragSnap(POINT cursor, HMONITOR mon, UINT fallbackDpi) {
+    mm_runtime::DragSnapInput in{};
+    if (!mon) return {};
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) return {};
+    in.cursor = {cursor.x, cursor.y};
+    in.monitorBounds = {mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom};
+    in.workArea = {mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+    in.monitorDpi = queryMonitorDpiOrFallback(mon, fallbackDpi);
+    if (auto tbProbe = probeTaskbarForMonitor(mon)) {
+        in.hasTaskbar = true;
+        in.taskbarRect = {tbProbe->taskbar.left, tbProbe->taskbar.top, tbProbe->taskbar.right, tbProbe->taskbar.bottom};
+        in.taskbarEdge = tbProbe->edge;
+        in.taskbarRevealStrip = tbProbe->isRevealStrip;
+    }
+    return mm_runtime::evaluateDragSnap(in);
+}
+
 // 检测鼠标是否落入底部任务栏磁吸区（含 56dp 吸附缓冲带），并输出对应任务栏水平百分比 [0, 100]。
 bool detectTaskbarSnap(POINT cursor, HMONITOR mon, float scale, double& outPosPct) {
-    if (!mon) return false;
-    MONITORINFO mi{sizeof(mi)};
-    if (!GetMonitorInfoW(mon, &mi)) return false;
-    const LONG snapBuf = static_cast<LONG>(std::lround(56.0f * scale));
-    RECT tbRect{};
-    if (auto probe = probeTaskbarForMonitor(mon)) {
-        if (topDock(probe->taskbar, mi.rcMonitor)) return false; // 顶部任务栏不与顶栏磁吸冲突
-        tbRect = probe->taskbar;
-    } else {
-        tbRect = {mi.rcMonitor.left, mi.rcMonitor.bottom - static_cast<LONG>(std::lround(52.0f * scale)),
-                  mi.rcMonitor.right, mi.rcMonitor.bottom};
-    }
-    if (cursor.y >= tbRect.top - snapBuf && cursor.y <= mi.rcMonitor.bottom + 8 &&
-        cursor.x >= mi.rcMonitor.left && cursor.x <= mi.rcMonitor.right) {
-        const double tbW = std::max(1.0, static_cast<double>(tbRect.right - tbRect.left));
-        outPosPct = std::clamp(static_cast<double>(cursor.x - tbRect.left) / tbW * 100.0, 0.0, 100.0);
+    const UINT fallbackDpi = static_cast<UINT>(std::lround(std::max(1.0f, scale) * 96.0f));
+    const auto snap = evaluateWin32DragSnap(cursor, mon, fallbackDpi);
+    if (snap.nearTaskbar) {
+        outPosPct = snap.taskbarPosPct;
         return true;
     }
     return false;
@@ -262,14 +281,14 @@ struct TaskbarHost {
         int winW = static_cast<int>(std::ceil(taskbarCanvasWidth * scale));
         int winH = static_cast<int>(std::ceil(taskbarCanvasHeight * scale));
 
-        if (probe) {
+        if (probe && !mm_runtime::isVerticalTaskbar(probe->edge) && !probe->isRevealStrip) {
             dock = computeDockPlacement(*probe, card.taskbar.align, card.taskbar.position,
                 taskbarCanvasWidth, card.taskbar.width, 404.0, scale, card.taskbar.autoAvoidIcons);
             if (card.taskbar.autoAvoidIcons && dock.spaceTier == TaskbarSpaceTier::Hidden) {
                 clear();
                 return false;
             }
-            isTop = topDock(probe->taskbar, monitorRect);
+            isTop = (probe->edge == mm_runtime::TaskbarEdge::Top) || topDock(probe->taskbar, monitorRect);
             geom = computeTaskbarGeometry(dock, isTop, card.taskbar.width);
             winX = dock.winX;
             if (isTop) {
@@ -278,15 +297,9 @@ struct TaskbarHost {
                 winY = dock.winBottom - winH;
             }
         } else {
-            dock.winBottom = monitorRect.bottom;
-            dock.taskbarHeightDp = 48.0;
-            dock.capsuleCenterDp = taskbarCanvasWidth * 0.5;
-            dock.cardCenterDp = taskbarCanvasWidth * 0.5;
-            dock.effectiveCapsuleWidthDp = card.taskbar.width;
-            geom = computeTaskbarGeometry(dock, false, card.taskbar.width);
-            winX = std::clamp<int>(monitorRect.left + (monitorRect.right - monitorRect.left - winW) / 2,
-                monitorRect.left, std::max<int>(monitorRect.left, monitorRect.right - winW));
-            winY = monitorRect.bottom - winH;
+            // 无任务栏屏幕、垂直任务栏或自动隐藏收起态不凭空伪造底部任务栏，避免幽灵遮挡
+            clear();
+            return false;
         }
         topDocked = isTop;
 
@@ -1197,15 +1210,15 @@ struct Host {
                 HMONITOR curMon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
                 MONITORINFO mi{sizeof(mi)};
                 bool hasMi = GetMonitorInfoW(curMon, &mi) != FALSE;
-                const float sc = dpi / 96.f;
-                const float snapPx = 64.f * sc;
-                double tbPct = 50.0;
-                const bool nearTaskbar = hasMi && detectTaskbarSnap(cursor, curMon, sc, tbPct);
-                const bool nearLeft = hasMi && static_cast<float>(cursor.x - mi.rcWork.left) < snapPx;
-                const bool nearRight = hasMi && static_cast<float>(mi.rcWork.right - cursor.x) < snapPx;
-                if (hasMi) {
-                    const double workH = std::max(1.0, static_cast<double>(mi.rcWork.bottom - mi.rcWork.top));
-                    snapPreviewYRatio = std::clamp((static_cast<double>(cursor.y - mi.rcWork.top) - 84.0 * sc) / workH, 0.0, 1.0);
+                const UINT monDpi = queryMonitorDpiOrFallback(curMon, dpi);
+                const float sc = render_lifecycle::dpiScale(monDpi);
+                const auto dragSnap = hasMi ? evaluateWin32DragSnap(cursor, curMon, monDpi) : mm_runtime::DragSnapResult{};
+                double tbPct = dragSnap.taskbarPosPct;
+                const bool nearTaskbar = dragSnap.nearTaskbar;
+                const bool nearLeft = dragSnap.nearLeft;
+                const bool nearRight = dragSnap.nearRight;
+                if (dragSnap.valid) {
+                    snapPreviewYRatio = dragSnap.sideYRatio;
                 }
                 if (message==WM_MOUSEMOVE) {
                     if (card.floating) {
@@ -1237,9 +1250,8 @@ struct Host {
                             RECT wr{};
                             GetWindowRect(window, &wr);
                             int winW = wr.right - wr.left;
-                            int clampedX = std::clamp<int>(cursor.x - grab.x,
-                                mi.rcWork.left - winW / 3,
-                                mi.rcWork.right - winW * 2 / 3);
+                            int maxClampedX = std::max<int>(mi.rcWork.left, mi.rcWork.right - winW);
+                            int clampedX = std::clamp<int>(cursor.x - grab.x, mi.rcWork.left, maxClampedX);
                             // 往下拉超过 44dp 时让灵动岛跟手移动，直觉引导拖往任务栏或侧边
                             int targetY = (vertical > 44.f)
                                 ? std::clamp<int>(cursor.y - grab.y, mi.rcWork.top, mi.rcMonitor.bottom - static_cast<int>(64.f * sc))
@@ -1441,16 +1453,29 @@ struct Host {
         const bool isNotice = (card && card->card == Card::notice);
         double effCenter = isNotice ? 0.5 : (snapPreviewTop ? snapPreviewTopX : (card ? card->center : 0.5));
         bool useCustomX = !isNotice && (snapPreviewTop || (card && (card->floating || card->dragToSideDock)));
-        auto bounds = placement(screen->area,screen->dpi,!isNotice && card && card->floating,effCenter,
-            isNotice ? 0. : (card ? card->topFraction : 0.),card ? card->gap : 3.);
-        if (useCustomX && !(card && card->floating)) {
-            int winW = bounds.right - bounds.left;
-            int workW = screen->area.right - screen->area.left;
-            int targetLeft = static_cast<int>(std::llround(screen->area.left + workW * std::clamp(effCenter, 0.05, 0.95) - winW * 0.5));
-            targetLeft = std::clamp<int>(targetLeft, screen->area.left - winW / 3, screen->area.right - winW * 2 / 3);
-            bounds.left = targetLeft;
-            bounds.right = targetLeft + winW;
+        std::vector<mm_runtime::RectPx> allMonBounds;
+        allMonBounds.reserve(list.size());
+        for (const auto& d : list) {
+            const RECT& mb = (d.monitorBounds.right > d.monitorBounds.left && d.monitorBounds.bottom > d.monitorBounds.top)
+                ? d.monitorBounds : d.area;
+            allMonBounds.push_back({mb.left, mb.top, mb.right, mb.bottom});
         }
+        const RECT& targetMonRect = (screen->monitorBounds.right > screen->monitorBounds.left &&
+            screen->monitorBounds.bottom > screen->monitorBounds.top) ? screen->monitorBounds : screen->area;
+        mm_runtime::IslandPlacementRequest req{};
+        req.workArea = {screen->area.left, screen->area.top, screen->area.right, screen->area.bottom};
+        req.monitorBounds = {targetMonRect.left, targetMonRect.top, targetMonRect.right, targetMonRect.bottom};
+        req.dpi = screen->dpi;
+        req.floating = !isNotice && card && card->floating;
+        req.useCustomX = useCustomX;
+        req.center = effCenter;
+        req.topFraction = isNotice ? 0. : (card ? card->topFraction : 0.);
+        req.gap = card ? card->gap : 3.;
+        req.canvasWidth = static_cast<double>(canvasWidth);
+        req.canvasHeight = static_cast<double>(canvasHeight);
+        req.topOffset = static_cast<double>(top);
+        const auto constrained = mm_runtime::computeConstrainedIslandPlacement(req, allMonBounds);
+        RECT bounds{constrained.left, constrained.top, constrained.right, constrained.bottom};
         positioning = true;
         SetWindowPos(window,!card || card->topmost ? HWND_TOPMOST : HWND_NOTOPMOST,bounds.left,bounds.top,
             bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
@@ -1997,6 +2022,7 @@ struct Host {
         unsigned frames = 0;
         bool animate = true;
         bool mediaPaused = false;
+        bool prevFsSuppressed = false;
         fullscreen::FullscreenGuard fullscreenGuard;
         fullscreen::FullscreenGuard taskbarFullscreenGuard;
         bool lastHideFullscreen = true;
@@ -2640,10 +2666,6 @@ struct Host {
                     next = now + std::chrono::nanoseconds(33333333);
                 }
             }
-            if (media && mediaPaused!=suspended) {
-                mediaPaused = suspended;
-                media->suspend(suspended);
-            }
             bool secondaryForceReset = false;
             if (reset || paused) {
                 if (renderer.active() && (reset || settings.visible)) {
@@ -2668,6 +2690,8 @@ struct Host {
                 const bool globalSuspended = manual || sessionPaused || !card.enabled || isSideMode || card.taskbar.enabled || islandQuietHidden || stripMode || sideStripMode;
                 if (!reset && paused) {
                     if (card.multiMonitor.enabled && !globalSuspended && fsSuppressed && card.multiMonitor.perMonitorFullscreenHide) {
+                        frame.age = card.animation ? elapsed(activity) : 8.f;
+                        frame.rippleAge = card.animation && card.card == Card::music ? elapsed(track) : 2.f;
                         try {
                             secondaryIslands.sync(card, frame, renderer, window, false, false);
                         } catch (...) {
@@ -2678,6 +2702,57 @@ struct Host {
                     }
                 }
                 reset = false;
+            }
+            const bool secondaryEffectiveAnim = card.animation && !card.persistent.reducedMotion;
+            const bool secondaryPlayingAnim = card.animation && !card.idleState.stopMediaAnimation &&
+                frame.playing && card.card == Card::music;
+            const bool secondaryKaraoke = secondaryPlayingAnim && frame.live && card.wordHighlight &&
+                frame.live->wordDuration > 0 && frame.wordFraction < 1 && elapsed(sampled) < 0.12f;
+            const bool secondaryFastAnim = ticking || secondaryKaraoke || frame.rippleAge < 0.820f;
+            const bool secondaryGlowOrWave = card.animation && (
+                (card.card == Card::music && frame.playing && (card.musicGlow || !card.mini)) ||
+                (card.card == Card::timer && card.running && (card.timerGlow || card.timerIndefinite)) ||
+                (secondaryEffectiveAnim && card.updateGlow));
+            const bool secondaryNeeds1Hz = residentEnabled &&
+                (card.persistent.idleClockFormat == persistent::ClockFormat::Hms24 ||
+                 std::ranges::any_of(frame.stripTiles, [](const auto& t) { return t.id == L"system_load"; }));
+            mm_runtime::RuntimePacingInput pacingIn{};
+            pacingIn.manualHidden = manual;
+            pacingIn.sessionPaused = sessionPaused;
+            pacingIn.cardEnabled = card.enabled;
+            pacingIn.stripMode = stripMode;
+            pacingIn.sideStripMode = sideStripMode;
+            pacingIn.primaryFullscreenSuppressed = fsSuppressed;
+            pacingIn.prevPrimaryFullscreenSuppressed = prevFsSuppressed;
+            pacingIn.multiMonitorEnabled = card.multiMonitor.enabled;
+            pacingIn.perMonitorFullscreenHide = card.multiMonitor.perMonitorFullscreenHide;
+            pacingIn.visibleSecondaryCount = secondaryIslands.visibleWindowCount();
+            pacingIn.mainIslandVisible = !paused;
+            pacingIn.sideDockShown = mainHiddenForSide && sideShown;
+            pacingIn.taskbarShown = mainHiddenForTaskbar && tbShown;
+            pacingIn.secondaryPlayingAnim = secondaryPlayingAnim;
+            pacingIn.secondaryFastAnim = secondaryFastAnim;
+            pacingIn.secondaryGlowOrWaveAnim = secondaryGlowOrWave;
+            pacingIn.secondaryNeeds1Hz = secondaryNeeds1Hz;
+            pacingIn.secondaryAgeUnder8s = card.animation && frame.age < 8.f;
+            const auto pacingDecision = mm_runtime::evaluateRuntimePacingAndSuspension(pacingIn);
+            prevFsSuppressed = fsSuppressed;
+            if (pacingDecision.smoothResumeFromFullscreen) {
+                last = now;
+                dirty = true;
+            }
+            if (pacingDecision.secondaryPacingActive) {
+                animate = pacingDecision.secondaryShouldAnimate;
+                if (animate && pacingDecision.secondaryIntervalNs > 0) {
+                    const auto secInterval = std::chrono::nanoseconds(pacingDecision.secondaryIntervalNs);
+                    if (dirty || now - next >= secInterval) next = now;
+                    next += secInterval;
+                }
+                dirty = false;
+            }
+            if (media && mediaPaused != pacingDecision.suspendMedia) {
+                mediaPaused = pacingDecision.suspendMedia;
+                media->suspend(pacingDecision.suspendMedia);
             }
             if (!paused && renderRecovery.canAttempt(nowMs) && now>=renderRetry && (!settings.visible || !renderer.active() || dirty || (animate && now>=next))) {
                 try {
@@ -3015,7 +3090,7 @@ struct Host {
 
             host_idle::LoopWaitInput waitIn{};
             waitIn.nowNs = toNs(waitNow);
-            waitIn.animationPaced = (!paused || (mainHiddenForSide && sideShown) || (mainHiddenForTaskbar && tbShown)) && animate;
+            waitIn.animationPaced = (!paused || (mainHiddenForSide && sideShown) || (mainHiddenForTaskbar && tbShown) || pacingDecision.secondaryPacingActive) && animate;
             waitIn.animationNextNs = toNs(next);
             waitIn.hasRenderRetry = backoffWake.has_value();
             if (backoffWake) waitIn.renderRetryNs = toNs(*backoffWake);
@@ -3194,24 +3269,19 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
             const float dx = static_cast<float>(screenPt.x - self->dragDown.x) / scale;
             const float dy = static_cast<float>(screenPt.y - self->dragDown.y) / scale;
             HMONITOR curMon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
-            MONITORINFO mi{sizeof(mi)};
-            bool hasMi = GetMonitorInfoW(curMon, &mi) != FALSE;
-            const RECT work = hasMi ? mi.rcWork : self->lastWorkArea;
-            const float edgeZonePx = 64.f * scale;
-            const bool nearTopEdge = (screenPt.y - work.top) < static_cast<LONG>(edgeZonePx);
-            const bool nearLeftEdge = (screenPt.x - work.left) < static_cast<LONG>(edgeZonePx);
-            const bool nearRightEdge = (work.right - screenPt.x) < static_cast<LONG>(edgeZonePx);
-            double tbPct = self->livePosPct;
-            const bool nearTaskbar = detectTaskbarSnap(screenPt, curMon, scale, tbPct);
+            const auto dragSnap = evaluateWin32DragSnap(screenPt, curMon, self->dpi);
+            const bool nearTopEdge = dragSnap.nearTop;
+            const bool nearLeftEdge = dragSnap.nearLeft;
+            const bool nearRightEdge = dragSnap.nearRight;
+            double tbPct = dragSnap.nearTaskbar ? dragSnap.taskbarPosPct : self->livePosPct;
+            const bool nearTaskbar = dragSnap.nearTaskbar;
 
             if (message == WM_MOUSEMOVE) {
                 if (self->dragging || std::hypot(dx, dy) > 6.f) {
                     self->dragging = true;
                     self->hoverEntering = false;
-                    const double workW = std::max(1.0, static_cast<double>(work.right - work.left));
-                    const double workH = std::max(1.0, static_cast<double>(work.bottom - work.top));
                     if (nearTopEdge) {
-                        host.snapPreviewTopX = std::clamp(static_cast<double>(screenPt.x - work.left) / workW, 0.12, 0.88);
+                        host.snapPreviewTopX = dragSnap.topXRatio;
                         host.snapPreviewTop = true;
                         host.snapPreviewEdge = 0;
                         host.position(false);
@@ -3219,12 +3289,12 @@ LRESULT CALLBACK TaskbarHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPAR
                     } else if (nearLeftEdge) {
                         host.snapPreviewTop = false;
                         host.snapPreviewEdge = -1;
-                        host.snapPreviewYRatio = std::clamp((static_cast<double>(screenPt.y - work.top) - 84.0 * scale) / workH, 0.0, 1.0);
+                        host.snapPreviewYRatio = dragSnap.sideYRatio;
                         host.dirty = true;
                     } else if (nearRightEdge) {
                         host.snapPreviewTop = false;
                         host.snapPreviewEdge = 1;
-                        host.snapPreviewYRatio = std::clamp((static_cast<double>(screenPt.y - work.top) - 84.0 * scale) / workH, 0.0, 1.0);
+                        host.snapPreviewYRatio = dragSnap.sideYRatio;
                         host.dirty = true;
                     } else {
                         if (nearTaskbar) self->livePosPct = tbPct;
@@ -3457,12 +3527,13 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
         }
         if (!self->expanded && self->pressed == Control::surface && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
             float dy = static_cast<float>(screenPt.y - self->dragDown.y) / scale;
-            const float edgeZonePx = 64.f * scale;
-            const bool nearTopEdge = (screenPt.y - self->lastWorkArea.top) < static_cast<LONG>(edgeZonePx);
-            const bool nearLeftEdge = (screenPt.x - self->lastWorkArea.left) < static_cast<LONG>(edgeZonePx);
-            const bool nearRightEdge = (self->lastWorkArea.right - screenPt.x) < static_cast<LONG>(edgeZonePx);
-            double tbPct = 50.0;
-            const bool nearTaskbar = detectTaskbarSnap(screenPt, MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST), scale, tbPct);
+            HMONITOR curMon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
+            const auto dragSnap = evaluateWin32DragSnap(screenPt, curMon, self->dpi);
+            const bool nearTopEdge = dragSnap.nearTop;
+            const bool nearLeftEdge = dragSnap.nearLeft;
+            const bool nearRightEdge = dragSnap.nearRight;
+            double tbPct = dragSnap.taskbarPosPct;
+            const bool nearTaskbar = dragSnap.nearTaskbar;
 
             if (message == WM_MOUSEMOVE) {
                 if (std::abs(dy) > 4.f || std::abs(screenPt.x - self->dragDown.x) > static_cast<int>(10.f * scale)) {
@@ -3490,8 +3561,7 @@ LRESULT CALLBACK SideDockHost::procedure(HWND hwnd, UINT message, WPARAM wp, LPA
                         host.snapPreviewTop = false;
                         host.dirty = true;
                     } else if (nearTopEdge) {
-                        double workW = std::max(1.0, static_cast<double>(self->lastWorkArea.right - self->lastWorkArea.left));
-                        host.snapPreviewTopX = std::clamp(static_cast<double>(screenPt.x - self->lastWorkArea.left) / workW, 0.12, 0.88);
+                        host.snapPreviewTopX = dragSnap.topXRatio;
                         host.snapPreviewTop = true;
                         host.snapPreviewTaskbar = false;
                         host.position(false);

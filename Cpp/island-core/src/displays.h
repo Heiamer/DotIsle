@@ -10,6 +10,7 @@ struct Display {
     std::wstring device,id,label;
     bool primary = false;
     UINT dpi = 96;
+    RECT monitorBounds{};
 };
 std::vector<Display> displays();
 const Display* resolveDisplay(const std::vector<Display>& list,const std::wstring& id);
