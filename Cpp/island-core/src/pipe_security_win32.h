@@ -44,20 +44,6 @@ struct ScopedHandle {
     explicit operator bool() const noexcept { return value != nullptr && value != INVALID_HANDLE_VALUE; }
 };
 
-struct ImpersonationGuard {
-    bool active = false;
-    explicit ImpersonationGuard(bool ok) noexcept : active(ok) {}
-    ~ImpersonationGuard() { revert(); }
-    void revert() noexcept {
-        if (active) {
-            RevertToSelf();
-            active = false;
-        }
-    }
-    ImpersonationGuard(const ImpersonationGuard&) = delete;
-    ImpersonationGuard& operator=(const ImpersonationGuard&) = delete;
-};
-
 inline bool queryTokenUserBuffer(HANDLE token, std::vector<BYTE>& outBuf) {
     DWORD needed = 0;
     GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
@@ -251,19 +237,16 @@ inline bool verifyConnectedPipeClient(HANDLE pipe, std::wstring* reasonOut = nul
         return false;
     }
 
-    if (!ImpersonateNamedPipeClient(pipe)) {
-        if (reasonOut) *reasonOut = L"ImpersonateNamedPipeClient 失败";
+    HANDLE rawClientProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(clientPid));
+    if (!rawClientProc) {
+        if (reasonOut) *reasonOut = L"无法打开客户端进程查询身份";
         return false;
     }
-    detail::ImpersonationGuard impGuard(true);
+    detail::ScopedHandle clientProc(rawClientProc);
 
     HANDLE rawClientToken = nullptr;
-    const BOOL gotClientToken = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &rawClientToken);
-    // 立即恢复线程安全上下文，绝不持有模拟态继续执行业务逻辑
-    impGuard.revert();
-
-    if (!gotClientToken || !rawClientToken) {
-        if (reasonOut) *reasonOut = L"无法打开客户端线程令牌";
+    if (!OpenProcessToken(clientProc.value, TOKEN_QUERY, &rawClientToken) || !rawClientToken) {
+        if (reasonOut) *reasonOut = L"无法打开客户端进程令牌";
         return false;
     }
     detail::ScopedHandle clientToken(rawClientToken);
