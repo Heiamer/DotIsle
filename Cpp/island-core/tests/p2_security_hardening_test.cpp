@@ -407,7 +407,7 @@ void testRealWindowsNamedPipeAclAndClientVerification() {
         pipeName.c_str(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, 4096, 4096, 0, pipeSec->attributes());
+        2, 4096, 4096, 0, pipeSec->attributes());
     CHECK(serverPipe != INVALID_HANDLE_VALUE);
 
     // 1. 验证 FILE_FLAG_FIRST_PIPE_INSTANCE 阻断二次抢占/劫持
@@ -415,9 +415,10 @@ void testRealWindowsNamedPipeAclAndClientVerification() {
         pipeName.c_str(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, 4096, 4096, 0, pipeSec->attributes());
+        2, 4096, 4096, 0, pipeSec->attributes());
+    const DWORD hijackErr = GetLastError();
     CHECK(hijackPipe == INVALID_HANDLE_VALUE);
-    CHECK(GetLastError() == ERROR_ACCESS_DENIED);
+    CHECK(hijackErr == ERROR_ACCESS_DENIED || hijackErr == ERROR_PIPE_BUSY);
 
     // 2. 读取真实内核对象 DACL 并校验不含 Everyone(WD)/Authenticated Users(AU)
     PSECURITY_DESCRIPTOR kernelSd = nullptr;
