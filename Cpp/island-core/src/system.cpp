@@ -201,18 +201,47 @@ SystemMetrics::~SystemMetrics() {
     }
 }
 
-bool SystemMetrics::toggleMicMute() {
+bool toggleSystemMicMute(bool& outMuted) {
     if (auto capture = endpoint(eCapture)) {
         BOOL muted = FALSE;
         if (SUCCEEDED(capture->GetMute(&muted))) {
             BOOL nextMute = !muted;
             if (SUCCEEDED(capture->SetMute(nextMute, nullptr))) {
-                micMuted = nextMute != FALSE;
+                outMuted = nextMute != FALSE;
                 return true;
             }
         }
     }
     return false;
+}
+
+bool SystemMetrics::toggleMicMute() {
+    bool nextMuted = micMuted;
+    if (!toggleSystemMicMute(nextMuted)) return false;
+    micMuted = nextMuted;
+    return true;
+}
+
+async_telemetry::SystemMetricsSnapshot SystemMetrics::exportSnapshot(ULONGLONG sampledAtMs) const noexcept {
+    async_telemetry::SystemMetricsSnapshot out{};
+    out.cpuPercent = cpuPercent;
+    out.cpuFreqGhz = cpuFreqGhz;
+    out.memPercent = memPercent;
+    out.memUsedGib = memUsedGib;
+    out.memTotalGib = memTotalGib;
+    out.diskPercent = diskPercent;
+    out.gpuPercent = gpuPercent;
+    out.gpuVramUsedGib = gpuVramUsedGib;
+    out.netRxKbps = netRxKbps;
+    out.netTxKbps = netTxKbps;
+    out.diskReadKbps = diskReadKbps;
+    out.diskWriteKbps = diskWriteKbps;
+    out.hostBatteryPercent = hostBatteryPercent;
+    out.hostBatteryCharging = hostBatteryCharging;
+    out.micMuted = micMuted;
+    out.micInUse = micInUse;
+    out.sampledAtMs = sampledAtMs;
+    return out;
 }
 
 void SystemMetrics::sample(ULONGLONG now, bool collectGpu, bool collectNet, bool collectDisk, bool collectMic) {
