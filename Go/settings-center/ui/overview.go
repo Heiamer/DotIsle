@@ -319,7 +319,6 @@ func (a *App) overviewHandle(r overviewRect, rects []overviewRect) {
 						st.target = target.key
 					}
 				}
-				a.requestRebuild()
 			}
 		case ui.PointerRelease:
 			if st.pressed == r.key {
