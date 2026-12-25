@@ -222,8 +222,6 @@ std::optional<StateT> updateJsonlTailCursor(
     f.read(buf.data(), static_cast<std::streamsize>(bytesToRead));
     const std::streamsize got = f.gcount();
     if (got <= 0) {
-        cursor.identity = curId;
-        cursor.lastObservedSize = curId.fileSize;
         cursor.lastBytesRead = 0;
         return cursor.effectiveLatest;
     }
