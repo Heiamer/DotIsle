@@ -51,6 +51,9 @@ void Rules::flush() {
 }
 
 Array Rules::list() const {
+    if (cachedList && cachedDocRev == rules.revision && cachedUsageRev == usageRevision && cachedDate == date) {
+        return cachedList;
+    }
     auto result = Array::Parse(rules.items.Stringify());
     for (auto item : result) {
         auto rule = item.GetObject();
@@ -60,7 +63,12 @@ Array Rules::list() const {
         rule.SetNamedValue(L"firedToday",flag(field(record,L"firedDate")==date));
         rule.SetNamedValue(L"disabledToday",flag(field(rule,L"disabledDate")==date));
     }
-    return result;
+    cachedList = result;
+    cachedDocRev = rules.revision;
+    cachedUsageRev = usageRevision;
+    cachedDate = date;
+    ++listRebuildCount;
+    return cachedList;
 }
 
 void Rules::operate(View command,const Object& value,const Object& response) {
@@ -120,8 +128,10 @@ void Rules::operate(View command,const Object& value,const Object& response) {
     if (counters.Stringify()!=usage.Stringify() || command==L"appRuleClearUsage") {
         std::swap(usage,counters);
         dirty = true;
+        ++usageRevision;
         try { flush(); } catch (...) {
             std::swap(usage,counters);
+            ++usageRevision;
             if (command!=L"appRuleClearUsage") rules.commit(previous);
             throw;
         }
@@ -135,6 +145,7 @@ void Rules::sample(const Tasks& clock,Text path,double elapsed,bool entry,bool d
         usage.Clear();
         date = clock.today;
         dirty = true;
+        ++usageRevision;
         alerts.clear();
         elapsed = 0;
     }
@@ -166,6 +177,7 @@ void Rules::sample(const Tasks& clock,Text path,double elapsed,bool entry,bool d
             record.SetNamedValue(L"accumulatedMs",num(amount));
             if (!usage.HasKey(id)) usage.SetNamedValue(id,record);
             dirty = true;
+            ++usageRevision;
             if (field(record,L"firedDate")==date || amount<std::max(rule.GetNamedNumber(L"thresholdMinutes")*60000,record.GetNamedNumber(L"snoozeTargetMs",0))) continue;
             record.SetNamedValue(L"firedDate",str(date));
         }

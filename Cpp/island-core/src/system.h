@@ -1,4 +1,5 @@
 #pragma once
+#include "async_telemetry.h"
 #include <windows.h>
 #include <optional>
 #include <string>
@@ -50,8 +51,11 @@ struct SystemMetrics {
 
     ~SystemMetrics();
     void sample(ULONGLONG now, bool collectGpu = false, bool collectNet = false, bool collectDisk = false, bool collectMic = false);
+    async_telemetry::SystemMetricsSnapshot exportSnapshot(ULONGLONG sampledAtMs = 0) const noexcept;
     bool toggleMicMute();
 };
+
+bool toggleSystemMicMute(bool& outMuted);
 
 struct Volume {
     int level = -1;

@@ -1,0 +1,547 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace island::render_lifecycle {
+
+// 便携式 HRESULT 常量（与 Windows SDK 数值逐位一致，便于 Linux ASan/UBSan 单元测试覆盖真实错误码）
+inline constexpr int32_t kHrOk = 0;
+inline constexpr int32_t kHrFail = static_cast<int32_t>(0x80004005u);
+inline constexpr int32_t kHrAccessDenied = static_cast<int32_t>(0x80070005u);
+inline constexpr int32_t kHrInvalidArg = static_cast<int32_t>(0x80070057u);
+inline constexpr int32_t kHrDxgiInvalidCall = static_cast<int32_t>(0x887A0001u);
+inline constexpr int32_t kHrDxgiUnsupported = static_cast<int32_t>(0x887A0004u);
+inline constexpr int32_t kHrDxgiDeviceRemoved = static_cast<int32_t>(0x887A0005u);
+inline constexpr int32_t kHrDxgiDeviceHung = static_cast<int32_t>(0x887A0006u);
+inline constexpr int32_t kHrDxgiDeviceReset = static_cast<int32_t>(0x887A0007u);
+inline constexpr int32_t kHrDxgiWasStillDrawing = static_cast<int32_t>(0x887A000Au);
+inline constexpr int32_t kHrDxgiDriverInternalError = static_cast<int32_t>(0x887A0020u);
+inline constexpr int32_t kHrDxgiSessionDisconnected = static_cast<int32_t>(0x887A0028u);
+inline constexpr int32_t kHrD2dRecreateTarget = static_cast<int32_t>(0x8899000Cu);
+inline constexpr int32_t kHrDcompWindowAlreadyComposed = static_cast<int32_t>(0x88980800u);
+
+enum class RenderErrorKind {
+    None,
+    TransientBusy,
+    DeviceLost,
+    DuplicateTarget,
+    FatalOrUnknown,
+};
+
+inline bool isDeviceLostHresult(int32_t hr) noexcept {
+    switch (hr) {
+    case kHrDxgiDeviceRemoved:
+    case kHrDxgiDeviceReset:
+    case kHrDxgiDeviceHung:
+    case kHrDxgiDriverInternalError:
+    case kHrDxgiSessionDisconnected:
+    case kHrD2dRecreateTarget:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline RenderErrorKind classifyRenderHresult(int32_t hr, int32_t deviceRemovedReason = kHrOk) noexcept {
+    if (hr >= 0 && deviceRemovedReason >= 0) {
+        return RenderErrorKind::None;
+    }
+    if (hr == kHrDxgiWasStillDrawing && deviceRemovedReason >= 0) {
+        return RenderErrorKind::TransientBusy;
+    }
+    if (isDeviceLostHresult(hr) || isDeviceLostHresult(deviceRemovedReason)) {
+        return RenderErrorKind::DeviceLost;
+    }
+    if (hr == kHrDcompWindowAlreadyComposed || hr == kHrAccessDenied) {
+        return RenderErrorKind::DuplicateTarget;
+    }
+    return RenderErrorKind::FatalOrUnknown;
+}
+
+inline bool shouldDropRetainedDevice(int32_t hr, int32_t deviceRemovedReason = kHrOk) noexcept {
+    const auto kind = classifyRenderHresult(hr, deviceRemovedReason);
+    return kind == RenderErrorKind::DeviceLost || kind == RenderErrorKind::FatalOrUnknown;
+}
+
+// 全链路硬件 -> WARP 软渲染降级协调结果
+struct DeviceInitResult {
+    bool succeeded = false;
+    bool usingWarp = false;
+    int32_t hardwareHr = kHrOk;
+    int32_t warpHr = kHrOk;
+
+    int32_t finalHr() const noexcept {
+        if (succeeded) return kHrOk;
+        return usingWarp ? warpHr : hardwareHr;
+    }
+};
+
+// 全链路初始化协调器：
+// - forceWarp == false 时，先尝试完整硬件初始化链；若任意环节失败（D3D11/DXGI/DComp/SwapChain/D2D），
+//   自动调用 cleanupHardware 并回退到完整 WARP 初始化链；
+// - forceWarp == true 时，直接执行 WARP 初始化链，不重复尝试硬件。
+template <class TryHardwareFn, class CleanupHardwareFn, class TryWarpFn>
+inline DeviceInitResult initDeviceWithWarpFallback(
+    bool forceWarp,
+    TryHardwareFn&& tryHardware,
+    CleanupHardwareFn&& cleanupHardware,
+    TryWarpFn&& tryWarp) {
+    DeviceInitResult result{};
+    if (!forceWarp) {
+        result.hardwareHr = tryHardware();
+        if (result.hardwareHr >= 0) {
+            result.succeeded = true;
+            result.usingWarp = false;
+            return result;
+        }
+        cleanupHardware();
+    }
+    result.usingWarp = true;
+    result.warpHr = tryWarp();
+    result.succeeded = (result.warpHr >= 0);
+    return result;
+}
+
+// WinRT Windows.UI.Composition 与经典 DirectComposition 统一安全拆解顺序器：
+// 无论在部分初始化失败回退还是析构路径中，都严格按以下顺序幂等执行，防止 DesktopWindowTarget 泄漏导致 duplicate target 崩溃：
+//   1. detachWucRoot()        -> wucTarget.Root(nullptr)
+//   2. closeWucTarget()       -> wucTarget.Close()
+//   3. releaseWucVisuals()    -> 清空 geom / backdrop / content / root / target 引用
+//   4. closeWucCompositor()   -> wucCompositor.Close() 并置空
+//   5. teardownClassicDcomp() -> visual->SetContent(nullptr), target->SetRoot(nullptr), composition->Commit(), 释放
+template <class DetachRootFn, class CloseTargetFn, class ReleaseVisualsFn, class CloseCompositorFn, class TeardownClassicFn>
+inline void runCompositionTeardown(
+    DetachRootFn&& detachWucRoot,
+    CloseTargetFn&& closeWucTarget,
+    ReleaseVisualsFn&& releaseWucVisuals,
+    CloseCompositorFn&& closeWucCompositor,
+    TeardownClassicFn&& teardownClassicDcomp) noexcept {
+    try { detachWucRoot(); } catch (...) {}
+    try { closeWucTarget(); } catch (...) {}
+    try { releaseWucVisuals(); } catch (...) {}
+    try { closeWucCompositor(); } catch (...) {}
+    try { teardownClassicDcomp(); } catch (...) {}
+}
+
+// 有界指数退避渲染恢复状态机（纯 C++23，杜绝 0ms 紧循环自旋）
+class RenderRecoveryState {
+public:
+    static constexpr std::size_t kBackoffLevels = 7;
+    static constexpr std::array<uint64_t, kBackoffLevels> kDefaultMainBackoffMs{
+        50, 100, 200, 400, 800, 1600, 3000
+    };
+    static constexpr std::array<uint64_t, kBackoffLevels> kDefaultSecondaryBackoffMs{
+        100, 200, 400, 800, 1600, 3000, 3000
+    };
+
+    explicit constexpr RenderRecoveryState(
+        std::array<uint64_t, kBackoffLevels> scheduleMs = kDefaultMainBackoffMs) noexcept
+        : scheduleMs_(scheduleMs) {}
+
+    bool canAttempt(uint64_t nowMs) const noexcept {
+        return !inBackoff_ || nowMs >= nextRetryMs_;
+    }
+
+    bool inBackoff(uint64_t nowMs) const noexcept {
+        return inBackoff_ && nowMs < nextRetryMs_;
+    }
+
+    uint64_t recordFailure(uint64_t nowMs, int32_t hr, int32_t deviceRemovedReason = kHrOk) noexcept {
+        const std::size_t idx = std::min<std::size_t>(consecutiveFailures_, kBackoffLevels - 1);
+        const uint64_t delayMs = std::max<uint64_t>(1u, scheduleMs_[idx]);
+        if (consecutiveFailures_ < UINT32_MAX) {
+            ++consecutiveFailures_;
+        }
+        lastError_ = hr;
+        lastRemovedReason_ = deviceRemovedReason;
+        lastErrorKind_ = classifyRenderHresult(hr, deviceRemovedReason);
+        lastDelayMs_ = delayMs;
+        nextRetryMs_ = (UINT64_MAX - nowMs < delayMs) ? UINT64_MAX : (nowMs + delayMs);
+        inBackoff_ = true;
+        return nextRetryMs_;
+    }
+
+    void recordSuccess() noexcept {
+        consecutiveFailures_ = 0;
+        lastError_ = kHrOk;
+        lastRemovedReason_ = kHrOk;
+        lastErrorKind_ = RenderErrorKind::None;
+        lastDelayMs_ = 0;
+        nextRetryMs_ = 0;
+        inBackoff_ = false;
+    }
+
+    // 显式环境变化（唤醒、解锁、显示拓扑/DPI 变化）时立即清除退避窗口以便第一时间重建
+    void reset() noexcept {
+        recordSuccess();
+    }
+
+    uint32_t consecutiveFailures() const noexcept { return consecutiveFailures_; }
+    int32_t lastError() const noexcept { return lastError_; }
+    int32_t lastRemovedReason() const noexcept { return lastRemovedReason_; }
+    RenderErrorKind lastErrorKind() const noexcept { return lastErrorKind_; }
+    uint64_t lastDelayMs() const noexcept { return lastDelayMs_; }
+    uint64_t nextRetryMs() const noexcept { return nextRetryMs_; }
+
+private:
+    std::array<uint64_t, kBackoffLevels> scheduleMs_;
+    uint32_t consecutiveFailures_ = 0;
+    int32_t lastError_ = kHrOk;
+    int32_t lastRemovedReason_ = kHrOk;
+    RenderErrorKind lastErrorKind_ = RenderErrorKind::None;
+    uint64_t lastDelayMs_ = 0;
+    uint64_t nextRetryMs_ = 0;
+    bool inBackoff_ = false;
+};
+
+// 系统电源 / 会话 / RDP / 显示拓扑 / DPI / 拖拽事件到恢复动作的纯映射
+enum class SystemLifecycleEvent {
+    PowerSuspend,
+    PowerResumeAutomatic,
+    PowerResumeSuspend,
+    SessionLock,
+    SessionUnlock,
+    SessionConsoleConnect,
+    SessionConsoleDisconnect,
+    SessionRemoteConnect,
+    SessionRemoteDisconnect,
+    DisplayChange,
+    WorkAreaChange,
+    DeviceChange,
+    DpiChange,
+    DragEnded,
+};
+
+struct LifecycleAction {
+    bool resetRenderer = false;
+    bool suspendRenderer = false;
+    bool invalidateTopology = false;
+    bool forceReposition = false;
+    bool markDirty = false;
+    bool resetBackoff = false;
+    bool sendDevicesReset = false;
+    bool sendDisplays = false;
+    std::optional<bool> setLocked;
+
+    bool operator==(const LifecycleAction&) const = default;
+};
+
+inline LifecycleAction evaluateSystemLifecycleEvent(
+    SystemLifecycleEvent event,
+    bool dpiChanged = false,
+    bool dragging = false) noexcept {
+    LifecycleAction a{};
+    switch (event) {
+    case SystemLifecycleEvent::PowerSuspend:
+        a.suspendRenderer = true;
+        break;
+    case SystemLifecycleEvent::PowerResumeAutomatic:
+        a.resetRenderer = true;
+        a.invalidateTopology = true;
+        a.forceReposition = !dragging;
+        a.markDirty = true;
+        a.resetBackoff = true;
+        a.sendDevicesReset = true;
+        a.sendDisplays = true;
+        break;
+    case SystemLifecycleEvent::PowerResumeSuspend:
+        a.resetRenderer = true;
+        a.invalidateTopology = true;
+        a.forceReposition = !dragging;
+        a.markDirty = true;
+        a.resetBackoff = true;
+        a.sendDisplays = true;
+        break;
+    case SystemLifecycleEvent::SessionLock:
+        a.setLocked = true;
+        a.suspendRenderer = true;
+        break;
+    case SystemLifecycleEvent::SessionUnlock:
+        a.setLocked = false;
+        a.resetRenderer = true;
+        a.invalidateTopology = true;
+        a.forceReposition = !dragging;
+        a.markDirty = true;
+        a.resetBackoff = true;
+        a.sendDisplays = true;
+        break;
+    case SystemLifecycleEvent::SessionConsoleConnect:
+    case SystemLifecycleEvent::SessionRemoteConnect:
+        a.resetRenderer = true;
+        a.invalidateTopology = true;
+        a.forceReposition = !dragging;
+        a.markDirty = true;
+        a.resetBackoff = true;
+        a.sendDisplays = true;
+        break;
+    case SystemLifecycleEvent::SessionConsoleDisconnect:
+    case SystemLifecycleEvent::SessionRemoteDisconnect:
+        a.suspendRenderer = true;
+        a.invalidateTopology = true;
+        break;
+    case SystemLifecycleEvent::DisplayChange:
+    case SystemLifecycleEvent::WorkAreaChange:
+        a.resetRenderer = true;
+        a.invalidateTopology = true;
+        a.forceReposition = !dragging;
+        a.markDirty = true;
+        a.resetBackoff = true;
+        a.sendDisplays = true;
+        break;
+    case SystemLifecycleEvent::DeviceChange:
+        a.invalidateTopology = true;
+        break;
+    case SystemLifecycleEvent::DpiChange:
+        a.resetRenderer = true;
+        a.invalidateTopology = true;
+        a.forceReposition = !dragging;
+        a.markDirty = true;
+        a.resetBackoff = true;
+        a.sendDisplays = true;
+        break;
+    case SystemLifecycleEvent::DragEnded:
+        if (dpiChanged) {
+            a.resetRenderer = true;
+            a.markDirty = true;
+            a.resetBackoff = true;
+        }
+        break;
+    }
+    return a;
+}
+
+// 多屏拓扑缓存与热拔插即时失效状态机（消除旧显示器滞留 2.5s 问题）
+class TopologyCacheState {
+public:
+    static constexpr uint64_t kDefaultEnumIntervalMs = 2500;
+    static constexpr uint64_t kDefaultProbeIntervalMs = 250;
+
+    void invalidate() noexcept {
+        topologyDirty_ = true;
+        probesDirty_ = true;
+    }
+
+    void requestForceReset() noexcept {
+        topologyDirty_ = true;
+        probesDirty_ = true;
+        pendingForceReset_ = true;
+    }
+
+    bool shouldRefreshMonitors(
+        uint64_t nowMs,
+        bool forceReset,
+        bool cacheEmpty,
+        uint64_t intervalMs = kDefaultEnumIntervalMs) const noexcept {
+        if (forceReset || topologyDirty_ || pendingForceReset_ || cacheEmpty) {
+            return true;
+        }
+        return (nowMs >= lastMonitorEnumMs_) && ((nowMs - lastMonitorEnumMs_) >= intervalMs);
+    }
+
+    bool shouldRefreshProbes(
+        uint64_t nowMs,
+        bool forceReset,
+        uint64_t intervalMs = kDefaultProbeIntervalMs) const noexcept {
+        if (forceReset || topologyDirty_ || probesDirty_ || pendingForceReset_) {
+            return true;
+        }
+        return (nowMs >= lastProbeMs_) && ((nowMs - lastProbeMs_) >= intervalMs);
+    }
+
+    bool consumeForceReset(bool callerForceReset) noexcept {
+        const bool effective = callerForceReset || pendingForceReset_;
+        pendingForceReset_ = false;
+        return effective;
+    }
+
+    void markMonitorsRefreshed(uint64_t nowMs) noexcept {
+        lastMonitorEnumMs_ = nowMs;
+        topologyDirty_ = false;
+    }
+
+    void markProbesRefreshed(uint64_t nowMs) noexcept {
+        lastProbeMs_ = nowMs;
+        probesDirty_ = false;
+    }
+
+    void reset() noexcept {
+        topologyDirty_ = true;
+        probesDirty_ = true;
+        pendingForceReset_ = false;
+        lastMonitorEnumMs_ = 0;
+        lastProbeMs_ = 0;
+    }
+
+    bool isDirty() const noexcept { return topologyDirty_; }
+    bool hasPendingForceReset() const noexcept { return pendingForceReset_; }
+
+private:
+    bool topologyDirty_ = true;
+    bool probesDirty_ = true;
+    bool pendingForceReset_ = false;
+    uint64_t lastMonitorEnumMs_ = 0;
+    uint64_t lastProbeMs_ = 0;
+};
+
+// 计算热拔插/拓扑变更后应立即销毁的过期副屏 ID 集合
+inline std::vector<std::wstring> computeStaleMonitorIds(
+    const std::set<std::wstring>& existingIds,
+    const std::set<std::wstring>& activeIds) {
+    std::vector<std::wstring> stale;
+    for (const auto& id : existingIds) {
+        if (!activeIds.contains(id)) {
+            stale.push_back(id);
+        }
+    }
+    return stale;
+}
+
+// 副屏宿主首帧呈现门控：
+// 严格禁止在首帧 renderer.draw() 成功前显示空弹窗，消除启动、恢复与 DPI 重建时的空白闪烁。
+class HostPresentationGate {
+public:
+    void onWindowCreated() noexcept {
+        firstFramePresented_ = false;
+        windowVisible_ = false;
+    }
+
+    void onRendererReset() noexcept {
+        firstFramePresented_ = false;
+    }
+
+    void onCleared() noexcept {
+        firstFramePresented_ = false;
+        windowVisible_ = false;
+    }
+
+    // syncPlacement 阶段绝不在首帧绘制完成前主动 SWP_SHOWWINDOW / ShowWindow
+    bool shouldShowDuringSync() const noexcept {
+        return firstFramePresented_ && windowVisible_;
+    }
+
+    // renderer.draw() 返回 true 后调用；若需要从隐藏切为 SW_SHOWNOACTIVATE 则返回 true
+    bool onFramePresented() noexcept {
+        firstFramePresented_ = true;
+        if (!windowVisible_) {
+            windowVisible_ = true;
+            return true;
+        }
+        return false;
+    }
+
+    bool firstFramePresented() const noexcept { return firstFramePresented_; }
+    bool isVisible() const noexcept { return windowVisible_; }
+
+private:
+    bool firstFramePresented_ = false;
+    bool windowVisible_ = false;
+};
+
+// 运行时 DPI 清洗、命中测试坐标换算与物理像素输入区域计算（TaskbarHost / SideDockHost 共用）
+inline uint32_t sanitizeDpi(uint32_t rawDpi) noexcept {
+    if (rawDpi == 0) return 96u;
+    return std::clamp<uint32_t>(rawDpi, 48u, 480u);
+}
+
+inline float dpiScale(uint32_t dpi) noexcept {
+    return static_cast<float>(sanitizeDpi(dpi)) / 96.f;
+}
+
+inline float physicalToDip(int32_t physicalCoord, uint32_t dpi) noexcept {
+    return static_cast<float>(physicalCoord) / dpiScale(dpi);
+}
+
+struct DipRect {
+    float left = 0.f;
+    float top = 0.f;
+    float width = 0.f;
+    float height = 0.f;
+};
+
+struct PhysicalRegionRect {
+    int32_t left = 0;
+    int32_t top = 0;
+    int32_t right = 0;
+    int32_t bottom = 0;
+    int32_t cornerDiameter = 0;
+
+    bool operator==(const PhysicalRegionRect&) const = default;
+};
+
+struct DpiTransitionResult {
+    uint32_t dpi = 96u;
+    bool changed = false;
+    bool rebuildRenderer = false;
+    bool invalidateRegionCache = false;
+
+    bool operator==(const DpiTransitionResult&) const = default;
+};
+
+inline DpiTransitionResult evaluateRuntimeDpiChange(uint32_t currentDpi, uint32_t incomingDpi) noexcept {
+    const uint32_t cur = sanitizeDpi(currentDpi);
+    const uint32_t next = sanitizeDpi(incomingDpi);
+    const bool changed = (next != cur);
+    return {
+        next,
+        changed,
+        changed,
+        changed,
+    };
+}
+
+inline PhysicalRegionRect computeTaskbarCapsuleRegionPx(
+    const DipRect& hitCapsule,
+    bool topDock,
+    float canvasHeightDip,
+    uint32_t dpi,
+    int32_t guardPx = 2) noexcept {
+    const float scale = dpiScale(dpi);
+    PhysicalRegionRect r{};
+    r.left = static_cast<int32_t>(std::floor(hitCapsule.left * scale)) - guardPx;
+    r.top = topDock ? 0 : (static_cast<int32_t>(std::floor(hitCapsule.top * scale)) - guardPx);
+    r.right = static_cast<int32_t>(std::ceil((hitCapsule.left + hitCapsule.width) * scale)) + guardPx;
+    r.bottom = topDock
+        ? (static_cast<int32_t>(std::ceil((hitCapsule.top + hitCapsule.height) * scale)) + guardPx)
+        : static_cast<int32_t>(std::ceil(canvasHeightDip * scale));
+    r.cornerDiameter = static_cast<int32_t>(std::lround(6.f * 2.f * scale)) + 2 * guardPx;
+    return r;
+}
+
+inline PhysicalRegionRect computeTaskbarCardRegionPx(
+    const DipRect& cardRect,
+    uint32_t dpi,
+    int32_t guardPx = 2) noexcept {
+    const float scale = dpiScale(dpi);
+    PhysicalRegionRect r{};
+    r.left = static_cast<int32_t>(std::floor(cardRect.left * scale)) - guardPx;
+    r.top = static_cast<int32_t>(std::floor(cardRect.top * scale)) - guardPx;
+    r.right = static_cast<int32_t>(std::ceil((cardRect.left + cardRect.width) * scale)) + guardPx;
+    r.bottom = static_cast<int32_t>(std::ceil((cardRect.top + cardRect.height) * scale)) + guardPx;
+    r.cornerDiameter = static_cast<int32_t>(std::lround(24.f * 2.f * scale)) + 2 * guardPx;
+    return r;
+}
+
+inline PhysicalRegionRect computeSideDockRegionPx(
+    const DipRect& activeBox,
+    uint32_t dpi,
+    float guardDip = 14.f) noexcept {
+    const float scale = dpiScale(dpi);
+    const int32_t guardPx = static_cast<int32_t>(std::ceil(guardDip * scale));
+    PhysicalRegionRect r{};
+    r.left = std::max<int32_t>(0, static_cast<int32_t>(std::floor(activeBox.left * scale)) - guardPx);
+    r.top = std::max<int32_t>(0, static_cast<int32_t>(std::floor(activeBox.top * scale)) - guardPx);
+    r.right = static_cast<int32_t>(std::ceil((activeBox.left + activeBox.width) * scale)) + guardPx;
+    r.bottom = static_cast<int32_t>(std::ceil((activeBox.top + activeBox.height) * scale)) + guardPx;
+    r.cornerDiameter = 0;
+    return r;
+}
+
+} // namespace island::render_lifecycle
